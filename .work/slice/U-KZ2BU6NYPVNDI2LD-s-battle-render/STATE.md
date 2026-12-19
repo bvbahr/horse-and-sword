@@ -26,7 +26,7 @@ Out: Final art, the real sim and the host-server load, which s-render-gate adds.
 The art is rigid blocks (D-2LJ2I6WHLDORPTKO), so instancing is the starting point. On mork's reference machine posing 300 humanoids cost 2.4 ms of CPU and drawing them 5.6 ms of GPU, so thousands need LOD.
 
 ## Next
-Finalize: promote or drop the Harvest items.
+Take the quiet-host render gate (`mise run bench:gate -- --bench render-tiered`) at this head once gpc21 is quiet, record it in Evidence, then finalize: promote or drop the Harvest items.
 
 ## Evidence
 <!-- Proof against success_criteria: test runs, commits, measurements. -->
@@ -46,6 +46,7 @@ Finalize: promote or drop the Harvest items.
 - Owner's `placeholder-look` answer (choice `good-for-m0`, drive-calls sheet 2026-12-19): the look stays as it is until after the M0 exit call
 - `mise run check` and `mise run smoke` (llvmpipe under xvfb) pass
 - Quiet-host render gate: bench render-tiered through the runner on gpc21, with the five-block person, recorded in bench/results/gate.jsonl at commit 0c54d3c, status within, 5 repeats, no retries. Load1 0.43 before (limit 2.0), GPU 0 % busy, 219 MiB VRAM, no compute apps. Frame p50 0.56 ms (repeats 0.56-0.57) and p99 0.94 ms (worst repeat 1.00) against p50 <= 16.67 and p99 <= 33.3 ms. Criterion 1 holds on the quiet-host runner.
+- Quiet-host render gate at 08b6f02 (six-block person) not taken: waiting from 17:24 to 18:24 UTC for the 1, 5 and 15 minute loads all under 2.0 (a numeric test) timed out after 60 min, at load 19.58 / 16.34 / 17.01 with the GPU idle (209 MiB, 0 %); gpc21's CPU was shared with other users throughout, so the gate run through `mise run bench:gate` is still owed at this head. The gate.jsonl record above is the five-block person's
 
 ## Harvest
 <!-- Candidates found along the way. Finalize promotes or drops every unchecked item:
