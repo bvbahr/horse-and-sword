@@ -81,3 +81,4 @@ Measured on gpc21 (16 cpus, load 3-12 from other agents' work) for everything vi
 - 2026-12-19 measurements recorded; Windows hash left to the lead
 - 2026-12-19 bench, hash printer, mise tasks and the Windows hash step written
 - 2026-12-19 net modules written: link simulator, UDP shim, bit codec, snapshots, lockstep turns, avatar prediction
+- 2026-12-19 review fixes begun: wire limits refused at load, Winsock truncation, order shown by the ordered formation's own blocks; Windows hash mismatch under diagnosis

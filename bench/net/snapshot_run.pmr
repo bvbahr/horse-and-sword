@@ -21,6 +21,15 @@ struct Remote {
     client: client::Client,
     states: snapshot::Client,
     heard:  int,   // the newest tick whose avatar the client has taken in
+    // Orders the host has taken that the client has not yet been sent the effect of: an order shows once the client
+    // holds a snapshot, later than the order, of the ordered formation's own agents.
+    awaiting: Array[Awaiting],
+}
+
+struct Awaiting {
+    id:            int,
+    formation:     int,
+    accepted_tick: int,   // the last tick the host had run when it took the order
 }
 
 pub fn run(allocator: *mut mem::Allocator, setup: *mut rig::Rig, duration_ms: int) -> report::Outcome {
@@ -34,10 +43,11 @@ pub fn run(allocator: *mut mem::Allocator, setup: *mut rig::Rig, duration_ms: in
     let mut remotes = Array[Remote].with_cap(mut allocator, players)
     for player in 1..players {
         mut remotes.push(mut allocator, Remote(
-            inputs = uplink::Inputs.make(mut allocator, net.avatar.input_backlog_ticks),
-            client = client::Client.make(mut allocator, setup, &w, player),
-            states = snapshot::Client.make(mut allocator, &host, net.avatar.input_redundancy),
-            heard  = 0,
+            inputs   = uplink::Inputs.make(mut allocator, net.avatar.input_backlog_ticks),
+            client   = client::Client.make(mut allocator, setup, &w, player),
+            states   = snapshot::Client.make(mut allocator, &host, net.avatar.input_redundancy),
+            heard    = 0,
+            awaiting = Array[Awaiting].with_cap(mut allocator, 8),
         ))
     }
     let mut inexact = 0
@@ -52,7 +62,7 @@ pub fn run(allocator: *mut mem::Allocator, setup: *mut rig::Rig, duration_ms: in
                 hear_command(&mut remotes[datagram.sender - 1], datagram, mut allocator, &mut w, &mut host, setup)
             } else {
                 let mut remote = &mut remotes[datagram.receiver - 1]
-                set inexact += hear_snapshot(mut remote, datagram, mut allocator, &host, &net, now_ms)
+                set inexact += hear_snapshot(mut remote, datagram, mut allocator, &host, &w, &net, now_ms)
             }
         }
         for cue in mut setup.due_cues(mut allocator, now_ms) {
@@ -103,17 +113,25 @@ fn hear_command(remote: *mut Remote, datagram: link::Datagram, allocator: *mut m
             let taken = session::decode_order(order, setup.net.wire.position_steps_per_m)
             if session::may_order(w, setup.agents[remote.client.player], taken) {
                 orders::apply(mut w, taken)
+                mut remote.awaiting.push(mut allocator, Awaiting(id = order.id, formation = taken.formation, accepted_tick = w.tick))
             }
         }
     }
 }
 
 // A client takes in a snapshot datagram, and says how many agents it decoded differently from the host's.
-fn hear_snapshot(remote: *mut Remote, datagram: link::Datagram, allocator: *mut mem::Allocator, host: *snapshot::Host, net: *content::Net, now_ms: int) -> int {
+fn hear_snapshot(remote: *mut Remote, datagram: link::Datagram, allocator: *mut mem::Allocator, host: *snapshot::Host, w: *world::World, net: *content::Net, now_ms: int) -> int {
     if let arrival = mut remote.states.receive(mut allocator, datagram.bytes) {
         mut remote.client.taken(arrival.order_ack)
-        // An order shows when the interpolation delay has passed after the datagram that carries it.
-        mut remote.client.show(mut allocator, arrival.order_ack, now_ms + net.snapshot.interpolation_ms)
+        // An order shows when the interpolation delay has passed after the datagram that brings the ordered
+        // formation's own agents as they were after the order. A formation far from the avatar comes only in every
+        // few snapshots, so that datagram is not the first to carry the order's acknowledgement.
+        for waiting in remote.awaiting {
+            if arrival.tick > waiting.accepted_tick and carries(w, arrival, waiting.formation, host.block_agents()) {
+                mut remote.client.show(mut allocator, waiting.id, now_ms + net.snapshot.interpolation_ms)
+            }
+        }
+        mut remote.awaiting.remove_where({ waiting => remote.client.is_shown(waiting.id) })
         if let state = arrival.avatar {
             if arrival.tick > remote.heard {
                 set remote.heard = arrival.tick
@@ -135,23 +153,24 @@ fn say(remote: *mut Remote, allocator: *mut mem::Allocator, wire: *mut link::Lin
 fn finish(allocator: *mut mem::Allocator, setup: *rig::Rig, wire: *link::Link, remotes: *mut Array[Remote], meter: report::Meter, host_ms: probe::Series, inexact: int, duration_ms: int) -> report::Outcome {
     let players = rig::players(setup)
     let mut outcome = report::Outcome(
-        model       = "snapshot",
-        players     = players,
-        duration_ms = duration_ms,
-        wire_bytes  = Array[int].with_len(mut allocator, players),
-        peak_bytes  = meter.peak,
-        datagrams   = 0,
-        lost        = 0,
-        orders      = 0,
-        order_ms    = probe::Series.make(mut allocator),
-        pilots      = Array[probe::PilotProbe].with_cap(mut allocator, players),
-        host_ms     = host_ms,
-        stalls      = 0,
-        stalled_ms  = 0,
-        desyncs     = 0,
-        digests     = 0,
-        inexact     = inexact,
-        unusable    = 0,
+        model        = "snapshot",
+        players      = players,
+        duration_ms  = duration_ms,
+        wire_bytes   = Array[int].with_len(mut allocator, players),
+        peak_bytes   = meter.peak,
+        datagrams    = 0,
+        header_bytes = setup.net.wire.udp_ip_header_bytes + 16,
+        lost         = 0,
+        orders       = 0,
+        order_ms     = probe::Series.make(mut allocator),
+        pilots       = Array[probe::PilotProbe].with_cap(mut allocator, players),
+        host_ms      = host_ms,
+        stalls       = 0,
+        stalled_ms   = 0,
+        desyncs      = 0,
+        digests      = 0,
+        inexact      = inexact,
+        unusable     = 0,
     )
     for remote in remotes {
         let player = remote.client.player
@@ -164,4 +183,16 @@ fn finish(allocator: *mut mem::Allocator, setup: *rig::Rig, wire: *link::Link, r
         mut outcome.pilots.push(mut allocator, remote.client.pilot.probe)
     }
     return outcome
+}
+
+// Whether the datagram's blocks hold agents of `formation`.
+fn carries(w: *world::World, arrival: snapshot::Arrival, formation: int, block_agents: int) -> bool {
+    let first = arrival.first_block * block_agents
+    let last  = min((arrival.first_block + arrival.blocks) * block_agents, w.count)
+    for agent in first..last {
+        if w.formation[agent] == formation {
+            return true
+        }
+    }
+    return false
 }
