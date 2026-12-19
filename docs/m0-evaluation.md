@@ -1,10 +1,10 @@
 # M0 language evaluation: pomar 0.1.2, against Rust
 
-The M0 exit call stands on this (D-YYKSCS6TKRTJYGEJ). It judges only what the language causes; a missing library counts against pomar only if this game needs it within M0 and Rust would provide it (D-QW32LQPJMJ5U6ITM). The form is darg-pomar's: five dimensions, each finding attributed to the language, a library or our design (darg-pomar D-ZGDPJIVDXUXGOJBF). Every claim cites its record. Rust was not raced on the spikes (the milestone's DESIGN), so the Rust side is expectation, not measurement.
+The M0 exit call stands on this (D-IOSZ6IHYW35NDQXJ). It judges only what the language causes; a missing library counts against pomar only if this game needs it within M0 and Rust would provide it (D-QW32LQPJMJ5U6ITM). The form is darg-pomar's: five dimensions, each finding attributed to the language, a library or our design (darg-pomar D-ZGDPJIVDXUXGOJBF). Every claim cites its record. Rust was not raced on the spikes (the milestone's DESIGN), so the Rust side is expectation, not measurement.
 
 ## Verdict
 
-**Keep pomar.** Every M0 gate passed with room, and no failure was the language's. pomar cost compile rounds, 1 to 7 % of a sim tick for its release-mode overflow and conversion checks, a few small std bugs and gaps, all worked around and passing, and a compiler flag that must pin float contraction off before any arm64 build, macOS on Apple Silicon included (L-WGJOKQOQQFJ2IAEV).
+**Keep pomar**, the owner's call on 2026-12-19 (D-IOSZ6IHYW35NDQXJ). Every M0 gate passed with room, and no failure was the language's. pomar cost compile rounds, 1 to 7 % of a sim tick for its release-mode overflow and conversion checks, a few small std bugs and gaps, all worked around and passing, and a compiler flag that must pin float contraction off before any arm64 build, macOS on Apple Silicon included (L-WGJOKQOQQFJ2IAEV).
 
 Rust would have saved a UDP shim, part of the strict content reader and maybe the rule evaluator, all already written. It would have cost the 40 to 70 ms build behind the 0.14 s restart that keeps the battle, the loop the owner named pomar's big win in darg-pomar (darg-pomar L-2YDXHQ7MKJVGSTXM).
 
@@ -91,7 +91,7 @@ At a 200 ms round trip the order delay is over the bar under either netcode mode
 
 **Worse.** Builds of seconds rather than milliseconds (expected, not measured), so the 0.14 s restart would likely go. Overflow wraps silently in release by default. C interop needs build scripts. The borrow checker has its own rounds. It would not fix the trig divergence, signals or file-named JSON errors (L-IZZOOWSF6KHSDAI6, L-MHF2K35BZTR73L4Y).
 
-**Switching cost.** About 11,500 lines of pomar and 179 of C would be rewritten; pillars, content, decisions and measurements carry over (D-YYKSCS6TKRTJYGEJ). The counted gaps are already paid for, so switching trades a sunk cost for a recurring one, the slower loop.
+**Switching cost.** About 11,500 lines of pomar and 179 of C would be rewritten; pillars, content, decisions and measurements carry over (D-IOSZ6IHYW35NDQXJ). The counted gaps are already paid for, so switching trades a sunk cost for a recurring one, the slower loop.
 
 ## After M0
 
