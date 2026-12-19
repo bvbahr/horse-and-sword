@@ -26,7 +26,7 @@ Out: Final art, the real sim and the host-server load, which s-render-gate adds.
 The art is rigid blocks (D-2LJ2I6WHLDORPTKO), so instancing is the starting point. On mork's reference machine posing 300 humanoids cost 2.4 ms of CPU and drawing them 5.6 ms of GPU, so thousands need LOD.
 
 ## Next
-Take the quiet-host render gate (`mise run bench:gate -- --bench render-tiered`) at this head once gpc21 is quiet, record it in Evidence, then finalize: promote or drop the Harvest items.
+Finalize: promote or drop the Harvest items, then close.
 
 ## Evidence
 <!-- Proof against success_criteria: test runs, commits, measurements. -->
@@ -47,6 +47,7 @@ Take the quiet-host render gate (`mise run bench:gate -- --bench render-tiered`)
 - `mise run check` and `mise run smoke` (llvmpipe under xvfb) pass
 - Quiet-host render gate: bench render-tiered through the runner on gpc21, with the five-block person, recorded in bench/results/gate.jsonl at commit 0c54d3c, status within, 5 repeats, no retries. Load1 0.43 before (limit 2.0), GPU 0 % busy, 219 MiB VRAM, no compute apps. Frame p50 0.56 ms (repeats 0.56-0.57) and p99 0.94 ms (worst repeat 1.00) against p50 <= 16.67 and p99 <= 33.3 ms. Criterion 1 holds on the quiet-host runner.
 - Quiet-host render gate at 08b6f02 (six-block person) not taken: waiting from 17:24 to 18:24 UTC for the 1, 5 and 15 minute loads all under 2.0 (a numeric test) timed out after 60 min, at load 19.58 / 16.34 / 17.01 with the GPU idle (209 MiB, 0 %); gpc21's CPU was shared with other users throughout, so the gate run through `mise run bench:gate` is still owed at this head. The gate.jsonl record above is the five-block person's
+- Render gate with six blocks, at 7f11fe4 on gpc21 (record in bench/results/gate.jsonl): within, frame p50 0.57 ms and p99 0.98 ms over 5 repeats (variation 1.3 % and 1.7 %), against 16.7 ms for 60 fps. The owner asked to run it under some load rather than wait for a quiet host: the runner's 1-minute probe read 2.00 (limit 2.0) and 1.84 after, while the 5- and 15-minute loads were 11.8 and 10.8, and the GPU was idle before (0 %, 209 MiB). The figures match the coder's quiet-host six-block numbers (0.56 / 0.95 ms), so the load cost little; the frame budget has a 17x margin either way.
 
 ## Harvest
 <!-- Candidates found along the way. Finalize promotes or drops every unchecked item:
