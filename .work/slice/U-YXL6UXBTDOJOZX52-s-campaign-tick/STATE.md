@@ -25,7 +25,7 @@ In: Pathing on a campaign map, rule and effect evaluation, and the daily tick's 
 Out: Campaign design (time model, party model) and any scripting beyond CEL.
 
 ## Context & constraints
-CEL exists only in skelly (TypeScript) and mork (Rust), so pomar needs its own evaluator, and a Rust path would not. That is evidence the evaluation weighs. Parties near players re-decide between daily ticks (the owner's request, D-SI2UIL3H3IARI4KM). If the time box is tight, this spike is reduced, not dropped, because the rule vocabulary is a pillar.
+The only CEL implementation found is skelly's, the TypeScript @marcbachmann/cel-js; mork has CEL decision records and no implementation, and none with a C ABI was found, so pomar needs its own evaluator, and a Rust path would not. That is evidence the evaluation weighs. Parties near players re-decide between daily ticks (the owner's request, D-SI2UIL3H3IARI4KM). If the time box is tight, this spike is reduced, not dropped, because the rule vocabulary is a pillar.
 
 ## Next
 Owner judges the findings; the spike is measured on deb19 and its report is with the lead
@@ -39,7 +39,7 @@ Measured with `mise run bench:campaign-{tick,eval,frame}` (release build; the bi
 - The frame that also runs the daily tick takes 2.2 ms (p50, max 2.5 ms over 10 such frames) with the tick, which is over the 2 ms: the day's rules land on one frame unless the host spreads them.
 - Bad content is rejected at load with file, place and reason: CEL type error, unknown variable, a name of the wrong kind, an unknown name, an old function name, unknown effect, a key nothing reads, weight and count both given, bad stat range, bad JSON.
 - `pomar test core`: 6 semantics tests pass, and `mise run check` runs them. 
-- Pomar has no CEL library; CEL exists only in skelly (TypeScript, cel-js) and mork (Rust, records only), so the evaluator (about 1,100 lines of pomar) was written here.
+- Pomar has no CEL library; no CEL implementation with a C ABI was found; skelly uses @marcbachmann/cel-js (TypeScript) and mork has only decision records, so the evaluator (about 1,100 lines of pomar) was written here.
 
 ### The CEL subset, and where it deviates from CEL
 Types int, double, bool, and name (an archetype id). Grammar, precedence and associativity are CEL's: `||`, `&&`, relations (chaining to the left, `a == b == c` is `(a == b) == c`), `+ -`, `* / %`, unary `! -`, and `c ? a : b` with a `||`-level middle and a ternary on the right. Whitespace is ASCII whitespace. Variables are dotted paths fixed at compile time. Functions are `int(x)`, `double(x)`, `math.least(a, b)`, `math.greatest(a, b)`, `math.abs(x)`, `math.floor(x)`, `math.ceil(x)`. Compiled at load to a typed stack bytecode; limits: 512 characters, 128 ops, nesting 16, 8 `&&` or `||` in a row.
