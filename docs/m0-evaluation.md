@@ -4,7 +4,7 @@ The M0 exit call stands on this (D-YYKSCS6TKRTJYGEJ). It judges only what the la
 
 ## Verdict
 
-**Keep pomar.** Every M0 gate passed with room, and no failure was the language's. pomar cost compile rounds, 1 to 7 % of a sim tick for its release-mode overflow and conversion checks, and a few small std bugs and gaps, all worked around and passing.
+**Keep pomar.** Every M0 gate passed with room, and no failure was the language's. pomar cost compile rounds, 1 to 7 % of a sim tick for its release-mode overflow and conversion checks, a few small std bugs and gaps, all worked around and passing, and a compiler flag that must pin float contraction off before any arm64 build, macOS on Apple Silicon included (L-WGJOKQOQQFJ2IAEV).
 
 Rust would have saved a UDP shim, part of the strict content reader and maybe the rule evaluator, all already written. It would have cost the 40 to 70 ms build behind the 0.14 s restart that keeps the battle, the loop the owner named pomar's big win in darg-pomar (darg-pomar L-2YDXHQ7MKJVGSTXM).
 
@@ -51,7 +51,7 @@ The thin margins are design: an order's delay is the sum of its stages (L-PZYOGZ
 
 - **Errors that teach**: line, column and usually the fix, so each mistake costs one round. *Language, for pomar*; darg found the same (darg-pomar L-AW2FYPJ4AN6OMJFC). (L-23CA2RHMCKIAM2L7)
 - **Rules that cost rounds**: call-site mutability marks, three spellings for passing a pointer on, parenthesised `and`/`or` operands that compare arithmetic or a range, warnings that fail because we pass `--deny-warnings`, some of it churn. *Language, and our --deny-warnings for the warnings*; Rust's borrow checker and lints cost rounds too, so it does not count. (L-KHJS5GEKJI53MEUC, L-RHUDYI4JCJ4XKOUH, L-KHVQV6F4F5P33QRQ)
-- **No swap, no tuples.** One-field result structs; `mem::replace` exists. std does have a priority queue (std/collections/binary_heap.pmr); core/graph.pmr keeps its own because std's has no clear or try_push. *Library, and the language by design (no tuples).* **Counts**, small. (L-CLSPHBMBMESCAZSF)
+- **No swap, no tuples.** A named struct per multi-value result; `mem::replace` exists. std does have a priority queue (std/collections/binary_heap.pmr); core/graph.pmr keeps its own because std's has no clear or try_push. *Library, and the language by design (no tuples).* **Counts**, small. (L-CLSPHBMBMESCAZSF)
 - **println is buffered to a file and std has no public flush**, so status goes to stderr. *Library.* Rust's stdout is line-buffered. **Counts**, small. (L-GDSGKC43TNDNTCXZ)
 - **No signals**: the dev loop polls a file, up to a 33 ms tick late. *Library*; Rust's std has none either. Does not count. (L-5NYOI4FDPSFP2PMK)
 - **JSON ignores unknown keys** and BadJson names no file, so strictness is our reader plus a round-trip key check. *Library.* serde can refuse unknown keys, but our reader's range and name checks stay ours and serde's errors name no file either. **Counts**, small. (L-LWAZIIKS3D3XNEP3, L-HUG73255Z5KKZ3EI, L-L7M6IKQHQ7FZMTYG, L-MHF2K35BZTR73L4Y)
@@ -75,7 +75,7 @@ The thin margins are design: an order's delay is the sum of its stages (L-PZYOGZ
 - **Races are the programmer's to prevent.** pomar does not check shared memory between threads: spawn accepted a pointer to the caller's local (L-LWAZIIKS3D3XNEP3), and "an allocator is not synchronized" (pomarlang doc/spec/threads.md). M0's fork-join writes disjoint ranges and stayed bit-equal at 1 and 4 threads (L-5WB3JRGUEWTIHQZC). *Language.* Rust refuses data races at compile time. No failure in M0, so it does not count; it grows with every new piece of parallel code.
 - **A self-calling enum equality passes the checker** and overflows the stack. *Language*; darg only. Rust warns on it. (darg-pomar L-K73TE4YXGC5QXIZR)
 - **Trig differs between C runtimes**: glibc's sin was one ulp off Windows', and the net hash parted until the sim got its own trig. *Library*: the C runtime is the cause (L-2WBD3TEPZOA4AU25). Rust's std calls the same runtimes. Does not count. (L-MGV5NNWPDZRJRH4D, L-IZZOOWSF6KHSDAI6)
-- **Float contraction is not pinned** in release builds: pomar compiles the program's C in GCC's default GNU mode (only its runtime is `-std=c99`), where GCC fuses `a * b + c` on any target with FMA, so an arm64 build would differ from x86-64 in the sim's trig polynomials and the campaign's distances. *Toolchain (language)*; Rust does not contract floats. **Counts**, latent until an arm64 build. (L-WGJOKQOQQFJ2IAEV)
+- **Float contraction is not pinned** in release builds: pomar compiles the program's C in GCC's default GNU mode (`-std=c99` applies only to the library, cross-target and prebuilt debug runtimes, not to a release build's runtime), where GCC fuses `a * b + c` on any target with FMA, so an arm64 build, which macOS on Apple Silicon is, would differ from x86-64 in the sim's trig polynomials and the campaign's distances; that matters for the cross-host hash check and any lockstep or replay, not for host-authoritative snapshots (D-HIF5COZLUTITDA4D). *Toolchain (language)*; Rust does not contract floats. **Counts**, latent until an arm64 build. (L-WGJOKQOQQFJ2IAEV)
 - *Our design, no language weight:* L-6JUZWPG7GIBFD742, L-2PRYT3LOLVGLOTUM, L-64ZGT6IKAA4TAI7C, L-WOHG5J7H6X2YY4HE, L-PZYOGZD4NCFPK4H3.
 
 ### Performance
@@ -87,7 +87,7 @@ The thin margins are design: an order's delay is the sum of its stages (L-PZYOGZ
 
 ## What Rust would change
 
-**Better.** UDP, flush, swap, tuples and strict decoding come with it, and CEL crates exist (L-MHF2K35BZTR73L4Y). Later needs (audio, compression, platform services) would be crates, not shims. Data races are refused at compile time, and there is no silent statement split. A thread can make its own memory and threads, with no setup layer from main. The compiler is mature, with many maintainers.
+**Better.** UDP, flush, swap, tuples and strict decoding come with it, and CEL crates exist (L-MHF2K35BZTR73L4Y). Later needs (audio, compression, platform services) would be crates, not shims. Data races are refused at compile time, and there is no silent statement split. A thread can make its own memory and threads, with no setup layer from main. Floats are not contracted, so no flag is needed before an arm64 build (L-WGJOKQOQQFJ2IAEV). The compiler is mature, with many maintainers.
 
 **Worse.** Builds of seconds rather than milliseconds (expected, not measured), so the 0.14 s restart would likely go. Overflow wraps silently in release by default. C interop needs build scripts. The borrow checker has its own rounds. It would not fix the trig divergence, signals or file-named JSON errors (L-IZZOOWSF6KHSDAI6, L-MHF2K35BZTR73L4Y).
 

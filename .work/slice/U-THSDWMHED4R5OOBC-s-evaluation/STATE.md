@@ -36,7 +36,7 @@ Evaluation merged (e75384a). Three Opus validators check all 55 learnings agains
 - Criterion 4 is the owner's to confirm: the verdict (keep pomar), its reasons and the risks that would change it come first, phone-sized
 - Criterion 5 holds: the findings not yet learnings are recorded on their dimensions with attribution: L-QOMVWHCSGFUU5BKG (correctness, language), L-SZ53P3KWBO5EP66F (toolchain, library), L-IZZOOWSF6KHSDAI6 (correctness, library), L-MHF2K35BZTR73L4Y (friction, library), L-SYBFOU4YDMT7VOOW (toolchain, language)
 - Review fix round: thread allocation restated after L-YIIHWFQG5A7WSGL2's correction; the statement split narrowed to - and & (searched: no line starts with -, the & lines are call arguments); std's BinaryHeap acknowledged; a races bullet added; Rust's release overflow wrap and build-time expectation corrected; verdict risks given triggers; switching cost counted (11,510 lines of pomar, 179 of C); L-GDSGKC43TNDNTCXZ and L-2WBD3TEPZOA4AU25 attributions corrected
-- All 55 learnings validated at the owner's ask by three Opus validators against the code, pomar 0.1.2's source and spec, gate.jsonl and closed units, with small programs for language claims: 34 hold, 21 corrected in place (figures, attributions, mechanisms), none stale. The doc follows: release checks cost 1 to 7 % (not 10 to 13: --unchecked drops only overflow and conversion checks), 4 threads buy the median tick (3.2x) but not the p99 tail (1.2x, noisy), float contraction is live in GCC's default mode (latent until arm64), read_file fails NotFound on procfs, the arena's lazy commit is the library's.
+- All 55 learnings validated at the owner's ask by three Opus validators against the code, pomar 0.1.2's source and spec, gate.jsonl and closed units, with small programs for language claims: 32 hold, 23 corrected in place (batches of 7, 6 and 10) (figures, attributions, mechanisms), none stale. The doc follows: release checks cost 1 to 7 % (not 10 to 13: --unchecked drops only overflow and conversion checks), 4 threads buy the median tick (3.2x) but not the p99 tail (1.2x, noisy), float contraction is live in GCC's default mode (latent until arm64), read_file fails NotFound on procfs, the arena's lazy commit is the library's.
 
 ## Harvest
 <!-- Candidates found along the way. Finalize promotes or drops every unchecked item:
@@ -52,7 +52,7 @@ Evaluation merged (e75384a). Three Opus validators check all 55 learnings agains
 - [ ] backlog: find what holds the 4-thread sim's p99 tail (3.49 ms at 0c54d3c against about 1.45 ms at s-battle-sim; five repeats spread 1.99 to 4.29 ms); within the 8 ms bar
 - [ ] backlog: pin float contraction off (-ffp-contract=off or equivalent through pomar's build) before any arm64 build, since GCC's default GNU mode fuses multiply-adds where FMA exists and the sim must match across hosts (L-WGJOKQOQQFJ2IAEV)
 - [ ] backlog: the battle save holds no formation orders or avatars, which now carry state across ticks (L-WOHG5J7H6X2YY4HE); save and resume must hold them before a hosted session resumes a battle
-- [ ] process: darg-pomar L-3N4AVYYDKHPOP5PS says pomar's C build is ISO mode, false for program code in 0.1.2; it is the owner's other repo, so it is reported, not edited
+- [ ] process: darg-pomar L-3N4AVYYDKHPOP5PS says pomar's C build is ISO mode, false for program code and, in a release build, for the runtime too (only the library, cross-target and prebuilt debug runtimes get -std=c99); it is the owner's other repo, so it is reported, not edited
 
 ## Log
 - 2026-12-19 initialized
@@ -63,3 +63,4 @@ Evaluation merged (e75384a). Three Opus validators check all 55 learnings agains
 - 2026-12-19 fixed the independent review's findings in docs/m0-evaluation.md and its learnings, after merging main
 - 2026-12-19 fixed the verifier's low findings: gate sources per row, triggers that can fire, attributions restored, macOS watched
 - 2026-12-19 Learnings validated (three batches merged on branch learnings-validation), doc and a code comment corrected to match
+- 2026-12-19 Wording fixes from the verifiers: float contraction named in the summary, the runtime's compile mode, the mark errors, the counts and six nits
