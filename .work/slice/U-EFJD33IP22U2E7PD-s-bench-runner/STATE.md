@@ -1,17 +1,17 @@
 ---
 phase: initialize
-parent: U-D4SGJOS7P47XSXXI
+parent: U-XXRNP3EOL6VJ6M6X
 owner:
   - BR
   - claude
 created: 2026-12-19
 success_criteria:
-  - "A bench reports p50 and p99 from a stated number of repeated runs on each host"
-  - "A run is noisy by a stated rule (a CPU load threshold or a coefficient-of-variation limit), and a noisy run is voided and reported as such"
-  - "A run waits for low CPU load up to a timeout before it starts"
-  - "Each run records the commit, the host, the load and the build mode"
-  - "The sim mode runs as agent1@deb19.lan over ssh, with no -march=native in binaries sent to deb19"
-  - "Findings are recorded as learnings on the evaluation dimensions (toolchain, friction, FFI, correctness, performance), each attributed to the language, a library or our design"
+  - A bench reports p50 and p99 from a stated number of repeated runs on each host
+  - A run is noisy by a stated rule (a CPU load threshold or a coefficient-of-variation limit), and a noisy run is voided and reported as such
+  - A run waits for low CPU load up to a timeout before it starts
+  - Each run records the commit, the host, the load and the build mode
+  - The sim mode runs as agent1@deb19.lan over ssh, with no -march=native in binaries sent to deb19
+  - Findings are recorded as learnings on the evaluation dimensions (toolchain, friction, FFI, correctness, performance), each attributed to the language, a library or our design
 ---
 
 # slice/s-bench-runner
@@ -43,3 +43,4 @@ gpc21 is shared and loaded, so its numbers are only trusted through the quiet-ho
 
 ## Log
 - 2026-12-19 initialized
+- 2026-12-19 rescoped slice/s-bench-runner → slice/s-bench-runner (parent U-D4SGJOS7P47XSXXI → U-XXRNP3EOL6VJ6M6X)

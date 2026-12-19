@@ -1,13 +1,13 @@
 ---
-phase: initialize
+phase: finalize
 parent: U-CU3XTACESHQUN24O
 owner:
   - BR
   - claude
 created: 2026-12-19
 success_criteria:
-  - "Both slices of the foundation are integrated"
-  - "An empty skeleton of core, server and client builds for Windows as well as Linux, and every spike builds, checks and benches through the foundation"
+  - Both slices of the foundation are integrated
+  - An empty skeleton of core, server and client builds for Windows as well as Linux, and every spike builds, checks and benches through the foundation
 ---
 
 # wave/foundation
@@ -39,3 +39,4 @@ The spikes' numbers are only comparable if they share one toolchain and one runn
 
 ## Log
 - 2026-12-19 initialized
+- 2026-12-19 phase initialize → finalize

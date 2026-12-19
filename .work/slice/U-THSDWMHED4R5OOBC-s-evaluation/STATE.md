@@ -1,16 +1,16 @@
 ---
 phase: initialize
-parent: U-X2R623NFC4KSJKA2
+parent: U-CU3XTACESHQUN24O
 owner:
   - BR
   - claude
 created: 2026-12-19
 success_criteria:
-  - "The evaluation compares toolchain, friction, FFI, correctness and performance"
-  - "Every finding is attributed to the language, a library or our design, and a cost counts against pomar only if Rust would avoid it"
-  - "It is drawn from the slices' learnings and from darg's existing pomar learnings, not written from memory"
-  - "The owner can read it and make the exit call"
-  - "Findings are recorded as learnings on the evaluation dimensions (toolchain, friction, FFI, correctness, performance), each attributed to the language, a library or our design"
+  - The evaluation compares toolchain, friction, FFI, correctness and performance
+  - Every finding is attributed to the language, a library or our design, and a cost counts against pomar only if Rust would avoid it
+  - It is drawn from the slices' learnings and from darg's existing pomar learnings, not written from memory
+  - The owner can read it and make the exit call
+  - Findings are recorded as learnings on the evaluation dimensions (toolchain, friction, FFI, correctness, performance), each attributed to the language, a library or our design
 ---
 
 # slice/s-evaluation
@@ -42,3 +42,4 @@ The gate judges only failures the language causes (D-YYKSCS6TKRTJYGEJ). Where Ru
 
 ## Log
 - 2026-12-19 initialized
+- 2026-12-19 rescoped slice/s-evaluation → slice/s-evaluation (parent U-X2R623NFC4KSJKA2 → U-CU3XTACESHQUN24O)

@@ -1,15 +1,15 @@
 ---
 phase: initialize
-parent: U-D4SGJOS7P47XSXXI
+parent: U-CU3XTACESHQUN24O
 owner:
   - BR
   - claude
 created: 2026-12-19
 success_criteria:
-  - "A fresh checkout builds and runs an empty core, server and client through mise tasks with pinned tool versions"
-  - "The same empty skeleton builds for Windows"
-  - "The static-analysis gate runs in the hooks and fails on a seeded defect"
-  - "Findings are recorded as learnings on the evaluation dimensions (toolchain, friction, FFI, correctness, performance), each attributed to the language, a library or our design"
+  - A fresh checkout builds and runs an empty core, server and client through mise tasks with pinned tool versions
+  - The same empty skeleton builds for Windows
+  - The static-analysis gate runs in the hooks and fails on a seeded defect
+  - Findings are recorded as learnings on the evaluation dimensions (toolchain, friction, FFI, correctness, performance), each attributed to the language, a library or our design
 ---
 
 # slice/s-toolchain
@@ -41,3 +41,4 @@ The pillars require static analysis to gate every commit. darg-pomar's toolchain
 
 ## Log
 - 2026-12-19 initialized
+- 2026-12-19 rescoped slice/s-toolchain → slice/s-toolchain (parent U-D4SGJOS7P47XSXXI → U-CU3XTACESHQUN24O)
