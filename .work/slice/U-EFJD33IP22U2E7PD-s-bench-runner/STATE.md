@@ -52,3 +52,4 @@ Reviewer checks the runner; the render bench registers itself in content/bench/b
 - 2026-12-19 rescoped slice/s-bench-runner → slice/s-bench-runner (parent U-D4SGJOS7P47XSXXI → U-XXRNP3EOL6VJ6M6X)
 - 2026-12-19 phase initialize → execute
 - 2026-12-19 gate runner written in pomar: bench/runner, content/bench (hosts, benches), mise bench:gate
+- 2026-12-19 review round: rebased on main; gates, env and per-bench noise limits in content; content validated as names; render and campaign benches registered
