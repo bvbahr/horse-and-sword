@@ -83,6 +83,7 @@ The owner checks turd1 by hand (criterion 3) and chooses the gate's camera path,
   - windows.yml cannot run from this host. The lead dispatches it.
 - **turd1, criterion 3.** Open. The owner checks it by hand.
 - Windows: workflow run 50540042361 on the branch (ea6aada) passed, including the client's single-player run of render_gate (host thread, Winsock, the Windows pacer, the stop): https://github.com/bvbahr/horse-and-sword/actions/runs/50540042361. The independent review's fix round was verified: every fix holds.
+- A 1,000-agent crush (content/battle/scenarios/crush_1k.json, render scenario crush_1k on the crush_close path) for the owner's turd1 check. On gpc21 it drew at frame 0.21 / 0.39 ms, then the client panicked at client/bench.pmr:103 (allocation failed: setup is full): the bench keeps every frame's sample, and fast frames over the real-time path made 253,222 of them.
 
 ## Harvest
 - [ ] learning (language, friction): a thread pomar spawns runs a plain `*fn`, and that function cannot be `#alloc`. So the host thread can neither make arenas nor spawn the sim's Runner workers.
