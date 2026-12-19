@@ -44,3 +44,4 @@ The owner's kickoff answers are recorded as decisions (`dp find`). The code and 
 - 2026-12-19 phase initialize → execute
 - 2026-12-19 Recorded the owner's kickoff answers as decisions.
 - 2026-12-19 drive: started M0 (milestone and s-toolchain to execute)
+- 2026-12-19 drive: delivered s-toolchain (both CI platforms green); core-spikes next
