@@ -84,6 +84,15 @@ The owner checks turd1 by hand (criterion 3) and chooses the gate's camera path,
 - **turd1, criterion 3.** Open. The owner checks it by hand.
 - Windows: workflow run 50540042361 on the branch (ea6aada) passed, including the client's single-player run of render_gate (host thread, Winsock, the Windows pacer, the stop): https://github.com/bvbahr/horse-and-sword/actions/runs/50540042361. The independent review's fix round was verified: every fix holds.
 - A 1,000-agent crush (content/battle/scenarios/crush_1k.json, render scenario crush_1k on the crush_close path) for the owner's turd1 check. On gpc21 it drew at frame 0.21 / 0.39 ms, then the client panicked at client/bench.pmr:103 (allocation failed: setup is full): the bench keeps every frame's sample, and fast frames over the real-time path made 253,222 of them.
+- **Bench memory bounded; the crush_1k panic fixed.** A bench no longer keeps a sample per frame. Each frame is counted into fixed-size histograms (core/stats/histogram.pmr) when it is final, and the stage holds only the GPU_LAG + 1 frames whose times are still arriving. Memory is the same for 200 frames or 250,000.
+  - Why a histogram: real-time frames come as fast as the machine draws, so no frame count can be fixed beforehand, and a refusal beyond a stated rate would stop a run the owner means to leave going. The count and the worst are exact. Percentiles are the bottom of a bucket, 256 buckets to each power of two, so at most 0.4 % under the true value, finer than the two decimals of a millisecond the report prints. The report format and benches.json are unchanged.
+  - Play mode records nothing for a report: the host's job says `measure`, and the host's, the client's decode and the view clock's histograms are empty then. Only bench mode fills them. The decode time of a dropped datagram now counts toward the snapshot being taken in.
+  - Check on gpc21 (release, offscreen, `client-fix`):
+    - `--scenario crush_1k --bench` ran to the end: 254,491 frames, p50 0.21 / p99 0.36 ms, in 64 s; peak RSS 119 MB. Load1 was 0.70 before and 1.05 after.
+    - `--scenario render_bench --bench`: p50 0.57 / p99 0.96 ms against 0.57 / 0.94 ms for the build before the fix, with the same tier lines, frame counts and most-blocks line. Load1 0.57.
+    - `--scenario render_gate_crush --bench`, three runs alternated with the pre-fix build at load1 1.3–1.5 (5- and 15-minute loads still 9–13 from others' earlier work): fixed 0.92 / 1.48 and 0.92 / 1.49 ms, pre-fix 0.92 / 1.48 ms. That matches the recorded 0.92 / 1.48. A first run at load1 5 to 20 gave 1.15–1.46 / 1.84–4.06 ms for both builds alike, so the host's load moved it, not the change.
+    - Play mode `--scenario crush_1k --frames N`, peak RSS by `/usr/bin/time -v`: 117,120 kB at 2,000 frames and 117,216 kB at 20,000. It does not grow with frames.
+  - `mise run check` and `mise run smoke` pass.
 
 ## Harvest
 - [ ] learning (language, friction): a thread pomar spawns runs a plain `*fn`, and that function cannot be `#alloc`. So the host thread can neither make arenas nor spawn the sim's Runner workers.
@@ -99,9 +108,9 @@ The owner checks turd1 by hand (criterion 3) and chooses the gate's camera path,
 - [ ] backlog: snapshot Client.receive (core/net/snapshot.pmr:430-436) writes into history before it checks reader.failed, so a malformed datagram corrupts an older tick.
 - [ ] backlog (nits):
   - HOST_SILENT_S belongs in net.json.
-  - Bench-only arrays (samples, decode times, clock corrections) grow for ever in play.
-  - stage.pmr sizes the samples for fixed steps.
-  - The decode time of dropped datagrams is not counted.
+  - [x] Bench-only arrays (samples, decode times, clock corrections) grow for ever in play.
+  - [x] stage.pmr sizes the samples for fixed steps.
+  - [x] The decode time of dropped datagrams is not counted.
 - [ ] backlog (owner's call): a fallen horseman is drawn as a lone lying person (content/render/units.json:6), and the horse vanishes.
 - [ ] decision (owner): which camera path the gate stands on. battle_tour is the criterion's path; crush_close is made for the crush.
 - [ ] decision: render scenarios name their feed ("army" or "battle"), and sides, camera paths and unit dress are render content of their own.
@@ -117,3 +126,4 @@ The owner checks turd1 by hand (criterion 3) and chooses the gate's camera path,
 - 2026-12-19 fix round: smoke and the Windows workflow run the hosted battle for 60 frames
 - 2026-12-19 fix round: a camera path made for the crush (crush_close) and its bench render-gate-crush
 - 2026-12-19 render-gate-crush taken on gpc21: within; Evidence corrected on the shape and the loads; the review's findings harvested
+- 2026-12-19 fix round: bench figures are counted into histograms, so a long or fast run keeps no per-frame memory
