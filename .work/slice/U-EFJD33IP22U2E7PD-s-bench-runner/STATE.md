@@ -1,5 +1,5 @@
 ---
-phase: initialize
+phase: execute
 parent: U-XXRNP3EOL6VJ6M6X
 owner:
   - BR
@@ -27,8 +27,7 @@ Out: The benches' content (each spike owns its bench) and per-merge runs.
 gpc21 is shared and loaded, so its numbers are only trusted through the quiet-host runner. deb19 is quiet and low-end, with four threads and no -march=native so the binary runs there.
 
 ## Next
-<!-- The cursor of the unit being worked: what is about to happen, and for a held unit the reason first.
-     Rewrite it freely. A unit with open children keeps none: its present is its children. -->
+Coder subagent builds the bench runner on a worktree branch
 
 ## Evidence
 <!-- Proof against success_criteria: test runs, commits, measurements. -->
@@ -44,3 +43,4 @@ gpc21 is shared and loaded, so its numbers are only trusted through the quiet-ho
 ## Log
 - 2026-12-19 initialized
 - 2026-12-19 rescoped slice/s-bench-runner → slice/s-bench-runner (parent U-D4SGJOS7P47XSXXI → U-XXRNP3EOL6VJ6M6X)
+- 2026-12-19 phase initialize → execute
