@@ -1,5 +1,5 @@
 ---
-status: proposed
+status: accepted
 date: 2026-12-19
 read_if:
   - you are changing the rule language, its types or error semantics
@@ -20,6 +20,8 @@ Keep a restricted CEL: CEL's grammar, precedence and error semantics, with delib
 
 ## Why
 Familiar semantics keep mod rules checkable and deterministic, and a small typed subset compiled at load to bytecode ran 16x past the throughput gate and let content validation reject bad rules with file, place and reason. Every deviation removes something a campaign rule did not need.
+
+The owner chose this over a one-day comparison with a CEL library (2026-12-19), accepting that we maintain the evaluator and that its departures from CEL show to modders who know CEL.
 
 ## Consequences
 Status is proposed: the owner has an open question, whether to also measure an existing Rust CEL crate behind our own C wrapper against this subset, before the choice is final. Until that comparison is made, the evaluator is ours to maintain, and widening the subset is a change to it.
