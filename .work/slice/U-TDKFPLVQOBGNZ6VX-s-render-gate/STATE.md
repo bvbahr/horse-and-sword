@@ -65,6 +65,9 @@ The owner checks turd1 by hand (criterion 3), then finalize.
   - On unix it is os::sleep as before.
   - `pomar build client --target windows-x64` compiled c/pace_windows.c under zig. It stopped only at linking SDL3, which this host lacks.
   - It has not run on Windows here.
+- **Hosted path under check.** `mise run smoke` and the Windows workflow's client step now also run `client --scenario render_gate --frames 60`.
+  - Under llvmpipe here that takes about 2 s, and it passed in smoke.
+  - windows.yml cannot run from this host. The lead dispatches it.
 - **turd1, criterion 3.** Open. The owner checks it by hand.
 
 ## Harvest
@@ -86,3 +89,4 @@ The owner checks turd1 by hand (criterion 3), then finalize.
 - 2026-12-19 gate taken on gpc21: render-gate and render-gate-full within
 - 2026-12-19 fix round: the view clock slews toward the host clock instead of jumping with each snapshot
 - 2026-12-19 fix round: the host waits on a fine timer on Windows
+- 2026-12-19 fix round: smoke and the Windows workflow run the hosted battle for 60 frames
