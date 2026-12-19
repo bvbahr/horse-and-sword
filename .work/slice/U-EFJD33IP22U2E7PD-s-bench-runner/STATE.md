@@ -1,5 +1,5 @@
 ---
-phase: execute
+phase: finalize
 parent: U-XXRNP3EOL6VJ6M6X
 owner:
   - BR
@@ -42,11 +42,11 @@ Reviewer checks the runner; the render bench registers itself in content/bench/b
      - [ ] backlog: …    → record backlog
      - [ ] process: …    → retrospective (change the process, or drop it)
 -->
-- [ ] learning: friction, our design: a 5-repeat 4-thread run of the crush on deb19 (4 cores) shows one repeat in about three with a p50 25 percent over the rest (0.84-0.89 against 0.69 ms), where the 1-thread run spreads 0.3 percent; four threads leave no core for ssh and the system, so the sim gate's noise is the host's load by design, and the noise metric is p50 (p99 of 600 ticks is bimodal on its own, 2.0-3.5 ms)
-- [ ] learning: correctness, our design: the 1-minute load average includes the bench's own load (0.25 to 0.56 over a 4-thread run), so a quiet-host rule can judge it only before the run; after the run it is recorded, and noise is judged by the spread of the repeats
-- [ ] learning: toolchain, pomar: std/process, std/json, std/flag and std/os were enough for the whole runner (ssh and scp as plain argv, waitfor spawned, JSON read through core/content/reader and records written with json::encode), so the runner is pomar; gaps were small: no Reader.texts (added to core/content/reader.pmr), Output.capture needs two allocators, a flag set stops at the first positional so flags go before the host
-- [ ] decision: bench results append to the committed bench/results/gate.jsonl, because the trend across commits is the record the periodic gate exists for; raw output stays under /scratch/<user>/horse-and-sword/<hash>/gate/raw; .gitattributes marks it merge=union, and each record cites the commit it ran on, so integration must keep those commits: merge, never squash or rebase
-- [ ] decision: the noise limit is per bench (cv_max in benches.json): 0.15 for the four-thread crush because four threads on four cores leave nothing for ssh and the system, 0.05 to 0.1 elsewhere; a miss of a bar is always recorded as over, noisy or not, so a loose limit cannot hide a regression
+- [x] learning: friction, our design: a 5-repeat 4-thread run of the crush on deb19 (4 cores) shows one repeat in about three with a p50 25 percent over the rest (0.84-0.89 against 0.69 ms), where the 1-thread run spreads 0.3 percent; four threads leave no core for ssh and the system, so the sim gate's noise is the host's load by design, and the noise metric is p50 (p99 of 600 ticks is bimodal on its own, 2.0-3.5 ms)
+- [x] learning: correctness, our design: the 1-minute load average includes the bench's own load (0.25 to 0.56 over a 4-thread run), so a quiet-host rule can judge it only before the run; after the run it is recorded, and noise is judged by the spread of the repeats
+- [x] learning: toolchain, pomar: std/process, std/json, std/flag and std/os were enough for the whole runner (ssh and scp as plain argv, waitfor spawned, JSON read through core/content/reader and records written with json::encode), so the runner is pomar; gaps were small: no Reader.texts (added to core/content/reader.pmr), Output.capture needs two allocators, a flag set stops at the first positional so flags go before the host
+- [x] decision: bench results append to the committed bench/results/gate.jsonl, because the trend across commits is the record the periodic gate exists for; raw output stays under /scratch/<user>/horse-and-sword/<hash>/gate/raw; .gitattributes marks it merge=union, and each record cites the commit it ran on, so integration must keep those commits: merge, never squash or rebase
+- [x] decision: the noise limit is per bench (cv_max in benches.json): 0.15 for the four-thread crush because four threads on four cores leave nothing for ssh and the system, 0.05 to 0.1 elsewhere; a miss of a bar is always recorded as over, noisy or not, so a loose limit cannot hide a regression
 
 ## Log
 - 2026-12-19 initialized
@@ -54,3 +54,4 @@ Reviewer checks the runner; the render bench registers itself in content/bench/b
 - 2026-12-19 phase initialize → execute
 - 2026-12-19 gate runner written in pomar: bench/runner, content/bench (hosts, benches), mise bench:gate
 - 2026-12-19 review round: rebased on main; gates, env and per-bench noise limits in content; content validated as names; render and campaign benches registered
+- 2026-12-19 phase execute → finalize

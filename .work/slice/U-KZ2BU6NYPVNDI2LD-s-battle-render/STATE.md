@@ -27,7 +27,7 @@ Out: Final art, the real sim and the host-server load, which s-render-gate adds.
 The art is rigid blocks (D-OAAYNJPTJ2CBZS4Z), so instancing is the starting point. On mork's reference machine posing 300 humanoids cost 2.4 ms of CPU and drawing them 5.6 ms of GPU, so thousands need LOD.
 
 ## Next
-Awaiting the owner's body-plan and look calls on the dert sheet gpc21:/opt/coding/share/horse-and-sword/drive-calls/2026-12-19/drive-calls.ask.json; then rerun `mise run bench:render` on the quiet-host runner once s-bench-runner has it (criterion 1 is provisional until then)
+Awaiting the owner's body-plan and look calls on the dert sheet gpc21:/opt/coding/share/horse-and-sword/drive-calls/2026-12-19/drive-calls.ask.json
 
 ## Evidence
 <!-- Proof against success_criteria: test runs, commits, measurements. -->
@@ -43,6 +43,7 @@ Awaiting the owner's body-plan and look calls on the dert sheet gpc21:/opt/codin
 - A GL error after the renderer opens or in the first frame stops the client naming the step; the multisampled frame resolves into a target of its own format, so the copy to the window works whatever format the window has
 - Shots every 4 s of the path: /scratch/agent2/horse-and-sword/U-KZ2BU6NYPVNDI2LD/shots/
 - `mise run check` and `mise run smoke` (llvmpipe under xvfb) pass
+- Quiet-host render gate: bench render-tiered through the runner on gpc21, recorded in bench/results/gate.jsonl at commit 0c54d3c, status within, 5 repeats, no retries. Load1 0.43 before (limit 2.0), GPU 0 % busy, 219 MiB VRAM, no compute apps. Frame p50 0.56 ms (repeats 0.56-0.57) and p99 0.94 ms (worst repeat 1.00) against p50 <= 16.67 and p99 <= 33.3 ms. Criterion 1 holds on the quiet-host runner.
 
 ## Harvest
 <!-- Candidates found along the way. Finalize promotes or drops every unchecked item:
