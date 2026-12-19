@@ -1,5 +1,5 @@
 ---
-phase: initialize
+phase: execute
 parent: U-CU3XTACESHQUN24O
 owner:
   - BR
@@ -26,7 +26,7 @@ Out: New measurements: it only reads what the spikes produced.
 The gate judges only failures the language causes (D-YYKSCS6TKRTJYGEJ). A missing library counts against pomar only if this game needs it within M0 and Rust would provide it: CEL, UDP and serialization do, while the missing Vulkan binding costs nothing as long as OpenGL suffices (D-QW32LQPJMJ5U6ITM).
 
 ## Next
-Starts once s-battle-render and s-render-gate have closed, since it is drawn from every slice's learnings.
+An Opus writer drafts docs/m0-evaluation.md from the learnings (branch), then an independent review, then the owner's M0 exit sheet.
 
 ## Evidence
 <!-- Proof against success_criteria: test runs, commits, measurements. -->
@@ -43,3 +43,4 @@ Starts once s-battle-render and s-render-gate have closed, since it is drawn fro
 - 2026-12-19 initialized
 - 2026-12-19 rescoped slice/s-evaluation → slice/s-evaluation (parent U-X2R623NFC4KSJKA2 → U-CU3XTACESHQUN24O)
 - 2026-12-19 owner: asked about C3 as a fallback and kept Rust as the only comparison
+- 2026-12-19 phase initialize → execute
