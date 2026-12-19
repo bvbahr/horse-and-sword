@@ -1,0 +1,537 @@
+// Checks the raw content against itself and compiles it: stats, archetypes, events, effects, rules and the scenario.
+import "std/math"
+import "../cel"
+
+// Whether the archetypes of a file move (parties) or stay (settlements).
+// Whether a scenario share is a weight in a random draw (settlements) or an exact count (parties).
+enum Amount { Weight, Count }
+
+enum Mobility { Fixed, Moving }
+
+enum ParamType { Stat, SettlementStat, Event, Double }
+
+struct Param { name: Str, type: ParamType }
+
+let ADD_STAT = [Param(name = "stat", type = ParamType.Stat), Param(name = "amount", type = ParamType.Double)]
+let SET_STAT             = [Param(name = "stat", type = ParamType.Stat), Param(name = "value", type = ParamType.Double)]
+let EMIT_EVENT           = [Param(name = "event", type = ParamType.Event)]
+let SEEK = [Param(name = "stat", type = ParamType.SettlementStat), Param(name = "radius", type = ParamType.Double)]
+let RETURN_HOME: []Param = []
+
+fn signature(mechanism: Mechanism) -> []Param {
+    return if mechanism == {
+        Mechanism.AddStat    => ADD_STAT
+        Mechanism.SetStat    => SET_STAT
+        Mechanism.EmitEvent  => EMIT_EVENT
+        Mechanism.Seek       => SEEK
+        Mechanism.ReturnHome => RETURN_HOME
+    }
+}
+
+fn mechanism_named(word: Str) -> ?Mechanism {
+    return if word == {
+        "add_stat"    => some(Mechanism.AddStat)
+        "set_stat"    => some(Mechanism.SetStat)
+        "emit_event"  => some(Mechanism.EmitEvent)
+        "seek"        => some(Mechanism.Seek)
+        "return_home" => some(Mechanism.ReturnHome)
+        else          => none
+    }
+}
+
+fn param_type_named(word: Str) -> ?ParamType {
+    return if word == {
+        "stat"            => some(ParamType.Stat)
+        "settlement_stat" => some(ParamType.SettlementStat)
+        "event"           => some(ParamType.Event)
+        "double"          => some(ParamType.Double)
+        else              => none
+    }
+}
+
+// Mechanisms that move a party only make sense in a rule about one.
+fn needs_party(mechanism: Mechanism) -> bool {
+    return mechanism == Mechanism.Seek or mechanism == Mechanism.ReturnHome
+}
+
+struct EffectDef { id: Str, mechanism: Mechanism, fixed: Map[Str, Str], params: Map[Str, Str] }
+
+// What a loader needs to report a problem and to compile an expression for one kind of rule.
+struct Loader {
+    allocator:        *mut mem::Allocator,
+    settlement_stats: Array[Stat],
+    party_stats:      Array[Stat],
+    events:           Array[Str],
+    effects:          Array[EffectDef],
+    settlement_env:   cel::Env,
+    party_env:        cel::Env,
+}
+
+fn ContentError.in_rules(at: Str, why: Str) -> ContentError {
+    return ContentError(file = "rules.json", at = at, why = why)
+}
+
+fn index_of_stat(stats: []Stat, id: Str) -> ?int {
+    for index, stat in stats {
+        if stat.id == id {
+            return some(index)
+        }
+    }
+    return none
+}
+
+fn is_word(text: Str) -> bool {
+    if text.len() == 0 {
+        return false
+    }
+    for letter in text.as_bytes() {
+        if not ((letter >= c'a' and letter <= c'z') or (letter >= c'0' and letter <= c'9') or letter == c'_') {
+            return false
+        }
+    }
+    return true
+}
+
+// Names a rule may write after `self.` or `other.` that mean something besides a stat.
+fn is_reserved(id: Str) -> bool {
+    return if id == {
+        "archetype", "traveling", "player_distance" => true
+        else => false
+    }
+}
+
+fn build_stats(raw: []StatRaw, file: Str, scope: Str, allocator: *mut mem::Allocator) -> Array[Stat] | ContentError {
+    let mut stats = Array[Stat].with_cap(mut allocator, raw.len())
+    for index, entry in raw {
+        let at = fmt(mut allocator, "${scope}[${index}]").as_str()
+        if not is_word(entry.id) or is_reserved(entry.id) {
+            return ContentError(file = file, at = at, why = fmt(mut allocator, "\"${entry.id}\" is not a usable stat name (lowercase letters, digits and _, and not archetype, traveling or player_distance)").as_str())
+        }
+        if index_of_stat(stats, entry.id) != none {
+            return ContentError(file = file, at = at, why = fmt(mut allocator, "stat \"${entry.id}\" is declared twice").as_str())
+        }
+        if not (math::is_finite(entry.min) and math::is_finite(entry.max) and math::is_finite(entry.start)) {
+            return ContentError(file = file, at = at, why = "numbers must be finite")
+        }
+        if entry.min > entry.start or entry.start > entry.max {
+            return ContentError(file = file, at = at, why = "start must lie between min and max")
+        }
+        mut stats.push(mut allocator, Stat(id = entry.id, start = entry.start, min = entry.min, max = entry.max))
+    }
+    return stats
+}
+
+fn build_archetypes(
+    raw:       []ArchetypeRaw,
+    stats:     []Stat,
+    file:      Str,
+    mobility:  Mobility,
+    allocator: *mut mem::Allocator,
+) -> Array[Archetype] | ContentError {
+    let mut archetypes = Array[Archetype].with_cap(mut allocator, raw.len())
+    for index, entry in raw {
+        let at = fmt(mut allocator, "[${index}] \"${entry.id}\"").as_str()
+        if not is_word(entry.id) {
+            return ContentError(file = file, at = at, why = "an archetype id is lowercase letters, digits and _")
+        }
+        for earlier in archetypes {
+            if earlier.id == entry.id {
+                return ContentError(file = file, at = at, why = "the id is used twice")
+            }
+        }
+        let speed = if let given = entry.speed then given else 0.0
+        if mobility == Mobility.Moving and (speed <= 0.0 or not math::is_finite(speed)) {
+            return ContentError(file = file, at = at, why = "a party needs a speed above 0 (map units a day)")
+        }
+        if mobility == Mobility.Fixed and entry.speed != none {
+            return ContentError(file = file, at = at, why = "a settlement does not move, so it has no speed")
+        }
+        let mut row: Array[f64] = stats.iter().map_into_array(mut allocator, { stat => stat.start })
+        for key, value in entry.stats {
+            let slot = index_of_stat(stats, key) orelse return ContentError(
+                file = file,
+                at   = at,
+                why  = fmt(mut allocator, "stats.${key}: there is no stat \"${key}\" (see stats.json)").as_str(),
+            )
+            if value < stats[slot].min or value > stats[slot].max {
+                return ContentError(file = file, at = at, why = fmt(mut allocator, "stats.${key}: ${value} is outside ${stats[slot].min}..${stats[slot].max}").as_str())
+            }
+            set row[slot] = value
+        }
+        mut archetypes.push(mut allocator, Archetype(id = entry.id, stats = row, speed = speed))
+    }
+    return archetypes
+}
+
+fn build_events(raw: []Str, allocator: *mut mem::Allocator) -> Array[Str] | ContentError {
+    let mut events = Array[Str].with_cap(mut allocator, raw.len())
+    for index, name in raw {
+        if not is_word(name) {
+            return ContentError(file = "events.json", at = fmt(mut allocator, "[${index}]").as_str(), why = "an event name is lowercase letters, digits and _")
+        }
+        if events.contains(name) {
+            return ContentError(file = "events.json", at = fmt(mut allocator, "[${index}]").as_str(), why = fmt(mut allocator, "\"${name}\" is listed twice").as_str())
+        }
+        mut events.push(mut allocator, name)
+    }
+    return events
+}
+
+fn build_effects(raw: []EffectDefRaw, allocator: *mut mem::Allocator) -> Array[EffectDef] | ContentError {
+    let file = "effects.json"
+    let mut effects = Array[EffectDef].with_cap(mut allocator, raw.len())
+    for index, entry in raw {
+        let at = fmt(mut allocator, "[${index}] \"${entry.id}\"").as_str()
+        for earlier in effects {
+            if earlier.id == entry.id {
+                return ContentError(file = file, at = at, why = "the id is used twice")
+            }
+        }
+        let mechanism = mechanism_named(entry.mechanism) orelse return ContentError(
+            file = file,
+            at   = at,
+            why  = fmt(mut allocator, "no mechanism \"${entry.mechanism}\" (there are add_stat, set_stat, emit_event, seek and return_home)").as_str(),
+        )
+        let fixed = if let given = entry.fixed then given else Map[Str, Str].with_cap(mut allocator, 1)
+        for param in signature(mechanism) {
+            let is_fixed = fixed.has(param.name)
+            let is_free  = entry.params.has(param.name)
+            if is_fixed == is_free {
+                return ContentError(file = file, at = at, why = fmt(mut allocator, "${entry.mechanism} takes \"${param.name}\": give it in exactly one of fixed and params").as_str())
+            }
+            if is_free {
+                let word     = entry.params[param.name]
+                let declared = param_type_named(word) orelse return ContentError(
+                    file = file,
+                    at   = at,
+                    why  = fmt(mut allocator, "params.${param.name}: no type \"${word}\" (there are stat, settlement_stat, event and double)").as_str(),
+                )
+                if declared != param.type {
+                    return ContentError(file = file, at = at, why = fmt(mut allocator, "params.${param.name}: ${entry.mechanism} wants a ${type_word(param.type)}, not a ${word}").as_str())
+                }
+            }
+        }
+        if fixed.len() + entry.params.len() != signature(mechanism).len() {
+            return ContentError(file = file, at = at, why = fmt(mut allocator, "${entry.mechanism} takes ${signature(mechanism).len()} arguments, fixed and params name ${fixed.len() + entry.params.len()}").as_str())
+        }
+        mut effects.push(mut allocator, EffectDef(id = entry.id, mechanism = mechanism, fixed = fixed, params = entry.params))
+    }
+    return effects
+}
+
+fn type_word(type: ParamType) -> Str {
+    return if type == {
+        ParamType.Stat           => "stat"
+        ParamType.SettlementStat => "settlement_stat"
+        ParamType.Event          => "event"
+        ParamType.Double         => "double"
+    }
+}
+
+fn variable(allocator: *mut mem::Allocator, scope: Str, id: Str) -> Str {
+    return fmt(mut allocator, "${scope}.${id}").as_str()
+}
+
+// The names an expression of a rule about `kind` may use. A party rule also sees the settlement it is at as `other`.
+fn build_env(
+    kind:        Kind,
+    stats:       []Stat,
+    place_stats: []Stat,
+    names:       Map[Str, int],
+    allocator:   *mut mem::Allocator,
+) -> cel::Env {
+    let mut env = cel::Env.with_cap(mut allocator, 64, names.len())
+    for name, id in names {
+        mut env.names.put(mut allocator, name, id)
+    }
+    for slot, stat in stats {
+        mut env.variables.put(mut allocator, variable(mut allocator, "self", stat.id), cel::Variable(source = cel::Source.Subject, slot = slot, type = cel::Type.Double))
+    }
+    let extra = cel::Source.Extra
+    mut env.variables.put(mut allocator, "world.day", cel::Variable(source = extra, slot = int(Extra.Day), type = cel::Type.Int))
+    mut env.variables.put(mut allocator, "self.archetype", cel::Variable(source = extra, slot = int(Extra.Archetype), type = cel::Type.Name))
+    if kind == Kind.Party {
+        for slot, stat in place_stats {
+            mut env.variables.put(mut allocator, variable(mut allocator, "other", stat.id), cel::Variable(source = cel::Source.Other, slot = slot, type = cel::Type.Double))
+        }
+        mut env.variables.put(mut allocator, "self.traveling", cel::Variable(source = extra, slot = int(Extra.Traveling), type = cel::Type.Bool))
+        mut env.variables.put(mut allocator, "self.player_distance", cel::Variable(source = extra, slot = int(Extra.PlayerDistance), type = cel::Type.Double))
+        mut env.variables.put(mut allocator, "other.archetype", cel::Variable(source = extra, slot = int(Extra.PlaceArchetype), type = cel::Type.Name))
+    }
+    return env
+}
+
+fn compile_expression(
+    loader: *mut Loader,
+    kind:   Kind,
+    source: Str,
+    type:   cel::Type,
+    at:     Str,
+) -> cel::Program | ContentError {
+    let env = if kind == Kind.Party then &loader.party_env else &loader.settlement_env
+    return cel::compile(env, source, type, mut loader.allocator) orelse err {
+        return ContentError(
+            file = "rules.json",
+            at   = at,
+            why  = fmt(mut loader.allocator, "${err.why}, at column ${err.at + 1} of \"${source}\"").as_str(),
+        )
+    }
+}
+
+struct StatRef { target: Target, slot: int }
+
+// A stat reference is `self.name`, or `other.name` for the settlement a party is at.
+fn resolve_stat(loader: *mut Loader, kind: Kind, text: Str, at: Str) -> StatRef | ContentError {
+    let cut = text.split_once(".") orelse return ContentError.in_rules(at, "a stat is written self.name or other.name")
+    if cut.before == "other" and kind != Kind.Party {
+        return ContentError.in_rules(at, "only a rule about a party has an other")
+    }
+    if cut.before != "self" and cut.before != "other" {
+        return ContentError.in_rules(at, "a stat is written self.name or other.name")
+    }
+    let is_self = cut.before == "self"
+    let stats   = if is_self and kind == Kind.Party then loader.party_stats else loader.settlement_stats
+    let slot    = index_of_stat(stats, cut.after) orelse return ContentError.in_rules(at, fmt(mut loader.allocator, "no stat \"${cut.after}\" there").as_str())
+    return StatRef(target = if is_self then Target.Subject else Target.Other, slot = slot)
+}
+
+fn compile_effect(loader: *mut Loader, kind: Kind, use: EffectUseRaw, rule_at: Str) -> Effect | ContentError {
+    let at = fmt(mut loader.allocator, "${rule_at} effect \"${use.effect}\"").as_str()
+    let mut found: ?EffectDef = none
+    for def in loader.effects {
+        if def.id == use.effect {
+            set found = some(def)
+        }
+    }
+    let def = found orelse return ContentError.in_rules(at, "no such effect (see effects.json)")
+    if needs_party(def.mechanism) and kind != Kind.Party {
+        return ContentError.in_rules(at, "this effect moves a party, and the rule is not about one")
+    }
+    for key, _value in use.args {
+        if not def.params.has(key) {
+            return ContentError.in_rules(at, fmt(mut loader.allocator, "takes no argument \"${key}\"").as_str())
+        }
+    }
+    let mut effect = Effect(
+        mechanism = def.mechanism,
+        target    = Target.Subject,
+        stat      = 0,
+        event     = 0,
+        argument  = Array[cel::Program].with_cap(mut loader.allocator, 1),
+    )
+    for param in signature(def.mechanism) {
+        let text = if let fixed = get(&def.fixed, param.name) {
+            fixed
+        } else {
+            get(&use.args, param.name) orelse return ContentError.in_rules(
+                at,
+                fmt(mut loader.allocator, "needs the argument \"${param.name}\"").as_str(),
+            )
+        }
+        let place = fmt(mut loader.allocator, "${at} ${param.name}").as_str()
+        if param.type == {
+            ParamType.Stat => {
+                let ref           = resolve_stat(mut loader, kind, text, place) orelse return
+                set effect.target = ref.target
+                set effect.stat   = ref.slot
+            }
+            ParamType.SettlementStat => {
+                set effect.stat   = index_of_stat(loader.settlement_stats, text) orelse return ContentError.in_rules(place, fmt(mut loader.allocator, "no settlement stat \"${text}\"").as_str())
+                set effect.target = Target.Other
+            }
+            ParamType.Event  => set effect.event = loader.events.index_of(text) orelse return ContentError.in_rules(place, fmt(mut loader.allocator, "no event \"${text}\" (see events.json)").as_str())
+            ParamType.Double => {
+                let program = compile_expression(mut loader, kind, text, cel::Type.Double, place) orelse return
+                mut effect.argument.push(mut loader.allocator, program)
+            }
+        }
+    }
+    return effect
+}
+
+fn kind_named(word: Str) -> ?Kind {
+    return if word == {
+        "settlement" => some(Kind.Settlement)
+        "party"      => some(Kind.Party)
+        else         => none
+    }
+}
+
+fn cadence_named(word: Str) -> ?Cadence {
+    return if word == {
+        "daily"  => some(Cadence.Daily)
+        "bubble" => some(Cadence.Bubble)
+        else     => none
+    }
+}
+
+fn compile_rule(loader: *mut Loader, raw: RuleRaw, index: int) -> Rule | ContentError {
+    let at      = fmt(mut loader.allocator, "rules[${index}] \"${raw.id}\"").as_str()
+    let kind    = kind_named(raw.scope)      orelse return ContentError.in_rules(at, "scope is settlement or party")
+    let cadence = cadence_named(raw.cadence) orelse return ContentError.in_rules(at, "cadence is daily or bubble")
+    if cadence == Cadence.Bubble and kind != Kind.Party {
+        return ContentError.in_rules(at, "only parties react in a bubble")
+    }
+    let when = compile_expression(mut loader, kind, raw.when, cel::Type.Bool, fmt(mut loader.allocator, "${at} when").as_str()) orelse return
+    if raw.effects.len() == 0 {
+        return ContentError.in_rules(at, "a rule needs at least one effect")
+    }
+    let mut effects = Array[Effect].with_cap(mut loader.allocator, raw.effects.len())
+    for use in raw.effects {
+        let effect = compile_effect(mut loader, kind, use, at) orelse return
+        mut effects.push(mut loader.allocator, effect)
+    }
+    return Rule(id = raw.id, kind = kind, cadence = cadence, when = when, effects = effects)
+}
+
+fn build_rules(loader: *mut Loader, raw: []RuleRaw) -> Array[Rule] | ContentError {
+    let mut rules = Array[Rule].with_cap(mut loader.allocator, raw.len())
+    for index, entry in raw {
+        for earlier in rules {
+            if earlier.id == entry.id {
+                return ContentError.in_rules(fmt(mut loader.allocator, "rules[${index}] \"${entry.id}\"").as_str(), "the id is used twice")
+            }
+        }
+        let rule = compile_rule(mut loader, entry, index) orelse return
+        mut rules.push(mut loader.allocator, rule)
+    }
+    return rules
+}
+
+fn archetype_index(archetypes: []Archetype, id: Str) -> ?int {
+    for index, archetype in archetypes {
+        if archetype.id == id {
+            return some(index)
+        }
+    }
+    return none
+}
+
+// Resolves the archetype names of a scenario list; `weights` says whether a share is a weight or a count.
+fn build_shares(
+    raw:         []ShareRaw,
+    archetypes:  []Archetype,
+    amount_kind: Amount,
+    scope:       Str,
+    allocator:   *mut mem::Allocator,
+) -> Array[Share] | ContentError {
+    let file = "scenario.json"
+    let mut shares = Array[Share].with_cap(mut allocator, raw.len())
+    for index, entry in raw {
+        let at        = fmt(mut allocator, "${scope}[${index}]").as_str()
+        let archetype = archetype_index(archetypes, entry.archetype) orelse return ContentError(file = file, at = at, why = fmt(mut allocator, "no archetype \"${entry.archetype}\"").as_str())
+        let amount    = (if amount_kind == Amount.Weight {
+            entry.weight
+        } else {
+            entry.count
+        }) orelse return ContentError(file = file, at = at, why = if amount_kind == Amount.Weight {
+            "needs a weight"
+        } else {
+            "needs a count"
+        })
+        if amount <= 0 {
+            return ContentError(file = file, at = at, why = "must be above 0")
+        }
+        mut shares.push(mut allocator, Share(archetype = archetype, amount = amount))
+    }
+    if shares.len() == 0 {
+        return ContentError(file = file, at = scope, why = "needs at least one entry")
+    }
+    return shares
+}
+
+fn build_scenario(
+    raw:         ScenarioRaw,
+    settlements: []Archetype,
+    parties:     []Archetype,
+    allocator:   *mut mem::Allocator,
+) -> Scenario | ContentError {
+    let file = "scenario.json"
+    let map  = raw.map
+    if map.columns < 2 or map.rows < 2 or (map.columns * map.rows > 100000) {
+        return ContentError(file = file, at = "map", why = "columns and rows must be at least 2, and the map at most 100000 settlements")
+    }
+    if map.spacing <= 0.0 or map.jitter < 0.0 or map.jitter >= 0.5 or map.diagonal_chance < 0.0 or map.diagonal_chance > 1.0 {
+        return ContentError(file = file, at = "map", why = "spacing must be above 0, jitter in 0..0.5 and diagonal_chance in 0..1")
+    }
+    if map.road_min < 1.0 or map.road_max < map.road_min or map.seed < 0 {
+        return ContentError(file = file, at = "map", why = "road_min must be at least 1 (a road is never cheaper than its length, which the route search relies on), road_max at least road_min, and seed not negative")
+    }
+    if raw.route_capacity < map.columns + map.rows {
+        return ContentError(file = file, at = "route_capacity", why = "must be at least columns + rows, or a cross-map route does not fit")
+    }
+    if raw.day_seconds <= 0.0 or raw.bubble.radius <= 0.0 or raw.bubble.period_frames < 1 {
+        return ContentError(file = file, at = "bubble", why = "day_seconds and the radius must be above 0 and period_frames at least 1")
+    }
+    return Scenario(
+        map = graph::MapParams(
+            columns         = map.columns,
+            rows            = map.rows,
+            spacing         = map.spacing,
+            jitter          = map.jitter,
+            diagonal_chance = map.diagonal_chance,
+            road_min        = map.road_min,
+            road_max        = map.road_max,
+            seed            = map.seed,
+        ),
+        settlements          = build_shares(raw.settlements, settlements, Amount.Weight, "settlements", mut allocator) orelse return,
+        parties              = build_shares(raw.parties, parties, Amount.Count, "parties", mut allocator) orelse return,
+        route_capacity       = raw.route_capacity,
+        day_seconds          = raw.day_seconds,
+        bubble_radius        = raw.bubble.radius,
+        bubble_period_frames = raw.bubble.period_frames,
+    )
+}
+
+// The id a name has in an expression: settlement archetypes first, then party archetypes, so one table serves both.
+fn build_names(settlements: []Archetype, parties: []Archetype, allocator: *mut mem::Allocator) -> Map[Str, int] | ContentError {
+    let mut names = Map[Str, int].with_cap(mut allocator, settlements.len() + parties.len())
+    for index, archetype in settlements {
+        mut names.put(mut allocator, archetype.id, index)
+    }
+    for index, archetype in parties {
+        if names.has(archetype.id) {
+            return ContentError(file = "party_archetypes.json", at = archetype.id, why = "a settlement archetype has this id too")
+        }
+        mut names.put(mut allocator, archetype.id, settlements.len() + index)
+    }
+    return names
+}
+
+// Loads every file under `folder`; the allocator keeps all of it, so give it a lasting one.
+pub fn load(folder: Str, allocator: *mut mem::Allocator) -> Content | ContentError {
+    let stats            = read[StatsRaw](folder, "stats.json", mut allocator) orelse return
+    let settlement_stats = build_stats(stats.settlement, "stats.json", "settlement", mut allocator) orelse return
+    let party_stats      = build_stats(stats.party, "stats.json", "party", mut allocator) orelse return
+    let raw_settlements  = read[Array[ArchetypeRaw]](folder, "settlement_archetypes.json", mut allocator) orelse return
+    let settlements      = build_archetypes(raw_settlements, settlement_stats, "settlement_archetypes.json", Mobility.Fixed, mut allocator) orelse return
+    let raw_parties      = read[Array[ArchetypeRaw]](folder, "party_archetypes.json", mut allocator) orelse return
+    let parties          = build_archetypes(raw_parties, party_stats, "party_archetypes.json", Mobility.Moving, mut allocator)              orelse return
+    let names            = build_names(settlements, parties, mut allocator) orelse return
+    let raw_events       = read[Array[Str]](folder, "events.json", mut allocator) orelse return
+    let events           = build_events(raw_events, mut allocator) orelse return
+    let raw_effects      = read[Array[EffectDefRaw]](folder, "effects.json", mut allocator) orelse return
+    let effects          = build_effects(raw_effects, mut allocator) orelse return
+    let mut loader = Loader(
+        allocator        = allocator,
+        settlement_stats = settlement_stats,
+        party_stats      = party_stats,
+        events           = events,
+        effects          = effects,
+        settlement_env   = build_env(Kind.Settlement, settlement_stats, settlement_stats, names, mut allocator),
+        party_env        = build_env(Kind.Party, party_stats, settlement_stats, names, mut allocator),
+    )
+    let raw_rules    = read[Array[RuleRaw]](folder, "rules.json", mut allocator)         orelse return
+    let rules        = build_rules(&mut loader, raw_rules)                               orelse return
+    let raw_scenario = read[ScenarioRaw](folder, "scenario.json", mut allocator)         orelse return
+    let scenario     = build_scenario(raw_scenario, settlements, parties, mut allocator) orelse return
+    return Content(
+        settlement_stats      = settlement_stats,
+        party_stats           = party_stats,
+        settlement_archetypes = settlements,
+        party_archetypes      = parties,
+        events                = events,
+        rules                 = rules,
+        scenario              = scenario,
+    )
+}
