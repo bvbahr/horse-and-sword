@@ -38,6 +38,7 @@ Owner judges the look from the shots; rerun `mise run bench:render` on the quiet
 - Their cost, from the same run with `--detail full` (every agent at full, 33,000 blocks): frame 1.76 / 2.51 ms (568 / 398 fps), all in view 1.74 / 2.23 ms; pose 1.45 / 1.68 ms, upload 0.13 / 0.43 ms, GPU 0.97 / 1.09 ms. The tiers cut pose by 3.6x and GPU by 5x, but 5,000 agents need no LOD for 60 fps on this host
 - Every block size, pivot, swing and colour comes from `content/render/bodies.json` and the army's colours; a bad document stops the client naming the key (tried an unknown key, and a stride of -1.5)
 - OpenGL 4.6 core through vendor/gl: one instanced draw of a unit cube for every block, per-instance 3x4 matrix and colour, refilled each frame
+- A GL error after the renderer opens or in the first frame stops the client naming the step; the multisampled frame resolves into a target of its own format, so the copy to the window works whatever format the window has
 - Shots every 4 s of the path: /scratch/agent2/horse-and-sword/U-KZ2BU6NYPVNDI2LD/shots/
 - `mise run check` and `mise run smoke` (llvmpipe under xvfb) pass
 
@@ -65,3 +66,4 @@ Owner judges the look from the shots; rerun `mise run bench:render` on the quiet
 - 2026-12-19 phase initialize → execute
 - 2026-12-19 core/content/reader gains the reads the render needs
 - 2026-12-19 client renders the stub's 5,000 agents along the bench path; `mise run bench:render` measures it
+- 2026-12-19 GL errors fail the client; the resolve goes through a target of its own format
