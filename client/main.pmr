@@ -1,15 +1,19 @@
-// The player's window: a battle of blocky agents fed by the stub, seen along a scenario's camera path. The same
-// loop runs the render bench, at fixed steps so every run draws the same frames, and saves screenshots.
+// The player's window: a battle of blocky agents seen along a scenario's camera path. The agents are the stub's
+// army, or a battle that a host runs on a thread of this program and sends over the loopback, as single player
+// is played (D-Y2CTB5SOQUWWXMAL). The same loop runs the render bench and saves screenshots.
 import "std/flag"
 import "std/log"
 import "std/os"
+import "std/thread"
 import "std/time"
-import "std/vecmath"
 import "vendor/gl"
 import "vendor/sdl3"
 import "vendor/stb/image_write"
 import "../core/game"
 import "../core/content/reader"
+import "../core/net/content" as net_content
+import "../core/net/serve"
+import "../core/net/udp"
 import "./battle_view"
 import "./bench"
 import "./bodies"
@@ -17,23 +21,22 @@ import "./look"
 import "./pose"
 import "./render"
 import "./scenario"
-
-// What the loop is for: to be watched in real time, to be measured, or to be photographed.
-enum Mode {
-    Play,
-    Bench,
-    Shots { dir: Str, every_s: f32 },
-}
+import "./served"
+import "./sides"
+import "./stage"
+import "./stub"
+import "./units"
 
 pub error BadDetail { word: Str }
 pub error BothModes
+pub error HostSilent { waited_s: f64 }
 
 pub error UsageError = BadDetail | BothModes
-pub error StartError = sdl3::OpenFailed | reader::ReadError | render::RenderError | UsageError | image_write::SaveError | os::DirFailed
+pub error StartError = sdl3::OpenFailed | reader::ReadError | stage::ShowError | UsageError | os::DirFailed | udp::SocketFailed | HostSilent
 
 // What the command line asks for.
 struct Options {
-    mode:        Mode,
+    mode:        stage::Mode,
     detail:      pose::Detail,
     frames:      int,
     warmup:      int,
@@ -43,8 +46,13 @@ struct Options {
     scenario:    Str,
 }
 
-// The time one fixed step of a bench or a shot run advances the battle and the camera: a 60 Hz display's frame.
-let STEP_S: f32 = 1.0 / 60.0
+// How long the client waits for the host's first whole snapshot, and how long a silent host is waited on once
+// the battle is under way, before the run is given up.
+let HOST_SILENT_S = 5.0
+
+// What the host's thread is given room for: the battle and its history for the whole run, and one tick's talk.
+let HOST_MB         = 512
+let HOST_SCRATCH_MB = 64
 
 #alloc fn main() -> Nothing | StartError {
     let mut setup_arena = #alloc mem::Arena.create(256 * mem::MB, name = "setup")
@@ -53,19 +61,18 @@ let STEP_S: f32 = 1.0 / 60.0
 
     let options = Options.parse(&mut setup) orelse return
     let mode    = options.mode
-    if mode as Mode.Shots {
+    if mode as stage::Mode.Shots {
         os::make_dir_all(mode.dir) orelse return
     }
 
     let render_dir = fmt(&mut setup, "${options.content_dir}/render")
-    let seen       = look::Look.load(&mut setup, render_dir)                                    orelse return
-    let shapes     = bodies::Bodies.load(&mut setup, render_dir, seen.tiers.len())              orelse return
-    let scene      = scenario::Scenario.load(&mut setup, render_dir, options.scenario, &shapes) orelse return
-    let army       = scene.army
-    let path       = scene.path
-    let rig        = pose::Rig.build(&mut setup, &shapes, &seen, army.sides)
+    let seen       = look::Look.load(&mut setup, render_dir)      orelse return
+    let shapes     = bodies::Bodies.load(&mut setup, render_dir, seen.tiers.len()) orelse return
+    let painted    = sides::load(&mut setup, render_dir, &shapes) orelse return
+    let scene      = scenario::Scenario.load(&mut setup, options.content_dir, options.scenario, &shapes, painted) orelse return
+    let rig        = pose::Rig.build(&mut setup, &shapes, &seen, painted)
 
-    let own view = #alloc sdl3::GlWindow.open(&mut setup, game::TITLE, options.width, options.height, vsync = mode as Mode.Play) orelse return
+    let own view = #alloc sdl3::GlWindow.open(&mut setup, game::TITLE, options.width, options.height, vsync = mode as stage::Mode.Play) orelse return
     let gl_name = fmt(&mut setup, "${gl::string(&mut setup, gl::VERSION)} on ${gl::string(&mut setup, gl::RENDERER)}")
     log::info("${game::TITLE} client: ${gl_name}")
     let size = sdl3::drawable_size(&view)
@@ -73,109 +80,147 @@ let STEP_S: f32 = 1.0 / 60.0
         sdl3::close(own view)
         return err
     }
-
-    let mut agents    = Array[battle_view::AgentView].with_len(&mut setup, army.count())
-    let mut instances = Array[pose::Instance].with_len(&mut setup, army.count() * rig.most_blocks)
-    let steps = 1 + int(round(path.duration_s() / STEP_S))   // the fixed steps that run the path once, both ends held
-    let mut samples = Array[bench::Sample].with_cap(&mut setup, steps)
-    let aspect      = f32(size.w) / f32(size.h)
-    let limit       = options.frames
-    let fixed_steps = not (mode as Mode.Play)
-    let started     = time::Instant.now()
-    let mut drawn                      = 0
-    let mut last_start: ?time::Instant = none
-    let mut last_bookkeeping           = time::Duration.from_nanos(0)
-    let mut next_shot: f32             = 0.0
-    while sdl3::poll(&mut view) and ((limit == 0) or (drawn < limit)) {
-        if fixed_steps and drawn == steps then break
-        let at_s = if fixed_steps then f32(drawn) * STEP_S else fmod(f32(started.elapsed().secs()), path.duration_s())
-        let frame_start = time::Instant.now()
-        if let previous = last_start and (mode as Mode.Bench) {
-            set samples[samples.len() - 1].frame_ns = #cast(u64, ((frame_start - previous) - last_bookkeeping).nanos())
-        }
-        set last_start = frame_start
-
-        let camera_view = path.view_at(at_s)
-        let camera      = render::Camera.looking(camera_view.eye, camera_view.target, path.fov, aspect, path.near_m, path.far_m)
-        army.sample(at_s, mut agents.slice(0, agents.len()))
-        let fed    = time::Instant.now()
-        let posed  = rig.pose(agents, camera.eye, options.detail, mut instances.slice(0, instances.len()))
-        let placed = time::Instant.now()
-        #alloc renderer.upload(instances.slice(0, posed.blocks))
-        let uploaded  = time::Instant.now()
-        let late_gpu  = mut renderer.draw(camera, posed.blocks)
-        let submitted = time::Instant.now()
-        if drawn == 0 {
-            render::gl_errors("drawing the first frame") orelse err {
-                render::close(own renderer)
-                sdl3::close(own view)
-                return err
-            }
-        }
-
-        if mode as Mode.{
-            Play  => {}
-            Bench => {
-                if let nanos = late_gpu {
-                    set samples[samples.len() - render::GPU_LAG].gpu_ns = nanos
-                }
-                mut samples.push(&mut setup, bench::Sample(
-                    at_s        = at_s,
-                    frame_ns    = 0,
-                    feed_ns     = #cast(u64, (fed - frame_start).nanos()),
-                    pose_ns     = #cast(u64, (placed - fed).nanos()),
-                    upload_ns   = #cast(u64, (uploaded - placed).nanos()),
-                    submit_ns   = #cast(u64, (submitted - uploaded).nanos()),
-                    gpu_ns      = 0,
-                    posed       = posed,
-                    agents_seen = agents.count_where({ agent =>
-                        render::sees(camera, vecmath::Vec3(agent.x, 0.0, agent.z))
-                    }),
-                ))
-            }
-            Shots => {
-                if at_s >= next_shot {
-                    let mut frame = mut frame_arena.allocator()
-                    let pixels = gl::read_rgb(&mut frame, renderer.width, renderer.height)
-                    let file   = fmt(&mut frame, "${mode.dir}/shot-${Fixed.from(at_s, 1)}s.png")
-                    #alloc image_write::write_png(&mut frame, file, renderer.width, renderer.height, 3, pixels) orelse err {
-                        render::close(own renderer)
-                        sdl3::close(own view)
-                        return err
-                    }
-                    log::info("saved ${file}")
-                    mut frame_arena.free_all()
-                    set next_shot += mode.every_s
-                }
-            }
-        }
-        set last_bookkeeping = time::Instant.now() - submitted
-        sdl3::swap(&view)
-        set drawn += 1
+    let mut on_stage = stage::Stage(
+        view     = &mut view,
+        renderer = &mut renderer,
+        rig      = &rig,
+        path     = &scene.path,
+        mode     = mode,
+        detail   = options.detail,
+        frames   = options.frames,
+        keep     = &mut setup,
+        scratch  = &mut frame_arena,
+    )
+    let feed  = scene.feed
+    let shown = if feed as scenario::Feed.{
+        Army   => #alloc show_army(&mut on_stage, &feed.value)
+        Battle => #alloc show_battle(&mut on_stage, &feed.value, options.content_dir, render_dir, &shapes)
+    } orelse err {
+        render::close(own renderer)
+        sdl3::close(own view)
+        return err
     }
-
-    if mode as Mode.Bench {
-        let late = mut renderer.drain(&mut setup)
-        for back, nanos in late {
-            set samples[samples.len() - late.len() + back].gpu_ns = nanos
-        }
-        // the last frame has no next start to end it
-        if samples.len() > 0 {
-            mut samples.pop()
-        }
-        let run = bench::Run(
-            agents  = army.count(),
+    if mode as stage::Mode.Bench {
+        bench::report(bench::Run(
+            agents  = shown.count,
             width   = renderer.width,
             height  = renderer.height,
             samples = seen.msaa_samples,
             detail  = options.detail,
             warmup  = options.warmup,
             gl      = gl_name,
-        )
-        bench::report(run, seen.tiers, samples, &mut setup)
+        ), seen.tiers, shown.samples, &mut setup)
+        shown.costs.print(&mut setup)
     }
     render::close(own renderer)
     sdl3::close(own view)
+}
+
+// What a run drew: how many agents, a bench's samples, and the costs of a host if one fed them.
+struct Shown {
+    count:   int,
+    samples: Array[bench::Sample],
+    costs:   Costs,
+}
+
+// What a host and the client spent on the snapshots, none for the stub.
+struct Costs {
+    host:      ?serve::Report,
+    decode_ns: Array[u64],
+}
+
+fn print(costs: *Costs, allocator: *mut mem::Allocator) {
+    let host = costs.host orelse return
+    println("host: ${host.ticks} ticks, ${host.late_ticks} started more than a tick late; ${host.alive} of ${host.agents} agents alive at the end")
+    bench::print_cost(mut allocator, "host sim tick",              host.sim_ns.slice(0, host.sim_ns.len()))
+    bench::print_cost(mut allocator, "host encode per snapshot",   host.encode_ns.slice(0, host.encode_ns.len()))
+    bench::print_cost(mut allocator, "host transmit per snapshot", host.transmit_ns.slice(0, host.transmit_ns.len()))
+    let snapshots = max(host.encode_ns.len(), 1)
+    println("host sent: ${host.datagrams} datagrams, ${host.bytes} bytes, ${host.bytes / snapshots} bytes per snapshot")
+    bench::print_cost(mut allocator, "client decode per snapshot", costs.decode_ns.slice(0, costs.decode_ns.len()))
+}
+
+// The stub's army, at fixed steps.
+#alloc fn show_army(on_stage: *mut stage::Stage, army: *stub::Stub) -> Shown | StartError {
+    let samples = #alloc stage::show(mut on_stage, stage::Pace.Fixed, army.count(), { at_s, mut out =>
+        army.sample(at_s, mut out)
+        some(army.count())
+    }) orelse return
+    return Shown(count = army.count(), samples = samples, costs = Costs(host = none, decode_ns = Array[u64].with_len(mut on_stage.keep, 0)))
+}
+
+// A battle a host runs on its own thread and sends over the loopback, in real time. The host is stopped and
+// joined whatever becomes of the run, so its memory, which lives here, outlives it.
+#alloc fn show_battle(on_stage: *mut stage::Stage, battle: *scenario::Battle, content_dir: Str, render_dir: Str, shapes: *bodies::Bodies) -> Shown | StartError {
+    let net = net_content::Net.load(mut on_stage.keep, fmt(mut on_stage.keep, "${content_dir}/net")) orelse return
+    net_content::fit(mut on_stage.keep, &net, &battle.content)                                       orelse return
+    let drawn = units::Units.load(mut on_stage.keep, render_dir, shapes, &battle.content)            orelse return
+
+    let mut host_arena   = #alloc mem::Arena.create(HOST_MB * mem::MB, name = "host")
+    let mut host_scratch = #alloc mem::Arena.create(HOST_SCRATCH_MB * mem::MB, name = "host tick")
+    let mut feed_arena   = #alloc mem::Arena.create(16 * mem::MB, name = "feed")
+    let stop  = thread::AtomicBool(false)
+    let ready = thread::Channel[int].make(mut on_stage.keep, 1)
+    let seats = [1]net_content::Seat[battle.seat]
+    let own host = #alloc thread::spawn(serve::serve, serve::Job(
+        arena   = &mut host_arena,
+        scratch = &mut host_scratch,
+        battle  = &battle.content,
+        net     = &net,
+        seats   = seats.slice(0, 1),
+        address = udp::LOOPBACK,
+        ready   = ready,
+        stop    = &stop,
+    ))
+    let port    = ready.recv() orelse -1
+    let watched = if port < 0 {
+        none
+    } else {
+        some(#alloc watch(mut on_stage, port, battle, &net, &drawn, &mut feed_arena))
+    }
+    stop.store(true)
+    let hosted = thread::join(own host) orelse return
+    let seen   = (watched orelse panic("client: the host listened on no port and reported no failure")) orelse return
+    return Shown(count = seen.count, samples = seen.samples, costs = Costs(host = hosted, decode_ns = seen.decode_ns))
+}
+
+// What the client saw of a hosted battle.
+struct Watched {
+    count:     int,
+    samples:   Array[bench::Sample],
+    decode_ns: Array[u64],
+}
+
+// Joins the host at `port` and watches its battle along the path.
+#alloc fn watch(on_stage: *mut stage::Stage, port: int, battle: *scenario::Battle, net: *net_content::Net, drawn: *units::Units, feed_arena: *mut mem::Arena) -> Watched | StartError {
+    let own client = served::Served.join(mut on_stage.keep, port, &battle.content, net, battle.sides.slice(0, battle.sides.len()), drawn) orelse return
+    let outcome   = #alloc follow(mut on_stage, &mut client, mut feed_arena)
+    let decode_ns = client.decode_ns
+    let count     = client.agents()
+    served::close(own client)
+    let samples = outcome orelse return
+    return Watched(count = count, samples = samples, decode_ns = decode_ns)
+}
+
+// Waits for the first snapshot that places every agent, then draws the battle along the path.
+#alloc fn follow(on_stage: *mut stage::Stage, client: *mut served::Served, feed_arena: *mut mem::Arena) -> Array[bench::Sample] | StartError {
+    let mut first = Array[battle_view::AgentView].with_len(mut on_stage.keep, client.agents())
+    let asked = time::Instant.now()
+    loop {
+        let mut scratch = mut feed_arena.allocator()
+        let intake = mut client.take(mut on_stage.keep, &mut scratch, mut first.slice(0, first.len())) orelse return
+        mut feed_arena.free_all()
+        if intake.agents == client.agents() then break
+        if asked.elapsed().secs() > HOST_SILENT_S then return HostSilent(waited_s = HOST_SILENT_S)
+        os::sleep(0.001)
+    }
+    return #alloc stage::show(mut on_stage, stage::Pace.Real, client.agents(), { _, mut out =>
+        let mut scratch = mut feed_arena.allocator()
+        let intake = mut client.take(mut on_stage.keep, &mut scratch, mut out) orelse return
+        mut feed_arena.free_all()
+        if client.silent_s() > HOST_SILENT_S then return HostSilent(waited_s = HOST_SILENT_S)
+        some(intake.agents)
+    }) orelse return
 }
 
 fn Options.parse(allocator: *mut mem::Allocator) -> Options | UsageError {
@@ -186,10 +231,10 @@ fn Options.parse(allocator: *mut mem::Allocator) -> Options | UsageError {
         let scenario   = mut flags.add_str(mut allocator, "scenario", "render_bench", "the scenario under the render content's scenarios")
         let width      = mut flags.add_int(mut allocator, "width", 1920, "the window's width in pixels")
         let height     = mut flags.add_int(mut allocator, "height", 1080, "the window's height in pixels")
-        let bench      = mut flags.add_bool(mut allocator, "bench", default = false, usage = "run the camera path once at fixed steps, without vsync, and print the frame times")
+        let bench      = mut flags.add_bool(mut allocator, "bench", default = false, usage = "run the camera path once without vsync, and print the frame times")
         let detail     = mut flags.add_str(mut allocator, "detail", "tiered", "tiered: each agent in its distance's tier; full: all in the nearest")
         let warmup     = mut flags.add_int(mut allocator, "warmup", 60, "bench frames left out of the figures")
-        let shots      = mut flags.add_str(mut allocator, "shots", "", "run the camera path at fixed steps and save a PNG every --shot-every seconds into this folder")
+        let shots      = mut flags.add_str(mut allocator, "shots", "", "run the camera path once and save a PNG every --shot-every seconds into this folder")
         let shot_every = mut flags.add_float(mut allocator, "shot-every", 5.0, "seconds of the path between screenshots")
         mut flags.parse_or_exit(mut allocator, os::args())
         struct(
@@ -198,7 +243,7 @@ fn Options.parse(allocator: *mut mem::Allocator) -> Options | UsageError {
             shot_every = f32(shot_every.get(&flags)),
             detail     = detail.get(&flags),
             options    = Options(
-                mode        = Mode.Play,
+                mode        = stage::Mode.Play,
                 detail      = pose::Detail.Tiered,
                 frames      = frames.get(&flags),
                 warmup      = warmup.get(&flags),
@@ -212,9 +257,9 @@ fn Options.parse(allocator: *mut mem::Allocator) -> Options | UsageError {
     if given.bench and given.shots != "" then return BothModes
     let mut options = given.options
     if given.bench {
-        set options.mode = Mode.Bench
+        set options.mode = stage::Mode.Bench
     } else if given.shots != "" {
-        set options.mode = Mode.Shots(dir = given.shots, every_s = given.shot_every)
+        set options.mode = stage::Mode.Shots(dir = given.shots, every_s = given.shot_every)
     }
     set options.detail = if given.detail == {
         "tiered" => pose::Detail.Tiered
