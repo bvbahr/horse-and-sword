@@ -42,9 +42,9 @@ The game must be sellable and freely moddable, so its world, names and look are 
 
 Saves and content from an earlier version must keep loading, or fail loudly at load with a reason. Otherwise every change strands the mods and campaigns players have invested in.
 
-## One reference machine
+## Named reference hosts
 
-Performance budgets are set against a single named machine, so a number is a measurement and not an argument. A budget is judged on that machine or not at all. Which machine it is lives in a decision.
+Performance budgets are judged only on the named reference hosts, never on an ad hoc machine, and only on quiet runs, so a number is a measurement and not an argument. Which hosts they are lives in a decision.
 
 ## The host is authoritative, in single player too
 
