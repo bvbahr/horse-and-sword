@@ -6,8 +6,9 @@ owner:
   - claude
 created: 2026-12-19
 success_criteria:
-  - "The host's upload at 8 players is measured for snapshots and for lockstep of orders, and meets the owner-set bandwidth target in D-… (pending)"
-  - "Input reaches the avatar's motion within the owner-set latency target in D-… (pending), under added latency (netem)"
+  - "Under the fixed test conditions (8 players: the host and 7 headless bot clients; 100 ms round trip, 20 ms jitter, 1 % packet loss), the host's upload per player is measured for snapshots and for lockstep of orders, and meets the owner-set bandwidth in D-… (pending; sheet question `net-bandwidth`)"
+  - "Under the same conditions orders take effect within 250 ms"
+  - "Under the same conditions the own avatar responds in the same frame, and a visible correction never snaps more than 0.25 m"
   - "State hashes after N ticks are compared on Linux and on the Windows build, as a one-off run recorded in Evidence"
   - "That pomar's std/net has no UDP is recorded as evidence for the evaluation"
   - "The report draws the line between avatar prediction here and the deferred avatar melee latency item: prediction of movement here, the feel of directional melee later"
@@ -40,7 +41,7 @@ The estimate of about 3.8 Mbit/s per client for 2,000 agents of snapshots (8 byt
      - [ ] backlog: …    → record backlog
      - [ ] process: …    → retrospective (change the process, or drop it)
 -->
-- [ ] decision: the owner sets the s-net bandwidth and latency targets (pending)
+- [ ] decision: the owner sets the s-net bandwidth per player (pending)
 
 ## Log
 - 2026-12-19 initialized

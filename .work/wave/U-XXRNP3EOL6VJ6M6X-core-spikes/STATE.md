@@ -13,10 +13,10 @@ success_criteria:
 # wave/core-spikes
 
 ## Purpose
-The spikes that need only the foundation: the battle sim, the campaign daily tick and rendering against a stub server. They run in parallel.
+The spikes that need only s-toolchain: the bench runner, the battle sim, the campaign daily tick and rendering against a stub server. They run in parallel.
 
 ## Scope
-In: s-battle-sim, s-campaign-tick, s-battle-render.
+In: s-bench-runner, s-battle-sim, s-campaign-tick, s-battle-render.
 Out: Anything that needs the sim's state, the host server or Windows: that is the integration wave.
 
 ## Context & constraints

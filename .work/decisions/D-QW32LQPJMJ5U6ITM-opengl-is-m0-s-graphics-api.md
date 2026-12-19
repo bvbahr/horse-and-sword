@@ -15,7 +15,7 @@ Review of the M0 plan, 2026-12-19. pomar has no Vulkan binding, while a GL bindi
 M0 uses OpenGL as its graphics API.
 
 ## Why
-A proven binding keeps the render spike about the budget and not about writing a binding. A pomar binding gap for Vulkan is a library cost, not a language one, and is noted as such in the evaluation.
+A proven binding keeps the render spike about the budget and not about writing a binding. The missing Vulkan binding counts against pomar only if this game needs Vulkan within M0, and it does not while OpenGL suffices, so it costs nothing in the evaluation.
 
 ## Consequences
 The API is revisited at the M0 exit. Render results are GL numbers.

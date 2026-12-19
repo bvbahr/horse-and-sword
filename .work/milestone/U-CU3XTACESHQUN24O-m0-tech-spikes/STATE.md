@@ -10,7 +10,7 @@ success_criteria:
   - "A written language evaluation (slice/s-evaluation) judges only the failures pomar causes, and lets the owner make the exit call (D-YYKSCS6TKRTJYGEJ)"
   - "The two 5,000-agent scale gates (D-BL4EQ7G7ZG3F3M3I) are passed, or each miss is explained as language-caused or as a design problem"
   - "The owner declares M0 done"
-  - "The M0 work finishes within about four weeks of the foundation wave entering execute; that date is recorded in this unit's Log when it happens, and the time box starts then"
+  - "The M0 work finishes within about four weeks of s-toolchain entering execute; that date is recorded in this unit's Log when it happens, and the time box starts then"
 ---
 
 # milestone/m0-tech-spikes
@@ -23,7 +23,7 @@ In: Pinning the toolchain, the spikes that test the language and the scale gates
 Out: The game's design, real content and art, and anything not needed to judge the language or the gates. Siege navigation and avatar melee latency wait for a later milestone.
 
 ## Context & constraints
-The language is provisional and the gates are the owner's. Spike code may be thrown away at the gate, so the spikes keep no tests that pin it (D-D4FZG3W2Q7WUFBOS): they use one-off runs recorded as evidence, and periodic benches. The time box is tight if the owner's targets, deb19 ssh access and a Windows host are not in place in the first week; then the integration wave is cut, in the order s-net, s-windows, s-evaluation's extras, and not the rules spike.
+The language is provisional and the gates are the owner's. Spike code may be thrown away at the gate, so the spikes keep no tests that pin it (D-D4FZG3W2Q7WUFBOS): they use one-off runs recorded as evidence, and periodic benches. The time box is tight if the owner's targets, deb19 ssh access and a Windows host are not in place in the first week; then the integration wave is cut, in the order s-net, s-windows, and not the rules spike.
 
 ## Next
 <!-- The cursor of the unit being worked: what is about to happen, and for a held unit the reason first.
@@ -39,8 +39,9 @@ The language is provisional and the gates are the owner's. Spike code may be thr
      - [ ] backlog: …    → record backlog
      - [ ] process: …    → retrospective (change the process, or drop it)
 -->
-- [ ] decision: the owner sets the s-net bandwidth and latency targets (pending)
+- [ ] decision: the owner sets the s-net bandwidth per player (pending)
 - [ ] decision: the owner sets the campaign size and daily-tick budget (pending)
+- [ ] decision: the owner sets the rules evaluator throughput (pending)
 - [ ] decision: the owner names the Windows host (pending)
 - [ ] backlog: siege navigation (walls, gates, ladders) and avatar melee latency, as a later milestone
 - [ ] learning: whether pomar's threading ergonomics need a job system for the battle sim
