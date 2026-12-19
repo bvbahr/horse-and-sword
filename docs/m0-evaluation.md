@@ -4,7 +4,7 @@ The M0 exit call stands on this (D-YYKSCS6TKRTJYGEJ). It judges only what the la
 
 ## Verdict
 
-**Keep pomar.** Every M0 gate passed with room, and no failure was the language's. pomar cost compile rounds, 10 to 13 % for release-mode checks, and a few small std bugs and gaps, all worked around and passing.
+**Keep pomar.** Every M0 gate passed with room, and no failure was the language's. pomar cost compile rounds, 1 to 7 % of a sim tick for its release-mode overflow and conversion checks, and a few small std bugs and gaps, all worked around and passing.
 
 Rust would have saved a UDP shim, part of the strict content reader and maybe the rule evaluator, all already written. It would have cost the 40 to 70 ms build behind the 0.14 s restart that keeps the battle, the loop the owner named pomar's big win in darg-pomar (darg-pomar L-2YDXHQ7MKJVGSTXM).
 
@@ -43,14 +43,14 @@ The thin margins are design: an order's delay is the sum of its stages (L-PZYOGZ
 - **Builds in tens of milliseconds.** A 9,700-line debug build takes 40 to 70 ms, release 1.24 s, so the restart is 0.14 s. *Language, for pomar.* Rust's incremental debug rebuild at this size is expected to take seconds (an expectation; not measured in M0), so the restart would likely miss its 1 s bar. No incremental build in pomar, which does not matter at this size. (L-TWUAJJ2YKNTXSYSC)
 - **Windows unchanged** with MSVC on a hosted runner. *Language*; Rust likewise. (L-GXIFPSDTL62FGHUQ)
 - **std is enough for tooling**: the bench runner is pomar only. *Library, for pomar.* (L-ET2KBFFBKG3NLIDZ)
-- **Small bugs, one round each.** `build -o` does not make its folder; bare imports resolve from where `check` runs; `read_file` returns nothing for procfs files, while std's `read_all` works. *Toolchain and library*; cargo and Rust's file reads have none. Fixable upstream. (L-7YZAA2G2DMCQ5WP5, L-67JM3XTFZF6VASZG, L-SZ53P3KWBO5EP66F)
+- **Small bugs, one round each.** `build -o` does not make its folder; bare imports resolve from where `check` runs; `read_file` reports NotFound for procfs files, since it seeks to the end to size the read and procfs refuses the seek, while std's `read_all` works. *Toolchain and library*; cargo and Rust's file reads have none. Fixable upstream. (L-7YZAA2G2DMCQ5WP5, L-67JM3XTFZF6VASZG, L-SZ53P3KWBO5EP66F)
 - **Young upstream.** Two fix releases in five days; 0.1.2's deterministic C gives reproducible builds (cross-platform hash equality rests on the sim's IEEE-exact arithmetic instead). *Language*; Rust is mature. A risk, no cost so far. (L-SYBFOU4YDMT7VOOW, L-EOXN2QQK25MEQHQW)
 - *No language weight:* SDL3 pinned twice (L-PYKJ4F7LKGPFOMAQ), a CI action on Node 20 (L-M75JRD5KK2AJRT2K), SDL3's offscreen driver (L-KHQHNS7XFNZXOZKE), bisecting a desync (L-ARLB2PIAHUFGAJOG).
 
 ### Development friction
 
 - **Errors that teach**: line, column and usually the fix, so each mistake costs one round. *Language, for pomar*; darg found the same (darg-pomar L-AW2FYPJ4AN6OMJFC). (L-23CA2RHMCKIAM2L7)
-- **Rules that cost rounds**: call-site mutability marks, three spellings for passing a pointer on, parenthesised `and`/`or` operands, failing warnings, some of it churn. *Language*; Rust's borrow checker and lints cost rounds too, so it does not count. (L-KHJS5GEKJI53MEUC, L-RHUDYI4JCJ4XKOUH, L-KHVQV6F4F5P33QRQ)
+- **Rules that cost rounds**: call-site mutability marks, three spellings for passing a pointer on, parenthesised `and`/`or` operands that compare arithmetic or a range, warnings that fail because we pass `--deny-warnings`, some of it churn. *Language, and our --deny-warnings for the warnings*; Rust's borrow checker and lints cost rounds too, so it does not count. (L-KHJS5GEKJI53MEUC, L-RHUDYI4JCJ4XKOUH, L-KHVQV6F4F5P33QRQ)
 - **No swap, no tuples.** One-field result structs; `mem::replace` exists. std does have a priority queue (std/collections/binary_heap.pmr); core/graph.pmr keeps its own because std's has no clear or try_push. *Library, and the language by design (no tuples).* **Counts**, small. (L-CLSPHBMBMESCAZSF)
 - **println is buffered to a file and std has no public flush**, so status goes to stderr. *Library.* Rust's stdout is line-buffered. **Counts**, small. (L-GDSGKC43TNDNTCXZ)
 - **No signals**: the dev loop polls a file, up to a 33 ms tick late. *Library*; Rust's std has none either. Does not count. (L-5NYOI4FDPSFP2PMK)
@@ -58,7 +58,7 @@ The thin margins are design: an order's delay is the sum of its stages (L-PZYOGZ
 - **No CEL library**: about 1,100 lines of evaluator. *Ecosystem*; Rust has CEL crates. **Counts**, the largest cost, though the owner chose our subset and no crate comparison is planned (D-LRKL7YDBLC24CA6T). (L-T6SFZE6KIAQNHZAJ)
 - **A spawned thread allocates only in memory it is given.** It cannot make an arena or spawn a thread (both are `#alloc`), so the single-player host could not start the sim's workers and steps the sim on one thread (2.7 ms p99 against a 33 ms tick). A multi-threaded host has main make its workers and arenas and pass them in. *Language, by design:* only setup takes memory from the OS. Rust needs no such setup layer. One layer of setup; costs nothing in M0. (L-YIIHWFQG5A7WSGL2)
 - **`return` in a `#block` leaves the enclosing function**, as documented (pomarlang doc/spec/blocks.md); one function became three. *Language, by design.* Small. (L-NVI7BF6VVCABPI4V)
-- **Fork-join and arenas suffice**: 2.6 to 3.4x at 4 threads with no job system. *Language and library, for pomar.* (L-5WB3JRGUEWTIHQZC, L-J44ENVW7JXK5K4NG)
+- **Fork-join and arenas suffice**: no job system; at 4 threads the median tick gains 3.2x but the p99 only 1.2x (4.11 to 3.49 ms, gate.jsonl at 0c54d3c, whose five repeats spread 1.99 to 4.29 ms), so threads buy the median, not the tail the gate judges; the tail's cause is unmeasured. *Language and library, for pomar.* (L-5WB3JRGUEWTIHQZC) An arena's lazily committed range let the net bench keep every datagram with no tuning, no edge over Rust's allocator. *Library.* (L-J44ENVW7JXK5K4NG)
 
 ### FFI
 
@@ -75,12 +75,12 @@ The thin margins are design: an order's delay is the sum of its stages (L-PZYOGZ
 - **Races are the programmer's to prevent.** pomar does not check shared memory between threads: spawn accepted a pointer to the caller's local (L-LWAZIIKS3D3XNEP3), and "an allocator is not synchronized" (pomarlang doc/spec/threads.md). M0's fork-join writes disjoint ranges and stayed bit-equal at 1 and 4 threads (L-5WB3JRGUEWTIHQZC). *Language.* Rust refuses data races at compile time. No failure in M0, so it does not count; it grows with every new piece of parallel code.
 - **A self-calling enum equality passes the checker** and overflows the stack. *Language*; darg only. Rust warns on it. (darg-pomar L-K73TE4YXGC5QXIZR)
 - **Trig differs between C runtimes**: glibc's sin was one ulp off Windows', and the net hash parted until the sim got its own trig. *Library*: the C runtime is the cause (L-2WBD3TEPZOA4AU25). Rust's std calls the same runtimes. Does not count. (L-MGV5NNWPDZRJRH4D, L-IZZOOWSF6KHSDAI6)
-- **Float contraction is not pinned** in release builds, so arm64 might differ; pomar's C is ISO mode, where GCC does not contract (darg-pomar L-3N4AVYYDKHPOP5PS). *Toolchain (language), and our design where results must agree across hosts*; Rust does not contract floats by default. Low risk, unproven. (L-WGJOKQOQQFJ2IAEV)
+- **Float contraction is not pinned** in release builds: pomar compiles the program's C in GCC's default GNU mode (only its runtime is `-std=c99`), where GCC fuses `a * b + c` on any target with FMA, so an arm64 build would differ from x86-64 in the sim's trig polynomials and the campaign's distances. *Toolchain (language)*; Rust does not contract floats. **Counts**, latent until an arm64 build. (L-WGJOKQOQQFJ2IAEV)
 - *Our design, no language weight:* L-6JUZWPG7GIBFD742, L-2PRYT3LOLVGLOTUM, L-64ZGT6IKAA4TAI7C, L-WOHG5J7H6X2YY4HE, L-PZYOGZD4NCFPK4H3.
 
 ### Performance
 
-- **Release checks cost 10 to 13 %** of a sim tick; the C is plain scalar. *Language.* Rust keeps bounds checks but not overflow checks, so it would pay less, by giving up the overflow safety above. Irrelevant at a 2x margin. (L-XEHXHN3PGFJNZRYU)
+- **Overflow and conversion checks cost 1 to 7 %** of a sim tick in release (`--unchecked` removes only these; bounds and divide checks stay in every build); the C is plain scalar. *Language.* That is what a Rust release build drops, so Rust would pay about that much less, by giving up the overflow safety above. Irrelevant at a 2x margin. (L-XEHXHN3PGFJNZRYU)
 - **Hot code is fast enough**: posing is 44 ns a block, so no LOD is needed on the CPU. *Language and our design*; Rust's optimiser would likely do as well or better, unneeded at these margins. (L-TCFLOCUJEL6IB7JO)
 - **The headroom is design** and would carry to Rust: bytecode rules over flat arrays, delta snapshots with tiers, a cheap encoder. (L-B5HJVZ4LDHNSWO2Q, L-APLPD2C7ZUNUSSLQ, L-TLE3OITEX6BRTKCD)
 - *Not language measurements:* L-SFICYCHI5GPYPTBL, L-FXA3JBU3CBDUFSKN, L-RYKQ5EI35IDEL772, L-UYSWFZZEQBIVWCNK.
@@ -121,4 +121,3 @@ To watch:
 - darg-pomar L-6NEBALFX6AOT6CNW: darg-pomar:.work/learnings/L-6NEBALFX6AOT6CNW-pomar-s-ffi-against-sdl3-in-s1-plain-externs-only.md
 - darg-pomar L-C3CAWMSP5DYYDVDO: darg-pomar:.work/learnings/L-C3CAWMSP5DYYDVDO-pomar-s-sdl3-and-gl-bindings-everything-crossed-sd.md
 - darg-pomar L-K73TE4YXGC5QXIZR: darg-pomar:.work/learnings/L-K73TE4YXGC5QXIZR-pomar-friction-in-s3-module-layout-equality-loops.md
-- darg-pomar L-3N4AVYYDKHPOP5PS: darg-pomar:.work/learnings/L-3N4AVYYDKHPOP5PS-an-exact-sign-of-a-sum-of-products-in-pomar-needs.md
