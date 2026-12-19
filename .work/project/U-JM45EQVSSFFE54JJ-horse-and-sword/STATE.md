@@ -55,3 +55,4 @@ The owner's kickoff answers are recorded as decisions (`dp find`). The code and 
 - 2026-12-19 drive: s-render-gate merged (gate within on both camera paths, Windows green after the review's fix round); a 1,000-agent crush for the owner's laptop check found unbounded bench samples, fix in progress before the owner's sheet
 - 2026-12-19 drive: bounded frame-time histograms merged into s-render-gate; owner sheet out for the turd1 hand check and the gate's camera path
 - 2026-12-19 drive: s-render-gate and wave/integration closed on the owner's answers (laptop holds at 1.09 / 1.58 ms; gate on the crush path); s-evaluation started, the last step before the M0 exit call
+- 2026-12-19 drive: M0 evaluation merged after review, fix round and verification (keep pomar); validating every learning before the owner's exit sheet, at the owner's ask

@@ -26,7 +26,7 @@ Out: New measurements: it only reads what the spikes produced.
 The gate judges only failures the language causes (D-YYKSCS6TKRTJYGEJ). A missing library counts against pomar only if this game needs it within M0 and Rust would provide it: CEL, UDP and serialization do, while the missing Vulkan binding costs nothing as long as OpenGL suffices (D-QW32LQPJMJ5U6ITM).
 
 ## Next
-An independent review of docs/m0-evaluation.md, then the owner's M0 exit sheet.
+Evaluation merged (e75384a). Three Opus validators check all 55 learnings against code, pomar 0.1.2 and the records (owner's ask); then one verifier over their corrections, the doc updated if any bear on it, then the owner's M0 exit sheet.
 
 ## Evidence
 <!-- Proof against success_criteria: test runs, commits, measurements. -->
