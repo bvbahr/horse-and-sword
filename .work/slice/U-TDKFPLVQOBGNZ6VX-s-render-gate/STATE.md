@@ -6,21 +6,23 @@ owner:
   - claude
 created: 2026-12-19
 success_criteria:
-  - x
+  - "5,000 agents render at 1920x1080 on gpc21 under the quiet-host runner at 60 fps with p99 at least 30 fps, host server and client together, along the scripted camera path of s-battle-render"
+  - "The loopback encode cost is reported separately"
+  - "turd1 is checked by hand at lower settings, with no gate, and the result recorded in Evidence"
+  - "Findings are recorded as learnings on the evaluation dimensions (toolchain, friction, FFI, correctness, performance), each attributed to the language, a library or our design"
 ---
 
 # slice/s-render-gate
 
 ## Purpose
-x
+Run the render gate with the host server and the client on one machine, as a single-player host runs them.
 
 ## Scope
-In: TODO
-Out: TODO
+In: The gate run, with the real sim from s-battle-sim.
+Out: Tuning beyond what the gate needs, and any gate on turd1.
 
 ## Context & constraints
-TODO: what is already true, what must stay true, resources available.
-
+Single player runs the same host server on loopback, so the gate measures server and client together (D-BL4EQ7G7ZG3F3M3I). Another user's process holds most of gpc21's VRAM, a known risk.
 
 ## Next
 <!-- The cursor of the unit being worked: what is about to happen, and for a held unit the reason first.

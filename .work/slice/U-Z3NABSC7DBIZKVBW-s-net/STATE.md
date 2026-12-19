@@ -6,23 +6,25 @@ owner:
   - claude
 created: 2026-12-19
 success_criteria:
-  - Bandwidth per client is measured for snapshots and for lockstep of orders against a stated target
-  - Float results are compared across two machines to show whether lockstep is safe
-  - A fighting avatar stays responsive under added latency through prediction, while orders tolerate it
+  - "The host's upload at 8 players is measured for snapshots and for lockstep of orders, and meets the owner-set bandwidth target in D-… (pending)"
+  - "Input reaches the avatar's motion within the owner-set latency target in D-… (pending), under added latency (netem)"
+  - "State hashes after N ticks are compared on Linux and on the Windows build, as a one-off run recorded in Evidence"
+  - "That pomar's std/net has no UDP is recorded as evidence for the evaluation"
+  - "The report draws the line between avatar prediction here and the deferred avatar melee latency item: prediction of movement here, the feel of directional melee later"
+  - "Findings are recorded as learnings on the evaluation dimensions (toolchain, friction, FFI, correctness, performance), each attributed to the language, a library or our design"
 ---
 
 # slice/s-net
 
 ## Purpose
-Settle the battle netcode model: two clients in one battle, snapshots against lockstep of orders, with avatar prediction. It needs the battle sim's sim, so it starts on that.
+Settle the battle netcode model: snapshots against lockstep of orders, with the avatar's responsiveness under latency. It builds on the sim of s-battle-sim.
 
 ## Scope
-In: TODO
-Out: TODO
+In: A two-model netcode comparison on the battle sim, with avatar prediction.
+Out: Directional melee feel, siege navigation and the campaign's netcode.
 
 ## Context & constraints
-TODO: what is already true, what must stay true, resources available.
-
+The estimate of about 3.8 Mbit/s per client for 2,000 agents of snapshots (8 bytes each, 30 Hz, no deltas) is a rough figure, so this spike measures. Lockstep needs identical floats across machines, where the compiler and its flags matter more than the CPU.
 
 ## Next
 <!-- The cursor of the unit being worked: what is about to happen, and for a held unit the reason first.
@@ -38,6 +40,7 @@ TODO: what is already true, what must stay true, resources available.
      - [ ] backlog: …    → record backlog
      - [ ] process: …    → retrospective (change the process, or drop it)
 -->
+- [ ] decision: the owner sets the s-net bandwidth and latency targets (pending)
 
 ## Log
 - 2026-12-19 initialized

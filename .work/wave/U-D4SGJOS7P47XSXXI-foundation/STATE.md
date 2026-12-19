@@ -6,7 +6,8 @@ owner:
   - claude
 created: 2026-12-19
 success_criteria:
-  - Both slices of the foundation are integrated and every spike can build, check and bench through them
+  - "Both slices of the foundation are integrated"
+  - "An empty skeleton of core, server and client builds for Windows as well as Linux, and every spike builds, checks and benches through the foundation"
 ---
 
 # wave/foundation
@@ -15,12 +16,11 @@ success_criteria:
 Lay what every spike stands on: the pinned toolchain, a starting layout, the static-analysis gate and the bench runner. Without it each spike would invent its own and the numbers could not be compared.
 
 ## Scope
-In: TODO
-Out: TODO
+In: Toolchain pin, layout, static-analysis gate, mise tasks and the bench runner.
+Out: Any spike logic.
 
 ## Context & constraints
-TODO: what is already true, what must stay true, resources available.
-
+The spikes' numbers are only comparable if they share one toolchain and one runner. The skeleton builds for Windows here so that a Windows problem shows up in week one and not at the end.
 
 ## Next
 <!-- The cursor of the unit being worked: what is about to happen, and for a held unit the reason first.

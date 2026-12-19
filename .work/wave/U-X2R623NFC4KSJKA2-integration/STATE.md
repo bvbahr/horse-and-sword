@@ -6,21 +6,21 @@ owner:
   - claude
 created: 2026-12-19
 success_criteria:
-  - x
+  - "Each integration slice is integrated with its report written"
+  - "The language evaluation is complete, so the owner can make the exit call"
 ---
 
 # wave/integration
 
 ## Purpose
-x
+The spikes and the evaluation that need the sim: netcode, the state-preserving restart, the render gate with the host server, Windows and the written evaluation.
 
 ## Scope
-In: TODO
-Out: TODO
+In: s-net, s-loop, s-render-gate, s-windows, s-evaluation.
+Out: New spikes. Anything not named here waits for a later milestone.
 
 ## Context & constraints
-TODO: what is already true, what must stay true, resources available.
-
+All of these need the battle sim to exist, and s-evaluation is drawn from every slice's findings, so the wave runs after the core spikes.
 
 ## Next
 <!-- The cursor of the unit being worked: what is about to happen, and for a held unit the reason first.

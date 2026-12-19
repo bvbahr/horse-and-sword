@@ -6,8 +6,11 @@ owner:
   - claude
 created: 2026-12-19
 success_criteria:
-  - The same build runs the core, server and client on Windows
-  - Any failure is attributed to the language or to our code in the language evaluation
+  - "The sim's state hash after N ticks on Windows matches Linux, as a one-off run recorded in Evidence"
+  - "The client draws a frame on Windows and someone looks at it"
+  - "The Windows host is the one the owner names in D-… (pending)"
+  - "Any failure is attributed to the language, a library or our design"
+  - "Findings are recorded as learnings on the evaluation dimensions (toolchain, friction, FFI, correctness, performance), each attributed to the language, a library or our design"
 ---
 
 # slice/s-windows
@@ -16,12 +19,11 @@ success_criteria:
 Prove the same build runs on Windows, since pomar's Windows support is unproven in practice.
 
 ## Scope
-In: TODO
-Out: TODO
+In: Running the skeleton's successors (sim and client) on Windows.
+Out: A Windows installer, packaging and macOS.
 
 ## Context & constraints
-TODO: what is already true, what must stay true, resources available.
-
+No named host runs Windows yet. The skeleton already builds for Windows in the foundation wave, so this slice's risk is runtime behaviour.
 
 ## Next
 <!-- The cursor of the unit being worked: what is about to happen, and for a held unit the reason first.
@@ -37,6 +39,7 @@ TODO: what is already true, what must stay true, resources available.
      - [ ] backlog: …    → record backlog
      - [ ] process: …    → retrospective (change the process, or drop it)
 -->
+- [ ] decision: the owner names the Windows host (pending)
 
 ## Log
 - 2026-12-19 initialized

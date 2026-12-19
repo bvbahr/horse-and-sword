@@ -6,10 +6,11 @@ owner:
   - claude
 created: 2026-12-19
 success_criteria:
-  - Every spike reports against its own success criteria, with measurements taken on the reference hosts of D-KPT4F4OSPTZG3BFM
-  - A written language evaluation judges only the failures pomar causes, and lets the owner make the exit call (D-YYKSCS6TKRTJYGEJ)
-  - The two 5,000-agent scale gates (D-BL4EQ7G7ZG3F3M3I) are passed, or each miss is explained as language-caused or as a design problem
-  - The M0 work finishes within about four weeks of opening, with the campaign-throughput spike cut first if the time box is tight
+  - "Every spike reports against its own success criteria, with measurements taken on the reference hosts of D-KPT4F4OSPTZG3BFM"
+  - "A written language evaluation (slice/s-evaluation) judges only the failures pomar causes, and lets the owner make the exit call (D-YYKSCS6TKRTJYGEJ)"
+  - "The two 5,000-agent scale gates (D-BL4EQ7G7ZG3F3M3I) are passed, or each miss is explained as language-caused or as a design problem"
+  - "The owner declares M0 done"
+  - "The M0 work finishes within about four weeks of the foundation wave entering execute; that date is recorded in this unit's Log when it happens, and the time box starts then"
 ---
 
 # milestone/m0-tech-spikes
@@ -18,12 +19,11 @@ success_criteria:
 Find the project's biggest technical risks before design builds on them, and give the owner what they need to judge the provisional language. It is a set of parallel tech spikes, time-boxed to about four weeks (D-QKUEHKSELVD4AB6Y).
 
 ## Scope
-In: TODO
-Out: TODO
+In: Pinning the toolchain, the spikes that test the language and the scale gates, and the written evaluation that ends M0.
+Out: The game's design, real content and art, and anything not needed to judge the language or the gates. Siege navigation and avatar melee latency wait for a later milestone.
 
 ## Context & constraints
-TODO: what is already true, what must stay true, resources available.
-
+The language is provisional and the gates are the owner's. Spike code may be thrown away at the gate, so the spikes keep no tests that pin it (D-D4FZG3W2Q7WUFBOS): they use one-off runs recorded as evidence, and periodic benches. The time box is tight if the owner's targets, deb19 ssh access and a Windows host are not in place in the first week; then the integration wave is cut, in the order s-net, s-windows, s-evaluation's extras, and not the rules spike.
 
 ## Next
 <!-- The cursor of the unit being worked: what is about to happen, and for a held unit the reason first.
@@ -39,11 +39,8 @@ TODO: what is already true, what must stay true, resources available.
      - [ ] backlog: …    → record backlog
      - [ ] process: …    → retrospective (change the process, or drop it)
 -->
-- [ ] decision: the netcode bandwidth target per client, needed before s-net can pass
-- [ ] decision: the campaign size and daily-tick budget for s-campaign
-- [ ] decision: the format and author of the written language evaluation
+- [ ] decision: the owner sets the s-net bandwidth and latency targets (pending)
+- [ ] decision: the owner sets the campaign size and daily-tick budget (pending)
+- [ ] decision: the owner names the Windows host (pending)
 - [ ] backlog: siege navigation (walls, gates, ladders) and avatar melee latency, as a later milestone
 - [ ] learning: whether pomar's threading ergonomics need a job system for the battle sim
-
-## Log
-- 2026-12-19 initialized

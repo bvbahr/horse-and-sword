@@ -6,21 +6,24 @@ owner:
   - claude
 created: 2026-12-19
 success_criteria:
-  - x
+  - "The evaluation compares toolchain, friction, FFI, correctness and performance"
+  - "Every finding is attributed to the language, a library or our design, and a cost counts against pomar only if Rust would avoid it"
+  - "It is drawn from the slices' learnings and from darg's existing pomar learnings, not written from memory"
+  - "The owner can read it and make the exit call"
+  - "Findings are recorded as learnings on the evaluation dimensions (toolchain, friction, FFI, correctness, performance), each attributed to the language, a library or our design"
 ---
 
 # slice/s-evaluation
 
 ## Purpose
-x
+Write the language evaluation that lets the owner make the exit call, in the form darg-pomar used (D-ZGDPJIVDXUXGOJBF).
 
 ## Scope
-In: TODO
-Out: TODO
+In: The written verdict, from the learnings of every other slice.
+Out: New measurements: it only reads what the spikes produced.
 
 ## Context & constraints
-TODO: what is already true, what must stay true, resources available.
-
+The gate judges only failures the language causes (D-YYKSCS6TKRTJYGEJ). Where Rust has a crate for CEL, UDP or serialization and pomar has none, that counts against pomar; a binding gap such as Vulkan is a library cost.
 
 ## Next
 <!-- The cursor of the unit being worked: what is about to happen, and for a held unit the reason first.

@@ -6,22 +6,23 @@ owner:
   - claude
 created: 2026-12-19
 success_criteria:
-  - A fresh checkout builds and runs an empty core, server and client through mise tasks with pinned tool versions
-  - The static-analysis gate runs in the hooks and fails on a seeded defect
+  - "A fresh checkout builds and runs an empty core, server and client through mise tasks with pinned tool versions"
+  - "The same empty skeleton builds for Windows"
+  - "The static-analysis gate runs in the hooks and fails on a seeded defect"
+  - "Findings are recorded as learnings on the evaluation dimensions (toolchain, friction, FFI, correctness, performance), each attributed to the language, a library or our design"
 ---
 
 # slice/s-toolchain
 
 ## Purpose
-Pin the pomar toolchain, set up the starting repo layout (core, server, client, content, as a layout to start from and not a design), the static-analysis gate and the mise tasks that run them. Build output goes under /scratch/$USER/horse-and-sword.
+Pin the pomar toolchain, set up the starting repo layout (core, server, client and content as a layout to start from and not a design), the static-analysis gate and the mise tasks that run them.
 
 ## Scope
-In: TODO
-Out: TODO
+In: Toolchain pin, layout, gate, mise tasks. Build output goes under /scratch/$USER/horse-and-sword.
+Out: Any game logic, and tests (D-D4FZG3W2Q7WUFBOS).
 
 ## Context & constraints
-TODO: what is already true, what must stay true, resources available.
-
+The pillars require static analysis to gate every commit. darg-pomar's toolchain pins are the precedent to adapt.
 
 ## Next
 <!-- The cursor of the unit being worked: what is about to happen, and for a held unit the reason first.

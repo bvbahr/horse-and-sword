@@ -6,21 +6,21 @@ owner:
   - claude
 created: 2026-12-19
 success_criteria:
-  - Each spike slice is integrated with its report written
+  - "Each spike slice is integrated with its report written"
+  - "The battle sim has landed by about week 1.5 of the time box, since the integration wave builds on it"
 ---
 
 # wave/core-spikes
 
 ## Purpose
-The parallel spikes, started once the foundation stands. They are independent of one another except that the netcode spike needs the battle sim's sim.
+The spikes that need only the foundation: the battle sim, the campaign daily tick and rendering against a stub server. They run in parallel.
 
 ## Scope
-In: TODO
-Out: TODO
+In: s-battle-sim, s-campaign-tick, s-battle-render.
+Out: Anything that needs the sim's state, the host server or Windows: that is the integration wave.
 
 ## Context & constraints
-TODO: what is already true, what must stay true, resources available.
-
+These three do not depend on one another. s-battle-render uses a stub server so it need not wait for the sim.
 
 ## Next
 <!-- The cursor of the unit being worked: what is about to happen, and for a held unit the reason first.

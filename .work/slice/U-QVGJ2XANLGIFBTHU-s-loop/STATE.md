@@ -6,8 +6,10 @@ owner:
   - claude
 created: 2026-12-19
 success_criteria:
-  - The sim is snapshotted, rebuilt and restored in under 1 s
-  - Content hot reloads without a restart
+  - "In a named debug build mode, on a named host, the 5,000-agent battle state is snapshotted, the program rebuilt and the state restored in under 1 s, with release builds excluded"
+  - "The save is a binary format that carries a version, and a save with a mismatched version fails at load with a reason"
+  - "Content hot reloads without a restart"
+  - "Findings are recorded as learnings on the evaluation dimensions (toolchain, friction, FFI, correctness, performance), each attributed to the language, a library or our design"
 ---
 
 # slice/s-loop
@@ -16,12 +18,11 @@ success_criteria:
 Prove a state-preserving restart, which gives most of the benefit of code hot reload at low risk and also proves the save format.
 
 ## Scope
-In: TODO
-Out: TODO
+In: Snapshot and restore of the battle sim, a versioned binary save and content reload.
+Out: Code hot reload by dlopen, and save migration.
 
 ## Context & constraints
-TODO: what is already true, what must stay true, resources available.
-
+A release build takes 1.3 to 2.4 s in pomar, so the one-second bar applies to debug builds. std/json costs about 84 bytes of arena per byte, so the save is binary. Saves and content must move forward (see PILLARS.md).
 
 ## Next
 <!-- The cursor of the unit being worked: what is about to happen, and for a held unit the reason first.
