@@ -1,6 +1,6 @@
 ---
 status: accepted
-importance: structural
+importance: cornerstone
 date: 2026-12-19
 read_if:
   - you are designing campaign time, multiplayer rules or battle entry/exit
