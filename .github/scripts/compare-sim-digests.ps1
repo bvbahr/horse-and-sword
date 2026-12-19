@@ -27,7 +27,9 @@ foreach ($run in (Get-Content $Recorded -Raw | ConvertFrom-Json).runs) {
 
 $lines | ForEach-Object { Write-Host $_ }
 $summary = "### Sim digests: " + $(if ($mismatches) { "MISMATCH" } else { "match" })
-$summary + "`n``````n" + ($lines -join "`n") + "`n``````" >> $env:GITHUB_STEP_SUMMARY
+if ($env:GITHUB_STEP_SUMMARY) {
+    $summary + "`n``````n" + ($lines -join "`n") + "`n``````" >> $env:GITHUB_STEP_SUMMARY
+}
 
 if ($mismatches) {
     # Where the first divergence is tells compiler from CPU: +, -, *, / and sqrt are exactly rounded on every
