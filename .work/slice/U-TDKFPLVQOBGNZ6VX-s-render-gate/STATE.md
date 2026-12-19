@@ -1,5 +1,5 @@
 ---
-phase: initialize
+phase: execute
 parent: U-X2R623NFC4KSJKA2
 owner:
   - BR
@@ -25,7 +25,7 @@ Out: Tuning beyond what the gate needs, and any gate on turd1.
 Single player runs the same host server on loopback, so the gate measures server and client together (D-BL4EQ7G7ZG3F3M3I). gpc21's GPU is free (the owner freed it), but the host is shared, so a gate run waits for a quiet load.
 
 ## Next
-Initialize after s-battle-render's six-block gate run, which uses the same GPU: the loopback encode is the 20 Hz snapshot encoder.
+Opus coder: the client renders the real sim's 5,000 agents from a host server on loopback (20 Hz snapshots, 66 ms behind, D-HIF5COZLUTITDA4D) along s-battle-render's camera path; register the bench in content/bench and take the gate on gpc21; report the loopback encode cost apart. The turd1 check is the owner's, by hand, afterwards.
 
 ## Evidence
 <!-- Proof against success_criteria: test runs, commits, measurements. -->
@@ -41,3 +41,4 @@ Initialize after s-battle-render's six-block gate run, which uses the same GPU: 
 ## Log
 - 2026-12-19 initialized
 - 2026-12-19 owner: netcode-model answered snapshots-66ms; the loopback encode measured is the 20 Hz snapshot encoder
+- 2026-12-19 phase initialize → execute
