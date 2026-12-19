@@ -1,0 +1,207 @@
+// Posing on the CPU: turns each agent's view into one placed block per rigid part, picking the form of its
+// detail tier by distance from the camera. This runs every frame and counts toward the frame budget, so the
+// body plans are first flattened into a Rig that holds per block only what the loop needs.
+import "std/math32"
+import "std/vecmath"
+import "./battle_view"
+import "./bodies"
+import "./look"
+import "./stub"
+
+// One block placed in the world, as the GPU reads it: a 3x4 matrix in rows that takes the unit cube about the
+// origin to the block, and its colour as RGB bytes with the agent's tint in the fourth.
+pub struct Instance {
+    pub rows:   [12]f32,
+    pub colour: u32,
+}
+
+// Whether agents take the form of their distance's tier, or all the nearest form: how a bench measures what the
+// tiers save.
+pub enum Detail { Tiered, Full }
+
+// What a frame's posing placed.
+pub struct Posed {
+    pub blocks:          int,
+    pub agents_per_tier: [look::TIERS_MOST]int,
+    pub blocks_per_tier: [look::TIERS_MOST]int,
+}
+
+// A block as posing reads it.
+struct Part {
+    colour:    int,
+    size:      vecmath::Vec3,
+    pivot:     vecmath::Vec3,   // from the body's origin
+    centre:    vecmath::Vec3,
+    tilt:      f32,
+    swing:     f32,             // 0 for a block that never swings, which then keeps its rest turn
+    swing_cos: f32,             // of the block's swing phase
+    swing_sin: f32,
+    rest_cos:  f32,             // of the tilt alone
+    rest_sin:  f32,
+}
+
+// A body carried by a kind, at one tier: where it rides, its gait and the blocks of its form.
+struct Carried {
+    offset:        vecmath::Vec3,
+    radians_per_m: f32,   // gait phase per metre walked; 0 for a body carried still
+    gait_per_mps:  f32,   // the fraction of full gait one m/s gives
+    bob_m:         f32,
+    parts:         Array[Part],
+}
+
+pub struct Rig {
+    tiers:           int,
+    until_sq:        Array[f32],              // the square of each tier's reach
+    carried:         Array[Array[Carried]],   // by kind * tiers + tier
+    colours:         int,
+    palettes:        Array[u32],              // RGB bytes, by side * colours + colour
+    pub most_blocks: int,                     // the most blocks one agent takes, at the nearest tier
+}
+
+pub fn Rig.build(allocator: *mut mem::Allocator, shapes: *bodies::Bodies, seen: *look::Look, sides: []stub::Side) -> Rig {
+    let tiers = seen.tiers.len()
+    let mut carried = Array[Array[Carried]].with_cap(mut allocator, shapes.kinds.len() * tiers)
+    let mut most    = 0
+    for kind in shapes.kinds {
+        for tier in 0..tiers {
+            let mut bodies_carried = Array[Carried].with_cap(mut allocator, kind.mounts.len())
+            let mut blocks         = 0
+            for mount in kind.mounts {
+                let body               = shapes.bodies[mount.body]
+                let form               = body.forms[tier]
+                let parts: Array[Part] = form.blocks.iter().map_into_array(mut allocator, { block =>
+                    Part(
+                        colour    = block.colour,
+                        size      = block.size,
+                        pivot     = block.pivot,
+                        centre    = block.centre,
+                        tilt      = block.tilt,
+                        swing     = if mount.walks then block.swing else 0.0,
+                        swing_cos = cos(block.swing_phase),
+                        swing_sin = sin(block.swing_phase),
+                        rest_cos  = cos(block.tilt),
+                        rest_sin  = sin(block.tilt),
+                    )
+                })
+                set blocks += parts.len()
+                mut bodies_carried.push(mut allocator, Carried(
+                    offset        = mount.offset,
+                    radians_per_m = if mount.walks then math32::TAU / body.stride_m else 0.0,
+                    gait_per_mps  = 1.0 / body.full_gait_mps,
+                    bob_m         = if mount.walks then body.bob_m else 0.0,
+                    parts         = parts,
+                ))
+            }
+            if tier == 0 {
+                set most = max(most, blocks)
+            }
+            mut carried.push(mut allocator, bodies_carried)
+        }
+    }
+    let palettes = {
+        let mut palettes = Array[u32].with_cap(mut allocator, sides.len() * shapes.colours.len())
+        for side in sides {
+            mut palettes.extend_as(mut allocator, side.palette, { colour => rgb_bytes(colour) })
+        }
+        palettes
+    }
+    let until_sq: Array[f32] = seen.tiers.iter().map_into_array(mut allocator, { tier => tier.until_m * tier.until_m })
+    return Rig(
+        tiers       = tiers,
+        until_sq    = until_sq,
+        carried     = carried,
+        colours     = shapes.colours.len(),
+        palettes    = palettes,
+        most_blocks = most,
+    )
+}
+
+// Places every agent's blocks into `out` from its start, and says how many it placed in each tier.
+// panics: out holds fewer than most_blocks for each agent
+pub fn pose(rig: *Rig, agents: []battle_view::AgentView, eye: vecmath::Vec3, detail: Detail, mut out: []mut Instance) -> Posed {
+    let mut posed = Posed(
+        blocks          = 0,
+        agents_per_tier = [look::TIERS_MOST]int(fill = 0),
+        blocks_per_tier = [look::TIERS_MOST]int(fill = 0),
+    )
+    for index, agent in agents {
+        let tier        = if detail == Detail.Full then 0 else rig.tier_of(agent, eye)
+        let tint        = #cast(u32, wrapping_mul(#cast(u64, index), 0x9E3779B97F4A7C15) >> 56) << 24
+        let heading_cos = cos(agent.heading)
+        let heading_sin = sin(agent.heading)
+        let first       = posed.blocks
+        for body in rig.carried[(agent.kind * rig.tiers) + tier] {
+            let phase   = agent.travelled_m * body.radians_per_m
+            let gait    = min(agent.speed_mps * body.gait_per_mps, 1.0)
+            let phase_s = sin(phase)
+            let phase_c = cos(phase)
+            let origin  = vecmath::Vec3(
+                agent.x + (heading_cos * body.offset.x) + (heading_sin * body.offset.z),
+                body.offset.y + (body.bob_m * gait * abs(phase_s)),
+                agent.z - (heading_sin * body.offset.x) + (heading_cos * body.offset.z),
+            )
+            for part in body.parts {
+                let turn = if part.swing == 0.0 {
+                    struct(c = part.rest_cos, s = part.rest_sin)
+                } else {
+                    let swung = part.tilt + (part.swing * gait * ((phase_s * part.swing_cos) + (phase_c * part.swing_sin)))
+                    struct(c = cos(swung), s = sin(swung))
+                }
+                let colour            = rig.palettes[(agent.side * rig.colours) + part.colour] | tint
+                set out[posed.blocks] = place(origin, heading_cos, heading_sin, turn.c, turn.s, part, colour)
+                set posed.blocks += 1
+            }
+        }
+        set posed.agents_per_tier[tier] += 1
+        set posed.blocks_per_tier[tier] += posed.blocks - first
+    }
+    return posed
+}
+
+// The tier whose reach takes in an agent `agent` from `eye`, or the last.
+fn tier_of(rig: *Rig, agent: battle_view::AgentView, eye: vecmath::Vec3) -> int {
+    let dx       = agent.x - eye.x
+    let dz       = agent.z - eye.z
+    let distance = (dx * dx) + (eye.y * eye.y) + (dz * dz)
+    for tier, until in rig.until_sq {
+        if distance < until then return tier
+    }
+    return rig.tiers - 1
+}
+
+// The block `part` of a body at `origin`, turned to the heading (its cosine and sine) and swung by the turn
+// about the body's sideways axis (its cosine and sine). The matrix is yaw * pitch * scale, and the block's
+// place is the origin plus the yawed pivot plus the yawed, pitched centre.
+fn place(origin: vecmath::Vec3, hc: f32, hs: f32, tc: f32, ts: f32, part: Part, colour: u32) -> Instance {
+    // yaw * pitch, row by row
+    let m00    = hc
+    let m01    = hs * ts
+    let m02    = hs * tc
+    let m11    = tc
+    let m12    = -ts
+    let m20    = -hs
+    let m21    = hc * ts
+    let m22    = hc * tc
+    let pivot  = part.pivot
+    let centre = part.centre
+    let size   = part.size
+    let x      = origin.x + (hc * pivot.x) + (hs * pivot.z) + (m00 * centre.x) + (m01 * centre.y) + (m02 * centre.z)
+    let y      = origin.y + pivot.y + (m11 * centre.y) + (m12 * centre.z)
+    let z      = origin.z - (hs * pivot.x) + (hc * pivot.z) + (m20 * centre.x) + (m21 * centre.y) + (m22 * centre.z)
+    return Instance(
+        rows = [
+            m00 * size.x, m01 * size.y, m02 * size.z, x,
+            0.0, m11 * size.y, m12 * size.z, y,
+            m20 * size.x, m21 * size.y, m22 * size.z, z,
+        ],
+        colour = colour,
+    )
+}
+
+// A colour as RGB bytes in the low three bytes, the order the GPU reads them in.
+pub fn rgb_bytes(colour: vecmath::Vec3) -> u32 {
+    let r = u32(u8(round(clamp(colour.x, 0.0, 1.0) * 255.0)))
+    let g = u32(u8(round(clamp(colour.y, 0.0, 1.0) * 255.0)))
+    let b = u32(u8(round(clamp(colour.z, 0.0, 1.0) * 255.0)))
+    return r | (g << 8) | (b << 16)
+}

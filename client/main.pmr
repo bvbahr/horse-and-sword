@@ -1,36 +1,218 @@
-// The player's window: an OpenGL context cleared every frame until the player quits. It shows nothing yet.
+// The player's window: a battle of blocky agents fed by the stub, seen along a scenario's camera path. The same
+// loop runs the render bench, at fixed steps so every run draws the same frames, and saves screenshots.
 import "std/flag"
 import "std/log"
 import "std/os"
+import "std/time"
+import "std/vecmath"
 import "vendor/gl"
 import "vendor/sdl3"
+import "vendor/stb/image_write"
 import "../core/game"
+import "../core/content/reader"
+import "./battle_view"
+import "./bench"
+import "./bodies"
+import "./look"
+import "./pose"
+import "./render"
+import "./scenario"
 
-let WIDTH  = 1280
-let HEIGHT = 720
+// What the loop is for: to be watched in real time, to be measured, or to be photographed.
+enum Mode {
+    Play,
+    Bench,
+    Shots { dir: Str, every_s: f32 },
+}
 
-pub error StartError = sdl3::OpenFailed
+pub error BadDetail { word: Str }
+pub error BothModes
+
+pub error UsageError = BadDetail | BothModes
+pub error StartError = sdl3::OpenFailed | reader::ReadError | render::RenderError | UsageError | image_write::SaveError | os::DirFailed
+
+// What the command line asks for.
+struct Options {
+    mode:        Mode,
+    detail:      pose::Detail,
+    frames:      int,
+    warmup:      int,
+    width:       int,
+    height:      int,
+    content_dir: Str,
+    scenario:    Str,
+}
+
+// The time one fixed step of a bench or a shot run advances the battle and the camera: a 60 Hz display's frame.
+let STEP_S: f32 = 1.0 / 60.0
 
 #alloc fn main() -> Nothing | StartError {
-    let mut setup_arena = #alloc mem::Arena.create(1 * mem::MB, name = "setup")
+    let mut setup_arena = #alloc mem::Arena.create(256 * mem::MB, name = "setup")
     let mut setup       = mut setup_arena.allocator()
+    let mut frame_arena = #alloc mem::Arena.create(64 * mem::MB, name = "frame")
 
-    let mut flags = flag::FlagSet(&mut setup, "client")
-    let frames = mut flags.add_int(&mut setup, "frames", 0, "close after this many frames (0: until the player quits)")
-    mut flags.parse_or_exit(&mut setup, os::args())
+    let options = Options.parse(&mut setup) orelse return
+    let mode    = options.mode
+    if mode as Mode.Shots {
+        os::make_dir_all(mode.dir) orelse return
+    }
 
-    let own view = #alloc sdl3::GlWindow.open(&mut setup, game::TITLE, WIDTH, HEIGHT) orelse return
-    log::info("${game::TITLE} client: ${gl::string(&mut setup, gl::VERSION)} on ${gl::string(&mut setup, gl::RENDERER)}")
+    let render_dir = fmt(&mut setup, "${options.content_dir}/render")
+    let seen       = look::Look.load(&mut setup, render_dir)                                    orelse return
+    let shapes     = bodies::Bodies.load(&mut setup, render_dir, seen.tiers.len())              orelse return
+    let scene      = scenario::Scenario.load(&mut setup, render_dir, options.scenario, &shapes) orelse return
+    let army       = scene.army
+    let path       = scene.path
+    let rig        = pose::Rig.build(&mut setup, &shapes, &seen, army.sides)
 
-    let limit = frames.get(&flags)
-    let mut drawn = 0
+    let own view = #alloc sdl3::GlWindow.open(&mut setup, game::TITLE, options.width, options.height, vsync = mode as Mode.Play) orelse return
+    let gl_name = fmt(&mut setup, "${gl::string(&mut setup, gl::VERSION)} on ${gl::string(&mut setup, gl::RENDERER)}")
+    log::info("${game::TITLE} client: ${gl_name}")
+    let size = sdl3::drawable_size(&view)
+    let own renderer = #alloc render::Renderer.open(&mut setup, &seen, size.w, size.h) orelse err {
+        sdl3::close(own view)
+        return err
+    }
+
+    let mut agents    = Array[battle_view::AgentView].with_len(&mut setup, army.count())
+    let mut instances = Array[pose::Instance].with_len(&mut setup, army.count() * rig.most_blocks)
+    let steps = 1 + int(round(path.duration_s() / STEP_S))   // the fixed steps that run the path once, both ends held
+    let mut samples = Array[bench::Sample].with_cap(&mut setup, steps)
+    let aspect      = f32(size.w) / f32(size.h)
+    let limit       = options.frames
+    let fixed_steps = not (mode as Mode.Play)
+    let started     = time::Instant.now()
+    let mut drawn                      = 0
+    let mut last_start: ?time::Instant = none
+    let mut last_bookkeeping           = time::Duration.from_nanos(0)
+    let mut next_shot: f32             = 0.0
     while sdl3::poll(&mut view) and ((limit == 0) or (drawn < limit)) {
-        let size = sdl3::drawable_size(&view)
-        #unsafe gl::viewport(0, 0, #cast(i32, size.w), #cast(i32, size.h))
-        #unsafe gl::clear_color(0.1, 0.1, 0.15, 1.0)
-        #unsafe gl::clear(gl::COLOR_BUFFER_BIT)
+        if fixed_steps and drawn == steps then break
+        let at_s = if fixed_steps then f32(drawn) * STEP_S else fmod(f32(started.elapsed().secs()), path.duration_s())
+        let frame_start = time::Instant.now()
+        if let previous = last_start and (mode as Mode.Bench) {
+            set samples[samples.len() - 1].frame_ns = #cast(u64, ((frame_start - previous) - last_bookkeeping).nanos())
+        }
+        set last_start = frame_start
+
+        let camera_view = path.view_at(at_s)
+        let camera      = render::Camera.looking(camera_view.eye, camera_view.target, path.fov, aspect, path.near_m, path.far_m)
+        army.sample(at_s, mut agents.slice(0, agents.len()))
+        let fed    = time::Instant.now()
+        let posed  = rig.pose(agents, camera.eye, options.detail, mut instances.slice(0, instances.len()))
+        let placed = time::Instant.now()
+        #alloc renderer.upload(instances.slice(0, posed.blocks))
+        let uploaded  = time::Instant.now()
+        let late_gpu  = mut renderer.draw(camera, posed.blocks)
+        let submitted = time::Instant.now()
+
+        if mode as Mode.{
+            Play  => {}
+            Bench => {
+                if let nanos = late_gpu {
+                    set samples[samples.len() - render::GPU_LAG].gpu_ns = nanos
+                }
+                mut samples.push(&mut setup, bench::Sample(
+                    at_s        = at_s,
+                    frame_ns    = 0,
+                    feed_ns     = #cast(u64, (fed - frame_start).nanos()),
+                    pose_ns     = #cast(u64, (placed - fed).nanos()),
+                    upload_ns   = #cast(u64, (uploaded - placed).nanos()),
+                    submit_ns   = #cast(u64, (submitted - uploaded).nanos()),
+                    gpu_ns      = 0,
+                    posed       = posed,
+                    agents_seen = agents.count_where({ agent =>
+                        render::sees(camera, vecmath::Vec3(agent.x, 0.0, agent.z))
+                    }),
+                ))
+            }
+            Shots => {
+                if at_s >= next_shot {
+                    let mut frame = mut frame_arena.allocator()
+                    let pixels = gl::read_rgb(&mut frame, renderer.width, renderer.height)
+                    let file   = fmt(&mut frame, "${mode.dir}/shot-${Fixed.from(at_s, 1)}s.png")
+                    #alloc image_write::write_png(&mut frame, file, renderer.width, renderer.height, 3, pixels) orelse err {
+                        render::close(own renderer)
+                        sdl3::close(own view)
+                        return err
+                    }
+                    log::info("saved ${file}")
+                    mut frame_arena.free_all()
+                    set next_shot += mode.every_s
+                }
+            }
+        }
+        set last_bookkeeping = time::Instant.now() - submitted
         sdl3::swap(&view)
         set drawn += 1
     }
+
+    if mode as Mode.Bench {
+        let late = mut renderer.drain(&mut setup)
+        for back, nanos in late {
+            set samples[samples.len() - late.len() + back].gpu_ns = nanos
+        }
+        // the last frame has no next start to end it
+        if samples.len() > 0 {
+            mut samples.pop()
+        }
+        let run = bench::Run(
+            agents  = army.count(),
+            width   = renderer.width,
+            height  = renderer.height,
+            samples = seen.msaa_samples,
+            detail  = options.detail,
+            warmup  = options.warmup,
+            gl      = gl_name,
+        )
+        bench::report(run, seen.tiers, samples, &mut setup)
+    }
+    render::close(own renderer)
     sdl3::close(own view)
+}
+
+fn Options.parse(allocator: *mut mem::Allocator) -> Options | UsageError {
+    let given = {
+        let mut flags = flag::FlagSet(mut allocator, "client")
+        let frames     = mut flags.add_int(mut allocator, "frames", 0, "close after this many frames (0: until the player quits)")
+        let content    = mut flags.add_str(mut allocator, "content", "content", "the folder of the base content")
+        let scenario   = mut flags.add_str(mut allocator, "scenario", "render_bench", "the scenario under the render content's scenarios")
+        let width      = mut flags.add_int(mut allocator, "width", 1920, "the window's width in pixels")
+        let height     = mut flags.add_int(mut allocator, "height", 1080, "the window's height in pixels")
+        let bench      = mut flags.add_bool(mut allocator, "bench", default = false, usage = "run the camera path once at fixed steps, without vsync, and print the frame times")
+        let detail     = mut flags.add_str(mut allocator, "detail", "tiered", "tiered: each agent in its distance's tier; full: all in the nearest")
+        let warmup     = mut flags.add_int(mut allocator, "warmup", 60, "bench frames left out of the figures")
+        let shots      = mut flags.add_str(mut allocator, "shots", "", "run the camera path at fixed steps and save a PNG every --shot-every seconds into this folder")
+        let shot_every = mut flags.add_float(mut allocator, "shot-every", 5.0, "seconds of the path between screenshots")
+        mut flags.parse_or_exit(mut allocator, os::args())
+        struct(
+            bench      = bench.get(&flags),
+            shots      = shots.get(&flags),
+            shot_every = f32(shot_every.get(&flags)),
+            detail     = detail.get(&flags),
+            options    = Options(
+                mode        = Mode.Play,
+                detail      = pose::Detail.Tiered,
+                frames      = frames.get(&flags),
+                warmup      = warmup.get(&flags),
+                width       = width.get(&flags),
+                height      = height.get(&flags),
+                content_dir = content.get(&flags),
+                scenario    = scenario.get(&flags),
+            ),
+        )
+    }
+    if given.bench and given.shots != "" then return BothModes
+    let mut options = given.options
+    if given.bench {
+        set options.mode = Mode.Bench
+    } else if given.shots != "" {
+        set options.mode = Mode.Shots(dir = given.shots, every_s = given.shot_every)
+    }
+    set options.detail = if given.detail == {
+        "tiered" => pose::Detail.Tiered
+        "full"   => pose::Detail.Full
+        else     => return BadDetail(word = given.detail)
+    }
+    return options
 }

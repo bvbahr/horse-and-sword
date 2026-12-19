@@ -26,10 +26,20 @@ Out: Final art, the real sim and the host-server load, which s-render-gate adds.
 The art is rigid blocks (D-OAAYNJPTJ2CBZS4Z), so instancing is the starting point. On mork's reference machine posing 300 humanoids cost 2.4 ms of CPU and drawing them 5.6 ms of GPU, so thousands need LOD.
 
 ## Next
-Coder subagent works the spike on a worktree branch
+Owner judges the look from the shots; rerun `mise run bench:render` on the quiet-host runner once s-bench-runner has it
 
 ## Evidence
 <!-- Proof against success_criteria: test runs, commits, measurements. -->
+- `mise run bench:render` on gpc21 (RTX 3080 Ti, driver 550.163.01, offscreen EGL, no display), 2026-12-19, provisional until the quiet-host runner: 5,000 agents (4,000 on foot, 1,000 riders on horses) at 1920x1080 with 4x MSAA along the 64 s path of `content/render/scenarios/render_bench.json`, 3,780 fixed 1/60 s steps measured after 60 warm-up frames. Load 1.96 before, 2.37 after (1 min); GPU 219 MiB of 12 GiB used, 0 % busy before.
+  - tiered: frame p50 0.59 ms / p99 0.92 ms (1,708 / 1,083 fps); the 2,279 frames with all 5,000 agents in view 0.57 / 0.75 ms (1,756 / 1,332 fps)
+  - frame parts, p50 / p99 ms: CPU feed (stub) 0.13 / 0.18, CPU pose 0.40 / 0.67, upload 0.03 / 0.08, submit 0.02 / 0.08, GPU 0.18 / 0.65
+  - The frame time is the CPU's span from one frame's start to the next, so posing counts toward the frame budget; with an offscreen surface it holds no present or compositor cost
+- LOD tiers, from `content/render/render.json` and `content/render/bodies.json`: full under 60 m (person 5 blocks, horse 8 plus rider 5), mid under 160 m (person 2, horse 3 plus rider 2), far beyond (1 each). Per frame, mean / most agents: full 197 / 966, mid 824 / 3,655, far 3,977 / 5,000
+- Their cost, from the same run with `--detail full` (every agent at full, 33,000 blocks): frame 1.76 / 2.51 ms (568 / 398 fps), all in view 1.74 / 2.23 ms; pose 1.45 / 1.68 ms, upload 0.13 / 0.43 ms, GPU 0.97 / 1.09 ms. The tiers cut pose by 3.6x and GPU by 5x, but 5,000 agents need no LOD for 60 fps on this host
+- Every block size, pivot, swing and colour comes from `content/render/bodies.json` and the army's colours; a bad document stops the client naming the key (tried an unknown key, and a stride of -1.5)
+- OpenGL 4.6 core through vendor/gl: one instanced draw of a unit cube for every block, per-instance 3x4 matrix and colour, refilled each frame
+- Shots every 4 s of the path: /scratch/agent2/horse-and-sword/U-KZ2BU6NYPVNDI2LD/shots/
+- `mise run check` and `mise run smoke` (llvmpipe under xvfb) pass
 
 ## Harvest
 <!-- Candidates found along the way. Finalize promotes or drops every unchecked item:
@@ -38,8 +48,20 @@ Coder subagent works the spike on a worktree branch
      - [ ] backlog: …    → record backlog
      - [ ] process: …    → retrospective (change the process, or drop it)
 -->
+- [ ] learning: toolchain, library (SDL3): `SDL_VIDEO_DRIVER=offscreen` gives a GL 4.6 context on the NVIDIA GPU through EGL with no display or X access, so render benches run on a headless host
+- [ ] learning: correctness, library (GL driver): an offscreen surface's swap does not flush, so without `glFlush` after a frame its TIME_ELAPSED query also spans the CPU's next frame (1.26 ms reported against 0.18 ms of GPU work)
+- [ ] learning: toolchain, language: `pomar check .` from the repo root resolves a project's bare imports (`import "look"`) against the root rather than the main file's folder, so the client's modules import `./look`; `pomar check client` takes either
+- [ ] learning: friction, language: `pomar build -o dir/file` does not make `dir`, and tinygen fails with "cannot open … for writing"
+- [ ] learning: performance, language: posing in a `--release` build, which keeps overflow checks, costs about 44 ns a block on one core (33,000 blocks in 1.45 ms), so 5,000 agents need no LOD on the CPU
+- [ ] learning: performance, our design: refilling the instance buffer by orphaning it each frame costs 0.13 ms for 33,000 blocks of 52 bytes, so persistent mapping is not needed at this scale
+- [ ] learning: correctness, our design: a Catmull-Rom camera path overshoots between unevenly spaced keys; a first path went under the ground, found by sampling it offline
+- [ ] decision: the person's five blocks (D-OAAYNJPTJ2CBZS4Z says head, torso, arms, legs) are head, torso, two arms and one legs block, so a walk shows in the arms only; two legs and one arms block is the other reading. The owner's call on the look; it is content, so either is a data change
+- [ ] process: this slice and s-battle-sim each wrote a content reader while they ran in parallel, and the rebase folded this one's additions (`Reader.load`, `flag`, `vec3`, `vec2`) into `core/content/reader`; a core piece two parallel slices both need could be named when the wave is planned
+- [ ] backlog: the content layout the spikes share (a folder per system, each scenario one file under its `scenarios/`) is a placeholder until mod packs are designed
+- [ ] backlog: nothing is culled: every agent is posed and drawn each frame; revisit in s-render-gate with the sim's load on the same host
 
 ## Log
 - 2026-12-19 initialized
 - 2026-12-19 phase initialize → execute
 - 2026-12-19 core/content/reader gains the reads the render needs
+- 2026-12-19 client renders the stub's 5,000 agents along the bench path; `mise run bench:render` measures it
