@@ -17,10 +17,10 @@ A co-op campaign-map and real-time-battle game in our own world, whose depth com
 
 ## Scope
 In: a co-op campaign with real-time battles, the base game as mod packs, and the technology to carry them.
-Out: competitive or community-scale multiplayer, and anything the owner has not decided yet (the code licence, final art, UI scripting).
+Out: competitive or community-scale multiplayer.
 
 ## Context & constraints
-The owner's kickoff answers are recorded as decisions (`dp find`). The language is provisional, so the first milestone is a time-boxed set of spikes to find the biggest risks before design builds on them.
+The owner's kickoff answers are recorded as decisions (`dp find`). The code licence and the art pipeline are still open (the art at M0 exit), and UI scripting comes after M0. The language is provisional, so the first milestone is a time-boxed set of spikes to find the biggest risks before design builds on them.
 
 
 ## Next

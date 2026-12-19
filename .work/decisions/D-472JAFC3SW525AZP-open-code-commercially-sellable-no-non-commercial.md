@@ -10,10 +10,13 @@ refs:
 # D-472JAFC3SW525AZP Open code, commercially sellable; no non-commercial assets ship
 
 ## Context
-Owner's kickoff answer `licence-intent`, 2026-12-19. Selling the game must stay possible, and a non-commercial asset in a release would block it. The code licence itself is still open.
+Owner's kickoff answer `licence-intent`, 2026-12-19: open code, commercial use fine. The code licence itself is still open.
 
 ## Decision
 The code is open and the game may be sold commercially. Nothing under a non-commercial licence ships (for example the CC-BY-NC-SA skelly-assets); such assets may be placeholders only.
+
+## Why
+Selling the game must stay possible, and a non-commercial asset in a release would block it.
 
 ## Consequences
 Every asset and dependency licence must allow commercial use.
