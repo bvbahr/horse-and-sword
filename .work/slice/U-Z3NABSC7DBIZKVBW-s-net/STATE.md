@@ -13,7 +13,6 @@ success_criteria:
   - That pomar's std/net has no UDP is recorded as evidence for the evaluation
   - 'The report draws the line between avatar prediction here and the deferred avatar melee latency item: prediction of movement here, the feel of directional melee later'
   - Findings are recorded as learnings on the evaluation dimensions (toolchain, friction, FFI, correctness, performance), each attributed to the language, a library or our design
-awaiting: owner
 ---
 
 # slice/s-net
@@ -29,7 +28,7 @@ Out: Directional melee feel, siege navigation and the campaign's netcode.
 The estimate of about 3.8 Mbit/s per client for 2,000 agents of snapshots (8 bytes each, 30 Hz, no deltas) is a rough figure, so this spike measures. Lockstep needs identical floats across machines, where the compiler and its flags matter more than the CPU.
 
 ## Next
-Awaiting the owner's netcode-model call on the dert sheet gpc21:/opt/coding/share/horse-and-sword/drive-calls/2026-12-19c/drive-calls.ask.json; then set content/net/net.json to the chosen model and finalize. Both models run in `bench/net` (`mise run bench:net`); `net:hash` against Linux's is the standing Windows check.
+Finalize: set content/net/net.json to 20 Hz / 66 ms interpolation, record the netcode decision as the owner's choice, harvest every item, close.
 
 ## Evidence
 <!-- Proof against success_criteria: test runs, commits, measurements. -->
@@ -98,3 +97,4 @@ Analytic bounds, no loss, as `bench-net` prints them. Snapshots: up 50 + tick wa
 - 2026-12-19 Windows hash parts from Linux from tick 150 with orders (run 50515360677); the sim's sine, cosine and arctangent are now its own arithmetic, awaiting a Windows run
 - 2026-12-19 Windows run 50516999967 matches Linux at all net hashes with the sim's own trig; the trace steps removed
 - 2026-12-19 orders widened to 108 and pooled over 5 seeds; snapshot order latency measured by the ordered formation's own agents (p99 267 ms, over the budget); evidence and the recommendation rewritten; Windows hash cause found, awaiting the run with the sim's own trig
+- 2026-12-19 owner: netcode-model answered snapshots-66ms on drive-calls/2026-12-19c (host-authoritative snapshots at 20 Hz with 66 ms interpolation)

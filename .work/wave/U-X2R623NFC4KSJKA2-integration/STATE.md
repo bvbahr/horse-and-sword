@@ -39,3 +39,4 @@ All of these need the battle sim to exist, and s-evaluation is drawn from every 
 ## Log
 - 2026-12-19 initialized
 - 2026-12-19 phase initialize → execute
+- 2026-12-19 owner: windows-client answered looks-right on drive-calls/2026-12-19c: the Windows build's shots of the stub march look as on Linux
