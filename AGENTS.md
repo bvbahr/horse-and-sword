@@ -12,7 +12,7 @@ The world, its names and its look are our own. Never copy another game's content
 
 ## Drive
 
-- parallel: 2
+- parallel: set per clone in @AGENTS.local.md (git-ignored); 2 when it is absent
 - test: `mise run check` once s-toolchain provides it; until then, review only
 - light-test: a records-only change (only `.work/`, docs) runs `dp check` and `reuse lint`
 - integrate: merge to main after review and the checks that apply, then push
