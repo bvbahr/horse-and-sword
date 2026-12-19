@@ -5,7 +5,7 @@ owner:
   - claude
 created: 2026-12-19
 success_criteria:
-  - A co-op campaign with battles is playable by 2+ players over a network on the reference machine (turd1) within its performance budget
+  - A co-op campaign with battles is playable by 2-8 players over a network on the reference machine (turd1) within its performance budget
   - The base game ships as mod packs, and a third-party mod can change it without engine edits
   - A single-player session runs the same host-authoritative server over loopback, with save and resume
 ---
@@ -16,14 +16,16 @@ success_criteria:
 A co-op campaign-map and real-time-battle game in our own world, whose depth comes from content and mods, with battles of thousands of soldiers.
 
 ## Scope
-In: TODO
-Out: TODO
+In: a co-op campaign with real-time battles, the base game as mod packs, and the technology to carry them.
+Out: competitive or community-scale multiplayer, and anything the owner has not decided yet (the code licence, final art, UI scripting).
 
 ## Context & constraints
-TODO: what is already true, what must stay true, resources available.
+The owner's kickoff answers are recorded as decisions (`dp find`). The language is provisional, so the first milestone is a time-boxed set of spikes to find the biggest risks before design builds on them.
 
 
 ## Next
+The owner answers the round-2 sheet; then open milestone M0 with its spike slices and target numbers.
+
 <!-- The cursor of the unit being worked: what is about to happen, and for a held unit the reason first.
      Rewrite it freely. A unit with open children keeps none: its present is its children. -->
 

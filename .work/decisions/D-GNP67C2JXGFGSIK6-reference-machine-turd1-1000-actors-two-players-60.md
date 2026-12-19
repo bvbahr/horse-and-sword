@@ -10,10 +10,10 @@ refs:
 # D-GNP67C2JXGFGSIK6 Reference machine turd1; 1000 actors, two players, 60 fps
 
 ## Context
-The owner chose this on 2026-12-19 in the kickoff sheet: a machine he actually uses makes the budget a real measurement. The owner also picked about 5,000 agents as the battle-scale design target. How the two relate is open: 1000 actors on the reference machine may be the budget and 5,000 the ambition with LOD and aggregation, or the budget may need to grow.
+Owner's kickoff answer `reference-machine`, 2026-12-19. The owner ticked the `mork-ref` option but named turd1 in the comment, saying that a machine in daily use makes the budget a real measurement. Whether turd1 is mork's reference laptop is being confirmed. The owner also picked a design target of about 5,000 agents per battle (D-OMKHUH23DAJ3PO62); how it relates to the 1,000-actor budget is open.
 
 ## Decision
 The reference machine is turd1, the owner's daily-driver laptop. The target is 1000 actors with two players at 60 fps, with a p99 of at least 30 fps.
 
 ## Consequences
-Every budget is measured on turd1; the relation between the 1000-actor target and the 5,000-agent design target must be resolved by the spikes.
+Every budget is measured on turd1; the spikes must resolve the relation between the 1,000-actor budget and the 5,000-agent design target.
