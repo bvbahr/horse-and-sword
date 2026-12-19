@@ -27,7 +27,7 @@ Out: The game's design, real content and art, and anything not needed to judge t
 The language is provisional and the gates are the owner's. Spike code may be thrown away at the gate, so the spikes keep no tests that pin it (D-D4FZG3W2Q7WUFBOS): they use one-off runs recorded as evidence, and periodic benches. The time box is tight if the owner's targets, deb19 ssh access and a Windows host are not in place in the first week; then the integration wave is cut, in the order s-net, s-windows, and not the rules spike.
 
 ## Next
-Awaiting the owner's M0 exit call (keep pomar or move to Rust) and the upstream asks on the sheet drive-calls/2026-12-19e/drive-calls.ask.json on the dert shelf; then finalize s-evaluation and the milestone
+Awaiting the owner: declare M0 done, and M1's aim, on the dert shelf's drive-calls/2026-12-20a/drive-calls.ask.json; the exit call is made (keep pomar). Then finalize and close M0, and scope M1 for the owner's approval
 
 ## Evidence
 <!-- Proof against success_criteria: test runs, commits, measurements. -->
