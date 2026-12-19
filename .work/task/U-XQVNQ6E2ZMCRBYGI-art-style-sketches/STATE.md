@@ -26,7 +26,7 @@ TODO: what is already true, what must stay true, resources available.
 
 
 ## Next
-Design the art showcase scenario, medieval rigid-block gear (helmets, shields, spears, swords, lances, banners), and five real-time OpenGL art style directions.
+Implement the content-driven style system (shadow map, procedural sky, procedural ground, material/face/heraldry shaders, post-process outlines/grading) and five art style presets.
 
 ## Evidence
 <!-- Proof against success_criteria: test runs, commits, measurements. -->
@@ -42,3 +42,4 @@ Design the art showcase scenario, medieval rigid-block gear (helmets, shields, s
 ## Log
 - 2026-12-19 initialized
 - 2026-12-19 phase initialize → execute
+- 2026-12-19 Added surface metadata to rigid-block instances, medieval gear (helmets, shields, spears, swords, banners, lances, props), and the 5-angle art_showcase scenario.
