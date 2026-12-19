@@ -5,7 +5,6 @@ owner:
   - BR
   - claude
 created: 2026-12-19
-awaiting: owner
 success_criteria:
   - 5,000 agents render at 1920x1080 on gpc21 under the quiet-host runner at 60 fps with p99 at least 30 fps, along a fixed scripted camera path that puts the whole army in view at its worst
   - Placeholder block sizes come from content, and the report says that posing CPU counts toward the frame budget
@@ -27,7 +26,7 @@ Out: Final art, the real sim and the host-server load, which s-render-gate adds.
 The art is rigid blocks (D-OAAYNJPTJ2CBZS4Z), so instancing is the starting point. On mork's reference machine posing 300 humanoids cost 2.4 ms of CPU and drawing them 5.6 ms of GPU, so thousands need LOD.
 
 ## Next
-Awaiting the owner's body-plan and look calls on the dert sheet gpc21:/opt/coding/share/horse-and-sword/drive-calls/2026-12-19/drive-calls.ask.json
+Make the person six blocks (head, torso, two arms, two legs) per the owner's person-blocks answer, superseding D-OAAYNJPTJ2CBZS4Z; rerun the render bench tiered and full; check close-up shots of a walker, a rider and a mid-distance view; then finalize.
 
 ## Evidence
 <!-- Proof against success_criteria: test runs, commits, measurements. -->
