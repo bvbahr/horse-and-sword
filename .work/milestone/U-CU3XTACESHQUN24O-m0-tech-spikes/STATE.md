@@ -8,7 +8,7 @@ owner:
 created: 2026-12-19
 success_criteria:
   - Every spike reports against its own success criteria, with measurements taken on the reference hosts of D-KPT4F4OSPTZG3BFM
-  - A written language evaluation (slice/s-evaluation) judges only the failures pomar causes, and lets the owner make the exit call (D-YYKSCS6TKRTJYGEJ)
+  - A written language evaluation (slice/s-evaluation) judges only the failures pomar causes, and lets the owner make the exit call (D-IOSZ6IHYW35NDQXJ)
   - The two 5,000-agent scale gates (D-BL4EQ7G7ZG3F3M3I) are passed, or each miss is explained as language-caused or as a design problem
   - The owner declares M0 done
   - The M0 work finishes within about four weeks of s-toolchain entering execute; that date is recorded in this unit's Log when it happens, and the time box starts then
@@ -31,6 +31,7 @@ Awaiting the owner's M0 exit call (keep pomar or move to Rust) and the upstream 
 
 ## Evidence
 <!-- Proof against success_criteria: test runs, commits, measurements. -->
+- Spikes: every slice closed against its own criteria on the reference hosts (dp report). Gates: sim 3.49 ms p99 (8), render crush path 0.92 / 1.48 ms (16.7 / 33.3), campaign 3.10 ms (50), netcode 233 ms at a 100 ms round trip (250) and 0.94 Mbit/s (3), laptop 1.09 / 1.58 ms; none missed. Evaluation docs/m0-evaluation.md; the owner's exit call 2026-12-19: keep pomar (D-IOSZ6IHYW35NDQXJ). Time box: started 2026-12-19, finished the same day, well inside four weeks.
 
 ## Harvest
 <!-- Candidates found along the way. Finalize promotes or drops every unchecked item:
@@ -43,7 +44,7 @@ Awaiting the owner's M0 exit call (keep pomar or move to Rust) and the upstream 
 - [x] decision: the owner sets the campaign size and daily-tick budget (set in D-SI2UIL3H3IARI4KM)
 - [x] decision: the owner sets the rules evaluator throughput (set in D-SI2UIL3H3IARI4KM)
 - [x] decision: the owner names the Windows host (set in D-SI2UIL3H3IARI4KM)
-- [ ] backlog: siege navigation (walls, gates, ladders) and avatar melee latency, as a later milestone
+- [x] backlog: siege navigation (walls, gates, ladders) and avatar melee latency, as a later milestone
 - [x] learning: whether pomar's threading ergonomics need a job system for the battle sim (answered by L-5WB3JRGUEWTIHQZC: they do not)
 - 2026-12-19 phase initialize → execute
 
