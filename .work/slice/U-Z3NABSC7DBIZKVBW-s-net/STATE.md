@@ -30,6 +30,7 @@ The estimate of about 3.8 Mbit/s per client for 2,000 agents of snapshots (8 byt
 ## Next
 <!-- The cursor of the unit being worked: what is about to happen, and for a held unit the reason first.
      Rewrite it freely. A unit with open children keeps none: its present is its children. -->
+The bench (`bench/net`) that runs both models over the simulated link, the mise tasks, and the Windows hash step are next; then the measurements.
 
 ## Evidence
 <!-- Proof against success_criteria: test runs, commits, measurements. -->
@@ -47,3 +48,4 @@ The estimate of about 3.8 Mbit/s per client for 2,000 agents of snapshots (8 byt
 - 2026-12-19 initialized
 - 2026-12-19 rescoped slice/s-net → slice/s-net (parent U-XXRNP3EOL6VJ6M6X → U-X2R623NFC4KSJKA2)
 - 2026-12-19 phase initialize → execute
+- 2026-12-19 net modules written: link simulator, UDP shim, bit codec, snapshots, lockstep turns, avatar prediction

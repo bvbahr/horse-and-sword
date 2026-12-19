@@ -1,0 +1,494 @@
+// The snapshot model: the host runs the battle and tells each client what the agents are doing; the clients run
+// nothing. State is quantised, sent as the difference from what the client is known to have (its last acknowledged
+// state of that part, carried forward by the agent's own velocity), and what is far from the player's avatar is sent
+// less often. Agents go in blocks of consecutive indices, which are the unit of acknowledgement and of how often
+// something is sent; a block is a few dozen bytes and a datagram holds a run of them.
+import "../battle/world"
+import "./bits"
+import "./content"
+import "./uplink"
+import "./wire"
+
+pub let KIND_SNAPSHOT = 2
+
+// A bit of the datagram's flags: the player's own avatar, in full precision, rides in it.
+let HAS_AVATAR = 1
+
+// The state of every agent at each of the last `depth` ticks, quantised, and for each block which tick each slot
+// holds, so a block never reads a slot that has since been reused.
+pub struct History {
+    agents:       int,
+    blocks:       int,
+    block_agents: int,
+    depth:        int,
+    x:            Array[u16],
+    y:            Array[u16],
+    vel_x:        Array[i8],
+    vel_y:        Array[i8],
+    health:       Array[u8],
+    tick_of:      Array[int],
+}
+
+fn History.make(allocator: *mut mem::Allocator, agents: int, block_agents: int, depth: int) -> History {
+    let blocks = (agents + block_agents - 1) / block_agents
+    return History(
+        agents       = agents,
+        blocks       = blocks,
+        block_agents = block_agents,
+        depth        = depth,
+        x            = Array[u16].with_len(mut allocator, agents * depth),
+        y            = Array[u16].with_len(mut allocator, agents * depth),
+        vel_x        = Array[i8].with_len(mut allocator, agents * depth),
+        vel_y        = Array[i8].with_len(mut allocator, agents * depth),
+        health       = Array[u8].with_len(mut allocator, agents * depth),
+        tick_of      = Array[int].with_len(mut allocator, blocks * depth),
+    )
+}
+
+fn first_agent(history: *History, block: int) -> int { return block * history.block_agents }
+
+fn last_agent(history: *History, block: int) -> int { return min((block + 1) * history.block_agents, history.agents) }
+
+// Whether the slot of `tick` still holds `block` as of that tick.
+fn holds(history: *History, tick: int, block: int) -> bool {
+    return tick > 0 and history.tick_of[(tick % history.depth) * history.blocks + block] == tick
+}
+
+// One agent's state as whole numbers.
+struct Quant {
+    x:      int,
+    y:      int,
+    vel_x:  int,
+    vel_y:  int,
+    health: int,
+}
+
+fn read_quant(history: *History, tick: int, agent: int) -> Quant {
+    let at = (tick % history.depth) * history.agents + agent
+    return Quant(x = int(history.x[at]), y = int(history.y[at]), vel_x = int(history.vel_x[at]), vel_y = int(history.vel_y[at]), health = int(history.health[at]))
+}
+
+fn write_quant(history: *mut History, tick: int, agent: int, state: Quant) {
+    let at                 = (tick % history.depth) * history.agents + agent
+    set history.x[at]      = u16(state.x)
+    set history.y[at]      = u16(state.y)
+    set history.vel_x[at]  = i8(state.vel_x)
+    set history.vel_y[at]  = i8(state.vel_y)
+    set history.health[at] = u8(state.health)
+}
+
+// Where an agent that moved on at `vel` for `ticks` ticks from `place` would be, in steps. Whole-number arithmetic, so
+// the host and a client agree on it to the step.
+fn carried(place: int, vel: int, ticks: int, wire: *content::Wire, tick_hz: int) -> int {
+    return place + (vel * ticks * wire.position_steps_per_m) / (wire.velocity_steps_per_mps * tick_hz)
+}
+
+// What the host keeps of each client: which tick of each block the client has confirmed receiving.
+struct Book {
+    acked: Array[int],
+}
+
+pub struct Host {
+    wire:        content::Wire,
+    cfg:         content::Snapshot,
+    tick_hz:     int,
+    history:     History,
+    rest_x:      Array[u16],    // where each agent was last seen alive, for the dead to be shown
+    rest_y:      Array[u16],
+    full_health: Array[f32],    // each unit kind's health
+    books:       Array[Book],   // per player
+    sent:        int,           // snapshots sent, which paces the far blocks
+}
+
+pub fn Host.make(allocator: *mut mem::Allocator, w: *world::World, net: *content::Net, players: int) -> Host {
+    let history = History.make(mut allocator, w.count, net.snapshot.block_agents, net.snapshot.history)
+    let mut full = Array[f32].with_cap(mut allocator, w.units.len())
+    for unit in w.units {
+        assert(unit.max_speed * f32(net.wire.velocity_steps_per_mps) < 127.0, "unit ${unit.id} is faster than a velocity step count can say")
+        mut full.push(mut allocator, unit.health)
+    }
+    assert(max(w.width, w.height) * f32(net.wire.position_steps_per_m) < 65535.0, "the field is bigger than a position step count can say")
+    let mut books = Array[Book].with_cap(mut allocator, players)
+    for _ in 0..players {
+        mut books.push(mut allocator, Book(acked = Array[int].with_len(mut allocator, history.blocks)))
+    }
+    return Host(
+        wire        = net.wire,
+        cfg         = net.snapshot,
+        tick_hz     = w.tuning.tick_hz,
+        history     = history,
+        rest_x      = Array[u16].with_len(mut allocator, w.count),
+        rest_y      = Array[u16].with_len(mut allocator, w.count),
+        full_health = full,
+        books       = books,
+        sent        = 0,
+    )
+}
+
+// Whether a snapshot goes out after tick `tick` of the sim: they come at the snapshot rate, whatever the tick's.
+pub fn is_due(host: *Host, tick: int) -> bool {
+    return (tick * host.cfg.rate_hz) / host.tick_hz != ((tick - 1) * host.cfg.rate_hz) / host.tick_hz
+}
+
+// Quantises the world as it is after its latest tick into the history.
+pub fn capture(host: *mut Host, w: *world::World) {
+    let wire = &host.wire
+    for agent in 0..w.count {
+        let alive = w.health[agent] > 0.0
+        if alive {
+            set host.rest_x[agent] = u16(clamp(wire::to_steps(w.x[agent], wire.position_steps_per_m), 0, 65535))
+            set host.rest_y[agent] = u16(clamp(wire::to_steps(w.y[agent], wire.position_steps_per_m), 0, 65535))
+        }
+        let steps = if alive {
+            int(round(w.health[agent] / host.full_health[int(w.kind[agent])] * f32(wire.health_steps)))
+        } else {
+            0
+        }
+        write_quant(&mut host.history, w.tick, agent, Quant(
+            x      = int(host.rest_x[agent]),
+            y      = int(host.rest_y[agent]),
+            vel_x  = if alive then clamp(wire::to_steps(w.vel_x[agent], wire.velocity_steps_per_mps), -127, 127) else 0,
+            vel_y  = if alive then clamp(wire::to_steps(w.vel_y[agent], wire.velocity_steps_per_mps), -127, 127) else 0,
+            health = if alive then max(steps, 1) else 0,
+        ))
+    }
+    for block in 0..host.history.blocks {
+        set host.history.tick_of[(w.tick % host.history.depth) * host.history.blocks + block] = w.tick
+    }
+}
+
+// Takes in what a client has confirmed.
+pub fn acknowledge(host: *mut Host, player: int, acks: []uplink::Ack) {
+    let mut book = &mut host.books[player]
+    for ack in acks {
+        for block in ack.first_block..min(ack.first_block + ack.blocks, book.acked.len()) {
+            set book.acked[block] = max(book.acked[block], ack.tick)
+        }
+    }
+}
+
+// The tick the delta of `block` is taken from for this client, or 0 for none: the one it confirmed, if the history
+// still holds it.
+fn baseline(host: *Host, book: *Book, tick: int, block: int) -> int {
+    let confirmed = book.acked[block]
+    if confirmed > 0 and confirmed < tick and (tick - confirmed < host.history.depth) and holds(&host.history, confirmed, block) {
+        return confirmed
+    }
+    return 0
+}
+
+// Whether the client is sent `block` at this snapshot: always when it is near the player's avatar, and now and then when not.
+fn is_due_block(host: *Host, w: *world::World, avatar: int, block: int) -> bool {
+    if (host.sent + block) % host.cfg.far_every == 0 {
+        return true
+    }
+    let reach = host.cfg.near_radius_m * host.cfg.near_radius_m
+    for agent in first_agent(&host.history, block)..last_agent(&host.history, block) {
+        if w.health[agent] > 0.0 {
+            let dx = w.x[agent] - w.x[avatar]
+            let dy = w.y[agent] - w.y[avatar]
+            if dx * dx + dy * dy <= reach {
+                return true
+            }
+        }
+    }
+    return false
+}
+
+// A datagram being filled.
+struct Open {
+    writer:   bits::BitWriter,
+    count_at: int,   // where its block count is, to fill in at the end
+    first:    int,
+    count:    int,
+    baseline: int,
+}
+
+fn begin(host: *Host, allocator: *mut mem::Allocator, tick: int, first: int, baseline: int, order_ack: int, input_ack: int, avatar: ?*world::World, avatar_agent: int) -> Open {
+    let mut out = Array[u8].with_cap(mut allocator, host.wire.datagram_bytes)
+    wire::put_u8(&mut out, mut allocator, KIND_SNAPSHOT)
+    wire::put_u16(&mut out, mut allocator, order_ack)
+    wire::put_u32(&mut out, mut allocator, input_ack)
+    wire::put_u32(&mut out, mut allocator, tick)
+    wire::put_u8(&mut out, mut allocator, if baseline > 0 then tick - baseline else 0)
+    wire::put_u16(&mut out, mut allocator, first)
+    let count_at = out.len()
+    wire::put_u8(&mut out, mut allocator, 0)
+    if let w = avatar {
+        wire::put_u8(&mut out, mut allocator, HAS_AVATAR)
+        wire::put_f32(&mut out, mut allocator, w.x[avatar_agent])
+        wire::put_f32(&mut out, mut allocator, w.y[avatar_agent])
+        wire::put_f32(&mut out, mut allocator, w.vel_x[avatar_agent])
+        wire::put_f32(&mut out, mut allocator, w.vel_y[avatar_agent])
+        wire::put_u8(&mut out, mut allocator, if w.health[avatar_agent] > 0.0 then 1 else 0)
+    } else {
+        wire::put_u8(&mut out, mut allocator, 0)
+    }
+    return Open(writer = bits::BitWriter(out), count_at = count_at, first = first, count = 0, baseline = baseline)
+}
+
+fn encode_block(host: *Host, open: *mut Open, allocator: *mut mem::Allocator, tick: int, block: int) {
+    let history = &host.history
+    for agent in first_agent(history, block)..last_agent(history, block) {
+        let now = read_quant(history, tick, agent)
+        if open.baseline == 0 {
+            mut open.writer.put(mut allocator, u64(now.x), 16)
+            mut open.writer.put(mut allocator, u64(now.y), 16)
+            mut open.writer.put(mut allocator, u64(now.vel_x + 128), 8)
+            mut open.writer.put(mut allocator, u64(now.vel_y + 128), 8)
+            mut open.writer.put(mut allocator, u64(now.health), 8)
+            continue
+        }
+        let before = read_quant(history, open.baseline, agent)
+        let ticks  = tick - open.baseline
+        let miss_x = now.x - carried(before.x, before.vel_x, ticks, &host.wire, host.tick_hz)
+        let miss_y = now.y - carried(before.y, before.vel_y, ticks, &host.wire, host.tick_hz)
+        let dvx    = now.vel_x - before.vel_x
+        let dvy    = now.vel_y - before.vel_y
+        let dhp    = now.health - before.health
+        if miss_x == 0 and miss_y == 0 and dvx == 0 and dvy == 0 and dhp == 0 {
+            mut open.writer.put(mut allocator, 0, 1)
+            continue
+        }
+        mut open.writer.put(mut allocator, 1, 1)
+        for part in [miss_x, miss_y, dvx, dvy, dhp] {
+            mut open.writer.put_signed(mut allocator, part)
+        }
+    }
+    mut open.writer.align(mut allocator)
+    set open.count += 1
+}
+
+fn finish(open: *mut Open, allocator: *mut mem::Allocator, out: *mut Array[Array[u8]]) {
+    mut open.writer.patch(open.count_at, open.count)
+    mut out.push(mut allocator, open.writer.bytes())
+}
+
+// Builds the datagrams that tell `player` the state of tick `w.tick`. `avatar` is the agent the player steers; its
+// state goes in full in the first datagram, with the number of the last input and order the host has taken from the
+// player.
+pub fn send(host: *mut Host, allocator: *mut mem::Allocator, w: *world::World, player: int, avatar: int, order_ack: int, input_ack: int, out: *mut Array[Array[u8]]) {
+    let tick   = w.tick
+    let budget = host.wire.datagram_bytes
+    let book   = &host.books[player]
+    let mut open: ?Open    = none
+    let mut avatar_pending = true
+    for block in 0..host.history.blocks {
+        if not is_due_block(host, w, avatar, block) {
+            continue
+        }
+        let base = baseline(host, book, tick, block)
+        if let mut current = &mut open {
+            if current.baseline != base or (current.first + current.count != block) or current.count >= 255 {
+                finish(mut current, mut allocator, mut out)
+                set open = none
+            }
+        }
+        if open == none {
+            set open = begin(host, mut allocator, tick, block, base, order_ack, input_ack, if avatar_pending {
+                some(w)
+            } else {
+                none
+            }, avatar)
+            set avatar_pending = false
+        }
+        if let mut current = &mut open {
+            let mark = bits::byte_count(&current.writer)
+            encode_block(host, mut current, mut allocator, tick, block)
+            if bits::byte_count(&current.writer) > budget and current.count > 1 {
+                // It does not fit: it starts the next datagram instead.
+                mut current.writer.rewind(mark)
+                set current.count -= 1
+                finish(mut current, mut allocator, mut out)
+                let mut next = begin(host, mut allocator, tick, block, base, order_ack, input_ack, none, avatar)
+                encode_block(host, &mut next, mut allocator, tick, block)
+                set open = next
+            }
+        }
+    }
+    if let mut current = &mut open {
+        finish(mut current, mut allocator, mut out)
+    }
+    set host.sent += 1
+}
+
+// What a client learns from one snapshot datagram.
+pub struct AvatarState {
+    pub x:     f32,
+    pub y:     f32,
+    pub vel_x: f32,
+    pub vel_y: f32,
+    pub alive: bool,
+}
+
+pub struct Arrival {
+    pub tick:        int,
+    pub order_ack:   int,
+    pub input_ack:   int,
+    pub avatar:      ?AvatarState,
+    pub first_block: int,   // the blocks the datagram carried
+    pub blocks:      int,
+}
+
+// A confirmation still to be repeated.
+struct Owed {
+    ack:   uplink::Ack,
+    times: int,
+}
+
+pub struct Client {
+    wire:    content::Wire,
+    tick_hz: int,
+    history: History,
+    owed:    Array[Owed],
+    repeats: int,
+    // Datagrams dropped for naming a baseline the client no longer holds.
+    pub unusable: int,
+}
+
+pub fn Client.make(allocator: *mut mem::Allocator, host: *Host, repeats: int) -> Client {
+    return Client(
+        wire     = host.wire,
+        tick_hz  = host.tick_hz,
+        history  = History.make(mut allocator, host.history.agents, host.history.block_agents, host.history.depth),
+        owed     = Array[Owed].with_cap(mut allocator, 64),
+        repeats  = repeats,
+        unusable = 0,
+    )
+}
+
+// Reads a datagram, applies it, and owes the host a confirmation of it. None if it is not a snapshot, is damaged, or
+// is a delta from a state the client does not have.
+struct Header {
+    order_ack: int,
+    input_ack: int,
+    tick:      int,
+    age:       int,
+    first:     int,
+    count:     int,
+    avatar:    ?AvatarState,
+    body_at:   int,    // where the agents' bits start
+    sound:     bool,   // a snapshot datagram, and whole
+}
+
+fn Header.read(bytes: []u8) -> Header {
+    let mut cursor = wire::Cursor(bytes)
+    let kind                 = wire::get_u8(&mut cursor)
+    let order_ack            = wire::get_u16(&mut cursor)
+    let input_ack            = wire::get_u32(&mut cursor)
+    let tick                 = wire::get_u32(&mut cursor)
+    let age                  = wire::get_u8(&mut cursor)
+    let first                = wire::get_u16(&mut cursor)
+    let count                = wire::get_u8(&mut cursor)
+    let flags                = wire::get_u8(&mut cursor)
+    let avatar: ?AvatarState = if flags == HAS_AVATAR {
+        some(AvatarState(
+            x     = wire::get_f32(&mut cursor),
+            y     = wire::get_f32(&mut cursor),
+            vel_x = wire::get_f32(&mut cursor),
+            vel_y = wire::get_f32(&mut cursor),
+            alive = wire::get_u8(&mut cursor) == 1,
+        ))
+    } else {
+        none
+    }
+    return Header(order_ack = order_ack, input_ack = input_ack, tick = tick, age = age, first = first, count = count, avatar = avatar, body_at = cursor.at, sound = kind == KIND_SNAPSHOT and not cursor.failed)
+}
+
+pub fn receive(client: *mut Client, allocator: *mut mem::Allocator, bytes: []u8) -> ?Arrival {
+    let head    = Header.read(bytes)
+    let tick    = head.tick
+    let age     = head.age
+    let first   = head.first
+    let count   = head.count
+    let history = &client.history
+    if not head.sound or tick == 0 or count == 0 or (first + count > history.blocks) or age >= history.depth or age >= tick {
+        return none
+    }
+    let base = if age > 0 then tick - age else 0
+    for block in first..first + count {
+        if base > 0 and not holds(history, base, block) {
+            set client.unusable += 1
+            return none
+        }
+    }
+    let mut reader = bits::BitReader(bytes.slice(min(head.body_at, bytes.len()), bytes.len()))
+    for block in first..first + count {
+        for agent in first_agent(history, block)..last_agent(history, block) {
+            let state = if base == 0 {
+                read_absolute(&mut reader)
+            } else {
+                read_delta(&mut reader, history, base, tick, agent, &client.wire, client.tick_hz)
+            }
+            write_quant(&mut client.history, tick, agent, state)
+        }
+        mut reader.skip_to_byte()
+    }
+    if reader.failed {
+        return none
+    }
+    for block in first..first + count {
+        set client.history.tick_of[(tick % client.history.depth) * client.history.blocks + block] = tick
+    }
+    mut client.owed.push(mut allocator, Owed(ack = uplink::Ack(tick = tick, first_block = first, blocks = count), times = client.repeats))
+    return Arrival(tick = tick, order_ack = head.order_ack, input_ack = head.input_ack, avatar = head.avatar, first_block = first, blocks = count)
+}
+
+fn read_absolute(reader: *mut bits::BitReader) -> Quant {
+    return Quant(
+        x      = int(mut reader.get(16)),
+        y      = int(mut reader.get(16)),
+        vel_x  = int(mut reader.get(8)) - 128,
+        vel_y  = int(mut reader.get(8)) - 128,
+        health = int(mut reader.get(8)),
+    )
+}
+
+fn read_delta(reader: *mut bits::BitReader, history: *History, base: int, tick: int, agent: int, wire: *content::Wire, tick_hz: int) -> Quant {
+    let before  = read_quant(history, base, agent)
+    let ticks   = tick - base
+    let changed = mut reader.get(1) == 1
+    let miss_x  = if changed then mut reader.get_signed() else 0
+    let miss_y  = if changed then mut reader.get_signed() else 0
+    let dvx     = if changed then mut reader.get_signed() else 0
+    let dvy     = if changed then mut reader.get_signed() else 0
+    let dhp     = if changed then mut reader.get_signed() else 0
+    return Quant(
+        x      = clamp(carried(before.x, before.vel_x, ticks, wire, tick_hz) + miss_x, 0, 65535),
+        y      = clamp(carried(before.y, before.vel_y, ticks, wire, tick_hz) + miss_y, 0, 65535),
+        vel_x  = clamp(before.vel_x + dvx, -127, 127),
+        vel_y  = clamp(before.vel_y + dvy, -127, 127),
+        health = clamp(before.health + dhp, 0, 255),
+    )
+}
+
+// The confirmations to put in the next packet to the host: each is sent `repeats` times in all, since a packet may be lost.
+pub fn take_acks(client: *mut Client, allocator: *mut mem::Allocator) -> Array[uplink::Ack] {
+    let mut acks = Array[uplink::Ack].with_cap(mut allocator, client.owed.len())
+    for mut debt in &mut client.owed {
+        mut acks.push(mut allocator, debt.ack)
+        set debt.times -= 1
+    }
+    mut client.owed.remove_where({ debt => debt.times <= 0 })
+    return acks
+}
+
+// How many agents of `blocks` the client holds as the host held them at `tick`, and how many it holds differently: a
+// check of the codec, which a client has no use for.
+pub fn differing(client: *Client, host: *Host, tick: int, first_block: int, blocks: int) -> int {
+    let mut differing = 0
+    for block in first_block..first_block + blocks {
+        for agent in first_agent(&client.history, block)..last_agent(&client.history, block) {
+            if not same_as_host(client, host, tick, agent) {
+                set differing += 1
+            }
+        }
+    }
+    return differing
+}
+
+fn same_as_host(client: *Client, host: *Host, tick: int, agent: int) -> bool {
+    let mine   = read_quant(&client.history, tick, agent)
+    let theirs = read_quant(&host.history, tick, agent)
+    return mine.x == theirs.x and mine.y == theirs.y and mine.vel_x == theirs.vel_x and mine.vel_y == theirs.vel_y and mine.health == theirs.health
+}
