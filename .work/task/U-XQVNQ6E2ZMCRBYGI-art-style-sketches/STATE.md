@@ -26,7 +26,7 @@ TODO: what is already true, what must stay true, resources available.
 
 
 ## Next
-Implement the content-driven style system (shadow map, procedural sky, procedural ground, material/face/heraldry shaders, post-process outlines/grading) and five art style presets.
+Benchmark all six styles on the 5,000-agent render_bench scene on gpc21, publish comparison shots and an interactive dert review sheet on the shelf, and push both branch and shelf.
 
 ## Evidence
 <!-- Proof against success_criteria: test runs, commits, measurements. -->
@@ -43,3 +43,4 @@ Implement the content-driven style system (shadow map, procedural sky, procedura
 - 2026-12-19 initialized
 - 2026-12-19 phase initialize → execute
 - 2026-12-19 Added surface metadata to rigid-block instances, medieval gear (helmets, shields, spears, swords, banners, lances, props), and the 5-angle art_showcase scenario.
+- 2026-12-19 Implemented the multi-pass OpenGL style renderer (shadow map, procedural sky, procedural ground, material/face/heraldry/bevel/cel shaders, post-process outlines and tonemapping) and five art-style presets (painted_diorama, crisp_voxel, ink_banner, gritty_lowfi, heraldic_pastel) plus baseline; verified all 30 1080p comparison shots and llvmpipe smoke test.
