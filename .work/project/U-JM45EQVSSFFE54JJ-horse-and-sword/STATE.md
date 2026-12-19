@@ -25,8 +25,7 @@ The owner's kickoff answers are recorded as decisions (`dp find`). The code and 
 
 
 ## Next
-<!-- The cursor of the unit being worked: what is about to happen, and for a held unit the reason first.
-     Rewrite it freely. A unit with open children keeps none: its present is its children. -->
+Awaiting the owner: M1's scope on the dert shelf's drive-calls/2026-12-20c/drive-calls.ask.json (after the decision-audit sheet 2026-12-20b); then open milestone M1 from drive-calls/2026-12-20c/m1-draft.md
 
 ## Evidence
 <!-- Proof against success_criteria: test runs, commits, measurements. -->
