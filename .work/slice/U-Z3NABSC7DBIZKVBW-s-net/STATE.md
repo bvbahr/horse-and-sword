@@ -13,6 +13,7 @@ success_criteria:
   - That pomar's std/net has no UDP is recorded as evidence for the evaluation
   - 'The report draws the line between avatar prediction here and the deferred avatar melee latency item: prediction of movement here, the feel of directional melee later'
   - Findings are recorded as learnings on the evaluation dimensions (toolchain, friction, FFI, correctness, performance), each attributed to the language, a library or our design
+awaiting: owner
 ---
 
 # slice/s-net
@@ -28,9 +29,7 @@ Out: Directional melee feel, siege navigation and the campaign's netcode.
 The estimate of about 3.8 Mbit/s per client for 2,000 agents of snapshots (8 bytes each, 30 Hz, no deltas) is a rough figure, so this spike measures. Lockstep needs identical floats across machines, where the compiler and its flags matter more than the CPU.
 
 ## Next
-<!-- The cursor of the unit being worked: what is about to happen, and for a held unit the reason first.
-     Rewrite it freely. A unit with open children keeps none: its present is its children. -->
-Both models run in `bench/net` (`mise run bench:net`); `bench/net-hash` prints the battle hash (`mise run net:hash`, and its `--every`, `--orders` and `--steers` flags to find where two machines part) and `windows.yml` has the steps. Waiting on the owner's netcode call.
+Awaiting the owner's netcode-model call on the dert sheet gpc21:/opt/coding/share/horse-and-sword/drive-calls/2026-12-19c/drive-calls.ask.json; then set content/net/net.json to the chosen model and finalize. Both models run in `bench/net` (`mise run bench:net`); `net:hash` against Linux's is the standing Windows check.
 
 ## Evidence
 <!-- Proof against success_criteria: test runs, commits, measurements. -->
