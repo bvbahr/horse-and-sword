@@ -14,3 +14,4 @@ The owner chose these three of the evaluation's seven on the M0 exit sheet (driv
 
 ## Notes
 Sources: L-QOMVWHCSGFUU5BKG, L-GDSGKC43TNDNTCXZ, L-HUG73255Z5KKZ3EI, L-L7M6IKQHQ7FZMTYG.
+- 2026-12-20: the owner filed the statement-split ask as https://github.com/bbodi/pomarlang/issues/5 (2026-12-19 23:11 UTC); the upstream-stall trigger counts four weeks from then, to 2027-01-16. The flush and strict-JSON asks wait, by the owner's choice, until the maintainer's reception of #5 is clear; drafts on the dert shelf's pomar-asks/.

@@ -1,5 +1,4 @@
 ---
-awaiting: owner
 phase: execute
 parent: U-JM45EQVSSFFE54JJ
 owner:
@@ -27,11 +26,11 @@ Out: The game's design, real content and art, and anything not needed to judge t
 The language is provisional and the gates are the owner's. Spike code may be thrown away at the gate, so the spikes keep no tests that pin it (D-D4FZG3W2Q7WUFBOS): they use one-off runs recorded as evidence, and periodic benches. The time box is tight if the owner's targets, deb19 ssh access and a Windows host are not in place in the first week; then the integration wave is cut, in the order s-net, s-windows, and not the rules spike.
 
 ## Next
-Awaiting the owner: declare M0 done, and M1's aim, on the dert shelf's drive-calls/2026-12-20a/drive-calls.ask.json; the exit call is made (keep pomar). Then finalize and close M0, and scope M1 for the owner's approval
 
 ## Evidence
 <!-- Proof against success_criteria: test runs, commits, measurements. -->
 - Spikes: every slice closed against its own criteria on the reference hosts (dp report). Gates: sim 3.49 ms p99 (8), render crush path 0.92 / 1.48 ms (16.7 / 33.3), campaign 3.10 ms (50), netcode 233 ms at a 100 ms round trip (250) and 0.94 Mbit/s (3), laptop 1.09 / 1.58 ms; none missed. Evaluation docs/m0-evaluation.md; the owner's exit call 2026-12-19: keep pomar (D-IOSZ6IHYW35NDQXJ). Time box: started 2026-12-19, finished the same day, well inside four weeks.
+- The owner declared M0 done on drive-calls/2026-12-20a ("very good work!") and chose M1's aim: a first playable co-op battle.
 
 ## Harvest
 <!-- Candidates found along the way. Finalize promotes or drops every unchecked item:
