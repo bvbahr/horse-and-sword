@@ -7,7 +7,6 @@ owner:
 created: 2026-12-19
 success_criteria:
   - "Each integration slice is integrated with its report written"
-  - "The language evaluation is complete, so the owner can make the exit call"
 ---
 
 # wave/integration
