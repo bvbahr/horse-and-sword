@@ -5,7 +5,7 @@ owner:
   - claude
 created: 2026-12-19
 success_criteria:
-  - A co-op campaign with battles is playable by 2-8 players over a network on the reference machine (turd1) within its performance budget
+  - A co-op campaign with battles is playable by 2-8 players over a network on the reference machine within its performance budget
   - The base game ships as mod packs, and a third-party mod can change it without engine edits
   - A single-player session runs the same host-authoritative server over loopback, with save and resume
 ---
