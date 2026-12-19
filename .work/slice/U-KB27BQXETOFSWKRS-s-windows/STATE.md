@@ -26,11 +26,11 @@ Out: A Windows installer, packaging and macOS.
 The Windows host is a hosted CI runner (D-SI2UIL3H3IARI4KM); the owner's headless Windows machine, without ssh yet, is a possible later host. The skeleton already builds for Windows in s-toolchain, so this slice's risk is runtime behaviour.
 
 ## Next
-<!-- The cursor of the unit being worked: what is about to happen, and for a held unit the reason first.
-     Rewrite it freely. A unit with open children keeps none: its present is its children. -->
+Waiting for the lead to push the branch and run windows.yml on it; then read the digests and screenshots and record Evidence and learnings.
 
 ## Evidence
 <!-- Proof against success_criteria: test runs, commits, measurements. -->
+- Linux digests recorded in bench/sim-digests.json (crush 1/10/100/600 ticks, bench 3600), identical at 1 and 4 threads on gpc21 (i7-11700KF) and deb19 (i5-7500, load 0.13): the CPU does not change them there. Windows run pending (windows.yml steps: digest compare, llvmpipe screenshots artifact).
 
 ## Harvest
 <!-- Candidates found along the way. Finalize promotes or drops every unchecked item:
@@ -40,8 +40,10 @@ The Windows host is a hosted CI runner (D-SI2UIL3H3IARI4KM); the owner's headles
      - [ ] process: …    → retrospective (change the process, or drop it)
 -->
 - [x] decision: the owner names the Windows host (set in D-SI2UIL3H3IARI4KM)
+- [ ] learning: correctness (our design): the sim calls libm's sin, cos and atan2 (core/battle/content.pmr, sim.pmr), so its digest across C runtimes (glibc, MSVC UCRT) depends on them, not on the CPU; the Windows run says whether that bites
 
 ## Log
 - 2026-12-19 initialized
 - 2026-12-19 rescoped slice/s-windows → slice/s-windows (parent U-XXRNP3EOL6VJ6M6X → U-X2R623NFC4KSJKA2)
 - 2026-12-19 phase initialize → execute
+- 2026-12-19 workflow steps added to windows.yml: digest compare, client screenshots, artifact upload
