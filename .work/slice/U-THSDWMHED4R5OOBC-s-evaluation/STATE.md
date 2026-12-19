@@ -1,5 +1,5 @@
 ---
-phase: execute
+phase: finalize
 parent: U-CU3XTACESHQUN24O
 owner:
   - BR
@@ -66,3 +66,4 @@ Evaluation merged (e75384a). Three Opus validators check all 55 learnings agains
 - 2026-12-19 Learnings validated (three batches merged on branch learnings-validation), doc and a code comment corrected to match
 - 2026-12-19 Wording fixes from the verifiers: float contraction named in the summary, the runtime's compile mode, the mark errors, the counts and six nits
 - 2026-12-19 Owner's exit call: keep pomar (D-IOSZ6IHYW35NDQXJ supersedes D-YYKSCS6TKRTJYGEJ); upstream asks 1, 3 and 4 chosen, drafts on dert
+- 2026-12-19 phase execute → finalize
