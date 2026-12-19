@@ -24,4 +24,4 @@ Familiar semantics keep mod rules checkable and deterministic, and a small typed
 The owner chose this over a one-day comparison with a CEL library (2026-12-19), accepting that we maintain the evaluator and that its departures from CEL show to modders who know CEL.
 
 ## Consequences
-Status is proposed: the owner has an open question, whether to also measure an existing Rust CEL crate behind our own C wrapper against this subset, before the choice is final. Until that comparison is made, the evaluator is ours to maintain, and widening the subset is a change to it.
+The evaluator is ours to maintain, and widening the subset is a change to it; no comparison with a Rust CEL crate is planned, since the owner settled that question.
