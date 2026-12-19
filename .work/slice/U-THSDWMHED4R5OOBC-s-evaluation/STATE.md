@@ -26,10 +26,16 @@ Out: New measurements: it only reads what the spikes produced.
 The gate judges only failures the language causes (D-YYKSCS6TKRTJYGEJ). A missing library counts against pomar only if this game needs it within M0 and Rust would provide it: CEL, UDP and serialization do, while the missing Vulkan binding costs nothing as long as OpenGL suffices (D-QW32LQPJMJ5U6ITM).
 
 ## Next
-An Opus writer drafts docs/m0-evaluation.md from the learnings (branch), then an independent review, then the owner's M0 exit sheet.
+An independent review of docs/m0-evaluation.md, then the owner's M0 exit sheet.
 
 ## Evidence
 <!-- Proof against success_criteria: test runs, commits, measurements. -->
+- Criterion 1 holds: docs/m0-evaluation.md compares pomar with Rust on toolchain, friction, FFI, correctness and performance, one section each, after the gates table
+- Criterion 2 holds: every finding names its cause (language, library, ecosystem or our design) and what Rust would have done; only UDP, flush, swap/tuples, JSON strictness, CEL and the operator-line hazard are marked as counting against pomar
+- Criterion 3 holds: every claim cites a record (all 50 prior learnings read, the decisions, gate.jsonl, the closed slices through dp dig) or darg-pomar's records as darg-pomar:<path>; after review, every std-gap claim was rechecked against pomarlang v0.1.2's source (std has a BinaryHeap, which the first draft missed; no UDP, no public flush, no signals, no swap, no tuples, unknown JSON keys ignored, BadJson without a document all hold), and the statement split was tried with each leading operator in pomar 0.1.2 (only `-` and `&` pass check --deny-warnings; the program prints 10)
+- Criterion 4 is the owner's to confirm: the verdict (keep pomar), its reasons and the risks that would change it come first, phone-sized
+- Criterion 5 holds: the findings not yet learnings are recorded on their dimensions with attribution: L-QOMVWHCSGFUU5BKG (correctness, language), L-SZ53P3KWBO5EP66F (toolchain, library), L-IZZOOWSF6KHSDAI6 (correctness, library), L-MHF2K35BZTR73L4Y (friction, library), L-SYBFOU4YDMT7VOOW (toolchain, language)
+- Review fix round: thread allocation restated after L-YIIHWFQG5A7WSGL2's correction; the statement split narrowed to - and & (searched: no line starts with -, the & lines are call arguments); std's BinaryHeap acknowledged; a races bullet added; Rust's release overflow wrap and build-time expectation corrected; verdict risks given triggers; switching cost counted (11,510 lines of pomar, 179 of C); L-GDSGKC43TNDNTCXZ and L-2WBD3TEPZOA4AU25 attributions corrected
 
 ## Harvest
 <!-- Candidates found along the way. Finalize promotes or drops every unchecked item:
@@ -38,9 +44,16 @@ An Opus writer drafts docs/m0-evaluation.md from the learnings (branch), then an
      - [ ] backlog: …    → record backlog
      - [ ] process: …    → retrospective (change the process, or drop it)
 -->
+- [ ] backlog: the owner decides which upstream fixes to ask pomar for (docs/m0-evaluation.md, After M0); none is filed
+- [x] process: D-LRKL7YDBLC24CA6T is accepted and its Why says the owner chose our CEL subset over a comparison, but its Consequences still says the status is proposed with an open question about measuring a Rust CEL crate; the owner settles which holds (settled on main: d32d745, cd6e1b1)
+- [x] process: the milestone's open Harvest item on whether pomar's threading needs a job system is answered by L-5WB3JRGUEWTIHQZC (no); ticked on main in 7db1ab1
+- [ ] backlog: make `mise run check` refuse a pomar line that starts with `-` or `&` as a continuation of the line before (L-QOMVWHCSGFUU5BKG), while accepting a `&` argument of a call split over lines, as in core/campaign/rules.pmr:120-121 (the line before ends in `(` or `,`); it closes the silent statement split here until upstream warns
 
 ## Log
 - 2026-12-19 initialized
 - 2026-12-19 rescoped slice/s-evaluation → slice/s-evaluation (parent U-X2R623NFC4KSJKA2 → U-CU3XTACESHQUN24O)
 - 2026-12-19 owner: asked about C3 as a fallback and kept Rust as the only comparison
 - 2026-12-19 phase initialize → execute
+- 2026-12-19 drafted docs/m0-evaluation.md and recorded five learnings; independent review and the owner's exit sheet next
+- 2026-12-19 fixed the independent review's findings in docs/m0-evaluation.md and its learnings, after merging main
+- 2026-12-19 fixed the verifier's low findings: gate sources per row, triggers that can fire, attributions restored, macOS watched
