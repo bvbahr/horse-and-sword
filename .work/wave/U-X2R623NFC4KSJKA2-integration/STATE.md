@@ -1,5 +1,5 @@
 ---
-phase: execute
+phase: finalize
 parent: U-CU3XTACESHQUN24O
 owner:
   - BR
@@ -27,6 +27,7 @@ All of these need the battle sim to exist, and s-evaluation is drawn from every 
 
 ## Evidence
 <!-- Proof against success_criteria: test runs, commits, measurements. -->
+- s-render-gate integrated (merges fd00b7b, f090b2e) and closed (573eae2); its report is the slice's Evidence, kept in history (dp dig U-TDKFPLVQOBGNZ6VX): the 5,000-agent gate on the crush path at 0.92 / 1.48 ms, and the owner's laptop at 1.09 / 1.58 ms with 1,000 agents.
 
 ## Harvest
 <!-- Candidates found along the way. Finalize promotes or drops every unchecked item:
@@ -40,3 +41,4 @@ All of these need the battle sim to exist, and s-evaluation is drawn from every 
 - 2026-12-19 initialized
 - 2026-12-19 phase initialize → execute
 - 2026-12-19 owner: windows-client answered looks-right on drive-calls/2026-12-19c: the Windows build's shots of the stub march look as on Linux
+- 2026-12-19 phase execute → finalize
