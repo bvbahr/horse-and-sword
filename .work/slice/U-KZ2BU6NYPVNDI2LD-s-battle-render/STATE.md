@@ -1,5 +1,5 @@
 ---
-phase: execute
+phase: finalize
 parent: U-XXRNP3EOL6VJ6M6X
 owner:
   - BR
@@ -56,18 +56,18 @@ Finalize: promote or drop the Harvest items, then close.
      - [ ] backlog: …    → record backlog
      - [ ] process: …    → retrospective (change the process, or drop it)
 -->
-- [ ] learning: toolchain, library (SDL3): `SDL_VIDEO_DRIVER=offscreen` gives a GL 4.6 context on the NVIDIA GPU through EGL with no display or X access, so render benches run on a headless host
-- [ ] learning: correctness, our design: GL may hold submitted commands until something flushes them, and an offscreen surface's swap need not; without our `glFlush` after each frame its TIME_ELAPSED query also spanned the CPU's next frame (1.26 ms reported against 0.18 ms of GPU work)
-- [ ] learning: toolchain, language: `pomar check .` from the repo root resolves a project's bare imports (`import "look"`) against the root rather than the main file's folder, so the client's modules import `./look`; `pomar check client` takes either
-- [ ] learning: friction, language: `pomar build -o dir/file` does not make `dir`, and tinygen fails with "cannot open … for writing"
-- [ ] learning: performance, language: posing in a `--release` build, which keeps overflow checks, costs about 44 ns a block on one core (38,000 blocks in 1.66 ms, and 33,000 in 1.46 ms before the sixth block), so 5,000 agents need no LOD on the CPU
-- [ ] learning: performance, our design: refilling the instance buffer by orphaning it each frame costs 0.13 ms for 38,000 blocks of 52 bytes, so persistent mapping is not needed at this scale
-- [ ] learning: correctness, our design: a Catmull-Rom camera path overshoots between unevenly spaced keys; a first path went under the ground, found by sampling it offline
+- [x] learning: toolchain, library (SDL3): `SDL_VIDEO_DRIVER=offscreen` gives a GL 4.6 context on the NVIDIA GPU through EGL with no display or X access, so render benches run on a headless host
+- [x] learning: correctness, our design: GL may hold submitted commands until something flushes them, and an offscreen surface's swap need not; without our `glFlush` after each frame its TIME_ELAPSED query also spanned the CPU's next frame (1.26 ms reported against 0.18 ms of GPU work)
+- [x] learning: toolchain, language: `pomar check .` from the repo root resolves a project's bare imports (`import "look"`) against the root rather than the main file's folder, so the client's modules import `./look`; `pomar check client` takes either
+- [x] learning: friction, language: `pomar build -o dir/file` does not make `dir`, and tinygen fails with "cannot open … for writing"
+- [x] learning: performance, language: posing in a `--release` build, which keeps overflow checks, costs about 44 ns a block on one core (38,000 blocks in 1.66 ms, and 33,000 in 1.46 ms before the sixth block), so 5,000 agents need no LOD on the CPU
+- [x] learning: performance, our design: refilling the instance buffer by orphaning it each frame costs 0.13 ms for 38,000 blocks of 52 bytes, so persistent mapping is not needed at this scale
+- [x] learning: correctness, our design: a Catmull-Rom camera path overshoots between unevenly spaced keys; a first path went under the ground, found by sampling it offline
 - [x] decision: the person's five blocks (D-OAAYNJPTJ2CBZS4Z says head, torso, arms, legs) are head, torso, two arms and one legs block, so a walk shows in the arms only; two legs and one arms block is the other reading. The owner's call on the look; it is content, so either is a data change → resolved by D-2LJ2I6WHLDORPTKO (the owner chose six blocks; supersedes D-OAAYNJPTJ2CBZS4Z)
-- [ ] process: this slice and s-battle-sim each wrote a content reader while they ran in parallel, and the rebase folded this one's additions (`Reader.load`, `flag`, `vec3`, `vec2`) into `core/content/reader`; a core piece two parallel slices both need could be named when the wave is planned
-- [ ] backlog: the content layout the spikes share (a folder per system, each scenario one file under its `scenarios/`) is a placeholder until mod packs are designed
-- [ ] backlog: nothing is culled: every agent is posed and drawn each frame; revisit in s-render-gate with the sim's load on the same host
-- [ ] backlog: the seated rider is a body of its own in content/render/bodies.json that repeats the person's head, torso and arm values and states a gait and swings it never uses, so a change to the person is made twice; a body variant that states only what differs (a seated pose of the person) could come with the mod-pack design
+- [x] process: this slice and s-battle-sim each wrote a content reader while they ran in parallel, and the rebase folded this one's additions (`Reader.load`, `flag`, `vec3`, `vec2`) into `core/content/reader`; a core piece two parallel slices both need could be named when the wave is planned
+- [x] backlog: the content layout the spikes share (a folder per system, each scenario one file under its `scenarios/`) is a placeholder until mod packs are designed
+- [x] backlog: nothing is culled: every agent is posed and drawn each frame; revisit in s-render-gate with the sim's load on the same host
+- [x] backlog: the seated rider is a body of its own in content/render/bodies.json that repeats the person's head, torso and arm values and states a gait and swings it never uses, so a change to the person is made twice; a body variant that states only what differs (a seated pose of the person) could come with the mod-pack design
 
 ## Log
 - 2026-12-19 initialized
@@ -78,3 +78,4 @@ Finalize: promote or drop the Harvest items, then close.
 - 2026-12-19 the bench report says nothing is culled and full detail bounds every frame; bench rerun after the rebase
 - 2026-12-19 the person is six blocks (D-2LJ2I6WHLDORPTKO): walking legs stride against the arms, and riders are a seated body with legs astride
 - 2026-12-19 bench rerun with six-block people, tiered and full; close-up shots of walkers, riders and a mid-distance view checked
+- 2026-12-19 phase execute → finalize
