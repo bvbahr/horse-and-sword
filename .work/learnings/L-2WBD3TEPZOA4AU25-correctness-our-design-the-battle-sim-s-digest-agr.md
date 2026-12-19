@@ -6,12 +6,13 @@ read_if:
 refs:
   - bench/sim-checkpoints.json
   - .github/workflows/windows.yml
+  - core/battle/trig.pmr
 ---
 
-# L-2WBD3TEPZOA4AU25 Correctness (our design): the battle sim's digest agrees across Linux gcc/glibc and Windows MSVC/UCRT despite libm
+# L-2WBD3TEPZOA4AU25 Correctness (our design): the battle sim's digest agreed across Linux gcc/glibc and Windows MSVC/UCRT only until orders turned formations, and now the sim uses its own trig
 
 ## Observation
-Our design, the library is neutral. End-of-run digests at 15 checkpoints (two scenarios, 1/3/4 threads) were identical on Linux gcc/glibc (gpc21, deb19) and on Windows MSVC/UCRT on two EPYC models (9V45, 9V74), although the sim calls libm sin, cos and atan2. The claim reaches only these inputs, these C library versions and these CPUs: both libraries choose FMA variants by CPU, and the four CPUs happen to agree.
+Our design, the library is neutral. End-of-run digests at 15 checkpoints (two scenarios, 1/3/4 threads) were identical on Linux gcc/glibc (gpc21, deb19) and on Windows MSVC/UCRT on two EPYC models (9V45, 9V74), although the sim then called libm sin, cos and atan2. That held only for inputs that never turn a formation to a new heading: with orders on, glibc's sin was one ulp off the Windows runtime's at one such argument and the net battle's hash parted (L-MGV5NNWPDZRJRH4D). The sim now uses its own trig in core/battle/trig.pmr, bit-identical on both platforms, and its digests did not change.
 
 ## Why it matters
-A content change or a new libm call can break the agreement silently. The weekly run compares against a Linux run of the same commit instead of a stored copy, so it keeps catching that; do not replace it with trust in this result.
+The agreement of the plain bench was no evidence for the sim with orders. A new libm call, or content that makes the sim reach new arguments, can break it silently. The weekly run compares against a Linux run of the same commit instead of a stored copy, and the net hash is compared the same way; do not replace either with trust in this result.
