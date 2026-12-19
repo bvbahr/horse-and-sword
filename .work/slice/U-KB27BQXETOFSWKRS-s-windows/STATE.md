@@ -1,5 +1,5 @@
 ---
-phase: execute
+phase: finalize
 parent: U-X2R623NFC4KSJKA2
 owner:
   - BR
@@ -36,6 +36,7 @@ Evidence recorded for the current workflow; merge (windows.yml jobs, bench/sim-c
 - Client criterion: real render (content/render, render_bench) drew through Mesa 26.3.2 llvmpipe (LLVM 23.1.7) as GL 4.6 core, 960x540, 600 fixed steps; shots at 0 s, 4 s and 8 s were saved 14.3 s after the first (about 34 fps in debug, not a measurement) and uploaded as windows-client-shots (366 KB). The lead looked at the shots of both runs: the 8 s shot shows both armies on the field, correct. The owner gets them on a dert sheet (their call on look).
 - Build criterion: the existing server and 5-frame client steps pass. The workflow runs weekly (cron) and on workflow_dispatch only. The owner's friend's machine is not exercised: compare-sim-digests.ps1 runs by hand (usage in its header) against the digests file of a Linux run of the same commit; not tried there.
 - Failure attribution: none occurred. The libm question is settled for these inputs only: glibc's and MSVC UCRT's sin, cos and atan2 gave bit-identical sim states at every checkpoint, which covers the scenarios' headings and the atan2 arguments the march phase met in 3600 ticks of two scenarios. It does not cover other inputs, other C library versions or CPU-dispatched code paths on other CPUs (both libraries pick FMA variants by CPU; this EPYC and the two Linux CPUs happen to agree); a content change or a new libm call can break it.
+- The lead looked at the shots of run 50513132520: the 8 s shot shows both armies drawn on the field, correct.
 
 ## Harvest
 <!-- Candidates found along the way. Finalize promotes or drops every unchecked item:
@@ -45,11 +46,11 @@ Evidence recorded for the current workflow; merge (windows.yml jobs, bench/sim-c
      - [ ] process: …    → retrospective (change the process, or drop it)
 -->
 - [x] decision: the owner names the Windows host (set in D-SI2UIL3H3IARI4KM)
-- [ ] learning: correctness (our design; the library is neutral): the battle sim's digest equals across Linux gcc/glibc on two CPUs and Windows MSVC/UCRT on an EPYC at 1 and 4 threads for 5 checkpoints, although it calls libm sin/cos/atan2; the claim reaches only these inputs and C libraries, so keep the weekly comparison with a same-commit Linux run rather than trusting it
-- [ ] learning: toolchain (language): pomar 0.1.2 builds the server, client and release sim bench on a hosted Windows runner with MSVC 14.52 (VS 18, windows-latest now windows-2025-vs2026) with no source change, 6.5 to 7.3 s cold in debug
-- [ ] learning: FFI (library): pomar's SDL3 binding with SDL3 3.2.10 and Mesa 26.3.2's opengl32.dll beside the exe runs the real render, shaders and instancing included, as GL 4.6 core on llvmpipe on a GPU-less Windows runner; it proves it draws, not that a real Windows driver does
-- [ ] learning: performance (library): llvmpipe on the 4-vCPU runner draws the 5,000-agent camera path at 960x540 in debug at about 46 fps; only a does-it-draw figure, and no sim timing was taken from the runner
-- [ ] learning: friction (library): the runner image moved windows-latest to VS 18, and ilammy/msvc-dev-cmd still targets Node 20 (deprecation warning in the run); a pin bump of that action is due
+- [x] learning: correctness (our design; the library is neutral): the battle sim's digest equals across Linux gcc/glibc on two CPUs and Windows MSVC/UCRT on an EPYC at 1 and 4 threads for 5 checkpoints, although it calls libm sin/cos/atan2; the claim reaches only these inputs and C libraries, so keep the weekly comparison with a same-commit Linux run rather than trusting it
+- [x] learning: toolchain (language): pomar 0.1.2 builds the server, client and release sim bench on a hosted Windows runner with MSVC 14.52 (VS 18, windows-latest now windows-2025-vs2026) with no source change, 6.5 to 7.3 s cold in debug
+- [x] learning: FFI (library): pomar's SDL3 binding with SDL3 3.2.10 and Mesa 26.3.2's opengl32.dll beside the exe runs the real render, shaders and instancing included, as GL 4.6 core on llvmpipe on a GPU-less Windows runner; it proves it draws, not that a real Windows driver does
+- [x] learning: performance (library): llvmpipe on the 4-vCPU runner draws the 5,000-agent camera path at 960x540 in debug at about 46 fps; only a does-it-draw figure, and no sim timing was taken from the runner
+- [x] learning: friction (library): the runner image moved windows-latest to VS 18, and ilammy/msvc-dev-cmd still targets Node 20 (deprecation warning in the run); a pin bump of that action is due
 
 ## Log
 - 2026-12-19 initialized
@@ -57,3 +58,4 @@ Evidence recorded for the current workflow; merge (windows.yml jobs, bench/sim-c
 - 2026-12-19 phase initialize → execute
 - 2026-12-19 workflow steps added to windows.yml: digest compare, client screenshots, artifact upload
 - 2026-12-19 review fixes: digests from a same-commit Linux job, 1/3/N threads, skip-on-failed-build steps, usage note
+- 2026-12-19 phase execute → finalize
