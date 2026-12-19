@@ -20,11 +20,11 @@ In: a co-op campaign with real-time battles, the base game as mod packs, and the
 Out: competitive or community-scale multiplayer.
 
 ## Context & constraints
-The owner's kickoff answers are recorded as decisions (`dp find`). The code licence and the art pipeline are still open (the art at M0 exit), and UI scripting comes after M0. The language is provisional, so the first milestone is a time-boxed set of spikes to find the biggest risks before design builds on them.
+The owner's kickoff answers are recorded as decisions (`dp find`). The code and content licences are settled, as is the art direction. UI scripting comes after M0. The language is provisional, so the first milestone is a time-boxed set of spikes to find the biggest risks before design builds on them.
 
 
 ## Next
-The owner answers the round-2 sheet; then open milestone M0 with its spike slices and target numbers.
+Settle the bench host (deb19.lan is under check: the owner wants an unloaded host that can run graphics), then open milestone M0 with its spike slices.
 
 <!-- The cursor of the unit being worked: what is about to happen, and for a held unit the reason first.
      Rewrite it freely. A unit with open children keeps none: its present is its children. -->
