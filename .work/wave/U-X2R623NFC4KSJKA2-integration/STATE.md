@@ -1,12 +1,12 @@
 ---
-phase: initialize
+phase: execute
 parent: U-CU3XTACESHQUN24O
 owner:
   - BR
   - claude
 created: 2026-12-19
 success_criteria:
-  - "Each integration slice is integrated with its report written"
+  - Each integration slice is integrated with its report written
 ---
 
 # wave/integration
@@ -38,3 +38,4 @@ All of these need the battle sim to exist, and s-evaluation is drawn from every 
 
 ## Log
 - 2026-12-19 initialized
+- 2026-12-19 phase initialize → execute

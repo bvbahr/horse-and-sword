@@ -1,15 +1,15 @@
 ---
-phase: initialize
+phase: execute
 parent: U-X2R623NFC4KSJKA2
 owner:
   - BR
   - claude
 created: 2026-12-19
 success_criteria:
-  - "In a named debug build mode, on a named host, the 5,000-agent battle state is snapshotted, the program rebuilt and the state restored in under 1 s, with release builds excluded"
-  - "The save is a binary format that carries a version, and a save with a mismatched version fails at load with a reason"
-  - "Content hot reloads without a restart"
-  - "Findings are recorded as learnings on the evaluation dimensions (toolchain, friction, FFI, correctness, performance), each attributed to the language, a library or our design"
+  - In a named debug build mode, on a named host, the 5,000-agent battle state is snapshotted, the program rebuilt and the state restored in under 1 s, with release builds excluded
+  - The save is a binary format that carries a version, and a save with a mismatched version fails at load with a reason
+  - Content hot reloads without a restart
+  - Findings are recorded as learnings on the evaluation dimensions (toolchain, friction, FFI, correctness, performance), each attributed to the language, a library or our design
 ---
 
 # slice/s-loop
@@ -42,3 +42,4 @@ A release build takes 1.3 to 2.4 s in pomar, so the one-second bar applies to de
 ## Log
 - 2026-12-19 initialized
 - 2026-12-19 rescoped slice/s-loop → slice/s-loop (parent U-XXRNP3EOL6VJ6M6X → U-X2R623NFC4KSJKA2)
+- 2026-12-19 phase initialize → execute
