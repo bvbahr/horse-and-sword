@@ -44,7 +44,7 @@ The language is provisional and the gates are the owner's. Spike code may be thr
 - [x] decision: the owner sets the rules evaluator throughput (set in D-SI2UIL3H3IARI4KM)
 - [x] decision: the owner names the Windows host (set in D-SI2UIL3H3IARI4KM)
 - [ ] backlog: siege navigation (walls, gates, ladders) and avatar melee latency, as a later milestone
-- [ ] learning: whether pomar's threading ergonomics need a job system for the battle sim
+- [x] learning: whether pomar's threading ergonomics need a job system for the battle sim (answered by L-5WB3JRGUEWTIHQZC: they do not)
 - 2026-12-19 phase initialize → execute
 
 ## Log
