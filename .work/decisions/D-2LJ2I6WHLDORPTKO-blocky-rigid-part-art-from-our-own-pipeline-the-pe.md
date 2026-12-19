@@ -12,7 +12,7 @@ supersedes:
 # D-2LJ2I6WHLDORPTKO Blocky rigid-part art from our own pipeline, the person in six blocks
 
 ## Context
-Owner's kickoff-2 answer `art-direction` (choice `fix-blocky`), 2026-12-19, which ended the deferral of the art pipeline to M0 exit. The owner's answer `person-blocks` (choice `six-blocks`) on the s-battle-render drive-calls sheet of 2026-12-19 splits the person: the battle render spike found that five blocks cannot both swing a weapon arm on its own and stride or sit astride a horse.
+Owner's kickoff-2 answer `art-direction` (choice `fix-blocky`), 2026-12-19, which ended the deferral of the art pipeline to M0 exit; the earlier kickoff answer `art-source` had named blocky art as the owner's leaning. The owner's answer `person-blocks` (choice `six-blocks`) on the s-battle-render drive-calls sheet of 2026-12-19 splits the person: the battle render spike found that five blocks cannot both swing a weapon arm on its own and stride or sit astride a horse.
 
 ## Decision
 Art is blocky rigid parts from our own pipeline: a person is 6 blocks (head, torso, two arms, two legs) and a horse is 8 (legs, body, neck, head, tail). Gear is worn on the blocks and the face is a procedural texture.
