@@ -7,3 +7,12 @@ Work here runs through dev-proc: run `dp status` before changing anything.
 Build output and caches go under `/scratch/$USER/horse-and-sword`, never into the checkout, /tmp or ~.
 
 The world, its names and its look are our own. Never copy another game's content into the repo.
+
+## Drive
+
+- parallel: 2
+- test: `mise run check` once s-toolchain provides it; until then, review only
+- light-test: a records-only change (only `.work/`, docs) runs `dp check` and `reuse lint`
+- integrate: merge to main after review and the checks that apply, then push
+- owner-only: art direction and look, feel and balance, scope and cornerstone calls, the M0 exit call
+- review: the unit's `## Evidence`; owner calls go on a dert sheet under the shelf's drive-calls/

@@ -1,16 +1,16 @@
 ---
-phase: initialize
+phase: execute
 parent: U-JM45EQVSSFFE54JJ
 owner:
   - BR
   - claude
 created: 2026-12-19
 success_criteria:
-  - "Every spike reports against its own success criteria, with measurements taken on the reference hosts of D-KPT4F4OSPTZG3BFM"
-  - "A written language evaluation (slice/s-evaluation) judges only the failures pomar causes, and lets the owner make the exit call (D-YYKSCS6TKRTJYGEJ)"
-  - "The two 5,000-agent scale gates (D-BL4EQ7G7ZG3F3M3I) are passed, or each miss is explained as language-caused or as a design problem"
-  - "The owner declares M0 done"
-  - "The M0 work finishes within about four weeks of s-toolchain entering execute; that date is recorded in this unit's Log when it happens, and the time box starts then"
+  - Every spike reports against its own success criteria, with measurements taken on the reference hosts of D-KPT4F4OSPTZG3BFM
+  - A written language evaluation (slice/s-evaluation) judges only the failures pomar causes, and lets the owner make the exit call (D-YYKSCS6TKRTJYGEJ)
+  - The two 5,000-agent scale gates (D-BL4EQ7G7ZG3F3M3I) are passed, or each miss is explained as language-caused or as a design problem
+  - The owner declares M0 done
+  - The M0 work finishes within about four weeks of s-toolchain entering execute; that date is recorded in this unit's Log when it happens, and the time box starts then
 ---
 
 # milestone/m0-tech-spikes
@@ -45,3 +45,8 @@ The language is provisional and the gates are the owner's. Spike code may be thr
 - [x] decision: the owner names the Windows host (set in D-SI2UIL3H3IARI4KM)
 - [ ] backlog: siege navigation (walls, gates, ladders) and avatar melee latency, as a later milestone
 - [ ] learning: whether pomar's threading ergonomics need a job system for the battle sim
+- 2026-12-19 phase initialize → execute
+
+## Log
+- 2026-12-19 initialized
+- 2026-12-19 M0 time box started: s-toolchain entered execute on 2026-12-19

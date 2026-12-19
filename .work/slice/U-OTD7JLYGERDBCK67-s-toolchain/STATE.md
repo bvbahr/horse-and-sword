@@ -1,5 +1,5 @@
 ---
-phase: initialize
+phase: execute
 parent: U-CU3XTACESHQUN24O
 owner:
   - BR
@@ -25,8 +25,7 @@ Out: Any game logic, and tests (D-D4FZG3W2Q7WUFBOS).
 The pillars require static analysis to gate every commit. darg-pomar's toolchain pins are the precedent to adapt.
 
 ## Next
-<!-- The cursor of the unit being worked: what is about to happen, and for a held unit the reason first.
-     Rewrite it freely. A unit with open children keeps none: its present is its children. -->
+Coder subagent builds toolchain pin, layout, gate and Windows skeleton on a worktree branch
 
 ## Evidence
 <!-- Proof against success_criteria: test runs, commits, measurements. -->
@@ -42,3 +41,4 @@ The pillars require static analysis to gate every commit. darg-pomar's toolchain
 ## Log
 - 2026-12-19 initialized
 - 2026-12-19 rescoped slice/s-toolchain → slice/s-toolchain (parent U-D4SGJOS7P47XSXXI → U-CU3XTACESHQUN24O)
+- 2026-12-19 phase initialize → execute
