@@ -1,5 +1,5 @@
 ---
-phase: execute
+phase: finalize
 parent: U-X2R623NFC4KSJKA2
 owner:
   - BR
@@ -59,16 +59,16 @@ Live reload applies `tuning.json` (all but `tick_hz` and `cell_size`) and the nu
      - [ ] backlog: …    → record backlog
      - [ ] process: …    → retrospective (change the process, or drop it)
 -->
-- [ ] learning: performance, language/toolchain: pomar's default debug build of a 9,700 line program (35 modules) takes 40 to 70 ms (the compiler's own object, no C compiler) and a release build 1.24 s, so a state-preserving restart is 0.14 s in all and the build is under half of it; the one-second bar holds with room, and code hot reload by dlopen has little left to buy.
-- [ ] learning: friction, library: std has no signal handling (see L-23CA2RHMCKIAM2L7), so the restart is asked for through a file polled once per tick, which costs up to a tick of latency (33 ms at 30 Hz) and is not tied to a platform (the driver, `dev/loop.sh`, is bash, so Windows would need its own); a signal would need FFI.
-- [ ] learning: friction, language: `println` is buffered when stdout is a file, with no flush in std, so a program whose output another process waits on has to write to `eprintln` (stderr is not buffered).
-- [ ] learning: friction, library: std/json's `BadJson` error does not name the document, unlike our `Invalid`, so a reload names the changed files beside the reason.
-- [ ] learning: friction, language: the lint refuses one letter parameter names and the checker refuses `mut` on an argument that is a pointer already, each costing a compile round when writing a new module; `bin::append_*` appends byte by byte, which costs nothing measurable at 140 KB (the save is 0.6 ms in debug).
-- [ ] learning: correctness, our design: a save needs only the state the next tick reads before any phase writes it; everything else is derived at restore, and the proof is byte-identical saves from a straight run and a restarted one. A new phase that carries state across ticks (a field written late and read early) silently breaks this, so the digest comparison is worth keeping as a bench when the sim grows (a check for s-bench-runner or the decision on tests D-D4FZG3W2Q7WUFBOS).
-- [ ] decision: a save binds to the content it is restored into only by counts and by each formation's side and unit kind; whether a save should carry a content digest, so that edited unit numbers are refused instead of moved onto, is the owner's call (a dev loop wants to move onto them, a host session with save and resume may not).
-- [ ] backlog: migration. Format version 1 is read by exact match. Moving a save forward needs a step per pair of versions from the version before the first save is shared, and the content that changes under a save (units added or removed, so kind indexes shift) needs ids in the save instead of indexes. Content moves forward the same way: a mod that renames a unit breaks a save that names it by index.
-- [ ] backlog: the save of the whole game (campaign, parties, the host's session) is out of this slice; `core/save/bytes.pmr` is the shared part (versioned tag, checked reads, finite floats, refusals with reasons) for the rest to build on.
-- [ ] backlog: the dev loop's program has no window; wiring the client to restore a save and to apply a reload is the next step when the client has a battle to show (s-battle-render).
+- [x] learning: performance, language/toolchain: pomar's default debug build of a 9,700 line program (35 modules) takes 40 to 70 ms (the compiler's own object, no C compiler) and a release build 1.24 s, so a state-preserving restart is 0.14 s in all and the build is under half of it; the one-second bar holds with room, and code hot reload by dlopen has little left to buy.
+- [x] learning: friction, library: std has no signal handling (see L-23CA2RHMCKIAM2L7), so the restart is asked for through a file polled once per tick, which costs up to a tick of latency (33 ms at 30 Hz) and is not tied to a platform (the driver, `dev/loop.sh`, is bash, so Windows would need its own); a signal would need FFI.
+- [x] learning: friction, language: `println` is buffered when stdout is a file, with no flush in std, so a program whose output another process waits on has to write to `eprintln` (stderr is not buffered).
+- [x] learning: friction, library: std/json's `BadJson` error does not name the document, unlike our `Invalid`, so a reload names the changed files beside the reason.
+- [x] learning: friction, language: the lint refuses one letter parameter names and the checker refuses `mut` on an argument that is a pointer already, each costing a compile round when writing a new module; `bin::append_*` appends byte by byte, which costs nothing measurable at 140 KB (the save is 0.6 ms in debug).
+- [x] learning: correctness, our design: a save needs only the state the next tick reads before any phase writes it; everything else is derived at restore, and the proof is byte-identical saves from a straight run and a restarted one. A new phase that carries state across ticks (a field written late and read early) silently breaks this, so the digest comparison is worth keeping as a bench when the sim grows (a check for s-bench-runner or the decision on tests D-D4FZG3W2Q7WUFBOS).
+- [x] decision: a save binds to the content it is restored into only by counts and by each formation's side and unit kind; whether a save should carry a content digest, so that edited unit numbers are refused instead of moved onto, is the owner's call (a dev loop wants to move onto them, a host session with save and resume may not).
+- [x] backlog: migration. Format version 1 is read by exact match. Moving a save forward needs a step per pair of versions from the version before the first save is shared, and the content that changes under a save (units added or removed, so kind indexes shift) needs ids in the save instead of indexes. Content moves forward the same way: a mod that renames a unit breaks a save that names it by index.
+- [x] backlog: the save of the whole game (campaign, parties, the host's session) is out of this slice; `core/save/bytes.pmr` is the shared part (versioned tag, checked reads, finite floats, refusals with reasons) for the rest to build on.
+- [x] backlog: the dev loop's program has no window; wiring the client to restore a save and to apply a reload is the next step when the client has a battle to show (s-battle-render).
 
 ## Log
 - 2026-12-19 initialized
@@ -76,3 +76,4 @@ Live reload applies `tuning.json` (all but `tick_hz` and `cell_size`) and the nu
 - 2026-12-19 phase initialize → execute
 - 2026-12-19 built the save, the content watcher, the dev run and the loop driver; measured on gpc21
 - 2026-12-19 review fixes: the save names unit ids and per-formation agent counts (version 2); a health edit is refused; shellcheck pinned and in check; build errors do not end the loop; the bench edits a copy; the restart exit code has one source (a flag)
+- 2026-12-19 phase execute → finalize
