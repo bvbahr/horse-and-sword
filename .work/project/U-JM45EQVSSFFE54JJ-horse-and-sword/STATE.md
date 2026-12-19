@@ -52,3 +52,4 @@ The owner's kickoff answers are recorded as decisions (`dp find`). The code and 
 - 2026-12-19 drive: owner chose snapshots at 20 Hz / 66 ms and passed the Windows client; s-net finalize started, s-render-gate released to start after the six-block gate run
 - 2026-12-19 drive: s-net closed with D-HIF5COZLUTITDA4D (snapshots 20 Hz / 66 ms) and ten learnings; s-evaluation waits for the two render slices
 - 2026-12-19 drive: six-block render gate within (p99 0.98 ms); s-battle-render and wave/core-spikes closed; s-render-gate started (Opus coder), the last gate before s-evaluation
+- 2026-12-19 drive: s-render-gate merged (gate within on both camera paths, Windows green after the review's fix round); a 1,000-agent crush for the owner's laptop check found unbounded bench samples, fix in progress before the owner's sheet
