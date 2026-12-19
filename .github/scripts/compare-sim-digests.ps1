@@ -6,7 +6,7 @@
 # By hand, on a Windows machine: the MSVC environment has to be on PATH, LIB and INCLUDE (a "x64 Native Tools" prompt),
 # with pomar and mise installed, since pomar compiles with MSVC. Build the bench from the commit the digests came from
 # with `mise run build:bench-battle`, take the digests file from that commit's Linux run (the windows workflow uploads it as
-# the artifact linux-sim-digests), then
+# the artifact linux-digests), then
 #
 #     pwsh -ExecutionPolicy Bypass -File compare-sim-digests.ps1 -Exe <bench-battle.exe> -Linux <sim-digests.json>
 param(

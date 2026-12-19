@@ -1,0 +1,246 @@
+// The lockstep model over the simulated link: every machine runs the whole battle, and the host sends each client
+// the turns, the inputs and orders of every tick, a few ticks before they are due. A client runs a tick when it has
+// the tick's turn and the tick's time plus the playout margin has come.
+import "std/time"
+import "../../core/battle/sim"
+import "../../core/battle/world"
+import "../../core/net/content"
+import "../../core/net/link"
+import "../../core/net/lockstep"
+import "../../core/net/predict"
+import "../../core/net/probe"
+import "../../core/net/session"
+import "../../core/net/uplink"
+import "./client"
+import "./report"
+import "./rig"
+
+// How many executed ticks' digests a replica keeps.
+let KEPT = 256
+
+// A client machine: its own copy of the battle, and what it has of the host's turns.
+struct Remote {
+    inputs:     uplink::Inputs,   // the host's side of this player
+    client:     client::Client,
+    turns:      lockstep::Client,
+    battle:     world::World,
+    mine:       Array[int],       // digest of the tick at slot tick mod KEPT, if it was a digest tick
+    mine_tick:  Array[int],
+    waiting_on: int,              // the tick a stall was counted for
+    stalls:     int,
+    stalled_ms: int,
+    digests:    int,
+    desyncs:    int,
+}
+
+pub fn run(allocator: *mut mem::Allocator, setup: *mut rig::Rig, duration_ms: int) -> report::Outcome {
+    let net     = setup.net
+    let lead    = net.lockstep.lead_ticks
+    let players = rig::players(setup)
+    let mut w       = rig::battle(setup, mut allocator)
+    let mut wire    = link::Link.make(mut allocator, &net.link, net.wire.udp_ip_header_bytes, players)
+    let mut host    = lockstep::Host.make(mut allocator, &net, players)
+    let mut meter   = report::Meter.make(mut allocator, players)
+    let mut host_ms = probe::Series.make(mut allocator)
+    let mut remotes = Array[Remote].with_cap(mut allocator, players)
+    for player in 1..players {
+        mut remotes.push(mut allocator, Remote(
+            inputs     = uplink::Inputs.make(mut allocator, net.avatar.input_backlog_ticks),
+            client     = client::Client.make(mut allocator, setup, &w, player),
+            turns      = lockstep::Client.make(mut allocator, player, players),
+            battle     = rig::battle(setup, mut allocator),
+            mine       = Array[int].with_len(mut allocator, KEPT),
+            mine_tick  = Array[int].with_len(mut allocator, KEPT),
+            waiting_on = 0,
+            stalls     = 0,
+            stalled_ms = 0,
+            digests    = 0,
+            desyncs    = 0,
+        ))
+    }
+    // The first turns have nothing in them: nobody could have given an input or an order before the battle began.
+    for tick in 1..=lead {
+        mut host.plan(quiet_turn(mut allocator, tick, players))
+    }
+    let mut pending = Array[lockstep::TurnOrder].with_cap(mut allocator, 8)
+    let mut arrived = Array[link::Datagram].with_cap(mut allocator, 64)
+    let ticks_at_end = duration_ms * setup.tick_hz / 1000
+    for now_ms in 0..duration_ms {
+        mut arrived.clear()
+        mut wire.take_due(now_ms, &mut arrived, mut allocator)
+        for datagram in arrived {
+            if datagram.receiver == 0 {
+                hear_command(&mut remotes[datagram.sender - 1], datagram, mut allocator, &mut host, &mut pending)
+            } else if let order_ack = lockstep::receive(&mut remotes[datagram.receiver - 1].turns, mut allocator, datagram.bytes) {
+                mut remotes[datagram.receiver - 1].client.taken(order_ack)
+            }
+        }
+        for cue in mut setup.due_cues(mut allocator, now_ms) {
+            let mut remote = &mut remotes[cue.player - 1]
+            mut remote.client.order(mut allocator, cue, &net.wire, now_ms)
+            say(mut remote, mut allocator, &mut wire, &net, now_ms)
+        }
+        let next = w.tick + 1
+        if setup.start_ms(next) <= now_ms and next <= ticks_at_end {
+            for mut remote in &mut remotes {
+                let steer = mut setup.steer_of(remote.client.player, now_ms)
+                mut remote.client.press(mut allocator, steer)
+                say(mut remote, mut allocator, &mut wire, &net, now_ms)
+            }
+            let started = time::Instant.now()
+            let held    = mut setup.steer_of(0, now_ms)
+            mut host.plan(turn_for(mut allocator, setup, &w, &mut remotes, held, &mut pending, next + lead))
+            for remote in &remotes {
+                if let bytes = host.send(mut allocator, remote.client.player, remote.inputs.last_order) {
+                    mut wire.send(mut allocator, now_ms, 0, remote.client.player, bytes)
+                }
+            }
+            mut host_ms.add(mut allocator, f32((time::Instant.now() - started).nanos()) / 1000000.0)
+            lockstep::apply(&mut w, host.turn_at(next), setup.net.wire.position_steps_per_m, setup.sides.slice(0, players))
+            session::step(&mut w)
+        }
+        for mut remote in &mut remotes {
+            run_due(mut remote, mut allocator, setup, &net, now_ms, ticks_at_end)
+        }
+        mut meter.sample(&wire, now_ms)
+    }
+    return finish(mut allocator, setup, &wire, &remotes, meter, host_ms, duration_ms)
+}
+
+fn quiet_turn(allocator: *mut mem::Allocator, tick: int, players: int) -> lockstep::Turn {
+    return lockstep::Turn(
+        tick    = tick,
+        orders  = Array[lockstep::TurnOrder].with_len(mut allocator, 0),
+        steers  = Array[predict::Steer].with_len(mut allocator, players),
+        applied = Array[int].with_len(mut allocator, players),
+        digest  = 0,
+    )
+}
+
+// What the host fixes for tick `tick`: the orders it has taken since the last turn, the input each avatar takes,
+// and now and then the hash of its battle, for the clients to check theirs against.
+fn turn_for(allocator: *mut mem::Allocator, setup: *rig::Rig, w: *world::World, remotes: *mut Array[Remote], held: predict::Steer, pending: *mut Array[lockstep::TurnOrder], tick: int) -> lockstep::Turn {
+    let players = rig::players(setup)
+    let mut turn = quiet_turn(mut allocator, tick, players)
+    set turn.orders = clone(mut allocator, *pending)
+    mut pending.clear()
+    set turn.steers[0] = held
+    for mut remote in mut remotes {
+        let player               = remote.client.player
+        set turn.steers[player]  = mut remote.inputs.take()
+        set turn.applied[player] = remote.inputs.applied
+    }
+    let digest_tick = lockstep::digest_tick(tick, setup.net.lockstep.lead_ticks)
+    if digest_tick > 0 and (digest_tick % setup.net.lockstep.digest_every == 0) {
+        set turn.digest = lockstep::fold(world::digest(w))
+    }
+    return turn
+}
+
+// The host takes in what a client has said: its inputs, the turns it has, and its orders, which go into the next turn.
+fn hear_command(remote: *mut Remote, datagram: link::Datagram, allocator: *mut mem::Allocator, host: *mut lockstep::Host, pending: *mut Array[lockstep::TurnOrder]) {
+    if let command = uplink::Command.decode(mut allocator, datagram.bytes) {
+        let mut fresh = Array[uplink::Order].with_cap(mut allocator, 2)
+        mut remote.inputs.accept(&command, mut allocator, &mut fresh)
+        mut host.confirm(remote.client.player, command.turn_ack)
+        mut pending.extend_as(mut allocator, fresh, { order =>
+            lockstep::TurnOrder(player = remote.client.player, order = order)
+        })
+    }
+}
+
+// A client says all it has to the host.
+fn say(remote: *mut Remote, allocator: *mut mem::Allocator, wire: *mut link::Link, net: *content::Net, now_ms: int) {
+    let acks  = Array[uplink::Ack].with_len(mut allocator, 0)
+    let bytes = remote.client.command(mut allocator, net.avatar.input_redundancy, acks, remote.turns.confirmed)
+    mut wire.send(mut allocator, now_ms, remote.client.player, 0, bytes)
+}
+
+// Runs the ticks of a client's battle that are due and whose turns it has; counts the wait when a turn is not there.
+fn run_due(remote: *mut Remote, allocator: *mut mem::Allocator, setup: *rig::Rig, net: *content::Net, now_ms: int, ticks_at_end: int) {
+    loop {
+        let next = remote.turns.next
+        if next > ticks_at_end or (now_ms < setup.start_ms(next) + net.lockstep.playout_ms) {
+            return
+        }
+        if let turn = lockstep::ready(&remote.turns) {
+            execute(mut remote, mut allocator, setup, net, turn, now_ms)
+            mut remote.turns.done()
+        } else {
+            set remote.stalled_ms += 1
+            if remote.waiting_on != next {
+                set remote.waiting_on = next
+                set remote.stalls += 1
+            }
+            return
+        }
+    }
+}
+
+// Runs one tick of a client's battle under `turn`, and takes in what it says of the client's avatar, its orders and
+// whether the battle is still the host's.
+fn execute(remote: *mut Remote, allocator: *mut mem::Allocator, setup: *rig::Rig, net: *content::Net, turn: *lockstep::Turn, now_ms: int) {
+    let player = remote.client.player
+    lockstep::apply(&mut remote.battle, turn, net.wire.position_steps_per_m, setup.sides.slice(0, rig::players(setup)))
+    session::step(&mut remote.battle)
+    for entry in turn.orders {
+        if entry.player == player {
+            mut remote.client.show(mut allocator, entry.order.id, now_ms)
+        }
+    }
+    let agent = setup.agents[player]
+    let at    = &remote.battle
+    mut remote.client.pilot.hear(mut allocator, sim::Motion(x = at.x[agent], y = at.y[agent], vel_x = at.vel_x[agent], vel_y = at.vel_y[agent]), turn.applied[player])
+    let tick = turn.tick
+    if turn.digest != 0 {
+        let checked = lockstep::digest_tick(tick, net.lockstep.lead_ticks)
+        if remote.mine_tick[checked % KEPT] == checked {
+            set remote.digests += 1
+            if remote.mine[checked % KEPT] != turn.digest {
+                set remote.desyncs += 1
+            }
+        }
+    }
+    if tick % net.lockstep.digest_every == 0 {
+        set remote.mine[tick % KEPT]      = lockstep::fold(world::digest(at))
+        set remote.mine_tick[tick % KEPT] = tick
+    }
+}
+
+fn finish(allocator: *mut mem::Allocator, setup: *rig::Rig, wire: *link::Link, remotes: *Array[Remote], meter: report::Meter, host_ms: probe::Series, duration_ms: int) -> report::Outcome {
+    let players = rig::players(setup)
+    let mut outcome = report::Outcome(
+        model        = "lockstep",
+        players      = players,
+        duration_ms  = duration_ms,
+        wire_bytes   = Array[int].with_len(mut allocator, players),
+        peak_bytes   = meter.peak,
+        datagrams    = 0,
+        header_bytes = setup.net.wire.udp_ip_header_bytes + 8,
+        lost         = 0,
+        orders       = 0,
+        order_ms     = probe::Series.make(mut allocator),
+        pilots       = Array[probe::PilotProbe].with_cap(mut allocator, players),
+        host_ms      = host_ms,
+        stalls       = 0,
+        stalled_ms   = 0,
+        desyncs      = 0,
+        digests      = 0,
+        inexact      = 0,
+        unusable     = 0,
+    )
+    for remote in remotes {
+        let player = remote.client.player
+        set outcome.wire_bytes[player] = link::wire_bytes(wire, 0, player)
+        set outcome.datagrams  += link::datagrams_sent(wire, 0, player)
+        set outcome.lost       += link::datagrams_lost(wire, 0, player)
+        set outcome.orders     += remote.client.orders_given()
+        set outcome.stalls     += remote.stalls
+        set outcome.stalled_ms += remote.stalled_ms
+        set outcome.desyncs    += remote.desyncs
+        set outcome.digests    += remote.digests
+        mut outcome.order_ms.extend(mut allocator, &remote.client.order_ms)
+        mut outcome.pilots.push(mut allocator, remote.client.pilot.probe)
+    }
+    return outcome
+}

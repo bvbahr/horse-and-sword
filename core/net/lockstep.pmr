@@ -1,0 +1,222 @@
+// The lockstep model: every machine runs the whole battle, and the network carries only what changes it, the players'
+// inputs and orders. The host decides each tick's inputs `lead_ticks` ahead and sends every client the turns it has
+// not confirmed; a client runs a tick when it has that turn and the tick's time, plus a playout margin, has come.
+// All of it rests on every machine computing the same floats, which the host's state hashes in the turns check.
+import "../battle/orders"
+import "../battle/world"
+import "./content"
+import "./predict"
+import "./session"
+import "./uplink"
+import "./wire"
+
+pub let KIND_TURN = 3
+
+// Turns kept, a power of two beyond any gap a client can fall behind by.
+let KEPT = 256
+
+// An order in a turn: who gave it, and what it says.
+pub struct TurnOrder {
+    pub player: int,
+    pub order:  uplink::Order,
+}
+
+// What every machine applies before running one tick.
+pub struct Turn {
+    pub tick:    int,
+    pub orders:  Array[TurnOrder],
+    pub steers:  Array[predict::Steer],   // per player
+    pub applied: Array[int],              // per player: the number of the input in `steers`
+    pub digest:  int,                     // the host's state hash after tick - lead_ticks, or 0
+}
+
+pub struct Host {
+    cfg:       content::Lockstep,
+    wire:      content::Wire,
+    players:   int,
+    turns:     Array[Turn],   // turn t at t mod KEPT
+    newest:    int,           // the newest turn planned
+    confirmed: Array[int],    // per player: the newest turn it has, with all before
+}
+
+pub fn Host.make(allocator: *mut mem::Allocator, net: *content::Net, players: int) -> Host {
+    return Host(
+        cfg       = net.lockstep,
+        wire      = net.wire,
+        players   = players,
+        turns     = Array[Turn].with_len(mut allocator, KEPT),
+        newest    = 0,
+        confirmed = Array[int].with_len(mut allocator, players),
+    )
+}
+
+// Fixes what happens at tick `turn.tick`, the next after the newest.
+pub fn plan(host: *mut Host, turn: Turn) {
+    assert(turn.tick == host.newest + 1, "turn ${turn.tick} planned after ${host.newest}")
+    set host.turns[turn.tick % KEPT] = turn
+    set host.newest = turn.tick
+}
+
+pub fn turn_at(host: *Host, tick: int) -> *Turn {
+    return &host.turns[tick % KEPT]
+}
+
+pub fn confirm(host: *mut Host, player: int, turn_ack: int) {
+    set host.confirmed[player] = max(host.confirmed[player], min(turn_ack, host.newest))
+}
+
+// The datagram that brings `player` up to date: the turns it has not confirmed, at most the redundancy cap of them,
+// oldest first. None when it has them all.
+pub fn send(host: *Host, allocator: *mut mem::Allocator, player: int, order_ack: int) -> ?Array[u8] {
+    let first = host.confirmed[player] + 1
+    if first > host.newest {
+        return none
+    }
+    let count = min(host.newest - first + 1, host.cfg.redundancy_cap)
+    let mut out = Array[u8].with_cap(mut allocator, 128)
+    wire::put_u8(&mut out, mut allocator, KIND_TURN)
+    wire::put_u16(&mut out, mut allocator, order_ack)
+    wire::put_u32(&mut out, mut allocator, first)
+    wire::put_u8(&mut out, mut allocator, count)
+    for tick in first..first + count {
+        let turn = &host.turns[tick % KEPT]
+        wire::put_u8(&mut out, mut allocator, if turn.digest != 0 then 1 else 0)
+        if turn.digest != 0 {
+            wire::put_u32(&mut out, mut allocator, turn.digest)
+        }
+        wire::put_u8(&mut out, mut allocator, turn.orders.len())
+        for entry in turn.orders {
+            wire::put_u8(&mut out, mut allocator, entry.player)
+            wire::put_u16(&mut out, mut allocator, entry.order.id)
+            wire::put_u8(&mut out, mut allocator, entry.order.formation)
+            wire::put_u16(&mut out, mut allocator, entry.order.x_steps)
+            wire::put_u16(&mut out, mut allocator, entry.order.y_steps)
+        }
+        for steer in turn.steers {
+            wire::put_u8(&mut out, mut allocator, int(#cast(u8, steer.x)))
+            wire::put_u8(&mut out, mut allocator, int(#cast(u8, steer.y)))
+        }
+        wire::put_u32(&mut out, mut allocator, turn.applied[player])
+    }
+    return out
+}
+
+// Puts a turn into effect on a battle, before its tick runs.
+pub fn apply(w: *mut world::World, turn: *Turn, steps_per_m: int, side_of_player: []int) {
+    for entry in turn.orders {
+        // A player number from the wire may be anything: one that is no seat's gives no order.
+        if entry.player < 0 or entry.player >= side_of_player.len() {
+            continue
+        }
+        let order = session::decode_order(entry.order, steps_per_m)
+        if orders::is_valid(w, order) and w.formations[order.formation].side == side_of_player[entry.player] {
+            orders::apply(mut w, order)
+        }
+    }
+    for player, steer in turn.steers {
+        if player >= w.players.len() {
+            break
+        }
+        orders::drive(mut w, player, predict::drive_x(steer), predict::drive_y(steer))
+    }
+}
+
+// What a client holds: the turns it has received.
+pub struct Client {
+    player:        int,
+    players:       int,
+    turns:         Array[Turn],
+    have:          Array[int],   // the tick each slot of `turns` holds
+    pub next:      int,          // the tick to run next
+    pub confirmed: int,          // the newest turn held with all before it
+}
+
+pub fn Client.make(allocator: *mut mem::Allocator, player: int, players: int) -> Client {
+    return Client(
+        player    = player,
+        players   = players,
+        turns     = Array[Turn].with_len(mut allocator, KEPT),
+        have      = Array[int].with_len(mut allocator, KEPT),
+        next      = 1,
+        confirmed = 0,
+    )
+}
+
+// Takes in a datagram of turns. Gives the order id the host has taken from this player, or none if it was not one.
+pub fn receive(client: *mut Client, allocator: *mut mem::Allocator, bytes: []u8) -> ?int {
+    let mut cursor = wire::Cursor(bytes)
+    if wire::get_u8(&mut cursor) != KIND_TURN {
+        return none
+    }
+    let order_ack = wire::get_u16(&mut cursor)
+    let first     = wire::get_u32(&mut cursor)
+    let count     = wire::get_u8(&mut cursor)
+    let mut fresh = Array[Turn].with_cap(mut allocator, count)
+    for index in 0..count {
+        mut fresh.push(mut allocator, read_turn(&mut cursor, mut allocator, first + index, client.players, client.player))
+    }
+    if cursor.failed or first < 1 {
+        return none
+    }
+    for turn in fresh {
+        // A turn older than the oldest held cannot be one that is still needed.
+        if turn.tick >= client.next {
+            set client.turns[turn.tick % KEPT] = turn
+            set client.have[turn.tick % KEPT]  = turn.tick
+        }
+    }
+    while client.have[(client.confirmed + 1) % KEPT] == client.confirmed + 1 {
+        set client.confirmed += 1
+    }
+    return order_ack
+}
+
+fn read_turn(cursor: *mut wire::Cursor, allocator: *mut mem::Allocator, tick: int, players: int, player: int) -> Turn {
+    let has_digest  = wire::get_u8(mut cursor) == 1
+    let digest      = if has_digest then wire::get_u32(mut cursor) else 0
+    let order_count = wire::get_u8(mut cursor)
+    let given       = {
+        let mut read = Array[TurnOrder].with_cap(mut allocator, order_count)
+        for _ in 0..order_count {
+            let who       = wire::get_u8(mut cursor)
+            let id        = wire::get_u16(mut cursor)
+            let formation = wire::get_u8(mut cursor)
+            let x_steps   = wire::get_u16(mut cursor)
+            let y_steps   = wire::get_u16(mut cursor)
+            mut read.push(mut allocator, TurnOrder(player = who, order = uplink::Order(id = id, formation = formation, x_steps = x_steps, y_steps = y_steps)))
+        }
+        read
+    }
+    let mut steers = Array[predict::Steer].with_cap(mut allocator, players)
+    for _ in 0..players {
+        let x = wire::get_u8(mut cursor)
+        let y = wire::get_u8(mut cursor)
+        mut steers.push(mut allocator, predict::Steer(x = #cast(i8, x), y = #cast(i8, y)))
+    }
+    let applied = wire::get_u32(mut cursor)
+    let mut numbers = Array[int].with_len(mut allocator, players)
+    set numbers[player] = applied
+    return Turn(tick = tick, orders = given, steers = steers, applied = numbers, digest = digest)
+}
+
+// The turn for the tick to run next, if the client has it.
+pub fn ready(client: *Client) -> ?*Turn {
+    if client.have[client.next % KEPT] == client.next {
+        return &client.turns[client.next % KEPT]
+    }
+    return none
+}
+
+pub fn done(client: *mut Client) {
+    set client.next += 1
+}
+
+// A state hash as a turn carries it: 31 bits, and never 0, which says there is none.
+pub fn fold(hash: u64) -> int {
+    return int(hash & 0x7fffffff) + 1
+}
+
+// The tick whose end state the digest of turn `tick` is of: the last the host had run when it planned the turn.
+pub fn digest_tick(tick: int, lead_ticks: int) -> int {
+    return tick - lead_ticks - 1
+}
