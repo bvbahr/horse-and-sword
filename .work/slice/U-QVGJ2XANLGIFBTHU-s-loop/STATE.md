@@ -32,24 +32,25 @@ Host gpc21 (this development host; 16 cores, shared, load average 0.3 during the
 
 | cycle | save (request to exit) | build | start (launch to ready) | of which restore | total |
 |---|---|---|---|---|---|
-| 1 | 66 ms | 46 ms | 17 ms | 1.0 ms | 137 ms |
-| 2 | 70 ms | 51 ms | 23 ms | 0.6 ms | 151 ms |
-| 3 | 66 ms | 64 ms | 15 ms | 0.5 ms | 152 ms |
-| 4 | 45 ms | 74 ms | 15 ms | 0.5 ms | 140 ms |
-| 5 | 39 ms | 66 ms | 14 ms | 0.6 ms | 126 ms |
+| 1 | 63 ms | 44 ms | 13 ms | 0.5 ms | 124 ms |
+| 2 | 41 ms | 51 ms | 16 ms | 0.5 ms | 113 ms |
+| 3 | 64 ms | 33 ms | 15 ms | 0.5 ms | 117 ms |
+| 4 | 68 ms | 72 ms | 16 ms | 0.5 ms | 162 ms |
+| 5 | 64 ms | 62 ms | 14 ms | 0.5 ms | 147 ms |
 
-An earlier run of the same five cycles gave totals of 109, 127, 130, 134 and 156 ms. So the restart is about 0.14 s against the 1 s bar, with the build under half of it. A release build of the same program takes 1.24 s (three runs), so it is excluded, as the criterion says.
-- The save's 40 to 70 ms is the wait for the running program to reach its next tick and see the request (a tick is 33 ms at 30 Hz, and pomar has no signals, so the request is a file polled once per tick); the write itself is 0.6 to 3 ms for 140,144 bytes.
+The bench edits a copy of the sources under the build folder, never the checkout. Earlier runs of the same five cycles gave totals of 109 to 156 ms. So the restart is about 0.14 s against the 1 s bar, with the build under half of it. A release build of the same program takes 1.24 s (three runs), so it is excluded, as the criterion says.
+- The save's 40 to 70 ms is the wait for the running program to reach its next tick and see the request (a tick is 33 ms at 30 Hz, and pomar has no signals, so the request is a file polled once per tick); the write itself is 0.6 to 3 ms for about 140 KB.
 - Restore (read, check, fill the arrays, recount) is 0.5 to 1 ms; reading content and spawning is 1.1 ms; the rest of "start" is the process starting and the driver noticing the line.
 - Exactness: a battle run 600 ticks straight and one run 300 ticks, saved, restored and run 300 more write byte-identical saves, in the `bench` and in the `crush` scenario (`cmp` of the two `battle.save` files; digests equal).
-- Refused saves, each with its reason at load and exit 1: version 2 ("the save is format version 2 and this build reads version 1"), cut short ("the save ends early, while reading x"), wrong tag, a NaN in x ("x[14] is not a finite number"), and a save of the `bench` scenario restored into `crush` ("it has 6 formations and this scenario has 4").
-- Hot reload (a paced run, content copied under the scratch folder): a bad `units.json` is refused with the file and the reason and the old content stays; a `tuning.cell_size` change is refused as needing a restart; `units.json` with damage 99 applied at once (alive at tick 60: 4,366, against 4,899 without the edit); a valid `formations.json` change is reported as taking effect at the next restart.
-- `mise run check` passes.
+- Refused saves, each with its reason at load and exit 1: another version ("the save is format version 1 and this build reads version 2"), cut short ("the save ends early, while reading x"), wrong tag, a NaN in x, a save of the `bench` scenario restored into `crush` ("it has 6 formations and this scenario has 4"), and the same totals with agents moved between formations ("formation 0 is 1000 spearman of side 0 and this scenario's is 1100 spearman of side 0"). Units are compared by id: `units.json` reordered restores fine, as it should, and a unit replaced is refused.
+- Hot reload (a paced run, content copied under the scratch folder): a bad `units.json` is refused with the file and the reason and the old content stays; a `tuning.cell_size` change is refused as needing a restart; `units.json` with damage 99 applied at once (alive at tick 60: 4,366, against 4,899 without the edit); a `health` edit in `units.json` is refused as needing a restart; a valid `formations.json` change is reported as taking effect at the next restart.
+- `loop run` survives a compile error: it reports it and waits for the next `loop:restart`, then builds and restores (tried with a broken `main.pmr`).
+- `mise run check` passes, shellcheck (pinned, 0.11.0) over the repo's `*.sh` included.
 
 ## What the save holds, and what content reloads
-In the save (format version 1, 140,144 bytes for 5,000 agents, little endian): tag, version, tick, agent and formation counts; per formation its side, unit kind, x, y and heading; per agent x, y, vel_x, vel_y, health, target and cooldown. It is rebuilt on restore from the content, never saved: units, tuning and shapes; each agent's side, kind, formation and slot (the spawn sets them); a formation's facing vector (from its heading) and march velocity (the march phase sets it before steer reads it); head counts (from health); the grid, the blow and the double buffers (the tick fills them before it reads them). A save therefore moves onto edited content: edit the unit numbers and restore, and the same battle goes on with them. A save of different armies is refused.
+In the save (format version 2, about 140 KB for 5,000 agents, little endian): tag, version, tick, agent and formation counts; per formation its side, unit id, agent count, x, y and heading; per agent x, y, vel_x, vel_y, health, target and cooldown. It is rebuilt on restore from the content, never saved: units, tuning and shapes; each agent's side, kind, formation and slot (the spawn sets them); a formation's facing vector (from its heading) and march velocity (the march phase sets it before steer reads it); head counts (from health); the grid, the blow and the double buffers (the tick fills them before it reads them). A save therefore moves onto edited content: edit the unit numbers and restore, and the same battle goes on with them. A save of different armies (other sides, units by id, or agents per formation) is refused.
 
-Live reload applies `tuning.json` (all but `tick_hz` and `cell_size`) and the numbers of `units.json` (not which units there are). Agents already spawned keep the health they were spawned with: `health` is read at spawn. It needs a restart: `cell_size` (it sizes the grid), `tick_hz` (tick lengths are counted in ticks), the list of units (agents hold indexes), and `formations.json` and the scenario (they only lay agents out at spawn). Every reload still reads and checks all of the content, so a bad scenario file is refused too.
+Live reload applies `tuning.json` (all but `tick_hz` and `cell_size`) and the numbers of `units.json` (not which units there are). A unit's `health` is only what an agent is given at spawn, so editing it would reach no agent on the field: it is refused as needing a restart rather than applied in part, which keeps "applied" true for every value of an applied file (the alternative, saying which values do not reach agents, leaves a half-applied file the developer has to remember). It needs a restart: `health`, `cell_size` (it sizes the grid), `tick_hz` (tick lengths are counted in ticks), the list of units (agents hold indexes), and `formations.json` and the scenario (they only lay agents out at spawn). Every reload still reads and checks all of the content, so a bad scenario file is refused too.
 
 ## Harvest
 <!-- Candidates found along the way. Finalize promotes or drops every unchecked item:
@@ -59,7 +60,7 @@ Live reload applies `tuning.json` (all but `tick_hz` and `cell_size`) and the nu
      - [ ] process: …    → retrospective (change the process, or drop it)
 -->
 - [ ] learning: performance, language/toolchain: pomar's default debug build of a 9,700 line program (35 modules) takes 40 to 70 ms (the compiler's own object, no C compiler) and a release build 1.24 s, so a state-preserving restart is 0.14 s in all and the build is under half of it; the one-second bar holds with room, and code hot reload by dlopen has little left to buy.
-- [ ] learning: friction, library: std has no signal handling (see L-23CA2RHMCKIAM2L7), so the restart is asked for through a file polled once per tick, which costs up to a tick of latency (33 ms at 30 Hz) and works on Windows too; a signal would need FFI.
+- [ ] learning: friction, library: std has no signal handling (see L-23CA2RHMCKIAM2L7), so the restart is asked for through a file polled once per tick, which costs up to a tick of latency (33 ms at 30 Hz) and is not tied to a platform (the driver, `dev/loop.sh`, is bash, so Windows would need its own); a signal would need FFI.
 - [ ] learning: friction, language: `println` is buffered when stdout is a file, with no flush in std, so a program whose output another process waits on has to write to `eprintln` (stderr is not buffered).
 - [ ] learning: friction, library: std/json's `BadJson` error does not name the document, unlike our `Invalid`, so a reload names the changed files beside the reason.
 - [ ] learning: friction, language: the lint refuses one letter parameter names and the checker refuses `mut` on an argument that is a pointer already, each costing a compile round when writing a new module; `bin::append_*` appends byte by byte, which costs nothing measurable at 140 KB (the save is 0.6 ms in debug).
@@ -74,3 +75,4 @@ Live reload applies `tuning.json` (all but `tick_hz` and `cell_size`) and the nu
 - 2026-12-19 rescoped slice/s-loop → slice/s-loop (parent U-XXRNP3EOL6VJ6M6X → U-X2R623NFC4KSJKA2)
 - 2026-12-19 phase initialize → execute
 - 2026-12-19 built the save, the content watcher, the dev run and the loop driver; measured on gpc21
+- 2026-12-19 review fixes: the save names unit ids and per-formation agent counts (version 2); a health edit is refused; shellcheck pinned and in check; build errors do not end the loop; the bench edits a copy; the restart exit code has one source (a flag)
