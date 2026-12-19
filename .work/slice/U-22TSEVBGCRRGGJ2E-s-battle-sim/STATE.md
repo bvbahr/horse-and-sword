@@ -43,3 +43,4 @@ Coder subagent works the spike on a worktree branch
 ## Log
 - 2026-12-19 initialized
 - 2026-12-19 phase initialize → execute
+- 2026-12-19 content loader, sim phases, fork-join runner and the bench written; first numbers on gpc21

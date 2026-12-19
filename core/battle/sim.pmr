@@ -1,0 +1,281 @@
+// The phases of one tick, in the order they run. A tick is a pure function of the world: no clock, no random
+// numbers, and every loop visits agents in index order, so the same world always becomes the same next world.
+//
+//     march       serial, one step per formation
+//     build_grid  serial, a counting sort of the live agents into cells
+//     steer       any split of the agents: reads this tick's state, writes only each agent's own entries
+//     resolve     serial, the blows land and the buffers swap
+import "std/math32"
+import "./world"
+
+// Where formations head and how fast: each turns toward the nearest enemy formation and marches on it until
+// the two are within the halt distance, where its agents take over and seek targets of their own.
+pub fn march(w: *mut world::World) {
+    for index in 0..w.formations.len() {
+        let mut formation = &mut w.formations[index]
+        let nearest = nearest_enemy_formation(w, formation)
+        if nearest < 0 {
+            set formation.vel_x = 0.0
+            set formation.vel_y = 0.0
+            continue
+        }
+        let enemy  = &w.formations[nearest]
+        let to_x   = enemy.x - formation.x
+        let to_y   = enemy.y - formation.y
+        let turn   = w.tuning.turn_rate * w.dt
+        let wanted = math32::wrap_angle(atan2(to_y, to_x) - formation.heading)
+        set formation.heading += clamp(wanted, -turn, turn)
+        set formation.dir_x = cos(formation.heading)
+        set formation.dir_y = sin(formation.heading)
+        let pace            = w.units[formation.kind].max_speed * w.tuning.march_pace
+        let marching        = sqrt(to_x * to_x + to_y * to_y) > w.tuning.halt_distance
+        set formation.vel_x = if marching then formation.dir_x * pace else 0.0
+        set formation.vel_y = if marching then formation.dir_y * pace else 0.0
+        set formation.x += formation.vel_x * w.dt
+        set formation.y += formation.vel_y * w.dt
+    }
+}
+
+// The index of the nearest formation of the other side that has agents left, or -1. The first of equals wins.
+fn nearest_enemy_formation(w: *world::World, formation: *world::Formation) -> int {
+    if formation.alive == 0 {
+        return -1
+    }
+    let mut best       = -1
+    let mut best_dist2 = 0.0
+    for index, other in &w.formations {
+        if other.side == formation.side or other.alive == 0 {
+            continue
+        }
+        let dx    = other.x - formation.x
+        let dy    = other.y - formation.y
+        let dist2 = dx * dx + dy * dy
+        if best < 0 or dist2 < best_dist2 {
+            set best       = index
+            set best_dist2 = dist2
+        }
+    }
+    return best
+}
+
+// Sorts the live agents into the grid's cells. Dead agents are in none.
+pub fn build_grid(w: *mut world::World) {
+    let cells = w.grid_width * w.grid_height
+    for cell in 0..=cells {
+        set w.cell_start[cell] = 0
+    }
+    for agent in 0..w.count {
+        if w.health[agent] > 0.0 {
+            let cell             = cell_at(w, w.x[agent], w.y[agent])
+            set w.cell_of[agent] = cell
+            set w.cell_start[cell + 1] += 1
+        }
+    }
+    for cell in 0..cells {
+        set w.cell_start[cell + 1] += w.cell_start[cell]
+        set w.cell_fill[cell] = w.cell_start[cell]
+    }
+    for agent in 0..w.count {
+        if w.health[agent] > 0.0 {
+            let cell = w.cell_of[agent]
+            set w.cell_items[w.cell_fill[cell]] = agent
+            set w.cell_fill[cell] += 1
+        }
+    }
+}
+
+fn cell_at(w: *world::World, x: f32, y: f32) -> int {
+    let column = clamp(int(x / w.tuning.cell_size), 0, w.grid_width - 1)
+    let row    = clamp(int(y / w.tuning.cell_size), 0, w.grid_height - 1)
+    return row * w.grid_width + column
+}
+
+// Steers, fights and moves the agents from first up to but not including last: each seeks its slot, is pushed off
+// bodies it overlaps, picks a target and closes on it, and strikes when in reach. It reads the tick's starting
+// state, and writes only into the entries of the agent it is on, so ranges may run at once.
+pub fn steer(w: *mut world::World, first: int, last: int) {
+    for agent in first..last {
+        if w.health[agent] > 0.0 {
+            steer_agent(mut w, agent)
+        }
+    }
+}
+
+fn steer_agent(w: *mut world::World, agent: int) {
+    let tuning = &w.tuning
+    let unit   = &w.units[int(w.kind[agent])]
+    let x      = w.x[agent]
+    let y      = w.y[agent]
+
+    // The slot it is held at, and the formation's own motion it keeps up with.
+    let formation = &w.formations[w.formation[agent]]
+    let slot_x    = formation.x + formation.dir_x * w.slot_x[agent] - formation.dir_y * w.slot_y[agent]
+    let slot_y    = formation.y + formation.dir_y * w.slot_x[agent] + formation.dir_x * w.slot_y[agent]
+    let mut want_x = formation.vel_x + (slot_x - x) * tuning.slot_gain
+    let mut want_y = formation.vel_y + (slot_y - y) * tuning.slot_gain
+
+    // The enemy it fights: kept while it stands and is near, looked for every few ticks otherwise.
+    let mut target = w.target[agent]
+    if target >= 0 {
+        let dx = w.x[target] - x
+        let dy = w.y[target] - y
+        if w.health[target] <= 0.0 or (dx * dx + dy * dy > tuning.drop_range * tuning.drop_range) {
+            set target = -1
+        }
+    }
+    if target < 0 and ((w.tick + agent) % tuning.retarget_ticks == 0) {
+        set target = nearest_enemy(w, agent, x, y)
+    }
+    set w.target[agent] = target
+
+    let mut cooldown = max(w.cooldown[agent] - 1, 0)
+    set w.blow[agent] = -1
+    if target >= 0 {
+        let dx   = w.x[target] - x
+        let dy   = w.y[target] - y
+        let dist = sqrt(dx * dx + dy * dy)
+        if dist <= unit.reach {
+            set want_x = 0.0
+            set want_y = 0.0
+            if cooldown == 0 {
+                set w.blow[agent] = target
+                set cooldown      = unit.cooldown_ticks
+            }
+        } else {
+            set want_x = dx / dist * unit.max_speed
+            set want_y = dy / dist * unit.max_speed
+        }
+    }
+    set w.cooldown[agent] = cooldown
+
+    // Bodies in the way push it aside, in proportion to how far they overlap.
+    let push = Push.from_overlaps(w, agent, x, y, unit.radius)
+    set want_x += push.x * tuning.separation_weight
+    set want_y += push.y * tuning.separation_weight
+
+    // It reaches its wanted velocity no faster than its acceleration allows, and no faster than it can run.
+    let step = unit.max_accel * w.dt
+    let mut dv_x = want_x - w.vel_x[agent]
+    let mut dv_y = want_y - w.vel_y[agent]
+    let change = sqrt(dv_x * dv_x + dv_y * dv_y)
+    if change > step {
+        set dv_x *= step / change
+        set dv_y *= step / change
+    }
+    let mut vel_x = w.vel_x[agent] + dv_x
+    let mut vel_y = w.vel_y[agent] + dv_y
+    let speed = sqrt(vel_x * vel_x + vel_y * vel_y)
+    if speed > unit.max_speed {
+        set vel_x *= unit.max_speed / speed
+        set vel_y *= unit.max_speed / speed
+    }
+    set w.next_vel_x[agent] = vel_x
+    set w.next_vel_y[agent] = vel_y
+    set w.next_x[agent]     = clamp(x + vel_x * w.dt, 0.0, w.width)
+    set w.next_y[agent]     = clamp(y + vel_y * w.dt, 0.0, w.height)
+}
+
+pub struct Push {
+    pub x: f32,
+    pub y: f32,
+}
+
+// The sum of the vectors that carry `agent` clear of every body it overlaps, each as long as the overlap.
+fn Push.from_overlaps(w: *world::World, agent: int, x: f32, y: f32, radius: f32) -> Push {
+    let cell   = w.cell_of[agent]
+    let column = cell % w.grid_width
+    let row    = cell / w.grid_width
+    let mut push_x: f32 = 0.0
+    let mut push_y: f32 = 0.0
+    for near_row in max(row - 1, 0)..=min(row + 1, w.grid_height - 1) {
+        for near_column in max(column - 1, 0)..=min(column + 1, w.grid_width - 1) {
+            let near = near_row * w.grid_width + near_column
+            for slot in w.cell_start[near]..w.cell_start[near + 1] {
+                let other = w.cell_items[slot]
+                if other == agent {
+                    continue
+                }
+                let dx    = x - w.x[other]
+                let dy    = y - w.y[other]
+                let touch = radius + w.units[int(w.kind[other])].radius
+                let dist2 = dx * dx + dy * dy
+                if dist2 >= touch * touch {
+                    continue
+                }
+                if dist2 < 0.000001 {
+                    // Exactly on top of each other: the lower index goes one way and the higher the other.
+                    let way: f32 = if agent < other then 1.0 else -1.0
+                    set push_x += way * touch
+                    continue
+                }
+                let dist = sqrt(dist2)
+                let gap  = (touch - dist) / dist
+                set push_x += dx * gap
+                set push_y += dy * gap
+            }
+        }
+    }
+    return Push(x = push_x, y = push_y)
+}
+
+// The nearest standing enemy within the acquire range, or -1. The lowest index wins a tie.
+fn nearest_enemy(w: *world::World, agent: int, x: f32, y: f32) -> int {
+    let range    = w.tuning.acquire_range
+    let reach    = int(ceil(range / w.tuning.cell_size))
+    let cell     = w.cell_of[agent]
+    let column   = cell % w.grid_width
+    let row      = cell / w.grid_width
+    let own_side = w.side[agent]
+    let mut best       = -1
+    let mut best_dist2 = range * range
+    for near_row in max(row - reach, 0)..=min(row + reach, w.grid_height - 1) {
+        for near_column in max(column - reach, 0)..=min(column + reach, w.grid_width - 1) {
+            let near = near_row * w.grid_width + near_column
+            for slot in w.cell_start[near]..w.cell_start[near + 1] {
+                let other = w.cell_items[slot]
+                if w.side[other] == own_side {
+                    continue
+                }
+                let dx    = w.x[other] - x
+                let dy    = w.y[other] - y
+                let dist2 = dx * dx + dy * dy
+                if dist2 < best_dist2 or (dist2 == best_dist2 and best < 0) {
+                    set best       = other
+                    set best_dist2 = dist2
+                }
+            }
+        }
+    }
+    return best
+}
+
+// Lands the blows struck this tick, counts who is left of each formation and makes the tick's result the state.
+pub fn resolve(w: *mut world::World) {
+    for agent in 0..w.count {
+        let victim = w.blow[agent]
+        if victim >= 0 {
+            set w.health[victim] -= w.units[int(w.kind[agent])].damage
+        }
+    }
+    for mut formation in &mut w.formations {
+        set formation.alive = 0
+    }
+    for agent in 0..w.count {
+        if w.health[agent] > 0.0 {
+            set w.formations[w.formation[agent]].alive += 1
+        }
+    }
+    let x            = w.x
+    let y            = w.y
+    let vel_x        = w.vel_x
+    let vel_y        = w.vel_y
+    set w.x          = w.next_x
+    set w.y          = w.next_y
+    set w.vel_x      = w.next_vel_x
+    set w.vel_y      = w.next_vel_y
+    set w.next_x     = x
+    set w.next_y     = y
+    set w.next_vel_x = vel_x
+    set w.next_vel_y = vel_y
+    set w.tick += 1
+}
