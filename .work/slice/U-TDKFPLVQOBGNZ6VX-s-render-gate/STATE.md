@@ -82,6 +82,7 @@ The owner checks turd1 by hand (criterion 3) and chooses the gate's camera path,
   - Under llvmpipe here that takes about 2 s, and it passed in smoke.
   - windows.yml cannot run from this host. The lead dispatches it.
 - **turd1, criterion 3.** Open. The owner checks it by hand.
+- Windows: workflow run 50540042361 on the branch (ea6aada) passed, including the client's single-player run of render_gate (host thread, Winsock, the Windows pacer, the stop): https://github.com/bvbahr/horse-and-sword/actions/runs/50540042361. The independent review's fix round was verified: every fix holds.
 
 ## Harvest
 - [ ] learning (language, friction): a thread pomar spawns runs a plain `*fn`, and that function cannot be `#alloc`. So the host thread can neither make arenas nor spawn the sim's Runner workers.
