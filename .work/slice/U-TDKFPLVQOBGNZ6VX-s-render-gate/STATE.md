@@ -90,3 +90,4 @@ The owner checks turd1 by hand (criterion 3), then finalize.
 - 2026-12-19 fix round: the view clock slews toward the host clock instead of jumping with each snapshot
 - 2026-12-19 fix round: the host waits on a fine timer on Windows
 - 2026-12-19 fix round: smoke and the Windows workflow run the hosted battle for 60 frames
+- 2026-12-19 fix round: a camera path made for the crush (crush_close) and its bench render-gate-crush
