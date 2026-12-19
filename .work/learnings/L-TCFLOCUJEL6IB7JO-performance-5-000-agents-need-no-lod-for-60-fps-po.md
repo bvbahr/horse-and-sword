@@ -12,7 +12,7 @@ refs:
 # L-TCFLOCUJEL6IB7JO Performance: 5,000 agents need no LOD for 60 fps; posing is 44 ns a block on one core and the instance upload 0.13 ms
 
 ## Observation
-Language: posing in a `--release` build, which keeps overflow checks, costs about 44 ns a block on one core (38,000 blocks in 1.66 ms), so the CPU needs no LOD at 5,000 agents. Our design: orphaning and refilling the instance buffer each frame costs 0.13 ms for 38,000 blocks of 52 bytes, so persistent mapping is not needed at this scale. Frame p99 stays under 1 ms on gpc21 either way; the tiers cut pose 4.4x and GPU 2.8x.
+Language: posing in a `--release` build, which keeps overflow checks, costs about 44 ns a block on one core (38,000 blocks in 1.66 ms), so the CPU needs no LOD at 5,000 agents. Our design: orphaning and refilling the instance buffer each frame costs 0.13 ms for 38,000 blocks of 52 bytes, so persistent mapping is not needed at this scale. Frame p99 on gpc21 is 0.95 ms with the tiers and 2.19 ms with every agent at full detail, both far inside 60 fps; the tiers cut pose 4.4x and GPU 2.8x (U-KZ2BU6NYPVNDI2LD's Evidence, provisional: a shared host).
 
 ## Why it matters
 Headroom is large, so detail (more blocks) is cheaper to buy than LOD; revisit when the sim's load shares the host.
