@@ -5,7 +5,7 @@ created: 2026-12-19
 # B-RJTPSPV4Z2LOEPFY Cheaper idle target search and a sparser grid build for the battle sim
 
 ## Why
-TODO: the need or problem, and who has it.
+The battle sim has room under its gate today; when richer behaviour eats it, these are the known cheap wins.
 
 ## Done-when
 <!-- Optional. Write one observable outcome per line, starting each with "- ". -->

@@ -5,7 +5,7 @@ created: 2026-12-19
 # B-U63P6EYI5IWTOJGY Spread the campaign daily tick over frames or off the frame thread
 
 ## Why
-TODO: the need or problem, and who has it.
+The campaign's daily tick costs more than one frame's 2 ms budget when it lands on a single frame, so the map would stutter once a day.
 
 ## Done-when
 <!-- Optional. Write one observable outcome per line, starting each with "- ". -->

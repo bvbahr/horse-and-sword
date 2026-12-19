@@ -5,7 +5,7 @@ created: 2026-12-19
 # B-AB6DHJDBJSFW25OC Save the whole game, not only the battle
 
 ## Why
-TODO: the need or problem, and who has it.
+Host sessions with save and resume (D-Y2CTB5SOQUWWXMAL) need the whole game saved; only the battle is today.
 
 ## Done-when
 <!-- Optional. Write one observable outcome per line, starting each with "- ". -->

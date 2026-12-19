@@ -5,7 +5,7 @@ created: 2026-12-19
 # B-DZHNE6KKTZKTJ2SC Move saves forward across versions and content changes
 
 ## Why
-TODO: the need or problem, and who has it.
+Saves and content must move forward (PILLARS.md); a shared save that a new version or a changed mod cannot read loses a session.
 
 ## Done-when
 <!-- Optional. Write one observable outcome per line, starting each with "- ". -->

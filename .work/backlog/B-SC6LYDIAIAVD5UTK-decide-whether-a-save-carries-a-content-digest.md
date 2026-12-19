@@ -6,7 +6,7 @@ needs: owner
 # B-SC6LYDIAIAVD5UTK Decide whether a save carries a content digest
 
 ## Why
-TODO: the need or problem, and who has it.
+Whether a save may run on unit numbers other than the ones it was made under decides what save and resume promises players.
 
 ## Done-when
 <!-- Optional. Write one observable outcome per line, starting each with "- ". -->

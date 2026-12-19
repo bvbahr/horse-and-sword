@@ -5,7 +5,7 @@ created: 2026-12-19
 # B-5HD763YECWHFWHNX Per-tick determinism check, including a Windows run, before netcode relies on replay
 
 ## Why
-TODO: the need or problem, and who has it.
+Netcode by lockstep or replay needs every host to compute the same tick; one digest at the end of a run cannot say where two hosts first part.
 
 ## Done-when
 <!-- Optional. Write one observable outcome per line, starting each with "- ". -->

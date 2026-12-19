@@ -5,7 +5,7 @@ created: 2026-12-19
 # B-C3TX262V7JG6JXRT Widen the campaign effect vocabulary and support mod-stack merging
 
 ## Why
-TODO: the need or problem, and who has it.
+The campaign spike proved the rules engine on a narrow set of effects; a real campaign design and modders will need more, and a mod stack must merge.
 
 ## Done-when
 <!-- Optional. Write one observable outcome per line, starting each with "- ". -->
