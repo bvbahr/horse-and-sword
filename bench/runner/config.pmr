@@ -1,0 +1,239 @@
+// What the gate runner is told by content/bench: the hosts a gate is measured on and how quiet they must be, the
+// output formats the benches print and which numbers in them are the gate, and the benches themselves. A bench
+// is registered by an entry in benches.json; nothing in the runner's code names one.
+import "std/os"
+import "../../core/content/reader"
+
+pub error Refused = reader::LoadError | os::IoError
+
+// A bench is quiet-host ready when every probe reads at most its max.
+pub struct Probe {
+    pub name:    Str,
+    pub command: Str,   // run through the host's shell; prints one number
+    pub max:     f64,
+}
+
+pub enum Transport {
+    Ssh { address: Str, work_dir: Str },   // work_dir is where the host keeps a bench's files while it runs
+    Local,                                 // this machine, under the runner's scratch folder
+}
+
+pub struct Host {
+    pub id:              Str,
+    pub transport:       Transport,
+    pub repeats:         int,
+    pub cv_max:          f64,   // the run is noise when the noise metric's spread over the repeats exceeds this share of its mean
+    pub quiet_timeout_s: int,
+    pub quiet_every_s:   int,
+    pub probes:          Array[Probe],
+}
+
+// A number a bench prints: the word after `after` on the first line that starts with `line`.
+pub struct Metric {
+    pub name:  Str,
+    pub line:  Str,
+    pub after: Str,
+}
+
+// What one kind of bench prints, and what is judged of it. The three metric fields index `metrics`.
+pub struct Format {
+    pub id:           Str,
+    pub metrics:      Array[Metric],
+    pub noise_metric: int,   // the metric whose spread over the repeats says whether the run was quiet
+    pub gate_metric:  int,   // judged by its worst repeat
+    pub limit_metric: int,   // what the bench prints as the limit to judge the gate metric against
+}
+
+pub struct Bench {
+    pub id:      Str,
+    pub host:    int,          // index into Setup.hosts
+    pub program: Str,          // the folder of the pomar program, built with --release
+    pub content: Array[Str],   // folders the program reads, copied to the host beside it
+    pub args:    Array[Str],
+    pub format:  int,          // index into Setup.formats
+}
+
+pub struct Setup {
+    pub hosts:   Array[Host],
+    pub formats: Array[Format],
+    pub benches: Array[Bench],
+}
+
+pub let HOSTS_MOST   = 16
+pub let REPEATS_MOST = 100
+
+pub fn Setup.load(allocator: *mut mem::Allocator, dir: Str) -> Setup | Refused {
+    let hosts = read_hosts(mut allocator, dir)                             orelse return
+    let mut root = open_document(mut allocator, dir, "benches")            orelse return
+    let formats = read_formats(mut allocator, &mut root)                   orelse return
+    let benches = read_benches(mut allocator, &mut root, &hosts, &formats) orelse return
+    root.finish()                                                          orelse return
+    return Setup(hosts = hosts, formats = formats, benches = benches)
+}
+
+fn open_document(allocator: *mut mem::Allocator, dir: Str, document: Str) -> reader::Reader | Refused {
+    let text = os::read_text(mut allocator, fmt(mut allocator, "${dir}/${document}.json")) orelse return
+    return reader::Reader.open(mut allocator, document, text) orelse return
+}
+
+// What a word handed to a shell or to scp may be made of: it is never quoted, so nothing in it may need quoting.
+fn plain(text: Str) -> bool {
+    if text == "" {
+        return false
+    }
+    for byte in text.as_bytes() {
+        if byte == {
+            c'-', c'_', c'.', c'/', c'=', c'@' => continue
+            else => {}
+        }
+        if not is_alnum(byte) {
+            return false
+        }
+    }
+    return true
+}
+
+fn plain_text(r: *mut reader::Reader, key: Str) -> Str | reader::Invalid {
+    let text = mut r.text(key) orelse return
+    if not plain(text) {
+        return r.breaks(key, "be letters, digits and - _ . / = @ only")
+    }
+    return text
+}
+
+fn plain_texts(allocator: *mut mem::Allocator, r: *mut reader::Reader, key: Str, least: int, most: int) -> Array[Str] | reader::Invalid {
+    let texts = mut r.texts(mut allocator, key, least, most) orelse return
+    for text in texts {
+        if not plain(text) {
+            return r.breaks(key, "hold words of letters, digits and - _ . / = @ only")
+        }
+    }
+    return texts
+}
+
+fn unique_id(r: *mut reader::Reader, taken: *Array[Str]) -> Str | reader::Invalid {
+    let id = mut r.text("id") orelse return
+    if taken.contains(id) {
+        return r.breaks("id", "be unique")
+    }
+    return id
+}
+
+fn read_hosts(allocator: *mut mem::Allocator, dir: Str) -> Array[Host] | Refused {
+    let mut root    = open_document(mut allocator, dir, "hosts")              orelse return
+    let mut records = mut root.records(mut allocator, "hosts", 1, HOSTS_MOST) orelse return
+    let mut ids     = Array[Str].with_cap(mut allocator, records.len())
+    let mut out     = Array[Host].with_cap(mut allocator, records.len())
+    for mut record in &mut records {
+        let id        = unique_id(mut record, &ids)  orelse return
+        let transport = mut record.text("transport") orelse return
+        let kind      = if transport == {
+            "ssh" => Transport.Ssh(
+                address  = plain_text(mut record, "address") orelse return,
+                work_dir = plain_text(mut record, "work_dir") orelse return,
+            )
+            "local" => Transport.Local
+            else    => return record.breaks("transport", "be ssh or local")
+        }
+        mut ids.push(mut allocator, id)
+        mut out.push(mut allocator, Host(
+            id              = id,
+            transport       = kind,
+            repeats         = mut record.integer("repeats", 2, REPEATS_MOST) orelse return,
+            cv_max          = f64(mut record.float("cv_max", 0.001, 1.0) orelse return),
+            quiet_timeout_s = mut record.integer("quiet_timeout_s", 1, 3600) orelse return,
+            quiet_every_s   = mut record.integer("quiet_every_s", 1, 600) orelse return,
+            probes          = read_probes(mut allocator, mut record) orelse return,
+        ))
+        record.finish() orelse return
+    }
+    root.finish() orelse return
+    return out
+}
+
+fn read_probes(allocator: *mut mem::Allocator, host: *mut reader::Reader) -> Array[Probe] | reader::Invalid {
+    let mut records = mut host.records(mut allocator, "probes", 1, 16) orelse return
+    let mut out     = Array[Probe].with_cap(mut allocator, records.len())
+    for mut record in &mut records {
+        mut out.push(mut allocator, Probe(
+            name    = mut record.text("name") orelse return,
+            command = mut record.text("command") orelse return,
+            max     = f64(mut record.float("max", 0.0, 1000000.0) orelse return),
+        ))
+        record.finish() orelse return
+    }
+    return out
+}
+
+fn read_formats(allocator: *mut mem::Allocator, root: *mut reader::Reader) -> Array[Format] | reader::Invalid {
+    let mut records = mut root.records(mut allocator, "formats", 1, 32) orelse return
+    let mut ids     = Array[Str].with_cap(mut allocator, records.len())
+    let mut out     = Array[Format].with_cap(mut allocator, records.len())
+    for mut record in &mut records {
+        let id = unique_id(mut record, &ids) orelse return
+        mut ids.push(mut allocator, id)
+        let metrics           = read_metrics(mut allocator, mut record) orelse return
+        let names: Array[Str] = metrics.iter().map_into_array(mut allocator, { metric => metric.name })
+        let noise             = mut record.text("noise_metric")  orelse return
+        let mut gate = mut record.section(mut allocator, "gate") orelse return
+        let gate_name  = mut gate.text("metric")                 orelse return
+        let limit_name = mut gate.text("limit_metric")           orelse return
+        gate.finish()                                            orelse return
+        mut out.push(mut allocator, Format(
+            id           = id,
+            metrics      = metrics,
+            noise_metric = names.index_of(noise) orelse return record.breaks("noise_metric", "name one of the format's metrics"),
+            gate_metric  = names.index_of(gate_name) orelse return gate.breaks("metric", "name one of the format's metrics"),
+            limit_metric = names.index_of(limit_name) orelse return gate.breaks("limit_metric", "name one of the format's metrics"),
+        ))
+        record.finish() orelse return
+    }
+    return out
+}
+
+fn read_metrics(allocator: *mut mem::Allocator, format: *mut reader::Reader) -> Array[Metric] | reader::Invalid {
+    let mut records = mut format.records(mut allocator, "metrics", 1, 32) orelse return
+    let mut out     = Array[Metric].with_cap(mut allocator, records.len())
+    for mut record in &mut records {
+        let name = mut record.text("name") orelse return
+        if out.contains_where({ metric => metric.name == name }) {
+            return record.breaks("name", "be unique")
+        }
+        mut out.push(mut allocator, Metric(
+            name  = name,
+            line  = mut record.text("line") orelse return,
+            after = mut record.text("after") orelse return,
+        ))
+        record.finish() orelse return
+    }
+    return out
+}
+
+fn read_benches(
+    allocator: *mut mem::Allocator,
+    root:      *mut reader::Reader,
+    hosts:     *Array[Host],
+    formats:   *Array[Format],
+) -> Array[Bench] | reader::Invalid {
+    let host_ids: Array[Str]   = hosts.iter().map_into_array(mut allocator, { host => host.id })
+    let format_ids: Array[Str] = formats.iter().map_into_array(mut allocator, { format => format.id })
+    let mut records = mut root.records(mut allocator, "benches", 1, 64) orelse return
+    let mut ids     = Array[Str].with_cap(mut allocator, records.len())
+    let mut out     = Array[Bench].with_cap(mut allocator, records.len())
+    for mut record in &mut records {
+        let id = unique_id(mut record, &ids) orelse return
+        mut ids.push(mut allocator, id)
+        let host   = mut record.text("host")   orelse return
+        let format = mut record.text("format") orelse return
+        mut out.push(mut allocator, Bench(
+            id      = id,
+            host    = host_ids.index_of(host) orelse return record.breaks("host", "name a host of hosts.json"),
+            program = plain_text(mut record, "program") orelse return,
+            content = plain_texts(mut allocator, mut record, "content", 0, 16) orelse return,
+            args    = plain_texts(mut allocator, mut record, "args", 0, 32) orelse return,
+            format  = format_ids.index_of(format) orelse return record.breaks("format", "name a format of this document"),
+        ))
+        record.finish() orelse return
+    }
+    return out
+}
