@@ -55,6 +55,11 @@ The owner checks turd1 by hand (criterion 3), then finalize.
   - shot-24.0s.png: the line at ground level;
   - shot-40.0s.png: the melee, with the fallen lying down.
   - Reproduce with `client --scenario render_gate --shots <dir> --shot-every 8` and `SDL_VIDEO_DRIVER=offscreen`.
+- **View clock.** The client no longer re-anchors to each snapshot's arrival. client/view_clock.pmr smooths the arrivals' estimates of the host's clock and slews toward them at most 5 % of real time. The tuning is net.json's clock_smoothing, clock_slew and clock_snap_ms.
+  - The shown time is held, never moved back. Under slewing it cannot go back at all, since each frame advances it by at least 95 % of the frame.
+  - Check: `client --bench --scenario render_gate --least-frame-ms 16.7 --frames 900` holds frames to a 60 Hz display's pace (p50 16.1 / p99 16.7 ms).
+    - It reported "client view clock: 1009 frames, 0 held where the view would have gone back".
+    - The correction per frame was p50 0.00, p99 0.90 and worst 0.92 ms of host time, about 5 mm of a running agent. The old anchoring stepped by up to half a 33 ms tick 20 times a second.
 - **turd1, criterion 3.** Open. The owner checks it by hand.
 
 ## Harvest
@@ -74,3 +79,4 @@ The owner checks turd1 by hand (criterion 3), then finalize.
 - 2026-12-19 phase initialize → execute
 - 2026-12-19 the client draws a battle its own host thread runs and sends over the loopback (render_gate scenario, benches render-gate and render-gate-full)
 - 2026-12-19 gate taken on gpc21: render-gate and render-gate-full within
+- 2026-12-19 fix round: the view clock slews toward the host clock instead of jumping with each snapshot
