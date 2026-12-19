@@ -1,0 +1,128 @@
+// The save of a battle: a binary snapshot of the state a tick starts from, restored into a world spawned from the
+// same content. std/json costs about 84 bytes of arena per byte read, and a snapshot of thousands of agents is
+// mostly numbers, so the format is flat little endian numbers.
+//
+// What is in a save is only what the next tick reads and no earlier phase of that tick writes: the tick, each
+// formation's place and heading, and each agent's position, velocity, health, target and cooldown. All the rest
+// is rebuilt on restore, so it can never disagree with what it is derived from:
+//
+//     the content (units, tuning, shapes)   read again from content/, so a save moves onto edited values
+//     what content fixes per agent          each agent's side, kind, formation and slot, from the spawn
+//     a formation's facing vector, speed    from its heading; the march phase sets both before steer reads them
+//     a formation's head count              counted from the agents' health
+//     the grid, the blow and the next_*     the tick fills them before it reads them
+//
+// A save names the formations it was taken of (side and unit kind each), so one taken of another scenario, or of
+// content whose armies were edited, is refused, not bent onto the wrong agents.
+//
+//     tag "HSBS", version i32, tick i64, agent count i32, formation count i32,
+//     per formation: side i32, kind i32, x f32, y f32, heading f32,
+//     then one array per agent field, in agent order: x, y, vel_x, vel_y, health (f32), target, cooldown (i32)
+//
+// The version is bumped by any change to what is written. A save of another version is refused, never guessed at:
+// moving a save forward needs a step written for that pair of versions, which nothing here has yet.
+import "std/os"
+import "../battle/world"
+import "./bytes"
+
+pub let VERSION = 1
+
+let TAG = "HSBS"
+
+// What a cooldown or a count in a save may be at most, which keeps a corrupt number from becoming a long wait.
+let CEILING = 1000000
+
+pub error LoadError = bytes::Unusable | os::IoError
+
+// The save of the battle in `w`, between two ticks.
+pub fn encode(allocator: *mut mem::Allocator, w: *world::World) -> Array[u8] {
+    let per_agent = 4 * 7
+    let mut sink = bytes::Sink.with_cap(mut allocator, 64 + w.formations.len() * 20 + w.count * per_agent)
+    mut sink.tag(TAG)
+    mut sink.put_i32(VERSION)
+    mut sink.put_i64(w.tick)
+    mut sink.put_i32(w.count)
+    mut sink.put_i32(w.formations.len())
+    for formation in w.formations {
+        mut sink.put_i32(formation.side)
+        mut sink.put_i32(formation.kind)
+        mut sink.put_f32(formation.x)
+        mut sink.put_f32(formation.y)
+        mut sink.put_f32(formation.heading)
+    }
+    mut sink.put_f32s(w.x)
+    mut sink.put_f32s(w.y)
+    mut sink.put_f32s(w.vel_x)
+    mut sink.put_f32s(w.vel_y)
+    mut sink.put_f32s(w.health)
+    mut sink.put_i32s(w.target)
+    mut sink.put_i32s(w.cooldown)
+    return sink.bytes
+}
+
+// Puts the state of `data` into `w`, which is a world just spawned from the content the save is to continue in. A
+// refusal leaves `w` half written, so the caller drops it.
+pub fn restore(allocator: *mut mem::Allocator, w: *mut world::World, data: []u8) -> Nothing | bytes::Unusable {
+    let mut source = bytes::Source.over(mut allocator, data)
+    mut source.expect_tag(TAG) orelse return
+    let version = mut source.get_i32("the version") orelse return
+    if version != VERSION {
+        return bytes::Unusable(why = bytes::Why.OtherVersion(found = version, wanted = VERSION))
+    }
+    let tick = mut source.get_i64("the tick") orelse return
+    if tick < 0 {
+        return corrupt(fmt(mut allocator, "the tick is ${tick}"))
+    }
+    let count = mut source.get_i32("the agent count") orelse return
+    if count != w.count {
+        return other(fmt(mut allocator, "it has ${count} agents and this scenario has ${w.count}"))
+    }
+    let formations = mut source.get_i32("the formation count") orelse return
+    if formations != w.formations.len() {
+        return other(fmt(mut allocator, "it has ${formations} formations and this scenario has ${w.formations.len()}"))
+    }
+    set w.tick = tick
+    for index in 0..formations {
+        let mut formation = &mut w.formations[index]
+        let side = mut source.get_i32("a formation's side")      orelse return
+        let kind = mut source.get_i32("a formation's unit kind") orelse return
+        if side != formation.side or kind != formation.kind {
+            return other(fmt(mut allocator, "formation ${index} is of side ${side} and unit kind ${kind} and this scenario's is of side ${formation.side} and unit kind ${formation.kind}"))
+        }
+        set formation.x       = mut source.get_f32("a formation's x")       orelse return
+        set formation.y       = mut source.get_f32("a formation's y")       orelse return
+        set formation.heading = mut source.get_f32("a formation's heading") orelse return
+        set formation.dir_x   = cos(formation.heading)
+        set formation.dir_y   = sin(formation.heading)
+    }
+    mut source.get_f32s(&mut w.x, "x")                            orelse return
+    mut source.get_f32s(&mut w.y, "y")                            orelse return
+    mut source.get_f32s(&mut w.vel_x, "vel_x")                    orelse return
+    mut source.get_f32s(&mut w.vel_y, "vel_y")                    orelse return
+    mut source.get_f32s(&mut w.health, "health")                  orelse return
+    mut source.get_i32s(&mut w.target, -1, w.count - 1, "target") orelse return
+    mut source.get_i32s(&mut w.cooldown, 0, CEILING, "cooldown")  orelse return
+    mut source.finish()                                           orelse return
+    world::recount(mut w)
+}
+
+fn corrupt(what: Str) -> bytes::Unusable {
+    return bytes::Unusable(why = bytes::Why.Corrupt(what = what))
+}
+
+fn other(what: Str) -> bytes::Unusable {
+    return bytes::Unusable(why = bytes::Why.NotThisBattle(what = what))
+}
+
+// Writes the save of `w` to `path`, whole or not at all: a half written file would be a save that fails at load.
+pub fn write(allocator: *mut mem::Allocator, path: Str, w: *world::World) -> Nothing | os::FsError {
+    let partial = fmt(mut allocator, "${path}.partial")
+    os::write_file(partial, encode(mut allocator, w)) orelse return
+    os::rename(partial, path) orelse return
+}
+
+// Reads the save at `path` into `w`, as `restore` does.
+pub fn read(allocator: *mut mem::Allocator, path: Str, w: *mut world::World) -> Nothing | LoadError {
+    let data = os::read_file(mut allocator, path) orelse return
+    restore(mut allocator, mut w, data)           orelse return
+}
