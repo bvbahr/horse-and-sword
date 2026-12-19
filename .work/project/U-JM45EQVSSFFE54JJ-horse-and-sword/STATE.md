@@ -50,3 +50,4 @@ The owner's kickoff answers are recorded as decisions (`dp find`). The code and 
 - 2026-12-19 drive: merged s-campaign-tick (closed) and s-battle-render (held on the owner's body-plan and look calls); started wave/integration with s-net and s-loop
 - 2026-12-19 drive: s-windows merged, harvested and closed (15 same-commit digests match on Windows at 1/3/4 threads); s-net reported, rebasing onto the new workflow
 - 2026-12-19 drive: owner chose snapshots at 20 Hz / 66 ms and passed the Windows client; s-net finalize started, s-render-gate released to start after the six-block gate run
+- 2026-12-19 drive: s-net closed with D-HIF5COZLUTITDA4D (snapshots 20 Hz / 66 ms) and ten learnings; s-evaluation waits for the two render slices
