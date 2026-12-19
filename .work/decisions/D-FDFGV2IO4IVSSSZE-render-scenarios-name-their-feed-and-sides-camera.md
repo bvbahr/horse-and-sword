@@ -1,0 +1,23 @@
+---
+status: accepted
+date: 2026-12-19
+read_if:
+  - adding a render scenario, camera path or unit look
+refs:
+  - content/render/scenarios/render_gate.json
+  - content/render/units.json
+---
+
+# D-FDFGV2IO4IVSSSZE Render scenarios name their feed, and sides, camera paths and unit dress are render content
+
+## Context
+TODO: the forces and constraints that made a decision necessary.
+
+## Decision
+A render scenario names its feed (a scripted army or a served battle); sides, camera paths and how units are drawn are render content.
+
+## Why
+Code is logic and content is moddable: a modder changes how a battle looks and where the camera flies without code.
+
+## Consequences
+TODO: what this makes easier, harder, or forbidden from now on.

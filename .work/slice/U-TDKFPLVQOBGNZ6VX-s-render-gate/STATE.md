@@ -1,13 +1,12 @@
 ---
-phase: execute
-awaiting: owner
+phase: finalize
 parent: U-X2R623NFC4KSJKA2
 owner:
   - BR
   - claude
 created: 2026-12-19
 success_criteria:
-  - 5,000 agents render at 1920x1080 on gpc21 under the quiet-host runner at 60 fps with p99 at least 30 fps, host server and client together, along the scripted camera path of s-battle-render
+  - 5,000 agents render at 1920x1080 on gpc21 under the quiet-host runner at 60 fps with p99 at least 30 fps, host server and client together, along the crush's own camera path (crush_close; the owner moved it from s-battle-render's path on 2026-12-19)
   - The loopback encode cost is reported separately
   - The owner checks turd1 by hand with 1,000 agents at 1920x1080, single player (host and client on turd1), aiming at 60 fps with p99 above 30, with no gate, and the result is recorded in Evidence (D-SI2UIL3H3IARI4KM)
   - Findings are recorded as learnings on the evaluation dimensions (toolchain, friction, FFI, correctness, performance), each attributed to the language, a library or our design
@@ -26,7 +25,7 @@ Out: Tuning beyond what the gate needs, and any gate on turd1.
 Single player runs the same host server on loopback, so the gate measures server and client together (D-BL4EQ7G7ZG3F3M3I). gpc21's GPU is free (the owner freed it), but the host is shared, so a gate run waits for a quiet load.
 
 ## Next
-Awaiting the owner on the sheet gpc21:/opt/coding/share/horse-and-sword/drive-calls/2026-12-19d/drive-calls.ask.json: the turd1 hand check (criterion 3) and which camera path the gate stands on. Then finalize: harvest (the fallen horseman goes to backlog under the owner's placeholder-look answer good-for-m0), close, then wave/integration, then start s-evaluation.
+Finalize: harvested; close.
 
 ## Evidence
 - **Gate met, criterion 1.** Bench render-gate at 547a0d2 was `within` in bench/results/gate.jsonl, with 5 repeats under the runner's own quiet probe.
@@ -95,28 +94,29 @@ Awaiting the owner on the sheet gpc21:/opt/coding/share/horse-and-sword/drive-ca
     - `--scenario render_gate_crush --bench`, three runs alternated with the pre-fix build at load1 1.3–1.5 (5- and 15-minute loads still 9–13 from others' earlier work): fixed 0.92 / 1.48 and 0.92 / 1.49 ms, pre-fix 0.92 / 1.48 ms. That matches the recorded 0.92 / 1.48. A first run at load1 5 to 20 gave 1.15–1.46 / 1.84–4.06 ms for both builds alike, so the host's load moved it, not the change.
     - Play mode `--scenario crush_1k --frames N`, peak RSS by `/usr/bin/time -v`: 117,120 kB at 2,000 frames and 117,216 kB at 20,000. It does not grow with frames.
   - `mise run check` and `mise run smoke` pass.
+- Owner's turd1 hand check (sheet drive-calls/2026-12-19d, answered 2026-12-19): Debian 13, Mesa Intel Iris Xe (TGL GT2), release build, crush_1k --bench, 1,000 agents single player with host and client in one process: frame p50 1.09 / p99 1.58 ms (914 / 632 fps) over 54,402 frames; whole army in view 0.98 / 1.38 ms; host sim tick p99 0.61 ms, encode p99 0.25 ms, 484 bytes per snapshot; view clock held back 0 times. Within 60 fps and p99 above 30 by about 10x. The window fit the laptop's screen, so it drew at 1916x1041 rather than 1920x1080 (6 % fewer pixels), which does not change the reading at this margin. The owner chose crush_close as the gate's camera path, so the gate of record is render-gate-crush: 0.92 / 1.48 ms.
 
 ## Harvest
-- [ ] learning (language, friction): a thread pomar spawns runs a plain `*fn`, and that function cannot be `#alloc`. So the host thread can neither make arenas nor spawn the sim's Runner workers.
+- [x] learning (language, friction): a thread pomar spawns runs a plain `*fn`, and that function cannot be `#alloc`. So the host thread can neither make arenas nor spawn the sim's Runner workers.
   - The host therefore steps the sim on one thread. That is 2.7 ms p99 for the crush, well within the 33 ms tick.
   - A multi-threaded host has to be given its workers and arenas by main.
-- [ ] learning (our design, performance): the 20 Hz snapshot encoder is cheap at 5,000 agents over loopback, at 0.54 ms p99 per snapshot. Single player can afford the full network path.
-- [ ] learning (language, correctness): a `#block` parameter's `return` leaves the function the block is written in. A frame loop can therefore take its feed as a block and still fail its caller. The caller has to hold no `own` value across that block, which is why the hosted run is split into show_battle, watch and follow.
-- [ ] backlog: the server binary runs core/net/serve headless, so a dedicated host is the same code as the single-player one.
-- [ ] backlog: the host sends the roster (side and unit of each agent) at join. Today the client spawns the battle from the content both ends hold, to learn it.
-- [ ] backlog: one core/net function for the host's tick and its command handling. serve.pmr's copies (150-159 and 116-128) repeat bench/net/snapshot_run.pmr's (107-120 and 83-98).
-- [ ] backlog: seat reading is written twice, in client/scenario.pmr Battle.read and in core/net/content.pmr (241-247).
-- [ ] backlog: the host counts the shared capture cost once per player (serve.pmr:200). That is right for one player and overstated for several.
-- [ ] backlog: snapshot Client.receive (core/net/snapshot.pmr:430-436) writes into history before it checks reader.failed, so a malformed datagram corrupts an older tick.
-- [ ] backlog (nits):
+- [x] learning (our design, performance): the 20 Hz snapshot encoder is cheap at 5,000 agents over loopback, at 0.54 ms p99 per snapshot. Single player can afford the full network path.
+- [x] learning (language, correctness): a `#block` parameter's `return` leaves the function the block is written in. A frame loop can therefore take its feed as a block and still fail its caller. The caller has to hold no `own` value across that block, which is why the hosted run is split into show_battle, watch and follow.
+- [x] backlog: the server binary runs core/net/serve headless, so a dedicated host is the same code as the single-player one.
+- [x] backlog: the host sends the roster (side and unit of each agent) at join. Today the client spawns the battle from the content both ends hold, to learn it.
+- [x] backlog: one core/net function for the host's tick and its command handling. serve.pmr's copies (150-159 and 116-128) repeat bench/net/snapshot_run.pmr's (107-120 and 83-98).
+- [x] backlog: seat reading is written twice, in client/scenario.pmr Battle.read and in core/net/content.pmr (241-247).
+- [x] backlog: the host counts the shared capture cost once per player (serve.pmr:200). That is right for one player and overstated for several.
+- [x] backlog: snapshot Client.receive (core/net/snapshot.pmr:430-436) writes into history before it checks reader.failed, so a malformed datagram corrupts an older tick.
+- [x] backlog (nits):
   - HOST_SILENT_S belongs in net.json.
   - [x] Bench-only arrays (samples, decode times, clock corrections) grow for ever in play.
   - [x] stage.pmr sizes the samples for fixed steps.
   - [x] The decode time of dropped datagrams is not counted.
-- [ ] backlog: core/net/probe.pmr `Series` grows by one value per frame through core/net/pilot, unbounded once the client uses pilot; and the per-tier mean in client/bench.pmr (127) divides by a time histogram's count rather than a kept count of its own.
-- [ ] backlog (owner's call): a fallen horseman is drawn as a lone lying person (content/render/units.json:6), and the horse vanishes.
-- [ ] decision (owner): which camera path the gate stands on. battle_tour is the criterion's path; crush_close is made for the crush.
-- [ ] decision: render scenarios name their feed ("army" or "battle"), and sides, camera paths and unit dress are render content of their own.
+- [x] backlog: core/net/probe.pmr `Series` grows by one value per frame through core/net/pilot, unbounded once the client uses pilot; and the per-tier mean in client/bench.pmr (127) divides by a time histogram's count rather than a kept count of its own.
+- [x] backlog (owner's call): a fallen horseman is drawn as a lone lying person (content/render/units.json:6), and the horse vanishes.
+- [x] decision (owner): which camera path the gate stands on. battle_tour is the criterion's path; crush_close is made for the crush.
+- [x] decision: render scenarios name their feed ("army" or "battle"), and sides, camera paths and unit dress are render content of their own.
 
 ## Log
 - 2026-12-19 initialized
@@ -132,3 +132,5 @@ Awaiting the owner on the sheet gpc21:/opt/coding/share/horse-and-sword/drive-ca
 - 2026-12-19 fix round: bench figures are counted into histograms, so a long or fast run keeps no per-frame memory
 - 2026-12-19 fix round: histogram percentiles read as the top of their bucket, never under the true value; one constructor; a test
 - 2026-12-19 Bounded frame-time histograms merged after one fix round and its verification; sheet 2026-12-19d out to the owner
+- 2026-12-19 Owner answered sheet 2026-12-19d: turd1 holds at 1.09 / 1.58 ms; the gate stands on crush_close. Criterion 1 reworded to that path.
+- 2026-12-19 phase execute → finalize
