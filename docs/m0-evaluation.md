@@ -31,7 +31,7 @@ What would change it, each with its trigger:
 
 Sources: the sim, render and campaign rows are bench/results/gate.jsonl at 0c54d3c and b7f3c63 (render-gate-crush is the gate of record, D-4RELTDOUQEOXWSWY); the two netcode rows D-HIF5COZLUTITDA4D; the restart L-TWUAJJ2YKNTXSYSC; the laptop U-TDKFPLVQOBGNZ6VX's Evidence (`dp dig`). On a hosted Windows runner the server, client, sim and netcode were built and run, and the sim and net hashes match Linux (L-GXIFPSDTL62FGHUQ, L-MGV5NNWPDZRJRH4D).
 
-At a 200 ms round trip the order delay is over the bar (291 ms p99) under either netcode model, so a bad link costs the design, not the language (D-HIF5COZLUTITDA4D, L-4JO4GDILLNCVHJCV). The thin margins are design: an order's delay is the sum of its stages (L-PZYOGZD4NCFPK4H3), and the sim moves more with content tuning than with the language (L-XEHXHN3PGFJNZRYU).
+At a 200 ms round trip the order delay is over the bar under either netcode model: 359 ms p99 for snapshots (measured at 100 ms interpolation, before the cut to 66) and 291 for lockstep, so a bad link costs the design, not the language (D-HIF5COZLUTITDA4D, L-4JO4GDILLNCVHJCV). The thin margins are design: an order's delay is the sum of its stages (L-PZYOGZD4NCFPK4H3), and the sim moves more with content tuning than with the language (L-XEHXHN3PGFJNZRYU).
 
 ## Findings
 
