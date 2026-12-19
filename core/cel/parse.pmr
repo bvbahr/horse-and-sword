@@ -39,6 +39,12 @@ struct Parser {
     code:        Array[Op],
     stack_depth: int,
     depth:       int,
+    // How many steps so far can fault, so a && or || knows which operands need to keep their error apart.
+    risk: int,
+    // What the last name read was: a variable of a domain, or a literal of an id (-1 when it is the other one).
+    name_domain: int,
+    name_id:     int,
+    name_start:  int,
 }
 
 let MAX_DEPTH = 16
@@ -60,7 +66,7 @@ fn scan(p: *Parser, from: int) -> Token | CelError {
     let length = p.src.len()
     let start  = {
         let mut at = from
-        while at < length and (p.src.byte_at(at) == c' ') {
+        while at < length and is_space(p.src.byte_at(at)) {
             set at += 1
         }
         at
@@ -158,10 +164,20 @@ fn text(p: *Parser, token: Token) -> Str {
     return p.src.slice(token.start, token.end)
 }
 
+fn can_fault(code: Code) -> bool {
+    return if code as Code.{
+        DoubleToInt, NegInt, AddInt, SubInt, MulInt, DivInt, RemInt, AbsInt, Settle => true
+        else => false
+    }
+}
+
 // Appends an operation and tracks the value stack: pops values, then pushes one.
 fn emit(p: *mut Parser, code: Code, arg: int, pops: int, pushes: int) -> Nothing | CelError {
     if p.code.len() >= MAX_OPS {
         return CelError.wrong(p.tok.start, "expression is too long")
+    }
+    if can_fault(code) {
+        set p.risk += 1
     }
     set p.stack_depth = p.stack_depth - pops + pushes
     if p.stack_depth > STACK {
@@ -258,15 +274,21 @@ fn literal_double(p: *mut Parser, token: Token) -> Type | CelError {
 
 fn literal_name(p: *mut Parser, token: Token) -> Type | CelError {
     let id = get(&p.env.names, text(p, token)) orelse return CelError.wrong(token.start, "no such name")
-    advance(mut p)                             orelse return
-    emit(mut p, Code.Const, id, 0, 1)          orelse return
+    advance(mut p) orelse return
+    set p.name_domain = -1
+    set p.name_id     = id
+    set p.name_start  = token.start
+    emit(mut p, Code.Const, id, 0, 1) orelse return
     return Type.Name
 }
 
 fn variable(p: *mut Parser, token: Token) -> Type | CelError {
     let v = get(&p.env.variables, text(p, token)) orelse return CelError.wrong(token.start, "no such variable")
     advance(mut p) orelse return
-    let code = if v.source == {
+    set p.name_domain = v.domain
+    set p.name_id     = -1
+    set p.name_start  = token.start
+    let code          = if v.source == {
         Source.Subject => Code.LoadSubject
         Source.Other   => Code.LoadOther
         Source.Extra   => Code.LoadExtra
@@ -275,18 +297,19 @@ fn variable(p: *mut Parser, token: Token) -> Type | CelError {
     return v.type
 }
 
-enum Function { Min, Max, Abs, Int, Double, Floor, Ceil }
+enum Function { Least, Greatest, Abs, Int, Double, Floor, Ceil }
 
+// CEL's conversions, and the functions of its math extension, which are named with the `math.` prefix.
 fn function_named(name: Str) -> ?Function {
     return if name == {
-        "min"    => some(Function.Min)
-        "max"    => some(Function.Max)
-        "abs"    => some(Function.Abs)
-        "int"    => some(Function.Int)
-        "double" => some(Function.Double)
-        "floor"  => some(Function.Floor)
-        "ceil"   => some(Function.Ceil)
-        else     => none
+        "math.least"    => some(Function.Least)
+        "math.greatest" => some(Function.Greatest)
+        "math.abs"      => some(Function.Abs)
+        "math.floor"    => some(Function.Floor)
+        "math.ceil"     => some(Function.Ceil)
+        "int"           => some(Function.Int)
+        "double"        => some(Function.Double)
+        else            => none
     }
 }
 
@@ -298,7 +321,7 @@ fn call_pair(p: *mut Parser, function: Function) -> Type | CelError {
     let second = ternary(mut p)                                      orelse return
     let both   = unify(mut p, first_end, first, second, first_start) orelse return
     expect(mut p, Tok.RParen, ") expected")                          orelse return
-    let code = if function == Function.Min {
+    let code = if function == Function.Least {
         operator_code(Code.MinInt, Code.MinDouble, both)
     } else {
         operator_code(Code.MaxInt, Code.MaxDouble, both)
@@ -339,7 +362,7 @@ fn call(p: *mut Parser, token: Token) -> Type | CelError {
     let function = function_named(text(p, token)) orelse return CelError.wrong(token.start, "no such function")
     advance(mut p)                                orelse return
     expect(mut p, Tok.LParen, "( expected")       orelse return
-    if function == Function.Min or function == Function.Max {
+    if function == Function.Least or function == Function.Greatest {
         return call_pair(mut p, function)
     }
     return call_single(mut p, function)
@@ -449,41 +472,100 @@ fn relation_code(operator: Tok, type: Type) -> Code {
     }
 }
 
-// Comparison does not chain: `a < b < c` would compare a bool with a number, which is a type error anyway.
-fn relational(p: *mut Parser) -> Type | CelError {
-    let left = additive(mut p) orelse return
-    if not is_relation(p.tok.kind) {
-        return left
+// Whether two names may be compared: a literal must be a name of the domain of the variable it meets, and two
+// variables must have the same one.
+fn check_names(
+    p:            *Parser,
+    left_domain:  int,
+    left_id:      int,
+    left_start:   int,
+    right_domain: int,
+    right_id:     int,
+    right_start:  int,
+) -> Nothing | CelError {
+    if left_domain < 0 and right_domain < 0 {
+        return CelError.wrong(left_start, "a name is compared with a variable, not with another name")
     }
-    let at       = p.tok.start
-    let operator = p.tok.kind
-    let left_end = p.code.len()
-    advance(mut p)                 orelse return
-    let right    = additive(mut p) orelse return
-    let equality = operator == Tok.EqEq or operator == Tok.NotEq
-    let mut both = left
-    if left == right and not is_number(left) {
-        if not equality {
-            return CelError.wrong(at, "only numbers are ordered")
+    if left_domain >= 0 and right_domain >= 0 {
+        if left_domain != right_domain {
+            return CelError.wrong(left_start, "these are names of different kinds")
         }
-    } else {
-        set both = unify(mut p, left_end, left, right, at) orelse return
+        return
     }
-    emit(mut p, relation_code(operator, both), 0, 2, 1) orelse return
-    return Type.Bool
+    let domain = p.env.domains[if left_domain >= 0 then left_domain else right_domain]
+    let id     = if left_domain >= 0 then right_id else left_id
+    if id < domain.first or id >= domain.end {
+        return CelError.wrong(if left_domain >= 0 {
+            right_start
+        } else {
+            left_start
+        }, "this name is not one of the kind it is compared with")
+    }
 }
 
-// Short-circuit chains: the left value stays when it decides the result, and is dropped when the right decides.
+// Relations chain to the left as in CEL: `a == b == c` is `(a == b) == c`. Numbers, bools and names meet in ==
+// and !=; numbers and bools are ordered.
+fn relational(p: *mut Parser) -> Type | CelError {
+    let mut left = additive(mut p) orelse return
+    while is_relation(p.tok.kind) {
+        let at          = p.tok.start
+        let operator    = p.tok.kind
+        let left_end    = p.code.len()
+        let left_domain = p.name_domain
+        let left_id     = p.name_id
+        let left_start  = p.name_start
+        advance(mut p)                 orelse return
+        let right    = additive(mut p) orelse return
+        let equality = operator == Tok.EqEq or operator == Tok.NotEq
+        let mut both = left
+        if left == Type.Name and right == Type.Name {
+            if not equality {
+                return CelError.wrong(at, "names are compared with == and != only")
+            }
+            check_names(p, left_domain, left_id, left_start, p.name_domain, p.name_id, p.name_start) orelse return
+        } else if left == Type.Bool and right == Type.Bool {
+            set both = Type.Bool
+        } else if is_number(left) and is_number(right) {
+            set both = unify(mut p, left_end, left, right, at) orelse return
+        } else {
+            let why = fmt(mut p.allocator, "a ${describe(left)} cannot be compared with a ${describe(right)}")
+            return CelError.wrong(at, why.as_str())
+        }
+        emit(mut p, relation_code(operator, both), 0, 2, 1) orelse return
+        set left = Type.Bool
+    }
+    return left
+}
+
+// Keeps the error of the operand that began at `start` apart from the errors around it, when it can have one.
+fn guard(p: *mut Parser, start: int, risk_before: int) -> Nothing | CelError {
+    if p.risk == risk_before {
+        return
+    }
+    if p.code.len() >= MAX_OPS {
+        return CelError.wrong(p.tok.start, "expression is too long")
+    }
+    mut p.code.insert_at(mut p.allocator, start, Op(code = Code.Guard, arg = 0))
+    emit(mut p, Code.Absorb, 0, 1, 1) orelse return
+}
+
+// Short-circuit chains, with CEL's errors: an operand that errs does not stop the other from deciding, so
+// `error || true` is true and `false && error` is false, and an error is the result only when nothing decides.
+// A bool inside a chain is 0, 1 or 2 for an error; the chain settles the 2 into a fault at its end.
 fn logical(p: *mut Parser, link: Tok, next: *fn(*mut Parser) -> Type | CelError) -> Type | CelError {
-    let first = p.tok.start
-    let left  = next(mut p) orelse return
+    let first_start = p.tok.start
+    let first_step  = p.code.len()
+    let chain_risk  = p.risk
+    let left        = next(mut p) orelse return
     if p.tok.kind != link {
         return left
     }
     if left != Type.Bool {
-        return CelError.wrong(first, "&& and || need bools")
+        return CelError.wrong(first_start, "&& and || need bools")
     }
+    guard(mut p, first_step, chain_risk) orelse return
     let jump = if link == Tok.AndAnd then Code.AndJump else Code.OrJump
+    let fold = if link == Tok.AndAnd then Code.AndFold else Code.OrFold
     let mut patches: [8]int = [8]int(fill = 0)
     let mut count           = 0
     while p.tok.kind == link {
@@ -493,16 +575,23 @@ fn logical(p: *mut Parser, link: Tok, next: *fn(*mut Parser) -> Type | CelError)
         advance(mut p) orelse return
         set patches[count] = p.code.len()
         set count += 1
-        emit(mut p, jump, 0, 1, 0) orelse return
-        let at    = p.tok.start
-        let right = next(mut p) orelse return
+        emit(mut p, jump, 0, 0, 0) orelse return
+        let at          = p.tok.start
+        let step        = p.code.len()
+        let risk_before = p.risk
+        let right       = next(mut p) orelse return
         if right != Type.Bool {
             return CelError.wrong(at, "&& and || need bools")
         }
+        guard(mut p, step, risk_before) orelse return
+        emit(mut p, fold, 0, 2, 1)      orelse return
     }
-    for i in 0..count {
-        let at             = patches[i]
+    for index in 0..count {
+        let at             = patches[index]
         set p.code[at].arg = p.code.len() - at - 1
+    }
+    if p.risk != chain_risk {
+        emit(mut p, Code.Settle, 0, 1, 1) orelse return
     }
     return Type.Bool
 }
@@ -528,7 +617,7 @@ fn ternary(p: *mut Parser) -> Type | CelError {
     let to_else = p.code.len()
     emit(mut p, Code.FalseJump, 0, 1, 0) orelse return
     let then_at    = p.tok.start
-    let consequent = ternary(mut p)        orelse return
+    let consequent = disjunction(mut p)    orelse return
     expect(mut p, Tok.Colon, ": expected") orelse return
     let to_end = p.code.len()
     emit(mut p, Code.Jump, 0, 0, 0) orelse return
@@ -537,6 +626,9 @@ fn ternary(p: *mut Parser) -> Type | CelError {
     let otherwise = ternary(mut p) orelse return
     if consequent != otherwise {
         return CelError.wrong(then_at, "both sides of ? : must have the same type")
+    }
+    if consequent == Type.Name {
+        return CelError.wrong(then_at, "? : does not choose between names")
     }
     set p.code[to_end].arg = p.code.len() - to_end - 1
     return consequent
@@ -556,6 +648,10 @@ pub fn compile(env: *Env, source: Str, want: Type, allocator: *mut mem::Allocato
         code        = Array[Op].with_cap(mut allocator, 16),
         stack_depth = 0,
         depth       = 0,
+        risk        = 0,
+        name_domain = -1,
+        name_id     = -1,
+        name_start  = 0,
     )
     set parser.tok = scan(&parser, 0)  orelse return
     let mut got = ternary(&mut parser) orelse return
