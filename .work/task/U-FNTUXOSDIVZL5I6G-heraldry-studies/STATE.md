@@ -1,0 +1,41 @@
+---
+phase: execute
+parent: U-JM45EQVSSFFE54JJ
+owner:
+  - BR
+  - Astra
+created: 2026-12-20
+success_criteria:
+  - A shelf notebook distinguishes owner decisions from experiments and open visual questions.
+  - Compare original heraldry on shields, banners and small markers, and capture owner feedback through dert.
+---
+
+# task/heraldry-studies
+
+## Purpose
+Start a shared visual exploration index and test which heraldic marks survive across scales.
+
+## Scope
+Shelf studies and review only. No game assets, rendering changes or commitment to campaign mechanics.
+
+## Context & constraints
+Coordinate through the project shelf, separate from M0 and the gear worktree. Original art; owner decides direction. The notebook links evidence, not implementation details.
+
+## Next
+Await owner feedback on heraldry/marks.ask.json before choosing the next comparison. No faction or generator rules adopted.
+
+## Evidence
+<!-- Proof against success_criteria: test runs, commits, measurements. -->
+- Shelf c30cf10: verified the visual notebook links and checked the heraldry marks sheet. Three emblems shown plain, counterchanged and bordered, including 24 and 16 pixel reductions.
+
+## Harvest
+<!-- Candidates found along the way. Finalize promotes or drops every unchecked item:
+     - [ ] decision: …   → record decision
+     - [ ] learning: …   → record learning
+     - [ ] backlog: …    → record backlog
+     - [ ] process: …    → retrospective (change the process, or drop it)
+-->
+
+## Log
+- 2026-12-20 initialized
+- 2026-12-20 phase initialize → execute
