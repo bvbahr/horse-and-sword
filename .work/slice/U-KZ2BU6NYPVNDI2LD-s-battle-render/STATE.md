@@ -23,10 +23,10 @@ In: A renderer of 5,000 rigid-part agents driven by a stub server, with LOD as n
 Out: Final art, the real sim and the host-server load, which s-render-gate adds.
 
 ## Context & constraints
-The art is rigid blocks (D-OAAYNJPTJ2CBZS4Z), so instancing is the starting point. On mork's reference machine posing 300 humanoids cost 2.4 ms of CPU and drawing them 5.6 ms of GPU, so thousands need LOD.
+The art is rigid blocks (D-2LJ2I6WHLDORPTKO), so instancing is the starting point. On mork's reference machine posing 300 humanoids cost 2.4 ms of CPU and drawing them 5.6 ms of GPU, so thousands need LOD.
 
 ## Next
-Make the person six blocks (head, torso, two arms, two legs) per the owner's person-blocks answer, superseding D-OAAYNJPTJ2CBZS4Z; rerun the render bench tiered and full; check close-up shots of a walker, a rider and a mid-distance view; then finalize.
+Rerun the render bench tiered and full with six-block people; record the close-up shots of a walker, a rider and a mid-distance view; then finalize.
 
 ## Evidence
 <!-- Proof against success_criteria: test runs, commits, measurements. -->
@@ -58,7 +58,7 @@ Make the person six blocks (head, torso, two arms, two legs) per the owner's per
 - [ ] learning: performance, language: posing in a `--release` build, which keeps overflow checks, costs about 44 ns a block on one core (33,000 blocks in 1.45 ms), so 5,000 agents need no LOD on the CPU
 - [ ] learning: performance, our design: refilling the instance buffer by orphaning it each frame costs 0.13 ms for 33,000 blocks of 52 bytes, so persistent mapping is not needed at this scale
 - [ ] learning: correctness, our design: a Catmull-Rom camera path overshoots between unevenly spaced keys; a first path went under the ground, found by sampling it offline
-- [ ] decision: the person's five blocks (D-OAAYNJPTJ2CBZS4Z says head, torso, arms, legs) are head, torso, two arms and one legs block, so a walk shows in the arms only; two legs and one arms block is the other reading. The owner's call on the look; it is content, so either is a data change
+- [x] decision: the person's five blocks (D-OAAYNJPTJ2CBZS4Z says head, torso, arms, legs) are head, torso, two arms and one legs block, so a walk shows in the arms only; two legs and one arms block is the other reading. The owner's call on the look; it is content, so either is a data change → resolved by D-2LJ2I6WHLDORPTKO (the owner chose six blocks; supersedes D-OAAYNJPTJ2CBZS4Z)
 - [ ] process: this slice and s-battle-sim each wrote a content reader while they ran in parallel, and the rebase folded this one's additions (`Reader.load`, `flag`, `vec3`, `vec2`) into `core/content/reader`; a core piece two parallel slices both need could be named when the wave is planned
 - [ ] backlog: the content layout the spikes share (a folder per system, each scenario one file under its `scenarios/`) is a placeholder until mod packs are designed
 - [ ] backlog: nothing is culled: every agent is posed and drawn each frame; revisit in s-render-gate with the sim's load on the same host
@@ -70,3 +70,4 @@ Make the person six blocks (head, torso, two arms, two legs) per the owner's per
 - 2026-12-19 client renders the stub's 5,000 agents along the bench path; `mise run bench:render` measures it
 - 2026-12-19 GL errors fail the client; the resolve goes through a target of its own format
 - 2026-12-19 the bench report says nothing is culled and full detail bounds every frame; bench rerun after the rebase
+- 2026-12-19 the person is six blocks (D-2LJ2I6WHLDORPTKO): walking legs stride against the arms, and riders are a seated body with legs astride
