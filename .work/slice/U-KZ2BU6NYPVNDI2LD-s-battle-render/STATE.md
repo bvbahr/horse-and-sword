@@ -30,12 +30,13 @@ Owner judges the look from the shots; rerun `mise run bench:render` on the quiet
 
 ## Evidence
 <!-- Proof against success_criteria: test runs, commits, measurements. -->
-- `mise run bench:render` on gpc21 (RTX 3080 Ti, driver 550.163.01, offscreen EGL, no display), 2026-12-19, provisional until the quiet-host runner: 5,000 agents (4,000 on foot, 1,000 riders on horses) at 1920x1080 with 4x MSAA along the 64 s path of `content/render/scenarios/render_bench.json`, 3,780 fixed 1/60 s steps measured after 60 warm-up frames. Load 1.96 before, 2.37 after (1 min); GPU 219 MiB of 12 GiB used, 0 % busy before.
-  - tiered: frame p50 0.59 ms / p99 0.92 ms (1,708 / 1,083 fps); the 2,279 frames with all 5,000 agents in view 0.57 / 0.75 ms (1,756 / 1,332 fps)
-  - frame parts, p50 / p99 ms: CPU feed (stub) 0.13 / 0.18, CPU pose 0.40 / 0.67, upload 0.03 / 0.08, submit 0.02 / 0.08, GPU 0.18 / 0.65
-  - The frame time is the CPU's span from one frame's start to the next, so posing counts toward the frame budget; with an offscreen surface it holds no present or compositor cost
+- `mise run bench:render` on gpc21 (RTX 3080 Ti, driver 550.163.01, offscreen EGL, no display), 2026-12-19, after the rebase onto main, provisional until the quiet-host runner: 5,000 agents (4,000 on foot, 1,000 riders on horses) at 1920x1080 with 4x MSAA along the 64 s path of `content/render/scenarios/render_bench.json`, 3,780 fixed 1/60 s steps measured after 60 warm-up frames. Load (1 min) 1.47 before, 1.51 after tiered, 1.47 after full; GPU 219 MiB of 12 GiB used, 0 % busy before (42 % before the full run is the tiered run's tail).
+  - tiered: frame p50 0.56 ms / p99 0.97 ms (1,788 / 1,032 fps); the 2,279 frames with all 5,000 agents in view 0.54 / 0.60 ms (1,843 / 1,662 fps)
+  - frame parts, p50 / p99 ms: CPU feed (stub) 0.13 / 0.16, CPU pose 0.38 / 0.66, upload 0.02 / 0.06, submit 0.03 / 0.05, GPU 0.25 / 0.36
+  - The frame time is the CPU's span from one frame's start to the next, so posing counts toward the frame budget; with an offscreen surface it holds no present or compositor cost, which a window adds
+  - Nothing is culled, so every frame poses and draws all 5,000 agents. Tiered, the heaviest frame (14,080 blocks at 51.13 s) is a close view with 1,218 agents in view, not a whole-army frame; the full-detail run below is the true upper bound of any frame
 - LOD tiers, from `content/render/render.json` and `content/render/bodies.json`: full under 60 m (person 5 blocks, horse 8 plus rider 5), mid under 160 m (person 2, horse 3 plus rider 2), far beyond (1 each). Per frame, mean / most agents: full 197 / 966, mid 824 / 3,655, far 3,977 / 5,000
-- Their cost, from the same run with `--detail full` (every agent at full, 33,000 blocks): frame 1.76 / 2.51 ms (568 / 398 fps), all in view 1.74 / 2.23 ms; pose 1.45 / 1.68 ms, upload 0.13 / 0.43 ms, GPU 0.97 / 1.09 ms. The tiers cut pose by 3.6x and GPU by 5x, but 5,000 agents need no LOD for 60 fps on this host
+- Their cost, from the same run with `--detail full` (every agent at full, 33,000 blocks): frame 1.73 / 1.99 ms (580 / 502 fps), all in view 1.73 / 2.03 ms; pose 1.46 / 1.53 ms, upload 0.11 / 0.19 ms, GPU 0.63 / 1.13 ms. The tiers cut pose by 3.8x and GPU by 2.5x, but 5,000 agents need no LOD for 60 fps on this host
 - Every block size, pivot, swing and colour comes from `content/render/bodies.json` and the army's colours; a bad document stops the client naming the key (tried an unknown key, and a stride of -1.5)
 - OpenGL 4.6 core through vendor/gl: one instanced draw of a unit cube for every block, per-instance 3x4 matrix and colour, refilled each frame
 - A GL error after the renderer opens or in the first frame stops the client naming the step; the multisampled frame resolves into a target of its own format, so the copy to the window works whatever format the window has
@@ -50,7 +51,7 @@ Owner judges the look from the shots; rerun `mise run bench:render` on the quiet
      - [ ] process: …    → retrospective (change the process, or drop it)
 -->
 - [ ] learning: toolchain, library (SDL3): `SDL_VIDEO_DRIVER=offscreen` gives a GL 4.6 context on the NVIDIA GPU through EGL with no display or X access, so render benches run on a headless host
-- [ ] learning: correctness, library (GL driver): an offscreen surface's swap does not flush, so without `glFlush` after a frame its TIME_ELAPSED query also spans the CPU's next frame (1.26 ms reported against 0.18 ms of GPU work)
+- [ ] learning: correctness, our design: GL may hold submitted commands until something flushes them, and an offscreen surface's swap need not; without our `glFlush` after each frame its TIME_ELAPSED query also spanned the CPU's next frame (1.26 ms reported against 0.18 ms of GPU work)
 - [ ] learning: toolchain, language: `pomar check .` from the repo root resolves a project's bare imports (`import "look"`) against the root rather than the main file's folder, so the client's modules import `./look`; `pomar check client` takes either
 - [ ] learning: friction, language: `pomar build -o dir/file` does not make `dir`, and tinygen fails with "cannot open … for writing"
 - [ ] learning: performance, language: posing in a `--release` build, which keeps overflow checks, costs about 44 ns a block on one core (33,000 blocks in 1.45 ms), so 5,000 agents need no LOD on the CPU
@@ -67,3 +68,4 @@ Owner judges the look from the shots; rerun `mise run bench:render` on the quiet
 - 2026-12-19 core/content/reader gains the reads the render needs
 - 2026-12-19 client renders the stub's 5,000 agents along the bench path; `mise run bench:render` measures it
 - 2026-12-19 GL errors fail the client; the resolve goes through a target of its own format
+- 2026-12-19 the bench report says nothing is culled and full detail bounds every frame; bench rerun after the rebase
