@@ -60,6 +60,11 @@ The owner checks turd1 by hand (criterion 3), then finalize.
   - Check: `client --bench --scenario render_gate --least-frame-ms 16.7 --frames 900` holds frames to a 60 Hz display's pace (p50 16.1 / p99 16.7 ms).
     - It reported "client view clock: 1009 frames, 0 held where the view would have gone back".
     - The correction per frame was p50 0.00, p99 0.90 and worst 0.92 ms of host time, about 5 mm of a running agent. The old anchoring stepped by up to half a 33 ms tick 20 times a second.
+- **Host pacing on Windows.** The host now waits through core/net/pace.
+  - On Windows that is a high-resolution waitable timer per thread (c/pace_windows.c). Where the system has none, it raises the timer period to 1 ms once and uses a plain waitable timer.
+  - On unix it is os::sleep as before.
+  - `pomar build client --target windows-x64` compiled c/pace_windows.c under zig. It stopped only at linking SDL3, which this host lacks.
+  - It has not run on Windows here.
 - **turd1, criterion 3.** Open. The owner checks it by hand.
 
 ## Harvest
@@ -80,3 +85,4 @@ The owner checks turd1 by hand (criterion 3), then finalize.
 - 2026-12-19 the client draws a battle its own host thread runs and sends over the loopback (render_gate scenario, benches render-gate and render-gate-full)
 - 2026-12-19 gate taken on gpc21: render-gate and render-gate-full within
 - 2026-12-19 fix round: the view clock slews toward the host clock instead of jumping with each snapshot
+- 2026-12-19 fix round: the host waits on a fine timer on Windows
