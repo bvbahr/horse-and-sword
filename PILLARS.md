@@ -18,7 +18,7 @@ Bad content is an error at load, never a silent fallback: a fallback hides a con
 
 ## Typed moddability
 
-The game is a mod stack: base game, then products, then scenarios, and the base game is shipped as mods like any other. A mod states only what it changes, because restating content to change part of it freezes the base as of that writing. Clashing changes fail closed: they are errors, never a silent winner.
+The game is a mod stack: base game, then mods, then scenarios, and the base game is shipped as mods like any other. A mod states only what it changes, because restating content to change part of it freezes the base as of that writing. Clashing changes fail closed: they are errors, never a silent winner.
 
 The rule vocabulary (conditions, effects, events) must not assume a mundane world, so that magic or anything else can arrive through mods without engine changes.
 
@@ -34,9 +34,21 @@ Tech debt compounds, so the proper design now costs less than the shortcut and i
 
 A defect found before a test or a player costs least, so the checks run in the hooks and in CI, and a failing check blocks.
 
+## Our own world, names and look
+
+The game must be sellable and freely moddable, so its world, names and look are ours and no other game's content enters the repo.
+
+## The host is authoritative and never pushes code
+
+One authoritative host decides the state, and single player is no exception. A server that could push code to clients would be an attack path, so servers send data and clients run only what the player installed.
+
+## Saves and content move forward
+
+A new content entry that selects an existing mechanism must work without a code edit, and saves and content from an earlier version must keep loading, or fail loudly at load with a reason. Otherwise every change strands mods and campaigns that players have invested in.
+
 ## One reference machine
 
-Performance budgets are set against a single machine, turd1 (the owner's daily-driver laptop), so a number is a measurement and not an argument. A budget is judged on that machine or not at all.
+Performance budgets are set against a single named machine, so a number is a measurement and not an argument. A budget is judged on that machine or not at all. Which machine it is lives in a decision.
 
 ## Single player is co-op with one player
 
