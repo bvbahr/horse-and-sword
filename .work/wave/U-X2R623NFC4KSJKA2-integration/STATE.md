@@ -6,13 +6,13 @@ owner:
   - claude
 created: 2026-12-19
 success_criteria:
-  - Each spike slice is integrated with its report written
+  - x
 ---
 
-# wave/spikes
+# wave/integration
 
 ## Purpose
-The parallel spikes, started once the foundation stands. They are independent of one another except that the netcode spike needs the battle sim's sim.
+x
 
 ## Scope
 In: TODO

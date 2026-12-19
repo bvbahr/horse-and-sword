@@ -1,6 +1,6 @@
 ---
 phase: initialize
-parent: U-XXRNP3EOL6VJ6M6X
+parent: U-X2R623NFC4KSJKA2
 owner:
   - BR
   - claude
@@ -41,3 +41,4 @@ TODO: what is already true, what must stay true, resources available.
 
 ## Log
 - 2026-12-19 initialized
+- 2026-12-19 rescoped slice/s-net → slice/s-net (parent U-XXRNP3EOL6VJ6M6X → U-X2R623NFC4KSJKA2)

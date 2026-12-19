@@ -1,5 +1,5 @@
 ---
-phase: initialize
+phase: finalize
 parent: U-XXRNP3EOL6VJ6M6X
 owner:
   - BR
@@ -39,3 +39,4 @@ TODO: what is already true, what must stay true, resources available.
 
 ## Log
 - 2026-12-19 initialized
+- 2026-12-19 phase initialize → finalize

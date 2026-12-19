@@ -1,19 +1,18 @@
 ---
 phase: initialize
-parent: U-XXRNP3EOL6VJ6M6X
+parent: U-CU3XTACESHQUN24O
 owner:
   - BR
   - claude
 created: 2026-12-19
 success_criteria:
-  - A CEL evaluator and a typed effects vocabulary run in pomar and reject bad content at load
-  - Rules are evaluated at campaign volume, with the throughput reported against a stated target
+  - Each spike slice is integrated with its report written
 ---
 
-# slice/s-rules
+# wave/core-spikes
 
 ## Purpose
-Show that the effects and events vocabulary and a restricted CEL evaluator can be built in pomar and run at campaign volume, since pomar has no CEL today.
+The parallel spikes, started once the foundation stands. They are independent of one another except that the netcode spike needs the battle sim's sim.
 
 ## Scope
 In: TODO
@@ -40,3 +39,4 @@ TODO: what is already true, what must stay true, resources available.
 
 ## Log
 - 2026-12-19 initialized
+- 2026-12-19 rescoped wave/spikes → wave/core-spikes
