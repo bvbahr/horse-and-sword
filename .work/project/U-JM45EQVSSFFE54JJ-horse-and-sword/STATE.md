@@ -46,3 +46,4 @@ The owner's kickoff answers are recorded as decisions (`dp find`). The code and 
 - 2026-12-19 drive: started M0 (milestone and s-toolchain to execute)
 - 2026-12-19 drive: delivered s-toolchain (both CI platforms green); core-spikes next
 - 2026-12-19 drive: started wave/core-spikes with s-battle-sim, s-battle-render, s-campaign-tick (parallel 3)
+- 2026-12-19 drive: delivered s-battle-sim (crush p99 3.8 ms at 1 thread, 1.5 ms at 4, on deb19)
