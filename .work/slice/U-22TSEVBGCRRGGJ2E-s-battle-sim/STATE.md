@@ -1,17 +1,17 @@
 ---
-phase: initialize
+phase: execute
 parent: U-XXRNP3EOL6VJ6M6X
 owner:
   - BR
   - claude
 created: 2026-12-19
 success_criteria:
-  - "The per-tick work of an agent is defined and reported: formation steering, separation, targeting and melee resolution"
-  - "Agents are kinematic and are not Box3D bodies"
-  - "5,000 agents run headless at 30 Hz within 8 ms p99 on deb19, reported at 1 thread and at 4 threads"
-  - "Whether the sim needs a job system is answered, given that pomar workers cannot create arenas of their own"
-  - "The report separates language-caused cost from design cost, naming any hot loop moved to C"
-  - "Findings are recorded as learnings on the evaluation dimensions (toolchain, friction, FFI, correctness, performance), each attributed to the language, a library or our design"
+  - 'The per-tick work of an agent is defined and reported: formation steering, separation, targeting and melee resolution'
+  - Agents are kinematic and are not Box3D bodies
+  - 5,000 agents run headless at 30 Hz within 8 ms p99 on deb19, reported at 1 thread and at 4 threads
+  - Whether the sim needs a job system is answered, given that pomar workers cannot create arenas of their own
+  - The report separates language-caused cost from design cost, naming any hot loop moved to C
+  - Findings are recorded as learnings on the evaluation dimensions (toolchain, friction, FFI, correctness, performance), each attributed to the language, a library or our design
 ---
 
 # slice/s-battle-sim
@@ -27,8 +27,7 @@ Out: Rendering, networking, siege navigation and real combat balance.
 mork's horde measurement was voxel navigation and says little about formations on a field, so this spike measures the real thing. deb19 has four threads, so the threading result is what decides the gate.
 
 ## Next
-<!-- The cursor of the unit being worked: what is about to happen, and for a held unit the reason first.
-     Rewrite it freely. A unit with open children keeps none: its present is its children. -->
+Coder subagent works the spike on a worktree branch
 
 ## Evidence
 <!-- Proof against success_criteria: test runs, commits, measurements. -->
@@ -43,3 +42,4 @@ mork's horde measurement was voxel navigation and says little about formations o
 
 ## Log
 - 2026-12-19 initialized
+- 2026-12-19 phase initialize → execute

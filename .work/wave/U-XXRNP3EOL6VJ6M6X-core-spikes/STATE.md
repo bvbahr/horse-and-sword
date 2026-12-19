@@ -1,13 +1,13 @@
 ---
-phase: initialize
+phase: execute
 parent: U-CU3XTACESHQUN24O
 owner:
   - BR
   - claude
 created: 2026-12-19
 success_criteria:
-  - "Each spike slice is integrated with its report written"
-  - "The battle sim has landed by about week 1.5 of the time box, since the integration wave builds on it"
+  - Each spike slice is integrated with its report written
+  - The battle sim has landed by about week 1.5 of the time box, since the integration wave builds on it
 ---
 
 # wave/core-spikes
@@ -40,3 +40,4 @@ These three do not depend on one another. s-battle-render uses a stub server so 
 ## Log
 - 2026-12-19 initialized
 - 2026-12-19 rescoped wave/spikes → wave/core-spikes
+- 2026-12-19 phase initialize → execute
