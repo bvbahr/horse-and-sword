@@ -24,14 +24,14 @@ What would change it, each with its trigger:
 | Campaign daily tick, deb19 (p99 ≤ 50 ms) | 3.10 ms | 16x |
 | Rule evaluator (≥ 1 M conditions/s) | 16.75 M/s | 17x |
 | Campaign per frame (≤ 2 ms) | 0.155 ms | 13x |
-| Order delay, 8 players (p99 ≤ 250 ms) | 233 ms | 17 ms |
+| Order delay, 8 players, 100 ms round trip, 20 ms jitter, 1 % loss (p99 ≤ 250 ms) | 233 ms | 17 ms |
 | Upload a player (≤ 3 Mbit/s) | 0.94 mean, 1.68 worst s | 1.8x |
 | Restart that keeps the battle (≤ 1 s) | about 0.14 s | 7x |
 | Owner's laptop, 1,000 agents (60 fps, p99 ≥ 30) | 1.09 / 1.58 ms | 15x / 21x |
 
 Sources: the sim, render and campaign rows are bench/results/gate.jsonl at 0c54d3c and b7f3c63 (render-gate-crush is the gate of record, D-4RELTDOUQEOXWSWY); the two netcode rows D-HIF5COZLUTITDA4D; the restart L-TWUAJJ2YKNTXSYSC; the laptop U-TDKFPLVQOBGNZ6VX's Evidence (`dp dig`). On a hosted Windows runner the server, client, sim and netcode were built and run, and the sim and net hashes match Linux (L-GXIFPSDTL62FGHUQ, L-MGV5NNWPDZRJRH4D).
 
-The thin margins are design: an order's delay is the sum of its stages (L-PZYOGZD4NCFPK4H3), and the sim moves more with content tuning than with the language (L-XEHXHN3PGFJNZRYU).
+At a 200 ms round trip the order delay is over the bar (291 ms p99) under either netcode model, so a bad link costs the design, not the language (D-HIF5COZLUTITDA4D, L-4JO4GDILLNCVHJCV). The thin margins are design: an order's delay is the sum of its stages (L-PZYOGZD4NCFPK4H3), and the sim moves more with content tuning than with the language (L-XEHXHN3PGFJNZRYU).
 
 ## Findings
 
@@ -103,7 +103,7 @@ Upstream fixes worth asking for; the owner decides which to file:
 4. A strict JSON decode, and the document named in BadJson (L-HUG73255Z5KKZ3EI, L-L7M6IKQHQ7FZMTYG).
 5. `read_file` reading to the end; `build -o` making its folder; imports resolved from the main file (L-SZ53P3KWBO5EP66F, L-7YZAA2G2DMCQ5WP5).
 6. Portable transcendentals in std/math and a pinned float-contraction flag (L-IZZOOWSF6KHSDAI6, L-WGJOKQOQQFJ2IAEV).
-7. Signal handling in std (L-5NYOI4FDPSFP2PMK).
+7. Signal handling in std (L-5NYOI4FDPSFP2PMK, L-23CA2RHMCKIAM2L7).
 
 To watch:
 
