@@ -1,5 +1,5 @@
 ---
-phase: execute
+phase: finalize
 parent: U-XXRNP3EOL6VJ6M6X
 owner:
   - BR
@@ -58,28 +58,28 @@ Narrowness of the vocabulary (a finding, not a gap to close in the spike): five 
 
 ## Harvest
 <!-- Candidates found along the way. Finalize promotes or drops every unchecked item:
-     - [ ] decision: …   → record decision
-     - [ ] learning: …   → record learning
-     - [ ] backlog: …    → record backlog
-     - [ ] process: …    → retrospective (change the process, or drop it)
+     - [x] decision: …   → record decision
+     - [x] learning: …   → record learning
+     - [x] backlog: …    → record backlog
+     - [x] process: …    → retrospective (change the process, or drop it)
 -->
 - [x] decision: the owner sets the campaign size and daily-tick budget (set in D-SI2UIL3H3IARI4KM)
 - [x] decision: the owner sets the rules evaluator throughput (set in D-SI2UIL3H3IARI4KM)
-- [ ] decision: keep a restricted CEL as the rule language: CEL's grammar and error semantics, with the deviations listed under Evidence (int-to-double conversion, IEEE doubles with a finite check at effect arguments, archetype names as the only strings and kind-checked, two-argument math.least/greatest, no lists, maps, macros or other types)
-- [ ] decision: effects are named presets over a few code mechanisms, defined in content, so a mod adds an effect without code; the mechanisms are the narrow part (see Evidence), and widening them is a code change per mechanism
-- [ ] decision: bubble re-decisions are timed in campaign time (a period in seconds), and rules scale amounts by `world.elapsed`, so outcomes do not depend on the frame rate
-- [ ] learning: performance (our design, with the language): the daily tick uses 6% of its 50 ms budget and the evaluator runs 16x its gate, because rules are compiled at load to typed bytecode and the world is flat arrays; pomar's release code (C at -O2) did not limit it
-- [ ] learning: friction (ecosystem): no CEL library exists for pomar, so the evaluator was written from scratch, about 1,100 lines
-- [ ] learning: friction (library): std has no swap and no tuples exist, which cost a hand-written heap and one-field result structs; typed JSON decode gave path-bearing errors for free
-- [ ] learning: friction (toolchain): warnings that fail the check (short names, bare `true` arguments, `let mut` settled early) forced many renames and restructurings, some of which made the code better and some of which only moved it
-- [ ] learning: correctness (language): integer overflow checks stay on in release, so the evaluator uses explicit wrapping ops and its own error value to keep a bad rule from crashing the tick
-- [ ] learning: correctness (library): std/json ignores keys that nothing reads, so a typo in an optional key passes load; the loader finds them by writing the decoded value out again and diffing the keys, which needs no list of keys beside the structs
-- [ ] learning: toolchain (library): `std/os` whole-file reads find nothing on procfs files (size 0), so reading /proc/loadavg needs a read-until-end loop
-- [ ] learning: correctness (our design): float results that decide a route or a rule are not bit-identical across platforms unless the build says so: `pomar build --release` compiles the C with `-O2` and no `-ffp-contract` flag, so a target with fused multiply-add (arm64) may differ from x86-64; libm's hypot was replaced by an own sqrt, which IEEE pins
-- [ ] backlog: spread the daily tick over frames, or run it off the frame thread: it costs 2.5 to 3.1 ms on one frame, over the 2 ms frame budget
-- [ ] backlog: check cross-platform determinism of the campaign tick (Linux, Windows, arm64) if the campaign state must be identical on every host, and decide on a float-contraction flag with pomar
-- [ ] backlog: no mod-stack merging yet; one content pack is loaded
-- [ ] backlog: the effect vocabulary is narrow (see Evidence); a campaign design will need more mechanisms (other-party targets, spawn, set conditions)
+- [x] decision: keep a restricted CEL as the rule language: CEL's grammar and error semantics, with the deviations listed under Evidence (int-to-double conversion, IEEE doubles with a finite check at effect arguments, archetype names as the only strings and kind-checked, two-argument math.least/greatest, no lists, maps, macros or other types)
+- [x] decision: effects are named presets over a few code mechanisms, defined in content, so a mod adds an effect without code; the mechanisms are the narrow part (see Evidence), and widening them is a code change per mechanism
+- [x] decision: bubble re-decisions are timed in campaign time (a period in seconds), and rules scale amounts by `world.elapsed`, so outcomes do not depend on the frame rate
+- [x] learning: performance (our design, with the language): the daily tick uses 6% of its 50 ms budget and the evaluator runs 16x its gate, because rules are compiled at load to typed bytecode and the world is flat arrays; pomar's release code (C at -O2) did not limit it
+- [x] learning: friction (ecosystem): no CEL library exists for pomar, so the evaluator was written from scratch, about 1,100 lines
+- [x] learning: friction (library): std has no swap and no tuples exist, which cost a hand-written heap and one-field result structs; typed JSON decode gave path-bearing errors for free
+- [x] learning: friction (toolchain): warnings that fail the check (short names, bare `true` arguments, `let mut` settled early) forced many renames and restructurings, some of which made the code better and some of which only moved it
+- [x] learning: correctness (language): integer overflow checks stay on in release, so the evaluator uses explicit wrapping ops and its own error value to keep a bad rule from crashing the tick
+- [x] learning: correctness (library): std/json ignores keys that nothing reads, so a typo in an optional key passes load; the loader finds them by writing the decoded value out again and diffing the keys, which needs no list of keys beside the structs
+- [x] learning: toolchain (library): `std/os` whole-file reads find nothing on procfs files (size 0), so reading /proc/loadavg needs a read-until-end loop
+- [x] learning: correctness (our design): float results that decide a route or a rule are not bit-identical across platforms unless the build says so: `pomar build --release` compiles the C with `-O2` and no `-ffp-contract` flag, so a target with fused multiply-add (arm64) may differ from x86-64; libm's hypot was replaced by an own sqrt, which IEEE pins
+- [x] backlog: spread the daily tick over frames, or run it off the frame thread: it costs 2.5 to 3.1 ms on one frame, over the 2 ms frame budget
+- [x] backlog: check cross-platform determinism of the campaign tick (Linux, Windows, arm64) if the campaign state must be identical on every host, and decide on a float-contraction flag with pomar
+- [x] backlog: no mod-stack merging yet; one content pack is loaded
+- [x] backlog: the effect vocabulary is narrow (see Evidence); a campaign design will need more mechanisms (other-party targets, spawn, set conditions)
 
 ## Log
 - 2026-12-19 initialized
@@ -87,3 +87,4 @@ Narrowness of the vocabulary (a finding, not a gap to close in the spike): five 
 - 2026-12-19 phase initialize → execute
 - 2026-12-19 spike built: cel, graph, content loader, campaign tick, benches; measured on deb19
 - 2026-12-19 review fixes: CEL grammar and error semantics, tests in the check, bubble in campaign time, faults named per rule, unknown content keys rejected; benches re-run on deb19
+- 2026-12-19 phase execute → finalize

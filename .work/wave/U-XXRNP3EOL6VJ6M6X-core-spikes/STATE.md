@@ -41,3 +41,4 @@ These three do not depend on one another. s-battle-render uses a stub server so 
 - 2026-12-19 initialized
 - 2026-12-19 rescoped wave/spikes → wave/core-spikes
 - 2026-12-19 phase initialize → execute
+- 2026-12-19 slice/s-campaign-tick finalized: daily tick p99 3.1 ms (gate 50), evaluator 16.5M conditions/s (gate 1M), bubble reactions 0.15 ms per frame (gate 2)
