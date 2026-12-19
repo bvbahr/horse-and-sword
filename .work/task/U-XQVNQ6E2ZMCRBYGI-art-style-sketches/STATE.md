@@ -28,7 +28,7 @@ Out: Merging into `main` or modifying the M0 spike checkout; gameplay simulation
 
 
 ## Next
-Await owner answers on the published dert review sheet (`art-styles/art-styles.ask.json`), then iterate on the chosen style direction or hybrid presets in this worktree.
+Await owner feedback on the gritty realistic materials review sheet (`gritty-materials/gritty-materials.ask.json`) to steer the next visual polish pass (e.g. northern trees/terrain, face/gear variety, or cloth craft).
 
 ## Evidence
 - `mise run check` on `83cee73`: `pomar check . --deny-warnings`, `pomar test core` (11/11), `pomar fmt --check`, `reuse lint`, `shellcheck`, and `dp check` all passed (exit 0).
@@ -49,6 +49,12 @@ Await owner answers on the published dert review sheet (`art-styles/art-styles.a
     - `painted_diorama`: 4.10 / 4.41 ms, GPU 3.51 / 3.61 ms
     - `ink_banner`: 4.09 / 4.46 ms, GPU 3.53 / 3.62 ms
     - `gritty_lowfi`: 4.21 / 4.70 ms, GPU 3.66 / 3.79 ms
+- Gritty realistic materials pass (`Surface.Mail` 4-in-1 riveted chainmail, Cook-Torrance GGX PBR + procedural sky/horizon/ground IBL, forged burnished steel helms/blades/rivets, scarred shields, wool slub, scuffed leather, weathered faces, varied warhorse coats, normal-bumped wet mud; `gritty_lowfi`, `gritty_sunbreak`, `gritty_dark_iron` presets; `gritty_closeup` scenario):
+  - `mise run check` and `mise run smoke` + Mesa llvmpipe `--style gritty_lowfi --frames 3` passed (exit 0).
+  - 5,000-agent `gpc21` release bench (3,780 frames, load ~3.9→3.4):
+    - `gritty_lowfi` tiered (up to 33,948 blocks): frame 1.09 / 1.77 ms (921 / 566 fps), GPU 1.06 / 1.80 ms.
+    - `gritty_lowfi` `--detail full` (107,000 blocks): frame 3.18 / 4.44 ms (315 / 225 fps), GPU 2.61 / 3.83 ms.
+  - Published before/after + macro close-ups + 3 gritty variants on dert shelf (`gritty-materials/gritty-materials.ask.json`).
 
 ## Harvest
 <!-- Candidates found along the way. Finalize promotes or drops every unchecked item:
@@ -66,3 +72,4 @@ Await owner answers on the published dert review sheet (`art-styles/art-styles.a
 - 2026-12-19 Added surface metadata to rigid-block instances, medieval gear (helmets, shields, spears, swords, banners, lances, props), and the 5-angle art_showcase scenario.
 - 2026-12-19 Implemented the multi-pass OpenGL style renderer (shadow map, procedural sky, procedural ground, material/face/heraldry/bevel/cel shaders, post-process outlines and tonemapping) and five art-style presets (painted_diorama, crisp_voxel, ink_banner, gritty_lowfi, heraldic_pastel) plus baseline; verified all 30 1080p comparison shots and llvmpipe smoke test.
 - 2026-12-19 Measured 5,000-agent tiered and full-detail GPU benchmarks on gpc21 across all six styles and published 30 comparison shots + review sheet on the dert shelf (art-styles/).
+- 2026-12-20 Upgraded gritty_lowfi materials per owner feedback: added Surface.Mail (4-in-1 riveted chainmail sleeves, coifs, skirts) and horse chamfrons, Cook-Torrance GGX PBR with procedural sky/horizon/ground reflection IBL, forged burnished steel & honed blade shaders, scarred shields, wool slub, scuffed leather, varied warhorse coats, normal-bumped wet mud, and gritty_sunbreak / gritty_dark_iron variants; verified 107k-block full-detail GPU bench (2.61/3.83 ms) and published before/after review sheet on the dert shelf (gritty-materials/).
