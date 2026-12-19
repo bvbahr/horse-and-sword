@@ -1,5 +1,6 @@
 ---
 phase: execute
+awaiting: owner
 parent: U-X2R623NFC4KSJKA2
 owner:
   - BR
@@ -25,7 +26,7 @@ Out: Tuning beyond what the gate needs, and any gate on turd1.
 Single player runs the same host server on loopback, so the gate measures server and client together (D-BL4EQ7G7ZG3F3M3I). gpc21's GPU is free (the owner freed it), but the host is shared, so a gate run waits for a quiet load.
 
 ## Next
-The owner checks turd1 by hand (criterion 3) and chooses the gate's camera path, then finalize.
+Awaiting the owner on the sheet gpc21:/opt/coding/share/horse-and-sword/drive-calls/2026-12-19d/drive-calls.ask.json: the turd1 hand check (criterion 3) and which camera path the gate stands on. Then finalize: harvest (the fallen horseman goes to backlog under the owner's placeholder-look answer good-for-m0), close, then wave/integration, then start s-evaluation.
 
 ## Evidence
 - **Gate met, criterion 1.** Bench render-gate at 547a0d2 was `within` in bench/results/gate.jsonl, with 5 repeats under the runner's own quiet probe.
@@ -57,7 +58,7 @@ The owner checks turd1 by hand (criterion 3) and chooses the gate's camera path,
 - **Shots.** Three moments of the path are in `/scratch/agent2/horse-and-sword/U-TDKFPLVQOBGNZ6VX/shots/`:
   - shot-0.0s.png: the four formations from above, before contact;
   - shot-24.0s.png: the line at ground level;
-  - shot-40.0s.png: the melee, with the fallen lying down.
+  - shot-40.0s.png: the crush as a distant strip; the melee itself is close only on the crush path (shots-crush/).
   - Reproduce with `client --scenario render_gate --shots <dir> --shot-every 8` and `SDL_VIDEO_DRIVER=offscreen`.
 - **Crush path, for the owner's choice.** Bench render-gate-crush runs the same hosted crush along crush_close, which flies down into the melee and along both fronts. It was `within` at b7f3c63: frame p50 0.92 ms and p99 1.48 ms. Host encode was p50 0.21 / p99 0.53 ms and client decode p99 0.28 ms.
   - The runner waited 15m4s for quiet. Loads were 39.12 / 20.59 / 11.60 when the wait began and 1.73 (load1) before the run.
@@ -130,3 +131,4 @@ The owner checks turd1 by hand (criterion 3) and chooses the gate's camera path,
 - 2026-12-19 render-gate-crush taken on gpc21: within; Evidence corrected on the shape and the loads; the review's findings harvested
 - 2026-12-19 fix round: bench figures are counted into histograms, so a long or fast run keeps no per-frame memory
 - 2026-12-19 fix round: histogram percentiles read as the top of their bucket, never under the true value; one constructor; a test
+- 2026-12-19 Bounded frame-time histograms merged after one fix round and its verification; sheet 2026-12-19d out to the owner
