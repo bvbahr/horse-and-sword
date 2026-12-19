@@ -18,18 +18,37 @@ success_criteria:
 Prototype and compare distinct real-time OpenGL art styles for blocky rigid-part battles (6-block people, 8-block horses, worn gear, procedural faces, lighting, terrain, and atmosphere) in an isolated worktree so the owner can choose and steer a visual direction.
 
 ## Scope
-In: TODO
-Out: TODO
+In: Isolated worktree `art-style-sketches`; surface metadata on rigid-block instances; worn medieval gear silhouettes on the 6-block person and 8-block horse; curated 5-angle `art_showcase` scene; multi-pass OpenGL style renderer (shadow map, procedural sky, procedural ground, procedural faces/heraldry/materials, post-process outlines/tonemapping) driven by JSON presets; 5 distinct art styles + baseline; 5,000-agent `gpc21` GPU benchmarks; 1080p comparison shots and dert review sheet.
+Out: Merging into `main` or modifying the M0 spike checkout; gameplay simulation changes; campaign-map rendering; external mesh/texture pipelines outside the rigid-block structure.
 
 ## Context & constraints
-TODO: what is already true, what must stay true, resources available.
+- Must not disturb the active M0 spike work in `gpc21:/home/agent2/devel/horse-and-sword`.
+- Honors `D-2LJ2I6WHLDORPTKO` (6-block person, 8-block horse, worn gear on blocks, procedural face texture), `D-RKB3FDOC64LEBHNY` (grounded historical medieval flavour, no base-game magic), `D-4V36OLH2HLC3LFL4` (readable at avatar eye-level and commander overview), and `D-M3YZU7M3PKAOCSG2` / `D-BL4EQ7G7ZG3F3M3I` (5,000-agent 60 fps on `gpc21`, 1,000-agent on `turd1`).
+- Strictly content-driven via `core/content/reader.pmr` (`content/render/styles/*.json`), zero silent fallbacks, all commits gated by `mise run check`.
 
 
 ## Next
-Benchmark all six styles on the 5,000-agent render_bench scene on gpc21, publish comparison shots and an interactive dert review sheet on the shelf, and push both branch and shelf.
+Await owner answers on the published dert review sheet (`art-styles/art-styles.ask.json`), then iterate on the chosen style direction or hybrid presets in this worktree.
 
 ## Evidence
-<!-- Proof against success_criteria: test runs, commits, measurements. -->
+- `mise run check` on `83cee73`: `pomar check . --deny-warnings`, `pomar test core` (11/11), `pomar fmt --check`, `reuse lint`, `shellcheck`, and `dp check` all passed (exit 0).
+- `mise run smoke` on `83cee73`: server + xvfb Mesa llvmpipe client `--frames 5` and `--scenario render_gate --frames 60` passed (exit 0).
+- Rendered and visually verified all 30 matched 1920×1080 comparison shots (`baseline`, `painted_diorama`, `crisp_voxel`, `ink_banner`, `gritty_lowfi`, `heraldic_pastel` × 5 angles) and published on the dert shelf (`art-styles/`) with validated `art-styles.ask.json`.
+- 5,000-agent GPU benchmarks on `gpc21` (RTX 3080 Ti, 1920×1080, 4× MSAA, release build; host load ~16.7):
+  - Tiered `render_bench` (11,000 far-tier blocks, 539 frames) — frame p50/p99 ms, GPU p50/p99 ms:
+    - `baseline`: 0.66 / 0.84 ms, GPU 0.60 / 0.61 ms
+    - `heraldic_pastel`: 0.74 / 1.15 ms, GPU 0.91 / 0.99 ms
+    - `crisp_voxel`: 1.02 / 1.18 ms, GPU 0.93 / 1.01 ms
+    - `painted_diorama`: 1.10 / 1.52 ms, GPU 1.15 / 1.25 ms
+    - `ink_banner`: 1.06 / 1.53 ms, GPU 1.17 / 1.32 ms
+    - `gritty_lowfi`: 1.36 / 1.78 ms, GPU 1.38 / 1.59 ms
+  - Full-detail upper bound (`--detail full`, all 5,000 agents in nearest tier = 96,000 blocks, 239 frames) — frame p50/p99 ms, GPU p50/p99 ms:
+    - `baseline`: 2.76 / 3.49 ms, GPU 1.86 / 1.87 ms
+    - `heraldic_pastel`: 3.75 / 4.31 ms, GPU 3.20 / 3.29 ms
+    - `crisp_voxel`: 3.80 / 4.15 ms, GPU 3.28 / 3.37 ms
+    - `painted_diorama`: 4.10 / 4.41 ms, GPU 3.51 / 3.61 ms
+    - `ink_banner`: 4.09 / 4.46 ms, GPU 3.53 / 3.62 ms
+    - `gritty_lowfi`: 4.21 / 4.70 ms, GPU 3.66 / 3.79 ms
 
 ## Harvest
 <!-- Candidates found along the way. Finalize promotes or drops every unchecked item:
@@ -38,9 +57,12 @@ Benchmark all six styles on the 5,000-agent render_bench scene on gpc21, publish
      - [ ] backlog: …    → record backlog
      - [ ] process: …    → retrospective (change the process, or drop it)
 -->
+- [ ] learning: 96,000 rigid blocks (all 5,000 agents in nearest tier) with 2048² 9-tap PCF shadows, 4× MSAA MRT G-buffer, procedural faces/heraldry/materials, and screen-space ink outlines finish in 3.2–3.8 ms GPU p99 on gpc21, leaving >4× headroom under 60 fps.
+- [ ] backlog: Check chosen art style on turd1 (Intel Iris Xe, 1,000 agents) before promoting post-M0 style rendering to main.
 
 ## Log
 - 2026-12-19 initialized
 - 2026-12-19 phase initialize → execute
 - 2026-12-19 Added surface metadata to rigid-block instances, medieval gear (helmets, shields, spears, swords, banners, lances, props), and the 5-angle art_showcase scenario.
 - 2026-12-19 Implemented the multi-pass OpenGL style renderer (shadow map, procedural sky, procedural ground, material/face/heraldry/bevel/cel shaders, post-process outlines and tonemapping) and five art-style presets (painted_diorama, crisp_voxel, ink_banner, gritty_lowfi, heraldic_pastel) plus baseline; verified all 30 1080p comparison shots and llvmpipe smoke test.
+- 2026-12-19 Measured 5,000-agent tiered and full-detail GPU benchmarks on gpc21 across all six styles and published 30 comparison shots + review sheet on the dert shelf (art-styles/).
