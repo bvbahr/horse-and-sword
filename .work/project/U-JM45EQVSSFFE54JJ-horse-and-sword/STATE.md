@@ -48,3 +48,4 @@ The owner's kickoff answers are recorded as decisions (`dp find`). The code and 
 - 2026-12-19 drive: started wave/core-spikes with s-battle-sim, s-battle-render, s-campaign-tick (parallel 3)
 - 2026-12-19 drive: delivered s-battle-sim (crush p99 3.8 ms at 1 thread, 1.5 ms at 4, on deb19)
 - 2026-12-19 drive: merged s-campaign-tick (closed) and s-battle-render (held on the owner's body-plan and look calls); started wave/integration with s-net and s-loop
+- 2026-12-19 drive: s-windows merged, harvested and closed (15 same-commit digests match on Windows at 1/3/4 threads); s-net reported, rebasing onto the new workflow
