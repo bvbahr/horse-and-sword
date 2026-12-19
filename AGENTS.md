@@ -4,6 +4,8 @@ do not take short cuts for code that will be merged
 
 Work here runs through dev-proc: run `dp status` before changing anything.
 
+Everything runs through `mise` tasks (`mise tasks ls`), so the pinned compiler is the one used; `mise run check` before a commit, and `mise run hooks` once per clone to make git run it.
+
 Build output and caches go under `/scratch/$USER/horse-and-sword`, never into the checkout, /tmp or ~.
 
 The world, its names and its look are our own. Never copy another game's content into the repo.

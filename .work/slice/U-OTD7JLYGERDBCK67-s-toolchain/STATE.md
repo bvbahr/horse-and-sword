@@ -29,6 +29,7 @@ Coder subagent builds toolchain pin, layout, gate and Windows skeleton on a work
 
 ## Evidence
 <!-- Proof against success_criteria: test runs, commits, measurements. -->
+1. Fresh checkout, empty core/server/client (pomar 0.1.2 pinned in `mise.toml`, archive digests in `mise.lock`). A copy of the staged tree in a new folder with an empty build dir: `mise install` then `mise run build` built core, server and client (debug 3.8 ms / 20 ms / 60 ms); `mise run smoke` ran the server (logs `server up`, `server down`, exit 0) and the client for 5 frames under xvfb (`client: 4.5 (Core Profile) Mesa 25.0.7 on llvmpipe`, exit 0).
 
 ## Harvest
 <!-- Candidates found along the way. Finalize promotes or drops every unchecked item:
@@ -42,3 +43,4 @@ Coder subagent builds toolchain pin, layout, gate and Windows skeleton on a work
 - 2026-12-19 initialized
 - 2026-12-19 rescoped slice/s-toolchain → slice/s-toolchain (parent U-D4SGJOS7P47XSXXI → U-CU3XTACESHQUN24O)
 - 2026-12-19 phase initialize → execute
+- 2026-12-19 coder: skeleton, mise tasks and pins on branch worktree-agent-aaf3765f2157816cf
