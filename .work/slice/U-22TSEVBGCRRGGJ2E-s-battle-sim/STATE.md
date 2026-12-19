@@ -1,5 +1,5 @@
 ---
-phase: execute
+phase: finalize
 parent: U-XXRNP3EOL6VJ6M6X
 owner:
   - BR
@@ -32,7 +32,7 @@ Review, then the integration wave builds on `core/battle`.
 ## Evidence
 Per-tick work of an agent (`core/battle/sim.pmr`, `steer`): hold its formation slot with the formation's own velocity as feed-forward; keep or look for an enemy target (3x3-and-beyond grid scan every `retarget_ticks`, dropped beyond `drop_range`); close on it, or stand and strike when in `reach` and off cooldown; get pushed out of overlapping bodies (3x3 grid); limit acceleration and speed; integrate into a back buffer. Formations march and turn (`march`), blows land in index order (`resolve`). Agents are SoA f32 points; no Box3D bodies.
 
-deb19 (i5-7500, 4 cores, load 0.07 before the runs and 0.69 after), `bench-battle --release`, 5,000 agents at 30 Hz, 3 runs each, gate 8 ms p99 (`mise run bench:battle`). The gate is judged on `crush`: 5,000 agents in 25 ranks 0.6 m apart, the two sides 4 m apart at the start, so all of them seek, chase, press on each other or strike; 600 ticks, which is the whole dense fight (1,786 agents are left at the end, and the fight is over by about tick 1,000). `bench` is the march-and-clash case: three 20-rank lines a side, 90 m of marching, only the front ranks engage; 3,600 ticks.
+deb19 (i5-7500, 4 cores, load 0.07 before the runs and 0.69 after), `bench-battle --release`, 5,000 agents at 30 Hz, 3 runs each, gate 8 ms p99 (`mise run bench:battle`). The gate is judged on `crush`: 5,000 agents in 13 ranks of 100 a formation, 0.6 m apart, the two sides 4 m apart at the start, so all of them seek, chase, press on each other or strike; 600 ticks, which is the whole dense fight (1,786 agents are left at the end, and the fight is over by about tick 1,000). `bench` is the march-and-clash case: three 20-rank lines a side, 90 m of marching, only the front ranks engage; 3,600 ticks.
 
 | scenario | threads | tick p50 (ms) | tick p99 (ms) | worst (ms) |
 |---|---|---|---|---|
@@ -55,17 +55,17 @@ Bad content is refused at load with the key at fault (checked by hand: unknown k
 `mise run check` passes. Commits: content loader, sim and bench.
 
 ## Harvest
-- [ ] learning: performance, language. pomar `--release` keeps bounds, overflow, divide and conversion checks, which cost 10 to 13 percent of a tick of this scalar sim code against `--unchecked` on deb19; the C it generates is plain scalar (vectorisation not inspected), about 3 ns of steer time per grid candidate.
-- [ ] learning: performance, our design. The grid's `cell_size` and `retarget_ticks`, both content, move the tick more than the language does: 4 m cells take the crush from 3.7 to 6.4 ms p99 at 1 thread and retargeting every tick to 4.4 ms. Content validation only guards the lower bound; the crush bench guards the rest.
-- [ ] learning: performance, language and library. Fork-join over `std/thread` (persistent workers, a one-slot `Channel` each to wake them, a `WaitGroup` of pieces to join, an `AtomicInt` cursor over 64-agent pieces) needs no job system and gives 2.6x to 3.4x at 4 threads on the crush; the serial grid build bounds it. Ticks of 5 to 7 ms seen at 4 threads on a few runs are most likely OS scheduling (a channel wait is a futex wait); our first runner also waited for every worker to wake, which made such a delay the tick's, and now waits for pieces instead (our design).
-- [ ] learning: correctness, language and library. The same binary gives bit-equal end state at 1 and 4 threads, and on an i7-11700KF and an i5-7500 with glibc 2.41 at 300, 600, 900 and 3,600 ticks, with f32 sin, cos and atan2 from libm in the formation step. Windows (MSVC) and a different glibc are untested and are what a replay or lockstep would have to prove before trusting it.
-- [ ] learning: friction, language. Threads: a worker takes `mut worker: Worker` to read `*mut` pointers out of its argument, `let own` is needed for an Array of Threads, and a pointer to the caller's local world is accepted at spawn; each took one compile round. Imports without a leading dot resolve from the project root, so `import "content"` inside `core/battle` found the root `content/` folder and had to be `"./content"`.
-- [ ] learning: friction, language. std/json gives a parsed tree and no schema, so strict loading (every key asked for, unknown keys refused, ranges, names) is ours: `core/content/reader.pmr`, about 170 lines, shaped after darg-pomar's.
-- [ ] decision: the sim runs on f32 SoA arrays with a double-buffered position and velocity, serial march, grid and resolve phases and a parallel steer phase, so outcomes do not depend on the thread count.
-- [ ] decision: the sim reads no clock; benches time phases through a block `tick` calls after each phase.
-- [ ] backlog: a cheaper idle target search (skip it while no enemy formation is within acquire range plus formation extent), and a parallel or sparser grid build (32,000 cells zeroed and summed a tick on the gate field), if a richer sim eats the headroom.
-- [ ] backlog: a determinism check beyond the digest at the end: a per-tick digest compared between two runs, and a Windows run, before netcode relies on replay.
-- [ ] process: a gate scenario must keep most agents in contact for the whole run (the first `bench` flattered: marching and thin contact), and a fixed tick count must cover the dense part of the fight, not the empty end of it.
+- [x] learning: performance, language. pomar `--release` keeps bounds, overflow, divide and conversion checks, which cost 10 to 13 percent of a tick of this scalar sim code against `--unchecked` on deb19; the C it generates is plain scalar (vectorisation not inspected), about 3 ns of steer time per grid candidate.
+- [x] learning: performance, our design. The grid's `cell_size` and `retarget_ticks`, both content, move the tick more than the language does: 4 m cells take the crush from 3.7 to 6.4 ms p99 at 1 thread and retargeting every tick to 4.4 ms. Content validation only guards the lower bound; the crush bench guards the rest.
+- [x] learning: performance, language and library. Fork-join over `std/thread` (persistent workers, a one-slot `Channel` each to wake them, a `WaitGroup` of pieces to join, an `AtomicInt` cursor over 64-agent pieces) needs no job system and gives 2.6x to 3.4x at 4 threads on the crush; the serial grid build bounds it. Ticks of 5 to 7 ms seen at 4 threads on a few runs are most likely OS scheduling (a channel wait is a futex wait); our first runner also waited for every worker to wake, which made such a delay the tick's, and now waits for pieces instead (our design).
+- [x] learning: correctness, language and library. The same binary gives bit-equal end state at 1 and 4 threads, and on an i7-11700KF and an i5-7500 with glibc 2.41 at 300, 600, 900 and 3,600 ticks, with f32 sin, cos and atan2 from libm in the formation step. Windows (MSVC) and a different glibc are untested and are what a replay or lockstep would have to prove before trusting it.
+- [x] learning: friction, language. Threads: a worker takes `mut worker: Worker` to read `*mut` pointers out of its argument, `let own` is needed for an Array of Threads, and a pointer to the caller's local world is accepted at spawn; each took one compile round. Imports without a leading dot resolve from the project root, so `import "content"` inside `core/battle` found the root `content/` folder and had to be `"./content"`.
+- [x] learning: friction, language. std/json gives a parsed tree and no schema, so strict loading (every key asked for, unknown keys refused, ranges, names) is ours: `core/content/reader.pmr`, about 170 lines, shaped after darg-pomar's.
+- [x] decision: the sim runs on f32 SoA arrays with a double-buffered position and velocity, serial march, grid and resolve phases and a parallel steer phase, so outcomes do not depend on the thread count.
+- [x] decision: the sim reads no clock; benches time phases through a block `tick` calls after each phase.
+- [x] backlog: a cheaper idle target search (skip it while no enemy formation is within acquire range plus formation extent), and a parallel or sparser grid build (32,000 cells zeroed and summed a tick on the gate field), if a richer sim eats the headroom.
+- [x] backlog: a determinism check beyond the digest at the end: a per-tick digest compared between two runs, and a Windows run, before netcode relies on replay.
+- [x] process: a gate scenario must keep most agents in contact for the whole run (the first `bench` flattered: marching and thin contact), and a fixed tick count must cover the dense part of the fight, not the empty end of it.
 
 ## Log
 - 2026-12-19 initialized
@@ -73,3 +73,5 @@ Bad content is refused at load with the key at fault (checked by hand: unknown k
 - 2026-12-19 content loader, sim phases, fork-join runner and the bench written; first numbers on gpc21
 - 2026-12-19 measured on deb19 at 1 and 4 threads; gate met
 - 2026-12-19 review fixes: blows consumed each tick, gate judged on crush, runner waits for pieces, content checks for reach and formation extent; re-measured on deb19
+- 2026-12-19 harvested into learnings, one decision and two backlog items; reviewer's low findings folded in
+- 2026-12-19 phase execute → finalize
