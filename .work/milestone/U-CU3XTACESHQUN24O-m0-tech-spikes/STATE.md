@@ -1,4 +1,5 @@
 ---
+awaiting: owner
 phase: execute
 parent: U-JM45EQVSSFFE54JJ
 owner:
@@ -26,8 +27,7 @@ Out: The game's design, real content and art, and anything not needed to judge t
 The language is provisional and the gates are the owner's. Spike code may be thrown away at the gate, so the spikes keep no tests that pin it (D-D4FZG3W2Q7WUFBOS): they use one-off runs recorded as evidence, and periodic benches. The time box is tight if the owner's targets, deb19 ssh access and a Windows host are not in place in the first week; then the integration wave is cut, in the order s-net, s-windows, and not the rules spike.
 
 ## Next
-<!-- The cursor of the unit being worked: what is about to happen, and for a held unit the reason first.
-     Rewrite it freely. A unit with open children keeps none: its present is its children. -->
+Awaiting the owner's M0 exit call (keep pomar or move to Rust) and the upstream asks on the sheet drive-calls/2026-12-19e/drive-calls.ask.json on the dert shelf; then finalize s-evaluation and the milestone
 
 ## Evidence
 <!-- Proof against success_criteria: test runs, commits, measurements. -->
