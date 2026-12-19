@@ -42,3 +42,4 @@ Coder subagent works the spike on a worktree branch
 ## Log
 - 2026-12-19 initialized
 - 2026-12-19 phase initialize → execute
+- 2026-12-19 core/content/reader gains the reads the render needs
