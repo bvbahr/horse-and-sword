@@ -6,9 +6,9 @@ owner:
   - claude
 created: 2026-12-19
 success_criteria:
-  - "The sim's state hash after N ticks on Windows matches Linux, as a one-off run recorded in Evidence"
-  - "The client draws a frame on Windows and someone looks at it; on the deb19 VM, which has only OpenGL 1.1, this needs Mesa's software renderer (llvmpipe's opengl32.dll beside the client), the sim is checked headless, and rendering on real Windows drivers is out of scope"
-  - "The Windows host is the one the owner names in D-… (pending)"
+  - "The sim's state hash after N ticks on Windows matches Linux, as a one-off run recorded in Evidence; the runner's CPU differs from deb19's, so a mismatch may come from the compiler or the CPU"
+  - "The client draws a frame on a hosted Windows CI runner, which has no GPU, through Mesa's software renderer (llvmpipe's opengl32.dll beside the client), and someone looks at it; rendering on real Windows drivers is out of scope"
+  - "The checks run on a hosted CI runner (GitHub Actions), periodically and not on every merge, and can be run on demand on a real Windows machine of the owner's friend (D-SI2UIL3H3IARI4KM)"
   - "Any failure is attributed to the language, a library or our design"
   - "Findings are recorded as learnings on the evaluation dimensions (toolchain, friction, FFI, correctness, performance), each attributed to the language, a library or our design"
 ---
@@ -23,7 +23,7 @@ In: Running the skeleton's successors (sim and client) on Windows.
 Out: A Windows installer, packaging and macOS.
 
 ## Context & constraints
-No named host runs Windows yet. The skeleton already builds for Windows in s-toolchain, so this slice's risk is runtime behaviour.
+The Windows host is a hosted CI runner (D-SI2UIL3H3IARI4KM); the owner's headless Windows machine, without ssh yet, is a possible later host. The skeleton already builds for Windows in s-toolchain, so this slice's risk is runtime behaviour.
 
 ## Next
 <!-- The cursor of the unit being worked: what is about to happen, and for a held unit the reason first.
@@ -39,7 +39,7 @@ No named host runs Windows yet. The skeleton already builds for Windows in s-too
      - [ ] backlog: …    → record backlog
      - [ ] process: …    → retrospective (change the process, or drop it)
 -->
-- [ ] decision: the owner names the Windows host (pending)
+- [x] decision: the owner names the Windows host (set in D-SI2UIL3H3IARI4KM)
 
 ## Log
 - 2026-12-19 initialized

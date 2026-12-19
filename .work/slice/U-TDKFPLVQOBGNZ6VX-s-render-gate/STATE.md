@@ -8,7 +8,7 @@ created: 2026-12-19
 success_criteria:
   - "5,000 agents render at 1920x1080 on gpc21 under the quiet-host runner at 60 fps with p99 at least 30 fps, host server and client together, along the scripted camera path of s-battle-render"
   - "The loopback encode cost is reported separately"
-  - "turd1 is checked by hand at lower settings, with no gate, and the result recorded in Evidence"
+  - "The owner checks turd1 by hand with 1,000 agents at 1920x1080, single player (host and client on turd1), aiming at 60 fps with p99 above 30, with no gate, and the result is recorded in Evidence (D-SI2UIL3H3IARI4KM)"
   - "Findings are recorded as learnings on the evaluation dimensions (toolchain, friction, FFI, correctness, performance), each attributed to the language, a library or our design"
 ---
 

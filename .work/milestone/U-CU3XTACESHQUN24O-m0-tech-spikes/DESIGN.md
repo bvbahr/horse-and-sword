@@ -15,5 +15,5 @@ Racing pomar against Rust on the same spikes would give a direct comparison at t
 
 ## Risks & open questions
 - The bench hosts, their load and gpc21's held VRAM make numbers noisy; the quiet-host runner voids noisy runs.
-- The owner has not yet set the netcode bandwidth and latency targets, the campaign size and tick budget, or named a Windows host; the slices that need them say "pending".
+- The CI runner has a different CPU from deb19 and no GPU, so cross-platform hash mismatches are not attributable to the compiler alone and Windows rendering is only a does-it-draw check.
 - Siege navigation and avatar melee latency are left to a later milestone.

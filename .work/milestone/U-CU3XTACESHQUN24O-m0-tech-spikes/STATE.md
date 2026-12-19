@@ -39,9 +39,9 @@ The language is provisional and the gates are the owner's. Spike code may be thr
      - [ ] backlog: …    → record backlog
      - [ ] process: …    → retrospective (change the process, or drop it)
 -->
-- [ ] decision: the owner sets the s-net bandwidth per player (pending)
-- [ ] decision: the owner sets the campaign size and daily-tick budget (pending)
-- [ ] decision: the owner sets the rules evaluator throughput (pending)
-- [ ] decision: the owner names the Windows host (pending)
+- [x] decision: the owner sets the s-net bandwidth per player (set in D-SI2UIL3H3IARI4KM)
+- [x] decision: the owner sets the campaign size and daily-tick budget (set in D-SI2UIL3H3IARI4KM)
+- [x] decision: the owner sets the rules evaluator throughput (set in D-SI2UIL3H3IARI4KM)
+- [x] decision: the owner names the Windows host (set in D-SI2UIL3H3IARI4KM)
 - [ ] backlog: siege navigation (walls, gates, ladders) and avatar melee latency, as a later milestone
 - [ ] learning: whether pomar's threading ergonomics need a job system for the battle sim
