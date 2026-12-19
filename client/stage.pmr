@@ -1,0 +1,153 @@
+// The frame loop: each frame the feed places the agents, the rig poses them, and the renderer draws them along
+// the scenario's camera path. The same loop is watched, measured and photographed; only its clock and what it
+// keeps of each frame differ.
+import "std/log"
+import "std/os"
+import "std/time"
+import "std/vecmath"
+import "vendor/gl"
+import "vendor/sdl3"
+import "vendor/stb/image_write"
+import "./battle_view"
+import "./bench"
+import "./camera_path"
+import "./pose"
+import "./render"
+
+// What the loop is for: to be watched in real time, to be measured, or to be photographed.
+pub enum Mode {
+    Play,
+    Bench,
+    Shots { dir: Str, every_s: f32 },
+}
+
+// How the path's time moves on. A feed that runs on its own clock, as a host does, is drawn in real time, so the
+// frame rate decides how many frames there are; any other is drawn at fixed steps, so every run draws the same
+// frames, unless it is watched.
+pub enum Pace {
+    Fixed,
+    Real,
+}
+
+pub error ShowError = render::RenderError | image_write::SaveError
+
+// What the loop draws with. The caller owns all of it.
+pub struct Stage {
+    pub view:     *mut sdl3::GlWindow,
+    pub renderer: *mut render::Renderer,
+    pub rig:      *pose::Rig,
+    pub path:     *camera_path::CameraPath,
+    pub mode:     Mode,
+    pub detail:   pose::Detail,
+    pub frames:   int,                   // the most frames to draw, 0 for no limit
+    pub least_s:  f64,                   // the shortest a frame may be, as a display's refresh holds it; 0 for none
+    pub keep:     *mut mem::Allocator,   // for the run
+    pub scratch:  *mut mem::Arena,       // for one frame's passing needs
+}
+
+// The time one fixed step advances the battle and the camera: a 60 Hz display's frame.
+let STEP_S: f32 = 1.0 / 60.0
+
+// Runs the path once (or, when watched, until the player quits), and returns a bench's samples. `feed` writes the
+// views of the agents as of a time on the path and says how many it wrote, or none once it has nothing more to
+// give. `agents` is the most it writes.
+#alloc pub fn show(stage: *mut Stage, pace: Pace, agents: int, feed: #block(at_s: f32, out: []mut battle_view::AgentView) -> ?int) -> Array[bench::Sample] | ShowError {
+    let path = stage.path
+    let mode = stage.mode
+    let mut views  = Array[battle_view::AgentView].with_len(mut stage.keep, agents)
+    let mut placed = Array[pose::Instance].with_len(mut stage.keep, agents * stage.rig.most_blocks)
+    let steps = 1 + int(round(path.duration_s() / STEP_S))   // the fixed steps that run the path once, both ends held
+    let mut samples = Array[bench::Sample].with_cap(mut stage.keep, steps)
+    let aspect  = f32(stage.renderer.width) / f32(stage.renderer.height)
+    let watched = mode as Mode.Play
+    let fixed   = (pace == Pace.Fixed) and not watched
+    let started = time::Instant.now()
+    let mut drawn                      = 0
+    let mut last_start: ?time::Instant = none
+    let mut last_bookkeeping           = time::Duration.from_nanos(0)
+    let mut next_shot: f32             = 0.0
+    while sdl3::poll(mut stage.view) and ((stage.frames == 0) or (drawn < stage.frames)) {
+        if fixed and drawn == steps then break
+        let elapsed_s = f32(started.elapsed().secs())
+        if not fixed and not watched and elapsed_s > path.duration_s() then break
+        let at_s = if fixed {
+            f32(drawn) * STEP_S
+        } else if watched {
+            fmod(elapsed_s, path.duration_s())
+        } else {
+            elapsed_s
+        }
+        let frame_start = time::Instant.now()
+        if let previous = last_start and (mode as Mode.Bench) {
+            set samples[samples.len() - 1].frame_ns = #cast(u64, ((frame_start - previous) - last_bookkeeping).nanos())
+        }
+        set last_start = frame_start
+
+        let camera_view = path.view_at(at_s)
+        let camera      = render::Camera.looking(camera_view.eye, camera_view.target, path.fov, aspect, path.near_m, path.far_m)
+        let count       = feed(at_s, mut views.slice(0, views.len())) orelse break
+        let shown       = views.slice(0, count)
+        let fed         = time::Instant.now()
+        let posed       = stage.rig.pose(shown, camera.eye, stage.detail, mut placed.slice(0, placed.len()))
+        let posed_at    = time::Instant.now()
+        #alloc stage.renderer.upload(placed.slice(0, posed.blocks))
+        let uploaded  = time::Instant.now()
+        let late_gpu  = mut stage.renderer.draw(camera, posed.blocks)
+        let submitted = time::Instant.now()
+        if drawn == 0 {
+            render::gl_errors("drawing the first frame") orelse return
+        }
+
+        if mode as Mode.{
+            Play  => {}
+            Bench => {
+                if let nanos = late_gpu {
+                    set samples[samples.len() - render::GPU_LAG].gpu_ns = nanos
+                }
+                mut samples.push(mut stage.keep, bench::Sample(
+                    at_s        = at_s,
+                    frame_ns    = 0,
+                    feed_ns     = #cast(u64, (fed - frame_start).nanos()),
+                    pose_ns     = #cast(u64, (posed_at - fed).nanos()),
+                    upload_ns   = #cast(u64, (uploaded - posed_at).nanos()),
+                    submit_ns   = #cast(u64, (submitted - uploaded).nanos()),
+                    gpu_ns      = 0,
+                    posed       = posed,
+                    agents_seen = shown.count_where({ agent =>
+                        render::sees(camera, vecmath::Vec3(agent.x, 0.0, agent.z))
+                    }),
+                ))
+            }
+            Shots => {
+                if at_s >= next_shot {
+                    let mut frame = mut stage.scratch.allocator()
+                    let pixels = gl::read_rgb(&mut frame, stage.renderer.width, stage.renderer.height)
+                    let file   = fmt(&mut frame, "${mode.dir}/shot-${Fixed.from(at_s, 1)}s.png")
+                    #alloc image_write::write_png(&mut frame, file, stage.renderer.width, stage.renderer.height, 3, pixels) orelse return
+                    log::info("saved ${file}")
+                    mut stage.scratch.free_all()
+                    set next_shot += mode.every_s
+                }
+            }
+        }
+        set last_bookkeeping = time::Instant.now() - submitted
+        sdl3::swap(stage.view)
+        let spent = frame_start.elapsed().secs()
+        if spent < stage.least_s {
+            os::sleep(stage.least_s - spent)
+        }
+        set drawn += 1
+    }
+
+    if mode as Mode.Bench {
+        let late = mut stage.renderer.drain(mut stage.keep)
+        for back, nanos in late {
+            set samples[samples.len() - late.len() + back].gpu_ns = nanos
+        }
+        // the last frame has no next start to end it
+        if samples.len() > 0 {
+            mut samples.pop()
+        }
+    }
+    return samples
+}

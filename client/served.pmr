@@ -1,0 +1,273 @@
+// The battle as a host sends it: the client's end of the snapshot model (D-HIF5COZLUTITDA4D). It takes in the
+// snapshots, confirms them so the host can send deltas, and places each agent where the snapshots put it as of
+// interpolation_ms behind the host's clock, as the view clock keeps it: between the two states either side of that moment, or carried on
+// by its velocity from the newer when the next has not come, as a far block's often has not. The client knows
+// nothing of the battle but what arrives and the roster: which side and unit each agent is, which the content both
+// ends hold says.
+import "std/time"
+import "../core/battle/content" as battle_content
+import "../core/battle/world"
+import "../core/net/content" as net_content
+import "../core/net/predict"
+import "../core/net/snapshot"
+import "../core/net/udp"
+import "../core/net/uplink"
+import "./battle_view"
+import "./units"
+import "./view_clock"
+
+// The most bytes a snapshot datagram may hold; net.json's wire.datagram_bytes is refused above it.
+let RECEIVE_BYTES = 65536
+
+// Who an agent is, which never changes in a battle.
+struct Member {
+    side:     int,   // which of the sides the renderer paints
+    standing: int,   // which of bodies::Bodies.kinds it is drawn as alive
+    fallen:   int,   // and dead
+}
+
+// What the client keeps of an agent from frame to frame, for its gait and its heading.
+struct Motion {
+    heading:     f32,
+    travelled_m: f32,
+    placed:      bool,   // whether it has been drawn, at (x, z)
+    x:           f32,
+    z:           f32,
+}
+
+// What one frame's intake cost.
+pub struct Intake {
+    pub agents:    int,   // views written
+    pub decode_ns: u64,   // decoding the datagrams that arrived
+}
+
+pub own struct Served {
+    socket:          own udp::Socket,
+    host:            udp::Peer,
+    states:          snapshot::Client,
+    tick_hz:         f64,
+    extrapolation_s: f64,
+    centre_x:        f32,             // the field's middle, drawn at the origin
+    centre_z:        f32,
+    turn_above_mps:  f32,
+    roster:          Array[Member],
+    motion:          Array[Motion],
+    pub view:        view_clock::ViewClock,
+    heard:           time::Instant,   // when the host last sent anything
+    newest:          int,             // the newest tick a snapshot has brought, 0 before the first
+    buf:             Array[u8],
+    pending_tick:    int,             // the snapshot whose datagrams are being decoded
+    pending_ns:      u64,
+    pub decode_ns:   Array[u64],      // per snapshot, the decoding of all its datagrams
+}
+
+// Joins the host listening on `port` of the loopback for the battle of `battle`, whose sides are painted as
+// `painted` says, and whose units are drawn as `drawn` says.
+pub fn Served.join(
+    allocator: *mut mem::Allocator,
+    port:      int,
+    battle:    *battle_content::Content,
+    net:       *net_content::Net,
+    painted:   []int,
+    drawn:     *units::Units,
+) -> own Served | udp::SocketFailed {
+    let own socket = udp::Socket.open(mut allocator, udp::LOOPBACK, 0) orelse return
+    let host = udp::Peer(address = udp::LOOPBACK, port = port)
+    // The roster comes from the content both ends hold: the agents of a battle are laid out the same everywhere.
+    let laid_out = world::World.spawn(mut allocator, battle)
+    let mut roster = Array[Member].with_cap(mut allocator, laid_out.count)
+    let mut motion = Array[Motion].with_cap(mut allocator, laid_out.count)
+    for agent in 0..laid_out.count {
+        let dress     = drawn.dress[int(laid_out.kind[agent])]
+        let formation = laid_out.formations[laid_out.formation[agent]]
+        mut roster.push(mut allocator, Member(side = painted[int(laid_out.side[agent])], standing = dress.standing, fallen = dress.fallen))
+        mut motion.push(mut allocator, Motion(heading = facing(formation.dir_x, formation.dir_y), travelled_m = 0.0, placed = false, x = 0.0, z = 0.0))
+    }
+    let own served = Served(
+        socket          = own socket,
+        host            = host,
+        states          = snapshot::Client.make(mut allocator, net, laid_out.count, laid_out.tuning.tick_hz),
+        tick_hz         = f64(laid_out.tuning.tick_hz),
+        extrapolation_s = f64(net.snapshot.extrapolation_ms) / 1000.0,
+        centre_x        = laid_out.width * 0.5,
+        centre_z        = laid_out.height * 0.5,
+        turn_above_mps  = drawn.turn_above_mps,
+        roster          = roster,
+        motion          = motion,
+        view            = view_clock::ViewClock.make(mut allocator, &net.snapshot),
+        heard           = time::Instant.now(),
+        newest          = 0,
+        buf             = Array[u8].with_len(mut allocator, RECEIVE_BYTES),
+        pending_tick    = 0,
+        pending_ns      = 0,
+        decode_ns       = Array[u64].with_cap(mut allocator, 4096),
+    )
+    // Saying anything takes a seat.
+    served.say(mut allocator, Array[uplink::Ack].with_len(mut allocator, 0)) orelse err {
+        close(own served)
+        return err
+    }
+    return own served
+}
+
+pub fn close(served: own Served) {
+    udp::close(own served.socket)
+}
+
+// How many agents the battle has.
+pub fn agents(served: *Served) -> int {
+    return served.roster.len()
+}
+
+// How long the host has been silent, in seconds.
+pub fn silent_s(served: *Served) -> f64 {
+    return served.heard.elapsed().secs()
+}
+
+// Takes in what has arrived, confirms it, and writes the view of every agent known as of now into `out`, in a
+// fixed order. `keep` is for what the client holds from frame to frame; `frame` for this frame's work.
+pub fn take(
+    served:  *mut Served,
+    keep:    *mut mem::Allocator,
+    frame:   *mut mem::Allocator,
+    mut out: []mut battle_view::AgentView,
+) -> Intake | udp::SocketFailed {
+    let decode_ns = mut served.receive(mut keep) orelse return
+    let acks      = mut served.states.take_acks(mut frame)
+    if acks.len() > 0 {
+        served.say(mut frame, acks) orelse return
+    }
+    if served.newest == 0 {
+        return Intake(agents = 0, decode_ns = decode_ns)
+    }
+    let seen_at = mut served.view.now_s(mut keep) * served.tick_hz
+    let mut count = 0
+    for block in 0..served.states.blocks() {
+        let span = bracket(&served.states, block, seen_at, served.newest)
+        if span.before == 0 and span.after == 0 {
+            continue
+        }
+        let agents = served.states.agents_of(block)
+        for agent in agents.first..agents.last {
+            set out[count] = mut served.view(agent, span, seen_at)
+            set count += 1
+        }
+    }
+    return Intake(agents = count, decode_ns = decode_ns)
+}
+
+// Takes every datagram waiting, and says how long decoding them took.
+fn receive(served: *mut Served, keep: *mut mem::Allocator) -> u64 | udp::SocketFailed {
+    let mut spent: u64 = 0
+    loop {
+        let received = udp::receive(&served.socket, mut keep, mut served.buf.slice(0, served.buf.len())) orelse return
+        let taken        = received orelse return spent
+        let started      = time::Instant.now()
+        set served.heard = started
+        let arrival      = mut served.states.receive(mut keep, served.buf.slice(0, taken.count))
+        let decoded      = #cast(u64, started.elapsed().nanos())
+        set spent += decoded
+        let tick = (arrival orelse continue).tick
+        if tick != served.pending_tick {
+            if served.pending_tick != 0 {
+                mut served.decode_ns.push(mut keep, served.pending_ns)
+            }
+            set served.pending_tick = tick
+            set served.pending_ns   = 0
+        }
+        set served.pending_ns += decoded
+        if tick > served.newest {
+            set served.newest = tick
+            mut served.view.heard(f64(tick) / served.tick_hz)
+        }
+    }
+}
+
+fn say(served: *Served, allocator: *mut mem::Allocator, acks: Array[uplink::Ack]) -> Nothing | udp::SocketFailed {
+    let command = uplink::Command(newest = 0, steers = Array[predict::Steer].with_len(mut allocator, 0), orders = Array[uplink::Order].with_len(mut allocator, 0), acks = acks, turn_ack = 0)
+    let bytes   = uplink::encode(&command, mut allocator)
+    udp::send(&served.socket, mut allocator, served.host, bytes.slice(0, bytes.len())) orelse return
+}
+
+// Where in the snapshots a block is seen at `seen_at`: the newest tick held at or before it and the oldest held
+// after it, each 0 for none.
+struct Span {
+    before: int,
+    after:  int,
+}
+
+fn bracket(states: *snapshot::Client, block: int, seen_at: f64, newest: int) -> Span {
+    let at = int(floor(seen_at))
+    let mut before = 0
+    let mut after  = 0
+    let mut tick   = min(at, newest)
+    while tick > max(newest - states.depth(), 0) {
+        if states.holds_block(tick, block) {
+            set before = tick
+            break
+        }
+        set tick -= 1
+    }
+    for later in (at + 1)..=newest {
+        if states.holds_block(later, block) {
+            set after = later
+            break
+        }
+    }
+    return Span(before = before, after = after)
+}
+
+// The view of `agent` at `seen_at`, which also moves its gait and its heading on.
+fn view(served: *mut Served, agent: int, span: Span, seen_at: f64) -> battle_view::AgentView {
+    let states = &served.states
+    let state  = if span.before == 0 {
+        // the battle's first state still lies ahead: it is shown as it will be
+        states.held(span.after, agent)
+    } else if span.after == 0 {
+        let from  = states.held(span.before, agent)
+        let ahead = f32(min((seen_at - f64(span.before)) / served.tick_hz, served.extrapolation_s))
+        snapshot::Held(x = from.x + (from.vel_x * ahead), y = from.y + (from.vel_y * ahead), vel_x = from.vel_x, vel_y = from.vel_y, health = from.health)
+    } else {
+        let from  = states.held(span.before, agent)
+        let until = states.held(span.after, agent)
+        let part  = f32((seen_at - f64(span.before)) / f64(span.after - span.before))
+        snapshot::Held(
+            x      = from.x + ((until.x - from.x) * part),
+            y      = from.y + ((until.y - from.y) * part),
+            vel_x  = from.vel_x + ((until.vel_x - from.vel_x) * part),
+            vel_y  = from.vel_y + ((until.vel_y - from.vel_y) * part),
+            health = from.health,
+        )
+    }
+    let member = served.roster[agent]
+    let mut motion = &mut served.motion[agent]
+    let x     = state.x - served.centre_x
+    let z     = state.y - served.centre_z
+    let speed = sqrt((state.vel_x * state.vel_x) + (state.vel_y * state.vel_y))
+    let alive = state.health > 0.0
+    if motion.placed {
+        let dx = x - motion.x
+        let dz = z - motion.z
+        set motion.travelled_m += sqrt((dx * dx) + (dz * dz))
+    }
+    set motion.placed = true
+    set motion.x      = x
+    set motion.z      = z
+    if alive and speed > served.turn_above_mps {
+        set motion.heading = facing(state.vel_x, state.vel_y)
+    }
+    return battle_view::AgentView(
+        x           = x,
+        z           = z,
+        heading     = motion.heading,
+        travelled_m = motion.travelled_m,
+        speed_mps   = if alive then speed else 0.0,
+        kind        = if alive then member.standing else member.fallen,
+        side        = member.side,
+    )
+}
+
+// The heading of a view that faces along (x, y) on the field: the field's y runs along the view's z.
+fn facing(x: f32, y: f32) -> f32 {
+    return atan2(x, y)
+}
