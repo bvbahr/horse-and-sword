@@ -22,11 +22,13 @@ Shelf studies and review only. No game assets, rendering changes or commitment t
 Coordinate through the project shelf, separate from M0 and the gear worktree. Original art; owner decides direction. The notebook links evidence, not implementation details.
 
 ## Next
-Await owner feedback on heraldry/marks.ask.json before choosing the next comparison. No faction or generator rules adopted.
+Await the kin sheet: which layouts to pursue and whether paired emblems can simplify without changing identity.
 
 ## Evidence
 <!-- Proof against success_criteria: test runs, commits, measurements. -->
 - Shelf c30cf10: verified the visual notebook links and checked the heraldry marks sheet. Three emblems shown plain, counterchanged and bordered, including 24 and 16 pixel reductions.
+- Owner favoured plain and bordered marks for further study, asked to try two icons in each diagonal zone, and chose one family with three companies.
+- Shelf 7f03ef6: inspected three company badges across plain, single and paired layouts, with stitched standards. The working grammar distinguishes study hypotheses from owner decisions.
 
 ## Harvest
 <!-- Candidates found along the way. Finalize promotes or drops every unchecked item:
