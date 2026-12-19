@@ -42,3 +42,4 @@ Starts once s-battle-render and s-render-gate have closed, since it is drawn fro
 ## Log
 - 2026-12-19 initialized
 - 2026-12-19 rescoped slice/s-evaluation → slice/s-evaluation (parent U-X2R623NFC4KSJKA2 → U-CU3XTACESHQUN24O)
+- 2026-12-19 owner: asked about C3 as a fallback and kept Rust as the only comparison
