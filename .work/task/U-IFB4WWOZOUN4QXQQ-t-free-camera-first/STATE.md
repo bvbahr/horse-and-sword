@@ -21,7 +21,7 @@ In: the host's default stance after a fall (fly, not take); the take/leave key b
 Out: choosing which soldier (pick-soldier, later); changing take_over_s; free camera controls
 
 ## Context & constraints
-t-fall-prompt (closed, 8ad398f) added the prompt; s-spectate's take-over and Tab toggle are in main (D-RB4TO5AOHJ4AFRBW: a fallen avatar keeps ordering, then takes over a soldier). The owner: 'free-camera-first', comment 'But let's make it F4 to gain control'. Read as: one key, F4, takes a soldier and gives it back; Tab no longer bound to it. Protocol/save version 6: bump only if the wire or save changes.
+t-fall-prompt (closed, 8ad398f) added the prompt; s-spectate's take-over and Tab toggle are in main (D-RB4TO5AOHJ4AFRBW: a fallen avatar keeps ordering, then takes over a soldier). The owner: 'free-camera-first', comment 'But let's make it F4 to gain control'. The owner confirmed (2026-12-20): F4 toggles both ways, taking a soldier and giving it back; Tab no longer does. Protocol/save version 6: bump only if the wire or save changes.
 
 
 ## Next
