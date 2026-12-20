@@ -34,7 +34,7 @@ Review, then t-chop-thrust-bodies.
 - Pitch aims, no direction keys: client/controls.pmr `read` takes the aim client/main.pmr `Driving.aim` gets from the chase's pitch (`melee::aim_at`); `guard` array removed from content/render/controls.json (now `guard_button: 3`) and the guard rows from content/render/card.json.
 - Wind-up 300 ms: melee.json `wind_up_ms`. A guard is held while the guard button is: `Controls.guard` is some only then and the client lowers it each frame; core/net/room_test.pmr `test_a_guard_drops_when_the_player_lets_go` (client Fighter and host judge agree).
 - Soldiers: `see_chance` (0.35) in melee.json; `melee::pick` strikes the open aim by it; core/battle/melee_test.pmr `test_a_soldier_reads_the_guard_it_faces_by_its_chance` (chance 1: always the open aim; chance 0: both aims; an axe facing a high guard chops). Agents still turn their own guard by `read_chance` as before. Kill pace stays content (cooldowns, read_chance, see_chance, damage).
-- `mise run check` passes (hook on the commit: 38 core tests, 19 client tests, fmt, lints); `mise run smoke` passes (an avatar's 8 blows: 4 hit, 4 stopped; blows at avatars judged); `mise run save:resume`: 300 of 300 ticks equal and the saves the same 2145752 bytes at 1 and at 4 threads; `mise run net:hash`: 1 thread and 4 agree, tick 300 0xe7071fb841a47681, tick 600 0x75f840706e2cc576, tick 1200 0xa6bbf88244f0b8f1 (alive 5030). Handshake VERSION and save header VERSION are 8.
+- `mise run check:static` passes (hook on the commit: 39 core tests, 19 client tests, fmt, lints). `mise run check` fails at `check:records` only because of the stale ref client/controls.pmr#guarded in D-3U5QR3BGKJDHHMYP, which the coordinator supersedes. `mise run smoke` passes (an avatar's 8 blows: 3 hit, 5 stopped; blows at avatars judged); `mise run save:resume`: 300 of 300 ticks equal and the saves the same 2145752 bytes at 1 and at 4 threads; `mise run net:hash`: 1 thread and 4 agree, tick 300 0xe7071fb841a47681, tick 600 0x75f840706e2cc576, tick 1200 0xc47beb1dadc456c0 (alive 5030; it moved from 0xa6bbf88244f0b8f1 when soldiers facing no guard stopped always striking high); `mise run bench:melee` runs (629 blows at avatars shown, 0 over 200 ms). Handshake VERSION and save header VERSION are 8.
 
 ## Harvest
 <!-- Candidates found along the way. Finalize promotes or drops every unchecked item:
@@ -54,5 +54,6 @@ Review, then t-chop-thrust-bodies.
 
 ## Log
 - 2026-12-20 built the aims, weapons, pitch aiming, guard button and soldiers' reading; tests, check, smoke, net:hash, save:resume green
+- 2026-12-20 review round: restored blows at an unoffered aim are refused with a reason, `stops` cannot index a missing kind, soldiers facing no guard pick alike, melee tests on their own fixture, one way to seed, nits fixed
 - 2026-12-20 initialized
 - 2026-12-20 phase initialize → execute
