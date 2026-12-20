@@ -1,0 +1,368 @@
+// Directional melee between the players and the host, under D-FGZVB444O5T66XOK: a player's blow starts on their own
+// screen at once, and the host judges it against the battle as that screen showed it when the blade landed, with the
+// avatar where the player says it stood, within a bound; a blow at an avatar is judged against the guard its player
+// held at the tick it landed, at the first word from them that their screen has shown the landing, or `hold_ms` after
+// it at the most. Every blow is resolved by the sim's own rules (sim::defend and sim::land); only when, and with
+// which guard, differs.
+//
+// Upstream the events ride in every command (uplink::Fight), repeated until the host says it has them. Downstream the
+// host says, on the tick after it judges them and on every tick after until they are confirmed or old, its verdicts
+// on a player's blows and what became of the blows at their avatar, in a datagram of its own (`Down`); the wind-ups
+// and guards everyone sees ride in the snapshots.
+import "../battle/sim"
+import "../battle/world"
+import "./content"
+import "./rewind"
+import "./uplink"
+import "./wire"
+
+// The first byte of a fight datagram after its prefix, beside the other kinds handshake lists.
+pub let KIND_FIGHT = 6
+
+// How long the host repeats what became of a blow at an avatar, in ticks, so that a lost datagram costs the next one a
+// few bytes; the client takes each once.
+let REPEAT_TICKS = 4
+
+// What the host found of a blow.
+pub enum Fate { Hit, Blocked, Miss }
+
+fn Fate.of(code: int) -> ?Fate {
+    return if code < #enum_count(Fate) then some(Fate(code)) else none
+}
+
+// The host's word on a player's blow.
+pub struct Verdict {
+    pub id:   int,   // the blow's event
+    pub fate: Fate,
+}
+
+// What became of a blow at the avatar.
+pub struct Struck {
+    pub attacker: int,
+    pub land:     int,    // the tick it landed
+    pub fate:     Fate,   // Hit or Blocked
+}
+
+pub struct Down {
+    pub tick:      int,
+    pub event_ack: int,              // the newest event taken, with every one before it
+    pub verdicts:  Array[Verdict],   // not yet confirmed
+    pub struck:    Array[Struck],
+}
+
+// The most verdicts and blows at the avatar one datagram says: a player strikes a few times in a round trip, and an
+// avatar is struck by a few at once.
+let SAID_MOST = 255
+
+pub fn encode_down(down: *Down, allocator: *mut mem::Allocator) -> Array[u8] {
+    let mut out = Array[u8].with_cap(mut allocator, 16 + down.verdicts.len() * 3 + down.struck.len() * 9)
+    wire::put_u8(&mut out, mut allocator, KIND_FIGHT)
+    wire::put_u32(&mut out, mut allocator, down.tick)
+    wire::put_u16(&mut out, mut allocator, down.event_ack)
+    let verdicts = min(down.verdicts.len(), SAID_MOST)
+    wire::put_u8(&mut out, mut allocator, verdicts)
+    for verdict in down.verdicts.slice(0, verdicts) {
+        wire::put_u16(&mut out, mut allocator, verdict.id)
+        wire::put_u8(&mut out, mut allocator, int(verdict.fate))
+    }
+    let struck = min(down.struck.len(), SAID_MOST)
+    wire::put_u8(&mut out, mut allocator, struck)
+    for blow in down.struck.slice(0, struck) {
+        wire::put_u32(&mut out, mut allocator, blow.attacker)
+        wire::put_u32(&mut out, mut allocator, blow.land)
+        wire::put_u8(&mut out, mut allocator, int(blow.fate))
+    }
+    return out
+}
+
+// The fight datagram in `bytes`, or none if it is not one or is cut short.
+pub fn Down.decode(allocator: *mut mem::Allocator, bytes: []u8) -> ?Down {
+    let mut cursor = wire::Cursor(bytes)
+    if wire::get_u8(&mut cursor) != KIND_FIGHT {
+        return none
+    }
+    let tick          = wire::get_u32(&mut cursor)
+    let event_ack     = wire::get_u16(&mut cursor)
+    let verdict_count = wire::get_u8(&mut cursor)
+    let verdicts      = {
+        let mut read = Array[Verdict].with_cap(mut allocator, verdict_count)
+        for _ in 0..verdict_count {
+            let id   = wire::get_u16(&mut cursor)
+            let fate = Fate.of(wire::get_u8(&mut cursor)) orelse return none
+            mut read.push(mut allocator, Verdict(id = id, fate = fate))
+        }
+        read
+    }
+    let struck_count = wire::get_u8(&mut cursor)
+    let mut struck = Array[Struck].with_cap(mut allocator, struck_count)
+    for _ in 0..struck_count {
+        let attacker = wire::get_u32(&mut cursor)
+        let land     = wire::get_u32(&mut cursor)
+        let fate     = Fate.of(wire::get_u8(&mut cursor)) orelse return none
+        mut struck.push(mut allocator, Struck(attacker = attacker, land = land, fate = fate))
+    }
+    if cursor.failed {
+        return none
+    }
+    return Down(tick = tick, event_ack = event_ack, verdicts = verdicts, struck = struck)
+}
+
+// A guard a player held from `stamp` on.
+struct Mark {
+    stamp:     int,
+    direction: int,   // -1 for none
+}
+
+// A blow of a player's that the host has taken and judges when its battle reaches `land`.
+struct Pending {
+    id:        int,
+    direction: int,
+    land:      int,
+    x:         f32,   // where the avatar stood on the player's screen
+    y:         f32,
+}
+
+// A blow at an avatar that has landed and waits for the guard its player held then to be known.
+struct Strike {
+    attacker:  int,
+    victim:    int,
+    direction: int,
+    land:      int,
+}
+
+// What became of a blow at an avatar, said since `tick`.
+struct Told {
+    struck: Struck,
+    tick:   int,
+}
+
+// What the host holds of a seat's fight is kept in arrays made once at their most, so a tick allocates nothing for
+// it: a player who says more than that, or is struck by more at once, loses the oldest. Each most is far beyond what
+// a player does in the time it is kept: a guard held a tick and turned the next, a blow each cooldown.
+let GUARDS_MOST   = 64
+let PENDING_MOST  = 8
+let VERDICTS_MOST = 32
+let STRIKES_MOST  = 64
+
+// Adds `item` to `list`, letting go its oldest when it is full.
+fn keep[T](list: *mut Array[T], item: T) {
+    if not mut list.try_push(item) {
+        let _ = mut list.remove_at(0)
+        let _ = mut list.try_push(item)
+    }
+}
+
+// What the host holds of the fight of one seat.
+struct Seat {
+    taken:    int,              // the newest event taken, with every one before it
+    seen:     int,              // the newest tick the player's screen has shown, as they last said
+    ready:    int,              // the first tick a blow of theirs may start at: the avatar's cooldown
+    owes:     bool,             // whether the player has said something the host has not answered yet
+    guards:   Array[Mark],      // in the order of their stamps
+    pending:  Array[Pending],
+    verdicts: Array[Verdict],   // not yet confirmed
+    strikes:  Array[Strike],
+    told:     Array[Told],
+}
+
+pub struct Judge {
+    history:    rewind::History,
+    seats:      Array[Seat],
+    hold_ticks: int,
+    rewind:     int,   // ticks
+    steps:      int,   // position steps a metre, as the players say where they stood
+    trust_m:    f32,
+}
+
+// A judge of the fight in `w` for `seats` players, each the player of the same number in `w`.
+pub fn Judge.make(allocator: *mut mem::Allocator, w: *world::World, net: *content::Net, seats: int) -> Judge {
+    let tick_hz    = w.tuning.tick_hz
+    let hold_ticks = (net.melee.hold_ms * tick_hz + 999) / 1000
+    let rewind     = (net.melee.rewind_ms * tick_hz + 999) / 1000
+    let mut made = Array[Seat].with_cap(mut allocator, seats)
+    for _ in 0..seats {
+        mut made.push(mut allocator, Seat.make(mut allocator))
+    }
+    return Judge(
+        history    = rewind::History.make(mut allocator, w, rewind + w.melee.wind_up_ticks + hold_ticks + 2),
+        seats      = made,
+        hold_ticks = hold_ticks,
+        rewind     = rewind,
+        steps      = net.wire.position_steps_per_m,
+        trust_m    = net.melee.trust_m,
+    )
+}
+
+fn Seat.make(allocator: *mut mem::Allocator) -> Seat {
+    return Seat(
+        taken    = 0,
+        seen     = 0,
+        ready    = 0,
+        owes     = false,
+        guards   = Array[Mark].with_cap(mut allocator, GUARDS_MOST),
+        pending  = Array[Pending].with_cap(mut allocator, PENDING_MOST),
+        verdicts = Array[Verdict].with_cap(mut allocator, VERDICTS_MOST),
+        strikes  = Array[Strike].with_cap(mut allocator, STRIKES_MOST),
+        told     = Array[Told].with_cap(mut allocator, STRIKES_MOST),
+    )
+}
+
+// Forgets the seat's fight, for a player who comes back as a client that numbers its events from 1.
+pub fn restart(judge: *mut Judge, seat: int) {
+    set judge.seats[seat].taken = 0
+    set judge.seats[seat].seen  = 0
+    mut judge.seats[seat].guards.clear()
+    mut judge.seats[seat].pending.clear()
+    mut judge.seats[seat].verdicts.clear()
+}
+
+// Takes in what the player of `seat`, whose avatar is `avatar`, says of the fight: each event once and in order. A
+// blow begins the avatar's wind-up, which everyone sees, and waits to be judged; a guard is held from the tick it was
+// raised at, and shown at once. What the player could not have done (a blow before the avatar is ready, or older than
+// the host rewinds) misses.
+pub fn hear(judge: *mut Judge, w: *mut world::World, seat: int, avatar: int, said: *uplink::Fight) {
+    let mut at = &mut judge.seats[seat]
+    set at.seen = clamp(said.seen, at.seen, w.tick)
+    mut at.verdicts.remove_where({ verdict => verdict.id <= said.verdict_ack })
+    let directions = w.melee.names.len()
+    for event in said.events {
+        if event.id != at.taken + 1 {
+            set at.owes = at.owes or event.id <= at.taken
+            continue
+        }
+        set at.taken = event.id
+        set at.owes  = true
+        let stamp    = clamp(event.stamp, 0, w.tick)
+        if event.blow {
+            let ready = event.direction >= 0 and event.direction < directions and stamp >= at.ready and (stamp >= w.tick - judge.rewind) and w.health[avatar] > 0.0
+            if not ready {
+                keep(&mut at.verdicts, Verdict(id = event.id, fate = Fate.Miss))
+                continue
+            }
+            let land     = stamp + w.melee.wind_up_ticks
+            set at.ready = stamp + w.units[int(w.kind[avatar])].cooldown_ticks
+            keep(&mut at.pending, Pending(id = event.id, direction = event.direction, land = land, x = wire::from_steps(event.x_steps, judge.steps), y = wire::from_steps(event.y_steps, judge.steps)))
+            set w.swing[avatar] = event.direction
+            set w.wind[avatar]  = max(land - w.tick, 0)
+        } else if event.direction >= -1 and event.direction < directions {
+            let last = if at.guards.len() > 0 then at.guards[at.guards.len() - 1].stamp else 0
+            keep(&mut at.guards, Mark(stamp = max(stamp, last), direction = event.direction))
+            set w.guard[avatar] = event.direction
+        }
+    }
+}
+
+// The newest event of the player of `seat` the host has taken, with every one before it.
+pub fn taken(judge: *Judge, seat: int) -> int {
+    return judge.seats[seat].taken
+}
+
+// The guard the player of `seat` held at `tick`, as far as they have said, -1 for none.
+fn guard_at(seat: *Seat, tick: int) -> int {
+    let mut held = -1
+    for mark in seat.guards {
+        if mark.stamp > tick {
+            break
+        }
+        set held = mark.direction
+    }
+    return held
+}
+
+// After the battle's tick: keeps it for rewinding, takes the blows that landed at avatars, and judges every blow whose
+// time has come. `local` is a seat the host's own machine plays, whose screen shows the battle as it is.
+pub fn judge(judge: *mut Judge, w: *mut world::World, avatars: []int, local: ?int) {
+    mut judge.history.record(w)
+    if let mine = local {
+        set judge.seats[mine].seen = w.tick
+    }
+    for blow in w.at_avatars.slice(0, w.at_avatars_count) {
+        let seat = w.player[blow.victim]
+        keep(&mut judge.seats[seat].strikes, Strike(attacker = blow.attacker, victim = blow.victim, direction = blow.swing, land = blow.tick))
+    }
+    for seat in 0..judge.seats.len() {
+        mut judge.judge_blows(mut w, seat, avatars[seat])
+        mut judge.judge_strikes(mut w, seat)
+        mut judge.seats[seat].told.remove_where({ told => told.tick + REPEAT_TICKS < w.tick })
+        forget_guards(&mut judge.seats[seat], judge.history.oldest())
+    }
+}
+
+// Judges the blows of the player of `seat` whose landing their screen showed at a tick the battle has reached: against
+// the nearest enemy in reach of where they say the avatar stood, where the enemies stood then, and the guard it held.
+fn judge_blows(judge: *mut Judge, w: *mut world::World, seat: int, avatar: int) {
+    let mut at = &mut judge.seats[seat]
+    for pending in at.pending {
+        if pending.land > w.tick {
+            continue
+        }
+        set at.owes = true
+        let fate    = if w.health[avatar] <= 0.0 {
+            Fate.Miss
+        } else {
+            let stood_x = judge.history.x_at(pending.land, avatar)
+            let stood_y = judge.history.y_at(pending.land, avatar)
+            let trusted = (pending.x - stood_x) * (pending.x - stood_x) + (pending.y - stood_y) * (pending.y - stood_y) <= judge.trust_m * judge.trust_m
+            let x       = if trusted then pending.x else stood_x
+            let y       = if trusted then pending.y else stood_y
+            let reach   = w.units[int(w.kind[avatar])].reach
+            let victim  = rewind::nearest_enemy(&judge.history, w, pending.land, avatar, x, y, reach)
+            if victim < 0 {
+                Fate.Miss
+            } else {
+                let held = if w.player[victim] >= 0 {
+                    guard_at(&judge.seats[w.player[victim]], pending.land)
+                } else {
+                    judge.history.guard_at(pending.land, victim)
+                }
+                let guard = sim::defend(mut w, pending.land, victim, avatar, pending.direction, held)
+                if sim::land(mut w, avatar, victim, pending.direction, guard) then Fate.Blocked else Fate.Hit
+            }
+        }
+        keep(&mut at.verdicts, Verdict(id = pending.id, fate = fate))
+    }
+    mut at.pending.remove_where({ pending => pending.land <= w.tick })
+}
+
+// Judges the blows at the avatar of `seat` once its player's screen has shown them land, or `hold_ticks` after.
+fn judge_strikes(judge: *mut Judge, w: *mut world::World, seat: int) {
+    let mut at = &mut judge.seats[seat]
+    let due = max(at.seen, w.tick - judge.hold_ticks)
+    for strike in at.strikes {
+        if strike.land > due {
+            continue
+        }
+        if w.health[strike.victim] > 0.0 {
+            let stopped = sim::land(mut w, strike.attacker, strike.victim, strike.direction, guard_at(at, strike.land))
+            let struck  = Struck(attacker = strike.attacker, land = strike.land, fate = if stopped {
+                Fate.Blocked
+            } else {
+                Fate.Hit
+            })
+            keep(&mut at.told, Told(struck = struck, tick = w.tick))
+        }
+    }
+    mut at.strikes.remove_where({ strike => strike.land <= due })
+}
+
+// Lets go the guards older than `oldest` but the one held at it.
+fn forget_guards(seat: *mut Seat, oldest: int) {
+    let mut kept = -1
+    for mark in seat.guards {
+        if mark.stamp <= oldest {
+            set kept = mark.stamp
+        }
+    }
+    mut seat.guards.remove_where({ mark => mark.stamp < kept })
+}
+
+// What the player of `seat` is to be told after the tick just run, or none when there is nothing new or repeated.
+pub fn down_for(judge: *mut Judge, seat: int, tick: int, allocator: *mut mem::Allocator) -> ?Down {
+    let mut at = &mut judge.seats[seat]
+    if not at.owes and at.verdicts.len() == 0 and at.told.len() == 0 {
+        return none
+    }
+    set at.owes               = false
+    let struck: Array[Struck] = at.told.iter().map_into_array(mut allocator, { told => told.struck })
+    return Down(tick = tick, event_ack = at.taken, verdicts = clone(mut allocator, at.verdicts), struck = struck)
+}
