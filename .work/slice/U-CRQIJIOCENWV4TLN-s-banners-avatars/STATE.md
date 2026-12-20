@@ -47,7 +47,7 @@ From the owner's answers on drive-calls/2026-12-20g-playtest (look, marks) and d
 ## Next
 <!-- The cursor of the unit being worked: what is about to happen, and for a held unit the reason first.
      Rewrite it freely. A unit with open children keeps none: its present is its children. -->
-Banners, avatar looks and the softer marker colours are in and the gate holds: the shots go on a dert sheet for the owner's look calls.
+The review fixes are in (the banner of each formation moved from the battle's content to banners.json, tests of the loaders, the device size and table layout from banners.pmr); not yet built or tested, as gpc21 is held for the blow-poses gate. Next: merge main once the blow-poses branch is in, build, `mise run check`, the closing checks, the shots and the render gate again.
 
 ## Evidence
 <!-- Proof against success_criteria: test runs, commits, measurements. -->
@@ -67,9 +67,13 @@ Banners, avatar looks and the softer marker colours are in and the gate holds: t
 - [ ] learning: a joined client without --bench or --shots plays from the keyboard and ignores its scenario's script, so a scripted multi-seat shot needs --bench on the walkers
 - [ ] backlog: standards are too small to tell devices apart at the far camera; a larger far-tier cloth or a far-camera banner mark, once the owner judges the look
 - [ ] backlog: a standard right in front of the follow camera can hide the view (at a battle's start the avatar stands near its bearer)
+- [ ] backlog: served.pmr's raise_standards scans every formation each frame, the dead and the player-held ones too; it could rescan a formation only when its bearer falls or is taken
+- [ ] backlog: standard_stir is pasted into both SHADOW_VERT and BLOCK_VERT in client/shaders.pmr; a shared GLSL chunk would keep the shadow and the cloth moving alike
+- [ ] backlog: owner look call: in avatars.json seats share trim colours (ivory, black, gold twice each), and seat 4's marks.json colour is near black, so its captain's cloak reads as black
 
 ## Log
 - 2026-12-20 initialized
 - 2026-12-20 phase initialize → execute
 - 2026-12-20 banners: content/render/banners.json (12 devices, 20 banners, the diagonal layout) and a banner per battle group; one standard bearer per formation, picked on the client, carries it on a crossbar, painted in the shader from the banner table. Avatars: a captain kind per unit and a palette per seat and side from content/render/avatars.json, the seat colour on cloak and crest
 - 2026-12-20 the owner's look answer (softer marker colours): selection, march and hold target colours and the eight seat colours in content/render/marks.json taken to about 0.62 of their saturation and 0.78 of their value; heights unchanged
+- 2026-12-20 review fixes: a formation's banner is render content (banners.json's battles, by battle scenario and formation), no longer a key of the battle's content under the digest; client tests of banners.json, units.json and avatars.json and of what their loaders refuse; the shader reads the device size and the banner table's texels from banners.pmr's values
