@@ -5,6 +5,7 @@ owner:
   - BR
   - claude
   - 'TODO: person and/or agent'
+awaiting: owner
 created: 2026-12-20
 success_criteria:
   - A player hosts the co-op battle on a LAN address and another joins it by one command each, and the host prints the command to join it
@@ -27,6 +28,8 @@ The melee keys are proposed (D-3U5QR3BGKJDHHMYP, D-WOWQJTKSWEBSLYAT) and wait on
 
 
 ## Next
+Awaiting the owner: their LAN playtest on two machines; the kit is merged and rehearsed (host on deb19, client on gpc21). Answers go on the sheet drive-calls/2026-12-20g-playtest on the shelf once they have played.
+
 The owner's LAN playtest, which makes M1's feel and look calls (criterion 4, the owner's). Why: only play by a person tells whether melee, ordering and telling sides apart feel right; everything below is set up so the time goes to that.
 
 Steps, on two machines on the same network, each with a clone of main:
