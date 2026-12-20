@@ -1,6 +1,7 @@
-// The player's window: a battle of blocky agents seen along a scenario's camera path. The agents are the stub's
-// army, or a battle that a host runs on a thread of this program and sends over the loopback, as single player
-// is played (D-Y2CTB5SOQUWWXMAL). The same loop runs the render bench and saves screenshots.
+// The player's window: a battle of blocky agents seen by a scenario's camera. The agents are the stub's army, or a
+// battle that a host runs on a thread of this program and sends over the loopback, as single player is played
+// (D-Y2CTB5SOQUWWXMAL), in which the player steers their own avatar. The same loop runs the render bench and saves
+// screenshots.
 import "std/flag"
 import "std/log"
 import "std/os"
@@ -18,6 +19,9 @@ import "../core/stats/histogram"
 import "./battle_view"
 import "./bench"
 import "./bodies"
+import "./camera"
+import "./controls"
+import "./follow"
 import "./look"
 import "./pose"
 import "./render"
@@ -32,9 +36,12 @@ import "./view_clock"
 pub error BadDetail { word: Str }
 pub error BothModes
 pub error HostSilent { waited_s: f64 }
+// A joined host seats its first player as its hosting says, not as the client's scenario does, until a client
+// says its seat on joining (s-join); a client that predicted another agent would see its avatar jump to the host's.
+pub error SeatNotHosted { hosting: Str, formation: int, member: int }
 
 pub error UsageError = BadDetail | BothModes
-pub error StartError = sdl3::OpenFailed | reader::ReadError | stage::ShowError | UsageError | os::DirFailed | udp::SocketFailed | HostSilent
+pub error StartError = sdl3::OpenFailed | reader::ReadError | stage::ShowError | UsageError | os::DirFailed | udp::SocketFailed | HostSilent | SeatNotHosted
 
 // What the command line asks for.
 struct Options {
@@ -48,6 +55,7 @@ struct Options {
     content_dir: Str,
     scenario:    Str,
     join_port:   int,   // the port of a host already running on the loopback to join; 0 hosts the battle here
+    hosting:     Str,   // the hosting the joined host serves, whose first seat the client takes
 }
 
 // What the host's thread is given room for: the battle and its history for the whole run, and one tick's talk.
@@ -66,10 +74,11 @@ let HOST_SCRATCH_MB = 64
     }
 
     let render_dir = fmt(&mut setup, "${options.content_dir}/render")
-    let seen       = look::Look.load(&mut setup, render_dir)      orelse return
+    let seen       = look::Look.load(&mut setup, render_dir)                       orelse return
     let shapes     = bodies::Bodies.load(&mut setup, render_dir, seen.tiers.len()) orelse return
-    let painted    = sides::load(&mut setup, render_dir, &shapes) orelse return
+    let painted    = sides::load(&mut setup, render_dir, &shapes)                  orelse return
     let scene      = scenario::Scenario.load(&mut setup, options.content_dir, options.scenario, &shapes, painted) orelse return
+    let tuning     = controls::Tuning.load(&mut setup, render_dir)                 orelse return
     let rig        = pose::Rig.build(&mut setup, &shapes, &seen, painted)
 
     let own view = #alloc sdl3::GlWindow.open(&mut setup, game::TITLE, options.width, options.height, vsync = mode as stage::Mode.Play) orelse return
@@ -84,7 +93,8 @@ let HOST_SCRATCH_MB = 64
         view     = &mut view,
         renderer = &mut renderer,
         rig      = &rig,
-        path     = &scene.path,
+        lens     = scene.camera.lens,
+        length_s = scene.length_s,
         mode     = mode,
         detail   = options.detail,
         frames   = options.frames,
@@ -93,10 +103,11 @@ let HOST_SCRATCH_MB = 64
         keep     = &mut setup,
         scratch  = &mut frame_arena,
     )
-    let feed  = scene.feed
+    let feed = scene.feed
+    let mut driving = Driving(camera = &scene.camera, chase = follow::Chase.facing(0.0), script = scene.script, tuning = tuning, played = mode as stage::Mode.Play)
     let shown = if feed as scenario::Feed.{
-        Army   => #alloc show_army(&mut on_stage, &feed.value)
-        Battle => #alloc show_battle(&mut on_stage, &feed.value, options.content_dir, render_dir, &shapes, options.join_port)
+        Army   => #alloc show_army(&mut on_stage, &feed.value, &mut driving)
+        Battle => #alloc show_battle(&mut on_stage, &feed.value, &mut driving, &options, render_dir, &shapes)
     } orelse err {
         render::close(own renderer)
         sdl3::close(own view)
@@ -147,11 +158,30 @@ fn print(hosted: *Hosted) {
     bench::print_cost("client view clock correction per frame", &clock.corrections_ns)
 }
 
+// What moves the camera and the player's avatar: the player at the keyboard and mouse, or the scenario's script
+// when no one plays.
+struct Driving {
+    camera: *camera::Camera,
+    chase:  follow::Chase,
+    script: ?controls::Script,
+    tuning: controls::Tuning,
+    played: bool,
+}
+
+// What the player, or the script, asks at `moment`; nothing in a run with neither.
+fn asked(driving: *Driving, moment: stage::Moment) -> controls::Controls {
+    if driving.played {
+        return controls::read(moment.window, &driving.tuning, moment.frame_s)
+    }
+    let script = &driving.script orelse return controls::STILL
+    return script.at(moment.at_s, moment.frame_s)
+}
+
 // The stub's army, at fixed steps.
-#alloc fn show_army(on_stage: *mut stage::Stage, army: *stub::Stub) -> Shown | StartError {
-    let tally = #alloc stage::show(mut on_stage, stage::Pace.Fixed, army.count(), { at_s, mut out =>
-        army.sample(at_s, mut out)
-        some(army.count())
+#alloc fn show_army(on_stage: *mut stage::Stage, army: *stub::Stub, driving: *mut Driving) -> Shown | StartError {
+    let tally = #alloc stage::show(mut on_stage, stage::Pace.Fixed, army.count(), { moment, mut out =>
+        army.sample(moment.at_s, mut out)
+        some(stage::Fed(agents = army.count(), view = driving.camera.view(&mut driving.chase, moment.at_s, none, moment.frame_s)))
     }) orelse return
     return Shown(count = army.count(), tally = tally, hosted = none)
 }
@@ -159,13 +189,20 @@ fn print(hosted: *Hosted) {
 // A battle a host runs on its own thread and sends over the loopback, in real time, or that of the host already
 // listening at `join_port` when that is not 0. The host is stopped and joined whatever becomes of the run, so its
 // memory, which lives here, outlives it.
-#alloc fn show_battle(on_stage: *mut stage::Stage, battle: *scenario::Battle, content_dir: Str, render_dir: Str, shapes: *bodies::Bodies, join_port: int) -> Shown | StartError {
+#alloc fn show_battle(on_stage: *mut stage::Stage, battle: *scenario::Battle, driving: *mut Driving, options: *Options, render_dir: Str, shapes: *bodies::Bodies) -> Shown | StartError {
+    let content_dir = options.content_dir
+    let join_port   = options.join_port
     let net = net_content::Net.load(mut on_stage.keep, fmt(mut on_stage.keep, "${content_dir}/net")) orelse return
     net_content::fit(mut on_stage.keep, &net, &battle.content)                                       orelse return
     let drawn = units::Units.load(mut on_stage.keep, render_dir, shapes, &battle.content)            orelse return
     let mut feed_arena = #alloc mem::Arena.create(16 * mem::MB, name = "feed")
     if join_port > 0 {
-        let seen = #alloc watch(mut on_stage, join_port, battle, &net, &drawn, &mut feed_arena) orelse return
+        let hosting = net_content::Hosting.load(mut on_stage.keep, fmt(mut on_stage.keep, "${content_dir}/net"), fmt(mut on_stage.keep, "${content_dir}/battle"), options.hosting) orelse return
+        let hosted  = hosting.seats[0]
+        if hosted.formation != battle.seat.formation or hosted.member != battle.seat.member {
+            return SeatNotHosted(hosting = options.hosting, formation = hosted.formation, member = hosted.member)
+        }
+        let seen = #alloc watch(mut on_stage, join_port, battle, &net, &drawn, mut driving, &mut feed_arena) orelse return
         return Shown(count = seen.count, tally = seen.tally, hosted = none)
     }
 
@@ -192,7 +229,7 @@ fn print(hosted: *Hosted) {
     let watched = if port < 0 {
         none
     } else {
-        some(#alloc watch(mut on_stage, port, battle, &net, &drawn, &mut feed_arena))
+        some(#alloc watch(mut on_stage, port, battle, &net, &drawn, mut driving, &mut feed_arena))
     }
     stop.store(true)
     let hosted = thread::join(own host) orelse return
@@ -209,9 +246,9 @@ struct Watched {
 }
 
 // Joins the host at `port` and watches its battle along the path.
-#alloc fn watch(on_stage: *mut stage::Stage, port: int, battle: *scenario::Battle, net: *net_content::Net, drawn: *units::Units, feed_arena: *mut mem::Arena) -> Watched | StartError {
-    let own client = served::Served.join(mut on_stage.keep, port, &battle.content, net, battle.sides.slice(0, battle.sides.len()), drawn, on_stage.mode as stage::Mode.Bench) orelse return
-    let outcome   = #alloc follow(mut on_stage, &mut client, mut feed_arena)
+#alloc fn watch(on_stage: *mut stage::Stage, port: int, battle: *scenario::Battle, net: *net_content::Net, drawn: *units::Units, driving: *mut Driving, feed_arena: *mut mem::Arena) -> Watched | StartError {
+    let own client = served::Served.join(mut on_stage.keep, port, &battle.content, net, battle.seat, battle.sides.slice(0, battle.sides.len()), drawn, on_stage.mode as stage::Mode.Bench) orelse return
+    let outcome   = #alloc show_served(mut on_stage, &mut client, mut driving, mut feed_arena)
     let decode_ns = client.decode_ns
     let clock     = client.view
     let count     = client.agents()
@@ -220,24 +257,36 @@ struct Watched {
     return Watched(count = count, tally = tally, decode_ns = decode_ns, clock = clock)
 }
 
-// Waits for the first snapshot that places every agent, then draws the battle along the path.
-#alloc fn follow(on_stage: *mut stage::Stage, client: *mut served::Served, feed_arena: *mut mem::Arena) -> bench::Tally | StartError {
+// Waits for the first snapshot that places every agent, then draws the battle, with the player steering their
+// avatar from the first frame on. The camera keeps to where the avatar was last seen if a frame does not place it.
+#alloc fn show_served(on_stage: *mut stage::Stage, client: *mut served::Served, driving: *mut Driving, feed_arena: *mut mem::Arena) -> bench::Tally | StartError {
     let mut first = Array[battle_view::AgentView].with_len(mut on_stage.keep, client.agents())
-    let asked = time::Instant.now()
+    let joined = time::Instant.now()
+    let mut avatar: ?battle_view::AgentView = none
     loop {
         let mut scratch = mut feed_arena.allocator()
-        let intake = mut client.take(mut on_stage.keep, &mut scratch, mut first.slice(0, first.len())) orelse return
+        let intake = mut client.take(mut on_stage.keep, &mut scratch, 0.0, mut first.slice(0, first.len())) orelse return
         mut feed_arena.free_all()
-        if intake.agents == client.agents() then break
-        if asked.elapsed().secs() > client.silence_s then return HostSilent(waited_s = client.silence_s)
+        if intake.agents == client.agents() {
+            set avatar = intake.avatar
+            break
+        }
+        if joined.elapsed().secs() > client.silence_s then return HostSilent(waited_s = client.silence_s)
         os::sleep(0.001)
     }
-    return #alloc stage::show(mut on_stage, stage::Pace.Real, client.agents(), { _, mut out =>
+    set driving.chase = follow::Chase.facing(client.avatar.facing)
+    return #alloc stage::show(mut on_stage, stage::Pace.Real, client.agents(), { moment, mut out =>
+        let wanted = driving.asked(moment)
+        let yaw    = driving.camera.steer(&mut driving.chase, wanted, moment.at_s)
+        mut client.avatar.steer(wanted, yaw)
         let mut scratch = mut feed_arena.allocator()
-        let intake = mut client.take(mut on_stage.keep, &mut scratch, mut out) orelse return
+        let intake = mut client.take(mut on_stage.keep, &mut scratch, moment.frame_s, mut out) orelse return
         mut feed_arena.free_all()
         if client.silent_s() > client.silence_s then return HostSilent(waited_s = client.silence_s)
-        some(intake.agents)
+        if intake.avatar != none {
+            set avatar = intake.avatar
+        }
+        some(stage::Fed(agents = intake.agents, view = driving.camera.view(&mut driving.chase, moment.at_s, avatar, moment.frame_s)))
     }) orelse return
 }
 
@@ -249,6 +298,7 @@ fn Options.parse(allocator: *mut mem::Allocator) -> Options | UsageError {
         let content    = mut flags.add_str(mut allocator, "content", "content", "the folder of the base content")
         let scenario   = mut flags.add_str(mut allocator, "scenario", "render_bench", "the scenario under the render content's scenarios")
         let join       = mut flags.add_int(mut allocator, "join-port", 0, "play the battle of a host already running on this machine's loopback at this port, in place of hosting one (0: host it)")
+        let hosting    = mut flags.add_str(mut allocator, "hosting", "crush", "with --join-port: the hosting under the net content's hosts that the host serves, as the server's --hosting")
         let width      = mut flags.add_int(mut allocator, "width", 1920, "the window's width in pixels")
         let height     = mut flags.add_int(mut allocator, "height", 1080, "the window's height in pixels")
         let bench      = mut flags.add_bool(mut allocator, "bench", default = false, usage = "run the camera path once without vsync, and print the frame times")
@@ -273,6 +323,7 @@ fn Options.parse(allocator: *mut mem::Allocator) -> Options | UsageError {
                 content_dir = content.get(&flags),
                 scenario    = scenario.get(&flags),
                 join_port   = join.get(&flags),
+                hosting     = hosting.get(&flags),
             ),
         )
     }
