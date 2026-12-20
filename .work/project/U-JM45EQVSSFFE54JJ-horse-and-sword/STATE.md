@@ -68,3 +68,4 @@ The owner's kickoff answers are recorded as decisions (`dp find`). The code and 
 - 2026-12-20 drive: t-quick-fuzz merged and closed (host fuzz 6.0 s to 0.13 s on a tiny battle); started t-audit-fixes from the owner's audit answers
 - 2026-12-20 drive: t-audit-fixes merged and closed: ~20 decision records corrected, 3 cornerstones' text, crush render bench the only gate of the two paths, 3 backlog items
 - 2026-12-20 drive: M1 slice 6 (s-own-troops) merged and closed after one fix round (client crash on off-field marches, order a frame late); started slice 7 (s-ai-side)
+- 2026-12-20 drive: M1 slice 7 (s-ai-side) merged and closed after one fix round (a player back from silence could not order); slice 4 merges next at handshake VERSION 4
