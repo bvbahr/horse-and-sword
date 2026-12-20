@@ -40,9 +40,13 @@ The own avatar is drawn like any other agent of its unit, so a player cannot pic
 ## Next
 <!-- The cursor of the unit being worked: what is about to happen, and for a held unit the reason first.
      Rewrite it freely. A unit with open children keeps none: its present is its children. -->
+Screenshots of the marks near and far, with two clients on the loopback, then the owner's look at the placeholder colours.
 
 ## Evidence
 <!-- Proof against success_criteria: test runs, commits, measurements. -->
+- Who holds a seat reaches the client in the first datagram of every snapshot (core/net/header_code.pmr `Players`, protocol version 5): a held-seat byte and each held seat's agent, at most 33 bytes a snapshot. `header_code_test` covers the new worst size and the players' round trip; `messages_test` that every seat the content allows fits a header.
+- The colours, one per seat, and the mark's size, tilt, height and least share of the view are content/render/marks.json `player`, read by client/marks.pmr `Player.read`.
+- `mise run check` passes (32 tests); `mise run smoke` passes.
 
 ## Harvest
 <!-- Candidates found along the way. Finalize promotes or drops every unchecked item:
@@ -55,3 +59,4 @@ The own avatar is drawn like any other agent of its unit, so a player cannot pic
 ## Log
 - 2026-12-20 initialized
 - 2026-12-20 phase initialize → execute
+- 2026-12-20 the host names the seats players hold in every snapshot, and the client marks those avatars in their seat's colour
