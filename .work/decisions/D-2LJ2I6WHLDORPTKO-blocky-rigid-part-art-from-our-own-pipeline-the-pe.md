@@ -5,6 +5,7 @@ date: 2026-12-19
 read_if:
   - you are making or importing art, animation, rendering or LOD choices
 refs:
+  - content/render/bodies.json
 supersedes:
   - D-OAAYNJPTJ2CBZS4Z
 ---
