@@ -27,7 +27,7 @@ Out:
 
 ## Context & constraints
 - Follows `D-FWWZRFA3A4RE5KW7` (Hybrid Sparse + Simplex at `1.0x`, `max_tier=1`), `L-L2VHVQYJHXXB5LYR` (fast-exit slots before simplex + skip tier-1 lower-body math), `D-72I46HZRUHYPB4CC` (chunky-under-jaw warhorse geometry), and `D-IXVTAKKSGLMVXCRF` (content holds values, code holds mechanisms; zero silent fallbacks).
-- All build outputs stay under `$HAS_BUILD`; temporary capture frames stay under `/scratch/agent2/horse-and-sword/idle-motion-r2-frames/` and are cleaned up after MP4 verification.
+- All build outputs stay under `$HAS_BUILD`; temporary capture frames stay under `gpc21:/scratch/agent2/horse-and-sword/idle-motion-r2-frames/` and are cleaned up after MP4 verification.
 
 ### Origin
 Promoted from backlog: B-47TAIWD4MBYPQKVL Idle motion Round 2: horses and environmental cloth/foliage rustling
@@ -45,18 +45,13 @@ Origin: idle-motion/idle-motion.ask.json (round1-sequencing = merge-then-round2,
 
 
 ## Next
-Write and independently audit `/opt/coding/share/horse-and-sword/idle-motion-r2/idle-motion-r2.ask.json`, update `visual-notebook/README.md` to `Studying`, push both the shelf and branch `idle-motion-r2`, register `dert watch`, and present the exact dert URL to the owner.
+Re-run 5,000-agent `render_bench` + `gfx_bench_5k` benchmarks on `gpc21` after the zero-copy `pose.pmr` idle-frame optimization, re-render the two affected clip pairs (`02-cavalry-*`, `04-env-*`), update and re-audit `idle-motion-r2.ask.json`, and publish + watch + push.
 
 ## Evidence
-- Horse + seated-rider + camp-cloth CPU idle engine landed with strict profile-family validation (`client/bodies.pmr`, `client/idle.pmr`, `client/pose.pmr`, `content/render/idle.json`, `content/render/bodies.json`): `mise run check` passed (39 core + 46 client tests, including grounded hoof + saddle-lock rearing kinematics).
+- Horse + seated-rider + camp-cloth CPU idle engine landed with strict profile-family validation (`client/bodies.pmr`, `client/idle.pmr`, `client/pose.pmr`, `content/render/idle.json`, `content/render/bodies.json`): `mise run check` passed (39 core + 46 client tests, including tightened lowest-rotated-corner hind-hoof + saddle-lock rearing kinematics).
+- Hoisted `idle_frames` out of the per-body posing loop with a `u32` `idle_mask` bitmask (`client/pose.pmr`) so `--idle-mode off`, Tier-2 far agents, and quiet frames pay zero `Moved` stack-copy overhead; scaled humanoid `sample_wind_gust` uniformly by `environment.scale` (`client/idle.pmr`).
 - Synchronized 2D+t wind uniforms (`env_wind`, `env_gust`, `env_cloth`) wired into `SHADOW_VERT` and `BLOCK_VERT` (`client/shaders.pmr`, `client/render.pmr`) plus `--wind-scale` and `--idle-rear-scale` CLI flags (`client/main.pmr`); `build:client-release` compiled and rendered cleanly offscreen on NVIDIA RTX 3080 Ti.
-- Added locked-camera study scenarios (`idle_horses_closeup`, `idle_cavalry_line`, `idle_horses_halt`, `idle_env_rustling`) to `content/render/{scenarios,cameras}/` and `client/scenario_test.pmr`, tuned `horse_settle` for battle-distance readability, and rendered + frame-verified all 7 30 fps H.264 MP4 study clips in `/opt/coding/share/horse-and-sword/idle-motion-r2/clips/` (raw PNG captures deleted).
-- Pre-warmed 5,000-agent `render_bench` on `gpc21` (RTX 3080 Ti, 1920×1080 4× MSAA, `gritty_lowfi`, zero culling, 3,780 frames, 4,000 foot + 1,000 mounted cavalry, commit `ba42e33`, raw log in `/opt/coding/share/horse-and-sword/idle-motion-r2/bench-gpc21.txt`):
-  - `off`, `--wind-scale 0.0` (tiered): `cpu pose` 0.99 / 2.53 ms, `gpu` 1.11 / 2.20 ms, `frame` 1.30 / 3.60 ms (770 / 278 fps)
-  - `off`, `--wind-scale 1.0` (tiered): `cpu pose` 1.00 / 2.45 ms, `gpu` 1.11 / 2.20 ms (0.00 ms GPU delta), `frame` 1.26 / 3.15 ms (793 / 318 fps)
-  - `hybrid`, `max_tier=0`, `--wind-scale 1.0` (tiered): `cpu pose` 1.03 / 2.76 ms, `gpu` 1.11 / 2.20 ms, `frame` 1.27 / 3.46 ms (785 / 289 fps)
-  - `hybrid`, `max_tier=1`, `--wind-scale 1.0` (tiered, default): `cpu pose` 1.12 / 3.98 ms, `gpu` 1.11 / 2.38 ms, `frame` 1.38 / 5.01 ms (727 / 199 fps; whole army in view 1.29 / 1.83 ms, 778 / 547 fps)
-  - `hybrid`, `max_tier=1`, `--wind-scale 1.0` (`--detail full`, all 5,000 agents / 116,000 blocks at tier-0): `cpu pose` 6.62 / 8.01 ms, `gpu` 4.36 / 5.05 ms, `frame` 8.21 / 10.19 ms (122 / 98 fps)
+- Added locked-camera study scenarios (`idle_horses_closeup`, `idle_cavalry_line`, `idle_horses_halt`, `idle_env_rustling`) to `content/render/{scenarios,cameras}/` and `client/scenario_test.pmr`, ordered scenic `folk` props before cavalry in `idle_cavalry_line.json` so one default-1.0x rear (`agent 21`) fires naturally at `t = 0.26..2.63 s` inside un-sliced `0..10 s`, and tuned `horse_settle` for battle-distance readability.
 
 ## Harvest
 <!-- Candidates found along the way. Finalize promotes or drops every unchecked item:
@@ -73,3 +68,4 @@ Write and independently audit `/opt/coding/share/horse-and-sword/idle-motion-r2/
 - 2026-12-21 wired content-driven 2D+t wind uniforms into SHADOW_VERT and BLOCK_VERT + CLI overrides (--wind-scale, --idle-rear-scale), verified on RTX 3080 Ti
 - 2026-12-21 added 4 Round 2 study scenarios + cameras, tuned horse_settle amplitude, and rendered + visually verified all 7 30 fps H.264 MP4 clips
 - 2026-12-21 ran pre-warmed 5,000-agent render_bench suite on gpc21 (default hybrid max_tier=1 + wind: 727 / 199 fps p50/p99; full detail 5k: 122 / 98 fps; GPU wind delta 0.00 ms)
+- 2026-12-21 addressed independent audit findings: hoisted pose.pmr idle_frames with u32 idle_mask (zero dead stack copies), scaled sample_wind_gust by environment.scale, tightened rotated hoof-corner test, and updated idle_cavalry_line for natural 0..10s single rear
