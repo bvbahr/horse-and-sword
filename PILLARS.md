@@ -1,5 +1,6 @@
 ---
 read_if:
+  - you design the world, its history or its characters, or weigh the cost of simulation depth
   - you are deciding whether a value belongs in content or in code
   - you are adding or changing a mod mechanism, a rule or effect vocabulary, or a content type
   - you write or review a doc, a comment or a commit
@@ -37,6 +38,10 @@ A defect found before a test or a player costs least, so the checks run in the h
 ## Our own world, names and look
 
 The game must be sellable and freely moddable, so its world, names and look are ours and no other game's content enters the repo.
+
+## Worldbuilding
+
+Use the worldbuilding cornerstone (D-JE37QJWEUEGQUURT) to judge added depth. A past event that changes what a particular person does can make a world feel alive where a thousand unobserved details cannot.
 
 ## Saves and content move forward
 
