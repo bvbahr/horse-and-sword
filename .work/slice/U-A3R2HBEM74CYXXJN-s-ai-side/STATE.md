@@ -46,6 +46,10 @@ Hooks from s-own-troops: the AI drives a formation through orders::apply and ses
 <!-- Proof against success_criteria: test runs, commits, measurements. -->
 - `mise run net:hash` (coop "eight", 4 of 8 seats empty, AI commanding east and the empty seats, avatars fall at 300): 1 and 4 threads agree at ticks 300/600/1200 (0xcacc34b53393dc6b, 0x9be70ce4d18c0c73, 0xe6a0b31f69325305), 8 take-overs; the task now exits 1 when they part.
 - `mise run smoke`: the client's leave reaches the host ("host: seat 0 left, the AI commands it").
+- Silent then back (`server --hosting coop`, client `--join` with a key file, SIGSTOP 4.5 s, SIGCONT; /scratch/agent2/horse-and-sword/U-A3R2HBEM74CYXXJN/silent_run.sh): "seat 0 silent for 3s, the AI commands it", then "seat 0 is back".
+- Outcome: client on `ai_battle` (coop, 7 empty seats and the east to the AI): "host: side 0 beaten at tick 3392: side 1 wins", "client: at 112.9 s the battle is decided: your side lost"; the banner and the window title show it.
+- `bench-battle --threads 1 --scenario coop --ticks 3600` on deb19 (i5-7500, load 0.18 to 0.38), the AI commanding both sides: tick p50 1.31 ms, p99 1.80 ms (again: 1.34, 1.78); the AI's turn p99 0.003 ms; within 8 ms.
+- Screenshots every 15 s of the `ai_battle` run: /scratch/agent2/horse-and-sword/U-A3R2HBEM74CYXXJN/shots/ (lines hold, then engage at 75 s; the lost banner at 120 s).
 
 ## Harvest
 <!-- Candidates found along the way. Finalize promotes or drops every unchecked item:
@@ -54,8 +58,14 @@ Hooks from s-own-troops: the AI drives a formation through orders::apply and ses
      - [ ] backlog: …    → record backlog
      - [ ] process: …    → retrospective (change the process, or drop it)
 -->
+- [ ] backlog: an absent player's avatar stands idle while the AI commands their formations; the AI steers no avatar
+- [ ] backlog: the player has no engage order; Aim.Engage goes over the wire, but only the AI gives it
+- [ ] backlog: the battle runs on after the outcome; whether it freezes, ends the host or shows a results screen is the owner's call
+- [ ] backlog: the doctrines (ai.json), the reserves in coop and the beaten rule (60 % lost) are first numbers; balance is the owner's call at playtest
+- [ ] learning: message kind 6 is the melee slice's, so leave is 7 and outcome 8; both slices move handshake::VERSION, so their merge must settle on one number above both
 
 ## Log
 - 2026-12-20 initialized
 - 2026-12-20 phase initialize → execute
 - 2026-12-20 AI commander, seat handover, silence and leave, outcome rule and its message, net:hash compare
+- 2026-12-20 evidence: net:hash, silent-then-back, outcome on the client, deb19 bench, screenshots
