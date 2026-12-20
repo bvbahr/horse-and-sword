@@ -46,7 +46,7 @@ From the owner's answers on drive-calls/2026-12-20g-playtest (look, marks) and d
 
 
 ## Next
-Waits on the owner's look calls: drive-calls/2026-12-20o-banners (design, sides, far camera, captains). The three unticked Harvest items wait on those answers.
+Waits on the owner's look calls: drive-calls/2026-12-20o-banners (design, colours, far camera, captains). The three unticked Harvest items wait on those answers.
 
 ## Evidence
 <!-- Proof against success_criteria: test runs, commits, measurements. -->
