@@ -17,3 +17,4 @@ From the verification of t-fall-prompt's fix round (client/main.pmr, content ren
 - the scenario's margin shrank: the fall must be seen by about 4.5 s (measured 3.7 s) or the run fails honestly with SoldierNeverTaken under load;
 - with one give-up, a soldier dying in the ~0.1 s before release passes on the excuse without proving a living hand-back.
 Also wanted: a short note after a take-over ("a soldier was taken; Tab watches instead"), if the owner finds the prompt alone is missed.
+- Also: s-art-merge saw render_gate_spectate in --shots mode (a shot every 2 s, offscreen) end with SoldierNotReleased(agent = 26) on a base before t-fall-prompt's fix (447140c); recheck --shots on main.

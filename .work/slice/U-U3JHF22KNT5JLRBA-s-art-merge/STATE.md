@@ -1,5 +1,5 @@
 ---
-phase: execute
+phase: finalize
 parent: U-YYHEYD4N4Z4PVPFX
 owner:
   - BR
@@ -38,6 +38,7 @@ Review: the owner's look at the shots (the taste calls in Harvest), then finaliz
 - Render gate on gpc21 at 4148785, `mise run bench:gate -- render` (records in bench/results/gate.jsonl), release client, 1920x1080, five repeats each: render-gate-crush, the gate of record (D-4RELTDOUQEOXWSWY), is within: frame p50 1.43 ms, p99 2.87 ms. render-gate-full is within: p50 2.34 ms, p99 3.81 ms. render-gate-follow is within: p50 1.84 ms, p99 4.24 ms. render-tiered (p50 0.64 ms, p99 1.60 ms) and render-gate (p50 1.25 ms, p99 5.14 ms) were voided as noisy: another user's six busy loops ran during them and load1 rose to 20.5. Load1 was 1.55 at the start and 1.17 at the end. nvidia-smi: RTX 3080 Ti, 219 MiB and 0 % before, 209 MiB and 94 % after. gpc21's CPU is shared, so these numbers are provisional.
 - B-JUUCNX2F22CDBP53 does not apply to main: commit 4a0dbca bounds acks before the art branch's case can arise. snapshot::Client.owe (core/net/snapshot.pmr:473) owes one ack per run of contiguous blocks, up to 255, so the per-ack block count fits its byte. take_acks (core/net/snapshot.pmr:576) gives at most uplink::ACKS_MOST = 64 a packet, newest first. The rest stay owed for later packets until each has been sent the configured `repeats` times, so none is dropped. The only acks let go are those for ticks the history has already passed, which the host can no longer use. client/served.pmr:375 sends only what take_acks gives, and uplink::encode asserts the count is within ACKS_MOST (core/net/uplink.pmr:89) before it writes it as a byte (core/net/uplink.pmr:107). test_owed_confirmations_fit_one_command (core/net/snapshot_test.pmr) owes 300 acks and confirms each block `input_redundancy` times across takes that are each within the cap. The other counts written as a byte: steers are at most avatar.repeats (3, predict::recent). Orders are the unacknowledged ones, bounded only by what a player gives before the host confirms (see Harvest).
 - `mise run check` passes (also run by the pre-commit hook). `mise run smoke` passes (render_gate_spectate included, under xvfb), as do `mise run net:hash` (1 thread and 4 agree, hash 0x7c60637af4c8a0b1), `mise run save:resume` (300 of 300 ticks match after resume at tick 2415) and `dp check` (ok).
+- Merged as 6652e92 after an Opus review (one medium: under 4x MSAA every marker kept a graded 1-px ring), one fix round (b354381, coverage in the scene colour's alpha) and a verification with only lows left (a faint residual edge tint, at most a(1-a) graded). check, smoke, net:hash (1 and 4 threads agree) and save:resume (300 of 300) pass on the merged main. Marker looks are the owner's: drive-calls/2026-12-20m-art-markers.
 
 ## Harvest
 <!-- Candidates found along the way. Finalize promotes or drops every unchecked item:
@@ -46,13 +47,13 @@ Review: the owner's look at the shots (the taste calls in Harvest), then finaliz
      - [ ] backlog: …    → record backlog
      - [ ] process: …    → retrospective (change the process, or drop it)
 -->
-- [ ] learning: correctness, our design: a post-process grade applies to every pixel the G-buffer holds, so UI drawn in the world (markers) needs its own tag for the grade to skip; drawing it unlit and unfogged is not enough on its own. Under MSAA the tag must be a coverage that resolves linearly, not an id tested for equality: a float id averages at every edge (OpenGL's resolve, as specified)
-- [ ] backlog: owner's look — unlit flat markers have no facet shading, so plates side by side and telegraph bars of one colour merge into one patch close up (before the merge, the lit markers showed their edges)
-- [ ] backlog: owner's look — the merge's spears reach the height of the plates (2.4 m) and the telegraphs (2.3–3.2 m), so their shafts cut through them
-- [ ] backlog: after a take-over the avatar mark floats where the fallen avatar was, with no body under it (render_gate_take_over at 36 s; the same before the merge)
-- [ ] backlog: at join, the controls card covers the avatar mark, and in the close melee camera the mark is large and cut off at the top of the frame (both the same before the merge)
-- [ ] backlog: the command's order count goes out as a byte with no cap (core/net/uplink.pmr:99; client/command.pmr keeps every unacknowledged order). Over a long stall a player could give more than 255 orders and panic encode. Out of reach at human speed within net.json's 5 s silence, but nothing in the code bounds it
-- [ ] backlog: render_gate_spectate in `--shots` mode (offscreen, a shot every 2 s) ends with SoldierNotReleased(agent = 26), while its `--bench` run in smoke passes. The scripted give-up's check appears to depend on frame pace
+- [x] learning: correctness, our design: a post-process grade applies to every pixel the G-buffer holds, so UI drawn in the world (markers) needs its own tag for the grade to skip; drawing it unlit and unfogged is not enough on its own. Under MSAA the tag must be a coverage that resolves linearly, not an id tested for equality: a float id averages at every edge (OpenGL's resolve, as specified)
+- [x] backlog: owner's look — unlit flat markers have no facet shading, so plates side by side and telegraph bars of one colour merge into one patch close up (before the merge, the lit markers showed their edges)
+- [x] backlog: owner's look — the merge's spears reach the height of the plates (2.4 m) and the telegraphs (2.3–3.2 m), so their shafts cut through them
+- [x] backlog: after a take-over the avatar mark floats where the fallen avatar was, with no body under it (render_gate_take_over at 36 s; the same before the merge)
+- [x] backlog: at join, the controls card covers the avatar mark, and in the close melee camera the mark is large and cut off at the top of the frame (both the same before the merge)
+- [x] backlog: the command's order count goes out as a byte with no cap (core/net/uplink.pmr:99; client/command.pmr keeps every unacknowledged order). Over a long stall a player could give more than 255 orders and panic encode. Out of reach at human speed within net.json's 5 s silence, but nothing in the code bounds it
+- [x] backlog: render_gate_spectate in `--shots` mode (offscreen, a shot every 2 s) ends with SoldierNotReleased(agent = 26), while its `--bench` run in smoke passes. The scripted give-up's check appears to depend on frame pace
 
 ## Log
 - 2026-12-20 initialized
@@ -60,3 +61,4 @@ Review: the owner's look at the shots (the taste calls in Harvest), then finaliz
 - 2026-12-20 shots of a coop battle, the melee, the look and the command runs: the merge's post grade washed the markers out (the guard's blue near the overcast sky's grey); markers now keep their content colour through it
 - 2026-12-20 B-JUUCNX2F22CDBP53 checked against main: already bounded by 4a0dbca. The render gate on gpc21 holds (crush p50 1.43 ms, p99 2.87 ms). smoke, net:hash, save:resume and dp check pass
 - 2026-12-20 review of 4148785: the part-id test missed every marker edge after the MSAA resolve; markers now carry a coverage the post pass mixes by. Smoke passes
+- 2026-12-20 phase execute → finalize
