@@ -65,3 +65,4 @@ The owner's kickoff answers are recorded as decisions (`dp find`). The code and 
 - 2026-12-20 drive: M1 slice 1 (melee probe) merged, held on the owner's budget sheet 2026-12-20e; slice 3 (avatar control) merged and closed; slice 6 (own troops) started beside slice 5
 - 2026-12-20 drive: M1 slice 5 (s-join) merged and closed: join by address, lasting player keys, content digest; 6 backlog items for slices 7-10
 - 2026-12-20 drive: owner answered the melee budget sheet (2026-12-20e); D-FGZVB444O5T66XOK and M1 criterion 3 amended; s-melee-probe and t-still-corpses closed; started M1 slice 4 (s-melee-in-client) and support task t-quick-fuzz (pre-commit flake)
+- 2026-12-20 drive: t-quick-fuzz merged and closed (host fuzz 6.0 s to 0.13 s on a tiny battle); started t-audit-fixes from the owner's audit answers
