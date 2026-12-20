@@ -1,0 +1,620 @@
+// Batched OpenGL 3.3 2D renderer for `client/ui/layout.pmr` draw commands.
+//
+// Renders SDF rounded rectangles, independent-edge borders, crisp bitmap font atlas text (packed from `card::Font` /
+// `font.json`), shaded medieval bars, and custom widget callbacks in a single instanced quad shader with a nested
+// scissor stack. Draws directly onto framebuffer 0 after the 3D post-process pass (L-SRB5OQJZGYQRVMMU).
+import "vendor/gl"
+import "../card"
+import "./layout"
+
+let FIRST_GLYPH = 32
+let LAST_GLYPH  = 126
+let ATLAS_COLS  = 16
+let ATLAS_ROWS  = 6
+
+let MODE_RECT: f32       = 0.0
+let MODE_BORDER: f32     = 1.0
+let MODE_GLYPH: f32      = 2.0
+let MODE_SHADED_BAR: f32 = 3.0
+
+// One packed instanced UI quad (20 floats = 80 bytes).
+struct Quad {
+    rect_x:  f32,
+    rect_y:  f32,
+    rect_w:  f32,
+    rect_h:  f32,
+    col_r:   f32,
+    col_g:   f32,
+    col_b:   f32,
+    col_a:   f32,
+    radii_0: f32,
+    radii_1: f32,
+    radii_2: f32,
+    radii_3: f32,
+    extra_0: f32,
+    extra_1: f32,
+    extra_2: f32,
+    extra_3: f32,
+    mode:    f32,
+    soft:    f32,
+    pad_0:   f32,
+    pad_1:   f32,
+}
+
+let QUAD_STRIDE_BYTES = 80
+
+// Metrics cached from `card::Font` so text measurement and glyph UV lookup require no extra allocations.
+pub struct AtlasMetrics {
+    pub glyph_w: int,
+    pub glyph_h: int,
+    pub cell_w:  int,
+    pub cell_h:  int,
+    pub atlas_w: int,
+    pub atlas_h: int,
+    has_ascii:   [128]bool,
+}
+
+pub own struct UiRenderer {
+    program:      u32,
+    u_viewport:   i32,
+    u_font_atlas: i32,
+    vao:          u32,
+    quad_vbo:     u32,
+    instance_vbo: u32,
+    font_texture: u32,
+    pub metrics:  AtlasMetrics,
+    quads:        Array[Quad],
+    scissors:     Array[layout::Rect],
+    keep:         *mut mem::Allocator,
+}
+
+// Payload passed to the caller's custom widget callback during `draw`.
+pub struct CustomDraw {
+    pub rect:      layout::Rect,
+    pub id:        layout::Id,
+    pub tag:       int,
+    pub primary:   f32,
+    pub secondary: f32,
+    pub colour:    layout::Colour,
+}
+
+// Batch handle passed into custom widget callbacks so custom geometry shares the exact same instanced shader and clip.
+pub struct Batch {
+    renderer: *mut UiRenderer,
+}
+
+// Compiles the batched UI shader, packs `font` into a GL_RED8 atlas, and allocates the reusable instance buffer.
+#alloc pub fn UiRenderer.open(keep: *mut mem::Allocator, font: *card::Font) -> own UiRenderer | gl::ShaderFailed {
+    assert(#sizeof(Quad) == QUAD_STRIDE_BYTES, "Quad must pack tightly into 20 floats (80 bytes)")
+
+    let program      = #alloc gl::program(mut keep, UI_VERT, UI_FRAG) orelse return
+    let u_viewport   = gl::uniform(mut keep, program, "u_viewport")
+    let u_font_atlas = gl::uniform(mut keep, program, "u_font_atlas")
+
+    let cell_w  = font.width + 2
+    let cell_h  = font.height + 2
+    let atlas_w = ATLAS_COLS * cell_w
+    let atlas_h = ATLAS_ROWS * cell_h
+
+    let packed = {
+        let mut has_ascii = [128]bool(fill = false)
+        let mut pixels    = Array[u8].with_len(mut keep, atlas_w * atlas_h)
+        for code in FIRST_GLYPH..(LAST_GLYPH + 1) {
+            let present         = font.has_glyph(code)
+            set has_ascii[code] = present
+            if not present then continue
+            let slot     = code - FIRST_GLYPH
+            let col      = slot % ATLAS_COLS
+            let row      = slot / ATLAS_COLS
+            let origin_x = (col * cell_w) + 1
+            let origin_y = (row * cell_h) + 1
+            for glyph_y in 0..font.height {
+                for glyph_x in 0..font.width {
+                    if font.inked_at(code, glyph_x, glyph_y) {
+                        set pixels[((origin_y + glyph_y) * atlas_w) + origin_x + glyph_x] = 255
+                    }
+                }
+            }
+        }
+        struct(pixels = pixels, has_ascii = has_ascii)
+    }
+
+    let font_texture = #alloc gl::gen_texture()
+    #unsafe gl::bind_texture(gl::TEXTURE_2D, font_texture)
+    #unsafe gl::pixel_store(gl::UNPACK_ALIGNMENT, 1)
+    #alloc #unsafe gl::tex_image_2d(
+        gl::TEXTURE_2D,
+        0,
+        gl::RED8,
+        #cast(i32, atlas_w),
+        #cast(i32, atlas_h),
+        0,
+        gl::RED,
+        gl::UNSIGNED_BYTE,
+        packed.pixels.ptr(),
+    )
+    #unsafe gl::tex_parameter(gl::TEXTURE_2D, gl::TEXTURE_MIN_FILTER, gl::NEAREST)
+    #unsafe gl::tex_parameter(gl::TEXTURE_2D, gl::TEXTURE_MAG_FILTER, gl::NEAREST)
+    #unsafe gl::tex_parameter(gl::TEXTURE_2D, gl::TEXTURE_WRAP_S,     gl::CLAMP_TO_EDGE)
+    #unsafe gl::tex_parameter(gl::TEXTURE_2D, gl::TEXTURE_WRAP_T,     gl::CLAMP_TO_EDGE)
+    #unsafe gl::bind_texture(gl::TEXTURE_2D, 0)
+
+    let quad_verts: [12]f32 = [
+        0.0, 0.0,
+        1.0, 0.0,
+        1.0, 1.0,
+        0.0, 0.0,
+        1.0, 1.0,
+        0.0, 1.0,
+    ]
+    let quad_vbo = #alloc gl::gen_buffer()
+    #unsafe gl::bind_buffer(gl::ARRAY_BUFFER, quad_vbo)
+    #alloc gl::buffer_f32(gl::ARRAY_BUFFER, quad_verts.slice(0, 12), gl::STATIC_DRAW)
+
+    let instance_vbo = #alloc gl::gen_buffer()
+    let vao          = #alloc gl::gen_vertex_array()
+    #unsafe gl::bind_vertex_array(vao)
+
+    // Attribute 5: per-vertex unit quad corner in [0, 1]^2 (divisor 0).
+    #unsafe gl::bind_buffer(gl::ARRAY_BUFFER, quad_vbo)
+    gl::attrib_f32(5, 2, 8, 0)
+    #unsafe gl::vertex_attrib_divisor(5, 0)
+
+    // Attributes 0..4: per-instance Quad payload (divisor 1).
+    #unsafe gl::bind_buffer(gl::ARRAY_BUFFER, instance_vbo)
+    gl::attrib_f32(0, 4, QUAD_STRIDE_BYTES, 0)
+    #unsafe gl::vertex_attrib_divisor(0, 1)
+    gl::attrib_f32(1, 4, QUAD_STRIDE_BYTES, 16)
+    #unsafe gl::vertex_attrib_divisor(1, 1)
+    gl::attrib_f32(2, 4, QUAD_STRIDE_BYTES, 32)
+    #unsafe gl::vertex_attrib_divisor(2, 1)
+    gl::attrib_f32(3, 4, QUAD_STRIDE_BYTES, 48)
+    #unsafe gl::vertex_attrib_divisor(3, 1)
+    gl::attrib_f32(4, 4, QUAD_STRIDE_BYTES, 64)
+    #unsafe gl::vertex_attrib_divisor(4, 1)
+
+    #unsafe gl::bind_vertex_array(0)
+    #unsafe gl::bind_buffer(gl::ARRAY_BUFFER, 0)
+
+    return UiRenderer(
+        program      = program,
+        u_viewport   = u_viewport,
+        u_font_atlas = u_font_atlas,
+        vao          = vao,
+        quad_vbo     = quad_vbo,
+        instance_vbo = instance_vbo,
+        font_texture = font_texture,
+        metrics      = AtlasMetrics(
+            glyph_w   = font.width,
+            glyph_h   = font.height,
+            cell_w    = cell_w,
+            cell_h    = cell_h,
+            atlas_w   = atlas_w,
+            atlas_h   = atlas_h,
+            has_ascii = packed.has_ascii,
+        ),
+        quads    = Array[Quad].with_cap(mut keep, 1024),
+        scissors = Array[layout::Rect].with_cap(mut keep, 16),
+        keep     = keep,
+    )
+}
+
+pub fn close(renderer: own UiRenderer) {
+    #unsafe gl::delete_program(renderer.program)
+    #unsafe gl::delete_vertex_arrays(1, &renderer.vao)
+    #unsafe gl::delete_buffers(1, &renderer.quad_vbo)
+    #unsafe gl::delete_buffers(1, &renderer.instance_vbo)
+    #unsafe gl::delete_textures(1, &renderer.font_texture)
+    #unsafe forget(own renderer)
+}
+
+// Integer pixel scale chosen for a given requested `size_px`, keeping bitmap glyphs razor-sharp.
+pub fn glyph_scale(metrics: *AtlasMetrics, size_px: f32) -> int {
+    return max(1, int(round(size_px / f32(metrics.glyph_h))))
+}
+
+// Exact text measurement matching `push_text` pixel-for-pixel.
+pub fn measure_text(metrics: *AtlasMetrics, content: Str, style: layout::TextStyle) -> layout::TextSize {
+    let scale       = glyph_scale(metrics, style.size_px)
+    let glyph_w     = f32(metrics.glyph_w * scale)
+    let glyph_h     = f32(metrics.glyph_h * scale)
+    let letter_step = f32(scale) + style.letter_gap_px
+    let count       = content.len()
+    let width       = if count == 0 {
+        0.0
+    } else {
+        (f32(count) * glyph_w) + (f32(count - 1) * letter_step)
+    }
+    return layout::TextSize(w = width, h = glyph_h)
+}
+
+// Draws the flat layout command stream onto framebuffer 0, flushing batches only on scissor transitions.
+#alloc pub fn draw(
+    renderer:  *mut UiRenderer,
+    commands:  []layout::Command,
+    width:     int,
+    height:    int,
+    on_custom: #block(batch: *mut Batch, item: CustomDraw),
+) {
+    if (width <= 0) or (height <= 0) or (commands.len() == 0) then return
+
+    #unsafe gl::bind_framebuffer(gl::FRAMEBUFFER, 0)
+    #unsafe gl::viewport(0, 0, #cast(i32, width), #cast(i32, height))
+    #unsafe gl::disable(gl::DEPTH_TEST)
+    #unsafe gl::disable(gl::CULL_FACE)
+    #unsafe gl::disable(gl::SCISSOR_TEST)
+    #unsafe gl::enable(gl::BLEND)
+    #unsafe gl::blend_func_separate(gl::SRC_ALPHA, gl::ONE_MINUS_SRC_ALPHA, gl::ONE, gl::ONE_MINUS_SRC_ALPHA)
+
+    #unsafe gl::use_program(renderer.program)
+    #unsafe gl::uniform2f(renderer.u_viewport, f32(width), f32(height))
+    #unsafe gl::active_texture(gl::TEXTURE0)
+    #unsafe gl::bind_texture(gl::TEXTURE_2D, renderer.font_texture)
+    #unsafe gl::uniform1i(renderer.u_font_atlas, 0)
+    #unsafe gl::bind_vertex_array(renderer.vao)
+
+    mut renderer.quads.clear()
+    mut renderer.scissors.clear()
+    let full_view = layout::Rect(x = 0.0, y = 0.0, w = f32(width), h = f32(height))
+    mut renderer.scissors.push(mut renderer.keep, full_view)
+
+    let mut batch = Batch(renderer = renderer)
+    for command in commands {
+        if command as layout::Command.{
+            ScissorStart => {
+                #alloc flush_batch(mut renderer)
+                let parent_clip = renderer.scissors[renderer.scissors.len() - 1]
+                let next_clip   = layout::rect_intersect(parent_clip, command.rect)
+                mut renderer.scissors.push(mut renderer.keep, next_clip)
+                apply_scissor(next_clip, width, height)
+            }
+            ScissorEnd => {
+                #alloc flush_batch(mut renderer)
+                if renderer.scissors.len() > 1 {
+                    mut renderer.scissors.pop()
+                }
+                if renderer.scissors.len() <= 1 {
+                    #unsafe gl::disable(gl::SCISSOR_TEST)
+                } else {
+                    apply_scissor(renderer.scissors[renderer.scissors.len() - 1], width, height)
+                }
+            }
+            Rectangle => {
+                mut batch.rect(command.rect, command.colour, command.radius)
+            }
+            Border => {
+                mut batch.border(command.rect, command.colour, command.left, command.top, command.right, command.bottom, command.radius)
+            }
+            Text => {
+                mut batch.text(command.rect, command.text, command.style)
+            }
+            Custom => {
+                on_custom(&mut batch, CustomDraw(
+                    rect      = command.rect,
+                    id        = command.id,
+                    tag       = command.tag,
+                    primary   = command.primary,
+                    secondary = command.secondary,
+                    colour    = command.colour,
+                ))
+            }
+        }
+    }
+    #alloc flush_batch(mut renderer)
+
+    #unsafe gl::disable(gl::SCISSOR_TEST)
+    #unsafe gl::disable(gl::BLEND)
+    #unsafe gl::bind_vertex_array(0)
+    #unsafe gl::use_program(0)
+    #unsafe gl::bind_texture(gl::TEXTURE_2D, 0)
+}
+
+fn apply_scissor(rect: layout::Rect, view_w: int, view_h: int) {
+    let left   = clamp(int(floor(rect.x)), 0, view_w)
+    let right  = clamp(int(ceil(rect.x + rect.w)), 0, view_w)
+    let top    = clamp(int(floor(rect.y)), 0, view_h)
+    let bottom = clamp(int(ceil(rect.y + rect.h)), 0, view_h)
+    let gl_y   = view_h - bottom
+    let gl_w   = max(0, right - left)
+    let gl_h   = max(0, bottom - top)
+    #unsafe gl::enable(gl::SCISSOR_TEST)
+    #unsafe gl::scissor(#cast(i32, left), #cast(i32, gl_y), #cast(i32, gl_w), #cast(i32, gl_h))
+}
+
+#alloc fn flush_batch(renderer: *mut UiRenderer) {
+    let count = renderer.quads.len()
+    if count == 0 then return
+    let bytes = count * QUAD_STRIDE_BYTES
+    #unsafe gl::bind_buffer(gl::ARRAY_BUFFER, renderer.instance_vbo)
+    #alloc #unsafe gl::buffer_data(gl::ARRAY_BUFFER, i64(bytes), #bitcast(*u8, renderer.quads.ptr()), gl::STREAM_DRAW)
+    #unsafe gl::draw_arrays_instanced(gl::TRIANGLES, 0, 6, #cast(i32, count))
+    mut renderer.quads.clear()
+}
+
+// ---- Batch primitive emitters (available both internally and inside Custom callbacks)
+
+pub fn rect(batch: *mut Batch, bounds: layout::Rect, colour: layout::Colour, radius: layout::CornerRadius) {
+    if (colour.a <= 0.0) or (bounds.w <= 0.0) or (bounds.h <= 0.0) then return
+    mut batch.renderer.quads.push(mut batch.renderer.keep, Quad(
+        rect_x  = bounds.x,
+        rect_y  = bounds.y,
+        rect_w  = bounds.w,
+        rect_h  = bounds.h,
+        col_r   = colour.r,
+        col_g   = colour.g,
+        col_b   = colour.b,
+        col_a   = colour.a,
+        radii_0 = radius.top_left,
+        radii_1 = radius.top_right,
+        radii_2 = radius.bottom_right,
+        radii_3 = radius.bottom_left,
+        extra_0 = 0.0,
+        extra_1 = 0.0,
+        extra_2 = 0.0,
+        extra_3 = 0.0,
+        mode    = MODE_RECT,
+        soft    = 0.65,
+        pad_0   = 0.0,
+        pad_1   = 0.0,
+    ))
+}
+
+pub fn border(
+    batch:  *mut Batch,
+    bounds: layout::Rect,
+    colour: layout::Colour,
+    left:   f32,
+    top:    f32,
+    right:  f32,
+    bottom: f32,
+    radius: layout::CornerRadius,
+) {
+    if (colour.a <= 0.0) or (bounds.w <= 0.0) or (bounds.h <= 0.0) then return
+    mut batch.renderer.quads.push(mut batch.renderer.keep, Quad(
+        rect_x  = bounds.x,
+        rect_y  = bounds.y,
+        rect_w  = bounds.w,
+        rect_h  = bounds.h,
+        col_r   = colour.r,
+        col_g   = colour.g,
+        col_b   = colour.b,
+        col_a   = colour.a,
+        radii_0 = radius.top_left,
+        radii_1 = radius.top_right,
+        radii_2 = radius.bottom_right,
+        radii_3 = radius.bottom_left,
+        extra_0 = left,
+        extra_1 = top,
+        extra_2 = right,
+        extra_3 = bottom,
+        mode    = MODE_BORDER,
+        soft    = 0.65,
+        pad_0   = 0.0,
+        pad_1   = 0.0,
+    ))
+}
+
+// Emits a bevelled, vertically shaded medieval bar or plate with optional vertical segment ticks.
+pub fn shaded_bar(
+    batch:       *mut Batch,
+    bounds:      layout::Rect,
+    colour:      layout::Colour,
+    radius:      layout::CornerRadius,
+    top_gain:    f32,
+    bottom_gain: f32,
+    segments:    f32,
+) {
+    if (colour.a <= 0.0) or (bounds.w <= 0.0) or (bounds.h <= 0.0) then return
+    mut batch.renderer.quads.push(mut batch.renderer.keep, Quad(
+        rect_x  = bounds.x,
+        rect_y  = bounds.y,
+        rect_w  = bounds.w,
+        rect_h  = bounds.h,
+        col_r   = colour.r,
+        col_g   = colour.g,
+        col_b   = colour.b,
+        col_a   = colour.a,
+        radii_0 = radius.top_left,
+        radii_1 = radius.top_right,
+        radii_2 = radius.bottom_right,
+        radii_3 = radius.bottom_left,
+        extra_0 = top_gain,
+        extra_1 = bottom_gain,
+        extra_2 = segments,
+        extra_3 = 0.0,
+        mode    = MODE_SHADED_BAR,
+        soft    = 0.65,
+        pad_0   = 0.0,
+        pad_1   = 0.0,
+    ))
+}
+
+// Emits pixel-snapped bitmap glyphs with a subtle dark ink shadow for legibility over bright 3D scenes.
+pub fn text(batch: *mut Batch, bounds: layout::Rect, content: Str, style: layout::TextStyle) {
+    if (style.colour.a <= 0.0) or (content.len() == 0) then return
+    let metrics     = &batch.renderer.metrics
+    let scale       = glyph_scale(metrics, style.size_px)
+    let glyph_w     = f32(metrics.glyph_w * scale)
+    let glyph_h     = f32(metrics.glyph_h * scale)
+    let step_x      = glyph_w + f32(scale) + style.letter_gap_px
+    let base_x      = floor(bounds.x + 0.5)
+    let base_y      = floor(bounds.y + 0.5)
+    let shadow_off  = if scale >= 2 then f32(scale / 2) else 1.0
+    let shadow_col  = layout::Colour(r = 0.03, g = 0.025, b = 0.02, a = style.colour.a * 0.72)
+    let inv_atlas_w = 1.0 / f32(metrics.atlas_w)
+    let inv_atlas_h = 1.0 / f32(metrics.atlas_h)
+
+    // Draw subtle drop shadow pass first, then main ink glyphs.
+    for pass in 0..2 {
+        let is_shadow = pass == 0
+        let draw_col  = if is_shadow then shadow_col else style.colour
+        let offset    = if is_shadow then shadow_off else 0.0
+        for nth, raw_byte in content.as_bytes() {
+            let code = int(raw_byte)
+            if code == 32 then continue
+            let resolved = if (code >= FIRST_GLYPH) and (code <= LAST_GLYPH) and metrics.has_ascii[code] {
+                code
+            } else if metrics.has_ascii[63] {
+                63
+            } else {
+                continue
+            }
+            let slot      = resolved - FIRST_GLYPH
+            let col       = slot % ATLAS_COLS
+            let row       = slot / ATLAS_COLS
+            let uv_left   = f32((col * metrics.cell_w) + 1) * inv_atlas_w
+            let uv_top    = f32((row * metrics.cell_h) + 1) * inv_atlas_h
+            let uv_right  = f32((col * metrics.cell_w) + 1 + metrics.glyph_w) * inv_atlas_w
+            let uv_bottom = f32((row * metrics.cell_h) + 1 + metrics.glyph_h) * inv_atlas_h
+            mut batch.renderer.quads.push(mut batch.renderer.keep, Quad(
+                rect_x  = base_x + (f32(nth) * step_x) + offset,
+                rect_y  = base_y + offset,
+                rect_w  = glyph_w,
+                rect_h  = glyph_h,
+                col_r   = draw_col.r,
+                col_g   = draw_col.g,
+                col_b   = draw_col.b,
+                col_a   = draw_col.a,
+                radii_0 = uv_left,
+                radii_1 = uv_top,
+                radii_2 = uv_right,
+                radii_3 = uv_bottom,
+                extra_0 = 0.0,
+                extra_1 = 0.0,
+                extra_2 = 0.0,
+                extra_3 = 0.0,
+                mode    = MODE_GLYPH,
+                soft    = 0.0,
+                pad_0   = 0.0,
+                pad_1   = 0.0,
+            ))
+        }
+    }
+}
+
+// ---- GLSL 330 Core batched UI SDF + bitmap glyph shader
+
+let UI_VERT = """
+#version 330 core
+layout(location = 0) in vec4 a_rect;
+layout(location = 1) in vec4 a_colour;
+layout(location = 2) in vec4 a_radii_uv;
+layout(location = 3) in vec4 a_extra;
+layout(location = 4) in vec4 a_meta;
+layout(location = 5) in vec2 a_corner;
+
+uniform vec2 u_viewport;
+
+out vec4 v_colour;
+out vec4 v_radii_uv;
+out vec4 v_extra;
+out vec2 v_local_px;
+out vec2 v_size_px;
+out vec2 v_uv;
+out float v_mode;
+out float v_soft;
+
+void main() {
+    vec2 pos_px = a_rect.xy + a_corner * a_rect.zw;
+    vec2 ndc    = vec2(
+        (pos_px.x / u_viewport.x) * 2.0 - 1.0,
+        1.0 - (pos_px.y / u_viewport.y) * 2.0
+    );
+    gl_Position = vec4(ndc, 0.0, 1.0);
+    v_colour    = a_colour;
+    v_radii_uv  = a_radii_uv;
+    v_extra     = a_extra;
+    v_size_px   = a_rect.zw;
+    v_local_px  = (a_corner - 0.5) * a_rect.zw;
+    v_uv        = mix(a_radii_uv.xy, a_radii_uv.zw, a_corner);
+    v_mode      = a_meta.x;
+    v_soft      = a_meta.y;
+}
+"""
+
+let UI_FRAG = """
+#version 330 core
+in vec4 v_colour;
+in vec4 v_radii_uv;
+in vec4 v_extra;
+in vec2 v_local_px;
+in vec2 v_size_px;
+in vec2 v_uv;
+in float v_mode;
+in float v_soft;
+
+uniform sampler2D u_font_atlas;
+
+out vec4 o_colour;
+
+float corner_radius(vec2 p, vec4 radii) {
+    float r = (p.x < 0.0)
+        ? ((p.y < 0.0) ? radii.x : radii.w)
+        : ((p.y < 0.0) ? radii.y : radii.z);
+    return max(0.0, r);
+}
+
+float sd_rounded_box(vec2 p, vec2 half_size, float r) {
+    float cr = min(r, min(half_size.x, half_size.y));
+    vec2 q   = abs(p) - (half_size - vec2(cr));
+    return length(max(q, vec2(0.0))) + min(max(q.x, q.y), 0.0) - cr;
+}
+
+void main() {
+    if (v_mode > 1.5 && v_mode < 2.5) {
+        float cov = texture(u_font_atlas, v_uv).r;
+        if (cov < 0.5) discard;
+        o_colour = vec4(v_colour.rgb, v_colour.a * cov);
+        return;
+    }
+
+    vec2 half_size = v_size_px * 0.5;
+    float r        = corner_radius(v_local_px, v_radii_uv);
+    float d_outer  = sd_rounded_box(v_local_px, half_size, r);
+    float aa       = max(0.5, v_soft);
+    float outer_a  = (r <= 0.01) ? 1.0 : (1.0 - smoothstep(-aa, aa, d_outer));
+
+    if (v_mode > 0.5 && v_mode < 1.5) {
+        float b_left   = v_extra.x;
+        float b_top    = v_extra.y;
+        float b_right  = v_extra.z;
+        float b_bottom = v_extra.w;
+        vec2 inner_off  = vec2((b_left - b_right) * 0.5, (b_top - b_bottom) * 0.5);
+        vec2 inner_half = max(vec2(0.0), half_size - vec2((b_left + b_right) * 0.5, (b_top + b_bottom) * 0.5));
+        float edge_w    = max(max(b_left, b_right), max(b_top, b_bottom));
+        float r_inner   = max(0.0, r - edge_w);
+        float d_inner   = sd_rounded_box(v_local_px - inner_off, inner_half, r_inner);
+        float inner_a   = (r_inner <= 0.01) ? step(0.0, d_inner) : smoothstep(-aa, aa, d_inner);
+        float alpha     = outer_a * inner_a * v_colour.a;
+        if (alpha <= 0.002) discard;
+        o_colour = vec4(v_colour.rgb, alpha);
+        return;
+    }
+
+    vec3 rgb = v_colour.rgb;
+    if (v_mode > 2.5) {
+        float t_y     = clamp((v_local_px.y + half_size.y) / max(1.0, v_size_px.y), 0.0, 1.0);
+        float shade   = mix(v_extra.x, v_extra.y, t_y);
+        rgb          *= shade;
+        float top_px  = v_local_px.y + half_size.y;
+        float bot_px  = half_size.y - v_local_px.y;
+        if (top_px < 1.2) {
+            rgb += vec3(0.08, 0.075, 0.06);
+        } else if (bot_px < 1.2) {
+            rgb *= 0.72;
+        }
+        if (v_extra.z > 1.5) {
+            float t_x  = clamp((v_local_px.x + half_size.x) / max(1.0, v_size_px.x), 0.0, 1.0);
+            float cell = fract(t_x * v_extra.z);
+            float dist_edge = min(cell, 1.0 - cell) * (v_size_px.x / v_extra.z);
+            if (dist_edge < 0.8 && t_x > 0.02 && t_x < 0.98) {
+                rgb *= 0.58;
+            }
+        }
+    }
+
+    float alpha = outer_a * v_colour.a;
+    if (alpha <= 0.002) discard;
+    o_colour = vec4(clamp(rgb, 0.0, 1.0), alpha);
+}
+"""
