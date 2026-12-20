@@ -33,11 +33,15 @@ Out: changing what any task does; the build-folder key (it stays sha256 of the c
 ## Next
 <!-- The cursor of the unit being worked: what is about to happen, and for a held unit the reason first.
      Rewrite it freely. A unit with open children keeps none: its present is its children. -->
-Next: strip [env] from mise.toml, then verify (bench:loop, uv cache dir, no HAS_BUILD, Windows workflow on the branch).
+Next: run the Windows workflow on the branch, then review and merge.
 
 ## Evidence
 <!-- Proof against success_criteria: test runs, commits, measurements. -->
 - Windows probe (throwaway branch, run 50613148022, deleted after): on windows-latest with msvc-dev-cmd and mise 2026.12.2, `mise tasks ls` lists extensionless file tasks next to the toml ones; `mise run probe -- a "b c"` ran its depends first, then `_default` under Git Bash 5.3 (MINGW64) with the two arguments intact; `cl` is on PATH inside the task and `pomar build server` from it succeeded; a task exiting 7 fails `mise run`. No .ps1 companions are needed.
+- Tasks: after each group `mise tasks ls --json` (name, description, depends) matched the baseline taken before the move, 35 of 35.
+- Linux on gpc21: `mise run check` passes (env-test.sh, shellcheck over mise-tasks/); smoke, net:hash (1 and 4 threads agree, 0x708fb386dd1c4e29), save:resume, net:udp pass; `mise run build:server -- --quiet` and `run:server -- --seconds 1` pass the arguments; bench:loop runs dev/loop.sh through env.sh (5 cycles, 112-142 ms).
+- Without HAS_BUILD (`env -u HAS_BUILD MISE_GLOBAL_CONFIG_FILE=/nonexistent mise run build:server`) the task stops with the message naming ~/.config/mise/config.toml, exit 1; check:records and hooks still run.
+- `env -u XDG_CACHE_HOME mise x -- uv cache dir` gives /home/agent2/.cache/uv: mise no longer sets XDG_CACHE_HOME.
 
 ## Harvest
 <!-- Candidates found along the way. Finalize promotes or drops every unchecked item:
@@ -57,3 +61,4 @@ Next: strip [env] from mise.toml, then verify (bench:loop, uv cache dir, no HAS_
 - 2026-12-20 build tasks moved to mise-tasks/build/; mise tasks ls --json unchanged
 - 2026-12-20 run, smoke, bench, net and save tasks moved; smoke, net:hash, save:resume, net:udp and run:server -- --seconds 1 pass
 - 2026-12-20 check, hooks and loop tasks moved; mise run check passes; core.hooksPath was absolute (the main checkout's hooks ran in every worktree), reset to the relative .githooks by mise run hooks
+- 2026-12-20 [env] stripped from mise.toml; mise.toml holds settings and tools only
