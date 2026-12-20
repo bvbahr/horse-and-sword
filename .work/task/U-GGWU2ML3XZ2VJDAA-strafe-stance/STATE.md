@@ -39,6 +39,7 @@ Owner plays it: stance feel, the 0.8 pace, arcs and flanking, kill pace, the coc
 - Wire/save: snapshot gains face (8 bits) and cocked (1 bit); steers and blow events carry a face; protocol VERSION 8 -> 9, save VERSION 8 -> 9; the save keeps face, arc, cocked per agent and the player's face. Test: `save/battle_test` round trip of the new state.
 - pomar check . --deny-warnings clean; pomar test core 41 passed, client 44 passed.
 - net:hash tick 1200 0xc47beb1dadc456c0 -> 0x9cb2276918320d0c; 1 and 4 threads agree at ticks 300 (0xb0fd50e2300eeddf), 600 (0xebb2ffd1128e47fc) and 1200. Alive at 300/600/1200: before 5032/5032/5030, after 5032/5032/5024 (kill pace not visibly changed).
+- mise run check passes; mise run smoke passes (render_gate_melee scenario strikes by click: press, then release next frame; the joined smoke client strikes nothing, 15 blows at its avatar).
 - save:resume: 1 and 4 threads, 300 of 300 ticks after the save at tick 2415 match the uninterrupted run; save 3538904 bytes (3538892 at tick 2715).
 
 ## Harvest
@@ -62,3 +63,4 @@ Owner plays it: stance feel, the 0.8 pace, arcs and flanking, kill pace, the coc
 - 2026-12-20 owner answered the strafe sheet; decision D-2TVDGNTQUKDEOZSP; backlog B-OWVAOEYG3K3XGGDS (contact hits), B-DWOTJ6AUMZ7TTODA (phalanx), B-LAUSP74POXC4JWN3 (attributes and skills)
 - 2026-12-21 phase initialize → execute
 - 2026-12-21 strafe stance built: strike cock/release, arcs, stance, facing in snapshots, versions 9; net:hash 0x9cb2276918320d0c, save:resume ok
+- 2026-12-21 mise run check and smoke pass on 4f49019
