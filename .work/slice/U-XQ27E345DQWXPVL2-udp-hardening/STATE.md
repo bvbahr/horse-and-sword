@@ -32,7 +32,7 @@ Promoted from backlog: B-PCZRM6PDREJRZ775 Check a snapshot datagram before writi
 snapshot Client.receive (core/net/snapshot.pmr) writes into history before checking reader.failed, so a malformed datagram corrupts an older tick.
 
 ## Next
-Client source check, then the command decoder fuzz test, then mise run check and push.
+Command decoder fuzz test, then mise run check, the loopback smoke, and push.
 
 ## Evidence
 <!-- Proof against success_criteria: test runs, commits, measurements. -->
@@ -53,3 +53,4 @@ Client source check, then the command decoder fuzz test, then mise run check and
 - 2026-12-20 initialized
 - 2026-12-20 phase initialize → execute
 - 2026-12-20 snapshot client: decodes into a staging buffer before writing history, drops ticks the ring has passed, joins a snapshot's confirmations into runs and caps a command at uplink::ACKS_MOST
+- 2026-12-20 client: takes in only datagrams from its host's address and port (udp::same, which the host's seat_of uses too)
