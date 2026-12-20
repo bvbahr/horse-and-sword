@@ -46,7 +46,7 @@ Review of the change, then the owner's feel call on a real display: sensitivity,
 ## Evidence
 <!-- Proof against success_criteria: test runs, commits, measurements. -->
 - Mouse look without a button: client/controls.pmr `read` turns and tips the view by the mouse's motion while looking, and client/main.pmr `asked` captures the mouse (`sdl3::set_relative_mouse`) whenever a played run's camera follows the avatar and the point key is not held. xvfb gives no mouse motion, so this path is the owner's to try on a display; the scripted runs drive the same yaw and pitch through `turn_dps` and `pitch_dps`.
-- First and third person: the switch key (content/render/controls.json `switch_view`), and a script's `switch_view` ask. Screenshots of render_gate_look under `$HAS_BUILD/U-HVZTNHMT4VIK3GIB/shots-look3/`: shot-3.0s third person behind the avatar, shot-6.0s first person among its own formation with its own body not drawn, shot-9.0s third person zoomed out over the formation at its flag.
+- First and third person: the switch key (content/render/controls.json `switch_view`), and a script's `switch_view` ask. Screenshots of render_gate_look under `$HAS_BUILD/U-HVZTNHMT4VIK3GIB/shots-merged/`, after main's avatar marks merged: shot-3.0s third person behind the avatar with its player mark over it, shot-5.0s first person among its own formation with neither its own body nor its own mark drawn.
 - Orders in both views: render_gate_look marches its formation to the crosshair once in third person and once in first; the host acknowledged 2 of the 2 orders. The freed cursor keeps the march to the cursor (`controls::read` with `looking` false).
 - `mise run check` passes; `mise run smoke` passes, with render_gate_look added to it.
 
@@ -65,4 +65,5 @@ Review of the change, then the owner's feel call on a real display: sensitivity,
 ## Log
 - 2026-12-20 initialized
 - 2026-12-20 phase initialize → execute
+- 2026-12-20 merged main's avatar marks; in first person the player's own mark is not drawn, as their own body is not
 - 2026-12-20 mouse look with the cursor captured, first and third person, orders at the crosshair or the freed cursor; render_gate_look in smoke
