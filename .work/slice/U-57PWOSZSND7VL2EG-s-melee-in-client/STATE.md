@@ -49,11 +49,12 @@ For M1 slice 4 (s-melee-in-client), from s-melee-probe (U-WDUVTI55U5M7NN5V) and 
 ## Next
 <!-- The cursor of the unit being worked: what is about to happen, and for a held unit the reason first.
      Rewrite it freely. A unit with open children keeps none: its present is its children. -->
-Built: the held guard and one way of resolving blows on the shared tick. Next: the save (v4), the snapshot codec, the host's judge in core/net, the client.
+Built: the held guard and one way of resolving blows on the shared tick. Saves are v4, with the guards. Next: the snapshot codec, the host's judge in core/net, the client.
 
 ## Evidence
 <!-- Proof against success_criteria: test runs, commits, measurements. -->
 - Shared tick, 1 and 4 threads (gpc21, release, crush 600 ticks; hashes only): main `0x92deac97855cdd2b` at both, 3079 alive; this branch `0xec6f6a2f22e7343a` at both, 3534 alive. `core/battle/runner_test.pmr` runs crush_1k with an avatar for 240 ticks on one thread and on four and compares every tick's digest.
+- Save: v4 adds each agent's guard; `core/save/battle_test.pmr` saves crush_1k after 90 ticks with blows winding up and guards held, restores it, compares the melee state and the digest, and plays both 90 ticks on to the same digest. A v3 save is refused by its version, as before.
 
 ## Harvest
 <!-- Candidates found along the way. Finalize promotes or drops every unchecked item:
@@ -70,3 +71,4 @@ Built: the held guard and one way of resolving blows on the shared tick. Next: t
 - 2026-12-20 initialized
 - 2026-12-20 phase initialize → execute
 - 2026-12-20 the held guard per agent, a wind-up's committed target, and one tick for both runners
+- 2026-12-20 saves v4 keep the guards
