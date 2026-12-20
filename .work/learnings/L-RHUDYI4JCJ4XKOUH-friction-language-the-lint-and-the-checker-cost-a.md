@@ -4,7 +4,7 @@ read_if:
   - you judge pomar's friction dimension
   - you write a new module in pomar
 refs:
-  - core/save/bytes.pmr
+  - core/bytes.pmr
   - pomarlang:src/check/calls.c#check_ptr_arg
 ---
 
