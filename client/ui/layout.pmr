@@ -1,0 +1,2111 @@
+// Pure Pomar 2-pass flexbox UI layout engine inspired by Clay, with zero GL or SDL dependencies.
+//
+// Each frame builds a flat arena-allocated element tree (`Ui`) and runs Clay's 5-phase pass:
+//   1. Fit X (bottom-up) + Grow/Shrink X (top-down water-filling grow and largest-first water-draining shrink)
+//   2. Mid-pass word/newline text wrapping using the caller's `measure` callback
+//   3. Fit Y (bottom-up) + Grow/Shrink Y (top-down water-filling grow and water-draining shrink)
+//   4. Floating root anchor/viewport-clamp resolution and top-down positioning with scroll clamping
+//   5. Z-ordered flat `Command` list emission and hit-target recording for zero-lag immediate-mode input
+//
+// Persistent state (`State`) lives across frames in a long-lived allocator (`keep`), while all per-frame trees,
+// wrapped line slices, and draw commands live in the caller's frame scratch allocator (`scratch`).
+
+// ---- Identifiers (64-bit FNV-1a)
+
+pub struct Id {
+    pub value: u64,
+}
+
+pub let ID_NONE = Id(value = 0)
+
+let FNV_OFFSET: u64 = 14695981039346656037
+let FNV_PRIME: u64  = 1099511628211
+
+fn hash_bytes(seed: u64, text: Str) -> u64 {
+    let mut hash = seed
+    for byte in text.as_bytes() {
+        set hash = wrapping_mul(hash ^ u64(byte), FNV_PRIME)
+    }
+    return hash
+}
+
+// Hashes a non-empty label into a stable UI element ID. Empty labels return ID_NONE.
+pub fn Id.from(label: Str) -> Id {
+    if label.len() == 0 then return ID_NONE
+    let hash = hash_bytes(FNV_OFFSET, label)
+    return Id(value = if hash == 0 then 1 else hash)
+}
+
+// Hashes a label and loop index into a distinct stable UI element ID (for list/table rows).
+pub fn Id.indexed(label: Str, index: int) -> Id {
+    let mut hash = hash_bytes(FNV_OFFSET, label)
+    set hash = wrapping_mul(hash ^ u64(0xFF), FNV_PRIME)
+    let raw  = #bitcast(u64, index)
+    for shift in 0..8 {
+        let byte = (raw >> u64(shift * 8)) & u64(0xFF)
+        set hash = wrapping_mul(hash ^ byte, FNV_PRIME)
+    }
+    return Id(value = if hash == 0 then 1 else hash)
+}
+
+pub fn id_eq(first: Id, second: Id) -> bool { return first.value == second.value }
+
+// ---- Core geometric and visual value types
+
+pub struct Colour {
+    pub r: f32,
+    pub g: f32,
+    pub b: f32,
+    pub a: f32,
+}
+
+pub let TRANSPARENT = Colour(r = 0.0, g = 0.0, b = 0.0, a = 0.0)
+
+pub fn Colour.rgba(r: f32, g: f32, b: f32, a: f32) -> Colour { return Colour(r = r, g = g, b = b, a = a) }
+pub fn Colour.rgb (r: f32, g: f32, b: f32)         -> Colour { return Colour(r = r, g = g, b = b, a = 1.0) }
+
+pub fn Colour.rgba8(r: int, g: int, b: int, a: int) -> Colour {
+    return Colour(r = f32(r) / 255.0, g = f32(g) / 255.0, b = f32(b) / 255.0, a = f32(a) / 255.0)
+}
+
+pub struct Rect {
+    pub x: f32,
+    pub y: f32,
+    pub w: f32,
+    pub h: f32,
+}
+
+pub let RECT_ZERO = Rect(x = 0.0, y = 0.0, w = 0.0, h = 0.0)
+
+pub fn rect_contains(rect: Rect, point_x: f32, point_y: f32) -> bool {
+    return (point_x >= rect.x) and (point_x < (rect.x + rect.w)) and (point_y >= rect.y) and (point_y < (rect.y + rect.h))
+}
+
+pub fn rect_intersect(first: Rect, second: Rect) -> Rect {
+    let x0 = max(first.x, second.x)
+    let y0 = max(first.y, second.y)
+    let x1 = min(first.x + first.w, second.x + second.w)
+    let y1 = min(first.y + first.h, second.y + second.h)
+    return Rect(x = x0, y = y0, w = max(0.0, x1 - x0), h = max(0.0, y1 - y0))
+}
+
+pub struct Pad {
+    pub left:   f32,
+    pub right:  f32,
+    pub top:    f32,
+    pub bottom: f32,
+}
+
+pub let PAD_ZERO = Pad(left = 0.0, right = 0.0, top = 0.0, bottom = 0.0)
+
+pub fn Pad.all (pixels: f32)           -> Pad { return Pad(left = pixels, right = pixels, top = pixels, bottom = pixels) }
+pub fn Pad.xy  (horiz: f32, vert: f32) -> Pad { return Pad(left = horiz, right = horiz, top = vert, bottom = vert) }
+pub fn Pad.ltrb(left: f32, top: f32, right: f32, bottom: f32) -> Pad { return Pad(left = left, right = right, top = top, bottom = bottom) }
+
+pub struct CornerRadius {
+    pub top_left:     f32,
+    pub top_right:    f32,
+    pub bottom_left:  f32,
+    pub bottom_right: f32,
+}
+
+pub let RADIUS_ZERO = CornerRadius(top_left = 0.0, top_right = 0.0, bottom_left = 0.0, bottom_right = 0.0)
+
+pub fn CornerRadius.all(pixels: f32) -> CornerRadius {
+    return CornerRadius(top_left = pixels, top_right = pixels, bottom_left = pixels, bottom_right = pixels)
+}
+
+pub fn CornerRadius.top(pixels: f32) -> CornerRadius {
+    return CornerRadius(top_left = pixels, top_right = pixels, bottom_left = 0.0, bottom_right = 0.0)
+}
+
+// ---- Sizing, layout direction, alignment, borders, clip, floating, text
+
+// How an element sizes along one axis. For `Fit` and `Grow`, `max <= 0.0` means unbounded.
+pub enum Sizing {
+    Fit { min: f32, max: f32 },
+    Grow { min: f32, max: f32 },
+    Fixed { pixels: f32 },
+    Percent { share: f32 },
+}
+
+pub fn Sizing.fit      ()                         -> Sizing { return Sizing.Fit(min = 0.0, max = 0.0) }
+pub fn Sizing.fit_min  (min_px: f32)              -> Sizing { return Sizing.Fit(min = min_px, max = 0.0) }
+pub fn Sizing.fit_max  (max_px: f32)              -> Sizing { return Sizing.Fit(min = 0.0, max = max_px) }
+pub fn Sizing.fit_range(min_px: f32, max_px: f32) -> Sizing { return Sizing.Fit(min = min_px, max = max_px) }
+
+pub fn Sizing.grow      ()                         -> Sizing { return Sizing.Grow(min = 0.0, max = 0.0) }
+pub fn Sizing.grow_min  (min_px: f32)              -> Sizing { return Sizing.Grow(min = min_px, max = 0.0) }
+pub fn Sizing.grow_max  (max_px: f32)              -> Sizing { return Sizing.Grow(min = 0.0, max = max_px) }
+pub fn Sizing.grow_range(min_px: f32, max_px: f32) -> Sizing { return Sizing.Grow(min = min_px, max = max_px) }
+
+pub fn Sizing.fixed  (pixels: f32) -> Sizing { return Sizing.Fixed(pixels = pixels) }
+pub fn Sizing.percent(share: f32)  -> Sizing { return Sizing.Percent(share = share) }
+
+pub enum Direction {
+    LeftToRight,
+    TopToBottom,
+}
+
+pub enum AlignX {
+    Left,
+    Center,
+    Right,
+}
+
+pub enum AlignY {
+    Top,
+    Center,
+    Bottom,
+}
+
+pub struct BorderConfig {
+    pub colour:           Colour,
+    pub left:             f32,
+    pub right:            f32,
+    pub top:              f32,
+    pub bottom:           f32,
+    pub between_children: f32,
+}
+
+pub let BORDER_NONE = BorderConfig(colour = TRANSPARENT, left = 0.0, right = 0.0, top = 0.0, bottom = 0.0, between_children = 0.0)
+
+pub fn BorderConfig.all(width: f32, colour: Colour) -> BorderConfig {
+    return BorderConfig(colour = colour, left = width, right = width, top = width, bottom = width, between_children = 0.0)
+}
+
+pub fn BorderConfig.with_dividers(outer: f32, between: f32, colour: Colour) -> BorderConfig {
+    return BorderConfig(colour = colour, left = outer, right = outer, top = outer, bottom = outer, between_children = between)
+}
+
+pub fn BorderConfig.dividers(between: f32, colour: Colour) -> BorderConfig {
+    return BorderConfig(colour = colour, left = 0.0, right = 0.0, top = 0.0, bottom = 0.0, between_children = between)
+}
+
+pub fn BorderConfig.sides(left: f32, top: f32, right: f32, bottom: f32, colour: Colour) -> BorderConfig {
+    return BorderConfig(colour = colour, left = left, right = right, top = top, bottom = bottom, between_children = 0.0)
+}
+
+pub struct ClipConfig {
+    pub horizontal:    bool,
+    pub vertical:      bool,
+    pub wheel_step_px: f32,   // pixels scrolled per wheel notch (<= 0 uses default 36.0)
+}
+
+pub let CLIP_NONE = ClipConfig(horizontal = false, vertical = false, wheel_step_px = 0.0)
+
+pub fn ClipConfig.vertical(wheel_step_px: f32 = 36.0) -> ClipConfig {
+    return ClipConfig(horizontal = false, vertical = true, wheel_step_px = wheel_step_px)
+}
+
+pub fn ClipConfig.both(wheel_step_px: f32 = 36.0) -> ClipConfig {
+    return ClipConfig(horizontal = true, vertical = true, wheel_step_px = wheel_step_px)
+}
+
+pub enum Anchor {
+    TopLeft,
+    TopCenter,
+    TopRight,
+    CenterLeft,
+    Center,
+    CenterRight,
+    BottomLeft,
+    BottomCenter,
+    BottomRight,
+}
+
+pub enum FloatingAttach {
+    Parent,
+    Element { target: Id },
+    Root,
+}
+
+pub enum PointerCapture {
+    Capture,       // blocks hover/clicks/scroll from reaching lower Z roots
+    Passthrough,   // non-blocking overlay (e.g. passive tooltip)
+}
+
+pub struct FloatingConfig {
+    pub attach:            FloatingAttach,
+    pub parent_anchor:     Anchor,
+    pub element_anchor:    Anchor,
+    pub offset_x:          f32,
+    pub offset_y:          f32,
+    pub z_index:           int,
+    pub pointer_capture:   PointerCapture,
+    pub clamp_to_viewport: bool,
+    pub clamp_margin:      f32,
+}
+
+pub fn FloatingConfig.make(
+    attach:            FloatingAttach = FloatingAttach.Parent,
+    parent_anchor:     Anchor         = Anchor.TopLeft,
+    element_anchor:    Anchor         = Anchor.TopLeft,
+    offset_x:          f32            = 0.0,
+    offset_y:          f32            = 0.0,
+    z_index:           int            = 10,
+    pointer_capture:   PointerCapture = PointerCapture.Capture,
+    clamp_to_viewport: bool           = true,
+    clamp_margin:      f32            = 8.0,
+) -> FloatingConfig {
+    return FloatingConfig(
+        attach            = attach,
+        parent_anchor     = parent_anchor,
+        element_anchor    = element_anchor,
+        offset_x          = offset_x,
+        offset_y          = offset_y,
+        z_index           = z_index,
+        pointer_capture   = pointer_capture,
+        clamp_to_viewport = clamp_to_viewport,
+        clamp_margin      = clamp_margin,
+    )
+}
+
+pub enum WrapMode {
+    Words,
+    Newlines,
+    None,
+}
+
+pub struct TextStyle {
+    pub size_px:        f32,
+    pub colour:         Colour,
+    pub align:          AlignX,
+    pub wrap:           WrapMode,
+    pub letter_gap_px:  f32,
+    pub line_gap_px:    f32,
+    pub line_height_px: f32,   // <= 0 uses measured single-line glyph height
+    pub font_id:        int,
+}
+
+pub fn TextStyle.make(
+    size_px:        f32      = 16.0,
+    colour:         Colour   = Colour(r = 0.92, g = 0.89, b = 0.82, a = 1.0),
+    align:          AlignX   = AlignX.Left,
+    wrap:           WrapMode = WrapMode.Words,
+    letter_gap_px:  f32      = 0.0,
+    line_gap_px:    f32      = 4.0,
+    line_height_px: f32      = 0.0,
+    font_id:        int      = 0,
+) -> TextStyle {
+    return TextStyle(
+        size_px        = size_px,
+        colour         = colour,
+        align          = align,
+        wrap           = wrap,
+        letter_gap_px  = letter_gap_px,
+        line_gap_px    = line_gap_px,
+        line_height_px = line_height_px,
+        font_id        = font_id,
+    )
+}
+
+pub struct TextSize {
+    pub w: f32,
+    pub h: f32,
+}
+
+pub struct BoxConfig {
+    pub id:            Id,
+    pub dir:           Direction,
+    pub width:         Sizing,
+    pub height:        Sizing,
+    pub pad:           Pad,
+    pub child_gap:     f32,
+    pub align_x:       AlignX,
+    pub align_y:       AlignY,
+    pub bg:            Colour,
+    pub radius:        CornerRadius,
+    pub border:        BorderConfig,
+    pub clip:          ClipConfig,
+    pub floating:      ?FloatingConfig,
+    pub custom_tag:    int,
+    pub custom_a:      f32,
+    pub custom_b:      f32,
+    pub custom_colour: Colour,
+}
+
+pub fn BoxConfig.make(
+    id:            Id              = ID_NONE,
+    dir:           Direction       = Direction.LeftToRight,
+    width:         Sizing          = Sizing.Fit(min = 0.0, max = 0.0),
+    height:        Sizing          = Sizing.Fit(min = 0.0, max = 0.0),
+    pad:           Pad             = PAD_ZERO,
+    child_gap:     f32             = 0.0,
+    align_x:       AlignX          = AlignX.Left,
+    align_y:       AlignY          = AlignY.Top,
+    bg:            Colour          = TRANSPARENT,
+    radius:        CornerRadius    = RADIUS_ZERO,
+    border:        BorderConfig    = BORDER_NONE,
+    clip:          ClipConfig      = CLIP_NONE,
+    floating:      ?FloatingConfig = none,
+    custom_tag:    int             = 0,
+    custom_a:      f32             = 0.0,
+    custom_b:      f32             = 0.0,
+    custom_colour: Colour          = TRANSPARENT,
+) -> BoxConfig {
+    return BoxConfig(
+        id            = id,
+        dir           = dir,
+        width         = width,
+        height        = height,
+        pad           = pad,
+        child_gap     = child_gap,
+        align_x       = align_x,
+        align_y       = align_y,
+        bg            = bg,
+        radius        = radius,
+        border        = border,
+        clip          = clip,
+        floating      = floating,
+        custom_tag    = custom_tag,
+        custom_a      = custom_a,
+        custom_b      = custom_b,
+        custom_colour = custom_colour,
+    )
+}
+
+// ---- Pointer input and draw commands
+
+// Pointer state for a frame in top-left window pixel coordinates.
+// `wheel_y > 0` scrolls upward toward the top of a container; `wheel_y < 0` scrolls downward toward the bottom.
+pub struct Pointer {
+    pub x:       f32,
+    pub y:       f32,
+    pub down:    bool,
+    pub wheel_x: f32,
+    pub wheel_y: f32,
+}
+
+pub let POINTER_NONE = Pointer(x = -10000.0, y = -10000.0, down = false, wheel_x = 0.0, wheel_y = 0.0)
+
+// Flat renderer-agnostic draw command list produced by `end_frame`.
+pub enum Command {
+    ScissorStart { rect: Rect },
+    ScissorEnd,
+    Rectangle { rect: Rect, colour: Colour, radius: CornerRadius },
+    Border {
+        rect:   Rect,
+        colour: Colour,
+        left:   f32,
+        right:  f32,
+        top:    f32,
+        bottom: f32,
+        radius: CornerRadius,
+    },
+    Text { rect: Rect, text: Str, style: TextStyle },
+    Custom { rect: Rect, id: Id, tag: int, primary: f32, secondary: f32, colour: Colour },
+}
+
+// ---- Persistent cross-frame state
+
+pub struct BoxMetrics {
+    pub rect:      Rect,
+    pub content_w: f32,
+    pub content_h: f32,
+}
+
+struct BoxEntry {
+    id:      Id,
+    metrics: BoxMetrics,
+}
+
+pub struct ScrollInfo {
+    pub x:         f32,
+    pub y:         f32,
+    pub content_w: f32,
+    pub content_h: f32,
+    pub view_w:    f32,
+    pub view_h:    f32,
+}
+
+struct ScrollEntry {
+    id:            Id,
+    info:          ScrollInfo,
+    wheel_step_px: f32,
+}
+
+struct HitTarget {
+    id:           Id,
+    rect:         Rect,
+    clip:         Rect,
+    blocks_lower: bool,
+    scrollable_x: bool,
+    scrollable_y: bool,
+}
+
+// Persistent state retained across frames in a long-lived allocator.
+pub struct State {
+    keep:         *mut mem::Allocator,
+    prev_boxes:   Array[BoxEntry],
+    prev_hits:    Array[HitTarget],
+    scrolls:      Array[ScrollEntry],
+    hovered_ids:  Array[Id],
+    active_id:    Id,
+    clicked_id:   Id,
+    was_down:     bool,
+    pointer_down: bool,
+    pub frame:    u64,
+}
+
+pub fn State.create(keep: *mut mem::Allocator) -> State {
+    return State(
+        keep         = keep,
+        prev_boxes   = Array[BoxEntry].with_cap(mut keep, 128),
+        prev_hits    = Array[HitTarget].with_cap(mut keep, 128),
+        scrolls      = Array[ScrollEntry].with_cap(mut keep, 16),
+        hovered_ids  = Array[Id].with_cap(mut keep, 32),
+        active_id    = ID_NONE,
+        clicked_id   = ID_NONE,
+        was_down     = false,
+        pointer_down = false,
+        frame        = 0,
+    )
+}
+
+// Looks up the previous frame's layout metrics for `target`.
+pub fn box_of(state: *State, target: Id) -> ?BoxMetrics {
+    if target.value == 0 then return none
+    for entry in state.prev_boxes {
+        if entry.id.value == target.value then return some(entry.metrics)
+    }
+    return none
+}
+
+// Looks up the current scroll state of a scroll container.
+pub fn scroll_of(state: *State, target: Id) -> ScrollInfo {
+    if target.value != 0 {
+        for entry in state.scrolls {
+            if entry.id.value == target.value then return entry.info
+        }
+    }
+    return ScrollInfo(x = 0.0, y = 0.0, content_w = 0.0, content_h = 0.0, view_w = 0.0, view_h = 0.0)
+}
+
+// Explicitly sets the scroll offset for `target` (clamped at layout time against its content bounds).
+pub fn set_scroll(state: *mut State, target: Id, offset_x: f32, offset_y: f32) {
+    if target.value == 0 then return
+    for mut entry in &mut state.scrolls {
+        if entry.id.value == target.value {
+            set entry.info.x = max(0.0, offset_x)
+            set entry.info.y = max(0.0, offset_y)
+            return
+        }
+    }
+    mut state.scrolls.push(mut state.keep, ScrollEntry(
+        id            = target,
+        info          = ScrollInfo(x = max(0.0, offset_x), y = max(0.0, offset_y), content_w = 0.0, content_h = 0.0, view_w = 0.0, view_h = 0.0),
+        wheel_step_px = 36.0,
+    ))
+}
+
+// ---- Per-frame tree and layout builder
+
+enum ElementKind {
+    Box,
+    Text,
+}
+
+enum RootKind {
+    Base,
+    Floating,
+}
+
+enum TargetLookup {
+    Strict,
+    FallbackViewport,
+}
+
+struct WrappedLine {
+    text:  Str,
+    width: f32,
+}
+
+struct Element {
+    id:            Id,
+    kind:          ElementKind,
+    parent:        int,
+    first_child:   int,
+    last_child:    int,
+    next_sibling:  int,
+    child_count:   int,
+    root_index:    int,
+    is_floating:   bool,
+    attach_parent: int,
+    cfg:           BoxConfig,
+    text:          Str,
+    text_style:    TextStyle,
+    line_h:        f32,
+    wrapped_start: int,
+    wrapped_count: int,
+    width:         f32,
+    height:        f32,
+    min_width:     f32,
+    min_height:    f32,
+    x:             f32,
+    y:             f32,
+    content_w:     f32,
+    content_h:     f32,
+    scroll_x:      f32,
+    scroll_y:      f32,
+}
+
+pub struct Ui {
+    state:         *mut State,
+    scratch:       *mut mem::Allocator,
+    pub viewport:  Rect,
+    pub pointer:   Pointer,
+    elems:         Array[Element],
+    roots:         Array[int],
+    open_stack:    Array[int],
+    wrapped_lines: Array[WrappedLine],
+    scratch_list:  Array[int],
+}
+
+let UNBOUNDED: f32          = 1.0e20
+let EPS: f32                = 0.0001
+let DEFAULT_WHEEL_STEP: f32 = 36.0
+
+// Starts a new UI frame: hit-tests `pointer` against the previous frame's Z-ordered boxes,
+// updates hover/active/clicked/wheel-scroll states immediately, and opens the viewport root box.
+pub fn Ui.begin(
+    state:      *mut State,
+    scratch:    *mut mem::Allocator,
+    viewport_w: f32,
+    viewport_h: f32,
+    pointer:    Pointer,
+) -> Ui {
+    process_pointer(mut state, pointer)
+
+    let mut elems      = Array[Element].with_cap(mut scratch, 256)
+    let mut roots      = Array[int].with_cap(mut scratch, 16)
+    let mut open_stack = Array[int].with_cap(mut scratch, 32)
+    let root_cfg = BoxConfig.make(
+        id     = Id.from("__viewport_root__"),
+        dir    = Direction.LeftToRight,
+        width  = Sizing.fixed(viewport_w),
+        height = Sizing.fixed(viewport_h),
+    )
+    mut elems.push(mut scratch, Element.make_box(root_cfg, -1, 0, RootKind.Base, -1))
+    mut roots.push(mut scratch, 0)
+    mut open_stack.push(mut scratch, 0)
+
+    return Ui(
+        state         = state,
+        scratch       = scratch,
+        viewport      = Rect(x = 0.0, y = 0.0, w = viewport_w, h = viewport_h),
+        pointer       = pointer,
+        elems         = elems,
+        roots         = roots,
+        open_stack    = open_stack,
+        wrapped_lines = Array[WrappedLine].with_cap(mut scratch, 256),
+        scratch_list  = Array[int].with_cap(mut scratch, 64),
+    )
+}
+
+fn Element.make_box(cfg: BoxConfig, parent: int, root_index: int, root_kind: RootKind, attach_parent: int) -> Element {
+    return Element(
+        id            = cfg.id,
+        kind          = ElementKind.Box,
+        parent        = parent,
+        first_child   = -1,
+        last_child    = -1,
+        next_sibling  = -1,
+        child_count   = 0,
+        root_index    = root_index,
+        is_floating   = root_kind == RootKind.Floating,
+        attach_parent = attach_parent,
+        cfg           = cfg,
+        text          = "",
+        text_style    = TextStyle.make(),
+        line_h        = 0.0,
+        wrapped_start = 0,
+        wrapped_count = 0,
+        width         = 0.0,
+        height        = 0.0,
+        min_width     = 0.0,
+        min_height    = 0.0,
+        x             = 0.0,
+        y             = 0.0,
+        content_w     = 0.0,
+        content_h     = 0.0,
+        scroll_x      = 0.0,
+        scroll_y      = 0.0,
+    )
+}
+
+// Opens a container box. Match with `close`, or prefer `box(cfg, { mut ui => ... })`.
+pub fn open(ui: *mut Ui, cfg: BoxConfig) {
+    let cur_parent = ui.open_stack[ui.open_stack.len() - 1]
+    let elem_idx   = ui.elems.len()
+    if let _ = cfg.floating {
+        let root_slot = ui.roots.len()
+        mut ui.elems.push(mut ui.scratch, Element.make_box(cfg, -1, root_slot, RootKind.Floating, cur_parent))
+        mut ui.roots.push(mut ui.scratch, elem_idx)
+        mut ui.open_stack.push(mut ui.scratch, elem_idx)
+    } else {
+        let root_slot = ui.elems[cur_parent].root_index
+        mut ui.elems.push(mut ui.scratch, Element.make_box(cfg, cur_parent, root_slot, RootKind.Base, -1))
+        link_child(mut ui, cur_parent, elem_idx)
+        mut ui.open_stack.push(mut ui.scratch, elem_idx)
+    }
+}
+
+// Closes the most recently opened container box.
+pub fn close(ui: *mut Ui) {
+    if ui.open_stack.len() > 1 {
+        mut ui.open_stack.pop()
+    }
+}
+
+// Opens a container box, executes `body`, and closes the box automatically.
+pub fn box(ui: *mut Ui, cfg: BoxConfig, body: #block(ui: *mut Ui)) {
+    mut ui.open(cfg)
+    body(mut ui)
+    mut ui.close()
+}
+
+// Emits a leaf container box with no children (useful for spacers, dividers, bars, and custom widgets).
+pub fn leaf(ui: *mut Ui, cfg: BoxConfig) {
+    mut ui.open(cfg)
+    mut ui.close()
+}
+
+// Emits a flexible empty spacer that absorbs spare space along its parent's main axis.
+pub fn spacer(ui: *mut Ui) {
+    mut ui.leaf(BoxConfig.make(width = Sizing.grow(), height = Sizing.grow()))
+}
+
+// Emits a text leaf inside the current container.
+pub fn text(ui: *mut Ui, content: Str, style: TextStyle) {
+    let cur_parent = ui.open_stack[ui.open_stack.len() - 1]
+    let root_slot  = ui.elems[cur_parent].root_index
+    let elem_idx   = ui.elems.len()
+    let mut elem = Element.make_box(BoxConfig.make(), cur_parent, root_slot, RootKind.Base, -1)
+    set elem.kind       = ElementKind.Text
+    set elem.text       = content
+    set elem.text_style = style
+    mut ui.elems.push(mut ui.scratch, elem)
+    link_child(mut ui, cur_parent, elem_idx)
+}
+
+fn link_child(ui: *mut Ui, parent_idx: int, child_idx: int) {
+    if ui.elems[parent_idx].first_child == -1 {
+        set ui.elems[parent_idx].first_child = child_idx
+    } else {
+        let prev = ui.elems[parent_idx].last_child
+        set ui.elems[prev].next_sibling = child_idx
+    }
+    set ui.elems[parent_idx].last_child = child_idx
+    set ui.elems[parent_idx].child_count += 1
+}
+
+// ---- Immediate-mode interaction queries (evaluated against previous frame's Z-ordered boxes)
+
+pub fn hovered(ui: *Ui, target: Id) -> bool {
+    if target.value == 0 then return false
+    for item in ui.state.hovered_ids {
+        if item.value == target.value then return true
+    }
+    return false
+}
+
+pub fn top_hovered(ui: *Ui) -> Id {
+    if ui.state.hovered_ids.len() == 0 then return ID_NONE
+    return ui.state.hovered_ids[0]
+}
+
+// True while the pointer was pressed on `target` and is still held over `target`.
+pub fn pressed(ui: *Ui, target: Id) -> bool {
+    if target.value == 0 then return false
+    return ui.state.pointer_down and (ui.state.active_id.value == target.value) and ui.hovered(target)
+}
+
+// True on the frame the pointer is released over `target` after having pressed down on `target`.
+pub fn clicked(ui: *Ui, target: Id) -> bool {
+    if target.value == 0 then return false
+    return ui.state.clicked_id.value == target.value
+}
+
+pub fn box_metrics(ui: *Ui, target: Id) -> ?BoxMetrics {
+    return box_of(ui.state, target)
+}
+
+pub fn scroll_info(ui: *Ui, target: Id) -> ScrollInfo {
+    return scroll_of(ui.state, target)
+}
+
+// ---- Pointer hit-testing and wheel scroll handling
+
+fn process_pointer(state: *mut State, pointer: Pointer) {
+    mut state.hovered_ids.clear()
+    set state.clicked_id   = ID_NONE
+    set state.pointer_down = pointer.down
+
+    // Walk previous frame's hit targets from topmost (last drawn) to bottommost.
+    let wheel_targets = {
+        let mut target_x = ID_NONE
+        let mut target_y = ID_NONE
+        let mut hit_idx  = state.prev_hits.len() - 1
+        while hit_idx >= 0 {
+            let hit    = state.prev_hits[hit_idx]
+            let inside = rect_contains(hit.rect, pointer.x, pointer.y) and rect_contains(hit.clip, pointer.x, pointer.y)
+            if inside {
+                if (hit.id.value != 0) and not id_list_contains(state.hovered_ids.slice(0, state.hovered_ids.len()), hit.id) {
+                    mut state.hovered_ids.push(mut state.keep, hit.id)
+                }
+                if hit.scrollable_x and (target_x.value == 0) {
+                    set target_x = hit.id
+                }
+                if hit.scrollable_y and (target_y.value == 0) {
+                    set target_y = hit.id
+                }
+                if hit.blocks_lower {
+                    break
+                }
+            }
+            set hit_idx -= 1
+        }
+        struct(x = target_x, y = target_y)
+    }
+
+    let top = if state.hovered_ids.len() > 0 then state.hovered_ids[0] else ID_NONE
+    if pointer.down and not state.was_down {
+        set state.active_id = top
+    } else if not pointer.down and state.was_down {
+        if (state.active_id.value != 0) and id_list_contains(state.hovered_ids.slice(0, state.hovered_ids.len()), state.active_id) {
+            set state.clicked_id = state.active_id
+        }
+        set state.active_id = ID_NONE
+    }
+    set state.was_down = pointer.down
+
+    // Apply wheel deltas to the topmost hovered scrollable containers before this frame's layout runs.
+    if (pointer.wheel_y != 0.0) and (wheel_targets.y.value != 0) {
+        apply_wheel(mut state, wheel_targets.y, 0.0, pointer.wheel_y)
+    }
+    if (pointer.wheel_x != 0.0) and (wheel_targets.x.value != 0) {
+        apply_wheel(mut state, wheel_targets.x, pointer.wheel_x, 0.0)
+    }
+}
+
+fn id_list_contains(list: []Id, target: Id) -> bool {
+    for item in list {
+        if item.value == target.value then return true
+    }
+    return false
+}
+
+fn apply_wheel(state: *mut State, target: Id, wheel_x: f32, wheel_y: f32) {
+    for mut entry in &mut state.scrolls {
+        if entry.id.value == target.value {
+            let step         = if entry.wheel_step_px > 0.0 then entry.wheel_step_px else DEFAULT_WHEEL_STEP
+            let max_x        = max(0.0, entry.info.content_w - entry.info.view_w)
+            let max_y        = max(0.0, entry.info.content_h - entry.info.view_h)
+            set entry.info.x = clamp(entry.info.x - (wheel_x * step), 0.0, max_x)
+            set entry.info.y = clamp(entry.info.y - (wheel_y * step), 0.0, max_y)
+            return
+        }
+    }
+}
+
+// ---- Finalize frame: 5-phase Clay layout pass and flat command emission
+
+// Finalizes the UI frame, running the 2-pass flex layout, mid-pass text wrapping, floating root positioning,
+// scroll clamping, hit-target capture, and Z-ordered draw command emission.
+pub fn end_frame(ui: *mut Ui, measure: #block(text: Str, style: TextStyle) -> TextSize) -> Array[Command] {
+    let root_count = ui.roots.len()
+    let mut laid_out = Array[bool].with_len(mut ui.scratch, root_count)
+
+    // Lay out Root 0 first, then floating roots in dependency order, with viewport fallback on the final pass.
+    for pass in 0..(root_count + 1) {
+        let lookup = if pass == root_count then TargetLookup.FallbackViewport else TargetLookup.Strict
+        let mut progress = false
+        for root_slot in 0..root_count {
+            if laid_out[root_slot] then continue
+            let ready = ready_root_target(ui, root_slot, laid_out.slice(0, root_count), lookup)
+            if let target_rect = ready {
+                let root_kind = if root_slot == 0 then RootKind.Base else RootKind.Floating
+                layout_root(mut ui, root_slot, target_rect, root_kind, measure)
+                set laid_out[root_slot] = true
+                set progress            = true
+            }
+        }
+        if not progress and (pass < (root_count - 1)) then continue
+    }
+
+    return emit_frame_commands(mut ui)
+}
+
+fn ready_root_target(ui: *Ui, root_slot: int, laid_out: []bool, lookup: TargetLookup) -> ?Rect {
+    if root_slot == 0 then return some(ui.viewport)
+    return resolve_floating_target(ui, ui.roots[root_slot], laid_out, lookup)
+}
+
+fn emit_frame_commands(ui: *mut Ui) -> Array[Command] {
+    let root_count = ui.roots.len()
+    // Sort roots by z_index ascending (stable insertion sort preserves declaration order on ties).
+    let z_order = {
+        let mut order = Array[int].with_cap(mut ui.scratch, root_count)
+        for root_slot in 0..root_count {
+            mut order.push(mut ui.scratch, root_slot)
+        }
+        for i in 1..root_count {
+            let key   = order[i]
+            let key_z = root_z_index(ui, key)
+            let mut shift = i - 1
+            while (shift >= 0) and (root_z_index(ui, order[shift]) > key_z) {
+                set order[shift + 1] = order[shift]
+                set shift -= 1
+            }
+            set order[shift + 1] = key
+        }
+        order
+    }
+
+    // Phase 5: emit Z-ordered draw commands and refresh persistent box metrics & hit targets.
+    mut ui.state.prev_boxes.clear()
+    mut ui.state.prev_hits.clear()
+    set ui.state.frame += 1
+
+    let mut commands = Array[Command].with_cap(mut ui.scratch, ui.elems.len() * 2)
+    for root_slot in z_order {
+        let root_elem = ui.roots[root_slot]
+        emit_element(mut ui, root_elem, ui.viewport, &mut commands)
+    }
+    return commands
+}
+
+fn root_z_index(ui: *Ui, root_slot: int) -> int {
+    let elem_idx  = ui.roots[root_slot]
+    let float_opt = ui.elems[elem_idx].cfg.floating
+    if let float_cfg = float_opt then return float_cfg.z_index
+    return 0
+}
+
+fn resolve_floating_target(ui: *Ui, elem_idx: int, laid_out: []bool, lookup: TargetLookup) -> ?Rect {
+    let float_opt = ui.elems[elem_idx].cfg.floating
+    let float_cfg = float_opt orelse return some(ui.viewport)
+    let fallback  = lookup == TargetLookup.FallbackViewport
+    let attach    = float_cfg.attach
+    if attach as FloatingAttach.{
+        Root   => return some(ui.viewport)
+        Parent => {
+            let parent_idx = ui.elems[elem_idx].attach_parent
+            if parent_idx < 0 then return some(ui.viewport)
+            let parent_root = ui.elems[parent_idx].root_index
+            if not laid_out[parent_root] and not fallback then return none
+            return some(elem_rect(&ui.elems[parent_idx]))
+        }
+        Element => {
+            for elem in &ui.elems {
+                if elem.id.value == attach.target.value {
+                    if not laid_out[elem.root_index] and not fallback then return none
+                    return some(elem_rect(elem))
+                }
+            }
+            if fallback then return some(ui.viewport)
+            return none
+        }
+    }
+}
+
+fn elem_rect(elem: *Element) -> Rect {
+    return Rect(x = elem.x, y = elem.y, w = elem.width, h = elem.height)
+}
+
+fn layout_root(ui: *mut Ui, root_slot: int, target_rect: Rect, root_kind: RootKind, measure: #block(text: Str, style: TextStyle) -> TextSize) {
+    let root_idx = ui.roots[root_slot]
+    let order    = collect_subtree_order(mut ui, root_idx)
+    let mut rev = order.len() - 1
+    while rev >= 0 {
+        let idx = order[rev]
+        if ui.elems[idx].kind == ElementKind.Text {
+            measure_text_intrinsic_x(mut ui, idx, measure)
+        } else {
+            fit_x_box(mut ui, idx)
+        }
+        set rev -= 1
+    }
+    finish_x_pass(mut ui, root_idx, target_rect, root_kind)
+    for idx in 0..ui.elems.len() {
+        if (ui.elems[idx].root_index == root_slot) and (ui.elems[idx].kind == ElementKind.Text) {
+            wrap_text_leaf(mut ui, idx, measure)
+        }
+    }
+    finish_y_and_position(mut ui, root_idx, target_rect, root_kind)
+}
+
+fn finish_x_pass(ui: *mut Ui, root_idx: int, target_rect: Rect, root_kind: RootKind) {
+    if root_kind == RootKind.Base {
+        set ui.elems[root_idx].width     = ui.viewport.w
+        set ui.elems[root_idx].min_width = ui.viewport.w
+    } else {
+        let width_sizing = ui.elems[root_idx].cfg.width
+        if width_sizing as Sizing.{
+            Percent => {
+                let resolved_w                   = max(0.0, width_sizing.share * target_rect.w)
+                set ui.elems[root_idx].width     = resolved_w
+                set ui.elems[root_idx].min_width = resolved_w
+            }
+            Grow => {
+                set ui.elems[root_idx].width = clamp_sizing(target_rect.w, width_sizing.min, width_sizing.max)
+            }
+            Fixed => {}
+            Fit   => {}
+        }
+    }
+    grow_shrink_x(mut ui, root_idx)
+}
+
+fn finish_y_and_position(ui: *mut Ui, root_idx: int, target_rect: Rect, root_kind: RootKind) {
+    fit_y(mut ui, root_idx)
+    if root_kind == RootKind.Base {
+        set ui.elems[root_idx].height     = ui.viewport.h
+        set ui.elems[root_idx].min_height = ui.viewport.h
+    } else {
+        let height_sizing = ui.elems[root_idx].cfg.height
+        if height_sizing as Sizing.{
+            Percent => {
+                let resolved_h                    = max(0.0, height_sizing.share * target_rect.h)
+                set ui.elems[root_idx].height     = resolved_h
+                set ui.elems[root_idx].min_height = resolved_h
+            }
+            Grow => {
+                set ui.elems[root_idx].height = clamp_sizing(target_rect.h, height_sizing.min, height_sizing.max)
+            }
+            Fixed => {}
+            Fit   => {}
+        }
+    }
+    grow_shrink_y(mut ui, root_idx)
+    if root_kind == RootKind.Base {
+        set ui.elems[root_idx].x = 0.0
+        set ui.elems[root_idx].y = 0.0
+    } else {
+        position_floating_root(mut ui, root_idx, target_rect)
+    }
+    position_children(mut ui, root_idx)
+}
+
+fn position_floating_root(ui: *mut Ui, root_idx: int, target_rect: Rect) {
+    let float_opt = ui.elems[root_idx].cfg.floating
+    let float_cfg = float_opt orelse return
+    let parent_ax = anchor_x(float_cfg.parent_anchor)
+    let parent_ay = anchor_y(float_cfg.parent_anchor)
+    let elem_ax   = anchor_x(float_cfg.element_anchor)
+    let elem_ay   = anchor_y(float_cfg.element_anchor)
+    let width     = ui.elems[root_idx].width
+    let height    = ui.elems[root_idx].height
+    let mut pos_x = ((target_rect.x + (parent_ax * target_rect.w)) - (elem_ax * width)) + float_cfg.offset_x
+    let mut pos_y = ((target_rect.y + (parent_ay * target_rect.h)) - (elem_ay * height)) + float_cfg.offset_y
+    if float_cfg.clamp_to_viewport {
+        let margin = float_cfg.clamp_margin
+        let max_x  = max(margin, (ui.viewport.w - margin) - width)
+        let max_y  = max(margin, (ui.viewport.h - margin) - height)
+        set pos_x  = clamp(pos_x, margin, max_x)
+        set pos_y  = clamp(pos_y, margin, max_y)
+    }
+    set ui.elems[root_idx].x = pos_x
+    set ui.elems[root_idx].y = pos_y
+}
+
+fn anchor_x(anchor: Anchor) -> f32 {
+    return if anchor as Anchor.{
+        TopLeft      => 0.0
+        CenterLeft   => 0.0
+        BottomLeft   => 0.0
+        TopCenter    => 0.5
+        Center       => 0.5
+        BottomCenter => 0.5
+        TopRight     => 1.0
+        CenterRight  => 1.0
+        BottomRight  => 1.0
+    }
+}
+
+fn anchor_y(anchor: Anchor) -> f32 {
+    return if anchor as Anchor.{
+        TopLeft      => 0.0
+        TopCenter    => 0.0
+        TopRight     => 0.0
+        CenterLeft   => 0.5
+        Center       => 0.5
+        CenterRight  => 0.5
+        BottomLeft   => 1.0
+        BottomCenter => 1.0
+        BottomRight  => 1.0
+    }
+}
+
+// ---- Phase 1A: Iterative bottom-up Fit X
+
+// Collects subtree nodes in BFS order so iterating in reverse visits every child before its parent.
+fn collect_subtree_order(ui: *mut Ui, root_idx: int) -> Array[int] {
+    let mut list = Array[int].with_cap(mut ui.scratch, 64)
+    mut list.push(mut ui.scratch, root_idx)
+    let mut cursor = 0
+    while cursor < list.len() {
+        let node = list[cursor]
+        let mut child = ui.elems[node].first_child
+        while child != -1 {
+            mut list.push(mut ui.scratch, child)
+            set child = ui.elems[child].next_sibling
+        }
+        set cursor += 1
+    }
+    return list
+}
+
+fn fit_x_box(ui: *mut Ui, idx: int) {
+    let pad_x = ui.elems[idx].cfg.pad.left + ui.elems[idx].cfg.pad.right
+    let gap   = ui.elems[idx].cfg.child_gap
+    let count = ui.elems[idx].child_count
+    let gaps  = if count > 1 then f32(count - 1) * gap else 0.0
+    let dir   = ui.elems[idx].cfg.dir
+
+    let content = {
+        let mut width_sum: f32 = 0.0
+        let mut min_sum: f32   = 0.0
+        if dir == Direction.LeftToRight {
+            let mut child = ui.elems[idx].first_child
+            while child != -1 {
+                set width_sum += ui.elems[child].width
+                set min_sum   += ui.elems[child].min_width
+                set child = ui.elems[child].next_sibling
+            }
+            set width_sum += pad_x + gaps
+            set min_sum   += pad_x + gaps
+        } else {
+            let mut child = ui.elems[idx].first_child
+            while child != -1 {
+                set width_sum = max(width_sum, ui.elems[child].width)
+                set min_sum   = max(min_sum, ui.elems[child].min_width)
+                set child     = ui.elems[child].next_sibling
+            }
+            set width_sum += pad_x
+            set min_sum   += pad_x
+        }
+        struct(width = width_sum, min_width = min_sum)
+    }
+
+    let clip_x       = ui.elems[idx].cfg.clip.horizontal
+    let min_basis    = if clip_x then pad_x else content.min_width
+    let width_sizing = ui.elems[idx].cfg.width
+    if width_sizing as Sizing.{
+        Fixed => {
+            set ui.elems[idx].width     = max(0.0, width_sizing.pixels)
+            set ui.elems[idx].min_width = max(0.0, width_sizing.pixels)
+        }
+        Fit => {
+            set ui.elems[idx].width     = clamp_sizing(content.width, width_sizing.min, width_sizing.max)
+            set ui.elems[idx].min_width = clamp_sizing(min_basis, width_sizing.min, width_sizing.max)
+        }
+        Grow => {
+            set ui.elems[idx].width     = clamp_sizing(content.width, width_sizing.min, width_sizing.max)
+            set ui.elems[idx].min_width = clamp_sizing(min_basis, width_sizing.min, width_sizing.max)
+        }
+        Percent => {
+            set ui.elems[idx].width     = 0.0
+            set ui.elems[idx].min_width = 0.0
+        }
+    }
+}
+
+fn measure_text_intrinsic_x(ui: *mut Ui, idx: int, measure: #block(text: Str, style: TextStyle) -> TextSize) {
+    let content              = ui.elems[idx].text
+    let style                = ui.elems[idx].text_style
+    let sample               = measure("M", style)
+    let line_h               = if style.line_height_px > 0.0 then style.line_height_px else sample.h
+    set ui.elems[idx].line_h = line_h
+
+    if content.len() == 0 {
+        set ui.elems[idx].width     = 0.0
+        set ui.elems[idx].min_width = 0.0
+        return
+    }
+
+    if style.wrap == WrapMode.None {
+        let measured                = measure(content, style)
+        set ui.elems[idx].width     = measured.w
+        set ui.elems[idx].min_width = measured.w
+        return
+    }
+
+    // Measure longest explicit newline-separated line (preferred width) and widest word (min_width for Words).
+    let bytes = content.as_bytes()
+    let len   = bytes.len()
+    let mut widest_line: f32 = 0.0
+    let mut widest_word: f32 = 0.0
+    let mut line_start       = 0
+    let mut pos              = 0
+    while pos <= len {
+        if (pos == len) or (bytes[pos] == c'\n') {
+            let line = content.slice(line_start, pos)
+            if line.len() > 0 {
+                let line_w      = measure(line, style).w
+                set widest_line = max(widest_line, line_w)
+            }
+            if style.wrap == WrapMode.Words {
+                let mut word_pos = line_start
+                while word_pos < pos {
+                    while (word_pos < pos) and (bytes[word_pos] == c' ') {
+                        set word_pos += 1
+                    }
+                    let word_start = word_pos
+                    while (word_pos < pos) and (bytes[word_pos] != c' ') {
+                        set word_pos += 1
+                    }
+                    if word_pos > word_start {
+                        let word_w      = measure(content.slice(word_start, word_pos), style).w
+                        set widest_word = max(widest_word, word_w)
+                    }
+                }
+            }
+            set line_start = pos + 1
+        }
+        set pos += 1
+    }
+
+    set ui.elems[idx].width     = widest_line
+    set ui.elems[idx].min_width = if style.wrap == WrapMode.Words then widest_word else widest_line
+}
+
+// ---- Phase 1B: Grow & Shrink X (top-down water-filling & water-draining)
+
+fn grow_shrink_x(ui: *mut Ui, idx: int) {
+    if ui.elems[idx].kind == ElementKind.Text then return
+    let count = ui.elems[idx].child_count
+    if count == 0 then return
+
+    let pad_x            = ui.elems[idx].cfg.pad.left + ui.elems[idx].cfg.pad.right
+    let inner_w          = max(0.0, ui.elems[idx].width - pad_x)
+    let dir              = ui.elems[idx].cfg.dir
+    let gap              = ui.elems[idx].cfg.child_gap
+    let gaps             = if (dir == Direction.LeftToRight) and (count > 1) then f32(count - 1) * gap else 0.0
+    let usable_percent_w = max(0.0, inner_w - gaps)
+
+    // 1. Resolve Percent children first.
+    let mut child_idx = ui.elems[idx].first_child
+    while child_idx != -1 {
+        if ui.elems[child_idx].kind == ElementKind.Box {
+            let width_sizing = ui.elems[child_idx].cfg.width
+            if width_sizing as Sizing.Percent {
+                let target_w                      = max(0.0, width_sizing.share * usable_percent_w)
+                set ui.elems[child_idx].width     = target_w
+                set ui.elems[child_idx].min_width = target_w
+            }
+        }
+        set child_idx = ui.elems[child_idx].next_sibling
+    }
+
+    let clip_x = ui.elems[idx].cfg.clip.horizontal
+    if dir == Direction.LeftToRight {
+        let mut used: f32 = gaps
+        let mut child     = ui.elems[idx].first_child
+        while child != -1 {
+            set used += ui.elems[child].width
+            set child = ui.elems[child].next_sibling
+        }
+        let delta = inner_w - used
+        if delta > EPS {
+            water_fill_grow_x(mut ui, idx, delta)
+        } else if (delta < (0.0 - EPS)) and not clip_x {
+            water_drain_shrink_x(mut ui, idx, 0.0 - delta)
+        }
+    } else {
+        let mut child = ui.elems[idx].first_child
+        while child != -1 {
+            if ui.elems[child].kind == ElementKind.Text {
+                if not clip_x and (ui.elems[child].width > inner_w) {
+                    set ui.elems[child].width = max(ui.elems[child].min_width, inner_w)
+                }
+            } else {
+                let width_sizing = ui.elems[child].cfg.width
+                if width_sizing as Sizing.{
+                    Grow => {
+                        let target                = clamp_sizing(inner_w, width_sizing.min, width_sizing.max)
+                        set ui.elems[child].width = if clip_x then target else max(ui.elems[child].min_width, target)
+                    }
+                    Fit => {
+                        if not clip_x and (ui.elems[child].width > inner_w) {
+                            set ui.elems[child].width = max(ui.elems[child].min_width, inner_w)
+                        }
+                    }
+                    Fixed   => {}
+                    Percent => {}
+                }
+            }
+            set child = ui.elems[child].next_sibling
+        }
+    }
+
+    // Recurse top-down into children now that their widths are finalized.
+    let mut next_child = ui.elems[idx].first_child
+    while next_child != -1 {
+        grow_shrink_x(mut ui, next_child)
+        set next_child = ui.elems[next_child].next_sibling
+    }
+}
+
+fn water_fill_grow_x(ui: *mut Ui, parent_idx: int, spare: f32) {
+    mut ui.scratch_list.clear()
+    let mut child_idx = ui.elems[parent_idx].first_child
+    while child_idx != -1 {
+        if ui.elems[child_idx].kind == ElementKind.Box {
+            let width_sizing = ui.elems[child_idx].cfg.width
+            if width_sizing as Sizing.Grow {
+                let cap = effective_max(width_sizing.max)
+                if ui.elems[child_idx].width < (cap - EPS) {
+                    mut ui.scratch_list.push(mut ui.scratch, child_idx)
+                }
+            }
+        }
+        set child_idx = ui.elems[child_idx].next_sibling
+    }
+
+    let mut remaining = spare
+    while (remaining > EPS) and (ui.scratch_list.len() > 0) {
+        let smallest = {
+            let mut best: f32 = UNBOUNDED
+            for item_idx in &ui.scratch_list {
+                let width = ui.elems[*item_idx].width
+                if width < best {
+                    set best = width
+                }
+            }
+            best
+        }
+        let scan = {
+            let mut second_smallest: f32 = UNBOUNDED
+            let mut count_smallest       = 0
+            let mut cap_delta: f32       = UNBOUNDED
+            for item_idx in &ui.scratch_list {
+                let idx   = *item_idx
+                let width = ui.elems[idx].width
+                if width <= (smallest + EPS) {
+                    set count_smallest += 1
+                    let cap       = sizing_max(ui.elems[idx].cfg.width)
+                    set cap_delta = min(cap_delta, max(0.0, cap - width))
+                } else if width < second_smallest {
+                    set second_smallest = width
+                }
+            }
+            struct(second = second_smallest, count = count_smallest, cap = cap_delta)
+        }
+        if scan.count == 0 then break
+
+        let step = min(min(scan.second - smallest, scan.cap), remaining / f32(scan.count))
+        if step > 0.00001 {
+            for item_idx in &ui.scratch_list {
+                let idx = *item_idx
+                if ui.elems[idx].width <= (smallest + EPS) {
+                    set ui.elems[idx].width += step
+                }
+            }
+            set remaining -= step * f32(scan.count)
+        }
+
+        let prev_len = ui.scratch_list.len()
+        let mut write = 0
+        for k in 0..prev_len {
+            let item_idx = ui.scratch_list[k]
+            let cap      = sizing_max(ui.elems[item_idx].cfg.width)
+            if ui.elems[item_idx].width < (cap - EPS) {
+                set ui.scratch_list[write] = item_idx
+                set write += 1
+            }
+        }
+        while ui.scratch_list.len() > write {
+            mut ui.scratch_list.pop()
+        }
+        if (step <= 0.00001) and (write == prev_len) then break
+    }
+}
+
+fn water_drain_shrink_x(ui: *mut Ui, parent_idx: int, overflow_in: f32) {
+    mut ui.scratch_list.clear()
+    let mut child_idx = ui.elems[parent_idx].first_child
+    while child_idx != -1 {
+        let shrinkable = if ui.elems[child_idx].kind == ElementKind.Text {
+            true
+        } else {
+            let width_sizing = ui.elems[child_idx].cfg.width
+            (width_sizing as Sizing.Fit) or (width_sizing as Sizing.Grow)
+        }
+        if shrinkable and (ui.elems[child_idx].width > (ui.elems[child_idx].min_width + EPS)) {
+            mut ui.scratch_list.push(mut ui.scratch, child_idx)
+        }
+        set child_idx = ui.elems[child_idx].next_sibling
+    }
+
+    let mut overflow = overflow_in
+    while (overflow > EPS) and (ui.scratch_list.len() > 0) {
+        let largest = {
+            let mut best: f32 = 0.0
+            for item_idx in &ui.scratch_list {
+                let width = ui.elems[*item_idx].width
+                if width > best {
+                    set best = width
+                }
+            }
+            best
+        }
+        let scan = {
+            let mut second_largest: f32 = 0.0
+            let mut count_largest       = 0
+            let mut floor_delta: f32    = UNBOUNDED
+            for item_idx in &ui.scratch_list {
+                let idx   = *item_idx
+                let width = ui.elems[idx].width
+                if width >= (largest - EPS) {
+                    set count_largest += 1
+                    set floor_delta = min(floor_delta, max(0.0, width - ui.elems[idx].min_width))
+                } else if width > second_largest {
+                    set second_largest = width
+                }
+            }
+            struct(second = second_largest, count = count_largest, floor = floor_delta)
+        }
+        if scan.count == 0 then break
+
+        let step = min(min(largest - scan.second, scan.floor), overflow / f32(scan.count))
+        if step > 0.00001 {
+            for item_idx in &ui.scratch_list {
+                let idx = *item_idx
+                if ui.elems[idx].width >= (largest - EPS) {
+                    set ui.elems[idx].width -= step
+                }
+            }
+            set overflow -= step * f32(scan.count)
+        }
+
+        let prev_len = ui.scratch_list.len()
+        let mut write = 0
+        for k in 0..prev_len {
+            let item_idx = ui.scratch_list[k]
+            if ui.elems[item_idx].width > (ui.elems[item_idx].min_width + EPS) {
+                set ui.scratch_list[write] = item_idx
+                set write += 1
+            }
+        }
+        while ui.scratch_list.len() > write {
+            mut ui.scratch_list.pop()
+        }
+        if (step <= 0.00001) and (write == prev_len) then break
+    }
+}
+
+// ---- Phase 2: Mid-pass text wrapping
+
+struct Span {
+    start: int,
+    end:   int,
+}
+
+fn next_newline(bytes: []u8, from: int) -> int {
+    let mut pos = from
+    while (pos < bytes.len()) and (bytes[pos] != c'\n') {
+        set pos += 1
+    }
+    return pos
+}
+
+fn next_word(bytes: []u8, from: int, limit: int) -> Span {
+    let mut pos = from
+    while (pos < limit) and (bytes[pos] == c' ') {
+        set pos += 1
+    }
+    let start = pos
+    while (pos < limit) and (bytes[pos] != c' ') {
+        set pos += 1
+    }
+    return Span(start = start, end = pos)
+}
+
+fn finish_wrapped_text(ui: *mut Ui, idx: int, start: int) {
+    let count   = ui.wrapped_lines.len() - start
+    let line_h  = ui.elems[idx].line_h
+    let style   = ui.elems[idx].text_style
+    let total_h = if count <= 0 {
+        line_h
+    } else {
+        (f32(count) * line_h) + (f32(count - 1) * style.line_gap_px)
+    }
+    set ui.elems[idx].wrapped_start = start
+    set ui.elems[idx].wrapped_count = count
+    set ui.elems[idx].height        = total_h
+    set ui.elems[idx].min_height    = total_h
+}
+
+fn push_wrapped_line(ui: *mut Ui, line: Str, width: f32) {
+    mut ui.wrapped_lines.push(mut ui.scratch, WrappedLine(text = line, width = width))
+}
+
+fn wrap_text_leaf(ui: *mut Ui, idx: int, measure: #block(text: Str, style: TextStyle) -> TextSize) {
+    let content = ui.elems[idx].text
+    let style   = ui.elems[idx].text_style
+    let avail_w = ui.elems[idx].width
+    let start   = ui.wrapped_lines.len()
+
+    if content.len() == 0 {
+        push_wrapped_line(mut ui, "", 0.0)
+    } else if style.wrap == WrapMode.None {
+        push_wrapped_line(mut ui, content, measure(content, style).w)
+    } else {
+        let bytes = content.as_bytes()
+        let len   = bytes.len()
+        let mut line_start = 0
+        while line_start <= len {
+            let line_end = next_newline(bytes, line_start)
+            if style.wrap == WrapMode.Newlines {
+                let slice  = content.slice(line_start, line_end)
+                let line_w = if slice.len() > 0 then measure(slice, style).w else 0.0
+                push_wrapped_line(mut ui, slice, line_w)
+            } else {
+                wrap_paragraph(mut ui, content, line_start, line_end, avail_w, style, measure)
+            }
+            set line_start = line_end + 1
+        }
+    }
+    finish_wrapped_text(mut ui, idx, start)
+}
+
+fn wrap_paragraph(
+    ui:      *mut Ui,
+    content: Str,
+    from:    int,
+    to:      int,
+    avail_w: f32,
+    style:   TextStyle,
+    measure: #block(text: Str, style: TextStyle) -> TextSize,
+) {
+    let bytes = content.as_bytes()
+    let first = next_word(bytes, from, to)
+    if first.start >= to {
+        push_wrapped_line(mut ui, "", 0.0)
+        return
+    }
+
+    let mut cur_start  = first.start
+    let mut cur_end    = first.end
+    let mut cur_w: f32 = measure(content.slice(cur_start, cur_end), style).w
+    let mut pos        = first.end
+
+    while pos < to {
+        let word = next_word(bytes, pos, to)
+        if word.start >= to then break
+        let cand_w = measure(content.slice(cur_start, word.end), style).w
+        if cand_w <= (avail_w + 0.01) {
+            set cur_end = word.end
+            set cur_w   = cand_w
+        } else {
+            push_wrapped_line(mut ui, content.slice(cur_start, cur_end), cur_w)
+            set cur_start = word.start
+            set cur_end   = word.end
+            set cur_w     = measure(content.slice(cur_start, cur_end), style).w
+        }
+        set pos = word.end
+    }
+    push_wrapped_line(mut ui, content.slice(cur_start, cur_end), cur_w)
+}
+
+// ---- Phase 3A: Fit Y (bottom-up)
+
+fn fit_y(ui: *mut Ui, idx: int) {
+    if ui.elems[idx].kind == ElementKind.Text then return
+
+    let mut child_idx = ui.elems[idx].first_child
+    while child_idx != -1 {
+        fit_y(mut ui, child_idx)
+        set child_idx = ui.elems[child_idx].next_sibling
+    }
+
+    let pad_y = ui.elems[idx].cfg.pad.top + ui.elems[idx].cfg.pad.bottom
+    let gap   = ui.elems[idx].cfg.child_gap
+    let count = ui.elems[idx].child_count
+    let gaps  = if count > 1 then f32(count - 1) * gap else 0.0
+    let dir   = ui.elems[idx].cfg.dir
+
+    let content = {
+        let mut height_sum: f32 = 0.0
+        let mut min_sum: f32    = 0.0
+        if dir == Direction.TopToBottom {
+            let mut child = ui.elems[idx].first_child
+            while child != -1 {
+                set height_sum += ui.elems[child].height
+                set min_sum    += ui.elems[child].min_height
+                set child = ui.elems[child].next_sibling
+            }
+            set height_sum += pad_y + gaps
+            set min_sum    += pad_y + gaps
+        } else {
+            let mut child = ui.elems[idx].first_child
+            while child != -1 {
+                set height_sum = max(height_sum, ui.elems[child].height)
+                set min_sum    = max(min_sum, ui.elems[child].min_height)
+                set child      = ui.elems[child].next_sibling
+            }
+            set height_sum += pad_y
+            set min_sum    += pad_y
+        }
+        struct(height = height_sum, min_height = min_sum)
+    }
+
+    let clip_y_on     = ui.elems[idx].cfg.clip.vertical
+    let min_basis     = if clip_y_on then pad_y else content.min_height
+    let height_sizing = ui.elems[idx].cfg.height
+    if height_sizing as Sizing.{
+        Fixed => {
+            set ui.elems[idx].height     = max(0.0, height_sizing.pixels)
+            set ui.elems[idx].min_height = max(0.0, height_sizing.pixels)
+        }
+        Fit => {
+            set ui.elems[idx].height     = clamp_sizing(content.height, height_sizing.min, height_sizing.max)
+            set ui.elems[idx].min_height = clamp_sizing(min_basis, height_sizing.min, height_sizing.max)
+        }
+        Grow => {
+            set ui.elems[idx].height     = clamp_sizing(content.height, height_sizing.min, height_sizing.max)
+            set ui.elems[idx].min_height = clamp_sizing(min_basis, height_sizing.min, height_sizing.max)
+        }
+        Percent => {
+            set ui.elems[idx].height     = 0.0
+            set ui.elems[idx].min_height = 0.0
+        }
+    }
+}
+
+// ---- Phase 3B: Grow & Shrink Y (top-down water-filling & water-draining)
+
+fn grow_shrink_y(ui: *mut Ui, idx: int) {
+    if ui.elems[idx].kind == ElementKind.Text then return
+    let count = ui.elems[idx].child_count
+    if count == 0 then return
+
+    let pad_y            = ui.elems[idx].cfg.pad.top + ui.elems[idx].cfg.pad.bottom
+    let inner_h          = max(0.0, ui.elems[idx].height - pad_y)
+    let dir              = ui.elems[idx].cfg.dir
+    let gap              = ui.elems[idx].cfg.child_gap
+    let gaps             = if (dir == Direction.TopToBottom) and (count > 1) then f32(count - 1) * gap else 0.0
+    let usable_percent_h = max(0.0, inner_h - gaps)
+
+    let mut child_idx = ui.elems[idx].first_child
+    while child_idx != -1 {
+        if ui.elems[child_idx].kind == ElementKind.Box {
+            let height_sizing = ui.elems[child_idx].cfg.height
+            if height_sizing as Sizing.Percent {
+                let target_h                       = max(0.0, height_sizing.share * usable_percent_h)
+                set ui.elems[child_idx].height     = target_h
+                set ui.elems[child_idx].min_height = target_h
+            }
+        }
+        set child_idx = ui.elems[child_idx].next_sibling
+    }
+
+    let clip_y_on = ui.elems[idx].cfg.clip.vertical
+    if dir == Direction.TopToBottom {
+        let mut used: f32 = gaps
+        let mut child     = ui.elems[idx].first_child
+        while child != -1 {
+            set used += ui.elems[child].height
+            set child = ui.elems[child].next_sibling
+        }
+        let delta = inner_h - used
+        if delta > EPS {
+            water_fill_grow_y(mut ui, idx, delta)
+        } else if (delta < (0.0 - EPS)) and not clip_y_on {
+            water_drain_shrink_y(mut ui, idx, 0.0 - delta)
+        }
+    } else {
+        let mut child = ui.elems[idx].first_child
+        while child != -1 {
+            if ui.elems[child].kind == ElementKind.Box {
+                let height_sizing = ui.elems[child].cfg.height
+                if height_sizing as Sizing.{
+                    Grow => {
+                        let target                 = clamp_sizing(inner_h, height_sizing.min, height_sizing.max)
+                        set ui.elems[child].height = if clip_y_on {
+                            target
+                        } else {
+                            max(ui.elems[child].min_height, target)
+                        }
+                    }
+                    Fit => {
+                        if not clip_y_on and (ui.elems[child].height > inner_h) {
+                            set ui.elems[child].height = max(ui.elems[child].min_height, inner_h)
+                        }
+                    }
+                    Fixed   => {}
+                    Percent => {}
+                }
+            }
+            set child = ui.elems[child].next_sibling
+        }
+    }
+
+    let mut next_child = ui.elems[idx].first_child
+    while next_child != -1 {
+        grow_shrink_y(mut ui, next_child)
+        set next_child = ui.elems[next_child].next_sibling
+    }
+}
+
+fn water_fill_grow_y(ui: *mut Ui, parent_idx: int, spare: f32) {
+    mut ui.scratch_list.clear()
+    let mut child_idx = ui.elems[parent_idx].first_child
+    while child_idx != -1 {
+        if ui.elems[child_idx].kind == ElementKind.Box {
+            let height_sizing = ui.elems[child_idx].cfg.height
+            if height_sizing as Sizing.Grow {
+                let cap = effective_max(height_sizing.max)
+                if ui.elems[child_idx].height < (cap - EPS) {
+                    mut ui.scratch_list.push(mut ui.scratch, child_idx)
+                }
+            }
+        }
+        set child_idx = ui.elems[child_idx].next_sibling
+    }
+
+    let mut remaining = spare
+    while (remaining > EPS) and (ui.scratch_list.len() > 0) {
+        let smallest = {
+            let mut best: f32 = UNBOUNDED
+            for item_idx in &ui.scratch_list {
+                let height = ui.elems[*item_idx].height
+                if height < best {
+                    set best = height
+                }
+            }
+            best
+        }
+        let scan = {
+            let mut second_smallest: f32 = UNBOUNDED
+            let mut count_smallest       = 0
+            let mut cap_delta: f32       = UNBOUNDED
+            for item_idx in &ui.scratch_list {
+                let idx    = *item_idx
+                let height = ui.elems[idx].height
+                if height <= (smallest + EPS) {
+                    set count_smallest += 1
+                    let cap       = sizing_max(ui.elems[idx].cfg.height)
+                    set cap_delta = min(cap_delta, max(0.0, cap - height))
+                } else if height < second_smallest {
+                    set second_smallest = height
+                }
+            }
+            struct(second = second_smallest, count = count_smallest, cap = cap_delta)
+        }
+        if scan.count == 0 then break
+
+        let step = min(min(scan.second - smallest, scan.cap), remaining / f32(scan.count))
+        if step > 0.00001 {
+            for item_idx in &ui.scratch_list {
+                let idx = *item_idx
+                if ui.elems[idx].height <= (smallest + EPS) {
+                    set ui.elems[idx].height += step
+                }
+            }
+            set remaining -= step * f32(scan.count)
+        }
+
+        let prev_len = ui.scratch_list.len()
+        let mut write = 0
+        for k in 0..prev_len {
+            let item_idx = ui.scratch_list[k]
+            let cap      = sizing_max(ui.elems[item_idx].cfg.height)
+            if ui.elems[item_idx].height < (cap - EPS) {
+                set ui.scratch_list[write] = item_idx
+                set write += 1
+            }
+        }
+        while ui.scratch_list.len() > write {
+            mut ui.scratch_list.pop()
+        }
+        if (step <= 0.00001) and (write == prev_len) then break
+    }
+}
+
+fn water_drain_shrink_y(ui: *mut Ui, parent_idx: int, overflow_in: f32) {
+    mut ui.scratch_list.clear()
+    let mut child_idx = ui.elems[parent_idx].first_child
+    while child_idx != -1 {
+        let shrinkable = if ui.elems[child_idx].kind == ElementKind.Text {
+            false
+        } else {
+            let height_sizing = ui.elems[child_idx].cfg.height
+            (height_sizing as Sizing.Fit) or (height_sizing as Sizing.Grow)
+        }
+        if shrinkable and (ui.elems[child_idx].height > (ui.elems[child_idx].min_height + EPS)) {
+            mut ui.scratch_list.push(mut ui.scratch, child_idx)
+        }
+        set child_idx = ui.elems[child_idx].next_sibling
+    }
+
+    let mut overflow = overflow_in
+    while (overflow > EPS) and (ui.scratch_list.len() > 0) {
+        let largest = {
+            let mut best: f32 = 0.0
+            for item_idx in &ui.scratch_list {
+                let height = ui.elems[*item_idx].height
+                if height > best {
+                    set best = height
+                }
+            }
+            best
+        }
+        let scan = {
+            let mut second_largest: f32 = 0.0
+            let mut count_largest       = 0
+            let mut floor_delta: f32    = UNBOUNDED
+            for item_idx in &ui.scratch_list {
+                let idx    = *item_idx
+                let height = ui.elems[idx].height
+                if height >= (largest - EPS) {
+                    set count_largest += 1
+                    set floor_delta = min(floor_delta, max(0.0, height - ui.elems[idx].min_height))
+                } else if height > second_largest {
+                    set second_largest = height
+                }
+            }
+            struct(second = second_largest, count = count_largest, floor = floor_delta)
+        }
+        if scan.count == 0 then break
+
+        let step = min(min(largest - scan.second, scan.floor), overflow / f32(scan.count))
+        if step > 0.00001 {
+            for item_idx in &ui.scratch_list {
+                let idx = *item_idx
+                if ui.elems[idx].height >= (largest - EPS) {
+                    set ui.elems[idx].height -= step
+                }
+            }
+            set overflow -= step * f32(scan.count)
+        }
+
+        let prev_len = ui.scratch_list.len()
+        let mut write = 0
+        for k in 0..prev_len {
+            let item_idx = ui.scratch_list[k]
+            if ui.elems[item_idx].height > (ui.elems[item_idx].min_height + EPS) {
+                set ui.scratch_list[write] = item_idx
+                set write += 1
+            }
+        }
+        while ui.scratch_list.len() > write {
+            mut ui.scratch_list.pop()
+        }
+        if (step <= 0.00001) and (write == prev_len) then break
+    }
+}
+
+// ---- Phase 4: Content extent, scroll clamping, and top-down positioning
+
+fn position_children(ui: *mut Ui, idx: int) {
+    if ui.elems[idx].kind == ElementKind.Text then return
+
+    let pad   = ui.elems[idx].cfg.pad
+    let dir   = ui.elems[idx].cfg.dir
+    let gap   = ui.elems[idx].cfg.child_gap
+    let count = ui.elems[idx].child_count
+    let gaps  = if count > 1 then f32(count - 1) * gap else 0.0
+
+    let children_size = {
+        let mut sum_w: f32 = 0.0
+        let mut sum_h: f32 = 0.0
+        if dir == Direction.LeftToRight {
+            let mut child = ui.elems[idx].first_child
+            while child != -1 {
+                set sum_w += ui.elems[child].width
+                set sum_h = max(sum_h, ui.elems[child].height)
+                set child = ui.elems[child].next_sibling
+            }
+            set sum_w += gaps
+        } else {
+            let mut child = ui.elems[idx].first_child
+            while child != -1 {
+                set sum_w = max(sum_w, ui.elems[child].width)
+                set sum_h += ui.elems[child].height
+                set child = ui.elems[child].next_sibling
+            }
+            set sum_h += gaps
+        }
+        struct(w = sum_w, h = sum_h)
+    }
+
+    let content_w               = children_size.w + pad.left + pad.right
+    let content_h               = children_size.h + pad.top + pad.bottom
+    set ui.elems[idx].content_w = content_w
+    set ui.elems[idx].content_h = content_h
+
+    // Sync & clamp persistent scroll state if this box clips/scrolls.
+    let clip = ui.elems[idx].cfg.clip
+    if (clip.horizontal or clip.vertical) and (ui.elems[idx].id.value != 0) {
+        let resolved = sync_scroll(
+            mut ui.state,
+            ui.elems[idx].id,
+            content_w,
+            content_h,
+            ui.elems[idx].width,
+            ui.elems[idx].height,
+            clip.horizontal,
+            clip.vertical,
+            clip.wheel_step_px,
+        )
+        set ui.elems[idx].scroll_x = resolved.x
+        set ui.elems[idx].scroll_y = resolved.y
+    }
+
+    let inner_x  = ui.elems[idx].x + pad.left
+    let inner_y  = ui.elems[idx].y + pad.top
+    let inner_w  = max(0.0, (ui.elems[idx].width - pad.left) - pad.right)
+    let inner_h  = max(0.0, (ui.elems[idx].height - pad.top) - pad.bottom)
+    let scroll_x = ui.elems[idx].scroll_x
+    let scroll_y = ui.elems[idx].scroll_y
+    let align_x  = ui.elems[idx].cfg.align_x
+    let align_y  = ui.elems[idx].cfg.align_y
+
+    if dir == Direction.LeftToRight {
+        let extra_x = max(0.0, inner_w - children_size.w)
+        let mut cur_x = (inner_x + align_x_offset(align_x, extra_x)) - scroll_x
+        let mut child = ui.elems[idx].first_child
+        while child != -1 {
+            let extra_y           = max(0.0, inner_h - ui.elems[child].height)
+            set ui.elems[child].x = cur_x
+            set ui.elems[child].y = (inner_y + align_y_offset(align_y, extra_y)) - scroll_y
+            position_children(mut ui, child)
+            set cur_x += ui.elems[child].width + gap
+            set child = ui.elems[child].next_sibling
+        }
+    } else {
+        let extra_y = max(0.0, inner_h - children_size.h)
+        let mut cur_y = (inner_y + align_y_offset(align_y, extra_y)) - scroll_y
+        let mut child = ui.elems[idx].first_child
+        while child != -1 {
+            let extra_x           = max(0.0, inner_w - ui.elems[child].width)
+            set ui.elems[child].x = (inner_x + align_x_offset(align_x, extra_x)) - scroll_x
+            set ui.elems[child].y = cur_y
+            position_children(mut ui, child)
+            set cur_y += ui.elems[child].height + gap
+            set child = ui.elems[child].next_sibling
+        }
+    }
+}
+
+fn sync_scroll(
+    state:         *mut State,
+    target:        Id,
+    content_w:     f32,
+    content_h:     f32,
+    view_w:        f32,
+    view_h:        f32,
+    allow_x:       bool,
+    allow_y:       bool,
+    wheel_step_px: f32,
+) -> struct { x: f32, y: f32 } {
+    let max_x = if allow_x             then max(0.0, content_w - view_w) else 0.0
+    let max_y = if allow_y             then max(0.0, content_h - view_h) else 0.0
+    let step  = if wheel_step_px > 0.0 then wheel_step_px                else DEFAULT_WHEEL_STEP
+
+    for mut entry in &mut state.scrolls {
+        if entry.id.value == target.value {
+            let clamped_x  = clamp(entry.info.x, 0.0, max_x)
+            let clamped_y  = clamp(entry.info.y, 0.0, max_y)
+            set entry.info = ScrollInfo(
+                x         = clamped_x,
+                y         = clamped_y,
+                content_w = content_w,
+                content_h = content_h,
+                view_w    = view_w,
+                view_h    = view_h,
+            )
+            set entry.wheel_step_px = step
+            return struct(x = clamped_x, y = clamped_y)
+        }
+    }
+
+    mut state.scrolls.push(mut state.keep, ScrollEntry(
+        id   = target,
+        info = ScrollInfo(
+            x         = 0.0,
+            y         = 0.0,
+            content_w = content_w,
+            content_h = content_h,
+            view_w    = view_w,
+            view_h    = view_h,
+        ),
+        wheel_step_px = step,
+    ))
+    return struct(x = 0.0, y = 0.0)
+}
+
+// ---- Phase 5: Command emission and hit-target capture
+
+fn emit_element(ui: *mut Ui, idx: int, active_clip: Rect, out: *mut Array[Command]) {
+    let rect = elem_rect(&ui.elems[idx])
+
+    if ui.elems[idx].id.value != 0 {
+        mut ui.state.prev_boxes.push(mut ui.state.keep, BoxEntry(
+            id      = ui.elems[idx].id,
+            metrics = BoxMetrics(
+                rect      = rect,
+                content_w = ui.elems[idx].content_w,
+                content_h = ui.elems[idx].content_h,
+            ),
+        ))
+    }
+
+    let blocks_lower = {
+        let float_opt = ui.elems[idx].cfg.floating
+        if let float_cfg = float_opt then float_cfg.pointer_capture == PointerCapture.Capture else false
+    }
+    let clip_cfg = ui.elems[idx].cfg.clip
+    if (ui.elems[idx].id.value != 0) or blocks_lower or clip_cfg.horizontal or clip_cfg.vertical {
+        mut ui.state.prev_hits.push(mut ui.state.keep, HitTarget(
+            id           = ui.elems[idx].id,
+            rect         = rect,
+            clip         = active_clip,
+            blocks_lower = blocks_lower,
+            scrollable_x = clip_cfg.horizontal,
+            scrollable_y = clip_cfg.vertical,
+        ))
+    }
+
+    if ui.elems[idx].kind == ElementKind.Text {
+        let style = ui.elems[idx].text_style
+        if style.colour.a > 0.0 {
+            let line_h = ui.elems[idx].line_h
+            let start  = ui.elems[idx].wrapped_start
+            let count  = ui.elems[idx].wrapped_count
+            for k in 0..count {
+                let line = ui.wrapped_lines[start + k]
+                if line.text.len() > 0 {
+                    let line_x = rect.x + align_x_offset(style.align, max(0.0, rect.w - line.width))
+                    let line_y = rect.y + (f32(k) * (line_h + style.line_gap_px))
+                    mut out.push(mut ui.scratch, Command.Text(
+                        rect  = Rect(x = line_x, y = line_y, w = line.width, h = line_h),
+                        text  = line.text,
+                        style = style,
+                    ))
+                }
+            }
+        }
+        return
+    }
+
+    let cfg = ui.elems[idx].cfg
+    if (cfg.bg.a > 0.0) and (rect.w > 0.0) and (rect.h > 0.0) {
+        mut out.push(mut ui.scratch, Command.Rectangle(rect = rect, colour = cfg.bg, radius = cfg.radius))
+    }
+
+    if (cfg.custom_tag != 0) and (rect.w > 0.0) and (rect.h > 0.0) {
+        mut out.push(mut ui.scratch, Command.Custom(
+            rect      = rect,
+            id        = ui.elems[idx].id,
+            tag       = cfg.custom_tag,
+            primary   = cfg.custom_a,
+            secondary = cfg.custom_b,
+            colour    = cfg.custom_colour,
+        ))
+    }
+
+    let clipped    = clip_cfg.horizontal or clip_cfg.vertical
+    let child_clip = if clipped then rect_intersect(active_clip, rect) else active_clip
+    if clipped {
+        mut out.push(mut ui.scratch, Command.ScissorStart(rect = child_clip))
+    }
+
+    let mut child_idx = ui.elems[idx].first_child
+    while child_idx != -1 {
+        emit_element(mut ui, child_idx, child_clip, mut out)
+        set child_idx = ui.elems[child_idx].next_sibling
+    }
+
+    // Emit between_children dividers inside the clip so scrolled dividers stay neatly clipped.
+    let border = cfg.border
+    if (border.colour.a > 0.0) and (border.between_children > 0.0) and (ui.elems[idx].child_count > 1) {
+        let div_w = border.between_children
+        let pad   = cfg.pad
+        let gap   = cfg.child_gap
+        let mut child = ui.elems[idx].first_child
+        while (child != -1) and (ui.elems[child].next_sibling != -1) {
+            let next_child = ui.elems[child].next_sibling
+            if cfg.dir == Direction.TopToBottom {
+                let inner_w = max(0.0, (rect.w - pad.left) - pad.right)
+                let mid_y   = ui.elems[child].y + ui.elems[child].height + ((gap - div_w) * 0.5)
+                mut out.push(mut ui.scratch, Command.Rectangle(
+                    rect   = Rect(x = rect.x + pad.left, y = mid_y, w = inner_w, h = div_w),
+                    colour = border.colour,
+                    radius = RADIUS_ZERO,
+                ))
+            } else {
+                let inner_h = max(0.0, (rect.h - pad.top) - pad.bottom)
+                let mid_x   = ui.elems[child].x + ui.elems[child].width + ((gap - div_w) * 0.5)
+                mut out.push(mut ui.scratch, Command.Rectangle(
+                    rect   = Rect(x = mid_x, y = rect.y + pad.top, w = div_w, h = inner_h),
+                    colour = border.colour,
+                    radius = RADIUS_ZERO,
+                ))
+            }
+            set child = next_child
+        }
+    }
+
+    if clipped {
+        mut out.push(mut ui.scratch, Command.ScissorEnd)
+    }
+
+    // Outer border renders over clipped content so scrolled items never bleed over the frame.
+    let has_outer_border = (border.left > 0.0) or (border.right > 0.0) or (border.top > 0.0) or (border.bottom > 0.0)
+    if (border.colour.a > 0.0) and has_outer_border and (rect.w > 0.0) and (rect.h > 0.0) {
+        mut out.push(mut ui.scratch, Command.Border(
+            rect   = rect,
+            colour = border.colour,
+            left   = border.left,
+            right  = border.right,
+            top    = border.top,
+            bottom = border.bottom,
+            radius = cfg.radius,
+        ))
+    }
+}
+
+// ---- Sizing and alignment helpers
+
+fn effective_max(max_px: f32) -> f32 {
+    return if max_px > 0.0 then max_px else UNBOUNDED
+}
+
+fn sizing_max(sizing: Sizing) -> f32 {
+    return if sizing as Sizing.{
+        Fit     => effective_max(sizing.max)
+        Grow    => effective_max(sizing.max)
+        Fixed   => max(0.0, sizing.pixels)
+        Percent => UNBOUNDED
+    }
+}
+
+fn clamp_sizing(val: f32, min_px: f32, max_px: f32) -> f32 {
+    let low  = max(0.0, min_px)
+    let high = effective_max(max_px)
+    return clamp(val, low, max(low, high))
+}
+
+fn align_x_offset(align: AlignX, extra: f32) -> f32 {
+    return if align == AlignX.Left {
+        0.0
+    } else if align == AlignX.Center {
+        extra * 0.5
+    } else {
+        extra
+    }
+}
+
+fn align_y_offset(align: AlignY, extra: f32) -> f32 {
+    return if align == AlignY.Top {
+        0.0
+    } else if align == AlignY.Center {
+        extra * 0.5
+    } else {
+        extra
+    }
+}

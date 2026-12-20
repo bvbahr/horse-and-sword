@@ -36,10 +36,10 @@ Out:
 - Must stay compliant with `pomar check . --deny-warnings`, `pomar fmt --check .`, `toolchain/check-line-starts.sh` (no lines starting with `-` or `&`), and `reuse lint`.
 
 ## Next
-Implement the pure Pomar 2-pass Clay-inspired flex layout engine (`client/ui/layout.pmr`) and its CPU unit test suite (`client/ui/layout_test.pmr`).
+Implement the batched OpenGL 3.3 2D UI renderer (`client/ui/draw.pmr`) supporting SDF rounded rectangles, borders, crisp bitmap font atlas text (reusing `card::Font`), nested scissor clips, and custom medieval widget hooks.
 
 ## Evidence
-<!-- Proof against success_criteria: test runs, commits, measurements. -->
+- `client/ui/layout.pmr` & `client/ui/layout_test.pmr`: pure Pomar 2-pass Clay-inspired flex layout engine (zero GL/SDL deps) with 9 CPU test suites covering Fixed/Fit/Grow/Percent sizing, water-filling grow & water-draining shrink, mid-pass word/newline text wrapping, alignment, outer borders + `between_children` dividers, vertical scroll clipping & wheel clamping, floating z-order/anchoring/clamping/pointer-capture, hover/press/click + clipped hit rejection, and 1920x1080/1280x720/800x600 responsiveness. All 35 core + 28 client tests pass under `mise run check` (`--deny-warnings`, `pomar fmt`, `reuse lint`, `dp check`).
 
 ## Harvest
 <!-- Candidates found along the way. Finalize promotes or drops every unchecked item:
@@ -52,3 +52,4 @@ Implement the pure Pomar 2-pass Clay-inspired flex layout engine (`client/ui/lay
 ## Log
 - 2026-12-20 initialized
 - 2026-12-20 phase initialize → execute
+- 2026-12-20 landed pure Pomar Clay layout engine and 9 CPU unit test suites (`client/ui/layout.pmr`, `client/ui/layout_test.pmr`)
