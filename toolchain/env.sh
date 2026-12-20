@@ -34,6 +34,9 @@ HAS_OUT=$HAS_BUILD/$(checkout_key "$here")
 # discards with the rest. Set for the tasks only: mise's own tool installs (uv) keep the user's caches.
 XDG_CACHE_HOME=$HAS_OUT/cache
 export HAS_BUILD HAS_OUT XDG_CACHE_HOME
+# pomar writes its output beside the -o path and does not make the folder; on Linux the cache under it happened to
+# make it first, on Windows (where pomar keeps no cache there) nothing did.
+mkdir -p "$HAS_OUT"
 
 # Windows executables are named with an extension; the tasks run under Git Bash there.
 case $(uname -s) in

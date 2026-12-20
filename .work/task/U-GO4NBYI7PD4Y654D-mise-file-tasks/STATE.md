@@ -64,3 +64,4 @@ Next: run the Windows workflow on the branch, then review and merge.
 - 2026-12-20 check, hooks and loop tasks moved; mise run check passes; core.hooksPath was absolute (the main checkout's hooks ran in every worktree), reset to the relative .githooks by mise run hooks
 - 2026-12-20 [env] stripped from mise.toml; mise.toml holds settings and tools only
 - 2026-12-20 branch review (pro subagent): blocker (mise-tasks/build/ ignored) folded into the build commit; smoke's trap reaps the server, stale comments fixed, the loop tasks leave env.sh to dev/loop.sh, sha256 falls back to shasum on macOS
+- 2026-12-20 Windows run 50614146759 failed: pomar could not write under a HAS_OUT nothing had made (no cache there on Windows); env.sh now makes it
