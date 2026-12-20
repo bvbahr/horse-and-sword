@@ -55,6 +55,7 @@ If the other machine cannot join: a firewall must let in UDP on port 7777 on the
   - Word of a blow at the avatar after it landed: p50 30.74, p99 64.49 ms over 126, over the LAN.
   - Nothing tripped: no firewall on deb19 for UDP 7777, no crash. The key file went to the default state folder, ~/.local/state/horse-and-sword/keys/10.11.1.19-7777.key (removed after).
 - Criterion 4: open, the owner's.
+- Owner's LAN playtest, 2026-12-20: host on deb19, the owner on turd1 (Iris Xe, Mesa), gpc21 joined a minute later on a virtual display (seat 1, unsteered). turd1 joined in 6 ms, first snapshot after 216 ms; 10 of 10 orders acknowledged; the last march ended 2.1 m from its flag. The owner's avatar fell at 65 s and took over agent 1; the battle was lost at 145.6 s (host tick 4373). Melee: the owner struck 8 blows (1 hit, 4 stopped, 3 missed; every verdict arrived before its blow landed) and stopped none of the 19 blows aimed at the avatar. The host logged no fault.
 
 ## Harvest
 <!-- Candidates found along the way. Finalize promotes or drops every unchecked item:
