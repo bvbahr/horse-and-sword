@@ -31,6 +31,8 @@ Coder running.
 ## Evidence
 <!-- Proof against success_criteria: test runs, commits, measurements. -->
 - D-4RELTDOUQEOXWSWY: names battle_tour as the march path, says it only reports, and that crush_close also drives crush_1k (the laptop check); content/bench/benches.json render-gate now has `gates: []` and bench/runner/config.pmr#read_gates accepts none (a bench without gates reports and is never over); render-gate-tiered/follow/full keep their bars (B-WJT5OYMVPWV72KF4 calls follow an extra periodic gate); dry-run of mise run bench:gate loads the config
+- Cornerstones, text only (importance and status untouched, no --force): D-4V36OLH2HLC3LFL4 names snapshots (D-HIF5COZLUTITDA4D) instead of an open netcode model; D-Y2CTB5SOQUWWXMAL says only battle save exists and cues B-AB6DHJDBJSFW25OC, B-SC6LYDIAIAVD5UTK, B-T6DO2KRXIZWN4KRW, ref core/save/battle.pmr; D-56PH74KVVMEHJP6V cites kickoff-2 answer cornerstones/coop-same-mode and tells battle bubbles from the campaign bubble
+- Backlog: B-T6DO2KRXIZWN4KRW (absent player's party), B-SIMV2QWHUDVI2KM4 (a server scales a scenario's battle size, the owner's idea), B-2TCIV6THOJZVEHAM (new bench bars once M1 adds its load)
 
 ## Harvest
 <!-- Candidates found along the way. Finalize promotes or drops every unchecked item:

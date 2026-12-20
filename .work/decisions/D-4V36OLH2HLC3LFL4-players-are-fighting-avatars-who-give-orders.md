@@ -21,4 +21,4 @@ Every player is a fighting avatar who gives orders, and the players of a battle 
 Fighting in person is the genre's core fantasy, and a hierarchy lets one player command a large battle while others lead parts of it.
 
 ## Consequences
-Order latency is acceptable by design. Orders must pass down a hierarchy of players and troops. The netcode model stays open for the S-net spike.
+Order latency is acceptable by design. Orders must pass down a hierarchy of players and troops. The netcode is host-authoritative snapshots (D-HIF5COZLUTITDA4D).
