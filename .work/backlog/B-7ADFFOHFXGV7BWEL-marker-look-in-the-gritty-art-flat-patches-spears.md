@@ -15,5 +15,4 @@ From s-art-merge (shots on the shelf, drive-calls/2026-12-20m-art-markers). The 
 - unlit flat markers have no facet shading, so plates side by side and telegraph bars of one colour merge into one patch close up; before the merge the lit markers showed their edges;
 - the merge's spears reach plate (2.4 m) and telegraph (2.3-3.2 m) height, so their shafts cut through them;
 - at join the controls card covers the avatar mark, and in the close melee camera the mark is large and cut off at the top (both as before the merge);
-- after a take-over the avatar mark floats where the fallen avatar was, with no body under it (render_gate_take_over at 36 s; as before the merge).
 Tie in with B-TQMKZQTLBTB6FHSU (marker opacity setting).
