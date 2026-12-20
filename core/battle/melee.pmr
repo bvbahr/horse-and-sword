@@ -1,81 +1,171 @@
-// Directional melee: how a blow is chosen and how it is answered, one way for every fighter. A blow has a
-// direction and a wind-up; every fighter holds a guard, in a direction or none, until it turns it; the rules say which
-// guard stops which blow. What differs between fighters is only where the choice comes from: an avatar's player gives
-// the direction of the blow and turns the guard, an agent's come from draws, which `pick` and `defend` make.
+// Aimed melee: how a blow is chosen and how it is answered, one way for every fighter. A blow is aimed at one of the
+// content's aims; what it is called and which guards stop it is the blow kind its weapon offers for that aim, and a
+// weapon may offer only some aims. Every fighter holds a guard, aimed the same way, or
+// none, until it turns it; the rules say which guard stops which blow. What differs between fighters is only where the
+// choice comes from: an avatar's player aims the blow by looking up or down and holds the guard while they hold the
+// input, an agent's come from draws, which `pick` and `defend` make.
 //
 // Every draw is a pure function of the battle's seed, the tick and the agent, never a stream that agents share, so
 // which thread steers which agent, and in what order, cannot change what is drawn.
+import "std/math32"
 import "../content/digest"
 import "../content/reader"
 
-// Directions fit the bits of a byte, so a set of them is a number.
-pub let DIRECTIONS_MOST = 8
+// Aims fit the bits of a byte, so a set of them is a number.
+pub let AIMS_MOST = 8
+
+let KINDS_MOST   = 16
+let WEAPONS_MOST = 32
 
 let WIND_UP_MOST_MS = 5000
 
 // What a draw is for, so the same tick and agent draw independent numbers for different choices.
-let PICKING = 1
-let READING = 2
+enum Purpose { Picking, Reading, Seeing }
 
-// A read chance is compared with this many bits of a draw.
+// A chance is compared with this many bits of a draw.
 let CHANCE_BITS = 24
+
+// What a weapon offers an aim: the blow kind it strikes there, or none.
+pub struct Weapon {
+    pub id:      Str,
+    pub offers:  Array[int],   // per aim, the blow kind, -1 where the weapon cannot strike that aim
+    pub offered: int,          // how many aims it offers
+}
 
 pub struct Rules {
     pub seed:          u64,
-    pub names:         Array[Str],   // per direction
-    pub weights:       Array[int],   // per direction, how often an agent picks it for a blow, relative to the others
-    pub weight_total:  int,
-    pub stopped_by:    Array[int],   // per direction of a blow, the guards that stop it, as a set of bits
+    pub aims:          Array[Str],   // from the highest, which the view looks up to
+    pub above:         Array[f32],   // per aim but the last, the pitch in radians the view must look above for it
+    pub kinds:         Array[Str],
+    pub stopped_by:    Array[int],   // per blow kind, the guards that stop it, as a set of bits of aims
+    pub weapons:       Array[Weapon],
     pub wind_up_ticks: int,
     pub read_steps:    int,          // the chance that an agent reads a blow coming, in 1/2^24
+    pub see_steps:     int,          // the chance that an agent sees the guard it faces and strikes the open aim, in 1/2^24
 }
 
 // The document of the melee rules.
 let DOCUMENT = "melee"
 
-// The rules in `dir`, whose draws are made from `seed`, the battle's. The document is added to `hashed`.
-pub fn Rules.load(allocator: *mut mem::Allocator, dir: Str, tick_hz: int, seed: u64, hashed: *mut digest::Digest) -> Rules | reader::ReadError {
+// The rules in `dir`. The document is added to `hashed`. Its draws are made from the seed `seeded` gives it.
+pub fn Rules.load(allocator: *mut mem::Allocator, dir: Str, tick_hz: int, hashed: *mut digest::Digest) -> Rules | reader::ReadError {
     let mut root = reader::Reader.load_hashed(mut allocator, dir, DOCUMENT, mut hashed) orelse return
     let wind_up_ms  = mut root.integer("wind_up_ms", 1, WIND_UP_MOST_MS)                orelse return
     let read_chance = mut root.float("read_chance", 0.0, 1.0)                           orelse return
-    let mut records = mut root.records(mut allocator, "directions", 2, DIRECTIONS_MOST) orelse return
+    let see_chance  = mut root.float("see_chance", 0.0, 1.0)                            orelse return
+    let aims        = Aims.read(mut allocator, &mut root)                               orelse return
+    let kinds       = Kinds.read(mut allocator, &mut root, aims.names)                  orelse return
+    let weapons     = read_weapons(mut allocator, &mut root, aims.names, kinds.names)   orelse return
     root.finish()                                                                       orelse return
+    return Rules(
+        seed          = 0,
+        aims          = aims.names,
+        above         = aims.above,
+        kinds         = kinds.names,
+        stopped_by    = kinds.stopped_by,
+        weapons       = weapons,
+        wind_up_ticks = (wind_up_ms * tick_hz + 999) / 1000,
+        read_steps    = int(round(read_chance * f32(1 << CHANCE_BITS))),
+        see_steps     = int(round(see_chance * f32(1 << CHANCE_BITS))),
+    )
+}
+
+// `rules`, whose draws are made from `seed`.
+pub fn seeded(rules: Rules, seed: u64) -> Rules {
+    let mut out = rules
+    set out.seed = seed
+    return out
+}
+
+struct Aims {
+    names: Array[Str],
+    above: Array[f32],
+}
+
+// Reads the aims, from the highest: each says how far above level the view looks for it, but the last, which is
+// aimed whenever no other is.
+fn Aims.read(allocator: *mut mem::Allocator, root: *mut reader::Reader) -> Aims | reader::Invalid {
+    let mut records = mut root.records(mut allocator, "aims", 2, AIMS_MOST) orelse return
     let mut names   = Array[Str].with_cap(mut allocator, records.len())
-    let mut weights = Array[int].with_cap(mut allocator, records.len())
-    let mut guards  = Array[Array[Str]].with_cap(mut allocator, records.len())
-    let mut total   = 0
+    let mut above   = Array[f32].with_cap(mut allocator, records.len())
+    for index, mut record in &mut records {
+        let id = mut record.text("id") orelse return
+        if names.contains(id) {
+            return record.breaks("id", "be unique")
+        }
+        mut names.push(mut allocator, id)
+        if index + 1 < records.len() {
+            let degrees = mut record.float("above_deg", -89.0, 89.0) orelse return
+            let radians = math32::deg_to_rad(degrees)
+            if above.len() > 0 and radians >= above[above.len() - 1] {
+                return record.breaks("above_deg", "be below the aim before it, whose aims are listed from the highest")
+            }
+            mut above.push(mut allocator, radians)
+        } else if record.has("above_deg") {
+            return record.breaks("above_deg", "be left out: the last aim is the one no other is")
+        }
+        record.finish() orelse return
+    }
+    return Aims(names = names, above = above)
+}
+
+struct Kinds {
+    names:      Array[Str],
+    stopped_by: Array[int],
+}
+
+// Reads the blow kinds and the guards, which are aims, that stop each.
+fn Kinds.read(allocator: *mut mem::Allocator, root: *mut reader::Reader, aims: Array[Str]) -> Kinds | reader::Invalid {
+    let mut records = mut root.records(mut allocator, "kinds", 1, KINDS_MOST) orelse return
+    let mut names   = Array[Str].with_cap(mut allocator, records.len())
+    let mut stopped = Array[int].with_cap(mut allocator, records.len())
     for mut record in &mut records {
         let id = mut record.text("id") orelse return
         if names.contains(id) {
             return record.breaks("id", "be unique")
         }
-        let weight = mut record.integer("weight", 0, 1000) orelse return
-        let stops  = mut record.texts(mut allocator, "stopped_by", 1, DIRECTIONS_MOST) orelse return
+        let guards = mut record.texts(mut allocator, "stopped_by", 1, AIMS_MOST) orelse return
+        let mut bits = 0
+        for guard in guards {
+            let aim  = aims.index_of(guard) orelse return record.breaks("stopped_by", "name aims of this file")
+            set bits = bits | (1 << aim)
+        }
         record.finish() orelse return
         mut names.push(mut allocator, id)
-        mut weights.push(mut allocator, weight)
-        mut guards.push(mut allocator, stops)
-        set total += weight
+        mut stopped.push(mut allocator, bits)
     }
-    if total == 0 {
-        return records[0].breaks("weight", "leave some direction a weight above 0, or agents pick none")
-    }
-    let mut stopped_by = Array[int].with_len(mut allocator, records.len())
-    for blow, stops in &guards {
-        for name in stops {
-            let guard            = names.index_of(name) orelse return records[blow].breaks("stopped_by", "name directions of this file")
-            set stopped_by[blow] = stopped_by[blow] | (1 << guard)
+    return Kinds(names = names, stopped_by = stopped)
+}
+
+// Reads the weapons and the blow kind each offers each aim; a weapon offers at least one.
+fn read_weapons(allocator: *mut mem::Allocator, root: *mut reader::Reader, aims: Array[Str], kinds: Array[Str]) -> Array[Weapon] | reader::Invalid {
+    let mut records = mut root.records(mut allocator, "weapons", 1, WEAPONS_MOST) orelse return
+    let mut out     = Array[Weapon].with_cap(mut allocator, records.len())
+    for mut record in &mut records {
+        let id = mut record.text("id") orelse return
+        if out.contains_where({ known => known.id == id }) {
+            return record.breaks("id", "be unique")
         }
+        let mut offers = mut record.records(mut allocator, "offers", 1, AIMS_MOST) orelse return
+        let mut by_aim = Array[int].with_len(mut allocator, aims.len())
+        for aim in 0..aims.len() {
+            set by_aim[aim] = -1
+        }
+        let mut offered = 0
+        for mut offer in &mut offers {
+            let aim  = aims.index_of(mut offer.text("aim") orelse return)   orelse return offer.breaks("aim", "name an aim of this file")
+            let kind = kinds.index_of(mut offer.text("kind") orelse return) orelse return offer.breaks("kind", "name a blow kind of this file")
+            if by_aim[aim] >= 0 {
+                return offer.breaks("aim", "be offered once by a weapon")
+            }
+            set by_aim[aim] = kind
+            set offered += 1
+            offer.finish() orelse return
+        }
+        record.finish() orelse return
+        mut out.push(mut allocator, Weapon(id = id, offers = by_aim, offered = offered))
     }
-    return Rules(
-        seed          = seed,
-        names         = names,
-        weights       = weights,
-        weight_total  = total,
-        stopped_by    = stopped_by,
-        wind_up_ticks = (wind_up_ms * tick_hz + 999) / 1000,
-        read_steps    = int(round(read_chance * f32(1 << CHANCE_BITS))),
-    )
+    return out
 }
 
 // The finishing steps of splitmix64: spreads every bit of `value` over the result.
@@ -87,47 +177,90 @@ fn mix(value: u64) -> u64 {
 }
 
 // The draw of `agent` at `tick` for `purpose`, against `other` (-1 for none).
-fn draw(rules: *Rules, tick: int, agent: int, other: int, purpose: u64) -> u64 {
+fn draw(rules: *Rules, tick: int, agent: int, other: int, purpose: Purpose) -> u64 {
     let by_tick  = mix(wrapping_add(rules.seed, wrapping_mul(u64(tick), 0x9E3779B97F4A7C15)))
     let by_agent = mix(by_tick ^ wrapping_mul(u64(agent), 0xC2B2AE3D27D4EB4F))
     let by_other = mix(by_agent ^ wrapping_mul(u64(other + 1), 0x27D4EB2F165667C5))
-    return mix(by_other ^ wrapping_mul(purpose, 0x165667B19E3779F9))
+    return mix(by_other ^ wrapping_mul(u64(int(purpose) + 1), 0x165667B19E3779F9))
 }
 
-// The direction `agent` strikes in when it begins a blow at `tick`, by the weights.
-pub fn pick(rules: *Rules, tick: int, agent: int) -> int {
-    let roll = int(draw(rules, tick, agent, -1, PICKING) >> 33) % rules.weight_total
-    let mut below = 0
-    for direction in 0..rules.weights.len() {
-        set below += rules.weights[direction]
-        if roll < below {
-            return direction
+// The aim `agent`, wielding `weapon`, strikes at when it begins a blow at `tick` at a victim holding `guard` (-1 for
+// none): facing a guard, by its chance it sees it and takes an aim the guard leaves open; otherwise, facing none or
+// when no aim it offers is open, any aim it offers, alike.
+pub fn pick(rules: *Rules, weapon: int, tick: int, agent: int, guard: int) -> int {
+    let offers = &rules.weapons[weapon]
+    if guard >= 0 and int(draw(rules, tick, agent, -1, Purpose.Seeing) >> (64 - CHANCE_BITS)) < rules.see_steps {
+        for aim in 0..offers.offers.len() {
+            if offers.offers[aim] >= 0 and not rules.stops(weapon, guard, aim) {
+                return aim
+            }
         }
     }
-    panic("a roll below the total weight picks a direction")
+    let mut roll = int(draw(rules, tick, agent, -1, Purpose.Picking) >> 33) % offers.offered
+    for aim in 0..offers.offers.len() {
+        if offers.offers[aim] < 0 {
+            continue
+        }
+        if roll == 0 {
+            return aim
+        }
+        set roll -= 1
+    }
+    panic("a roll below the aims offered picks one")
 }
 
-// Whether a blow in direction `blow` is stopped by a guard in direction `guard`; no guard, which is -1, stops nothing.
-pub fn stops(rules: *Rules, guard: int, blow: int) -> bool {
-    return guard >= 0 and ((rules.stopped_by[blow] >> guard) & 1) == 1
+// Whether `weapon` can strike at `aim`.
+pub fn offers(rules: *Rules, weapon: int, aim: int) -> bool {
+    return aim >= 0 and aim < rules.aims.len() and rules.weapons[weapon].offers[aim] >= 0
 }
 
-// The guard that stops a blow of direction `blow`, the first of them if the rules give several.
-pub fn answer(rules: *Rules, blow: int) -> int {
-    for guard in 0..rules.names.len() {
-        if rules.stops(guard, blow) {
+// The aim a fighter of `weapon` strikes at when asked to strike at `aim`: that one if the weapon offers it, and
+// otherwise the first it does, so a weapon with one aim strikes it whichever way its wielder looks.
+pub fn struck_at(rules: *Rules, weapon: int, aim: int) -> int {
+    if rules.offers(weapon, aim) {
+        return aim
+    }
+    for first in 0..rules.aims.len() {
+        if rules.offers(weapon, first) {
+            return first
+        }
+    }
+    panic("every weapon offers an aim")
+}
+
+// The aim a view looking `pitch` radians above level aims at: the first of the aims, from the highest, whose pitch it
+// looks above, and the last when it looks above none.
+pub fn aim_at(rules: *Rules, pitch: f32) -> int {
+    for aim in 0..rules.above.len() {
+        if pitch > rules.above[aim] {
+            return aim
+        }
+    }
+    return rules.aims.len() - 1
+}
+
+// Whether a blow of `weapon` aimed at `aim` is stopped by the guard `guard`; no guard, which is -1, stops nothing.
+pub fn stops(rules: *Rules, weapon: int, guard: int, aim: int) -> bool {
+    let kind = rules.weapons[weapon].offers[aim]
+    return guard >= 0 and kind >= 0 and ((rules.stopped_by[kind] >> guard) & 1) == 1
+}
+
+// The guard that stops a blow of `weapon` aimed at `aim`, the first of them if the rules give several.
+pub fn answer(rules: *Rules, weapon: int, aim: int) -> int {
+    for guard in 0..rules.aims.len() {
+        if rules.stops(weapon, guard, aim) {
             return guard
         }
     }
-    panic("every direction is stopped by some guard")
+    panic("every blow is stopped by some guard")
 }
 
-// The guard an agent `victim` meets a blow of direction `blow` from `attacker` with, landing at `tick`, holding `held`
-// (-1 for none): if it reads the blow coming it turns to the guard that answers it, and otherwise keeps what it holds.
-// An avatar's guard is its player's to turn and never drawn.
-pub fn defend(rules: *Rules, tick: int, victim: int, attacker: int, blow: int, held: int) -> int {
-    if int(draw(rules, tick, victim, attacker, READING) >> (64 - CHANCE_BITS)) >= rules.read_steps {
+// The guard an agent `victim` meets a blow of `weapon` aimed at `aim` from `attacker` with, landing at `tick`, holding
+// `held` (-1 for none): if it reads the blow coming it turns to the guard that answers it, and otherwise keeps what it
+// holds. An avatar's guard is its player's to turn and never drawn.
+pub fn defend(rules: *Rules, tick: int, victim: int, attacker: int, weapon: int, aim: int, held: int) -> int {
+    if int(draw(rules, tick, victim, attacker, Purpose.Reading) >> (64 - CHANCE_BITS)) >= rules.read_steps {
         return held
     }
-    return rules.answer(blow)
+    return rules.answer(weapon, aim)
 }
