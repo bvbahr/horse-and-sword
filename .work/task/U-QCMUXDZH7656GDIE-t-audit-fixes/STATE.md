@@ -26,13 +26,14 @@ TODO: what is already true, what must stay true, resources available.
 
 
 ## Next
-Coder running.
+Done; owner's opengl-revisit answer is still open (D-QW32LQPJMJ5U6ITM promise untouched)
 
 ## Evidence
 <!-- Proof against success_criteria: test runs, commits, measurements. -->
 - D-4RELTDOUQEOXWSWY: names battle_tour as the march path, says it only reports, and that crush_close also drives crush_1k (the laptop check); content/bench/benches.json render-gate now has `gates: []` and bench/runner/config.pmr#read_gates accepts none (a bench without gates reports and is never over); render-gate-tiered/follow/full keep their bars (B-WJT5OYMVPWV72KF4 calls follow an extra periodic gate); dry-run of mise run bench:gate loads the config
 - Cornerstones, text only (importance and status untouched, no --force): D-4V36OLH2HLC3LFL4 names snapshots (D-HIF5COZLUTITDA4D) instead of an open netcode model; D-Y2CTB5SOQUWWXMAL says only battle save exists and cues B-AB6DHJDBJSFW25OC, B-SC6LYDIAIAVD5UTK, B-T6DO2KRXIZWN4KRW, ref core/save/battle.pmr; D-56PH74KVVMEHJP6V cites kickoff-2 answer cornerstones/coop-same-mode and tells battle bubbles from the campaign bubble
 - Backlog: B-T6DO2KRXIZWN4KRW (absent player's party), B-SIMV2QWHUDVI2KM4 (a server scales a scenario's battle size, the owner's idea), B-2TCIV6THOJZVEHAM (new bench bars once M1 adds its load)
+- Wording, per audit.md row: D-C53ANT7UUF3ZO2YD (Windows proven, pomar final, GPU driver open); D-QW32LQPJMJ5U6ITM (darg-pomar, deb19 GL sentence; the revisit promise left for the owner); D-BL4EQ7G7ZG3F3M3I (hosts split, p50/p99 frame bars, scenario sets size, points to B-2TCIV6THOJZVEHAM and B-SIMV2QWHUDVI2KM4, ref benches.json); D-M3YZU7M3PKAOCSG2 (scenario sets size, ref crush.json); D-K3DMTQMUGWL5MFSR (replay/saves/lockstep reason, ref runner.pmr); D-KPT4F4OSPTZG3BFM (VRAM freed and enforced, same 8 ms bar, both hosts quiet-gated, ref hosts.json); D-QXUL6AZECWKWIQO5 (reduced not dropped, integration cut first); D-QKUEHKSELVD4AB6Y (slicing and waves); D-QMBAYGHASBF6OTIM and D-FDFGV2IO4IVSSSZE (refs to the right files); D-BZVOT3EJ4VEIE3NI (seconds of play via day_seconds); D-IOSZ6IHYW35NDQXJ (order delay margin, upstream-report trigger); D-LRKL7YDBLC24CA6T (dig cue); D-OIAYBMIE77N24I6L (typed vocabulary); D-C56RD5VX7RJ525IP (cites shelf files); empty refs filled in D-2LJ2I6WHLDORPTKO and D-OXAJUIKOOHG66WDQ
 
 ## Harvest
 <!-- Candidates found along the way. Finalize promotes or drops every unchecked item:
@@ -41,7 +42,9 @@ Coder running.
      - [ ] backlog: …    → record backlog
      - [ ] process: …    → retrospective (change the process, or drop it)
 -->
+- [ ] process: docs/m0-evaluation.md lists the laptop check under The gates though it is not gated (audit small note, outside the records, not changed here)
 
 ## Log
 - 2026-12-20 initialized
 - 2026-12-20 phase initialize → execute
+- 2026-12-20 records corrected as the 2026-12-20b audit sheet answers ask

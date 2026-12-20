@@ -9,7 +9,7 @@ refs:
 # D-C56RD5VX7RJ525IP Weathered faces with restrained variation for the spike warriors
 
 ## Context
-The owner chose C on the face-studies sheet and keep on the ranks sheet (2026-12-19). The visual references are the muster and ranks studies in the project dert shelf, commit 25c8320.
+The owner chose C on the face-studies sheet and keep on the ranks sheet (2026-12-19). The visual references are the muster and ranks studies in the project dert shelf (face-studies/muster.png, ranks.png and ranks.py; integration.md names ranks.py as the mask source).
 
 ## Decision
 Use the weathered 16 × 16 study as the reference for the spike’s warriors. Keep the range of facial proportions shown in the ranks study.

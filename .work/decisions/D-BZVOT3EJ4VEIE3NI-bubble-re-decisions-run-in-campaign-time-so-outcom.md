@@ -5,6 +5,7 @@ read_if:
   - you are changing how parties near players react between daily ticks
   - you are writing a rule whose amount depends on elapsed time
 refs:
+  - core/campaign_content/build.pmr
   - core/campaign/motion.pmr
   - core/campaign/rules.pmr#fill_party_extra
 ---
@@ -15,7 +16,7 @@ refs:
 U-YXL6UXBTDOJOZX52: parties near a player re-decide between daily ticks (D-SI2UIL3H3IARI4KM). A per-frame or per-N-frames trigger would make outcomes vary with frame rate and host.
 
 ## Decision
-The re-decide period is a number of seconds of campaign time in the scenario, and rules scale their amounts by `world.elapsed`, the campaign time since the party last decided.
+The re-decide period is a number of seconds of play in the scenario (`bubble.period_seconds`), which loading converts to campaign days through `day_seconds`, and rules scale their amounts by `world.elapsed`, the campaign time since the party last decided.
 
 ## Why
 Host and client sim must agree whatever the frame rate; time-scaled amounts make a longer gap give a proportionally larger effect rather than a different one.
