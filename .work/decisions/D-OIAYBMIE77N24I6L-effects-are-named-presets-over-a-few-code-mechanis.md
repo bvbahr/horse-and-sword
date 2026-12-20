@@ -11,7 +11,7 @@ refs:
 # D-OIAYBMIE77N24I6L Effects are named presets over a few code mechanisms
 
 ## Context
-U-YXL6UXBTDOJOZX52: mods must add effects without code (D-OXAJUIKOOHG66WDQ), while the sim stays deterministic and typed.
+U-YXL6UXBTDOJOZX52: mods are data over a typed effects vocabulary (D-OXAJUIKOOHG66WDQ), while the sim stays deterministic and typed.
 
 ## Decision
 An effect is a named preset in content over a small set of code mechanisms; content fixes some of a mechanism's parameters and leaves others to be computed by rules.

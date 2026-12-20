@@ -5,7 +5,8 @@ read_if:
   - you add a bench or change its noise limit or bar
 refs:
   - content/bench/benches.json
-  - bench/runner/stats.pmr
+  - bench/runner/main.pmr#judge
+  - bench/runner/config.pmr#Bench
 ---
 
 # D-QMBAYGHASBF6OTIM The noise limit is per bench
