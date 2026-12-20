@@ -1,5 +1,5 @@
 ---
-phase: execute
+phase: finalize
 parent: U-JM45EQVSSFFE54JJ
 owner:
   - claude
@@ -42,9 +42,10 @@ Done; owner's opengl-revisit answer is still open (D-QW32LQPJMJ5U6ITM promise un
      - [ ] backlog: …    → record backlog
      - [ ] process: …    → retrospective (change the process, or drop it)
 -->
-- [ ] process: docs/m0-evaluation.md lists the laptop check under The gates though it is not gated (audit small note, outside the records, not changed here)
+- [x] process: docs/m0-evaluation.md lists the laptop check under The gates though it is not gated (audit small note, outside the records, not changed here)
 
 ## Log
 - 2026-12-20 initialized
 - 2026-12-20 phase initialize → execute
 - 2026-12-20 records corrected as the 2026-12-20b audit sheet answers ask
+- 2026-12-20 phase execute → finalize
