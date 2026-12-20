@@ -21,13 +21,15 @@ An isolated shelf experiment, not a production campaign implementation, M1 scope
 The proposed 20 by 20 is interpreted as kilometres for this test. Distinguish terrain sampling, physical distance and travel time. Use the same initial conditions across scenarios. Keep outputs off the game branch.
 
 ## Next
-Await founding sheet feedback on which assumption to test after site selection. No campaign-wide scale or gameplay commitment.
+Await the harvest review on how groups should respond to shortages; no mortality or production integration assumed.
 
 ## Evidence
 <!-- Proof against success_criteria: test runs, commits, measurements. -->
 - Shelf 4b0646e: valley model, notes, map and validated review sheet. Eight 30-day runs passed route, daily ration balance and travel assertions. At six walking hours Reed misses 0 versus 96 rations; varying hours changes severity. No production scale adopted.
 - Owner confirmed 20 × 20 km for the laboratory and chose site selection before fixed villages, leaving room for eventual nomads.
 - Shelf dd999d1: inspected founding maps for seeds 7 and 12 and ran 100 paired 14-day searches with movement, site and population checks. In 91 pairs a group settled elsewhere; village count changed in only three. Searching is not a model of nomadism.
+- Owner chose provisions, foraging and first-season harvests in the founding review.
+- Shelf 3fedc70: replayed 497 settlements over three crop yields, checking each food ledger and paired outcomes. 67 ran short before harvest; 5 of those went short again at 80% yield. Three mobile groups only have 14 days of data. Inspected chart and validated sheet.
 
 ## Harvest
 <!-- Candidates found along the way. Finalize promotes or drops every unchecked item:
