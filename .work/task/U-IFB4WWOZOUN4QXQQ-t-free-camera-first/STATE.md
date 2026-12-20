@@ -1,5 +1,5 @@
 ---
-phase: execute
+phase: finalize
 parent: U-YJ6CNRIV5QN6V5WU
 owner:
   - BR
@@ -25,7 +25,7 @@ t-fall-prompt (closed, 8ad398f) added the prompt; s-spectate's take-over and Tab
 
 
 ## Next
-Merge to main, then finalize.
+
 
 ## Evidence
 - Design: the stance is host state. The client says in handshake::Join whether its player flies after a fall (it always does); restart_seat seeds the seat's stance from it, except for a seat that steers a living soldier it took over, whose accept says so (Accept.holds) and which is seeded as it was, not flying, so the rejoiner keeps the soldier until F4 gives it back; the client then starts as one who has fallen (avatar.fallen) with the stance CALM. room.advance_by keeps a flying seat watching from the tick its agent, an avatar or a soldier, is first seen fallen, with no client message, unless the player has chosen since the last tick it stood (Inputs.stood). Seats with no player, bench bots and the room tests' seats say they do not fly and take a soldier as before. The client flies its own camera when its avatar or steered soldier falls and says watching when flying or before any fall. Protocol 6 to 7 (join gains a byte, accept gains a byte), save 6 to 7.
@@ -33,9 +33,10 @@ Merge to main, then finalize.
 - render_gate_spectate judges (scripted runs): SoldierUnasked, CameraSlow (0.5 s), SoldierNeverGivenUp, SoldierNeverTaken, SoldierFellFirst, SoldierNotReleased, SoldierKept. Run passes: avatar falls, camera flies, F4 at 5.5 s, soldier 26 at 7.8 s, F4 at 9.0 s, avatar back at 9.7 s.
 - Criterion 2: the owner kept the count and gave the wording (drive-calls/2026-12-20p-free-camera, countdown: keep-count, "F4: take control of the next soldier (cooldown: N seconds)"). prompt.json now says "{key}: take control of the next soldier (cooldown: {seconds} s)" while flying, the same without the cooldown once it has run, and "{key}: fly the camera instead (soldier in: {seconds} s)" / "(taking a soldier)" while a soldier is coming. The point key moved from Left Alt to F3 (owner, alt-f4), so Alt+F4 no longer closes the window. mise run check (35 + 17) and smoke pass on gpc21, log /scratch/agent2/horse-and-sword/U-IFB4WWOZOUN4QXQQ/smoke-words.log.
 - Decision D-V5EETXPLO65INUOS supersedes D-RB4TO5AOHJ4AFRBW; sim.pmr's relieve comment and prompt.pmr's citation updated.
+- Merged to main as a9de079 on top of the owner's building-grammar merge (6258b3b; one conflict in client/main.pmr, both sides kept). On the merged result, gpc21: mise run check (35 + 19 tests), smoke, net:hash (0x7c60637af4c8a0b1 at tick 1200, unchanged) and save:resume (300 of 300 ticks at 1 and 4 threads, 1964264 bytes) all rc 0; log /scratch/agent2/horse-and-sword/U-IFB4WWOZOUN4QXQQ/merge-main.log.
 
 ## Harvest
-- [ ] backlog: the prompt's falling_due line ("a soldier is being taken") and flying_due promise a soldier even when the seat has none standing; the host looks again each tick, so the line should say so or wait (needs the host's word, not the client's count)
+- [x] backlog (B-KBSYFEC2L6W2KL2I): the prompt's falling_due line ("a soldier is being taken") and flying_due promise a soldier even when the seat has none standing; the host looks again each tick, so the line should say so or wait (needs the host's word, not the client's count)
 - [x] backlog (owner): answered, the point key is F3 now; Alt (the point key) + F4 closes the window on most desktops; pick another point key or another take key
 <!-- Candidates found along the way. Finalize promotes or drops every unchecked item:
      - [ ] decision: …   → record decision
@@ -51,3 +52,5 @@ Merge to main, then finalize.
 - 2026-12-20 fix round: stance seeded at join and kept by the host (protocol 7, save 7), flying line reworded (it still counts the seconds before asking is answered), spectate run judges the fly and the unasked take, decision recorded
 - 2026-12-20 rejoin round: accept says whether the seat holds a soldier, a choice made at the fall is kept, main merged
 - 2026-12-20 owner's words: the cooldown line as they worded it, the point key on F3
+- 2026-12-20 phase execute → finalize
+- 2026-12-20 merged a9de079; the last verification's lows are B-FU5PM3XYYD3QW4UZ

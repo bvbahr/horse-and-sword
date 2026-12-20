@@ -21,4 +21,4 @@ One aiming rule in first and third person: the order goes where the view's centr
 Players aim melee and orders with the same look, so the centre is where their attention already is; a held key keeps the off-centre pick without a mode the player must remember to leave.
 
 ## Consequences
-The point key competes with window managers' Alt-drag on some desktops; it is content, so a player rebinds it.
+The point key is content, so a player rebinds it. It was Left Alt, which competes with window managers' Alt-drag and, held with F4 (the take-soldier key), closes the window on most desktops, so it is F3 (owner, drive-calls/2026-12-20p-free-camera).
