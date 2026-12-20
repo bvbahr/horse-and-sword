@@ -6,8 +6,9 @@
 # The lexer ends a statement at a newline unless the token before it expects more (lex.c, continues()): a comma,
 # opening bracket, `=`, `.`, `:`, `;`, any binary operator, or then, else, in, as, orelse, and, or. A line after
 # such a token passes. Comments, strings and raw strings are blanked first, so the line before is judged by its
-# code alone, taken from the closing line of a raw string; nested strings inside a `${}` interpolation are not
-# told apart. Not covered: the lexer also skips newlines inside ( and [, which this check does not track, so an
+# code alone, taken from the closing line of a raw string. Nested strings inside a `${}` interpolation are not
+# told apart, so a `,` or `//` in one at the end of a line can hide a bad line after it; a byte literal holding a
+# quote (c'"') is read as opening a string. Not covered: the lexer also skips newlines inside ( and [, which this check does not track, so an
 # operand split over lines inside parentheses is refused although pomar accepts it.
 set -euo pipefail
 
