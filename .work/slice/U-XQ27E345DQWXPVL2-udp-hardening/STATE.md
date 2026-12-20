@@ -32,13 +32,14 @@ Promoted from backlog: B-PCZRM6PDREJRZ775 Check a snapshot datagram before writi
 snapshot Client.receive (core/net/snapshot.pmr) writes into history before checking reader.failed, so a malformed datagram corrupts an older tick.
 
 ## Next
-Command decoder fuzz test, then mise run check, the loopback smoke, and push.
+Ready for review on branch udp-hardening, which the owner asked not to merge here: the integrating session reviews and merges it, then finalizes (harvest the three backlog lines) and closes. mise run check passes at the branch head.
 
 ## Evidence
 <!-- Proof against success_criteria: test runs, commits, measurements. -->
 - core/net/snapshot_test.pmr: 6 tests pass. Undoing the check-before-write fails test_a_damaged_datagram_leaves_the_history_as_it_was, and undoing the stale-tick check fails test_a_datagram_older_than_the_history_is_dropped (checked by hand, 2026-12-20)
 - core/net/uplink_test.pmr: a command round-trips, every cut of it is refused, and 20,000 random, cut and changed commands neither panic the decoder nor the host's Inputs they feed. snapshot_test's fuzz does the same for 20,000 snapshot datagrams, deltas with random bodies included
 - mise run net:udp: 23 bytes over real loopback sockets, decoded as sent. mise run smoke: the client draws 60 frames of render_gate from its own host over the loopback, with the source check in place
+- mise run bench:net (ad hoc host, a check, not a gate figure): snapshot model 0 agents decoded differently from the host's, 0 datagrams unusable, 108 of 108 orders shown, p99 239 ms within 250; lockstep unchanged
 
 ## Harvest
 <!-- Candidates found along the way. Finalize promotes or drops every unchecked item:
