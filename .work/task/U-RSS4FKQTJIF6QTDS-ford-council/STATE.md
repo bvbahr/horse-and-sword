@@ -23,7 +23,7 @@ BR selected rise + table on society/next and asked to explore duty alongside pro
 
 
 ## Next
-Await BR on Pip’s unsummoned alarm and the limits of Bram’s offered guard duty. Cow identity and culprits unknown.
+Await BR before noon. No promise to Talla, no evidence yet of the carter’s role in theft, no report back to Reed.
 
 ## Evidence
 <!-- Proof against success_criteria: test runs, commits, measurements. -->
@@ -31,6 +31,7 @@ Await BR on Pip’s unsummoned alarm and the limits of Bram’s offered guard du
 - Shelf c71604c, society/rope.md and checked rope.ask.json: separate the public watch commitment from its private price.
 - Shelf 7579de6, society/key.md and checked key.ask.json: one household offers future service, another asks what protection is guaranteed.
 - Shelf 2951568, society/bank.md and checked bank.ask.json: nine days later Bram supplies a home guard while Pip expects help across the river.
+- Shelf 4dc7571, society/halter.md and checked halter.ask.json: protection beyond Reed is requested rather than presumed.
 
 ## Harvest
 <!-- Candidates found along the way. Finalize promotes or drops every unchecked item:
@@ -46,3 +47,4 @@ Await BR on Pip’s unsummoned alarm and the limits of Bram’s offered guard du
 - 2026-12-20 BR privately promised Mira first passage, then asked Jory his terms. Mira committed the drovers; Jory proposed an extra crossing or Bram’s consent.
 - 2026-12-20 BR chose the private extra crossing. One guard committed before dawn; Jory retains his safety condition. Bram heard only the sunrise assurance.
 - 2026-12-20 BR prioritised stability, pledged food and cattle protection and plans against raiders. No explicit grant of expedition duty. Both crossings kept; Bram learned of priority, not the exchange.
+- 2026-12-20 BR crossed with Eda and one household spearman, leaving the other with Pip. Bram’s guard remains at the gate. Eda identified Linnet; Talla opened the pen and asked for help.
