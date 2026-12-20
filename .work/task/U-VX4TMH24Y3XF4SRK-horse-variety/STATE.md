@@ -25,10 +25,10 @@ Out: battle sim unit roster or balance changes (`content/battle/`), player/forma
 `D-2LJ2I6WHLDORPTKO` fixes horses as 8 rigid parts (body, neck, head, tail, 4 legs) with gear worn on the blocks, and `D-IXVTAKKSGLMVXCRF` / `PILLARS.md` require all palette values in content rather than hardcoded shader literals. `L-65HNXYHG5XWE4SGE` and `L-2ZNWEEULIXXER4L7` require warp-coherent distance gating in `BLOCK_FRAG` so 5,000-agent `render_bench` and `gfx_bench_5k` frame times stay unregressed on `gpc21`.
 
 ## Next
-Add content-driven `horses` palette to `content/render/render.json` and `client/look.pmr`, bind uniforms in `client/render.pmr`, and upgrade `Surface.Horse` in `client/shaders.pmr` with 8 coat families, lateral eyes, muzzles, blazes, socks, and hooves.
+Author 8-block mount and rider tier bodies in `content/render/bodies.json` (`pasture_horse`, `pack_horse`, `courser_light` + `light_rider`, `palfrey_saddle` + `noble_rider`, `destrier_mail` + `man_at_arms_horse`, and refined caparisoned `horse`) and build the `horse_variety` showcase scenario and camera path.
 
 ## Evidence
-<!-- Proof against success_criteria: test runs, commits, measurements. -->
+- `content/render/render.json`, `client/look.pmr`, `client/render.pmr`, `client/shaders.pmr`: 8 content-driven equine coats (`bay`, `chestnut`, `flaxen`, `seal_brown`, `black`, `dapple_grey`, `buckskin`, `roan`) with matched mane/point colours, lateral eyes, muzzles/nostrils, 4 facial marking families, local-leg socks/stockings, and dark/amber hooves; verified by `mise run check`.
 
 ## Harvest
 <!-- Candidates found along the way. Finalize promotes or drops every unchecked item:
@@ -41,3 +41,4 @@ Add content-driven `horses` palette to `content/render/render.json` and `client/
 ## Log
 - 2026-12-20 initialized
 - 2026-12-20 phase initialize → execute
+- 2026-12-20 added content-driven equine coat palette and procedural Surface.Horse markings, eyes, muzzles, socks, and hooves
