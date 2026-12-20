@@ -17,24 +17,27 @@ success_criteria:
 After the avatar falls the player flies the free camera at once, and takes a soldier only when they press F4, as the owner chose on drive-calls/2026-12-20l-fall-prompt
 
 ## Scope
-In: the host's default stance after a fall (fly, not take); the take/leave key bound to F4 in controls.json; prompt.json lines; card naming; the spectate smoke run and render_gate_spectate timings
+In: the stance after a fall (fly, not take), held by the host from the client's word at its join (protocol 7, save 7); the take/leave key bound to F4 in controls.json; prompt.json lines; card naming; the spectate smoke run and render_gate_spectate timings and what it judges; the decision superseding D-RB4TO5AOHJ4AFRBW
 Out: choosing which soldier (pick-soldier, later); changing take_over_s; free camera controls
 
 ## Context & constraints
-t-fall-prompt (closed, 8ad398f) added the prompt; s-spectate's take-over and Tab toggle are in main (D-RB4TO5AOHJ4AFRBW: a fallen avatar keeps ordering, then takes over a soldier). The owner: 'free-camera-first', comment 'But let's make it F4 to gain control'. The owner confirmed (2026-12-20): F4 toggles both ways, taking a soldier and giving it back; Tab no longer does. Protocol/save version 6: bump only if the wire or save changes.
+t-fall-prompt (closed, 8ad398f) added the prompt; s-spectate's take-over and Tab toggle are in main (D-RB4TO5AOHJ4AFRBW: a fallen avatar keeps ordering, then takes over a soldier). The owner: 'free-camera-first', comment 'But let's make it F4 to gain control'. The owner confirmed (2026-12-20): F4 toggles both ways, taking a soldier and giving it back; Tab no longer does. Protocol/save were 6; both go to 7 (the join says whether the player flies, the seat's inputs keep it).
 
 
 ## Next
-Ready for review and merge.
+Fix round done; ready for review and merge.
 
 ## Evidence
-- Change is client-side only: the key is content (controls.json free_camera = F4), the client flies the camera in the frame after the avatar or a steered soldier falls (client/main.pmr) and tells the host watching, so the host's unchanged take-over (watching false, no sooner than take_over_s) happens only on F4; F4 while steering a soldier gives it back. No wire or save change: protocol and save stay at 6; host default stance untouched.
-- mise run check, smoke, net:hash (1 and 4 threads agree, hash 0x7c60637af4c8a0b1 at tick 1200, as before), save:resume (300 of 300 ticks, 1 and 4 threads): all rc 0; log /scratch/agent2/horse-and-sword/U-IFB4WWOZOUN4QXQQ/evidence.log (gpc21, shared, llvmpipe).
-- render_gate_spectate: the avatar falls near 3.8 s, the camera flies, the scripted F4 at 5.5 s takes the soldier (agent 26 at 7.8 s, take_over_s after the fall), F4 at 9.0 s gives it back (avatar agent 0 at 9.2 s); the run judges SoldierNeverTaken/FellFirst/NotReleased.
-- Shots in /scratch/agent2/horse-and-sword/U-IFB4WWOZOUN4QXQQ/shots/: 4.5 s prompt after the fall (flying, countdown), 6.0 s (asked, soldier comes in 2 s), 9.0 s steering the soldier (no prompt).
+- Fix round after review of 81bf0f4. The stance is host state: the client says in handshake::Join whether its player flies after a fall (a client always does); restart_seat seeds the seat's stance from it; room.advance_by keeps such a seat watching from the tick its agent, an avatar or a soldier, is first seen fallen, with no client message needed. Seats with no player, bench bots and the room tests' seats say they do not (Inputs.flies false) and take a soldier as before. The client still flies its camera when its avatar or steered soldier falls (its own camera, and its stance word stays consistent), and says watching when flying or before any fall. Protocol 6 to 7 (join gains a byte); save 6 to 7 (Inputs keep the flag, 1 byte more per seat).
+- mise run check (34 + 11 tests, new: a player who flies after a fall takes a soldier only by asking, including a rejoin after the delay and a soldier's fall), smoke, net:hash, save:resume all rc 0 (gpc21, shared, llvmpipe). net:hash: hash unchanged, 0x7c60637af4c8a0b1 at tick 1200 (and tick 300/600 as before), 1 and 4 threads agree; save:resume 300 of 300 ticks at 1 and 4 threads, the save 4 bytes larger (1964232 vs 1964200). Log /scratch/agent2/horse-and-sword/U-IFB4WWOZOUN4QXQQ/evidence2.log.
+- render_gate_spectate now judges (not played runs): SoldierUnasked (a soldier before the first F4), CameraSlow (camera not flying within 0.5 s of an avatar's or soldier's fall), SoldierNeverGivenUp (two F4 asks but the soldier was never given up), plus the existing SoldierNeverTaken, SoldierFellFirst, SoldierNotReleased and SoldierKept. Run: avatar falls, camera flies, F4 at 5.5 s, soldier 26 at 8.2 s, F4 at 9.0 s, avatar back at 9.8 s; all pass.
+- The prompt's flying line no longer counts a take-over: "F4: take a soldier, no sooner than N s from now", then "F4: take a soldier, at once" when F4 would answer now; the seconds are when asking can first be answered (owner asked for them), not a soldier coming. Shots in /scratch/agent2/horse-and-sword/U-IFB4WWOZOUN4QXQQ/shots/ (viewed shot-4.5s).
+- Decision D-V5EETXPLO65INUOS supersedes D-RB4TO5AOHJ4AFRBW; sim.pmr's relieve comment and prompt.pmr's citation updated.
 
 ## Harvest
-- [ ] backlog: the take is requested by the client's stance; with take_over_s near 0 the host could take before the client's fly stance arrives (one snapshot round trip). Fine at 4 s; a host-side default of watching would close it but changes hashes.
+- [ ] backlog: the prompt's falling_due line ("a soldier is being taken") and flying_due promise a soldier even when the seat has none standing; the host looks again each tick, so the line should say so or wait (needs the host's word, not the client's count)
+- [ ] backlog (owner): Alt (the point key) + F4 closes the window on most desktops; pick another point key or another take key
+- [ ] backlog: a client rejoining a seat that holds a soldier is seeded as flying, so the host gives that soldier back to the AI; the join could say what the client holds
 <!-- Candidates found along the way. Finalize promotes or drops every unchecked item:
      - [ ] decision: …   → record decision
      - [ ] learning: …   → record learning
@@ -46,3 +49,4 @@ Ready for review and merge.
 - 2026-12-20 initialized
 - 2026-12-20 phase initialize → execute
 - 2026-12-20 free camera first: F4 key, auto-fly on a fall, prompt and card words, spectate scenario presses
+- 2026-12-20 fix round: stance seeded at join and kept by the host (protocol 7, save 7), flying line without a countdown, spectate run judges the fly and the unasked take, decision recorded
