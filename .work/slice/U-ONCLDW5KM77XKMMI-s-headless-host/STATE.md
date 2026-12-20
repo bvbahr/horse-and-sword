@@ -1,5 +1,5 @@
 ---
-phase: execute
+phase: finalize
 parent: U-KS2HU2KWGHG3G3DG
 owner:
   - BR
@@ -56,9 +56,10 @@ Review, then integrate.
 - `mise run check` passes.
 
 ## Harvest
-- [ ] learning: friction, library: std/log loses lines while threads run: pomar's runtime collects a spawned thread's run of output in a per-thread 4 KB buffer that only the end of a print call empties, and std/log writes through Writer.Stderr.put_str, which never ends one, so main-thread log lines are dropped while the host runs (extends L-GDSGKC43TNDNTCXZ; eprintln is the way)
-- [ ] backlog: ask pomar upstream that std/log's put end its print call, so log lines survive while threads run
-- [ ] backlog: the client joins by --join-port on the loopback only, until s-join replaces it with an address
+- [x] learning: friction, library: std/log loses lines while threads run: pomar's runtime collects a spawned thread's run of output in a per-thread 4 KB buffer that only the end of a print call empties, and std/log writes through Writer.Stderr.put_str, which never ends one, so main-thread log lines are dropped while the host runs (extends L-GDSGKC43TNDNTCXZ; eprintln is the way)
+- [x] backlog: ask pomar upstream that std/log's put end its print call, so log lines survive while threads run
+- [x] backlog: the client joins by --join-port on the loopback only, until s-join replaces it with an address
+- [x] backlog: smoke never runs the server's clean shutdown
 <!-- Candidates found along the way. Finalize promotes or drops every unchecked item:
      - [ ] decision: …   → record decision
      - [ ] learning: …   → record learning
@@ -71,3 +72,5 @@ Review, then integrate.
 - 2026-12-20 phase initialize → execute
 - 2026-12-20 absorbs B-K7B54ASS7H4JDQNL (read a seat in one place)
 - 2026-12-20 headless host, shared tick and one seat reading built; gates held
+- 2026-12-20 finalize: learning folded into L-GDSGKC43TNDNTCXZ; upstream ask noted on B-SW7ZGT6S6AWHW3MX; --join-port's replacement is in M1's slice 5 row; smoke's shutdown is created .work/backlog/B-4UUOYILFTRGWKFWW-run-the-headless-server-s-clean-shutdown-in-smoke.md
+- 2026-12-20 phase execute → finalize
