@@ -13,3 +13,6 @@ refs:
 
 ## Why it matters
 Starting a host on deb19 for a LAN run otherwise blocks the shell that should start the client.
+
+## And a command list
+`ssh host 'cd dir && nohup cmd > log 2>&1 < /dev/null &'` still holds the session to the end even with the redirects: the `&` sends the whole `&&` list to a background subshell, and that subshell keeps the channel. `cd dir; nohup cmd … &` puts only the command in the background, and ssh returns.

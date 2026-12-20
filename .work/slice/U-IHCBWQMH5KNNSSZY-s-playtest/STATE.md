@@ -1,11 +1,9 @@
 ---
-phase: execute
+phase: finalize
 parent: U-KS2HU2KWGHG3G3DG
 owner:
   - BR
   - claude
-  - 'TODO: person and/or agent'
-awaiting: owner
 created: 2026-12-20
 success_criteria:
   - A player hosts the co-op battle on a LAN address and another joins it by one command each, and the host prints the command to join it
@@ -42,6 +40,7 @@ Awaiting the owner: whether the avatar mark closes M1, on drive-calls/2026-12-20
 - Criterion 4: open, the owner's.
 - Owner's LAN playtest, 2026-12-20: host on deb19, the owner on turd1 (Iris Xe, Mesa), gpc21 joined a minute later on a virtual display (seat 1, unsteered). turd1 joined in 6 ms, first snapshot after 216 ms; 10 of 10 orders acknowledged; the last march ended 2.1 m from its flag. The owner's avatar fell at 65 s and took over agent 1; the battle was lost at 145.6 s (host tick 4373). Melee: the owner struck 8 blows (1 hit, 4 stopped, 3 missed; every verdict arrived before its blow landed) and stopped none of the 19 blows aimed at the avatar. The host logged no fault.
 - Playtest sheet answered (drive-calls/2026-12-20g-playtest): played alone at two machines (turd1 steered, gpc21 joined unsteered), so criterion 1's two machines in two seats at once held. Feel: only ordering should change, wanting an advance or charge order aimed at an enemy formation (B-WDA3IJZQTZNOHIOK); crowd correction and falling were not ticked. Look: only the own avatar could not be found; marks: an avatar mark in a colour per player, no troop marks, synthetic markers kept to the fewest (D-L4D3JETRYKL32WPX), formations to be told apart by the art branch's banners (B-N5THL6FE6AJ4QXBA). Card: fine, and the seed of an orders menu (B-IHOIMSWUL2YMJO5P). Melee feel sheet answered too: a rework to chop and thrust aimed by looking (B-JCYXGGWCA23QXQ27) and a free-look camera with first person (B-KVL6L6OOC7KQ6LUW).
+- Criterion 4: the owner closed M1 on the avatar mark (drive-calls/2026-12-20i-avatar-mark: close; 'it might even be too conspicuous', a marker opacity setting to the backlog).
 
 ## Harvest
 <!-- Candidates found along the way. Finalize promotes or drops every unchecked item:
@@ -50,11 +49,11 @@ Awaiting the owner: whether the avatar mark closes M1, on drive-calls/2026-12-20
      - [ ] backlog: …    → record backlog
      - [ ] process: …    → retrospective (change the process, or drop it)
 -->
-- [ ] backlog: the host serves on after the battle is decided until it is ended; a playtest wanting a second battle restarts it. A rematch, or an end after the result, would spare that
-- [ ] backlog: the client needs a render scenario of the same battle as the host's hosting (run:join passes coop_players); the join could carry which battle the host serves, so a client cannot be started with the wrong one
-- [ ] decision: the controls card is drawn from the bindings as read (controls::bound) and its content must show every bound action, in a bitmap font of our own in content (font.json) as a placeholder until the look picks a typeface
-- [ ] process: in the rehearsal the coder waited on the client with `waitfor --pid $(pgrep -f …)`, which the waiting rule forbids (pgrep -f matches its own command line); it ended right, but the rule was broken once
-- [ ] learning: friction (our design, and ssh): `ssh host 'cd dir && nohup cmd > log 2>&1 < /dev/null &'` still holds the session to the end, because the & puts the whole && list in a background subshell that keeps the channel; `cd dir; nohup cmd ... &` does not (adds to L-N4NZT6QUMRC4V7JR)
+- [x] backlog: the host serves on after the battle is decided until it is ended; a playtest wanting a second battle restarts it. A rematch, or an end after the result, would spare that
+- [x] backlog: the client needs a render scenario of the same battle as the host's hosting (run:join passes coop_players); the join could carry which battle the host serves, so a client cannot be started with the wrong one
+- [x] decision: the controls card is drawn from the bindings as read (controls::bound) and its content must show every bound action, in a bitmap font of our own in content (font.json) as a placeholder until the look picks a typeface
+- [x] process: in the rehearsal the coder waited on the client with `waitfor --pid $(pgrep -f …)`, which the waiting rule forbids (pgrep -f matches its own command line); it ended right, but the rule was broken once
+- [x] learning: friction (our design, and ssh): `ssh host 'cd dir && nohup cmd > log 2>&1 < /dev/null &'` still holds the session to the end, because the & puts the whole && list in a background subshell that keeps the channel; `cd dir; nohup cmd ... &` does not (adds to L-N4NZT6QUMRC4V7JR)
 
 ## Log
 - 2026-12-20 initialized
@@ -63,3 +62,4 @@ Awaiting the owner: whether the avatar mark closes M1, on drive-calls/2026-12-20
 - 2026-12-20 the controls card shows at join and on F1, read from the bindings the input uses, in a placeholder bitmap font of our own
 - 2026-12-20 rehearsed: host on deb19, client on gpc21 over the LAN, its own seat, the battle decided at 122 s, 0 late ticks; the owner's steps are in Next
 - 2026-12-20 review fixes: the card shows at join only in play or with --card; one mouse button limit; the loopback host says how others join
+- 2026-12-20 phase execute → finalize
