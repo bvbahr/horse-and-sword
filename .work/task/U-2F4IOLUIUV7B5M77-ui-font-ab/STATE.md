@@ -20,7 +20,7 @@ In:
 - Unified pure-CPU UI font/atlas loader and measurement module (`client/ui/font.pmr`) supporting:
   1. `bitmap_5x8` — existing `card::Font` (`content/render/font.json`, untouched baseline & kept for debug/controls).
   2. `bitmap_8x14` — original crisp proportional-advance 8x14 pixel bitmap (`content/render/font_ui_bitmap.json`) with true descenders, tabular digits, and 1px bold option.
-  3. TrueType (`vendor/stb/truetype`, built into Pomar 0.1.2) with 2x1 oversampled `GL_R8` multi-size atlas packing, `'H'` cap-height optical normalization, optical vertical baseline centering, cached 95x95 kerning table, 2 weights (`FONT_REGULAR`/`FONT_BOLD`), and UTF-8 / non-ASCII fallback across three SIL OFL-1.1 study faces: `intel_one_mono` (Intel One Mono V1.5.0), `alegreya_sans` (warm humanist proportional sans), and `pt_serif` (sturdy screen book serif).
+  3. TrueType (`vendor/stb/truetype`, built into Pomar 0.1.2) with 2x1 oversampled `GL_R8` multi-size atlas packing, `'H'` cap-height optical normalization, optical vertical baseline centering, subpixel horizontal positioning with integer-snapped Y stems, cached 95x95 kerning table, 2 weights (`FONT_REGULAR`/`FONT_BOLD`), and UTF-8 / non-ASCII fallback across three SIL OFL-1.1 study faces: `intel_one_mono` (Intel One Mono V1.5.0), `pt_sans` (warm humanist proportional sans with tabular lining digits), and `pt_serif` (sturdy screen book serif).
 - Batched GL3 UI renderer support (`client/ui/draw.pmr`) for both crisp 1-bit `GL_NEAREST` bitmap glyphs and antialiased `GL_LINEAR` TrueType coverage glyphs in the same instanced shader, wired behind `--ui-font <face>` on `--ui-fixture`.
 - Headless CPU tests (`client/ui/font_test.pmr`, expanded `client/ui/demo_test.pmr`) covering all 5 faces across 10 widths (800..1920), UTF-8 fallback, kerning, and baseline metrics; matched RTX 3080 Ti renders (3 screens x 3 resolutions + zoomed legibility crops), multi-frame GL pixel-identity check, benchmarks, and a `dert` A/B review sheet.
 
@@ -57,6 +57,8 @@ Build release binary, render all 5 faces x 3 screens x 3 resolutions plus 2x zoo
 - Implemented pure-CPU `client/ui/font.pmr` supporting `bitmap_5x8` (untouched `card::Font` baseline), `bitmap_8x14` (original proportional bitmap + crisp 1px bold), and TrueType (`vendor/stb/truetype` 2x1 oversampled `1024x1024` `GL_R8` atlas, `'H'` cap-height optical normalization, optical baseline centering, cached 95x95 kerning table, UTF-8/non-ASCII fallback); wired into `client/ui/draw.pmr`, `client/ui/demo.pmr` (3-level Regular/Bold hierarchy), and `--ui-font` in `client/main.pmr`.
 - Added `client/ui/font_test.pmr` (all 5 presets load/pack, `'H'` cap-height normalization, baseline/quad bounds, kerning, tabular digits, UTF-8 fallback) and expanded `client/ui/demo_test.pmr` to sweep all 5 real font presets across 10 widths (800..1920) x 3 screens (`mise run check` passed: 39 core + 42 client = 81 tests, 0 warnings).
 
+- Visual inspection polish: replaced `AlegreyaSans` (whose `0.151 em` narrow space and oldstyle digits cramped UI buttons/tables) with `PTSans` (`0.253–0.267 em` space, tabular lining digits, `kern` + `GPOS`, SIL `OFL-1.1`); enabled subpixel-accurate horizontal glyph placement (`align_to_integer = 0`) for 2x1 oversampled TrueType faces while keeping integer-snapped Y stems; tightened compact `settlement_left_pane` spacing so `800x600` tooltips clear `GRANARY` on all 5 faces.
+
 ## Harvest
 <!-- Candidates found along the way. Finalize promotes or drops every unchecked item:
      - [ ] decision: …   → record decision
@@ -71,3 +73,4 @@ Build release binary, render all 5 faces x 3 screens x 3 resolutions plus 2x zoo
 - 2026-12-20 staged SIL OFL-1.1 study TTFs (`IntelOneMono` V1.5.0, `AlegreyaSans`, `PTSerif`), `LICENSES/OFL-1.1.txt`, `REUSE.toml`, and authored + visually proofed original crisp 8x14 proportional bitmap font (`content/render/font_ui_bitmap.json`)
 - 2026-12-20 implemented unified UI font/atlas module (`client/ui/font.pmr`), updated GL3 shader/renderer (`client/ui/draw.pmr`), added 3-level Regular/Bold typography hierarchy (`client/ui/demo.pmr`), and wired `--ui-font` in `client/main.pmr`
 - 2026-12-20 added `client/ui/font_test.pmr` and expanded `client/ui/demo_test.pmr` across all 5 real font presets x 10 widths (81 tests passing)
+- 2026-12-20 visual inspection polish: swapped `AlegreyaSans` for `PTSans` (healthy word spacing + tabular lining digits), enabled subpixel-X positioning for 2x1 oversampled TrueType, and cleared `800x600` compact Settlement tooltip gap
