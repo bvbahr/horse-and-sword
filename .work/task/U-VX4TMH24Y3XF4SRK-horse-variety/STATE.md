@@ -52,3 +52,4 @@ Apply Round 1 owner calls: content-driven `coat_groups` separating darker warhor
 - 2026-12-20 refined lateral eye and forehead star placement, formatted JSON content tables, rendered gritty_lowfi study shots, and verified 5k GPU benchmarks on gpc21
 - 2026-12-20 widened horse_variety keyframes 3 and 5 so all leg-study heads and the 1.8 m farmer scale figure sit cleanly inside frame; published reviewed dert sheet
 - 2026-12-20 synced origin/main (blow poses and formation banners) and recorded Round 1 owner calls
+- 2026-12-20 added content-driven horse coat_groups (warhorse vs common) and slimmed equine neck girth below head cheek width
