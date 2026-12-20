@@ -1,6 +1,5 @@
 ---
 phase: execute
-parent: U-JM45EQVSSFFE54JJ
 owner:
   - BR
   - Astra
@@ -39,3 +38,5 @@ Await valley sheet on the interpretation of 20 by 20 and the first decision inha
 ## Log
 - 2026-12-20 initialized
 - 2026-12-20 phase initialize → execute
+- 2026-12-20 rescoped task/valley-study → task/valley-study (parent U-JM45EQVSSFFE54JJ → none)
+- 2026-12-20 Standalone exploratory task so the active project keeps its M1 scope cursor unchanged.
