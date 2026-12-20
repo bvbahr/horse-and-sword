@@ -10,14 +10,21 @@
 // when the first player joins, and a tick that starts late is counted, never skipped, so the host shows when it cannot
 // keep its rate.
 //
+// A host can go on from a save of a battle it served (core/save/host): the seats keep their players' lasting keys, and
+// no one sits in them until a player comes back with theirs, who is then seated where they were. The seats' formations
+// keep the orders they were given and stay their players', the avatars standing, until their players are back.
+//
 // A seat no player sits in is the AI's: one no one has taken, one whose player left, and one whose player has been
 // silent too long. A player who comes back to their seat by their key takes its formations back as they stand. Once a
 // side is beaten the host tells every player what the battle came to, again every so often, and the battle runs on.
+import "std/os"
 import "std/thread"
 import "std/time"
 import "../battle/content" as battle_content
 import "../battle/outcome"
 import "../battle/world"
+import "../save/battle" as save
+import "../save/host" as host_save
 import "../stats/histogram"
 import "./content"
 import "./handshake"
@@ -44,6 +51,9 @@ pub struct Job {
     pub net:     *content::Net,
     pub digest:  u64,                    // of the content the host serves, which a client must hold to join
     pub seats:   []content::Seat,        // one per player
+    pub resume:  ?Str,                   // the save to go on from, if the battle is not a new one
+    pub under:   save::Under,            // whether a save made under other content may go on under this
+    pub keep:    ?Str,                   // where to save the battle when the run ends
     pub measure: bool,                   // whether to keep the spread of what each tick and snapshot cost, for a report
     pub address: u32,                    // the address the host listens on
     pub port:    int,                    // and the port; 0 lets the system choose
@@ -68,17 +78,25 @@ pub struct Report {
     pub alive:       int,   // when the run ended
 }
 
-// The thread's work: listens, says where, and serves the battle until told to stop.
-pub fn serve(mut job: Job) -> Report | udp::SocketFailed {
+// What can stop a host: the socket, a save it cannot go on from, or one it cannot write.
+pub error Failed = udp::SocketFailed | save::LoadError | os::FsError
+
+// The thread's work: opens the battle, listens, says where, and serves the battle until told to stop.
+pub fn serve(mut job: Job) -> Report | Failed {
     let mut allocator = mut job.arena.allocator()
-    let own socket    = udp::Socket.open(&mut allocator, job.address, job.port) orelse err {
+    let mut running   = Run.open(&mut allocator, &mut job) orelse err {
+        job.ready.send(-1)
+        job.ended.store(true)
+        return err
+    }
+    let own socket = udp::Socket.open(&mut allocator, job.address, job.port) orelse err {
         job.ready.send(-1)
         job.ended.store(true)
         return err
     }
     job.ready.send(socket.port)
     let own pacer = pace::Pacer.open()
-    let outcome = run(&socket, &pacer, &mut job, &mut allocator)
+    let outcome = run(&socket, &pacer, &mut job, &mut running)
     pace::close(own pacer)
     udp::close(own socket)
     job.ended.store(true)
@@ -97,8 +115,21 @@ struct Run {
     outcome_told:  ?time::Instant,   // when they were last told
 }
 
-fn Run.open(allocator: *mut mem::Allocator, job: *Job) -> Run {
-    let room   = room::Room.open(mut allocator, job.battle, job.net, job.seats, seated = false)
+// The battle of `job`, new or as its save left it.
+fn Run.open(allocator: *mut mem::Allocator, job: *mut Job) -> Run | save::LoadError {
+    let mut room = room::Room.open(mut allocator, job.battle, job.net, job.seats, seated = false)
+    // the roster says how the battle begins, so it is read before a save changes the formations' headings
+    let roster = roster::Roster.of(mut allocator, &room.w)
+    let mut seating = seating::Seating.open(mut allocator, room.seats())
+    if let path = job.resume {
+        let mut scratch = mut job.scratch.allocator()
+        host_save::read(&mut scratch, path, &mut room, &mut seating, job.digest, job.under) orelse return
+        mut job.scratch.free_all()
+        for seat in 0..room.seats() {
+            mut room.halt_seat(seat)
+        }
+        eprintln("host: resumed from ${path} at tick ${room.w.tick}, ${keys_held(&seating)} of ${room.seats()} seats keep their players' keys, ${orders_given(mut allocator, &room.w)}")
+    }
     let report = Report(
         ticks       = 0,
         late_ticks  = 0,
@@ -112,8 +143,8 @@ fn Run.open(allocator: *mut mem::Allocator, job: *Job) -> Run {
     )
     return Run(
         room          = room,
-        roster        = roster::Roster.of(mut allocator, &room.w),
-        seating       = seating::Seating.open(mut allocator, room.seats()),
+        roster        = roster,
+        seating       = seating,
         capturing     = 0,
         report        = report,
         moves_at      = none,
@@ -133,15 +164,40 @@ fn note_move(running: *mut Run, seat: int, to: udp::Peer, scratch: *mut mem::All
     eprintln("host: seat ${seat} now speaks from ${udp::show(mut scratch, to)}")
 }
 
-fn run(socket: *udp::Socket, pacer: *pace::Pacer, job: *mut Job, allocator: *mut mem::Allocator) -> Report | udp::SocketFailed {
-    let mut running = Run.open(mut allocator, job)
-    let mut buf     = Array[u8].with_len(mut allocator, RECEIVE_BYTES)
+// How many seats hold a player's key.
+fn keys_held(seating: *seating::Seating) -> int {
+    let mut held = 0
+    for place in seating.places {
+        if place.key != 0 {
+            set held += 1
+        }
+    }
+    return held
+}
+
+// The formations that march on an order, and where to, or that hold on one, for the host's log: what a save keeps of
+// what the players ordered.
+fn orders_given(allocator: *mut mem::Allocator, w: *world::World) -> Str {
+    let mut told = "orders in force:"
+    for index, formation in &w.formations {
+        if formation.ordered {
+            set told = fmt(mut allocator, "${told} formation ${index} marches to (${Fixed.from(f64(formation.goal_x), 1)}, ${Fixed.from(f64(formation.goal_y), 1)}), now at (${Fixed.from(f64(formation.x), 1)}, ${Fixed.from(f64(formation.y), 1)});").as_str()
+        } else if formation.held and formation.seat >= 0 {
+            set told = fmt(mut allocator, "${told} formation ${index} holds;").as_str()
+        }
+    }
+    return told
+}
+
+fn run(socket: *udp::Socket, pacer: *pace::Pacer, job: *mut Job, running: *mut Run) -> Report | Failed {
+    let mut allocator = mut job.arena.allocator()
+    let mut buf       = Array[u8].with_len(&mut allocator, RECEIVE_BYTES)
     let tick_s = 1.0 / f64(running.room.w.tuning.tick_hz)
     let mut start: ?time::Instant = none
     while not job.stop.load() {
         let mut scratch = mut job.scratch.allocator()
-        hear(socket, &mut scratch, mut buf.slice(0, buf.len()), &mut running, job) orelse return
-        free_silent(&mut running, time::Duration.from_ms(job.net.session.seat_silence_ms))
+        hear(socket, &mut scratch, mut buf.slice(0, buf.len()), mut running, job) orelse return
+        free_silent(mut running, time::Duration.from_ms(job.net.session.seat_silence_ms))
         if start == none and seating::occupied(&running.seating) {
             set start = time::Instant.now()
         }
@@ -158,10 +214,16 @@ fn run(socket: *udp::Socket, pacer: *pace::Pacer, job: *mut Job, allocator: *mut
         if (now - due).secs() > tick_s {
             set running.report.late_ticks += 1
         }
-        tick(&mut running, socket, &mut scratch, now, handshake::VERSION) orelse return
+        tick(mut running, socket, &mut scratch, now, handshake::VERSION) orelse return
         mut job.scratch.free_all()
     }
     set running.report.alive = world::alive(&running.room.w)
+    if let path = job.keep {
+        let mut scratch = mut job.scratch.allocator()
+        let began = time::Instant.now()
+        host_save::write(&mut scratch, path, &running.room, &running.seating, job.digest) orelse return
+        eprintln("host: saved tick ${running.room.w.tick} to ${path}, ${os::file_size(path) orelse 0} bytes in ${Fixed.from(began.elapsed().ms(), 1)} ms, ${orders_given(&mut scratch, &running.room.w)}")
+    }
     return running.report
 }
 
@@ -259,12 +321,13 @@ fn answer(
     if join.digest != job.digest {
         return refuse(socket, mut scratch, from, version, handshake::Reason.Content)
     }
+    let known  = seating::seat_of(&running.seating, key) != none
     let seated = seating::join(&mut running.seating, key, from, time::Instant.now()) orelse {
         return refuse(socket, mut scratch, from, version, handshake::Reason.Full)
     }
     if seated.fresh {
         mut running.room.restart_seat(seated.seat)
-        eprintln("host: seat ${seated.seat} taken by ${udp::show(mut scratch, from)}")
+        eprintln("host: seat ${seated.seat} ${if known then "taken again by its key from" else "taken by"} ${udp::show(mut scratch, from)}")
     }
     mut running.room.take_seat(seated.seat)
     let agent = running.room.avatar(seated.seat)
