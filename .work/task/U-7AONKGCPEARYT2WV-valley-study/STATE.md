@@ -22,7 +22,7 @@ An isolated shelf experiment, not a production campaign implementation, M1 scope
 Owner confirmed 20 × 20 km for the study. Distinguish terrain sampling, physical distance and travel time. Use the same initial conditions across scenarios. Keep outputs off the game branch.
 
 ## Next
-Await barter feedback on the next trade assumption to explore. No automatic aid or raids.
+Await wood review on the next trade question; stocking targets are sensitivity tests, not balance calls.
 
 ## Evidence
 <!-- Proof against success_criteria: test runs, commits, measurements. -->
@@ -33,6 +33,8 @@ Await barter feedback on the next trade assumption to explore. No automatic aid 
 - Shelf 3fedc70: replayed 497 settlements over three crop yields, checking each food ledger and paired outcomes. 67 ran short before harvest; 5 of those went short again at 80% yield. Three mobile groups only have 14 days of data. Inspected chart and validated sheet.
 - Owner declined the free-aid premise in the harvest review: explore basic trade first, with taking goods by force a possible alternative later.
 - Shelf 0b9f266: five trading conditions, 100 seeds each. Checked conservation, isolation matching and trip limits. 400 basic exchanges across 43 valleys; 47 groups missed fewer rations, six sellers missed more. Validated the review sheet.
+- Owner chose renewable production and labour allocation in the barter review.
+- Shelf ca23a2a: five policies × three stocking targets × 100 valleys. Checked daily food and fuel balances. Seven-day stocks left no extra orders; three-day stocks led to 5,356 trades, falling to 2,460 with a gathering-cost floor and 4,181.86 fewer unmet rations. Validated review sheet.
 
 ## Harvest
 <!-- Candidates found along the way. Finalize promotes or drops every unchecked item:
