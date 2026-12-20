@@ -7,6 +7,7 @@ read_if:
   - you add a field every datagram carries
 refs:
   - core/net/seating.pmr#join
+  - core/net/handshake.pmr
   - client/served.pmr#join
   - core/net/udp.pmr
 ---
@@ -18,7 +19,7 @@ A review of the UDP netcode on 2026-12-20 found that the host seats whoever send
 
 ## Decision
 Put a thin session layer between the UDP sockets and the netcode's messages, and build it in the M1 slices that use each part, not as one piece up front:
-- s-join (slice 5): a fixed header on every datagram (protocol id, version, content digest), join and accept carrying the seat and roster, and a lasting player key handed out at join;
+- s-join (slice 5): a fixed prefix on every datagram (protocol id, version), a join that carries the content digest, an accept carrying the seat and roster, and a lasting player key handed out at join;
 - s-ai-side (slice 7): the silence timeout that frees a seat, and leave;
 - s-battle-save (slice 8): keeps the player key in the save, so a resumed battle re-seats players by it.
 
@@ -40,6 +41,6 @@ A stray or old client is refused by name, not misread. The anti-flood cookie (a 
 - The address-change rule: on a LAN in M1, a valid player key from a new address moves the seat (reconnects, NAT rebinding), and anyone on the same link could take a seat. Whether that is acceptable beyond friends on a LAN is decided with encryption, at internet play.
 - Only client-to-host datagrams need the key, since the client already checks the host's source.
 - A leave message can be lost, so the timeout is the real mechanism and leave only speeds it up.
-- Until the cookie lands, a host on a public address answers a 23-byte join (the smallest datagram that takes a seat) with kilobytes of snapshots at 20 Hz, so it can be used to flood a third party with a forged source address. That is why the host stays on a LAN until internet play.
+- Until the cookie lands, a host on a public address answers a join, which is a few bytes, with kilobytes of snapshots at 20 Hz, so it can be used to flood a third party with a forged source address. That is why the host stays on a LAN until internet play.
 - Leaving out encryption means a player on the same path can read or alter traffic. That is accepted for co-op among friends on a LAN, and has to be revisited before internet play, any hosting service or matchmaking.
 - The seat a client gets no longer depends on the order datagrams arrive in. Which seat a player takes moves to the join, where the roster at join (B-TOCQUX5LCQ72PTCX) also belongs.
