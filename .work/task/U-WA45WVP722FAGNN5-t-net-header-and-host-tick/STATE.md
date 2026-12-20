@@ -56,3 +56,4 @@ TODO
 - 2026-12-20 initialized
 - 2026-12-20 phase initialize → execute
 - 2026-12-20 Also takes B-LSHSPLRPG76MO7TW (core/net/serve.pmr repeats bench/net/snapshot_run.pmr's tick and command code, so a fix lands twice), dropped into this task
+- 2026-12-20 header_code owns the snapshot header's layout and sizes
