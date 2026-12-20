@@ -22,7 +22,7 @@ An isolated shelf experiment, not a production campaign implementation, M1 scope
 Owner confirmed 20 × 20 km for the study. Distinguish terrain sampling, physical distance and travel time. Use the same initial conditions across scenarios. Keep outputs off the game branch.
 
 ## Next
-Await wood review on the next trade question; stocking targets are sensitivity tests, not balance calls.
+Await bargain sheet on the next experiment. Woodland access is spatial but not depleted; buyer labour remains fixed.
 
 ## Evidence
 <!-- Proof against success_criteria: test runs, commits, measurements. -->
@@ -35,6 +35,8 @@ Await wood review on the next trade question; stocking targets are sensitivity t
 - Shelf 0b9f266: five trading conditions, 100 seeds each. Checked conservation, isolation matching and trip limits. 400 basic exchanges across 43 valleys; 47 groups missed fewer rations, six sellers missed more. Validated the review sheet.
 - Owner chose renewable production and labour allocation in the barter review.
 - Shelf ca23a2a: five policies × three stocking targets × 100 valleys. Checked daily food and fuel balances. Seven-day stocks left no extra orders; three-day stocks led to 5,356 trades, falling to 2,460 with a gathering-cost floor and 4,181.86 fewer unmet rations. Validated review sheet.
+- Owner chose bilateral bargaining and suggested geographic access to timber alongside fertility.
+- Shelf bb21817: inspected terrain and deals on seed 74. Replayed 100 terrains under 10 conditions; mapped bilateral fixed vs midpoint at three-day stocks yielded 618 vs 1,877 exchanges. Confirmed prior baseline, price limits and stock conservation. D can buy but cannot flex domestic labour.
 
 ## Harvest
 <!-- Candidates found along the way. Finalize promotes or drops every unchecked item:
