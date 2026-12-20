@@ -1,0 +1,14 @@
+---
+created: 2026-12-20
+---
+
+# B-WJT5OYMVPWV72KF4 Re-run the follow-camera render gate on a quiet gpc21
+
+## Why
+TODO: the need or problem, and who has it.
+
+## Done-when
+- bench-runner reports render-gate-follow from a quiet gpc21
+
+## Notes
+render-gate-follow (an extra periodic gate; render-gate-crush stays the gate of record) was measured on a shared gpc21 at load 10-12, before the script walked from its first second: p99 3.0-3.8 ms against 33.3 ms. A quiet bench-runner run is owed, with the full-detail level in the entry if it is to be quoted. Found in U-4LC6PAOCZDNK57BQ.

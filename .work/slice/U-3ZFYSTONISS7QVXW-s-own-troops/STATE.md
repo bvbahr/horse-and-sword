@@ -6,15 +6,16 @@ owner:
   - claude
 created: 2026-12-20
 success_criteria:
-  - 'The client steers its own avatar: input is read and shown in the same frame through the existing predictor, and the host''s snapshots correct it'
-  - A camera follows the own avatar; movement and camera tuning are content
-  - The render still holds 16.7 ms at p50 and 33.3 ms at p99 on gpc21 with the camera following the avatar (provisional on the shared host)
+  - A new co-op scenario has at least 8 formations a side and names, for each of 8 seats, the formations that seat owns (D-LKWEVU5MVMZVUFT5); the formations of empty seats are frozen until s-ai-side (slice 7) runs them
+  - A player gives orders to their own formations from the client, and the host refuses an order for any formation the seat does not own
+  - 'Orders from the client keep M0''s budget under M0''s link: an order shows within 250 ms at p99 and the upload is at most 3 Mbit/s a player (D-SI2UIL3H3IARI4KM)'
+  - A fallen avatar keeps giving orders and, after a delay set in content, takes over a living soldier on foot of its own formations, which the client then steers and follows (D-RB4TO5AOHJ4AFRBW)
 ---
 
-# slice/s-avatar-control
+# slice/s-own-troops
 
 ## Purpose
-The player steers their own avatar on foot through the existing predictor, with a camera that follows it
+Each player commands their own formations from the client on a co-op scenario, and a fallen avatar keeps commanding and then takes over one of their soldiers
 
 ## Scope
 In: TODO
