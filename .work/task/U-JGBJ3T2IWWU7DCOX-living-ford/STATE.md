@@ -1,5 +1,5 @@
 ---
-phase: execute
+phase: finalize
 owner:
   - BR
   - Astra
@@ -23,7 +23,7 @@ Use the original rapport shelf portraits and valley art. Test the hypothesis fro
 
 
 ## Next
-Compare the rider-only interpretation with BR’s recollection. Keep inferred commitment distinct from an explicit promise in any follow-up.
+Close the player/observer experiment. Further worldbuilding direction remains an owner choice.
 
 ## Evidence
 <!-- Proof against success_criteria: test runs, commits, measurements. -->
@@ -31,6 +31,7 @@ Compare the rider-only interpretation with BR’s recollection. Keep inferred co
 - BR reports friendships forming and some emotional stake, and wants to analyse play histories together.
 - Shelf 64b1602 adds explicit JSON histories (including pinned branch) and rider-only TXT. Local Chromium tests verified both downloads, JSON fallback, legacy capture data, omission of hidden testimony in TXT, no simulation change and desktop/mobile play. Dert history attachment sheet checked.
 - Shelf 63974e9 three-voices.md: BR chose rider-only analysis. Pip, Eda and Orin reported three interventions; Renn and Jory later explained theirs directly. No explicit promise appears before Renn credits one. Private world export left unread.
+- BR confirmed that discovering three people stood up for the rider meant something. This does not isolate why, or imply every service should create gratitude. BR flagged the difference between routine paid or ordered work and exceptional action.
 
 ## Harvest
 <!-- Candidates found along the way. Finalize promotes or drops every unchecked item:
@@ -44,3 +45,4 @@ Compare the rider-only interpretation with BR’s recollection. Keep inferred co
 - 2026-12-20 initialized
 - 2026-12-20 phase initialize → execute
 - 2026-12-20 Built a single clock and local memories on the shelf. Orin can transmit testimony, and both hearings use the same recall rule. Next: connect player actions, inspect and branch from the same clock.
+- 2026-12-20 phase execute → finalize
