@@ -26,7 +26,7 @@ TODO: what is already true, what must stay true, resources available.
 
 
 ## Next
-Add architectural surfaces (plaster, timber, thatch, shingle, masonry, window) and optional Z-axis roll_deg in client/bodies.pmr, client/pose.pmr, and client/shaders.pmr.
+Add architectural palette entries to sides.json, author medieval settlement-spectrum building bodies (camp, raider lair, hamlet, town, fortification) plus roof/scale A/B studies in bodies.json, and stage the building_grammar scenario and cameras.
 
 ## Evidence
 <!-- Proof against success_criteria: test runs, commits, measurements. -->
@@ -42,3 +42,4 @@ Add architectural surfaces (plaster, timber, thatch, shingle, masonry, window) a
 ## Log
 - 2026-12-20 initialized
 - 2026-12-20 phase initialize → execute
+- 2026-12-20 Added architectural surfaces (plaster, timber, thatch, shingle, masonry, window, ember) and optional Z-axis roll_deg with orthonormal pose test.
