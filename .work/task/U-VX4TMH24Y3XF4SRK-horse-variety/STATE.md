@@ -50,3 +50,4 @@ Publish reviewed owner sheet `/opt/coding/share/horse-and-sword/horse-variety/ho
 - 2026-12-20 added content-driven equine coat palette and procedural Surface.Horse markings, eyes, muzzles, socks, and hooves
 - 2026-12-20 authored mount and barding tier bodies, horse_variety showcase scenario, camera path, and tests
 - 2026-12-20 refined lateral eye and forehead star placement, formatted JSON content tables, rendered gritty_lowfi study shots, and verified 5k GPU benchmarks on gpc21
+- 2026-12-20 widened horse_variety keyframes 3 and 5 so all leg-study heads and the 1.8 m farmer scale figure sit cleanly inside frame; published reviewed dert sheet
