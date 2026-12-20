@@ -1,5 +1,5 @@
 ---
-phase: execute
+phase: finalize
 parent: U-KS2HU2KWGHG3G3DG
 owner:
   - BR
@@ -59,21 +59,22 @@ Review, then merge. The LAN numbers below predate the merge of main (the accept 
      - [ ] backlog: …    → record backlog
      - [ ] process: …    → retrospective (change the process, or drop it)
 -->
-- [ ] backlog: row 7 needs a silence timeout that frees `Seating` `Place.peer` (and the key if wanted); `Seating` has none, and `leave` is a new kind after KIND_REFUSE.
-- [ ] backlog: row 8 keeps `Place.key` per seat in the save; preload keys with `peer` none and `Seating.join` re-seats a returning key. `content_digest` and `digest::Digest` can digest a save's content as well.
-- [ ] backlog: hostnames are not resolved, only dotted IPv4; a lookup needs a C shim or a std/net that has one.
-- [ ] backlog: a join with a stale unknown key gets a fresh key and seat, since the host treats it as none; say so in the UI when it matters.
-- [ ] backlog: the anti-flood concern is unchanged (a 23-byte join takes a seat and triggers snapshots): B-ZKFYLQWY6ML4LXL5.
-- [ ] decision: owner to judge the digest being FNV-1a 64 over the files' text (not cryptographic), and the prefix cost of about 1% of the budget.
-- [ ] learning: friction/language: a `_test` file shares its module's import graph, so a test that imports a module importing the tested one makes an import cycle; keep such a test in a file of its own.
-- [ ] learning: friction/language: a method on a module's own type must be declared `fn Type.name`.
-- [ ] learning: correctness/library: `std/rand::os_bytes` serves keys and panics if the OS fails.
-- [ ] learning: friction/toolchain: `ssh host 'nohup cmd &'` hangs until stdout and stderr are redirected.
-- [ ] backlog: the digest covers all of net.json, including client-only settings (interpolation, retry times, the test link), so tuning one refuses a join; split what the sim depends on from what it does not.
-- [ ] backlog: a seat move is logged like a new player and is not in the host's report; a new client that reuses a departed client's address with key 0 gets that seat without a reset.
-- [ ] backlog: rerun the LAN timing after the merge, in the next two-machine run (slice 9 or 10).
+- [x] backlog: row 7 needs a silence timeout that frees `Seating` `Place.peer` (and the key if wanted); `Seating` has none, and `leave` is a new kind after KIND_REFUSE.
+- [x] backlog: row 8 keeps `Place.key` per seat in the save; preload keys with `peer` none and `Seating.join` re-seats a returning key. `content_digest` and `digest::Digest` can digest a save's content as well.
+- [x] backlog: hostnames are not resolved, only dotted IPv4; a lookup needs a C shim or a std/net that has one.
+- [x] backlog: a join with a stale unknown key gets a fresh key and seat, since the host treats it as none; say so in the UI when it matters.
+- [x] backlog: the anti-flood concern is unchanged (a 23-byte join takes a seat and triggers snapshots): B-ZKFYLQWY6ML4LXL5.
+- [x] decision: owner to judge the digest being FNV-1a 64 over the files' text (not cryptographic), and the prefix cost of about 1% of the budget.
+- [x] learning: friction/language: a `_test` file shares its module's import graph, so a test that imports a module importing the tested one makes an import cycle; keep such a test in a file of its own.
+- [x] learning: friction/language: a method on a module's own type must be declared `fn Type.name`.
+- [x] learning: correctness/library: `std/rand::os_bytes` serves keys and panics if the OS fails.
+- [x] learning: friction/toolchain: `ssh host 'nohup cmd &'` hangs until stdout and stderr are redirected.
+- [x] backlog: the digest covers all of net.json, including client-only settings (interpolation, retry times, the test link), so tuning one refuses a join; split what the sim depends on from what it does not.
+- [x] backlog: a seat move is logged like a new player and is not in the host's report; a new client that reuses a departed client's address with key 0 gets that seat without a reset.
+- [x] backlog: rerun the LAN timing after the merge, in the next two-machine run (slice 9 or 10).
 
 ## Log
 - 2026-12-20 initialized
 - 2026-12-20 phase initialize → execute
 - 2026-12-20 joined by address; main merged in, the avatar seat comes from the accept
+- 2026-12-20 phase execute → finalize
