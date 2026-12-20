@@ -11,4 +11,4 @@ M0 tested open-field battles only. Sieges (walls, gates, ladders) change navigat
 - a milestone scopes them, or the owner drops them
 
 ## Notes
-TODO
+- Avatar melee latency is answered by M1's decision D-FGZVB444O5T66XOK (predict the swing, rewind hits and blocks, 200 ms at p99); sieges stay open.
