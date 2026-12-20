@@ -20,17 +20,17 @@ success_criteria:
 The players fight an AI side that commands its own formations, the AI keeps an empty or abandoned seat's troops fighting, and the battle ends with a result
 
 ## Scope
-In: TODO
-Out: TODO
+In: an AI commander per side (doctrines in content/battle/ai.json, named per side in the scenario, reserves per group); the AI ordering through orders::apply under session::may_order, on a cadence; a formation's seat apart from its commander, so a seat's formations go to the AI while no player sits in it and back when one does; a seat silence timeout (net.json) and a leave message; the battle's outcome by a CEL rule (content/battle/outcome.json), decided by the host and shown on every client; net:hash failing when 1 and 4 threads part.
+Out: an AI that steers avatars; ending or freezing the battle at the outcome (the battle runs on); a scoreboard or results screen beyond the banner and the title.
 
 ## Context & constraints
-TODO: what is already true, what must stay true, resources available.
+The AI is serial and reads only the world and its own state, so every machine decides alike (D-K3DMTQMUGWL5MFSR). Behaviour is content, logic is code. The melee slice (U-57PWOSZSND7VL2EG) claims message kind 6, so leave and outcome are 7 and 8, and the handshake version is 3.
 
 ### Origin
 Promoted from backlog: B-KIWYQ4OHRSNCR76X Free a silent player's seat: a silence timeout and a leave message in Seating
 
 ### Why
-TODO: the need or problem, and who has it.
+Co-op needs an enemy that fights back and troops that keep fighting when a player is missing, and a battle needs an end the players see.
 
 ### Done-when
 - a seat whose client has been silent for a time set in content is freed for the AI, and a leave frees it at once
@@ -44,6 +44,8 @@ Hooks from s-own-troops: the AI drives a formation through orders::apply and ses
 
 ## Evidence
 <!-- Proof against success_criteria: test runs, commits, measurements. -->
+- `mise run net:hash` (coop "eight", 4 of 8 seats empty, AI commanding east and the empty seats, avatars fall at 300): 1 and 4 threads agree at ticks 300/600/1200 (0xcacc34b53393dc6b, 0x9be70ce4d18c0c73, 0xe6a0b31f69325305), 8 take-overs; the task now exits 1 when they part.
+- `mise run smoke`: the client's leave reaches the host ("host: seat 0 left, the AI commands it").
 
 ## Harvest
 <!-- Candidates found along the way. Finalize promotes or drops every unchecked item:
@@ -56,3 +58,4 @@ Hooks from s-own-troops: the AI drives a formation through orders::apply and ses
 ## Log
 - 2026-12-20 initialized
 - 2026-12-20 phase initialize → execute
+- 2026-12-20 AI commander, seat handover, silence and leave, outcome rule and its message, net:hash compare
