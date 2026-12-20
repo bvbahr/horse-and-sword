@@ -1,5 +1,5 @@
 ---
-phase: execute
+phase: finalize
 parent: U-JM45EQVSSFFE54JJ
 owner:
   - BR
@@ -56,6 +56,12 @@ Today the sim has only a cooldown, no wind-up (content/battle/units.json). The w
 
 ## Evidence
 <!-- Proof against success_criteria: test runs, commits, measurements. -->
+- Criterion 1, LAN battle: the owner's playtest 2026-12-20 (host deb19, turd1 steered in seat 0, gpc21 in seat 1), the battle played until one side was beaten at 145.6 s; the serve gate's 8 bot clients on gpc21 took seats 0-7 on deb19 (s-m1-gates U-6GEQ4JTVNLF2YXAQ, s-playtest U-IHCBWQMH5KNNSSZY).
+- Criterion 2, orders: a seat orders only its own formations (test_a_seat_orders_only_the_formations_it_commands); under M0's link, bench:net orders p50 185 / p99 244 ms against 250 (4 of 540 over, worst 260), p99 238 ms after s-headless-host; upload per player mean 0.94, worst second 1.51 Mbit/s against 3 (s-own-troops U-3ZFYSTONISS7QVXW, s-melee-in-client U-57PWOSZSND7VL2EG).
+- Criterion 3, melee in time: bench:melee under M0's link, 950 own blows, the swing starts in the frame its input is read; blade landing to verdict p99 -30.4 ms, worst +1.7 ms, so the result shows in the landing's frame (s-melee-in-client).
+- Criterion 4, M0's gates: sim on deb19, 1 thread, coop with 8 avatars striking and the AI, ticks back to back p99 1.80 ms against 8 (paced to 30 Hz 8.3 ms at the powersave governor's 800 MHz, 1.85 ms with the clock held up; the owner asked for deb19 held at full speed, B-K3CCTGBU6B5WV3FL); render on gpc21 with its own host frame p50 0.84, p99 1.27 ms; serve on deb19 with 8 seated bot clients 0 late ticks of 6,366 (s-m1-gates).
+- Criterion 5, save and resume: a coop save mid-order with avatars resumes to the uninterrupted digest (save:resume, test_a_battle_continued_from_its_save_plays_on_the_same), players get their seats back by key, and a save under other content is refused unless the host passes --accept-edited-content (s-battle-save U-V4KWMU3NJXZ2N7HM).
+- Criteria 6 and 7, feel and look: the owner played on two machines (drive-calls/2026-12-20g-playtest): feel, only ordering should change (a charge order, B-WDA3IJZQTZNOHIOK), and the melee rework went to M2; look, only the own avatar could not be found, which the avatar mark (t-avatar-mark U-XQ3TSCUAXBXYOJSN) answers; the owner closed M1 on it (drive-calls/2026-12-20i-avatar-mark).
 
 ## Harvest
 <!-- Candidates found along the way. Finalize promotes or drops every unchecked item:
@@ -69,3 +75,4 @@ Today the sim has only a cooldown, no wind-up (content/battle/units.json). The w
 - 2026-12-20 initialized
 - 2026-12-20 phase initialize → execute
 - 2026-12-20 owner (drive-calls/2026-12-20d): the session layer is built per slice (5: header, join, player key; 7: timeout and leave; 8: key in the save); the cookie, a datagram budget and encryption wait for internet play in B-ZKFYLQWY6ML4LXL5; the drive fixes the owner's udp-hardening and net-session-backlog branches
+- 2026-12-20 phase execute → finalize
