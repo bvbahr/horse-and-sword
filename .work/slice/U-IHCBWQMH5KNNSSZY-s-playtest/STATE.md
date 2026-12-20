@@ -45,3 +45,4 @@ The melee keys are proposed (D-3U5QR3BGKJDHHMYP, D-WOWQJTKSWEBSLYAT) and wait on
 - 2026-12-20 initialized
 - 2026-12-20 phase initialize → execute
 - 2026-12-20 run:host and run:join host and join the co-op battle, optimised; the host prints the command that joins it
+- 2026-12-20 the controls card shows at join and on F1, read from the bindings the input uses, in a placeholder bitmap font of our own
