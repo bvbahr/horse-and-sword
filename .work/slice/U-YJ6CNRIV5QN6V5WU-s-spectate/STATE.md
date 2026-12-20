@@ -18,11 +18,11 @@ success_criteria:
 A player whose avatar has fallen keeps playing the way they choose: on in a soldier, or watching the battle from a free camera
 
 ## Scope
-In: TODO
-Out: TODO
+In: the choice between a soldier and a free camera after a fall, carried to the host; the free camera and its keys, card rows and scripted run
+Out: a camera for a player whose avatar still stands; spectating other players' soldiers
 
 ## Context & constraints
-TODO: what is already true, what must stay true, resources available.
+The sim hands a fallen avatar's player a soldier after `take_over_ticks` (D-RB4TO5AOHJ4AFRBW); that must stay deterministic and the same on every run. The host alone moves soldiers, so a player who watches must be known to the host, or the sim gives them a soldier who then stands idle.
 
 
 ## Next
@@ -31,6 +31,12 @@ TODO: what is already true, what must stay true, resources available.
 
 ## Evidence
 <!-- Proof against success_criteria: test runs, commits, measurements. -->
+- The choice: Tab (content key `free_camera`, on the controls card) toggles between a free camera and a soldier once the avatar has fallen; a scripted run asking for it while the avatar stands fails with `CameraRefused`. `render_gate_spectate` shows the avatar falling, a free camera over the battle, a soldier taken at 11 s and given up for the camera again at 12 s (log: "the player's avatar became agent 25", then "agent 0").
+- The camera: WASD along the look direction, Space up, C down (content keys), speed `free_speed_mps` in `follow_avatar.json`, never under `ground_clear_m`; an order (the march at 9 s, from the free camera) is acknowledged by the host. Shots in `/scratch/agent2/horse-and-sword/U-YJ6CNRIV5QN6V5WU/shots`.
+- Host side: `room_test` `test_a_watching_player_takes_no_soldier_and_can_give_one_up` (no soldier while watching, one after choosing, given back on watching again, then none); `net:hash` runs players that watch from tick 500 and give soldiers up, identically on every run; `save:resume` has a watching seat, whose stance rides in the saved `Inputs`.
+- smoke runs `render_gate_spectate`, which fails (`SoldierKept`) if the player flew a free camera from a living soldier and the host had not given it back within 3 s; a soldier that died first is not held against it. The room test also delivers an overtaken stance on the newest input's number and sees it decide nothing.
+- save:resume has a seat (6) that takes a soldier before the fall tick and gives it up 50 ticks after the save, asserted held at the save and given back after, in the whole run and the resumed one, so `body` rebuilt on resume is exercised.
+- The free camera is kept over the field plus `free_margin_m` and under `free_ceiling_m` (content numbers).
 
 ## Harvest
 <!-- Candidates found along the way. Finalize promotes or drops every unchecked item:
@@ -39,7 +45,13 @@ TODO: what is already true, what must stay true, resources available.
      - [ ] backlog: …    → record backlog
      - [ ] process: …    → retrospective (change the process, or drop it)
 -->
+- [ ] decision: the choice lives host-side as a per-player `watching` stance carried by every command (a state, so loss-tolerant; numbered by its own count of the player's changes of mind (`uplink::Stance.number`), so a reordered older command cannot decide, whatever input number it shares with a newer one). A client-only choice was rejected: the sim would still give the player a soldier, who stands idle under their name. Protocol and save format versions are 6.
+- [ ] decision: `watching` is kept in `Inputs` (saved) not in the world's players: it is input, like the steer, and the world is advanced from it each tick.
+- [ ] decision: a player who watches while holding a soldier releases it to the AI and is the fallen avatar again (`Player.body`); choosing a soldier again restarts the take-over delay, so the toggle cannot be used to hop between soldiers instantly.
+- [ ] learning: a soldier taken over late in a melee often dies within seconds, so a scripted give-up must come soon after the take-over to exercise the release.
+- [ ] backlog: the free camera's speed and keys, and the 4 s pause after switching back, are the owner's feel call.
 
 ## Log
 - 2026-12-20 initialized
 - 2026-12-20 phase initialize → execute
+- 2026-12-20 free camera, host-side watching stance, smoke scenario, tests
