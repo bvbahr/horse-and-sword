@@ -9,7 +9,7 @@ success_criteria:
   - sim within 8 ms at p99 on deb19 at 1 thread on the co-op scenario, with the per-agent melee state's cost stated (memory and time against main before melee)
   - render on gpc21 with its own host within 16.7 ms at p50 and 33.3 ms at p99 on the co-op scenario (D-BL4EQ7G7ZG3F3M3I)
   - serve in real time on deb19 with 8 seated bot clients on another host counts 0 late_ticks over the gate's window
-  - the gate's committed benches cover the co-op scenario, so later merges trend it
+  - the gate's committed sim bench covers the co-op scenario, so later merges trend it (the render gate's record stays crush-only, per the owner's audit answer of 2026-12-20)
 ---
 
 # slice/s-m1-gates
