@@ -19,4 +19,4 @@ The game is co-op only. At any moment all players are in the same mode: the camp
 Campaign time and battle time then never run side by side, which removes the time discrepancy a shared campaign otherwise has to model, and with co-op there is no inter-player trust problem to design around.
 
 ## Consequences
-No campaign-time dilation, battle bubbles (a time model for large servers) or per-player time models are needed, and these battle bubbles are not the campaign bubble of D-BZVOT3EJ4VEIE3NI, the area around a player where parties re-decide between daily ticks, and no competitive or adversarial multiplayer is designed for.
+No campaign-time dilation, battle bubbles or per-player time models are needed, and no competitive or adversarial multiplayer is designed for. Battle bubbles here are a time model for large servers, not the campaign bubble of D-BZVOT3EJ4VEIE3NI (the area around a player where parties re-decide between daily ticks).
