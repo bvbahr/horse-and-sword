@@ -37,6 +37,10 @@ An Opus agent works it in a worktree; the rules are in main (c3afbf7).
 - Shots (criterion 4), under /scratch/agent2/horse-and-sword/U-Q6AX66LLKDCSMZH7/shots/:
   - close_sword.png, close_spear.png and close_lance.png: each of the rig's blow kinds from the front and the side (rest, half raise, wound up, landing, recovery), then both guards from the front and the shield side. They are taken from the pose_sheet scenario (content/render/scenarios/pose_sheet.json, whose army fights in the coop battle's melee) with `client-release --scenario pose_sheet --shots <dir> --shot-every 2 --relief-scale 0 --width 900 --height 1000 --detail full`, and composed by tools/grid.py.
   - follow_melee_0-4s.png, follow_melee_4-10s.png and follow_melee_6.0s_full.png: render_gate_melee from the follow camera, `--shots <dir> --shot-every 0.1 --width 1280 --height 720`.
+- Render gate on gpc21 at d82f68f (criterion 4). Before each run: GPU 0 %, 209-219 MiB, no compute apps, load1 0.8-1.7. Logs are in /scratch/agent2/horse-and-sword/U-Q6AX66LLKDCSMZH7/runs/gate*.log, and bench/results/gate.jsonl records them.
+  - render-tiered: voided, noisy (B-2LJRAY4TEP5LX45A). frame p50 0.62-0.66 ms, p99 1.56-1.57 ms.
+  - render-gate-follow (`--bench render-gate-follow`): voided, noisy (p50 varies 0.107). frame p50 1.86 ms, p99 4.28 ms, host sim p99 3.09 ms; far under 16.67 / 33.3 ms.
+  - render-gate, render-gate-full and render-gate-crush: the client ends in `CameraSlow(waited_s = 0.5001-0.5022)` before measuring. This is not this unit: dca9ba2 (main) and 81e855a do the same. `git bisect` between aad7011 (the last render-gate within) and 81e855a finds 6cbc7a3 "Hold the fly-after-a-fall stance in the host; judge it in the spectate run" as the first bad commit.
 - The sim is untouched: `mise run net:hash` gives 0xc47beb1dadc456c0 at tick 1200 at 1 and 4 threads. `mise run save:resume` passes at 1 and 4 threads (tick 2715 digest 0x260ebf3c6fb07591 in both). `mise run smoke` passes.
 
 ## Harvest
@@ -51,9 +55,11 @@ An Opus agent works it in a worktree; the rules are in main (c3afbf7).
 - [ ] decision: the telegraph bars, guard plates and the hit/blocked/miss flashes over the avatar are gone. Blows and guards read from the bodies alone.
 - [ ] backlog: the horseman's rules weapon is the sword, but it is drawn with a lance, so the lance rig chops and thrusts. Give the horseman a lance weapon in melee.json, or draw it with a sword.
 - [ ] backlog: the axe has no pose because no body carries one. An axeman body would pose its chop.
+- [ ] backlog: the render gate cannot pass on main. render_gate, render_gate_crush and the full-detail run end in CameraSlow, because the camera flies 0.5001-0.5022 s after the fall against CAMERA_FLIES_WITHIN_S = 0.5. This started at 6cbc7a3 (bisected); the timing sits on the limit, not slow.
 - [ ] backlog: the result of the avatar's own blow (hit, blocked, missed) and of a blow at it no longer shows; it needs feedback on the bodies or a sound. B-WCFVO3F2RVRYJ6GW (the telegraph in first person) is moot now that there is no telegraph; what is left is whether the own blow reads from the eyes.
 
 ## Log
 - 2026-12-20 initialized
 - 2026-12-20 phase initialize → execute
 - 2026-12-20 blows posed by kind and guards by aim, the shield on an off arm, the telegraph removed
+- 2026-12-20 pose sheet and follow-camera shots taken; render gate run on gpc21, its served runs blocked by CameraSlow from 6cbc7a3
