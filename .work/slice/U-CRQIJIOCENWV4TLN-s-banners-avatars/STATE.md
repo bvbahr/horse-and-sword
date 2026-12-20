@@ -47,10 +47,13 @@ From the owner's answers on drive-calls/2026-12-20g-playtest (look, marks) and d
 ## Next
 <!-- The cursor of the unit being worked: what is about to happen, and for a held unit the reason first.
      Rewrite it freely. A unit with open children keeps none: its present is its children. -->
-Banners and avatar looks are in: run the render gate on gpc21 and the closing checks, then put the shots on a dert sheet for the owner's look calls.
+Banners, avatar looks and the softer marker colours are in and the gate holds: the shots go on a dert sheet for the owner's look calls.
 
 ## Evidence
 <!-- Proof against success_criteria: test runs, commits, measurements. -->
+- bb6bad5, c83935b: `mise run check` passes on each (pre-commit hook); at c83935b `mise run smoke`, `mise run net:hash`, `mise run save:resume` and `dp check` exit 0.
+- Shots (gpc21, SDL offscreen, client-release; a coop host with four joined seats) in /scratch/agent2/horse-and-sword/U-CRQIJIOCENWV4TLN/shots/: 01-04 the follow camera on a standard and along the line (each formation's banner reads at 30-70 m: field, division, both devices); 05-06 four seats' captains side by side (cloak and crest in the seat colour, a trim of their own); 07-09 the far camera (seat marks read; the standards are specks of 10-25 px there, enough for colour, not devices); 10 the marker colours before and after.
+- Render gate on gpc21, `mise run bench:gate -- render` at c83935b, second run (18:16, load1 1.0 to 2.0, GPU idle before each config): render-gate p50 0.81 / p99 2.14 ms, follow 1.86 / 4.23, full 2.36 / 3.77, crush 1.45 / 2.88, all within; render-tiered voided as noisy (p50 0.66 ms, variation 0.19). The first run (17:50) had another job on the GPU (79 %, 1.7 GiB at start) and voided render-tiered and render-gate as noisy, the rest within.
 
 ## Harvest
 <!-- Candidates found along the way. Finalize promotes or drops every unchecked item:
@@ -59,6 +62,11 @@ Banners and avatar looks are in: run the render gate on gpc21 and the closing ch
      - [ ] backlog: …    → record backlog
      - [ ] process: …    → retrospective (change the process, or drop it)
 -->
+- [ ] decision: a formation's standard hangs from a crossbar, facing the way the formation faces, so the follow and far cameras behind a line see it whole; seen from behind it shows the arms mirrored
+- [ ] decision: the standard bearer is picked on each client (the standing, unheld member nearest the formation's middle), so it is cosmetic and clients may differ for a moment after a fall
+- [ ] learning: a joined client without --bench or --shots plays from the keyboard and ignores its scenario's script, so a scripted multi-seat shot needs --bench on the walkers
+- [ ] backlog: standards are too small to tell devices apart at the far camera; a larger far-tier cloth or a far-camera banner mark, once the owner judges the look
+- [ ] backlog: a standard right in front of the follow camera can hide the view (at a battle's start the avatar stands near its bearer)
 
 ## Log
 - 2026-12-20 initialized
