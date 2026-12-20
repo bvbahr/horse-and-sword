@@ -1,5 +1,5 @@
 ---
-phase: execute
+phase: finalize
 owner:
   - BR
   - Astra
@@ -23,7 +23,7 @@ BR selected rise + table on society/next and asked to explore duty alongside pro
 
 
 ## Next
-Paused at BR’s request for design debrief. Ask what the pledge meant and where agency felt real. Do not advance the story without BR.
+Retain the debrief as a learning and close the tabletop study, leaving the offer unresolved.
 
 ## Evidence
 <!-- Proof against success_criteria: test runs, commits, measurements. -->
@@ -34,6 +34,7 @@ Paused at BR’s request for design debrief. Ask what the pledge meant and where
 - Shelf 4dc7571, society/halter.md and checked halter.ask.json: protection beyond Reed is requested rather than presumed.
 - Shelf 238fffc, society/tally.md and checked tally.ask.json: distinguish a witness from a guarantor and reported sightings from identification.
 - Shelf 2dbe9e3, society/review.md and checked review.ask.json: five decisions, limits of inference and proposed repeat-watch comparisons.
+- Shelf 01850e1, society/review.answers.jsonl applied to review.md. Participant account separated from proposed test of recognition. Retain L-HFI447FDJKQ3ZAFH.
 
 ## Harvest
 <!-- Candidates found along the way. Finalize promotes or drops every unchecked item:
@@ -52,3 +53,5 @@ Paused at BR’s request for design debrief. Ask what the pledge meant and where
 - 2026-12-20 BR crossed with Eda and one household spearman, leaving the other with Pip. Bram’s guard remains at the gate. Eda identified Linnet; Talla opened the pen and asked for help.
 - 2026-12-20 BR stayed with Eda, kept backup within earshot and sought information and restitution. Oren described a second cow and offered two loads over time.
 - 2026-12-20 BR paused at noon for design review. No terms assumed. Recorded L-LYF2IW52SAYTR2HC on the visible service and hidden bargain.
+- 2026-12-20 BR identified an ongoing household responsibility, desire for cohesion and deliberate ambition. Ferry exchange felt clear but not guaranteed. Debrief complete; fiction remains paused at noon.
+- 2026-12-20 phase execute → finalize
