@@ -1,19 +1,21 @@
 // Posing on the CPU: turns each agent's view into one placed block per rigid part, picking the form of its
-// detail tier by distance from the camera. This runs every frame and counts toward the frame budget, so the
-// body plans are first flattened into a Rig that holds per block only what the loop needs.
+// detail tier by distance from the camera, with the limbs it fights with turned as its fight has them (client/poses).
+// This runs every frame and counts toward the frame budget, so the body plans are first flattened into a Rig that
+// holds per block only what the loop needs, and an agent's limbs are turned once for all of their blocks.
 import "std/math32"
 import "std/vecmath"
 import "./battle_view"
 import "./bodies"
 import "./faces"
 import "./look"
+import "./poses"
 import "./sides"
 import "./terrain"
 
 // One block placed in the world, as the GPU reads it: a 3x4 matrix in rows that takes the unit cube about the
 // origin to the block, its colour as RGB bytes with the agent's tint in the fourth, a metadata word packing
-// surface class (byte 0), agent seed (byte 1), side index or face tile index for Face/Hair surfaces (byte 2),
-// and part index (byte 3), plus the terrain height under the agent so shaders get height-above-ground without
+// surface class (byte 0), agent seed (byte 1), side index, or face tile index for Face/Hair surfaces, or banner index
+// for the Standard surface (byte 2), and part index (byte 3), plus the terrain height under the agent so shaders get height-above-ground without
 // recomputing the heightfield per vertex.
 // Metadata word for synthetic UI marker blocks (selection plates, order flags, avatar marks, melee telegraphs):
 // surface 17 (the unlit marker path in client/shaders.pmr, which also writes the coverage by which the post-process
@@ -54,6 +56,7 @@ struct Part {
     swing_sin: f32,
     rest_cos:  f32,             // of the tilt alone
     rest_sin:  f32,
+    limb:      int,             // which limb of its body's rig it moves with, -1 for none
 }
 
 // A body carried by a kind, at one tier: where it rides, its gait, its resolved face pool, and the blocks of its form.
@@ -63,6 +66,7 @@ struct Carried {
     gait_per_mps:  f32,   // the fraction of full gait one m/s gives
     bob_m:         f32,
     face_pool:     Array[u8],
+    rig:           int,   // which of the poses' rigs moves it, -1 for none
     parts:         Array[Part],
 }
 
@@ -71,11 +75,31 @@ pub struct Rig {
     until_sq:        Array[f32],              // the square of each tier's reach
     carried:         Array[Array[Carried]],   // by kind * tiers + tier
     colours:         int,
-    palettes:        Array[u32],              // RGB bytes, by side * colours + colour
+    palettes:        Array[u32],              // RGB bytes, by palette * colours + colour: the sides', then any added
+    fights:          poses::Poses,
     pub most_blocks: int,                     // the most blocks one agent takes, at the nearest tier
 }
 
-pub fn Rig.build(allocator: *mut mem::Allocator, shapes: *bodies::Bodies, seen: *look::Look, painted: []sides::Side, atlas: *faces::Faces) -> Rig {
+// A frame blocks are placed in: the turn it takes them through, the heading's, or for a limb turned in a fight the
+// heading's times the turns of the limbs that carry it and its own, as a matrix by rows, and where it takes the
+// body's origin.
+struct Moved {
+    m00:  f32,
+    m01:  f32,
+    m02:  f32,
+    m10:  f32,
+    m11:  f32,
+    m12:  f32,
+    m20:  f32,
+    m21:  f32,
+    m22:  f32,
+    base: vecmath::Vec3,
+}
+
+let UNMOVED = Moved(m00 = 1.0, m01 = 0.0, m02 = 0.0, m10 = 0.0, m11 = 1.0, m12 = 0.0, m20 = 0.0, m21 = 0.0, m22 = 1.0, base = vecmath::Vec3(0.0, 0.0, 0.0))
+
+// The rig of `shapes` as `seen` tiers them and `painted` colours them, whose limbs move as `fights` says.
+pub fn Rig.build(allocator: *mut mem::Allocator, shapes: *bodies::Bodies, seen: *look::Look, painted: []sides::Side, atlas: *faces::Faces, fights: poses::Poses) -> Rig {
     let tiers = seen.tiers.len()
     let mut carried = Array[Array[Carried]].with_cap(mut allocator, shapes.kinds.len() * tiers)
     let mut most    = 0
@@ -93,6 +117,7 @@ pub fn Rig.build(allocator: *mut mem::Allocator, shapes: *bodies::Bodies, seen: 
                 } else {
                     Array[u8].with_cap(mut allocator, 0)
                 }
+                let rigged = fights.rigs.index_of_where({ rig => rig.bodies.contains(mount.body) }) orelse -1
                 let parts: Array[Part] = form.blocks.iter().map_into_array(mut allocator, { block =>
                     Part(
                         colour    = block.colour,
@@ -106,8 +131,15 @@ pub fn Rig.build(allocator: *mut mem::Allocator, shapes: *bodies::Bodies, seen: 
                         swing_sin = sin(block.swing_phase),
                         rest_cos  = cos(block.tilt),
                         rest_sin  = sin(block.tilt),
+                        limb      = if rigged < 0 {
+                            -1
+                        } else {
+                            fights.rigs[rigged].limbs.index_of_where({ limb => limb.id == block.limb }) orelse -1
+                        },
                     )
                 })
+                // a form with no limb blocks, as a far tier's, is posed as if it never fought
+                let rig = if parts.contains_where({ part => part.limb >= 0 }) then rigged else -1
                 set blocks += parts.len()
                 mut bodies_carried.push(mut allocator, Carried(
                     offset        = mount.offset,
@@ -115,6 +147,7 @@ pub fn Rig.build(allocator: *mut mem::Allocator, shapes: *bodies::Bodies, seen: 
                     gait_per_mps  = 1.0 / body.full_gait_mps,
                     bob_m         = if mount.walks then body.bob_m else 0.0,
                     face_pool     = face_pool,
+                    rig           = rig,
                     parts         = parts,
                 ))
             }
@@ -138,8 +171,19 @@ pub fn Rig.build(allocator: *mut mem::Allocator, shapes: *bodies::Bodies, seen: 
         carried     = carried,
         colours     = shapes.colours.len(),
         palettes    = palettes,
+        fights      = fights,
         most_blocks = most,
     )
+}
+
+// Adds a palette of RGB bytes, one per colour of the bodies, after those there are, and says which it is.
+// panics: the palette is not one colour per colour of the bodies
+pub fn add_palette(rig: *mut Rig, allocator: *mut mem::Allocator, palette: []u32) -> int {
+    if palette.len() != rig.colours {
+        panic("pose: a palette of ${palette.len()} colours for bodies of ${rig.colours}")
+    }
+    mut rig.palettes.extend(mut allocator, palette)
+    return (rig.palettes.len() / rig.colours) - 1
 }
 
 // Places the blocks of every agent but the `unseen` one into `out` from its start, and says how many it placed in each
@@ -151,8 +195,10 @@ pub fn pose(rig: *Rig, agents: []battle_view::AgentView, unseen: ?int, eye: vecm
         agents_per_tier = [look::TIERS_MOST]int(fill = 0),
         blocks_per_tier = [look::TIERS_MOST]int(fill = 0),
     )
-    let face_code = bodies::surface_code(bodies::Surface.Face)
-    let hair_code = bodies::surface_code(bodies::Surface.Hair)
+    let face_code     = bodies::surface_code(bodies::Surface.Face)
+    let hair_code     = bodies::surface_code(bodies::Surface.Hair)
+    let standard_code = bodies::surface_code(bodies::Surface.Standard)
+    let mut moved = [poses::LIMBS_MOST]Moved(fill = UNMOVED)
     for index, agent in agents {
         if unseen == some(index) {
             continue
@@ -163,9 +209,12 @@ pub fn pose(rig: *Rig, agents: []battle_view::AgentView, unseen: ?int, eye: vecm
         let tint        = #cast(u32, hash >> 56) << 24
         let seed_byte   = #cast(u32, (hash >> 48) & 0xFF) << 8
         let side_byte   = (#cast(u32, agent.side) & 0xFF) << 16
+        let banner_byte = (#cast(u32, agent.banner) & 0xFF) << 16
+        let palette     = agent.paint * rig.colours
         let heading_cos = cos(agent.heading)
         let heading_sin = sin(agent.heading)
         let first       = posed.blocks
+        let fighting    = rig.fights.moving(agent.fight)
         let mut part_id: u32 = 1
         for body in rig.carried[(agent.kind * rig.tiers) + tier] {
             let phase   = agent.travelled_m * body.radians_per_m
@@ -177,6 +226,18 @@ pub fn pose(rig: *Rig, agents: []battle_view::AgentView, unseen: ?int, eye: vecm
                 ground_y + body.offset.y + (body.bob_m * gait * abs(phase_s)),
                 agent.z - (heading_sin * body.offset.x) + (heading_cos * body.offset.z),
             )
+            let moves = fighting and body.rig >= 0
+            if moves {
+                let fought  = &rig.fights.rigs[body.rig]
+                let carried = Moved(m00 = heading_cos, m01 = 0.0, m02 = heading_sin, m10 = 0.0, m11 = 1.0, m12 = 0.0, m20 = -heading_sin, m21 = 0.0, m22 = heading_cos, base = origin)
+                for limb, held in fought.limbs {
+                    set moved[limb] = move(if held.parent < 0 {
+                        &carried
+                    } else {
+                        &moved[held.parent]
+                    }, held, rig.fights.spin_of(fought, limb, agent.fight))
+                }
+            }
             let face_byte = if body.face_pool.len() > 0 {
                 u32(faces::pick_tile(body.face_pool, hash)) << 16
             } else {
@@ -189,12 +250,22 @@ pub fn pose(rig: *Rig, agents: []battle_view::AgentView, unseen: ?int, eye: vecm
                     let swung = part.tilt + (part.swing * gait * ((phase_s * part.swing_cos) + (phase_c * part.swing_sin)))
                     struct(c = cos(swung), s = sin(swung))
                 }
-                let colour = rig.palettes[(agent.side * rig.colours) + part.colour] | tint
+                let colour = rig.palettes[palette + part.colour] | tint
                 // Mix agent hash into part_id so adjacent agents also separate cleanly in screen-space outline passes.
-                let id_byte           = (((#cast(u32, (hash >> 40) & 0xFF) * 31) + part_id) % AGENT_PART_IDS) << 24
-                let slot_byte = if part.surface == face_code or part.surface == hair_code then face_byte else side_byte
+                let id_byte   = (((#cast(u32, (hash >> 40) & 0xFF) * 31) + part_id) % AGENT_PART_IDS) << 24
+                let slot_byte = if part.surface == face_code or part.surface == hair_code {
+                    face_byte
+                } else if part.surface == standard_code {
+                    banner_byte
+                } else {
+                    side_byte
+                }
                 let meta              = (part.surface & 0xFF) | seed_byte | slot_byte | id_byte
-                set out[posed.blocks] = place(origin, heading_cos, heading_sin, turn.c, turn.s, part, colour, meta, ground_y)
+                set out[posed.blocks] = if moves and part.limb >= 0 {
+                    place_moved(&moved[part.limb], turn.c, turn.s, part, colour, meta, ground_y)
+                } else {
+                    place(origin, heading_cos, heading_sin, turn.c, turn.s, part, colour, meta, ground_y)
+                }
                 set posed.blocks += 1
                 set part_id      += 1
             }
@@ -241,6 +312,75 @@ fn place(origin: vecmath::Vec3, hc: f32, hs: f32, tc: f32, ts: f32, part: Part, 
             m00 * size.x, m01 * size.y, m02 * size.z, x,
             0.0, m11 * size.y, m12 * size.z, y,
             m20 * size.x, m21 * size.y, m22 * size.z, z,
+        ],
+        colour   = colour,
+        meta     = meta,
+        ground_y = ground_y,
+    )
+}
+
+// The limb `limb`, turned by `spin` about its joint in the frame `by` that carries it.
+fn move(by: *Moved, limb: poses::Limb, spin: poses::Spin) -> Moved {
+    let r00 = spin.r00
+    let r01 = spin.r01
+    let r02 = spin.r02
+    let r10 = spin.r10
+    let r11 = spin.r11
+    let r12 = spin.r12
+    let r20 = spin.r20
+    let r21 = spin.r21
+    let r22 = spin.r22
+    let m00 = (by.m00 * r00) + (by.m01 * r10) + (by.m02 * r20)
+    let m01 = (by.m00 * r01) + (by.m01 * r11) + (by.m02 * r21)
+    let m02 = (by.m00 * r02) + (by.m01 * r12) + (by.m02 * r22)
+    let m10 = (by.m10 * r00) + (by.m11 * r10) + (by.m12 * r20)
+    let m11 = (by.m10 * r01) + (by.m11 * r11) + (by.m12 * r21)
+    let m12 = (by.m10 * r02) + (by.m11 * r12) + (by.m12 * r22)
+    let m20 = (by.m20 * r00) + (by.m21 * r10) + (by.m22 * r20)
+    let m21 = (by.m20 * r01) + (by.m21 * r11) + (by.m22 * r21)
+    let m22 = (by.m20 * r02) + (by.m21 * r12) + (by.m22 * r22)
+    // the joint stays where the carrying frame puts it, shifted; the rest of the limb turns about it
+    let joint = limb.joint
+    let at    = vecmath::Vec3(joint.x + spin.shift.x, joint.y + spin.shift.y, joint.z + spin.shift.z)
+    return Moved(
+        m00  = m00,
+        m01  = m01,
+        m02  = m02,
+        m10  = m10,
+        m11  = m11,
+        m12  = m12,
+        m20  = m20,
+        m21  = m21,
+        m22  = m22,
+        base = vecmath::Vec3(
+            by.base.x + (by.m00 * at.x) + (by.m01 * at.y) + (by.m02 * at.z) - ((m00 * joint.x) + (m01 * joint.y) + (m02 * joint.z)),
+            by.base.y + (by.m10 * at.x) + (by.m11 * at.y) + (by.m12 * at.z) - ((m10 * joint.x) + (m11 * joint.y) + (m12 * joint.z)),
+            by.base.z + (by.m20 * at.x) + (by.m21 * at.y) + (by.m22 * at.z) - ((m20 * joint.x) + (m21 * joint.y) + (m22 * joint.z)),
+        ),
+    )
+}
+
+// The block `part` of a limb `moved`, swung by the turn about the body's sideways axis (its cosine and sine): the
+// limb's matrix times the swing's, and the block's place is the limb's base plus the turned pivot plus the turned,
+// swung centre.
+fn place_moved(moved: *Moved, tc: f32, ts: f32, part: Part, colour: u32, meta: u32, ground_y: f32) -> Instance {
+    let a01    = (moved.m01 * tc) + (moved.m02 * ts)
+    let a11    = (moved.m11 * tc) + (moved.m12 * ts)
+    let a21    = (moved.m21 * tc) + (moved.m22 * ts)
+    let a02    = (moved.m02 * tc) - (moved.m01 * ts)
+    let a12    = (moved.m12 * tc) - (moved.m11 * ts)
+    let a22    = (moved.m22 * tc) - (moved.m21 * ts)
+    let pivot  = part.pivot
+    let centre = part.centre
+    let size   = part.size
+    let x      = moved.base.x + (moved.m00 * pivot.x) + (moved.m01 * pivot.y) + (moved.m02 * pivot.z) + (moved.m00 * centre.x) + (a01 * centre.y) + (a02 * centre.z)
+    let y      = moved.base.y + (moved.m10 * pivot.x) + (moved.m11 * pivot.y) + (moved.m12 * pivot.z) + (moved.m10 * centre.x) + (a11 * centre.y) + (a12 * centre.z)
+    let z      = moved.base.z + (moved.m20 * pivot.x) + (moved.m21 * pivot.y) + (moved.m22 * pivot.z) + (moved.m20 * centre.x) + (a21 * centre.y) + (a22 * centre.z)
+    return Instance(
+        rows = [
+            moved.m00 * size.x, a01 * size.y, a02 * size.z, x,
+            moved.m10 * size.x, a11 * size.y, a12 * size.z, y,
+            moved.m20 * size.x, a21 * size.y, a22 * size.z, z,
         ],
         colour   = colour,
         meta     = meta,
