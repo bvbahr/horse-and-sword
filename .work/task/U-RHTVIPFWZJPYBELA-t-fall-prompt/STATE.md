@@ -25,11 +25,13 @@ Owner on drive-calls/2026-12-20k-spectate: 'i'm not getting the option - i'm aut
 
 
 ## Next
-<!-- The cursor of the unit being worked: what is about to happen, and for a held unit the reason first.
-     Rewrite it freely. A unit with open children keeps none: its present is its children. -->
+The owner tries it on a real display (see Evidence), then finalize.
 
 ## Evidence
-<!-- Proof against success_criteria: test runs, commits, measurements. -->
+- The prompt (client/prompt.pmr, content/render/prompt.json) draws one line at the bottom centre from the fall: the free camera key and the seconds to the take-over; while flying, the key that takes a soldier, in `s` seconds and then "at once". Keys come from the bindings the input reads, named as the card names them (`card::named`); words, size, colour and place are prompt.json, checked at load (each line says `{key}` once, the timed ones `{seconds}` once, every character is in font.json). The take-over rule and `take_over_s` are untouched; the client reads `take_over_s` from the battle content it already holds.
+- Shots on gpc21 (`xvfb-run`, 1920x1080, scenario `render_gate_spectate`) in /scratch/agent2/horse-and-sword/U-RHTVIPFWZJPYBELA/out/: 1-after-fall (Tab, "or a soldier is taken in 3 s"), 2b-flying-counting ("take a soldier again, who comes in 1 s"), 2-flying-at-once ("..., at once"), 3-after-take-over (no prompt). Looked at each.
+- Countdown against the host's clock: the client counts from the frame it first hears the avatar down, which is the host's fall plus the snapshot's trip; the soldier's arrival is later by the same trip, so the count reaches 0 when the soldier shows. Measured on loopback in a run with no Tab pressed (temporary log, removed): down heard at 3.73 s, count ran out 4.01 s and 4.03 s after (frame 42 and 49 ms in the bench), soldier shown at 7.8 s by the existing log; the second fall, heard at 9.97 s and 9.97 s, brought its soldier at 14.0 s. Agreement is within a frame and the 0.1 s the log prints; over a real link the jitter of the snapshot trip adds to it.
+- `mise run check`, `mise run smoke`, `mise run net:hash`, `mise run save:resume` pass.
 
 ## Harvest
 <!-- Candidates found along the way. Finalize promotes or drops every unchecked item:
@@ -38,7 +40,10 @@ Owner on drive-calls/2026-12-20k-spectate: 'i'm not getting the option - i'm aut
      - [ ] backlog: …    → record backlog
      - [ ] process: …    → retrospective (change the process, or drop it)
 -->
+- [ ] learning: friction, our design: the pomar lint `root stays mut` fires on a loader that reads fields and then checks them, so the checks go into a function that takes the reader read-only.
+- [ ] backlog: a short note after a take-over ("a soldier was taken; Tab watches instead") was left out as beyond the task; the owner may want it if the prompt alone is missed.
 
 ## Log
 - 2026-12-20 initialized
 - 2026-12-20 phase initialize → execute
+- 2026-12-20 prompt line from the fall, from the bindings and prompt.json; card draws anchored; shots and gates
