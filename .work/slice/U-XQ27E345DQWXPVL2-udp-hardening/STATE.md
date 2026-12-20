@@ -32,10 +32,11 @@ Promoted from backlog: B-PCZRM6PDREJRZ775 Check a snapshot datagram before writi
 snapshot Client.receive (core/net/snapshot.pmr) writes into history before checking reader.failed, so a malformed datagram corrupts an older tick.
 
 ## Next
-Fix snapshot `receive` (check before write, stale ticks), then the ack cap, then the source check, then the decoder tests.
+Client source check, then the command decoder fuzz test, then mise run check and push.
 
 ## Evidence
 <!-- Proof against success_criteria: test runs, commits, measurements. -->
+- core/net/snapshot_test.pmr: 6 tests pass. Undoing the check-before-write fails test_a_damaged_datagram_leaves_the_history_as_it_was, and undoing the stale-tick check fails test_a_datagram_older_than_the_history_is_dropped (checked by hand, 2026-12-20)
 
 ## Harvest
 <!-- Candidates found along the way. Finalize promotes or drops every unchecked item:
@@ -51,3 +52,4 @@ Fix snapshot `receive` (check before write, stale ticks), then the ack cap, then
 ## Log
 - 2026-12-20 initialized
 - 2026-12-20 phase initialize → execute
+- 2026-12-20 snapshot client: decodes into a staging buffer before writing history, drops ticks the ring has passed, joins a snapshot's confirmations into runs and caps a command at uplink::ACKS_MOST

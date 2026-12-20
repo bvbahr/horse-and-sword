@@ -347,6 +347,8 @@ pub struct Client {
     history: History,
     owed:    Array[Owed],
     repeats: int,
+    newest:  int,            // the newest tick a datagram has brought, 0 before the first
+    staged:  Array[Quant],   // a datagram's agents as read, written into history only once all of it has read
     // Datagrams dropped for naming a baseline the client no longer holds.
     pub unusable: int,
 }
@@ -359,6 +361,8 @@ pub fn Client.make(allocator: *mut mem::Allocator, net: *content::Net, agents: i
         history  = History.make(mut allocator, agents, net.snapshot.block_agents, net.snapshot.history),
         owed     = Array[Owed].with_cap(mut allocator, 64),
         repeats  = net.avatar.input_redundancy,
+        newest   = 0,
+        staged   = Array[Quant].with_len(mut allocator, agents),
         unusable = 0,
     )
 }
@@ -400,8 +404,9 @@ fn Header.read(bytes: []u8) -> Header {
     return Header(order_ack = order_ack, input_ack = input_ack, tick = tick, age = age, first = first, count = count, avatar = avatar, body_at = cursor.at, sound = kind == KIND_SNAPSHOT and not cursor.failed)
 }
 
-// Reads a datagram, applies it, and owes the host a confirmation of it. None if it is not a snapshot, is damaged, or
-// is a delta from a state the client does not have.
+// Reads a datagram, applies it, and owes the host a confirmation of it. None if it is not a snapshot, is damaged, is
+// of a tick so old that its slot of the history now holds a newer one, or is a delta from a state the client does
+// not have. A datagram that is dropped leaves the history as it was.
 pub fn receive(client: *mut Client, allocator: *mut mem::Allocator, bytes: []u8) -> ?Arrival {
     let head    = Header.read(bytes)
     let tick    = head.tick
@@ -412,6 +417,9 @@ pub fn receive(client: *mut Client, allocator: *mut mem::Allocator, bytes: []u8)
     if not head.sound or tick == 0 or count == 0 or (first + count > history.blocks) or age >= history.depth or age >= tick {
         return none
     }
+    if tick <= client.newest - history.depth {
+        return none
+    }
     let base = if age > 0 then tick - age else 0
     for block in first..first + count {
         if base > 0 and not holds(history, base, block) {
@@ -420,25 +428,44 @@ pub fn receive(client: *mut Client, allocator: *mut mem::Allocator, bytes: []u8)
         }
     }
     let mut reader = bits::BitReader(bytes.slice(min(head.body_at, bytes.len()), bytes.len()))
+    let start = first_agent(history, first)
     for block in first..first + count {
         for agent in first_agent(history, block)..last_agent(history, block) {
-            let state = if base == 0 {
+            set client.staged[agent - start] = if base == 0 {
                 read_absolute(&mut reader)
             } else {
                 read_delta(&mut reader, history, base, tick, agent, &client.wire, client.tick_hz)
             }
-            write_quant(&mut client.history, tick, agent, state)
         }
         mut reader.skip_to_byte()
     }
     if reader.failed {
         return none
     }
+    for agent in start..last_agent(history, first + count - 1) {
+        write_quant(&mut client.history, tick, agent, client.staged[agent - start])
+    }
     for block in first..first + count {
         set client.history.tick_of[(tick % client.history.depth) * client.history.blocks + block] = tick
     }
-    mut client.owed.push(mut allocator, Owed(ack = uplink::Ack(tick = tick, first_block = first, blocks = count), times = client.repeats))
+    set client.newest = max(client.newest, tick)
+    mut client.owe(mut allocator, uplink::Ack(tick = tick, first_block = first, blocks = count))
     return Arrival(tick = tick, order_ack = head.order_ack, input_ack = head.input_ack, avatar = head.avatar, first_block = first, blocks = count)
+}
+
+// Owes the host the confirmation `ack`. One that continues the run of blocks of the last owed confirmation of the
+// same tick, which has not been sent yet, joins it: the datagrams of one snapshot usually arrive in order, so a
+// snapshot owes one confirmation, not one per datagram.
+fn owe(client: *mut Client, allocator: *mut mem::Allocator, ack: uplink::Ack) {
+    if client.owed.len() > 0 {
+        let mut last = &mut client.owed[client.owed.len() - 1]
+        let joins = last.times == client.repeats and last.ack.tick == ack.tick and (last.ack.first_block + last.ack.blocks == ack.first_block)
+        if joins and (last.ack.blocks + ack.blocks <= uplink::ACK_BLOCKS_MOST) {
+            set last.ack.blocks += ack.blocks
+            return
+        }
+    }
+    mut client.owed.push(mut allocator, Owed(ack = ack, times = client.repeats))
 }
 
 fn read_absolute(reader: *mut bits::BitReader) -> Quant {
@@ -512,10 +539,17 @@ pub fn held(client: *Client, tick: int, agent: int) -> Held {
     )
 }
 
-// The confirmations to put in the next packet to the host: each is sent `repeats` times in all, since a packet may be lost.
+// The confirmations to put in the next packet to the host: each is sent `repeats` times in all, since a packet may be
+// lost. One packet carries at most uplink::ACKS_MOST, the latest to arrive first, since the host deltas against the
+// newest tick a block has confirmed; the rest wait for the next packet. A confirmation of a tick the history has
+// since moved past is let go: the host could no longer delta against it.
 pub fn take_acks(client: *mut Client, allocator: *mut mem::Allocator) -> Array[uplink::Ack] {
-    let mut acks = Array[uplink::Ack].with_cap(mut allocator, client.owed.len())
-    for mut debt in &mut client.owed {
+    let oldest = client.newest - client.history.depth
+    mut client.owed.remove_where({ debt => debt.ack.tick <= oldest })
+    let taking = min(client.owed.len(), uplink::ACKS_MOST)
+    let mut acks = Array[uplink::Ack].with_cap(mut allocator, taking)
+    for index in (client.owed.len() - taking)..client.owed.len() {
+        let mut debt = &mut client.owed[index]
         mut acks.push(mut allocator, debt.ack)
         set debt.times -= 1
     }

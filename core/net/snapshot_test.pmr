@@ -1,0 +1,245 @@
+// What the client does with what the network gives it: a datagram that is damaged, or so late that its slot of the
+// history holds a newer tick, leaves the history as it was; the confirmations it owes fit one command however many
+// pile up; and no bytes at all make it panic.
+import "std/rand"
+import "./predict"
+
+// A net tuning for a client of `agents` agents in blocks of `block_agents`, keeping `history` ticks.
+fn tuning(block_agents: int, history: int) -> content::Net {
+    return content::Net(
+        link     = content::Link(rtt_ms = 0, jitter_ms = 0, loss_percent = 0.0, seed = 1),
+        wire     = content::Wire(udp_ip_header_bytes = 28, datagram_bytes = 1200, position_steps_per_m = 32, velocity_steps_per_mps = 16, health_steps = 255),
+        avatar   = content::Avatar(input_redundancy = 3, input_backlog_ticks = 2, correction_cap_m = 0.25, correction_per_s = 8.0, teleport_m = 2.0),
+        snapshot = content::Snapshot(
+            rate_hz          = 20,
+            interpolation_ms = 66,
+            extrapolation_ms = 250,
+            clock_smoothing  = 0.1,
+            clock_slew       = 0.05,
+            clock_snap_ms    = 250,
+            history          = history,
+            block_agents     = block_agents,
+            near_radius_m    = 60.0,
+            far_every        = 4,
+        ),
+        lockstep = content::Lockstep(lead_ticks = 2, playout_ms = 80, redundancy_cap = 8, digest_every = 30),
+        budgets  = content::Budgets(upload_mbit_per_player = 3.0, order_ms = 250, snap_m = 0.25),
+    )
+}
+
+// The header of a datagram of tick `tick` about blocks `first` to `first + count`, a delta from `age` ticks back (0: none).
+fn header(allocator: *mut mem::Allocator, tick: int, age: int, first: int, count: int) -> Array[u8] {
+    let mut out = Array[u8].with_cap(mut allocator, 64)
+    wire::put_u8(&mut out, mut allocator, KIND_SNAPSHOT)
+    wire::put_u16(&mut out, mut allocator, 0)
+    wire::put_u32(&mut out, mut allocator, 0)
+    wire::put_u32(&mut out, mut allocator, tick)
+    wire::put_u8(&mut out, mut allocator, age)
+    wire::put_u16(&mut out, mut allocator, first)
+    wire::put_u8(&mut out, mut allocator, count)
+    wire::put_u8(&mut out, mut allocator, 0)
+    return out
+}
+
+// A datagram of tick `tick` that states blocks `first` to `first + count` in full, every agent at `x` steps.
+fn absolute(allocator: *mut mem::Allocator, client: *Client, tick: int, first: int, count: int, x: int) -> Array[u8] {
+    let mut writer = bits::BitWriter(header(mut allocator, tick, 0, first, count))
+    for block in first..first + count {
+        for _ in first_agent(&client.history, block)..last_agent(&client.history, block) {
+            mut writer.put(mut allocator, u64(x), 16)
+            mut writer.put(mut allocator,   0, 16)
+            mut writer.put(mut allocator, 128,  8)
+            mut writer.put(mut allocator, 128,  8)
+            mut writer.put(mut allocator, 255,  8)
+        }
+        mut writer.align(mut allocator)
+    }
+    return mut writer.finish(mut allocator)
+}
+
+// Whether the client holds every agent of `blocks` at `tick` at `x` steps.
+fn holds_at(client: *Client, tick: int, blocks: int, x: int) -> bool {
+    for block in 0..blocks {
+        if not client.holds_block(tick, block) {
+            return false
+        }
+        for agent in first_agent(&client.history, block)..last_agent(&client.history, block) {
+            if read_quant(&client.history, tick, agent).x != x {
+                return false
+            }
+        }
+    }
+    return true
+}
+
+#alloc fn test_a_damaged_datagram_leaves_the_history_as_it_was() {
+    let mut arena     = #alloc mem::Arena.create(1 * mem::MB)
+    let mut allocator = mut arena.allocator()
+    let net = tuning(32, 8)
+    let mut client = Client.make(&mut allocator, &net, 64, 30)
+    let whole = absolute(&mut allocator, &client, 5, 0, 2, 100)
+    assert(mut client.receive(&mut allocator, whole.slice(0, whole.len())) != none, "a whole datagram is taken")
+    // Tick 13 shares tick 5's slot; cut short, it must not reach the history.
+    let later = absolute(&mut allocator, &client, 13, 0, 2, 200)
+    for cut in [later.len() - 1, later.len() - 10, later.len() / 2] {
+        assert(mut client.receive(&mut allocator, later.slice(0, cut)) == none, "a datagram cut to ${cut} bytes is dropped")
+        assert(holds_at(&client, 5, 2, 100), "tick 5 is held as it was, after a cut to ${cut} bytes")
+        assert(not client.holds_block(13, 0), "the cut tick is not held")
+    }
+}
+
+#alloc fn test_a_datagram_older_than_the_history_is_dropped() {
+    let mut arena     = #alloc mem::Arena.create(1 * mem::MB)
+    let mut allocator = mut arena.allocator()
+    let net = tuning(32, 8)
+    let mut client = Client.make(&mut allocator, &net, 64, 30)
+    let newer = absolute(&mut allocator, &client, 20, 0, 2, 300)
+    assert(mut client.receive(&mut allocator, newer.slice(0, newer.len())) != none, "tick 20 is taken")
+    // Tick 12 is a whole history behind tick 20, in the same slot.
+    let stale = absolute(&mut allocator, &client, 12, 0, 2, 100)
+    assert(mut client.receive(&mut allocator, stale.slice(0, stale.len())) == none, "tick 12 is dropped")
+    assert(holds_at(&client, 20, 2, 300), "tick 20 is held as it was")
+    let late = absolute(&mut allocator, &client, 13, 0, 2, 150)
+    assert(mut client.receive(&mut allocator, late.slice(0, late.len())) != none, "tick 13, inside the history, is taken")
+    assert(holds_at(&client, 13, 2, 150) and holds_at(&client, 20, 2, 300), "both are held")
+}
+
+#alloc fn test_a_snapshot_s_datagrams_owe_one_confirmation() {
+    let mut arena     = #alloc mem::Arena.create(1 * mem::MB)
+    let mut allocator = mut arena.allocator()
+    let net = tuning(4, 8)
+    let mut client = Client.make(&mut allocator, &net, 40, 30)
+    for first in [0, 3, 6] {
+        let part = absolute(&mut allocator, &client, 7, first, 3, 10)
+        assert(mut client.receive(&mut allocator, part.slice(0, part.len())) != none, "blocks from ${first} are taken")
+    }
+    let acks = mut client.take_acks(&mut allocator)
+    assert(acks.len() == 1, "one confirmation, not ${acks.len()}")
+    assert(acks[0].tick == 7 and acks[0].first_block == 0 and acks[0].blocks == 9, "it covers the nine blocks")
+}
+
+#alloc fn test_owed_confirmations_fit_one_command() {
+    let mut arena     = #alloc mem::Arena.create(16 * mem::MB)
+    let mut allocator = mut arena.allocator()
+    let net = tuning(1, 8)
+    let mut client = Client.make(&mut allocator, &net, 600, 30)
+    // Every other block of one tick: none of them joins another, so 300 are owed.
+    for block in 0..300 {
+        let part = absolute(&mut allocator, &client, 3, block * 2, 1, 10)
+        assert(mut client.receive(&mut allocator, part.slice(0, part.len())) != none, "block ${block * 2} is taken")
+    }
+    let mut times_sent = Array[int].with_len(&mut allocator, 600)
+    let mut first_take = true
+    loop {
+        let acks = mut client.take_acks(&mut allocator)
+        if acks.len() == 0 {
+            break
+        }
+        assert(acks.len() <= uplink::ACKS_MOST, "a take of ${acks.len()}")
+        if first_take {
+            assert(acks.contains_where({ ack => ack.first_block == 598 }), "the latest to arrive go first")
+            set first_take = false
+        }
+        let command = uplink::Command(newest = 0, steers = Array[predict::Steer].with_len(&mut allocator, 0), orders = Array[uplink::Order].with_len(&mut allocator, 0), acks = acks, turn_ack = 0)
+        let bytes   = uplink::encode(&command, &mut allocator)
+        let decoded = uplink::Command.decode(&mut allocator, bytes.slice(0, bytes.len())) orelse panic("the command does not decode")
+        assert(decoded.acks.len() == acks.len(), "the command carries every confirmation taken")
+        for ack in decoded.acks {
+            set times_sent[ack.first_block] += 1
+        }
+    }
+    for block in 0..300 {
+        assert(times_sent[block * 2] == net.avatar.input_redundancy, "block ${block * 2} confirmed ${times_sent[block * 2]} times")
+    }
+}
+
+#alloc fn test_a_confirmation_the_history_has_passed_is_let_go() {
+    let mut arena     = #alloc mem::Arena.create(1 * mem::MB)
+    let mut allocator = mut arena.allocator()
+    let net = tuning(32, 8)
+    let mut client = Client.make(&mut allocator, &net, 64, 30)
+    let old = absolute(&mut allocator, &client, 2, 0, 2, 10)
+    let new = absolute(&mut allocator, &client, 10, 0, 2, 10)
+    assert(mut client.receive(&mut allocator, old.slice(0, old.len())) != none, "tick 2 is taken")
+    assert(mut client.receive(&mut allocator, new.slice(0, new.len())) != none, "tick 10 is taken")
+    let acks = mut client.take_acks(&mut allocator)
+    assert(acks.len() == 1 and acks[0].tick == 10, "only tick 10 is confirmed")
+}
+
+// Random bytes into `buf`, the first a snapshot's kind half the time; how many.
+fn random_bytes(rng: *mut rand::Rng, mut buf: []mut u8) -> int {
+    let count = mut rng.intn(buf.len())
+    for at in 0..count {
+        set buf[at] = u8(mut rng.intn(256))
+    }
+    if count > 0 and mut rng.chance(0.5) {
+        set buf[0] = u8(KIND_SNAPSHOT)
+    }
+    return count
+}
+
+// `whole` cut short into `buf`; how many bytes are left.
+fn cut_short(rng: *mut rand::Rng, whole: []u8, mut buf: []mut u8) -> int {
+    let count = mut rng.intn(whole.len() + 1)
+    for at in 0..count {
+        set buf[at] = whole[at]
+    }
+    return count
+}
+
+// `whole` into `buf` with one byte changed; how many.
+fn one_changed(rng: *mut rand::Rng, whole: []u8, mut buf: []mut u8) -> int {
+    for at in 0..whole.len() {
+        set buf[at] = whole[at]
+    }
+    set buf[mut rng.intn(whole.len())] = u8(mut rng.intn(256))
+    return whole.len()
+}
+
+// `head` into `buf` and a body of random bytes after it; how many.
+fn random_body(rng: *mut rand::Rng, head: []u8, mut buf: []mut u8) -> int {
+    for at in 0..head.len() {
+        set buf[at] = head[at]
+    }
+    let count = head.len() + mut rng.intn(buf.len() - head.len())
+    for at in head.len()..count {
+        set buf[at] = u8(mut rng.intn(256))
+    }
+    return count
+}
+
+// Random bytes, whole datagrams cut short or with a byte changed, and deltas from a held tick with a random body, are
+// dropped or taken, never a panic.
+#alloc fn test_no_bytes_make_the_client_panic() {
+    let mut arena     = #alloc mem::Arena.create(16 * mem::MB)
+    let mut allocator = mut arena.allocator()
+    let mut scratch   = #alloc mem::Arena.create(1 * mem::MB)
+    let net = tuning(4, 8)
+    let mut client = Client.make(&mut allocator, &net, 40, 30)
+    let mut rng    = rand::Rng(20261220)
+    let mut buf    = Array[u8].with_len(&mut allocator, 512)
+    for _ in 0..20000 {
+        let mut temporary = mut scratch.allocator()
+        if client.newest > 1_000_000 {
+            // a changed byte sent the newest tick far on; start again rather than run out of tick numbers
+            set client = Client.make(&mut allocator, &net, 40, 30)
+        }
+        let tick = client.newest + 1
+        let full = absolute(&mut temporary, &client, tick, 0, 10, mut rng.intn(65536))
+        assert(mut client.receive(&mut allocator, full.slice(0, full.len())) != none, "a whole datagram is taken")
+        let blocks = 1 + mut rng.intn(10)
+        let first  = mut rng.intn(11 - blocks)
+        let whole  = absolute(&mut temporary, &client, tick + 1, first, blocks, mut rng.intn(65536))
+        let head   = header(&mut temporary, tick + 1, 1, first, blocks)
+        let kind   = mut rng.intn(4)
+        let length = if kind == {
+            0    => random_bytes(&mut rng, mut buf.slice(0, buf.len()))
+            1    => cut_short(&mut rng, whole.slice(0, whole.len()), mut buf.slice(0, buf.len()))
+            2    => one_changed(&mut rng, whole.slice(0, whole.len()), mut buf.slice(0, buf.len()))
+            else => random_body(&mut rng, head.slice(0, head.len()), mut buf.slice(0, buf.len()))
+        }
+        mut client.receive(&mut allocator, buf.slice(0, length))
+        mut client.take_acks(&mut temporary)
+        mut scratch.free_all()
+    }
+}
