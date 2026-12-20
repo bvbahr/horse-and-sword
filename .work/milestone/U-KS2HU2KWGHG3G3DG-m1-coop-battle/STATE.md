@@ -34,7 +34,7 @@ By the end of M1, two or more players on separate machines join one battle. A pl
 - the mod-pack layout;
 - saves that move forward across versions;
 - determinism across platforms, which snapshots do not need;
-- play over the internet with a Windows client (B-665L75EVPCBA3PMO);
+- play over the internet with a Windows client (B-665L75EVPCBA3PMO).
 
 ## Context & constraints
 The owner's calls, each a decision record:
