@@ -27,7 +27,7 @@ TODO: what is already true, what must stay true, resources available.
 
 
 ## Next
-Starts once t-chop-thrust-rules (U-SMQ7EKOGTAEC3OTN) is merged: it names the aims and blow kinds the poses are keyed by.
+An Opus agent works it in a worktree; the rules are in main (c3afbf7).
 
 ## Evidence
 <!-- Proof against success_criteria: test runs, commits, measurements. -->
