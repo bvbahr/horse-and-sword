@@ -50,10 +50,11 @@ Origin: ui-layout-spike.ask.json (typography-next = ab-proportional-vs-bitmap; o
 
 
 ## Next
-Implement the unified pure-CPU UI font and atlas module (`client/ui/font.pmr`) supporting `bitmap_5x8`, `bitmap_8x14`, and TrueType (`vendor/stb/truetype`), then wire `draw.pmr`, `demo.pmr`, `--ui-font`, and regression tests.
+Add headless CPU tests (`client/ui/font_test.pmr` and expanded 5-face sweep in `client/ui/demo_test.pmr`), then render, visually inspect (including 2x zoomed legibility crops), and benchmark all 5 font faces across 3 screens x 3 resolutions on the RTX 3080 Ti.
 
 ## Evidence
 - Staged original crisp 8x14 proportional-advance bitmap font (`content/render/font_ui_bitmap.json`, visually verified 95-glyph proof) and three SIL OFL-1.1 TrueType study families (`IntelOneMono`, `AlegreyaSans`, `PTSerif` Regular + Bold in `content/render/fonts/`), with `LICENSES/OFL-1.1.txt` and `REUSE.toml` passing `reuse lint` (541/541).
+- Implemented pure-CPU `client/ui/font.pmr` supporting `bitmap_5x8` (untouched `card::Font` baseline), `bitmap_8x14` (original proportional bitmap + crisp 1px bold), and TrueType (`vendor/stb/truetype` 2x1 oversampled `1024x1024` `GL_R8` atlas, `'H'` cap-height optical normalization, optical baseline centering, cached 95x95 kerning table, UTF-8/non-ASCII fallback); wired into `client/ui/draw.pmr`, `client/ui/demo.pmr` (3-level Regular/Bold hierarchy), and `--ui-font` in `client/main.pmr` (`mise run check` passed: 39 core + 38 client tests, 0 warnings).
 
 ## Harvest
 <!-- Candidates found along the way. Finalize promotes or drops every unchecked item:
@@ -67,3 +68,4 @@ Implement the unified pure-CPU UI font and atlas module (`client/ui/font.pmr`) s
 - 2026-12-20 initialized
 - 2026-12-20 phase initialize → execute
 - 2026-12-20 staged SIL OFL-1.1 study TTFs (`IntelOneMono` V1.5.0, `AlegreyaSans`, `PTSerif`), `LICENSES/OFL-1.1.txt`, `REUSE.toml`, and authored + visually proofed original crisp 8x14 proportional bitmap font (`content/render/font_ui_bitmap.json`)
+- 2026-12-20 implemented unified UI font/atlas module (`client/ui/font.pmr`), updated GL3 shader/renderer (`client/ui/draw.pmr`), added 3-level Regular/Bold typography hierarchy (`client/ui/demo.pmr`), and wired `--ui-font` in `client/main.pmr`
