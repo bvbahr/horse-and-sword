@@ -34,7 +34,7 @@ Promoted from backlog: B-PCZRM6PDREJRZ775 Check a snapshot datagram before writi
 snapshot Client.receive (core/net/snapshot.pmr) writes into history before checking reader.failed, so a malformed datagram corrupts an older tick.
 
 ## Next
-Ready for review on branch udp-hardening, which the owner asked not to merge here: the integrating session reviews and merges it, then finalizes (harvest the backlog lines) and closes. The branch cites B-ZKFYLQWY6ML4LXL5 and D-UMJTEI2HUZCMKOKL, which exist on net-session-backlog: merge that first. mise run check, smoke and dp check pass at the branch head.
+Merging into main, then finalize: harvest the backlog lines and close.
 
 ## Evidence
 <!-- Proof against success_criteria: test runs, commits, measurements. -->
