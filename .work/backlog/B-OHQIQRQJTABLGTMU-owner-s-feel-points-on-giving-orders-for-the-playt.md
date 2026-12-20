@@ -19,3 +19,4 @@ From s-own-troops (U-3ZFYSTONISS7QVXW), for the owner to call after playing (M1'
 - the take-over waits 4 s (`take_over_s`) and picks the nearest soldier, possibly in a front rank already in contact.
 - Also from s-ai-side (U-A3R2HBEM74CYXXJN): how the AI side looks and plays (coop: west on 'stand', east on 'assail', horse wings in reserve; west lost after 113 s in the recorded run), whether the battle freezes or the host ends once there is a result, and the result banner's look (small at the far zoom).
 - Also from s-ai-side: the doctrines (content/battle/ai.json), coop's reserves and the beaten rule (60 % of strength lost) are first numbers for the owner's balance call.
+- Melee feel sheet handed to the owner: drive-calls/2026-12-20-melee-feel/2026-12-20-melee-feel.ask.json on the shelf; its answers settle D-3U5QR3BGKJDHHMYP (keys) and D-WOWQJTKSWEBSLYAT (direction naming), both proposed.
