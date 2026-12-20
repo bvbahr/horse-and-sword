@@ -1,14 +1,12 @@
 // The snapshot model over the simulated link: the host runs the battle and sends each client the state of the
 // agents it can see, as deltas against what the client has confirmed; each client predicts its own avatar.
 import "std/time"
-import "../../core/battle/orders"
 import "../../core/battle/sim"
 import "../../core/battle/world"
 import "../../core/net/content"
 import "../../core/net/link"
-import "../../core/net/predict"
 import "../../core/net/probe"
-import "../../core/net/session"
+import "../../core/net/room"
 import "../../core/net/snapshot"
 import "../../core/net/uplink"
 import "./client"
@@ -17,7 +15,6 @@ import "./rig"
 
 // What the host holds of one remote player, and what that player's machine holds.
 struct Remote {
-    inputs: uplink::Inputs,
     client: client::Client,
     states: snapshot::Client,
     heard:  int,   // the newest tick whose avatar the client has taken in
@@ -35,17 +32,15 @@ struct Awaiting {
 pub fn run(allocator: *mut mem::Allocator, setup: *mut rig::Rig, duration_ms: int) -> report::Outcome {
     let net     = setup.net
     let players = rig::players(setup)
-    let mut w       = rig::battle(setup, mut allocator)
+    let mut room    = room::Room.open(mut allocator, &setup.scenario.battle, &net, setup.scenario.seats)
     let mut wire    = link::Link.make(mut allocator, &net.link, net.wire.udp_ip_header_bytes, players)
-    let mut host    = snapshot::Host.make(mut allocator, &w, &net, players)
     let mut meter   = report::Meter.make(mut allocator, players)
     let mut host_ms = probe::Series.make(mut allocator)
     let mut remotes = Array[Remote].with_cap(mut allocator, players)
     for player in 1..players {
         mut remotes.push(mut allocator, Remote(
-            inputs   = uplink::Inputs.make(mut allocator, net.avatar.input_backlog_ticks),
-            client   = client::Client.make(mut allocator, setup, &w, player),
-            states   = snapshot::Client.make(mut allocator, &net, w.count, setup.tick_hz),
+            client   = client::Client.make(mut allocator, setup, &room.w, player),
+            states   = snapshot::Client.make(mut allocator, &net, room.w.count, setup.tick_hz),
             heard    = 0,
             awaiting = Array[Awaiting].with_cap(mut allocator, 8),
         ))
@@ -59,10 +54,10 @@ pub fn run(allocator: *mut mem::Allocator, setup: *mut rig::Rig, duration_ms: in
         mut wire.take_due(now_ms, &mut arrived, mut allocator)
         for datagram in arrived {
             if datagram.receiver == 0 {
-                hear_command(&mut remotes[datagram.sender - 1], datagram, mut allocator, &mut w, &mut host, setup)
+                hear_command(&mut remotes[datagram.sender - 1], datagram, mut allocator, &mut room, setup)
             } else {
                 let mut remote = &mut remotes[datagram.receiver - 1]
-                set inexact += hear_snapshot(mut remote, datagram, mut allocator, &host, &w, &net, now_ms)
+                set inexact += hear_snapshot(mut remote, datagram, mut allocator, &room.host, &room.w, &net, now_ms)
             }
         }
         for cue in mut setup.due_cues(mut allocator, now_ms) {
@@ -70,7 +65,7 @@ pub fn run(allocator: *mut mem::Allocator, setup: *mut rig::Rig, duration_ms: in
             mut remote.client.order(mut allocator, cue, &net.wire, now_ms)
             say(mut remote, mut allocator, &mut wire, &net, now_ms)
         }
-        let next = w.tick + 1
+        let next = room.w.tick + 1
         if setup.start_ms(next) <= now_ms and next <= ticks_at_end {
             // Every machine reads its player's input as the tick starts, and the host takes the newest it has of each.
             for mut remote in &mut remotes {
@@ -79,18 +74,12 @@ pub fn run(allocator: *mut mem::Allocator, setup: *mut rig::Rig, duration_ms: in
                 say(mut remote, mut allocator, &mut wire, &net, now_ms)
             }
             let hosts = mut setup.steer_of(0, now_ms)
-            orders::drive(&mut w, 0, predict::drive_x(hosts), predict::drive_y(hosts))
-            for mut remote in &mut remotes {
-                let steer = mut remote.inputs.take()
-                orders::drive(&mut w, remote.client.player, predict::drive_x(steer), predict::drive_y(steer))
-            }
-            session::step(&mut w)
+            mut room.advance(some(room::Local(seat = 0, steer = hosts)))
             let started = time::Instant.now()
-            mut host.capture(&w)
-            if host.is_due(w.tick) {
+            if mut room.capture() {
                 for mut remote in &mut remotes {
                     mut sending.clear()
-                    mut host.send(mut allocator, &w, remote.client.player, setup.agents[remote.client.player], remote.inputs.last_order, remote.inputs.applied, &mut sending)
+                    mut room.snapshot_for(remote.client.player, mut allocator, &mut sending)
                     for bytes in sending {
                         mut wire.send(mut allocator, now_ms, 0, remote.client.player, bytes)
                     }
@@ -103,19 +92,14 @@ pub fn run(allocator: *mut mem::Allocator, setup: *mut rig::Rig, duration_ms: in
     return finish(mut allocator, setup, &wire, &mut remotes, meter, host_ms, inexact, duration_ms)
 }
 
-// The host takes in what a client has said: its inputs, what it has received, and its orders.
-fn hear_command(remote: *mut Remote, datagram: link::Datagram, allocator: *mut mem::Allocator, w: *mut world::World, host: *mut snapshot::Host, setup: *rig::Rig) {
+// The host takes in what a client has said, and notes the orders it took.
+fn hear_command(remote: *mut Remote, datagram: link::Datagram, allocator: *mut mem::Allocator, room: *mut room::Room, setup: *rig::Rig) {
     if let command = uplink::Command.decode(mut allocator, datagram.bytes) {
-        let mut fresh = Array[uplink::Order].with_cap(mut allocator, 2)
-        mut remote.inputs.accept(&command, mut allocator, &mut fresh)
-        mut host.acknowledge(remote.client.player, command.acks.slice(0, command.acks.len()))
-        for order in fresh {
-            let taken = session::decode_order(order, setup.net.wire.position_steps_per_m)
-            if session::may_order(w, setup.agents[remote.client.player], taken) {
-                orders::apply(mut w, taken)
-                mut remote.awaiting.push(mut allocator, Awaiting(id = order.id, formation = taken.formation, accepted_tick = w.tick))
-            }
-        }
+        let mut taken = Array[room::Taken].with_cap(mut allocator, 2)
+        mut room.admit(remote.client.player, &command, mut allocator, &setup.net, &mut taken)
+        mut remote.awaiting.extend_as(mut allocator, taken, { order =>
+            Awaiting(id = order.id, formation = order.formation, accepted_tick = room.w.tick)
+        })
     }
 }
 

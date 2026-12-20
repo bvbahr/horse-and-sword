@@ -68,3 +68,4 @@ Today the sim has only a cooldown, no wind-up (content/battle/units.json). The w
 ## Log
 - 2026-12-20 initialized
 - 2026-12-20 phase initialize → execute
+- 2026-12-20 owner (drive-calls/2026-12-20d): the session layer is built per slice (5: header, join, player key; 7: timeout and leave; 8: key in the save); the cookie, a datagram budget and encryption wait for internet play in B-ZKFYLQWY6ML4LXL5; the drive fixes the owner's udp-hardening and net-session-backlog branches
