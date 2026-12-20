@@ -27,7 +27,7 @@ The sim hands a fallen avatar's player a soldier after `take_over_ticks` (D-RB4T
 
 
 ## Next
-Held on the owner's feel call on a real display (criterion 4): after a fall the camera flies at once, F4 takes the next soldier once the cooldown the prompt counts has run and gives it back, F3 held frees the cursor. The last Harvest line (free camera speed, keys, the pause) is answered by the same play.
+Held on the owner's feel call on a real display (criterion 4): after a fall the camera flies at once, F3 takes the next soldier once the cooldown the prompt counts has run and gives it back, Left Alt held frees the cursor, and the free camera flies level (WASD) and rises and sinks only with Space and C. The last Harvest line (free camera speed, keys, the pause) is answered by the same play.
 
 ## Evidence
 <!-- Proof against success_criteria: test runs, commits, measurements. -->
@@ -59,3 +59,4 @@ Held on the owner's feel call on a real display (criterion 4): after a fall the 
 - 2026-12-20 phase initialize → execute
 - 2026-12-20 free camera, host-side watching stance, smoke scenario, tests
 - 2026-12-20 t-free-camera-first merged (a9de079) and closed; harvest recorded; held on the owner's feel call
+- 2026-12-20 owner's playtest of origin/main: Alt back on freeing the cursor, F3 takes a soldier, the free camera flies level
