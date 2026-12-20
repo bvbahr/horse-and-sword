@@ -7,6 +7,7 @@ The owner set M2's scope on drive-calls/2026-12-20h-after-m1: the art, the camer
 |---|---|---|---|---|
 | 1 | s-art-merge | origin/art-style-sketches merged into main: gritty_lowfi as the renderer, flat ground (relief_scale 0) while the sim is flat, M1's marks, telegraph and card drawn in it, render gate on gpc21 and turd1 (B-N5THL6FE6AJ4QXBA) | M1 closed | A |
 | 2 | s-free-look | free mouse look, first and third person, ground orders in both (B-KVL6L6OOC7KQ6LUW) | — | A |
+| 2b | s-spectate | after the avatar falls, the player chooses to take over a soldier or to watch the battle from a free camera (WASD, Space up, C down); asked on drive-calls/2026-12-20j-free-look | 2 | A |
 | 3 | s-banners-avatars | a banner per formation from the heraldry studies, avatars that look different | 1 | B |
 | 4 | s-blow-poses | wind-ups, chops, thrusts and raised shields drawn on the bodies, from the melee state the sim already keeps | 1 | B |
 | 5 | s-chop-thrust | melee content and rules to chop and thrust, 300 ms wind-up, aiming by the view's pitch, guards that drop, soldiers reading guards; bars and plates removed (B-JCYXGGWCA23QXQ27) | 2, 4 | C |

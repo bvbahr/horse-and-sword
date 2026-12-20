@@ -4,7 +4,6 @@ parent: U-YYHEYD4N4Z4PVPFX
 owner:
   - BR
   - claude
-awaiting: owner
 created: 2026-12-20
 success_criteria:
   - The mouse turns the view without a held button, in battle
@@ -40,7 +39,7 @@ From the owner's melee feel sheet (drive-calls/2026-12-20-melee-feel, telegraph-
 
 
 ## Next
-Waits on the owner's feel call on a real display (sheet drive-calls/2026-12-20j-free-look, http://10.11.1.21:8766/_/s/7m344zsot3). Then harvest and close.
+Fix round from the owner's feel call: trackpad scrolling zooms, the freed cursor starts at the crosshair; then the owner's word on the shoulder and far views.
 
 ## Evidence
 <!-- Proof against success_criteria: test runs, commits, measurements. -->
@@ -53,6 +52,7 @@ Waits on the owner's feel call on a real display (sheet drive-calls/2026-12-20j-
 - The follow camera's scripted runs (render_gate_follow, ai_battle, render_gate_command, render_gate_look) now see from another place and draw the crosshair, so their shots and frame figures are not comparable with records made before this slice; the gate of record stands on a path camera and is unchanged.
 - `mise run check` passes; `mise run smoke` passes, with render_gate_look added to it.
 - Merged 4e0809e after an Opus review, one fix round and a verification. check (32 tests), smoke, net:hash and save:resume pass on merged main (gpc21:/scratch/agent2/horse-and-sword/U-HVZTNHMT4VIK3GIB/merged-checks.log). Real-mouse feel (criterion 1) needs the owner on a real display.
+- Owner's feel call (drive-calls/2026-12-20j-free-look): ticked shoulder and far-view (asked what to change); two-finger trackpad scrolling does not zoom; the freed cursor should start at the crosshair; the dead player should choose a soldier or a free camera (WASD, Space up, C down), which became s-spectate.
 
 ## Harvest
 <!-- Candidates found along the way. Finalize promotes or drops every unchecked item:
