@@ -59,7 +59,7 @@ Hooks from s-own-troops: the AI drives a formation through orders::apply and ses
      - [ ] process: …    → retrospective (change the process, or drop it)
 -->
 - [ ] backlog: an absent player's avatar stands idle while the AI commands their formations; the AI steers no avatar
-- [ ] backlog: the player has no engage order; Aim.Engage goes over the wire, but only the AI gives it
+- [ ] backlog: the player has no engage order: Aim.Engage is the AI's alone and does not travel (the AI's orders never go over the wire, since every machine runs it); giving it to players needs a control and a wire kind
 - [ ] backlog: the battle runs on after the outcome; whether it freezes, ends the host or shows a results screen is the owner's call
 - [ ] backlog: the doctrines (ai.json), the reserves in coop and the beaten rule (60 % lost) are first numbers; balance is the owner's call at playtest
 - [ ] learning: message kind 6 is the melee slice's, so leave is 7 and outcome 8; both slices move handshake::VERSION, so their merge must settle on one number above both
@@ -69,3 +69,4 @@ Hooks from s-own-troops: the AI drives a formation through orders::apply and ses
 - 2026-12-20 phase initialize → execute
 - 2026-12-20 AI commander, seat handover, silence and leave, outcome rule and its message, net:hash compare
 - 2026-12-20 evidence: net:hash, silent-then-back, outcome on the client, deb19 bench, screenshots
+- 2026-12-20 review fixes: a seat freed for silence keeps its order numbering (the returning player was locked out of ordering), one source of whether a seat is taken, the outcome said once a second and counted, engage off the wire
