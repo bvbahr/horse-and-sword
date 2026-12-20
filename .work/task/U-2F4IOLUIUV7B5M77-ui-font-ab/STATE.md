@@ -50,11 +50,12 @@ Origin: ui-layout-spike.ask.json (typography-next = ab-proportional-vs-bitmap; o
 
 
 ## Next
-Add headless CPU tests (`client/ui/font_test.pmr` and expanded 5-face sweep in `client/ui/demo_test.pmr`), then render, visually inspect (including 2x zoomed legibility crops), and benchmark all 5 font faces across 3 screens x 3 resolutions on the RTX 3080 Ti.
+Build release binary, render all 5 faces x 3 screens x 3 resolutions plus 2x zoomed legibility crops, visually inspect every face, run RTX 3080 Ti multi-frame GL verification and benchmarks, and publish the `dert` A/B review sheet.
 
 ## Evidence
 - Staged original crisp 8x14 proportional-advance bitmap font (`content/render/font_ui_bitmap.json`, visually verified 95-glyph proof) and three SIL OFL-1.1 TrueType study families (`IntelOneMono`, `AlegreyaSans`, `PTSerif` Regular + Bold in `content/render/fonts/`), with `LICENSES/OFL-1.1.txt` and `REUSE.toml` passing `reuse lint` (541/541).
-- Implemented pure-CPU `client/ui/font.pmr` supporting `bitmap_5x8` (untouched `card::Font` baseline), `bitmap_8x14` (original proportional bitmap + crisp 1px bold), and TrueType (`vendor/stb/truetype` 2x1 oversampled `1024x1024` `GL_R8` atlas, `'H'` cap-height optical normalization, optical baseline centering, cached 95x95 kerning table, UTF-8/non-ASCII fallback); wired into `client/ui/draw.pmr`, `client/ui/demo.pmr` (3-level Regular/Bold hierarchy), and `--ui-font` in `client/main.pmr` (`mise run check` passed: 39 core + 38 client tests, 0 warnings).
+- Implemented pure-CPU `client/ui/font.pmr` supporting `bitmap_5x8` (untouched `card::Font` baseline), `bitmap_8x14` (original proportional bitmap + crisp 1px bold), and TrueType (`vendor/stb/truetype` 2x1 oversampled `1024x1024` `GL_R8` atlas, `'H'` cap-height optical normalization, optical baseline centering, cached 95x95 kerning table, UTF-8/non-ASCII fallback); wired into `client/ui/draw.pmr`, `client/ui/demo.pmr` (3-level Regular/Bold hierarchy), and `--ui-font` in `client/main.pmr`.
+- Added `client/ui/font_test.pmr` (all 5 presets load/pack, `'H'` cap-height normalization, baseline/quad bounds, kerning, tabular digits, UTF-8 fallback) and expanded `client/ui/demo_test.pmr` to sweep all 5 real font presets across 10 widths (800..1920) x 3 screens (`mise run check` passed: 39 core + 42 client = 81 tests, 0 warnings).
 
 ## Harvest
 <!-- Candidates found along the way. Finalize promotes or drops every unchecked item:
@@ -69,3 +70,4 @@ Add headless CPU tests (`client/ui/font_test.pmr` and expanded 5-face sweep in `
 - 2026-12-20 phase initialize → execute
 - 2026-12-20 staged SIL OFL-1.1 study TTFs (`IntelOneMono` V1.5.0, `AlegreyaSans`, `PTSerif`), `LICENSES/OFL-1.1.txt`, `REUSE.toml`, and authored + visually proofed original crisp 8x14 proportional bitmap font (`content/render/font_ui_bitmap.json`)
 - 2026-12-20 implemented unified UI font/atlas module (`client/ui/font.pmr`), updated GL3 shader/renderer (`client/ui/draw.pmr`), added 3-level Regular/Bold typography hierarchy (`client/ui/demo.pmr`), and wired `--ui-font` in `client/main.pmr`
+- 2026-12-20 added `client/ui/font_test.pmr` and expanded `client/ui/demo_test.pmr` across all 5 real font presets x 10 widths (81 tests passing)
