@@ -45,8 +45,7 @@ From the owner's answers on drive-calls/2026-12-20g-playtest (look, marks) and d
 
 
 ## Next
-<!-- The cursor of the unit being worked: what is about to happen, and for a held unit the reason first.
-     Rewrite it freely. A unit with open children keeps none: its present is its children. -->
+owner's marker answers (2026-12-20m-art-markers): tone marks.json colours down in this slice; marker heights wait until after banners and bar removal
 
 ## Evidence
 <!-- Proof against success_criteria: test runs, commits, measurements. -->

@@ -16,3 +16,4 @@ From s-art-merge (shots on the shelf, drive-calls/2026-12-20m-art-markers). The 
 - the merge's spears reach plate (2.4 m) and telegraph (2.3-3.2 m) height, so their shafts cut through them;
 - at join the controls card covers the avatar mark, and in the close melee camera the mark is large and cut off at the top (both as before the merge);
 Tie in with B-TQMKZQTLBTB6FHSU (marker opacity setting).
+- owner (drive-calls/2026-12-20m-art-markers): softer colours, not edges or see-through (given to s-banners-avatars U-CRQIJIOCENWV4TLN); heights set once banners land and the bars go (s-chop-thrust), not now; the card covering the mark at join is left as is (it hides after 12 s).
