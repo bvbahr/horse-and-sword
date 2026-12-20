@@ -17,11 +17,11 @@ success_criteria:
 check refuses pomar's silent statement split, and the pre-commit check leaves no build folder behind (support work for every M1 slice)
 
 ## Scope
-In: TODO
-Out: TODO
+In: toolchain/check-line-starts.sh in check:static; the pre-commit snapshot path
+Out: game code; a check inside pomar itself
 
 ## Context & constraints
-TODO: what is already true, what must stay true, resources available.
+The check is line based, not a parse: see the header of toolchain/check-line-starts.sh for what it does not cover.
 
 ### Origin
 Promoted from backlog: B-K3GRPA7UU44GYTSH Make mise run check refuse a pomar line that continues the line before with a leading - or &
@@ -42,7 +42,8 @@ None such is in the code today.
      Rewrite it freely. A unit with open children keeps none: its present is its children. -->
 
 ## Evidence
-<!-- Proof against success_criteria: test runs, commits, measurements. -->
+- Real tree: toolchain/check-line-starts.sh exits 0. A scratch copy of core/ with a planted `- 1` line after a `let`, and a `&x` line after a plain statement, exits 123 naming core/campaign/rules.pmr:238 and :244; a `- fine` line inside a raw string, a `(` in a comment and the `&` call arguments of rules.pmr pass.
+- Pre-commit: the snapshot sits at a stable path per worktree (build/pre-commit/<hash of the worktree>), so mise's build folder is the same for every commit there; the folder count under /scratch/agent2/horse-and-sword is in the Log.
 
 ## Harvest
 <!-- Candidates found along the way. Finalize promotes or drops every unchecked item:
