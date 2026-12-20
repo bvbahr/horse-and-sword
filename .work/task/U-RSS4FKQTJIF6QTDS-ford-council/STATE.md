@@ -1,0 +1,42 @@
+---
+phase: execute
+owner:
+  - BR
+  - Astra
+created: 2026-12-20
+success_criteria:
+  - Let BR act as the household and play the neighbours with distinct interests and means of refusal.
+  - Trace the difference between compliance, protection and recognised duty when circumstances change.
+---
+
+# task/ford-council
+
+## Purpose
+Play a tabletop case about a household gaining authority and the obligations others believe it earns.
+
+## Scope
+In: one meeting, ensuing conduct and a later test of what was owed. Track who heard each undertaking and who could enforce it.
+Out: engine work, canonical social laws and a predetermined rise to power.
+
+## Context & constraints
+BR selected rise + table on society/next and asked to explore duty alongside protection, fear and followers. Start with unequal practical means and no agreed command. Do not equate public compliance with consent or presume someone has a fixed follower disposition. Keep private information local.
+
+
+## Next
+Open the first meeting and wait for BR’s terms before resolving responses.
+
+## Evidence
+<!-- Proof against success_criteria: test runs, commits, measurements. -->
+- Shelf 60c1ad4 opens the six-household meeting in society/ford.md. Dert checked gate.ask.json. No outcome assumed.
+
+## Harvest
+<!-- Candidates found along the way. Finalize promotes or drops every unchecked item:
+     - [ ] decision: …   → record decision
+     - [ ] learning: …   → record learning
+     - [ ] backlog: …    → record backlog
+     - [ ] process: …    → retrospective (change the process, or drop it)
+-->
+
+## Log
+- 2026-12-20 initialized
+- 2026-12-20 phase initialize → execute
