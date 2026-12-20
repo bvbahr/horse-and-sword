@@ -28,7 +28,7 @@ Out: Merging into `main` or modifying the M0 spike checkout; gameplay simulation
 
 
 ## Next
-Await owner's `turd1` (Intel Iris Xe, 1,000 agents) full-graphics benchmark run and `+25%` LOD decision on the review sheet (`turd1-validation/turd1-validation.ask.json`), plus direction on the next pass (soldier variety design, `turd1` tuning if needed, terrain & foliage, or wrapping the art-sketches task).
+Await owner reply on fog / atmospheric clarity in `gritty_lowfi` (explaining how `fog_start_m` / `fog_end_m` / `fog_density` work in `content/render/styles/*.json`) and choice of next pass (fog/atmosphere tuning, soldier variety design, terrain & foliage, or wrapping `art-style-sketches`).
 
 ## Evidence
 - `mise run check` on `83cee73`: `pomar check . --deny-warnings`, `pomar test core` (11/11), `pomar fmt --check`, `reuse lint`, `shellcheck`, and `dp check` all passed (exit 0).
@@ -93,6 +93,14 @@ Await owner's `turd1` (Intel Iris Xe, 1,000 agents) full-graphics benchmark run 
     - `gfx_bench_5k` `gritty_sunbreak` / `gritty_dark_iron` tiered `1.25x`: GPU 1.59 / 2.17 ms and 1.59 / 1.99 ms.
     - `render_bench` continuity (`gritty_lowfi` `full` `1.00x`, 108,000 blocks): frame 3.38 / 4.60 ms, GPU 2.66 / 3.77 ms (zero regression from `lod_scale` uniform).
   - Published `turd1` validation notes, `gpc21` tables, 11 WebP verification & LOD `1.00x` vs `1.25x` comparison shots, and review sheet on dert shelf (`turd1-validation/turd1-validation.ask.json`); marked `cloth-and-folk` applied.
+- Real `turd1` hardware validation & `+25%` LOD adoption (`turd1` Intel Core i7-1185G7, Intel Iris Xe TGL GT2, Debian 13, Mesa 25.0.7, native GL window `1916×1041`, 4× MSAA, commit `f44c248`, load `0.6–1.2`):
+  - `gfx_bench_1k` `baseline` tiered `1.00x`: frame 3.28 / 5.14 ms (305 / 194 fps), GPU 2.92 / 4.65 ms.
+  - `gfx_bench_1k` `gritty_lowfi` tiered `1.00x` (`60 / 160 m`): frame 9.73 / 14.48 ms (103 / 69 fps), GPU 9.37 / 14.22 ms.
+  - `gfx_bench_1k` `gritty_lowfi` tiered `1.25x` (`75 / 200 m`): frame 11.17 / 15.99 ms (89 / 63 fps), GPU 10.81 / 15.70 ms (holds >60 fps even at p99, well inside `D-SI2UIL3H3IARI4KM` 60 fps p50 / >30 fps p99 target).
+  - `gfx_bench_1k` `gritty_lowfi` `full` `1.25x` (all 1,000 agents full-tier = 22,670 blocks): frame 13.14 / 16.65 ms (76 / 60 fps), GPU 12.81 / 16.38 ms.
+  - `gfx_bench_1k` `gritty_sunbreak` tiered `1.25x`: frame 11.11 / 16.12 ms (90 / 62 fps), GPU 10.75 / 15.76 ms.
+  - `crush_1k` (live single-player sim + UDP loopback) `gritty_lowfi` tiered `1.00x`: frame 9.80 / 15.27 ms (102 / 65 fps), GPU 9.47 / 14.94 ms; `1.25x`: frame 10.19 / 15.20 ms (98 / 66 fps), GPU 9.83 / 14.88 ms (0 late host ticks, host sim tick 0.32 / 1.13 ms).
+  - Adopted `+25%` LOD as the new default per owner approval (`extend-lod-25`): updated `content/render/render.json` tiers to `full: 75 m, mid: 200 m`, scaled default fragment shader detail cutoffs in `client/shaders.pmr` by `1.25x` (`15 / 52.5 m` faces, `32.5 / 40 / 47.5 / 50 m` cloth/banners), and updated `dev/bench-gfx.sh` to benchmark `0.80` (legacy `60 / 160 m`) vs `1.00` (new `75 / 200 m` default).
 
 ## Harvest
 <!-- Candidates found along the way. Finalize promotes or drops every unchecked item:
@@ -102,7 +110,9 @@ Await owner's `turd1` (Intel Iris Xe, 1,000 agents) full-graphics benchmark run 
      - [ ] process: …    → retrospective (change the process, or drop it)
 -->
 - [ ] learning: 96,000 rigid blocks (all 5,000 agents in nearest tier) with 2048² 9-tap PCF shadows, 4× MSAA MRT G-buffer, procedural faces/heraldry/materials, and screen-space ink outlines finish in 3.2–3.8 ms GPU p99 on gpc21, leaving >4× headroom under 60 fps.
-- [ ] backlog: Check chosen art style on turd1 (Intel Iris Xe, 1,000 agents) before promoting post-M0 style rendering to main.
+- [x] backlog: Check chosen art style on turd1 (Intel Iris Xe, 1,000 agents) before promoting post-M0 style rendering to main. (Verified on `f44c248`: `gritty_lowfi` holds 89 / 63 fps on `gfx_bench_1k` and 98 / 66 fps on live-sim `crush_1k` at `75 / 200 m` LOD, and 76 / 60 fps even with all 1,000 agents in full tier.)
+- [ ] learning: On turd1 (Intel Iris Xe TGL GT2, 1916x1041, 4x MSAA), the full 16-surface gritty_lowfi stack at 1,000 agents runs at 9.37/14.22 ms GPU (103/69 fps) at 60/160 m LOD and 10.81/15.70 ms GPU (89/63 fps) at 75/200 m LOD (+1.44/+1.48 ms GPU for +44% full-tier agents), holding >=60 fps even at p99 across gfx_bench_1k (tiered & full) and live-sim crush_1k.
+- [ ] backlog: Chunk uplink acks in client/served.pmr on main too (when a slow frame such as debug llvmpipe smoke queues >255 snapshot acks, uplink::encode panics in put_u8 unless acks are split per datagram).
 - [ ] learning: Skipping texelFetch on distant faces (face_vis <= 0.001 && ty >= 4) recovered 0.35 ms GPU p50 on 107k-block --detail full frames (2.97 -> 2.62 ms), keeping the 16x288 GL_R8UI face atlas within +0.01/+0.04 ms of c31825b.
 - [ ] backlog: Mix client/pose.pmr's linear golden-ratio seed_byte with a 1-line xorshift when touching pose hashing, because its +56 index stride collides mod 18 in ((seed >> 4) + 5*(seed & 15)) % 18 whenever (seed & 15) >= 8.
 - [ ] learning: Gating high-frequency cloth weave/noise in BLOCK_FRAG with many nested fwidth(phys_uv) branches hurt NVIDIA Ampere occupancy (+0.43 ms GPU on 108k-block full-detail); a small number of warp-coherent dist thresholds recovered GPU p99 to 3.90 ms (+0.03 ms vs 715fb9e).
@@ -118,3 +128,4 @@ Await owner's `turd1` (Intel Iris Xe, 1,000 agents) full-graphics benchmark run 
 - 2026-12-20 Integrated the 18 approved weathered warrior face masks (D-C56RD5VX7RJ525IP, face-studies/integration.md) into content/render/faces.json, client/faces.pmr, client/render.pmr (shared 16x288 GL_R8UI atlas), and client/shaders.pmr (front-only paint_face replacement with ordered distance fade and distant early-out); verified pixel-for-pixel round-trip, 256-seed coverage, all active styles + oblique voxel corner + unchanged baseline, and 5,000-agent GPU delta (+0.00/+0.00 ms tiered, +0.01/+0.04 ms full), and published the 0-row vs 1-row review sheet on the dert shelf (weathered-faces/).
 - 2026-12-20 Applied weathered-faces review decisions: kept row_offset = 0 and raised the cavalry rider helmet + nasal bar above row 7 eyes; added Linen/Burlap/Straw/Skin surfaces, diagonal wool twill, stitched appliqué heraldry, belted pleats, leg puttees, 3-lappet gonfalons, two-segment tapered lance pennons, seam-continuous wind displacement, backlit banner translucency, 5 common-folk civilian archetypes (beggar, thrall, farmer, craftsman, peddler), cloth_and_folk showcase scenario, and client/scenario_test.pmr; verified 4/4 client tests, smoke + llvmpipe, and 5,000-agent GPU bench (1.09/1.79 ms tiered, 2.95/3.90 ms 108k-block full), and published cloth-and-folk review sheet on the dert shelf.
 - 2026-12-20 Applied cloth-and-folk review decisions (locked cavalry helm, cloth/banners, and 5 common-folk archetypes) and built the full-graphics +25% LOD benchmark suite: added --lod-scale override across geometric LOD tiers and shader detail cutoffs, gfx_bench_1k (1,000 agents) and gfx_bench_5k (5,000 agents) scenarios exercising all 16 Surface classes, scenario coverage test, and dev/bench-gfx.sh runner for turd1 and gpc21; measured clean gpc21 reference matrix (1.58/2.15 ms GPU at 5,000 agents +25% LOD; 0.88/1.25 ms GPU at 1,000 agents +25% LOD) and published turd1-validation review sheet on the dert shelf.
+- 2026-12-20 Recorded real turd1 (Intel Iris Xe) full-graphics validation results (89/63 fps on gfx_bench_1k and 98/66 fps on live-sim crush_1k at +25% LOD, 76/60 fps even at --detail full) and adopted +25% LOD (full 75 m, mid 200 m, +25% shader detail cutoffs) as the new default in content/render/render.json and client/shaders.pmr; marked turd1-validation applied.

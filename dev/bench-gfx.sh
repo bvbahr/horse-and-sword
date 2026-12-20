@@ -1,5 +1,6 @@
 #!/usr/bin/env bash
-# Runs the full graphics + LOD (+25%) benchmark matrix for turd1 (1,000 agents) or gpc21 (1,000 + 5,000 agents).
+# Runs the full graphics benchmark matrix for turd1 (1,000 agents) or gpc21 (1,000 + 5,000 agents),
+# comparing the adopted 75/200 m default (lod=1.00) against the legacy 60/160 m baseline (lod=0.80).
 #
 #     mise x -- bash dev/bench-gfx.sh turd1
 #     mise x -- bash dev/bench-gfx.sh gpc21
@@ -87,28 +88,28 @@ run_suite() {
     "$exe" --bench --scenario gfx_bench_1k --style gritty_lowfi --frames 180 >/dev/null 2>&1 || true
 
     # 1,000-agent full-graphics benchmark (all 16 surfaces, 5 common-folk archetypes, multi-part banners, cavalry, props)
+    run_case gfx_bench_1k gritty_lowfi    tiered 0.80
     run_case gfx_bench_1k gritty_lowfi    tiered 1.00
-    run_case gfx_bench_1k gritty_lowfi    tiered 1.25
-    run_case gfx_bench_1k gritty_lowfi    full   1.25
-    run_case gfx_bench_1k gritty_sunbreak tiered 1.25
+    run_case gfx_bench_1k gritty_lowfi    full   1.00
+    run_case gfx_bench_1k gritty_sunbreak tiered 1.00
     run_case gfx_bench_1k baseline        tiered 1.00
 
     # Real single-player battle sim + UDP loopback + gritty_lowfi render (1,000 agents, 64 s wall-clock)
+    run_case crush_1k     gritty_lowfi    tiered 0.80
     run_case crush_1k     gritty_lowfi    tiered 1.00
-    run_case crush_1k     gritty_lowfi    tiered 1.25
 
     if [[ "$profile" == "gpc21" ]]; then
         # 5,000-agent full-graphics benchmark (all 16 surfaces, 111,536 full-tier blocks)
+        run_case gfx_bench_5k gritty_lowfi     tiered 0.80
         run_case gfx_bench_5k gritty_lowfi     tiered 1.00
-        run_case gfx_bench_5k gritty_lowfi     tiered 1.25
-        run_case gfx_bench_5k gritty_lowfi     full   1.25
-        run_case gfx_bench_5k gritty_sunbreak  tiered 1.25
-        run_case gfx_bench_5k gritty_dark_iron tiered 1.25
+        run_case gfx_bench_5k gritty_lowfi     full   1.00
+        run_case gfx_bench_5k gritty_sunbreak  tiered 1.00
+        run_case gfx_bench_5k gritty_dark_iron tiered 1.00
         run_case gfx_bench_5k baseline         tiered 1.00
 
-        # Legacy 5,000-agent render_bench continuity & +25% LOD comparison
+        # Legacy 5,000-agent render_bench continuity
+        run_case render_bench gritty_lowfi     tiered 0.80
         run_case render_bench gritty_lowfi     tiered 1.00
-        run_case render_bench gritty_lowfi     tiered 1.25
         run_case render_bench gritty_lowfi     full   1.00
     fi
 
