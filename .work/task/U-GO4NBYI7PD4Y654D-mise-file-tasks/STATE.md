@@ -33,7 +33,7 @@ Out: changing what any task does; the build-folder key (it stays sha256 of the c
 ## Next
 <!-- The cursor of the unit being worked: what is about to happen, and for a held unit the reason first.
      Rewrite it freely. A unit with open children keeps none: its present is its children. -->
-Next: the tasks group by group (build done; run; bench, net and save; check, hooks and loop), then strip [env] from mise.toml.
+Next: the tasks group by group (build, run, bench, net and save done; bench, net and save; check, hooks and loop), then strip [env] from mise.toml.
 
 ## Evidence
 <!-- Proof against success_criteria: test runs, commits, measurements. -->
@@ -55,3 +55,4 @@ Next: the tasks group by group (build done; run; bench, net and save; check, hoo
 - 2026-12-20 Windows probe passed; toolchain/env.sh, its test and the shell lint over mise-tasks/ added
 - 2026-12-20 pre-commit asks mise for HAS_BUILD through env.sh and hands it to the snapshot
 - 2026-12-20 build tasks moved to mise-tasks/build/; mise tasks ls --json unchanged
+- 2026-12-20 run, smoke, bench, net and save tasks moved; smoke, net:hash, save:resume, net:udp and run:server -- --seconds 1 pass
