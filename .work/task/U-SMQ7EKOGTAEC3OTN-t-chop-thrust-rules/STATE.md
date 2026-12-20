@@ -19,18 +19,22 @@ success_criteria:
 The melee rules and controls become chop and thrust aimed by the view's pitch, with a 300 ms wind-up and guards that drop, so s-chop-thrust's bodies have the new blows to draw
 
 ## Scope
-In: TODO
-Out: TODO
+In: the aims, weapons' blow kinds, aim by pitch, the guard button, the 300 ms wind-up, soldiers reading guards, protocol and save versions, the telegraph bars and poses keyed by the two aims.
+Out: poses and bodies for chop and thrust, removing the bars and plates (t-chop-thrust-bodies).
 
 ## Context & constraints
-TODO: what is already true, what must stay true, resources available.
+The host judges and the client predicts as before (D-KSMQEL3N5LEDM44G, D-FGZVB444O5T66XOK). The sim and the snapshots carry an aim (0 high, 1 low) for a blow and a guard; the blow kind is the attacker's weapon's offer at that aim, so judging needs no extra state.
 
 
 ## Next
-A Sonnet coder works it in a worktree.
+Review, then t-chop-thrust-bodies.
 
 ## Evidence
-<!-- Proof against success_criteria: test runs, commits, measurements. -->
+- Aims and weapon offers: content/battle/melee.json (`aims` high above 6 deg, low; `kinds` chop, thrust, overarm, underarm; `weapons` sword, spear, axe, each unit in units.json names one); core/battle/melee.pmr. core/battle/melee_test.pmr `test_the_view_aims_high_or_low_and_weapons_offer_their_blows`: the pitch picks the aim, sword chop/thrust, spear overarm/underarm, axe offers only the high aim, a chop is stopped by the high guard and a thrust by the low one. The four directions are gone from melee.json, telegraph.json, poses.json and the scenario scripts.
+- Pitch aims, no direction keys: client/controls.pmr `read` takes the aim client/main.pmr `Driving.aim` gets from the chase's pitch (`melee::aim_at`); `guard` array removed from content/render/controls.json (now `guard_button: 3`) and the guard rows from content/render/card.json.
+- Wind-up 300 ms: melee.json `wind_up_ms`. A guard is held while the guard button is: `Controls.guard` is some only then and the client lowers it each frame; core/net/room_test.pmr `test_a_guard_drops_when_the_player_lets_go` (client Fighter and host judge agree).
+- Soldiers: `see_chance` (0.35) in melee.json; `melee::pick` strikes the open aim by it; core/battle/melee_test.pmr `test_a_soldier_reads_the_guard_it_faces_by_its_chance` (chance 1: always the open aim; chance 0: both aims; an axe facing a high guard chops). Agents still turn their own guard by `read_chance` as before. Kill pace stays content (cooldowns, read_chance, see_chance, damage).
+- `mise run check` passes (hook on the commit: 38 core tests, 19 client tests, fmt, lints); `mise run smoke` passes (an avatar's 8 blows: 4 hit, 4 stopped; blows at avatars judged); `mise run save:resume`: 300 of 300 ticks equal and the saves the same 2145752 bytes at 1 and at 4 threads; `mise run net:hash`: 1 thread and 4 agree, tick 300 0xe7071fb841a47681, tick 600 0x75f840706e2cc576, tick 1200 0xa6bbf88244f0b8f1 (alive 5030). Handshake VERSION and save header VERSION are 8.
 
 ## Harvest
 <!-- Candidates found along the way. Finalize promotes or drops every unchecked item:
@@ -39,7 +43,16 @@ A Sonnet coder works it in a worktree.
      - [ ] backlog: …    → record backlog
      - [ ] process: …    → retrospective (change the process, or drop it)
 -->
+- [ ] decision: Melee has two aims, high and low, chosen by the view's pitch (above a content threshold is high), replacing four directions and arrow-key guards; the guard is one mouse button held, dropping when let go. Supersedes D-3U5QR3BGKJDHHMYP (its ref client/controls.pmr#guarded is gone, `dp check` errors on it until it is superseded) and D-WOWQJTKSWEBSLYAT, and amends D-FS6BUG4M7H6CJYBH, D-7CAS6HOYCL2TESCZ (poses keyed by aim for now).
+- [ ] decision: A weapon offers a blow kind per aim in content (melee.json weapons, kinds with `stopped_by`); the sim and the wire carry only the aim, and the kind is the attacker's weapon's offer at it. A weapon that lacks the aim asked strikes its first offered aim (an axe chops whichever way the player looks); the host refuses a blow aimed where the weapon offers nothing.
+- [ ] decision: Soldiers strike by `see_chance` the aim the guard they face leaves open, else any aim they offer; they still turn their own guard by `read_chance` when struck (D-PHKQF4NDUH5N6FDD stands). The per-direction weights are gone.
+- [ ] decision: Protocol and save are version 8: the layouts are the same but an aim is 0 or 1 now and the saves' guards and blows mean aims.
+- [ ] learning: A struct field and an imported module may not share a name with the module's functions (client/served.pmr has `fn melee`, so the module is imported as battle_melee and the field is `rules`).
+- [ ] backlog: the guard follows the pitch while held (the aim is sampled every frame); the owner may want it fixed at the raise ("the next action"); a content flag would do.
+- [ ] backlog: an axeman unit (a unit carrying the axe weapon, with its render entries) is not in content; only the weapon is.
+- [ ] backlog: the aim reads the chase's own pitch, without the third-person zoom's tilt; the owner may find the threshold wants a different angle in third person than in first.
 
 ## Log
+- 2026-12-20 built the aims, weapons, pitch aiming, guard button and soldiers' reading; tests, check, smoke, net:hash, save:resume green
 - 2026-12-20 initialized
 - 2026-12-20 phase initialize → execute
