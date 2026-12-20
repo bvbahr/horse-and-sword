@@ -1,5 +1,5 @@
 ---
-phase: initialize
+phase: execute
 parent: U-JM45EQVSSFFE54JJ
 owner:
   - claude
@@ -26,7 +26,7 @@ TODO: what is already true, what must stay true, resources available.
 
 
 ## Next
-Queued for the next free slot. The owner's answers are in drive-calls/2026-12-20b/drive-calls.answers.jsonl: fix-wording apply; cornerstone-text apply (owner's consent for these text edits, nothing superseded or re-ranked); gate-tightening backlog; render-gate-of-record crush-only; battle-size-setting reword (owner: perhaps later a server factor that scales a scenario's numbers); bench-config-licence keep (no change). opengl-revisit is still open (the owner asked whether OpenGL works on Windows); leave D-QW32LQPJMJ5U6ITM's revisit text until it is answered.
+Coder running.
 
 ## Evidence
 <!-- Proof against success_criteria: test runs, commits, measurements. -->
@@ -41,3 +41,4 @@ Queued for the next free slot. The owner's answers are in drive-calls/2026-12-20
 
 ## Log
 - 2026-12-20 initialized
+- 2026-12-20 phase initialize → execute
