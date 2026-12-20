@@ -6,7 +6,7 @@ read_if:
   - you are letting the host listen beyond the loopback, or changing how a player joins, is known or leaves
   - you add a field every datagram carries
 refs:
-  - core/net/serve.pmr#seat_of
+  - core/net/seating.pmr#join
   - client/served.pmr#join
   - core/net/udp.pmr
 ---
@@ -40,6 +40,6 @@ A stray or old client is refused by name, not misread. The anti-flood cookie (a 
 - The address-change rule: on a LAN in M1, a valid player key from a new address moves the seat (reconnects, NAT rebinding), and anyone on the same link could take a seat. Whether that is acceptable beyond friends on a LAN is decided with encryption, at internet play.
 - Only client-to-host datagrams need the key, since the client already checks the host's source.
 - A leave message can be lost, so the timeout is the real mechanism and leave only speeds it up.
-- Until the cookie lands, a host on a public address answers a 12-byte command (the smallest that decodes) with kilobytes of snapshots at 20 Hz, so it can be used to flood a third party with a forged source address. That is why the host stays on a LAN until internet play.
+- Until the cookie lands, a host on a public address answers a 23-byte join (the smallest datagram that takes a seat) with kilobytes of snapshots at 20 Hz, so it can be used to flood a third party with a forged source address. That is why the host stays on a LAN until internet play.
 - Leaving out encryption means a player on the same path can read or alter traffic. That is accepted for co-op among friends on a LAN, and has to be revisited before internet play, any hosting service or matchmaking.
 - The seat a client gets no longer depends on the order datagrams arrive in. Which seat a player takes moves to the join, where the roster at join (B-TOCQUX5LCQ72PTCX) also belongs.

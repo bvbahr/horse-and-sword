@@ -1,7 +1,10 @@
 // The netcode's content: the link a test runs over, how state is put on the wire, how the avatar is predicted and
 // how each of the two models is tuned, and which scenario a test plays. Read and checked at startup.
 import "../battle/content" as battle_content
+import "../content/digest"
 import "../content/reader"
+import "./handshake"
+import "./roster"
 
 pub error Refused = reader::ReadError
 
@@ -63,6 +66,14 @@ pub struct Budgets {
     pub snap_m:                 f32,
 }
 
+// How a client joins a host (D-UMJTEI2HUZCMKOKL). The protocol id is the code's; the version is the content's, which a
+// mod that changes what the datagrams say moves.
+pub struct Session {
+    pub version:         int,
+    pub join_retry_ms:   int,   // how often a client says it would join, until the host answers
+    pub join_give_up_ms: int,   // how long it says so before it gives up
+}
+
 pub struct Net {
     pub link:     Link,
     pub wire:     Wire,
@@ -70,6 +81,7 @@ pub struct Net {
     pub snapshot: Snapshot,
     pub lockstep: Lockstep,
     pub budgets:  Budgets,
+    pub session:  Session,
 }
 
 // Which agent a player steers: the `member`th of a formation's agents.
@@ -116,8 +128,10 @@ pub struct Scenario {
 
 pub let PLAYERS_MOST = 8
 
+let NET_DOCUMENT = "net"
+
 pub fn Net.load(allocator: *mut mem::Allocator, dir: Str) -> Net | Refused {
-    let mut root = reader::Reader.load(mut allocator, dir, "net") orelse return
+    let mut root = reader::Reader.load(mut allocator, dir, NET_DOCUMENT) orelse return
     let net = Net(
         link     = Link.read(mut allocator, &mut root) orelse return,
         wire     = Wire.read(mut allocator, &mut root) orelse return,
@@ -125,6 +139,7 @@ pub fn Net.load(allocator: *mut mem::Allocator, dir: Str) -> Net | Refused {
         snapshot = Snapshot.read(mut allocator, &mut root) orelse return,
         lockstep = Lockstep.read(mut allocator, &mut root) orelse return,
         budgets  = Budgets.read(mut allocator, &mut root) orelse return,
+        session  = Session.read(mut allocator, &mut root) orelse return,
     )
     root.finish() orelse return
     check_blocks(mut allocator, &net) orelse return
@@ -211,7 +226,19 @@ fn check_blocks(allocator: *mut mem::Allocator, net: *Net) -> Nothing | Refused 
 // position steps and the fastest unit's speed in velocity steps, and the blocks and the agents' numbers in the
 // header's fields.
 pub fn fit(allocator: *mut mem::Allocator, net: *Net, battle: *battle_content::Content) -> Nothing | Refused {
-    let wire  = &net.wire
+    let wire   = &net.wire
+    let groups = battle.scenario.groups
+    if groups.len() > roster::FORMATIONS_MOST {
+        return refuse("battle", "groups", fmt(mut allocator, "have at most ${roster::FORMATIONS_MOST} formations, which a roster counts in a byte"))
+    }
+    for group in groups {
+        if group.count > 65535 {
+            return refuse("battle", "count", "be at most 65535, which a roster counts a formation's agents in")
+        }
+    }
+    if handshake::accept_bytes(groups.len()) > wire.datagram_bytes {
+        return refuse("wire", "datagram_bytes", fmt(mut allocator, "be at least ${handshake::accept_bytes(groups.len())}: the accept that names the battle's ${groups.len()} formations must fit a datagram"))
+    }
     let field = max(battle.scenario.width, battle.scenario.height)
     if field * f32(wire.position_steps_per_m) >= 65535.0 {
         return refuse("wire", "position_steps_per_m", fmt(mut allocator, "be below ${65535 / int(field)}: a field of ${field} m must be said in 16 bits"))
@@ -230,6 +257,32 @@ pub fn fit(allocator: *mut mem::Allocator, net: *Net, battle: *battle_content::C
     if (agents + net.snapshot.block_agents - 1) / net.snapshot.block_agents > 65535 {
         return refuse("snapshot", "block_agents", "be larger: the blocks of the battle's agents must be numbered in 16 bits")
     }
+}
+
+fn Session.read(allocator: *mut mem::Allocator, root: *mut reader::Reader) -> Session | Refused {
+    let mut section = mut root.section(mut allocator, "session") orelse return
+    let session = Session(
+        version         = mut section.integer("version", 1, 65535) orelse return,
+        join_retry_ms   = mut section.integer("join_retry_ms", 1, 60000) orelse return,
+        join_give_up_ms = mut section.integer("join_give_up_ms", 1, 600000) orelse return,
+    )
+    section.finish() orelse return
+    if session.join_give_up_ms < session.join_retry_ms {
+        return section.breaks("join_give_up_ms", "be at least join_retry_ms: a client says it would join at least once")
+    }
+    return session
+}
+
+// A digest of the content a client and a host must hold alike to play one battle: the net settings and the battle
+// of `scenario`, whose units and formations are in it. Computed where the content is loaded, by both ends, so that
+// a mod or a changed number on one shows at join and not as a battle that parts from the host's.
+pub fn content_digest(allocator: *mut mem::Allocator, net_dir: Str, battle_dir: Str, scenario: Str) -> u64 | Refused {
+    let mut hashed = digest::Digest.start()
+    mut hashed.add(mut allocator, net_dir, NET_DOCUMENT) orelse return
+    for name in battle_content::documents(mut allocator, scenario) {
+        mut hashed.add(mut allocator, battle_dir, name) orelse return
+    }
+    return hashed.value()
 }
 
 fn Lockstep.read(allocator: *mut mem::Allocator, root: *mut reader::Reader) -> Lockstep | Refused {
@@ -293,6 +346,7 @@ pub fn Scenario.load(allocator: *mut mem::Allocator, dir: Str, battle_dir: Str, 
 pub struct Hosting {
     pub battle: battle_content::Content,
     pub seats:  Array[Seat],
+    pub digest: u64,   // of the content a client must hold to join it
 }
 
 // Reads the hosting `name` in `dir`, and the battle it names from `battle_dir`.
@@ -304,5 +358,6 @@ pub fn Hosting.load(allocator: *mut mem::Allocator, dir: Str, battle_dir: Str, n
     let battle = battle_content::Content.load(mut allocator, battle_dir, battle_name)           orelse return
     let groups = battle.scenario.groups
     let seats  = read_seats(mut allocator, &mut seat_records, groups.slice(0, groups.len())) orelse return
-    return Hosting(battle = battle, seats = seats)
+    let digest = content_digest(mut allocator, dir, battle_dir, battle_name)                 orelse return
+    return Hosting(battle = battle, seats = seats, digest = digest)
 }
