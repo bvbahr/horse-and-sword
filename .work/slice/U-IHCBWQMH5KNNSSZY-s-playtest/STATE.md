@@ -19,11 +19,11 @@ success_criteria:
 The owner's LAN session on two machines makes M1's feel and look calls; it starts ready to play, rehearsed on two of our hosts, so the owner's time goes to the game
 
 ## Scope
-In: TODO
-Out: TODO
+In: one command each to host the co-op battle on a LAN address and to join it, optimised; the controls on screen, read from the bindings the input uses; a rehearsal on two of our hosts; the owner's playtest steps
+Out: new gameplay, look work beyond the controls text, internet play, the owner's feel and look calls
 
 ## Context & constraints
-TODO: what is already true, what must stay true, resources available.
+The melee keys are proposed (D-3U5QR3BGKJDHHMYP, D-WOWQJTKSWEBSLYAT) and wait on the owner's feel sheet, so the card shows whatever content/render/controls.json binds and never a copy of it.
 
 
 ## Next
@@ -44,3 +44,4 @@ TODO: what is already true, what must stay true, resources available.
 ## Log
 - 2026-12-20 initialized
 - 2026-12-20 phase initialize → execute
+- 2026-12-20 run:host and run:join host and join the co-op battle, optimised; the host prints the command that joins it
