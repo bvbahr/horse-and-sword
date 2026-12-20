@@ -4,6 +4,7 @@ parent: U-5JVKJNCUZX2FWDCV
 owner:
   - BR
   - claude
+awaiting: owner
 created: 2026-12-20
 success_criteria:
   - 'Poses in content for each weapon''s blows (sword chop and thrust, spear overarm and underarm thrusts, axe chop) and the high and low guards: wind-up, strike landing on the blow''s tick, recovery'
@@ -27,7 +28,7 @@ The rules (c3afbf7) give each weapon the blow kind it strikes at each aim: sword
 
 
 ## Next
-An Opus agent works it in a worktree; the rules are in main (c3afbf7).
+Waiting on the owner's look sheet drive-calls/2026-12-21a-chop-thrust (spear reading, sword, guards, horsemen, flashes, guard feel, soldiers' guards, first person)
 
 ## Evidence
 <!-- Proof against success_criteria: test runs, commits, measurements. -->
@@ -49,6 +50,7 @@ An Opus agent works it in a worktree; the rules are in main (c3afbf7).
   - render-gate-crush: within. Frame p50 1.63 ms, p99 3.06 ms; host sim p99 3.13 ms; encode p50/p99 0.49/0.73 ms; decode p99 0.34 ms.
 - The sim is untouched. At cdefb5a, after the review round, `mise run net:hash` gives 0xc47beb1dadc456c0 at tick 1200, and 1 and 4 threads agree. `mise run save:resume` passes: saved at tick 2415, 300 of 300 ticks match the uninterrupted run, and the saves at tick 2715 are the same 2145756 bytes. `mise run smoke` passes, and so does `mise run check` (its hook ran on every commit).
 - Shots retaken at cdefb5a after the look fixes. In render_gate_melee the avatar strikes 8 blows (3 hit, 5 stopped) and takes 22 (7 stopped); the verdict bar and the struck mark show over it.
+- Merged in main 7e0346a (with the owner's idle motion: idle only when not fighting; the off_arm rename carried onto main's blocks). On the merge: check (39+44), smoke, net:hash 0xc47beb1dadc456c0 at tick 1200 with 1 and 4 threads agreeing, save:resume 300/300 at 2145756 bytes; log gpc21:/scratch/agent2/horse-and-sword/U-Q6AX66LLKDCSMZH7/merge-main.log. Review fixes verified by an independent Opus reviewer.
 
 ## Harvest
 <!-- Candidates found along the way. Finalize promotes or drops every unchecked item:
