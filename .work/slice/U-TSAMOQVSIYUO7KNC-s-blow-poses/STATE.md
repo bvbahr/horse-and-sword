@@ -4,6 +4,7 @@ parent: U-YYHEYD4N4Z4PVPFX
 owner:
   - BR
   - claude
+awaiting: owner
 created: 2026-12-20
 success_criteria:
   - A blow's wind-up and strike, and a held guard, show in the posed body of the agent making them, per direction, from the melee state the client already receives; the poses are content
@@ -26,9 +27,7 @@ Melee is directional with a wind-up (D-FS6BUG4M7H6CJYBH); the client receives ea
 
 
 ## Next
-<!-- The cursor of the unit being worked: what is about to happen, and for a held unit the reason first.
-     Rewrite it freely. A unit with open children keeps none: its present is its children. -->
-The owner judges the poses on a dert sheet with the shots below; the lead integrates
+Waits on the owner's look call: drive-calls/2026-12-20n-blow-poses. The render gate's two voided benches are rerun on main after s-banners-avatars merges.
 
 ## Evidence
 <!-- Proof against success_criteria: test runs, commits, measurements. -->
@@ -39,6 +38,7 @@ The owner judges the poses on a dert sheet with the shots below; the lead integr
 - Render gate on gpc21 at 2b6d27a (`mise run bench:gate -- render`, results in bench/results/gate.jsonl; before it load1 1.73, RTX 3080 Ti 99 % at 209 MiB with no compute apps; after load1 1.17): render-gate-follow within (p50 2.56, p99 5.83; load1 rose to 13.4 during it), render-gate-full within (2.05/3.80), render-gate-crush within (1.47/2.79); render-tiered (0.58/1.58) and render-gate (0.86/1.90) voided as noisy, load1 rising to 9.3 during the latter.
 
 - smoke, net:hash (1 and 4 threads agree, tick 1200 0x7c60637af4c8a0b1) and save:resume (300 of 300 ticks, saves the same 1964200 bytes) pass at 5917169.
+- Merged as 36da6b8 after an Opus review (three medium: strike after the landing, posing cost on far tiers, no tests), one fix round (2b6d27a) and a verification that found all fixed (two lows to the backlog). check, smoke, net:hash, save:resume pass on the merged main (hash 0x7c60637af4c8a0b1 at tick 1200, 1 and 4 threads; 300 of 300 resume ticks). Render gate at 2b6d27a: follow, full and crush within; render-tiered and render-gate voided as noisy (load rose to 9-13), to be rerun on main with the banners.
 
 ## Harvest
 <!-- Candidates found along the way. Finalize promotes or drops every unchecked item:
@@ -47,15 +47,15 @@ The owner judges the poses on a dert sheet with the shots below; the lead integr
      - [ ] backlog: …    → record backlog
      - [ ] process: …    → retrospective (change the process, or drop it)
 -->
-- [ ] decision: blow poses are keyed by the melee direction's name (a new blow kind, as chop or thrust, is new direction records in poses.json), the strike ends on the blow's landing tick (the last `strike_share` of the wind-up) so the verdict shows as the blade lands, and a rig is per body (a body in one rig at most; a tier whose form names no limbs is posed still)
-- [ ] backlog: limbs snap on a guard change and on a new blow during recovery; the margin shrinks with the 300 ms wind-up of s-chop-thrust
-- [ ] backlog: stub (army) scenarios never check limb names, since they load no poses
-- [ ] backlog: spin_of works out the sines for limbs a blow leaves idle (they keep the held pose's turn) while the blow runs
-- [ ] backlog: no test checks a known turn's placement (only that a still limb places as at rest)
-- [ ] backlog: Poses.still's strike_share and recover_s are values in code, unused while it has no rigs
-- [ ] backlog: the avatar bodies of s-banners-avatars and the bannerman have no limb tags or rig, so they do not pose
-- [ ] backlog: at the follow camera's distance the blow's direction reads only partly in a crowd; bigger poses, or the owner's call on s-chop-thrust's kinds
-- [ ] learning (performance): turning limbs adds no measurable posing cost over the 20-26 ns a block (gpc21, paired runs, crush full 66.5k blocks: 1.61 -> 1.21 ms p50), as held poses keep their matrices from load
+- [x] decision: blow poses are keyed by the melee direction's name (a new blow kind, as chop or thrust, is new direction records in poses.json), the strike ends on the blow's landing tick (the last `strike_share` of the wind-up) so the verdict shows as the blade lands, and a rig is per body (a body in one rig at most; a tier whose form names no limbs is posed still)
+- [x] backlog: limbs snap on a guard change and on a new blow during recovery; the margin shrinks with the 300 ms wind-up of s-chop-thrust
+- [x] backlog: stub (army) scenarios never check limb names, since they load no poses
+- [x] backlog: spin_of works out the sines for limbs a blow leaves idle (they keep the held pose's turn) while the blow runs
+- [x] backlog: no test checks a known turn's placement (only that a still limb places as at rest)
+- [x] backlog: Poses.still's strike_share and recover_s are values in code, unused while it has no rigs
+- [x] backlog: the avatar bodies of s-banners-avatars and the bannerman have no limb tags or rig, so they do not pose
+- [x] backlog: at the follow camera's distance the blow's direction reads only partly in a crowd; bigger poses, or the owner's call on s-chop-thrust's kinds
+- [x] learning (performance): turning limbs adds no measurable posing cost over the 20-26 ns a block (gpc21, paired runs, crush full 66.5k blocks: 1.61 -> 1.21 ms p50), as held poses keep their matrices from load
 
 ## Log
 - 2026-12-20 initialized
