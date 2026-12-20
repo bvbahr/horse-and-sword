@@ -28,7 +28,7 @@ Out: Merging into `main` or modifying the M0 spike checkout; gameplay simulation
 
 
 ## Next
-Await owner decisions on the cloth, banners & common-folk review sheet (`cloth-and-folk/cloth-and-folk.ask.json`): raised cavalry helmet clearance at `row_offset = 0`, upgraded cloth/banner shading & silhouettes, the 5 common-folk archetypes (`beggar`, `thrall`, `farmer`, `craftsman`, `peddler`), and next focus (including designing soldier variety before spiking it).
+Await owner's `turd1` (Intel Iris Xe, 1,000 agents) full-graphics benchmark run and `+25%` LOD decision on the review sheet (`turd1-validation/turd1-validation.ask.json`), plus direction on the next pass (soldier variety design, `turd1` tuning if needed, terrain & foliage, or wrapping the art-sketches task).
 
 ## Evidence
 - `mise run check` on `83cee73`: `pomar check . --deny-warnings`, `pomar test core` (11/11), `pomar fmt --check`, `reuse lint`, `shellcheck`, and `dp check` all passed (exit 0).
@@ -74,6 +74,25 @@ Await owner decisions on the cloth, banners & common-folk review sheet (`cloth-a
     - `gritty_lowfi` tiered (up to 33,948 blocks): frame 1.09 / 1.79 ms (921 / 559 fps), GPU 1.09 / 1.79 ms (delta +0.03 / -0.01 ms GPU).
     - `gritty_lowfi` `--detail full` (108,000 blocks, +1,000 from cavalry trailing lance streamers): frame 3.66 / 6.37 ms (273 / 157 fps), GPU 2.95 / 3.90 ms (delta +0.33 / +0.03 ms GPU; >4.2× headroom under 16.67 ms).
   - Published matched before/after, 5-archetype close-ups & regional variants, backlit banners, weather presets, and cross-style shots on dert shelf (`cloth-and-folk/cloth-and-folk.ask.json`) and marked `weathered-faces` applied.
+- Full-graphics +25% LOD benchmark suite & `turd1` validation prep (acting on `cloth-and-folk` answers: locked raised cavalry helm, locked cloth/banners, kept all 5 common-folk archetypes, built comprehensive graphics benchmark + `+25%` LOD evaluation):
+  - Added `--lod-scale <float>` (`0.25..4.0`) in `client/main.pmr`, `client/render.pmr`, `client/shaders.pmr`, and `client/bench.pmr`, scaling both geometric LOD tier boundaries (`60 / 160 m` -> `75 / 200 m` at `1.25x`) and shader detail cutoffs (`paint_face` `12..42 m`, cloth micro-weave/dye/wind-weather cutoffs), and printing scenario/style/lod-scale and per-tier reach in `bench::report`.
+  - Added `gfx_bench_1k` (1,000 agents, 22,670 full blocks) and `gfx_bench_5k` (5,000 agents, 111,536 full blocks) scenarios & 32 s deterministic camera paths (`content/render/scenarios/gfx_bench_{1k,5k}.json`, `content/render/cameras/gfx_bench_{1k,5k}.json`) exercising all 16 `Surface` classes (`0..15`), all 5 common-folk archetypes across `folk`/`west`/`east`, mail-clad swordsmen, spearmen, 3-lappet wind-animated backlit banners, heavy cavalry, pavilions, trees, boulders, stakes, wet-mud puddles, and the `60->75 m` / `160->200 m` LOD transition bands; verified by `test_gfx_bench_scenarios_exercise_all_surfaces` in `client/scenario_test.pmr`.
+  - Added single-command Fish-safe runner `dev/bench-gfx.sh` (`turd1` 7-case and `gpc21` 16-case profiles) with GPU warmup, per-case host/GPU logging, and Markdown summary output.
+  - `mise run check`, `pomar test client --deny-warnings` (5/5), `mise run smoke`, and Mesa llvmpipe `--scenario gfx_bench_1k --style gritty_lowfi --lod-scale 1.25 --frames 3` all passed (exit 0).
+  - Clean `gpc21` release benchmarks (RTX 3080 Ti, 1920×1080, 4× MSAA, warm P0, load `3.2 -> 1.9`; `crush_1k` from full suite run):
+    - `gfx_bench_1k` `baseline` tiered `1.00x` (peak 18,575 blocks): frame 0.45 / 0.92 ms (2,230 / 1,085 fps), GPU 0.40 / 0.60 ms.
+    - `gfx_bench_1k` `gritty_lowfi` tiered `1.00x` (peak 18,575 blocks; full-tier mean 290 / max 818 agents): frame 1.04 / 1.64 ms (959 / 609 fps), GPU 0.94 / 1.33 ms.
+    - `gfx_bench_1k` `gritty_lowfi` tiered `1.25x` (peak 21,401 blocks [+15.2%]; full-tier mean 418 / max 949 agents [+44.1%]): frame 0.98 / 1.58 ms (1,022 / 632 fps), GPU 0.88 / 1.25 ms.
+    - `gfx_bench_1k` `gritty_lowfi` `full` `1.25x` (22,670 blocks): frame 1.14 / 1.75 ms (878 / 572 fps), GPU 1.09 / 1.38 ms.
+    - `gfx_bench_1k` `gritty_sunbreak` tiered `1.25x`: frame 0.97 / 1.57 ms (1,026 / 636 fps), GPU 0.87 / 1.23 ms.
+    - `crush_1k` (real battle sim + UDP loopback) `gritty_lowfi` tiered `1.00x` (peak 9,885 blocks): frame 0.75 / 1.66 ms, GPU 0.71 / 1.18 ms; `1.25x` (peak 10,750 blocks): frame 0.77 / 1.44 ms, GPU 0.74 / 1.20 ms (0 late host ticks).
+    - `gfx_bench_5k` `baseline` tiered `1.00x` (peak 53,058 blocks): frame 1.15 / 1.91 ms (869 / 523 fps), GPU 0.90 / 1.36 ms.
+    - `gfx_bench_5k` `gritty_lowfi` tiered `1.00x` (peak 53,058 blocks; full-tier mean 744 / max 1,920 agents): frame 1.57 / 2.42 ms (637 / 414 fps), GPU 1.42 / 2.02 ms.
+    - `gfx_bench_5k` `gritty_lowfi` tiered `1.25x` (peak 66,367 blocks [+25.1%]; full-tier mean 1,142 / max 2,766 agents [+53.5%]): frame 1.74 / 2.97 ms (574 / 337 fps), GPU 1.58 / 2.15 ms (delta +0.16 / +0.13 ms GPU).
+    - `gfx_bench_5k` `gritty_lowfi` `full` `1.25x` (111,536 blocks): frame 3.56 / 4.59 ms (281 / 218 fps), GPU 2.88 / 3.75 ms (>4.4× headroom under 16.67 ms).
+    - `gfx_bench_5k` `gritty_sunbreak` / `gritty_dark_iron` tiered `1.25x`: GPU 1.59 / 2.17 ms and 1.59 / 1.99 ms.
+    - `render_bench` continuity (`gritty_lowfi` `full` `1.00x`, 108,000 blocks): frame 3.38 / 4.60 ms, GPU 2.66 / 3.77 ms (zero regression from `lod_scale` uniform).
+  - Published `turd1` validation notes, `gpc21` tables, 11 WebP verification & LOD `1.00x` vs `1.25x` comparison shots, and review sheet on dert shelf (`turd1-validation/turd1-validation.ask.json`); marked `cloth-and-folk` applied.
 
 ## Harvest
 <!-- Candidates found along the way. Finalize promotes or drops every unchecked item:
@@ -87,6 +106,7 @@ Await owner decisions on the cloth, banners & common-folk review sheet (`cloth-a
 - [ ] learning: Skipping texelFetch on distant faces (face_vis <= 0.001 && ty >= 4) recovered 0.35 ms GPU p50 on 107k-block --detail full frames (2.97 -> 2.62 ms), keeping the 16x288 GL_R8UI face atlas within +0.01/+0.04 ms of c31825b.
 - [ ] backlog: Mix client/pose.pmr's linear golden-ratio seed_byte with a 1-line xorshift when touching pose hashing, because its +56 index stride collides mod 18 in ((seed >> 4) + 5*(seed & 15)) % 18 whenever (seed & 15) >= 8.
 - [ ] learning: Gating high-frequency cloth weave/noise in BLOCK_FRAG with many nested fwidth(phys_uv) branches hurt NVIDIA Ampere occupancy (+0.43 ms GPU on 108k-block full-detail); a small number of warp-coherent dist thresholds recovered GPU p99 to 3.90 ms (+0.03 ms vs 715fb9e).
+- [ ] learning: Extending LOD cutoffs by +25% (60/160 m -> 75/200 m + 25% shader detail distance) grows full-tier agents by +44% on gfx_bench_1k and +53.5% on gfx_bench_5k (peak blocks 53,058 -> 66,367), yet adds only +0.16 ms GPU p50 (+0.13 ms GPU p99) on gpc21 (1.58 / 2.15 ms tiered; 2.88 / 3.75 ms at 111,536 full-tier blocks).
 
 ## Log
 - 2026-12-19 initialized
@@ -97,3 +117,4 @@ Await owner decisions on the cloth, banners & common-folk review sheet (`cloth-a
 - 2026-12-20 Upgraded gritty_lowfi materials per owner feedback: added Surface.Mail (4-in-1 riveted chainmail sleeves, coifs, skirts) and horse chamfrons, Cook-Torrance GGX PBR with procedural sky/horizon/ground reflection IBL, forged burnished steel & honed blade shaders, scarred shields, wool slub, scuffed leather, varied warhorse coats, normal-bumped wet mud, and gritty_sunbreak / gritty_dark_iron variants; verified 107k-block full-detail GPU bench (2.61/3.83 ms) and published before/after review sheet on the dert shelf (gritty-materials/).
 - 2026-12-20 Integrated the 18 approved weathered warrior face masks (D-C56RD5VX7RJ525IP, face-studies/integration.md) into content/render/faces.json, client/faces.pmr, client/render.pmr (shared 16x288 GL_R8UI atlas), and client/shaders.pmr (front-only paint_face replacement with ordered distance fade and distant early-out); verified pixel-for-pixel round-trip, 256-seed coverage, all active styles + oblique voxel corner + unchanged baseline, and 5,000-agent GPU delta (+0.00/+0.00 ms tiered, +0.01/+0.04 ms full), and published the 0-row vs 1-row review sheet on the dert shelf (weathered-faces/).
 - 2026-12-20 Applied weathered-faces review decisions: kept row_offset = 0 and raised the cavalry rider helmet + nasal bar above row 7 eyes; added Linen/Burlap/Straw/Skin surfaces, diagonal wool twill, stitched appliqué heraldry, belted pleats, leg puttees, 3-lappet gonfalons, two-segment tapered lance pennons, seam-continuous wind displacement, backlit banner translucency, 5 common-folk civilian archetypes (beggar, thrall, farmer, craftsman, peddler), cloth_and_folk showcase scenario, and client/scenario_test.pmr; verified 4/4 client tests, smoke + llvmpipe, and 5,000-agent GPU bench (1.09/1.79 ms tiered, 2.95/3.90 ms 108k-block full), and published cloth-and-folk review sheet on the dert shelf.
+- 2026-12-20 Applied cloth-and-folk review decisions (locked cavalry helm, cloth/banners, and 5 common-folk archetypes) and built the full-graphics +25% LOD benchmark suite: added --lod-scale override across geometric LOD tiers and shader detail cutoffs, gfx_bench_1k (1,000 agents) and gfx_bench_5k (5,000 agents) scenarios exercising all 16 Surface classes, scenario coverage test, and dev/bench-gfx.sh runner for turd1 and gpc21; measured clean gpc21 reference matrix (1.58/2.15 ms GPU at 5,000 agents +25% LOD; 0.88/1.25 ms GPU at 1,000 agents +25% LOD) and published turd1-validation review sheet on the dert shelf.
