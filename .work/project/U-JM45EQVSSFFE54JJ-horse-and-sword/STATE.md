@@ -25,7 +25,6 @@ The owner's kickoff answers are recorded as decisions (`dp find`). The code and 
 
 
 ## Next
-Awaiting the owner: M1's scope on the dert shelf's drive-calls/2026-12-20c/drive-calls.ask.json (after the decision-audit sheet 2026-12-20b); then open milestone M1 from drive-calls/2026-12-20c/m1-draft.md
 
 ## Evidence
 <!-- Proof against success_criteria: test runs, commits, measurements. -->
@@ -58,3 +57,7 @@ Awaiting the owner: M1's scope on the dert shelf's drive-calls/2026-12-20c/drive
 - 2026-12-19 drive: learnings validated (32 hold, 23 corrected) and the evaluation aligned; next the owner's M0 exit sheet
 - 2026-12-20 drive: owner kept pomar (D-IOSZ6IHYW35NDQXJ); s-evaluation closed; M0 held on the owner declaring it done and choosing M1's aim
 - 2026-12-20 drive: M0 closed on the owner's call; M1 aim chosen (first playable co-op battle), scope being drafted for approval; pomar issue #5 filed by the owner
+- 2026-12-20 M1 opened (U-KS2HU2KWGHG3G3DG): directional melee, predict-rewind-both within 200 ms at p99, fixed formations per seat, LAN-only playtest; owner's answers on sheet 2026-12-20c
+- 2026-12-20 drive: M1 opened (U-KS2HU2KWGHG3G3DG); slices 1-3 started (group A)
+- 2026-12-20 drive: M1 slice 2 (s-headless-host) merged and closed: one host tick in core/net/room.pmr, a headless server
+- 2026-12-20 drive: M1 slice 0 (s-check-hygiene) started in slice 2's slot (support, cap 1)
