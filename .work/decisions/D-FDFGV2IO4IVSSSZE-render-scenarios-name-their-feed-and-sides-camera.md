@@ -4,7 +4,7 @@ date: 2026-12-19
 read_if:
   - adding a render scenario, camera path or unit look
 refs:
-  - content/render/scenarios/render_gate.json
+  - content/render/scenarios/render_gate_crush.json
   - content/render/units.json
 ---
 

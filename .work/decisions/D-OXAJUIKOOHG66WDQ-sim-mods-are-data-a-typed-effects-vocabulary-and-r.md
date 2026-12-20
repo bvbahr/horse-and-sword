@@ -5,6 +5,8 @@ date: 2026-12-19
 read_if:
   - you are designing modding, the rule evaluator, or any scripting or UI extension point
 refs:
+  - core/cel/cel.pmr
+  - content/campaign/effects.json
 ---
 
 # D-OXAJUIKOOHG66WDQ Sim mods are data, a typed effects vocabulary and restricted CEL

@@ -13,10 +13,10 @@ refs:
 Owner's kickoff answer `first-milestone`, 2026-12-19: tech spikes.
 
 ## Decision
-The first milestone, M0, is a set of parallel tech spikes: battle scale, netcode, rules evaluator, campaign throughput, state-preserving restart and Windows. It is time-boxed to about four weeks, and the owner makes the exit call.
+The first milestone, M0, is a set of tech spikes: battle scale, netcode, rules evaluator, campaign throughput, state-preserving restart and Windows. Slices cut them differently: rules and campaign are one spike (D-QXUL6AZECWKWIQO5) and battle scale is three. It is time-boxed to about four weeks, and the owner makes the exit call.
 
 ## Why
 The biggest risks (language ecosystem, battle scale, netcode volume) are cheapest to find before any design is built on them.
 
 ## Consequences
-The spikes run in parallel within the time box, a spike may be cut if time is short, and the owner, not the agents, declares M0 done.
+Independent spikes run in parallel within the time box, in waves (D-YXRECRDVY7QL7TCF), a spike may be cut if time is short, and the owner, not the agents, declares M0 done.

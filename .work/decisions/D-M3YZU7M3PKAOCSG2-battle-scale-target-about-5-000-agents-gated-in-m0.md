@@ -5,6 +5,7 @@ date: 2026-12-19
 read_if:
   - you are sizing a battle, choosing LOD or aggregation, or setting a performance budget
 refs:
+  - content/battle/scenarios/crush.json
 supersedes:
   - D-OMKHUH23DAJ3PO62
 ---
@@ -21,4 +22,4 @@ Battles are designed for about 5,000 agents each, and M0 measures that scale aga
 2,000 was safer and 20,000+ needs aggregate simulation and GPU-driven rendering at much higher risk; 5,000 is clearly beyond the genre baseline while staying reachable with LOD.
 
 ## Consequences
-LOD tiers and formations as the unit of navigation are expected. Battle size is a host setting.
+LOD tiers and formations as the unit of navigation are expected. Battle size is set by the scenario (crush 5,000, crush_1k 1,000); B-SIMV2QWHUDVI2KM4 holds the idea of letting a server scale it.

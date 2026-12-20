@@ -15,7 +15,7 @@ Owner's kickoff answer `platform`, 2026-12-19: Linux, then Windows.
 Linux comes first. A Windows build is proven inside M0. macOS comes later.
 
 ## Why
-Windows is the main unproven risk of the provisional language, so it is tested early, while macOS can wait.
+Windows was the main unproven risk of the language while pomar was provisional, so it is tested early, while macOS can wait. M0 proved the Windows build (L-GXIFPSDTL62FGHUQ) and pomar is final (D-IOSZ6IHYW35NDQXJ); only a real Windows GPU driver is still unproven.
 
 ## Consequences
 Platform-specific code is kept minimal and Windows is built and run early, so it cannot become a late surprise.

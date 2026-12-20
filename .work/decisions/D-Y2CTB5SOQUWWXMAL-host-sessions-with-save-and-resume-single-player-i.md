@@ -5,6 +5,7 @@ date: 2026-12-19
 read_if:
   - you are changing hosting, persistence, session lifecycle or single-player startup
 refs:
+  - core/save/battle.pmr
 ---
 
 # D-Y2CTB5SOQUWWXMAL Host sessions with save and resume; single player is loopback
@@ -20,3 +21,5 @@ It fits a small player count, lets any player host, and makes a dedicated server
 
 ## Consequences
 Persistence and an absent-player policy are server features from the start, and no client-only single-player path may exist.
+
+So far only a battle can be saved (core/save/battle.pmr). Saving the whole game is B-AB6DHJDBJSFW25OC, whether a save carries a content digest is B-SC6LYDIAIAVD5UTK, and what becomes of an absent player's party is B-T6DO2KRXIZWN4KRW.
