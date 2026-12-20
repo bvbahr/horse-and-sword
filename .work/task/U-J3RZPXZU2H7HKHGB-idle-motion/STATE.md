@@ -19,15 +19,24 @@ success_criteria:
 Explore soldier and formation idle motion (breathing, head glances, weight shifts, weapon/shield fidgets, post-halt settling, and regulars vs levies) with content-driven distributions and dert video clips for owner review.
 
 ## Scope
-In: TODO
-Out: TODO
+In:
+- Content-driven soldier idle motion engine (`content/render/idle.json`, `client/idle.pmr`) wired into hierarchical posing (`client/pose.pmr`), stage tracking (`client/stage.pmr`), and CLI overrides (`client/main.pmr`).
+- Four locked-camera study scenarios and cameras (`idle_company`, `idle_closeup`, `idle_halt`, `idle_discipline`) testing distributions (frozen vs direct Simplex vs sparse cooldown-slots vs hybrid sparse + Simplex mood/wind), restraint levels (`0.6x` / `1.0x` / `1.5x`), close-up vocabulary + post-halt ripple settling, and regulars vs levies.
+- Looping 30 fps H.264 MP4 review clips + audited dert review sheet + 5,000-agent `render_bench` measurement.
+
+Out:
+- Horse idle motions (stomping, tail flicks, ear/neck fidgets, rearing) — deferred to a follow-up study.
+- Environmental cloth/foliage shader rustling — deferred to a follow-up study.
+- Any edits to `content/render/poses.json` or `client/telegraph.pmr` (owned by sibling work).
 
 ## Context & constraints
-TODO: what is already true, what must stay true, resources available.
-
+- `PILLARS.md`: content holds values (`content/render/idle.json`), code holds mechanisms (`client/idle.pmr`, `client/pose.pmr`); zero silent fallbacks.
+- `L-5REH3S6WUC66HPSC`: still limbs skip trig and far tiers (`tier > max_tier`) pay zero idle posing cost; tier-1 combined body+legs stay grounded.
+- `D-7CAS6HOYCL2TESCZ`: combat swings/guards suppress idle motion cleanly so melee telegraphs stay crisp.
+- All build outputs live under `$HAS_BUILD`; temporary PNG captures live under `/scratch/agent2/horse-and-sword/idle-motion-frames/` and are cleaned up once MP4 clips are verified.
 
 ## Next
-Build study scenarios and cameras (company distribution A/B, restraint levels, close-up motion vocabulary + post-halt settle, regulars vs levies) and capture looping 30 fps MP4 clips.
+Capture 30 fps looping MP4 clips for all four study scenarios, verify them visually, and benchmark 5,000-agent `render_bench` (`off`, `max_tier=0`, `max_tier=1`).
 
 ## Evidence
 <!-- Proof against success_criteria: test runs, commits, measurements. -->
@@ -44,3 +53,4 @@ Build study scenarios and cameras (company distribution A/B, restraint levels, c
 - 2026-12-20 initialized
 - 2026-12-20 phase initialize → execute
 - 2026-12-20 Implemented content-driven idle motion engine (client/idle.pmr, content/render/idle.json), hierarchical idle posing in client/pose.pmr, clip frame numbering in client/stage.pmr, and idle part tags on soldier bodies; mise run check passed (39 core + 24 client tests).
+- 2026-12-20 Added and visually framed four locked-camera study scenarios (idle_company, idle_closeup, idle_halt, idle_discipline) with full scenario test coverage.
