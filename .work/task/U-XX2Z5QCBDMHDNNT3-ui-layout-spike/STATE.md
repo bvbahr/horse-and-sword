@@ -1,0 +1,54 @@
+---
+phase: execute
+parent: U-JM45EQVSSFFE54JJ
+owner:
+  - BR
+  - agy
+created: 2026-12-20
+success_criteria:
+  - Pure Pomar 2-pass flex layout engine (client/ui/layout.pmr) supports Fixed/Fit/Grow/Percent sizing, Clay water-filling grow and shrink, mid-pass text wrapping, alignment, borders with between-children dividers, scrollable clipped containers, floating z-indexed anchored overlays, and pointer hit-testing/click state with zero GL dependencies.
+  - Comprehensive CPU unit tests (client/ui/layout_test.pmr) verify every layout, wrapping, floating, scrolling, and interaction invariant under mise run check.
+  - Batched OpenGL 3.3 2D UI renderer (client/ui/draw.pmr) renders SDF rounded rectangles, borders, crisp bitmap font atlas text, custom medieval widgets, and nested scissor clips after post-processing without breaking existing rendering or performance.
+  - Interactive medieval UI spike demos (--ui-spike) render cleanly over the 3D world across 1920x1080, 1280x720, and 800x600 and are presented for owner review on a dert sheet.
+---
+
+# task/ui-layout-spike
+
+## Purpose
+Spike a Pomar-native Clay-inspired 2-pass flexbox UI layout engine, batched OpenGL 3.3 2D renderer, and interactive medieval UI demos.
+
+## Scope
+In:
+- Pure Pomar 2-pass Clay-inspired flexbox layout engine (`client/ui/layout.pmr`) with zero GL/SDL dependencies: `Fixed`/`Fit`/`Grow`/`Percent` sizing, iterative water-filling grow and water-draining shrink, mid-pass word/newline text wrapping, alignment, borders with `between_children` dividers, scrollable clipped containers, z-indexed anchored floating overlays with viewport clamping and pointer capture, and immediate-mode hit-testing (`hovered`/`pressed`/`clicked`/wheel scroll).
+- Comprehensive CPU unit test suite (`client/ui/layout_test.pmr`) running under `mise run check`.
+- Batched OpenGL 3.3 2D UI renderer (`client/ui/draw.pmr`) using instanced SDF quads for rounded rectangles, borders, crisp bitmap font atlas text (reusing `card::Font` / `font.json`), custom medieval widget callbacks, and nested scissor stacks.
+- Optional `--ui-spike <battle_hud|settlement|roster|cycle>` demo driver (`client/ui/demo.pmr`) overlaid cleanly after post-processing, with interactive mouse/scroll support in Play mode and deterministic scripted states in `--shots`/`--bench`, rendered across 1920x1080, 1280x720, and 800x600 on a dert review sheet.
+
+Out:
+- Replacing the existing controls card, prompt, or crosshair (keep current behaviour 100% untouched when `--ui-spike` is omitted).
+- TrueType font rasterizer (`stb_truetype`), text-input IME/editing, or full Nuklear widget catalogue (design `measure_text` and `Custom` hooks so those drop in cleanly later).
+- Campaign/battle gameplay logic changes or network protocol changes.
+
+## Context & constraints
+- `D-IOSZ6IHYW35NDQXJ`: Pomar is the game's language; writing the UI engine directly in Pomar avoids C/C++ glue, leverages Pomar arenas (zero-free per-frame scratch + persistent UI state arena), and fits `D-OXAJUIKOOHG66WDQ` (future player UI mods) cleanly.
+- `L-SRB5OQJZGYQRVMMU`: 2D UI renders after the 3D post-process pass directly onto framebuffer `0` so colours stay exact without tonemapping/grading distortion.
+- `client/stage.pmr` already polls SDL3 mouse position/buttons/scroll and draws 2D overlays (`sights`, `card`, `prompt`) right after `renderer.draw` and before `Shots` `gl::read_rgb` and `sdl3::swap`.
+- Must stay compliant with `pomar check . --deny-warnings`, `pomar fmt --check .`, `toolchain/check-line-starts.sh` (no lines starting with `-` or `&`), and `reuse lint`.
+
+## Next
+Implement the pure Pomar 2-pass Clay-inspired flex layout engine (`client/ui/layout.pmr`) and its CPU unit test suite (`client/ui/layout_test.pmr`).
+
+## Evidence
+<!-- Proof against success_criteria: test runs, commits, measurements. -->
+
+## Harvest
+<!-- Candidates found along the way. Finalize promotes or drops every unchecked item:
+     - [ ] decision: …   → record decision
+     - [ ] learning: …   → record learning
+     - [ ] backlog: …    → record backlog
+     - [ ] process: …    → retrospective (change the process, or drop it)
+-->
+
+## Log
+- 2026-12-20 initialized
+- 2026-12-20 phase initialize → execute
