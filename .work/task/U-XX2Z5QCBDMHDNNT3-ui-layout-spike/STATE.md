@@ -36,12 +36,17 @@ Out:
 - Must stay compliant with `pomar check . --deny-warnings`, `pomar fmt --check .`, `toolchain/check-line-starts.sh` (no lines starting with `-` or `&`), and `reuse lint`.
 
 ## Next
-Build release client, run smoke & benchmark comparisons on RTX 3080 Ti, render & visually inspect multi-resolution screenshots across 1920x1080, 1280x720, and 800x600, polish any visual issues, and publish a dert review sheet.
+Await owner review on dert sheet `http://10.11.1.21:8766/_/s/rkdcnsbmio` (`ui-layout-spike`), then apply feedback and decide merge/next widget priorities.
 
 ## Evidence
 - `client/ui/layout.pmr` & `client/ui/layout_test.pmr`: pure Pomar 2-pass Clay-inspired flex layout engine (zero GL/SDL deps) with 9 CPU test suites covering Fixed/Fit/Grow/Percent sizing, water-filling grow & water-draining shrink, mid-pass word/newline text wrapping, alignment, outer borders + `between_children` dividers, vertical scroll clipping & wheel clamping, floating z-order/anchoring/clamping/pointer-capture, hover/press/click + clipped hit rejection, and 1920x1080/1280x720/800x600 responsiveness. All 35 core + 28 client tests pass under `mise run check` (`--deny-warnings`, `pomar fmt`, `reuse lint`, `dp check`).
 - `client/ui/draw.pmr` & `client/card.pmr`: batched OpenGL 3.3 instanced quad renderer (`UiRenderer`) packing `card::Font` into a `GL_RED8` glyph atlas, rendering SDF rounded rectangles, independent-edge borders, crisp pixel-snapped text with drop shadows, bevelled medieval bars, nested scissor clips, and `Custom` widget callbacks directly onto framebuffer 0.
-- `client/ui/demo.pmr`, `client/stage.pmr`, `client/main.pmr`: three interactive medieval UI demos (`battle_hud`, `settlement`, `roster`, plus `cycle`) wired behind `--ui-spike`, rendering after 3D post-processing without altering default behaviour when omitted.
+- `client/ui/demo.pmr`, `client/stage.pmr`, `client/main.pmr`: three interactive medieval UI demos (`battle_hud`, `settlement`, `roster`, plus `cycle`) wired behind `--ui-spike`, rendering after 3D post-processing without altering default behaviour when omitted; verified full `mise run smoke` pass (111.4s).
+- Offscreen RTX 3080 Ti benchmarks (`1920x1080`, `gritty_lowfi`, release build):
+  - `battle_hud` on `render_bench` (5,000 agents, 3,841 frames): layout avg `22.4 us`, draw avg `28.6 us` (`~0.051 ms` total UI cost; `1,507 fps` p50).
+  - `settlement` on `building_grammar` (2,161 frames): layout avg `63.9 us`, draw avg `55.6 us` (`~0.120 ms` total UI cost; `1,424 fps` p50).
+  - `roster` on `art_showcase` (1,270 agents, 961 frames): layout avg `39.4 us`, draw avg `39.7 us` (`~0.079 ms` total UI cost; `634 fps` p50).
+- Visually verified all 9 renders (`battle_hud`, `settlement`, `roster` x `1920x1080`, `1280x720`, `800x600`) and published dert review sheet: `http://10.11.1.21:8766/_/s/rkdcnsbmio` (shelf commit `37498f5`).
 
 ## Harvest
 <!-- Candidates found along the way. Finalize promotes or drops every unchecked item:
@@ -57,3 +62,4 @@ Build release client, run smoke & benchmark comparisons on RTX 3080 Ti, render &
 - 2026-12-20 landed pure Pomar Clay layout engine and 9 CPU unit test suites (`client/ui/layout.pmr`, `client/ui/layout_test.pmr`)
 - 2026-12-20 landed batched OpenGL 3.3 UI renderer and font atlas (`client/ui/draw.pmr`, `client/card.pmr`)
 - 2026-12-20 landed interactive medieval UI spike demos (`battle_hud`, `settlement`, `roster`, `cycle`) and `--ui-spike` CLI flag (`client/ui/demo.pmr`, `client/stage.pmr`, `client/main.pmr`)
+- 2026-12-20 polished multi-resolution demo layouts across 1920x1080/1280x720/800x600, verified smoke & RTX 3080 Ti benchmarks (22–64 us layout, 29–56 us draw), and published dert review sheet (`http://10.11.1.21:8766/_/s/rkdcnsbmio`)
