@@ -22,7 +22,7 @@ An isolated shelf experiment, not a production campaign implementation, M1 scope
 Owner confirmed 20 × 20 km for the study. Distinguish terrain sampling, physical distance and travel time. Use the same initial conditions across scenarios. Keep outputs off the game branch.
 
 ## Next
-Await bargain sheet on the next experiment. Woodland access is spatial but not depleted; buyer labour remains fixed.
+Await choice sheet: independent planning, transport, founding or synthesis. Extra domestic labour currently depends on receiving an offer.
 
 ## Evidence
 <!-- Proof against success_criteria: test runs, commits, measurements. -->
@@ -37,6 +37,8 @@ Await bargain sheet on the next experiment. Woodland access is spatial but not d
 - Shelf ca23a2a: five policies × three stocking targets × 100 valleys. Checked daily food and fuel balances. Seven-day stocks left no extra orders; three-day stocks led to 5,356 trades, falling to 2,460 with a gathering-cost floor and 4,181.86 fewer unmet rations. Validated review sheet.
 - Owner chose bilateral bargaining and suggested geographic access to timber alongside fertility.
 - Shelf bb21817: inspected terrain and deals on seed 74. Replayed 100 terrains under 10 conditions; mapped bilateral fixed vs midpoint at three-day stocks yielded 618 vs 1,877 exchanges. Confirmed prior baseline, price limits and stock conservation. D can buy but cannot flex domestic labour.
+- Owner chose make versus buy. Treat resource abundance as a working simplification, not a ruling; retain geographic access and finite labour.
+- Shelf 527f611: replayed 100 terrains under five choice rules and two stocking targets. D bought 74 / 0 / 26 loads at baseline, with local cutting, and with strict revised offers. Verified inventories, price bounds and labour charges. Review sheet checked.
 
 ## Harvest
 <!-- Candidates found along the way. Finalize promotes or drops every unchecked item:
