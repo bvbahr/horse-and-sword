@@ -1,10 +1,9 @@
 ---
-phase: execute
+phase: finalize
 parent: U-YYHEYD4N4Z4PVPFX
 owner:
   - BR
   - claude
-awaiting: owner
 created: 2026-12-20
 success_criteria:
   - A blow's wind-up and strike, and a held guard, show in the posed body of the agent making them, per direction, from the melee state the client already receives; the poses are content
@@ -27,7 +26,6 @@ Melee is directional with a wind-up (D-FS6BUG4M7H6CJYBH); the client receives ea
 
 
 ## Next
-Waits on the owner's look call: drive-calls/2026-12-20n-blow-poses (reviewed; http link given 2026-12-20). The render gate's two voided benches are rerun on main after s-banners-avatars merges.
 
 ## Evidence
 <!-- Proof against success_criteria: test runs, commits, measurements. -->
@@ -39,6 +37,7 @@ Waits on the owner's look call: drive-calls/2026-12-20n-blow-poses (reviewed; ht
 
 - smoke, net:hash (1 and 4 threads agree, tick 1200 0x7c60637af4c8a0b1) and save:resume (300 of 300 ticks, saves the same 1964200 bytes) pass at 5917169.
 - Merged as 36da6b8 after an Opus review (three medium: strike after the landing, posing cost on far tiers, no tests), one fix round (2b6d27a) and a verification that found all fixed (two lows to the backlog). check, smoke, net:hash, save:resume pass on the merged main (hash 0x7c60637af4c8a0b1 at tick 1200, 1 and 4 threads; 300 of 300 resume ticks). Render gate at 2b6d27a: follow, full and crush within; render-tiered and render-gate voided as noisy (load rose to 9-13), to be rerun on main with the banners.
+- The owner's look call, drive-calls/2026-12-20n-blow-poses: close: guards, too telegraphed, keep the shield's face within about 15 to 20 degrees of the front (high and low positions may stay), and a spear should thrust high (overarm) and low (underarm); crowd: remove the bars and improve how the bodies read in later rounds. Both went into s-chop-thrust's item B-JCYXGGWCA23QXQ27; couched lances and braced pikes to B-3G3MYWJ3FFC35SHS. The render gate's render-tiered bench voids on every run (B-2LJRAY4TEP5LX45A); the benches that yield a verdict were within on gpc21.
 
 ## Harvest
 <!-- Candidates found along the way. Finalize promotes or drops every unchecked item:
@@ -63,3 +62,5 @@ Waits on the owner's look call: drive-calls/2026-12-20n-blow-poses (reviewed; ht
 - 2026-12-20 poses as content (content/render/poses.json, client/poses.pmr): rigs of limbs (arm, weapon on arm, shield) per body, wind-up, strike and guard turns per melee direction; blocks name their limb in bodies.json; the served melee state (blow, wound, time since landing, guard) drives them in client/pose.pmr; sword chops, spear and lance thrusts
 - 2026-12-20 review fixes: the strike ends on the landing tick (strike_share), far tiers with no limb blocks pose still, held poses keep their spins from load, empty ids refused, tests for poses and placing
 - 2026-12-20 posing cost paired against the base, render gate (follow, full, crush within; tiered and gate voided as noisy), shots at the new timing
+- 2026-12-20 phase execute → finalize
+- 2026-12-20 owner's look call applied to s-chop-thrust's item

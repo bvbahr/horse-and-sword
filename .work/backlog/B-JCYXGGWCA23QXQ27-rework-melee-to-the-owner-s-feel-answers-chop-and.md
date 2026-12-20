@@ -13,6 +13,8 @@ The owner played the co-op battle and stopped none of the 19 blows aimed at thei
 - A blow winds up 300 ms; a guard drops when its input is let go
 - The wind-up, the guard and the blow read from the fighters' bodies (raised blade, levelled point, raised shield), replacing the placeholder bars and plates
 - The kill pace is tunable content, with room for equipment and skill (veterancy) to change it later
+- A guard stays within plausible, realistic bounds: the shield's face stays within about 20 degrees of the front, the high and low guards keeping today's positions
+- A spear thrusts high (overarm) or low (underarm), aimed by the same looking up or down
 - The owner has played it and called it acceptable, or said what to change
 
 ## Notes
@@ -28,3 +30,5 @@ The owner's answers on drive-calls/2026-12-20-melee-feel:
 Supersedes at its finalize D-3U5QR3BGKJDHHMYP (arrow-key guards) and D-WOWQJTKSWEBSLYAT (sides named from the target), both proposed; and B-FLYSVD3V4VUADDBX's three-key guard fallback goes with the arrow keys.
 Depends on the camera's free look (it aims by the view's pitch) and on the art branch for the bodies.
 - The owner on drive-calls/2026-12-20h-after-m1 (chop-thrust-weights): soldiers see the guard they face and, by a chance, strike the open side (read-guard); no per-weapon mix. Guard countermeasures are later (B below).
+- The owner on drive-calls/2026-12-20n-blow-poses (close: guards): "the guards are a bit too telegraphing. I think we should try to make it a bit more within plausibly realistic parameters - and as for the UP and DOWN blocking positions, the positions might be OK, but the angle of the shield is off. I'd say that we should try to keep the face of the shield within ~15 or maybe 20 degrees of FRONT. But it does remind me to say: A thrusting spear should allow for a high thrust and a low thrust (really IRL, it's under arm vs over arm thrust)". That a spear's two blows are aimed like the chop and the thrust (up for overarm, down for underarm) is the lead's reading, to confirm on this unit's look sheet.
+- The owner on the same sheet (crowd): "I think we can remove the indicators and we'll iteratively improve on how well they read". So the bars go with this work, with no condition that the bodies read in a crowd first; readability is improved in later rounds.
