@@ -4,6 +4,7 @@ parent: U-YYHEYD4N4Z4PVPFX
 owner:
   - BR
   - claude
+awaiting: owner
 created: 2026-12-20
 success_criteria:
   - After the avatar falls the player chooses, by a key the controls card names, between taking over a soldier (as now) and a free camera; they can switch later
@@ -26,6 +27,7 @@ The sim hands a fallen avatar's player a soldier after `take_over_ticks` (D-RB4T
 
 
 ## Next
+Held on the owner's feel call on a real display (criterion 4): after a fall the camera flies at once, F4 takes the next soldier once the cooldown the prompt counts has run and gives it back, F3 held frees the cursor. The last Harvest line (free camera speed, keys, the pause) is answered by the same play.
 
 ## Evidence
 <!-- Proof against success_criteria: test runs, commits, measurements. -->
@@ -46,13 +48,14 @@ The sim hands a fallen avatar's player a soldier after `take_over_ticks` (D-RB4T
      - [ ] backlog: …    → record backlog
      - [ ] process: …    → retrospective (change the process, or drop it)
 -->
-- [ ] decision: the choice lives host-side as a per-player `watching` stance carried by every command (a state, so loss-tolerant; numbered by its own count of the player's changes of mind (`uplink::Stance.number`), so a reordered older command cannot decide, whatever input number it shares with a newer one). A client-only choice was rejected: the sim would still give the player a soldier, who stands idle under their name. Protocol and save format versions are 6.
-- [ ] decision: `watching` is kept in `Inputs` (saved) not in the world's players: it is input, like the steer, and the world is advanced from it each tick.
-- [ ] decision: a player who watches while holding a soldier releases it to the AI and is the fallen avatar again (`Player.body`); leaving a soldier restarts the take-over delay (the clock runs while the player flies, so switching back after it has run takes a soldier at once), so the toggle cannot be used to hop between soldiers instantly.
-- [ ] learning: a soldier taken over late in a melee often dies within seconds, so a scripted give-up must come soon after the take-over to exercise the release.
+- [x] decision (D-A77VNO3LBZW6OKDP): the choice lives host-side as a per-player `watching` stance carried by every command (a state, so loss-tolerant; numbered by its own count of the player's changes of mind (`uplink::Stance.number`), so a reordered older command cannot decide, whatever input number it shares with a newer one). A client-only choice was rejected: the sim would still give the player a soldier, who stands idle under their name. Protocol and save format versions are 6.
+- [x] decision (D-A77VNO3LBZW6OKDP): `watching` is kept in `Inputs` (saved) not in the world's players: it is input, like the steer, and the world is advanced from it each tick.
+- [x] decision (D-PQ6D7VC7AEH45S56): a player who watches while holding a soldier releases it to the AI and is the fallen avatar again (`Player.body`); leaving a soldier restarts the take-over delay (the clock runs while the player flies, so switching back after it has run takes a soldier at once), so the toggle cannot be used to hop between soldiers instantly.
+- [x] learning (L-RCTGY2O7TGMZAWRW): a soldier taken over late in a melee often dies within seconds, so a scripted give-up must come soon after the take-over to exercise the release.
 - [ ] backlog: the free camera's speed and keys, and the 4 s pause after switching back, are the owner's feel call.
 
 ## Log
 - 2026-12-20 initialized
 - 2026-12-20 phase initialize → execute
 - 2026-12-20 free camera, host-side watching stance, smoke scenario, tests
+- 2026-12-20 t-free-camera-first merged (a9de079) and closed; harvest recorded; held on the owner's feel call

@@ -86,3 +86,4 @@ The owner's kickoff answers are recorded as decisions (`dp find`). The code and 
 - 2026-12-20 drive: paced gate and art check closed (M2 step 1 done); fall prompt merged and on the owner's sheet; started s-banners-avatars (step 3) and s-blow-poses (step 4); markers' look asked on drive-calls/2026-12-20m-art-markers
 - 2026-12-20 drive: merged s-blow-poses (M2 step 4), held on the owner's poses sheet; closed t-fall-prompt and started t-free-camera-first (F4 toggles) from the owner's answers; s-banners-avatars in its fix round; backlogged banners with effects (B-BSRBWJG3QEZKZD6I)
 - 2026-12-20 drive: merged s-banners-avatars (046432d, M2 step 3 looks) and held it on the owner's banners sheet; t-free-camera-first in review
+- 2026-12-20 drive: merged t-free-camera-first with the owner's wording and F3 point key (s-spectate, M2), closed it; s-spectate held on the owner's feel call
