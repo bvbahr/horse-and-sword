@@ -5,14 +5,25 @@ import "std/math32"
 import "std/vecmath"
 import "./battle_view"
 import "./bodies"
+import "./faces"
 import "./look"
 import "./sides"
+import "./terrain"
 
 // One block placed in the world, as the GPU reads it: a 3x4 matrix in rows that takes the unit cube about the
-// origin to the block, and its colour as RGB bytes with the agent's tint in the fourth.
+// origin to the block, its colour as RGB bytes with the agent's tint in the fourth, a metadata word packing
+// surface class (byte 0), agent seed (byte 1), side index or face tile index for Face/Hair surfaces (byte 2),
+// and part index (byte 3), plus the terrain height under the agent so shaders get height-above-ground without
+// recomputing the heightfield per vertex.
+// Metadata word for synthetic UI marker blocks (selection plates, order flags, avatar marks, melee telegraphs):
+// surface 17 (unlit marker path in client/shaders.pmr) and distinct outline part id 255.
+pub let MARK_META: u32 = 0xFF000011
+
 pub struct Instance {
-    pub rows:   [12]f32,
-    pub colour: u32,
+    pub rows:     [12]f32,
+    pub colour:   u32,
+    pub meta:     u32,
+    pub ground_y: f32,
 }
 
 // Whether agents take the form of their distance's tier, or all the nearest form: how a bench measures what the
@@ -29,6 +40,7 @@ pub struct Posed {
 // A block as posing reads it.
 struct Part {
     colour:    int,
+    surface:   u32,
     size:      vecmath::Vec3,
     pivot:     vecmath::Vec3,   // from the body's origin
     centre:    vecmath::Vec3,
@@ -40,12 +52,13 @@ struct Part {
     rest_sin:  f32,
 }
 
-// A body carried by a kind, at one tier: where it rides, its gait and the blocks of its form.
+// A body carried by a kind, at one tier: where it rides, its gait, its resolved face pool, and the blocks of its form.
 struct Carried {
     offset:        vecmath::Vec3,
     radians_per_m: f32,   // gait phase per metre walked; 0 for a body carried still
     gait_per_mps:  f32,   // the fraction of full gait one m/s gives
     bob_m:         f32,
+    face_pool:     Array[u8],
     parts:         Array[Part],
 }
 
@@ -58,7 +71,7 @@ pub struct Rig {
     pub most_blocks: int,                     // the most blocks one agent takes, at the nearest tier
 }
 
-pub fn Rig.build(allocator: *mut mem::Allocator, shapes: *bodies::Bodies, seen: *look::Look, painted: []sides::Side) -> Rig {
+pub fn Rig.build(allocator: *mut mem::Allocator, shapes: *bodies::Bodies, seen: *look::Look, painted: []sides::Side, atlas: *faces::Faces) -> Rig {
     let tiers = seen.tiers.len()
     let mut carried = Array[Array[Carried]].with_cap(mut allocator, shapes.kinds.len() * tiers)
     let mut most    = 0
@@ -67,11 +80,19 @@ pub fn Rig.build(allocator: *mut mem::Allocator, shapes: *bodies::Bodies, seen: 
             let mut bodies_carried = Array[Carried].with_cap(mut allocator, kind.mounts.len())
             let mut blocks         = 0
             for mount in kind.mounts {
-                let body               = shapes.bodies[mount.body]
-                let form               = body.forms[tier]
+                let body      = shapes.bodies[mount.body]
+                let form      = body.forms[tier]
+                let face_pool = if body.face_groups.len() > 0 {
+                    faces::resolve_groups(atlas, mut allocator, body.face_groups) orelse {
+                        panic("body ${body.id} references unknown face group")
+                    }
+                } else {
+                    Array[u8].with_cap(mut allocator, 0)
+                }
                 let parts: Array[Part] = form.blocks.iter().map_into_array(mut allocator, { block =>
                     Part(
                         colour    = block.colour,
+                        surface   = bodies::surface_code(block.surface),
                         size      = block.size,
                         pivot     = block.pivot,
                         centre    = block.centre,
@@ -89,6 +110,7 @@ pub fn Rig.build(allocator: *mut mem::Allocator, shapes: *bodies::Bodies, seen: 
                     radians_per_m = if mount.walks then math32::TAU / body.stride_m else 0.0,
                     gait_per_mps  = 1.0 / body.full_gait_mps,
                     bob_m         = if mount.walks then body.bob_m else 0.0,
+                    face_pool     = face_pool,
                     parts         = parts,
                 ))
             }
@@ -119,21 +141,28 @@ pub fn Rig.build(allocator: *mut mem::Allocator, shapes: *bodies::Bodies, seen: 
 // Places the blocks of every agent but the `unseen` one into `out` from its start, and says how many it placed in each
 // tier.
 // panics: out holds fewer than most_blocks for each agent
-pub fn pose(rig: *Rig, agents: []battle_view::AgentView, unseen: ?int, eye: vecmath::Vec3, detail: Detail, mut out: []mut Instance) -> Posed {
+pub fn pose(rig: *Rig, agents: []battle_view::AgentView, unseen: ?int, eye: vecmath::Vec3, detail: Detail, ground: *terrain::Terrain, mut out: []mut Instance) -> Posed {
     let mut posed = Posed(
         blocks          = 0,
         agents_per_tier = [look::TIERS_MOST]int(fill = 0),
         blocks_per_tier = [look::TIERS_MOST]int(fill = 0),
     )
+    let face_code = bodies::surface_code(bodies::Surface.Face)
+    let hair_code = bodies::surface_code(bodies::Surface.Hair)
     for index, agent in agents {
         if unseen == some(index) {
             continue
         }
-        let tier        = if detail == Detail.Full then 0 else rig.tier_of(agent, eye)
-        let tint        = #cast(u32, wrapping_mul(#cast(u64, index), 0x9E3779B97F4A7C15) >> 56) << 24
+        let ground_y    = terrain::height_at(ground, agent.x, agent.z)
+        let tier        = if detail == Detail.Full then 0 else rig.tier_of(agent, ground_y, eye)
+        let hash        = faces::mix_agent_hash(index)
+        let tint        = #cast(u32, hash >> 56) << 24
+        let seed_byte   = #cast(u32, (hash >> 48) & 0xFF) << 8
+        let side_byte   = (#cast(u32, agent.side) & 0xFF) << 16
         let heading_cos = cos(agent.heading)
         let heading_sin = sin(agent.heading)
         let first       = posed.blocks
+        let mut part_id: u32 = 1
         for body in rig.carried[(agent.kind * rig.tiers) + tier] {
             let phase   = agent.travelled_m * body.radians_per_m
             let gait    = min(agent.speed_mps * body.gait_per_mps, 1.0)
@@ -141,9 +170,14 @@ pub fn pose(rig: *Rig, agents: []battle_view::AgentView, unseen: ?int, eye: vecm
             let phase_c = cos(phase)
             let origin  = vecmath::Vec3(
                 agent.x + (heading_cos * body.offset.x) + (heading_sin * body.offset.z),
-                body.offset.y + (body.bob_m * gait * abs(phase_s)),
+                ground_y + body.offset.y + (body.bob_m * gait * abs(phase_s)),
                 agent.z - (heading_sin * body.offset.x) + (heading_cos * body.offset.z),
             )
+            let face_byte = if body.face_pool.len() > 0 {
+                u32(faces::pick_tile(body.face_pool, hash)) << 16
+            } else {
+                side_byte
+            }
             for part in body.parts {
                 let turn = if part.swing == 0.0 {
                     struct(c = part.rest_cos, s = part.rest_sin)
@@ -151,9 +185,14 @@ pub fn pose(rig: *Rig, agents: []battle_view::AgentView, unseen: ?int, eye: vecm
                     let swung = part.tilt + (part.swing * gait * ((phase_s * part.swing_cos) + (phase_c * part.swing_sin)))
                     struct(c = cos(swung), s = sin(swung))
                 }
-                let colour            = rig.palettes[(agent.side * rig.colours) + part.colour] | tint
-                set out[posed.blocks] = place(origin, heading_cos, heading_sin, turn.c, turn.s, part, colour)
+                let colour = rig.palettes[(agent.side * rig.colours) + part.colour] | tint
+                // Mix agent hash into part_id so adjacent agents also separate cleanly in screen-space outline passes.
+                let id_byte           = (((#cast(u32, (hash >> 40) & 0xFF) * 31) + part_id) & 0xFF) << 24
+                let slot_byte = if part.surface == face_code or part.surface == hair_code then face_byte else side_byte
+                let meta              = (part.surface & 0xFF) | seed_byte | slot_byte | id_byte
+                set out[posed.blocks] = place(origin, heading_cos, heading_sin, turn.c, turn.s, part, colour, meta, ground_y)
                 set posed.blocks += 1
+                set part_id      += 1
             }
         }
         set posed.agents_per_tier[tier] += 1
@@ -163,10 +202,11 @@ pub fn pose(rig: *Rig, agents: []battle_view::AgentView, unseen: ?int, eye: vecm
 }
 
 // The tier whose reach takes in an agent `agent` from `eye`, or the last.
-fn tier_of(rig: *Rig, agent: battle_view::AgentView, eye: vecmath::Vec3) -> int {
+fn tier_of(rig: *Rig, agent: battle_view::AgentView, ground_y: f32, eye: vecmath::Vec3) -> int {
     let dx       = agent.x - eye.x
+    let dy       = ground_y - eye.y
     let dz       = agent.z - eye.z
-    let distance = (dx * dx) + (eye.y * eye.y) + (dz * dz)
+    let distance = (dx * dx) + (dy * dy) + (dz * dz)
     for tier, until in rig.until_sq {
         if distance < until then return tier
     }
@@ -176,7 +216,7 @@ fn tier_of(rig: *Rig, agent: battle_view::AgentView, eye: vecmath::Vec3) -> int 
 // The block `part` of a body at `origin`, turned to the heading (its cosine and sine) and swung by the turn
 // about the body's sideways axis (its cosine and sine). The matrix is yaw * pitch * scale, and the block's
 // place is the origin plus the yawed pivot plus the yawed, pitched centre.
-fn place(origin: vecmath::Vec3, hc: f32, hs: f32, tc: f32, ts: f32, part: Part, colour: u32) -> Instance {
+fn place(origin: vecmath::Vec3, hc: f32, hs: f32, tc: f32, ts: f32, part: Part, colour: u32, meta: u32, ground_y: f32) -> Instance {
     // yaw * pitch, row by row
     let m00    = hc
     let m01    = hs * ts
@@ -198,7 +238,9 @@ fn place(origin: vecmath::Vec3, hc: f32, hs: f32, tc: f32, ts: f32, part: Part, 
             0.0, m11 * size.y, m12 * size.z, y,
             m20 * size.x, m21 * size.y, m22 * size.z, z,
         ],
-        colour = colour,
+        colour   = colour,
+        meta     = meta,
+        ground_y = ground_y,
     )
 }
 
