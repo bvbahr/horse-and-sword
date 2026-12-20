@@ -1,5 +1,5 @@
 ---
-phase: execute
+phase: finalize
 parent: U-JM45EQVSSFFE54JJ
 owner:
   - BR
@@ -28,7 +28,7 @@ Out: Merging into `main` or modifying the M0 spike checkout; gameplay simulation
 
 
 ## Next
-Await owner review and answers on the `terrain-and-foliage` dert review sheet (rolling hills & valley relief, medieval cart road & countryside biomes, upgraded trees/foliage/boulders + birch/bushes/stumps/dry-stone walls/fences, and next direction).
+Finalize and close `U-XQVNQ6E2ZMCRBYGI` on branch `art-style-sketches` with all durable decisions, learnings, and follow-up backlog items harvested; preserve branch `art-style-sketches` (`gpc21:/scratch/agent2/horse-and-sword/art-styles`) for future soldier-variety / inventory-item polish and post-M0 integration.
 
 ## Evidence
 - `mise run check` on `83cee73`: `pomar check . --deny-warnings`, `pomar test core` (11/11), `pomar fmt --check`, `reuse lint`, `shellcheck`, and `dp check` all passed (exit 0).
@@ -113,6 +113,9 @@ Await owner review and answers on the `terrain-and-foliage` dert review sheet (r
     - `terrain_showcase` `gritty_lowfi` tiered (407 agents, all 8 prop kinds, peak 6,454 blocks): frame 0.66 / 1.23 ms (1,516 / 814 fps), GPU **0.73 / 1.00 ms** (2.5× faster than pre-optimization `1.85 / 2.19 ms`).
     - `gfx_bench_5k` `gritty_lowfi` tiered (`1215 MHz` P0, peak 66,311 blocks): frame 1.85 / 4.01 ms (540 / 250 fps), GPU **2.05 / 2.92 ms** (whole army in view: 0.85 / 1.86 ms frame, 1.10 / 1.14 ms GPU; >5.7× headroom under 16.67 ms).
   - Published matched before/after sliders (`gfx_bench_1k`, `gfx_bench_5k`, `art_showcase`), all 6 `terrain_showcase` angles, weather presets (`gritty_sunbreak`, `gritty_dark_iron`), flat `baseline` check, and review sheet on dert shelf (`terrain-and-foliage/terrain-and-foliage.ask.json`).
+- Applied `terrain-and-foliage` owner answers (`lock-relief-as-is`, `lock-ground-and-road`, `lock-foliage-and-props`, `wrap-art-sketches`):
+  - Gated standing cart-road rainwater puddles in `client/shaders.pmr` (`GROUND_FRAG`) on recent rain (`wetness > 0.50` via `smoothstep(0.50, 0.78, wetness)`), lowered dry presets (`gritty_lowfi.json` `wetness: 0.25`, `gritty_sunbreak.json` `wetness: 0.0`), and kept standing storm puddles on `gritty_dark_iron.json` (`wetness: 0.95`).
+  - Visually verified dry puddle-free cart roads on `gritty_lowfi` and `gritty_sunbreak` vs standing puddles on `gritty_dark_iron`; `mise run check`, `pomar test client --deny-warnings` (6/6), and `mise run smoke` all passed (exit 0).
 
 ## Harvest
 <!-- Candidates found along the way. Finalize promotes or drops every unchecked item:
@@ -121,16 +124,18 @@ Await owner review and answers on the `terrain-and-foliage` dert review sheet (r
      - [ ] backlog: …    → record backlog
      - [ ] process: …    → retrospective (change the process, or drop it)
 -->
-- [ ] learning: 96,000 rigid blocks (all 5,000 agents in nearest tier) with 2048² 9-tap PCF shadows, 4× MSAA MRT G-buffer, procedural faces/heraldry/materials, and screen-space ink outlines finish in 3.2–3.8 ms GPU p99 on gpc21, leaving >4× headroom under 60 fps.
-- [x] backlog: Check chosen art style on turd1 (Intel Iris Xe, 1,000 agents) before promoting post-M0 style rendering to main. (Verified on `f44c248`: `gritty_lowfi` holds 89 / 63 fps on `gfx_bench_1k` and 98 / 66 fps on live-sim `crush_1k` at `75 / 200 m` LOD, and 76 / 60 fps even with all 1,000 agents in full tier.)
-- [ ] learning: On turd1 (Intel Iris Xe TGL GT2, 1916x1041, 4x MSAA), the full 16-surface gritty_lowfi stack at 1,000 agents runs at 9.37/14.22 ms GPU (103/69 fps) at 60/160 m LOD and 10.81/15.70 ms GPU (89/63 fps) at 75/200 m LOD (+1.44/+1.48 ms GPU for +44% full-tier agents), holding >=60 fps even at p99 across gfx_bench_1k (tiered & full) and live-sim crush_1k.
-- [ ] backlog: Chunk uplink acks in client/served.pmr on main too (when a slow frame such as debug llvmpipe smoke queues >255 snapshot acks, uplink::encode panics in put_u8 unless acks are split per datagram).
-- [ ] decision: Keep default clear-sky presets on horizon-only fog (240 -> 1300 m) and make weather/haze orthogonal to visual styles via per-preset plausible haze ranges (rather than permanently baking heavy mist into gritty_lowfi).
-- [ ] learning: Skipping texelFetch on distant faces (face_vis <= 0.001 && ty >= 4) recovered 0.35 ms GPU p50 on 107k-block --detail full frames (2.97 -> 2.62 ms), keeping the 16x288 GL_R8UI face atlas within +0.01/+0.04 ms of c31825b.
-- [ ] backlog: Mix client/pose.pmr's linear golden-ratio seed_byte with a 1-line xorshift when touching pose hashing, because its +56 index stride collides mod 18 in ((seed >> 4) + 5*(seed & 15)) % 18 whenever (seed & 15) >= 8.
-- [ ] learning: Gating high-frequency cloth weave/noise in BLOCK_FRAG with many nested fwidth(phys_uv) branches hurt NVIDIA Ampere occupancy (+0.43 ms GPU on 108k-block full-detail); a small number of warp-coherent dist thresholds recovered GPU p99 to 3.90 ms (+0.03 ms vs 715fb9e).
-- [ ] learning: Extending LOD cutoffs by +25% (60/160 m -> 75/200 m + 25% shader detail distance) grows full-tier agents by +44% on gfx_bench_1k and +53.5% on gfx_bench_5k (peak blocks 53,058 -> 66,367), yet adds only +0.16 ms GPU p50 (+0.13 ms GPU p99) on gpc21 (1.58 / 2.15 ms tiered; 2.88 / 3.75 ms at 111,536 full-tier blocks).
-- [ ] learning: Precomputing the static 112x112 terrain mesh + normals once on CPU, passing per-instance ground_y (eliminating all vertex-shader heightfield trig from SHADOW/BLOCK/GROUND_VERT), replacing finite-difference fbm stacks in GROUND_FRAG with analytical-gradient vnoise_d, and guarding road/rut/puddle ALU outside the road corridor cut rolling-terrain GPU cost from 2.11/4.31 ms down to 0.93/1.40 ms on gfx_bench_1k (+0.05/+0.15 ms over flat ground) and 1.85/2.19 ms down to 0.73/1.00 ms on terrain_showcase.
+- [x] learning: 96,000 rigid blocks (all 5,000 agents in nearest tier) with 2048² 9-tap PCF shadows, 4× MSAA MRT G-buffer, procedural faces/heraldry/materials, and screen-space ink outlines finish in 3.2–3.8 ms GPU p99 on gpc21, leaving >4× headroom under 60 fps. (Recorded in `L-2ZNWEEULIXXER4L7`.)
+- [x] backlog: Check chosen art style on turd1 (Intel Iris Xe, 1,000 agents) before promoting post-M0 style rendering to main. (Verified on `f44c248`: `gritty_lowfi` holds 89 / 63 fps on `gfx_bench_1k` and 98 / 66 fps on live-sim `crush_1k` at `75 / 200 m` LOD, and 76 / 60 fps even with all 1,000 agents in full tier; post-terrain re-check tracked in `B-Y5GV7JXAMGNA3L54`.)
+- [x] learning: On turd1 (Intel Iris Xe TGL GT2, 1916x1041, 4x MSAA), the full 16-surface gritty_lowfi stack at 1,000 agents runs at 9.37/14.22 ms GPU (103/69 fps) at 60/160 m LOD and 10.81/15.70 ms GPU (89/63 fps) at 75/200 m LOD (+1.44/+1.48 ms GPU for +44% full-tier agents), holding >=60 fps even at p99 across gfx_bench_1k (tiered & full) and live-sim crush_1k. (Recorded in `L-2ZNWEEULIXXER4L7`.)
+- [x] backlog: Chunk uplink acks in client/served.pmr on main too (when a slow frame such as debug llvmpipe smoke queues >255 snapshot acks, uplink::encode panics in put_u8 unless acks are split per datagram). (Recorded in `B-JUUCNX2F22CDBP53`.)
+- [x] decision: Keep default clear-sky presets on horizon-only fog (240 -> 1300 m) and make weather/haze orthogonal to visual styles via per-preset plausible haze ranges (rather than permanently baking heavy mist into gritty_lowfi), and gate ground rainwater puddles on recent rain (`wetness > 0.50`). (Recorded in `D-V7NZ7OSX5GAO4YUZ`.)
+- [x] decision: Lock `gritty_lowfi` + forged PBR materials, 18 weathered faces (`row_offset = 0`), cloth/common folk, +25% `75 / 200 m` LOD, rolling valley terrain, cart road, and medieval foliage/props as the post-M0 battle art direction. (Recorded in `D-ZH3RZGOSY5JDPI3L`.)
+- [x] learning: Skipping texelFetch on distant faces (face_vis <= 0.001 && ty >= 4) recovered 0.35 ms GPU p50 on 107k-block --detail full frames (2.97 -> 2.62 ms), keeping the 16x288 GL_R8UI face atlas within +0.01/+0.04 ms of c31825b. (Recorded in `L-65HNXYHG5XWE4SGE`.)
+- [x] backlog: Mix client/pose.pmr's linear golden-ratio seed_byte with a 1-line xorshift when touching pose hashing, because its +56 index stride collides mod 18 in ((seed >> 4) + 5*(seed & 15)) % 18 whenever (seed & 15) >= 8. (Recorded in `B-26H5EQYEHPIMCVJP`.)
+- [x] learning: Gating high-frequency cloth weave/noise in BLOCK_FRAG with many nested fwidth(phys_uv) branches hurt NVIDIA Ampere occupancy (+0.43 ms GPU on 108k-block full-detail); a small number of warp-coherent dist thresholds recovered GPU p99 to 3.90 ms (+0.03 ms vs 715fb9e). (Recorded in `L-65HNXYHG5XWE4SGE`.)
+- [x] learning: Extending LOD cutoffs by +25% (60/160 m -> 75/200 m + 25% shader detail distance) grows full-tier agents by +44% on gfx_bench_1k and +53.5% on gfx_bench_5k (peak blocks 53,058 -> 66,367), yet adds only +0.16 ms GPU p50 (+0.13 ms GPU p99) on gpc21 (1.58 / 2.15 ms tiered; 2.88 / 3.75 ms at 111,536 full-tier blocks). (Recorded in `L-2ZNWEEULIXXER4L7`.)
+- [x] learning: Precomputing the static 112x112 terrain mesh + normals once on CPU, passing per-instance ground_y (eliminating all vertex-shader heightfield trig from SHADOW/BLOCK/GROUND_VERT), replacing finite-difference fbm stacks in GROUND_FRAG with analytical-gradient vnoise_d, and guarding road/rut/puddle ALU outside the road corridor cut rolling-terrain GPU cost from 2.11/4.31 ms down to 0.93/1.40 ms on gfx_bench_1k (+0.05/+0.15 ms over flat ground) and 1.85/2.19 ms down to 0.73/1.00 ms on terrain_showcase. (Recorded in `L-65HNXYHG5XWE4SGE`.)
+- [x] backlog: Continue art-style-sketches polish later (soldier variation ladder, item/inventory visual models, turd1 terrain re-check, post-M0 integration). (Recorded in `B-Y5GV7JXAMGNA3L54`.)
 
 ## Log
 - 2026-12-19 initialized
@@ -145,3 +150,5 @@ Await owner review and answers on the `terrain-and-foliage` dert review sheet (r
 - 2026-12-20 Recorded real turd1 (Intel Iris Xe) full-graphics validation results (89/63 fps on gfx_bench_1k and 98/66 fps on live-sim crush_1k at +25% LOD, 76/60 fps even at --detail full) and adopted +25% LOD (full 75 m, mid 200 m, +25% shader detail cutoffs) as the new default in content/render/render.json and client/shaders.pmr; marked turd1-validation applied.
 - 2026-12-20 Ran haze A/B review (haze-ab/) and applied owner decisions: moved gritty_lowfi and gritty_sunbreak to clear-sky horizon-only fog (240 -> 1300 m), tuned gritty_dark_iron storm mist to 60 -> 340 m, and noted orthogonal weather/haze ranges in Harvest.
 - 2026-12-20 Implemented rolling analytical terrain & medieval cart road (client/terrain.pmr, CPU-precomputed 112x112 terrain VBO, per-instance ground_y, terrain-following cameras, flat baseline preservation), analytical-gradient GROUND_FRAG (moorland/heather/sedge biomes, slope slate scree, cart road with ruts & puddles), botanical foliage/bark/dry-stone/boulder shaders, upgraded pine/oak/boulder silhouettes + 5 new props (birch_tree, bush, stump_log, stone_wall, wood_fence), and 6-angle terrain_showcase; verified all checks/tests/llvmpipe and warm-P0 gpc21 GPU delta (+0.05/+0.15 ms on gfx_bench_1k, 0.73/1.00 ms on terrain_showcase) and published terrain-and-foliage review sheet on dert shelf.
+- 2026-12-20 phase execute → finalize
+- 2026-12-20 Applied terrain-and-foliage owner answers: gated ground rainwater puddles on recent rain (wetness > 0.50), harvested decisions (D-ZH3RZGOSY5JDPI3L, D-V7NZ7OSX5GAO4YUZ), learnings (L-2ZNWEEULIXXER4L7, L-65HNXYHG5XWE4SGE), and follow-up backlog items (B-Y5GV7JXAMGNA3L54, B-JUUCNX2F22CDBP53, B-26H5EQYEHPIMCVJP), and closed unit on art-style-sketches.
