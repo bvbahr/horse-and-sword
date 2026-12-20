@@ -41,13 +41,17 @@ From the owner's melee feel sheet (drive-calls/2026-12-20-melee-feel, telegraph-
 ## Next
 <!-- The cursor of the unit being worked: what is about to happen, and for a held unit the reason first.
      Rewrite it freely. A unit with open children keeps none: its present is its children. -->
-Review of the change, then the owner's feel call on a real display: sensitivity, the orbit's pivot and start pitch, the point key, and the crosshair.
+Integration review of the fix round, then the owner's feel call on a real display: sensitivity, the orbit's pivot and start pitch, the far view's height and tilt, the point key (Left Alt), and the crosshair.
 
 ## Evidence
 <!-- Proof against success_criteria: test runs, commits, measurements. -->
 - Mouse look without a button: client/controls.pmr `read` turns and tips the view by the mouse's motion while looking, and client/main.pmr `asked` captures the mouse (`sdl3::set_relative_mouse`) whenever a played run's camera follows the avatar and the point key is not held. xvfb gives no mouse motion, so this path is the owner's to try on a display; the scripted runs drive the same yaw and pitch through `turn_dps` and `pitch_dps`.
 - First and third person: the switch key (content/render/controls.json `switch_view`), and a script's `switch_view` ask. Screenshots of render_gate_look under `$HAS_BUILD/U-HVZTNHMT4VIK3GIB/shots-merged/`, after main's avatar marks merged: shot-3.0s third person behind the avatar with its player mark over it, shot-5.0s first person among its own formation with neither its own body nor its own mark drawn.
-- Orders in both views: render_gate_look marches its formation to the crosshair once in third person and once in first; the host acknowledged 2 of the 2 orders. The freed cursor keeps the march to the cursor (`controls::read` with `looking` false).
+- The far zoom is still the command view (D-4V36OLH2HLC3LFL4): toward the far end the point turned about rises and the view tips down by the zoom's tilt (follow_avatar.json `above_m`, `tilt_deg`), added to the player's own pitch, which alone is the gaze given back for aiming. The defaults put the eye about 85 m up looking 57° down at the start pitch, as the old far view. Shots under `$HAS_BUILD/U-HVZTNHMT4VIK3GIB/shots-review/`: shot-11.0s at the far end with the formation and its new flag in view, shot-9.0s halfway out still behind the shoulder.
+- Orders in both views and from the far view: render_gate_look marches its formation to the crosshair in third person, in first, and at the far end; the host acknowledged 3 of the 3 orders. A scripted run now fails (`OrdersLost`) when an order it asked for was not given or not acknowledged by its end, so smoke checks this. The freed cursor keeps the march to the cursor (`controls::read` with `looking` false).
+- The frame the cursor is captured or freed in does not look, as its motion was made under the other (`controls::read` `switched`).
+- In first person the plate over the player's own soldier in a selected formation is not drawn either. The avatar's own fight marks stay: they stand 2.3–3.75 m up over a 1.62 m eye, above the view's top edge at level, so they do not clutter (shots-merged/shot-5.0s shows only the march flag near the eye); that they are out of sight in first person is the backlog item below.
+- The follow camera's scripted runs (render_gate_follow, ai_battle, render_gate_command, render_gate_look) now see from another place and draw the crosshair, so their shots and frame figures are not comparable with records made before this slice; the gate of record stands on a path camera and is unchanged.
 - `mise run check` passes; `mise run smoke` passes, with render_gate_look added to it.
 
 ## Harvest
@@ -58,8 +62,9 @@ Review of the change, then the owner's feel call on a real display: sensitivity,
      - [ ] process: …    → retrospective (change the process, or drop it)
 -->
 - [ ] decision: while the mouse looks, an order goes to the ground under the crosshair at the view's centre, and a held key frees the cursor to point; one aiming rule in both views, and the march to the cursor kept for picking ground off-centre
-- [ ] decision: the camera behind the avatar orbits a point over its shoulder at the player's pitch, so the zoom no longer tips it down; the view's pitch is then where the player looks, which s-chop-thrust aims by
+- [ ] decision: the camera behind the avatar orbits a point over its shoulder at the player's pitch, plus a tilt that, with the point's rise, comes in late in the zoom (as the square of the share of distance run out), so the views close in stay over the shoulder and the far end looks down on the formations; the gaze s-chop-thrust aims by is the player's pitch without the tilt
 - [ ] backlog: first person sees from one eye height (follow_avatar.json `eye_above_m`), so a mounted avatar sees from a walker's eyes; the eye should come from the body the avatar rides
+- [ ] backlog: in first person the avatar's own blow, guard and struck marks stand over its head, out of sight; first-person melee needs its own telegraph in view
 - [ ] learning: pomar 0.1.2: a `*mut` field of a struct passed by value reads as read-only; the parameter must be `mut` and a block's parameter `{ mut moment => }` to write through it
 
 ## Log
@@ -67,3 +72,4 @@ Review of the change, then the owner's feel call on a real display: sensitivity,
 - 2026-12-20 phase initialize → execute
 - 2026-12-20 merged main's avatar marks; in first person the player's own mark is not drawn, as their own body is not
 - 2026-12-20 mouse look with the cursor captured, first and third person, orders at the crosshair or the freed cursor; render_gate_look in smoke
+- 2026-12-20 review fixes: far zoom tips down again, no look on the capture frame, own plate hidden in first person, scripted runs fail on lost orders, Gaze in camera and Chase built from its Follow
