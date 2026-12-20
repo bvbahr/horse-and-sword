@@ -27,7 +27,7 @@ Melee is directional with a wind-up (D-FS6BUG4M7H6CJYBH); the client receives ea
 
 
 ## Next
-Waits on the owner's look call: drive-calls/2026-12-20n-blow-poses. The render gate's two voided benches are rerun on main after s-banners-avatars merges.
+Waits on the owner's look call: drive-calls/2026-12-20n-blow-poses (reviewed; http link given 2026-12-20). The render gate's two voided benches are rerun on main after s-banners-avatars merges.
 
 ## Evidence
 <!-- Proof against success_criteria: test runs, commits, measurements. -->
