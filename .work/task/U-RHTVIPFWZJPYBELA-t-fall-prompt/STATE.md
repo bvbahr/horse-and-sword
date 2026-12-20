@@ -1,10 +1,9 @@
 ---
-phase: execute
+phase: finalize
 parent: U-YJ6CNRIV5QN6V5WU
 owner:
   - BR
   - claude
-awaiting: owner
 created: 2026-12-20
 success_criteria:
   - From the fall, the screen says which key watches from the free camera and how long until a soldier is taken, and while flying which key takes a soldier; the text comes from the bindings and content
@@ -26,7 +25,6 @@ Owner on drive-calls/2026-12-20k-spectate: 'i'm not getting the option - i'm aut
 
 
 ## Next
-Waits on the owner's feel call on a real display: drive-calls/2026-12-20l-fall-prompt. Then close it, and s-spectate with it.
 
 ## Evidence
 - The prompt (client/prompt.pmr, content/render/prompt.json) draws one line at the bottom centre from the fall: the free camera key and the seconds to the take-over; while flying, the key that takes a soldier, in `s` seconds and then "at once". Keys come from the bindings the input reads, named as the card names them (`card::named`); words, size, colour and place are prompt.json, checked at load (each line says `{key}` once, the timed ones `{seconds}` once, every character is in font.json). The take-over rule and `take_over_s` are untouched; the client reads `take_over_s` from the battle content it already holds.
@@ -36,6 +34,7 @@ Waits on the owner's feel call on a real display: drive-calls/2026-12-20l-fall-p
 - Prompt scale is fitted once from the widest line, so it does not jump between lines; the load errors name their own field and the font check covers every digit.
 - `mise run check`, `mise run smoke` (unloaded, and under 6 busy loops), `mise run net:hash`, `mise run save:resume` pass.
 - Merged as 8ad398f after an Opus review (one medium: smoke could pass without a living hand-back), one fix round (447140c) and a verification that found every finding fixed. check, smoke, net:hash and save:resume pass on the merged main; smoke's soldier taken at 7.7 s and handed back at 8.6 s. Shots 1920x1080 on gpc21: the line after the fall, while flying counting and 'at once', none after a take-over. Low leftovers in B-VW67NDPE27JI535J and the verification's in B-… below.
+- Owner on drive-calls/2026-12-20l-fall-prompt: the prompt is fine as it is; the default after a fall becomes the free camera, with F4 to take a soldier (new task under s-spectate).
 
 ## Harvest
 <!-- Candidates found along the way. Finalize promotes or drops every unchecked item:
@@ -52,3 +51,4 @@ Waits on the owner's feel call on a real display: drive-calls/2026-12-20l-fall-p
 - 2026-12-20 initialized
 - 2026-12-20 phase initialize → execute
 - 2026-12-20 prompt line from the fall, from the bindings and prompt.json; card draws anchored; shots and gates
+- 2026-12-20 phase execute → finalize
