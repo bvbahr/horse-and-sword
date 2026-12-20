@@ -27,7 +27,7 @@ s-join changes the join protocol in parallel; this slice keeps to which formatio
 ## Next
 <!-- The cursor of the unit being worked: what is about to happen, and for a held unit the reason first.
      Rewrite it freely. A unit with open children keeps none: its present is its children. -->
-The take-over on the wire: the snapshot names the avatar's agent, and the client's predictor, avatar and camera move to it. Then the client's order controls and markers.
+Evidence: screenshots, the order budget and bench:battle on deb19, the hash at 1 and 4 threads on coop.
 
 ## Evidence
 <!-- Proof against success_criteria: test runs, commits, measurements. -->
@@ -44,3 +44,5 @@ The take-over on the wire: the snapshot names the avatar's agent, and the client
 - 2026-12-20 initialized
 - 2026-12-20 phase initialize → execute
 - 2026-12-20 seats command formations in battle content; the host admits a seat's orders for its own formations only; march and hold orders; the take-over in the sim; the coop battle and host, and the net bench's eight on it
+- 2026-12-20 the client orders its formations (select, march under the cursor, hold) with markers, and follows its avatar into the soldier it takes over; the snapshot names the avatar's agent
+- 2026-12-20 merged s-join: the client's seat and formations come from the host's accept and the content both ends hold; the smoke gives an order from the client (render_gate_command)

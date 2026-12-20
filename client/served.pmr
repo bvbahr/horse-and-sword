@@ -1,17 +1,19 @@
-// The battle as a host sends it: the client's end of the snapshot model (D-HIF5COZLUTITDA4D). It takes in the
-// snapshots, confirms them so the host can send deltas, and places each agent where the snapshots put it as of
-// interpolation_ms behind the host's clock, as the view clock keeps it: between the two states either side of that moment, or carried on
-// by its velocity from the newer when the next has not come, as a far block's often has not. The client knows
-// nothing of the battle but what arrives and the roster: which side and unit each agent is, which the content both
-// ends hold says. The player's own avatar is the exception: it is drawn where its prediction puts it, now, and the
-// host is told the inputs that steer it, and the orders the player gives their formations.
+// The battle as a host sends it: the client's end of the snapshot model (D-HIF5COZLUTITDA4D). It joins the host,
+// which answers with the seat and the roster, takes in the snapshots, confirms them so the host can send deltas, and
+// places each agent where the snapshots put it as of interpolation_ms behind the host's clock, as the view clock
+// keeps it: between the two states either side of that moment, or carried on by its velocity from the newer when the
+// next has not come, as a far block's often has not. The client knows nothing of the battle but what arrives and the
+// roster the host sent at join: which side and unit each agent is, and which agent is the player's. The player's own
+// avatar is the exception: it is drawn where its prediction puts it, now, and the host is told the inputs that steer
+// it, and the orders the player gives their formations.
+import "std/os"
 import "std/time"
 import "../core/battle/content" as battle_content
 import "../core/battle/sim"
-import "../core/battle/world"
 import "../core/net/content" as net_content
+import "../core/net/handshake"
 import "../core/net/predict"
-import "../core/net/session"
+import "../core/net/roster"
 import "../core/net/snapshot"
 import "../core/net/udp"
 import "../core/net/uplink"
@@ -50,6 +52,17 @@ struct Motion {
     z:           f32,
 }
 
+// The host refused the join; `why` says in what it gave.
+pub error JoinRefused { why: Str }
+
+// The host did not answer the join in the time the net content allows.
+pub error JoinUnanswered { waited_s: f64 }
+
+// The host's accept names what the content this client holds does not have, or no agents at all.
+pub error BadAccept { what: Str }
+
+pub error JoinError = udp::SocketFailed | JoinRefused | JoinUnanswered | BadAccept
+
 // What one frame's intake cost.
 pub struct Intake {
     pub agents:    int,                       // views written
@@ -60,6 +73,8 @@ pub struct Intake {
 pub own struct Served {
     socket:          own udp::Socket,
     host:            udp::Peer,
+    pub key:         u64,                    // the player's lasting key, which the host gave at the first join
+    pub seat:        int,                    // the seat the host gave the player
     states:          snapshot::Client,
     tick_hz:         f64,
     extrapolation_s: f64,
@@ -67,8 +82,8 @@ pub own struct Served {
     centre_z:        f32,
     turn_above_mps:  f32,
     units:           Array[battle_content::UnitKind],
-    roster:          Array[Member],
     shown:           Array[int],             // the agent of each view the last frame wrote
+    roster:          Array[Member],
     motion:          Array[Motion],
     pub view:        view_clock::ViewClock,
     pub avatar:      avatar::Avatar,
@@ -85,82 +100,147 @@ pub own struct Served {
     pub decode_ns:   histogram::Histogram,   // per snapshot, the decoding of all its datagrams and of any dropped after it; empty when not measured
 }
 
-// Joins the host listening on `port` of the loopback for the battle of `battle`, as `player`, whose avatar is that of
-// `seat`, whose sides are painted as `painted` says, and whose units are drawn as `drawn` says. `measure` keeps the
-// spread of what taking in snapshots costs, for a report.
+// Joins the host at `host`, which serves the content of `digest`, for the battle of `battle`, whose sides are painted as
+// `painted` says, and whose units are drawn as `drawn` says. `key` is the player's lasting key from an earlier join,
+// or 0 for none, and the host's answer may hand another. The seat, the agent the player steers and the battle's cast
+// come from the host's answer. `measure` keeps the spread of what taking in snapshots costs, for a report.
 pub fn Served.join(
     allocator: *mut mem::Allocator,
-    port:      int,
+    host:      udp::Peer,
+    digest:    u64,
+    key:       u64,
     battle:    *battle_content::Content,
     net:       *net_content::Net,
-    player:    int,
-    seat:      net_content::Seat,
     painted:   []int,
     drawn:     *units::Units,
     measure:   bool,
-) -> own Served | udp::SocketFailed {
-    let own socket = udp::Socket.open(mut allocator, udp::LOOPBACK, 0) orelse return
-    let host = udp::Peer(address = udp::LOOPBACK, port = port)
-    // The roster comes from the content both ends hold: the agents of a battle are laid out the same everywhere.
-    let seated = {
-        let mut w = world::World.spawn(mut allocator, battle)
-        let seats   = [1]net_content::Seat[seat]
-        let players = session::seat_players(mut allocator, &mut w, seats.slice(0, 1))
-        struct(laid_out = w, agent = players[0])
+) -> own Served | JoinError {
+    // a host on the loopback is reached from it, any other from whichever address the system routes to it by
+    let own socket = udp::Socket.open(mut allocator, if host.address == udp::LOOPBACK {
+        udp::LOOPBACK
+    } else {
+        0
+    }, 0) orelse return
+    let accepted = ask(&socket, mut allocator, host, digest, key, net) orelse err {
+        udp::close(own socket)
+        return err
     }
-    let laid_out  = seated.laid_out
-    let own_agent = seated.agent
+    let named = roster::agents(&accepted.roster)
+    check(&accepted, battle.units.len(), painted.len()) orelse err {
+        udp::close(own socket)
+        return err
+    }
+    let mut members                = Array[Member].with_cap(mut allocator, named)
+    let mut motion                 = Array[Motion].with_cap(mut allocator, named)
+    let mut own_unit               = 0
+    let mut own_agent_heading: f32 = 0.0
+    for index, formation in accepted.roster.formations {
+        let dress   = drawn.dress[formation.unit]
+        let heading = facing(formation.dir_x, formation.dir_y)
+        for _ in 0..formation.count {
+            if members.len() == accepted.agent {
+                set own_unit          = formation.unit
+                set own_agent_heading = heading
+            }
+            mut members.push(mut allocator, Member(formation = index, unit = formation.unit, side = painted[formation.side], standing = dress.standing, fallen = dress.fallen))
+            mut motion.push(mut allocator, Motion(heading = heading, travelled_m = 0.0, placed = false, standing = true, x = 0.0, z = 0.0))
+        }
+    }
+    let tick_hz   = accepted.roster.tick_hz
     let predictor = predict::Predictor.make(
         mut allocator,
-        laid_out.units[int(laid_out.kind[own_agent])],
+        battle.units[own_unit],
         net.avatar,
-        laid_out.dt,
-        laid_out.width,
-        laid_out.height,
-        sim::Motion(x = laid_out.x[own_agent], y = laid_out.y[own_agent], vel_x = 0.0, vel_y = 0.0),
+        1.0 / f32(tick_hz),
+        accepted.roster.width,
+        accepted.roster.height,
+        sim::Motion(x = accepted.x, y = accepted.y, vel_x = 0.0, vel_y = 0.0),
         INPUTS_KEPT,
     )
-    let mut roster = Array[Member].with_cap(mut allocator, laid_out.count)
-    let mut motion = Array[Motion].with_cap(mut allocator, laid_out.count)
-    for agent in 0..laid_out.count {
-        let dress     = drawn.dress[int(laid_out.kind[agent])]
-        let formation = laid_out.formations[laid_out.formation[agent]]
-        mut roster.push(mut allocator, Member(formation = laid_out.formation[agent], unit = int(laid_out.kind[agent]), side = painted[int(laid_out.side[agent])], standing = dress.standing, fallen = dress.fallen))
-        mut motion.push(mut allocator, Motion(heading = facing(formation.dir_x, formation.dir_y), travelled_m = 0.0, placed = false, standing = true, x = 0.0, z = 0.0))
-    }
     let own served = Served(
         socket          = own socket,
         host            = host,
-        states          = snapshot::Client.make(mut allocator, net, laid_out.count, laid_out.tuning.tick_hz),
-        tick_hz         = f64(laid_out.tuning.tick_hz),
+        key             = accepted.key,
+        seat            = accepted.seat,
+        states          = snapshot::Client.make(mut allocator, net, named, tick_hz),
+        tick_hz         = f64(tick_hz),
         extrapolation_s = f64(net.snapshot.extrapolation_ms) / 1000.0,
-        centre_x        = laid_out.width * 0.5,
-        centre_z        = laid_out.height * 0.5,
+        centre_x        = accepted.roster.width * 0.5,
+        centre_z        = accepted.roster.height * 0.5,
         turn_above_mps  = drawn.turn_above_mps,
         units           = battle.units,
-        roster          = roster,
-        shown           = Array[int].with_len(mut allocator, laid_out.count),
+        shown           = Array[int].with_len(mut allocator, named),
+        roster          = members,
         motion          = motion,
         view            = view_clock::ViewClock.make(mut allocator, &net.snapshot, measure),
-        avatar          = avatar::Avatar.make(own_agent, motion[own_agent].heading, predictor, laid_out.tuning.tick_hz, net.avatar.input_redundancy),
-        command         = command::Command.make(mut allocator, &battle.scenario, player, net.wire.position_steps_per_m),
-        told            = 0,
-        word_tick       = 0,
-        heard           = time::Instant.now(),
-        silence_s       = f64(net.snapshot.silence_ms) / 1000.0,
-        foreign_noted   = false,
-        newest          = 0,
-        buf             = Array[u8].with_len(mut allocator, RECEIVE_BYTES),
-        pending_tick    = 0,
-        pending_ns      = 0,
-        decode_ns       = histogram::Histogram.make(mut allocator, measure),
+        avatar          = avatar::Avatar.make(accepted.agent, own_agent_heading, predictor, tick_hz, net.avatar.input_redundancy),
+        // the battle's formations are numbered as its content's groups, which the host's digest says both ends hold
+        command = command::Command.make(mut allocator, &battle.scenario, accepted.seat, net.wire.position_steps_per_m),
+        told          = 0,
+        word_tick     = 0,
+        heard         = time::Instant.now(),
+        silence_s     = f64(net.snapshot.silence_ms) / 1000.0,
+        foreign_noted = false,
+        newest        = 0,
+        buf           = Array[u8].with_len(mut allocator, RECEIVE_BYTES),
+        pending_tick  = 0,
+        pending_ns    = 0,
+        decode_ns     = histogram::Histogram.make(mut allocator, measure),
     )
-    // Saying anything takes a seat.
-    mut served.say(mut allocator, Array[uplink::Ack].with_len(mut allocator, 0)) orelse err {
-        close(own served)
-        return err
-    }
     return own served
+}
+
+// Says it would join, again every join_retry_ms, until the host accepts or refuses, or join_give_up_ms have gone. A
+// datagram is lost now and then, so a join is said until it is answered.
+fn ask(socket: *udp::Socket, allocator: *mut mem::Allocator, host: udp::Peer, digest: u64, key: u64, net: *net_content::Net) -> handshake::Accept | JoinError {
+    let session = &net.session
+    let join    = handshake::encode_join(mut allocator, handshake::VERSION, key, handshake::Join(digest = digest))
+    let mut buf = Array[u8].with_len(mut allocator, RECEIVE_BYTES)
+    let began = time::Instant.now()
+    let mut said = 0
+    loop {
+        let waited_ms = int(began.elapsed().secs() * 1000.0)
+        if waited_ms >= session.join_give_up_ms {
+            return JoinUnanswered(waited_s = f64(session.join_give_up_ms) / 1000.0)
+        }
+        if waited_ms >= said * session.join_retry_ms {
+            set said += 1
+            udp::send(socket, mut allocator, host, join.slice(0, join.len())) orelse return
+        }
+        loop {
+            let received = udp::receive(socket, mut allocator, mut buf.slice(0, buf.len())) orelse return
+            let taken    = received orelse break
+            if not udp::same(taken.from, host) {
+                continue
+            }
+            let heard = handshake::Downstream.read(mut allocator, buf.slice(0, taken.count), handshake::VERSION) orelse continue
+            if heard as handshake::Downstream.{
+                Refused  => return JoinRefused(why = handshake::describe(mut allocator, heard.value))
+                Accepted => return heard.value
+                Snapshot => {}
+            }
+        }
+        os::sleep(0.001)
+    }
+}
+
+// Checks what the host's accept names against what this client holds, which it was told by the host and so does not trust.
+fn check(accept: *handshake::Accept, units: int, sides: int) -> Nothing | BadAccept {
+    let agents = roster::agents(&accept.roster)
+    if agents < 1 or agents > battle_content::AGENTS_MOST {
+        return BadAccept(what = "a battle of no agents, or of more than the content allows")
+    }
+    if accept.agent >= agents {
+        return BadAccept(what = "an avatar that is no agent of the battle")
+    }
+    for formation in accept.roster.formations {
+        if formation.unit >= units {
+            return BadAccept(what = "a unit this client's content does not have")
+        }
+        if formation.side >= sides {
+            return BadAccept(what = "a side this client does not paint")
+        }
+    }
 }
 
 pub fn close(served: own Served) {
@@ -234,8 +314,14 @@ fn receive(served: *mut Served, keep: *mut mem::Allocator) -> u64 | udp::SocketF
             }
             continue
         }
+        let heard = handshake::Downstream.read(mut keep, served.buf.slice(0, taken.count), handshake::VERSION) orelse continue
+        // what is not a snapshot (an accept again, a refusal of an earlier datagram) says nothing the battle needs
+        let body = if heard as handshake::Downstream.{
+            Snapshot => heard.value
+            else     => continue
+        }
         let started = time::Instant.now()
-        let arrival = mut served.states.receive(mut keep, served.buf.slice(0, taken.count))
+        let arrival = mut served.states.receive(mut keep, body)
         let decoded = #cast(u64, started.elapsed().nanos())
         set spent += decoded
         // a datagram that is dropped still cost its decoding, which belongs to the snapshot being taken in
@@ -280,7 +366,8 @@ fn say(served: *mut Served, allocator: *mut mem::Allocator, acks: Array[uplink::
     let orders = Array[uplink::Order].from(mut allocator, served.command.unacked.slice(0, served.command.unacked.len()))
     let command = uplink::Command(newest = inputs.newest, steers = inputs.steers, orders = orders, acks = acks, turn_ack = 0)
     let bytes   = uplink::encode(&command, mut allocator)
-    udp::send(&served.socket, mut allocator, served.host, bytes.slice(0, bytes.len())) orelse return
+    let framed  = handshake::frame_command(mut allocator, handshake::VERSION, served.key, bytes.slice(0, bytes.len()))
+    udp::send(&served.socket, mut allocator, served.host, framed.slice(0, framed.len())) orelse return
     set served.told          = inputs.newest
     set served.command.fresh = false
 }

@@ -27,6 +27,7 @@ import "./controls"
 import "./follow"
 import "./look"
 import "./marks"
+import "./player_key"
 import "./pose"
 import "./render"
 import "./scenario"
@@ -40,12 +41,10 @@ import "./view_clock"
 pub error BadDetail { word: Str }
 pub error BothModes
 pub error HostSilent { waited_s: f64 }
-// A joined host seats its first player as its hosting says, not as the client's scenario does, until a client
-// says its seat on joining (s-join); a client that predicted another agent would see its avatar jump to the host's.
-pub error SeatNotHosted { hosting: Str, formation: int, member: int }
+pub error BadJoin    { given: Str }
 
-pub error UsageError = BadDetail | BothModes
-pub error StartError = sdl3::OpenFailed | reader::ReadError | stage::ShowError | UsageError | os::DirFailed | udp::SocketFailed | HostSilent | SeatNotHosted
+pub error UsageError = BadDetail | BothModes | BadJoin
+pub error StartError = sdl3::OpenFailed | reader::ReadError | stage::ShowError | UsageError | os::DirFailed | served::JoinError | player_key::KeyError | os::IoError | HostSilent
 
 // What the command line asks for.
 struct Options {
@@ -58,13 +57,10 @@ struct Options {
     height:      int,
     content_dir: Str,
     scenario:    Str,
-    join_port:   int,   // the port of a host already running on the loopback to join; 0 hosts the battle here
-    hosting:     Str,   // the hosting the joined host serves, whose first seat the client takes
+    join:        ?udp::Peer,   // a host already running, to join; none hosts the battle here and joins it over the loopback
+    key_file:    Str,          // where the player's lasting key is kept between runs that join a host
+    started:     time::Instant,
 }
-
-// The seat a host gives the client's player: its first, which the client's own host and a joined one alike give the
-// first to join, until a host's answer to a join names the seat (s-join).
-let PLAYER_SEAT = 0
 
 // What the host's thread is given room for: the battle and its history for the whole run, and one tick's talk.
 let HOST_MB         = 512
@@ -195,23 +191,27 @@ fn asked(driving: *mut Driving, moment: stage::Moment) -> controls::Controls {
     return Shown(count = army.count(), tally = tally, hosted = none)
 }
 
-// A battle a host runs on its own thread and sends over the loopback, in real time, or that of the host already
-// listening at `join_port` when that is not 0. The host is stopped and joined whatever becomes of the run, so its
-// memory, which lives here, outlives it.
+// A battle a host runs on its own thread, which the client joins over the loopback, in real time, or that of the host
+// already running at `options.join`. The host is stopped and joined whatever becomes of the run, so its memory, which
+// lives here, outlives it.
 #alloc fn show_battle(on_stage: *mut stage::Stage, battle: *scenario::Battle, driving: *mut Driving, marked: *marks::Marks, options: *Options, render_dir: Str, shapes: *bodies::Bodies) -> Shown | StartError {
     let content_dir = options.content_dir
-    let join_port   = options.join_port
     let net = net_content::Net.load(mut on_stage.keep, fmt(mut on_stage.keep, "${content_dir}/net")) orelse return
     net_content::fit(mut on_stage.keep, &net, &battle.content)                                       orelse return
     let drawn = units::Units.load(mut on_stage.keep, render_dir, shapes, &battle.content)            orelse return
     let mut feed_arena = #alloc mem::Arena.create(16 * mem::MB, name = "feed")
-    if join_port > 0 {
-        let hosting = net_content::Hosting.load(mut on_stage.keep, fmt(mut on_stage.keep, "${content_dir}/net"), fmt(mut on_stage.keep, "${content_dir}/battle"), options.hosting) orelse return
-        let hosted  = hosting.seats[0]
-        if hosted.formation != battle.seat.formation or hosted.member != battle.seat.member {
-            return SeatNotHosted(hosting = options.hosting, formation = hosted.formation, member = hosted.member)
+    if let remote = options.join {
+        let kept = player_key::locate(mut on_stage.keep, options.key_file, remote) orelse return
+        let own held = player_key::Held.hold(mut on_stage.keep, kept)              orelse return
+        let key = player_key::load(mut on_stage.keep, kept) orelse err {
+            player_key::release(own held)
+            return err
         }
-        let seen = #alloc watch(mut on_stage, join_port, battle, &net, &drawn, mut driving, marked, &mut feed_arena) orelse return
+        let seen = #alloc watch(mut on_stage, remote, key, kept, options, battle, &net, &drawn, mut driving, marked, &mut feed_arena) orelse err {
+            player_key::release(own held)
+            return err
+        }
+        player_key::release(own held)
         return Shown(count = seen.count, tally = seen.tally, hosted = none)
     }
 
@@ -226,6 +226,7 @@ fn asked(driving: *mut Driving, moment: stage::Moment) -> controls::Controls {
         scratch = &mut host_scratch,
         battle  = &battle.content,
         net     = &net,
+        digest  = net_content::agreed_digest(&net, &battle.content),
         seats   = seats.slice(0, 1),
         measure = on_stage.mode as stage::Mode.Bench,
         address = udp::LOOPBACK,
@@ -238,7 +239,7 @@ fn asked(driving: *mut Driving, moment: stage::Moment) -> controls::Controls {
     let watched = if port < 0 {
         none
     } else {
-        some(#alloc watch(mut on_stage, port, battle, &net, &drawn, mut driving, marked, &mut feed_arena))
+        some(#alloc watch(mut on_stage, udp::Peer(address = udp::LOOPBACK, port = port), 0, "", options, battle, &net, &drawn, mut driving, marked, &mut feed_arena))
     }
     stop.store(true)
     let hosted = thread::join(own host) orelse return
@@ -254,10 +255,23 @@ struct Watched {
     clock:     view_clock::ViewClock,
 }
 
-// Joins the host at `port` and watches its battle along the path.
-#alloc fn watch(on_stage: *mut stage::Stage, port: int, battle: *scenario::Battle, net: *net_content::Net, drawn: *units::Units, driving: *mut Driving, marked: *marks::Marks, feed_arena: *mut mem::Arena) -> Watched | StartError {
-    let own client = served::Served.join(mut on_stage.keep, port, &battle.content, net, PLAYER_SEAT, battle.seat, battle.sides.slice(0, battle.sides.len()), drawn, on_stage.mode as stage::Mode.Bench) orelse return
-    let outcome   = #alloc show_served(mut on_stage, &mut client, mut driving, marked, mut feed_arena)
+// Joins the host at `host`, with the player's lasting key `key` or 0 for none, and watches its battle along the path. A
+// key the host hands out is kept in the key file when the host is a remote one.
+#alloc fn watch(on_stage: *mut stage::Stage, host: udp::Peer, key: u64, kept: Str, options: *Options, battle: *scenario::Battle, net: *net_content::Net, drawn: *units::Units, driving: *mut Driving, marked: *marks::Marks, feed_arena: *mut mem::Arena) -> Watched | StartError {
+    let joining = time::Instant.now()
+    let own client = served::Served.join(mut on_stage.keep, host, net_content::agreed_digest(net, &battle.content), key, &battle.content, net, battle.sides.slice(0, battle.sides.len()), drawn, on_stage.mode as stage::Mode.Bench) orelse return
+    eprintln("client: joined seat ${client.seat} of the host at ${udp::show(mut on_stage.keep, host)} after ${int(joining.elapsed().secs() * 1000.0)} ms")
+    if kept != "" and client.key != key {
+        player_key::save(mut on_stage.keep, kept, client.key) orelse err {
+            served::close(own client)
+            return err
+        }
+    }
+    let outcome = #alloc show_served(mut on_stage, &mut client, mut driving, marked, mut feed_arena, options.started, joining)
+    let orders  = client.command.tally()
+    if orders.given > 0 {
+        eprintln("client: the host took ${orders.given - orders.waiting} of the ${orders.given} orders given")
+    }
     let decode_ns = client.decode_ns
     let clock     = client.view
     let count     = client.agents()
@@ -269,7 +283,7 @@ struct Watched {
 // Waits for the first snapshot that places every agent, then draws the battle, with the player steering their
 // avatar and ordering their formations from the first frame on. The camera keeps to where the avatar was last seen
 // if a frame does not place it.
-#alloc fn show_served(on_stage: *mut stage::Stage, client: *mut served::Served, driving: *mut Driving, marked: *marks::Marks, feed_arena: *mut mem::Arena) -> bench::Tally | StartError {
+#alloc fn show_served(on_stage: *mut stage::Stage, client: *mut served::Served, driving: *mut Driving, marked: *marks::Marks, feed_arena: *mut mem::Arena, started: time::Instant, joining: time::Instant) -> bench::Tally | StartError {
     let mut first = Array[battle_view::AgentView].with_len(mut on_stage.keep, client.agents())
     let joined = time::Instant.now()
     let mut avatar: ?battle_view::AgentView = none
@@ -284,6 +298,7 @@ struct Watched {
         if joined.elapsed().secs() > client.silence_s then return HostSilent(waited_s = client.silence_s)
         os::sleep(0.001)
     }
+    eprintln("client: first snapshot ${int(joining.elapsed().secs() * 1000.0)} ms after the join began, ${int(started.elapsed().secs() * 1000.0)} ms after the client started")
     set driving.chase = follow::Chase.facing(client.avatar.facing)
     let lens          = on_stage.lens
     let aspect        = f32(on_stage.renderer.width) / f32(on_stage.renderer.height)
@@ -332,8 +347,8 @@ fn Options.parse(allocator: *mut mem::Allocator) -> Options | UsageError {
         let least_ms   = mut flags.add_float(mut allocator, "least-frame-ms", 0.0, "hold each frame to at least this many ms, as a display's refresh would (0: as fast as it draws)")
         let content    = mut flags.add_str(mut allocator, "content", "content", "the folder of the base content")
         let scenario   = mut flags.add_str(mut allocator, "scenario", "render_bench", "the scenario under the render content's scenarios")
-        let join       = mut flags.add_int(mut allocator, "join-port", 0, "play the battle of a host already running on this machine's loopback at this port, in place of hosting one (0: host it)")
-        let hosting    = mut flags.add_str(mut allocator, "hosting", "crush", "with --join-port: the hosting under the net content's hosts that the host serves, as the server's --hosting")
+        let join       = mut flags.add_str(mut allocator, "join", "", "play the battle of the host already running at this IPv4 address and port, such as 192.168.1.5:7777, in place of hosting one")
+        let key_file   = mut flags.add_str(mut allocator, "key-file", "", "with --join: the file that keeps the key the host gives the player, so that a client started again takes the seat it had (default: a file per host in the state folder, $XDG_STATE_HOME or ~/.local/state)")
         let width      = mut flags.add_int(mut allocator, "width", 1920, "the window's width in pixels")
         let height     = mut flags.add_int(mut allocator, "height", 1080, "the window's height in pixels")
         let bench      = mut flags.add_bool(mut allocator, "bench", default = false, usage = "run the camera path once without vsync, and print the frame times")
@@ -347,6 +362,7 @@ fn Options.parse(allocator: *mut mem::Allocator) -> Options | UsageError {
             shots      = shots.get(&flags),
             shot_every = f32(shot_every.get(&flags)),
             detail     = detail.get(&flags),
+            join       = join.get(&flags),
             options    = Options(
                 mode        = stage::Mode.Play,
                 detail      = pose::Detail.Tiered,
@@ -357,13 +373,17 @@ fn Options.parse(allocator: *mut mem::Allocator) -> Options | UsageError {
                 height      = height.get(&flags),
                 content_dir = content.get(&flags),
                 scenario    = scenario.get(&flags),
-                join_port   = join.get(&flags),
-                hosting     = hosting.get(&flags),
+                join        = none,
+                key_file    = key_file.get(&flags),
+                started     = time::Instant.now(),
             ),
         )
     }
     if given.bench and given.shots != "" then return BothModes
     let mut options = given.options
+    if given.join != "" {
+        set options.join = udp::Peer.parse(mut allocator, given.join) orelse return BadJoin(given = given.join)
+    }
     if given.bench {
         set options.mode = stage::Mode.Bench
     } else if given.shots != "" {

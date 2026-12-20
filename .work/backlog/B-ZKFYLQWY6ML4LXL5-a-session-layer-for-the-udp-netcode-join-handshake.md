@@ -15,3 +15,4 @@ M1's slices build the rest of the session layer (D-UMJTEI2HUZCMKOKL). What waits
 ## Notes
 Deferred from M1 on the owner's word (2026-12-20, drive-calls/2026-12-20d).
 The host's resilience to one player's failing sends and the ack clamp are held by udp-hardening's harvest.
+- s-join (U-QTPFPC4R5OD27VSN) left this unchanged: a join still takes a seat and triggers snapshots before any cookie.
