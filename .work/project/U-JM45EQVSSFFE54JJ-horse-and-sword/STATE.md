@@ -63,3 +63,4 @@ The owner's kickoff answers are recorded as decisions (`dp find`). The code and 
 - 2026-12-20 drive: M1 slice 0 (s-check-hygiene) started in slice 2's slot (support, cap 1)
 - 2026-12-20 drive: merged the owner's net-session-backlog (session layer accepted, split over M1 slices 5, 7, 8) and udp-hardening (closed, 4 backlog items); s-check-hygiene merged and closed (M1 slice 0)
 - 2026-12-20 drive: M1 slice 1 (melee probe) merged, held on the owner's budget sheet 2026-12-20e; slice 3 (avatar control) merged and closed; slice 6 (own troops) started beside slice 5
+- 2026-12-20 drive: M1 slice 5 (s-join) merged and closed: join by address, lasting player keys, content digest; 6 backlog items for slices 7-10
