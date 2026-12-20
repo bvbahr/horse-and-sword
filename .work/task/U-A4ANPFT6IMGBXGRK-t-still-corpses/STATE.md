@@ -34,13 +34,15 @@ core/battle/sim's steer skips dead agents, so their next position and velocity a
 
 
 ## Next
-<!-- The cursor of the unit being worked: what is about to happen, and for a held unit the reason first.
-     Rewrite it freely. A unit with open children keeps none: its present is its children. -->
+Review, then merge.
 
 ## Evidence
-<!-- Proof against success_criteria: test runs, commits, measurements. -->
+- Before, a 200-tick crush run: corpse 0 alternated every tick between (99.92881, 14.515344, v -0.0759, -0.3032) and (99.93134, 14.525451, v -0.0228, -0.3238). After: x 99.92881, y 14.515344, velocity 0, 0 on every later tick (a run of the sim itself, one thread).
+- The digest and net:hash skip dead agents, so both are unchanged: crush 600 ticks 0x92deac97855cdd2b at 1 and 4 threads before and after; net:hash 300/600/1200 ticks 0xb2fea35a60a3dc1a, 0xfb7395b1f72ffeae, 0x602cec3f10da792a before and after.
+- bench:battle crush, 1 thread, deb19 (load 0.2), three runs each, main vs this: p50 3.19-3.24 ms vs 2.72-2.73 ms; p99 4.62-4.73 ms vs 3.94-3.98 ms; gate 8 ms.
 
 ## Harvest
+- [ ] learning: correctness (our design): world::digest skips dead agents, so it could not see the corpse flip; a state that outlives its agent is outside every digest and checkpoint
 <!-- Candidates found along the way. Finalize promotes or drops every unchecked item:
      - [ ] decision: …   → record decision
      - [ ] learning: …   → record learning
@@ -51,3 +53,4 @@ core/battle/sim's steer skips dead agents, so their next position and velocity a
 ## Log
 - 2026-12-20 initialized
 - 2026-12-20 phase initialize → execute
+- 2026-12-20 steer carries a fallen agent over, velocity zeroed
