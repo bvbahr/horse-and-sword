@@ -49,7 +49,7 @@ For M1 slice 4 (s-melee-in-client), from s-melee-probe (U-WDUVTI55U5M7NN5V) and 
 ## Next
 <!-- The cursor of the unit being worked: what is about to happen, and for a held unit the reason first.
      Rewrite it freely. A unit with open children keeps none: its present is its children. -->
-Built: the held guard and one way of resolving blows on the shared tick; saves v4 with the guards; snapshots with each agent's wind-up, direction and guard; the host's judge and the client's fighter in core/net; the client's melee keys and telegraph. The owner's feel sheet is on the shelf (drive-calls/2026-12-20-melee-feel), unreviewed. Next: review, then the owner's answers.
+Built: the held guard and one way of resolving blows on the shared tick; saves v4 with the guards; snapshots with each agent's wind-up, direction and guard; the host's judge and the client's fighter in core/net; the client's melee keys and telegraph. In the review's fix round: the code findings are fixed; next the telegraph lifted above the heads, the client measured under M0's link, the snapshot cost on a quiet host, and the feel sheet rewritten; then merge main (s-ai-side, VERSION 4).
 
 ## Evidence
 <!-- Proof against success_criteria: test runs, commits, measurements. -->
@@ -74,7 +74,7 @@ Built: the held guard and one way of resolving blows on the shared tick; saves v
 - [ ] decision: the host judges every blow a player strikes, and every blow at an avatar, in `core/net/fight` (D-FGZVB444O5T66XOK as amended): a player's blow carries the screen tick it started at and where the avatar stood on that screen, trusted within `melee.trust_m` of where the host had it then and no older than `melee.rewind_ms`; it is judged against the target's guard at the landing as the target's player had it, or as the host had an agent's. A blow at an avatar is judged against the guard its player held at the landing, at the first word from its screen from the landing on, or `hold_ms` after the landing at the latest. Verdicts and what the blows at an avatar did go out on the next tick as their own datagram kind (`fight`, 6), repeated until acknowledged; `handshake::VERSION` is 3, the command carrying the fight.
 - [ ] decision: the melee keys (content/render/controls.json): a guard key per direction (the arrow keys) raises that guard while held; the left mouse button strikes toward the guard held, or toward the last guarded with none held. The right button still turns the camera; nothing takes W/S/A/D, Shift, Q/E, F, H or 1-8.
 - [ ] decision: a melee direction names the side a blow comes at its target from: a blow toward the target's left is drawn on the attacker's right, which faces it, and the guard that stops it on the target's left (client/telegraph.pmr), so a defender guards the side of the screen the bar shows on. The attacker sees their own left blow on their right; the feel sheet asks.
-- [ ] learning: `fit`'s check that the wind-up outlasts `budgets.melee_ms` is gone: with the result due at the landing rather than within a budget of the input, a short wind-up only shortens the defender's window, which the feel sheet weighs.
+- [ ] learning: `fit`'s check that the wind-up outlasts the melee budget is gone, and the budget is `budgets.melee_landing_ms` (33 ms, 2 frames): with the result due at the landing rather than within a budget of the input, a short wind-up only shortens the defender's window, which the feel sheet weighs. A blow at an avatar is held to `melee.hold_ms` instead, as it waits for the host.
 - [ ] backlog: bench:melee sends the wind-ups the bots see as a bench-only datagram on the snapshot cadence (`bench/net/melee_wire`), not inside the snapshots, so its block numbers do not include the codec; a bench over the real snapshot client would.
 
 ## Log
@@ -86,3 +86,4 @@ Built: the held guard and one way of resolving blows on the shared tick; saves v
 - 2026-12-20 the host judges players' blows and the blows at them
 - 2026-12-20 merged main (s-own-troops)
 - 2026-12-20 the client strikes, guards and draws the telegraph
+- 2026-12-20 review fixes: a block's worst agent sized from the codec, the take-over's cooldown and wind-up, the last pressed guard key, event numbers past 65,536, a seat's restart, the count after judged blows, the landing budget
