@@ -64,3 +64,4 @@ Banners and avatar looks are in: run the render gate on gpc21 and the closing ch
 - 2026-12-20 initialized
 - 2026-12-20 phase initialize → execute
 - 2026-12-20 banners: content/render/banners.json (12 devices, 20 banners, the diagonal layout) and a banner per battle group; one standard bearer per formation, picked on the client, carries it on a crossbar, painted in the shader from the banner table. Avatars: a captain kind per unit and a palette per seat and side from content/render/avatars.json, the seat colour on cloak and crest
+- 2026-12-20 the owner's look answer (softer marker colours): selection, march and hold target colours and the eight seat colours in content/render/marks.json taken to about 0.62 of their saturation and 0.78 of their value; heights unchanged
