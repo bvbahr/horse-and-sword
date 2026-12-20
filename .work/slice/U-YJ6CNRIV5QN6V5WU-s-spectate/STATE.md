@@ -37,6 +37,7 @@ The sim hands a fallen avatar's player a soldier after `take_over_ticks` (D-RB4T
 - smoke runs `render_gate_spectate`, which fails (`SoldierKept`) if the player flew a free camera from a living soldier and the host had not given it back within 3 s; a soldier that died first is not held against it. The room test also delivers an overtaken stance on the newest input's number and sees it decide nothing.
 - save:resume has a seat (6) that takes a soldier before the fall tick and gives it up 50 ticks after the save, asserted held at the save and given back after, in the whole run and the resumed one, so `body` rebuilt on resume is exercised.
 - The free camera is kept over the field plus `free_margin_m` and under `free_ceiling_m` (content numbers).
+- Merged 1b3c2d8 after an Opus review, one fix round and a verification; check, smoke, net:hash and save:resume pass on merged main (gpc21:/scratch/agent2/horse-and-sword/U-YJ6CNRIV5QN6V5WU/merged-checks.log). Split off: smoke does not yet require that a give-back happened (task t-spectate-giveback).
 
 ## Harvest
 <!-- Candidates found along the way. Finalize promotes or drops every unchecked item:
