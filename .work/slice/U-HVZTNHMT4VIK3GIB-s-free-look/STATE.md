@@ -1,10 +1,9 @@
 ---
-phase: execute
+phase: finalize
 parent: U-YYHEYD4N4Z4PVPFX
 owner:
   - BR
   - claude
-awaiting: owner
 created: 2026-12-20
 success_criteria:
   - The mouse turns the view without a held button, in battle
@@ -56,6 +55,7 @@ Waits on the owner's word on the shoulder and far views (drive-calls/2026-12-20k
 - Owner's feel call (drive-calls/2026-12-20j-free-look): ticked shoulder and far-view (asked what to change); two-finger trackpad scrolling does not zoom; the freed cursor should start at the crosshair; the dead player should choose a soldier or a free camera (WASD, Space up, C down), which became s-spectate.
 - Fix round, trackpad: the window layer's poll (vendor/sdl3 `poll`, in the pinned compiler's library) reads a wheel event's `integer_y`, which SDL added in 3.2.12: the bindings are generated from the 3.4.2 headers, while this host runs SDL 3.2.10 (dpkg `libsdl3-0 3.2.10+ds-1`; its `SDL_MouseWheelEvent` ends at `mouse_y`, byte 44, and the binding reads byte 48), so the poll reads past the event. That, not whole-step rounding alone, is why nothing zoomed here; the owner's laptop may differ in SDL version, and the float `y` is right on every version. client/scroll.pmr takes the wheel events from the queue before each poll and sums their float `wheel_y`; client/stage.pmr hands the sum to the feed as `Moment.scrolled`, and `controls::read` zooms by it. client/scroll_test.pmr pushes four quarter steps and a notch through SDL's queue and reads two steps; `pomar test client` is part of check:static. A mouse notch is 1.0, so its zoom per step is unchanged. Real trackpad feel is the owner's to try.
 - Fix round, cursor: when the point key frees the cursor, `controls::centre_cursor` warps it to the window's centre, the crosshair, in the frame the capture is released (client/main.pmr `asked`). xvfb cannot show it; the owner's to try on a display.
+- Owner on drive-calls/2026-12-20k-spectate: views 'fine-now' (both views fine with the trackpad zoom working); the first feel sheet's only other asks were trackpad zoom and the cursor at the crosshair, both merged.
 
 ## Harvest
 <!-- Candidates found along the way. Finalize promotes or drops every unchecked item:
@@ -64,13 +64,13 @@ Waits on the owner's word on the shoulder and far views (drive-calls/2026-12-20k
      - [ ] backlog: …    → record backlog
      - [ ] process: …    → retrospective (change the process, or drop it)
 -->
-- [ ] decision: while the mouse looks, an order goes to the ground under the crosshair at the view's centre, and a held key frees the cursor to point; one aiming rule in both views, and the march to the cursor kept for picking ground off-centre
-- [ ] decision: the camera behind the avatar orbits a point over its shoulder at the player's pitch, plus a tilt that, with the point's rise, comes in late in the zoom (as the square of the share of distance run out), so the views close in stay over the shoulder and the far end looks down on the formations; the gaze s-chop-thrust aims by is the player's pitch without the tilt
-- [ ] backlog: first person sees from one eye height (follow_avatar.json `eye_above_m`), so a mounted avatar sees from a walker's eyes; the eye should come from the body the avatar rides
-- [ ] backlog: in first person the avatar's own blow, guard and struck marks stand over its head, out of sight; first-person melee needs its own telegraph in view
-- [ ] learning: the pinned pomar's sdl3 binding comes from SDL 3.4.2 headers but the host's runtime is 3.2.10, so fields added later (`wheel_integer_y`, 3.2.12) read past the event and `GlWindow.wheel` never counts; read the float `wheel_y` from the event queue before the window's poll, as every version has it. Not measured: what the poll actually reads past the event.
-- [ ] backlog: report upstream to pomar (the owner files it): facts for the report: pomarlang 0.1.2 `vendor/sdl3.pmr` is generated from SDL 3.4.2 and `poll` adds `wheel_integer_y(&event)` (offset 48) to `GlWindow.wheel`; on SDL 3.2.10 (Debian 13 `libsdl3-0 3.2.10+ds-1`) `SDL_MouseWheelEvent` ends at 44 bytes, so the read is outside the event; `GlWindow` offers no float wheel, so a trackpad's fractional scrolling is lost even on 3.4. Wanted: the float `y` summed in `GlWindow`, or the bindings kept to the runtime's version
-- [ ] learning: pomar 0.1.2: a `*mut` field of a struct passed by value reads as read-only; the parameter must be `mut` and a block's parameter `{ mut moment => }` to write through it
+- [x] decision: while the mouse looks, an order goes to the ground under the crosshair at the view's centre, and a held key frees the cursor to point; one aiming rule in both views, and the march to the cursor kept for picking ground off-centre
+- [x] decision: the camera behind the avatar orbits a point over its shoulder at the player's pitch, plus a tilt that, with the point's rise, comes in late in the zoom (as the square of the share of distance run out), so the views close in stay over the shoulder and the far end looks down on the formations; the gaze s-chop-thrust aims by is the player's pitch without the tilt
+- [x] backlog: first person sees from one eye height (follow_avatar.json `eye_above_m`), so a mounted avatar sees from a walker's eyes; the eye should come from the body the avatar rides
+- [x] backlog: in first person the avatar's own blow, guard and struck marks stand over its head, out of sight; first-person melee needs its own telegraph in view
+- [x] learning: the pinned pomar's sdl3 binding comes from SDL 3.4.2 headers but the host's runtime is 3.2.10, so fields added later (`wheel_integer_y`, 3.2.12) read past the event and `GlWindow.wheel` never counts; read the float `wheel_y` from the event queue before the window's poll, as every version has it. Not measured: what the poll actually reads past the event.
+- [x] backlog: report upstream to pomar (the owner files it): facts for the report: pomarlang 0.1.2 `vendor/sdl3.pmr` is generated from SDL 3.4.2 and `poll` adds `wheel_integer_y(&event)` (offset 48) to `GlWindow.wheel`; on SDL 3.2.10 (Debian 13 `libsdl3-0 3.2.10+ds-1`) `SDL_MouseWheelEvent` ends at 44 bytes, so the read is outside the event; `GlWindow` offers no float wheel, so a trackpad's fractional scrolling is lost even on 3.4. Wanted: the float `y` summed in `GlWindow`, or the bindings kept to the runtime's version
+- [x] learning: pomar 0.1.2: a `*mut` field of a struct passed by value reads as read-only; the parameter must be `mut` and a block's parameter `{ mut moment => }` to write through it
 
 ## Log
 - 2026-12-20 initialized
@@ -80,3 +80,4 @@ Waits on the owner's word on the shoulder and far views (drive-calls/2026-12-20k
 - 2026-12-20 review fixes: far zoom tips down again, no look on the capture frame, own plate hidden in first person, scripted runs fail on lost orders, Gaze in camera and Chase built from its Follow
 - 2026-12-20 the far zoom's rise and tilt come in late, the player's pitch is held so the tilted view never clamps, and only orders not given fail a scripted run
 - 2026-12-20 fix round: trackpad scrolling zooms by the wheel events' fractions, a freed cursor starts at the crosshair
+- 2026-12-20 phase execute → finalize

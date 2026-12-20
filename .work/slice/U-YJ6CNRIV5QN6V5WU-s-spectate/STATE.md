@@ -4,7 +4,6 @@ parent: U-YYHEYD4N4Z4PVPFX
 owner:
   - BR
   - claude
-awaiting: owner
 created: 2026-12-20
 success_criteria:
   - After the avatar falls the player chooses, by a key the controls card names, between taking over a soldier (as now) and a free camera; they can switch later
@@ -38,6 +37,7 @@ Waits on the owner's feel call (drive-calls/2026-12-20k-spectate, http://10.11.1
 - save:resume has a seat (6) that takes a soldier before the fall tick and gives it up 50 ticks after the save, asserted held at the save and given back after, in the whole run and the resumed one, so `body` rebuilt on resume is exercised.
 - The free camera is kept over the field plus `free_margin_m` and under `free_ceiling_m` (content numbers).
 - Merged 1b3c2d8 after an Opus review, one fix round and a verification; check, smoke, net:hash and save:resume pass on merged main (gpc21:/scratch/agent2/horse-and-sword/U-YJ6CNRIV5QN6V5WU/merged-checks.log). Split off: smoke does not yet require that a give-back happened (task t-spectate-giveback).
+- Owner on drive-calls/2026-12-20k-spectate: 'i'm not getting the option - i'm automatically put into control of another actor'. Tab works only after the fall and nothing on screen offered it; t-fall-prompt (U-RHTVIPFWZJPYBELA) shows the choice.
 
 ## Harvest
 <!-- Candidates found along the way. Finalize promotes or drops every unchecked item:
