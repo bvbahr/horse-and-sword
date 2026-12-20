@@ -5,10 +5,12 @@
 // next has not come, as a far block's often has not. The client knows nothing of the battle but what arrives and the
 // roster the host sent at join: which side and unit each agent is, and which agent is the player's. The player's own
 // avatar is the exception: it is drawn where its prediction puts it, now, and the host is told the inputs that steer
-// it, and the orders the player gives their formations.
+// it, and the orders the player gives their formations. Once a side is beaten the host says what the battle came to,
+// and the client keeps it to show; on closing, the client tells the host it leaves.
 import "std/os"
 import "std/time"
 import "../core/battle/content" as battle_content
+import "../core/battle/outcome"
 import "../core/battle/sim"
 import "../core/net/content" as net_content
 import "../core/net/handshake"
@@ -75,6 +77,8 @@ pub own struct Served {
     host:            udp::Peer,
     pub key:         u64,                    // the player's lasting key, which the host gave at the first join
     pub seat:        int,                    // the seat the host gave the player
+    side:            int,                    // the side the player fights on
+    pub outcome:     ?outcome::Outcome,      // what the battle came to, once the host has said
     states:          snapshot::Client,
     tick_hz:         f64,
     extrapolation_s: f64,
@@ -133,6 +137,7 @@ pub fn Served.join(
     let mut members                = Array[Member].with_cap(mut allocator, named)
     let mut motion                 = Array[Motion].with_cap(mut allocator, named)
     let mut own_unit               = 0
+    let mut own_side               = 0
     let mut own_agent_heading: f32 = 0.0
     for index, formation in accepted.roster.formations {
         let dress   = drawn.dress[formation.unit]
@@ -140,6 +145,7 @@ pub fn Served.join(
         for _ in 0..formation.count {
             if members.len() == accepted.agent {
                 set own_unit          = formation.unit
+                set own_side          = formation.side
                 set own_agent_heading = heading
             }
             mut members.push(mut allocator, Member(formation = index, unit = formation.unit, side = painted[formation.side], standing = dress.standing, fallen = dress.fallen))
@@ -162,6 +168,8 @@ pub fn Served.join(
         host            = host,
         key             = accepted.key,
         seat            = accepted.seat,
+        side            = own_side,
+        outcome         = none,
         states          = snapshot::Client.make(mut allocator, net, named, tick_hz),
         tick_hz         = f64(tick_hz),
         extrapolation_s = f64(net.snapshot.extrapolation_ms) / 1000.0,
@@ -218,6 +226,7 @@ fn ask(socket: *udp::Socket, allocator: *mut mem::Allocator, host: udp::Peer, di
                 Refused  => return JoinRefused(why = handshake::describe(mut allocator, heard.value))
                 Accepted => return heard.value
                 Snapshot => {}
+                Ended    => {}
             }
         }
         os::sleep(0.001)
@@ -243,8 +252,23 @@ fn check(accept: *handshake::Accept, units: int, sides: int) -> Nothing | BadAcc
     }
 }
 
-pub fn close(served: own Served) {
+// Tells the host the player leaves, so it hands their formations to the AI at once, and closes. The word may be lost,
+// and then the host finds the player silent a little later.
+pub fn close(served: own Served, allocator: *mut mem::Allocator) {
+    let leave = handshake::encode_leave(mut allocator, handshake::VERSION, served.key)
+    udp::send(&served.socket, mut allocator, served.host, leave.slice(0, leave.len())) orelse err {
+        eprintln("client: could not tell the host the player leaves: ${err}")
+    }
     udp::close(own served.socket)
+}
+
+// What the battle came to for the player, once the host has said.
+pub fn verdict(served: *Served) -> ?marks::Verdict {
+    let ended = served.outcome orelse return none
+    if ended.winner == outcome::DRAW {
+        return marks::Verdict.Drawn
+    }
+    return if ended.winner == served.side then marks::Verdict.Won else marks::Verdict.Lost
 }
 
 // How many agents the battle has.
@@ -315,10 +339,17 @@ fn receive(served: *mut Served, keep: *mut mem::Allocator) -> u64 | udp::SocketF
             continue
         }
         let heard = handshake::Downstream.read(mut keep, served.buf.slice(0, taken.count), handshake::VERSION) orelse continue
-        // what is not a snapshot (an accept again, a refusal of an earlier datagram) says nothing the battle needs
+        // what is not a snapshot or the outcome (an accept again, a refusal of an earlier datagram) says nothing the
+        // battle needs; the host says the outcome again every so often, and the first is kept
         let body = if heard as handshake::Downstream.{
             Snapshot => heard.value
-            else     => continue
+            Ended    => {
+                if served.outcome == none {
+                    set served.outcome = heard.value
+                }
+                continue
+            }
+            else => continue
         }
         let started = time::Instant.now()
         let arrival = mut served.states.receive(mut keep, body)
@@ -495,12 +526,21 @@ pub fn march_gap(served: *Served, views: []battle_view::AgentView) -> ?f32 {
 }
 
 // Writes the markers of the player's command over `views`, the views written last, into `out`, and says how many
-// blocks they took. What does not fit is left out.
+// blocks they took, and once the battle is decided, the banner of what it came to beside the player's avatar. What
+// does not fit is left out.
 pub fn mark(served: *Served, look: *marks::Marks, views: []battle_view::AgentView, mut out: []mut pose::Instance) -> int {
-    let formation = served.command.selection() orelse return 0
     let mut count = 0
-    if let target = served.command.target() and out.len() >= marks::TARGET_BLOCKS {
-        set count = look.flag(target, target.x - served.centre_x, target.y - served.centre_z, mut out.slice(0, marks::TARGET_BLOCKS))
+    if let verdict = served.verdict() and out.len() >= marks::BANNER_BLOCKS {
+        for at, seen in views {
+            if served.shown[at] == served.avatar.agent {
+                set count = look.banner(verdict, seen.x, seen.z, mut out.slice(0, marks::BANNER_BLOCKS))
+                break
+            }
+        }
+    }
+    let formation = served.command.selection() orelse return count
+    if let target = served.command.target() and (out.len() - count >= marks::TARGET_BLOCKS) {
+        set count += look.flag(target, target.x - served.centre_x, target.y - served.centre_z, mut out.slice(count, count + marks::TARGET_BLOCKS))
     }
     for at, seen in views {
         if count == out.len() {
@@ -515,14 +555,14 @@ pub fn mark(served: *Served, look: *marks::Marks, views: []battle_view::AgentVie
     return count
 }
 
-// The most blocks the markers of the player's command take: a plate over every soldier of their largest formation,
-// and a target.
+// The most blocks the markers take: a plate over every soldier of the player's largest formation, a target and the
+// outcome's banner.
 pub fn marks_most(served: *Served) -> int {
     let mut largest = 0
     for formation in served.command.formations {
         set largest = max(largest, served.roster.count_where({ member => member.formation == formation }))
     }
-    return largest + marks::TARGET_BLOCKS
+    return largest + marks::TARGET_BLOCKS + marks::BANNER_BLOCKS
 }
 
 // The heading of a view that faces along (x, y) on the field: the field's y runs along the view's z.
