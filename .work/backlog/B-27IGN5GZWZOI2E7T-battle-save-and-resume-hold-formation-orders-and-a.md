@@ -11,4 +11,4 @@ Orders and avatars now carry state across ticks that save format version 2 does 
 - a save taken mid-order with avatars resumes to the same state hash as the uninterrupted run
 
 ## Notes
-TODO
+- s-own-troops (U-3ZFYSTONISS7QVXW) adds more state the next tick reads that the save (v3) leaves out: Formation.held, and each Player's fallen_at, fell_x, fell_y and the agent it switched to. Only dev/battle saves today, and it seats no players, so nothing is lost yet; slice 8 (s-battle-save) needs it.
