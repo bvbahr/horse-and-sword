@@ -40,6 +40,7 @@ Held on the owner's feel call on a real display (criterion 4): after a fall the 
 - Merged 1b3c2d8 after an Opus review, one fix round and a verification; check, smoke, net:hash and save:resume pass on merged main (gpc21:/scratch/agent2/horse-and-sword/U-YJ6CNRIV5QN6V5WU/merged-checks.log). Split off: smoke does not yet require that a give-back happened (task t-spectate-giveback).
 - Owner on drive-calls/2026-12-20k-spectate: 'i'm not getting the option - i'm automatically put into control of another actor'. Tab works only after the fall and nothing on screen offered it; t-fall-prompt (U-RHTVIPFWZJPYBELA) shows the choice.
 - Since t-fall-prompt (8ad398f) render_gate_spectate takes the soldier at about 7.8 s and gives it up at 8.5 s, so the hand-back is proven before the melee reaches it; each give-up is judged from the host's alive flag at the ask.
+- 732aba0 fixes CameraSlow on the served gate runs: on gpc21 the served render-gate run now measures (voided as noisy, frame p50 varied 0.17 over its mean, load ~12 from parallel work), where 6cbc7a3..dca9ba2 stopped with CameraSlow before measuring; the full gate ran out of its 50 min limit before the crush run
 
 ## Harvest
 <!-- Candidates found along the way. Finalize promotes or drops every unchecked item:
