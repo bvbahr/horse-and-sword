@@ -59,3 +59,4 @@ The owner's kickoff answers are recorded as decisions (`dp find`). The code and 
 - 2026-12-20 drive: M0 closed on the owner's call; M1 aim chosen (first playable co-op battle), scope being drafted for approval; pomar issue #5 filed by the owner
 - 2026-12-20 M1 opened (U-KS2HU2KWGHG3G3DG): directional melee, predict-rewind-both within 200 ms at p99, fixed formations per seat, LAN-only playtest; owner's answers on sheet 2026-12-20c
 - 2026-12-20 drive: M1 opened (U-KS2HU2KWGHG3G3DG); slices 1-3 started (group A)
+- 2026-12-20 drive: M1 slice 2 (s-headless-host) merged and closed: one host tick in core/net/room.pmr, a headless server
