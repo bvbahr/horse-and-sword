@@ -1,0 +1,69 @@
+---
+phase: execute
+parent: U-JM45EQVSSFFE54JJ
+owner:
+  - BR
+  - agy
+created: 2026-12-20
+success_criteria:
+  - Evaluate Intel One Mono against an improved bitmap face across battle_hud, settlement, and roster at 1920x1080, 1280x720, and 800x600 on a dert comparison sheet.
+  - Keep the 5x8 bitmap font available for debug and controls, and document any baseline, advance/kerning, or non-ASCII fallback decisions alongside the chosen rasterizer/atlas path.
+---
+
+# task/ui-font-ab
+
+## Purpose
+A/B compare Intel One Mono, an improved crisp 8x14 bitmap font, and readable SIL OFL proportional face(s) against the 5x8 baseline across all three UI fixtures at 1920x1080, 1280x720, and 800x600, while keeping the 5x8 bitmap font for debug and controls.
+
+## Scope
+In:
+- Unified pure-CPU UI font/atlas loader and measurement module (`client/ui/font.pmr`) supporting:
+  1. `bitmap_5x8` — existing `card::Font` (`content/render/font.json`, untouched baseline & kept for debug/controls).
+  2. `bitmap_8x14` — original crisp proportional-advance 8x14 pixel bitmap (`content/render/font_ui_bitmap.json`) with true descenders, tabular digits, and 1px bold option.
+  3. TrueType (`vendor/stb/truetype`, built into Pomar 0.1.2) with 2x1 oversampled `GL_R8` multi-size atlas packing, `'H'` cap-height optical normalization, optical vertical baseline centering, cached 95x95 kerning table, 2 weights (`FONT_REGULAR`/`FONT_BOLD`), and UTF-8 / non-ASCII fallback across three SIL OFL-1.1 study faces: `intel_one_mono` (Intel One Mono V1.5.0), `alegreya_sans` (warm humanist proportional sans), and `pt_serif` (sturdy screen book serif).
+- Batched GL3 UI renderer support (`client/ui/draw.pmr`) for both crisp 1-bit `GL_NEAREST` bitmap glyphs and antialiased `GL_LINEAR` TrueType coverage glyphs in the same instanced shader, wired behind `--ui-font <face>` on `--ui-fixture`.
+- Headless CPU tests (`client/ui/font_test.pmr`, expanded `client/ui/demo_test.pmr`) covering all 5 faces across 10 widths (800..1920), UTF-8 fallback, kerning, and baseline metrics; matched RTX 3080 Ti renders (3 screens x 3 resolutions + zoomed legibility crops), multi-frame GL pixel-identity check, benchmarks, and a `dert` A/B review sheet.
+
+Out:
+- Changing `client/card.pmr` (keeps 5x8 bitmap font untouched for debug and controls card).
+- Committing unchosen study fonts permanently to `main` (unchosen A/B TTFs are dropped once the owner selects the winning typography on the review sheet).
+- Complex text shaping (HarfBuzz/RTL/ligatures) or user-configurable UI scale factor (`B-JCH5T5E7JDEH53UN`).
+
+## Context & constraints
+- `D-FSLXGLJL6DSV2CRN`: Pomar-native Clay-inspired UI layout engine & GL3 renderer; `--ui-fixture` stays an isolated dev/visual-verification fixture.
+- `L-EXCZ35LZGPDHLYZV`: GL pass-boundary state contract and Play-mode mouse ownership must remain intact.
+- Pomar 0.1.2 already ships `vendor/stb/truetype` (`stb_truetype.h` + `stb_rect_pack.h`) with zero new C dependencies.
+- All third-party study fonts use SIL `OFL-1.1` with explicit `REUSE.toml` attribution and `LICENSES/OFL-1.1.txt`.
+
+### Origin
+Promoted from backlog: B-CE4EMWHQVIJZWTNL A/B compare Intel One Mono against an improved bitmap face in UI fixtures
+
+### Why
+Owner review of ui-layout-spike (typography-next: ab-proportional-vs-bitmap) asked for a visual A/B comparison across the three UI fixtures before committing to a font backend, specifically pointing to Intel One Mono (https://github.com/intel/intel-one-mono/releases, SIL OFL) as a highly legible face that may fit the game's aesthetic while keeping the 5x8 bitmap font for debug and controls.
+
+### Done-when
+- Evaluate Intel One Mono against an improved bitmap face across battle_hud, settlement, and roster at 1920x1080, 1280x720, and 800x600 on a dert comparison sheet.
+- Keep the 5x8 bitmap font available for debug and controls, and document any baseline, advance/kerning, or non-ASCII fallback decisions alongside the chosen rasterizer/atlas path.
+
+### Notes
+Origin: ui-layout-spike.ask.json (typography-next = ab-proportional-vs-bitmap; owner pointer https://github.com/intel/intel-one-mono/releases).
+
+
+## Next
+Implement the unified pure-CPU UI font and atlas module (`client/ui/font.pmr`) supporting `bitmap_5x8`, `bitmap_8x14`, and TrueType (`vendor/stb/truetype`), then wire `draw.pmr`, `demo.pmr`, `--ui-font`, and regression tests.
+
+## Evidence
+- Staged original crisp 8x14 proportional-advance bitmap font (`content/render/font_ui_bitmap.json`, visually verified 95-glyph proof) and three SIL OFL-1.1 TrueType study families (`IntelOneMono`, `AlegreyaSans`, `PTSerif` Regular + Bold in `content/render/fonts/`), with `LICENSES/OFL-1.1.txt` and `REUSE.toml` passing `reuse lint` (541/541).
+
+## Harvest
+<!-- Candidates found along the way. Finalize promotes or drops every unchecked item:
+     - [ ] decision: …   → record decision
+     - [ ] learning: …   → record learning
+     - [ ] backlog: …    → record backlog
+     - [ ] process: …    → retrospective (change the process, or drop it)
+-->
+
+## Log
+- 2026-12-20 initialized
+- 2026-12-20 phase initialize → execute
+- 2026-12-20 staged SIL OFL-1.1 study TTFs (`IntelOneMono` V1.5.0, `AlegreyaSans`, `PTSerif`), `LICENSES/OFL-1.1.txt`, `REUSE.toml`, and authored + visually proofed original crisp 8x14 proportional bitmap font (`content/render/font_ui_bitmap.json`)
