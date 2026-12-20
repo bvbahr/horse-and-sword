@@ -4,7 +4,6 @@ parent: U-JM45EQVSSFFE54JJ
 owner:
   - BR
   - claude
-awaiting: owner
 created: 2026-12-20
 success_criteria:
   - the sim gate's definition on a clocking-down host is decided and recorded
@@ -41,7 +40,6 @@ From s-m1-gates (U-6GEQ4JTVNLF2YXAQ). Sheet: drive-calls/2026-12-20f-gate-clock/
 
 
 ## Next
-Waits on the owner's root step on deb19: echo performance | tee /sys/devices/system/cpu/cpu*/cpufreq/scaling_governor, and the line 'w /sys/devices/system/cpu/cpu*/cpufreq/scaling_governor - - - - performance' in /etc/tmpfiles.d/cpu-governor.conf. Then the lead runs mise run bench:gate -- sim (5 repeats, about 25 min) for the third criterion.
 
 ## Evidence
 <!-- Proof against success_criteria: test runs, commits, measurements. -->
@@ -50,6 +48,8 @@ Waits on the owner's root step on deb19: echo performance | tee /sys/devices/sys
 - Recording shown on this host (gpc21, a dry run of `render`, no clock policy): `"clock":{"governor":"powersave","epp":"balance_performance","min_khz":"800000","max_khz":"5000000"}`.
 - `mise run check` passes. Not yet: the owner's root step and the paced run at full speed.
 - Merged as 2dacd7c after an Opus review with no finding at medium or above (low ones in B-OZJ2IZ7WIQUR3PE3); check and smoke pass on the merged main (smoke failed once at load 20 on the spectate give-back check, which the change does not touch, and passed on the re-run; sent to t-fall-prompt).
+- The owner set deb19's governor to performance as root (2026-12-20) and kept it across reboots with /etc/tmpfiles.d/cpu-governor.conf (checked: every core performance, systemd-tmpfiles --cat-config lists the line).
+- mise run bench:gate -- sim on deb19 at 8608a22 (governor performance, EPP performance, 800-3800 MHz, load 0.27-0.93): battle-coop-paced-1t within, paced 30 Hz ticks p50 1.470, p99 1.955 (worst repeat 1.967), worst 2.046 ms against 8 ms; was p99 8.3 ms paced at powersave. battle-crush-1t, -4t and the campaign entries are within too. Records in bench/results/gate.jsonl; log /scratch/agent2/horse-and-sword/U-WEMBNLJ4NYKPZABK-gate.log on gpc21.
 
 ## Harvest
 <!-- Candidates found along the way. Finalize promotes or drops every unchecked item:
@@ -58,9 +58,9 @@ Waits on the owner's root step on deb19: echo performance | tee /sys/devices/sys
      - [ ] backlog: …    → record backlog
      - [ ] process: …    → retrospective (change the process, or drop it)
 -->
-- [ ] decision: the sim gate's co-op entry (battle-coop-paced-1t) times paced ticks on a host held at full clock speed; the crush entries stay back to back, since `--paced` needs a hosting record. Why: it measures what a host plays; back to back hid the clock drop, and paced at powersave measured the governor (coop p99 8.3 ms against 1.8 ms), not the sim. The runner refuses a gate host whose governor is not in its hosts.json `clock.holding` (policy in content).
-- [ ] decision: a gate host without cpufreq (a virtual machine) is refused, `accept_no_cpufreq: false` on `sim`. Why: its clock is the hypervisor's, nothing shows it is held up, and a gate number is only judged on the named quiet bare-metal host (D-KPT4F4OSPTZG3BFM); a host that wants it sets the flag in content.
-- [ ] learning: friction (our design): a pomar `+` on Str does not exist; build strings with fmt or a list.
+- [x] decision: the sim gate's co-op entry (battle-coop-paced-1t) times paced ticks on a host held at full clock speed; the crush entries stay back to back, since `--paced` needs a hosting record. Why: it measures what a host plays; back to back hid the clock drop, and paced at powersave measured the governor (coop p99 8.3 ms against 1.8 ms), not the sim. The runner refuses a gate host whose governor is not in its hosts.json `clock.holding` (policy in content).
+- [x] decision: a gate host without cpufreq (a virtual machine) is refused, `accept_no_cpufreq: false` on `sim`. Why: its clock is the hypervisor's, nothing shows it is held up, and a gate number is only judged on the named quiet bare-metal host (D-KPT4F4OSPTZG3BFM); a host that wants it sets the flag in content.
+- [x] learning: friction (our design): a pomar `+` on Str does not exist; build strings with fmt or a list.
 
 ## Log
 - 2026-12-20 initialized
