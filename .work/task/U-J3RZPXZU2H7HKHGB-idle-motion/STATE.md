@@ -36,21 +36,25 @@ Out:
 - All build outputs live under `$HAS_BUILD`; temporary PNG captures live under `/scratch/agent2/horse-and-sword/idle-motion-frames/` and are cleaned up once MP4 clips are verified.
 
 ## Next
-Capture 30 fps looping MP4 clips for all four study scenarios, verify them visually, and benchmark 5,000-agent `render_bench` (`off`, `max_tier=0`, `max_tier=1`).
+Write and audit the dert review sheet (`idle-motion.ask.json`), update `visual-notebook/README.md`, push the dert shelf and `idle-motion` branch, register `dert watch`, and hand the owner the verified `dert url`.
 
 ## Evidence
-<!-- Proof against success_criteria: test runs, commits, measurements. -->
+- Commit `39d472c`: content-driven idle engine (`content/render/idle.json`, `client/idle.pmr`), hierarchical idle posing (`client/pose.pmr`), frame sequence capture (`client/stage.pmr`), CLI overrides (`client/main.pmr`), soldier idle tags (`content/render/bodies.json`), unit tests (`client/idle_test.pmr`, `client/pose_test.pmr`); `mise run check` passed (39 core + 24 client tests).
+- Commit `1fa051f`: four locked-camera study scenarios and cameras (`idle_company`, `idle_closeup`, `idle_halt`, `idle_discipline`) with `scenario_test.pmr` coverage and verified framing.
+- Fast-exit optimization in `client/idle.pmr`: skips unused tier-1 stance/leg/torso/arm math and checks slot timing windows and probability bounds before evaluating `simplex3`, cutting `max_tier=1` `cpu pose` p99 nearly in half with identical visual output.
+- 5,000-agent headless `render_bench` on `gpc21` (RTX 3080 Ti, 1920x1080, 4x MSAA, `gritty_lowfi`, 3,780 frames, zero culling):
+  - `off` (`tiered`): `cpu pose` 0.36 / 0.71 ms, `frame` 1.02 / 1.77 ms (977 / 565 fps)
+  - `hybrid`, `max_tier=0` (`<= 75 m`, `tiered`): `cpu pose` 0.38 / 1.51 ms, `frame` 0.67 / 1.88 ms (1489 / 531 fps)
+  - `hybrid`, `max_tier=1` (`<= 200 m`, `tiered`): `cpu pose` 0.39 / 2.77 ms, `frame` 0.67 / 3.15 ms (1502 / 318 fps)
+  - `hybrid`, `max_tier=1` (`detail=full`, all 5,000 at tier 0): `cpu pose` 1.97 / 5.03 ms, `frame` 4.31 / 6.90 ms (232 / 145 fps)
+- Eight 30 fps H.264 MP4 study clips rendered and visually verified in `clips/` under the dert shelf (`idle-motion/`), temporary raw PNG frames deleted from `/scratch`.
 
 ## Harvest
-<!-- Candidates found along the way. Finalize promotes or drops every unchecked item:
-     - [ ] decision: …   → record decision
-     - [ ] learning: …   → record learning
-     - [ ] backlog: …    → record backlog
-     - [ ] process: …    → retrospective (change the process, or drop it)
--->
+- [ ] learning: Fast-exit cooldown slots and post-halt settle windows before evaluating 3D Simplex noise, and skip lower-body stance math on tier-1 LODs that have no tagged leg/torso blocks — keeps 5,000-agent idle posing > 300 fps at p99.
 
 ## Log
 - 2026-12-20 initialized
 - 2026-12-20 phase initialize → execute
 - 2026-12-20 Implemented content-driven idle motion engine (client/idle.pmr, content/render/idle.json), hierarchical idle posing in client/pose.pmr, clip frame numbering in client/stage.pmr, and idle part tags on soldier bodies; mise run check passed (39 core + 24 client tests).
 - 2026-12-20 Added and visually framed four locked-camera study scenarios (idle_company, idle_closeup, idle_halt, idle_discipline) with full scenario test coverage.
+- 2026-12-20 Rendered and visually verified all 8 30 fps MP4 study clips, optimized idle evaluator fast exits, and benchmarked 5,000-agent render_bench (318 fps p99 at max_tier=1, 531 fps p99 at max_tier=0).
