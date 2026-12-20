@@ -23,13 +23,14 @@ Use the original rapport shelf portraits and valley art. Test the hypothesis fro
 
 
 ## Next
-Await optional owner export through the history sheet. Respect the requested spoiler boundary when tracing a decision or comparing branches.
+Compare the rider-only interpretation with BR’s recollection. Keep inferred commitment distinct from an explicit promise in any follow-up.
 
 ## Evidence
 <!-- Proof against success_criteria: test runs, commits, measurements. -->
 - Shelf 7ac3b94: High-Water.html, high_water_test.py and high-water.ask.json. Chromium on local HTML passed blind travel, no intervention, delayed testimony vs confidence, broken and kept word, redirection affecting another household, blame, aid, no state changes on inspection, rewind and pin restore. Checked 1060 and 360 px layouts and inspected screenshots. Dert URLs resolved, sheet sound; fresh browser on served URL stops at operator login, so owner play is pending.
 - BR reports friendships forming and some emotional stake, and wants to analyse play histories together.
 - Shelf 64b1602 adds explicit JSON histories (including pinned branch) and rider-only TXT. Local Chromium tests verified both downloads, JSON fallback, legacy capture data, omission of hidden testimony in TXT, no simulation change and desktop/mobile play. Dert history attachment sheet checked.
+- Shelf 63974e9 three-voices.md: BR chose rider-only analysis. Pip, Eda and Orin reported three interventions; Renn and Jory later explained theirs directly. No explicit promise appears before Renn credits one. Private world export left unread.
 
 ## Harvest
 <!-- Candidates found along the way. Finalize promotes or drops every unchecked item:
