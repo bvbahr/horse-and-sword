@@ -1,0 +1,510 @@
+// The melee probe: directional melee under option a of D-FGZVB444O5T66XOK, played over the simulated link. A
+// player's blow starts at once on their own screen; the host takes it, waits until its battle reaches the tick the
+// blade lands at as the player saw it, finds the target where it stood then and judges the blow. A blow at an avatar
+// is judged at the tick it lands, a little later (`hold_ms`), against the guard the player held at that tick as they
+// saw it, so a guard raised in the last moment of their view still counts. Every blow is resolved by the sim's own
+// rules; only where the direction or the guard comes from differs: the bots of the avatars, or draws.
+//
+// What it leaves out of the netcode models: movement (avatars stand and fight), the snapshots' own bytes (the
+// wind-ups and verdicts ride the snapshot cadence in datagrams of their own, so the bandwidth of putting them in the
+// real codec is not measured), damage to avatars (they cannot fall, so they keep fighting), and a human's reaction
+// time (a bot answers a blow in the first frame it shows).
+import "std/rand"
+import "../../core/battle/melee"
+import "../../core/battle/sim"
+import "../../core/battle/world"
+import "../../core/net/content"
+import "../../core/net/link"
+import "../../core/net/probe"
+import "../../core/net/rewind"
+import "../../core/net/snapshot"
+import "./melee_wire"
+import "./rig"
+
+// What the probe measured, in ms of the run's virtual clock.
+pub struct Outcome {
+    pub avatars:        int,             // remote players, each a bot fighting with its avatar
+    pub directions:     int,
+    pub wind_up_ms:     int,
+    pub view_lag_ms:    int,             // how far behind the host's battle a client shows it
+    pub hold_ms:        int,             // how long after a blow lands at an avatar the host judges it
+    pub blows:          int,             // own blows struck
+    pub hit:            int,             // of which the host found each result
+    pub stopped:        int,
+    pub missed:         int,
+    pub taken_ms:       probe::Series,   // input to the host taking the blow
+    pub judged_ms:      probe::Series,   // input to the host's verdict
+    pub verdict_ms:     probe::Series,   // input to the verdict reaching the client
+    pub shown_ms:       probe::Series,   // input to the result shown: the blade's landing or the verdict, the later
+    pub after_blade:    int,             // verdicts that reached the client after the blade landed
+    pub telegraphs:     int,             // wind-ups at an avatar that its client showed
+    pub window_ms:      probe::Series,   // the wind-up as the defender sees it: from shown to landing
+    pub block_ms:       probe::Series,   // from the wind-up shown to the guard that answers it accepted by the host
+    pub at_avatars:     int,             // blows judged at an avatar
+    pub at_avatars_hit: int,
+    pub too_late:       int,             // of those that hit, the ones a guard raised in time by the view tick would have stopped, which came too late for the host
+}
+
+fn Outcome.make(allocator: *mut mem::Allocator, avatars: int, rules: *melee::Rules, clock: *Clock, hold_ms: int) -> Outcome {
+    return Outcome(
+        avatars        = avatars,
+        directions     = rules.names.len(),
+        wind_up_ms     = rules.wind_up_ticks * 1000 / clock.tick_hz,
+        view_lag_ms    = clock.view_lag_ms,
+        hold_ms        = hold_ms,
+        blows          = 0,
+        hit            = 0,
+        stopped        = 0,
+        missed         = 0,
+        taken_ms       = probe::Series.make(mut allocator),
+        judged_ms      = probe::Series.make(mut allocator),
+        verdict_ms     = probe::Series.make(mut allocator),
+        shown_ms       = probe::Series.make(mut allocator),
+        after_blade    = 0,
+        telegraphs     = 0,
+        window_ms      = probe::Series.make(mut allocator),
+        block_ms       = probe::Series.make(mut allocator),
+        at_avatars     = 0,
+        at_avatars_hit = 0,
+        too_late       = 0,
+    )
+}
+
+// Puts every sample of `other` after this outcome's.
+pub fn extend(outcome: *mut Outcome, allocator: *mut mem::Allocator, other: *Outcome) {
+    set outcome.blows          += other.blows
+    set outcome.hit            += other.hit
+    set outcome.stopped        += other.stopped
+    set outcome.missed         += other.missed
+    set outcome.after_blade    += other.after_blade
+    set outcome.telegraphs     += other.telegraphs
+    set outcome.at_avatars     += other.at_avatars
+    set outcome.at_avatars_hit += other.at_avatars_hit
+    set outcome.too_late       += other.too_late
+    mut outcome.taken_ms.extend(mut allocator, &other.taken_ms)
+    mut outcome.judged_ms.extend(mut allocator, &other.judged_ms)
+    mut outcome.verdict_ms.extend(mut allocator, &other.verdict_ms)
+    mut outcome.shown_ms.extend(mut allocator, &other.shown_ms)
+    mut outcome.window_ms.extend(mut allocator, &other.window_ms)
+    mut outcome.block_ms.extend(mut allocator, &other.block_ms)
+}
+
+// How a tick and a moment of the run are told apart on a client: it shows the host's tick n at the host's time of n,
+// plus the way down and the interpolation delay.
+struct Clock {
+    tick_hz:     int,
+    view_lag_ms: int,
+}
+
+// When the host's tick `tick` starts, in ms of the run.
+fn starts(clock: *Clock, tick: int) -> int {
+    return tick * 1000 / clock.tick_hz
+}
+
+// When a client shows the host's tick `tick`.
+fn shows(clock: *Clock, tick: int) -> int {
+    return clock.starts(tick) + clock.view_lag_ms
+}
+
+// The tick a client is showing at `ms`.
+fn showing(clock: *Clock, ms: int) -> int {
+    return max((ms - clock.view_lag_ms) * clock.tick_hz / 1000, 0)
+}
+
+// A blow the client has seen wind up at its avatar.
+struct Watched {
+    attacker:  int,
+    direction: int,
+    start:     int,
+    land:      int,
+    shown_ms:  int,
+    answered:  bool,
+}
+
+// A player's machine: a bot that strikes every so often in a direction of its choice, and raises the guard that
+// answers a blow in the first frame it sees it coming.
+struct Client {
+    player:         int,
+    rng:            rand::Rng,
+    phase_ms:       int,           // where its frames fall between the host's ticks
+    frames:         int,
+    next_swing_ms:  int,
+    guard_until_ms: int,           // when the guard it holds comes down, or -1 with none up
+    unacked:        Array[melee_wire::Event],
+    issued_ms:      Array[int],    // per event, from event 1: when a blow was struck, or -1
+    answered_ms:    Array[int],    // per event: for a guard that answers a blow, when that wind-up was shown, or -1
+    verdict_known:  Array[bool],   // per event
+    verdict_ack:    int,
+    watching:       Array[Watched],
+}
+
+fn Client.make(allocator: *mut mem::Allocator, seed: int, player: int, players: int, tick_hz: int, behaviour: *content::Melee) -> Client {
+    return Client(
+        player         = player,
+        rng            = rand::Rng(u64(seed + player * 7919)),
+        phase_ms       = player * 1000 / tick_hz / players,
+        frames         = 0,
+        next_swing_ms  = behaviour.first_swing_ms + player * 1000 / tick_hz / players,
+        guard_until_ms = -1,
+        unacked        = Array[melee_wire::Event].with_cap(mut allocator, 8),
+        issued_ms      = Array[int].with_cap(mut allocator, 256),
+        answered_ms    = Array[int].with_cap(mut allocator, 256),
+        verdict_known  = Array[bool].with_cap(mut allocator, 256),
+        verdict_ack    = 0,
+        watching       = Array[Watched].with_cap(mut allocator, 256),
+    )
+}
+
+// Says something the host has to take, which the client repeats until the host says it has.
+fn say(client: *mut Client, allocator: *mut mem::Allocator, blow: bool, direction: int, stamp: int, issued_ms: int, answered_ms: int) {
+    mut client.unacked.push(mut allocator, melee_wire::Event(id = client.issued_ms.len() + 1, blow = blow, direction = direction, stamp = stamp))
+    mut client.issued_ms.push(mut allocator, issued_ms)
+    mut client.answered_ms.push(mut allocator, answered_ms)
+    mut client.verdict_known.push(mut allocator, false)
+}
+
+// One frame of the player: strike if it is time, answer what it sees coming, and tell the host.
+fn frame(client: *mut Client, allocator: *mut mem::Allocator, clock: *Clock, rules: *melee::Rules, behaviour: *content::Melee, wire: *mut link::Link, now_ms: int, outcome: *mut Outcome) {
+    let stamp = clock.showing(now_ms)
+    if now_ms >= client.next_swing_ms {
+        let direction = rand::intn(&mut client.rng, rules.names.len())
+        mut client.say(mut allocator, blow = true, direction = direction, stamp = stamp, issued_ms = now_ms, answered_ms = -1)
+        set outcome.blows += 1
+        set client.next_swing_ms = now_ms + behaviour.swing_period_ms + rand::intn(&mut client.rng, behaviour.swing_period_ms / 3)
+    }
+    // The blow that lands first of those shown and not yet answered is the one it answers.
+    let mut answering = -1
+    for index in 0..client.watching.len() {
+        let watched = &client.watching[index]
+        if not watched.answered and watched.shown_ms <= now_ms and (answering < 0 or watched.land < client.watching[answering].land) {
+            set answering = index
+        }
+    }
+    if answering >= 0 {
+        let mut first_shown = now_ms
+        for mut watched in &mut client.watching {
+            if not watched.answered and watched.shown_ms <= now_ms {
+                set first_shown      = min(first_shown, watched.shown_ms)
+                set watched.answered = true
+            }
+        }
+        mut client.say(mut allocator, blow = false, direction = rules.answer(client.watching[answering].direction), stamp = stamp, issued_ms = -1, answered_ms = first_shown)
+        set client.guard_until_ms = now_ms + behaviour.guard_hold_ms
+    } else if client.guard_until_ms >= 0 and now_ms >= client.guard_until_ms {
+        mut client.say(mut allocator, blow = false, direction = -1, stamp = stamp, issued_ms = -1, answered_ms = -1)
+        set client.guard_until_ms = -1
+    }
+    let said = melee_wire::Up(events = client.unacked, verdict_ack = client.verdict_ack)
+    mut wire.send(mut allocator, now_ms, client.player, 0, melee_wire::encode_up(&said, mut allocator))
+}
+
+// A client takes in a datagram from the host: what the host has taken, the wind-ups it can see, the verdicts.
+fn hear(client: *mut Client, allocator: *mut mem::Allocator, clock: *Clock, wind_up_ms: int, down: melee_wire::Down, now_ms: int, outcome: *mut Outcome) {
+    mut client.unacked.remove_where({ event => event.id <= down.event_ack })
+    for telegraph in down.telegraphs {
+        if client.watching.contains_where({ watched =>
+            watched.attacker == telegraph.attacker and watched.start == telegraph.start
+        }) {
+            continue
+        }
+        // A wind-up shows when the datagram that first holds it is due on screen, or on arrival if that is later.
+        let shown_ms = max(clock.shows(down.tick), now_ms)
+        mut client.watching.push(mut allocator, Watched(attacker = telegraph.attacker, direction = telegraph.direction, start = telegraph.start, land = telegraph.land, shown_ms = shown_ms, answered = false))
+        set outcome.telegraphs += 1
+        mut outcome.window_ms.add(mut allocator, f32(max(clock.shows(telegraph.land) - shown_ms, 0)))
+    }
+    for verdict in down.verdicts {
+        if verdict.id < 1 or verdict.id > client.issued_ms.len() or client.verdict_known[verdict.id - 1] {
+            continue
+        }
+        set client.verdict_known[verdict.id - 1] = true
+        set client.verdict_ack = max(client.verdict_ack, verdict.id)
+        // The blade lands on the player's screen a wind-up after the blow was struck, with the result if it is known.
+        let struck_ms = client.issued_ms[verdict.id - 1]
+        let blade_ms  = struck_ms + wind_up_ms
+        mut outcome.verdict_ms.add(mut allocator, f32(now_ms - struck_ms))
+        mut outcome.shown_ms.add(mut allocator, f32(max(blade_ms, now_ms) - struck_ms))
+        if now_ms > blade_ms {
+            set outcome.after_blade += 1
+        }
+        if verdict.fate as melee_wire::Fate.{
+            Hit     => { set outcome.hit += 1 }
+            Blocked => { set outcome.stopped += 1 }
+            Miss    => { set outcome.missed += 1 }
+        }
+    }
+}
+
+// A guard held from `stamp`, as the host knows it.
+struct Mark {
+    stamp:     int,
+    direction: int,   // -1 for down
+}
+
+// A blow of a player's that the host has taken and not yet judged.
+struct Pending {
+    id:        int,
+    direction: int,
+    rewound:   int,   // the tick the blade lands at, as the player saw it
+}
+
+// A blow at an avatar that has landed and waits for the guard of the avatar's player to be known.
+struct Strike {
+    victim:    int,   // the player
+    direction: int,
+    land:      int,
+    judge_ms:  int,
+}
+
+// A blow at an avatar that the host has judged.
+struct Judged {
+    victim:    int,
+    direction: int,
+    land:      int,
+    hit:       bool,
+}
+
+// A wind-up at the avatar of player `victim`.
+struct Aimed {
+    victim:    int,
+    telegraph: melee_wire::Telegraph,
+}
+
+// What the host holds of one remote player.
+struct Remote {
+    taken:    int,                          // the newest event taken, with all before it
+    guards:   Array[Mark],
+    pending:  Array[Pending],
+    inbox:    Array[melee_wire::Event],     // heard since the last tick
+    verdicts: Array[melee_wire::Verdict],   // not yet acknowledged
+}
+
+struct Host {
+    history: rewind::History,
+    remotes: Array[Remote],   // player 1 at 0
+    aimed:   Array[Aimed],
+    strikes: Array[Strike],
+    judged:  Array[Judged],
+}
+
+// The guard player's `remote` held at `tick`, or -1.
+fn guard_at(remote: *Remote, tick: int) -> int {
+    let mut held = -1
+    for mark in remote.guards {
+        if mark.stamp > tick {
+            break
+        }
+        set held = mark.direction
+    }
+    return held
+}
+
+// The host takes in what a client said.
+fn hear_up(host: *mut Host, allocator: *mut mem::Allocator, player: int, said: melee_wire::Up) {
+    let mut remote = &mut host.remotes[player - 1]
+    mut remote.inbox.extend(mut allocator, said.events)
+    mut remote.verdicts.remove_where({ verdict => verdict.id <= said.verdict_ack })
+}
+
+// As a tick starts, the host takes the events it has heard, each once and in order: a blow waits to be judged at the
+// tick its player saw it land, a guard is held from the tick its player saw it raised.
+fn take(host: *mut Host, allocator: *mut mem::Allocator, clients: *Array[Client], rules: *melee::Rules, now_ms: int, outcome: *mut Outcome) {
+    for index in 0..host.remotes.len() {
+        let mut remote = &mut host.remotes[index]
+        let client = &clients[index]
+        for event in remote.inbox {
+            if event.id != remote.taken + 1 {
+                continue
+            }
+            set remote.taken = event.id
+            if event.blow {
+                mut outcome.taken_ms.add(mut allocator, f32(now_ms - client.issued_ms[event.id - 1]))
+                mut remote.pending.push(mut allocator, Pending(id = event.id, direction = event.direction, rewound = event.stamp + rules.wind_up_ticks))
+            } else {
+                mut remote.guards.push(mut allocator, Mark(stamp = event.stamp, direction = event.direction))
+                if client.answered_ms[event.id - 1] >= 0 {
+                    mut outcome.block_ms.add(mut allocator, f32(now_ms - client.answered_ms[event.id - 1]))
+                }
+            }
+        }
+        mut remote.inbox.clear()
+    }
+}
+
+// Runs one tick of the battle, and notes the wind-ups that began and the blows that landed at avatars.
+fn run_tick(host: *mut Host, allocator: *mut mem::Allocator, w: *mut world::World, clock: *Clock, hold_ms: int) {
+    sim::march(mut w)
+    sim::build_grid(mut w)
+    sim::steer(mut w, 0, w.count)
+    let tick = w.tick + 1
+    for agent in 0..w.count {
+        if w.health[agent] <= 0.0 {
+            continue
+        }
+        // A blow at an avatar is judged by the host and not by `resolve`, which leaves it alone.
+        let target = w.target[agent]
+        if w.wind[agent] == w.melee.wind_up_ticks and target >= 0 and w.player[target] >= 1 {
+            let telegraph = melee_wire::Telegraph(attacker = agent, direction = w.swing[agent], start = tick, land = tick + w.melee.wind_up_ticks)
+            mut host.aimed.push(mut allocator, Aimed(victim = w.player[target], telegraph = telegraph))
+        }
+        let victim = w.blow[agent]
+        if victim >= 0 and w.player[victim] >= 1 {
+            mut host.strikes.push(mut allocator, Strike(victim = w.player[victim], direction = w.swing[agent], land = tick, judge_ms = clock.starts(tick) + hold_ms))
+        }
+    }
+    sim::resolve(mut w)
+    mut host.history.record(w)
+    mut host.aimed.remove_where({ aimed => aimed.telegraph.land + 3 < tick })
+}
+
+// Judges the blows of players whose landing, as they saw it, the battle has reached: against the enemy that stood
+// within reach then, and the guard the rules give an agent.
+fn judge_blows(host: *mut Host, allocator: *mut mem::Allocator, w: *mut world::World, setup: *rig::Rig, clients: *Array[Client], now_ms: int, outcome: *mut Outcome) {
+    let tick = w.tick
+    for index in 0..host.remotes.len() {
+        let attacker = setup.agents[index + 1]
+        let reach    = w.units[int(w.kind[attacker])].reach
+        for pending in host.remotes[index].pending {
+            if pending.rewound > tick {
+                continue
+            }
+            let victim = rewind::nearest_enemy(&host.history, w, pending.rewound, attacker, reach)
+            let mut fate = melee_wire::Fate.Miss
+            if victim >= 0 {
+                let guard = melee::agent_guard(&w.melee, pending.rewound, victim, pending.direction)
+                set fate  = if sim::land(mut w, attacker, victim, pending.direction, guard) {
+                    melee_wire::Fate.Blocked
+                } else {
+                    melee_wire::Fate.Hit
+                }
+            }
+            mut host.remotes[index].verdicts.push(mut allocator, melee_wire::Verdict(id = pending.id, fate = fate))
+            mut outcome.judged_ms.add(mut allocator, f32(now_ms - clients[index].issued_ms[pending.id - 1]))
+        }
+        mut host.remotes[index].pending.remove_where({ pending => pending.rewound <= tick })
+    }
+}
+
+// Judges the blows that have landed at avatars and waited out `hold_ms`: each against the guard its player held at the
+// tick it landed.
+fn judge_strikes(host: *mut Host, allocator: *mut mem::Allocator, rules: *melee::Rules, now_ms: int, outcome: *mut Outcome) {
+    for strike in host.strikes {
+        if strike.judge_ms > now_ms {
+            continue
+        }
+        let stopped = rules.stops(guard_at(&host.remotes[strike.victim - 1], strike.land), strike.direction)
+        set outcome.at_avatars += 1
+        if not stopped {
+            set outcome.at_avatars_hit += 1
+        }
+        mut host.judged.push(mut allocator, Judged(victim = strike.victim, direction = strike.direction, land = strike.land, hit = not stopped))
+    }
+    mut host.strikes.remove_where({ strike => strike.judge_ms <= now_ms })
+}
+
+// The host says to every client what it has taken, the wind-ups aimed at its avatar and its verdicts.
+fn send(host: *Host, allocator: *mut mem::Allocator, w: *world::World, wire: *mut link::Link, now_ms: int) {
+    for index in 0..host.remotes.len() {
+        let player = index + 1
+        let mut telegraphs = Array[melee_wire::Telegraph].with_cap(mut allocator, 4)
+        for aimed in host.aimed {
+            if aimed.victim == player {
+                mut telegraphs.push(mut allocator, aimed.telegraph)
+            }
+        }
+        let remote = &host.remotes[index]
+        let down   = melee_wire::Down(tick = w.tick, event_ack = remote.taken, verdicts = remote.verdicts, telegraphs = telegraphs)
+        mut wire.send(mut allocator, now_ms, 0, player, melee_wire::encode_down(&down, mut allocator))
+    }
+}
+
+pub fn Outcome.run(allocator: *mut mem::Allocator, setup: *mut rig::Rig, duration_ms: int) -> Outcome {
+    let net     = setup.net
+    let players = rig::players(setup)
+    let mut w = rig::battle(setup, mut allocator)
+    let rules = w.melee
+    let clock = Clock(tick_hz = setup.tick_hz, view_lag_ms = net.link.rtt_ms / 2 + net.snapshot.interpolation_ms)
+    let mut wire    = link::Link.make(mut allocator, &net.link, net.wire.udp_ip_header_bytes, players)
+    let mut outcome = Outcome.make(mut allocator, players - 1, &rules, &clock, net.melee.hold_ms)
+    let mut host    = Host(
+        history = rewind::History.make(mut allocator, &w, HISTORY_TICKS),
+        remotes = Array[Remote].with_cap(mut allocator, players),
+        aimed   = Array[Aimed].with_cap(mut allocator, 64),
+        strikes = Array[Strike].with_cap(mut allocator, 64),
+        judged  = Array[Judged].with_cap(mut allocator, 1024),
+    )
+    let mut clients = Array[Client].with_cap(mut allocator, players)
+    for player in 1..players {
+        mut clients.push(mut allocator, Client.make(mut allocator, net.link.seed, player, players, setup.tick_hz, &net.melee))
+        mut host.remotes.push(mut allocator, Remote(
+            taken    = 0,
+            guards   = Array[Mark].with_cap(mut allocator, 256),
+            pending  = Array[Pending].with_cap(mut allocator, 8),
+            inbox    = Array[melee_wire::Event].with_cap(mut allocator, 32),
+            verdicts = Array[melee_wire::Verdict].with_cap(mut allocator, 8),
+        ))
+    }
+    let mut arrived = Array[link::Datagram].with_cap(mut allocator, 64)
+    let ticks_at_end = duration_ms * setup.tick_hz / 1000
+    for now_ms in 0..duration_ms {
+        mut arrived.clear()
+        mut wire.take_due(now_ms, &mut arrived, mut allocator)
+        for datagram in arrived {
+            if datagram.receiver == 0 {
+                if let said = melee_wire::Up.decode(mut allocator, datagram.bytes) {
+                    mut host.hear_up(mut allocator, datagram.sender, said)
+                }
+            } else {
+                if let down = melee_wire::Down.decode(mut allocator, datagram.bytes) {
+                    mut clients[datagram.receiver - 1].hear(mut allocator, &clock, outcome.wind_up_ms, down, now_ms, &mut outcome)
+                }
+            }
+        }
+        let next = w.tick + 1
+        if clock.starts(next) <= now_ms and next <= ticks_at_end {
+            mut host.take(mut allocator, &clients, &rules, now_ms, &mut outcome)
+            mut host.run_tick(mut allocator, &mut w, &clock, net.melee.hold_ms)
+            mut host.judge_blows(mut allocator, &mut w, setup, &clients, now_ms, &mut outcome)
+            mut host.judge_strikes(mut allocator, &rules, now_ms, &mut outcome)
+            if snapshot::is_due_at(net.snapshot.rate_hz, setup.tick_hz, w.tick) {
+                host.send(mut allocator, &w, &mut wire, now_ms)
+            }
+        }
+        for mut client in &mut clients {
+            if now_ms == clock.starts(client.frames) + client.phase_ms {
+                mut client.frame(mut allocator, &clock, &rules, &net.melee, &mut wire, now_ms, &mut outcome)
+                set client.frames += 1
+            }
+        }
+    }
+    // A guard that was in time by the view tick but reached the host after it judged the blow, which it would have
+    // stopped with the whole of what the player said.
+    for judged in host.judged {
+        if judged.hit and rules.stops(guard_at(&host.remotes[judged.victim - 1], judged.land), judged.direction) {
+            set outcome.too_late += 1
+        }
+    }
+    return outcome
+}
+
+// The ticks of positions the host keeps to rewind a blow to; more than the longest a blow can wait in the view.
+let HISTORY_TICKS = 32
+
+// Says what the probe found, against the budget.
+pub fn print(outcome: *Outcome, allocator: *mut mem::Allocator, budget_ms: int) {
+    println("melee probe: ${outcome.avatars} remote avatars, ${outcome.directions} directions, wind-up ${outcome.wind_up_ms} ms, a client shows the battle ${outcome.view_lag_ms} ms behind, blows at avatars are judged ${outcome.hold_ms} ms after they land")
+    println("own blow (the swing starts on the player's screen in the frame the input is read): ${outcome.blows} struck, ${outcome.hit} hit, ${outcome.stopped} stopped, ${outcome.missed} missed")
+    say_series("  input to the host taking it",        &outcome.taken_ms,   mut allocator, budget_ms)
+    say_series("  input to the host's verdict",        &outcome.judged_ms,  mut allocator, budget_ms)
+    say_series("  input to the verdict at the client", &outcome.verdict_ms, mut allocator, budget_ms)
+    say_series(fmt(mut allocator, "  input to the result shown (the blade lands ${outcome.wind_up_ms} ms in; the later of that and the verdict)"), &outcome.shown_ms, mut allocator, budget_ms)
+    println("  ${outcome.after_blade} of ${outcome.verdict_ms.count()} verdicts reached the client after the blade landed")
+    println("defence: ${outcome.telegraphs} wind-ups at an avatar shown on its client")
+    println("  reaction window as seen (wind-up shown to blade landing, of the wind-up's ${outcome.wind_up_ms} ms): least ${Fixed.from(outcome.window_ms.percentile(mut allocator, 0), 1)} ms, p1 ${Fixed.from(outcome.window_ms.percentile(mut allocator, 10), 1)}, p50 ${Fixed.from(outcome.window_ms.percentile(mut allocator, 500), 1)}")
+    say_series("  wind-up shown to the guard that answers it accepted by the host", &outcome.block_ms, mut allocator, budget_ms)
+    println("  ${outcome.at_avatars} blows judged at avatars: ${outcome.at_avatars - outcome.at_avatars_hit} stopped, ${outcome.at_avatars_hit} hit, of which ${outcome.too_late} a guard in time by the view tick would have stopped, had the host waited for it")
+}
+
+fn say_series(what: Str, series: *probe::Series, allocator: *mut mem::Allocator, budget_ms: int) {
+    println("${what}: p50 ${Fixed.from(series.percentile(mut allocator, 500), 1)} ms, p99 ${Fixed.from(series.percentile(mut allocator, 990), 1)} ms, worst ${Fixed.from(series.most(), 1)} ms (${series.count()} samples); ${series.above(f32(budget_ms))} over ${budget_ms} ms")
+}

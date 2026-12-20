@@ -44,3 +44,4 @@ TODO: what is already true, what must stay true, resources available.
 - 2026-12-20 initialized
 - 2026-12-20 phase initialize → execute
 - 2026-12-20 melee rules are content (content/battle/melee.json) and every blow, agents' included, goes through core/battle/melee.pmr and sim::land; the hash matches at 1 and 4 threads
+- 2026-12-20 the net bench's `melee` model (mise run bench:melee) plays the probe over the simulated link
