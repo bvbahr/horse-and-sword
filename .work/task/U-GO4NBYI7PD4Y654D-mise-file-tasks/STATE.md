@@ -33,10 +33,11 @@ Out: changing what any task does; the build-folder key (it stays sha256 of the c
 ## Next
 <!-- The cursor of the unit being worked: what is about to happen, and for a held unit the reason first.
      Rewrite it freely. A unit with open children keeps none: its present is its children. -->
-Probe on a throwaway branch whether mise on the hosted Windows runner runs an extensionless bash file task (with _default, depends, arguments and a pomar build under the MSVC environment).
+Probe done (no .ps1 needed). Next: toolchain/env.sh with its test and the shell lint over mise-tasks/, then the pre-commit hook, then the tasks group by group.
 
 ## Evidence
 <!-- Proof against success_criteria: test runs, commits, measurements. -->
+- Windows probe (throwaway branch, run 50613148022, deleted after): on windows-latest with msvc-dev-cmd and mise 2026.12.2, `mise tasks ls` lists extensionless file tasks next to the toml ones; `mise run probe -- a "b c"` ran its depends first, then `_default` under Git Bash 5.3 (MINGW64) with the two arguments intact; `cl` is on PATH inside the task and `pomar build server` from it succeeded; a task exiting 7 fails `mise run`. No .ps1 companions are needed.
 
 ## Harvest
 <!-- Candidates found along the way. Finalize promotes or drops every unchecked item:
@@ -45,7 +46,10 @@ Probe on a throwaway branch whether mise on the hosted Windows runner runs an ex
      - [ ] backlog: …    → record backlog
      - [ ] process: …    → retrospective (change the process, or drop it)
 -->
+- [ ] learning: mise works out mise.toml's [env] templates before mise.local.toml's, so a value set in the local file never reaches what mise.toml derives from it; the user-scope config loads first
+- [ ] learning: mise on the hosted Windows runner runs extensionless bash file tasks through Git Bash, with _default, depends and arguments, and the MSVC environment reaches them
 
 ## Log
 - 2026-12-20 initialized
 - 2026-12-20 phase initialize → execute
+- 2026-12-20 Windows probe passed; toolchain/env.sh, its test and the shell lint over mise-tasks/ added

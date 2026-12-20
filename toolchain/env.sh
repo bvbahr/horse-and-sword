@@ -1,0 +1,34 @@
+# shellcheck shell=bash disable=SC2034 # the variables are used by the scripts that source this
+# Sourced by the tasks (mise-tasks/), the dev scripts and the pre-commit hook: where a checkout's build output goes.
+#
+# Every build and cache goes under HAS_BUILD, which the host sets in its user mise config (~/.config/mise/config.toml)
+# and CI in its workflow; the repo names no host path, so there is no default. Checkouts share HAS_BUILD, so each keeps
+# its output in a folder of its own, HAS_OUT, keyed by the checkout's path: one checkout's build never replaces what
+# another is running. HAS_OUT is worked out here every time, never taken from the environment, so a worktree nested in
+# another checkout, or a task started by another checkout's, never writes into that checkout's folder.
+
+here=$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)
+
+if [[ -z ${HAS_BUILD:-} ]]; then
+    echo "HAS_BUILD is not set: set it in your user mise config, ~/.config/mise/config.toml:" >&2
+    echo "  [env]" >&2
+    echo "  HAS_BUILD = \"/a/folder/for/horse-and-sword/builds\"" >&2
+    exit 1
+fi
+
+# checkout_key <path>: the name of a checkout's folder in HAS_BUILD, the first 12 hex digits of the SHA-256 of its
+# path. It is what mise's `config_root | hash(len=12)` made before the tasks moved here, so the folders built then
+# are still found (toolchain/env-test.sh holds the two together).
+checkout_key() { printf %s "$1" | sha256sum | cut -c1-12; }
+
+HAS_OUT=$HAS_BUILD/$(checkout_key "$here")
+# pomar keeps its compiled C objects under XDG_CACHE_HOME; on Windows it uses %LOCALAPPDATA%, which a CI runner
+# discards with the rest. Set for the tasks only: mise's own tool installs (uv) keep the user's caches.
+XDG_CACHE_HOME=$HAS_OUT/cache
+export HAS_BUILD HAS_OUT XDG_CACHE_HOME
+
+# Windows executables are named with an extension; the tasks run under Git Bash there.
+case $(uname -s) in
+    MINGW* | MSYS* | CYGWIN*) EXE=.exe ;;
+    *) EXE= ;;
+esac
