@@ -5,6 +5,7 @@ owner:
   - BR
   - claude
   - 'TODO: person and/or agent'
+awaiting: owner
 created: 2026-12-20
 success_criteria:
   - A player hosts the co-op battle on a LAN address and another joins it by one command each, and the host prints the command to join it
@@ -27,6 +28,7 @@ The melee keys are proposed (D-3U5QR3BGKJDHHMYP, D-WOWQJTKSWEBSLYAT) and wait on
 
 
 ## Next
+Awaiting the owner: whether the avatar mark closes M1, on drive-calls/2026-12-20i-avatar-mark. Then finalize s-playtest and close M1.
 
 ## Evidence
 - Criterion 1, host and join: `mise run run:host` and `mise run run:join` (mise.toml) build optimised (build:server-release, build:client-release) and pass their arguments through. On a non-loopback address the host prints the join command (server/main.pmr, `--join-command`, which run:host sets beside the task it names): `horse-and-sword server: to join from another machine, type: mise run run:join -- --join 10.11.1.19:7777`. Commit 3ac8dbb.
