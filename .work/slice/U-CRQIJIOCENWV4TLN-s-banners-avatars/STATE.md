@@ -4,6 +4,7 @@ parent: U-YYHEYD4N4Z4PVPFX
 owner:
   - BR
   - claude
+awaiting: owner
 created: 2026-12-20
 success_criteria:
   - The art-style-sketches branch's look is in main, with the art direction the owner picks from its styles
@@ -45,9 +46,7 @@ From the owner's answers on drive-calls/2026-12-20g-playtest (look, marks) and d
 
 
 ## Next
-<!-- The cursor of the unit being worked: what is about to happen, and for a held unit the reason first.
-     Rewrite it freely. A unit with open children keeps none: its present is its children. -->
-The review fixes and main's blow poses are in, checked, shot and gated: the shots go on a dert sheet for the owner's look calls. The owner's marker answers (2026-12-20m-art-markers) stand: marks.json colours toned down here; marker heights wait until after banners and bar removal.
+Waits on the owner's look calls: drive-calls/2026-12-20o-banners (design, sides, far camera, captains). The three unticked Harvest items wait on those answers.
 
 ## Evidence
 <!-- Proof against success_criteria: test runs, commits, measurements. -->
@@ -58,6 +57,7 @@ The review fixes and main's blow poses are in, checked, shot and gated: the shot
 - After the review fixes and the merge of main (95f620e, aad7011): `mise run check` passes on each (pre-commit hook); at aad7011 `mise run smoke`, `mise run net:hash` (4 threads agree), `mise run save:resume` (300 of 300 ticks agree) and `dp check` exit 0.
 - Shots retaken at aad7011 (same set, same names; the first set kept in shots/v1/): 01-04 and 08 from run n1, 05-07 and 09 from run n2; 11 and 11b from run n3, where three seats strike or hold guards: the captains raise and swing their weapons and turn their shields. The standard bearers have no fight rig, so they do not pose. The large pink shape at 31-39 s of the line runs is seat 1's mark right beside the camera, as in the first set.
 - Render gate on gpc21, `mise run bench:gate -- render` at aad7011 (19:54-20:16; load1 1.07 before, 1.14 after; GPU 0 %, 219 MiB, no compute apps before): render-gate p50 0.85 / p99 1.89 ms, follow 1.76 / 4.17, full 2.04 / 3.78, crush 1.47 / 2.74, all within; render-tiered voided as noisy (p50 0.59 ms, variation 0.23), as in the first set. nvidia-smi after showed 94 % GPU from a job that began after the gate's last config.
+- Merged as 046432d after an Opus review (two medium: banner name under the content digest, no refusal tests), one fix round (95f620e), a merge of main with the blow poses (aad7011; captains rigged, bearers not) and a verification that found all fixed (lows to B-OKSMV5JMB4P7FWLO). check, smoke, net:hash and save:resume pass on the merged main (300 of 300 resume ticks, 1 and 4 threads). Render gate on the branch at aad7011, load 1.07, GPU idle: render-gate 0.85/1.89, follow 1.76/4.17, full 2.04/3.78, crush 1.47/2.74 ms p50/p99, all within; render-tiered voided as noisy as in every run (B-2LJRAY4TEP5LX45A). The far camera does not tell formations apart by device (standards are 10-25 px specks): the owner's call on the banners sheet.
 
 ## Harvest
 <!-- Candidates found along the way. Finalize promotes or drops every unchecked item:
@@ -66,13 +66,13 @@ The review fixes and main's blow poses are in, checked, shot and gated: the shot
      - [ ] backlog: …    → record backlog
      - [ ] process: …    → retrospective (change the process, or drop it)
 -->
-- [ ] decision: a formation's standard hangs from a crossbar, facing the way the formation faces, so the follow and far cameras behind a line see it whole; seen from behind it shows the arms mirrored
-- [ ] decision: the standard bearer is picked on each client (the standing, unheld member nearest the formation's middle), so it is cosmetic and clients may differ for a moment after a fall
-- [ ] learning: a joined client without --bench or --shots plays from the keyboard and ignores its scenario's script, so a scripted multi-seat shot needs --bench on the walkers
+- [x] decision: a formation's standard hangs from a crossbar, facing the way the formation faces, so the follow and far cameras behind a line see it whole; seen from behind it shows the arms mirrored
+- [x] decision: the standard bearer is picked on each client (the standing, unheld member nearest the formation's middle), so it is cosmetic and clients may differ for a moment after a fall
+- [x] learning: a joined client without --bench or --shots plays from the keyboard and ignores its scenario's script, so a scripted multi-seat shot needs --bench on the walkers
 - [ ] backlog: standards are too small to tell devices apart at the far camera; a larger far-tier cloth or a far-camera banner mark, once the owner judges the look
-- [ ] backlog: a standard right in front of the follow camera can hide the view (at a battle's start the avatar stands near its bearer)
-- [ ] backlog: served.pmr's raise_standards scans every formation each frame, the dead and the player-held ones too; it could rescan a formation only when its bearer falls or is taken
-- [ ] backlog: standard_stir is pasted into both SHADOW_VERT and BLOCK_VERT in client/shaders.pmr; a shared GLSL chunk would keep the shadow and the cloth moving alike
+- [x] backlog: a standard right in front of the follow camera can hide the view (at a battle's start the avatar stands near its bearer)
+- [x] backlog: served.pmr's raise_standards scans every formation each frame, the dead and the player-held ones too; it could rescan a formation only when its bearer falls or is taken
+- [x] backlog: standard_stir is pasted into both SHADOW_VERT and BLOCK_VERT in client/shaders.pmr; a shared GLSL chunk would keep the shadow and the cloth moving alike
 - [ ] backlog: the standard bearers have no fight rig in poses.json, so a bearer's blows and guards are not drawn; a rig that holds the standard still and moves only the shield arm would need its own guard poses
 - [ ] backlog: owner look call: in avatars.json seats share trim colours (ivory, black, gold twice each), and seat 4's marks.json colour is near black, so its captain's cloak reads as black
 
