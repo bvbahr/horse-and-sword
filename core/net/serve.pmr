@@ -9,14 +9,11 @@
 import "std/thread"
 import "std/time"
 import "../battle/content" as battle_content
-import "../battle/orders"
 import "../battle/world"
 import "../stats/histogram"
 import "./content"
 import "./pace"
-import "./predict"
-import "./session"
-import "./snapshot"
+import "./room"
 import "./udp"
 import "./uplink"
 
@@ -40,6 +37,7 @@ pub struct Job {
     pub port:    int,                    // and the port; 0 lets the system choose
     pub ready:   thread::Channel[int],   // the host's port once it listens, or -1 if it cannot
     pub stop:    *thread::AtomicBool,    // set by the caller to end the run
+    pub ended:   *thread::AtomicBool,    // set by the host when it returns, for whatever reason, so the caller can see it has
 }
 
 // What a run cost the host. Times are in nanoseconds: one per tick for the sim, one per snapshot sent to a player
@@ -58,17 +56,12 @@ pub struct Report {
     pub alive:       int,   // when the run ended
 }
 
-// A seat and who sits in it.
-struct Player {
-    peer:   ?udp::Peer,   // none until a player joins
-    inputs: uplink::Inputs,
-}
-
 // The thread's work: listens, says where, and serves the battle until told to stop.
 pub fn serve(mut job: Job) -> Report | udp::SocketFailed {
     let mut allocator = mut job.arena.allocator()
     let own socket    = udp::Socket.open(&mut allocator, job.address, job.port) orelse err {
         job.ready.send(-1)
+        job.ended.store(true)
         return err
     }
     job.ready.send(socket.port)
@@ -76,26 +69,20 @@ pub fn serve(mut job: Job) -> Report | udp::SocketFailed {
     let outcome = run(&socket, &pacer, &mut job, &mut allocator)
     pace::close(own pacer)
     udp::close(own socket)
+    job.ended.store(true)
     return outcome
 }
 
-// What the host holds of the battle it serves: the world, who sits where, and what each seat has said and been sent.
-struct Room {
-    w:         world::World,
-    avatars:   Array[int],   // per seat, the agent it steers
-    host:      snapshot::Host,
-    players:   Array[Player],
-    capturing: u64,          // the captures since the last snapshot
+// What a run holds: the battle served, who sits in each seat, and what the run has cost.
+struct Run {
+    room:      room::Room,
+    peers:     Array[?udp::Peer],   // per seat, none until a player joins
+    capturing: u64,                 // the captures since the last snapshot
     report:    Report,
 }
 
-fn Room.open(allocator: *mut mem::Allocator, job: *Job) -> Room {
-    let mut w = world::World.spawn(mut allocator, job.battle)
-    let avatars                = session::seat_players(mut allocator, &mut w, job.seats)
-    let host                   = snapshot::Host.make(mut allocator, &w, job.net, avatars.len())
-    let players: Array[Player] = avatars.iter().map_into_array(mut allocator, { _ =>
-        Player(peer = none, inputs = uplink::Inputs.make(mut allocator, job.net.avatar.input_backlog_ticks))
-    })
+fn Run.open(allocator: *mut mem::Allocator, job: *Job) -> Run {
+    let room   = room::Room.open(mut allocator, job.battle, job.net, job.seats)
     let report = Report(
         ticks       = 0,
         late_ticks  = 0,
@@ -104,59 +91,56 @@ fn Room.open(allocator: *mut mem::Allocator, job: *Job) -> Room {
         transmit_ns = histogram::Histogram.make(mut allocator, job.measure),
         datagrams   = 0,
         bytes       = 0,
-        agents      = w.count,
+        agents      = room.w.count,
         alive       = 0,
     )
-    return Room(w = w, avatars = avatars, host = host, players = players, capturing = 0, report = report)
+    let peers: Array[?udp::Peer] = room.avatars.iter().map_into_array(mut allocator, { _ => none })
+    return Run(room = room, peers = peers, capturing = 0, report = report)
 }
 
 fn run(socket: *udp::Socket, pacer: *pace::Pacer, job: *mut Job, allocator: *mut mem::Allocator) -> Report | udp::SocketFailed {
-    let mut room = Room.open(mut allocator, job)
-    let mut buf  = Array[u8].with_len(mut allocator, RECEIVE_BYTES)
-    let tick_s = 1.0 / f64(room.w.tuning.tick_hz)
+    let mut running = Run.open(mut allocator, job)
+    let mut buf     = Array[u8].with_len(mut allocator, RECEIVE_BYTES)
+    let tick_s = 1.0 / f64(running.room.w.tuning.tick_hz)
     let mut start: ?time::Instant = none
     while not job.stop.load() {
         let mut scratch = mut job.scratch.allocator()
-        hear(socket, &mut scratch, mut buf.slice(0, buf.len()), &mut room, job.net) orelse return
-        if start == none and room.players.contains_where({ player => player.peer != none }) {
+        hear(socket, &mut scratch, mut buf.slice(0, buf.len()), &mut running, job.net) orelse return
+        if start == none and running.peers.contains_where({ peer => peer != none }) {
             set start = time::Instant.now()
         }
         let began = start orelse {
             pacer.wait(POLL_S)
             continue
         }
-        let due = began + time::Duration.from_secs(f64(room.w.tick + 1) * tick_s)
+        let due = began + time::Duration.from_secs(f64(running.room.w.tick + 1) * tick_s)
         let now = time::Instant.now()
         if now < due {
             pacer.wait(min(POLL_S, (due - now).secs()))
             continue
         }
         if (now - due).secs() > tick_s {
-            set room.report.late_ticks += 1
+            set running.report.late_ticks += 1
         }
-        tick(&mut room, socket, &mut scratch, now) orelse return
+        tick(&mut running, socket, &mut scratch, now) orelse return
         mut job.scratch.free_all()
     }
-    set room.report.alive = world::alive(&room.w)
-    return room.report
+    set running.report.alive = world::alive(&running.room.w)
+    return running.report
 }
 
-// The host's one tick, which began at `began`: the seats' inputs drive their avatars, the battle steps, and a
-// snapshot goes to each seated player when one is due.
-fn tick(room: *mut Room, socket: *udp::Socket, scratch: *mut mem::Allocator, began: time::Instant) -> Nothing | udp::SocketFailed {
-    for player, mut seat in &mut room.players {
-        let steer = mut seat.inputs.take()
-        orders::drive(&mut room.w, player, predict::drive_x(steer), predict::drive_y(steer))
-    }
-    session::step(&mut room.w)
+// The host's one tick, which began at `began`: the battle steps, and a snapshot goes to each seated player when
+// one is due.
+fn tick(running: *mut Run, socket: *udp::Socket, scratch: *mut mem::Allocator, began: time::Instant) -> Nothing | udp::SocketFailed {
+    mut running.room.advance(none)
     let stepped = time::Instant.now()
-    mut room.report.sim_ns.record(#cast(u64, (stepped - began).nanos()))
-    set room.report.ticks += 1
-    mut room.host.capture(&room.w)
-    set room.capturing += #cast(u64, stepped.elapsed().nanos())
-    if room.host.is_due(room.w.tick) {
-        send_all(socket, mut scratch, mut room) orelse return
-        set room.capturing = 0
+    mut running.report.sim_ns.record(#cast(u64, (stepped - began).nanos()))
+    set running.report.ticks += 1
+    let due = mut running.room.capture()
+    set running.capturing += #cast(u64, stepped.elapsed().nanos())
+    if due {
+        send_all(socket, mut scratch, mut running) orelse return
+        set running.capturing = 0
     }
 }
 
@@ -165,53 +149,46 @@ fn hear(
     socket:  *udp::Socket,
     scratch: *mut mem::Allocator,
     mut buf: []mut u8,
-    room:    *mut Room,
+    running: *mut Run,
     net:     *content::Net,
 ) -> Nothing | udp::SocketFailed {
     loop {
         let received = udp::receive(socket, mut scratch, mut buf) orelse return
         let taken    = received                                   orelse { return }
         let command  = uplink::Command.decode(mut scratch, buf.slice(0, taken.count)) orelse continue
-        let player   = seat_of(&mut room.players, taken.from)     orelse continue
-        let mut fresh = Array[uplink::Order].with_cap(mut scratch, 2)
-        mut room.players[player].inputs.accept(&command, mut scratch, &mut fresh)
-        mut room.host.acknowledge(player, command.acks.slice(0, command.acks.len()))
-        for order in fresh {
-            let taken_order = session::decode_order(order, net.wire.position_steps_per_m)
-            if session::may_order(&room.w, room.avatars[player], taken_order) {
-                orders::apply(&mut room.w, taken_order)
-            }
-        }
+        let seat     = seat_of(&mut running.peers, taken.from)    orelse continue
+        let mut ignored = Array[room::Taken].with_cap(mut scratch, 2)
+        mut running.room.admit(seat, &command, mut scratch, net, &mut ignored)
     }
 }
 
 // The seat of the player at `peer`, who takes the first free one if they have none; none when every seat is taken.
-fn seat_of(players: *mut Array[Player], peer: udp::Peer) -> ?int {
-    for index, player in players {
-        if let known = player.peer and known.address == peer.address and known.port == peer.port {
+fn seat_of(peers: *mut Array[?udp::Peer], peer: udp::Peer) -> ?int {
+    for index, seated in peers {
+        if let known = seated and known.address == peer.address and known.port == peer.port {
             return index
         }
     }
-    let free               = players.index_of_where({ player => player.peer == none }) orelse return none
-    set players[free].peer = peer
+    let free        = peers.index_of_where({ seated => seated == none }) orelse return none
+    set peers[free] = peer
     return free
 }
 
 // Sends every seated player the snapshot of the tick just run.
-fn send_all(socket: *udp::Socket, scratch: *mut mem::Allocator, room: *mut Room) -> Nothing | udp::SocketFailed {
+fn send_all(socket: *udp::Socket, scratch: *mut mem::Allocator, running: *mut Run) -> Nothing | udp::SocketFailed {
     let mut sending = Array[Array[u8]].with_cap(mut scratch, 64)
-    for player, seat in &room.players {
-        let peer = seat.peer orelse continue
+    for seat, seated in &running.peers {
+        let peer = (*seated) orelse continue
         mut sending.clear()
         let encoding = time::Instant.now()
-        mut room.host.send(mut scratch, &room.w, player, room.avatars[player], seat.inputs.last_order, seat.inputs.applied, &mut sending)
+        mut running.room.snapshot_for(seat, mut scratch, &mut sending)
         let encoded = time::Instant.now()
         for bytes in sending {
             udp::send(socket, mut scratch, peer, bytes.slice(0, bytes.len())) orelse return
-            set room.report.bytes += bytes.len()
+            set running.report.bytes += bytes.len()
         }
-        set room.report.datagrams += sending.len()
-        mut room.report.encode_ns.record(room.capturing + #cast(u64, (encoded - encoding).nanos()))
-        mut room.report.transmit_ns.record(#cast(u64, encoded.elapsed().nanos()))
+        set running.report.datagrams += sending.len()
+        mut running.report.encode_ns.record(running.capturing + #cast(u64, (encoded - encoding).nanos()))
+        mut running.report.transmit_ns.record(#cast(u64, encoded.elapsed().nanos()))
     }
 }

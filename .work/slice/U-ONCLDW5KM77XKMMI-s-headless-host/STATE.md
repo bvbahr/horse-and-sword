@@ -46,14 +46,19 @@ Review, then integrate.
 
 ## Evidence
 <!-- Proof against success_criteria: test runs, commits, measurements. -->
-- One host tick: core/net/serve.pmr's `tick(room, …)` is the only tick; the client's hosting thread and server/main.pmr both start `serve::serve`. bench/net's simulated-link host still has its own loop around the same session::step, as it is driven by a simulated clock and link, not sockets.
+- One host tick: core/net/room.pmr holds the transport-free rules (`admit` a command, `advance` the battle, `capture` and say whether a snapshot is due, `snapshot_for` a seat). core/net/serve.pmr's tick, which the client's hosting thread and server/main.pmr both start, and bench/net's simulated-link host all call them and differ only in how datagrams travel.
 - Headless host joined on loopback, with the client's `--join-port`:
-  `mise run smoke` ends with `server --port 17777 --seconds 20 & … xvfb-run client --scenario render_gate --join-port 17777 --frames 60`, which drew 60 frames of the served battle (the client gives up with HostSilent if no whole snapshot comes) and the server logged `server down: 585 ticks, 0 late, 12764 datagrams, 6835887 bytes`. `mise run run:server` serves the `crush` hosting on port 7777 until ended.
+  `mise run smoke` ends with `server --port 17777 & … xvfb-run client --scenario render_gate --join-port 17777 --frames 60`, which drew 60 frames of the served battle (the client gives up with HostSilent if no whole snapshot comes) and the server logs `server up: crush on port …` and, once ended, `server down: …`; smoke ends it after the client and fails if it died before. `mise run run:server` serves the `crush` hosting on port 7777 until ended.
 - Seats: `net_content::Seat.read` is the one reading; Net scenarios, hostings and client/scenario.pmr's Battle.read call it.
 - M0 gates on deb19 (i5-7500, load 0.1 to 0.9, release builds of this branch against its parent, same binaries' runs back to back): crush sim p99 1 thread 4.04 ms (parent 4.19), 4 threads 1.19 to 1.23 ms (parent 1.17 to 1.25; one run of each of three outliers at 2.7 and 3.4 ms, on the new binary first in a pair, whose sim code is untouched), digest 0xbc172a22a9f0be45 equal. bench:net snapshot: upload mean 0.939 Mbit/s, host cost p50 2.53 ms p99 3.05 ms (parent 2.51, 3.06), orders shown p99 238 ms, all within; lockstep and udp unchanged. Output: /scratch/agent2/horse-and-sword/U-ONCLDW5KM77XKMMI/bench.out
+- After the review round, bench:net on deb19 (load 0.04 to 0.4) gives the same figures as before the refactor, to every digit but timings: snapshot upload mean 0.939 Mbit/s, 203669 datagrams, orders p99 238 ms, host cost p50 2.41 ms p99 2.89 ms (before 2.53, 3.05); lockstep and udp unchanged. Output: /scratch/agent2/horse-and-sword/U-ONCLDW5KM77XKMMI/bench-fix.out
+- A server whose port is taken exits 1 with `SocketFailed(op = "open", reason = "bind: Address already in use")`; `--port 70000` and `--seconds -1` are refused at startup.
 - `mise run check` passes.
 
 ## Harvest
+- [ ] learning: friction, library: std/log loses lines while threads run: pomar's runtime collects a spawned thread's run of output in a per-thread 4 KB buffer that only the end of a print call empties, and std/log writes through Writer.Stderr.put_str, which never ends one, so main-thread log lines are dropped while the host runs (extends L-GDSGKC43TNDNTCXZ; eprintln is the way)
+- [ ] backlog: ask pomar upstream that std/log's put end its print call, so log lines survive while threads run
+- [ ] backlog: the client joins by --join-port on the loopback only, until s-join replaces it with an address
 <!-- Candidates found along the way. Finalize promotes or drops every unchecked item:
      - [ ] decision: …   → record decision
      - [ ] learning: …   → record learning
