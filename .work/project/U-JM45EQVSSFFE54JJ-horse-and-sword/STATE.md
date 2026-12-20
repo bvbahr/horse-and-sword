@@ -25,8 +25,6 @@ The owner's kickoff answers are recorded as decisions (`dp find`). The code and 
 
 
 ## Next
-<!-- The cursor of the unit being worked: what is about to happen, and for a held unit the reason first.
-     Rewrite it freely. A unit with open children keeps none: its present is its children. -->
 
 ## Evidence
 <!-- Proof against success_criteria: test runs, commits, measurements. -->
@@ -55,5 +53,31 @@ The owner's kickoff answers are recorded as decisions (`dp find`). The code and 
 - 2026-12-19 drive: s-render-gate merged (gate within on both camera paths, Windows green after the review's fix round); a 1,000-agent crush for the owner's laptop check found unbounded bench samples, fix in progress before the owner's sheet
 - 2026-12-19 drive: bounded frame-time histograms merged into s-render-gate; owner sheet out for the turd1 hand check and the gate's camera path
 - 2026-12-19 drive: s-render-gate and wave/integration closed on the owner's answers (laptop holds at 1.09 / 1.58 ms; gate on the crush path); s-evaluation started, the last step before the M0 exit call
+- 2026-12-19 drive: M0 evaluation merged after review, fix round and verification (keep pomar); validating every learning before the owner's exit sheet, at the owner's ask
+- 2026-12-19 drive: learnings validated (32 hold, 23 corrected) and the evaluation aligned; next the owner's M0 exit sheet
+- 2026-12-20 drive: owner kept pomar (D-IOSZ6IHYW35NDQXJ); s-evaluation closed; M0 held on the owner declaring it done and choosing M1's aim
+- 2026-12-20 drive: M0 closed on the owner's call; M1 aim chosen (first playable co-op battle), scope being drafted for approval; pomar issue #5 filed by the owner
+- 2026-12-20 M1 opened (U-KS2HU2KWGHG3G3DG): directional melee, predict-rewind-both within 200 ms at p99, fixed formations per seat, LAN-only playtest; owner's answers on sheet 2026-12-20c
+- 2026-12-20 drive: M1 opened (U-KS2HU2KWGHG3G3DG); slices 1-3 started (group A)
+- 2026-12-20 drive: M1 slice 2 (s-headless-host) merged and closed: one host tick in core/net/room.pmr, a headless server
+- 2026-12-20 drive: M1 slice 0 (s-check-hygiene) started in slice 2's slot (support, cap 1)
+- 2026-12-20 drive: merged the owner's net-session-backlog (session layer accepted, split over M1 slices 5, 7, 8) and udp-hardening (closed, 4 backlog items); s-check-hygiene merged and closed (M1 slice 0)
+- 2026-12-20 drive: M1 slice 1 (melee probe) merged, held on the owner's budget sheet 2026-12-20e; slice 3 (avatar control) merged and closed; slice 6 (own troops) started beside slice 5
+- 2026-12-20 drive: M1 slice 5 (s-join) merged and closed: join by address, lasting player keys, content digest; 6 backlog items for slices 7-10
+- 2026-12-20 drive: owner answered the melee budget sheet (2026-12-20e); D-FGZVB444O5T66XOK and M1 criterion 3 amended; s-melee-probe and t-still-corpses closed; started M1 slice 4 (s-melee-in-client) and support task t-quick-fuzz (pre-commit flake)
+- 2026-12-20 drive: t-quick-fuzz merged and closed (host fuzz 6.0 s to 0.13 s on a tiny battle); started t-audit-fixes from the owner's audit answers
+- 2026-12-20 drive: t-audit-fixes merged and closed: ~20 decision records corrected, 3 cornerstones' text, crush render bench the only gate of the two paths, 3 backlog items
+- 2026-12-20 drive: M1 slice 6 (s-own-troops) merged and closed after one fix round (client crash on off-field marches, order a frame late); started slice 7 (s-ai-side)
+- 2026-12-20 drive: M1 slice 7 (s-ai-side) merged and closed after one fix round (a player back from silence could not order); slice 4 merges next at handshake VERSION 4
+- 2026-12-20 drive: M1 slice 4 (s-melee-in-client) merged and closed after one fix round, handshake VERSION 4; the melee feel sheet goes to the owner; slice 8 (battle save) is next
+- 2026-12-20 drive: M1 slices 8 (s-battle-save) and 9 (s-m1-gates) started; the melee feel sheet is with the owner
+- 2026-12-20 drive: M1 slice 8 (s-battle-save) merged and closed after a fix round (save lost on a signal, absent seats frozen, resume untested) and a CI fix (smoke needed host-only waitfor); slice 9 is in its fix round
+- 2026-12-20 drive: M1 slice 9 (s-m1-gates) merged and closed: gates hold back to back, 0 late ticks with 8 playing clients; found and fixed a far-block bug that starved multi-player clients; the gate's definition on a clocking-down host is with the owner (B-K3CCTGBU6B5WV3FL); slice 10 (the owner's LAN playtest) remains
+- 2026-12-20 drive: M1 step 10 (s-playtest) started: a playtest kit (LAN host/join tasks, on-screen controls, a deb19+gpc21 rehearsal) so the owner's session goes to play; support slot: t-net-header-and-host-tick (one header size, one host tick for server and bench); gate-clock sheet handed to the owner
+- 2026-12-20 drive: t-net-header-and-host-tick merged and closed (support for M1's playtest): one header owner with a layout test; server and bench share the host tick, fights sent before snapshots; deb19 host cost +2.5 % p50 from the bench now building fights
+- 2026-12-20 drive: M1 step 10's kit merged (run:host/run:join, the host prints the join line, the controls card from the bindings; rehearsed deb19 host + gpc21 client to a result, 0 late ticks); s-playtest now awaits the owner's LAN session
+- 2026-12-20 drive: the owner's LAN playtest (deb19 host, turd1 and gpc21) and both feel sheets applied; M1 step 10 advances through t-avatar-mark (look criterion); the rest is backlog for M2, on the after-M1 sheet being reviewed
+- 2026-12-20 drive: s-free-look merged (M2 step 2); gated on the owner's feel call
+- 2026-12-20 drive: s-spectate (M2 step 2b) merged with its give-back check; s-free-look and s-spectate gated on the owner's sheet drive-calls/2026-12-20k-spectate
 - 2026-12-20 task/art-style-sketches (U-XQVNQ6E2ZMCRBYGI) delivered and closed on branch art-style-sketches: locked gritty_lowfi art direction (D-ZH3RZGOSY5JDPI3L) and weather-gated fog/puddles (D-V7NZ7OSX5GAO4YUZ), harvested GPU budgets & GLSL learnings (L-2ZNWEEULIXXER4L7, L-65HNXYHG5XWE4SGE), and recorded future polish/integration backlog (B-Y5GV7JXAMGNA3L54).
 - 2026-12-20 task/face-variety (U-HMSZFNMGHOPEZWRK) delivered and closed on branch face-variety: extended face atlas to 70/256 tiles (18 unchanged warriors + 52 female, gentle male/bard, youth, elder, noble, and clergy tiles) with face_groups, HairWrap (including tonsure and bald), Surface.Hair, SplitMix64 seed mixing (dropped B-26H5EQYEHPIMCVJP), 12 folk/headwear/elder/noble/clergy bodies, and mixed civilian pools; recorded structural decision D-IXFIP24SC26DOKP5 and deferred >256 atlas backlog B-WRUSU676HYHLY2ON.

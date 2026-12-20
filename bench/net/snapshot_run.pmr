@@ -1,14 +1,13 @@
 // The snapshot model over the simulated link: the host runs the battle and sends each client the state of the
 // agents it can see, as deltas against what the client has confirmed; each client predicts its own avatar.
 import "std/time"
-import "../../core/battle/orders"
 import "../../core/battle/sim"
 import "../../core/battle/world"
 import "../../core/net/content"
+import "../../core/net/header_code"
 import "../../core/net/link"
-import "../../core/net/predict"
 import "../../core/net/probe"
-import "../../core/net/session"
+import "../../core/net/room"
 import "../../core/net/snapshot"
 import "../../core/net/uplink"
 import "./client"
@@ -17,10 +16,11 @@ import "./rig"
 
 // What the host holds of one remote player, and what that player's machine holds.
 struct Remote {
-    inputs: uplink::Inputs,
     client: client::Client,
     states: snapshot::Client,
-    heard:  int,   // the newest tick whose avatar the client has taken in
+    heard:  int,          // the newest tick whose avatar the client has taken in
+    seen:   Array[int],   // per block, the newest tick the client has been sent it in, 0 for none yet
+    stale:  int,          // the times a block came after longer than the host owes it
     // Orders the host has taken that the client has not yet been sent the effect of: an order shows once the client
     // holds a snapshot, later than the order, of the ordered formation's own agents.
     awaiting: Array[Awaiting],
@@ -35,34 +35,34 @@ struct Awaiting {
 pub fn run(allocator: *mut mem::Allocator, setup: *mut rig::Rig, duration_ms: int) -> report::Outcome {
     let net     = setup.net
     let players = rig::players(setup)
-    let mut w       = rig::battle(setup, mut allocator)
+    let mut room    = room::Room.open(mut allocator, &setup.scenario.battle, &net, setup.scenario.seats, seated = true)
     let mut wire    = link::Link.make(mut allocator, &net.link, net.wire.udp_ip_header_bytes, players)
-    let mut host    = snapshot::Host.make(mut allocator, &w, &net, players)
     let mut meter   = report::Meter.make(mut allocator, players)
     let mut host_ms = probe::Series.make(mut allocator)
     let mut remotes = Array[Remote].with_cap(mut allocator, players)
     for player in 1..players {
         mut remotes.push(mut allocator, Remote(
-            inputs   = uplink::Inputs.make(mut allocator, net.avatar.input_backlog_ticks),
-            client   = client::Client.make(mut allocator, setup, &w, player),
-            states   = snapshot::Client.make(mut allocator, &net, w.count, setup.tick_hz),
+            client   = client::Client.make(mut allocator, setup, &room.w, player),
+            states   = snapshot::Client.make(mut allocator, &net, room.w.count, setup.tick_hz),
             heard    = 0,
+            seen     = Array[int].with_len(mut allocator, (room.w.count + room.host.block_agents() - 1) / room.host.block_agents()),
+            stale    = 0,
             awaiting = Array[Awaiting].with_cap(mut allocator, 8),
         ))
     }
+    let seats: Array[int] = remotes.iter().map_into_array(mut allocator, { remote => remote.client.player })
     let mut inexact = 0
     let mut arrived = Array[link::Datagram].with_cap(mut allocator, 64)
-    let mut sending = Array[Array[u8]].with_cap(mut allocator, 16)
     let ticks_at_end = duration_ms * setup.tick_hz / 1000
     for now_ms in 0..duration_ms {
         mut arrived.clear()
         mut wire.take_due(now_ms, &mut arrived, mut allocator)
         for datagram in arrived {
             if datagram.receiver == 0 {
-                hear_command(&mut remotes[datagram.sender - 1], datagram, mut allocator, &mut w, &mut host, setup)
+                hear_command(&mut remotes[datagram.sender - 1], datagram, mut allocator, &mut room, setup)
             } else {
                 let mut remote = &mut remotes[datagram.receiver - 1]
-                set inexact += hear_snapshot(mut remote, datagram, mut allocator, &host, &w, &net, now_ms)
+                set inexact += hear_snapshot(mut remote, datagram, mut allocator, &room.host, &room.w, &net, now_ms)
             }
         }
         for cue in mut setup.due_cues(mut allocator, now_ms) {
@@ -70,7 +70,7 @@ pub fn run(allocator: *mut mem::Allocator, setup: *mut rig::Rig, duration_ms: in
             mut remote.client.order(mut allocator, cue, &net.wire, now_ms)
             say(mut remote, mut allocator, &mut wire, &net, now_ms)
         }
-        let next = w.tick + 1
+        let next = room.w.tick + 1
         if setup.start_ms(next) <= now_ms and next <= ticks_at_end {
             // Every machine reads its player's input as the tick starts, and the host takes the newest it has of each.
             for mut remote in &mut remotes {
@@ -78,44 +78,35 @@ pub fn run(allocator: *mut mem::Allocator, setup: *mut rig::Rig, duration_ms: in
                 mut remote.client.press(mut allocator, steer)
                 say(mut remote, mut allocator, &mut wire, &net, now_ms)
             }
-            let hosts = mut setup.steer_of(0, now_ms)
-            orders::drive(&mut w, 0, predict::drive_x(hosts), predict::drive_y(hosts))
-            for mut remote in &mut remotes {
-                let steer = mut remote.inputs.take()
-                orders::drive(&mut w, remote.client.player, predict::drive_x(steer), predict::drive_y(steer))
-            }
-            session::step(&mut w)
+            let hosts   = mut setup.steer_of(0, now_ms)
             let started = time::Instant.now()
-            mut host.capture(&w)
-            if host.is_due(w.tick) {
-                for mut remote in &mut remotes {
-                    mut sending.clear()
-                    mut host.send(mut allocator, &w, remote.client.player, setup.agents[remote.client.player], remote.inputs.last_order, remote.inputs.applied, &mut sending)
-                    for bytes in sending {
-                        mut wire.send(mut allocator, now_ms, 0, remote.client.player, bytes)
-                    }
+            let local   = room::Local(seat = 0, steer = hosts)
+            let stepped = mut room.advance_and_tell(some(local), seats.slice(0, seats.len()), mut allocator)
+            for fight in &stepped.fights {
+                mut wire.send(mut allocator, now_ms, 0, fight.seat, fight.bytes)
+            }
+            let captured = mut room.capture_and_snapshot(seats.slice(0, seats.len()), mut allocator)
+            for snapshot in &captured.snapshots {
+                for bytes in snapshot.datagrams {
+                    mut wire.send(mut allocator, now_ms, 0, snapshot.seat, bytes)
                 }
             }
-            mut host_ms.add(mut allocator, f32((time::Instant.now() - started).nanos()) / 1000000.0)
+            // what the model costs the host is all of the tick but the battle's own step
+            mut host_ms.add(mut allocator, f32((time::Instant.now() - started).nanos() - i64(stepped.sim_ns)) / 1000000.0)
         }
         mut meter.sample(&wire, now_ms)
     }
-    return finish(mut allocator, setup, &wire, &mut remotes, meter, host_ms, inexact, duration_ms)
+    return finish(mut allocator, setup, &wire, &mut remotes, meter, host_ms, inexact, room.w.tick, duration_ms)
 }
 
-// The host takes in what a client has said: its inputs, what it has received, and its orders.
-fn hear_command(remote: *mut Remote, datagram: link::Datagram, allocator: *mut mem::Allocator, w: *mut world::World, host: *mut snapshot::Host, setup: *rig::Rig) {
+// The host takes in what a client has said, and notes the orders it took.
+fn hear_command(remote: *mut Remote, datagram: link::Datagram, allocator: *mut mem::Allocator, room: *mut room::Room, setup: *rig::Rig) {
     if let command = uplink::Command.decode(mut allocator, datagram.bytes) {
-        let mut fresh = Array[uplink::Order].with_cap(mut allocator, 2)
-        mut remote.inputs.accept(&command, mut allocator, &mut fresh)
-        mut host.acknowledge(remote.client.player, command.acks.slice(0, command.acks.len()))
-        for order in fresh {
-            let taken = session::decode_order(order, setup.net.wire.position_steps_per_m)
-            if session::may_order(w, setup.agents[remote.client.player], taken) {
-                orders::apply(mut w, taken)
-                mut remote.awaiting.push(mut allocator, Awaiting(id = order.id, formation = taken.formation, accepted_tick = w.tick))
-            }
-        }
+        let mut taken = Array[room::Taken].with_cap(mut allocator, 2)
+        mut room.admit(remote.client.player, &command, mut allocator, &setup.net, &mut taken)
+        mut remote.awaiting.extend_as(mut allocator, taken, { order =>
+            Awaiting(id = order.id, formation = order.formation, accepted_tick = room.w.tick)
+        })
     }
 }
 
@@ -123,6 +114,12 @@ fn hear_command(remote: *mut Remote, datagram: link::Datagram, allocator: *mut m
 fn hear_snapshot(remote: *mut Remote, datagram: link::Datagram, allocator: *mut mem::Allocator, host: *snapshot::Host, w: *world::World, net: *content::Net, now_ms: int) -> int {
     if let arrival = mut remote.states.receive(mut allocator, datagram.bytes) {
         mut remote.client.taken(arrival.order_ack)
+        for block in arrival.first_block..arrival.first_block + arrival.blocks {
+            if remote.seen[block] > 0 and (arrival.tick - remote.seen[block] > starved_after(net, w.tuning.tick_hz)) {
+                set remote.stale += 1
+            }
+            set remote.seen[block] = max(remote.seen[block], arrival.tick)
+        }
         // An order shows when the interpolation delay has passed after the datagram that brings the ordered
         // formation's own agents as they were after the order. A formation far from the avatar comes only in every
         // few snapshots, so that datagram is not the first to carry the order's acknowledgement.
@@ -150,7 +147,7 @@ fn say(remote: *mut Remote, allocator: *mut mem::Allocator, wire: *mut link::Lin
     mut wire.send(mut allocator, now_ms, remote.client.player, 0, bytes)
 }
 
-fn finish(allocator: *mut mem::Allocator, setup: *rig::Rig, wire: *link::Link, remotes: *mut Array[Remote], meter: report::Meter, host_ms: probe::Series, inexact: int, duration_ms: int) -> report::Outcome {
+fn finish(allocator: *mut mem::Allocator, setup: *rig::Rig, wire: *link::Link, remotes: *mut Array[Remote], meter: report::Meter, host_ms: probe::Series, inexact: int, last_tick: int, duration_ms: int) -> report::Outcome {
     let players = rig::players(setup)
     let mut outcome = report::Outcome(
         model        = "snapshot",
@@ -159,7 +156,7 @@ fn finish(allocator: *mut mem::Allocator, setup: *rig::Rig, wire: *link::Link, r
         wire_bytes   = Array[int].with_len(mut allocator, players),
         peak_bytes   = meter.peak,
         datagrams    = 0,
-        header_bytes = setup.net.wire.udp_ip_header_bytes + 16,
+        header_bytes = setup.net.wire.udp_ip_header_bytes + header_code::FIXED_BYTES,
         lost         = 0,
         orders       = 0,
         order_ms     = probe::Series.make(mut allocator),
@@ -171,6 +168,7 @@ fn finish(allocator: *mut mem::Allocator, setup: *rig::Rig, wire: *link::Link, r
         digests      = 0,
         inexact      = inexact,
         unusable     = 0,
+        starved      = 0,
     )
     for remote in remotes {
         let player = remote.client.player
@@ -179,10 +177,22 @@ fn finish(allocator: *mut mem::Allocator, setup: *rig::Rig, wire: *link::Link, r
         set outcome.lost      += link::datagrams_lost(wire, 0, player)
         set outcome.orders    += remote.client.orders_given()
         set outcome.unusable  += remote.states.unusable
+        set outcome.starved   += remote.stale
+        for seen in remote.seen {
+            if last_tick - seen > starved_after(&setup.net, setup.tick_hz) {
+                set outcome.starved += 1
+            }
+        }
         mut outcome.order_ms.extend(mut allocator, &remote.client.order_ms)
         mut outcome.pilots.push(mut allocator, remote.client.pilot.probe)
     }
     return outcome
+}
+
+// How many ticks a block may go unsent to a client before the host has failed it: the far blocks come in every `far_every`
+// snapshots, and a lost datagram makes one wait for the next, twice over.
+fn starved_after(net: *content::Net, tick_hz: int) -> int {
+    return 3 * net.snapshot.far_every * tick_hz / net.snapshot.rate_hz
 }
 
 // Whether the datagram's blocks hold agents of `formation`.

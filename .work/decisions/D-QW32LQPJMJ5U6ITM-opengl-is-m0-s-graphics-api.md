@@ -9,7 +9,7 @@ refs:
 # D-QW32LQPJMJ5U6ITM OpenGL is M0's graphics API
 
 ## Context
-Review of the M0 plan, 2026-12-19. pomar has no Vulkan binding, while a GL binding (vendor/gl) is proven in darg. deb19 and gpc21 both run GL.
+Review of the M0 plan, 2026-12-19. pomar has no Vulkan binding, while a GL binding (vendor/gl, shipped in the pomar archive) is proven in darg-pomar. gpc21 runs GL, and the render gate was measured there; no render bench has run on deb19.
 
 ## Decision
 M0 uses OpenGL as its graphics API.

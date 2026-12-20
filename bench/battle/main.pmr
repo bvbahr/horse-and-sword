@@ -1,22 +1,36 @@
 // Measures the battle sim: runs a scenario headless for N ticks and prints each tick's p50, p99 and worst time,
-// and the same per phase, so a miss says where it is. The sim itself reads no clock; the timing is all here.
+// and the same per phase, so a miss says where it is. The sim itself reads no clock; the timing is all here. The AI
+// commands every side the scenario gives a doctrine, and its turn before each tick counts in the tick's time, as on a
+// host. With --hosting a player sits in every seat of the hosting as well, whose avatar a script steers and has
+// strike and guard (seated.pmr), so the judge's rulings are in the tick too, as a served battle has them.
 //
 //     mise run bench:battle        runs it at 1 thread and at 4 threads
 import "std/flag"
 import "std/os"
 import "std/time"
+import "../../core/battle/ai"
 import "../../core/battle/content"
 import "../../core/battle/runner"
 import "../../core/battle/world"
+import "../../core/net/content" as net_content
+import "../../core/net/session"
+import "./seated"
 
 // The tick time the M0 sim gate allows at p99 (D-BL4EQ7G7ZG3F3M3I), which is what a run is judged by.
 let GATE_MS = 8.0
+
+// The scenario a run plays unless it is told another.
+let SCENARIO = "bench"
 
 struct Options {
     ticks:    int,
     threads:  int,
     dir:      Str,
     scenario: Str,
+    net:      Str,
+    hosting:  Str,
+    skip:     int,
+    paced:    bool,
 }
 
 fn Options.read(allocator: *mut mem::Allocator) -> Options {
@@ -24,9 +38,13 @@ fn Options.read(allocator: *mut mem::Allocator) -> Options {
     let ticks    = mut flags.add_int(mut allocator, "ticks", 1800, "ticks to run")
     let threads  = mut flags.add_int(mut allocator, "threads", 1, "threads steering, the caller's own included")
     let dir      = mut flags.add_str(mut allocator, "content", "content/battle", "the folder of battle content")
-    let scenario = mut flags.add_str(mut allocator, "scenario", "bench", "the scenario to run, from the content's scenarios folder")
+    let scenario = mut flags.add_str(mut allocator, "scenario", SCENARIO, "the scenario to run, from the content's scenarios folder")
+    let net      = mut flags.add_str(mut allocator, "net", "content/net", "the folder of net content, for --hosting")
+    let hosting  = mut flags.add_str(mut allocator, "hosting", "", "serve the battle as a host does: the hosting from the net content's hosts, every seat taken by a scripted player (its own battle, 1 thread; no phases are timed)")
+    let skip     = mut flags.add_int(mut allocator, "skip", 0, "ticks to run before timing, so that those timed are the clash's")
+    let paced    = mut flags.add_bool(mut allocator, "paced", default = false, usage = "with --hosting: wait out each timed tick's 1/tick_hz, as a host in real time does, so that each tick starts with the caches and the clock speed an idle gap leaves")
     mut flags.parse_or_exit(mut allocator, os::args())
-    return Options(ticks = ticks.get(flags), threads = threads.get(flags), dir = dir.get(flags), scenario = scenario.get(flags))
+    return Options(ticks = ticks.get(flags), threads = threads.get(flags), dir = dir.get(flags), scenario = scenario.get(flags), net = net.get(flags), hosting = hosting.get(flags), skip = skip.get(flags), paced = paced.get(flags))
 }
 
 #alloc fn main() -> Nothing | content::Refused {
@@ -34,37 +52,90 @@ fn Options.read(allocator: *mut mem::Allocator) -> Options {
     let mut allocator = mut arena.allocator()
 
     let options = Options.read(&mut allocator)
+    if options.hosting != "" {
+        if options.scenario != SCENARIO or options.threads != 1 {
+            eprintln("bench-battle: --hosting runs the hosting's own battle at 1 thread, so --scenario and --threads are not taken with it")
+            os::exit(2)
+        }
+        #alloc serve(&mut allocator, &options) orelse return
+        return
+    }
 
     let battle = content::Content.load(&mut allocator, options.dir, options.scenario) orelse return
-    let mut world = world::World.spawn(&mut allocator, &battle)
+    let mut world     = world::World.spawn(&mut allocator, &battle)
+    let mut commander = ai::Commander.make(&mut allocator, &battle, &world)
     let shared = runner::Shared()
     let own runner = #alloc runner::Runner.start(&mut allocator, options.threads - 1, &mut world, &shared)
 
     let tick_count = options.ticks
-    let mut total  = Array[int].with_len(&mut allocator, tick_count)
-    let mut phases = Array[Array[int]].with_cap(&mut allocator, 4)
-    for _ in 0..4 {
+    let mut total = Array[int].with_len(&mut allocator, tick_count)
+    let names = ["command", "march", "grid", "steer", "resolve"]
+    let mut phases = Array[Array[int]].with_cap(&mut allocator, names.len())
+    for _ in 0..names.len() {
         mut phases.push(&mut allocator, Array[int].with_len(&mut allocator, tick_count))
+    }
+    for _ in 0..options.skip {
+        session::command(&mut commander, &mut world)
+        mut runner.tick({ _ => })
     }
     for tick in 0..tick_count {
         let started = time::Instant.now()
-        let mut lap = started
+        session::command(&mut commander, &mut world)
+        let mut lap = time::Instant.now()
+        set phases[0][tick] = (lap - started).nanos()
         mut runner.tick({ phase =>
             let now = time::Instant.now()
-            set phases[int(phase)][tick] = (now - lap).nanos()
+            set phases[1 + int(phase)][tick] = (now - lap).nanos()
             set lap = now
         })
         set total[tick] = (lap - started).nanos()
     }
     runner::stop(own runner)
 
-    println("battle sim: ${world.count} agents, ${battle.tuning.tick_hz} Hz, ${options.threads} thread(s), ${tick_count} ticks, scenario ${options.scenario}")
+    println("battle sim: ${world.count} agents, ${battle.tuning.tick_hz} Hz, ${options.threads} thread(s), ${options.skip} ticks skipped, ${tick_count} ticks, scenario ${options.scenario}")
     let p99 = report(&mut allocator, "tick", total)
-    for index, name in ["march", "grid", "steer", "resolve"] {
+    for index, name in names {
         let _ = report(&mut allocator, name, phases[index])
     }
     println("gate: p99 ${Fixed.from(p99, 3)} ms against ${Fixed.from(GATE_MS, 1)} ms: ${if p99 <= GATE_MS then "within" else "OVER"}")
     println("alive ${world::alive(&world)} of ${world.count}, digest ${Hex.from(#cast(int, world::digest(&world)))}")
+}
+
+// The battle as a host serves it, with a scripted player in every seat of the hosting, on one thread.
+#alloc fn serve(allocator: *mut mem::Allocator, options: *Options) -> Nothing | content::Refused {
+    let hosting = net_content::Hosting.load(mut allocator, options.net, options.dir, options.hosting) orelse return
+    let net     = net_content::Net.load(mut allocator, options.net) orelse return
+    net_content::fit(mut allocator, &net, &hosting.battle)          orelse return
+    let mut scratch = #alloc mem::Arena.create(64 * mem::MB, name = "tick")
+    let mut talk    = mut scratch.allocator()
+    let mut total   = Array[int].with_len(mut allocator, options.ticks)
+    let players = {
+        let mut seated = seated::Players.seat(mut allocator, &hosting, &net)
+        let tick_s = 1.0 / f64(seated.room.w.tuning.tick_hz)
+        let mut began = time::Instant.now()
+        for tick in 0..options.skip + options.ticks {
+            if tick == options.skip {
+                set began = time::Instant.now()
+            }
+            let spent = seated::tick(&mut seated, &mut talk, mut allocator)
+            mut scratch.free_all()
+            if tick < options.skip {
+                continue
+            }
+            set total[tick - options.skip] = spent
+            if options.paced {
+                let due = began + time::Duration.from_secs(f64(tick - options.skip + 1) * tick_s)
+                os::sleep(max(0.0, (due - time::Instant.now()).secs()))
+            }
+        }
+        seated
+    }
+    let w = &players.room.w
+    println("battle sim: ${w.count} agents, ${w.tuning.tick_hz} Hz, 1 thread, ${options.skip} ticks skipped, ${options.ticks} ticks${if options.paced then " paced to real time" else ""}, hosting ${options.hosting}, ${players.room.seats()} seats served")
+    let p99 = report(mut allocator, "tick", total)
+    println("gate: p99 ${Fixed.from(p99, 3)} ms against ${Fixed.from(GATE_MS, 1)} ms: ${if p99 <= GATE_MS then "within" else "OVER"}")
+    println("fight: ${players.blows} blows struck by avatars, ${players.ruled} ruled, ${players.struck} blows at avatars told")
+    println("alive ${world::alive(w)} of ${w.count}, digest ${Hex.from(#cast(int, world::digest(w)))}")
 }
 
 // Prints the p50, p99 and worst of the samples, in ms, and gives the p99.

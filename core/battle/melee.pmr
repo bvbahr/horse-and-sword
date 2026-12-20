@@ -1,0 +1,133 @@
+// Directional melee: how a blow is chosen and how it is answered, one way for every fighter. A blow has a
+// direction and a wind-up; every fighter holds a guard, in a direction or none, until it turns it; the rules say which
+// guard stops which blow. What differs between fighters is only where the choice comes from: an avatar's player gives
+// the direction of the blow and turns the guard, an agent's come from draws, which `pick` and `defend` make.
+//
+// Every draw is a pure function of the battle's seed, the tick and the agent, never a stream that agents share, so
+// which thread steers which agent, and in what order, cannot change what is drawn.
+import "../content/digest"
+import "../content/reader"
+
+// Directions fit the bits of a byte, so a set of them is a number.
+pub let DIRECTIONS_MOST = 8
+
+let WIND_UP_MOST_MS = 5000
+
+// What a draw is for, so the same tick and agent draw independent numbers for different choices.
+let PICKING = 1
+let READING = 2
+
+// A read chance is compared with this many bits of a draw.
+let CHANCE_BITS = 24
+
+pub struct Rules {
+    pub seed:          u64,
+    pub names:         Array[Str],   // per direction
+    pub weights:       Array[int],   // per direction, how often an agent picks it for a blow, relative to the others
+    pub weight_total:  int,
+    pub stopped_by:    Array[int],   // per direction of a blow, the guards that stop it, as a set of bits
+    pub wind_up_ticks: int,
+    pub read_steps:    int,          // the chance that an agent reads a blow coming, in 1/2^24
+}
+
+// The document of the melee rules.
+let DOCUMENT = "melee"
+
+// The rules in `dir`, whose draws are made from `seed`, the battle's. The document is added to `hashed`.
+pub fn Rules.load(allocator: *mut mem::Allocator, dir: Str, tick_hz: int, seed: u64, hashed: *mut digest::Digest) -> Rules | reader::ReadError {
+    let mut root = reader::Reader.load_hashed(mut allocator, dir, DOCUMENT, mut hashed) orelse return
+    let wind_up_ms  = mut root.integer("wind_up_ms", 1, WIND_UP_MOST_MS)                orelse return
+    let read_chance = mut root.float("read_chance", 0.0, 1.0)                           orelse return
+    let mut records = mut root.records(mut allocator, "directions", 2, DIRECTIONS_MOST) orelse return
+    root.finish()                                                                       orelse return
+    let mut names   = Array[Str].with_cap(mut allocator, records.len())
+    let mut weights = Array[int].with_cap(mut allocator, records.len())
+    let mut guards  = Array[Array[Str]].with_cap(mut allocator, records.len())
+    let mut total   = 0
+    for mut record in &mut records {
+        let id = mut record.text("id") orelse return
+        if names.contains(id) {
+            return record.breaks("id", "be unique")
+        }
+        let weight = mut record.integer("weight", 0, 1000) orelse return
+        let stops  = mut record.texts(mut allocator, "stopped_by", 1, DIRECTIONS_MOST) orelse return
+        record.finish() orelse return
+        mut names.push(mut allocator, id)
+        mut weights.push(mut allocator, weight)
+        mut guards.push(mut allocator, stops)
+        set total += weight
+    }
+    if total == 0 {
+        return records[0].breaks("weight", "leave some direction a weight above 0, or agents pick none")
+    }
+    let mut stopped_by = Array[int].with_len(mut allocator, records.len())
+    for blow, stops in &guards {
+        for name in stops {
+            let guard            = names.index_of(name) orelse return records[blow].breaks("stopped_by", "name directions of this file")
+            set stopped_by[blow] = stopped_by[blow] | (1 << guard)
+        }
+    }
+    return Rules(
+        seed          = seed,
+        names         = names,
+        weights       = weights,
+        weight_total  = total,
+        stopped_by    = stopped_by,
+        wind_up_ticks = (wind_up_ms * tick_hz + 999) / 1000,
+        read_steps    = int(round(read_chance * f32(1 << CHANCE_BITS))),
+    )
+}
+
+// The finishing steps of splitmix64: spreads every bit of `value` over the result.
+fn mix(value: u64) -> u64 {
+    let mut z = value
+    set z = wrapping_mul(z ^ (z >> 30), 0xBF58476D1CE4E5B9)
+    set z = wrapping_mul(z ^ (z >> 27), 0x94D049BB133111EB)
+    return z ^ (z >> 31)
+}
+
+// The draw of `agent` at `tick` for `purpose`, against `other` (-1 for none).
+fn draw(rules: *Rules, tick: int, agent: int, other: int, purpose: u64) -> u64 {
+    let by_tick  = mix(wrapping_add(rules.seed, wrapping_mul(u64(tick), 0x9E3779B97F4A7C15)))
+    let by_agent = mix(by_tick ^ wrapping_mul(u64(agent), 0xC2B2AE3D27D4EB4F))
+    let by_other = mix(by_agent ^ wrapping_mul(u64(other + 1), 0x27D4EB2F165667C5))
+    return mix(by_other ^ wrapping_mul(purpose, 0x165667B19E3779F9))
+}
+
+// The direction `agent` strikes in when it begins a blow at `tick`, by the weights.
+pub fn pick(rules: *Rules, tick: int, agent: int) -> int {
+    let roll = int(draw(rules, tick, agent, -1, PICKING) >> 33) % rules.weight_total
+    let mut below = 0
+    for direction in 0..rules.weights.len() {
+        set below += rules.weights[direction]
+        if roll < below {
+            return direction
+        }
+    }
+    panic("a roll below the total weight picks a direction")
+}
+
+// Whether a blow in direction `blow` is stopped by a guard in direction `guard`; no guard, which is -1, stops nothing.
+pub fn stops(rules: *Rules, guard: int, blow: int) -> bool {
+    return guard >= 0 and ((rules.stopped_by[blow] >> guard) & 1) == 1
+}
+
+// The guard that stops a blow of direction `blow`, the first of them if the rules give several.
+pub fn answer(rules: *Rules, blow: int) -> int {
+    for guard in 0..rules.names.len() {
+        if rules.stops(guard, blow) {
+            return guard
+        }
+    }
+    panic("every direction is stopped by some guard")
+}
+
+// The guard an agent `victim` meets a blow of direction `blow` from `attacker` with, landing at `tick`, holding `held`
+// (-1 for none): if it reads the blow coming it turns to the guard that answers it, and otherwise keeps what it holds.
+// An avatar's guard is its player's to turn and never drawn.
+pub fn defend(rules: *Rules, tick: int, victim: int, attacker: int, blow: int, held: int) -> int {
+    if int(draw(rules, tick, victim, attacker, READING) >> (64 - CHANCE_BITS)) >= rules.read_steps {
+        return held
+    }
+    return rules.answer(blow)
+}

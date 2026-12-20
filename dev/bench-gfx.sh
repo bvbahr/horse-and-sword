@@ -8,8 +8,11 @@
 # On a non-POSIX shell such as Fish (e.g. turd1):
 #     env HAS_BUILD="$HOME/has-build" mise x -- bash dev/bench-gfx.sh turd1
 set -euo pipefail
+shopt -s inherit_errexit
 
-: "${HAS_OUT:?run through mise (e.g. mise x -- bash dev/bench-gfx.sh turd1)}"
+# shellcheck source=toolchain/env.sh
+. "$(dirname "${BASH_SOURCE[0]}")/../toolchain/env.sh"
+cd "$here"
 
 profile="${1:-turd1}"
 case "$profile" in

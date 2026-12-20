@@ -1,16 +1,30 @@
 // What a client says to the host, and how the host keeps it. One packet says everything a client has for the host
 // each time, and repeats what is not yet known to have arrived (recent inputs, orders until the host acknowledges
 // them), so a lost packet costs the next one a few bytes and the player nothing.
+import "../bytes"
 import "./predict"
 import "./wire"
 
 pub let KIND_COMMAND = 1
 
+// The most confirmations one command carries. A snapshot's datagrams are confirmed as one run of blocks where they
+// arrive in order, so a frame owes a handful; 64 keep them to 448 bytes of a command, however long a frame stalls;
+// the steers and orders it repeats come on top, and the whole stays inside one datagram.
+pub let ACKS_MOST = 64
+
+// The most blocks one confirmation covers: its count is a byte on the wire.
+pub let ACK_BLOCKS_MOST = 255
+
+// The kinds of order on the wire, as session::decode_order reads them: int(kind) is the number sent. A kind is only
+// ever added at the end.
+pub enum OrderKind { March, Hold }
+
 // An order as it travels: places in steps, so the host and every replica decode the same numbers.
 pub struct Order {
     pub id:        int,   // from 1, counting this player's orders
     pub formation: int,
-    pub x_steps:   int,
+    pub kind:      int,
+    pub x_steps:   int,   // where a march goes; 0 for any other order
     pub y_steps:   int,
 }
 
@@ -21,15 +35,59 @@ pub struct Ack {
     pub blocks:      int,
 }
 
+// A blow the avatar struck, or a guard it raised or lowered, as its player saw the battle then: `stamp` is the tick of
+// the host's battle the player's screen showed. A blow says where the avatar stood on that screen, in steps, which the
+// host believes within a bound (D-FGZVB444O5T66XOK).
+pub struct Event {
+    pub id:        int,   // from 1, counting this player's events
+    pub blow:      bool,
+    pub direction: int,   // of the blow, or of the guard; -1 for a guard lowered
+    pub stamp:     int,
+    pub x_steps:   int,   // a blow's; 0 for a guard
+    pub y_steps:   int,
+}
+
+// The most events one command repeats: a player strikes and turns their guard a few times in a round trip, and a
+// host gone silent for longer is waited on with the oldest first.
+pub let EVENTS_MOST = 16
+
+// What a player says of the fight: the tick their screen shows, which tells the host the guard they held up to it,
+// the events the host has not yet acknowledged, and the newest verdict on their blows they have.
+pub struct Fight {
+    pub seen:        int,
+    pub verdict_ack: int,
+    pub events:      Array[Event],
+}
+
+// Whether a player watches from a free camera, or goes on in a soldier. `number` counts the player's changes of mind,
+// so the host takes the newest of them whatever order the commands that say it arrive in: they share their input
+// numbers, which cannot tell them apart.
+pub struct Stance {
+    pub number:   int,
+    pub watching: bool,
+}
+
+// The stance before the player has chosen anything.
+pub let CALM = Stance(number = 0, watching = false)
+
 pub struct Command {
     pub newest:   int,                     // the number of the newest input, from 1; 0 before the first
     pub steers:   Array[predict::Steer],   // the newest inputs, the oldest first
     pub orders:   Array[Order],            // every order the host has not yet acknowledged
     pub acks:     Array[Ack],              // snapshot model: parts received lately
     pub turn_ack: int,                     // lockstep model: the newest turn received, with every turn before it
+    pub fight:    Fight,
+    pub stance:   Stance,                  // the player's choice of a free camera or a soldier, said again in every command
+}
+
+// A fight with nothing to say, for a command that only steers or orders.
+pub fn Fight.quiet(allocator: *mut mem::Allocator) -> Fight {
+    return Fight(seen = 0, verdict_ack = 0, events = Array[Event].with_cap(mut allocator, 0))
 }
 
 pub fn encode(command: *Command, allocator: *mut mem::Allocator) -> Array[u8] {
+    assert(command.acks.len() <= ACKS_MOST, "a command of ${command.acks.len()} confirmations")
+    assert(command.fight.events.len() <= EVENTS_MOST, "a command of ${command.fight.events.len()} events")
     let mut out = Array[u8].with_cap(mut allocator, 64)
     wire::put_u8(&mut out, mut allocator, KIND_COMMAND)
     wire::put_u32(&mut out, mut allocator, command.newest)
@@ -42,6 +100,7 @@ pub fn encode(command: *Command, allocator: *mut mem::Allocator) -> Array[u8] {
     for order in command.orders {
         wire::put_u16(&mut out, mut allocator, order.id)
         wire::put_u8(&mut out, mut allocator, order.formation)
+        wire::put_u8(&mut out, mut allocator, order.kind)
         wire::put_u16(&mut out, mut allocator, order.x_steps)
         wire::put_u16(&mut out, mut allocator, order.y_steps)
     }
@@ -52,6 +111,20 @@ pub fn encode(command: *Command, allocator: *mut mem::Allocator) -> Array[u8] {
         wire::put_u8(&mut out, mut allocator, ack.blocks)
     }
     wire::put_u32(&mut out, mut allocator, command.turn_ack)
+    wire::put_u32(&mut out, mut allocator, command.fight.seen)
+    wire::put_u16(&mut out, mut allocator, wire::low_u16(command.fight.verdict_ack))
+    wire::put_u8(&mut out, mut allocator, command.fight.events.len())
+    for event in command.fight.events {
+        wire::put_u16(&mut out, mut allocator, wire::low_u16(event.id))
+        wire::put_u8(&mut out, mut allocator, (if event.blow then 0x80 else 0) | (event.direction + 1))
+        wire::put_u32(&mut out, mut allocator, event.stamp)
+        if event.blow {
+            wire::put_u16(&mut out, mut allocator, event.x_steps)
+            wire::put_u16(&mut out, mut allocator, event.y_steps)
+        }
+    }
+    wire::put_u8(&mut out, mut allocator, if command.stance.watching then 1 else 0)
+    wire::put_u32(&mut out, mut allocator, command.stance.number)
     return out
 }
 
@@ -78,9 +151,10 @@ pub fn Command.decode(allocator: *mut mem::Allocator, bytes: []u8) -> ?Command {
         for _ in 0..order_count {
             let id        = wire::get_u16(&mut cursor)
             let formation = wire::get_u8(&mut cursor)
+            let kind      = wire::get_u8(&mut cursor)
             let x_steps   = wire::get_u16(&mut cursor)
             let y_steps   = wire::get_u16(&mut cursor)
-            mut read.push(mut allocator, Order(id = id, formation = formation, x_steps = x_steps, y_steps = y_steps))
+            mut read.push(mut allocator, Order(id = id, formation = formation, kind = kind, x_steps = x_steps, y_steps = y_steps))
         }
         read
     }
@@ -95,11 +169,29 @@ pub fn Command.decode(allocator: *mut mem::Allocator, bytes: []u8) -> ?Command {
         }
         read
     }
-    let turn_ack = wire::get_u32(&mut cursor)
-    if cursor.failed or steer_count > newest {
+    let turn_ack    = wire::get_u32(&mut cursor)
+    let seen        = wire::get_u32(&mut cursor)
+    let verdict_ack = wire::get_u16(&mut cursor)
+    let event_count = wire::get_u8(&mut cursor)
+    let events      = {
+        let mut read = Array[Event].with_cap(mut allocator, event_count)
+        for _ in 0..event_count {
+            let id      = wire::get_u16(&mut cursor)
+            let said    = wire::get_u8(&mut cursor)
+            let stamp   = wire::get_u32(&mut cursor)
+            let blow    = (said & 0x80) != 0
+            let x_steps = if blow then wire::get_u16(&mut cursor) else 0
+            let y_steps = if blow then wire::get_u16(&mut cursor) else 0
+            mut read.push(mut allocator, Event(id = id, blow = blow, direction = (said & 0x7f) - 1, stamp = stamp, x_steps = x_steps, y_steps = y_steps))
+        }
+        read
+    }
+    let watching = wire::get_u8(&mut cursor)
+    let stance   = wire::get_u32(&mut cursor)
+    if cursor.failed or steer_count > newest or event_count > EVENTS_MOST or watching > 1 {
         return none
     }
-    return Command(newest = newest, steers = steers, orders = orders, acks = acks, turn_ack = turn_ack)
+    return Command(newest = newest, steers = steers, orders = orders, acks = acks, turn_ack = turn_ack, fight = Fight(seen = seen, verdict_ack = verdict_ack, events = events), stance = Stance(number = stance, watching = watching == 1))
 }
 
 // How many inputs the host keeps for a player.
@@ -114,6 +206,7 @@ pub struct Inputs {
     pub applied:    int,              // the number of the input the avatar last took
     held:           predict::Steer,   // what the avatar is steered by until a newer input is taken
     pub last_order: int,              // the id of the last order accepted
+    pub stance:     Stance,           // the newest choice of free camera or soldier received
 }
 
 pub fn Inputs.make(allocator: *mut mem::Allocator, backlog: int) -> Inputs {
@@ -125,7 +218,27 @@ pub fn Inputs.make(allocator: *mut mem::Allocator, backlog: int) -> Inputs {
         applied    = 0,
         held       = predict::Steer(x = 0, y = 0),
         last_order = 0,
+        stance     = CALM,
     )
+}
+
+// Forgets everything the player said, as when they come back as a client that numbers its inputs and orders from 1.
+pub fn restart(inputs: *mut Inputs) {
+    for mut number in &mut inputs.number_at {
+        set *number = 0
+    }
+    set inputs.highest    = 0
+    set inputs.applied    = 0
+    set inputs.held       = predict::Steer(x = 0, y = 0)
+    set inputs.last_order = 0
+    set inputs.stance     = CALM
+}
+
+// Stops the avatar where it stands, as for a player who has gone silent, and lets go the inputs not yet taken, which
+// are stale by the time the player is back. What is numbered stays: the same client numbers on when it is back.
+pub fn halt(inputs: *mut Inputs) {
+    set inputs.applied = max(inputs.applied, inputs.highest)
+    set inputs.held    = predict::Steer(x = 0, y = 0)
 }
 
 // Keeps the inputs of `command` that are new, and adds to `fresh` its orders that come next in line. An order that
@@ -138,6 +251,10 @@ pub fn accept(inputs: *mut Inputs, command: *Command, allocator: *mut mem::Alloc
             set inputs.received[number % KEPT]  = steer
             set inputs.number_at[number % KEPT] = number
         }
+    }
+    // a command that overtook a newer one on the way says what was true before it, so it does not decide
+    if command.stance.number > inputs.stance.number {
+        set inputs.stance = command.stance
     }
     set inputs.highest = max(inputs.highest, command.newest)
     for order in command.orders {
@@ -164,3 +281,43 @@ pub fn take(inputs: *mut Inputs) -> predict::Steer {
     }
     return inputs.held
 }
+
+// Puts what the host holds of the player after what `sink` holds, so a player whose client goes on talking across a
+// resume finds its inputs and orders numbered as they were.
+pub fn put(inputs: *Inputs, sink: *mut bytes::Sink) {
+    mut sink.put_i32(inputs.highest)
+    mut sink.put_i32(inputs.applied)
+    mut sink.put_i32(inputs.last_order)
+    mut sink.put_i32(int(inputs.held.x))
+    mut sink.put_i32(int(inputs.held.y))
+    mut sink.put_flag(inputs.stance.watching)
+    mut sink.put_i32(inputs.stance.number)
+    for slot in 0..KEPT {
+        mut sink.put_i32(inputs.number_at[slot])
+        mut sink.put_i32(int(inputs.received[slot].x))
+        mut sink.put_i32(int(inputs.received[slot].y))
+    }
+}
+
+// Puts what `put` wrote into `inputs`.
+pub fn get(inputs: *mut Inputs, source: *mut bytes::Source) -> Nothing | bytes::Unusable {
+    set inputs.highest    = mut source.get_i32_in(0, bytes::NUMBER_MOST, "the newest input received")    orelse return
+    set inputs.applied    = mut source.get_i32_in(0, bytes::NUMBER_MOST, "the input last taken")         orelse return
+    set inputs.last_order = mut source.get_i32_in(0, bytes::NUMBER_MOST, "the last order accepted")      orelse return
+    set inputs.held       = get_steer(mut source, "the input held")                                      orelse return
+    let watching          = mut source.get_flag("whether the player watches")                            orelse return
+    let chosen            = mut source.get_i32_in(0, bytes::NUMBER_MOST, "the player's choices counted") orelse return
+    set inputs.stance     = Stance(number = chosen, watching = watching)
+    for slot in 0..KEPT {
+        set inputs.number_at[slot] = mut source.get_i32_in(0, bytes::NUMBER_MOST, "an input's number") orelse return
+        set inputs.received[slot]  = get_steer(mut source, "an input kept") orelse return
+    }
+}
+
+fn get_steer(source: *mut bytes::Source, reading: Str) -> predict::Steer | bytes::Unusable {
+    let x = mut source.get_i32_in(-128, 127, reading) orelse return
+    let y = mut source.get_i32_in(-128, 127, reading) orelse return
+    return predict::Steer(x = #cast(i8, x), y = #cast(i8, y))
+}
+
+// The most any number the host holds of a player may be, as the save says it in 32 bits.

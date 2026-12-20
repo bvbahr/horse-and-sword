@@ -1,6 +1,7 @@
-// The player's window: a battle of blocky agents seen along a scenario's camera path. The agents are the stub's
-// army, or a battle that a host runs on a thread of this program and sends over the loopback, as single player
-// is played (D-Y2CTB5SOQUWWXMAL). The same loop runs the render bench and saves screenshots.
+// The player's window: a battle of blocky agents seen by a scenario's camera. The agents are the stub's army, or a
+// battle that a host runs on a thread of this program and sends over the loopback, as single player is played
+// (D-Y2CTB5SOQUWWXMAL), in which the player steers their own avatar and orders their own formations. The same loop
+// runs the render bench and saves screenshots.
 import "std/flag"
 import "std/log"
 import "std/os"
@@ -9,17 +10,28 @@ import "std/time"
 import "vendor/gl"
 import "vendor/sdl3"
 import "vendor/stb/image_write"
+import "../core/battle/orders"
 import "../core/game"
 import "../core/content/reader"
 import "../core/net/content" as net_content
 import "../core/net/serve"
 import "../core/net/udp"
+import "../core/save/header"
 import "../core/stats/histogram"
 import "./battle_view"
 import "./bench"
 import "./bodies"
+import "./camera"
+import "./camera_path"
+import "./card"
+import "./command"
+import "./controls"
+import "./crosshair"
 import "./faces"
+import "./follow"
 import "./look"
+import "./marks"
+import "./player_key"
 import "./pose"
 import "./render"
 import "./scenario"
@@ -28,6 +40,7 @@ import "./sides"
 import "./stage"
 import "./stub"
 import "./style"
+import "./telegraph"
 import "./terrain"
 import "./units"
 import "./view_clock"
@@ -35,11 +48,28 @@ import "./view_clock"
 pub error BadDetail        { word: Str }
 pub error BadFaceRowOffset { value: int }
 pub error BadLodScale      { value: f32 }
+pub error BadReliefScale   { value: f32 }
 pub error BothModes
 pub error HostSilent { waited_s: f64 }
+// A scripted run that asked for orders the client did not give, as they pointed off the field, so the run did not
+// show what its script says. Orders still on their way when the run ends are not lost: a short run can end first.
+pub error OrdersLost { not_given: int }
+pub error BadJoin    { given: Str }
+// A scripted run that asked for a free camera while its avatar stood, so the run did not show what its script says.
+pub error CameraRefused { asked: int }
 
-pub error UsageError = BadDetail | BadFaceRowOffset | BadLodScale | BothModes
-pub error StartError = sdl3::OpenFailed | reader::ReadError | stage::ShowError | UsageError | os::DirFailed | udp::SocketFailed | HostSilent
+// A scripted run whose free camera flew on with a living soldier that the host had not taken back to the AI within
+// `SOLDIER_GIVEN_UP_WITHIN_S`, so the run did not show the soldier given up.
+pub error SoldierKept { agent: int }
+
+pub error UsageError = BadDetail | BadFaceRowOffset | BadLodScale | BadReliefScale | BothModes | BadJoin
+// A scripted run that chose a soldier and then asked for the free camera again, to give the soldier up, but whose host
+// never gave the player one, so the run did not show a soldier taken.
+pub error SoldierNeverTaken
+// The same run, whose host gave the player a soldier, `agent`, but never gave it back to the AI.
+pub error SoldierNotReleased { agent: int }
+
+pub error StartError = sdl3::OpenFailed | reader::ReadError | stage::ShowError | UsageError | os::DirFailed | served::JoinError | player_key::KeyError | os::IoError | HostSilent | OrdersLost | CameraRefused | SoldierKept | SoldierNeverTaken | SoldierNotReleased | controls::Unaimed | serve::Failed | card::CardFailed
 
 // What the command line asks for.
 struct Options {
@@ -55,11 +85,16 @@ struct Options {
     style:           Str,
     face_row_offset: int,
     lod_scale:       f32,
+    relief_scale:    f32,          // < 0 uses render.json's terrain.relief_scale
+    join:            ?udp::Peer,   // a host already running, to join; none hosts the battle here and joins it over the loopback
+    key_file:        Str,          // where the player's lasting key is kept between runs that join a host
+    card:            bool,         // whether the controls card shows at join in a run no one plays, as for a screenshot of it
+    started:         time::Instant,
 }
 
-// How long the client waits for the host's first whole snapshot, and how long a silent host is waited on once
-// the battle is under way, before the run is given up.
-let HOST_SILENT_S = 5.0
+// How long the host has, once the player flies a free camera from a living soldier, to take it back to the AI: the
+// choice reaches it in a command and the new word on the avatar comes back in a snapshot.
+let SOLDIER_GIVEN_UP_WITHIN_S = 3.0
 
 // What the host's thread is given room for: the battle and its history for the whole run, and one tick's talk.
 let HOST_MB         = 512
@@ -95,24 +130,48 @@ let HOST_SCRATCH_MB = 64
         loaded
     }
     let shapes  = bodies::Bodies.load(&mut setup, render_dir, seen.tiers.len(), &atlas) orelse return
-    let painted = sides::load(&mut setup, render_dir, &shapes) orelse return
+    let painted = sides::load(&mut setup, render_dir, &shapes)       orelse return
     let scene   = scenario::Scenario.load(&mut setup, options.content_dir, options.scenario, &shapes, painted) orelse return
+    let tuning  = controls::Tuning.load(&mut setup, render_dir)      orelse return
+    let marked  = marks::Marks.load(&mut setup, render_dir)          orelse return
+    let layout  = card::Layout.load(&mut setup, render_dir, &tuning) orelse return
+    let sights  = crosshair::Crosshair.load(&mut setup, render_dir)  orelse return
     let rig     = pose::Rig.build(&mut setup, &shapes, &seen, painted, &atlas)
 
     let own view = #alloc sdl3::GlWindow.open(&mut setup, game::TITLE, options.width, options.height, vsync = mode as stage::Mode.Play) orelse return
     let gl_name = fmt(&mut setup, "${gl::string(&mut setup, gl::VERSION)} on ${gl::string(&mut setup, gl::RENDERER)}")
     log::info("${game::TITLE} client: ${gl_name} (style: ${preset.name})")
     let size           = sdl3::drawable_size(&view)
-    let active_terrain = if preset.mode == style::StyleMode.Baseline then terrain::Terrain.flat() else seen.terrain
+    let active_terrain = if preset.mode == style::StyleMode.Baseline {
+        terrain::Terrain.flat()
+    } else if options.relief_scale >= 0.0 {
+        terrain::Terrain(
+            relief_scale      = options.relief_scale,
+            valley_radius_m   = seen.terrain.valley_radius_m,
+            hill_height_m     = seen.terrain.hill_height_m,
+            undulation_m      = seen.terrain.undulation_m,
+            road_half_width_m = seen.terrain.road_half_width_m,
+        )
+    } else {
+        seen.terrain
+    }
     let own renderer = #alloc render::Renderer.open(&mut setup, &seen, &preset, &atlas, &active_terrain, options.lod_scale, size.w, size.h) orelse err {
+        sdl3::close(own view)
+        return err
+    }
+    let own controls_card = #alloc card::Card.open(&mut setup, &layout) orelse err {
+        render::close(own renderer)
         sdl3::close(own view)
         return err
     }
     let mut on_stage = stage::Stage(
         view     = &mut view,
         renderer = &mut renderer,
+        card     = &controls_card,
+        sights   = &sights,
         rig      = &rig,
-        path     = &scene.path,
+        lens     = scene.camera.lens,
+        length_s = scene.length_s,
         ground   = active_terrain,
         mode     = mode,
         detail   = options.detail,
@@ -122,11 +181,23 @@ let HOST_SCRATCH_MB = 64
         keep     = &mut setup,
         scratch  = &mut frame_arena,
     )
-    let feed  = scene.feed
+    let feed   = scene.feed
+    let played = mode as stage::Mode.Play
+    let mut driving = Driving(
+        camera   = &scene.camera,
+        chase    = scene.camera.chase(0.0),
+        script   = scene.script,
+        tuning   = tuning,
+        played   = played,
+        looks    = played and scene.camera.follows(),
+        captured = false,
+        aim      = 0,
+    )
     let shown = if feed as scenario::Feed.{
-        Army   => #alloc show_army(&mut on_stage, &feed.value)
-        Battle => #alloc show_battle(&mut on_stage, &feed.value, options.content_dir, render_dir, &shapes)
+        Army   => #alloc show_army(&mut on_stage, &feed.value, &mut driving)
+        Battle => #alloc show_battle(&mut on_stage, &feed.value, &mut driving, &marked, &options, render_dir, &shapes)
     } orelse err {
+        card::close(own controls_card)
         render::close(own renderer)
         sdl3::close(own view)
         return err
@@ -147,6 +218,7 @@ let HOST_SCRATCH_MB = 64
             hosted.print()
         }
     }
+    card::close(own controls_card)
     render::close(own renderer)
     sdl3::close(own view)
 }
@@ -179,26 +251,83 @@ fn print(hosted: *Hosted) {
     bench::print_cost("client view clock correction per frame", &clock.corrections_ns)
 }
 
+// What moves the camera and the player's avatar: the player at the keyboard and mouse, or the scenario's script
+// when no one plays.
+struct Driving {
+    camera:   *camera::Camera,
+    chase:    ?follow::Chase,   // how a camera that follows the avatar stands; none for a path
+    script:   ?controls::Script,
+    tuning:   controls::Tuning,
+    played:   bool,
+    looks:    bool,             // whether the player looks around with the mouse, which a camera that follows them lets them
+    captured: bool,             // whether the window holds the mouse to look, its cursor hidden
+    aim:      int,              // the melee direction the player last guarded, which a blow asked for with no guard held goes toward
+}
+
+// What the player, or the script, asks at `moment`; nothing in a run with neither. The mouse looks, its cursor
+// captured, unless the player holds the key that frees it to point.
+fn asked(driving: *mut Driving, mut moment: stage::Moment) -> controls::Controls {
+    if driving.played {
+        let looking  = driving.looks and not controls::pointing(moment.window, &driving.tuning)
+        let switched = looking != driving.captured
+        if switched {
+            sdl3::set_relative_mouse(mut moment.window, looking)
+            if not looking {
+                controls::centre_cursor(mut moment.window)
+            }
+            set driving.captured = looking
+        }
+        let asks        = controls::read(moment.window, &driving.tuning, moment.frame_s, moment.scrolled, driving.aim, looking, switched)
+        set driving.aim = asks.guard orelse driving.aim
+        return asks
+    }
+    let mut script = &mut driving.script orelse return controls::STILL
+    return mut script.at(moment.at_s, moment.frame_s)
+}
+
 // The stub's army, at fixed steps.
-#alloc fn show_army(on_stage: *mut stage::Stage, army: *stub::Stub) -> Shown | StartError {
-    let tally = #alloc stage::show(mut on_stage, stage::Pace.Fixed, army.count(), { at_s, mut out =>
-        army.sample(at_s, mut out)
-        some(army.count())
+#alloc fn show_army(on_stage: *mut stage::Stage, army: *stub::Stub, driving: *mut Driving) -> Shown | StartError {
+    let tally = #alloc stage::show(mut on_stage, stage::Pace.Fixed, army.count(), 0, { moment, mut out, _ =>
+        army.sample(moment.at_s, mut out)
+        some(stage::Fed(agents = army.count(), marks = 0, view = driving.camera.view(&mut driving.chase, moment.at_s, none, moment.frame_s), unseen = none, sights = false, card = false))
     }) orelse return
     return Shown(count = army.count(), tally = tally, hosted = none)
 }
 
-// A battle a host runs on its own thread and sends over the loopback, in real time. The host is stopped and
-// joined whatever becomes of the run, so its memory, which lives here, outlives it.
-#alloc fn show_battle(on_stage: *mut stage::Stage, battle: *scenario::Battle, content_dir: Str, render_dir: Str, shapes: *bodies::Bodies) -> Shown | StartError {
+// A battle a host runs on its own thread, which the client joins over the loopback, in real time, or that of the host
+// already running at `options.join`. The host is stopped and joined whatever becomes of the run, so its memory, which
+// lives here, outlives it.
+#alloc fn show_battle(on_stage: *mut stage::Stage, battle: *scenario::Battle, driving: *mut Driving, marked: *marks::Marks, options: *Options, render_dir: Str, shapes: *bodies::Bodies) -> Shown | StartError {
+    let content_dir = options.content_dir
     let net = net_content::Net.load(mut on_stage.keep, fmt(mut on_stage.keep, "${content_dir}/net")) orelse return
     net_content::fit(mut on_stage.keep, &net, &battle.content)                                       orelse return
-    let drawn = units::Units.load(mut on_stage.keep, render_dir, shapes, &battle.content)            orelse return
+    let drawn      = units::Units.load(mut on_stage.keep, render_dir, shapes, &battle.content)       orelse return
+    let directions = battle.content.melee.names.slice(0, battle.content.melee.names.len())
+    let told       = telegraph::Telegraph.load(mut on_stage.keep, render_dir, directions) orelse return
+    mut driving.tuning.aim(directions) orelse return
+    if let mut script = &mut driving.script {
+        mut script.aim(directions) orelse return
+    }
+    let mut feed_arena = #alloc mem::Arena.create(16 * mem::MB, name = "feed")
+    if let remote = options.join {
+        let kept = player_key::locate(mut on_stage.keep, options.key_file, remote) orelse return
+        let own held = player_key::Held.hold(mut on_stage.keep, kept)              orelse return
+        let key = player_key::load(mut on_stage.keep, kept) orelse err {
+            player_key::release(own held)
+            return err
+        }
+        let seen = #alloc watch(mut on_stage, remote, key, kept, options, battle, &net, &drawn, mut driving, marked, &told, &mut feed_arena) orelse err {
+            player_key::release(own held)
+            return err
+        }
+        player_key::release(own held)
+        return Shown(count = seen.count, tally = seen.tally, hosted = none)
+    }
 
     let mut host_arena   = #alloc mem::Arena.create(HOST_MB * mem::MB, name = "host")
     let mut host_scratch = #alloc mem::Arena.create(HOST_SCRATCH_MB * mem::MB, name = "host tick")
-    let mut feed_arena   = #alloc mem::Arena.create(16 * mem::MB, name = "feed")
     let stop  = thread::AtomicBool(false)
+    let ended = thread::AtomicBool(false)
     let ready = thread::Channel[int].make(mut on_stage.keep, 1)
     let seats = [1]net_content::Seat[battle.seat]
     let own host = #alloc thread::spawn(serve::serve, serve::Job(
@@ -206,17 +335,23 @@ fn print(hosted: *Hosted) {
         scratch = &mut host_scratch,
         battle  = &battle.content,
         net     = &net,
+        digest  = net_content::agreed_digest(&net, &battle.content),
         seats   = seats.slice(0, 1),
+        resume  = none,
+        under   = header::Under.SameContent,
+        keep    = none,
         measure = on_stage.mode as stage::Mode.Bench,
         address = udp::LOOPBACK,
+        port    = 0,
         ready   = ready,
         stop    = &stop,
+        ended   = &ended,
     ))
     let port    = ready.recv() orelse -1
     let watched = if port < 0 {
         none
     } else {
-        some(#alloc watch(mut on_stage, port, battle, &net, &drawn, &mut feed_arena))
+        some(#alloc watch(mut on_stage, udp::Peer(address = udp::LOOPBACK, port = port), 0, "", options, battle, &net, &drawn, mut driving, marked, &told, &mut feed_arena))
     }
     stop.store(true)
     let hosted = thread::join(own host) orelse return
@@ -232,37 +367,236 @@ struct Watched {
     clock:     view_clock::ViewClock,
 }
 
-// Joins the host at `port` and watches its battle along the path.
-#alloc fn watch(on_stage: *mut stage::Stage, port: int, battle: *scenario::Battle, net: *net_content::Net, drawn: *units::Units, feed_arena: *mut mem::Arena) -> Watched | StartError {
-    let own client = served::Served.join(mut on_stage.keep, port, &battle.content, net, battle.sides.slice(0, battle.sides.len()), drawn, on_stage.mode as stage::Mode.Bench) orelse return
-    let outcome   = #alloc follow(mut on_stage, &mut client, mut feed_arena)
+// Joins the host at `host`, with the player's lasting key `key` or 0 for none, and watches its battle along the path. A
+// key the host hands out is kept in the key file when the host is a remote one.
+#alloc fn watch(on_stage: *mut stage::Stage, host: udp::Peer, key: u64, kept: Str, options: *Options, battle: *scenario::Battle, net: *net_content::Net, drawn: *units::Units, driving: *mut Driving, marked: *marks::Marks, told: *telegraph::Telegraph, feed_arena: *mut mem::Arena) -> Watched | StartError {
+    let joining = time::Instant.now()
+    let own client = served::Served.join(mut on_stage.keep, host, net_content::agreed_digest(net, &battle.content), key, &battle.content, net, battle.sides.slice(0, battle.sides.len()), drawn, on_stage.mode as stage::Mode.Bench) orelse return
+    eprintln("client: joined seat ${client.seat} of the host at ${udp::show(mut on_stage.keep, host)} after ${int(joining.elapsed().secs() * 1000.0)} ms")
+    if kept != "" and client.key != key {
+        player_key::save(mut on_stage.keep, kept, client.key) orelse err {
+            served::close(own client, mut on_stage.keep)
+            return err
+        }
+    }
+    let outcome = #alloc show_served(mut on_stage, &mut client, mut driving, marked, told, mut feed_arena, options.started, joining, options.card or (on_stage.mode as stage::Mode.Play))
+    let orders  = client.command.tally()
+    if orders.given + orders.not_given > 0 {
+        eprintln("client: the host acknowledged ${orders.given - orders.waiting} of the ${orders.given} orders given; ${orders.not_given} asked for off the field were not given")
+    }
+    report_fight(&client.fought)
     let decode_ns = client.decode_ns
     let clock     = client.view
     let count     = client.agents()
-    served::close(own client)
+    served::close(own client, mut on_stage.keep)
     let tally = outcome orelse return
+    if not driving.played and orders.not_given > 0 {
+        return OrdersLost(not_given = orders.not_given)
+    }
     return Watched(count = count, tally = tally, decode_ns = decode_ns, clock = clock)
 }
 
-// Waits for the first snapshot that places every agent, then draws the battle along the path.
-#alloc fn follow(on_stage: *mut stage::Stage, client: *mut served::Served, feed_arena: *mut mem::Arena) -> bench::Tally | StartError {
+// Waits for the first snapshot that places every agent, then draws the battle, with the player steering their
+// avatar and ordering their formations from the first frame on. The camera keeps to where the avatar was last seen
+// if a frame does not place it.
+#alloc fn show_served(on_stage: *mut stage::Stage, client: *mut served::Served, driving: *mut Driving, marked: *marks::Marks, told: *telegraph::Telegraph, feed_arena: *mut mem::Arena, started: time::Instant, joining: time::Instant, card_at_join: bool) -> bench::Tally | StartError {
     let mut first = Array[battle_view::AgentView].with_len(mut on_stage.keep, client.agents())
-    let asked = time::Instant.now()
+    let joined = time::Instant.now()
+    let mut avatar: ?battle_view::AgentView = none
     loop {
         let mut scratch = mut feed_arena.allocator()
-        let intake = mut client.take(mut on_stage.keep, &mut scratch, mut first.slice(0, first.len())) orelse return
+        let intake = mut client.take(mut on_stage.keep, &mut scratch, 0.0, mut first.slice(0, first.len())) orelse return
         mut feed_arena.free_all()
-        if intake.agents == client.agents() then break
-        if asked.elapsed().secs() > HOST_SILENT_S then return HostSilent(waited_s = HOST_SILENT_S)
+        if intake.agents == client.agents() {
+            set avatar = intake.avatar
+            break
+        }
+        if joined.elapsed().secs() > client.silence_s then return HostSilent(waited_s = client.silence_s)
         os::sleep(0.001)
     }
-    return #alloc stage::show(mut on_stage, stage::Pace.Real, client.agents(), { _, mut out =>
+    eprintln("client: first snapshot ${int(joining.elapsed().secs() * 1000.0)} ms after the join began, ${int(started.elapsed().secs() * 1000.0)} ms after the client started")
+    set driving.chase = driving.camera.chase(client.avatar.facing)
+    let lens          = on_stage.lens
+    let aspect        = f32(on_stage.renderer.width) / f32(on_stage.renderer.height)
+    let span          = 2.0 * tan(lens.fov * 0.5)   // how tall the view is at a metre from the eye
+    let home          = client.avatar.agent
+    let mut steered       = home
+    let mut kept: ?int    = none                    // a living soldier the player flies a free camera from, and for how long, which the host should have taken
+    let mut kept_s        = 0.0
+    let mut was_flying    = false
+    let mut chose_soldier = false                   // whether the player went from the free camera to a soldier, so that flying again gives the soldier up
+    let mut gave_up       = false                   // whether the player then asked for the free camera, which the run must see the host answer by giving the soldier back
+    let mut taken         = false                   // whether the host ever gave the player a soldier
+    let mut released      = false                   // whether the host gave the avatar back after that
+    // the frame on screen, which an order points into: the views stay in `out` until this frame's take writes over them
+    let mut seen: ?camera_path::View = none
+    let mut drawn = 0
+    // how far the last march's formation stood from its flag when the order was given, and in the last frame
+    let mut gap_given: ?f32 = none
+    let mut gap_last: ?f32  = none
+    let mut announced       = false
+    let mut camera_refused  = 0
+    let mut showing         = card::Showing.at_join(on_stage.card, card_at_join)
+    let tally = #alloc stage::show(mut on_stage, stage::Pace.Real, client.agents(), client.marks_most(told), { mut moment, mut out, mut placed =>
+        // only the player of an avatar that has fallen may let go of it for a free camera
+        let wanted = {
+            let mut asked = mut driving.asked(mut moment)
+            if asked.free_camera and not client.avatar.fallen {
+                set asked.free_camera = false
+                set camera_refused += 1
+            }
+            asked
+        }
+        let half  = client.half_field()
+        let field = follow::Field(half_x = half.x, half_z = half.z)
+        let gaze  = driving.camera.steer(&mut driving.chase, field, wanted, moment.at_s, moment.frame_s)
+        // the host is told which the player chose, and a flying camera leaves their avatar, or the soldier they have yet to
+        // give up, standing and fighting nothing
+        let flying = driving.camera.flying(&driving.chase)
+        mut client.choose(flying)
+        // a blow and a guard start at the frame on screen, and while the blow winds up the avatar stands
+        mut client.melee(mut on_stage.keep, if flying {
+            none
+        } else {
+            wanted.guard
+        }, if flying then none else wanted.strike)
+        mut client.avatar.steer(if client.stands() or flying then controls::standing(wanted) else wanted, gaze.yaw)
+        // an order goes into the command before the take, which says it to the host in the frame it was read
+        if let ask = wanted.order {
+            let before = client.command.tally().given
+            give_order(mut client, mut on_stage.keep, ask, out.slice(0, drawn), seen, lens, aspect)
+            if client.command.tally().given > before and (ask as controls::Ask.March) {
+                set gap_given = client.march_gap(out.slice(0, drawn))
+            }
+        }
         let mut scratch = mut feed_arena.allocator()
-        let intake = mut client.take(mut on_stage.keep, &mut scratch, mut out) orelse return
+        let intake = mut client.take(mut on_stage.keep, &mut scratch, moment.frame_s, mut out) orelse return
         mut feed_arena.free_all()
-        if client.silent_s() > HOST_SILENT_S then return HostSilent(waited_s = HOST_SILENT_S)
-        some(intake.agents)
+        if client.silent_s() > client.silence_s then return HostSilent(waited_s = client.silence_s)
+        if intake.avatar != none {
+            set avatar = intake.avatar
+        }
+        if let verdict = client.verdict() and not announced {
+            set announced = true
+            let said      = describe(verdict)
+            eprintln("client: at ${Fixed.from(moment.at_s, 1)} s the battle is decided: ${said}")
+            #alloc sdl3::set_title(moment.window, mut on_stage.keep, fmt(mut on_stage.keep, "${game::TITLE}: ${said}").as_str())
+        }
+        if client.avatar.agent != steered {
+            set steered = client.avatar.agent
+            eprintln("client: at ${Fixed.from(moment.at_s, 1)} s the player's avatar became agent ${steered}")
+            if steered != home {
+                set taken = true
+            } else if taken {
+                set released = true
+            }
+        }
+        if flying != was_flying {
+            if flying and chose_soldier {
+                set gave_up = true
+            } else if was_flying {
+                set chose_soldier = true
+            }
+            set was_flying = flying
+        }
+        set kept_s = if flying and client.avatar.agent != home and client.avatar.alive {
+            kept_s + moment.frame_s
+        } else {
+            0.0
+        }
+        if kept_s > SOLDIER_GIVEN_UP_WITHIN_S {
+            set kept = some(client.avatar.agent)
+        }
+        let view  = driving.camera.view(&mut driving.chase, moment.at_s, avatar, moment.frame_s)
+        let shown = out.slice(0, intake.agents)
+        set seen  = view
+        set drawn = intake.agents
+        if let gap = client.march_gap(shown) {
+            set gap_last = gap
+        }
+        let inside = if driving.camera.inside(&driving.chase) then intake.avatar_at else none
+        let sight  = marks::Sight(eye = view.eye, span = span, inside = inside)
+        some(stage::Fed(
+            agents = intake.agents,
+            marks  = client.mark(marked, told, shown, sight, mut placed),
+            view   = view,
+            unseen = inside,
+            sights = driving.camera.follows() and (driving.captured or not driving.played),
+            card   = mut showing.step(moment.frame_s, wanted.card),
+        ))
     }) orelse return
+    if let agent = kept {
+        if not driving.played {
+            return SoldierKept(agent = agent)
+        }
+    }
+    if gave_up and not driving.played {
+        if not taken {
+            return SoldierNeverTaken()
+        }
+        if not released {
+            return SoldierNotReleased(agent = steered)
+        }
+    }
+    if not driving.played and camera_refused > 0 {
+        return CameraRefused(asked = camera_refused)
+    }
+    if let given = gap_given {
+        if let last = gap_last {
+            eprintln("client: the last march's formation stood ${Fixed.from(given, 1)} m from its flag when ordered, ${Fixed.from(last, 1)} m at the end")
+        }
+    }
+    return tally
+}
+
+// Says what became of the player's fight, when they fought.
+fn report_fight(fought: *served::Fought) {
+    let struck = fought.struck_hit + fought.struck_stood
+    if fought.blows + struck == 0 {
+        return
+    }
+    eprintln("client: ${fought.blows} blows struck: ${fought.hit} hit, ${fought.blocked} stopped, ${fought.missed} missed, ${fought.early} verdicts before their blow landed; ${struck} blows at the avatar, ${fought.struck_stood} stopped")
+    if fought.ruled_ns.count() > 0 {
+        bench::print_cost("client verdict after its blow landed", &fought.ruled_ns)
+    }
+    if fought.struck_ns.count() > 0 {
+        bench::print_cost("client word of a blow at the avatar after it landed", &fought.struck_ns)
+    }
+}
+
+// What the battle came to for the player, in words.
+fn describe(verdict: marks::Verdict) -> Str {
+    return if verdict == {
+        marks::Verdict.Won   => "your side won"
+        marks::Verdict.Lost  => "your side lost"
+        marks::Verdict.Drawn => "a draw: both sides are beaten"
+    }
+}
+
+// Puts the player's order into the command: a selection, or for the formation selected, a march to the ground under
+// the window's point as the camera at `seen` saw it, or a hold where its soldiers, as `shown`, stand. Before the first
+// frame is on screen, only a selection is taken.
+fn give_order(client: *mut served::Served, allocator: *mut mem::Allocator, ask: controls::Ask, shown: []battle_view::AgentView, seen: ?camera_path::View, lens: camera::Lens, aspect: f32) {
+    if ask as controls::Ask.{
+        Select => mut client.command.select(ask.nth)
+        March  => {
+            let view = seen orelse {
+                mut client.command.refuse()
+                return
+            }
+            let ground = camera::ground_at(view, lens, aspect, ask.across, ask.down) orelse {
+                mut client.command.refuse()
+                return
+            }
+            let field = client.to_field(ground.x, ground.y)
+            mut client.command.give(mut allocator, orders::Aim.March(x = field.x, y = field.y), command::Target(x = field.x, y = field.y, hold = false))
+        }
+        Hold => {
+            let formation = client.command.selection()         orelse return
+            let centre    = client.centre_of(formation, shown) orelse return
+            mut client.command.give(mut allocator, orders::Aim.Hold, command::Target(x = centre.x, y = centre.y, hold = true))
+        }
+    }
 }
 
 fn Options.parse(allocator: *mut mem::Allocator) -> Options | UsageError {
@@ -272,7 +606,10 @@ fn Options.parse(allocator: *mut mem::Allocator) -> Options | UsageError {
         let least_ms        = mut flags.add_float(mut allocator, "least-frame-ms", 0.0, "hold each frame to at least this many ms, as a display's refresh would (0: as fast as it draws)")
         let content         = mut flags.add_str(mut allocator, "content", "content", "the folder of the base content")
         let scenario        = mut flags.add_str(mut allocator, "scenario", "render_bench", "the scenario under the render content's scenarios")
-        let style_name      = mut flags.add_str(mut allocator, "style", "painted_diorama", "art style preset under content/render/styles")
+        let style_name      = mut flags.add_str(mut allocator, "style", "gritty_lowfi", "art style preset under content/render/styles")
+        let join            = mut flags.add_str(mut allocator, "join", "", "play the battle of the host already running at this IPv4 address and port, such as 192.168.1.5:7777, in place of hosting one")
+        let key_file        = mut flags.add_str(mut allocator, "key-file", "", "with --join: the file that keeps the key the host gives the player, so that a client started again takes the seat it had (default: a file per host in the state folder, $XDG_STATE_HOME or ~/.local/state)")
+        let card            = mut flags.add_bool(mut allocator, "card", default = false, usage = "show the controls card at join in a bench or screenshot run too, as a player's run does")
         let width           = mut flags.add_int(mut allocator, "width", 1920, "the window's width in pixels")
         let height          = mut flags.add_int(mut allocator, "height", 1080, "the window's height in pixels")
         let bench           = mut flags.add_bool(mut allocator, "bench", default = false, usage = "run the camera path once without vsync, and print the frame times")
@@ -282,12 +619,14 @@ fn Options.parse(allocator: *mut mem::Allocator) -> Options | UsageError {
         let shot_every      = mut flags.add_float(mut allocator, "shot-every", 5.0, "seconds of the path between screenshots")
         let face_row_offset = mut flags.add_int(mut allocator, "face-row-offset", -1, "override faces.json downward row offset (0..2; -1 uses content)")
         let lod_scale       = mut flags.add_float(mut allocator, "lod-scale", 1.0, "scale LOD tier and shader detail distances (0.25..4.0; 1.25 extends limits by 25%)")
+        let relief_scale    = mut flags.add_float(mut allocator, "relief-scale", -1.0, "override render.json terrain relief_scale (0.0..4.0; < 0 uses content)")
         mut flags.parse_or_exit(mut allocator, os::args())
         struct(
             bench      = bench.get(&flags),
             shots      = shots.get(&flags),
             shot_every = f32(shot_every.get(&flags)),
             detail     = detail.get(&flags),
+            join       = join.get(&flags),
             options    = Options(
                 mode            = stage::Mode.Play,
                 detail          = pose::Detail.Tiered,
@@ -301,6 +640,11 @@ fn Options.parse(allocator: *mut mem::Allocator) -> Options | UsageError {
                 style           = style_name.get(&flags),
                 face_row_offset = face_row_offset.get(&flags),
                 lod_scale       = f32(lod_scale.get(&flags)),
+                relief_scale    = f32(relief_scale.get(&flags)),
+                join            = none,
+                key_file        = key_file.get(&flags),
+                card            = card.get(&flags),
+                started         = time::Instant.now(),
             ),
         )
     }
@@ -311,7 +655,13 @@ fn Options.parse(allocator: *mut mem::Allocator) -> Options | UsageError {
     if given.options.lod_scale < 0.25 or given.options.lod_scale > 4.0 {
         return BadLodScale(value = given.options.lod_scale)
     }
+    if given.options.relief_scale >= 0.0 and given.options.relief_scale > 4.0 {
+        return BadReliefScale(value = given.options.relief_scale)
+    }
     let mut options = given.options
+    if given.join != "" {
+        set options.join = udp::Peer.parse(mut allocator, given.join) orelse return BadJoin(given = given.join)
+    }
     if given.bench {
         set options.mode = stage::Mode.Bench
     } else if given.shots != "" {

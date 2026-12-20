@@ -1,0 +1,277 @@
+// The battle a host serves and the rules it serves it by, with no transport in them: what a player's command does,
+// how a tick is run, and what a player is sent. The host over sockets (serve) and the netcode bench's host over a
+// simulated link both run these, and differ only in how the datagrams travel.
+import "std/time"
+import "../battle/ai"
+import "../battle/content" as battle_content
+import "../battle/orders"
+import "../battle/outcome"
+import "../battle/world"
+import "../bytes"
+import "./content"
+import "./fight"
+import "./header_code"
+import "./predict"
+import "./session"
+import "./snapshot"
+import "./uplink"
+
+// An order a player's command brought that the host took.
+pub struct Taken {
+    pub id:        int,
+    pub formation: int,
+}
+
+// A seat the host's own machine plays, steered directly in place of by what a client says.
+pub struct Local {
+    pub seat:  int,
+    pub steer: predict::Steer,
+}
+
+pub struct Room {
+    pub w:         world::World,
+    pub host:      snapshot::Host,
+    pub judge:     fight::Judge,
+    pub commander: ai::Commander,           // orders the formations no player orders
+    pub outcome:   ?outcome::Outcome,       // what the battle came to, once a side is beaten
+    rules:         outcome::Rules,
+    start:         [2]int,                  // per side, the agents it began with
+    inputs:        Array[uplink::Inputs],   // per seat, what its player has said
+    // Per seat, whether a player is connected to it: what the players are told, so their avatars can be told apart.
+    // Not whose the seat's formations are: a resumed host keeps them the seat's while no player sits in it.
+    held: Array[bool],
+}
+
+// The battle of `battle` with an avatar for each of `seats`, whose players take them as `seated` says: all at once,
+// as in a bench, or none until each joins, as on a host. Its content must outlive the room.
+pub fn Room.open(allocator: *mut mem::Allocator, battle: *battle_content::Content, net: *content::Net, seats: []content::Seat, seated: bool) -> Room {
+    let mut spawned = world::World.spawn(mut allocator, battle)
+    set spawned.host_judges = true
+    let avatars             = session::seat_players(mut allocator, &mut spawned, seats)
+    if seated {
+        for seat in 0..seats.len() {
+            session::hand_over_seat(&mut spawned, seat, seat)
+        }
+    }
+    session::hold_commanded(&mut spawned)
+    assert(seats.len() <= header_code::SEATS_MOST, "${seats.len()} seats, of which a snapshot names ${header_code::SEATS_MOST}")
+    let w     = spawned
+    let host  = snapshot::Host.make(mut allocator, &w, net, avatars.len())
+    let judge = fight::Judge.make(mut allocator, &w, net, avatars.len())
+    let inputs: Array[uplink::Inputs] = avatars.iter().map_into_array(mut allocator, { _ =>
+        uplink::Inputs.make(mut allocator, net.avatar.input_backlog_ticks)
+    })
+    let commander         = ai::Commander.make(mut allocator, battle, &w)
+    let start             = session::standing(&w)
+    let held: Array[bool] = avatars.iter().map_into_array(mut allocator, { _ => seated })
+    return Room(w = w, host = host, judge = judge, commander = commander, outcome = none, rules = battle.outcome, start = start, inputs = inputs, held = held)
+}
+
+pub fn seats(room: *Room) -> int { return room.inputs.len() }
+
+// Hands the formations of `seat` to its player, who has taken it or come back to it, as they stand. Whether the
+// player sits in the seat is the host's seating to say; giving the seat again to the player in it changes nothing.
+pub fn take_seat(room: *mut Room, seat: int) {
+    session::hand_over_seat(&mut room.w, seat, seat)
+    set room.held[seat] = true
+}
+
+// Hands the formations of `seat` to the AI, since its player has gone silent or left, and stops their avatar where
+// it stands. What the player said stays numbered, so the same client orders on when it comes back; a new client
+// begins the seat anew (restart_seat). Its fight stays too: the guard stays up, as a soldier's does, and the blows
+// struck and the blows at the avatar are judged when due, since the judge waits for no word past `hold_ms`.
+pub fn free_seat(room: *mut Room, seat: int) {
+    mut room.halt_seat(seat)
+    session::hand_over_seat(&mut room.w, seat, world::AI_COMMANDER)
+    set room.held[seat] = false
+}
+
+// Stops the avatar of `seat` where it stands, since its player is not there to steer it, and leaves the seat's
+// formations to whom they are given to: a host that goes on from a save has the seats' players come back to them.
+pub fn halt_seat(room: *mut Room, seat: int) {
+    mut room.inputs[seat].halt()
+}
+
+// The agent the player of `seat` steers now: the seat's avatar, or after it fell, the soldier it took over.
+pub fn avatar(room: *Room, seat: int) -> int { return room.w.players[seat].agent }
+
+// The seats a player sits in, and the agent each steers now.
+pub fn players(room: *Room) -> header_code::Players {
+    let mut named = header_code::NO_PLAYERS
+    for seat, held in room.held {
+        if held {
+            header_code::hold(&mut named, seat, room.avatar(seat))
+        }
+    }
+    return named
+}
+
+// Takes in what the player of `seat` has said: its inputs, what it has received, its fight, and the orders it may
+// give, which it appends to `taken`.
+pub fn admit(room: *mut Room, seat: int, command: *uplink::Command, allocator: *mut mem::Allocator, net: *content::Net, taken: *mut Array[Taken]) {
+    let mut fresh = Array[uplink::Order].with_cap(mut allocator, 2)
+    mut room.inputs[seat].accept(command, mut allocator, &mut fresh)
+    mut room.host.acknowledge(seat, command.acks.slice(0, command.acks.len()))
+    mut room.judge.hear(&mut room.w, seat, room.avatar(seat), &command.fight)
+    for order in fresh {
+        let decoded = session::decode_order(order, net.wire.position_steps_per_m) orelse continue
+        if session::may_order(&room.w, seat, decoded) {
+            orders::apply(&mut room.w, decoded)
+            mut taken.push(mut allocator, Taken(id = order.id, formation = decoded.formation))
+        }
+    }
+}
+
+// Begins the seat anew for a player who comes back as a client that holds nothing of what it was told or said.
+pub fn restart_seat(room: *mut Room, seat: int) {
+    mut room.inputs[seat].restart()
+    mut room.host.forget(seat)
+    mut room.judge.restart(&mut room.w, seat, room.avatar(seat))
+}
+
+// Runs one tick of the battle, after the AI's turn, every seat steering its avatar by the input it takes, `local` by
+// its own, and judges the blows whose time has come. The first tick a side is beaten decides the battle.
+pub fn advance(room: *mut Room, local: ?Local) {
+    mut room.advance_by(local, { mut w => session::step(mut w) })
+}
+
+// Runs a tick as `advance` does, with the sim's phases run by `step` on the room's world: a host that spreads the steer
+// phase over threads (core/battle/runner) runs them its way.
+pub fn advance_by(room: *mut Room, local: ?Local, step: #block(w: *mut world::World)) {
+    session::command(&mut room.commander, &mut room.w)
+    for seat in 0..room.inputs.len() {
+        let steer = if let mine = local and mine.seat == seat then mine.steer else mut room.inputs[seat].take()
+        orders::drive(&mut room.w, seat, predict::drive_x(steer), predict::drive_y(steer))
+        orders::watch(&mut room.w, seat, room.inputs[seat].stance.watching)
+    }
+    step(&mut room.w)
+    let mine = if let it = local then some(it.seat) else none
+    mut room.judge.judge(&mut room.w, mine)
+    if room.outcome == none {
+        set room.outcome = outcome::judge(&room.rules, session::standing(&room.w), room.start, room.w.tick, room.w.tuning.tick_hz)
+    }
+}
+
+// The fight datagram one seat is told after a tick.
+pub struct Fight {
+    pub seat:  int,
+    pub bytes: Array[u8],
+}
+
+// The snapshot one seat is sent after a tick: its datagrams, and what building them cost.
+pub struct Snapshot {
+    pub seat:      int,
+    pub datagrams: Array[Array[u8]],
+    pub encode_ns: u64,
+}
+
+// What the battle's step has to send: the fight, which is timing-sensitive, and what the step cost in nanoseconds.
+pub struct Stepped {
+    pub sim_ns: u64,
+    pub fights: Array[Fight],   // for the seats that are due one
+}
+
+// What the capture of a stepped tick has to send, and what it cost in nanoseconds.
+pub struct Captured {
+    pub capture_ns: u64,               // the capture every snapshot is built from
+    pub due:        bool,              // whether the players are due a snapshot
+    pub snapshots:  Array[Snapshot],   // for every seat in `seats` when they are, else none
+}
+
+// The first half of the host's tick, over the seats whose players the host sends to: the battle steps and each of
+// `seats` is told of the fight what is new to them. The caller sends the fights before it goes on to `capture_and_snapshot`,
+// since a blow's news is the one that cannot wait for the snapshots to be built.
+pub fn advance_and_tell(room: *mut Room, local: ?Local, seats: []int, allocator: *mut mem::Allocator) -> Stepped {
+    let began = time::Instant.now()
+    mut room.advance(local)
+    let sim_ns = #cast(u64, began.elapsed().nanos())
+    return Stepped(sim_ns = sim_ns, fights = fights_for(mut room, seats, mut allocator))
+}
+
+// The second half: the tick's state is captured for the snapshots, and a snapshot is built for each of `seats` when one is due.
+pub fn capture_and_snapshot(room: *mut Room, seats: []int, allocator: *mut mem::Allocator) -> Captured {
+    let began      = time::Instant.now()
+    let due        = mut room.capture()
+    let capture_ns = #cast(u64, began.elapsed().nanos())
+    let snapshots  = if due {
+        snapshots_for(mut room, seats, mut allocator)
+    } else {
+        Array[Snapshot].with_cap(mut allocator, 0)
+    }
+    return Captured(capture_ns = capture_ns, due = due, snapshots = snapshots)
+}
+
+fn fights_for(room: *mut Room, seats: []int, allocator: *mut mem::Allocator) -> Array[Fight] {
+    let mut fights = Array[Fight].with_cap(mut allocator, seats.len())
+    for seat in seats {
+        let bytes = mut room.fight_for(seat, mut allocator) orelse continue
+        mut fights.push(mut allocator, Fight(seat = seat, bytes = bytes))
+    }
+    return fights
+}
+
+fn snapshots_for(room: *mut Room, seats: []int, allocator: *mut mem::Allocator) -> Array[Snapshot] {
+    let mut snapshots = Array[Snapshot].with_cap(mut allocator, seats.len())
+    let players = room.players()
+    for seat in seats {
+        let encoding = time::Instant.now()
+        let mut datagrams = Array[Array[u8]].with_cap(mut allocator, 16)
+        mut room.snapshot_for(seat, players, mut allocator, &mut datagrams)
+        mut snapshots.push(mut allocator, Snapshot(seat = seat, datagrams = datagrams, encode_ns = #cast(u64, encoding.elapsed().nanos())))
+    }
+    return snapshots
+}
+
+// Captures the tick just run for the snapshots, and says whether the players are due one.
+pub fn capture(room: *mut Room) -> bool {
+    mut room.host.capture(&room.w)
+    return room.host.is_due(room.w.tick)
+}
+
+// Appends to `out` the datagrams of the snapshot the player of `seat` is due, which tells them `players`.
+pub fn snapshot_for(room: *mut Room, seat: int, players: header_code::Players, allocator: *mut mem::Allocator, out: *mut Array[Array[u8]]) {
+    let inputs = &room.inputs[seat]
+    mut room.host.send(mut allocator, &room.w, seat, room.avatar(seat), players, inputs.last_order, inputs.applied, mut out)
+}
+
+// The fight datagram the player of `seat` is due after the tick just run, or none when there is nothing to tell.
+pub fn fight_for(room: *mut Room, seat: int, allocator: *mut mem::Allocator) -> ?Array[u8] {
+    let down = mut room.judge.down_for(seat, room.w.tick, mut allocator) orelse return none
+    return fight::encode_down(&down, mut allocator)
+}
+
+// What the room holds beyond its world, which core/save/battle puts: which reserves the AI has committed, whether the
+// battle is decided and by whom, how many each side began with, what each seat's player has said, and the judge of the
+// fight. A resumed room must judge 'lost' against the strength the battle began with, not what stands at resume. The
+// snapshot host's books are the transport's: a client that comes back is sent whole (restart_seat), so they are not in.
+pub fn put(room: *Room, sink: *mut bytes::Sink) {
+    ai::put(&room.commander, mut sink)
+    mut sink.put_flag(room.outcome != none)
+    let decided = room.outcome orelse outcome::Outcome(winner = 0, tick = 0)
+    mut sink.put_i32(decided.winner)
+    mut sink.put_i32(decided.tick)
+    mut sink.put_i32(room.start[0])
+    mut sink.put_i32(room.start[1])
+    mut sink.put_i32(room.inputs.len())
+    for inputs in room.inputs {
+        uplink::put(&inputs, mut sink)
+    }
+    fight::put(&room.judge, mut sink)
+}
+
+// Puts what `put` wrote into `room`, whose world has been restored from the same save.
+pub fn get(room: *mut Room, source: *mut bytes::Source) -> Nothing | bytes::Unusable {
+    ai::get(&mut room.commander, mut source)                                  orelse return
+    let decided       = mut source.get_flag("whether the battle is decided")  orelse return
+    let winner        = mut source.get_i32_in(outcome::DRAW, 1, "the winner") orelse return
+    let at            = mut source.get_i32_in(0, room.w.tick, "the tick the battle was decided at") orelse return
+    set room.outcome  = if decided then some(outcome::Outcome(winner = winner, tick = at)) else none
+    set room.start[0] = mut source.get_i32_in(0, room.w.count, "the agents a side began with") orelse return
+    set room.start[1] = mut source.get_i32_in(0, room.w.count, "the agents a side began with") orelse return
+    mut source.get_i32_in(room.inputs.len(), room.inputs.len(), "the seat count")              orelse return
+    for mut inputs in &mut room.inputs {
+        uplink::get(mut inputs, mut source) orelse return
+    }
+    fight::get(&mut room.judge, mut source, &room.w) orelse return
+    snapshot::seat_the_dead(&mut room.host, &room.w)
+}

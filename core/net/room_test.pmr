@@ -1,0 +1,260 @@
+// What the host does with what a client sends: a command cut short is refused, and no bytes at all make the decoder or
+// what a decoded command feeds, the player's inputs, confirmations, orders and fight, panic. A seat orders only its
+// own formations, and a player whose seat the AI held while they were silent orders on when they are back.
+import "std/rand"
+import "./content"
+import "./fixture"
+import "./predict"
+import "./uplink"
+
+// A command with something in every field, at the edges of their ranges.
+fn sample_command(allocator: *mut mem::Allocator) -> uplink::Command {
+    let steers = [predict::Steer(x = 127, y = -127), predict::Steer(x = -128, y = 0), predict::Steer(x = 0, y = 5)]
+    let orders = [uplink::Order(id = 1, formation = 2, kind = int(uplink::OrderKind.March), x_steps = 3200, y_steps = 1600), uplink::Order(id = 2, formation = 0, kind = 255, x_steps = 0, y_steps = 65535)]
+    let acks   = [uplink::Ack(tick = 40, first_block = 3, blocks = 9), uplink::Ack(tick = 41, first_block = 0, blocks = uplink::ACK_BLOCKS_MOST)]
+    let events = [
+        uplink::Event(id = 1, blow = true,  direction = 0,  stamp = 2, x_steps = 1600, y_steps = 65535),
+        uplink::Event(id = 2, blow = false, direction = 3,  stamp = 3, x_steps = 0,    y_steps = 0),
+        uplink::Event(id = 3, blow = false, direction = -1, stamp = 9, x_steps = 0,    y_steps = 0),
+    ]
+    return uplink::Command(
+        newest   = 9,
+        steers   = Array[predict::Steer].from(mut allocator, steers.slice(0, steers.len())),
+        orders   = Array[uplink::Order].from(mut allocator, orders.slice(0, orders.len())),
+        acks     = Array[uplink::Ack].from(mut allocator, acks.slice(0, acks.len())),
+        turn_ack = 4,
+        fight    = uplink::Fight(seen = 8, verdict_ack = 1, events = Array[uplink::Event].from(mut allocator, events.slice(0, events.len()))),
+        stance   = uplink::Stance(number = 3, watching = true),
+    )
+}
+
+#alloc fn test_a_cut_command_is_refused() {
+    let mut arena     = #alloc mem::Arena.create(1 * mem::MB)
+    let mut allocator = mut arena.allocator()
+    let bytes = uplink::encode(&sample_command(&mut allocator), &mut allocator)
+    for cut in 0..bytes.len() {
+        assert(uplink::Command.decode(&mut allocator, bytes.slice(0, cut)) == none, "a command cut to ${cut} bytes is refused")
+    }
+}
+
+// Random bytes, and a whole command cut short or with a byte changed, are refused or decoded, never a panic; and
+// what decodes, the host's room takes and ticks without a panic. The room is a handful of agents under the shipped
+// rules (testdata/battle links them), so a tick after every command is cheap.
+#alloc fn test_no_bytes_make_the_host_panic() {
+    let mut arena     = #alloc mem::Arena.create(256 * mem::MB)
+    let mut allocator = mut arena.allocator()
+    let mut scratch   = #alloc mem::Arena.create(1 * mem::MB)
+    let whole   = uplink::encode(&sample_command(&mut allocator), &mut allocator)
+    let net     = fixture::shipped_net(&mut allocator)
+    let hosting = content::Hosting.load(&mut allocator, "core/net/testdata", "core/net/testdata/battle", "tiny") orelse panic("the tiny hosting is refused")
+    let mut host = Room.open(&mut allocator, &hosting.battle, &net, hosting.seats.slice(0, hosting.seats.len()), seated = true)
+    let mut rng  = rand::Rng(20261220)
+    let mut buf  = Array[u8].with_len(&mut allocator, 256)
+    for _ in 0..20000 {
+        let mut temporary = mut scratch.allocator()
+        let kind   = mut rng.intn(3)
+        let length = if kind == {
+            0 => {
+                let count = mut rng.intn(buf.len())
+                for at in 0..count {
+                    set buf[at] = u8(mut rng.intn(256))
+                }
+                if count > 0 and mut rng.chance(0.5) {
+                    set buf[0] = u8(uplink::KIND_COMMAND)
+                }
+                count
+            }
+            1 => {
+                let count = mut rng.intn(whole.len() + 1)
+                for at in 0..count {
+                    set buf[at] = whole[at]
+                }
+                count
+            }
+            else => {
+                for at in 0..whole.len() {
+                    set buf[at] = whole[at]
+                }
+                set buf[mut rng.intn(whole.len())] = u8(mut rng.intn(256))
+                whole.len()
+            }
+        }
+        if let command = uplink::Command.decode(&mut temporary, buf.slice(0, length)) {
+            let mut taken = Array[Taken].with_cap(&mut temporary, 2)
+            admit(&mut host, 0, &command, &mut temporary, &net, &mut taken)
+            advance(&mut host, none)
+        }
+        mut scratch.free_all()
+    }
+}
+
+// A command that says nothing but `orders`.
+fn ordering(allocator: *mut mem::Allocator, orders: []uplink::Order) -> uplink::Command {
+    return uplink::Command(
+        newest   = 0,
+        steers   = Array[predict::Steer].with_len(mut allocator, 0),
+        orders   = Array[uplink::Order].from(mut allocator, orders),
+        acks     = Array[uplink::Ack].with_len(mut allocator, 0),
+        turn_ack = 0,
+        fight    = uplink::Fight.quiet(mut allocator),
+        stance   = uplink::CALM,
+    )
+}
+
+fn Room.coop(allocator: *mut mem::Allocator, net: *content::Net) -> Room {
+    let hosting = content::Hosting.load(mut allocator, "content/net", "content/battle", "coop") orelse panic("the shipped coop hosting is refused")
+    return Room.open(mut allocator, &hosting.battle, net, hosting.seats.slice(0, hosting.seats.len()), seated = true)
+}
+
+// A seat's order for a formation another seat commands, or no seat does, is refused; for its own, it is taken.
+#alloc fn test_a_seat_orders_only_the_formations_it_commands() {
+    let mut arena     = #alloc mem::Arena.create(256 * mem::MB)
+    let mut allocator = mut arena.allocator()
+    let net = fixture::shipped_net(&mut allocator)
+    let mut room = Room.coop(&mut allocator, &net)
+    let seat   = 1
+    let avatar = room.w.players[seat].agent
+    let mine   = room.w.formation[avatar]
+    let theirs = room.w.formation[room.w.players[0].agent]
+    let enemy  = room.w.formations.len() - 1
+    assert(room.w.formations[mine].commander == seat and room.w.formations[theirs].commander == 0 and room.w.formations[enemy].commander < 0)
+    let given = [
+        uplink::Order(id = 1, formation = theirs, kind = int(uplink::OrderKind.March), x_steps = 3200, y_steps = 1600),
+        uplink::Order(id = 2, formation = enemy, kind = int(uplink::OrderKind.Hold), x_steps = 0, y_steps = 0),
+        uplink::Order(id = 3, formation = mine, kind = int(uplink::OrderKind.March), x_steps = 3200, y_steps = 1600),
+    ]
+    let mut taken = Array[Taken].with_cap(&mut allocator, 3)
+    admit(&mut room, seat, &ordering(&mut allocator, given.slice(0, given.len())), &mut allocator, &net, &mut taken)
+    assert(taken.len() == 1 and taken[0].id == 3 and taken[0].formation == mine, "only the order for the seat's own formation is taken")
+    assert(room.w.formations[mine].ordered and not room.w.formations[theirs].ordered and room.w.formations[theirs].held)
+}
+
+// A fallen avatar's player keeps ordering, and after the delay takes over the same soldier on every run: on foot, of a
+// formation the player commands, standing.
+#alloc fn test_a_fallen_avatar_takes_over_the_same_soldier_every_run() {
+    let mut arena     = #alloc mem::Arena.create(512 * mem::MB)
+    let mut allocator = mut arena.allocator()
+    let net  = fixture::shipped_net(&mut allocator)
+    let seat = 7
+    let mut taken_over = Array[int].with_cap(&mut allocator, 2)
+    for _ in 0..2 {
+        let mut room = Room.coop(&mut allocator, &net)
+        let fallen                = room.w.players[seat].agent
+        set room.w.health[fallen] = 0.0
+        advance(&mut room, none)
+        let mine  = room.w.formation[fallen]
+        let order = [uplink::Order(id = 1, formation = mine, kind = int(uplink::OrderKind.March), x_steps = 3200, y_steps = 1600)]
+        let mut taken = Array[Taken].with_cap(&mut allocator, 1)
+        admit(&mut room, seat, &ordering(&mut allocator, order.slice(0, order.len())), &mut allocator, &net, &mut taken)
+        assert(taken.len() == 1, "a fallen avatar's player still orders")
+        for _ in 0..room.w.tuning.take_over_ticks - 1 {
+            advance(&mut room, none)
+        }
+        assert(room.avatar(seat) == fallen, "the player waits out the delay")
+        advance(&mut room, none)
+        let soldier = room.avatar(seat)
+        assert(soldier != fallen and room.w.health[soldier] > 0.0 and room.w.player[soldier] == seat and room.w.player[fallen] < 0)
+        assert(room.w.formations[room.w.formation[soldier]].commander == seat and not room.w.units[int(room.w.kind[soldier])].mounted)
+        mut taken_over.push(&mut allocator, soldier)
+    }
+    assert(taken_over[0] == taken_over[1], "the take-over is the same every run")
+}
+
+// A fallen avatar's player who watches takes no soldier however long they wait; choosing a soldier hands one over after
+// the delay, and watching again gives that soldier back to the AI, the avatar as the body the player is watched as.
+#alloc fn test_a_watching_player_takes_no_soldier_and_can_give_one_up() {
+    let mut arena     = #alloc mem::Arena.create(512 * mem::MB)
+    let mut allocator = mut arena.allocator()
+    let net  = fixture::shipped_net(&mut allocator)
+    let seat = 7
+    let mut room = Room.coop(&mut allocator, &net)
+    let fallen                = room.w.players[seat].agent
+    set room.w.health[fallen] = 0.0
+    let mut told = ordering(&mut allocator, [])
+    set told.stance = uplink::Stance(number = 1, watching = true)
+    let mut taken = Array[Taken].with_cap(&mut allocator, 1)
+    admit(&mut room, seat, &told, &mut allocator, &net, &mut taken)
+    for _ in 0..room.w.tuning.take_over_ticks * 2 {
+        advance(&mut room, none)
+    }
+    assert(room.avatar(seat) == fallen, "a watching player is given no soldier")
+    set told.stance = uplink::Stance(number = 2, watching = false)
+    set told.newest = 1
+    admit(&mut room, seat, &told, &mut allocator, &net, &mut taken)
+    for _ in 0..room.w.tuning.take_over_ticks + 1 {
+        advance(&mut room, none)
+    }
+    let soldier = room.avatar(seat)
+    assert(soldier != fallen and room.w.health[soldier] > 0.0, "choosing a soldier takes one")
+    set told.stance = uplink::Stance(number = 3, watching = true)
+    set told.newest = 2
+    admit(&mut room, seat, &told, &mut allocator, &net, &mut taken)
+    advance(&mut room, none)
+    assert(room.avatar(seat) == fallen and room.w.player[soldier] < 0, "watching again gives the soldier back")
+    // a command that says the same input as the newest, but was sent before the choice, arrives late
+    set told.stance = uplink::Stance(number = 2, watching = false)
+    admit(&mut room, seat, &told, &mut allocator, &net, &mut taken)
+    for _ in 0..room.w.tuning.take_over_ticks * 2 {
+        advance(&mut room, none)
+    }
+    assert(room.avatar(seat) == fallen, "a choice that was overtaken on the way decides nothing, and no other soldier is taken")
+}
+
+// A player whose seat went to the AI while they were silent orders on when they are back, numbering on from where
+// they were: their formations are the AI's meanwhile, and theirs again after.
+#alloc fn test_a_player_back_from_silence_orders_on() {
+    let mut arena     = #alloc mem::Arena.create(256 * mem::MB)
+    let mut allocator = mut arena.allocator()
+    let net = fixture::shipped_net(&mut allocator)
+    let mut room = Room.coop(&mut allocator, &net)
+    let seat  = 2
+    let mine  = room.w.formation[room.w.players[seat].agent]
+    let first = [uplink::Order(id = 1, formation = mine, kind = int(uplink::OrderKind.March), x_steps = 3200, y_steps = 1600)]
+    let mut taken = Array[Taken].with_cap(&mut allocator, 2)
+    admit(&mut room, seat, &ordering(&mut allocator, first.slice(0, first.len())), &mut allocator, &net, &mut taken)
+    assert(taken.len() == 1, "the first order is taken")
+
+    free_seat(&mut room, seat)
+    assert(room.w.formations[mine].commander < 0, "a freed seat's formation is not the AI's")
+    take_seat(&mut room, seat)
+    assert(room.w.formations[mine].commander == seat, "a seat taken back did not give its formation back")
+
+    let again = [uplink::Order(id = 2, formation = mine, kind = int(uplink::OrderKind.Hold), x_steps = 0, y_steps = 0)]
+    mut taken.clear()
+    admit(&mut room, seat, &ordering(&mut allocator, again.slice(0, again.len())), &mut allocator, &net, &mut taken)
+    assert(taken.len() == 1 and taken[0].id == 2, "the player's next order after coming back is not taken")
+    assert(room.w.formations[mine].held, "the formation does not obey the player who came back")
+}
+
+// A command that says nothing but `events` of the fight.
+fn fighting(allocator: *mut mem::Allocator, events: []uplink::Event) -> uplink::Command {
+    let mut said = ordering(mut allocator, [])
+    set said.fight = uplink::Fight(seen = 0, verdict_ack = 0, events = Array[uplink::Event].from(mut allocator, events))
+    return said
+}
+
+// A seat's fight outlasts its player's silence, as its orders do: the guard stays up while the AI holds the seat, and
+// the player's next event when they are back is taken. A new client begins it anew, with the guard down.
+#alloc fn test_a_seat_keeps_its_fight_through_silence() {
+    let mut arena     = #alloc mem::Arena.create(256 * mem::MB)
+    let mut allocator = mut arena.allocator()
+    let net = fixture::shipped_net(&mut allocator)
+    let mut room = Room.coop(&mut allocator, &net)
+    let seat   = 2
+    let avatar = room.avatar(seat)
+    let mut taken = Array[Taken].with_cap(&mut allocator, 1)
+    let first = [uplink::Event(id = 1, blow = false, direction = 1, stamp = 0, x_steps = 0, y_steps = 0)]
+    admit(&mut room, seat, &fighting(&mut allocator, first.slice(0, first.len())), &mut allocator, &net, &mut taken)
+    assert(room.w.guard[avatar] == 1, "the guard raised is not held")
+
+    free_seat(&mut room, seat)
+    advance(&mut room, none)
+    assert(room.w.guard[avatar] == 1, "a silent player's guard dropped")
+    take_seat(&mut room, seat)
+    let again = [uplink::Event(id = 2, blow = false, direction = 2, stamp = room.w.tick, x_steps = 0, y_steps = 0)]
+    admit(&mut room, seat, &fighting(&mut allocator, again.slice(0, again.len())), &mut allocator, &net, &mut taken)
+    assert(room.judge.taken(seat) == 2 and room.w.guard[avatar] == 2, "the player's next event after coming back is not taken")
+
+    restart_seat(&mut room, seat)
+    assert(room.judge.taken(seat) == 0 and room.w.guard[avatar] == -1, "a new client's seat kept the old fight")
+}
