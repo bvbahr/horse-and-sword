@@ -45,10 +45,11 @@ Origin: idle-motion/idle-motion.ask.json (round1-sequencing = merge-then-round2,
 
 
 ## Next
-Wire content-driven 2D+t wind & environmental rustling uniforms from `idle.json` into `client/render.pmr`, `client/shaders.pmr` (synchronized `SHADOW_VERT` + `BLOCK_VERT`), and CLI overrides (`--wind-scale`, `--idle-rear-scale`) in `client/main.pmr`.
+Add locked-camera Round 2 study scenarios (`idle_horses_closeup`, `idle_cavalry_line`, `idle_horses_halt`, `idle_env_rustling`), wire them into `client/scenario_test.pmr`, verify framing on still captures, and render 30 fps looping H.264 MP4 review clips.
 
 ## Evidence
 - Horse + seated-rider + camp-cloth CPU idle engine landed with strict profile-family validation (`client/bodies.pmr`, `client/idle.pmr`, `client/pose.pmr`, `content/render/idle.json`, `content/render/bodies.json`): `mise run check` passed (39 core + 46 client tests, including grounded hoof + saddle-lock rearing kinematics).
+- Synchronized 2D+t wind uniforms (`env_wind`, `env_gust`, `env_cloth`) wired into `SHADOW_VERT` and `BLOCK_VERT` (`client/shaders.pmr`, `client/render.pmr`) plus `--wind-scale` and `--idle-rear-scale` CLI flags (`client/main.pmr`); `build:client-release` compiled and rendered cleanly offscreen on NVIDIA RTX 3080 Ti.
 
 ## Harvest
 <!-- Candidates found along the way. Finalize promotes or drops every unchecked item:
@@ -62,3 +63,4 @@ Wire content-driven 2D+t wind & environmental rustling uniforms from `idle.json`
 - 2026-12-20 initialized
 - 2026-12-20 phase initialize → execute
 - 2026-12-20 implemented content-driven horse, seated-rider, and camp-cloth idle motion with saddle-carry coupling and grounding tests (85/85 tests green)
+- 2026-12-21 wired content-driven 2D+t wind uniforms into SHADOW_VERT and BLOCK_VERT + CLI overrides (--wind-scale, --idle-rear-scale), verified on RTX 3080 Ti
