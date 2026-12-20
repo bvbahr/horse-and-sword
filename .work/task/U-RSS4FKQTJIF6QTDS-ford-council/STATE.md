@@ -23,11 +23,12 @@ BR selected rise + table on society/next and asked to explore duty alongside pro
 
 
 ## Next
-Open the first meeting and wait for BR’s terms before resolving responses.
+Await BR at the landing. No guard promised, no crossing agreed, yard still closed.
 
 ## Evidence
 <!-- Proof against success_criteria: test runs, commits, measurements. -->
 - Shelf 60c1ad4 opens the six-household meeting in society/ford.md. Dert checked gate.ask.json. No outcome assumed.
+- Shelf c71604c, society/rope.md and checked rope.ask.json: separate the public watch commitment from its private price.
 
 ## Harvest
 <!-- Candidates found along the way. Finalize promotes or drops every unchecked item:
@@ -40,3 +41,4 @@ Open the first meeting and wait for BR’s terms before resolving responses.
 ## Log
 - 2026-12-20 initialized
 - 2026-12-20 phase initialize → execute
+- 2026-12-20 BR privately promised Mira first passage, then asked Jory his terms. Mira committed the drovers; Jory proposed an extra crossing or Bram’s consent.
