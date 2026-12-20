@@ -19,11 +19,11 @@ success_criteria:
 The sim gate measures ticks paced at 30 Hz as a host plays them, on deb19 held at full clock speed, as the owner asked
 
 ## Scope
-In: TODO
-Out: TODO
+In: the bench's paced mode as the gate's sim entry; a governor read and refusal in bench-battle or the gate task; the gate run on deb19 after the owner's root step; the decision recording what the gate measures
+Out: changing deb19 ourselves (no sudo there); other hosts' power settings
 
 ## Context & constraints
-TODO: what is already true, what must stay true, resources available.
+Owner on drive-calls/2026-12-20f-gate-clock: 'can we set the power governor to not go low on the Hz?'. deb19 (intel_pstate, governor powersave, EPP balance_performance, 800 MHz to 3.8 GHz) gives agent1 no sudo, so the owner sets performance as root. Back to back the coop tick is p99 1.80 ms; paced at powersave 8.3 ms, with a core kept busy 1.85 ms (s-m1-gates U-6GEQ4JTVNLF2YXAQ).
 
 ### Origin
 Promoted from backlog: B-K3CCTGBU6B5WV3FL Decide how the sim gate treats a host that clocks down between ticks

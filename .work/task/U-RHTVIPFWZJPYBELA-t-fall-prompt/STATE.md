@@ -17,11 +17,11 @@ success_criteria:
 A fallen player sees that they can choose between a soldier and the free camera, and when a soldier will be taken
 
 ## Scope
-In: TODO
-Out: TODO
+In: a line on screen from the fall: the free camera key and the seconds to the take-over; while flying, the key that takes a soldier; text from the bindings (D-4EWODMYIKPHJUIB3) and content
+Out: changing the take-over rule or its 4 s; which soldier is taken
 
 ## Context & constraints
-TODO: what is already true, what must stay true, resources available.
+Owner on drive-calls/2026-12-20k-spectate: 'i'm not getting the option - i'm automatically put into control of another actor'. Tab (free_camera) is honoured only once client.avatar.fallen; nothing says so, and take_over_s 4 runs from the fall. The owner asked earlier: 'when dead, we should allow to choose: control next char or just free camera movement'.
 
 
 ## Next

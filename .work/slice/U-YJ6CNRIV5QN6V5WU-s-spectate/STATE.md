@@ -26,7 +26,6 @@ The sim hands a fallen avatar's player a soldier after `take_over_ticks` (D-RB4T
 
 
 ## Next
-Waits on the owner's feel call (drive-calls/2026-12-20k-spectate, http://10.11.1.21:8766/_/s/nxxkzopqcs). Then harvest and close.
 
 ## Evidence
 <!-- Proof against success_criteria: test runs, commits, measurements. -->
