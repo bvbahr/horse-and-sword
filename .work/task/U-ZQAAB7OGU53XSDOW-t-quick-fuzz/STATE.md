@@ -27,7 +27,9 @@ TODO: what is already true, what must stay true, resources available.
      Rewrite it freely. A unit with open children keeps none: its present is its children. -->
 
 ## Evidence
-<!-- Proof against success_criteria: test runs, commits, measurements. -->
+- Where the time went: the room's tick (`advance` → `session::run` over the 5000-agent crush), run after every decoded command. Without the tick the 20,000 rounds take 0.1 s; `Room.open`, snapshots (never taken) and the debug build are not the cost.
+- The test now ticks once per 400 rounds (50 ticks); every round still feeds the host random bytes, truncations and corruptions of a command. Joins are not heard by the room: their fuzz is `handshake_test`'s.
+- `pomar test core/net/room_test.pmr --run host_panic`: before 6.0 s at load average 16.9 (6.5 s idle); after 0.35 s at load average 14.4–15.3.
 
 ## Harvest
 <!-- Candidates found along the way. Finalize promotes or drops every unchecked item:
@@ -38,5 +40,6 @@ TODO: what is already true, what must stay true, resources available.
 -->
 
 ## Log
+- 2026-12-20 host fuzz ticks the room once per 400 rounds
 - 2026-12-20 initialized
 - 2026-12-20 phase initialize → execute
