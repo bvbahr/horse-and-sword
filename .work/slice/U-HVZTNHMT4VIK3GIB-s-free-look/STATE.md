@@ -53,6 +53,8 @@ Fix round from the owner's feel call: trackpad scrolling zooms, the freed cursor
 - `mise run check` passes; `mise run smoke` passes, with render_gate_look added to it.
 - Merged 4e0809e after an Opus review, one fix round and a verification. check (32 tests), smoke, net:hash and save:resume pass on merged main (gpc21:/scratch/agent2/horse-and-sword/U-HVZTNHMT4VIK3GIB/merged-checks.log). Real-mouse feel (criterion 1) needs the owner on a real display.
 - Owner's feel call (drive-calls/2026-12-20j-free-look): ticked shoulder and far-view (asked what to change); two-finger trackpad scrolling does not zoom; the freed cursor should start at the crosshair; the dead player should choose a soldier or a free camera (WASD, Space up, C down), which became s-spectate.
+- Fix round, trackpad: the window layer's poll (vendor/sdl3 `poll`, in the pinned compiler's library) counts only `wheel_integer_y`, whole steps, so a trackpad's small fractional steps were lost. client/scroll.pmr takes the wheel events from the queue before each poll and sums their float `wheel_y`; client/stage.pmr hands the sum to the feed as `Moment.scrolled`, and `controls::read` zooms by it. client/scroll_test.pmr pushes four quarter steps and a notch through SDL's queue and reads two steps; `pomar test client` is part of check:static. A mouse notch is 1.0, so its zoom per step is unchanged. Real trackpad feel is the owner's to try.
+- Fix round, cursor: when the point key frees the cursor, `controls::centre_cursor` warps it to the window's centre, the crosshair, in the frame the capture is released (client/main.pmr `asked`). xvfb cannot show it; the owner's to try on a display.
 
 ## Harvest
 <!-- Candidates found along the way. Finalize promotes or drops every unchecked item:
@@ -65,6 +67,7 @@ Fix round from the owner's feel call: trackpad scrolling zooms, the freed cursor
 - [ ] decision: the camera behind the avatar orbits a point over its shoulder at the player's pitch, plus a tilt that, with the point's rise, comes in late in the zoom (as the square of the share of distance run out), so the views close in stay over the shoulder and the far end looks down on the formations; the gaze s-chop-thrust aims by is the player's pitch without the tilt
 - [ ] backlog: first person sees from one eye height (follow_avatar.json `eye_above_m`), so a mounted avatar sees from a walker's eyes; the eye should come from the body the avatar rides
 - [ ] backlog: in first person the avatar's own blow, guard and struck marks stand over its head, out of sight; first-person melee needs its own telegraph in view
+- [ ] learning: SDL's whole-step wheel count (`GlWindow.wheel`) loses a trackpad's fractional scrolling; read the float `wheel_y` from the event queue before the window's poll
 - [ ] learning: pomar 0.1.2: a `*mut` field of a struct passed by value reads as read-only; the parameter must be `mut` and a block's parameter `{ mut moment => }` to write through it
 
 ## Log
@@ -74,3 +77,4 @@ Fix round from the owner's feel call: trackpad scrolling zooms, the freed cursor
 - 2026-12-20 mouse look with the cursor captured, first and third person, orders at the crosshair or the freed cursor; render_gate_look in smoke
 - 2026-12-20 review fixes: far zoom tips down again, no look on the capture frame, own plate hidden in first person, scripted runs fail on lost orders, Gaze in camera and Chase built from its Follow
 - 2026-12-20 the far zoom's rise and tilt come in late, the player's pitch is held so the tilted view never clamps, and only orders not given fail a scripted run
+- 2026-12-20 fix round: trackpad scrolling zooms by the wheel events' fractions, a freed cursor starts at the crosshair
