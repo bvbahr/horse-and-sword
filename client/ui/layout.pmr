@@ -5,7 +5,7 @@
 //   2. Mid-pass word/newline text wrapping using the caller's `measure` callback
 //   3. Fit Y (bottom-up) + Grow/Shrink Y (top-down water-filling grow and water-draining shrink)
 //   4. Floating root anchor/viewport-clamp resolution and top-down positioning with scroll clamping
-//   5. Z-ordered flat `Command` list emission and hit-target recording for zero-lag immediate-mode input
+//   5. Z-ordered flat `Command` list emission and hit-target recording for previous-frame immediate-mode input
 //
 // Persistent state (`State`) lives across frames in a long-lived allocator (`keep`), while all per-frame trees,
 // wrapped line slices, and draw commands live in the caller's frame scratch allocator (`scratch`).
@@ -48,6 +48,14 @@ pub fn Id.indexed(label: Str, index: int) -> Id {
     return Id(value = if hash == 0 then 1 else hash)
 }
 
+// Derives a child ID scoped under a parent container/widget ID to prevent global name collisions.
+pub fn Id.scoped(scope: Id, label: Str) -> Id {
+    if label.len() == 0 then return ID_NONE
+    let seed = if scope.value == 0 then FNV_OFFSET else wrapping_mul(scope.value ^ u64(0xFE), FNV_PRIME)
+    let hash = hash_bytes(seed, label)
+    return Id(value = if hash == 0 then 1 else hash)
+}
+
 pub fn id_eq(first: Id, second: Id) -> bool { return first.value == second.value }
 
 // ---- Core geometric and visual value types
@@ -87,6 +95,36 @@ pub fn rect_intersect(first: Rect, second: Rect) -> Rect {
     let x1 = min(first.x + first.w, second.x + second.w)
     let y1 = min(first.y + first.h, second.y + second.h)
     return Rect(x = x0, y = y0, w = max(0.0, x1 - x0), h = max(0.0, y1 - y0))
+}
+
+pub struct PixelRect {
+    pub x: int,
+    pub y: int,
+    pub w: int,
+    pub h: int,
+}
+
+// Converts a top-left floating-point clip rectangle into a bottom-left OpenGL pixel scissor box.
+// Empty or disjoint intersections return exact zero width and height without fractional rounding slivers.
+pub fn PixelRect.from_clip(rect: Rect, view_w: int, view_h: int) -> PixelRect {
+    if (rect.w <= 0.0) or (rect.h <= 0.0) or (view_w <= 0) or (view_h <= 0) {
+        return PixelRect(x = 0, y = 0, w = 0, h = 0)
+    }
+    let left   = clamp(int(floor(rect.x)), 0, view_w)
+    let right  = clamp(int(ceil(rect.x + rect.w)), 0, view_w)
+    let top    = clamp(int(floor(rect.y)), 0, view_h)
+    let bottom = clamp(int(ceil(rect.y + rect.h)), 0, view_h)
+    let gl_w   = max(0, right - left)
+    let gl_h   = max(0, bottom - top)
+    let gl_y   = view_h - bottom
+    return PixelRect(x = left, y = gl_y, w = gl_w, h = gl_h)
+}
+
+// Converts a pointer coordinate from window units into drawable pixel units (handles HiDPI / non-1:1 scaling).
+pub fn scale_point(raw_x: f32, raw_y: f32, from_w: f32, from_h: f32, to_w: f32, to_h: f32) -> struct { x: f32, y: f32 } {
+    let scale_x = if from_w > 0.0 then to_w / from_w else 1.0
+    let scale_y = if from_h > 0.0 then to_h / from_h else 1.0
+    return struct(x = raw_x * scale_x, y = raw_y * scale_y)
 }
 
 pub struct Pad {
@@ -186,6 +224,8 @@ pub fn BorderConfig.sides(left: f32, top: f32, right: f32, bottom: f32, colour: 
     return BorderConfig(colour = colour, left = left, right = right, top = top, bottom = bottom, between_children = 0.0)
 }
 
+// Enabling either `horizontal` or `vertical` applies a full 2D scissor intersection (`rect_intersect`) to children.
+// The axis flags control which axes allow scrolling and suppress main/cross-axis shrinking for overflowed content.
 pub struct ClipConfig {
     pub horizontal:    bool,
     pub vertical:      bool,
@@ -225,6 +265,9 @@ pub enum PointerCapture {
     Passthrough,   // non-blocking overlay (e.g. passive tooltip)
 }
 
+// Floating overlay placement. When `clamp_to_viewport` is true, the floating root's origin is clamped into
+// `[clamp_margin, viewport - clamp_margin - size]`; if the element itself is larger than the clamped viewport span,
+// it pins at `clamp_margin` without resizing the element.
 pub struct FloatingConfig {
     pub attach:            FloatingAttach,
     pub parent_anchor:     Anchor,
@@ -261,6 +304,11 @@ pub fn FloatingConfig.make(
     )
 }
 
+// Text wrapping contract (ASCII byte-oriented in this spike):
+// - Empty string `""` produces 0 lines, 0.0 height, and emits no `Command.Text`.
+// - Blank lines inside non-empty text (e.g. `"a\n\nb"`) preserve line height.
+// - `Words` splits on ASCII spaces (`0x20`) and trims leading/trailing ASCII spaces per paragraph; an oversized
+//   single word stays intact on its own line (`min_width` equals the widest word) rather than breaking mid-word.
 pub enum WrapMode {
     Words,
     Newlines,
@@ -367,17 +415,34 @@ pub fn BoxConfig.make(
 
 // ---- Pointer input and draw commands
 
-// Pointer state for a frame in top-left window pixel coordinates.
-// `wheel_y > 0` scrolls upward toward the top of a container; `wheel_y < 0` scrolls downward toward the bottom.
+// Pointer state for a frame in top-left drawable pixel coordinates.
+// - `down`: primary button currently held at poll time
+// - `pressed`: discrete primary button-down transition observed since last poll (catches brief clicks within one frame)
+// - `cancel`: cancel active pointer gestures (e.g. window focus lost)
+// - `wheel_y > 0` scrolls upward toward the top of a container; `wheel_y < 0` scrolls downward toward the bottom.
 pub struct Pointer {
     pub x:       f32,
     pub y:       f32,
     pub down:    bool,
+    pub pressed: bool,
+    pub cancel:  bool,
     pub wheel_x: f32,
     pub wheel_y: f32,
 }
 
-pub let POINTER_NONE = Pointer(x = -10000.0, y = -10000.0, down = false, wheel_x = 0.0, wheel_y = 0.0)
+pub fn Pointer.make(
+    x:       f32  = -10000.0,
+    y:       f32  = -10000.0,
+    down:    bool = false,
+    pressed: bool = false,
+    cancel:  bool = false,
+    wheel_x: f32  = 0.0,
+    wheel_y: f32  = 0.0,
+) -> Pointer {
+    return Pointer(x = x, y = y, down = down, pressed = pressed, cancel = cancel, wheel_x = wheel_x, wheel_y = wheel_y)
+}
+
+pub let POINTER_NONE = Pointer(x = -10000.0, y = -10000.0, down = false, pressed = false, cancel = false, wheel_x = 0.0, wheel_y = 0.0)
 
 // Flat renderer-agnostic draw command list produced by `end_frame`.
 pub enum Command {
@@ -420,9 +485,10 @@ pub struct ScrollInfo {
 }
 
 struct ScrollEntry {
-    id:            Id,
-    info:          ScrollInfo,
-    wheel_step_px: f32,
+    id:              Id,
+    info:            ScrollInfo,
+    wheel_step_px:   f32,
+    last_seen_frame: u64,
 }
 
 struct HitTarget {
@@ -430,36 +496,46 @@ struct HitTarget {
     rect:         Rect,
     clip:         Rect,
     blocks_lower: bool,
+    passthrough:  bool,
     scrollable_x: bool,
     scrollable_y: bool,
 }
 
+let SCROLL_IDLE_FRAMES: u64 = 300
+let MAX_SCROLL_ENTRIES      = 256
+
 // Persistent state retained across frames in a long-lived allocator.
 pub struct State {
-    keep:         *mut mem::Allocator,
-    prev_boxes:   Array[BoxEntry],
-    prev_hits:    Array[HitTarget],
-    scrolls:      Array[ScrollEntry],
-    hovered_ids:  Array[Id],
-    active_id:    Id,
-    clicked_id:   Id,
-    was_down:     bool,
-    pointer_down: bool,
-    pub frame:    u64,
+    keep:                       *mut mem::Allocator,
+    prev_boxes:                 Array[BoxEntry],
+    prev_hits:                  Array[HitTarget],
+    scrolls:                    Array[ScrollEntry],
+    hovered_ids:                Array[Id],
+    interactive_hovered_ids:    Array[Id],
+    active_id:                  Id,
+    clicked_id:                 Id,
+    was_down:                   bool,
+    pointer_down:               bool,
+    pub frame:                  u64,
+    pub last_duplicate_ids:     int,
+    pub last_unresolved_floats: int,
 }
 
 pub fn State.create(keep: *mut mem::Allocator) -> State {
     return State(
-        keep         = keep,
-        prev_boxes   = Array[BoxEntry].with_cap(mut keep, 128),
-        prev_hits    = Array[HitTarget].with_cap(mut keep, 128),
-        scrolls      = Array[ScrollEntry].with_cap(mut keep, 16),
-        hovered_ids  = Array[Id].with_cap(mut keep, 32),
-        active_id    = ID_NONE,
-        clicked_id   = ID_NONE,
-        was_down     = false,
-        pointer_down = false,
-        frame        = 0,
+        keep                    = keep,
+        prev_boxes              = Array[BoxEntry].with_cap(mut keep, 128),
+        prev_hits               = Array[HitTarget].with_cap(mut keep, 128),
+        scrolls                 = Array[ScrollEntry].with_cap(mut keep, 16),
+        hovered_ids             = Array[Id].with_cap(mut keep, 32),
+        interactive_hovered_ids = Array[Id].with_cap(mut keep, 32),
+        active_id               = ID_NONE,
+        clicked_id              = ID_NONE,
+        was_down                = false,
+        pointer_down            = false,
+        frame                   = 0,
+        last_duplicate_ids      = 0,
+        last_unresolved_floats  = 0,
     )
 }
 
@@ -472,6 +548,23 @@ pub fn box_of(state: *State, target: Id) -> ?BoxMetrics {
     return none
 }
 
+// True when the UI currently owns pointer input at `(point_x, point_y)` (active press/drag or cursor over any
+// non-passthrough UI surface from the previous frame). Use this before forwarding mouse/wheel events to gameplay.
+pub fn wants_pointer(state: *State, point_x: f32, point_y: f32) -> bool {
+    if state.active_id.value != 0 then return true
+    let mut hit_idx = state.prev_hits.len() - 1
+    while hit_idx >= 0 {
+        let hit    = state.prev_hits[hit_idx]
+        let inside = rect_contains(hit.rect, point_x, point_y) and rect_contains(hit.clip, point_x, point_y)
+        if inside {
+            if not hit.passthrough then return true
+            if hit.blocks_lower then return true
+        }
+        set hit_idx -= 1
+    }
+    return false
+}
+
 // Looks up the current scroll state of a scroll container.
 pub fn scroll_of(state: *State, target: Id) -> ScrollInfo {
     if target.value != 0 {
@@ -482,21 +575,46 @@ pub fn scroll_of(state: *State, target: Id) -> ScrollInfo {
     return ScrollInfo(x = 0.0, y = 0.0, content_w = 0.0, content_h = 0.0, view_w = 0.0, view_h = 0.0)
 }
 
+// Number of scroll entries currently retained in `state` (bounded across dynamic screens).
+pub fn scroll_entry_count(state: *State) -> int {
+    return state.scrolls.len()
+}
+
+// Explicitly discards persistent scroll state for `target` (e.g. when closing a dynamic window).
+pub fn remove_scroll(state: *mut State, target: Id) {
+    if target.value == 0 then return
+    let mut idx = 0
+    while idx < state.scrolls.len() {
+        if state.scrolls[idx].id.value == target.value {
+            let last = state.scrolls.len() - 1
+            if idx != last {
+                set state.scrolls[idx] = state.scrolls[last]
+            }
+            mut state.scrolls.pop()
+            return
+        }
+        set idx += 1
+    }
+}
+
 // Explicitly sets the scroll offset for `target` (clamped at layout time against its content bounds).
 pub fn set_scroll(state: *mut State, target: Id, offset_x: f32, offset_y: f32) {
     if target.value == 0 then return
     for mut entry in &mut state.scrolls {
         if entry.id.value == target.value {
-            set entry.info.x = max(0.0, offset_x)
-            set entry.info.y = max(0.0, offset_y)
+            set entry.info.x          = max(0.0, offset_x)
+            set entry.info.y          = max(0.0, offset_y)
+            set entry.last_seen_frame = state.frame + 1
             return
         }
     }
     mut state.scrolls.push(mut state.keep, ScrollEntry(
-        id            = target,
-        info          = ScrollInfo(x = max(0.0, offset_x), y = max(0.0, offset_y), content_w = 0.0, content_h = 0.0, view_w = 0.0, view_h = 0.0),
-        wheel_step_px = 36.0,
+        id              = target,
+        info            = ScrollInfo(x = max(0.0, offset_x), y = max(0.0, offset_y), content_w = 0.0, content_h = 0.0, view_w = 0.0, view_h = 0.0),
+        wheel_step_px   = 36.0,
+        last_seen_frame = state.frame + 1,
     ))
+    enforce_scroll_cap(mut state)
 }
 
 // ---- Per-frame tree and layout builder
@@ -511,9 +629,14 @@ enum RootKind {
     Floating,
 }
 
-enum TargetLookup {
-    Strict,
-    FallbackViewport,
+enum CaptureMode {
+    Normal,
+    Passthrough,
+}
+
+enum ScrollAxis {
+    Horizontal,
+    Vertical,
 }
 
 struct WrappedLine {
@@ -560,6 +683,7 @@ pub struct Ui {
     open_stack:    Array[int],
     wrapped_lines: Array[WrappedLine],
     scratch_list:  Array[int],
+    seen_ids:      Array[Id],
 }
 
 let UNBOUNDED: f32          = 1.0e20
@@ -575,16 +699,20 @@ pub fn Ui.begin(
     viewport_h: f32,
     pointer:    Pointer,
 ) -> Ui {
+    let safe_w = max(0.0, viewport_w)
+    let safe_h = max(0.0, viewport_h)
     process_pointer(mut state, pointer)
+    set state.last_duplicate_ids     = 0
+    set state.last_unresolved_floats = 0
 
     let mut elems      = Array[Element].with_cap(mut scratch, 256)
     let mut roots      = Array[int].with_cap(mut scratch, 16)
     let mut open_stack = Array[int].with_cap(mut scratch, 32)
     let root_cfg = BoxConfig.make(
-        id     = Id.from("__viewport_root__"),
+        id     = ID_NONE,
         dir    = Direction.LeftToRight,
-        width  = Sizing.fixed(viewport_w),
-        height = Sizing.fixed(viewport_h),
+        width  = Sizing.fixed(safe_w),
+        height = Sizing.fixed(safe_h),
     )
     mut elems.push(mut scratch, Element.make_box(root_cfg, -1, 0, RootKind.Base, -1))
     mut roots.push(mut scratch, 0)
@@ -593,13 +721,14 @@ pub fn Ui.begin(
     return Ui(
         state         = state,
         scratch       = scratch,
-        viewport      = Rect(x = 0.0, y = 0.0, w = viewport_w, h = viewport_h),
+        viewport      = Rect(x = 0.0, y = 0.0, w = safe_w, h = safe_h),
         pointer       = pointer,
         elems         = elems,
         roots         = roots,
         open_stack    = open_stack,
         wrapped_lines = Array[WrappedLine].with_cap(mut scratch, 256),
         scratch_list  = Array[int].with_cap(mut scratch, 64),
+        seen_ids      = Array[Id].with_cap(mut scratch, 128),
     )
 }
 
@@ -636,6 +765,13 @@ fn Element.make_box(cfg: BoxConfig, parent: int, root_index: int, root_kind: Roo
 
 // Opens a container box. Match with `close`, or prefer `box(cfg, { mut ui => ... })`.
 pub fn open(ui: *mut Ui, cfg: BoxConfig) {
+    if cfg.id.value != 0 {
+        if id_list_contains(ui.seen_ids.slice(0, ui.seen_ids.len()), cfg.id) {
+            set ui.state.last_duplicate_ids += 1
+        } else {
+            mut ui.seen_ids.push(mut ui.scratch, cfg.id)
+        }
+    }
     let cur_parent = ui.open_stack[ui.open_stack.len() - 1]
     let elem_idx   = ui.elems.len()
     if let _ = cfg.floating {
@@ -718,7 +854,7 @@ pub fn top_hovered(ui: *Ui) -> Id {
 // True while the pointer was pressed on `target` and is still held over `target`.
 pub fn pressed(ui: *Ui, target: Id) -> bool {
     if target.value == 0 then return false
-    return ui.state.pointer_down and (ui.state.active_id.value == target.value) and ui.hovered(target)
+    return ui.state.pointer_down and (ui.state.active_id.value == target.value) and id_list_contains(ui.state.interactive_hovered_ids.slice(0, ui.state.interactive_hovered_ids.len()), target)
 }
 
 // True on the frame the pointer is released over `target` after having pressed down on `target`.
@@ -739,10 +875,19 @@ pub fn scroll_info(ui: *Ui, target: Id) -> ScrollInfo {
 
 fn process_pointer(state: *mut State, pointer: Pointer) {
     mut state.hovered_ids.clear()
-    set state.clicked_id   = ID_NONE
+    mut state.interactive_hovered_ids.clear()
+    set state.clicked_id = ID_NONE
+
+    if pointer.cancel {
+        set state.active_id    = ID_NONE
+        set state.was_down     = false
+        set state.pointer_down = false
+        return
+    }
     set state.pointer_down = pointer.down
 
     // Walk previous frame's hit targets from topmost (last drawn) to bottommost.
+    // Passthrough overlays still report hover, but never capture click activation or wheel scrolling.
     let wheel_targets = {
         let mut target_x = ID_NONE
         let mut target_y = ID_NONE
@@ -751,14 +896,21 @@ fn process_pointer(state: *mut State, pointer: Pointer) {
             let hit    = state.prev_hits[hit_idx]
             let inside = rect_contains(hit.rect, pointer.x, pointer.y) and rect_contains(hit.clip, pointer.x, pointer.y)
             if inside {
-                if (hit.id.value != 0) and not id_list_contains(state.hovered_ids.slice(0, state.hovered_ids.len()), hit.id) {
-                    mut state.hovered_ids.push(mut state.keep, hit.id)
+                if hit.id.value != 0 {
+                    if not id_list_contains(state.hovered_ids.slice(0, state.hovered_ids.len()), hit.id) {
+                        mut state.hovered_ids.push(mut state.keep, hit.id)
+                    }
+                    if not hit.passthrough and not id_list_contains(state.interactive_hovered_ids.slice(0, state.interactive_hovered_ids.len()), hit.id) {
+                        mut state.interactive_hovered_ids.push(mut state.keep, hit.id)
+                    }
                 }
-                if hit.scrollable_x and (target_x.value == 0) {
-                    set target_x = hit.id
-                }
-                if hit.scrollable_y and (target_y.value == 0) {
-                    set target_y = hit.id
+                if not hit.passthrough {
+                    if hit.scrollable_x and (target_x.value == 0) and (pointer.wheel_x != 0.0) and can_scroll_delta(state, hit.id, ScrollAxis.Horizontal, pointer.wheel_x) {
+                        set target_x = hit.id
+                    }
+                    if hit.scrollable_y and (target_y.value == 0) and (pointer.wheel_y != 0.0) and can_scroll_delta(state, hit.id, ScrollAxis.Vertical, pointer.wheel_y) {
+                        set target_y = hit.id
+                    }
                 }
                 if hit.blocks_lower {
                     break
@@ -769,24 +921,49 @@ fn process_pointer(state: *mut State, pointer: Pointer) {
         struct(x = target_x, y = target_y)
     }
 
-    let top = if state.hovered_ids.len() > 0 then state.hovered_ids[0] else ID_NONE
-    if pointer.down and not state.was_down {
-        set state.active_id = top
+    let top_interactive = if state.interactive_hovered_ids.len() > 0 then state.interactive_hovered_ids[0] else ID_NONE
+    if pointer.pressed and not pointer.down {
+        // Discrete press + release occurred within one frame poll interval.
+        if top_interactive.value != 0 {
+            set state.clicked_id = top_interactive
+        }
+        set state.active_id = ID_NONE
+    } else if pointer.down and not state.was_down {
+        set state.active_id = top_interactive
     } else if not pointer.down and state.was_down {
-        if (state.active_id.value != 0) and id_list_contains(state.hovered_ids.slice(0, state.hovered_ids.len()), state.active_id) {
+        if (state.active_id.value != 0) and id_list_contains(state.interactive_hovered_ids.slice(0, state.interactive_hovered_ids.len()), state.active_id) {
             set state.clicked_id = state.active_id
         }
         set state.active_id = ID_NONE
     }
     set state.was_down = pointer.down
 
-    // Apply wheel deltas to the topmost hovered scrollable containers before this frame's layout runs.
+    // Apply wheel deltas to the topmost hovered scrollable containers that can actually move in that direction.
     if (pointer.wheel_y != 0.0) and (wheel_targets.y.value != 0) {
         apply_wheel(mut state, wheel_targets.y, 0.0, pointer.wheel_y)
     }
     if (pointer.wheel_x != 0.0) and (wheel_targets.x.value != 0) {
         apply_wheel(mut state, wheel_targets.x, pointer.wheel_x, 0.0)
     }
+}
+
+fn can_scroll_delta(state: *State, target: Id, axis: ScrollAxis, delta: f32) -> bool {
+    if (target.value == 0) or (delta == 0.0) then return false
+    for entry in state.scrolls {
+        if entry.id.value == target.value {
+            let max_offset = if axis == ScrollAxis.Horizontal {
+                max(0.0, entry.info.content_w - entry.info.view_w)
+            } else {
+                max(0.0, entry.info.content_h - entry.info.view_h)
+            }
+            if max_offset <= EPS then return false
+            let current = if axis == ScrollAxis.Horizontal then entry.info.x else entry.info.y
+            // Positive wheel scrolls toward 0; negative wheel scrolls toward max_offset.
+            if delta > 0.0 then return current > EPS
+            return current < (max_offset - EPS)
+        }
+    }
+    return false
 }
 
 fn id_list_contains(list: []Id, target: Id) -> bool {
@@ -814,32 +991,44 @@ fn apply_wheel(state: *mut State, target: Id, wheel_x: f32, wheel_y: f32) {
 // Finalizes the UI frame, running the 2-pass flex layout, mid-pass text wrapping, floating root positioning,
 // scroll clamping, hit-target capture, and Z-ordered draw command emission.
 pub fn end_frame(ui: *mut Ui, measure: #block(text: Str, style: TextStyle) -> TextSize) -> Array[Command] {
+    set ui.state.frame += 1
     let root_count = ui.roots.len()
-    let mut laid_out = Array[bool].with_len(mut ui.scratch, root_count)
+    let mut laid_out  = Array[bool].with_len(mut ui.scratch, root_count)
+    let mut remaining = root_count
 
-    // Lay out Root 0 first, then floating roots in dependency order, with viewport fallback on the final pass.
-    for pass in 0..(root_count + 1) {
-        let lookup = if pass == root_count then TargetLookup.FallbackViewport else TargetLookup.Strict
+    // Lay out Root 0 first, then floating roots in dependency order; any missing or cyclic anchors fall back
+    // explicitly to the viewport rectangle rather than an uninitialized target box.
+    while remaining > 0 {
         let mut progress = false
         for root_slot in 0..root_count {
             if laid_out[root_slot] then continue
-            let ready = ready_root_target(ui, root_slot, laid_out.slice(0, root_count), lookup)
+            let ready = ready_root_target(ui, root_slot, laid_out.slice(0, root_count))
             if let target_rect = ready {
                 let root_kind = if root_slot == 0 then RootKind.Base else RootKind.Floating
                 layout_root(mut ui, root_slot, target_rect, root_kind, measure)
                 set laid_out[root_slot] = true
-                set progress            = true
+                set remaining -= 1
+                set progress = true
             }
         }
-        if not progress and (pass < (root_count - 1)) then continue
+        if not progress {
+            for root_slot in 0..root_count {
+                if laid_out[root_slot] then continue
+                set ui.state.last_unresolved_floats += 1
+                let root_kind = if root_slot == 0 then RootKind.Base else RootKind.Floating
+                layout_root(mut ui, root_slot, ui.viewport, root_kind, measure)
+                set laid_out[root_slot] = true
+                set remaining -= 1
+            }
+        }
     }
 
     return emit_frame_commands(mut ui)
 }
 
-fn ready_root_target(ui: *Ui, root_slot: int, laid_out: []bool, lookup: TargetLookup) -> ?Rect {
+fn ready_root_target(ui: *Ui, root_slot: int, laid_out: []bool) -> ?Rect {
     if root_slot == 0 then return some(ui.viewport)
-    return resolve_floating_target(ui, ui.roots[root_slot], laid_out, lookup)
+    return resolve_floating_target(ui, ui.roots[root_slot], laid_out)
 }
 
 fn emit_frame_commands(ui: *mut Ui) -> Array[Command] {
@@ -863,15 +1052,15 @@ fn emit_frame_commands(ui: *mut Ui) -> Array[Command] {
         order
     }
 
-    // Phase 5: emit Z-ordered draw commands and refresh persistent box metrics & hit targets.
+    // Phase 5: emit Z-ordered draw commands, refresh persistent box metrics & hit targets, and prune stale scrolls.
     mut ui.state.prev_boxes.clear()
     mut ui.state.prev_hits.clear()
-    set ui.state.frame += 1
+    prune_scrolls(mut ui.state)
 
     let mut commands = Array[Command].with_cap(mut ui.scratch, ui.elems.len() * 2)
     for root_slot in z_order {
         let root_elem = ui.roots[root_slot]
-        emit_element(mut ui, root_elem, ui.viewport, &mut commands)
+        emit_element(mut ui, root_elem, ui.viewport, CaptureMode.Normal, &mut commands)
     }
     return commands
 }
@@ -883,10 +1072,9 @@ fn root_z_index(ui: *Ui, root_slot: int) -> int {
     return 0
 }
 
-fn resolve_floating_target(ui: *Ui, elem_idx: int, laid_out: []bool, lookup: TargetLookup) -> ?Rect {
+fn resolve_floating_target(ui: *Ui, elem_idx: int, laid_out: []bool) -> ?Rect {
     let float_opt = ui.elems[elem_idx].cfg.floating
     let float_cfg = float_opt orelse return some(ui.viewport)
-    let fallback  = lookup == TargetLookup.FallbackViewport
     let attach    = float_cfg.attach
     if attach as FloatingAttach.{
         Root   => return some(ui.viewport)
@@ -894,17 +1082,16 @@ fn resolve_floating_target(ui: *Ui, elem_idx: int, laid_out: []bool, lookup: Tar
             let parent_idx = ui.elems[elem_idx].attach_parent
             if parent_idx < 0 then return some(ui.viewport)
             let parent_root = ui.elems[parent_idx].root_index
-            if not laid_out[parent_root] and not fallback then return none
+            if not laid_out[parent_root] then return none
             return some(elem_rect(&ui.elems[parent_idx]))
         }
         Element => {
             for elem in &ui.elems {
                 if elem.id.value == attach.target.value {
-                    if not laid_out[elem.root_index] and not fallback then return none
+                    if not laid_out[elem.root_index] then return none
                     return some(elem_rect(elem))
                 }
             }
-            if fallback then return some(ui.viewport)
             return none
         }
     }
@@ -1214,6 +1401,18 @@ fn grow_shrink_x(ui: *mut Ui, idx: int) {
             water_drain_shrink_x(mut ui, idx, 0.0 - delta)
         }
     } else {
+        // Off-axis sizing: for horizontally clipped parents, preserve the scrollable inner content extent (matching Clay).
+        let off_limit = if clip_x {
+            let mut widest = inner_w
+            let mut scan   = ui.elems[idx].first_child
+            while scan != -1 {
+                set widest = max(widest, ui.elems[scan].width)
+                set scan   = ui.elems[scan].next_sibling
+            }
+            widest
+        } else {
+            inner_w
+        }
         let mut child = ui.elems[idx].first_child
         while child != -1 {
             if ui.elems[child].kind == ElementKind.Text {
@@ -1224,8 +1423,12 @@ fn grow_shrink_x(ui: *mut Ui, idx: int) {
                 let width_sizing = ui.elems[child].cfg.width
                 if width_sizing as Sizing.{
                     Grow => {
-                        let target                = clamp_sizing(inner_w, width_sizing.min, width_sizing.max)
-                        set ui.elems[child].width = if clip_x then target else max(ui.elems[child].min_width, target)
+                        let target                = clamp_sizing(off_limit, width_sizing.min, width_sizing.max)
+                        set ui.elems[child].width = if clip_x and (width_sizing.max > 0.0) {
+                            target
+                        } else {
+                            max(ui.elems[child].min_width, target)
+                        }
                     }
                     Fit => {
                         if not clip_x and (ui.elems[child].width > inner_w) {
@@ -1428,7 +1631,7 @@ fn finish_wrapped_text(ui: *mut Ui, idx: int, start: int) {
     let line_h  = ui.elems[idx].line_h
     let style   = ui.elems[idx].text_style
     let total_h = if count <= 0 {
-        line_h
+        0.0
     } else {
         (f32(count) * line_h) + (f32(count - 1) * style.line_gap_px)
     }
@@ -1449,7 +1652,8 @@ fn wrap_text_leaf(ui: *mut Ui, idx: int, measure: #block(text: Str, style: TextS
     let start   = ui.wrapped_lines.len()
 
     if content.len() == 0 {
-        push_wrapped_line(mut ui, "", 0.0)
+
+        // Empty text produces zero lines and zero height; blank lines inside non-empty text still reserve line height.
     } else if style.wrap == WrapMode.None {
         push_wrapped_line(mut ui, content, measure(content, style).w)
     } else {
@@ -1617,14 +1821,26 @@ fn grow_shrink_y(ui: *mut Ui, idx: int) {
             water_drain_shrink_y(mut ui, idx, 0.0 - delta)
         }
     } else {
+        // Off-axis sizing: for vertically clipped parents, preserve the scrollable inner content extent (matching Clay).
+        let off_limit = if clip_y_on {
+            let mut tallest = inner_h
+            let mut scan    = ui.elems[idx].first_child
+            while scan != -1 {
+                set tallest = max(tallest, ui.elems[scan].height)
+                set scan    = ui.elems[scan].next_sibling
+            }
+            tallest
+        } else {
+            inner_h
+        }
         let mut child = ui.elems[idx].first_child
         while child != -1 {
             if ui.elems[child].kind == ElementKind.Box {
                 let height_sizing = ui.elems[child].cfg.height
                 if height_sizing as Sizing.{
                     Grow => {
-                        let target                 = clamp_sizing(inner_h, height_sizing.min, height_sizing.max)
-                        set ui.elems[child].height = if clip_y_on {
+                        let target                 = clamp_sizing(off_limit, height_sizing.min, height_sizing.max)
+                        set ui.elems[child].height = if clip_y_on and (height_sizing.max > 0.0) {
                             target
                         } else {
                             max(ui.elems[child].min_height, target)
@@ -1918,7 +2134,8 @@ fn sync_scroll(
                 view_w    = view_w,
                 view_h    = view_h,
             )
-            set entry.wheel_step_px = step
+            set entry.wheel_step_px   = step
+            set entry.last_seen_frame = state.frame
             return struct(x = clamped_x, y = clamped_y)
         }
     }
@@ -1933,14 +2150,52 @@ fn sync_scroll(
             view_w    = view_w,
             view_h    = view_h,
         ),
-        wheel_step_px = step,
+        wheel_step_px   = step,
+        last_seen_frame = state.frame,
     ))
+    enforce_scroll_cap(mut state)
     return struct(x = 0.0, y = 0.0)
+}
+
+fn enforce_scroll_cap(state: *mut State) {
+    while state.scrolls.len() > MAX_SCROLL_ENTRIES {
+        let mut oldest_idx = 0
+        for idx in 1..state.scrolls.len() {
+            if state.scrolls[idx].last_seen_frame < state.scrolls[oldest_idx].last_seen_frame {
+                set oldest_idx = idx
+            }
+        }
+        let last = state.scrolls.len() - 1
+        if oldest_idx != last {
+            set state.scrolls[oldest_idx] = state.scrolls[last]
+        }
+        mut state.scrolls.pop()
+    }
+}
+
+fn prune_scrolls(state: *mut State) {
+    let mut idx = 0
+    while idx < state.scrolls.len() {
+        let age = if state.frame >= state.scrolls[idx].last_seen_frame {
+            state.frame - state.scrolls[idx].last_seen_frame
+        } else {
+            u64(0)
+        }
+        if age > SCROLL_IDLE_FRAMES {
+            let last = state.scrolls.len() - 1
+            if idx != last {
+                set state.scrolls[idx] = state.scrolls[last]
+            }
+            mut state.scrolls.pop()
+        } else {
+            set idx += 1
+        }
+    }
 }
 
 // ---- Phase 5: Command emission and hit-target capture
 
-fn emit_element(ui: *mut Ui, idx: int, active_clip: Rect, out: *mut Array[Command]) {
+fn emit_element(ui: *mut Ui, idx: int, active_clip: Rect, capture_mode: CaptureMode, out: *mut Array[Command]) {
     let rect = elem_rect(&ui.elems[idx])
 
     if ui.elems[idx].id.value != 0 {
@@ -1954,17 +2209,31 @@ fn emit_element(ui: *mut Ui, idx: int, active_clip: Rect, out: *mut Array[Comman
         ))
     }
 
-    let blocks_lower = {
-        let float_opt = ui.elems[idx].cfg.floating
-        if let float_cfg = float_opt then float_cfg.pointer_capture == PointerCapture.Capture else false
+    let float_opt    = ui.elems[idx].cfg.floating
+    let blocks_lower = if let float_cfg = float_opt {
+        float_cfg.pointer_capture == PointerCapture.Capture
+    } else {
+        false
     }
-    let clip_cfg = ui.elems[idx].cfg.clip
-    if (ui.elems[idx].id.value != 0) or blocks_lower or clip_cfg.horizontal or clip_cfg.vertical {
+    let child_capture = if let float_cfg = float_opt {
+        if float_cfg.pointer_capture == PointerCapture.Passthrough {
+            CaptureMode.Passthrough
+        } else {
+            CaptureMode.Normal
+        }
+    } else {
+        capture_mode
+    }
+    let clip_cfg       = ui.elems[idx].cfg.clip
+    let has_visible_bg = ui.elems[idx].cfg.bg.a > 0.0
+    let has_custom     = ui.elems[idx].cfg.custom_tag != 0
+    if (ui.elems[idx].id.value != 0) or blocks_lower or clip_cfg.horizontal or clip_cfg.vertical or has_visible_bg or has_custom {
         mut ui.state.prev_hits.push(mut ui.state.keep, HitTarget(
             id           = ui.elems[idx].id,
             rect         = rect,
             clip         = active_clip,
             blocks_lower = blocks_lower,
+            passthrough  = child_capture == CaptureMode.Passthrough,
             scrollable_x = clip_cfg.horizontal,
             scrollable_y = clip_cfg.vertical,
         ))
@@ -2016,7 +2285,7 @@ fn emit_element(ui: *mut Ui, idx: int, active_clip: Rect, out: *mut Array[Comman
 
     let mut child_idx = ui.elems[idx].first_child
     while child_idx != -1 {
-        emit_element(mut ui, child_idx, child_clip, mut out)
+        emit_element(mut ui, child_idx, child_clip, child_capture, mut out)
         set child_idx = ui.elems[child_idx].next_sibling
     }
 
