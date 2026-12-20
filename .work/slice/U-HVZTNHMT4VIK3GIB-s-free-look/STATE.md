@@ -40,7 +40,7 @@ From the owner's melee feel sheet (drive-calls/2026-12-20-melee-feel, telegraph-
 
 
 ## Next
-Waits on the owner's feel call on a real display (sheet drive-calls/2026-12-20j-free-look). Then harvest and close.
+Waits on the owner's feel call on a real display (sheet drive-calls/2026-12-20j-free-look, http://10.11.1.21:8766/_/s/7m344zsot3). Then harvest and close.
 
 ## Evidence
 <!-- Proof against success_criteria: test runs, commits, measurements. -->
