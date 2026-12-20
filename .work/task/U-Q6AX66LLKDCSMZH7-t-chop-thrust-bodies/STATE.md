@@ -41,11 +41,14 @@ An Opus agent works it in a worktree; the rules are in main (c3afbf7).
 - Shots (criterion 4), under /scratch/agent2/horse-and-sword/U-Q6AX66LLKDCSMZH7/shots/:
   - close_sword.png, close_spear.png and close_lance.png: each of the rig's blow kinds from the front and the side (rest, half raise, wound up, landing, recovery), then both guards from the front and the shield side. They are taken from the pose_sheet scenario (content/render/scenarios/pose_sheet.json, whose army fights in the coop battle's melee) with `client-release --scenario pose_sheet --shots <dir> --shot-every 2 --relief-scale 0 --width 900 --height 1000 --detail full`, and composed by tools/grid.py.
   - follow_melee_0-4s.png, follow_melee_4-10s.png and follow_melee_6.0s_full.png: render_gate_melee from the follow camera, `--shots <dir> --shot-every 0.1 --width 1280 --height 720`.
-- Render gate on gpc21 at d82f68f (criterion 4). Before each run: GPU 0 %, 209-219 MiB, no compute apps, load1 0.8-1.7. Logs are in /scratch/agent2/horse-and-sword/U-Q6AX66LLKDCSMZH7/runs/gate*.log, and bench/results/gate.jsonl records them.
-  - render-tiered: voided, noisy (B-2LJRAY4TEP5LX45A). frame p50 0.62-0.66 ms, p99 1.56-1.57 ms.
-  - render-gate-follow (`--bench render-gate-follow`): voided, noisy (p50 varies 0.107). frame p50 1.86 ms, p99 4.28 ms, host sim p99 3.09 ms; far under 16.67 / 33.3 ms.
-  - render-gate, render-gate-full and render-gate-crush: the client ends in `CameraSlow(waited_s = 0.5001-0.5022)` before measuring. This is not this unit: dca9ba2 (main) and 81e855a do the same. `git bisect` between aad7011 (the last render-gate within) and 81e855a finds 6cbc7a3 "Hold the fly-after-a-fall stance in the host; judge it in the spectate run" as the first bad commit.
-- The sim is untouched: `mise run net:hash` gives 0xc47beb1dadc456c0 at tick 1200 at 1 and 4 threads. `mise run save:resume` passes at 1 and 4 threads (tick 2715 digest 0x260ebf3c6fb07591 in both). `mise run smoke` passes.
+- Render gate on gpc21 at cdefb5a, after the review round and with main's CameraSlow fix (732aba0) merged (criterion 4). Every served run now measures. The runner waits for a quiet host before each bench: GPU 0-8 %, load1 1.6-1.9 at the start. The two reruns are marked "+dirty" only because the records (this file and gate.jsonl) were uncommitted. Logs are in /scratch/agent2/horse-and-sword/U-Q6AX66LLKDCSMZH7/runs/gate3-5.log, and bench/results/gate.jsonl records every run.
+  - render-tiered: within. Frame p50 0.98 ms, p99 2.23 ms.
+  - render-gate: first run voided as noisy (p50 varies 0.172; p50 1.30, p99 4.12, host sim p99 5.06 ms). Rerun within: frame p50 0.88 ms, p99 2.15 ms; host sim p99 3.43 ms, encode p50/p99 0.49/0.83 ms; client decode p99 0.37 ms.
+  - render-gate-follow: first run timed out, since the host was not quiet for 1800 s (another user's load at 12). Rerun voided as noisy (p50 varies 0.155): frame p50 1.34 ms, p99 4.39 ms; host sim p99 3.21 ms; encode p50/p99 0.59/0.99 ms; decode p99 0.48 ms. s-blow-poses' was voided noisy the same way (B-2LJRAY4TEP5LX45A).
+  - render-gate-full: within. Frame p50 2.27 ms, p99 4.73 ms; host sim p99 3.13 ms; encode p50/p99 0.49/0.88 ms; decode p99 0.37 ms.
+  - render-gate-crush: within. Frame p50 1.63 ms, p99 3.06 ms; host sim p99 3.13 ms; encode p50/p99 0.49/0.73 ms; decode p99 0.34 ms.
+- The sim is untouched. At cdefb5a, after the review round, `mise run net:hash` gives 0xc47beb1dadc456c0 at tick 1200, and 1 and 4 threads agree. `mise run save:resume` passes: saved at tick 2415, 300 of 300 ticks match the uninterrupted run, and the saves at tick 2715 are the same 2145756 bytes. `mise run smoke` passes, and so does `mise run check` (its hook ran on every commit).
+- Shots retaken at cdefb5a after the look fixes. In render_gate_melee the avatar strikes 8 blows (3 hit, 5 stopped) and takes 22 (7 stopped); the verdict bar and the struck mark show over it.
 
 ## Harvest
 <!-- Candidates found along the way. Finalize promotes or drops every unchecked item:
@@ -59,12 +62,12 @@ An Opus agent works it in a worktree; the rules are in main (c3afbf7).
 - [ ] decision: the telegraph's blow bars and guard plates are gone, so blows and guards read from the bodies alone. The hit/blocked/missed result flashes over the avatar stay, in their own results.json; the owner's sheet asks whether to replace them later.
 - [ ] backlog: the horseman's rules weapon is the sword, but it is drawn with a lance, so the lance rig chops and thrusts. Give the horseman a lance weapon in melee.json, or draw it with a sword.
 - [ ] backlog: the axe has no pose because no body carries one. An axeman body would pose its chop.
-- [ ] backlog: the render gate cannot pass on main. render_gate, render_gate_crush and the full-detail run end in CameraSlow, because the camera flies 0.5001-0.5022 s after the fall against CAMERA_FLIES_WITHIN_S = 0.5. This started at 6cbc7a3 (bisected); the timing sits on the limit, not slow.
 - [ ] backlog: B-WCFVO3F2RVRYJ6GW stays open in a new form. With the guard plate gone, a player in first person cannot see the guard they hold, nor their own blow, since both are on the body below the eyes. The result flashes stand over the head, also out of view.
 
 ## Log
 - 2026-12-20 initialized
 - 2026-12-20 phase initialize → execute
 - 2026-12-20 blows posed by kind and guards by aim, the shield on an off arm, the telegraph removed
-- 2026-12-20 review round: result flashes restored in results.json, posing pays only for moved limbs, army fights checked at scenario load, spear overarm and lance strikes landed at chest height
 - 2026-12-20 pose sheet and follow-camera shots taken; render gate run on gpc21, its served runs blocked by CameraSlow from 6cbc7a3
+- 2026-12-20 review round: result flashes restored in results.json, posing pays only for moved limbs, army fights checked at scenario load, spear overarm and lance strikes landed at chest height
+- 2026-12-21 render gate rerun at cdefb5a with main's CameraSlow fix: tiered, gate, full and crush within; follow voided noisy
