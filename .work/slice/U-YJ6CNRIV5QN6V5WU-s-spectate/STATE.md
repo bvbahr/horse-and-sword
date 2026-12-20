@@ -4,6 +4,7 @@ parent: U-YYHEYD4N4Z4PVPFX
 owner:
   - BR
   - claude
+awaiting: owner
 created: 2026-12-20
 success_criteria:
   - After the avatar falls the player chooses, by a key the controls card names, between taking over a soldier (as now) and a free camera; they can switch later
@@ -26,8 +27,7 @@ The sim hands a fallen avatar's player a soldier after `take_over_ticks` (D-RB4T
 
 
 ## Next
-<!-- The cursor of the unit being worked: what is about to happen, and for a held unit the reason first.
-     Rewrite it freely. A unit with open children keeps none: its present is its children. -->
+Waits on the owner's feel call (drive-calls/2026-12-20k-spectate, http://10.11.1.21:8766/_/s/nxxkzopqcs). Then harvest and close.
 
 ## Evidence
 <!-- Proof against success_criteria: test runs, commits, measurements. -->

@@ -78,3 +78,4 @@ The owner's kickoff answers are recorded as decisions (`dp find`). The code and 
 - 2026-12-20 drive: M1 step 10's kit merged (run:host/run:join, the host prints the join line, the controls card from the bindings; rehearsed deb19 host + gpc21 client to a result, 0 late ticks); s-playtest now awaits the owner's LAN session
 - 2026-12-20 drive: the owner's LAN playtest (deb19 host, turd1 and gpc21) and both feel sheets applied; M1 step 10 advances through t-avatar-mark (look criterion); the rest is backlog for M2, on the after-M1 sheet being reviewed
 - 2026-12-20 drive: s-free-look merged (M2 step 2); gated on the owner's feel call
+- 2026-12-20 drive: s-spectate (M2 step 2b) merged with its give-back check; s-free-look and s-spectate gated on the owner's sheet drive-calls/2026-12-20k-spectate

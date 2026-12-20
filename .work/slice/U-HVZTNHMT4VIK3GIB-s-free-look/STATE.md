@@ -4,6 +4,7 @@ parent: U-YYHEYD4N4Z4PVPFX
 owner:
   - BR
   - claude
+awaiting: owner
 created: 2026-12-20
 success_criteria:
   - The mouse turns the view without a held button, in battle
@@ -39,7 +40,7 @@ From the owner's melee feel sheet (drive-calls/2026-12-20-melee-feel, telegraph-
 
 
 ## Next
-Fix round from the owner's feel call: trackpad scrolling zooms, the freed cursor starts at the crosshair; then the owner's word on the shoulder and far views.
+Waits on the owner's word on the shoulder and far views (drive-calls/2026-12-20k-spectate, http://10.11.1.21:8766/_/s/nxxkzopqcs). Then harvest and close.
 
 ## Evidence
 <!-- Proof against success_criteria: test runs, commits, measurements. -->
