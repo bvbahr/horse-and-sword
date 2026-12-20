@@ -31,10 +31,31 @@ the same time and shares client/served.pmr, so this slice keeps to the client's 
 ## Next
 <!-- The cursor of the unit being worked: what is about to happen, and for a held unit the reason first.
      Rewrite it freely. A unit with open children keeps none: its present is its children. -->
-Measure the follow camera's render gate on gpc21 and take the screenshots.
+Review, then the owner judges the feel at slice 4 (s-melee-probe).
 
 ## Evidence
 <!-- Proof against success_criteria: test runs, commits, measurements. -->
+- Steering: client/avatar.pmr presses each frame's input into core/net/predict and draws the avatar at the
+  prediction (`Predictor.ahead`), the host's word reconciling it (client/served.pmr `hear`). A scripted run
+  (render_gate_follow, seat formation 0 member 1150) moved the avatar with each leg of the script; at member 0 it
+  died in the first seconds of the crush and stood still, as a dead avatar should.
+- Follow camera: content/render/cameras/follow_avatar.json and content/render/controls.json, read through the strict
+  reader with ranges. Screenshots (evidence, not a sign-off) in /scratch/agent2/horse-and-sword/U-4LC6PAOCZDNK57BQ/shots/,
+  1600x900: shot-6.0s over the shoulder in the crowd, shot-15.0s turning, shot-30.0s the command view of the formations.
+- `mise run smoke` passes, with the follow run added; it found a command overflowing its one-byte ack count on a slow
+  frame, now sent in chunks.
+- Render gate with the camera following the avatar, gpc21 (16 CPUs, RTX 3080 Ti), release client, 1920x1080
+  offscreen, `client-release --bench --scenario render_gate_follow`, two runs each; provisional, as the CPU is shared:
+
+  | detail | frame p50 / p99 ms | load before → after | GPU before |
+  |---|---|---|---|
+  | tiered | 1.77 / 3.03 | 10.31 → 12.26 | 464 MiB, 100 % |
+  | tiered | 1.79 / 3.16 | 12.26 → 12.61 | 458 MiB, 100 % |
+  | full | 2.48 / 3.80 | 12.61 → 11.99 | 458 MiB, 100 % |
+  | full | 2.45 / 3.68 | 11.99 → 12.70 | 209 MiB, 41 % |
+
+  Gate 16.7 / 33.3 ms holds by a wide margin. The GPU's 100 % before a run is nvidia-smi's sample right after the
+  previous run. content/bench/benches.json gains render-gate-follow, so the periodic gate covers it.
 
 ## Harvest
 <!-- Candidates found along the way. Finalize promotes or drops every unchecked item:
@@ -43,7 +64,12 @@ Measure the follow camera's render gate on gpc21 and take the screenshots.
      - [ ] backlog: …    → record backlog
      - [ ] process: …    → retrospective (change the process, or drop it)
 -->
+- [ ] backlog: the own avatar looks like any other agent of its unit; it needs a look of its own (the milestone's look criterion, slice 10)
+- [ ] backlog: keys are fixed in client/controls.pmr; rebinding them is a player setting the client lacks
+- [ ] backlog: an avatar seated in the front rank of the crush dies within seconds and then cannot steer; seating and the avatar's fate in a formation belong with orders (slice 6)
+- [ ] learning: friction, language: pomar refuses to narrow an enum through a pointer, so a camera's mutable state had to leave its tuning (follow::Chase beside follow::Follow); `own` is a keyword and cannot name a variable
 
 ## Log
 - 2026-12-20 initialized
 - 2026-12-20 phase initialize → execute
+- 2026-12-20 avatar steering, follow camera and the follow render gate built and measured
