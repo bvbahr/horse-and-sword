@@ -49,7 +49,8 @@ Review, then merge. The LAN numbers below predate the merge of main (the accept 
 - Seat moved by key: ten runs kept one key file (`player.key`, hex); each run came from a new port and the host logged `seat 0 taken by 10.11.1.21:<port>` for the one seat.
 - Bytes: +6 per snapshot datagram, +14 per command (prefix 6, key 8); the smallest datagram that takes a seat is the 23-byte join. At about 327 bytes per datagram the prefix costs about 25 kbit/s of the 1.39 Mbit/s the battle sends, under 1% of the 3 Mbit/s budget. The accept grew 12 bytes with the avatar; it is sent once.
 - Keys come from `std/rand::os_bytes` (getentropy, BCryptGenRandom), not a /dev/urandom shim; a key is nonzero and unique among the seats.
-- The key is kept on disk by the client in `player.key` in the working directory (`--key-file`), only when it joins by `--join`.
+- The client keeps the key in its state folder (`$XDG_STATE_HOME`, else `%LOCALAPPDATA%`, else `~/.local/state`), under `horse-and-sword/keys/<host>-<port>.key`, one per host, and only when it joins by `--join`; `--key-file` names another. A lock on a `.lock` file beside it (a small C shim, `client/c/player_key.c`, flock or LockFileEx) refuses a second client on the same key: tried with two clients on one host, the second ended with "another client is playing with the player key in ...".
+- Review fixes: the protocol version is `handshake::VERSION`, no longer in net.json; the digest is added to by the loaders as they read (`Reader.load_hashed`), so a document a loader reads cannot escape it, and covers net.json too; the roster is built from the host's world at `Run.open` (chosen over an agreement test, since a second account of the layout cannot then drift); a command's key is checked before it is decoded; a seat's move is logged once a second at most; tests: the sizes counted equal the sizes written, and seating (a lost accept answered alike, a known key from a new address moves its seat, an unknown key is dropped, a full battle refuses).
 
 ## Harvest
 <!-- Candidates found along the way. Finalize promotes or drops every unchecked item:
@@ -63,11 +64,14 @@ Review, then merge. The LAN numbers below predate the merge of main (the accept 
 - [ ] backlog: hostnames are not resolved, only dotted IPv4; a lookup needs a C shim or a std/net that has one.
 - [ ] backlog: a join with a stale unknown key gets a fresh key and seat, since the host treats it as none; say so in the UI when it matters.
 - [ ] backlog: the anti-flood concern is unchanged (a 23-byte join takes a seat and triggers snapshots): B-ZKFYLQWY6ML4LXL5.
-- [ ] decision: owner to judge the key file's name and place (`player.key` in the cwd), the digest being FNV-1a 64 over the files' text (not cryptographic), and the prefix cost of about 1% of the budget.
+- [ ] decision: owner to judge the digest being FNV-1a 64 over the files' text (not cryptographic), and the prefix cost of about 1% of the budget.
 - [ ] learning: friction/language: a `_test` file shares its module's import graph, so a test that imports a module importing the tested one makes an import cycle; keep such a test in a file of its own.
 - [ ] learning: friction/language: a method on a module's own type must be declared `fn Type.name`.
 - [ ] learning: correctness/library: `std/rand::os_bytes` serves keys and panics if the OS fails.
 - [ ] learning: friction/toolchain: `ssh host 'nohup cmd &'` hangs until stdout and stderr are redirected.
+- [ ] backlog: the digest covers all of net.json, including client-only settings (interpolation, retry times, the test link), so tuning one refuses a join; split what the sim depends on from what it does not.
+- [ ] backlog: a seat move is logged like a new player and is not in the host's report; a new client that reuses a departed client's address with key 0 gets that seat without a reset.
+- [ ] backlog: rerun the LAN timing after the merge, in the next two-machine run (slice 9 or 10).
 
 ## Log
 - 2026-12-20 initialized
