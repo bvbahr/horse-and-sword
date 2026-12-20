@@ -1,5 +1,5 @@
 ---
-phase: execute
+phase: finalize
 parent: U-KS2HU2KWGHG3G3DG
 owner:
   - BR
@@ -68,16 +68,17 @@ Review, then the owner judges the feel at slice 4 (s-melee-probe).
      - [ ] backlog: …    → record backlog
      - [ ] process: …    → retrospective (change the process, or drop it)
 -->
-- [ ] backlog: the own avatar looks like any other agent of its unit; it needs a look of its own (the milestone's look criterion, slice 10)
-- [ ] backlog: keys are fixed in client/controls.pmr; rebinding them is a player setting the client lacks
-- [ ] backlog: an avatar seated in the front rank of the crush dies within seconds and then cannot steer, which is why render_gate_follow seats member 1150, in the rear ranks of formation 0; seating and the avatar's fate in a formation belong with orders (slice 6)
-- [ ] backlog: correctness, our design: core/battle/sim's steer skips dead agents, so their next_x/next_y/next_vel are never written, while resolve swaps the current and next buffers every tick; a corpse alternates each tick between its last two positions and velocities (confirmed by reading sim.pmr steer and resolve, not by a run). Dead agents should carry their state over, or have their velocity zeroed
-- [ ] backlog: a client that joins a host by port takes the hosting's first seat and refuses a scenario seated elsewhere; s-join (U-QTPFPC4R5OD27VSN) sends the seat at join, after which the check and the client's --hosting go
-- [ ] decision: a camera document under content/render/cameras now requires `"kind"` ("path" or "follow"); a mod's camera without it is refused at load
-- [ ] learning: friction, language: pomar refuses to narrow an enum through a pointer, so a camera's mutable state had to leave its tuning (follow::Chase beside follow::Follow); `own` is a keyword and cannot name a variable
+- [x] backlog: the own avatar looks like any other agent of its unit; it needs a look of its own (the milestone's look criterion, slice 10)
+- [x] backlog: keys are fixed in client/controls.pmr; rebinding them is a player setting the client lacks
+- [x] backlog: an avatar seated in the front rank of the crush dies within seconds and then cannot steer, which is why render_gate_follow seats member 1150, in the rear ranks of formation 0; seating and the avatar's fate in a formation belong with orders (slice 6)
+- [x] backlog: correctness, our design: core/battle/sim's steer skips dead agents, so their next_x/next_y/next_vel are never written, while resolve swaps the current and next buffers every tick; a corpse alternates each tick between its last two positions and velocities (confirmed by reading sim.pmr steer and resolve, not by a run). Dead agents should carry their state over, or have their velocity zeroed
+- [x] backlog: a client that joins a host by port takes the hosting's first seat and refuses a scenario seated elsewhere; s-join (U-QTPFPC4R5OD27VSN) sends the seat at join, after which the check and the client's --hosting go
+- [x] decision: a camera document under content/render/cameras now requires `"kind"` ("path" or "follow"); a mod's camera without it is refused at load
+- [x] learning: friction, language: pomar refuses to narrow an enum through a pointer, so a camera's mutable state had to leave its tuning (follow::Chase beside follow::Follow); `own` is a keyword and cannot name a variable
 
 ## Log
 - 2026-12-20 initialized
 - 2026-12-20 phase initialize → execute
 - 2026-12-20 avatar steering, follow camera and the follow render gate built and measured
 - 2026-12-20 review round: merged main, fallen avatar drawn from snapshots, join-path seat refused, smoke steers
+- 2026-12-20 phase execute → finalize
