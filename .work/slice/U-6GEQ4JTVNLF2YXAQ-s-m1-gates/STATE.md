@@ -1,5 +1,5 @@
 ---
-phase: execute
+phase: finalize
 parent: U-KS2HU2KWGHG3G3DG
 owner:
   - BR
@@ -43,9 +43,9 @@ Criteria 1, 2 and 4 hold back-to-back (sim p99 1.8 ms on deb19; render provision
 ## Harvest
 <!-- Candidates found along the way. Finalize promotes or drops every unchecked item:
      - [ ] decision: how the sim gate is defined on a host that clocks down in a real-time tick: back-to-back 1.8 ms against 8.3 ms paced on deb19 (powersave); gate the paced tick, set the governor, or keep the back-to-back bar
-- [ ] learning: performance (our host): deb19's powersave governor runs a 30 Hz tick at 800 MHz, so a paced tick costs about 4.5x the back-to-back one (p99 8.3 against 1.8 ms); with the clock held up the paced p99 is 1.85 ms and cold caches cost at most 3 %
-- [ ] learning: performance (our design): the melee state costs the sim 24 % at p50 on the bench and 39-42 % on the crush against main before melee, with 56 B an agent in the World, 2.34 MB in the host's rewind history and about 968 KB in the snapshot history
-- [ ] learning: correctness (our design): the far blocks were paced by one host-wide snapshot count, so a player whose share of the count was a multiple of `far_every` never got some blocks and a client never held a whole first snapshot; `bench:net` missed it because its 7 remote players do not divide the pace and it checked only that what arrived decoded; a test and a block-arrival check now guard it
+- [x] learning: performance (our host): deb19's powersave governor runs a 30 Hz tick at 800 MHz, so a paced tick costs about 4.5x the back-to-back one (p99 8.3 against 1.8 ms); with the clock held up the paced p99 is 1.85 ms and cold caches cost at most 3 %
+- [x] learning: performance (our design): the melee state costs the sim 24 % at p50 on the bench and 39-42 % on the crush against main before melee, with 56 B an agent in the World, 2.34 MB in the host's rewind history and about 968 KB in the snapshot history
+- [x] learning: correctness (our design): the far blocks were paced by one host-wide snapshot count, so a player whose share of the count was a multiple of `far_every` never got some blocks and a client never held a whole first snapshot; `bench:net` missed it because its 7 remote players do not divide the pace and it checked only that what arrived decoded; a test and a block-arrival check now guard it
 
 ## Log
 - 2026-12-20 initialized
@@ -53,3 +53,4 @@ Criteria 1, 2 and 4 hold back-to-back (sim p99 1.8 ms on deb19; render provision
 - 2026-12-20 measured the four gates on the co-op scenario; added battle-coop-1t
 - 2026-12-20 review fixes: players who play in the serve run, a per-player far-block count, melee baseline before wind and swing, the sim bench with seats and judge, paced
 - 2026-12-20 merged main; far-block regression test and bench check; the gate bench back to back, paced as a flag
+- 2026-12-20 phase execute → finalize
