@@ -1,4 +1,5 @@
 ---
+awaiting: owner
 phase: execute
 parent: U-KS2HU2KWGHG3G3DG
 owner:
@@ -26,9 +27,7 @@ The bench's clients and host are a bot per remote avatar and a host that plays t
 Judged against the 200 ms budget: the verdict's way back to the client (input to verdict shown), and for a defender the wind-up shown to the guard accepted and the blade's landing to the result shown. "Result shown" as the later of the blade and the verdict is the wind-up by construction and is not quoted.
 
 ## Next
-<!-- The cursor of the unit being worked: what is about to happen, and for a held unit the reason first.
-     Rewrite it freely. A unit with open children keeps none: its present is its children. -->
-Done after one review round, and awaiting the integrate. Slice 4 ports it: the avatar's blow, guard and wind-up into the shared tick and the client.
+Owner: the own blow misses the 200 ms budget at p99 (209 ms, defender 200.1 ms); what the budget measures is on drive-calls/2026-12-20e. Merged to main; the unit closes once the owner answers.
 
 ## Evidence
 <!-- Proof against success_criteria: test runs, commits, measurements. -->
