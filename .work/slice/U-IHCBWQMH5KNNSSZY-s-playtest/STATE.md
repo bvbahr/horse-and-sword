@@ -5,7 +5,6 @@ owner:
   - BR
   - claude
   - 'TODO: person and/or agent'
-awaiting: owner
 created: 2026-12-20
 success_criteria:
   - A player hosts the co-op battle on a LAN address and another joins it by one command each, and the host prints the command to join it
@@ -28,22 +27,6 @@ The melee keys are proposed (D-3U5QR3BGKJDHHMYP, D-WOWQJTKSWEBSLYAT) and wait on
 
 
 ## Next
-Awaiting the owner: their LAN playtest on two machines; the kit is merged and rehearsed (host on deb19, client on gpc21). Answers go on the sheet drive-calls/2026-12-20g-playtest on the shelf once they have played.
-
-The owner's LAN playtest, which makes M1's feel and look calls (criterion 4, the owner's). Why: only play by a person tells whether melee, ordering and telling sides apart feel right; everything below is set up so the time goes to that.
-
-Steps, on two machines on the same network, each with a clone of main:
-1. On the machine that hosts, find its LAN address: on Linux `hostname -I`, on macOS `ipconfig getifaddr en0`, on Windows `ipconfig` (its IPv4 Address); give the 192.168.x.x or 10.x.x.x one, never 172.17.x.x, which is Docker's, then `mise run run:host -- --address <that address>`. It prints the line to type on the other machine, such as `mise run run:join -- --join 10.11.1.19:7777`. The battle starts when the first player joins.
-2. On each machine that plays, type that line. The first run of either command builds for about a minute. Each player gets a seat of their own; the AI commands the seats no one takes, and any seat a player leaves.
-3. The controls card shows for 12 s after joining; F1 shows or hides it.
-4. Play until one side is beaten: the window's title then says who won, and a banner stands beside your avatar. Ctrl-C ends the host; it does not end by itself after the result. For another battle, start the host again.
-
-What to try:
-- Melee, for the questions on the sheet drive-calls/2026-12-20-melee-feel: guard with the arrow keys and strike with the left button against soldiers in front of you and beside you; whether you can read a blow coming in time; whether a guard should stay up once the key is let go; whether the bars read on the side you expect; whether the fighting pace feels right.
-- Ordering while fighting: select a formation (1 to 8), march it with F to the ground under the mouse, hold it with H, all while your avatar fights.
-- Telling troops apart: your own formation, an ally's (the other player's or the AI's on your side) and the enemy's, near and far.
-
-If the other machine cannot join: a firewall must let in UDP on port 7777 on the host; and the address must be the host's own, as it printed.
 
 ## Evidence
 - Criterion 1, host and join: `mise run run:host` and `mise run run:join` (mise.toml) build optimised (build:server-release, build:client-release) and pass their arguments through. On a non-loopback address the host prints the join command (server/main.pmr, `--join-command`, which run:host sets beside the task it names): `horse-and-sword server: to join from another machine, type: mise run run:join -- --join 10.11.1.19:7777`. Commit 3ac8dbb.
@@ -56,6 +39,7 @@ If the other machine cannot join: a firewall must let in UDP on port 7777 on the
   - Nothing tripped: no firewall on deb19 for UDP 7777, no crash. The key file went to the default state folder, ~/.local/state/horse-and-sword/keys/10.11.1.19-7777.key (removed after).
 - Criterion 4: open, the owner's.
 - Owner's LAN playtest, 2026-12-20: host on deb19, the owner on turd1 (Iris Xe, Mesa), gpc21 joined a minute later on a virtual display (seat 1, unsteered). turd1 joined in 6 ms, first snapshot after 216 ms; 10 of 10 orders acknowledged; the last march ended 2.1 m from its flag. The owner's avatar fell at 65 s and took over agent 1; the battle was lost at 145.6 s (host tick 4373). Melee: the owner struck 8 blows (1 hit, 4 stopped, 3 missed; every verdict arrived before its blow landed) and stopped none of the 19 blows aimed at the avatar. The host logged no fault.
+- Playtest sheet answered (drive-calls/2026-12-20g-playtest): played alone at two machines (turd1 steered, gpc21 joined unsteered), so criterion 1's two machines in two seats at once held. Feel: only ordering should change, wanting an advance or charge order aimed at an enemy formation (B-WDA3IJZQTZNOHIOK); crowd correction and falling were not ticked. Look: only the own avatar could not be found; marks: an avatar mark in a colour per player, no troop marks, synthetic markers kept to the fewest (D-L4D3JETRYKL32WPX), formations to be told apart by the art branch's banners (B-N5THL6FE6AJ4QXBA). Card: fine, and the seed of an orders menu (B-IHOIMSWUL2YMJO5P). Melee feel sheet answered too: a rework to chop and thrust aimed by looking (B-JCYXGGWCA23QXQ27) and a free-look camera with first person (B-KVL6L6OOC7KQ6LUW).
 
 ## Harvest
 <!-- Candidates found along the way. Finalize promotes or drops every unchecked item:
