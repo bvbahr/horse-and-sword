@@ -55,7 +55,7 @@ Review round (same host):
 - SIGINT and SIGTERM: `server/signals.pmr` over `server/c/signals.c` sets a flag the main loop looks at; the host then saves and goes down ("asked to end by a signal", "host: saved tick 17 ..."). `mise run smoke` now ends a server with `kill -TERM`.
 - The final save runs however `play` ends, the socket error included (`run` saves, then returns the error). A save that cannot be written is said and returned: server run with `--save` into a folder that does not exist: "host: could not save tick 0 to …: WriteFailed(path = …x.save.partial)", exit 1. The periodic save says so and tries again at its next time. The socket-error path itself I could not provoke; it is the same code path as any `play` error.
 - Absent players follow the live rule: a resumed seat that holds a key and has no peer is `awaited`; from the first player's join the host counts `seat_silence_ms`, then hands the seat's formations to the AI ("host: seat 0's player has not come back in 3s, the AI commands it", seen with a second client joining a resumed coop host). The key is kept, so the player gets the seat back and the formations as they stand.
-- `mise run smoke` runs `dev/smoke-resume.sh`: a client plays on a server that is ended by SIGTERM, a second server resumes the save, and the same key file gets "taken again by its key". It covers Run.open's resume, the clock and the re-seating.
+- `mise run smoke` runs `dev/smoke-resume.sh`: a client plays on a server that is ended by SIGTERM, a second server resumes the save, and the same key file gets "taken again by its key". It covers Run.open's resume, the clock and the re-seating. It waits with bounded polls of its own (CI has no `waitfor`), takes its ports from the system (`--port 0`, read from the server's log) so checkouts running it at once never meet, ends each process with its process group (the client is xvfb-run's child), checks both servers' exit codes and that the save exists. It passes with `~/.local/bin` out of PATH.
 - Test: `test_a_save_that_does_not_fit_is_refused_with_its_reason` (version, kind, digest, and the dev loop's edited-content way). D-D4FZG3W2Q7WUFBOS names save and restore among the few things that must not break silently, so I judged the header's refusals covered.
 - A deeper history under edited content: `History.first` is the earliest tick recorded, so `oldest()` never reaches ticks a save did not hold and a judged blow clamps to the first. A save at history 64 resumed under content with 96.
 - Layers: `core/bytes.pmr` is a leaf the sim imports; the header (`Kind`, `Under`, `LoadError`, version) is `core/save/header.pmr`, which the world's and the host's saves both use. One `bytes::NUMBER_MOST`; `CEILING`, `corrupt` and `other` are private; the bare 12 is `SAVED_BYTES_PER_AGENT`; `seating::keys_held`. `ai::committed_count` and `fight::in_flight` are not bench-only any more: the resume log says how many reserves were committed and blows were in the judge's hands, which is what an operator asks of a resume, and the bench prints the same.
@@ -72,6 +72,10 @@ Review round (same host):
 - B-Q73MKXEKZ36CDZQ6 and B-SC6LYDIAIAVD5UTK are done by this slice.
 - [ ] backlog: whether a resumed seat whose player does not return is held by the AI after `seat_silence_ms` (as now, the live rule) or stays frozen under the player's last orders is the owner's policy; a setting for it belongs beside B-T6DO2KRXIZWN4KRW.
 - [ ] backlog (low): after a resume, a joiner with no key can take a keyed seat whose player has not yet returned, once no unkeyed seat is free; the key then holds it no longer.
+- [ ] backlog: a save is renamed into place without an fsync of the file first, so a power cut can leave a renamed save with missing data.
+- [ ] backlog: on Windows the server catches Ctrl+C but not a console close or Ctrl+Break, so it does not save on those.
+- [ ] backlog: the dev loop's digest after a reload that mixes live and restart documents describes neither the old content nor the new.
+- [ ] backlog: the hosting's seat map is not in the content digest, so a save resumes under another seat map unless the seat count differs.
 - [ ] learning (friction, language): std cannot catch a signal; a 20-line C file through `#c_source` and `#link` did it (`server/c/signals.c`), so pomar's FFI is enough for SIGINT and SIGTERM.
 - [ ] learning (correctness, our design): a content digest that covers every setting makes an operator-only setting (how often a host saves) refuse the saves it tunes; such settings belong in the hosting record, which the digest leaves out.
 - [ ] learning (correctness, our design): the snapshot host's dead-agent rest positions are transport state a save leaves out, so the resumed room re-seeds them from the world; and the host's tick clock must start at the saved tick, or a resumed host never ticks.
@@ -81,5 +85,6 @@ Review round (same host):
 ## Log
 - 2026-12-20 initialized
 - 2026-12-20 phase initialize → execute
+- 2026-12-20 smoke-resume without waitfor
 - 2026-12-20 review round: periodic and signal saves, awaited seats, resume smoke, layering fixes
 - 2026-12-20 save v5 and the host's part, the host's --save/--resume flags, and save:resume with the evidence above
