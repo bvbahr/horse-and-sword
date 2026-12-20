@@ -1,5 +1,5 @@
 ---
-phase: execute
+phase: finalize
 parent: U-KS2HU2KWGHG3G3DG
 owner:
   - claude
@@ -42,7 +42,7 @@ Review, then merge.
 - bench:battle crush, 1 thread, deb19 (load 0.2), three runs each, main vs this: p50 3.19-3.24 ms vs 2.72-2.73 ms; p99 4.62-4.73 ms vs 3.94-3.98 ms; gate 8 ms.
 
 ## Harvest
-- [ ] learning: correctness (our design): world::digest skips dead agents, so it could not see the corpse flip; a state that outlives its agent is outside every digest and checkpoint
+- [x] learning: correctness (our design): world::digest skips dead agents, so it could not see the corpse flip; a state that outlives its agent is outside every digest and checkpoint
 <!-- Candidates found along the way. Finalize promotes or drops every unchecked item:
      - [ ] decision: …   → record decision
      - [ ] learning: …   → record learning
@@ -54,3 +54,4 @@ Review, then merge.
 - 2026-12-20 initialized
 - 2026-12-20 phase initialize → execute
 - 2026-12-20 steer carries a fallen agent over, velocity zeroed
+- 2026-12-20 phase execute → finalize
