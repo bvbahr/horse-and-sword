@@ -1,5 +1,5 @@
 ---
-phase: execute
+phase: finalize
 owner:
   - BR
   - Astra
@@ -22,7 +22,7 @@ An isolated shelf experiment, not a production campaign implementation, M1 scope
 Owner confirmed 20 × 20 km for the study. Distinguish terrain sampling, physical distance and travel time. Use the same initial conditions across scenarios. Keep outputs off the game branch.
 
 ## Next
-Await choice sheet: independent planning, transport, founding or synthesis. Extra domestic labour currently depends on receiving an offer.
+Close the isolated study. No follow-on experiment, balance or scope decision scheduled.
 
 ## Evidence
 <!-- Proof against success_criteria: test runs, commits, measurements. -->
@@ -39,8 +39,11 @@ Await choice sheet: independent planning, transport, founding or synthesis. Extr
 - Shelf bb21817: inspected terrain and deals on seed 74. Replayed 100 terrains under 10 conditions; mapped bilateral fixed vs midpoint at three-day stocks yielded 618 vs 1,877 exchanges. Confirmed prior baseline, price limits and stock conservation. D can buy but cannot flex domestic labour.
 - Owner chose make versus buy. Treat resource abundance as a working simplification, not a ruling; retain geographic access and finite labour.
 - Shelf 527f611: replayed 100 terrains under five choice rules and two stocking targets. D bought 74 / 0 / 26 loads at baseline, with local cutting, and with strict revised offers. Verified inventories, price bounds and labour charges. Review sheet checked.
+- Owner chose synthesis across art, heraldry and history, explicitly balancing depth against forward movement. No further experiment requested.
+- Shelf 1a793ae links the art and heraldry choices to all seven studies, distinguishes hypotheses and limits, and proposes one bounded player-facing test. Both documents passed relative link checks. Owner review applied.
 
 ## Harvest
+- [x] learning: L-UVK6E6WZMSZ4C5JC preserves the missing-alternative caveat. The shelf review holds exploratory ideas, not commitments.
 <!-- Candidates found along the way. Finalize promotes or drops every unchecked item:
      - [ ] decision: …   → record decision
      - [ ] learning: …   → record learning
@@ -53,3 +56,4 @@ Await choice sheet: independent planning, transport, founding or synthesis. Extr
 - 2026-12-20 phase initialize → execute
 - 2026-12-20 rescoped task/valley-study → task/valley-study (parent U-JM45EQVSSFFE54JJ → none)
 - 2026-12-20 Standalone exploratory task so the active project keeps its M1 scope cursor unchanged.
+- 2026-12-20 phase execute → finalize
