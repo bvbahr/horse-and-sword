@@ -1,0 +1,19 @@
+---
+created: 2026-12-20
+---
+
+# B-OHQIQRQJTABLGTMU Owner's feel points on giving orders, for the playtest sheet
+
+## Why
+TODO: the need or problem, and who has it.
+
+## Done-when
+- each point is on the owner's playtest sheet, and their answers are applied
+
+## Notes
+From s-own-troops (U-3ZFYSTONISS7QVXW), for the owner to call after playing (M1's feel criterion, slice 10):
+- 1 to 8 select, F marches to the ground under the mouse cursor, H holds in place;
+- a march off the field or into the sky is not given: no flag, and the plates turn magenta for 0.6 s;
+- the selection is plates over heads; the target a flag on a pole (march) or a cross (hold);
+- commanded formations hold until their first order;
+- the take-over waits 4 s (`take_over_s`) and picks the nearest soldier, possibly in a front rank already in contact.

@@ -1,5 +1,5 @@
 ---
-phase: execute
+phase: finalize
 parent: U-KS2HU2KWGHG3G3DG
 owner:
   - BR
@@ -61,25 +61,25 @@ Review: the owner's feel calls on the order controls (Harvest), then finalize.
      - [ ] backlog: …    → record backlog
      - [ ] process: …    → retrospective (change the process, or drop it)
 -->
-- [ ] backlog: hooks for slice 7 (s-ai-side):
+- [x] backlog: hooks for slice 7 (s-ai-side):
   - the AI drives a formation through `orders::apply` and `session::may_order`, with a commander of -1 for an AI formation;
   - `session::hold_commanded` holds only seats' formations; releasing an empty seat's formations means clearing `held` and handing them to the AI;
   - `Formation.commander` is where an AI or a player takes a seat's formations over.
-- [ ] backlog: seats are numbered by their index in the scenario's list. A seat named in content, and owned formations that the accept carries, would let a host reorder seats without breaking clients. For now the client reads its formations from the battle content, which the digest pins.
-- [ ] backlog: the net bench's pilot does not follow its avatar into a new body: the bench avatars never fall in 40 s, and a take-over would leave the pilot steering a corpse.
-- [ ] backlog: order p99 is 244 ms against 250 on deb19 (4 of 540 over). M0 had 233; the coop field puts more formations far from the avatar.
-- [ ] backlog: the avatar's "error stood on screen" p99 is 2.7 to 3.6 s in bench:net on coop. It is within the snap gate, but look at it with slice 4's melee.
-- [ ] owner: feel points on the order controls:
+- [x] backlog: seats are numbered by their index in the scenario's list. A seat named in content, and owned formations that the accept carries, would let a host reorder seats without breaking clients. For now the client reads its formations from the battle content, which the digest pins.
+- [x] backlog: the net bench's pilot does not follow its avatar into a new body: the bench avatars never fall in 40 s, and a take-over would leave the pilot steering a corpse.
+- [x] backlog: order p99 is 244 ms against 250 on deb19 (4 of 540 over). M0 had 233; the coop field puts more formations far from the avatar.
+- [x] backlog: the avatar's "error stood on screen" p99 is 2.7 to 3.6 s in bench:net on coop. It is within the snap gate, but look at it with slice 4's melee.
+- [x] owner: feel points on the order controls:
   - 1 to 8 select, F marches to the ground under the mouse cursor, H holds in place;
   - a march off the field (or into the sky) is not given: no flag, and the plates turn magenta for 0.6 s;
   - the selection is shown as plates over heads, and the target as a flag on a pole (march) or a cross (hold);
   - commanded formations hold until their first order;
   - the take-over delay is 4 s (`take_over_s`);
   - the nearest soldier is chosen, which can be in the front rank of a formation already in contact.
-- [ ] backlog: an order's id is a u16 on the wire and the client numbers orders from 1 without wrapping; past 65,535 orders in one battle it cannot be said.
-- [ ] learning: in pomar, `own` is a keyword: no variable or field can be called that.
-- [ ] learning: pomar has no struct update syntax (`..base`): build the struct from locals.
-- [ ] learning: a client render scenario's script, including `script_orders`, runs only under `--bench` or `--shots`. A plain run reads the keyboard, so a smoke that must give an order runs with `--bench`.
+- [x] backlog: an order's id is a u16 on the wire and the client numbers orders from 1 without wrapping; past 65,535 orders in one battle it cannot be said.
+- [x] learning: in pomar, `own` is a keyword: no variable or field can be called that.
+- [x] learning: pomar has no struct update syntax (`..base`): build the struct from locals.
+- [x] learning: a client render scenario's script, including `script_orders`, runs only under `--bench` or `--shots`. A plain run reads the keyboard, so a smoke that must give an order runs with `--bench`.
 
 ## Log
 - 2026-12-20 initialized
@@ -89,3 +89,4 @@ Review: the owner's feel calls on the order controls (Harvest), then finalize.
 - 2026-12-20 merged s-join: the client's seat and formations come from the host's accept and the content both ends hold; the smoke gives an order from the client (render_gate_command)
 - 2026-12-20 evidence: screenshots, deb19 benches and the hash on coop; merged main again (t-still-corpses, t-quick-fuzz), the tiny fixture's groups get ids and a seat
 - 2026-12-20 review fixes: no march off the field, and the encoder refuses a place 16 bits cannot say; the order leaves in the frame it is read; the smoke reports the march's progress; net:hash runs threads and take-overs; the cross's ground height in content
+- 2026-12-20 phase execute → finalize
