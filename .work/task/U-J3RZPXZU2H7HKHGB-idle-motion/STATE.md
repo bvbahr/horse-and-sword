@@ -36,7 +36,7 @@ Out:
 - All build outputs live under `$HAS_BUILD`; temporary PNG captures live under `/scratch/agent2/horse-and-sword/idle-motion-frames/` and are cleaned up once MP4 clips are verified.
 
 ## Next
-Write and audit the dert review sheet (`idle-motion.ask.json`), update `visual-notebook/README.md`, push the dert shelf and `idle-motion` branch, register `dert watch`, and hand the owner the verified `dert url`.
+Wait for owner answers on the Round 1 dert review sheet (`idle-motion/idle-motion.ask.json`), apply chosen settings and scope, and either merge to `main` or proceed to Round 2 (horses + environmental rustling).
 
 ## Evidence
 - Commit `39d472c`: content-driven idle engine (`content/render/idle.json`, `client/idle.pmr`), hierarchical idle posing (`client/pose.pmr`), frame sequence capture (`client/stage.pmr`), CLI overrides (`client/main.pmr`), soldier idle tags (`content/render/bodies.json`), unit tests (`client/idle_test.pmr`, `client/pose_test.pmr`); `mise run check` passed (39 core + 24 client tests).
@@ -58,3 +58,4 @@ Write and audit the dert review sheet (`idle-motion.ask.json`), update `visual-n
 - 2026-12-20 Implemented content-driven idle motion engine (client/idle.pmr, content/render/idle.json), hierarchical idle posing in client/pose.pmr, clip frame numbering in client/stage.pmr, and idle part tags on soldier bodies; mise run check passed (39 core + 24 client tests).
 - 2026-12-20 Added and visually framed four locked-camera study scenarios (idle_company, idle_closeup, idle_halt, idle_discipline) with full scenario test coverage.
 - 2026-12-20 Rendered and visually verified all 8 30 fps MP4 study clips, optimized idle evaluator fast exits, and benchmarked 5,000-agent render_bench (318 fps p99 at max_tier=1, 531 fps p99 at max_tier=0).
+- 2026-12-20 Audited, published, and pushed Round 1 dert review sheet (idle-motion/idle-motion.ask.json, covers 4e8e613e5e26472a) and updated visual-notebook/README.md.
