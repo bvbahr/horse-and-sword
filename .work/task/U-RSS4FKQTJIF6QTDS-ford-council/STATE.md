@@ -23,12 +23,13 @@ BR selected rise + table on society/next and asked to explore duty alongside pro
 
 
 ## Next
-Await BR at the landing. No guard promised, no crossing agreed, yard still closed.
+Await BR on Bram’s cart guard and proposed future watch calls, Pip’s reciprocal question and gate instructions. Crossing not yet carried out.
 
 ## Evidence
 <!-- Proof against success_criteria: test runs, commits, measurements. -->
 - Shelf 60c1ad4 opens the six-household meeting in society/ford.md. Dert checked gate.ask.json. No outcome assumed.
 - Shelf c71604c, society/rope.md and checked rope.ask.json: separate the public watch commitment from its private price.
+- Shelf 7579de6, society/key.md and checked key.ask.json: one household offers future service, another asks what protection is guaranteed.
 
 ## Harvest
 <!-- Candidates found along the way. Finalize promotes or drops every unchecked item:
@@ -42,3 +43,4 @@ Await BR at the landing. No guard promised, no crossing agreed, yard still close
 - 2026-12-20 initialized
 - 2026-12-20 phase initialize → execute
 - 2026-12-20 BR privately promised Mira first passage, then asked Jory his terms. Mira committed the drovers; Jory proposed an extra crossing or Bram’s consent.
+- 2026-12-20 BR chose the private extra crossing. One guard committed before dawn; Jory retains his safety condition. Bram heard only the sunrise assurance.
