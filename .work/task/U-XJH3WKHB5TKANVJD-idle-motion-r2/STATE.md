@@ -45,10 +45,10 @@ Origin: idle-motion/idle-motion.ask.json (round1-sequencing = merge-then-round2,
 
 
 ## Next
-Implement content-driven horse & seated-rider idle motion (equine idle parts, saddle-carry mount hierarchy, grounded paw/stomp/rear kinematics, and unit/pose tests).
+Wire content-driven 2D+t wind & environmental rustling uniforms from `idle.json` into `client/render.pmr`, `client/shaders.pmr` (synchronized `SHADOW_VERT` + `BLOCK_VERT`), and CLI overrides (`--wind-scale`, `--idle-rear-scale`) in `client/main.pmr`.
 
 ## Evidence
-<!-- Proof against success_criteria: test runs, commits, measurements. -->
+- Horse + seated-rider + camp-cloth CPU idle engine landed with strict profile-family validation (`client/bodies.pmr`, `client/idle.pmr`, `client/pose.pmr`, `content/render/idle.json`, `content/render/bodies.json`): `mise run check` passed (39 core + 46 client tests, including grounded hoof + saddle-lock rearing kinematics).
 
 ## Harvest
 <!-- Candidates found along the way. Finalize promotes or drops every unchecked item:
@@ -61,3 +61,4 @@ Implement content-driven horse & seated-rider idle motion (equine idle parts, sa
 ## Log
 - 2026-12-20 initialized
 - 2026-12-20 phase initialize → execute
+- 2026-12-20 implemented content-driven horse, seated-rider, and camp-cloth idle motion with saddle-carry coupling and grounding tests (85/85 tests green)
