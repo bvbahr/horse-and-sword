@@ -53,7 +53,6 @@ Today the sim has only a cooldown, no wind-up (content/battle/units.json). The w
 - **No second machine.** *Trigger:* slice 10 is ready and there is no second host on the LAN. *Then:* ask the owner; playing with a friend on Windows brings in the internet work and a GPU driver M0 did not prove (B-G44T4S34LIATDSAX).
 
 ## Next
-Start slices 0–2 (parallel 3; slice 0 is support work)
 
 ## Evidence
 <!-- Proof against success_criteria: test runs, commits, measurements. -->
