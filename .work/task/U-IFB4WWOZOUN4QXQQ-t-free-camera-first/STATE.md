@@ -25,13 +25,16 @@ t-fall-prompt (closed, 8ad398f) added the prompt; s-spectate's take-over and Tab
 
 
 ## Next
-<!-- The cursor of the unit being worked: what is about to happen, and for a held unit the reason first.
-     Rewrite it freely. A unit with open children keeps none: its present is its children. -->
+Ready for review and merge.
 
 ## Evidence
-<!-- Proof against success_criteria: test runs, commits, measurements. -->
+- Change is client-side only: the key is content (controls.json free_camera = F4), the client flies the camera in the frame after the avatar or a steered soldier falls (client/main.pmr) and tells the host watching, so the host's unchanged take-over (watching false, no sooner than take_over_s) happens only on F4; F4 while steering a soldier gives it back. No wire or save change: protocol and save stay at 6; host default stance untouched.
+- mise run check, smoke, net:hash (1 and 4 threads agree, hash 0x7c60637af4c8a0b1 at tick 1200, as before), save:resume (300 of 300 ticks, 1 and 4 threads): all rc 0; log /scratch/agent2/horse-and-sword/U-IFB4WWOZOUN4QXQQ/evidence.log (gpc21, shared, llvmpipe).
+- render_gate_spectate: the avatar falls near 3.8 s, the camera flies, the scripted F4 at 5.5 s takes the soldier (agent 26 at 7.8 s, take_over_s after the fall), F4 at 9.0 s gives it back (avatar agent 0 at 9.2 s); the run judges SoldierNeverTaken/FellFirst/NotReleased.
+- Shots in /scratch/agent2/horse-and-sword/U-IFB4WWOZOUN4QXQQ/shots/: 4.5 s prompt after the fall (flying, countdown), 6.0 s (asked, soldier comes in 2 s), 9.0 s steering the soldier (no prompt).
 
 ## Harvest
+- [ ] backlog: the take is requested by the client's stance; with take_over_s near 0 the host could take before the client's fly stance arrives (one snapshot round trip). Fine at 4 s; a host-side default of watching would close it but changes hashes.
 <!-- Candidates found along the way. Finalize promotes or drops every unchecked item:
      - [ ] decision: …   → record decision
      - [ ] learning: …   → record learning
@@ -42,3 +45,4 @@ t-fall-prompt (closed, 8ad398f) added the prompt; s-spectate's take-over and Tab
 ## Log
 - 2026-12-20 initialized
 - 2026-12-20 phase initialize → execute
+- 2026-12-20 free camera first: F4 key, auto-fly on a fall, prompt and card words, spectate scenario presses
