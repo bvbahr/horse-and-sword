@@ -1,5 +1,5 @@
 ---
-phase: execute
+phase: finalize
 parent: U-JM45EQVSSFFE54JJ
 owner:
   - BR
@@ -37,7 +37,7 @@ Out:
 - All values live in content (`faces.json`, `bodies.json`) with zero silent fallbacks (`core/content/reader.pmr`).
 
 ## Next
-Await owner review on Round 2 dert sheet `face-variety-r2/` covering the sideburn-free female faces & medieval headwear (`kerchief`, `wimple`), toned-down scribe mouth, elders (`elder_male`/`elder_female`), nobles (`noble_lord`/`noble_lady`), and tonsured clergy (`monk`), then record the decision and finalize `U-HMSZFNMGHOPEZWRK` or apply any final polish.
+Delivered and ready to close after Round 2 owner approval (`face-variety-r2/`, 5/5 approved).
 
 ## Evidence
 - `mise run check` passes (`dp check`, `pomar check . --deny-warnings`, `pomar test core`, `pomar fmt --check`, `reuse lint`, `shellcheck`).
@@ -48,11 +48,13 @@ Await owner review on Round 2 dert sheet `face-variety-r2/` covering the sidebur
 - Resolved `B-26H5EQYEHPIMCVJP` with SplitMix64 mixing in `client/faces.pmr` and `client/pose.pmr`.
 
 ## Harvest
-- [ ] decision: Record face-group architecture & non-gruff/elder/noble/clergy face look once owner approves Round 2 dert sheet.
-- [ ] backlog: Expand face atlas capacity past 256 tiles (e.g. `16-bit` tile index or packed per-group texture slices) if the face roster ever grows near ~200+ tiles (currently 70 / 256 used).
+- [x] decision: Record face-group architecture & non-gruff/elder/noble/clergy face look once owner approves Round 2 dert sheet. (`D-IXFIP24SC26DOKP5`)
+- [x] backlog: Expand face atlas capacity past 256 tiles (e.g. `16-bit` tile index or packed per-group texture slices) if the face roster ever grows near ~200+ tiles (currently 70 / 256 used). (`B-WRUSU676HYHLY2ON`)
 
 ## Log
 - 2026-12-20 initialized
 - 2026-12-20 phase initialize → execute
 - 2026-12-20 built 2D pixel-art studies (3 passes), extended atlas to 46 tiles with 2D 16x17 GL_R8UI packing, added face_groups, Surface.Hair, SplitMix64 hashing (resolved B-26H5EQYEHPIMCVJP), 5 new folk bodies, and face_variety scenario; verified checks, Mesa/NVIDIA renders, visual polish pass, and 1k/5k GPU parity.
 - 2026-12-20 Round 2 (from owner answers on face-variety/): stripped lower-cheek/jawline hair across all female face families and tucked 3D long side hair behind cheekbones, reshaped townswoman back hair into a neat bun, calmed male_young_scribe's mouth, added HairWrap.Tonsure and HairWrap.Bald, expanded atlas to 70 tiles (+6 elder_male, +6 elder_female, +4 noble_male, +4 noble_female, +4 clergy_male), added 7 folk/headwear/elder/noble/clergy bodies (townswoman_kerchief, townswoman_wimple, elder_man, elder_woman, noble_lord, noble_lady, monk), mixed gentle_male+warrior on farmer/craftsman/peddler, expanded face_variety to 8 angles, and verified tests, Mesa/GPU renders, and 5k GPU parity (1.99/2.83 ms).
+- 2026-12-20 phase execute → finalize
+- 2026-12-20 Owner approved Round 2 (face-variety-r2/, 5/5); harvested structural decision D-IXFIP24SC26DOKP5 and deferred >256 atlas backlog item B-WRUSU676HYHLY2ON.
