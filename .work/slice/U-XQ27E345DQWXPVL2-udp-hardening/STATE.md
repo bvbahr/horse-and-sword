@@ -1,5 +1,5 @@
 ---
-phase: execute
+phase: finalize
 parent: U-JM45EQVSSFFE54JJ
 owner:
   - claude
@@ -52,12 +52,12 @@ Merging into main, then finalize: harvest the backlog lines and close.
      - [ ] backlog: …    → record backlog
      - [ ] process: …    → retrospective (change the process, or drop it)
 -->
-- [ ] backlog: sort UDP socket errors into a dropped datagram and a dead socket, so one player's failed send never ends the host (review B3), and have the shim drop a cut datagram rather than pass it on
-- [ ] backlog: size SO_RCVBUF and SO_SNDBUF from net.json, cap wire.datagram_bytes at an MTU-safe size, and stop the host report counting sends the socket dropped (review B5)
-- [ ] backlog: bind the host to the address clients join, so a multi-address machine or a NAT never answers from another source (review 2026-12-20, slice 5's); until then the client logs the mismatch once
-- [ ] backlog: the host never stops serving the others because one player's sends fail: part of the socket-error sorting above, moved here from the owner's session item (net-session-backlog), which no longer holds it
-- [ ] backlog: the host's ack clamp (acknowledge limits a confirmation's blocks to the book) belongs to this unit's harvest as well, the session item no longer holding it
-- [ ] backlog: order ids are u16 on the wire, so the 65536th order panics in put_u16; wrap them or widen the field
+- [x] backlog: sort UDP socket errors into a dropped datagram and a dead socket, so one player's failed send never ends the host (review B3), and have the shim drop a cut datagram rather than pass it on
+- [x] backlog: size SO_RCVBUF and SO_SNDBUF from net.json, cap wire.datagram_bytes at an MTU-safe size, and stop the host report counting sends the socket dropped (review B5)
+- [x] backlog: bind the host to the address clients join, so a multi-address machine or a NAT never answers from another source (review 2026-12-20, slice 5's); until then the client logs the mismatch once
+- [x] backlog: the host never stops serving the others because one player's sends fail: part of the socket-error sorting above, moved here from the owner's session item (net-session-backlog), which no longer holds it
+- [x] backlog: the host's ack clamp (acknowledge limits a confirmation's blocks to the book) belongs to this unit's harvest as well, the session item no longer holding it
+- [x] backlog: order ids are u16 on the wire, so the 65536th order panics in put_u16; wrap them or widen the field
 
 ## Log
 - 2026-12-20 initialized
@@ -65,3 +65,4 @@ Merging into main, then finalize: harvest the backlog lines and close.
 - 2026-12-20 snapshot client: decodes into a staging buffer before writing history, drops ticks the ring has passed, joins a snapshot's confirmations into runs and caps a command at uplink::ACKS_MOST
 - 2026-12-20 client: takes in only datagrams from its host's address and port (udp::same, which the host's seat_of uses too)
 - 2026-12-20 review fixes: the client refuses a snapshot more than snapshot.silence_ms of ticks ahead of the newest (silence_ms, a new net.json value, also is how long the client waits on a silent host, in place of the constant in client/main.pmr), counts the host heard only on a snapshot at or past the newest, and logs the first datagram from another address with both; tests cut to D-D4FZG3W2Q7WUFBOS, the host fuzz moved to room_test and reaching acknowledge and may_order, net settings from net.json
+- 2026-12-20 phase execute → finalize
