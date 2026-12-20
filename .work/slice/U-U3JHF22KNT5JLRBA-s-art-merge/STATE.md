@@ -29,6 +29,7 @@ The owner merged face-variety (over art-style-sketches) into main as 99fd0e2; ch
 ## Next
 <!-- The cursor of the unit being worked: what is about to happen, and for a held unit the reason first.
      Rewrite it freely. A unit with open children keeps none: its present is its children. -->
+Check the uplink's ack count (B-JUUCNX2F22CDBP53) against main, then the render gate on gpc21 and the closing runs.
 
 ## Evidence
 <!-- Proof against success_criteria: test runs, commits, measurements. -->
@@ -44,3 +45,4 @@ The owner merged face-variety (over art-style-sketches) into main as 99fd0e2; ch
 ## Log
 - 2026-12-20 initialized
 - 2026-12-20 phase initialize → execute
+- 2026-12-20 shots of a coop battle, the melee, the look and the command runs: the merge's post grade washed the markers out (the guard's blue near the overcast sky's grey); markers now keep their content colour through it
