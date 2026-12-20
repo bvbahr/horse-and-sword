@@ -1,0 +1,19 @@
+---
+created: 2026-12-20
+---
+
+# B-PCDNZZMLTQOVWUWB Spectate gate's narrow give-back races
+
+## Why
+TODO: the need or problem, and who has it.
+
+## Done-when
+<!-- Optional. Write one observable outcome per line, starting each with "- ". -->
+
+## Notes
+From the verification of t-fall-prompt's fix round (client/main.pmr, content render_gate_spectate):
+- a give-up asked before the hand-over snapshot arrives records the soldier as not alive; if it then dies before release the gate fails falsely with SoldierFellFirst;
+- a hand-back and a new give-up in one frame lose the hand-back (the avatar check runs before the give-up clears `released`);
+- the scenario's margin shrank: the fall must be seen by about 4.5 s (measured 3.7 s) or the run fails honestly with SoldierNeverTaken under load;
+- with one give-up, a soldier dying in the ~0.1 s before release passes on the excuse without proving a living hand-back.
+Also wanted: a short note after a take-over ("a soldier was taken; Tab watches instead"), if the owner finds the prompt alone is missed.

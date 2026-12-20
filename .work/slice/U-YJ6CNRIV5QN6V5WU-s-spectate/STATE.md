@@ -37,6 +37,7 @@ The sim hands a fallen avatar's player a soldier after `take_over_ticks` (D-RB4T
 - The free camera is kept over the field plus `free_margin_m` and under `free_ceiling_m` (content numbers).
 - Merged 1b3c2d8 after an Opus review, one fix round and a verification; check, smoke, net:hash and save:resume pass on merged main (gpc21:/scratch/agent2/horse-and-sword/U-YJ6CNRIV5QN6V5WU/merged-checks.log). Split off: smoke does not yet require that a give-back happened (task t-spectate-giveback).
 - Owner on drive-calls/2026-12-20k-spectate: 'i'm not getting the option - i'm automatically put into control of another actor'. Tab works only after the fall and nothing on screen offered it; t-fall-prompt (U-RHTVIPFWZJPYBELA) shows the choice.
+- Since t-fall-prompt (8ad398f) render_gate_spectate takes the soldier at about 7.8 s and gives it up at 8.5 s, so the hand-back is proven before the melee reaches it; each give-up is judged from the host's alive flag at the ask.
 
 ## Harvest
 <!-- Candidates found along the way. Finalize promotes or drops every unchecked item:
