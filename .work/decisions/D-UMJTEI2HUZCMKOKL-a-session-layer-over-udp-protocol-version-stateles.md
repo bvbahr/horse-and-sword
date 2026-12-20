@@ -9,7 +9,6 @@ refs:
   - core/net/serve.pmr#seat_of
   - client/served.pmr#join
   - core/net/udp.pmr
-  - U-KS2HU2KWGHG3G3DG
 ---
 
 # D-UMJTEI2HUZCMKOKL A session layer over UDP: protocol version, content digest, lasting player key and timeouts
