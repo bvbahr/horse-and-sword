@@ -4,6 +4,7 @@ parent: U-JM45EQVSSFFE54JJ
 owner:
   - BR
   - claude
+awaiting: owner
 created: 2026-12-20
 success_criteria:
   - the sim gate's definition on a clocking-down host is decided and recorded
@@ -40,7 +41,7 @@ From s-m1-gates (U-6GEQ4JTVNLF2YXAQ). Sheet: drive-calls/2026-12-20f-gate-clock/
 
 
 ## Next
-Held on the owner's root step: deb19 to the performance governor (commands in the coder's report). Then the lead runs `mise run bench:gate -- sim` for the paced run and records it.
+Waits on the owner's root step on deb19: echo performance | tee /sys/devices/system/cpu/cpu*/cpufreq/scaling_governor, and the line 'w /sys/devices/system/cpu/cpu*/cpufreq/scaling_governor - - - - performance' in /etc/tmpfiles.d/cpu-governor.conf. Then the lead runs mise run bench:gate -- sim (5 repeats, about 25 min) for the third criterion.
 
 ## Evidence
 <!-- Proof against success_criteria: test runs, commits, measurements. -->
@@ -48,6 +49,7 @@ Held on the owner's root step: deb19 to the performance governor (commands in th
 - Governor read and refusal: the runner (bench/runner) reads governor, EPP and min/max kHz from /sys/devices/system/cpu/cpu*/cpufreq/ into every record's `clock`; hosts.json's `clock` on `sim` names the governors that pass (`performance`), whether a host without cpufreq passes (no), and what to tell the owner. `mise run bench:gate -- sim` on deb19 (powersave, EPP balance_performance, 800 MHz to 3.8 GHz) refuses before building or waiting: "agent1@deb19.lan: the CPU governor is powersave, which lets the clock fall between ticks; a gate run needs performance on every core. Set it as root on agent1@deb19.lan, which this runner cannot do: echo performance | tee ... (kept across reboots by a line `w ...scaling_governor - - - - performance` in /etc/tmpfiles.d/cpu-governor.conf)".
 - Recording shown on this host (gpc21, a dry run of `render`, no clock policy): `"clock":{"governor":"powersave","epp":"balance_performance","min_khz":"800000","max_khz":"5000000"}`.
 - `mise run check` passes. Not yet: the owner's root step and the paced run at full speed.
+- Merged as 2dacd7c after an Opus review with no finding at medium or above (low ones in B-OZJ2IZ7WIQUR3PE3); check and smoke pass on the merged main (smoke failed once at load 20 on the spectate give-back check, which the change does not touch, and passed on the re-run; sent to t-fall-prompt).
 
 ## Harvest
 <!-- Candidates found along the way. Finalize promotes or drops every unchecked item:
@@ -56,7 +58,7 @@ Held on the owner's root step: deb19 to the performance governor (commands in th
      - [ ] backlog: …    → record backlog
      - [ ] process: …    → retrospective (change the process, or drop it)
 -->
-- [ ] decision: the sim gate times paced ticks on a host held at full clock speed. Why: it measures what a host plays; back to back hid the clock drop, and paced at powersave measured the governor (coop p99 8.3 ms against 1.8 ms), not the sim. The runner refuses a gate host whose governor is not in its hosts.json `clock.holding` (policy in content).
+- [ ] decision: the sim gate's co-op entry (battle-coop-paced-1t) times paced ticks on a host held at full clock speed; the crush entries stay back to back, since `--paced` needs a hosting record. Why: it measures what a host plays; back to back hid the clock drop, and paced at powersave measured the governor (coop p99 8.3 ms against 1.8 ms), not the sim. The runner refuses a gate host whose governor is not in its hosts.json `clock.holding` (policy in content).
 - [ ] decision: a gate host without cpufreq (a virtual machine) is refused, `accept_no_cpufreq: false` on `sim`. Why: its clock is the hypervisor's, nothing shows it is held up, and a gate number is only judged on the named quiet bare-metal host (D-KPT4F4OSPTZG3BFM); a host that wants it sets the flag in content.
 - [ ] learning: friction (our design): a pomar `+` on Str does not exist; build strings with fmt or a list.
 
