@@ -5,10 +5,11 @@
 #                                      loop:restart`), build again and continue from the save
 #     loop.sh bench [cycles]           the same restart cycle driven by itself, timing each part of it
 #
-# Run it through mise (`mise run loop`, `mise run bench:loop`), which sets HAS_OUT and the pinned compiler.
+# Run it through mise (`mise run loop`, `mise run bench:loop`), which puts the pinned compiler on PATH.
 set -euo pipefail
 
-: "${HAS_OUT:?run through mise}"
+# shellcheck source=toolchain/env.sh
+. "$(dirname "${BASH_SOURCE[0]}")/../toolchain/env.sh"
 run=$HAS_OUT/loop
 exe=$HAS_OUT/dev-battle
 # What dev/battle exits with when it saved because a restart was asked for: EX_TEMPFAIL of sysexits.h. It is

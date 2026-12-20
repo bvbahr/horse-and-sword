@@ -3,11 +3,12 @@
 # practice; the server saves on its way out. A second server goes on from that save, and the same client key file gets
 # its seat back by its key.
 #
-# Run it through mise (`mise run smoke`), which sets HAS_OUT and builds the server and the client. It needs nothing but
+# Run it through mise (`mise run smoke`), which builds the server and the client. It needs nothing but
 # bash and what the smoke already uses, so CI runs it as it is.
 set -euo pipefail
 
-: "${HAS_OUT:?run through mise}"
+# shellcheck source=toolchain/env.sh
+. "$(dirname "${BASH_SOURCE[0]}")/../toolchain/env.sh"
 run=$HAS_OUT/smoke-resume
 server=$HAS_OUT/server
 client=$HAS_OUT/client
