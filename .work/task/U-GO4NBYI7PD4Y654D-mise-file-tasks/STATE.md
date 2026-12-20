@@ -38,7 +38,7 @@ Next: run the Windows workflow on the branch, then review and merge.
 ## Evidence
 <!-- Proof against success_criteria: test runs, commits, measurements. -->
 - Windows probe (throwaway branch, run 50613148022, deleted after): on windows-latest with msvc-dev-cmd and mise 2026.12.2, `mise tasks ls` lists extensionless file tasks next to the toml ones; `mise run probe -- a "b c"` ran its depends first, then `_default` under Git Bash 5.3 (MINGW64) with the two arguments intact; `cl` is on PATH inside the task and `pomar build server` from it succeeded; a task exiting 7 fails `mise run`. No .ps1 companions are needed.
-- Tasks: after each group `mise tasks ls --json` (name, description, depends) matched the baseline taken before the move, 35 of 35.
+- Tasks: after each group `mise tasks ls --json` (name, description, depends) matched the baseline taken before the move, 35 of 35 (check:static's description since names the build-folder test it gained). A fresh clone of the branch lists the same 35: the first build commit had left mise-tasks/build/ out, ignored by .gitignore's build/, which is now /build/.
 - Linux on gpc21: `mise run check` passes (env-test.sh, shellcheck over mise-tasks/); smoke, net:hash (1 and 4 threads agree, 0x708fb386dd1c4e29), save:resume, net:udp pass; `mise run build:server -- --quiet` and `run:server -- --seconds 1` pass the arguments; bench:loop runs dev/loop.sh through env.sh (5 cycles, 112-142 ms).
 - Without HAS_BUILD (`env -u HAS_BUILD MISE_GLOBAL_CONFIG_FILE=/nonexistent mise run build:server`) the task stops with the message naming ~/.config/mise/config.toml, exit 1; check:records and hooks still run.
 - `env -u XDG_CACHE_HOME mise x -- uv cache dir` gives /home/agent2/.cache/uv: mise no longer sets XDG_CACHE_HOME.
@@ -52,6 +52,7 @@ Next: run the Windows workflow on the branch, then review and merge.
 -->
 - [ ] learning: mise works out mise.toml's [env] templates before mise.local.toml's, so a value set in the local file never reaches what mise.toml derives from it; the user-scope config loads first
 - [ ] learning: mise on the hosted Windows runner runs extensionless bash file tasks through Git Bash, with _default, depends and arguments, and the MSVC environment reaches them
+- [ ] learning: verify a move of files from a fresh clone, not the worktree: .gitignore's unanchored build/ silently kept mise-tasks/build/ out of the commit while every local check passed
 
 ## Log
 - 2026-12-20 initialized
@@ -62,3 +63,4 @@ Next: run the Windows workflow on the branch, then review and merge.
 - 2026-12-20 run, smoke, bench, net and save tasks moved; smoke, net:hash, save:resume, net:udp and run:server -- --seconds 1 pass
 - 2026-12-20 check, hooks and loop tasks moved; mise run check passes; core.hooksPath was absolute (the main checkout's hooks ran in every worktree), reset to the relative .githooks by mise run hooks
 - 2026-12-20 [env] stripped from mise.toml; mise.toml holds settings and tools only
+- 2026-12-20 branch review (pro subagent): blocker (mise-tasks/build/ ignored) folded into the build commit; smoke's trap reaps the server, stale comments fixed, the loop tasks leave env.sh to dev/loop.sh, sha256 falls back to shasum on macOS

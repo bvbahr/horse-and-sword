@@ -13,13 +13,21 @@ if [[ -z ${HAS_BUILD:-} ]]; then
     echo "HAS_BUILD is not set: set it in your user mise config, ~/.config/mise/config.toml:" >&2
     echo "  [env]" >&2
     echo "  HAS_BUILD = \"/a/folder/for/horse-and-sword/builds\"" >&2
+    # Only scripts source this, so the script that did ends here.
     exit 1
 fi
 
 # checkout_key <path>: the name of a checkout's folder in HAS_BUILD, the first 12 hex digits of the SHA-256 of its
 # path. It is what mise's `config_root | hash(len=12)` made before the tasks moved here, so the folders built then
 # are still found (toolchain/env-test.sh holds the two together).
-checkout_key() { printf %s "$1" | sha256sum | cut -c1-12; }
+# macOS has shasum where Linux and Git Bash have sha256sum.
+checkout_key() {
+    if command -v sha256sum > /dev/null; then
+        printf %s "$1" | sha256sum | cut -c1-12
+    else
+        printf %s "$1" | shasum -a 256 | cut -c1-12
+    fi
+}
 
 HAS_OUT=$HAS_BUILD/$(checkout_key "$here")
 # pomar keeps its compiled C objects under XDG_CACHE_HOME; on Windows it uses %LOCALAPPDATA%, which a CI runner
