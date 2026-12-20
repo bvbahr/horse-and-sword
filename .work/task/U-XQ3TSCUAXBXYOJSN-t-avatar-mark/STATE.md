@@ -40,13 +40,15 @@ The own avatar is drawn like any other agent of its unit, so a player cannot pic
 ## Next
 <!-- The cursor of the unit being worked: what is about to happen, and for a held unit the reason first.
      Rewrite it freely. A unit with open children keeps none: its present is its children. -->
-Screenshots of the marks near and far, with two clients on the loopback, then the owner's look at the placeholder colours.
+The owner's look at the placeholder colours and the mark's size and height (screenshots under $HAS_BUILD/U-XQ3TSCUAXBXYOJSN/shots), then finalize.
 
 ## Evidence
 <!-- Proof against success_criteria: test runs, commits, measurements. -->
 - Who holds a seat reaches the client in the first datagram of every snapshot (core/net/header_code.pmr `Players`, protocol version 5): a held-seat byte and each held seat's agent, at most 33 bytes a snapshot. `header_code_test` covers the new worst size and the players' round trip; `messages_test` that every seat the content allows fits a header.
 - The colours, one per seat, and the mark's size, tilt, height and least share of the view are content/render/marks.json `player`, read by client/marks.pmr `Player.read`.
 - `mise run check` passes (32 tests); `mise run smoke` passes.
+- Two clients on a loopback `--hosting coop` server, shots in $HAS_BUILD/U-XQ3TSCUAXBXYOJSN/shots: each client shows its own mark and the other player's, seat 0 cyan and seat 1 rose, from the start zoom to the farthest; the six formations the AI holds carry none. At the closest zoom, over the shoulder, the own mark is above the top of the view.
+- A thin diamond (size_m depth 0.2) read dark and small at the far zoom, its face turned from the sun; a cube rolled 45° at least 3 % of the view's height reads at every zoom shot.
 
 ## Harvest
 <!-- Candidates found along the way. Finalize promotes or drops every unchecked item:
@@ -60,3 +62,4 @@ Screenshots of the marks near and far, with two clients on the loopback, then th
 - 2026-12-20 initialized
 - 2026-12-20 phase initialize → execute
 - 2026-12-20 the host names the seats players hold in every snapshot, and the client marks those avatars in their seat's colour
+- 2026-12-20 the mark is a cube rolled 45°, at least 3 % of the view's height, after screenshots near and far with two players
