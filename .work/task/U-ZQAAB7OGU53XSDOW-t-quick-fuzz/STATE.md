@@ -28,8 +28,8 @@ TODO: what is already true, what must stay true, resources available.
 
 ## Evidence
 - Where the time went: the room's tick (`advance` → `session::run` over the 5000-agent crush), run after every decoded command. Without the tick the 20,000 rounds take 0.1 s; `Room.open`, snapshots (never taken) and the debug build are not the cost.
-- The test now ticks once per 400 rounds (50 ticks); every round still feeds the host random bytes, truncations and corruptions of a command. Joins are not heard by the room: their fuzz is `handshake_test`'s.
-- `pomar test core/net/room_test.pmr --run host_panic`: before 6.0 s at load average 16.9 (6.5 s idle); after 0.35 s at load average 14.4–15.3.
+- The test opens the room on a tiny scenario (`core/net/testdata/`: 4 agents a group, 16 in all, the shipped units, tuning, formations and melee linked in) and ticks after every decoded command, so every decoded steer still reaches the sim. Joins are not heard by the room: their fuzz is `handshake_test`'s. `Hosting.load` takes its scenario folder as an argument, so no code changed.
+- `pomar test core/net/room_test.pmr --run host_panic`: before 6.0 s at load average 16.9 (6.5 s idle); after 0.127 s at load average 9.0. (An earlier commit ticking once per 400 rounds took 0.35 s, and was replaced because it starved the sim of steers.)
 
 ## Harvest
 <!-- Candidates found along the way. Finalize promotes or drops every unchecked item:
@@ -40,6 +40,6 @@ TODO: what is already true, what must stay true, resources available.
 -->
 
 ## Log
-- 2026-12-20 host fuzz ticks the room once per 400 rounds
+- 2026-12-20 host fuzz ticks a tiny room after every decoded command
 - 2026-12-20 initialized
 - 2026-12-20 phase initialize → execute
