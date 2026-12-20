@@ -65,6 +65,16 @@ struct Reading {
     max:   f64,
 }
 
+// The host's CPU frequency policy as the kernel reports it, read from /sys/devices/system/cpu/cpu*/cpufreq/. Each
+// field joins the distinct values over the cores, so a mixed host shows as "performance,powersave"; a field the host
+// does not have is "". A host with no governor has no cpufreq: a virtual machine.
+struct Clock {
+    governor: Str,
+    epp:      Str,   // intel_pstate's energy performance preference
+    min_khz:  Str,   // the lowest scaling_min_freq of any core
+    max_khz:  Str,   // the highest scaling_max_freq of any core
+}
+
 struct Summary {
     name:      Str,
     median:    f64,
@@ -86,6 +96,7 @@ struct Record {
     repeats: int,
     status:  Str,
     why:     Str,
+    clock:   Clock,
     before:  Array[Reading],
     after:   Array[Reading],
     metrics: Array[Summary],
@@ -112,15 +123,19 @@ struct Record {
     if not config::is_path(options.scratch, absolute = true) {
         return Unfit(why = "--scratch must be an absolute path of names: it is part of the commands the hosts run")
     }
-    let _ = refuse_native_build(&mut allocator) orelse return
-    let commit = Commit.read(&mut allocator)    orelse return
+    let _ = refuse_native_build(&mut allocator)     orelse return
+    let commit = Commit.read(&mut allocator)        orelse return
     let tool   = host::Exit.local(&mut allocator, "pomar", ["version"]) orelse return
+    let clock  = Clock.read(&mut allocator, target) orelse return
+    if let held = target.clock {
+        let _ = refuse_unheld(&mut allocator, target, &held, &clock) orelse return
+    }
     let mut ran = 0
     for bench in &setup.benches {
         if bench.host != index or (options.bench != "" and bench.id != options.bench) {
             continue
         }
-        let record = Record.gate(&mut allocator, &options, &setup, target, bench, &commit, (tool.checked("pomar version") orelse return).trim()) orelse return
+        let record = Record.gate(&mut allocator, &options, &setup, target, bench, &commit, &clock, (tool.checked("pomar version") orelse return).trim()) orelse return
         report(&record)
         let line = fmt(&mut allocator, "${json::encode(&mut allocator, record)}\n")
         if options.dry_run {
@@ -155,6 +170,45 @@ fn refuse_native_build(allocator: *mut mem::Allocator) -> Nothing | Unfit {
         if value.contains(NATIVE_FLAG) {
             return Unfit(why = fmt(mut allocator, "CC asks for ${NATIVE_FLAG}: a binary built so may not run on every gate host"))
         }
+    }
+}
+
+// The host's frequency policy, read now. The script is the runner's own, so it is not content.
+let CLOCK_SCRIPT = "cd /sys/devices/system/cpu && echo governor=$(cat cpu*/cpufreq/scaling_governor 2>/dev/null | sort -u | paste -sd,) && echo epp=$(cat cpu*/cpufreq/energy_performance_preference 2>/dev/null | sort -u | paste -sd,) && echo min_khz=$(cat cpu*/cpufreq/scaling_min_freq 2>/dev/null | sort -n | head -n 1) && echo max_khz=$(cat cpu*/cpufreq/scaling_max_freq 2>/dev/null | sort -n | tail -n 1)"
+
+fn Clock.read(allocator: *mut mem::Allocator, target: *config::Host) -> Clock | Fault {
+    let text = host::run(mut allocator, target, CLOCK_SCRIPT) orelse return
+    let mut clock = Clock(governor = "", epp = "", min_khz = "", max_khz = "")
+    for line in text.lines_collect(mut allocator) {
+        let cut = line.trim().split_once("=") orelse continue
+        if cut.before == {
+            "governor" => set clock.governor = cut.after
+            "epp"      => set clock.epp = cut.after
+            "min_khz"  => set clock.min_khz = cut.after
+            "max_khz"  => set clock.max_khz = cut.after
+            else       => {}
+        }
+    }
+    return clock
+}
+
+// Refuses a host whose cores do not all hold their clock up, before anything is built or waited for.
+fn refuse_unheld(allocator: *mut mem::Allocator, target: *config::Host, held: *config::Clock, clock: *Clock) -> Nothing | Unfit {
+    let name = if let ssh = target.transport as config::Transport.Ssh then ssh.address else target.id
+    if clock.governor == "" {
+        if held.accept_no_cpufreq {
+            return
+        }
+        return Unfit(why = fmt(mut allocator, "${name}: the host has no cpufreq, so nothing shows that its clock is held up; a gate run needs a host that reports the governor ${join(held.holding, mut allocator, " or ")}"))
+    }
+    let mut wrong = Array[Str].with_cap(mut allocator, 2)
+    for governor in clock.governor.split_iter(",") {
+        if not held.holding.contains(governor) {
+            mut wrong.push(mut allocator, governor)
+        }
+    }
+    if wrong.len() > 0 {
+        return Unfit(why = fmt(mut allocator, "${name}: the CPU governor is ${join(wrong, mut allocator, ", ")}, which lets the clock fall between ticks; a gate run needs ${join(held.holding, mut allocator, " or ")} on every core. Set it as root on ${name}, which this runner cannot do: ${held.fix}"))
     }
 }
 
@@ -207,6 +261,7 @@ fn Record.gate(
     target:    *config::Host,
     bench:     *config::Bench,
     commit:    *Commit,
+    clock:     *Clock,
     tool:      Str,
 ) -> Record | Fault {
     let format  = &setup.formats[bench.format]
@@ -220,6 +275,7 @@ fn Record.gate(
         bench   = bench.id,
         build   = fmt(mut allocator, "${tool}: pomar build ${bench.program} --release${compiler_note(mut allocator)}"),
         repeats = target.repeats,
+        clock   = *clock,
         status  = "",
         why     = "",
         before  = [],
@@ -406,6 +462,11 @@ fn run_script(allocator: *mut mem::Allocator, stage: Str, bench: *config::Bench)
 
 fn report(record: *Record) {
     println("${record.bench} on ${record.host} at ${record.commit}${if record.dirty then "+dirty" else ""}: ${record.status}${if record.why != "" then " (" else ""}${record.why}${if record.why != "" then ")" else ""}")
+    if record.clock.governor == "" {
+        println("  clock: no cpufreq")
+    } else {
+        println("  clock: governor ${record.clock.governor}, preference ${if record.clock.epp == "" then "none" else record.clock.epp}, ${record.clock.min_khz} to ${record.clock.max_khz} kHz")
+    }
     for reading in &record.before {
         println("  before ${reading.name} ${Fixed.from(reading.value, 2)}")
     }
