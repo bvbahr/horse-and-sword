@@ -47,6 +47,7 @@ From the owner's answers on drive-calls/2026-12-20g-playtest (look, marks) and d
 ## Next
 <!-- The cursor of the unit being worked: what is about to happen, and for a held unit the reason first.
      Rewrite it freely. A unit with open children keeps none: its present is its children. -->
+Banners and avatar looks are in: run the render gate on gpc21 and the closing checks, then put the shots on a dert sheet for the owner's look calls.
 
 ## Evidence
 <!-- Proof against success_criteria: test runs, commits, measurements. -->
@@ -62,3 +63,4 @@ From the owner's answers on drive-calls/2026-12-20g-playtest (look, marks) and d
 ## Log
 - 2026-12-20 initialized
 - 2026-12-20 phase initialize → execute
+- 2026-12-20 banners: content/render/banners.json (12 devices, 20 banners, the diagonal layout) and a banner per battle group; one standard bearer per formation, picked on the client, carries it on a crossbar, painted in the shader from the banner table. Avatars: a captain kind per unit and a palette per seat and side from content/render/avatars.json, the seat colour on cloak and crest
