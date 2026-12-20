@@ -1,5 +1,5 @@
 ---
-phase: execute
+phase: finalize
 parent: U-KS2HU2KWGHG3G3DG
 owner:
   - claude
@@ -43,3 +43,4 @@ TODO: what is already true, what must stay true, resources available.
 - 2026-12-20 host fuzz ticks a tiny room after every decoded command
 - 2026-12-20 initialized
 - 2026-12-20 phase initialize → execute
+- 2026-12-20 phase execute → finalize
