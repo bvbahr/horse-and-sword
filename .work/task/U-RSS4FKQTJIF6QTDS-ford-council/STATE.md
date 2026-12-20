@@ -23,7 +23,7 @@ BR selected rise + table on society/next and asked to explore duty alongside pro
 
 
 ## Next
-Await BR before noon. No promise to Talla, no evidence yet of the carter’s role in theft, no report back to Reed.
+Await BR on guarantee and company tomorrow. No restitution collected, no guarantee made, no thief identified.
 
 ## Evidence
 <!-- Proof against success_criteria: test runs, commits, measurements. -->
@@ -32,6 +32,7 @@ Await BR before noon. No promise to Talla, no evidence yet of the carter’s rol
 - Shelf 7579de6, society/key.md and checked key.ask.json: one household offers future service, another asks what protection is guaranteed.
 - Shelf 2951568, society/bank.md and checked bank.ask.json: nine days later Bram supplies a home guard while Pip expects help across the river.
 - Shelf 4dc7571, society/halter.md and checked halter.ask.json: protection beyond Reed is requested rather than presumed.
+- Shelf 238fffc, society/tally.md and checked tally.ask.json: distinguish a witness from a guarantor and reported sightings from identification.
 
 ## Harvest
 <!-- Candidates found along the way. Finalize promotes or drops every unchecked item:
@@ -48,3 +49,4 @@ Await BR before noon. No promise to Talla, no evidence yet of the carter’s rol
 - 2026-12-20 BR chose the private extra crossing. One guard committed before dawn; Jory retains his safety condition. Bram heard only the sunrise assurance.
 - 2026-12-20 BR prioritised stability, pledged food and cattle protection and plans against raiders. No explicit grant of expedition duty. Both crossings kept; Bram learned of priority, not the exchange.
 - 2026-12-20 BR crossed with Eda and one household spearman, leaving the other with Pip. Bram’s guard remains at the gate. Eda identified Linnet; Talla opened the pen and asked for help.
+- 2026-12-20 BR stayed with Eda, kept backup within earshot and sought information and restitution. Oren described a second cow and offered two loads over time.
