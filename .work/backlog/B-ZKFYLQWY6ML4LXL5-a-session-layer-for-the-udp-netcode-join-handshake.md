@@ -14,4 +14,4 @@ M1's slices build the rest of the session layer (D-UMJTEI2HUZCMKOKL). What waits
 
 ## Notes
 Deferred from M1 on the owner's word (2026-12-20, drive-calls/2026-12-20d).
-The headless server this overlapped (U-ONCLDW5KM77XKMMI, slice s-headless-host) is closed. The host's resilience to one player's failing sends and the ack clamp are held by udp-hardening's harvest.
+The host's resilience to one player's failing sends and the ack clamp are held by udp-hardening's harvest.

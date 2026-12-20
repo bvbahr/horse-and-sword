@@ -32,6 +32,7 @@ A stray or old client is refused by name, not misread. The anti-flood cookie (a 
 
 ## Consequences
 - A few bytes more per datagram (header, player key), which comes out of the 3 Mbit/s per player budget.
+- Join and accept add a round trip before the first snapshot, and the cookie will add a second, so a player waits that long longer to see the battle.
 - Single player goes through the same join over the loopback, which keeps the two modes from drifting apart.
 - A lasting player identity, handed out at join and kept in the save, because a reconnecting client comes from a new port and a restarted host has no session state. A key that lasts one session would not do.
 - A content digest at join, because a version alone misses mod and content mismatches (B-SC6LYDIAIAVD5UTK).
