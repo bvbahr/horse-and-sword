@@ -19,11 +19,11 @@ success_criteria:
 The new blows and guards read from the fighters' bodies, and the telegraph bars and guard plates go
 
 ## Scope
-In: TODO
-Out: TODO
+In: content/render/poses.json keyed by blow kind and by aim; the shield on its own limb, carried by an off arm, in bodies.json; the client's posing, units check and army fights; the telegraph's removal; close-up and follow-camera shots; the render gate on gpc21.
+Out: the sim, the wire and the save (net:hash stays 0xc47beb1dadc456c0 at tick 1200); D-7CAS6HOYCL2TESCZ itself (its amendment is harvested); an axe body; the selection plates (B-OIBTWXRDZQXGHB4R).
 
 ## Context & constraints
-TODO: what is already true, what must stay true, resources available.
+The rules (c3afbf7) give each weapon the blow kind it strikes at each aim: sword chop high and thrust low, spear overarm high and underarm low, axe chop high only. The horseman fights with the sword but is drawn with a lance. No body carries an axe, and no unit is added for one.
 
 
 ## Next
@@ -31,6 +31,10 @@ An Opus agent works it in a worktree; the rules are in main (c3afbf7).
 
 ## Evidence
 <!-- Proof against success_criteria: test runs, commits, measurements. -->
+- Poses by blow kind (criterion 1): content/render/poses.json gives the sword rig chop and thrust, the spear rig overarm and underarm, and the lance rig (the horseman, whose rules weapon is the sword) chop and thrust, each a wind-up and a strike, and every rig a high and a low guard. The axe is left unposed: no body carries one. Load refuses a kind or aim the melee lacks, a kind or aim twice, and a unit drawn by a rig that does not strike its weapon's blows. `mise run check` passes: `test_poses_load_against_the_bodies_and_the_melee`, `test_a_blow_raises_strikes_as_it_lands_and_recovers` (not struck a tick before the landing tick of a 300 ms wind-up, struck on it), `test_bad_poses_are_refused`, `test_shipped_units_are_drawn_striking_their_weapons_blows`.
+- Guards (criterion 2): the shield is its own limb, carried by the off arm at the hand, and turned back so its face stays toward the front. From the rigs' turns: sword and spear high guard shield centre (0.12, 1.79, 0.41) with its face 12° off the front, low guard (0.20, 0.91, 0.35) 8° off. Lance: high (0.18, 1.81, 0.37) 12°, low (0.26, 1.04, 0.47) 8°. s-blow-poses had high (0.13, 1.85, 0.29) with the face ~100° off, like a roof, and low (0.18, 0.90, 0.58) 34° off.
+- Telegraph gone (criterion 3): client/telegraph.pmr and content/render/telegraph.json are deleted, and so are the fight marks and result flashes in client/served.pmr and their plumbing in client/main.pmr. `git grep -i telegraph` finds only the net melee bench's wire model and a sim comment. The selection plates are kept.
+- The sim is untouched: `mise run net:hash` gives 0xc47beb1dadc456c0 at tick 1200 at 1 and 4 threads. `mise run save:resume` passes at 1 and 4 threads (tick 2715 digest 0x260ebf3c6fb07591 in both). `mise run smoke` passes.
 
 ## Harvest
 <!-- Candidates found along the way. Finalize promotes or drops every unchecked item:
@@ -39,7 +43,14 @@ An Opus agent works it in a worktree; the rules are in main (c3afbf7).
      - [ ] backlog: …    → record backlog
      - [ ] process: …    → retrospective (change the process, or drop it)
 -->
+- [ ] decision: amend D-7CAS6HOYCL2TESCZ. A rig's blows are keyed by the melee's blow kinds and its guards by its aims, so a body strikes what its unit's weapon offers at an aim. The client maps a blow's aim to its kind through the roster unit's weapon, so the wire and the sim are unchanged. The timing stays: the raise over the first 60 % of the wind-up, the strike over the last 40 % landing on the blow's tick, 300 ms of recovery.
+- [ ] decision: the shield is a limb of its own, carried at the hand by the off arm, whose sleeve is the "off_arm" limb in bodies.json. A guard raises the arm and turns the shield back, so its face stays within 20° of the front.
+- [ ] decision: the telegraph bars, guard plates and the hit/blocked/miss flashes over the avatar are gone. Blows and guards read from the bodies alone.
+- [ ] backlog: the horseman's rules weapon is the sword, but it is drawn with a lance, so the lance rig chops and thrusts. Give the horseman a lance weapon in melee.json, or draw it with a sword.
+- [ ] backlog: the axe has no pose because no body carries one. An axeman body would pose its chop.
+- [ ] backlog: the result of the avatar's own blow (hit, blocked, missed) and of a blow at it no longer shows; it needs feedback on the bodies or a sound. B-WCFVO3F2RVRYJ6GW (the telegraph in first person) is moot now that there is no telegraph; what is left is whether the own blow reads from the eyes.
 
 ## Log
 - 2026-12-20 initialized
 - 2026-12-20 phase initialize → execute
+- 2026-12-20 blows posed by kind and guards by aim, the shield on an off arm, the telegraph removed
