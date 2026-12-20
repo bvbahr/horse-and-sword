@@ -36,11 +36,12 @@ Out:
 - Must stay compliant with `pomar check . --deny-warnings`, `pomar fmt --check .`, `toolchain/check-line-starts.sh` (no lines starting with `-` or `&`), and `reuse lint`.
 
 ## Next
-Build interactive medieval UI spike demos (`client/ui/demo.pmr`) and wire `--ui-spike <battle_hud|settlement|roster|cycle>` into `client/stage.pmr` and `client/main.pmr`.
+Build release client, run smoke & benchmark comparisons on RTX 3080 Ti, render & visually inspect multi-resolution screenshots across 1920x1080, 1280x720, and 800x600, polish any visual issues, and publish a dert review sheet.
 
 ## Evidence
 - `client/ui/layout.pmr` & `client/ui/layout_test.pmr`: pure Pomar 2-pass Clay-inspired flex layout engine (zero GL/SDL deps) with 9 CPU test suites covering Fixed/Fit/Grow/Percent sizing, water-filling grow & water-draining shrink, mid-pass word/newline text wrapping, alignment, outer borders + `between_children` dividers, vertical scroll clipping & wheel clamping, floating z-order/anchoring/clamping/pointer-capture, hover/press/click + clipped hit rejection, and 1920x1080/1280x720/800x600 responsiveness. All 35 core + 28 client tests pass under `mise run check` (`--deny-warnings`, `pomar fmt`, `reuse lint`, `dp check`).
 - `client/ui/draw.pmr` & `client/card.pmr`: batched OpenGL 3.3 instanced quad renderer (`UiRenderer`) packing `card::Font` into a `GL_RED8` glyph atlas, rendering SDF rounded rectangles, independent-edge borders, crisp pixel-snapped text with drop shadows, bevelled medieval bars, nested scissor clips, and `Custom` widget callbacks directly onto framebuffer 0.
+- `client/ui/demo.pmr`, `client/stage.pmr`, `client/main.pmr`: three interactive medieval UI demos (`battle_hud`, `settlement`, `roster`, plus `cycle`) wired behind `--ui-spike`, rendering after 3D post-processing without altering default behaviour when omitted.
 
 ## Harvest
 <!-- Candidates found along the way. Finalize promotes or drops every unchecked item:
@@ -55,3 +56,4 @@ Build interactive medieval UI spike demos (`client/ui/demo.pmr`) and wire `--ui-
 - 2026-12-20 phase initialize → execute
 - 2026-12-20 landed pure Pomar Clay layout engine and 9 CPU unit test suites (`client/ui/layout.pmr`, `client/ui/layout_test.pmr`)
 - 2026-12-20 landed batched OpenGL 3.3 UI renderer and font atlas (`client/ui/draw.pmr`, `client/card.pmr`)
+- 2026-12-20 landed interactive medieval UI spike demos (`battle_hud`, `settlement`, `roster`, `cycle`) and `--ui-spike` CLI flag (`client/ui/demo.pmr`, `client/stage.pmr`, `client/main.pmr`)
