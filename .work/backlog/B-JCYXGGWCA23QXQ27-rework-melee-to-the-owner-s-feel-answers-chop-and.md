@@ -27,3 +27,4 @@ The owner's answers on drive-calls/2026-12-20-melee-feel:
 - telegraph-fixes: revise fully
 Supersedes at its finalize D-3U5QR3BGKJDHHMYP (arrow-key guards) and D-WOWQJTKSWEBSLYAT (sides named from the target), both proposed; and B-FLYSVD3V4VUADDBX's three-key guard fallback goes with the arrow keys.
 Depends on the camera's free look (it aims by the view's pitch) and on the art branch for the bodies.
+- The owner on drive-calls/2026-12-20h-after-m1 (chop-thrust-weights): soldiers see the guard they face and, by a chance, strike the open side (read-guard); no per-weapon mix. Guard countermeasures are later (B below).

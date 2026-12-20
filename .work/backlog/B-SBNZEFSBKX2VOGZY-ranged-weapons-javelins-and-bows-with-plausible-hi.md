@@ -15,3 +15,4 @@ The owner wants ranged weapons next after M1 (sheet drive-calls/2026-12-20c): "t
 
 ## Notes
 Needs M1's netcode for aiming and hit judging (D-FGZVB444O5T66XOK) to carry projectiles.
+- M3 candidate: the owner left it out of M2 (drive-calls/2026-12-20h-after-m1, m2-scope).

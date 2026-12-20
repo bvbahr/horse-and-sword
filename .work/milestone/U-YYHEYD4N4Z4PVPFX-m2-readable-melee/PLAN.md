@@ -1,0 +1,17 @@
+# Plan
+
+## Steps
+The owner set M2's scope on drive-calls/2026-12-20h-after-m1: the art, the camera and the melee rework; charge, the orders menu, ranged weapons and guard countermeasures are M3 candidates. Slices are created as they start.
+
+| # | Slice | Purpose | Needs | Group |
+|---|---|---|---|---|
+| 1 | s-art-merge | origin/art-style-sketches merged into main: gritty_lowfi as the renderer, flat ground (relief_scale 0) while the sim is flat, M1's marks, telegraph and card drawn in it, render gate on gpc21 and turd1 (B-N5THL6FE6AJ4QXBA) | M1 closed | A |
+| 2 | s-free-look | free mouse look, first and third person, ground orders in both (B-KVL6L6OOC7KQ6LUW) | — | A |
+| 3 | s-banners-avatars | a banner per formation from the heraldry studies, avatars that look different | 1 | B |
+| 4 | s-blow-poses | wind-ups, chops, thrusts and raised shields drawn on the bodies, from the melee state the sim already keeps | 1 | B |
+| 5 | s-chop-thrust | melee content and rules to chop and thrust, 300 ms wind-up, aiming by the view's pitch, guards that drop, soldiers reading guards; bars and plates removed (B-JCYXGGWCA23QXQ27) | 2, 4 | C |
+| 6 | s-m2-gates | M0's and M1's gates on the new renderer and melee | 3, 5 | C |
+| 7 | s-playtest-2 | the owner's LAN playtest: reading and stopping blows | 6 | last |
+
+## Verification
+Criterion 1 by slices 1 and 6; 2 by 3; 3 by 2; 4 by 4 and 5; 5 by 6; 6 by 7.
