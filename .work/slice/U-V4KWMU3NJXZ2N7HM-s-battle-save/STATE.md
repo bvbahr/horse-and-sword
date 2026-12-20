@@ -1,5 +1,5 @@
 ---
-phase: execute
+phase: finalize
 parent: U-KS2HU2KWGHG3G3DG
 owner:
   - BR
@@ -70,17 +70,17 @@ Review round (same host):
      - [ ] process: …    → retrospective (change the process, or drop it)
 -->
 - B-Q73MKXEKZ36CDZQ6 and B-SC6LYDIAIAVD5UTK are done by this slice.
-- [ ] backlog: whether a resumed seat whose player does not return is held by the AI after `seat_silence_ms` (as now, the live rule) or stays frozen under the player's last orders is the owner's policy; a setting for it belongs beside B-T6DO2KRXIZWN4KRW.
-- [ ] backlog (low): after a resume, a joiner with no key can take a keyed seat whose player has not yet returned, once no unkeyed seat is free; the key then holds it no longer.
-- [ ] backlog: a save is renamed into place without an fsync of the file first, so a power cut can leave a renamed save with missing data.
-- [ ] backlog: on Windows the server catches Ctrl+C but not a console close or Ctrl+Break, so it does not save on those.
-- [ ] backlog: the dev loop's digest after a reload that mixes live and restart documents describes neither the old content nor the new.
-- [ ] backlog: the hosting's seat map is not in the content digest, so a save resumes under another seat map unless the seat count differs.
-- [ ] learning (friction, language): std cannot catch a signal; a 20-line C file through `#c_source` and `#link` did it (`server/c/signals.c`), so pomar's FFI is enough for SIGINT and SIGTERM.
-- [ ] learning (correctness, our design): a content digest that covers every setting makes an operator-only setting (how often a host saves) refuse the saves it tunes; such settings belong in the hosting record, which the digest leaves out.
-- [ ] learning (correctness, our design): the snapshot host's dead-agent rest positions are transport state a save leaves out, so the resumed room re-seeds them from the world; and the host's tick clock must start at the saved tick, or a resumed host never ticks.
-- [ ] learning (friction, language): a block taking a `*mut` parameter must be written `{ mut w => f(mut w) }`; `{ w => f(w) }` fails as read-only.
-- [ ] learning (correctness, our design): comparing the final save byte for byte, as `save:resume` does, is stronger than the per-tick digest, which skips the fallen (L-OPS23E2ZTBODPR3Z) and sees no formation or player state.
+- [x] backlog: whether a resumed seat whose player does not return is held by the AI after `seat_silence_ms` (as now, the live rule) or stays frozen under the player's last orders is the owner's policy; a setting for it belongs beside B-T6DO2KRXIZWN4KRW.
+- [x] backlog (low): after a resume, a joiner with no key can take a keyed seat whose player has not yet returned, once no unkeyed seat is free; the key then holds it no longer.
+- [x] backlog: a save is renamed into place without an fsync of the file first, so a power cut can leave a renamed save with missing data.
+- [x] backlog: on Windows the server catches Ctrl+C but not a console close or Ctrl+Break, so it does not save on those.
+- [x] backlog: the dev loop's digest after a reload that mixes live and restart documents describes neither the old content nor the new.
+- [x] backlog: the hosting's seat map is not in the content digest, so a save resumes under another seat map unless the seat count differs.
+- [x] learning (friction, language): std cannot catch a signal; a 20-line C file through `#c_source` and `#link` did it (`server/c/signals.c`), so pomar's FFI is enough for SIGINT and SIGTERM.
+- [x] learning (correctness, our design): a content digest that covers every setting makes an operator-only setting (how often a host saves) refuse the saves it tunes; such settings belong in the hosting record, which the digest leaves out.
+- [x] learning (correctness, our design): the snapshot host's dead-agent rest positions are transport state a save leaves out, so the resumed room re-seeds them from the world; and the host's tick clock must start at the saved tick, or a resumed host never ticks.
+- [x] learning (friction, language): a block taking a `*mut` parameter must be written `{ mut w => f(mut w) }`; `{ w => f(w) }` fails as read-only.
+- [x] learning (correctness, our design): comparing the final save byte for byte, as `save:resume` does, is stronger than the per-tick digest, which skips the fallen (L-OPS23E2ZTBODPR3Z) and sees no formation or player state.
 
 ## Log
 - 2026-12-20 initialized
@@ -88,3 +88,4 @@ Review round (same host):
 - 2026-12-20 smoke-resume without waitfor
 - 2026-12-20 review round: periodic and signal saves, awaited seats, resume smoke, layering fixes
 - 2026-12-20 save v5 and the host's part, the host's --save/--resume flags, and save:resume with the evidence above
+- 2026-12-20 phase execute → finalize
