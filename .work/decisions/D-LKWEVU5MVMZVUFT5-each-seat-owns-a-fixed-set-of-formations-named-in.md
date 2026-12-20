@@ -1,5 +1,6 @@
 ---
 status: accepted
+importance: structural
 date: 2026-12-20
 read_if:
   - you size a scenario, seat players or split troops between players

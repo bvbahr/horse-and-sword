@@ -34,32 +34,21 @@ By the end of M1, two or more players on separate machines join one battle. A pl
 - the mod-pack layout;
 - saves that move forward across versions;
 - determinism across platforms, which snapshots do not need;
-- play over the internet: port forwarding, NAT, a Windows client (B-665L75EVPCBA3PMO). The playtest is on a LAN, where slice 4's simulated link recreates M0's conditions; at a 200 ms round trip orders already miss their budget (D-HIF5COZLUTITDA4D).
+- play over the internet with a Windows client (B-665L75EVPCBA3PMO);
 
 ## Context & constraints
 The owner's calls, each a decision record:
-- melee is directional, every blow with a wind-up and a direction: D-FS6BUG4M7H6CJYBH;
+- melee is directional, every blow with a wind-up and a direction, resolved one way for avatars and agents: D-FS6BUG4M7H6CJYBH;
 - own melee is predicted by the client and rewound by the host, within 200 ms at p99: D-FGZVB444O5T66XOK;
-- each seat owns a fixed set of formations: D-LKWEVU5MVMZVUFT5;
+- each seat owns a fixed set of formations (the scenario has at least 8 a side): D-LKWEVU5MVMZVUFT5;
 - a fallen avatar keeps ordering, then takes over a soldier on foot: D-RB4TO5AOHJ4AFRBW.
 
-How directional melee works here:
-- A blow has a direction. The set of directions, and which block direction stops which blow, are content (default: four directions), rejected at load if bad. The player picks the direction during the wind-up; the input mapping is a feel matter.
-- The wind-up shows the direction to everyone (the telegraph); a block is a held stance with a direction. Today the sim has only a cooldown, no wind-up (content/battle/units.json).
-- Every melee blow in the sim, the agents', gets a wind-up and a direction: one rule for all, no special case for avatars. An agent picks a direction from content weights through the sim's RNG and reads an incoming blow's direction with a chance set in content. So the avatar's block means something against agents, and agents have a defence against the avatar.
-- Blocks are judged at the player's view tick. The defender sees the whole telegraph about 116 ms late (50 ms on the way down plus 66 ms of interpolation), and the block is judged against what they saw, so the 50 ms upload eats nothing from their window. That favours the player both ways, which hurts only human opponents; the game is co-op only (D-56PH74KVVMEHJP6V).
-- The own swing starts at once on the client, and the host rewinds its targets to the tick the player was drawing. Without that, in the 116 to 150 ms the view lags, a target on foot moves up to about 0.6 m and a horseman more than 1 m, against a reach of 1.1 to 1.7 m; waiting for the host takes about 233 ms (D-HIF5COZLUTITDA4D).
-- Build cost: each input carries the tick it was drawn at, the host's history grows facing, block stance and blow direction, and players' blows land in a second place beside `resolve`, a clean-code cost.
-- Budget: a blow's result shows within 200 ms at p99 under M0's link. With a wind-up of about 300 ms set in content, the result arrives as the blade lands. The number is a guide; the owner's play is the real test.
-
-Troops: the bench's west side is three formations of 1,000, 1,000 and 500 agents, which 8 seats cannot share, so M1 needs a scenario with at least 8 formations a side, and the gates run on it. With two players each holds about 312 agents and the AI runs the other 75 % of their side. An empty seat is "held by AI or frozen, as the host's settings say" (D-Y2CTB5SOQUWWXMAL).
-
-The new `late_ticks` check matters because every player shares a late tick, and the host's one thread already spends 4.11 ms on the sim and 2.89 ms on snapshots for 7 clients at p99 (s-net, an earlier deb19 run). Real-time UDP bots are built in slice 9.
+Today the sim has only a cooldown, no wind-up (content/battle/units.json). The wind-up must stay at least about 200 ms for a blow's result to arrive as the blade lands; its length is content, and the owner judges it. The sim has no random numbers today, so the draws of D-FS6BUG4M7H6CJYBH are pure functions of battle seed, tick and agent id. The new `late_ticks` check matters because every player shares a late tick, and the host's one thread already spends 4.11 ms on the sim and 2.89 ms on snapshots for 7 clients at p99 (s-net, an earlier deb19 run). Real-time UDP bots are built in slice 9.
 
 **Risks**
 - **Melee misses its budget.** *Trigger:* slice 1 measures more than 200 ms at p99. *Then:* the sheet carries both the numbers and the felt version, and the fallback is avatars out of melee at first.
-- **Per-agent melee state costs too much.** Directional melee gives each of 5,000 agents a wind-up and a direction. *Trigger:* slice 9's gates miss the sim's 8 ms. *Then:* trim the state (direction packed into the wind-up counter) or cut what agents read.
-- **Directional melee is unreadable or fiddly.** *Trigger:* the owner says so on slice 4's sheet (telegraph legibility, input mapping, the number of directions). *Then:* change the direction set in content, which is why it is content.
+- **Per-agent melee state costs too much.** Each of 5,000 agents gains a wind-up and a direction, and all of it goes into every snapshot. *Trigger:* slice 9 finds the sim over 8 ms at p99, snapshots over criterion 2's 3 Mbit/s a player, or the host's 2.89 ms on snapshots causing `late_ticks`. *Then:* trim the state or what agents read.
+- **Directional melee is unreadable or fiddly.** *Trigger:* the owner says so on slice 4's sheet (telegraph legibility, input mapping, the number of directions). *Then:* change the direction set in content.
 - **The crowd correction reads as lag** (B-BWNEQS5TR7ZCYDG4). *Trigger:* the owner says so on slice 4's sheet. *Then:* add a bigger separation model on the client, which costs client CPU.
 - **No second machine.** *Trigger:* slice 10 is ready and there is no second host on the LAN. *Then:* ask the owner; playing with a friend on Windows brings in the internet work and a GPU driver M0 did not prove (B-G44T4S34LIATDSAX).
 
