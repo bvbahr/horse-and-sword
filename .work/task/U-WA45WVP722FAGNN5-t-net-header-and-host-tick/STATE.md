@@ -1,5 +1,5 @@
 ---
-phase: execute
+phase: finalize
 parent: U-KS2HU2KWGHG3G3DG
 owner:
   - BR
@@ -46,8 +46,8 @@ The header's size is written in the encoder (core/net/snapshot.pmr), as `SNAPSHO
 - deb19, quiet (load 0.1-0.5), main 220c2a0 against dcc7ead interleaved twice: eight host cost p50 2.36 -> 2.42 ms, p99 2.77 -> 2.83 ms; five p50 1.13 -> 1.18 ms, p99 1.55 -> 1.58 ms. The 9.8 ms p99 on gpc21 was its load. The small real rise is the fight datagrams the bench now builds as the server does, so the figure is more honest, not slower serving.
 
 ## Harvest
-- [ ] backlog: the bench's header count leaves out the 1 B handshake prefix every served datagram carries (handshake::PREFIX_BYTES), so bench header share is a byte per datagram under the server's.
-- [ ] backlog: a smoke path for a decided battle's outcome datagram, a silent seat and fight datagrams over sockets.
+- [x] backlog: the bench's header count leaves out the 1 B handshake prefix every served datagram carries (handshake::PREFIX_BYTES), so bench header share is a byte per datagram under the server's.
+- [x] backlog: a smoke path for a decided battle's outcome datagram, a silent seat and fight datagrams over sockets.
 <!-- Candidates found along the way. Finalize promotes or drops every unchecked item:
      - [ ] decision: …   → record decision
      - [ ] learning: …   → record learning
@@ -62,3 +62,4 @@ The header's size is written in the encoder (core/net/snapshot.pmr), as `SNAPSHO
 - 2026-12-20 header_code owns the snapshot header's layout and sizes
 - 2026-12-20 Room's two tick halves are the one host tick; serve and bench:net both run them
 - 2026-12-20 review round: header count measured by `put`, layout test, fights first, read result type
+- 2026-12-20 phase execute → finalize
