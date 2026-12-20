@@ -28,6 +28,7 @@ Melee is directional with a wind-up (D-FS6BUG4M7H6CJYBH); the client receives ea
 ## Next
 <!-- The cursor of the unit being worked: what is about to happen, and for a held unit the reason first.
      Rewrite it freely. A unit with open children keeps none: its present is its children. -->
+Shots of a melee from the follow camera without the bars, posing cost after, the render gate on gpc21, smoke, net:hash, save:resume
 
 ## Evidence
 <!-- Proof against success_criteria: test runs, commits, measurements. -->
@@ -43,3 +44,4 @@ Melee is directional with a wind-up (D-FS6BUG4M7H6CJYBH); the client receives ea
 ## Log
 - 2026-12-20 initialized
 - 2026-12-20 phase initialize → execute
+- 2026-12-20 poses as content (content/render/poses.json, client/poses.pmr): rigs of limbs (arm, weapon on arm, shield) per body, wind-up, strike and guard turns per melee direction; blocks name their limb in bodies.json; the served melee state (blow, wound, time since landing, guard) drives them in client/pose.pmr; sword chops, spear and lance thrusts
