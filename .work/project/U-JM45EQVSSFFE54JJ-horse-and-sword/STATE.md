@@ -71,3 +71,4 @@ The owner's kickoff answers are recorded as decisions (`dp find`). The code and 
 - 2026-12-20 drive: M1 slice 7 (s-ai-side) merged and closed after one fix round (a player back from silence could not order); slice 4 merges next at handshake VERSION 4
 - 2026-12-20 drive: M1 slice 4 (s-melee-in-client) merged and closed after one fix round, handshake VERSION 4; the melee feel sheet goes to the owner; slice 8 (battle save) is next
 - 2026-12-20 drive: M1 slices 8 (s-battle-save) and 9 (s-m1-gates) started; the melee feel sheet is with the owner
+- 2026-12-20 drive: M1 slice 8 (s-battle-save) merged and closed after a fix round (save lost on a signal, absent seats frozen, resume untested) and a CI fix (smoke needed host-only waitfor); slice 9 is in its fix round
