@@ -43,7 +43,7 @@ None such is in the code today.
 
 ## Evidence
 - Real tree: toolchain/check-line-starts.sh exits 0. A scratch copy of core/ with a planted `- 1` line after a `let`, and a `&x` line after a plain statement, exits 123 naming core/campaign/rules.pmr:238 and :244; a `- fine` line inside a raw string, a `(` in a comment and the `&` call arguments of rules.pmr pass.
-- Pre-commit: the snapshot sits at a stable path per worktree (build/pre-commit/<hash of the worktree>), so mise's build folder is the same for every commit there; the folder count under /scratch/agent2/horse-and-sword is in the Log.
+- Pre-commit: the snapshot sits at a stable path per worktree (build/pre-commit/<hash of the worktree>), so mise's build folder is the same for every commit there; three commits through this hook left the folder count under /scratch/agent2/horse-and-sword at 67, 67, 67; the first added two (the pre-commit folder and this worktree's one build folder), the later ones none. Other sessions committing meanwhile were still on main's hook, whose absolute core.hooksPath this worktree also uses until the slice merges.
 
 ## Harvest
 <!-- Candidates found along the way. Finalize promotes or drops every unchecked item:
