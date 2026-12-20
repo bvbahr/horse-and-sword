@@ -1,5 +1,5 @@
 ---
-phase: execute
+phase: finalize
 parent: U-IHCBWQMH5KNNSSZY
 owner:
   - BR
@@ -57,10 +57,10 @@ The owner's look at the placeholder colours and the mark's size and height (scre
      - [ ] backlog: …    → record backlog
      - [ ] process: …    → retrospective (change the process, or drop it)
 -->
-- [ ] decision: who holds which seat rides in the snapshot header's lead datagram, not in a message of its own, so a client knows the players as soon as it knows the battle
-- [ ] backlog: owner call: at the closest zoom the own mark is above the top of the view; lower it there, or accept that over the shoulder the avatar needs no mark
-- [ ] backlog: draw the marks unlit, so a face turned from the sun does not read dark
-- [ ] learning: killing `xvfb-run` leaves its Xvfb running; kill the Xvfb too
+- [x] decision: who holds which seat rides in the snapshot header's lead datagram, not in a message of its own, so a client knows the players as soon as it knows the battle
+- [x] backlog: owner call: at the closest zoom the own mark is above the top of the view; lower it there, or accept that over the shoulder the avatar needs no mark
+- [x] backlog: draw the marks unlit, so a face turned from the sun does not read dark
+- [x] learning: killing `xvfb-run` leaves its Xvfb running; kill the Xvfb too
 
 ## Log
 - 2026-12-20 initialized
@@ -68,3 +68,4 @@ The owner's look at the placeholder colours and the mark's size and height (scre
 - 2026-12-20 the host names the seats players hold in every snapshot, and the client marks those avatars in their seat's colour
 - 2026-12-20 the mark is a cube rolled 45°, at least 3 % of the view's height, after screenshots near and far with two players
 - 2026-12-20 review fixes: the marks come from the views as they are taken, the seat counts derive from the battle content's, any number of colours at least the seats', the least share measured to the mark's centre
+- 2026-12-20 phase execute → finalize
