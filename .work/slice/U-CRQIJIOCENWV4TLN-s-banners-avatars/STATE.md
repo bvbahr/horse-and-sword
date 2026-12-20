@@ -47,13 +47,17 @@ From the owner's answers on drive-calls/2026-12-20g-playtest (look, marks) and d
 ## Next
 <!-- The cursor of the unit being worked: what is about to happen, and for a held unit the reason first.
      Rewrite it freely. A unit with open children keeps none: its present is its children. -->
-Main with the blow poses is merged in, and the captains pose their blows. Next: the closing checks, the shots again (with a melee shot of the captains and bearers) and the render gate. The owner's marker answers (2026-12-20m-art-markers) stand: marks.json colours toned down here; marker heights wait until after banners and bar removal.
+The review fixes and main's blow poses are in, checked, shot and gated: the shots go on a dert sheet for the owner's look calls. The owner's marker answers (2026-12-20m-art-markers) stand: marks.json colours toned down here; marker heights wait until after banners and bar removal.
 
 ## Evidence
 <!-- Proof against success_criteria: test runs, commits, measurements. -->
 - bb6bad5, c83935b: `mise run check` passes on each (pre-commit hook); at c83935b `mise run smoke`, `mise run net:hash`, `mise run save:resume` and `dp check` exit 0.
 - Shots (gpc21, SDL offscreen, client-release; a coop host with four joined seats) in /scratch/agent2/horse-and-sword/U-CRQIJIOCENWV4TLN/shots/: 01-04 the follow camera on a standard and along the line (each formation's banner reads at 30-70 m: field, division, both devices); 05-06 four seats' captains side by side (cloak and crest in the seat colour, a trim of their own); 07-09 the far camera (seat marks read; the standards are specks of 10-25 px there, enough for colour, not devices); 10 the marker colours before and after.
 - Render gate on gpc21, `mise run bench:gate -- render` at c83935b, second run (18:16, load1 1.0 to 2.0, GPU idle before each config): render-gate p50 0.81 / p99 2.14 ms, follow 1.86 / 4.23, full 2.36 / 3.77, crush 1.45 / 2.88, all within; render-tiered voided as noisy (p50 0.66 ms, variation 0.19). The first run (17:50) had another job on the GPU (79 %, 1.7 GiB at start) and voided render-tiered and render-gate as noisy, the rest within.
+
+- After the review fixes and the merge of main (95f620e, aad7011): `mise run check` passes on each (pre-commit hook); at aad7011 `mise run smoke`, `mise run net:hash` (4 threads agree), `mise run save:resume` (300 of 300 ticks agree) and `dp check` exit 0.
+- Shots retaken at aad7011 (same set, same names; the first set kept in shots/v1/): 01-04 and 08 from run n1, 05-07 and 09 from run n2; 11 and 11b from run n3, where three seats strike or hold guards: the captains raise and swing their weapons and turn their shields. The standard bearers have no fight rig, so they do not pose. The large pink shape at 31-39 s of the line runs is seat 1's mark right beside the camera, as in the first set.
+- Render gate on gpc21, `mise run bench:gate -- render` at aad7011 (19:54-20:16; load1 1.07 before, 1.14 after; GPU 0 %, 219 MiB, no compute apps before): render-gate p50 0.85 / p99 1.89 ms, follow 1.76 / 4.17, full 2.04 / 3.78, crush 1.47 / 2.74, all within; render-tiered voided as noisy (p50 0.59 ms, variation 0.23), as in the first set. nvidia-smi after showed 94 % GPU from a job that began after the gate's last config.
 
 ## Harvest
 <!-- Candidates found along the way. Finalize promotes or drops every unchecked item:
