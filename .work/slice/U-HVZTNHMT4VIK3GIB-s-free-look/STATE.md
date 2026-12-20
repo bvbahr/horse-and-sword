@@ -4,6 +4,7 @@ parent: U-YYHEYD4N4Z4PVPFX
 owner:
   - BR
   - claude
+awaiting: owner
 created: 2026-12-20
 success_criteria:
   - The mouse turns the view without a held button, in battle
@@ -39,9 +40,7 @@ From the owner's melee feel sheet (drive-calls/2026-12-20-melee-feel, telegraph-
 
 
 ## Next
-<!-- The cursor of the unit being worked: what is about to happen, and for a held unit the reason first.
-     Rewrite it freely. A unit with open children keeps none: its present is its children. -->
-Integration review of the fix round, then the owner's feel call on a real display: sensitivity, the orbit's pivot and start pitch, the far view's height and tilt, the point key (Left Alt), and the crosshair.
+Waits on the owner's feel call on a real display (sheet drive-calls/2026-12-20j-free-look). Then harvest and close.
 
 ## Evidence
 <!-- Proof against success_criteria: test runs, commits, measurements. -->
@@ -53,6 +52,7 @@ Integration review of the fix round, then the owner's feel call on a real displa
 - In first person the plate over the player's own soldier in a selected formation is not drawn either. The avatar's own fight marks stay: they stand 2.3–3.75 m up over a 1.62 m eye, above the view's top edge at level, so they do not clutter (shots-merged/shot-5.0s shows only the march flag near the eye); that they are out of sight in first person is the backlog item below.
 - The follow camera's scripted runs (render_gate_follow, ai_battle, render_gate_command, render_gate_look) now see from another place and draw the crosshair, so their shots and frame figures are not comparable with records made before this slice; the gate of record stands on a path camera and is unchanged.
 - `mise run check` passes; `mise run smoke` passes, with render_gate_look added to it.
+- Merged 4e0809e after an Opus review, one fix round and a verification. check (32 tests), smoke, net:hash and save:resume pass on merged main (gpc21:/scratch/agent2/horse-and-sword/U-HVZTNHMT4VIK3GIB/merged-checks.log). Real-mouse feel (criterion 1) needs the owner on a real display.
 
 ## Harvest
 <!-- Candidates found along the way. Finalize promotes or drops every unchecked item:
