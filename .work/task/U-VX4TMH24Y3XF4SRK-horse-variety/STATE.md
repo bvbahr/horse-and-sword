@@ -25,11 +25,15 @@ Out: battle sim unit roster or balance changes (`content/battle/`), player/forma
 `D-2LJ2I6WHLDORPTKO` fixes horses as 8 rigid parts (body, neck, head, tail, 4 legs) with gear worn on the blocks, and `D-IXVTAKKSGLMVXCRF` / `PILLARS.md` require all palette values in content rather than hardcoded shader literals. `L-65HNXYHG5XWE4SGE` and `L-2ZNWEEULIXXER4L7` require warp-coherent distance gating in `BLOCK_FRAG` so 5,000-agent `render_bench` and `gfx_bench_5k` frame times stay unregressed on `gpc21`.
 
 ## Next
-Build `client-release`, render offscreen `gritty_lowfi` study shots for `horse_variety` (plus a before/after cavalry comparison), run headless GPU benchmarks (`render_bench`, `gfx_bench_5k`, `horse_variety`) on `gpc21`, and publish the reviewed owner dert sheet.
+Publish reviewed owner sheet `/opt/coding/share/horse-and-sword/horse-variety/horse-variety.ask.json` and update `/opt/coding/share/horse-and-sword/visual-notebook/README.md` to move Horses from Open to Studying, then await owner calls.
 
 ## Evidence
-- `content/render/render.json`, `client/look.pmr`, `client/render.pmr`, `client/shaders.pmr`: 8 content-driven equine coats (`bay`, `chestnut`, `flaxen`, `seal_brown`, `black`, `dapple_grey`, `buckskin`, `roan`) with matched mane/point colours, lateral eyes, muzzles/nostrils, 4 facial marking families, local-leg socks/stockings, and dark/amber hooves; verified by `mise run check` (`171d535`).
-- `content/render/bodies.json`, `content/render/scenarios/horse_variety.json`, `content/render/cameras/horse_variety.json`, `client/scenario_test.pmr`: added 8-block mount and rider tier bodies (`pasture_horse`, `pack_horse`, `courser_light`, `light_rider` -> `light_horseman`, `palfrey_saddle`, `noble_rider` -> `mounted_noble`, `destrier_mail` -> `man_at_arms_horse`, and refined caparisoned `horse`) plus 8-keyframe `horse_variety` study scenario and unit tests.
+- `content/render/render.json`, `client/look.pmr`, `client/render.pmr`, `client/shaders.pmr`: 8 content-driven equine coats (`bay`, `chestnut`, `flaxen`, `seal_brown`, `black`, `dapple_grey`, `buckskin`, `roan`) with matched mane/point colours, lateral eyes with sky catchlight, velvety muzzles/nostrils, 4 facial marking families (`star`, `star+stripe`, `broad blaze`, `star+snip`), local-leg socks/stockings (`local_pos.y + 0.5`), and dark/amber hooves; verified by `mise run check` (`171d535`).
+- `content/render/bodies.json`, `content/render/scenarios/horse_variety.json`, `content/render/cameras/horse_variety.json`, `client/scenario_test.pmr`: 8-block mount and rider tier bodies (`pasture_horse`, `pack_horse`, `courser_light` + `light_rider` -> `light_horseman`, `palfrey_saddle` + `noble_rider` -> `mounted_noble`, `destrier_mail` -> `man_at_arms_horse`, and refined caparisoned `horse`) plus 8-keyframe `horse_variety` showcase scenario and unit tests (`148f5dd`).
+- Headless GPU benchmarks on `gpc21` (RTX 3080 Ti, `1920x1080`, 4x MSAA, `gritty_lowfi`, `detail tiered`):
+  - `render_bench` (5,000 agents): `1.01 / 1.77 ms` p50/p99 (`986 / 566 fps`, gpu `0.86 / 1.38 ms`) vs `main` `1.01 / 1.78 ms` (gpu `0.85 / 1.38 ms`); whole army `0.69 / 1.25 ms` (gpu `0.83 / 1.10 ms`) vs `main` `0.68 / 1.15 ms` (gpu `0.82 / 1.10 ms`) — unregressed.
+  - `gfx_bench_5k` (5,000 agents): whole army `0.62 / 1.20 ms` (gpu `0.65 / 0.66 ms`) vs `main` `0.62 / 1.19 ms` (gpu `0.64 / 0.66 ms`); every frame `1.80 / 3.29 ms` (`555 / 304 fps`, gpu `1.63 / 2.44 ms`).
+  - `horse_variety` (87 agents, 1,713 blocks): `0.59 / 0.96 ms` p50/p99 (`1,707 / 1,043 fps`, gpu `0.56 / 0.67 ms`).
 
 ## Harvest
 <!-- Candidates found along the way. Finalize promotes or drops every unchecked item:
@@ -38,9 +42,11 @@ Build `client-release`, render offscreen `gritty_lowfi` study shots for `horse_v
      - [ ] backlog: …    → record backlog
      - [ ] process: …    → retrospective (change the process, or drop it)
 -->
+- [ ] learning: Swinging articulated limb markings in `BLOCK_FRAG` must sample `local_pos.y + 0.5` rather than world `rel_y` (`world.y - v_ground_y`), otherwise socks, boots, and hooves slide up and down the limb over the gait cycle.
 
 ## Log
 - 2026-12-20 initialized
 - 2026-12-20 phase initialize → execute
 - 2026-12-20 added content-driven equine coat palette and procedural Surface.Horse markings, eyes, muzzles, socks, and hooves
 - 2026-12-20 authored mount and barding tier bodies, horse_variety showcase scenario, camera path, and tests
+- 2026-12-20 refined lateral eye and forehead star placement, formatted JSON content tables, rendered gritty_lowfi study shots, and verified 5k GPU benchmarks on gpc21
