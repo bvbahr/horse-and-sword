@@ -49,9 +49,11 @@ For M1 slice 4 (s-melee-in-client), from s-melee-probe (U-WDUVTI55U5M7NN5V) and 
 ## Next
 <!-- The cursor of the unit being worked: what is about to happen, and for a held unit the reason first.
      Rewrite it freely. A unit with open children keeps none: its present is its children. -->
+Built: the held guard and one way of resolving blows on the shared tick. Next: the save (v4), the snapshot codec, the host's judge in core/net, the client.
 
 ## Evidence
 <!-- Proof against success_criteria: test runs, commits, measurements. -->
+- Shared tick, 1 and 4 threads (gpc21, release, crush 600 ticks; hashes only): main `0x92deac97855cdd2b` at both, 3079 alive; this branch `0xec6f6a2f22e7343a` at both, 3534 alive. `core/battle/runner_test.pmr` runs crush_1k with an avatar for 240 ticks on one thread and on four and compares every tick's digest.
 
 ## Harvest
 <!-- Candidates found along the way. Finalize promotes or drops every unchecked item:
@@ -60,7 +62,11 @@ For M1 slice 4 (s-melee-in-client), from s-melee-probe (U-WDUVTI55U5M7NN5V) and 
      - [ ] backlog: …    → record backlog
      - [ ] process: …    → retrospective (change the process, or drop it)
 -->
+- [ ] decision: every fighter holds a guard (`world.guard`, -1 for none) until it turns it. An agent turns it by a read drawn when a blow lands on it (`melee::defend`, at the landing tick, for an agent's blow in `resolve` and for an avatar's in the host's judge), to the guard that answers that blow, and keeps it after; an avatar's is its player's. A blow is judged against the guard its victim holds, read or not, so the read chance is no longer the block chance: an agent that misses the read still stops a blow its held guard answers. Why: one way for avatar and agent blows, a guard the client can show, and a block that does not depend on who struck. On crush, 600 ticks: 3534 of 5000 alive against main's 3079.
+- [ ] decision: a blow in its wind-up stays aimed at the target it began on, and falls on no one if that target has fallen or left reach (`sim::seek`), so a telegraph never shows one target and hits another.
+- [ ] backlog: B-YCYS5JH3ODFVWBE2 is done here: `resolve` lands blows at avatars against their guard unless `world.host_judges`, so the threaded runner and `session::step` run one tick; `session::hurt_avatars` is gone.
 
 ## Log
 - 2026-12-20 initialized
 - 2026-12-20 phase initialize → execute
+- 2026-12-20 the held guard per agent, a wind-up's committed target, and one tick for both runners
