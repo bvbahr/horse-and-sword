@@ -30,6 +30,7 @@ Coder running.
 
 ## Evidence
 <!-- Proof against success_criteria: test runs, commits, measurements. -->
+- D-4RELTDOUQEOXWSWY: names battle_tour as the march path, says it only reports, and that crush_close also drives crush_1k (the laptop check); content/bench/benches.json render-gate now has `gates: []` and bench/runner/config.pmr#read_gates accepts none (a bench without gates reports and is never over); render-gate-tiered/follow/full keep their bars (B-WJT5OYMVPWV72KF4 calls follow an extra periodic gate); dry-run of mise run bench:gate loads the config
 
 ## Harvest
 <!-- Candidates found along the way. Finalize promotes or drops every unchecked item:
