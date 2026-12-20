@@ -35,7 +35,7 @@ Render Round 2 `gritty_lowfi` study shots (neck-girth before/after, prominent En
 - Headless GPU benchmarks on `gpc21` (RTX 3080 Ti, `1920x1080`, 4x MSAA, `gritty_lowfi`, Round 2 at `615dba3+` after merging `origin/main` `86a0498`):
   - `render_bench` (5,000 agents, `tiered`): `1.01 / 3.84 ms` p50/p99 (`994 / 260 fps`, gpu `1.05 / 1.88 ms`), whole army `0.95 / 2.11 ms` (`1,055 / 473 fps`, gpu `1.02 / 1.10 ms`); `full`: `5.51 / 11.44 ms` (gpu `4.01 / 4.33 ms`) — unregressed.
   - `gfx_bench_5k` (5,000 agents, `tiered`): `1.63 / 6.75 ms` p50/p99 (`613 / 148 fps`, gpu `1.86 / 2.66 ms`), whole army `0.63 / 1.24 ms` (`1,596 / 809 fps`, gpu `0.67 / 0.72 ms`); `full`: `4.44 / 11.63 ms` (gpu `3.46 / 3.99 ms`).
-  - `horse_variety` (112 agents, up to 2,508 blocks including Sarmatian, Cataphract, and English squadrons): `0.86 / 3.72 ms` p50/p99 (`1,157 / 269 fps`, gpu `0.83 / 1.02 ms`).
+  - `horse_variety` (113 agents, up to 2,515 blocks including Sarmatian, Cataphract, and English squadrons): `0.86 / 3.72 ms` p50/p99 (`1,157 / 269 fps`, gpu `0.83 / 1.02 ms`).
 
 ## Harvest
 <!-- Candidates found along the way. Finalize promotes or drops every unchecked item:
