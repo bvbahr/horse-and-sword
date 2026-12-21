@@ -1,5 +1,5 @@
 ---
-phase: execute
+phase: finalize
 parent: U-JM45EQVSSFFE54JJ
 owner:
   - BR
@@ -50,7 +50,7 @@ Origin: ui-layout-spike.ask.json (typography-next = ab-proportional-vs-bitmap; o
 
 
 ## Next
-Move `U-2F4IOLUIUV7B5M77` to `finalize`, harvest the typography decision and TrueType atlas learning, close the unit, sync with `origin/main`, run full checks + smoke, and open the PR.
+All harvest records captured (`D-QF5KGG7CD4KFXE6X`, `L-HKBIA6FK5DKUO7ZJ`); ready to close `U-2F4IOLUIUV7B5M77`.
 
 ## Evidence
 - Evaluated five UI typography candidates (`bitmap_5x8`, original crisp `8x14` proportional bitmap, `IntelOneMono` V1.5.0, `PTSans`, and `PTSerif`) across `battle_hud`, `settlement`, and `roster` at `1920x1080`, `1280x720`, and `800x600` (60 WebP renders including 15 crisp 2x nearest-zoomed crops) on `dert` review sheet `http://10.11.1.21:8766/_/s/psf5fdhqc7` (shelf commit `4e08b6f`).
@@ -71,8 +71,8 @@ Move `U-2F4IOLUIUV7B5M77` to `finalize`, harvest the typography decision and Tru
      - [ ] backlog: …    → record backlog
      - [ ] process: …    → retrospective (change the process, or drop it)
 -->
-- [ ] decision: UI primary typography, rasterizer/atlas architecture (`vendor/stb/truetype` vs pixel bitmap), baseline/kerning, and UTF-8 non-ASCII fallback (pending owner selection on `ui-font-ab.ask.json`)
-- [ ] learning: Check TTF space advance (`>= 0.23 em`), lining tabular figures, and `align_to_integer = 0` subpixel-X placement when evaluating UI TrueType candidates in oversampled `stb_truetype` atlases
+- [x] decision: UI primary typography, rasterizer/atlas architecture (`vendor/stb/truetype` vs pixel bitmap), baseline/kerning, and UTF-8 non-ASCII fallback → recorded in `D-QF5KGG7CD4KFXE6X`
+- [x] learning: Check TTF space advance (`>= 0.23 em`), lining tabular figures, and `align_to_integer = 0` subpixel-X placement when evaluating UI TrueType candidates in oversampled `stb_truetype` atlases → recorded in `L-HKBIA6FK5DKUO7ZJ`
 
 ## Log
 - 2026-12-20 initialized
@@ -83,3 +83,6 @@ Move `U-2F4IOLUIUV7B5M77` to `finalize`, harvest the typography decision and Tru
 - 2026-12-20 visual inspection polish: swapped `AlegreyaSans` for `PTSans` (healthy word spacing + tabular lining digits), enabled subpixel-X positioning for 2x1 oversampled TrueType, and cleared `800x600` compact Settlement tooltip gap
 - 2026-12-20 ran RTX 3080 Ti GL pixel-identity check (`max_rgb_diff = 0` at Frame 0 & 30), matched 300-frame benchmarks, `mise run smoke` (pass), and published `dert` A/B review sheet (`http://10.11.1.21:8766/_/s/psf5fdhqc7`)
 - 2026-12-21 owner selected `pt_sans` (`looks_good`, `ship_winner_drop_rest`) on `ui-font-ab.ask.json`; locked in `PT Sans` as default UI font, removed unchosen study fonts and dead bitmap_8x14 code, updated tests, verified `mise run check` and default GPU offscreen render
+- 2026-12-21 phase execute → finalize
+- 2026-12-21 harvested `D-QF5KGG7CD4KFXE6X` (structural decision) and `L-HKBIA6FK5DKUO7ZJ` (learning)
+- 2026-12-21 phase execute → finalize
