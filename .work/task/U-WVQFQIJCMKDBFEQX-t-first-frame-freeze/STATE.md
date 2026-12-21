@@ -27,7 +27,7 @@ The freeze was on turd1 (Mesa 25.0.7, Iris Xe), which only the owner can run. It
 
 
 ## Next
-Hold: a cold start on turd1: pull main, run mise run run:join, close the window, and send the "drew a warm-up frame" and "longest frame" lines
+Hold: the owner's run on turd1 with main on both machines: join, play past the clash, close the window, send both reports (the warm-up and longest frame lines settle this unit; the snapshot wait and starvation lines show what packing did)
 
 ## Evidence
 <!-- Proof against success_criteria: test runs, commits, measurements. -->

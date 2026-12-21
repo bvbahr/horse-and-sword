@@ -6,17 +6,23 @@ import "./fixture"
 import "./header_code"
 import "./predict"
 
-// The header of a datagram of tick `tick` about blocks `first` to `first + count`, a delta from `age` ticks back (0: none).
-fn header(allocator: *mut mem::Allocator, tick: int, age: int, first: int, count: int) -> Array[u8] {
+// A datagram of tick `tick` begun for `count` blocks, the first of them `first` and a delta from `age` ticks back (0:
+// none), up to where that block's agents go.
+fn begun(allocator: *mut mem::Allocator, tick: int, age: int, first: int, count: int) -> bits::BitWriter {
     let mut out = Array[u8].with_cap(mut allocator, 64)
-    let _ = header_code::put(&mut out, mut allocator, &header_code::Header(order_ack = 0, input_ack = 0, tick = tick, age = age, first = first, count = count, avatar = none, players = none))
-    return out
+    let _ = header_code::put(&mut out, mut allocator, &header_code::Header(order_ack = 0, input_ack = 0, tick = tick, count = count, avatar = none, players = none))
+    let mut writer = bits::BitWriter(out)
+    agent_code::put_tag(&mut writer, mut allocator, none, agent_code::Tag(block = first, age = age))
+    return writer
 }
 
 // A datagram of tick `tick` that states blocks `first` to `first + count` in full, every agent at `x` steps.
 fn absolute(allocator: *mut mem::Allocator, client: *Client, tick: int, first: int, count: int, x: int) -> Array[u8] {
-    let mut writer = bits::BitWriter(header(mut allocator, tick, 0, first, count))
+    let mut writer = begun(mut allocator, tick, 0, first, count)
     for block in first..first + count {
+        if block > first {
+            agent_code::put_tag(&mut writer, mut allocator, some(agent_code::Tag(block = block - 1, age = 0)), agent_code::Tag(block = block, age = 0))
+        }
         for _ in first_agent(&client.history, block)..last_agent(&client.history, block) {
             mut writer.put(mut allocator, u64(x), 16)
             mut writer.put(mut allocator,   0, 16)
@@ -138,7 +144,7 @@ fn one_changed(rng: *mut rand::Rng, whole: []u8, mut buf: []mut u8) -> int {
     return whole.len()
 }
 
-// `head` into `buf` and a body of random bytes after it; how many.
+// `head` into `buf` and random bytes after it; how many.
 fn random_body(rng: *mut rand::Rng, head: []u8, mut buf: []mut u8) -> int {
     for at in 0..head.len() {
         set buf[at] = head[at]
@@ -168,7 +174,8 @@ fn random_body(rng: *mut rand::Rng, head: []u8, mut buf: []mut u8) -> int {
         let blocks = 1 + mut rng.intn(10)
         let first  = mut rng.intn(11 - blocks)
         let whole  = absolute(&mut temporary, &client, tick + 1, first, blocks, mut rng.intn(65536))
-        let head   = header(&mut temporary, tick + 1, 1, first, blocks)
+        let mut delta = begun(&mut temporary, tick + 1, 1, first, blocks)
+        let head   = mut delta.finish(&mut temporary)
         let kind   = mut rng.intn(4)
         let length = if kind == {
             0    => random_bytes(&mut rng, mut buf.slice(0, buf.len()))
@@ -214,4 +221,87 @@ fn random_body(rng: *mut rand::Rng, head: []u8, mut buf: []mut u8) -> int {
             }
         }
     }
+}
+
+// What `host` sends its one player of `w` at tick `w.tick`.
+fn snapshot_of(host: *mut Host, allocator: *mut mem::Allocator, w: *world::World) -> Array[Array[u8]] {
+    mut host.capture(w)
+    let mut sent = Array[Array[u8]].with_cap(mut allocator, 8)
+    mut host.send(mut allocator, w, 0, 0, header_code::NO_PLAYERS, 0, 0, &mut sent)
+    return sent
+}
+
+// Blocks with different baselines and blocks apart from one another share datagrams, which the client reads as the
+// host holds them; a lost datagram costs the blocks it carried and no others; and one that is cut short, has bytes
+// left over or names a baseline the client lacks is refused whole.
+#alloc fn test_blocks_of_any_baseline_share_datagrams_each_costing_only_its_own() {
+    let mut arena     = #alloc mem::Arena.create(16 * mem::MB)
+    let mut allocator = mut arena.allocator()
+    let net = {
+        let mut tuned = fixture::shipped_tuning(&mut allocator, 2, 8)
+        set tuned.snapshot.near_radius_m = 0.0
+        set tuned.snapshot.far_every     = 1
+        set tuned.wire.datagram_bytes    = 90
+        tuned
+    }
+    let hosting = content::Hosting.load(&mut allocator, "core/net/testdata", "core/net/testdata/battle", "tiny") orelse panic("the tiny hosting is refused")
+    let mut w = world::World.spawn(&mut allocator, &hosting.battle)
+    set w.tick = 10
+    let mut client = Client.make(&mut allocator, &net, w.count, w.tuning.tick_hz)
+    let mut losing = Client.make(&mut allocator, &net, w.count, w.tuning.tick_hz)
+    let served = {
+        let mut serving = Host.make(&mut allocator, &w, &net, 1)
+        for bytes in snapshot_of(&mut serving, &mut allocator, &w) {
+            assert(mut client.receive(&mut allocator, bytes.slice(0, bytes.len())) != none, "a datagram of tick 10 is taken")
+            mut losing.receive(&mut allocator, bytes.slice(0, bytes.len()))
+        }
+        // Half of the blocks are confirmed, and every other one is sent with the avatar's: two baselines, and gaps.
+        for block in [0, 1, 4, 5] {
+            mut serving.acknowledge(0, [uplink::Ack(tick = 10, first_block = block, blocks = 1)])
+        }
+        set serving.cfg.far_every = 2
+        set w.tick                = 13
+        for agent in 0..w.count {
+            set w.x[agent] = w.x[agent] + 1.0
+        }
+        let sent = snapshot_of(&mut serving, &mut allocator, &w)
+        struct(host = serving, sent = sent)
+    }
+    let sent = &served.sent
+    assert(sent.len() == 2, "5 blocks of two baselines take ${sent.len()} datagrams")
+
+    let lead    = sent[0].slice(0, sent[0].len())
+    let lacking = {
+        let mut fresh = Client.make(&mut allocator, &net, w.count, w.tuning.tick_hz)
+        assert(mut fresh.receive(&mut allocator, lead) == none, "a datagram with a baseline the client lacks is refused")
+        fresh
+    }
+    let longer = {
+        let mut bytes = Array[u8].with_cap(&mut allocator, lead.len() + 1)
+        mut bytes.extend(&mut allocator, lead)
+        mut bytes.push(&mut allocator, 0)
+        bytes
+    }
+    assert(mut client.receive(&mut allocator, longer.slice(0, longer.len())) == none, "a datagram with a byte left over is refused")
+    assert(mut client.receive(&mut allocator, lead.slice(0, lead.len() - 1)) == none, "a datagram cut short is refused")
+    assert(lacking.unusable == 1, "the missing baseline is counted")
+    for block in 0..client.blocks() {
+        assert(not client.holds_block(13, block), "a refused datagram left block ${block} of tick 13")
+        assert(not lacking.holds_block(13, block), "a refused datagram left block ${block} of tick 13 with a client that held nothing")
+    }
+
+    let last    = &sent[sent.len() - 1]
+    let arrival = mut losing.receive(&mut allocator, last.slice(0, last.len())) orelse panic("the second datagram is refused without the first")
+    for block in 0..losing.blocks() {
+        assert(losing.holds_block(13, block) == arrival.blocks.contains(block), "with the first datagram lost, block ${block} is held: ${losing.holds_block(13, block)}")
+    }
+    let kept = arrival.blocks.len()
+
+    let mut taken = 0
+    for bytes in sent {
+        let landed = mut client.receive(&mut allocator, bytes.slice(0, bytes.len())) orelse panic("a datagram of tick 13 is refused")
+        assert(client.differing(&served.host, 13, landed.blocks) == 0, "the client holds its blocks as the host does")
+        set taken += landed.blocks.len()
+    }
+    assert(taken == 5 and kept < taken, "${taken} blocks arrived of the 5 due, ${kept} of them in the second datagram")
 }

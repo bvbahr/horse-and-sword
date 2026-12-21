@@ -14,3 +14,4 @@ TODO: the need or problem, and who has it.
 
 ## Notes
 SO_RCVBUF and SO_SNDBUF are the system's defaults, wire.datagram_bytes has no MTU-safe ceiling, and the host report counts sends the socket dropped as sent (udp-hardening's review B5). Found in U-XQ27E345DQWXPVL2.
+- Weighs more since U-YVMVIS7AAPZB6MBU: snapshot datagrams are now normally filled towards wire.datagram_bytes.
