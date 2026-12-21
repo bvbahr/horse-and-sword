@@ -34,6 +34,7 @@ import "./avatars"
 import "./battle_view"
 import "./command"
 import "./controls"
+import "./felt"
 import "./marks"
 import "./pose"
 import "./results"
@@ -49,14 +50,15 @@ let INPUTS_KEPT = 64
 
 // Who an agent is, which never changes in a battle.
 struct Member {
-    formation: int,
-    unit:      int,   // index into the battle's units
-    side:      int,   // which of the sides the renderer paints
-    banner:    int,   // which of banners::Banners.banners its formation's standard shows
-    standing:  int,   // which of bodies::Bodies.kinds it is drawn as alive
-    bearer:    int,   // as its formation's standard bearer
-    avatar:    int,   // as a player's avatar
-    fallen:    int,   // and dead
+    formation:   int,
+    unit:        int,   // index into the battle's units
+    battle_side: int,   // which of the battle's sides (0 or 1) this agent fights for
+    side:        int,   // which of the sides the renderer paints
+    banner:      int,   // which of banners::Banners.banners its formation's standard shows
+    standing:    int,   // which of bodies::Bodies.kinds it is drawn as alive
+    bearer:      int,   // as its formation's standard bearer
+    avatar:      int,   // as a player's avatar
+    fallen:      int,   // and dead
 }
 
 // The host's word on a blow, which shows for a while from the tick `from` of the view on: a verdict on one of the
@@ -84,17 +86,31 @@ pub struct Fought {
 // What the client keeps of an agent from frame to frame, for its gait, its heading and its blows. A blow's landing is
 // kept since the snapshots stop saying it once it has landed, while the body still strikes it.
 struct Motion {
-    heading:     f32,
-    travelled_m: f32,
-    placed:      bool,   // whether it has been drawn, at (x, z)
-    standing:    bool,   // as last drawn
-    x:           f32,
-    z:           f32,
-    blow:        int,    // the kind of its newest blow, -1 before the first
-    lands:       f64,    // the tick that blow lands at
-    cocked_at:   f64,    // the tick it was first seen holding a blow drawn back, -1 while it holds none
-    drawn:       f32,    // how far the blow it let go was wound as it was let go, which that blow's wind-up goes on from
-    floor:       f32,    // the same, for the blow it winds up
+    heading:      f32,
+    travelled_m:  f32,
+    placed:       bool,   // whether it has been drawn, at (x, z)
+    standing:     bool,   // as last drawn
+    health_share: f32,    // health share [0, 1] as last seen in snapshots
+    x:            f32,
+    z:            f32,
+    blow:         int,    // the kind of its newest blow, -1 before the first
+    lands:        f64,    // the tick that blow lands at
+    cocked_at:    f64,    // the tick it was first seen holding a blow drawn back, -1 while it holds none
+    drawn:        f32,    // how far the blow it let go was wound as it was let go, which that blow's wind-up goes on from
+    floor:        f32,    // the same, for the blow it winds up
+}
+
+// One side's live force tally as seen by the client.
+pub struct SideForce {
+    pub standing:   int,
+    pub power_sum:  f32,
+    pub paint_side: int,   // index into sides.json for heraldic colour lookup
+}
+
+// Both sides' live force tallies from the player's point of view (ally on left, enemy on right).
+pub struct ForceSnapshot {
+    pub ally:  SideForce,
+    pub enemy: SideForce,
 }
 
 // The host refused the join; `why` says in what it gave.
@@ -130,6 +146,8 @@ pub own struct Served {
     centre_z:        f32,
     turn_above_mps:  f32,
     units:           Array[battle_content::UnitKind],
+    unit_power:      Array[f32],
+    side_paint:      [2]int,
     rules:           battle_melee::Rules,
     shown:           Array[int],                // the agent of each view the last frame wrote
     roster:          Array[Member],
@@ -163,6 +181,11 @@ pub own struct Served {
     pending_tick:    int,                       // the snapshot whose datagrams are being decoded
     pending_ns:      u64,
     pub decode_ns:   histogram::Histogram,      // per snapshot, the decoding of all its datagrams and of any dropped after it; empty when not measured
+    pub felt:        felt::Felt,                // what the frames, the arrivals and the host's word on the avatar were like, for a report
+    frame_s:         f64,                       // the length of the frame being taken in, which the datagrams it reads have waited
+    rate_hz:         int,                       // the snapshots a second, which the host sends at the ticks the snapshot model says
+    complete:        bool,                      // whether a frame has placed every agent yet
+    lead_seen:       bool,                      // whether the datagram that says what became of the avatar has come for the snapshot being taken in
     // the views the last frame wrote of the standing avatars players hold, the first held_shown of them
     held_at:    [header_code::SEATS_MOST]int,
     held_shown: int,
@@ -172,7 +195,8 @@ pub own struct Served {
 // `painted` says, whose formations fly the banners `flown` names, whose units are drawn as `drawn` says, and whose
 // players' avatars are painted as `dressed` says. `key` is the player's lasting key from an earlier join,
 // or 0 for none, and the host's answer may hand another. The seat, the agent the player steers and the battle's cast
-// come from the host's answer. `measure` keeps the spread of what taking in snapshots costs, for a report.
+// come from the host's answer. `measure` keeps the spread of what taking in snapshots costs, for a report, and `played`
+// what the battle felt like to the player.
 pub fn Served.join(
     allocator: *mut mem::Allocator,
     host:      udp::Peer,
@@ -185,6 +209,7 @@ pub fn Served.join(
     drawn:     *units::Units,
     dressed:   *avatars::Avatars,
     measure:   bool,
+    played:    bool,
 ) -> own Served | JoinError {
     // a host on the loopback is reached from it, any other from whichever address the system routes to it by
     let own socket = udp::Socket.open(mut allocator, if host.address == udp::LOOPBACK {
@@ -201,6 +226,20 @@ pub fn Served.join(
         udp::close(own socket)
         return err
     }
+    let tick_hz    = accepted.roster.tick_hz
+    let unit_power = {
+        let mut powers = Array[f32].with_cap(mut allocator, battle.units.len())
+        for unit in battle.units {
+            let cooldown_s = f32(max(unit.cooldown_ticks, 1)) / f32(max(tick_hz, 1))
+            let dps        = unit.damage / cooldown_s
+            mut powers.push(mut allocator, sqrt(max(unit.health * dps, 0.0)))
+        }
+        powers
+    }
+    let mut side_paint = [2]int(fill = 0)
+    for side_idx in 0..min(painted.len(), 2) {
+        set side_paint[side_idx] = painted[side_idx]
+    }
     let mut members                = Array[Member].with_cap(mut allocator, named)
     let mut motion                 = Array[Motion].with_cap(mut allocator, named)
     let mut seat_of                = Array[int].with_cap(mut allocator, named)
@@ -210,6 +249,9 @@ pub fn Served.join(
     for index, formation in accepted.roster.formations {
         let dress   = drawn.dress[formation.unit]
         let heading = facing(formation.dir_x, formation.dir_y)
+        if formation.side >= 0 and formation.side < 2 {
+            set side_paint[formation.side] = painted[formation.side]
+        }
         for _ in 0..formation.count {
             if members.len() == accepted.agent {
                 set own_unit          = formation.unit
@@ -217,20 +259,20 @@ pub fn Served.join(
                 set own_agent_heading = heading
             }
             mut members.push(mut allocator, Member(
-                formation = index,
-                unit      = formation.unit,
-                side      = painted[formation.side],
-                banner    = flown[index],
-                standing  = dress.standing,
-                bearer    = dress.bearer,
-                avatar    = dress.avatar,
-                fallen    = dress.fallen,
+                formation   = index,
+                unit        = formation.unit,
+                battle_side = formation.side,
+                side        = painted[formation.side],
+                banner      = flown[index],
+                standing    = dress.standing,
+                bearer      = dress.bearer,
+                avatar      = dress.avatar,
+                fallen      = dress.fallen,
             ))
-            mut motion.push(mut allocator, Motion(heading = heading, travelled_m = 0.0, placed = false, standing = true, x = 0.0, z = 0.0, blow = -1, lands = 0.0, cocked_at = -1.0, drawn = 0.0, floor = 0.0))
+            mut motion.push(mut allocator, Motion(heading = heading, travelled_m = 0.0, placed = false, standing = true, health_share = 1.0, x = 0.0, z = 0.0, blow = -1, lands = 0.0, cocked_at = -1.0, drawn = 0.0, floor = 0.0))
             mut seat_of.push(mut allocator, -1)
         }
     }
-    let tick_hz   = accepted.roster.tick_hz
     let predictor = predict::Predictor.make(
         mut allocator,
         battle.units[own_unit],
@@ -255,6 +297,8 @@ pub fn Served.join(
         centre_z        = accepted.roster.height * 0.5,
         turn_above_mps  = drawn.turn_above_mps,
         units           = battle.units,
+        unit_power      = unit_power,
+        side_paint      = side_paint,
         rules           = battle.melee,
         shown           = Array[int].with_len(mut allocator, named),
         roster          = members,
@@ -301,6 +345,19 @@ pub fn Served.join(
         pending_tick  = 0,
         pending_ns    = 0,
         decode_ns     = histogram::Histogram.make(mut allocator, measure),
+        felt          = felt::Felt.make(mut allocator, felt::Limits(
+            extrapolation_s = f64(net.snapshot.extrapolation_ms) / 1000.0,
+            snap_m          = net.budgets.snap_m,
+            cap_m           = net.avatar.correction_cap_m,
+            stall_s         = f64(net.budgets.stall_ms) / 1000.0,
+            tick_s          = 1.0 / f64(tick_hz),
+            backlog_ticks   = net.avatar.input_backlog_ticks,
+            cadence_s       = 1.0 / f64(net.snapshot.rate_hz),
+        ), played),
+        frame_s   = 0.0,
+        rate_hz   = net.snapshot.rate_hz,
+        complete  = false,
+        lead_seen = true,
     )
     return own served
 }
@@ -399,6 +456,42 @@ pub fn agents(served: *Served) -> int {
     return served.roster.len()
 }
 
+// Live per-side force totals (standing headcount and unit-derived combat power) from the player's point of view
+// (own side vs enemy side).
+pub fn forces(served: *Served) -> ForceSnapshot {
+    let own_idx   = clamp(served.side, 0, 1)
+    let enemy_idx = 1 - own_idx
+    let mut own_standing     = 0
+    let mut enemy_standing   = 0
+    let mut own_power: f32   = 0.0
+    let mut enemy_power: f32 = 0.0
+    for agent_idx, member in served.roster {
+        let state = served.motion[agent_idx]
+        if not state.standing then continue
+        let share = clamp(state.health_share, 0.0, 1.0)
+        let power = served.unit_power[member.unit] * share
+        if member.battle_side == served.side {
+            set own_standing += 1
+            set own_power    += power
+        } else {
+            set enemy_standing += 1
+            set enemy_power    += power
+        }
+    }
+    return ForceSnapshot(
+        ally = SideForce(
+            standing   = own_standing,
+            power_sum  = own_power,
+            paint_side = served.side_paint[own_idx],
+        ),
+        enemy = SideForce(
+            standing   = enemy_standing,
+            power_sum  = enemy_power,
+            paint_side = served.side_paint[enemy_idx],
+        ),
+    )
+}
+
 // The most blocks every member of the battle takes together, at the fullest tier: every agent's worst of standing
 // and fallen, plus the extra blocks of up to one standard bearer per formation and up to SEATS_MOST seated avatars.
 pub fn blocks_most(served: *Served, rig: *pose::Rig) -> int {
@@ -431,8 +524,9 @@ pub fn take(
     frame_s: f32,
     mut out: []mut battle_view::AgentView,
 ) -> Intake | udp::SocketFailed {
-    let decode_ns = mut served.receive(mut keep) orelse return
-    let acks      = mut served.states.take_acks(mut frame)
+    set served.frame_s = f64(frame_s)
+    let decode_ns      = mut served.receive(mut keep) orelse return
+    let acks           = mut served.states.take_acks(mut frame)
     if acks.len() > 0 or (served.avatar.last_input() > served.told) or served.command.fresh or served.fighter.owes() {
         mut served.say(mut frame, acks) orelse return
     }
@@ -445,12 +539,16 @@ pub fn take(
     mut served.raise_standards()
     let mut count                         = 0
     let mut held                          = 0
+    let mut stale_ticks                   = 0.0   // how far past its newest state the shown block furthest past its own is, where it carries on by velocity
     let mut mine: ?battle_view::AgentView = none
     let mut mine_at: ?int                 = none
     for block in 0..served.states.blocks() {
         let span = bracket(&served.states, block, seen_at, served.newest)
         if span.before == 0 and span.after == 0 {
             continue
+        }
+        if span.after == 0 {
+            set stale_ticks = max(stale_ticks, seen_at - f64(span.before))
         }
         let agents = served.states.agents_of(block)
         for agent in agents.first..agents.last {
@@ -460,6 +558,9 @@ pub fn take(
                 served.own_fight()
             } else {
                 mut served.fight_of(agent, span)
+            }
+            if not served.felt.clashing() and served.seat_of[agent] < 0 and out[count].fight.blow >= 0 {
+                mut served.felt.contact(served.newest)
             }
             set served.shown[count] = agent
             if agent == served.avatar.agent {
@@ -475,7 +576,20 @@ pub fn take(
     }
     set served.mine       = mine
     set served.held_shown = held
+    mut served.feel(count == served.roster.len(), seen_at, stale_ticks, f64(frame_s), served.avatar.moved_m)
     return Intake(agents = count, decode_ns = decode_ns, avatar = mine, avatar_at = mine_at)
+}
+
+// Gives the felt report what a frame showed: how far past the newest snapshot it was, and how far past its newest state
+// the shown block furthest from it was, in ticks. `placed` is whether the frame placed every agent: the join's wait, and the
+// frames before every agent is placed, are no one's lag.
+fn feel(served: *mut Served, placed: bool, seen_at: f64, stale_ticks: f64, frame_s: f64, moved_m: f32) {
+    set served.complete = served.complete or placed
+    if served.complete and frame_s > 0.0 {
+        mut served.felt.frame(frame_s)
+        mut served.felt.shown((seen_at - f64(served.newest)) / served.tick_hz, stale_ticks / served.tick_hz, frame_s)
+        mut served.felt.corrected(moved_m)
+    }
 }
 
 // Gives the standard of every formation whose bearer has fallen, or is a player's, or who has none yet, to the soldier
@@ -582,6 +696,20 @@ fn receive(served: *mut Served, keep: *mut mem::Allocator) -> u64 | udp::SocketF
             set served.heard = started
         }
         if tick > served.newest {
+            if served.newest > 0 {
+                // the ticks a snapshot was due at (core/net/snapshot is_due) between the newest held and this, none of which came,
+                // and its first datagram, which says what became of the avatar, is the one whose loss shows in a snapshot
+                // that did come: which blocks the others carry depends on where the host's players are
+                mut served.felt.lost_ticks(max(((tick * served.rate_hz) / int(served.tick_hz)) - ((served.newest * served.rate_hz) / int(served.tick_hz)) - 1, 0))
+                if not served.lead_seen {
+                    mut served.felt.lost_lead()
+                }
+            }
+            set served.lead_seen = false
+            // the join's wait is no one's lag: only a run whose every agent is placed keeps its gaps
+            if served.complete {
+                mut served.felt.arrived(started, served.frame_s)
+            }
             set served.newest = tick
             mut served.view.heard(f64(tick) / served.tick_hz)
         }
@@ -592,10 +720,14 @@ fn receive(served: *mut Served, keep: *mut mem::Allocator) -> u64 | udp::SocketF
             set served.players_tick = tick
             mut served.seat_players(named)
         }
+        if landed.avatar != none and tick == served.newest {
+            set served.lead_seen = true
+        }
         if let word = landed.avatar and tick > served.word_tick {
             set served.word_tick = tick
             if word.agent == served.avatar.agent {
-                mut served.avatar.hear(word, landed.input_ack)
+                let miss = mut served.avatar.hear(word, landed.input_ack)
+                mut served.felt.missed(miss)
             } else if word.agent < served.roster.len() {
                 mut served.avatar.embody(word, served.units[served.roster[word.agent].unit], landed.input_ack)
                 mut served.fighter.embody(mut keep, &served.rules, &served.units[served.roster[word.agent].unit])
@@ -800,11 +932,12 @@ fn view(served: *mut Served, agent: int, span: Span, seen_at: f64, drawn: ?sim::
         let dz = z - motion.z
         set motion.travelled_m += sqrt((dx * dx) + (dz * dz))
     }
-    set motion.placed   = true
-    set motion.standing = alive
-    set motion.x        = x
-    set motion.z        = z
-    let seat            = served.seat_of[agent]
+    set motion.placed       = true
+    set motion.standing     = alive
+    set motion.health_share = if alive then clamp(state.health, 0.0, 1.0) else 0.0
+    set motion.x            = x
+    set motion.z            = z
+    let seat                = served.seat_of[agent]
     if alive and agent == served.avatar.agent and served.avatar.strafes {
         // the avatar its player strafes faces where they look
         set motion.heading = looking(served.avatar.face)
