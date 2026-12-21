@@ -73,17 +73,20 @@ pub struct Job {
 // its datagrams to the socket. They are histograms, which a run that is not measured leaves empty, so the report
 // stays the same size however long the host runs.
 pub struct Report {
-    pub ticks:          int,
-    pub late_ticks:     int,                           // ticks that started more than a tick after they were due
-    pub sim_ns:         histogram::Histogram,
-    pub encode_ns:      histogram::Histogram,
-    pub transmit_ns:    histogram::Histogram,
-    pub seat_bytes:     Array[histogram::Histogram],   // per seat, per snapshot sent to its player, the bytes of its datagrams
-    pub seat_datagrams: Array[histogram::Histogram],   // and how many datagrams
-    pub datagrams:      int,                           // of the snapshots and the outcome
-    pub bytes:          int,                           // of the snapshots and the outcome, without the network's headers
-    pub agents:         int,
-    pub alive:          int,                           // when the run ended
+    pub ticks:           int,
+    pub late_ticks:      int,                           // ticks that started more than a tick after they were due
+    pub sim_ns:          histogram::Histogram,
+    pub encode_ns:       histogram::Histogram,
+    pub transmit_ns:     histogram::Histogram,
+    pub seat_bytes:      Array[histogram::Histogram],   // per seat, per snapshot sent to its player, the bytes of its datagrams as the game writes them
+    pub seat_wire:       Array[histogram::Histogram],   // the same with each datagram's framing and the network's headers, which is what the link carries
+    pub seat_datagrams:  Array[histogram::Histogram],   // and how many datagrams
+    pub seat_fights:     Array[int],                    // per seat, the fight datagrams sent, which are told apart from the snapshots
+    pub seat_fight_wire: Array[int],                    // and their bytes on the link
+    pub datagrams:       int,                           // of the snapshots and the outcome
+    pub bytes:           int,                           // of the snapshots and the outcome, without the network's headers
+    pub agents:          int,
+    pub alive:           int,                           // when the run ended
 }
 
 // What can stop a host: the socket, a save it cannot go on from, or one it cannot write.
@@ -110,6 +113,9 @@ pub fn serve(mut job: Job) -> Report | Failed {
     job.ended.store(true)
     return outcome
 }
+
+// What the network adds to each datagram: the IPv4 header of 20 bytes and the UDP header of 8.
+let UDP_IP_HEADER_BYTES = 28
 
 // A histogram for each of `seats`, which are as empty as the run's others when it is not measured.
 fn per_seat(allocator: *mut mem::Allocator, seats: int, measure: bool) -> Array[histogram::Histogram] {
@@ -148,17 +154,20 @@ fn Run.open(allocator: *mut mem::Allocator, job: *mut Job) -> Run | header::Load
         eprintln("host: resumed from ${path} at tick ${room.w.tick}, ${seating::keys_held(&seating)} of ${room.seats()} seats keep their players' keys, ${room.commander.committed_count()} AI reserves committed, ${room.judge.in_flight()} blows in the judge's hands, ${orders_given(mut allocator, &room.w)}")
     }
     let report = Report(
-        ticks          = 0,
-        late_ticks     = 0,
-        sim_ns         = histogram::Histogram.make(mut allocator, job.measure),
-        encode_ns      = histogram::Histogram.make(mut allocator, job.measure),
-        transmit_ns    = histogram::Histogram.make(mut allocator, job.measure),
-        seat_bytes     = per_seat(mut allocator, room.seats(), job.measure),
-        seat_datagrams = per_seat(mut allocator, room.seats(), job.measure),
-        datagrams      = 0,
-        bytes          = 0,
-        agents         = room.w.count,
-        alive          = 0,
+        ticks           = 0,
+        late_ticks      = 0,
+        sim_ns          = histogram::Histogram.make(mut allocator, job.measure),
+        encode_ns       = histogram::Histogram.make(mut allocator, job.measure),
+        transmit_ns     = histogram::Histogram.make(mut allocator, job.measure),
+        seat_bytes      = per_seat(mut allocator, room.seats(), job.measure),
+        seat_wire       = per_seat(mut allocator, room.seats(), job.measure),
+        seat_datagrams  = per_seat(mut allocator, room.seats(), job.measure),
+        seat_fights     = Array[int].with_len(mut allocator, room.seats()),
+        seat_fight_wire = Array[int].with_len(mut allocator, room.seats()),
+        datagrams       = 0,
+        bytes           = 0,
+        agents          = room.w.count,
+        alive           = 0,
     )
     return Run(
         room          = room,
@@ -299,7 +308,7 @@ fn tick(running: *mut Run, socket: *udp::Socket, scratch: *mut mem::Allocator, v
     }
     mut running.report.sim_ns.record(stepped.sim_ns)
     set running.report.ticks += 1
-    tell_fights(socket, mut scratch, &stepped, running, version) orelse return
+    tell_fights(socket, mut scratch, &stepped, mut running, version) orelse return
     let captured = mut running.room.capture_and_snapshot(seats.slice(0, seats.len()), mut scratch)
     set running.capturing += captured.capture_ns
     if captured.due {
@@ -427,14 +436,17 @@ fn send_all(socket: *udp::Socket, scratch: *mut mem::Allocator, captured: *room:
             set running.report.bytes     += bytes.len() - handshake::PREFIX_BYTES
         }
         let transmitting = time::Instant.now()
-        let mut sent = 0
+        let mut sent    = 0
+        let mut on_wire = 0
         for bytes in &snapshot.datagrams {
             let framed = handshake::frame_news(mut scratch, version, bytes.slice(0, bytes.len()))
             udp::send(socket, mut scratch, peer, framed.slice(0, framed.len())) orelse return
-            set sent += bytes.len()
+            set sent    += bytes.len()
+            set on_wire += framed.len() + UDP_IP_HEADER_BYTES
         }
         set running.report.bytes += sent
         mut running.report.seat_bytes[snapshot.seat].record(u64(sent))
+        mut running.report.seat_wire[snapshot.seat].record(u64(on_wire))
         mut running.report.seat_datagrams[snapshot.seat].record(u64(snapshot.datagrams.len()))
         set running.report.datagrams += snapshot.datagrams.len()
         mut running.report.encode_ns.record(running.capturing + snapshot.encode_ns)
@@ -443,11 +455,13 @@ fn send_all(socket: *udp::Socket, scratch: *mut mem::Allocator, captured: *room:
 }
 
 // Sends every seated player what is new to them of the fight after the tick just run.
-fn tell_fights(socket: *udp::Socket, scratch: *mut mem::Allocator, stepped: *room::Stepped, running: *Run, version: int) -> Nothing | udp::SocketFailed {
+fn tell_fights(socket: *udp::Socket, scratch: *mut mem::Allocator, stepped: *room::Stepped, running: *mut Run, version: int) -> Nothing | udp::SocketFailed {
     for fight in &stepped.fights {
         let peer   = running.seating.places[fight.seat].peer orelse continue
         let framed = handshake::frame_news(mut scratch, version, fight.bytes.slice(0, fight.bytes.len()))
         udp::send(socket, mut scratch, peer, framed.slice(0, framed.len())) orelse return
+        set running.report.seat_fights[fight.seat]     += 1
+        set running.report.seat_fight_wire[fight.seat] += framed.len() + UDP_IP_HEADER_BYTES
     }
 }
 

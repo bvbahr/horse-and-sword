@@ -30,9 +30,9 @@ Instrument the client and host reports (Sonnet coder), then the owner reruns deb
 
 ## Evidence
 <!-- Proof against success_criteria: test runs, commits, measurements. -->
-- Instrumented (client/felt.pmr, core/net/serve.pmr, server/main.pmr): a play client's end-of-run report now gives, for the whole run and from the clash (the first blow any agent but the player's winds up), frame time, snapshot gap, view starvation and prediction correction; the host's gives bytes and datagrams per snapshot per seat.
-- Local run (loopback, llvmpipe, xvfb, 640x360 and 320x180, 5,000 agents): the clash begins at tick ~1700 of 3409. Frames are 110-125 ms on llvmpipe whatever the window (CPU bound), so frame time says nothing here and arrival gaps are quantised by the frames; 0 starved frames, corrections p99 0.06 m, worst 0.12 m, none over 0.5 m. Host per snapshot: p50 1.4-2.0 KB, p99 4.4-5.7 KB, 34 datagrams p50, 39-40 p99; worst 19,062 B in every run (the join's full state, not the clash).
-- bench:net (simulated link, 1 % loss): 0.72 Mbit/s mean per player, worst second 1.0; headers 35-40 % of bytes; it reports no before/after contact split.
+- Instrumented (client/felt.pmr with client/felt_test.pmr, client/served.pmr, core/net/serve.pmr, server/main.pmr): a play client's end-of-run report gives, for the whole run and from the clash (the first blow a non-player agent winds up or strikes), frame time against budgets.stall_ms, snapshot waits, snapshots never come and without their first datagram, view starvation in spells, per-block staleness, the host's word on the avatar with the replay length it grew over, the visible per-frame correction against budgets.snap_m, the view clock's snaps and held frames, and why the run ended (a host silent for silence_ms is told apart from starvation). The host's gives, per seat, bytes (game and on the wire), datagrams per snapshot, and the fight datagrams.
+- Local run: see the report of the fix round; loopback on llvmpipe cannot show the lag (frames are 110-125 ms, CPU bound).
+- bench:net (simulated link, 1 % loss): 0.72 Mbit/s mean per player, worst second 1.0; headers 35-40 % of bytes; no before/after contact split.
 - Not yet shown: the owner's deb19 + turd1 run with these lines.
 
 ## Harvest
@@ -42,6 +42,7 @@ Instrument the client and host reports (Sonnet coder), then the owner reruns deb
      - [ ] backlog: …    → record backlog
      - [ ] process: …    → retrospective (change the process, or drop it)
 -->
-- [ ] learning: a client's snapshot arrival is read from its socket once a frame, so its gaps are only as fine as its frames; read the gap beside the frame time (client/felt.pmr)
-- [ ] learning: a host that has decided its battle sends no snapshots, so a view past the newest snapshot after the outcome is not starvation (client/served.pmr take)
+- [ ] learning: a client's snapshot arrival is read from its socket once a frame, so its gaps are only as fine as its frames; only waits of over two frames are told apart from polling (client/felt.pmr)
+- [ ] learning: a host keeps sending snapshots after it has decided the battle, so only its silence (the run ending in HostSilent) is not starvation
 - [ ] backlog: the host report has no bytes-per-snapshot split before and after contact; bench:net has none either
+- [ ] backlog: receive timestamps (SO_TIMESTAMP in core/net/c/udp.c and its Windows twin) would make arrival gaps independent of the client's frames

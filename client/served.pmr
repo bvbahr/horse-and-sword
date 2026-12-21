@@ -182,6 +182,10 @@ pub own struct Served {
     pending_ns:      u64,
     pub decode_ns:   histogram::Histogram,      // per snapshot, the decoding of all its datagrams and of any dropped after it; empty when not measured
     pub felt:        felt::Felt,                // what the frames, the arrivals and the host's word on the avatar were like, for a report
+    frame_s:         f64,                       // the length of the frame being taken in, which the datagrams it reads have waited
+    rate_hz:         int,                       // the snapshots a second, which the host sends at the ticks the snapshot model says
+    complete:        bool,                      // whether a frame has placed every agent yet
+    lead_seen:       bool,                      // whether the datagram that says what became of the avatar has come for the snapshot being taken in
     // the views the last frame wrote of the standing avatars players hold, the first held_shown of them
     held_at:    [header_code::SEATS_MOST]int,
     held_shown: int,
@@ -191,7 +195,8 @@ pub own struct Served {
 // `painted` says, whose formations fly the banners `flown` names, whose units are drawn as `drawn` says, and whose
 // players' avatars are painted as `dressed` says. `key` is the player's lasting key from an earlier join,
 // or 0 for none, and the host's answer may hand another. The seat, the agent the player steers and the battle's cast
-// come from the host's answer. `measure` keeps the spread of what taking in snapshots costs, for a report.
+// come from the host's answer. `measure` keeps the spread of what taking in snapshots costs, for a report, and `played`
+// what the battle felt like to the player.
 pub fn Served.join(
     allocator: *mut mem::Allocator,
     host:      udp::Peer,
@@ -204,6 +209,7 @@ pub fn Served.join(
     drawn:     *units::Units,
     dressed:   *avatars::Avatars,
     measure:   bool,
+    played:    bool,
 ) -> own Served | JoinError {
     // a host on the loopback is reached from it, any other from whichever address the system routes to it by
     let own socket = udp::Socket.open(mut allocator, if host.address == udp::LOOPBACK {
@@ -339,7 +345,11 @@ pub fn Served.join(
         pending_tick  = 0,
         pending_ns    = 0,
         decode_ns     = histogram::Histogram.make(mut allocator, measure),
-        felt          = felt::Felt.make(mut allocator, f64(net.snapshot.extrapolation_ms) / 1000.0, measure),
+        felt          = felt::Felt.make(mut allocator, f64(net.snapshot.extrapolation_ms) / 1000.0, net.budgets.snap_m, f64(net.budgets.stall_ms) / 1000.0, 1.0 / f64(tick_hz), played),
+        frame_s       = 0.0,
+        rate_hz       = net.snapshot.rate_hz,
+        complete      = false,
+        lead_seen     = true,
     )
     return own served
 }
@@ -506,8 +516,9 @@ pub fn take(
     frame_s: f32,
     mut out: []mut battle_view::AgentView,
 ) -> Intake | udp::SocketFailed {
-    let decode_ns = mut served.receive(mut keep) orelse return
-    let acks      = mut served.states.take_acks(mut frame)
+    set served.frame_s = f64(frame_s)
+    let decode_ns      = mut served.receive(mut keep) orelse return
+    let acks           = mut served.states.take_acks(mut frame)
     if acks.len() > 0 or (served.avatar.last_input() > served.told) or served.command.fresh or served.fighter.owes() {
         mut served.say(mut frame, acks) orelse return
     }
@@ -517,20 +528,19 @@ pub fn take(
     }
     let seen_at     = mut served.view.now_s() * served.tick_hz
     set served.seen = seen_at
-    mut served.felt.frame(f64(frame_s))
-    // once the battle is decided the host sends no more snapshots, which is no starvation
-    if served.outcome == none {
-        mut served.felt.shown((seen_at - f64(served.newest)) / served.tick_hz, f64(frame_s))
-    }
     mut served.raise_standards()
     let mut count                         = 0
     let mut held                          = 0
+    let mut stale_ticks                   = 0.0   // how far past its newest state the shown block furthest past its own is, where it carries on by velocity
     let mut mine: ?battle_view::AgentView = none
     let mut mine_at: ?int                 = none
     for block in 0..served.states.blocks() {
         let span = bracket(&served.states, block, seen_at, served.newest)
         if span.before == 0 and span.after == 0 {
             continue
+        }
+        if span.after == 0 {
+            set stale_ticks = max(stale_ticks, seen_at - f64(span.before))
         }
         let agents = served.states.agents_of(block)
         for agent in agents.first..agents.last {
@@ -541,7 +551,7 @@ pub fn take(
             } else {
                 mut served.fight_of(agent, span)
             }
-            if agent != served.avatar.agent and out[count].fight.blow >= 0 {
+            if not served.felt.clashing() and served.seat_of[agent] < 0 and out[count].fight.blow >= 0 {
                 mut served.felt.contact(served.newest)
             }
             set served.shown[count] = agent
@@ -558,7 +568,20 @@ pub fn take(
     }
     set served.mine       = mine
     set served.held_shown = held
+    mut served.feel(count == served.roster.len(), seen_at, stale_ticks, f64(frame_s), served.avatar.moved_m)
     return Intake(agents = count, decode_ns = decode_ns, avatar = mine, avatar_at = mine_at)
+}
+
+// Gives the felt report what a frame showed: how far past the newest snapshot it was, and how far past its newest state
+// the shown block furthest from it was, in ticks. `placed` is whether the frame placed every agent: the join's wait, and the
+// frames before every agent is placed, are no one's lag.
+fn feel(served: *mut Served, placed: bool, seen_at: f64, stale_ticks: f64, frame_s: f64, moved_m: f32) {
+    set served.complete = served.complete or placed
+    if served.complete and frame_s > 0.0 {
+        mut served.felt.frame(frame_s)
+        mut served.felt.shown((seen_at - f64(served.newest)) / served.tick_hz, stale_ticks / served.tick_hz, frame_s)
+        mut served.felt.corrected(moved_m)
+    }
 }
 
 // Gives the standard of every formation whose bearer has fallen, or is a player's, or who has none yet, to the soldier
@@ -665,8 +688,17 @@ fn receive(served: *mut Served, keep: *mut mem::Allocator) -> u64 | udp::SocketF
             set served.heard = started
         }
         if tick > served.newest {
-            // when the client took it from its socket, which a long frame delays: the frame times say whether it did
-            mut served.felt.arrived(started)
+            if served.newest > 0 {
+                // the ticks a snapshot was due at (core/net/snapshot is_due) between the newest held and this, none of which came,
+                // and its first datagram, which says what became of the avatar, is the one whose loss shows in a snapshot
+                // that did come: which blocks the others carry depends on where the host's players are
+                mut served.felt.lost_ticks(max(((tick * served.rate_hz) / int(served.tick_hz)) - ((served.newest * served.rate_hz) / int(served.tick_hz)) - 1, 0))
+                if not served.lead_seen {
+                    mut served.felt.lost_lead()
+                }
+            }
+            set served.lead_seen = false
+            mut served.felt.arrived(started, served.frame_s)
             set served.newest = tick
             mut served.view.heard(f64(tick) / served.tick_hz)
         }
@@ -677,11 +709,14 @@ fn receive(served: *mut Served, keep: *mut mem::Allocator) -> u64 | udp::SocketF
             set served.players_tick = tick
             mut served.seat_players(named)
         }
+        if landed.avatar != none and tick == served.newest {
+            set served.lead_seen = true
+        }
         if let word = landed.avatar and tick > served.word_tick {
             set served.word_tick = tick
             if word.agent == served.avatar.agent {
                 let miss = mut served.avatar.hear(word, landed.input_ack)
-                mut served.felt.missed(miss.metres, miss.snapped)
+                mut served.felt.missed(miss)
             } else if word.agent < served.roster.len() {
                 mut served.avatar.embody(word, served.units[served.roster[word.agent].unit], landed.input_ack)
                 mut served.fighter.embody(mut keep, &served.rules, &served.units[served.roster[word.agent].unit])

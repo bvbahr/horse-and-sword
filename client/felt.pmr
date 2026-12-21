@@ -1,73 +1,147 @@
 // What a played battle felt like on this client, for the end of the run: how long its frames took, how steadily the
-// host's snapshots arrived and whether the view ever ran out of them, and how far the host's word moved the predicted
+// host's snapshots arrived and whether the view ran out of them, and how far the host's word moved the predicted
 // avatar. A lag that only shows at the clash has no cause to read off a run's whole figures, so each is kept twice: for
 // the whole run and from the clash on.
 //
-// The clash begins when the client first sees any agent of the battle, the player's own excepted, wind up or strike a
-// blow: an agent strikes only against one in reach, so it is the moment the armies touch, which is when the host's
-// snapshots grow and the client has most to draw, and it needs nothing the client does not already read to draw a blow.
-// The host's first verdict on the player's own blow would come later, and only if the player is in the fight.
+// The clash begins at the first blow the client sees any agent wind up or strike, the avatars of the players' seats
+// excepted: a blow is the earliest sign of a fight the snapshots carry, so it needs nothing the client does not
+// already read to draw one. The host's first verdict on the player's own blow would come later, and only if the player
+// is in the fight.
 //
 // Everything is counted into histograms and counters of a fixed size, so a frame costs no allocation.
 import "std/time"
+import "../core/net/predict"
 import "../core/stats/histogram"
 
-// A frame longer than this is a stall the player sees, whatever the display's rate.
-let LONG_FRAME_NS: u64 = 50_000_000
-
-// A prediction that the host's word moves by more than this is a jump the player can see.
-let BIG_MISS_MM: u64 = 500
-
-// One stretch of the run: the whole of it, or what came after the clash began.
-pub struct Stretch {
-    pub frame_ns:       histogram::Histogram,   // the time from one frame's start to the next's
-    pub long_frames:    int,
-    pub gap_ns:         histogram::Histogram,   // between the arrivals of two successive new snapshot ticks
-    pub starved_ns:     histogram::Histogram,   // per frame the view ran out of snapshots, how far past the newest it was asked to show
-    pub starved_frames: int,
-    pub starved_runs:   int,                    // spells of one or more such frames in a row
-    pub starved_s:      f64,                    // the frames' time in them, in all
-    pub frozen_frames:  int,                    // of the starved, those past what the view carries a state on by its velocity, which stand still
-    pub miss_mm:        histogram::Histogram,   // per word of the host on the avatar, how far it moved the prediction
-    pub big_misses:     int,
-    pub snapped:        int,                    // words that put the avatar in place for there being nothing to work off
+// A run of frames in a row that were short of something, counted as one spell, and what the spells came to. A spell
+// is held open until a frame that is not short ends it, so a run that ends inside one can say whose it was.
+struct Spells {
+    open_frames: int,
+    open_frozen: int,                    // of the open spell's frames, those past what the view carries a state on by its velocity
+    open_s:      f64,
+    open_peak_s: f64,
+    spells:      int,
+    frames:      int,
+    frozen:      int,
+    seconds:     f64,                    // the frames' time in them, in all
+    peak_ns:     histogram::Histogram,   // per spell, the most it was short by
 }
 
-pub fn Stretch.make(allocator: *mut mem::Allocator, measure: bool) -> Stretch {
+fn Spells.make(allocator: *mut mem::Allocator, measure: bool) -> Spells {
+    return Spells(
+        open_frames = 0,
+        open_frozen = 0,
+        open_s      = 0.0,
+        open_peak_s = 0.0,
+        spells      = 0,
+        frames      = 0,
+        frozen      = 0,
+        seconds     = 0.0,
+        peak_ns     = histogram::Histogram.make(mut allocator, measure),
+    )
+}
+
+// A frame of `frame_s` seconds that was short by `short_s`, frozen when that is more than `limit_s`.
+fn add(spells: *mut Spells, short_s: f64, frame_s: f64, limit_s: f64) {
+    set spells.open_frames += 1
+    set spells.open_s      += frame_s
+    set spells.open_peak_s = max(spells.open_peak_s, short_s)
+    if short_s > limit_s {
+        set spells.open_frozen += 1
+    }
+}
+
+// A frame that was not short ends the open spell, or the run ends it, if it is the player's to count.
+fn close(spells: *mut Spells) {
+    if spells.open_frames == 0 {
+        return
+    }
+    set spells.spells  += 1
+    set spells.frames  += spells.open_frames
+    set spells.frozen  += spells.open_frozen
+    set spells.seconds += spells.open_s
+    mut spells.peak_ns.record(#cast(u64, int(spells.open_peak_s * 1000000000.0)))
+    set spells.open_frames = 0
+    set spells.open_frozen = 0
+    set spells.open_s      = 0.0
+    set spells.open_peak_s = 0.0
+}
+
+// One stretch of the run: the whole of it, or what came after the clash began.
+struct Stretch {
+    frame_ns:         histogram::Histogram,   // the time from one frame's start to the next's
+    long_frames:      int,
+    ticks:            int,                    // snapshots of ticks not seen before that arrived
+    gap_ns:           histogram::Histogram,   // between two of them, when it was longer than the frames that read them could hide
+    missed_snapshots: int,                    // ticks a snapshot was due at, which none of arrived before a later one
+    leadless:         int,                    // snapshots that arrived without their first datagram, which says what became of the avatar
+    starved:          Spells,                 // frames that showed a time past the newest snapshot held
+    stale_ns:         histogram::Histogram,   // per frame, how far past its newest state the shown block that is furthest past it was
+    stale:            Spells,                 // frames that showed a block further past its newest state than the view carries it
+    miss_mm:          histogram::Histogram,   // per word of the host on the avatar, how far it moved the prediction
+    replay_ns:        histogram::Histogram,   // and the time of the inputs the host had not seen, which the miss grew over
+    big_misses:       int,
+    lost_inputs:      int,                    // words that named an input never sent or no longer kept, so were believed outright
+    teleports:        int,                    // words whose miss was too big to work off, so the avatar was put in place
+    moved_mm:         histogram::Histogram,   // per frame, how far working off the standing error moved the avatar shown
+    jumps:            int,                    // frames that moved it further than a frame may
+}
+
+fn Stretch.make(allocator: *mut mem::Allocator, measure: bool) -> Stretch {
     return Stretch(
-        frame_ns       = histogram::Histogram.make(mut allocator, measure),
-        long_frames    = 0,
-        gap_ns         = histogram::Histogram.make(mut allocator, measure),
-        starved_ns     = histogram::Histogram.make(mut allocator, measure),
-        starved_frames = 0,
-        starved_runs   = 0,
-        starved_s      = 0.0,
-        frozen_frames  = 0,
-        miss_mm        = histogram::Histogram.make(mut allocator, measure),
-        big_misses     = 0,
-        snapped        = 0,
+        frame_ns         = histogram::Histogram.make(mut allocator, measure),
+        long_frames      = 0,
+        ticks            = 0,
+        gap_ns           = histogram::Histogram.make(mut allocator, measure),
+        missed_snapshots = 0,
+        leadless         = 0,
+        starved          = Spells.make(mut allocator, measure),
+        stale_ns         = histogram::Histogram.make(mut allocator, measure),
+        stale            = Spells.make(mut allocator, measure),
+        miss_mm          = histogram::Histogram.make(mut allocator, measure),
+        replay_ns        = histogram::Histogram.make(mut allocator, measure),
+        big_misses       = 0,
+        lost_inputs      = 0,
+        teleports        = 0,
+        moved_mm         = histogram::Histogram.make(mut allocator, measure),
+        jumps            = 0,
     )
 }
 
 pub struct Felt {
-    pub whole:       Stretch,
-    pub clash:       Stretch,
-    pub clash_tick:  int,              // the newest snapshot's tick when the clash was seen to begin, 0 before it
-    extrapolation_s: f64,              // how far past its newest snapshot the view carries a state on by its velocity
-    starving:        bool,             // whether the last frame was starved
+    whole:           Stretch,
+    clash:           Stretch,
+    clash_tick:      int,              // the newest snapshot's tick when the clash was seen to begin, 0 before it
+    long_ns:         u64,              // a frame longer than this is a stall the player sees, whatever the display's rate
+    extrapolation_s: f64,              // how far past a snapshot the view carries a state on by its velocity
+    snap_m:          f32,              // the most the avatar may move in a frame, or be moved by the host's word, as the net content's budgets have it
+    tick_s:          f64,
+    quiet_frames:    int,              // the frames of the spell the run ended in, when the host had gone quiet, which are no starvation
+    quiet_s:         f64,
     last_new:        ?time::Instant,   // when the newest snapshot tick arrived
 }
 
-// `extrapolation_s` is how far past a snapshot the view carries the states on; `measure` is whether to keep anything.
-pub fn Felt.make(allocator: *mut mem::Allocator, extrapolation_s: f64, measure: bool) -> Felt {
+// `extrapolation_s` is how far past a snapshot the view carries the states on, `snap_m` the budget of the net content
+// for what the player may see the avatar jump, `long_s` the frame that counts as a stall, and `tick_s` a tick of the
+// battle; `measure` is whether to keep anything.
+pub fn Felt.make(allocator: *mut mem::Allocator, extrapolation_s: f64, snap_m: f32, long_s: f64, tick_s: f64, measure: bool) -> Felt {
     return Felt(
         whole           = Stretch.make(mut allocator, measure),
         clash           = Stretch.make(mut allocator, measure),
         clash_tick      = 0,
+        long_ns         = #cast(u64, int(long_s * 1000000000.0)),
         extrapolation_s = extrapolation_s,
-        starving        = false,
+        snap_m          = snap_m,
+        tick_s          = tick_s,
+        quiet_frames    = 0,
+        quiet_s         = 0.0,
         last_new        = none,
     )
+}
+
+// Whether the clash has begun.
+pub fn clashing(felt: *Felt) -> bool {
+    return felt.clash_tick != 0
 }
 
 // Says the clash has begun, as of the snapshot of `tick`; only the first is taken.
@@ -77,106 +151,162 @@ pub fn contact(felt: *mut Felt, tick: int) {
     }
 }
 
-// A frame of `frame_s` seconds, which is none before the second.
+// A frame of `frame_s` seconds.
 pub fn frame(felt: *mut Felt, frame_s: f64) {
-    if frame_s <= 0.0 then return
     let nanos = #cast(u64, int(frame_s * 1000000000.0))
-    mut felt.whole.took(nanos)
-    if felt.clash_tick != 0 {
-        mut felt.clash.took(nanos)
+    mut felt.whole.took(nanos, felt.long_ns)
+    if felt.clashing() {
+        mut felt.clash.took(nanos, felt.long_ns)
     }
 }
 
-fn took(stretch: *mut Stretch, nanos: u64) {
+fn took(stretch: *mut Stretch, nanos: u64, long_ns: u64) {
     mut stretch.frame_ns.record(nanos)
-    if nanos > LONG_FRAME_NS {
+    if nanos > long_ns {
         set stretch.long_frames += 1
     }
 }
 
-// A snapshot of a tick not seen before has arrived, `now`: the gap since the last such is kept.
-pub fn arrived(felt: *mut Felt, now: time::Instant) {
-    if let last = felt.last_new {
-        let nanos = #cast(u64, (now - last).nanos())
-        mut felt.whole.gap_ns.record(nanos)
-        if felt.clash_tick != 0 {
-            mut felt.clash.gap_ns.record(nanos)
-        }
+// A snapshot of a tick not seen before has been taken off the socket `now`, by a frame of `frame_s` seconds. Datagrams
+// are taken once a frame, so one that came earlier looks as late as the frame that read it: a gap is kept only when it
+// spans more than two frames, which no reading in between could have hidden.
+pub fn arrived(felt: *mut Felt, now: time::Instant, frame_s: f64) {
+    mut felt.whole.ticks_in(felt.last_new, now, frame_s)
+    if felt.clashing() {
+        mut felt.clash.ticks_in(felt.last_new, now, frame_s)
     }
     set felt.last_new = some(now)
 }
 
+fn ticks_in(stretch: *mut Stretch, last: ?time::Instant, now: time::Instant, frame_s: f64) {
+    set stretch.ticks += 1
+    let before = last orelse return
+    let gap    = (now - before).secs()
+    if gap > 2.0 * frame_s {
+        mut stretch.gap_ns.record(#cast(u64, int(gap * 1000000000.0)))
+    }
+}
+
+// `count` ticks a snapshot was due at have passed without one arriving.
+pub fn lost_ticks(felt: *mut Felt, count: int) {
+    set felt.whole.missed_snapshots += count
+    if felt.clashing() {
+        set felt.clash.missed_snapshots += count
+    }
+}
+
+// A snapshot arrived without its first datagram, which is the one that tells what became of the avatar.
+pub fn lost_lead(felt: *mut Felt) {
+    set felt.whole.leadless += 1
+    if felt.clashing() {
+        set felt.clash.leadless += 1
+    }
+}
+
 // A frame of `frame_s` seconds showed the host's battle `past_s` seconds past its newest snapshot, which is no more
-// than 0 while the view has snapshots to show it from.
-pub fn shown(felt: *mut Felt, past_s: f64, frame_s: f64) {
-    let starved       = past_s > 0.0
-    let begun         = starved and not felt.starving
-    set felt.starving = starved
-    if not starved then return
-    let frozen = past_s > felt.extrapolation_s
-    mut felt.whole.starve(past_s, frame_s, begun, frozen)
-    if felt.clash_tick != 0 {
-        mut felt.clash.starve(past_s, frame_s, begun, frozen)
+// than 0 while the view has one to show it from, and its shown block that is furthest past its own newest state
+// `stale_s` past it. Only a frame the player saw, with every agent placed, is counted.
+pub fn shown(felt: *mut Felt, past_s: f64, stale_s: f64, frame_s: f64) {
+    mut felt.whole.saw(past_s, stale_s, frame_s, felt.extrapolation_s)
+    if felt.clashing() {
+        mut felt.clash.saw(past_s, stale_s, frame_s, felt.extrapolation_s)
     }
 }
 
-fn starve(stretch: *mut Stretch, past_s: f64, frame_s: f64, begun: bool, frozen: bool) {
-    mut stretch.starved_ns.record(#cast(u64, int(past_s * 1000000000.0)))
-    set stretch.starved_frames += 1
-    set stretch.starved_s      += frame_s
-    if begun {
-        set stretch.starved_runs += 1
+fn saw(stretch: *mut Stretch, past_s: f64, stale_s: f64, frame_s: f64, limit_s: f64) {
+    if past_s > 0.0 {
+        mut stretch.starved.add(past_s, frame_s, limit_s)
+    } else {
+        mut stretch.starved.close()
     }
-    if frozen {
-        set stretch.frozen_frames += 1
-    }
-}
-
-// The host's word on the avatar moved the prediction `metres`; `snapped` when it was put in place with nothing to work off.
-pub fn missed(felt: *mut Felt, metres: f32, snapped: bool) {
-    let mm = #cast(u64, int(metres * 1000.0))
-    mut felt.whole.miss(mm, snapped)
-    if felt.clash_tick != 0 {
-        mut felt.clash.miss(mm, snapped)
+    // what is past the limit is in the spells, whose run may be the host's silence, which is not told until the run ends
+    if stale_s > limit_s {
+        mut stretch.stale.add(stale_s, frame_s, limit_s)
+    } else {
+        mut stretch.stale.close()
+        mut stretch.stale_ns.record(#cast(u64, int(max(stale_s, 0.0) * 1000000000.0)))
     }
 }
 
-fn miss(stretch: *mut Stretch, mm: u64, snapped: bool) {
-    mut stretch.miss_mm.record(mm)
-    if mm > BIG_MISS_MM {
+// The host's word on the avatar moved the prediction as `miss` says.
+pub fn missed(felt: *mut Felt, miss: predict::Miss) {
+    let replay_ns = #cast(u64, int(f64(miss.replayed) * felt.tick_s * 1000000000.0))
+    mut felt.whole.missed(miss, replay_ns, felt.snap_m)
+    if felt.clashing() {
+        mut felt.clash.missed(miss, replay_ns, felt.snap_m)
+    }
+}
+
+fn missed(stretch: *mut Stretch, miss: predict::Miss, replay_ns: u64, snap_m: f32) {
+    if miss.lost {
+        set stretch.lost_inputs += 1
+        return
+    }
+    mut stretch.miss_mm.record(#cast(u64, int(miss.metres * 1000.0)))
+    mut stretch.replay_ns.record(replay_ns)
+    if miss.metres > snap_m {
         set stretch.big_misses += 1
     }
-    if snapped {
-        set stretch.snapped += 1
+    if miss.snapped {
+        set stretch.teleports += 1
+    }
+}
+
+// A frame's work on the standing error moved the avatar shown `metres`.
+pub fn corrected(felt: *mut Felt, metres: f32) {
+    mut felt.whole.corrected(metres, felt.snap_m)
+    if felt.clashing() {
+        mut felt.clash.corrected(metres, felt.snap_m)
+    }
+}
+
+fn corrected(stretch: *mut Stretch, metres: f32, snap_m: f32) {
+    mut stretch.moved_mm.record(#cast(u64, int(metres * 1000.0)))
+    if metres > snap_m {
+        set stretch.jumps += 1
+    }
+}
+
+// The run is over. A spell still open ends it: when `quiet`, the host had gone silent and the run ended on that, so
+// the spell is the host's silence and no starvation.
+pub fn end(felt: *mut Felt, quiet: bool) {
+    if quiet {
+        set felt.quiet_frames = felt.whole.starved.open_frames
+        set felt.quiet_s      = felt.whole.starved.open_s
+    } else {
+        mut felt.whole.starved.close()
+        mut felt.clash.starved.close()
+        mut felt.whole.stale.close()
+        mut felt.clash.stale.close()
     }
 }
 
 // The end-of-run lines of one stretch, as `what` names it. Nothing is said of a figure with nothing counted.
-pub fn report(stretch: *Stretch, allocator: *mut mem::Allocator, what: Str) {
+fn report(stretch: *Stretch, allocator: *mut mem::Allocator, what: Str, felt: *Felt) {
     let frames = &stretch.frame_ns
-    if frames.count() > 0 {
-        eprintln("client frame time ${what}: ${frames.spread(mut allocator, 1000000.0, 1)} ms over ${frames.count()}; ${stretch.long_frames} over ${LONG_FRAME_NS / 1000000} ms")
+    if frames.count() == 0 {
+        return
     }
-    let gaps = &stretch.gap_ns
-    if gaps.count() > 0 {
-        eprintln("client snapshot gap ${what}: ${gaps.spread(mut allocator, 1000000.0, 1)} ms over ${gaps.count()}")
-    }
-    if stretch.frame_ns.count() > 0 {
-        let past = &stretch.starved_ns
-        eprintln("client view starved ${what}: ${stretch.starved_frames} frames in ${stretch.starved_runs} spells, ${Fixed.from(stretch.starved_s, 2)} s in all, ${stretch.frozen_frames} frozen past the extrapolation; ${past.spread(mut allocator, 1000000.0, 1)} ms past the newest snapshot")
-    }
+    eprintln("client frame time ${what}: ${frames.spread(mut allocator, 1000000.0, 1)} ms over ${frames.count()}; ${stretch.long_frames} over ${felt.long_ns / 1000000} ms")
+    eprintln("client snapshot wait ${what}: ${stretch.gap_ns.spread(mut allocator, 1000000.0, 1)} ms over ${stretch.gap_ns.count()} gaps of more than two frames, as read from the socket once a frame, among ${stretch.ticks} snapshots; ${stretch.missed_snapshots} snapshots never came, ${stretch.leadless} came without their first datagram")
+    let starved = &stretch.starved
+    eprintln("client view starved ${what}: ${starved.frames} frames in ${starved.spells} spells, ${Fixed.from(starved.seconds, 2)} s in all, ${starved.frozen} past the ${Fixed.from(felt.extrapolation_s * 1000.0, 0)} ms the view carries a state on, which stand still; the most past the newest snapshot, per spell: ${starved.peak_ns.spread(mut allocator, 1000000.0, 1)} ms")
+    let stale = &stretch.stale
+    eprintln("client block staleness ${what}: the furthest past its newest state a shown block was, per frame, while within ${Fixed.from(felt.extrapolation_s * 1000.0, 0)} ms: ${stretch.stale_ns.spread(mut allocator, 1000000.0, 1)} ms; past it, ${stale.frames} frames in ${stale.spells} spells, the most per spell ${stale.peak_ns.spread(mut allocator, 1000000.0, 1)} ms")
     let misses = &stretch.miss_mm
-    if misses.count() > 0 {
-        eprintln("client prediction correction ${what}: ${misses.spread(mut allocator, 1000.0, 2)} m over ${misses.count()}; ${stretch.big_misses} over ${Fixed.from(f64(BIG_MISS_MM) / 1000.0, 1)} m, ${stretch.snapped} put in place")
-    }
+    eprintln("client prediction miss ${what}: the host's word moved the prediction ${misses.spread(mut allocator, 1000.0, 3)} m over ${misses.count()}, of which ${stretch.big_misses} over ${Fixed.from(f64(felt.snap_m), 2)} m; each grew over the ${stretch.replay_ns.spread(mut allocator, 1000000.0, 0)} ms of inputs the host had not yet seen, so a crowd's push on the avatar shows as the miss and the round trip as that time; ${stretch.teleports} put the avatar in place, ${stretch.lost_inputs} named an input not kept")
+    eprintln("client visible correction ${what}: per frame ${stretch.moved_mm.spread(mut allocator, 1000.0, 3)} m; ${stretch.jumps} frames over ${Fixed.from(f64(felt.snap_m), 2)} m")
 }
 
 // The end-of-run lines for the whole run and for the clash.
 pub fn print(felt: *Felt, allocator: *mut mem::Allocator) {
-    felt.whole.report(mut allocator, "(whole run)")
+    felt.whole.report(mut allocator, "(whole run)", felt)
+    if felt.quiet_frames > 0 {
+        eprintln("client: the host went quiet: the last ${felt.quiet_frames} frames, ${Fixed.from(felt.quiet_s, 2)} s, saw nothing of it and are not counted as starved")
+    }
     if felt.clash_tick == 0 {
         eprintln("client: no clash seen: no agent struck a blow")
         return
     }
-    felt.clash.report(mut allocator, fmt(mut allocator, "(from the clash at tick ${felt.clash_tick})").as_str())
+    felt.clash.report(mut allocator, fmt(mut allocator, "(from the clash at tick ${felt.clash_tick})").as_str(), felt)
 }
