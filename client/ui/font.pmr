@@ -1,0 +1,772 @@
+// Unified pure-CPU UI font & glyph-atlas backend (zero GL or SDL dependencies).
+//
+// Supports the shipped UI typography behind one logical-measurement and quad-emission interface so
+// `client/ui/layout.pmr` and `client/ui/draw.pmr` work consistently across antialiased TrueType and crisp bitmap text:
+//   - `PtSans` (primary UI font): SIL OFL-1.1 PT Sans Regular + Bold (`content/render/fonts/PTSans-*.ttf`)
+//     verified by byte length + SHA-256 before passing to Pomar's `vendor/stb/truetype` (which disclaims bounds
+//     checking on untrusted input), packed with 2x1 horizontal oversampling into one `GL_R8` atlas (GL_LINEAR),
+//     normalized by measured `'H'` cap height, optically centered baselines, subpixel-X placement with integer-snapped
+//     Y stems, and precomputed O(1) kerning tables.
+//   - `Bitmap5x8`: wraps the shipped 5x8 fixed-width `card::Font` (`content/render/font.json`, GL_NEAREST), kept
+//     untouched for debug overlays, the controls card (`client/card.pmr`), and A/B fallback inspection.
+//
+// Measurement vs. ink contract:
+//   - `measure_text` returns logical advance bounds (`ceil(advances + kerning + letter_gap)` x `line_h`), matching
+//     the pen progression in `each_glyph` and standard layout wrapping. Individual glyph ink (negative left side
+//     bearings, right overhangs, or renderer drop shadows) may extend slightly past the logical advance box.
+//
+// Text & UTF-8 fallback contract:
+//   - Iterates Unicode codepoints (`content.chars()`), never raw UTF-8 bytes.
+//   - Printable ASCII (`32..126`) maps directly; common editorial punctuation (`—`, `–`, `−`, curly quotes, NBSP)
+//     maps to clean ASCII equivalents; any other unsupported codepoint falls back to a single `'?'` glyph.
+import "std/os"
+import "vendor/stb/truetype"
+import "../card"
+import "./layout"
+
+pub let FONT_REGULAR = 0
+pub let FONT_BOLD    = 1
+
+let FIRST_CHAR = 32
+let LAST_CHAR  = 126
+let CHAR_COUNT = 95
+
+let BITMAP_ATLAS_COLS = 16
+let BITMAP_ATLAS_ROWS = 6
+
+let TTF_ATLAS_W        = 1024
+let TTF_ATLAS_H        = 1024
+let TTF_SIZES          = 6
+let TTF_WEIGHTS        = 2
+let TTF_CAP_RATIO: f32 = 0.6875
+
+// Approved shipped PT Sans (Version 2.003W OFL) file lengths and SHA-256 digests enforced before native stb parsing.
+let PT_SANS_REGULAR_LEN            = 442960
+let PT_SANS_REGULAR_SHA256: [8]u32 = [
+    0x9cc83149,
+    0x0532009b,
+    0xae2b3ce0,
+    0xd39c62ad,
+    0xfc889060,
+    0xbeb42159,
+    0x3bfd9d23,
+    0x96d0f10a,
+]
+
+let PT_SANS_BOLD_LEN            = 470240
+let PT_SANS_BOLD_SHA256: [8]u32 = [
+    0x3128bd5e,
+    0xcf01816e,
+    0x59a23d54,
+    0xc57a7a6b,
+    0x14615b07,
+    0xdb53ff27,
+    0x7c773760,
+    0x10265b05,
+]
+
+pub enum Preset {
+    PtSans,
+    Bitmap5x8,
+}
+
+pub fn Preset.parse(word: Str) -> ?Preset {
+    return if word == {
+        "pt_sans"    => some(Preset.PtSans)
+        "bitmap_5x8" => some(Preset.Bitmap5x8)
+        else         => none
+    }
+}
+
+pub fn preset_name(preset: Preset) -> Str {
+    return if preset as Preset.{
+        PtSans    => "pt_sans"
+        Bitmap5x8 => "bitmap_5x8"
+    }
+}
+
+pub error UntrustedFont {
+    path:         Str,
+    expected_len: int,
+    actual_len:   int,
+}
+
+pub error MissingGlyph {
+    preset:    Str,
+    weight:    int,
+    codepoint: int,
+}
+
+pub error MissingCapHeight {
+    preset: Str,
+    weight: int,
+}
+
+pub error PackFailed {
+    preset:  Str,
+    size_px: int,
+}
+
+pub error FontLoadError = truetype::FontError | UntrustedFont | MissingGlyph | MissingCapHeight | PackFailed
+
+pub enum Backend {
+    BitmapFixed,
+    TrueType,
+}
+
+pub struct GlyphMetric {
+    pub has_ink:   bool,
+    pub uv_left:   f32,
+    pub uv_top:    f32,
+    pub uv_right:  f32,
+    pub uv_bottom: f32,
+    pub off_x:     f32,
+    pub off_y:     f32,
+    pub quad_w:    f32,
+    pub quad_h:    f32,
+    pub advance:   f32,
+}
+
+pub struct FaceSlot {
+    pub weight:       int,
+    pub requested_px: f32,
+    pub cap_h:        f32,
+    pub line_h:       f32,
+    pub baseline_y:   f32,
+    pub glyphs:       Array[GlyphMetric],
+    pub kern:         Array[f32],
+}
+
+pub struct GlyphQuad {
+    pub x:         f32,
+    pub y:         f32,
+    pub w:         f32,
+    pub h:         f32,
+    pub uv_left:   f32,
+    pub uv_top:    f32,
+    pub uv_right:  f32,
+    pub uv_bottom: f32,
+    pub soft:      bool,
+}
+
+pub struct FontAtlas {
+    pub preset:        Preset,
+    pub backend:       Backend,
+    pub linear_filter: bool,
+    pub atlas_w:       int,
+    pub atlas_h:       int,
+    pub pixels:        Array[u8],
+    // Bitmap geometry (used by BitmapFixed).
+    pub glyph_w: int,
+    pub glyph_h: int,
+    pub cell_w:  int,
+    pub cell_h:  int,
+    has_ascii:   [128]bool,
+    // Pre-baked TrueType slots (regular + bold across canonical UI sizes).
+    pub slots: Array[FaceSlot],
+}
+
+// ---- Pure-Pomar RFC 6234 SHA-256 (used to verify shipped TrueType bytes before calling stb_truetype)
+
+fn rotr32(x: u32, n: u32) -> u32 {
+    return (x >> n) | (x << (u32(32) - n))
+}
+
+fn sha256_compress(state: *mut [8]u32, block: *[64]u8) {
+    let round_k: [64]u32 = [
+        0x428a2f98, 0x71374491, 0xb5c0fbcf, 0xe9b5dba5, 0x3956c25b, 0x59f111f1, 0x923f82a4, 0xab1c5ed5,
+        0xd807aa98, 0x12835b01, 0x243185be, 0x550c7dc3, 0x72be5d74, 0x80deb1fe, 0x9bdc06a7, 0xc19bf174,
+        0xe49b69c1, 0xefbe4786, 0x0fc19dc6, 0x240ca1cc, 0x2de92c6f, 0x4a7484aa, 0x5cb0a9dc, 0x76f988da,
+        0x983e5152, 0xa831c66d, 0xb00327c8, 0xbf597fc7, 0xc6e00bf3, 0xd5a79147, 0x06ca6351, 0x14292967,
+        0x27b70a85, 0x2e1b2138, 0x4d2c6dfc, 0x53380d13, 0x650a7354, 0x766a0abb, 0x81c2c92e, 0x92722c85,
+        0xa2bfe8a1, 0xa81a664b, 0xc24b8b70, 0xc76c51a3, 0xd192e819, 0xd6990624, 0xf40e3585, 0x106aa070,
+        0x19a4c116, 0x1e376c08, 0x2748774c, 0x34b0bcb5, 0x391c0cb3, 0x4ed8aa4a, 0x5b9cca4f, 0x682e6ff3,
+        0x748f82ee, 0x78a5636f, 0x84c87814, 0x8cc70208, 0x90befffa, 0xa4506ceb, 0xbef9a3f7, 0xc67178f2,
+    ]
+    let schedule = {
+        let mut words = [64]u32(fill = 0)
+        for i in 0..16 {
+            let base     = i * 4
+            set words[i] = (u32(block[base]) << u32(24)) | (u32(block[base + 1]) << u32(16)) | (u32(block[base + 2]) << u32(8)) | u32(block[base + 3])
+        }
+        for i in 16..64 {
+            let sigma0   = rotr32(words[i - 15], 7) ^ rotr32(words[i - 15], 18) ^ (words[i - 15] >> u32(3))
+            let sigma1   = rotr32(words[i - 2], 17) ^ rotr32(words[i - 2], 19) ^ (words[i - 2] >> u32(10))
+            set words[i] = wrapping_add(wrapping_add(wrapping_add(words[i - 16], sigma0), words[i - 7]), sigma1)
+        }
+        words
+    }
+
+    let final_regs = {
+        let mut reg_a = state[0]
+        let mut reg_b = state[1]
+        let mut reg_c = state[2]
+        let mut reg_d = state[3]
+        let mut reg_e = state[4]
+        let mut reg_f = state[5]
+        let mut reg_g = state[6]
+        let mut reg_h = state[7]
+
+        for i in 0..64 {
+            let sum1   = rotr32(reg_e, 6) ^ rotr32(reg_e, 11) ^ rotr32(reg_e, 25)
+            let choice = (reg_e & reg_f) ^ ((reg_e ^ u32(0xffffffff)) & reg_g)
+            let temp1  = wrapping_add(wrapping_add(wrapping_add(wrapping_add(reg_h, sum1), choice), round_k[i]), schedule[i])
+            let sum0   = rotr32(reg_a, 2) ^ rotr32(reg_a, 13) ^ rotr32(reg_a, 22)
+            let maj    = (reg_a & reg_b) ^ (reg_a & reg_c) ^ (reg_b & reg_c)
+            let temp2  = wrapping_add(sum0, maj)
+
+            set reg_h = reg_g
+            set reg_g = reg_f
+            set reg_f = reg_e
+            set reg_e = wrapping_add(reg_d, temp1)
+            set reg_d = reg_c
+            set reg_c = reg_b
+            set reg_b = reg_a
+            set reg_a = wrapping_add(temp1, temp2)
+        }
+        [reg_a, reg_b, reg_c, reg_d, reg_e, reg_f, reg_g, reg_h]
+    }
+
+    for i in 0..8 {
+        set state[i] = wrapping_add(state[i], final_regs[i])
+    }
+}
+
+fn sha256_bytes(data: []u8) -> [8]u32 {
+    let mut state: [8]u32 = [
+        0x6a09e667,
+        0xbb67ae85,
+        0x3c6ef372,
+        0xa54ff53a,
+        0x510e527f,
+        0x9b05688c,
+        0x1f83d9ab,
+        0x5be0cd19,
+    ]
+    let len = data.len()
+    let mut offset = 0
+    let mut block  = [64]u8(fill = 0)
+    while (offset + 64) <= len {
+        for j in 0..64 {
+            set block[j] = data[offset + j]
+        }
+        sha256_compress(&mut state, &block)
+        set offset += 64
+    }
+
+    let rem   = len - offset
+    set block = [64]u8(fill = 0)
+    for j in 0..rem {
+        set block[j] = data[offset + j]
+    }
+    set block[rem] = u8(0x80)
+    if rem >= 56 {
+        sha256_compress(&mut state, &block)
+        set block = [64]u8(fill = 0)
+    }
+    let bit_len = u64(len) * u64(8)
+    for j in 0..8 {
+        let shift         = u64(56 - (j * 8))
+        set block[56 + j] = u8((bit_len >> shift) & u64(0xff))
+    }
+    sha256_compress(&mut state, &block)
+    return state
+}
+
+fn sha256_equals(lhs: [8]u32, rhs: [8]u32) -> bool {
+    for i in 0..8 {
+        if lhs[i] != rhs[i] then return false
+    }
+    return true
+}
+
+// Verifies font bytes against the approved shipped asset length and SHA-256 digest before invoking stb_truetype.
+fn parse_verified_ttf(
+    path:            Str,
+    data:            Array[u8],
+    expected_len:    int,
+    expected_sha256: [8]u32,
+) -> truetype::Font | FontLoadError {
+    if data.len() != expected_len {
+        return UntrustedFont(path = path, expected_len = expected_len, actual_len = data.len())
+    }
+    let actual_hash = sha256_bytes(data.slice(0, data.len()))
+    if not sha256_equals(actual_hash, expected_sha256) {
+        return UntrustedFont(path = path, expected_len = expected_len, actual_len = data.len())
+    }
+    return truetype::Font.parse(data) orelse truetype::FontError(path = path)
+}
+
+fn load_verified_ttf(
+    keep:            *mut mem::Allocator,
+    path:            Str,
+    expected_len:    int,
+    expected_sha256: [8]u32,
+) -> truetype::Font | FontLoadError {
+    let data = os::read_file(mut keep, path) orelse return truetype::FontError(path = path)
+    return parse_verified_ttf(path, data, expected_len, expected_sha256)
+}
+
+// Normalizes a Unicode codepoint to printable ASCII (`32..126`), mapping common editorial punctuation cleanly
+// and falling back to `'?'` (`63`) for unsupported characters.
+pub fn resolve_codepoint(codepoint: int) -> int {
+    if (codepoint >= FIRST_CHAR) and (codepoint <= LAST_CHAR) {
+        return codepoint
+    }
+    return if codepoint == {
+        0x00A0 => 32   // non-breaking space
+        0x2013 => 45   // en dash
+        0x2014 => 45   // em dash
+        0x2212 => 45   // minus sign
+        0x2018 => 39   // left single quote
+        0x2019 => 39   // right single quote
+        0x201C => 34   // left double quote
+        0x201D => 34   // right double quote
+        else   => 63   // '?' fallback
+    }
+}
+
+// Loads and packs the requested UI font preset into a single one-channel `GL_R8` CPU atlas.
+#alloc pub fn FontAtlas.load(
+    keep:       *mut mem::Allocator,
+    render_dir: Str,
+    base_font:  *card::Font,
+    preset:     Preset,
+) -> FontAtlas | FontLoadError {
+    return if preset as Preset.{
+        PtSans => #alloc FontAtlas.pack_truetype_pair(
+            mut keep,
+            preset,
+            fmt(mut keep, "${render_dir}/fonts/PTSans-Regular.ttf"),
+            PT_SANS_REGULAR_LEN,
+            PT_SANS_REGULAR_SHA256,
+            fmt(mut keep, "${render_dir}/fonts/PTSans-Bold.ttf"),
+            PT_SANS_BOLD_LEN,
+            PT_SANS_BOLD_SHA256,
+        ) orelse return
+        Bitmap5x8 => FontAtlas.pack_bitmap_fixed(mut keep, base_font)
+    }
+}
+
+fn FontAtlas.pack_bitmap_fixed(keep: *mut mem::Allocator, base_font: *card::Font) -> FontAtlas {
+    let cell_w  = base_font.width + 2
+    let cell_h  = base_font.height + 2
+    let atlas_w = BITMAP_ATLAS_COLS * cell_w
+    let atlas_h = BITMAP_ATLAS_ROWS * cell_h
+    let packed  = {
+        let mut has_ascii = [128]bool(fill = false)
+        let mut pixels    = Array[u8].with_len(mut keep, atlas_w * atlas_h)
+        for code in FIRST_CHAR..(LAST_CHAR + 1) {
+            let present         = base_font.has_glyph(code)
+            set has_ascii[code] = present
+            if not present then continue
+            let slot     = code - FIRST_CHAR
+            let col      = slot % BITMAP_ATLAS_COLS
+            let row      = slot / BITMAP_ATLAS_COLS
+            let origin_x = (col * cell_w) + 1
+            let origin_y = (row * cell_h) + 1
+            for glyph_y in 0..base_font.height {
+                for glyph_x in 0..base_font.width {
+                    if base_font.inked_at(code, glyph_x, glyph_y) {
+                        set pixels[((origin_y + glyph_y) * atlas_w) + origin_x + glyph_x] = 255
+                    }
+                }
+            }
+        }
+        struct(pixels = pixels, has_ascii = has_ascii)
+    }
+
+    return FontAtlas(
+        preset        = Preset.Bitmap5x8,
+        backend       = Backend.BitmapFixed,
+        linear_filter = false,
+        atlas_w       = atlas_w,
+        atlas_h       = atlas_h,
+        pixels        = packed.pixels,
+        glyph_w       = base_font.width,
+        glyph_h       = base_font.height,
+        cell_w        = cell_w,
+        cell_h        = cell_h,
+        has_ascii     = packed.has_ascii,
+        slots         = Array[FaceSlot].with_cap(mut keep, 0),
+    )
+}
+
+struct TtfVertical {
+    cap_u:      f32,
+    asc_u:      f32,
+    desc_u:     f32,
+    desc_ink_u: f32,
+}
+
+// Validates that every printable ASCII glyph (32..126) exists and measures cap height ('H') plus representative
+// descender depth ('g', 'p', 'q', 'y') in font units. Refuses silent `.notdef` or missing `'H'` cap-box fallbacks.
+fn validate_and_measure_ttf(preset: Preset, weight: int, font: *truetype::Font) -> TtfVertical | FontLoadError {
+    for codepoint in FIRST_CHAR..(LAST_CHAR + 1) {
+        if (#unsafe truetype::find_glyph_index(&font.info, #cast(i32, codepoint))) == 0 {
+            return MissingGlyph(preset = preset_name(preset), weight = weight, codepoint = codepoint)
+        }
+    }
+
+    let mut raw_asc: i32  = 0
+    let mut raw_desc: i32 = 0
+    let mut raw_gap: i32  = 0
+    #unsafe truetype::get_font_v_metrics(&font.info, &mut raw_asc, &mut raw_desc, &mut raw_gap)
+    let asc_u  = f32(raw_asc)
+    let desc_u = f32(-raw_desc)
+
+    let mut hx0: i32 = 0
+    let mut hy0: i32 = 0
+    let mut hx1: i32 = 0
+    let mut hy1: i32 = 0
+    let got_cap = #unsafe truetype::get_codepoint_box(&font.info, 72, &mut hx0, &mut hy0, &mut hx1, &mut hy1)
+    if (got_cap == 0) or (hy1 <= hy0) {
+        return MissingCapHeight(preset = preset_name(preset), weight = weight)
+    }
+    let cap_u = f32(hy1 - hy0)
+
+    let mut max_desc_ink: f32 = 0.0
+    let desc_samples: [4]int = [103, 112, 113, 121]   // 'g', 'p', 'q', 'y'
+    for sample_cp in desc_samples {
+        let mut bx0: i32 = 0
+        let mut by0: i32 = 0
+        let mut bx1: i32 = 0
+        let mut by1: i32 = 0
+        if (#unsafe truetype::get_codepoint_box(&font.info, #cast(i32, sample_cp), &mut bx0, &mut by0, &mut bx1, &mut by1)) != 0 {
+            if by0 < 0 {
+                set max_desc_ink = max(max_desc_ink, f32(-by0))
+            }
+        }
+    }
+    return TtfVertical(cap_u = cap_u, asc_u = asc_u, desc_u = desc_u, desc_ink_u = max_desc_ink)
+}
+
+#alloc fn pack_truetype_slots(
+    keep:       *mut mem::Allocator,
+    preset:     Preset,
+    reg_font:   *truetype::Font,
+    bold_font:  *truetype::Font,
+    mut pixels: []mut u8,
+) -> Array[FaceSlot] | FontLoadError {
+    // Validate full printable ASCII coverage and cap-height metrics before starting the native packer.
+    let reg_vmet  = validate_and_measure_ttf(preset, FONT_REGULAR, reg_font) orelse return
+    let bold_vmet = validate_and_measure_ttf(preset, FONT_BOLD, bold_font)   orelse return
+
+    let sizes: [TTF_SIZES]f32 = [12.0, 14.0, 16.0, 18.0, 22.0, 24.0]
+    let mut spc = truetype::PackContext()
+    let begun = #alloc #unsafe truetype::pack_begin(
+        &mut spc,
+        &mut pixels[0],
+        #cast(i32, TTF_ATLAS_W),
+        #cast(i32, TTF_ATLAS_H),
+        #cast(i32, TTF_ATLAS_W),
+        2,
+        none,
+    )
+    if begun == 0 {
+        return PackFailed(preset = preset_name(preset), size_px = 0)
+    }
+    // 2x horizontal oversampling keeps curves & kerning crisp while 1x vertical preserves sharp horizontal stems.
+    #unsafe truetype::pack_set_oversampling(&mut spc, 2, 1)
+
+    let total_slots = TTF_SIZES * TTF_WEIGHTS
+    let mut slots  = Array[FaceSlot].with_cap(mut keep, total_slots)
+    let mut packed = Array[truetype::PackedChar].with_len(mut keep, CHAR_COUNT)
+
+    for weight_idx in 0..TTF_WEIGHTS {
+        let font_ref = if weight_idx == FONT_REGULAR then reg_font else bold_font
+        let vmet     = if weight_idx == FONT_REGULAR then reg_vmet else bold_vmet
+
+        for size_idx in 0..TTF_SIZES {
+            let req_px      = sizes[size_idx]
+            let target_cap  = req_px * TTF_CAP_RATIO
+            let unit_scale  = target_cap / max(1.0, vmet.cap_u)
+            let stb_px_h    = unit_scale * max(1.0, vmet.asc_u + vmet.desc_u)
+            let desc_ink_px = vmet.desc_ink_u * unit_scale
+            let line_h      = ceil(max(req_px, (target_cap * 1.625) + 0.25))
+            let bot_room    = max(desc_ink_px + 0.75, (line_h - target_cap) * 0.5)
+            let baseline_y  = floor((line_h - bot_room) + 0.5)
+
+            let packed_ok = #alloc #unsafe truetype::pack_font_range(
+                &mut spc,
+                font_ref.data.ptr(),
+                0,
+                stb_px_h,
+                #cast(i32, FIRST_CHAR),
+                #cast(i32, CHAR_COUNT),
+                &mut packed[0],
+            )
+            if packed_ok == 0 {
+                #unsafe truetype::pack_end(&mut spc)
+                return PackFailed(preset = preset_name(preset), size_px = int(req_px))
+            }
+
+            let mut glyphs = Array[GlyphMetric].with_cap(mut keep, CHAR_COUNT)
+            for idx in 0..CHAR_COUNT {
+                let mut pen_x: f32 = 0.0
+                let mut pen_y: f32 = 0.0
+                let mut quad       = truetype::AlignedQuad(
+                    x0 = 0.0,
+                    y0 = 0.0,
+                    s0 = 0.0,
+                    t0 = 0.0,
+                    x1 = 0.0,
+                    y1 = 0.0,
+                    s1 = 0.0,
+                    t1 = 0.0,
+                )
+                #unsafe truetype::get_packed_quad(
+                    packed.ptr(),
+                    #cast(i32, TTF_ATLAS_W),
+                    #cast(i32, TTF_ATLAS_H),
+                    #cast(i32, idx),
+                    &mut pen_x,
+                    &mut pen_y,
+                    &mut quad,
+                    0,
+                )
+                let quad_w  = quad.x1 - quad.x0
+                let quad_h  = quad.y1 - quad.y0
+                let has_ink = ((idx + FIRST_CHAR) != 32) and (quad_w > 0.0) and (quad_h > 0.0)
+                mut glyphs.push(mut keep, GlyphMetric(
+                    has_ink   = has_ink,
+                    uv_left   = quad.s0,
+                    uv_top    = quad.t0,
+                    uv_right  = quad.s1,
+                    uv_bottom = quad.t1,
+                    off_x     = quad.x0,
+                    off_y     = quad.y0,
+                    quad_w    = quad_w,
+                    quad_h    = quad_h,
+                    advance   = pen_x,
+                ))
+            }
+
+            // Precompute O(1) kerning table in pixels at this exact scale so layout/draw make zero FFI calls.
+            let mut kern = Array[f32].with_len(mut keep, CHAR_COUNT * CHAR_COUNT)
+            for prev_idx in 0..CHAR_COUNT {
+                let cp1 = prev_idx + FIRST_CHAR
+                for curr_idx in 0..CHAR_COUNT {
+                    let cp2 = curr_idx + FIRST_CHAR
+                    let raw = #unsafe truetype::get_codepoint_kern_advance(&font_ref.info, #cast(i32, cp1), #cast(i32, cp2))
+                    if raw != 0 {
+                        set kern[(prev_idx * CHAR_COUNT) + curr_idx] = f32(raw) * unit_scale
+                    }
+                }
+            }
+
+            mut slots.push(mut keep, FaceSlot(
+                weight       = weight_idx,
+                requested_px = req_px,
+                cap_h        = target_cap,
+                line_h       = line_h,
+                baseline_y   = baseline_y,
+                glyphs       = glyphs,
+                kern         = kern,
+            ))
+        }
+    }
+    #unsafe truetype::pack_end(&mut spc)
+    return slots
+}
+
+#alloc fn FontAtlas.pack_truetype_pair(
+    keep:           *mut mem::Allocator,
+    preset:         Preset,
+    regular_path:   Str,
+    regular_len:    int,
+    regular_sha256: [8]u32,
+    bold_path:      Str,
+    bold_len:       int,
+    bold_sha256:    [8]u32,
+) -> FontAtlas | FontLoadError {
+    let reg_font  = load_verified_ttf(mut keep, regular_path, regular_len, regular_sha256) orelse return
+    let bold_font = load_verified_ttf(mut keep, bold_path, bold_len, bold_sha256)          orelse return
+
+    let has_ascii = {
+        let mut flags = [128]bool(fill = false)
+        for code in FIRST_CHAR..(LAST_CHAR + 1) {
+            set flags[code] = true
+        }
+        flags
+    }
+    let mut pixels = Array[u8].with_len(mut keep, TTF_ATLAS_W * TTF_ATLAS_H)
+    let slots = #alloc pack_truetype_slots(mut keep, preset, &reg_font, &bold_font, mut pixels.slice(0, pixels.len())) orelse return
+
+    return FontAtlas(
+        preset        = preset,
+        backend       = Backend.TrueType,
+        linear_filter = true,
+        atlas_w       = TTF_ATLAS_W,
+        atlas_h       = TTF_ATLAS_H,
+        pixels        = pixels,
+        glyph_w       = 0,
+        glyph_h       = 0,
+        cell_w        = 0,
+        cell_h        = 0,
+        has_ascii     = has_ascii,
+        slots         = slots,
+    )
+}
+
+// ---- Scale / slot resolution helpers
+
+pub fn bitmap_fixed_scale(atlas: *FontAtlas, size_px: f32) -> int {
+    return max(1, int(round(size_px / f32(max(1, atlas.glyph_h)))))
+}
+
+fn select_ttf_slot(atlas: *FontAtlas, size_px: f32, font_id: int) -> int {
+    let want_weight = if font_id == FONT_BOLD then FONT_BOLD else FONT_REGULAR
+    let mut best_idx      = 0
+    let mut best_err: f32 = 1.0e9
+    for idx in 0..atlas.slots.len() {
+        let slot = &atlas.slots[idx]
+        if slot.weight != want_weight then continue
+        let err = abs(slot.requested_px - size_px)
+        if err < best_err {
+            set best_err = err
+            set best_idx = idx
+        }
+    }
+    return best_idx
+}
+
+fn resolve_bitmap_ascii(atlas: *FontAtlas, codepoint: int) -> int {
+    let normalized = resolve_codepoint(codepoint)
+    if (normalized >= FIRST_CHAR) and (normalized <= LAST_CHAR) and atlas.has_ascii[normalized] {
+        return normalized
+    }
+    if atlas.has_ascii[63] {
+        return 63
+    }
+    return 32
+}
+
+// ---- Logical advance measurement (shared by layout wrapping and sizing)
+
+pub fn measure_text(atlas: *FontAtlas, content: Str, style: layout::TextStyle) -> layout::TextSize {
+    if atlas.backend == Backend.BitmapFixed {
+        let scale       = bitmap_fixed_scale(atlas, style.size_px)
+        let glyph_w     = f32(atlas.glyph_w * scale)
+        let glyph_h     = f32(atlas.glyph_h * scale)
+        let letter_step = f32(scale) + style.letter_gap_px
+        let mut count = 0
+        for _ in content.chars() {
+            set count += 1
+        }
+        let width = if count == 0 {
+            0.0
+        } else {
+            (f32(count) * glyph_w) + (f32(count - 1) * letter_step)
+        }
+        return layout::TextSize(w = width, h = glyph_h)
+    }
+
+    // TrueType backend (cap-height normalized logical advances with O(1) kerning).
+    let slot_idx    = select_ttf_slot(atlas, style.size_px, style.font_id)
+    let slot        = &atlas.slots[slot_idx]
+    let scale_ratio = if abs(slot.requested_px - style.size_px) < 0.25 {
+        1.0
+    } else {
+        max(0.25, style.size_px / max(1.0, slot.requested_px))
+    }
+    let line_h = ceil(slot.line_h * scale_ratio)
+    let mut width: f32 = 0.0
+    let mut prev_idx   = -1
+    let mut count      = 0
+    for point in content.chars() {
+        let code = resolve_codepoint(int(point))
+        let idx  = clamp(code - FIRST_CHAR, 0, CHAR_COUNT - 1)
+        if prev_idx >= 0 {
+            set width += (slot.kern[(prev_idx * CHAR_COUNT) + idx] * scale_ratio) + style.letter_gap_px
+        }
+        set width += slot.glyphs[idx].advance * scale_ratio
+        set prev_idx = idx
+        set count += 1
+    }
+    return layout::TextSize(w = if count == 0 then 0.0 else ceil(width), h = line_h)
+}
+
+// ---- Glyph quad emission (shares the exact advance, kerning, and letter-gap progression of `measure_text`)
+
+pub fn each_glyph(
+    atlas:    *FontAtlas,
+    bounds:   layout::Rect,
+    content:  Str,
+    style:    layout::TextStyle,
+    on_glyph: #block(quad: GlyphQuad),
+) {
+    if content.len() == 0 then return
+
+    if atlas.backend == Backend.BitmapFixed {
+        let scale       = bitmap_fixed_scale(atlas, style.size_px)
+        let glyph_w     = f32(atlas.glyph_w * scale)
+        let glyph_h     = f32(atlas.glyph_h * scale)
+        let step_x      = glyph_w + f32(scale) + style.letter_gap_px
+        let base_x      = floor(bounds.x + 0.5)
+        let base_y      = floor(bounds.y + 0.5)
+        let inv_atlas_w = 1.0 / f32(atlas.atlas_w)
+        let inv_atlas_h = 1.0 / f32(atlas.atlas_h)
+        let mut nth = 0
+        for point in content.chars() {
+            let code = resolve_bitmap_ascii(atlas, int(point))
+            if code != 32 {
+                let slot      = code - FIRST_CHAR
+                let col       = slot % BITMAP_ATLAS_COLS
+                let row       = slot / BITMAP_ATLAS_COLS
+                let uv_left   = f32((col * atlas.cell_w) + 1) * inv_atlas_w
+                let uv_top    = f32((row * atlas.cell_h) + 1) * inv_atlas_h
+                let uv_right  = f32((col * atlas.cell_w) + 1 + atlas.glyph_w) * inv_atlas_w
+                let uv_bottom = f32((row * atlas.cell_h) + 1 + atlas.glyph_h) * inv_atlas_h
+                on_glyph(GlyphQuad(
+                    x         = base_x + (f32(nth) * step_x),
+                    y         = base_y,
+                    w         = glyph_w,
+                    h         = glyph_h,
+                    uv_left   = uv_left,
+                    uv_top    = uv_top,
+                    uv_right  = uv_right,
+                    uv_bottom = uv_bottom,
+                    soft      = false,
+                ))
+            }
+            set nth += 1
+        }
+        return
+    }
+
+    // TrueType backend.
+    let slot_idx    = select_ttf_slot(atlas, style.size_px, style.font_id)
+    let slot        = &atlas.slots[slot_idx]
+    let scale_ratio = if abs(slot.requested_px - style.size_px) < 0.25 {
+        1.0
+    } else {
+        max(0.25, style.size_px / max(1.0, slot.requested_px))
+    }
+    let mut pen_x: f32 = floor(bounds.x + 0.5)
+    let baseline_y = floor(bounds.y + (slot.baseline_y * scale_ratio) + 0.5)
+    let mut prev_idx = -1
+    for point in content.chars() {
+        let code = resolve_codepoint(int(point))
+        let idx  = clamp(code - FIRST_CHAR, 0, CHAR_COUNT - 1)
+        if prev_idx >= 0 {
+            set pen_x += (slot.kern[(prev_idx * CHAR_COUNT) + idx] * scale_ratio) + style.letter_gap_px
+        }
+        let metric = slot.glyphs[idx]
+        if metric.has_ink {
+            on_glyph(GlyphQuad(
+                x         = pen_x + (metric.off_x * scale_ratio),
+                y         = floor(baseline_y + (metric.off_y * scale_ratio) + 0.5),
+                w         = metric.quad_w * scale_ratio,
+                h         = metric.quad_h * scale_ratio,
+                uv_left   = metric.uv_left,
+                uv_top    = metric.uv_top,
+                uv_right  = metric.uv_right,
+                uv_bottom = metric.uv_bottom,
+                soft      = true,
+            ))
+        }
+        set pen_x += metric.advance * scale_ratio
+        set prev_idx = idx
+    }
+}
