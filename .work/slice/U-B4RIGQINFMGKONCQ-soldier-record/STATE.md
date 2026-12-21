@@ -1,6 +1,5 @@
 ---
-phase: initialize
-awaiting: owner
+phase: execute
 owner:
   - BR
   - Astra
@@ -28,7 +27,7 @@ BR chose discovering an unseen effort in the Roll Call debrief. One fighter can 
 Baseline bf42521: inspect core/net/roster.pmr (formation-local layout), client/faces.pmr (index hashing), core/battle/world.pmr (handover/release), core/battle/sim.pmr (resolve/land), core/net/fight.pmr (host adjudication), core/save/battle.pmr. Recheck after concurrent melee work. Observe accepted resolutions exactly once, not predicted attacks, presentation effects or queued attempts. Stamp participants and control at action time; preserve decision tick separately for deferred results. Count a fall only on crossing from standing to fallen, not each hit on an already fallen target. No inferred rescue, death, intention or witness. Do not retain all events for an unbounded fight. Keep identities separate from combat randomness and maintain host authority; version changed formats. Content owns names and tuning, not hard-coded examples.
 
 ## Next
-Await BR on the proposed boundary and placement before execution. Coordinate with production lead on melee, roster and save changes. Then split into identity/remuster, resolved facts/save, and integrated readout/cost verification with a common fixture.
+Independent execution approved: sync main, isolate person/roster mapping first, then facts, save/resume, readout and benchmarks. Leave cards out.
 
 ## Evidence
 Planning only: identified both resolution paths and takeover edge at bf42521. No implementation, measured performance or campaign continuity claimed.
