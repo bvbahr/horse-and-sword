@@ -23,11 +23,12 @@ Parallel design thread only. Two agent slots remain dedicated to soldier records
 
 
 ## Next
-Await BR on perspective and first question. No third worker or game change.
+BR wants a new player to work for a muster. Clarify starting authority and the role of agents; keep the campaign design separate from test rosters.
 
 ## Evidence
 <!-- Proof against success_criteria: test runs, commits, measurements. -->
 - Shelf 5296fff, society/home.md and dert-checked home.ask.json. Compared content/campaign scenario and rules at b7ffb5b with proposed route choices.
+- Shelf a642813, society/first-muster.md and checked first-muster.ask.json. Compared a field summons with the existing daily garrison levy. Proposed shared convoy test, no implementation.
 
 ## Harvest
 <!-- Candidates found along the way. Finalize promotes or drops every unchecked item:
