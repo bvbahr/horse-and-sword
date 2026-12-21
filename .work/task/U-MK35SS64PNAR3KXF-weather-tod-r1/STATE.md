@@ -1,5 +1,5 @@
 ---
-phase: initialize
+phase: execute
 parent: U-JM45EQVSSFFE54JJ
 owner:
   - BR
@@ -20,27 +20,28 @@ Explore Round 1 of Weather & Time of Day (visual notebook): an orthogonal conten
 
 ## Scope
 In:
-- `content/render/atmosphere.json` + `client/atmosphere.pmr` + `client/atmosphere_test.pmr`: orthogonal 24h Time-of-Day presets & cyclic interpolation, solar/lunar arcs, twilight shadow handoff, and CPU point-light selection/flicker.
-- `client/bodies.pmr`, `content/render/bodies.json`, `client/pose.pmr`, `client/pose_test.pmr`: optional `"light"` emitter profile on blocks, immobile light props (`campfire_hearth` updated, `iron_brazier`, `lantern_post`), carried light units (`torchbearer`, `rider_torchbearer` + `horse_torchbearer`), and zero-overhead outlined light collection.
-- `client/shaders.pmr`, `client/render.pmr`, `client/stage.pmr`, `client/main.pmr`: dynamic atmosphere uniforms, variable cloud cover, sun/moon/starfield, dusk/night `Surface.Window` hearth warmth, upright `Surface.Ember` flames, bounded 24-light PBR/ground loops, and CLI overrides (`--tod`, `--tod-cycle`, `--cloud-cover`, `--lights-scale`, `--night-floor`).
-- Study scenarios (`tod_hamlet`, `tod_lights_closeup`), 5k `gpc21` benchmarks, and dert review sheet (`weather-tod-r1.ask.json`).
+- `content/render/atmosphere.json` + `client/atmosphere.pmr` + `client/atmosphere_test.pmr`: 5-stage orthogonal atmosphere composition, solar/lunar arcs with true zero-visibility twilight handoff, cyclic 24h interpolation, content-driven sky/window/flame/light tuning, and deterministic bounded top-N `LightSelector` with temporal hysteresis and CPU flicker.
+- `client/bodies.pmr`, `content/render/bodies.json`, `client/pose.pmr`, `client/pose_test.pmr`: explicit surfaces (`flame`, `lantern`, `opening`, `window_hearth`), optional `"light"` emitter profile validated across all LOD tiers, immobile props (`campfire_hearth` updated, `iron_brazier`, `lantern_post`), carried units (`torchbearer`, `rider_torchbearer` + `horse_torchbearer`), and zero-bloat sparse `Carried.emitters` collection leaving `pose::Part` and 60-byte `pose::Instance` untouched.
+- `client/shaders.pmr`, `client/render.pmr`, `client/stage.pmr`, `client/main.pmr`: dynamic atmosphere uniforms, separated celestial/key directions, texel-stabilized widened `light_matrix`, variable cloud cover + sun/moon/starfield, LOD-invariant dusk/night `Surface.Window` hearth warmth, shadow-excluded `Surface.Flame`, bounded 24-light PBR/ground loops, continuous presentation clock, and unset-aware CLI overrides (`--tod`, `--tod-cycle`, `--cloud-cover`, `--lights-scale`, `--night-floor`).
+- Study scenarios (`tod_hamlet`, `tod_lights_closeup`), reproducible 5,000-agent active-light benchmark fixture (`gfx_bench_5k_night`), 5-workload `gpc21` benchmarks, and dert review sheet (`weather-tod-r1.ask.json`).
 
 Out:
 - Round 2 Seasons (Spring/Summer/Autumn/Winter) and Weather/Precipitation (Mist, Light/Heavy Rain, Snow, distant storm lightning) — deferred to follow-up task after Round 1 owner review.
-- Interior lighting / per-room occlusion / point-light shadow cubemaps.
+- Interior lighting / per-room occlusion / point-light shadow cubemaps; first-person (`given.unseen`) carried torch attachment.
 - Edits to melee combat poses (`content/render/poses.json`), fight rules, or existing fighter weapon rigs (avoiding active `s-chop-thrust` sibling work).
 
 ## Context & constraints
 - Branched from `main` at `2315e46` in isolated worktree `/scratch/agent2/horse-and-sword/weather-tod-r1`.
 - Cornerstones & decisions: `D-IXVTAKKSGLMVXCRF` (content holds values, code holds mechanisms), `D-V7NZ7OSX5GAO4YUZ` (atmosphere orthogonal to styles; clear dry midday default), `D-ZH3RZGOSY5JDPI3L` (`gritty_lowfi` locked direction).
-- Performance learnings: `L-2ZNWEEULIXXER4L7` (5k GPU budget on `gpc21`), `L-Q6YLI5KWYQJF77DR` (keep `pose()` stack compact and plain-part hot loop untouched; precompute shader frame-invariants on CPU).
+- Performance learnings: `L-2ZNWEEULIXXER4L7` (5k GPU budget on `gpc21`), `L-Q6YLI5KWYQJF77DR` (keep `pose()` stack compact, `Part` stride unchanged, and plain-part hot loop untouched; precompute shader frame-invariants on CPU).
 - Mandatory reviewer: `agent-herder` with `openai-codex/gpt-6.3-astra` at `medium` thinking effort for BOTH plan+design AND implementation.
 
 ## Next
-Run `dp check`, commit the initial design/plan draft, then launch `6.3-astra medium` via `agent-herder` for the Plan+Design review.
+Transition `task/weather-tod-r1` to `execute`, commit the reviewed design/plan revisions, and implement Step 2 (`bodies.pmr`, `atmosphere.json`, `atmosphere.pmr`, `atmosphere_test.pmr`).
 
 ## Evidence
-- Initialized `task/weather-tod-r1` (`U-MK35SS64PNAR3KXF`) with `DESIGN.md` and `PLAN.md` in worktree `/scratch/agent2/horse-and-sword/weather-tod-r1`.
+- Initialized `task/weather-tod-r1` (`U-MK35SS64PNAR3KXF`) with `DESIGN.md` and `PLAN.md` (`1816b1f`).
+- Plan & Design Review completed via `agent-herder` (`horse-and-sword.review-design`, gen `01MAB32XMY0HCXXC2W50QJWEKV`, verified `came up on: openai-codex/gpt-6.3-astra`, `--thinking medium`): addressed all 5 Blocking (B1–B5), 10 Important (I1–I10), and 4 Minor (M1–M4) findings in revised `DESIGN.md` and `PLAN.md` (explicit 5-stage composition & default contract, direction-independent zero-visibility twilight handoff + safe half vectors, stable LOD-invariant 64-bit emitter identity + deterministic tie-break/hysteresis, zero-bloat sparse `Carried.emitters` keeping `Part` & `Instance` unchanged, explicit `Flame`/`Lantern`/`Opening`/`WindowHearth` surfaces + LOD-invariant `v_pane_seed`, all artistic tuning in `atmosphere.json`, widened texel-snapped `light_matrix`, full night energy & post-grade audit, dedicated `gfx_bench_5k_night` 5-workload benchmark plan).
 
 ## Harvest
-- [ ] backlog: Round 2 Weather & Seasons (Spring, Summer, Autumn, Winter; Clear, Mist, Light/Heavy Rain, Light/Heavy Snow + distant storm lightning) building on Round 1's orthogonal `FrameAtmosphere` layer.
+- [ ] backlog: Round 2 Weather & Seasons (Spring, Summer, Autumn, Winter; Clear, Mist, Light/Heavy Rain, Light/Heavy Snow + distant storm lightning) building on Round 1's 5-stage `FrameAtmosphere` boundary.
