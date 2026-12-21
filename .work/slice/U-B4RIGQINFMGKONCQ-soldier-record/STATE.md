@@ -34,6 +34,7 @@ BR approved steps 1–3. Two Neon XHigh workers from f1d1b53: soldier-identity o
 - Review shelf c1981f1, society/soldier-record.md and dert-checked soldier-record.ask.json. Examples hypothetical.
 - BR approved independent facts-only scope (shelf 40e98c3). core/battle/muster_test.pmr: two musters, same-name and same-look replacement, changed slots, absences and duplicate/unknown id refusal. Domain tests only; not yet wired into battle or saves.
 - Shelf b467630 society/Muster.html: temporary logging in a8904a4 fixture captured [1,0] → [0,2], both Ivens seed 37. Logging removed; illustrative portraits. Chromium reveal/hide and sizing passed at 360 and 1200 px.
+- Identity commits 7637ecc and 006ccb7 pushed, pending independent Opus review. Facts through 03a57c0 pushed, still in progress. No integration claimed.
 
 ## Harvest
 None yet.
