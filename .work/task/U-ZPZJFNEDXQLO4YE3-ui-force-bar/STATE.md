@@ -35,10 +35,19 @@ Out:
 - Diegetic-first principle from the owner: start very small (top-center ~20%-width relative force bar) with configurable immersiveness levels so players choose how much UI to show.
 
 ## Next
-Add `content/render/hud.json`, wire the `hud` (`F2`) binding in `controls.json` / `card.json` / `client/controls.pmr`, and add `sides::colour_of` helper.
+Await owner answers on `gpc21:/opt/coding/share/horse-and-sword/ui-force-bar/ui-force-bar.ask.json` (`http://10.11.1.21:8766/_/s/d4wt3b2aiu`), then lock in the winning defaults in `content/render/hud.json`, prune unchosen A/B-only flags/styles, mark the sheet applied, run a final check/smoke/review pass, and open the PR.
 
 ## Evidence
-<!-- Proof against success_criteria: test runs, commits, measurements. -->
+- `a85cbc2`: Implemented content-driven HUD immersiveness levels (`off`, `minimal`, `standard`) and force-bar config (`content/render/hud.json`), `F2` live cycle binding (`content/render/controls.json`, `content/render/card.json`, `client/controls.pmr`), `sides::colour_of`, live per-side force telemetry in `client/served.pmr` (zero wire changes), `client/ui/hud.pmr` + 5 unit tests in `client/ui/hud_test.pmr`, and `client/stage.pmr`/`client/main.pmr` battle-feed wiring (`--hud` + A/B study overrides).
+- `eda1667`: Layered passive `battle_hud` beneath the F1 controls card and F3 fallen prompt in `client/stage.pmr`, and tuned semantic enemy crest trim to parchment ink.
+- `mise x -- mise run check`: passed (58 client tests + all core tests, `dp check` ok, `reuse lint` ok).
+- `mise x -- mise run smoke`: passed end-to-end (including standalone server, multi-scenario battle checks, and key-based battle resume with default `minimal` HUD active).
+- RTX 3080 Ti GPU/CPU benchmark (`render_gate_crush`, 5,000 agents, 1920x1080, 4x MSAA, 240 frames after 60 warmup, `SDL_VIDEO_DRIVER=offscreen`):
+  - `--hud off` baseline (pair): frame p50 `2.79 / 2.43 ms` (`358–411 fps`), gpu p50 `2.81 / 2.39 ms`.
+  - `--hud minimal` (`iron_bar`): HUD layout avg `5.5 us`, GL draw submit avg `7.9 us` (`13.4 us` total CPU); frame p50 `2.53 ms` (`395 fps`), gpu p50 `2.56 ms`.
+  - `--hud standard` (`iron_bar` + PT Sans counts): HUD layout avg `6.3 us`, GL draw submit avg `8.4 us` (`14.7 us` total CPU); frame p50 `2.13 ms` (`470 fps`), gpu p50 `0.85 ms`.
+  - `--hud standard` (`crest_bar` + shields + counts): HUD layout avg `12.2 us`, GL draw submit avg `13.2 us` (`25.4 us` total CPU); frame p50 `2.32 ms` (`431 fps`), gpu p50 `0.89 ms`.
+- Owner review sheet (`dert check` sound): `gpc21:/opt/coding/share/horse-and-sword/ui-force-bar/ui-force-bar.ask.json` — `http://10.11.1.21:8766/_/s/d4wt3b2aiu` (14 live battle screenshots + 3 2x zoomed comparison strips at `http://10.11.1.21:8766/_/s/etwl2d4thr`).
 
 ## Harvest
 <!-- Candidates found along the way. Finalize promotes or drops every unchecked item:
@@ -47,3 +56,4 @@ Add `content/render/hud.json`, wire the `hud` (`F2`) binding in `controls.json` 
      - [ ] backlog: …    → record backlog
      - [ ] process: …    → retrospective (change the process, or drop it)
 -->
+- [ ] decision: In-game battle HUD immersiveness tiers (`off` / `minimal` / `standard`, cycled via `F2`) and top-center force indicator defaults (visual treatment, colour source, strength metric, default level) once owner signs off on `ui-force-bar.ask.json`.
