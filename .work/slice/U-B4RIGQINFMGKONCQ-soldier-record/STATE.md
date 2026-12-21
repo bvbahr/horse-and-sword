@@ -27,7 +27,7 @@ BR chose discovering an unseen effort in the Roll Call debrief. One fighter can 
 Baseline bf42521: inspect core/net/roster.pmr (formation-local layout), client/faces.pmr (index hashing), core/battle/world.pmr (handover/release), core/battle/sim.pmr (resolve/land), core/net/fight.pmr (host adjudication), core/save/battle.pmr. Recheck after concurrent melee work. Observe accepted resolutions exactly once, not predicted attacks, presentation effects or queued attempts. Stamp participants and control at action time; preserve decision tick separately for deferred results. Count a fall only on crossing from standing to fallen, not each hit on an already fallen target. No inferred rescue, death, intention or witness. Do not retain all events for an unbounded fight. Keep identities separate from combat randomness and maintain host authority; version changed formats. Content owns names and tuning, not hard-coded examples.
 
 ## Next
-Wire initial identity to validated content and the host roster. Finish Neon combat fixes and Opus re-review. Then integrate battle records, remuster/readout, save/resume, appearance and benchmark proof.
+Neon working on host enlistment and, separately, saved target validation then facts/steering persistence atop 5d1f36f. Review before merging. Then bind records and inspect an actual battle.
 
 ## Evidence
 - Carbon medium review of a8904a4: no blockers in the domain increment. Follow up arena retention, lookup bounds and exact replacement tests. Battle integration, save lifetime and performance measurements still pending.
@@ -40,6 +40,7 @@ Wire initial identity to validated content and the host roster. Finish Neon comb
 - Opus 5.6 high review of 2fb9c8a (shelf society/facts-review-2fb9c8a.md): ordinary blows sampled the previous position unlike host judgement. M1 blocks merge; five low follow-ups.
 - Identity 8c39f8e pushed for Opus re-review. Lead rechecked mise run check (66 core and 74 client); boundary cases and pinned seed vectors now present.
 - Opus 5.6 high accepted 8c39f8e on re-review, all five identity findings fixed, independent lead check passed. Identity integrated on slice branch only.
+- Facts 5d1f36f: lead check 69 core + 74 client, net:hash agrees 0x657a9f6485ec381b, save:resume 300 ticks equal (combat only). Opus re-review confirms M1 fixed, flags saved target validation plus two nits; shelf society/facts-recheck-5d1f36f.md.
 
 ## Harvest
 None yet.
