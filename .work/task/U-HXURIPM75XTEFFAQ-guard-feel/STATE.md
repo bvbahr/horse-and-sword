@@ -17,11 +17,11 @@ success_criteria:
 Guards behave as the owner settled: yours follows your look with a deadzone, soldiers' rise on the wind-up and drop after a while
 
 ## Scope
-In: a content deadzone (aim_deadzone_deg) on the aim threshold, one rule (melee::aim_at with the aim held) for the guard held and the blow drawn back on the client; a soldier's guard lowered after a content hold (guard_hold_ms), with its time left saved per agent.
+In: a content deadzone (aim_deadzone_deg) on the aim threshold, one rule (melee::aim_at with the aim held) for the guard held and the blow drawn back on the client; soldiers' guards read the wind-up as it begins (the foe of a soldier's blow in resolve's serial phase, the foe an avatar faces when the host takes its Cock) and are raised before the blow lands, held for a content time (guard_hold_ms) and lowered, with the time left saved per agent; the landing meets the guard then held, with no second read.
 Out: a hold per troop kind (B-BRJRCT7LUADWGP3N); third-person aiming without the zoom's tilt and the see/read chance placeholders (B-Z3H55VK3ITTU6OMK keeps them); the lance in melee.json (t-horseman-lance).
 
 ## Context & constraints
-The host takes a blow's and a guard's aim as an event from the client, never a pitch, so the client's choice of aim is the only place the deadzone applies; the host's own rule is the soldiers' hold, in sim::resolve's serial phase (a guard dropped in steer would race the foes reading it). New per-agent state, `guard_left`, is in the digest and the save (save version 10); no datagram says anything differently, so the protocol version stays.
+Several foes winding up at one soldier: the guard stands at the aim of the last read in agent order. An avatar's cocked blow is read at the press at the aim cocked; a blow let go at another aim is the feint, and the guard stays at the read aim. A save's guard_left is clamped to the content's hold on restore. The host takes a blow's and a guard's aim as an event from the client, never a pitch, so the client's choice of aim is the only place the deadzone applies; the host's own rule is the soldiers' hold, in sim::resolve's serial phase (a guard dropped in steer would race the foes reading it). New per-agent state, `guard_left`, is in the digest and the save (save version 10); no datagram says anything differently, so the protocol version stays.
 
 
 ## Next
@@ -31,10 +31,10 @@ Review; the owner judges the deadzone (2 degrees) and the hold (1.2 s) in play.
 
 ## Evidence
 - Deadzone: test_a_look_within_the_deadzone_keeps_the_aim (core/battle/melee_test.pmr): 1.5 degrees either side of the threshold never flips the held aim over 40 wavers; past 2 degrees it changes. The client keeps `Driving.aimed` and asks aim_at once a frame for guard and blow alike.
-- Soldier's guard: test_a_soldier_lowers_its_guard_after_the_hold (core/battle/sim_test.pmr): raised on a read, kept for the hold, lowered, raised again by a new read, a read during a hold restarts it, an avatar's never lowered.
-- mise run check: 50 + 44 tests pass. smoke: exit 0. net:hash tick 1200: 0x2cbea4000ffcc95e at 1 and 4 threads (alive 5024). save:resume: 300 of 300 ticks equal and saves byte-equal at 1 and 4 threads.
-- Kill pace, co-op 3600 ticks 1 thread: alive 1925 before, 1927 after. Hosted co-op (skip 1800, 1800 ticks): 1796 before, 1814 after.
-<!-- Proof against success_criteria: test runs, commits, measurements. -->
+- Early raise: test_a_soldier_raises_its_guard_as_the_foe_winds_up (core/battle/sim_test.pmr): on the tick a soldier's wind-up begins, its foe's guard is up with its hold running, before the landing.
+- Hold: test_a_soldier_lowers_its_guard_after_the_hold: kept for the hold, lowered, raised again by a new read, a read during a hold restarts it, an avatar's never lowered.
+- mise run check: 51 + 47 tests pass. smoke: exit 0. net:hash tick 1200: 0x657a9f6485ec381b at 1 and 4 threads (alive 5022; 5024 with the read at the landing). save:resume: 300 of 300 ticks equal and saves byte-equal (2430172 bytes) at 1 and 4 threads.
+- Kill pace against main 618cb11 (alive of 5040): co-op 3600 ticks 1 thread 1925 before, 1855 after; hosted co-op (skip 1800, 1800 ticks) 1796 before, 1796 after.
 
 ## Harvest
 - [ ] decision: a soldier lowers its guard after guard_hold_ms (one content value for all troops), in resolve's serial phase; the player's aim keeps its threshold within aim_deadzone_deg on the client
