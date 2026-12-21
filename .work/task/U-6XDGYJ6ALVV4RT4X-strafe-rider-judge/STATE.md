@@ -1,5 +1,5 @@
 ---
-phase: execute
+phase: finalize
 parent: U-5JVKJNCUZX2FWDCV
 owner:
   - agent (lead has-lead-2)
@@ -37,6 +37,7 @@ The host already caps a stance's pace and clamps a mounted avatar's face to the 
 - Smoke: the strike step has its own server (`--hosting strike_apart`, battle `strike_apart`: two armies of 75 stand 200 m apart, both on the `stand` doctrine), so nothing reaches the avatar; the step passes only if hit + stopped + missed >= 1 verdicts came back. Five smoke runs alongside `mise run check`: all five exit 0, each strike client 5 blows struck, 5 missed, 0 at the avatar; the check passed too.
 - net:hash tick 1200 0x9cb2276918320d0c, 1 and 4 threads agree (unchanged); save:resume 300 of 300 ticks, save 2410012 bytes at tick 2715.
 - t-strafe-stance's Evidence now carries only current numbers (save 2410020, net:hash alive note, smoke line).
+- Merged to main as 633d676 (2026-12-21) after an Opus review, one fix round, a verification and the split-out t-strafe-rider-judge's review ('ready to merge'). On merged main: mise run check (core 48, client 44 passed), smoke rc 0 (the strike step: 5 blows struck, 5 ruled), net:hash tick 1200 0x9cb2276918320d0c alive 5024 with 1 and 4 threads agreeing, save:resume 300/300 at 1 and 4 threads, saves at tick 2715 of 2410012 bytes. Log: gpc21:/scratch/agent2/horse-and-sword/U-GGWU2ML3XZ2VJDAA/merge-main.log.
 
 ## Harvest
 <!-- Candidates found along the way. Finalize promotes or drops every unchecked item:
@@ -50,3 +51,4 @@ The host already caps a stance's pace and clamps a mounted avatar's face to the 
 - 2026-12-21 built: judge torso bound, client horse heading, stance tests, strike_apart smoke step
 - 2026-12-21 initialized
 - 2026-12-21 phase initialize → execute
+- 2026-12-21 phase execute → finalize

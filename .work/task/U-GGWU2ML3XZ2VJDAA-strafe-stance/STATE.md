@@ -1,5 +1,5 @@
 ---
-phase: execute
+phase: finalize
 parent: U-5JVKJNCUZX2FWDCV
 owner:
   - BR
@@ -50,6 +50,7 @@ Owner plays it: stance feel, the 0.8 pace, arcs and flanking, kill pace, the coc
   Also: the snapshot absolute form says a stance in one bit (face and cocked only when set); without it bench:net's far-blocks pace check went OVER by one block. bench:net after: upload per player mean 0.720 Mbit/s (main 0.720), worst second 0.985 (main 0.987), against 3.0; the one remaining OVER, orders p99 234 ms against 250, is on main too.
 - mise run check and smoke pass (see t-strafe-rider-judge for the final runs) (render_gate_melee scenario strikes by click: press, then release next frame).
 - save:resume: 1 and 4 threads, 300 of 300 ticks after the save at tick 2415 match the uninterrupted run; save 2410020 bytes (2410012 at tick 2715).
+- Merged to main as 633d676 (2026-12-21) after an Opus review, one fix round, a verification and the split-out t-strafe-rider-judge's review ('ready to merge'). On merged main: mise run check (core 48, client 44 passed), smoke rc 0 (the strike step: 5 blows struck, 5 ruled), net:hash tick 1200 0x9cb2276918320d0c alive 5024 with 1 and 4 threads agreeing, save:resume 300/300 at 1 and 4 threads, saves at tick 2715 of 2410012 bytes. Log: gpc21:/scratch/agent2/horse-and-sword/U-GGWU2ML3XZ2VJDAA/merge-main.log.
 
 ## Harvest
 <!-- Candidates found along the way. Finalize promotes or drops every unchecked item:
@@ -58,16 +59,16 @@ Owner plays it: stance feel, the 0.8 pace, arcs and flanking, kill pace, the coc
      - [ ] backlog: …    → record backlog
      - [ ] process: …    → retrospective (change the process, or drop it)
 -->
-- [ ] decision: an avatar's blow arc is its facing at release (when the host learns of it), not at the press; the settled call says "when the wind-up began"
-- [ ] learning: the host enforces the stance pace, the torso clamp and the blow's facing (within `trust_deg` of the history's); a client cannot claim a facing behind it
-- [ ] backlog: other players do not see a mounted rider's torso turn, only the horse's heading
-- [ ] learning: the avatar's cooldown counts from the release, not the press
-- [ ] learning: snapshots carry a facing for player avatars only; soldiers' facing is derived from their target on each end
-- [ ] learning: other players see a cocked blow's aim from the press; a feint (guard raised after cocking) shows to others at once
-- [ ] backlog: reactive dodging is hard when soldiers' wind-up equals the avatar's 300 ms; check in play
-- [ ] backlog: kill pace rose about 20 % in the co-op battle (alive 2441 -> 1925 AI only, 2348 -> 1796 hosted): guards of soldiers cover only their front arc, and a soldier faces its own target, so a flank is not guarded; the owner may want a retune
-- [ ] backlog: soldiers turning at a limited rate (owner is asked); an avatar's blow arc is its facing at release
-- [ ] learning: net:hash barely fights (alive 5030 -> 5024), so kill pace is measured on bench:battle co-op
+- [x] decision: an avatar's blow arc is its facing at release (when the host learns of it), not at the press; the settled call says "when the wind-up began"
+- [x] learning: the host enforces the stance pace, the torso clamp and the blow's facing (within `trust_deg` of the history's); a client cannot claim a facing behind it
+- [x] backlog: other players do not see a mounted rider's torso turn, only the horse's heading
+- [x] learning: the avatar's cooldown counts from the release, not the press
+- [x] learning: snapshots carry a facing for player avatars only; soldiers' facing is derived from their target on each end
+- [x] learning: other players see a cocked blow's aim from the press; a feint (guard raised after cocking) shows to others at once
+- [x] backlog: reactive dodging is hard when soldiers' wind-up equals the avatar's 300 ms; check in play
+- [x] backlog: kill pace rose about 20 % in the co-op battle (alive 2441 -> 1925 AI only, 2348 -> 1796 hosted): guards of soldiers cover only their front arc, and a soldier faces its own target, so a flank is not guarded; the owner may want a retune
+- [x] backlog: soldiers turning at a limited rate (owner is asked); an avatar's blow arc is its facing at release
+- [x] learning: net:hash barely fights (alive 5030 -> 5024), so kill pace is measured on bench:battle co-op
 
 ## Log
 - 2026-12-20 initialized
@@ -78,3 +79,5 @@ Owner plays it: stance feel, the 0.8 pace, arcs and flanking, kill pace, the coc
 - 2026-12-21 review round: host enforces the stance, Cock-based press, history face byte, smoke held strike, tests, melee bench held vs click
 - 2026-12-21 owner answered drive-calls/2026-12-21b-strafe-arc: arc at release (decision amended), turn rate for everyone as its own task (backlog)
 - 2026-12-21 rider's blow bound by the torso turn on the host, smoke strike made deterministic, Evidence corrected (t-strafe-rider-judge)
+- 2026-12-21 merged 633d676; harvested: decision amended (arc at release), host-stance decision, net:hash learning, rider torso backlog, notes on B-ZBHFWXFHBX65QY5Z and B-ZCLN57EX2BBKZNUA
+- 2026-12-21 phase execute → finalize
