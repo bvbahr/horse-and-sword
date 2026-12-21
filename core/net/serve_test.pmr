@@ -1,0 +1,382 @@
+import "std/thread"
+import "../battle/muster"
+import "../battle/muster_names"
+import "../battle/orders"
+import "./fixture"
+import "./predict"
+import "./session"
+
+fn clobber_scratch(scratch: *mut mem::Arena, fill_byte: u8) {
+    mut scratch.free_all()
+    let mut allocator = mut scratch.allocator()
+    let mut junk      = Array[u8].with_len(&mut allocator, 64 * mem::KB)
+    for mut cell in &mut junk {
+        set *cell = fill_byte
+    }
+    mut scratch.free_all()
+}
+
+// Actual host Run.open binds 5,000 spawned agents deterministically, uses and resets job.scratch during enlistment,
+// keeps persistent host memory bounded, and retains all identities after scratch clobber.
+#alloc fn test_serve_run_open_enlists_5000_spawned_agents_and_reuses_scratch() {
+    let mut setup_mem    = #alloc mem::Arena.create(16 * mem::MB)
+    let mut host_arena   = #alloc mem::Arena.create(128 * mem::MB)
+    let mut host_scratch = #alloc mem::Arena.create(16 * mem::MB)
+    let mut setup        = mut setup_mem.allocator()
+    let mut load_scratch = mut host_scratch.allocator()
+
+    let hosting = content::Hosting.load_with_scratch(&mut setup, &mut load_scratch, "content/net", "content/battle", "crush") orelse err {
+        panic("shipped crush hosting refused: ${err}")
+    }
+    mut host_scratch.free_all()
+    let net = fixture::shipped_net(&mut setup)
+    content::fit(&mut setup, &net, &hosting.battle) orelse err {
+        panic("shipped crush fit refused: ${err}")
+    }
+
+    let resets_before = host_scratch.usage().resets
+    let stop          = thread::AtomicBool(false)
+    let ended         = thread::AtomicBool(false)
+    let ready         = thread::Channel[int].make(&mut setup, 1)
+    let mut job = Job(
+        arena   = &mut host_arena,
+        scratch = &mut host_scratch,
+        battle  = &hosting.battle,
+        net     = &net,
+        digest  = content::agreed_digest(&net, &hosting.battle),
+        seats   = hosting.seats.slice(0, hosting.seats.len()),
+        resume  = none,
+        under   = header::Under.SameContent,
+        keep    = none,
+        measure = false,
+        address = udp::LOOPBACK,
+        port    = 0,
+        ready   = ready,
+        stop    = &stop,
+        ended   = &ended,
+    )
+    let mut host_alloc = mut job.arena.allocator()
+    let running = Run.open(&mut host_alloc, &mut job) orelse err {
+        panic("Run.open failed on shipped crush hosting: ${err}")
+    }
+
+    assert(host_scratch.usage().used == 0, "Run.open leaves host scratch empty after enlistment")
+    assert(host_scratch.usage().resets == resets_before + 1, "Run.open resets host scratch immediately after enlistment")
+    assert(host_scratch.usage().peak > 0 and (host_scratch.usage().peak < 1 * mem::MB), "host scratch peak stays bounded through content load and 5k enlistment")
+    assert(host_arena.usage().used < 64 * mem::MB, "5k host arena usage stays compact")
+
+    clobber_scratch(&mut host_scratch, c'S')
+
+    let seed = hosting.battle.scenario.seed
+    assert(running.report.agents == 5000 and running.room.w.count == 5000, "host serves 5,000 spawned agents")
+    assert(roster::agents(&running.roster) == 5000, "wire roster matches 5,000 spawned agents")
+    assert(running.room.w.melee.seed == seed, "host world keeps scenario seed")
+
+    let mut verify_temp = mut host_scratch.allocator()
+    for agent in 0..running.room.w.count {
+        let expected_name = muster_names::compose_name(&mut verify_temp, &hosting.battle.names, seed, agent) orelse panic("compose_name failed")
+        let expected_look = muster_names::appearance_seed(seed, agent) orelse panic("appearance_seed failed")
+        let who           = running.room.identity(agent) orelse panic("host room identity missing for agent ${agent}")
+        assert(who.id == agent and who.name == expected_name and who.appearance == expected_look, "host agent ${agent} maps to expected identity")
+        assert(muster::valid_name(who.name), "host agent ${agent} name survives scratch clobber")
+        let by_id = running.room.person_by_id(who.id) orelse panic("host room person_by_id missing for id ${who.id}")
+        assert(by_id.name == expected_name and by_id.appearance == expected_look, "host person_by_id ${who.id} matches identity")
+        mut host_scratch.free_all()
+    }
+    assert(running.room.identity(-1) == none and running.room.identity(5000) == none, "host room identity rejects out-of-bounds agents")
+    assert(running.room.person_by_id(-1) == none and running.room.person_by_id(5000) == none, "host room person_by_id rejects out-of-bounds keys")
+}
+
+fn serve_temp_root(allocator: *mut mem::Allocator, label: Str) -> Str {
+    let base = os::getenv(mut allocator, "HAS_OUT") orelse (os::getenv(mut allocator, "HAS_BUILD") orelse panic("HAS_OUT or HAS_BUILD must be set to stage serve resume tests"))
+    return fmt(mut allocator, "${base}/serve-enlist-test-${label}-${os::pid()}").as_str()
+}
+
+fn stage_coop_with_names(allocator: *mut mem::Allocator, root_dir: Str, names_text: Str) {
+    os::remove_all(mut allocator, root_dir) orelse _ {}
+    let battle_dir = fmt(mut allocator, "${root_dir}/battle")
+    let net_dir    = fmt(mut allocator, "${root_dir}/net")
+    os::make_dir_all(fmt(mut allocator, "${battle_dir}/scenarios")) orelse err {
+        panic("could not create battle dir ${battle_dir}: ${err}")
+    }
+    os::make_dir_all(fmt(mut allocator, "${net_dir}/hosts")) orelse err {
+        panic("could not create net hosts dir ${net_dir}/hosts: ${err}")
+    }
+    for doc in ["ai.json", "formations.json", "melee.json", "outcome.json", "tuning.json", "units.json"] {
+        os::copy_file(mut allocator, fmt(mut allocator, "content/battle/${doc}"), fmt(mut allocator, "${battle_dir}/${doc}")) orelse err {
+            panic("could not stage ${doc}: ${err}")
+        }
+    }
+    os::copy_file(mut allocator, "content/battle/scenarios/coop.json", fmt(mut allocator, "${battle_dir}/scenarios/coop.json")) orelse err {
+        panic("could not stage coop.json: ${err}")
+    }
+    os::copy_file(mut allocator, "content/net/hosts/coop.json", fmt(mut allocator, "${net_dir}/hosts/coop.json")) orelse err {
+        panic("could not stage hosts/coop.json: ${err}")
+    }
+    os::write_file(fmt(mut allocator, "${battle_dir}/names.json"), names_text.as_bytes()) orelse err {
+        panic("could not write edited names.json: ${err}")
+    }
+}
+
+fn march_command(allocator: *mut mem::Allocator, formation: int, x: f32, y: f32, steps_per_m: int) -> uplink::Command {
+    let encoded = session::encode_order(orders::Order(formation = formation, aim = orders::Aim.March(x = x, y = y)), 1, steps_per_m) orelse panic("march order out of field bounds")
+    let given   = [encoded]
+    return uplink::Command(
+        newest   = 1,
+        steers   = Array[predict::Steer].with_len(mut allocator, 0),
+        orders   = Array[uplink::Order].from(mut allocator, given.slice(0, given.len())),
+        acks     = Array[uplink::Ack].with_len(mut allocator, 0),
+        turn_ack = 0,
+        fight    = uplink::Fight.quiet(mut allocator),
+        stance   = uplink::CALM,
+    )
+}
+
+fn release_command(allocator: *mut mem::Allocator) -> uplink::Command {
+    return uplink::Command(
+        newest   = 2,
+        steers   = Array[predict::Steer].with_len(mut allocator, 0),
+        orders   = Array[uplink::Order].with_len(mut allocator, 0),
+        acks     = Array[uplink::Ack].with_len(mut allocator, 0),
+        turn_ack = 0,
+        fight    = uplink::Fight.quiet(mut allocator),
+        stance   = uplink::Stance(number = 1, watching = true),
+    )
+}
+
+// Fresh host startup (`Run.open` with `resume = some(path)` under `SameContent`) reproduces every agent's permanent id,
+// name and appearance seed across a saved battle with orders, seating keys and avatar take-over, keeps scratch clean,
+// and refuses to resume under `SameContent` when `names.json` changes.
+#alloc fn test_serve_run_open_same_content_save_resume_preserves_every_agent_identity() {
+    let mut io_mem = #alloc mem::Arena.create(4 * mem::MB)
+    let mut io     = mut io_mem.allocator()
+    let run_dir = serve_temp_root(&mut io, "resume")
+    os::remove_all(&mut io, run_dir) orelse _ {}
+    os::make_dir_all(run_dir) orelse err {
+        panic("could not create serve resume dir ${run_dir}: ${err}")
+    }
+    let save_path = fmt(&mut io, "${run_dir}/coop.save").as_str()
+
+    // Host 1: start a fresh 5,040-agent co-op battle, issue an order, play through avatar fall and take-over, and save.
+    let mut setup_mem_1    = #alloc mem::Arena.create(16 * mem::MB)
+    let mut host_arena_1   = #alloc mem::Arena.create(256 * mem::MB)
+    let mut host_scratch_1 = #alloc mem::Arena.create(16 * mem::MB)
+    let mut setup_1        = mut setup_mem_1.allocator()
+    let mut load_scratch_1 = mut host_scratch_1.allocator()
+
+    let hosting_1 = content::Hosting.load_with_scratch(&mut setup_1, &mut load_scratch_1, "content/net", "content/battle", "coop") orelse err {
+        os::remove_all(&mut io, run_dir) orelse _ {}
+        panic("shipped coop hosting refused: ${err}")
+    }
+    mut host_scratch_1.free_all()
+    let net_1 = fixture::shipped_net(&mut setup_1)
+    content::fit(&mut setup_1, &net_1, &hosting_1.battle) orelse err {
+        os::remove_all(&mut io, run_dir) orelse _ {}
+        panic("shipped coop fit refused: ${err}")
+    }
+    let digest_1 = content::agreed_digest(&net_1, &hosting_1.battle)
+
+    let stop_1  = thread::AtomicBool(false)
+    let ended_1 = thread::AtomicBool(false)
+    let ready_1 = thread::Channel[int].make(&mut setup_1, 1)
+    let mut job_1 = Job(
+        arena   = &mut host_arena_1,
+        scratch = &mut host_scratch_1,
+        battle  = &hosting_1.battle,
+        net     = &net_1,
+        digest  = digest_1,
+        seats   = hosting_1.seats.slice(0, hosting_1.seats.len()),
+        resume  = none,
+        under   = header::Under.SameContent,
+        keep    = none,
+        measure = false,
+        address = udp::LOOPBACK,
+        port    = 0,
+        ready   = ready_1,
+        stop    = &stop_1,
+        ended   = &ended_1,
+    )
+    let take_over_seat = 7
+    let running_1      = {
+        let mut host_alloc_1 = mut job_1.arena.allocator()
+        let mut running      = Run.open(&mut host_alloc_1, &mut job_1) orelse err {
+            os::remove_all(&mut io, run_dir) orelse _ {}
+            panic("initial Run.open failed on shipped coop hosting: ${err}")
+        }
+        for seat in 0..running.room.seats() {
+            set running.seating.places[seat].key = u64(0x524553554d4500 + seat)
+            mut running.room.take_seat(seat)
+        }
+
+        let mut cmd_temp_1 = mut host_scratch_1.allocator()
+        let order_cmd = march_command(&mut cmd_temp_1, 0, 190.0, 48.0, net_1.wire.position_steps_per_m)
+        let mut taken_1 = Array[room::Taken].with_cap(&mut cmd_temp_1, 2)
+        mut running.room.admit(0, &order_cmd, &mut cmd_temp_1, &net_1, &mut taken_1)
+        assert(taken_1.len() == 1 and running.room.w.formations[0].ordered, "seat 0 march order took effect before save")
+        mut host_scratch_1.free_all()
+
+        let original = running.room.avatar(take_over_seat)
+        set running.room.w.health[original] = 0.0
+        for _ in 0..running.room.w.tuning.take_over_ticks + 2 {
+            mut running.room.advance(none)
+        }
+        running
+    }
+    let original_avatar   = running_1.room.w.players[take_over_seat].body
+    let taken_soldier     = running_1.room.avatar(take_over_seat)
+    let ticks_before_save = running_1.room.w.tuning.take_over_ticks + 2
+    assert(taken_soldier != original_avatar and running_1.room.holds_soldier(take_over_seat), "seat 7 took over a soldier before save")
+
+    keep_battle(&mut job_1, &running_1, save_path) orelse err {
+        os::remove_all(&mut io, run_dir) orelse _ {}
+        panic("keep_battle failed: ${err}")
+    }
+    let saved_tick   = running_1.room.w.tick
+    let saved_digest = world::digest(&running_1.room.w)
+    let saved_goal_x = running_1.room.w.formations[0].goal_x
+    let saved_goal_y = running_1.room.w.formations[0].goal_y
+    assert(saved_tick == ticks_before_save, "host advanced to expected tick before save")
+    assert((os::file_size(save_path) orelse 0) > 0, "saved battle file is non-empty")
+
+    // Host 2: fresh arenas, freshly reloaded content, fresh Run.open with resume = some(save_path) under SameContent.
+    let mut setup_mem_2    = #alloc mem::Arena.create(16 * mem::MB)
+    let mut host_arena_2   = #alloc mem::Arena.create(256 * mem::MB)
+    let mut host_scratch_2 = #alloc mem::Arena.create(16 * mem::MB)
+    let mut setup_2        = mut setup_mem_2.allocator()
+    let mut load_scratch_2 = mut host_scratch_2.allocator()
+
+    let hosting_2 = content::Hosting.load_with_scratch(&mut setup_2, &mut load_scratch_2, "content/net", "content/battle", "coop") orelse err {
+        os::remove_all(&mut io, run_dir) orelse _ {}
+        panic("second coop hosting load refused: ${err}")
+    }
+    mut host_scratch_2.free_all()
+    let net_2 = fixture::shipped_net(&mut setup_2)
+    content::fit(&mut setup_2, &net_2, &hosting_2.battle) orelse err {
+        os::remove_all(&mut io, run_dir) orelse _ {}
+        panic("second coop fit refused: ${err}")
+    }
+    let digest_2 = content::agreed_digest(&net_2, &hosting_2.battle)
+    assert(digest_2 == digest_1, "fresh host startup under identical content has identical digest")
+
+    let resets_before_2 = host_scratch_2.usage().resets
+    let stop_2          = thread::AtomicBool(false)
+    let ended_2         = thread::AtomicBool(false)
+    let ready_2         = thread::Channel[int].make(&mut setup_2, 1)
+    let mut job_2 = Job(
+        arena   = &mut host_arena_2,
+        scratch = &mut host_scratch_2,
+        battle  = &hosting_2.battle,
+        net     = &net_2,
+        digest  = digest_2,
+        seats   = hosting_2.seats.slice(0, hosting_2.seats.len()),
+        resume  = some(save_path),
+        under   = header::Under.SameContent,
+        keep    = none,
+        measure = false,
+        address = udp::LOOPBACK,
+        port    = 0,
+        ready   = ready_2,
+        stop    = &stop_2,
+        ended   = &ended_2,
+    )
+    let mut host_alloc_2 = mut job_2.arena.allocator()
+    let mut running_2    = Run.open(&mut host_alloc_2, &mut job_2) orelse err {
+        os::remove_all(&mut io, run_dir) orelse _ {}
+        panic("resumed Run.open failed under SameContent: ${err}")
+    }
+
+    assert(host_scratch_2.usage().used == 0, "resumed Run.open leaves host scratch empty")
+    assert(host_scratch_2.usage().resets == resets_before_2 + 2, "resumed Run.open resets scratch after enlistment and save read")
+    assert(host_scratch_2.usage().peak > 0, "resumed Run.open exercised host scratch")
+    clobber_scratch(&mut host_scratch_2, c'R')
+
+    assert(running_2.report.agents == 5040 and running_2.room.w.count == 5040, "resumed host serves all 5,040 agents")
+    assert(roster::agents(&running_2.roster) == 5040, "resumed wire roster matches 5,040 agents")
+    assert(running_2.room.w.tick == saved_tick, "resumed host restored saved tick")
+    assert(world::digest(&running_2.room.w) == saved_digest, "resumed host restored saved world state")
+    assert(running_2.room.w.formations[0].ordered and running_2.room.w.formations[0].goal_x == saved_goal_x and running_2.room.w.formations[0].goal_y == saved_goal_y, "resumed host restored seat 0 march order")
+    assert(seating::keys_held(&running_2.seating) == 8, "resumed host restored all 8 player keys")
+    for seat in 0..running_2.room.seats() {
+        assert(running_2.seating.places[seat].key == u64(0x524553554d4500 + seat) and running_2.seating.places[seat].awaited, "seat ${seat} restored its lasting key and awaited state")
+    }
+    assert(running_2.room.avatar(take_over_seat) == taken_soldier and running_2.room.holds_soldier(take_over_seat), "resumed host kept seat 7's taken-over soldier")
+
+    let used_before   = host_arena_2.usage().used
+    let allocs_before = host_arena_2.usage().allocations
+    for agent in 0..running_1.room.w.count {
+        let before = running_1.room.identity(agent) orelse panic("pre-save identity missing for agent ${agent}")
+        let after  = running_2.room.identity(agent) orelse panic("resumed identity missing for agent ${agent}")
+        assert(after.id == before.id and after.name == before.name and after.appearance == before.appearance, "resumed agent ${agent} identity matches pre-save host")
+        assert(muster::valid_name(after.name), "resumed agent ${agent} name survives scratch clobber")
+        let by_id = running_2.room.person_by_id(after.id) orelse panic("resumed person_by_id missing for id ${after.id}")
+        assert(by_id.name == before.name and by_id.appearance == before.appearance, "resumed person_by_id ${after.id} matches pre-save host")
+    }
+    assert(running_2.room.identity(-1) == none and running_2.room.identity(5040) == none, "resumed identity rejects out-of-bounds agents")
+    assert(running_2.room.person_by_id(-1) == none and running_2.room.person_by_id(5040) == none, "resumed person_by_id rejects out-of-bounds keys")
+    assert(host_arena_2.usage().used == used_before and host_arena_2.usage().allocations == allocs_before, "resumed identity lookups allocate zero persistent memory")
+
+    // Continuing the resumed battle and releasing the taken-over soldier keeps every agent's identity immutable.
+    mut running_2.room.take_seat(take_over_seat)
+    let mut cmd_temp_2 = mut host_scratch_2.allocator()
+    let rel_cmd = release_command(&mut cmd_temp_2)
+    let mut taken_2 = Array[room::Taken].with_cap(&mut cmd_temp_2, 1)
+    mut running_2.room.admit(take_over_seat, &rel_cmd, &mut cmd_temp_2, &net_2, &mut taken_2)
+    mut host_scratch_2.free_all()
+    for _ in 0..5 {
+        mut running_2.room.advance(none)
+    }
+    assert(running_2.room.w.tick == saved_tick + 5, "resumed host advanced past saved tick")
+    assert(running_2.room.avatar(take_over_seat) == original_avatar and not running_2.room.holds_soldier(take_over_seat), "resumed seat 7 released its taken-over soldier")
+    for agent in 0..running_1.room.w.count {
+        let before = running_1.room.identity(agent) orelse panic("pre-save identity missing for agent ${agent}")
+        let after  = running_2.room.identity(agent) orelse panic("post-resume identity missing for agent ${agent}")
+        assert(after.id == before.id and after.name == before.name and after.appearance == before.appearance, "agent ${agent} identity stays immutable after post-resume play")
+    }
+
+    // Resuming the same save under SameContent with an edited names.json is refused because the digest covers names.json.
+    let edited_dir = fmt(&mut io, "${run_dir}/edited").as_str()
+    stage_coop_with_names(&mut io, edited_dir, "{\"given\": [\"Iven\", \"Sella\"], \"surnames\": [\"Hale\", \"Brook\"]}\n")
+    let mut setup_mem_3    = #alloc mem::Arena.create(16 * mem::MB)
+    let mut host_arena_3   = #alloc mem::Arena.create(256 * mem::MB)
+    let mut host_scratch_3 = #alloc mem::Arena.create(16 * mem::MB)
+    let mut setup_3        = mut setup_mem_3.allocator()
+    let mut load_scratch_3 = mut host_scratch_3.allocator()
+    let edited_hosting = content::Hosting.load_with_scratch(&mut setup_3, &mut load_scratch_3, fmt(&mut setup_3, "${edited_dir}/net"), fmt(&mut setup_3, "${edited_dir}/battle"), "coop") orelse err {
+        os::remove_all(&mut io, run_dir) orelse _ {}
+        panic("edited coop hosting load refused: ${err}")
+    }
+    mut host_scratch_3.free_all()
+    let edited_digest = content::agreed_digest(&net_2, &edited_hosting.battle)
+    assert(edited_digest != digest_1, "edited names.json moves agreed_digest")
+
+    let stop_3  = thread::AtomicBool(false)
+    let ended_3 = thread::AtomicBool(false)
+    let ready_3 = thread::Channel[int].make(&mut setup_3, 1)
+    let mut job_3 = Job(
+        arena   = &mut host_arena_3,
+        scratch = &mut host_scratch_3,
+        battle  = &edited_hosting.battle,
+        net     = &net_2,
+        digest  = edited_digest,
+        seats   = edited_hosting.seats.slice(0, edited_hosting.seats.len()),
+        resume  = some(save_path),
+        under   = header::Under.SameContent,
+        keep    = none,
+        measure = false,
+        address = udp::LOOPBACK,
+        port    = 0,
+        ready   = ready_3,
+        stop    = &stop_3,
+        ended   = &ended_3,
+    )
+    let mut host_alloc_3 = mut job_3.arena.allocator()
+    if let _ = Run.open(&mut host_alloc_3, &mut job_3) {
+        os::remove_all(&mut io, run_dir) orelse _ {}
+        panic("expected SameContent resume with edited names.json to be refused")
+    } else err {
+        let reason = fmt(&mut io, "${err}").as_str()
+        assert(reason.contains("other content"), "SameContent resume with edited names.json must refuse with other content, got: ${reason}")
+    }
+
+    os::remove_all(&mut io, run_dir) orelse _ {}
+}

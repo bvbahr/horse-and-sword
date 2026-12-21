@@ -27,7 +27,7 @@ BR chose discovering an unseen effort in the Roll Call debrief. One fighter can 
 Baseline bf42521: inspect core/net/roster.pmr (formation-local layout), client/faces.pmr (index hashing), core/battle/world.pmr (handover/release), core/battle/sim.pmr (resolve/land), core/net/fight.pmr (host adjudication), core/save/battle.pmr. Recheck after concurrent melee work. Observe accepted resolutions exactly once, not predicted attacks, presentation effects or queued attempts. Stamp participants and control at action time; preserve decision tick separately for deferred results. Count a fall only on crossing from standing to fallen, not each hit on an already fallen target. No inferred rescue, death, intention or witness. Do not retain all events for an unbounded fight. Keep identities separate from combat randomness and maintain host authority; version changed formats. Content owns names and tuning, not hard-coded examples.
 
 ## Next
-Neon fixing save review F1–4 and scratch sizing while second worker tests identity resume. Opus re-review then integrate; persist roster and bind actual encounters before report.
+Combine reviewed initial host identity and pre-save combat facts on isolated developer report branch, fresh battles only. Review versioned persistence separately before joining the two and supporting resumed records.
 
 ## Evidence
 - Carbon medium review of a8904a4: no blockers in the domain increment. Follow up arena retention, lookup bounds and exact replacement tests. Battle integration, save lifetime and performance measurements still pending.
@@ -45,6 +45,7 @@ Neon fixing save review F1–4 and scratch sizing while second worker tests iden
 - Opus accepted host setup 7f2fbe4 with follow-ups (shelf society/enlist-review-7f2fbe4.md). Same-content regeneration must be tested, and cannot alone preserve identities under edited content.
 - 89195be lead verification: check 76 core + 74 client, net:hash agrees; save:resume 300/300 world and facts ticks at 1t/4t, 3,337,596 bytes. At tick 2715 3,509/4,402 active records truncated: label samples explicitly. See shelf society/resume-89195be.md. No saved roll yet.
 - Opus reviewed 89195be: R1–3 resolved. F1 blocks integration: fixed 64-mark history insufficient for permitted long windows and rapid seat swaps. Also check corrupt ticks/sides, edited content and maximum scratch budget (shelf society/save-review-89195be.md).
+- Opus accepted d64a4e4, all five enlistment findings closed. Lead independently verified 73 core + 74 client, net:hash and save:resume. Fresh SameContent host compares 5,040 identities including after release; not proof of durable edited-content identity.
 
 ## Harvest
 None yet.
