@@ -37,7 +37,7 @@ Out: blood (t-blood) and what the host says of a kill (t-killing-blow); blows th
 ## Evidence
 <!-- Proof against success_criteria: test runs, commits, measurements. -->
 - Severing by odds, the same everywhere: client/corpses_test.pmr draws 20,000 kills of each blow kind, twice from separately loaded content, within 0.015 of the odds in corpses.json; a thrust severs nothing, and a blow kind the file leaves out is refused.
-- The switch: client/pose_test.pmr poses 40 chopped corpses of each unit, toppling and at rest, whole without violence. In the served crush_1k the same bodies lie whole with `--violence off` and cut with it on. The key F4 has not been pressed in a running client.
+- The switch: client/pose_test.pmr poses 40 chopped corpses of each unit, toppling and at rest, whole without violence. In the served crush_1k the same bodies lie whole with `--violence off` and cut with it on. The key, F5 since Alt+F4 closes the window, was pressed both ways in a running client by t-blood.
 - Far tiers: the same test holds a far corpse to 2 blocks; in the dead field below mid and far take the blocks they took before (means 7,314 and 1,605).
 - Served battle (crush_1k): the fallen lie away from the enemy that faced them, and topple as they fall, so `from` and `since_s` are what the poses take them for.
 - Posing 5,000 agents, 4,100 of them dead, p50 along the gfx_bench_5k path: 1.45-1.76 ms before, 3.51-3.66 ms after, since a near corpse is now a whole body; the same field standing takes 4.9 ms or more. Standing itself measures about 5% above before, by rank of six runs each on a host loaded 20 to 38, where one binary differs from itself by up to 15%.
