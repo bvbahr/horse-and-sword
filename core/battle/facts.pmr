@@ -1,0 +1,339 @@
+// Deterministic, bounded host battle facts, keyed by battle-local agent index (0..count - 1).
+//
+// Each agent keeps exact whole-battle totals (unaffected by sample truncation) alongside a flat, fixed-capacity
+// slice of individual resolved encounters so callers can inspect counterpart, action and decision ticks, impact
+// location, each participant's controller at action time, and outcome. Encounters past `sample_limit` increment
+// `dropped_samples` rather than growing memory; distinct counterpart queries never claim exactness once truncated.
+//
+// Only actually resolved blows against standing defenders are recorded here (never predictions, attempts, misses,
+// or contacts after fall). Mapping battle-local indices to stable muster identities lives outside this module.
+
+// Default bounded sample slots kept per agent.
+pub let DEFAULT_SAMPLE_LIMIT = 8
+
+// Upper bound on per-agent sample slots.
+pub let SAMPLE_LIMIT_MOST = 64
+
+// Seat value stored when a participant acted autonomously (not directly steered by a player seat).
+pub let AUTONOMOUS_SEAT: i8 = -1
+
+// Who directly steered a participant at the blow's action tick. A player issuing a formation order does not steer
+// the formation's members: only an active avatar or taken-over soldier is player-controlled.
+pub enum Controller {
+    Autonomous,
+    Player { seat: int },
+}
+
+// Which side of a resolved blow this agent was on.
+pub enum Role {
+    Attacker,
+    Defender,
+}
+
+// What became of a resolved blow against a standing defender. A blocked blow cannot fell a defender, so the three
+// variants cover every resolved outcome without impossible states.
+pub enum Outcome {
+    Hit,
+    Blocked,
+    Fell,
+}
+
+// Exact per-agent totals across the battle, unaffected by sample truncation.
+pub struct Totals {
+    pub blows_landed:     u32,   // unblocked hits dealt (Hit + Fell)
+    pub blows_received:   u32,   // unblocked hits suffered while standing (Hit + Fell)
+    pub blocks:           u32,   // incoming blows stopped by this agent's guard
+    pub blocked_by_foe:   u32,   // outgoing blows of this agent stopped by an opponent's guard
+    pub opponents_felled: u32,   // standing opponents brought to fallen by this agent's blow
+    pub own_falls:        u32,   // times this agent crossed from standing to fallen on a resolved blow (0 or 1)
+    pub retained_samples: u32,   // encounters kept in this agent's bounded sample slice (0..=sample_limit)
+    pub dropped_samples:  u32,   // resolved encounters omitted after reaching sample_limit
+}
+
+// One retained resolved encounter from one participant's perspective.
+pub struct Sample {
+    pub counterpart:      i32,       // battle-local agent index of the other participant
+    pub action_tick:      i32,       // tick the blow landed in the battle
+    pub decision_tick:    i32,       // tick the resolution was decided (>= action_tick)
+    pub x:                f32,       // impact location x (m) at action_tick
+    pub y:                f32,       // impact location y (m) at action_tick
+    pub role:             Role,      // this agent's side of the blow
+    pub outcome:          Outcome,   // Hit, Blocked, or Fell
+    pub self_seat:        i8,        // player seat (>= 0) or AUTONOMOUS_SEAT (-1), stamped at action_tick
+    pub counterpart_seat: i8,        // player seat (>= 0) or AUTONOMOUS_SEAT (-1), stamped at action_tick
+}
+
+// One actually resolved blow against a standing defender, ready to record on both participants.
+pub struct ResolvedBlow {
+    pub attacker:      int,
+    pub victim:        int,
+    pub action_tick:   int,
+    pub decision_tick: int,
+    pub x:             f32,
+    pub y:             f32,
+    pub attacker_seat: int,    // player seat (>= 0) or -1 for autonomous, stamped at action_tick
+    pub victim_seat:   int,    // player seat (>= 0) or -1 for autonomous, stamped at action_tick
+    pub stopped:       bool,
+    pub fell:          bool,   // true iff victim crossed from standing (> 0) to fallen (<= 0) on this blow
+}
+
+// Distinct counterparts observed in one agent's retained samples. When `exact` is false, samples were truncated and
+// omitted encounters may involve additional counterparts not reflected in `observed`.
+pub struct DistinctCounterparts {
+    pub observed: int,
+    pub exact:    bool,
+}
+
+// Bounded host battle facts for `count` agents, laid out once with zero per-tick allocations.
+pub struct Facts {
+    pub count:        int,
+    pub sample_limit: int,
+    pub totals:       Array[Totals],
+    pub samples:      Array[Sample],   // flat [count * sample_limit]; agent a owns [a * sample_limit .. +retained]
+}
+
+// Allocates empty battle facts for `count` agents with at most `sample_limit` retained samples per agent.
+pub fn Facts.make(allocator: *mut mem::Allocator, count: int, sample_limit: int) -> Facts {
+    assert(count >= 0, "facts: negative agent count ${count}")
+    assert(sample_limit >= 0 and sample_limit <= SAMPLE_LIMIT_MOST, "facts: sample_limit ${sample_limit} outside 0..${SAMPLE_LIMIT_MOST}")
+    return Facts(
+        count        = count,
+        sample_limit = sample_limit,
+        totals       = Array[Totals].with_len(mut allocator, count),
+        samples      = Array[Sample].with_len(mut allocator, count * sample_limit),
+    )
+}
+
+// Resets all per-agent totals and retained sample counts to zero without reallocating.
+pub fn clear(facts: *mut Facts) {
+    let empty = Totals(
+        blows_landed     = 0,
+        blows_received   = 0,
+        blocks           = 0,
+        blocked_by_foe   = 0,
+        opponents_felled = 0,
+        own_falls        = 0,
+        retained_samples = 0,
+        dropped_samples  = 0,
+    )
+    for agent in 0..facts.count {
+        set facts.totals[agent] = empty
+    }
+}
+
+// Records one resolved blow on both attacker and victim: updates exact totals and appends bounded samples in
+// deterministic resolution order (first-K retained, subsequent counted in dropped_samples).
+pub fn record_blow(facts: *mut Facts, blow: ResolvedBlow) {
+    assert(blow.attacker >= 0 and blow.attacker < facts.count, "facts: attacker ${blow.attacker} out of range 0..${facts.count}")
+    assert(blow.victim >= 0 and blow.victim < facts.count, "facts: victim ${blow.victim} out of range 0..${facts.count}")
+    assert(blow.attacker != blow.victim, "facts: agent ${blow.attacker} cannot strike itself")
+    assert(blow.action_tick >= 0 and blow.decision_tick >= blow.action_tick, "facts: decision_tick ${blow.decision_tick} before action_tick ${blow.action_tick}")
+    assert(not (blow.stopped and blow.fell), "facts: a blocked blow cannot fell its defender")
+    assert(blow.attacker_seat >= -1 and blow.attacker_seat <= 127, "facts: attacker_seat ${blow.attacker_seat} out of i8 range")
+    assert(blow.victim_seat >= -1 and blow.victim_seat <= 127, "facts: victim_seat ${blow.victim_seat} out of i8 range")
+
+    let outcome = if blow.stopped {
+        Outcome.Blocked
+    } else if blow.fell {
+        Outcome.Fell
+    } else {
+        Outcome.Hit
+    }
+    let attacker_seat = i8(blow.attacker_seat)
+    let victim_seat   = i8(blow.victim_seat)
+
+    let mut attacker_totals = &mut facts.totals[blow.attacker]
+    if blow.stopped {
+        set attacker_totals.blocked_by_foe += 1
+    } else {
+        set attacker_totals.blows_landed += 1
+        if blow.fell {
+            set attacker_totals.opponents_felled += 1
+        }
+    }
+    append_sample(mut facts, blow.attacker, Sample(
+        counterpart      = i32(blow.victim),
+        action_tick      = i32(blow.action_tick),
+        decision_tick    = i32(blow.decision_tick),
+        x                = blow.x,
+        y                = blow.y,
+        role             = Role.Attacker,
+        outcome          = outcome,
+        self_seat        = attacker_seat,
+        counterpart_seat = victim_seat,
+    ))
+
+    let mut victim_totals = &mut facts.totals[blow.victim]
+    if blow.stopped {
+        set victim_totals.blocks += 1
+    } else {
+        set victim_totals.blows_received += 1
+        if blow.fell {
+            set victim_totals.own_falls += 1
+        }
+    }
+    append_sample(mut facts, blow.victim, Sample(
+        counterpart      = i32(blow.attacker),
+        action_tick      = i32(blow.action_tick),
+        decision_tick    = i32(blow.decision_tick),
+        x                = blow.x,
+        y                = blow.y,
+        role             = Role.Defender,
+        outcome          = outcome,
+        self_seat        = victim_seat,
+        counterpart_seat = attacker_seat,
+    ))
+}
+
+fn append_sample(facts: *mut Facts, agent: int, sample: Sample) {
+    let mut totals = &mut facts.totals[agent]
+    let retained = int(totals.retained_samples)
+    if retained < facts.sample_limit {
+        set facts.samples[agent * facts.sample_limit + retained] = sample
+        set totals.retained_samples += 1
+    } else {
+        set totals.dropped_samples += 1
+    }
+}
+
+// Exact totals for battle-local `agent`.
+pub fn totals_of(facts: *Facts, agent: int) -> Totals {
+    return facts.totals[agent]
+}
+
+// Retained bounded encounter samples for battle-local `agent`, in resolution order.
+pub fn samples_of(facts: *Facts, agent: int) -> []Sample {
+    let retained = int(facts.totals[agent].retained_samples)
+    let base     = agent * facts.sample_limit
+    return facts.samples.slice(base, base + retained)
+}
+
+// Whether `agent` had at least one resolved encounter omitted due to `sample_limit`.
+pub fn truncated(facts: *Facts, agent: int) -> bool {
+    return facts.totals[agent].dropped_samples > 0
+}
+
+// Whether any agent in the battle had samples truncated.
+pub fn any_truncated(facts: *Facts) -> bool {
+    for agent in 0..facts.count {
+        if facts.totals[agent].dropped_samples > 0 {
+            return true
+        }
+    }
+    return false
+}
+
+// Total resolved encounters involving the agent whose totals are `totals`.
+pub fn total_encounters(totals: Totals) -> int {
+    return int(totals.blows_landed) + int(totals.blocked_by_foe) + int(totals.blows_received) + int(totals.blocks)
+}
+
+// Whether the agent had any resolved combat contact.
+pub fn had_contact(totals: Totals) -> bool {
+    return total_encounters(totals) > 0
+}
+
+// Distinct counterparts observed in `agent`'s retained samples, with `exact = false` whenever samples were truncated.
+pub fn distinct_counterparts(facts: *Facts, agent: int) -> DistinctCounterparts {
+    let kept = samples_of(facts, agent)
+    let mut unique = 0
+    for index in 0..kept.len() {
+        let who = kept[index].counterpart
+        let mut seen = false
+        for prior in 0..index {
+            if kept[prior].counterpart == who {
+                set seen = true
+                break
+            }
+        }
+        if not seen {
+            set unique += 1
+        }
+    }
+    return DistinctCounterparts(observed = unique, exact = not truncated(facts, agent))
+}
+
+// Decodes a stored seat value (`-1` autonomous, `>= 0` player seat) into a Controller.
+pub fn Controller.from_seat(seat: int) -> Controller {
+    return if seat >= 0 then Controller.Player(seat = seat) else Controller.Autonomous
+}
+
+// Who directly controlled this sample's owner at `action_tick`.
+pub fn self_controller(sample: *Sample) -> Controller {
+    return Controller.from_seat(int(sample.self_seat))
+}
+
+// Who directly controlled this sample's counterpart at `action_tick`.
+pub fn counterpart_controller(sample: *Sample) -> Controller {
+    return Controller.from_seat(int(sample.counterpart_seat))
+}
+
+// Whether two Controllers match.
+pub fn same_controller(left: Controller, right: Controller) -> bool {
+    return if left as Controller.{
+        Autonomous => if right as Controller.{
+            Autonomous => true
+            Player     => false
+        }
+        Player => if right as Controller.{
+            Autonomous => false
+            Player     => left.seat == right.seat
+        }
+    }
+}
+
+// Whether this sample's owner was directly player-controlled at `action_tick`.
+pub fn is_player_controlled(sample: *Sample) -> bool {
+    return sample.self_seat >= 0
+}
+
+// Whether this encounter was adjudicated at a later tick than its action tick.
+pub fn is_deferred(sample: *Sample) -> bool {
+    return sample.decision_tick > sample.action_tick
+}
+
+// Whether `outcome` represents an unblocked hit (`Hit` or `Fell`).
+pub fn landed_hit(outcome: Outcome) -> bool {
+    return outcome == Outcome.Hit or outcome == Outcome.Fell
+}
+
+// Whether `outcome` brought the defender from standing to fallen.
+pub fn caused_fall(outcome: Outcome) -> bool {
+    return outcome == Outcome.Fell
+}
+
+fn mix_u32(hash: u64, value: u32) -> u64 {
+    return wrapping_mul(hash ^ u64(value), 0x100000001b3)
+}
+
+// Deterministic FNV-1a hash of every agent's exact totals and retained samples, for cross-thread and replay checks.
+pub fn digest(facts: *Facts) -> u64 {
+    let mut hash: u64 = 0xcbf29ce484222325
+    set hash = mix_u32(hash, u32(facts.count))
+    set hash = mix_u32(hash, u32(facts.sample_limit))
+    for agent in 0..facts.count {
+        let totals = facts.totals[agent]
+        for word in [
+            totals.blows_landed, totals.blows_received, totals.blocks, totals.blocked_by_foe,
+            totals.opponents_felled, totals.own_falls, totals.retained_samples, totals.dropped_samples,
+        ] {
+            set hash = mix_u32(hash, word)
+        }
+        for sample in samples_of(facts, agent) {
+            for word in [
+                #cast(u32, sample.counterpart),
+                #cast(u32, sample.action_tick),
+                #cast(u32, sample.decision_tick),
+                #bitcast(u32, sample.x),
+                #bitcast(u32, sample.y),
+                u32(int(sample.role)),
+                u32(int(sample.outcome)),
+                #cast(u32, i32(sample.self_seat)),
+                #cast(u32, i32(sample.counterpart_seat)),
+            ] {
+                set hash = mix_u32(hash, word)
+            }
+        }
+    }
+    return hash
+}
