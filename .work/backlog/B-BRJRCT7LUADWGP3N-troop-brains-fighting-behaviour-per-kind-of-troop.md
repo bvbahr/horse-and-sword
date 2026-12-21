@@ -12,3 +12,4 @@ TODO: the need or problem, and who has it.
 
 ## Notes
 The owner (drive-calls/2026-12-21a-chop-thrust, on soldiers' guards): "look into different brains for different types of troops at some point". Today every soldier fights by one rule with the same dice (see_chance, read_chance). Relates to B-LAUSP74POXC4JWN3 (attributes and skills) and B-DWOTJ6AUMZ7TTODA (phalanx shield wall).
+- From t-guard-feel: guard_hold_ms is one value for all troops; a hold per kind of troop belongs with the brains. The owner judges the 2° deadzone and the 1.2 s hold in the s-chop-thrust playtest.
