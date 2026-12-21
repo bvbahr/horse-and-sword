@@ -305,3 +305,122 @@ fn snapshot_of(host: *mut Host, allocator: *mut mem::Allocator, w: *world::World
     }
     assert(taken == 5 and kept < taken, "${taken} blocks arrived of the 5 due, ${kept} of them in the second datagram")
 }
+
+// Quantised AI facing wraps cleanly around 0/255, never treats East (0) as missing, keeps mounted horse body heading
+// distinct from rider torso facing, recovers cleanly across deltas, and stays bounded under a mass synchronized wheel.
+#alloc fn test_ai_facing_quantization_wraparound_east_and_mass_wheel_budget() {
+    let mut arena     = #alloc mem::Arena.create(64 * mem::MB)
+    let mut allocator = mut arena.allocator()
+    assert(quantize_face(0) == 0, "East (0) stays bucket 0")
+    assert(quantize_face(3) == 0 and quantize_face(4) == 8, "rounds symmetrically at half-bucket boundary")
+    assert(quantize_face(252) == 0 and quantize_face(255) == 0, "wraps cleanly across 255 -> 0")
+    assert(quantize_face(128) == 128 and quantize_face(64) == 64, "cardinal directions are exact buckets")
+
+    let hosting = content::Hosting.load(&mut allocator, "core/net/testdata", "core/net/testdata/battle", "tiny") orelse panic("tiny hosting refused")
+    let net     = {
+        let mut tuned = fixture::shipped_tuning(&mut allocator, 4, 8)
+        set tuned.snapshot.near_radius_m = 500.0
+        set tuned.snapshot.far_every     = 1
+        tuned
+    }
+    let mut w      = world::World.spawn(&mut allocator, &hosting.battle)
+    let mut host   = Host.make(&mut allocator, &w, &net, 1)
+    let mut client = Client.make(&mut allocator, &net, w.count, w.tuning.tick_hz)
+    let horse = w.units.index_of_where({ unit => unit.mounted }) orelse panic("no mounted unit")
+
+    // Agent 0: East-facing foot AI (face == 0). Agent 1: West-facing foot AI (128). Agent 2: South-facing foot AI (64).
+    // Agent 3: Mounted AI whose horse faces East (heading 0) while rider torso aims South (face_y = 1.0).
+    set w.face_x[0]  = 1.0
+    set w.face_y[0]  = 0.0
+    set w.face_x[1]  = -1.0
+    set w.face_y[1]  = 0.0
+    set w.face_x[2]  = 0.0
+    set w.face_y[2]  = 1.0
+    set w.kind[3]    = u8(horse)
+    set w.heading[3] = 0
+    set w.face_x[3]  = 0.0
+    set w.face_y[3]  = 1.0
+
+    set w.tick = 1
+    for bytes in snapshot_of(&mut host, &mut allocator, &w) {
+        let arrived = mut client.receive(&mut allocator, bytes.slice(0, bytes.len())) orelse panic("tick 1 refused")
+        assert(client.differing(&host, 1, arrived.blocks) == 0, "tick 1 exact match")
+    }
+    assert(client.held(1, 0).face == 0, "East-facing AI round-trips as 0")
+    assert(client.held(1, 1).face == 128, "West-facing AI round-trips as 128")
+    assert(client.held(1, 2).face == 64, "South-facing AI round-trips as 64")
+    assert(client.held(1, 3).face == 0, "mounted AI transmits horse body heading (0), not rider torso (64)")
+
+    // Confirm tick 1, then rotate agent 0 across 0 <-> 248 (wraparound) and pivot horse 3 to 16 while torso turns North.
+    for block in 0..client.blocks() {
+        mut host.acknowledge(0, [uplink::Ack(tick = 1, first_block = block, blocks = 1)])
+    }
+    set w.face_x[0]  = melee::face_x(248)
+    set w.face_y[0]  = melee::face_y(248)
+    set w.heading[3] = 16
+    set w.face_x[3]  = 0.0
+    set w.face_y[3]  = -1.0
+    set w.tick       = 4
+    for bytes in snapshot_of(&mut host, &mut allocator, &w) {
+        let arrived = mut client.receive(&mut allocator, bytes.slice(0, bytes.len())) orelse panic("tick 4 delta refused")
+        assert(client.differing(&host, 4, arrived.blocks) == 0, "tick 4 delta exact match")
+    }
+    assert(client.held(4, 0).face == 248, "foot AI wraps cleanly across 0 -> 248 on delta")
+    assert(client.held(4, 3).face == 16, "mounted AI horse pivot updates transmitted heading independently of torso")
+
+    // Mass synchronized wheel stress on shipped 5,000-agent `eight` scenario: every agent advances one 8-step bucket
+    // simultaneously in a single snapshot; check zero decode errors, MTU compliance, and steady-tick 0-byte overhead.
+    let net_full   = content::Net.load(&mut allocator, "content/net") orelse panic("shipped net.json refused")
+    let bench_load = content::Scenario.load(&mut allocator, "content/net", "content/battle", "eight") orelse panic("eight scenario refused")
+    let mut bench_w = world::World.spawn(&mut allocator, &bench_load.battle)
+    let mut bhost   = Host.make(&mut allocator, &bench_w, &net_full, 1)
+    let mut bcli    = Client.make(&mut allocator, &net_full, bench_w.count, bench_w.tuning.tick_hz)
+    // Capture full baseline at tick 1 and acknowledge every block.
+    set bhost.cfg.near_radius_m = 1000.0
+    set bhost.cfg.far_every     = 1
+    set bench_w.tick            = 1
+    for bytes in snapshot_of(&mut bhost, &mut allocator, &bench_w) {
+        assert(bytes.len() <= net_full.wire.datagram_bytes, "baseline datagram fits MTU")
+        let arrived = mut bcli.receive(&mut allocator, bytes.slice(0, bytes.len())) orelse panic("baseline datagram refused")
+        assert(bcli.differing(&bhost, 1, arrived.blocks) == 0, "baseline 5k exact match")
+    }
+    for block in 0..bcli.blocks() {
+        mut bhost.acknowledge(0, [uplink::Ack(tick = 1, first_block = block, blocks = 1)])
+    }
+    // Tick 4: steady (no bucket crossing) -> minimal delta bytes.
+    set bench_w.tick = 4
+    let steady_bytes = {
+        let mut total = 0
+        for bytes in snapshot_of(&mut bhost, &mut allocator, &bench_w) {
+            set total += bytes.len()
+            assert(bytes.len() <= net_full.wire.datagram_bytes, "steady datagram fits MTU")
+            let _ = mut bcli.receive(&mut allocator, bytes.slice(0, bytes.len())) orelse panic("steady datagram refused")
+        }
+        total
+    }
+    for block in 0..bcli.blocks() {
+        mut bhost.acknowledge(0, [uplink::Ack(tick = 4, first_block = block, blocks = 1)])
+    }
+    // Tick 7: all 5,000 agents cross an 11.25-degree bucket simultaneously.
+    for agent in 0..bench_w.count {
+        if bench_w.units[int(bench_w.kind[agent])].mounted {
+            set bench_w.heading[agent] = u8((int(bench_w.heading[agent]) + 8) % melee::FACE_STEPS)
+        } else {
+            let next_code = (melee::face_of(bench_w.face_x[agent], bench_w.face_y[agent]) + 8) % melee::FACE_STEPS
+            set bench_w.face_x[agent] = melee::face_x(next_code)
+            set bench_w.face_y[agent] = melee::face_y(next_code)
+        }
+    }
+    set bench_w.tick = 7
+    let mut wheel_bytes = 0
+    for bytes in snapshot_of(&mut bhost, &mut allocator, &bench_w) {
+        set wheel_bytes += bytes.len()
+        assert(bytes.len() <= net_full.wire.datagram_bytes, "mass-wheel datagram (${bytes.len()} B) fits MTU")
+        let arrived = mut bcli.receive(&mut allocator, bytes.slice(0, bytes.len())) orelse panic("mass-wheel datagram refused")
+        assert(bcli.differing(&bhost, 7, arrived.blocks) == 0, "mass-wheel 5k exact match")
+    }
+    // Steady snapshot is ~1 bit/agent (~1 KB); worst-case simultaneous 5,000-agent bucket turn stays well under 18 KB
+    // (~144 kbit, < 5% of one second's 3.0 Mbit/s budget even if all 5,000 crossed on the same tick).
+    assert(steady_bytes < 4000, "steady 5k snapshot stays tiny (${steady_bytes} B)")
+    assert(wheel_bytes < 18000, "simultaneous 5k wheel bucket crossing stays compact (${wheel_bytes} B)")
+}
