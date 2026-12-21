@@ -10,6 +10,7 @@ success_criteria:
   - The host's end-of-run report says the bytes and datagrams per snapshot to each player, p50, p99 and worst
   - The cause of the owner's lag and rubberbanding at the clash on deb19 + turd1 is named from those numbers
   - The cause is fixed, or the fix is scoped with the owner
+awaiting: owner
 ---
 
 # task/t-clash-lag
@@ -26,7 +27,7 @@ TODO: what is already true, what must stay true, resources available.
 
 
 ## Next
-Instrument the client and host reports (Sonnet coder), then the owner reruns deb19 host + turd1 client
+Waiting on the owner: rerun the deb19 host and turd1 client on main and paste both end-of-run reports (end the client by closing its window).
 
 ## Evidence
 <!-- Proof against success_criteria: test runs, commits, measurements. -->
@@ -35,6 +36,7 @@ Instrument the client and host reports (Sonnet coder), then the owner reruns deb
 - Local run 2 (the same, 320x180, 8a9c0b2): clash at tick 1697 of 3409; whole run: frames p50 71.0, p99 172.0, worst 238.0 ms, 1874 of 1875 over 50 ms; 15 snapshot waits of over two frames (p50 110.1, worst 124.6 ms) among 2806 snapshots, 0 never came, 0 without their first datagram; 0 starved spells; block staleness p50 72.6, p99 104.1, worst 160.3 ms, none past 250 ms; prediction miss p50 0.000, p99 0.053, worst 0.116 m over 2806, none over 0.25 m, grown over p50 100, p99 200, worst 267 ms of unseen inputs; visible correction p50 0.000, p99 0.079, worst 0.250 m; view clock 0 held, 0 snapped, correction p99 6.31 ms; decode p50 0.14, p99 0.36 ms. From the clash: the same within 0.01 m and 1 ms (frames p50 71.0, p99 180.4 ms; miss p99 0.057 m). Host seat 0 per snapshot: payload p50 1907, p99 4111, worst 19,062 B; on the wire p50 3167, p99 5103, worst 20,422 B; datagrams p50 34, p99 39, worst 40; 68 fight datagrams, 3,599 B on the wire. The run ended in the host's silence (the server's time was up), and its 51 frames, 5.23 s, were told as the host going quiet, not as starvation.
 - bench:net (simulated link, 1 % loss): 0.72 Mbit/s mean per player, worst second 1.0; headers 35-40 % of bytes; no before/after contact split.
 - Not yet shown: the owner's deb19 + turd1 run with these lines.
+- Merged on main (merge of 889f47c): check 53+74 pass, smoke rc 0, net:hash 0x657a9f6485ec381b at tick 1200 with 1 and 4 threads agreeing (unchanged), save:resume 300/300 at 2430172 bytes. Opus review: 2 high, 6 medium; one fix round (8a9c0b2); verification found 3 new problems from the fixes (silence at a closed window, an always-zero visible-correction count, a hard-coded header size), fixed narrowly in 889f47c and read by the lead.
 
 ## Harvest
 <!-- Candidates found along the way. Finalize promotes or drops every unchecked item:
