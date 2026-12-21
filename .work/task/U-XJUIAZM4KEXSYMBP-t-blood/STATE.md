@@ -18,11 +18,15 @@ success_criteria:
 Hits throw blood, which stays on the ground and on the bodies as long as content says.
 
 ## Scope
-In: TODO
-Out: TODO
+In: drops in the air, splats and pools on the ground, stains on the bodies of the hurt; their content, `content/render/blood.json`; what in `client/served.pmr` notices a hit that did not kill; reading `Stage.violence`.
+Out: where the switch comes from, its key and its card line (t-corpses); how the fallen lie (t-corpses); what fills `AgentView.fell` (t-killing-blow); anything that changes the battle.
 
 ## Context & constraints
-TODO: what is already true, what must stay true, resources available.
+- The battle must not change: the client draws only, from chances of its own seed, so shots repeat.
+- The host sends no hit between others. A loss of health between two states at most a second apart is a hit; a fall is told by `AgentView.fell`.
+- The scene colour's alpha is the markers' coverage (L-SRB5OQJZGYQRVMMU): blood writes none.
+- Every blood program is drawn in the warm-up frame, violence on or off (L-7ZBFZI4MQ6T2SKDZ).
+- The stain takes the three top bits of an instance's surface byte, which were free: the surface codes end at 29.
 
 
 ## Next

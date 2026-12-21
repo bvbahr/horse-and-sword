@@ -5,6 +5,7 @@
 //   - Instanced rigid-block pass (analytical edge bevels, procedural faces, heraldic shields/tabards/banners,
 //     Cook-Torrance GGX PBR + procedural sky/horizon/ground IBL for gritty forged steel, 4-in-1 riveted chainmail,
 //     oiled leather, woven cloth, scarred shields, weathered faces, warhorse coats, cel shading & shadows)
+//   - Blood on the ground and in the air
 //   - Fullscreen post-process pass (depth+normal+ID ink outlines, ACES filmic tonemapping, grading, vignette, grain)
 
 pub let SHADOW_VERT = """
@@ -47,7 +48,7 @@ vec3 standard_stir(vec3 col0, vec3 col2, vec3 corner, vec3 world, float seed) {
 }
 
 void main() {
-    uint surface = meta & 255u;
+    uint surface = meta & 31u;
     if (surface == 17u || surface == 26u) {
         gl_Position = vec4(2.0, 2.0, 2.0, 1.0);
         return;
@@ -888,7 +889,7 @@ vec3 standard_stir(vec3 col0, vec3 col2, vec3 corner, vec3 world, float seed) {
 }
 
 void main() {
-    uint surface = meta & 255u;
+    uint surface = meta & 31u;
     float seed = float((meta >> 8u) & 255u) / 255.0;
 
     // Extract physical block dimensions in meters from the 3 rotation-scale columns
@@ -1034,6 +1035,9 @@ uniform float rim_strength;
 uniform float height_ao;
 uniform float mud_height_m;
 uniform float metal_roughness;
+uniform vec3 stain_colour;
+uniform vec4 stain_look;     // x: cover, y: cover of a face, z: patches a metre, w: opacity
+uniform float stain_roughness;
 uniform float wear_strength;
 uniform float wetness;
 uniform float lod_scale;
@@ -1885,7 +1889,8 @@ void weave_banner(inout vec3 col, inout vec2 mat_bump, inout float mat_ao, inout
 }
 
 void main() {
-    uint surface = v_meta & 255u;
+    uint surface = v_meta & 31u;
+    uint stain_u = (v_meta >> 5u) & 7u;
     uint seed_u  = (v_meta >> 8u) & 255u;
     uint side_u  = (v_meta >> 16u) & 255u;
     uint part_u  = (v_meta >> 24u) & 255u;
@@ -3590,6 +3595,23 @@ void main() {
         }
     }
 
+    // Stains of blood on the hurt. They keep to the block, so they do not swim over a body that moves, and its part's
+    // number shifts them, so no two blocks wear the same. A standard and the scenery wear none.
+    if (stain_u > 0u && surface < 18u) {
+        float hurt = float(stain_u) / 7.0;
+        float share = hurt * (surface == 0u ? stain_look.y : stain_look.x);
+        vec2 at = phys_uv * stain_look.z + vec2(float(part_u) * 3.7, float(seed_u) * 1.3);
+        float blot = vnoise(at) * 0.65 + vnoise(at * 2.7 + 5.1) * 0.35;
+        // the noise keeps about its middle, so its even spread is got back before the share is cut from it
+        float worn = smoothstep(-0.05, 0.05, smoothstep(0.18, 0.82, blot) - 1.0 + share);
+        // blots smaller than a pixel would flicker: the block takes their share of the colour in their place
+        worn = mix(worn, share, smoothstep(0.35, 1.2, px * stain_look.z)) * stain_look.w;
+        col = mix(col, stain_colour, worn);
+        metalness *= 1.0 - worn;
+        roughness = mix(roughness, stain_roughness, worn);
+        cloth_sheen *= 1.0 - worn;
+    }
+
     // Grounding vertical AO (darkens near feet & undersides)
     float v_ao = mix(1.0 - height_ao, 1.0, smoothstep(0.0, 1.55, rel_y));
     float block_grad = mix(0.92, 1.05, local_pos.y + 0.5);
@@ -3763,6 +3785,237 @@ void main() {
 
     out_colour = vec4(lit_col, 0.0);
     out_gbuf = vec4(oct_encode(n_geom), log2(1.0 + dist), float(part_u) / 255.0);
+}
+"""
+
+// The blood of client/blood_pass.pmr, a quad a trace. All of a trace follows from its age: a drop's place on its path,
+// which it faces the eye along, and how far a pool has grown and how dry what lies is. What lies is small and flat, so
+// its light but for the shadows is worked out at its corners.
+pub let BLOOD_VERT = """
+#version 330 core
+layout(location = 0) in vec4 at_born;
+layout(location = 1) in vec4 lie_life;
+layout(location = 2) in vec4 along_across_yaw_grow;
+layout(location = 3) in float outline_seed;
+
+uniform bool flying;
+uniform float now_s;
+uniform mat4 view_proj;
+uniform mat4 light_view_proj;
+uniform vec3 eye;
+uniform vec3 sun_towards;
+uniform vec3 sun_colour;
+uniform vec3 ambient_above;
+uniform vec3 fog_colour;
+uniform vec2 fog_range;
+uniform float fog_density;
+uniform vec2 flight;         // x: gravity, y: streak_s
+uniform vec4 drying;         // x: dry_s, y: fade_s, z: gloss, w: opacity
+uniform vec2 laid;           // x: lift_m, y: pixel_m
+uniform int point_light_count;
+uniform vec4 point_light_pos[24];
+uniform vec4 point_light_col[24];
+uniform vec4 light_params;   // x: core_soften_m2, y: diffuse_wrap, z: ground_grazing_floor, w: max_total_radiance
+
+out vec3 world;
+out vec2 place;              // m from the middle, across and along
+out vec4 light_clip;
+flat out vec2 reach;         // m from the middle to the edge
+flat out vec3 facing;
+flat out vec3 from_sun;
+flat out vec3 from_lamps;
+flat out vec4 haze;          // the fog's colour and how much of it there is
+flat out float dryness;
+flat out float presence;
+flat out float seed;
+
+const vec2 CORNERS[6] = vec2[6](vec2(-1.0, -1.0), vec2(1.0, 1.0), vec2(1.0, -1.0), vec2(-1.0, -1.0), vec2(-1.0, 1.0), vec2(1.0, 1.0));
+
+vec3 lamps_at(vec3 middle, vec3 n) {
+    vec3 sum = vec3(0.0);
+    for (int i = 0; i < min(point_light_count, 24); i++) {
+        vec3 to_l = point_light_pos[i].xyz - middle;
+        float d2 = dot(to_l, to_l);
+        float ratio = d2 * point_light_pos[i].w;
+        if (ratio >= 1.0 || d2 < 1e-6) continue;
+        float w = 1.0 - ratio * ratio;
+        float raw = dot(n, to_l * inversesqrt(d2));
+        float wrap = max((raw + light_params.y) / (1.0 + light_params.y), 0.0);
+        sum += point_light_col[i].rgb * (w * w) / (d2 + light_params.x) * max(max(raw, 0.0), wrap * (0.5 + light_params.z));
+    }
+    return min(sum, vec3(light_params.w));
+}
+
+void main() {
+    float age = now_s - at_born.w;
+    if (age < 0.0 || age > lie_life.w) {
+        gl_Position = vec4(2.0, 2.0, 2.0, 1.0);
+        return;
+    }
+    vec2 corner = CORNERS[gl_VertexID];
+    vec3 middle = at_born.xyz;
+    vec3 aside;
+    vec3 onward;
+    if (flying) {
+        middle += lie_life.xyz * age - vec3(0.0, 0.5 * flight.x * age * age, 0.0);
+        vec3 moves = lie_life.xyz - vec3(0.0, flight.x * age, 0.0);
+        float speed = max(length(moves), 0.001);
+        vec3 seen_along = normalize(eye - middle);
+        facing = seen_along;
+        onward = moves / speed;
+        vec3 side = cross(onward, seen_along);
+        float side_len = length(side);
+        // a drop flying straight at the eye has no side to it
+        aside = side_len > 0.01 ? side / side_len : normalize(cross(vec3(0.0, 1.0, 0.0), seen_along));
+        reach = vec2(along_across_yaw_grow.y, along_across_yaw_grow.x + 0.5 * speed * flight.y);
+        dryness = 0.0;
+        presence = 1.0;
+    } else {
+        facing = lie_life.xyz;
+        vec3 heading = vec3(sin(along_across_yaw_grow.z), 0.0, cos(along_across_yaw_grow.z));
+        onward = normalize(heading - facing * dot(heading, facing));
+        aside = cross(facing, onward);
+        float grown = along_across_yaw_grow.w > 0.0 ? sqrt(clamp(age / along_across_yaw_grow.w, 0.0, 1.0)) : 1.0;
+        reach = along_across_yaw_grow.yx * max(grown, 0.02);
+        middle += facing * laid.x;
+        dryness = clamp(age / drying.x, 0.0, 1.0);
+        presence = clamp((lie_life.w - age) / drying.y, 0.0, 1.0);
+    }
+    place = corner * reach;
+    world = middle + aside * place.x + onward * place.y;
+    seed = outline_seed;
+
+    from_sun = sun_colour * max(dot(facing, sun_towards), 0.0);
+    from_lamps = lamps_at(middle, facing);
+    float dist = distance(middle, eye);
+    vec3 ray = (middle - eye) / max(dist, 0.001);
+    float thick = pow(clamp((dist - fog_range.x) / (fog_range.y - fog_range.x), 0.0, 1.0), 1.15) * fog_density;
+    haze = vec4(fog_colour + sun_colour * pow(max(dot(ray, sun_towards), 0.0), 6.0) * 0.08, thick);
+    light_clip = light_view_proj * vec4(world, 1.0);
+    gl_Position = view_proj * vec4(world, 1.0);
+}
+"""
+
+pub let BLOOD_FRAG = """
+#version 330 core
+in vec3 world;
+in vec2 place;
+in vec4 light_clip;
+flat in vec2 reach;
+flat in vec3 facing;
+flat in vec3 from_sun;
+flat in vec3 from_lamps;
+flat in vec4 haze;
+flat in float dryness;
+flat in float presence;
+flat in float seed;
+
+uniform bool flying;
+uniform vec3 eye;
+uniform vec3 sun_towards;
+uniform vec3 sky_horizon;
+uniform vec3 ambient_above;
+uniform vec3 shadow_tint;
+uniform float shadow_strength;
+uniform vec3 fresh;
+uniform vec3 dry;
+uniform vec4 drying;         // x: dry_s, y: fade_s, z: gloss, w: opacity
+uniform vec2 laid;           // x: lift_m, y: pixel_m
+uniform sampler2D shadow_map;
+
+layout(location = 0) out vec4 out_colour;
+layout(location = 1) out vec4 out_gbuf;
+
+float hash21(vec2 p) {
+    p = fract(p * vec2(127.1, 311.7));
+    p += dot(p, p + 34.23);
+    return fract(p.x * p.y);
+}
+
+float vnoise(vec2 p) {
+    vec2 i = floor(p);
+    vec2 f = fract(p);
+    f = f * f * (3.0 - 2.0 * f);
+    float a = hash21(i);
+    float b = hash21(i + vec2(1.0, 0.0));
+    float c = hash21(i + vec2(0.0, 1.0));
+    float d = hash21(i + vec2(1.0, 1.0));
+    return mix(mix(a, b, f.x), mix(c, d, f.x), f.y);
+}
+
+// The ground's own shadow, so a shadow's edge runs on across what lies on it.
+float sample_shadow(vec4 lc) {
+    if (shadow_strength <= 0.001) return 1.0;
+    vec3 proj = lc.xyz / lc.w;
+    proj = proj * 0.5 + 0.5;
+    if (proj.x <= 0.002 || proj.x >= 0.998 || proj.y <= 0.002 || proj.y >= 0.998 || proj.z >= 0.999) {
+        return 1.0;
+    }
+    vec2 texel = 1.0 / vec2(textureSize(shadow_map, 0));
+    float bias = 0.00055;
+    float sum = 0.0;
+    for (int y = -1; y <= 1; y++) {
+        for (int x = -1; x <= 1; x++) {
+            float d = texture(shadow_map, proj.xy + vec2(x, y) * texel * 1.25).r;
+            sum += (proj.z - bias <= d) ? 1.0 : 0.0;
+        }
+    }
+    float vis = sum / 9.0;
+    float edge = min(min(proj.x, 1.0 - proj.x), min(proj.y, 1.0 - proj.y));
+    float z_fade = 1.0 - smoothstep(0.92, 0.995, proj.z);
+    vis = mix(1.0, vis, smoothstep(0.0, 0.06, edge) * z_fade);
+    return mix(1.0 - shadow_strength, 1.0, vis);
+}
+
+vec2 oct_encode(vec3 n) {
+    n /= (abs(n.x) + abs(n.y) + abs(n.z));
+    if (n.z < 0.0) {
+        vec2 s = vec2(n.x >= 0.0 ? 1.0 : -1.0, n.y >= 0.0 ? 1.0 : -1.0);
+        n.xy = (1.0 - abs(n.yx)) * s;
+    }
+    return n.xy * 0.5 + 0.5;
+}
+
+// How deep the blood lies `at` metres from the middle, 0 and less where there is none: a ragged blot, and specks thrown
+// about it.
+float depth_at(vec2 at) {
+    float out_from = length(at / reach);
+    vec2 own = at + seed * vec2(61.7, 23.9);
+    float ragged = vnoise(own * 11.0) * 0.6 + vnoise(own * 27.0) * 0.4;
+    float blot = 0.62 - out_from + (ragged - 0.5) * 0.9;
+    float specks = vnoise(own * 38.0) - 0.70 - out_from * 0.22;
+    return max(blot, out_from < 1.0 ? specks * 1.5 : -1.0);
+}
+
+void main() {
+    vec3 colour = fresh;
+    float cover = 1.0;
+    float lit = 1.0;
+    vec3 shine = vec3(0.0);
+    if (!flying) {
+        // near the eye its edge is made of squares, as all here is; where a square is less than a pixel it is smooth
+        float pixel = max(length(dFdx(place)), length(dFdy(place)));
+        float smooth_edge = clamp(pixel / laid.y * 1.4 - 0.4, 0.0, 1.0);
+        vec2 at = mix((floor(place / laid.y) + 0.5) * laid.y, place, smooth_edge);
+        float depth = depth_at(at);
+        cover = mix(step(0.0, depth), smoothstep(-0.12, 0.12, depth), smooth_edge) * presence * drying.w;
+        if (cover < 0.01) discard;
+        // it dries from its thin edge inwards, and is darkest where it is deepest
+        float deep = clamp(depth * 2.2, 0.0, 1.0);
+        float dried = clamp(dryness * (1.6 - deep * 0.6), 0.0, 1.0);
+        colour = mix(fresh, dry, dried) * mix(1.12, 0.66, deep);
+        cover *= mix(0.80, 1.0, deep);
+        lit = sample_shadow(light_clip);
+        vec3 to_eye = normalize(eye - world);
+        vec3 halfway = normalize(sun_towards + to_eye);
+        float wet = drying.z * (1.0 - dried) * deep;
+        float glance = pow(1.0 - max(dot(facing, to_eye), 0.0), 4.0);
+        shine = wet * (sky_horizon * (0.03 + 0.35 * glance) + from_sun * lit * pow(max(dot(facing, halfway), 0.0), 60.0));
+    }
+    vec3 col = colour * (ambient_above * mix(shadow_tint, vec3(1.0), lit) + from_sun * lit + from_lamps) + shine;
+    // the blend of what lies leaves the target's alpha, the markers' coverage, as it is, and a drop writes none
+    out_colour = vec4(mix(col, haze.rgb, haze.a), flying ? 0.0 : cover);
+    out_gbuf = vec4(oct_encode(facing), log2(1.0 + distance(world, eye)), 0.0);
 }
 """
 
