@@ -38,6 +38,7 @@ Neon fixing Opus findings in parallel. Require moving-victim coordinate regressi
 - Opus 5.6 high accepted f1d1b53..006ccb7, no blockers; previous Carbon issues resolved. Neon reports mise run check passed including 5,000-person fixture. Review on shelf society/identity-review-006ccb7.md. Review saw stale copied unit; lead worktree is authoritative.
 - Facts branch pushed through 2fb9c8a, Opus review underway. Lead rechecked mise run check and net:hash. Neon reported unchanged combat digests but noisy 5,000-agent crush 1t tick p99 (4.551 → 8.430 ms); retest before gate. Existing save test does not yet cover facts.
 - Opus 5.6 high review of 2fb9c8a (shelf society/facts-review-2fb9c8a.md): ordinary blows sampled the previous position unlike host judgement. M1 blocks merge; five low follow-ups.
+- Identity 8c39f8e pushed for Opus re-review. Lead rechecked mise run check (66 core and 74 client); boundary cases and pinned seed vectors now present.
 
 ## Harvest
 None yet.
