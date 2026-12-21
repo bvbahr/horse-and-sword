@@ -23,11 +23,12 @@ BR asked for extensions and simplifications. Preserve host authority, shared pla
 
 
 ## Next
-Collect BR’s preference before choosing a test. No production work.
+Collect BR’s recollection of what mattered in these mods. Recognition before negotiated command; no game scope decision.
 
 ## Evidence
 <!-- Proof against success_criteria: test runs, commits, measurements. -->
 - Shelf 4b75979, society/borrowed.md and checked borrowed.ask.json. Compared group identity, command terms and negotiation against coop.json, controls and side defeat at 2625861. No playtest run or scope decision.
+- Shelf 821c1f6, society/roll-call.md and checked roll-call.ask.json. crwl retrieved all three Nexus descriptions and change notes. Checked roster numbering and side outcome constraints. No mods run, no playtest claimed.
 
 ## Harvest
 <!-- Candidates found along the way. Finalize promotes or drops every unchecked item:
@@ -40,3 +41,4 @@ Collect BR’s preference before choosing a test. No production work.
 ## Log
 - 2026-12-20 initialized
 - 2026-12-20 phase initialize → execute
+- 2026-12-21 BR chose faces and asked for crwl research on three Bannerlord mods (2969, 1101, 3826). Compare public descriptions only; no assets or code.
