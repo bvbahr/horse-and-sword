@@ -5,6 +5,7 @@ owner:
   - BR
   - claude
 awaiting: owner
+awaiting_since: 2026-12-20
 created: 2026-12-20
 success_criteria:
   - After the avatar falls the player chooses, by a key the controls card names, between taking over a soldier (as now) and a free camera; they can switch later
@@ -54,10 +55,3 @@ Held on the owner's feel call on a real display (criterion 4): after a fall the 
 - [x] decision (D-PQ6D7VC7AEH45S56): a player who watches while holding a soldier releases it to the AI and is the fallen avatar again (`Player.body`); leaving a soldier restarts the take-over delay (the clock runs while the player flies, so switching back after it has run takes a soldier at once), so the toggle cannot be used to hop between soldiers instantly.
 - [x] learning (L-RCTGY2O7TGMZAWRW): a soldier taken over late in a melee often dies within seconds, so a scripted give-up must come soon after the take-over to exercise the release.
 - [ ] backlog: the free camera's speed and keys, and the 4 s pause after switching back, are the owner's feel call.
-
-## Log
-- 2026-12-20 initialized
-- 2026-12-20 phase initialize → execute
-- 2026-12-20 free camera, host-side watching stance, smoke scenario, tests
-- 2026-12-20 t-free-camera-first merged (a9de079) and closed; harvest recorded; held on the owner's feel call
-- 2026-12-20 owner's playtest of origin/main: Alt back on freeing the cursor, F3 takes a soldier, the free camera flies level

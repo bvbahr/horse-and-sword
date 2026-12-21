@@ -11,6 +11,7 @@ success_criteria:
   - The cause of the owner's lag and rubberbanding at the clash on deb19 + turd1 is named from those numbers
   - The cause is fixed, or the fix is scoped with the owner
 awaiting: owner
+awaiting_since: 2026-12-21
 ---
 
 # task/t-clash-lag

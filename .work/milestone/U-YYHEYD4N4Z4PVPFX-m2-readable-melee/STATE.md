@@ -41,8 +41,3 @@ TODO: what is already true, what must stay true, resources available.
      - [ ] backlog: …    → record backlog
      - [ ] process: …    → retrospective (change the process, or drop it)
 -->
-
-## Log
-- 2026-12-20 initialized
-- 2026-12-20 phase initialize → execute
-- 2026-12-20 owner added s-gore (step 5b) after s-chop-thrust: full graphic violence with a total-off switch (D-PVTOV3P2MKUUD6FJ)
