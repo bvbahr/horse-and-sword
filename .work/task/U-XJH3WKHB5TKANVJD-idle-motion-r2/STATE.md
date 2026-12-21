@@ -1,5 +1,5 @@
 ---
-phase: execute
+phase: finalize
 parent: U-JM45EQVSSFFE54JJ
 owner:
   - BR
@@ -45,7 +45,7 @@ Origin: idle-motion/idle-motion.ask.json (round1-sequencing = merge-then-round2,
 
 
 ## Next
-Verify the tuned cavalry post-halt settle clip (`clips/03b-horses-halt-tuned.mp4`), integrate `main`, finalize and harvest `U-XJH3WKHB5TKANVJD`, merge to `main`, and mark the dert sheet applied.
+Harvested `D-ORGCN2ZFPWKCNTHR`, `L-Q6YLI5KWYQJF77DR`, and `B-G77JELBPD5FO6JU7`; closing `U-XJH3WKHB5TKANVJD` and merging `idle-motion-r2` to `main`.
 
 ## Evidence
 - Horse + seated-rider + camp-cloth CPU idle engine landed with strict profile-family validation (`client/bodies.pmr`, `client/idle.pmr`, `client/pose.pmr`, `content/render/idle.json`, `content/render/bodies.json`): `mise run check` passed (39 core + 46 client tests, including tightened lowest-rotated-corner hind-hoof + saddle-lock rearing kinematics).
@@ -59,12 +59,9 @@ Verify the tuned cavalry post-halt settle clip (`clips/03b-horses-halt-tuned.mp4
 - Applied all 7 owner answers from `idle-motion-r2.answers.jsonl`: disabled passive standing rearing (`warhorse.rear_prob = 0.0`, keeping event-ready rearing kinematics intact), gave `horse_settle` dedicated deceleration timing (`halt_speed_mps = 1.08`, `move_speed_mps = 1.30`, `duration_s = 1.22`, `delay_max_s = 0.30` via `step_track_horse` and mounted saddle `gait` carry so settle engages ~150 ms earlier during trot braking without changing foot `settle`), softened all `horse_settle` amplitudes and mounted rider `settle_scale` by ~15%, visually verified tuned clip `gpc21:/opt/coding/share/horse-and-sword/idle-motion-r2/clips/03b-horses-halt-tuned.mp4`, merged `origin/main` (`9a4c325`), and verified `mise run check` (86/86 tests green) and `mise run build:client-release`.
 
 ## Harvest
-<!-- Candidates found along the way. Finalize promotes or drops every unchecked item:
-     - [ ] decision: …   → record decision
-     - [ ] learning: …   → record learning
-     - [ ] backlog: …    → record backlog
-     - [ ] process: …    → retrospective (change the process, or drop it)
--->
+- [x] decision: D-ORGCN2ZFPWKCNTHR — Warhorse, seated-rider, and environmental wind idle motion extend Hybrid Sparse + Simplex at 1.0x with event-only rearing
+- [x] learning: L-Q6YLI5KWYQJF77DR — Outline per-family idle joint builders and precompute shader wind uniforms to keep pose() stack compact and GPU wind overhead near zero
+- [x] backlog: B-G77JELBPD5FO6JU7 — Event-triggered warhorse rearing for player emote cue and involuntary rear when stopped by braced spears
 
 ## Log
 - 2026-12-20 initialized
@@ -79,3 +76,5 @@ Verify the tuned cavalry post-halt settle clip (`clips/03b-horses-halt-tuned.mp4
 - 2026-12-21 passed independent re-audit (Approve, digest 9c55ce4f3099f2fb, dert check sound with zero warnings); published dert review sheet and pushed branch + shelf
 - 2026-12-21 applied owner review answers: disabled standing rear_prob (0.0), added dedicated horse_settle deceleration timing (~150 ms earlier via step_track_horse + saddle gait carry) and softened horse/rider halt settle amplitudes by 15% (85/85 tests green)
 - 2026-12-21 visually verified tuned cavalry post-halt clip (03b-horses-halt-tuned.mp4), merged origin/main (9a4c325), and passed full mise run check (86/86 tests) + client-release build
+- 2026-12-21 phase execute → finalize; harvested D-ORGCN2ZFPWKCNTHR, L-Q6YLI5KWYQJF77DR, and B-G77JELBPD5FO6JU7
+- 2026-12-21 phase execute → finalize
