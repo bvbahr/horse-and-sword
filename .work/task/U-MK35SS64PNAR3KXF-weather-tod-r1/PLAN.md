@@ -7,7 +7,7 @@
 - [x] **Step 1: Plan & design review (`6.3-astra medium` via `agent-herder`)**
   - Completed read-only review on `openai-codex/gpt-6.3-astra` (`medium`). Incorporated all Blocking (B1–B5), Important (I1–I10), and Minor (M1–M4) revisions into `DESIGN.md` and `PLAN.md`.
 
-- [ ] **Step 2: Explicit surfaces, body light bindings, atmosphere content & loader (`bodies.pmr`, `atmosphere.pmr`, `atmosphere.json`)**
+- [x] **Step 2: Explicit surfaces, body light bindings, atmosphere content & loader (`bodies.pmr`, `atmosphere.pmr`, `atmosphere.json`)**
   - Extend `client/bodies.pmr`:
     - Add explicit `Surface.Flame` (26), `Surface.Lantern` (27), `Surface.Opening` (28), `Surface.WindowHearth` (29).
     - Add optional `"light"` field on `Block` (non-empty string if present).
@@ -28,14 +28,14 @@
     - Default `from_style` parity and unset-override isolation (`--cloud-cover` alone does not replace baseline ToD).
     - Overflow selector invariants: equal-score crowds, candidate iteration-order invariance, temporal hysteresis stability, `max_active < 24`, and executable CPU/GLSL capacity & packing checks.
 
-- [ ] **Step 3: Zero-bloat sparse emitter collection in `pose.pmr` & pose tests**
+- [x] **Step 3: Zero-bloat sparse emitter collection in `pose.pmr` & pose tests**
   - Update `client/pose.pmr` keeping `Instance` (exact 60 bytes) and `Part` (unchanged layout/stride) untouched:
     - Add sparse `emitters: Array[EmitterBinding]` on `Carried`.
     - Resolve bindings once in `Rig.build` (updating callers in `main.pmr`, `pose_test.pmr`, `avatars_test.pmr`, `scenario_test.pmr`).
     - Pass reusable `emitters: ?*mut Array[atmosphere::RawEmitter]` (owned outside `pose()`'s stack in `Stage.show`; never truncates raw candidates) and invoke one outlined `collect_body_emitters` helper AFTER either existing hot placement loop when `body.emitters.len() > 0`.
   - Add tests in `client/pose_test.pmr` verifying immobile & carried torches (`torchbearer`, `horse_torchbearer`) emit world-space light positions matching gait bob, idle sway, saddle bounce, and terrain elevation, and maintain stable `emitter_id` across Tier 0 / Tier 1 / Tier 2 LOD crossings.
 
-- [ ] **Step 4: Shaders, dynamic uniform uploads, presentation clock & CLI flags (`shaders.pmr`, `render.pmr`, `stage.pmr`, `main.pmr`)**
+- [x] **Step 4: Shaders, dynamic uniform uploads, presentation clock & CLI flags (`shaders.pmr`, `render.pmr`, `stage.pmr`, `main.pmr`)**
   - Update `client/shaders.pmr`:
     - `SHADOW_VERT`: exclude `Surface.Flame` (26) cleanly from directional shadows.
     - `SKY_FRAG`: separated `solar_dir`/`lunar_dir`/`solar_visibility`/`lunar_visibility`, variable `cloud_cover` (`< 0` legacy parity), content-driven twilight horizon band, moon disc + mare mottling + lunar halo, cloud-occluded twinkling starfield.
