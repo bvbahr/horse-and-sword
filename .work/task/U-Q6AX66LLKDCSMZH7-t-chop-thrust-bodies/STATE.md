@@ -1,10 +1,9 @@
 ---
-phase: execute
+phase: finalize
 parent: U-5JVKJNCUZX2FWDCV
 owner:
   - BR
   - claude
-awaiting: owner
 created: 2026-12-20
 success_criteria:
   - 'Poses in content for each weapon''s blows (sword chop and thrust, spear overarm and underarm thrusts, axe chop) and the high and low guards: wind-up, strike landing on the blow''s tick, recovery'
@@ -51,6 +50,7 @@ Waiting on the owner's look sheet drive-calls/2026-12-21a-chop-thrust (spear rea
 - The sim is untouched. At cdefb5a, after the review round, `mise run net:hash` gives 0xc47beb1dadc456c0 at tick 1200, and 1 and 4 threads agree. `mise run save:resume` passes: saved at tick 2415, 300 of 300 ticks match the uninterrupted run, and the saves at tick 2715 are the same 2145756 bytes. `mise run smoke` passes, and so does `mise run check` (its hook ran on every commit).
 - Shots retaken at cdefb5a after the look fixes. In render_gate_melee the avatar strikes 8 blows (3 hit, 5 stopped) and takes 22 (7 stopped); the verdict bar and the struck mark show over it.
 - Merged in main 7e0346a (with the owner's idle motion: idle only when not fighting; the off_arm rename carried onto main's blocks). On the merge: check (39+44), smoke, net:hash 0xc47beb1dadc456c0 at tick 1200 with 1 and 4 threads agreeing, save:resume 300/300 at 2145756 bytes; log gpc21:/scratch/agent2/horse-and-sword/U-Q6AX66LLKDCSMZH7/merge-main.log. Review fixes verified by an independent Opus reviewer.
+- The owner judged the look on drive-calls/2026-12-21a-chop-thrust (2026-12-21): spear reading as built (up overarm, level or down underarm); sword chop and thrust kept, with a note that a chopping blade must turn on its long axis so the edge leads (B- below); guards kept ('real combat will show us what we need to tweak, but for now it looks good'); result flashes stay until bodies react to hits and sound exists, then go.
 
 ## Harvest
 <!-- Candidates found along the way. Finalize promotes or drops every unchecked item:
@@ -59,12 +59,12 @@ Waiting on the owner's look sheet drive-calls/2026-12-21a-chop-thrust (spear rea
      - [ ] backlog: …    → record backlog
      - [ ] process: …    → retrospective (change the process, or drop it)
 -->
-- [ ] decision: amend D-7CAS6HOYCL2TESCZ. A rig's blows are keyed by the melee's blow kinds and its guards by its aims, so a body strikes what its unit's weapon offers at an aim. The client maps a blow's aim to its kind through the roster unit's weapon, so the wire and the sim are unchanged. The timing stays: the raise over the first 60 % of the wind-up, the strike over the last 40 % landing on the blow's tick, 300 ms of recovery.
-- [ ] decision: the shield is a limb of its own, carried at the hand by the off arm, whose sleeve is the "off_arm" limb in bodies.json. A guard raises the arm and turns the shield back, so its face stays within 20° of the front.
-- [ ] decision: the telegraph's blow bars and guard plates are gone, so blows and guards read from the bodies alone. The hit/blocked/missed result flashes over the avatar stay, in their own results.json; the owner's sheet asks whether to replace them later.
-- [ ] backlog: the horseman's rules weapon is the sword, but it is drawn with a lance, so the lance rig chops and thrusts. Give the horseman a lance weapon in melee.json, or draw it with a sword.
-- [ ] backlog: the axe has no pose because no body carries one. An axeman body would pose its chop.
-- [ ] backlog: B-WCFVO3F2RVRYJ6GW stays open in a new form. With the guard plate gone, a player in first person cannot see the guard they hold, nor their own blow, since both are on the body below the eyes. The result flashes stand over the head, also out of view.
+- [x] decision: amend D-7CAS6HOYCL2TESCZ. A rig's blows are keyed by the melee's blow kinds and its guards by its aims, so a body strikes what its unit's weapon offers at an aim. The client maps a blow's aim to its kind through the roster unit's weapon, so the wire and the sim are unchanged. The timing stays: the raise over the first 60 % of the wind-up, the strike over the last 40 % landing on the blow's tick, 300 ms of recovery.
+- [x] decision: the shield is a limb of its own, carried at the hand by the off arm, whose sleeve is the "off_arm" limb in bodies.json. A guard raises the arm and turns the shield back, so its face stays within 20° of the front.
+- [x] decision: the telegraph's blow bars and guard plates are gone, so blows and guards read from the bodies alone. The hit/blocked/missed result flashes over the avatar stay, in their own results.json; the owner's sheet asks whether to replace them later.
+- [x] backlog: the horseman's rules weapon is the sword, but it is drawn with a lance, so the lance rig chops and thrusts. Give the horseman a lance weapon in melee.json, or draw it with a sword.
+- [x] backlog: the axe has no pose because no body carries one. An axeman body would pose its chop.
+- [x] backlog: B-WCFVO3F2RVRYJ6GW stays open in a new form. With the guard plate gone, a player in first person cannot see the guard they hold, nor their own blow, since both are on the body below the eyes. The result flashes stand over the head, also out of view.
 
 ## Log
 - 2026-12-20 initialized
@@ -73,3 +73,5 @@ Waiting on the owner's look sheet drive-calls/2026-12-21a-chop-thrust (spear rea
 - 2026-12-20 pose sheet and follow-camera shots taken; render gate run on gpc21, its served runs blocked by CameraSlow from 6cbc7a3
 - 2026-12-20 review round: result flashes restored in results.json, posing pays only for moved limbs, army fights checked at scenario load, spear overarm and lance strikes landed at chest height
 - 2026-12-21 render gate rerun at cdefb5a with main's CameraSlow fix: tiered, gate, full and crush within; follow voided noisy
+- 2026-12-21 phase execute → finalize
+- 2026-12-21 owner's look sheet answered and applied; harvested: D-LNZ4VMVM7D3GNOV5 (supersedes D-7CAS6HOYCL2TESCZ), D-HOOPSH2WKQNBULBC, D-F5DKX2I3LIIYXQX3, B-XZOR64LJ37IJDHAD (horseman lance), the axeman body, B-WCFVO3F2RVRYJ6GW noted (first-person arms)
