@@ -6,25 +6,65 @@ import "./content"
 import "./melee"
 import "./trig"
 
+// Subordinate posture computed by the company brain from commander orders and field contact (never overwrites orders).
+pub enum Posture { Hold, March, Advance, Engaged }
+
+// Canonical formation-local coordinates for one slot, shared identically by spawn, compaction, and save restore.
+pub struct SlotCoord {
+    pub along:  f32,
+    pub across: f32,
+}
+
+pub fn SlotCoord.of(shape: *content::Shape, member_count: int, slot_index: u32) -> SlotCoord {
+    let columns = min(shape.columns, member_count)
+    let idx     = int(slot_index)
+    let along   = -f32(idx / columns) * shape.rank_spacing
+    let across  = (f32(idx % columns) - f32(columns - 1) / 2.0) * shape.spacing
+    return SlotCoord(along = along, across = across)
+}
+
 // A formation: the origin agents hold their slots around, and where it is marching. The origin is the middle of
 // the front rank, and the formation looks along (dir_x, dir_y).
 pub struct Formation {
-    pub side:      int,
-    pub kind:      int,
-    pub x:         f32,
-    pub y:         f32,
-    pub heading:   f32,
-    pub dir_x:     f32,
-    pub dir_y:     f32,
-    pub vel_x:     f32,
-    pub vel_y:     f32,
-    pub alive:     int,
-    pub seat:      int,    // the seat whose player orders it while they sit in it, or -1 for none
-    pub commander: int,    // who orders it now: its seat's player, or AI_COMMANDER while no player does
-    pub ordered:   bool,   // marching to (goal_x, goal_y) on an order, not on the nearest enemy
-    pub held:      bool,   // standing where it is on an order, its agents fighting only who comes near
-    pub goal_x:    f32,
-    pub goal_y:    f32,
+    pub side:         int,
+    pub kind:         int,
+    pub shape:        int,       // index into World.shapes
+    pub company:      int,       // index into World.companies
+    pub first_agent:  int,       // first agent index in the contiguous formation slice
+    pub member_count: int,       // total spawned members (live + fallen)
+    pub x:            f32,
+    pub y:            f32,
+    pub heading:      f32,
+    pub dir_x:        f32,
+    pub dir_y:        f32,
+    pub vel_x:        f32,
+    pub vel_y:        f32,
+    pub omega:        f32,       // rad/s angular velocity this tick, for rotational slot feed-forward
+    pub alive:        int,
+    pub seat:         int,       // the seat whose player orders it while they sit in it, or -1 for none
+    pub commander:    int,       // who orders it now: its seat's player, or AI_COMMANDER while no player does
+    pub ordered:      bool,      // marching to (goal_x, goal_y) on an order, not on the nearest enemy
+    pub held:         bool,      // standing where it is on an order, its agents fighting only who comes near
+    pub goal_x:       f32,
+    pub goal_y:       f32,
+    // Persisted company-brain state.
+    pub posture:          Posture,
+    pub focus_enemy:      int,   // enemy formation index currently tracked for wheel/advance hysteresis, or -1
+    pub focus_ticks:      int,   // ticks spent tracking focus_enemy (caps rapid target oscillation)
+    pub contact_ticks:    int,   // consecutive ticks with front contact at or above contact_enter_share
+    pub no_contact_ticks: int,   // consecutive ticks with front contact at or below contact_exit_share
+    // Per-tick derived company -> soldier directive (recomputed in serial march, not persisted).
+    pub leash_m:      f32,
+    pub slot_blend:   f32,
+    pub lateral_gain: f32,
+    pub active_ranks: int,       // 0 means all ranks engage
+    pub hold_facing:  bool,
+    // Per-tick live cohesion/contact summary (recomputed in serial march, not persisted).
+    pub cohesion_lag:   f32,
+    pub scatter_share:  f32,
+    pub lateral_error:  f32,
+    pub front_eligible: int,
+    pub front_contact:  int,
 }
 
 // The commander of a formation no player orders: its side's AI, if the scenario gives the side a doctrine, and
@@ -58,6 +98,8 @@ pub struct World {
     pub tuning:     content::Tuning,
     pub melee:      melee::Rules,
     pub units:      Array[content::UnitKind],
+    pub shapes:     Array[content::Shape],
+    pub companies:  Array[content::CompanyProfile],
     pub width:      f32,
     pub height:     f32,
     pub dt:         f32,   // s per tick
@@ -84,6 +126,7 @@ pub struct World {
     pub side:            Array[u8],
     pub kind:            Array[u8],
     pub formation:       Array[int],
+    pub slot_index:      Array[u32],    // logical slot index within the agent's formation (0..member_count-1; u32 covers AGENTS_MOST)
     pub slot_x:          Array[f32],    // the agent's place in its formation: along it, then across it
     pub slot_y:          Array[f32],
     pub target:          Array[int],    // the enemy it fights, or -1
@@ -134,6 +177,8 @@ pub fn World.spawn(allocator: *mut mem::Allocator, battle: *content::Content) ->
         tuning           = tuning,
         melee            = battle.melee,
         units            = battle.units,
+        shapes           = battle.shapes,
+        companies        = battle.companies,
         width            = scenario.width,
         height           = scenario.height,
         dt               = 1.0 / f32(tuning.tick_hz),
@@ -154,6 +199,7 @@ pub fn World.spawn(allocator: *mut mem::Allocator, battle: *content::Content) ->
         side             = Array[u8].with_len(mut allocator, count),
         kind             = Array[u8].with_len(mut allocator, count),
         formation        = Array[int].with_len(mut allocator, count),
+        slot_index       = Array[u32].with_len(mut allocator, count),
         slot_x           = Array[f32].with_len(mut allocator, count),
         slot_y           = Array[f32].with_len(mut allocator, count),
         target           = Array[int].with_len(mut allocator, count),
@@ -187,37 +233,57 @@ pub fn World.spawn(allocator: *mut mem::Allocator, battle: *content::Content) ->
     )
     let mut next = 0
     for index, group in scenario.groups {
-        let shape = &battle.shapes[group.shape]
-        let dir_x = trig::cosine(group.heading)
-        let dir_y = trig::sine(group.heading)
+        let shape   = &battle.shapes[group.shape]
+        let profile = &battle.companies[group.company]
+        let dir_x   = trig::cosine(group.heading)
+        let dir_y   = trig::sine(group.heading)
         mut world.formations.push(mut allocator, Formation(
-            side      = group.side,
-            kind      = group.kind,
-            x         = group.x,
-            y         = group.y,
-            heading   = group.heading,
-            dir_x     = dir_x,
-            dir_y     = dir_y,
-            vel_x     = 0.0,
-            vel_y     = 0.0,
-            alive     = group.count,
-            seat      = group.seat,
-            commander = AI_COMMANDER,
-            ordered   = false,
-            held      = false,
-            goal_x    = group.x,
-            goal_y    = group.y,
+            side             = group.side,
+            kind             = group.kind,
+            shape            = group.shape,
+            company          = group.company,
+            first_agent      = next,
+            member_count     = group.count,
+            x                = group.x,
+            y                = group.y,
+            heading          = group.heading,
+            dir_x            = dir_x,
+            dir_y            = dir_y,
+            vel_x            = 0.0,
+            vel_y            = 0.0,
+            omega            = 0.0,
+            alive            = group.count,
+            seat             = group.seat,
+            commander        = AI_COMMANDER,
+            ordered          = false,
+            held             = false,
+            goal_x           = group.x,
+            goal_y           = group.y,
+            posture          = Posture.Advance,
+            focus_enemy      = -1,
+            focus_ticks      = 0,
+            contact_ticks    = 0,
+            no_contact_ticks = 0,
+            leash_m          = profile.leash_advance_m,
+            slot_blend       = 0.0,
+            lateral_gain     = profile.lateral_restore_gain,
+            active_ranks     = profile.active_ranks,
+            hold_facing      = false,
+            cohesion_lag     = 0.0,
+            scatter_share    = 0.0,
+            lateral_error    = 0.0,
+            front_eligible   = 0,
+            front_contact    = 0,
         ))
-        let columns = min(shape.columns, group.count)
-        let init_h  = u8(melee::face_of(dir_x, dir_y))
+        let init_h = u8(melee::face_of(dir_x, dir_y))
         for member in 0..group.count {
-            let along                        = -f32(member / columns) * shape.rank_spacing
-            let across                       = (f32(member % columns) - f32(columns - 1) / 2.0) * shape.spacing
+            let coord                        = SlotCoord.of(shape, group.count, u32(member))
             let agent                        = next + member
-            set world.slot_x[agent]          = along
-            set world.slot_y[agent]          = across
-            set world.x[agent]               = group.x + dir_x * along - dir_y * across
-            set world.y[agent]               = group.y + dir_y * along + dir_x * across
+            set world.slot_index[agent]      = u32(member)
+            set world.slot_x[agent]          = coord.along
+            set world.slot_y[agent]          = coord.across
+            set world.x[agent]               = group.x + dir_x * coord.along - dir_y * coord.across
+            set world.y[agent]               = group.y + dir_y * coord.along + dir_x * coord.across
             set world.health[agent]          = battle.units[group.kind].health
             set world.side[agent]            = u8(group.side)
             set world.kind[agent]            = u8(group.kind)
@@ -270,6 +336,9 @@ pub fn retune(allocator: *mut mem::Allocator, w: *mut World, battle: *content::C
         }
         if unit.health != w.units[index].health {
             return NeedsRestart(what = fmt(mut allocator, "units[${index}].health, which agents are given when they spawn"))
+        }
+        if battle.companies[unit.company].id != w.companies[w.units[index].company].id {
+            return NeedsRestart(what = fmt(mut allocator, "units[${index}].company, which formations bind at spawn"))
         }
     }
     set w.tuning = battle.tuning
@@ -361,6 +430,18 @@ pub fn weapon_of(w: *World, agent: int) -> int {
 // Equal digests of equal ticks mean equal live state.
 pub fn digest(w: *World) -> u64 {
     let mut hash: u64 = 0xcbf29ce484222325
+    for formation in w.formations {
+        for bits in [
+            #bitcast(u32, formation.x), #bitcast(u32, formation.y), #bitcast(u32, formation.heading),
+            u32(if formation.ordered then 1 else 0), u32(if formation.held then 1 else 0),
+            #bitcast(u32, formation.goal_x), #bitcast(u32, formation.goal_y),
+            #cast(u32, formation.commander), u32(int(formation.posture)),
+            #cast(u32, formation.focus_enemy), u32(formation.focus_ticks),
+            u32(formation.contact_ticks), u32(formation.no_contact_ticks),
+        ] {
+            set hash = wrapping_mul(hash ^ u64(bits), 0x100000001b3)
+        }
+    }
     for agent in 0..w.count {
         if w.health[agent] <= 0.0 {
             continue
@@ -372,6 +453,7 @@ pub fn digest(w: *World) -> u64 {
             u32(w.wind[agent]), u32(w.swing[agent]), #cast(u32, w.guard[agent]), #cast(u32, w.guard_left[agent]),
             u32(w.guard_commit[agent]), #cast(u32, w.threat_land[agent]), #cast(u32, w.threat_attacker[agent]),
             #cast(u32, w.target[agent]), u32(w.cooldown[agent]),
+            w.slot_index[agent],
             #bitcast(u32, w.face_x[agent]), #bitcast(u32, w.face_y[agent]),
             u32(w.heading[agent]), u32(w.heading_frac[agent]),
             #bitcast(u32, w.arc_x[agent]), #bitcast(u32, w.arc_y[agent]), u32(w.cocked[agent]),
