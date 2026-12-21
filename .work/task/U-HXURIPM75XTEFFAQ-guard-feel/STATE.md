@@ -17,7 +17,7 @@ success_criteria:
 Guards behave as the owner settled: yours follows your look with a deadzone, soldiers' rise on the wind-up and drop after a while
 
 ## Scope
-In: a content deadzone (aim_deadzone_deg) on the aim threshold, one rule (melee::aim_at with the aim held) for the guard held and the blow drawn back on the client; soldiers' guards read the wind-up as it begins (the foe of a soldier's blow in resolve's serial phase, the foe an avatar faces when the host takes its Cock) and are raised before the blow lands, held for a content time (guard_hold_ms) and lowered, with the time left saved per agent; the landing meets the guard then held, with no second read.
+In: a content deadzone (aim_deadzone_deg) on the aim threshold, one rule (melee::aim_at with the aim held) for the guard held and the blow drawn back on the client; soldiers' guards read the wind-up as it begins (the foe of a soldier's blow in resolve's serial phase, the foe an avatar faces when the host takes its Cock and again when it takes the release, each read afresh) and are raised before the blow lands, held for a content time (guard_hold_ms) and lowered, with the time left saved per agent; the landing meets the guard then held, with no second read.
 Out: a hold per troop kind (B-BRJRCT7LUADWGP3N); third-person aiming without the zoom's tilt and the see/read chance placeholders (B-Z3H55VK3ITTU6OMK keeps them); the lance in melee.json (t-horseman-lance).
 
 ## Context & constraints
@@ -33,8 +33,9 @@ Review; the owner judges the deadzone (2 degrees) and the hold (1.2 s) in play.
 - Deadzone: test_a_look_within_the_deadzone_keeps_the_aim (core/battle/melee_test.pmr): 1.5 degrees either side of the threshold never flips the held aim over 40 wavers; past 2 degrees it changes. The client keeps `Driving.aimed` and asks aim_at once a frame for guard and blow alike.
 - Early raise: test_a_soldier_raises_its_guard_as_the_foe_winds_up (core/battle/sim_test.pmr): on the tick a soldier's wind-up begins, its foe's guard is up with its hold running, before the landing.
 - Hold: test_a_soldier_lowers_its_guard_after_the_hold: kept for the hold, lowered, raised again by a new read, a read during a hold restarts it, an avatar's never lowered.
-- mise run check: 51 + 47 tests pass. smoke: exit 0. net:hash tick 1200: 0x657a9f6485ec381b at 1 and 4 threads (alive 5022; 5024 with the read at the landing). save:resume: 300 of 300 ticks equal and saves byte-equal (2430172 bytes) at 1 and 4 threads.
-- Kill pace against main 618cb11 (alive of 5040): co-op 3600 ticks 1 thread 1925 before, 1855 after; hosted co-op (skip 1800, 1800 ticks) 1796 before, 1796 after.
+- Cocked blow read afresh (done under t-cocked-read): test_a_foe_reads_a_cocked_blow_again_as_it_is_let_go (core/net/room_test.pmr): a foe's guard raised at the press has run out after guard_hold_ms, and the release raises it anew with its hold restarted.
+- mise run check: 52 + 53 tests pass. smoke: exit 0. net:hash tick 1200: 0x657a9f6485ec381b at 1 and 4 threads (alive 5022; 5024 with the read at the landing). save:resume: 300 of 300 ticks equal and saves byte-equal (2430172 bytes) at 1 and 4 threads.
+- Kill pace against main f1c9178 (alive of 5040; fewer alive is more dead): co-op 3600 ticks 1 thread 1925 before, 1855 after, which is 70 more killed (about 4% more of the 3115 dead); hosted co-op (skip 1800, 1800 ticks) 1796 before, 1796 after. Why more die: a read now sets the guard about 9 ticks before landing, so in a crush another foe's later read at the other aim overwrites it (last read wins) and the first blow meets the wrong guard; and guards being up more often lets attackers' see roll find the open aim.
 
 ## Harvest
 - [ ] decision: a soldier lowers its guard after guard_hold_ms (one content value for all troops), in resolve's serial phase; the player's aim keeps its threshold within aim_deadzone_deg on the client
