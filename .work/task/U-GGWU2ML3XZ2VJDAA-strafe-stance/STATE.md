@@ -46,3 +46,4 @@ Owner answered drive-calls/2026-12-20q-strafe (D-2TVDGNTQUKDEOZSP). Brief a code
 - 2026-12-20 initialized
 - 2026-12-20 owner answered the strafe sheet; decision D-2TVDGNTQUKDEOZSP; backlog B-OWVAOEYG3K3XGGDS (contact hits), B-DWOTJ6AUMZ7TTODA (phalanx), B-LAUSP74POXC4JWN3 (attributes and skills)
 - 2026-12-21 phase initialize → execute
+- 2026-12-21 owner answered drive-calls/2026-12-21b-strafe-arc: arc at release (decision amended), turn rate for everyone as its own task (backlog)
