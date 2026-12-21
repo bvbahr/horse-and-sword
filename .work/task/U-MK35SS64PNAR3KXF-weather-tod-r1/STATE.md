@@ -37,11 +37,12 @@ Out:
 - Mandatory reviewer: `agent-herder` with `openai-codex/gpt-6.3-astra` at `medium` thinking effort for BOTH plan+design AND implementation.
 
 ## Next
-Transition `task/weather-tod-r1` to `execute`, commit the reviewed design/plan revisions, and implement Step 2 (`bodies.pmr`, `atmosphere.json`, `atmosphere.pmr`, `atmosphere_test.pmr`).
+Implement Step 3 (`client/pose.pmr` sparse `Carried.emitters` + outlined `collect_body_emitters` keeping `Part` & 60-byte `Instance` unchanged, plus carried-light motion & LOD-invariance tests in `client/pose_test.pmr`).
 
 ## Evidence
 - Initialized `task/weather-tod-r1` (`U-MK35SS64PNAR3KXF`) with `DESIGN.md` and `PLAN.md` (`1816b1f`).
-- Plan & Design Review completed via `agent-herder` (`horse-and-sword.review-design`, gen `01MAB32XMY0HCXXC2W50QJWEKV`, verified `came up on: openai-codex/gpt-6.3-astra`, `--thinking medium`): addressed all 5 Blocking (B1–B5), 10 Important (I1–I10), and 4 Minor (M1–M4) findings in revised `DESIGN.md` and `PLAN.md` (explicit 5-stage composition & default contract, direction-independent zero-visibility twilight handoff + safe half vectors, stable LOD-invariant 64-bit emitter identity + deterministic tie-break/hysteresis, zero-bloat sparse `Carried.emitters` keeping `Part` & `Instance` unchanged, explicit `Flame`/`Lantern`/`Opening`/`WindowHearth` surfaces + LOD-invariant `v_pane_seed`, all artistic tuning in `atmosphere.json`, widened texel-snapped `light_matrix`, full night energy & post-grade audit, dedicated `gfx_bench_5k_night` 5-workload benchmark plan).
+- Plan & Design Review completed via `agent-herder` (`horse-and-sword.review-design`, gen `01MAB32XMY0HCXXC2W50QJWEKV`, verified `came up on: openai-codex/gpt-6.3-astra`, `--thinking medium`): addressed all 5 Blocking (B1–B5), 10 Important (I1–I10), and 4 Minor (M1–M4) findings in revised `DESIGN.md` and `PLAN.md` (`ba065b8`).
+- Completed Step 2: explicit surfaces (`Flame`, `Lantern`, `Opening`, `WindowHearth`) and optional `Block.light` in `client/bodies.pmr`; migrated building openings/hearth windows and added `iron_brazier`, `lantern_post`, `torchbearer`, `rider_torchbearer`, `horse_torchbearer`, and `campfire_hearth` emitters across all 3 LOD tiers in `content/render/bodies.json`; authored `content/render/atmosphere.json`, `client/atmosphere.pmr`, and `client/atmosphere_test.pmr`. `mise run check` (59 passed, 0 failed) and `reuse lint` (592/592) passed cleanly.
 
 ## Harvest
 - [ ] backlog: Round 2 Weather & Seasons (Spring, Summer, Autumn, Winter; Clear, Mist, Light/Heavy Rain, Light/Heavy Snow + distant storm lightning) building on Round 1's 5-stage `FrameAtmosphere` boundary.
