@@ -23,12 +23,13 @@ Parallel design thread only. Two agent slots remain dedicated to soldier records
 
 
 ## Next
-BR wants a new player to work for a muster. Clarify starting authority and the role of agents; keep the campaign design separate from test rosters.
+Use bare-bones newcomers as the first perspective. Clarify wider campaign focus from society/home before scheduling any implementation. Test delegation by reach, not a headcount bonus.
 
 ## Evidence
 <!-- Proof against success_criteria: test runs, commits, measurements. -->
 - Shelf 5296fff, society/home.md and dert-checked home.ask.json. Compared content/campaign scenario and rules at b7ffb5b with proposed route choices.
 - Shelf a642813, society/first-muster.md and checked first-muster.ask.json. Compared a field summons with the existing daily garrison levy. Proposed shared convoy test, no implementation.
+- BR’s first-muster answers applied on shelf 5b7f9f7. First start on personal means only; other origins later. Delegation can use existing officials such as quartermasters; lieges already have several. No budget or equipment fixed.
 
 ## Harvest
 <!-- Candidates found along the way. Finalize promotes or drops every unchecked item:
