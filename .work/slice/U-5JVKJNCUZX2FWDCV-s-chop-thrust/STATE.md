@@ -4,7 +4,6 @@ parent: U-YYHEYD4N4Z4PVPFX
 owner:
   - BR
   - claude
-awaiting: owner
 created: 2026-12-20
 success_criteria:
   - A blow is an overhead chop or a forward thrust, and a weapon may offer only some of them (an axe without a spike only chops)
@@ -63,10 +62,11 @@ Depends on the camera's free look (it aims by the view's pitch) and on the art b
 
 
 ## Next
-Waiting on the owner: the blade look, the spearhead and the playtest of the whole slice, on the shelf's drive-calls/2026-12-21c-blade-edge sheet. All the slice's tasks are merged; it closes on the owner's call.
+Harvest and close: the owner called the slice acceptable.
 
 ## Evidence
 <!-- Proof against success_criteria: test runs, commits, measurements. -->
+- Every criterion is met on main, merged through its tasks: the rules (c3afbf7: chop and thrust by weapon, aim by the view's pitch, a 300 ms wind-up, a guard held only while its input is, kill pace in content), the bodies (7e0346a: raised blade, levelled point, raised shield, guards within 20 degrees, the placeholder bars gone), the strafe stance (633d676), the horseman's lance (ba0d21d), the guard feel (4e27bfd) and the blade edge (81c6ac2). The spear thrusts overarm and underarm by the same aim. The owner answered the sheet drive-calls/2026-12-21c-blade-edge on 2026-12-21: the blade look kept, the spearhead turned upright like the swords (done in this commit; the pose sheet shows it standing edge-up when levelled), and the slice played and called acceptable.
 
 ## Harvest
 <!-- Candidates found along the way. Finalize promotes or drops every unchecked item:
