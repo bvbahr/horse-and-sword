@@ -38,7 +38,7 @@ The owner, on the sword's chop (drive-calls/2026-12-21a-chop-thrust): "the weapo
 ## Next
 <!-- The cursor of the unit being worked: what is about to happen, and for a held unit the reason first.
      Rewrite it freely. A unit with open children keeps none: its present is its children. -->
-The lead reviews; the owner judges by eye whether the edge-on sword reads from the front and at distance (Evidence's shots).
+render-gate-follow wants a verdict from a quiet host; the lead reviews; the owner judges by eye whether the edge-on sword reads from the front and at distance (Evidence's shots).
 
 ## Evidence
 - The change: content/render/bodies.json turns each sword's blade and cross (swordsman, swordsman_captain, levy_swordsman; the near form's blade and cross, the far form's blade) and each lancehead (rider, rider_captain) a quarter turn about the weapon's long axis, by swapping the block's width and depth; poses.json, client/poses.pmr and client/pose.pmr are unchanged.
@@ -47,6 +47,7 @@ The lead reviews; the owner judges by eye whether the edge-on sword reads from t
   - before_lance.png, after_lance.png, closeup_lance.png: the lancehead stands in the swing plane after, so the lance's chop leads with an edge too, and it lies in the pennon's plane; its thrust leads with the point.
   - before_spear.png, after_spear.png, closeup_spear_before.png, closeup_spear_after.png: the spear is unchanged; overarm and underarm both lead with the point, and the head lies flat, broad face up, as the spear is levelled, which reads as a leaf head from above and behind.
 - `mise run check`: passed. `mise run smoke`: passed. `mise run net:hash`: 0xc47beb1dadc456c0 at tick 1200, 1 and 4 threads agree.
+- `mise run bench:gate -- render` on gpc21 (bench/results/gate.jsonl), on a host other agents were benching on: render-tiered, render-gate and render-gate-full within; render-gate-crush voided as noisy, then within on a rerun at 16b8d1a; render-gate-follow voided as noisy three times (frame p50's spread 0.32, 0.12, 0.12 of its mean against 0.10), its medians 2.2 ms p50 and 4.8 ms p99. Its verdict is still open: rerun it on a quiet host.
 
 ## Harvest
 <!-- Candidates found along the way. Finalize promotes or drops every unchecked item:
@@ -63,3 +64,4 @@ The lead reviews; the owner judges by eye whether the edge-on sword reads from t
 - 2026-12-21 initialized
 - 2026-12-21 phase initialize → execute
 - 2026-12-21 swords and lanceheads turned a quarter about their long axis so a chop leads with the edge; the spear checked and kept; shots before and after
+- 2026-12-21 render gate on gpc21: four benches within, follow voided as noisy three times
