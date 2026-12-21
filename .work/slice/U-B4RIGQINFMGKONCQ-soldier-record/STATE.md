@@ -33,6 +33,7 @@ Before binding facts, separate validation scratch from durable storage, expose b
 - Carbon medium review of a8904a4: no blockers in the domain increment. Follow up arena retention, lookup bounds and exact replacement tests. Battle integration, save lifetime and performance measurements still pending.
 - Review shelf c1981f1, society/soldier-record.md and dert-checked soldier-record.ask.json. Examples hypothetical.
 - BR approved independent facts-only scope (shelf 40e98c3). core/battle/muster_test.pmr: two musters, same-name and same-look replacement, changed slots, absences and duplicate/unknown id refusal. Domain tests only; not yet wired into battle or saves.
+- Shelf b467630 society/Muster.html: temporary logging in a8904a4 fixture captured [1,0] → [0,2], both Ivens seed 37. Logging removed; illustrative portraits. Chromium reveal/hide and sizing passed at 360 and 1200 px.
 
 ## Harvest
 None yet.
