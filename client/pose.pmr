@@ -7,6 +7,7 @@ import "std/vecmath"
 import "./atmosphere"
 import "./battle_view"
 import "./bodies"
+import "./corpses"
 import "./faces"
 import "./idle"
 import "./look"
@@ -105,6 +106,8 @@ pub struct Rig {
     kind_is_horse:     Array[bool],             // whether a kind carries an equine idle body
     colours:           int,
     palettes:          Array[u32],              // RGB bytes, by palette * colours + colour: the sides', then any added
+    fallen:            ?corpses::Corpses,       // how the fallen lie; none for a rig whose agents never fall
+    laid:              Array[Array[Laid]],      // by kind, then mount: its corpse in the nearest form; empty for a kind that never falls
     pub fights:        poses::Poses,            // how the bodies' limbs move in a fight
     pub idling:        idle::Idle,
     pub most_blocks:   int,                     // the most blocks one agent takes, at its fullest tier
@@ -114,6 +117,18 @@ pub struct Rig {
 // The most blocks an agent of `kind` takes across all detail tiers.
 pub fn blocks_of(rig: *Rig, kind: int) -> int {
     return rig.kind_blocks[kind]
+}
+
+// The most blocks the corpse of an agent of `kind` takes across all detail tiers, whatever was cut from it.
+pub fn corpse_blocks_of(rig: *Rig, kind: int) -> int {
+    let cut  = rig.laid[kind].contains_where({ laid => laid.cuts.len() > 0 })
+    let near = rig.kind_blocks[kind] + (if cut then corpses::FLESH_BLOCKS else 0)
+    if let lying = &rig.fallen {
+        if let far = lying.far_of(kind) {
+            return max(near, rig.kind_blocks[far])
+        }
+    }
+    return near
 }
 
 // The most light emitters an agent of `kind` carries across all detail tiers.
@@ -139,8 +154,9 @@ struct Moved {
 
 let UNMOVED = Moved(m00 = 1.0, m01 = 0.0, m02 = 0.0, m10 = 0.0, m11 = 1.0, m12 = 0.0, m20 = 0.0, m21 = 0.0, m22 = 1.0, base = vecmath::Vec3(0.0, 0.0, 0.0))
 
-// The rig of `shapes` as `seen` tiers them and `painted` colours them, whose limbs move as `fights` and `idling` say.
-pub fn Rig.build(allocator: *mut mem::Allocator, shapes: *bodies::Bodies, seen: *look::Look, painted: []sides::Side, atlas: *faces::Faces, fights: poses::Poses, idling: idle::Idle, atmo: ?*atmosphere::Atmosphere) -> Rig {
+// The rig of `shapes` as `seen` tiers them and `painted` colours them, whose limbs move as `fights` and `idling` say, and
+// whose agents lie as `fallen` says once they fall.
+pub fn Rig.build(allocator: *mut mem::Allocator, shapes: *bodies::Bodies, seen: *look::Look, painted: []sides::Side, atlas: *faces::Faces, fights: poses::Poses, idling: idle::Idle, atmo: ?*atmosphere::Atmosphere, fallen: ?corpses::Corpses) -> Rig {
     let tiers    = seen.tiers.len()
     let palettes = {
         let mut palettes = Array[u32].with_cap(mut allocator, painted.len() * shapes.colours.len())
@@ -319,6 +335,17 @@ pub fn Rig.build(allocator: *mut mem::Allocator, shapes: *bodies::Bodies, seen: 
         }
         best
     }
+    let laid = {
+        let mut laid = Array[Array[Laid]].with_len(mut allocator, shapes.kinds.len())
+        if let lying = &fallen {
+            for index, kind in shapes.kinds {
+                if lying.far_of(index) != none {
+                    set laid[index] = lay_kind(mut allocator, lying, shapes, kind.mounts, carried[index * tiers])
+                }
+            }
+        }
+        laid
+    }
     return Rig(
         tiers         = tiers,
         until_sq      = until_sq,
@@ -328,6 +355,8 @@ pub fn Rig.build(allocator: *mut mem::Allocator, shapes: *bodies::Bodies, seen: 
         kind_is_horse = kind_is_horse,
         colours       = shapes.colours.len(),
         palettes      = palettes,
+        fallen        = fallen,
+        laid          = laid,
         fights        = fights,
         idling        = idling,
         most_blocks   = most,
@@ -610,36 +639,578 @@ fn apply_cloth_idle(
     return mask
 }
 
+// What the metadata and tint of an agent's blocks say of it.
+struct Marks {
+    tint:        u32,
+    seed_byte:   u32,
+    side_byte:   u32,
+    banner_byte: u32,
+    id_seed:     u32,   // sets the part ids of agents side by side apart, for the screen-space outlines
+}
+
+fn Marks.of(agent: battle_view::AgentView, hash: u64) -> Marks {
+    return Marks(
+        tint        = #cast(u32, hash >> 56) << 24,
+        seed_byte   = #cast(u32, (hash >> 48) & 0xFF) << 8,
+        side_byte   = (#cast(u32, agent.side) & 0xFF) << 16,
+        banner_byte = (#cast(u32, agent.banner) & 0xFF) << 16,
+        id_seed     = #cast(u32, (hash >> 40) & 0xFF) * 31,
+    )
+}
+
+// An agent's marks for the blocks of one body, whose faces and coat are its pick of the body's.
+struct BodyMarks {
+    agent:     Marks,
+    face_byte: u32,
+    coat_byte: u32,
+}
+
+fn body(marks: Marks, body: *Carried, hash: u64) -> BodyMarks {
+    return BodyMarks(
+        agent     = marks,
+        face_byte = if body.face_pool.len() > 0 {
+            u32(faces::pick_tile(body.face_pool, hash)) << 16
+        } else {
+            marks.side_byte
+        },
+        coat_byte = if body.coat_pool.len() > 0 {
+            u32(faces::pick_tile(body.coat_pool, hash)) << 16
+        } else {
+            marks.side_byte
+        },
+    )
+}
+
+// The metadata word of the agent's block numbered `part_id`, of the surface class `surface`.
+fn meta(marks: *BodyMarks, surface: u32, part_id: u32) -> u32 {
+    let slot_byte = if surface == bodies::surface_code(bodies::Surface.Face) or surface == bodies::surface_code(bodies::Surface.Hair) {
+        marks.face_byte
+    } else if surface == bodies::surface_code(bodies::Surface.Horse) {
+        marks.coat_byte
+    } else if surface == bodies::surface_code(bodies::Surface.Standard) {
+        marks.agent.banner_byte
+    } else {
+        marks.agent.side_byte
+    }
+    return (surface & 0xFF) | marks.agent.seed_byte | slot_byte | (((marks.agent.id_seed + part_id) % AGENT_PART_IDS) << 24)
+}
+
+// The parts of one body of a corpse in the nearest form: its blocks in each way it may lie, placed as if its agent stood
+// at the origin and it faced along +z, on flat ground. They are worked out at load, so one that has long lain costs a turn
+// about the up axis per block and no more.
+struct Laid {
+    build:   int,             // which of the corpses' builds
+    offset:  vecmath::Vec3,   // where its kind carries it
+    part_of: Array[int],      // per block, the part of the build it is of, -1 for the body
+    falls:   Array[int],      // per fall of the build, which of `sprawls` is its first
+    sprawls: Array[Sprawled],
+    cuts:    Array[Severed],
+}
+
+// A body in one sprawl.
+struct Sprawled {
+    lies:   Strewn,
+    blocks: Array[Instance],   // uncoloured
+    stumps: Array[Instance],   // per cut of the build, the flesh it leaves
+}
+
+// How a build's parts lie, per part: how each is turned about its joint, as the sprawl says or as lays it flat, and how far
+// it is then moved up, to lie on the ground as its part of the build says.
+struct Strewn {
+    turns: Array[poses::Turn],
+    lifts: Array[f32],
+}
+
+// What a cut takes off a body, as it lies once it has landed, its joint over the origin.
+struct Severed {
+    cut:    int,               // which of the corpses' cuts
+    part:   int,               // which of the build's parts
+    taken:  Array[bool],       // per block, whether it goes too
+    lies:   Strewn,
+    blocks: Array[Instance],   // per block, only those taken placed
+    flesh:  Instance,
+}
+
+// The corpse of a kind, whose `mounts` are `carried` in the nearest form.
+// panics: a body of it has no build, which Corpses.read refuses
+fn lay_kind(allocator: *mut mem::Allocator, lying: *corpses::Corpses, shapes: *bodies::Bodies, mounts: []bodies::Mount, carried: []Carried) -> Array[Laid] {
+    let mut laid = Array[Laid].with_cap(mut allocator, mounts.len())
+    for nth, mount in mounts {
+        let body                = &shapes.bodies[mount.body]
+        let index = lying.build_of(mount.body) orelse panic("pose: body ${body.id} of a kind that falls has no build")
+        let build               = &lying.builds[index]
+        let parts               = carried[nth].parts.slice(0, carried[nth].parts.len())
+        let part_of: Array[int] = body.forms[0].blocks.iter().map_into_array(mut allocator, { block =>
+            corpses::part_of(build, &block)
+        })
+        let cuts: Array[Severed] = build.cuts.iter().map_into_array(mut allocator, { cut =>
+            Severed.lay(mut allocator, build, &cut, parts, part_of)
+        })
+        let mut falls   = Array[int].with_cap(mut allocator, build.falls.len())
+        let mut sprawls = Array[Sprawled].with_cap(mut allocator, 8)
+        for fall in build.falls {
+            mut falls.push(mut allocator, sprawls.len())
+            for sprawl in fall.sprawls {
+                mut sprawls.push(mut allocator, Sprawled.lay(mut allocator, build, &fall, &sprawl, parts, part_of))
+            }
+        }
+        mut laid.push(mut allocator, Laid(build = index, offset = mount.offset, part_of = part_of, falls = falls, sprawls = sprawls, cuts = cuts))
+    }
+    return laid
+}
+
+fn Sprawled.lay(allocator: *mut mem::Allocator, build: *corpses::Build, fall: *corpses::Fall, sprawl: *corpses::Sprawl, parts: []Part, part_of: []int) -> Sprawled {
+    let body   = move_joint(&UNMOVED, vecmath::Vec3(0.0, 0.0, 0.0), poses::Spin.of(fall.turn))
+    let lies   = Strewn.lay(mut allocator, build, &body, sprawl, parts, part_of)
+    let frames = lies.frames(build, &body, 1.0)
+    let blocks = place_lying(mut allocator, &body, &frames, parts, part_of)
+    let stumps: Array[Instance] = build.cuts.iter().map_into_array(mut allocator, { cut =>
+        place_flesh(&body, cut.stump)
+    })
+    return Sprawled(lies = lies, blocks = blocks, stumps = stumps)
+}
+
+// How the parts of `build` lie in `sprawl`, those the body carries in the frame `body`.
+fn Strewn.lay(allocator: *mut mem::Allocator, build: *corpses::Build, body: *Moved, sprawl: *corpses::Sprawl, parts: []Part, part_of: []int) -> Strewn {
+    let mut turns  = Array[poses::Turn].with_cap(mut allocator, build.parts.len())
+    let mut lifts  = Array[f32].with_cap(mut allocator, build.parts.len())
+    let mut frames = [corpses::PARTS_MOST]Moved(fill = UNMOVED)
+    for part, held in build.parts {
+        let flat    = held.lies == corpses::Lies.Flat
+        let longest = longest_of(parts, { index => part_of[index] == part })
+        let turn    = if flat and longest >= 0 {
+            level(if held.parent < 0 then body else &frames[held.parent], sprawl.turns[part], parts[longest])
+        } else {
+            sprawl.turns[part]
+        }
+        set frames[part] = part_frame(build, part, body, &frames, turn)
+        // one that lies flat rests on its longest block, whatever sticks out of it below going into the ground
+        let lowest = lowest_of(&frames[part], parts, { index =>
+            if flat then index == longest else part_of[index] == part
+        })
+        let lift = if held.lies == corpses::Lies.Carried or lowest == NOTHING_LOW {
+            0.0
+        } else if held.lies == corpses::Lies.Lifted {
+            max(-lowest, 0.0)
+        } else {
+            -lowest
+        }
+        set frames[part].base.y += lift
+        mut turns.push(mut allocator, turn)
+        mut lifts.push(mut allocator, lift)
+    }
+    return Strewn(turns = turns, lifts = lifts)
+}
+
+// The frames of the parts `share` of the way from how the body holds them to how they lie, by part.
+fn frames(lies: *Strewn, build: *corpses::Build, body: *Moved, share: f32) -> [corpses::PARTS_MOST]Moved {
+    let mut frames = [corpses::PARTS_MOST]Moved(fill = UNMOVED)
+    for part in 0..build.parts.len() {
+        set frames[part] = part_frame(build, part, body, &frames, if share < 1.0 {
+            poses::blend(poses::REST, lies.turns[part], share)
+        } else {
+            lies.turns[part]
+        })
+        set frames[part].base.y += lies.lifts[part] * share
+    }
+    return frames
+}
+
+// The block with the longest side of those `counts` picks by their index, -1 when it picks none.
+fn longest_of(parts: []Part, counts: #block(index: int) -> bool) -> int {
+    let mut longest: f32 = 0.0
+    let mut found        = -1
+    for index, block in parts {
+        let most = max(block.size.x, max(block.size.y, block.size.z))
+        if counts(index) and most > longest {
+            set longest = most
+            set found   = index
+        }
+    }
+    return found
+}
+
+// `turn`, with the pitch nearest its own that lays the longest side of `block` level, turned in the frame `carrier`: as it is
+// when none does.
+fn level(carrier: *Moved, turn: poses::Turn, block: Part) -> poses::Turn {
+    let size  = block.size
+    let along = if size.y >= max(size.x, size.z) {
+        vecmath::Vec3(0.0, block.rest_cos, block.rest_sin)
+    } else if size.z >= size.x {
+        vecmath::Vec3(0.0, -block.rest_sin, block.rest_cos)
+    } else {
+        vecmath::Vec3(1.0, 0.0, 0.0)
+    }
+    // how high the block's end is over its start, by the pitch p: still + (rise * cos p) + (dip * sin p)
+    let turned = poses::Spin.of(poses::Turn(pitch = 0.0, roll = turn.roll, yaw = turn.yaw, shift = turn.shift))
+    let upward = vecmath::Vec3(
+        (carrier.m10 * turned.r00) + (carrier.m11 * turned.r10) + (carrier.m12 * turned.r20),
+        (carrier.m10 * turned.r01) + (carrier.m11 * turned.r11) + (carrier.m12 * turned.r21),
+        (carrier.m10 * turned.r02) + (carrier.m11 * turned.r12) + (carrier.m12 * turned.r22),
+    )
+    let still = upward.x * along.x
+    let rise  = (upward.y * along.y) + (upward.z * along.z)
+    let dip   = (upward.z * along.y) - (upward.y * along.z)
+    let reach = sqrt((rise * rise) + (dip * dip))
+    if reach < 0.001 or abs(still) > reach {
+        return turn
+    }
+    let middle = atan2(dip, rise)
+    let either = acos(-still / reach)
+    let less   = corpses::wrapped(middle - either - turn.pitch)
+    let more   = corpses::wrapped(middle + either - turn.pitch)
+    let pitch  = turn.pitch + (if abs(less) < abs(more) then less else more)
+    return poses::Turn(pitch = pitch, roll = turn.roll, yaw = turn.yaw, shift = turn.shift)
+}
+
+fn Severed.lay(allocator: *mut mem::Allocator, build: *corpses::Build, cut: *corpses::Cut, parts: []Part, part_of: []int) -> Severed {
+    let joint              = build.parts[cut.part].joint
+    let taken: Array[bool] = part_of.iter().map_into_array(mut allocator, { other => carries(build, cut.part, other) })
+    let body               = over_origin(joint, 0.0, poses::STILL)
+    let lies               = Strewn.lay(mut allocator, build, &body, &cut.rests, parts, part_of)
+    let frames             = lies.frames(build, &body, 1.0)
+    let blocks             = place_lying(mut allocator, &body, &frames, parts, part_of)
+    return Severed(cut = cut.cut, part = cut.part, taken = taken, lies = lies, blocks = blocks, flesh = place_flesh(&frames[cut.part], cut.end))
+}
+
+// Whether `other` is the part `part` of `build` or one it carries, the ones its carrying parts carry included.
+fn carries(build: *corpses::Build, part: int, other: int) -> bool {
+    let mut at = other
+    while at >= 0 {
+        if at == part then return true
+        set at = build.parts[at].parent
+    }
+    return false
+}
+
+// The part `part` of a body `body`, turned about its joint in the frame of what carries it, one of `frames` or the body.
+fn part_frame(build: *corpses::Build, part: int, body: *Moved, frames: *[corpses::PARTS_MOST]Moved, turn: poses::Turn) -> Moved {
+    let held = &build.parts[part]
+    return move_joint(if held.parent < 0 then body else &frames[held.parent], held.joint, poses::Spin.of(turn))
+}
+
+// The frame that turns a body by `spin` and puts its point `joint` `height` over the origin.
+fn over_origin(joint: vecmath::Vec3, height: f32, spin: poses::Spin) -> Moved {
+    let raised = Moved(m00 = 1.0, m01 = 0.0, m02 = 0.0, m10 = 0.0, m11 = 1.0, m12 = 0.0, m20 = 0.0, m21 = 0.0, m22 = 1.0, base = vecmath::Vec3(-joint.x, height - joint.y, -joint.z))
+    return move_joint(&raised, joint, spin)
+}
+
+fn place_at_rest(frame: *Moved, part: Part) -> Instance {
+    return place_moved(frame, part.rest_cos, part.rest_sin, part, 0, 0, 0.0)
+}
+
+// The blocks of a body, each in the frame of its part, one of `frames`, or in the body's own.
+fn place_lying(allocator: *mut mem::Allocator, body: *Moved, frames: *[corpses::PARTS_MOST]Moved, parts: []Part, part_of: []int) -> Array[Instance] {
+    let mut blocks = Array[Instance].with_cap(mut allocator, parts.len())
+    for index, block in parts {
+        let part = part_of[index]
+        mut blocks.push(mut allocator, place_at_rest(if part < 0 then body else &frames[part], block))
+    }
+    return blocks
+}
+
+fn place_flesh(frame: *Moved, flesh: corpses::Flesh) -> Instance {
+    let at   = flesh.centre
+    let size = flesh.size
+    return Instance(
+        rows = [
+            frame.m00 * size.x, frame.m01 * size.y, frame.m02 * size.z, frame.base.x + (frame.m00 * at.x) + (frame.m01 * at.y) + (frame.m02 * at.z),
+            frame.m10 * size.x, frame.m11 * size.y, frame.m12 * size.z, frame.base.y + (frame.m10 * at.x) + (frame.m11 * at.y) + (frame.m12 * at.z),
+            frame.m20 * size.x, frame.m21 * size.y, frame.m22 * size.z, frame.base.z + (frame.m20 * at.x) + (frame.m21 * at.y) + (frame.m22 * at.z),
+        ],
+        colour   = 0,
+        meta     = 0,
+        ground_y = 0.0,
+    )
+}
+
+// How high the lowest corner of a placed block is.
+fn bottom_of(block: Instance) -> f32 {
+    return block.rows[7] - ((abs(block.rows[4]) + abs(block.rows[5]) + abs(block.rows[6])) * 0.5)
+}
+
+// How high the lowest of the blocks `counts` picks by their index is, moved by `frame`: NOTHING_LOW when it picks none.
+fn lowest_of(frame: *Moved, parts: []Part, counts: #block(index: int) -> bool) -> f32 {
+    let mut lowest = NOTHING_LOW
+    for index, block in parts {
+        if counts(index) {
+            set lowest = min(lowest, bottom_of(place_at_rest(frame, block)))
+        }
+    }
+    return lowest
+}
+
+let NOTHING_LOW: f32 = 1000.0
+
+// Where flat ground at the origin is in the world: the turn about the up axis, the place, and the slope of the ground there,
+// which what lies on it is sheared to, as a long body lying level would sink at one end.
+struct Bed {
+    cos:     f32,
+    sin:     f32,
+    x:       f32,
+    y:       f32,
+    z:       f32,
+    slope_x: f32,
+    slope_z: f32,
+}
+
+fn Bed.at(ground: *terrain::Terrain, x: f32, z: f32, y: f32, facing: f32) -> Bed {
+    return Bed(
+        cos     = cos(facing),
+        sin     = sin(facing),
+        x       = x,
+        y       = y,
+        z       = z,
+        slope_x = terrain::height_at(ground, x + 1.0, z) - y,
+        slope_z = terrain::height_at(ground, x, z + 1.0) - y,
+    )
+}
+
+// `block`, placed on flat ground at the origin, as it is on `bed`.
+fn settled(bed: Bed, block: Instance, colour: u32, meta: u32) -> Instance {
+    let rows     = block.rows
+    let r0       = (bed.cos * rows[0]) + (bed.sin * rows[8])
+    let r1       = (bed.cos * rows[1]) + (bed.sin * rows[9])
+    let r2       = (bed.cos * rows[2]) + (bed.sin * rows[10])
+    let x        = (bed.cos * rows[3]) + (bed.sin * rows[11])
+    let r8       = (bed.cos * rows[8]) - (bed.sin * rows[0])
+    let r9       = (bed.cos * rows[9]) - (bed.sin * rows[1])
+    let r10      = (bed.cos * rows[10]) - (bed.sin * rows[2])
+    let z        = (bed.cos * rows[11]) - (bed.sin * rows[3])
+    let ground_y = bed.y + (bed.slope_x * x) + (bed.slope_z * z)
+    return Instance(
+        rows = [
+            r0, r1, r2, bed.x + x,
+            rows[4] + (bed.slope_x * r0) + (bed.slope_z * r8),
+            rows[5] + (bed.slope_x * r1) + (bed.slope_z * r9),
+            rows[6] + (bed.slope_x * r2) + (bed.slope_z * r10),
+            ground_y + rows[7],
+            r8, r9, r10, bed.z + z,
+        ],
+        colour   = colour,
+        meta     = meta,
+        ground_y = ground_y,
+    )
+}
+
+// How a body of a corpse goes down: the fall of its build, the way it faces once down, and the way its top then points.
+struct Down {
+    fall:   int,
+    facing: f32,
+    top:    f32,
+}
+
+fn Down.of(build: *corpses::Build, heading: f32, away: f32) -> Down {
+    let fall = build.fall_toward(heading, away)
+    let top  = build.falls[fall].top
+    return if build.swings {
+        Down(fall = fall, facing = away - top, top = away)
+    } else {
+        Down(fall = fall, facing = heading, top = heading + top)
+    }
+}
+
+// The way the blow that felled `agent` sent it, and the way its body, or what it rode, went down.
+fn went_down(rig: *Rig, lying: *corpses::Corpses, agent: battle_view::AgentView, fell: battle_view::Fell, lot: u64) -> struct { away: f32, first: Down } {
+    let laid = &rig.laid[agent.kind]
+    if laid.len() == 0 {
+        panic("pose: agent ${agent.agent} fell, of kind ${agent.kind}, which corpses.json does not name")
+    }
+    let away  = corpses::came_from(fell, lot) + math32::PI
+    let aside = lying.scatter * ((corpses::drawn(lot, corpses::Draw.Scatter) * 2.0) - 1.0)
+    return struct(away = away, first = Down.of(&lying.builds[laid[0].build], agent.heading, away + aside))
+}
+
+// How the rig's fallen lie.
+// panics: the rig was built with no corpses
+pub fn lying_of(rig: *Rig) -> *corpses::Corpses {
+    if let lying = &rig.fallen {
+        return lying
+    }
+    panic("pose: an agent fell, and the rig was built for agents that never do")
+}
+
+// The fallen `agent` as the far tiers draw it: a body of few blocks whose head is the way the near one's is.
+fn far_corpse(rig: *Rig, agent: battle_view::AgentView, fell: battle_view::Fell) -> battle_view::AgentView {
+    let lying = rig.lying_of()
+    let went  = rig.went_down(lying, agent, fell, corpses::lot_of(agent.agent))
+    let mut drawn = agent
+    set drawn.kind      = lying.far_of(agent.kind) orelse agent.kind
+    set drawn.heading   = went.first.top
+    set drawn.speed_mps = 0.0
+    set drawn.fight     = battle_view::AT_REST
+    return drawn
+}
+
+// Places the corpse of the fallen `agent` in the nearest form into `out` from `start`, and says how many blocks it took: its
+// own body, or its mount and it thrown clear, lying where they fell once they have toppled, and what the blow severed.
+fn lay_corpse(rig: *Rig, agent: battle_view::AgentView, fell: battle_view::Fell, hash: u64, ground: *terrain::Terrain, ground_y: f32, violence: bool, mut out: []mut Instance, start: int) -> int {
+    let lying   = rig.lying_of()
+    let lot     = corpses::lot_of(agent.agent)
+    let went    = rig.went_down(lying, agent, fell, lot)
+    let severed = if violence then lying.severed(agent.agent, fell.blow) else none
+    // it falls ever faster, as a felled thing does
+    let share   = square(min(fell.since_s / lying.topple_s, 1.0))
+    let marks   = Marks.of(agent, hash)
+    let palette = agent.paint * rig.colours
+    let flesh   = rgb_bytes(lying.flesh_rgb) | marks.tint
+    let mut part_id: u32 = 1
+    let mut next         = start
+    for nth, laid in rig.laid[agent.kind] {
+        let build = &lying.builds[laid.build]
+        let body  = &rig.carried[agent.kind * rig.tiers][nth]
+        // whoever rode lies clear of the mount, beyond the side it went down on
+        let down   = if nth == 0 then went.first else Down.of(build, agent.heading, went.first.top)
+        let head_c = cos(agent.heading)
+        let head_s = sin(agent.heading)
+        let thrown = if nth == 0 then 0.0 else lying.thrown_m * share
+        let kept   = 1.0 - share
+        let x      = agent.x + (((head_c * laid.offset.x) + (head_s * laid.offset.z)) * kept) + (sin(went.first.top) * thrown)
+        let z      = agent.z + (((head_c * laid.offset.z) - (head_s * laid.offset.x)) * kept) + (cos(went.first.top) * thrown)
+        let under  = if nth == 0 then ground_y else terrain::height_at(ground, x, z)
+        let bed = Bed.at(ground, x, z, under, agent.heading + (corpses::wrapped(down.facing - agent.heading) * share))
+        let look   = marks.body(body, hash)
+        let fall   = &build.falls[down.fall]
+        let which  = int(corpses::drawn(lot, corpses::Draw.Sprawl) * f32(fall.sprawls.len()))
+        let sprawl = &laid.sprawls[laid.falls[down.fall] + which]
+        let cut    = if let gone = severed then laid.cuts.index_of_where({ cut => cut.cut == gone }) else none
+        let first  = next
+        let mut moving = UNMOVED
+        if share < 1.0 {
+            set moving = move_joint(&UNMOVED, vecmath::Vec3(0.0, 0.0, 0.0), poses::Spin.of(poses::blend(poses::REST, fall.turn, share)))
+            set moving.base.y += laid.offset.y * kept
+            let frames = sprawl.lies.frames(build, &moving, share)
+            for index, block in body.parts {
+                let part      = laid.part_of[index]
+                set out[next] = settled(bed, place_at_rest(if part < 0 {
+                    &moving
+                } else {
+                    &frames[part]
+                }, block), rig.palettes[palette + block.colour] | marks.tint, look.meta(block.surface, part_id + u32(index)))
+                set next += 1
+            }
+        } else {
+            for index, block in body.parts {
+                set out[next] = settled(bed, sprawl.blocks[index], rig.palettes[palette + block.colour] | marks.tint, look.meta(block.surface, part_id + u32(index)))
+                set next += 1
+            }
+        }
+        set part_id += u32(body.parts.len())
+        if let index = cut {
+            let gone          = &laid.cuts[index]
+            let shown         = &build.cuts[index]
+            let stump         = if share < 1.0 then place_flesh(&moving, shown.stump) else sprawl.stumps[index]
+            let stood         = laid.offset + build.parts[gone.part].joint
+            let from          = vecmath::Vec3(agent.x + (head_c * stood.x) + (head_s * stood.z), stood.y, agent.z + (head_c * stood.z) - (head_s * stood.x))
+            let flown = Flown.of(lying, gone.lies.lifts[gone.part], from, fell, went.away, lot, agent.heading, ground)
+            let coded         = bodies::surface_code(lying.flesh_look)
+            set out[next]     = settled(bed, stump, flesh, look.meta(coded, part_id))
+            set out[next + 1] = if flown.share < 1.0 {
+                // turning in the air, and never through the ground
+                let spin   = poses::Spin.of(poses::Turn(pitch = math32::TAU * lying.flight.turns * flown.share, roll = 0.0, yaw = 0.0, shift = vecmath::Vec3(0.0, 0.0, 0.0)))
+                let raised = gone.lies.lifts[gone.part] * flown.share
+                let spun   = over_origin(build.parts[gone.part].joint, flown.height_m - raised, spin)
+                let frames = gone.lies.frames(build, &spun, flown.share)
+                let sunk   = {
+                    let mut lowest: f32 = 0.0
+                    for at, block in body.parts {
+                        if gone.taken[at] {
+                            set lowest = min(lowest, bottom_of(place_at_rest(&frames[laid.part_of[at]], block)))
+                        }
+                    }
+                    lowest
+                }
+                let mut over = flown.bed
+                set over.y -= sunk * (1.0 - flown.share)
+                for at, block in body.parts {
+                    if gone.taken[at] {
+                        let was             = out[first + at]
+                        set out[first + at] = settled(over, place_at_rest(&frames[laid.part_of[at]], block), was.colour, was.meta)
+                    }
+                }
+                settled(over, place_flesh(&frames[gone.part], shown.end), flesh, look.meta(coded, part_id + 1))
+            } else {
+                for at, block in gone.blocks {
+                    if gone.taken[at] {
+                        let was             = out[first + at]
+                        set out[first + at] = settled(flown.bed, block, was.colour, was.meta)
+                    }
+                }
+                settled(flown.bed, gone.flesh, flesh, look.meta(coded, part_id + 1))
+            }
+            set next    += corpses::FLESH_BLOCKS
+            set part_id += u32(corpses::FLESH_BLOCKS)
+        }
+    }
+    return next - start
+}
+
+// Where what was cut off is, as its joint goes: a throw from where the body stood to where it lies.
+struct Flown {
+    share:    f32,   // of the flight, 1 once it has landed
+    height_m: f32,   // of the joint over the ground below
+    bed:      Bed,
+}
+
+// The flight of a part whose joint stood at `from` over the agent's ground and lies `rests_m` over the ground, thrown the way
+// `away` as the agent's lot says.
+fn Flown.of(lying: *corpses::Corpses, rests_m: f32, from: vecmath::Vec3, fell: battle_view::Fell, away: f32, lot: u64, heading: f32, ground: *terrain::Terrain) -> Flown {
+    let flight = lying.flight
+    let speed  = corpses::within(flight.speed_mps, corpses::drawn(lot, corpses::Draw.Speed))
+    let rise   = corpses::within(flight.rise_mps, corpses::drawn(lot, corpses::Draw.Rise))
+    let aside  = corpses::within(flight.aside, corpses::drawn(lot, corpses::Draw.Aside))
+    let toward = if corpses::drawn(lot, corpses::Draw.Side) < 0.5 then away - aside else away + aside
+    let lasts  = (rise + sqrt(square(rise) + (2.0 * flight.fall_mps2 * max(from.y - rests_m, 0.0)))) / flight.fall_mps2
+    let flies  = min(fell.since_s, lasts)
+    let share  = if fell.since_s < lasts then fell.since_s / lasts else 1.0
+    let x      = from.x + (sin(toward) * speed * flies)
+    let z      = from.z + (cos(toward) * speed * flies)
+    let facing = corpses::drawn(lot, corpses::Draw.Facing) * math32::TAU
+    return Flown(
+        share    = share,
+        height_m = from.y + (rise * flies) - (0.5 * flight.fall_mps2 * square(flies)),
+        bed      = Bed.at(ground, x, z, terrain::height_at(ground, x, z), heading + (corpses::wrapped(facing - heading) * share)),
+    )
+}
+
+fn square(value: f32) -> f32 {
+    return value * value
+}
+
 // Places the blocks of every agent but the `unseen` one into `out` from its start, and says how many it placed in each
 // tier. `tracks` (optional, may be empty) keeps per-agent post-halt settling timestamps for `at_s`.
 // `out_emitters` (optional, may be empty) receives world-space positions and LOD-invariant IDs for light-emitting blocks.
-// panics: out holds fewer blocks than the agents' fullest-tier total, or non-empty out_emitters overflows
-pub fn pose(rig: *Rig, agents: []battle_view::AgentView, unseen: ?int, eye: vecmath::Vec3, detail: Detail, ground: *terrain::Terrain, at_s: f32, mut tracks: []mut idle::Track, mut out: []mut Instance, mut out_emitters: []mut atmosphere::RawEmitter) -> Posed {
+// `violence` is whether a killing blow is seen to sever what it does; without it every corpse is whole.
+// panics: an agent fell of a kind the rig's corpses do not name, or out holds fewer blocks than the agents' fullest-tier total, or non-empty out_emitters overflows
+pub fn pose(rig: *Rig, agents: []battle_view::AgentView, unseen: ?int, eye: vecmath::Vec3, detail: Detail, ground: *terrain::Terrain, at_s: f32, mut tracks: []mut idle::Track, mut out: []mut Instance, mut out_emitters: []mut atmosphere::RawEmitter, violence: bool) -> Posed {
     let mut posed = Posed(
         blocks          = 0,
         emitters        = 0,
         agents_per_tier = [look::TIERS_MOST]int(fill = 0),
         blocks_per_tier = [look::TIERS_MOST]int(fill = 0),
     )
-    let face_code     = bodies::surface_code(bodies::Surface.Face)
-    let hair_code     = bodies::surface_code(bodies::Surface.Hair)
-    let horse_code    = bodies::surface_code(bodies::Surface.Horse)
-    let standard_code = bodies::surface_code(bodies::Surface.Standard)
     let idle_enabled  = (rig.idling.mode != idle::Mode.Off) and (rig.idling.scale > 0.0001)
     let cloth_enabled = rig.idling.environment.scale > 0.0001
     let mut moved       = [poses::LIMBS_MOST]Moved(fill = UNMOVED)
     let mut idle_frames = [IDLE_FRAMES_MOST]Moved(fill = UNMOVED)
-    for index, agent in agents {
+    for index, seen in agents {
         if unseen == some(index) {
             continue
         }
-        let ground_y    = terrain::height_at(ground, agent.x, agent.z)
-        let tier        = if detail == Detail.Full then 0 else rig.tier_of(agent, ground_y, eye)
-        let hash        = faces::mix_agent_hash(index)
-        let tint        = #cast(u32, hash >> 56) << 24
-        let seed_byte   = #cast(u32, (hash >> 48) & 0xFF) << 8
-        let side_byte   = (#cast(u32, agent.side) & 0xFF) << 16
-        let banner_byte = (#cast(u32, agent.banner) & 0xFF) << 16
+        let ground_y = terrain::height_at(ground, seen.x, seen.z)
+        let tier     = if detail == Detail.Full then 0 else rig.tier_of(seen, ground_y, eye)
+        let hash     = faces::mix_agent_hash(index)
+        if tier == 0 {
+            if let fell = seen.fell {
+                let placed = rig.lay_corpse(seen, fell, hash, ground, ground_y, violence, mut out, posed.blocks)
+                set posed.blocks             += placed
+                set posed.agents_per_tier[0] += 1
+                set posed.blocks_per_tier[0] += placed
+                continue
+            }
+        }
+        let agent       = if let fell = seen.fell then rig.far_corpse(seen, fell) else seen
+        let marks       = Marks.of(agent, hash)
         let palette     = agent.paint * rig.colours
         let heading_cos = cos(agent.heading)
         let heading_sin = sin(agent.heading)
@@ -758,16 +1329,7 @@ pub fn pose(rig: *Rig, agents: []battle_view::AgentView, unseen: ?int, eye: vecm
                 }
             }
 
-            let face_byte = if body.face_pool.len() > 0 {
-                u32(faces::pick_tile(body.face_pool, hash)) << 16
-            } else {
-                side_byte
-            }
-            let coat_byte = if body.coat_pool.len() > 0 {
-                u32(faces::pick_tile(body.coat_pool, hash)) << 16
-            } else {
-                side_byte
-            }
+            let look = marks.body(&body, hash)
             if (not moves) and (idle_mask == 0) and (not uses_saddle) {
                 for part in body.parts {
                     let turn = if part.swing == 0.0 {
@@ -776,18 +1338,8 @@ pub fn pose(rig: *Rig, agents: []battle_view::AgentView, unseen: ?int, eye: vecm
                         let swung = part.tilt + (part.swing * gait * ((phase_s * part.swing_cos) + (phase_c * part.swing_sin)))
                         struct(c = cos(swung), s = sin(swung))
                     }
-                    let colour    = rig.palettes[palette + part.colour] | tint
-                    let id_byte   = (((#cast(u32, (hash >> 40) & 0xFF) * 31) + part_id) % AGENT_PART_IDS) << 24
-                    let slot_byte = if part.surface == face_code or part.surface == hair_code {
-                        face_byte
-                    } else if part.surface == horse_code {
-                        coat_byte
-                    } else if part.surface == standard_code {
-                        banner_byte
-                    } else {
-                        side_byte
-                    }
-                    let meta              = (part.surface & 0xFF) | seed_byte | slot_byte | id_byte
+                    let colour            = rig.palettes[palette + part.colour] | marks.tint
+                    let meta              = look.meta(part.surface, part_id)
                     set out[posed.blocks] = place(origin, heading_cos, heading_sin, turn.c, turn.s, part, colour, meta, ground_y)
                     set posed.blocks += 1
                     set part_id      += 1
@@ -800,19 +1352,8 @@ pub fn pose(rig: *Rig, agents: []battle_view::AgentView, unseen: ?int, eye: vecm
                         let swung = part.tilt + (part.swing * gait * ((phase_s * part.swing_cos) + (phase_c * part.swing_sin)))
                         struct(c = cos(swung), s = sin(swung))
                     }
-                    let colour = rig.palettes[palette + part.colour] | tint
-                    // Mix agent hash into part_id so adjacent agents also separate cleanly in screen-space outline passes.
-                    let id_byte   = (((#cast(u32, (hash >> 40) & 0xFF) * 31) + part_id) % AGENT_PART_IDS) << 24
-                    let slot_byte = if part.surface == face_code or part.surface == hair_code {
-                        face_byte
-                    } else if part.surface == horse_code {
-                        coat_byte
-                    } else if part.surface == standard_code {
-                        banner_byte
-                    } else {
-                        side_byte
-                    }
-                    let meta              = (part.surface & 0xFF) | seed_byte | slot_byte | id_byte
+                    let colour            = rig.palettes[palette + part.colour] | marks.tint
+                    let meta              = look.meta(part.surface, part_id)
                     set out[posed.blocks] = if moves and part.limb >= 0 {
                         place_moved(&moved[part.limb], turn.c, turn.s, part, colour, meta, ground_y)
                     } else if (idle_mask != 0) and (part.idle != bodies::IdlePart.None) {

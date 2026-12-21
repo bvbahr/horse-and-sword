@@ -25,7 +25,9 @@ Out: blood (t-blood) and what the host says of a kill (t-killing-blow); blows th
 - The client only draws: nothing here reaches the host, and a severing is a pure function of the agent's number and the blow kind.
 - An agent of 100,000 must keep fitting the setup arena at 46 blocks each (client/scenario_test.pmr), severed parts included.
 - Posing a corpse must stay cheap: poses that are held are worked out at load (L-5REH3S6WUC66HPSC), far tiers carry no rig (L-L2VHVQYJHXXB5LYR).
-- `gore` in content/render/scenarios kills each unit with each blow kind, and with none known, from several sides; its camera sees each group from the follow camera's distance as it falls, then close.
+- `gore` in content/render/scenarios kills each unit with each blow kind, and with none known, from several sides; its camera sees each group from the follow camera's distance as it falls, then close. The order of its formations numbers its agents so that every cut shows; change an odds and check that it still does.
+- Every kind that may fall is named in content/render/corpses.json with its far kind; units, avatars and the stub's `fall` are refused at load without it. A severing is `corpses::severed(corpses, agent, blow)`, which t-blood can ask too.
+- A mounted kind falls as two: the horse on its side, the rider thrown clear beyond its back; only the rider is severed.
 
 
 ## Next
