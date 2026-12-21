@@ -2,10 +2,12 @@
 //
 // Reads only authoritative host state (Room, World, battle/net content, and facts) without mutating simulation state
 // or changing game behaviour. Every person identity and counterpart identity is resolved through `room.identity(...)`,
-// all u64 identifiers and digests are serialized as portable JSON strings (lossless in JS), exact combat totals are
-// kept distinct from bounded encounter samples with explicit truncation flags, and battle-wide totals count each
-// resolved blow once (no double counting).
+// all u64 identifiers and digests are serialized as portable JSON strings (lossless in JS), exact combat totals count
+// resolved blows only (disclosing blows still held in `host.judge` at stop time via `summary.unresolved_in_flight`)
+// alongside bounded encounter samples with explicit truncation flags, and battle-wide totals count each resolved blow
+// once (no double counting).
 import "std/json"
+import "std/os"
 import "../../core/battle/content" as battle_content
 import "../../core/battle/facts"
 import "../../core/battle/outcome"
@@ -16,8 +18,162 @@ import "../../core/net/room"
 
 pub let SCHEMA = "horse-and-sword.dev.battle-report.v1"
 
+pub let TOTALS_SCOPE      = "resolved_blows_only"
 pub let AGENT_SORT_ORDER  = "encounters_desc_felled_desc_landed_desc_blocks_desc_falls_desc_person_id_asc"
 pub let SAMPLE_SORT_ORDER = "action_tick_asc_decision_tick_asc_role_asc_counterpart_person_id_asc_outcome_asc"
+
+// Arena bounds for the developer readout CLI. Battles whose worst-case simulation or JSON report allocation exceeds
+// these caps are refused before simulation starts rather than panicking after the battle runs.
+pub let SIM_ARENA_MIN_BYTES    = 64 * mem::MB
+pub let SIM_ARENA_MAX_BYTES    = 1 * mem::GB
+pub let REPORT_ARENA_MIN_BYTES = 32 * mem::MB
+pub let REPORT_ARENA_MAX_BYTES = 1 * mem::GB
+
+pub error BudgetExceeded {
+    arena: Str,
+    need:  int,
+    limit: int,
+    hint:  Str,
+}
+
+pub error BadOutPath {
+    flag: Str,
+    must: Str,
+}
+
+pub #impl(core::fmt) fn format(err: BudgetExceeded, w: *mut string::Writer) {
+    write(mut w, "readout ${err.arena} arena budget exceeded: need ${err.need} bytes, limit ${err.limit} bytes")
+    if err.hint != "" {
+        write(mut w, " (${err.hint})")
+    }
+}
+
+pub #impl(core::fmt) fn format(err: BadOutPath, w: *mut string::Writer) {
+    mut w.put_str("--")
+    mut w.put_str(err.flag)
+    mut w.put_str(" must ")
+    mut w.put_str(err.must)
+}
+
+// Planned simulation and report arena sizes for one battle readout configuration.
+pub struct ArenaPlan {
+    pub agents:       int,
+    pub sample_limit: int,
+    pub sim_bytes:    int,
+    pub report_bytes: int,
+}
+
+// Worst-case report arena bytes for `agents`, `sample_limit`, and `indent`. `encode_json` makes no allocations inside
+// `json::build`, so the writer buffer stays at the arena tail and grows in place (at most 2x the final text length).
+pub fn report_arena_bytes(agents: int, sample_limit: int, indent: int) -> int {
+    assert(agents >= 0 and sample_limit >= 0 and indent >= 0, "readout: negative report arena sizing parameter")
+    let per_agent_json = 1280 + 192 * indent + sample_limit * (640 + 128 * indent)
+    let estimated_json = 4 * mem::MB + agents * per_agent_json
+    let metadata       = agents * 512
+    return max(REPORT_ARENA_MIN_BYTES, metadata + estimated_json * 2)
+}
+
+fn count_agents(battle: *battle_content::Content) -> int {
+    let mut total = 0
+    for group in battle.scenario.groups {
+        set total += group.count
+    }
+    return total
+}
+
+// Worst-case simulation arena bytes for `battle`, `net`, and `sample_limit`.
+pub fn sim_arena_bytes(battle: *battle_content::Content, net: *net_content::Net, sample_limit: int) -> int {
+    assert(sample_limit >= 0, "readout: negative sample_limit ${sample_limit}")
+    let agents       = count_agents(battle)
+    let tick_hz      = battle.tuning.tick_hz
+    let hold_ticks   = (net.melee.hold_ms * tick_hz + 999) / 1000
+    let rewind_ticks = (net.melee.rewind_ms * tick_hz + 999) / 1000
+    let rewind_depth = rewind_ticks + battle.melee.wind_up_ticks + hold_ticks + 2
+    let snap_depth   = net.snapshot.history
+    let blocks       = (agents + net.snapshot.block_agents - 1) / net.snapshot.block_agents
+    let grid_w       = int(ceil(battle.scenario.width / battle.tuning.cell_size))
+    let grid_h       = int(ceil(battle.scenario.height / battle.tuning.cell_size))
+    let per_agent    = 512 + sample_limit * 32 + snap_depth * 12 + rewind_depth * 17
+    let snap_blocks  = blocks * snap_depth * 8
+    let grid_bytes   = (grid_w * grid_h + 1) * 16
+    let estimated    = 16 * mem::MB + agents * per_agent + snap_blocks + grid_bytes
+    return max(SIM_ARENA_MIN_BYTES, estimated * 2)
+}
+
+// Sizes the simulation and report arenas from battle/net content and refuses excessive configs before simulation starts.
+// When `comparing` is true (two report arenas live at once for thread parity), each report arena is bounded to half
+// of `REPORT_ARENA_MAX_BYTES` so combined report memory stays within `REPORT_ARENA_MAX_BYTES`.
+pub fn plan_arenas(
+    battle:       *battle_content::Content,
+    net:          *net_content::Net,
+    sample_limit: int,
+    indent:       int,
+    comparing:    bool,
+) -> ArenaPlan | BudgetExceeded {
+    let agents    = count_agents(battle)
+    let sim_bytes = sim_arena_bytes(battle, net, sample_limit)
+    if sim_bytes > SIM_ARENA_MAX_BYTES {
+        return BudgetExceeded(
+            arena = "simulation",
+            need  = sim_bytes,
+            limit = SIM_ARENA_MAX_BYTES,
+            hint  = "use a smaller scenario, larger tuning.cell_size, or shorter snapshot/rewind history",
+        )
+    }
+    let report_bytes = report_arena_bytes(agents, sample_limit, indent)
+    let report_limit = if comparing then REPORT_ARENA_MAX_BYTES / 2 else REPORT_ARENA_MAX_BYTES
+    if report_bytes > report_limit {
+        let hint = if comparing and indent > 0 {
+            "try --compact, --against 0, or a smaller scenario"
+        } else if comparing {
+            "try --against 0 or a smaller scenario"
+        } else if indent > 0 {
+            "try --compact or a smaller scenario"
+        } else {
+            "use a smaller scenario"
+        }
+        return BudgetExceeded(arena = "report", need = report_bytes, limit = report_limit, hint = hint)
+    }
+    return ArenaPlan(agents = agents, sample_limit = sample_limit, sim_bytes = sim_bytes, report_bytes = report_bytes)
+}
+
+// Resolves the output JSON path: explicit `--out` wins, otherwise derives `<out_dir>/<hosting>.json`.
+pub fn resolve_out_path(allocator: *mut mem::Allocator, out_path: Str, out_dir: Str, hosting: Str) -> Str | BadOutPath {
+    if out_path != "" {
+        return out_path
+    }
+    if out_dir == "" {
+        return BadOutPath(flag = "out", must = "name an output JSON path (or pass --out-dir) under $HAS_BUILD")
+    }
+    if hosting == "" or hosting.starts_with("/") or hosting.starts_with("\\") or hosting.contains("..") or hosting.contains("\\") {
+        return BadOutPath(flag = "hosting", must = "be a relative hosting name without '..' when deriving output from --out-dir")
+    }
+    if out_dir == "/" {
+        return fmt(mut allocator, "/${hosting}.json").as_str()
+    }
+    let trimmed = if out_dir.ends_with("/") {
+        out_dir.slice(0, out_dir.len() - 1)
+    } else {
+        out_dir
+    }
+    return fmt(mut allocator, "${trimmed}/${hosting}.json").as_str()
+}
+
+// Writes `json_text` followed by a trailing newline directly to `path` without copying the JSON buffer in memory.
+pub fn write_json_file(path: Str, json_text: Str) -> Nothing | os::FsError {
+    let own file = os::File.create(path) orelse return
+    os::write(&mut file, json_text.as_bytes()) orelse err {
+        let _ = os::close(own file)
+        return err
+    }
+    os::write(&mut file, "\n".as_bytes()) orelse err {
+        let _ = os::close(own file)
+        return err
+    }
+    if not os::close(own file) {
+        return os::WriteFailed(path = path)
+    }
+}
 
 // Who drove a seat during a developer readout run. Bots are never labeled as human.
 pub enum SeatDriver {
@@ -134,6 +290,7 @@ struct BattleSummary {
     unblocked_hits:                   int,
     blocked_blows:                    int,
     combat_falls:                     int,
+    unresolved_in_flight:             int,
     retained_sample_records:          int,
     dropped_sample_records:           int,
     retained_seat_controlled_samples: int,
@@ -232,6 +389,32 @@ fn avatar_role_label(meta: *AgentMeta) -> Str {
     return "soldier"
 }
 
+// Stable in-place insertion sort for per-agent samples (len <= SAMPLE_LIMIT_MOST), allocating zero bytes so
+// `json::Writer`'s buffer stays at the arena tail and grows in place without abandoned copies.
+fn sort_ordered_samples(samples: *mut Array[OrderedSample]) {
+    for i in 1..samples.len() {
+        let current = samples[i]
+        let mut j = i
+        while j > 0 and sample_comes_before(&current, &samples[j - 1]) {
+            set samples[j] = samples[j - 1]
+            set j -= 1
+        }
+        set samples[j] = current
+    }
+}
+
+fn write_u64_hex_field(w: *mut json::Writer, key: Str, value: u64) {
+    let digits = "0123456789abcdef".as_bytes()
+    let mut buf = [18]u8(fill = 0)
+    set buf[0] = c'0'
+    set buf[1] = c'x'
+    for nibble in 0..16 {
+        let shift           = (15 - nibble) * 4
+        set buf[2 + nibble] = digits[int((value >> shift) & 0xf)]
+    }
+    json::field(mut w, key, Str.from_bytes(buf.slice(0, 18)))
+}
+
 fn write_optional_int(w: *mut json::Writer, key: Str, value: int) {
     if value >= 0 {
         json::field(mut w, key, value)
@@ -241,15 +424,15 @@ fn write_optional_int(w: *mut json::Writer, key: Str, value: int) {
     }
 }
 
-fn write_seat_agent_ref(w: *mut json::Writer, allocator: *mut mem::Allocator, host: *room::Room, battle: *battle_content::Content, agent: int) {
+fn write_seat_agent_ref(w: *mut json::Writer, host: *room::Room, battle: *battle_content::Content, agent: int) {
     let who       = identity_or_panic(host, agent)
     let formation = host.w.formation[agent]
     let unit      = battle.units[int(host.w.kind[agent])].id
     json::object(mut w, {
-        json::field(mut w, "agent",        agent)
-        json::field(mut w, "person_id",    who.id)
-        json::field(mut w, "name",         who.name)
-        json::field(mut w, "appearance",   u64_hex(mut allocator, who.appearance))
+        json::field(mut w, "agent",     agent)
+        json::field(mut w, "person_id", who.id)
+        json::field(mut w, "name",      who.name)
+        write_u64_hex_field(mut w, "appearance", who.appearance)
         json::field(mut w, "formation",    formation)
         json::field(mut w, "formation_id", battle.scenario.groups[formation].id)
         json::field(mut w, "unit",         unit)
@@ -457,6 +640,9 @@ pub fn encode_json(
     let truncated_cnt  = sides[0].agents_truncated + sides[1].agents_truncated
     assert(standing_total == world::alive(w) and (standing_total + fallen_total == count), "readout: standing + fallen != count")
 
+    let in_flight = host.judge.in_flight()
+    assert(in_flight >= 0, "readout: negative judge in_flight count ${in_flight}")
+
     let summary = BattleSummary(
         agents                           = count,
         standing                         = standing_total,
@@ -468,6 +654,7 @@ pub fn encode_json(
         unblocked_hits                   = unblocked_hits,
         blocked_blows                    = blocked_blows,
         combat_falls                     = combat_falls,
+        unresolved_in_flight             = in_flight,
         retained_sample_records          = retained_records,
         dropped_sample_records           = dropped_records,
         retained_seat_controlled_samples = collected.seat_controlled_samples,
@@ -514,12 +701,17 @@ pub fn encode_json(
         per_seat
     }
 
-    let held_players = host.players()
-    let tick_hz      = w.tuning.tick_hz
-    let duration_s   = clean_f64(f64(w.tick) / f64(tick_hz))
-    let agreed       = net_content::agreed_digest(net, battle)
-    let world_hash   = world::digest(w)
-    let facts_hash   = facts::digest(&w.facts)
+    let held_players        = host.players()
+    let tick_hz             = w.tuning.tick_hz
+    let duration_s          = clean_f64(f64(w.tick) / f64(tick_hz))
+    let agreed              = net_content::agreed_digest(net, battle)
+    let world_hash          = world::digest(w)
+    let facts_hash          = facts::digest(&w.facts)
+    let scenario_seed_text  = u64_dec(mut allocator, battle.scenario.seed)
+    let bot_seed_text: ?Str = if let seed = prov.bot_seed then some(u64_dec(mut allocator, seed)) else none
+    // Allocate the per-agent sample buffer BEFORE `json::build` so nothing allocates from `allocator` while the JSON
+    // writer grows its buffer (allowing `mem::Arena` to resize the output buffer in place without leaving copies).
+    let mut sample_buf = Array[OrderedSample].with_cap(mut allocator, max(w.facts.sample_limit, 1))
 
     return json::build(mut allocator, indent, { mut writer =>
         json::object(mut writer, {
@@ -531,10 +723,10 @@ pub fn encode_json(
                 json::field(mut writer, "fresh_host_battle", true)
                 json::field(mut writer, "hosting",           prov.hosting)
                 json::field(mut writer, "scenario",          prov.scenario)
-                json::field(mut writer, "scenario_seed",     u64_dec(mut allocator, battle.scenario.seed))
+                json::field(mut writer, "scenario_seed",     scenario_seed_text)
                 json::key(mut writer, "bot_seed")
-                if let seed = prov.bot_seed {
-                    json::write(mut writer, u64_dec(mut allocator, seed))
+                if let seed_text = bot_seed_text {
+                    json::write(mut writer, seed_text)
                 } else {
                     json::null(mut writer)
                 }
@@ -553,11 +745,11 @@ pub fn encode_json(
                 json::field(mut writer, "sample_sort",  SAMPLE_SORT_ORDER)
                 json::key(mut writer, "digests")
                 json::object(mut writer, {
-                    json::field(mut writer, "battle_content", u64_hex(mut allocator, battle.digest))
-                    json::field(mut writer, "net_content",    u64_hex(mut allocator, net.digest))
-                    json::field(mut writer, "agreed_content", u64_hex(mut allocator, agreed))
-                    json::field(mut writer, "world",          u64_hex(mut allocator, world_hash))
-                    json::field(mut writer, "facts",          u64_hex(mut allocator, facts_hash))
+                    write_u64_hex_field(mut writer, "battle_content", battle.digest)
+                    write_u64_hex_field(mut writer, "net_content",    net.digest)
+                    write_u64_hex_field(mut writer, "agreed_content", agreed)
+                    write_u64_hex_field(mut writer, "world",          world_hash)
+                    write_u64_hex_field(mut writer, "facts",          facts_hash)
                 })
                 json::key(mut writer, "outcome")
                 json::object(mut writer, {
@@ -596,9 +788,11 @@ pub fn encode_json(
                 })
             })
 
-            // 2. Single-counted battle-wide summary
+            // 2. Single-counted battle-wide summary (totals count resolved blows only; unresolved_in_flight discloses
+            // pending player blows and waiting deferred strikes still in `host.judge` at stop time)
             json::key(mut writer, "summary")
             json::object(mut writer, {
+                json::field(mut writer, "totals_scope",                     TOTALS_SCOPE)
                 json::field(mut writer, "agents",                           summary.agents)
                 json::field(mut writer, "standing",                         summary.standing)
                 json::field(mut writer, "fallen",                           summary.fallen)
@@ -610,6 +804,7 @@ pub fn encode_json(
                 json::field(mut writer, "unblocked_hits",                   summary.unblocked_hits)
                 json::field(mut writer, "blocked_blows",                    summary.blocked_blows)
                 json::field(mut writer, "combat_falls",                     summary.combat_falls)
+                json::field(mut writer, "unresolved_in_flight",             summary.unresolved_in_flight)
                 json::field(mut writer, "retained_sample_records",          summary.retained_sample_records)
                 json::field(mut writer, "dropped_sample_records",           summary.dropped_sample_records)
                 json::field(mut writer, "retained_seat_controlled_samples", summary.retained_seat_controlled_samples)
@@ -714,9 +909,9 @@ pub fn encode_json(
                             }
                         })
                         json::key(mut writer, "initial_body")
-                        write_seat_agent_ref(mut writer, mut allocator, host, battle, player.body)
+                        write_seat_agent_ref(mut writer, host, battle, player.body)
                         json::key(mut writer, "final_avatar")
-                        write_seat_agent_ref(mut writer, mut allocator, host, battle, player.agent)
+                        write_seat_agent_ref(mut writer, host, battle, player.agent)
                         json::field(mut writer, "holding_taken_soldier", host.holds_soldier(seat))
                         json::field(mut writer, "watching", player.watching)
                         write_optional_int(mut writer, "fallen_at_tick", player.fallen_at)
@@ -748,7 +943,6 @@ pub fn encode_json(
             // 6. Agents sorted for inspection, each linked via room.identity and appearing exactly once
             json::key(mut writer, "agents")
             json::array(mut writer, {
-                let mut sample_buf = Array[OrderedSample].with_cap(mut allocator, max(w.facts.sample_limit, 1))
                 for sorted_idx in order {
                     let meta     = &metas[sorted_idx]
                     let agent    = meta.agent
@@ -758,23 +952,21 @@ pub fn encode_json(
                     for sample in raw_kept {
                         let cp_agent = int(sample.counterpart)
                         let cp_who   = identity_or_panic(host, cp_agent)
-                        mut sample_buf.push(mut allocator, OrderedSample(
+                        assert(mut sample_buf.try_push(OrderedSample(
                             sample                = sample,
                             counterpart_person_id = cp_who.id,
                             counterpart_name      = cp_who.name,
                             counterpart_side      = int(w.side[cp_agent]),
                             counterpart_formation = w.formation[cp_agent],
-                        ))
+                        )), "readout: sample_buf capacity exceeded")
                     }
-                    mut sample_buf.stable_sort(mut allocator, { left, right =>
-                        sample_comes_before(&left, &right)
-                    })
+                    sort_ordered_samples(&mut sample_buf)
 
                     json::object(mut writer, {
-                        json::field(mut writer, "person_id",         meta.person_id)
-                        json::field(mut writer, "agent",             agent)
-                        json::field(mut writer, "name",              meta.name)
-                        json::field(mut writer, "appearance",        u64_hex(mut allocator, meta.appearance))
+                        json::field(mut writer, "person_id", meta.person_id)
+                        json::field(mut writer, "agent",     agent)
+                        json::field(mut writer, "name",      meta.name)
+                        write_u64_hex_field(mut writer, "appearance", meta.appearance)
                         json::field(mut writer, "side",              meta.side)
                         json::field(mut writer, "side_id",           battle.scenario.side_ids[meta.side])
                         json::field(mut writer, "formation",         meta.formation)
