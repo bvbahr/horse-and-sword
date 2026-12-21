@@ -1,0 +1,1371 @@
+// Host save/resume tests for battle facts, host steering history, pending strikes, pending player blows,
+// multi-worker parity, and corrupt/truncated/older-version rejection.
+import "std/bin"
+import "std/os"
+import "../battle/facts"
+import "../battle/runner"
+import "../battle/sim"
+import "../battle/world"
+import "../bytes"
+import "../net/content"
+import "../net/fixture"
+import "../net/predict"
+import "../net/room"
+import "../net/seating"
+import "../net/uplink"
+import "../net/wire"
+import "./battle"
+import "./header"
+
+fn hold_all_apart(r: *mut room::Room) {
+    for mut formation in &mut r.w.formations {
+        set formation.held    = true
+        set formation.ordered = false
+        set formation.x       = if formation.side == 0 then 2.0 else r.w.width - 2.0
+    }
+    for agent in 0..r.w.count {
+        set r.w.x[agent]      = if r.w.side[agent] == 0 then 2.0 else r.w.width - 2.0
+        set r.w.y[agent]      = 2.0 + f32(agent % 8) * 2.0
+        set r.w.vel_x[agent]  = 0.0
+        set r.w.vel_y[agent]  = 0.0
+        set r.w.target[agent] = -1
+        set r.w.wind[agent]   = 0
+        set r.w.blow[agent]   = -1
+        set r.w.guard[agent]  = -1
+    }
+}
+
+fn empty_command(allocator: *mut mem::Allocator) -> uplink::Command {
+    return uplink::Command(
+        newest   = 0,
+        steers   = Array[predict::Steer].with_len(mut allocator, 0),
+        orders   = Array[uplink::Order].with_len(mut allocator, 0),
+        acks     = Array[uplink::Ack].with_len(mut allocator, 0),
+        turn_ack = 0,
+        fight    = uplink::Fight.quiet(mut allocator),
+        stance   = uplink::CALM,
+    )
+}
+
+fn fight_command(allocator: *mut mem::Allocator, events: []uplink::Event) -> uplink::Command {
+    let mut cmd = empty_command(mut allocator)
+    set cmd.fight = uplink::Fight(seen = 0, verdict_ack = 0, events = Array[uplink::Event].from(mut allocator, events))
+    return cmd
+}
+
+fn assert_host_conservation(recorded: *facts::Facts, label: Str) {
+    let mut landed   = 0
+    let mut received = 0
+    let mut blocks   = 0
+    let mut stopped  = 0
+    let mut felled   = 0
+    let mut falls    = 0
+    for agent in 0..recorded.count {
+        let totals = facts::totals_of(recorded, agent)
+        set landed   += int(totals.blows_landed)
+        set received += int(totals.blows_received)
+        set blocks   += int(totals.blocks)
+        set stopped  += int(totals.blocked_by_foe)
+        set felled   += int(totals.opponents_felled)
+        set falls    += int(totals.own_falls)
+        assert(int(totals.retained_samples) + int(totals.dropped_samples) == facts::total_encounters(totals), "${label}: retained + dropped == total encounters")
+    }
+    assert(landed == received, "${label}: landed == received")
+    assert(blocks == stopped, "${label}: blocks == blocked_by_foe")
+    assert(felled == falls, "${label}: felled == own_falls")
+}
+
+// A deferred strike queued on a taken-over soldier who is then released BEFORE the save survives host save/resume
+// without duplication or loss, resolves once with its action-tick player controller and location, and matches an
+// uninterrupted run in facts digest and final save bytes.
+#alloc fn test_host_save_resume_preserves_pending_strike_across_release() {
+    let mut arena     = #alloc mem::Arena.create(64 * mem::MB)
+    let mut allocator = mut arena.allocator()
+    let net     = fixture::shipped_net(&mut allocator)
+    let hosting = content::Hosting.load(&mut allocator, "core/net/testdata", "core/net/testdata/battle", "tiny") orelse panic("tiny hosting refused")
+    let digest  = content::agreed_digest(&net, &hosting.battle)
+
+    let mut whole = room::Room.open(&mut allocator, &hosting.battle, &net, hosting.seats.slice(0, hosting.seats.len()), seated = true)
+    let seats = {
+        let mut opened = seating::Seating.open(&mut allocator, whole.seats())
+        set opened.places[0].key = u64(0x1111)
+        opened
+    }
+    hold_all_apart(&mut whole)
+    set whole.w.melee.read_steps = 0
+
+    let seat    = 0
+    let body    = whole.avatar(seat)
+    let enemy   = whole.w.side.index_of_where({ side => side != whole.w.side[body] }) orelse panic("no enemy")
+    let enemy_b = enemy + 1
+    let mut taken = Array[room::Taken].with_cap(&mut allocator, 2)
+
+    // Hand over a standing soldier to seat 0.
+    set whole.w.health[body] = 0.0
+    for _ in 0..whole.w.tuning.take_over_ticks + 1 {
+        room::advance(&mut whole, none)
+    }
+    let soldier = whole.avatar(seat)
+    assert(soldier != body and whole.w.player[soldier] == seat, "seat took over soldier")
+
+    // Stage an enemy blow landing on `soldier` while seat 0 steers it -> deferred strike queued in judge.
+    set whole.w.x[soldier]      = 15.0
+    set whole.w.y[soldier]      = 12.0
+    set whole.w.health[soldier] = 1000.0
+    set whole.w.guard[soldier]  = -1
+    set whole.w.x[enemy]        = 15.8
+    set whole.w.y[enemy]        = 12.0
+    set whole.w.face_x[enemy]   = -1.0
+    set whole.w.face_y[enemy]   = 0.0
+    set whole.w.arc_x[enemy]    = -1.0
+    set whole.w.arc_y[enemy]    = 0.0
+    set whole.w.target[enemy]   = soldier
+    set whole.w.wind[enemy]     = 1
+    set whole.w.swing[enemy]    = 0
+    set whole.w.cooldown[enemy] = 100
+    room::advance(&mut whole, none)
+    let land_tick = whole.w.tick
+    let land_x    = whole.w.x[soldier]
+    let land_y    = whole.w.y[soldier]
+    assert(whole.judge.in_flight() == 1, "deferred strike is in flight")
+    assert(not facts::had_contact(facts::totals_of(&whole.w.facts, soldier)), "deferred strike not yet recorded")
+
+    // Release `soldier` back to AI BEFORE taking the save, then move it away.
+    let mut release_cmd = empty_command(&mut allocator)
+    set release_cmd.stance = uplink::Stance(number = 1, watching = true)
+    room::admit(&mut whole, seat, &release_cmd, &mut allocator, &net, &mut taken)
+    room::advance(&mut whole, none)
+    assert(whole.avatar(seat) == body and whole.w.player[soldier] < 0, "soldier released before save")
+    assert(whole.judge.in_flight() == 1, "deferred strike still in flight at save boundary")
+
+    // Save the host while the post-release strike is still pending!
+    let saved = encode(&mut allocator, &whole, &seats, digest)
+    assert(saved.len() == encoded_bytes(&whole, &seats), "host::encoded_bytes matches exact encoded length")
+
+    // Restore into a fresh host.
+    let restored_pair = {
+        let mut room_loaded  = room::Room.open(&mut allocator, &hosting.battle, &net, hosting.seats.slice(0, hosting.seats.len()), seated = true)
+        let mut seats_loaded = seating::Seating.open(&mut allocator, room_loaded.seats())
+        restore(&mut allocator, &mut room_loaded, &mut seats_loaded, saved.slice(0, saved.len()), digest, header::Under.SameContent) orelse err {
+            panic("valid pending-strike host save refused: ${err}")
+        }
+        struct(room = room_loaded, seats = seats_loaded)
+    }
+    let mut resumed = restored_pair.room
+    let resumed_seats = restored_pair.seats
+    assert(resumed.judge.in_flight() == 1, "restored host keeps pending strike")
+    assert(facts::digest(&resumed.w.facts) == facts::digest(&whole.w.facts), "facts digest matches at save point")
+
+    // Move soldier away in both, stage an autonomous post-release blow from `enemy_b`, and advance until deferred strike resolves.
+    for _ in 0..1 {
+        set whole.w.x[soldier]        = 5.0
+        set whole.w.y[soldier]        = 5.0
+        set whole.w.x[enemy_b]        = 5.8
+        set whole.w.y[enemy_b]        = 5.0
+        set whole.w.face_x[enemy_b]   = -1.0
+        set whole.w.face_y[enemy_b]   = 0.0
+        set whole.w.arc_x[enemy_b]    = -1.0
+        set whole.w.arc_y[enemy_b]    = 0.0
+        set whole.w.target[enemy_b]   = soldier
+        set whole.w.wind[enemy_b]     = 1
+        set whole.w.swing[enemy_b]    = 0
+        set whole.w.cooldown[enemy_b] = 100
+
+        set resumed.w.x[soldier]        = 5.0
+        set resumed.w.y[soldier]        = 5.0
+        set resumed.w.x[enemy_b]        = 5.8
+        set resumed.w.y[enemy_b]        = 5.0
+        set resumed.w.face_x[enemy_b]   = -1.0
+        set resumed.w.face_y[enemy_b]   = 0.0
+        set resumed.w.arc_x[enemy_b]    = -1.0
+        set resumed.w.arc_y[enemy_b]    = 0.0
+        set resumed.w.target[enemy_b]   = soldier
+        set resumed.w.wind[enemy_b]     = 1
+        set resumed.w.swing[enemy_b]    = 0
+        set resumed.w.cooldown[enemy_b] = 100
+        room::advance(&mut whole, none)
+        room::advance(&mut resumed, none)
+    }
+
+    for _ in 0..30 {
+        set whole.w.x[soldier]      = 5.0
+        set whole.w.y[soldier]      = 5.0
+        set whole.w.wind[soldier]   = 0
+        set whole.w.wind[enemy]     = 0
+        set whole.w.wind[enemy_b]   = 0
+        set resumed.w.x[soldier]    = 5.0
+        set resumed.w.y[soldier]    = 5.0
+        set resumed.w.wind[soldier] = 0
+        set resumed.w.wind[enemy]   = 0
+        set resumed.w.wind[enemy_b] = 0
+        room::advance(&mut whole, none)
+        room::advance(&mut resumed, none)
+        assert(world::digest(&resumed.w) == world::digest(&whole.w), "world digest matches tick by tick")
+        assert(facts::digest(&resumed.w.facts) == facts::digest(&whole.w.facts), "facts digest matches tick by tick")
+    }
+
+    let whole_end   = whole
+    let resumed_end = resumed
+    assert(facts::totals_of(&resumed_end.w.facts, soldier).blows_received == 2, "soldier received ordinary blow and deferred strike once each")
+    let samples = facts::samples_of(&resumed_end.w.facts, soldier)
+    assert(samples.len() == 2, "two retained samples on soldier")
+    assert(samples[0].counterpart == i32(enemy_b) and facts::same_controller(facts::self_controller(&samples[0]), facts::Controller.Autonomous), "post-release ordinary blow is autonomous")
+    assert(samples[1].counterpart == i32(enemy) and int(samples[1].action_tick) == land_tick and facts::is_deferred(&samples[1]), "deferred strike resolved once with original action_tick")
+    assert(facts::same_controller(facts::self_controller(&samples[1]), facts::Controller.Player(seat = seat)), "deferred strike kept pre-release player seat across save/resume")
+    assert(abs(samples[1].x - land_x) < 0.01 and abs(samples[1].y - land_y) < 0.01, "deferred strike kept action-tick impact position across save/resume")
+    assert_host_conservation(&resumed_end.w.facts, "pending strike post-resume")
+
+    let end_whole   = encode(&mut allocator, &whole_end, &seats, digest)
+    let end_resumed = encode(&mut allocator, &resumed_end, &resumed_seats, digest)
+    assert(end_whole.slice(0, end_whole.len()).equal(end_resumed.slice(0, end_resumed.len())), "pending strike final host saves match byte for byte")
+}
+
+// Saving after an opposing player releases their taken-over soldier preserves host steering history (`Seat.steers`),
+// so a late rewound blow admitted AFTER resume whose `action_tick` precedes the save still attributes the defender to
+// the opposing player's seat, matching an uninterrupted run identically.
+#alloc fn test_host_save_resume_preserves_pre_save_steer_history_for_rewound_blow() {
+    let mut arena     = #alloc mem::Arena.create(64 * mem::MB)
+    let mut allocator = mut arena.allocator()
+    let net       = fixture::shipped_net(&mut allocator)
+    let hosting   = content::Hosting.load(&mut allocator, "core/net/testdata", "core/net/testdata/battle", "tiny") orelse panic("tiny hosting refused")
+    let digest    = content::agreed_digest(&net, &hosting.battle)
+    let seat_defs = [content::Seat(formation = 0, member = 0), content::Seat(formation = 2, member = 0)]
+
+    let mut whole = room::Room.open(&mut allocator, &hosting.battle, &net, seat_defs.slice(0, seat_defs.len()), seated = true)
+    let seats = {
+        let mut opened = seating::Seating.open(&mut allocator, whole.seats())
+        set opened.places[0].key = u64(0x2222)
+        set opened.places[1].key = u64(0x3333)
+        opened
+    }
+    set whole.w.formations[2].seat      = 1
+    set whole.w.formations[2].commander = 1
+    hold_all_apart(&mut whole)
+    set whole.w.melee.read_steps = 0
+
+    let west_seat   = 0
+    let east_seat   = 1
+    let west_avatar = whole.avatar(west_seat)
+    let east_body   = whole.avatar(east_seat)
+    let mut taken = Array[room::Taken].with_cap(&mut allocator, 2)
+
+    // Hand over an east soldier to east_seat.
+    set whole.w.health[east_body] = 0.0
+    for _ in 0..whole.w.tuning.take_over_ticks + 1 {
+        room::advance(&mut whole, none)
+    }
+    let east_soldier = whole.avatar(east_seat)
+    assert(east_soldier != east_body and whole.w.player[east_soldier] == east_seat, "east seat took over soldier")
+
+    for _ in 0..whole.w.melee.wind_up_ticks + 2 {
+        set whole.w.x[west_avatar]       = 15.0
+        set whole.w.y[west_avatar]       = 12.0
+        set whole.w.vel_x[west_avatar]   = 0.0
+        set whole.w.vel_y[west_avatar]   = 0.0
+        set whole.w.x[east_soldier]      = 15.8
+        set whole.w.y[east_soldier]      = 12.0
+        set whole.w.vel_x[east_soldier]  = 0.0
+        set whole.w.vel_y[east_soldier]  = 0.0
+        set whole.w.health[east_soldier] = 1000.0
+        set whole.w.guard[east_soldier]  = -1
+        room::advance(&mut whole, some(room::Local(seat = west_seat, steer = predict::Steer(x = 0, y = 0, face = 0))))
+    }
+
+    // Move `east_soldier` on `land_tick` while steered by `east_seat`.
+    set whole.w.vel_y[east_soldier] = 3.0
+    room::advance(&mut whole, some(room::Local(seat = west_seat, steer = predict::Steer(x = 0, y = 0, face = 0))))
+    let land_tick      = whole.w.tick
+    let land_x         = whole.w.x[east_soldier]
+    let land_y         = whole.w.y[east_soldier]
+    let west_x_at_land = whole.w.x[west_avatar]
+    let west_y_at_land = whole.w.y[west_avatar]
+    let press_tick     = land_tick - whole.w.melee.wind_up_ticks
+
+    // Release `east_soldier` back to AI BEFORE save.
+    let mut release_cmd = empty_command(&mut allocator)
+    set release_cmd.stance = uplink::Stance(number = 1, watching = true)
+    room::admit(&mut whole, east_seat, &release_cmd, &mut allocator, &net, &mut taken)
+    room::advance(&mut whole, some(room::Local(seat = west_seat, steer = predict::Steer(x = 0, y = 0, face = 0))))
+    assert(whole.avatar(east_seat) == east_body and whole.w.player[east_soldier] < 0, "east_soldier released before save")
+
+    // Save AFTER release and BEFORE west_seat's late rewound blow arrives!
+    let saved = encode(&mut allocator, &whole, &seats, digest)
+    assert(saved.len() == encoded_bytes(&whole, &seats), "exact host save size with multi-mark steer history")
+
+    let restored_first = {
+        let mut room_loaded  = room::Room.open(&mut allocator, &hosting.battle, &net, seat_defs.slice(0, seat_defs.len()), seated = true)
+        let mut seats_loaded = seating::Seating.open(&mut allocator, room_loaded.seats())
+        set room_loaded.w.formations[2].seat      = 1
+        set room_loaded.w.formations[2].commander = 1
+        restore(&mut allocator, &mut room_loaded, &mut seats_loaded, saved.slice(0, saved.len()), digest, header::Under.SameContent) orelse err {
+            panic("valid pre-save steer history save refused: ${err}")
+        }
+        struct(room = room_loaded, seats = seats_loaded)
+    }
+    let mut resumed = restored_first.room
+    let resumed_seats = restored_first.seats
+
+    // Also test a pending player blow admitted right before a save (`land <= save_tick`) and a late rewound blow after resume!
+    set whole.w.x[east_soldier]   = whole.w.width - 2.0
+    set whole.w.y[east_soldier]   = 25.0
+    set resumed.w.x[east_soldier] = resumed.w.width - 2.0
+    set resumed.w.y[east_soldier] = 25.0
+    let late_events               = [
+        uplink::Event(id = 1, kind = uplink::EventKind.Cock, aim = 0, stamp = press_tick, face = 0, x_steps = 0, y_steps = 0),
+        uplink::Event(id = 2, kind = uplink::EventKind.Blow, aim = 0, stamp = press_tick, face = 0, x_steps = wire::to_steps(west_x_at_land, net.wire.position_steps_per_m), y_steps = wire::to_steps(west_y_at_land, net.wire.position_steps_per_m)),
+    ]
+    let cmd = fight_command(&mut allocator, late_events.slice(0, late_events.len()))
+    mut taken.clear()
+    room::admit(&mut whole, west_seat, &cmd, &mut allocator, &net, &mut taken)
+    mut taken.clear()
+    room::admit(&mut resumed, west_seat, &cmd, &mut allocator, &net, &mut taken)
+
+    // Save/restore ONCE MORE with `pending` blow already admitted (`pending.land <= w.tick`) to prove admitted-before-tick save points also work!
+    let saved_with_pending = encode(&mut allocator, &resumed, &resumed_seats, digest)
+    let restored_second    = {
+        let mut room_loaded  = room::Room.open(&mut allocator, &hosting.battle, &net, seat_defs.slice(0, seat_defs.len()), seated = true)
+        let mut seats_loaded = seating::Seating.open(&mut allocator, room_loaded.seats())
+        set room_loaded.w.formations[2].seat      = 1
+        set room_loaded.w.formations[2].commander = 1
+        restore(&mut allocator, &mut room_loaded, &mut seats_loaded, saved_with_pending.slice(0, saved_with_pending.len()), digest, header::Under.SameContent) orelse err {
+            panic("valid admitted-pending host save refused: ${err}")
+        }
+        struct(room = room_loaded, seats = seats_loaded)
+    }
+    let mut resumed2 = restored_second.room
+    let resumed2_seats = restored_second.seats
+
+    room::advance(&mut whole,    some(room::Local(seat = west_seat, steer = predict::Steer(x = 0, y = 0, face = 0))))
+    room::advance(&mut resumed,  some(room::Local(seat = west_seat, steer = predict::Steer(x = 0, y = 0, face = 0))))
+    room::advance(&mut resumed2, some(room::Local(seat = west_seat, steer = predict::Steer(x = 0, y = 0, face = 0))))
+
+    for check_room in [&resumed, &resumed2] {
+        assert(world::digest(&check_room.w) == world::digest(&whole.w), "world digest matches after rewound blow")
+        assert(facts::digest(&check_room.w.facts) == facts::digest(&whole.w.facts), "facts digest matches after rewound blow")
+        let attacker_sample = facts::samples_of(&check_room.w.facts, west_avatar)[0]
+        let defender_sample = facts::samples_of(&check_room.w.facts, east_soldier)[0]
+        assert(int(attacker_sample.action_tick) == land_tick and facts::is_deferred(&attacker_sample), "rewound action_tick preserved")
+        assert(facts::same_controller(facts::self_controller(&attacker_sample), facts::Controller.Player(seat = west_seat)), "west attacker seat preserved")
+        assert(facts::same_controller(facts::counterpart_controller(&attacker_sample), facts::Controller.Player(seat = east_seat)), "pre-save east defender seat preserved from saved Seat.steers")
+        assert(facts::same_controller(facts::self_controller(&defender_sample), facts::Controller.Player(seat = east_seat)), "east defender sample attributed to east_seat")
+        assert(attacker_sample.x == land_x and attacker_sample.y == land_y, "rewound impact position preserved")
+        assert_host_conservation(&check_room.w.facts, "pre-save steer history post-resume")
+    }
+
+    let end_whole    = encode(&mut allocator, &whole, &seats, digest)
+    let end_resumed  = encode(&mut allocator, &resumed, &resumed_seats, digest)
+    let end_resumed2 = encode(&mut allocator, &resumed2, &resumed2_seats, digest)
+    assert(end_whole.slice(0, end_whole.len()).equal(end_resumed.slice(0, end_resumed.len())), "rewound steer-history final save matches byte for byte")
+    assert(end_whole.slice(0, end_whole.len()).equal(end_resumed2.slice(0, end_resumed2.len())), "admitted-pending final save matches byte for byte")
+}
+
+// Writes a little-endian i32 into `buf` at `at`.
+fn patch_i32le_host(allocator: *mut mem::Allocator, buf: *mut Array[u8], at: int, value: int) {
+    let mut encoded = bytes::Sink.with_cap(mut allocator, 4)
+    mut encoded.put_i32(value)
+    for offset in 0..4 {
+        set buf[at + offset] = encoded.bytes[offset]
+    }
+}
+
+// Writes a little-endian i64 into `buf` at `at`.
+fn patch_i64le_host(allocator: *mut mem::Allocator, buf: *mut Array[u8], at: int, value: int) {
+    let mut encoded = bytes::Sink.with_cap(mut allocator, 8)
+    mut encoded.put_i64(value)
+    for offset in 0..8 {
+        set buf[at + offset] = encoded.bytes[offset]
+    }
+}
+
+// Host saves reject older versions (v10), truncation across world/facts/fight, corrupt huge ticks (no rewind tick+1
+// overflow), opposing-side past steering marks, and overlapping same-side multi-seat steering history at load.
+#alloc fn test_host_save_rejects_older_version_truncation_and_overlapping_steers() {
+    let mut arena     = #alloc mem::Arena.create(64 * mem::MB)
+    let mut allocator = mut arena.allocator()
+    let net       = fixture::shipped_net(&mut allocator)
+    let hosting   = content::Hosting.load(&mut allocator, "core/net/testdata", "core/net/testdata/battle", "tiny") orelse panic("tiny hosting refused")
+    let digest    = content::agreed_digest(&net, &hosting.battle)
+    let seat_defs = [content::Seat(formation = 0, member = 0), content::Seat(formation = 2, member = 0)]
+
+    let staged_setup = {
+        let mut built = room::Room.open(&mut allocator, &hosting.battle, &net, seat_defs.slice(0, seat_defs.len()), seated = true)
+        set built.w.formations[2].seat      = 1
+        set built.w.formations[2].commander = 1
+        hold_all_apart(&mut built)
+        // Hand over an east soldier so seat 1 has 2 steering marks: [(0, east_body), (takeover_tick, east_soldier)].
+        let west_av                   = built.avatar(0)
+        let east_orig                 = built.avatar(1)
+        set built.w.health[east_orig] = 0.0
+        for _ in 0..built.w.tuning.take_over_ticks + 1 {
+            room::advance(&mut built, none)
+        }
+        struct(room = built, west_avatar = west_av, east_body = east_orig)
+    }
+    let staged      = staged_setup.room
+    let west_avatar = staged_setup.west_avatar
+    let east_body   = staged_setup.east_body
+    let seats       = seating::Seating.open(&mut allocator, staged.seats())
+    let saved       = encode(&mut allocator, &staged, &seats, digest)
+
+    // 1) Older format version (10) refused loudly.
+    let mut old_ver = Array[u8].from(&mut allocator, saved.slice(0, saved.len()))
+    set old_ver[4] -= 1
+    let mut target       = room::Room.open(&mut allocator, &hosting.battle, &net, seat_defs.slice(0, seat_defs.len()), seated = true)
+    let mut target_seats = seating::Seating.open(&mut allocator, target.seats())
+    let old_err = {
+        let mut msg = ""
+        restore(&mut allocator, &mut target, &mut target_seats, old_ver.slice(0, old_ver.len()), digest, header::Under.SameContent) orelse err {
+            set msg = fmt(&mut allocator, "${err}")
+        }
+        msg
+    }
+    assert(old_err.contains("format version") and old_err.contains("version 10"), "v10 host save refused with version reason")
+
+    // 2) Truncation across the facts and fight tail refused loudly as Truncated.
+    let facts_at = header::BYTES + battle::world_encoded_bytes(&staged.w) - battle::facts_encoded_bytes(&staged.w.facts)
+    for cut in [facts_at + 2, saved.len() - 60, saved.len() - 20, saved.len() - 1] {
+        let mut cut_room  = room::Room.open(&mut allocator, &hosting.battle, &net, seat_defs.slice(0, seat_defs.len()), seated = true)
+        let mut cut_seats = seating::Seating.open(&mut allocator, cut_room.seats())
+        let err_msg = {
+            let mut msg = ""
+            restore(&mut allocator, &mut cut_room, &mut cut_seats, saved.slice(0, cut), digest, header::Under.SameContent) orelse err {
+                set msg = fmt(&mut allocator, "${err}")
+            }
+            msg
+        }
+        assert(err_msg.contains("ends early"), "truncated host save at ${cut} refused as Truncated")
+    }
+
+    // 3) Corrupt huge ticks (above TICK_MOST / NUMBER_MOST / i64 max) are refused as Corrupt without overflowing rewind::get.
+    for bad_tick in [bytes::TICK_MOST + 1, bytes::NUMBER_MOST + 1, 0x7fffffffffffffff] {
+        let patched = {
+            let mut copy = Array[u8].from(&mut allocator, saved.slice(0, saved.len()))
+            patch_i64le_host(&mut allocator, &mut copy, header::BYTES, bad_tick)
+            copy
+        }
+        let mut r_tick = room::Room.open(&mut allocator, &hosting.battle, &net, seat_defs.slice(0, seat_defs.len()), seated = true)
+        let mut s_tick = seating::Seating.open(&mut allocator, r_tick.seats())
+        let tick_err = {
+            let mut msg = ""
+            restore(&mut allocator, &mut r_tick, &mut s_tick, patched.slice(0, patched.len()), digest, header::Under.SameContent) orelse err {
+                set msg = fmt(&mut allocator, "${err}")
+            }
+            msg
+        }
+        assert(tick_err.contains("no battle writes") and tick_err.contains("the tick is"), "corrupt host tick ${bad_tick} refused loudly")
+    }
+
+    // 4) Past steering mark naming an opposing-side agent (patch east seat 1's tick-0 mark to west_avatar) refused as Corrupt.
+    // Tail of saved bytes: seating (4 + 2*8 = 20 bytes), then end of seat 1: told(4), strikes(4), verdicts(4), pending(4), steers[1](8), steers[0](8), steers_count(4).
+    let seat1_steer0_agent_at = saved.len() - 20 - 16 - 8 - 4
+    assert(int(bin::i32le(saved.slice(0, saved.len()), seat1_steer0_agent_at)) == east_body, "located seat 1 initial steer agent")
+    let wrong_side = {
+        let mut copy = Array[u8].from(&mut allocator, saved.slice(0, saved.len()))
+        patch_i32le_host(&mut allocator, &mut copy, seat1_steer0_agent_at, west_avatar)
+        copy
+    }
+    let mut r_side = room::Room.open(&mut allocator, &hosting.battle, &net, seat_defs.slice(0, seat_defs.len()), seated = true)
+    let mut s_side = seating::Seating.open(&mut allocator, r_side.seats())
+    let side_err = {
+        let mut msg = ""
+        restore(&mut allocator, &mut r_side, &mut s_side, wrong_side.slice(0, wrong_side.len()), digest, header::Under.SameContent) orelse err {
+            set msg = fmt(&mut allocator, "${err}")
+        }
+        msg
+    }
+    assert(side_err.contains("another side"), "opposing-side past steer mark refused as Corrupt")
+
+    // 5) Overlapping steering history across two same-side seats (patch west seat 1's tick-0 mark to west seat 0's avatar) refused as Corrupt.
+    let same_side_defs  = [content::Seat(formation = 0, member = 0), content::Seat(formation = 1, member = 0)]
+    let same_side_setup = {
+        let mut built = room::Room.open(&mut allocator, &hosting.battle, &net, same_side_defs.slice(0, same_side_defs.len()), seated = true)
+        set built.w.formations[1].seat      = 1
+        set built.w.formations[1].commander = 1
+        hold_all_apart(&mut built)
+        let first_av                  = built.avatar(0)
+        let second_av                 = built.avatar(1)
+        set built.w.health[second_av] = 0.0
+        for _ in 0..built.w.tuning.take_over_ticks + 1 {
+            room::advance(&mut built, none)
+        }
+        struct(room = built, first = first_av, second = second_av)
+    }
+    let same_staged = same_side_setup.room
+    let same_seats  = seating::Seating.open(&mut allocator, same_staged.seats())
+    let same_saved  = encode(&mut allocator, &same_staged, &same_seats, digest)
+    let same_s1_at  = same_saved.len() - 20 - 16 - 8 - 4
+    assert(int(bin::i32le(same_saved.slice(0, same_saved.len()), same_s1_at)) == same_side_setup.second, "located same-side seat 1 initial steer agent")
+    let overlap = {
+        let mut copy = Array[u8].from(&mut allocator, same_saved.slice(0, same_saved.len()))
+        patch_i32le_host(&mut allocator, &mut copy, same_s1_at, same_side_setup.first)
+        copy
+    }
+    let mut r_ov = room::Room.open(&mut allocator, &hosting.battle, &net, same_side_defs.slice(0, same_side_defs.len()), seated = true)
+    let mut s_ov = seating::Seating.open(&mut allocator, r_ov.seats())
+    let ov_err = {
+        let mut msg = ""
+        restore(&mut allocator, &mut r_ov, &mut s_ov, overlap.slice(0, overlap.len()), digest, header::Under.SameContent) orelse err {
+            set msg = fmt(&mut allocator, "${err}")
+        }
+        msg
+    }
+    assert(ov_err.contains("same agent at the same tick"), "overlapping same-side multi-seat steer history refused as Corrupt")
+}
+
+fn setup_coop_clash(allocator: *mut mem::Allocator, net: *content::Net, hosting: *content::Hosting) -> room::Room {
+    let mut r = room::Room.open(mut allocator, &hosting.battle, net, hosting.seats.slice(0, hosting.seats.len()), seated = true)
+    let enemy_zero = r.w.formations.index_of_where({ form =>
+        form.side != r.w.formations[0].side
+    }) orelse panic("no enemy formation")
+    let enemy_one = enemy_zero + 1
+    for pair in 0..2 {
+        let friendly = pair
+        let enemy    = if pair == 0 then enemy_zero else enemy_one
+        for agent in 0..r.w.count {
+            if r.w.formation[agent] == enemy {
+                let offset_x     = r.w.x[agent] - r.w.formations[enemy].x
+                let offset_y     = r.w.y[agent] - r.w.formations[enemy].y
+                set r.w.x[agent] = r.w.formations[friendly].x + 1.4 + offset_x
+                set r.w.y[agent] = r.w.formations[friendly].y + offset_y
+            }
+        }
+        set r.w.formations[enemy].x = r.w.formations[friendly].x + 1.4
+        set r.w.formations[enemy].y = r.w.formations[friendly].y
+    }
+    set r.w.health[r.avatar(7)] = 0.0
+    return r
+}
+
+// Saving mid-clash on 1 thread and resuming on both 1 thread and 4 threads agrees bit-for-bit on world digest,
+// facts digest, conservation, player/deferred/truncated samples, and final save bytes against uninterrupted runs.
+#alloc fn test_host_save_resume_worker_parity_one_vs_four_threads() {
+    let mut arena     = #alloc mem::Arena.create(512 * mem::MB)
+    let mut allocator = mut arena.allocator()
+    let net     = fixture::shipped_net(&mut allocator)
+    let hosting = content::Hosting.load(&mut allocator, "content/net", "content/battle", "coop") orelse panic("coop hosting refused")
+    let digest  = content::agreed_digest(&net, &hosting.battle)
+
+    let mut whole_1 = setup_coop_clash(&mut allocator, &net, &hosting)
+    let mut whole_4 = setup_coop_clash(&mut allocator, &net, &hosting)
+    let seats_1 = {
+        let mut opened = seating::Seating.open(&mut allocator, whole_1.seats())
+        for seat in 0..opened.places.len() {
+            set opened.places[seat].key = u64(0x9000 + seat)
+        }
+        opened
+    }
+    let seats_4 = {
+        let mut opened = seating::Seating.open(&mut allocator, whole_4.seats())
+        for seat in 0..opened.places.len() {
+            set opened.places[seat].key = u64(0x9000 + seat)
+        }
+        opened
+    }
+
+    let save_at   = 60
+    let after     = max(60, whole_1.w.tuning.take_over_ticks - save_at + 10)
+    let shared_w4 = runner::Shared()
+    let own pool_w4    = #alloc runner::Runner.start(&mut allocator, 3, &mut whole_4.w, &shared_w4)
+    let mut taken      = Array[room::Taken].with_cap(&mut allocator, 2)
+    let mut event_id   = 1
+    let mut next_swing = 0
+
+    for tick in 0..save_at {
+        let avatar = whole_1.avatar(0)
+        if tick >= next_swing and whole_1.w.health[avatar] > 0.0 and sim::foe_ahead(&whole_1.w, avatar) >= 0 {
+            let face   = sim::face_at_foe(&whole_1.w, avatar)
+            let events = [
+                uplink::Event(id = event_id, kind = uplink::EventKind.Cock, aim = 0, stamp = whole_1.w.tick, face = 0, x_steps = 0, y_steps = 0),
+                uplink::Event(id = event_id + 1, kind = uplink::EventKind.Blow, aim = 0, stamp = whole_1.w.tick, face = face, x_steps = wire::to_steps(whole_1.w.x[avatar], net.wire.position_steps_per_m), y_steps = wire::to_steps(whole_1.w.y[avatar], net.wire.position_steps_per_m)),
+            ]
+            set event_id += 2
+            set next_swing = tick + whole_1.w.units[int(whole_1.w.kind[avatar])].cooldown_ticks + 2
+            let cmd        = fight_command(&mut allocator, events.slice(0, events.len()))
+            mut taken.clear()
+            room::admit(&mut whole_1, 0, &cmd, &mut allocator, &net, &mut taken)
+            mut taken.clear()
+            room::admit(&mut whole_4, 0, &cmd, &mut allocator, &net, &mut taken)
+        }
+        let steer_1 = room::Local(seat = 0, steer = predict::Steer(x = 0, y = 0, face = sim::face_at_foe(&whole_1.w, whole_1.avatar(0))))
+        let steer_4 = room::Local(seat = 0, steer = predict::Steer(x = 0, y = 0, face = sim::face_at_foe(&whole_4.w, whole_4.avatar(0))))
+        room::advance(&mut whole_1, some(steer_1))
+        room::advance_by(&mut whole_4, some(steer_4), { _ => mut pool_w4.tick({ _ => }) })
+    }
+
+    let saved = encode(&mut allocator, &whole_1, &seats_1, digest)
+    assert(saved.len() == encoded_bytes(&whole_1, &seats_1), "coop host save exact length")
+
+    let resumed_pair_1 = {
+        let mut room_loaded  = room::Room.open(&mut allocator, &hosting.battle, &net, hosting.seats.slice(0, hosting.seats.len()), seated = true)
+        let mut seats_loaded = seating::Seating.open(&mut allocator, room_loaded.seats())
+        restore(&mut allocator, &mut room_loaded, &mut seats_loaded, saved.slice(0, saved.len()), digest, header::Under.SameContent) orelse err {
+            runner::stop(own pool_w4)
+            panic("coop 1t restore failed: ${err}")
+        }
+        struct(room = room_loaded, seats = seats_loaded)
+    }
+    let mut resumed_1 = resumed_pair_1.room
+    let resumed_seats_1 = resumed_pair_1.seats
+    let resumed_pair_4  = {
+        let mut room_loaded  = room::Room.open(&mut allocator, &hosting.battle, &net, hosting.seats.slice(0, hosting.seats.len()), seated = true)
+        let mut seats_loaded = seating::Seating.open(&mut allocator, room_loaded.seats())
+        restore(&mut allocator, &mut room_loaded, &mut seats_loaded, saved.slice(0, saved.len()), digest, header::Under.SameContent) orelse err {
+            runner::stop(own pool_w4)
+            panic("coop 4t restore failed: ${err}")
+        }
+        struct(room = room_loaded, seats = seats_loaded)
+    }
+    let mut resumed_4 = resumed_pair_4.room
+    let resumed_seats_4 = resumed_pair_4.seats
+
+    let shared_r4 = runner::Shared()
+    let own pool_r4      = #alloc runner::Runner.start(&mut allocator, 3, &mut resumed_4.w, &shared_r4)
+    let mut agreed       = true
+    let mut facts_agreed = true
+    for step in 0..after {
+        let tick   = save_at + step
+        let avatar = whole_1.avatar(0)
+        if tick >= next_swing and whole_1.w.health[avatar] > 0.0 and sim::foe_ahead(&whole_1.w, avatar) >= 0 {
+            let face   = sim::face_at_foe(&whole_1.w, avatar)
+            let events = [
+                uplink::Event(id = event_id, kind = uplink::EventKind.Cock, aim = 0, stamp = whole_1.w.tick, face = 0, x_steps = 0, y_steps = 0),
+                uplink::Event(id = event_id + 1, kind = uplink::EventKind.Blow, aim = 0, stamp = whole_1.w.tick, face = face, x_steps = wire::to_steps(whole_1.w.x[avatar], net.wire.position_steps_per_m), y_steps = wire::to_steps(whole_1.w.y[avatar], net.wire.position_steps_per_m)),
+            ]
+            set event_id += 2
+            set next_swing = tick + whole_1.w.units[int(whole_1.w.kind[avatar])].cooldown_ticks + 2
+            let cmd        = fight_command(&mut allocator, events.slice(0, events.len()))
+            mut taken.clear()
+            room::admit(&mut whole_1, 0, &cmd, &mut allocator, &net, &mut taken)
+            mut taken.clear()
+            room::admit(&mut whole_4, 0, &cmd, &mut allocator, &net, &mut taken)
+            mut taken.clear()
+            room::admit(&mut resumed_1, 0, &cmd, &mut allocator, &net, &mut taken)
+            mut taken.clear()
+            room::admit(&mut resumed_4, 0, &cmd, &mut allocator, &net, &mut taken)
+        }
+        let s_w1 = room::Local(seat = 0, steer = predict::Steer(x = 0, y = 0, face = sim::face_at_foe(&whole_1.w, whole_1.avatar(0))))
+        let s_w4 = room::Local(seat = 0, steer = predict::Steer(x = 0, y = 0, face = sim::face_at_foe(&whole_4.w, whole_4.avatar(0))))
+        let s_r1 = room::Local(seat = 0, steer = predict::Steer(x = 0, y = 0, face = sim::face_at_foe(&resumed_1.w, resumed_1.avatar(0))))
+        let s_r4 = room::Local(seat = 0, steer = predict::Steer(x = 0, y = 0, face = sim::face_at_foe(&resumed_4.w, resumed_4.avatar(0))))
+        room::advance(&mut whole_1, some(s_w1))
+        room::advance_by(&mut whole_4, some(s_w4), { _ => mut pool_w4.tick({ _ => }) })
+        room::advance(&mut resumed_1, some(s_r1))
+        room::advance_by(&mut resumed_4, some(s_r4), { _ => mut pool_r4.tick({ _ => }) })
+
+        let world_hash   = world::digest(&whole_1.w)
+        let facts_hash   = facts::digest(&whole_1.w.facts)
+        set agreed       = agreed and (world::digest(&whole_4.w) == world_hash) and (world::digest(&resumed_1.w) == world_hash) and (world::digest(&resumed_4.w) == world_hash)
+        set facts_agreed = facts_agreed and (facts::digest(&whole_4.w.facts) == facts_hash) and (facts::digest(&resumed_1.w.facts) == facts_hash) and (facts::digest(&resumed_4.w.facts) == facts_hash)
+    }
+    runner::stop(own pool_r4)
+    runner::stop(own pool_w4)
+    let ended = struct(whole_1 = whole_1, whole_4 = whole_4, resumed_1 = resumed_1, resumed_4 = resumed_4, agreed = agreed, facts_agreed = facts_agreed)
+    assert(ended.agreed, "world digest agrees across 1t/4t uninterrupted and 1t/4t resumed")
+    assert(ended.facts_agreed, "facts digest agrees across 1t/4t uninterrupted and 1t/4t resumed")
+    assert_host_conservation(&ended.resumed_4.w.facts, "coop 4t resumed")
+    let mut player_samples   = 0
+    let mut deferred_samples = 0
+    for agent in 0..ended.resumed_4.w.count {
+        for sample in facts::samples_of(&ended.resumed_4.w.facts, agent) {
+            if facts::is_player_controlled(&sample) {
+                set player_samples += 1
+            }
+            if facts::is_deferred(&sample) {
+                set deferred_samples += 1
+            }
+        }
+    }
+    assert(player_samples > 0 and deferred_samples > 0, "worker parity save/resume covered player-controlled and deferred samples")
+
+    let end_w1 = encode(&mut allocator, &ended.whole_1, &seats_1, digest)
+    let end_w4 = encode(&mut allocator, &ended.whole_4, &seats_4, digest)
+    let end_r1 = encode(&mut allocator, &ended.resumed_1, &resumed_seats_1, digest)
+    let end_r4 = encode(&mut allocator, &ended.resumed_4, &resumed_seats_4, digest)
+    assert(end_w1.slice(0, end_w1.len()).equal(end_w4.slice(0, end_w4.len())), "1t and 4t uninterrupted end in same save bytes")
+    assert(end_w1.slice(0, end_w1.len()).equal(end_r1.slice(0, end_r1.len())), "1t resumed ends in same save bytes as uninterrupted")
+    assert(end_w1.slice(0, end_w1.len()).equal(end_r4.slice(0, end_r4.len())), "4t resumed ends in same save bytes as uninterrupted")
+}
+
+fn stance_command(allocator: *mut mem::Allocator, number: int, watching: bool) -> uplink::Command {
+    let mut cmd = empty_command(mut allocator)
+    set cmd.stance = uplink::Stance(number = number, watching = watching)
+    return cmd
+}
+
+// Rapid per-tick handovers under accepted content (take_over_ticks = 0, 60 Hz, 2000 ms hold and rewind) accumulate
+// more than 64 steering marks without losing an active pending strike or a >64-tick rewound blow's defender seat,
+// both uninterrupted and across host save/resume.
+#alloc fn test_host_save_resume_rapid_handovers_over_long_hold_and_rewind_windows() {
+    let mut arena     = #alloc mem::Arena.create(128 * mem::MB)
+    let mut allocator = mut arena.allocator()
+    let net = {
+        let mut built = fixture::shipped_net(&mut allocator)
+        set built.melee.hold_ms   = 2000
+        set built.melee.rewind_ms = 2000
+        set built.digest          = built.digest ^ u64(0x11111111)
+        built
+    }
+    let hosting = {
+        let mut loaded = content::Hosting.load(&mut allocator, "core/net/testdata", "core/net/testdata/battle", "tiny") orelse panic("tiny hosting refused")
+        set loaded.battle.tuning.tick_hz         = 60
+        set loaded.battle.tuning.take_over_ticks = 0
+        loaded
+    }
+    let digest    = content::agreed_digest(&net, &hosting.battle)
+    let seat_defs = [content::Seat(formation = 0, member = 0), content::Seat(formation = 2, member = 0)]
+
+    let mut whole = room::Room.open(&mut allocator, &hosting.battle, &net, seat_defs.slice(0, seat_defs.len()), seated = true)
+    let seats = {
+        let mut opened = seating::Seating.open(&mut allocator, whole.seats())
+        set opened.places[0].key = u64(0x5001)
+        set opened.places[1].key = u64(0x5002)
+        opened
+    }
+    set whole.w.formations[2].seat      = 1
+    set whole.w.formations[2].commander = 1
+    hold_all_apart(&mut whole)
+    set whole.w.melee.read_steps = 0
+
+    let west_seat = 0
+    let east_seat = 1
+    let west_body = whole.avatar(west_seat)
+    let east_body = whole.avatar(east_seat)
+    let mut taken = Array[room::Taken].with_cap(&mut allocator, 2)
+
+    // Fell both bodies; with take_over_ticks == 0, both seats immediately take over standing soldiers.
+    set whole.w.health[west_body] = 0.0
+    set whole.w.health[east_body] = 0.0
+    room::advance(&mut whole, none)
+    let west_soldier = whole.avatar(west_seat)
+    let east_soldier = whole.avatar(east_seat)
+    let east_striker = {
+        let mut found = -1
+        for agent in 0..whole.w.count {
+            if whole.w.side[agent] == whole.w.side[east_body] and agent != east_body and agent != east_soldier {
+                set found = agent
+                break
+            }
+        }
+        found
+    }
+    assert(west_soldier != west_body and east_soldier != east_body and east_striker >= 0, "both seats took over soldiers")
+
+    // Establish clean history for a future rewound blow from `west_soldier` onto `east_soldier`.
+    for _ in 0..whole.w.melee.wind_up_ticks + 2 {
+        set whole.w.x[west_soldier]      = 15.0
+        set whole.w.y[west_soldier]      = 12.0
+        set whole.w.vel_x[west_soldier]  = 0.0
+        set whole.w.vel_y[west_soldier]  = 0.0
+        set whole.w.health[west_soldier] = 1000.0
+        set whole.w.guard[west_soldier]  = -1
+        set whole.w.x[east_soldier]      = 15.8
+        set whole.w.y[east_soldier]      = 12.0
+        set whole.w.vel_x[east_soldier]  = 0.0
+        set whole.w.vel_y[east_soldier]  = 0.0
+        set whole.w.health[east_soldier] = 1000.0
+        set whole.w.guard[east_soldier]  = -1
+        room::advance(&mut whole, none)
+    }
+
+    // Queue a deferred strike from `east_striker` onto `west_soldier` at `land_tick` while both seats steer their soldiers.
+    set whole.w.x[east_striker]        = 15.0
+    set whole.w.y[east_striker]        = 11.2
+    set whole.w.face_x[east_striker]   = 0.0
+    set whole.w.face_y[east_striker]   = 1.0
+    set whole.w.arc_x[east_striker]    = 0.0
+    set whole.w.arc_y[east_striker]    = 1.0
+    set whole.w.target[east_striker]   = west_soldier
+    set whole.w.wind[east_striker]     = 1
+    set whole.w.swing[east_striker]    = 0
+    set whole.w.cooldown[east_striker] = 1000
+    room::advance(&mut whole, none)
+    let land_tick      = whole.w.tick
+    let west_x_at_land = whole.w.x[west_soldier]
+    let west_y_at_land = whole.w.y[west_soldier]
+    let press_tick     = land_tick - whole.w.melee.wind_up_ticks
+    assert(whole.judge.in_flight() == 1, "deferred strike queued on west_soldier")
+
+    // Move fighters apart and alternate release/takeover EVERY tick for 80 ticks (> old 64 steer cap) on BOTH seats!
+    // End on an even count (80) so both seats steer their soldiers again (ready for west_soldier's rewound blow).
+    let mut stance_num = 1
+    let mut switches   = 0
+    for step in 0..80 {
+        let watch = (step % 2) == 0
+        let prev  = whole.avatar(west_seat)
+        let cmd   = stance_command(&mut allocator, stance_num, watch)
+        set stance_num += 1
+        mut taken.clear()
+        room::admit(&mut whole, west_seat, &cmd, &mut allocator, &net, &mut taken)
+        mut taken.clear()
+        room::admit(&mut whole, east_seat, &cmd, &mut allocator, &net, &mut taken)
+        set whole.w.x[west_soldier]        = 4.0
+        set whole.w.y[west_soldier]        = 4.0
+        set whole.w.x[east_soldier]        = whole.w.width - 4.0
+        set whole.w.y[east_soldier]        = 24.0
+        set whole.w.x[east_striker]        = whole.w.width - 4.0
+        set whole.w.y[east_striker]        = 4.0
+        set whole.w.wind[west_soldier]     = 0
+        set whole.w.wind[east_soldier]     = 0
+        set whole.w.wind[east_striker]     = 0
+        set whole.w.cooldown[west_soldier] = 1000
+        set whole.w.cooldown[east_soldier] = 1000
+        set whole.w.cooldown[east_striker] = 1000
+        room::advance(&mut whole, none)
+        if whole.avatar(west_seat) != prev {
+            set switches += 1
+        }
+    }
+    assert(switches == 80, "west seat actually switched steering every tick (80 > 64)")
+    assert(whole.avatar(west_seat) == west_soldier and whole.avatar(east_seat) == east_soldier, "both seats back on soldiers after 80 switches")
+    assert(whole.judge.in_flight() == 1, "deferred strike still waiting past 80 rapid handovers")
+
+    // Save and restore with >80 steer marks and the pending strike still waiting.
+    let saved = encode(&mut allocator, &whole, &seats, digest)
+    assert(saved.len() == encoded_bytes(&whole, &seats), "exact host save bytes with >80 steer marks")
+    let restored_pair = {
+        let mut room_loaded  = room::Room.open(&mut allocator, &hosting.battle, &net, seat_defs.slice(0, seat_defs.len()), seated = true)
+        let mut seats_loaded = seating::Seating.open(&mut allocator, room_loaded.seats())
+        set room_loaded.w.formations[2].seat      = 1
+        set room_loaded.w.formations[2].commander = 1
+        restore(&mut allocator, &mut room_loaded, &mut seats_loaded, saved.slice(0, saved.len()), digest, header::Under.SameContent) orelse err {
+            panic("legitimate save after >64 rapid handovers was refused: ${err}")
+        }
+        struct(room = room_loaded, seats = seats_loaded)
+    }
+    let mut resumed = restored_pair.room
+    let resumed_seats = restored_pair.seats
+
+    // Admit a late rewound blow from `west_soldier` landing at `land_tick` (80 ticks ago, inside 120-tick rewind)
+    // when `east_seat` steered `east_soldier` -> must attribute defender to `east_seat`, NOT Autonomous.
+    let late_events = [
+        uplink::Event(id = 1, kind = uplink::EventKind.Cock, aim = 0, stamp = press_tick, face = 0, x_steps = 0, y_steps = 0),
+        uplink::Event(id = 2, kind = uplink::EventKind.Blow, aim = 0, stamp = press_tick, face = 0, x_steps = wire::to_steps(west_x_at_land, net.wire.position_steps_per_m), y_steps = wire::to_steps(west_y_at_land, net.wire.position_steps_per_m)),
+    ]
+    let blow_cmd = fight_command(&mut allocator, late_events.slice(0, late_events.len()))
+    mut taken.clear()
+    room::admit(&mut whole, west_seat, &blow_cmd, &mut allocator, &net, &mut taken)
+    mut taken.clear()
+    room::admit(&mut resumed, west_seat, &blow_cmd, &mut allocator, &net, &mut taken)
+    room::advance(&mut whole, none)
+    room::advance(&mut resumed, none)
+
+    // Keep flipping handovers past `history.depth` (another 200 ticks) so `forget_steers` runs at capacity and the
+    // deferred strike from `land_tick` resolves at `land_tick + hold_ticks`.
+    for step in 0..200 {
+        let watch = (step % 2) == 0
+        let cmd   = stance_command(&mut allocator, stance_num, watch)
+        set stance_num += 1
+        mut taken.clear()
+        room::admit(&mut whole, west_seat, &cmd, &mut allocator, &net, &mut taken)
+        mut taken.clear()
+        room::admit(&mut resumed, west_seat, &cmd, &mut allocator, &net, &mut taken)
+        set whole.w.x[west_soldier]          = 4.0
+        set whole.w.y[west_soldier]          = 4.0
+        set whole.w.x[east_soldier]          = whole.w.width - 4.0
+        set whole.w.y[east_soldier]          = 24.0
+        set whole.w.x[east_striker]          = whole.w.width - 4.0
+        set whole.w.y[east_striker]          = 4.0
+        set whole.w.wind[west_soldier]       = 0
+        set whole.w.wind[east_soldier]       = 0
+        set whole.w.wind[east_striker]       = 0
+        set whole.w.cooldown[west_soldier]   = 1000
+        set whole.w.cooldown[east_soldier]   = 1000
+        set whole.w.cooldown[east_striker]   = 1000
+        set resumed.w.x[west_soldier]        = 4.0
+        set resumed.w.y[west_soldier]        = 4.0
+        set resumed.w.x[east_soldier]        = resumed.w.width - 4.0
+        set resumed.w.y[east_soldier]        = 24.0
+        set resumed.w.x[east_striker]        = resumed.w.width - 4.0
+        set resumed.w.y[east_striker]        = 4.0
+        set resumed.w.wind[west_soldier]     = 0
+        set resumed.w.wind[east_soldier]     = 0
+        set resumed.w.wind[east_striker]     = 0
+        set resumed.w.cooldown[west_soldier] = 1000
+        set resumed.w.cooldown[east_soldier] = 1000
+        set resumed.w.cooldown[east_striker] = 1000
+        room::advance(&mut whole, none)
+        room::advance(&mut resumed, none)
+        assert(world::digest(&resumed.w) == world::digest(&whole.w), "rapid-handover world digest matches")
+        assert(facts::digest(&resumed.w.facts) == facts::digest(&whole.w.facts), "rapid-handover facts digest matches")
+    }
+
+    let whole_end   = whole
+    let resumed_end = resumed
+    assert(resumed_end.judge.in_flight() == 0, "pending strike resolved after hold window")
+    assert(facts::totals_of(&resumed_end.w.facts, west_soldier).blows_landed == 1 and facts::totals_of(&resumed_end.w.facts, west_soldier).blows_received == 1, "west_soldier recorded both rewound hit and deferred strike")
+    let west_samples = facts::samples_of(&resumed_end.w.facts, west_soldier)
+    assert(west_samples.len() == 2, "two samples on west_soldier")
+    // Sample 0: >64-tick rewound blow onto east_soldier must still attribute defender to east_seat.
+    assert(west_samples[0].counterpart == i32(east_soldier) and int(west_samples[0].action_tick) == land_tick, "rewound blow kept action_tick")
+    assert(facts::same_controller(facts::self_controller(&west_samples[0]), facts::Controller.Player(seat = west_seat)), "rewound blow kept attacker seat")
+    assert(facts::same_controller(facts::counterpart_controller(&west_samples[0]), facts::Controller.Player(seat = east_seat)), "rewound blow >64 ticks old kept defender seat across rapid handovers")
+    // Sample 1: deferred strike from east_striker resolved after >80 rapid handovers keeps west_seat.
+    assert(west_samples[1].counterpart == i32(east_striker) and int(west_samples[1].action_tick) == land_tick, "deferred strike kept action_tick")
+    assert(facts::same_controller(facts::self_controller(&west_samples[1]), facts::Controller.Player(seat = west_seat)), "deferred strike kept defender seat")
+    assert_host_conservation(&resumed_end.w.facts, "rapid-handover final")
+
+    let end_whole   = encode(&mut allocator, &whole_end, &seats, digest)
+    let end_resumed = encode(&mut allocator, &resumed_end, &resumed_seats, digest)
+    assert(end_whole.slice(0, end_whole.len()).equal(end_resumed.slice(0, end_resumed.len())), "rapid-handover final host saves match byte for byte")
+}
+
+// Restoring populated battle facts, multi-mark steer history, and an in-flight strike under `EditedContent` works in
+// both directions: deeper-to-shallower trims older steer marks without refusing a valid strike (while still catching
+// corrupt overlap or bad strike victims in the full saved steer history), and shallower-to-deeper preserves all state.
+#alloc fn test_host_save_resume_populated_facts_and_steers_under_edited_content() {
+    let mut arena     = #alloc mem::Arena.create(128 * mem::MB)
+    let mut allocator = mut arena.allocator()
+    let deep_net = {
+        let mut built = fixture::shipped_net(&mut allocator)
+        set built.melee.hold_ms   = 2000
+        set built.melee.rewind_ms = 2000
+        set built.digest          = built.digest ^ u64(0x22222222)
+        built
+    }
+    let shallow_net = {
+        let mut built = fixture::shipped_net(&mut allocator)
+        set built.melee.hold_ms   = 100
+        set built.melee.rewind_ms = 100
+        set built.digest          = built.digest ^ u64(0x33333333)
+        built
+    }
+    let hosting = {
+        let mut loaded = content::Hosting.load(&mut allocator, "core/net/testdata", "core/net/testdata/battle", "tiny") orelse panic("tiny hosting refused")
+        set loaded.battle.tuning.tick_hz         = 60
+        set loaded.battle.tuning.take_over_ticks = 0
+        loaded
+    }
+    let deep_digest    = content::agreed_digest(&deep_net, &hosting.battle)
+    let shallow_digest = content::agreed_digest(&shallow_net, &hosting.battle)
+    assert(deep_digest != shallow_digest, "edited net content changes agreed digest")
+    let seat_defs = [content::Seat(formation = 0, member = 0), content::Seat(formation = 2, member = 0)]
+
+    // 1) Deeper content -> Shallower content under EditedContent.
+    let deep_setup = {
+        let mut built = room::Room.open(&mut allocator, &hosting.battle, &deep_net, seat_defs.slice(0, seat_defs.len()), seated = true)
+        set built.w.formations[2].seat      = 1
+        set built.w.formations[2].commander = 1
+        hold_all_apart(&mut built)
+        set built.w.melee.read_steps = 0
+
+        let west_body = built.avatar(0)
+        let east_body = built.avatar(1)
+        let mut taken = Array[room::Taken].with_cap(&mut allocator, 2)
+
+        // Record an autonomous combat blow before handovers so battle facts are already populated at save time.
+        let west_ally  = 2
+        let east_foe = built.w.side.index_of_where({ side => side != built.w.side[west_body] }) orelse panic("no enemy")
+        let east_other = {
+            let mut found = -1
+            for agent in 0..built.w.count {
+                if built.w.side[agent] == built.w.side[east_body] and agent != east_body and agent != east_foe {
+                    set found = agent
+                    break
+                }
+            }
+            found
+        }
+        set built.w.x[west_ally]        = 12.0
+        set built.w.y[west_ally]        = 10.0
+        set built.w.x[east_other]       = 12.7
+        set built.w.y[east_other]       = 10.0
+        set built.w.health[east_other]  = 1000.0
+        set built.w.guard[east_other]   = -1
+        set built.w.face_x[west_ally]   = 1.0
+        set built.w.face_y[west_ally]   = 0.0
+        set built.w.arc_x[west_ally]    = 1.0
+        set built.w.arc_y[west_ally]    = 0.0
+        set built.w.target[west_ally]   = east_other
+        set built.w.wind[west_ally]     = 1
+        set built.w.swing[west_ally]    = 0
+        set built.w.cooldown[west_ally] = 1000
+        room::advance(&mut built, none)
+        assert(facts::totals_of(&built.w.facts, west_ally).blows_landed == 1, "populated facts before save")
+
+        // Take over a soldier on seat 0, queue a deferred strike at `strike_land`, then run 75 rapid handovers so
+        // `strike_land` falls older than `shallow_net`'s history window (`depth < 35`) and steer count exceeds 64.
+        set built.w.health[west_body] = 0.0
+        room::advance(&mut built, none)
+        let west_soldier = built.avatar(0)
+        assert(west_soldier != west_body, "seat 0 took over soldier")
+        set built.w.x[west_soldier]      = 15.0
+        set built.w.y[west_soldier]      = 15.0
+        set built.w.health[west_soldier] = 1000.0
+        set built.w.x[east_other]        = 15.7
+        set built.w.y[east_other]        = 15.0
+        set built.w.face_x[east_other]   = -1.0
+        set built.w.face_y[east_other]   = 0.0
+        set built.w.arc_x[east_other]    = -1.0
+        set built.w.arc_y[east_other]    = 0.0
+        set built.w.target[east_other]   = west_soldier
+        set built.w.wind[east_other]     = 1
+        set built.w.swing[east_other]    = 0
+        set built.w.cooldown[east_other] = 1000
+        room::advance(&mut built, none)
+        let strike_land = built.w.tick
+        assert(built.judge.in_flight() == 1, "strike queued before rapid handovers")
+
+        let mut stance_num = 1
+        for step in 0..75 {
+            let cmd = stance_command(&mut allocator, stance_num, (step % 2) == 0)
+            set stance_num += 1
+            mut taken.clear()
+            room::admit(&mut built, 0, &cmd, &mut allocator, &deep_net, &mut taken)
+            set built.w.x[west_soldier]      = 4.0
+            set built.w.y[west_soldier]      = 4.0
+            set built.w.x[west_ally]         = 4.0
+            set built.w.y[west_ally]         = 8.0
+            set built.w.x[east_other]        = built.w.width - 4.0
+            set built.w.y[east_other]        = 20.0
+            set built.w.wind[west_soldier]   = 0
+            set built.w.wind[west_ally]      = 0
+            set built.w.wind[east_other]     = 0
+            set built.w.cooldown[east_other] = 1000
+            room::advance(&mut built, none)
+        }
+        assert(built.judge.in_flight() == 1, "strike still pending in deeper content")
+        struct(room = built, west_ally = west_ally, west_soldier = west_soldier, strike_land = strike_land)
+    }
+    let deep         = deep_setup.room
+    let west_ally    = deep_setup.west_ally
+    let west_soldier = deep_setup.west_soldier
+    let strike_land  = deep_setup.strike_land
+    let seats        = {
+        let mut opened = seating::Seating.open(&mut allocator, deep.seats())
+        set opened.places[0].key = u64(0x6001)
+        set opened.places[1].key = u64(0x6002)
+        opened
+    }
+    let deep_saved = encode(&mut allocator, &deep, &seats, deep_digest)
+
+    // SameContent refuses edited net content loudly.
+    let mut refused_same  = room::Room.open(&mut allocator, &hosting.battle, &shallow_net, seat_defs.slice(0, seat_defs.len()), seated = true)
+    let mut refused_seats = seating::Seating.open(&mut allocator, refused_same.seats())
+    set refused_same.w.formations[2].seat      = 1
+    set refused_same.w.formations[2].commander = 1
+    let same_err                               = {
+        let mut msg = ""
+        restore(&mut allocator, &mut refused_same, &mut refused_seats, deep_saved.slice(0, deep_saved.len()), shallow_digest, header::Under.SameContent) orelse err {
+            set msg = fmt(&mut allocator, "${err}")
+        }
+        msg
+    }
+    assert(same_err.contains("other content"), "SameContent refuses edited net settings")
+
+    // EditedContent trims older steers to the shallower history, validates the old strike against full saved steers,
+    // preserves populated battle facts, and resolves the strike cleanly on the next tick.
+    let shallow_loaded = {
+        let restored = {
+            let mut loaded_room  = room::Room.open(&mut allocator, &hosting.battle, &shallow_net, seat_defs.slice(0, seat_defs.len()), seated = true)
+            let mut loaded_seats = seating::Seating.open(&mut allocator, loaded_room.seats())
+            set loaded_room.w.formations[2].seat      = 1
+            set loaded_room.w.formations[2].commander = 1
+            restore(&mut allocator, &mut loaded_room, &mut loaded_seats, deep_saved.slice(0, deep_saved.len()), shallow_digest, header::Under.EditedContent) orelse err {
+                panic("EditedContent deeper->shallower restore failed: ${err}")
+            }
+            struct(room = loaded_room, seats = loaded_seats)
+        }
+        let mut loaded_room = restored.room
+        let loaded_seats = restored.seats
+        assert(facts::digest(&loaded_room.w.facts) == facts::digest(&deep.w.facts), "populated facts preserved under EditedContent deeper->shallower")
+        assert(loaded_room.judge.in_flight() == 1, "pending strike preserved under EditedContent deeper->shallower")
+        let re_encoded = encode(&mut allocator, &loaded_room, &loaded_seats, shallow_digest)
+        assert(re_encoded.len() == encoded_bytes(&loaded_room, &loaded_seats), "re-saved trimmed host matches encoded_bytes")
+        assert(re_encoded.len() < deep_saved.len(), "shallower history trimmed older rewind/steer entries")
+        room::advance(&mut loaded_room, none)
+        struct(room = loaded_room, seats = loaded_seats)
+    }
+    let shallow       = shallow_loaded.room
+    let shallow_seats = shallow_loaded.seats
+    assert(shallow.judge.in_flight() == 0, "aged strike judged immediately under shallower hold_ticks")
+    assert(facts::totals_of(&shallow.w.facts, west_soldier).blows_received == 1, "deferred strike recorded once under shallower EditedContent")
+    let strike_sample = facts::samples_of(&shallow.w.facts, west_soldier)[0]
+    assert(int(strike_sample.action_tick) == strike_land and facts::same_controller(facts::self_controller(&strike_sample), facts::Controller.Player(seat = 0)), "deferred strike kept original action_tick and player seat")
+    assert_host_conservation(&shallow.w.facts, "EditedContent deeper->shallower")
+
+    // Adversarial check 1: corrupt strike on an unsteered ally is still refused under shallower EditedContent.
+    // Tail of `deep_saved`: seating (4 + 2*8 = 20), seat 1 (44 fixed + 8 for 1 steer = 52), then seat 0's tail:
+    // told(4), strike[0](20: attacker, victim, aim, land, victim_player).
+    let seat0_strike_victim_at = deep_saved.len() - 20 - 52 - 4 - 16
+    assert(int(bin::i32le(deep_saved.slice(0, deep_saved.len()), seat0_strike_victim_at)) == west_soldier, "located seat 0 strike victim")
+    let bad_strike = {
+        let mut patched = Array[u8].from(&mut allocator, deep_saved.slice(0, deep_saved.len()))
+        patch_i32le_host(&mut allocator, &mut patched, seat0_strike_victim_at, west_ally)
+        patched
+    }
+    let mut r_bad = room::Room.open(&mut allocator, &hosting.battle, &shallow_net, seat_defs.slice(0, seat_defs.len()), seated = true)
+    let mut s_bad = seating::Seating.open(&mut allocator, r_bad.seats())
+    set r_bad.w.formations[2].seat      = 1
+    set r_bad.w.formations[2].commander = 1
+    let bad_err                         = {
+        let mut msg = ""
+        restore(&mut allocator, &mut r_bad, &mut s_bad, bad_strike.slice(0, bad_strike.len()), shallow_digest, header::Under.EditedContent) orelse err {
+            set msg = fmt(&mut allocator, "${err}")
+        }
+        msg
+    }
+    assert(bad_err.contains("did not steer"), "corrupt strike on unsteered ally still refused under shallower EditedContent")
+
+    // Adversarial check 2: corrupt cross-seat overlap in the trimmed-away older part of same-side steer history is
+    // still refused under shallower EditedContent.
+    let same_side_defs = [content::Seat(formation = 0, member = 0), content::Seat(formation = 1, member = 0)]
+    let pair_setup     = {
+        let mut built = room::Room.open(&mut allocator, &hosting.battle, &deep_net, same_side_defs.slice(0, same_side_defs.len()), seated = true)
+        set built.w.formations[1].seat      = 1
+        set built.w.formations[1].commander = 1
+        hold_all_apart(&mut built)
+        let body_zero                 = built.avatar(0)
+        let body_one                  = built.avatar(1)
+        set built.w.health[body_zero] = 0.0
+        set built.w.health[body_one]  = 0.0
+        room::advance(&mut built, none)
+        // Run 75 ticks with seat 0 flipping every tick and seat 1 staying on its taken-over soldier so tick 0 is older
+        // than `shallow_net`'s history window on seat 0.
+        let mut pair_taken  = Array[room::Taken].with_cap(&mut allocator, 2)
+        let mut pair_stance = 1
+        for step in 0..75 {
+            let cmd = stance_command(&mut allocator, pair_stance, (step % 2) == 0)
+            set pair_stance += 1
+            mut pair_taken.clear()
+            room::admit(&mut built, 0, &cmd, &mut allocator, &deep_net, &mut pair_taken)
+            room::advance(&mut built, none)
+        }
+        struct(room = built, s0_body = body_zero, s1_body = body_one)
+    }
+    let deep_pair  = pair_setup.room
+    let s0_body    = pair_setup.s0_body
+    let s1_body    = pair_setup.s1_body
+    let pair_seats = seating::Seating.open(&mut allocator, deep_pair.seats())
+    let pair_saved = encode(&mut allocator, &deep_pair, &pair_seats, deep_digest)
+    // Seat 1 has 2 steer marks: [(0, s1_body), (1, s1_soldier)]. Patch tick-0 agent from `s1_body` to `s0_body` (same side!).
+    let pair_s1_steer0_agent_at = pair_saved.len() - 20 - 16 - 8 - 4
+    assert(int(bin::i32le(pair_saved.slice(0, pair_saved.len()), pair_s1_steer0_agent_at)) == s1_body, "located seat 1 tick-0 steer agent")
+    let pair_overlap = {
+        let mut patched = Array[u8].from(&mut allocator, pair_saved.slice(0, pair_saved.len()))
+        patch_i32le_host(&mut allocator, &mut patched, pair_s1_steer0_agent_at, s0_body)
+        patched
+    }
+    let mut r_pair = room::Room.open(&mut allocator, &hosting.battle, &shallow_net, same_side_defs.slice(0, same_side_defs.len()), seated = true)
+    let mut s_pair = seating::Seating.open(&mut allocator, r_pair.seats())
+    set r_pair.w.formations[1].seat      = 1
+    set r_pair.w.formations[1].commander = 1
+    let pair_ov_err                      = {
+        let mut msg = ""
+        restore(&mut allocator, &mut r_pair, &mut s_pair, pair_overlap.slice(0, pair_overlap.len()), shallow_digest, header::Under.EditedContent) orelse err {
+            set msg = fmt(&mut allocator, "${err}")
+        }
+        msg
+    }
+    assert(pair_ov_err.contains("same agent at the same tick"), "trimmed-away cross-seat overlap still refused under shallower EditedContent")
+
+    // 2) Shallower content -> Deeper content under EditedContent preserves populated facts and steer history.
+    let shallow_saved = encode(&mut allocator, &shallow, &shallow_seats, shallow_digest)
+    let back_to_deep  = {
+        let mut loaded_room  = room::Room.open(&mut allocator, &hosting.battle, &deep_net, seat_defs.slice(0, seat_defs.len()), seated = true)
+        let mut loaded_seats = seating::Seating.open(&mut allocator, loaded_room.seats())
+        set loaded_room.w.formations[2].seat      = 1
+        set loaded_room.w.formations[2].commander = 1
+        restore(&mut allocator, &mut loaded_room, &mut loaded_seats, shallow_saved.slice(0, shallow_saved.len()), deep_digest, header::Under.EditedContent) orelse err {
+            panic("EditedContent shallower->deeper restore failed: ${err}")
+        }
+        struct(room = loaded_room, seats = loaded_seats)
+    }
+    let mut grown = back_to_deep.room
+    assert(facts::digest(&grown.w.facts) == facts::digest(&shallow.w.facts), "populated facts preserved under EditedContent shallower->deeper")
+    room::advance(&mut grown, none)
+    assert_host_conservation(&grown.w.facts, "EditedContent shallower->deeper")
+}
+
+// Host save budgets agree across `net::content` and `save::host`, `net::content::fit` accepts 100,000 agents at
+// shipped net settings while rejecting excessive rewind/hold combinations, worst-case encode and restore fit inside
+// a tight `host::scratch_bytes` arena, and oversized files on disk are refused loudly without overflowing scratch.
+#alloc fn test_host_save_budget_fit_tight_scratch_and_oversized_file_rejection() {
+    let mut arena     = #alloc mem::Arena.create(256 * mem::MB)
+    let mut allocator = mut arena.allocator()
+    let net      = fixture::shipped_net(&mut allocator)
+    let coop     = content::Hosting.load(&mut allocator, "content/net", "content/battle", "coop")                 orelse panic("coop hosting refused")
+    let tiny     = content::Hosting.load(&mut allocator, "core/net/testdata", "core/net/testdata/battle", "tiny") orelse panic("tiny hosting refused")
+    let coop_len = coop.seats.len()
+    let tiny_len = tiny.seats.len()
+
+    // 1) Zero-drift agreement between `content::host_save_worst_bytes`, `host::worst_encoded_bytes`, and `host::max_encoded_bytes`.
+    assert(content::host_save_worst_bytes(&coop.battle, &net, coop_len) == worst_encoded_bytes(&coop.battle, &net, coop_len), "content and host agree on coop worst-case bytes")
+    assert(content::host_save_worst_bytes(&tiny.battle, &net, tiny_len) == worst_encoded_bytes(&tiny.battle, &net, tiny_len), "content and host agree on tiny worst-case bytes")
+    assert(scratch_bytes(&coop.battle, &net, coop_len) < 64 * mem::MB, "ordinary coop battle fits well under 64 MiB host scratch floor")
+
+    // 2) `content::fit` accepts 100,000 agents at shipped net settings (worst-case save ~70.9 MB <= 128 MiB),
+    //    grows `scratch_bytes` past 64 MiB to fit it, and rejects extreme rewind/hold windows exceeding 128 MiB.
+    let huge_battle = {
+        let mut loaded = content::Hosting.load(&mut allocator, "content/net", "content/battle", "crush") orelse panic("crush hosting refused")
+        assert(loaded.battle.scenario.groups.len() == 4, "crush has 4 formations")
+        for mut group in &mut loaded.battle.scenario.groups {
+            set group.count = 25000
+        }
+        loaded.battle
+    }
+    content::fit(&mut allocator, &net, &huge_battle) orelse err {
+        panic("100k agents at shipped net settings should pass fit: ${err}")
+    }
+    let huge_worst = worst_encoded_bytes(&huge_battle, &net, content::PLAYERS_MOST)
+    assert((huge_worst > 64 * mem::MB) and (huge_worst <= content::HOST_SAVE_BYTES_MOST), "100k-agent shipped-net host save is between 64 MiB and 128 MiB")
+    assert(scratch_bytes(&huge_battle, &net, content::PLAYERS_MOST) > huge_worst, "host::scratch_bytes covers 100k-agent worst-case save")
+
+    let extreme_net = {
+        let mut modified = fixture::shipped_net(&mut allocator)
+        set modified.melee.rewind_ms = 2000
+        set modified.melee.hold_ms   = 2000
+        modified
+    }
+    let fit_err = {
+        let mut msg = ""
+        content::fit(&mut allocator, &extreme_net, &huge_battle) orelse err {
+            set msg = fmt(&mut allocator, "${err}")
+        }
+        msg
+    }
+    assert(fit_err.contains("worst-case host save") and fit_err.contains("within"), "extreme 100k-agent + 2000ms rewind/hold refused by content::fit: ${fit_err}")
+
+    // 3) Stage a heavily populated `tiny` host (every agent at DEFAULT_SAMPLE_LIMIT facts, full rewind history filled,
+    //    multi-mark steers, pending strike) and test both `write` and `read` inside a tight `scratch_bytes` arena.
+    let digest = content::agreed_digest(&net, &tiny.battle)
+    let full   = {
+        let mut built = room::Room.open(&mut allocator, &tiny.battle, &net, tiny.seats.slice(0, tiny_len), seated = true)
+        hold_all_apart(&mut built)
+        set built.w.melee.read_steps = 0
+        // Advance past full rewind history depth so `rewind::History` is completely full.
+        let depth = content::melee_history_depth(&net, &tiny.battle)
+        for _ in 0..depth + 2 {
+            room::advance(&mut built, none)
+        }
+        // Populate every single agent (8 west vs 8 east) with DEFAULT_SAMPLE_LIMIT encounters.
+        let first_east = built.w.side.index_of_where({ side => side != built.w.side[0] }) orelse panic("no east side")
+        assert(first_east == 8 and built.w.count == 16, "tiny has 8 agents per side")
+        for pair in 0..first_east {
+            for hit in 0..facts::DEFAULT_SAMPLE_LIMIT {
+                facts::record_blow(&mut built.w.facts, facts::ResolvedBlow(
+                    attacker      = pair,
+                    victim        = first_east + pair,
+                    action_tick   = hit + 1,
+                    decision_tick = hit + 1,
+                    x             = 10.0,
+                    y             = 10.0,
+                    attacker_seat = if pair == built.avatar(0) then 0 else -1,
+                    victim_seat   = -1,
+                    stopped       = false,
+                    fell          = false,
+                ))
+            }
+        }
+        built
+    }
+    let seats = {
+        let mut opened = seating::Seating.open(&mut allocator, full.seats())
+        set opened.places[0].key = u64(0x7777)
+        opened
+    }
+    assert(max_encoded_bytes(&full, &seats) == worst_encoded_bytes(&tiny.battle, &net, tiny_len), "max_encoded_bytes matches worst_encoded_bytes")
+    assert(encoded_bytes(&full, &seats) <= max_encoded_bytes(&full, &seats), "populated host save stays within max_encoded_bytes")
+
+    let base_dir = os::getenv(&mut allocator, "HAS_OUT") orelse panic("HAS_OUT must be set by toolchain/env.sh")
+    let test_dir = fmt(&mut allocator, "${base_dir}/test-host-save-budget")
+    os::make_dir_all(test_dir) orelse panic("could not create test dir under HAS_OUT")
+    let save_path = fmt(&mut allocator, "${test_dir}/full.save")
+
+    let tight_cap = scratch_bytes(&tiny.battle, &net, tiny_len)
+    let mut tight   = #alloc mem::Arena.create(tight_cap, name = "tight host scratch")
+    let mut scratch = mut tight.allocator()
+    write(&mut scratch, save_path, &full, &seats, digest) orelse err {
+        panic("host::write failed inside tight scratch_bytes: ${err}")
+    }
+    assert(tight.usage().peak <= tight_cap, "host::write stayed within scratch_bytes")
+    mut tight.free_all()
+
+    let mut loaded_room  = room::Room.open(&mut allocator, &tiny.battle, &net, tiny.seats.slice(0, tiny_len), seated = true)
+    let mut loaded_seats = seating::Seating.open(&mut allocator, loaded_room.seats())
+    read(&mut scratch, save_path, &mut loaded_room, &mut loaded_seats, digest, header::Under.SameContent) orelse err {
+        panic("host::read failed inside tight scratch_bytes: ${err}")
+    }
+    assert(tight.usage().peak <= tight_cap, "host::read stayed within scratch_bytes")
+    assert(world::digest(&loaded_room.w) == world::digest(&full.w) and facts::digest(&loaded_room.w.facts) == facts::digest(&full.w.facts), "tight-scratch host::read restored world and facts identically")
+    mut tight.free_all()
+
+    // 4) Oversized file (3 MiB > tight_cap ~2.02 MiB) is refused loudly without overflowing tight scratch!
+    let encoded_full = encode(&mut allocator, &full, &seats, digest)
+    let big_size     = 3 * mem::MB
+    assert(big_size > tight_cap, "oversized file exceeds tight host scratch arena")
+    let big_path = fmt(&mut allocator, "${test_dir}/oversized.save")
+    let mut big = Array[u8].with_len(&mut allocator, big_size)
+    for idx in 0..encoded_full.len() {
+        set big[idx] = encoded_full[idx]
+    }
+
+    // Valid host header & counts + huge trailing payload -> Corrupt.
+    os::write_file(big_path, big.slice(0, big.len())) orelse panic("could not write oversized host file")
+    let over_err = {
+        let mut msg = ""
+        read(&mut scratch, big_path, &mut loaded_room, &mut loaded_seats, digest, header::Under.SameContent) orelse err {
+            set msg = fmt(&mut allocator, "${err}")
+        }
+        msg
+    }
+    assert(over_err.contains("no battle writes") and over_err.contains("maximum for this battle"), "oversized host save refused as Corrupt: ${over_err}")
+    mut tight.free_all()
+
+    // Oversized file with older format version -> OtherVersion.
+    set big[4] -= 1
+    os::write_file(big_path, big.slice(0, big.len())) orelse panic("could not write v10 oversized host file")
+    let ver_err = {
+        let mut msg = ""
+        read(&mut scratch, big_path, &mut loaded_room, &mut loaded_seats, digest, header::Under.SameContent) orelse err {
+            set msg = fmt(&mut allocator, "${err}")
+        }
+        msg
+    }
+    assert(ver_err.contains("version 10"), "oversized v10 host file still reports OtherVersion")
+    set big[4] += 1
+    mut tight.free_all()
+
+    // Oversized file with battle save kind -> NotThisBattle ("battle's save").
+    set big[8] = 0
+    os::write_file(big_path, big.slice(0, big.len())) orelse panic("could not write battle-kind oversized host file")
+    let kind_err = {
+        let mut msg = ""
+        read(&mut scratch, big_path, &mut loaded_room, &mut loaded_seats, digest, header::Under.SameContent) orelse err {
+            set msg = fmt(&mut allocator, "${err}")
+        }
+        msg
+    }
+    assert(kind_err.contains("battle's save"), "oversized battle save still reports wrong kind")
+    set big[8] = 1
+    mut tight.free_all()
+
+    // Oversized file from another larger battle -> NotThisBattle ("3200 agents").
+    patch_i32le_host(&mut allocator, &mut big, header::BYTES + 8, 3200)
+    os::write_file(big_path, big.slice(0, big.len())) orelse panic("could not write other-battle oversized host file")
+    let other_err = {
+        let mut msg = ""
+        read(&mut scratch, big_path, &mut loaded_room, &mut loaded_seats, digest, header::Under.SameContent) orelse err {
+            set msg = fmt(&mut allocator, "${err}")
+        }
+        msg
+    }
+    assert(other_err.contains("3200 agents"), "oversized save of larger battle still reports NotThisBattle")
+    patch_i32le_host(&mut allocator, &mut big, header::BYTES + 8, full.w.count)
+    mut tight.free_all()
+
+    // Oversized file with another content digest under SameContent -> OtherContent.
+    set big[12] += 1
+    os::write_file(big_path, big.slice(0, big.len())) orelse panic("could not write other-content oversized host file")
+    let content_err = {
+        let mut msg = ""
+        read(&mut scratch, big_path, &mut loaded_room, &mut loaded_seats, digest, header::Under.SameContent) orelse err {
+            set msg = fmt(&mut allocator, "${err}")
+        }
+        msg
+    }
+    assert(content_err.contains("other content"), "oversized other-content host file still reports OtherContent")
+    mut tight.free_all()
+
+    os::remove_file(save_path) orelse _ {}
+    os::remove_file(big_path)  orelse _ {}
+}
