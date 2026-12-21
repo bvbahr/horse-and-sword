@@ -1,5 +1,5 @@
 ---
-phase: execute
+phase: finalize
 owner:
   - BR
   - Astra
@@ -23,12 +23,13 @@ BR asked for extensions and simplifications. Preserve host authority, shared pla
 
 
 ## Next
-Collect BR’s recollection of what mattered in these mods. Recognition before negotiated command; no game scope decision.
+Close design comparison only; no implementation or milestone decision.
 
 ## Evidence
 <!-- Proof against success_criteria: test runs, commits, measurements. -->
 - Shelf 4b75979, society/borrowed.md and checked borrowed.ask.json. Compared group identity, command terms and negotiation against coop.json, controls and side defeat at 2625861. No playtest run or scope decision.
 - Shelf 821c1f6, society/roll-call.md and checked roll-call.ask.json. crwl retrieved all three Nexus descriptions and change notes. Checked roster numbering and side outcome constraints. No mods run, no playtest claimed.
+- Shelf ecd6fd7 applies BR’s report preference. Separate immediate pleasure from recognition at next muster. Illustrative only. Retain L-3DBIKJORF6OUVE33.
 
 ## Harvest
 <!-- Candidates found along the way. Finalize promotes or drops every unchecked item:
