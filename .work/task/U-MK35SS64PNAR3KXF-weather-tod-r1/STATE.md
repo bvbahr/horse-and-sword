@@ -37,12 +37,13 @@ Out:
 - Mandatory reviewer: `agent-herder` with `openai-codex/gpt-6.3-astra` at `medium` thinking effort for BOTH plan+design AND implementation.
 
 ## Next
-Implement Step 3 (`client/pose.pmr` sparse `Carried.emitters` + outlined `collect_body_emitters` keeping `Part` & 60-byte `Instance` unchanged, plus carried-light motion & LOD-invariance tests in `client/pose_test.pmr`).
+Implement Step 4 (`client/shaders.pmr`, `client/render.pmr`, `client/stage.pmr`, `client/main.pmr`): dynamic atmosphere uniforms, sky cloud/moon/starfield/twilight, LOD-invariant hearth windows, shadow-excluded flame flicker, bounded 24-light ground/block shading, widened texel-snapped `light_matrix`, continuous presentation clock, and CLI overrides.
 
 ## Evidence
 - Initialized `task/weather-tod-r1` (`U-MK35SS64PNAR3KXF`) with `DESIGN.md` and `PLAN.md` (`1816b1f`).
 - Plan & Design Review completed via `agent-herder` (`horse-and-sword.review-design`, gen `01MAB32XMY0HCXXC2W50QJWEKV`, verified `came up on: openai-codex/gpt-6.3-astra`, `--thinking medium`): addressed all 5 Blocking (B1–B5), 10 Important (I1–I10), and 4 Minor (M1–M4) findings in revised `DESIGN.md` and `PLAN.md` (`ba065b8`).
-- Completed Step 2: explicit surfaces (`Flame`, `Lantern`, `Opening`, `WindowHearth`) and optional `Block.light` in `client/bodies.pmr`; migrated building openings/hearth windows and added `iron_brazier`, `lantern_post`, `torchbearer`, `rider_torchbearer`, `horse_torchbearer`, and `campfire_hearth` emitters across all 3 LOD tiers in `content/render/bodies.json`; authored `content/render/atmosphere.json`, `client/atmosphere.pmr`, and `client/atmosphere_test.pmr`. `mise run check` (59 passed, 0 failed) and `reuse lint` (592/592) passed cleanly.
+- Completed Step 2 (`6bdfcc3`): explicit surfaces (`Flame`, `Lantern`, `Opening`, `WindowHearth`) and optional `Block.light` in `client/bodies.pmr`; migrated building openings/hearth windows and added `iron_brazier`, `lantern_post`, `torchbearer`, `rider_torchbearer`, `horse_torchbearer`, and `campfire_hearth` emitters across all 3 LOD tiers in `content/render/bodies.json`; authored `content/render/atmosphere.json`, `client/atmosphere.pmr`, and `client/atmosphere_test.pmr`.
+- Completed Step 3: zero-bloat sparse `Carried.emitters` and outlined `collect_body_emitters` in `client/pose.pmr` keeping `pose::Instance` (60 bytes) and `pose::Part` layout/hot loops unchanged; added `Stub.emitters_most` in `client/stub.pmr`; added motion & LOD-invariance tests in `client/pose_test.pmr`. `mise run check` (60 passed, 0 failed) green.
 
 ## Harvest
 - [ ] backlog: Round 2 Weather & Seasons (Spring, Summer, Autumn, Winter; Clear, Mist, Light/Heavy Rain, Light/Heavy Snow + distant storm lightning) building on Round 1's 5-stage `FrameAtmosphere` boundary.

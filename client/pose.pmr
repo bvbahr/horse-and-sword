@@ -4,6 +4,7 @@
 // holds per block only what the loop needs, and an agent's limbs are turned once for all of their blocks.
 import "std/math32"
 import "std/vecmath"
+import "./atmosphere"
 import "./battle_view"
 import "./bodies"
 import "./faces"
@@ -40,6 +41,7 @@ pub enum Detail { Tiered, Full }
 // What a frame's posing placed.
 pub struct Posed {
     pub blocks:          int,
+    pub emitters:        int,
     pub agents_per_tier: [look::TIERS_MOST]int,
     pub blocks_per_tier: [look::TIERS_MOST]int,
 }
@@ -63,6 +65,14 @@ struct Part {
     idle:      bodies::IdlePart,
 }
 
+// Sparse binding from one block of a form to its light profile and deterministic per-body emitter slot (B3, B4).
+// Stored on `Carried` rather than `Part` so `Part` stride and the plain-part hot loop stay untouched.
+struct EmitterBinding {
+    part_index: int,
+    profile:    int,
+    slot:       u8,
+}
+
 // A body carried by a kind, at one tier: where it rides, its gait, its resolved face/coat pools, and the blocks of its form.
 struct Carried {
     offset:        vecmath::Vec3,
@@ -74,24 +84,32 @@ struct Carried {
     rig:           int,                // which of the poses' rigs moves it, -1 for none
     idle_ref:      idle::ProfileRef,   // which of idle::Idle's profiles moves it at rest
     parts:         Array[Part],
+    emitters:      Array[EmitterBinding],
 }
 
 pub struct Rig {
-    tiers:           int,
-    until_sq:        Array[f32],              // the square of each tier's reach
-    carried:         Array[Array[Carried]],   // by kind * tiers + tier
-    kind_blocks:     Array[int],              // maximum block count across all tiers per kind
-    kind_is_horse:   Array[bool],             // whether a kind carries an equine idle body
-    colours:         int,
-    palettes:        Array[u32],              // RGB bytes, by palette * colours + colour: the sides', then any added
-    pub fights:      poses::Poses,            // how the bodies' limbs move in a fight
-    pub idling:      idle::Idle,
-    pub most_blocks: int,                     // the most blocks one agent takes, at its fullest tier
+    tiers:             int,
+    until_sq:          Array[f32],              // the square of each tier's reach
+    carried:           Array[Array[Carried]],   // by kind * tiers + tier
+    kind_blocks:       Array[int],              // maximum block count across all tiers per kind
+    kind_emitters:     Array[int],              // maximum light emitter count across all tiers per kind
+    kind_is_horse:     Array[bool],             // whether a kind carries an equine idle body
+    colours:           int,
+    palettes:          Array[u32],              // RGB bytes, by palette * colours + colour: the sides', then any added
+    pub fights:        poses::Poses,            // how the bodies' limbs move in a fight
+    pub idling:        idle::Idle,
+    pub most_blocks:   int,                     // the most blocks one agent takes, at its fullest tier
+    pub most_emitters: int,                     // the most light emitters one agent carries across all tiers
 }
 
 // The most blocks an agent of `kind` takes across all detail tiers.
 pub fn blocks_of(rig: *Rig, kind: int) -> int {
     return rig.kind_blocks[kind]
+}
+
+// The most light emitters an agent of `kind` carries across all detail tiers.
+pub fn emitters_of(rig: *Rig, kind: int) -> int {
+    return rig.kind_emitters[kind]
 }
 
 // A frame blocks are placed in: the turn it takes them through, the heading's, or for a limb turned in a fight the
@@ -113,18 +131,28 @@ struct Moved {
 let UNMOVED = Moved(m00 = 1.0, m01 = 0.0, m02 = 0.0, m10 = 0.0, m11 = 1.0, m12 = 0.0, m20 = 0.0, m21 = 0.0, m22 = 1.0, base = vecmath::Vec3(0.0, 0.0, 0.0))
 
 // The rig of `shapes` as `seen` tiers them and `painted` colours them, whose limbs move as `fights` and `idling` say.
-pub fn Rig.build(allocator: *mut mem::Allocator, shapes: *bodies::Bodies, seen: *look::Look, painted: []sides::Side, atlas: *faces::Faces, fights: poses::Poses, idling: idle::Idle) -> Rig {
-    let tiers = seen.tiers.len()
+pub fn Rig.build(allocator: *mut mem::Allocator, shapes: *bodies::Bodies, seen: *look::Look, painted: []sides::Side, atlas: *faces::Faces, fights: poses::Poses, idling: idle::Idle, atmo: ?*atmosphere::Atmosphere) -> Rig {
+    let tiers    = seen.tiers.len()
+    let palettes = {
+        let mut palettes = Array[u32].with_cap(mut allocator, painted.len() * shapes.colours.len())
+        for side in painted {
+            mut palettes.extend_as(mut allocator, side.palette, { colour => rgb_bytes(colour) })
+        }
+        palettes
+    }
+    let until_sq: Array[f32] = seen.tiers.iter().map_into_array(mut allocator, { tier => tier.until_m * tier.until_m })
     let mut carried       = Array[Array[Carried]].with_cap(mut allocator, shapes.kinds.len() * tiers)
     let mut kind_blocks   = Array[int].with_cap(mut allocator, shapes.kinds.len())
+    let mut kind_emitters = Array[int].with_cap(mut allocator, shapes.kinds.len())
     let mut kind_is_horse = Array[bool].with_cap(mut allocator, shapes.kinds.len())
-    let mut most          = 0
     for kind in shapes.kinds {
-        let mut kind_most = 0
-        let mut has_horse = false
+        let mut kind_most          = 0
+        let mut kind_most_emitters = 0
+        let mut has_horse          = false
         for tier in 0..tiers {
             let mut bodies_carried = Array[Carried].with_cap(mut allocator, kind.mounts.len())
             let mut blocks         = 0
+            let mut tier_emitters  = 0
             for mount in kind.mounts {
                 let body      = shapes.bodies[mount.body]
                 let form      = body.forms[tier]
@@ -166,6 +194,24 @@ pub fn Rig.build(allocator: *mut mem::Allocator, shapes: *bodies::Bodies, seen: 
                         idle = block.idle,
                     )
                 })
+                let emitters = {
+                    let count = form.blocks.count_where({ block => block.light != "" })
+                    let mut bound = Array[EmitterBinding].with_cap(mut allocator, count)
+                    if count > 0 {
+                        let cfg = atmo orelse panic("body ${body.id} declares light emitters without atmosphere config")
+                        let mut slot = 0
+                        for part_index, block in form.blocks {
+                            if block.light != "" {
+                                let profile = cfg.profile_named(block.light) orelse {
+                                    panic("body ${body.id} references unknown light profile ${block.light}")
+                                }
+                                mut bound.push(mut allocator, EmitterBinding(part_index = part_index, profile = profile, slot = u8(slot)))
+                                set slot += 1
+                            }
+                        }
+                    }
+                    bound
+                }
                 // a form with no limb blocks, as a far tier's, is posed as if it never fought
                 let rig = if parts.contains_where({ part => part.limb >= 0 }) then rigged else -1
                 // a form with no idle blocks, as a far tier's, pays no idle posing cost
@@ -189,7 +235,8 @@ pub fn Rig.build(allocator: *mut mem::Allocator, shapes: *bodies::Bodies, seen: 
                     Horse => set has_horse = true
                     else  => {}
                 }
-                set blocks += parts.len()
+                set blocks        += parts.len()
+                set tier_emitters += emitters.len()
                 mut bodies_carried.push(mut allocator, Carried(
                     offset        = mount.offset,
                     radians_per_m = if mount.walks then math32::TAU / body.stride_m else 0.0,
@@ -200,34 +247,44 @@ pub fn Rig.build(allocator: *mut mem::Allocator, shapes: *bodies::Bodies, seen: 
                     rig           = rig,
                     idle_ref      = idle_ref,
                     parts         = parts,
+                    emitters      = emitters,
                 ))
             }
-            set kind_most = max(kind_most, blocks)
             mut carried.push(mut allocator, bodies_carried)
+            set kind_most          = max(kind_most, blocks)
+            set kind_most_emitters = max(kind_most_emitters, tier_emitters)
         }
-        mut kind_blocks.push(mut allocator, kind_most)
         mut kind_is_horse.push(mut allocator, has_horse)
-        set most = max(most, kind_most)
+        mut kind_blocks.push(mut allocator, kind_most)
+        mut kind_emitters.push(mut allocator, kind_most_emitters)
     }
-    let palettes = {
-        let mut palettes = Array[u32].with_cap(mut allocator, painted.len() * shapes.colours.len())
-        for side in painted {
-            mut palettes.extend_as(mut allocator, side.palette, { colour => rgb_bytes(colour) })
+    let most = {
+        let mut best = 0
+        for count in kind_blocks {
+            set best = max(best, count)
         }
-        palettes
+        best
     }
-    let until_sq: Array[f32] = seen.tiers.iter().map_into_array(mut allocator, { tier => tier.until_m * tier.until_m })
+    let most_emitters = {
+        let mut best = 0
+        for count in kind_emitters {
+            set best = max(best, count)
+        }
+        best
+    }
     return Rig(
         tiers         = tiers,
         until_sq      = until_sq,
         carried       = carried,
         kind_blocks   = kind_blocks,
+        kind_emitters = kind_emitters,
         kind_is_horse = kind_is_horse,
         colours       = shapes.colours.len(),
         palettes      = palettes,
         fights        = fights,
         idling        = idling,
         most_blocks   = most,
+        most_emitters = most_emitters,
     )
 }
 
@@ -508,10 +565,12 @@ fn apply_cloth_idle(
 
 // Places the blocks of every agent but the `unseen` one into `out` from its start, and says how many it placed in each
 // tier. `tracks` (optional, may be empty) keeps per-agent post-halt settling timestamps for `at_s`.
-// panics: out holds fewer blocks than the agents' fullest-tier total
-pub fn pose(rig: *Rig, agents: []battle_view::AgentView, unseen: ?int, eye: vecmath::Vec3, detail: Detail, ground: *terrain::Terrain, at_s: f32, mut tracks: []mut idle::Track, mut out: []mut Instance) -> Posed {
+// `out_emitters` (optional, may be empty) receives world-space positions and LOD-invariant IDs for light-emitting blocks.
+// panics: out holds fewer blocks than the agents' fullest-tier total, or non-empty out_emitters overflows
+pub fn pose(rig: *Rig, agents: []battle_view::AgentView, unseen: ?int, eye: vecmath::Vec3, detail: Detail, ground: *terrain::Terrain, at_s: f32, mut tracks: []mut idle::Track, mut out: []mut Instance, mut out_emitters: []mut atmosphere::RawEmitter) -> Posed {
     let mut posed = Posed(
         blocks          = 0,
+        emitters        = 0,
         agents_per_tier = [look::TIERS_MOST]int(fill = 0),
         blocks_per_tier = [look::TIERS_MOST]int(fill = 0),
     )
@@ -550,7 +609,8 @@ pub fn pose(rig: *Rig, agents: []battle_view::AgentView, unseen: ?int, eye: vecm
         }
         let mut part_id: u32 = 1
         let mut saddle       = NO_SADDLE
-        for body in rig.carried[(agent.kind * rig.tiers) + tier] {
+        for mount_idx, body in rig.carried[(agent.kind * rig.tiers) + tier] {
+            let body_start  = posed.blocks
             let phase       = agent.travelled_m * body.radians_per_m
             let gait        = min(agent.speed_mps * body.gait_per_mps, 1.0)
             let phase_s     = sin(phase)
@@ -730,11 +790,48 @@ pub fn pose(rig: *Rig, agents: []battle_view::AgentView, unseen: ?int, eye: vecm
                     set part_id      += 1
                 }
             }
+            if (out_emitters.len() > 0) and (body.emitters.len() > 0) {
+                set posed.emitters = collect_body_emitters(
+                    body.emitters,
+                    out,
+                    body_start,
+                    hash,
+                    mount_idx,
+                    mut out_emitters,
+                    posed.emitters,
+                )
+            }
         }
         set posed.agents_per_tier[tier] += 1
         set posed.blocks_per_tier[tier] += posed.blocks - first
     }
     return posed
+}
+
+// Outlined sparse emitter collection: reads already-posed world block centres from `placed` without touching `Part` or the hot loops.
+fn collect_body_emitters(
+    bindings:     []EmitterBinding,
+    placed:       []Instance,
+    body_start:   int,
+    agent_hash:   u64,
+    mount_idx:    int,
+    mut emitters: []mut atmosphere::RawEmitter,
+    count:        int,
+) -> int {
+    let mut next = count
+    for binding in bindings {
+        if next >= emitters.len() {
+            panic("pose: emitter buffer capacity ${emitters.len()} exceeded")
+        }
+        let inst           = placed[body_start + binding.part_index]
+        set emitters[next] = atmosphere::RawEmitter(
+            id      = atmosphere::emitter_id(agent_hash, mount_idx, int(binding.slot)),
+            profile = binding.profile,
+            pos     = vecmath::Vec3(inst.rows[3], inst.rows[7], inst.rows[11]),
+        )
+        set next += 1
+    }
+    return next
 }
 
 // The tier whose reach takes in an agent `agent` from `eye`, or the last.
