@@ -1,0 +1,229 @@
+// Developer-only CLI that runs a fresh hosted battle (default: shipped 5,040-agent co-op with bot-driven seats)
+// through its first actual outcome or bounded tick cap, optionally checks bit-identical world/facts/JSON parity
+// against another worker thread count, and writes a reproducible JSON battle report under $HAS_BUILD.
+import "std/flag"
+import "std/os"
+import "std/time"
+import "../../core/battle/facts"
+import "../../core/battle/world"
+import "../../core/net/content" as net_content
+import "./driver"
+import "./report"
+
+pub error BadOption { flag: Str, must: Str }
+pub error Mismatch  { what: Str }
+pub error Failed = net_content::Refused | os::FsError | BadOption | Mismatch | report::BadOutPath | report::BudgetExceeded
+
+pub #impl(core::fmt) fn format(err: BadOption, w: *mut string::Writer) {
+    mut w.put_str("--")
+    mut w.put_str(err.flag)
+    mut w.put_str(" must ")
+    mut w.put_str(err.must)
+}
+
+pub #impl(core::fmt) fn format(err: Mismatch, w: *mut string::Writer) {
+    mut w.put_str(err.what)
+}
+
+struct Options {
+    content_dir: Str,
+    hosting:     Str,
+    out_path:    Str,
+    max_ticks:   int,
+    threads:     int,
+    against:     int,
+    bot_seed:    u64,
+    compact:     bool,
+}
+
+fn Options.read(allocator: *mut mem::Allocator) -> Options | BadOption | report::BadOutPath {
+    let parsed = {
+        let mut flags = flag::FlagSet(mut allocator, "dev-readout")
+        let content_dir = mut flags.add_str(mut allocator, "content", "content", "the folder of base content")
+        let hosting     = mut flags.add_str(mut allocator, "hosting", "coop", "the hosting under content/net/hosts to run fresh")
+        let out_path    = mut flags.add_str(mut allocator, "out", "", "path to write the JSON report (overrides --out-dir; keep under $HAS_BUILD)")
+        let out_dir     = mut flags.add_str(mut allocator, "out-dir", "", "directory for derived <hosting>.json output when --out is omitted (keep under $HAS_BUILD)")
+        let max_ticks   = mut flags.add_int(mut allocator, "max-ticks", driver::DEFAULT_MAX_TICKS, "maximum ticks to run if undecided")
+        let threads     = mut flags.add_int(mut allocator, "threads", 1, "steering threads, caller included (>= 1)")
+        let against     = mut flags.add_int(mut allocator, "against", 0, "optional second thread count to verify identical digests and JSON bytes (0 to skip)")
+        let bot_seed    = mut flags.add_int(mut allocator, "bot-seed", int(driver::DEFAULT_BOT_SEED), "seed for deterministic bot seat commands (>= 0)")
+        let compact     = mut flags.add_bool(mut allocator, "compact", default = false, usage = "emit compact single-line JSON instead of 2-space indented JSON")
+        mut flags.parse_or_exit(mut allocator, os::args())
+        struct(
+            content_dir = content_dir.get(flags),
+            hosting     = hosting.get(flags),
+            out_path    = out_path.get(flags),
+            out_dir     = out_dir.get(flags),
+            max_ticks   = max_ticks.get(flags),
+            threads     = threads.get(flags),
+            against     = against.get(flags),
+            bot_seed    = bot_seed.get(flags),
+            compact     = compact.get(flags),
+        )
+    }
+
+    let resolved_out = report::resolve_out_path(mut allocator, parsed.out_path, parsed.out_dir, parsed.hosting) orelse return
+    if parsed.max_ticks < 0 {
+        return BadOption(flag = "max-ticks", must = "be >= 0")
+    }
+    if parsed.threads < 1 {
+        return BadOption(flag = "threads", must = "be >= 1")
+    }
+    if parsed.against < 0 {
+        return BadOption(flag = "against", must = "be >= 0")
+    }
+    if parsed.bot_seed < 0 {
+        return BadOption(flag = "bot-seed", must = "be >= 0")
+    }
+    return Options(
+        content_dir = parsed.content_dir,
+        hosting     = parsed.hosting,
+        out_path    = resolved_out,
+        max_ticks   = parsed.max_ticks,
+        threads     = parsed.threads,
+        against     = parsed.against,
+        bot_seed    = u64(parsed.bot_seed),
+        compact     = parsed.compact,
+    )
+}
+
+fn parent_dir(path: Str) -> Str {
+    let slash = path.last_index_of("/") orelse return "."
+    if slash == 0 {
+        return "/"
+    }
+    return path.slice(0, slash)
+}
+
+#alloc fn run_and_encode(
+    sim_arena:    *mut mem::Arena,
+    tick_arena:   *mut mem::Arena,
+    report_arena: *mut mem::Arena,
+    hosting:      *net_content::Hosting,
+    net:          *net_content::Net,
+    config:       *driver::RunConfig,
+    indent:       int,
+) -> struct {
+    json:         Str,
+    ticks:        int,
+    alive:        int,
+    count:        int,
+    world_digest: u64,
+    facts_digest: u64,
+    decided:      bool,
+    winner:       int,
+    handovers:    int,
+    in_flight:    int,
+    truncated:    bool,
+} {
+    mut sim_arena.free_all()
+    mut tick_arena.free_all()
+    mut report_arena.free_all()
+    let mut sim_alloc    = mut sim_arena.allocator()
+    let mut report_alloc = mut report_arena.allocator()
+    let ran  = #alloc driver::RunResult.run_fresh(&mut sim_alloc, mut tick_arena, hosting, net, config)
+    let prov = report::Provenance(
+        hosting      = config.hosting,
+        scenario     = config.scenario,
+        max_ticks    = config.max_ticks,
+        seat_driver  = report::SeatDriver.Bot,
+        bot_seed     = some(config.bot_seed),
+        seat_drivers = [],
+        transitions  = ran.transitions.slice(0, ran.transitions.len()),
+    )
+    let text         = report::encode_json(&mut report_alloc, &ran.host, &hosting.battle, net, &prov, indent)
+    let world_digest = world::digest(&ran.host.w)
+    let facts_digest = facts::digest(&ran.host.w.facts)
+    let mut decided = false
+    let mut winner  = -2
+    if let out = ran.host.outcome {
+        set decided = true
+        set winner  = out.winner
+    }
+    return struct(
+        json         = text,
+        ticks        = ran.host.w.tick,
+        alive        = world::alive(&ran.host.w),
+        count        = ran.host.w.count,
+        world_digest = world_digest,
+        facts_digest = facts_digest,
+        decided      = decided,
+        winner       = winner,
+        handovers    = ran.transitions.len(),
+        in_flight    = ran.host.judge.in_flight(),
+        truncated    = facts::any_truncated(&ran.host.w.facts),
+    )
+}
+
+#alloc fn main() -> Nothing | Failed {
+    let mut setup_arena = #alloc mem::Arena.create(64 * mem::MB, name = "readout-setup")
+    let mut tick_arena  = #alloc mem::Arena.create(16 * mem::MB, name = "readout-tick")
+    let mut setup       = mut setup_arena.allocator()
+
+    let options = Options.read(&mut setup) orelse return
+    let net_dir = fmt(&mut setup, "${options.content_dir}/net")
+    let btl_dir = fmt(&mut setup, "${options.content_dir}/battle")
+
+    let mut load_scratch = mut tick_arena.allocator()
+    let hosting = net_content::Hosting.load_with_scratch(&mut setup, &mut load_scratch, net_dir, btl_dir, options.hosting) orelse return
+    mut tick_arena.free_all()
+    let scenario = hosting.battle_name
+    let net      = net_content::Net.load(&mut setup, net_dir) orelse return
+    net_content::fit(&mut setup, &net, &hosting.battle)       orelse return
+
+    let indent = if options.compact then 0 else 2
+    let plan   = report::plan_arenas(&hosting.battle, &net, facts::DEFAULT_SAMPLE_LIMIT, indent, comparing = options.against > 0) orelse return
+
+    let mut sim_arena    = #alloc mem::Arena.create(plan.sim_bytes, name = "readout-sim")
+    let mut report_arena = #alloc mem::Arena.create(plan.report_bytes, name = "readout-json")
+
+    let first_cfg = driver::RunConfig(
+        hosting   = options.hosting,
+        scenario  = scenario,
+        max_ticks = options.max_ticks,
+        threads   = options.threads,
+        bot_seed  = options.bot_seed,
+        seated    = true,
+    )
+    let started  = time::Instant.now()
+    let primary  = #alloc run_and_encode(&mut sim_arena, &mut tick_arena, &mut report_arena, &hosting, &net, &first_cfg, indent)
+    let first_ms = started.elapsed().ms()
+
+    if options.against > 0 {
+        let mut compare_arena = #alloc mem::Arena.create(plan.report_bytes, name = "readout-compare")
+        let second_cfg = driver::RunConfig(
+            hosting   = options.hosting,
+            scenario  = scenario,
+            max_ticks = options.max_ticks,
+            threads   = options.against,
+            bot_seed  = options.bot_seed,
+            seated    = true,
+        )
+        let started_b = time::Instant.now()
+        let second    = #alloc run_and_encode(&mut sim_arena, &mut tick_arena, &mut compare_arena, &hosting, &net, &second_cfg, indent)
+        let second_ms = started_b.elapsed().ms()
+        if primary.ticks != second.ticks or primary.world_digest != second.world_digest or primary.facts_digest != second.facts_digest or primary.in_flight != second.in_flight {
+            return Mismatch(what = fmt(&mut setup, "readout parity failure between ${options.threads} and ${options.against} threads: ticks ${primary.ticks} vs ${second.ticks}, world ${report::u64_hex(&mut setup, primary.world_digest)} vs ${report::u64_hex(&mut setup, second.world_digest)}, facts ${report::u64_hex(&mut setup, primary.facts_digest)} vs ${report::u64_hex(&mut setup, second.facts_digest)}, in_flight ${primary.in_flight} vs ${second.in_flight}"))
+        }
+        if primary.json != second.json {
+            return Mismatch(what = fmt(&mut setup, "readout JSON bytes differ between ${options.threads} and ${options.against} threads (${primary.json.len()} vs ${second.json.len()} bytes)"))
+        }
+        println("dev-readout: ${options.threads} thread(s) (${Fixed.from(first_ms, 1)} ms) and ${options.against} thread(s) (${Fixed.from(second_ms, 1)} ms) agree bit-for-bit (${primary.json.len()} bytes)")
+    } else {
+        println("dev-readout: ${options.threads} thread(s) completed in ${Fixed.from(first_ms, 1)} ms")
+    }
+
+    os::make_dir_all(parent_dir(options.out_path))          orelse return
+    report::write_json_file(options.out_path, primary.json) orelse return
+
+    let status = if not primary.decided {
+        fmt(&mut setup, "undecided (cap ${options.max_ticks})").as_str()
+    } else if primary.winner < 0 {
+        "draw"
+    } else {
+        fmt(&mut setup, "decided (winner side ${primary.winner}: ${hosting.battle.scenario.side_ids[primary.winner]})").as_str()
+    }
+    println("dev-readout: hosting=${options.hosting} scenario=${scenario} agents=${primary.count} ticks=${primary.ticks} alive=${primary.alive} outcome=${status} handovers=${primary.handovers} in_flight=${primary.in_flight} truncated=${primary.truncated}")
+    println("dev-readout: world=${report::u64_hex(&mut setup, primary.world_digest)} facts=${report::u64_hex(&mut setup, primary.facts_digest)}")
+    println("dev-readout: wrote ${primary.json.len() + 1} bytes to ${options.out_path}")
+}

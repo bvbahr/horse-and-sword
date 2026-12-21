@@ -1,0 +1,404 @@
+// Deterministic bot seat driver and real host runner for developer battle readouts.
+//
+// Runs a FRESH hosted battle through the real host Room (`core/net/room`) and steering runner (`core/battle/runner`),
+// issuing real `uplink::Command` orders, steers, guards and blows for bot-driven seats without modifying any game
+// rules or injecting fake events, kills, or health mutations. Stops on the first tick `room.outcome != none` or when
+// `max_ticks` is reached.
+import "../../core/battle/melee"
+import "../../core/battle/orders"
+import "../../core/battle/runner"
+import "../../core/battle/sim"
+import "../../core/battle/world"
+import "../../core/net/content" as net_content
+import "../../core/net/predict"
+import "../../core/net/room"
+import "../../core/net/session"
+import "../../core/net/uplink"
+import "../../core/net/wire"
+import "./report"
+
+pub let DEFAULT_MAX_TICKS     = 18000
+pub let DEFAULT_BOT_SEED: u64 = 20261220
+
+let FIRST_ORDER_TICK     = 15
+let REORDER_EVERY_TICKS  = 300
+let RESERVE_COMMIT_LOSS  = 0.20
+let RESERVE_COMMIT_TICK  = 1200
+pub let SCREEN_LAG_TICKS = 2
+
+pub struct RunConfig {
+    pub hosting:   Str,
+    pub scenario:  Str,
+    pub max_ticks: int,
+    pub threads:   int,
+    pub bot_seed:  u64,
+    pub seated:    bool,
+}
+
+pub struct RunResult {
+    pub host:        room::Room,
+    pub transitions: Array[report::SeatTransition],
+}
+
+struct SeatOrderGoal {
+    formation: int,
+    reserve:   bool,
+    issued:    bool,
+    goal_x:    f32,
+    goal_y:    f32,
+}
+
+struct BotSeat {
+    seat:             int,
+    side:             int,
+    next_order_id:    int,
+    next_event_id:    int,
+    verdict_ack:      int,
+    guard_aim:        int,
+    next_action_tick: int,
+    formations:       Array[SeatOrderGoal],
+}
+
+struct BotDeck {
+    seed:  u64,
+    steps: int,
+    aims:  int,
+    seats: Array[BotSeat],
+}
+
+fn mix_u64(seed: u64, a: int, b: int) -> u64 {
+    let mut hash = seed ^ 0xcbf29ce484222325
+    for part in [a, b] {
+        set hash = wrapping_mul(hash ^ u64(part), 0x100000001b3)
+        set hash = hash ^ (hash >> 29)
+    }
+    return hash
+}
+
+fn BotDeck.make(allocator: *mut mem::Allocator, host: *room::Room, hosting: *net_content::Hosting, net: *net_content::Net, seed: u64) -> BotDeck {
+    let w     = &host.w
+    let count = host.seats()
+    let mut seats = Array[BotSeat].with_cap(mut allocator, count)
+    for seat in 0..count {
+        let mut owned = Array[SeatOrderGoal].with_cap(mut allocator, 4)
+        for index, group in &hosting.battle.scenario.groups {
+            if group.seat == seat {
+                mut owned.push(mut allocator, SeatOrderGoal(
+                    formation = index,
+                    reserve   = group.reserve,
+                    issued    = false,
+                    goal_x    = group.x,
+                    goal_y    = group.y,
+                ))
+            }
+        }
+        let side = int(w.side[w.players[seat].body])
+        mut seats.push(mut allocator, BotSeat(
+            seat             = seat,
+            side             = side,
+            next_order_id    = 1,
+            next_event_id    = 1,
+            verdict_ack      = 0,
+            guard_aim        = -1,
+            next_action_tick = 1 + (seat % 5),
+            formations       = owned,
+        ))
+    }
+    return BotDeck(seed = seed, steps = net.wire.position_steps_per_m, aims = w.melee.aims.len(), seats = seats)
+}
+
+fn nearest_enemy_formation_index(w: *world::World, side: int, x: f32, y: f32) -> int {
+    let mut best       = -1
+    let mut best_dist2 = 0.0
+    for index, form in &w.formations {
+        if form.side == side or form.alive == 0 {
+            continue
+        }
+        let dx    = form.x - x
+        let dy    = form.y - y
+        let dist2 = dx * dx + dy * dy
+        if best < 0 or dist2 < best_dist2 {
+            set best       = index
+            set best_dist2 = dist2
+        }
+    }
+    return best
+}
+
+fn nearest_enemy_in_range(w: *world::World, agent: int, range: f32) -> int {
+    let x    = w.x[agent]
+    let y    = w.y[agent]
+    let side = w.side[agent]
+    let mut best       = -1
+    let mut best_dist2 = range * range
+    for other in 0..w.count {
+        if w.health[other] <= 0.0 or w.side[other] == side {
+            continue
+        }
+        let dx    = w.x[other] - x
+        let dy    = w.y[other] - y
+        let dist2 = dx * dx + dy * dy
+        if dist2 <= best_dist2 and (best < 0 or dist2 < best_dist2) {
+            set best       = other
+            set best_dist2 = dist2
+        }
+    }
+    return best
+}
+
+fn pick_offered_aim(rules: *melee::Rules, weapon: int, seed_val: int) -> int {
+    let count = rules.aims.len()
+    let start = seed_val % count
+    for step in 0..count {
+        let aim = (start + step) % count
+        if melee::offers(rules, weapon, aim) {
+            return aim
+        }
+    }
+    return 0
+}
+
+fn drive_toward(dx: f32, dy: f32, face: int) -> predict::Steer {
+    let dist = sqrt(dx * dx + dy * dy)
+    if dist < 0.001 {
+        return predict::Steer(x = 0, y = 0, face = face)
+    }
+    let sx = clamp(int(round(dx / dist * 127.0)), -127, 127)
+    let sy = clamp(int(round(dy / dist * 127.0)), -127, 127)
+    return predict::Steer(x = #cast(i8, sx), y = #cast(i8, sy), face = face)
+}
+
+fn bot_steer(w: *world::World, bot: *BotSeat, avatar: int) -> predict::Steer {
+    if w.health[avatar] <= 0.0 {
+        return predict::Steer(x = 0, y = 0, face = 0)
+    }
+    let unit = &w.units[int(w.kind[avatar])]
+    let foe  = nearest_enemy_in_range(w, avatar, w.tuning.acquire_range)
+    if foe >= 0 {
+        let dx   = w.x[foe] - w.x[avatar]
+        let dy   = w.y[foe] - w.y[avatar]
+        let dist = sqrt(dx * dx + dy * dy)
+        let face = melee::face_of(dx, dy)
+        if dist > unit.reach * 0.85 {
+            return drive_toward(dx, dy, face)
+        }
+        return predict::Steer(x = 0, y = 0, face = face)
+    }
+    // Outside melee range: advance alongside own formation front (or toward nearest living enemy formation).
+    let form     = &w.formations[w.formation[avatar]]
+    let target_x = if form.alive > 0 {
+        clamp(form.x + form.dir_x * 2.0, 1.0, w.width - 1.0)
+    } else {
+        let enemy_form = nearest_enemy_formation_index(w, bot.side, w.x[avatar], w.y[avatar])
+        if enemy_form >= 0 then w.formations[enemy_form].x else w.x[avatar]
+    }
+    let target_y = if form.alive > 0 {
+        clamp(form.y + form.dir_y * 2.0, 1.0, w.height - 1.0)
+    } else {
+        let enemy_form = nearest_enemy_formation_index(w, bot.side, w.x[avatar], w.y[avatar])
+        if enemy_form >= 0 then w.formations[enemy_form].y else w.y[avatar]
+    }
+    let dx   = target_x - w.x[avatar]
+    let dy   = target_y - w.y[avatar]
+    let dist = sqrt(dx * dx + dy * dy)
+    let face = if dist > 0.25 then melee::face_of(dx, dy) else sim::face_at_foe(w, avatar)
+    if dist > 0.75 {
+        return drive_toward(dx, dy, face)
+    }
+    return predict::Steer(x = 0, y = 0, face = face)
+}
+
+fn bot_command(deck: *mut BotDeck, allocator: *mut mem::Allocator, host: *room::Room, seat: int, tick: int, side_start: [2]int, side_standing: [2]int) -> uplink::Command {
+    let w      = &host.w
+    let avatar = host.avatar(seat)
+    let mut bot = &mut deck.seats[seat]
+
+    // Deterministic formation orders: initial march forward, periodic redirect onto remaining enemies, and reserve commit.
+    let issued_orders = {
+        let mut built = Array[uplink::Order].with_cap(mut allocator, bot.formations.len())
+        let should_order = tick == FIRST_ORDER_TICK or (tick > FIRST_ORDER_TICK and (tick % REORDER_EVERY_TICKS == 0))
+        if should_order {
+            let lost_share = if side_start[bot.side] > 0 {
+                f64(side_start[bot.side] - side_standing[bot.side]) / f64(side_start[bot.side])
+            } else {
+                0.0
+            }
+            let commit_reserves = lost_share >= RESERVE_COMMIT_LOSS or tick >= RESERVE_COMMIT_TICK
+            for mut entry in &mut bot.formations {
+                let form_idx = entry.formation
+                if w.formations[form_idx].alive == 0 {
+                    continue
+                }
+                if entry.reserve and not commit_reserves {
+                    continue
+                }
+                let form  = &w.formations[form_idx]
+                let enemy = nearest_enemy_formation_index(w, bot.side, form.x, form.y)
+                if enemy < 0 {
+                    continue
+                }
+                let goal_x = if tick == FIRST_ORDER_TICK and not entry.reserve {
+                    let mid = (form.x + w.formations[enemy].x) * 0.5
+                    clamp(mid, 1.0, w.width - 1.0)
+                } else {
+                    clamp(w.formations[enemy].x, 1.0, w.width - 1.0)
+                }
+                let goal_y = if tick == FIRST_ORDER_TICK and not entry.reserve {
+                    clamp(form.y, 1.0, w.height - 1.0)
+                } else {
+                    clamp(w.formations[enemy].y, 1.0, w.height - 1.0)
+                }
+                let dx = goal_x - entry.goal_x
+                let dy = goal_y - entry.goal_y
+                if not entry.issued or (dx * dx + dy * dy > 4.0) {
+                    let raw = orders::Order(formation = form_idx, aim = orders::Aim.March(x = goal_x, y = goal_y))
+                    if let encoded = session::encode_order(raw, bot.next_order_id, deck.steps) {
+                        mut built.push(mut allocator, encoded)
+                        set bot.next_order_id += 1
+                        set entry.issued = true
+                        set entry.goal_x = goal_x
+                        set entry.goal_y = goal_y
+                    }
+                }
+            }
+        }
+        built
+    }
+
+    // Real combat events through the host judge with consistent SCREEN_LAG_TICKS lag for both `seen` and event stamps
+    // so the bot never acts ahead of what its screen has shown while still exercising deferred strikes.
+    let seen = max(w.tick - SCREEN_LAG_TICKS, 0)
+    let mut events = Array[uplink::Event].with_cap(mut allocator, 3)
+    if w.health[avatar] > 0.0 {
+        let foe   = sim::foe_ahead(w, avatar)
+        let stamp = seen
+        if foe >= 0 and tick >= bot.next_action_tick {
+            let draw = int(mix_u64(deck.seed + 1, seat, tick) & 0x7fffffff)
+            let unit = &w.units[int(w.kind[avatar])]
+            if draw % 5 < 3 {
+                // Lower any active guard first so `Judge.hear` accepts the cocked blow cleanly.
+                if bot.guard_aim >= 0 {
+                    mut events.push(mut allocator, uplink::Event(id = bot.next_event_id, kind = uplink::EventKind.Guard, aim = -1, stamp = stamp, face = 0, x_steps = 0, y_steps = 0))
+                    set bot.next_event_id += 1
+                    set bot.guard_aim = -1
+                }
+                let aim  = pick_offered_aim(&w.melee, world::weapon_of(w, avatar), draw / 5)
+                let face = sim::face_at_foe(w, avatar)
+                mut events.push(mut allocator, uplink::Event(id = bot.next_event_id, kind = uplink::EventKind.Cock, aim = aim, stamp = stamp, face = 0, x_steps = 0, y_steps = 0))
+                set bot.next_event_id += 1
+                mut events.push(mut allocator, uplink::Event(
+                    id      = bot.next_event_id,
+                    kind    = uplink::EventKind.Blow,
+                    aim     = aim,
+                    stamp   = stamp,
+                    face    = face,
+                    x_steps = clamp(wire::to_steps(w.x[avatar], deck.steps), 0, 65535),
+                    y_steps = clamp(wire::to_steps(w.y[avatar], deck.steps), 0, 65535),
+                ))
+                set bot.next_event_id += 1
+                set bot.next_action_tick = tick + unit.cooldown_ticks + 1 + ((draw / 13) % 6)
+            } else {
+                let guard = (draw / 7) % deck.aims
+                mut events.push(mut allocator, uplink::Event(id = bot.next_event_id, kind = uplink::EventKind.Guard, aim = guard, stamp = stamp, face = 0, x_steps = 0, y_steps = 0))
+                set bot.next_event_id += 1
+                set bot.guard_aim        = guard
+                set bot.next_action_tick = tick + 8 + ((draw / 17) % 10)
+            }
+        } else if foe < 0 and bot.guard_aim >= 0 and tick >= bot.next_action_tick {
+            mut events.push(mut allocator, uplink::Event(id = bot.next_event_id, kind = uplink::EventKind.Guard, aim = -1, stamp = stamp, face = 0, x_steps = 0, y_steps = 0))
+            set bot.next_event_id += 1
+            set bot.guard_aim = -1
+        }
+    }
+
+    let steer = bot_steer(w, bot, avatar)
+    return uplink::Command(
+        newest   = tick,
+        steers   = Array[predict::Steer].from(mut allocator, [steer].slice(0, 1)),
+        orders   = issued_orders,
+        acks     = Array[uplink::Ack].with_len(mut allocator, 0),
+        turn_ack = 0,
+        fight    = uplink::Fight(seen = seen, verdict_ack = bot.verdict_ack, events = events),
+        stance   = uplink::CALM,
+    )
+}
+
+// Runs a FRESH hosted battle from tick 0 through the first tick `room.outcome != none` or `config.max_ticks`.
+// Uses `tick_arena` for transient per-tick allocations and clears it each tick.
+pub #alloc fn RunResult.run_fresh(
+    allocator:  *mut mem::Allocator,
+    tick_arena: *mut mem::Arena,
+    hosting:    *net_content::Hosting,
+    net:        *net_content::Net,
+    config:     *RunConfig,
+) -> RunResult {
+    assert(config.threads >= 1, "readout: threads must be >= 1, got ${config.threads}")
+    assert(config.max_ticks >= 0, "readout: max_ticks must be >= 0, got ${config.max_ticks}")
+
+    let mut open_scratch = mut tick_arena.allocator()
+    let mut host         = room::Room.open_with_scratch(
+        mut allocator,
+        &mut open_scratch,
+        &hosting.battle,
+        net,
+        hosting.seats.slice(0, hosting.seats.len()),
+        seated = config.seated,
+    )
+    mut tick_arena.free_all()
+
+    let side_start = session::standing(&host.w)
+    let mut deck        = BotDeck.make(mut allocator, &host, hosting, net, config.bot_seed)
+    let mut before      = Array[int].with_len(mut allocator, host.seats())
+    let mut transitions = Array[report::SeatTransition].with_cap(mut allocator, 32)
+    let shared = runner::Shared()
+    let own pool = #alloc runner::Runner.start(mut allocator, config.threads - 1, &mut host.w, &shared)
+
+    while host.outcome == none and host.w.tick < config.max_ticks {
+        let mut tick_alloc = mut tick_arena.allocator()
+        let next_tick    = host.w.tick + 1
+        let standing_now = session::standing(&host.w)
+        if config.seated {
+            for seat in 0..host.seats() {
+                let cmd = bot_command(&mut deck, &mut tick_alloc, &host, seat, next_tick, side_start, standing_now)
+                let mut taken = Array[room::Taken].with_cap(&mut tick_alloc, 4)
+                mut host.admit(seat, &cmd, &mut tick_alloc, net, &mut taken)
+            }
+        }
+        for seat in 0..host.seats() {
+            set before[seat] = host.avatar(seat)
+        }
+        mut host.advance_by(none, { _ =>
+            mut pool.tick({ _ => })
+        })
+        if config.seated {
+            for seat in 0..host.seats() {
+                if let down = mut host.judge.down_for(seat, host.w.tick, &mut tick_alloc) {
+                    set deck.seats[seat].verdict_ack = down.event_ack
+                }
+            }
+        }
+        for seat in 0..host.seats() {
+            let after = host.avatar(seat)
+            if after != before[seat] {
+                let kind = if after == host.w.players[seat].body {
+                    report::TransitionKind.Release
+                } else {
+                    report::TransitionKind.TakeOver
+                }
+                mut transitions.push(mut allocator, report::SeatTransition(
+                    tick       = host.w.tick,
+                    seat       = seat,
+                    kind       = kind,
+                    from_agent = before[seat],
+                    to_agent   = after,
+                ))
+                // Keep `guard_aim` truthful to the host judge's guard history across handover (matching `fighter::embody`)
+                // so the new avatar explicitly lowers or replaces any stale guard on its next action tick.
+                set deck.seats[seat].next_action_tick = host.w.tick + 1
+            }
+        }
+        mut tick_arena.free_all()
+    }
+    runner::stop(own pool)
+    return RunResult(host = host, transitions = transitions)
+}
