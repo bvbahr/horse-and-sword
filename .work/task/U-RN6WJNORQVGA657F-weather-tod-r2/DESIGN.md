@@ -195,11 +195,16 @@ float height_fog_avg_density(float y0, float y1, float base_y, float inv_h) {
         if (kd < 1e-3) return exp(-0.5 * inv_h * (lo + hi));
         return exp(-inv_h * lo) * (1.0 - exp(-kd)) / kd;
     }
-    // Ray crosses h = 0 (lo < 0 < hi): exact submerged segment + above-base segment
-    return (-lo + (1.0 - exp(-inv_h * hi)) / inv_h) / max(span, 1e-5);
+    // Ray crosses h = 0 (lo < 0 < hi): exact submerged segment + cancellation-free above-base segment
+    if (span <= 1e-12) return 1.0;
+    float kh = inv_h * hi;
+    float above_int = (kh < 1e-3)
+        ? (hi * (1.0 - 0.5 * kh + (kh * kh) * (1.0 / 6.0)))
+        : ((1.0 - exp(-kh)) / inv_h);
+    return clamp((-lo + above_int) / span, 0.0, 1.0);
 }
 ```
-- Verified exact for both-below (`1.0`), both-above (cancellation-free `exp(-k*lo)*(1-exp(-kd))/kd`), crossing in either direction (`(-10, +10, H=10)` -> `0.81606`), horizontal/near-horizontal (`kd < 1e-3`), and extreme elevations (`h = 500 m`).
+- Verified exact for both-below (`1.0`), both-above (cancellation-free `exp(-k*lo)*(1-exp(-kd))/kd`), crossing in either direction (`(-10, +10, H=10)` -> `0.81606`), tiny near-horizontal crossings (`(-1e-6, +1e-6)` -> `~1.0`), horizontal/near-horizontal (`kd < 1e-3`), and extreme elevations (`h = 500 m`).
 - When `height_fog.x <= 0.001`, skipped completely so Round 1 (and baseline linear) haze runs verbatim.
 - Mirrored in `client/atmosphere.pmr` and unit-tested across all 7 cases in `client/atmosphere_test.pmr`.
 
@@ -219,7 +224,7 @@ Every surface `0u..30u` belongs to exactly one snow class:
 ### 6.3 Unified Wind Coupling (`I1`)
 - `Renderer` stores base wind values from `idle::Idle` (`speed_x`, `speed_z`, `spatial_freq * TAU`, `churn_hz`, `base_scale`, `foliage_sway_m`, `foliage_rustle_m`, `sharp_mix`, `banner_flutter`, `standard_flutter`, `dir_x`, `dir_z`).
 - Every frame computes `effective_wind_scale = clamp(base_scale * frame_atmo.wind_mul, 0.0, atmo.precipitation.max_effective_wind_scale)` once on CPU and uploads scaled `env_gust` / `env_cloth` to `shadow_program` and `block_program` AND `(speed_x * effective_wind_scale, speed_z * effective_wind_scale, effective_wind_scale)` to `precip_program`.
-- When `--wind-scale 0` (`base_scale == 0.0`), `effective_wind_scale == 0.0` unconditionally: foliage/cloth/flames stay still, rain falls strictly vertically, and snow retains gentle `snow_calm_flutter` terminal drift.
+- When `--wind-scale 0` (`base_scale == 0.0`), `effective_wind_scale == 0.0` unconditionally: foliage sway/rustle, cloth flutter, and wind-driven flame lean drop to zero (preserving Round 1's independent thermal flame rise/flicker), rain falls strictly vertically, and snow retains gentle `snow_calm_flutter` terminal drift.
 
 ### 6.4 GPU-Procedural 3D Precipitation Pass (`PRECIP_VERT` / `PRECIP_FRAG`, `I2–I5`, `I9`)
 - **Zero VBO / zero CPU particle loop**: single `gl::draw_arrays_instanced(gl::TRIANGLES, 0, 6, precip_count)` on `r.empty_vao` inside Pass 2d (skipped when `precip_count == 0`).
@@ -237,8 +242,8 @@ Every surface `0u..30u` belongs to exactly one snow class:
 - **Strict GL State Isolation (`I4`, `I5`)**:
   - `PRECIP_FRAG` writes `layout(location = 0) out vec4 out_colour;` only.
   - Before draw (while `r.drawn.framebuffer` is bound): `gl::draw_buffer(gl::COLOR_ATTACHMENT0)`, `gl::enable(gl::DEPTH_TEST)`, `gl::depth_mask(0)`, `gl::disable(gl::CULL_FACE)`, `gl::enable(gl::BLEND)`, `gl::blend_func_separate(gl::SRC_ALPHA, gl::ONE_MINUS_SRC_ALPHA, gl::ZERO, gl::ONE)` (`gl::ZERO` verified present in `vendor/gl.pmr:77`).
-  - Immediately after draw (before `r.resolve()`): restore `gl::draw_buffers(2, &[COLOR_ATTACHMENT0, COLOR_ATTACHMENT1])`, `gl::blend_func_separate(gl::SRC_ALPHA, gl::ONE_MINUS_SRC_ALPHA, gl::ONE, gl::ONE_MINUS_SRC_ALPHA)`, `gl::disable(gl::BLEND)`, `gl::enable(gl::CULL_FACE)`, `gl::depth_mask(1)`.
-  - **Marker Policy (`I4`)**: 3D depth-tested rain/snow intentionally passes in front of ground tactical markers while preserving `out_colour.a` (`dst.a` untouched) and `out_gbuf` (`COLOR_ATTACHMENT1` untouched); thin streaks (`<= 0.36` alpha) keep markers clearly readable and `ink_banner` outlines completely artifact-free (verified by capture).
+  - Immediately after draw (before `r.resolve()`): restore `gl::draw_buffers(2, &[COLOR_ATTACHMENT0, COLOR_ATTACHMENT1])`, `gl::blend_func_separate(gl::SRC_ALPHA, gl::ONE_MINUS_SRC_ALPHA, gl::ONE, gl::ONE_MINUS_SRC_ALPHA)`, `gl::disable(gl::BLEND)`, `gl::enable(gl::CULL_FACE)`, `gl::depth_mask(1)`, `gl::bind_vertex_array(0)`, and `gl::use_program(0)` (pass-boundary contract).
+  - **Marker Policy (`I4`)**: 3D depth-tested rain/snow intentionally passes in front of ground tactical markers while preserving `out_colour.a` (`dst.a` untouched) and `out_gbuf` (`COLOR_ATTACHMENT1` untouched); `PRECIP_VERT` strictly enforces content-driven opacity ceilings (`rain_max_alpha = 0.44` for thin streaks, `snow_max_alpha = 0.85` for feathered small snowflakes) even at maximum `--precip-scale 2.5`, keeping markers clearly readable and `ink_banner` outlines completely artifact-free (verified by capture on `render_gate`).
   - Shader compile/link/uniform failure cleanup deletes all previously created programs cleanly without leaks.
 
 ---
