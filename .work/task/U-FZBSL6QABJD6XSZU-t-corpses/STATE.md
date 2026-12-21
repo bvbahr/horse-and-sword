@@ -18,11 +18,14 @@ success_criteria:
 The fallen lie as the soldiers they were, a killing blow can sever the head or a limb, and one switch turns all graphic violence off.
 
 ## Scope
-In: TODO
-Out: TODO
+In: near corpses in their own unit's body, with a topple, varied lying poses and severed parts (content/render/corpses.json); the mounted unit's answer; the cheap far corpse; the violence switch (flag, key, controls card, `Stage.violence`); the `gore` scenario for shots.
+Out: blood (t-blood) and what the host says of a kill (t-killing-blow); blows that wound without killing.
 
 ## Context & constraints
-TODO: what is already true, what must stay true, resources available.
+- The client only draws: nothing here reaches the host, and a severing is a pure function of the agent's number and the blow kind.
+- An agent of 100,000 must keep fitting the setup arena at 46 blocks each (client/scenario_test.pmr), severed parts included.
+- Posing a corpse must stay cheap: poses that are held are worked out at load (L-5REH3S6WUC66HPSC), far tiers carry no rig (L-L2VHVQYJHXXB5LYR).
+- `gore` in content/render/scenarios kills each unit with each blow kind, and with none known, from several sides; its camera sees each group from the follow camera's distance as it falls, then close.
 
 
 ## Next
