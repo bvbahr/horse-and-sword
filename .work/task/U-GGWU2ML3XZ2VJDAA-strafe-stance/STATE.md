@@ -45,10 +45,10 @@ Owner plays it: stance feel, the 0.8 pace, arcs and flanking, kill pace, the coc
   3. The host takes the press from the Cock event it took (`Seat.press`, clamped to the rewind window), and a Blow with no Cock before it, one under a guard raised since, or held longer than `cock_hold_ms` is a miss. `held` is gone from the wire; a click says a Cock and a Blow. Test: `test_a_blow_not_drawn_back_or_held_too_long_is_a_miss`.
   4. The history keeps one facing byte per agent (`melee::face_of`), not two f32s; `world::Blow.arc_x/arc_y` and the avatar's `w.arc` writes were never read and are gone. Save of the save:resume run: 3538904 bytes -> 2410020 bytes (at tick 2715 2410012). The soldiers' `arc_x/arc_y` stay: a soldier's landing reads them.
   5. Kill pace over the co-op battle (`bench-battle --scenario coop --ticks 3600`, AI both sides, 1 thread): main 2441 alive of 5040, this branch 1925. As the host serves it (`--hosting coop --skip 1800 --ticks 1800`): main 2348 alive, this branch 1796. About 20 % more dead in the same time; see Harvest.
-  6. Smoke: `render_gate_strike` (a held strike cue, `hold_s`) is run joined to the server by `mise run smoke`, which fails unless its client struck blows (--bench so the script drives). Tests added: soldier outside its arc (`sim_test test_a_soldier_strikes_only_within_its_front_arc`), a guard from behind or beside does not cover (`test_a_guard_covers_only_what_comes_from_its_front`), an avatar's blow behind it misses in the judge, a Blow with no Cock, under a guard or held too long is refused.
+  6. Smoke: a held strike through a server is its own step, on a battle that cannot reach the avatar (t-strafe-rider-judge, U-6XDGYJ6ALVV4RT4X, has it). Tests added: soldier outside its arc (`sim_test test_a_soldier_strikes_only_within_its_front_arc`), a guard from behind or beside does not cover (`test_a_guard_covers_only_what_comes_from_its_front`), an avatar's blow behind it misses in the judge, a Blow with no Cock, under a guard or held too long is refused.
   7. content/render/card.json describes hold and release. `held` left the wire, so the wire carries no hold limit; `cock_hold_ms` is now refused below `wind_up_ms` at load.
   Also: the snapshot absolute form says a stance in one bit (face and cocked only when set); without it bench:net's far-blocks pace check went OVER by one block. bench:net after: upload per player mean 0.720 Mbit/s (main 0.720), worst second 0.985 (main 0.987), against 3.0; the one remaining OVER, orders p99 234 ms against 250, is on main too.
-- mise run check passes; mise run smoke passes (render_gate_melee scenario strikes by click: press, then release next frame).
+- mise run check and smoke pass (see t-strafe-rider-judge for the final runs) (render_gate_melee scenario strikes by click: press, then release next frame).
 - save:resume: 1 and 4 threads, 300 of 300 ticks after the save at tick 2415 match the uninterrupted run; save 2410020 bytes (2410012 at tick 2715).
 
 ## Harvest
@@ -77,3 +77,4 @@ Owner plays it: stance feel, the 0.8 pace, arcs and flanking, kill pace, the coc
 - 2026-12-21 mise run check and smoke pass on 4f49019
 - 2026-12-21 review round: host enforces the stance, Cock-based press, history face byte, smoke held strike, tests, melee bench held vs click
 - 2026-12-21 owner answered drive-calls/2026-12-21b-strafe-arc: arc at release (decision amended), turn rate for everyone as its own task (backlog)
+- 2026-12-21 rider's blow bound by the torso turn on the host, smoke strike made deterministic, Evidence corrected (t-strafe-rider-judge)
