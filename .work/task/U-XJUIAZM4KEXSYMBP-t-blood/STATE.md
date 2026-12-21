@@ -26,6 +26,7 @@ Out: where the switch comes from, its key and its card line (t-corpses); how the
 - The host sends no hit between others. A loss of health between two states at most a second apart is a hit; a fall is told by `AgentView.fell`.
 - The scene colour's alpha is the markers' coverage (L-SRB5OQJZGYQRVMMU): blood writes none.
 - Every blood program is drawn in the warm-up frame, violence on or off (L-7ZBFZI4MQ6T2SKDZ).
+- One that fell gets one pool, under the trunk of its own body where that comes to lie (`pose::lies_at`); so a rider bleeds and the mount it was thrown from has stains but no pool.
 - The stain takes the three top bits of an instance's surface byte, which were free: the surface codes end at 29.
 
 
