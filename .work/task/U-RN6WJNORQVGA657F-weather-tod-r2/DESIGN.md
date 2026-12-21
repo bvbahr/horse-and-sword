@@ -1,225 +1,251 @@
 # DESIGN — Weather & Time of Day Round 2: Seasons & Weather/Precipitation (`U-RN6WJNORQVGA657F`)
 
+*(Revised to incorporate all `6.3-astra medium` Plan+Design review findings: B1–B7, I1–I10, M1–M4.)*
+
 ## 1. Goals & Architectural Invariants
 
-Round 2 builds directly onto Round 1's orthogonal 5-stage `FrameAtmosphere` boundary (`client/atmosphere.pmr`, `D-QWB453AEFXYCXAID`) to add:
-1. **Seasons** (`spring`, `summer`, `autumn`, `winter`) — orthogonal palette, solar elevation, foliage species differentiation, ground turf/leaf-litter/frost, and snow-cover modifiers.
-2. **Weather & Precipitation** (`clear`, `mist`, `light_rain`, `heavy_rain`, `light_snow`, `heavy_snow`, `storm`) — cloud deck, overcast light/shadow attenuation, analytical valley height-fog, horizon mist veiling, wet-ground puddles with animated raindrop ripples, porous material rain-soak darkening and wet specular sheen, wind intensification, GPU-procedural 3D depth-tested falling rain/snow lit by local point lights, and deterministic distant storm lightning.
+Round 2 builds onto Round 1's orthogonal 5-stage `FrameAtmosphere` boundary (`client/atmosphere.pmr`, `D-QWB453AEFXYCXAID`) to add:
+1. **Seasons** (`spring`, `summer`, `autumn`, `winter`) — orthogonal ground/foliage/air palette, mild solar peak elevation scaling, explicit conifer vs deciduous foliage differentiation, autumn leaf litter, winter frost/marcescence, and snow accumulation.
+2. **Weather & Precipitation** (`clear`, `mist`, `light_rain`, `heavy_rain`, `light_snow`, `heavy_snow`, `storm`) — cloud deck promotion and attenuation, exact piecewise analytical valley height-fog, horizon mist veiling, rain-gated low-hollow puddles with animated concentric raindrop ripples, porous material rain-soak darkening and wet sheen, unified GPU wind intensification, GPU-procedural 3D depth-tested falling rain/snow with per-particle point-light illumination, and deterministic double-pulse distant storm lightning.
 
-### Hard Invariants
-- **Exact Unset Parity (`D-V7NZ7OSX5GAO4YUZ`)**: When `--tod`, `--tod-cycle`, `--cloud-cover`, `--night-floor`, `--season`, `--weather`, `--snow-cover`, `--precip-scale`, and `--lightning-scale` are all unset, `FrameAtmosphere` produces identical baseline values to Round 1 (`snow_cover = 0`, `rain_soak = 0`, `height_fog_density = 0`, `sky_haze = 0`, `precip_count = 0`, `lightning_intensity = 0`, `wind_mul = 1.0`, `ground_a/b/dirt = preset.ground_*`, `foliage_*_mul = (1, 1, 1)`, `autumn_mix = 0`, `winter_bareness = 0`, `cloud_cover = -1.0`), and the precipitation pass executes **zero draw calls**.
-- **Explicit `--season summer --weather clear` Identity**: Produces the exact same visual baseline as unset (except legacy `cloud_cover = -1.0` stays `-1.0` when both `--tod` and `--cloud-cover` are unset and weather is `clear`).
-- **Content Holds Values, Code Holds Mechanisms (`D-IXVTAKKSGLMVXCRF`)**: All season palettes, weather profiles, precipitation box/particle tuning, snow material thresholds, and storm lightning timing live in `content/render/atmosphere.json` with strict schema validation and zero silent fallbacks.
-- **Zero Hot-Path Pose Bloat (`L-Q6YLI5KWYQJF77DR`)**: `pose::Instance` remains strictly 60 bytes; `pose::Part` stride and `pose::pose()` hot loops are completely untouched.
-- **Strict GLSL Hygiene**: Zero reversed-edge `smoothstep(hi, lo, x)` calls; zero `pow(x, y)` on negative/unclamped `x`; zero unguarded divisions or cross-product degeneracies; every dynamic and config uniform validated via `req_uniform` across all active shader programs (`shadow`, `sky`, `ground`, `block`, `precip`, `post`) and verified on `gritty_lowfi`, `ink_banner`, and `baseline`.
-- **5,000-Agent Performance Budget (`L-2ZNWEEULIXXER4L7`)**: `render_bench`, `gfx_bench_5k`, and worst-case `gfx_bench_5k_night` (5k bodies + 24 active point lights + `heavy_rain` / `heavy_snow` / `storm`) stay well inside the 16.67 ms (60 fps) p99 frame budget on `gpc21`.
+### Acceptance Invariants
+- **Exact Unset & Neutral Parity (`D-V7NZ7OSX5GAO4YUZ`)**:
+  - Neutrality is defined by **effective season/weather state** (not merely whether CLI tokens were passed). Unset (`--season "" --weather ""`) and explicit `--season summer --weather clear` resolve to the identical neutral state.
+  - Under neutral season & weather (including existing Round 1 `--tod` and `--cloud-cover` combinations, and existing wet styles such as `gritty_dark_iron` with `wetness = 0.95`):
+    - `FrameAtmosphere` preserves Round 1's exact outputs (`cloud_cover = -1.0` when `--tod` and `--cloud-cover` are unset; `env_ground_scale = 1.0` and `sheen_energy = 1.0` when `not tod_active`; `fog_start_m`/`fog_end_m` untouched when `fog_range_mul == 1.0`; Round 1 star visibility unchanged; `snow_cover = 0`, `rain_soak = 0`, `height_fog_density = 0`, `sky_haze = 0`, `precip_count = 0`, `lightning_intensity = 0`, `wind_mul = 1.0`).
+    - Pass 2d precipitation executes **zero draw calls** (`precip_count == 0`).
+    - Deterministic renders across all 6 visual styles, a pine-containing scene, and `gritty_dark_iron` produce **zero differing pixels** (identical lossless hashes) against Round 1 `main` (`51de02b`).
+- **Content Holds Values, Code Holds Mechanisms (`D-IXVTAKKSGLMVXCRF`)**: All season palettes, weather profiles, snow/rain material parameters, neutral promoted cloud cover, precipitation geometry/lighting/fade constants, ripple parameters, and lightning parameters live in `content/render/atmosphere.json` with strict load-time validation and zero silent fallbacks. Code holds only structural mechanisms, unit conversions, and numerical safety epsilons.
+- **Zero Hot-Path Pose Bloat (`L-Q6YLI5KWYQJF77DR`)**: `pose::Instance` remains strictly 60 bytes; `pose::Part` stride and `pose::pose()` hot loops are unchanged (verified by `p_pose_pose` stack/code comparison against `main`).
+- **Scoped GLSL Hygiene & Uniform Enforcement**:
+  - All new and modified GLSL shaders/expressions strictly avoid reversed-edge `smoothstep(hi, lo, x)`, `pow(x, y)` on potentially negative/unclamped `x`, and unguarded divisions or degenerate cross products. (Pre-existing untouched baseline expressions are not silently altered during this task.)
+  - All per-frame dynamic uniforms and all Round 1 / Round 2 config uniforms across `shadow`, `sky`, `ground`, `block`, `precip`, and `post` are validated via `req_uniform` at `Renderer.open` and smoke-tested live across all 6 styles.
+- **5,000-Agent Performance Target (`L-2ZNWEEULIXXER4L7`)**: Measured 3-repeat interleaved `gpc21` benchmarks (`1920×1080`, 4× MSAA) confirm negligible neutral-path overhead and keep `render_bench`, `gfx_bench_5k`, and matched full-detail `gfx_bench_5k_night` weather workloads (`clear`, `heavy_rain`, `storm`, `winter + heavy_snow`, `winter + heavy_rain`, plus `--precip-scale 0` paired deltas and max-particle stress) well inside the 16.67 ms (60 fps) p99 frame budget.
 
 ---
 
 ## 2. Explicit Conifer vs Deciduous Foliage (`Surface.Evergreen`)
 
-In `content/render/bodies.json`, trees already separate species by body (`pine_tree`, `oak_tree`, `birch_tree`, `bush`). Rather than guessing species from RGB heuristics in GLSL, we add one explicit surface enum value:
 - `client/bodies.pmr`: add `Surface.Evergreen` (`"evergreen"`, code `30u`).
-- `content/render/bodies.json`: change `pine_tree` canopy blocks (all 3 LOD tiers) from `"surface": "foliage"` to `"surface": "evergreen"`; keep `oak_tree`, `birch_tree`, and `bush` as `"surface": "foliage"` (`9u`).
-- `SHADOW_VERT` and `BLOCK_VERT`: treat `surface == 9u || surface == 30u` identically for wind sway and rustling.
-- `BLOCK_FRAG`: share the baseline foliage procedural bough/leaf breakup across `surface == 9u || surface == 30u` (preserving exact summer parity), while branching cleanly on `bool is_evergreen = (surface == 30u)` for seasonal response:
-  - **Spring**: deciduous (`9u`) shifts toward bright young emerald/birch shoots (`foliage_deciduous_mul`); evergreen (`30u`) takes a subtle fresh-needle lift (`foliage_evergreen_mul`).
-  - **Autumn (`autumn_mix > 0.001`)**: deciduous (`9u`) blends per-tree (`seed_f` + `is_birch_leaf` + `cluster`) across content-driven `autumn_birch_colour` (luminous gold), `autumn_oak_a` (warm amber-ochre), and `autumn_oak_b` (burnt russet-copper), with outer sunlit bough tips turning earliest; evergreen (`30u`) stays deep northern pine green.
-  - **Winter (`winter_bareness > 0.001`)**: deciduous (`9u`) shifts to muted wintry marcescent umber/bark (`winter_twig_colour`) with dark branch-silhouette breakup and pale hoarfrost riming on outer clusters (staying 100% opaque rigid blocks per `D-2LJ2I6WHLDORPTKO` — no alpha-cutout overdraw); evergreen (`30u`) remains deep cold spruce green contrasting sharply beneath white snow bough caps.
+- `content/render/bodies.json`: change `pine_tree` foliage blocks across all 3 LOD forms from `"surface": "foliage"` to `"surface": "evergreen"`. Keep `oak_tree`, `birch_tree`, and `bush` as `"surface": "foliage"` (`9u`).
+- **Shared Foliage Classification (`B1`)**: Define `bool is_foliage = (surface == 9u || surface == 30u);` and use it everywhere foliage is currently handled:
+  1. `SHADOW_VERT` wind sway/rustle
+  2. `BLOCK_VERT` wind sway/rustle
+  3. `BLOCK_FRAG` foliage material block
+  4. `BLOCK_FRAG` mud-splatter exclusion (`!is_foliage`)
+  5. `BLOCK_FRAG` backlit translucency green-yellow tint (`is_foliage ? (col * vec3(1.22, 1.32, 0.72)) : col`)
+  - Keep `is_arch_surface = (surface >= 19u && surface <= 29u)` unchanged so `30u` is never mistaken for architecture.
+  - Differentiate `bool is_evergreen = (surface == 30u)` **only** inside active seasonal adjustments (`foliage_*_mul`, `autumn_mix`, `winter_bareness`, and snow load), guaranteeing exact summer parity for pines.
 
 ---
 
-## 3. Content Schema (`content/render/atmosphere.json` & `client/atmosphere.pmr`)
+## 3. Six-Mode Style Matrix (`B2`, `D-V7NZ7OSX5GAO4YUZ`)
 
-Extend `content/render/atmosphere.json` with 5 strictly validated top-level sections alongside Round 1's `solar`, `lunar`, `sky`, `windows`, `flame`, `lights`, `presets`, `keyframes`:
+When neutral (`season` & `weather` & overrides all neutral), every style retains its exact existing shader path verbatim. When active:
 
-### 3.1 `seasons` (array of 4 required named records: `spring`, `summer`, `autumn`, `winter`)
-| Field | Type / Range | Role |
-|---|---|---|
-| `name` | `Str` (allowlist, unique, all 4 required) | CLI `--season` lookup key |
-| `solar_elev_scale` | `f32` `[0.45, 1.15]` | Scales `solar.peak_elev_rad` when `tod_active` (and adjusts baseline midday elevation gently when `season_active` without `--tod`, while keeping `summer == 1.0` exact identity). Never shifts `sunrise_hour`/`sunset_hour` so all 6 beats stay aligned. |
-| `ground_a_mul`, `ground_b_mul`, `ground_dirt_mul` | `Vec3` `[0.2, 2.0]` | Multiplies `preset.ground_a/b/dirt` on CPU (`[1,1,1]` in summer) |
-| `heather_colour`, `sedge_colour` | `Vec3` `[0.0, 1.5]` | Seasonal heather/bracken & dry-sedge ground blend targets (`gritty_lowfi` defaults in summer: `[0.26, 0.21, 0.13]`, `[0.36, 0.34, 0.20]`) |
-| `fallen_leaves` | `f32` `[0.0, 1.0]` | Scattered ochre/russet fallen-leaf ground fleck intensity in autumn (`0.0` outside autumn) |
-| `frost_desat` | `f32` `[0.0, 1.0]` | Cold desaturation of exposed turf/scree in winter (`0.0` outside winter) |
-| `foliage_deciduous_mul`, `foliage_evergreen_mul` | `Vec3` `[0.2, 2.0]` | Base seasonal tint multipliers for `Surface.Foliage` and `Surface.Evergreen` |
-| `autumn_mix` | `f32` `[0.0, 1.0]` | Deciduous autumn palette blend (`0.0` outside autumn) |
-| `autumn_birch_colour`, `autumn_oak_a`, `autumn_oak_b` | `Vec3` `[0.0, 1.5]` | 3-stop deciduous autumn canopy colours |
-| `winter_bareness` | `f32` `[0.0, 1.0]` | Deciduous dormant winter twig/hoarfrost transition (`0.0` outside winter) |
-| `winter_twig_colour` | `Vec3` `[0.0, 1.5]` | Muted winter deciduous marcescent bark/umber tone |
-| `snow_cover` | `f32` `[0.0, 1.0]` | Baseline seasonal snow blanket (`0.0` spring/summer/autumn; `0.72` winter) |
-| `wetness_floor` | `f32` `[0.0, 1.0]` | Minimum seasonal ground dampness (`0.0` summer; e.g. `0.32` spring, `0.30` autumn, `0.25` winter) |
-| `sky_tint`, `ambient_tint`, `sun_tint` | `Vec3` `[0.5, 1.5]` | Subtle seasonal air/light colour shift (`[1,1,1]` in summer) |
-| `hill_snow_mix` | `f32` `[0.0, 1.0]` | Blends distant sky-dome `hill_colour` toward cool snow-frosted ridge grey |
-| `saturation_mul` | `f32` `[0.5, 1.5]` | Post-grade seasonal saturation multiplier (`1.0` in summer) |
+| Feature | `baseline (0)` | `diorama (1)` / `voxel (2)` / `ink (3)` / `pastel (5)` | `gritty (4)` |
+|---|---|---|---|
+| **Sky haze & horizon mist** | Horizon gradient blends toward `fog_colour` by `sky_haze` | Hills + lower sky band veil into `fog_colour` by `sky_haze` | Hills + lower sky band veil into `fog_colour` by `sky_haze` |
+| **Storm sheet lightning** | Soft localized sky-dome flash + ambient boost | Localized storm-cloud sheet glow + ambient boost | Localized storm-cloud sheet glow + ambient boost |
+| **Seasonal ground colours** | CPU-blended `ground_a` | CPU-blended `ground_a/b/dirt` + lightweight common snow mask | Full moorland palette, seasonal heather/sedge, autumn leaf litter, drifting snow with muddy road ruts & crystal glint |
+| **Rain puddles & ripples** | Not applicable (flat baseline) | Wet darkened surfaces + overcast lighting (no PBR mirrors) | Wheel-rut puddles + rain-gated (`rain_soak > 0.01`) low-hollow field pools + animated concentric raindrop ripples |
+| **Seasonal foliage & snow on blocks** | Common `is_foliage` seasonal tint/autumn/winter + common snow & rain-soak overlay | Common `is_foliage` seasonal tint/autumn/winter + common snow & rain-soak overlay | Detailed leaf-cluster seasonal shifts + PBR rain-soak darkening/roughness + detailed snow accumulation |
+| **Height-hugging valley mist** | Piecewise height-fog combined with baseline linear haze when `height_fog.x > 0.001` | Piecewise height-fog combined with distance haze | Piecewise height-fog combined with distance haze |
+| **3D Precipitation (Pass 2d)** | Active when `precip_count > 0` | Active when `precip_count > 0` (`out_gbuf` untouched -> `ink` outlines intact) | Active when `precip_count > 0` |
 
-### 3.2 `weathers` (array of 7 required named records: `clear`, `mist`, `light_rain`, `heavy_rain`, `light_snow`, `heavy_snow`, `storm`)
-| Field | Type / Range | Role |
-|---|---|---|
-| `name` | `Str` (allowlist, unique, all 7 required) | CLI `--weather` lookup key |
-| `cloud_cover_add` | `f32` `[-1.0, 1.0]` | Additive cloud deck shift (`0.0` in `clear`) |
-| `cloud_cover_min` | `f32` `[0.0, 1.0]` | Minimum cloud deck floor (`0.0` in `clear`, `0.76..0.97` in rain/snow/storm) |
-| `fog_range_mul` | `f32` `[0.10, 2.0]` | Scales `fog_start_m` and `fog_end_m` (`1.0` in `clear`, `0.26..0.52` in mist/heavy weather) |
-| `fog_density_min` | `f32` `[0.0, 1.0]` | Floor on `fog_density` (`0.0` in `clear`, `0.94..0.98` in mist/blizzard) |
-| `fog_colour_tint` | `Vec3` `[0.4, 1.6]` | Tints fog/mist colour (cool slate in rain/storm, pale frost-grey in snow/mist, `[1,1,1]` in clear) |
-| `sky_haze` | `f32` `[0.0, 1.0]` | Veils `SKY_FRAG` distant hills & lower horizon into `fog_colour` so silhouettes vanish cleanly into mist/blizzard |
-| `height_fog_density` | `f32` `[0.0, 1.0]` | Valley-hugging exponential mist strength (`0.0` in `clear`) |
-| `height_fog_base_y_m` | `f32` `[-50.0, 50.0]` | Reference valley floor elevation (`0.0 m`) |
-| `height_fog_falloff_m` | `f32` `[1.0, 80.0]` | Scale height $H$ of exponential valley mist (e.g. `7.5 m` in `mist`, `16.0 m` in `heavy_snow`) |
-| `height_fog_range_m` | `f32` `[15.0, 600.0]` | Characteristic optical depth distance for height-fog saturation (e.g. `58 m` in `mist`) |
-| `key_atten`, `shadow_atten` | `f32` `[0.0, 1.0]` | Direct key and shadow attenuation (tuned jointly with Round 1 overcast attenuation so day never crushes black) |
-| `ambient_mul`, `sky_darken` | `f32` `[0.3, 1.5]` | Overcast ambient fill lift/darkening & sky-dome brooding scale |
-| `wetness_target` | `f32` `[-1.0, 1.0]` | `-1.0` = unset (keeps `max(preset.wetness, season.wetness_floor)`); else `[0, 1]` ground/material wetness (`0.42` mist, `0.78` light_rain, `0.96` heavy_rain, `1.0` storm) |
-| `rain_soak` | `f32` `[0.0, 1.0]` | Extra porous material darkening & wet sheen in `BLOCK_FRAG` (`0.0` in clear/snow, `0.55..1.0` in rain/storm) |
-| `snow_cover_add` | `f32` `[0.0, 1.0]` | Additive snow accumulation from snowfall (`0.38` light_snow, `0.85` heavy_snow) |
-| `rain_snow_melt` | `f32` `[0.0, 1.0]` | Fraction by which rain melts seasonal winter snow into wet slush (`0.35` light_rain, `0.60` heavy_rain/storm) |
-| `wind_mul` | `f32` `[0.0, 4.0]` | Multiplies GPU wind sway/flutter/flame-lean and precipitation slant (`0.55` mist, `1.0` clear, `1.35` light_rain, `2.05` heavy_rain, `2.15` heavy_snow, `2.60` storm) |
-| `precip_kind` | `"none" \| "rain" \| "snow"` | Active precipitation particle mode |
-| `precip_intensity` | `f32` `[0.0, 1.0]` | Particle density fraction (`0.0` clear/mist; `0.42..1.0` rain/snow/storm); validated `0.0` iff `precip_kind == "none"` |
-| `lightning_enabled` | `bool` | Enables deterministic storm lightning (`true` only in `storm`) |
-| `exposure_mul`, `saturation_mul`, `contrast_mul` | `f32` `[0.4, 1.6]` | Subtle post-process weather grading multipliers (`1.0` in `clear`) |
-
-### 3.3 `precipitation`, `lightning`, and `snow` Sections
-- **`precipitation`**: `max_particles` (`256..16384`, `6000`), dual-shell wrapping box sizes (`near_box_xz_m = 34.0`, `near_box_y_m = 18.0`, `far_box_xz_m = 72.0`, `far_box_y_m = 28.0`, `near_fraction = 0.58`), `near_fade_m = 1.8`, rain params (`rain_speed_mps = 15.5`, `rain_wind_scale = 1.45`, `rain_width_m = 0.015`, `rain_length_m = 0.52`, `rain_alpha = 0.36`, `rain_colour = [0.76, 0.82, 0.90]`), snow params (`snow_speed_mps = 1.65`, `snow_wind_scale = 1.25`, `snow_sway_m = 0.55`, `snow_size_m = 0.044`, `snow_alpha = 0.78`, `snow_colour = [0.92, 0.95, 0.99]`), `point_light_gain = 1.35`. Validation enforces `near_box_xz_m < far_box_xz_m`, `near_box_y_m < far_box_y_m`.
-- **`lightning`**: `interval_s = 6.5`, `first_strike_s = 1.8`, `double_gap_s = 0.15`, `decay_s = 0.18`, `second_weight = 0.62`, `azimuth_deg = 32.0`, `azimuth_step_deg = 47.0`, `sky_boost = 1.55`, `ambient_boost = 0.58`, `key_boost = 0.42`, `colour = [0.78, 0.87, 1.0]`. Validation enforces `double_gap_s < interval_s * 0.5` and `first_strike_s < interval_s`.
-- **`snow`**: `albedo = [0.84, 0.88, 0.93]`, `roof_threshold_y = 0.26`, `foliage_threshold_y = 0.22`, `stone_threshold_y = 0.48`, `figure_threshold_y = 0.66`, `figure_max_weight = 0.26`, `sparkle_strength = 0.28`, `rain_darkening = 0.22`.
+All 6 visual styles are smoke-tested live on GPU with active weather (`storm` and `winter + heavy_snow`) to verify uniform liveness, zero GL errors, and clean rendering.
 
 ---
 
-## 4. 5-Stage `compose_frame` Composition & Edge-Case Precedence
+## 4. Content Schema & Strict Validation (`B6`, `I6`)
+
+Extend `content/render/atmosphere.json` with 5 new top-level sections, all parsed with `reader::Reader` (`section.finish()` rejecting unknown keys, strict range/finiteness checks, duplicate checks, and required allowlists). Also extend `sky` with `neutral_cloud_cover` (`0.0..1.0`, default `0.52`, used only when a non-clear weather promotes a legacy `-1.0` cloud deck) and `hill_snow_scale` (`0.0..1.0`, default `0.60`, snow-cover contribution to distant ridge frosting).
+
+### 4.1 `seasons` (4 required unique records: `spring`, `summer`, `autumn`, `winter`)
+| Field | Bounds / Validation Contract |
+|---|---|
+| `name` | Non-empty, unique, in `["spring", "summer", "autumn", "winter"]`, all 4 required |
+| `solar_elev_scale` | `[0.45, 1.15]`; cross-validated `solar.peak_elev_deg * solar_elev_scale <= 85.0` (strictly below zenith) and `>= solar.shadow_min_elev_deg` |
+| `ground_a_mul`, `ground_b_mul`, `ground_dirt_mul` | `Vec3` each component `[0.2, 2.0]` |
+| `heather_colour`, `sedge_colour` | `Vec3` `[0.0, 1.5]` |
+| `fallen_leaves` | `[0.0, 1.0]` |
+| `frost_desat` | `[0.0, 1.0]` |
+| `foliage_deciduous_mul`, `foliage_evergreen_mul` | `Vec3` `[0.2, 2.0]` |
+| `autumn_mix` | `[0.0, 1.0]` |
+| `autumn_birch_colour`, `autumn_oak_a`, `autumn_oak_b` | `Vec3` `[0.0, 1.5]` |
+| `winter_bareness` | `[0.0, 1.0]`; cross-validated `autumn_mix + winter_bareness <= 1.0` |
+| `winter_twig_colour` | `Vec3` `[0.0, 1.5]` |
+| `snow_cover` | `[0.0, 1.0]` |
+| `wetness_floor` | `[0.0, 1.0]` |
+| `sky_tint`, `ambient_tint`, `sun_tint` | `Vec3` `[0.5, 1.5]` |
+| `hill_snow_mix` | `[0.0, 1.0]` |
+| `saturation_mul` | `[0.5, 1.5]` |
+| **`summer` identity check** | Load-time check verifies `summer` is exact neutral identity (`solar_elev_scale == 1.0`, `*_mul == [1,1,1]`, `*_tint == [1,1,1]`, `fallen_leaves == 0`, `frost_desat == 0`, `autumn_mix == 0`, `winter_bareness == 0`, `snow_cover == 0`, `wetness_floor == 0`, `hill_snow_mix == 0`, `saturation_mul == 1.0`) |
+
+### 4.2 `weathers` (7 required unique records: `clear`, `mist`, `light_rain`, `heavy_rain`, `light_snow`, `heavy_snow`, `storm`)
+| Field | Bounds / Validation Contract |
+|---|---|
+| `name` | Non-empty, unique, in `["clear", "mist", "light_rain", "heavy_rain", "light_snow", "heavy_snow", "storm"]`, all 7 required |
+| `cloud_cover_add` | `[-1.0, 1.0]` |
+| `cloud_cover_min` | `[0.0, 1.0]` |
+| `fog_range_mul` | `[0.10, 2.0]` |
+| `fog_density_min` | `[0.0, 1.0]` |
+| `fog_colour_tint` | `Vec3` `[0.4, 1.6]` |
+| `sky_haze` | `[0.0, 1.0]` |
+| `height_fog_density` | `[0.0, 1.0]` |
+| `height_fog_base_y_m` | `[-50.0, 50.0]` |
+| `height_fog_falloff_m` | `[1.0, 80.0]` |
+| `height_fog_range_m` | `[15.0, 600.0]` |
+| `key_atten`, `shadow_atten` | `[0.0, 1.0]` |
+| `ambient_mul`, `sky_darken` | `[0.3, 1.5]` |
+| `wetness_target` | Exact sentinel `-1.0` (unset) OR `[0.0, 1.0]` (any value in `(-1.0, 0.0)` rejected!) |
+| `rain_soak` | `[0.0, 1.0]` (cross-checked: must be `0.0` when `precip_kind == "snow"`) |
+| `snow_cover_add` | `[0.0, 1.0]` (cross-checked: must be `0.0` when `precip_kind == "rain"`) |
+| `rain_snow_melt` | `[0.0, 1.0]` (cross-checked: must be `0.0` when `precip_kind == "snow"`) |
+| `wind_mul` | `[0.0, 4.0]` |
+| `precip_kind` | One of `"none"`, `"rain"`, `"snow"` |
+| `precip_intensity` | `[0.0, 1.0]`; cross-checked `precip_kind == "none"` iff `precip_intensity == 0.0` |
+| `lightning_enabled` | `bool` (cross-checked: `false` on `clear`) |
+| `exposure_mul`, `saturation_mul`, `contrast_mul` | `[0.4, 1.6]` |
+| **`clear` identity check** | Load-time check verifies `clear` is exact neutral identity (`cloud_cover_add == 0`, `cloud_cover_min == 0`, `fog_range_mul == 1`, `fog_density_min == 0`, `fog_colour_tint == [1,1,1]`, `sky_haze == 0`, `height_fog_density == 0`, `key_atten == 1`, `shadow_atten == 1`, `ambient_mul == 1`, `sky_darken == 1`, `wetness_target == -1.0`, `rain_soak == 0`, `snow_cover_add == 0`, `rain_snow_melt == 0`, `wind_mul == 1`, `precip_kind == "none"`, `precip_intensity == 0`, `lightning_enabled == false`, post muls `== 1`) |
+
+### 4.3 `precipitation`, `lightning`, and `snow` Sections
+- **`precipitation`**:
+  - `max_particles` (`int`, `[256, 16384]`, default `4800`), `max_point_lights` (`int`, `[0, 24]`, default `8` — top-N nearest lights evaluated in `PRECIP_VERT` for bounded vertex cost, `I9`).
+  - `near_box_xz_m` (`[10.0, 80.0]`, `34.0`), `near_box_y_m` (`[6.0, 40.0]`, `18.0`), `far_box_xz_m` (`[20.0, 140.0]`, `72.0`), `far_box_y_m` (`[10.0, 60.0]`, `28.0`); validated `near_box_xz_m < far_box_xz_m`, `near_box_y_m < far_box_y_m`.
+  - `near_fraction` (`[0.1, 0.9]`, `0.58`), `near_fade_m` (`[0.5, 6.0]`, `1.8`; validated `near_fade_m < near_box_xz_m * 0.35` and `< near_box_y_m * 0.35`), `edge_fade_frac` (`[0.04, 0.30]`, `0.14`).
+  - `max_effective_wind_scale` (`[1.0, 8.0]`, `4.2` — caps `idle.environment.scale * weather.wind_mul` to prevent extreme 16× displacement, `I1`).
+  - Rain: `rain_speed_mps` (`[6.0, 30.0]`, `15.5`), `rain_wind_scale` (`[0.0, 6.0]`, `1.45`), `rain_width_m` (`[0.004, 0.06]`, `0.015`), `rain_length_m` (`[0.10, 1.50]`, `0.52`; validated `rain_length_m > rain_width_m * 2.0`), `rain_alpha` (`[0.05, 0.95]`, `0.36`), `rain_colour` (`Vec3` `[0.0, 1.5]`, `[0.76, 0.82, 0.90]`), `ripple_freq` (`[1.0, 12.0]`, `3.4`), `ripple_speed` (`[0.5, 8.0]`, `2.6`), `ripple_strength` (`[0.0, 0.25]`, `0.065`).
+  - Snow: `snow_speed_mps` (`[0.3, 6.0]`, `1.65`), `snow_wind_scale` (`[0.0, 6.0]`, `1.25`), `snow_sway_m` (`[0.0, 3.0]`, `0.55`), `snow_sway_hz` (`[0.1, 3.0]`, `0.65`), `snow_calm_flutter` (`[0.0, 1.0]`, `0.25` — independent snow flutter in still air when `effective_wind_scale == 0`), `snow_size_m` (`[0.01, 0.15]`, `0.044`), `snow_alpha` (`[0.10, 1.0]`, `0.78`), `snow_colour` (`Vec3` `[0.0, 1.5]`, `[0.92, 0.95, 0.99]`).
+  - Particle lighting: `ambient_weight` (`[0.0, 2.0]`, `0.72`), `sky_weight` (`[0.0, 2.0]`, `0.34`), `key_weight` (`[0.0, 2.0]`, `0.42`), `point_light_gain` (`[0.0, 3.0]`, `1.35`).
+- **`lightning`** (strictly sky + omnidirectional ambient flash; no `key_boost` shadow/direction conflict, `B4`):
+  - `interval_s` (`[2.0, 60.0]`, `6.5`), `first_strike_s` (`[0.0, 30.0]`, `1.8`), `double_gap_s` (`[0.05, 0.80]`, `0.15`), `rise_s` (`[0.005, 0.10]`, `0.02`), `decay_s` (`[0.04, 1.0]`, `0.18`), `second_weight` (`[0.0, 1.0]`, `0.62`), `tail_fade_s` (`[0.05, 1.0]`, `0.18`).
+  - Cross-validated: `first_strike_s < interval_s` and `(double_gap_s + (decay_s * 3.0) + tail_fade_s) < interval_s` (guarantees flash decays strictly to `0.0` before `cycle` increments and `azimuth` steps, `I7`!).
+  - `azimuth_deg` (`[-360.0, 360.0]`, `32.0`), `azimuth_step_deg` (`[-180.0, 180.0]`, `47.0`), `sky_az_power` (`[1.0, 24.0]`, `6.0`), `sky_elev_low` (`[0.0, 0.5]`, `0.02`), `sky_elev_high` (`[0.2, 1.0]`, `0.82`; validated `sky_elev_high > sky_elev_low + 0.15`), `sky_boost` (`[0.0, 4.0]`, `1.55`), `ambient_boost` (`[0.0, 2.0]`, `0.55`), `colour` (`Vec3` `[0.0, 2.0]`, `[0.78, 0.87, 1.0]`).
+- **`snow`**:
+  - `albedo` (`Vec3` `[0.4, 1.0]`, `[0.84, 0.88, 0.93]`), `roof_threshold_y` (`[0.10, 0.85]`, `0.26`), `foliage_threshold_y` (`[0.10, 0.85]`, `0.22`), `stone_threshold_y` (`[0.15, 0.90]`, `0.48`), `figure_threshold_y` (`[0.35, 0.92]`, `0.66`), `figure_max_weight` (`[0.0, 0.55]`, `0.26`), `slope_start` (`[0.02, 0.50]`, `0.16`), `slope_end` (`[0.08, 0.80]`, `0.40`; validated `slope_end > slope_start + 0.05`), `rut_clear` (`[0.0, 1.0]`, `0.78`), `sparkle_strength` (`[0.0, 1.0]`, `0.26`), `rain_darkening` (`[0.0, 0.45]`, `0.22`).
+
+---
+
+## 5. Clean 5-Stage `compose_frame` Evaluation Order (`B4`, `B5`, `I7`, `M1`)
+
+Single continuous composition clock `atmo_time_s` (Round 1 already passes `atmo_time_s` into `compose_frame`; scenario-coupled `time_s` stays separate for wind/walk/cloth animation):
 
 ```
-compose_frame(atmo, preset, overrides, clock_s, atmo_time_s) -> FrameAtmosphere
+compose_frame(atmo, preset, overrides, atmo_time_s) -> FrameAtmosphere
 ```
 
-1. **Stage 1 & 2 (Baseline or ToD)**:
-   - Resolve `season` (`overrides.season` index or default `"summer"` index) and `weather` (`overrides.weather` index or default `"clear"` index).
-   - `season_active = (overrides.season != none)` and `weather_active = (overrides.weather != none)`.
-   - When `tod_active`: evaluate `sampled_tod_atmo` using `solar_elev_scale = season.solar_elev_scale` on `solar.peak_elev_rad` (leaving `sunrise_hour`, `sunset_hour`, and twilight handoff angles untouched so all 6 beats stay aligned!).
-   - When `not tod_active`: evaluate `baseline_atmo`. If `season.solar_elev_scale != 1.0` (e.g. `--season winter` without `--tod`), adjust `solar_dir` / `key_dir` / `shadow_dir` elevation cleanly by `asin(clamp(sun.y, -1, 1)) * season.solar_elev_scale` clamped to `>= shadow_min_elev_rad` while preserving azimuth! (When `summer`, `scale == 1.0` -> bit-exact `preset.sun_towards`.)
-2. **Stage 3 (Season & Weather Composition)**:
-   - **Ground palette**: `ground_a = preset.ground_a * season.ground_a_mul`, `ground_b = preset.ground_b * season.ground_b_mul`, `ground_dirt = preset.ground_dirt * season.ground_dirt_mul`.
-   - **Snow cover & rain melt**:
-     - `raw_snow = clamp((season.snow_cover * (1.0 - weather.rain_snow_melt)) + weather.snow_cover_add, 0.0, 1.0)`.
-     - Notice: `winter + clear` = `0.72`; `winter + heavy_snow` = `1.0`; `summer + light_snow` = `0.38`; `summer + heavy_snow` = `0.85`; `winter + heavy_rain` = `0.72 * 0.40 = 0.29` (slushy thawing snow + wet muddy ruts!).
-   - **Wetness & rain soak**:
-     - Base wetness: `if weather.wetness_target >= 0.0 then weather.wetness_target else max(preset.wetness, season.wetness_floor)`.
-     - `rain_soak = weather.rain_soak` (strictly `0.0` in `clear`/`mist`/`snow`).
-   - **Cloud deck**:
-     - If `(weather.cloud_cover_add != 0.0) or (weather.cloud_cover_min > 0.0)`: promote legacy `base.cloud_cover < 0.0` to neutral `0.52` before computing `clamp(max(base_c + weather.cloud_cover_add, weather.cloud_cover_min), 0.0, 1.0)`.
-     - Otherwise keep `base.cloud_cover` (so `clear` without `--tod`/`--cloud-cover` preserves `-1.0` legacy deck!).
-   - **Sky, ambient, sun, fog, distant hills**:
-     - Tint `sky_zenith`, `sky_horizon`, `cloud_colour` by `season.sky_tint * weather.sky_darken`.
-     - Tint `ambient_above`, `ambient_below` by `season.ambient_tint * weather.ambient_mul`.
-     - Tint `key_colour` by `season.sun_tint` (for daylight) and attenuate key/shadow by weather `key_atten`/`shadow_atten` alongside Stage 4 overcast attenuation.
-     - Fog: `fog_start_m = max(1.0, base.fog_start_m * weather.fog_range_mul)`, `fog_end_m = max(fog_start_m + 10.0, base.fog_end_m * weather.fog_range_mul)`, `fog_density = max(base.fog_density, weather.fog_density_min)`, `fog_colour = base.fog_colour * weather.fog_colour_tint`.
-     - Height fog: copy `height_fog_density`, `height_fog_base_y_m`, `inv_falloff = 1.0 / height_fog_falloff_m`, `inv_range = 1.0 / height_fog_range_m`.
-     - Distant hill snow frost: blend `hill_colour` toward `mix(sky_horizon, snow.albedo * ambient_luma_scale, 0.65)` by `max(season.hill_snow_mix, snow_cover * 0.60)`.
-   - **Storm Lightning** (evaluated from continuous `atmo_time_s` when `weather.lightning_enabled`):
-     - `evaluate_lightning(atmo.lightning, atmo_time_s)` -> `(intensity in [0, 1], azimuth_dir_xz)`.
-     - Scaled by `overrides.lightning_scale orelse 1.0` in Stage 4.
-     - When `lightning_intensity > 0.001`: adds `lightning.colour * lightning_intensity * lightning.ambient_boost` to `ambient_above` (and `0.45x` to `ambient_below`) and boosts `sky_horizon` slightly, while passing `(sky_haze, lightning_intensity * lightning.sky_boost, l_az.x, l_az.z)` to `SKY_FRAG` for a localized backlit storm-cloud sheet glow!
-3. **Stage 4 (Explicit CLI Overrides)**:
-   - `--cloud-cover` overrides `cloud_cover`.
-   - `--night-floor` scales night ambient & moonlight identically to Round 1.
-   - `--snow-cover` overrides `snow_cover = clamp(forced, 0.0, 1.0)` directly (and updates `hill_snow_mix`).
-   - `--precip-scale` scales `precip_intensity` (`0.0` sets `precip_count = 0`, disabling Pass 2d cleanly).
-   - `--lightning-scale` scales `lightning_intensity` (`0.0` disables storm flashes cleanly).
-   - Overcast attenuation: `overcast = smoothstep(0.55, 1.0, max(cloud_cover, 0.0))` when `tod_active or cloud_overridden or weather_active`; combines with `weather.key_atten` and `weather.shadow_atten`.
-   - Star occlusion: heavy clouds/haze dim `star_intensity` naturally (`star_intensity * (1.0 - smoothstep(0.45, 0.92, max(cloud_cover, 0.0))) * (1.0 - weather.sky_haze * 0.85)`) so stars don't shine brightly through a solid rainstorm deck!
-4. **Stage 5 (Derived Uniforms & Precipitation Count)**:
-   - Recompute `env_ground_scale`, `env_cloud_amp`, `sheen_energy` from final composed luminance (clamped cleanly so midnight + storm stays readable and midday clear stays `1.0`).
-   - Compute `precip_count`: `0` when `precip_kind == None` or `effective_precip <= 0.001`, else `clamp(int(round(min(effective_precip, 1.0) * f32(atmo.precipitation.max_particles))), 1, atmo.precipitation.max_particles)`.
-   - Compose `exposure`, `saturation`, `contrast`, `vignette`, `grain` multiplying `season.saturation_mul` and `weather.*_mul`.
+1. **Resolve Season & Weather + Evaluate Stage 1/2 Base (`base`)**:
+   - Look up `season` (`overrides.season` or `"summer"`) and `weather` (`overrides.weather` or `"clear"`).
+   - Determine `season_neutral` and `weather_neutral` from effective field equality against identity (so explicit `--season summer --weather clear` is identical to unset).
+   - Evaluate `sampled_tod_atmo` (scaling `solar.peak_elev_rad` by `season.solar_elev_scale`) if `tod_active`, else `baseline_atmo` (adjusting `sun_towards` elevation by `season.solar_elev_scale` clamped `>= shadow_min_elev_rad` only if `season.solar_elev_scale != 1.0`, leaving `summer` bit-exact!).
+2. **Evaluate Raw Weather/Season Quantities & Raw Lightning (`I7`)**:
+   - `raw_snow = clamp((season.snow_cover * (1.0 - weather.rain_snow_melt)) + weather.snow_cover_add, 0.0, 1.0)`.
+   - `raw_lightning`: when `weather.lightning_enabled` and `atmo_time_s >= lightning.first_strike_s`:
+     - `elapsed = atmo_time_s - lightning.first_strike_s`
+     - `cycle = int(floor(elapsed / lightning.interval_s))`
+     - `u = elapsed - (f32(cycle) * lightning.interval_s)`
+     - `pulse(dt, dec) = if dt <= 0.0 then 0.0 else smoothstep_unit(0.0, lightning.rise_s, dt) * exp(-dt / dec)`
+     - `tail = 1.0 - smoothstep_unit(lightning.interval_s - lightning.tail_fade_s, lightning.interval_s - 0.005, u)`
+     - `raw_flash = clamp((pulse(u, lightning.decay_s) + (lightning.second_weight * pulse(u - lightning.double_gap_s, lightning.decay_s * 1.15))) * tail, 0.0, 1.0)`
+     - `az = lightning.azimuth_rad + (f32(cycle) * lightning.azimuth_step_rad)` -> `l_dir = (sin(az), cos(az))`
+     - Notice: strictly `0.0` for `t <= first_strike_s`, $C^0$ continuous at every strike and secondary pulse, and strictly `0.0` before `cycle` increments (so azimuth NEVER steps while visible!).
+3. **Resolve ALL Explicit Stage 4 Overrides BEFORE Applying Downstream Colour Effects (`B4`)**:
+   - `cloud_cover`: explicit `overrides.cloud_cover` wins; else if `weather_deck_active` (`cloud_cover_add != 0` or `cloud_cover_min > 0`), promote `< 0` via `atmo.sky.neutral_cloud_cover` then `clamp(max(c + add, min), 0, 1)`; else keep `base.cloud_cover` (`-1.0` preserved!).
+   - `night_scale`: identical to Round 1 (`overrides.night_floor`).
+   - `snow_cover` & `hill_snow_mix`:
+     - If `let forced_snow = overrides.snow_cover`: `snow_cover = clamp(forced_snow, 0.0, 1.0)`, `hill_snow_mix = snow_cover * atmo.sky.hill_snow_scale` (so `--snow-cover 0` removes BOTH snow accumulation AND ridge frosting!).
+     - Else: `snow_cover = raw_snow`, `hill_snow_mix = clamp(max(season.hill_snow_mix, snow_cover * atmo.sky.hill_snow_scale), 0.0, 1.0)`.
+   - `precip_scale = overrides.precip_scale orelse 1.0`: `eff_precip = weather.precip_intensity * precip_scale`. When `eff_precip <= 0.001` or `weather.precip_kind == None`: `precip_count = 0`, `precip_rain = 0.0` (so `--precip-scale 0` cleanly disables airborne particles AND animated puddle ripples while preserving static puddles/wetness!). Otherwise `precip_count = clamp(int(round(min(eff_precip, 1.0) * f32(max_particles))), 1, max_particles)` and `precip_alpha_scale = clamp(sqrt(max(eff_precip, 0.01) / max(weather.precip_intensity, 0.01)), 0.0, 1.5)` (so `--precip-scale > 1.0` still visibly intensifies even `intensity == 1.0` storms!).
+   - `lightning_scale = overrides.lightning_scale orelse 1.0`: `lightning_flash = clamp(raw_flash * lightning_scale, 0.0, 2.0)`.
+4. **Apply Final Effective Season, Weather, Snow & Scaled Lightning ONCE**:
+   - Ground palette: `ground_a/b/dirt = preset.ground_* * season.ground_*_mul` (exact identity in summer).
+   - Wetness: `wetness = clamp(if weather.wetness_target >= 0.0 then weather.wetness_target else max(preset.wetness, season.wetness_floor), 0.0, 1.0)`.
+   - Sky, ambient, key, shadow:
+     - Single overcast equation: `overcast = if tod_active or cloud_overridden or weather_deck_active then smoothstep_unit(0.55, 1.0, max(cloud_cover, 0.0)) else 0.0`.
+     - `key_atten = (1.0 - overcast * atmo.sky.overcast_key_atten) * weather.key_atten`.
+     - `shadow_atten = (1.0 - overcast * atmo.sky.overcast_shadow_atten) * weather.shadow_atten`.
+     - Apply `season.sky_tint * weather.sky_darken` to sky/clouds, `season.ambient_tint * weather.ambient_mul` to ambient, `season.sun_tint` to daytime key, `weather.fog_colour_tint` to fog.
+     - Apply `hill_snow_mix` once to `hill_colour` (using snow albedo scaled by ambient luma so winter midnight hills stay dark silver-blue, not glowing white!).
+     - Apply `lightning_flash` once: `sky_lightning = lightning_flash * atmo.lightning.sky_boost`, add `atmo.lightning.colour * (lightning_flash * atmo.lightning.ambient_boost)` to `ambient_above` (and `0.45x` to `ambient_below`). When `--lightning-scale 0`, `lightning_flash == 0.0`, producing bit-identical frames at strike and non-strike times!
+   - Fog: bypass `fog_start_m`/`fog_end_m` adjustment when `weather.fog_range_mul == 1.0` (`B5`); otherwise `max(1.0, base * mul)` and `max(start + 10.0, base_end * mul)`. `fog_density = max(base.fog_density, weather.fog_density_min)`.
+   - Stars: apply extra weather star suppression ONLY when `not weather_neutral` (`star_intensity * (1.0 - weather.sky_haze * 0.85) * (1.0 - smoothstep_unit(0.55, 0.95, max(cloud_cover, 0.0)) * 0.75)`), leaving Round 1 ToD+cloud star visibility 100% untouched!
+5. **Stage 5 — Derived IBL Energy & Post Grade**:
+   - `luma_active = tod_active or (not weather_neutral) or (not season_neutral) or (lightning_flash > 0.001)`.
+   - Compute `env_ground_scale` and `sheen_energy` from final luminance ONLY when `luma_active`; otherwise strictly `1.0` (`B5` preserves Round 1 cloud-only compatibility!).
+   - `env_cloud_amp = if cloud_cover < 0.0 then 1.0 else clamp(cloud_cover * 1.15, 0.08, 1.0)`.
+   - Post grade multiplies `base.*_mul * weather.*_mul` and `season.saturation_mul`.
 
 ---
 
-## 5. Shader Designs & GL State Contracts
+## 6. Shader & GL Contracts
 
-### 5.1 Analytical Height-Hugging Valley Mist (`GROUND_FRAG` & `BLOCK_FRAG`)
-Shared helper `apply_fog(col, world, eye, dist, fog_colour, fog_range, fog_density, height_fog, sun_colour, sun_towards, sun_scatter)` where `height_fog = vec4(density, base_y, inv_falloff, inv_range)`:
-- Standard distance haze: `haze = pow(clamp((dist - fog_range.x) / max(fog_range.y - fog_range.x, 1.0), 0.0, 1.0), 1.15) * fog_density`.
-- When `height_fog.x > 0.001`:
-  - `h0 = max(eye.y - height_fog.y, 0.0)`, `h1 = max(world.y - height_fog.y, 0.0)`, `dh = h1 - h0`.
-  - `k = height_fog.z` (`1.0 / falloff_m > 0`).
-  - `avg_exp = (abs(dh) < 0.01) ? exp(-0.5 * (h0 + h1) * k) : ((exp(-h0 * k) - exp(-h1 * k)) / (dh * k))`.
-  - `tau = height_fog.x * avg_exp * (dist * height_fog.w)`.
-  - `hfog = 1.0 - exp(-clamp(tau, 0.0, 12.0))`.
-  - `total_haze = 1.0 - (1.0 - haze) * (1.0 - hfog)`.
-- Guaranteed exact identity to Round 1 when `height_fog.x == 0.0`, $C^\infty$ smooth across `dh == 0`, zero division hazard, zero banding.
+### 6.1 Exact Piecewise Analytical Height-Fog Integral (`B3`)
+For signed heights $h_0 = y_0 - y_{\text{base}}$, $h_1 = y_1 - y_{\text{base}}$ and $k = 1/H > 0$, integrating $\rho(h) = 1$ for $h \le 0$ and $e^{-kh}$ for $h > 0$:
+```glsl
+float height_fog_avg_density(float y0, float y1, float base_y, float inv_h) {
+    float h0 = y0 - base_y;
+    float h1 = y1 - base_y;
+    if (h0 <= 0.0 && h1 <= 0.0) return 1.0;
+    float lo = min(h0, h1);
+    float hi = max(h0, h1);
+    float span = hi - lo;
+    if (lo >= 0.0) {
+        float kd = inv_h * span;
+        if (kd < 1e-3) return exp(-0.5 * inv_h * (lo + hi));
+        return exp(-inv_h * lo) * (1.0 - exp(-kd)) / kd;
+    }
+    // Ray crosses h = 0 (lo < 0 < hi): exact submerged segment + above-base segment
+    return (-lo + (1.0 - exp(-inv_h * hi)) / inv_h) / max(span, 1e-5);
+}
+```
+- Verified exact for both-below (`1.0`), both-above (cancellation-free `exp(-k*lo)*(1-exp(-kd))/kd`), crossing in either direction (`(-10, +10, H=10)` -> `0.81606`), horizontal/near-horizontal (`kd < 1e-3`), and extreme elevations (`h = 500 m`).
+- When `height_fog.x <= 0.001`, skipped completely so Round 1 (and baseline linear) haze runs verbatim.
+- Mirrored in `client/atmosphere.pmr` and unit-tested across all 7 cases in `client/atmosphere_test.pmr`.
 
-### 5.2 `SKY_FRAG` Weather Horizon Veiling & Backlit Storm-Cloud Lightning
-- New dynamic uniforms: `fog_colour` (vec3), `sky_weather` (`vec4(sky_haze, lightning_sky, light_az_x, light_az_z)`), `lightning_colour` (vec3).
-- When `sky_weather.y > 0.001`: compute localized azimuth alignment `l_align = pow(clamp(dot(d_az, sky_weather.zw) * 0.5 + 0.5, 0.0, 1.0), 6.0)` and vertical storm-cloud band `smoothstep(0.02, 0.32, dir.y) * (1.0 - smoothstep(0.36, 0.85, dir.y))`, adding backlit cloud-sheet luminescence modulated by the cloud field (`cloud_alpha` / overcast deck) so the storm clouds themselves flash from within rather than washing out the whole screen.
-- When `sky_weather.x > 0.001`: veil the distant hills (`ridge1`/`ridge2`) and lower horizon band (`exp(-max(dir.y, 0.0) * 12.0) * smoothstep(-0.04, 0.02, dir.y)`) toward `fog_colour` proportional to `sky_weather.x`, eliminating any seam between mist-obscured terrain and distant sky ridges.
+### 6.2 Exhaustive Surface Snow Classification & Wet/Snow Precedence (`I8`)
+Every surface `0u..30u` belongs to exactly one snow class:
+- **Excluded (`0.0`)**: `0 Face`, `15 Skin`, `17 Marker`, `18 Standard`, `24 Window`, `25 Ember`, `26 Flame`, `27 Lantern`, `28 Opening`, `29 WindowHearth`.
+- **Roofs (`roof_threshold_y`, world-space drift noise)**: `21 Thatch`, `22 Shingle`.
+- **Foliage (`foliage_threshold_y`, world-space bough drift)**: `30 Evergreen` (full pillow weight), `9 Foliage` (moderate weight on winter twigs).
+- **Static Stone/Walls/Timber (`stone_threshold_y`, world-space noise)**: `10 Stone`, `19 Plaster` (horizontal ledges/tops only), `20 Timber`, `23 Masonry`.
+- **Figures & Carried Equipment (`figure_threshold_y`, capped at `figure_max_weight`, local/seed-locked noise so snow never swims on moving units!)**: `1 Tabard`, `2 Cloth`, `3 Leather`, `4 Metal`, `5 Wood`, `6 Shield`, `7 Horse`, `8 Banner`, `11 Mail`, `12 Linen`, `13 Burlap`, `14 Straw`, `16 Hair`.
 
-### 5.3 `GROUND_FRAG` Seasonal Turf, Snowdrifts & Animated Rain Puddles
-- Promote `ground_a`, `ground_b`, `ground_dirt` to per-frame dynamic uniforms in `GroundUniforms`.
-- Add `ground_season` (`vec4(snow_cover, fallen_leaves, frost_desat, precip_rain)`), `ground_heather` (vec3), `ground_sedge` (vec3), `snow_albedo` (vec3), `snow_sparkle` (f32), `height_fog` (vec4), `atmo_time_s` (f32).
-- **Autumn fallen leaves** (`fallen_leaves > 0.001 && close/mid_detail > 0.01`): crisp mottled golden-ochre and copper-russet leaf specks scattered across grass and road verges (weighted away from active wheel ruts and bare steep scree).
-- **Winter frost & snowdrifts** (`snow_cover > 0.001`, applied cleanly across `style_mode == 4` AND stylized modes 1/2/3/5):
-  - Suppress standing puddles cleanly under snow: `puddle *= (1.0 - smoothstep(0.25, 0.65, snow_cover))`.
-  - Natural snow mask: combines `snow_cover`, gentle-slope adhesion `1.0 - smoothstep(0.16, 0.40, slope)` (leaving steep craggy slate exposed), low-frequency drift undulation (`n1.x`, `n2.x`), and cart-road rut clearing (parallel dark muddy/slushy wheel tracks cut through the snow blanket!).
-  - Softens terrain micro-bump under snow (`1.0 - snow_mask * 0.72`), shifts albedo smoothly to `snow_albedo` (cool off-white `[0.84, 0.88, 0.93]`) with subtle sunlit micro-crystal glint when `close_detail > 0.01 && key_visibility > 0.15`.
-- **Expanded rain puddles & animated ripples** (`style_mode == 4`, `wetness > 0.50`):
-  - Keep close-up wheel-rut puddles, AND when `wetness > 0.66`, allow shallow puddles in flat low hollows (`damp_hollow * flat_ok * (1.0 - smoothstep(12.0, 72.0, dist))`) so courtyards and meadows glisten in heavy rain and storm.
-  - When `puddle > 0.01 && ground_season.w > 0.01` (`precip_rain`): add 2 offset cellular concentric expanding ring ripples (`sin(r * 28.0 - phase * 6.28318)`) into `puddle_n` using `atmo_time_s`, producing live raindrop rings on puddles at 30 fps!
+**Precedence & Performance Gate**:
+1. Existing `wetness` roughness runs unchanged when `rain_soak == 0` and `snow_cover == 0`.
+2. `rain_soak` porous darkening (`1.0 - rain_darkening * rain_soak * soak_factor`, metals/faces/emissives excluded) and upward wet sheen are gated by `(rain_soak > 0.001)` and attenuated by `(1.0 - snow_w)`.
+3. Snow accumulation noise is strictly gated behind `(snow_cover > 0.001) && !snow_excluded && (n_geom.y > surf_thresh - 0.14)` (~70% of fragments skip snow noise completely!), and blends `col -> snow_albedo`, `metalness -> 0.0`, `roughness -> 0.72`, `cloth_sheen -> 0.0` LAST before lighting so wet sheen never bleeds through opaque snow and snow receives full ambient, directional, shadow, and bounded local point lighting before ACES.
 
-### 5.4 `BLOCK_FRAG` Seasonal Foliage, Rain Soak & Snow Accumulation
-- Add dynamic uniforms: `foliage_deciduous_mul` (vec3), `foliage_evergreen_mul` (vec3), `autumn_birch` (vec3), `autumn_oak_a` (vec3), `autumn_oak_b` (vec3), `winter_twig` (vec3), `season_params` (`vec4(autumn_mix, winter_bareness, snow_cover, rain_soak)`), `height_fog` (vec4), plus static config uniforms from `atmo.snow` (`snow_albedo`, `snow_thresh = vec4(roof_y, foliage_y, stone_y, figure_y)`, `snow_params = vec3(figure_max_weight, sparkle_strength, rain_darkening)`).
-- Promote `ground_dirt` in `BlockUniforms` so winter/autumn lower-boot mud splatter matches seasonal ground soil!
-- **Per-frame GPU wind scaling**: cache `env_gust` and `env_cloth` uniform locations on `ShadowUniforms` and `BlockUniforms`, store base `idle.wind`/`idle.environment` on `Renderer`, and upload `base_scale * frame_atmo.wind_mul` per frame (zero double-scaling; `--wind-scale 0` still yields `0.0`!).
-- **Rain soak (`rain_soak > 0.001`)**:
-  - Porous materials (`1u..3u, 5u..8u, 10u, 12u..14u, 19u..23u`) darken smoothly by `1.0 - rain_darkening * rain_soak * soak_factor` (`0.65..1.0` per surface class) while metals/faces/emissives stay un-darkened; exposed upward surfaces (`n_geom.y > 0.10`) tighten roughness smoothly for rain sheen.
-- **Snow accumulation (`snow_cover > 0.001`)**:
-  - Excluded on `Face (0u)`, `Skin (15u)`, `Marker (17u)`, `Standard (18u)`, `Window (24u)`, `Ember (25u)`, `Flame (26u)`, `Lantern (27u)`, `Opening (28u)`, `WindowHearth (29u)`.
-  - Per-surface upward threshold from `snow_thresh` + spatial noise breakup (`fbm3(world.xz * 0.48 + seed)`):
-    - Roofs (`21u, 22u`): thick snow drift blanket (`n_geom.y > roof_threshold_y`, modulated by roof slope so steep 50° northern roofs shed slightly more near eaves).
-    - Foliage (`9u, 30u`): crisp snow pillows resting on upper boughs (`n_geom.y > foliage_threshold_y`, thicker on evergreen `30u` boughs).
-    - Stone/Masonry/Timber/Wood (`5u, 10u, 20u, 23u`): snow caps along horizontal tops, stone wall copings, parapet ledges, fence rails (`n_geom.y > stone_threshold_y`).
-    - Figures, cloth, leather, armor, horses (`1u..4u, 6u..8u, 11u..14u, 16u`): restrained dusting ONLY on top-most shoulders/helmets/horse-backs (`n_geom.y > figure_threshold_y`, capped at `figure_max_weight * snow_cover` so West crimson/gold and East blue/steel heraldry stays 100% legible!).
-  - Snow-covered regions blend `col -> snow_albedo`, `metalness -> 0.0`, `roughness -> 0.72` (soft matte powdery snow).
+### 6.3 Unified Wind Coupling (`I1`)
+- `Renderer` stores base wind values from `idle::Idle` (`speed_x`, `speed_z`, `spatial_freq * TAU`, `churn_hz`, `base_scale`, `foliage_sway_m`, `foliage_rustle_m`, `sharp_mix`, `banner_flutter`, `standard_flutter`, `dir_x`, `dir_z`).
+- Every frame computes `effective_wind_scale = clamp(base_scale * frame_atmo.wind_mul, 0.0, atmo.precipitation.max_effective_wind_scale)` once on CPU and uploads scaled `env_gust` / `env_cloth` to `shadow_program` and `block_program` AND `(speed_x * effective_wind_scale, speed_z * effective_wind_scale, effective_wind_scale)` to `precip_program`.
+- When `--wind-scale 0` (`base_scale == 0.0`), `effective_wind_scale == 0.0` unconditionally: foliage/cloth/flames stay still, rain falls strictly vertically, and snow retains gentle `snow_calm_flutter` terminal drift.
 
-### 5.5 GPU-Procedural 3D Precipitation Pass (`PRECIP_VERT` + `PRECIP_FRAG`, Pass 2d)
-- **Zero VBO, Zero CPU particle loop**: draws `gl::draw_arrays_instanced(gl::TRIANGLES, 0, 6, precip_count)` using `r.empty_vao` inside Pass 2d (immediately after opaque blocks, BEFORE `r.resolve()` and `POST_FRAG`).
-- **Exact GL State Isolation**:
-  - Skip Pass 2d completely when `frame_atmo.precip_count <= 0` (0.00 ms cost in `clear`/`mist`!).
-  - Before draw:
-    - `gl::draw_buffer(gl::COLOR_ATTACHMENT0)` so `out_gbuf` (`COLOR_ATTACHMENT1`) is NEVER modified (preserving `ink_banner` outlines).
-    - `gl::enable(gl::DEPTH_TEST)`, `gl::depth_mask(0)` so buildings, trees, hills, and soldiers occlude rain/snow naturally without corrupting depth.
-    - `gl::enable(gl::BLEND)`, `gl::blend_func_separate(gl::SRC_ALPHA, gl::ONE_MINUS_SRC_ALPHA, gl::ZERO, gl::ONE)` so `out_colour.a` (UI marker coverage for `POST_FRAG`) is preserved bit-for-bit (`0 * src_a + 1 * dst_a = dst_a`).
-    - `gl::disable(gl::CULL_FACE)` during Pass 2d, then restore `gl::enable(gl::CULL_FACE)`, `gl::disable(gl::BLEND)`, `gl::depth_mask(1)`, and `gl::draw_buffers(2, &[COLOR_ATTACHMENT0, COLOR_ATTACHMENT1])` immediately after!
-- **Dual-Shell Camera-Anchored World Wrapping (`PRECIP_VERT`)**:
-  - Deterministic hash per `gl_InstanceID` assigns particle to Near shell (`id < near_count`, `34 × 18 × 34 m`) or Far shell (`72 × 28 × 72 m`) and 3D initial phase `(h0, h1, h2)` + size/speed variance `h3`.
-  - **World-locked wrapping**: `box_min = eye - box_size * 0.5`; raw world position `p_raw = seed * box_size + vel * atmo_time_s + snow_flutter`; wrapped `world_pos = mod(p_raw - box_min, box_size) + box_min` (using `fract((p_raw - box_min) / box_size) * box_size + box_min` — guaranteed inside `[box_min, box_min + box_size)` with zero negative-mod artifacts!).
-  - **Smooth boundary & near-lens fades**: edge fade from normalized box coordinates `[0, 1]` via `min(u, 1.0 - u)` smoothed over `0.12` (so particles never pop at box walls), plus near-camera fade `smoothstep(near_fade_m * 0.5, near_fade_m, cam_dist)` (no giant streaks/flakes slamming across the lens).
-  - **Billboarding**:
-    - **Rain**: velocity-aligned streak (`up = -normalize(vel)`). Guard `side_raw = cross(to_cam, up)`: if `dot(side_raw, side_raw) < 1e-4` (looking straight along fall vector), fall back cleanly to `cam_right` and shorten streak gracefully (`sin_angle = clamp(length(side_raw), 0.15, 1.0)`). Distance-aware minimum angular width keeps streaks anti-aliased and legible across near & far shells.
-    - **Snow**: camera-facing billboard (`cam_right_unit`, `cam_up_unit`) with gentle per-flake tumble rotation and sinusoidal horizontal wind flutter (`snow_sway_m`).
-  - **Per-Particle Lighting + Local Point Lights (Vertex Stage!)**:
-    - Base light: `ambient_above * 0.72 + sky_horizon * 0.34 + key_colour * 0.42`.
-    - Loop over `point_light_count` (0..24) ONCE per particle vertex (NOT per pixel!): rain streaks & snowflakes drifting through campfire/brazier/lantern/torch light glow warm golden-amber in the dark!
-    - Apply height+distance fog attenuation to particle alpha so distant rain/snow melts seamlessly into mist/fog.
-- **`PRECIP_FRAG`**:
-  - Rain (`precip_kind == 1`): smooth tapered streak profile `(1 - u^2)` horizontally and soft-ended teardrop vertical fade.
-  - Snow (`precip_kind == 2`): soft crystalline circular/6-lobe flake disc with bright soft core and feathered rim.
-  - Output `vec4(v_colour, v_alpha)`.
+### 6.4 GPU-Procedural 3D Precipitation Pass (`PRECIP_VERT` / `PRECIP_FRAG`, `I2–I5`, `I9`)
+- **Zero VBO / zero CPU particle loop**: single `gl::draw_arrays_instanced(gl::TRIANGLES, 0, 6, precip_count)` on `r.empty_vao` inside Pass 2d (skipped when `precip_count == 0`).
+- **Two Overlapping Camera-Anchored World-Locked Boxes**:
+  - `near_count = clamp(int(round(f32(total) * near_fraction)), 0, total)`; `id < near_count` uses near box (`34 × 18 × 34 m`), `id >= near_count` uses far box (`72 × 28 × 72 m`).
+  - Constant mean velocity `vel = vec3(wind_x * wind_scale, -fall_speed, wind_z * wind_scale)` multiplied by `atmo_time_s` inside `fract((seed * box_size + vel * atmo_time_s - box_min) / box_size)` (plus bounded periodic sinusoidal lateral flutter for snow) -> strictly discontinuity-free for any `atmo_time_s` and any camera motion (`I3`).
+  - Smooth fade across all 3 box faces (`edge_fade_frac`) + near-lens fade (`near_fade_m`).
+- **Non-Degenerate Billboarding (`I2`)**:
+  - `PRECIP_VERT` receives **normalized unit** `cam_right_unit` and `cam_up_unit` (extracted from `camera.right`/`camera.up_axis` via `normalize` on CPU) plus `eye`.
+  - Guard `to_cam_len < 1e-4` -> `v_alpha = 0.0`.
+  - Rain projects `fall_dir = normalize(vel)` onto the plane perpendicular to `to_cam`: `proj = fall_dir - to_cam * dot(fall_dir, to_cam)`, `plen = length(proj)`. If `plen > 1e-3`, `streak_up = proj / plen`, `streak_right = normalize(cross(to_cam, streak_up))`, `eff_len = mix(width * 1.4, length, plen)`; else fallback `streak_up = cam_up_unit`, `streak_right = cam_right_unit`, `eff_len = width * 1.4` (clean small end-on droplet, zero degenerate triangle!).
+  - Snow uses `cam_right_unit` / `cam_up_unit` with gentle per-flake rotation.
+- **Bounded Point-Light Illumination (`I9`)**:
+  - `PRECIP_VERT` loops over `min(point_light_count, max_precip_lights)` (default top `8` highest-scoring lights from `LightSelector`) using `point_light_pos[0]` / `point_light_col[0]`, illuminating rain streaks and snowflakes passing near campfires/braziers/torches at low vertex cost.
+- **Strict GL State Isolation (`I4`, `I5`)**:
+  - `PRECIP_FRAG` writes `layout(location = 0) out vec4 out_colour;` only.
+  - Before draw (while `r.drawn.framebuffer` is bound): `gl::draw_buffer(gl::COLOR_ATTACHMENT0)`, `gl::enable(gl::DEPTH_TEST)`, `gl::depth_mask(0)`, `gl::disable(gl::CULL_FACE)`, `gl::enable(gl::BLEND)`, `gl::blend_func_separate(gl::SRC_ALPHA, gl::ONE_MINUS_SRC_ALPHA, gl::ZERO, gl::ONE)` (`gl::ZERO` verified present in `vendor/gl.pmr:77`).
+  - Immediately after draw (before `r.resolve()`): restore `gl::draw_buffers(2, &[COLOR_ATTACHMENT0, COLOR_ATTACHMENT1])`, `gl::blend_func_separate(gl::SRC_ALPHA, gl::ONE_MINUS_SRC_ALPHA, gl::ONE, gl::ONE_MINUS_SRC_ALPHA)`, `gl::disable(gl::BLEND)`, `gl::enable(gl::CULL_FACE)`, `gl::depth_mask(1)`.
+  - **Marker Policy (`I4`)**: 3D depth-tested rain/snow intentionally passes in front of ground tactical markers while preserving `out_colour.a` (`dst.a` untouched) and `out_gbuf` (`COLOR_ATTACHMENT1` untouched); thin streaks (`<= 0.36` alpha) keep markers clearly readable and `ink_banner` outlines completely artifact-free (verified by capture).
+  - Shader compile/link/uniform failure cleanup deletes all previously created programs cleanly without leaks.
 
 ---
 
-## 6. CLI Interface & Study Scenarios
+## 7. CLI Overrides & Study Scenarios
 
-### CLI Overrides (`client/main.pmr`)
-- `--season <name>`: `spring`, `summer`, `autumn`, `winter`; empty `""` keeps summer baseline (`BadSeason`).
-- `--weather <name>`: `clear`, `mist`, `light_rain`, `heavy_rain`, `light_snow`, `heavy_snow`, `storm`; empty `""` keeps clear baseline (`BadWeather`).
-- `--snow-cover <f32>`: `0.0..1.0` (`-1.0` = unset; `BadSnowCover`).
-- `--precip-scale <f32>`: `0.0..2.5` (`-1.0` = unset / `1.0`; `0.0` disables particles; `BadPrecipScale`).
-- `--lightning-scale <f32>`: `0.0..2.0` (`-1.0` = unset / `1.0`; `0.0` disables storm flashes; `BadLightningScale`).
-
-### Study Scenario (`weather_study` + `cameras/weather_study.json`)
-- Locked 12 s camera (`sway_m: 0.0`) on rolling valley terrain (`relief_scale: 1.0`) right beside the wheel-rutted cart road:
-  - Foreground cart-road ruts (close-up rain puddles with ripples & winter slush tracks through snow).
-  - West armored swordsman + warhorse + banner standard + East spearman beside the road (wet steel/cloth sheen, snow-dusted shoulders, heraldry legibility under rain/blizzard/mist).
-  - Thatch cottage, slate-shingled town hall, dry-stone wall, campfire hearth, iron brazier, lantern post in midground.
-  - Mixed `oak_tree`, `birch_tree`, `pine_tree`, `bush`, and `boulder` framing the midground and rolling background hillside (showing evergreen vs deciduous seasonal shifts + valley mist pooling against the rising hills).
-- Reuses `tod_hamlet` (hamlet square + night lights), `terrain_showcase` (valley panorama), `render_bench`, `gfx_bench_5k`, and `gfx_bench_5k_night` (5,000-agent worst-case benchmarks).
+- **CLI Flags (`client/main.pmr`)**: `--season <spring|summer|autumn|winter>`, `--weather <clear|mist|light_rain|heavy_rain|light_snow|heavy_snow|storm>`, `--snow-cover <0..1|-1>`, `--precip-scale <0..2.5|-1>`, `--lightning-scale <0..2|-1>` — all checking finiteness before narrowing and exact `-1.0` unset sentinel (`BadSeason`, `BadWeather`, `BadSnowCover`, `BadPrecipScale`, `BadLightningScale`).
+- **Study Scenarios**:
+  - New `weather_study` + `cameras/weather_study.json` (locked 12 s camera, `sway_m: 0.0`, `relief_scale: 1.0`, foreground cart-road wheel ruts + West/East soldiers, warhorse, banner standard + thatch cottage, slate hall, stone wall, campfire/brazier/lantern + oak, birch, pine, bush, boulder against rising hillside).
+  - Reuse `tod_hamlet` (hamlet square + night lights), `terrain_showcase` (moving-camera valley panorama testing world-locked wrapping, near-lens stability, and height-fog crossing rays), `render_bench`, `gfx_bench_5k`, and `gfx_bench_5k_night`.

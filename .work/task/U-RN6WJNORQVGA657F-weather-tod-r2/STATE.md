@@ -1,5 +1,5 @@
 ---
-phase: initialize
+phase: execute
 parent: U-JM45EQVSSFFE54JJ
 owner:
   - BR
@@ -45,10 +45,11 @@ Out:
 Promoted from backlog: `B-OX2MOXNFG4DNOILB` Weather and time-of-day Round 2: seasons and weather precipitation.
 
 ## Next
-Commit `STATE.md`, `DESIGN.md`, and `PLAN.md`, then run the mandatory `agent-herder` Plan+Design review with `openai-codex/gpt-6.3-astra` at `medium` thinking effort before moving to `execute`.
+Execute Step 2: add `Surface.Evergreen`, extend `content/render/atmosphere.json` and `client/atmosphere.pmr` with validated Round 2 seasons/weathers/precipitation/lightning/snow schemas and 5-stage `compose_frame`, update neutral shader foliage & `stage.pmr` caller, and pass full `mise run check`.
 
 ## Evidence
-- Branched `weather-tod-r2` from `51de02b` and initialized `task/weather-tod-r2` (`U-RN6WJNORQVGA657F`) from `B-OX2MOXNFG4DNOILB` with `DESIGN.md` and `PLAN.md`.
+- Branched `weather-tod-r2` from `51de02b` and initialized `task/weather-tod-r2` (`U-RN6WJNORQVGA657F`) from `B-OX2MOXNFG4DNOILB` with `DESIGN.md` and `PLAN.md` (`794d83d`).
+- Plan & Design Review completed via `agent-herder` (`horse-and-sword.review-design`, gen `01MABXXWMD6BZ803ZW037CHZSV`, verified `came up on: openai-codex/gpt-6.3-astra`, `--thinking medium`): addressed all 7 Blocking (`B1–B7`), 10 Important (`I1–I10`), and 4 Minor (`M1–M4`) findings in revised `DESIGN.md` and `PLAN.md` (shared `is_foliage` parity for `Surface.Evergreen`, 6-mode style weather matrix, exact piecewise analytical height-fog integral, separated raw evaluation vs override resolution before applying snow/lightning, `gritty_dark_iron` and Round 1 identity guards, strict load-time schema validation + `summer`/`clear` neutral checks, independently green Step 2 commit, unified capped `effective_wind_scale`, non-degenerate projected rain billboarding, exhaustive 31-surface snow classes with figure-local noise, top-N vertex point lights, and matched full-detail snow/storm benchmark matrix).
 
 ## Harvest
 <!-- Candidates found along the way. Finalize promotes or drops every unchecked item:
