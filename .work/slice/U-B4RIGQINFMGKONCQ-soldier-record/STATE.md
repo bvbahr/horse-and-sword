@@ -27,7 +27,7 @@ BR chose discovering an unseen effort in the Roll Call debrief. One fighter can 
 Baseline bf42521: inspect core/net/roster.pmr (formation-local layout), client/faces.pmr (index hashing), core/battle/world.pmr (handover/release), core/battle/sim.pmr (resolve/land), core/net/fight.pmr (host adjudication), core/save/battle.pmr. Recheck after concurrent melee work. Observe accepted resolutions exactly once, not predicted attacks, presentation effects or queued attempts. Stamp participants and control at action time; preserve decision tick separately for deferred results. Count a fall only on crossing from standing to fallen, not each hit on an already fallen target. No inferred rescue, death, intention or witness. Do not retain all events for an unbounded fight. Keep identities separate from combat randomness and maintain host authority; version changed formats. Content owns names and tuning, not hard-coded examples.
 
 ## Next
-Neon adding fresh host resume identity comparison and API cleanup alongside versioned battle facts saves. Review then integrate, persist the roll and assignments before export/client use, remuster, benchmark and inspect actual report.
+Opus reviewing save v11, Neon testing enlistment across resume. Integrate after review and bind identities to combat records. Developer readout must separate exact totals from partial encounter history.
 
 ## Evidence
 - Carbon medium review of a8904a4: no blockers in the domain increment. Follow up arena retention, lookup bounds and exact replacement tests. Battle integration, save lifetime and performance measurements still pending.
@@ -43,6 +43,7 @@ Neon adding fresh host resume identity comparison and API cleanup alongside vers
 - Facts 5d1f36f: lead check 69 core + 74 client, net:hash agrees 0x657a9f6485ec381b, save:resume 300 ticks equal (combat only). Opus re-review confirms M1 fixed, flags saved target validation plus two nits; shelf society/facts-recheck-5d1f36f.md.
 - Enlistment branch 7f2fbe4: independently verified 72 core and 74 client tests, including both 5,000-agent room and server fixtures; net:hash agrees 0x657a9f6485ec381b. Opus review pending. Saved-target fix pushed on soldier-save at ba5d2ef.
 - Opus accepted host setup 7f2fbe4 with follow-ups (shelf society/enlist-review-7f2fbe4.md). Same-content regeneration must be tested, and cannot alone preserve identities under edited content.
+- 89195be lead verification: check 76 core + 74 client, net:hash agrees; save:resume 300/300 world and facts ticks at 1t/4t, 3,337,596 bytes. At tick 2715 3,509/4,402 active records truncated: label samples explicitly. See shelf society/resume-89195be.md. No saved roll yet.
 
 ## Harvest
 None yet.
