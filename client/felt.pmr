@@ -83,8 +83,9 @@ struct Stretch {
     big_misses:       int,
     lost_inputs:      int,                    // words that named an input never sent or no longer kept, so were believed outright
     teleports:        int,                    // words whose miss was too big to work off, so the avatar was put in place
+    jump_mm:          histogram::Histogram,   // per word that put the avatar in place, for either cause, how far the avatar shown jumped
     moved_mm:         histogram::Histogram,   // per frame, how far working off the standing error moved the avatar shown
-    jumps:            int,                    // frames that moved it further than a frame may
+    held_at_cap:      int,                    // frames that moved it as far as a frame may, which is the correction being rationed
 }
 
 fn Stretch.make(allocator: *mut mem::Allocator, measure: bool) -> Stretch {
@@ -103,9 +104,24 @@ fn Stretch.make(allocator: *mut mem::Allocator, measure: bool) -> Stretch {
         big_misses       = 0,
         lost_inputs      = 0,
         teleports        = 0,
+        jump_mm          = histogram::Histogram.make(mut allocator, measure),
         moved_mm         = histogram::Histogram.make(mut allocator, measure),
-        jumps            = 0,
+        held_at_cap      = 0,
     )
+}
+
+// What the figures are judged against, all of them from the net content: `extrapolation_s` is how far past a snapshot the
+// view carries a state on, `snap_m` what the player may see the avatar jump, `cap_m` the most a frame works off of a
+// standing error, `stall_s` the frame that counts as a stall, `tick_s` a tick of the battle, `backlog_ticks` the inputs the
+// host lets queue before it skips to the newest and `cadence_s` the time between two snapshots.
+pub struct Limits {
+    pub extrapolation_s: f64,
+    pub snap_m:          f32,
+    pub cap_m:           f32,
+    pub stall_s:         f64,
+    pub tick_s:          f64,
+    pub backlog_ticks:   int,
+    pub cadence_s:       f64,
 }
 
 pub struct Felt {
@@ -113,26 +129,30 @@ pub struct Felt {
     clash:           Stretch,
     clash_tick:      int,              // the newest snapshot's tick when the clash was seen to begin, 0 before it
     long_ns:         u64,              // a frame longer than this is a stall the player sees, whatever the display's rate
-    extrapolation_s: f64,              // how far past a snapshot the view carries a state on by its velocity
-    snap_m:          f32,              // the most the avatar may move in a frame, or be moved by the host's word, as the net content's budgets have it
+    extrapolation_s: f64,
+    snap_m:          f32,
+    cap_m:           f32,
     tick_s:          f64,
+    backlog_ticks:   int,
+    cadence_s:       f64,
     quiet_frames:    int,              // the frames of the spell the run ended in, when the host had gone quiet, which are no starvation
     quiet_s:         f64,
     last_new:        ?time::Instant,   // when the newest snapshot tick arrived
 }
 
-// `extrapolation_s` is how far past a snapshot the view carries the states on, `snap_m` the budget of the net content
-// for what the player may see the avatar jump, `long_s` the frame that counts as a stall, and `tick_s` a tick of the
-// battle; `measure` is whether to keep anything.
-pub fn Felt.make(allocator: *mut mem::Allocator, extrapolation_s: f64, snap_m: f32, long_s: f64, tick_s: f64, measure: bool) -> Felt {
+// `measure` is whether to keep anything.
+pub fn Felt.make(allocator: *mut mem::Allocator, limits: Limits, measure: bool) -> Felt {
     return Felt(
         whole           = Stretch.make(mut allocator, measure),
         clash           = Stretch.make(mut allocator, measure),
         clash_tick      = 0,
-        long_ns         = #cast(u64, int(long_s * 1000000000.0)),
-        extrapolation_s = extrapolation_s,
-        snap_m          = snap_m,
-        tick_s          = tick_s,
+        long_ns         = #cast(u64, int(limits.stall_s * 1000000000.0)),
+        extrapolation_s = limits.extrapolation_s,
+        snap_m          = limits.snap_m,
+        cap_m           = limits.cap_m,
+        tick_s          = limits.tick_s,
+        backlog_ticks   = limits.backlog_ticks,
+        cadence_s       = limits.cadence_s,
         quiet_frames    = 0,
         quiet_s         = 0.0,
         last_new        = none,
@@ -238,6 +258,9 @@ pub fn missed(felt: *mut Felt, miss: predict::Miss) {
 }
 
 fn missed(stretch: *mut Stretch, miss: predict::Miss, replay_ns: u64, snap_m: f32) {
+    if miss.snapped {
+        mut stretch.jump_mm.record(#cast(u64, int(miss.jump_m * 1000.0)))
+    }
     if miss.lost {
         set stretch.lost_inputs += 1
         return
@@ -254,29 +277,34 @@ fn missed(stretch: *mut Stretch, miss: predict::Miss, replay_ns: u64, snap_m: f3
 
 // A frame's work on the standing error moved the avatar shown `metres`.
 pub fn corrected(felt: *mut Felt, metres: f32) {
-    mut felt.whole.corrected(metres, felt.snap_m)
+    mut felt.whole.corrected(metres, felt.cap_m)
     if felt.clashing() {
-        mut felt.clash.corrected(metres, felt.snap_m)
+        mut felt.clash.corrected(metres, felt.cap_m)
     }
 }
 
-fn corrected(stretch: *mut Stretch, metres: f32, snap_m: f32) {
+fn corrected(stretch: *mut Stretch, metres: f32, cap_m: f32) {
     mut stretch.moved_mm.record(#cast(u64, int(metres * 1000.0)))
-    if metres > snap_m {
-        set stretch.jumps += 1
+    if metres >= cap_m {
+        set stretch.held_at_cap += 1
     }
 }
 
-// The run is over. A spell still open ends it: when `quiet`, the host had gone silent and the run ended on that, so
-// the spell is the host's silence and no starvation.
-pub fn end(felt: *mut Felt, quiet: bool) {
-    if quiet {
+// The run is over, however it ended, and the host was last heard `silent_s` ago. A spell still open that the silence
+// covers the length of is the host's silence, whatever ended the run, and is no starvation: a window closed a second
+// after the server stopped saw the same nothing as one that waited out the host's patience.
+pub fn end(felt: *mut Felt, silent_s: f64) {
+    if felt.whole.starved.open_frames > 0 and silent_s >= felt.whole.starved.open_s {
         set felt.quiet_frames = felt.whole.starved.open_frames
         set felt.quiet_s      = felt.whole.starved.open_s
     } else {
         mut felt.whole.starved.close()
         mut felt.clash.starved.close()
+    }
+    if silent_s < felt.whole.stale.open_s {
         mut felt.whole.stale.close()
+    }
+    if silent_s < felt.clash.stale.open_s {
         mut felt.clash.stale.close()
     }
 }
@@ -288,14 +316,14 @@ fn report(stretch: *Stretch, allocator: *mut mem::Allocator, what: Str, felt: *F
         return
     }
     eprintln("client frame time ${what}: ${frames.spread(mut allocator, 1000000.0, 1)} ms over ${frames.count()}; ${stretch.long_frames} over ${felt.long_ns / 1000000} ms")
-    eprintln("client snapshot wait ${what}: ${stretch.gap_ns.spread(mut allocator, 1000000.0, 1)} ms over ${stretch.gap_ns.count()} gaps of more than two frames, as read from the socket once a frame, among ${stretch.ticks} snapshots; ${stretch.missed_snapshots} snapshots never came, ${stretch.leadless} came without their first datagram")
+    eprintln("client snapshot wait ${what}: ${stretch.gap_ns.spread(mut allocator, 1000000.0, 1)} ms over ${stretch.gap_ns.count()} gaps of more than two frames, as read from the socket once a frame, among ${stretch.ticks} snapshots due every ${Fixed.from(felt.cadence_s * 1000.0, 0)} ms; ${stretch.missed_snapshots} snapshots never came, ${stretch.leadless} came without their first datagram")
     let starved = &stretch.starved
     eprintln("client view starved ${what}: ${starved.frames} frames in ${starved.spells} spells, ${Fixed.from(starved.seconds, 2)} s in all, ${starved.frozen} past the ${Fixed.from(felt.extrapolation_s * 1000.0, 0)} ms the view carries a state on, which stand still; the most past the newest snapshot, per spell: ${starved.peak_ns.spread(mut allocator, 1000000.0, 1)} ms")
     let stale = &stretch.stale
     eprintln("client block staleness ${what}: the furthest past its newest state a shown block was, per frame, while within ${Fixed.from(felt.extrapolation_s * 1000.0, 0)} ms: ${stretch.stale_ns.spread(mut allocator, 1000000.0, 1)} ms; past it, ${stale.frames} frames in ${stale.spells} spells, the most per spell ${stale.peak_ns.spread(mut allocator, 1000000.0, 1)} ms")
     let misses = &stretch.miss_mm
-    eprintln("client prediction miss ${what}: the host's word moved the prediction ${misses.spread(mut allocator, 1000.0, 3)} m over ${misses.count()}, of which ${stretch.big_misses} over ${Fixed.from(f64(felt.snap_m), 2)} m; each grew over the ${stretch.replay_ns.spread(mut allocator, 1000000.0, 0)} ms of inputs the host had not yet seen, so a crowd's push on the avatar shows as the miss and the round trip as that time; ${stretch.teleports} put the avatar in place, ${stretch.lost_inputs} named an input not kept")
-    eprintln("client visible correction ${what}: per frame ${stretch.moved_mm.spread(mut allocator, 1000.0, 3)} m; ${stretch.jumps} frames over ${Fixed.from(f64(felt.snap_m), 2)} m")
+    eprintln("client prediction miss ${what}: the host's word moved the prediction ${misses.spread(mut allocator, 1000.0, 3)} m over ${misses.count()}, of which ${stretch.big_misses} over ${Fixed.from(f64(felt.snap_m), 2)} m; each grew over the ${stretch.replay_ns.spread(mut allocator, 1000000.0, 0)} ms of inputs the host had not yet seen, which is the round trip plus the host's input backlog (up to ${felt.backlog_ticks} ticks, ${Fixed.from(f64(felt.backlog_ticks) * felt.tick_s * 1000.0, 0)} ms) plus the wait for the next snapshot due (up to ${Fixed.from(felt.cadence_s * 1000.0, 0)} ms), so a crowd's push on the avatar shows as the miss and the network and the host as that time; ${stretch.teleports} put the avatar in place, ${stretch.lost_inputs} named an input not kept")
+    eprintln("client visible correction ${what}: per frame ${stretch.moved_mm.spread(mut allocator, 1000.0, 3)} m; ${stretch.held_at_cap} frames held at the cap of ${Fixed.from(f64(felt.cap_m), 2)} m a frame, which is the correction rationed; ${stretch.jump_mm.count()} words put the avatar in place, jumping ${stretch.jump_mm.spread(mut allocator, 1000.0, 3)} m")
 }
 
 // The end-of-run lines for the whole run and for the clash.
