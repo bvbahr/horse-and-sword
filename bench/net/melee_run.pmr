@@ -18,6 +18,7 @@
 import "std/rand"
 import "std/time"
 import "../../core/battle/melee"
+import "../../core/battle/sim"
 import "../../core/net/content"
 import "../../core/net/fight"
 import "../../core/net/fighter"
@@ -29,11 +30,15 @@ import "../../core/net/uplink"
 import "./melee_wire"
 import "./rig"
 
+// The least a bot holds a blow drawn back before it lets it go, when it holds one.
+let HELD_LEAST_MS = 100
+
 // What the bench measured, in ms of the run's virtual clock unless it says wall time.
 pub struct Outcome {
     pub avatars:        int,             // remote players, each a bot fighting with its avatar
     pub aims:           int,
     pub wind_up_ms:     int,
+    pub release_ms:     int,             // the least from a blow let go to its landing
     pub view_lag_ms:    int,             // how far behind the host's battle a client shows it
     pub hold_ms:        int,             // how long after a blow lands at an avatar the host waits at most to judge it
     pub frame_hz:       int,
@@ -42,7 +47,9 @@ pub struct Outcome {
     pub stopped:        int,
     pub missed:         int,
     pub verdict_ms:     probe::Series,   // input to the verdict shown, in the frame after its datagram arrives, and the host's wall time
-    pub landed_ms:      probe::Series,   // the blade landing on the attacker's screen to the verdict in hand there, below 0 when it came first
+    pub landed_ms:      probe::Series,   // the blade landing on the attacker's screen to the verdict in hand there, below 0 when it came first, for blows struck as a click
+    pub held_landed_ms: probe::Series,   // the same for blows drawn back and held at least HELD_LEAST_MS before they were let go
+    pub held_blows:     int,             // of the blows struck, those held
     pub host_ms:        probe::Series,   // wall time the host spent on a tick
     pub telegraphs:     int,             // wind-ups at an avatar that its client showed
     pub window_ms:      probe::Series,   // the wind-up as the defender sees it: from shown to landing
@@ -57,6 +64,7 @@ fn Outcome.make(allocator: *mut mem::Allocator, avatars: int, rules: *melee::Rul
         avatars        = avatars,
         aims           = rules.aims.len(),
         wind_up_ms     = rules.wind_up_ticks * 1000 / clock.tick_hz,
+        release_ms     = rules.release_ticks * 1000 / clock.tick_hz,
         view_lag_ms    = clock.view_lag_ms,
         hold_ms        = hold_ms,
         frame_hz       = clock.frame_hz,
@@ -66,6 +74,8 @@ fn Outcome.make(allocator: *mut mem::Allocator, avatars: int, rules: *melee::Rul
         missed         = 0,
         verdict_ms     = probe::Series.make(mut allocator),
         landed_ms      = probe::Series.make(mut allocator),
+        held_landed_ms = probe::Series.make(mut allocator),
+        held_blows     = 0,
         host_ms        = probe::Series.make(mut allocator),
         telegraphs     = 0,
         window_ms      = probe::Series.make(mut allocator),
@@ -82,11 +92,13 @@ pub fn extend(outcome: *mut Outcome, allocator: *mut mem::Allocator, other: *Out
     set outcome.hit            += other.hit
     set outcome.stopped        += other.stopped
     set outcome.missed         += other.missed
+    set outcome.held_blows     += other.held_blows
     set outcome.telegraphs     += other.telegraphs
     set outcome.at_avatars     += other.at_avatars
     set outcome.at_avatars_hit += other.at_avatars_hit
     mut outcome.verdict_ms.extend(mut allocator, &other.verdict_ms)
     mut outcome.landed_ms.extend(mut allocator, &other.landed_ms)
+    mut outcome.held_landed_ms.extend(mut allocator, &other.held_landed_ms)
     mut outcome.host_ms.extend(mut allocator, &other.host_ms)
     mut outcome.window_ms.extend(mut allocator, &other.window_ms)
     mut outcome.block_ms.extend(mut allocator, &other.block_ms)
@@ -134,6 +146,7 @@ struct Swung {
     id:       int,
     given_ms: int,
     lands_ms: int,
+    held:     bool,   // drawn back and held before it was let go, not struck as a click
 }
 
 // A guard that answers a wind-up, and when that wind-up was shown.
@@ -148,10 +161,14 @@ struct Client {
     player:         int,
     rng:            rand::Rng,
     frame_hz:       int,
-    phase_ms:       int,   // where its frames fall between the host's ticks
+    phase_ms:       int,    // where its frames fall between the host's ticks
     frames:         int,
     next_swing_ms:  int,
-    guard_until_ms: int,   // when the guard it holds comes down, or -1 with none up
+    guard_until_ms: int,    // when the guard it holds comes down, or -1 with none up
+    drawn_ms:       int,    // when it drew back the blow it holds, or -1 with none
+    drawn_for_ms:   int,    // how long it holds that before it lets go
+    drawn_aim:      int,
+    held_next:      bool,   // whether its next blow is held
     fighter:        fighter::Fighter,
     swung:          Array[Swung],
     answers:        Array[Answer],
@@ -168,6 +185,10 @@ fn Client.make(allocator: *mut mem::Allocator, seed: int, player: int, players: 
         frames         = 0,
         next_swing_ms  = behaviour.first_swing_ms + player * frame_ms / players,
         guard_until_ms = -1,
+        drawn_ms       = -1,
+        drawn_for_ms   = 0,
+        drawn_aim      = 0,
+        held_next      = false,
         fighter        = armed,
         swung          = Array[Swung].with_cap(mut allocator, 256),
         answers        = Array[Answer].with_cap(mut allocator, 256),
@@ -185,13 +206,33 @@ fn next_frame_ms(client: *Client) -> int {
 // the host has it, which is where the bot's screen has it within the link's way up.
 fn frame(client: *mut Client, allocator: *mut mem::Allocator, clock: *Clock, host: *room::Room, avatar: int, behaviour: *content::Fighters, wire: *mut link::Link, now_ms: int, outcome: *mut Outcome) {
     let seen = clock.showing(now_ms)
+    // A blow drawn back is let go once it has been held as long as the bot meant to
+    if (client.drawn_ms >= 0) and (now_ms >= client.drawn_ms + client.drawn_for_ms) {
+        let drawn           = client.drawn_ms
+        set client.drawn_ms = -1
+        mut client.fighter.aim_at(client.drawn_aim)
+        if mut client.fighter.release(mut allocator, seen, host.w.x[avatar], host.w.y[avatar], sim::face_at_foe(&host.w, avatar)) {
+            let given_ms = now_ms - rand::intn(&mut client.rng, (1000 + client.frame_hz - 1) / client.frame_hz)
+            let lands_ms = max(drawn + outcome.wind_up_ms, now_ms + outcome.release_ms)
+            mut client.swung.push(mut allocator, Swung(id = client.fighter.newest(), given_ms = given_ms, lands_ms = lands_ms, held = true))
+            set outcome.blows      += 1
+            set outcome.held_blows += 1
+        }
+    }
     if now_ms >= client.next_swing_ms {
         let aim = rand::intn(&mut client.rng, host.w.melee.aims.len())
-        if mut client.fighter.strike(mut allocator, aim, seen, host.w.x[avatar], host.w.y[avatar]) {
+        if client.held_next {
+            if mut client.fighter.draw(mut allocator, aim, seen) {
+                set client.drawn_ms     = now_ms
+                set client.drawn_for_ms = HELD_LEAST_MS + rand::intn(&mut client.rng, HELD_LEAST_MS * 2)
+                set client.drawn_aim    = aim
+            }
+        } else if mut client.fighter.strike(mut allocator, aim, seen, host.w.x[avatar], host.w.y[avatar], sim::face_at_foe(&host.w, avatar)) {
             let given_ms = now_ms - rand::intn(&mut client.rng, (1000 + client.frame_hz - 1) / client.frame_hz)
-            mut client.swung.push(mut allocator, Swung(id = client.fighter.newest(), given_ms = given_ms, lands_ms = now_ms + outcome.wind_up_ms))
+            mut client.swung.push(mut allocator, Swung(id = client.fighter.newest(), given_ms = given_ms, lands_ms = now_ms + outcome.wind_up_ms, held = false))
             set outcome.blows += 1
         }
+        set client.held_next     = not client.held_next
         set client.next_swing_ms = now_ms + behaviour.swing_period_ms + rand::intn(&mut client.rng, behaviour.swing_period_ms / 3)
     }
     mut client.watching.remove_where({ watched => clock.shows(watched.land) + WATCH_KEEP_MS < now_ms })
@@ -241,7 +282,12 @@ fn hear(client: *mut Client, allocator: *mut mem::Allocator, clock: *Clock, down
     for verdict in news.verdicts {
         let swung = client.swung.iter().find({ swung => swung.id == verdict.id }) orelse continue
         mut outcome.verdict_ms.add(mut allocator, f32(shown_at - swung.given_ms) + host_ms)
-        mut outcome.landed_ms.add(mut allocator, f32(shown_at - max(swung.lands_ms, 0)) + host_ms)
+        let landed = f32(shown_at - max(swung.lands_ms, 0)) + host_ms
+        if swung.held {
+            mut outcome.held_landed_ms.add(mut allocator, landed)
+        } else {
+            mut outcome.landed_ms.add(mut allocator, landed)
+        }
         if verdict.fate == {
             fight::Fate.Hit     => { set outcome.hit += 1 }
             fight::Fate.Blocked => { set outcome.stopped += 1 }
@@ -305,10 +351,12 @@ fn steering(allocator: *mut mem::Allocator, number: int, steer: predict::Steer) 
 fn run_tick(host: *mut Host, allocator: *mut mem::Allocator, setup: *mut rig::Rig, now_ms: int) -> bool {
     let mut taken = Array[room::Taken].with_cap(mut allocator, 1)
     for player in 1..rig::players(setup) {
-        let steer = mut setup.steer_of(player, now_ms)
+        let mut steer = mut setup.steer_of(player, now_ms)
+        set steer.face = sim::face_at_foe(&host.room.w, host.room.avatar(player))
         mut host.room.admit(player, &steering(mut allocator, host.room.w.tick + 1, steer), mut allocator, &setup.net, &mut taken)
     }
-    let mine = mut setup.steer_of(0, now_ms)
+    let mut mine = mut setup.steer_of(0, now_ms)
+    set mine.face = sim::face_at_foe(&host.room.w, host.room.avatar(0))
     mut host.room.advance(some(room::Local(seat = 0, steer = mine)))
     let due = mut host.room.capture()
     let w   = &host.room.w
@@ -416,7 +464,9 @@ pub fn print(outcome: *Outcome, allocator: *mut mem::Allocator, landing_ms: int)
     println("own blow (the swing starts on the player's screen at once; the verdict is the host's say of hit, stopped or missed): ${outcome.blows} struck, ${outcome.hit} hit, ${outcome.stopped} stopped, ${outcome.missed} missed")
     say_series("  host's wall time on a tick", &outcome.host_ms, mut allocator, none)
     say_series("  input to the verdict shown (the frame after its datagram arrives, plus the host's wall time on the tick that sent it)", &outcome.verdict_ms, mut allocator, none)
-    say_series("  blade landing on the player's screen to the verdict in hand (below 0: it came before the blade lands, and shows as it lands)", &outcome.landed_ms, mut allocator, some(landing_ms))
+    say_series("  clicks: blade landing on the player's screen to the verdict in hand (below 0: it came before the blade lands, and shows as it lands)", &outcome.landed_ms, mut allocator, some(landing_ms))
+    println("  held blows (drawn back at least ${HELD_LEAST_MS} ms before they were let go): ${outcome.held_blows} of the blows")
+    say_series("  held blows: blade landing on the player's screen to the verdict in hand", &outcome.held_landed_ms, mut allocator, some(landing_ms))
     println("defence: ${outcome.telegraphs} wind-ups at an avatar shown on its client; the guard turned shows on the player's screen in the frame it is turned")
     println("  reaction window as seen (wind-up shown to blade landing, of the wind-up's ${outcome.wind_up_ms} ms): least ${Fixed.from(outcome.window_ms.percentile(mut allocator, 0), 1)} ms, p1 ${Fixed.from(outcome.window_ms.percentile(mut allocator, 10), 1)}, p50 ${Fixed.from(outcome.window_ms.percentile(mut allocator, 500), 1)}")
     say_series("  wind-up shown to the guard that answers it taken by the host", &outcome.block_ms, mut allocator, none)
