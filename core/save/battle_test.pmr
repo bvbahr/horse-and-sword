@@ -2,6 +2,7 @@
 // aims and the guards held go on from where they were, so a battle continued from a save plays on as the
 // battle it was taken of.
 import "std/bin"
+import "std/os"
 import "../battle/content"
 import "../battle/facts"
 import "../battle/sim"
@@ -564,4 +565,156 @@ fn patch_i64le(allocator: *mut mem::Allocator, buf: *mut Array[u8], at: int, val
     assert(facts::any_truncated(&restored.facts), "truncation survives EditedContent restore")
     run(&mut restored, 40)
     assert_conservation(&restored.facts, "post-resume edited-content facts")
+}
+
+// Worst-case battle save sizing matches a fully populated battle (every agent at `DEFAULT_SAMPLE_LIMIT` samples),
+// fits both `write` and `read` inside a tight `scratch_bytes` arena, keeps ordinary games under the 16 MiB floor,
+// grows for 100,000-agent battles, and refuses oversized files on disk loudly without overflowing scratch.
+#alloc fn test_battle_save_worst_case_budget_tight_scratch_and_oversized_file_rejection() {
+    let mut arena     = #alloc mem::Arena.create(256 * mem::MB)
+    let mut allocator = mut arena.allocator()
+    let battle = content::Content.load(&mut allocator, "content/battle", "crush_1k") orelse panic("the shipped crush_1k is refused")
+
+    // Populate every single agent in `crush_1k` (500 west vs 500 east) with DEFAULT_SAMPLE_LIMIT encounters.
+    let full = {
+        let mut built = world::World.spawn(&mut allocator, &battle)
+        set built.tick = 40
+        let first_east = built.side.index_of_where({ side => side != built.side[0] }) orelse panic("no east side")
+        assert(first_east == 500 and built.count == 1000, "crush_1k has 500 agents per side")
+        for pair in 0..first_east {
+            for hit in 0..facts::DEFAULT_SAMPLE_LIMIT {
+                facts::record_blow(&mut built.facts, facts::ResolvedBlow(
+                    attacker      = pair,
+                    victim        = first_east + pair,
+                    action_tick   = hit + 1,
+                    decision_tick = hit + 1,
+                    x             = 50.0,
+                    y             = 50.0,
+                    attacker_seat = -1,
+                    victim_seat   = -1,
+                    stopped       = false,
+                    fell          = false,
+                ))
+            }
+        }
+        built
+    }
+    let exact_bytes = header::BYTES + world_encoded_bytes(&full)
+    assert(exact_bytes == max_encoded_bytes(&full), "max_encoded_bytes matches fully populated battle byte for byte")
+    assert(exact_bytes == header::BYTES + world_worst_encoded_bytes(&battle, 0, facts::DEFAULT_SAMPLE_LIMIT), "world_worst_encoded_bytes matches Content-only upper bound")
+    assert(scratch_bytes(&full) < 16 * mem::MB, "ordinary 1k battle stays well below dev/battle 16 MiB floor")
+
+    // At AGENTS_MOST (100,000 agents), worst-case battle save exceeds the old fixed 16 MiB scratch (~29.2 MB).
+    let huge_battle = {
+        let mut copy = content::Content.load(&mut allocator, "content/battle", "crush_1k") orelse panic("crush_1k refused")
+        set copy.scenario.groups[0].count = 50000
+        set copy.scenario.groups[1].count = 50000
+        copy
+    }
+    let huge_worst = header::BYTES + world_worst_encoded_bytes(&huge_battle, 0, facts::DEFAULT_SAMPLE_LIMIT)
+    assert((huge_worst > 16 * mem::MB) and (huge_worst < 32 * mem::MB), "100k-agent battle worst-case save is ~29.2 MB")
+
+    let base_dir = os::getenv(&mut allocator, "HAS_OUT") orelse panic("HAS_OUT must be set by toolchain/env.sh")
+    let test_dir = fmt(&mut allocator, "${base_dir}/test-battle-save-budget")
+    os::make_dir_all(test_dir) orelse panic("could not create test dir under HAS_OUT")
+    let save_path = fmt(&mut allocator, "${test_dir}/full.save")
+
+    // Both write and read must succeed inside a hard-capped arena sized to `scratch_bytes(&full)`.
+    let tight_cap = scratch_bytes(&full)
+    let mut tight   = #alloc mem::Arena.create(tight_cap, name = "tight battle scratch")
+    let mut scratch = mut tight.allocator()
+    write(&mut scratch, save_path, &full, battle.digest) orelse err {
+        panic("worst-case battle::write failed inside scratch_bytes: ${err}")
+    }
+    assert(tight.usage().peak <= tight_cap, "battle::write stayed within scratch_bytes")
+    mut tight.free_all()
+
+    let mut restored = world::World.spawn(&mut allocator, &battle)
+    read(&mut scratch, save_path, &mut restored, battle.digest, header::Under.SameContent) orelse err {
+        panic("worst-case battle::read failed inside scratch_bytes: ${err}")
+    }
+    assert(tight.usage().peak <= tight_cap, "battle::read stayed within scratch_bytes")
+    assert(facts::digest(&restored.facts) == facts::digest(&full.facts), "tight-scratch battle::read preserved full facts")
+    mut tight.free_all()
+
+    // Oversized file (3 MiB > tight_cap ~1.3 MiB) is refused loudly without overflowing tight scratch!
+    let encoded_full = encode(&mut allocator, &full, battle.digest)
+    let big_size     = 3 * mem::MB
+    assert(big_size > tight_cap, "oversized file exceeds tight scratch arena")
+    let big_path = fmt(&mut allocator, "${test_dir}/oversized.save")
+    let mut big = Array[u8].with_len(&mut allocator, big_size)
+    for idx in 0..encoded_full.len() {
+        set big[idx] = encoded_full[idx]
+    }
+
+    // 1) Matching header & world counts + huge trailing payload -> Corrupt.
+    os::write_file(big_path, big.slice(0, big.len())) orelse panic("could not write oversized battle test file")
+    let mut target = world::World.spawn(&mut allocator, &battle)
+    let over_err = {
+        let mut msg = ""
+        read(&mut scratch, big_path, &mut target, battle.digest, header::Under.SameContent) orelse err {
+            set msg = fmt(&mut allocator, "${err}")
+        }
+        msg
+    }
+    assert(over_err.contains("no battle writes") and over_err.contains("maximum for this battle"), "oversized battle save refused as Corrupt: ${over_err}")
+    mut tight.free_all()
+
+    // 2) Oversized file with older format version -> OtherVersion.
+    set big[4] -= 1
+    os::write_file(big_path, big.slice(0, big.len())) orelse panic("could not write v10 oversized file")
+    let ver_err = {
+        let mut msg = ""
+        read(&mut scratch, big_path, &mut target, battle.digest, header::Under.SameContent) orelse err {
+            set msg = fmt(&mut allocator, "${err}")
+        }
+        msg
+    }
+    assert(ver_err.contains("version 10"), "oversized v10 file still reports OtherVersion")
+    set big[4] += 1
+    mut tight.free_all()
+
+    // 3) Oversized file with host save kind -> NotThisBattle ("host's save").
+    set big[8] = 1
+    os::write_file(big_path, big.slice(0, big.len())) orelse panic("could not write host-kind oversized file")
+    let kind_err = {
+        let mut msg = ""
+        read(&mut scratch, big_path, &mut target, battle.digest, header::Under.SameContent) orelse err {
+            set msg = fmt(&mut allocator, "${err}")
+        }
+        msg
+    }
+    assert(kind_err.contains("host's save"), "oversized host save still reports wrong kind")
+    set big[8] = 0
+    mut tight.free_all()
+
+    // 4) Oversized file from another larger battle (5000 agents) -> NotThisBattle ("5000 agents").
+    patch_i32le(&mut allocator, &mut big, header::BYTES + 8, 5000)
+    os::write_file(big_path, big.slice(0, big.len())) orelse panic("could not write other-battle oversized file")
+    let other_err = {
+        let mut msg = ""
+        read(&mut scratch, big_path, &mut target, battle.digest, header::Under.SameContent) orelse err {
+            set msg = fmt(&mut allocator, "${err}")
+        }
+        msg
+    }
+    assert(other_err.contains("5000 agents"), "oversized save of larger battle still reports NotThisBattle")
+    patch_i32le(&mut allocator, &mut big, header::BYTES + 8, full.count)
+    mut tight.free_all()
+
+    // 5) Oversized file with another content digest under SameContent -> OtherContent.
+    set big[12] += 1
+    os::write_file(big_path, big.slice(0, big.len())) orelse panic("could not write other-content oversized file")
+    let content_err = {
+        let mut msg = ""
+        read(&mut scratch, big_path, &mut target, battle.digest, header::Under.SameContent) orelse err {
+            set msg = fmt(&mut allocator, "${err}")
+        }
+        msg
+    }
+    assert(content_err.contains("other content"), "oversized other-content file still reports OtherContent")
+    mut tight.free_all()
+
+    os::remove_file(save_path) orelse _ {}
+    os::remove_file(big_path)  orelse _ {}
 }

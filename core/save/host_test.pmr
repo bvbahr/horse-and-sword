@@ -1,6 +1,7 @@
 // Host save/resume tests for battle facts, host steering history, pending strikes, pending player blows,
 // multi-worker parity, and corrupt/truncated/older-version rejection.
 import "std/bin"
+import "std/os"
 import "../battle/facts"
 import "../battle/runner"
 import "../battle/sim"
@@ -1173,4 +1174,196 @@ fn stance_command(allocator: *mut mem::Allocator, number: int, watching: bool) -
     assert(facts::digest(&grown.w.facts) == facts::digest(&shallow.w.facts), "populated facts preserved under EditedContent shallower->deeper")
     room::advance(&mut grown, none)
     assert_host_conservation(&grown.w.facts, "EditedContent shallower->deeper")
+}
+
+// Host save budgets agree across `net::content` and `save::host`, `net::content::fit` accepts 100,000 agents at
+// shipped net settings while rejecting excessive rewind/hold combinations, worst-case encode and restore fit inside
+// a tight `host::scratch_bytes` arena, and oversized files on disk are refused loudly without overflowing scratch.
+#alloc fn test_host_save_budget_fit_tight_scratch_and_oversized_file_rejection() {
+    let mut arena     = #alloc mem::Arena.create(256 * mem::MB)
+    let mut allocator = mut arena.allocator()
+    let net      = fixture::shipped_net(&mut allocator)
+    let coop     = content::Hosting.load(&mut allocator, "content/net", "content/battle", "coop")                 orelse panic("coop hosting refused")
+    let tiny     = content::Hosting.load(&mut allocator, "core/net/testdata", "core/net/testdata/battle", "tiny") orelse panic("tiny hosting refused")
+    let coop_len = coop.seats.len()
+    let tiny_len = tiny.seats.len()
+
+    // 1) Zero-drift agreement between `content::host_save_worst_bytes`, `host::worst_encoded_bytes`, and `host::max_encoded_bytes`.
+    assert(content::host_save_worst_bytes(&coop.battle, &net, coop_len) == worst_encoded_bytes(&coop.battle, &net, coop_len), "content and host agree on coop worst-case bytes")
+    assert(content::host_save_worst_bytes(&tiny.battle, &net, tiny_len) == worst_encoded_bytes(&tiny.battle, &net, tiny_len), "content and host agree on tiny worst-case bytes")
+    assert(scratch_bytes(&coop.battle, &net, coop_len) < 64 * mem::MB, "ordinary coop battle fits well under 64 MiB host scratch floor")
+
+    // 2) `content::fit` accepts 100,000 agents at shipped net settings (worst-case save ~70.9 MB <= 128 MiB),
+    //    grows `scratch_bytes` past 64 MiB to fit it, and rejects extreme rewind/hold windows exceeding 128 MiB.
+    let huge_battle = {
+        let mut loaded = content::Hosting.load(&mut allocator, "content/net", "content/battle", "crush") orelse panic("crush hosting refused")
+        set loaded.battle.scenario.groups[0].count = 50000
+        set loaded.battle.scenario.groups[1].count = 50000
+        loaded.battle
+    }
+    content::fit(&mut allocator, &net, &huge_battle) orelse err {
+        panic("100k agents at shipped net settings should pass fit: ${err}")
+    }
+    let huge_worst = worst_encoded_bytes(&huge_battle, &net, content::PLAYERS_MOST)
+    assert((huge_worst > 64 * mem::MB) and (huge_worst <= content::HOST_SAVE_BYTES_MOST), "100k-agent shipped-net host save is between 64 MiB and 128 MiB")
+    assert(scratch_bytes(&huge_battle, &net, content::PLAYERS_MOST) > huge_worst, "host::scratch_bytes covers 100k-agent worst-case save")
+
+    let extreme_net = {
+        let mut modified = fixture::shipped_net(&mut allocator)
+        set modified.melee.rewind_ms = 2000
+        set modified.melee.hold_ms   = 2000
+        modified
+    }
+    let fit_err = {
+        let mut msg = ""
+        content::fit(&mut allocator, &extreme_net, &huge_battle) orelse err {
+            set msg = fmt(&mut allocator, "${err}")
+        }
+        msg
+    }
+    assert(fit_err.contains("worst-case host save") and fit_err.contains("within"), "extreme 100k-agent + 2000ms rewind/hold refused by content::fit: ${fit_err}")
+
+    // 3) Stage a heavily populated `tiny` host (every agent at DEFAULT_SAMPLE_LIMIT facts, full rewind history filled,
+    //    multi-mark steers, pending strike) and test both `write` and `read` inside a tight `scratch_bytes` arena.
+    let digest = content::agreed_digest(&net, &tiny.battle)
+    let full   = {
+        let mut built = room::Room.open(&mut allocator, &tiny.battle, &net, tiny.seats.slice(0, tiny_len), seated = true)
+        hold_all_apart(&mut built)
+        set built.w.melee.read_steps = 0
+        // Advance past full rewind history depth so `rewind::History` is completely full.
+        let depth = content::melee_history_depth(&net, &tiny.battle)
+        for _ in 0..depth + 2 {
+            room::advance(&mut built, none)
+        }
+        // Populate every single agent (8 west vs 8 east) with DEFAULT_SAMPLE_LIMIT encounters.
+        let first_east = built.w.side.index_of_where({ side => side != built.w.side[0] }) orelse panic("no east side")
+        assert(first_east == 8 and built.w.count == 16, "tiny has 8 agents per side")
+        for pair in 0..first_east {
+            for hit in 0..facts::DEFAULT_SAMPLE_LIMIT {
+                facts::record_blow(&mut built.w.facts, facts::ResolvedBlow(
+                    attacker      = pair,
+                    victim        = first_east + pair,
+                    action_tick   = hit + 1,
+                    decision_tick = hit + 1,
+                    x             = 10.0,
+                    y             = 10.0,
+                    attacker_seat = if pair == built.avatar(0) then 0 else -1,
+                    victim_seat   = -1,
+                    stopped       = false,
+                    fell          = false,
+                ))
+            }
+        }
+        built
+    }
+    let seats = {
+        let mut opened = seating::Seating.open(&mut allocator, full.seats())
+        set opened.places[0].key = u64(0x7777)
+        opened
+    }
+    assert(max_encoded_bytes(&full, &seats) == worst_encoded_bytes(&tiny.battle, &net, tiny_len), "max_encoded_bytes matches worst_encoded_bytes")
+    assert(encoded_bytes(&full, &seats) <= max_encoded_bytes(&full, &seats), "populated host save stays within max_encoded_bytes")
+
+    let base_dir = os::getenv(&mut allocator, "HAS_OUT") orelse panic("HAS_OUT must be set by toolchain/env.sh")
+    let test_dir = fmt(&mut allocator, "${base_dir}/test-host-save-budget")
+    os::make_dir_all(test_dir) orelse panic("could not create test dir under HAS_OUT")
+    let save_path = fmt(&mut allocator, "${test_dir}/full.save")
+
+    let tight_cap = scratch_bytes(&tiny.battle, &net, tiny_len)
+    let mut tight   = #alloc mem::Arena.create(tight_cap, name = "tight host scratch")
+    let mut scratch = mut tight.allocator()
+    write(&mut scratch, save_path, &full, &seats, digest) orelse err {
+        panic("host::write failed inside tight scratch_bytes: ${err}")
+    }
+    assert(tight.usage().peak <= tight_cap, "host::write stayed within scratch_bytes")
+    mut tight.free_all()
+
+    let mut loaded_room  = room::Room.open(&mut allocator, &tiny.battle, &net, tiny.seats.slice(0, tiny_len), seated = true)
+    let mut loaded_seats = seating::Seating.open(&mut allocator, loaded_room.seats())
+    read(&mut scratch, save_path, &mut loaded_room, &mut loaded_seats, digest, header::Under.SameContent) orelse err {
+        panic("host::read failed inside tight scratch_bytes: ${err}")
+    }
+    assert(tight.usage().peak <= tight_cap, "host::read stayed within scratch_bytes")
+    assert(world::digest(&loaded_room.w) == world::digest(&full.w) and facts::digest(&loaded_room.w.facts) == facts::digest(&full.w.facts), "tight-scratch host::read restored world and facts identically")
+    mut tight.free_all()
+
+    // 4) Oversized file (3 MiB > tight_cap ~2.02 MiB) is refused loudly without overflowing tight scratch!
+    let encoded_full = encode(&mut allocator, &full, &seats, digest)
+    let big_size     = 3 * mem::MB
+    assert(big_size > tight_cap, "oversized file exceeds tight host scratch arena")
+    let big_path = fmt(&mut allocator, "${test_dir}/oversized.save")
+    let mut big = Array[u8].with_len(&mut allocator, big_size)
+    for idx in 0..encoded_full.len() {
+        set big[idx] = encoded_full[idx]
+    }
+
+    // Valid host header & counts + huge trailing payload -> Corrupt.
+    os::write_file(big_path, big.slice(0, big.len())) orelse panic("could not write oversized host file")
+    let over_err = {
+        let mut msg = ""
+        read(&mut scratch, big_path, &mut loaded_room, &mut loaded_seats, digest, header::Under.SameContent) orelse err {
+            set msg = fmt(&mut allocator, "${err}")
+        }
+        msg
+    }
+    assert(over_err.contains("no battle writes") and over_err.contains("maximum for this battle"), "oversized host save refused as Corrupt: ${over_err}")
+    mut tight.free_all()
+
+    // Oversized file with older format version -> OtherVersion.
+    set big[4] -= 1
+    os::write_file(big_path, big.slice(0, big.len())) orelse panic("could not write v10 oversized host file")
+    let ver_err = {
+        let mut msg = ""
+        read(&mut scratch, big_path, &mut loaded_room, &mut loaded_seats, digest, header::Under.SameContent) orelse err {
+            set msg = fmt(&mut allocator, "${err}")
+        }
+        msg
+    }
+    assert(ver_err.contains("version 10"), "oversized v10 host file still reports OtherVersion")
+    set big[4] += 1
+    mut tight.free_all()
+
+    // Oversized file with battle save kind -> NotThisBattle ("battle's save").
+    set big[8] = 0
+    os::write_file(big_path, big.slice(0, big.len())) orelse panic("could not write battle-kind oversized host file")
+    let kind_err = {
+        let mut msg = ""
+        read(&mut scratch, big_path, &mut loaded_room, &mut loaded_seats, digest, header::Under.SameContent) orelse err {
+            set msg = fmt(&mut allocator, "${err}")
+        }
+        msg
+    }
+    assert(kind_err.contains("battle's save"), "oversized battle save still reports wrong kind")
+    set big[8] = 1
+    mut tight.free_all()
+
+    // Oversized file from another larger battle -> NotThisBattle ("3200 agents").
+    patch_i32le_host(&mut allocator, &mut big, header::BYTES + 8, 3200)
+    os::write_file(big_path, big.slice(0, big.len())) orelse panic("could not write other-battle oversized host file")
+    let other_err = {
+        let mut msg = ""
+        read(&mut scratch, big_path, &mut loaded_room, &mut loaded_seats, digest, header::Under.SameContent) orelse err {
+            set msg = fmt(&mut allocator, "${err}")
+        }
+        msg
+    }
+    assert(other_err.contains("3200 agents"), "oversized save of larger battle still reports NotThisBattle")
+    patch_i32le_host(&mut allocator, &mut big, header::BYTES + 8, full.w.count)
+    mut tight.free_all()
+
+    // Oversized file with another content digest under SameContent -> OtherContent.
+    set big[12] += 1
+    os::write_file(big_path, big.slice(0, big.len())) orelse panic("could not write other-content oversized host file")
+    let content_err = {
+        let mut msg = ""
+        read(&mut scratch, big_path, &mut loaded_room, &mut loaded_seats, digest, header::Under.SameContent) orelse err {
+            set msg = fmt(&mut allocator, "${err}")
+        }
+        msg
+    }
+    assert(content_err.contains("other content"), "oversized other-content host file still reports OtherContent")
+    mut tight.free_all()
+
+    os::remove_file(save_path) orelse _ {}
+    os::remove_file(big_path)  orelse _ {}
 }

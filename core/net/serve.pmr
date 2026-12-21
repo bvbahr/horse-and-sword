@@ -43,6 +43,22 @@ let POLL_S = 0.001
 // The most bytes a datagram to the host may hold; a command is far smaller.
 let RECEIVE_BYTES = 2048
 
+// Minimum scratch arena for a host thread's tick and snapshot work; larger battles grow it to cover worst-case
+// save encoding and restore without over-allocating for ordinary games.
+pub let SCRATCH_MIN = 64 * mem::MB
+
+// Scratch arena capacity for a host serving `battle` under `net` with `seats` seats, and optional `resume` under `under`.
+pub fn scratch_bytes(battle: *battle_content::Content, net: *content::Net, seats: int, resume: ?Str, under: header::Under) -> int {
+    let mut want = max(SCRATCH_MIN, host_save::scratch_bytes(battle, net, seats))
+    if under == header::Under.EditedContent {
+        if let path = resume {
+            let file_bytes = min(os::file_size(path) orelse 0, content::HOST_SAVE_BYTES_MOST)
+            set want       = max(want, file_bytes + battle.scenario.groups.len() * 8 + host_save::SCRATCH_OVERHEAD)
+        }
+    }
+    return want
+}
+
 // Where a host keeps the save of its battle, and how often it writes it while it runs.
 pub struct Keep {
     pub path:  Str,
@@ -138,6 +154,7 @@ struct Run {
 
 // The battle of `job`, new or as its save left it.
 fn Run.open(allocator: *mut mem::Allocator, job: *mut Job) -> Run | header::LoadError {
+    assert(job.scratch.usage().cap >= host_save::scratch_bytes(job.battle, job.net, job.seats.len()), "serve: host scratch arena is smaller than worst-case save budget")
     let mut room = room::Room.open(mut allocator, job.battle, job.net, job.seats, seated = false)
     // the roster says how the battle begins, so it is read before a save changes the formations' headings
     let roster = roster::Roster.of(mut allocator, &room.w)
@@ -211,16 +228,30 @@ fn orders_given(allocator: *mut mem::Allocator, w: *world::World) -> Str {
 // The battle served until the host is told to stop. The save goes on every so often while it runs and once more however it
 // ends, the socket failing included, so what a stopped or failed host loses is what the last save did not hold.
 fn run(socket: *udp::Socket, pacer: *pace::Pacer, job: *mut Job, running: *mut Run) -> Report | Failed {
-    let played               = play(socket, pacer, mut job, mut running)
+    let mut allocator = mut job.arena.allocator()
+    let played      = play(socket, pacer, mut job, mut running)
+    let saved_error = {
+        let mut copy: ?udp::SocketFailed = none
+        played orelse err {
+            // Copy error text off `job.scratch` before clearing scratch for the final save.
+            set copy = some(udp::SocketFailed(op = err.op, reason = clone(&mut allocator, err.reason)))
+        }
+        copy
+    }
+    mut job.scratch.free_all()
     set running.report.alive = world::alive(&running.room.w)
     if let keep = job.keep {
         keep_battle(mut job, running, keep.path) orelse err {
             // the save's error is the one returned, so the run's own is said here
-            played orelse stopped { eprintln("host: the run had stopped on ${stopped} before that") }
+            if let stopped = saved_error {
+                eprintln("host: the run had stopped on ${stopped} before that")
+            }
             return err
         }
     }
-    played orelse return
+    if let stopped = saved_error {
+        return stopped
+    }
     return running.report
 }
 
@@ -233,6 +264,7 @@ fn keep_battle(job: *mut Job, running: *Run, path: Str) -> Nothing | os::FsError
         eprintln("host: could not save tick ${running.room.w.tick} to ${path}: ${err}")
         return err
     }
+    mut job.scratch.free_all()
     eprintln("host: saved tick ${running.room.w.tick} to ${path}, ${os::file_size(path) orelse 0} bytes in ${Fixed.from(began.elapsed().ms(), 1)} ms, ${orders_given(&mut scratch, &running.room.w)}")
     mut job.scratch.free_all()
 }
@@ -255,12 +287,14 @@ fn play(socket: *udp::Socket, pacer: *pace::Pacer, job: *mut Job, running: *mut 
             set start  = joined + time::Duration.from_secs(-f64(running.room.w.tick) * tick_s)
         }
         let began = start orelse {
+            mut job.scratch.free_all()
             pacer.wait(POLL_S)
             continue
         }
         let due = began + time::Duration.from_secs(f64(running.room.w.tick + 1) * tick_s)
         let now = time::Instant.now()
         if now < due {
+            mut job.scratch.free_all()
             pacer.wait(min(POLL_S, (due - now).secs()))
             continue
         }
