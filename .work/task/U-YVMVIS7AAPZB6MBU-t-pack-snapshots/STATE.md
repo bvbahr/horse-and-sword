@@ -1,5 +1,5 @@
 ---
-phase: execute
+phase: finalize
 parent: U-YYHEYD4N4Z4PVPFX
 owner:
   - BR
@@ -26,8 +26,7 @@ The simulation does not change, and the wire format's version moves with it.
 
 
 ## Next
-<!-- The cursor of the unit being worked: what is about to happen, and for a held unit the reason first.
-     Rewrite it freely. A unit with open children keeps none: its present is its children. -->
+Close.
 
 ## Evidence
 <!-- Proof against success_criteria: test runs, commits, measurements. -->
@@ -67,10 +66,10 @@ work, so the host times are indications.
      - [ ] backlog: …    → record backlog
      - [ ] process: …    → retrospective (change the process, or drop it)
 -->
-- [ ] learning: L-P7EOVJCQ5HU5TVP5 is out of date; replace it: blocks share datagrams whatever their baselines, headers
+- [x] learning: L-P7EOVJCQ5HU5TVP5 is out of date; replace it: blocks share datagrams whatever their baselines, headers
   are about 4 % of the bytes, and what a lost datagram costs is now up to 1,200 bytes of blocks.
-- [ ] learning: the simulated link's per-datagram jitter and loss favour a model that sends many datagrams in order
+- [x] learning: the simulated link's per-datagram jitter and loss favour a model that sends many datagrams in order
   delay (core/net/link.pmr), which a Wi-Fi burst does not bear out.
-- [ ] backlog: B-5I4LN2D23MH7D6K4 weighs more now that datagrams are normally full (no MTU-safe ceiling yet).
-- [ ] backlog: a client's confirmations fill every command (about 33 runs a snapshot, 3 repeats); confirming datagrams instead of runs of blocks would make them 1-3
-- [ ] backlog: 30 Hz snapshots, which packing made affordable, for margin on the order budget
+- [x] backlog: B-5I4LN2D23MH7D6K4 weighs more now that datagrams are normally full (no MTU-safe ceiling yet).
+- [x] backlog: a client's confirmations fill every command (about 33 runs a snapshot, 3 repeats); confirming datagrams instead of runs of blocks would make them 1-3
+- [x] backlog: 30 Hz snapshots, which packing made affordable, for margin on the order budget
