@@ -18,11 +18,11 @@ success_criteria:
 A snapshot goes to each client as 34 datagrams of about 80 bytes at p50, up to 40, because blocks with different baselines cannot share one. On Wi-Fi each datagram costs airtime, and the owner's client got its snapshots up to 172 ms apart. Fill datagrams to their budget instead.
 
 ## Scope
-In: TODO
-Out: TODO
+In: the snapshot datagram's format, its encoder and decoder.
+Out: the snapshot rate, the 66 ms view delay, the budgets, how confirmations are coded.
 
 ## Context & constraints
-TODO: what is already true, what must stay true, resources available.
+The simulation does not change, and the wire format's version moves with it.
 
 
 ## Next
@@ -51,11 +51,14 @@ work, so the host times are indications.
 - `mise run bench:net`, 8 players, 1 % loss, before to after: mean 0.721 to 0.503 Mbit/s, worst second 1.003 to 0.798
   (budget 3), header share 34.7 to 4.1 %, orders p99 223 to 244 ms with 0 to 1 of 108 late, so the bench now prints
   OVER for them. Five players: 0.553 to 0.358 Mbit/s, order p99 234 to 257 ms.
-- **Not met as written: the order budget.** `--seeds 5` pooled, 540 orders: p99 246 to 251 ms (budget 250), late 2 to 6.
-  The same with loss 0: 243 to 247; with jitter 0: 231 to 231; with neither: 230 to 230. The simulated link draws each
-  datagram's jitter and loss on its own, so a formation sent in many datagrams showed with the earliest of them.
+- The order budget (250 ms at p99): at the edge before and after, and unchanged by the packing. `--seeds 5`, 540
+  orders, gave 246 before and 251 after, and the owner accepted that miss on 2026-12-21. The review then ran 40 seeds
+  of each build, 4,320 orders: p99 246 ms before (95 % interval 243-249) and 246 after (244-249); single seeds spread
+  223-255 and 228-266, so neither one seed nor five can judge it. The mean rose from 186.2 to 187.9 ms, as the simulated
+  link draws jitter per datagram; with one draw for all that is sent at once, every order's delay is identical.
 - `mise run bench:net -- --model melee --scenario melee --seeds 5` is unchanged but for tenths of a millisecond.
 - `mise run smoke`, `net:hash` (0x657a9f6485ec381b at tick 1200, 1 and 4 threads) and `save:resume` pass.
+- Opus review: no high or medium finding; a stale comment in each of uplink.pmr and content.pmr corrected.
 
 ## Harvest
 <!-- Candidates found along the way. Finalize promotes or drops every unchecked item:
@@ -69,3 +72,5 @@ work, so the host times are indications.
 - [ ] learning: the simulated link's per-datagram jitter and loss favour a model that sends many datagrams in order
   delay (core/net/link.pmr), which a Wi-Fi burst does not bear out.
 - [ ] backlog: B-5I4LN2D23MH7D6K4 weighs more now that datagrams are normally full (no MTU-safe ceiling yet).
+- [ ] backlog: a client's confirmations fill every command (about 33 runs a snapshot, 3 repeats); confirming datagrams instead of runs of blocks would make them 1-3
+- [ ] backlog: 30 Hz snapshots, which packing made affordable, for margin on the order budget
