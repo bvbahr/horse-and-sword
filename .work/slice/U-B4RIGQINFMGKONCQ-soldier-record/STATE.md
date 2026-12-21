@@ -27,7 +27,7 @@ BR chose discovering an unseen effort in the Roll Call debrief. One fighter can 
 Baseline bf42521: inspect core/net/roster.pmr (formation-local layout), client/faces.pmr (index hashing), core/battle/world.pmr (handover/release), core/battle/sim.pmr (resolve/land), core/net/fight.pmr (host adjudication), core/save/battle.pmr. Recheck after concurrent melee work. Observe accepted resolutions exactly once, not predicted attacks, presentation effects or queued attempts. Stamp participants and control at action time; preserve decision tick separately for deferred results. Count a fall only on crossing from standing to fallen, not each hit on an already fallen target. No inferred rescue, death, intention or witness. Do not retain all events for an unbounded fight. Keep identities separate from combat randomness and maintain host authority; version changed formats. Content owns names and tuning, not hard-coded examples.
 
 ## Next
-BR approved steps 1–3. Two Neon XHigh workers from f1d1b53: soldier-identity owns muster/name/appearance and soldier-facts owns host resolution samples and counters by agent. Astra writes this unit. Review each with Opus 5.6 high before integration. Then bind at host boundary, save/resume, verify timings and inspect an interactive real-battle report on dert. No player-facing remarks.
+Neon addressing five low identity findings while the combat tests finish. Review facts via Opus, then integrate and verify save/resume, presentation and performance. BR naming preference pending; not blocking domain work.
 
 ## Evidence
 - Carbon medium review of a8904a4: no blockers in the domain increment. Follow up arena retention, lookup bounds and exact replacement tests. Battle integration, save lifetime and performance measurements still pending.
@@ -35,6 +35,7 @@ BR approved steps 1–3. Two Neon XHigh workers from f1d1b53: soldier-identity o
 - BR approved independent facts-only scope (shelf 40e98c3). core/battle/muster_test.pmr: two musters, same-name and same-look replacement, changed slots, absences and duplicate/unknown id refusal. Domain tests only; not yet wired into battle or saves.
 - Shelf b467630 society/Muster.html: temporary logging in a8904a4 fixture captured [1,0] → [0,2], both Ivens seed 37. Logging removed; illustrative portraits. Chromium reveal/hide and sizing passed at 360 and 1200 px.
 - Identity commits 7637ecc and 006ccb7 pushed, pending independent Opus review. Facts through 03a57c0 pushed, still in progress. No integration claimed.
+- Opus 5.6 high accepted f1d1b53..006ccb7, no blockers; previous Carbon issues resolved. Neon reports mise run check passed including 5,000-person fixture. Review on shelf society/identity-review-006ccb7.md. Review saw stale copied unit; lead worktree is authoritative.
 
 ## Harvest
 None yet.
