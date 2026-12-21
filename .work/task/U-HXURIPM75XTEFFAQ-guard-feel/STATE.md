@@ -1,5 +1,5 @@
 ---
-phase: execute
+phase: finalize
 parent: U-5JVKJNCUZX2FWDCV
 owner:
   - agent (lead has-lead-2)
@@ -36,10 +36,11 @@ Review; the owner judges the deadzone (2 degrees) and the hold (1.2 s) in play.
 - Cocked blow read afresh (done under t-cocked-read): test_a_foe_reads_a_cocked_blow_again_as_it_is_let_go (core/net/room_test.pmr): a foe's guard raised at the press has run out after guard_hold_ms, and the release raises it anew with its hold restarted.
 - mise run check: 52 + 53 tests pass. smoke: exit 0. net:hash tick 1200: 0x657a9f6485ec381b at 1 and 4 threads (alive 5022; 5024 with the read at the landing). save:resume: 300 of 300 ticks equal and saves byte-equal (2430172 bytes) at 1 and 4 threads.
 - Kill pace against main f1c9178 (alive of 5040; fewer alive is more dead): co-op 3600 ticks 1 thread 1925 before, 1855 after, which is 70 more killed (about 4% more of the 3115 dead); hosted co-op (skip 1800, 1800 ticks) 1796 before, 1796 after. Why more die: a read now sets the guard about 9 ticks before landing, so in a crush another foe's later read at the other aim overwrites it (last read wins) and the first blow meets the wrong guard; and guards being up more often lets attackers' see roll find the open aim.
+- Merged in 4e27bfd and pushed; the four checks on merged main pass with the numbers above.
 
 ## Harvest
-- [ ] decision: a soldier lowers its guard after guard_hold_ms (one content value for all troops), in resolve's serial phase; the player's aim keeps its threshold within aim_deadzone_deg on the client
-- [ ] backlog: a hold per troop kind with the brains (B-BRJRCT7LUADWGP3N), and the owner's judgement of the 2 degree deadzone and the 1.2 s hold in play
+- [x] decision: a soldier lowers its guard after guard_hold_ms (one content value for all troops), in resolve's serial phase; the player's aim keeps its threshold within aim_deadzone_deg on the client
+- [x] backlog: a hold per troop kind with the brains (B-BRJRCT7LUADWGP3N), and the owner's judgement of the 2 degree deadzone and the 1.2 s hold in play
 <!-- Candidates found along the way. Finalize promotes or drops every unchecked item:
      - [ ] decision: …   → record decision
      - [ ] learning: …   → record learning
