@@ -50,7 +50,7 @@
   - Update `client/stage.pmr` & `client/main.pmr`:
     - Continuous presentation clock for `--tod-cycle` (M1), reusable `Array[atmosphere::RawEmitter]` & `LightSelector` in `Stage.show`, bench logging of active selected light counts (`I9`), and validated CLI flags (`--tod`, `--tod-cycle`, `--cloud-cover`, `--lights-scale`, `--night-floor`).
 
-- [ ] **Step 5: Study scenarios, 5k active-light bench fixture, checks & `6.3-astra medium` implementation review**
+- [x] **Step 5: Study scenarios, 5k active-light bench fixture, checks & `6.3-astra medium` implementation review**
   - Add locked-camera study scenarios (`tod_hamlet`, `tod_lights_closeup`) and reproducible 5,000-agent active-light benchmark fixture (`gfx_bench_5k_night` with `>= 32` visible emitters) plus cameras; verify all in `client/scenario_test.pmr`.
   - Run `mise run check`, `mise run build:client-release`, and verify compiled `p_pose_pose` code/stack size against `main`.
   - Export full `git diff main...HEAD` and run `6.3-astra medium` via `agent-herder` for the **Implementation Review**; fix every valid finding and re-verify `mise run check`.
