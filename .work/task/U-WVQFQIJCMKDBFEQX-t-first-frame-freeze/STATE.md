@@ -29,6 +29,8 @@ The freeze was on turd1 (Mesa 25.0.7, Iris Xe), which only the owner can run. It
 ## Next
 Hold: the owner's run on turd1 with main on both machines: join, play past the clash, close the window, send both reports (the warm-up and longest frame lines settle this unit; the snapshot wait and starvation lines show what packing did)
 
+Hold: one cold start on turd1, host up on deb19: env MESA_SHADER_CACHE_DISABLE=true mise run run:join -- --join 10.11.1.19:7777, walk for ten seconds, close the window, send the client's report. Settled when the warm-up line takes seconds and the longest frame does not.
+
 ## Evidence
 <!-- Proof against success_criteria: test runs, commits, measurements. -->
 Cause: shader compilation, shown on Mesa's llvmpipe and on NVIDIA; not measured on Iris Xe. Feed, pose,
@@ -80,6 +82,7 @@ by its "drew a warm-up frame" and "longest frame" lines, settles it.
 Opus review: no high or medium finding, six low; four taken (a stall the window is closed on is kept, content errors
 come before the warm-up, two comments), the --ui-fixture overlay left cold. By its count of Mesa's cache entries, a
 played run on llvmpipe builds nothing after the warm-up, by day or at midnight with the standard HUD.
+- turd1, 2026-12-21, main at ab36b21 or later: warm-up 12 ms, first snapshot 629 ms after the client started, longest frame 53.5 ms (73.9 s in, 42.3 of it in the swap). No freeze, but the shader cache was warm, so criterion 3 is still unshown there. The run that froze had its first snapshot 5712 ms after the client started, which fits a cold cache.
 
 ## Harvest
 <!-- Candidates found along the way. Finalize promotes or drops every unchecked item:
