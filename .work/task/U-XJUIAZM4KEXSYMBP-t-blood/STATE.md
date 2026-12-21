@@ -36,7 +36,7 @@ Out: where the switch comes from, its key and its card line (t-corpses); how the
 
 ## Evidence
 <!-- Proof against success_criteria: test runs, commits, measurements. -->
-The owner's sheet is `/scratch/agent2/horse-and-sword/U-XJUIAZM4KEXSYMBP/sheet/`, 1920x1080, from the build of 480bb41 with the content of that commit; an `-on` and an `-off` of one number are the same moment and camera. On 480bb41 `mise run check`, `smoke`, `net:hash` (ends in 0x657a9f6485ec381b) and `save:resume` pass.
+The owner's sheet is `/scratch/agent2/horse-and-sword/U-XJUIAZM4KEXSYMBP/sheet/`, 1920x1080, from the build of 7aed684 with the content of that commit; an `-on` and an `-off` of one number are the same moment and camera. On 7aed684 `mise run check`, `smoke`, `net:hash` (ends in 0x657a9f6485ec381b) and `save:resume` pass.
 
 1. Drops, splats, pools and stains all show in battles (`1-` to `4-`, `6-`), on severed parts too; a fallen rider lies in a pool (`5-`, a staged fall). Every number is in `content/render/blood.json`; `client/blood_test.pmr` holds that a kill throws away from its blow, that one who lay there gets a pool and throws nothing, also when first seen from too far for one, and that 5,000 hits a frame stay within the rings. Before the corpses were merged, a client that came back to a crush after 45 s saw pools and stains and no spray (`shots/late-join-first-frame.png`).
 2. F4 pressed in a client of a served battle over UDP: the first press left whole bodies and no blood at all, the second brought back the cuts and the blood that lay there (`7-f4-*`). `--violence off` starts the same way (`*-off`).
