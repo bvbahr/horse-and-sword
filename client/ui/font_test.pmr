@@ -1,7 +1,11 @@
 // Pure-CPU tests for `client/ui/font.pmr` (no GL or SDL dependencies).
-// Covers both shipped UI font presets (`pt_sans` primary TrueType and `bitmap_5x8` debug/controls baseline),
-// optical `'H'` cap-height normalization, baseline bounds, kerning tables, tabular digit width invariance,
-// UTF-8 codepoint iteration + punctuation/fallback resolution, and `measure_text`/`each_glyph` agreement.
+// Covers SHA-256 trust-boundary enforcement (missing, empty, truncated, tampered, and swapped TTFs),
+// both shipped presets (`pt_sans` primary TrueType and `bitmap_5x8` debug/controls baseline),
+// rasterized `'H'` cap height and coverage, unrounded kerning table + emitted quad position deltas (Regular & Bold),
+// all 10 tabular digits across both weights and all packed sizes, logical-advance vs ink-extent parity at fractional
+// origins / non-zero letter spacing / intermediate sizes / trailing spaces, and UTF-8 glyph-sequence fallback parity.
+import "std/os"
+import "vendor/stb/truetype"
 import "../card"
 import "../controls"
 import "./layout"
@@ -19,6 +23,134 @@ fn load_base_card_font(keep: *mut mem::Allocator) -> card::Font {
 #alloc fn FontAtlas.load_required_preset(keep: *mut mem::Allocator, base: *card::Font, preset: Preset) -> FontAtlas {
     return #alloc FontAtlas.load(mut keep, "content/render", base, preset) orelse {
         panic("failed to load font preset ${preset_name(preset)}")
+    }
+}
+
+fn find_slot(atlas: *FontAtlas, weight: int, size_px: f32) -> *FaceSlot {
+    for slot in &atlas.slots {
+        if (slot.weight == weight) and (abs(slot.requested_px - size_px) < 0.01) {
+            return slot
+        }
+    }
+    panic("missing FaceSlot for weight=${weight} size=${size_px}")
+}
+
+fn collect_quads(
+    keep:    *mut mem::Allocator,
+    atlas:   *FontAtlas,
+    bounds:  layout::Rect,
+    content: Str,
+    style:   layout::TextStyle,
+) -> Array[GlyphQuad] {
+    let mut out = Array[GlyphQuad].with_cap(mut keep, content.len())
+    each_glyph(atlas, bounds, content, style, { quad =>
+        mut out.push(mut keep, quad)
+    })
+    return out
+}
+
+fn test_sha256_rfc6234_vectors() {
+    let empty_str         = ""
+    let h_empty           = sha256_bytes(empty_str.as_bytes())
+    let exp_empty: [8]u32 = [
+        0xe3b0c442, 0x98fc1c14, 0x9afbf4c8, 0x996fb924,
+        0x27ae41e4, 0x649b934c, 0xa495991b, 0x7852b855,
+    ]
+    assert(sha256_equals(h_empty, exp_empty), "SHA-256 empty vector matches RFC 6234")
+
+    let abc             = "abc"
+    let h_abc           = sha256_bytes(abc.as_bytes())
+    let exp_abc: [8]u32 = [
+        0xba7816bf, 0x8f01cfea, 0x414140de, 0x5dae2223,
+        0xb00361a3, 0x96177a9c, 0xb410ff61, 0xf20015ad,
+    ]
+    assert(sha256_equals(h_abc, exp_abc), "SHA-256 'abc' vector matches RFC 6234")
+
+    let multi             = "abcdefghbcdefghicdefghijdefghijkefghijklfghijklmghijklmnhijklmnoijklmnopjklmnopqklmnopqrlmnopqrsmnopqrstnopqrstu"
+    let h_multi           = sha256_bytes(multi.as_bytes())
+    let exp_multi: [8]u32 = [
+        0xcf5b16a7, 0x78af8380, 0x036ce59e, 0x7b049237,
+        0x0b249b11, 0xe8f07a51, 0xafac4503, 0x7afee9d1,
+    ]
+    assert(sha256_equals(h_multi, exp_multi), "SHA-256 multi-block vector matches RFC 6234")
+}
+
+fn expect_untrusted(res: truetype::Font | FontLoadError, expected_path: Str, expected_actual_len: int) {
+    let _parsed = res orelse err {
+        if err as UntrustedFont {
+            assert((err.path == expected_path) and (err.actual_len == expected_actual_len), "untrusted TTF rejected with expected path and length")
+            return
+        }
+        panic("expected UntrustedFont for ${expected_path}")
+    }
+    panic("expected UntrustedFont for ${expected_path}, but parse succeeded")
+}
+
+#alloc fn test_ttf_trust_boundary_rejects_missing_truncated_and_tampered_files() {
+    let mut keep_arena = #alloc mem::Arena.create(16 * mem::MB)
+    let mut keep       = mut keep_arena.allocator()
+    let base = load_base_card_font(&mut keep)
+
+    // 1. Missing directory / file returns path-specific FontError.
+    let mut saw_missing_err = false
+    let _missing_atlas = (#alloc FontAtlas.load(&mut keep, "content/render/nonexistent_dir", &base, Preset.PtSans)) orelse err {
+        if err as truetype::FontError {
+            assert(err.path == "content/render/nonexistent_dir/fonts/PTSans-Regular.ttf", "missing TTF preserves exact path")
+            set saw_missing_err = true
+        } else {
+            panic("expected truetype::FontError for missing TTF path")
+        }
+        FontAtlas.pack_bitmap_fixed(&mut keep, &base)
+    }
+    assert(saw_missing_err, "missing TTF path must fail")
+
+    // Read real shipped Regular and Bold bytes to craft malformed copies without touching disk.
+    let reg_bytes = os::read_file(&mut keep, "content/render/fonts/PTSans-Regular.ttf") orelse {
+        panic("failed to read shipped PTSans-Regular.ttf")
+    }
+    let bold_bytes = os::read_file(&mut keep, "content/render/fonts/PTSans-Bold.ttf") orelse {
+        panic("failed to read shipped PTSans-Bold.ttf")
+    }
+
+    // 2. Empty byte buffer is rejected before stb_truetype is invoked.
+    let empty_buf = Array[u8].with_len(&mut keep, 0)
+    expect_untrusted(parse_verified_ttf("empty.ttf", empty_buf, PT_SANS_REGULAR_LEN, PT_SANS_REGULAR_SHA256), "empty.ttf", 0)
+
+    // 3. Truncated copy (first 256 bytes) is rejected before stb_truetype.
+    let trunc_buf = {
+        let mut copy = Array[u8].with_len(&mut keep, 256)
+        for idx in 0..256 {
+            set copy[idx] = reg_bytes[idx]
+        }
+        copy
+    }
+    expect_untrusted(parse_verified_ttf("trunc.ttf", trunc_buf, PT_SANS_REGULAR_LEN, PT_SANS_REGULAR_SHA256), "trunc.ttf", 256)
+
+    // 4. Same-length 1-bit tampered replacement is rejected by SHA-256 before stb_truetype.
+    let tampered_buf = {
+        let mut copy = Array[u8].with_len(&mut keep, reg_bytes.len())
+        for idx in 0..reg_bytes.len() {
+            set copy[idx] = reg_bytes[idx]
+        }
+        set copy[128] = copy[128] ^ u8(0x01)
+        copy
+    }
+    expect_untrusted(
+        parse_verified_ttf("tampered.ttf", tampered_buf, PT_SANS_REGULAR_LEN, PT_SANS_REGULAR_SHA256),
+        "tampered.ttf",
+        PT_SANS_REGULAR_LEN,
+    )
+
+    // 5. Swapped Bold bytes supplied to Regular slot are rejected.
+    expect_untrusted(
+        parse_verified_ttf("swapped.ttf", bold_bytes, PT_SANS_REGULAR_LEN, PT_SANS_REGULAR_SHA256),
+        "swapped.ttf",
+        PT_SANS_BOLD_LEN,
+    )
+
+    // 6. Authentic shipped Regular bytes verify and parse cleanly.
+    let _parsed = parse_verified_ttf("content/render/fonts/PTSans-Regular.ttf", reg_bytes, PT_SANS_REGULAR_LEN, PT_SANS_REGULAR_SHA256) orelse {
+        panic("authentic shipped PTSans-Regular.ttf must pass trust boundary")
     }
 }
 
@@ -54,79 +186,149 @@ fn load_base_card_font(keep: *mut mem::Allocator) -> card::Font {
     assert(Preset.parse("nonexistent_font") == none, "unknown preset name returns none")
 }
 
-#alloc fn test_pt_sans_cap_height_normalization_and_baselines() {
+#alloc fn test_pt_sans_rasterized_cap_height_and_ink_bounds() {
     let mut keep_arena = #alloc mem::Arena.create(16 * mem::MB)
     let mut keep       = mut keep_arena.allocator()
     let base  = load_base_card_font(&mut keep)
     let atlas = #alloc FontAtlas.load_required_preset(&mut keep, &base, Preset.PtSans)
 
-    let mut saw_16_reg  = false
-    let mut saw_24_bold = false
+    // Verify all 12 slots carry full ASCII glyphs, kerning tables, and valid baselines.
     for slot in atlas.slots {
         assert((slot.baseline_y > 0.0) and (slot.baseline_y < slot.line_h), "baseline lies inside line box")
         assert(slot.glyphs.len() == 95, "slot packs all 95 printable ASCII glyphs")
         assert(slot.kern.len() == (95 * 95), "slot caches full 95x95 kerning table")
+    }
 
-        if (slot.weight == FONT_REGULAR) and (abs(slot.requested_px - 16.0) < 0.01) {
-            set saw_16_reg = true
-            assert(abs(slot.cap_h - 11.0) < 0.02, "16px slot normalizes cap height to 11.0 px")
-        }
-        if (slot.weight == FONT_BOLD) and (abs(slot.requested_px - 24.0) < 0.01) {
-            set saw_24_bold = true
-            assert(abs(slot.cap_h - 16.5) < 0.02, "24px bold slot normalizes cap height to 16.5 px")
+    // Verify actual rasterized 'H' glyph quad height and atlas coverage at 16px Regular (~11px) and 24px Bold (~16.5px).
+    let slot_16_reg  = find_slot(&atlas, FONT_REGULAR, 16.0)
+    let slot_24_bold = find_slot(&atlas, FONT_BOLD, 24.0)
+    assert(abs(slot_16_reg.cap_h - 11.0) < 0.02, "16px slot targets 11.0 px cap height")
+    assert(abs(slot_24_bold.cap_h - 16.5) < 0.02, "24px bold slot targets 16.5 px cap height")
+
+    let h_idx  = 72 - FIRST_CHAR
+    let h_reg  = slot_16_reg.glyphs[h_idx]
+    let h_bold = slot_24_bold.glyphs[h_idx]
+    assert(h_reg.has_ink and (h_reg.quad_h >= 10.0) and (h_reg.quad_h <= 13.0), "16px Regular 'H' rasterized quad height matches ~11px cap")
+    assert(h_bold.has_ink and (h_bold.quad_h >= 15.0) and (h_bold.quad_h <= 19.0), "24px Bold 'H' rasterized quad height matches ~16.5px cap")
+
+    // Confirm the packed atlas UV box for 16px 'H' holds opaque interior stem coverage.
+    let px_x0 = clamp(int(floor(h_reg.uv_left * f32(atlas.atlas_w))), 0, atlas.atlas_w - 1)
+    let px_y0 = clamp(int(floor(h_reg.uv_top * f32(atlas.atlas_h))), 0, atlas.atlas_h - 1)
+    let px_x1 = clamp(int(ceil(h_reg.uv_right * f32(atlas.atlas_w))), px_x0 + 1, atlas.atlas_w)
+    let px_y1 = clamp(int(ceil(h_reg.uv_bottom * f32(atlas.atlas_h))), px_y0 + 1, atlas.atlas_h)
+    let mut max_cov = 0
+    for atlas_y in px_y0..px_y1 {
+        for atlas_x in px_x0..px_x1 {
+            let cov = int(atlas.pixels[(atlas_y * atlas.atlas_w) + atlas_x])
+            if cov > max_cov {
+                set max_cov = cov
+            }
         }
     }
-    assert(saw_16_reg and saw_24_bold, "found expected 16px regular and 24px bold slots")
+    assert(max_cov >= 200, "rasterized 'H' atlas region holds strong stem coverage")
 
-    let style  = layout::TextStyle.make(font_id = FONT_REGULAR, size_px = 16.0)
-    let sample = "Hgpqy | 0123456789"
-    let sized  = measure_text(&atlas, sample, style)
-    let bounds = layout::Rect(x = 20.0, y = 40.0, w = sized.w, h = sized.h)
-    let mut quad_count = 0
-    let mut min_y: f32 = 1.0e9
-    let mut max_y: f32 = -1.0e9
-    let mut max_x: f32 = -1.0e9
-    each_glyph(&atlas, bounds, sample, style, { quad =>
-        set quad_count += 1
-        set min_y = min(min_y, quad.y)
-        set max_y = max(max_y, quad.y + quad.h)
-        set max_x = max(max_x, quad.x + quad.w)
-        assert(quad.soft, "TrueType quads mark soft=true for antialiased coverage shader path")
-    })
-    assert(quad_count == 16, "emits 16 inked quads (excluding 2 spaces)")
-    assert(min_y >= (bounds.y - 3.0), "ascenders stay cleanly near top of line box")
-    assert(max_y <= (bounds.y + sized.h + 3.0), "descenders stay cleanly near bottom of line box")
-    assert(max_x <= (bounds.x + sized.w + 4.0), "glyph quads stay aligned with measured width")
+    // Verify logical-advance vs emitted ink bounds across overhanging glyphs, fractional origin, letter_gap,
+    // intermediate non-canonical sizes, trailing spaces, and both weights.
+    let styles: [4]layout::TextStyle = [
+        layout::TextStyle.make(font_id = FONT_REGULAR, size_px = 16.0),
+        layout::TextStyle.make(font_id = FONT_BOLD, size_px = 16.0),
+        layout::TextStyle.make(font_id = FONT_REGULAR, size_px = 15.0, letter_gap_px = 1.5),
+        layout::TextStyle.make(font_id = FONT_BOLD, size_px = 20.0, letter_gap_px = 1.0),
+    ]
+    let sample = "jHgpqyWf | 0123456789"
+    for style in styles {
+        let sized  = measure_text(&atlas, sample, style)
+        let bounds = layout::Rect(x = 20.37, y = 40.63, w = sized.w, h = sized.h)
+        let quads  = collect_quads(&mut keep, &atlas, bounds, sample, style)
+        assert(quads.len() == 19, "emits 19 inked quads (excluding 2 spaces)")
+        let extents = {
+            let mut min_x: f32 = 1.0e9
+            let mut max_x: f32 = -1.0e9
+            let mut min_y: f32 = 1.0e9
+            let mut max_y: f32 = -1.0e9
+            for quad in quads {
+                set min_x = min(min_x, quad.x)
+                set max_x = max(max_x, quad.x + quad.w)
+                set min_y = min(min_y, quad.y)
+                set max_y = max(max_y, quad.y + quad.h)
+                assert(quad.soft, "TrueType quads mark soft=true")
+            }
+            struct(min_x = min_x, max_x = max_x, min_y = min_y, max_y = max_y)
+        }
+        // Negative side bearings (e.g. leading 'j') and right overhangs stay within small bounded ink margins.
+        let snapped_x = floor(bounds.x + 0.5)
+        assert(extents.min_x >= (snapped_x - 3.0), "left ink overhang stays tightly bounded near snapped origin")
+        assert(extents.max_x <= (snapped_x + sized.w + 3.0), "right ink overhang stays tightly bounded near logical width")
+        assert(extents.min_y >= (bounds.y - 3.0), "ascenders stay cleanly near top of line box")
+        assert(extents.max_y <= (bounds.y + sized.h + 3.0), "descenders stay cleanly near bottom of line box")
+
+        // Trailing spaces advance logical width without emitting extra quads.
+        let no_trail   = measure_text(&atlas, "AB", style)
+        let with_trail = measure_text(&atlas, "AB   ", style)
+        assert(with_trail.w > no_trail.w, "trailing spaces increase logical width")
+        let trail_quads = collect_quads(&mut keep, &atlas, bounds, "AB   ", style)
+        assert(trail_quads.len() == 2, "trailing spaces emit zero extra quads")
+    }
 }
 
-#alloc fn test_kerning_tabular_digits_and_proportional_metrics() {
+#alloc fn test_kerning_and_all_tabular_digits_without_rounding_false_positives() {
     let mut keep_arena = #alloc mem::Arena.create(16 * mem::MB)
     let mut keep       = mut keep_arena.allocator()
-    let base = load_base_card_font(&mut keep)
+    let base    = load_base_card_font(&mut keep)
+    let pt_sans = #alloc FontAtlas.load_required_preset(&mut keep, &base, Preset.PtSans)
+    let bm5x8   = #alloc FontAtlas.load_required_preset(&mut keep, &base, Preset.Bitmap5x8)
 
-    // 1. Tabular digit alignment across both shipped presets (`pt_sans` and `bitmap_5x8`).
-    let presets: [2]Preset = [Preset.PtSans, Preset.Bitmap5x8]
-    let digits: [5]Str     = ["0", "1", "4", "8", "9"]
-    let reg_16             = layout::TextStyle.make(font_id = FONT_REGULAR, size_px = 16.0)
-    for preset in presets {
-        let atlas = #alloc FontAtlas.load_required_preset(&mut keep, &base, preset)
-        let ref_w = measure_text(&atlas, "0", reg_16).w
-        assert(ref_w > 0.0, "digit width positive")
-        for digit_str in digits {
-            let got_w = measure_text(&atlas, digit_str, reg_16).w
-            assert(abs(got_w - ref_w) < 0.01, "tabular digits share identical width in ${preset_name(preset)}")
+    // 1. All 10 digits ('0'..'9') share identical unrounded advance across BOTH weights and ALL 6 packed sizes.
+    for slot in pt_sans.slots {
+        let zero_adv = slot.glyphs[48 - FIRST_CHAR].advance
+        assert(zero_adv > 0.0, "digit '0' advance positive")
+        for digit_cp in 48..58 {
+            let adv = slot.glyphs[digit_cp - FIRST_CHAR].advance
+            assert(abs(adv - zero_adv) < 0.001, "PT Sans tabular digits '0'..'9' share identical unrounded advance")
         }
     }
+    let reg_16              = layout::TextStyle.make(font_id = FONT_REGULAR, size_px = 16.0)
+    let bm_zero_w           = measure_text(&bm5x8, "0", reg_16).w
+    let all_digits: [10]Str = ["0", "1", "2", "3", "4", "5", "6", "7", "8", "9"]
+    for digit_str in all_digits {
+        assert(abs(measure_text(&bm5x8, digit_str, reg_16).w - bm_zero_w) < 0.001, "bitmap_5x8 digits '0'..'9' share identical width")
+    }
 
-    // 2. PT Sans proportional metrics, healthy word spacing, and negative kerning on classic tight pairs.
-    let pt_sans = #alloc FontAtlas.load_required_preset(&mut keep, &base, Preset.PtSans)
+    // 2. PT Sans proportional advances and healthy readable word space width at 16px Regular & Bold.
     assert(measure_text(&pt_sans, "iiii", reg_16).w < measure_text(&pt_sans, "MMMM", reg_16).w, "PT Sans has proportional advances")
-    assert(measure_text(&pt_sans, " ", reg_16).w >= 4.0, "PT Sans preserves readable word space width at 16px")
-    let unkerned  = (3.0 * measure_text(&pt_sans, "A", reg_16).w) + (3.0 * measure_text(&pt_sans, "V", reg_16).w)
-    let kerned_av = measure_text(&pt_sans, "AVAVAV", reg_16).w
-    let unkern_to = (3.0 * measure_text(&pt_sans, "T", reg_16).w) + (3.0 * measure_text(&pt_sans, "o", reg_16).w)
-    let kerned_to = measure_text(&pt_sans, "ToToTo", reg_16).w
-    assert((kerned_av < unkerned) or (kerned_to < unkern_to), "kerning tightens classic pairs in PT Sans")
+    let slot_reg_16  = find_slot(&pt_sans, FONT_REGULAR, 16.0)
+    let slot_bold_16 = find_slot(&pt_sans, FONT_BOLD, 16.0)
+    assert(slot_reg_16.glyphs[32 - FIRST_CHAR].advance >= 3.5, "PT Sans Regular space advance stays readable at 16px")
+    assert(slot_bold_16.glyphs[32 - FIRST_CHAR].advance >= 3.5, "PT Sans Bold space advance stays readable at 16px")
+
+    // 3. Direct unrounded kerning table + emitted quad x-delta checks for BOTH Regular and Bold (zeroed kerning fails).
+    let weights: [2]int = [FONT_REGULAR, FONT_BOLD]
+    let a_idx           = 65 - FIRST_CHAR   // 'A'
+    let v_idx           = 86 - FIRST_CHAR   // 'V'
+    for w_id in weights {
+        let slot    = find_slot(&pt_sans, w_id, 16.0)
+        let kern_av = slot.kern[(a_idx * CHAR_COUNT) + v_idx]
+        assert(kern_av < -0.25, "PT Sans weight=${w_id} carries real negative 'AV' kerning")
+
+        let style  = layout::TextStyle.make(font_id = w_id, size_px = 16.0)
+        let bounds = layout::Rect(x = 10.0, y = 20.0, w = 200.0, h = 30.0)
+        let quads  = collect_quads(&mut keep, &pt_sans, bounds, "AV", style)
+        assert(quads.len() == 2, "'AV' emits 2 glyph quads")
+
+        let a_metric    = slot.glyphs[a_idx]
+        let v_metric    = slot.glyphs[v_idx]
+        let actual_dx   = quads[1].x - quads[0].x
+        let expected_dx = a_metric.advance + kern_av + v_metric.off_x - a_metric.off_x
+        let unkerned_dx = a_metric.advance + v_metric.off_x - a_metric.off_x
+        assert(abs(actual_dx - expected_dx) < 0.005, "emitted 'AV' quad x-delta matches unrounded kerning entry")
+        assert(actual_dx < (unkerned_dx - 0.25), "kerning physically shifts emitted 'V' quad leftward")
+
+        // Verify non-zero letter_gap_px adds exactly to emitted quad x-delta and measure_text.
+        let gap_style = layout::TextStyle.make(font_id = w_id, size_px = 16.0, letter_gap_px = 2.5)
+        let gap_quads = collect_quads(&mut keep, &pt_sans, bounds, "AV", gap_style)
+        let gap_dx    = gap_quads[1].x - gap_quads[0].x
+        assert(abs(gap_dx - (expected_dx + 2.5)) < 0.005, "letter_gap_px shifts emitted 'V' quad by exact gap")
+    }
 }
 
 #alloc fn test_utf8_and_non_ascii_fallback_across_shipped_presets() {
@@ -150,16 +352,28 @@ fn load_base_card_font(keep: *mut mem::Allocator) -> card::Font {
         // Empty text measures zero width and emits zero quads.
         let empty = measure_text(&atlas, "", style)
         assert(empty.w == 0.0, "empty string has zero width")
-        let mut emitted_empty = 0
-        each_glyph(&atlas, layout::Rect(x = 0.0, y = 0.0, w = 100.0, h = 20.0), "", style, { _ =>
-            set emitted_empty += 1
-        })
-        assert(emitted_empty == 0, "empty string emits zero quads")
+        let empty_quads = collect_quads(&mut keep, &atlas, layout::Rect(x = 0.0, y = 0.0, w = 100.0, h = 20.0), "", style)
+        assert(empty_quads.len() == 0, "empty string emits zero quads")
 
-        // Multi-byte UTF-8 string measures identically to its normalized single-codepoint ASCII fallback.
-        let utf8_size  = measure_text(&atlas, "Æthelred — 42", style)
-        let ascii_size = measure_text(&atlas, "?thelred - 42", style)
+        // Multi-byte UTF-8 string measures AND emits identical glyph quads to its normalized ASCII fallback.
+        let utf8_str   = "Æthelred — 42"
+        let ascii_str  = "?thelred - 42"
+        let utf8_size  = measure_text(&atlas, utf8_str, style)
+        let ascii_size = measure_text(&atlas, ascii_str, style)
         assert(abs(utf8_size.w - ascii_size.w) < 0.01, "UTF-8 iterates codepoints and normalizes deterministically for ${preset_name(preset)}")
         assert(abs(utf8_size.h - ascii_size.h) < 0.01, "line height matches fallback string")
+
+        let bounds      = layout::Rect(x = 12.0, y = 24.0, w = utf8_size.w, h = utf8_size.h)
+        let utf8_quads  = collect_quads(&mut keep, &atlas, bounds, utf8_str, style)
+        let ascii_quads = collect_quads(&mut keep, &atlas, bounds, ascii_str, style)
+        assert(utf8_quads.len() == ascii_quads.len(), "UTF-8 fallback emits exact same quad count")
+        for idx in 0..utf8_quads.len() {
+            let utf8_quad  = utf8_quads[idx]
+            let ascii_quad = ascii_quads[idx]
+            assert((abs(utf8_quad.x - ascii_quad.x) < 0.001) and (abs(utf8_quad.y - ascii_quad.y) < 0.001), "UTF-8 fallback quad position matches ASCII")
+            assert((abs(utf8_quad.w - ascii_quad.w) < 0.001) and (abs(utf8_quad.h - ascii_quad.h) < 0.001), "UTF-8 fallback quad size matches ASCII")
+            assert((abs(utf8_quad.uv_left - ascii_quad.uv_left) < 0.0001) and (abs(utf8_quad.uv_top - ascii_quad.uv_top) < 0.0001), "UTF-8 fallback UV origin matches ASCII")
+            assert((abs(utf8_quad.uv_right - ascii_quad.uv_right) < 0.0001) and (abs(utf8_quad.uv_bottom - ascii_quad.uv_bottom) < 0.0001), "UTF-8 fallback UV end matches ASCII")
+        }
     }
 }
