@@ -1,5 +1,5 @@
 ---
-phase: execute
+phase: finalize
 parent: U-YYHEYD4N4Z4PVPFX
 owner:
   - BR
@@ -9,8 +9,6 @@ success_criteria:
   - A play run's report says when its longest frame fell, counted from the first frame, and what part of the frame it was spent in
   - The cause is shown by a cold and a warm shader cache on Mesa, or named otherwise from measurements
   - The work that caused it is done before the client joins the host, so that a cold start's first frames in battle are not stalls
-awaiting: owner
-awaiting_since: 2026-12-21
 ---
 
 # task/t-first-frame-freeze
@@ -27,9 +25,7 @@ The freeze was on turd1 (Mesa 25.0.7, Iris Xe), which only the owner can run. It
 
 
 ## Next
-Hold: the owner's run on turd1 with main on both machines: join, play past the clash, close the window, send both reports (the warm-up and longest frame lines settle this unit; the snapshot wait and starvation lines show what packing did)
-
-Hold: one cold start on turd1, host up on deb19: env MESA_SHADER_CACHE_DISABLE=true mise run run:join -- --join 10.11.1.19:7777, walk for ten seconds, close the window, send the client's report. Settled when the warm-up line takes seconds and the longest frame does not.
+Close.
 
 ## Evidence
 <!-- Proof against success_criteria: test runs, commits, measurements. -->
@@ -83,6 +79,7 @@ Opus review: no high or medium finding, six low; four taken (a stall the window 
 come before the warm-up, two comments), the --ui-fixture overlay left cold. By its count of Mesa's cache entries, a
 played run on llvmpipe builds nothing after the warm-up, by day or at midnight with the standard HUD.
 - turd1, 2026-12-21, main at ab36b21 or later: warm-up 12 ms, first snapshot 629 ms after the client started, longest frame 53.5 ms (73.9 s in, 42.3 of it in the swap). No freeze, but the shader cache was warm, so criterion 3 is still unshown there. The run that froze had its first snapshot 5712 ms after the client started, which fits a cold cache.
+- turd1, 2026-12-21, Mesa's shader cache disabled: warm-up 4700 ms before the join, first snapshot 229 ms after the join began and 10.6 s after the client started, longest frame 49.7 ms (frame 1), 0 of 610 snapshots missed. The run that froze had a 4420 ms frame and missed 81. Criteria 2 and 3 hold on Iris Xe. render:gate was not run, as gpc21 was never quiet; its Bench mode does not run the warm-up, and the periodic gate run covers it.
 
 ## Harvest
 <!-- Candidates found along the way. Finalize promotes or drops every unchecked item:
@@ -91,11 +88,11 @@ played run on llvmpipe builds nothing after the warm-up, by day or at midnight w
      - [ ] backlog: …    → record backlog
      - [ ] process: …    → retrospective (change the process, or drop it)
 -->
-- [ ] learning: Shader compile cost lands at link on NVIDIA and largely at the first draw on llvmpipe, so a
+- [x] learning: Shader compile cost lands at link on NVIDIA and largely at the first draw on llvmpipe, so a
   renderer draws one frame through the real path before anything waits on it; llvmpipe's cache pays in full only
   from the second cached start.
-- [ ] learning: Under a mise task Mesa's shader cache is $HAS_OUT/cache, so it is per checkout path and cold in
+- [x] learning: Under a mise task Mesa's shader cache is $HAS_OUT/cache, so it is per checkout path and cold in
   a new checkout or after a clean.
-- [ ] backlog: A client whose own frame stalls for silence_ms (5 s) ends with HostSilent, blaming the host.
-- [ ] backlog: A cold start leaves the window blank and its events unread for seconds (link and warm-up); what
+- [x] backlog: A client whose own frame stalls for silence_ms (5 s) ends with HostSilent, blaming the host.
+- [x] backlog: A cold start leaves the window blank and its events unread for seconds (link and warm-up); what
   to show is the owner's look call.
