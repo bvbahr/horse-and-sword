@@ -36,6 +36,7 @@ Neon addressing five low identity findings while the combat tests finish. Review
 - Shelf b467630 society/Muster.html: temporary logging in a8904a4 fixture captured [1,0] → [0,2], both Ivens seed 37. Logging removed; illustrative portraits. Chromium reveal/hide and sizing passed at 360 and 1200 px.
 - Identity commits 7637ecc and 006ccb7 pushed, pending independent Opus review. Facts through 03a57c0 pushed, still in progress. No integration claimed.
 - Opus 5.6 high accepted f1d1b53..006ccb7, no blockers; previous Carbon issues resolved. Neon reports mise run check passed including 5,000-person fixture. Review on shelf society/identity-review-006ccb7.md. Review saw stale copied unit; lead worktree is authoritative.
+- Facts branch pushed through 2fb9c8a, Opus review underway. Lead rechecked mise run check and net:hash. Neon reported unchanged combat digests but noisy 5,000-agent crush 1t tick p99 (4.551 → 8.430 ms); retest before gate. Existing save test does not yet cover facts.
 
 ## Harvest
 None yet.
