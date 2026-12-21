@@ -454,3 +454,114 @@ fn refusal_with(allocator: *mut mem::Allocator, battle: *content::Content, data:
     patch_u32le(&mut allocator, &mut bad_drop, drop_e0 + 32, u32(1))
     assert(refusal_with(&mut allocator, &battle, bad_drop.slice(0, bad_drop.len()), 4, agent).contains("while keeping"), "dropped_samples > 0 before sample_limit refused")
 }
+
+// Writes a little-endian i64 into `buf` at `at`.
+fn patch_i64le(allocator: *mut mem::Allocator, buf: *mut Array[u8], at: int, value: int) {
+    let mut encoded = bytes::Sink.with_cap(mut allocator, 8)
+    mut encoded.put_i64(value)
+    for offset in 0..8 {
+        set buf[at + offset] = encoded.bytes[offset]
+    }
+}
+
+// Corrupt ticks (negative, above `TICK_MOST`, above 32-bit `NUMBER_MOST`, or i64 max) and wrong-side player agents
+// are refused loudly as Corrupt at load, while a battle saved at `TICK_MOST` still loads and records blows safely.
+#alloc fn test_corrupt_tick_and_player_side_are_refused_at_load() {
+    let mut arena     = #alloc mem::Arena.create(256 * mem::MB)
+    let mut allocator = mut arena.allocator()
+    let battle = content::Content.load(&mut allocator, "content/battle", "crush_1k") orelse panic("the shipped crush_1k is refused")
+    let staged = {
+        let mut built = world::World.spawn(&mut allocator, &battle)
+        set built.tick = bytes::TICK_MOST
+        let _ = world::add_player(&mut built, &mut allocator, 0)
+        built
+    }
+    let enemy = staged.side.index_of_where({ side => side != staged.side[0] }) orelse panic("no enemy side")
+    let saved = encode(&mut allocator, &staged, battle.digest)
+
+    // Boundary valid tick (`TICK_MOST`) loads and can step forward recording blows without i32 overflow.
+    let mut at_limit = world::World.spawn(&mut allocator, &battle)
+    let _ = world::add_player(&mut at_limit, &mut allocator, 0)
+    restore(&mut allocator, &mut at_limit, saved.slice(0, saved.len()), battle.digest, header::Under.SameContent) orelse err {
+        panic("valid battle save at TICK_MOST refused: ${err}")
+    }
+    assert(at_limit.tick == bytes::TICK_MOST, "TICK_MOST preserved on restore")
+    run(&mut at_limit, 2)
+    assert(at_limit.tick == bytes::TICK_MOST + 2, "resumed battle steps past TICK_MOST cleanly")
+
+    // Tick is the first 8 bytes after the 20-byte header.
+    let tick_at = header::BYTES
+    assert(int(bin::i64le(saved.slice(0, saved.len()), tick_at)) == bytes::TICK_MOST, "located world tick in save")
+    for bad_tick in [-1, bytes::TICK_MOST + 1, bytes::NUMBER_MOST + 1, 0x7fffffffffffffff] {
+        let patched = {
+            let mut copy = Array[u8].from(&mut allocator, saved.slice(0, saved.len()))
+            patch_i64le(&mut allocator, &mut copy, tick_at, bad_tick)
+            copy
+        }
+        let err = refusal_with(&mut allocator, &battle, patched.slice(0, patched.len()), facts::DEFAULT_SAMPLE_LIMIT, 0)
+        assert(err.contains("no battle writes") and err.contains("the tick is"), "corrupt tick ${bad_tick} refused as Corrupt")
+    }
+
+    // Player 0's agent sits right after header (20) + world header (20) + formations.
+    let mut player_agent_at = header::BYTES + 20
+    for formation in &staged.formations {
+        set player_agent_at += 44 + staged.units[formation.kind].id.len()
+    }
+    assert(int(bin::i32le(saved.slice(0, saved.len()), player_agent_at)) == 0, "located player 0 agent in save")
+    let wrong_side = {
+        let mut copy = Array[u8].from(&mut allocator, saved.slice(0, saved.len()))
+        patch_i32le(&mut allocator, &mut copy, player_agent_at, enemy)
+        copy
+    }
+    let side_err = refusal_with(&mut allocator, &battle, wrong_side.slice(0, wrong_side.len()), facts::DEFAULT_SAMPLE_LIMIT, 0)
+    assert(side_err.contains("no battle writes") and side_err.contains("on side"), "wrong-side player agent refused as Corrupt")
+}
+
+// Restoring a battle save with populated and truncated battle facts under `EditedContent` preserves exact totals,
+// dropped counts, and retained samples and continues recording cleanly under the edited values.
+#alloc fn test_populated_battle_facts_restore_under_edited_content() {
+    let mut arena     = #alloc mem::Arena.create(256 * mem::MB)
+    let mut allocator = mut arena.allocator()
+    let battle = content::Content.load(&mut allocator, "content/battle", "crush_1k") orelse panic("the shipped crush_1k is refused")
+    let edited = {
+        let mut modified = content::Content.load(&mut allocator, "content/battle", "crush_1k") orelse panic("the shipped crush_1k is refused")
+        set modified.units[0].damage = modified.units[0].damage + 1.0
+        set modified.digest          = modified.digest ^ u64(0x55555555)
+        modified
+    }
+    assert(edited.digest != battle.digest, "edited content has a distinct digest")
+
+    let played = {
+        let mut built = world::World.spawn(&mut allocator, &battle)
+        set built.facts = facts::Facts.make(&mut allocator, built.count, 2)
+        let _ = world::add_player(&mut built, &mut allocator, 240)
+        run(&mut built, 160)
+        built
+    }
+    assert(facts::any_truncated(&played.facts), "battle reached truncation before save")
+    assert_conservation(&played.facts, "pre-save edited-content facts")
+    let saved = encode(&mut allocator, &played, battle.digest)
+
+    let mut refused = world::World.spawn(&mut allocator, &edited)
+    set refused.facts = facts::Facts.make(&mut allocator, refused.count, 2)
+    let _ = world::add_player(&mut refused, &mut allocator, 240)
+    let same_err = {
+        let mut msg = ""
+        restore(&mut allocator, &mut refused, saved.slice(0, saved.len()), edited.digest, header::Under.SameContent) orelse err {
+            set msg = fmt(&mut allocator, "${err}")
+        }
+        msg
+    }
+    assert(same_err.contains("other content"), "SameContent refuses edited battle content")
+
+    let mut restored = world::World.spawn(&mut allocator, &edited)
+    set restored.facts = facts::Facts.make(&mut allocator, restored.count, 2)
+    let _ = world::add_player(&mut restored, &mut allocator, 240)
+    restore(&mut allocator, &mut restored, saved.slice(0, saved.len()), edited.digest, header::Under.EditedContent) orelse err {
+        panic("EditedContent battle restore with populated facts failed: ${err}")
+    }
+    assert(facts::digest(&restored.facts) == facts::digest(&played.facts), "populated and truncated facts survive EditedContent restore")
+    assert(facts::any_truncated(&restored.facts), "truncation survives EditedContent restore")
+    run(&mut restored, 40)
+    assert_conservation(&restored.facts, "post-resume edited-content facts")
+}
