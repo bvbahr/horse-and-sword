@@ -38,10 +38,14 @@ Out:
 - Branch `company-brains` in worktree `gpc21:/scratch/agent2/horse-and-sword/company-brains` (base `a2f528a`).
 
 ## Next
-Execute Increment 1: Shared combat invariants (`core/battle/{melee,world,sim}.pmr`, `core/net/{fight,fighter}.pmr`, `core/save/battle.pmr`, `content/battle/melee.json`, and tests).
+Owner review of visual showcase (http://10.11.1.21:8766/_/s/w4xyndwz4l), optional 6.3-astra branch/PR review, then merge company-brains to main and finalize slice.
 
 ## Evidence
 <!-- Proof against success_criteria: test runs, commits, measurements. -->
+- Checks on 1e13786: mise run check (75 passed, 0 failed, dp check & reuse lint clean), mise run smoke (all render gates, server join, held-strike judging, smoke-resume pass).
+- Determinism & saves on 1e13786: net:hash 1t==4t (5040 agents, 1200 ticks, 0x60a0b90a576e8466); save:resume 1t==4t (5040 agents, save v11 at tick 2415, 300/300 ticks bit-identical 0xe9132085aee78fa4, tick 2715 saves identical 2683204 B).
+- Benchmarks on 1e13786: bench:battle crush p99 4.571 ms (1t) / 5.895 ms (4t) <= 8.0 ms gate (march p50 0.068 ms); bench p99 1.655/3.658 ms; coop p99 1.596/1.630 ms; hosting coop p99 2.211 ms. bench:net eight upload mean 0.476 / peak 0.774 Mbit/s <= 3.0 Mbit/s (0 inexact, 0 unusable, 0 starved, 108/108 orders <= 250 ms; lockstep 0 stalls, 0 desyncs). bench:melee 5-seed pooled 0 clicks/held > 33 ms, 0 defence > 200 ms.
+- Visual showcase & benchmark report published on dert: http://10.11.1.21:8766/_/s/w4xyndwz4l (folder: http://10.11.1.21:8766/_/s/4ew5qb7bvk, shelf gpc21:/opt/coding/share/horse-and-sword/combat-brains).
 
 ## Harvest
 <!-- Candidates found along the way. Finalize promotes or drops every unchecked item:
