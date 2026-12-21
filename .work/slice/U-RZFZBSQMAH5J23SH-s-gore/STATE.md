@@ -1,0 +1,63 @@
+---
+phase: execute
+parent: U-YYHEYD4N4Z4PVPFX
+owner:
+  - BR
+  - claude
+created: 2026-12-21
+success_criteria:
+  - A killing blow can sever a limb or the head, by content odds per blow kind, and every client draws the same severing for the same kill
+  - Hits throw blood particles, and blood leaves decals on the ground and stains on the bodies (a shader), lasting as content says
+  - 'One switch per player, on their own client, turns all of it off: no blood, no severing, bodies fall whole; it changes nothing in the battle (net:hash and save:resume unchanged by it)'
+  - The render gate holds on gpc21 with it on, in a melee and in the crush; far detail tiers draw less or none of it
+  - The owner judges the look on a sheet with shots, close and from the follow camera
+awaiting: owner
+awaiting_since: 2026-12-22
+---
+
+# slice/s-gore
+
+## Purpose
+The first stab at full graphic violence (D-PVTOV3P2MKUUD6FJ): blood, dismemberment by the killing blow, and one switch per player that turns all of it off.
+
+## Scope
+In: the host's word on each kill (t-killing-blow), corpses and severing (t-corpses), blood (t-blood), the switch.
+Out: innards, blood on blades and gear as gear, wounds with consequences.
+
+## Context & constraints
+The battle must not change by it: net:hash ends in 0x657a9f6485ec381b.
+
+### Origin
+Promoted from backlog: B-7HV4PI3VTGALB2GG s-gore: blood, dismemberment and an off switch, a first stab
+
+### Why
+The owner wants full gore, and a way for a player who does not to be rid of all of it.
+
+### Done-when
+- A killing blow can sever a limb or the head, by content odds per blow kind, and every client draws the same severing for the same kill
+- Hits throw blood particles, and blood leaves decals on the ground and stains on the bodies (a shader), lasting as content says
+- One switch per player, on their own client, turns all of it off: no blood, no severing, bodies fall whole; it changes nothing in the battle (net:hash and save:resume unchanged by it)
+- The render gate holds on gpc21 with it on, in a melee and in the crush; far detail tiers draw less or none of it
+- The owner judges the look on a sheet with shots, close and from the follow camera
+
+### Notes
+The owner, 2026-12-20, after s-chop-thrust (D-PVTOV3P2MKUUD6FJ): full graphic violence with a total-off switch; "an initial stab at it could be a slice after [s-chop-thrust]". M2 step 5b, before s-m2-gates so the gates measure its cost.
+The host records on a falling agent which blow killed it (kind and aim, a few bits), so every client draws the same kill even for fights it only sees in sparse snapshots. The bodies are rigid blocks tagged by limb, so a severed limb is its blocks laid apart from the body. Odds per blow kind (a high chop takes a head or an arm; a thrust severs nothing) are content.
+Later, not here: innards, blood on blades and gear, wounds with consequences in the rules (with equipment and armour).
+Depends on s-chop-thrust (blow kinds, poses).
+
+
+## Next
+Hold: the owner judges the look on drive-calls/2026-12-22b-gore
+
+## Evidence
+<!-- Proof against success_criteria: test runs, commits, measurements. -->
+- Merged build: check, every part of smoke, net:hash and save:resume pass. The render gate is owed: gpc21 is loaded, so s-m2-gates takes it. Sheet: drive-calls/2026-12-22b-gore.
+
+## Harvest
+<!-- Candidates found along the way. Finalize promotes or drops every unchecked item:
+     - [ ] decision: …   → record decision
+     - [ ] learning: …   → record learning
+     - [ ] backlog: …    → record backlog
+     - [ ] process: …    → retrospective (change the process, or drop it)
+-->
