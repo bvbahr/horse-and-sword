@@ -27,7 +27,7 @@ BR chose discovering an unseen effort in the Roll Call debrief. One fighter can 
 Baseline bf42521: inspect core/net/roster.pmr (formation-local layout), client/faces.pmr (index hashing), core/battle/world.pmr (handover/release), core/battle/sim.pmr (resolve/land), core/net/fight.pmr (host adjudication), core/save/battle.pmr. Recheck after concurrent melee work. Observe accepted resolutions exactly once, not predicted attacks, presentation effects or queued attempts. Stamp participants and control at action time; preserve decision tick separately for deferred results. Count a fall only on crossing from standing to fallen, not each hit on an already fallen target. No inferred rescue, death, intention or witness. Do not retain all events for an unbounded fight. Keep identities separate from combat randomness and maintain host authority; version changed formats. Content owns names and tuning, not hard-coded examples.
 
 ## Next
-Review a695595 before merge, specifically shorter rewind guard vs evaluated action tick. Neon preparing pinned interactive viewer; QA and owner feedback via dert. Follow up exporter N1–3, durable roll, client mapping, remuster and scale evidence.
+Opus accepted host merge and D2 but found shorter-rewind guard timing F1 and deferred location caveat F2 (society/join-review-a695595.md). Neon addressing before merge; preserve ordinary combat. Viewer in progress. Remaining N1–3, durable roll, client mapping, remuster and scale.
 
 ## Evidence
 - Carbon medium review of a8904a4: no blockers in the domain increment. Follow up arena retention, lookup bounds and exact replacement tests. Battle integration, save lifetime and performance measurements still pending.
