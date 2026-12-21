@@ -27,7 +27,7 @@ BR chose discovering an unseen effort in the Roll Call debrief. One fighter can 
 Baseline bf42521: inspect core/net/roster.pmr (formation-local layout), client/faces.pmr (index hashing), core/battle/world.pmr (handover/release), core/battle/sim.pmr (resolve/land), core/net/fight.pmr (host adjudication), core/save/battle.pmr. Recheck after concurrent melee work. Observe accepted resolutions exactly once, not predicted attacks, presentation effects or queued attempts. Stamp participants and control at action time; preserve decision tick separately for deferred results. Count a fall only on crossing from standing to fallen, not each hit on an already fallen target. No inferred rescue, death, intention or witness. Do not retain all events for an unbounded fight. Keep identities separate from combat randomness and maintain host authority; version changed formats. Content owns names and tuning, not hard-coded examples.
 
 ## Next
-Opus rechecking save changes. Neon correcting developer bot guard and lag, size handling and tests; preserve first report as historical run. Use updated export for interactive viewer after verification.
+Combine save branch 9eee7ec with host identity and facts, verify handover attribution and scratch ownership, then Opus review. Fresh readout corrections in parallel. Durable roster, client mapping, remuster and scale cost gates remain.
 
 ## Evidence
 - Carbon medium review of a8904a4: no blockers in the domain increment. Follow up arena retention, lookup bounds and exact replacement tests. Battle integration, save lifetime and performance measurements still pending.
@@ -48,6 +48,7 @@ Opus rechecking save changes. Neon correcting developer bot guard and lag, size 
 - Opus accepted d64a4e4, all five enlistment findings closed. Lead independently verified 73 core + 74 client, net:hash and save:resume. Fresh SameContent host compares 5,040 identities including after release; not proof of durable edited-content identity.
 - Fresh hosted report 78f8238 independently reproduced: 167 tests; dev:readout byte parity 1t/4t, 5,040 participants, West at 1896, 64,481 blows, facts 0xd7ef509f98e792b2. Selected records on shelf society/first-battle.md. Opus review pending.
 - Lead verified 9eee7ec: 83 core + 74 client, rapid handovers test, net:hash agrees, 300/300 world and facts ticks 1t/4t. Opus reviewing. Export review accepted counts and attribution (shelf society/readout-review-78f8238.md) but bot guard state needs correction before representative run.
+- Opus accepted 9eee7ec (society/save-recheck-9eee7ec.md), F1–4 and I1 closed. Handle D1 edited-window attribution and D2 shared history depth at integration; P1 pre-existing shortened cock hold refusal. Integrating reviewed facts up to aad4795, not the exporter.
 
 ## Harvest
 None yet.
