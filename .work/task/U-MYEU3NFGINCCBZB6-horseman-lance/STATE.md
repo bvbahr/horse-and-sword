@@ -1,5 +1,5 @@
 ---
-phase: execute
+phase: finalize
 parent: U-5JVKJNCUZX2FWDCV
 owner:
   - agent (lead has-lead-2)
@@ -44,7 +44,7 @@ The owner, drive-calls/2026-12-21a-chop-thrust: give the horseman a lance in the
 - poses.json: the lance rig's two blows are re-keyed chop->overarm, thrust->underarm with their existing poses (they already had the spear's overarm and underarm shape); pose_sheet's horse cells name the new kinds. No code, no wire or save change, so no version bump.
 - `mise run check` ok; `mise run smoke` ok; `mise run save:resume` ok; `mise run net:hash` ok: tick 1200 hash 0x9cb2276918320d0c (alive 5024), 1 thread and 4 agree.
 - Shots under /scratch/agent2/horse-and-sword/U-MYEU3NFGINCCBZB6/shots/: close_lance.png (overarm and underarm, front and side, rest to recovery, plus guards), follow_strike.png and follow_close.png (follow camera on a horseman avatar in a scratch copy of strike_apart; the avatar sits in a packed rank, so the blows read poorly there).
-
+- Merged to main as ba0d21d (2026-12-21) after the lead's review of the content diff and the close shots (gpc21:/scratch/agent2/horse-and-sword/U-MYEU3NFGINCCBZB6/shots/close_lance.png: overarm raises the lance over the head and stabs down, underarm draws back and thrusts level). On merged main: check, smoke, net:hash tick 1200 0x9cb2276918320d0c unchanged (the lance's kinds are stopped by the same guards as the sword's), 1 and 4 threads agree, save:resume 300/300 at 2410012 bytes. The follow-camera shots do not show the blow clearly (backlog); the owner judges the look and the unchanged 1.6 m reach in play.
 
 ## Harvest
 <!-- Candidates found along the way. Finalize promotes or drops every unchecked item:
@@ -53,7 +53,7 @@ The owner, drive-calls/2026-12-21a-chop-thrust: give the horseman a lance in the
      - [ ] backlog: …    → record backlog
      - [ ] process: …    → retrospective (change the process, or drop it)
 -->
-- [ ] backlog: a follow-camera scenario for a rider avatar standing clear of its rank, so a lance blow reads in third person
+- [x] backlog: a follow-camera scenario for a rider avatar standing clear of its rank, so a lance blow reads in third person
 
 ## Log
 - 2026-12-21 initialized
