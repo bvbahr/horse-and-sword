@@ -1,5 +1,5 @@
 ---
-phase: execute
+phase: finalize
 parent: U-RZFZBSQMAH5J23SH
 owner:
   - BR
@@ -48,4 +48,4 @@ On the wire the dead say the kill in fields that mean nothing for them: see `Qua
      - [ ] backlog: …    → record backlog
      - [ ] process: …    → retrospective (change the process, or drop it)
 -->
-- [ ] backlog: a sim test that the blow which brings an agent down stays its kill when more land on the same tick; the save and snapshot tests set the kill by hand.
+- [x] backlog: a sim test that the blow which brings an agent down stays its kill when more land on the same tick; the save and snapshot tests set the kill by hand.
