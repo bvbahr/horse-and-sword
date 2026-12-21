@@ -1,0 +1,38 @@
+---
+phase: initialize
+awaiting: owner
+owner:
+  - BR
+  - Astra
+created: 2026-12-21
+success_criteria:
+  - A two-muster fixture reorders the roster and replaces one soldier. The returning soldier retains identity, displayed name and appearance seed across clients and resume; the replacement inherits neither identity nor events.
+  - An inspectable host after-action record attributes resolved hits, blocks and falls to the actual participants and distinguishes player control from autonomous action. Check ordinary melee, host-adjudicated strikes, handover, release, simultaneous blows and no-contact cases.
+  - Save/resume at a supported boundary preserves the record without duplicates. Replays of the same accepted inputs agree across supported worker counts; combat results are unchanged. Older saves migrate or fail loudly with a reason.
+  - Show bounded memory and save growth, no per-tick network event stream and before/after costs on the existing battle benchmarks within project gates. Report exact totals and mark any truncated samples.
+---
+
+# slice/soldier-record
+
+## Purpose
+Make it possible to discover what one ordinary soldier actually did away from a player, and recognise the same person next time. Deliver a testable roster → battle → after-action readout → remuster path, not a campaign simulator.
+
+## Scope
+In: host-owned person key independent of battle index, slot, seat and appearance. Explicit return/replacement mapping in a two-muster fixture; stable name and look from content. Compact per-person battle summaries plus bounded supporting facts. An opt-in developer readout resolves names, sides, counterpart, tick, controller and result for retained facts; show two actual examples and a quiet battle. A fallen soldier is not necessarily dead.
+
+Out: production campaign integration, genealogy, promotion, judgement of bravery or cowardice, witness inference, report selection and player-facing cards. Word of mouth is a proposed follow-up; do not make a combat log public. No change to combat, order semantics or current milestone scope.
+
+## Context & constraints
+BR chose discovering an unseen effort in the Roll Call debrief. One fighter can pass between AI and player control (D-V5EETXPLO65INUOS, D-PQ6D7VC7AEH45S56). A player issuing a formation order is not steering every member. A battle agent index is not a permanent person key. Never reuse a departed soldier's identity for a replacement. Identity need not imply a unique face or name.
+
+Baseline bf42521: inspect core/net/roster.pmr (formation-local layout), client/faces.pmr (index hashing), core/battle/world.pmr (handover/release), core/battle/sim.pmr (resolve/land), core/net/fight.pmr (host adjudication), core/save/battle.pmr. Recheck after concurrent melee work. Observe accepted resolutions exactly once, not predicted attacks, presentation effects or queued attempts. Stamp participants and control at action time; preserve decision tick separately for deferred results. Count a fall only on crossing from standing to fallen, not each hit on an already fallen target. No inferred rescue, death, intention or witness. Do not retain all events for an unbounded fight. Keep identities separate from combat randomness and maintain host authority; version changed formats. Content owns names and tuning, not hard-coded examples.
+
+## Next
+Await BR on the proposed boundary and placement before execution. Coordinate with production lead on melee, roster and save changes. Then split into identity/remuster, resolved facts/save, and integrated readout/cost verification with a common fixture.
+
+## Evidence
+Planning only: identified both resolution paths and takeover edge at bf42521. No implementation, measured performance or campaign continuity claimed.
+- Review shelf c1981f1, society/soldier-record.md and dert-checked soldier-record.ask.json. Examples hypothetical.
+
+## Harvest
+None yet.
