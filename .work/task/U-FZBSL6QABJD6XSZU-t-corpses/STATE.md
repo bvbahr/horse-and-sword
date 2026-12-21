@@ -36,6 +36,13 @@ Out: blood (t-blood) and what the host says of a kill (t-killing-blow); blows th
 
 ## Evidence
 <!-- Proof against success_criteria: test runs, commits, measurements. -->
+- Severing by odds, the same everywhere: client/corpses_test.pmr draws 20,000 kills of each blow kind, twice from separately loaded content, within 0.015 of the odds in corpses.json; a thrust severs nothing, and a blow kind the file leaves out is refused.
+- The switch: client/pose_test.pmr poses 40 chopped corpses of each unit, toppling and at rest, whole without violence. In the served crush_1k the same bodies lie whole with `--violence off` and cut with it on. The key F4 has not been pressed in a running client.
+- Far tiers: the same test holds a far corpse to 2 blocks; in the dead field below mid and far take the blocks they took before (means 7,314 and 1,605).
+- Served battle (crush_1k): the fallen lie away from the enemy that faced them, and topple as they fall, so `from` and `since_s` are what the poses take them for.
+- Posing 5,000 agents, 4,100 of them dead, p50 along the gfx_bench_5k path: 1.45-1.76 ms before, 3.51-3.66 ms after, since a near corpse is now a whole body; the same field standing takes 4.9 ms or more. Standing itself measures about 5% above before, by rank of six runs each on a host loaded 20 to 38, where one binary differs from itself by up to 15%.
+- `mise run smoke` passes. Shots: /scratch/agent2/horse-and-sword/U-FZBSL6QABJD6XSZU/shots/.
+- Open: the owner judges the look, the odds and the key.
 
 ## Harvest
 <!-- Candidates found along the way. Finalize promotes or drops every unchecked item:
@@ -44,3 +51,6 @@ Out: blood (t-blood) and what the host says of a kill (t-killing-blow); blows th
      - [ ] backlog: …    → record backlog
      - [ ] process: …    → retrospective (change the process, or drop it)
 -->
+- [ ] backlog: drop B-T7NXEIAZQVBAPCZK, a fallen horseman now lies with its horse
+- [ ] backlog: measure standing pose cost before and after t-corpses on a quiet host, as about 5% more was seen on a loaded one
+- [ ] learning: on a loaded host one client binary's pose p50 differs from its own by up to 15%, so interleave runs and compare ranks
