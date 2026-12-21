@@ -55,7 +55,7 @@
   - Run `mise run check`, `mise run build:client-release`, and verify compiled `p_pose_pose` code/stack size against `main`.
   - Export full `git diff main...HEAD` and run `6.3-astra medium` via `agent-herder` for the **Implementation Review**; fix every valid finding and re-verify `mise run check`.
 
-- [ ] **Step 6: Visual captures, visual inspection, 5-workload `gpc21` benchmarks & dert review sheet**
+- [x] **Step 6: Visual captures, visual inspection, 5-workload `gpc21` benchmarks & dert review sheet**
   - Capture & visually inspect via `read_file`:
     - Locked-camera 6-beat Time-of-Day stills on `tod_hamlet` (Dawn, Midday, Afternoon, Evening, Dusk, Midnight) + 2x3 contact grid.
     - Cloud-cover strip (`0.05` Clear / `0.45` Broken / `0.90` Overcast).
