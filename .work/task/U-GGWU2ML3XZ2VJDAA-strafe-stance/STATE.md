@@ -21,11 +21,11 @@ success_criteria:
 From the owner's playtest (2026-12-20): while a blow is cocked or the guard is up, the avatar faces where the player aims and WASD strafes, so a player can dodge while attacking as well as block.
 
 ## Scope
-In: TODO
-Out: TODO
+In: the strike button's cock and release; the front arc of every blow and of the guard; the stance (facing the camera and strafing at a stance pace on foot, a clamped torso turn mounted); facing and the cocked state in snapshots; protocol and save versions; the host's enforcement of the stance pace, the torso clamp and the facing of a blow.
+Out: soldiers turning at a limited rate; contact hits (B-OWVAOEYG3K3XGGDS); a phalanx (B-DWOTJ6AUMZ7TTODA); attributes and skills (B-LAUSP74POXC4JWN3); retuning kill pace; art for the cocked pose beyond the poses the bodies task made.
 
 ## Context & constraints
-TODO: what is already true, what must stay true, resources available.
+Decision D-2TVDGNTQUKDEOZSP settles the numbers (300 ms wind-up, 200 ms release, 5 s hold, 120 degree arc, 0.8 stance pace, torso turn) and that soldiers keep defending by dice with one wind-up for all. Content holds values, code holds mechanisms: the melee values are in content/battle/melee.json (inside the battle digest), the host's judging trust in content/net/net.json. The host judges avatars' blows at the tick their player saw (D-FGZVB444O5T66XOK), and verdicts must reach the attacker's screen within 33 ms of the blade landing. The tick is 30 Hz; facing is an 8 bit code; net:hash and save:resume must stay bit exact at 1 and 4 threads.
 
 
 ## Next
@@ -39,6 +39,15 @@ Owner plays it: stance feel, the 0.8 pace, arcs and flanking, kill pace, the coc
 - Wire/save: snapshot gains face (8 bits) and cocked (1 bit); steers and blow events carry a face; protocol VERSION 8 -> 9, save VERSION 8 -> 9; the save keeps face, arc, cocked per agent and the player's face. Test: `save/battle_test` round trip of the new state.
 - pomar check . --deny-warnings clean; pomar test core 41 passed, client 44 passed.
 - net:hash tick 1200 0xc47beb1dadc456c0 -> 0x9cb2276918320d0c; 1 and 4 threads agree at ticks 300 (0xb0fd50e2300eeddf), 600 (0xebb2ffd1128e47fc) and 1200. Alive at 300/600/1200: before 5032/5032/5030, after 5032/5032/5024 (kill pace not visibly changed).
+- Review round (host enforces the stance, 7 items):
+  1. Host enforcement: `stance_share`, `torso_turn_deg` and `body_turns_mps` moved from content/render/controls.json to content/battle/melee.json (in the battle digest). `sim::steer_agent` caps an avatar on foot's drive to `stance_share` while it holds a blow drawn back or a guard up, and clamps a mounted avatar's face to its horse's velocity heading (`Player.heading`, saved) within `torso_turn_deg` (`melee::face_within`). The judge bounds a blow's face to the history's face at the release tick within `trust_deg` (content/net/net.json, 60), as it bounds position with `trust_m`. The client reads the same content for its prediction. Tests: `room_test test_an_avatars_blow_misses_what_is_behind_it`.
+  2. Verdict budget (`mise run bench:melee`, 5 seeds pooled, 100 ms RTT, 20 ms jitter, 1 % loss): blade landing on the attacker's screen to the verdict in hand, p99 -45.3 ms for clicks (329 samples) and -29.5 ms for blows held 100 ms or more before release (409 samples), none over 33 ms; main measured -45.7 ms p99 (940 samples). The verdict comes before the blade lands. bench/net/melee_run.pmr now alternates clicks and held blows (held at least 100 ms), and reports them separately.
+  3. The host takes the press from the Cock event it took (`Seat.press`, clamped to the rewind window), and a Blow with no Cock before it, one under a guard raised since, or held longer than `cock_hold_ms` is a miss. `held` is gone from the wire; a click says a Cock and a Blow. Test: `test_a_blow_not_drawn_back_or_held_too_long_is_a_miss`.
+  4. The history keeps one facing byte per agent (`melee::face_of`), not two f32s; `world::Blow.arc_x/arc_y` and the avatar's `w.arc` writes were never read and are gone. Save of the save:resume run: 3538904 bytes -> 2410020 bytes (at tick 2715 2410012). The soldiers' `arc_x/arc_y` stay: a soldier's landing reads them.
+  5. Kill pace over the co-op battle (`bench-battle --scenario coop --ticks 3600`, AI both sides, 1 thread): main 2441 alive of 5040, this branch 1925. As the host serves it (`--hosting coop --skip 1800 --ticks 1800`): main 2348 alive, this branch 1796. About 20 % more dead in the same time; see Harvest.
+  6. Smoke: `render_gate_strike` (a held strike cue, `hold_s`) is run joined to the server by `mise run smoke`, which fails unless its client struck blows (--bench so the script drives). Tests added: soldier outside its arc (`sim_test test_a_soldier_strikes_only_within_its_front_arc`), a guard from behind or beside does not cover (`test_a_guard_covers_only_what_comes_from_its_front`), an avatar's blow behind it misses in the judge, a Blow with no Cock, under a guard or held too long is refused.
+  7. content/render/card.json describes hold and release. `held` left the wire, so the wire carries no hold limit; `cock_hold_ms` is now refused below `wind_up_ms` at load.
+  Also: the snapshot absolute form says a stance in one bit (face and cocked only when set); without it bench:net's far-blocks pace check went OVER by one block. bench:net after: upload per player mean 0.720 Mbit/s (main 0.720), worst second 0.985 (main 0.987), against 3.0; the one remaining OVER, orders p99 234 ms against 250, is on main too.
 - mise run check passes; mise run smoke passes (render_gate_melee scenario strikes by click: press, then release next frame; the joined smoke client strikes nothing, 15 blows at its avatar).
 - save:resume: 1 and 4 threads, 300 of 300 ticks after the save at tick 2415 match the uninterrupted run; save 3538904 bytes (3538892 at tick 2715).
 
@@ -50,13 +59,15 @@ Owner plays it: stance feel, the 0.8 pace, arcs and flanking, kill pace, the coc
      - [ ] process: …    → retrospective (change the process, or drop it)
 -->
 - [ ] decision: an avatar's blow arc is its facing at release (when the host learns of it), not at the press; the settled call says "when the wind-up began"
-- [ ] learning: the torso clamp and the stance pace are enforced by the client only; the host trusts the steer and face it is sent (as it trusts steer length today)
+- [ ] learning: the host enforces the stance pace, the torso clamp and the blow's facing (within `trust_deg` of the history's); a client cannot claim a facing behind it
 - [ ] backlog: other players do not see a mounted rider's torso turn, only the horse's heading
 - [ ] learning: the avatar's cooldown counts from the release, not the press
 - [ ] learning: snapshots carry a facing for player avatars only; soldiers' facing is derived from their target on each end
 - [ ] learning: other players see a cocked blow's aim from the press; a feint (guard raised after cocking) shows to others at once
 - [ ] backlog: reactive dodging is hard when soldiers' wind-up equals the avatar's 300 ms; check in play
-- [ ] backlog: re-tune kill pace if play shows it moved (net:hash alive 5030 -> 5024 at tick 1200)
+- [ ] backlog: kill pace rose about 20 % in the co-op battle (alive 2441 -> 1925 AI only, 2348 -> 1796 hosted): guards of soldiers cover only their front arc, and a soldier faces its own target, so a flank is not guarded; the owner may want a retune
+- [ ] backlog: soldiers turning at a limited rate (owner is asked); an avatar's blow arc is its facing at release
+- [ ] learning: net:hash barely fights (alive 5030 -> 5024), so kill pace is measured on bench:battle co-op
 
 ## Log
 - 2026-12-20 initialized
@@ -64,3 +75,4 @@ Owner plays it: stance feel, the 0.8 pace, arcs and flanking, kill pace, the coc
 - 2026-12-21 phase initialize → execute
 - 2026-12-21 strafe stance built: strike cock/release, arcs, stance, facing in snapshots, versions 9; net:hash 0x9cb2276918320d0c, save:resume ok
 - 2026-12-21 mise run check and smoke pass on 4f49019
+- 2026-12-21 review round: host enforces the stance, Cock-based press, history face byte, smoke held strike, tests, melee bench held vs click
