@@ -4,6 +4,7 @@ parent: U-YYHEYD4N4Z4PVPFX
 owner:
   - BR
   - claude
+awaiting: owner
 created: 2026-12-20
 success_criteria:
   - A blow is an overhead chop or a forward thrust, and a weapon may offer only some of them (an axe without a spike only chops)
@@ -62,8 +63,7 @@ Depends on the camera's free look (it aims by the view's pitch) and on the art b
 
 
 ## Next
-<!-- The cursor of the unit being worked: what is about to happen, and for a held unit the reason first.
-     Rewrite it freely. A unit with open children keeps none: its present is its children. -->
+Waiting on the owner: the blade look, the spearhead and the playtest of the whole slice, on the shelf's drive-calls/2026-12-21c-blade-edge sheet. All the slice's tasks are merged; it closes on the owner's call.
 
 ## Evidence
 <!-- Proof against success_criteria: test runs, commits, measurements. -->
