@@ -1,5 +1,5 @@
 ---
-phase: execute
+phase: finalize
 parent: U-YYHEYD4N4Z4PVPFX
 owner:
   - BR
@@ -10,8 +10,6 @@ success_criteria:
   - The host's end-of-run report says the bytes and datagrams per snapshot to each player, p50, p99 and worst
   - The cause of the owner's lag and rubberbanding at the clash on deb19 + turd1 is named from those numbers
   - The cause is fixed, or the fix is scoped with the owner
-awaiting: owner
-awaiting_since: 2026-12-21
 ---
 
 # task/t-clash-lag
@@ -28,7 +26,7 @@ turd1 is a laptop with Iris Xe graphics on Wi-Fi (the owner, 2026-12-21). The vi
 
 
 ## Next
-Waiting on the owner: which fixes to take up (pack the snapshot's datagrams, a view delay that widens on jitter, the freeze before the clash), and whether that freeze returns on a second start of the same build.
+Close; the two fixes are units of their own under the milestone.
 
 ## Evidence
 <!-- Proof against success_criteria: test runs, commits, measurements. -->
@@ -42,6 +40,7 @@ Waiting on the owner: which fixes to take up (pack the snapshot's datagrams, a v
   - From the clash (tick 1122, 842 snapshots, about 42 s): 0 snapshots never came; 420 waits of over two frames, p50 66.5, p99 152.0, worst 172.4 ms against a 50 ms cadence; the view ran out 17 times, 0.76 s in all, p99 66.6 ms past the newest snapshot, none past the 250 ms it carries a state on. Prediction miss p99 0.213, worst 0.319 m; visible correction worst 0.078 m a frame, none at the cap. Frames p50 21.4, p99 37.4 ms, none over 50 ms (whole run p50 16.9).
   - Before the clash: one frame of 4420 ms, with 81 snapshots missed and the host calling the seat silent for 3 s. The first snapshot came 5712 ms after the client started, 620 ms in the first run. A cold shader cache after the weather merge's shader changes fits both, and is not shown.
 - Cause: the host is ruled out in both runs (0 late ticks). In the rerun what is left at the clash is late arrival, not loss: jitter past the 66 ms view delay. The first run had no such lines, so that its worse lag was the same jitter on a worse Wi-Fi path is an inference.
+- The owner scoped the fix, 2026-12-21: pack the snapshot's datagrams and remove the freeze now, the view delay and the rest to the backlog. They had not noticed the freeze, which fell before the clash, with the armies far off.
 
 ## Harvest
 <!-- Candidates found along the way. Finalize promotes or drops every unchecked item:
@@ -50,10 +49,10 @@ Waiting on the owner: which fixes to take up (pack the snapshot's datagrams, a v
      - [ ] backlog: …    → record backlog
      - [ ] process: …    → retrospective (change the process, or drop it)
 -->
-- [ ] learning: a client's snapshot arrival is read from its socket once a frame, so its gaps are only as fine as its frames; only waits of over two frames are told apart from polling (client/felt.pmr)
-- [ ] learning: a host keeps sending snapshots after it has decided the battle, so only its silence (the run ending in HostSilent) is not starvation
-- [ ] backlog: the host report has no bytes-per-snapshot split before and after contact; bench:net has none either
-- [ ] backlog: receive timestamps (SO_TIMESTAMP in core/net/c/udp.c and its Windows twin) would make arrival gaps independent of the client's frames
-- [ ] backlog: a snapshot goes out as 34 datagrams of about 80 bytes of payload at p50; packing blocks of different baselines into shared datagrams (L-P7EOVJCQ5HU5TVP5) would make it a handful, which spares Wi-Fi airtime
-- [ ] backlog: a view delay that widens when snapshots arrive late and narrows when they do not, against the order budget of D-HIF5COZLUTITDA4D
-- [ ] backlog: a 4.4 s frame before the clash on turd1; report when the longest frame fell, and if it is shader compiling, do it before joining
+- [x] learning: a client's snapshot arrival is read from its socket once a frame, so its gaps are only as fine as its frames; only waits of over two frames are told apart from polling (client/felt.pmr)
+- [x] learning: a host keeps sending snapshots after it has decided the battle, so only its silence (the run ending in HostSilent) is not starvation
+- [x] backlog: the host report has no bytes-per-snapshot split before and after contact; bench:net has none either
+- [x] backlog: receive timestamps (SO_TIMESTAMP in core/net/c/udp.c and its Windows twin) would make arrival gaps independent of the client's frames
+- [x] backlog: a snapshot goes out as 34 datagrams of about 80 bytes of payload at p50; packing blocks of different baselines into shared datagrams (L-P7EOVJCQ5HU5TVP5) would make it a handful, which spares Wi-Fi airtime
+- [x] backlog: a view delay that widens when snapshots arrive late and narrows when they do not, against the order budget of D-HIF5COZLUTITDA4D
+- [x] backlog: a 4.4 s frame before the clash on turd1; report when the longest frame fell, and if it is shader compiling, do it before joining
