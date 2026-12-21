@@ -45,7 +45,7 @@ Origin: idle-motion/idle-motion.ask.json (round1-sequencing = merge-then-round2,
 
 
 ## Next
-Re-audit `idle-motion-r2.ask.json` with the independent auditor, attach `"reviewed"` + `dert digest`, verify `dert check` zero warnings, register `dert watch`, and push both branch `idle-motion-r2` and the dert shelf.
+Await owner answers on the independently audited dert review sheet (`gpc21:/opt/coding/share/horse-and-sword/idle-motion-r2/idle-motion-r2.ask.json`), then apply any adjustments, integrate with `main`, and finalize `U-XJH3WKHB5TKANVJD`.
 
 ## Evidence
 - Horse + seated-rider + camp-cloth CPU idle engine landed with strict profile-family validation (`client/bodies.pmr`, `client/idle.pmr`, `client/pose.pmr`, `content/render/idle.json`, `content/render/bodies.json`): `mise run check` passed (39 core + 46 client tests, including tightened lowest-rotated-corner hind-hoof + saddle-lock rearing kinematics).
@@ -55,6 +55,7 @@ Re-audit `idle-motion-r2.ask.json` with the independent auditor, attach `"review
 - 3-repeat interleaved headless benchmarks on `gpc21` (RTX 3080 Ti, 1920x1080 4x MSAA, `gritty_lowfi`, zero culling, commit `5f1f464` vs paired `main` `4947375`; raw log `gpc21:/opt/coding/share/horse-and-sword/idle-motion-r2/bench-gpc21.txt`, medians p50 / p99):
   - `render_bench` (4,000 foot + 1,000 cavalry): `main` default `0.75 / 3.17 ms` (1341 / 315 fps); R2 default `hybrid max_tier=1 + wind` `1.06 / 4.42 ms` (939 / 226 fps); R2 `--detail full` (all 5,000 agents / 116k blocks Tier 0) `6.55 / 9.93 ms` (153 / 101 fps).
   - `gfx_bench_5k` (3,400 foot + 200 bannermen + 1,000 cavalry + 300 folk + 56 trees + 16 camp pavilions): R2 wind-only `2.28 / 3.69 ms` (439 / 271 fps, ~0.00 ms GPU delta vs wind 0.0x `2.35 / 3.67 ms`); R2 full Round 1 + Round 2 default stack `2.54 / 4.64 ms` (394 / 216 fps across all 3 repeats).
+- Independent audit (`gpc21:/opt/coding/share/horse-and-sword/idle-motion-r2/reviews/idle-motion-r2.md`) returned **Approve** (`dert digest` `9c55ce4f3099f2fb`); `dert check` reported `sound` with zero warnings on `gpc21:/opt/coding/share/horse-and-sword/idle-motion-r2/idle-motion-r2.ask.json`.
 
 ## Harvest
 <!-- Candidates found along the way. Finalize promotes or drops every unchecked item:
@@ -74,3 +75,4 @@ Re-audit `idle-motion-r2.ask.json` with the independent auditor, attach `"review
 - 2026-12-21 addressed independent audit findings: hoisted pose.pmr idle_frames with u32 idle_mask (zero dead stack copies), scaled sample_wind_gust by environment.scale, tightened rotated hoof-corner test, and updated idle_cavalry_line for natural 0..10s single rear
 - 2026-12-21 outlined apply_*_idle helpers and split plain-part hot loop in client/pose.pmr (shrinking p_pose_pose from 25.9 KB / 15.3 KB stack back to 17.9 KB / 8.0 KB stack matching main), gated sample_wind_gust and fixed double environment.scale on horse tails, and simplified wind shader uniforms to eliminate vertex pow()/length() overhead
 - 2026-12-21 re-rendered cavalry (02-*) and env wind (04-*) clips on 5f1f464, verified center front-rank default-1.0x rear (t=0.3..2.6s) and uniform 0.0x wind freeze, and recorded 3-repeat interleaved render_bench + gfx_bench_5k + paired main (4947375) benchmarks in bench-gpc21.txt
+- 2026-12-21 passed independent re-audit (Approve, digest 9c55ce4f3099f2fb, dert check sound with zero warnings); published dert review sheet and pushed branch + shelf
