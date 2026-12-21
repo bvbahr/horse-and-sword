@@ -11,6 +11,8 @@ success_criteria:
   - 'One switch per player, on their own client, turns all of it off: no blood, no severing, bodies fall whole; it changes nothing in the battle (net:hash and save:resume unchanged by it)'
   - The render gate holds on gpc21 with it on, in a melee and in the crush; far detail tiers draw less or none of it
   - The owner judges the look on a sheet with shots, close and from the follow camera
+awaiting: owner
+awaiting_since: 2026-12-22
 ---
 
 # slice/s-gore
@@ -19,17 +21,17 @@ success_criteria:
 The first stab at full graphic violence (D-PVTOV3P2MKUUD6FJ): blood, dismemberment by the killing blow, and one switch per player that turns all of it off.
 
 ## Scope
-In: TODO
-Out: TODO
+In: the host's word on each kill (t-killing-blow), corpses and severing (t-corpses), blood (t-blood), the switch.
+Out: innards, blood on blades and gear as gear, wounds with consequences.
 
 ## Context & constraints
-TODO: what is already true, what must stay true, resources available.
+The battle must not change by it: net:hash ends in 0x657a9f6485ec381b.
 
 ### Origin
 Promoted from backlog: B-7HV4PI3VTGALB2GG s-gore: blood, dismemberment and an off switch, a first stab
 
 ### Why
-TODO: the need or problem, and who has it.
+The owner wants full gore, and a way for a player who does not to be rid of all of it.
 
 ### Done-when
 - A killing blow can sever a limb or the head, by content odds per blow kind, and every client draws the same severing for the same kill
@@ -46,11 +48,11 @@ Depends on s-chop-thrust (blow kinds, poses).
 
 
 ## Next
-<!-- The cursor of the unit being worked: what is about to happen, and for a held unit the reason first.
-     Rewrite it freely. A unit with open children keeps none: its present is its children. -->
+Hold: the owner judges the look on drive-calls/2026-12-22b-gore
 
 ## Evidence
 <!-- Proof against success_criteria: test runs, commits, measurements. -->
+- Merged build: check, every part of smoke, net:hash and save:resume pass. The render gate is owed: gpc21 is loaded, so s-m2-gates takes it. Sheet: drive-calls/2026-12-22b-gore.
 
 ## Harvest
 <!-- Candidates found along the way. Finalize promotes or drops every unchecked item:

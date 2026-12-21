@@ -55,7 +55,7 @@ The owner's sheet is `/scratch/agent2/horse-and-sword/U-XJUIAZM4KEXSYMBP/sheet/`
      - [ ] backlog: …    → record backlog
      - [ ] process: …    → retrospective (change the process, or drop it)
 -->
-- [ ] learning: whole bench runs cannot resolve a GPU cost under about 0.3 ms on gpc21, as the clock wanders between runs; showing the pass in every other frame of one run can
-- [ ] backlog: a bench option that shows a pass in every other frame and prints the two halves
-- [ ] backlog: measure blood on the Iris Xe in the crush, and tune the ring sizes for it
-- [ ] backlog: stains strongest near the wound; the client knows neither where a blow landed nor has a free bit in an instance's meta word left to say it
+- [x] learning: whole bench runs cannot resolve a GPU cost under about 0.3 ms on gpc21, as the clock wanders between runs; showing the pass in every other frame of one run can
+- [x] backlog: a bench option that shows a pass in every other frame and prints the two halves
+- [x] backlog: measure blood on the Iris Xe in the crush, and tune the ring sizes for it
+- [x] backlog: stains strongest near the wound; the client knows neither where a blow landed nor has a free bit in an instance's meta word left to say it

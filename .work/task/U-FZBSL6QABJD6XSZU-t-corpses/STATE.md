@@ -51,6 +51,6 @@ Out: blood (t-blood) and what the host says of a kill (t-killing-blow); blows th
      - [ ] backlog: …    → record backlog
      - [ ] process: …    → retrospective (change the process, or drop it)
 -->
-- [ ] backlog: drop B-T7NXEIAZQVBAPCZK, a fallen horseman now lies with its horse
-- [ ] backlog: measure standing pose cost before and after t-corpses on a quiet host, as about 5% more was seen on a loaded one
-- [ ] learning: on a loaded host one client binary's pose p50 differs from its own by up to 15%, so interleave runs and compare ranks
+- [x] backlog: drop B-T7NXEIAZQVBAPCZK, a fallen horseman now lies with its horse
+- [x] backlog: measure standing pose cost before and after t-corpses on a quiet host, as about 5% more was seen on a loaded one
+- [x] learning: on a loaded host one client binary's pose p50 differs from its own by up to 15%, so interleave runs and compare ranks

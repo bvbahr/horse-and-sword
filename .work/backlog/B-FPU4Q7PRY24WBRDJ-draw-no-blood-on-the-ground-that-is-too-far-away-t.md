@@ -12,4 +12,4 @@ created: 2026-12-22
 - blood past its distance costs nothing worth measuring, or the measurement shows it does not matter
 
 ## Notes
-TODO
+- From t-blood: also tune the ring sizes for the Iris Xe in the crush.
