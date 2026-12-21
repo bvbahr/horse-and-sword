@@ -36,17 +36,17 @@ Out: where the switch comes from, its key and its card line (t-corpses); how the
 
 ## Evidence
 <!-- Proof against success_criteria: test runs, commits, measurements. -->
-Shots are in `/scratch/agent2/horse-and-sword/U-XJUIAZM4KEXSYMBP/shots/`. The switch did not exist yet, so runs with it off used an uncommitted flag that set `Stage.violence`.
+The owner's sheet is `/scratch/agent2/horse-and-sword/U-XJUIAZM4KEXSYMBP/sheet/`, 1920x1080, from the build of 480bb41 with the content of that commit; an `-on` and an `-off` of one number are the same moment and camera. On 480bb41 `mise run check`, `smoke`, `net:hash` (ends in 0x657a9f6485ec381b) and `save:resume` pass.
 
-1. Drops, splats, pools and stains all show in served battles (`close-*`, `follow-*`). Every number is in `content/render/blood.json`; `client/blood_test.pmr` holds that a kill throws away from its blow, that one who lay there gets a pool and throws nothing, and that 5,000 hits a frame stay within the rings. A client that came back to a crush after 45 s saw pools and stains and no spray (`late-join-first-frame.png`).
-2. Turned off at 20 s of a battle, nothing of it was drawn; turned on at 26 s, what lay there showed again (`switched-off-in-battle.png`, `switched-on-again.png`).
+1. Drops, splats, pools and stains all show in battles (`1-` to `4-`, `6-`), on severed parts too; a fallen rider lies in a pool (`5-`, a staged fall). Every number is in `content/render/blood.json`; `client/blood_test.pmr` holds that a kill throws away from its blow, that one who lay there gets a pool and throws nothing, also when first seen from too far for one, and that 5,000 hits a frame stay within the rings. Before the corpses were merged, a client that came back to a crush after 45 s saw pools and stains and no spray (`shots/late-join-first-frame.png`).
+2. F4 pressed in a client of a served battle over UDP: the first press left whole bodies and no blood at all, the second brought back the cuts and the blood that lay there (`7-f4-*`). `--violence off` starts the same way (`*-off`).
 3. gpc21, 1920x1080, 4x MSAA. Whole runs with the switch on and off in turn differ by less than they scatter (melee GPU p50 on 1.90, 1.95, 1.95 ms, off 1.99, 2.02, 1.69 ms), since the GPU's clock wanders. So a scaffolded build showed blood in every other frame of one run; means over each quarter of the run, on less off:
    - melee (1,000): GPU +0.05, +0.09, +0.17, +0.10 ms on about 2.0 ms
    - crush (5,000), two runs, 2,048 pools: GPU +0.07 to +0.08, +0.37 to +0.41, +0.25 to +0.28, +0.14 to +0.15 ms on 1.4 to 4.0 ms
    - crush with the 4,096 pools now in content, while others used the GPU: +0.02 to +0.64 ms on 1.9 to 5.0 ms in two runs, so an upper figure and not a clean one
    - CPU, an indication on a host under load 14 to 46: throwing and sending 0.01 to 0.02 ms in the melee, 0.05 to 0.13 ms in the crush; posing and submitting up to 0.08 ms more
-   Not measured: the integrated Iris Xe, and the off state against a build from before this task.
-4. Open: the owner has not seen the shots.
+   Measured before the corpses were merged. Not measured: the merged build, the integrated Iris Xe, and the off state against a build from before this task.
+4. Open: the owner has not seen the sheet.
 
 ## Harvest
 <!-- Candidates found along the way. Finalize promotes or drops every unchecked item:
