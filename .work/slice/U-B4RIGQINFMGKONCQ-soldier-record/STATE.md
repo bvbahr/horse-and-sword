@@ -27,7 +27,7 @@ BR chose discovering an unseen effort in the Roll Call debrief. One fighter can 
 Baseline bf42521: inspect core/net/roster.pmr (formation-local layout), client/faces.pmr (index hashing), core/battle/world.pmr (handover/release), core/battle/sim.pmr (resolve/land), core/net/fight.pmr (host adjudication), core/save/battle.pmr. Recheck after concurrent melee work. Observe accepted resolutions exactly once, not predicted attacks, presentation effects or queued attempts. Stamp participants and control at action time; preserve decision tick separately for deferred results. Count a fall only on crossing from standing to fallen, not each hit on an already fallen target. No inferred rescue, death, intention or witness. Do not retain all events for an unbounded fight. Keep identities separate from combat randomness and maintain host authority; version changed formats. Content owns names and tuning, not hard-coded examples.
 
 ## Next
-Build standalone interactive observer viewer from pinned 462e59c JSON. Show first-eight limits, unknown fellers and bot control explicitly. Review save join, follow up N1–3. Durable roll, shared client appearance, remuster and scale evidence outstanding.
+Review a695595 before merge, specifically shorter rewind guard vs evaluated action tick. Neon preparing pinned interactive viewer; QA and owner feedback via dert. Follow up exporter N1–3, durable roll, client mapping, remuster and scale evidence.
 
 ## Evidence
 - Carbon medium review of a8904a4: no blockers in the domain increment. Follow up arena retention, lookup bounds and exact replacement tests. Battle integration, save lifetime and performance measurements still pending.
@@ -51,6 +51,7 @@ Build standalone interactive observer viewer from pinned 462e59c JSON. Show firs
 - Opus accepted 9eee7ec (society/save-recheck-9eee7ec.md), F1–4 and I1 closed. Handle D1 edited-window attribution and D2 shared history depth at integration; P1 pre-existing shortened cock hold refusal. Integrating reviewed facts up to aad4795, not the exporter.
 - 462e59c fresh coop reproduced by lead: 88 core + 74 client + 9 dev tests, 1t/4t identical 28,383,936 bytes; West tick 1900, 64,272 resolved, zero in flight. All sample counterpart links and totals audited. Versus 78f8238, 769 changed standing status for net −1 (shelf society/two-runs.md); alternative inputs, not remuster.
 - Opus accepted 462e59c for fresh shipped coop (shelf society/readout-recheck-462e59c.md); audit SHA-256 43c43dd16afedee23f009ce2f6270b3f676fb6d5a85373662e6118aac2cf351c. N1: first resolved samples not last, exact totals combine control modes. N2 first bot action stamp and N3 custom ID sizing still need fixes; separate core guard-state question.
+- Lead independently verified joined saves a695595: 102 core + 74 client, build + build:dev-battle, net:hash unchanged, 300/300 world and facts ticks 1t/4t with identical 3,337,596-byte saves. Fresh SameContent host test now checks all 5,040 identities with populated facts. Opus review pending; not yet merged or durable roster.
 
 ## Harvest
 None yet.
