@@ -1,5 +1,5 @@
 ---
-phase: execute
+phase: finalize
 parent: U-JM45EQVSSFFE54JJ
 owner:
   - BR
@@ -37,7 +37,7 @@ Out:
 - Mandatory reviewer: `agent-herder` with `openai-codex/gpt-6.3-astra` at `medium` thinking effort for BOTH plan+design AND implementation.
 
 ## Next
-Await owner answers on the Round 1 dert review sheet (`http://10.11.1.21:8766/_/s/acxr7fu6os`), apply any tuning calls, integrate with current `main`, re-verify `mise run check`, merge/finalize Round 1, and (if approved) launch Round 2 (Seasons & Weather).
+Close `U-MK35SS64PNAR3KXF`, merge `weather-tod-r1` to `main`, mark the dert sheet applied, and open Round 2 (`B-OX2MOXNFG4DNOILB`).
 
 ## Evidence
 - Initialized `task/weather-tod-r1` (`U-MK35SS64PNAR3KXF`) with `DESIGN.md` and `PLAN.md` (`1816b1f`).
@@ -64,6 +64,8 @@ Await owner answers on the Round 1 dert review sheet (`http://10.11.1.21:8766/_/
   - `gfx_bench_5k_night --detail full` (all 5k bodies / 120,928 blocks in Tier 0 + `24/24` active lights): `5.62 / 9.99 ms` (`178 / 100 fps`, GPU `4.62 / 6.21 ms`), median frame p99 well inside the `16.67 ms` 60 fps budget.
 - Independent review-sheet audit (`horse-and-sword.audit-sheet`, gen `01MAB7PK3D1CR4KFM00N9AEPEA`, `openai-codex/gpt-6.3-astra`, `--thinking medium`) surfaced 6 Must-Fix findings (regenerated `tod-6beats-grid.webp` timestamps, fixed West/East faction colours, clarified stationary vs walking close-up torch-bearers, switched summary to raw median FPS, decoupled `hearth-windows` question, tempered claims); final confirmation returned **`SOUND`** (`http://10.11.1.21:8766/_/s/gzcpryt2vp`, digest `31f267f7ee817728`).
 - Published verified dert review sheet (`dert check`: sound, zero warnings) at `http://10.11.1.21:8766/_/s/acxr7fu6os` and updated Visual Notebook to **Studying** (`http://10.11.1.21:8766/_/s/zgsitmb6ju`).
+- Owner answered all 6 questions on `weather-tod-r1/weather-tod-r1.ask.json` (`2026-12-21T08:56:35Z`): `tod-6beats-palette=approve-6beats`, `cloud-cover-override=approve-clouds`, `midnight-readability=night-floor-100`, `local-lights-spike=approve-lights`, `hearth-windows=approve-windows`, `round1-landing-and-round2=land-r1-start-r2`. Merged `origin/main` (`c8d25cc`) cleanly (`bd1b856`, 67/67 static tests passing) and harvested `D-QWB453AEFXYCXAID` + `B-OX2MOXNFG4DNOILB`.
 
 ## Harvest
-- [ ] backlog: Round 2 Weather & Seasons (Spring, Summer, Autumn, Winter; Clear, Mist, Light/Heavy Rain, Light/Heavy Snow + distant storm lightning) building on Round 1's 5-stage `FrameAtmosphere` boundary.
+- [x] decision: Round 1 Time of Day, cloud cover, hearth windows, and bounded local point lights (`D-QWB453AEFXYCXAID`).
+- [x] backlog: Round 2 Weather & Seasons (Spring, Summer, Autumn, Winter; Clear, Mist, Light/Heavy Rain, Light/Heavy Snow + distant storm lightning) building on Round 1's 5-stage `FrameAtmosphere` boundary (`B-OX2MOXNFG4DNOILB`).
