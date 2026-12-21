@@ -149,6 +149,7 @@ struct Told {
 // it: a player who says more than that, or is struck by more at once, loses the oldest. Each most is far beyond what
 // a player does in the time it is kept: a guard held a tick and turned the next, a blow each cooldown.
 let GUARDS_MOST   = 64
+let STEERS_MOST   = 64
 let PENDING_MOST  = 8
 let VERDICTS_MOST = 32
 let STRIKES_MOST  = 64
@@ -209,7 +210,7 @@ pub fn Judge.make(allocator: *mut mem::Allocator, w: *world::World, net: *conten
 }
 
 fn Seat.make(allocator: *mut mem::Allocator, tick: int, agent: int) -> Seat {
-    let mut steers = Array[SteerMark].with_cap(mut allocator, GUARDS_MOST)
+    let mut steers = Array[SteerMark].with_cap(mut allocator, STEERS_MOST)
     let _ = mut steers.try_push(SteerMark(stamp = tick, agent = agent))
     return Seat(
         taken    = 0,
@@ -554,11 +555,22 @@ pub fn down_for(judge: *mut Judge, seat: int, tick: int, allocator: *mut mem::Al
     return Down(tick = tick, event_ack = at.taken, verdicts = clone(mut allocator, at.verdicts), struck = struck)
 }
 
+// Exact bytes written by `put`.
+pub fn encoded_bytes(judge: *Judge) -> int {
+    let mut total = rewind::encoded_bytes(&judge.history) + 4
+    for at in judge.seats {
+        // 5 scalars (20) + 6 array length prefixes (24) = 44 bytes fixed per seat
+        set total += 44 + at.guards.len() * 8 + at.steers.len() * 8 + at.pending.len() * 32 + at.verdicts.len() * 8 + at.strikes.len() * 20 + at.told.len() * 16
+    }
+    return total
+}
+
 // What the judge holds, for a save: a host that goes on from one judges the blows on their way and owes the verdicts
-// it owed. A seat's fight-adjudication state (events taken, guards, pending blows, verdicts, strikes and told) is
-// kept, so a client that goes on talking after a resume finds its events taken in order and its verdicts still coming;
-// one that comes back as a new client restarts the seat (restart). Steering attribution history (`Seat.steers`) is
-// not yet saved: `get` resets it to the seat's current agent at `w.tick`.
+// it owed. Everything a seat holds (events taken, guards, steering attribution history, pending blows, verdicts,
+// queued strikes with their action-tick victim seat, and told results) is kept, so a client that goes on talking
+// after a resume finds its events taken in order and its verdicts still coming, and rewound blows or deferred strikes
+// resolved after resume keep their action-tick controller attribution. A player who comes back as a new client
+// restarts the seat (restart).
 pub fn put(judge: *Judge, sink: *mut bytes::Sink) {
     rewind::put(&judge.history, mut sink)
     mut sink.put_i32(judge.seats.len())
@@ -572,6 +584,11 @@ pub fn put(judge: *Judge, sink: *mut bytes::Sink) {
         for mark in at.guards {
             mut sink.put_i32(mark.stamp)
             mut sink.put_i32(mark.aim)
+        }
+        mut sink.put_i32(at.steers.len())
+        for mark in at.steers {
+            mut sink.put_i32(mark.stamp)
+            mut sink.put_i32(mark.agent)
         }
         mut sink.put_i32(at.pending.len())
         for pending in at.pending {
@@ -595,6 +612,7 @@ pub fn put(judge: *Judge, sink: *mut bytes::Sink) {
             mut sink.put_i32(strike.victim)
             mut sink.put_i32(strike.aim)
             mut sink.put_i32(strike.land)
+            mut sink.put_i32(strike.victim_player)
         }
         mut sink.put_i32(at.told.len())
         for told in at.told {
@@ -606,38 +624,65 @@ pub fn put(judge: *Judge, sink: *mut bytes::Sink) {
     }
 }
 
-// The most any number a seat holds may be, as the save says it in 32 bits.
-
 // Puts what `put` wrote into `judge`, made for the battle `w` has just been restored to.
 pub fn get(judge: *mut Judge, source: *mut bytes::Source, w: *world::World) -> Nothing | bytes::Unusable {
-    let aims = w.melee.aims.len()
+    let aims     = w.melee.aims.len()
+    let max_tick = min(w.tick, bytes::NUMBER_MOST)
     rewind::get(&mut judge.history, mut source, w.tick, aims) orelse return
     let seats = mut source.get_i32_in(judge.seats.len(), judge.seats.len(), "the judge's seat count") orelse return
     for index in 0..seats {
         let mut at = &mut judge.seats[index]
         set at.taken = mut source.get_i32_in(0, bytes::NUMBER_MOST, "the newest event taken")             orelse return
-        set at.seen  = mut source.get_i32_in(0, w.tick, "the newest tick seen")                           orelse return
+        set at.seen  = mut source.get_i32_in(0, max_tick, "the newest tick seen")                         orelse return
         set at.ready = mut source.get_i32_in(0, bytes::NUMBER_MOST, "the first tick a blow may start at") orelse return
-        set at.press = mut source.get_i32_in(-1, w.tick, "the tick the blow held was drawn back at")      orelse return
+        set at.press = mut source.get_i32_in(-1, max_tick, "the tick the blow held was drawn back at")    orelse return
         set at.owes  = mut source.get_flag("whether a seat owes an answer")                               orelse return
         mut at.guards.clear()
         let guards = mut source.get_i32_in(0, GUARDS_MOST, "the guards held") orelse return
+        let mut prev_guard_stamp = 0
         for _ in 0..guards {
-            let stamp = mut source.get_i32_in(0, bytes::NUMBER_MOST, "a guard's stamp") orelse return
-            let aim   = mut source.get_i32_in(-1, aims - 1, "a guard's aim")            orelse return
+            let stamp = mut source.get_i32_in(0, max_tick, "a guard's stamp") orelse return
+            if stamp < prev_guard_stamp {
+                return bytes::Unusable(why = bytes::Why.Corrupt(what = "a seat's guard history has out-of-order stamps"))
+            }
+            set prev_guard_stamp = stamp
+            let aim              = mut source.get_i32_in(-1, aims - 1, "a guard's aim") orelse return
             let _ = mut at.guards.try_push(Mark(stamp = stamp, aim = aim))
+        }
+        mut at.steers.clear()
+        let steers = mut source.get_i32_in(1, STEERS_MOST, "the steering history") orelse return
+        let mut prev_steer_stamp = -1
+        let mut prev_steer_agent = -1
+        for _ in 0..steers {
+            let stamp = mut source.get_i32_in(0, max_tick, "a steering mark's tick") orelse return
+            if stamp <= prev_steer_stamp {
+                return bytes::Unusable(why = bytes::Why.Corrupt(what = "a seat's steering history has non-increasing ticks"))
+            }
+            let agent = mut source.get_i32_in(0, w.count - 1, "a steering mark's agent") orelse return
+            if agent == prev_steer_agent {
+                return bytes::Unusable(why = bytes::Why.Corrupt(what = "a seat's steering history repeats the same agent consecutively"))
+            }
+            set prev_steer_stamp = stamp
+            set prev_steer_agent = agent
+            let _ = mut at.steers.try_push(SteerMark(stamp = stamp, agent = agent))
+        }
+        if prev_steer_agent != w.players[index].agent {
+            return bytes::Unusable(why = bytes::Why.Corrupt(what = "a seat's latest steering mark disagrees with its current player agent"))
         }
         mut at.pending.clear()
         let pending = mut source.get_i32_in(0, PENDING_MOST, "the blows pending") orelse return
         for _ in 0..pending {
-            let id      = mut source.get_i32_in(0, bytes::NUMBER_MOST, "a blow's event")                 orelse return
-            let striker = mut source.get_i32_in(0, w.count - 1, "the agent who struck a blow")           orelse return
-            let aim     = mut source.get_i32_in(0, aims - 1, "a blow's aim")                             orelse return
-            let land    = mut source.get_i32_in(0, bytes::NUMBER_MOST, "the tick a blow lands at")       orelse return
-            let release = mut source.get_i32_in(0, bytes::NUMBER_MOST, "the tick a blow was let go at")  orelse return
+            let id      = mut source.get_i32_in(0, bytes::NUMBER_MOST, "a blow's event")           orelse return
+            let striker = mut source.get_i32_in(0, w.count - 1, "the agent who struck a blow")     orelse return
+            let aim     = mut source.get_i32_in(0, aims - 1, "a blow's aim")                       orelse return
+            let land    = mut source.get_i32_in(0, bytes::NUMBER_MOST, "the tick a blow lands at") orelse return
+            let release = mut source.get_i32_in(0, max_tick, "the tick a blow was let go at")      orelse return
+            if land < release {
+                return bytes::Unusable(why = bytes::Why.Corrupt(what = "a pending blow lands before its release tick"))
+            }
             let face = mut source.get_i32_in(0, melee::FACE_STEPS - 1, "the way a blow's striker faced") orelse return
-            let x       = mut source.get_f32("where a blow's striker stood, x")                          orelse return
-            let y       = mut source.get_f32("where a blow's striker stood, y")                          orelse return
+            let x    = mut source.get_f32("where a blow's striker stood, x") orelse return
+            let y    = mut source.get_f32("where a blow's striker stood, y") orelse return
             if not w.melee.offers(world::weapon_of(w, striker), aim) {
                 return bytes::Unusable(why = bytes::Why.Corrupt(what = "a blow pending at an aim its striker's weapon does not offer"))
             }
@@ -650,15 +695,17 @@ pub fn get(judge: *mut Judge, source: *mut bytes::Source, w: *world::World) -> N
             let fate = mut source.get_i32_in(0, #enum_count(Fate) - 1, "a verdict's fate") orelse return
             let _ = mut at.verdicts.try_push(Verdict(id = id, fate = Fate(fate)))
         }
-        mut at.steers.clear()
-        let _ = mut at.steers.try_push(SteerMark(stamp = w.tick, agent = w.players[index].agent))
         mut at.strikes.clear()
         let strikes = mut source.get_i32_in(0, STRIKES_MOST, "the blows at the avatar waiting") orelse return
         for _ in 0..strikes {
-            let attacker = mut source.get_i32_in(0, w.count - 1, "a strike's attacker")                orelse return
-            let victim   = mut source.get_i32_in(0, w.count - 1, "a strike's victim")                  orelse return
-            let aim      = mut source.get_i32_in(0, aims - 1, "a strike's aim")                        orelse return
-            let land     = mut source.get_i32_in(0, bytes::NUMBER_MOST, "the tick a strike landed at") orelse return
+            let attacker      = mut source.get_i32_in(0, w.count - 1, "a strike's attacker")      orelse return
+            let victim        = mut source.get_i32_in(0, w.count - 1, "a strike's victim")        orelse return
+            let aim           = mut source.get_i32_in(0, aims - 1, "a strike's aim")              orelse return
+            let land          = mut source.get_i32_in(0, max_tick, "the tick a strike landed at") orelse return
+            let victim_player = mut source.get_i32_in(0, seats - 1, "a strike's victim seat")     orelse return
+            if victim_player != index {
+                return bytes::Unusable(why = bytes::Why.Corrupt(what = "a blow at an avatar names another seat"))
+            }
             if attacker == victim {
                 return bytes::Unusable(why = bytes::Why.Corrupt(what = "a blow at an avatar has the same attacker and victim"))
             }
@@ -668,16 +715,28 @@ pub fn get(judge: *mut Judge, source: *mut bytes::Source, w: *world::World) -> N
             if not w.melee.offers(world::weapon_of(w, attacker), aim) {
                 return bytes::Unusable(why = bytes::Why.Corrupt(what = "a blow at an avatar at an aim its attacker's weapon does not offer"))
             }
-            let _ = mut at.strikes.try_push(Strike(attacker = attacker, victim = victim, aim = aim, land = land, victim_player = index))
+            if agent_at(at, land) != victim {
+                return bytes::Unusable(why = bytes::Why.Corrupt(what = "a blow at an avatar names a victim that seat did not steer at its landing tick"))
+            }
+            let _ = mut at.strikes.try_push(Strike(attacker = attacker, victim = victim, aim = aim, land = land, victim_player = victim_player))
         }
         mut at.told.clear()
         let told = mut source.get_i32_in(0, STRIKES_MOST, "the blows at the avatar told") orelse return
         for _ in 0..told {
-            let attacker = mut source.get_i32_in(0, w.count - 1, "a told blow's attacker")                orelse return
-            let land     = mut source.get_i32_in(0, bytes::NUMBER_MOST, "the tick a told blow landed at") orelse return
-            let fate     = mut source.get_i32_in(0, #enum_count(Fate) - 1, "a told blow's fate")          orelse return
-            let tick     = mut source.get_i32_in(0, bytes::NUMBER_MOST, "the tick a blow was told at")    orelse return
+            let attacker = mut source.get_i32_in(0, w.count - 1, "a told blow's attacker")       orelse return
+            let land     = mut source.get_i32_in(0, max_tick, "the tick a told blow landed at")  orelse return
+            let fate     = mut source.get_i32_in(0, #enum_count(Fate) - 1, "a told blow's fate") orelse return
+            let tick     = mut source.get_i32_in(land, max_tick, "the tick a blow was told at")  orelse return
             let _ = mut at.told.try_push(Told(struck = Struck(attacker = attacker, land = land, fate = Fate(fate)), tick = tick))
+        }
+    }
+    for seat in 0..seats {
+        for mark in judge.seats[seat].steers {
+            for other in 0..seats {
+                if other != seat and agent_at(&judge.seats[other], mark.stamp) == mark.agent {
+                    return bytes::Unusable(why = bytes::Why.Corrupt(what = "two seats claim to steer the same agent at the same tick"))
+                }
+            }
         }
     }
 }
