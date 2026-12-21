@@ -1,5 +1,5 @@
 ---
-phase: execute
+phase: finalize
 parent: U-5JVKJNCUZX2FWDCV
 owner:
   - agent (lead has-lead-2)
@@ -48,6 +48,7 @@ render-gate-follow wants a verdict from a quiet host; the lead reviews; the owne
   - before_spear.png, after_spear.png, closeup_spear_before.png, closeup_spear_after.png: the spear is unchanged; overarm and underarm both lead with the point, and the head lies flat, broad face up, as the spear is levelled, which reads as a leaf head from above and behind.
 - `mise run check`: passed. `mise run smoke`: passed. `mise run net:hash`: 0xc47beb1dadc456c0 at tick 1200, 1 and 4 threads agree.
 - `mise run bench:gate -- render` on gpc21 (bench/results/gate.jsonl), on a host other agents were benching on: render-tiered, render-gate and render-gate-full within; render-gate-crush voided as noisy, then within on a rerun at 16b8d1a; render-gate-follow voided as noisy three times (frame p50's spread 0.32, 0.12, 0.12 of its mean against 0.10), its medians 2.2 ms p50 and 4.8 ms p99. Its verdict is still open: rerun it on a quiet host.
+- Merged in 81c6ac2 (main had added idle keys to the same lines; resolved by applying the same size swaps to main's version, counts matched exactly) and pushed. On merged main: check 52+53 pass, smoke rc 0, net:hash tick 1200 0x657a9f6485ec381b at 1 and 4 threads (unchanged, as a look-only change must leave it), save:resume 300/300 with byte-equal 2430172-byte saves at 1 and 4 threads. Lead's review: diff and close-ups looked at, edge leads every chop, crossguard across the blade's width. The look goes to the owner on drive-calls/2026-12-21c-blade-edge.
 
 ## Harvest
 <!-- Candidates found along the way. Finalize promotes or drops every unchecked item:
@@ -56,9 +57,9 @@ render-gate-follow wants a verdict from a quiet host; the lead reviews; the owne
      - [ ] backlog: …    → record backlog
      - [ ] process: …    → retrospective (change the process, or drop it)
 -->
-- [ ] learning: a rig's blows pitch the weapon about the body's sideways axis, so a blade leads with its edge only when its block's wide side lies along the body's up-forward plane (size [thin, long, wide]); a new edged weapon, such as the axe melee.json already names, is modelled that way in bodies.json.
-- [ ] learning: a camera path is a Catmull-Rom spline, so a view held by only two equal keys still drifts toward its neighbours between them (L-2PRYT3LOLVGLOTUM); a still shot needs four equal keys, and stands still between the middle two. The pose sheet's own camera (content/render/cameras/pose_sheet.json) holds each cell with two keys, as this task's first close camera did, whose shots missed the soldier in about one cell in six.
-- [ ] backlog: hold each pose_sheet camera cell with four equal keys, so every cell shows its soldier, and check the sheet's own shots for the gap first.
+- [x] learning: a rig's blows pitch the weapon about the body's sideways axis, so a blade leads with its edge only when its block's wide side lies along the body's up-forward plane (size [thin, long, wide]); a new edged weapon, such as the axe melee.json already names, is modelled that way in bodies.json.
+- [x] learning: a camera path is a Catmull-Rom spline, so a view held by only two equal keys still drifts toward its neighbours between them (L-2PRYT3LOLVGLOTUM); a still shot needs four equal keys, and stands still between the middle two. The pose sheet's own camera (content/render/cameras/pose_sheet.json) holds each cell with two keys, as this task's first close camera did, whose shots missed the soldier in about one cell in six.
+- [x] backlog: hold each pose_sheet camera cell with four equal keys, so every cell shows its soldier, and check the sheet's own shots for the gap first.
 
 ## Log
 - 2026-12-21 initialized
