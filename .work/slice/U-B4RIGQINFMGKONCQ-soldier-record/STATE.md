@@ -27,11 +27,12 @@ BR chose discovering an unseen effort in the Roll Call debrief. One fighter can 
 Baseline bf42521: inspect core/net/roster.pmr (formation-local layout), client/faces.pmr (index hashing), core/battle/world.pmr (handover/release), core/battle/sim.pmr (resolve/land), core/net/fight.pmr (host adjudication), core/save/battle.pmr. Recheck after concurrent melee work. Observe accepted resolutions exactly once, not predicted attacks, presentation effects or queued attempts. Stamp participants and control at action time; preserve decision tick separately for deferred results. Count a fall only on crossing from standing to fallen, not each hit on an already fallen target. No inferred rescue, death, intention or witness. Do not retain all events for an unbounded fight. Keep identities separate from combat randomness and maintain host authority; version changed formats. Content owns names and tuning, not hard-coded examples.
 
 ## Next
-Independent execution approved: sync main, isolate person/roster mapping first, then facts, save/resume, readout and benchmarks. Leave cards out.
+Bind resolved facts to muster ids, then connect host saves, content, shared appearance and developer readout. Check clash-lag integration before touching delayed strikes. Verify costs.
 
 ## Evidence
 Planning only: identified both resolution paths and takeover edge at bf42521. No implementation, measured performance or campaign continuity claimed.
 - Review shelf c1981f1, society/soldier-record.md and dert-checked soldier-record.ask.json. Examples hypothetical.
+- BR approved independent facts-only scope (shelf 40e98c3). core/battle/muster_test.pmr: two musters, same-name and same-look replacement, changed slots, absences and duplicate/unknown id refusal. Domain tests only; not yet wired into battle or saves.
 
 ## Harvest
 None yet.
