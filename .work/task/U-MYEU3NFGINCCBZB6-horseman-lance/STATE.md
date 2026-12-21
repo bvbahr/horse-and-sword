@@ -40,7 +40,11 @@ The owner, drive-calls/2026-12-21a-chop-thrust: give the horseman a lance in the
      Rewrite it freely. A unit with open children keeps none: its present is its children. -->
 
 ## Evidence
-<!-- Proof against success_criteria: test runs, commits, measurements. -->
+- melee.json: weapon `lance` offers high=overarm, low=underarm (the spear's kinds: an overarm is stopped by a high guard, an underarm by a low one, as the lance's aims read; a plain `thrust` is stopped by low, so a high thrust would invert the guard). units.json: horseman carries `lance`. Reach 1.6, damage 18, cooldown 1.2 and the global wind-up/release timing are unchanged unit values (the horseman's own, and the weapon holds none), so balance is untouched; the owner judges them.
+- poses.json: the lance rig's two blows are re-keyed chop->overarm, thrust->underarm with their existing poses (they already had the spear's overarm and underarm shape); pose_sheet's horse cells name the new kinds. No code, no wire or save change, so no version bump.
+- `mise run check` ok; `mise run smoke` ok; `mise run save:resume` ok; `mise run net:hash` ok: tick 1200 hash 0x9cb2276918320d0c (alive 5024), 1 thread and 4 agree.
+- Shots under /scratch/agent2/horse-and-sword/U-MYEU3NFGINCCBZB6/shots/: close_lance.png (overarm and underarm, front and side, rest to recovery, plus guards), follow_strike.png and follow_close.png (follow camera on a horseman avatar in a scratch copy of strike_apart; the avatar sits in a packed rank, so the blows read poorly there).
+
 
 ## Harvest
 <!-- Candidates found along the way. Finalize promotes or drops every unchecked item:
@@ -49,7 +53,9 @@ The owner, drive-calls/2026-12-21a-chop-thrust: give the horseman a lance in the
      - [ ] backlog: …    → record backlog
      - [ ] process: …    → retrospective (change the process, or drop it)
 -->
+- [ ] backlog: a follow-camera scenario for a rider avatar standing clear of its rank, so a lance blow reads in third person
 
 ## Log
 - 2026-12-21 initialized
 - 2026-12-21 phase initialize → execute
+- 2026-12-21 lance weapon, horseman unit and lance rig poses; checks pass
