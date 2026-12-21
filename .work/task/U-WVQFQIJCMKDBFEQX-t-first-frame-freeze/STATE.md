@@ -17,11 +17,11 @@ success_criteria:
 The owner's client on turd1 (Mesa, Iris Xe) froze for one 4.4 s frame before the clash, long enough for the host to hand the avatar to the AI. A cold shader cache after new shaders is the suspect. The client should do such work before it joins.
 
 ## Scope
-In: TODO
-Out: TODO
+In: the play run's longest-frame line; one unshown warm-up frame before a play client joins or hosts.
+Out: Bench and Shots modes, the --ui-fixture overlay, and what a cold start shows while it waits.
 
 ## Context & constraints
-TODO: what is already true, what must stay true, resources available.
+The freeze was on turd1 (Mesa 25.0.7, Iris Xe), which only the owner can run. Its report placed it before the clash and no closer.
 
 
 ## Next
@@ -37,7 +37,7 @@ upload, overlays, swap and window events stayed small in every stalled frame.
   of 2.8-5.7 s cold, nearly all of it in the draw calls, the block pass most (2.0-2.6 s cold in one probed
   run). Its cache pays in full only from the second cached start (first: 2-4 s still, second: 0.3 s); why is
   not known.
-- NVIDIA compiles at link: a cold start takes 2.4-8 s before the join, and no frame stalls.
+- NVIDIA compiles at link: a cold start takes 4.1-8.3 s before the join, and no frame stalls.
 - One cold run of the report-only build reproduced the owner's symptom: a 5677 ms frame 0, the host's "seat 0
   silent for 3s", and the client then ending with HostSilent.
 
@@ -72,6 +72,13 @@ at 0 s. `mise run check` and `mise run smoke` pass.
 
 render:gate figures were not taken: the host never read quiet (load 7.6-14 against the gate's 2.0). Bench mode
 does not run the warm-up.
+
+Not shown: criterion 3 on turd1, where nothing yet places the 4.4 s frame at the first draw. A cold start there, read
+by its "drew a warm-up frame" and "longest frame" lines, settles it.
+
+Opus review: no high or medium finding, six low; four taken (a stall the window is closed on is kept, content errors
+come before the warm-up, two comments), the --ui-fixture overlay left cold. By its count of Mesa's cache entries, a
+played run on llvmpipe builds nothing after the warm-up, by day or at midnight with the standard HUD.
 
 ## Harvest
 <!-- Candidates found along the way. Finalize promotes or drops every unchecked item:
