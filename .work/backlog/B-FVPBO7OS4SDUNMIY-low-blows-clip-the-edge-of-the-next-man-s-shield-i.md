@@ -12,4 +12,4 @@ Since the arms bend, a low blow of a foot soldier in line or block (1.0 by 1.1 m
 
 ## Notes
 - For s-four-aims (U-WHTJLQCFA5OJYVJM), which sets these blows' angles anew: check each blow in the ranks as well as alone.
-- The figures come from gpc21:/scratch/agent2/horse-and-sword/U-UW7AQ2UYUXITPZHB/work (paths.py, gaps.py), kept until s-four-aims closes.
+- The figures come from gpc21:/scratch/agent2/horse-and-sword/U-UW7AQ2UYUXITPZHB/work (ranks.py for bodies, cross.py for shields), kept until s-four-aims closes.
