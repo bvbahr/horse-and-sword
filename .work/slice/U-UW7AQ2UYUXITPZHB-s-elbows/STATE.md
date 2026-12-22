@@ -11,6 +11,8 @@ success_criteria:
   - No study body, rig or scenario is left in the content, and the straight-armed rigs are gone
   - Posing and blocks are measured against the straight arms with 5,000 soldiers, and the render gate holds, here or in s-m2-gates if gpc21 is not quiet
   - The owner has seen the riders, captains and bearers in shots
+awaiting: owner
+awaiting_since: 2026-12-22
 ---
 
 # slice/s-elbows
@@ -30,7 +32,9 @@ Out: slashes from the side (s-four-aims), knees, a side blow for the spear (the 
 - The study's cost: two more near blocks a soldier, about 0.4 ms of posing at 5,000, measured on a busy host.
 
 ## Next
-The owner answers the sheet drive-calls/2026-12-22i-elbows-everyone on the shelf: whether the riders, captains and bearers look right, whether the foot spear's overarm stays with the elbow ahead or goes out to the side, and whether the horse stays without its girth and nose band. Then build what they change, or finalize. The render gate's strict limits need a quiet host (s-m2-gates).
+Hold: the owner answers the sheet drive-calls/2026-12-22i-elbows-everyone
+
+The sheet is on the shelf and asks whether the riders, captains and bearers look right, whether the foot spear's overarm stays with the elbow ahead or goes out to the side, and whether the horse stays without its girth and nose band. Then build what they change, or finalize. The render gate's strict limits need a quiet host (s-m2-gates).
 
 ## Evidence
 Bodies, at the head of the branch:
