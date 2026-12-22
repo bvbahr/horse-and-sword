@@ -20,11 +20,15 @@ success_criteria:
 A game options screen in battle, built on the UI toolkit, whose first option is a checkbox that turns graphic violence off and on; it replaces the F5 key.
 
 ## Scope
-In: TODO
-Out: TODO
+In: the screen (`client/ui/options.pmr`, `content/render/options.json`), the widgets and the input it is made of (`client/ui/widgets.pmr`, `client/ui/input.pmr`), the `options` key in place of `violence`, holding the player's input back while it is open, and the kept choice (`client/choices.pmr`).
+Out: any other option; the battle, core/ and server/; how the gore looks (t-corpses, t-blood).
 
 ## Context & constraints
-TODO: what is already true, what must stay true, resources available.
+- The battle must not change: the host never hears of the choice, and the client sends it nothing but a guard and a stillness any player could.
+- The battle does not pause: a co-op host waits for no one.
+- A run for shots or a bench reads nothing of the player's, so it is the same for everyone.
+- A client that cannot read the kept choice does not start: going on would show violence to one who had turned it off.
+- The window's input is per frame: an edge is seen by whoever reads it in that frame, so what is held as the screen closes counts for the battle only once it has been let go.
 
 
 ## Next
