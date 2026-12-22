@@ -47,9 +47,9 @@ Looked at, enlarged, front, sides and back: every body at rest; every blow (rais
 - What still runs into the striker's own arm for a moment: the lance's butt lies 8.0 cm inside the sleeve as an underarm lands and 7.2 on the way back from an overarm (main 6.7); the foot spear's butt 7.2 cm in its overarm (main 7.0; the way with the elbow out 5.4); a sword's pommel 6 cm in the wrist, fully raised, landing and on the way back.
 
 Tests:
-- `mise run check` at e2c7905: passes. The one thing newly tested is that a held blow or guard stills the walk's swing (client/poses_test.pmr). Closed elbows and whole cut arms are seen in the shots and worked out from the content; no test holds them.
-- `mise run net:hash` at e2c7905: 0x657a9f6485ec381b on 1 and 4 threads, as before the slice.
-- `mise run smoke` at e2c7905: every part passes in one run (load 21 to 31); it had also passed whole at 059d4da (load 24 to 31). No part was run again.
+- `mise run check` at 9010dbe: passes. Newly tested: which arm a guard or blow stills and when the walk's swing comes back (client/poses_test.pmr; it fails if a guard stills both arms, or a pose only the limb it moves). Closed elbows and whole cut arms are seen in the shots and worked out from the content; no test holds them.
+- `mise run net:hash` at 9010dbe: 0x657a9f6485ec381b on 1 and 4 threads, as before the slice.
+- `mise run smoke` at 9010dbe: every part passes in one run (load 6 to 22).
 
 Cost, main against the branch in alternate turns, 5,000 soldiers, 1080p, RTX 3080 Ti, host busy (load 7 to 32), so read the differences by turn and not the p99s:
 
