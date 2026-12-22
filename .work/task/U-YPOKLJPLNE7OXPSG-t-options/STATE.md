@@ -12,6 +12,8 @@ success_criteria:
   - The choice is kept between runs of a played client in the player's own state folder; --violence overrides it for one run and keeps nothing; shots and benches never read it
   - Colours, sizes and words are content, loaded strictly; the widgets are reusable (client/ui/widgets.pmr); the warm-up frame draws the screen
   - The owner sees it in shots at 1920x1080 and 1280x720
+awaiting: owner
+awaiting_since: 2026-12-22
 ---
 
 # task/t-options
@@ -32,8 +34,7 @@ Out: any other option; the battle, core/ and server/; how the gore looks (t-corp
 
 
 ## Next
-<!-- The cursor of the unit being worked: what is about to happen, and for a held unit the reason first.
-     Rewrite it freely. A unit with open children keeps none: its present is its children. -->
+Hold: The owner looks at the options screen in drive-calls/2026-12-22d-options-screen on the shelf: whether its look and words are right
 
 ## Evidence
 <!-- Proof against success_criteria: test runs, commits, measurements. -->

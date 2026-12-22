@@ -11,4 +11,4 @@ created: 2026-12-22
 - `mise run smoke` makes every run it makes now, in under 90 s on gpc21, with the same exit code when any part fails
 
 ## Notes
-TODO
+- The run `render_gate_look` fails when it is squeezed: six at the same time lost scripted orders in 12 of 12 runs of 96381f2 and 5 of 12 of ca01bb9 (`OrdersLost`), and none when run alone. A script goes by the wall clock and a march is aimed from the camera as it stands in that frame (`controls::Script.at`), so frames of half a second aim it at the sky. Step a script by at most its next ask, or run this part by itself.

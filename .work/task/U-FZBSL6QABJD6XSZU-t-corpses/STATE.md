@@ -1,5 +1,5 @@
 ---
-phase: execute
+phase: finalize
 parent: U-RZFZBSQMAH5J23SH
 owner:
   - BR
