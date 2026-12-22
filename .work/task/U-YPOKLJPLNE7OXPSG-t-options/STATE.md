@@ -56,8 +56,8 @@ Not verified: a real display and mouse, Windows, a remote host's battle with the
      - [ ] backlog: …    → record backlog
      - [ ] process: …    → retrospective (change the process, or drop it)
 -->
-- [ ] decision: a player's own options live in one strict file in their state folder, shared by all hosts; a client that plays and cannot read it does not start, a flag on the command line holds for one run and is never written
-- [ ] learning: the fight has no event for a blow given up, but a guard raised and lowered in one tick drops a blow drawn back on the client and the host, with no swing and no cooldown (`served::stand_down`)
-- [ ] learning: a screen over the battle must hold back what is still pressed as it closes until it is let go, not only the frame it closes in: the strike and guard buttons are read as held, not as pressed (`controls::Taken`)
-- [ ] backlog: the look speed, inverted pitch and the HUD level as options, which are content or a flag today
-- [ ] backlog: a tool in dev/ that plays a client by scripted keys and mouse under Xvfb and captures it, since `--shots` and `--bench` never reach what a player's input does; the third task in a row wrote its own
+- [x] decision: a player's own options live in one strict file in their state folder, shared by all hosts; a client that plays and cannot read it does not start, a flag on the command line holds for one run and is never written
+- [x] learning: the fight has no event for a blow given up, but a guard raised and lowered in one tick drops a blow drawn back on the client and the host, with no swing and no cooldown (`served::stand_down`)
+- [x] learning: a screen over the battle must hold back what is still pressed as it closes until it is let go, not only the frame it closes in: the strike and guard buttons are read as held, not as pressed (`controls::Taken`)
+- [x] backlog: the look speed, inverted pitch and the HUD level as options, which are content or a flag today
+- [x] backlog: a tool in dev/ that plays a client by scripted keys and mouse under Xvfb and captures it, since `--shots` and `--bench` never reach what a player's input does; the third task in a row wrote its own
