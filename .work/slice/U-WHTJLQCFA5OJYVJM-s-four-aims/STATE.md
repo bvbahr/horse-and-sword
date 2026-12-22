@@ -35,10 +35,21 @@ Out: a side blow for the spear (the owner: no); a slash that hits two foes; blow
 - From behind, the player's own figure hides a foe's low blow (B-5QZSLGYWTIX552OL).
 
 ## Next
-Write DESIGN.md, have it reviewed, and put its open questions to the owner on a sheet.
+1. Have DESIGN.md and the draft sheet reviewed; the sheet waits, unpublished, at /scratch/agent2/horse-and-sword/U-WHTJLQCFA5OJYVJM/sheet/four-aims.ask.json with its pictures beside it.
+2. Put the sheet on the shelf for the owner; five questions: picking the side, changing one's mind, stepping while guarding, no shield, the slash in the ranks.
+3. Write their answers into DESIGN.md, then build in its order, once s-elbows is merged.
 
 ## Evidence
 <!-- Proof against success_criteria: test runs, commits, measurements. -->
+- The design on paper: DESIGN.md (2026-12-22). Not yet reviewed, and the owner has not answered its questions, so its criterion stays open. No game code has changed.
+- Headless trials on a patched copy of the rules, seeds 20261220 to 20261222, no players; scripts and logs in /scratch/agent2/horse-and-sword/U-WHTJLQCFA5OJYVJM/study/trial. The two cases the elbows study also ran give its numbers exactly.
+  - Fallen of 5,000 in 600 ticks (20 s), mean: today 1,839; four ways at 300 ms 1,927; at 450 ms 1,761; at 600 ms 1,667. Co-op battle over 3,600 ticks: 3,211 today, 2,977 at 450 ms.
+  - The sword's ways with today's `pick`: high 36 %, left 28 %, right 18 %, low 18 %; drawn among the open ones: 25 % each.
+  - Blows stopped: 32 % today, 27.5 % with four ways at 450 ms.
+  - One side without shields, its fallen against the other's in 600 ticks: guard 90° wide ×1.08, 60° ×1.20, 40° ×1.27; a quarter of a blow leaks ×1.13, half ×1.27; no guard ×1.48. In 1,800 ticks: 60° ×1.34, a quarter ×1.21. All with four ways at 450 ms (the log's shares per way on the "west arc" lines are mislabelled).
+  - Processor time a tick, least of seven runs, one thread: 3.05 ms today, 3.03 with four ways at 450 ms. The host was busy, so this says only that no cost shows.
+- Geometry of the slash from the right, a comrade 1.0 m beside and standing still: 72 % of the blade passes through them when it swings wide, none when it goes over the head (22 % at 0.9 m).
+- Pictures looked at one by one, in the sheet's folder: the four guards without a shield with sword and spear, close by and from the starting camera, the four ways at mid wind-up, the ranks. From the starting camera the stab and both low guards are almost hidden behind the own figure.
 
 ## Harvest
 <!-- Candidates found along the way. Finalize promotes or drops every unchecked item:
@@ -47,3 +58,8 @@ Write DESIGN.md, have it reviewed, and put its open questions to the owner on a 
      - [ ] backlog: …    → record backlog
      - [ ] process: …    → retrospective (change the process, or drop it)
 -->
+- [ ] decision: four ways to strike and to guard; the side by the step key held at the press, the way fixed there; supersedes D-PJ3KAXDGXPFP5N3U and amends the feint of D-2TVDGNTQUKDEOZSP (once the owner has answered and it is built)
+- [ ] decision: a guard without a shield stops whole blows on a narrower front; "has a shield" is the one fact the rules know (once the owner has answered)
+- [ ] learning: from the starting camera the own figure covers a foe's body, so a blow or a guard is told only by what stands above or beside the helmet
+- [ ] learning: a soldier that strikes at the first open aim prefers it twofold once there are four; draw among the open ones
+- [ ] backlog: a foe's stab and low guard cannot be read from behind the own figure; four ways make it matter more (belongs to B-5QZSLGYWTIX552OL)
