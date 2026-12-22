@@ -23,7 +23,7 @@ Parallel design thread only. Reuse earlier valley findings and inspect content/c
 
 
 ## Next
-Use BR’s campaign-plan sheet to select a paper experiment and how to show progress. Proposed first test: two newcomers, a load, a detour and a negotiated pass. No milestone commitment.
+Resolve the paper test with BR. Opus recommends rivals first on paper, a delivery only as a headless code fixture. Specify competing aims, consent, clock and observable failure conditions before testing. No implementation approval.
 
 ## Evidence
 <!-- Proof against success_criteria: test runs, commits, measurements. -->
@@ -37,6 +37,7 @@ Use BR’s campaign-plan sheet to select a paper experiment and how to show prog
 - BR’s campaign-comparisons answers: visible incremental progress from nothing toward chosen goals, then room for unrelated ambitions. All six fatigue risks matter, including routine early quests. Explore much rarer wars, house building, court intrigue and deep crime. Shelf society/after-the-goal.md compares Warband, Bannerlord, Battle Brothers and Pirates! first; includes Diplomacy, Banner Kings, Fourberie and Serve as Soldier as study questions, not verified feature lists.
 - Read all four Nexus pages via crwl. Shelf society/after-the-goal.md now distinguishes author descriptions and change logs from design questions. Test war frequency separately from duration and whether political pressure can succeed without a battle.
 - Shelf 11de071, society/campaign-plan.md and checked campaign-plan.ask.json: mapped nine features to eight responsibilities, surveyed campaign, rules and save seams at a7ac3d6, and proposed a staged co-op test with reuse, refusal and resume criteria.
+- Read-only Claude Opus 5.6 xhigh review attached to campaign-plan.ask.json (society/campaign-plan-opus-review.md). Checked generated graph, movement, battle room and co-op trust constraints. Separate authored headless fixture and atomic exchange from later network, UI and world-save work.
 
 ## Harvest
 <!-- Candidates found along the way. Finalize promotes or drops every unchecked item:
