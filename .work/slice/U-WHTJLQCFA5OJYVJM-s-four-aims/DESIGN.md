@@ -69,7 +69,7 @@ They guard with the weapon in the same four ways: high, level above the brow, ot
 **The seam with item design.** Their entries say who has a shield, one answer per entry, and a troop may mix them; we say what a guard does. The number they expect of a shield, how wide it covers, is this rule. Both change `land`; this slice goes first.
 
 ### 3. Reading a blow
-**450 ms for everyone.** A raised arm is mostly up after 135 ms, leaving some 315, against 210 today. *Trial*, fallen of 5,000 in 20 s: today 1,839; four ways at 300 ms 1,927; **at 450 ms 1,761 (−4 %)**; at 600 ms 1,667 (−9 %). So 600 is affordable if 450 fails in play.
+**450 ms for everyone.** A raised arm is mostly up after 135 ms, leaving some 315, against 210 today. *Trial* (step 1's rules, halved cadence), fallen of 5,040 in 160 s of the co-op battle: two ways at 300 ms 1,958; four at 300 ms 1,975; **at 450 ms 1,800 (−8 %)**; at 600 ms 1,737 (−11 %). So 600 is affordable if 450 fails in play.
 
 **Shapes.** From the starting camera the own figure and sword cover much of the foe, so what stands above or beside the helmet tells: for a chop the fist above it, for a slash from the right the fist out at the shoulder and the blade leaning out. The stab stays hard to see (B-5QZSLGYWTIX552OL); unsolved here.
 
@@ -84,7 +84,7 @@ They guard with the weapon in the same four ways: high, level above the brow, ot
 
 ### 5. Wire, save, tick
 - **Aims:** 4 bits for swing and guard (`core/net/agent_code.pmr#AIM_BITS`), 6 in the player's message. Four fit, and the swing's fourth bit can say "stopped".
-- **Versions:** both are 12 on main. Step 1 raises the protocol, steps 3 and 4 both.
+- **Versions:** both are 12 on main. Step 1 raises both to 13, since a seat keeps the foe it faced at the draw; steps 3 and 4 raise both.
 - **Tick:** 3.05 ms before, 3.03 after (*trial*, busy host): no cost seen. The rewind keeps 5 ticks more, under 0.5 MB.
 
 **company-brains**, the owner's own branch, is on main since 2026-12-22, after the trials here were run. It changed what this design touches:
@@ -115,7 +115,6 @@ Beside those above:
 - **The client works out stopped blows for everyone:** no bit, but wrong whenever guards change in flight.
 
 ## Risks & open questions
-- On 2026-12-22 the owner halved the cadence: 1.4 s between a sword's blows, 1.8 s a spear's, 2.4 s a lance's. The trials here ran at twice that; run them again in step 1 before judging the length of a fight at 450 ms.
 - Four ways may still be too many to read in 450 ms; only play can tell.
 - The turn is worked out from code and geometry. Between two foes it may flip; the margin needs play.
 - Until step 4 a stopped slash is drawn through the shield.
