@@ -47,6 +47,10 @@ Played on 7ce3b36 or the build just before it (its only changes: the empty box's
 5. Everything it shows is `content/render/options.json`, read strictly: no text under 16 px, no words the font cannot draw. Window, checkbox, button, focus and foot are in `client/ui/widgets.pmr`, the input they go by in `client/ui/input.pmr`. `stage::warm_up` opens, draws and closes the screen. The HUD and the screen share one `UiRenderer` and atlas, which `main` owns.
 6. `/scratch/agent2/horse-and-sword/U-YPOKLJPLNE7OXPSG/sheet/`: 1920x1080 and 1280x720, ticked and not. Open: the owner has not seen them.
 
+After the review, played again at 1920x1080, 1280x720 and 800x600 (`fix/`):
+- A click meant for the fight changes nothing. The cursor starts above the window, on no widget (`cursor_down`), and the screen does not hear the mouse until it is there: single, double and held clicks around the opening left the box ticked and no file written, and a click on the box half a second later turned it off. Placing the cursor alone was not enough: a click before the next frame still flipped the box.
+- A state folder that cannot be looked into stops the client and is named; a choice that cannot be written says "This could not be saved. It lasts until you quit."
+
 Not verified: a real display and mouse, Windows, a remote host's battle with the screen open (the loopback goes through the same client and host code), and the frame time of the open screen on a GPU.
 
 ## Harvest
