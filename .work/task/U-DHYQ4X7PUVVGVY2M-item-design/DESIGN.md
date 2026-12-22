@@ -1,6 +1,6 @@
 # Design: items, gear and troop tiers
 
-Names and numbers are examples. *Trial* marks headless battles on a scratch copy; estimates say so.
+The owner answered on drive-calls/2026-12-22g-items (2026-12-22), and this follows it. Names and numbers are examples. *Trial* marks headless battles on a scratch copy; estimates say so.
 
 ## Problem
 Nothing a soldier wears counts in a fight. `core/battle/content.pmr#read_units` fixes weapon and health per troop, with no armour and no shield. The owner wants up to four real variations per troop, quality that counts, and tiers (D-6JB2OE7R4UTDWKBB).
@@ -9,15 +9,16 @@ Nothing a soldier wears counts in a fight. `core/battle/content.pmr#read_units` 
 A troop names up to four **sets** of items, and one for a captain. At load each becomes one entry of the table the sim reads by `World.kind`; a fight never sees items.
 
 ### 1. Items and quality
-Five slots: weapon, shield, head, body, cloak. The horse stays the troop's.
+Six slots: weapon, shield, head, body, cloak, horse.
 
 | Item | States |
 |---|---|
 | Weapon | blow kinds (a weapon of melee.json), damage, reach, cooldown |
 | Head, body, cloak | armour |
 | Shield | nothing yet: a soldier has one or not |
+| Horse | speed, turning, the room it takes; a soldier with one is mounted |
 
-**Quality** is one of three grades, given where a set names the item: worn ×0.9, sound ×1, prized ×1.1. It multiplies damage or armour, nothing else.
+**Quality** is one of three grades, given where a set names the item: worn ×0.9, sound ×1, prized ×1.1. It multiplies damage or armour, nothing else. The owner: "we'll start here - maybe expand later", so a grade is a table of factors by name, and another factor is one more column.
 
 Rejected: wear during a fight (more state per soldier); several modifiers per grade (unreadable in a crowd).
 
@@ -47,7 +48,7 @@ Rejected:
 | 3 | 30 | 212 (208–217) |
 | 4 | 40 | 282 (269–288) |
 
-I propose 2.5: mail is worth having, numbers still win, and a third tier has room before the floor, which a spear meets at 4.7.
+The owner chose 2.5: mail is worth having, numbers still win, and the household guard has room before the floor, which a spear meets at 4.7.
 
 The whole co-op battle, retainers and riders in mail on both sides, six seeds, from the first fallen to the end: 56 s today, 59 s with 2.5, 60 s with 4.
 
@@ -74,25 +75,47 @@ A soldier's set is drawn from their agent number, all sets alike, as `client/fac
 
 *Trial*: together they fight like sound spears throughout (178 against 176).
 
-**Never varies in a troop**, captain included: weapon kind, shield or none, mounted or not. The loader refuses sets that break this. Health and speed are the troop's, so a snapshot's health step keeps its meaning.
+**Anything may differ within a troop**: weapon kind, shield, horse. The owner: "normally the troop has mostly homogenous equipment, but we shouldn't strictly assume it". Our own troops keep to one weapon kind, so a formation reads at a glance; that is a habit of the content, and the loader takes any mix. So no code may ask a formation what its men carry:
+- Reach, cooldown, blow kinds, speed and mounted come from the soldier's own entry, as `World.kind` gives them now. `core/battle/company.pmr` takes one unit for a whole formation, to march (`units[form.kind].max_speed`) and to judge contact; it must take the slowest pace and the longest reach among those standing, worked out where the ranks close up.
+- `Formation.kind` then says only which troop it is: its name, its banner, its company profile.
+- Health stays the troop's, so a snapshot's health step keeps its meaning.
+- A mixed troop needs its shares: a set may say how many in a hundred wear it. Sets that say nothing share the rest alike.
 
 **Without a shield** ("sometimes the combatants might not have shields"):
-- *The rule and the bodies* are s-four-aims' step 5: guard with the weapon, on a front of 60° instead of 120° (their open question).
-- *Who*: a troop whose sets name no shield. Slice 1 reads "has a shield" from the sets; slice 2 brings the first such troop.
+- *The rule and the bodies* are s-four-aims' step 5: guard with the weapon, on a front of 60° instead of 120° (the owner chose it).
+- *Who*: any soldier whose set names no shield. Slice 1 reads "has a shield" from the set; the rabble of slice 2 are the first without.
 - *The standard bearer* is drawn without one but guards as if with one, as today: only the client knows who bears it (`client/served.pmr#raise_standards`).
 - *Losing it in a fight* is not built: one more bit per soldier.
 
-**A tier is a troop's step, 1 to 3**, and `rises_to` names troops one step up. Rising means joining another troop between battles: new sets, same person, name, face and record. The number changes no blow.
+**A tier is a troop's step, 1 to 4**, and `rises_to` names troops one step up. The owner's ladder:
+
+| Tier | Troop | Given |
+|---|---|---|
+| 1 | rabble | what they own: a worn spear or a farm tool, no shield, no armour |
+| 2 | levy | the three sets above, with shields |
+| 3 | retainer | sword, shield, mail coat and iron cap (2.5) |
+| 4 | household guard | the same in prized grades and a longer coat, about 3.5 |
+
+The riders of today are retainers on horses. The number of tiers is content: a mod may add a fifth. Fights must confirm the two new steps, by section 2's trials: a tier should be worth about 1.5 to 2 of the one below, as retainers are of levies. Rising means joining another troop between battles: new sets, same person, name, face and record. The number changes no blow.
 - Tier: what a soldier is *given*.
 - Experience: what they have *lived through*, kept by the person.
 - Skill: what they can *do*, later a factor beside quality (B-LAUSP74POXC4JWN3).
 
-A soldier rises when they have the experience *and* someone provides the gear.
+A soldier rises when they have the experience *and* someone provides the gear (the owner: both).
+
+**Without managing each soldier.** The owner: "we will need to provide a mechanism so that the player doesn't have to individually micromanage each and every upgrade in some smart way". So the player sets a rule for the company, once, and never picks a name:
+- *A wish*: how many of each troop the company should have, such as 60 levies, 30 retainers, 10 guards. A new company starts with one that fits it.
+- After a battle the game fills the wish from the top: for each free place, the most experienced soldier one step below rises, while the store holds the gear and the purse can pay.
+- *A reserve* it never spends below, in gear and in silver.
+- The player sees one line a troop ("9 levies became retainers; 4 more are ready, 4 mail coats short") and can take it back until the company marches. Naming one soldier by hand is possible and never needed.
+- What a riser leaves behind goes back to the store and outfits the next below, so one new mail coat may move three people up.
+
+The rule runs on the host between battles, in co-op each player's on their own company.
 
 Rejected: tier as a bonus to health or damage (counts skill twice).
 
 ### 4. Players' fighters and captains
-Same items, same rule, no bonus. **A player's fighter wears the captain's set of their troop**, mail and an iron cap (2.5) in all three, since the new captains are drawn in mail. A soldier they take over becomes the captain and wears it too: `core/battle/world.pmr#add_player`, `#hand_over` and `#release` switch the entry, and restoring a save gives the soldier each player steers the captain's entry again. `save:resume` covers a player who has taken over a soldier. From slice 5 a player fills the slots from what their company holds, and the avatar shows exactly that: the owner wants no look of its own for a captain, so the crest and the cloak in the player's colour go, and only the floating mark tells players apart.
+Same items, same rule, no bonus. **A player's fighter wears the captain's set of their troop** until slice 5, mail and an iron cap (2.5) in all, since the new captains are drawn in mail. A soldier they take over becomes the captain and wears it too: `core/battle/world.pmr#add_player`, `#hand_over` and `#release` switch the entry, and restoring a save gives the soldier each player steers the captain's entry again. `save:resume` covers a player who has taken over a soldier. From slice 5 a player fills the slots from what their company holds, and the avatar shows exactly that: the owner wants no look of its own for a captain, so the crest and the cloak in the player's colour go, and only the floating mark tells players apart.
 
 Rejected: keeping the soldier's own set under a captain's look, which shows mail that does not count.
 
@@ -137,8 +160,8 @@ All in `content/battle`, so the digest covers it. Bodies stay in `content/render
 items.json    { "id": "ash_spear", "slot": "weapon", "wields": "spear", "damage": 7, "reach": 1.7, "cooldown": 0.9 }
               { "id": "mail_coat", "slot": "body", "armour": 2 }
 quality.json  { "id": "worn", "factor": 0.9 }
-units.json    { "id": "spearman", "tier": 1, "rises_to": ["swordsman"], "health": 100, …, "captain": [ … ],
-                "sets": [ { "id": "cloak", "items": [ { "item": "ash_spear", "quality": "worn" }, … ] } ] }
+units.json    { "id": "spearman", "tier": 2, "rises_to": ["swordsman"], "health": 100, …, "captain": [ … ],
+                "sets": [ { "id": "cloak", "share": 33, "items": [ { "item": "ash_spear", "quality": "worn" }, … ] } ] }
 melee.json    "armour_passes": 0.33
 ```
 
@@ -146,16 +169,18 @@ A mod adds an item as one entry, and a set that names it. Changing one by its id
 
 ### 8. Order
 
-| # | Slice | Milestone |
+| # | Slice | When |
 |---|---|---|
-| 1 | **Gear counts.** Items, quality, armour; levy sets, mail for retainers, riders and captains; the bodies of section 5; the force bar | M3, after M2's playtest |
-| 2 | **Shields count.** The first troop without one; the shield's number | M3 |
-| 3 | **Third tier**, more sets | M3 |
+| 1 | **Gear counts** (s-gear-counts). Items, quality, armour; a formation that assumes nothing of its men; levy sets, mail for retainers, riders and captains; the bodies of section 5; the force bar | M2, after s-four-aims |
+| 2 | **Four tiers** (s-four-tiers). Rabble without shields, household guard; trials and a battle that shows all four | M2, after 1 |
+| 3 | **Shields count**, more sets | M3 |
 | 4 | **Bodies built from items** | M3 |
 | 5 | **Your own gear**, with weight | M3 |
-| 6 | **Rising**, on the lasting roll | with campaign parties |
+| 6 | **Rising**, on the lasting roll, by the company's wish | with campaign parties |
 
-The playtest comes first: it must tell whether blows can be read and stopped, and armour changes what a missed guard costs. Slice 6 waits because a campaign party is only a strength number.
+The owner wants 1 and 2 before the playtest that ends M2. What that costs: the playtest then judges reading and stopping blows and gear at once. So its battle has a part against levies alone, where a missed guard costs what it does today. The gates (s-m2-gates) run after both. Slice 6 waits because a campaign party is only a strength number.
+
+The looks of rabble and household guard are the owner's call, on a sheet, when their bodies are drawn.
 
 **The seam with s-four-aims.** We say who has a shield; they say what a guard does. A shield's number is likely how wide it covers, their rule. Armour counts only for blows not stopped. Both change `land`; they go first.
 
@@ -163,7 +188,8 @@ The playtest comes first: it must tell whether blows can be read and stopped, an
 Beside those above, **free gear in every slot for every soldier**: 5 to 10 B each on the wire and in the save, a body per combination, and unreadable formations.
 
 ## Risks & open questions
-- The trials have no players and today's two ways to strike. s-four-aims also lengthens fights: tune both together, by playing.
+- On 2026-12-22 the owner halved the cadence. Armour is taken off each blow, so the count of blows holds and only the time doubles; run the trials again all the same.
+- The trials have no players and two ways to strike. s-four-aims also lengthens fights: tune both together, by playing.
 - The force bar already flatters retainers: 141 levies per 100 today, against 94 in the trial.
 - A set's quality is not visible; only its items are.
 - Left open: skills, loot, trade, a second weapon (B-FHJTPXX24ELDZAWF), touch-only blows.

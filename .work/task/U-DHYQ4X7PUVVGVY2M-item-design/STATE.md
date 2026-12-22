@@ -9,8 +9,6 @@ success_criteria:
   - A design on paper says what an item is, what its quality does, how a troop names up to four sets of gear, how troop tiers use them, and what combat reads from them, and the owner has answered it
   - It says what the host, the wire and the save must know of each soldier at 5,000 soldiers, and what that costs
   - What the owner chooses is split into slices
-awaiting: owner
-awaiting_since: 2026-12-22
 ---
 
 # task/item-design
@@ -47,23 +45,22 @@ Belongs with it: B-LAUSP74POXC4JWN3 (attributes and skills for every actor), the
 
 
 ## Next
-Hold: the owner answers drive-calls/2026-12-22g-items/items.ask.json on the shelf: what may differ, armour, quality, steps, rising, when
-
-Split what the owner chooses into slices, DESIGN.md section 8. The trials must be run again once there are four ways to strike. When the unit closes, remove gpc21:/scratch/agent2/horse-and-sword/U-DHYQ4X7PUVVGVY2M (trial2/ reruns the numbers).
+Have the reworked DESIGN.md reviewed, merge it to main, then make s-gear-counts and s-four-tiers under the milestone, before s-m2-gates and s-playtest-2, and record the later slices in the backlog. When the unit closes, remove gpc21:/scratch/agent2/horse-and-sword/U-DHYQ4X7PUVVGVY2M (trial2/ reruns the numbers) unless s-gear-counts needs it.
 
 ## Evidence
-- DESIGN.md settles item, quality, sets, tiers, the blow, the look, the bytes at 5,040 soldiers, content and the order of building. An independent review found eight faults (the review beside the published sheet); all are worked in. The owner has not answered yet.
+- DESIGN.md settles item, quality, sets, tiers, the blow, the look, the bytes at 5,040 soldiers, content and the order of building. An independent review found eight faults (the review beside the published sheet); all are worked in. 
 - Trial (gpc21, scratch copy of 8df62bd with armour, drawn sets and a stop at `core/battle/outcome.pmr#judge`; trial2/ in the scratch folder, main.py, whole.py and read.py rerun it). With no armour it ends on the unpatched bench's digest, 0x37db07425905db24 at tick 3,446 of the co-op battle.
 - Swordsmen in mail against 2,320 spearmen in the three levy sets, seeds 20261220, 7, 11 and 23, sides swapped, so 8 runs a strength. 100 swordsmen equal this many levies, between strengths that win and lose: no armour 94 (93 to 98), mail 1.5 122 (117 to 128), 2 150 (144 to 156), 2.5 178 (172 to 184), 3 212 (208 to 217), 4 282 (269 to 288), 5 376 (355 to 393). From 2.5: prized mail 196, prized swords 205, all spears prized 143, all spears sound 176.
 - The whole co-op battle, both sides alike, those seeds with 31 and 43, from the first fallen to the end: 56 s today, 57 s with mail 1.5, 59 s with 2.5, 60 s with 3 and with 4.
 - Tick, crush, 600 ticks, 1 thread, 12 runs each, taken in turn, same digest: p50 3.22 ms before, 3.29 ms with the armour rule and 12 entries. The host was busy (load about 60), so p99 (7.7 and 8.2 ms) says little.
 - Not run: players in the seats, four ways to strike, any frame. The design marks its frame and force-bar figures as an estimate or arithmetic.
 - The reviewer checked the fixes and agrees with the first option of all six questions; the five small points it still named are worked into DESIGN.md and the sheet. The published sheet is drive-calls/2026-12-22g-items/ on the shelf, with the review beside it.
+- The owner on drive-calls/2026-12-22g-items (2026-12-22): anything may differ in a troop, though mostly it is alike; mail takes 2.5 off a blow; three small grades to start; four tiers, rabble below the levy; rising takes both experience and gear, by a mechanism that spares the player picking each upgrade; gear that counts and the tiers come before the next playtest. DESIGN.md follows it.
 
 ## Harvest
-- [ ] decision: a troop names up to four sets of items, and each troop-and-set pair is one entry of the table the sim reads; a fight never looks at items (once the owner has answered)
-- [ ] decision: armour takes a fixed amount off a blow, with a floor, since a percentage is the same as more health (once the owner has answered)
-- [ ] decision: a tier is a troop's step and says what a soldier is given; experience and skill belong to the person (once the owner has answered)
+- [ ] decision: a troop names up to four sets of items, and each troop-and-set pair is one entry of the table the sim reads; a fight never looks at items
+- [ ] decision: armour takes a fixed amount off a blow, with a floor, since a percentage is the same as more health
+- [ ] decision: a tier is a troop's step and says what a soldier is given; experience and skill belong to the person
 - [ ] learning: judge a trial battle by the game's own end rule, with sides swapped and several seeds; a hand-made rule (40 % of the smaller side) had named the wrong winner
 - [ ] learning: splitting a unit into equal entries of the unit table keeps the digest, so sets can come before any value changes
 - [ ] backlog: build the slices of DESIGN.md section 8 that the owner chooses
