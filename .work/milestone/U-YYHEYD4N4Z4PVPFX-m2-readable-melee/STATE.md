@@ -9,7 +9,7 @@ success_criteria:
   - The art branch's look (gritty_lowfi, D-ZH3RZGOSY5JDPI3L) is the game's renderer, with the avatar mark, order marks and controls card drawn in it; the render gate holds on gpc21 and the 1,000-agent bench on turd1
   - Each formation carries a banner of its own, and avatars look different from soldiers and from each other
   - The mouse looks freely in battle, in first person and third person, and orders to the ground under the cursor work in both
-  - Melee is chop and thrust, aimed by looking up or down, and the sword's slashes from the right and the left (the owner, 2026-12-22), with a wind-up a player can read and a guard that drops when let go; soldiers read the guard they face by a chance; wind-ups, blows and guards read from the bodies, replacing the bars and plates
+  - Melee is chop and thrust, and the sword's slashes from the right and the left, picked by a flick of the mouse (the owner, 2026-12-22), with a wind-up a player can read and a guard that drops when let go; soldiers read the guard they face by a chance; wind-ups, blows and guards read from the bodies, replacing the bars and plates
   - 'M0''s and M1''s gates hold: sim, render, serve without late ticks, save and resume'
   - 'Feel (owner): after a LAN playtest, the owner can read and stop blows aimed at them, and calls melee acceptable or says what to change'
 ---
@@ -17,14 +17,14 @@ success_criteria:
 # milestone/m2-readable-melee
 
 ## Purpose
-Melee a player can read and answer: blows shown on the fighters' bodies in the chosen art (gritty_lowfi), aimed by where the player looks, as the owner asked after M1's playtest
+Melee a player can read and answer: blows shown on the fighters' bodies in the chosen art (gritty_lowfi), as the owner asked after M1's playtest
 
 ## Scope
-In: TODO
-Out: TODO
+In: the steps of PLAN.md, gear and the four troop tiers among them. The owner kept that scope on 2026-12-23, asked whether to move those two to M3 for an earlier end.
+Out: charge, the orders menu, ranged weapons and guard countermeasures, which are M3 candidates.
 
 ## Context & constraints
-TODO: what is already true, what must stay true, resources available.
+M0's and M1's gates stay true on all of it. The render gate wants a quiet gpc21 (load under 2), which others share.
 
 
 ## Next
