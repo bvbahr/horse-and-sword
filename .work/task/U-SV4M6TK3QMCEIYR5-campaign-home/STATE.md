@@ -23,7 +23,7 @@ Parallel design thread only. Two agent slots remain dedicated to soldier records
 
 
 ## Next
-Compare remembered campaign highs and frustrations before sketching the ridge. Use BR’s examples to choose a situation and contrast how two games handle it in co-op terms. Earlier newcomer and geography preferences still stand; no milestone commitment.
+Compare two routes through the same peaceful season: win a ferry vote openly or secure a quiet landing without winning office. Test whether goals change the decisions, not just rewards. Keep the ridge sketch for later; no milestone commitment.
 
 ## Evidence
 <!-- Proof against success_criteria: test runs, commits, measurements. -->
@@ -34,6 +34,7 @@ Compare remembered campaign highs and frustrations before sketching the ridge. U
 - High Water follow-up (rapport/after-the-thaw.md): BR stayed in player mode, said the advocates changed how people were seen, and would seek Eda next spring. Eda reported Renn’s advocacy, not her own. In a future voluntary return test distinguish actor, messenger and person sought; do not infer why Eda mattered.
 - BR selected travelling companions in an unfamiliar region, geography and strategic value first (society/home.ask.json). In the separate Ford tabletop BR guaranteed only the second load if Oren falls short; no expedition agreed. Keep this existing household power distinct from newcomers.
 - Shelf society/campaign-comparisons.md and campaign-comparisons.ask.json: Warband and Bannerlord comparison, eight adjacent games and questions on replay, fatigue and reference choices.
+- BR’s campaign-comparisons answers: visible incremental progress from nothing toward chosen goals, then room for unrelated ambitions. All six fatigue risks matter, including routine early quests. Explore much rarer wars, house building, court intrigue and deep crime. Shelf society/after-the-goal.md compares Warband, Bannerlord, Battle Brothers and Pirates! first; includes Diplomacy, Banner Kings, Fourberie and Serve as Soldier as study questions, not verified feature lists.
 
 ## Harvest
 <!-- Candidates found along the way. Finalize promotes or drops every unchecked item:
