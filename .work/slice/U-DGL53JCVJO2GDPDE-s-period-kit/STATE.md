@@ -30,6 +30,7 @@ Out: new block shapes, moving cloaks and elbows (U-EOQTUGW5SDVVYXGT); soldiers o
 - content/render/corpses.json names the bodies' parts, cuts and falls, and the gore scenario's formation order numbers its dead so that each unit shows every cut it has; the rider has none for the legs.
 - A corpse holds at most 44 blocks and a cut's (client/scenario_test.pmr); rider and horse share that.
 - The owner approved the captains' crest and cloak on drive-calls/2026-12-20o-banners, and the riders of the study were shown for context only.
+- The scripts that took the sheet's pictures are in gpc21:/scratch/agent2/horse-and-sword/U-DGL53JCVJO2GDPDE/tools (final.sh, sheet.py), with the old kit's content and the marks beside them; final.sh wants the build folder of the new client in new.out. Remove the folder when this slice is closed.
 
 ## Next
 Hold: The owner answers drive-calls/2026-12-22h-period-kit/period-kit.ask.json on the shelf: riders and swordsmen, captains, shield marks. The kit is on main.
