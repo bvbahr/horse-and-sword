@@ -31,6 +31,7 @@ Use bare-bones newcomers as the first perspective. Clarify wider campaign focus 
 - Shelf a642813, society/first-muster.md and checked first-muster.ask.json. Compared a field summons with the existing daily garrison levy. Proposed shared convoy test, no implementation.
 - BR’s first-muster answers applied on shelf 5b7f9f7. First start on personal means only; other origins later. Delegation can use existing officials such as quartermasters; lieges already have several. No budget or equipment fixed.
 - Delayed Seven Blankets feedback (shelf rapport/after-the-thaw.md): BR recalled Eda, valued insufficient time to help everyone, felt torn but kept the plan, and would return to check on someone. Test whether a voluntary visit follows the convoy even without recruitment benefits. No inferred promise or automatic penalty for a missed visit.
+- High Water follow-up (rapport/after-the-thaw.md): BR stayed in player mode, said the advocates changed how people were seen, and would seek Eda next spring. Eda reported Renn’s advocacy, not her own. In a future voluntary return test distinguish actor, messenger and person sought; do not infer why Eda mattered.
 
 ## Harvest
 <!-- Candidates found along the way. Finalize promotes or drops every unchecked item:
