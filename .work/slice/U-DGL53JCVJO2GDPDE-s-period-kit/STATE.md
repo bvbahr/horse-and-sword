@@ -10,6 +10,8 @@ success_criteria:
   - Every blow, guard, idle movement and cut works on the new bodies, shown by the pose tests and by shots of the pose and gore scenarios
   - The frame cost on gpc21 is measured against the old kit in interleaved runs, and the render gate's limits hold
   - 'The owner judges on a sheet what the first one left open: riders, captains, bearers and marks on the round shields'
+awaiting: owner
+awaiting_since: 2026-12-22
 ---
 
 # slice/s-period-kit
@@ -30,7 +32,9 @@ Out: new block shapes, moving cloaks and elbows (U-EOQTUGW5SDVVYXGT); soldiers o
 - The owner approved the captains' crest and cloak on drive-calls/2026-12-20o-banners, and the riders of the study were shown for context only.
 
 ## Next
-1. The owner answers drive-calls/2026-12-22h-period-kit/period-kit.ask.json: riders and swordsmen, captains, shield marks. Then build what they choose.
+Hold: The owner answers drive-calls/2026-12-22h-period-kit/period-kit.ask.json on the shelf: riders and swordsmen, captains, shield marks. The kit is on main.
+
+1. Build what the owner chooses there.
 2. The frame limits are measured again on a quiet host by s-m2-gates.
 
 ## Evidence
