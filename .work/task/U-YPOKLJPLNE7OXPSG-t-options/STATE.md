@@ -1,5 +1,5 @@
 ---
-phase: execute
+phase: finalize
 parent: U-RZFZBSQMAH5J23SH
 owner:
   - BR
@@ -12,8 +12,6 @@ success_criteria:
   - The choice is kept between runs of a played client in the player's own state folder; --violence overrides it for one run and keeps nothing; shots and benches never read it
   - Colours, sizes and words are content, loaded strictly; the widgets are reusable (client/ui/widgets.pmr); the warm-up frame draws the screen
   - The owner sees it in shots at 1920x1080 and 1280x720
-awaiting: owner
-awaiting_since: 2026-12-22
 ---
 
 # task/t-options
@@ -34,7 +32,7 @@ Out: any other option; the battle, core/ and server/; how the gore looks (t-corp
 
 
 ## Next
-Hold: The owner looks at the options screen in drive-calls/2026-12-22d-options-screen on the shelf: whether its look and words are right
+Close.
 
 ## Evidence
 <!-- Proof against success_criteria: test runs, commits, measurements. -->
@@ -53,6 +51,7 @@ After the review, played again at 1920x1080, 1280x720 and 800x600 (`fix/`):
 - A state folder that cannot be looked into stops the client and is named; a choice that cannot be written says "This could not be saved. It lasts until you quit."
 
 Not verified: a real display and mouse, Windows, a remote host's battle with the screen open (the loopback goes through the same client and host code), and the frame time of the open screen on a GPU.
+- The owner, in chat on 2026-12-22, from the shots in drive-calls/2026-12-22d-options-screen: the look and the words are right, and "The battle goes on." stays. That was the last of criterion 6.
 
 ## Harvest
 <!-- Candidates found along the way. Finalize promotes or drops every unchecked item:
