@@ -26,7 +26,7 @@ Rejected: wear during a fight (more state per soldier); several modifiers per gr
 
 A guard still stops a whole blow. One rule for everyone (D-FS6BUG4M7H6CJYBH), in `core/battle/sim.pmr#land`.
 
-Example: a retainer in a mail coat (1.5) and an iron cap (1) wears 2.5 and has 120 health.
+Example: a retainer in a mail coat (2) and an iron cap (0.5) wears 2.5 and has 120 health.
 - A levy's spear, 7: 4.5 gets through. The 27th blow fells them, today the 18th.
 - A lance, 18: 15.5. The 8th blow, today the 7th.
 
@@ -57,7 +57,7 @@ The whole co-op battle, retainers and riders in mail on both sides, six seeds, f
 |---|---|
 | mail | 196 (188–207) |
 | swords | 205 (197–210) |
-| the levies' spears | 143 (125–148) |
+| the levies' spears | 143 (just under 125 to 148) |
 
 So a grade of armour matters little: 29 spear blows instead of 27, and none more on a levy's cap. Quality lives in weapons.
 
@@ -92,7 +92,7 @@ A soldier rises when they have the experience *and* someone provides the gear.
 Rejected: tier as a bonus to health or damage (counts skill twice).
 
 ### 4. Players' fighters and captains
-Same items, same rule, no bonus. **A player's fighter wears the captain's set of their troop**, mail and an iron cap (2.5) in all three, since the new captains are drawn in mail. A soldier they take over becomes the captain and wears it too: `core/battle/world.pmr#hand_over` and `#release` switch the entry. From slice 5 a player fills the slots from what their company holds.
+Same items, same rule, no bonus. **A player's fighter wears the captain's set of their troop**, mail and an iron cap (2.5) in all three, since the new captains are drawn in mail. A soldier they take over becomes the captain and wears it too: `core/battle/world.pmr#add_player`, `#hand_over` and `#release` switch the entry, and restoring a save gives the soldier each player steers the captain's entry again. `save:resume` covers a player who has taken over a soldier. From slice 5 a player fills the slots from what their company holds.
 
 Rejected: keeping the soldier's own set under a captain's look, which shows mail that does not count.
 
@@ -135,7 +135,7 @@ All in `content/battle`, so the digest covers it. Bodies stay in `content/render
 
 ```json
 items.json    { "id": "ash_spear", "slot": "weapon", "wields": "spear", "damage": 7, "reach": 1.7, "cooldown": 0.9 }
-              { "id": "mail_coat", "slot": "body", "armour": 1.5 }
+              { "id": "mail_coat", "slot": "body", "armour": 2 }
 quality.json  { "id": "worn", "factor": 0.9 }
 units.json    { "id": "spearman", "tier": 1, "rises_to": ["swordsman"], "health": 100, …, "captain": [ … ],
                 "sets": [ { "id": "cloak", "items": [ { "item": "ash_spear", "quality": "worn" }, … ] } ] }
