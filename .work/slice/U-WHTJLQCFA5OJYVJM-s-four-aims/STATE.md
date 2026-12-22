@@ -40,7 +40,7 @@ Out: a side blow for the spear (the owner: no); a slash that hits two foes; blow
 Hold: The owner answers the five questions on drive-calls/2026-12-22f-four-aims/four-aims.ask.json
 
 1. The owner answers the sheet on the shelf, drive-calls/2026-12-22f-four-aims/four-aims.ask.json. Five questions: picking the side, changing a drawn blow, stepping while guarding, no shield, the slash in the ranks.
-2. Write their answers into DESIGN.md, then build in its order, once s-elbows is merged: first take main as it is then and rerun the trial fights, since the owner may have merged company-brains.
+2. Write their answers into DESIGN.md, then build in its order: first take main and rerun the trial fights, since main now has s-elbows and the owner's company-brains (2026-12-22). Start the poses from the scripts in gpc21:/scratch/agent2/horse-and-sword/U-UW7AQ2UYUXITPZHB/work (README.md there), check each blow in the ranks (B-FVPBO7OS4SDUNMIY), and delete that folder when this slice closes.
 3. The owner plays after step 3 of the design, with `mise run run:spar` on main and the HUD's `practice` level, before steps 4 and 5 are built.
 
 ## Evidence

@@ -73,15 +73,15 @@ They guard with the weapon in the same four ways: high, level above the brow, ot
 
 ### 5. Wire, save, tick
 - **Aims:** 4 bits for swing and guard (`core/net/agent_code.pmr#AIM_BITS`), 6 in the player's message. Four fit, and the swing's fourth bit can say "stopped".
-- **Versions:** both are 11 today. Step 1 raises the protocol, steps 3 and 4 both.
+- **Versions:** both are 12 on main. Step 1 raises the protocol, steps 3 and 4 both.
 - **Tick:** 3.05 ms before, 3.03 after (*trial*, busy host): no cost seen. The rewind keeps 5 ticks more, under 0.5 MB.
 
-**company-brains** is the owner's own finished branch; they decide when it merges. It overlaps in:
+**company-brains**, the owner's own branch, is on main since 2026-12-22, after the trials here were run. It changed what this design touches:
 - the rules, how soldiers read blows and hold guards (`melee.pmr`, `sim.pmr`), and the judge (`fight.pmr`);
 - a guard lock: a player cannot raise the guard until a released blow lands, which 450 ms makes longer;
 - its `defend_threat`, which lets a threat expire by the tick our die would take: there the die's tick must be passed on its own;
 - its `guard_commit_ms` (300), which may not be below the wind-up: at 450 ms the game will not start until it is raised;
-- protocol and save 11, which main has taken since. soldier-record wants a save number too; whoever merges later takes the next.
+- protocol and save 12. soldier-record wants a save number too; whoever merges later takes the next.
 
 ### 6. Content and code
 *Content:* the ways, each with a look threshold or a side; what stops what; what a weapon offers; lengths, chances, widths, poses, keys, grace. *Code:* the two inputs (look, side) and the judging. A mod can give the spear a side blow; it cannot add an input or a ninth way.
