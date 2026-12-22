@@ -1,11 +1,9 @@
 ---
-phase: execute
+phase: finalize
 parent: U-YYHEYD4N4Z4PVPFX
 owner:
   - BR
   - claude
-awaiting: owner
-awaiting_since: 2026-12-20
 created: 2026-12-20
 success_criteria:
   - After the avatar falls the player chooses, by a key the controls card names, between taking over a soldier (as now) and a free camera; they can switch later
@@ -42,6 +40,7 @@ Held on the owner's feel call on a real display (criterion 4): after a fall the 
 - Owner on drive-calls/2026-12-20k-spectate: 'i'm not getting the option - i'm automatically put into control of another actor'. Tab works only after the fall and nothing on screen offered it; t-fall-prompt (U-RHTVIPFWZJPYBELA) shows the choice.
 - Since t-fall-prompt (8ad398f) render_gate_spectate takes the soldier at about 7.8 s and gives it up at 8.5 s, so the hand-back is proven before the melee reaches it; each give-up is judged from the host's alive flag at the ask.
 - 732aba0 fixes CameraSlow on the served gate runs: on gpc21 the served render-gate run now measures (voided as noisy, frame p50 varied 0.17 over its mean, load ~12 from parallel work), where 6cbc7a3..dca9ba2 stopped with CameraSlow before measuring; the full gate ran out of its 50 min limit before the crush run
+- The owner, on a real display (2026-12-22): "The free camera is good". Its speed, keys and pause stay as they are.
 
 ## Harvest
 <!-- Candidates found along the way. Finalize promotes or drops every unchecked item:
@@ -54,4 +53,4 @@ Held on the owner's feel call on a real display (criterion 4): after a fall the 
 - [x] decision (D-A77VNO3LBZW6OKDP): `watching` is kept in `Inputs` (saved) not in the world's players: it is input, like the steer, and the world is advanced from it each tick.
 - [x] decision (D-PQ6D7VC7AEH45S56): a player who watches while holding a soldier releases it to the AI and is the fallen avatar again (`Player.body`); leaving a soldier restarts the take-over delay (the clock runs while the player flies, so switching back after it has run takes a soldier at once), so the toggle cannot be used to hop between soldiers instantly.
 - [x] learning (L-RCTGY2O7TGMZAWRW): a soldier taken over late in a melee often dies within seconds, so a scripted give-up must come soon after the take-over to exercise the release.
-- [ ] backlog: the free camera's speed and keys, and the 4 s pause after switching back, are the owner's feel call.
+- [x] (nothing to record: the owner called the free camera good, 2026-12-22) backlog: the free camera's speed and keys, and the 4 s pause after switching back, are the owner's feel call.
