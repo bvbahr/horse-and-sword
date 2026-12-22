@@ -92,7 +92,7 @@ A soldier rises when they have the experience *and* someone provides the gear.
 Rejected: tier as a bonus to health or damage (counts skill twice).
 
 ### 4. Players' fighters and captains
-Same items, same rule, no bonus. **A player's fighter wears the captain's set of their troop**, mail and an iron cap (2.5) in all three, since the new captains are drawn in mail. A soldier they take over becomes the captain and wears it too: `core/battle/world.pmr#add_player`, `#hand_over` and `#release` switch the entry, and restoring a save gives the soldier each player steers the captain's entry again. `save:resume` covers a player who has taken over a soldier. From slice 5 a player fills the slots from what their company holds.
+Same items, same rule, no bonus. **A player's fighter wears the captain's set of their troop**, mail and an iron cap (2.5) in all three, since the new captains are drawn in mail. A soldier they take over becomes the captain and wears it too: `core/battle/world.pmr#add_player`, `#hand_over` and `#release` switch the entry, and restoring a save gives the soldier each player steers the captain's entry again. `save:resume` covers a player who has taken over a soldier. From slice 5 a player fills the slots from what their company holds, and the avatar shows exactly that: the owner wants no look of its own for a captain, so the crest and the cloak in the player's colour go, and only the floating mark tells players apart.
 
 Rejected: keeping the soldier's own set under a captain's look, which shows mail that does not count.
 
