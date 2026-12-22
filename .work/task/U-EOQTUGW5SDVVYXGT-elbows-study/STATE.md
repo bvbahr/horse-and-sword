@@ -9,6 +9,8 @@ success_criteria:
   - A sheet shows today's blows and guards with straight and with bending arms, and a forehand and a backhand slash with bending arms, as matched stills and clips from the follow camera and close up
   - 'The sheet says what elbows cost in blocks, limbs and posing time, measured, and what side blows would ask of the melee: aims, guards, reading them, and what the agents do'
   - The sheet's recommendations are reviewed independently, and the owner's answers are recorded
+awaiting: owner
+awaiting_since: 2026-12-22
 ---
 
 # task/elbows-study
@@ -29,7 +31,9 @@ Out: merging elbows into main, changing the melee's rules, knees. Each waits on 
 - Corpses name an arm as one part (content/render/corpses.json), so a bent arm also touches the cuts.
 
 ## Next
-Build the arms and the poses on a branch, take the shots and clips, and write the sheet.
+Hold: The owner answers drive-calls/2026-12-22e-elbows/elbows.ask.json on the shelf: elbows or not, what a sword's side blow is, and whether the spear gets one
+
+Read the owner's answers on drive-calls/2026-12-22e-elbows/elbows.ask.json (shelf) and build what they choose: elbows for every body, and the kind of side blow. The study's scripts and content are in gpc21:/scratch/agent2/horse-and-sword/U-EOQTUGW5SDVVYXGT/study.
 
 ## Evidence
 <!-- Proof against success_criteria: test runs, commits, measurements. -->
@@ -48,10 +52,10 @@ Build the arms and the poses on a branch, take the shots and clips, and write th
      - [ ] backlog: …    → record backlog
      - [ ] process: …    → retrospective (change the process, or drop it)
 -->
-- [ ] learning: a blow drawn between two poses turns each angle by itself, so the same end pose written with other angles sweeps another path; choose the angles (and the side the elbow points to) for the path of the edge or the point, not for the end pose alone.
-- [ ] learning: the client draws at most 60 frames for each second of battle when it takes shots, so a clip at a quarter of the speed shows each frame for 67 ms, and shots asked for closer together do not come.
-- [ ] learning: a sword's reach of 1.1 m still holds a second foe for 43 percent of the co-op battle's sword blows and 64 percent of the crush's, since soldiers in a fight stand closer than their files; a blow that hits all in its arc would shorten battles unless it is capped or weaker.
-- [ ] backlog: from the follow camera at its first distance the player's own avatar hides a foe's low blow through its wind-up (a thrust wholly, an underarm but for the spear's tip), with straight and with bent arms alike, so only the high ones can be read in the 300 ms; a camera over the shoulder, or a mark for a low blow, would mend it.
+- [x] learning: a blow drawn between two poses turns each angle by itself, so the same end pose written with other angles sweeps another path; choose the angles (and the side the elbow points to) for the path of the edge or the point, not for the end pose alone.
+- [x] learning: the client draws at most 60 frames for each second of battle when it takes shots, so a clip at a quarter of the speed shows each frame for 67 ms, and shots asked for closer together do not come.
+- [x] learning: a sword's reach of 1.1 m still holds a second foe for 43 percent of the co-op battle's sword blows and 64 percent of the crush's, since soldiers in a fight stand closer than their files; a blow that hits all in its arc would shorten battles unless it is capped or weaker.
+- [x] backlog: from the follow camera at its first distance the player's own avatar hides a foe's low blow through its wind-up (a thrust wholly, an underarm but for the spear's tip), with straight and with bent arms alike, so only the high ones can be read in the 300 ms; a camera over the shoulder, or a mark for a low blow, would mend it.
 - [ ] backlog: if the owner says yes to elbows, give them to every body that fights (foot, riders, avatars), with their rigs' blows and guards and their corpse builds; the two study bodies and rigs are the start, and the study's scripts work out the angles.
 - [ ] backlog: draw a high sword blow as a chop, a forehand or a backhand in turn (looks only), if the owner chooses it: several blows for a kind in poses.json, picked from the agent and the tick the blow lands.
 - [ ] backlog: a soldier who sees a guard strikes at the first aim the guard leaves open (core/battle/melee.pmr#pick); with more than two aims it must draw among the open ones, or one side is struck far more often.
