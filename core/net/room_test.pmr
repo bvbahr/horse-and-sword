@@ -765,9 +765,9 @@ fn fastest_driven(allocator: *mut mem::Allocator, cocked: bool, guarding: bool) 
     admit(&mut room, seat, &fighting(&mut allocator, guard_now.slice(0, guard_now.len())), &mut allocator, &net, &mut taken)
     assert(room.w.guard[next_avatar] == 0, "new body is not blocked by old avatar's swing window")
 
-    // Client Fighter.embody resets active swing/cock/guard state.
+    // Client Fighter.embody resets active swing/cock/guard state and floors subsequent stamps to snapshot tick.
     let next_unit = room.w.units[int(room.w.kind[next_avatar])]
-    mut local_f.embody(&mut allocator, &room.w.melee, &next_unit)
+    mut local_f.embody(&mut allocator, &room.w.melee, &next_unit, room.w.tick)
     assert(local_f.guard == -1 and local_f.swing == -1 and local_f.lands < 0.0 and not local_f.cocked(), "Fighter.embody clears active combat state")
 
     // Releasing the body back to AI clears player combat state cleanly.
@@ -1363,9 +1363,117 @@ fn fastest_driven(allocator: *mut mem::Allocator, cocked: bool, guarding: bool) 
     }
 }
 
-// Mixed host (`fight::hear`) and serial AI (`read_wind_ups`) threats share one deterministic priority rule: a released
-// AI blow outranks a player's uncommitted cock, and when the player releases an earlier-landing blow with the same
-// answer aim, commitment tightens without locking out the defender's riposte.
+// Interpolating-client handoff regression (R2-M1): when the host transfers body ownership at tick T and the client
+// receives the embodiment snapshot while its interpolated display clock still lags at T-2, holding guard continuously
+// across the transition (or immediately drawing and releasing a blow) must stamp at >= T so host and client agree
+// immediately without requiring a second input edge.
+#alloc fn test_interpolating_client_handoff_preserves_continuous_guard_and_cock_agreement() {
+    let mut arena     = #alloc mem::Arena.create(256 * mem::MB)
+    let mut allocator = mut arena.allocator()
+    let net = fixture::shipped_net(&mut allocator)
+    let mut room = Room.coop(&mut allocator, &net)
+    let seat     = 0
+    let old_av   = room.avatar(seat)
+    let old_unit = room.w.units[int(room.w.kind[old_av])]
+    let mut local_f = fighter::Fighter.make(&mut allocator, &room.w.melee, &old_unit, net.wire.position_steps_per_m)
+
+    // Advance a few ticks so T-2 is strictly positive, while player is holding guard aim 0 on the old body.
+    for _ in 0..8 {
+        advance(&mut room, none)
+    }
+    mut local_f.hold(&mut allocator, 0, f64(room.w.tick - 2))
+    let mut taken = Array[Taken].with_cap(&mut allocator, 1)
+    let init_cmd = uplink::Command(
+        newest   = 0,
+        steers   = Array[predict::Steer].with_len(&mut allocator, 0),
+        orders   = Array[uplink::Order].with_len(&mut allocator, 0),
+        acks     = Array[uplink::Ack].with_len(&mut allocator, 0),
+        turn_ack = 0,
+        fight    = local_f.told(&mut allocator, f64(room.w.tick - 2)),
+        stance   = uplink::CALM,
+    )
+    admit(&mut room, seat, &init_cmd, &mut allocator, &net, &mut taken)
+    let ack0 = fight::down_for(&mut room.judge, seat, room.w.tick, &mut allocator) orelse panic("expected ack0")
+    let _ = mut local_f.hear(&mut allocator, &ack0)
+
+    // Kill old body and force takeover at tick T.
+    set room.w.health[old_av]          = 0.0
+    set room.w.players[seat].fallen_at = 0
+    set room.w.players[seat].fell_x    = room.w.x[old_av]
+    set room.w.players[seat].fell_y    = room.w.y[old_av]
+    set room.w.tuning.take_over_ticks  = 0
+    advance(&mut room, none)
+    let takeover_tick = room.w.tick
+    let new_av        = room.avatar(seat)
+    assert(new_av != old_av and takeover_tick >= 9, "takeover transferred ownership at tick ${takeover_tick}")
+
+    // Client receives newest avatar snapshot at tick `takeover_tick` while interpolated display clock lags 2 ticks behind.
+    let new_unit = room.w.units[int(room.w.kind[new_av])]
+    mut local_f.embody(&mut allocator, &room.w.melee, &new_unit, takeover_tick)
+    let lagged_seen = f64(takeover_tick - 2)
+
+    // Player keeps holding guard aim 0 continuously across the transition (no release/re-press edge).
+    mut local_f.hold(&mut allocator, 0, lagged_seen)
+    assert(local_f.guard == 0, "client fighter re-raised guard locally after embody")
+    let cmd_guard = uplink::Command(
+        newest   = 0,
+        steers   = Array[predict::Steer].with_len(&mut allocator, 0),
+        orders   = Array[uplink::Order].with_len(&mut allocator, 0),
+        acks     = Array[uplink::Ack].with_len(&mut allocator, 0),
+        turn_ack = 0,
+        fight    = local_f.told(&mut allocator, lagged_seen),
+        stance   = uplink::CALM,
+    )
+    admit(&mut room, seat, &cmd_guard, &mut allocator, &net, &mut taken)
+    let ack1 = fight::down_for(&mut room.judge, seat, room.w.tick, &mut allocator) orelse panic("expected ack1")
+    let _ = mut local_f.hear(&mut allocator, &ack1)
+    assert(room.w.guard[new_av] == 0, "host accepted continuous guard raised while client view clock lagged takeover tick")
+
+    // Holding guard on the next lagged frame stays in sync (no redundant event, host guard stays raised).
+    mut local_f.hold(&mut allocator, 0, f64(takeover_tick - 1))
+    assert(not local_f.owes() and room.w.guard[new_av] == 0, "steady held guard stays synced between client and host")
+
+    // Lowering guard and immediately cocking a blow while display clock still lags T is also accepted by host.
+    mut local_f.hold(&mut allocator, -1, f64(takeover_tick - 1))
+    assert(mut local_f.draw(&mut allocator, 0, f64(takeover_tick - 1)), "immediate post-takeover draw succeeds while view lags")
+    let cmd_cock = uplink::Command(
+        newest   = 0,
+        steers   = Array[predict::Steer].with_len(&mut allocator, 0),
+        orders   = Array[uplink::Order].with_len(&mut allocator, 0),
+        acks     = Array[uplink::Ack].with_len(&mut allocator, 0),
+        turn_ack = 0,
+        fight    = local_f.told(&mut allocator, f64(takeover_tick - 1)),
+        stance   = uplink::CALM,
+    )
+    admit(&mut room, seat, &cmd_cock, &mut allocator, &net, &mut taken)
+    assert(room.w.guard[new_av] == -1 and room.w.cocked[new_av] > 0, "host accepted immediate post-takeover lower + cock from lagging view clock")
+
+    // Mid-match reconnect (`restart_seat`) also fences `owned_since = w.tick`; a fresh client anchored to its first
+    // snapshot tick must accept immediate guard input while its interpolated view clock lags behind the reconnect tick.
+    advance(&mut room, none)
+    restart_seat(&mut room, seat, flies = false)
+    let reconnect_tick = room.w.tick
+    let mut reconn_f = fighter::Fighter.make(&mut allocator, &room.w.melee, &new_unit, net.wire.position_steps_per_m)
+    mut reconn_f.anchor(reconnect_tick)
+    let reconn_lag_seen = f64(reconnect_tick - 2)
+    mut reconn_f.hold(&mut allocator, 1, reconn_lag_seen)
+    let cmd_reconn = uplink::Command(
+        newest   = 0,
+        steers   = Array[predict::Steer].with_len(&mut allocator, 0),
+        orders   = Array[uplink::Order].with_len(&mut allocator, 0),
+        acks     = Array[uplink::Ack].with_len(&mut allocator, 0),
+        turn_ack = 0,
+        fight    = reconn_f.told(&mut allocator, reconn_lag_seen),
+        stance   = uplink::CALM,
+    )
+    admit(&mut room, seat, &cmd_reconn, &mut allocator, &net, &mut taken)
+    assert(reconn_f.guard == 1 and room.w.guard[new_av] == 1, "host accepted immediate post-reconnect guard from lagging view clock")
+}
+
+// Mixed host (`fight::hear`) and genuine multistep AI (`room.advance` -> `sim::seek` -> `swing_started` ->
+// `read_wind_ups`) threats share one deterministic priority rule: a real released AI blow outranks a player's
+// uncommitted cock, an earlier-landing player release tightens commitment without extending it, and after impact
+// commitment expires cleanly so the defender can riposte.
 #alloc fn test_mixed_host_and_ai_threat_priority_does_not_lock_defender() {
     let mut arena     = #alloc mem::Arena.create(256 * mem::MB)
     let mut allocator = mut arena.allocator()
@@ -1384,50 +1492,108 @@ fn fastest_driven(allocator: *mut mem::Allocator, cocked: bool, guarding: bool) 
         assert(found >= 0, "coop has an allied AI foot soldier")
         found
     }
-    let foe = room.w.side.index_of_where({ side => side != room.w.side[avatar] }) orelse panic("no enemy")
+    let foe = {
+        let mut found = -1
+        for agent in 0..room.w.count {
+            if room.w.player[agent] < 0 and room.w.side[agent] != room.w.side[avatar] and not room.w.units[int(room.w.kind[agent])].mounted {
+                set found = agent
+                break
+            }
+        }
+        assert(found >= 0, "coop has an enemy AI foot soldier")
+        found
+    }
     set room.w.melee.read_steps = 1 << 24
 
-    // Isolate avatar, ai_ally, and foe in an empty corner; foe faces both from the east.
-    set room.w.x[avatar]       = 10.0
-    set room.w.y[avatar]       = 10.0
-    set room.w.face_x[avatar]  = 1.0
-    set room.w.face_y[avatar]  = 0.0
-    set room.w.x[ai_ally]      = 10.1
-    set room.w.y[ai_ally]      = 10.2
-    set room.w.face_x[ai_ally] = 1.0
-    set room.w.face_y[ai_ally] = 0.0
-    set room.w.x[foe]          = 10.7
-    set room.w.y[foe]          = 10.1
-    set room.w.face_x[foe]     = -1.0
-    set room.w.face_y[foe]     = 0.0
-    set room.w.health[foe]     = 1000.0
-    set room.w.cooldown[foe]   = 100
+    // Isolate only avatar, ai_ally, and foe cleanly so no other agents interfere during multistep room advances.
+    for agent in 0..room.w.count {
+        if agent != avatar and agent != ai_ally and agent != foe {
+            set room.w.health[agent] = 0.0
+        }
+    }
+    let ally_form                            = room.w.formation[ai_ally]
+    let foe_form                             = room.w.formation[foe]
+    set room.w.formations[ally_form].x       = 10.1
+    set room.w.formations[ally_form].y       = 10.2
+    set room.w.formations[ally_form].held    = true
+    set room.w.formations[ally_form].ordered = false
+    set room.w.slot_index[ai_ally]           = 0
+    set room.w.slot_x[ai_ally]               = 0.0
+    set room.w.slot_y[ai_ally]               = 0.0
+    set room.w.formations[foe_form].x        = 10.7
+    set room.w.formations[foe_form].y        = 10.1
+    set room.w.formations[foe_form].held     = true
+    set room.w.formations[foe_form].ordered  = false
+    set room.w.slot_index[foe]               = 0
+    set room.w.slot_x[foe]                   = 0.0
+    set room.w.slot_y[foe]                   = 0.0
+
+    set room.w.x[avatar]         = 10.0
+    set room.w.y[avatar]         = 10.0
+    set room.w.face_x[avatar]    = 1.0
+    set room.w.face_y[avatar]    = 0.0
+    set room.w.health[avatar]    = 1000.0
+    set room.w.x[ai_ally]        = 10.1
+    set room.w.y[ai_ally]        = 10.2
+    set room.w.face_x[ai_ally]   = 1.0
+    set room.w.face_y[ai_ally]   = 0.0
+    set room.w.health[ai_ally]   = 1000.0
+    set room.w.target[ai_ally]   = foe
+    set room.w.cooldown[ai_ally] = 0
+    set room.w.x[foe]            = 10.7
+    set room.w.y[foe]            = 10.1
+    set room.w.face_x[foe]       = -1.0
+    set room.w.face_y[foe]       = 0.0
+    set room.w.health[foe]       = 1000.0
+    set room.w.target[foe]       = ai_ally
+    set room.w.cooldown[foe]     = 100
     assert(sim::foe_ahead(&room.w, avatar) == foe, "avatar faces foe")
 
-    // 1) Player cocks high (aim 0) via fight::hear -> foe guards aim 0 against avatar (land == 0).
+    // 1) Player cocks high (aim 0) via fight::hear -> foe guards aim 0 against avatar (uncommitted cock: land == 0).
+    let press_tick = room.w.tick
     let mut taken = Array[Taken].with_cap(&mut allocator, 1)
-    let cock = [uplink::Event(id = 1, kind = uplink::EventKind.Cock, aim = 0, stamp = room.w.tick, face = 0, x_steps = 0, y_steps = 0)]
+    let cock = [uplink::Event(id = 1, kind = uplink::EventKind.Cock, aim = 0, stamp = press_tick, face = 0, x_steps = 0, y_steps = 0)]
     admit(&mut room, seat, &fighting(&mut allocator, cock.slice(0, cock.len())), &mut allocator, &net, &mut taken)
     assert(room.w.threat_attacker[foe] == avatar and room.w.threat_land[foe] == 0, "foe tracks player's uncommitted cock")
 
-    // 2) Allied AI soldier begins a released low blow (aim 1) landing at tick + wind_up_ticks -> outranks player's cock.
-    let ai_land = room.w.tick + room.w.melee.wind_up_ticks + 3
-    sim::defend_threat(&mut room.w, room.w.tick, foe, ai_ally, 1, ai_land)
-    assert(room.w.threat_attacker[foe] == ai_ally and room.w.threat_land[foe] == ai_land, "released AI blow outranks avatar's uncommitted cock")
+    // 2) Step a real room tick: ai_ally begins a wind-up through sim::seek -> swing_started -> serial read_wind_ups.
+    //    That genuine released AI blow must outrank the avatar's uncommitted cock.
+    advance(&mut room, none)
+    assert(room.w.wind[ai_ally] > 0, "ai_ally genuinely began a wind-up during room.advance")
+    let ai_land = room.w.tick + room.w.wind[ai_ally]
+    let ai_aim  = room.w.swing[ai_ally]
+    assert(room.w.threat_attacker[foe] == ai_ally and room.w.threat_land[foe] == ai_land, "genuine AI wind-up outranks avatar's uncommitted cock via read_wind_ups")
 
-    // 3) Player now releases blow (aim 1, same answer guard, landing earlier at tick + release_ticks):
-    //    foe switches threat to the earlier-landing player blow and tightens guard_commit without extending it.
+    // 3) Player now releases blow with the same aim as ai_ally: because press_tick == room.w.tick - 1, its landing tick
+    //    max(press_tick + wind_up_ticks, room.w.tick + release_ticks) is strictly earlier than ai_land.
     let commit_before = room.w.guard_commit[foe]
     let release       = [uplink::Event(
         id      = 2,
         kind    = uplink::EventKind.Blow,
-        aim     = 1,
+        aim     = ai_aim,
         stamp   = room.w.tick,
         face    = 0,
-        x_steps = wire::to_steps(10.0, net.wire.position_steps_per_m),
-        y_steps = wire::to_steps(10.0, net.wire.position_steps_per_m),
+        x_steps = wire::to_steps(room.w.x[avatar], net.wire.position_steps_per_m),
+        y_steps = wire::to_steps(room.w.y[avatar], net.wire.position_steps_per_m),
     )]
     admit(&mut room, seat, &fighting(&mut allocator, release.slice(0, release.len())), &mut allocator, &net, &mut taken)
     assert(room.w.threat_attacker[foe] == avatar and room.w.threat_land[foe] < ai_land, "earlier-landing player release outranks later AI blow")
     assert(room.w.guard_commit[foe] <= commit_before, "switching to earlier same-aim threat does not extend commitment")
+
+    // 4) Advance ticks through both blows' impacts and let foe's cooldown expire: foe must NOT stay locked in guard
+    //    and must be able to riposte with its own wind-up once commitment clears.
+    set room.w.cooldown[foe] = 0
+    let mut riposted = false
+    for _ in 0..(room.w.melee.wind_up_ticks + room.w.melee.guard_commit_ticks + 8) {
+        // Keep ai_ally on cooldown after its initial swing so we test foe's post-impact riposte window cleanly.
+        if room.w.wind[ai_ally] == 0 {
+            set room.w.cooldown[ai_ally] = 100
+        }
+        advance(&mut room, none)
+        if room.w.wind[foe] > 0 {
+            set riposted = true
+            break
+        }
+    }
+    assert(riposted, "defender ripostes cleanly after mixed host/AI threats resolve and commitment clears")
 }
