@@ -1,5 +1,5 @@
 ---
-phase: execute
+phase: finalize
 parent: U-JM45EQVSSFFE54JJ
 owner:
   - BR
@@ -43,7 +43,7 @@ Out:
 - Branch `company-brains` in worktree `gpc21:/scratch/agent2/horse-and-sword/company-brains` (base `a2f528a`).
 
 ## Next
-PR open against `main` for owner review and merge; once merged, finalize `slice/s-company-brains` (promoting/dropping `## Harvest`) and prune the `company-brains` worktree.
+Merged to `main` via PR #7 (`7373961`); finalizing and closing `slice/s-company-brains`.
 
 ## Evidence
 <!-- Proof against success_criteria: test runs, commits, measurements. -->
@@ -76,4 +76,4 @@ All code verification below was run sequentially in a single unified pass agains
      - [ ] backlog: …    → record backlog
      - [ ] process: …    → retrospective (change the process, or drop it)
 -->
-- [ ] backlog: auto-clear server-side `at.press` in `core/net/fight.pmr` when a player's held cock expires past `hold_ticks` without a release or guard event (pre-existing edge case noted in Round 2 review).
+- [x] backlog: auto-clear server-side `at.press` in `core/net/fight.pmr` when a player's held cock expires past `hold_ticks` without a release or guard event (pre-existing edge case noted in Round 2 review) → promoted to `B-OIYQRHZWB3FLXWFN`.
