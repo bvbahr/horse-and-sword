@@ -1,5 +1,5 @@
 ---
-phase: initialize
+phase: execute
 parent: U-YYHEYD4N4Z4PVPFX
 owner:
   - BR
@@ -30,7 +30,7 @@ Out: slashes from the side (s-four-aims), knees, a side blow for the spear (the 
 - The study's cost: two more near blocks a soldier, about 0.4 ms of posing at 5,000, measured on a busy host.
 
 ## Next
-Wait for s-period-kit to be merged, then give every body its forearms.
+Give every body that fights its forearms: spearman, swordsman, rider, the two bearers and the three captains, in every tier that shows arms; then the rigs, the fallen, and out with elbow_levy, elbow_retainer and their rigs.
 
 ## Evidence
 <!-- Proof against success_criteria: test runs, commits, measurements. -->
