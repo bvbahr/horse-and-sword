@@ -33,6 +33,9 @@ Build the arms and the poses on a branch, take the shots and clips, and write th
 
 ## Evidence
 <!-- Proof against success_criteria: test runs, commits, measurements. -->
+- Engine: a rig moves six limbs (client/poses.pmr#LIMBS_MOST), which two bending arms and what they hold need, and a blow may follow through past what it hits, tested in client/poses_test.pmr. The pose loop, the idle movement, the gait and the corpses needed no change: every arm block swings in the gait about the shoulder, so the elbow stays whole, and a corpse's cut takes along whatever the cut part carries.
+- Study bodies elbow_levy and elbow_retainer, copies of look_period_levy and look_period_retainer, with rigs elbow_spear and elbow_sword for the game's four blows and two guards. The shoulders, the right hand, the weapon and the shield rest where they did; the left hand moved from beside the hip to the shield's grip. Looked at enlarged from four sides at rest, at each wind-up, in both guards and walking: no gap at an elbow, no block through another there.
+- A scenario's formation may strike a blow over and over (client/stub.pmr), so a clip shows its whole movement.
 
 ## Harvest
 <!-- Candidates found along the way. Finalize promotes or drops every unchecked item:
