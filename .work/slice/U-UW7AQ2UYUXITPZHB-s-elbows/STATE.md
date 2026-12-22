@@ -67,7 +67,7 @@ Cost, main against the branch in alternate turns, 5,000 soldiers, 1080p, RTX 308
      - [ ] backlog: …    → record backlog
      - [ ] process: …    → retrospective (change the process, or drop it)
 -->
-- [ ] decision: the walk's swing of the arms fades while a blow or a guard is held, and what a hand holds swings with its arm about the shoulder (client/poses.pmr#swing_left); with a bent arm the old swing pulled hand and grip apart
+- [ ] decision: a pose stills the walk's swing of the whole arms it moves and of no other: a guard cuts its arm's swing, a blow fades its arm's as it is raised and gives it back as it recovers, and the other arm walks on; what a hand holds swings with its arm about the shoulder (client/poses.pmr#swing_left). With a bent arm the old swing pulled hand and grip apart, and stilling both arms made a walking swordsman's point jump 20 cm at every guard. The shield arm's own snap is B-4IFO4I2FYWNAX6N3
 - [ ] decision: two forearms on a rider are paid for by the horse's girth and nose band, so a corpse keeps to 44 blocks; two more would add 12 MB to the room set aside for 100,000 agents and two blocks to pose and draw for every rider
 - [ ] learning: a blow's end pose can also be written with the weapon a full turn further round, and a round shaft may lie in the hand at any turn about its own length; both are free and both choose the path. The rider's overarm swung its point over a metre out to the side until the full turn was tried (extends L-CNO665KPZQFQ3EXE)
 - [ ] learning: look at a blow half raised and half recovered from the front: a point that strays sideways does not show from the side, nor in the poses held at either end
