@@ -76,8 +76,11 @@ A soldier's set is drawn from their agent number, all sets alike, as `client/fac
 *Trial*: together they fight like sound spears throughout (178 against 176).
 
 **Anything may differ within a troop**: weapon kind, shield, horse. The owner: "normally the troop has mostly homogenous equipment, but we shouldn't strictly assume it". Our own troops keep to one weapon kind, so a formation reads at a glance; that is a habit of the content, and the loader takes any mix. So no code may ask a formation what its men carry:
-- Reach, cooldown, blow kinds, speed and mounted come from the soldier's own entry, as `World.kind` gives them now. `core/battle/company.pmr` takes one unit for a whole formation, to march (`units[form.kind].max_speed`) and to judge contact; it must take the slowest pace and the longest reach among those standing, worked out where the ranks close up.
-- `Formation.kind` then says only which troop it is: its name, its banner, its company profile.
+- Reach, cooldown, blow kinds, speed and mounted come from the soldier's own entry, as `World.kind` gives them now.
+- `core/battle/company.pmr#snapshot_and_aggregate` visits every man each tick: there each counts as in contact by his own reach, and the formation takes the slowest pace, players left out.
+- `Formation.kind` then says only which troop it is: its name, its banner, its company profile. These read it, or one unit a troop, for all its men today and must ask the soldier: `company.pmr#step_brawl` and the formation step's radius; `world.pmr`'s spawn and `#retune` (`#applies_live` learns items); `content.pmr#Scenario.read`; `core/save/battle.pmr#get_world`; `roster.pmr#Roster.of`; in `client/served.pmr` the join's `own_unit`, `Member.unit` and `#check`; `client/units.pmr#Units.load`.
+- `world.pmr#digest` gains each soldier's `kind`, once the digest has proved the game the same.
+- **Riders and footmen do not mix in one troop yet**: the loader refuses it. A sword on a horse is too short for the rule that reach spans both radii, riders overlap in files of 1.0 m, and the standard has one bearer body a troop. The horse is still an item, so lifting this later changes no format.
 - Health stays the troop's, so a snapshot's health step keeps its meaning.
 - A mixed troop needs its shares: a set may say how many in a hundred wear it. Sets that say nothing share the rest alike.
 
@@ -91,7 +94,7 @@ A soldier's set is drawn from their agent number, all sets alike, as `client/fac
 
 | Tier | Troop | Given |
 |---|---|---|
-| 1 | rabble | what they own: a worn spear or a farm tool, no shield, no armour |
+| 1 | rabble | what they own: a worn spear or a fork wielded as one, no shield, no armour |
 | 2 | levy | the three sets above, with shields |
 | 3 | retainer | sword, shield, mail coat and iron cap (2.5) |
 | 4 | household guard | the same in prized grades and a longer coat, about 3.5 |
@@ -105,7 +108,7 @@ A soldier rises when they have the experience *and* someone provides the gear (t
 
 **Without managing each soldier.** The owner: "we will need to provide a mechanism so that the player doesn't have to individually micromanage each and every upgrade in some smart way". So the player sets a rule for the company, once, and never picks a name:
 - *A wish*: how many of each troop the company should have, such as 60 levies, 30 retainers, 10 guards. A new company starts with one that fits it.
-- After a battle the game fills the wish from the top: for each free place, the most experienced soldier one step below rises, while the store holds the gear and the purse can pay.
+- After a battle the game fills the wish from the top: for each free place, the most experienced soldier one step below, among those with the experience that troop asks for (content), rises, while the store holds the gear and the purse can pay.
 - *A reserve* it never spends below, in gear and in silver.
 - The player sees one line a troop ("9 levies became retainers; 4 more are ready, 4 mail coats short") and can take it back until the company marches. Naming one soldier by hand is possible and never needed.
 - What a riser leaves behind goes back to the store and outfits the next below, so one new mail coat may move three people up.
@@ -131,7 +134,7 @@ The kit (branch actor-looks) has **one** levy and **one** retainer; riders, bear
 
 **Later:** items carry their own blocks and the loader builds each set's body once (`client/bodies.pmr` allows 128). Rejected: assembling per soldier while drawing.
 
-**The force bar** (`client/served.pmr#forces`) counts armour from slice 1, or it shows even sides while the one in mail wins. Health becomes health × *b* ÷ (*b* − armour), *b* being the foes' mean blow. 100 retainers in mail then show as 171 levies (arithmetic), against 141 without it.
+**The force bar** (`client/served.pmr#forces`) counts armour from slice 1, or it shows even sides while the one in mail wins. Health becomes health × *b* ÷ what passes of *b*, the foes' mean blow, by the rule of section 2 with its floor. 100 retainers in mail then show as 171 levies (arithmetic), against 141 without it.
 
 ### 6. Host, wire, save
 At 5,040 soldiers:
@@ -171,14 +174,14 @@ A mod adds an item as one entry, and a set that names it. Changing one by its id
 
 | # | Slice | When |
 |---|---|---|
-| 1 | **Gear counts** (s-gear-counts). Items, quality, armour; a formation that assumes nothing of its men; levy sets, mail for retainers, riders and captains; the bodies of section 5; the force bar | M2, after s-four-aims |
-| 2 | **Four tiers** (s-four-tiers). Rabble without shields, household guard; trials and a battle that shows all four | M2, after 1 |
+| 1 | **Gear counts** (s-gear-counts), in two merges. *a:* items, sets, the draw, and a formation that assumes nothing of its men; the game plays as before, by its digest, and one test fights a mixed troop. *b:* quality, armour, levy sets, mail for retainers, riders and captains; the bodies of section 5; the force bar | M2, after s-four-aims |
+| 2 | **Four tiers** (s-four-tiers). Rabble without shields (needs step 5 of s-four-aims), household guard; trials and a battle that shows all four | M2, after 1 |
 | 3 | **Shields count**, more sets | M3 |
 | 4 | **Bodies built from items** | M3 |
 | 5 | **Your own gear**, with weight | M3 |
 | 6 | **Rising**, on the lasting roll, by the company's wish | with campaign parties |
 
-The owner wants 1 and 2 before the playtest that ends M2. What that costs: the playtest then judges reading and stopping blows and gear at once. So its battle has a part against levies alone, where a missed guard costs what it does today. The gates (s-m2-gates) run after both. Slice 6 waits because a campaign party is only a strength number.
+The owner wants 1 and 2 before the playtest that ends M2. What that costs: the playtest then judges reading and stopping blows and gear at once. So its battle has a part where players wear no armour and meet levies alone: there a missed guard costs what it does today. The gates (s-m2-gates) run after both. Slice 6 waits because a campaign party is only a strength number.
 
 The looks of rabble and household guard are the owner's call, on a sheet, when their bodies are drawn.
 
