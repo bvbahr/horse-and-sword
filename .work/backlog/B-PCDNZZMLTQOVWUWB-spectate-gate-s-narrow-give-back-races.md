@@ -18,3 +18,4 @@ From the verification of t-fall-prompt's fix round (client/main.pmr, content ren
 - with one give-up, a soldier dying in the ~0.1 s before release passes on the excuse without proving a living hand-back.
 Also wanted: a short note after a take-over ("a soldier was taken; Tab watches instead"), if the owner finds the prompt alone is missed.
 - Also: s-art-merge saw render_gate_spectate in --shots mode (a shot every 2 s, offscreen) end with SoldierNotReleased(agent = 26) on a base before t-fall-prompt's fix (447140c); recheck --shots on main.
+- Seen on 2026-12-22 in the gates of s-period-kit, all run side by side at load 30 to 38: the avatar became soldier 25 at 10.8 s, the host said it fell at 13.4 s, and the run ended with SoldierFellFirst(agent = 25). Run alone it passed twice.
