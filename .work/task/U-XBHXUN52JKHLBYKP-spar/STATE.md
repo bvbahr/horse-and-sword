@@ -33,6 +33,7 @@ Checks and review, then merge; then the owner fights in it.
 - Neither falls: `test_blows_wound_but_bring_no_one_down_in_an_unkillable_battle` in `core/battle/sim_test.pmr`.
 - Each blow is listed: seen on the GPU offscreen at 60 frames a second (`--scenario spar --hud practice --shots <folder>`) and by hand on a virtual screen at 1920x1080 and 800x600. With the guard high every chop was blocked and every thrust went through, with it low the other way round.
 - A blow the screen never showed wound up, as when a frame takes longer than the wind-up, is listed as one the player did not see.
+- Every gate passes on 15b274b: check, net:hash 0x657a9f6485ec381b, save:resume and the parts of the smoke. Side by side at load 60 two tests of check ran into their 10 s limit and the spectate and strike parts failed; one at a time at load 76 they passed.
 
 ## Harvest
 <!-- Candidates found along the way. Finalize promotes or drops every unchecked item:
