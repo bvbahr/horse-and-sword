@@ -48,10 +48,13 @@ Depends on s-chop-thrust (blow kinds, poses).
 
 
 ## Next
+s-m2-gates runs the render gate with gore on, on a quiet gpc21, in a melee and in the crush; when it holds, finalize and close this slice.
 
 ## Evidence
 <!-- Proof against success_criteria: test runs, commits, measurements. -->
 - Merged build: check, every part of smoke, net:hash and save:resume pass. The render gate is owed: gpc21 is loaded, so s-m2-gates takes it. Sheet: drive-calls/2026-12-22b-gore.
+- On main as ca01bb9, 2026-12-22: check, net:hash, save:resume and every part of smoke pass. The part look lost its scripted orders once, squeezed beside the others, and passed alone (B-QSCQIX5LHZMABM4G). Left: the owner's word on the options screen, and the render gate, which s-m2-gates takes.
+- The owner accepted the options screen on 2026-12-22, so every criterion holds but the render gate with gore on.
 
 ## Harvest
 <!-- Candidates found along the way. Finalize promotes or drops every unchecked item:
