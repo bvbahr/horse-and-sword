@@ -44,6 +44,14 @@ Dress the bodies, measure the frame, and put the riders, captains, bearers and s
 - `mise run net:hash` ends in 0x657a9f6485ec381b. The parts of the smoke that show the battle pass: stub, follow, command, melee, look, spectate, strike, join, resume. Look, spectate and strike failed when five parts ran at once on a host at load 44 (the host's clock fell behind: "seat 0 silent for 3s") and passed one at a time at load 34 to 43.
 - `mise run check` passes on 4eec7a7, with the 78 tests of the client.
 - The review sheet has 32 pictures of 1920x1080 in /scratch/agent2/horse-and-sword/U-DGL53JCVJO2GDPDE/sheet/, before and after with the same camera and light, and the marks beside the plain shield. They were taken just before the sword's hidden grip went.
+- Frame cost on gpc21, old kit (s-gore) against new, optimised builds, runs interleaved, medians of p50 / p99 in ms. Every run of these pairs is inside the limits (16.67 / 33.3), but the kit costs more than a tenth where the swordsmen fight:
+  - render_bench tiered, host quiet (load under 3), 6 runs each: 1.69 / 4.83 and 1.32 / 5.07.
+  - render_bench full, host quiet, 3 and 2 runs: 6.96 / 12.58 and 7.96 / 13.81; host busy (load 31 to 66), 5 and 6 runs: 13.17 / 21.43 and 14.16 / 21.73. Blocks 116,000 and 140,000.
+  - render_gate_crush, host busy (load 39 to 68), 4 runs each: 8.18 / 18.91 and 9.09 / 23.39, the worst new run 32.31 at p99.
+  - render_gate_follow, host busy (load 37 to 47), 3 runs each: 5.60 / 15.76 and 6.31 / 23.00; p99 was higher in all three pairs. Blocks 95,244 and 135,272.
+  - render_bench fields spearmen and riders and no swordsman, whose near blocks grew the most (20 to 30), so the gates are the better measure of this kit. The host did not get quiet again for them in 45 minutes: their numbers want a run on a quiet host. A later run of the new kit in render_gate_crush, at load 49, went over the limit with 40.11 at p99; the old kit was not run at that moment.
+  - The marks painted in the shader cost nothing that could be measured: in render_gate_crush the GPU's p50 was 3.60 and 3.95 ms with plain shields, 3.80 and 3.87 with rings, 3.83 and 3.96 with the whirl (load 30 to 49).
+  - The heaviest frame of render_gate_follow has 47 of 5,000 soldiers in view and builds the near blocks of all: the tier goes by distance alone (tier_of in client/pose.pmr), seen or not.
 
 ## Harvest
 <!-- Candidates found along the way. Finalize promotes or drops every unchecked item:
@@ -56,5 +64,7 @@ Dress the bodies, measure the frame, and put the riders, captains, bearers and s
 - [ ] backlog: the bannerman's flag of the stub scenes (idle_closeup) carries a cross; the standards seen in the co-op battle do not
 - [ ] backlog: a mark on the round shields, once the owner has chosen; f2a1510 has five. The middle tier's mark must stand 3 cm off the plate, not the 3 mm it has there, or it flickers beyond 75 m; the colours of a mark painted by the shader should come from sides.json's banner_trim, as f2a1510 has them in the shader
 - [ ] decision: D-72I46HZRUHYPB4CC still asks for heraldic caparisons and steel chamfrons on the shared heavy cavalry; the riders of around 830 have a saddle cloth and a bare horse, so that part is superseded by D-3VOD47REEAKK7P5Z
+- [ ] backlog: soldiers out of view within 75 m are built in full near blocks; a coarser tier for them (they still cast shadows) could take back what the period kit costs, whose p99 in render_gate_follow rose from 15.8 to 23.0 ms on a busy host
+- [ ] backlog: render_bench fields no swordsman, so it does not see what a swordsman costs
 - [ ] learning: a block that shows from no side can be found by counting, per block, the first hits of rays from all around; the eye does not find it. Of 83 blocks one was hidden
 - [ ] learning: two blocks that lie 3 mm apart flicker beyond 75 m, so what a middle or far tier lays on a plate must stand 3 cm off it
