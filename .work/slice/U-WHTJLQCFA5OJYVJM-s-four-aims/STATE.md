@@ -38,7 +38,7 @@ Out: a side blow for the spear (the owner: no); a slash that hits two foes; blow
 1. Verify that the review's findings are worked in, only those (/scratch/agent2/horse-and-sword/U-WHTJLQCFA5OJYVJM/review/review.md); then record the review on the sheet.
 2. Put the sheet on the shelf for the owner; it waits, unpublished, at /scratch/agent2/horse-and-sword/U-WHTJLQCFA5OJYVJM/sheet/four-aims.ask.json with its pictures beside it. Five questions: picking the side, changing a drawn blow, stepping while guarding, no shield, the slash in the ranks.
 3. Write their answers into DESIGN.md, then build in its order, once s-elbows is merged: first take main as it is then and rerun the trial fights, since the owner may have merged company-brains.
-4. The owner plays after step 3, with `mise run run:spar`, before steps 4 and 5 are built.
+4. The owner plays after step 3, with `mise run run:spar` on main and the HUD's `practice` level, before steps 4 and 5 are built.
 
 ## Evidence
 <!-- Proof against success_criteria: test runs, commits, measurements. -->

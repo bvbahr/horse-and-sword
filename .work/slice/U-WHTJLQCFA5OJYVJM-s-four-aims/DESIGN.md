@@ -92,7 +92,7 @@ After s-elbows. Each merges alone and passes `mise run check`.
 2. **Controls.** Side key, grace, the switch between keys and mouse. No effect yet. Test: which way a key, a late key and a look give.
 3. **Four ways on.** 450 ms; poses and four guards for every rig; places for all four in `results.json`, or loading fails; the F1 card's new words, slashes "with a sword"; a sword for the first seat of the co-op battle, today a spear. Checks: hash, save:resume, smoke, pictures.
 
-   **The owner plays here**, before 4 and 5 are built: `mise run run:spar` (branch `spar`) sets them against one swordsman, neither can fall, and a readout says of each blow whether it was blocked or went through, and why one reached them. If four ways cannot be read, the rest changes.
+   **The owner plays here**, before 4 and 5 are built: `mise run run:spar` on main sets them against one swordsman, and neither can fall. The HUD's `practice` level, which F2 reaches in any battle, says of each blow whether it was blocked or went through, and why one reached them. If four ways cannot be read, the rest changes.
 4. **Stopped blows.** The bit and the spring-back. Test: the bit survives wire and save.
 5. **No shield.** First the turn and the facing, with their tests; then the fact, the width, the bodies, a spar without a shield.
 6. **Close.** Benches, losers deleted, a decision superseding D-PJ3KAXDGXPFP5N3U and amending D-2TVD.
