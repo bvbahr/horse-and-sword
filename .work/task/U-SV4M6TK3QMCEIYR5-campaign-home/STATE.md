@@ -23,7 +23,7 @@ Parallel design thread only. Reuse earlier valley findings and inspect content/c
 
 
 ## Next
-Resolve the paper test with BR. Opus recommends rivals first on paper, a delivery only as a headless code fixture. Specify competing aims, consent, clock and observable failure conditions before testing. No implementation approval.
+Resolve BR’s first crossing move under society/crossing-facilitator.md. Distinguish solo rehearsal from co-op evidence. Compare three runs before considering a headless fixture; no implementation approval.
 
 ## Evidence
 <!-- Proof against success_criteria: test runs, commits, measurements. -->
@@ -38,6 +38,7 @@ Resolve the paper test with BR. Opus recommends rivals first on paper, a deliver
 - Read all four Nexus pages via crwl. Shelf society/after-the-goal.md now distinguishes author descriptions and change logs from design questions. Test war frequency separately from duration and whether political pressure can succeed without a battle.
 - Shelf 11de071, society/campaign-plan.md and checked campaign-plan.ask.json: mapped nine features to eight responsibilities, surveyed campaign, rules and save seams at a7ac3d6, and proposed a staged co-op test with reuse, refusal and resume criteria.
 - Read-only Claude Opus 5.6 xhigh review attached to campaign-plan.ask.json (society/campaign-plan-opus-review.md). Checked generated graph, movement, battle room and co-op trust constraints. Separate authored headless fixture and atomic exchange from later network, UI and world-save work.
+- BR selected crossing and facts with optional personal pins. Shelf 3e81d67 applies campaign-plan answers and sets up the checked crossing-turn sheet, competing interests, clock, consent, fallback and observable failure conditions. No runs yet at publication.
 
 ## Harvest
 <!-- Candidates found along the way. Finalize promotes or drops every unchecked item:
