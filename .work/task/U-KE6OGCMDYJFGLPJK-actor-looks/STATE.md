@@ -1,5 +1,5 @@
 ---
-phase: execute
+phase: finalize
 parent: U-JM45EQVSSFFE54JJ
 owner:
   - BR
@@ -30,10 +30,11 @@ Out: merging a look into main; new block shapes (cones, discs, tapers); elbows a
 - Related, not consumed: B-Y5GV7JXAMGNA3L54 (soldier variety ladder), B-X5O6PS65XOFBZIEX (captains with tiers), B-RM66XOYVQ7U7MLVH (cultural mounts).
 
 ## Next
-Build the studies and the matched shots in the worktree of branch actor-looks, then write and review the sheet.
+The owner answered; close.
 
 ## Evidence
 <!-- Proof against success_criteria: test runs, commits, measurements. -->
+- Sheet drive-calls/2026-12-22a-actor-looks: reviewed twice by astra (pi), review-sheet.md beside it; studies at aff60d3. Answered 2026-12-22: kit period, build today, mix light, limits elbows ("it would allow for being able to attack sideways (backhand and forehand slashes)").
 
 ## Harvest
 <!-- Candidates found along the way. Finalize promotes or drops every unchecked item:
