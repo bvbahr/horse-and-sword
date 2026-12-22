@@ -13,8 +13,6 @@ success_criteria:
   - A slash that is stopped is drawn stopping at the guard, and one struck in the ranks does not pass through the comrade beside
   - check, net:hash (renewed), save:resume and smoke pass on the merged result, and the tick stays within its budget at 5,000 soldiers
   - 'Feel (owner): in the playtest they can read and stop blows from all four ways, or say what to change'
-awaiting: owner
-awaiting_since: 2026-12-22
 ---
 
 # slice/s-four-aims
@@ -37,15 +35,13 @@ Out: a side blow for the spear (the owner: no); a slash that hits two foes; blow
 - From behind, the player's own figure hides a foe's low blow (B-5QZSLGYWTIX552OL).
 
 ## Next
-Hold: The owner answers the five questions on drive-calls/2026-12-22f-four-aims/four-aims.ask.json
+Build DESIGN.md in its order. Step 1 first: main is merged in, the trial fights run again (company-brains and the halved cadence are new), then the rules. The owner plays after step 3, with `mise run run:spar`, before steps 4 and 5 are built.
 
-1. The owner answers the sheet on the shelf, drive-calls/2026-12-22f-four-aims/four-aims.ask.json. Five questions: picking the side, changing a drawn blow, stepping while guarding, no shield, the slash in the ranks.
-2. Write their answers into DESIGN.md, then build in its order: first take main and rerun the trial fights, since main now has s-elbows and the owner's company-brains (2026-12-22). Start the poses from the scripts in gpc21:/scratch/agent2/horse-and-sword/U-UW7AQ2UYUXITPZHB/work (README.md there), check each blow in the ranks (B-FVPBO7OS4SDUNMIY), and delete that folder when this slice closes.
-3. The owner plays after step 3 of the design, with `mise run run:spar` on main and the HUD's `practice` level, before steps 4 and 5 are built.
+Start the poses from the scripts in gpc21:/scratch/agent2/horse-and-sword/U-UW7AQ2UYUXITPZHB/work (README.md there), check each blow in the ranks (B-FVPBO7OS4SDUNMIY), and delete that folder when this slice closes.
 
 ## Evidence
 <!-- Proof against success_criteria: test runs, commits, measurements. -->
-- The design on paper: DESIGN.md (2026-12-22). An independent review found 18 points, 2 of them high, and its second look found them settled and named five more, one medium; those are worked in, in its words, and it has not looked again. The review stands beside the sheet. The owner has not answered its questions, so its criterion stays open. No game code has changed.
+- The design on paper: DESIGN.md (2026-12-22). An independent review found 18 points, 2 of them high, and its second look found them settled and named five more, one medium; those are worked in, in its words, and it has not looked again. The review stands beside the sheet. No game code has changed.
 - Headless trials on a patched copy of the rules, seeds 20261220 to 20261222, no players; scripts and logs in /scratch/agent2/horse-and-sword/U-WHTJLQCFA5OJYVJM/study/trial. The two cases the elbows study also ran give its numbers exactly.
   - Fallen of 5,000 in 600 ticks (20 s), mean: today 1,839; four ways at 300 ms 1,927; at 450 ms 1,761; at 600 ms 1,667. Co-op battle over 3,600 ticks: 3,211 today, 2,977 at 450 ms.
   - The sword's ways with today's `pick`: high 36 %, left 28 %, right 18 %, low 18 %; drawn among the open ones: 25 % each.
@@ -55,6 +51,7 @@ Hold: The owner answers the five questions on drive-calls/2026-12-22f-four-aims/
 - Geometry of the slash from the right, a comrade 1.0 m beside and standing still: 72 % of the blade passes through them when it swings wide, none when it goes over the head (22 % at 0.9 m).
 - The review's angle checked against the code (`client/follow.pmr#view`, `content/render/cameras/follow_avatar.json`): a foe 1.1 m away under the crosshair stands 35° aside of the avatar's facing at the starting zoom and 39° at the closest; at 1.7 m 22° and 24°. Computed, not played.
 - Pictures looked at one by one, in the sheet's folder: the four guards without a shield with sword and spear, close by and from the starting camera, the left and right guards with a shield, the four ways at mid wind-up, the ranks. The right guard with a shield sits before the chest instead of at the side. From the starting camera the stab and both low guards are almost hidden behind the own figure.
+- The owner on drive-calls/2026-12-22f-four-aims (2026-12-22): the way is picked by a small movement of the mouse, relative and not absolute, for guards as well, as in Bannerlord; a blow can change until it is let go, to be tried; stepping goes on while guarding; no shield is a narrower guard; the slash from the right goes over the comrade. DESIGN.md follows it.
 
 ## Harvest
 <!-- Candidates found along the way. Finalize promotes or drops every unchecked item:
@@ -63,7 +60,7 @@ Hold: The owner answers the five questions on drive-calls/2026-12-22f-four-aims/
      - [ ] backlog: …    → record backlog
      - [ ] process: …    → retrospective (change the process, or drop it)
 -->
-- [ ] decision: four ways to strike and to guard; the side by the step key held at the press, the way fixed there; supersedes D-PJ3KAXDGXPFP5N3U and amends the feint of D-2TVDGNTQUKDEOZSP (once the owner has answered and it is built)
+- [ ] decision: four ways to strike and to guard; the way by a small movement of the mouse, free until the release; supersedes D-PJ3KAXDGXPFP5N3U and amends the feint of D-2TVDGNTQUKDEOZSP (once the owner has answered and it is built)
 - [ ] decision: a guard without a shield stops whole blows on a narrower front; "has a shield" is the one fact the rules know (once the owner has answered)
 - [ ] learning: from the starting camera the own figure covers a foe's body, so a blow or a guard is told only by what stands above or beside the helmet
 - [ ] learning: a soldier that strikes at the first open aim prefers it twofold once there are four; draw among the open ones

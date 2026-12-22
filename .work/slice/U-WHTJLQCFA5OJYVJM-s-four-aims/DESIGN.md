@@ -17,31 +17,33 @@ Everyone is right-handed. A side is named by whoever uses it:
 ## Approach
 
 ### 1. Picking a way
-**Strike.** The step key held *as the button goes down* picks the side. With none held, looking up chops and looking down stabs, as now.
+The owner (drive-calls/2026-12-22f-four-aims, 2026-12-22) wants it as Bannerlord has it: the mouse picks, by how it moves and not by where it points, so "just a small movement of the mouse in a direction changes the direction". Strike and guard alike.
 
-- **A slash stays as drawn. Chop and stab still follow the look until release.** The side key also steps, so a side left open would change with every sidestep; the look has no such snag. That keeps the trick the owner approved (D-2TVDGNTQUKDEOZSP): striking past a guard raised against the blow shown. **Their call.** The host lands a slash as drawn, and refuses a side that first comes with the release.
-- **A late key counts.** A side key pressed within `side_grace_ms` of the button (`controls.json`, 80 to start) still picks the side. The client holds its word back that long and sends it with the true tick, so the blow lands no later. By 80 ms the own arm is half raised (`client/poses.pmr#turn_of`), so it must glide over, not jump. A blow let go within the grace waits with it, so a quick click keeps its side.
+**The pick.** The client adds up the mouse's movement, and what is older than `pick_window_ms` drops out. Once the sum is longer than `pick_px`, the axis it leans to most sets the way: up chops, down stabs, left and right slash from that side. Near a diagonal (`pick_corner_deg`) the way held stays. It stays too when the mouse rests. All numbers are content (`controls.json`).
+- The sum runs on with no button down, so a flick just before the press counts as well as one after it.
+- `look_deg_per_px` does not enter: the hand's movement picks, not the turn of the view.
+- `aims[].above_deg`, `aim_deadzone_deg` and `melee.pmr#aim_at` go. A script (`client/controls.pmr#Script`) names a way, as today.
+- *Cost:* turning after a foe who runs past also picks a slash. The owner knows; `pick_px` and the window are tuned in play.
+
+**Strike.** *Every blow can change until it is let go* (the owner: "it's good to allow for being tricky, but we might change it if it doesn't work out"). The way is taken at the release, as today, and the arm glides from one raised pose to the other. One content switch, `way_fixed_at`: `release` or `press`, keeps the way back open.
+- A weapon that lacks a way keeps the last one it offers: a spear ignores a sideways flick, and the next up or down counts.
 - Raising the guard drops a drawn blow, as today.
-- Cost: whoever keeps stepping sideways can only slash.
-- A weapon without side blows ignores the side key.
 
-**One throw of the die a blow.** A soldier reads a player's blow at the draw and again at the release (`core/net/fight.pmr#hear`). An unchanged blow is thus answered 58 times in 100, a soldier's 35. So both throws ask with `Seat.press`; today the first asks with the tick the host heard it. The die hangs on tick and pair only (`core/battle/melee.pmr#reads`), so the same foe answers alike, and a foe turned to since gets its first throw. A new throw comes only when the blow was held longer than `guard_hold_ms`, when the foe's guard has come down, or when chop became stab or the reverse. The host knows both: it keeps the tick of the press (`Seat.press`) and the way drawn (`World.swing`).
+**One throw of the die a blow.** A soldier reads a player's blow at the draw and again at the release (`core/net/fight.pmr#hear`). An unchanged blow is thus answered 58 times in 100, a soldier's 35. So both throws ask with `Seat.press`; today the first asks with the tick the host heard it. The die hangs on tick and pair only (`core/battle/melee.pmr#reads`), so the same foe answers alike, and a foe turned to since gets its first throw. A new throw comes only when the blow was held longer than `guard_hold_ms`, when the foe's guard has come down, or when the way let go is not the way drawn. The host knows both: it keeps the tick of the press (`Seat.press`) and the way drawn (`World.swing`).
 
-**Guard.** It follows the player while held, as they settled. A side key guards that side, else the look decides. So whoever sidesteps guards only that side, and a chop or stab gets through. Holding the key ¼ s also moves a swordsman 0.7 m (arithmetic). **Their call**; else side keys only turn the guard.
+**Guard.** The same pick, followed while held. The step keys only step, so a player dodges with any guard up; the snag the sheet named, that stepping guards only that side, is gone with the keys.
 
-**On horseback** the keys turn the horse too, so a rider who guards a side turns away from the foe. Accepted at first; a lance has no side blows.
-
-**Seeing the pick.** The own arm goes there at once. No new marker (D-L4D3JETRYKL32WPX).
+**Seeing the pick.** The own arm goes there at once. From behind, the own stab and low guard are nearly hidden, so the crosshair also shows the way: the arm of the cross on that side is drawn longer (`crosshair.json`), only while a blow is drawn or a guard is up. It is part of a sign the game has, not a new marker over anyone (D-L4D3JETRYKL32WPX). The owner judges it as they play.
 
 **Rejected**
-- *Sideways mouse movement.* A foe running past at 1.5 m makes the mouse travel about 900 px/s. That a flick is as fast is my guess, and a foe who fights stands still. It leaves the feet free, so the test build carries both; the loser is deleted after the play.
-- *Q and E*: they never guess either, but the fingers that press them are the ones that step.
+- *The step keys*, which the sheet recommended: the owner chose the mouse. Neither the grace for a late key nor the test build with both is built.
+- *Q and E*: the fingers that press them are the ones that step.
 - *Arrow keys*: part of the first failure.
 
 ### 2. Without a shield
 They guard with the weapon in the same four ways: high, level above the brow, other hand on the blade; left and right, upright at that side; low, hanging across the belly. A spear takes both hands.
 
-**Rule.** The guard stops a whole blow, but covers 60° in front instead of 120°, so in a line foes to either side get through. *Trial*, one side without shields: its fallen are ×1.20 of the other's after 20 s, ×1.34 after 60 s. With 90° ×1.08, with a quarter of each blow leaking ×1.13, with no guard ×1.48. "Stopped" keeps meaning stopped. Against it: nobody can *see* the width. **Their call.**
+**Rule.** The guard stops a whole blow, but covers 60° in front instead of 120°, so in a line foes to either side get through. *Trial*, one side without shields: its fallen are ×1.20 of the other's after 20 s, ×1.34 after 60 s. With 90° ×1.08, with a quarter of each blow leaking ×1.13, with no guard ×1.48. "Stopped" keeps meaning stopped. Against it: nobody can *see* the width. The owner chose it.
 
 **First, the avatar must face the foe.** It helps a shield too, so it is built in step 2. The camera stands 0.63 m to its right (0.70 closest) and the avatar faces along it. A swordsman strikes from 1.1 m at most, so one under the crosshair stands at least 35° aside (39° closest; a spearman at 1.7 m, 22°). A shield reaches 60° to each side; the narrow guard only 30°. So, before the guard narrows:
 - **While a guard is up the avatar turns to the foe at the crosshair:** the nearest foe the crosshair rests on; with none, the standing foe ahead of the avatar and within 3 m that is nearest the crosshair's line. Kept until another is clearly nearer. With no foe at all, the camera's way as today.
@@ -62,7 +64,7 @@ They guard with the weapon in the same four ways: high, level above the brow, ot
 
 **Shapes.** From the starting camera the own figure and sword cover much of the foe, so what stands above or beside the helmet tells: for a chop the fist above it, for a slash from the right the fist out at the shoulder and the blade leaning out. The stab stays hard to see (B-5QZSLGYWTIX552OL); unsolved here.
 
-**In the ranks.** The slash from the right goes up and over the comrade: 0 % of the blade passes through one standing 1.0 m beside, against 72 % for the wide one; 22 % at 0.9 m (geometry). Its edge leads badly (34° off); fix it in the build. **Their call.**
+**In the ranks.** The slash from the right goes up and over the comrade: 0 % of the blade passes through one standing 1.0 m beside, against 72 % for the wide one; 22 % at 0.9 m (geometry). Its edge leads badly (34° off); fix it in the build. The owner chose it.
 
 **Stopped.** A stopped blow springs back. The host says which. Where the client knows enough it shows it at once and the host corrects: the player's own blow, from the guard it draws, and **a blow at the player**, from their own guard. Else the sword passes through their shield until the word comes.
 
@@ -84,13 +86,13 @@ They guard with the weapon in the same four ways: high, level above the brow, ot
 - protocol and save 12. soldier-record wants a save number too; whoever merges later takes the next.
 
 ### 6. Content and code
-*Content:* the ways, each with a look threshold or a side; what stops what; what a weapon offers; lengths, chances, widths, poses, keys, grace. *Code:* the two inputs (look, side) and the judging. A mod can give the spear a side blow; it cannot add an input or a ninth way.
+*Content:* the ways, each with a direction of the mouse; what stops what; what a weapon offers; lengths, chances, widths, poses, the pick's numbers. *Code:* the one input (the mouse's movement) and the judging. A mod can give the spear a side blow; it cannot add an input or a fifth direction.
 
 ### 7. Order
 After s-elbows. Each merges alone and passes `mise run check`.
 
-1. **Rules.** Take main as it is then and rerun the trial fights. Then side ways in the format, the even draw, a slash fixed at the press, one throw. The game keeps two ways. Tests: a slash ignores the release's way, a chop does not; the same foe answers alike at draw and release, and anew after a long hold or a change. Hash renewed.
-2. **Controls and facing.** Side key, grace, the switch between keys and mouse; no effect yet. Test: which way a key, a late key, a quick click and a look give. Then the turn to the foe, and guard, facing and place judged by one screen, with their tests: both help today's two ways, and without them a guard could fail for another reason than the one the owner is to judge.
+1. **Rules.** Take main as it is then and rerun the trial fights. Then side ways in the format, the even draw, one throw. The game keeps two ways. Tests: the way let go is the way that lands; the same foe answers alike at draw and release, and anew after a long hold or a change. Hash renewed.
+2. **Controls and facing.** The pick, up and down at once and the sides without effect yet, and the crosshair's longer arm. Test: which way a flick before and after the press, a rest, a diagonal and a slow drift give. Then the turn to the foe, and guard, facing and place judged by one screen, with their tests: both help today's two ways, and without them a guard could fail for another reason than the one the owner is to judge.
 3. **Four ways on.** 450 ms; poses and four guards for every rig; places for all four in `results.json`, or loading fails; the F1 card's new words, slashes "with a sword"; a sword for the first seat of the co-op battle, today a spear. Checks: hash, save:resume, smoke, pictures.
 
    **The owner plays here**, before 4 and 5 are built: `mise run run:spar` on main sets them against one swordsman, and neither can fall. The HUD's `practice` level, which F2 reaches in any battle, says of each blow whether it was blocked or went through, and why one reached them. If four ways cannot be read, the rest changes.
@@ -100,11 +102,11 @@ After s-elbows. Each merges alone and passes `mise run check`.
 
 ## Alternatives considered
 Beside those above:
-- **Every blow stays as drawn:** one simple rule, but the trick is lost. The fair second.
-- **Every blow free until release:** each sidestep changes the blow.
+- **Every blow stays as drawn:** one simple rule, but the trick is lost. The fair second, one switch away.
 - **The client works out stopped blows for everyone:** no bit, but wrong whenever guards change in flight.
 
 ## Risks & open questions
+- On 2026-12-22 the owner halved the cadence: 1.4 s between a sword's blows, 1.8 s a spear's, 2.4 s a lance's. The trials here ran at twice that; run them again in step 1 before judging the length of a fight at 450 ms.
 - Four ways may still be too many to read in 450 ms; only play can tell.
 - The turn is worked out from code and geometry. Between two foes it may flip; the margin needs play.
 - Until step 4 a stopped slash is drawn through the shield.
