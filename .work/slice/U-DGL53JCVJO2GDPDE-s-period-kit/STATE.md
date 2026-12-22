@@ -30,9 +30,8 @@ Out: new block shapes, moving cloaks and elbows (U-EOQTUGW5SDVVYXGT); soldiers o
 - The owner approved the captains' crest and cloak on drive-calls/2026-12-20o-banners, and the riders of the study were shown for context only.
 
 ## Next
-1. Merge main in, run every gate on the result and merge to main: the kit is the one the owner chose, and what they answer on the sheet comes on top of it.
-2. The owner answers drive-calls/2026-12-22h-period-kit/period-kit.ask.json: riders and swordsmen, captains, shield marks. Then build what they choose.
-3. The frame limits are measured again on a quiet host by s-m2-gates.
+1. The owner answers drive-calls/2026-12-22h-period-kit/period-kit.ask.json: riders and swordsmen, captains, shield marks. Then build what they choose.
+2. The frame limits are measured again on a quiet host by s-m2-gates.
 
 ## Evidence
 <!-- Proof against success_criteria: test runs, commits, measurements. -->
@@ -46,6 +45,8 @@ Out: new block shapes, moving cloaks and elbows (U-EOQTUGW5SDVVYXGT); soldiers o
 - `mise run net:hash` ends in 0x657a9f6485ec381b. The parts of the smoke that show the battle pass: stub, follow, command, melee, look, spectate, strike, join, resume. Look, spectate and strike failed when five parts ran at once on a host at load 44 (the host's clock fell behind: "seat 0 silent for 3s") and passed one at a time at load 34 to 43.
 - `mise run check` passes on 4eec7a7, with the 78 tests of the client.
 - An independent review of the branch and the draft sheet found nothing high or medium on the branch and seven medium points in the sheet's wording; it merged main into a throwaway copy without a conflict, where `mise run check`, net:hash and the whole smoke passed. Its low points on the branch are worked in, but for a test of the cape (D-D4FZG3W2Q7WUFBOS) and the ones that change nothing seen.
+- Merged with main at 9493706, every gate passes: `mise run check` (55 tests of the core, 81 of the client), net:hash ending in 0x657a9f6485ec381b, save:resume and all parts of the smoke. Side by side at load 30 to 38 two things failed first, a core test on its 10 s limit and spectate on the first race of B-PCDNZZMLTQOVWUWB; run one at a time the check passed, and spectate passed twice.
+- The reviewer looked at the corrected sheet once more and agrees with the first option of each question; the wording they still asked for is in it.
 - The saddle cloth is 36 cm high, so the shader gives it its hem and folds up close as it does beyond 75 m.
 - By the review's count from the body files, flat from the front, the share of a figure in its side's bright colour fell from 45 to 23 % for the swordsman and 32 to 3 % for the rider up to 75 m, and from 100 to 45 % and 90 to 37 % beyond 200 m. The sheet says so.
 - Frame cost on gpc21, old kit (s-gore) against new, optimised builds, runs interleaved, medians of p50 / p99 in ms. Every run of these pairs is inside the limits (16.67 / 33.3), but the kit costs more than a tenth where the swordsmen fight:
