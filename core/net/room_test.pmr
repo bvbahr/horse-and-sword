@@ -1268,3 +1268,166 @@ fn fastest_driven(allocator: *mut mem::Allocator, cocked: bool, guarding: bool) 
     assert(verdict.id == 2 and int(verdict.fate) == int(fight::Fate.Blocked), "minimum-duration guard covers host-judged blow on its final tick")
     assert(room.w.guard[foe] == -1, "minimum-duration guard expires cleanly after impact so the foe can riposte")
 }
+
+// Client prediction matches host sim across mounted moving <-> stationary transitions (including wraparound pivot)
+// and diagonal foot stance movement, while host sim independently caps unscaled diagonal inputs under stance.
+#alloc fn test_prediction_moving_stationary_mounted_transitions_and_diagonal_stance() {
+    let mut arena     = #alloc mem::Arena.create(256 * mem::MB)
+    let mut allocator = mut arena.allocator()
+    let net = fixture::shipped_net(&mut allocator)
+    let mut room = Room.coop(&mut allocator, &net)
+    let seat                = 0
+    let avatar              = room.avatar(seat)
+    let horse               = room.w.units.index_of_where({ unit => unit.mounted }) orelse panic("no mounted unit")
+    set room.w.kind[avatar] = u8(horse)
+
+    // Place mounted avatar in an empty corner so overlaps never perturb prediction.
+    set room.w.x[avatar]            = 5.0
+    set room.w.y[avatar]            = 5.0
+    set room.w.vel_x[avatar]        = 0.0
+    set room.w.vel_y[avatar]        = 0.0
+    set room.w.heading[avatar]      = 252
+    set room.w.heading_frac[avatar] = 0
+    let mut pred = predict::Predictor.make(
+        &mut allocator,
+        room.w.units[horse],
+        net.avatar,
+        melee::HorseTurn.of(&room.w.melee),
+        room.w.dt,
+        room.w.width,
+        room.w.height,
+        sim::Motion(x = 5.0, y = 5.0, vel_x = 0.0, vel_y = 0.0),
+        melee::HorseHeading(heading = 252, frac = 0),
+        64,
+    )
+
+    // Phase 1 (15 ticks): stationary pivot across 252 -> 255 -> 0 -> East while looking at face 16.
+    // Phase 2 (15 ticks): accelerate moving South-East (vel > body_turns_mps, heading snaps to velocity).
+    // Phase 3 (25 ticks): decelerate back to stationary and resume slow pivot toward North (192).
+    let mut input_no = 0
+    for phase_tick in 0..55 {
+        let steer = if phase_tick < 15 {
+            predict::Steer(x = 0, y = 0, face = 16)
+        } else if phase_tick < 30 {
+            predict::Steer(x = 90, y = 90, face = 16)
+        } else {
+            predict::Steer(x = 0, y = 0, face = 192)
+        }
+        set input_no = mut pred.press(steer)
+        advance(&mut room, some(Local(seat = seat, steer = steer)))
+        let host_motion = sim::Motion(x = room.w.x[avatar], y = room.w.y[avatar], vel_x = room.w.vel_x[avatar], vel_y = room.w.vel_y[avatar])
+        let host_head   = melee::HorseHeading(heading = int(room.w.heading[avatar]), frac = int(room.w.heading_frac[avatar]))
+        let miss        = mut pred.reconcile(host_motion, host_head, input_no)
+        assert(miss.metres < 0.0001, "mounted moving<->stationary transition tick ${phase_tick} agrees with host (${miss.metres} m)")
+        assert(pred.heading().heading == host_head.heading and pred.heading().frac == host_head.frac, "mounted fixed-point heading agrees at tick ${phase_tick}")
+    }
+
+    // Diagonal stance check on foot: client-scaled diagonal input matches Predictor with zero miss, and an unscaled
+    // (127, 127) diagonal input under raised guard is strictly capped to max_speed * stance_share by the host.
+    let foot                 = room.w.units.index_of_where({ unit => not unit.mounted }) orelse panic("no foot unit")
+    set room.w.kind[avatar]  = u8(foot)
+    set room.w.x[avatar]     = 5.0
+    set room.w.y[avatar]     = 5.0
+    set room.w.vel_x[avatar] = 0.0
+    set room.w.vel_y[avatar] = 0.0
+    set room.w.guard[avatar] = 0
+    let foot_unit            = room.w.units[foot]
+    let scaled_val           = i8(int(round(0.70710678 * room.w.melee.stance_share * predict::STEER_FULL)))
+    let mut foot_pred = predict::Predictor.make(
+        &mut allocator,
+        foot_unit,
+        net.avatar,
+        melee::HorseTurn.of(&room.w.melee),
+        room.w.dt,
+        room.w.width,
+        room.w.height,
+        sim::Motion(x = 5.0, y = 5.0, vel_x = 0.0, vel_y = 0.0),
+        melee::HorseHeading(heading = 0, frac = 0),
+        64,
+    )
+    let mut foot_in = 0
+    for step_idx in 0..15 {
+        let diag    = predict::Steer(x = scaled_val, y = scaled_val, face = 0)
+        set foot_in = mut foot_pred.press(diag)
+        advance(&mut room, some(Local(seat = seat, steer = diag)))
+        let host_m = sim::Motion(x = room.w.x[avatar], y = room.w.y[avatar], vel_x = room.w.vel_x[avatar], vel_y = room.w.vel_y[avatar])
+        let miss   = mut foot_pred.reconcile(host_m, melee::HorseHeading(heading = 0, frac = 0), foot_in)
+        assert(miss.metres < 0.001, "client-scaled diagonal stance tick ${step_idx} reconciles cleanly (${miss.metres} m)")
+    }
+    // Now feed unscaled (127, 127) diagonal while still guarding: host caps velocity to max_speed * stance_share.
+    let limit = foot_unit.max_speed * room.w.melee.stance_share + 0.01
+    for _ in 0..15 {
+        advance(&mut room, some(Local(seat = seat, steer = predict::Steer(x = 127, y = 127, face = 0))))
+        let speed = sqrt(room.w.vel_x[avatar] * room.w.vel_x[avatar] + room.w.vel_y[avatar] * room.w.vel_y[avatar])
+        assert(speed <= limit, "host caps unscaled diagonal stance velocity (${speed} <= ${limit})")
+    }
+}
+
+// Mixed host (`fight::hear`) and serial AI (`read_wind_ups`) threats share one deterministic priority rule: a released
+// AI blow outranks a player's uncommitted cock, and when the player releases an earlier-landing blow with the same
+// answer aim, commitment tightens without locking out the defender's riposte.
+#alloc fn test_mixed_host_and_ai_threat_priority_does_not_lock_defender() {
+    let mut arena     = #alloc mem::Arena.create(256 * mem::MB)
+    let mut allocator = mut arena.allocator()
+    let net = fixture::shipped_net(&mut allocator)
+    let mut room = Room.coop(&mut allocator, &net)
+    let seat    = 0
+    let avatar  = room.avatar(seat)
+    let ai_ally = {
+        let mut found = -1
+        for agent in 0..room.w.count {
+            if agent != avatar and room.w.player[agent] < 0 and room.w.side[agent] == room.w.side[avatar] and not room.w.units[int(room.w.kind[agent])].mounted {
+                set found = agent
+                break
+            }
+        }
+        assert(found >= 0, "coop has an allied AI foot soldier")
+        found
+    }
+    let foe = room.w.side.index_of_where({ side => side != room.w.side[avatar] }) orelse panic("no enemy")
+    set room.w.melee.read_steps = 1 << 24
+
+    // Isolate avatar, ai_ally, and foe in an empty corner; foe faces both from the east.
+    set room.w.x[avatar]       = 10.0
+    set room.w.y[avatar]       = 10.0
+    set room.w.face_x[avatar]  = 1.0
+    set room.w.face_y[avatar]  = 0.0
+    set room.w.x[ai_ally]      = 10.1
+    set room.w.y[ai_ally]      = 10.2
+    set room.w.face_x[ai_ally] = 1.0
+    set room.w.face_y[ai_ally] = 0.0
+    set room.w.x[foe]          = 10.7
+    set room.w.y[foe]          = 10.1
+    set room.w.face_x[foe]     = -1.0
+    set room.w.face_y[foe]     = 0.0
+    set room.w.health[foe]     = 1000.0
+    set room.w.cooldown[foe]   = 100
+    assert(sim::foe_ahead(&room.w, avatar) == foe, "avatar faces foe")
+
+    // 1) Player cocks high (aim 0) via fight::hear -> foe guards aim 0 against avatar (land == 0).
+    let mut taken = Array[Taken].with_cap(&mut allocator, 1)
+    let cock = [uplink::Event(id = 1, kind = uplink::EventKind.Cock, aim = 0, stamp = room.w.tick, face = 0, x_steps = 0, y_steps = 0)]
+    admit(&mut room, seat, &fighting(&mut allocator, cock.slice(0, cock.len())), &mut allocator, &net, &mut taken)
+    assert(room.w.threat_attacker[foe] == avatar and room.w.threat_land[foe] == 0, "foe tracks player's uncommitted cock")
+
+    // 2) Allied AI soldier begins a released low blow (aim 1) landing at tick + wind_up_ticks -> outranks player's cock.
+    let ai_land = room.w.tick + room.w.melee.wind_up_ticks + 3
+    sim::defend_threat(&mut room.w, room.w.tick, foe, ai_ally, 1, ai_land)
+    assert(room.w.threat_attacker[foe] == ai_ally and room.w.threat_land[foe] == ai_land, "released AI blow outranks avatar's uncommitted cock")
+
+    // 3) Player now releases blow (aim 1, same answer guard, landing earlier at tick + release_ticks):
+    //    foe switches threat to the earlier-landing player blow and tightens guard_commit without extending it.
+    let commit_before = room.w.guard_commit[foe]
+    let release       = [uplink::Event(
+        id      = 2,
+        kind    = uplink::EventKind.Blow,
+        aim     = 1,
+        stamp   = room.w.tick,
+        face    = 0,
+        x_steps = wire::to_steps(10.0, net.wire.position_steps_per_m),
+        y_steps = wire::to_steps(10.0, net.wire.position_steps_per_m),
+    )]
+    admit(&mut room, seat, &fighting(&mut allocator, release.slice(0, release.len())), &mut allocator, &net, &mut taken)
+    assert(room.w.threat_attacker[foe] == avatar and room.w.threat_land[foe] < ai_land, "earlier-landing player release outranks later AI blow")
+    assert(room.w.guard_commit[foe] <= commit_before, "switching to earlier same-aim threat does not extend commitment")
+}

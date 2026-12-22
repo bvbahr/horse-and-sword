@@ -12,6 +12,7 @@
 // over another takes it up. Once a side
 // is beaten the host says what the battle came to, and the client keeps it to show; on closing, the client tells the
 // host it leaves.
+import "std/math32"
 import "std/os"
 import "std/time"
 import "../core/battle/content" as battle_content
@@ -87,6 +88,7 @@ pub struct Fought {
 // kept since the snapshots stop saying it once it has landed, while the body still strikes it.
 struct Motion {
     heading:      f32,
+    heading_vel:  bool,   // low-speed hysteresis latch: true while using velocity facing instead of snapshot face
     travelled_m:  f32,
     placed:       bool,   // whether it has been drawn, at (x, z)
     standing:     bool,   // as last drawn
@@ -272,7 +274,7 @@ pub fn Served.join(
                 avatar      = dress.avatar,
                 fallen      = dress.fallen,
             ))
-            mut motion.push(mut allocator, Motion(heading = heading, travelled_m = 0.0, placed = false, standing = true, health_share = 1.0, x = 0.0, z = 0.0, blow = -1, lands = 0.0, cocked_at = -1.0, drawn = 0.0, floor = 0.0))
+            mut motion.push(mut allocator, Motion(heading = heading, heading_vel = false, travelled_m = 0.0, placed = false, standing = true, health_share = 1.0, x = 0.0, z = 0.0, blow = -1, lands = 0.0, cocked_at = -1.0, drawn = 0.0, floor = 0.0))
             mut seat_of.push(mut allocator, -1)
         }
     }
@@ -896,7 +898,17 @@ fn bracket(states: *snapshot::Client, block: int, seen_at: f64, newest: int) -> 
 // The view of `agent` at `seen_at`, which also moves its gait and its heading on. The player's own avatar is
 // `drawn` where its prediction puts it, and only its health is the snapshots'.
 fn view(served: *mut Served, agent: int, span: Span, seen_at: f64, drawn: ?sim::Motion) -> battle_view::AgentView {
-    let states  = &served.states
+    let states       = &served.states
+    let face_heading = if span.before == 0 {
+        looking(states.held(span.after, agent).face)
+    } else if span.after == 0 {
+        looking(states.held(span.before, agent).face)
+    } else {
+        let from  = states.held(span.before, agent)
+        let until = states.held(span.after, agent)
+        let part  = f32((seen_at - f64(span.before)) / f64(span.after - span.before))
+        lerp_angle(looking(from.face), looking(until.face), part)
+    }
     let carried = if span.before == 0 {
         // the battle's first state still lies ahead: it is shown as it will be
         states.held(span.after, agent)
@@ -928,11 +940,12 @@ fn view(served: *mut Served, agent: int, span: Span, seen_at: f64, drawn: ?sim::
     }
     let member = served.roster[agent]
     let mut motion = &mut served.motion[agent]
-    let x     = state.x - served.centre_x
-    let z     = state.y - served.centre_z
-    let speed = sqrt((state.vel_x * state.vel_x) + (state.vel_y * state.vel_y))
-    let alive = state.health > 0.0
-    if motion.placed {
+    let x          = state.x - served.centre_x
+    let z          = state.y - served.centre_z
+    let speed      = sqrt((state.vel_x * state.vel_x) + (state.vel_y * state.vel_y))
+    let alive      = state.health > 0.0
+    let was_placed = motion.placed
+    if was_placed {
         let dx = x - motion.x
         let dz = z - motion.z
         set motion.travelled_m += sqrt((dx * dx) + (dz * dz))
@@ -945,20 +958,44 @@ fn view(served: *mut Served, agent: int, span: Span, seen_at: f64, drawn: ?sim::
     let seat                = served.seat_of[agent]
     let mounted             = served.units[member.unit].mounted
     if alive and agent == served.avatar.agent and served.avatar.strafes {
-        // the avatar its player strafes faces where they look
-        set motion.heading = looking(served.avatar.face)
+        // the avatar its player strafes faces where they look immediately (authoritative local response)
+        set motion.heading     = looking(served.avatar.face)
+        set motion.heading_vel = false
     } else if alive and agent == served.avatar.agent and mounted {
-        // a mounted player's horse shows its predicted/reconciled body heading, including stationary pivots
-        set motion.heading = looking(served.avatar.horse)
-    } else if alive and seat >= 0 and agent != served.avatar.agent and ((not mounted and (state.cocked or state.guard >= 0 or state.wind > 0)) or (mounted and speed <= served.turn_above_mps)) {
-        // another player's avatar: combat facing on foot, horse body heading when stationary/pivoting mounted
-        set motion.heading = looking(state.face)
-    } else if alive and seat < 0 and ((not mounted and (state.wind > 0 or state.guard >= 0)) or speed <= served.turn_above_mps) {
-        // live AI soldier: quantised combat/formation facing on foot, horse body heading when stationary/pivoting mounted
-        // (face == 0 is East, never a missing sentinel)
-        set motion.heading = looking(state.face)
-    } else if alive and speed > served.turn_above_mps {
-        set motion.heading = facing(state.vel_x, state.vel_y)
+        // a mounted player's horse shows its predicted/reconciled body heading immediately, including stationary pivots
+        set motion.heading     = looking(served.avatar.horse)
+        set motion.heading_vel = false
+    } else if alive {
+        // Remote players and AI soldiers: apply speed hysteresis around `turn_above_mps` and wrap-safe visual angular
+        // smoothing so stop/start transitions, separation pushes, and 32-bucket AI rotations glide cleanly without
+        // snapping (authoritative sim facing is untouched). Note: for remote mounted agents, `state.face` carries
+        // horse body heading; rider torso direction is not separately replicated in snapshots.
+        let lock_combat = if seat >= 0 and agent != served.avatar.agent {
+            not mounted and (state.cocked or state.guard >= 0 or state.wind > 0)
+        } else if seat < 0 {
+            not mounted and (state.wind > 0 or state.guard >= 0)
+        } else {
+            false
+        }
+        let use_vel = if lock_combat {
+            false
+        } else {
+            heading_use_vel(motion.heading_vel, speed, served.turn_above_mps)
+        }
+        set motion.heading_vel = use_vel
+        let target_heading     = if use_vel {
+            facing(state.vel_x, state.vel_y)
+        } else if agent == served.avatar.agent {
+            // Unmounted local avatar at low speed outside strafe keeps its last heading rather than snapping.
+            motion.heading
+        } else {
+            face_heading
+        }
+        set motion.heading = if was_placed {
+            smooth_heading(motion.heading, target_heading, served.frame_s)
+        } else {
+            target_heading
+        }
     }
     let kind = if not alive {
         member.fallen
@@ -1200,4 +1237,23 @@ fn looking(code: int) -> f32 {
 // The heading of a view that faces along (x, y) on the field: the field's y runs along the view's z.
 fn facing(x: f32, y: f32) -> f32 {
     return atan2(x, y)
+}
+
+// Wrap-safe shortest-arc interpolation between two heading angles in radians.
+fn lerp_angle(from: f32, to: f32, part: f32) -> f32 {
+    return math32::wrap_angle(from + math32::wrap_angle(to - from) * clamp(part, 0.0, 1.0))
+}
+
+// Speed hysteresis around `turn_above_mps` (enter velocity heading at 1.25x, hold until below 0.75x) so separation
+// nudges or slow decelerations never chatter between velocity facing and replicated snapshot facing.
+fn heading_use_vel(was_vel: bool, speed: f32, turn_above_mps: f32) -> bool {
+    let enter = turn_above_mps * 1.25
+    let exit  = turn_above_mps * 0.75
+    return if was_vel then speed > exit else speed > enter
+}
+
+// Wrap-safe visual angular smoothing (~70 ms time constant) applied only to rendered remote/AI headings.
+fn smooth_heading(current: f32, target: f32, frame_s: f64) -> f32 {
+    let alpha = clamp(f32(max(frame_s, 0.0)) * 14.0, 0.0, 1.0)
+    return math32::wrap_angle(current + math32::wrap_angle(target - current) * alpha)
 }
