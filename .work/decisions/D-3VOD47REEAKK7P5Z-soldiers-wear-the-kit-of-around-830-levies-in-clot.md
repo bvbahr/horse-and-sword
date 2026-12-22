@@ -25,5 +25,5 @@ The kit of around 830 replaces the tabards and painted shields as what ordinary 
 
 ## Consequences
 - The kits of Sarmatians and Cataphracts stay on the shelf for other peoples (B-RM66XOYVQ7U7MLVH).
-- A retainer seen close is 31 blocks where the swordsman was 20, and a levy 23 or 24 where the spearman was 18, so budgets counted in blocks move with it.
+- A retainer seen close is 30 blocks where the swordsman was 20, and a levy 23 or 24 where the spearman was 18, so budgets counted in blocks move with it.
 - The owner saw stepped helmets, eight-sided shields and stiff cloaks named as limits, and asked for none of them to be worked on; of the limits they chose elbows.
