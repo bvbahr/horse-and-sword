@@ -15,15 +15,15 @@ success_criteria:
 Explore what makes a co-op campaign region feel alive independently of battle record work.
 
 ## Scope
-In: discuss player perspective, scale and a small counterfactual for campaign life.
+In: discuss perspective, scale and a small counterfactual; draft a feature-to-primitive map and a proposed order of playable experiments.
 Out: milestone scope, code changes and prescribing a canonical map.
 
 ## Context & constraints
-Parallel design thread only. Two agent slots remain dedicated to soldier records. Reuse earlier valley findings and inspect content/campaign before choosing mechanisms.
+Parallel design thread only. Reuse earlier valley findings and inspect content/campaign before choosing mechanisms.
 
 
 ## Next
-Compare two routes through the same peaceful season: win a ferry vote openly or secure a quiet landing without winning office. Test whether goals change the decisions, not just rewards. Keep the ridge sketch for later; no milestone commitment.
+Use BR’s campaign-plan sheet to select a paper experiment and how to show progress. Proposed first test: two newcomers, a load, a detour and a negotiated pass. No milestone commitment.
 
 ## Evidence
 <!-- Proof against success_criteria: test runs, commits, measurements. -->
@@ -36,6 +36,7 @@ Compare two routes through the same peaceful season: win a ferry vote openly or 
 - Shelf society/campaign-comparisons.md and campaign-comparisons.ask.json: Warband and Bannerlord comparison, eight adjacent games and questions on replay, fatigue and reference choices.
 - BR’s campaign-comparisons answers: visible incremental progress from nothing toward chosen goals, then room for unrelated ambitions. All six fatigue risks matter, including routine early quests. Explore much rarer wars, house building, court intrigue and deep crime. Shelf society/after-the-goal.md compares Warband, Bannerlord, Battle Brothers and Pirates! first; includes Diplomacy, Banner Kings, Fourberie and Serve as Soldier as study questions, not verified feature lists.
 - Read all four Nexus pages via crwl. Shelf society/after-the-goal.md now distinguishes author descriptions and change logs from design questions. Test war frequency separately from duration and whether political pressure can succeed without a battle.
+- Shelf 11de071, society/campaign-plan.md and checked campaign-plan.ask.json: mapped nine features to eight responsibilities, surveyed campaign, rules and save seams at a7ac3d6, and proposed a staged co-op test with reuse, refusal and resume criteria.
 
 ## Harvest
 <!-- Candidates found along the way. Finalize promotes or drops every unchecked item:
