@@ -20,12 +20,12 @@ Everyone is right-handed. A side is named by whoever uses it:
 **Strike.** The step key held *as the button goes down* picks the side. With none held, looking up chops and looking down stabs, as now.
 
 - **A slash stays as drawn. Chop and stab still follow the look until release.** The side key also steps, so a side left open would change with every sidestep; the look has no such snag. That keeps the trick the owner approved (D-2TVDGNTQUKDEOZSP): striking past a guard raised against the blow shown. **Their call.** The host lands a slash as drawn, and refuses a side that first comes with the release.
-- **A late key counts.** A side key pressed within `side_grace_ms` of the button (`controls.json`, 80 to start) still picks the side. The client holds its word back that long and sends it with the true tick, so the blow lands no later. By 80 ms the own arm is half raised (`client/poses.pmr#turn_of`), so it must glide over, not jump.
+- **A late key counts.** A side key pressed within `side_grace_ms` of the button (`controls.json`, 80 to start) still picks the side. The client holds its word back that long and sends it with the true tick, so the blow lands no later. By 80 ms the own arm is half raised (`client/poses.pmr#turn_of`), so it must glide over, not jump. A blow let go within the grace waits with it, so a quick click keeps its side.
 - Raising the guard drops a drawn blow, as today.
 - Cost: whoever keeps stepping sideways can only slash.
 - A weapon without side blows ignores the side key.
 
-**One throw of the die a blow.** A soldier reads a player's blow at the draw and again at the release (`core/net/fight.pmr#hear`). An unchanged blow is thus answered 58 times in 100, a soldier's 35. So the release asks with the *draw's* tick: the die hangs on tick and pair only (`core/battle/melee.pmr#reads`), so the same foe answers alike, and a foe turned to since gets its first throw. A new throw comes only when the blow was held longer than `guard_hold_ms`, when the foe's guard has come down, or when chop became stab or the reverse. The host knows both: it keeps the tick of the press (`Seat.press`) and the way drawn (`World.swing`).
+**One throw of the die a blow.** A soldier reads a player's blow at the draw and again at the release (`core/net/fight.pmr#hear`). An unchanged blow is thus answered 58 times in 100, a soldier's 35. So both throws ask with `Seat.press`; today the first asks with the tick the host heard it. The die hangs on tick and pair only (`core/battle/melee.pmr#reads`), so the same foe answers alike, and a foe turned to since gets its first throw. A new throw comes only when the blow was held longer than `guard_hold_ms`, when the foe's guard has come down, or when chop became stab or the reverse. The host knows both: it keeps the tick of the press (`Seat.press`) and the way drawn (`World.swing`).
 
 **Guard.** It follows the player while held, as they settled. A side key guards that side, else the look decides. So whoever sidesteps guards only that side, and a chop or stab gets through. Holding the key ¼ s also moves a swordsman 0.7 m (arithmetic). **Their call**; else side keys only turn the guard.
 
@@ -43,13 +43,13 @@ They guard with the weapon in the same four ways: high, level above the brow, ot
 
 **Rule.** The guard stops a whole blow, but covers 60° in front instead of 120°, so in a line foes to either side get through. *Trial*, one side without shields: its fallen are ×1.20 of the other's after 20 s, ×1.34 after 60 s. With 90° ×1.08, with a quarter of each blow leaking ×1.13, with no guard ×1.48. "Stopped" keeps meaning stopped. Against it: nobody can *see* the width. **Their call.**
 
-**First, the avatar must face the foe.** The camera stands 0.63 m to its right (0.70 closest) and the avatar faces along it. A swordsman strikes from 1.1 m at most, so one under the crosshair stands at least 35° aside (39° closest; a spearman at 1.7 m, 22°). A shield reaches 60° to each side; the narrow guard only 30°. So, before the guard narrows:
-- **While a guard is up the avatar turns to the foe at the crosshair:** the standing foe within 3 m nearest the crosshair's line, kept until another is clearly nearer. With none, the camera's way as today.
+**First, the avatar must face the foe.** It helps a shield too, so it is built in step 2. The camera stands 0.63 m to its right (0.70 closest) and the avatar faces along it. A swordsman strikes from 1.1 m at most, so one under the crosshair stands at least 35° aside (39° closest; a spearman at 1.7 m, 22°). A shield reaches 60° to each side; the narrow guard only 30°. So, before the guard narrows:
+- **While a guard is up the avatar turns to the foe at the crosshair:** the nearest foe the crosshair rests on; with none, the standing foe ahead of the avatar and within 3 m that is nearest the crosshair's line. Kept until another is clearly nearer. With no foe at all, the camera's way as today.
 - **The client decides it** (`client/avatar.pmr#face_to`): only it knows the camera, and the host already takes a footman's facing as told. A rider's stays within the torso's turn. No new bytes.
-- **The host judges guard and facing by the same screen.** Today `core/net/fight.pmr#judge_strikes` takes the guard as of the player's screen, but the facing as of the landing tick, a trip earlier. So a guard raised at the last moment counts while still facing the old way. It will take the facing held when it judges, which is when that screen shows the landing. On the host's own machine nothing changes.
+- **The host judges guard, facing and place by the same screen.** Today `core/net/fight.pmr#judge_strikes` takes the guard as of the player's screen, but the avatar's facing and place as of the landing tick: about 0.1 s earlier when playing alone, up to 0.2 s over a link. So a guard raised at the last moment counts while still facing the old way, and a sidestep in that time (up to 0.58 m, 28° at 1.1 m) nearly uses up the narrow guard. It will take the newest facing received and the place the avatar has when it judges. Every client plays through the network code, the host's own too, so this changes solo play as well. Read from the code, not measured.
 - **A shield's guard** turns too: it covers 60° to either side of that foe, not 95° on one and 25° on the other.
 - **First person:** the camera stands in the avatar, so the foe is already ahead, and the view never moves.
-- **Tests:** a foe 1.1 m away under the crosshair is stopped by a 60° guard at the closest and the starting zoom and in first person, and is not when the avatar faces the camera's way. Over a slow link, a guard raised just before the landing by an avatar that faced away stops the blow.
+- **Tests:** a foe 1.1 m away under the crosshair is stopped by a 60° guard at the closest and the starting zoom and in first person, and is not when the avatar faces the camera's way. Over a slow link, a guard raised just before the landing by an avatar that faced away stops the blow, and an avatar that sidesteps with its guard toward the foe is covered.
 
 **What the rules know:** one fact, has a shield or not, on the troop's entry, read through one function beside `core/battle/world.pmr#weapon_of`. Today it is true for all.
 
@@ -79,6 +79,7 @@ They guard with the weapon in the same four ways: high, level above the brow, ot
 **company-brains** is the owner's own finished branch; they decide when it merges. It overlaps in:
 - the rules, how soldiers read blows and hold guards (`melee.pmr`, `sim.pmr`), and the judge (`fight.pmr`);
 - a guard lock: a player cannot raise the guard until a released blow lands, which 450 ms makes longer;
+- its `defend_threat`, which lets a threat expire by the tick our die would take: there the die's tick must be passed on its own;
 - its `guard_commit_ms` (300), which may not be below the wind-up: at 450 ms the game will not start until it is raised;
 - protocol and save 11, which main has taken since. soldier-record wants a save number too; whoever merges later takes the next.
 
@@ -89,12 +90,12 @@ They guard with the weapon in the same four ways: high, level above the brow, ot
 After s-elbows. Each merges alone and passes `mise run check`.
 
 1. **Rules.** Take main as it is then and rerun the trial fights. Then side ways in the format, the even draw, a slash fixed at the press, one throw. The game keeps two ways. Tests: a slash ignores the release's way, a chop does not; the same foe answers alike at draw and release, and anew after a long hold or a change. Hash renewed.
-2. **Controls.** Side key, grace, the switch between keys and mouse. No effect yet. Test: which way a key, a late key and a look give.
+2. **Controls and facing.** Side key, grace, the switch between keys and mouse; no effect yet. Test: which way a key, a late key, a quick click and a look give. Then the turn to the foe, and guard, facing and place judged by one screen, with their tests: both help today's two ways, and without them a guard could fail for another reason than the one the owner is to judge.
 3. **Four ways on.** 450 ms; poses and four guards for every rig; places for all four in `results.json`, or loading fails; the F1 card's new words, slashes "with a sword"; a sword for the first seat of the co-op battle, today a spear. Checks: hash, save:resume, smoke, pictures.
 
    **The owner plays here**, before 4 and 5 are built: `mise run run:spar` on main sets them against one swordsman, and neither can fall. The HUD's `practice` level, which F2 reaches in any battle, says of each blow whether it was blocked or went through, and why one reached them. If four ways cannot be read, the rest changes.
 4. **Stopped blows.** The bit and the spring-back. Test: the bit survives wire and save.
-5. **No shield.** First the turn and the facing, with their tests; then the fact, the width, the bodies, a spar without a shield.
+5. **No shield.** The fact, the width, the bodies, a spar without a shield.
 6. **Close.** Benches, losers deleted, a decision superseding D-PJ3KAXDGXPFP5N3U and amending D-2TVD.
 
 ## Alternatives considered

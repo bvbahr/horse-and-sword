@@ -13,6 +13,8 @@ success_criteria:
   - A slash that is stopped is drawn stopping at the guard, and one struck in the ranks does not pass through the comrade beside
   - check, net:hash (renewed), save:resume and smoke pass on the merged result, and the tick stays within its budget at 5,000 soldiers
   - 'Feel (owner): in the playtest they can read and stop blows from all four ways, or say what to change'
+awaiting: owner
+awaiting_since: 2026-12-22
 ---
 
 # slice/s-four-aims
@@ -35,14 +37,15 @@ Out: a side blow for the spear (the owner: no); a slash that hits two foes; blow
 - From behind, the player's own figure hides a foe's low blow (B-5QZSLGYWTIX552OL).
 
 ## Next
-1. Verify that the review's findings are worked in, only those (/scratch/agent2/horse-and-sword/U-WHTJLQCFA5OJYVJM/review/review.md); then record the review on the sheet.
-2. Put the sheet on the shelf for the owner; it waits, unpublished, at /scratch/agent2/horse-and-sword/U-WHTJLQCFA5OJYVJM/sheet/four-aims.ask.json with its pictures beside it. Five questions: picking the side, changing a drawn blow, stepping while guarding, no shield, the slash in the ranks.
-3. Write their answers into DESIGN.md, then build in its order, once s-elbows is merged: first take main as it is then and rerun the trial fights, since the owner may have merged company-brains.
-4. The owner plays after step 3, with `mise run run:spar` on main and the HUD's `practice` level, before steps 4 and 5 are built.
+Hold: The owner answers the five questions on drive-calls/2026-12-22f-four-aims/four-aims.ask.json
+
+1. The owner answers the sheet on the shelf, drive-calls/2026-12-22f-four-aims/four-aims.ask.json. Five questions: picking the side, changing a drawn blow, stepping while guarding, no shield, the slash in the ranks.
+2. Write their answers into DESIGN.md, then build in its order, once s-elbows is merged: first take main as it is then and rerun the trial fights, since the owner may have merged company-brains.
+3. The owner plays after step 3 of the design, with `mise run run:spar` on main and the HUD's `practice` level, before steps 4 and 5 are built.
 
 ## Evidence
 <!-- Proof against success_criteria: test runs, commits, measurements. -->
-- The design on paper: DESIGN.md (2026-12-22). An independent review found 18 points, 2 of them high; all are worked in, not yet verified. The owner has not answered its questions, so its criterion stays open. No game code has changed.
+- The design on paper: DESIGN.md (2026-12-22). An independent review found 18 points, 2 of them high, and its second look found them settled and named five more, one medium; those are worked in, in its words, and it has not looked again. The review stands beside the sheet. The owner has not answered its questions, so its criterion stays open. No game code has changed.
 - Headless trials on a patched copy of the rules, seeds 20261220 to 20261222, no players; scripts and logs in /scratch/agent2/horse-and-sword/U-WHTJLQCFA5OJYVJM/study/trial. The two cases the elbows study also ran give its numbers exactly.
   - Fallen of 5,000 in 600 ticks (20 s), mean: today 1,839; four ways at 300 ms 1,927; at 450 ms 1,761; at 600 ms 1,667. Co-op battle over 3,600 ticks: 3,211 today, 2,977 at 450 ms.
   - The sword's ways with today's `pick`: high 36 %, left 28 %, right 18 %, low 18 %; drawn among the open ones: 25 % each.
@@ -66,5 +69,5 @@ Out: a side blow for the spear (the owner: no); a slash that hits two foes; blow
 - [ ] learning: a soldier that strikes at the first open aim prefers it twofold once there are four; draw among the open ones
 - [ ] learning: the camera stands to the avatar's right, so a foe under the crosshair within a sword's reach is 35 to 39° aside of the avatar's facing; an arc narrower than that misses the foe aimed at
 - [ ] learning: a blow read at the draw and again at the release is answered 58 times in 100 at a chance of 35; asking with the draw's tick again gives the same answer
-- [ ] backlog: the host takes an avatar's guard as of its player's screen but its facing as of the landing tick (core/net/fight.pmr#judge_strikes), so over a network a guard raised at the last moment may still face the old way, today too; read from the code, not played (fixed by step 5 of DESIGN.md, or before it)
+- [ ] backlog: the host takes an avatar's guard as of its player's screen but its facing and place as of the landing tick (core/net/fight.pmr#judge_strikes), so in every game, more over a network, a guard raised at the last moment may still face the old way; read from the code, not played (fixed by step 2 of DESIGN.md, or before it)
 - [ ] backlog: a foe's stab and low guard cannot be read from behind the own figure; four ways make it matter more (belongs to B-5QZSLGYWTIX552OL)
