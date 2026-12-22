@@ -8,7 +8,7 @@ Three things decide what a soldier looks like, and each has its own job:
 
 | Decides | What it sets | Who shares it |
 |---|---|---|
-| Troop type | weapon, armour, the shape of the head seen from behind (cloth or pointed steel), the round shield and how much of the side's colour shows | everyone of the type |
+| Troop type | weapon, armour, whether the head is steel, the round shield and how much of the side's colour shows | everyone of the type |
 | Means: what the person could afford to come in | for a levy: undyed tunic, felt cap and short cape, or dyed tunic, bare head, long cloak with a brooch and a striped shield. For a retainer: nothing, their lord armed them all alike | those of the same means |
 | Person | face, hair, how light or dark all their colours are | nobody |
 
