@@ -1,152 +1,2015 @@
-// The AI side: a commander that orders the formations no player orders, with the same orders a player gives, under
-// the rule a player's are given by. Its doctrine, which is content, says when a formation engages, when the side holds
-// its line or advances, and when its reserves go in; this is only how it reads the field to apply that.
+// The tactical side commander (Layer 3): orders every formation no player commands through the same
+// `orders::Order` channel a player uses, under the same `session::may_order` rule.
 //
-// It decides every few ticks, never every tick, so it costs a host little, and it reads only the world and its own
-// state, in formation order, so every machine that runs it from the same world decides alike, whatever the threads.
+// Runs on a slow per-side cadence (`doctrine.decide_ticks`, ~1 Hz), serially before `sim::step`, and reads
+// ONLY authoritative persisted `World` state (live agent positions/health for occupied OBBs, formation anchor/
+// order/posture/focus/contact/ownership fields) plus its own persisted `Commander` state. It never reads
+// non-persisted Layer 2 telemetry (`w.company_snaps`, `front_contact`, `scatter_share`), and performs zero
+// per-tick heap allocations (all scratch is preallocated in `Commander.make`).
+import "std/math32"
 import "../bytes"
 import "./content"
+import "./geometry"
 import "./orders"
+import "./trig"
 import "./world"
 
+// Tactical role resolved from `CompanyProfile.manoeuvre` and `Group.reserve`.
+pub enum Role { Line, WingCavalry, ReserveInfantry, ReserveCavalry }
+
+// Current tactical assignment held by an AI-commanded formation across decision ticks.
+pub enum Task {
+    None,
+    HoldLine,
+    AdvanceLine,
+    EngageSector,
+    ReserveHold,
+    ReserveReinforce,
+    ScreenFlank,
+    FlankStage,
+    FlankStrike,
+}
+
+// Active route leg while executing `Task.FlankStage`.
+pub enum FlankLeg { ClearWing, PassWing }
+
+// Persisted per-formation tactical plan. Transient mission fields are cleared on death or actual seat ownership
+// handoff (`on_seat_handoff`), while `committed` remains latched once a reserve enters the fight.
+pub struct FormationPlan {
+    pub committed:    bool,
+    pub task:         Task,
+    pub leg:          FlankLeg,
+    pub target_enemy: int,
+    pub support_ally: int,
+    pub wing:         int,   // -1 (left/north wing), 0 (none), +1 (right/south wing)
+    pub has_stage:    bool,
+    pub stage_x:      f32,
+    pub stage_y:      f32,
+    pub hold_ticks:   int,
+    pub stall_ticks:  int,
+    pub has_progress: bool,
+    pub progress_x:   f32,
+    pub progress_y:   f32,
+}
+
+fn FormationPlan.initial() -> FormationPlan {
+    return FormationPlan(
+        committed    = false,
+        task         = Task.None,
+        leg          = FlankLeg.ClearWing,
+        target_enemy = -1,
+        support_ally = -1,
+        wing         = 0,
+        has_stage    = false,
+        stage_x      = 0.0,
+        stage_y      = 0.0,
+        hold_ticks   = 0,
+        stall_ticks  = 0,
+        has_progress = false,
+        progress_x   = 0.0,
+        progress_y   = 0.0,
+    )
+}
+
+fn clear_transient_plan(plan: *mut FormationPlan) {
+    set plan.task         = Task.None
+    set plan.leg          = FlankLeg.ClearWing
+    set plan.target_enemy = -1
+    set plan.support_ally = -1
+    set plan.wing         = 0
+    set plan.has_stage    = false
+    set plan.stage_x      = 0.0
+    set plan.stage_y      = 0.0
+    set plan.hold_ticks   = 0
+    set plan.stall_ticks  = 0
+    set plan.has_progress = false
+    set plan.progress_x   = 0.0
+    set plan.progress_y   = 0.0
+}
+
+// Local 2D battle frame computed for one side on its decision tick.
+struct BattleFrame {
+    mid_x:   f32,
+    mid_y:   f32,
+    fwd_x:   f32,
+    fwd_y:   f32,
+    right_x: f32,
+    right_y: f32,
+}
+
+struct WorldPoint {
+    x: f32,
+    y: f32,
+}
+
+struct FlankRoute {
+    feasible:  bool,
+    start_leg: FlankLeg,
+    stage_x:   f32,
+    stage_y:   f32,
+}
+
 pub struct Commander {
-    doctrines:   Array[?content::Doctrine],   // per side, none where the AI commands no one
-    reserve:     Array[bool],                 // per formation: held back until committed
-    committed:   Array[bool],                 // per formation: a reserve that has gone in, and stays in
-    line_start:  Array[int],                  // per side, the agents its line, all but the reserves, began with
-    pub decided: Array[orders::Order],        // room for an order per formation, of which `decide` fills the first
+    doctrines:      Array[?content::Doctrine],   // per side, none where the AI commands no one
+    pub roles:      Array[Role],                 // per formation, derived from resolved manoeuvre + reserve
+    reserve:        Array[bool],                 // per formation: held back until committed
+    line_start:     Array[int],                  // per side: initial agents in non-reserve formations
+    foot_half_w:    Array[f32],                  // per formation: canonical half-width + unit radius
+    foot_depth:     Array[f32],                  // per formation: canonical depth + unit radius
+    pub side_fwd_x: Array[f32],                  // persisted per side: stable unit forward axis X
+    pub side_fwd_y: Array[f32],                  // persisted per side: stable unit forward axis Y
+    pub plans:      Array[FormationPlan],        // persisted per formation tactical plan
+    pub decided:    Array[orders::Order],        // preallocated output buffer, filled by `decide`
+
+    // Preallocated per-decision scratch (never persisted; overwritten whenever any side is due).
+    snap_alive:           Array[int],
+    snap_radius:          Array[f32],
+    target_boxes:         Array[geometry::OccupiedBox],
+    body_boxes:           Array[geometry::OccupiedBox],
+    clear_cache:          Array[f32],
+    along_lo:             Array[f32],
+    along_hi:             Array[f32],
+    across_lo:            Array[f32],
+    across_hi:            Array[f32],
+    anchor_along:         Array[f32],
+    anchor_across:        Array[f32],
+    nearest_enemy:        Array[int],
+    nearest_clear:        Array[f32],
+    local_ratio:          Array[f32],
+    distress:             Array[f32],
+    stalled_this_tick:    Array[bool],
+    assigned:             Array[bool],
+    claimed_screen:       Array[bool],
+    claimed_reinforce:    Array[bool],
+    enemy_assigned_count: Array[int],
+    prev_tasks:           Array[Task],
+    prev_legs:            Array[FlankLeg],
+    prev_targets:         Array[int],
+    adv_indices:          Array[int],
+    enemy_indices:        Array[int],
+    paired_enemy:         Array[int],
+    threat_indices:       Array[int],
+    threat_wings:         Array[int],
+    threat_allies:        Array[int],
+    threat_dists:         Array[f32],
+    has_desired:          Array[bool],
+    desired_aims:         Array[orders::Aim],
+    hold_on_arrive:       Array[bool],
+    bypass_deadband:      Array[bool],
+}
+
+fn role_for(manoeuvre: content::Manoeuvre, is_reserve: bool) -> Role {
+    return if manoeuvre == content::Manoeuvre.Squadron {
+        if is_reserve then Role.ReserveCavalry else Role.WingCavalry
+    } else {
+        if is_reserve then Role.ReserveInfantry else Role.Line
+    }
 }
 
 // The commander of the battle `battle` spawned as `w`, before its first tick. It reads the doctrines from `battle`,
 // which must outlive it.
 pub fn Commander.make(allocator: *mut mem::Allocator, battle: *content::Content, w: *world::World) -> Commander {
-    let groups = battle.scenario.groups
-    let mut line_start = Array[int].with_len(mut allocator, battle.scenario.sides)
-    for group in groups {
+    let groups     = battle.scenario.groups
+    let side_count = battle.scenario.sides
+    let form_count = w.formations.len()
+
+    let mut line_start  = Array[int].with_len(mut allocator, side_count)
+    let mut roles       = Array[Role].with_len(mut allocator, form_count)
+    let mut reserve     = Array[bool].with_len(mut allocator, form_count)
+    let mut foot_half_w = Array[f32].with_len(mut allocator, form_count)
+    let mut foot_depth  = Array[f32].with_len(mut allocator, form_count)
+    let mut plans       = Array[FormationPlan].with_len(mut allocator, form_count)
+
+    for index, group in groups {
+        let profile            = &battle.companies[group.company]
+        let shape              = &battle.shapes[group.shape]
+        let unit               = &battle.units[group.kind]
+        let cols               = min(shape.columns, max(group.count, 1))
+        let ranks              = (max(group.count, 1) + cols - 1) / cols
+        set roles[index]       = role_for(profile.manoeuvre, group.reserve)
+        set reserve[index]     = group.reserve
+        set foot_half_w[index] = 0.5 * f32(cols - 1) * shape.spacing + unit.radius
+        set foot_depth[index]  = f32(ranks - 1) * shape.rank_spacing + unit.radius
+        set plans[index]       = FormationPlan.initial()
         if not group.reserve {
             set line_start[group.side] += group.count
         }
     }
+
+    // Deterministic unit initial forward axis per side.
+    let mut side_fwd_x = Array[f32].with_len(mut allocator, side_count)
+    let mut side_fwd_y = Array[f32].with_len(mut allocator, side_count)
+    for side_idx in 0..side_count {
+        let sums = {
+            let mut ally_sum_x: f32  = 0.0
+            let mut ally_sum_y: f32  = 0.0
+            let mut ally_weight: f32 = 0.0
+            let mut foe_sum_x: f32   = 0.0
+            let mut foe_sum_y: f32   = 0.0
+            let mut foe_weight: f32  = 0.0
+            let mut dir_sum_x: f32   = 0.0
+            let mut dir_sum_y: f32   = 0.0
+            let mut has_first        = false
+            let mut first_dir_x: f32 = 1.0
+            let mut first_dir_y: f32 = 0.0
+
+            for group in groups {
+                let weight = f32(max(group.count, 1))
+                if group.side == side_idx {
+                    let gdir_x = trig::cosine(group.heading)
+                    let gdir_y = trig::sine(group.heading)
+                    set ally_sum_x  += group.x * weight
+                    set ally_sum_y  += group.y * weight
+                    set ally_weight += weight
+                    set dir_sum_x   += gdir_x * weight
+                    set dir_sum_y   += gdir_y * weight
+                    if not has_first {
+                        set has_first   = true
+                        set first_dir_x = gdir_x
+                        set first_dir_y = gdir_y
+                    }
+                } else {
+                    set foe_sum_x  += group.x * weight
+                    set foe_sum_y  += group.y * weight
+                    set foe_weight += weight
+                }
+            }
+            struct(
+                ally_sum_x  = ally_sum_x,
+                ally_sum_y  = ally_sum_y,
+                ally_weight = ally_weight,
+                foe_sum_x   = foe_sum_x,
+                foe_sum_y   = foe_sum_y,
+                foe_weight  = foe_weight,
+                dir_sum_x   = dir_sum_x,
+                dir_sum_y   = dir_sum_y,
+                has_first   = has_first,
+                first_dir_x = first_dir_x,
+                first_dir_y = first_dir_y,
+            )
+        }
+        let mut fwd_x: f32 = 1.0
+        let mut fwd_y: f32 = 0.0
+        let mut resolved   = false
+        if sums.ally_weight > 0.0 and sums.foe_weight > 0.0 {
+            let sep_x   = sums.foe_sum_x / sums.foe_weight - sums.ally_sum_x / sums.ally_weight
+            let sep_y   = sums.foe_sum_y / sums.foe_weight - sums.ally_sum_y / sums.ally_weight
+            let sep_len = sqrt(sep_x * sep_x + sep_y * sep_y)
+            if sep_len >= 1.0 {
+                set fwd_x    = sep_x / sep_len
+                set fwd_y    = sep_y / sep_len
+                set resolved = true
+            }
+        }
+        if not resolved {
+            let dir_len = sqrt(sums.dir_sum_x * sums.dir_sum_x + sums.dir_sum_y * sums.dir_sum_y)
+            if dir_len >= 0.01 {
+                set fwd_x = sums.dir_sum_x / dir_len
+                set fwd_y = sums.dir_sum_y / dir_len
+            } else if sums.has_first {
+                set fwd_x = sums.first_dir_x
+                set fwd_y = sums.first_dir_y
+            }
+        }
+        set side_fwd_x[side_idx] = fwd_x
+        set side_fwd_y[side_idx] = fwd_y
+    }
+
     return Commander(
-        doctrines  = battle.scenario.doctrines,
-        reserve    = groups.iter().map_into_array(mut allocator, { group => group.reserve }),
-        committed  = Array[bool].with_len(mut allocator, w.formations.len()),
-        line_start = line_start,
-        decided    = Array[orders::Order].with_len(mut allocator, w.formations.len()),
+        doctrines            = battle.scenario.doctrines,
+        roles                = roles,
+        reserve              = reserve,
+        line_start           = line_start,
+        foot_half_w          = foot_half_w,
+        foot_depth           = foot_depth,
+        side_fwd_x           = side_fwd_x,
+        side_fwd_y           = side_fwd_y,
+        plans                = plans,
+        decided              = Array[orders::Order].with_len(mut allocator, form_count),
+        snap_alive           = Array[int].with_len(mut allocator, form_count),
+        snap_radius          = Array[f32].with_len(mut allocator, form_count),
+        target_boxes         = Array[geometry::OccupiedBox].with_len(mut allocator, form_count),
+        body_boxes           = Array[geometry::OccupiedBox].with_len(mut allocator, form_count),
+        clear_cache          = Array[f32].with_len(mut allocator, form_count * form_count),
+        along_lo             = Array[f32].with_len(mut allocator, form_count),
+        along_hi             = Array[f32].with_len(mut allocator, form_count),
+        across_lo            = Array[f32].with_len(mut allocator, form_count),
+        across_hi            = Array[f32].with_len(mut allocator, form_count),
+        anchor_along         = Array[f32].with_len(mut allocator, form_count),
+        anchor_across        = Array[f32].with_len(mut allocator, form_count),
+        nearest_enemy        = Array[int].with_len(mut allocator, form_count),
+        nearest_clear        = Array[f32].with_len(mut allocator, form_count),
+        local_ratio          = Array[f32].with_len(mut allocator, form_count),
+        distress             = Array[f32].with_len(mut allocator, form_count),
+        stalled_this_tick    = Array[bool].with_len(mut allocator, form_count),
+        assigned             = Array[bool].with_len(mut allocator, form_count),
+        claimed_screen       = Array[bool].with_len(mut allocator, form_count),
+        claimed_reinforce    = Array[bool].with_len(mut allocator, form_count),
+        enemy_assigned_count = Array[int].with_len(mut allocator, form_count),
+        prev_tasks           = Array[Task].with_len(mut allocator, form_count),
+        prev_legs            = Array[FlankLeg].with_len(mut allocator, form_count),
+        prev_targets         = Array[int].with_len(mut allocator, form_count),
+        adv_indices          = Array[int].with_len(mut allocator, form_count),
+        enemy_indices        = Array[int].with_len(mut allocator, form_count),
+        paired_enemy         = Array[int].with_len(mut allocator, form_count),
+        threat_indices       = Array[int].with_len(mut allocator, form_count),
+        threat_wings         = Array[int].with_len(mut allocator, form_count),
+        threat_allies        = Array[int].with_len(mut allocator, form_count),
+        threat_dists         = Array[f32].with_len(mut allocator, form_count),
+        has_desired          = Array[bool].with_len(mut allocator, form_count),
+        desired_aims         = Array[orders::Aim].with_len(mut allocator, form_count),
+        hold_on_arrive       = Array[bool].with_len(mut allocator, form_count),
+        bypass_deadband      = Array[bool].with_len(mut allocator, form_count),
     )
+}
+
+// Clears transient tactical task state for every formation of `seat` whose `commander` is actually changing to
+// `new_commander`. Called right before `session::hand_over_seat` so idempotent calls leave state intact, while
+// `AI <-> Player` transitions (even within a single decision interval) drop stale AI waypoints and timers without
+// erasing `committed` or overwriting the formation's last order.
+pub fn on_seat_handoff(commander: *mut Commander, w: *world::World, seat: int, new_commander: int) {
+    for index, formation in &w.formations {
+        if formation.seat == seat and formation.commander != new_commander {
+            clear_transient_plan(&mut commander.plans[index])
+        }
+    }
+}
+
+// Effective combat power of formation `form_idx` (hook for future morale / routing scaling).
+fn formation_power(commander: *Commander, form_idx: int) -> f32 {
+    return f32(commander.snap_alive[form_idx])
+}
+
+fn hypot2(delta_x: f32, delta_y: f32) -> f32 {
+    return sqrt(delta_x * delta_x + delta_y * delta_y)
+}
+
+fn anchor_dist(w: *world::World, form_idx: int, target_x: f32, target_y: f32) -> f32 {
+    return hypot2(w.formations[form_idx].x - target_x, w.formations[form_idx].y - target_y)
+}
+
+fn edge_margin_eff(w: *world::World, doctrine: *content::Doctrine) -> f32 {
+    return min(doctrine.edge_margin_m, 0.25 * min(w.width, w.height))
+}
+
+fn clamp_anchor(w: *world::World, margin: f32, world_x: f32, world_y: f32) -> WorldPoint {
+    let min_x = min(margin, 0.5 * w.width)
+    let max_x = max(w.width - margin, min_x)
+    let min_y = min(margin, 0.5 * w.height)
+    let max_y = max(w.height - margin, min_y)
+    return WorldPoint(x = clamp(world_x, min_x, max_x), y = clamp(world_y, min_y, max_y))
+}
+
+fn frame_to_world(frame: *BattleFrame, along: f32, across: f32) -> WorldPoint {
+    return WorldPoint(
+        x = frame.mid_x + frame.fwd_x * along + frame.right_x * across,
+        y = frame.mid_y + frame.fwd_y * along + frame.right_y * across,
+    )
+}
+
+fn clear_between(commander: *Commander, first: int, second: int) -> f32 {
+    return commander.clear_cache[first * commander.plans.len() + second]
+}
+
+fn is_cavalry_role(role: Role) -> bool {
+    return role == Role.WingCavalry or role == Role.ReserveCavalry
+}
+
+// Builds save-safe per-formation alive counts, occupied-body OBBs (`target_boxes` over all live agents; `body_boxes`
+// over live AI soldiers falling back to `target_box` for player-only formations), wheel radii, and symmetric opposing
+// frontage clearances directly from persisted `World` fields.
+fn build_tactical_snaps(commander: *mut Commander, w: *world::World) {
+    let form_count = w.formations.len()
+    for form_idx in 0..form_count {
+        let form         = &w.formations[form_idx]
+        let origin_x     = form.x
+        let origin_y     = form.y
+        let dir_x        = form.dir_x
+        let dir_y        = form.dir_y
+        let first_agent  = form.first_agent
+        let member_count = form.member_count
+
+        let mut target_box  = geometry::OccupiedBox.empty(origin_x, origin_y, dir_x, dir_y)
+        let mut body_box    = geometry::OccupiedBox.empty(origin_x, origin_y, dir_x, dir_y)
+        let mut alive_cnt   = 0
+        let mut ai_cnt      = 0
+        let mut sum_tx: f32 = 0.0
+        let mut sum_ty: f32 = 0.0
+        let mut sum_bx: f32 = 0.0
+        let mut sum_by: f32 = 0.0
+        let mut max_r2: f32 = 1.0
+
+        for agent in first_agent..(first_agent + member_count) {
+            if w.health[agent] <= 0.0 {
+                continue
+            }
+            let rel_x = w.x[agent] - origin_x
+            let rel_y = w.y[agent] - origin_y
+            let dist2 = rel_x * rel_x + rel_y * rel_y
+            if dist2 > max_r2 {
+                set max_r2 = dist2
+            }
+            let along  = rel_x * dir_x + rel_y * dir_y
+            let across = -rel_x * dir_y + rel_y * dir_x
+
+            set alive_cnt += 1
+            set sum_tx    += w.x[agent]
+            set sum_ty    += w.y[agent]
+            if not target_box.has_body {
+                set target_box.min_along  = along
+                set target_box.max_along  = along
+                set target_box.min_across = across
+                set target_box.max_across = across
+                set target_box.has_body   = true
+            } else {
+                set target_box.min_along  = min(target_box.min_along, along)
+                set target_box.max_along  = max(target_box.max_along, along)
+                set target_box.min_across = min(target_box.min_across, across)
+                set target_box.max_across = max(target_box.max_across, across)
+            }
+
+            if w.player[agent] < 0 {
+                set ai_cnt += 1
+                set sum_bx += w.x[agent]
+                set sum_by += w.y[agent]
+                if not body_box.has_body {
+                    set body_box.min_along  = along
+                    set body_box.max_along  = along
+                    set body_box.min_across = across
+                    set body_box.max_across = across
+                    set body_box.has_body   = true
+                } else {
+                    set body_box.min_along  = min(body_box.min_along, along)
+                    set body_box.max_along  = max(body_box.max_along, along)
+                    set body_box.min_across = min(body_box.min_across, across)
+                    set body_box.max_across = max(body_box.max_across, across)
+                }
+            }
+        }
+
+        if alive_cnt > 0 {
+            let inv_alive         = 1.0 / f32(alive_cnt)
+            set target_box.body_x = sum_tx * inv_alive
+            set target_box.body_y = sum_ty * inv_alive
+        }
+        if ai_cnt > 0 {
+            let inv_ai          = 1.0 / f32(ai_cnt)
+            set body_box.body_x = sum_bx * inv_ai
+            set body_box.body_y = sum_by * inv_ai
+        } else {
+            set body_box = target_box
+        }
+
+        set commander.snap_alive[form_idx]   = alive_cnt
+        set commander.snap_radius[form_idx]  = sqrt(max_r2)
+        set commander.target_boxes[form_idx] = target_box
+        set commander.body_boxes[form_idx]   = body_box
+    }
+
+    // Symmetric opposing frontage clearance cache (uses `target_boxes` so lone surviving players are targeted accurately).
+    for first in 0..form_count {
+        set commander.clear_cache[first * form_count + first] = 0.0
+        if commander.snap_alive[first] == 0 {
+            continue
+        }
+        let first_side = w.formations[first].side
+        for second in (first + 1)..form_count {
+            if commander.snap_alive[second] == 0 or w.formations[second].side == first_side {
+                continue
+            }
+            let clearance = geometry::frontage_clearance(&commander.target_boxes[first], &commander.target_boxes[second])
+            set commander.clear_cache[first * form_count + second] = clearance
+            set commander.clear_cache[second * form_count + first] = clearance
+        }
+    }
+
+    // Nearest live enemy per live formation (tie-break: body centroid distance, then lowest index).
+    for form_idx in 0..form_count {
+        set commander.nearest_enemy[form_idx] = -1
+        set commander.nearest_clear[form_idx] = 0.0
+        if commander.snap_alive[form_idx] == 0 {
+            continue
+        }
+        let my_side = w.formations[form_idx].side
+        let mut best_idx         = -1
+        let mut best_clear: f32  = 0.0
+        let mut best_center: f32 = 0.0
+        for other in 0..form_count {
+            if commander.snap_alive[other] == 0 or w.formations[other].side == my_side {
+                continue
+            }
+            let clearance = clear_between(commander, form_idx, other)
+            let center    = geometry::body_distance(&commander.target_boxes[form_idx], &commander.target_boxes[other])
+            if best_idx < 0 or clearance < best_clear or (clearance == best_clear and center < best_center) {
+                set best_idx    = other
+                set best_clear  = clearance
+                set best_center = center
+            }
+        }
+        set commander.nearest_enemy[form_idx] = best_idx
+        set commander.nearest_clear[form_idx] = best_clear
+    }
+}
+
+// Updates `side_fwd` for `side_idx` with bounded angular rate and anti-180-degree melee flip protection, then
+// projects every live formation's `body_box` and anchor into the resulting `BattleFrame`.
+fn build_battle_frame(commander: *mut Commander, w: *world::World, side_idx: int, doctrine: *content::Doctrine, engaged_line_share: f32) -> BattleFrame {
+    let form_count = w.formations.len()
+    let sums       = {
+        let mut ally_sum_x: f32  = 0.0
+        let mut ally_sum_y: f32  = 0.0
+        let mut ally_weight: f32 = 0.0
+        let mut foe_sum_x: f32   = 0.0
+        let mut foe_sum_y: f32   = 0.0
+        let mut foe_weight: f32  = 0.0
+
+        for form_idx in 0..form_count {
+            if commander.snap_alive[form_idx] == 0 {
+                continue
+            }
+            let power = formation_power(commander, form_idx)
+            let box   = &commander.body_boxes[form_idx]
+            if w.formations[form_idx].side == side_idx {
+                set ally_sum_x  += box.body_x * power
+                set ally_sum_y  += box.body_y * power
+                set ally_weight += power
+            } else {
+                set foe_sum_x  += box.body_x * power
+                set foe_sum_y  += box.body_y * power
+                set foe_weight += power
+            }
+        }
+        struct(
+            ally_sum_x  = ally_sum_x,
+            ally_sum_y  = ally_sum_y,
+            ally_weight = ally_weight,
+            foe_sum_x   = foe_sum_x,
+            foe_sum_y   = foe_sum_y,
+            foe_weight  = foe_weight,
+        )
+    }
+    let ally_cx   = if sums.ally_weight > 0.0 then sums.ally_sum_x / sums.ally_weight else 0.5 * w.width
+    let ally_cy   = if sums.ally_weight > 0.0 then sums.ally_sum_y / sums.ally_weight else 0.5 * w.height
+    let foe_cx    = if sums.foe_weight  > 0.0 then sums.foe_sum_x / sums.foe_weight   else ally_cx
+    let foe_cy    = if sums.foe_weight  > 0.0 then sums.foe_sum_y / sums.foe_weight   else ally_cy
+    let centroids = struct(
+        has_ally = sums.ally_weight > 0.0,
+        has_foe  = sums.foe_weight > 0.0,
+        ally_cx  = ally_cx,
+        ally_cy  = ally_cy,
+        foe_cx   = foe_cx,
+        foe_cy   = foe_cy,
+    )
+
+    if centroids.has_ally and centroids.has_foe {
+        let raw_x   = centroids.foe_cx - centroids.ally_cx
+        let raw_y   = centroids.foe_cy - centroids.ally_cy
+        let raw_len = sqrt(raw_x * raw_x + raw_y * raw_y)
+        if raw_len >= doctrine.axis_min_sep_m {
+            let cand_x = raw_x / raw_len
+            let cand_y = raw_y / raw_len
+            let cur_x  = commander.side_fwd_x[side_idx]
+            let cur_y  = commander.side_fwd_y[side_idx]
+            let align  = cand_x * cur_x + cand_y * cur_y
+            if align >= 0.0 or engaged_line_share == 0.0 {
+                let cur_ang  = trig::arctan2(cur_y, cur_x)
+                let cand_ang = trig::arctan2(cand_y, cand_x)
+                let diff     = math32::wrap_angle(cand_ang - cur_ang)
+                let step_ang = clamp(diff, -doctrine.axis_max_turn_rad, doctrine.axis_max_turn_rad)
+                let next_ang = math32::wrap_angle(cur_ang + step_ang)
+                set commander.side_fwd_x[side_idx] = trig::cosine(next_ang)
+                set commander.side_fwd_y[side_idx] = trig::sine(next_ang)
+            }
+        }
+    }
+
+    let fwd_x   = commander.side_fwd_x[side_idx]
+    let fwd_y   = commander.side_fwd_y[side_idx]
+    let right_x = -fwd_y
+    let right_y = fwd_x
+    let mid_x   = if centroids.has_foe then 0.5 * (centroids.ally_cx + centroids.foe_cx) else centroids.ally_cx
+    let mid_y   = if centroids.has_foe then 0.5 * (centroids.ally_cy + centroids.foe_cy) else centroids.ally_cy
+    let frame   = BattleFrame(mid_x = mid_x, mid_y = mid_y, fwd_x = fwd_x, fwd_y = fwd_y, right_x = right_x, right_y = right_y)
+
+    for form_idx in 0..form_count {
+        if commander.snap_alive[form_idx] == 0 {
+            continue
+        }
+        let along_span = geometry::project_box_rel(&commander.body_boxes[form_idx], mid_x, mid_y, fwd_x, fwd_y)
+        let across_span = geometry::project_box_rel(&commander.body_boxes[form_idx], mid_x, mid_y, right_x, right_y)
+        set commander.along_lo[form_idx]      = along_span.lo
+        set commander.along_hi[form_idx]      = along_span.hi
+        set commander.across_lo[form_idx]     = across_span.lo
+        set commander.across_hi[form_idx]     = across_span.hi
+        let rel_x                             = w.formations[form_idx].x - mid_x
+        let rel_y                             = w.formations[form_idx].y - mid_y
+        set commander.anchor_along[form_idx]  = rel_x * fwd_x + rel_y * fwd_y
+        set commander.anchor_across[form_idx] = rel_x * right_x + rel_y * right_y
+    }
+    return frame
+}
+
+// Computes local force ratios and pure crisis distress for every live formation of `side_idx` (including player-owned
+// formations). Healthy engaged formations have strictly zero distress.
+fn compute_side_distress(commander: *mut Commander, w: *world::World, side_idx: int, doctrine: *content::Doctrine) {
+    let form_count = w.formations.len()
+    for form_idx in 0..form_count {
+        if w.formations[form_idx].side != side_idx or commander.snap_alive[form_idx] == 0 {
+            set commander.local_ratio[form_idx] = 0.0
+            set commander.distress[form_idx]    = 0.0
+            continue
+        }
+        let mut ally_power: f32 = 0.0
+        let mut foe_power: f32  = 0.0
+        for other in 0..form_count {
+            if commander.snap_alive[other] == 0 {
+                continue
+            }
+            if w.formations[other].side == side_idx {
+                let within = if other == form_idx {
+                    true
+                } else {
+                    let bound = doctrine.support_radius_m + commander.snap_radius[form_idx] + commander.snap_radius[other]
+                    geometry::body_distance(&commander.body_boxes[form_idx], &commander.body_boxes[other]) <= bound and
+                        geometry::frontage_clearance(&commander.body_boxes[form_idx], &commander.body_boxes[other]) <= doctrine.support_radius_m
+                }
+                if within {
+                    set ally_power += formation_power(commander, other)
+                }
+            } else if clear_between(commander, form_idx, other) <= doctrine.support_radius_m {
+                set foe_power += formation_power(commander, other)
+            }
+        }
+        let ratio = if foe_power > 0.0 then ally_power / max(foe_power, 1.0) else doctrine.reinforce_ratio + 1.0
+        set commander.local_ratio[form_idx] = ratio
+
+        let confirmed   = w.formations[form_idx].posture == world::Posture.Engaged
+        let in_reach = commander.nearest_enemy[form_idx] >= 0 and commander.nearest_clear[form_idx] <= doctrine.engage_m
+        let alive_ratio = f32(commander.snap_alive[form_idx]) / f32(max(w.formations[form_idx].member_count, 1))
+        let loss_short  = max(0.0, doctrine.reinforce_alive - alive_ratio)
+        let ratio_short = max(0.0, doctrine.reinforce_ratio - ratio)
+        set commander.distress[form_idx] = if (confirmed or in_reach) and (loss_short > 0.0 or ratio_short > 0.0) {
+            loss_short * doctrine.distress_loss_weight + ratio_short * doctrine.distress_ratio_weight
+        } else {
+            0.0
+        }
+    }
+}
+
+// Whether placing a formation of `(half_w, depth)` at anchor `(world_x, world_y)` facing unit `(head_x, head_y)`
+// keeps all four footprint corners strictly inside `[margin, width - margin] x [margin, height - margin]`.
+fn footprint_fits_on_field(w: *world::World, margin: f32, world_x: f32, world_y: f32, head_x: f32, head_y: f32, half_w: f32, depth: f32) -> bool {
+    let min_x = margin
+    let max_x = w.width - margin
+    let min_y = margin
+    let max_y = w.height - margin
+    if min_x > max_x or min_y > max_y {
+        return false
+    }
+    for along_off in [0.0, -depth] {
+        for across_off in [-half_w, half_w] {
+            let corner_x = world_x + head_x * along_off - head_y * across_off
+            let corner_y = world_y + head_y * along_off + head_x * across_off
+            if corner_x < min_x or corner_x > max_x or corner_y < min_y or corner_y > max_y {
+                return false
+            }
+        }
+    }
+    return true
+}
+
+// Whether world segment `(start_x, start_y) -> (end_x, end_y)` clears every live formation except `cav_idx` and
+// `target_enemy` with inflation `half_w + flank_clear_m`.
+fn flank_segment_clear(commander: *Commander, w: *world::World, cav_idx: int, target_enemy: int, start_x: f32, start_y: f32, end_x: f32, end_y: f32, inflate: f32) -> bool {
+    for other in 0..w.formations.len() {
+        if other == cav_idx or other == target_enemy or commander.snap_alive[other] == 0 {
+            continue
+        }
+        if not geometry::segment_clears_box(start_x, start_y, end_x, end_y, &commander.body_boxes[other], inflate) {
+            return false
+        }
+    }
+    return true
+}
+
+// Computes the required corridor lateral coordinate outside all live enemies and non-self allies on `wing`.
+fn flank_corridor_across(commander: *Commander, w: *world::World, cav_idx: int, wing: int, doctrine: *content::Doctrine) -> f32 {
+    let form_count = w.formations.len()
+    let mut has_edge        = false
+    let mut outer_edge: f32 = 0.0
+    for other in 0..form_count {
+        if other == cav_idx or commander.snap_alive[other] == 0 {
+            continue
+        }
+        let edge = if wing < 0 then commander.across_lo[other] else commander.across_hi[other]
+        if not has_edge {
+            set has_edge   = true
+            set outer_edge = edge
+        } else if wing < 0 {
+            set outer_edge = min(outer_edge, edge)
+        } else {
+            set outer_edge = max(outer_edge, edge)
+        }
+    }
+    let pad = commander.foot_half_w[cav_idx] + doctrine.flank_clear_m
+    if not has_edge {
+        return commander.anchor_across[cav_idx] + f32(wing) * pad
+    }
+    return outer_edge + f32(wing) * pad
+}
+
+// Computes the rear `along` edge of friendly non-reserve line formations (or all non-self allies if none).
+fn friendly_line_rear_along(commander: *Commander, w: *world::World, side_idx: int, cav_idx: int) -> f32 {
+    let mut found_line     = false
+    let mut line_rear: f32 = 0.0
+    for other in 0..w.formations.len() {
+        if other == cav_idx or w.formations[other].side != side_idx or commander.snap_alive[other] == 0 {
+            continue
+        }
+        if commander.roles[other] == Role.Line {
+            if not found_line or commander.along_lo[other] < line_rear {
+                set found_line = true
+                set line_rear  = commander.along_lo[other]
+            }
+        }
+    }
+    if found_line {
+        return line_rear
+    }
+    let mut found_any     = false
+    let mut any_rear: f32 = commander.anchor_along[cav_idx]
+    for other in 0..w.formations.len() {
+        if other == cav_idx or w.formations[other].side != side_idx or commander.snap_alive[other] == 0 {
+            continue
+        }
+        if not found_any or commander.along_lo[other] < any_rear {
+            set found_any = true
+            set any_rear  = commander.along_lo[other]
+        }
+    }
+    return any_rear
+}
+
+// Computes the `PassWing` anchor point for `(cav_idx, target_enemy)` on `corridor_across`, verifying full footprint
+// fit on the field. Falls back from `along_hi + flank_depth_m` to flank-level midpoint only if the target hugs the
+// far boundary.
+fn compute_pass_anchor(commander: *Commander, w: *world::World, frame: *BattleFrame, cav_idx: int, target_enemy: int, corridor_across: f32, doctrine: *content::Doctrine) -> ?WorldPoint {
+    let margin     = edge_margin_eff(w, doctrine)
+    let half_w     = commander.foot_half_w[cav_idx]
+    let depth      = commander.foot_depth[cav_idx]
+    let deep_along = commander.along_hi[target_enemy] + doctrine.flank_depth_m
+    let deep_pt    = frame_to_world(frame, deep_along, corridor_across)
+    if footprint_fits_on_field(w, margin, deep_pt.x, deep_pt.y, frame.fwd_x, frame.fwd_y, half_w, depth) {
+        return some(deep_pt)
+    }
+    let flank_along = 0.5 * (commander.along_lo[target_enemy] + commander.along_hi[target_enemy])
+    let flank_pt    = frame_to_world(frame, flank_along, corridor_across)
+    if footprint_fits_on_field(w, margin, flank_pt.x, flank_pt.y, frame.fwd_x, frame.fwd_y, half_w, depth) {
+        return some(flank_pt)
+    }
+    return none
+}
+
+// Evaluates full footprint-aware corridor feasibility for cavalry `cav_idx` around `wing` against `target_enemy`.
+fn evaluate_flank_route(commander: *Commander, w: *world::World, frame: *BattleFrame, side_idx: int, cav_idx: int, target_enemy: int, wing: int, doctrine: *content::Doctrine) -> FlankRoute {
+    let none_route      = FlankRoute(feasible = false, start_leg = FlankLeg.ClearWing, stage_x = 0.0, stage_y = 0.0)
+    let corridor_across = flank_corridor_across(commander, w, cav_idx, wing, doctrine)
+    let pass_pt         = compute_pass_anchor(commander, w, frame, cav_idx, target_enemy, corridor_across, doctrine) orelse return none_route
+
+    let start_x = w.formations[cav_idx].x
+    let start_y = w.formations[cav_idx].y
+    let margin  = edge_margin_eff(w, doctrine)
+    let half_w  = commander.foot_half_w[cav_idx]
+    let depth   = commander.foot_depth[cav_idx]
+    let inflate = half_w + doctrine.flank_clear_m
+
+    // If already out on the corridor wing, skip straight to `PassWing` when the direct segment is clear.
+    let already_clear = f32(wing) * (commander.anchor_across[cav_idx] - corridor_across) >= -doctrine.arrive_tol_m
+    if already_clear and flank_segment_clear(commander, w, cav_idx, target_enemy, start_x, start_y, pass_pt.x, pass_pt.y, inflate) {
+        return FlankRoute(feasible = true, start_leg = FlankLeg.PassWing, stage_x = pass_pt.x, stage_y = pass_pt.y)
+    }
+
+    // Two-leg corridor: first try lateral clear at current `along`, then fall back behind the friendly line rear.
+    let rear_along = min(commander.anchor_along[cav_idx], friendly_line_rear_along(commander, w, side_idx, cav_idx) - doctrine.reinforce_gap_m)
+    let wing_dir_x = f32(wing) * frame.right_x
+    let wing_dir_y = f32(wing) * frame.right_y
+    for clear_along in [commander.anchor_along[cav_idx], rear_along] {
+        let clear_pt  = frame_to_world(frame, clear_along, corridor_across)
+        let fits_wing = footprint_fits_on_field(w, margin, clear_pt.x, clear_pt.y, wing_dir_x, wing_dir_y, half_w, depth)
+        let fits_fwd  = footprint_fits_on_field(w, margin, clear_pt.x, clear_pt.y, frame.fwd_x, frame.fwd_y, half_w, depth)
+        if not (fits_wing and fits_fwd) {
+            continue
+        }
+        if not flank_segment_clear(commander, w, cav_idx, target_enemy, start_x, start_y, clear_pt.x, clear_pt.y, inflate) {
+            continue
+        }
+        if not flank_segment_clear(commander, w, cav_idx, target_enemy, clear_pt.x, clear_pt.y, pass_pt.x, pass_pt.y, inflate) {
+            continue
+        }
+        return FlankRoute(feasible = true, start_leg = FlankLeg.ClearWing, stage_x = clear_pt.x, stage_y = clear_pt.y)
+    }
+    return none_route
+}
+
+// Outermost live enemy on `wing`, preferring `Posture.Engaged` enemies, tie-broken by lowest index.
+fn outer_enemy_on_wing(commander: *Commander, w: *world::World, side_idx: int, wing: int) -> int {
+    for prefer_engaged in [true, false] {
+        let mut best_idx       = -1
+        let mut best_edge: f32 = 0.0
+        for form_idx in 0..w.formations.len() {
+            if w.formations[form_idx].side == side_idx or commander.snap_alive[form_idx] == 0 {
+                continue
+            }
+            if prefer_engaged and w.formations[form_idx].posture != world::Posture.Engaged {
+                continue
+            }
+            let edge = if wing < 0 then commander.across_lo[form_idx] else commander.across_hi[form_idx]
+            if best_idx < 0 or (wing < 0 and edge < best_edge) or (wing > 0 and edge > best_edge) {
+                set best_idx  = form_idx
+                set best_edge = edge
+            }
+        }
+        if best_idx >= 0 {
+            return best_idx
+        }
+    }
+    return -1
+}
+
+// Outermost live friendly formation on `wing` (preferring `Role.Line`, fallback any live ally).
+fn outer_ally_on_wing(commander: *Commander, w: *world::World, side_idx: int, wing: int) -> int {
+    for prefer_line in [true, false] {
+        let mut best_idx       = -1
+        let mut best_edge: f32 = 0.0
+        for form_idx in 0..w.formations.len() {
+            if w.formations[form_idx].side != side_idx or commander.snap_alive[form_idx] == 0 {
+                continue
+            }
+            if prefer_line and commander.roles[form_idx] != Role.Line {
+                continue
+            }
+            let edge = if wing < 0 then commander.across_lo[form_idx] else commander.across_hi[form_idx]
+            if best_idx < 0 or (wing < 0 and edge < best_edge) or (wing > 0 and edge > best_edge) {
+                set best_idx  = form_idx
+                set best_edge = edge
+            }
+        }
+        if best_idx >= 0 {
+            return best_idx
+        }
+    }
+    return -1
+}
+
+// Computes the intercept/engage order for a formation executing `Task.ScreenFlank`.
+fn compute_screen_order(commander: *mut Commander, w: *world::World, frame: *BattleFrame, form_idx: int, doctrine: *content::Doctrine) {
+    let target_enemy = commander.plans[form_idx].target_enemy
+    let wing_ally    = commander.plans[form_idx].support_ally
+    let wing         = commander.plans[form_idx].wing
+    if target_enemy < 0 or commander.snap_alive[target_enemy] == 0 {
+        return
+    }
+    let confirmed = w.formations[form_idx].posture == world::Posture.Engaged
+    if confirmed or clear_between(commander, form_idx, target_enemy) <= doctrine.engage_m {
+        set commander.plans[form_idx].has_stage = false
+        set commander.has_desired[form_idx]     = true
+        set commander.desired_aims[form_idx]    = orders::Aim.Engage(target = target_enemy)
+        set commander.hold_on_arrive[form_idx]  = false
+        return
+    }
+    let ally_idx = if wing_ally >= 0 and commander.snap_alive[wing_ally] > 0 then wing_ally else form_idx
+    let ally_box = &commander.body_boxes[ally_idx]
+    let foe_box  = &commander.body_boxes[target_enemy]
+    let to_x     = foe_box.body_x - ally_box.body_x
+    let to_y     = foe_box.body_y - ally_box.body_y
+    let to_dist  = sqrt(to_x * to_x + to_y * to_y)
+    let dir_x    = if to_dist > 0.01 then to_x / to_dist else f32(wing) * frame.right_x
+    let dir_y    = if to_dist > 0.01 then to_y / to_dist else f32(wing) * frame.right_y
+    let span     = geometry::project_box(ally_box, dir_x, dir_y)
+    let cen_proj = ally_box.body_x * dir_x + ally_box.body_y * dir_y
+    let edge_off = max(span.hi - cen_proj, 0.0)
+    let raw_step = edge_off + doctrine.reinforce_gap_m + commander.foot_half_w[form_idx]
+    let step     = if to_dist > 0.01 then min(raw_step, 0.5 * to_dist) else raw_step
+    let margin   = edge_margin_eff(w, doctrine)
+    let point    = clamp_anchor(w, margin, ally_box.body_x + dir_x * step, ally_box.body_y + dir_y * step)
+
+    set commander.plans[form_idx].has_stage = true
+    set commander.plans[form_idx].stage_x   = point.x
+    set commander.plans[form_idx].stage_y   = point.y
+    set commander.has_desired[form_idx]     = true
+    set commander.desired_aims[form_idx]    = orders::Aim.March(x = point.x, y = point.y)
+    set commander.hold_on_arrive[form_idx]  = true
+}
+
+// Computes the rear-OBB staging or engage order for a reserve executing `Task.ReserveReinforce`.
+fn compute_reinforce_order(commander: *mut Commander, w: *world::World, frame: *BattleFrame, side_idx: int, form_idx: int, doctrine: *content::Doctrine) {
+    let support_ally = commander.plans[form_idx].support_ally
+    if support_ally < 0 or commander.snap_alive[support_ally] == 0 {
+        return
+    }
+    let target_enemy = {
+        let current = commander.plans[form_idx].target_enemy
+        if current >= 0 and commander.snap_alive[current] > 0 and w.formations[current].side != side_idx {
+            current
+        } else {
+            let ally_focus = w.formations[support_ally].focus_enemy
+            let resolved   = if ally_focus >= 0 and commander.snap_alive[ally_focus] > 0 and w.formations[ally_focus].side != side_idx {
+                ally_focus
+            } else {
+                commander.nearest_enemy[support_ally]
+            }
+            set commander.plans[form_idx].target_enemy = resolved
+            resolved
+        }
+    }
+    let support_along  = commander.along_lo[support_ally] - doctrine.reinforce_gap_m
+    let support_across = commander.anchor_across[support_ally]
+    let raw_pt         = frame_to_world(frame, support_along, support_across)
+    let margin         = edge_margin_eff(w, doctrine)
+    let point          = clamp_anchor(w, margin, raw_pt.x, raw_pt.y)
+    let arrived        = anchor_dist(w, form_idx, point.x, point.y) <= doctrine.arrive_tol_m
+    let confirmed      = w.formations[form_idx].posture == world::Posture.Engaged
+    let close_enough   = target_enemy >= 0 and clear_between(commander, form_idx, target_enemy) <= doctrine.engage_m
+
+    if target_enemy >= 0 and (confirmed or close_enough or arrived) {
+        set commander.plans[form_idx].has_stage = false
+        set commander.has_desired[form_idx]     = true
+        set commander.desired_aims[form_idx]    = orders::Aim.Engage(target = target_enemy)
+        set commander.hold_on_arrive[form_idx]  = false
+    } else {
+        set commander.plans[form_idx].has_stage = true
+        set commander.plans[form_idx].stage_x   = point.x
+        set commander.plans[form_idx].stage_y   = point.y
+        set commander.has_desired[form_idx]     = true
+        set commander.desired_aims[form_idx]    = orders::Aim.March(x = point.x, y = point.y)
+        set commander.hold_on_arrive[form_idx]  = false
+    }
+}
+
+// Insertion sort of `indices[0..count]` by `anchor_across` ascending, tie-breaking by lowest formation index.
+fn sort_by_across(indices: *mut Array[int], count: int, anchor_across: *Array[f32]) {
+    for pos in 1..count {
+        let key_idx    = indices[pos]
+        let key_across = anchor_across[key_idx]
+        let mut scan = pos - 1
+        while scan >= 0 {
+            let cur_idx    = indices[scan]
+            let cur_across = anchor_across[cur_idx]
+            if cur_across < key_across or (cur_across == key_across and cur_idx < key_idx) {
+                break
+            }
+            set indices[scan + 1] = cur_idx
+            set scan -= 1
+        }
+        set indices[scan + 1] = key_idx
+    }
+}
+
+// Insertion sort of flank threats by clearance ascending, tie-breaking by lowest enemy formation index.
+fn sort_threats(indices: *mut Array[int], wings: *mut Array[int], allies: *mut Array[int], dists: *mut Array[f32], count: int) {
+    for pos in 1..count {
+        let key_idx  = indices[pos]
+        let key_wing = wings[pos]
+        let key_ally = allies[pos]
+        let key_dist = dists[pos]
+        let mut scan = pos - 1
+        while scan >= 0 {
+            let cur_idx  = indices[scan]
+            let cur_dist = dists[scan]
+            if cur_dist < key_dist or (cur_dist == key_dist and cur_idx < key_idx) {
+                break
+            }
+            set indices[scan + 1] = cur_idx
+            set wings[scan + 1]   = wings[scan]
+            set allies[scan + 1]  = allies[scan]
+            set dists[scan + 1]   = cur_dist
+            set scan -= 1
+        }
+        set indices[scan + 1] = key_idx
+        set wings[scan + 1]   = key_wing
+        set allies[scan + 1]  = key_ally
+        set dists[scan + 1]   = key_dist
+    }
+}
+
+// Runs the six deterministic tactical phases for one due side and appends emitted orders to `commander.decided`.
+fn decide_side(commander: *mut Commander, w: *world::World, side_idx: int, doctrine: *content::Doctrine, count_in: int) -> int {
+    let form_count = w.formations.len()
+    let mut count = count_in
+
+    // --- Phase A: Terminal battle, dead & ownership sanitization ---
+    let counts = {
+        let mut standing       = 0
+        let mut enemy_standing = 0
+        let mut line_standing  = 0
+        let mut line_live_cnt  = 0
+        let mut line_eng_cnt   = 0
+
+        for form_idx in 0..form_count {
+            let alive = commander.snap_alive[form_idx]
+            if w.formations[form_idx].side == side_idx {
+                set standing += alive
+                if not commander.reserve[form_idx] {
+                    set line_standing += alive
+                    if alive > 0 {
+                        set line_live_cnt += 1
+                        if w.formations[form_idx].posture == world::Posture.Engaged {
+                            set line_eng_cnt += 1
+                        }
+                    }
+                }
+            } else {
+                set enemy_standing += alive
+            }
+        }
+        struct(
+            standing       = standing,
+            enemy_standing = enemy_standing,
+            line_standing  = line_standing,
+            line_live_cnt  = line_live_cnt,
+            line_eng_cnt   = line_eng_cnt,
+        )
+    }
+
+    if counts.standing == 0 {
+        for form_idx in 0..form_count {
+            if w.formations[form_idx].side == side_idx {
+                clear_transient_plan(&mut commander.plans[form_idx])
+            }
+        }
+        return count
+    }
+
+    if counts.enemy_standing == 0 {
+        for form_idx in 0..form_count {
+            let form = &w.formations[form_idx]
+            if form.side != side_idx {
+                continue
+            }
+            if commander.snap_alive[form_idx] == 0 or form.commander != world::AI_COMMANDER {
+                clear_transient_plan(&mut commander.plans[form_idx])
+                continue
+            }
+            clear_transient_plan(&mut commander.plans[form_idx])
+            set commander.plans[form_idx].task = Task.HoldLine
+            set count = mut commander.emit_order(w, count, form_idx, doctrine, orders::Aim.Hold, hold_arrive = false, bypass = true)
+        }
+        return count
+    }
+
+    let engaged_line_share = if counts.line_live_cnt > 0 {
+        f32(counts.line_eng_cnt) / f32(counts.line_live_cnt)
+    } else {
+        0.0
+    }
+    let frame = build_battle_frame(mut commander, w, side_idx, doctrine, engaged_line_share)
+    compute_side_distress(mut commander, w, side_idx, doctrine)
+
+    let advancing       = (f32(counts.standing) >= f32(counts.enemy_standing) * doctrine.advance_strength) or (w.tick >= doctrine.advance_ticks)
+    let line_start      = commander.line_start[side_idx]
+    let commit_global   = (line_start > 0) and (f32(line_start - counts.line_standing) >= f32(line_start) * doctrine.commit_loss)
+    let hold_cap        = max(doctrine.task_persist_ticks, 1)
+    let stall_cap       = max(doctrine.stall_timeout_ticks, 1)
+    let wing_left_ally  = outer_ally_on_wing(commander, w, side_idx, -1)
+    let wing_right_ally = outer_ally_on_wing(commander, w, side_idx, 1)
+    let margin          = edge_margin_eff(w, doctrine)
+
+    for form_idx in 0..form_count {
+        set commander.stalled_this_tick[form_idx]    = false
+        set commander.assigned[form_idx]             = false
+        set commander.claimed_screen[form_idx]       = false
+        set commander.claimed_reinforce[form_idx]    = false
+        set commander.enemy_assigned_count[form_idx] = 0
+        set commander.paired_enemy[form_idx]         = -1
+        set commander.has_desired[form_idx]          = false
+        set commander.hold_on_arrive[form_idx]       = false
+        set commander.bypass_deadband[form_idx]      = false
+        set commander.prev_tasks[form_idx]           = commander.plans[form_idx].task
+        set commander.prev_legs[form_idx]            = commander.plans[form_idx].leg
+        set commander.prev_targets[form_idx]         = commander.plans[form_idx].target_enemy
+
+        let form = &w.formations[form_idx]
+        if form.side != side_idx {
+            continue
+        }
+        if commander.snap_alive[form_idx] == 0 or form.commander != world::AI_COMMANDER {
+            clear_transient_plan(&mut commander.plans[form_idx])
+            continue
+        }
+        if commander.plans[form_idx].task != Task.None {
+            set commander.plans[form_idx].hold_ticks = min(commander.plans[form_idx].hold_ticks + doctrine.decide_ticks, hold_cap)
+        }
+    }
+
+    // --- Phase B: Safety interrupts, invalidation, wheel-aware stall checks & flank leg progression ---
+    for form_idx in 0..form_count {
+        let form = &w.formations[form_idx]
+        if form.side != side_idx or commander.snap_alive[form_idx] == 0 or form.commander != world::AI_COMMANDER {
+            continue
+        }
+        let task      = commander.plans[form_idx].task
+        let confirmed = form.posture == world::Posture.Engaged
+        let near_foe  = commander.nearest_enemy[form_idx]
+        let near_dist = commander.nearest_clear[form_idx]
+
+        // B1. Self-defense interrupt (bypasses task_persist_ticks).
+        let is_non_combat = if task as Task.{
+            None             => false
+            HoldLine         => true
+            AdvanceLine      => true
+            EngageSector     => false
+            ReserveHold      => true
+            ReserveReinforce => form.ordered
+            ScreenFlank      => false
+            FlankStage       => true
+            FlankStrike      => false
+        }
+        if is_non_combat and near_foe >= 0 and (confirmed or (doctrine.self_defense_m > 0.0 and near_dist <= doctrine.self_defense_m)) {
+            if commander.reserve[form_idx] {
+                set commander.plans[form_idx].committed = true
+            }
+            let next_task = if task == Task.FlankStage then Task.FlankStrike else Task.EngageSector
+            set commander.plans[form_idx].task         = next_task
+            set commander.plans[form_idx].target_enemy = near_foe
+            set commander.plans[form_idx].support_ally = -1
+            set commander.plans[form_idx].has_stage    = false
+            set commander.plans[form_idx].hold_ticks   = 0
+            set commander.plans[form_idx].stall_ticks  = 0
+            set commander.plans[form_idx].has_progress = false
+            continue
+        }
+
+        // B2. Invalidation checks.
+        let cur_task   = commander.plans[form_idx].task
+        let cur_target = commander.plans[form_idx].target_enemy
+        let cur_ally   = commander.plans[form_idx].support_ally
+        let mut invalid = false
+
+        if cur_target >= 0 and (commander.snap_alive[cur_target] == 0 or w.formations[cur_target].side == side_idx) {
+            set invalid = true
+        }
+        if not invalid and cur_task == Task.ReserveReinforce {
+            if cur_ally < 0 or commander.snap_alive[cur_ally] == 0 or w.formations[cur_ally].side != side_idx or cur_ally == form_idx {
+                set invalid = true
+            } else if commander.distress[cur_ally] == 0.0 and not confirmed and commander.plans[form_idx].hold_ticks >= doctrine.task_persist_ticks {
+                set invalid = true
+            }
+        }
+        if not invalid and cur_task == Task.ScreenFlank {
+            if doctrine.screen_trigger_m <= 0.0 or cur_target < 0 or w.formations[cur_target].posture == world::Posture.Engaged {
+                set invalid = true
+            } else {
+                let ref_ally = if cur_ally >= 0 and commander.snap_alive[cur_ally] > 0 then cur_ally else form_idx
+                if clear_between(commander, cur_target, ref_ally) > doctrine.screen_exit_m {
+                    set invalid = true
+                }
+            }
+        }
+        if not invalid and cur_task == Task.FlankStage {
+            let cur_wing = commander.plans[form_idx].wing
+            if not doctrine.flank_enable or cur_target < 0 or (cur_wing != -1 and cur_wing != 1) {
+                set invalid = true
+            }
+        }
+        if not invalid and cur_task == Task.FlankStrike {
+            if cur_target < 0 {
+                set invalid = true
+            }
+        }
+        if not invalid and cur_task == Task.EngageSector {
+            if not advancing and not confirmed and near_dist > doctrine.hold_release_m {
+                set invalid = true
+            }
+        }
+        if not invalid and cur_task == Task.AdvanceLine {
+            if not advancing or confirmed or (near_foe >= 0 and near_dist <= doctrine.engage_m) {
+                set invalid = true
+            }
+        }
+
+        if invalid {
+            clear_transient_plan(&mut commander.plans[form_idx])
+            continue
+        }
+
+        // B3. Wheel-aware lack-of-progress stall detection for active `March` transit legs.
+        let is_transit = if cur_task as Task.{
+            None             => false
+            HoldLine         => false
+            AdvanceLine      => true
+            EngageSector     => false
+            ReserveHold      => false
+            ReserveReinforce => true
+            ScreenFlank      => true
+            FlankStage       => true
+            FlankStrike      => false
+        }
+        if is_transit and form.ordered {
+            let goal_dist = anchor_dist(w, form_idx, form.goal_x, form.goal_y)
+            if goal_dist > doctrine.arrive_tol_m {
+                let unit      = &w.units[form.kind]
+                let profile   = &w.companies[form.company]
+                let max_omega = min(w.tuning.turn_rate, unit.max_speed * profile.wheel_speed_reserve / max(commander.snap_radius[form_idx], 1.0))
+                let head_err  = abs(math32::wrap_angle(trig::arctan2(form.goal_y - form.y, form.goal_x - form.x) - form.heading))
+                if not commander.plans[form_idx].has_progress {
+                    set commander.plans[form_idx].has_progress = true
+                    set commander.plans[form_idx].progress_x   = form.x
+                    set commander.plans[form_idx].progress_y   = form.y
+                    set commander.plans[form_idx].stall_ticks  = 0
+                } else if head_err > profile.wheel_slow_angle_rad and max_omega > 0.001 {
+                    // Legitimately wheeling in place: hold stall timer steady and refresh anchor reference.
+                    set commander.plans[form_idx].progress_x = form.x
+                    set commander.plans[form_idx].progress_y = form.y
+                } else {
+                    let prev_x         = commander.plans[form_idx].progress_x
+                    let prev_y         = commander.plans[form_idx].progress_y
+                    let moved          = hypot2(form.x - prev_x, form.y - prev_y)
+                    let prev_goal_dist = hypot2(form.goal_x - prev_x, form.goal_y - prev_y)
+                    if moved >= doctrine.stall_progress_m or (prev_goal_dist - goal_dist >= doctrine.stall_progress_m) {
+                        set commander.plans[form_idx].progress_x  = form.x
+                        set commander.plans[form_idx].progress_y  = form.y
+                        set commander.plans[form_idx].stall_ticks = 0
+                    } else {
+                        set commander.plans[form_idx].stall_ticks = min(commander.plans[form_idx].stall_ticks + doctrine.decide_ticks, stall_cap)
+                        if commander.plans[form_idx].stall_ticks >= doctrine.stall_timeout_ticks {
+                            set commander.stalled_this_tick[form_idx] = true
+                            clear_transient_plan(&mut commander.plans[form_idx])
+                            continue
+                        }
+                    }
+                }
+            } else {
+                set commander.plans[form_idx].stall_ticks  = 0
+                set commander.plans[form_idx].has_progress = false
+            }
+        } else {
+            set commander.plans[form_idx].stall_ticks  = 0
+            set commander.plans[form_idx].has_progress = false
+        }
+
+        // B4. Multi-leg flank progression (`ClearWing -> PassWing -> FlankStrike`) and route re-validation.
+        if commander.plans[form_idx].task == Task.FlankStage {
+            let flank_target = commander.plans[form_idx].target_enemy
+            let flank_wing   = commander.plans[form_idx].wing
+            let half_w       = commander.foot_half_w[form_idx]
+            let depth        = commander.foot_depth[form_idx]
+            let inflate      = half_w + doctrine.flank_clear_m
+            let corridor_acr = flank_corridor_across(commander, w, form_idx, flank_wing, doctrine)
+
+            if commander.plans[form_idx].leg == FlankLeg.ClearWing {
+                let reached_clear = (commander.plans[form_idx].has_stage and anchor_dist(w, form_idx, commander.plans[form_idx].stage_x, commander.plans[form_idx].stage_y) <= doctrine.arrive_tol_m) or
+                    (f32(flank_wing) * (commander.anchor_across[form_idx] - corridor_acr) >= -doctrine.arrive_tol_m)
+                if reached_clear {
+                    let pass_opt = compute_pass_anchor(commander, w, &frame, form_idx, flank_target, corridor_acr, doctrine)
+                    if let pass_pt = pass_opt and flank_segment_clear(commander, w, form_idx, flank_target, form.x, form.y, pass_pt.x, pass_pt.y, inflate) {
+                        set commander.plans[form_idx].leg          = FlankLeg.PassWing
+                        set commander.plans[form_idx].has_stage    = true
+                        set commander.plans[form_idx].stage_x      = pass_pt.x
+                        set commander.plans[form_idx].stage_y      = pass_pt.y
+                        set commander.plans[form_idx].stall_ticks  = 0
+                        set commander.plans[form_idx].has_progress = true
+                        set commander.plans[form_idx].progress_x   = form.x
+                        set commander.plans[form_idx].progress_y   = form.y
+                        set commander.bypass_deadband[form_idx]    = true
+                    } else {
+                        clear_transient_plan(&mut commander.plans[form_idx])
+                    }
+                } else {
+                    let wing_dir_x = f32(flank_wing) * frame.right_x
+                    let wing_dir_y = f32(flank_wing) * frame.right_y
+                    let stage_ok   = commander.plans[form_idx].has_stage and
+                        footprint_fits_on_field(w, margin, commander.plans[form_idx].stage_x, commander.plans[form_idx].stage_y, wing_dir_x, wing_dir_y, half_w, depth) and
+                        flank_segment_clear(commander, w, form_idx, flank_target, form.x, form.y, commander.plans[form_idx].stage_x, commander.plans[form_idx].stage_y, inflate)
+                    if not stage_ok {
+                        let fresh = evaluate_flank_route(commander, w, &frame, side_idx, form_idx, flank_target, flank_wing, doctrine)
+                        if fresh.feasible {
+                            set commander.plans[form_idx].leg       = fresh.start_leg
+                            set commander.plans[form_idx].has_stage = true
+                            set commander.plans[form_idx].stage_x   = fresh.stage_x
+                            set commander.plans[form_idx].stage_y   = fresh.stage_y
+                            set commander.bypass_deadband[form_idx] = true
+                        } else {
+                            clear_transient_plan(&mut commander.plans[form_idx])
+                        }
+                    }
+                }
+            } else {
+                // `FlankLeg.PassWing`: commit to `FlankStrike` once past the flank or inside the flank/rear arc.
+                let foe_clear  = clear_between(commander, form_idx, flank_target)
+                let to_cav_x   = commander.body_boxes[form_idx].body_x - commander.body_boxes[flank_target].body_x
+                let to_cav_y   = commander.body_boxes[form_idx].body_y - commander.body_boxes[flank_target].body_y
+                let to_cav_len = sqrt(to_cav_x * to_cav_x + to_cav_y * to_cav_y)
+                let foe_dir_x  = w.formations[flank_target].dir_x
+                let foe_dir_y  = w.formations[flank_target].dir_y
+                let in_flank   = to_cav_len > 0.001 and (to_cav_x * foe_dir_x + to_cav_y * foe_dir_y <= doctrine.flank_arc_cos * to_cav_len)
+                let arrived    = commander.plans[form_idx].has_stage and anchor_dist(w, form_idx, commander.plans[form_idx].stage_x, commander.plans[form_idx].stage_y) <= doctrine.arrive_tol_m
+                let past_rear  = commander.anchor_along[form_idx] >= commander.along_hi[flank_target] and foe_clear <= doctrine.flank_commit_m
+                if arrived or (in_flank and foe_clear <= doctrine.flank_commit_m) or past_rear {
+                    set commander.plans[form_idx].task         = Task.FlankStrike
+                    set commander.plans[form_idx].has_stage    = false
+                    set commander.plans[form_idx].hold_ticks   = 0
+                    set commander.plans[form_idx].stall_ticks  = 0
+                    set commander.plans[form_idx].has_progress = false
+                } else {
+                    let stage_ok = commander.plans[form_idx].has_stage and
+                        footprint_fits_on_field(w, margin, commander.plans[form_idx].stage_x, commander.plans[form_idx].stage_y, frame.fwd_x, frame.fwd_y, half_w, depth) and
+                        flank_segment_clear(commander, w, form_idx, flank_target, form.x, form.y, commander.plans[form_idx].stage_x, commander.plans[form_idx].stage_y, inflate)
+                    if not stage_ok {
+                        let pass_opt = compute_pass_anchor(commander, w, &frame, form_idx, flank_target, corridor_acr, doctrine)
+                        if let pass_pt = pass_opt and flank_segment_clear(commander, w, form_idx, flank_target, form.x, form.y, pass_pt.x, pass_pt.y, inflate) {
+                            set commander.plans[form_idx].has_stage = true
+                            set commander.plans[form_idx].stage_x   = pass_pt.x
+                            set commander.plans[form_idx].stage_y   = pass_pt.y
+                            set commander.bypass_deadband[form_idx] = true
+                        } else {
+                            clear_transient_plan(&mut commander.plans[form_idx])
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    // --- Phase C: Rebuild mission claims from retained active plans ---
+    let mut claimed_wing_left  = false
+    let mut claimed_wing_right = false
+
+    for form_idx in 0..form_count {
+        let form = &w.formations[form_idx]
+        if form.side != side_idx or commander.snap_alive[form_idx] == 0 or form.commander != world::AI_COMMANDER {
+            continue
+        }
+        let task      = commander.plans[form_idx].task
+        let target    = commander.plans[form_idx].target_enemy
+        let ally      = commander.plans[form_idx].support_ally
+        let wing      = commander.plans[form_idx].wing
+        let confirmed = form.posture == world::Posture.Engaged
+
+        if task as Task.{
+            FlankStrike => {
+                set commander.assigned[form_idx]     = true
+                set commander.has_desired[form_idx]  = true
+                set commander.desired_aims[form_idx] = orders::Aim.Engage(target = target)
+                if wing < 0 {
+                    set claimed_wing_left = true
+                } else if wing > 0 {
+                    set claimed_wing_right = true
+                }
+                if target >= 0 {
+                    set commander.enemy_assigned_count[target] += 1
+                }
+            }
+            FlankStage => {
+                set commander.assigned[form_idx]     = true
+                set commander.has_desired[form_idx]  = true
+                set commander.desired_aims[form_idx] = orders::Aim.March(x = commander.plans[form_idx].stage_x, y = commander.plans[form_idx].stage_y)
+                if wing < 0 {
+                    set claimed_wing_left = true
+                } else if wing > 0 {
+                    set claimed_wing_right = true
+                }
+            }
+            ScreenFlank => {
+                set commander.assigned[form_idx] = true
+                if target >= 0 {
+                    set commander.claimed_screen[target] = true
+                }
+                compute_screen_order(mut commander, w, &frame, form_idx, doctrine)
+            }
+            ReserveReinforce => {
+                set commander.assigned[form_idx] = true
+                if ally >= 0 {
+                    set commander.claimed_reinforce[ally] = true
+                }
+                compute_reinforce_order(mut commander, w, &frame, side_idx, form_idx, doctrine)
+            }
+            EngageSector => {
+                let near_dist    = commander.nearest_clear[form_idx]
+                let stay_engaged = confirmed or
+                    commander.plans[form_idx].hold_ticks < doctrine.task_persist_ticks or
+                    (not advancing and near_dist <= doctrine.hold_release_m) or
+                    (advancing and near_dist <= doctrine.engage_m)
+                if stay_engaged and target >= 0 {
+                    set commander.assigned[form_idx]     = true
+                    set commander.has_desired[form_idx]  = true
+                    set commander.desired_aims[form_idx] = orders::Aim.Engage(target = target)
+                    set commander.enemy_assigned_count[target] += 1
+                } else {
+                    clear_transient_plan(&mut commander.plans[form_idx])
+                }
+            }
+            None        => {}
+            HoldLine    => {}
+            AdvanceLine => {}
+            ReserveHold => {}
+        }
+    }
+
+    // --- Phase D: Global mission arbitration for unassigned AI formations ---
+    // Step D1: Flank threat screening (`ScreenFlank`).
+    if doctrine.screen_trigger_m > 0.0 and (wing_left_ally >= 0 or wing_right_ally >= 0) {
+        let mut threat_count = 0
+        let left_edge  = if wing_left_ally  >= 0 then commander.across_lo[wing_left_ally]  else 0.0
+        let right_edge = if wing_right_ally >= 0 then commander.across_hi[wing_right_ally] else 0.0
+
+        for foe_idx in 0..form_count {
+            if w.formations[foe_idx].side == side_idx or commander.snap_alive[foe_idx] == 0 {
+                continue
+            }
+            if commander.claimed_screen[foe_idx] or w.formations[foe_idx].posture == world::Posture.Engaged {
+                continue
+            }
+            let foe_cav = is_cavalry_role(commander.roles[foe_idx])
+            let mut match_wing      = 0
+            let mut match_ally      = -1
+            let mut match_dist: f32 = 0.0
+
+            if wing_left_ally >= 0 {
+                let dist_left    = clear_between(commander, foe_idx, wing_left_ally)
+                let outside_left = if foe_cav {
+                    (left_edge - commander.across_lo[foe_idx]) >= -doctrine.screen_margin_m
+                } else {
+                    (left_edge - commander.across_lo[foe_idx] > doctrine.screen_margin_m) or
+                        (commander.along_lo[foe_idx] < commander.along_hi[wing_left_ally] and commander.across_lo[foe_idx] < left_edge)
+                }
+                if outside_left and dist_left <= doctrine.screen_trigger_m {
+                    set match_wing = -1
+                    set match_ally = wing_left_ally
+                    set match_dist = dist_left
+                }
+            }
+            if wing_right_ally >= 0 {
+                let dist_right    = clear_between(commander, foe_idx, wing_right_ally)
+                let outside_right = if foe_cav {
+                    (commander.across_hi[foe_idx] - right_edge) >= -doctrine.screen_margin_m
+                } else {
+                    (commander.across_hi[foe_idx] - right_edge > doctrine.screen_margin_m) or
+                        (commander.along_lo[foe_idx] < commander.along_hi[wing_right_ally] and commander.across_hi[foe_idx] > right_edge)
+                }
+                if outside_right and dist_right <= doctrine.screen_trigger_m and (match_wing == 0 or dist_right < match_dist) {
+                    set match_wing = 1
+                    set match_ally = wing_right_ally
+                    set match_dist = dist_right
+                }
+            }
+            if match_wing != 0 {
+                set commander.threat_indices[threat_count] = foe_idx
+                set commander.threat_wings[threat_count]   = match_wing
+                set commander.threat_allies[threat_count]  = match_ally
+                set commander.threat_dists[threat_count]   = match_dist
+                set threat_count += 1
+            }
+        }
+
+        if threat_count > 1 {
+            sort_threats(&mut commander.threat_indices, &mut commander.threat_wings, &mut commander.threat_allies, &mut commander.threat_dists, threat_count)
+        }
+
+        for slot in 0..threat_count {
+            let foe_idx  = commander.threat_indices[slot]
+            let wing     = commander.threat_wings[slot]
+            let wing_aly = commander.threat_allies[slot]
+            let mut best_scr       = -1
+            let mut best_tier      = 3
+            let mut best_dist: f32 = 0.0
+
+            for cand in 0..form_count {
+                let form = &w.formations[cand]
+                if form.side != side_idx or commander.snap_alive[cand] == 0 or form.commander != world::AI_COMMANDER {
+                    continue
+                }
+                if commander.assigned[cand] or commander.stalled_this_tick[cand] {
+                    continue
+                }
+                let role = commander.roles[cand]
+                let tier = if role as Role.{
+                    WingCavalry     => 0
+                    ReserveCavalry  => 1
+                    ReserveInfantry => 2
+                    Line            => -1
+                }
+                if tier < 0 {
+                    continue
+                }
+                let dist = anchor_dist(w, cand, w.formations[foe_idx].x, w.formations[foe_idx].y)
+                if best_scr < 0 or tier < best_tier or (tier == best_tier and dist < best_dist) {
+                    set best_scr  = cand
+                    set best_tier = tier
+                    set best_dist = dist
+                }
+            }
+
+            if best_scr >= 0 {
+                if commander.reserve[best_scr] {
+                    set commander.plans[best_scr].committed = true
+                }
+                set commander.plans[best_scr].task         = Task.ScreenFlank
+                set commander.plans[best_scr].target_enemy = foe_idx
+                set commander.plans[best_scr].support_ally = wing_aly
+                set commander.plans[best_scr].wing         = wing
+                set commander.plans[best_scr].has_stage    = false
+                set commander.claimed_screen[foe_idx]      = true
+                set commander.assigned[best_scr]           = true
+                compute_screen_order(mut commander, w, &frame, best_scr, doctrine)
+            }
+        }
+    }
+
+    // Step D2: Local crisis reinforcement (`ReserveReinforce`), protecting both AI and player-owned allies.
+    loop {
+        let worst_ally = {
+            let mut best_ally       = -1
+            let mut best_score: f32 = 0.0
+            for ally_idx in 0..form_count {
+                if w.formations[ally_idx].side != side_idx or commander.snap_alive[ally_idx] == 0 {
+                    continue
+                }
+                if commander.claimed_reinforce[ally_idx] {
+                    continue
+                }
+                let score = commander.distress[ally_idx]
+                if score > 0.0 and (best_ally < 0 or score > best_score) {
+                    set best_ally  = ally_idx
+                    set best_score = score
+                }
+            }
+            best_ally
+        }
+        if worst_ally < 0 {
+            break
+        }
+
+        let mut best_inf        = -1
+        let mut best_inf_d: f32 = 0.0
+        let mut best_cav        = -1
+        let mut best_cav_d: f32 = 0.0
+        for res_idx in 0..form_count {
+            if res_idx == worst_ally {
+                continue
+            }
+            let form = &w.formations[res_idx]
+            if form.side != side_idx or commander.snap_alive[res_idx] == 0 or form.commander != world::AI_COMMANDER {
+                continue
+            }
+            if commander.assigned[res_idx] or commander.stalled_this_tick[res_idx] or not commander.reserve[res_idx] {
+                continue
+            }
+            let dist = anchor_dist(w, res_idx, w.formations[worst_ally].x, w.formations[worst_ally].y)
+            if commander.roles[res_idx] == Role.ReserveInfantry {
+                if best_inf < 0 or dist < best_inf_d {
+                    set best_inf   = res_idx
+                    set best_inf_d = dist
+                }
+            } else if commander.roles[res_idx] == Role.ReserveCavalry {
+                if best_cav < 0 or dist < best_cav_d {
+                    set best_cav   = res_idx
+                    set best_cav_d = dist
+                }
+            }
+        }
+
+        let chosen = if best_inf >= 0 and (best_cav < 0 or (best_inf_d <= best_cav_d + 2.0 * doctrine.reinforce_gap_m)) {
+            best_inf
+        } else {
+            best_cav
+        }
+        if chosen < 0 {
+            // No eligible reserve left for this ally; mark claimed so the loop can inspect other crises if any.
+            set commander.claimed_reinforce[worst_ally] = true
+            continue
+        }
+
+        let ally_focus = w.formations[worst_ally].focus_enemy
+        let pressing   = if ally_focus >= 0 and commander.snap_alive[ally_focus] > 0 and w.formations[ally_focus].side != side_idx {
+            ally_focus
+        } else {
+            commander.nearest_enemy[worst_ally]
+        }
+        set commander.plans[chosen].committed       = true
+        set commander.plans[chosen].task            = Task.ReserveReinforce
+        set commander.plans[chosen].support_ally    = worst_ally
+        set commander.plans[chosen].target_enemy    = pressing
+        set commander.plans[chosen].wing            = 0
+        set commander.plans[chosen].has_stage       = false
+        set commander.claimed_reinforce[worst_ally] = true
+        set commander.assigned[chosen]              = true
+        compute_reinforce_order(mut commander, w, &frame, side_idx, chosen, doctrine)
+    }
+
+    // Step D3: Global attrition reserve release (`commit_loss`).
+    if commit_global {
+        for form_idx in 0..form_count {
+            let form = &w.formations[form_idx]
+            if form.side == side_idx and commander.snap_alive[form_idx] > 0 and form.commander == world::AI_COMMANDER and commander.reserve[form_idx] {
+                set commander.plans[form_idx].committed = true
+            }
+        }
+    }
+
+    // Step D4: Offensive cavalry envelopment (`FlankStage: ClearWing -> PassWing -> FlankStrike`).
+    if doctrine.flank_enable {
+        let foe_left  = outer_enemy_on_wing(commander, w, side_idx, -1)
+        let foe_right = outer_enemy_on_wing(commander, w, side_idx, 1)
+
+        for cav_idx in 0..form_count {
+            let form = &w.formations[cav_idx]
+            if form.side != side_idx or commander.snap_alive[cav_idx] == 0 or form.commander != world::AI_COMMANDER {
+                continue
+            }
+            if commander.assigned[cav_idx] or commander.stalled_this_tick[cav_idx] {
+                continue
+            }
+            let role     = commander.roles[cav_idx]
+            let eligible = if role == Role.WingCavalry {
+                advancing or (doctrine.flank_commit_contact > 0.0 and engaged_line_share >= doctrine.flank_commit_contact)
+            } else if role == Role.ReserveCavalry {
+                if commander.plans[cav_idx].committed {
+                    true
+                } else {
+                    engaged_line_share >= doctrine.flank_commit_contact and (doctrine.flank_commit_contact > 0.0 or advancing)
+                }
+            } else {
+                false
+            }
+            if not eligible {
+                continue
+            }
+
+            // Try cavalry's current wing first, preferring unclaimed wings.
+            let pref_wing = if commander.anchor_across[cav_idx] <= 0.0 then -1 else 1
+            let alt_wing  = -pref_wing
+            let mut best_wing   = 0
+            let mut best_target = -1
+            let mut best_route  = FlankRoute(feasible = false, start_leg = FlankLeg.ClearWing, stage_x = 0.0, stage_y = 0.0)
+            let mut best_uncl   = false
+
+            for cand_wing in [pref_wing, alt_wing] {
+                let target_foe = if cand_wing < 0 then foe_left else foe_right
+                if target_foe < 0 {
+                    continue
+                }
+                let is_unclaimed = if cand_wing < 0 then not claimed_wing_left else not claimed_wing_right
+                if best_wing != 0 and best_uncl and not is_unclaimed {
+                    continue
+                }
+                let route = evaluate_flank_route(commander, w, &frame, side_idx, cav_idx, target_foe, cand_wing, doctrine)
+                if route.feasible and (best_wing == 0 or (is_unclaimed and not best_uncl)) {
+                    set best_wing   = cand_wing
+                    set best_target = target_foe
+                    set best_route  = route
+                    set best_uncl   = is_unclaimed
+                }
+            }
+
+            if best_wing != 0 {
+                if commander.reserve[cav_idx] {
+                    set commander.plans[cav_idx].committed = true
+                }
+                set commander.plans[cav_idx].task         = Task.FlankStage
+                set commander.plans[cav_idx].leg          = best_route.start_leg
+                set commander.plans[cav_idx].target_enemy = best_target
+                set commander.plans[cav_idx].support_ally = -1
+                set commander.plans[cav_idx].wing         = best_wing
+                set commander.plans[cav_idx].has_stage    = true
+                set commander.plans[cav_idx].stage_x      = best_route.stage_x
+                set commander.plans[cav_idx].stage_y      = best_route.stage_y
+                set commander.assigned[cav_idx]           = true
+                set commander.has_desired[cav_idx]        = true
+                set commander.desired_aims[cav_idx] = orders::Aim.March(x = best_route.stage_x, y = best_route.stage_y)
+                if best_wing < 0 {
+                    set claimed_wing_left = true
+                } else {
+                    set claimed_wing_right = true
+                }
+            }
+        }
+    }
+
+    // Step D5: Front line, remaining committed reserves & idle defaults.
+    // Collect immutable advance-sync baseline and live enemy order across `right`.
+    let mut adv_count            = 0
+    let mut enemy_count          = 0
+    let mut sync_base_along: f32 = 0.0
+    let mut mean_line_sum: f32   = 0.0
+    let mut mean_line_wt: f32    = 0.0
+
+    for form_idx in 0..form_count {
+        if commander.snap_alive[form_idx] == 0 {
+            continue
+        }
+        let form = &w.formations[form_idx]
+        if form.side != side_idx {
+            set commander.enemy_indices[enemy_count] = form_idx
+            set enemy_count += 1
+            continue
+        }
+        if commander.roles[form_idx] == Role.Line {
+            let line_weight = formation_power(commander, form_idx)
+            set mean_line_sum += commander.anchor_along[form_idx] * line_weight
+            set mean_line_wt  += line_weight
+        }
+        if advancing and form.commander == world::AI_COMMANDER and not commander.assigned[form_idx] and commander.roles[form_idx] == Role.Line {
+            let confirmed = form.posture == world::Posture.Engaged
+            if not confirmed and commander.nearest_clear[form_idx] > doctrine.engage_m and not commander.stalled_this_tick[form_idx] {
+                if adv_count == 0 or commander.anchor_along[form_idx] < sync_base_along {
+                    set sync_base_along = commander.anchor_along[form_idx]
+                }
+                set commander.adv_indices[adv_count] = form_idx
+                set adv_count += 1
+            }
+        }
+    }
+
+    let has_advancing_line = mean_line_wt > 0.0
+    let mean_line_along    = if has_advancing_line then mean_line_sum / mean_line_wt else 0.0
+
+    if adv_count >= 2 and enemy_count > 0 and doctrine.line_sync_lead_m > 0.0 {
+        sort_by_across(&mut commander.adv_indices, adv_count, &commander.anchor_across)
+        sort_by_across(&mut commander.enemy_indices, enemy_count, &commander.anchor_across)
+
+        let mut prev_chosen = 0
+        for rank in 0..adv_count {
+            let form_idx  = commander.adv_indices[rank]
+            let base_rank = (rank * enemy_count) / adv_count
+            let mut chosen = max(base_rank, prev_chosen)
+            if chosen >= enemy_count {
+                set chosen = enemy_count - 1
+            }
+            // Keep adjacent previous target without crossing when enemy count exceeds advancing block count.
+            let prev_target = commander.prev_targets[form_idx]
+            if enemy_count > adv_count and prev_target >= 0 {
+                let lo_rank = max(prev_chosen, max(0, base_rank - 1))
+                let hi_rank = min(enemy_count - 1, base_rank + 1)
+                for cand_rank in lo_rank..(hi_rank + 1) {
+                    if commander.enemy_indices[cand_rank] == prev_target {
+                        set chosen = cand_rank
+                        break
+                    }
+                }
+            }
+            set prev_chosen = chosen
+            set commander.paired_enemy[form_idx] = commander.enemy_indices[chosen]
+        }
+    }
+
+    for form_idx in 0..form_count {
+        let form = &w.formations[form_idx]
+        if form.side != side_idx or commander.snap_alive[form_idx] == 0 or form.commander != world::AI_COMMANDER {
+            continue
+        }
+        if commander.assigned[form_idx] {
+            continue
+        }
+
+        // Uncommitted reserves hold (or shadow behind an advancing line).
+        if commander.reserve[form_idx] and not commander.plans[form_idx].committed {
+            let behind        = mean_line_along - commander.anchor_along[form_idx]
+            let was_shadow = commander.prev_tasks[form_idx] == Task.ReserveHold and commander.plans[form_idx].has_stage
+            let should_shadow = doctrine.reserve_follow_m > 0.0 and
+                advancing and
+                has_advancing_line and
+                (behind > doctrine.reserve_follow_m or (was_shadow and (behind > doctrine.reserve_trail_m + doctrine.arrive_tol_m)))
+            set commander.plans[form_idx].task         = Task.ReserveHold
+            set commander.plans[form_idx].target_enemy = -1
+            set commander.plans[form_idx].support_ally = -1
+            set commander.plans[form_idx].wing         = 0
+            if should_shadow {
+                let raw_pt                              = frame_to_world(&frame, mean_line_along - doctrine.reserve_trail_m, commander.anchor_across[form_idx])
+                let point                               = clamp_anchor(w, margin, raw_pt.x, raw_pt.y)
+                set commander.plans[form_idx].has_stage = true
+                set commander.plans[form_idx].stage_x   = point.x
+                set commander.plans[form_idx].stage_y   = point.y
+                set commander.has_desired[form_idx]     = true
+                set commander.desired_aims[form_idx]    = orders::Aim.March(x = point.x, y = point.y)
+                set commander.hold_on_arrive[form_idx]  = true
+            } else {
+                set commander.plans[form_idx].has_stage = false
+                set commander.has_desired[form_idx]     = true
+                set commander.desired_aims[form_idx]    = orders::Aim.Hold
+            }
+            set commander.assigned[form_idx] = true
+            continue
+        }
+
+        let confirmed   = form.posture == world::Posture.Engaged
+        let near_foe    = commander.nearest_enemy[form_idx]
+        let near_dist   = commander.nearest_clear[form_idx]
+        let close_limit = if advancing then doctrine.engage_m else doctrine.hold_engage_m
+
+        // Close combat takes precedence over advance/hold idle defaults.
+        if near_foe >= 0 and (confirmed or near_dist <= close_limit) {
+            set commander.plans[form_idx].task         = Task.EngageSector
+            set commander.plans[form_idx].target_enemy = near_foe
+            set commander.plans[form_idx].support_ally = -1
+            set commander.plans[form_idx].wing         = 0
+            set commander.plans[form_idx].has_stage    = false
+            set commander.assigned[form_idx]           = true
+            set commander.has_desired[form_idx]        = true
+            set commander.desired_aims[form_idx]       = orders::Aim.Engage(target = near_foe)
+            continue
+        }
+
+        // Non-advancing formations hold their ground (including guarding WingCavalry).
+        if not advancing {
+            set commander.plans[form_idx].task         = Task.HoldLine
+            set commander.plans[form_idx].target_enemy = -1
+            set commander.plans[form_idx].support_ally = -1
+            set commander.plans[form_idx].wing         = 0
+            set commander.plans[form_idx].has_stage    = false
+            set commander.assigned[form_idx]           = true
+            set commander.has_desired[form_idx]        = true
+            set commander.desired_aims[form_idx]       = orders::Aim.Hold
+            continue
+        }
+
+        // Synchronized order-preserving line advance for `adv_eligible` blocks (`adv_count >= 2`).
+        let paired = commander.paired_enemy[form_idx]
+        if paired >= 0 and adv_count >= 2 and doctrine.line_sync_lead_m > 0.0 {
+            let was_waiting = commander.prev_tasks[form_idx] == Task.AdvanceLine and form.held
+            let wait_limit  = if was_waiting {
+                (doctrine.line_sync_lead_m - doctrine.line_sync_resume_m)
+            } else {
+                doctrine.line_sync_lead_m
+            }
+            if commander.anchor_along[form_idx] > sync_base_along + wait_limit {
+                set commander.plans[form_idx].task         = Task.AdvanceLine
+                set commander.plans[form_idx].target_enemy = paired
+                set commander.plans[form_idx].support_ally = -1
+                set commander.plans[form_idx].wing         = 0
+                set commander.plans[form_idx].has_stage    = false
+                set commander.plans[form_idx].stall_ticks  = 0
+                set commander.plans[form_idx].has_progress = false
+                set commander.assigned[form_idx]           = true
+                set commander.has_desired[form_idx]        = true
+                set commander.desired_aims[form_idx]       = orders::Aim.Hold
+                continue
+            }
+
+            let target_stop = commander.along_lo[paired] - doctrine.line_engage_offset_m
+            let sync_cap    = sync_base_along + doctrine.line_sync_lead_m
+            let step_along  = max(commander.anchor_along[form_idx] + doctrine.arrive_tol_m, min(target_stop, sync_cap))
+            let lat_delta   = clamp(commander.anchor_across[paired] - commander.anchor_across[form_idx], -doctrine.line_max_lateral_step_m, doctrine.line_max_lateral_step_m)
+            let step_across = commander.anchor_across[form_idx] + lat_delta
+            let raw_pt      = frame_to_world(&frame, step_along, step_across)
+            let point       = clamp_anchor(w, margin, raw_pt.x, raw_pt.y)
+            // If clamped against the far edge within arrival tolerance, roll up directly via `EngageSector`.
+            if anchor_dist(w, form_idx, point.x, point.y) <= doctrine.arrive_tol_m {
+                set commander.plans[form_idx].task         = Task.EngageSector
+                set commander.plans[form_idx].target_enemy = paired
+                set commander.plans[form_idx].support_ally = -1
+                set commander.plans[form_idx].wing         = 0
+                set commander.plans[form_idx].has_stage    = false
+                set commander.assigned[form_idx]           = true
+                set commander.has_desired[form_idx]        = true
+                set commander.desired_aims[form_idx]       = orders::Aim.Engage(target = paired)
+            } else {
+                set commander.plans[form_idx].task         = Task.AdvanceLine
+                set commander.plans[form_idx].target_enemy = paired
+                set commander.plans[form_idx].support_ally = -1
+                set commander.plans[form_idx].wing         = 0
+                set commander.plans[form_idx].has_stage    = true
+                set commander.plans[form_idx].stage_x      = point.x
+                set commander.plans[form_idx].stage_y      = point.y
+                set commander.assigned[form_idx]           = true
+                set commander.has_desired[form_idx]        = true
+                set commander.desired_aims[form_idx]       = orders::Aim.March(x = point.x, y = point.y)
+            }
+            continue
+        }
+
+        // Singleton line, committed reserve, wing cavalry without open flank, or roll-up: engage nearest surviving enemy.
+        if near_foe >= 0 {
+            set commander.plans[form_idx].task         = Task.EngageSector
+            set commander.plans[form_idx].target_enemy = near_foe
+            set commander.plans[form_idx].support_ally = -1
+            set commander.plans[form_idx].wing         = 0
+            set commander.plans[form_idx].has_stage    = false
+            set commander.assigned[form_idx]           = true
+            set commander.has_desired[form_idx]        = true
+            set commander.desired_aims[form_idx]       = orders::Aim.Engage(target = near_foe)
+        }
+    }
+
+    // --- Phase E & Phase F: Bookkeeping and single-pass order emission ---
+    for form_idx in 0..form_count {
+        let form = &w.formations[form_idx]
+        if form.side != side_idx or commander.snap_alive[form_idx] == 0 or form.commander != world::AI_COMMANDER {
+            continue
+        }
+        let task_changed   = commander.plans[form_idx].task != commander.prev_tasks[form_idx]
+        let leg_changed    = commander.plans[form_idx].task == Task.FlankStage and commander.plans[form_idx].leg != commander.prev_legs[form_idx]
+        let target_changed = commander.plans[form_idx].target_enemy != commander.prev_targets[form_idx] and commander.plans[form_idx].task != Task.AdvanceLine
+        if task_changed or target_changed {
+            set commander.plans[form_idx].hold_ticks = 0
+        }
+        if task_changed or leg_changed {
+            set commander.plans[form_idx].stall_ticks  = 0
+            set commander.plans[form_idx].has_progress = false
+        }
+        let bypass = commander.bypass_deadband[form_idx] or task_changed or leg_changed or commander.stalled_this_tick[form_idx]
+        if commander.has_desired[form_idx] {
+            set count = mut commander.emit_order(w, count, form_idx, doctrine, commander.desired_aims[form_idx], commander.hold_on_arrive[form_idx], bypass)
+        }
+    }
+
+    return count
+}
+
+// Emits at most one order for `form_idx` into `commander.decided[count]`, applying anchor-coordinate arrival
+// handoff (`March -> Hold`) and `waypoint_reissue_m` deduplication with M3 bypass rules.
+fn emit_order(commander: *mut Commander, w: *world::World, count: int, form_idx: int, doctrine: *content::Doctrine, raw_aim: orders::Aim, hold_arrive: bool, bypass: bool) -> int {
+    let form   = &w.formations[form_idx]
+    let margin = edge_margin_eff(w, doctrine)
+
+    if raw_aim as orders::Aim.{
+        Hold => {
+            if form.held {
+                return count
+            }
+            set commander.decided[count] = orders::Order(formation = form_idx, aim = orders::Aim.Hold)
+            return count + 1
+        }
+        Engage => {
+            if not form.held and not form.ordered and form.assigned_enemy == raw_aim.target {
+                return count
+            }
+            set commander.decided[count] = orders::Order(formation = form_idx, aim = raw_aim)
+            return count + 1
+        }
+        March => {
+            let point          = clamp_anchor(w, margin, raw_aim.x, raw_aim.y)
+            let anchor_to_want = anchor_dist(w, form_idx, point.x, point.y)
+            if hold_arrive and anchor_to_want <= doctrine.arrive_tol_m {
+                set commander.plans[form_idx].has_stage = false
+                if form.held {
+                    return count
+                }
+                set commander.decided[count] = orders::Order(formation = form_idx, aim = orders::Aim.Hold)
+                return count + 1
+            }
+            if form.ordered and not bypass {
+                let old_to_new          = hypot2(form.goal_x - point.x, form.goal_y - point.y)
+                let already_arrived_old = anchor_dist(w, form_idx, form.goal_x, form.goal_y) <= w.tuning.arrival_distance
+                let old_on_field        = orders::on_field(form.goal_x, form.goal_y, w.width, w.height)
+                if old_on_field and old_to_new < doctrine.waypoint_reissue_m and not (already_arrived_old and anchor_to_want > w.tuning.arrival_distance) {
+                    return count
+                }
+            }
+            set commander.decided[count] = orders::Order(formation = form_idx, aim = orders::Aim.March(x = point.x, y = point.y))
+            return count + 1
+        }
+    }
 }
 
 // The orders the AI gives at this tick of `w`, for every formation of a side whose time to decide it is that the AI
 // commands: the first of `decided`, as many as it says. A formation already doing what it is told is given nothing.
 pub fn decide(commander: *mut Commander, w: *world::World) -> int {
+    let mut any_due = false
+    for given in commander.doctrines {
+        let doctrine = given orelse continue
+        if w.tick % doctrine.decide_ticks == 0 {
+            set any_due = true
+            break
+        }
+    }
+    if not any_due {
+        return 0
+    }
+
+    build_tactical_snaps(mut commander, w)
+
     let mut count = 0
-    for side, given in commander.doctrines {
+    for side_idx, given in commander.doctrines {
         let doctrine = given orelse continue
         if w.tick % doctrine.decide_ticks != 0 {
             continue
         }
-        let standing   = strength(w, { formation => formation.side == side })
-        let enemy      = strength(w, { formation => formation.side != side })
-        let line       = strength(w, { formation => formation.side == side and not commander.reserve[formation.index] })
-        let advancing  = (f32(standing) >= f32(enemy) * doctrine.advance_strength) or (w.tick >= doctrine.advance_ticks)
-        let line_start = commander.line_start[side]
-        let committing = (line_start > 0) and (f32(line_start - line) >= f32(line_start) * doctrine.commit_loss)
-        for index, formation in &w.formations {
-            if formation.side != side or formation.commander != world::AI_COMMANDER or formation.alive == 0 {
-                continue
-            }
-            let near     = nearest_enemy_m(w, formation) orelse continue
-            let in_reach = near <= doctrine.engage_m
-            if commander.reserve[index] and not commander.committed[index] {
-                if not (committing or in_reach) {
-                    set count = mut commander.give(count, index, formation, orders::Aim.Hold)
-                    continue
-                }
-                set commander.committed[index] = true
-            }
-            let engaging = commander.committed[index] or advancing or in_reach
-            set count    = mut commander.give(count, index, formation, if engaging {
-                orders::Aim.Engage(target = orders::ANY_ENEMY)
-            } else {
-                orders::Aim.Hold
-            })
-        }
+        set count = decide_side(mut commander, w, side_idx, &doctrine, count)
     }
     return count
-}
-
-// Puts the order of `aim` for `formation`, the `index`th, after the first `count` of `decided`, unless it already
-// does that, and says how many there are now.
-fn give(commander: *mut Commander, count: int, index: int, formation: *world::Formation, aim: orders::Aim) -> int {
-    let doing = if aim as orders::Aim.{
-        Hold   => formation.held
-        Engage => not formation.held and not formation.ordered and formation.assigned_enemy == aim.target
-        March  => false
-    }
-    if doing {
-        return count
-    }
-    set commander.decided[count] = orders::Order(formation = index, aim = aim)
-    return count + 1
-}
-
-// A formation and where it stands among the battle's, for a test of which formations count.
-struct Counted {
-    index: int,
-    side:  int,
-}
-
-// The agents standing in the formations `counts` takes.
-fn strength(w: *world::World, counts: #block(formation: Counted) -> bool) -> int {
-    let mut total = 0
-    for index, formation in &w.formations {
-        if counts(Counted(index = index, side = formation.side)) {
-            set total += formation.alive
-        }
-    }
-    return total
-}
-
-// How far the nearest enemy formation that has agents left stands from `formation`, origin to origin; none when none has.
-fn nearest_enemy_m(w: *world::World, formation: *world::Formation) -> ?f32 {
-    let mut best: ?f32 = none
-    for other in &w.formations {
-        if other.side == formation.side or other.alive == 0 {
-            continue
-        }
-        let dx = other.x - formation.x
-        let dy = other.y - formation.y
-        let d  = sqrt(dx * dx + dy * dy)
-        if let known = best and known <= d {
-            continue
-        }
-        set best = d
-    }
-    return best
 }
 
 // How many reserves have gone in.
 pub fn committed_count(commander: *Commander) -> int {
     let mut count = 0
-    for committed in commander.committed {
-        if committed {
+    for plan in commander.plans {
+        if plan.committed {
             set count += 1
         }
     }
     return count
 }
 
-// Puts which reserves have gone in after what `sink` holds: all the rest of the AI's state is read from the content
-// and the world, so a commander that goes on from a save decides as the one saved would.
+// Puts the AI state after what `sink` holds (expanded atomically in Save v13).
 pub fn put(commander: *Commander, sink: *mut bytes::Sink) {
-    for committed in commander.committed {
-        mut sink.put_flag(committed)
+    for plan in commander.plans {
+        mut sink.put_flag(plan.committed)
     }
 }
 
-// Puts what `put` wrote into `commander`.
+// Puts what `put` wrote into `commander` (expanded atomically in Save v13).
 pub fn get(commander: *mut Commander, source: *mut bytes::Source) -> Nothing | bytes::Unusable {
-    for mut committed in &mut commander.committed {
-        set *committed = mut source.get_flag("whether a reserve has gone in") orelse return
+    for mut plan in &mut commander.plans {
+        set plan.committed = mut source.get_flag("whether a reserve has gone in") orelse return
     }
 }
