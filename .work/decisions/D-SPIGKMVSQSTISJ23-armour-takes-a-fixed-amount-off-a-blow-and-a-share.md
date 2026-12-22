@@ -1,0 +1,23 @@
+---
+status: accepted
+date: 2026-12-22
+read_if:
+  - you change what a blow does to one who wears armour
+  - you balance troops against each other
+refs:
+  - core/battle/sim.pmr#land
+---
+
+# D-SPIGKMVSQSTISJ23 Armour takes a fixed amount off a blow, and a share always passes
+
+## Context
+Armour must count in a fight. The owner chose the clear step on drive-calls/2026-12-22g-items (2026-12-22): mail takes 2.5 off a blow, so that 100 retainers are worth about 180 levies.
+
+## Decision
+A blow does its damage by the weapon's quality, less the sum of all armour worn, but never less than a share set in content. The same rule holds for players and soldiers.
+
+## Why
+A percentage off is the same as more health and gives no weapon a point. A fixed amount makes heavy blows beat mail without damage types. The share that passes keeps numbers winning against any armour.
+
+## Consequences
+Small grades of armour hardly matter, and quality lives in weapons. Armour by the part of the body that is struck waits for blows that know what they touch (B-OWVAOEYG3K3XGGDS).

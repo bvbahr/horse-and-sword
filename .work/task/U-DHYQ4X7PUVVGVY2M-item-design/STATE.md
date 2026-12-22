@@ -1,5 +1,5 @@
 ---
-phase: execute
+phase: finalize
 parent: U-JM45EQVSSFFE54JJ
 owner:
   - BR
@@ -56,13 +56,14 @@ Have the reworked DESIGN.md reviewed, merge it to main, then make s-gear-counts 
 - Not run: players in the seats, four ways to strike, any frame. The design marks its frame and force-bar figures as an estimate or arithmetic.
 - The reviewer checked the fixes and agrees with the first option of all six questions; the five small points it still named are worked into DESIGN.md and the sheet. The published sheet is drive-calls/2026-12-22g-items/ on the shelf, with the review beside it.
 - The owner on drive-calls/2026-12-22g-items (2026-12-22): anything may differ in a troop, though mostly it is alike; mail takes 2.5 off a blow; three small grades to start; four tiers, rabble below the levy; rising takes both experience and gear, by a mechanism that spares the player picking each upgrade; gear that counts and the tiers come before the next playtest. DESIGN.md follows it.
+- Reviewed twice after the owner's answers, all findings worked in. Split into s-gear-counts, which holds the design, s-four-tiers in the milestone's plan, and B-SEXVNBOZKB3L3MEG.
 
 ## Harvest
-- [ ] decision: a troop names up to four sets of items, and each troop-and-set pair is one entry of the table the sim reads; a fight never looks at items
-- [ ] decision: armour takes a fixed amount off a blow, with a floor, since a percentage is the same as more health
-- [ ] decision: a tier is a troop's step and says what a soldier is given; experience and skill belong to the person
-- [ ] learning: judge a trial battle by the game's own end rule, with sides swapped and several seeds; a hand-made rule (40 % of the smaller side) had named the wrong winner
-- [ ] learning: splitting a unit into equal entries of the unit table keeps the digest, so sets can come before any value changes
-- [ ] backlog: build the slices of DESIGN.md section 8 that the owner chooses
-- [ ] backlog: the force bar (client/served.pmr#forces) rates 100 swordsmen as 141 spearmen, while trials say about 94; it leaves out reach
-- [ ] backlog: soldier-record and main both call their save version 11, with different layouts; whichever merges second takes the next number
+- [x] decision: a troop names up to four sets of items, and each troop-and-set pair is one entry of the table the sim reads; a fight never looks at items
+- [x] decision: armour takes a fixed amount off a blow, with a floor, since a percentage is the same as more health
+- [x] decision: a tier is a troop's step and says what a soldier is given; experience and skill belong to the person
+- [x] learning: judge a trial battle by the game's own end rule, with sides swapped and several seeds; a hand-made rule (40 % of the smaller side) had named the wrong winner
+- [x] learning: splitting a unit into equal entries of the unit table keeps the digest, so sets can come before any value changes
+- [x] backlog: build the slices of DESIGN.md section 8 that the owner chooses
+- [x] (in s-gear-counts) backlog: the force bar (client/served.pmr#forces) rates 100 swordsmen as 141 spearmen, while trials say about 94; it leaves out reach
+- [x] (dropped: main is at 12 now, and the design says who takes the next) backlog: soldier-record and main both call their save version 11, with different layouts; whichever merges second takes the next number

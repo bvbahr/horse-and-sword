@@ -75,7 +75,7 @@ A soldier's set is drawn from their agent number, all sets alike, as `client/fac
 
 *Trial*: together they fight like sound spears throughout (178 against 176).
 
-**Anything may differ within a troop**: weapon kind, shield, horse. The owner: "normally the troop has mostly homogenous equipment, but we shouldn't strictly assume it". Our own troops keep to one weapon kind, so a formation reads at a glance; that is a habit of the content, and the loader takes any mix. So no code may ask a formation what its men carry:
+**Anything may differ within a troop**: weapon kind, shield, horse. The owner: "normally the troop has mostly homogenous equipment, but we shouldn't strictly assume it". Our own troops keep to one weapon kind, so a formation reads at a glance; that is a habit of the content, and the loader takes any mix but one, riders with footmen (below). So no code may ask a formation what its men carry:
 - Reach, cooldown, blow kinds, speed and mounted come from the soldier's own entry, as `World.kind` gives them now.
 - `core/battle/company.pmr#snapshot_and_aggregate` visits every man each tick: there each counts as in contact by his own reach, and the formation takes the slowest pace, players left out.
 - `Formation.kind` then says only which troop it is: its name, its banner, its company profile. These read it, or one unit a troop, for all its men today and must ask the soldier: `company.pmr#step_brawl` and the formation step's radius; `world.pmr`'s spawn and `#retune` (`#applies_live` learns items); `content.pmr#Scenario.read`; `core/save/battle.pmr#get_world`; `roster.pmr#Roster.of`; in `client/served.pmr` the join's `own_unit`, `Member.unit` and `#check`; `client/units.pmr#Units.load`.
