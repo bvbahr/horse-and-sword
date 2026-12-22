@@ -1,7 +1,7 @@
 # Plan
 
 ## Steps
-The owner set M2's scope on drive-calls/2026-12-20h-after-m1: the art, the camera and the melee rework; charge, the orders menu, ranged weapons and guard countermeasures are M3 candidates. Slices are created as they start.
+The owner set M2's scope on drive-calls/2026-12-20h-after-m1: the art, the camera and the melee rework; charge, the orders menu, ranged weapons and guard countermeasures are M3 candidates. On 2026-12-22 they added gear and troop tiers. Slices are created as they start.
 
 | # | Slice | Purpose | Needs | Group |
 |---|---|---|---|---|
@@ -15,7 +15,9 @@ The owner set M2's scope on drive-calls/2026-12-20h-after-m1: the art, the camer
 | 5c | s-period-kit | the soldiers wear the kit of around 830 (D-3VOD47REEAKK7P5Z); before the gates, since the kit adds blocks; from the owner's answers of 2026-12-22 | 5b | C |
 | 5d | s-elbows | arms that bend at the elbow on every body that fights; from the owner's answers of 2026-12-22 (drive-calls/2026-12-22e-elbows) | 5c | C |
 | 5e | s-four-aims | a sword also strikes from the right and the left, each with a guard, with or without a shield; designed first; from the same answers, and before the playtest that judges reading and stopping blows | 5d | C |
-| 6 | s-m2-gates | M0's and M1's gates on the new renderer, melee, gore, kit and elbows | 3, 5, 5b to 5e | C |
+| 5f | s-gear-counts | soldiers wear and wield items, whose quality and armour count in a blow; the soldiers of a troop differ by their gear; from the owner's answers of 2026-12-22 (drive-calls/2026-12-22g-items), who wants it before the playtest | 5e | C |
+| 5g | s-four-tiers | rabble, levies, retainers and household guards; from the same answers | 5f | C |
+| 6 | s-m2-gates | M0's and M1's gates on the new renderer, melee, gore, kit, elbows and gear | 3, 5, 5b to 5g | C |
 | 7 | s-playtest-2 | the owner's LAN playtest: reading and stopping blows | 6 | last |
 
 ## Verification
