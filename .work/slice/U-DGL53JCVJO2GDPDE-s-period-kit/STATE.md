@@ -40,6 +40,10 @@ Dress the bodies, measure the frame, and put the riders, captains, bearers and s
 - A cape is a part of its own (idle part `cape`): it goes with the torso in life, and a fall lays it flat, where it stood up from a man on his face. The cuts, stumps and sprawls in corpses.json are fitted to the new necks, sleeves and legs. The formation order of gore.json still makes every unit show every cut: head, both arms and both legs for spearman, swordsman and rider.
 - Marks tried on the round shields, in the side's trim colour: a band (one board painted, no block more), a diamond (one near block more) and a chevron (two more), each with one block more in the middle tier to be seen beyond 75 m; and painted in the shader, at no block more in any tier, rings and a whirl. The shield is boards turned by 45 degrees over one another, so the shader can paint only what repeats by 45 degrees. The game ships the plain shield until the owner chooses; the five marks, their shader code and the line-up are at f2a1510.
 - The studies are out of the content: every look_* body, kind, rig, idle profile, scenario and camera, and the marks. idle.json is as it was before them, and the arena of the bench test is 20 MB: it was 16 before them, and the new bodies need 18. No line-up was kept: idle_closeup, idle_horses_closeup, pose_sheet and gore show the same bodies standing, riding, striking and dead.
+- Found at a glance: the player's captain was shot from the follow camera in the colours of every seat, half of them among spearmen and half among swordsmen, old kit and new. Crest, steel helmet and the bright edge of the cloak pick him out in all eight; the black seat's crest is the weakest beside the levies' dark caps, and there the helmet and the yellow edge carry it.
+- `mise run net:hash` ends in 0x657a9f6485ec381b. The parts of the smoke that show the battle pass: stub, follow, command, melee, look, spectate, strike, join, resume. Look, spectate and strike failed when five parts ran at once on a host at load 44 (the host's clock fell behind: "seat 0 silent for 3s") and passed one at a time at load 34 to 43.
+- `mise run check` passes on 4eec7a7, with the 78 tests of the client.
+- The review sheet has 32 pictures of 1920x1080 in /scratch/agent2/horse-and-sword/U-DGL53JCVJO2GDPDE/sheet/, before and after with the same camera and light, and the marks beside the plain shield. They were taken just before the sword's hidden grip went.
 
 ## Harvest
 <!-- Candidates found along the way. Finalize promotes or drops every unchecked item:
@@ -48,3 +52,9 @@ Dress the bodies, measure the frame, and put the riders, captains, bearers and s
      - [ ] backlog: …    → record backlog
      - [ ] process: …    → retrospective (change the process, or drop it)
 -->
+- [ ] backlog: the lights bench and the hamlet scenes still show kinds in the old gear: levy_spearman, levy_swordsman, torchbearer and rider_torchbearer wear tabards with crosses and heater shields (gfx_bench_1k, gfx_bench_5k, gfx_bench_5k_night, idle_discipline, tod_hamlet, tod_lights_closeup)
+- [ ] backlog: the bannerman's flag of the stub scenes (idle_closeup) carries a cross; the standards seen in the co-op battle do not
+- [ ] backlog: a mark on the round shields, once the owner has chosen; f2a1510 has five. The middle tier's mark must stand 3 cm off the plate, not the 3 mm it has there, or it flickers beyond 75 m; the colours of a mark painted by the shader should come from sides.json's banner_trim, as f2a1510 has them in the shader
+- [ ] decision: D-72I46HZRUHYPB4CC still asks for heraldic caparisons and steel chamfrons on the shared heavy cavalry; the riders of around 830 have a saddle cloth and a bare horse, so that part is superseded by D-3VOD47REEAKK7P5Z
+- [ ] learning: a block that shows from no side can be found by counting, per block, the first hits of rays from all around; the eye does not find it. Of 83 blocks one was hidden
+- [ ] learning: two blocks that lie 3 mm apart flicker beyond 75 m, so what a middle or far tier lays on a plate must stand 3 cm off it
