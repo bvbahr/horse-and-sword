@@ -23,7 +23,7 @@ Parallel design thread only. Two agent slots remain dedicated to soldier records
 
 
 ## Next
-Use bare-bones newcomers as the first perspective. Clarify wider campaign focus from society/home before scheduling any implementation. Test delegation by reach, not a headcount bonus.
+Sketch an unfamiliar landscape from the road. Compare companions travelling light and guiding a loaded cart across the same terrain. Test what they infer from the land before adding institutions. No milestone commitment.
 
 ## Evidence
 <!-- Proof against success_criteria: test runs, commits, measurements. -->
@@ -32,6 +32,7 @@ Use bare-bones newcomers as the first perspective. Clarify wider campaign focus 
 - BR’s first-muster answers applied on shelf 5b7f9f7. First start on personal means only; other origins later. Delegation can use existing officials such as quartermasters; lieges already have several. No budget or equipment fixed.
 - Delayed Seven Blankets feedback (shelf rapport/after-the-thaw.md): BR recalled Eda, valued insufficient time to help everyone, felt torn but kept the plan, and would return to check on someone. Test whether a voluntary visit follows the convoy even without recruitment benefits. No inferred promise or automatic penalty for a missed visit.
 - High Water follow-up (rapport/after-the-thaw.md): BR stayed in player mode, said the advocates changed how people were seen, and would seek Eda next spring. Eda reported Renn’s advocacy, not her own. In a future voluntary return test distinguish actor, messenger and person sought; do not infer why Eda mattered.
+- BR selected travelling companions in an unfamiliar region, geography and strategic value first (society/home.ask.json). In the separate Ford tabletop BR guaranteed only the second load if Oren falls short; no expedition agreed. Keep this existing household power distinct from newcomers.
 
 ## Harvest
 <!-- Candidates found along the way. Finalize promotes or drops every unchecked item:
