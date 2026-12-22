@@ -34,6 +34,7 @@ Checks and review, then merge; then the owner fights in it.
 - Each blow is listed: seen on the GPU offscreen at 60 frames a second (`--scenario spar --hud practice --shots <folder>`) and by hand on a virtual screen at 1920x1080 and 800x600. With the guard high every chop was blocked and every thrust went through, with it low the other way round.
 - A blow the screen never showed wound up, as when a frame takes longer than the wind-up, is listed as one the player did not see.
 - Every gate passes on 15b274b: check, net:hash 0x657a9f6485ec381b, save:resume and the parts of the smoke. Side by side at load 60 two tests of check ran into their 10 s limit and the spectate and strike parts failed; one at a time at load 76 they passed.
+- Independent review of the branch: merge after five named fixes, all made. Misses are counted for the player's own blows alone, since the host tells of no other; the readout stays inside its panel at 800 pixels with counts of 200 and a blow the screen never showed (hud_test); a blow from an agent the battle does not have is skipped; decisions D-7LCWA7KD7QU5TNI7 and D-S472IJSU3DWRUARW name the practice level and the formation of one. Looked at in the optimised client at 800x600 and 1280x720.
 
 ## Harvest
 <!-- Candidates found along the way. Finalize promotes or drops every unchecked item:
