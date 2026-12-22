@@ -45,19 +45,23 @@ Belongs with it: B-LAUSP74POXC4JWN3 (attributes and skills for every actor), B-X
 
 
 ## Next
-Have DESIGN.md and the draft sheet (gpc21:/scratch/agent2/horse-and-sword/U-DHYQ4X7PUVVGVY2M/sheet/items.ask.json) reviewed, publish the sheet for the owner, then split what they choose into slices. Compare section 8's seam with s-four-aims' design once that is written.
+Record a review of the edited draft sheet (gpc21:/scratch/agent2/horse-and-sword/U-DHYQ4X7PUVVGVY2M/sheet/items.ask.json), publish it for the owner, then split what they choose into slices. When the unit closes, remove gpc21:/scratch/agent2/horse-and-sword/U-DHYQ4X7PUVVGVY2M.
 
 ## Evidence
-- DESIGN.md settles item, quality, sets, tiers, the blow, the look, the bytes at 5,040 soldiers, content and the order of building. The owner has not answered yet.
-- Trial with content-only copies (gpc21, today's rules at 8df62bd, one seed, 1 thread, AI on both sides): 35 runs of the crush and the co-op battle, each side wearing one armour value, given as damage less armour with a floor of a third. Co-op, from the first fallen until a side has lost 60 %: 50 s at armour 0, 55 at 1, 60 at 2, 65 at 3, 70 at 4, 80 at 5, sampled every 5 s. A side in armour 3 against 1 keeps 1,566 of 2,520 when the other breaks; with 80 % of the numbers it wins, with 70 % it loses.
-- Six units with the values of today's three, one set per side, end on the same digest as the three: crush 0xe02d6bc467b5955d after 1,500 ticks, co-op 0x3cfbed452b54d7c6 after 3,600. So more entries in the unit table change no battle.
-- Not run: mixed sets in one troop, players in the seats, the tick's cost with armour, any frame. The design marks those as estimates.
-- `dert check` calls the draft sheet sound, with a warning that no review is recorded.
+- DESIGN.md settles item, quality, sets, tiers, the blow, the look, the bytes at 5,040 soldiers, content and the order of building. An independent review found eight faults (review/review.md in the scratch folder); all are worked in. The owner has not answered yet.
+- Trial (gpc21, scratch copy of 8df62bd with armour, drawn sets and a stop at `core/battle/outcome.pmr#judge`; trial2/ in the scratch folder, main.py, whole.py and read.py rerun it). With no armour it ends on the unpatched bench's digest, 0x37db07425905db24 at tick 3,446 of the co-op battle.
+- Swordsmen in mail against 2,320 spearmen in the three levy sets, seeds 20261220, 7, 11 and 23, sides swapped, so 8 runs a strength. 100 swordsmen equal this many levies, between strengths that win and lose: no armour 94 (93 to 98), mail 1.5 122 (117 to 128), 2 150 (144 to 156), 2.5 178 (172 to 184), 3 212 (208 to 217), 4 282 (269 to 288), 5 376 (355 to 393). From 2.5: prized mail 196, prized swords 205, all spears prized 143, all spears sound 176.
+- The whole co-op battle, both sides alike, those seeds with 31 and 43, from the first fallen to the end: 56 s today, 57 s with mail 1.5, 59 s with 2.5, 60 s with 3 and with 4.
+- Tick, crush, 600 ticks, 1 thread, 12 runs each, taken in turn, same digest: p50 3.22 ms before, 3.29 ms with the armour rule and 12 entries. The host was busy (load about 60), so p99 (7.7 and 8.2 ms) says little.
+- Not run: players in the seats, four ways to strike, any frame. The design marks its frame and force-bar figures as an estimate or arithmetic.
+- `dert check` calls the draft sheet sound, with a warning that no review is recorded: the review read the sheet before these edits.
 
 ## Harvest
 - [ ] decision: a troop names up to four sets of items, and each troop-and-set pair is one entry of the table the sim reads; a fight never looks at items (once the owner has answered)
 - [ ] decision: armour takes a fixed amount off a blow, with a floor, since a percentage is the same as more health (once the owner has answered)
 - [ ] decision: a tier is a troop's step and says what a soldier is given; experience and skill belong to the person (once the owner has answered)
-- [ ] learning: a side's armour can be tried without code, as less damage on the other side's units; splitting units into equal ones keeps the digest
+- [ ] learning: judge a trial battle by the game's own end rule, with sides swapped and several seeds; a hand-made rule (40 % of the smaller side) had named the wrong winner
+- [ ] learning: splitting a unit into equal entries of the unit table keeps the digest, so sets can come before any value changes
 - [ ] backlog: build the slices of DESIGN.md section 8 that the owner chooses
+- [ ] backlog: the force bar (client/served.pmr#forces) rates 100 swordsmen as 141 spearmen, while trials say about 94; it leaves out reach
 - [ ] backlog: soldier-record and main both call their save version 11, with different layouts; whichever merges second takes the next number

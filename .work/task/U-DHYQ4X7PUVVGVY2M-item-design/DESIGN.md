@@ -1,12 +1,12 @@
 # Design: items, gear and troop tiers
 
-Names and numbers are examples. Trials ran on scratch copies of the battle content; estimates are marked.
+Names and numbers are examples. *Trial* marks headless battles on a scratch copy; estimates say so.
 
 ## Problem
-Soldiers of a troop differ only by looks, and nothing they wear counts in a fight. `core/battle/content.pmr#read_units` fixes weapon and health per troop, with no armour and no shield. The owner wants up to four real variations per troop, quality that counts, and tiers (D-6JB2OE7R4UTDWKBB).
+Nothing a soldier wears counts in a fight. `core/battle/content.pmr#read_units` fixes weapon and health per troop, with no armour and no shield. The owner wants up to four real variations per troop, quality that counts, and tiers (D-6JB2OE7R4UTDWKBB).
 
 ## Approach
-A troop names up to four **sets** of items. At load, each troop-and-set pair becomes one entry of the table the sim already reads by `World.kind`. A fight sees finished numbers, never items.
+A troop names up to four **sets** of items, and one for a captain. At load each becomes one entry of the table the sim reads by `World.kind`; a fight never sees items.
 
 ### 1. Items and quality
 Five slots: weapon, shield, head, body, cloak. The horse stays the troop's.
@@ -19,148 +19,151 @@ Five slots: weapon, shield, head, body, cloak. The horse stays the troop's.
 
 **Quality** is one of three grades, given where a set names the item: worn ×0.9, sound ×1, prized ×1.1. It multiplies damage or armour, nothing else.
 
-Rejected: wear during a fight (more state per soldier); several modifiers per grade (nobody can read them in a crowd).
+Rejected: wear during a fight (more state per soldier); several modifiers per grade (unreadable in a crowd).
 
 ### 2. The blow
 > damage × quality − all armour worn, but at least a third of the blow passes
 
-A guard that stops a blow still stops all of it. One rule serves everyone (D-FS6BUG4M7H6CJYBH), in `core/battle/sim.pmr#land`.
+A guard still stops a whole blow. One rule for everyone (D-FS6BUG4M7H6CJYBH), in `core/battle/sim.pmr#land`.
 
-Example: a retainer in a mail coat (2) and an iron cap (1) wears 3.
-- A levy's spear, 7: 7 − 3 = 4. The retainer has 120 health and falls at the 30th blow, today the 18th.
-- A lance, 18: 15. The 8th blow, today the 7th.
-- The retainer's prized sword, 9 × 1.1 = 9.9, on a levy wearing 1: 8.9. The levy (100) falls at the 12th, as today.
+Example: a retainer in a mail coat (1.5) and an iron cap (1) wears 2.5 and has 120 health.
+- A levy's spear, 7: 4.5 gets through. The 27th blow fells them, today the 18th.
+- A lance, 18: 15.5. The 8th blow, today the 7th.
 
-So mail beats light blows and heavy blows beat mail, with no damage types.
+So heavy blows beat mail, with no damage types.
 
 Rejected:
-- **Armour as a percentage**: identical to more health, so spear and lance would meet it alike.
-- **Armour by body part now**: a blow does not know what it touched (B-OWVAOEYG3K3XGGDS). Each piece states its own armour, so that change replaces the sum with one piece.
-- **Weight now**: all sets of a troop would no longer move alike, which touches `sim.pmr#march` and the client's prediction. The troop's speed covers its load until players choose gear (slice 5), when armour needs a price.
+- **Armour as a percentage**: the same as more health.
+- **Armour by body part now**: a blow does not know what it touched (B-OWVAOEYG3K3XGGDS). Each piece states its own, so one piece can replace the sum.
+- **Weight now**: sets would no longer move alike, which touches `sim.pmr#march` and the client's prediction. The troop's speed covers its load until players choose gear (slice 5).
 
-**Balance.** Trial: the co-op battle, AI on both sides, today's troops, one seed, sampled every 5 s. Time runs from the first fallen until a side has lost 60 %.
+**Balance.** *Trial*: swordsmen in mail against 2,320 spearmen in section 3's levy sets, no players, ended by `core/battle/outcome.pmr#judge`; four seeds, sides swapped, 2 to 5 strengths each.
 
-| Both sides wear | Time |
+| Mail | Spear blows to fell a retainer | 100 retainers equal (range) |
+|---|---|---|
+| none, today | 18 | 94 levies (93–98) |
+| 1.5 | 22 | 122 (117–128) |
+| **2.5** | 27 | 178 (172–184) |
+| 3 | 30 | 212 (208–217) |
+| 4 | 40 | 282 (269–288) |
+
+I propose 2.5: mail is worth having, numbers still win, and a third tier has room before the floor, which a spear meets at 4.7.
+
+The whole co-op battle, retainers and riders in mail on both sides, six seeds, from the first fallen to the end: 56 s today, 59 s with 2.5, 60 s with 4.
+
+**Grades**, one step up for a whole troop, from 178:
+
+| Prized | 100 retainers equal |
 |---|---|
-| 0 (today) | 50 s |
-| 1 | 55 s |
-| 3 | 65 s |
-| 5 | 80 s |
+| mail | 196 (188–207) |
+| swords | 205 (197–210) |
+| the levies' spears | 143 (125–148) |
 
-| One side wears, the other 1 | Left of 2,520 when the other breaks |
-|---|---|
-| 2 | 1,321 |
-| 3 | 1,566 |
-| 5 | 2,027 |
+So a grade of armour matters little: 29 spear blows instead of 27, and none more on a levy's cap. Quality lives in weapons.
 
-In armour 3, a side with 80 % of the other's number wins and one with 70 % loses, so 100 in mail are worth roughly 140 levies; in armour 5, about 200. I propose 3. One grade of weapon (10 %) does less: 1,144 left against 927.
-
-**Playing the same first.** Today's three troops get one set each, sound weapons and armour 0: ×1 and −0 are exact. In the trial, splitting the three units into six equal ones left the end digests of the crush (1,500 ticks) and the co-op battle (3,600) unchanged. `mise run net:hash` must prove it for the real change.
+**Playing the same first.** Today's three troops get one set each, sound weapons, armour 0. *Trial*: with the armour rule in and each unit split into four equal sets, the crush ended on today's digest. `mise run net:hash` must prove it for the real change.
 
 ### 3. Troops, sets and tiers
-A soldier's set is drawn from their agent number, all sets alike, as `client/faces.pmr#mix_agent_hash` draws a face but under its own tag, so neither draw moves the other. The function lives in core, so host and client agree. The pattern repeats each battle until a lasting person brings their own seed.
+A soldier's set is drawn from their agent number, all sets alike, as `client/faces.pmr#mix_agent_hash` draws a face but under its own tag. The function lives in core, so host and client agree.
 
 | Levy set | Wears | Armour | Spear |
 |---|---|---|---|
-| cap | felt cap, short cape | 1 | sound, 7 |
-| cloak | long cloak | 2 | worn, 6.3 |
-| hood | hood | 0 | prized, 7.7 |
+| hood | hood | 0 | prized |
+| cap | felt cap, short cape | 0.5 | sound |
+| cloak | long cloak | 1 | worn |
 
-The sets average out, so chance favours no side much.
+*Trial*: together they fight like sound spears throughout (178 against 176).
 
-**Never varies in a troop:** side colour, weapon kind, shield or none, mounted or not. The loader refuses sets that break this. The tier's outline (cloth or mail) is art's rule. Health and speed are the troop's, so a snapshot's health step keeps its meaning.
+**Never varies in a troop**, captain included: weapon kind, shield or none, mounted or not. The loader refuses sets that break this. Health and speed are the troop's, so a snapshot's health step keeps its meaning.
 
-**A tier is a troop's step, 1 to 3**, and `rises_to` names troops exactly one step up. Rising means joining another troop between battles: new sets, same person, name, face and record. The tier number changes no blow; the gear does.
+**Without a shield** ("sometimes the combatants might not have shields"):
+- *The rule and the bodies* are s-four-aims' step 5: guard with the weapon, on a front of 60° instead of 120° (their open question).
+- *Who*: a troop whose sets name no shield. Slice 1 reads "has a shield" from the sets; slice 2 brings the first such troop.
+- *The standard bearer* is drawn without one but guards as if with one, as today: only the client knows who bears it (`client/served.pmr#raise_standards`).
+- *Losing it in a fight* is not built: one more bit per soldier.
+
+**A tier is a troop's step, 1 to 3**, and `rises_to` names troops one step up. Rising means joining another troop between battles: new sets, same person, name, face and record. The number changes no blow.
 - Tier: what a soldier is *given*.
 - Experience: what they have *lived through*, kept by the person.
 - Skill: what they can *do*, later a factor beside quality (B-LAUSP74POXC4JWN3).
 
 A soldier rises when they have the experience *and* someone provides the gear.
 
-Rejected: tier as a bonus to health or damage (counts skill twice); sets weighted by chance (no need yet).
+Rejected: tier as a bonus to health or damage (counts skill twice).
 
 ### 4. Players' fighters and captains
-Same items, same rule, no bonus. At first players fight in the set of the soldier they stand in, and a taken-over soldier keeps their own gear. Only the drawn body changes, as today, so a captain's look says rank and not armour until slice 5. Then a player fills their slots before a battle from what their company holds. After a fall they fight in the gear of the soldier they take over.
+Same items, same rule, no bonus. **A player's fighter wears the captain's set of their troop**, mail and an iron cap (2.5) in all three, since the new captains are drawn in mail. A soldier they take over becomes the captain and wears it too: `core/battle/world.pmr#hand_over` and `#release` switch the entry. From slice 5 a player fills the slots from what their company holds.
+
+Rejected: keeping the soldier's own set under a captain's look, which shows mail that does not count.
 
 ### 5. How gear shows
-**First:** one hand-drawn body per set. `client/served.pmr#Member` already holds a body per soldier, and `content/render/units.json` would name one per set. The kit already has three levy and three retainer looks.
+**First:** one hand-drawn body per set. `client/served.pmr#Member` already holds a body per soldier, and `content/render/units.json` would name one per set.
 
-| | Near | Middle | Far |
-|---|---|---|---|
-| Levy looks | 23–24 blocks | 4–5 | 2 |
-| Retainer looks | 25–31 | 4–6 | 2 |
-| Shows | every item | head, coat, shield, weapon | side and weapon |
+The kit (branch actor-looks) has **one** levy and **one** retainer; riders, bearers and captains wear mail. The other looks were studies, last at f2a1510. Slice 1 therefore owes:
+- the cloak and the hood, at three distances, with the hood at the common height;
+- for both: rig, idle movement, elbows, and the cuts and falls of `corpses.json`, which the studies never had;
+- a levies' bearer in cloth, since theirs shows mail that does not count.
 
-The fallen use the same bodies, listed in `corpses.json` under the build they have now.
+**Budget.** Near, middle and far a levy is 24/5/2 blocks and a retainer 30/5/2. The whole co-op battle near is 142,880 blocks, 152,960 with s-elbows' forearms, against 105,760 before the kit (arithmetic); sets add none. The desktop drew 111,536 in 3.75 ms p99 (L-2ZNWEEULIXXER4L7), so about 5.1 ms (estimate) of 33.3 allowed. The laptop has less room: 10.8 ms p50 of 16.7 at 1,000 soldiers.
 
-**Budget.** If the whole co-op battle stood near, its blocks would rise from about 106,000 to 139,000 (arithmetic). That is the new kit's cost; the sets add none. Measured on the desktop: 111,536 near blocks, 3.75 ms p99 (L-2ZNWEEULIXXER4L7), so about 4.7 ms (estimate) of 33.3 allowed. The laptop has less room: 10.8 ms p50 of 16.7 at 1,000 soldiers. s-period-kit must measure both.
+**Later:** items carry their own blocks and the loader builds each set's body once (`client/bodies.pmr` allows 128). Rejected: assembling per soldier while drawing.
 
-**Later:** an item carries its own blocks for each distance, and the loader builds each set's body once. The game still draws few prepared bodies (`client/bodies.pmr` allows 128). Today's looks cannot simply be cut up: cap and cloak share 14 blocks of 24, cap and hood 6.
-
-Rejected: assembling items per soldier while drawing (new work per frame, same picture).
+**The force bar** (`client/served.pmr#forces`) counts armour from slice 1, or it shows even sides while the one in mail wins. Health becomes health × *b* ÷ (*b* − armour), *b* being the foes' mean blow. 100 retainers in mail then show as 171 levies (arithmetic), against 141 without it.
 
 ### 6. Host, wire, save
 At 5,040 soldiers:
 
 | | Now | Once a soldier owns gear |
 |---|---|---|
-| Sim | 0 B: `kind` is a byte; 64 troops × 4 sets fit | the same |
-| Join | 0 B: the client draws the set | 2 bits each, 1,260 B once |
+| Sim | 0 B: `kind` is a byte; 48 troops × 5 entries fit | the same, 16 entries free for players |
+| Join | 0 B: the client draws the set | 2 bits each, 1,260 B once: two datagrams |
 | Snapshot | 0 B | 0 B |
 | Battle save | 0 B: drawn again | about 2 B each, 10 kB |
-| Players' own gear | – | about 80 B for eight |
 
-The client works out set, body, cooldown and blow kinds alone, also when it takes a soldier over (`core/net/fighter.pmr#embody`). The 1,260 B pass one datagram, so the join must then be split. Players' own gear needs free entries: cap troops at 60.
+The client works out set, body, cooldown and blow kinds alone, also on taking a soldier over (`core/net/fighter.pmr#embody`).
 
-**Versions.** The content digest changes. The protocol rises by one, since both ends must draw alike. The battle save's layout stays.
+**Older battle saves end with slice 1.** The content digest differs, so a host refuses them (`core/save/header.pmr#get`). Only a server told to accept edited content goes on; it compares unit ids (`core/save/battle.pmr`), so a save writes the troop's id, never an entry's, and today's ids stay.
 
-**Tick (estimate).** One lookup, subtraction and comparison per blow. If all 5,040 struck every 0.7 s that is 240 blows a tick: a few microseconds of the 8 ms allowed. The table grows from 3 to about 12 entries. `bench:battle` must confirm it.
+**Protocol** rises by one: both ends must draw alike.
 
-**soldier-record.** Gear attaches to `core/battle/muster.pmr#Person` as a troop id, and the set is drawn from the person's `appearance` seed instead of the agent number. That branch should leave open:
-- room in `Person` for a troop and, later, gear, both by text id and never by index;
-- `appearance` as a seed that each use draws from under its own tag;
-- a version for the lasting roll's own format;
-- sending clients something per person at join.
+**Tick.** *Trial*, crush, one thread, 12 runs each, same battle: median 3.22 ms before, 3.29 with the rule and 12 entries, on a busy host: no clear cost. `bench:battle` must confirm it.
 
-Its save version 11 collides with main's 11; whoever merges second takes the next.
+**soldier-record.** Gear attaches to `core/battle/muster.pmr#Person` as a troop id, and the set is drawn from the person's `appearance` seed. That branch should leave open: room in `Person` for a troop and gear, by text id; a tag per use of `appearance`; a version for the roll's own format; something per person at join. Its save version 11 is also main's; whoever merges second takes the next.
 
 ### 7. Content and mods
 All in `content/battle`, so the digest covers it. Bodies stay in `content/render`.
 
 ```json
 items.json    { "id": "ash_spear", "slot": "weapon", "wields": "spear", "damage": 7, "reach": 1.7, "cooldown": 0.9 }
-              { "id": "mail_coat", "slot": "body", "armour": 2 }
+              { "id": "mail_coat", "slot": "body", "armour": 1.5 }
 quality.json  { "id": "worn", "factor": 0.9 }
-units.json    { "id": "levy", "tier": 1, "rises_to": ["retainer"], "health": 100, "max_speed": 3.2, …,
-                "sets": [ { "id": "cloak", "items": [
-                  { "item": "ash_spear", "quality": "worn" },
-                  { "item": "long_cloak", "quality": "sound" }, … ] } ] }
+units.json    { "id": "spearman", "tier": 1, "rises_to": ["swordsman"], "health": 100, …, "captain": [ … ],
+                "sets": [ { "id": "cloak", "items": [ { "item": "ash_spear", "quality": "worn" }, … ] } ] }
 melee.json    "armour_passes": 0.33
 ```
 
-A mod adds an item as one entry, and a set that names it. To change one it states the id and the new values, which needs B-P4TQBTI7RUQVEN3Z; until then a mod is an edited copy. No code names an item, so later effects, magic included, can hang on one.
+A mod adds an item as one entry, and a set that names it. Changing one by its id needs B-P4TQBTI7RUQVEN3Z; until then, an edited copy. No code names an item.
 
 ### 8. Order
 
 | # | Slice | Milestone |
 |---|---|---|
-| 1 | **Gear counts.** Items, quality, armour; three levy sets and mail retainers. First commit plays the same, then the values change | M2, after s-four-aims and s-period-kit |
-| 2 | **Shields count.** Troops without one; the shield's number | M3 |
-| 3 | **Third tier**, and sets for riders | M3 |
+| 1 | **Gear counts.** Items, quality, armour; levy sets, mail for retainers, riders and captains; the bodies of section 5; the force bar | M3, after M2's playtest |
+| 2 | **Shields count.** The first troop without one; the shield's number | M3 |
+| 3 | **Third tier**, more sets | M3 |
 | 4 | **Bodies built from items** | M3 |
 | 5 | **Your own gear**, with weight | M3 |
 | 6 | **Rising**, on the lasting roll | with campaign parties |
 
-Slice 6 waits because a campaign party is only a strength number today.
+The playtest comes first: it must tell whether blows can be read and stopped, and armour changes what a missed guard costs. Slice 6 waits because a campaign party is only a strength number.
 
-**The seam with s-four-aims.** Its design is not written yet (TODO on 2026-12-22). We meet at two points. Each entry says whether it has a shield, and they decide what a guard does without one. Items name a weapon of melee.json, and they decide which blows it offers. A shield's likely number is how wide an arc it covers, 120° today for everyone. Both change `land`, so they go first.
+**The seam with s-four-aims.** We say who has a shield; they say what a guard does. A shield's number is likely how wide it covers, their rule. Armour counts only for blows not stopped. Both change `land`; they go first.
 
 ## Alternatives considered
-Most stand where they arise. Also **free gear in every slot for every soldier.** It needs 5 to 10 B each on the wire and in the save and a body per combination, and nobody could read a formation.
+Beside those above, **free gear in every slot for every soldier**: 5 to 10 B each on the wire and in the save, a body per combination, and unreadable formations.
 
 ## Risks & open questions
-- Longer fights: 65 s against 50 s if both sides wear mail. s-four-aims changes the length too, so tune them together, by playing.
-- The trial has no players, one seed, and one armour value per side; it did not run mixed sets.
-- Small numbers are sharp: one point of armour is a seventh of a spear's blow.
+- The trials have no players and today's two ways to strike. s-four-aims also lengthens fights: tune both together, by playing.
+- The force bar already flatters retainers: 141 levies per 100 today, against 94 in the trial.
 - A set's quality is not visible; only its items are.
-- Left open, not built: skills, loot, trade, a second weapon (B-FHJTPXX24ELDZAWF), touch-only blows.
+- Left open: skills, loot, trade, a second weapon (B-FHJTPXX24ELDZAWF), touch-only blows.
