@@ -10,8 +10,6 @@ success_criteria:
   - Every blow, guard, idle movement and cut works on the new bodies, shown by the pose tests and by shots of the pose and gore scenarios
   - The frame cost on gpc21 is measured against the old kit in interleaved runs, and the render gate's limits hold
   - 'The owner judges on a sheet what the first one left open: riders, captains, bearers and marks on the round shields'
-awaiting: owner
-awaiting_since: 2026-12-22
 ---
 
 # slice/s-period-kit
@@ -33,10 +31,7 @@ Out: new block shapes, moving cloaks and elbows (U-EOQTUGW5SDVVYXGT); soldiers o
 - The scripts that took the sheet's pictures are in gpc21:/scratch/agent2/horse-and-sword/U-DGL53JCVJO2GDPDE/tools (final.sh, sheet.py), with the old kit's content and the marks beside them; final.sh wants the build folder of the new client in new.out. Remove the folder when this slice is closed.
 
 ## Next
-Hold: The owner answers drive-calls/2026-12-22h-period-kit/period-kit.ask.json on the shelf: riders and swordsmen, captains, shield marks. The kit is on main.
-
-1. Build what the owner chooses there.
-2. The frame limits are measured again on a quiet host by s-m2-gates.
+s-m2-gates runs the render gate on a quiet gpc21 (mise run bench:gate -- render waits for one). When the limits hold, finalize and close this slice, and remove gpc21:/scratch/agent2/horse-and-sword/U-DGL53JCVJO2GDPDE.
 
 ## Evidence
 <!-- Proof against success_criteria: test runs, commits, measurements. -->
@@ -62,6 +57,7 @@ Hold: The owner answers drive-calls/2026-12-22h-period-kit/period-kit.ask.json o
   - render_bench fields spearmen and riders and no swordsman, whose near blocks grew the most (20 to 30), so the gates are the better measure of this kit. The host did not get quiet again for them in 45 minutes: their numbers want a run on a quiet host. A later run of the new kit in render_gate_crush, at load 49, went over the limit with 40.11 at p99; the old kit was not run at that moment.
   - The marks painted in the shader cost nothing that could be measured: in render_gate_crush the GPU's p50 was 3.60 and 3.95 ms with plain shields, 3.80 and 3.87 with rings, 3.83 and 3.96 with the whirl (load 30 to 49).
   - The heaviest frame of render_gate_follow has 47 of 5,000 soldiers in view and builds the near blocks of all: the tier goes by distance alone (tier_of in client/pose.pmr), seen or not.
+- The owner on drive-calls/2026-12-22h-period-kit (2026-12-22): riders and bearers yes, as they are, "we'll revisit when we make real troop trees and actual equipment lists"; captains cannot have a look of their own, the mark tells players apart (D-POAL7IKML5WCRJDP); shields plain "for now" (B-NUBMPFSQ6WYGNGH4). Nothing is left to build.
 
 ## Harvest
 <!-- Candidates found along the way. Finalize promotes or drops every unchecked item:
@@ -70,12 +66,12 @@ Hold: The owner answers drive-calls/2026-12-22h-period-kit/period-kit.ask.json o
      - [ ] backlog: …    → record backlog
      - [ ] process: …    → retrospective (change the process, or drop it)
 -->
-- [ ] backlog: the lights bench and the hamlet scenes still show kinds in the old gear: levy_spearman, levy_swordsman, torchbearer and rider_torchbearer wear tabards with crosses and heater shields (gfx_bench_1k, gfx_bench_5k, gfx_bench_5k_night, idle_discipline, tod_hamlet, tod_lights_closeup)
-- [ ] backlog: the bannerman's flag of the stub scenes (idle_closeup) carries a cross; the standards seen in the co-op battle do not
-- [ ] backlog: a mark on the round shields, once the owner has chosen; f2a1510 has five. The middle tier's mark must stand 3 cm off the plate, not the 3 mm it has there, or it flickers beyond 75 m; the colours of a mark painted by the shader should come from sides.json's banner_trim, as f2a1510 has them in the shader
-- [ ] decision: D-72I46HZRUHYPB4CC still asks for heraldic caparisons and steel chamfrons on the shared heavy cavalry; the riders of around 830 have a saddle cloth and a bare horse, so that part is superseded by D-3VOD47REEAKK7P5Z
-- [ ] backlog: soldiers out of view within 75 m are built in full near blocks; a coarser tier for them (they still cast shadows) could take back what the period kit costs, whose p99 in render_gate_follow rose from 15.8 to 23.0 ms on a busy host
-- [ ] backlog: render_bench fields no swordsman, so it does not see what a swordsman costs
-- [ ] backlog: content names the pattern of a block (hem, cap, tunic, helmet side) instead of the shader guessing it from the block's size; the new kit's skirt hem, shoulder slabs, upper helmet cone and lying shields get the wrong one, and the saddle cloth got none until it was made 4 cm higher
-- [ ] learning: a block that shows from no side can be found by counting, per block, the first hits of rays from all around; the eye does not find it. Of 83 blocks one was hidden
-- [ ] learning: two blocks that lie 3 mm apart flicker beyond 75 m, so what a middle or far tier lays on a plate must stand 3 cm off it
+- [x] backlog: the lights bench and the hamlet scenes still show kinds in the old gear: levy_spearman, levy_swordsman, torchbearer and rider_torchbearer wear tabards with crosses and heater shields (gfx_bench_1k, gfx_bench_5k, gfx_bench_5k_night, idle_discipline, tod_hamlet, tod_lights_closeup)
+- [x] backlog: the bannerman's flag of the stub scenes (idle_closeup) carries a cross; the standards seen in the co-op battle do not
+- [x] backlog: a mark on the round shields, once the owner has chosen; f2a1510 has five. The middle tier's mark must stand 3 cm off the plate, not the 3 mm it has there, or it flickers beyond 75 m; the colours of a mark painted by the shader should come from sides.json's banner_trim, as f2a1510 has them in the shader
+- [x] decision: D-72I46HZRUHYPB4CC still asks for heraldic caparisons and steel chamfrons on the shared heavy cavalry; the riders of around 830 have a saddle cloth and a bare horse, so that part is superseded by D-3VOD47REEAKK7P5Z
+- [x] backlog: soldiers out of view within 75 m are built in full near blocks; a coarser tier for them (they still cast shadows) could take back what the period kit costs, whose p99 in render_gate_follow rose from 15.8 to 23.0 ms on a busy host
+- [x] backlog: render_bench fields no swordsman, so it does not see what a swordsman costs
+- [x] backlog: content names the pattern of a block (hem, cap, tunic, helmet side) instead of the shader guessing it from the block's size; the new kit's skirt hem, shoulder slabs, upper helmet cone and lying shields get the wrong one, and the saddle cloth got none until it was made 4 cm higher
+- [x] learning: a block that shows from no side can be found by counting, per block, the first hits of rays from all around; the eye does not find it. Of 83 blocks one was hidden
+- [x] learning: two blocks that lie 3 mm apart flicker beyond 75 m, so what a middle or far tier lays on a plate must stand 3 cm off it

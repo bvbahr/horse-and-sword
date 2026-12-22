@@ -1,5 +1,5 @@
 ---
-phase: execute
+phase: finalize
 parent: U-YYHEYD4N4Z4PVPFX
 owner:
   - BR
@@ -11,8 +11,6 @@ success_criteria:
   - No study body, rig or scenario is left in the content, and the straight-armed rigs are gone
   - Posing and blocks are measured against the straight arms with 5,000 soldiers, and the render gate holds, here or in s-m2-gates if gpc21 is not quiet
   - The owner has seen the riders, captains and bearers in shots
-awaiting: owner
-awaiting_since: 2026-12-22
 ---
 
 # slice/s-elbows
@@ -32,9 +30,7 @@ Out: slashes from the side (s-four-aims), knees, a side blow for the spear (the 
 - The study's cost: two more near blocks a soldier, about 0.4 ms of posing at 5,000, measured on a busy host.
 
 ## Next
-Hold: the owner answers the sheet drive-calls/2026-12-22i-elbows-everyone
-
-The sheet is on the shelf and asks whether the riders, captains and bearers look right, whether the foot spear's overarm stays with the elbow ahead or goes out to the side, and whether the horse stays without its girth and nose band. Then build what they change, or finalize. The render gate's strict limits need a quiet host (s-m2-gates).
+Close: the owner has answered and nothing is left to build.
 
 ## Evidence
 Bodies, at the head of the branch:
@@ -70,6 +66,7 @@ Cost, main against the branch in alternate turns, 5,000 soldiers, 1080p, RTX 308
 - The melee scene holds blows and guards still, since main's stage cannot loop them. The costs were measured at d75e53f. What came after changes numbers in content, no block of a standing body, and one step of the code: posing reads the walk's swing for each limb of a body that moves, not once a body. That step was not measured.
 - The render gate was not run: it wants a load under 2. Its limits (frame p50 16.67 ms, p99 33.3 ms) are far off here: 2.33 and 7.47 ms in render_bench with tiers.
 - Two parts of the engine are used by no content on this branch: a blow's follow-through (client/poses.pmr#Follow) is there for s-four-aims, the stub's repeating blows (client/stub.pmr#Strikes) for filming blows. The first is tested, the second is not.
+- The owner on drive-calls/2026-12-22i-elbows-everyone (2026-12-22): the riders, captains and bearers look right (yes), the overarm stays with the elbow ahead, the horse stays without its straps. All three are what main has, so nothing is left to build. The render gate stays with s-m2-gates, since gpc21 is not quiet.
 
 ## Harvest
 <!-- Candidates found along the way. Finalize promotes or drops every unchecked item:
@@ -78,11 +75,11 @@ Cost, main against the branch in alternate turns, 5,000 soldiers, 1080p, RTX 308
      - [ ] backlog: …    → record backlog
      - [ ] process: …    → retrospective (change the process, or drop it)
 -->
-- [ ] decision: a pose stills the walk's swing of the whole arms it moves and of no other: a guard cuts its arm's swing, a blow fades its arm's as it is raised and gives it back as it recovers, and the other arm walks on; what a hand holds swings with its arm about the shoulder (client/poses.pmr#swing_left). With a bent arm the old swing pulled hand and grip apart, and stilling both arms made a walking swordsman's point jump 20 cm at every guard. The shield arm's own snap is B-4IFO4I2FYWNAX6N3
-- [ ] decision: two forearms on a rider are paid for by the horse's girth and nose band, so a corpse keeps to 44 blocks; two more would add 12 MB to the room set aside for 100,000 agents and two blocks to pose and draw for every rider
-- [ ] learning: a blow's end pose can also be written with the weapon a full turn further round, and a round shaft may lie in the hand at any turn about its own length; both are free and both choose the path. The rider's overarm swung its point over a metre out to the side until the full turn was tried (extends L-CNO665KPZQFQ3EXE)
-- [ ] learning: look at a blow half raised and half recovered from the front: a point that strays sideways does not show from the side, nor in the poses held at either end
-- [ ] learning: check a blow in ranks at the formation's spacing, not only alone, and against comrades at rest as well as on guard: a blow that reads well alone put its butt through the next man's chest. Measure how far a weapon stands out behind a shield, not how deep it lies in it: a board 5 cm thick never shows more than 2.5
-- [ ] decision: the foot spear goes overarm with the elbow ahead, the spear in the arm's own plane, as the lance does. With the elbow out to the side, the study's own way, the butt went through the chest of the comrade to the right (33 cm of shaft, 47 to 86 ms into the blow) and the shaft through the face of the man ahead (16 cm of it, 42 to 112 ms after it lands), at the 1.0 by 1.1 m of line, block and column; this way clears both, as main did, for 7.2 cm of shaft in the sleeve instead of 5.4. The owner may still choose the other on the sheet (sheet/spear_overarm_two_ways.webp; its angles are in work/side/render/poses.json)
-- [ ] backlog: B-M7XL5VMHT45E7MDI stands for the bearers only; the captains have their rigs
-- [ ] backlog: s-four-aims should start from the scripts in gpc21:/scratch/agent2/horse-and-sword/U-UW7AQ2UYUXITPZHB/work (gen.py, keys.py, solve.py, check.py, gaps.py, paths.py, ranks.py, cross.py; shoot.py, moves.py), which know the lance and the bearers and check the path of a point; keep that folder until it is closed
+- [x] decision: a pose stills the walk's swing of the whole arms it moves and of no other: a guard cuts its arm's swing, a blow fades its arm's as it is raised and gives it back as it recovers, and the other arm walks on; what a hand holds swings with its arm about the shoulder (client/poses.pmr#swing_left). With a bent arm the old swing pulled hand and grip apart, and stilling both arms made a walking swordsman's point jump 20 cm at every guard. The shield arm's own snap is B-4IFO4I2FYWNAX6N3
+- [x] decision: two forearms on a rider are paid for by the horse's girth and nose band, so a corpse keeps to 44 blocks; two more would add 12 MB to the room set aside for 100,000 agents and two blocks to pose and draw for every rider
+- [x] learning: a blow's end pose can also be written with the weapon a full turn further round, and a round shaft may lie in the hand at any turn about its own length; both are free and both choose the path. The rider's overarm swung its point over a metre out to the side until the full turn was tried (extends L-CNO665KPZQFQ3EXE)
+- [x] learning: look at a blow half raised and half recovered from the front: a point that strays sideways does not show from the side, nor in the poses held at either end
+- [x] learning: check a blow in ranks at the formation's spacing, not only alone, and against comrades at rest as well as on guard: a blow that reads well alone put its butt through the next man's chest. Measure how far a weapon stands out behind a shield, not how deep it lies in it: a board 5 cm thick never shows more than 2.5
+- [x] decision: the foot spear goes overarm with the elbow ahead, the spear in the arm's own plane, as the lance does. With the elbow out to the side, the study's own way, the butt went through the chest of the comrade to the right (33 cm of shaft, 47 to 86 ms into the blow) and the shaft through the face of the man ahead (16 cm of it, 42 to 112 ms after it lands), at the 1.0 by 1.1 m of line, block and column; this way clears both, as main did, for 7.2 cm of shaft in the sleeve instead of 5.4. The owner may still choose the other on the sheet (sheet/spear_overarm_two_ways.webp; its angles are in work/side/render/poses.json)
+- [x] backlog: B-M7XL5VMHT45E7MDI stands for the bearers only; the captains have their rigs
+- [x] backlog: s-four-aims should start from the scripts in gpc21:/scratch/agent2/horse-and-sword/U-UW7AQ2UYUXITPZHB/work (gen.py, keys.py, solve.py, check.py, gaps.py, paths.py, ranks.py, cross.py; shoot.py, moves.py), which know the lance and the bearers and check the path of a point; keep that folder until it is closed
