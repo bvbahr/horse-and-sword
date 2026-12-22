@@ -20,16 +20,24 @@ Everyone is right-handed. A side is named by whoever uses it:
 The owner (drive-calls/2026-12-22f-four-aims, 2026-12-22) wants it as Bannerlord has it: the mouse picks, by how it moves and not by where it points, so "just a small movement of the mouse in a direction changes the direction". Strike and guard alike.
 
 **The pick.** The client adds up the mouse's movement, and what is older than `pick_window_ms` drops out. Once the sum is longer than `pick_px`, the axis it leans to most sets the way: up chops, down stabs, left and right slash from that side. Near a diagonal (`pick_corner_deg`) the way held stays. It stays too when the mouse rests. All numbers are content (`controls.json`).
-- The sum runs on with no button down, so a flick just before the press counts as well as one after it.
+- The sum runs on with no button down, so a flick just before the press counts as well as one after it. A frame's movement is added before the aim is read. Of a frame longer than the window only the window's share counts, so a hitch does not turn a slow drift into a flick.
+- **Coming back does not pick.** The same movement turns the view, so after a flick the player brings the crosshair back to the foe. Once a way is picked the sum starts again, and movement opposite to the pick is swallowed up to the length that made it, within `pick_back_ms`. A longer or later movement that way picks as usual.
+- **When it does not listen:** the sum is cleared while the mouse does not look (cursor freed, a screen open, the free camera), on a frame that switches, and on a new body. The way held stays. A new body starts with high.
 - `look_deg_per_px` does not enter: the hand's movement picks, not the turn of the view.
 - `aims[].above_deg`, `aim_deadzone_deg` and `melee.pmr#aim_at` go. A script (`client/controls.pmr#Script`) names a way, as today.
 - *Cost:* turning after a foe who runs past also picks a slash. The owner knows; `pick_px` and the window are tuned in play.
 
-**Strike.** *Every blow can change until it is let go* (the owner: "it's good to allow for being tricky, but we might change it if it doesn't work out"). The way is taken at the release, as today, and the arm glides from one raised pose to the other. One content switch, `way_fixed_at`: `release` or `press`, keeps the way back open.
-- A weapon that lacks a way keeps the last one it offers: a spear ignores a sideways flick, and the next up or down counts.
+**Strike.** *Every blow can change until it is let go* (the owner: "it's good to allow for being tricky, but we might change it if it doesn't work out"). The way is taken at the release, as today, and the arm glides from one raised pose to the other.
+- A weapon that lacks a way strikes the last picked one it offers: a spear ignores a sideways flick. The guard keeps its own last way, since it has all four.
 - Raising the guard drops a drawn blow, as today.
 
-**One throw of the die a blow.** A soldier reads a player's blow at the draw and again at the release (`core/net/fight.pmr#hear`). An unchanged blow is thus answered 58 times in 100, a soldier's 35. So both throws ask with `Seat.press`; today the first asks with the tick the host heard it. The die hangs on tick and pair only (`core/battle/melee.pmr#reads`), so the same foe answers alike, and a foe turned to since gets its first throw. A new throw comes only when the blow was held longer than `guard_hold_ms`, when the foe's guard has come down, or when the way let go is not the way drawn. The host knows both: it keeps the tick of the press (`Seat.press`) and the way drawn (`World.swing`).
+**One throw of the die a blow.** A soldier reads a player's blow at the draw and again at the release (`core/net/fight.pmr#hear`), so an unchanged blow is answered 58 times in 100, a soldier's 35. The die hangs on tick and pair only (`core/battle/melee.pmr#reads`).
+- *At the draw* it is thrown with the tick of the press (`Seat.press`); today it is the tick the host heard it.
+- *At the release* it is not thrown again: a foe who read the blow keeps the guard raised for it, one who did not stays unaware.
+- *It is thrown anew*, with the tick of the release, when the blow was held longer than `guard_hold_ms`; when the foe read it at the draw and that guard is no longer up; when the foe is another than at the draw; or when the way let go is not the way drawn. "No guard up" by itself gives no new throw.
+- *After a changed way* the chance is its own, `read_change_chance` in content. A player sees the guard before letting go, so with 0.35 there too, one who waits and changes only when guarded is stopped 0.35 × 0.35 = 12 times in 100. With 0.6 it is 21, against 35 for a plain blow: a trick pays, and is no sure thing. The owner tunes it in play.
+
+The host knows all of it: it keeps the press (`Seat.press`) and the way drawn (`World.swing`).
 
 **Guard.** The same pick, followed while held. The step keys only step, so a player dodges with any guard up; the snag the sheet named, that stepping guards only that side, is gone with the keys.
 
@@ -92,8 +100,8 @@ They guard with the weapon in the same four ways: high, level above the brow, ot
 After s-elbows. Each merges alone and passes `mise run check`.
 
 1. **Rules.** Take main as it is then and rerun the trial fights. Then side ways in the format, the even draw, one throw. The game keeps two ways. Tests: the way let go is the way that lands; the same foe answers alike at draw and release, and anew after a long hold or a change. Hash renewed.
-2. **Controls and facing.** The pick, up and down at once and the sides without effect yet, and the crosshair's longer arm. Test: which way a flick before and after the press, a rest, a diagonal and a slow drift give. Then the turn to the foe, and guard, facing and place judged by one screen, with their tests: both help today's two ways, and without them a guard could fail for another reason than the one the owner is to judge.
-3. **Four ways on.** 450 ms; poses and four guards for every rig; places for all four in `results.json`, or loading fails; the F1 card's new words, slashes "with a sword"; a sword for the first seat of the co-op battle, today a spear. Checks: hash, save:resume, smoke, pictures.
+2. **Controls and facing.** The pick, up and down at once and the sides without effect yet, the crosshair's longer arm, and the F1 card's words for the flick. Test: which way a flick before and after the press, a flick and return, a rest, a diagonal, a slow drift and a hitch give, and that pointing leaves the guard. Then the turn to the foe, and guard, facing and place judged by one screen, with their tests: both help today's two ways, and without them a guard could fail for another reason than the one the owner is to judge.
+3. **Four ways on.** 450 ms; poses and four guards for every rig; places for all four in `results.json`, or loading fails; the F1 card's slashes "with a sword"; a sword for the first seat of the co-op battle, today a spear. Checks: hash, save:resume, smoke, pictures.
 
    **The owner plays here**, before 4 and 5 are built: `mise run run:spar` on main sets them against one swordsman, and neither can fall. The HUD's `practice` level, which F2 reaches in any battle, says of each blow whether it was blocked or went through, and why one reached them. If four ways cannot be read, the rest changes.
 4. **Stopped blows.** The bit and the spring-back. Test: the bit survives wire and save.
@@ -102,7 +110,7 @@ After s-elbows. Each merges alone and passes `mise run check`.
 
 ## Alternatives considered
 Beside those above:
-- **Every blow stays as drawn:** one simple rule, but the trick is lost. The fair second, one switch away.
+- **Every blow stays as drawn:** one simple rule, but the trick is lost. The fair second if tricks spoil the fight; it then needs a short grace after the press, since a flick may come as the attack starts.
 - **The client works out stopped blows for everyone:** no bit, but wrong whenever guards change in flight.
 
 ## Risks & open questions
