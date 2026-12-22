@@ -88,7 +88,7 @@ Over 120 s of the co-op battle: −7 %. So 600 ms is affordable if 450 fails in 
 ### 5. Wire, save, tick
 - **Aims:** 4 bits for swing and guard (`core/net/agent_code.pmr#AIM_BITS`), 6 in the player's message. Four fit.
 - **Stopped:** a living agent's swing needs 3 bits for the eight aims allowed, so the fourth says "stopped". No more bytes.
-- **Versions:** protocol and save 11 → 12, as aims change meaning; the save gains the stopped flag. The soldier-record branch wants a save number too; whoever merges second takes the next.
+- **Versions:** both are 11 today. Step 1 below raises the protocol (the press decides), step 3 both (aims change meaning), step 4 both (the stopped flag). The soldier-record branch wants a save number too; whoever merges second takes the next.
 - **Digest:** `net:hash` is renewed when rules or content change.
 - **Prediction:** as now; the client knows its weapon, so it picks as the host does.
 - **Judgement:** as now, but `core/net/rewind.pmr#History` holds 5 ticks more, under 0.5 MB.
@@ -104,7 +104,7 @@ After s-elbows. Each merges alone; each runs `mise run check`.
 
 1. **Rules.** Side ways in the format, an even draw, way fixed at the press. The game keeps two ways. Tests: even draw; a changed release does not change the blow.
 2. **Controls.** Side key, both trial switches. No effect with two ways. Test: which way a key and a look give.
-3. **Four ways on.** Content, 450 ms, poses for every rig, version 12. Checks: hash renewed, save:resume, smoke, pictures.
+3. **Four ways on.** Content, 450 ms, poses for every rig. Checks: hash renewed, save:resume, smoke, pictures.
 4. **Stopped blows.** The bit and the spring-back. Test: the bit survives wire and save.
 5. **No shield.** The fact, the width, the bodies, one scenario to play. Test: a blow from 45° aside is stopped with a shield and not without.
 6. **Close.** Benches, the owner's play, losers deleted, a decision superseding D-PJ3KAXDGXPFP5N3U and amending D-2TVD.
