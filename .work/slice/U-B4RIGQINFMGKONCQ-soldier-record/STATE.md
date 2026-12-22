@@ -27,7 +27,7 @@ BR chose discovering an unseen effort in the Roll Call debrief. One fighter can 
 Baseline bf42521: inspect core/net/roster.pmr (formation-local layout), client/faces.pmr (index hashing), core/battle/world.pmr (handover/release), core/battle/sim.pmr (resolve/land), core/net/fight.pmr (host adjudication), core/save/battle.pmr. Recheck after concurrent melee work. Observe accepted resolutions exactly once, not predicted attacks, presentation effects or queued attempts. Stamp participants and control at action time; preserve decision tick separately for deferred results. Count a fall only on crossing from standing to fallen, not each hit on an already fallen target. No inferred rescue, death, intention or witness. Do not retain all events for an unbounded fight. Keep identities separate from combat randomness and maintain host authority; version changed formats. Content owns names and tuning, not hard-coded examples.
 
 ## Next
-BR exploring the real battle via society/field-ledger/Battle.html and after.ask.json. Pause for discussion. Remaining: durable roll, shared client appearance, remuster, exporter N1–3 and scale evidence. No player-facing remarks.
+Use Ulf #2980 from the pinned trial as a concrete remuster check: new slot, fresh recruit in old slot, same person and prior record after resume, no special game logic. Durable roll, shared client appearance, N1–3 and scale evidence outstanding. Revisit names before shipping; no expanded ledger or player cards requested.
 
 ## Evidence
 - Carbon medium review of a8904a4: no blockers in the domain increment. Follow up arena retention, lookup bounds and exact replacement tests. Battle integration, save lifetime and performance measurements still pending.
@@ -55,6 +55,7 @@ BR exploring the real battle via society/field-ledger/Battle.html and after.ask.
 - Field Ledger: shelf society/field-ledger/Battle.html (462e59c input), all 5,040 people and 37,338 samples. Lead ran 5/5 generator/Node tests and real Chromium 360/1280px namesakes, Ulla #139 → Rasmus → back, field and seat tabs. 1,357 explicit fellers, 1,522 not recorded. Owner feedback sheet after.ask.json.
 - Opus accepted 55c4b13 (society/join-recheck-55c4b13.md). Integrated lead 104 core + 74 client + 9 dev passed, net:hash unchanged, save:resume 300/300 world and facts 1t/4t, dev:readout identical to pinned 462e59c bytes. Viewer review (field-ledger/review.md) found offscreen dossier; Chromium confirmed row 40 at y=-2014. Withhold handoff until fixed.
 - Field Ledger review M1–4/L1–7 addressed, HTML d943313ab4bca8cec971d57040c421255f43454813c0c3135dcc304b31afbbcb. Lead 6/6 tests using integrated JSON; Chromium 360, 1120, 1280: row 40 dossier visible (desktop y=12), Dora fall, Ulf impact labels, exact Ida vs Frida, reset and mobile filtering; 360/1280 Ulla → Rasmus → back, formation and seat tabs.
+- BR approved the 80 × 100 names pool for trial only; revisit before shipping, not a culture decision. In Field Ledger BR would seek Ulf Thatch #2980 next muster and needed no more detail for now. Suggested starting point, not blind discovery. Verified 462e59c East 2 standing, 23 landed, five felled, no seat control.
 
 ## Harvest
 None yet.
