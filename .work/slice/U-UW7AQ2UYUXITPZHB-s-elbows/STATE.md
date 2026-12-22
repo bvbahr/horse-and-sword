@@ -30,7 +30,7 @@ Out: slashes from the side (s-four-aims), knees, a side blow for the spear (the 
 - The study's cost: two more near blocks a soldier, about 0.4 ms of posing at 5,000, measured on a busy host.
 
 ## Next
-The owner looks at the shots: gpc21:/scratch/agent2/horse-and-sword/U-UW7AQ2UYUXITPZHB/sheet, one line a shot in shots.txt. They judge the riders, captains and bearers, the horse without its girth and nose band, and whether the foot spear's overarm stays as it ships, elbow ahead, or goes out to the side. Then merge; the render gate's strict limits need a quiet host (s-m2-gates).
+The owner answers the sheet drive-calls/2026-12-22i-elbows-everyone on the shelf: whether the riders, captains and bearers look right, whether the foot spear's overarm stays with the elbow ahead or goes out to the side, and whether the horse stays without its girth and nose band. Then build what they change, or finalize. The render gate's strict limits need a quiet host (s-m2-gates).
 
 ## Evidence
 Bodies, at the head of the branch:
@@ -43,13 +43,16 @@ Bodies, at the head of the branch:
 Looked at, enlarged, front, sides and back: every body at rest; every blow (raised, wound up, on the way, landing, 90 and 190 ms on) and guard of the six bodies with rigs, on foot also while walking; riding; idle movement over 14 s; the dead with each cut and in gore's scene; the shipped pose_sheet, idle_closeup and idle_horses_closeup. The bannerman was not shot walking by itself (standard_bearer, with the same arms, was).
 - Worked out from the content, at full walk, under every guard, in every blow and with both at once: the two halves of an arm part by 1.5 cm at most, inside a joint that lies 3.5 cm deep in both; a weapon leaves the middle of its hand by 3.7 cm at most. The weapon arm does not jump when a guard goes up or drops (with both arms stilled the sword's point jumped 20 cm, the spear's 16).
 - In ranks at the formation's spacing (foot 1.0 by 1.1 m, riders 1.8 by 2.2), over every blow and its return, against the eight comrades around at rest, on guard and striking too: no weapon or arm goes through a comrade's body where main's does not. On both, a weapon runs through the right arm of the man ahead: in every blow but the foot spear's overarm if he stands still, in every blow if he strikes too.
-- New against main: a weapon goes through the edge of a comrade's shield while it hangs at rest, not on guard. The foot spear's underarm crosses the shield to the right up to 4 cm inside its edge for 350 of 600 ms, deepest fully raised, and the one ahead right for 50 ms before it lands; the sword's thrust crosses the shield to the right up to 3 cm inside its edge for 210 ms; its chop grazes the edge by 1 cm. On main the striker's bare arm stands in that shield, but no weapon.
+- New against main: a weapon goes through the edge of a comrade's shield while it hangs at rest, not on guard. The foot spear's underarm crosses the shield to the right up to 4 cm inside its edge for 350 of 600 ms, deepest fully raised, the one ahead right for 50 ms before it lands, and the one behind right up to 4 cm for 60 ms; the sword's thrust crosses the shield to the right up to 3 cm inside its edge for 210 ms; its chop grazes the edge by 1 cm. On main the striker's bare arm stands in that shield, but no weapon.
 - What still runs into the striker's own arm for a moment: the lance's butt lies 8.0 cm inside the sleeve as an underarm lands and 7.2 on the way back from an overarm (main 6.7); the foot spear's butt 7.2 cm in its overarm (main 7.0; the way with the elbow out 5.4); a sword's pommel 6 cm in the wrist, fully raised, landing and on the way back.
 
 Tests:
 - `mise run check` at 9010dbe: passes. Newly tested: which arm a guard or blow stills and when the walk's swing comes back (client/poses_test.pmr; it fails if a guard stills both arms, or a pose only the limb it moves). Closed elbows and whole cut arms are seen in the shots and worked out from the content; no test holds them.
 - `mise run net:hash` at 9010dbe: 0x657a9f6485ec381b on 1 and 4 threads, as before the slice.
 - `mise run smoke` at 9010dbe: every part passes in one run (load 6 to 22).
+
+- An independent review found the guard's jump and the overarm that ran into comrades; it then checked both fixes by its own working-out and found nothing left of medium weight. What is small and left is in B-4IFO4I2FYWNAX6N3 and B-FVPBO7OS4SDUNMIY.
+- At b346d58 every gate again, side by side at load 20 to 30: all pass but `mise run check`, where two network tests ran past their 10 s; it passes alone at 028e4c5.
 
 Cost, main against the branch in alternate turns, 5,000 soldiers, 1080p, RTX 3080 Ti, host busy (load 7 to 32), so read the differences by turn and not the p99s:
 

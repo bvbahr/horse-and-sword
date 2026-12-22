@@ -5,7 +5,7 @@ created: 2026-12-22
 # B-FVPBO7OS4SDUNMIY Low blows clip the edge of the next man's shield in the ranks
 
 ## Why
-Since the arms bend, a low blow of a foot soldier in line or block (1.0 by 1.1 m) passes through the edge of the shield to his right while it hangs at rest: the spear's underarm up to 4 cm inside the edge for 350 of 600 ms, the sword's thrust up to 3 cm for 210 ms, the chop 1 cm. Seen close by, the weapon comes out of the board. Before, only the striker's bare arm stood in that shield.
+Since the arms bend, a low blow of a foot soldier in line or block (1.0 by 1.1 m) passes through the edge of the shield to his right while it hangs at rest: the spear's underarm up to 4 cm inside the edge for 350 of 600 ms (and through that of the man behind to the right for 60 ms), the sword's thrust up to 3 cm for 210 ms, the chop 1 cm. Seen close by, the weapon comes out of the board. Before, only the striker's bare arm stood in that shield.
 
 ## Done-when
 - No weapon crosses a comrade's shield at the default spacing, at rest or on guard, in any blow of the foot spear and the sword
