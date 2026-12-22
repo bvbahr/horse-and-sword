@@ -21,7 +21,7 @@ The first stab at full graphic violence (D-PVTOV3P2MKUUD6FJ): blood, dismemberme
 
 ## Scope
 In: the host's word on each kill (t-killing-blow), corpses and severing (t-corpses), blood (t-blood), the switch.
-The owner's answers on drive-calls/2026-12-22b-gore (2026-12-22): the blood stays as it is; the spray gets stronger; a chop severs in about 10% of its kills, "so when it happens, it's a bit special"; legs may still be cut; cut faces show darker flesh with bone in the middle; the fallen horse is fine; the switch moves from F5 to a checkbox on a game options screen made with the UI toolkit (t-options).
+The owner's answers on drive-calls/2026-12-22b-gore (2026-12-22): the blood stays as it is; the spray gets stronger; a chop severs in about 10% of its kills, "so when it happens, it's a bit special"; legs may still be cut, in about 5% of an underarm's kills (in chat, after the sheet); cut faces show darker flesh with bone in the middle; the fallen horse is fine; the switch moves from F5 to a checkbox on a game options screen made with the UI toolkit (t-options).
 Out: innards, blood on blades and gear as gear, wounds with consequences.
 
 ## Context & constraints
