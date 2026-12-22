@@ -23,7 +23,7 @@ Parallel design thread only. Two agent slots remain dedicated to soldier records
 
 
 ## Next
-Sketch an unfamiliar landscape from the road. Compare companions travelling light and guiding a loaded cart across the same terrain. Test what they infer from the land before adding institutions. No milestone commitment.
+Compare remembered campaign highs and frustrations before sketching the ridge. Use BR’s examples to choose a situation and contrast how two games handle it in co-op terms. Earlier newcomer and geography preferences still stand; no milestone commitment.
 
 ## Evidence
 <!-- Proof against success_criteria: test runs, commits, measurements. -->
@@ -33,6 +33,7 @@ Sketch an unfamiliar landscape from the road. Compare companions travelling ligh
 - Delayed Seven Blankets feedback (shelf rapport/after-the-thaw.md): BR recalled Eda, valued insufficient time to help everyone, felt torn but kept the plan, and would return to check on someone. Test whether a voluntary visit follows the convoy even without recruitment benefits. No inferred promise or automatic penalty for a missed visit.
 - High Water follow-up (rapport/after-the-thaw.md): BR stayed in player mode, said the advocates changed how people were seen, and would seek Eda next spring. Eda reported Renn’s advocacy, not her own. In a future voluntary return test distinguish actor, messenger and person sought; do not infer why Eda mattered.
 - BR selected travelling companions in an unfamiliar region, geography and strategic value first (society/home.ask.json). In the separate Ford tabletop BR guaranteed only the second load if Oren falls short; no expedition agreed. Keep this existing household power distinct from newcomers.
+- Shelf society/campaign-comparisons.md and campaign-comparisons.ask.json: Warband and Bannerlord comparison, eight adjacent games and questions on replay, fatigue and reference choices.
 
 ## Harvest
 <!-- Candidates found along the way. Finalize promotes or drops every unchecked item:
