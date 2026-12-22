@@ -15,8 +15,10 @@
 import "std/math32"
 import "std/os"
 import "std/time"
+import "std/vecmath"
 import "../core/battle/content" as battle_content
 import "../core/battle/melee" as battle_melee
+import "../core/battle/orders"
 import "../core/battle/outcome"
 import "../core/battle/sim"
 import "../core/net/content" as net_content
@@ -35,6 +37,7 @@ import "./avatars"
 import "./battle_view"
 import "./blood"
 import "./blow_log"
+import "./camera"
 import "./camera_path"
 import "./command"
 import "./controls"
@@ -1341,12 +1344,167 @@ pub fn centre_of(served: *Served, formation: int, views: []battle_view::AgentVie
     return served.to_field(sum_x / f32(found), sum_z / f32(found))
 }
 
+// Result of aiming an Engage order: enemy formation index (`orders::ANY_ENEMY` when falling back to nearest) and
+// the field coordinates where the engage flag should initially stand.
+pub struct PickedEnemy {
+    pub target: int,
+    pub x:      f32,
+    pub y:      f32,
+}
+
+// Perpendicular miss distance and forward depth along a 3D view ray to `point`; none if `point` lies behind the ray.
+fn ray_point_miss(ray: camera::Ray, point: vecmath::Vec3) -> ?struct { along: f32, perp: f32 } {
+    let delta = point - ray.origin
+    let along = vecmath::dot(delta, ray.dir)
+    if along <= 0.0 {
+        return none
+    }
+    let offset = delta - (ray.dir * along)
+    let perp   = sqrt((offset.x * offset.x) + (offset.y * offset.y) + (offset.z * offset.z))
+    return struct(along = along, perp = perp)
+}
+
+// Picks an enemy formation under `ray` for a player Engage order:
+//   1. 3D ray proximity to a living enemy standard bearer's banner (`y = 3.8 m`),
+//   2. 3D ray proximity to a standing enemy soldier (`y = 1.0 m`),
+//   3. ground-plane ray hit within `10.0 m` of a standing enemy soldier,
+//   4. fallback `orders::ANY_ENEMY` if any enemy still stands (none when zero enemies stand).
+pub fn pick_enemy(served: *Served, ray: camera::Ray, views: []battle_view::AgentView) -> ?PickedEnemy {
+    let banner_y: f32       = 3.8
+    let soldier_y: f32      = 1.0
+    let ground_limit_m: f32 = 10.0
+    let ground_limit2: f32  = ground_limit_m * ground_limit_m
+    let has_ground          = ray.dir.y < -0.0001
+    let ground_t            = if has_ground then (-ray.origin.y / ray.dir.y) else 0.0
+    let ground_x            = ray.origin.x + (ray.dir.x * ground_t)
+    let ground_z            = ray.origin.z + (ray.dir.z * ground_t)
+
+    let picks = {
+        let mut any_enemy              = false
+        let mut best_banner_form       = -1
+        let mut best_banner_cone: f32  = 0.0
+        let mut best_banner_along: f32 = 0.0
+        let mut best_unit_form         = -1
+        let mut best_unit_cone: f32    = 0.0
+        let mut best_unit_along: f32   = 0.0
+        let mut best_ground_form       = -1
+        let mut best_ground_d2: f32    = 0.0
+
+        for at, seen in views {
+            let agent  = served.shown[at]
+            let member = served.roster[agent]
+            if member.battle_side == served.side or not served.motion[agent].standing {
+                continue
+            }
+            set any_enemy = true
+            let form_idx  = member.formation
+
+            // Priority 1: enemy standard banner (`y = 3.8 m`).
+            if form_idx >= 0 and form_idx < served.bearers.len() and served.bearers[form_idx] == agent {
+                if let hit = ray_point_miss(ray, vecmath::Vec3(seen.x, banner_y, seen.z)) {
+                    let tol = max(2.2, 0.035 * hit.along)
+                    if hit.perp <= tol {
+                        let cone = hit.perp / max(hit.along, 1.0)
+                        if best_banner_form < 0 or cone < best_banner_cone or (cone == best_banner_cone and hit.along < best_banner_along) {
+                            set best_banner_form  = form_idx
+                            set best_banner_cone  = cone
+                            set best_banner_along = hit.along
+                        }
+                    }
+                }
+            }
+
+            // Priority 2: standing enemy soldier (`y = 1.0 m`).
+            if let hit = ray_point_miss(ray, vecmath::Vec3(seen.x, soldier_y, seen.z)) {
+                let tol = max(1.6, 0.025 * hit.along)
+                if hit.perp <= tol {
+                    let cone = hit.perp / max(hit.along, 1.0)
+                    if best_unit_form < 0 or cone < best_unit_cone or (cone == best_unit_cone and hit.along < best_unit_along) {
+                        set best_unit_form  = form_idx
+                        set best_unit_cone  = cone
+                        set best_unit_along = hit.along
+                    }
+                }
+            }
+
+            // Priority 3: ground hit proximity (`<= 10 m`).
+            if has_ground and ground_t > 0.0 {
+                let diff_x = seen.x - ground_x
+                let diff_z = seen.z - ground_z
+                let dist2  = (diff_x * diff_x) + (diff_z * diff_z)
+                if dist2 <= ground_limit2 and (best_ground_form < 0 or dist2 < best_ground_d2) {
+                    set best_ground_form = form_idx
+                    set best_ground_d2   = dist2
+                }
+            }
+        }
+        struct(
+            any_enemy   = any_enemy,
+            banner_form = best_banner_form,
+            unit_form   = best_unit_form,
+            ground_form = best_ground_form,
+        )
+    }
+
+    if not picks.any_enemy {
+        return none
+    }
+    let chosen_form = if picks.banner_form >= 0 {
+        picks.banner_form
+    } else if picks.unit_form >= 0 {
+        picks.unit_form
+    } else {
+        picks.ground_form
+    }
+    if chosen_form >= 0 {
+        let centre = served.centre_of(chosen_form, views) orelse return none
+        return PickedEnemy(target = chosen_form, x = centre.x, y = centre.y)
+    }
+
+    // Priority 4: fallback `ANY_ENEMY`, marking the enemy formation closest to the selected formation (or eye).
+    let ref_pos = {
+        let mut ref_x = ray.origin.x
+        let mut ref_z = ray.origin.z
+        if let selected = served.command.selection() {
+            if let sel_centre = served.centre_of(selected, views) {
+                set ref_x = sel_centre.x - served.centre_x
+                set ref_z = sel_centre.y - served.centre_z
+            }
+        }
+        struct(x = ref_x, z = ref_z)
+    }
+    let fallback_form = {
+        let mut best_form       = -1
+        let mut best_dist2: f32 = 0.0
+        for at, seen in views {
+            let agent  = served.shown[at]
+            let member = served.roster[agent]
+            if member.battle_side == served.side or not served.motion[agent].standing {
+                continue
+            }
+            let diff_x = seen.x - ref_pos.x
+            let diff_z = seen.z - ref_pos.z
+            let dist2  = (diff_x * diff_x) + (diff_z * diff_z)
+            if best_form < 0 or dist2 < best_dist2 {
+                set best_form  = member.formation
+                set best_dist2 = dist2
+            }
+        }
+        best_form
+    }
+    if fallback_form < 0 {
+        return none
+    }
+    let centre = served.centre_of(fallback_form, views) orelse return none
+    return PickedEnemy(target = orders::ANY_ENEMY, x = centre.x, y = centre.y)
+}
+
 // How far the formation of the last march the player gave stands from where it was sent, as `views`, the views
 // written last, place its standing soldiers: what the host made of the order, as the snapshots show it.
 pub fn march_gap(served: *Served, views: []battle_view::AgentView) -> ?f32 {
     let nth    = served.command.marched      orelse return none
     let target = served.command.targets[nth] orelse return none
-    if target.hold {
+    if target.kind != command::OrderMark.March {
         return none
     }
     let centre = served.centre_of(served.command.formations[nth], views) orelse return none
@@ -1393,7 +1551,16 @@ fn mark_command(served: *Served, look: *marks::Marks, views: []battle_view::Agen
     }
     let formation = served.command.selection() orelse return count
     if let target = served.command.target() and (out.len() - count >= marks::TARGET_BLOCKS) {
-        set count += look.flag(target, target.x - served.centre_x, target.y - served.centre_z, mut out.slice(count, count + marks::TARGET_BLOCKS))
+        let place = if target.kind == command::OrderMark.Engage and target.target >= 0 {
+            if let live = served.centre_of(target.target, views) {
+                struct(x = live.x - served.centre_x, z = live.y - served.centre_z)
+            } else {
+                struct(x = target.x - served.centre_x, z = target.y - served.centre_z)
+            }
+        } else {
+            struct(x = target.x - served.centre_x, z = target.y - served.centre_z)
+        }
+        set count += look.flag(target, place.x, place.z, mut out.slice(count, count + marks::TARGET_BLOCKS))
     }
     for at, seen in views {
         if count == out.len() {
