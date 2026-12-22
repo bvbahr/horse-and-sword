@@ -25,7 +25,7 @@ Out: any code before the owner has read it; the troop tier ladder and item model
 - Today a face is drawn from the agent's index (client/faces.pmr), and units.json names one standing kind per unit.
 
 ## Next
-Write the design and give it to the owner.
+Have the design and its sheet (drive-calls/2026-12-22c-soldier-variety on the shelf) reviewed, then give them to the owner.
 
 ## Evidence
 <!-- Proof against success_criteria: test runs, commits, measurements. -->
