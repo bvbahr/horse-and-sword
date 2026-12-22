@@ -11,8 +11,7 @@ success_criteria:
   - 'One switch per player, on their own client, turns all of it off: no blood, no severing, bodies fall whole; it changes nothing in the battle (net:hash and save:resume unchanged by it)'
   - The render gate holds on gpc21 with it on, in a melee and in the crush; far detail tiers draw less or none of it
   - The owner judges the look on a sheet with shots, close and from the follow camera
-awaiting: owner
-awaiting_since: 2026-12-22
+  - The switch is a checkbox on a game options screen, and the choice lasts between runs
 ---
 
 # slice/s-gore
@@ -22,6 +21,7 @@ The first stab at full graphic violence (D-PVTOV3P2MKUUD6FJ): blood, dismemberme
 
 ## Scope
 In: the host's word on each kill (t-killing-blow), corpses and severing (t-corpses), blood (t-blood), the switch.
+The owner's answers on drive-calls/2026-12-22b-gore (2026-12-22): the blood stays as it is; the spray gets stronger; a chop severs in about 10% of its kills, "so when it happens, it's a bit special"; legs may still be cut, in about 5% of an underarm's kills (in chat, after the sheet); cut faces show darker flesh with bone in the middle; the fallen horse is fine; the switch moves from F5 to a checkbox on a game options screen made with the UI toolkit (t-options).
 Out: innards, blood on blades and gear as gear, wounds with consequences.
 
 ## Context & constraints
@@ -48,7 +48,6 @@ Depends on s-chop-thrust (blow kinds, poses).
 
 
 ## Next
-Hold: the owner judges the look on drive-calls/2026-12-22b-gore
 
 ## Evidence
 <!-- Proof against success_criteria: test runs, commits, measurements. -->
