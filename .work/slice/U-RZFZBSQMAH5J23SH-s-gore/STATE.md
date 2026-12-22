@@ -48,6 +48,7 @@ Depends on s-chop-thrust (blow kinds, poses).
 
 
 ## Next
+s-m2-gates runs the render gate with gore on, on a quiet gpc21, in a melee and in the crush; when it holds, finalize and close this slice.
 
 ## Evidence
 <!-- Proof against success_criteria: test runs, commits, measurements. -->
