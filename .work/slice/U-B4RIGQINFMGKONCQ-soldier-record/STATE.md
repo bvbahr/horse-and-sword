@@ -27,7 +27,7 @@ BR chose discovering an unseen effort in the Roll Call debrief. One fighter can 
 Baseline bf42521: inspect core/net/roster.pmr (formation-local layout), client/faces.pmr (index hashing), core/battle/world.pmr (handover/release), core/battle/sim.pmr (resolve/land), core/net/fight.pmr (host adjudication), core/save/battle.pmr. Recheck after concurrent melee work. Observe accepted resolutions exactly once, not predicted attacks, presentation effects or queued attempts. Stamp participants and control at action time; preserve decision tick separately for deferred results. Count a fall only on crossing from standing to fallen, not each hit on an already fallen target. No inferred rescue, death, intention or witness. Do not retain all events for an unbounded fight. Keep identities separate from combat randomness and maintain host authority; version changed formats. Content owns names and tuning, not hard-coded examples.
 
 ## Next
-Owner exploration of Field Ledger; Opus reviewing viewer and 55c4b13 guard follow-up. Verify save integration. N1–3, durable roll, shared client appearance, remuster and scale evidence outstanding. No player-facing remarks yet.
+Neon fixing field ledger review before sharing. Repeat browser QA then ask BR. Durable roll, shared client appearance, remuster, N1–3 and scale evidence outstanding.
 
 ## Evidence
 - Carbon medium review of a8904a4: no blockers in the domain increment. Follow up arena retention, lookup bounds and exact replacement tests. Battle integration, save lifetime and performance measurements still pending.
@@ -53,6 +53,7 @@ Owner exploration of Field Ledger; Opus reviewing viewer and 55c4b13 guard follo
 - Opus accepted 462e59c for fresh shipped coop (shelf society/readout-recheck-462e59c.md); audit SHA-256 43c43dd16afedee23f009ce2f6270b3f676fb6d5a85373662e6118aac2cf351c. N1: first resolved samples not last, exact totals combine control modes. N2 first bot action stamp and N3 custom ID sizing still need fixes; separate core guard-state question.
 - Lead independently verified joined saves a695595: 102 core + 74 client, build + build:dev-battle, net:hash unchanged, 300/300 world and facts ticks 1t/4t with identical 3,337,596-byte saves. Fresh SameContent host test now checks all 5,040 identities with populated facts. Opus review pending; not yet merged or durable roster.
 - Field Ledger: shelf society/field-ledger/Battle.html (462e59c input), all 5,040 people and 37,338 samples. Lead ran 5/5 generator/Node tests and real Chromium 360/1280px namesakes, Ulla #139 → Rasmus → back, field and seat tabs. 1,357 explicit fellers, 1,522 not recorded. Owner feedback sheet after.ask.json.
+- Opus accepted 55c4b13 (society/join-recheck-55c4b13.md). Integrated lead 104 core + 74 client + 9 dev passed, net:hash unchanged, save:resume 300/300 world and facts 1t/4t, dev:readout identical to pinned 462e59c bytes. Viewer review (field-ledger/review.md) found offscreen dossier; Chromium confirmed row 40 at y=-2014. Withhold handoff until fixed.
 
 ## Harvest
 None yet.
