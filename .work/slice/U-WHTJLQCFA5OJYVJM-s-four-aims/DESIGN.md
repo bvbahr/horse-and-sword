@@ -57,7 +57,7 @@ They guard with the weapon in the same four ways: high, level above the brow, ot
 
 **Rejected:** a weapon that cannot stop some ways (the owner wants a guard for each); a slower blow after a guard (more to predict); a leak (blood on a stopped blow); 90° (hardly a difference).
 
-**The seam with item design.** Their entries say who has a shield, one answer per troop; we say what a guard does. The number they expect of a shield, how wide it covers, is this rule. Both change `land`; this slice goes first.
+**The seam with item design.** Their entries say who has a shield, one answer per entry, and a troop may mix them; we say what a guard does. The number they expect of a shield, how wide it covers, is this rule. Both change `land`; this slice goes first.
 
 ### 3. Reading a blow
 **450 ms for everyone.** A raised arm is mostly up after 135 ms, leaving some 315, against 210 today. *Trial*, fallen of 5,000 in 20 s: today 1,839; four ways at 300 ms 1,927; **at 450 ms 1,761 (−4 %)**; at 600 ms 1,667 (−9 %). So 600 is affordable if 450 fails in play.
