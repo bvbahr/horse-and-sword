@@ -1,0 +1,234 @@
+// Sustained 5,000-agent moving + synchronized mass-wheeling + melee network stress harness over the real simulated
+// link (100 ms RTT, 20 ms jitter, 1% loss, full UDP/IP + handshake headers, shipped 10 Hz snapshots), paired with a
+// constant-velocity moving control baseline that isolates pure incremental facing-delta bytes.
+import "../../core/battle/melee"
+import "../../core/battle/world"
+import "../../core/net/content"
+import "../../core/net/handshake"
+import "../../core/net/header_code"
+import "../../core/net/link"
+import "../../core/net/predict"
+import "../../core/net/snapshot"
+import "../../core/net/uplink"
+
+fn send_snap(host: *mut snapshot::Host, allocator: *mut mem::Allocator, w: *world::World) -> Array[Array[u8]] {
+    mut host.capture(w)
+    let mut out = Array[Array[u8]].with_cap(mut allocator, 32)
+    mut host.send(mut allocator, w, 0, 0, header_code::NO_PLAYERS, 0, 0, &mut out)
+    return out
+}
+
+struct TickMeasure {
+    bytes:        int,
+    max_datagram: int,
+}
+
+fn measure_tick(host: *mut snapshot::Host, client: *mut snapshot::Client, allocator: *mut mem::Allocator, w: *world::World, ack: bool) -> TickMeasure {
+    let mut seen  = Array[bool].with_len(mut allocator, client.blocks())
+    let mut total = 0
+    let mut best  = 0
+    for bytes in send_snap(mut host, mut allocator, w) {
+        let prefixed = bytes.len() + handshake::PREFIX_BYTES
+        set total += prefixed
+        set best    = max(best, prefixed)
+        let arrived = mut client.receive(mut allocator, bytes.slice(0, bytes.len())) orelse panic("wheel control datagram refused")
+        assert(client.differing(host, w.tick, arrived.blocks) == 0, "wheel control 5k exact match at tick ${w.tick}")
+        for block in arrived.blocks {
+            set seen[block] = true
+        }
+    }
+    for block in 0..client.blocks() {
+        assert(seen[block], "wheel control received block ${block} at tick ${w.tick}")
+        if ack {
+            mut host.acknowledge(0, [uplink::Ack(tick = w.tick, first_block = block, blocks = 1)])
+        }
+    }
+    return TickMeasure(bytes = total, max_datagram = best)
+}
+
+pub #alloc fn run(allocator: *mut mem::Allocator, net: *content::Net, scenario: *content::Scenario, duration_ms: int) {
+    // Part 1: single-tick isolated facing-delta overhead over an identical constant-velocity moving baseline.
+    let ctrl = {
+        let mut ctrl_arena = #alloc mem::Arena.create(128 * mem::MB, name = "wheel-ctrl")
+        let mut ctrl_alloc = mut ctrl_arena.allocator()
+        let mut ctrl_w     = world::World.spawn(&mut ctrl_alloc, &scenario.battle)
+        let mut ctrl_host  = snapshot::Host.make(&mut ctrl_alloc, &ctrl_w, net, 1)
+        let mut ctrl_cli   = snapshot::Client.make(&mut ctrl_alloc, net, ctrl_w.count, ctrl_w.tuning.tick_hz)
+        let mut ctrl_max   = 0
+        set ctrl_w.tick = 1
+        let init_m      = measure_tick(&mut ctrl_host, &mut ctrl_cli, &mut ctrl_alloc, &ctrl_w, ack = true)
+        set ctrl_max    = max(ctrl_max, init_m.max_datagram)
+        set ctrl_w.tick = 4
+        let steady_m    = measure_tick(&mut ctrl_host, &mut ctrl_cli, &mut ctrl_alloc, &ctrl_w, ack = true)
+        set ctrl_max    = max(ctrl_max, steady_m.max_datagram)
+
+        // Warmup tick 7: reach constant velocity vel_x = 1.5 so ticks 10 and 13 carry identical motion deltas.
+        for agent in 0..ctrl_w.count {
+            set ctrl_w.x[agent]     = clamp(ctrl_w.x[agent] + 0.15, 0.0, ctrl_w.width)
+            set ctrl_w.vel_x[agent] = 1.5
+        }
+        set ctrl_w.tick = 7
+        let warm_m      = measure_tick(&mut ctrl_host, &mut ctrl_cli, &mut ctrl_alloc, &ctrl_w, ack = true)
+        set ctrl_max    = max(ctrl_max, warm_m.max_datagram)
+
+        // Tick 10: moving-only control baseline (zero facing change).
+        for agent in 0..ctrl_w.count {
+            set ctrl_w.x[agent]     = clamp(ctrl_w.x[agent] + 0.15, 0.0, ctrl_w.width)
+            set ctrl_w.vel_x[agent] = 1.5
+        }
+        set ctrl_w.tick    = 10
+        let move_control_m = measure_tick(&mut ctrl_host, &mut ctrl_cli, &mut ctrl_alloc, &ctrl_w, ack = true)
+        set ctrl_max       = max(ctrl_max, move_control_m.max_datagram)
+
+        // Tick 13: identical movement + simultaneous 5,000-agent facing bucket crossing.
+        for agent in 0..ctrl_w.count {
+            set ctrl_w.x[agent]     = clamp(ctrl_w.x[agent] + 0.15, 0.0, ctrl_w.width)
+            set ctrl_w.vel_x[agent] = 1.5
+            if ctrl_w.units[int(ctrl_w.kind[agent])].mounted {
+                set ctrl_w.heading[agent] = u8((int(ctrl_w.heading[agent]) + 8) % melee::FACE_STEPS)
+            } else {
+                let next_code = (melee::face_of(ctrl_w.face_x[agent], ctrl_w.face_y[agent]) + 8) % melee::FACE_STEPS
+                set ctrl_w.face_x[agent] = melee::face_x(next_code)
+                set ctrl_w.face_y[agent] = melee::face_y(next_code)
+            }
+        }
+        set ctrl_w.tick  = 13
+        let move_wheel_m = measure_tick(&mut ctrl_host, &mut ctrl_cli, &mut ctrl_alloc, &ctrl_w, ack = false)
+        set ctrl_max     = max(ctrl_max, move_wheel_m.max_datagram)
+        struct(
+            steady       = steady_m.bytes,
+            move_control = move_control_m.bytes,
+            move_wheel   = move_wheel_m.bytes,
+            incremental  = move_wheel_m.bytes - move_control_m.bytes,
+            max_datagram = ctrl_max,
+        )
+    }
+
+    // Part 2: sustained moving + ~30 deg/s synchronized wheeling + melee state cycling over the real link.
+    let sustained = {
+        let mut scratch = #alloc mem::Arena.create(32 * mem::MB, name = "wheel-scratch")
+        let mut w       = world::World.spawn(mut allocator, &scenario.battle)
+        let mut host    = snapshot::Host.make(mut allocator, &w, net, 1)
+        let mut client  = snapshot::Client.make(mut allocator, net, w.count, w.tuning.tick_hz)
+        let wire_header = net.wire.udp_ip_header_bytes + handshake::PREFIX_BYTES
+        let mut wire = link::Link.make(mut allocator, &net.link, wire_header, 2)
+        let tick_hz       = w.tuning.tick_hz
+        let starved_limit = 3 * net.snapshot.far_every * tick_hz / net.snapshot.rate_hz
+        let mut seen_tick = Array[int].with_len(mut allocator, client.blocks())
+        let mut arrived   = Array[link::Datagram].with_cap(mut allocator, 64)
+
+        let look_ms  = 100
+        let ring_len = 1000 / look_ms + 1
+        let mut ring            = Array[int].with_len(mut allocator, ring_len)
+        let mut looks           = 0
+        let mut peak_bytes      = 0
+        let mut max_sustained_d = 0
+        let mut inexact         = 0
+        let mut starved         = 0
+        let mut sim_tick        = 0
+
+        for now_ms in 0..duration_ms {
+            mut scratch.free_all()
+            let mut temp = mut scratch.allocator()
+            mut arrived.clear()
+            mut wire.take_due(now_ms, &mut arrived, &mut temp)
+            for datagram in arrived {
+                if datagram.receiver == 0 {
+                    if let command = uplink::Command.decode(&mut temp, datagram.bytes) {
+                        mut host.acknowledge(0, command.acks.slice(0, command.acks.len()))
+                    }
+                } else if let got = mut client.receive(&mut temp, datagram.bytes) {
+                    for block in got.blocks {
+                        if seen_tick[block] > 0 and (got.tick - seen_tick[block] > starved_limit) {
+                            set starved += 1
+                        }
+                        set seen_tick[block] = max(seen_tick[block], got.tick)
+                    }
+                    set inexact += client.differing(&host, got.tick, got.blocks)
+                    let acks = mut client.take_acks(&mut temp)
+                    if acks.len() > 0 {
+                        let cmd = uplink::Command(
+                            newest   = 0,
+                            steers   = Array[predict::Steer].with_len(&mut temp, 0),
+                            orders   = Array[uplink::Order].with_len(&mut temp, 0),
+                            acks     = acks,
+                            turn_ack = 0,
+                            fight    = uplink::Fight.quiet(&mut temp),
+                            stance   = uplink::CALM,
+                        )
+                        let bytes = uplink::encode(&cmd, mut allocator)
+                        mut wire.send(mut allocator, now_ms, 1, 0, bytes)
+                    }
+                }
+            }
+            let next_tick = sim_tick + 1
+            if (next_tick * 1000 / tick_hz) <= now_ms {
+                set sim_tick   = next_tick
+                set w.tick     = sim_tick
+                let angle_step = (sim_tick * 7) / 10
+                let dir_x      = melee::face_x(angle_step % melee::FACE_STEPS)
+                let dir_y      = melee::face_y(angle_step % melee::FACE_STEPS)
+                let dt         = 1.0 / f32(tick_hz)
+                let speed: f32 = 2.0
+                for agent in 0..w.count {
+                    set w.vel_x[agent] = dir_x * speed
+                    set w.vel_y[agent] = dir_y * speed
+                    set w.x[agent]     = clamp(w.x[agent] + w.vel_x[agent] * dt, 1.0, w.width - 1.0)
+                    set w.y[agent]     = clamp(w.y[agent] + w.vel_y[agent] * dt, 1.0, w.height - 1.0)
+                    if w.units[int(w.kind[agent])].mounted {
+                        set w.heading[agent] = u8((angle_step + (agent % 4)) % melee::FACE_STEPS)
+                    } else {
+                        set w.face_x[agent] = dir_x
+                        set w.face_y[agent] = dir_y
+                    }
+                    if (agent % 16) == 0 {
+                        set w.wind[agent]  = (sim_tick + agent) % 8
+                        set w.guard[agent] = if w.wind[agent] == 0 then ((sim_tick / 12) % 2) else -1
+                    }
+                }
+                mut host.capture(&w)
+                if host.is_due(w.tick) {
+                    let mut sent = Array[Array[u8]].with_cap(&mut temp, 32)
+                    mut host.send(mut allocator, &w, 0, 0, header_code::NO_PLAYERS, 0, 0, &mut sent)
+                    for bytes in sent {
+                        let prefixed        = bytes.len() + handshake::PREFIX_BYTES
+                        set max_sustained_d = max(max_sustained_d, prefixed)
+                        mut wire.send(mut allocator, now_ms, 0, 1, bytes)
+                    }
+                }
+            }
+            if now_ms % look_ms == 0 {
+                set looks += 1
+                let total = link::wire_bytes(&wire, 0, 1)
+                set ring[looks % ring_len] = total
+                if looks >= ring_len - 1 {
+                    set peak_bytes = max(peak_bytes, total - ring[(looks + 1) % ring_len])
+                }
+            }
+        }
+        for seen in seen_tick {
+            if sim_tick - seen > starved_limit {
+                set starved += 1
+            }
+        }
+        struct(
+            agents       = w.count,
+            total_bytes  = link::wire_bytes(&wire, 0, 1),
+            peak_bytes   = peak_bytes,
+            sent_count   = link::datagrams_sent(&wire, 0, 1),
+            lost_count   = link::datagrams_lost(&wire, 0, 1),
+            max_datagram = max_sustained_d,
+            inexact      = inexact,
+            unusable     = client.unusable,
+            starved      = starved,
+        )
+    }
+
+    let mean_mbit  = f64(sustained.total_bytes) * 8.0 / (f64(duration_ms) / 1000.0) / 1000.0 / 1000.0
+    let worst_mbit = f64(sustained.peak_bytes) * 8.0 / 1000.0 / 1000.0
+    let limit_mbit = f64(net.budgets.upload_mbit_per_player)
+
+    println("single-tick 5k delta (prefixed bytes, MTU ${net.wire.datagram_bytes} B): steady ${ctrl.steady} B, moving_control ${ctrl.move_control} B, moving_plus_wheel ${ctrl.move_wheel} B, incremental_facing ${ctrl.incremental} B, max_datagram ${ctrl.max_datagram} B")
+    println("sustained 5k moving+wheeling (${duration_ms / 1000} s, ${sustained.agents} agents, 10 Hz, UDP/IP+prefix headers): mean ${Fixed.from(mean_mbit, 3)} Mbit/s, worst 1s window ${Fixed.from(worst_mbit, 3)} Mbit/s against ${Fixed.from(limit_mbit, 1)} Mbit/s: ${if worst_mbit <= limit_mbit then "within" else "OVER"}")
+    println("sustained wire integrity: datagrams ${sustained.sent_count} sent / ${sustained.lost_count} lost, max_prefixed_datagram ${sustained.max_datagram}/${net.wire.datagram_bytes} B, inexact ${sustained.inexact}, unusable ${sustained.unusable}, starved ${sustained.starved}")
+}
