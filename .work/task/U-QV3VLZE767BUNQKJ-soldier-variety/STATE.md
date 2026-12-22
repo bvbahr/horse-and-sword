@@ -1,5 +1,5 @@
 ---
-phase: execute
+phase: finalize
 parent: U-JM45EQVSSFFE54JJ
 owner:
   - BR
@@ -8,8 +8,6 @@ created: 2026-12-22
 success_criteria:
   - A short design says what varies by troop type, by wealth and by person, how a soldier gets and keeps a look, and what it costs, and the owner has read it and answered
   - What the owner chooses is recorded, and its building is a unit or backlog item
-awaiting: owner
-awaiting_since: 2026-12-22
 ---
 
 # task/soldier-variety
@@ -27,12 +25,11 @@ Out: any code before the owner has read it; the troop tier ladder and item model
 - Today a face is drawn from the agent's index (client/faces.pmr), and units.json names one standing kind per unit.
 
 ## Next
-Hold: The owner answers drive-calls/2026-12-22c-soldier-variety/soldier-variety.ask.json on the shelf: how many sorts, where the cloaks stand, when to build it, and whether the design is right otherwise
-
-Have the design and its sheet (drive-calls/2026-12-22c-soldier-variety on the shelf) reviewed, then give them to the owner.
+Close: nothing is built from this design; the item design takes over.
 
 ## Evidence
 <!-- Proof against success_criteria: test runs, commits, measurements. -->
+- The owner read the design and answered every question on drive-calls/2026-12-22c-soldier-variety (2026-12-22): three sorts, anywhere by chance, but the design is not right yet, since variety must be real gear and items come first. Recorded as D-6JB2OE7R4UTDWKBB; the work that follows is B-5VK4R2P7MUIQW2X3.
 
 ## Harvest
 <!-- Candidates found along the way. Finalize promotes or drops every unchecked item:
