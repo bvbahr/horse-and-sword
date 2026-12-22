@@ -13,8 +13,10 @@ The owner set M2's scope on drive-calls/2026-12-20h-after-m1: the art, the camer
 | 5 | s-chop-thrust | melee content and rules to chop and thrust, 300 ms wind-up, aiming by the view's pitch, guards that drop, soldiers reading guards; bars and plates removed (B-JCYXGGWCA23QXQ27) | 2, 4 | C |
 | 5b | s-gore | a first stab at full graphic violence: blood particles, decals and stains, dismemberment by the killing blow, and a per-player switch that turns all of it off (B-7HV4PI3VTGALB2GG, D-PVTOV3P2MKUUD6FJ); added by the owner 2026-12-20 | 5 | C |
 | 5c | s-period-kit | the soldiers wear the kit of around 830 (D-3VOD47REEAKK7P5Z); before the gates, since the kit adds blocks; from the owner's answers of 2026-12-22 | 5b | C |
-| 6 | s-m2-gates | M0's and M1's gates on the new renderer, melee, gore and kit | 3, 5, 5b, 5c | C |
+| 5d | s-elbows | arms that bend at the elbow on every body that fights; from the owner's answers of 2026-12-22 (drive-calls/2026-12-22e-elbows) | 5c | C |
+| 5e | s-four-aims | a sword also strikes from the right and the left, each with a guard, with or without a shield; designed first; from the same answers, and before the playtest that judges reading and stopping blows | 5d | C |
+| 6 | s-m2-gates | M0's and M1's gates on the new renderer, melee, gore, kit and elbows | 3, 5, 5b to 5e | C |
 | 7 | s-playtest-2 | the owner's LAN playtest: reading and stopping blows | 6 | last |
 
 ## Verification
-Criterion 1 by slices 1 and 6; 2 by 3; 3 by 2; 4 by 4 and 5; 5 by 6; 6 by 7.
+Criterion 1 by slices 1 and 6; 2 by 3; 3 by 2; 4 by 4, 5 and 5e; 5 by 6; 6 by 7.
