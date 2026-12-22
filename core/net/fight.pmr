@@ -105,9 +105,10 @@ pub fn Down.decode(allocator: *mut mem::Allocator, bytes: []u8) -> ?Down {
     return Down(tick = tick, event_ack = event_ack, verdicts = verdicts, struck = struck)
 }
 
-// A guard a player held from `stamp` on.
+// A guard a player held on `agent` from `stamp` on.
 struct Mark {
     stamp: int,
+    agent: int,
     aim:   int,   // -1 for none
 }
 
@@ -137,8 +138,9 @@ struct Told {
     tick:   int,
 }
 
-// A released blow's interval [release, land] during which the seat may not raise a guard.
+// A released blow's interval [release, land] on `agent` during which that body may not hold or raise a guard.
 struct SwingWindow {
+    agent:   int,
     release: int,
     land:    int,
 }
@@ -162,17 +164,19 @@ fn keep[T](list: *mut Array[T], item: T) {
 
 // What the host holds of the fight of one seat.
 struct Seat {
-    taken:    int,                  // the newest event taken, with every one before it
-    seen:     int,                  // the newest tick the player's screen has shown, as they last said
-    ready:    int,                  // the first tick a blow of theirs may start at: the avatar's cooldown
-    press:    int,                  // the tick the blow they hold drawn back was drawn at, as far as the host believes it, -1 for none
-    owes:     bool,                 // whether the player has said something the host has not answered yet
-    guards:   Array[Mark],          // in the order of their stamps
-    swings:   Array[SwingWindow],   // recent released swing intervals [release, land] blocking guard raises
-    pending:  Array[Pending],
-    verdicts: Array[Verdict],       // not yet confirmed
-    strikes:  Array[Strike],
-    told:     Array[Told],
+    taken:        int,                  // the newest event taken, with every one before it
+    seen:         int,                  // the newest tick the player's screen has shown, as they last said
+    ready:        int,                  // the first tick a blow of theirs may start at: the avatar's cooldown
+    press:        int,                  // the tick the blow they hold drawn back was drawn at, as far as the host believes it, -1 for none
+    owned_since:  int,                  // host tick from which this seat owns its current avatar; earlier-stamped actions are fenced off
+    latest_stamp: int,                  // highest accepted combat-event stamp on the current avatar (monotonic accepted timeline)
+    owes:         bool,                 // whether the player has said something the host has not answered yet
+    guards:       Array[Mark],          // in the order of their stamps, tagged per agent
+    swings:       Array[SwingWindow],   // recent released swing intervals [release, land], tagged per agent
+    pending:      Array[Pending],
+    verdicts:     Array[Verdict],       // not yet confirmed
+    strikes:      Array[Strike],
+    told:         Array[Told],
 }
 
 pub struct Judge {
@@ -209,17 +213,19 @@ pub fn Judge.make(allocator: *mut mem::Allocator, w: *world::World, net: *conten
 
 fn Seat.make(allocator: *mut mem::Allocator) -> Seat {
     return Seat(
-        taken    = 0,
-        seen     = 0,
-        ready    = 0,
-        press    = -1,
-        owes     = false,
-        guards   = Array[Mark].with_cap(mut allocator, GUARDS_MOST),
-        swings   = Array[SwingWindow].with_cap(mut allocator, SWINGS_MOST),
-        pending  = Array[Pending].with_cap(mut allocator, PENDING_MOST),
-        verdicts = Array[Verdict].with_cap(mut allocator, VERDICTS_MOST),
-        strikes  = Array[Strike].with_cap(mut allocator, STRIKES_MOST),
-        told     = Array[Told].with_cap(mut allocator, STRIKES_MOST),
+        taken        = 0,
+        seen         = 0,
+        ready        = 0,
+        press        = -1,
+        owned_since  = 0,
+        latest_stamp = 0,
+        owes         = false,
+        guards       = Array[Mark].with_cap(mut allocator, GUARDS_MOST),
+        swings       = Array[SwingWindow].with_cap(mut allocator, SWINGS_MOST),
+        pending      = Array[Pending].with_cap(mut allocator, PENDING_MOST),
+        verdicts     = Array[Verdict].with_cap(mut allocator, VERDICTS_MOST),
+        strikes      = Array[Strike].with_cap(mut allocator, STRIKES_MOST),
+        told         = Array[Told].with_cap(mut allocator, STRIKES_MOST),
     )
 }
 
@@ -228,11 +234,13 @@ fn Seat.make(allocator: *mut mem::Allocator) -> Seat {
 // Blows already landed on it are still judged, against no guard, so coming back dodges none.
 pub fn restart(judge: *mut Judge, w: *mut world::World, seat: int, avatar: int) {
     let mut at = &mut judge.seats[seat]
-    set at.taken = 0
-    set at.seen  = 0
-    set at.ready = 0
-    set at.press = -1
-    set at.owes  = false
+    set at.taken        = 0
+    set at.seen         = 0
+    set at.ready        = 0
+    set at.press        = -1
+    set at.owned_since  = w.tick
+    set at.latest_stamp = w.tick
+    set at.owes         = false
     mut at.guards.clear()
     mut at.swings.clear()
     mut at.pending.clear()
@@ -243,21 +251,38 @@ pub fn restart(judge: *mut Judge, w: *mut world::World, seat: int, avatar: int) 
     set w.cocked[avatar] = 0
 }
 
-// Normalizes the seat's active combat state when its player takes over a soldier or gives one back, matching the
-// cleared body in the world and `Fighter.embody` while keeping event numbering and past guard history intact.
-pub fn on_embody(judge: *mut Judge, seat: int, tick: int) {
+// Normalizes the seat's active combat state when its player changes body (`old_agent` -> `new_agent` at `tick`),
+// fencing off delayed actions from the previous body (`owned_since = tick`) while retaining agent-tagged historical
+// guard marks and swing windows for accurate rewind judgement of in-flight blows.
+pub fn on_embody(judge: *mut Judge, seat: int, old_agent: int, new_agent: int, tick: int) {
     let mut at = &mut judge.seats[seat]
-    set at.press = -1
-    set at.ready = 0
-    mut at.swings.clear()
-    let last = if at.guards.len() > 0 then at.guards[at.guards.len() - 1].stamp else 0
-    keep(&mut at.guards, Mark(stamp = max(tick, last), aim = -1))
+    set at.press        = -1
+    set at.ready        = 0
+    set at.owned_since  = tick
+    set at.latest_stamp = tick
+    let last            = if at.guards.len() > 0 then at.guards[at.guards.len() - 1].stamp else 0
+    let stamp           = max(tick, last)
+    keep(&mut at.guards, Mark(stamp = stamp, agent = old_agent, aim = -1))
+    if new_agent != old_agent {
+        keep(&mut at.guards, Mark(stamp = stamp, agent = new_agent, aim = -1))
+    }
 }
 
-// Whether `seat` has an accepted released swing in progress at `tick` (inclusive of release and landing ticks).
-fn swinging_at(seat: *Seat, tick: int) -> bool {
+// Whether `seat` has an accepted released swing in progress on `agent` at `tick` (inclusive of release and landing ticks).
+fn swinging_at(seat: *Seat, agent: int, tick: int) -> bool {
     for window in seat.swings {
-        if tick >= window.release and tick <= window.land {
+        if window.agent == agent and tick >= window.release and tick <= window.land {
+            return true
+        }
+    }
+    return false
+}
+
+// Whether raising a guard on `agent` at `stamp` would fall inside or retrograde before an already-accepted swing on
+// `agent`, so that the raised guard could cover [release, land].
+fn blocks_guard_raise(seat: *Seat, agent: int, stamp: int) -> bool {
+    for window in seat.swings {
+        if window.agent == agent and stamp <= window.land {
             return true
         }
     }
@@ -269,7 +294,8 @@ fn swinging_at(seat: *Seat, tick: int) -> bool {
 // and waits to be judged: it lands at the later of the wind-up after it was drawn back and the release's swing after it
 // was let go. The foe an avatar faces reads a blow at the press, as it reads a soldier's at the start of its wind-up, and again as it is let go. A guard is held from the tick it was raised at, shown at once, and drops a blow drawn back. What the
 // player could not have done (a blow before the avatar is ready, held longer than it may be, or older than the host
-// rewinds; any blow or drawing back under a raised guard) misses, or is not shown.
+// rewinds; any blow or drawing back under a raised guard; any pre-takeover or retrograde guard raise overlapping a
+// released swing) misses, or is not shown, while still advancing event acknowledgements.
 pub fn hear(judge: *mut Judge, w: *mut world::World, seat: int, avatar: int, said: *uplink::Fight) {
     let mut at = &mut judge.seats[seat]
     set at.seen = clamp(said.seen, at.seen, w.tick)
@@ -286,11 +312,19 @@ pub fn hear(judge: *mut Judge, w: *mut world::World, seat: int, avatar: int, sai
         set at.taken = id
         set at.owes  = true
         let stamp    = clamp(event.stamp, 0, w.tick)
+        // Fence off delayed events stamped before this seat took ownership of its current body.
+        if stamp < at.owned_since {
+            if event.kind == uplink::EventKind.Blow {
+                keep(&mut at.verdicts, Verdict(id = id, fate = Fate.Miss))
+            }
+            continue
+        }
         if event.kind == uplink::EventKind.Cock {
             // a blow cannot have been drawn back before the host could have rewound to it, whatever the player says
-            let drawn = clamp(event.stamp, w.tick - judge.rewind, w.tick)
-            if at.press < 0 and melee::offers(&w.melee, world::weapon_of(w, avatar), event.aim) and drawn >= at.ready and w.health[avatar] > 0.0 and guard_at(at, drawn) < 0 {
+            let drawn = clamp(event.stamp, max(w.tick - judge.rewind, at.owned_since), w.tick)
+            if at.press < 0 and drawn >= at.latest_stamp and melee::offers(&w.melee, world::weapon_of(w, avatar), event.aim) and drawn >= at.ready and w.health[avatar] > 0.0 and not swinging_at(at, avatar, drawn) and guard_at(at, avatar, drawn) < 0 {
                 set at.press         = drawn
+                set at.latest_stamp  = max(at.latest_stamp, drawn)
                 set w.cocked[avatar] = min(w.tick - drawn, w.melee.hold_ticks - 1) + 1
                 set w.swing[avatar]  = event.aim
                 // the foe it faces sees the blow drawn back and may raise the guard that answers it; it reads the blow
@@ -304,16 +338,17 @@ pub fn hear(judge: *mut Judge, w: *mut world::World, seat: int, avatar: int, sai
             // it lands at the later of the wind-up after the blow was drawn back, as the host took it, and the swing after
             // it is let go; a blow the host never took drawn back, or held longer than it may be, is a miss
             let press            = at.press
-            let ready            = press >= 0 and melee::offers(&w.melee, world::weapon_of(w, avatar), event.aim) and stamp >= press and (stamp - press <= w.melee.hold_ticks) and (stamp >= w.tick - judge.rewind) and w.health[avatar] > 0.0 and guard_at(at, press) < 0
+            let ready            = press >= at.owned_since and stamp >= at.latest_stamp and melee::offers(&w.melee, world::weapon_of(w, avatar), event.aim) and stamp >= press and (stamp - press <= w.melee.hold_ticks) and (stamp >= w.tick - judge.rewind) and w.health[avatar] > 0.0 and guard_at(at, avatar, press) < 0 and guard_at(at, avatar, stamp) < 0
             set at.press         = -1
             set w.cocked[avatar] = 0
             if not ready {
                 keep(&mut at.verdicts, Verdict(id = id, fate = Fate.Miss))
                 continue
             }
-            let land     = max(press + w.melee.wind_up_ticks, stamp + w.melee.release_ticks)
-            set at.ready = stamp + w.units[int(w.kind[avatar])].cooldown_ticks
-            keep(&mut at.swings, SwingWindow(release = stamp, land = land))
+            let land            = max(press + w.melee.wind_up_ticks, stamp + w.melee.release_ticks)
+            set at.ready        = stamp + w.units[int(w.kind[avatar])].cooldown_ticks
+            set at.latest_stamp = max(at.latest_stamp, stamp)
+            keep(&mut at.swings, SwingWindow(agent = avatar, release = stamp, land = land))
             keep(&mut at.pending, Pending(id = id, striker = avatar, aim = event.aim, land = land, release = stamp, face = event.face, x = wire::from_steps(event.x_steps, judge.steps), y = wire::from_steps(event.y_steps, judge.steps)))
             set w.swing[avatar] = event.aim
             set w.wind[avatar]  = max(land - w.tick, 0)
@@ -324,16 +359,22 @@ pub fn hear(judge: *mut Judge, w: *mut world::World, seat: int, avatar: int, sai
                 sim::defend_threat(mut w, w.tick, foe, avatar, event.aim, land)
             }
         } else if event.aim >= -1 and event.aim < aims {
-            // A guard raise stamped during an accepted released swing [release, land] is rejected; lowering is always allowed.
-            if event.aim >= 0 and swinging_at(at, stamp) {
-                continue
-            }
-            let last = if at.guards.len() > 0 then at.guards[at.guards.len() - 1].stamp else 0
-            keep(&mut at.guards, Mark(stamp = max(stamp, last), aim = event.aim))
-            set w.guard[avatar] = event.aim
+            // Normalize the effective mark timestamp before checking swing exclusion and monotonicity.
+            let last      = if at.guards.len() > 0 then at.guards[at.guards.len() - 1].stamp else 0
+            let eff_stamp = max(stamp, max(last, at.owned_since))
             if event.aim >= 0 {
+                if w.health[avatar] <= 0.0 or stamp < at.latest_stamp or blocks_guard_raise(at, avatar, eff_stamp) {
+                    continue
+                }
+                set at.latest_stamp = max(at.latest_stamp, eff_stamp)
+                keep(&mut at.guards, Mark(stamp = eff_stamp, agent = avatar, aim = event.aim))
+                set w.guard[avatar]  = event.aim
                 set at.press         = -1
                 set w.cocked[avatar] = 0
+            } else {
+                set at.latest_stamp = max(at.latest_stamp, eff_stamp)
+                keep(&mut at.guards, Mark(stamp = eff_stamp, agent = avatar, aim = -1))
+                set w.guard[avatar] = -1
             }
         }
     }
@@ -354,14 +395,20 @@ pub fn taken(judge: *Judge, seat: int) -> int {
     return judge.seats[seat].taken
 }
 
-// The guard the player of `seat` held at `tick`, as far as they have said, -1 for none.
-fn guard_at(seat: *Seat, tick: int) -> int {
+// The guard the player of `seat` held on `agent` at `tick`, as far as they have said, -1 for none.
+// Returns -1 whenever `agent` is inside an accepted released swing window [release, land].
+fn guard_at(seat: *Seat, agent: int, tick: int) -> int {
+    if swinging_at(seat, agent, tick) {
+        return -1
+    }
     let mut held = -1
     for mark in seat.guards {
         if mark.stamp > tick {
             break
         }
-        set held = mark.aim
+        if mark.agent == agent {
+            set held = mark.aim
+        }
     }
     return held
 }
@@ -426,8 +473,9 @@ fn judge_blows(judge: *mut Judge, w: *mut world::World, seat: int, avatar: int) 
                 Fate.Miss
             } else {
                 set landed = true
-                let held   = if w.player[victim] >= 0 {
-                    guard_at(&judge.seats[w.player[victim]], pending.land)
+                let owner  = judge.history.owner_at(pending.land, victim)
+                let held   = if owner >= 0 {
+                    guard_at(&judge.seats[owner], victim, pending.land)
                 } else {
                     judge.history.guard_at(pending.land, victim)
                 }
@@ -463,7 +511,7 @@ fn judge_strikes(judge: *mut Judge, w: *mut world::World, seat: int) -> bool {
         }
         if w.health[strike.victim] > 0.0 {
             set landed  = true
-            let guard   = guard_at(at, strike.land)
+            let guard   = guard_at(at, strike.victim, strike.land)
             let covered = judge.covers(w, strike.land, judge.history.x_at(strike.land, strike.attacker), judge.history.y_at(strike.land, strike.attacker), strike.victim, guard)
             let stopped = sim::land(mut w, strike.attacker, strike.victim, strike.aim, covered)
             let struck  = Struck(attacker = strike.attacker, land = strike.land, fate = if stopped {
@@ -478,15 +526,29 @@ fn judge_strikes(judge: *mut Judge, w: *mut world::World, seat: int) -> bool {
     return landed
 }
 
-// Lets go the guards older than `oldest` but the one held at it.
+// Lets go the guards older than `oldest`, retaining the newest mark at or before `oldest` for each agent that appears.
 fn forget_guards(seat: *mut Seat, oldest: int) {
-    let mut kept = -1
-    for mark in seat.guards {
+    let mut idx = 0
+    while idx < seat.guards.len() {
+        let mark = seat.guards[idx]
         if mark.stamp <= oldest {
-            set kept = mark.stamp
+            let mut superseded = false
+            for later in (idx + 1)..seat.guards.len() {
+                if seat.guards[later].stamp > oldest {
+                    break
+                }
+                if seat.guards[later].agent == mark.agent {
+                    set superseded = true
+                    break
+                }
+            }
+            if superseded {
+                let _ = mut seat.guards.remove_at(idx)
+                continue
+            }
         }
+        set idx += 1
     }
-    mut seat.guards.remove_where({ mark => mark.stamp < kept })
 }
 
 // What the player of `seat` is to be told after the tick just run, or none when there is nothing new or repeated.
@@ -511,14 +573,18 @@ pub fn put(judge: *Judge, sink: *mut bytes::Sink) {
         mut sink.put_i32(at.seen)
         mut sink.put_i32(at.ready)
         mut sink.put_i32(at.press)
+        mut sink.put_i32(at.owned_since)
+        mut sink.put_i32(at.latest_stamp)
         mut sink.put_flag(at.owes)
         mut sink.put_i32(at.guards.len())
         for mark in at.guards {
             mut sink.put_i32(mark.stamp)
+            mut sink.put_i32(mark.agent)
             mut sink.put_i32(mark.aim)
         }
         mut sink.put_i32(at.swings.len())
         for window in at.swings {
+            mut sink.put_i32(window.agent)
             mut sink.put_i32(window.release)
             mut sink.put_i32(window.land)
         }
@@ -560,28 +626,34 @@ pub fn put(judge: *Judge, sink: *mut bytes::Sink) {
 // Puts what `put` wrote into `judge`, made for the battle `w` has just been restored to.
 pub fn get(judge: *mut Judge, source: *mut bytes::Source, w: *world::World) -> Nothing | bytes::Unusable {
     let aims = w.melee.aims.len()
-    rewind::get(&mut judge.history, mut source, w.tick, aims) orelse return
+    rewind::get(&mut judge.history, mut source, w.tick, aims, judge.seats.len()) orelse return
     let seats = mut source.get_i32_in(judge.seats.len(), judge.seats.len(), "the judge's seat count") orelse return
     for index in 0..seats {
         let mut at = &mut judge.seats[index]
-        set at.taken = mut source.get_i32_in(0, bytes::NUMBER_MOST, "the newest event taken")             orelse return
-        set at.seen  = mut source.get_i32_in(0, w.tick, "the newest tick seen")                           orelse return
-        set at.ready = mut source.get_i32_in(0, bytes::NUMBER_MOST, "the first tick a blow may start at") orelse return
-        set at.press = mut source.get_i32_in(-1, w.tick, "the tick the blow held was drawn back at")      orelse return
-        set at.owes  = mut source.get_flag("whether a seat owes an answer")                               orelse return
+        set at.taken        = mut source.get_i32_in(0, bytes::NUMBER_MOST, "the newest event taken")       orelse return
+        set at.seen         = mut source.get_i32_in(0, w.tick, "the newest tick seen")                     orelse return
+        set at.ready = mut source.get_i32_in(0, bytes::NUMBER_MOST, "the first tick a blow may start at")  orelse return
+        set at.press = mut source.get_i32_in(-1, w.tick, "the tick the blow held was drawn back at")       orelse return
+        set at.owned_since  = mut source.get_i32_in(0, w.tick, "when a seat's avatar ownership began")     orelse return
+        set at.latest_stamp = mut source.get_i32_in(at.owned_since, w.tick, "a seat's latest event stamp") orelse return
+        set at.owes         = mut source.get_flag("whether a seat owes an answer")                         orelse return
         mut at.guards.clear()
         let guards = mut source.get_i32_in(0, GUARDS_MOST, "the guards held") orelse return
+        let mut prev_stamp = 0
         for _ in 0..guards {
-            let stamp = mut source.get_i32_in(0, bytes::NUMBER_MOST, "a guard's stamp") orelse return
-            let aim   = mut source.get_i32_in(-1, aims - 1, "a guard's aim")            orelse return
-            let _ = mut at.guards.try_push(Mark(stamp = stamp, aim = aim))
+            let stamp      = mut source.get_i32_in(prev_stamp, w.tick, "a guard's stamp") orelse return
+            let agent      = mut source.get_i32_in(0, w.count - 1, "a guard's agent")     orelse return
+            let aim        = mut source.get_i32_in(-1, aims - 1, "a guard's aim")         orelse return
+            set prev_stamp = stamp
+            let _ = mut at.guards.try_push(Mark(stamp = stamp, agent = agent, aim = aim))
         }
         mut at.swings.clear()
         let swings = mut source.get_i32_in(0, SWINGS_MOST, "the swing windows") orelse return
         for _ in 0..swings {
-            let release = mut source.get_i32_in(0, bytes::NUMBER_MOST, "a swing's release tick")    orelse return
+            let agent   = mut source.get_i32_in(0, w.count - 1, "a swing's agent")                  orelse return
+            let release = mut source.get_i32_in(0, w.tick, "a swing's release tick")                orelse return
             let land    = mut source.get_i32_in(release, bytes::NUMBER_MOST, "a swing's land tick") orelse return
-            let _ = mut at.swings.try_push(SwingWindow(release = release, land = land))
+            let _ = mut at.swings.try_push(SwingWindow(agent = agent, release = release, land = land))
         }
         mut at.pending.clear()
         let pending = mut source.get_i32_in(0, PENDING_MOST, "the blows pending") orelse return
@@ -590,7 +662,7 @@ pub fn get(judge: *mut Judge, source: *mut bytes::Source, w: *world::World) -> N
             let striker = mut source.get_i32_in(0, w.count - 1, "the agent who struck a blow")           orelse return
             let aim     = mut source.get_i32_in(0, aims - 1, "a blow's aim")                             orelse return
             let land    = mut source.get_i32_in(0, bytes::NUMBER_MOST, "the tick a blow lands at")       orelse return
-            let release = mut source.get_i32_in(0, bytes::NUMBER_MOST, "the tick a blow was let go at")  orelse return
+            let release = mut source.get_i32_in(0, min(w.tick, land), "the tick a blow was let go at")   orelse return
             let face = mut source.get_i32_in(0, melee::FACE_STEPS - 1, "the way a blow's striker faced") orelse return
             let x       = mut source.get_f32("where a blow's striker stood, x")                          orelse return
             let y       = mut source.get_f32("where a blow's striker stood, y")                          orelse return
@@ -609,10 +681,10 @@ pub fn get(judge: *mut Judge, source: *mut bytes::Source, w: *world::World) -> N
         mut at.strikes.clear()
         let strikes = mut source.get_i32_in(0, STRIKES_MOST, "the blows at the avatar waiting") orelse return
         for _ in 0..strikes {
-            let attacker = mut source.get_i32_in(0, w.count - 1, "a strike's attacker")                orelse return
-            let victim   = mut source.get_i32_in(0, w.count - 1, "a strike's victim")                  orelse return
-            let aim      = mut source.get_i32_in(0, aims - 1, "a strike's aim")                        orelse return
-            let land     = mut source.get_i32_in(0, bytes::NUMBER_MOST, "the tick a strike landed at") orelse return
+            let attacker = mut source.get_i32_in(0, w.count - 1, "a strike's attacker")    orelse return
+            let victim   = mut source.get_i32_in(0, w.count - 1, "a strike's victim")      orelse return
+            let aim      = mut source.get_i32_in(0, aims - 1, "a strike's aim")            orelse return
+            let land     = mut source.get_i32_in(0, w.tick, "the tick a strike landed at") orelse return
             if not w.melee.offers(world::weapon_of(w, attacker), aim) {
                 return bytes::Unusable(why = bytes::Why.Corrupt(what = "a blow at an avatar at an aim its attacker's weapon does not offer"))
             }
@@ -621,10 +693,10 @@ pub fn get(judge: *mut Judge, source: *mut bytes::Source, w: *world::World) -> N
         mut at.told.clear()
         let told = mut source.get_i32_in(0, STRIKES_MOST, "the blows at the avatar told") orelse return
         for _ in 0..told {
-            let attacker = mut source.get_i32_in(0, w.count - 1, "a told blow's attacker")                orelse return
-            let land     = mut source.get_i32_in(0, bytes::NUMBER_MOST, "the tick a told blow landed at") orelse return
-            let fate     = mut source.get_i32_in(0, #enum_count(Fate) - 1, "a told blow's fate")          orelse return
-            let tick     = mut source.get_i32_in(0, bytes::NUMBER_MOST, "the tick a blow was told at")    orelse return
+            let attacker = mut source.get_i32_in(0, w.count - 1, "a told blow's attacker")       orelse return
+            let land     = mut source.get_i32_in(0, w.tick, "the tick a told blow landed at")    orelse return
+            let fate     = mut source.get_i32_in(0, #enum_count(Fate) - 1, "a told blow's fate") orelse return
+            let tick     = mut source.get_i32_in(0, w.tick, "the tick a blow was told at")       orelse return
             let _ = mut at.told.try_push(Told(struck = Struck(attacker = attacker, land = land, fate = Fate(fate)), tick = tick))
         }
     }

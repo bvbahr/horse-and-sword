@@ -5,10 +5,12 @@ import "std/rand"
 import "../battle/melee"
 import "../battle/sim"
 import "../battle/world"
+import "../bytes"
 import "./content"
 import "./fighter"
 import "./fixture"
 import "./predict"
+import "./rewind"
 import "./uplink"
 import "./wire"
 
@@ -888,4 +890,381 @@ fn fastest_driven(allocator: *mut mem::Allocator, cocked: bool, guarding: bool) 
     }
     let down2 = mut room.judge.down_for(seat, room.w.tick, &mut allocator) orelse panic("no verdict for second rider blow")
     assert(int(down2.verdicts[down2.verdicts.len() - 1].fate) == int(fight::Fate.Miss), "blow released while horse faced West misses East enemy even if horse spins East before landing")
+}
+
+// Nonzero-release M1 regression: backdating a guard raise before an accepted release, normalizing a guard mark into a
+// swing window, or delivering a delayed raise at the landing tick must all fail without blocking incoming blows,
+// while acknowledgements keep advancing and land + 1 succeeds.
+#alloc fn test_backdated_and_normalized_guard_raises_cannot_bypass_swing_exclusion() {
+    let mut arena     = #alloc mem::Arena.create(256 * mem::MB)
+    let mut allocator = mut arena.allocator()
+    let net = fixture::shipped_net(&mut allocator)
+    let mut room = Room.coop(&mut allocator, &net)
+    let seat   = 2
+    let avatar = room.avatar(seat)
+    let mut taken = Array[Taken].with_cap(&mut allocator, 1)
+
+    // Move to a nonzero tick so stamps preceding release are legal nonnegative ticks.
+    for _ in 0..30 {
+        advance(&mut room, none)
+    }
+    let attacker = room.w.side.index_of_where({ side => side != room.w.side[avatar] }) orelse panic("no enemy")
+    let ans      = room.w.melee.answer(world::weapon_of(&room.w, attacker), 0)
+
+    // Raise guard at tick 25, lower at tick 28, then cock & release at tick 30 (landing at 30 + wind_up_ticks).
+    let pre = [
+        uplink::Event(id = 1, kind = uplink::EventKind.Guard, aim = ans, stamp = 25, face = 0, x_steps = 0, y_steps = 0),
+        uplink::Event(id = 2, kind = uplink::EventKind.Guard, aim = -1,  stamp = 28, face = 0, x_steps = 0, y_steps = 0),
+        uplink::Event(id = 3, kind = uplink::EventKind.Cock,  aim = 0,   stamp = 30, face = 0, x_steps = 0, y_steps = 0),
+        uplink::Event(id = 4, kind = uplink::EventKind.Blow, aim = 0, stamp = 30, face = 0, x_steps = wire::to_steps(room.w.x[avatar], net.wire.position_steps_per_m), y_steps = wire::to_steps(room.w.y[avatar], net.wire.position_steps_per_m)),
+    ]
+    admit(&mut room, seat, &fighting(&mut allocator, pre.slice(0, pre.len())), &mut allocator, &net, &mut taken)
+    let land_tick = 30 + room.w.melee.wind_up_ticks
+    assert(room.w.guard[avatar] == -1 and fight::taken(&room.judge, seat) == 4, "release accepted at tick 30")
+
+    // Attack 1 (M1): submit a backdated Guard raise stamped at tick 29 (before release 30) and tick 26 (before last mark 28).
+    let backdated = [
+        uplink::Event(id = 5, kind = uplink::EventKind.Guard, aim = ans, stamp = 29, face = 0, x_steps = 0, y_steps = 0),
+        uplink::Event(id = 6, kind = uplink::EventKind.Guard, aim = ans, stamp = 26, face = 0, x_steps = 0, y_steps = 0),
+    ]
+    admit(&mut room, seat, &fighting(&mut allocator, backdated.slice(0, backdated.len())), &mut allocator, &net, &mut taken)
+    assert(room.w.guard[avatar] == -1 and fight::taken(&room.judge, seat) == 6, "backdated guard raises are rejected while acks advance")
+
+    // Position an enemy directly in front of the avatar so an incoming blow lands mid-swing (at tick 35), and verify
+    // the host judges it as a HIT (not blocked by any backdated guard).
+    let mid_tick = 30 + room.w.melee.wind_up_ticks / 2
+    while room.w.tick < mid_tick - 1 {
+        advance(&mut room, none)
+    }
+    set room.w.x[attacker]      = room.w.x[avatar] + 1.0
+    set room.w.y[attacker]      = room.w.y[avatar]
+    set room.w.face_x[avatar]   = 1.0
+    set room.w.face_y[avatar]   = 0.0
+    set room.w.arc_x[attacker]  = -1.0
+    set room.w.arc_y[attacker]  = 0.0
+    set room.w.target[attacker] = avatar
+    set room.w.swing[attacker]  = 0
+    set room.w.wind[attacker]   = 1
+    let hp_before               = room.w.health[avatar]
+    advance(&mut room, some(Local(seat = seat, steer = predict::Steer(x = 0, y = 0, face = 0))))
+    assert(room.w.health[avatar] < hp_before, "incoming blow during [release, land] lands as Hit despite backdated guard raises")
+
+    // Advance past landing, send delayed landing-tick guard raise (rejected), then land_tick + 1 (accepted).
+    while room.w.tick <= land_tick + 2 {
+        advance(&mut room, none)
+    }
+    let delayed_land = [uplink::Event(id = 7, kind = uplink::EventKind.Guard, aim = ans, stamp = land_tick, face = 0, x_steps = 0, y_steps = 0)]
+    admit(&mut room, seat, &fighting(&mut allocator, delayed_land.slice(0, delayed_land.len())), &mut allocator, &net, &mut taken)
+    assert(room.w.guard[avatar] == -1 and fight::taken(&room.judge, seat) == 7, "delayed raise stamped on landing tick is rejected")
+
+    let valid_after = [uplink::Event(id = 8, kind = uplink::EventKind.Guard, aim = ans, stamp = land_tick + 1, face = 0, x_steps = 0, y_steps = 0)]
+    admit(&mut room, seat, &fighting(&mut allocator, valid_after.slice(0, valid_after.len())), &mut allocator, &net, &mut taken)
+    assert(room.w.guard[avatar] == ans and fight::taken(&room.judge, seat) == 8, "guard raise at land + 1 succeeds")
+}
+
+// M2 & S8 regression: delayed pre-takeover actions cannot leak onto a newly embodied soldier, historical blows against
+// a soldier who changed ownership use the controller at the landing tick (not current w.player), and fight save/restore
+// preserves ownership fences while refusing corrupt non-monotonic guard marks or unknown owner seats.
+#alloc fn test_ownership_scoping_across_takeover_release_and_save() {
+    let mut arena     = #alloc mem::Arena.create(256 * mem::MB)
+    let mut allocator = mut arena.allocator()
+    let net = fixture::shipped_net(&mut allocator)
+    let mut room = Room.coop(&mut allocator, &net)
+    let seat_defender = 2
+    let old_avatar    = room.avatar(seat_defender)
+    let seat_striker  = 0
+    let striker       = room.avatar(seat_striker)
+    // Put seat_striker's avatar on the opposing side for this synthetic PvP judgement test.
+    set room.w.side[striker] = u8(1 - int(room.w.side[old_avatar]))
+    let mut taken = Array[Taken].with_cap(&mut allocator, 1)
+
+    // Advance so takeover happens at a nonzero tick.
+    for _ in 0..20 {
+        advance(&mut room, none)
+    }
+
+    // Find the soldier seat_defender will take over, give it an active AI guard answering striker's aim 0, and put
+    // striker facing it so striker's blow lands on it on tick T_hit while it is still AI-controlled.
+    let target_soldier = {
+        let mut best       = -1
+        let mut best_dist2 = 0.0
+        for agent in 0..room.w.count {
+            if agent != old_avatar and room.w.health[agent] > 0.0 and room.w.player[agent] < 0 and room.w.formations[room.w.formation[agent]].seat == seat_defender and not room.w.units[int(room.w.kind[agent])].mounted {
+                let dx    = room.w.x[agent] - room.w.x[old_avatar]
+                let dy    = room.w.y[agent] - room.w.y[old_avatar]
+                let dist2 = dx * dx + dy * dy
+                if best < 0 or dist2 < best_dist2 {
+                    set best       = agent
+                    set best_dist2 = dist2
+                }
+            }
+        }
+        best
+    }
+    assert(target_soldier >= 0, "found takeover candidate soldier")
+    let ans = room.w.melee.answer(world::weapon_of(&room.w, striker), 0)
+
+    // Keep striker and target_soldier isolated from other troops so neither takes stray damage or separation drift.
+    for other in 0..room.w.count {
+        if other != striker and other != target_soldier and other != old_avatar {
+            set room.w.health[other] = 0.0
+        }
+    }
+    world::recount(&mut room.w)
+    // Move striker right in front of target_soldier and cock a blow that will release at tick_rel and land at tick_hit.
+    set room.w.x[striker]                 = room.w.x[target_soldier] + 1.0
+    set room.w.y[striker]                 = room.w.y[target_soldier]
+    set room.w.vel_x[striker]             = 0.0
+    set room.w.vel_y[striker]             = 0.0
+    set room.w.face_x[striker]            = -1.0
+    set room.w.face_y[striker]            = 0.0
+    set room.w.face_x[target_soldier]     = 1.0
+    set room.w.face_y[target_soldier]     = 0.0
+    set room.w.guard[target_soldier]      = ans
+    set room.w.guard_left[target_soldier] = room.w.melee.guard_hold_ticks
+    let cock_tick                         = room.w.tick
+    let cock_ev                           = [uplink::Event(id = 1, kind = uplink::EventKind.Cock, aim = 0, stamp = cock_tick, face = 0, x_steps = 0, y_steps = 0)]
+    admit(&mut room, seat_striker, &fighting(&mut allocator, cock_ev.slice(0, cock_ev.len())), &mut allocator, &net, &mut taken)
+    // Advance wind_up_ticks - release_ticks ticks so a blow released now lands after release_ticks.
+    let wait_ticks = room.w.melee.wind_up_ticks
+    for _ in 0..wait_ticks {
+        set room.w.x[striker]                 = room.w.x[target_soldier] + 1.0
+        set room.w.y[striker]                 = room.w.y[target_soldier]
+        set room.w.face_x[target_soldier]     = 1.0
+        set room.w.face_y[target_soldier]     = 0.0
+        set room.w.guard[target_soldier]      = ans
+        set room.w.guard_left[target_soldier] = room.w.melee.guard_hold_ticks
+        advance(&mut room, some(Local(seat = seat_striker, steer = predict::Steer(x = 0, y = 0, face = melee::FACE_STEPS / 2))))
+    }
+    let rel_tick = room.w.tick
+    let hit_tick = rel_tick + room.w.melee.release_ticks
+    // Keep target_soldier AI-guarded through hit_tick, then have old_avatar fall and seat_defender take over
+    // target_soldier on hit_tick + 1 BEFORE striker's delayed Blow packet arrives on tick hit_tick + 2!
+    set room.w.tuning.take_over_ticks = 0
+    while room.w.tick < hit_tick {
+        set room.w.x[striker]                 = room.w.x[target_soldier] + 1.0
+        set room.w.y[striker]                 = room.w.y[target_soldier]
+        set room.w.face_x[target_soldier]     = 1.0
+        set room.w.face_y[target_soldier]     = 0.0
+        set room.w.guard[target_soldier]      = ans
+        set room.w.guard_left[target_soldier] = room.w.melee.guard_hold_ticks
+        advance(&mut room, some(Local(seat = seat_striker, steer = predict::Steer(x = 0, y = 0, face = melee::FACE_STEPS / 2))))
+    }
+    // On the tick after hit_tick, place old_avatar beside target_soldier and kill old_avatar so seat_defender embodies
+    // target_soldier (whose current w.player is now seat_defender, and seat_defender had NO guard at hit_tick!).
+    set room.w.x[old_avatar]      = room.w.x[target_soldier]
+    set room.w.y[old_avatar]      = room.w.y[target_soldier]
+    set room.w.health[old_avatar] = 0.0
+    advance(&mut room, some(Local(seat = seat_striker, steer = predict::Steer(x = 0, y = 0, face = melee::FACE_STEPS / 2))))
+    assert(room.avatar(seat_defender) == target_soldier, "seat_defender embodied target_soldier after hit_tick")
+    let embody_tick = room.w.tick
+
+    // 1) Delayed events from old_avatar stamped BEFORE embody_tick are fenced off cleanly (acks advance, Blow misses,
+    //    target_soldier keeps guard == -1, cocked == 0, wind == 0).
+    let stale_events = [
+        uplink::Event(id = 1, kind = uplink::EventKind.Guard, aim = ans, stamp = embody_tick - 2, face = 0, x_steps = 0, y_steps = 0),
+        uplink::Event(id = 2, kind = uplink::EventKind.Cock, aim = 0, stamp = embody_tick - 1, face = 0, x_steps = 0, y_steps = 0),
+        uplink::Event(id = 3, kind = uplink::EventKind.Blow, aim = 0, stamp = embody_tick - 1, face = 0, x_steps = 0, y_steps = 0),
+    ]
+    admit(&mut room, seat_defender, &fighting(&mut allocator, stale_events.slice(0, stale_events.len())), &mut allocator, &net, &mut taken)
+    assert(fight::taken(&room.judge, seat_defender) == 3, "delayed pre-takeover events still advance acks")
+    assert(room.w.guard[target_soldier] == -1 and room.w.cocked[target_soldier] == 0 and room.w.wind[target_soldier] == 0, "delayed pre-takeover events cannot affect newly embodied body")
+
+    // 2) Now striker's delayed Blow (released at rel_tick, landing at hit_tick when target_soldier was AI-guarded!)
+    //    arrives and is judged: MUST be Blocked by target_soldier's recorded AI guard at hit_tick, NOT seat_defender's
+    //    old body's lack of guard!
+    let delayed_blow = [uplink::Event(
+        id      = 2,
+        kind    = uplink::EventKind.Blow,
+        aim     = 0,
+        stamp   = rel_tick,
+        face    = melee::FACE_STEPS / 2,
+        x_steps = wire::to_steps(room.w.x[target_soldier] + 1.0, net.wire.position_steps_per_m),
+        y_steps = wire::to_steps(room.w.y[target_soldier], net.wire.position_steps_per_m),
+    )]
+    admit(&mut room, seat_striker, &fighting(&mut allocator, delayed_blow.slice(0, delayed_blow.len())), &mut allocator, &net, &mut taken)
+    advance(&mut room, some(Local(seat = seat_striker, steer = predict::Steer(x = 0, y = 0, face = melee::FACE_STEPS / 2))))
+    let down    = mut room.judge.down_for(seat_striker, room.w.tick, &mut allocator) orelse panic("expected verdict for historical blow")
+    let verdict = down.verdicts[down.verdicts.len() - 1]
+    assert(verdict.id == 2 and int(verdict.fate) == int(fight::Fate.Blocked), "historical blow against newly embodied soldier uses its AI guard at landing tick, not player's old body")
+
+    // 3) Save & restore judge across the ownership boundary, verifying ownership fence persists.
+    let saved_fight = {
+        let mut sink = bytes::Sink.with_cap(&mut allocator, 65536)
+        fight::put(&room.judge, &mut sink)
+        sink.bytes
+    }
+    let mut restored_judge = fight::Judge.make(&mut allocator, &room.w, &net, room.seats())
+    let mut src            = bytes::Source.over(&mut allocator, saved_fight.slice(0, saved_fight.len()))
+    fight::get(&mut restored_judge, &mut src, &room.w) orelse err {
+        panic("valid fight save across embody boundary refused: ${err}")
+    }
+    mut src.finish() orelse err {
+        panic("trailing bytes in fight save: ${err}")
+    }
+    // Restored judge still fences pre-takeover event id=4 stamped before embody_tick, and allows fresh stamp == tick.
+    let stale_after = [uplink::Event(id = 4, kind = uplink::EventKind.Guard, aim = ans, stamp = embody_tick - 1, face = 0, x_steps = 0, y_steps = 0)]
+    let f_stale     = uplink::Fight(seen = room.w.tick, verdict_ack = 0, events = Array[uplink::Event].from(&mut allocator, stale_after.slice(0, stale_after.len())))
+    mut restored_judge.hear(&mut room.w, seat_defender, target_soldier, &f_stale)
+    assert(room.w.guard[target_soldier] == -1 and fight::taken(&restored_judge, seat_defender) == 4, "restored judge preserves ownership fence")
+    let fresh_after = [uplink::Event(id = 5, kind = uplink::EventKind.Guard, aim = ans, stamp = room.w.tick, face = 0, x_steps = 0, y_steps = 0)]
+    let f_fresh     = uplink::Fight(seen = room.w.tick, verdict_ack = 0, events = Array[uplink::Event].from(&mut allocator, fresh_after.slice(0, fresh_after.len())))
+    mut restored_judge.hear(&mut room.w, seat_defender, target_soldier, &f_fresh)
+    assert(room.w.guard[target_soldier] == ans and fight::taken(&restored_judge, seat_defender) == 5, "fresh action on new body succeeds after restore")
+
+    // 4) Converse: seat_defender holds guard `ans` on target_soldier at tick_pg, then releases target_soldier back to
+    //    AI (which clears live w.guard[target_soldier] = -1); a blow judged at tick_pg still sees seat_defender's guard!
+    let tick_pg = room.w.tick
+    set room.w.face_x[target_soldier] = 1.0
+    set room.w.face_y[target_soldier] = 0.0
+    let pg_ev   = [uplink::Event(id = 4, kind = uplink::EventKind.Guard, aim = ans, stamp = tick_pg, face = 0, x_steps = 0, y_steps = 0)]
+    admit(&mut room, seat_defender, &fighting(&mut allocator, pg_ev.slice(0, pg_ev.len())), &mut allocator, &net, &mut taken)
+    assert(room.w.guard[target_soldier] == ans, "defender raises guard on embodied soldier")
+    // Striker cocks a second blow after cooldown so it lands at tick_pg2 while defender still owns & guards target_soldier.
+    for _ in 0..room.w.units[int(room.w.kind[striker])].cooldown_ticks + 1 {
+        set room.w.x[striker]             = room.w.x[target_soldier] + 1.0
+        set room.w.y[striker]             = room.w.y[target_soldier]
+        set room.w.face_x[target_soldier] = 1.0
+        set room.w.face_y[target_soldier] = 0.0
+        advance(&mut room, some(Local(seat = seat_striker, steer = predict::Steer(x = 0, y = 0, face = melee::FACE_STEPS / 2))))
+    }
+    let cock2 = [uplink::Event(id = 3, kind = uplink::EventKind.Cock, aim = 0, stamp = room.w.tick, face = 0, x_steps = 0, y_steps = 0)]
+    admit(&mut room, seat_striker, &fighting(&mut allocator, cock2.slice(0, cock2.len())), &mut allocator, &net, &mut taken)
+    for _ in 0..wait_ticks {
+        set room.w.x[striker]             = room.w.x[target_soldier] + 1.0
+        set room.w.y[striker]             = room.w.y[target_soldier]
+        set room.w.face_x[target_soldier] = 1.0
+        set room.w.face_y[target_soldier] = 0.0
+        advance(&mut room, some(Local(seat = seat_striker, steer = predict::Steer(x = 0, y = 0, face = melee::FACE_STEPS / 2))))
+    }
+    let rel2 = room.w.tick
+    let hit2 = rel2 + room.w.melee.release_ticks
+    while room.w.tick < hit2 {
+        set room.w.x[striker]             = room.w.x[target_soldier] + 1.0
+        set room.w.y[striker]             = room.w.y[target_soldier]
+        set room.w.face_x[target_soldier] = 1.0
+        set room.w.face_y[target_soldier] = 0.0
+        advance(&mut room, some(Local(seat = seat_striker, steer = predict::Steer(x = 0, y = 0, face = melee::FACE_STEPS / 2))))
+    }
+    // Now defender switches to watching, releasing target_soldier back to AI (w.player == -1, w.guard == -1)!
+    set room.inputs[seat_defender].stance.watching = true
+    advance(&mut room, some(Local(seat = seat_striker, steer = predict::Steer(x = 0, y = 0, face = melee::FACE_STEPS / 2))))
+    assert(room.w.player[target_soldier] == -1 and room.w.guard[target_soldier] == -1, "target_soldier released back to AI with cleared live guard")
+    let delayed_blow2 = [uplink::Event(
+        id      = 4,
+        kind    = uplink::EventKind.Blow,
+        aim     = 0,
+        stamp   = rel2,
+        face    = melee::FACE_STEPS / 2,
+        x_steps = wire::to_steps(room.w.x[target_soldier] + 1.0, net.wire.position_steps_per_m),
+        y_steps = wire::to_steps(room.w.y[target_soldier], net.wire.position_steps_per_m),
+    )]
+    admit(&mut room, seat_striker, &fighting(&mut allocator, delayed_blow2.slice(0, delayed_blow2.len())), &mut allocator, &net, &mut taken)
+    advance(&mut room, some(Local(seat = seat_striker, steer = predict::Steer(x = 0, y = 0, face = melee::FACE_STEPS / 2))))
+    let down2    = mut room.judge.down_for(seat_striker, room.w.tick, &mut allocator) orelse panic("expected verdict after release")
+    let verdict2 = down2.verdicts[down2.verdicts.len() - 1]
+    assert(verdict2.id == 4 and int(verdict2.fate) == int(fight::Fate.Blocked), "historical blow against released soldier uses player's guard at landing tick, not AI's cleared state")
+
+    // 5) Semantic validation on rewind::get and fight::get: unknown owner seat byte and non-monotonic guard stamps are refused.
+    let tiny_host = content::Hosting.load(&mut allocator, "core/net/testdata", "core/net/testdata/battle", "tiny") orelse panic("tiny refused")
+    let mut tiny_w = world::World.spawn(&mut allocator, &tiny_host.battle)
+    set tiny_w.tick = 10
+    let hist        = rewind::History.make(&mut allocator, &tiny_w, 4)
+    let mut bad_hist = {
+        let mut hsink = bytes::Sink.with_cap(&mut allocator, 4096)
+        rewind::put(&hist, &mut hsink)
+        hsink.bytes
+    }
+    set bad_hist[bad_hist.len() - 1] = 99
+    let mut out_hist      = rewind::History.make(&mut allocator, &tiny_w, 4)
+    let mut hsrc          = bytes::Source.over(&mut allocator, bad_hist.slice(0, bad_hist.len()))
+    let mut refused_owner = false
+    rewind::get(&mut out_hist, &mut hsrc, tiny_w.tick, tiny_w.melee.aims.len(), 2) orelse {
+        set refused_owner = true
+    }
+    assert(refused_owner, "corrupt history owner seat byte is refused by rewind::get")
+
+    // Build a 1-seat fight save with two guard marks (stamp 5 then stamp 10), then swap the second stamp to 4 (< 5).
+    let mut bad_guard = {
+        let mut tiny_judge = fight::Judge.make(&mut allocator, &tiny_w, &net, 1)
+        let two_guards = [
+            uplink::Event(id = 1, kind = uplink::EventKind.Guard, aim = 0, stamp = 5, face = 0, x_steps = 0, y_steps = 0),
+            uplink::Event(id = 2, kind = uplink::EventKind.Guard, aim = -1, stamp = 10, face = 0, x_steps = 0, y_steps = 0),
+        ]
+        let guard_fight = uplink::Fight(seen = 10, verdict_ack = 0, events = Array[uplink::Event].from(&mut allocator, two_guards.slice(0, two_guards.len())))
+        mut tiny_judge.hear(&mut tiny_w, 0, 0, &guard_fight)
+        let mut fsink = bytes::Sink.with_cap(&mut allocator, 4096)
+        fight::put(&tiny_judge, &mut fsink)
+        fsink.bytes
+    }
+    let frozen_tiny = tiny_w
+    // Layout after rewind history (12 + 15*count) + seats(4) + taken/seen/ready/press/owned/latest/owes(28) + guards_len(4) + mark0(12): mark1.stamp is next 4 bytes.
+    let mark1_stamp_off            = 12 + (15 * frozen_tiny.count) + 4 + 28 + 4 + 12
+    set bad_guard[mark1_stamp_off] = 4
+    let mut out_judge     = fight::Judge.make(&mut allocator, &frozen_tiny, &net, 1)
+    let mut fsrc          = bytes::Source.over(&mut allocator, bad_guard.slice(0, bad_guard.len()))
+    let mut refused_order = false
+    fight::get(&mut out_judge, &mut fsrc, &frozen_tiny) orelse {
+        set refused_order = true
+    }
+    assert(refused_order, "non-monotonic guard mark stamp is refused by fight::get")
+}
+
+// Under the minimum legal guard duration (`guard_hold_ticks == wind_up_ticks`), an AI defender that reads a player's
+// released blow blocks the host-judged blow on its exact landing tick and expires its guard immediately after.
+#alloc fn test_host_judged_blow_respects_minimum_legal_guard_duration() {
+    let mut arena     = #alloc mem::Arena.create(256 * mem::MB)
+    let mut allocator = mut arena.allocator()
+    let net = fixture::shipped_net(&mut allocator)
+    let mut room = Room.coop(&mut allocator, &net)
+    let seat   = 0
+    let avatar = room.avatar(seat)
+    let foe    = room.w.side.index_of_where({ side => side != room.w.side[avatar] }) orelse panic("no enemy")
+
+    set room.w.melee.read_steps       = 1 << 24
+    set room.w.melee.guard_hold_ticks = room.w.melee.wind_up_ticks
+
+    // Isolate avatar and foe facing one another in melee reach.
+    set room.w.x[avatar]      = 10.0
+    set room.w.y[avatar]      = 10.0
+    set room.w.x[foe]         = 10.6
+    set room.w.y[foe]         = 10.0
+    set room.w.face_x[avatar] = 1.0
+    set room.w.face_y[avatar] = 0.0
+    set room.w.face_x[foe]    = -1.0
+    set room.w.face_y[foe]    = 0.0
+    set room.w.health[foe]    = 1000.0
+    set room.w.cooldown[foe]  = 100
+    assert(sim::foe_ahead(&room.w, avatar) == foe, "foe stands in avatar's reach")
+
+    let mut taken = Array[Taken].with_cap(&mut allocator, 1)
+    let events = [
+        uplink::Event(id = 1, kind = uplink::EventKind.Cock, aim = 0, stamp = room.w.tick, face = 0, x_steps = 0, y_steps = 0),
+        uplink::Event(
+            id      = 2,
+            kind    = uplink::EventKind.Blow,
+            aim     = 0,
+            stamp   = room.w.tick,
+            face    = 0,
+            x_steps = wire::to_steps(10.0, net.wire.position_steps_per_m),
+            y_steps = wire::to_steps(10.0, net.wire.position_steps_per_m),
+        ),
+    ]
+    admit(&mut room, seat, &fighting(&mut allocator, events.slice(0, events.len())), &mut allocator, &net, &mut taken)
+    assert(room.w.guard[foe] >= 0 and room.w.guard_left[foe] == room.w.melee.guard_hold_ticks, "foe raised minimum-duration guard")
+
+    for _ in 0..room.w.melee.wind_up_ticks {
+        set room.w.x[avatar]     = 10.0
+        set room.w.y[avatar]     = 10.0
+        set room.w.x[foe]        = 10.6
+        set room.w.y[foe]        = 10.0
+        set room.w.face_x[foe]   = -1.0
+        set room.w.face_y[foe]   = 0.0
+        set room.w.cooldown[foe] = 100
+        advance(&mut room, some(Local(seat = seat, steer = predict::Steer(x = 0, y = 0, face = 0))))
+    }
+    let down    = mut room.judge.down_for(seat, room.w.tick, &mut allocator) orelse panic("expected verdict at landing tick")
+    let verdict = down.verdicts[down.verdicts.len() - 1]
+    assert(verdict.id == 2 and int(verdict.fate) == int(fight::Fate.Blocked), "minimum-duration guard covers host-judged blow on its final tick")
+    assert(room.w.guard[foe] == -1, "minimum-duration guard expires cleanly after impact so the foe can riposte")
 }
