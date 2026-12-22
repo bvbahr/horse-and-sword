@@ -1,0 +1,15 @@
+---
+created: 2026-12-22
+---
+
+# B-5QZSLGYWTIX552OL The player's own figure hides a foe's low blow from the follow camera
+
+## Why
+From the camera behind the avatar the player's own figure hides a foe's low blow through its wind-up: a thrust all but a sliver of the hand, an underarm but for the tip of the spear, with straight and with bent arms alike. It does so both close in (4.7 m behind) and where a battle starts (8.8 m). So a player there can only read the high blows in the 300 ms they have.
+
+## Done-when
+- From the camera a player starts with, a foe's low blow can be seen before it lands
+- The owner has chosen how, from shots
+
+## Notes
+Seen in the elbows study (U-EOQTUGW5SDVVYXGT; facing-sword-times.webp in drive-calls/2026-12-22e-elbows on the shelf). Ways: a camera over the shoulder, one a little higher, or a mark for a low blow. First person does not have the fault.

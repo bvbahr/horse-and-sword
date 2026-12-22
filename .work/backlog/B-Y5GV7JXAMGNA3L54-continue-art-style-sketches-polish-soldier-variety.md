@@ -14,3 +14,4 @@ The owner wrapped task/art-style-sketches on branch art-style-sketches (worktree
 
 ## Notes
 Branch art-style-sketches (gpc21:/scratch/agent2/horse-and-sword/art-styles) is preserved and pushed on origin for resuming this work.
+- The owner, on drive-calls/2026-12-22a-actor-looks (2026-12-22): the ordinary soldiers wear the kit of around 830 (s-period-kit), and a formation gets a light mix of looks, designed on paper first (U-QV3VLZE767BUNQKJ). The tier ladder and item models stay here.
