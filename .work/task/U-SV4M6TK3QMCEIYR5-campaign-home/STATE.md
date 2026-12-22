@@ -35,6 +35,7 @@ Compare two routes through the same peaceful season: win a ferry vote openly or 
 - BR selected travelling companions in an unfamiliar region, geography and strategic value first (society/home.ask.json). In the separate Ford tabletop BR guaranteed only the second load if Oren falls short; no expedition agreed. Keep this existing household power distinct from newcomers.
 - Shelf society/campaign-comparisons.md and campaign-comparisons.ask.json: Warband and Bannerlord comparison, eight adjacent games and questions on replay, fatigue and reference choices.
 - BR’s campaign-comparisons answers: visible incremental progress from nothing toward chosen goals, then room for unrelated ambitions. All six fatigue risks matter, including routine early quests. Explore much rarer wars, house building, court intrigue and deep crime. Shelf society/after-the-goal.md compares Warband, Bannerlord, Battle Brothers and Pirates! first; includes Diplomacy, Banner Kings, Fourberie and Serve as Soldier as study questions, not verified feature lists.
+- Read all four Nexus pages via crwl. Shelf society/after-the-goal.md now distinguishes author descriptions and change logs from design questions. Test war frequency separately from duration and whether political pressure can succeed without a battle.
 
 ## Harvest
 <!-- Candidates found along the way. Finalize promotes or drops every unchecked item:
