@@ -107,7 +107,7 @@ After s-elbows. Each merges alone and passes `mise run check`.
    **The owner plays here**, before 4 and 5 are built: `mise run run:spar` on main sets them against one swordsman, and neither can fall. The HUD's `practice` level, which F2 reaches in any battle, says of each blow whether it was blocked or went through, and why one reached them. If four ways cannot be read, the rest changes.
 4. **Stopped blows.** The bit and the spring-back. Test: the bit survives wire and save.
 5. **No shield.** The fact, the width, the bodies, a spar without a shield.
-6. **Close.** Benches, losers deleted, a decision superseding D-PJ3KAXDGXPFP5N3U and amending D-2TVD.
+6. **Close.** Benches, losers deleted, D-4M2QJZLUTD2U3WPN checked against what the owner kept, and the feint of D-2TVD amended.
 
 ## Alternatives considered
 Beside those above:

@@ -27,7 +27,7 @@ Out: a side blow for the spear (the owner: no); a slash that hits two foes; blow
 ## Context & constraints
 - The owner's answer: "four-ways", with "we must take into account that sometimes the combatants might not have shields".
 - What the sheet told them: four ways to strike and four guards; the side is picked with the key you step sideways with, held as you strike; blows slower, about 450 ms instead of 300.
-- The first four directions failed: the owner stopped 0 of 19 blows, which took 200 ms, showed as bars and were guarded with the arrow keys. They then asked for chop and thrust only (D-PJ3KAXDGXPFP5N3U, which this slice supersedes when it is built).
+- The first four directions failed: the owner stopped 0 of 19 blows, which took 200 ms, showed as bars and were guarded with the arrow keys. They then asked for chop and thrust only (D-PJ3KAXDGXPFP5N3U, superseded by D-4M2QJZLUTD2U3WPN).
 - Today W, A, S and D also strafe while a blow is drawn back or a guard is up (D-2TVDGNTQUKDEOZSP), so the same key would both step and pick a side.
 - core/battle/melee.pmr#pick strikes at the first aim a guard leaves open; with more than two it must draw among the open ones, or one side is struck far more often.
 - A slash as the study draws it goes on through the shield and the face behind it when it is stopped, and the one from the right passes through the comrade beside in the ranks.
@@ -35,7 +35,7 @@ Out: a side blow for the spear (the owner: no); a slash that hits two foes; blow
 - From behind, the player's own figure hides a foe's low blow (B-5QZSLGYWTIX552OL).
 
 ## Next
-Build DESIGN.md in its order. Step 1 first: main is merged in, the trial fights run again (company-brains and the halved cadence are new), then the rules. The owner plays after step 3, with `mise run run:spar`, before steps 4 and 5 are built.
+Steps 1 and 2 of DESIGN.md are built and under review: the host's half to 3fe14b3, the client's half on branch s-four-aims-pick. Step 3, the bodies, is being built on branch s-four-aims-bodies. Then join the three on s-four-aims, run the gates and merge to main. The owner plays there, with `mise run run:spar`, before steps 4 and 5 are built. When they do, tell them that a blow drawn anew after a dropped one is read with `read_change_chance`.
 
 Start the poses from the scripts in gpc21:/scratch/agent2/horse-and-sword/U-UW7AQ2UYUXITPZHB/work (README.md there), check each blow in the ranks (B-FVPBO7OS4SDUNMIY), and delete that folder when this slice closes.
 
@@ -55,6 +55,7 @@ Start the poses from the scripts in gpc21:/scratch/agent2/horse-and-sword/U-UW7A
 - Step 1 (rules), 42f6842 and 94a97ed (2026-12-22): sideways ways in the format, soldiers draw alike among the open ones, one throw of the die a blow with change_grace_ms and read_change_chance; protocol and save 13. mise run check passes. Tests: test_the_way_let_go_is_the_way_that_lands, test_a_foe_answers_a_blow_alike_until_it_is_held_long_or_changed (core/net/room_test.pmr, content core/net/testdata/sideways). Four ways, one throwaway run of 40,000 draws: unguarded 24.6 to 25.3 % each, against a seen guard 33.3 % each of the other three. net:hash unchanged (0x25cb7bb161a21dee, 0x1247f3872c66507a, 0x5d87eeff54b56581): nobody falls in its 1200 ticks. save:resume: 300 of 300 ticks and the saves agree. bench-battle 1 thread before and after: same digests; coop 3965 of 5040 alive, p50/p99 0.871/1.540 then 0.878/1.206 ms; crush 3808 of 5000, 2.170/3.010 then 2.174/2.968 ms (shared host, load 6 to 16). The trial fights of the design were not rerun.
 - Trial fights rerun on e742fba with company-brains and the halved cadence, by content alone (gpc21:/scratch/agent2/horse-and-sword/U-WHTJLQCFA5OJYVJM/step1/trial/run.sh, 11 s). Fallen with two ways at 300 ms, then four at 300, 450 and 600 ms: co-op, 4,800 ticks, 1,958, 1,975, 1,800, 1,737 of 5,040; crush, 1,200 ticks, 2,397, 2,447, 2,354, 2,335 of 5,000. So 450 ms costs 2 to 8 % of the pace, and no tick time shows.
 - Step 2, host half, and the review's two fixes (commits 3ce5f45, 5b06e0f, 57821d6): busy, committed and dropped-blow cases, the way-changed event and the one-screen judgement, each with a test in core/net/room_test.pmr; protocol and save 14; net:hash unchanged, save:resume 300 of 300. The client half and play are not covered here.
+- Step 2, client half (fd1475e, 81f2661, 96e4bb2, e849065, merged with the host's half in 67be5c5): the flick, the crosshair's longer arm, the card's words, the turn to the foe while guarding; tests client/pick_test.pmr and client/avatar_test.pmr. Smoke runs of looking, melee and striking pass on the merged build (host load 14 to 40); pictures in gpc21:/scratch/agent2/horse-and-sword/U-WHTJLQCFA5OJYVJM/pick. How the flick feels is not judged.
 
 ## Harvest
 <!-- Candidates found along the way. Finalize promotes or drops every unchecked item:
@@ -63,11 +64,12 @@ Start the poses from the scripts in gpc21:/scratch/agent2/horse-and-sword/U-UW7A
      - [ ] backlog: …    → record backlog
      - [ ] process: …    → retrospective (change the process, or drop it)
 -->
-- [ ] decision: four ways to strike and to guard; the way by a small movement of the mouse, free until the release; supersedes D-PJ3KAXDGXPFP5N3U and amends the feint of D-2TVDGNTQUKDEOZSP (once the owner has answered and it is built)
+- [x] decision: the flick picks the way: D-4M2QJZLUTD2U3WPN
+- [ ] decision: amend the feint of D-2TVDGNTQUKDEOZSP once the owner has played
 - [ ] decision: a guard without a shield stops whole blows on a narrower front; "has a shield" is the one fact the rules know (once the owner has answered)
 - [ ] learning: from the starting camera the own figure covers a foe's body, so a blow or a guard is told only by what stands above or beside the helmet
 - [ ] learning: a soldier that strikes at the first open aim prefers it twofold once there are four; draw among the open ones
 - [ ] learning: the camera stands to the avatar's right, so a foe under the crosshair within a sword's reach is 35 to 39° aside of the avatar's facing; an arc narrower than that misses the foe aimed at
 - [ ] learning: a blow read at the draw and again at the release is answered 58 times in 100 at a chance of 35; asking with the draw's tick again gives the same answer
-- [ ] backlog: the host takes an avatar's guard as of its player's screen but its facing and place as of the landing tick (core/net/fight.pmr#judge_strikes), so in every game, more over a network, a guard raised at the last moment may still face the old way; read from the code, not played (fixed by step 2 of DESIGN.md, or before it)
+- [x] backlog: guard, facing and place judged by different screens: settled by 57821d6
 - [ ] backlog: a foe's stab and low guard cannot be read from behind the own figure; four ways make it matter more (belongs to B-5QZSLGYWTIX552OL)
