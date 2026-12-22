@@ -10,6 +10,8 @@ success_criteria:
   - Each blow of the player's, and each that reaches them, is listed on screen as it lands with its kind and whether it went through, was blocked or missed, and counted
   - 'Battles that do not ask for it play as before: net:hash ends 0x657a9f6485ec381b'
   - The owner has fought in it and can tell which blows are blocked and which go through
+awaiting: owner
+awaiting_since: 2026-12-22
 ---
 
 # task/spar
@@ -27,6 +29,8 @@ Out: settings for the soldier (weapon, how often they strike or guard), any chan
 - What the player guarded as a blow landed is found from the guards as the host was told of them.
 
 ## Next
+Hold: the owner fights in `mise run run:spar` and says whether blocked blows and those that go through can be told apart
+
 Checks and review, then merge; then the owner fights in it.
 
 ## Evidence
@@ -35,6 +39,7 @@ Checks and review, then merge; then the owner fights in it.
 - A blow the screen never showed wound up, as when a frame takes longer than the wind-up, is listed as one the player did not see.
 - Every gate passes on 15b274b: check, net:hash 0x657a9f6485ec381b, save:resume and the parts of the smoke. Side by side at load 60 two tests of check ran into their 10 s limit and the spectate and strike parts failed; one at a time at load 76 they passed.
 - Independent review of the branch: merge after five named fixes, all made. Misses are counted for the player's own blows alone, since the host tells of no other; the readout stays inside its panel at 800 pixels with counts of 200 and a blow the screen never showed (hud_test); a blow from an agent the battle does not have is skipped; decisions D-7LCWA7KD7QU5TNI7 and D-S472IJSU3DWRUARW name the practice level and the formation of one. Looked at in the optimised client at 800x600 and 1280x720.
+- Every gate passes on 2abe6f3, whose tree is what main gets (main has not moved since the branch began): check, net:hash 0x657a9f6485ec381b on 1 and 4 threads, save:resume, and every part of the smoke test. The verification of the fixes says merge; its two remarks on wording are followed.
 
 ## Harvest
 <!-- Candidates found along the way. Finalize promotes or drops every unchecked item:
