@@ -38,6 +38,7 @@ Dress the bodies, measure the frame, and put the riders, captains, bearers and s
 - Blocks near / mid / far, before and now: spearman 18/4/2 and 24/5/2, swordsman 20/4/1 and 31/6/2, rider 21/4/2 and 28/6/3, horse 23/4/1 and 16/4/1. Rider and horse stay at 44 near blocks together, the most a corpse may hold.
 - The blows and guards were looked at in the pose sheet, with the hands on the grips. The low guard's shield came 3 cm nearer the fist, which stuck through the round shield's thin face, and the lance ends at the thigh, which its butt went through.
 - A cape is a part of its own (idle part `cape`): it goes with the torso in life, and a fall lays it flat, where it stood up from a man on his face. The cuts, stumps and sprawls in corpses.json are fitted to the new necks, sleeves and legs. The formation order of gore.json still makes every unit show every cut: head, both arms and both legs for spearman, swordsman and rider.
+- Marks tried on the round shields, in the side's trim colour, with the scenario `look_marks`: a band (one board painted, no block more), a diamond (one near block more) and a chevron (two more), each with one block more in the middle tier to be seen beyond 75 m; and painted in the shader, at no block more in any tier, rings and a whirl. The shield is boards turned by 45 degrees over one another, so the shader can paint only what repeats by 45 degrees. The game ships the plain shield until the owner chooses.
 
 ## Harvest
 <!-- Candidates found along the way. Finalize promotes or drops every unchecked item:
