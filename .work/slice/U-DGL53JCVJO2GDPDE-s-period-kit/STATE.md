@@ -34,6 +34,10 @@ Dress the bodies, measure the frame, and put the riders, captains, bearers and s
 
 ## Evidence
 <!-- Proof against success_criteria: test runs, commits, measurements. -->
+- The spearman wears the levy's kit of the study and the swordsman the retainer's, in all three tiers, under their old ids. The rider has mail, a conical helmet and a cape on a horse with a saddle cloth and no barding; the bearers wear the retainer's kit; the captains keep their crest and the cloak in the seat's colours over mail. Looked at enlarged, front and back, standing, idling and in the co-op battle: no cross, heater shield or great helm is left on them. The arms on the banners are as they were.
+- Blocks near / mid / far, before and now: spearman 18/4/2 and 24/5/2, swordsman 20/4/1 and 31/6/2, rider 21/4/2 and 28/6/3, horse 23/4/1 and 16/4/1. Rider and horse stay at 44 near blocks together, the most a corpse may hold.
+- The blows and guards were looked at in the pose sheet, with the hands on the grips. The low guard's shield came 3 cm nearer the fist, which stuck through the round shield's thin face, and the lance ends at the thigh, which its butt went through.
+- A cape is a part of its own (idle part `cape`): it goes with the torso in life, and a fall lays it flat, where it stood up from a man on his face. The cuts, stumps and sprawls in corpses.json are fitted to the new necks, sleeves and legs. The formation order of gore.json still makes every unit show every cut: head, both arms and both legs for spearman, swordsman and rider.
 
 ## Harvest
 <!-- Candidates found along the way. Finalize promotes or drops every unchecked item:
