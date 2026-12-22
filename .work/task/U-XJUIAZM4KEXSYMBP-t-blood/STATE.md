@@ -46,7 +46,7 @@ The owner's sheet is `/scratch/agent2/horse-and-sword/U-XJUIAZM4KEXSYMBP/sheet/`
    - crush with the 4,096 pools now in content, while others used the GPU: +0.02 to +0.64 ms on 1.9 to 5.0 ms in two runs, so an upper figure and not a clean one
    - CPU, an indication on a host under load 14 to 46: throwing and sending 0.01 to 0.02 ms in the melee, 0.05 to 0.13 ms in the crush; posing and submitting up to 0.08 ms more
    Measured before the corpses were merged. Not measured: the merged build, the integrated Iris Xe, and the off state against a build from before this task.
-4. Open: the owner has not seen the sheet.
+4. The owner judged the look on the sheet of 2026-12-22 (drive-calls/2026-12-22b-gore on the shelf): the amount of blood is right as it is, the spray was to be stronger. Applied: 16 to 34 drops of a hit and 70 of a kill, where it was 9 to 22 and 36, each about twice as large, in a ring of 4,096, so that the most hits a frame shows still take over two frames to fill it. The cost of the larger spray is not measured; the render gate of s-m2-gates runs with it.
 
 ## Harvest
 <!-- Candidates found along the way. Finalize promotes or drops every unchecked item:
