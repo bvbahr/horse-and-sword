@@ -27,10 +27,12 @@ Out: how the rabble show their side, their middle and far forms, their troop, se
 - It joins the rabble's bodies on their branch, not main: a body no troop wears does not ship.
 
 ## Next
-An Opus coder builds the rig on the branch both-hands; then an independent look, then it waits for the rabble's looks.
+An independent Opus review of 467ad87 and 587eaee, the measures of the second criterion among it; one fix round; then it waits on its branch for the rabble's looks. For the owner with those looks: both hands at rest and walking, the overarm wind-up seen by the foe, the landed thrust that comes out of the target's back.
 
 ## Evidence
 <!-- Proof against success_criteria: test runs, commits, measurements. -->
+- Built on the branch both-hands, 467ad87 and 587eaee (pushed): rig both_hands, bodies rabble_fork, rabble_spear, rabble_hat, idle profile and corpse build rabble; no mechanism but a corpse part laid by its block's own roll. mise run check passed in the hook of both commits. The coder's measures, 314 paths a man at 60 frames a second: main hand 0.0 cm from the shaft, off hand at most 7.2 cm (blows and changes of way), 4.2 cm (guards). Today's bodies: 0 pixels differ over 18 frames; posing 1,200 levies 2.56 ms before, 2.60 now at load 24 to 26, the new men 2.12.
+- NOT met as written: the weapon touches a body on 190 to 222 of the 314 paths, today's spear on 77. It goes no deeper (2.5 cm) and clears sooner (longest 217 ms against 850, mostly 8 to 33 against 310), mostly on the weapon of the comrade to the left; but it brushes the man's own chest on 29 or 30 paths, up to 67 ms, which today's spear never does.
 
 ## Harvest
 <!-- Candidates found along the way. Finalize promotes or drops every unchecked item:
