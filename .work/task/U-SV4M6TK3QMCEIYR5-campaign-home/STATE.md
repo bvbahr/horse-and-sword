@@ -23,7 +23,7 @@ Parallel design thread only. Reuse earlier valley findings and inspect content/c
 
 
 ## Next
-Resolve the optional B evening and independent C opening on crossing-purse. Compare A and C with the bridge available. Keep solo findings separate from co-op evidence.
+BR set Run C as the stopping point. Resolve crossing-purse (B evening and independent C), then pause the experiment. No further rounds or co-op trial. Harvest A–C on dert and in dev-proc: separate observations from hypotheses, compare A/C, note forced route change in B and limits of solo evidence. Leave unplayed outcomes open. Only then discuss what New Game looks like, from setup through the first player decision. No code or milestone commitment.
 
 ## Evidence
 <!-- Proof against success_criteria: test runs, commits, measurements. -->
