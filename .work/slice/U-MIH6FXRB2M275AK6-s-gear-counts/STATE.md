@@ -28,10 +28,11 @@ Out: rabble and household guard (s-four-tiers), a shield's number, bodies built 
 
 
 ## Next
-DESIGN.md section 8's slice 1, merge a, is being built on branch s-gear-counts, cut from s-four-aims, whose rules are settled there: items, sets, the draw, and a formation that assumes nothing of its men, with the battle ending on the same digest. Then merge b, and the trials again: the scripts are in gpc21:/scratch/agent2/horse-and-sword/U-DHYQ4X7PUVVGVY2M/trial2, to be removed when this slice closes. The later slices are s-four-tiers and B-SEXVNBOZKB3L3MEG.
+Merge b on branch s-gear-counts: first the rules (quality, armour, the captain's set, a body per set, the force bar, the trials again), then the bodies of DESIGN.md section 5. The shield slot waits for step 5 of s-four-aims, the first thing to read it. Both merges go to main after s-four-aims. Ask the owner whether a save whose sets have changed since should be refused; today its soldiers draw again from the new sets. The later slices are s-four-tiers and B-SEXVNBOZKB3L3MEG; the old trials in gpc21:/scratch/agent2/horse-and-sword/U-DHYQ4X7PUVVGVY2M/trial2 go when this slice closes.
 
 ## Evidence
 <!-- Proof against success_criteria: test runs, commits, measurements. -->
+- - Merge a (c986d0e, 62dc34d, 9b023bf, 9785284, joined with s-four-aims in 2d23026; 2026-12-23): items, sets and entries. The battle ends on the digests of before, net:hash at 1 and 4 threads (0x25cb7bb161a21dee, 0x1247f3872c66507a, 0x5d87eeff54b56581) and the benches (coop 0xeea716605edb6831, crush 0xc5652bed938212af), until each soldier's entry joins the digest; after the join it equals s-four-aims' head with that line taken out. save:resume 300 of 300 ticks, saves byte for byte. A mixed troop fights by each man's own reach, damage, cooldown and blows (core/net/room_test.pmr); three breakages of it are each caught. An independent review found nothing above low; its low findings are fixed. The client was type-checked, not played.
 
 ## Harvest
 <!-- Candidates found along the way. Finalize promotes or drops every unchecked item:
