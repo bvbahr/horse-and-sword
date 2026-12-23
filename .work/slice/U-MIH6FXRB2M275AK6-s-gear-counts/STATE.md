@@ -45,6 +45,7 @@ On main. The owner judges the levies' looks on drive-calls/2026-12-23b-gear-and-
 - Trials at the mail the sheet recommends (2026-12-23): mail 2.9 makes 100 retainers equal 179 levies (177 to 180), 177 (174 to 180) with grades of 5 %; the co-op battle from the first fallen to the end 157 s, six seeds.
 - Every gate on 8888536, main's bench fix merged in (2026-12-23, gpc21 at load 30 to 45): build, net:hash, save:resume and the eight smoke parts exit 0, side by side. check failed there on one test that hit its 10 s limit (test_a_watching_player_takes_no_soldier_and_can_give_one_up, B-QSCQIX5LHZMABM4G); the test alone passed in 4 s and check by itself then passed, 201 tests. bench:battle within its limits before the merge (load 20 to 30). The render gate waits for a quiet host, with s-m2-gates.
 - Mail stops 2.9 of a blow (coat 2.4, cap 0.5) since 2026-12-23: 100 retainers then equal 179 levies (177 to 180), the about 180 the owner chose; a retainer falls to the 30th sound spear blow. Riders, captains and players' fighters wear the same coat. The grades stay a tenth apart, as the owner chose.
+- Gates with mail at 2.9 on 1633334 (2026-12-23, load 40 to 58): build, check, net:hash, save:resume, smoke look, spectate, join, resume and stub-a pass side by side; strike and stub-b struck no blow there, as the client drew too few frames, and pass alone (B-QSCQIX5LHZMABM4G).
 
 ## Harvest
 <!-- Candidates found along the way. Finalize promotes or drops every unchecked item:
