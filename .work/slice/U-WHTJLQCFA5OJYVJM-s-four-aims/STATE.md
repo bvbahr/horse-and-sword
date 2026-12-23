@@ -35,9 +35,7 @@ Out: a side blow for the spear (the owner: no); a slash that hits two foes; blow
 - From behind, the player's own figure hides a foe's low blow (B-5QZSLGYWTIX552OL).
 
 ## Next
-Steps 1 to 3 of DESIGN.md are on main. Then apply the answers, and build step 4 (a stopped blow springs back) and what is left of step 5: a spar without a shield, and the player's guards without one if the rabble's bodies (U-UM3NY6QCEVFUO56I) do not bring them. Its rules are U-KD2GBWCGPD2HRS3W's.
-
-gpc21:/scratch/agent2/horse-and-sword/U-UW7AQ2UYUXITPZHB (the poses' scripts) goes when this slice closes.
+Step 4 of DESIGN.md: a stopped blow springs back. Then the rest of step 5: a spar without a shield, the player's guards without one with a sword, and the words the practice list uses for a blow that passes a narrow guard. Then step 6: the benches, what lost is deleted, and the decisions amended.
 
 ## Evidence
 <!-- Proof against success_criteria: test runs, commits, measurements. -->

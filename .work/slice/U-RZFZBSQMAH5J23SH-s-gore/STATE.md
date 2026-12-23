@@ -50,15 +50,16 @@ Depends on s-chop-thrust (blow kinds, poses).
 
 
 ## Next
-Hold: The owner ruled out gpc21 for measurements on 2026-12-23, since it is always loaded, and named deb15.lan. agent2 cannot open the GPU there until the owner runs, as root on deb15: usermod -aG render agent2 && apt install -y libsdl3-0
+Hold: Which machine and which limits count for the time of a frame? The owner ruled out gpc21 for measurements on 2026-12-23 and named deb15.lan, whose graphics chip is about 14 times too slow (L-WIQTFDSEZWY7XQXT). Asked in chat on 2026-12-23.
 
-Then the render gate runs on deb15 with gore on, in a melee and in the crush. Its GPU is an integrated Intel HD 4600 and the limits were set for gpc21's RTX 3080 Ti, so a miss there does not settle this criterion: show the owner the numbers, and let them say which machine and limits count (D-KPT4F4OSPTZG3BFM).
+Then the render gate runs on the machine they name, with gore on, in a melee and in the crush; D-KPT4F4OSPTZG3BFM, the hosts in content/bench and the criterion that names gpc21 follow their answer.
 
 ## Evidence
 <!-- Proof against success_criteria: test runs, commits, measurements. -->
 - Merged build: check, every part of smoke, net:hash and save:resume pass. The render gate is owed: gpc21 is loaded, so s-m2-gates takes it. Sheet: drive-calls/2026-12-22b-gore.
 - On main as ca01bb9, 2026-12-22: check, net:hash, save:resume and every part of smoke pass. The part look lost its scripted orders once, squeezed beside the others, and passed alone (B-QSCQIX5LHZMABM4G). Left: the owner's word on the options screen, and the render gate, which s-m2-gates takes.
 - The owner accepted the options screen on 2026-12-22, so every criterion holds but the render gate with gore on.
+- 2026-12-23, deb15.lan's graphics chip cannot judge this: 238 ms a frame at the median for 5,000 soldiers at 1920x1080, against a limit of 16.67 ms (L-WIQTFDSEZWY7XQXT).
 
 ## Harvest
 <!-- Candidates found along the way. Finalize promotes or drops every unchecked item:

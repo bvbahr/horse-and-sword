@@ -9,6 +9,8 @@ success_criteria:
   - Along every blow, every guard and every change between them neither hand leaves the shaft by more than a hand's width, measured, and the weapon passes through their own body and the comrade beside no more than today's spear does
   - They stand, walk, fall and lie without a shield, and nothing of one is left hovering
   - Nothing of today's bodies moves, posing costs what it did, and mise run check passes; the work is on its branch, ready to join the rabble's bodies once the owner has chosen their looks
+  - 'Second round, the owner''s ask of 2026-12-23: in all four guards the hands stand clearly farther apart on the shaft, at least half as much again as at dbc1219 and 60 cm or more where the arms reach, measured, and nothing touches deeper than it did there'
+  - A straw hat on a fallen man lies down instead of standing on its brim
 ---
 
 # task/both-hands-on-the-shaft
@@ -27,7 +29,7 @@ Out: how the rabble show their side, their middle and far forms, their troop, se
 - It joins the rabble's bodies on their branch, not main: a body no troop wears does not ship.
 
 ## Next
-Then, by the answer: a change they ask for is a new round with its own criteria, together with B-TYVB74JZPDT6UVLA; a yes accepts the second criterion as it stands. Either way the branch both-hands (dbc1219) joins the rabble's bodies on the branch s-four-tiers, not main; the merge message names the feint that opens the left hand by 15 cm, since dbc1219's says too much. Then finalize and close.
+Second round, for the wider grip in the four guards, with the hat's brim from B-TYVB74JZPDT6UVLA. Then one review with one round of fixes, and the branch both-hands joins the rabble's bodies on the branch s-four-tiers, not main; the merge message names the feint that opens the left hand by 15 cm if it is still there, since dbc1219's says too much. Then finalize and close.
 
 ## Evidence
 <!-- Proof against success_criteria: test runs, commits, measurements. -->

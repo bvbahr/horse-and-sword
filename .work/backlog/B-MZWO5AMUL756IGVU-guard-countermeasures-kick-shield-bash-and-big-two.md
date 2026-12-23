@@ -13,3 +13,4 @@ With soldiers reading guards (B-JCYXGGWCA23QXQ27), a held guard still stops ever
 
 ## Notes
 The owner on drive-calls/2026-12-20h-after-m1 (chop-thrust-weights): "at some point (maybe M3) we'll add guard countermeasures, e.g. kick or shield bash that can temporarily bust the guard of another. and for that matter crush through with big 2h weapons". M3 candidate.
+- 2026-12-23: the weapons themselves and how they chop are their own item (two-handed axes and swords).
