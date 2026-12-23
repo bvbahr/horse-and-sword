@@ -99,6 +99,8 @@ They guard with the weapon in the same four ways: high, level above the brow, ot
 
 **Stopped.** A stopped blow springs back. The host says which. Where the client knows enough it shows it at once and the host corrects: the player's own blow, from the guard it draws, and **a blow at the player**, from their own guard. Else the sword passes through their shield until the word comes.
 
+*Narrowed on 2026-12-23* to the two slashes, after two looks. Swordsmen fight chest to chest, 80 cm apart in the press, and a stab or a chop has no room there: stopped, it stands in the shield longer than when it runs on. So chop, thrust and the spear's and lance's stabs are drawn as before, and content says of each blow whether it is drawn stopping. *The measure*, over the swordsmen's stopped blows of crush_1k and coop, each slash by itself: the blade is in the man in fewer of them than today (all of them) and for no longer (98 and 121 ms from the left, 149 and 172 from the right); none that meets the shield lands in full; none strikes for less than 56 ms. A slash that misses it is drawn as before too.
+
 ### 4. Soldiers
 - `core/battle/melee.pmr#pick` draws alike among the open ways: 25 % each. Today's rule would give high 36 %, left 28 %, right 18 %, low 18 % (*trial*).
 - They read as often as now (0.35), all troops alike, and stop 27.5 % of blows instead of 32 % (*trial*).
@@ -139,5 +141,5 @@ Beside those above:
 ## Risks & open questions
 - Four ways may still be too many to read in 450 ms; only play can tell.
 - The turn is worked out from code and geometry. Between two foes it may flip; the margin needs play.
-- Until step 4 a stopped slash is drawn through the shield.
+- A stopped chop or stab is drawn through the shield as long as men fight chest to chest.
 - Armour lengthens fights too: tune both together, by playing.
