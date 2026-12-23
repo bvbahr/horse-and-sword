@@ -33,6 +33,7 @@ Order: a guard without a shield (done, U-KD2GBWCGPD2HRS3W); the owner's choice o
 - A spear meets armour's floor at 4.7, so a guard's 3.5 leaves numbers a way to win.
 - Trials on today's combat (s-gear-counts, 2026-12-23): 100 retainers equal 179 levies at 2.9 of armour, where mail stands, and 241 at 4.
 - A guard without a shield covers 60 degrees and costs a side about a tenth more fallen, where the owner chose it on a fifth to a third (L-5CV3Z6RFD5GP4DI7). Ask them with the rabble's trials whether it should be narrower.
+- The trials are entries of content/bench/trials.json, run by `mise run bench:trials`: add one of worth per step, with shares close around the crossing (L-BVZMMVXKEBYLNDCQ).
 - What the studies found for the bodies: the rabble need a rig without a shield and the strip under the fork swings stiffly with it; the far forms must keep the head strip, the gold head or the dark shoulders; on B the sword arm sinks 6 to 7 cm into the fur, on C the legs come 14 cm through the coat unless it is slit, which costs two blocks; A's comb and the slit coat belong to no fallen part yet.
 
 ## Next

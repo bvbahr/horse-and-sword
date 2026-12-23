@@ -1,5 +1,5 @@
 ---
-phase: execute
+phase: finalize
 parent: U-YYHEYD4N4Z4PVPFX
 owner:
   - claude
@@ -37,6 +37,7 @@ Merge, harvest, close; then the old scripts, the worktree and the branch go.
 - Independent review of 7ebbcac (Opus, 2026-12-23): the battles are right (32 and 18 rows equal to the scripts', a troop against itself gives 100, two runs at once agree). Three mediums in what is printed or refused: a figure for an item nobody on the field holds, a range that leaves out the error of wide steps between shares (177 with close shares, 179 shipped, 143 at 20 and 100), and an output that does not say what it ran on. One fix round, then a look at the fixes alone.
 - Fix round (b93914c, 830dcc5; 2026-12-23): all findings done; the shipped trials give the same 32 and 18 rows, 41 s with the build at a load of 27. An item nobody on the field holds is refused, also one only a captain holds, since a trial has no players. The output names the content with its digest, the scenario, the seeds and the shares the figure lies between. mise run check passes.
 - The fixes looked at alone by the same reviewer (2026-12-23): merge, all eight findings settled, two nits left (a refusal can name an entry of the copy; a margin that only crosses downward reads as no crossing). Seven trials gave equal rows on 7ebbcac and 830dcc5, and the count of holders was worked out again from the draw's formula for five items.
+- On main (285cdc8, 2026-12-23): mise run bench:trials gives the same rows in 52 s, 54 s with the build, at a load of 29 to 44.
 
 ## Harvest
 <!-- Candidates found along the way. Finalize promotes or drops every unchecked item:
@@ -45,6 +46,6 @@ Merge, harvest, close; then the old scripts, the worktree and the branch go.
      - [ ] backlog: …    → record backlog
      - [ ] process: …    → retrospective (change the process, or drop it)
 -->
-- [ ] [ ] learning: a trial of worth is read off a straight line between two shares, so shares far apart move the figure while the range over seeds stays tight (177 with shares 54/56/58, 179 at 50/60, 171 at 40/70, 143 at 20/100); add to L-BVZMMVXKEBYLNDCQ
-- [ ] [ ] learning: the cost of no shield moved from 1.09 and 1.09 to 1.11 and 1.08 with the mail's 2.5 to 2.9 alone; add to L-5CV3Z6RFD5GP4DI7
-- [ ] [ ] backlog: none; the two nits of the last look are left as they are
+- [x] learning (L-BVZMMVXKEBYLNDCQ): a trial of worth is read off a straight line between two shares, so shares far apart move the figure while the range over seeds stays tight (177 with shares 54/56/58, 179 at 50/60, 171 at 40/70, 143 at 20/100)
+- [x] learning (L-5CV3Z6RFD5GP4DI7): the cost of no shield moved from 1.09 and 1.09 to 1.11 and 1.08 with the mail's 2.5 to 2.9 alone
+- [x] backlog: dropped; the two nits of the last look cost nothing with today's content
