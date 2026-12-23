@@ -1,9 +1,13 @@
-// Pure tactical commander (Layer 3) unit tests: zero net or save imports.
+// Army operational planner (Layer 4) + tactical commander (Layer 3) unit & integration tests: zero net or save imports.
 // Covers save-safe telemetry independence, stationary strike_apart smoke invariant, order-preserving synchronized
-// line advance, distress-driven rear-OBB reinforcement (including player-owned allies), footprint-aware multi-leg
-// cavalry flanking & fallbacks, flank screening hysteresis, M3 arrival/deadband bypasses, S3 hold hysteresis,
-// M8 detached-avatar isolation, and degenerate / 128-formation stress scenarios.
+// line advance & DirectAssault unsynchronized lane preservation, distress-driven rear-OBB reinforcement (including
+// player-owned allies and `support_max_dist_m`), footprint-aware multi-leg cavalry flanking & fallbacks, Hammer & Anvil
+// staging/strike gating, held fighting line physical contact, flank screening hysteresis, M3 arrival/deadband bypasses,
+// S3 hold hysteresis, M8 detached-avatar isolation, persona & composition matrices, hard degradation & soft pivots,
+// co-op seat-handoff `review_pending`, and degenerate / 128-formation stress scenarios.
 import "std/math32"
+import "std/os"
+import "./ai_plan"
 import "./content"
 import "./geometry"
 import "./orders"
@@ -12,28 +16,40 @@ import "./trig"
 import "./world"
 
 struct BaseAssets {
-    content: content::Content,
-    assail:  content::Doctrine,
-    stand:   content::Doctrine,
-    envelop: content::Doctrine,
-    spear:   int,
-    sword:   int,
-    horse:   int,
-    block:   int,
-    wing:    int,
-    line_co: int,
-    cav_co:  int,
+    content:  content::Content,
+    assail:   content::AiPersona,
+    stand:    content::AiPersona,
+    envelop:  content::AiPersona,
+    cautious: content::AiPersona,
+    marshal:  content::AiPersona,
+    warlord:  content::AiPersona,
+    spear:    int,
+    sword:    int,
+    horse:    int,
+    block:    int,
+    wing:     int,
+    line_co:  int,
+    cav_co:   int,
+}
+
+fn find_persona(personas: *Array[content::AiPersona], wanted: Str) -> content::AiPersona {
+    let idx = personas.index_of_where({ item => item.id == wanted }) orelse panic("missing persona ${wanted}")
+    return personas[idx]
 }
 
 fn BaseAssets.load(allocator: *mut mem::Allocator) -> BaseAssets {
-    let base      = content::Content.load(mut allocator, "content/battle", "coop") orelse panic("coop refused")
-    let flank     = content::Content.load(mut allocator, "content/battle", "tactical_flank") orelse panic("tactical_flank refused")
-    let stand_p   = base.scenario.personas[0] orelse panic("coop west persona missing")
-    let assail_p  = base.scenario.personas[1] orelse panic("coop east persona missing")
-    let envelop_p = flank.scenario.personas[0] orelse panic("tactical_flank west envelop persona missing")
-    let stand     = content::resolve_doctrine(&base.ai_config, &stand_p, stand_p.default_plan)
-    let assail    = content::resolve_doctrine(&base.ai_config, &assail_p, assail_p.default_plan)
-    let envelop   = content::resolve_doctrine(&flank.ai_config, &envelop_p, envelop_p.default_plan)
+    let base     = content::Content.load(mut allocator, "content/battle", "coop") orelse panic("coop refused")
+    let ai_text  = os::read_text(mut allocator, "content/battle/ai.json")         orelse panic("read ai.json failed")
+    let max_foot = {
+        let mut best: f32 = 0.0
+        for unit in base.units {
+            if not unit.mounted {
+                set best = max(best, unit.max_speed)
+            }
+        }
+        best
+    }
+    let library = content::AiLibrary.parse(mut allocator, ai_text, &base.tuning, max_foot) orelse panic("parse ai.json failed")
 
     let spear   = base.troops.index_of_where({ troop => troop.id == "spearman" })  orelse panic("no spearman")
     let sword   = base.troops.index_of_where({ troop => troop.id == "swordsman" }) orelse panic("no swordsman")
@@ -47,18 +63,38 @@ fn BaseAssets.load(allocator: *mut mem::Allocator) -> BaseAssets {
         company.id == "cavalry_wing"
     }) orelse panic("no cavalry_wing")
     return BaseAssets(
-        content = base,
-        assail  = assail,
-        stand   = stand,
-        envelop = envelop,
-        spear   = spear,
-        sword   = sword,
-        horse   = horse,
-        block   = block,
-        wing    = wing,
-        line_co = line_co,
-        cav_co  = cav_co,
+        content  = base,
+        assail   = find_persona(&library.personas, "assail"),
+        stand    = find_persona(&library.personas, "stand"),
+        envelop  = find_persona(&library.personas, "envelop"),
+        cautious = find_persona(&library.personas, "cautious_castellan"),
+        marshal  = find_persona(&library.personas, "calculating_marshal"),
+        warlord  = find_persona(&library.personas, "audacious_warlord"),
+        spear    = spear,
+        sword    = sword,
+        horse    = horse,
+        block    = block,
+        wing     = wing,
+        line_co  = line_co,
+        cav_co   = cav_co,
     )
+}
+
+fn clone_ai_config(allocator: *mut mem::Allocator, cfg: *content::AiConfig) -> content::AiConfig {
+    return content::AiConfig(
+        execution  = cfg.execution,
+        assessment = cfg.assessment,
+        plans      = clone(mut allocator, cfg.plans),
+    )
+}
+
+// Returns a copy of `persona` that enters `BattlePhase.Clash` immediately on tick 0 without prematurely entering `Release`.
+fn imm_adv_persona(persona: content::AiPersona) -> content::AiPersona {
+    let mut built = persona
+    set built.opening_timeout_ticks  = 0
+    set built.advance_strength_ratio = 0.0
+    set built.release_strength_ratio = 10.0
+    return built
 }
 
 fn make_group(id: Str, side: int, troop: int, shape: int, company: int, count: int, x: f32, y: f32, deg: f32, reserve: bool) -> content::Group {
@@ -83,7 +119,7 @@ struct BattleFixture {
     commander: Commander,
 }
 
-fn BattleFixture.spawn(allocator: *mut mem::Allocator, base: *BaseAssets, width: f32, height: f32, doc0: ?content::Doctrine, doc1: ?content::Doctrine, groups: Array[content::Group]) -> BattleFixture {
+fn BattleFixture.spawn_cfg(allocator: *mut mem::Allocator, base: *BaseAssets, width: f32, height: f32, ai_cfg: content::AiConfig, persona0: ?content::AiPersona, persona1: ?content::AiPersona, groups: Array[content::Group]) -> BattleFixture {
     let side_ids = {
         let mut names = Array[Str].with_cap(mut allocator, 2)
         mut names.push(mut allocator, "west")
@@ -92,19 +128,14 @@ fn BattleFixture.spawn(allocator: *mut mem::Allocator, base: *BaseAssets, width:
     }
     let personas = {
         let mut list = Array[?content::AiPersona].with_cap(mut allocator, 2)
-        mut list.push(mut allocator, none)
-        mut list.push(mut allocator, none)
-        list
-    }
-    let docs = {
-        let mut list = Array[?content::Doctrine].with_cap(mut allocator, 2)
-        mut list.push(mut allocator, doc0)
-        mut list.push(mut allocator, doc1)
+        mut list.push(mut allocator, persona0)
+        mut list.push(mut allocator, persona1)
         list
     }
 
     let mut battle = base.content
-    set battle.scenario = content::Scenario(
+    set battle.ai_config = ai_cfg
+    set battle.scenario  = content::Scenario(
         seats      = 0,
         seed       = 20261223,
         unkillable = false,
@@ -115,10 +146,13 @@ fn BattleFixture.spawn(allocator: *mut mem::Allocator, base: *BaseAssets, width:
         personas   = personas,
         groups     = groups,
     )
-    let w = world::World.spawn(mut allocator, &battle)
-    let mut commander = Commander.make(mut allocator, &battle, &w)
-    set commander.doctrines = docs
+    let w         = world::World.spawn(mut allocator, &battle)
+    let commander = Commander.make(mut allocator, &battle, &w)
     return BattleFixture(battle = battle, w = w, commander = commander)
+}
+
+fn BattleFixture.spawn(allocator: *mut mem::Allocator, base: *BaseAssets, width: f32, height: f32, persona0: ?content::AiPersona, persona1: ?content::AiPersona, groups: Array[content::Group]) -> BattleFixture {
+    return BattleFixture.spawn_cfg(mut allocator, base, width, height, clone_ai_config(mut allocator, &base.content.ai_config), persona0, persona1, groups)
 }
 
 fn relocate_formation(w: *mut world::World, form_idx: int, x: f32, y: f32, heading: f32) {
@@ -233,29 +267,34 @@ fn step_sim(commander: *mut Commander, w: *mut world::World, ticks: int) {
 }
 
 // Synchronized `AdvanceLine` pairs lanes monotonically without crossing under permuted declaration order,
-// pauses a leading fast block with hysteresis, never reverses if an enemy slips behind, and excludes a parked
-// player or stalled AI block without freezing the remaining line.
+// pauses a leading fast block with hysteresis when `sync_pace = true`, never reverses if an enemy slips behind,
+// excludes a parked player or stalled AI block without freezing the remaining line, AND under `DirectAssault`
+// (`sync_pace = false`) keeps non-overlapping deconflicted lanes without pausing faster blocks.
 #alloc fn test_order_preserving_synchronized_advance_and_exclusions() {
     let mut arena     = #alloc mem::Arena.create(256 * mem::MB)
     let mut allocator = mut arena.allocator()
-    let base = BaseAssets.load(&mut allocator)
-
-    let adv_doc = {
-        let mut built = base.assail
-        set built.advance_ticks = 0
-        built
+    let base        = BaseAssets.load(&mut allocator)
+    let exec        = base.content.ai_config.execution
+    let adv_persona = imm_adv_persona(base.assail)
+    let sync_cfg    = {
+        let mut cfg = clone_ai_config(&mut allocator, &base.content.ai_config)
+        set cfg.plans[int(content::PlanKind.DirectAssault)].sync_pace = true
+        cfg
     }
 
     // Permuted lateral Y order on both sides: side 0 indices [0:y=240, 1:y=100, 2:y=170]; side 1 [3:y=170, 4:y=240, 5:y=100].
-    let mut groups = Array[content::Group].with_cap(&mut allocator, 6)
-    mut groups.push(&mut allocator, make_group("w-south", 0, base.spear, base.block, base.line_co, 50, 110.0, 240.0, 0.0, reserve = false))
-    mut groups.push(&mut allocator, make_group("w-north", 0, base.spear, base.block, base.line_co, 50, 110.0, 100.0, 0.0, reserve = false))
-    mut groups.push(&mut allocator, make_group("w-mid", 0, base.sword, base.block, base.line_co, 50, 110.0, 170.0, 0.0, reserve = false))
-    mut groups.push(&mut allocator, make_group("e-mid", 1, base.spear, base.block, base.line_co, 50, 350.0, 170.0, 180.0, reserve = false))
-    mut groups.push(&mut allocator, make_group("e-south", 1, base.spear, base.block, base.line_co, 50, 350.0, 240.0, 180.0, reserve = false))
-    mut groups.push(&mut allocator, make_group("e-north", 1, base.spear, base.block, base.line_co, 50, 350.0, 100.0, 180.0, reserve = false))
+    let groups = {
+        let mut built = Array[content::Group].with_cap(&mut allocator, 6)
+        mut built.push(&mut allocator, make_group("w-south", 0, base.spear, base.block, base.line_co, 50, 110.0, 240.0, 0.0, reserve = false))
+        mut built.push(&mut allocator, make_group("w-north", 0, base.spear, base.block, base.line_co, 50, 110.0, 100.0, 0.0, reserve = false))
+        mut built.push(&mut allocator, make_group("w-mid", 0, base.sword, base.block, base.line_co, 50, 110.0, 170.0, 0.0, reserve = false))
+        mut built.push(&mut allocator, make_group("e-mid", 1, base.spear, base.block, base.line_co, 50, 350.0, 170.0, 180.0, reserve = false))
+        mut built.push(&mut allocator, make_group("e-south", 1, base.spear, base.block, base.line_co, 50, 350.0, 240.0, 180.0, reserve = false))
+        mut built.push(&mut allocator, make_group("e-north", 1, base.spear, base.block, base.line_co, 50, 350.0, 100.0, 180.0, reserve = false))
+        built
+    }
 
-    let mut fixture = BattleFixture.spawn(&mut allocator, &base, 480.0, 360.0, some(adv_doc), some(base.stand), groups)
+    let mut fixture = BattleFixture.spawn_cfg(&mut allocator, &base, 480.0, 360.0, sync_cfg, some(adv_persona), some(base.stand), clone(&mut allocator, groups))
     let _ = apply_decisions(&mut fixture.commander, &mut fixture.w)
 
     // 1. Order-preserving pairing: north->e-north(5), mid->e-mid(3), south->e-south(4) — zero lane crossing!
@@ -264,32 +303,32 @@ fn step_sim(commander: *mut Commander, w: *mut world::World, ticks: int) {
     assert(fixture.commander.plans[0].task == Task.AdvanceLine and fixture.commander.plans[0].target_enemy == 4, "w-south pairs monotonically with e-south")
 
     // 2. Fast middle block steps well ahead (> line_sync_lead_m): pauses in Hold while keeping AdvanceLine.
-    let resume_at = adv_doc.line_sync_lead_m - adv_doc.line_sync_resume_m
-    relocate_formation(&mut fixture.w, 2, 110.0 + adv_doc.line_sync_lead_m + 4.0, 170.0, 0.0)
-    set fixture.w.tick = adv_doc.decide_ticks
+    let resume_at = exec.line_sync_lead_m - exec.line_sync_resume_m
+    relocate_formation(&mut fixture.w, 2, 110.0 + exec.line_sync_lead_m + 4.0, 170.0, 0.0)
+    set fixture.w.tick = exec.decide_ticks
     let _ = apply_decisions(&mut fixture.commander, &mut fixture.w)
     assert(fixture.commander.plans[2].task == Task.AdvanceLine and fixture.w.formations[2].held, "leading block pauses in Hold to dress the line")
 
     // Hysteresis: flanks close partway so lead sits strictly inside (resume_at, line_sync_lead_m): leader STAYS waiting.
-    let mid_lead = resume_at + (adv_doc.line_sync_resume_m * 0.5)
-    let flanks_x = (110.0 + adv_doc.line_sync_lead_m + 4.0) - mid_lead
+    let mid_lead = resume_at + (exec.line_sync_resume_m * 0.5)
+    let flanks_x = (110.0 + exec.line_sync_lead_m + 4.0) - mid_lead
     relocate_formation(&mut fixture.w, 0, flanks_x, 240.0, 0.0)
     relocate_formation(&mut fixture.w, 1, flanks_x, 100.0, 0.0)
-    set fixture.w.tick = adv_doc.decide_ticks * 2
+    set fixture.w.tick = exec.decide_ticks * 2
     let _ = apply_decisions(&mut fixture.commander, &mut fixture.w)
     assert(fixture.w.formations[2].held, "leader stays paused inside sync resume hysteresis band")
 
     // Flanks close inside resume threshold (lead < resume_at): leader resumes marching forward!
-    let close_x = (110.0 + adv_doc.line_sync_lead_m + 4.0) - max(resume_at - 1.0, 0.5)
+    let close_x = (110.0 + exec.line_sync_lead_m + 4.0) - max(resume_at - 1.0, 0.5)
     relocate_formation(&mut fixture.w, 0, close_x, 240.0, 0.0)
     relocate_formation(&mut fixture.w, 1, close_x, 100.0, 0.0)
-    set fixture.w.tick = adv_doc.decide_ticks * 3
+    set fixture.w.tick = exec.decide_ticks * 3
     let _ = apply_decisions(&mut fixture.commander, &mut fixture.w)
     assert(fixture.w.formations[2].ordered and not fixture.w.formations[2].held, "leader resumes advance once flanks close inside resume threshold")
 
     // 3. Forward-only guarantee: slip enemy e-mid(3) BEHIND w-mid(2) at x=70; w-mid must never march backward.
     relocate_formation(&mut fixture.w, 3, 70.0, 170.0, math32::deg_to_rad(180.0))
-    set fixture.w.tick = adv_doc.decide_ticks * 4
+    set fixture.w.tick = exec.decide_ticks * 4
     let _ = apply_decisions(&mut fixture.commander, &mut fixture.w)
     if fixture.w.formations[2].ordered {
         assert(fixture.w.formations[2].goal_x >= fixture.w.formations[2].x, "AdvanceLine never reverses backward when paired enemy slips behind")
@@ -302,7 +341,7 @@ fn step_sim(commander: *mut Commander, w: *mut world::World, ticks: int) {
     orders::apply(&mut fixture.w, orders::Order(formation = 0, aim = orders::Aim.Hold))
     relocate_formation(&mut fixture.w, 1, 130.0, 100.0, 0.0)
     relocate_formation(&mut fixture.w, 2, 130.0, 170.0, 0.0)
-    set fixture.w.tick = adv_doc.decide_ticks * 5
+    set fixture.w.tick = exec.decide_ticks * 5
     let _ = apply_decisions(&mut fixture.commander, &mut fixture.w)
     assert(fixture.w.formations[1].ordered and fixture.w.formations[2].ordered, "parked player block far behind does not freeze AI advancing line")
 
@@ -313,11 +352,25 @@ fn step_sim(commander: *mut Commander, w: *mut world::World, ticks: int) {
     set fixture.commander.plans[0].has_progress = true
     set fixture.commander.plans[0].progress_x   = 40.0
     set fixture.commander.plans[0].progress_y   = 240.0
-    set fixture.commander.plans[0].stall_ticks  = adv_doc.stall_timeout_ticks - adv_doc.decide_ticks
+    set fixture.commander.plans[0].stall_ticks  = exec.stall_timeout_ticks - exec.decide_ticks
     orders::apply(&mut fixture.w, orders::Order(formation = 0, aim = orders::Aim.March(x = 200.0, y = 240.0)))
-    set fixture.w.tick = adv_doc.decide_ticks * 6
+    set fixture.w.tick = exec.decide_ticks * 6
     let _ = apply_decisions(&mut fixture.commander, &mut fixture.w)
     assert(fixture.w.formations[1].ordered and fixture.w.formations[2].ordered, "persistently stalled AI block is excluded from sync baseline so peers keep advancing")
+
+    // 5. Shipped `DirectAssault` (`sync_pace = false`): leading block does NOT pause in Hold when ahead of peers,
+    //    while all advancing blocks STILL preserve order-preserving pairing and non-overlapping lateral lanes!
+    let unsync_fix = {
+        let mut built = BattleFixture.spawn(&mut allocator, &base, 480.0, 360.0, some(adv_persona), some(base.stand), groups)
+        relocate_formation(&mut built.w, 2, 110.0 + exec.line_sync_lead_m + 14.0, 170.0, 0.0)
+        let _ = apply_decisions(&mut built.commander, &mut built.w)
+        built
+    }
+    assert(unsync_fix.commander.plans[1].task == Task.AdvanceLine and unsync_fix.commander.plans[1].target_enemy == 5, "DirectAssault still pairs w-north monotonically")
+    assert(unsync_fix.commander.plans[2].task == Task.AdvanceLine and unsync_fix.commander.plans[2].target_enemy == 3, "DirectAssault still pairs w-mid monotonically")
+    assert(unsync_fix.commander.plans[0].task == Task.AdvanceLine and unsync_fix.commander.plans[0].target_enemy == 4, "DirectAssault still pairs w-south monotonically")
+    assert(unsync_fix.w.formations[2].ordered and not unsync_fix.w.formations[2].held, "DirectAssault (sync_pace=false) does not halt leading block to wait for flanks")
+    assert((unsync_fix.commander.plans[2].stage_y > unsync_fix.commander.plans[1].stage_y + 20.0) and (unsync_fix.commander.plans[0].stage_y > unsync_fix.commander.plans[2].stage_y + 20.0), "DirectAssault preserves non-overlapping lateral lanes")
 }
 
 // Distress reinforcement: healthy engaged allies draw zero distress; distressed player-owned allies draw ONLY the
@@ -338,7 +391,13 @@ fn step_sim(commander: *mut Commander, w: *mut world::World, ticks: int) {
     mut groups.push(&mut allocator, make_group("foe-n", 1, base.spear, base.block, base.line_co, 60, 194.0, 110.0, 180.0, reserve = false))
     mut groups.push(&mut allocator, make_group("foe-s", 1, base.spear, base.block, base.line_co, 60, 194.0, 250.0, 180.0, reserve = false))
 
-    let mut fixture = BattleFixture.spawn(&mut allocator, &base, 480.0, 360.0, some(base.stand), some(base.stand), groups)
+    let stand_no_rel = {
+        let mut built = base.stand
+        set built.advance_strength_ratio = 10.0
+        set built.release_strength_ratio = 10.0
+        built
+    }
+    let mut fixture = BattleFixture.spawn(&mut allocator, &base, 480.0, 360.0, some(stand_no_rel), some(stand_no_rel), groups)
     set fixture.w.formations[0].commander   = 0
     set fixture.w.formations[0].posture     = world::Posture.Engaged
     set fixture.w.formations[0].focus_enemy = 4
@@ -362,15 +421,16 @@ fn step_sim(commander: *mut Commander, w: *mut world::World, ticks: int) {
         }
         min_x
     }
-    set fixture.w.tick = base.stand.decide_ticks
+    let exec           = base.content.ai_config.execution
+    set fixture.w.tick = exec.decide_ticks
     let _ = apply_decisions(&mut fixture.commander, &mut fixture.w)
     assert(fixture.commander.plans[2].task == Task.ReserveReinforce and fixture.commander.plans[2].support_ally == 0 and fixture.commander.plans[2].committed, "nearest reserve reinforces distressed player-owned ally")
-    assert(fixture.commander.plans[2].has_stage and (fixture.commander.plans[2].stage_x <= rear_x_of_line0 - base.stand.reinforce_gap_m + 0.5), "reinforcement anchor is placed behind ally's occupied rear OBB")
+    assert(fixture.commander.plans[2].has_stage and (fixture.commander.plans[2].stage_x <= rear_x_of_line0 - exec.reinforce_gap_m + 0.5), "reinforcement anchor is placed behind ally's occupied rear OBB")
     assert(fixture.commander.plans[3].task == Task.ReserveHold and not fixture.commander.plans[3].committed, "second reserve stays uncommitted for single crisis")
 
     // 3. Simultaneous crisis on line-s allocates the distinct second reserve (res-s).
     kill_share(&mut fixture.w, 1, 0.5)
-    set fixture.w.tick = base.stand.decide_ticks * 2
+    set fixture.w.tick = exec.decide_ticks * 2
     let _ = apply_decisions(&mut fixture.commander, &mut fixture.w)
     assert(fixture.commander.plans[2].task == Task.ReserveReinforce and fixture.commander.plans[2].support_ally == 0, "res-n stays on line-n")
     assert(fixture.commander.plans[3].task == Task.ReserveReinforce and fixture.commander.plans[3].support_ally == 1, "res-s takes second simultaneous crisis on line-s")
@@ -398,6 +458,7 @@ fn step_sim(commander: *mut Commander, w: *mut world::World, ticks: int) {
     let base = BaseAssets.load(&mut allocator)
 
     // Part A: `coop.json` narrow initial border gaps (~28-30 m < 43.2 m wing cavalry width) must reject FlankStage.
+    let exec = base.content.ai_config.execution
     let mut coop_w   = world::World.spawn(&mut allocator, &base.content)
     let mut coop_cmd = Commander.make(&mut allocator, &base.content, &coop_w)
     let east_cav_n = base.content.scenario.groups.index_of_where({ group =>
@@ -408,16 +469,22 @@ fn step_sim(commander: *mut Commander, w: *mut world::World, ticks: int) {
     }) orelse panic("no east-horse-south")
     set coop_cmd.plans[east_cav_n].committed = true
     set coop_cmd.plans[east_cav_s].committed = true
-    set coop_w.tick = base.assail.advance_ticks
+    set coop_cmd.side_plans[1]               = ai_plan::SidePlan(
+        active          = true,
+        plan            = content::PlanKind.DirectAssault,
+        phase           = ai_plan::BattlePhase.Clash,
+        wing_mode       = ai_plan::WingMode.None,
+        plan_age_ticks  = 600,
+        phase_age_ticks = 0,
+        pivots          = 0,
+        review_pending  = true,
+    )
+    set coop_w.tick = 600
     let _ = apply_decisions(&mut coop_cmd, &mut coop_w)
     assert(coop_cmd.plans[east_cav_n].task != Task.FlankStage and coop_cmd.plans[east_cav_s].task != Task.FlankStage, "coop narrow initial corridors do not force off-map FlankStage")
 
     // Part B: Open-wing 480x440 field (128 m corridors): full ClearWing -> PassWing -> FlankStrike progression.
-    let env_doc = {
-        let mut built = base.envelop
-        set built.advance_ticks = 0
-        built
-    }
+    let env_persona = imm_adv_persona(base.envelop)
     let mut groups = Array[content::Group].with_cap(&mut allocator, 5)
     mut groups.push(&mut allocator, make_group("w-line", 0, base.spear, base.block, base.line_co, 80, 160.0, 220.0, 0.0, reserve = false))
     mut groups.push(&mut allocator, make_group("w-cav", 0, base.horse, base.wing, base.cav_co, 60, 120.0, 180.0, 0.0, reserve = false))
@@ -425,7 +492,7 @@ fn step_sim(commander: *mut Commander, w: *mut world::World, ticks: int) {
     mut groups.push(&mut allocator, make_group("e-line-s", 1, base.spear, base.block, base.line_co, 80, 300.0, 250.0, 180.0, reserve = false))
     mut groups.push(&mut allocator, make_group("e-res", 1, base.sword, base.block, base.line_co, 60, 340.0, 220.0, 180.0, reserve = true))
 
-    let mut fixture = BattleFixture.spawn(&mut allocator, &base, 480.0, 440.0, some(env_doc), some(base.stand), groups)
+    let mut fixture = BattleFixture.spawn(&mut allocator, &base, 480.0, 440.0, some(env_persona), some(base.stand), groups)
     let _ = apply_decisions(&mut fixture.commander, &mut fixture.w)
     assert(fixture.commander.plans[1].task == Task.FlankStage and fixture.commander.plans[1].leg == FlankLeg.ClearWing, "open corridor launches FlankStage ClearWing")
     assert(fixture.commander.plans[1].wing == -1 and fixture.commander.plans[1].has_stage, "wing cavalry picks north wing with valid stage anchor")
@@ -435,7 +502,7 @@ fn step_sim(commander: *mut Commander, w: *mut world::World, ticks: int) {
     let clear_x = fixture.commander.plans[1].stage_x
     let clear_y = fixture.commander.plans[1].stage_y
     relocate_formation(&mut fixture.w, 1, clear_x, clear_y, 0.0)
-    set fixture.w.tick = env_doc.decide_ticks
+    set fixture.w.tick = exec.decide_ticks
     let _ = apply_decisions(&mut fixture.commander, &mut fixture.w)
     assert(fixture.commander.plans[1].task == Task.FlankStage and fixture.commander.plans[1].leg == FlankLeg.PassWing, "ClearWing arrival advances to PassWing")
     assert(fixture.commander.plans[1].stage_x > fixture.w.formations[2].x, "PassWing aims past enemy rear along battle forward axis")
@@ -444,10 +511,10 @@ fn step_sim(commander: *mut Commander, w: *mut world::World, ticks: int) {
     // stall_timeout_ticks — legitimate wheeling must NOT trip stall.
     let pass_x      = fixture.commander.plans[1].stage_x
     let pass_y      = fixture.commander.plans[1].stage_y
-    let wheel_ticks = env_doc.stall_timeout_ticks / env_doc.decide_ticks + 2
+    let wheel_ticks = exec.stall_timeout_ticks / exec.decide_ticks + 2
     for step in 1..=wheel_ticks {
         relocate_formation(&mut fixture.w, 1, clear_x, clear_y, math32::deg_to_rad(90.0))
-        set fixture.w.tick = env_doc.decide_ticks * (1 + step)
+        set fixture.w.tick = exec.decide_ticks * (1 + step)
         let _ = apply_decisions(&mut fixture.commander, &mut fixture.w)
         assert(fixture.commander.plans[1].task == Task.FlankStage and fixture.commander.plans[1].stall_ticks == 0, "legitimately wheeling cavalry does not accumulate stall ticks")
     }
@@ -456,7 +523,7 @@ fn step_sim(commander: *mut Commander, w: *mut world::World, ticks: int) {
     let mut stalled = false
     for step in 1..=(wheel_ticks + 2) {
         relocate_formation(&mut fixture.w, 1, clear_x, clear_y, trig::arctan2(pass_y - clear_y, pass_x - clear_x))
-        set fixture.w.tick = env_doc.decide_ticks * (10 + step)
+        set fixture.w.tick = exec.decide_ticks * (10 + step)
         let _ = apply_decisions(&mut fixture.commander, &mut fixture.w)
         if fixture.commander.plans[1].task != Task.FlankStage {
             set stalled = true
@@ -474,7 +541,7 @@ fn step_sim(commander: *mut Commander, w: *mut world::World, ticks: int) {
     set fixture.commander.plans[1].stage_x      = pass_x
     set fixture.commander.plans[1].stage_y      = pass_y
     relocate_formation(&mut fixture.w, 1, pass_x, pass_y, 0.0)
-    set fixture.w.tick = env_doc.decide_ticks * 30
+    set fixture.w.tick = exec.decide_ticks * 30
     let _ = apply_decisions(&mut fixture.commander, &mut fixture.w)
     assert(fixture.commander.plans[1].task == Task.FlankStrike, "PassWing arrival commits to FlankStrike")
     assert(not fixture.w.formations[1].ordered and not fixture.w.formations[1].held and fixture.w.formations[1].assigned_enemy == 2, "FlankStrike emits targeted Engage order")
@@ -487,24 +554,27 @@ fn step_sim(commander: *mut Commander, w: *mut world::World, ticks: int) {
     mut g_block.push(&mut allocator, make_group("e-line-s", 1, base.spear, base.block, base.line_co, 60, 300.0, 250.0, 180.0, reserve = false))
     // Block north corridor close to north edge so north corridor is infeasible while south corridor is open.
     mut g_block.push(&mut allocator, make_group("e-blocker", 1, base.spear, base.block, base.line_co, 60, 230.0, 45.0, 180.0, reserve = false))
-    let mut f_block = BattleFixture.spawn(&mut allocator, &base, 480.0, 440.0, some(env_doc), some(base.stand), g_block)
+    let mut f_block = BattleFixture.spawn(&mut allocator, &base, 480.0, 440.0, some(env_persona), some(base.stand), g_block)
     let _ = apply_decisions(&mut f_block.commander, &mut f_block.w)
     assert(f_block.commander.plans[1].task == Task.FlankStage and f_block.commander.plans[1].wing == 1, "obstructed north corridor reroutes cavalry to open south wing")
 
     // Blocking BOTH north and south corridors causes cavalry to fall back cleanly to EngageSector.
     let mut g_both = clone(&mut allocator, g_block)
     mut g_both.push(&mut allocator, make_group("e-blocker-s", 1, base.spear, base.block, base.line_co, 60, 230.0, 395.0, 180.0, reserve = false))
-    let mut f_both = BattleFixture.spawn(&mut allocator, &base, 480.0, 440.0, some(env_doc), some(base.stand), g_both)
+    let mut f_both = BattleFixture.spawn(&mut allocator, &base, 480.0, 440.0, some(env_persona), some(base.stand), g_both)
     let _ = apply_decisions(&mut f_both.commander, &mut f_both.w)
     assert(f_both.commander.plans[1].task == Task.EngageSector, "when both corridors are obstructed cavalry falls back to EngageSector")
 
     // Part D: `flank_enable == false` completely bypasses Step D4 even for committed cavalry.
-    let mut no_flank = env_doc
-    set no_flank.flank_enable = false
+    let no_flank_cfg = {
+        let mut cfg = clone_ai_config(&mut allocator, &base.content.ai_config)
+        set cfg.plans[int(content::PlanKind.Envelopment)].flank_enable = false
+        cfg
+    }
     let mut g_nf = Array[content::Group].with_cap(&mut allocator, 2)
     mut g_nf.push(&mut allocator, make_group("w-cav", 0, base.horse, base.wing, base.cav_co, 60, 120.0, 180.0, 0.0, reserve = true))
     mut g_nf.push(&mut allocator, make_group("e-line", 1, base.spear, base.block, base.line_co, 60, 300.0, 220.0, 180.0, reserve = false))
-    let mut f_nf = BattleFixture.spawn(&mut allocator, &base, 480.0, 440.0, some(no_flank), some(base.stand), g_nf)
+    let mut f_nf = BattleFixture.spawn_cfg(&mut allocator, &base, 480.0, 440.0, no_flank_cfg, some(env_persona), some(base.stand), g_nf)
     set f_nf.commander.plans[0].committed = true
     let _ = apply_decisions(&mut f_nf.commander, &mut f_nf.w)
     assert(f_nf.commander.plans[0].task == Task.EngageSector, "flank_enable=false bypasses FlankStage and falls through to EngageSector")
@@ -532,29 +602,29 @@ fn step_sim(commander: *mut Commander, w: *mut world::World, ticks: int) {
     assert(fixture.commander.plans[1].task == Task.ReserveHold, "reserve infantry stays in ReserveHold while cavalry covers threat")
 
     // Move threat to ~87 m from w-line (between screen_trigger_m=80 and screen_exit_m=95): screen STAYS active.
+    let exec = base.content.ai_config.execution
     relocate_formation(&mut fixture.w, 3, 210.0, 118.0, math32::deg_to_rad(180.0))
-    set fixture.w.tick = base.stand.decide_ticks
+    set fixture.w.tick = exec.decide_ticks
     let _ = apply_decisions(&mut fixture.commander, &mut fixture.w)
     assert(fixture.commander.plans[2].task == Task.ScreenFlank, "ScreenFlank holds inside hysteresis band")
 
     // Move threat well past screen_exit_m=95 (> 130 m away): screen releases cleanly!
     relocate_formation(&mut fixture.w, 3, 330.0, 60.0, math32::deg_to_rad(180.0))
-    set fixture.w.tick = base.stand.decide_ticks * 2
+    set fixture.w.tick = exec.decide_ticks * 2
     let _ = apply_decisions(&mut fixture.commander, &mut fixture.w)
     assert(fixture.commander.plans[2].task == Task.HoldLine, "ScreenFlank releases once threat retreats beyond screen_exit_m")
 
     // Infantry fallback: kill wing cavalry and bring threat back inside screen_trigger_m -> res-inf screens it!
     kill_share(&mut fixture.w, 2, 1.0)
     relocate_formation(&mut fixture.w, 3, 210.0, 155.0, math32::deg_to_rad(180.0))
-    set fixture.w.tick = base.stand.decide_ticks * 3
+    set fixture.w.tick = exec.decide_ticks * 3
     let _ = apply_decisions(&mut fixture.commander, &mut fixture.w)
     assert(fixture.commander.plans[1].task == Task.ScreenFlank and fixture.commander.plans[1].committed, "reserve infantry falls back to screen flank when no cavalry is available")
 
-    // Disabled screening (`screen_trigger_m = 0.0`): releases even close wing threats.
+    // Disabled screening (`screen_range_mult = 0.0`): releases even close wing threats.
     let no_screen = {
         let mut built = base.stand
-        set built.screen_trigger_m = 0.0
-        set built.screen_exit_m    = 0.0
+        set built.screen_range_mult = 0.0
         built
     }
     let mut g_ns = Array[content::Group].with_cap(&mut allocator, 3)
@@ -574,16 +644,17 @@ fn step_sim(commander: *mut Commander, w: *mut world::World, ticks: int) {
     let base = BaseAssets.load(&mut allocator)
 
     // Part A (S3): HoldLine <-> EngageSector hysteresis (`hold_engage_m = 18`, `hold_release_m = 24`).
-    let hold_doc = {
-        let mut built = base.stand
-        set built.task_persist_ticks = 0
-        set built.self_defense_m     = 0.0
-        built
+    let exec     = base.content.ai_config.execution
+    let hold_cfg = {
+        let mut cfg = clone_ai_config(&mut allocator, &base.content.ai_config)
+        set cfg.plans[int(content::PlanKind.DefensiveCounter)].task_persist_ticks = 0
+        set cfg.execution.self_defense_m = 0.0
+        cfg
     }
     let mut g_s3 = Array[content::Group].with_cap(&mut allocator, 2)
     mut g_s3.push(&mut allocator, make_group("w-line", 0, base.spear, base.block, base.line_co, 40, 180.0, 180.0, 0.0, reserve = false))
     mut g_s3.push(&mut allocator, make_group("e-line", 1, base.spear, base.block, base.line_co, 40, 201.0, 180.0, 180.0, reserve = false))
-    let mut f_s3 = BattleFixture.spawn(&mut allocator, &base, 480.0, 360.0, some(hold_doc), some(base.stand), g_s3)
+    let mut f_s3 = BattleFixture.spawn_cfg(&mut allocator, &base, 480.0, 360.0, hold_cfg, some(base.stand), some(base.stand), g_s3)
 
     // At 21 m (> hold_engage_m=18, < hold_release_m=24): stays in HoldLine.
     let _ = apply_decisions(&mut f_s3.commander, &mut f_s3.w)
@@ -591,19 +662,19 @@ fn step_sim(commander: *mut Commander, w: *mut world::World, ticks: int) {
 
     // Close to 16 m (<= hold_engage_m=18): transitions to EngageSector.
     relocate_formation(&mut f_s3.w, 1, 196.0, 180.0, math32::deg_to_rad(180.0))
-    set f_s3.w.tick = hold_doc.decide_ticks
+    set f_s3.w.tick = exec.decide_ticks
     let _ = apply_decisions(&mut f_s3.commander, &mut f_s3.w)
     assert(f_s3.commander.plans[0].task == Task.EngageSector and f_s3.w.formations[0].assigned_enemy == 1, "16 m enters EngageSector")
 
     // Pull back to 21 m (between 18 and 24): STAYS in EngageSector (hysteresis!).
     relocate_formation(&mut f_s3.w, 1, 201.0, 180.0, math32::deg_to_rad(180.0))
-    set f_s3.w.tick = hold_doc.decide_ticks * 2
+    set f_s3.w.tick = exec.decide_ticks * 2
     let _ = apply_decisions(&mut f_s3.commander, &mut f_s3.w)
     assert(f_s3.commander.plans[0].task == Task.EngageSector, "21 m stays engaged inside hold_release_m hysteresis")
 
     // Pull back to 27 m (> hold_release_m=24): releases back to HoldLine!
     relocate_formation(&mut f_s3.w, 1, 207.0, 180.0, math32::deg_to_rad(180.0))
-    set f_s3.w.tick = hold_doc.decide_ticks * 3
+    set f_s3.w.tick = exec.decide_ticks * 3
     let _ = apply_decisions(&mut f_s3.commander, &mut f_s3.w)
     assert(f_s3.commander.plans[0].task == Task.HoldLine and f_s3.w.formations[0].held, "27 m releases back to HoldLine")
 
@@ -611,26 +682,28 @@ fn step_sim(commander: *mut Commander, w: *mut world::World, ticks: int) {
     // Under the loader-valid `line_sync_horizon_m >= line_sync_lead_m + waypoint_reissue_m` invariant, `target_stop`
     // is what can shift an advancing formation's desired goal by `< waypoint_reissue_m` once it has arrived at its
     // previous waypoint.
-    let adv_doc = {
-        let mut built = base.assail
-        set built.advance_ticks        = 0
-        set built.engage_m             = 30.0
-        set built.hold_engage_m        = 20.0
-        set built.hold_release_m       = 26.0
-        set built.line_engage_offset_m = 35.0
-        set built.waypoint_reissue_m   = 8.0
-        set built.arrive_tol_m         = 8.0
-        set built.line_sync_lead_m     = 16.0
-        set built.line_sync_resume_m   = 6.0
-        set built.line_sync_horizon_m  = 24.0
-        built
+    let adv_persona = imm_adv_persona(base.assail)
+    let m3_cfg      = {
+        let mut cfg = clone_ai_config(&mut allocator, &base.content.ai_config)
+        let slot                               = int(content::PlanKind.DirectAssault)
+        set cfg.plans[slot].engage_m           = 30.0
+        set cfg.plans[slot].hold_engage_m      = 20.0
+        set cfg.plans[slot].hold_release_m     = 26.0
+        set cfg.plans[slot].sync_pace          = true
+        set cfg.execution.line_engage_offset_m = 35.0
+        set cfg.execution.waypoint_reissue_m   = 8.0
+        set cfg.execution.arrive_tol_m         = 8.0
+        set cfg.execution.line_sync_lead_m     = 16.0
+        set cfg.execution.line_sync_resume_m   = 6.0
+        set cfg.execution.line_sync_horizon_m  = 24.0
+        cfg
     }
     let mut g_m3 = Array[content::Group].with_cap(&mut allocator, 4)
     mut g_m3.push(&mut allocator, make_group("w1", 0, base.spear, base.block, base.line_co, 40, 120.0, 140.0, 0.0, reserve = false))
     mut g_m3.push(&mut allocator, make_group("w2", 0, base.spear, base.block, base.line_co, 40, 120.0, 220.0, 0.0, reserve = false))
     mut g_m3.push(&mut allocator, make_group("e1", 1, base.spear, base.block, base.line_co, 40, 320.0, 140.0, 180.0, reserve = false))
     mut g_m3.push(&mut allocator, make_group("e2", 1, base.spear, base.block, base.line_co, 40, 320.0, 220.0, 180.0, reserve = false))
-    let mut f_m3 = BattleFixture.spawn(&mut allocator, &base, 480.0, 360.0, some(adv_doc), some(base.stand), g_m3)
+    let mut f_m3 = BattleFixture.spawn_cfg(&mut allocator, &base, 480.0, 360.0, m3_cfg, some(adv_persona), some(base.stand), g_m3)
     let _ = apply_decisions(&mut f_m3.commander, &mut f_m3.w)
     // Simulate w1 having arrived at its old goal (distance 0 <= arrival_distance) while desired goal shifts by ~4 m
     // (smaller than waypoint_reissue_m=8 m, larger than arrival_distance=1.0 m) via `target_stop`.
@@ -639,9 +712,9 @@ fn step_sim(commander: *mut Commander, w: *mut world::World, ticks: int) {
     relocate_formation(&mut f_m3.w, 0, old_gx, old_gy, 0.0)
     relocate_formation(&mut f_m3.w, 1, old_gx, 220.0, 0.0)
     relocate_formation(&mut f_m3.w, 2, old_gx + 40.0, 140.0, math32::deg_to_rad(180.0))
-    set f_m3.w.tick = adv_doc.decide_ticks
+    set f_m3.w.tick = exec.decide_ticks
     let _ = apply_decisions(&mut f_m3.commander, &mut f_m3.w)
-    assert((f_m3.w.formations[0].goal_x > old_gx + f_m3.w.tuning.arrival_distance) and (f_m3.w.formations[0].goal_x < old_gx + adv_doc.waypoint_reissue_m), "M3 bypass reissues March when formation already arrived at old goal inside deadband (old=${old_gx} new=${f_m3.w.formations[0].goal_x})")
+    assert((f_m3.w.formations[0].goal_x > old_gx + f_m3.w.tuning.arrival_distance) and (f_m3.w.formations[0].goal_x < old_gx + 8.0), "M3 bypass reissues March when formation already arrived at old goal inside deadband (old=${old_gx} new=${f_m3.w.formations[0].goal_x})")
 
     // Part C (M8): Detached player avatar 140 m south must NOT skew body_box or BattleFrame.
     let mut g_m8 = Array[content::Group].with_cap(&mut allocator, 2)
@@ -681,30 +754,39 @@ fn step_sim(commander: *mut Commander, w: *mut world::World, ticks: int) {
     let _ = apply_decisions(&mut f_cav.commander, &mut f_cav.w)
     assert(f_cav.commander.plans[0].support_ally != 0, "all-cavalry ScreenFlank never sets support_ally == self")
 
-    // 3. No doctrine (`none`) emits 0 orders; distinct side cadences decide only on their own modulo.
-    let doc_fast = {
-        let mut built = base.assail
-        set built.decide_ticks = 15
+    // 3. No persona (`none`) emits 0 orders; shared `decide_ticks` gates tactical decisions while distinct per-side
+    //    `review_ticks` govern operational plan reviews independently.
+    let cad_cfg = {
+        let mut cfg = clone_ai_config(&mut allocator, &base.content.ai_config)
+        set cfg.execution.decide_ticks = 15
+        cfg
+    }
+    let fast_rev = {
+        let mut built = base.marshal
+        set built.review_ticks        = 60
+        set built.min_plan_hold_ticks = 60
         built
     }
-    let doc_slow = {
-        let mut built = base.stand
-        set built.decide_ticks = 45
+    let slow_rev = {
+        let mut built = base.cautious
+        set built.review_ticks        = 120
+        set built.min_plan_hold_ticks = 120
         built
     }
     let mut g_cad = Array[content::Group].with_cap(&mut allocator, 2)
     mut g_cad.push(&mut allocator, make_group("w1", 0, base.spear, base.block, base.line_co, 20, 140.0, 180.0, 0.0, reserve = false))
     mut g_cad.push(&mut allocator, make_group("e1", 1, base.spear, base.block, base.line_co, 20, 300.0, 180.0, 180.0, reserve = false))
     let mut f_none = BattleFixture.spawn(&mut allocator, &base, 480.0, 360.0, none, none, clone(&mut allocator, g_cad))
-    assert(decide(&mut f_none.commander, &f_none.w) == 0, "no doctrine emits zero orders")
+    assert(decide(&mut f_none.commander, &f_none.w) == 0, "no persona emits zero orders")
 
-    let mut f_cad = BattleFixture.spawn(&mut allocator, &base, 480.0, 360.0, some(doc_fast), some(doc_slow), g_cad)
+    let mut f_cad = BattleFixture.spawn_cfg(&mut allocator, &base, 480.0, 360.0, cad_cfg, some(fast_rev), some(slow_rev), g_cad)
+    set f_cad.w.tick = 1
+    assert(not due(&f_cad.commander, 1) and decide(&mut f_cad.commander, &f_cad.w) == 0, "off-cadence tick emits nothing")
     set f_cad.w.tick = 15
     let _ = apply_decisions(&mut f_cad.commander, &mut f_cad.w)
-    assert(f_cad.commander.plans[0].task != Task.None and f_cad.commander.plans[1].task == Task.None, "tick 15 decides only side 0 (decide_ticks=15)")
-    set f_cad.w.tick = 45
-    let _ = apply_decisions(&mut f_cad.commander, &mut f_cad.w)
-    assert(f_cad.commander.plans[1].task != Task.None, "tick 45 decides side 1 (decide_ticks=45)")
+    assert(f_cad.commander.side_plans[0].active and f_cad.commander.side_plans[1].active, "first due tick activates both sides")
+    assert(ai_plan::review_due(&f_cad.commander.side_plans[0], &fast_rev, 15, 60) and not ai_plan::review_due(&f_cad.commander.side_plans[1], &slow_rev, 15, 60), "tick 60 reviews side 0 only (review_ticks=60 vs 120)")
+    assert(ai_plan::review_due(&f_cad.commander.side_plans[1], &slow_rev, 15, 120), "tick 120 reviews side 1")
 
     // 4. Cancelling spawn headings at overlapping centroids still produce exact unit `side_fwd`, and 90-deg
     //    North-vs-South fields stay valid and on-field.
@@ -723,8 +805,7 @@ fn step_sim(commander: *mut Commander, w: *mut world::World, ticks: int) {
     mut g_rot.push(&mut allocator, make_group("s-right", 0, base.spear, base.block, base.line_co, 30, 260.0, 90.0, 90.0, reserve = false))
     mut g_rot.push(&mut allocator, make_group("n-left", 1, base.spear, base.block, base.line_co, 30, 140.0, 350.0, 270.0, reserve = false))
     mut g_rot.push(&mut allocator, make_group("n-right", 1, base.spear, base.block, base.line_co, 30, 260.0, 350.0, 270.0, reserve = false))
-    let mut adv_rot = base.assail
-    set adv_rot.advance_ticks = 0
+    let adv_rot = imm_adv_persona(base.assail)
     let mut f_rot = BattleFixture.spawn(&mut allocator, &base, 400.0, 440.0, some(adv_rot), some(base.stand), g_rot)
     let _ = apply_decisions(&mut f_rot.commander, &mut f_rot.w)
     assert(abs(f_rot.commander.side_fwd_y[0] - 1.0) < 0.01, "90-degree rotated field sets +Y forward axis")
@@ -747,6 +828,7 @@ fn step_sim(commander: *mut Commander, w: *mut world::World, ticks: int) {
     let mut f_128 = BattleFixture.spawn(&mut allocator, &base, 600.0, 520.0, some(base.envelop), some(base.assail), g_128)
     let issued_t0 = apply_decisions(&mut f_128.commander, &mut f_128.w)
     assert(issued_t0 > 0, "128-formation tick-0 simultaneous decision succeeds")
+    set f_128.commander.side_plans[1].phase_age_ticks = base.assail.opening_timeout_ticks - base.content.ai_config.execution.decide_ticks
     set f_128.w.tick = 600
     let issued_t600  = apply_decisions(&mut f_128.commander, &mut f_128.w)
     assert(issued_t600 > 0, "128-formation tick-600 simultaneous advance/flank decision succeeds")
@@ -825,11 +907,8 @@ fn step_sim(commander: *mut Commander, w: *mut world::World, ticks: int) {
     let mut allocator = mut arena.allocator()
     let base = BaseAssets.load(&mut allocator)
 
-    let imm_envelop = {
-        let mut built = base.envelop
-        set built.advance_ticks = 0
-        built
-    }
+    let exec        = base.content.ai_config.execution
+    let imm_envelop = imm_adv_persona(base.envelop)
 
     // 1. B1: 4 advancing West lines vs 2 East lines (plus East cavalry & reserve) -> pairs strictly against the 2
     //    enemy lines with symmetric rank (0,0,1,1) AND fans out non-overlapping lateral waypoints (>= 26 m apart).
@@ -855,12 +934,13 @@ fn step_sim(commander: *mut Commander, w: *mut world::World, ticks: int) {
     // 2. M1: Engaged cavalry in D4 is never ordered onto FlankStage, and a ScreenFlank whose screener is within
     //    `self_defense_m` of an Engaged target transitions directly via B2 into `EngageSector` (strictly above
     //    `hold_engage_m` so removing B2's transition would fall through to `HoldLine` instead of `EngageSector`).
-    let m1_stand = {
-        let mut built = base.stand
-        set built.hold_engage_m  = 10.0
-        set built.hold_release_m = 14.0
-        set built.self_defense_m = 14.0
-        built
+    let m1_cfg = {
+        let mut cfg = clone_ai_config(&mut allocator, &base.content.ai_config)
+        let slot                           = int(content::PlanKind.DefensiveCounter)
+        set cfg.plans[slot].hold_engage_m  = 10.0
+        set cfg.plans[slot].hold_release_m = 14.0
+        set cfg.execution.self_defense_m   = 14.0
+        cfg
     }
     let mut g_m1 = Array[content::Group].with_cap(&mut allocator, 4)
     mut g_m1.push(&mut allocator, make_group("w-line", 0, base.spear, base.block, base.line_co, 100, 160.0, 220.0, 0.0, reserve = false))
@@ -868,7 +948,7 @@ fn step_sim(commander: *mut Commander, w: *mut world::World, ticks: int) {
     mut g_m1.push(&mut allocator, make_group("e-line", 1, base.spear, base.block, base.line_co, 100, 320.0, 220.0, 180.0, reserve = false))
     mut g_m1.push(&mut allocator, make_group("e-cav", 1, base.horse, base.wing, base.cav_co, 60, 193.4, 110.0, 180.0, reserve = true))
 
-    let mut f_m1 = BattleFixture.spawn(&mut allocator, &base, 480.0, 440.0, some(imm_envelop), some(m1_stand), g_m1)
+    let mut f_m1 = BattleFixture.spawn_cfg(&mut allocator, &base, 480.0, 440.0, m1_cfg, some(imm_envelop), some(base.stand), g_m1)
     set f_m1.w.formations[1].posture         = world::Posture.Engaged
     set f_m1.commander.plans[3].committed    = true
     set f_m1.commander.plans[3].task         = Task.ScreenFlank
@@ -898,7 +978,7 @@ fn step_sim(commander: *mut Commander, w: *mut world::World, ticks: int) {
     orders::apply(&mut f_m2.w, orders::Order(formation = 1, aim = orders::Aim.Engage(target = 2)))
     relocate_formation(&mut f_m2.w, 1, 198.0, 220.0, 0.0)
     relocate_formation(&mut f_m2.w, 2, 238.0, 220.0, math32::deg_to_rad(180.0))
-    set f_m2.w.tick = base.stand.decide_ticks
+    set f_m2.w.tick = exec.decide_ticks
     let _ = apply_decisions(&mut f_m2.commander, &mut f_m2.w)
     assert(f_m2.commander.plans[1].task == Task.ReserveReinforce and not f_m2.w.formations[1].ordered and f_m2.w.formations[1].assigned_enemy == 2, "latched ReserveReinforce keeps Engage instead of dithering back to March(stage)")
 
@@ -912,7 +992,7 @@ fn step_sim(commander: *mut Commander, w: *mut world::World, ticks: int) {
     set f_m3.commander.plans[0].task         = Task.EngageSector
     set f_m3.commander.plans[0].target_enemy = 1
     orders::apply(&mut f_m3.w, orders::Order(formation = 0, aim = orders::Aim.Engage(target = 1)))
-    set f_m3.w.tick = imm_envelop.decide_ticks
+    set f_m3.w.tick = exec.decide_ticks
     let _ = apply_decisions(&mut f_m3.commander, &mut f_m3.w)
     assert(f_m3.commander.plans[0].task == Task.EngageSector and f_m3.commander.plans[0].target_enemy == 2, "EngageSector immediately re-targets close flank attacker within self_defense_m")
 
@@ -938,22 +1018,26 @@ fn step_sim(commander: *mut Commander, w: *mut world::World, ticks: int) {
     let mut arena     = #alloc mem::Arena.create(512 * mem::MB)
     let mut allocator = mut arena.allocator()
     let base = BaseAssets.load(&mut allocator)
+    let exec = base.content.ai_config.execution
 
     // 1a. Major 1 (North wing, stationary foe): two-stage bypass moves sideways (never backward), advances forward
     //     past `wing_ally`'s front edge along the outside lane, then turns onto `raw_pt` and holds with zero flip-flop.
-    let screen_doc = {
+    let screen_cfg = {
+        let mut cfg = clone_ai_config(&mut allocator, &base.content.ai_config)
+        set cfg.plans[int(content::PlanKind.DefensiveCounter)].screen_trigger_m = 130.0
+        set cfg.plans[int(content::PlanKind.DefensiveCounter)].screen_exit_m    = 150.0
+        set cfg.plans[int(content::PlanKind.DefensiveCounter)].flank_enable     = false
+        cfg
+    }
+    let stand_hold_persona = {
         let mut built = base.stand
-        set built.advance_ticks    = 60000
-        set built.screen_trigger_m = 130.0
-        set built.screen_exit_m    = 150.0
+        set built.advance_strength_ratio = 10.0
+        set built.release_strength_ratio = 10.0
         built
     }
-    let hold_foe_doc = {
-        let mut built = base.stand
-        set built.advance_ticks    = 60000
-        set built.screen_trigger_m = 0.0
-        set built.screen_exit_m    = 0.0
-        set built.flank_enable     = false
+    let hold_foe_persona = {
+        let mut built = stand_hold_persona
+        set built.screen_range_mult = 0.0
         built
     }
     let mut g_scr_n = Array[content::Group].with_cap(&mut allocator, 4)
@@ -962,7 +1046,7 @@ fn step_sim(commander: *mut Commander, w: *mut world::World, ticks: int) {
     mut g_scr_n.push(&mut allocator, make_group("w-cav", 1, base.horse, base.wing, base.cav_co, 60, 235.0, 105.0, 0.0, reserve = false))
     mut g_scr_n.push(&mut allocator, make_group("w-line", 1, base.spear, base.block, base.line_co, 100, 140.0, 160.0, 0.0, reserve = false))
 
-    let mut f_scr_n      = BattleFixture.spawn(&mut allocator, &base, 480.0, 440.0, some(screen_doc), some(hold_foe_doc), g_scr_n)
+    let mut f_scr_n      = BattleFixture.spawn_cfg(&mut allocator, &base, 480.0, 440.0, clone_ai_config(&mut allocator, &screen_cfg), some(stand_hold_persona), some(hold_foe_persona), g_scr_n)
     let mut n_phase      = 0
     let mut n_saw_stage1 = false
     let mut n_saw_stage2 = false
@@ -1021,7 +1105,7 @@ fn step_sim(commander: *mut Commander, w: *mut world::World, ticks: int) {
     mut g_scr_s.push(&mut allocator, make_group("w-cav", 1, base.horse, base.wing, base.cav_co, 60, 235.0, 335.0, 0.0, reserve = false))
     mut g_scr_s.push(&mut allocator, make_group("w-line", 1, base.spear, base.block, base.line_co, 100, 140.0, 280.0, 0.0, reserve = false))
 
-    let mut f_scr_s      = BattleFixture.spawn(&mut allocator, &base, 480.0, 440.0, some(screen_doc), some(hold_foe_doc), g_scr_s)
+    let mut f_scr_s      = BattleFixture.spawn_cfg(&mut allocator, &base, 480.0, 440.0, clone_ai_config(&mut allocator, &screen_cfg), some(stand_hold_persona), some(hold_foe_persona), g_scr_s)
     let mut s_phase      = 0
     let mut s_saw_stage2 = false
     let mut s_saw_final  = false
@@ -1075,7 +1159,7 @@ fn step_sim(commander: *mut Commander, w: *mut world::World, ticks: int) {
     mut g_scr_rot.push(&mut allocator, make_group("n-cav", 1, base.horse, base.wing, base.cav_co, 60, 115.0, 245.0, 270.0, reserve = false))
     mut g_scr_rot.push(&mut allocator, make_group("n-line", 1, base.spear, base.block, base.line_co, 100, 180.0, 330.0, 270.0, reserve = false))
 
-    let mut f_scr_rot = BattleFixture.spawn(&mut allocator, &base, 440.0, 480.0, some(screen_doc), some(hold_foe_doc), g_scr_rot)
+    let mut f_scr_rot = BattleFixture.spawn_cfg(&mut allocator, &base, 440.0, 480.0, clone_ai_config(&mut allocator, &screen_cfg), some(stand_hold_persona), some(hold_foe_persona), g_scr_rot)
     let _ = apply_decisions(&mut f_scr_rot.commander, &mut f_scr_rot.w)
     let rot_s1_x  = f_scr_rot.commander.plans[1].stage_x
     let rot_s1_y  = f_scr_rot.commander.plans[1].stage_y
@@ -1085,7 +1169,7 @@ fn step_sim(commander: *mut Commander, w: *mut world::World, ticks: int) {
     assert(f_scr_rot.commander.plans[1].task == Task.ScreenFlank, "rotated screener enters ScreenFlank")
     assert(rot_s1_x < 150.0 and abs(rot_s1_al) < 0.25, "rotated Stage 1 moves laterally without stepping backward along axis (rot_s1_al=${rot_s1_al})")
     relocate_formation(&mut f_scr_rot.w, 1, rot_s1_x, rot_s1_y, math32::deg_to_rad(90.0))
-    set f_scr_rot.w.tick = screen_doc.decide_ticks
+    set f_scr_rot.w.tick = exec.decide_ticks
     let _ = apply_decisions(&mut f_scr_rot.commander, &mut f_scr_rot.w)
     assert(f_scr_rot.commander.plans[1].stage_y > 155.0 and f_scr_rot.commander.plans[1].stage_x < 150.0, "rotated Stage 2 advances forward past ally along the outside lane")
 
@@ -1105,11 +1189,7 @@ fn step_sim(commander: *mut Commander, w: *mut world::World, ticks: int) {
     assert(coop_cmd.plans[w_cav_n].stage_y > 25.0, "coop north-edge ScreenFlank rejects off-field bypass and uses raw_pt instead of clamping to y=10 (got stage_y=${coop_cmd.plans[w_cav_n].stage_y})")
 
     // 2. Minor 1: D5 lateral spacing honours fixed friendly `Role.Line` neighbours (both player-held and engaged).
-    let adv_doc = {
-        let mut built = base.assail
-        set built.advance_ticks = 0
-        built
-    }
+    let adv_persona = imm_adv_persona(base.assail)
     let mut g_fix = Array[content::Group].with_cap(&mut allocator, 8)
     mut g_fix.push(&mut allocator, make_group("w0", 0, base.spear, base.block, base.line_co, 100, 140.0, 40.0, 0.0, reserve = false))
     mut g_fix.push(&mut allocator, make_group("w1", 0, base.spear, base.block, base.line_co, 100, 140.0, 74.0, 0.0, reserve = false))
@@ -1120,13 +1200,13 @@ fn step_sim(commander: *mut Commander, w: *mut world::World, ticks: int) {
     mut g_fix.push(&mut allocator, make_group("e2", 1, base.spear, base.block, base.line_co, 100, 300.0, 108.0, 180.0, reserve = false))
     mut g_fix.push(&mut allocator, make_group("e3", 1, base.spear, base.block, base.line_co, 100, 300.0, 142.0, 180.0, reserve = false))
 
-    let mut f_fix = BattleFixture.spawn(&mut allocator, &base, 440.0, 260.0, some(adv_doc), some(hold_foe_doc), g_fix)
+    let mut f_fix = BattleFixture.spawn(&mut allocator, &base, 440.0, 260.0, some(adv_persona), some(hold_foe_persona), g_fix)
     set f_fix.w.formations[0].commander = 0
     set f_fix.w.formations[1].commander = 0
     orders::apply(&mut f_fix.w, orders::Order(formation = 0, aim = orders::Aim.Hold))
     orders::apply(&mut f_fix.w, orders::Order(formation = 1, aim = orders::Aim.Hold))
     let _ = apply_decisions(&mut f_fix.commander, &mut f_fix.w)
-    let min_line_sep = f_fix.commander.foot_half_w[1] + f_fix.commander.foot_half_w[2] + adv_doc.line_neighbor_gap_m
+    let min_line_sep = f_fix.commander.foot_half_w[1] + f_fix.commander.foot_half_w[2] + exec.line_neighbor_gap_m
     assert(f_fix.commander.plans[2].task == Task.AdvanceLine, "AI w2 advances alongside player-held w0..w1")
     assert(f_fix.commander.plans[2].stage_y >= f_fix.w.formations[1].y + min_line_sep - 0.1, "advancing w2 does not crowd player-held w1 (stage_y=${f_fix.commander.plans[2].stage_y} floor=${f_fix.w.formations[1].y + min_line_sep})")
     assert(f_fix.commander.plans[3].stage_y - f_fix.commander.plans[2].stage_y >= min_line_sep - 0.1, "advancing w3 preserves spacing behind clamped w2")
@@ -1137,28 +1217,29 @@ fn step_sim(commander: *mut Commander, w: *mut world::World, ticks: int) {
     mut g_mid.push(&mut allocator, make_group("w1", 0, base.spear, base.block, base.line_co, 100, 140.0, 174.0, 0.0, reserve = false))
     mut g_mid.push(&mut allocator, make_group("w2", 0, base.spear, base.block, base.line_co, 100, 140.0, 208.0, 0.0, reserve = false))
     mut g_mid.push(&mut allocator, make_group("e0", 1, base.spear, base.block, base.line_co, 100, 300.0, 174.0, 180.0, reserve = false))
-    let mut f_mid = BattleFixture.spawn(&mut allocator, &base, 440.0, 360.0, some(adv_doc), some(hold_foe_doc), g_mid)
+    let mut f_mid = BattleFixture.spawn(&mut allocator, &base, 440.0, 360.0, some(adv_persona), some(hold_foe_persona), g_mid)
     set f_mid.w.formations[1].posture = world::Posture.Engaged
     let _ = apply_decisions(&mut f_mid.commander, &mut f_mid.w)
-    let mid_sep = f_mid.commander.foot_half_w[0] + f_mid.commander.foot_half_w[1] + adv_doc.line_neighbor_gap_m
+    let mid_sep = f_mid.commander.foot_half_w[0] + f_mid.commander.foot_half_w[1] + exec.line_neighbor_gap_m
     assert(f_mid.commander.plans[0].stage_y <= f_mid.w.formations[1].y - mid_sep + 0.1, "w0 does not crowd fixed engaged middle peer w1")
     assert(f_mid.commander.plans[2].stage_y >= f_mid.w.formations[1].y + mid_sep - 0.1, "w2 does not crowd fixed engaged middle peer w1")
 
     // 3a. Minor 2: `ReserveReinforce` engage latch does NOT leak from a prior `EngageSector` task or a different `support_ally`.
+    let def_persist = base.content.ai_config.plans[int(content::PlanKind.DefensiveCounter)].task_persist_ticks
     let mut g_latch = Array[content::Group].with_cap(&mut allocator, 4)
     mut g_latch.push(&mut allocator, make_group("w-ally-a", 0, base.spear, base.block, base.line_co, 100, 200.0, 180.0, 0.0, reserve = false))
     mut g_latch.push(&mut allocator, make_group("w-res", 0, base.sword, base.block, base.line_co, 100, 140.0, 220.0, 0.0, reserve = true))
     mut g_latch.push(&mut allocator, make_group("e-foe", 1, base.spear, base.block, base.line_co, 100, 238.0, 220.0, 180.0, reserve = false))
     mut g_latch.push(&mut allocator, make_group("w-ally-b", 0, base.spear, base.block, base.line_co, 100, 200.0, 260.0, 0.0, reserve = false))
-    let mut f_latch = BattleFixture.spawn(&mut allocator, &base, 480.0, 440.0, some(base.stand), some(hold_foe_doc), g_latch)
+    let mut f_latch = BattleFixture.spawn(&mut allocator, &base, 480.0, 440.0, some(stand_hold_persona), some(hold_foe_persona), g_latch)
     kill_share(&mut f_latch.w, 0, 0.45)
     set f_latch.w.formations[0].posture         = world::Posture.Engaged
     set f_latch.commander.plans[1].committed    = true
     set f_latch.commander.plans[1].task         = Task.EngageSector
     set f_latch.commander.plans[1].target_enemy = 2
-    set f_latch.commander.plans[1].hold_ticks   = base.stand.task_persist_ticks
+    set f_latch.commander.plans[1].hold_ticks   = def_persist
     orders::apply(&mut f_latch.w, orders::Order(formation = 1, aim = orders::Aim.Engage(target = 2)))
-    set f_latch.w.tick = base.stand.decide_ticks
+    set f_latch.w.tick = exec.decide_ticks
     let _ = apply_decisions(&mut f_latch.commander, &mut f_latch.w)
     assert(f_latch.commander.plans[1].task == Task.ReserveReinforce and f_latch.commander.plans[1].support_ally == 0 and f_latch.w.formations[1].ordered and f_latch.commander.plans[1].has_stage, "committed reserve reassigned from EngageSector stages behind ally instead of leaking engage latch")
 
@@ -1168,7 +1249,7 @@ fn step_sim(commander: *mut Commander, w: *mut world::World, ticks: int) {
     set f_latch.w.formations[2].posture = world::Posture.Engaged
     set f_latch.w.formations[3].posture = world::Posture.Engaged
     orders::apply(&mut f_latch.w, orders::Order(formation = 1, aim = orders::Aim.Engage(target = 2)))
-    set f_latch.w.tick = base.stand.decide_ticks * 2
+    set f_latch.w.tick = exec.decide_ticks * 2
     let _ = apply_decisions(&mut f_latch.commander, &mut f_latch.w)
     assert(f_latch.commander.plans[1].task == Task.ReserveReinforce and f_latch.commander.plans[1].support_ally == 3 and f_latch.w.formations[1].ordered and f_latch.commander.plans[1].has_stage, "reassigned ReserveReinforce to a new support_ally stages instead of leaking prior ally's engage latch")
 
@@ -1178,7 +1259,7 @@ fn step_sim(commander: *mut Commander, w: *mut world::World, ticks: int) {
     mut g_near.push(&mut allocator, make_group("w-res", 0, base.sword, base.block, base.line_co, 100, 140.0, 220.0, 0.0, reserve = true))
     mut g_near.push(&mut allocator, make_group("e-far", 1, base.spear, base.block, base.line_co, 100, 230.0, 220.0, 180.0, reserve = false))
     mut g_near.push(&mut allocator, make_group("e-close", 1, base.spear, base.block, base.line_co, 100, 160.0, 220.0, 180.0, reserve = false))
-    let mut f_near = BattleFixture.spawn(&mut allocator, &base, 480.0, 440.0, some(base.stand), some(hold_foe_doc), g_near)
+    let mut f_near = BattleFixture.spawn(&mut allocator, &base, 480.0, 440.0, some(stand_hold_persona), some(hold_foe_persona), g_near)
     kill_share(&mut f_near.w, 0, 0.45)
     set f_near.w.formations[0].posture         = world::Posture.Engaged
     set f_near.w.formations[0].focus_enemy     = 2
@@ -1194,30 +1275,31 @@ fn step_sim(commander: *mut Commander, w: *mut world::World, ticks: int) {
     mut g_urg.push(&mut allocator, make_group("w-line", 0, base.spear, base.block, base.line_co, 100, 180.0, 220.0, 0.0, reserve = false))
     mut g_urg.push(&mut allocator, make_group("e1", 1, base.spear, base.block, base.line_co, 100, 193.0, 220.0, 180.0, reserve = false))
     mut g_urg.push(&mut allocator, make_group("e2", 1, base.spear, base.block, base.line_co, 100, 180.0, 195.0, 90.0, reserve = false))
-    let mut f_urg = BattleFixture.spawn(&mut allocator, &base, 480.0, 440.0, some(adv_doc), some(hold_foe_doc), g_urg)
+    let mut f_urg = BattleFixture.spawn(&mut allocator, &base, 480.0, 440.0, some(adv_persona), some(hold_foe_persona), g_urg)
     set f_urg.commander.plans[0].task         = Task.EngageSector
     set f_urg.commander.plans[0].target_enemy = 1
     set f_urg.commander.plans[0].hold_ticks   = 0
     orders::apply(&mut f_urg.w, orders::Order(formation = 0, aim = orders::Aim.Engage(target = 1)))
     // Place e2 slightly closer than e1 (~11 m vs ~12 m), both within self_defense_m=14 m but diff < waypoint_reissue_m=5 m.
     relocate_formation(&mut f_urg.w, 2, 192.0, 220.0, math32::deg_to_rad(180.0))
-    set f_urg.w.tick = adv_doc.decide_ticks
+    set f_urg.w.tick = exec.decide_ticks
     let _ = apply_decisions(&mut f_urg.commander, &mut f_urg.w)
     assert(f_urg.commander.plans[0].target_enemy == 1, "nearly equidistant enemies inside self_defense_m do not oscillate")
     // Now bring e2 inside margin (`~4 m + 5 m < ~12 m`): immediately switches to e2!
     relocate_formation(&mut f_urg.w, 2, 185.0, 220.0, math32::deg_to_rad(180.0))
-    set f_urg.w.tick = adv_doc.decide_ticks * 2
+    set f_urg.w.tick = exec.decide_ticks * 2
     let _ = apply_decisions(&mut f_urg.commander, &mut f_urg.w)
     assert(f_urg.commander.plans[0].target_enemy == 2, "strictly closer enemy by > waypoint_reissue_m inside self_defense_m immediately retargets")
 
     // 5. Minor 4: Time-based lagging-stall threshold (independent of short `decide_ticks`) AND sticky exclusion across
     //    `AdvanceLine -> EngageSector -> AdvanceLine` recovery until `stall_progress_m` is actually covered.
-    let fast_cad_doc = {
-        let mut built = adv_doc
-        set built.decide_ticks        = 15
-        set built.stall_timeout_ticks = 240
-        set built.task_persist_ticks  = 30
-        built
+    let fast_cad_cfg = {
+        let mut cfg = clone_ai_config(&mut allocator, &base.content.ai_config)
+        set cfg.execution.decide_ticks                                         = 15
+        set cfg.execution.stall_timeout_ticks                                  = 240
+        set cfg.plans[int(content::PlanKind.DirectAssault)].task_persist_ticks = 30
+        set cfg.plans[int(content::PlanKind.DirectAssault)].sync_pace          = true
+        cfg
     }
     let mut g_lag = Array[content::Group].with_cap(&mut allocator, 6)
     mut g_lag.push(&mut allocator, make_group("w0", 0, base.spear, base.block, base.line_co, 60, 100.0, 110.0, 0.0, reserve = false))
@@ -1226,7 +1308,7 @@ fn step_sim(commander: *mut Commander, w: *mut world::World, ticks: int) {
     mut g_lag.push(&mut allocator, make_group("e0", 1, base.spear, base.block, base.line_co, 60, 320.0, 110.0, 180.0, reserve = false))
     mut g_lag.push(&mut allocator, make_group("e1", 1, base.spear, base.block, base.line_co, 60, 320.0, 180.0, 180.0, reserve = false))
     mut g_lag.push(&mut allocator, make_group("e2", 1, base.spear, base.block, base.line_co, 60, 320.0, 250.0, 180.0, reserve = false))
-    let mut f_lag = BattleFixture.spawn(&mut allocator, &base, 480.0, 360.0, some(fast_cad_doc), some(hold_foe_doc), g_lag)
+    let mut f_lag = BattleFixture.spawn_cfg(&mut allocator, &base, 480.0, 360.0, fast_cad_cfg, some(adv_persona), some(hold_foe_persona), g_lag)
     let _ = apply_decisions(&mut f_lag.commander, &mut f_lag.w)
     assert(f_lag.w.formations[1].held and f_lag.w.formations[2].held, "w1/w2 pause initially to dress on w0 (9 m > line_sync_lead_m=6 m)")
     // After 2 decisions (30 ticks < lag_stall_ticks=120), w0 must NOT be dropped under short 0.5 s cadence!
@@ -1265,23 +1347,23 @@ fn step_sim(commander: *mut Commander, w: *mut world::World, ticks: int) {
     assert(f_lag.commander.plans[0].stall_ticks == 0 and f_lag.w.formations[1].held, "covering stall_progress_m clears exclusion and restores line dressing")
 
     // 6. Minor 5: `line_sync_horizon_m` controls the advance step directly (no hardcoded 16 m floor).
-    let doc_h12 = {
-        let mut built = adv_doc
-        set built.line_sync_horizon_m = 12.0
-        built
+    let cfg_h12 = {
+        let mut cfg = clone_ai_config(&mut allocator, &base.content.ai_config)
+        set cfg.execution.line_sync_horizon_m = 12.0
+        cfg
     }
-    let doc_h24 = {
-        let mut built = adv_doc
-        set built.line_sync_horizon_m = 24.0
-        built
+    let cfg_h24 = {
+        let mut cfg = clone_ai_config(&mut allocator, &base.content.ai_config)
+        set cfg.execution.line_sync_horizon_m = 24.0
+        cfg
     }
     let mut g_hor = Array[content::Group].with_cap(&mut allocator, 4)
     mut g_hor.push(&mut allocator, make_group("w0", 0, base.spear, base.block, base.line_co, 60, 100.0, 140.0, 0.0, reserve = false))
     mut g_hor.push(&mut allocator, make_group("w1", 0, base.spear, base.block, base.line_co, 60, 100.0, 220.0, 0.0, reserve = false))
     mut g_hor.push(&mut allocator, make_group("e0", 1, base.spear, base.block, base.line_co, 60, 320.0, 140.0, 180.0, reserve = false))
     mut g_hor.push(&mut allocator, make_group("e1", 1, base.spear, base.block, base.line_co, 60, 320.0, 220.0, 180.0, reserve = false))
-    let mut f_h12 = BattleFixture.spawn(&mut allocator, &base, 480.0, 360.0, some(doc_h12), some(hold_foe_doc), clone(&mut allocator, g_hor))
-    let mut f_h24 = BattleFixture.spawn(&mut allocator, &base, 480.0, 360.0, some(doc_h24), some(hold_foe_doc), g_hor)
+    let mut f_h12 = BattleFixture.spawn_cfg(&mut allocator, &base, 480.0, 360.0, cfg_h12, some(adv_persona), some(hold_foe_persona), clone(&mut allocator, g_hor))
+    let mut f_h24 = BattleFixture.spawn_cfg(&mut allocator, &base, 480.0, 360.0, cfg_h24, some(adv_persona), some(hold_foe_persona), g_hor)
     let _ = apply_decisions(&mut f_h12.commander, &mut f_h12.w)
     let _ = apply_decisions(&mut f_h24.commander, &mut f_h24.w)
     assert(abs(f_h12.commander.plans[0].stage_x - 112.0) < 0.25, "line_sync_horizon_m=12 places waypoint at 112 m (no 16 m floor)")
@@ -1289,31 +1371,27 @@ fn step_sim(commander: *mut Commander, w: *mut world::World, ticks: int) {
 
     // 7. Prior M4: Full 6 m flank re-validation hysteresis band (`flank_plan_slack_m=3 + flank_reval_relax_m=3`) AND
     //    stall carry-over across B4 invalidation + D4 re-plan (even when leg changes `PassWing -> ClearWing`).
-    let imm_envelop = {
-        let mut built = base.envelop
-        set built.advance_ticks = 0
-        built
-    }
+    let imm_envelop = imm_adv_persona(base.envelop)
     let mut g_band = Array[content::Group].with_cap(&mut allocator, 5)
     mut g_band.push(&mut allocator, make_group("w-line", 0, base.spear, base.block, base.line_co, 80, 160.0, 220.0, 0.0, reserve = false))
     mut g_band.push(&mut allocator, make_group("w-cav", 0, base.horse, base.wing, base.cav_co, 60, 90.0, 180.0, 0.0, reserve = false))
     mut g_band.push(&mut allocator, make_group("e-mid", 1, base.spear, base.block, base.line_co, 80, 250.0, 220.0, 180.0, reserve = false))
     mut g_band.push(&mut allocator, make_group("e-end", 1, base.spear, base.block, base.line_co, 80, 330.0, 220.0, 180.0, reserve = false))
     mut g_band.push(&mut allocator, make_group("e-wall", 1, base.spear, base.block, base.line_co, 80, 350.0, 220.0, 180.0, reserve = false))
-    let mut f_band = BattleFixture.spawn(&mut allocator, &base, 480.0, 440.0, some(imm_envelop), some(hold_foe_doc), g_band)
+    let mut f_band = BattleFixture.spawn(&mut allocator, &base, 480.0, 440.0, some(imm_envelop), some(hold_foe_persona), g_band)
     let _ = apply_decisions(&mut f_band.commander, &mut f_band.w)
     assert(f_band.commander.plans[1].task == Task.FlankStage and f_band.commander.plans[1].leg == FlankLeg.ClearWing, "M4 band fixture starts on ClearWing")
     let band_cx = f_band.commander.plans[1].stage_x
     let band_cy = f_band.commander.plans[1].stage_y
     relocate_formation(&mut f_band.w, 1, band_cx, band_cy, 0.0)
-    set f_band.w.tick = imm_envelop.decide_ticks
+    set f_band.w.tick = exec.decide_ticks
     let _ = apply_decisions(&mut f_band.commander, &mut f_band.w)
     assert(f_band.commander.plans[1].task == Task.FlankStage and f_band.commander.plans[1].leg == FlankLeg.PassWing, "M4 band fixture transitions to PassWing")
     let kept_pass_y = f_band.commander.plans[1].stage_y
     // Shift non-target obstacle `e-mid` 5.5 m north toward the corridor (inside the 6.0 m hysteresis band, past old 5 m!):
     // PassWing stays valid with the same stage_y!
     relocate_formation(&mut f_band.w, 2, 250.0, 214.5, math32::deg_to_rad(180.0))
-    set f_band.w.tick = imm_envelop.decide_ticks * 2
+    set f_band.w.tick = exec.decide_ticks * 2
     let _ = apply_decisions(&mut f_band.commander, &mut f_band.w)
     assert(f_band.commander.plans[1].task == Task.FlankStage and f_band.commander.plans[1].leg == FlankLeg.PassWing and abs(f_band.commander.plans[1].stage_y - kept_pass_y) < 0.1, "5.5 m obstacle drift stays inside the 6 m flank re-validation band")
     // Now block the north PassWing segment directly (`e-mid` at `kept_pass_y`) and pinch the north map edge (`e-wall`
@@ -1321,23 +1399,23 @@ fn step_sim(commander: *mut Commander, w: *mut world::World, ticks: int) {
     // leg change (`PassWing -> ClearWing`), then hit timeout on the next invalidation!
     relocate_formation(&mut f_band.w, 2, 250.0, kept_pass_y, math32::deg_to_rad(180.0))
     relocate_formation(&mut f_band.w, 4, 250.0, 45.0, math32::deg_to_rad(180.0))
-    set f_band.commander.plans[1].stall_ticks  = imm_envelop.stall_timeout_ticks - imm_envelop.decide_ticks * 2
+    set f_band.commander.plans[1].stall_ticks  = exec.stall_timeout_ticks - exec.decide_ticks * 2
     set f_band.commander.plans[1].has_progress = true
     set f_band.commander.plans[1].progress_x   = f_band.w.formations[1].x
     set f_band.commander.plans[1].progress_y   = f_band.w.formations[1].y
     let saved_prog_x                           = f_band.commander.plans[1].progress_x
     let saved_prog_y                           = f_band.commander.plans[1].progress_y
-    set f_band.w.tick                          = imm_envelop.decide_ticks * 3
+    set f_band.w.tick                          = exec.decide_ticks * 3
     let _ = apply_decisions(&mut f_band.commander, &mut f_band.w)
     assert(f_band.commander.plans[1].task == Task.FlankStage and f_band.commander.plans[1].leg == FlankLeg.ClearWing and f_band.commander.plans[1].wing == 1, "blocked north PassWing reroutes to south ClearWing")
-    assert(f_band.commander.plans[1].stall_ticks == imm_envelop.stall_timeout_ticks - imm_envelop.decide_ticks, "stall_ticks carries over across B4 invalidation and D4 leg change")
+    assert(f_band.commander.plans[1].stall_ticks == exec.stall_timeout_ticks - exec.decide_ticks, "stall_ticks carries over across B4 invalidation and D4 leg change")
     assert(f_band.commander.plans[1].has_progress and abs(f_band.commander.plans[1].progress_x - saved_prog_x) < 0.01 and abs(f_band.commander.plans[1].progress_y - saved_prog_y) < 0.01, "flank progress anchor carries over alongside stall_ticks across reroute")
     // Block south too (`e-mid` on south ClearWing segment and `e-wall` pinching south edge) so carried stall_ticks
     // reaches stall_timeout_ticks -> falls back to EngageSector!
     let south_sy = f_band.commander.plans[1].stage_y
     relocate_formation(&mut f_band.w, 2, f_band.w.formations[1].x, south_sy, math32::deg_to_rad(180.0))
     relocate_formation(&mut f_band.w, 4, 250.0, 395.0, math32::deg_to_rad(180.0))
-    set f_band.w.tick = imm_envelop.decide_ticks * 4
+    set f_band.w.tick = exec.decide_ticks * 4
     let _ = apply_decisions(&mut f_band.commander, &mut f_band.w)
     assert(f_band.commander.plans[1].task == Task.EngageSector, "carried flank stall_ticks trips stall_timeout_ticks and falls back to EngageSector")
 
@@ -1349,7 +1427,7 @@ fn step_sim(commander: *mut Commander, w: *mut world::World, ticks: int) {
     mut g_rear.push(&mut allocator, make_group("e-cav", 1, base.horse, base.wing, base.cav_co, 60, 140.0, 175.0, 180.0, reserve = false))
     mut g_rear.push(&mut allocator, make_group("e-line", 1, base.spear, base.block, base.line_co, 100, 380.0, 220.0, 180.0, reserve = false))
 
-    let mut f_rear         = BattleFixture.spawn(&mut allocator, &base, 480.0, 440.0, some(screen_doc), some(hold_foe_doc), g_rear)
+    let mut f_rear         = BattleFixture.spawn_cfg(&mut allocator, &base, 480.0, 440.0, screen_cfg, some(stand_hold_persona), some(hold_foe_persona), g_rear)
     let mut rear_saw_s1    = false
     let mut rear_saw_latch = false
     let mut rear_saw_final = false
@@ -1383,4 +1461,316 @@ fn step_sim(commander: *mut Commander, w: *mut world::World, ticks: int) {
         }
     }
     assert(rear_saw_s1 and rear_saw_latch and rear_saw_final and f_rear.w.formations[1].held, "rear screener completes ClearWing -> latched PassWing rear bypass -> raw_pt hold without flip-flop")
+}
+
+// End-to-end Layer 4 + Layer 3 integration tests for army composition awareness, persona differentiation, and
+// narrow-field flank feasibility.
+#alloc fn test_army_commander_composition_and_persona_matrices_end_to_end() {
+    let mut arena     = #alloc mem::Arena.create(512 * mem::MB)
+    let mut allocator = mut arena.allocator()
+    let base     = BaseAssets.load(&mut allocator)
+    let hold_foe = {
+        let mut built = base.stand
+        set built.advance_strength_ratio = 10.0
+        set built.release_strength_ratio = 10.0
+        set built.screen_range_mult      = 0.0
+        built
+    }
+
+    // 1. Composition matrix: same adaptive persona (`calculating_marshal`) chooses all 3 operational plans from army makeup.
+    // 1a. Cavalry wings + spearman anvil -> `Envelopment` (`WingMode.Both`, opposite flank wings staged).
+    let mut g_env = Array[content::Group].with_cap(&mut allocator, 9)
+    mut g_env.push(&mut allocator, make_group("w-sp-n", 0, base.spear, base.block, base.line_co, 100, 150.0, 180.0, 0.0, reserve = false))
+    mut g_env.push(&mut allocator, make_group("w-sp-s", 0, base.spear, base.block, base.line_co, 100, 150.0, 260.0, 0.0, reserve = false))
+    mut g_env.push(&mut allocator, make_group("w-cav-n", 0, base.horse, base.wing, base.cav_co, 60, 100.0, 150.0, 0.0, reserve = false))
+    mut g_env.push(&mut allocator, make_group("w-cav-s", 0, base.horse, base.wing, base.cav_co, 60, 100.0, 290.0, 0.0, reserve = false))
+    mut g_env.push(&mut allocator, make_group("w-res", 0, base.sword, base.block, base.line_co, 60, 90.0, 220.0, 0.0, reserve = true))
+    mut g_env.push(&mut allocator, make_group("e-sp-n", 1, base.spear, base.block, base.line_co, 100, 330.0, 180.0, 180.0, reserve = false))
+    mut g_env.push(&mut allocator, make_group("e-sp-s", 1, base.spear, base.block, base.line_co, 100, 330.0, 260.0, 180.0, reserve = false))
+    mut g_env.push(&mut allocator, make_group("e-sw-n", 1, base.sword, base.block, base.line_co, 120, 370.0, 190.0, 180.0, reserve = false))
+    mut g_env.push(&mut allocator, make_group("e-sw-s", 1, base.sword, base.block, base.line_co, 120, 370.0, 250.0, 180.0, reserve = false))
+    let f_env = {
+        let mut built = BattleFixture.spawn(&mut allocator, &base, 480.0, 440.0, some(base.marshal), some(hold_foe), g_env)
+        let _ = apply_decisions(&mut built.commander, &mut built.w)
+        built
+    }
+    assert(f_env.commander.side_plans[0].active and f_env.commander.side_plans[0].plan == content::PlanKind.Envelopment, "marshal chooses Envelopment with dual cavalry wings + spear anvil")
+    assert(f_env.commander.side_plans[0].wing_mode == ai_plan::WingMode.Both, "dual open corridors activate WingMode.Both")
+    assert(f_env.commander.plans[2].task == Task.FlankStage and f_env.commander.plans[3].task == Task.FlankStage, "both cavalry wings stage flank routes under Envelopment")
+    assert(f_env.commander.plans[2].wing == -f_env.commander.plans[3].wing, "cavalry wings split onto opposite wings")
+    assert(f_env.commander.assignments[2] == ai_plan::Assignment.FlankWing and f_env.commander.assignments[3] == ai_plan::Assignment.FlankWing, "flanking cavalry records FlankWing assignment")
+    assert(f_env.commander.assignments[4] == ai_plan::Assignment.Reserve, "uncommitted reserve records Reserve assignment")
+
+    // 1b. Heavy shock swordsman majority (no cavalry) -> `DirectAssault` (`WingMode.None`, unsynchronized `AdvanceLine`).
+    let mut g_ass = Array[content::Group].with_cap(&mut allocator, 7)
+    mut g_ass.push(&mut allocator, make_group("w-sw-0", 0, base.sword, base.block, base.line_co, 120, 150.0, 150.0, 0.0, reserve = false))
+    mut g_ass.push(&mut allocator, make_group("w-sw-1", 0, base.sword, base.block, base.line_co, 120, 165.0, 220.0, 0.0, reserve = false))
+    mut g_ass.push(&mut allocator, make_group("w-sw-2", 0, base.sword, base.block, base.line_co, 120, 150.0, 290.0, 0.0, reserve = false))
+    mut g_ass.push(&mut allocator, make_group("w-res", 0, base.sword, base.block, base.line_co, 80, 90.0, 220.0, 0.0, reserve = true))
+    mut g_ass.push(&mut allocator, make_group("e-sp-0", 1, base.spear, base.block, base.line_co, 100, 330.0, 150.0, 180.0, reserve = false))
+    mut g_ass.push(&mut allocator, make_group("e-sp-1", 1, base.spear, base.block, base.line_co, 100, 330.0, 220.0, 180.0, reserve = false))
+    mut g_ass.push(&mut allocator, make_group("e-sp-2", 1, base.spear, base.block, base.line_co, 100, 330.0, 290.0, 180.0, reserve = false))
+    let mut f_ass = BattleFixture.spawn(&mut allocator, &base, 480.0, 440.0, some(base.marshal), some(hold_foe), g_ass)
+    let _ = apply_decisions(&mut f_ass.commander, &mut f_ass.w)
+    assert(f_ass.commander.side_plans[0].plan == content::PlanKind.DirectAssault and f_ass.commander.side_plans[0].wing_mode == ai_plan::WingMode.None, "marshal chooses DirectAssault for superior shock infantry without cavalry")
+    // Superior strength ratio (> 1.15) enters Clash immediately; leading w-sw-1 advances without pausing (`sync_pace=false`).
+    assert(f_ass.commander.side_plans[0].phase != ai_plan::BattlePhase.Opening, "superior shock force transitions past Opening")
+    assert(f_ass.commander.plans[1].task == Task.AdvanceLine and not f_ass.w.formations[1].held, "DirectAssault leading shock block advances without pace-waiting Hold")
+    assert(f_ass.commander.assignments[0] == ai_plan::Assignment.FrontLine and f_ass.commander.assignments[1] == ai_plan::Assignment.FrontLine, "line infantry records FrontLine assignment")
+
+    // 1c. Outnumbered spearman anvil (no cavalry) -> `DefensiveCounter` (`WingMode.None`, `HoldLine` + `ReserveHold`).
+    let mut g_def = Array[content::Group].with_cap(&mut allocator, 7)
+    mut g_def.push(&mut allocator, make_group("w-sp-0", 0, base.spear, base.block, base.line_co, 80, 150.0, 180.0, 0.0, reserve = false))
+    mut g_def.push(&mut allocator, make_group("w-sp-1", 0, base.spear, base.block, base.line_co, 80, 150.0, 260.0, 0.0, reserve = false))
+    mut g_def.push(&mut allocator, make_group("w-res", 0, base.spear, base.block, base.line_co, 60, 95.0, 220.0, 0.0, reserve = true))
+    mut g_def.push(&mut allocator, make_group("e-sw-0", 1, base.sword, base.block, base.line_co, 120, 330.0, 150.0, 180.0, reserve = false))
+    mut g_def.push(&mut allocator, make_group("e-sw-1", 1, base.sword, base.block, base.line_co, 120, 330.0, 220.0, 180.0, reserve = false))
+    mut g_def.push(&mut allocator, make_group("e-sw-2", 1, base.sword, base.block, base.line_co, 120, 330.0, 290.0, 180.0, reserve = false))
+    mut g_def.push(&mut allocator, make_group("e-cav", 1, base.horse, base.wing, base.cav_co, 80, 380.0, 150.0, 180.0, reserve = false))
+    let mut f_def = BattleFixture.spawn(&mut allocator, &base, 480.0, 440.0, some(base.marshal), some(hold_foe), g_def)
+    let _ = apply_decisions(&mut f_def.commander, &mut f_def.w)
+    assert(f_def.commander.side_plans[0].plan == content::PlanKind.DefensiveCounter and f_def.commander.side_plans[0].wing_mode == ai_plan::WingMode.None, "marshal chooses DefensiveCounter when outnumbered with spear anvil")
+    assert(f_def.commander.plans[0].task == Task.HoldLine and f_def.commander.plans[1].task == Task.HoldLine and f_def.commander.plans[2].task == Task.ReserveHold, "DefensiveCounter holds front line and reserve")
+
+    // 2. Persona matrix: 3 distinct adaptive personas on the SAME balanced combined-arms army choose 3 distinct plans.
+    let mut g_bal = Array[content::Group].with_cap(&mut allocator, 10)
+    mut g_bal.push(&mut allocator, make_group("w-sp-0", 0, base.spear, base.block, base.line_co, 100, 150.0, 150.0, 0.0, reserve = false))
+    mut g_bal.push(&mut allocator, make_group("w-sw-0", 0, base.sword, base.block, base.line_co, 80, 150.0, 197.0, 0.0, reserve = false))
+    mut g_bal.push(&mut allocator, make_group("w-sw-1", 0, base.sword, base.block, base.line_co, 80, 150.0, 243.0, 0.0, reserve = false))
+    mut g_bal.push(&mut allocator, make_group("w-sp-1", 0, base.spear, base.block, base.line_co, 100, 150.0, 290.0, 0.0, reserve = false))
+    mut g_bal.push(&mut allocator, make_group("w-cav", 0, base.horse, base.wing, base.cav_co, 65, 100.0, 150.0, 0.0, reserve = false))
+    mut g_bal.push(&mut allocator, make_group("e-sp-0", 1, base.spear, base.block, base.line_co, 100, 330.0, 150.0, 180.0, reserve = false))
+    mut g_bal.push(&mut allocator, make_group("e-sw-0", 1, base.sword, base.block, base.line_co, 80, 330.0, 197.0, 180.0, reserve = false))
+    mut g_bal.push(&mut allocator, make_group("e-sw-1", 1, base.sword, base.block, base.line_co, 80, 330.0, 243.0, 180.0, reserve = false))
+    mut g_bal.push(&mut allocator, make_group("e-sp-1", 1, base.spear, base.block, base.line_co, 100, 330.0, 290.0, 180.0, reserve = false))
+    mut g_bal.push(&mut allocator, make_group("e-cav", 1, base.horse, base.wing, base.cav_co, 65, 380.0, 290.0, 180.0, reserve = false))
+
+    let mut f_caut = BattleFixture.spawn(&mut allocator, &base, 480.0, 440.0, some(base.cautious), some(hold_foe), clone(&mut allocator, g_bal))
+    let mut f_mars = BattleFixture.spawn(&mut allocator, &base, 480.0, 440.0, some(base.marshal), some(hold_foe), clone(&mut allocator, g_bal))
+    let mut f_warl = BattleFixture.spawn(&mut allocator, &base, 480.0, 440.0, some(base.warlord), some(hold_foe), g_bal)
+    let _ = apply_decisions(&mut f_caut.commander, &mut f_caut.w)
+    let _ = apply_decisions(&mut f_mars.commander, &mut f_mars.w)
+    let _ = apply_decisions(&mut f_warl.commander, &mut f_warl.w)
+    assert(f_caut.commander.side_plans[0].plan == content::PlanKind.DefensiveCounter and f_caut.commander.plans[0].task == Task.HoldLine, "cautious_castellan picks DefensiveCounter on balanced combined-arms army")
+    assert(f_mars.commander.side_plans[0].plan == content::PlanKind.Envelopment and f_mars.commander.plans[4].task == Task.FlankStage, "calculating_marshal picks Envelopment and stages cavalry on balanced army")
+    assert(f_warl.commander.side_plans[0].plan == content::PlanKind.DirectAssault and f_warl.commander.side_plans[0].wing_mode == ai_plan::WingMode.None, "audacious_warlord picks DirectAssault on the same balanced army")
+    assert(f_warl.commander.side_plans[0].phase == ai_plan::BattlePhase.Clash and f_warl.commander.plans[0].task == Task.AdvanceLine, "audacious_warlord enters Clash immediately (strength_ratio 1.0 >= 0.85) and advances")
+
+    // 3. Narrow field feasibility: cavalry exists, but lines fill the field edges leaving zero viable corridors ->
+    //    `Envelopment` is rejected as infeasible and zero off-field `FlankStage` orders are emitted.
+    let mut g_nar = Array[content::Group].with_cap(&mut allocator, 5)
+    mut g_nar.push(&mut allocator, make_group("w-sp-n", 0, base.spear, base.block, base.line_co, 100, 90.0, 26.0, 0.0, reserve = false))
+    mut g_nar.push(&mut allocator, make_group("w-sp-s", 0, base.spear, base.block, base.line_co, 100, 90.0, 74.0, 0.0, reserve = false))
+    mut g_nar.push(&mut allocator, make_group("w-cav", 0, base.horse, base.wing, base.cav_co, 60, 50.0, 50.0, 0.0, reserve = false))
+    mut g_nar.push(&mut allocator, make_group("e-sp-n", 1, base.spear, base.block, base.line_co, 100, 180.0, 26.0, 180.0, reserve = false))
+    mut g_nar.push(&mut allocator, make_group("e-sp-s", 1, base.spear, base.block, base.line_co, 100, 180.0, 74.0, 180.0, reserve = false))
+    let mut f_nar = BattleFixture.spawn(&mut allocator, &base, 260.0, 100.0, some(base.marshal), some(hold_foe), g_nar)
+    let _ = apply_decisions(&mut f_nar.commander, &mut f_nar.w)
+    assert(f_nar.commander.side_plans[0].plan != content::PlanKind.Envelopment and f_nar.commander.side_plans[0].wing_mode == ai_plan::WingMode.None, "narrow field blocks Envelopment when no off-edge flank corridor fits")
+    assert(f_nar.commander.plans[2].task != Task.FlankStage, "no off-field FlankStage emitted on narrow field")
+}
+
+// End-to-end tests for hard infeasibility degradation (bypassing lock timer & pivot budget), soft pivot hysteresis,
+// and Hammer & Anvil poised staging releasing on save-safe held fighting line physical contact.
+#alloc fn test_army_commander_hard_degradation_soft_pivot_and_hammer_anvil() {
+    let mut arena     = #alloc mem::Arena.create(512 * mem::MB)
+    let mut allocator = mut arena.allocator()
+    let base     = BaseAssets.load(&mut allocator)
+    let exec     = base.content.ai_config.execution
+    let hold_foe = {
+        let mut built = base.stand
+        set built.advance_strength_ratio = 10.0
+        set built.release_strength_ratio = 10.0
+        set built.screen_range_mult      = 0.0
+        built
+    }
+
+    // 1. Hard degradation: wiping out cavalry degrades `Envelopment` at the next review tick EVEN when
+    //    `plan_age_ticks < min_plan_hold_ticks` AND `pivots == max_pivots`, without incrementing `pivots`.
+    let mut g_deg = Array[content::Group].with_cap(&mut allocator, 7)
+    mut g_deg.push(&mut allocator, make_group("w-sp-n", 0, base.spear, base.block, base.line_co, 100, 150.0, 180.0, 0.0, reserve = false))
+    mut g_deg.push(&mut allocator, make_group("w-sp-s", 0, base.spear, base.block, base.line_co, 100, 150.0, 260.0, 0.0, reserve = false))
+    mut g_deg.push(&mut allocator, make_group("w-cav-n", 0, base.horse, base.wing, base.cav_co, 60, 100.0, 150.0, 0.0, reserve = false))
+    mut g_deg.push(&mut allocator, make_group("w-cav-s", 0, base.horse, base.wing, base.cav_co, 60, 100.0, 290.0, 0.0, reserve = false))
+    mut g_deg.push(&mut allocator, make_group("e-sp-n", 1, base.spear, base.block, base.line_co, 100, 330.0, 180.0, 180.0, reserve = false))
+    mut g_deg.push(&mut allocator, make_group("e-sp-s", 1, base.spear, base.block, base.line_co, 100, 330.0, 260.0, 180.0, reserve = false))
+    mut g_deg.push(&mut allocator, make_group("e-sw", 1, base.sword, base.block, base.line_co, 100, 370.0, 220.0, 180.0, reserve = false))
+    let mut f_deg = BattleFixture.spawn(&mut allocator, &base, 480.0, 440.0, some(base.marshal), some(hold_foe), g_deg)
+    let _ = apply_decisions(&mut f_deg.commander, &mut f_deg.w)
+    assert(f_deg.commander.side_plans[0].plan == content::PlanKind.Envelopment and f_deg.commander.side_plans[0].wing_mode == ai_plan::WingMode.Both, "fixture starts in dual-wing Envelopment")
+    set f_deg.commander.side_plans[0].plan_age_ticks = 0
+    set f_deg.commander.side_plans[0].pivots         = base.marshal.max_pivots
+    kill_share(&mut f_deg.w, 2, 1.0)
+    kill_share(&mut f_deg.w, 3, 1.0)
+    set f_deg.w.tick = base.marshal.review_ticks
+    let _ = apply_decisions(&mut f_deg.commander, &mut f_deg.w)
+    assert(f_deg.commander.side_plans[0].plan != content::PlanKind.Envelopment and f_deg.commander.side_plans[0].wing_mode == ai_plan::WingMode.None, "losing all cavalry hard-degrades Envelopment even under lock timer and exhausted pivot budget")
+    assert(f_deg.commander.side_plans[0].pivots == base.marshal.max_pivots and f_deg.commander.side_plans[0].plan_age_ticks == 0, "hard degradation resets plan_age_ticks without consuming pivot budget")
+
+    // 2. Soft pivot hysteresis: stays locked while `plan_age_ticks < min_plan_hold_ticks`, then pivots once hold expires.
+    // Side 0 strength vs side 1 sits in `[advance_strength_ratio, release_strength_ratio)` (`~1.21`) so it starts in
+    // `BattlePhase.Clash` (not `Release`) and pivots `DirectAssault -> DefensiveCounter` cleanly into `HoldLine`.
+    let mut g_piv = Array[content::Group].with_cap(&mut allocator, 6)
+    mut g_piv.push(&mut allocator, make_group("w-sw-0", 0, base.sword, base.block, base.line_co, 120, 150.0, 160.0, 0.0, reserve = false))
+    mut g_piv.push(&mut allocator, make_group("w-sw-1", 0, base.sword, base.block, base.line_co, 120, 150.0, 220.0, 0.0, reserve = false))
+    mut g_piv.push(&mut allocator, make_group("w-sp-0", 0, base.spear, base.block, base.line_co, 100, 150.0, 280.0, 0.0, reserve = false))
+    mut g_piv.push(&mut allocator, make_group("e-sp-0", 1, base.spear, base.block, base.line_co, 110, 330.0, 160.0, 180.0, reserve = false))
+    mut g_piv.push(&mut allocator, make_group("e-sw-1", 1, base.sword, base.block, base.line_co, 120, 330.0, 220.0, 180.0, reserve = false))
+    mut g_piv.push(&mut allocator, make_group("e-sp-2", 1, base.spear, base.block, base.line_co, 110, 330.0, 280.0, 180.0, reserve = false))
+    let mut f_piv = BattleFixture.spawn(&mut allocator, &base, 480.0, 440.0, some(base.marshal), some(hold_foe), g_piv)
+    let _ = apply_decisions(&mut f_piv.commander, &mut f_piv.w)
+    assert(f_piv.commander.side_plans[0].plan == content::PlanKind.DirectAssault and f_piv.commander.side_plans[0].pivots == 0, "shock-heavy side starts in DirectAssault")
+    // Destroy both friendly shock blocks so only the outnumbered spearman anvil remains (`DefensiveCounter` strongly favored).
+    kill_share(&mut f_piv.w, 0, 1.0)
+    kill_share(&mut f_piv.w, 1, 1.0)
+    // First review (`review_ticks = 240 < min_plan_hold_ticks = 480`): soft pivot MUST be held back.
+    set f_piv.commander.side_plans[0].plan_age_ticks = base.marshal.review_ticks - exec.decide_ticks
+    set f_piv.w.tick = base.marshal.review_ticks
+    let _ = apply_decisions(&mut f_piv.commander, &mut f_piv.w)
+    assert(f_piv.commander.side_plans[0].plan == content::PlanKind.DirectAssault and f_piv.commander.side_plans[0].pivots == 0, "soft pivot blocked while plan_age_ticks < min_plan_hold_ticks")
+    // Second review (`plan_age_ticks >= min_plan_hold_ticks`): soft pivot fires and clears incompatible advance task.
+    set f_piv.commander.side_plans[0].plan_age_ticks = base.marshal.min_plan_hold_ticks
+    set f_piv.w.tick = base.marshal.review_ticks * 2
+    let _ = apply_decisions(&mut f_piv.commander, &mut f_piv.w)
+    assert(f_piv.commander.side_plans[0].plan == content::PlanKind.DefensiveCounter and f_piv.commander.side_plans[0].pivots == 1 and f_piv.commander.side_plans[0].plan_age_ticks == 0, "soft pivot fires cleanly once min_plan_hold_ticks elapses")
+    assert(f_piv.commander.plans[2].task == Task.HoldLine, "plan transition reconciles spear block from AdvanceLine into HoldLine")
+
+    // 3. Hammer & Anvil poised staging + save-safe held fighting line physical contact release.
+    let mut g_ha = Array[content::Group].with_cap(&mut allocator, 6)
+    mut g_ha.push(&mut allocator, make_group("w-sp-0", 0, base.spear, base.block, base.line_co, 100, 160.0, 185.0, 0.0, reserve = false))
+    mut g_ha.push(&mut allocator, make_group("w-sp-1", 0, base.spear, base.block, base.line_co, 100, 160.0, 255.0, 0.0, reserve = false))
+    mut g_ha.push(&mut allocator, make_group("w-cav", 0, base.horse, base.wing, base.cav_co, 80, 96.0, 150.0, 0.0, reserve = false))
+    mut g_ha.push(&mut allocator, make_group("e-sp-0", 1, base.spear, base.block, base.line_co, 100, 320.0, 185.0, 180.0, reserve = false))
+    mut g_ha.push(&mut allocator, make_group("e-sp-1", 1, base.spear, base.block, base.line_co, 100, 320.0, 255.0, 180.0, reserve = false))
+    mut g_ha.push(&mut allocator, make_group("e-sw-r", 1, base.sword, base.block, base.line_co, 120, 360.0, 220.0, 180.0, reserve = false))
+    let mut f_ha = BattleFixture.spawn(&mut allocator, &base, 480.0, 440.0, some(base.marshal), some(hold_foe), g_ha)
+    let _ = apply_decisions(&mut f_ha.commander, &mut f_ha.w)
+    assert(f_ha.commander.side_plans[0].plan == content::PlanKind.Envelopment and f_ha.commander.plans[2].task == Task.FlankStage, "Hammer & Anvil fixture launches Envelopment FlankStage")
+    // Move cavalry to ClearWing, then advance to PassWing, then place directly at PassWing while front line is out of contact.
+    if f_ha.commander.plans[2].leg == FlankLeg.ClearWing {
+        let clear_x = f_ha.commander.plans[2].stage_x
+        let clear_y = f_ha.commander.plans[2].stage_y
+        relocate_formation(&mut f_ha.w, 2, clear_x, clear_y, 0.0)
+        set f_ha.w.tick = exec.decide_ticks
+        let _ = apply_decisions(&mut f_ha.commander, &mut f_ha.w)
+    }
+    assert(f_ha.commander.plans[2].task == Task.FlankStage and f_ha.commander.plans[2].leg == FlankLeg.PassWing and f_ha.commander.plans[2].has_stage, "cavalry advances to PassWing leg")
+    let pass_x = f_ha.commander.plans[2].stage_x
+    let pass_y = f_ha.commander.plans[2].stage_y
+    relocate_formation(&mut f_ha.w, 2, pass_x, pass_y, 0.0)
+    set f_ha.w.tick = exec.decide_ticks * 2
+    let _ = apply_decisions(&mut f_ha.commander, &mut f_ha.w)
+    assert(f_ha.commander.plans[2].task == Task.FlankStage and f_ha.commander.plans[2].leg == FlankLeg.PassWing and f_ha.commander.plans[2].has_stage, "poised cavalry retains FlankStage PassWing and valid stage point while awaiting anvil contact")
+    assert(f_ha.w.formations[2].held and f_ha.commander.plans[2].stall_ticks == 0, "poised cavalry holds in place with zero stall accumulation")
+
+    // Now put one front-line formation into physical melee contact WHILE KEEPING `Posture.Hold` (held fighting line).
+    let enter_ticks = max(f_ha.w.companies[f_ha.w.formations[0].company].contact_enter_ticks, 1)
+    set f_ha.w.formations[0].posture          = world::Posture.Hold
+    set f_ha.w.formations[0].contact_ticks    = enter_ticks
+    set f_ha.w.formations[0].no_contact_ticks = 0
+    set f_ha.w.tick                           = exec.decide_ticks * 3
+    let _ = apply_decisions(&mut f_ha.commander, &mut f_ha.w)
+    assert(f_ha.commander.plans[2].task == Task.FlankStrike and f_ha.w.formations[2].assigned_enemy >= 0, "held fighting line physical contact releases poised Hammer & Anvil cavalry into FlankStrike")
+}
+
+// End-to-end tests for co-op player-formation ownership filtering, immediate `review_pending` seat handoff,
+// `support_max_dist_m` reserve guard, and the all-cavalry enemy `Release` false-trigger guard.
+#alloc fn test_army_commander_coop_handoff_support_cap_and_all_cavalry_release_guard() {
+    let mut arena     = #alloc mem::Arena.create(512 * mem::MB)
+    let mut allocator = mut arena.allocator()
+    let base     = BaseAssets.load(&mut allocator)
+    let exec     = base.content.ai_config.execution
+    let hold_foe = {
+        let mut built = base.stand
+        set built.advance_strength_ratio = 10.0
+        set built.release_strength_ratio = 10.0
+        set built.screen_range_mult      = 0.0
+        built
+    }
+    let stand_no_rel = {
+        let mut built = base.stand
+        set built.advance_strength_ratio = 10.0
+        set built.release_strength_ratio = 10.0
+        built
+    }
+
+    // 1. Co-op ownership filtering + immediate `review_pending` re-plan on seat handoff.
+    let mut g_coop = Array[content::Group].with_cap(&mut allocator, 8)
+    mut g_coop.push(&mut allocator, make_group("w-sp-n", 0, base.spear, base.block, base.line_co, 100, 150.0, 180.0, 0.0, reserve = false))
+    mut g_coop.push(&mut allocator, make_group("w-sp-s", 0, base.spear, base.block, base.line_co, 100, 150.0, 260.0, 0.0, reserve = false))
+    mut g_coop.push(&mut allocator, make_group("w-cav-n", 0, base.horse, base.wing, base.cav_co, 60, 100.0, 150.0, 0.0, reserve = false))
+    mut g_coop.push(&mut allocator, make_group("w-cav-s", 0, base.horse, base.wing, base.cav_co, 60, 100.0, 290.0, 0.0, reserve = false))
+    mut g_coop.push(&mut allocator, make_group("e-sp-n", 1, base.spear, base.block, base.line_co, 100, 330.0, 180.0, 180.0, reserve = false))
+    mut g_coop.push(&mut allocator, make_group("e-sp-s", 1, base.spear, base.block, base.line_co, 100, 330.0, 260.0, 180.0, reserve = false))
+    mut g_coop.push(&mut allocator, make_group("e-sw-n", 1, base.sword, base.block, base.line_co, 100, 370.0, 190.0, 180.0, reserve = false))
+    mut g_coop.push(&mut allocator, make_group("e-sw-s", 1, base.sword, base.block, base.line_co, 100, 370.0, 250.0, 180.0, reserve = false))
+    let mut f_coop = BattleFixture.spawn(&mut allocator, &base, 480.0, 440.0, some(base.marshal), some(hold_foe), g_coop)
+    set f_coop.w.formations[2].seat      = 0
+    set f_coop.w.formations[3].seat      = 0
+    set f_coop.w.formations[2].commander = 0
+    set f_coop.w.formations[3].commander = 0
+    let _ = apply_decisions(&mut f_coop.commander, &mut f_coop.w)
+    assert(f_coop.commander.side_plans[0].plan != content::PlanKind.Envelopment and f_coop.commander.side_plans[0].wing_mode == ai_plan::WingMode.None, "player-owned cavalry is excluded from AI commandable_mobile so Envelopment is infeasible")
+    assert(f_coop.commander.assignments[2] == ai_plan::Assignment.None and f_coop.commander.assignments[3] == ai_plan::Assignment.None, "player-owned formations keep Assignment.None")
+    // Hand both cavalry wings to AI well before the 8 s `review_ticks` boundary.
+    on_seat_handoff(&mut f_coop.commander, &f_coop.w, 0, world::AI_COMMANDER)
+    set f_coop.w.formations[2].commander = world::AI_COMMANDER
+    set f_coop.w.formations[3].commander = world::AI_COMMANDER
+    assert(f_coop.commander.side_plans[0].review_pending, "actual seat handoff sets side_plans[0].review_pending")
+    set f_coop.w.tick = exec.decide_ticks
+    let _ = apply_decisions(&mut f_coop.commander, &mut f_coop.w)
+    assert(not f_coop.commander.side_plans[0].review_pending, "review_pending consumed on the very next 1 Hz decision tick")
+    assert(f_coop.commander.side_plans[0].plan == content::PlanKind.Envelopment and f_coop.commander.side_plans[0].wing_mode == ai_plan::WingMode.Both, "immediate review after handoff adopts dual-wing Envelopment")
+    assert(f_coop.commander.plans[2].task == Task.FlankStage and f_coop.commander.plans[3].task == Task.FlankStage, "handed-over cavalry wings immediately launch FlankStage")
+
+    // 2. `support_max_dist_m` cap: distant distressed player formation (> 160 m) does not pull reserve across map,
+    //    while nearby distressed player formation (<= 160 m) receives `ReserveReinforce`.
+    // Include a healthy second front-line block so 45% casualties on `w-player` (22.5% side-wide < 30% commit_loss)
+    // tests targeted distress reinforcement rather than global `commit_loss` reserve release.
+    let mut g_sup = Array[content::Group].with_cap(&mut allocator, 5)
+    mut g_sup.push(&mut allocator, make_group("w-player", 0, base.spear, base.block, base.line_co, 100, 180.0, 50.0, 0.0, reserve = false))
+    mut g_sup.push(&mut allocator, make_group("w-res", 0, base.sword, base.block, base.line_co, 100, 180.0, 270.0, 0.0, reserve = true))
+    mut g_sup.push(&mut allocator, make_group("e-far", 1, base.spear, base.block, base.line_co, 100, 210.0, 50.0, 180.0, reserve = false))
+    mut g_sup.push(&mut allocator, make_group("e-other", 1, base.spear, base.block, base.line_co, 100, 360.0, 270.0, 180.0, reserve = false))
+    mut g_sup.push(&mut allocator, make_group("w-line-s", 0, base.spear, base.block, base.line_co, 100, 240.0, 270.0, 0.0, reserve = false))
+    let mut f_sup = BattleFixture.spawn(&mut allocator, &base, 480.0, 360.0, some(stand_no_rel), some(hold_foe), g_sup)
+    set f_sup.w.formations[0].commander = 0
+    kill_share(&mut f_sup.w, 0, 0.45)
+    set f_sup.w.formations[0].posture = world::Posture.Engaged
+    let _ = apply_decisions(&mut f_sup.commander, &mut f_sup.w)
+    assert(f_sup.commander.plans[1].task == Task.ReserveHold and not f_sup.commander.plans[1].committed, "distressed player formation 220 m away (> support_max_dist_m=160 m) does not pull reserve across map")
+    // Move distressed player formation + its foe within 80 m of reserve (`<= 160 m`): reserve immediately reinforces!
+    relocate_formation(&mut f_sup.w, 0, 180.0, 190.0, 0.0)
+    relocate_formation(&mut f_sup.w, 2, 210.0, 190.0, math32::deg_to_rad(180.0))
+    set f_sup.w.tick = exec.decide_ticks
+    let _ = apply_decisions(&mut f_sup.commander, &mut f_sup.w)
+    assert(f_sup.commander.plans[1].task == Task.ReserveReinforce and f_sup.commander.plans[1].support_ally == 0 and f_sup.commander.plans[1].committed, "distressed player formation 80 m away (<= support_max_dist_m) receives ReserveReinforce")
+
+    // 3. All-cavalry enemy `Release` guard (`enemy_line_start == 0` never triggers false `Release`, whereas wiping out
+    //    a line-bearing enemy's front line (`enemy_line_start > 0 -> enemy_line_standing == 0`) DOES enter `Release`).
+    let mut g_allcav = Array[content::Group].with_cap(&mut allocator, 5)
+    mut g_allcav.push(&mut allocator, make_group("w-sp-0", 0, base.spear, base.block, base.line_co, 100, 150.0, 180.0, 0.0, reserve = false))
+    mut g_allcav.push(&mut allocator, make_group("w-sp-1", 0, base.spear, base.block, base.line_co, 100, 150.0, 260.0, 0.0, reserve = false))
+    mut g_allcav.push(&mut allocator, make_group("w-res", 0, base.sword, base.block, base.line_co, 80, 95.0, 220.0, 0.0, reserve = true))
+    mut g_allcav.push(&mut allocator, make_group("e-cav-0", 1, base.horse, base.wing, base.cav_co, 100, 330.0, 180.0, 180.0, reserve = false))
+    mut g_allcav.push(&mut allocator, make_group("e-cav-1", 1, base.horse, base.wing, base.cav_co, 100, 330.0, 260.0, 180.0, reserve = false))
+    let mut f_allcav = BattleFixture.spawn(&mut allocator, &base, 480.0, 440.0, some(base.marshal), some(hold_foe), g_allcav)
+    assert(f_allcav.commander.enemy_line_start[0] == 0, "all-cavalry enemy records enemy_line_start == 0")
+    let _ = apply_decisions(&mut f_allcav.commander, &mut f_allcav.w)
+    assert(f_allcav.commander.side_plans[0].phase != ai_plan::BattlePhase.Release and f_allcav.commander.plans[2].task == Task.ReserveHold, "all-cavalry enemy does not falsely trigger BattlePhase.Release on tick 0")
+
+    let mut g_brk = Array[content::Group].with_cap(&mut allocator, 5)
+    mut g_brk.push(&mut allocator, make_group("w-sp-0", 0, base.spear, base.block, base.line_co, 100, 150.0, 180.0, 0.0, reserve = false))
+    mut g_brk.push(&mut allocator, make_group("w-sp-1", 0, base.spear, base.block, base.line_co, 100, 150.0, 260.0, 0.0, reserve = false))
+    mut g_brk.push(&mut allocator, make_group("w-res", 0, base.sword, base.block, base.line_co, 80, 95.0, 220.0, 0.0, reserve = true))
+    mut g_brk.push(&mut allocator, make_group("e-sp-0", 1, base.spear, base.block, base.line_co, 100, 330.0, 220.0, 180.0, reserve = false))
+    mut g_brk.push(&mut allocator, make_group("e-cav-0", 1, base.horse, base.wing, base.cav_co, 100, 370.0, 220.0, 180.0, reserve = false))
+    let mut f_brk = BattleFixture.spawn(&mut allocator, &base, 480.0, 440.0, some(base.marshal), some(hold_foe), g_brk)
+    assert(f_brk.commander.enemy_line_start[0] == 100, "mixed enemy records enemy_line_start == 100")
+    let _ = apply_decisions(&mut f_brk.commander, &mut f_brk.w)
+    assert(f_brk.commander.side_plans[0].phase == ai_plan::BattlePhase.Opening, "mixed enemy starts in Opening")
+    kill_share(&mut f_brk.w, 3, 1.0)
+    set f_brk.w.tick = exec.decide_ticks
+    let _ = apply_decisions(&mut f_brk.commander, &mut f_brk.w)
+    assert(f_brk.commander.side_plans[0].phase == ai_plan::BattlePhase.Release and f_brk.commander.plans[2].committed, "destroying a line-bearing enemy front line enters BattlePhase.Release and commits reserve")
 }
