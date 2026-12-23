@@ -29,7 +29,7 @@ Out: how the rabble show their side, their middle and far forms, their troop, se
 - It joins the rabble's bodies on their branch, not main: a body no troop wears does not ship.
 
 ## Next
-Second round, for the wider grip in the four guards, with the hat's brim from B-TYVB74JZPDT6UVLA. Then one review with one round of fixes, and the branch both-hands joins the rabble's bodies on the branch s-four-tiers, not main; the merge message names the feint that opens the left hand by 15 cm if it is still there, since dbc1219's says too much. Then finalize and close.
+The second round's one review and its fix round. Then the branch both-hands joins the rabble's bodies on the branch s-four-tiers, not main; the merge message says what the feints still open. Then the owner sees the guards on the next sheet, and this unit is finalized and closed.
 
 ## Evidence
 <!-- Proof against success_criteria: test runs, commits, measurements. -->
@@ -41,6 +41,7 @@ Second round, for the wider grip in the four guards, with the hat's brim from B-
 - So the second criterion is not met as written, in that feint and in the number of touches. Whether it will do is the owner's call.
 - Found when the owner's question was reviewed, not in the review of the rig: in a line, an enemy in front can hardly tell the low, left and right guards apart, where a spearman shows his shield (hold-foe-guards.webp beside the sheet). The question says so, and its second option asks for clearer guards. A touch is of more than 1 cm on 64 % of the ways tried, today's spear on 17 %.
 - The owner on the hold (drive-calls/2026-12-23b-gear-and-tiers, question two-hands, 2026-12-23): 'overall, it's the right direction, but i'd like for the two-handed wield of a spear in the guard positions to have the hands more separated (more space between the grips)'. The sheet named the touches, the feint and the guards that are hard to tell apart in a line; they asked for none of those.
+- Second round (d32a668, b2f6fa4, 2026-12-23, by its author's measure, not yet reviewed): the grips stand 63.4, 62.3, 66.9 and 66.7 cm apart in the high, low, left and right guard, where dbc1219 had 41.1, 32.4, 43.0 and 43.0; rest and blows as they were. The left hand leaves the shaft by 6.7 cm at most outside feints (7.2 before); a feint through the low guard opens it 11.1 cm (10.3) or 8.1 (5.5). No touch on a body or shield is deeper than at dbc1219, two weapon pairs are 1 mm deeper. A block may name what it lies as when its bearer falls, so the straw hat lies on its brim in all eight falls, with a test that fails without it. Today's bodies: 0 pixels differ in 18 frames. mise run check passes. Pictures in gpc21:/scratch/agent2/horse-and-sword/U-5V6M2L57BOD5YAUN/pictures/wide-grip.
 
 ## Harvest
 <!-- Candidates found along the way. Finalize promotes or drops every unchecked item:
