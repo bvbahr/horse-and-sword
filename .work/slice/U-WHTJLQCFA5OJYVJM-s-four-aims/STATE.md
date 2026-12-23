@@ -95,3 +95,4 @@ gpc21:/scratch/agent2/horse-and-sword/U-UW7AQ2UYUXITPZHB (the poses' scripts) go
 - [x] learning: when a blow cannot clear a neighbour, look at the neighbour's pose first: in L-A7GTHJXKVVCEZZMC
 - [x] learning: a fade between poses that keeps the way it was off and lets it shrink evenly over the moving pose stays within a strike's speed; turning the shortest way or easing did not; the angles chosen for a pose also choose the path to it: L-CNGSU6V2JNFSMX5Q
 - [x] learning: a time that is cut to a tick lasts up to a tick less than its constant says, so a test of what fits into it takes the shortest case: in L-CNGSU6V2JNFSMX5Q
+- [ ] backlog: with the sparring fight without a shield, ask the owner for the words of a blow that passes a narrow guard: the practice list says 'your guard faced away' of one from 35 degrees off the front (content/render/hud.json)

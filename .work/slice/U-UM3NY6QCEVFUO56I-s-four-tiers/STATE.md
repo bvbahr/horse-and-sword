@@ -11,6 +11,8 @@ success_criteria:
   - Rabble guard without a shield by the rule of s-four-aims' step 5
   - Each tier shows the gear that counts, at three distances, and the owner accepts the looks
   - A battle of the shipped content shows all four, and check, smoke, net:hash and save:resume pass on the merged result
+awaiting: owner
+awaiting_since: 2026-12-23
 ---
 
 # slice/s-four-tiers
@@ -22,18 +24,19 @@ A company holds four kinds of foot soldier a player can tell apart and value: ra
 In: studies of the looks of rabble and household guard, for the owner to choose from; the two troops, their sets and items; their bodies at three distances with rig, idle movement, falls and cuts; the trials of each step; a battle that shows all four.
 Out: rising, wishes, stores and purses (with campaign parties); a number for shields; bodies built from items; a horse tier.
 
-Order: a guard without a shield (a task of its own); the owner's choice of looks on drive-calls/2026-12-23b-gear-and-tiers (questions rabble and guard; mail sets where the guards' armour starts); the two troops with their bodies; the trials; a battle that shows all four.
+Order: a guard without a shield (done, U-KD2GBWCGPD2HRS3W); the owner's choice of looks on drive-calls/2026-12-23b-gear-and-tiers (questions rabble and guard; mail sets where the guards' armour starts); the two troops with their bodies; the trials; a battle that shows all four.
 
 ## Context & constraints
 - The owner's answers on drive-calls/2026-12-22g-items (2026-12-22): four tiers, "like the 'Three' option + rabble"; before the next playtest. What a tier, a set and armour are: D-KFSHJL3IKMMU7E5P, D-O5POPJ36FLPMY5D7, D-SPIGKMVSQSTISJ23.
 - The kit is of around 830 (D-3VOD47REEAKK7P5Z). A soldier's looks are gear that counts (D-6JB2OE7R4UTDWKBB).
 - Rabble carry no shield and no cape in their side's colour, so what tells friend from foe on them has to be drawn some other way.
 - A spear meets armour's floor at 4.7, so a guard's 3.5 leaves numbers a way to win.
-- Trials on today's combat (s-gear-counts, 2026-12-23): 100 retainers equal 161 levies at 2.5 of armour, 241 at 4.
-- Needs s-gear-counts on main for the items, and s-four-aims' step 5 for a guard without a shield. The studies need neither.
+- Trials on today's combat (s-gear-counts, 2026-12-23): 100 retainers equal 179 levies at 2.9 of armour, where mail stands, and 241 at 4.
+- A guard without a shield covers 60 degrees and costs a side about a tenth more fallen, where the owner chose it on a fifth to a third (L-5CV3Z6RFD5GP4DI7). Ask them with the rabble's trials whether it should be narrower.
 - What the studies found for the bodies: the rabble need a rig without a shield and the strip under the fork swings stiffly with it; the far forms must keep the head strip, the gold head or the dark shoulders; on B the sword arm sinks 6 to 7 cm into the fur, on C the legs come 14 cm through the coat unless it is slit, which costs two blocks; A's comb and the slit coat belong to no fallen part yet.
 
 ## Next
+Hold: The owner chooses the looks of the rabble and the household guard on drive-calls/2026-12-23b-gear-and-tiers (questions rabble and guard). Then their bodies, and the rest of the order in Scope.
 
 ## Evidence
 <!-- Proof against success_criteria: test runs, commits, measurements. -->

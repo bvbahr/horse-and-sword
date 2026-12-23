@@ -1,5 +1,5 @@
 ---
-phase: execute
+phase: finalize
 parent: U-UM3NY6QCEVFUO56I
 owner:
   - claude
@@ -44,5 +44,5 @@ Merge into main, then harvest and close.
      - [ ] backlog: …    → record backlog
      - [ ] process: …    → retrospective (change the process, or drop it)
 -->
-- [ ] learning: going without a shield costs a side about a tenth more fallen in today's combat, not the fifth to a third the design's trial gave; the owner chose 60 degrees on the old figures, so they see the new one with the tiers' numbers
-- [ ] backlog: the practice list says 'your guard faced away' of a blow from 35 degrees off the front once a player has no shield (content/render/hud.json); the wording is the owner's, ask with the sparring fight without a shield
+- [x] learning (L-5CV3Z6RFD5GP4DI7): going without a shield costs a side about a tenth more fallen in today's combat, not the fifth to a third the design's trial gave; the owner chose 60 degrees on the old figures, so they see the new one with the tiers' numbers
+- [x] backlog (to s-four-aims' harvest): the practice list says 'your guard faced away' of a blow from 35 degrees off the front once a player has no shield (content/render/hud.json); the wording is the owner's, ask with the sparring fight without a shield
