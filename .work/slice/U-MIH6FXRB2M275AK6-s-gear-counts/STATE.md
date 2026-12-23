@@ -1,5 +1,5 @@
 ---
-phase: initialize
+phase: execute
 parent: U-YYHEYD4N4Z4PVPFX
 owner:
   - BR
@@ -28,7 +28,7 @@ Out: rabble and household guard (s-four-tiers), a shield's number, bodies built 
 
 
 ## Next
-Wait for s-four-aims, which changes the same functions. Then build DESIGN.md section 8's slice 1 in its two merges; the later slices are s-four-tiers and B-SEXVNBOZKB3L3MEG. The trials to rerun are in gpc21:/scratch/agent2/horse-and-sword/U-DHYQ4X7PUVVGVY2M/trial2, to be removed when this slice closes.
+DESIGN.md section 8's slice 1, merge a, is being built on branch s-gear-counts, cut from s-four-aims, whose rules are settled there: items, sets, the draw, and a formation that assumes nothing of its men, with the battle ending on the same digest. Then merge b, and the trials again: the scripts are in gpc21:/scratch/agent2/horse-and-sword/U-DHYQ4X7PUVVGVY2M/trial2, to be removed when this slice closes. The later slices are s-four-tiers and B-SEXVNBOZKB3L3MEG.
 
 ## Evidence
 <!-- Proof against success_criteria: test runs, commits, measurements. -->
