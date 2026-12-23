@@ -1,5 +1,5 @@
 ---
-phase: execute
+phase: finalize
 parent: U-JM45EQVSSFFE54JJ
 owner:
   - BR
@@ -39,9 +39,10 @@ Out:
 - All budgets in `PILLARS.md` hold (`<= 8.0 ms` sim p99 at 5k, `<= 3.0 Mbit/s` per player, `<= 1,200 B` datagram, `<= 250 ms` order delay, `0` lockstep desyncs, `1t == 4t`, `save:resume` bit-identical).
 
 ## Next
-Review and merge the GitHub PR (`tactical-brain` → `main`), then finalize `slice/s-tactical-brain` (`U-EBKB7IFKA4A3N4F7`) and harvest the recorded backlog items and learnings.
+Close finalized `slice/s-tactical-brain` (`U-EBKB7IFKA4A3N4F7`) after PR #8 merged (`9d38d91`).
 
 ## Evidence
+- **Merged to `main`**: PR #8 (`https://github.com/bvbahr/horse-and-sword/pull/8`, merge commit `9d38d91`).
 - **Post-rebase verification at `6e6dbba` (rebased onto `origin/main` `b800275`, Wire v16, Save v15)**:
   - `mise run check` (`gpc21`): **135** core + **90** client + **1** dev + **1** trials = **227** tests passed, 0 warnings, `pomar fmt`, `reuse`, `dp check` green.
   - `mise run smoke` (`gpc21`): all 7 render gates (including stationary `strike_apart`), live server join, and `smoke-resume` key rejoin green (`262.87 s`).
@@ -63,7 +64,7 @@ Review and merge the GitHub PR (`tactical-brain` → `main`), then finalize `sli
   - Opus `xhigh` final verification review round 3 (**Verdict: Approve** — 0 Blockers, 0 Majors, 1 backlog Minor): `http://10.11.1.21:8766/_/s/kkvrwf2omh` (`gpc21:/opt/coding/share/horse-and-sword/tactical-brain/opus-xhigh-rereview-2.md`)
 
 ## Harvest
-- [ ] backlog: Update `B-WDA3IJZQTZNOHIOK` at finalize to note player `Engage` orders are shipped in `slice/s-tactical-brain`; only absent player avatar steering remains open.
-- [ ] backlog: Follow-up tactical AI polish from Opus `xhigh` round-3 review (`opus-xhigh-rereview-2.md`): add a mirrored rear `ScreenFlank` bypass leg with explicit finished-sideways latch when a stationary threat parks behind an open wing (Minor 1), move remaining `stall_timeout_ticks / 2` and `2.0 * reinforce_gap_m` ratios to `content/battle/ai.json`, tighten `flank_plan_slack_m + flank_reval_relax_m >= arrive_tol_m` and cadence-aware `line_sync_horizon_m` loader checks, restore progress anchor on flank stall carry-over, and refresh stale `ai_test.pmr:601-618` fixture values/comment.
-- [ ] learning: Match `line_sync_lead_m` to actual inter-unit speed drift over scenario approach distances (a `16 m` threshold never fired on `coop`'s `11 m` drift; `6 m` with a content-driven `line_sync_horizon_m` keeps lines dressed at `~2.2 m` without waypoint braking).
-- [ ] learning: Route screening/flank intercept orders through `geometry::segment_clears_box` against friendly wing infantry using a two-stage lateral-then-forward outer-lane bypass with hysteresis and `footprint_fits_on_field` checks so defending cavalry swings outside its wing without cutting across friendly ranks or parking at the map border.
+- [x] backlog: Updated `B-WDA3IJZQTZNOHIOK` to note player targeted `Engage` orders shipped in `slice/s-tactical-brain` (PR #8); only absent player avatar steering remains open.
+- [x] backlog: Recorded `B-MEKQ62E4D6LOJY55` for Opus `xhigh` round-3 follow-up tactical AI polish (mirrored rear `ScreenFlank` bypass leg, remaining inline ratios, tighter loader checks, flank stall anchor restore, stale test fixture).
+- [x] learning: Recorded `L-ERDHFABFJDAKBBAP` on sizing `line_sync_lead_m` to actual approach drift with a separate `line_sync_horizon_m` lookahead horizon.
+- [x] learning: Recorded `L-N3VLTBIOQHJM665U` on two-stage outer-lane wing bypass routing with hysteresis and `footprint_fits_on_field` checks.
