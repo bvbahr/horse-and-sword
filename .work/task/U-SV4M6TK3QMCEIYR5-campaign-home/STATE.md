@@ -23,7 +23,7 @@ Parallel design thread only. Reuse earlier valley findings and inspect content/c
 
 
 ## Next
-Resolve the crossing-ropes reply at 13:00 in B. No commitment yet. Finish B before resetting for C with a richer driver.
+Resolve the optional B evening and independent C opening on crossing-purse. Compare A and C with the bridge available. Keep solo findings separate from co-op evidence.
 
 ## Evidence
 <!-- Proof against success_criteria: test runs, commits, measurements. -->
@@ -41,6 +41,7 @@ Resolve the crossing-ropes reply at 13:00 in B. No commitment yet. Finish B befo
 - BR selected crossing and facts with optional personal pins. Shelf 3e81d67 applies campaign-plan answers and sets up the checked crossing-turn sheet, competing interests, clock, consent, fallback and observable failure conditions. No runs yet at publication.
 - Shelf 95a135b: solo rehearsal A. BR preferred the straightforward bridge immediately; Kit agreed without spending. Six-hour journey, no further decisions, exact deadline paid (driver 9, Kit 7). No pin or new aim volunteered. A forced route change in B alone cannot prove interesting choice.
 - Shelf 5b0e5b8: A ends with tools and 1 coin. BR bought despite uncertainty about value; test whether the journal needs a known use or price comparison. B: simultaneous enquiries disclosed a 07:00–12:00 shift and removable loom rails; no return agreed. Solo rehearsal only.
+- Shelf 35d42e4: B conditional labour offer accepted after Kit agreed to steady the ferry for written return passage. Depart 14:00, deliver 16:00, driver 9 and Kit 7. Driver owes overnight stay and 07:00–12:00 rope check. Same cash as A before shopping, different rights and obligations.
 
 ## Harvest
 <!-- Candidates found along the way. Finalize promotes or drops every unchecked item:
