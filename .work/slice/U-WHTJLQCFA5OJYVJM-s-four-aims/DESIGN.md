@@ -40,7 +40,7 @@ The owner (drive-calls/2026-12-22f-four-aims, 2026-12-22) wants it as Bannerlord
 - *A blow dropped and drawn again* while the foe still holds the guard it raised is the same blow with its way changed: no die at the draw, and the change's at the release. Otherwise a player drops and draws until the foe stands wrong.
   - What the foe read lasts until the blow is let go, that guard is down or turned, `guard_hold_ms` has passed since the draw it was asked at, or another foe is asked. A blow drawn at nobody asks nobody, so it ends nothing: looking away for a moment does not make a foe forget.
   - The new draw keeps the foe's eye on the player, so a blow let go the way it read meets a guard held to the landing, as after one draw.
-  - *It is done when*, over 3000 blows each, drawing at nobody in between until the foe stands wrong is stopped as often as one redraw made on seeing the guard, within 3 in 100; and a foe free to strike 1, 3 or 5 ticks after the release still stops the blow let go the way it read.
+  - *It is done when*, over 3000 blows each, drawing at nobody in between until the foe stands wrong is stopped as often as one redraw made on seeing the guard, within 3 in 100; and a foe free to strike 1, 3 or 5 ticks after the release still stops the blow let go the way it read. *Measured:* 622 and 631 of 3000 (0 before, for the first), and 6 blows of 6 stopped (0 before).
   - *What this leaves:* a draw at a second foe in between makes the first forget, and so does waiting the guard out, at about 1.9 s a try. The owner judges the second as they play.
 
 The host knows all of it: it keeps the press (`Seat.press`), the way drawn (`World.swing`) and the foe faced at the draw.
