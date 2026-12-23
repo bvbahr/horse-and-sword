@@ -23,7 +23,7 @@ Parallel design thread only. Reuse earlier valley findings and inspect content/c
 
 
 ## Next
-Resolve BR’s first crossing move under society/crossing-facilitator.md. Distinguish solo rehearsal from co-op evidence. Compare three runs before considering a headless fixture; no implementation approval.
+Resolve the optional purchase in A separately from the flooded-road reset in B (crossing-flood sheet). Then reset for C with a richer driver. No co-op or engineering gate passed.
 
 ## Evidence
 <!-- Proof against success_criteria: test runs, commits, measurements. -->
@@ -39,6 +39,7 @@ Resolve BR’s first crossing move under society/crossing-facilitator.md. Distin
 - Shelf 11de071, society/campaign-plan.md and checked campaign-plan.ask.json: mapped nine features to eight responsibilities, surveyed campaign, rules and save seams at a7ac3d6, and proposed a staged co-op test with reuse, refusal and resume criteria.
 - Read-only Claude Opus 5.6 xhigh review attached to campaign-plan.ask.json (society/campaign-plan-opus-review.md). Checked generated graph, movement, battle room and co-op trust constraints. Separate authored headless fixture and atomic exchange from later network, UI and world-save work.
 - BR selected crossing and facts with optional personal pins. Shelf 3e81d67 applies campaign-plan answers and sets up the checked crossing-turn sheet, competing interests, clock, consent, fallback and observable failure conditions. No runs yet at publication.
+- Shelf 95a135b: solo rehearsal A. BR preferred the straightforward bridge immediately; Kit agreed without spending. Six-hour journey, no further decisions, exact deadline paid (driver 9, Kit 7). No pin or new aim volunteered. A forced route change in B alone cannot prove interesting choice.
 
 ## Harvest
 <!-- Candidates found along the way. Finalize promotes or drops every unchecked item:
