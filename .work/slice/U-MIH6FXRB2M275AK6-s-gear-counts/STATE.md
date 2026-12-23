@@ -1,5 +1,5 @@
 ---
-phase: execute
+phase: finalize
 parent: U-YYHEYD4N4Z4PVPFX
 owner:
   - BR
@@ -10,8 +10,6 @@ success_criteria:
   - With today's gear in the new format the battle ends on the same digest; then armour and quality count by the rule of D-SPIGKMVSQSTISJ23, and trials put 100 retainers in mail at about 180 levies
   - Levies, retainers, riders and captains show the gear that counts, at every distance, and the owner accepts the looks
   - check, smoke, net:hash and save:resume pass, a player who took over a soldier included, and bench:battle holds its limits
-awaiting: owner
-awaiting_since: 2026-12-23
 ---
 
 # slice/s-gear-counts
@@ -30,8 +28,6 @@ Out: rabble and household guard (s-four-tiers), a shield's number, bodies built 
 
 
 ## Next
-Hold: The owner judges the levies' looks on drive-calls/2026-12-23b-gear-and-tiers (question levies).
-
 The harvest is done and bench:battle holds its limits, so a yes closes this slice.
 
 ## Evidence
@@ -51,6 +47,7 @@ The harvest is done and bench:battle holds its limits, so a yes closes this slic
 - Mail stops 2.9 of a blow (coat 2.4, cap 0.5) since 2026-12-23: 100 retainers then equal 179 levies (177 to 180), the about 180 the owner chose; a retainer falls to the 30th sound spear blow. Riders, captains and players' fighters wear the same coat. The grades stay a tenth apart, as the owner chose.
 - Gates with mail at 2.9 on 1633334 (2026-12-23, load 40 to 58): build, check, net:hash, save:resume, smoke look, spectate, join, resume and stub-a pass side by side; strike and stub-b struck no blow there, as the client drew too few frames, and pass alone (B-QSCQIX5LHZMABM4G).
 - bench:battle holds its limits with gear on b800275 (2026-12-23, bench:gate on a quiet deb19, five repeats, worst p99 of the 8 ms allowed): crush 4.90 ms on one thread and 1.99 on four, the co-op battle as a host serves it, paced, 2.29. The campaign's three entries hold too. On deb15, by hand, not through the gate: crush 3.67 and 1.27 ms, co-op as served 2.12, back to back.
+- The owner keeps the three levies as they are (drive-calls/2026-12-23b-gear-and-tiers, question levies: yes, 2026-12-23). That was the last criterion.
 
 ## Harvest
 <!-- Candidates found along the way. Finalize promotes or drops every unchecked item:

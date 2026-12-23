@@ -9,8 +9,6 @@ success_criteria:
   - Along every blow, every guard and every change between them neither hand leaves the shaft by more than a hand's width, measured, and the weapon passes through their own body and the comrade beside no more than today's spear does
   - They stand, walk, fall and lie without a shield, and nothing of one is left hovering
   - Nothing of today's bodies moves, posing costs what it did, and mise run check passes; the work is on its branch, ready to join the rabble's bodies once the owner has chosen their looks
-awaiting: owner
-awaiting_since: 2026-12-23
 ---
 
 # task/both-hands-on-the-shaft
@@ -29,8 +27,6 @@ Out: how the rabble show their side, their middle and far forms, their troop, se
 - It joins the rabble's bodies on their branch, not main: a body no troop wears does not ship.
 
 ## Next
-Hold: question two-hands on the sheet drive-calls/2026-12-23b-gear-and-tiers: does the way the rabble hold their weapons look right
-
 Then, by the answer: a change they ask for is a new round with its own criteria, together with B-TYVB74JZPDT6UVLA; a yes accepts the second criterion as it stands. Either way the branch both-hands (dbc1219) joins the rabble's bodies on the branch s-four-tiers, not main; the merge message names the feint that opens the left hand by 15 cm, since dbc1219's says too much. Then finalize and close.
 
 ## Evidence
@@ -42,6 +38,7 @@ Then, by the answer: a change they ask for is a new round with its own criteria,
 - The same reviewer's look at the fixes: merge, nothing open at medium or above. Confirmed: the test fails at 0.35 m without the fix; the off hand at most 7.2 cm off standing, 7.1 walking, 6.5 after a blow that is dropped; the two wind-ups differ more for the foe than today's spear does (2444 pixels against 1575 half raised, 3126 against 2385 raised), the raised underarm thrust the faintest; the longer touches do not show to a player. Low, left open: a player's quick feint (overarm, the high guard for 30 to 170 ms, overarm again) pulls the off hand 15.1 cm off for up to 117 ms (17.9 before the fixes), so dbc1219's "in any way of a fight" says too much; one blow turned into the other just after the high guard, 8.2 cm for 33 ms; the low guard of a man in the second rank goes 3 cm, 5 at most, into the man ahead on his left; the thigh shows 10 cm out of the skirt when he walks with his guard up.
 - So the second criterion is not met as written, in that feint and in the number of touches. Whether it will do is the owner's call.
 - Found when the owner's question was reviewed, not in the review of the rig: in a line, an enemy in front can hardly tell the low, left and right guards apart, where a spearman shows his shield (hold-foe-guards.webp beside the sheet). The question says so, and its second option asks for clearer guards. A touch is of more than 1 cm on 64 % of the ways tried, today's spear on 17 %.
+- The owner on the hold (drive-calls/2026-12-23b-gear-and-tiers, question two-hands, 2026-12-23): 'overall, it's the right direction, but i'd like for the two-handed wield of a spear in the guard positions to have the hands more separated (more space between the grips)'. The sheet named the touches, the feint and the guards that are hard to tell apart in a line; they asked for none of those.
 
 ## Harvest
 <!-- Candidates found along the way. Finalize promotes or drops every unchecked item:
