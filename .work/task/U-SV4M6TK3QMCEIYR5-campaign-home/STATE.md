@@ -23,7 +23,7 @@ Parallel design thread only. Reuse earlier valley findings and inspect content/c
 
 
 ## Next
-Resolve the optional purchase in A separately from the flooded-road reset in B (crossing-flood sheet). Then reset for C with a richer driver. No co-op or engineering gate passed.
+Resolve the crossing-ropes reply at 13:00 in B. No commitment yet. Finish B before resetting for C with a richer driver.
 
 ## Evidence
 <!-- Proof against success_criteria: test runs, commits, measurements. -->
@@ -40,6 +40,7 @@ Resolve the optional purchase in A separately from the flooded-road reset in B (
 - Read-only Claude Opus 5.6 xhigh review attached to campaign-plan.ask.json (society/campaign-plan-opus-review.md). Checked generated graph, movement, battle room and co-op trust constraints. Separate authored headless fixture and atomic exchange from later network, UI and world-save work.
 - BR selected crossing and facts with optional personal pins. Shelf 3e81d67 applies campaign-plan answers and sets up the checked crossing-turn sheet, competing interests, clock, consent, fallback and observable failure conditions. No runs yet at publication.
 - Shelf 95a135b: solo rehearsal A. BR preferred the straightforward bridge immediately; Kit agreed without spending. Six-hour journey, no further decisions, exact deadline paid (driver 9, Kit 7). No pin or new aim volunteered. A forced route change in B alone cannot prove interesting choice.
+- Shelf 5b0e5b8: A ends with tools and 1 coin. BR bought despite uncertainty about value; test whether the journal needs a known use or price comparison. B: simultaneous enquiries disclosed a 07:00–12:00 shift and removable loom rails; no return agreed. Solo rehearsal only.
 
 ## Harvest
 <!-- Candidates found along the way. Finalize promotes or drops every unchecked item:
