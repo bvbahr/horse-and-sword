@@ -59,6 +59,8 @@ Start the poses from the scripts in gpc21:/scratch/agent2/horse-and-sword/U-UW7A
 - Step 2 after its reviews (2026-12-23). Each half had one fix round and a look at the fixes; both looks left a fault open, so the design was narrowed with its measure named first, and the code taken on that measure:
   - The flick (e5d3ed9, 11da02e, d79e75c): the table in DESIGN.md section 1, met; `bash /scratch/agent2/horse-and-sword/U-WHTJLQCFA5OJYVJM/pick/tool/measure.sh` on gpc21 prints it.
   - The read blow (e2de0b5), 3000 blows each: stopped 1023 plain, 631 with one redraw on seeing a guard, 622 with a draw at nobody in between (0 before); a redrawn blow let go as it was read is stopped by a foe free to strike 1, 3 or 5 ticks later, 6 of 6 (0 before). net:hash and save:resume as before.
+- - A blow let go in the frame the guard goes up now swings (B-ZLELNEALH4RR2PQR): the same script of four such blows on a loaded host (about 0.8 s a frame) struck 0 before and 3 after. No unit test: the order lies in client/served.pmr#melee, which needs a joined host.
+- The joined tree eeaf04a (2026-12-23): mise run check, net:hash (1 and 4 threads agree), save:resume, smoke join and resume pass side by side; look, strike and stub-b pass one at a time, having failed side by side at load 40 to 50 with HostSilent and OrdersLost, as main does (B-QSCQIX5LHZMABM4G); spectate passed 5 of 6 with the shorter hold (B-PCDNZZMLTQOVWUWB).
 
 ## Harvest
 <!-- Candidates found along the way. Finalize promotes or drops every unchecked item:
