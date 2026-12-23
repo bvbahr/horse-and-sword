@@ -10,6 +10,8 @@ success_criteria:
   - With today's gear in the new format the battle ends on the same digest; then armour and quality count by the rule of D-SPIGKMVSQSTISJ23, and trials put 100 retainers in mail at about 180 levies
   - Levies, retainers, riders and captains show the gear that counts, at every distance, and the owner accepts the looks
   - check, smoke, net:hash and save:resume pass, a player who took over a soldier included, and bench:battle holds its limits
+awaiting: owner
+awaiting_since: 2026-12-23
 ---
 
 # slice/s-gear-counts
@@ -28,6 +30,8 @@ Out: rabble and household guard (s-four-tiers), a shield's number, bodies built 
 
 
 ## Next
+Hold: The owner judges the levies' looks on drive-calls/2026-12-23b-gear-and-tiers (question levies). The harvest is done; bench:battle holds its limits is judged on a quiet host with s-m2-gates. Then the close.
+
 On main. The owner judges the levies' looks on drive-calls/2026-12-23b-gear-and-tiers (question levies), which also tells them that mail went up to 2.9 and that a big battle now lasts about two and a half minutes. Then the harvest and the close.
 
 ## Evidence
@@ -54,15 +58,15 @@ On main. The owner judges the levies' looks on drive-calls/2026-12-23b-gear-and-
      - [ ] backlog: …    → record backlog
      - [ ] process: …    → retrospective (change the process, or drop it)
 -->
-- [ ] decision: the players word of a snapshot names every seat's agent, the seats the AI holds too, since a captain's gear hangs on the seat and not on who plays it
-- [ ] learning: balance numbers from a design's trials go stale when the combat under them changes; run the trials again at the merge and show the owner the new ones
-- [ ] learning: a record's ref `path#read_units` still resolves when the function has become `Type.read_units`, so a moved function does not show as a dead ref
-- [ ] backlog: the pre-commit hook's `dp check --staged --hook` prints broken refs and lets the commit through; the full check then fails
-- [ ] backlog: shields are no item, so all levies carry the same plain one, as the owner chose on drive-calls/2026-12-22h-period-kit; s-four-aims' step 5 adds the shield as an item a set names, which this slice's design had here
-- [ ] backlog: a bearer wears the cap and the short cape whatever his set, and falls in his set's body; a body per set for bearers needs code
-- [ ] backlog: small things left: the reach rule refuses the shipped swordsman beside a mod's horse wider than 0.7 m; the force bar walks the soldiers twice a frame; the header does not mark a seat held but not seated; in a troop of mixed weapons the client's gear follows the newest snapshot
-- [ ] backlog: whether a save whose sets have changed since should be refused; today its soldiers draw again
-- [ ] learning: a bench run only now and then rots unseen: the served co-op bench had crashed since the four ways, and since the strafing stance each scripted player struck once and then stood guarding; a bench should print what it did beside its times, and be run when the rules it drives change
-- [ ] backlog: a cloth block gets a tunic's pleats when it is wider than 0.36 m, read from an interpolated size, so a block of just that width is drawn in specks (client/shaders.pmr); youth_girl, monk and elder_woman sit on such limits too; let the body say which cloth has pleats
-- [ ] backlog: small things on the sets' bodies: spearman and spearman_hood have the same far form; fallen_hood and fallen_cloak keep near forms never drawn; the names spearman, fallen and standard_bearer do not say which set or troop they serve
-- [ ] backlog: the trials that weigh troops against each other are a script in scratch (U-MIH6FXRB2M275AK6/trials); every change of combat needs them again, so they belong in bench/ behind a mise task
+- [x] decision (in D-RJJ52LDH4DR5Q72R): the players word of a snapshot names every seat's agent, the seats the AI holds too, since a captain's gear hangs on the seat and not on who plays it
+- [x] learning (L-5CV3Z6RFD5GP4DI7): balance numbers from a design's trials go stale when the combat under them changes; run the trials again at the merge and show the owner the new ones
+- [x] learning (L-BCRL4VXU6Y3YFH2Q): a record's ref `path#read_units` still resolves when the function has become `Type.read_units`, so a moved function does not show as a dead ref
+- [x] backlog (in L-BCRL4VXU6Y3YFH2Q): the pre-commit hook's `dp check --staged --hook` prints broken refs and lets the commit through; the full check then fails
+- [x] backlog (done by U-KD2GBWCGPD2HRS3W): shields are no item, so all levies carry the same plain one, as the owner chose on drive-calls/2026-12-22h-period-kit; s-four-aims' step 5 adds the shield as an item a set names, which this slice's design had here
+- [x] backlog (B-NX6T3CDVX47DO4ZX): a bearer wears the cap and the short cape whatever his set, and falls in his set's body; a body per set for bearers needs code
+- [x] backlog (B-JHH5N2ZGOKL5AJPE): small things left: the reach rule refuses the shipped swordsman beside a mod's horse wider than 0.7 m; the force bar walks the soldiers twice a frame; the header does not mark a seat held but not seated; in a troop of mixed weapons the client's gear follows the newest snapshot
+- [x] backlog (B-DZHNE6KKTZKTJ2SC): whether a save whose sets have changed since should be refused; today its soldiers draw again
+- [x] learning (L-L6Z5T7FW6QKNPGPJ): a bench run only now and then rots unseen: the served co-op bench had crashed since the four ways, and since the strafing stance each scripted player struck once and then stood guarding; a bench should print what it did beside its times, and be run when the rules it drives change
+- [x] backlog (B-JHH5N2ZGOKL5AJPE): a cloth block gets a tunic's pleats when it is wider than 0.36 m, read from an interpolated size, so a block of just that width is drawn in specks (client/shaders.pmr); youth_girl, monk and elder_woman sit on such limits too; let the body say which cloth has pleats
+- [x] backlog (B-JHH5N2ZGOKL5AJPE): small things on the sets' bodies: spearman and spearman_hood have the same far form; fallen_hood and fallen_cloak keep near forms never drawn; the names spearman, fallen and standard_bearer do not say which set or troop they serve
+- [x] backlog (U-ELKETRPTTUA4WBBZ builds it): the trials that weigh troops against each other are a script in scratch (U-MIH6FXRB2M275AK6/trials); every change of combat needs them again, so they belong in bench/ behind a mise task

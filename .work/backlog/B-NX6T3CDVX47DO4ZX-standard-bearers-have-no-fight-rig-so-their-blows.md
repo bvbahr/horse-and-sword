@@ -12,3 +12,4 @@ A soldier or a player who bears the standard fights, but nobody sees their wind-
 
 ## Notes
 From s-banners-avatars (U-CRQIJIOCENWV4TLN): content/render/poses.json has no rig for the bodies bannerman, standard_bearer and rider_standard, so a bearer fights unposed. A rig that holds the standard still and moves only the shield arm needs its own guard poses; the four guards are on main since 0fde2db.
+- A bearer wears the cap and the short cape whatever his set, and falls in his set's body: a body per set for bearers needs code, and belongs to the same work.
