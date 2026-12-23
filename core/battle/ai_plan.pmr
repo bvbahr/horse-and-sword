@@ -23,29 +23,46 @@ pub enum WingMode { None, Left, Right, Both }
 // Persisted operational assignment for one formation (distinct from immutable `Capability` and active `Task`).
 pub enum Assignment { None, FrontLine, FlankWing, Reserve }
 
+// Whether `wing` (`-1` left, `+1` right) is authorized by `wing_mode`.
+pub fn wing_mode_allows(wing_mode: WingMode, wing: int) -> bool {
+    return if wing == -1 {
+        (wing_mode == WingMode.Left) or (wing_mode == WingMode.Both)
+    } else if wing == 1 {
+        (wing_mode == WingMode.Right) or (wing_mode == WingMode.Both)
+    } else {
+        false
+    }
+}
+
 // Persisted per-side operational state. When `active = false` (no AI persona or before tick 0), every other field
-// holds its canonical inactive default.
+// holds its canonical inactive default. `last_cmd_sig` and `last_env_feasible` record the AI-commandable formation
+// ownership signature and envelopment feasibility at the last completed review so repeated no-op seat round-trips
+// cannot bypass `min_plan_hold_ticks`.
 pub struct SidePlan {
-    pub active:          bool,
-    pub plan:            content::PlanKind,
-    pub phase:           BattlePhase,
-    pub wing_mode:       WingMode,
-    pub plan_age_ticks:  int,
-    pub phase_age_ticks: int,
-    pub pivots:          int,
-    pub review_pending:  bool,
+    pub active:            bool,
+    pub plan:              content::PlanKind,
+    pub phase:             BattlePhase,
+    pub wing_mode:         WingMode,
+    pub plan_age_ticks:    int,
+    pub phase_age_ticks:   int,
+    pub pivots:            int,
+    pub review_pending:    bool,
+    pub last_cmd_sig:      u64,
+    pub last_env_feasible: bool,
 }
 
 pub fn SidePlan.inactive() -> SidePlan {
     return SidePlan(
-        active          = false,
-        plan            = content::PlanKind.Envelopment,
-        phase           = BattlePhase.Opening,
-        wing_mode       = WingMode.None,
-        plan_age_ticks  = 0,
-        phase_age_ticks = 0,
-        pivots          = 0,
-        review_pending  = false,
+        active            = false,
+        plan              = content::PlanKind.Envelopment,
+        phase             = BattlePhase.Opening,
+        wing_mode         = WingMode.None,
+        plan_age_ticks    = 0,
+        phase_age_ticks   = 0,
+        pivots            = 0,
+        review_pending    = false,
+        last_cmd_sig      = 0,
+        last_env_feasible = false,
     )
 }
 
@@ -58,7 +75,9 @@ pub fn is_canonical_inactive(side_plan: *SidePlan) -> bool {
         (side_plan.plan_age_ticks == 0) and
         (side_plan.phase_age_ticks == 0) and
         (side_plan.pivots == 0) and
-        (not side_plan.review_pending)
+        (not side_plan.review_pending) and
+        (side_plan.last_cmd_sig == 0) and
+        (not side_plan.last_env_feasible)
 }
 
 // Whether an army-level plan review is due on this tactical decision tick for `side_plan`.
@@ -81,8 +100,10 @@ pub fn PlanScores.evaluate(ai_config: *content::AiConfig, persona: *content::AiP
     let envelop_spec = &ai_config.plans[int(content::PlanKind.Envelopment)]
     let wing         = if not envelop_spec.flank_enable {
         WingMode.None
-    } else if assess.feasible_left and assess.feasible_right {
+    } else if assess.feasible_both {
         WingMode.Both
+    } else if assess.feasible_left and assess.feasible_right {
+        if assess.preferred_wing > 0 then WingMode.Right else WingMode.Left
     } else if assess.feasible_left {
         WingMode.Left
     } else if assess.feasible_right {
@@ -158,12 +179,16 @@ pub struct PlanUpdate {
 // hysteretic soft pivots), and updates monotonic `BattlePhase` transitions (`Opening -> Clash -> Release`).
 // `enemy_line_start` is the initial count of opposing `Capability.Line` soldiers so enemy-front collapse triggers
 // `Release` only when the enemy actually fielded a front line (never at tick 0 against an all-cavalry foe).
+// `cmd_sig` is a deterministic hash of currently AI-commandable formations on this side; `review_pending` schedules
+// an immediate review without bypassing `min_plan_hold_ticks`, except when a verified net ownership change newly
+// unlocks a previously infeasible `Envelopment`.
 pub fn update_side_plan(
     side_plan:        *mut SidePlan,
     ai_config:        *content::AiConfig,
     persona:          *content::AiPersona,
     assess:           *ai_assess::SideAssessment,
     enemy_line_start: int,
+    cmd_sig:          u64,
     tick:             int,
 ) -> PlanUpdate {
     let decide_ticks = max(ai_config.execution.decide_ticks, 1)
@@ -179,11 +204,15 @@ pub fn update_side_plan(
 
     let mut reviewed      = false
     let mut hard_degraded = false
-    let was_review_pending = side_plan.review_pending
     if review_due(side_plan, persona, decide_ticks, tick) {
-        set reviewed                 = true
-        set side_plan.review_pending = false
-        let scores                   = PlanScores.evaluate(ai_config, persona, assess)
+        set reviewed                    = true
+        set side_plan.review_pending    = false
+        let scores                      = PlanScores.evaluate(ai_config, persona, assess)
+        let old_cmd_sig                 = side_plan.last_cmd_sig
+        let old_env_feasible            = side_plan.last_env_feasible
+        let cur_env_feasible            = scores.feasible[int(content::PlanKind.Envelopment)]
+        set side_plan.last_cmd_sig      = cmd_sig
+        set side_plan.last_env_feasible = cur_env_feasible
 
         if not persona.adaptive {
             let target_plan = persona.default_plan
@@ -228,12 +257,17 @@ pub fn update_side_plan(
                 } else {
                     set side_plan.wing_mode = WingMode.None
                 }
-                // Structural seat handoffs (`was_review_pending`) may bypass `min_plan_hold_ticks` once to absorb
-                // newly handed-over assets while still honoring `pivot_margin` and `max_pivots`.
+                let best = best_feasible_plan(&scores)
+                // Only a verified net ownership change that newly unlocks a previously infeasible `Envelopment`
+                // may bypass `min_plan_hold_ticks` (still honoring `pivot_margin` and `max_pivots`). No-op seat
+                // round-trips (`cmd_sig == old_cmd_sig`) and edited-content reviews never bypass the hold lock.
+                let net_env_unlock = (cmd_sig != old_cmd_sig) and
+                    (not old_env_feasible) and
+                    cur_env_feasible and
+                    (best == content::PlanKind.Envelopment)
                 let can_soft_pivot = (side_plan.pivots < persona.max_pivots) and
-                    (was_review_pending or (side_plan.plan_age_ticks >= persona.min_plan_hold_ticks))
+                    ((side_plan.plan_age_ticks >= persona.min_plan_hold_ticks) or net_env_unlock)
                 if can_soft_pivot {
-                    let best = best_feasible_plan(&scores)
                     if (best != side_plan.plan) and (scores.score[int(best)] >= scores.score[cur_slot] + persona.pivot_margin) {
                         set side_plan.plan      = best
                         set side_plan.wing_mode = if best == content::PlanKind.Envelopment {
@@ -278,30 +312,31 @@ pub fn update_side_plan(
 
 // Concrete operational policy contract passed from the Army Planner (Layer 4) to the Tactical Executor (Layer 3).
 pub struct PlanIntent {
-    pub plan:                 content::PlanKind,
-    pub phase:                BattlePhase,
-    pub advancing:            bool,
-    pub sync_pace:            bool,
-    pub allow_flank_left:     bool,
-    pub allow_flank_right:    bool,
-    pub allow_flank_stage:    bool,
-    pub allow_flank_strike:   bool,
-    pub allow_screen:         bool,
-    pub release_reserves:     bool,
-    pub engage_m:             f32,
-    pub hold_engage_m:        f32,
-    pub hold_release_m:       f32,
-    pub commit_loss:          f32,
-    pub task_persist_ticks:   int,
-    pub reinforce_ratio:      f32,
-    pub reinforce_alive:      f32,
-    pub reserve_follow_m:     f32,
-    pub reserve_trail_m:      f32,
-    pub flank_commit_contact: f32,
-    pub flank_depth_m:        f32,
-    pub screen_trigger_m:     f32,
-    pub screen_exit_m:        f32,
-    pub support_max_dist_m:   f32,
+    pub plan:                    content::PlanKind,
+    pub phase:                   BattlePhase,
+    pub advancing:               bool,
+    pub sync_pace:               bool,
+    pub allow_flank_left:        bool,
+    pub allow_flank_right:       bool,
+    pub allow_flank_stage:       bool,
+    pub allow_flank_strike:      bool,
+    pub allow_screen:            bool,
+    pub release_reserves:        bool,
+    pub engage_m:                f32,
+    pub hold_engage_m:           f32,
+    pub hold_release_m:          f32,
+    pub commit_loss:             f32,
+    pub task_persist_ticks:      int,
+    pub reinforce_ratio:         f32,
+    pub reinforce_alive:         f32,
+    pub reserve_follow_m:        f32,
+    pub reserve_trail_m:         f32,
+    pub flank_commit_contact:    f32,
+    pub flank_strike_wait_ticks: int,
+    pub flank_depth_m:           f32,
+    pub screen_trigger_m:        f32,
+    pub screen_exit_m:           f32,
+    pub support_max_dist_m:      f32,
 }
 
 // Resolves `PlanIntent` for one side from its active `SidePlan`, shared `AiConfig`, `AiPersona`, current
@@ -346,10 +381,11 @@ pub fn PlanIntent.resolve(
         true
     }
     let has_any_flank = allow_flank_left or allow_flank_right
-    let strike_ready  = (side_plan.phase == BattlePhase.Release) or
+    // Army-level strike authorization depends on Release or anvil contact (per-formation poised patience
+    // `flank_stage_ticks >= flank_strike_wait_ticks` is tracked independently per flanker in Layer 3).
+    let strike_ready = (side_plan.phase == BattlePhase.Release) or
         (flank_commit_contact <= 0.0) or
-        (assess.front_contact_share >= flank_commit_contact) or
-        ((plan_spec.flank_strike_wait_ticks > 0) and (side_plan.plan_age_ticks >= plan_spec.flank_strike_wait_ticks))
+        (assess.front_contact_share >= flank_commit_contact)
 
     let allow_flank_stage = if not has_any_flank {
         false
@@ -363,49 +399,57 @@ pub fn PlanIntent.resolve(
     let allow_flank_strike = allow_flank_stage and strike_ready
 
     let attrition_commit = (line_start > 0) and (f32(line_start - assess.friendly_line_standing) >= f32(line_start) * commit_loss)
-    let release_reserves = attrition_commit or (side_plan.phase == BattlePhase.Release)
+    // No-usable-front fallback: an advancing army with zero live non-reserve soldiers (e.g. an all-reserve force
+    // once its opening/counter timeout expires) releases reserves irreversibly instead of stalling in `ReserveHold`,
+    // while intentional non-advancing stand-offs (`stand`, `strike_apart`) stay stationary.
+    let no_usable_front  = (assess.friendly_line_standing == 0) and advancing and (assess.friendly_standing > 0)
+    let release_reserves = attrition_commit or no_usable_front or (side_plan.phase == BattlePhase.Release)
 
     return PlanIntent(
-        plan                 = side_plan.plan,
-        phase                = side_plan.phase,
-        advancing            = advancing,
-        sync_pace            = plan_spec.sync_pace,
-        allow_flank_left     = allow_flank_left,
-        allow_flank_right    = allow_flank_right,
-        allow_flank_stage    = allow_flank_stage,
-        allow_flank_strike   = allow_flank_strike,
-        allow_screen         = screen_trigger_m > 0.0,
-        release_reserves     = release_reserves,
-        engage_m             = plan_spec.engage_m,
-        hold_engage_m        = plan_spec.hold_engage_m,
-        hold_release_m       = plan_spec.hold_release_m,
-        commit_loss          = commit_loss,
-        task_persist_ticks   = plan_spec.task_persist_ticks,
-        reinforce_ratio      = reinforce_ratio,
-        reinforce_alive      = reinforce_alive,
-        reserve_follow_m     = plan_spec.reserve_follow_m,
-        reserve_trail_m      = plan_spec.reserve_trail_m,
-        flank_commit_contact = flank_commit_contact,
-        flank_depth_m        = plan_spec.flank_depth_m,
-        screen_trigger_m     = screen_trigger_m,
-        screen_exit_m        = screen_exit_m,
-        support_max_dist_m   = exec.support_max_dist_m,
+        plan                    = side_plan.plan,
+        phase                   = side_plan.phase,
+        advancing               = advancing,
+        sync_pace               = plan_spec.sync_pace,
+        allow_flank_left        = allow_flank_left,
+        allow_flank_right       = allow_flank_right,
+        allow_flank_stage       = allow_flank_stage,
+        allow_flank_strike      = allow_flank_strike,
+        allow_screen            = screen_trigger_m > 0.0,
+        release_reserves        = release_reserves,
+        engage_m                = plan_spec.engage_m,
+        hold_engage_m           = plan_spec.hold_engage_m,
+        hold_release_m          = plan_spec.hold_release_m,
+        commit_loss             = commit_loss,
+        task_persist_ticks      = plan_spec.task_persist_ticks,
+        reinforce_ratio         = reinforce_ratio,
+        reinforce_alive         = reinforce_alive,
+        reserve_follow_m        = plan_spec.reserve_follow_m,
+        reserve_trail_m         = plan_spec.reserve_trail_m,
+        flank_commit_contact    = flank_commit_contact,
+        flank_strike_wait_ticks = plan_spec.flank_strike_wait_ticks,
+        flank_depth_m           = plan_spec.flank_depth_m,
+        screen_trigger_m        = screen_trigger_m,
+        screen_exit_m           = screen_exit_m,
+        support_max_dist_m      = exec.support_max_dist_m,
     )
 }
 
-// Resolves the persisted operational `Assignment` for one formation. Keeps authored reserve membership until
-// committed, separates `FlankWing` mobile assets from `FrontLine`, and clears dead or player-owned formations to `None`.
+// Resolves the authoritative persisted operational `Assignment` for one formation before tactical arbitration.
+// Keeps authored reserves in `Reserve` until committed (and while actively executing `ReserveReinforce`), assigns
+// mobile assets to `FlankWing` when flanking or screening is enabled, assigns remaining commandable formations to
+// `FrontLine`, and clears dead, avatar-only, or player-owned formations to `None`.
 pub fn assignment_for(
-    capability:   ai_assess::Capability,
-    is_reserve:   bool,
-    is_committed: bool,
-    is_live_ai:   bool,
-    intent:       *PlanIntent,
+    capability:     ai_assess::Capability,
+    is_reserve:     bool,
+    is_committed:   bool,
+    is_reinforcing: bool,
+    is_live_ai:     bool,
+    intent:         *PlanIntent,
 ) -> Assignment {
     if not is_live_ai {
         return Assignment.None
     }
-    if is_reserve and (not is_committed) {
+    if is_reserve and ((not is_committed) or is_reinforcing) {
         return Assignment.Reserve
     }
     if (capability == ai_assess::Capability.Mobile) and (intent.allow_flank_stage or intent.allow_screen) {

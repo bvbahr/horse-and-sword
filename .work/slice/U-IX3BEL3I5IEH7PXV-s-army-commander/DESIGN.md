@@ -24,7 +24,7 @@ Three concepts are strictly separated per formation:
 - `sync_pace: bool` — whether leading advancing formations wait for slower neighbours (`DirectAssault` sets `false` while **always** preserving non-overlapping lateral lanes in Step D5!).
 - `allow_flank_left: bool`, `allow_flank_right: bool` — which wing corridors may be launched.
 - `allow_flank_stage: bool` — whether mobile flankers may stage (`ClearWing -> PassWing`).
-- `allow_flank_strike: bool` — whether staged flankers at `PassWing` may commit to `FlankStrike` (separates staging from strike commitment for genuine Hammer-and-Anvil timing, with a bounded patience/phase fallback so flankers never wait forever!).
+- `allow_flank_strike: bool` — whether staged flankers at `PassWing` may commit immediately to `FlankStrike` (separates staging from strike commitment for genuine Hammer-and-Anvil timing, paired with per-formation poised patience `FormationPlan.flank_stage_ticks >= intent.flank_strike_wait_ticks` so flankers wait full patience after arrival and never wait forever).
 - `allow_screen: bool` — whether wing threats trigger `ScreenFlank`.
 - `release_reserves: bool` — global reserve commitment latch (monotonically irreversible via `FormationPlan.committed`).
 - `support_max_dist_m: f32` — maximum anchor distance for `ReserveReinforce` (prevents one lone human formation charging across the map from commandeering the whole AI reserve).
@@ -50,11 +50,12 @@ Three concepts are strictly separated per formation:
 - Optional `"affinity"` field on `Troop` in `content/battle/units.json`: `"neutral"` (default if omitted), `"anvil"`, `"shock"`, `"mobile"`. Unknown values fail closed at load.
 - Physical eligibility (`mounted`, `max_speed`, formation `Manoeuvre`) is always derived from `UnitKind` and formation behaviour profile; affinity expresses tactical preference only where consumed by the 3 implemented plan families (`Anvil` favors `DefensiveCounter` & envelopment pin; `Shock` favors `DirectAssault`; `Mobile` pairs with `Squadron`/mounted for envelopment).
 
-### Save-Safe Physical Contact Predicate
-Because Layer 2 keeps held fighting formations in `Posture.Hold`, physical contact is judged strictly from persisted `World` fields:
+### Save-Safe Physical Contact Predicate & Symmetric Front Cohort
+Because Layer 2 keeps held fighting formations in `Posture.Hold`, physical contact is judged strictly from persisted `World` fields using coherent Formation-body geometry (`body_boxes`, excluding detached player avatars that stretch `target_boxes`):
 - `form.posture == Posture.Engaged`, OR
 - `(form.contact_ticks >= max(profile.contact_enter_ticks, 1) and form.no_contact_ticks == 0)`, OR
-- `(nearest_enemy >= 0 and nearest_clear <= profile.contact_clear_m)`.
+- `(body_nearest_enemy >= 0 and body_nearest_clear <= profile.contact_clear_m)`.
+Avatar-only formations (`snap_ai_alive == 0`) remain observable and targetable but are excluded from coherent anvil/front contact counts and commandable mission claims. `front_power_ratio` compares total live `Capability.Line` combat power symmetrically on both sides (strictly separate from the immutable non-reserve `line_start` / `friendly_line_standing` casualty cohort).
 
 ## 3. Operational Plans, Phases & Personas (`core/battle/ai_plan.pmr`)
 
@@ -68,16 +69,17 @@ Because Layer 2 keeps held fighting formations in `Posture.Hold`, physical conta
 3. **`DirectAssault`**:
    - Early advance across the front with relaxed pace waiting (`sync_pace = false`) while **preserving** order-preserving lateral lane pairing and non-overlapping spacing; early reserve commitment; close wing screening.
 
-### Three Battle Phases (`BattlePhase`)
-- **`Opening`**: initial staging/hold before main contact (or `opening_timeout_ticks`). Transitions to `Clash` on front contact (`front_contact_share > 0`) or opening timeout (`> 0`).
+### Three Battle Phases (`BattlePhase`) & Reserve Commitment
+- **`Opening`**: initial staging/hold before main contact (or `opening_timeout_ticks`). Transitions to `Clash` on front contact (`front_contact_share > 0`), strength ratio `>= advance_strength_ratio`, or opening timeout (`> 0`).
 - **`Clash`**: main operational execution of the active plan.
-- **`Release`**: triggered when friendly effective combat strength ratio exceeds `persona.release_strength_ratio`, or enemy front collapses (`enemy_line_standing == 0`), or global attrition commits reserves (`commit_loss_eff` reached) — releases reserves and permits full exploitation/counterattack.
+- **`Release`**: exploitation/counterattack phase triggered when friendly effective combat strength ratio exceeds `persona.release_strength_ratio`, or enemy front collapses (`enemy_line_standing == 0` with `enemy_line_start > 0`) — releases reserves and permits full exploitation/counterattack.
+- **Global reserve commitment (`PlanIntent.release_reserves`)**: distinct from offensive `BattlePhase.Release` — triggered by `BattlePhase.Release`, by global attrition (`commit_loss_eff` reached on the immutable `line_start` cohort, committing reserves to reinforce/hold without forcing a battered `DefensiveCounter` or fixed `stand` garrison into a counterattack), or by the no-usable-front fallback (`friendly_line_standing == 0` when an army is advancing, preventing all-reserve armies from stalling while preserving intentional stand-offs).
 
 ### Re-Planning, Hard Degradation & Task Reconciliation
 - **Deterministic argmax** with fixed plan-order tie-breaking (`Envelopment`, `DefensiveCounter`, `DirectAssault`).
 - **Hard infeasibility bypasses lock:** if `Envelopment` loses all viable AI-commandable mobile flankers or all corridors become infeasible on review, it immediately degrades to the best feasible alternative (`DirectAssault` or `DefensiveCounter`), never stranding the army.
-- **Soft pivot hysteresis:** outside hard infeasibility, soft plan switches require `plan_age_ticks >= persona.min_plan_hold_ticks`, `pivots < persona.max_pivots`, and `best_score >= current_score + persona.pivot_margin`, evaluated only on `persona.review_ticks` (8–12 s, strictly longer than a ~6 s cavalry 90° wheel) or `review_pending` (set on actual `on_seat_handoff`).
-- **Selective task reconciliation:** changing plan/phase/wing-mode clears ONLY incompatible transient `FormationPlan` tasks (e.g., canceling `FlankStage` if `allow_flank_stage` became false or on a disallowed wing), preserving `ReserveReinforce` engagement latches, compatible `FlankStage` legs, `AdvanceLine` lanes, and irreversible `committed` flags.
+- **Soft pivot hysteresis:** outside hard infeasibility, soft plan switches require `plan_age_ticks >= persona.min_plan_hold_ticks`, `pivots < persona.max_pivots`, and `best_score >= current_score + persona.pivot_margin`, evaluated only on `persona.review_ticks` (8–12 s, strictly longer than a ~6 s cavalry 90° wheel) or `review_pending` (set on actual `on_seat_handoff` or digest-mismatched `EditedContent` restore). `review_pending` schedules an immediate review without bypassing `min_plan_hold_ticks`, except when a verified net AI-commandable ownership change (`cmd_sig != last_cmd_sig`) newly unlocks a previously infeasible `Envelopment` (preventing no-op take/free round-trips or content reloads from bypassing the hold lock).
+- **Authoritative assignments & selective task reconciliation:** operational `Assignment` (`None | FrontLine | FlankWing | Reserve`) is resolved before Phase D arbitration and directly constrains mission eligibility (with safety interrupts preserved). Changing plan/phase/wing-mode reconciles incompatible transient `FormationPlan` tasks against the full new `PlanIntent`, converting active physical melee to `EngageSector` instead of dropping to `Task.None`, and preserving `ReserveReinforce` engagement latches, compatible `FlankStage` legs, `AdvanceLine` lanes, and irreversible `committed` flags.
 
 ### Personas (`content/battle/ai.json`)
 - **Adaptive (`adaptive: true`):**
