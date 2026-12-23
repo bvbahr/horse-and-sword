@@ -13,6 +13,8 @@ success_criteria:
   - A slash that is stopped is drawn stopping at the guard, and one struck in the ranks does not pass through the comrade beside
   - check, net:hash (renewed), save:resume and smoke pass on the merged result, and the tick stays within its budget at 5,000 soldiers
   - 'Feel (owner): in the playtest they can read and stop blows from all four ways, or say what to change'
+awaiting: owner
+awaiting_since: 2026-12-23
 ---
 
 # slice/s-four-aims
@@ -35,7 +37,9 @@ Out: a side blow for the spear (the owner: no); a slash that hits two foes; blow
 - From behind, the player's own figure hides a foe's low blow (B-5QZSLGYWTIX552OL).
 
 ## Next
-Steps 1 to 3 of DESIGN.md are built and go to main. The owner plays there, with `mise run run:spar`, before steps 4 and 5 are built, and answers drive-calls/2026-12-23a-four-ways-playtest on the shelf. Apply the answers, then step 4 (a stopped blow springs back) and step 5 (no shield).
+Hold: The owner plays the four ways on main (0fde2db, `mise run run:spar`) and answers drive-calls/2026-12-23a-four-ways-playtest on the shelf.
+
+Steps 1 to 3 of DESIGN.md are on main. Then apply the answers, and build step 4 (a stopped blow springs back) and step 5 (no shield).
 
 gpc21:/scratch/agent2/horse-and-sword/U-UW7AQ2UYUXITPZHB (the poses' scripts) goes when this slice closes.
 
@@ -76,17 +80,17 @@ gpc21:/scratch/agent2/horse-and-sword/U-UW7AQ2UYUXITPZHB (the poses' scripts) go
 - [x] decision: the flick picks the way: D-4M2QJZLUTD2U3WPN
 - [ ] decision: amend the feint of D-2TVDGNTQUKDEOZSP once the owner has played
 - [ ] decision: a guard without a shield stops whole blows on a narrower front; "has a shield" is the one fact the rules know (once the owner has answered)
-- [ ] learning: from the starting camera the own figure covers a foe's body, so a blow or a guard is told only by what stands above or beside the helmet
-- [ ] learning: a soldier that strikes at the first open aim prefers it twofold once there are four; draw among the open ones
-- [ ] learning: the camera stands to the avatar's right, so a foe under the crosshair within a sword's reach is 35 to 39° aside of the avatar's facing; an arc narrower than that misses the foe aimed at
-- [ ] learning: a blow read at the draw and again at the release is answered 58 times in 100 at a chance of 35; asking with the draw's tick again gives the same answer
+- [x] learning: from the starting camera the own figure covers a foe's body, so a blow or a guard is told only by what stands above or beside the helmet: in B-5QZSLGYWTIX552OL
+- [x] learning: a soldier that strikes at the first open aim prefers it twofold once there are four; draw among the open ones: dropped, core/battle/melee.pmr#pick says and does it
+- [x] learning: the camera stands to the avatar's right, so a foe under the crosshair within a sword's reach is 35 to 39° aside of the avatar's facing; an arc narrower than that misses the foe aimed at: L-ZKYKMZM6FVFJ3LAG
+- [x] learning: a blow read at the draw and again at the release is answered 58 times in 100 at a chance of 35; asking with the draw's tick again gives the same answer: in D-BO75YJHZJRGPGLYU
 - [x] backlog: guard, facing and place judged by different screens: settled by 57821d6
-- [ ] backlog: a foe's stab and low guard cannot be read from behind the own figure; four ways make it matter more (belongs to B-5QZSLGYWTIX552OL)
-- [ ] learning: a chop that does not fall in the middle plane reads as a slash
-- [ ] learning: solve a blow's whole path against the comrades beside in every guard they hold, not only at rest
-- [ ] learning: a scripted blow struck inside the cooldown or as a guard goes up strikes nothing, and the run still ends well: check how many blows were struck; shots every 0.1 s stall the client so far that blows miss
-- [ ] backlog: `pick_px` counts raw mouse steps, so the same hand movement picks sooner on a finer mouse, and no option sets it; the way-changed event fills the last code of `EventKind`'s two bits, and `AIMS_MOST` is 8 where only four flicks exist
-- [ ] learning: measure a pose against a thin thing by the share of the part inside it, not by depth, which stops at half the thing's thickness (a board is 5.6 cm)
-- [ ] learning: when a blow cannot clear a neighbour, look at the neighbour's pose first
-- [ ] learning: a fade between poses that keeps the way it was off and lets it shrink evenly over the moving pose stays within a strike's speed; turning the shortest way or easing did not; the angles chosen for a pose also choose the path to it
-- [ ] learning: a time that is cut to a tick lasts up to a tick less than its constant says, so a test of what fits into it takes the shortest case
+- [x] backlog: a foe's stab and low guard cannot be read from behind the own figure; four ways make it matter more (belongs to B-5QZSLGYWTIX552OL): in B-5QZSLGYWTIX552OL
+- [x] learning: a chop that does not fall in the middle plane reads as a slash: in L-A7GTHJXKVVCEZZMC
+- [x] learning: solve a blow's whole path against the comrades beside in every guard they hold, not only at rest: in L-A7GTHJXKVVCEZZMC
+- [x] learning: a scripted blow struck inside the cooldown or as a guard goes up strikes nothing, and the run still ends well: check how many blows were struck; shots every 0.1 s stall the client so far that blows miss: L-7UCZAJLFVZFNEGPY
+- [x] backlog: `pick_px` counts raw mouse steps, so the same hand movement picks sooner on a finer mouse, and no option sets it; the way-changed event fills the last code of `EventKind`'s two bits, and `AIMS_MOST` is 8 where only four flicks exist: the flick is B-55P6REEGCJ64CSZI; the rest dropped, since whoever adds a fifth event or a ninth aim meets the limit in the code
+- [x] learning: measure a pose against a thin thing by the share of the part inside it, not by depth, which stops at half the thing's thickness (a board is 5.6 cm): in L-A7GTHJXKVVCEZZMC
+- [x] learning: when a blow cannot clear a neighbour, look at the neighbour's pose first: in L-A7GTHJXKVVCEZZMC
+- [x] learning: a fade between poses that keeps the way it was off and lets it shrink evenly over the moving pose stays within a strike's speed; turning the shortest way or easing did not; the angles chosen for a pose also choose the path to it: L-CNGSU6V2JNFSMX5Q
+- [x] learning: a time that is cut to a tick lasts up to a tick less than its constant says, so a test of what fits into it takes the shortest case: in L-CNGSU6V2JNFSMX5Q

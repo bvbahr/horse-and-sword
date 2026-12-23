@@ -14,4 +14,8 @@ refs:
 A point that strays sideways does not show from the side, nor in the poses held at either end. A blow that reads well alone put its butt through the next man's chest at the formation's spacing.
 
 ## Why it matters
-Look half raised and half recovered from the front, and check against comrades at rest as well as on guard. Measure how far a weapon stands out behind a shield, not how deep it lies in it: a board 5 cm thick never shows more than 2.5.
+Look half raised and half recovered from the front, and check the whole path against comrades in every guard they hold, not only at rest. When no path clears a comrade, look at the comrade's pose before the blow's: the shield in the slash's way was a guard held too far out.
+
+Measure how far a weapon stands out behind a shield, or what share of it lies inside, not how deep it lies in it: a board 5 cm thick never shows more than 2.5.
+
+A chop that falls beside the body's middle plane reads as a slash from the front.
