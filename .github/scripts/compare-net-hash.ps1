@@ -13,7 +13,7 @@ $ErrorActionPreference = "Stop"
 
 $output = mise run net:hash 2>&1 | Out-String
 if ($LASTEXITCODE -ne 0) { throw "net:hash exited with $LASTEXITCODE" }
-$here = @([regex]::Matches($output, 'tick \d+: alive \d+, hash 0x[0-9a-f]+') | ForEach-Object { $_.Value })
+$here = @([regex]::Matches($output, 'tick \d+: .*hash 0x[0-9a-f]+') | ForEach-Object { $_.Value })
 if ($here.Count -eq 0) { throw "net:hash printed no hash: $output" }
 $there = @(Get-Content $Linux | Where-Object { $_ -ne "" })
 

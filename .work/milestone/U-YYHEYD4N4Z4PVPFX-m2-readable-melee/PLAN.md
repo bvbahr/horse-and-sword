@@ -17,7 +17,9 @@ The owner set M2's scope on drive-calls/2026-12-20h-after-m1: the art, the camer
 | 5e | s-four-aims | a sword also strikes from the right and the left, each with a guard, with or without a shield; designed first; from the same answers, and before the playtest that judges reading and stopping blows | 5d | C |
 | 5f | s-gear-counts | soldiers wear and wield items, whose quality and armour count in a blow; the soldiers of a troop differ by their gear; from the owner's answers of 2026-12-22 (drive-calls/2026-12-22g-items), who wants it before the playtest | 5e | C |
 | 5g | s-four-tiers | rabble, levies, retainers and household guards; from the same answers | 5f | C |
-| 6 | s-m2-gates | M0's and M1's gates on the new renderer, melee, gore, kit, elbows and gear; 100 retainers still worth about 180 levies | 3, 5, 5b to 5g | C |
+| 5h | s-arms-length | two battles side by side, today's press and fighters who keep an arm's length, for the owner to choose from (B-JD6DGF6WOHYWYBYL); from their answers of 2026-12-23 (drive-calls/2026-12-23c-guard-grip-cuts) | 5e | C |
+| 5i | s-bearers-fight | a standard bearer is seen striking and guarding, the standard in his shield hand and a weapon in the other (B-NX6T3CDVX47DO4ZX); from the same answers | 5g | C |
+| 6 | s-m2-gates | M0's and M1's gates on the new renderer, melee, gore, kit, elbows and gear; 100 retainers still worth about 180 levies | 3, 5, 5b to 5i | C |
 | 7 | s-playtest-2 | the owner's LAN playtest: reading and stopping blows, and whether a big battle's length is right (about 155 s from the first fallen, where the owner was told a minute) | 6 | last |
 
 ## Verification
