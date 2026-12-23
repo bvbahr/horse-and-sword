@@ -5,10 +5,10 @@ created: 2026-12-20
 # B-HY7ZIQASQB6GN7SE An axeman unit to carry the axe
 
 ## Why
-TODO: the need or problem, and who has it.
+A weapon with one way to strike never fights in a battle, so nobody has seen its rule at work.
 
 ## Done-when
-<!-- Optional. Write one observable outcome per line, starting each with "- ". -->
+- An axeman fights in a shipped battle, and their body poses the chop
 
 ## Notes
-From t-chop-thrust-rules (U-SMQ7EKOGTAEC3OTN): content/battle/melee.json has an axe weapon offering only the high aim, but no unit in units.json carries it, so a one-aim weapon never fights in a battle. A unit with its render entries (bodies, poses) is needed; poses come with t-chop-thrust-bodies or after.
+From t-chop-thrust-rules (U-SMQ7EKOGTAEC3OTN): content/battle/melee.json has an axe weapon offering only the high aim, but there is no axe in items.json, no set in units.json that names one, and no body that carries or poses it.
