@@ -21,7 +21,19 @@ The owner (drive-calls/2026-12-22f-four-aims, 2026-12-22) wants it as Bannerlord
 
 **The pick.** The client adds up the mouse's movement, and what is older than `pick_window_ms` drops out. Once the sum is longer than `pick_px`, the axis it leans to most sets the way: up chops, down stabs, left and right slash from that side. Near a diagonal (`pick_corner_deg`) the way held stays. It stays too when the mouse rests. All numbers are content (`controls.json`).
 - The sum runs on with no button down, so a flick just before the press counts as well as one after it. A frame's movement is added before the aim is read. Of a frame longer than the window only the window's share counts, so a hitch does not turn a slow drift into a flick.
-- **Coming back does not pick.** The same movement turns the view, so after a flick the player brings the crosshair back to the foe. A flick is all the movement that way from the pick until the mouse rests or turns, not just the `pick_px` that picked. Movement back is swallowed up to that whole length, within `pick_back_ms` of the turn. A longer or later movement that way picks as usual.
+- **Coming back does not pick.** The same movement turns the view, so after a flick the player brings the crosshair back to the foe. What the hand moved in a flick, along it and across it, is owed back on each axis, and movement back pays that off before it can pick. The memory is short, because a player who means the other way must not have to pay for an old flick:
+  - it ends once the hand has rested for `pick_rest_ms`, and in any case `pick_back_ms` after the flick began, however the hand moves meanwhile;
+  - only a flick the melee has a way for leaves one, so with two ways turning the view owes nothing.
+- *What this gives up:* a return slower than `pick_back_ms` may pick the opposite way, and a flick the other way within that time must also cover what is owed. Both are tuned in play.
+- *It is done when* modelled hands at 30, 60, 144 and 240 frames a second give these counts (two reviews found that a rule sounding right on paper failed by them):
+
+| Hands | Two ways | Four ways |
+|---|---|---|
+| Straight return: 40 to 300 px, pause 0 to 200 ms, back in 150 to 400 ms (140) | 0 opposite | 0 opposite |
+| Leaning 5 to 30°, straight back (84) | 0 opposite | 0 opposite |
+| Flick up of 60 to 250 px, following a foe with 15 or 30 px of drift back, or a tremble of 1 px, then from 1 s on a flick down of 50 to 120 px | 0 lost | 0 lost |
+| Turn of 800 px with 10 to 80 px of drift, then a flick of 40 to 100 px up after 50 or 150 ms | 0 lost | counted |
+| Turn of 800 px in 0.7 s or longer, then a slash back after 150 ms | – | 0 lost |
 - **When it does not listen:** the sum is cleared while the mouse does not look (cursor freed, a screen open, the free camera), on a frame that switches, and on a new body. The way held stays. A new body starts with high.
 - `look_deg_per_px` does not enter: the hand's movement picks, not the turn of the view.
 - `aims[].above_deg`, `aim_deadzone_deg` and `melee.pmr#aim_at` go. A script (`client/controls.pmr#Script`) names a way, as today.
