@@ -23,7 +23,7 @@ Parallel design thread only. Reuse earlier valley findings and inspect content/c
 
 
 ## Next
-BR set Run C as the stopping point. Resolve crossing-purse (B evening and independent C), then pause the experiment. No further rounds or co-op trial. Harvest A–C on dert and in dev-proc: separate observations from hypotheses, compare A/C, note forced route change in B and limits of solo evidence. Leave unplayed outcomes open. Only then discuss what New Game looks like, from setup through the first player decision. No code or milestone commitment.
+Discuss New Game using society/new-game.ask.json: shared setup, personal choices and first view before any job. Crossing stopped after C. No implementation approval.
 
 ## Evidence
 <!-- Proof against success_criteria: test runs, commits, measurements. -->
@@ -42,6 +42,7 @@ BR set Run C as the stopping point. Resolve crossing-purse (B evening and indepe
 - Shelf 95a135b: solo rehearsal A. BR preferred the straightforward bridge immediately; Kit agreed without spending. Six-hour journey, no further decisions, exact deadline paid (driver 9, Kit 7). No pin or new aim volunteered. A forced route change in B alone cannot prove interesting choice.
 - Shelf 5b0e5b8: A ends with tools and 1 coin. BR bought despite uncertainty about value; test whether the journal needs a known use or price comparison. B: simultaneous enquiries disclosed a 07:00–12:00 shift and removable loom rails; no return agreed. Solo rehearsal only.
 - Shelf 35d42e4: B conditional labour offer accepted after Kit agreed to steady the ferry for written return passage. Depart 14:00, deliver 16:00, driver 9 and Kit 7. Driver owes overnight stay and 07:00–12:00 rope check. Same cash as A before shopping, different rights and obligations.
+- Shelf d834071: B asked about tool use; no purchase assumed. C conditional paid passage secured Kit’s return without a shift. Harvest L-BG6RMWZRFK2WWQ4C separates the solo result from co-op and wealth claims. New Game sheet checked.
 
 ## Harvest
 <!-- Candidates found along the way. Finalize promotes or drops every unchecked item:
