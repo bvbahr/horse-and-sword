@@ -6,7 +6,7 @@ owner:
   - claude
 created: 2026-12-23
 success_criteria:
-  - Content holds rabble without shields or armour, with a worn spear or a fork wielded as one, and household guards with prized grades and a longer coat, about 3.5 of armour, beside today's levies and retainers; a mod can add a tier without code
+  - Content holds rabble without shields or armour, with a worn spear or a fork wielded as one, and household guards with prized grades and a longer coat, 4.5 of armour with the helmet, beside today's levies and retainers; a mod can add a tier without code
   - Headless trials say how many of the tier below 100 of each tier are worth, and each step lies between 1.5 and 2 or the owner has taken the number it has
   - Rabble guard without a shield by the rule of s-four-aims' step 5
   - Each tier shows the gear that counts, at three distances, and the owner accepts the looks
@@ -28,14 +28,14 @@ Order: a guard without a shield (done, U-KD2GBWCGPD2HRS3W); the owner's choice o
 - The owner's answers on drive-calls/2026-12-22g-items (2026-12-22): four tiers, "like the 'Three' option + rabble"; before the next playtest. What a tier, a set and armour are: D-KFSHJL3IKMMU7E5P, D-O5POPJ36FLPMY5D7, D-SPIGKMVSQSTISJ23.
 - The kit is of around 830 (D-3VOD47REEAKK7P5Z). A soldier's looks are gear that counts (D-6JB2OE7R4UTDWKBB).
 - Rabble carry no shield and no cape in their side's colour, so what tells friend from foe on them has to be drawn some other way.
-- A spear meets armour's floor at 4.7, so a guard's 3.5 leaves numbers a way to win.
+- A spear meets armour's floor at 4.7, so a guard's 4.5 leaves numbers a way to win. The owner chose it on drive-calls/2026-12-23c-guard-grip-cuts (2026-12-23) over 5.0 and over the 3.5 planned before, which made 100 guards worth 125 retainers.
 - Trials on today's combat (s-gear-counts, 2026-12-23): 100 retainers equal 179 levies at 2.9 of armour, where mail stands, and 241 at 4.
 - A guard without a shield covers 60 degrees and costs a side about a tenth more fallen, where the owner chose it on a fifth to a third (L-5CV3Z6RFD5GP4DI7). Ask them with the rabble's trials whether it should be narrower.
 - The trials are entries of content/bench/trials.json, run by `mise run bench:trials`: add one of worth per step, with shares close around the crossing (L-BVZMMVXKEBYLNDCQ).
 - What the studies found for the bodies: the rabble need a rig without a shield and the strip under the fork swings stiffly with it; the far forms must keep the head strip, the gold head or the dark shoulders; on B the sword arm sinks 6 to 7 cm into the fur, on C the legs come 14 cm through the coat unless it is slit, which costs two blocks; A's comb and the slit coat belong to no fallen part yet.
 
 ## Next
-The rabble on the branch s-four-tiers: strips of dyed cloth, middle and far forms, items, sets, troop, trials, then a battle that shows all four tiers. The sheet drive-calls/2026-12-23c-guard-grip-cuts asks for the guard's looks and armour (4.5, or 5.0, where the criterion says about 3.5); the rabble's looks, and whether a guard without a shield should be narrower than 60 degrees, go on the sheet after it.
+The rabble on the branch s-four-tiers: strips of dyed cloth, middle and far forms, items, sets, troop, trials, then a battle that shows all four tiers. The level guards of U-5V6M2L57BOD5YAUN join the branch from level-guards. Then a sheet with the rabble's looks, and whether a guard without a shield should be narrower than 60 degrees.
 
 ## Evidence
 <!-- Proof against success_criteria: test runs, commits, measurements. -->
@@ -46,6 +46,7 @@ The rabble on the branch s-four-tiers: strips of dyed cloth, middle and far form
 - The household guard (55ee3fc, 6a35f65, 2026-12-23, by its author's measure, not yet reviewed): 5.0 of armour in all (helm 1.0, coat 4.0), prized sword, 120 health. 32 battles a figure: 100 guards equal 125 retainers at 3.5, 143 at 4.1, 156 at 4.5, 167 at 4.8, 171 to 173 at 5.0, 181 at 5.2. After the tactical brain 100 retainers equal 177 levies (173 to 181). Blocks near, middle, far: 34, 6, 3 beside the retainer's 32, 5, 2. check, net:hash and save:resume pass; the smoke's ten parts pass one at a time. Pictures in gpc21:/scratch/agent2/horse-and-sword/U-UM3NY6QCEVFUO56I/guard-body/for-owner.
 - An independent review of 6a35f65 (2026-12-23): no high finding, the trial's figure holds (173, 171 with eight seeds), the other troops fight as before. Three medium findings go to the one fix round: 5.0 of armour lies on the floor of a sound spear's damage (from 4.69 on), so 4.5 is taken, 156 retainers by the author's table, and the owner sees both on the next sheet; the corpse build is a copy of the soldier's with 22 numbers changed; no test holds what that build is for.
 - The guard's fix round (0dbc721, 348fd5a, 53dc76e, pushed, 2026-12-23), on top of the two-handed hold joined in d63299d: armour 4.5 (helm 1.0, coat 3.5), 100 guards equal 155 retainers on the shipped trial and 305 levies; a corpse build may say it is like another and list only what differs (the guard's 43 lines, 185 before); one test over every shipped build of men holds a lying head under 11 cm and a stump at least 2 cm in sight. check, net:hash, save:resume and the whole smoke pass. The one look: merge, nothing at medium or above. By the reviewer's own dump every corpse is unchanged (11 falling kinds, 400 men, 7 blows, 9 ages, 3 distances), the test fails with the guards or the rabble under soldier, and 19 wrong builds are refused written either way.
+- The owner on drive-calls/2026-12-23c-guard-grip-cuts (2026-12-23): the household guard's looks are right, and his armour stays at 4.5, where 100 guards equal about 155 retainers.
 
 ## Harvest
 <!-- Candidates found along the way. Finalize promotes or drops every unchecked item:
