@@ -35,7 +35,7 @@ Order: a guard without a shield (done, U-KD2GBWCGPD2HRS3W); the owner's choice o
 - What the studies found for the bodies: the rabble need a rig without a shield and the strip under the fork swings stiffly with it; the far forms must keep the head strip, the gold head or the dark shoulders; on B the sword arm sinks 6 to 7 cm into the fur, on C the legs come 14 cm through the coat unless it is slit, which costs two blocks; A's comb and the slit coat belong to no fallen part yet.
 
 ## Next
-both-hands joins this branch once its second round is reviewed. On top of it the guard's one fix round (armour 4.5, a corpse build that says what it is like, one test over every build of men) and one look at it. Then the rabble: strips of dyed cloth, middle and far forms, troop, sets and trials. Then a battle that shows all four tiers, and a sheet for the owner: the looks, the guard's armour (4.5 or 5.0, where the criterion says about 3.5), and with the rabble's figures whether the guard without a shield should be narrower than 60 degrees.
+The guard's one fix round, on top of the two-handed hold that joined the branch in d63299d (armour 4.5, a corpse build that says what it is like, one test over every build of men), and one look at it. Then the rabble: strips of dyed cloth, middle and far forms, troop, sets and trials. Then a battle that shows all four tiers, and a sheet for the owner: the looks, the guard's armour (4.5 or 5.0, where the criterion says about 3.5), and with the rabble's figures whether the guard without a shield should be narrower than 60 degrees.
 
 ## Evidence
 <!-- Proof against success_criteria: test runs, commits, measurements. -->
