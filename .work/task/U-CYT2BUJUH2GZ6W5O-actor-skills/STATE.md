@@ -1,5 +1,5 @@
 ---
-phase: execute
+phase: finalize
 owner:
   - BR
   - Astra
@@ -7,8 +7,6 @@ created: 2026-12-23
 success_criteria:
   - Compare sourced skill models and account for every proposed skill including disputed splits.
   - Identify existing constraints, a discriminating playtest and owner choices without changing game code.
-awaiting: owner
-awaiting_since: 2026-12-24
 ---
 
 # task/actor-skills
@@ -25,13 +23,12 @@ New Game feedback: skills for every actor; friends may coordinate without mandat
 
 
 ## Next
-Hold: BR: choose transfer, direct-control effect, learning and handover assumptions for the first trial.
-
-Apply answers to society/actor-skills.ask.json and settle the first playtest comparison; distinguish direct control, practice and handover from gear and troop tier.
+Research delivered; a grip and weapon-family playtest is proposed separately, not scheduled.
 
 ## Evidence
 <!-- Proof against success_criteria: test runs, commits, measurements. -->
 - Shelf 99a4434 society/actor-skills.md and checked actor-skills.ask.json. crwl: Mount & Blade, KCD and DF community references; Chaosium starter rules; Cataclysm proficiency docs; Project Zomboid developer plans; Fiore translations. Mapped all 22 proposed skills plus optional crossbow, craft alternatives and possible theology. Compared main 07042bd, tiers 15da1bd and soldier-record constraints. Two proposed tests, not run; no combat or balance change.
+- BR’s four answers applied on shelf 4cfa308. Grip × family comparison added with the unpractised combination case. Host control changes do not transfer the acting soldier’s practice. No tests run or implementation scheduled.
 
 ## Harvest
 <!-- Candidates found along the way. Finalize promotes or drops every unchecked item:
