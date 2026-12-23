@@ -570,7 +570,7 @@ fn contact_target_for(commander: *Commander, w: *world::World, side_idx: int, fo
     if body_near >= 0 and near_clear <= profile.contact_clear_m {
         return body_near
     }
-    if exist_live and (body_near < 0 or (body_clear_between(commander, form_idx, existing) <= near_clear + 0.5)) {
+    if exist_live and (body_near < 0 or (body_clear_between(commander, form_idx, existing) <= near_clear)) {
         return existing
     }
     if body_near >= 0 {
@@ -870,12 +870,14 @@ fn build_battle_frame(commander: *mut Commander, w: *world::World, side_idx: int
 // Computes local combat-strength force ratios and pure crisis distress for every coherent live formation of
 // `side_idx` (including player-owned formations with living soldiers; avatar-only formations cannot summon reserves).
 // Healthy engaged formations have strictly zero distress.
-fn compute_side_distress(commander: *mut Commander, w: *world::World, side_idx: int, exec: *content::AiExecution, intent: *ai_plan::PlanIntent) {
+// Computes intent-independent local friendly/enemy power ratios once per side decision tick (`-1.0` sentinel when no
+// enemy stands within `support_radius_m`), so both Layer 4 corridor assessment and Phase B/D distress read the exact
+// same local power balance without duplicating the pairwise radius scan.
+fn compute_side_local_ratios(commander: *mut Commander, w: *world::World, side_idx: int, exec: *content::AiExecution) {
     let form_count = w.formations.len()
     for form_idx in 0..form_count {
         if w.formations[form_idx].side != side_idx or commander.snap_ai_alive[form_idx] == 0 {
-            set commander.local_ratio[form_idx] = 0.0
-            set commander.distress[form_idx]    = 0.0
+            set commander.local_ratio[form_idx] = -1.0
             continue
         }
         let mut ally_power: f32 = 0.0
@@ -899,21 +901,185 @@ fn compute_side_distress(commander: *mut Commander, w: *world::World, side_idx: 
                 set foe_power += commander.snap_power[other]
             }
         }
-        let ratio = if foe_power > 0.0 then ally_power / max(foe_power, 0.001) else intent.reinforce_ratio + 1.0
-        set commander.local_ratio[form_idx] = ratio
+        set commander.local_ratio[form_idx] = if foe_power > 0.0 then ally_power / max(foe_power, 0.001) else -1.0
+    }
+}
 
-        let form        = &w.formations[form_idx]
-        let confirmed   = form_in_contact(commander, w, form_idx)
-        let in_reach    = commander.body_nearest_enemy[form_idx] >= 0 and commander.body_nearest_clear[form_idx] <= intent.engage_m
-        let alive_ratio = f32(commander.snap_alive[form_idx]) / f32(max(form.member_count, 1))
-        let loss_short  = max(0.0, intent.reinforce_alive - alive_ratio)
-        let ratio_short = max(0.0, intent.reinforce_ratio - ratio)
-        set commander.distress[form_idx] = if (confirmed or in_reach) and (loss_short > 0.0 or ratio_short > 0.0) {
-            loss_short * exec.distress_loss_weight + ratio_short * exec.distress_ratio_weight
-        } else {
-            0.0
+// Evaluates distress for one coherent friendly formation against `intent` using the precomputed `local_ratio`.
+fn formation_distress(commander: *Commander, w: *world::World, form_idx: int, exec: *content::AiExecution, intent: *ai_plan::PlanIntent) -> f32 {
+    if commander.snap_ai_alive[form_idx] == 0 {
+        return 0.0
+    }
+    let raw_ratio   = commander.local_ratio[form_idx]
+    let ratio       = if raw_ratio >= 0.0 then raw_ratio else intent.reinforce_ratio + 1.0
+    let form        = &w.formations[form_idx]
+    let confirmed   = form_in_contact(commander, w, form_idx)
+    let in_reach    = commander.body_nearest_enemy[form_idx] >= 0 and commander.body_nearest_clear[form_idx] <= intent.engage_m
+    let alive_ratio = f32(commander.snap_alive[form_idx]) / f32(max(form.member_count, 1))
+    let loss_short  = max(0.0, intent.reinforce_alive - alive_ratio)
+    let ratio_short = max(0.0, intent.reinforce_ratio - ratio)
+    return if (confirmed or in_reach) and (loss_short > 0.0 or ratio_short > 0.0) {
+        loss_short * exec.distress_loss_weight + ratio_short * exec.distress_ratio_weight
+    } else {
+        0.0
+    }
+}
+
+// Finalizes per-formation `distress` and normalized `local_ratio` for `side_idx` from the precomputed ratios.
+fn compute_side_distress(commander: *mut Commander, w: *world::World, side_idx: int, exec: *content::AiExecution, intent: *ai_plan::PlanIntent) {
+    let form_count = w.formations.len()
+    for form_idx in 0..form_count {
+        if w.formations[form_idx].side != side_idx or commander.snap_ai_alive[form_idx] == 0 {
+            set commander.local_ratio[form_idx] = 0.0
+            set commander.distress[form_idx]    = 0.0
+            continue
+        }
+        set commander.distress[form_idx] = formation_distress(commander, w, form_idx, exec, intent)
+        if commander.local_ratio[form_idx] < 0.0 {
+            set commander.local_ratio[form_idx] = intent.reinforce_ratio + 1.0
         }
     }
+}
+
+// Exact shared outcome of `Task.ScreenFlank` retention in both Layer 4 corridor assessment and Phase B2.
+enum ScreenRetention {
+    Invalid,
+    RetainScreen,
+    ConvertContactEngage,
+    ConvertTargetEngage,
+}
+
+// Shared `Task.ReserveReinforce` retention predicate (used identically by Layer 4 corridors and Phase B2).
+fn reserve_reinforce_retained(
+    commander:  *Commander,
+    w:          *world::World,
+    side_idx:   int,
+    form_idx:   int,
+    exec:       *content::AiExecution,
+    intent:     *ai_plan::PlanIntent,
+    hold_ticks: int,
+    in_contact: bool,
+) -> bool {
+    let plan       = &commander.plans[form_idx]
+    let cur_target = plan.target_enemy
+    let cur_ally   = plan.support_ally
+    if cur_target < 0 or commander.snap_alive[cur_target] == 0 or w.formations[cur_target].side == side_idx {
+        return false
+    }
+    if cur_ally < 0 or commander.snap_ai_alive[cur_ally] == 0 or w.formations[cur_ally].side != side_idx or cur_ally == form_idx {
+        return false
+    }
+    if intent.support_max_dist_m > 0.0 and anchor_dist(w, form_idx, w.formations[cur_ally].x, w.formations[cur_ally].y) > intent.support_max_dist_m {
+        return false
+    }
+    let ally_distress = formation_distress(commander, w, cur_ally, exec, intent)
+    if ally_distress == 0.0 and not in_contact and hold_ticks >= intent.task_persist_ticks {
+        return false
+    }
+    return true
+}
+
+// Shared `Task.ScreenFlank` retention/conversion predicate (used identically by Layer 4 corridors and Phase B2).
+// Distinguishes the legitimate `-1` self-anchor sentinel (all-cavalry / outermost-self screens, resolved against the
+// coherent screener itself) from a named protected ally (`>= 0`, invalidated if dead, opposing, self, or avatar-only).
+fn evaluate_screen_retention(
+    commander:  *Commander,
+    w:          *world::World,
+    side_idx:   int,
+    form_idx:   int,
+    exec:       *content::AiExecution,
+    intent:     *ai_plan::PlanIntent,
+    in_contact: bool,
+) -> ScreenRetention {
+    let plan       = &commander.plans[form_idx]
+    let cur_target = plan.target_enemy
+    let cur_ally   = plan.support_ally
+    if not intent.allow_screen or cur_target < 0 or commander.snap_alive[cur_target] == 0 or w.formations[cur_target].side == side_idx {
+        return ScreenRetention.Invalid
+    }
+    if cur_ally >= 0 {
+        if cur_ally == form_idx or w.formations[cur_ally].side != side_idx or commander.snap_ai_alive[cur_ally] == 0 {
+            return ScreenRetention.Invalid
+        }
+    } else if commander.snap_ai_alive[form_idx] == 0 {
+        return ScreenRetention.Invalid
+    }
+    if in_contact {
+        return ScreenRetention.ConvertContactEngage
+    }
+    let near_foe  = commander.body_nearest_enemy[form_idx]
+    let near_dist = commander.body_nearest_clear[form_idx]
+    if form_in_contact(commander, w, cur_target) {
+        let dist_to_target = body_clear_between(commander, form_idx, cur_target)
+        let closer_threat  = near_foe >= 0 and near_foe != cur_target and exec.self_defense_m > 0.0 and near_dist <= exec.self_defense_m and near_dist < dist_to_target
+        if not closer_threat and dist_to_target <= intent.engage_m {
+            return ScreenRetention.ConvertTargetEngage
+        }
+        return ScreenRetention.Invalid
+    }
+    let anchor_ally = if cur_ally >= 0 then cur_ally else form_idx
+    if body_clear_between(commander, cur_target, anchor_ally) > intent.screen_exit_m {
+        return ScreenRetention.Invalid
+    }
+    if cur_ally >= 0 and intent.support_max_dist_m > 0.0 and anchor_dist(w, form_idx, w.formations[cur_ally].x, w.formations[cur_ally].y) > intent.support_max_dist_m {
+        return ScreenRetention.Invalid
+    }
+    return ScreenRetention.RetainScreen
+}
+
+// Shared Phase B1b `EngageSector` re-targeting check: returns `near_foe` if a close flank attacker or strictly closer
+// enemy after persistence triggers a retarget (resetting `hold_ticks` to 0), or `-1` otherwise.
+fn engage_sector_retarget_target(
+    commander:  *Commander,
+    w:          *world::World,
+    side_idx:   int,
+    form_idx:   int,
+    exec:       *content::AiExecution,
+    intent:     *ai_plan::PlanIntent,
+    hold_ticks: int,
+    in_contact: bool,
+) -> int {
+    let cur_target = commander.plans[form_idx].target_enemy
+    let near_foe   = commander.body_nearest_enemy[form_idx]
+    let near_dist  = commander.body_nearest_clear[form_idx]
+    if near_foe < 0 or near_foe == cur_target {
+        return -1
+    }
+    let target_live  = cur_target >= 0 and commander.snap_alive[cur_target] > 0 and w.formations[cur_target].side != side_idx
+    let cur_dist     = if target_live then body_clear_between(commander, form_idx, cur_target) else 0.0
+    let target_far   = not target_live or (exec.self_defense_m > 0.0 and cur_dist > exec.self_defense_m)
+    let urgent_flank = exec.self_defense_m > 0.0 and
+        near_dist <= exec.self_defense_m and
+        (target_far or (not in_contact and (near_dist + exec.waypoint_reissue_m < cur_dist)))
+    let closer_after_persist = not in_contact and
+        hold_ticks >= intent.task_persist_ticks and
+        target_live and
+        (near_dist + exec.waypoint_reissue_m < cur_dist)
+    return if urgent_flank or closer_after_persist then near_foe else -1
+}
+
+// Shared `Task.EngageSector` retention predicate matching Phase B2 invalidation + Phase C assignment persistence.
+fn engage_sector_stays_assigned(
+    commander:  *Commander,
+    w:          *world::World,
+    side_idx:   int,
+    form_idx:   int,
+    target:     int,
+    intent:     *ai_plan::PlanIntent,
+    hold_ticks: int,
+    in_contact: bool,
+) -> bool {
+    if target < 0 or commander.snap_alive[target] == 0 or w.formations[target].side == side_idx {
+        return false
+    }
+    let near_dist = commander.body_nearest_clear[form_idx]
+    if not intent.advancing and not in_contact and near_dist > intent.hold_release_m {
+        return false
+    }
+    return in_contact or
+        hold_ticks < intent.task_persist_ticks or
+        (not intent.advancing and near_dist <= intent.hold_release_m) or
+        (intent.advancing and near_dist <= intent.engage_m)
 }
 
 // Whether placing a formation of `(half_w, depth)` at anchor `(world_x, world_y)` facing unit `(head_x, head_y)`
@@ -1533,18 +1699,33 @@ fn decide_side(commander: *mut Commander, w: *world::World, side_idx: int, perso
         0.0
     }
     let frame = build_battle_frame(mut commander, w, side_idx, &exec, engaged_line_share)
+    compute_side_local_ratios(mut commander, w, side_idx, &exec)
 
     // --- Layer 4: Army operational assessment, plan update, and `PlanIntent` resolution ---
-    let need_review          = ai_plan::review_due(&commander.side_plans[side_idx], persona, exec.decide_ticks, w.tick)
-    let env_spec             = &commander.ai_config.plans[int(content::PlanKind.Envelopment)]
-    let env_contact_eff      = env_spec.flank_commit_contact * persona.flank_contact_scale
-    let env_allow_strike_now = (env_contact_eff <= 0.0) or (engaged_line_share >= env_contact_eff) or (commander.side_plans[side_idx].phase == ai_plan::BattlePhase.Release)
-    let env_allow_screen     = env_spec.screen_trigger_m * persona.screen_range_mult > 0.0
-    let env_screen_exit      = env_spec.screen_exit_m * persona.screen_range_mult
-    let env_hold_cap         = max(env_spec.task_persist_ticks, 1)
-    let corridors            = if need_review and env_spec.flank_enable {
-        let foe_left  = outer_enemy_on_wing(commander, w, side_idx, -1)
-        let foe_right = outer_enemy_on_wing(commander, w, side_idx, 1)
+    let mut assess = ai_assess::SideAssessment.build(
+        w,
+        side_idx,
+        &commander.capabilities,
+        &commander.affinities,
+        &commander.reserve,
+        &commander.snap_alive,
+        &commander.snap_ai_alive,
+        &commander.snap_power,
+        &commander.body_nearest_enemy,
+        &commander.body_nearest_clear,
+        0,
+        0,
+        0,
+        -1,
+    )
+    let need_review = ai_plan::review_due(&commander.side_plans[side_idx], persona, exec.decide_ticks, w.tick)
+    let env_spec    = &commander.ai_config.plans[int(content::PlanKind.Envelopment)]
+    let corridors   = if need_review and env_spec.flank_enable {
+        let env_plan     = ai_plan::project_envelopment_plan(&commander.side_plans[side_idx], &commander.ai_config, persona, &assess, commander.enemy_line_start[side_idx])
+        let env_intent   = ai_plan::PlanIntent.resolve(&env_plan, &commander.ai_config, persona, &assess, commander.line_start[side_idx])
+        let env_hold_cap = max(env_intent.task_persist_ticks, 1)
+        let foe_left     = outer_enemy_on_wing(commander, w, side_idx, -1)
+        let foe_right    = outer_enemy_on_wing(commander, w, side_idx, 1)
         let mut left_cnt    = 0
         let mut right_cnt   = 0
         let mut any_cnt     = 0
@@ -1559,15 +1740,17 @@ fn decide_side(commander: *mut Commander, w: *world::World, side_idx: int, perso
             if commander.capabilities[form_idx] != ai_assess::Capability.Mobile {
                 continue
             }
-            // Match actual D4 launch & retention eligibility:
-            // - Uncommitted mobile reserves cannot stage under `Envelopment` until committed or strike-authorized.
-            // - Mobile formations currently in non-flank contact/self-defense or retained non-flank missions
-            //   (`ScreenFlank`, `ReserveReinforce`, `EngageSector`) that Phase B2/C will retain cannot be
-            //   commandeered by D4 and must not inflate `WingMode` feasibility.
+            // Match actual D4 launch & Phase B2/C retention eligibility using the exact shared predicates under the
+            // projected `Envelopment` `PlanIntent` (`env_intent`):
+            // - Uncommitted mobile reserves cannot stage under `Envelopment` until committed, globally released, or
+            //   strike-authorized (`committed or release_reserves or allow_flank_strike`).
+            // - Mobile formations currently in non-flank contact/self-defense or whose non-flank mission
+            //   (`ReserveReinforce`, `ScreenFlank` including `ConvertTargetEngage`, or `EngageSector`) will be
+            //   retained/assigned by Phase B1b/B2/C cannot be commandeered by D4 and must not inflate `WingMode`.
             // - Active `FlankStrike` (or contact/self-defense `FlankStage`) formations stay locked to their wing;
             //   unengaged `FlankStage` formations stay flexible because D4 can rebalance them across wings.
             let plan_ref = &commander.plans[form_idx]
-            if commander.reserve[form_idx] and not plan_ref.committed and not env_allow_strike_now {
+            if commander.reserve[form_idx] and not plan_ref.committed and not env_intent.release_reserves and not env_intent.allow_flank_strike {
                 continue
             }
             let in_contact = form_in_contact(commander, w, form_idx)
@@ -1577,37 +1760,27 @@ fn decide_side(commander: *mut Commander, w: *world::World, side_idx: int, perso
             if not is_flank and (in_contact or near_sd) {
                 continue
             }
+            let next_hold = if plan_ref.task != Task.None {
+                min(plan_ref.hold_ticks + exec.decide_ticks, env_hold_cap)
+            } else {
+                0
+            }
             let retained_non_flank = if plan_ref.task as Task.{
-                ReserveReinforce => {
-                    let ally_ok = plan_ref.support_ally >= 0 and
-                        plan_ref.support_ally != form_idx and
-                        w.formations[plan_ref.support_ally].side == side_idx and
-                        commander.snap_ai_alive[plan_ref.support_ally] > 0
-                    let foe_ok = plan_ref.target_enemy >= 0 and
-                        w.formations[plan_ref.target_enemy].side != side_idx and
-                        commander.snap_alive[plan_ref.target_enemy] > 0
-                    let dist_ok = exec.support_max_dist_m <= 0.0 or
-                        (ally_ok and anchor_dist(w, form_idx, w.formations[plan_ref.support_ally].x, w.formations[plan_ref.support_ally].y) <= exec.support_max_dist_m)
-                    ally_ok and foe_ok and dist_ok
-                }
-                ScreenFlank => {
-                    let ally_ok = plan_ref.support_ally >= 0 and
-                        w.formations[plan_ref.support_ally].side == side_idx and
-                        commander.snap_ai_alive[plan_ref.support_ally] > 0
-                    let foe_ok = plan_ref.target_enemy >= 0 and
-                        w.formations[plan_ref.target_enemy].side != side_idx and
-                        commander.snap_alive[plan_ref.target_enemy] > 0 and
-                        not form_in_contact(commander, w, plan_ref.target_enemy)
-                    let range_ok = ally_ok and
-                        foe_ok and
-                        body_clear_between(commander, plan_ref.target_enemy, plan_ref.support_ally) <= env_screen_exit and
-                        (exec.support_max_dist_m <= 0.0 or plan_ref.support_ally == form_idx or anchor_dist(w, form_idx, w.formations[plan_ref.support_ally].x, w.formations[plan_ref.support_ally].y) <= exec.support_max_dist_m)
-                    env_allow_screen and range_ok
+                ReserveReinforce => reserve_reinforce_retained(commander, w, side_idx, form_idx, &exec, &env_intent, next_hold, in_contact)
+                ScreenFlank      => {
+                    let screen_outcome = evaluate_screen_retention(commander, w, side_idx, form_idx, &exec, &env_intent, in_contact)
+                    if screen_outcome as ScreenRetention.{
+                        Invalid              => false
+                        RetainScreen         => true
+                        ConvertContactEngage => true
+                        ConvertTargetEngage  => engage_sector_stays_assigned(commander, w, side_idx, form_idx, plan_ref.target_enemy, &env_intent, hold_ticks = 0, in_contact = false)
+                    }
                 }
                 EngageSector => {
-                    let foe_ok    = plan_ref.target_enemy >= 0 and w.formations[plan_ref.target_enemy].side != side_idx and commander.snap_alive[plan_ref.target_enemy] > 0
-                    let next_hold = min(plan_ref.hold_ticks + exec.decide_ticks, env_hold_cap)
-                    foe_ok and (next_hold < env_spec.task_persist_ticks or near_dist <= env_spec.engage_m)
+                    let retarget   = engage_sector_retarget_target(commander, w, side_idx, form_idx, &exec, &env_intent, next_hold, in_contact)
+                    let eff_target = if retarget >= 0 then retarget else plan_ref.target_enemy
+                    let eff_hold   = if retarget >= 0 then 0        else next_hold
+                    engage_sector_stays_assigned(commander, w, side_idx, form_idx, eff_target, &env_intent, eff_hold, in_contact)
                 }
                 None, HoldLine, AdvanceLine, ReserveHold, FlankStage, FlankStrike => false
             }
@@ -1617,8 +1790,8 @@ fn decide_side(commander: *mut Commander, w: *world::World, side_idx: int, perso
             let locked_in_flight = plan_ref.task == Task.FlankStrike or
                 (plan_ref.task == Task.FlankStage and (in_contact or near_sd))
             let locked_wing = if locked_in_flight then plan_ref.wing else 0
-            let left_ok     = (locked_wing == 0 or locked_wing == -1) and wing_corridor_viable(commander, w, &frame, side_idx, form_idx, foe_left, -1, &exec, env_spec.flank_depth_m)
-            let right_ok    = (locked_wing == 0 or locked_wing == 1) and wing_corridor_viable(commander, w, &frame, side_idx, form_idx, foe_right, 1, &exec, env_spec.flank_depth_m)
+            let left_ok     = (locked_wing == 0 or locked_wing == -1) and wing_corridor_viable(commander, w, &frame, side_idx, form_idx, foe_left, -1, &exec, env_intent.flank_depth_m)
+            let right_ok    = (locked_wing == 0 or locked_wing == 1) and wing_corridor_viable(commander, w, &frame, side_idx, form_idx, foe_right, 1, &exec, env_intent.flank_depth_m)
             if left_ok {
                 set left_cnt += 1
             }
@@ -1643,22 +1816,7 @@ fn decide_side(commander: *mut Commander, w: *world::World, side_idx: int, perso
     } else {
         struct(left = 0, right = 0, any = 0, pref_wing = -1, acquired_unlocks_env = false)
     }
-    let assess = ai_assess::SideAssessment.build(
-        w,
-        side_idx,
-        &commander.capabilities,
-        &commander.affinities,
-        &commander.reserve,
-        &commander.snap_alive,
-        &commander.snap_ai_alive,
-        &commander.snap_power,
-        &commander.body_nearest_enemy,
-        &commander.body_nearest_clear,
-        corridors.left,
-        corridors.right,
-        corridors.any,
-        corridors.pref_wing,
-    )
+    mut assess.set_corridors(corridors.left, corridors.right, corridors.any, corridors.pref_wing)
     let plan_update = {
         let mut side_plan = commander.side_plans[side_idx]
         let updated = ai_plan::update_side_plan(&mut side_plan, &commander.ai_config, persona, &assess, commander.enemy_line_start[side_idx], corridors.acquired_unlocks_env, w.tick)
@@ -1829,60 +1987,41 @@ fn decide_side(commander: *mut Commander, w: *world::World, side_idx: int, perso
         // B1b. Close-flank / better-target re-targeting for `EngageSector` so a formation marching toward a distant
         // enemy immediately turns to meet a close flank attacker (or switches to a strictly closer enemy after
         // `task_persist_ticks` when not locked in physical contact).
-        if task == Task.EngageSector and near_foe >= 0 and near_foe != commander.plans[form_idx].target_enemy {
-            let cur_target   = commander.plans[form_idx].target_enemy
-            let target_live  = cur_target >= 0 and commander.snap_alive[cur_target] > 0 and w.formations[cur_target].side != side_idx
-            let cur_dist     = if target_live then body_clear_between(commander, form_idx, cur_target) else 0.0
-            let target_far   = not target_live or (exec.self_defense_m > 0.0 and cur_dist > exec.self_defense_m)
-            let urgent_flank = exec.self_defense_m > 0.0 and
-                near_dist <= exec.self_defense_m and
-                (target_far or (not in_contact and (near_dist + exec.waypoint_reissue_m < cur_dist)))
-            let closer_after_persist = not in_contact and
-                commander.plans[form_idx].hold_ticks >= intent.task_persist_ticks and
-                target_live and
-                (near_dist + exec.waypoint_reissue_m < cur_dist)
-            if urgent_flank or closer_after_persist {
-                set commander.plans[form_idx].target_enemy = near_foe
+        if task == Task.EngageSector {
+            let retarget = engage_sector_retarget_target(commander, w, side_idx, form_idx, &exec, &intent, commander.plans[form_idx].hold_ticks, in_contact)
+            if retarget >= 0 {
+                set commander.plans[form_idx].target_enemy = retarget
                 set commander.plans[form_idx].hold_ticks   = 0
             }
         }
 
-        // B2. Invalidation checks.
+        // B2. Invalidation checks (sharing the exact non-flank retention predicates with Layer 4 corridor assessment).
         let cur_task   = commander.plans[form_idx].task
         let cur_target = commander.plans[form_idx].target_enemy
-        let cur_ally   = commander.plans[form_idx].support_ally
         let mut invalid = false
 
         if cur_target >= 0 and (commander.snap_alive[cur_target] == 0 or w.formations[cur_target].side == side_idx) {
             set invalid = true
         }
         if not invalid and cur_task == Task.ReserveReinforce {
-            if cur_ally < 0 or commander.snap_ai_alive[cur_ally] == 0 or w.formations[cur_ally].side != side_idx or cur_ally == form_idx {
-                set invalid = true
-            } else if intent.support_max_dist_m > 0.0 and anchor_dist(w, form_idx, w.formations[cur_ally].x, w.formations[cur_ally].y) > intent.support_max_dist_m {
-                // Always end out-of-range support claims: if in physical melee, the invalidation handler converts
-                // cleanly into `EngageSector` against the contacting foe while preserving `committed = true`.
-                set invalid = true
-            } else if commander.distress[cur_ally] == 0.0 and not in_contact and commander.plans[form_idx].hold_ticks >= intent.task_persist_ticks {
+            if not reserve_reinforce_retained(commander, w, side_idx, form_idx, &exec, &intent, commander.plans[form_idx].hold_ticks, in_contact) {
                 set invalid = true
             }
         }
         if not invalid and cur_task == Task.ScreenFlank {
-            if not intent.allow_screen or cur_target < 0 or cur_ally < 0 or commander.snap_ai_alive[cur_ally] == 0 or w.formations[cur_ally].side != side_idx {
-                set invalid = true
-            } else if in_contact {
-                // Screener itself is in physical melee: resolve the actual pairwise contacting enemy from coherent
-                // body geometry (`contact_target_for`) rather than assuming melee is against `cur_target`, even when
-                // `cur_target` itself is unengaged or fighting another ally within `self_defense_m`.
-                convert_to_contact_engage(mut commander, w, side_idx, form_idx)
-                continue
-            } else if form_in_contact(commander, w, cur_target) {
-                // `cur_target` is locked in melee elsewhere while this screener is not yet in physical contact.
-                // Convert directly to `EngageSector(cur_target)` only when `cur_target` is within `engage_m` and no
-                // strictly closer enemy threatens this screener within `self_defense_m`; otherwise release the screen.
-                let dist_to_target = body_clear_between(commander, form_idx, cur_target)
-                let closer_threat  = near_foe >= 0 and near_foe != cur_target and exec.self_defense_m > 0.0 and near_dist <= exec.self_defense_m and near_dist < dist_to_target
-                if not closer_threat and dist_to_target <= intent.engage_m {
+            let screen_outcome = evaluate_screen_retention(commander, w, side_idx, form_idx, &exec, &intent, in_contact)
+            if screen_outcome as ScreenRetention.{
+                Invalid              => set invalid = true
+                RetainScreen         => {}
+                ConvertContactEngage => {
+                    // Screener itself is in physical melee: resolve the actual pairwise contacting enemy from coherent
+                    // body geometry (`contact_target_for`) rather than assuming melee is against `cur_target`.
+                    convert_to_contact_engage(mut commander, w, side_idx, form_idx)
+                    continue
+                }
+                ConvertTargetEngage => {
+                    // `cur_target` is locked in melee elsewhere within `engage_m` with no strictly closer threat within
+                    // `self_defense_m`: convert directly to `EngageSector(cur_target)`.
                     set commander.plans[form_idx].task         = Task.EngageSector
                     set commander.plans[form_idx].leg          = FlankLeg.ClearWing
                     set commander.plans[form_idx].target_enemy = cur_target
@@ -1895,13 +2034,6 @@ fn decide_side(commander: *mut Commander, w: *world::World, side_idx: int, perso
                     set commander.plans[form_idx].flank_stage_ticks = 0
                     clear_progress(&mut commander.plans[form_idx])
                     continue
-                }
-                set invalid = true
-            } else {
-                if body_clear_between(commander, cur_target, cur_ally) > intent.screen_exit_m {
-                    set invalid = true
-                } else if cur_ally != form_idx and intent.support_max_dist_m > 0.0 and anchor_dist(w, form_idx, w.formations[cur_ally].x, w.formations[cur_ally].y) > intent.support_max_dist_m {
-                    set invalid = true
                 }
             }
         }
@@ -2222,12 +2354,7 @@ fn decide_side(commander: *mut Commander, w: *world::World, side_idx: int, perso
                 compute_reinforce_order(mut commander, w, &frame, side_idx, form_idx, &exec, &intent)
             }
             EngageSector => {
-                let near_dist    = commander.body_nearest_clear[form_idx]
-                let stay_engaged = in_contact or
-                    commander.plans[form_idx].hold_ticks < intent.task_persist_ticks or
-                    (not intent.advancing and near_dist <= intent.hold_release_m) or
-                    (intent.advancing and near_dist <= intent.engage_m)
-                if stay_engaged and target >= 0 {
+                if engage_sector_stays_assigned(commander, w, side_idx, form_idx, target, &intent, commander.plans[form_idx].hold_ticks, in_contact) {
                     set commander.assigned[form_idx]     = true
                     set commander.has_desired[form_idx]  = true
                     set commander.desired_aims[form_idx] = orders::Aim.Engage(target = target)
