@@ -37,6 +37,11 @@ The owner (drive-calls/2026-12-22f-four-aims, 2026-12-22) wants it as Bannerlord
 - *It is thrown anew*, with the tick of the release, when the blow was held longer than `guard_hold_ms`; when the foe read it at the draw and that guard is no longer up; when the foe is another than at the draw; or when the way was changed later than `change_grace_ms` after the press. "No guard up" by itself gives no new throw.
 - *A way changed within the grace* is still the same blow, since a flick may come as the attack starts: the answer of the draw stands, and a foe who read it turns to the new way.
 - *A way changed later* is a trick. A foe who read the draw is on their toes, and reads the change with `read_change_chance`, 0.6 in content; any other with the ordinary 0.35. So a blind change is stopped 44 times in 100, and one made only when the player sees a guard go up 21 times, against 35 for a plain blow: watching pays, and is no sure thing. The owner tunes it in play.
+- *A blow dropped and drawn again* while the foe still holds the guard it raised is the same blow with its way changed: no die at the draw, and the change's at the release. Otherwise a player drops and draws until the foe stands wrong.
+  - What the foe read lasts until the blow is let go, that guard is down or turned, `guard_hold_ms` has passed since the draw it was asked at, or another foe is asked. A blow drawn at nobody asks nobody, so it ends nothing: looking away for a moment does not make a foe forget.
+  - The new draw keeps the foe's eye on the player, so a blow let go the way it read meets a guard held to the landing, as after one draw.
+  - *It is done when*, over 3000 blows each, drawing at nobody in between until the foe stands wrong is stopped as often as one redraw made on seeing the guard, within 3 in 100; and a foe free to strike 1, 3 or 5 ticks after the release still stops the blow let go the way it read.
+  - *What this leaves:* a draw at a second foe in between makes the first forget, and so does waiting the guard out, at about 1.9 s a try. The owner judges the second as they play.
 
 The host knows all of it: it keeps the press (`Seat.press`), the way drawn (`World.swing`) and the foe faced at the draw.
 
