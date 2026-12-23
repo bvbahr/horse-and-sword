@@ -44,6 +44,7 @@ The owner (drive-calls/2026-12-22f-four-aims, 2026-12-22) wants it as Bannerlord
 - *Cost:* turning after a foe who runs past also picks a slash. The owner knows; `pick_px` and the window are tuned in play.
 
 **Strike.** *Every blow can change until it is let go* (the owner: "it's good to allow for being tricky, but we might change it if it doesn't work out"). The way is taken at the release, as today, and the arm glides from one raised pose to the other.
+- *What the glide promises.* It lasts `glide_ms` (200), and no longer than to the landing of a blow that strikes: a blow lands 167 to 200 ms after it is let go, as the let go falls between two ticks. The bodies' second look (9aef010) found it running on past the landing when the way changes in the frame of the let go or the one before, with the weapon up to 60 cm off its pose as it hits. *It is done when*, for every change of way of every weapon, let go 0 to 8 frames after the change and landing 167 to 200 ms later, the weapon's farthest point is within 1 cm of its pose at the landing; no frame moves it more than 5 cm farther than 9aef010 does in the same case; and a change that is held, a guard turned and a blow dropped move as they do there. The measure decides, with no further look at the bodies.
 - A weapon that lacks a way strikes the last picked one it offers: a spear ignores a sideways flick. The guard keeps its own last way, since it has all four.
 - Raising the guard drops a drawn blow, as today.
 
