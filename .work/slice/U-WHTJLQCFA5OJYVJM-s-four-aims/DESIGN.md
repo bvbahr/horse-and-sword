@@ -74,7 +74,7 @@ The host knows all of it: it keeps the press (`Seat.press`), the way drawn (`Wor
 ### 2. Without a shield
 They guard with the weapon in the same four ways: high, level above the brow, other hand on the blade; left and right, upright at that side; low, hanging across the belly. A spear takes both hands.
 
-**Rule.** The guard stops a whole blow, but covers 60° in front instead of 120°, so in a line foes to either side get through. *Trial*, one side without shields: its fallen are ×1.20 of the other's after 20 s, ×1.34 after 60 s. With 90° ×1.08, with a quarter of each blow leaking ×1.13, with no guard ×1.48. "Stopped" keeps meaning stopped. Against it: nobody can *see* the width. The owner chose it.
+**Rule.** The guard stops a whole blow, but covers 60° in front instead of 120°, so in a line foes to either side get through. *Trial*, one side without shields: its fallen are ×1.20 of the other's after 20 s, ×1.34 after 60 s. With 90° ×1.08, with a quarter of each blow leaking ×1.13, with no guard ×1.48. "Stopped" keeps meaning stopped. Against it: nobody can *see* the width. The owner chose it. *In the combat of 2026-12-23* the same trial gives only ×1.08 and ×1.09, and about ×1.1 over more seeds and both sides (U-KD2GBWCGPD2HRS3W).
 
 **First, the avatar must face the foe.** It helps a shield too, so it is built in step 2. The camera stands 0.63 m to its right (0.70 closest) and the avatar faces along it. A swordsman strikes from 1.1 m at most, so one under the crosshair stands at least 35° aside (39° closest; a spearman at 1.7 m, 22°). A shield reaches 60° to each side; the narrow guard only 30°. So, before the guard narrows:
 - **While a guard is up the avatar turns to the foe at the crosshair:** the nearest foe the crosshair rests on; with none, the standing foe ahead of the avatar and within 3 m that is nearest the crosshair's line. Kept until another is clearly nearer, or it is that much beyond the 3 m. With no foe at all, the camera's way as today.
@@ -84,7 +84,7 @@ They guard with the weapon in the same four ways: high, level above the brow, ot
 - **First person:** the camera stands in the avatar, so the foe is already ahead, and the view never moves.
 - **Tests:** a foe 1.1 m away under the crosshair is stopped by a 60° guard at the closest and the starting zoom and in first person, and is not when the avatar faces the camera's way. Over a slow link, a guard raised just before the landing by an avatar that faced away stops the blow, and an avatar that sidesteps with its guard toward the foe is covered.
 
-**What the rules know:** one fact, has a shield or not, on the troop's entry, read through one function beside `core/battle/world.pmr#weapon_of`. Today it is true for all.
+**What the rules know:** one fact, has a shield or not, on the troop's entry, read through one function beside `core/battle/world.pmr#weapon_of`. It is true for all that ship until the rabble come.
 
 **Rejected:** a weapon that cannot stop some ways (the owner wants a guard for each); a slower blow after a guard (more to predict); a leak (blood on a stopped blow); 90° (hardly a difference).
 
@@ -128,7 +128,7 @@ After s-elbows. Each merges alone and passes `mise run check`.
 
    **The owner plays here**, before 4 and 5 are built: `mise run run:spar` on main sets them against one swordsman, and neither can fall. The HUD's `practice` level, which F2 reaches in any battle, says of each blow whether it was blocked or went through, and why one reached them. If four ways cannot be read, the rest changes.
 4. **Stopped blows.** The bit and the spring-back. Test: the bit survives wire and save.
-5. **No shield.** The fact, the width, the bodies, a spar without a shield.
+5. **No shield.** The bodies and a spar without a shield. The fact and the width do not hang on what the owner says of the four ways, so U-KD2GBWCGPD2HRS3W builds them first, for the rabble.
 6. **Close.** Benches, losers deleted, D-4M2QJZLUTD2U3WPN checked against what the owner kept, and the feint of D-2TVD amended.
 
 ## Alternatives considered
