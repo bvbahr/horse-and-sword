@@ -39,7 +39,7 @@ Out: a side blow for the spear (the owner: no); a slash that hits two foes; blow
 ## Next
 Hold: The owner plays the four ways on main (0fde2db, `mise run run:spar`) and answers drive-calls/2026-12-23a-four-ways-playtest on the shelf.
 
-Steps 1 to 3 of DESIGN.md are on main. Then apply the answers, and build step 4 (a stopped blow springs back) and step 5 (no shield).
+Steps 1 to 3 of DESIGN.md are on main. Then apply the answers, and build step 4 (a stopped blow springs back) and what is left of step 5: a spar without a shield, and the player's guards without one if the rabble's bodies (U-UM3NY6QCEVFUO56I) do not bring them. Its rules are U-KD2GBWCGPD2HRS3W's.
 
 gpc21:/scratch/agent2/horse-and-sword/U-UW7AQ2UYUXITPZHB (the poses' scripts) goes when this slice closes.
 
@@ -80,7 +80,7 @@ gpc21:/scratch/agent2/horse-and-sword/U-UW7AQ2UYUXITPZHB (the poses' scripts) go
 -->
 - [x] decision: the flick picks the way: D-4M2QJZLUTD2U3WPN
 - [ ] decision: amend the feint of D-2TVDGNTQUKDEOZSP once the owner has played
-- [ ] decision: a guard without a shield stops whole blows on a narrower front; "has a shield" is the one fact the rules know (once the owner has answered)
+- [x] decision: a guard without a shield stops whole blows on a narrower front: in D-2TVDGNTQUKDEOZSP, built by U-KD2GBWCGPD2HRS3W
 - [x] learning: from the starting camera the own figure covers a foe's body, so a blow or a guard is told only by what stands above or beside the helmet: in B-5QZSLGYWTIX552OL
 - [x] learning: a soldier that strikes at the first open aim prefers it twofold once there are four; draw among the open ones: dropped, core/battle/melee.pmr#pick says and does it
 - [x] learning: the camera stands to the avatar's right, so a foe under the crosshair within a sword's reach is 35 to 39° aside of the avatar's facing; an arc narrower than that misses the foe aimed at: L-ZKYKMZM6FVFJ3LAG

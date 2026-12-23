@@ -19,7 +19,7 @@ The owner's playtest (2026-12-20): "WASD become strafing when having cocked a st
 - The strike button draws a blow back on press and keeps it cocked while held; release swings it, and it lands at the later of 300 ms after the press and 200 ms after the release. The high or low aim is taken at release, so a cocked blow can feint.
 - A cocked blow drops after 5 s with no cooldown. Raising the guard drops a cocked blow, and strike does nothing while the guard is up.
 - While cocked or guarding, a footman faces where the camera looks and WASD moves it relative to that, at 0.8 of a run (its own content value). On horseback there is no strafing: the horse turns to where it goes and the rider's arc follows the camera only as far as a torso can turn (clamped, content).
-- Every blow, the avatars' and every soldier's, hits only within a front arc of its striker (120 degrees, content). A soldier's arc is taken as it faced when its wind-up began; an avatar's at the release, so a cocked blow is aimed by turning (the owner, sheet drive-calls/2026-12-21b-strafe-arc). A raised guard stops only blows from within the same arc.
+- Every blow, the avatars' and every soldier's, hits only within a front arc of its striker (120 degrees, content). A soldier's arc is taken as it faced when its wind-up began; an avatar's at the release, so a cocked blow is aimed by turning (the owner, sheet drive-calls/2026-12-21b-strafe-arc). A raised guard stops only blows from within a front of its own: as wide as that arc with a shield, half as wide without one (the owner, sheet drive-calls/2026-12-22f-four-aims; both content).
 - One wind-up for everyone for now, and soldiers keep defending by dice; they do not read a cocked blow.
 
 ## Why

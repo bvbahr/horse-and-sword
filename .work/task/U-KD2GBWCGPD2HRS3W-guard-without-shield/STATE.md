@@ -27,10 +27,13 @@ Out: how a guard without a shield looks (with the rabble's bodies), a sparring f
 - The standard bearer is drawn without a shield and guards as if with one, as today.
 
 ## Next
-A coder builds it on the branch guard-without-shield; then an independent review, the gates and the merge into main.
+The coder adds the two tests, takes the armour from the entry at the landing and merges main in; then the gates and the merge into main.
 
 ## Evidence
 <!-- Proof against success_criteria: test runs, commits, measurements. -->
+- Built on the branch guard-without-shield (1cac17b, 81c7bdb; 2026-12-23): round_shield is an item every shipped set names, shield_guard_deg 120 and bare_guard_deg 60 stand in melee.json. mise run check (114, 89 and 1 tests) and save:resume pass; net:hash gives the digests it gave before (0x6a707b7a015707d4, 0xff91e8a92744ae14, 0xa25861bb012d8aad).
+- Trials in today's combat, no players, one side without shields, each side in turn: its fallen are 1.09 of the other's after 20 s and after 60 s in the co-op battle (6 seeds), 1.11 and 1.12 in the crush (3 seeds). The design's own case, only the west bare, gives 1.08 and 1.09 where the design had 1.20 and 1.34, so neither the battle nor the counting explains the gap; without armour it stays 1.08 and 1.12, with blows twice as often it is 1.04 and 1.06. What is left is the rules and code changed since, company-brains the likeliest; not isolated. Script and tables: gpc21:/scratch/agent2/horse-and-sword/U-KD2GBWCGPD2HRS3W-coder.
+- Independent review of 1cac17b and 81c7bdb (Opus, 2026-12-23): merge, nothing high. One medium: no test covers whose guard counts for a player's late blow at a soldier, nor that the loader gives a set without a shield none; one low in the code: the armour of a late-judged blow is taken from the entry at judging, not at landing. Both are to be fixed on the branch before it merges. The decision D-2TVDGNTQUKDEOZSP now says a guard has a front of its own.
 
 ## Harvest
 <!-- Candidates found along the way. Finalize promotes or drops every unchecked item:
@@ -39,3 +42,5 @@ A coder builds it on the branch guard-without-shield; then an independent review
      - [ ] backlog: …    → record backlog
      - [ ] process: …    → retrospective (change the process, or drop it)
 -->
+- [ ] learning: going without a shield costs a side about a tenth more fallen in today's combat, not the fifth to a third the design's trial gave; the owner chose 60 degrees on the old figures, so they see the new one with the tiers' numbers
+- [ ] backlog: the practice list says 'your guard faced away' of a blow from 35 degrees off the front once a player has no shield (content/render/hud.json); the wording is the owner's, ask with the sparring fight without a shield
