@@ -35,7 +35,7 @@ Out: a side blow for the spear (the owner: no); a slash that hits two foes; blow
 - From behind, the player's own figure hides a foe's low blow (B-5QZSLGYWTIX552OL).
 
 ## Next
-Steps 1 and 2 of DESIGN.md are built and under review: the host's half to 3fe14b3, the client's half on branch s-four-aims-pick. Step 3, the bodies, is being built on branch s-four-aims-bodies. Then join the three on s-four-aims, run the gates and merge to main. The owner plays there, with `mise run run:spar`, before steps 4 and 5 are built. When they do, tell them that a blow drawn anew after a dropped one is read with `read_change_chance`.
+Steps 1 and 2 of DESIGN.md are built, reviewed and joined here. Step 3, the bodies, is built on branch s-four-aims-bodies and under review. Then join it, run the gates and merge to main. The owner plays there, with `mise run run:spar`, before steps 4 and 5 are built. Ask them then about the costs DESIGN.md leaves to play: flicks in quick turn, a slash back soon after a turn, and waiting a guard out.
 
 Start the poses from the scripts in gpc21:/scratch/agent2/horse-and-sword/U-UW7AQ2UYUXITPZHB/work (README.md there), check each blow in the ranks (B-FVPBO7OS4SDUNMIY), and delete that folder when this slice closes.
 
@@ -56,6 +56,9 @@ Start the poses from the scripts in gpc21:/scratch/agent2/horse-and-sword/U-UW7A
 - Trial fights rerun on e742fba with company-brains and the halved cadence, by content alone (gpc21:/scratch/agent2/horse-and-sword/U-WHTJLQCFA5OJYVJM/step1/trial/run.sh, 11 s). Fallen with two ways at 300 ms, then four at 300, 450 and 600 ms: co-op, 4,800 ticks, 1,958, 1,975, 1,800, 1,737 of 5,040; crush, 1,200 ticks, 2,397, 2,447, 2,354, 2,335 of 5,000. So 450 ms costs 2 to 8 % of the pace, and no tick time shows.
 - Step 2, host half, and the review's two fixes (commits 3ce5f45, 5b06e0f, 57821d6): busy, committed and dropped-blow cases, the way-changed event and the one-screen judgement, each with a test in core/net/room_test.pmr; protocol and save 14; net:hash unchanged, save:resume 300 of 300. The client half and play are not covered here.
 - Step 2, client half (fd1475e, 81f2661, 96e4bb2, e849065, merged with the host's half in 67be5c5): the flick, the crosshair's longer arm, the card's words, the turn to the foe while guarding; tests client/pick_test.pmr and client/avatar_test.pmr. Smoke runs of looking, melee and striking pass on the merged build (host load 14 to 40); pictures in gpc21:/scratch/agent2/horse-and-sword/U-WHTJLQCFA5OJYVJM/pick. How the flick feels is not judged.
+- Step 2 after its reviews (2026-12-23). Each half had one fix round and a look at the fixes; both looks left a fault open, so the design was narrowed with its measure named first, and the code taken on that measure:
+  - The flick (e5d3ed9, 11da02e, d79e75c): the table in DESIGN.md section 1, met; `bash /scratch/agent2/horse-and-sword/U-WHTJLQCFA5OJYVJM/pick/tool/measure.sh` on gpc21 prints it.
+  - The read blow (e2de0b5), 3000 blows each: stopped 1023 plain, 631 with one redraw on seeing a guard, 622 with a draw at nobody in between (0 before); a redrawn blow let go as it was read is stopped by a foe free to strike 1, 3 or 5 ticks later, 6 of 6 (0 before). net:hash and save:resume as before.
 
 ## Harvest
 <!-- Candidates found along the way. Finalize promotes or drops every unchecked item:
