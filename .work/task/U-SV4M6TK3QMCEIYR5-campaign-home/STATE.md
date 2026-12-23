@@ -23,7 +23,7 @@ Parallel design thread only. Reuse earlier valley findings and inspect content/c
 
 
 ## Next
-Discuss New Game using society/new-game.ask.json: shared setup, personal choices and first view before any job. Crossing stopped after C. No implementation approval.
+Resolve the shared start, personal choices and first view via society/new-game.ask.json before agreeing a first-morning prototype. Use observed actions and voluntary follow-through to decide whether to extend time. No further crossing runs or implementation approval.
 
 ## Evidence
 <!-- Proof against success_criteria: test runs, commits, measurements. -->
@@ -43,6 +43,7 @@ Discuss New Game using society/new-game.ask.json: shared setup, personal choices
 - Shelf 5b0e5b8: A ends with tools and 1 coin. BR bought despite uncertainty about value; test whether the journal needs a known use or price comparison. B: simultaneous enquiries disclosed a 07:00–12:00 shift and removable loom rails; no return agreed. Solo rehearsal only.
 - Shelf 35d42e4: B conditional labour offer accepted after Kit agreed to steady the ferry for written return passage. Depart 14:00, deliver 16:00, driver 9 and Kit 7. Driver owes overnight stay and 07:00–12:00 rope check. Same cash as A before shopping, different rights and obligations.
 - Shelf d834071: B asked about tool use; no purchase assumed. C conditional paid passage secured Kit’s return without a shift. Harvest L-BG6RMWZRFK2WWQ4C separates the solo result from co-op and wealth claims. New Game sheet checked.
+- BR endorsed exploring thirty days and asked how to playtest it. Shelf society/first-morning.md proposes a short self-directed opening, resume, real pair and changed terrain comparison. No test yet; New Game choices still open. Keep crossing closed and game implementation gated.
 
 ## Harvest
 <!-- Candidates found along the way. Finalize promotes or drops every unchecked item:
