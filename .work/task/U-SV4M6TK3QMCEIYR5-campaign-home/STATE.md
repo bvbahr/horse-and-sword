@@ -23,7 +23,7 @@ Parallel design thread only. Reuse earlier valley findings and inspect content/c
 
 
 ## Next
-Resolve the shared start, personal choices and first view via society/new-game.ask.json before agreeing a first-morning prototype. Use observed actions and voluntary follow-through to decide whether to extend time. No further crossing runs or implementation approval.
+Agree a small opening playtest before implementation: compare overlapping and complementary proficiencies, and test the optional tutorial versus direct map entry. Preserve one shared mode (D-56PH74KVVMEHJP6V). No production commitment. Crossing closed.
 
 ## Evidence
 <!-- Proof against success_criteria: test runs, commits, measurements. -->
@@ -44,6 +44,7 @@ Resolve the shared start, personal choices and first view via society/new-game.a
 - Shelf 35d42e4: B conditional labour offer accepted after Kit agreed to steady the ferry for written return passage. Depart 14:00, deliver 16:00, driver 9 and Kit 7. Driver owes overnight stay and 07:00–12:00 rope check. Same cash as A before shopping, different rights and obligations.
 - Shelf d834071: B asked about tool use; no purchase assumed. C conditional paid passage secured Kit’s return without a shift. Harvest L-BG6RMWZRFK2WWQ4C separates the solo result from co-op and wealth claims. New Game sheet checked.
 - BR endorsed exploring thirty days and asked how to playtest it. Shelf society/first-morning.md proposes a short self-directed opening, resume, real pair and changed terrain comparison. No test yet; New Game choices still open. Keep crossing closed and game implementation gated.
+- New Game answers 2026-12-23: shared purpose without binding quest; personal attributes and skills; all actors have skills (combat, social, cunning, engineering; theology tentative). Complementary strengths useful, overlap valid. Start together on the ground, likely optional tutorial or campaign map. Shelf society/first-morning.md distinguishes proposed tests from owner direction.
 
 ## Harvest
 <!-- Candidates found along the way. Finalize promotes or drops every unchecked item:
