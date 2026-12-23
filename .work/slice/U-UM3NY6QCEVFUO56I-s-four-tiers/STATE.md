@@ -43,6 +43,7 @@ Hold: The owner chooses the looks of the rabble and the household guard on drive
 <!-- Proof against success_criteria: test runs, commits, measurements. -->
 - Studies of the looks (2026-12-23, content only, on the bodies of s-gear-counts): rabble of three sorts (two-tined fork, poor spear, three-tined fork with straw hat; 16 to 24 blocks near) with the side shown by tied strips or by a dyed tunic, and three household guards in a longer coat (A gilt helm with a comb, B fur mantle, C striped cloak; 34 blocks near, the retainer has 32). Looked at by the lead. Drawings, sources and how to remake them: gpc21:/scratch/agent2/horse-and-sword/U-UM3NY6QCEVFUO56I/studies/work, pictures in for-owner beside it. Not made: falls, cuts, middle and far forms, the rabble's own rig and guard.
 - The trials' program is on main (U-ELKETRPTTUA4WBBZ, 2026-12-23). The rabble's rig for a shaft in both hands is a task of its own, U-5V6M2L57BOD5YAUN, since no answer about their looks touches it.
+- The rabble's two-handed hold is built and reviewed on the branch both-hands (U-5V6M2L57BOD5YAUN, dbc1219) and waits for the owner's word on the same sheet, question two-hands.
 
 ## Harvest
 <!-- Candidates found along the way. Finalize promotes or drops every unchecked item:
