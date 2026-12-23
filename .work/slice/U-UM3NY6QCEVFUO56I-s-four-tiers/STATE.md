@@ -35,7 +35,7 @@ Order: a guard without a shield (done, U-KD2GBWCGPD2HRS3W); the owner's choice o
 - What the studies found for the bodies: the rabble need a rig without a shield and the strip under the fork swings stiffly with it; the far forms must keep the head strip, the gold head or the dark shoulders; on B the sword arm sinks 6 to 7 cm into the fur, on C the legs come 14 cm through the coat unless it is slit, which costs two blocks; A's comb and the slit coat belong to no fallen part yet.
 
 ## Next
-Two pieces side by side. On this branch: the household guard's troop, items, set and body A at three distances, with falls, cuts, idle movement and a bearer. On both-hands: the wider grip the owner asked for (U-5V6M2L57BOD5YAUN), which then joins here with the rabble's bodies, their strips and their middle and far forms. Then the trials, asking the owner with the rabble's figures whether the guard without a shield should be narrower than 60 degrees, and a battle that shows all four.
+The rabble on the branch s-four-tiers: strips of dyed cloth, middle and far forms, items, sets, troop, trials, then a battle that shows all four tiers. The sheet drive-calls/2026-12-23c-guard-grip-cuts asks for the guard's looks and armour (4.5, or 5.0, where the criterion says about 3.5); the rabble's looks, and whether a guard without a shield should be narrower than 60 degrees, go on the sheet after it.
 
 ## Evidence
 <!-- Proof against success_criteria: test runs, commits, measurements. -->
@@ -43,6 +43,9 @@ Two pieces side by side. On this branch: the household guard's troop, items, set
 - The trials' program is on main (U-ELKETRPTTUA4WBBZ, 2026-12-23). The rabble's rig for a shaft in both hands is a task of its own, U-5V6M2L57BOD5YAUN, since no answer about their looks touches it.
 - The rabble's two-handed hold is built and reviewed on the branch both-hands (U-5V6M2L57BOD5YAUN, dbc1219) and waits for the owner's word on the same sheet, question two-hands.
 - The owner's choice of looks (drive-calls/2026-12-23b-gear-and-tiers, 2026-12-23): the rabble show their side by strips of dyed cloth round the head or hat and under the fork or spear head, 'we will make it so that the rabble's formation is less uniform at some point too'; the household guard is A, the gilt helmet with a low comb in the side's colour.
+- The household guard (55ee3fc, 6a35f65, 2026-12-23, by its author's measure, not yet reviewed): 5.0 of armour in all (helm 1.0, coat 4.0), prized sword, 120 health. 32 battles a figure: 100 guards equal 125 retainers at 3.5, 143 at 4.1, 156 at 4.5, 167 at 4.8, 171 to 173 at 5.0, 181 at 5.2. After the tactical brain 100 retainers equal 177 levies (173 to 181). Blocks near, middle, far: 34, 6, 3 beside the retainer's 32, 5, 2. check, net:hash and save:resume pass; the smoke's ten parts pass one at a time. Pictures in gpc21:/scratch/agent2/horse-and-sword/U-UM3NY6QCEVFUO56I/guard-body/for-owner.
+- An independent review of 6a35f65 (2026-12-23): no high finding, the trial's figure holds (173, 171 with eight seeds), the other troops fight as before. Three medium findings go to the one fix round: 5.0 of armour lies on the floor of a sound spear's damage (from 4.69 on), so 4.5 is taken, 156 retainers by the author's table, and the owner sees both on the next sheet; the corpse build is a copy of the soldier's with 22 numbers changed; no test holds what that build is for.
+- The guard's fix round (0dbc721, 348fd5a, 53dc76e, pushed, 2026-12-23), on top of the two-handed hold joined in d63299d: armour 4.5 (helm 1.0, coat 3.5), 100 guards equal 155 retainers on the shipped trial and 305 levies; a corpse build may say it is like another and list only what differs (the guard's 43 lines, 185 before); one test over every shipped build of men holds a lying head under 11 cm and a stump at least 2 cm in sight. check, net:hash, save:resume and the whole smoke pass. The one look: merge, nothing at medium or above. By the reviewer's own dump every corpse is unchanged (11 falling kinds, 400 men, 7 blows, 9 ages, 3 distances), the test fails with the guards or the rabble under soldier, and 19 wrong builds are refused written either way.
 
 ## Harvest
 <!-- Candidates found along the way. Finalize promotes or drops every unchecked item:
@@ -51,3 +54,5 @@ Two pieces side by side. On this branch: the household guard's troop, items, set
      - [ ] backlog: …    → record backlog
      - [ ] process: …    → retrospective (change the process, or drop it)
 -->
+- [ ] decision: a corpse build may be like another and lists only the parts, cuts and turns that differ, each entry whole (record once it is on main)
+- [ ] backlog: small things in the corpses' like: no test holds the guards' 16 leg rolls; turns name fall and sprawl by number, so a sprawl put in before others gives a like build the wrong turns without a word; parts must be given even when empty

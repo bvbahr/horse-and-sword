@@ -20,4 +20,4 @@ A blow does its damage by the weapon's quality, less the sum of all armour worn,
 A percentage off is the same as more health and gives no weapon a point. A fixed amount makes heavy blows beat mail without damage types. The share that passes keeps numbers winning against any armour.
 
 ## Consequences
-Small grades of armour hardly matter, and quality lives in weapons. Armour by the part of the body that is struck waits for blows that know what they touch (B-OWVAOEYG3K3XGGDS).
+Small grades of armour hardly matter, and quality lives in weapons. Armour past the point where a blow is down to its share does nothing more against that weapon: for a sound spear that is 4.69, so the best troop's armour stays below it, or the next better coat is worth nothing against levies. Armour by the part of the body that is struck waits for blows that know what they touch (B-OWVAOEYG3K3XGGDS).
