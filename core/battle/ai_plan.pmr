@@ -1,0 +1,411 @@
+// Army-level operational planner (Layer 4): selects and updates each AI side's `SidePlan`, `BattlePhase`, `WingMode`,
+// per-formation `Assignment`, and resolved `PlanIntent` contract consumed by the Layer 3 tactical executor (`ai.pmr`).
+//
+// Deterministic argmax with fixed `PlanKind` tie-break order (`Envelopment`, `DefensiveCounter`, `DirectAssault`),
+// immediate hard-infeasibility degradation bypassing lock timers, bounded soft-pivot hysteresis, and zero per-tick
+// heap allocations.
+import "./ai_assess"
+import "./content"
+import "./world"
+
+// Maximum tick counter value accepted in saves for army-level plan/phase ages (independent of tactical timers).
+pub let PLAN_TICK_CEILING = 100000000
+
+// Maximum soft pivot counter value accepted in saves.
+pub let MAX_PIVOTS_CEILING = 100
+
+// Monotonic operational battle phase for one AI side.
+pub enum BattlePhase { Opening, Clash, Release }
+
+// Which flank wing(s) an `Envelopment` plan authorizes. Canonically `None` for non-envelopment plans.
+pub enum WingMode { None, Left, Right, Both }
+
+// Persisted operational assignment for one formation (distinct from immutable `Capability` and active `Task`).
+pub enum Assignment { None, FrontLine, FlankWing, Reserve }
+
+// Persisted per-side operational state. When `active = false` (no AI persona or before tick 0), every other field
+// holds its canonical inactive default.
+pub struct SidePlan {
+    pub active:          bool,
+    pub plan:            content::PlanKind,
+    pub phase:           BattlePhase,
+    pub wing_mode:       WingMode,
+    pub plan_age_ticks:  int,
+    pub phase_age_ticks: int,
+    pub pivots:          int,
+    pub review_pending:  bool,
+}
+
+pub fn SidePlan.inactive() -> SidePlan {
+    return SidePlan(
+        active          = false,
+        plan            = content::PlanKind.Envelopment,
+        phase           = BattlePhase.Opening,
+        wing_mode       = WingMode.None,
+        plan_age_ticks  = 0,
+        phase_age_ticks = 0,
+        pivots          = 0,
+        review_pending  = false,
+    )
+}
+
+// Whether `side_plan` satisfies its canonical inactive invariants when `active == false`.
+pub fn is_canonical_inactive(side_plan: *SidePlan) -> bool {
+    return (not side_plan.active) and
+        (side_plan.plan == content::PlanKind.Envelopment) and
+        (side_plan.phase == BattlePhase.Opening) and
+        (side_plan.wing_mode == WingMode.None) and
+        (side_plan.plan_age_ticks == 0) and
+        (side_plan.phase_age_ticks == 0) and
+        (side_plan.pivots == 0) and
+        (not side_plan.review_pending)
+}
+
+// Whether an army-level plan review is due on this tactical decision tick for `side_plan`.
+pub fn review_due(side_plan: *SidePlan, persona: *content::AiPersona, decide_ticks: int, tick: int) -> bool {
+    if (not side_plan.active) or side_plan.review_pending {
+        return true
+    }
+    return (tick % max(persona.review_ticks, 1)) < max(decide_ticks, 1)
+}
+
+// Evaluated feasibility, deterministic scores, and viable wing mode across the 3 `PlanKind` families.
+pub struct PlanScores {
+    pub feasible: [3]bool,
+    pub score:    [3]f32,
+    pub wing:     WingMode,
+}
+
+// Evaluates plan feasibility and deterministic scores for one side from content weights, persona bias, and assessment.
+pub fn PlanScores.evaluate(ai_config: *content::AiConfig, persona: *content::AiPersona, assess: *ai_assess::SideAssessment) -> PlanScores {
+    let envelop_spec = &ai_config.plans[int(content::PlanKind.Envelopment)]
+    let wing         = if not envelop_spec.flank_enable {
+        WingMode.None
+    } else if assess.feasible_both {
+        WingMode.Both
+    } else if assess.feasible_left {
+        WingMode.Left
+    } else if assess.feasible_right {
+        WingMode.Right
+    } else {
+        WingMode.None
+    }
+
+    let weights          = &ai_config.assessment
+    let enemy_mob_excess = max(assess.enemy_mobile_share - assess.friendly_mobile_share, 0.0)
+    let dual_bonus       = if wing == WingMode.Both then weights.dual_corridor_bonus else 0.0
+    let env_score        = assess.commandable_mobile_share * weights.mobile_share_weight +
+        dual_bonus +
+        assess.friendly_anvil_share * weights.anvil_envelop_weight -
+        enemy_mob_excess * weights.enemy_mobile_penalty +
+        persona.bias_envelopment
+
+    let deficit     = max(1.0 - assess.strength_ratio, 0.0)
+    let no_corridor = if wing == WingMode.None then weights.narrow_field_defense else 0.0
+    let def_score   = assess.friendly_anvil_share * weights.anvil_defense_weight +
+        deficit * weights.outnumbered_weight +
+        no_corridor +
+        persona.bias_defensive_counter
+
+    let surplus   = max(assess.strength_ratio - 1.0, 0.0)
+    let front_adv = max(assess.front_power_ratio - 1.0, 0.0)
+    let low_mob   = if assess.commandable_mobile_share <= weights.low_mobile_threshold {
+        weights.low_mobile_assault
+    } else {
+        0.0
+    }
+    let ass_score = assess.friendly_shock_share * weights.shock_assault_weight +
+        surplus * weights.strength_assault_weight +
+        front_adv * weights.front_width_weight +
+        low_mob +
+        persona.bias_direct_assault
+
+    return PlanScores(
+        feasible = [wing != WingMode.None, true, true],
+        score    = [env_score, def_score, ass_score],
+        wing     = wing,
+    )
+}
+
+// Deterministic argmax across feasible plans with fixed `PlanKind` tie-break order (`Envelopment`, `DefensiveCounter`, `DirectAssault`).
+pub fn best_feasible_plan(scores: *PlanScores) -> content::PlanKind {
+    let mut best_slot       = int(content::PlanKind.DefensiveCounter)
+    let mut best_score: f32 = -1.0e9
+    let mut has_best        = false
+    for slot in 0..#enum_count(content::PlanKind) {
+        if not scores.feasible[slot] {
+            continue
+        }
+        if (not has_best) or (scores.score[slot] > best_score) {
+            set best_slot  = slot
+            set best_score = scores.score[slot]
+            set has_best   = true
+        }
+    }
+    return content::PlanKind(best_slot)
+}
+
+// Summary returned by `update_side_plan` telling the executor whether an army review ran or changed the operational plan.
+pub struct PlanUpdate {
+    pub reviewed:      bool,
+    pub plan_changed:  bool,
+    pub phase_changed: bool,
+    pub wing_changed:  bool,
+    pub hard_degraded: bool,
+}
+
+// Advances timers, runs army-level review when due (handling fixed policy, hard infeasibility degradation, and
+// hysteretic soft pivots), and updates monotonic `BattlePhase` transitions (`Opening -> Clash -> Release`).
+// `enemy_line_start` is the initial count of opposing `Capability.Line` soldiers so enemy-front collapse triggers
+// `Release` only when the enemy actually fielded a front line (never at tick 0 against an all-cavalry foe).
+pub fn update_side_plan(
+    side_plan:        *mut SidePlan,
+    ai_config:        *content::AiConfig,
+    persona:          *content::AiPersona,
+    assess:           *ai_assess::SideAssessment,
+    enemy_line_start: int,
+    tick:             int,
+) -> PlanUpdate {
+    let decide_ticks = max(ai_config.execution.decide_ticks, 1)
+    let was_active   = side_plan.active
+    let old_plan     = side_plan.plan
+    let old_phase    = side_plan.phase
+    let old_wing     = side_plan.wing_mode
+
+    if was_active {
+        set side_plan.plan_age_ticks  = min(side_plan.plan_age_ticks + decide_ticks, PLAN_TICK_CEILING)
+        set side_plan.phase_age_ticks = min(side_plan.phase_age_ticks + decide_ticks, PLAN_TICK_CEILING)
+    }
+
+    let mut reviewed      = false
+    let mut hard_degraded = false
+    if review_due(side_plan, persona, decide_ticks, tick) {
+        set reviewed                 = true
+        set side_plan.review_pending = false
+        let scores                   = PlanScores.evaluate(ai_config, persona, assess)
+
+        if not persona.adaptive {
+            let target_plan = persona.default_plan
+            let target_wing = if target_plan == content::PlanKind.Envelopment then scores.wing else WingMode.None
+            if not was_active {
+                set side_plan.active          = true
+                set side_plan.plan            = target_plan
+                set side_plan.phase           = BattlePhase.Opening
+                set side_plan.wing_mode       = target_wing
+                set side_plan.plan_age_ticks  = 0
+                set side_plan.phase_age_ticks = 0
+                set side_plan.pivots          = 0
+            } else {
+                set side_plan.plan      = target_plan
+                set side_plan.wing_mode = target_wing
+            }
+        } else if not was_active {
+            let chosen                    = best_feasible_plan(&scores)
+            set side_plan.active          = true
+            set side_plan.plan            = chosen
+            set side_plan.phase           = BattlePhase.Opening
+            set side_plan.wing_mode = if chosen == content::PlanKind.Envelopment then scores.wing else WingMode.None
+            set side_plan.plan_age_ticks  = 0
+            set side_plan.phase_age_ticks = 0
+            set side_plan.pivots          = 0
+        } else {
+            let cur_slot = int(side_plan.plan)
+            if not scores.feasible[cur_slot] {
+                // Hard infeasibility bypasses hold lock, pivot cap, and score margin so the army never stalls.
+                let fallback            = best_feasible_plan(&scores)
+                set side_plan.plan      = fallback
+                set side_plan.wing_mode = if fallback == content::PlanKind.Envelopment {
+                    scores.wing
+                } else {
+                    WingMode.None
+                }
+                set side_plan.plan_age_ticks = 0
+                set hard_degraded            = true
+            } else {
+                if side_plan.plan == content::PlanKind.Envelopment {
+                    set side_plan.wing_mode = scores.wing
+                } else {
+                    set side_plan.wing_mode = WingMode.None
+                }
+                let can_soft_pivot = (side_plan.plan_age_ticks >= persona.min_plan_hold_ticks) and (side_plan.pivots < persona.max_pivots)
+                if can_soft_pivot {
+                    let best = best_feasible_plan(&scores)
+                    if (best != side_plan.plan) and (scores.score[int(best)] >= scores.score[cur_slot] + persona.pivot_margin) {
+                        set side_plan.plan      = best
+                        set side_plan.wing_mode = if best == content::PlanKind.Envelopment {
+                            scores.wing
+                        } else {
+                            WingMode.None
+                        }
+                        set side_plan.plan_age_ticks = 0
+                        set side_plan.pivots         = min(side_plan.pivots + 1, MAX_PIVOTS_CEILING)
+                    }
+                }
+            }
+        }
+    }
+
+    // Monotonic phase progression (`Opening -> Clash -> Release`) evaluated every decision tick so front contact
+    // or enemy collapse responds immediately without waiting for the next 8-12 s operational review.
+    let enemy_front_collapsed = (enemy_line_start > 0) and (assess.enemy_line_standing == 0)
+    let trigger_release       = (((assess.enemy_standing == 0) or enemy_front_collapsed) and (assess.friendly_standing > 0)) or
+        ((assess.enemy_power > 0.0) and (assess.strength_ratio >= persona.release_strength_ratio))
+    if (side_plan.phase != BattlePhase.Release) and trigger_release {
+        set side_plan.phase           = BattlePhase.Release
+        set side_plan.phase_age_ticks = 0
+    } else if side_plan.phase == BattlePhase.Opening {
+        let trigger_clash = (assess.front_contact_count > 0) or
+            ((assess.enemy_power > 0.0) and (assess.strength_ratio >= persona.advance_strength_ratio)) or
+            ((persona.opening_timeout_ticks > 0) and (side_plan.phase_age_ticks >= persona.opening_timeout_ticks))
+        if trigger_clash {
+            set side_plan.phase           = BattlePhase.Clash
+            set side_plan.phase_age_ticks = 0
+        }
+    }
+
+    return PlanUpdate(
+        reviewed      = reviewed,
+        plan_changed  = was_active and (side_plan.plan != old_plan),
+        phase_changed = was_active and (side_plan.phase != old_phase),
+        wing_changed  = was_active and (side_plan.wing_mode != old_wing),
+        hard_degraded = hard_degraded,
+    )
+}
+
+// Concrete operational policy contract passed from the Army Planner (Layer 4) to the Tactical Executor (Layer 3).
+pub struct PlanIntent {
+    pub plan:                 content::PlanKind,
+    pub phase:                BattlePhase,
+    pub advancing:            bool,
+    pub sync_pace:            bool,
+    pub allow_flank_left:     bool,
+    pub allow_flank_right:    bool,
+    pub allow_flank_stage:    bool,
+    pub allow_flank_strike:   bool,
+    pub allow_screen:         bool,
+    pub release_reserves:     bool,
+    pub engage_m:             f32,
+    pub hold_engage_m:        f32,
+    pub hold_release_m:       f32,
+    pub commit_loss:          f32,
+    pub task_persist_ticks:   int,
+    pub reinforce_ratio:      f32,
+    pub reinforce_alive:      f32,
+    pub reserve_follow_m:     f32,
+    pub reserve_trail_m:      f32,
+    pub flank_commit_contact: f32,
+    pub flank_depth_m:        f32,
+    pub screen_trigger_m:     f32,
+    pub screen_exit_m:        f32,
+    pub support_max_dist_m:   f32,
+}
+
+// Resolves `PlanIntent` for one side from its active `SidePlan`, shared `AiConfig`, `AiPersona`, current
+// `SideAssessment`, and immutable starting frontline headcount `line_start`.
+pub fn PlanIntent.resolve(
+    side_plan:  *SidePlan,
+    ai_config:  *content::AiConfig,
+    persona:    *content::AiPersona,
+    assess:     *ai_assess::SideAssessment,
+    line_start: int,
+) -> PlanIntent {
+    let exec                 = &ai_config.execution
+    let plan_spec            = &ai_config.plans[int(side_plan.plan)]
+    let commit_loss          = plan_spec.commit_loss * persona.commit_loss_mult
+    let flank_commit_contact = plan_spec.flank_commit_contact * persona.flank_contact_scale
+    let reinforce_ratio      = plan_spec.reinforce_ratio * persona.reinforce_mult
+    let reinforce_alive      = plan_spec.reinforce_alive * persona.reinforce_mult
+    let screen_trigger_m     = plan_spec.screen_trigger_m * persona.screen_range_mult
+    let screen_exit_m        = plan_spec.screen_exit_m * persona.screen_range_mult
+
+    let advancing = if side_plan.phase == BattlePhase.Release {
+        true
+    } else if side_plan.phase == BattlePhase.Clash {
+        plan_spec.advance_in_clash or
+            ((persona.counter_timeout_ticks > 0) and (assess.front_contact_count == 0) and (side_plan.plan_age_ticks >= persona.counter_timeout_ticks))
+    } else {
+        plan_spec.advance_in_opening
+    }
+
+    let allow_flank_left = if not plan_spec.flank_enable {
+        false
+    } else if side_plan.plan == content::PlanKind.Envelopment {
+        (side_plan.wing_mode == WingMode.Left) or (side_plan.wing_mode == WingMode.Both)
+    } else {
+        true
+    }
+    let allow_flank_right = if not plan_spec.flank_enable {
+        false
+    } else if side_plan.plan == content::PlanKind.Envelopment {
+        (side_plan.wing_mode == WingMode.Right) or (side_plan.wing_mode == WingMode.Both)
+    } else {
+        true
+    }
+    let has_any_flank = allow_flank_left or allow_flank_right
+    let strike_ready  = (side_plan.phase == BattlePhase.Release) or
+        (flank_commit_contact <= 0.0) or
+        (assess.front_contact_share >= flank_commit_contact) or
+        ((plan_spec.flank_strike_wait_ticks > 0) and (side_plan.plan_age_ticks >= plan_spec.flank_strike_wait_ticks))
+
+    let allow_flank_stage = if not has_any_flank {
+        false
+    } else if side_plan.plan == content::PlanKind.Envelopment {
+        true
+    } else if side_plan.plan == content::PlanKind.DirectAssault {
+        advancing or (side_plan.phase != BattlePhase.Opening)
+    } else {
+        strike_ready
+    }
+    let allow_flank_strike = allow_flank_stage and strike_ready
+
+    let attrition_commit = (line_start > 0) and (f32(line_start - assess.friendly_line_standing) >= f32(line_start) * commit_loss)
+    let release_reserves = attrition_commit or (side_plan.phase == BattlePhase.Release)
+
+    return PlanIntent(
+        plan                 = side_plan.plan,
+        phase                = side_plan.phase,
+        advancing            = advancing,
+        sync_pace            = plan_spec.sync_pace,
+        allow_flank_left     = allow_flank_left,
+        allow_flank_right    = allow_flank_right,
+        allow_flank_stage    = allow_flank_stage,
+        allow_flank_strike   = allow_flank_strike,
+        allow_screen         = screen_trigger_m > 0.0,
+        release_reserves     = release_reserves,
+        engage_m             = plan_spec.engage_m,
+        hold_engage_m        = plan_spec.hold_engage_m,
+        hold_release_m       = plan_spec.hold_release_m,
+        commit_loss          = commit_loss,
+        task_persist_ticks   = plan_spec.task_persist_ticks,
+        reinforce_ratio      = reinforce_ratio,
+        reinforce_alive      = reinforce_alive,
+        reserve_follow_m     = plan_spec.reserve_follow_m,
+        reserve_trail_m      = plan_spec.reserve_trail_m,
+        flank_commit_contact = flank_commit_contact,
+        flank_depth_m        = plan_spec.flank_depth_m,
+        screen_trigger_m     = screen_trigger_m,
+        screen_exit_m        = screen_exit_m,
+        support_max_dist_m   = exec.support_max_dist_m,
+    )
+}
+
+// Resolves the persisted operational `Assignment` for one formation. Keeps authored reserve membership until
+// committed, separates `FlankWing` mobile assets from `FrontLine`, and clears dead or player-owned formations to `None`.
+pub fn assignment_for(
+    capability:   ai_assess::Capability,
+    is_reserve:   bool,
+    is_committed: bool,
+    is_live_ai:   bool,
+    intent:       *PlanIntent,
+) -> Assignment {
+    if not is_live_ai {
+        return Assignment.None
+    }
+    if is_reserve and (not is_committed) {
+        return Assignment.Reserve
+    }
+    if (capability == ai_assess::Capability.Mobile) and (intent.allow_flank_stage or intent.allow_screen) {
+        return Assignment.FlankWing
+    }
+    return Assignment.FrontLine
+}

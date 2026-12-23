@@ -1,0 +1,263 @@
+// Army-level composition and combat strength assessment (Layer 4 helper).
+//
+// Strictly separates four quantities that tactical and operational decisions must never conflate:
+//   1. Geometric weight (`f32(snap_alive)`) — live headcount for battle-frame centroids and reserve shadowing.
+//   2. Casualty headcount (`snap_alive`, immutable `line_start`) — global `commit_loss` attrition accounting.
+//   3. Combat strength (`snap_power`) — bounded `melee::taken`-grounded per-UnitKind rating summed across live agents.
+//   4. AI-commandable manoeuvre resources — live `AI_COMMANDER` formations with >= 1 live non-player soldier.
+//
+// Reads only authoritative persisted `World` state plus immutable content tables; performs zero per-tick allocations.
+import "./content"
+import "./melee"
+import "./world"
+
+// Immutable physical manoeuvre capability derived strictly from content (never from an opposing commander's plan).
+pub enum Capability { Line, Mobile }
+
+// Derives a formation's immutable manoeuvre capability from its company profile and troop mount flag.
+pub fn capability_for(manoeuvre: content::Manoeuvre, mounted: bool) -> Capability {
+    return if manoeuvre == content::Manoeuvre.Squadron or mounted then Capability.Mobile else Capability.Line
+}
+
+// Computes the bounded, `melee::taken`-grounded combat power rating of one `UnitKind` entry.
+pub fn unit_power(unit: *content::UnitKind, melee_rules: *melee::Rules, tuning: *content::Tuning, assess: *content::AiAssessment) -> f32 {
+    let ref_out     = max(melee::taken(melee_rules, assess.ref_damage, assess.ref_armour), 0.1)
+    let ref_dps     = ref_out / max(assess.ref_cooldown_s, 0.05)
+    let ref_dur     = assess.ref_health / ref_out
+    let cooldown_s  = max(f32(max(unit.cooldown_ticks, 1)) / f32(max(tuning.tick_hz, 1)), 0.05)
+    let eff_out     = max(melee::taken(melee_rules, unit.damage, assess.ref_armour), 0.1)
+    let eff_dps     = eff_out / cooldown_s
+    let taken_in    = max(melee::taken(melee_rules, assess.ref_damage, unit.armour), 0.1)
+    let durability  = unit.health / taken_in
+    let dps_ratio   = max(eff_dps / ref_dps, 0.05)
+    let dur_ratio   = max(durability / ref_dur, 0.05)
+    let shield_mult = if unit.shield then (1.0 + assess.shield_bonus) else 1.0
+    let reach_mult  = clamp(1.0 + (unit.reach - assess.ref_reach_m) * assess.reach_weight, assess.reach_min_mult, assess.reach_max_mult)
+    let mount_mult  = if unit.mounted then (1.0 + assess.mount_bonus) else 1.0
+    let raw         = sqrt(dps_ratio * dur_ratio) * shield_mult * reach_mult * mount_mult
+    return clamp(raw, assess.min_unit_power, assess.max_unit_power)
+}
+
+// Precomputes the per-`UnitKind` combat power rating table once during `Commander.make`.
+pub fn build_unit_power_table(allocator: *mut mem::Allocator, battle: *content::Content) -> Array[f32] {
+    let count = battle.units.len()
+    let mut table = Array[f32].with_len(mut allocator, count)
+    for index in 0..count {
+        set table[index] = unit_power(&battle.units[index], &battle.melee, &battle.tuning, &battle.ai_config.assessment)
+    }
+    return table
+}
+
+// Save-safe physical melee contact predicate built strictly from persisted `World` fields (never transient
+// `front_contact` or `company_snaps`). Correctly detects held formations that are fighting while keeping `Posture.Hold`.
+pub fn in_physical_contact(formation: *world::Formation, profile: *content::CompanyProfile, nearest_enemy: int, nearest_clear: f32) -> bool {
+    if formation.posture == world::Posture.Engaged {
+        return true
+    }
+    let enter_ticks = max(profile.contact_enter_ticks, 1)
+    if (formation.contact_ticks >= enter_ticks) and (formation.no_contact_ticks == 0) {
+        return true
+    }
+    return (nearest_enemy >= 0) and (nearest_clear <= profile.contact_clear_m)
+}
+
+// Snapshot of army composition, strength balance, AI-commandable manoeuvre assets, verified corridors, and front
+// contact for one side on a decision tick. Value type: lives on the stack with zero heap allocations.
+pub struct SideAssessment {
+    pub friendly_standing:        int,
+    pub enemy_standing:           int,
+    pub friendly_line_standing:   int,
+    pub enemy_line_standing:      int,
+    pub friendly_power:           f32,
+    pub enemy_power:              f32,
+    pub friendly_front_power:     f32,
+    pub enemy_front_power:        f32,
+    pub strength_ratio:           f32,
+    pub front_power_ratio:        f32,
+    pub friendly_anvil_share:     f32,
+    pub friendly_shock_share:     f32,
+    pub friendly_mobile_share:    f32,
+    pub enemy_mobile_share:       f32,
+    pub commandable_power:        f32,
+    pub commandable_mobile:       int,
+    pub commandable_mobile_power: f32,
+    pub commandable_mobile_share: f32,
+    pub feasible_left:            bool,
+    pub feasible_right:           bool,
+    pub feasible_both:            bool,
+    pub front_live_count:         int,
+    pub front_contact_count:      int,
+    pub front_contact_share:      f32,
+}
+
+// Builds a `SideAssessment` for `side_idx` from save-safe per-formation snapshots and bipartite wing corridor counts
+// (`left_corridor_count`, `right_corridor_count`, `any_corridor_count` over distinct AI-commandable mobile formations).
+pub fn SideAssessment.build(
+    world_state:          *world::World,
+    side_idx:             int,
+    capabilities:         *Array[Capability],
+    affinities:           *Array[content::TroopAffinity],
+    reserves:             *Array[bool],
+    snap_alive:           *Array[int],
+    snap_ai_alive:        *Array[int],
+    snap_power:           *Array[f32],
+    nearest_enemy:        *Array[int],
+    nearest_clear:        *Array[f32],
+    left_corridor_count:  int,
+    right_corridor_count: int,
+    any_corridor_count:   int,
+) -> SideAssessment {
+    let form_count = world_state.formations.len()
+    let totals     = {
+        let mut friendly_standing             = 0
+        let mut enemy_standing                = 0
+        let mut friendly_line_standing        = 0
+        let mut enemy_line_standing           = 0
+        let mut friendly_power: f32           = 0.0
+        let mut enemy_power: f32              = 0.0
+        let mut friendly_front_power: f32     = 0.0
+        let mut enemy_front_power: f32        = 0.0
+        let mut friendly_anvil_power: f32     = 0.0
+        let mut friendly_shock_power: f32     = 0.0
+        let mut friendly_mobile_power: f32    = 0.0
+        let mut enemy_mobile_power: f32       = 0.0
+        let mut commandable_power: f32        = 0.0
+        let mut commandable_mobile            = 0
+        let mut commandable_mobile_power: f32 = 0.0
+        let mut front_live_count              = 0
+        let mut front_contact_count           = 0
+        let mut all_non_res_live              = 0
+        let mut all_non_res_contact           = 0
+
+        for form_idx in 0..form_count {
+            let alive = snap_alive[form_idx]
+            if alive == 0 {
+                continue
+            }
+            let form       = &world_state.formations[form_idx]
+            let power      = snap_power[form_idx]
+            let capability = capabilities[form_idx]
+            let affinity   = affinities[form_idx]
+            let is_reserve = reserves[form_idx]
+
+            if form.side == side_idx {
+                set friendly_standing += alive
+                set friendly_power    += power
+                if not is_reserve {
+                    set friendly_line_standing += alive
+                    let profile = &world_state.companies[form.company]
+                    let engaged = in_physical_contact(form, profile, nearest_enemy[form_idx], nearest_clear[form_idx])
+                    set all_non_res_live += 1
+                    if engaged {
+                        set all_non_res_contact += 1
+                    }
+                    if capability == Capability.Line {
+                        set friendly_front_power += power
+                        set front_live_count     += 1
+                        if engaged {
+                            set front_contact_count += 1
+                        }
+                    }
+                }
+                if capability == Capability.Mobile or affinity == content::TroopAffinity.Mobile {
+                    set friendly_mobile_power += power
+                } else if affinity == content::TroopAffinity.Anvil {
+                    set friendly_anvil_power += power
+                } else if affinity == content::TroopAffinity.Shock {
+                    set friendly_shock_power += power
+                }
+
+                // Only AI-commanded formations with at least one live non-player soldier count as commandable assets.
+                if (form.commander == world::AI_COMMANDER) and (snap_ai_alive[form_idx] > 0) {
+                    set commandable_power += power
+                    if capability == Capability.Mobile {
+                        set commandable_mobile       += 1
+                        set commandable_mobile_power += power
+                    }
+                }
+            } else {
+                set enemy_standing += alive
+                set enemy_power    += power
+                if capability == Capability.Line {
+                    set enemy_line_standing += alive
+                    set enemy_front_power   += power
+                }
+                if capability == Capability.Mobile or affinity == content::TroopAffinity.Mobile {
+                    set enemy_mobile_power += power
+                }
+            }
+        }
+
+        struct(
+            friendly_standing        = friendly_standing,
+            enemy_standing           = enemy_standing,
+            friendly_line_standing   = friendly_line_standing,
+            enemy_line_standing      = enemy_line_standing,
+            friendly_power           = friendly_power,
+            enemy_power              = enemy_power,
+            friendly_front_power     = friendly_front_power,
+            enemy_front_power        = enemy_front_power,
+            friendly_anvil_power     = friendly_anvil_power,
+            friendly_shock_power     = friendly_shock_power,
+            friendly_mobile_power    = friendly_mobile_power,
+            enemy_mobile_power       = enemy_mobile_power,
+            commandable_power        = commandable_power,
+            commandable_mobile       = commandable_mobile,
+            commandable_mobile_power = commandable_mobile_power,
+            front_live_count         = if front_live_count > 0 then front_live_count else all_non_res_live,
+            front_contact_count      = if front_live_count > 0 then front_contact_count else all_non_res_contact,
+        )
+    }
+
+    let friendly_denom = max(totals.friendly_power, 0.001)
+    let enemy_denom    = max(totals.enemy_power, 0.001)
+    let strength_ratio = if totals.enemy_power > 0.0 {
+        totals.friendly_power / enemy_denom
+    } else if totals.friendly_power > 0.0 {
+        10.0
+    } else {
+        1.0
+    }
+    let front_power_ratio = if totals.enemy_front_power > 0.0 {
+        totals.friendly_front_power / max(totals.enemy_front_power, 0.001)
+    } else if totals.friendly_front_power > 0.0 {
+        10.0
+    } else {
+        1.0
+    }
+    let front_contact_share = if totals.front_live_count > 0 {
+        f32(totals.front_contact_count) / f32(totals.front_live_count)
+    } else {
+        0.0
+    }
+    let feasible_left  = left_corridor_count >= 1
+    let feasible_right = right_corridor_count >= 1
+    let feasible_both  = (left_corridor_count >= 1) and (right_corridor_count >= 1) and (any_corridor_count >= 2)
+
+    return SideAssessment(
+        friendly_standing        = totals.friendly_standing,
+        enemy_standing           = totals.enemy_standing,
+        friendly_line_standing   = totals.friendly_line_standing,
+        enemy_line_standing      = totals.enemy_line_standing,
+        friendly_power           = totals.friendly_power,
+        enemy_power              = totals.enemy_power,
+        friendly_front_power     = totals.friendly_front_power,
+        enemy_front_power        = totals.enemy_front_power,
+        strength_ratio           = strength_ratio,
+        front_power_ratio        = front_power_ratio,
+        friendly_anvil_share     = totals.friendly_anvil_power / friendly_denom,
+        friendly_shock_share     = totals.friendly_shock_power / friendly_denom,
+        friendly_mobile_share    = totals.friendly_mobile_power / friendly_denom,
+        enemy_mobile_share       = totals.enemy_mobile_power / enemy_denom,
+        commandable_power        = totals.commandable_power,
+        commandable_mobile       = totals.commandable_mobile,
+        commandable_mobile_power = totals.commandable_mobile_power,
+        commandable_mobile_share = totals.commandable_mobile_power / friendly_denom,
+        feasible_left            = feasible_left,
+        feasible_right           = feasible_right,
+        feasible_both            = feasible_both,
+        front_live_count         = totals.front_live_count,
+        front_contact_count      = totals.front_contact_count,
+        front_contact_share      = front_contact_share,
+    )
+}
