@@ -13,3 +13,4 @@ Since the arms bend, a low blow of a foot soldier in line or block (1.0 by 1.1 m
 ## Notes
 - For s-four-aims (U-WHTJLQCFA5OJYVJM), which sets these blows' angles anew: check each blow in the ranks as well as alone.
 - The figures come from gpc21:/scratch/agent2/horse-and-sword/U-UW7AQ2UYUXITPZHB/work (ranks.py for bodies, cross.py for shields), kept until s-four-aims closes.
+- Depth too, not only sideways: at 1.1 m between ranks a second-rank swordsman's blow pokes through the back of the soldier in front, with every blow (measured in step 3 of s-four-aims, 2026-12-23).
