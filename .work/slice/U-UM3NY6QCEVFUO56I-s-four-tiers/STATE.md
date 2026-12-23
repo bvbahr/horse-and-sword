@@ -31,10 +31,11 @@ Out: rising, wishes, stores and purses (with campaign parties); a number for shi
 - Needs s-gear-counts on main for the items, and s-four-aims' step 5 for a guard without a shield. The studies need neither.
 
 ## Next
-Studies of rabble and household guard on the branch s-four-tiers, cut from s-gear-counts; they go on one sheet with the looks of the three levies. The owner chooses, then the troops, bodies and trials.
+The owner chooses the looks on drive-calls/2026-12-23b-gear-and-tiers (questions rabble and guard; mail sets where the guards' armour starts). Then the two troops, their bodies and the trials. What the maker found for the bodies: the rabble need a rig without a shield and the strip under the fork swings stiffly with it; the far forms must keep the head strip, the gold head or the dark shoulders; on B the sword arm sinks 6 to 7 cm into the fur, on C the legs come 14 cm through the coat unless it is slit, which costs two blocks; A's comb and the slit coat belong to no fallen part yet.
 
 ## Evidence
 <!-- Proof against success_criteria: test runs, commits, measurements. -->
+- Studies of the looks (2026-12-23, content only, on the bodies of s-gear-counts): rabble of three sorts (two-tined fork, poor spear, three-tined fork with straw hat; 16 to 24 blocks near) with the side shown by tied strips or by a dyed tunic, and three household guards in a longer coat (A gilt helm with a comb, B fur mantle, C striped cloak; 34 blocks near, the retainer has 32). Looked at by the lead. Drawings, sources and how to remake them: gpc21:/scratch/agent2/horse-and-sword/U-UM3NY6QCEVFUO56I/studies/work, pictures in for-owner beside it. Not made: falls, cuts, middle and far forms, the rabble's own rig and guard.
 
 ## Harvest
 <!-- Candidates found along the way. Finalize promotes or drops every unchecked item:
