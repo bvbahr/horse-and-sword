@@ -5,10 +5,10 @@ created: 2026-12-20
 # B-NX6T3CDVX47DO4ZX Standard bearers have no fight rig, so their blows and guards are not drawn
 
 ## Why
-TODO: the need or problem, and who has it.
+A soldier or a player who bears the standard fights, but nobody sees their wind-ups, blows and guards.
 
 ## Done-when
-<!-- Optional. Write one observable outcome per line, starting each with "- ". -->
+- A bearer's blows and guards show on each of the bearers' bodies
 
 ## Notes
-From s-banners-avatars (U-CRQIJIOCENWV4TLN): content/render/poses.json has no rig for a bearer, so a bearer fights unposed. A rig that holds the standard still and moves only the shield arm needs its own guard poses; s-chop-thrust redoes the guards, so this fits after it.
+From s-banners-avatars (U-CRQIJIOCENWV4TLN): content/render/poses.json has no rig for the bodies bannerman, standard_bearer and rider_standard, so a bearer fights unposed. A rig that holds the standard still and moves only the shield arm needs its own guard poses; the four guards are on main since 0fde2db.
