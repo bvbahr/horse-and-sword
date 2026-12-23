@@ -30,9 +30,9 @@ Out: rabble and household guard (s-four-tiers), a shield's number, bodies built 
 
 
 ## Next
-Hold: The owner judges the levies' looks on drive-calls/2026-12-23b-gear-and-tiers (question levies). The harvest is done; bench:battle holds its limits is judged on a quiet host with s-m2-gates. Then the close.
+Hold: The owner judges the levies' looks on drive-calls/2026-12-23b-gear-and-tiers (question levies).
 
-On main. The owner judges the levies' looks on drive-calls/2026-12-23b-gear-and-tiers (question levies), which also tells them that mail went up to 2.9 and that a big battle now lasts about two and a half minutes. Then the harvest and the close.
+The harvest is done and bench:battle holds its limits, so a yes closes this slice.
 
 ## Evidence
 <!-- Proof against success_criteria: test runs, commits, measurements. -->
@@ -50,6 +50,7 @@ On main. The owner judges the levies' looks on drive-calls/2026-12-23b-gear-and-
 - Every gate on 8888536, main's bench fix merged in (2026-12-23, gpc21 at load 30 to 45): build, net:hash, save:resume and the eight smoke parts exit 0, side by side. check failed there on one test that hit its 10 s limit (test_a_watching_player_takes_no_soldier_and_can_give_one_up, B-QSCQIX5LHZMABM4G); the test alone passed in 4 s and check by itself then passed, 201 tests. bench:battle within its limits before the merge (load 20 to 30). The render gate waits for a quiet host, with s-m2-gates.
 - Mail stops 2.9 of a blow (coat 2.4, cap 0.5) since 2026-12-23: 100 retainers then equal 179 levies (177 to 180), the about 180 the owner chose; a retainer falls to the 30th sound spear blow. Riders, captains and players' fighters wear the same coat. The grades stay a tenth apart, as the owner chose.
 - Gates with mail at 2.9 on 1633334 (2026-12-23, load 40 to 58): build, check, net:hash, save:resume, smoke look, spectate, join, resume and stub-a pass side by side; strike and stub-b struck no blow there, as the client drew too few frames, and pass alone (B-QSCQIX5LHZMABM4G).
+- bench:battle holds its limits with gear on b800275 (2026-12-23, bench:gate on a quiet deb19, five repeats, worst p99 of the 8 ms allowed): crush 4.90 ms on one thread and 1.99 on four, the co-op battle as a host serves it, paced, 2.29. The campaign's three entries hold too. On deb15, by hand, not through the gate: crush 3.67 and 1.27 ms, co-op as served 2.12, back to back.
 
 ## Harvest
 <!-- Candidates found along the way. Finalize promotes or drops every unchecked item:

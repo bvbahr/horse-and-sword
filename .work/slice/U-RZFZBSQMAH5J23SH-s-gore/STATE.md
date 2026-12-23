@@ -12,6 +12,8 @@ success_criteria:
   - The render gate holds on gpc21 with it on, in a melee and in the crush; far detail tiers draw less or none of it
   - The owner judges the look on a sheet with shots, close and from the follow camera
   - The switch is a checkbox on a game options screen, and the choice lasts between runs
+awaiting: owner
+awaiting_since: 2026-12-23
 ---
 
 # slice/s-gore
@@ -48,7 +50,9 @@ Depends on s-chop-thrust (blow kinds, poses).
 
 
 ## Next
-s-m2-gates runs the render gate with gore on, on a quiet gpc21, in a melee and in the crush; when it holds, finalize and close this slice.
+Hold: The owner ruled out gpc21 for measurements on 2026-12-23, since it is always loaded, and named deb15.lan. agent2 cannot open the GPU there until the owner runs, as root on deb15: usermod -aG render agent2 && apt install -y libsdl3-0
+
+Then the render gate runs on deb15 with gore on, in a melee and in the crush. Its GPU is an integrated Intel HD 4600 and the limits were set for gpc21's RTX 3080 Ti, so a miss there does not settle this criterion: show the owner the numbers, and let them say which machine and limits count (D-KPT4F4OSPTZG3BFM).
 
 ## Evidence
 <!-- Proof against success_criteria: test runs, commits, measurements. -->

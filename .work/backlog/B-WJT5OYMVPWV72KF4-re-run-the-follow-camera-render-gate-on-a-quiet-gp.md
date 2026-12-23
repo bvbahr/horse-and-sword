@@ -12,3 +12,4 @@ TODO: the need or problem, and who has it.
 
 ## Notes
 render-gate-follow (an extra periodic gate; render-gate-crush stays the gate of record) was measured on a shared gpc21 at load 10-12, before the script walked from its first second: p99 3.0-3.8 ms against 33.3 ms. A quiet bench-runner run is owed, with the full-detail level in the entry if it is to be quoted. Found in U-4LC6PAOCZDNK57BQ.
+- 2026-12-23: the owner ruled gpc21 out for measurements, since it is always loaded, and named deb15.lan; its GPU waits for the owner's root step (U-RZFZBSQMAH5J23SH), and which machine and limits count is still to be asked.

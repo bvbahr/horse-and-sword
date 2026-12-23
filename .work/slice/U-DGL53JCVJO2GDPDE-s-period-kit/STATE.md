@@ -10,6 +10,8 @@ success_criteria:
   - Every blow, guard, idle movement and cut works on the new bodies, shown by the pose tests and by shots of the pose and gore scenarios
   - The frame cost on gpc21 is measured against the old kit in interleaved runs, and the render gate's limits hold
   - 'The owner judges on a sheet what the first one left open: riders, captains, bearers and marks on the round shields'
+awaiting: owner
+awaiting_since: 2026-12-23
 ---
 
 # slice/s-period-kit
@@ -31,7 +33,9 @@ Out: new block shapes, moving cloaks and elbows (U-EOQTUGW5SDVVYXGT); soldiers o
 - The scripts that took the sheet's pictures are in gpc21:/scratch/agent2/horse-and-sword/U-DGL53JCVJO2GDPDE/tools (final.sh, sheet.py), with the old kit's content and the marks beside them; final.sh wants the build folder of the new client in new.out. Remove the folder when this slice is closed.
 
 ## Next
-s-m2-gates runs the render gate on a quiet gpc21 (mise run bench:gate -- render waits for one). When the limits hold, finalize and close this slice, and remove gpc21:/scratch/agent2/horse-and-sword/U-DGL53JCVJO2GDPDE.
+Hold: The owner ruled out gpc21 for measurements on 2026-12-23, since it is always loaded, and named deb15.lan. agent2 cannot open the GPU there until the owner runs, as root on deb15: usermod -aG render agent2 && apt install -y libsdl3-0
+
+Then the render gate runs on deb15, as for s-gore, with the same question for the owner about machine and limits (D-KPT4F4OSPTZG3BFM). The old kit against the new was measured on gpc21 already. When the limits hold, finalize and close this slice, and remove gpc21:/scratch/agent2/horse-and-sword/U-DGL53JCVJO2GDPDE.
 
 ## Evidence
 <!-- Proof against success_criteria: test runs, commits, measurements. -->
