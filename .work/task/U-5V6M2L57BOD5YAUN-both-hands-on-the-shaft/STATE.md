@@ -11,13 +11,14 @@ success_criteria:
   - Nothing of today's bodies moves, posing costs what it did, and mise run check passes; the work is on its branch, ready to join the rabble's bodies once the owner has chosen their looks
   - 'Second round, the owner''s ask of 2026-12-23: in all four guards the hands stand clearly farther apart on the shaft, at least half as much again as at dbc1219 and 60 cm or more where the arms reach, measured, and nothing touches deeper than it did there'
   - 'Third round, the owner''s ask of 2026-12-23: in the high and the low guard the shaft is level and the hands stand alike to the left and right of the body, as a bo staff is held, measured, and the owner accepts them'
+  - 'The hold and its guards serve any shafted weapon held in both hands, as the owner said on 2026-12-23: they are placed by the hands and the body and not by where a weapon''s head ends, and the length of shaft they need is known'
   - A straw hat on a fallen man lies down instead of standing on its brim
 ---
 
 # task/both-hands-on-the-shaft
 
 ## Purpose
-The rabble fight with a fork or a poor spear and no shield, so they need a rig that holds the shaft with both hands; none of the owner's open questions about the rabble's looks touches it.
+A shafted weapon in both hands is held and guarded in one way, whoever carries it. The rabble's fork and poor spear are the first to need it; a great axe, a pollaxe or a great club comes later and takes the same hold (B-P5EL3JZGWL7AFQZQ).
 
 ## Scope
 In: a rig in content/render/poses.json for a shaft held in both hands, its two blows, its four guards and the way back to rest; the three figures of the study with undyed cloth and no strip, near form only, to pose it on; how they stand, walk and fall.
@@ -30,7 +31,7 @@ Out: how the rabble show their side, their middle and far forms, their troop, se
 - It joins the rabble's bodies on their branch, not main: a body no troop wears does not ship.
 
 ## Next
-Third round on the branch level-guards (from s-four-tiers at 53dc76e): the high and low guard level and centred on the body. One look by a reviewer, then it joins s-four-tiers, and the owner sees both guards on the rabble's sheet.
+Third round on the branch level-guards (from s-four-tiers at 881b4ca), being built: the high and low guard level and centred on the body, for any shaft held in both hands, tried on one as short as a great axe's too. One look by a reviewer, then it joins s-four-tiers, and the owner sees both guards on the next sheet.
 
 ## Evidence
 <!-- Proof against success_criteria: test runs, commits, measurements. -->
