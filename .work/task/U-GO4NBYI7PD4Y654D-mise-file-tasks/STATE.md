@@ -1,5 +1,5 @@
 ---
-phase: execute
+phase: finalize
 parent: U-JM45EQVSSFFE54JJ
 owner:
   - BR
@@ -31,7 +31,7 @@ Out: changing what any task does; the build-folder key (it stays sha256 of the c
 
 
 ## Next
-The Windows workflow on the branch windows-workflow, which mends its hash pattern and its server step; when it passes, merge the branch and close this task.
+Every criterion holds; close.
 
 ## Evidence
 <!-- Proof against success_criteria: test runs, commits, measurements. -->
@@ -41,6 +41,7 @@ The Windows workflow on the branch windows-workflow, which mends its hash patter
 - Without HAS_BUILD (`env -u HAS_BUILD MISE_GLOBAL_CONFIG_FILE=/nonexistent mise run build:server`) the task stops with the message naming ~/.config/mise/config.toml, exit 1; check:records and hooks still run.
 - `env -u XDG_CACHE_HOME mise x -- uv cache dir` gives /home/agent2/.cache/uv: mise no longer sets XDG_CACHE_HOME.
 - On main since PR #1. The Windows workflow failed there for two reasons of its own, not the tasks' (runs 50732305945 and 51443523019): the pattern that reads net:hash's line did not know the numbers it had gained, and the server, which serves until it is ended, held the first run to its limit of 30 minutes (the second was cancelled at that step). The build step passed in both, in 8 and 12 s.
+- The Windows workflow passes on 26806f1 (run 51445132219, 2026-12-23): build, server, client, screenshots; the sim's digests at 1, 3 and 4 threads and net:hash at ticks 900, 1800 and 3600 match Linux's; net:udp sent 38 bytes over loopback and decoded them.
 
 ## Harvest
 <!-- Candidates found along the way. Finalize promotes or drops every unchecked item:
