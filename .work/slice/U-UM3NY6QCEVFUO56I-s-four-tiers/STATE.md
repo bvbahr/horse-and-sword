@@ -35,7 +35,7 @@ Order: a guard without a shield (done, U-KD2GBWCGPD2HRS3W); the owner's choice o
 - What the studies found for the bodies: the rabble need a rig without a shield and the strip under the fork swings stiffly with it; the far forms must keep the head strip, the gold head or the dark shoulders; on B the sword arm sinks 6 to 7 cm into the fur, on C the legs come 14 cm through the coat unless it is slit, which costs two blocks; A's comb and the slit coat belong to no fallen part yet.
 
 ## Next
-The rabble on the branch s-four-tiers: strips of dyed cloth, middle and far forms, items, sets, troop, trials, then a battle that shows all four tiers. The level guards of U-5V6M2L57BOD5YAUN join the branch from level-guards. Then a sheet with the rabble's looks, and whether a guard without a shield should be narrower than 60 degrees.
+The rabble as a troop are built on the branch s-four-tiers (15da1bd: 100 levies equal 155 rabble by the author's figure) and are being reviewed. Then the fix round, main joined, and a battle that shows all four tiers. The level guards of U-5V6M2L57BOD5YAUN join the branch from level-guards. Then a sheet with the rabble's looks, and whether a guard without a shield should be narrower than 60 degrees.
 
 ## Evidence
 <!-- Proof against success_criteria: test runs, commits, measurements. -->
