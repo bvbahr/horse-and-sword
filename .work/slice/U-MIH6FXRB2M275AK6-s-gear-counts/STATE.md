@@ -28,7 +28,7 @@ Out: rabble and household guard (s-four-tiers), a shield's number, bodies built 
 
 
 ## Next
-An independent Opus review of the bodies (9ca5982, 408d973 and the captains' cape), one round. Then every gate on this branch with main merged in, main, and a sheet for the owner: the looks of the three levies and their bearer, and the balance calls under Harvest.
+Merge main in, run every gate, merge to main. Then the owner's sheet, drive-calls/2026-12-23b-gear-and-tiers: the looks of the levies, the armour of mail, the grades. Their answers close the slice.
 
 ## Evidence
 <!-- Proof against success_criteria: test runs, commits, measurements. -->
@@ -41,6 +41,8 @@ An independent Opus review of the bodies (9ca5982, 408d973 and the captains' cap
 - Gates at 8f11ba3, which holds main whole (2026-12-23, host load 35 to 45): build, mise run check, smoke look, stub-a, join and resume, net:hash (1 and 4 threads agree: 0x6a707b7a015707d4, 0xff91e8a92744ae14, 0xa25861bb012d8aad) and save:resume (300 of 300 ticks, equal saves) pass; smoke strike, stub-b and spectate failed side by side with HostSilent and pass when each runs alone (B-QSCQIX5LHZMABM4G). Not run: the render gate, which needs a quiet host (s-m2-gates).
 - bench:battle (2026-12-23, load 20 to 30): p99 at most 6.4 ms of the 8 allowed (crush, 4 threads), co-op 1.0 to 1.6 ms, co-op as a host serves it 2.2 ms. Its last part crashed on main too, since the four ways: the script asked for the guard against a way a spear does not have, which no player can. It also struck once a player and then only guarded; it now strikes 384 blows, 383 ruled.
 - Trials for the owner's sheet (2026-12-23, the same script; 32 fights a case): mail 2.75 makes 100 retainers equal 172 levies (171 to 174), mail 3 184 (183 to 186), so about 2.9 brings back the 178 the owner chose. With grades of 5 % and not 10, all levies in one set: hood 149, cloak 163, the cap as before 163.
+- The bodies reviewed at 94665b8 (2026-12-23, an independent look): merge, nothing above low. Checked by the reviewer: every blow's fall and forced cuts of head, arms and legs on hood, cloak and spear captain; walk, run, idle and guards at 1/60 s; both sides; each set against units.json; clearances with a reader of their own (least 1.0 cm to the cloak's back); block counts, none hidden. Fixed: the hood's width sat on the limit where the shader starts drawing pleats (0.36 m), so specks came and went as the view turned; it is 0.35 now. Of fronts in shade, a cap levy and a dark-haired cloak levy hardly differ from 30 m on.
+- Trials at the mail the sheet recommends (2026-12-23): mail 2.9 makes 100 retainers equal 179 levies (177 to 180), 177 (174 to 180) with grades of 5 %; the co-op battle from the first fallen to the end 157 s, six seeds.
 
 ## Harvest
 <!-- Candidates found along the way. Finalize promotes or drops every unchecked item:
@@ -53,8 +55,10 @@ An independent Opus review of the bodies (9ca5982, 408d973 and the captains' cap
 - [ ] learning: balance numbers from a design's trials go stale when the combat under them changes; run the trials again at the merge and show the owner the new ones
 - [ ] learning: a record's ref `path#read_units` still resolves when the function has become `Type.read_units`, so a moved function does not show as a dead ref
 - [ ] backlog: the pre-commit hook's `dp check --staged --hook` prints broken refs and lets the commit through; the full check then fails
-- [ ] backlog: shields are no item, so all levies carry the same one; the picture the owner chose had striped shields and a smaller one with the hood
+- [ ] backlog: shields are no item, so all levies carry the same plain one, as the owner chose on drive-calls/2026-12-22h-period-kit; s-four-aims' step 5 adds the shield as an item a set names, which this slice's design had here
 - [ ] backlog: a bearer wears the cap and the short cape whatever his set, and falls in his set's body; a body per set for bearers needs code
 - [ ] backlog: small things left: the reach rule refuses the shipped swordsman beside a mod's horse wider than 0.7 m; the force bar walks the soldiers twice a frame; the header does not mark a seat held but not seated; in a troop of mixed weapons the client's gear follows the newest snapshot
 - [ ] backlog: whether a save whose sets have changed since should be refused; today its soldiers draw again
 - [ ] learning: a bench run only now and then rots unseen: the served co-op bench had crashed since the four ways, and since the strafing stance each scripted player struck once and then stood guarding; a bench should print what it did beside its times, and be run when the rules it drives change
+- [ ] backlog: a cloth block gets a tunic's pleats when it is wider than 0.36 m, read from an interpolated size, so a block of just that width is drawn in specks (client/shaders.pmr); youth_girl, monk and elder_woman sit on such limits too; let the body say which cloth has pleats
+- [ ] backlog: small things on the sets' bodies: spearman and spearman_hood have the same far form; fallen_hood and fallen_cloak keep near forms never drawn; the names spearman, fallen and standard_bearer do not say which set or troop they serve
