@@ -19,7 +19,7 @@ A fighter whose gear names no shield guards on a narrower front, so the rabble c
 
 ## Scope
 In: the shield as an item, the one fact "has a shield" on a set's entry, the two widths in content, the judging of soldiers' and players' guards by them, tests, a trial.
-Out: how a guard without a shield looks (with the rabble's bodies), a sparring fight without a shield, a number of its own for a shield, losing one in a fight, looks of shields (B-items on marks).
+Out: how a guard without a shield looks (with the rabble's bodies), a sparring fight without a shield, a number of its own for a shield, losing one in a fight, marks on shields.
 
 ## Context & constraints
 - The rule is the owner's (drive-calls/2026-12-22f-four-aims): no shield is a narrower guard, 60 degrees in front instead of 120; a stopped blow is stopped whole. It is section 2 of s-four-aims' DESIGN.md and holds with two ways to strike as with four, so it does not wait for the playtest that holds step 4 and the rest of step 5.

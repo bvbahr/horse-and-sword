@@ -22,6 +22,8 @@ A company holds four kinds of foot soldier a player can tell apart and value: ra
 In: studies of the looks of rabble and household guard, for the owner to choose from; the two troops, their sets and items; their bodies at three distances with rig, idle movement, falls and cuts; the trials of each step; a battle that shows all four.
 Out: rising, wishes, stores and purses (with campaign parties); a number for shields; bodies built from items; a horse tier.
 
+Order: a guard without a shield (a task of its own); the owner's choice of looks on drive-calls/2026-12-23b-gear-and-tiers (questions rabble and guard; mail sets where the guards' armour starts); the two troops with their bodies; the trials; a battle that shows all four.
+
 ## Context & constraints
 - The owner's answers on drive-calls/2026-12-22g-items (2026-12-22): four tiers, "like the 'Three' option + rabble"; before the next playtest. What a tier, a set and armour are: D-KFSHJL3IKMMU7E5P, D-O5POPJ36FLPMY5D7, D-SPIGKMVSQSTISJ23.
 - The kit is of around 830 (D-3VOD47REEAKK7P5Z). A soldier's looks are gear that counts (D-6JB2OE7R4UTDWKBB).
@@ -29,9 +31,9 @@ Out: rising, wishes, stores and purses (with campaign parties); a number for shi
 - A spear meets armour's floor at 4.7, so a guard's 3.5 leaves numbers a way to win.
 - Trials on today's combat (s-gear-counts, 2026-12-23): 100 retainers equal 161 levies at 2.5 of armour, 241 at 4.
 - Needs s-gear-counts on main for the items, and s-four-aims' step 5 for a guard without a shield. The studies need neither.
+- What the studies found for the bodies: the rabble need a rig without a shield and the strip under the fork swings stiffly with it; the far forms must keep the head strip, the gold head or the dark shoulders; on B the sword arm sinks 6 to 7 cm into the fur, on C the legs come 14 cm through the coat unless it is slit, which costs two blocks; A's comb and the slit coat belong to no fallen part yet.
 
 ## Next
-The owner chooses the looks on drive-calls/2026-12-23b-gear-and-tiers (questions rabble and guard; mail sets where the guards' armour starts). Then the two troops, their bodies and the trials. What the maker found for the bodies: the rabble need a rig without a shield and the strip under the fork swings stiffly with it; the far forms must keep the head strip, the gold head or the dark shoulders; on B the sword arm sinks 6 to 7 cm into the fur, on C the legs come 14 cm through the coat unless it is slit, which costs two blocks; A's comb and the slit coat belong to no fallen part yet.
 
 ## Evidence
 <!-- Proof against success_criteria: test runs, commits, measurements. -->
