@@ -28,7 +28,7 @@ Out: rabble and household guard (s-four-tiers), a shield's number, bodies built 
 
 
 ## Next
-Merge main in, run every gate, merge to main. Then the owner's sheet, drive-calls/2026-12-23b-gear-and-tiers: the looks of the levies, the armour of mail, the grades. Their answers close the slice.
+On main. The owner judges the levies' looks, how much mail stops, the grades and the length of a battle on drive-calls/2026-12-23b-gear-and-tiers (questions levies, mail, grades, length); each is a change of content. Then the harvest and the close.
 
 ## Evidence
 <!-- Proof against success_criteria: test runs, commits, measurements. -->
@@ -43,6 +43,7 @@ Merge main in, run every gate, merge to main. Then the owner's sheet, drive-call
 - Trials for the owner's sheet (2026-12-23, the same script; 32 fights a case): mail 2.75 makes 100 retainers equal 172 levies (171 to 174), mail 3 184 (183 to 186), so about 2.9 brings back the 178 the owner chose. With grades of 5 % and not 10, all levies in one set: hood 149, cloak 163, the cap as before 163.
 - The bodies reviewed at 94665b8 (2026-12-23, an independent look): merge, nothing above low. Checked by the reviewer: every blow's fall and forced cuts of head, arms and legs on hood, cloak and spear captain; walk, run, idle and guards at 1/60 s; both sides; each set against units.json; clearances with a reader of their own (least 1.0 cm to the cloak's back); block counts, none hidden. Fixed: the hood's width sat on the limit where the shader starts drawing pleats (0.36 m), so specks came and went as the view turned; it is 0.35 now. Of fronts in shade, a cap levy and a dark-haired cloak levy hardly differ from 30 m on.
 - Trials at the mail the sheet recommends (2026-12-23): mail 2.9 makes 100 retainers equal 179 levies (177 to 180), 177 (174 to 180) with grades of 5 %; the co-op battle from the first fallen to the end 157 s, six seeds.
+- Every gate on 8888536, main's bench fix merged in (2026-12-23, gpc21 at load 30 to 45): build, net:hash, save:resume and the eight smoke parts exit 0, side by side. check failed there on one test that hit its 10 s limit (test_a_watching_player_takes_no_soldier_and_can_give_one_up, B-QSCQIX5LHZMABM4G); the test alone passed in 4 s and check by itself then passed, 201 tests. bench:battle within its limits before the merge (load 20 to 30). The render gate waits for a quiet host, with s-m2-gates.
 
 ## Harvest
 <!-- Candidates found along the way. Finalize promotes or drops every unchecked item:
