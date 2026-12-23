@@ -43,6 +43,7 @@ Two pieces side by side. On this branch: the household guard's troop, items, set
 - The trials' program is on main (U-ELKETRPTTUA4WBBZ, 2026-12-23). The rabble's rig for a shaft in both hands is a task of its own, U-5V6M2L57BOD5YAUN, since no answer about their looks touches it.
 - The rabble's two-handed hold is built and reviewed on the branch both-hands (U-5V6M2L57BOD5YAUN, dbc1219) and waits for the owner's word on the same sheet, question two-hands.
 - The owner's choice of looks (drive-calls/2026-12-23b-gear-and-tiers, 2026-12-23): the rabble show their side by strips of dyed cloth round the head or hat and under the fork or spear head, 'we will make it so that the rabble's formation is less uniform at some point too'; the household guard is A, the gilt helmet with a low comb in the side's colour.
+- The household guard (55ee3fc, 6a35f65, 2026-12-23, by its author's measure, not yet reviewed): 5.0 of armour in all (helm 1.0, coat 4.0), prized sword, 120 health. 32 battles a figure: 100 guards equal 125 retainers at 3.5, 143 at 4.1, 156 at 4.5, 167 at 4.8, 171 to 173 at 5.0, 181 at 5.2. After the tactical brain 100 retainers equal 177 levies (173 to 181). Blocks near, middle, far: 34, 6, 3 beside the retainer's 32, 5, 2. check, net:hash and save:resume pass; the smoke's ten parts pass one at a time. Pictures in gpc21:/scratch/agent2/horse-and-sword/U-UM3NY6QCEVFUO56I/guard-body/for-owner.
 
 ## Harvest
 <!-- Candidates found along the way. Finalize promotes or drops every unchecked item:
