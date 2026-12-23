@@ -35,7 +35,7 @@ Out: a side blow for the spear (the owner: no); a slash that hits two foes; blow
 - From behind, the player's own figure hides a foe's low blow (B-5QZSLGYWTIX552OL).
 
 ## Next
-Steps 1 and 2 of DESIGN.md are built, reviewed and joined here. Step 3, the bodies, is built on branch s-four-aims-bodies and under review. Then join it, run the gates and merge to main. The owner plays there, with `mise run run:spar`, before steps 4 and 5 are built. Ask them then about the costs DESIGN.md leaves to play: flicks in quick turn, a slash back soon after a turn, and waiting a guard out.
+Steps 1 to 3 of DESIGN.md are built and joined here; the bodies are under review. Then their one fix round, the gates, and merge to main. The owner plays there, with `mise run run:spar`, before steps 4 and 5 are built, and answers drive-calls/2026-12-23a-four-ways-playtest on the shelf (a draft until the bodies' review is in and the sheet itself has been reviewed).
 
 Start the poses from the scripts in gpc21:/scratch/agent2/horse-and-sword/U-UW7AQ2UYUXITPZHB/work (README.md there), check each blow in the ranks (B-FVPBO7OS4SDUNMIY), and delete that folder when this slice closes.
 
@@ -59,6 +59,9 @@ Start the poses from the scripts in gpc21:/scratch/agent2/horse-and-sword/U-UW7A
 - Step 2 after its reviews (2026-12-23). Each half had one fix round and a look at the fixes; both looks left a fault open, so the design was narrowed with its measure named first, and the code taken on that measure:
   - The flick (e5d3ed9, 11da02e, d79e75c): the table in DESIGN.md section 1, met; `bash /scratch/agent2/horse-and-sword/U-WHTJLQCFA5OJYVJM/pick/tool/measure.sh` on gpc21 prints it.
   - The read blow (e2de0b5), 3000 blows each: stopped 1023 plain, 631 with one redraw on seeing a guard, 622 with a draw at nobody in between (0 before); a redrawn blow let go as it was read is stopped by a foe free to strike 1, 3 or 5 ticks later, 6 of 6 (0 before). net:hash and save:resume as before.
+- - A blow let go in the frame the guard goes up now swings (B-ZLELNEALH4RR2PQR): the same script of four such blows on a loaded host (about 0.8 s a frame) struck 0 before and 3 after. No unit test: the order lies in client/served.pmr#melee, which needs a joined host.
+- The joined tree eeaf04a (2026-12-23): mise run check, net:hash (1 and 4 threads agree), save:resume, smoke join and resume pass side by side; look, strike and stub-b pass one at a time, having failed side by side at load 40 to 50 with HostSilent and OrdersLost, as main does (B-QSCQIX5LHZMABM4G); spectate passed 5 of 6 with the shorter hold (B-PCDNZZMLTQOVWUWB).
+- - Step 3's bodies, reviewed at ef10cdd (2026-12-23, an independent look): no mirror error, each blow, guard, wound and result bar on its proper side; the chop and both slashes read by 135 ms of 450, the thrust shows almost nothing; nothing vanishes at the tier borders. Two medium faults went to a fix round: the arm jumps up to 2.1 m in a frame when the way changes, where DESIGN.md promises a glide, and the slash from the right passes through the shield of a comrade who guards to their left.
 
 ## Harvest
 <!-- Candidates found along the way. Finalize promotes or drops every unchecked item:
@@ -76,3 +79,7 @@ Start the poses from the scripts in gpc21:/scratch/agent2/horse-and-sword/U-UW7A
 - [ ] learning: a blow read at the draw and again at the release is answered 58 times in 100 at a chance of 35; asking with the draw's tick again gives the same answer
 - [x] backlog: guard, facing and place judged by different screens: settled by 57821d6
 - [ ] backlog: a foe's stab and low guard cannot be read from behind the own figure; four ways make it matter more (belongs to B-5QZSLGYWTIX552OL)
+- [ ] learning: a chop that does not fall in the middle plane reads as a slash
+- [ ] learning: solve a blow's whole path against the comrades beside in every guard they hold, not only at rest
+- [ ] learning: a scripted blow struck inside the cooldown or as a guard goes up strikes nothing, and the run still ends well: check how many blows were struck; shots every 0.1 s stall the client so far that blows miss
+- [ ] backlog: `pick_px` counts raw mouse steps, so the same hand movement picks sooner on a finer mouse, and no option sets it; the way-changed event fills the last code of `EventKind`'s two bits, and `AIMS_MOST` is 8 where only four flicks exist

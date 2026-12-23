@@ -12,3 +12,4 @@ created: 2026-12-22
 
 ## Notes
 - The run `render_gate_look` fails when it is squeezed: six at the same time lost scripted orders in 12 of 12 runs of 96381f2 and 5 of 12 of ca01bb9 (`OrdersLost`), and none when run alone. A script goes by the wall clock and a march is aimed from the camera as it stands in that frame (`controls::Script.at`), so frames of half a second aim it at the sky. Step a script by at most its next ask, or run this part by itself.
+- A unit test too: test_a_watching_player_takes_no_soldier_and_can_give_one_up hit its 10 s limit once at a host load of about 80 and passed alone in 7.9 s (2026-12-23).
