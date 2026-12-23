@@ -21,7 +21,23 @@ The owner (drive-calls/2026-12-22f-four-aims, 2026-12-22) wants it as Bannerlord
 
 **The pick.** The client adds up the mouse's movement, and what is older than `pick_window_ms` drops out. Once the sum is longer than `pick_px`, the axis it leans to most sets the way: up chops, down stabs, left and right slash from that side. Near a diagonal (`pick_corner_deg`) the way held stays. It stays too when the mouse rests. All numbers are content (`controls.json`).
 - The sum runs on with no button down, so a flick just before the press counts as well as one after it. A frame's movement is added before the aim is read. Of a frame longer than the window only the window's share counts, so a hitch does not turn a slow drift into a flick.
-- **Coming back does not pick.** The same movement turns the view, so after a flick the player brings the crosshair back to the foe. A flick is all the movement that way from the pick until the mouse rests or turns, not just the `pick_px` that picked. Movement back is swallowed up to that whole length, within `pick_back_ms` of the turn. A longer or later movement that way picks as usual.
+- **Coming back does not pick.** The same movement turns the view, so after a flick the player brings the crosshair back to the foe. What the hand moved in a flick, along it and across it, is owed back on each axis, and movement back pays that off before it can pick. The memory is short, because a player who means the other way must not have to pay for an old flick:
+  - it ends once the hand has rested for `pick_rest_ms`, and in any case `pick_back_ms` after the flick began, however the hand moves meanwhile;
+  - only a flick the melee has a way for leaves one, so with two ways turning the view owes nothing.
+- *What this gives up:* a return slower than `pick_back_ms` may pick the opposite way, and a flick the other way within that time must also cover what is owed. Both are tuned in play.
+- *It is done when* modelled hands at 30, 60, 144 and 240 frames a second give these counts (two reviews found that a rule sounding right on paper failed by them):
+
+| Hands | Two ways | Four ways |
+|---|---|---|
+| Straight return: 40 to 300 px, pause 0 to 200 ms, back in 150 to 400 ms (140) | 0 opposite | 0 opposite |
+| Leaning 5 to 30°, straight back (84) | 0 opposite | 0 opposite |
+| Flick up of 60 to 250 px, following a foe with 15 or 30 px of drift back, or a tremble of 1 px, then from 1 s on a flick down of 50 to 120 px | 0 lost | 0 lost |
+| Turn of 800 px in 0.35 to 0.8 s with 10 to 80 px of drift, then a flick of 40 to 100 px up after 50 or 150 ms (288) | 0 lost | counted: 56 |
+| The same after a turn in 0.2 s (96) | 0 lost from 60 frames a second, 6 at 30 | counted: 28 |
+| Turn of 800 px in 0.7 s or longer, then a slash back after 150 ms (32) | – | 0 lost |
+
+  Met as built (d79e75c), with `pick_back_ms` 700 and `pick_rest_ms` 300. The row of the 0.2 s turn was split off after measuring: its six are the smallest flick 50 ms after the turn, whose end is still in the pick's window at 30 frames a second, with or without a memory.
+- *Known costs, to judge in play:* of flicks up and down in turn 100 or 250 ms apart every other one is not picked, and at 350 ms all are; with four ways a slash back within about 0.7 s of the start of a turn is lost.
 - **When it does not listen:** the sum is cleared while the mouse does not look (cursor freed, a screen open, the free camera), on a frame that switches, and on a new body. The way held stays. A new body starts with high.
 - `look_deg_per_px` does not enter: the hand's movement picks, not the turn of the view.
 - `aims[].above_deg`, `aim_deadzone_deg` and `melee.pmr#aim_at` go. A script (`client/controls.pmr#Script`) names a way, as today.
@@ -60,7 +76,7 @@ They guard with the weapon in the same four ways: high, level above the brow, ot
 **Rule.** The guard stops a whole blow, but covers 60° in front instead of 120°, so in a line foes to either side get through. *Trial*, one side without shields: its fallen are ×1.20 of the other's after 20 s, ×1.34 after 60 s. With 90° ×1.08, with a quarter of each blow leaking ×1.13, with no guard ×1.48. "Stopped" keeps meaning stopped. Against it: nobody can *see* the width. The owner chose it.
 
 **First, the avatar must face the foe.** It helps a shield too, so it is built in step 2. The camera stands 0.63 m to its right (0.70 closest) and the avatar faces along it. A swordsman strikes from 1.1 m at most, so one under the crosshair stands at least 35° aside (39° closest; a spearman at 1.7 m, 22°). A shield reaches 60° to each side; the narrow guard only 30°. So, before the guard narrows:
-- **While a guard is up the avatar turns to the foe at the crosshair:** the nearest foe the crosshair rests on; with none, the standing foe ahead of the avatar and within 3 m that is nearest the crosshair's line. Kept until another is clearly nearer. With no foe at all, the camera's way as today.
+- **While a guard is up the avatar turns to the foe at the crosshair:** the nearest foe the crosshair rests on; with none, the standing foe ahead of the avatar and within 3 m that is nearest the crosshair's line. Kept until another is clearly nearer, or it is that much beyond the 3 m. With no foe at all, the camera's way as today.
 - **The client decides it** (`client/avatar.pmr#face_to`): only it knows the camera, and the host already takes a footman's facing as told. A rider's stays within the torso's turn. No new bytes.
 - **The host judges guard, facing and place by the same screen.** Today `core/net/fight.pmr#judge_strikes` takes the guard as of the player's screen, but the avatar's facing and place as of the landing tick: about 0.1 s earlier when playing alone, up to 0.2 s over a link. So a guard raised at the last moment counts while still facing the old way, and a sidestep in that time (up to 0.58 m, 28° at 1.1 m) nearly uses up the narrow guard. It will take the newest facing received and the place the avatar has when it judges. Every client plays through the network code, the host's own too, so this changes solo play as well. Read from the code, not measured.
 - **A shield's guard** turns too: it covers 60° to either side of that foe, not 95° on one and 25° on the other.
@@ -112,7 +128,7 @@ After s-elbows. Each merges alone and passes `mise run check`.
    **The owner plays here**, before 4 and 5 are built: `mise run run:spar` on main sets them against one swordsman, and neither can fall. The HUD's `practice` level, which F2 reaches in any battle, says of each blow whether it was blocked or went through, and why one reached them. If four ways cannot be read, the rest changes.
 4. **Stopped blows.** The bit and the spring-back. Test: the bit survives wire and save.
 5. **No shield.** The fact, the width, the bodies, a spar without a shield.
-6. **Close.** Benches, losers deleted, a decision superseding D-PJ3KAXDGXPFP5N3U and amending D-2TVD.
+6. **Close.** Benches, losers deleted, D-4M2QJZLUTD2U3WPN checked against what the owner kept, and the feint of D-2TVD amended.
 
 ## Alternatives considered
 Beside those above:
