@@ -13,8 +13,6 @@ success_criteria:
   - A slash that is stopped is drawn stopping at the guard, and one struck in the ranks does not pass through the comrade beside
   - check, net:hash (renewed), save:resume and smoke pass on the merged result, and the tick stays within its budget at 5,000 soldiers
   - 'Feel (owner): in the playtest they can read and stop blows from all four ways, or say what to change'
-awaiting: owner
-awaiting_since: 2026-12-23
 ---
 
 # slice/s-four-aims
@@ -37,11 +35,7 @@ Out: a side blow for the spear (the owner: no); a slash that hits two foes; blow
 - From behind, the player's own figure hides a foe's low blow (B-5QZSLGYWTIX552OL).
 
 ## Next
-Hold: The owner plays the four ways on main (0fde2db, `mise run run:spar`) and answers drive-calls/2026-12-23a-four-ways-playtest on the shelf.
-
-Steps 1 to 3 of DESIGN.md are on main. Then apply the answers, and build step 4 (a stopped blow springs back) and what is left of step 5: a spar without a shield, and the player's guards without one if the rabble's bodies (U-UM3NY6QCEVFUO56I) do not bring them. Its rules are U-KD2GBWCGPD2HRS3W's.
-
-gpc21:/scratch/agent2/horse-and-sword/U-UW7AQ2UYUXITPZHB (the poses' scripts) goes when this slice closes.
+Step 4 of DESIGN.md: a stopped blow springs back. Then the rest of step 5: a spar without a shield, the player's guards without one with a sword, and the words the practice list uses for a blow that passes a narrow guard. Then step 6: the benches, what lost is deleted, and the decisions amended.
 
 ## Evidence
 <!-- Proof against success_criteria: test runs, commits, measurements. -->
@@ -70,6 +64,7 @@ gpc21:/scratch/agent2/horse-and-sword/U-UW7AQ2UYUXITPZHB (the poses' scripts) go
 - - The second look at the bodies (at 9aef010, 2026-12-23): both faults mended, the slash from the right touches no raised shield beside it; it named one new medium fault, the glide running on past the landing of a blow whose way changed as it was let go. After one fix round and one look the design was narrowed with its measure named first (DESIGN.md, What the glide promises), and the fade now ends at the landing. Measured with the review's own scripts, 1,792 cases let go 0 to 8 frames after the change and landing 168 to 199 ms later: off its pose at the landing 59.7 cm at worst before, 0.00 after; no case moves more than 4.2 cm farther in a frame; held changes, guards turned and blows dropped move as before, to 0.01 cm (gpc21:/scratch/agent2/horse-and-sword/U-WHTJLQCFA5OJYVJM/lead/landing/compare.py). client/glide_test.pmr takes the soonest landing, and fails on the fade as it was.
 - - Gates at ca7585c, which holds main whole (2026-12-23, host load 45 to 75): build, smoke stub-a, stub-b, join and resume, net:hash (1 and 4 threads agree: 0xfff6064e4c2afc8b, 0x72d9d05ddd832236, 0xd035b951ca1db381, as before the glide's mend) and save:resume (300 of 300 ticks, equal saves) pass side by side; smoke look, strike and spectate and `mise run check` failed there and pass when each runs alone (B-QSCQIX5LHZMABM4G). Not run: the render gate, which needs a quiet host (s-m2-gates).
 - bench:battle runs to its end on main again (2026-12-23, load 32): every p99 within the 8 ms, the highest 6.4 ms (crush, 1 thread), co-op as a host serves it 6.0 ms with 384 blows struck and 383 ruled. The last part had crashed since the four ways merged, as only the parts before it were run then: its script asked for the guard against a way a spear does not have. The host checks every way a player sends against the weapon, so a battle cannot get there.
+- The owner played the four ways (drive-calls/2026-12-23a-four-ways-playtest, 2026-12-23): go on with four; the flick feels right; 0.45 s stays; no movement was hard to read; no movement is to be drawn differently; changing and dropping a blow stay as they are. For later: skill levels, so that a rabble and a retainer strike at different cadences and speeds and block differently well (B-LAUSP74POXC4JWN3), and chopping with two-handed axes and swords.
 
 ## Harvest
 <!-- Candidates found along the way. Finalize promotes or drops every unchecked item:

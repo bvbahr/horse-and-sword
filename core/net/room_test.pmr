@@ -3,9 +3,11 @@
 // own formations, and a player whose seat the AI held while they were silent orders on when they are back.
 import "std/os"
 import "std/rand"
+import "../battle/ai"
 import "../battle/content" as battle_content
 import "../battle/fixture" as battle_fixture
 import "../battle/melee"
+import "../battle/orders"
 import "../battle/sim"
 import "../battle/world"
 import "../bytes"
@@ -16,6 +18,7 @@ import "./fixture"
 import "./predict"
 import "./roster"
 import "./rewind"
+import "./session"
 import "./uplink"
 import "./wire"
 
@@ -2473,4 +2476,149 @@ fn hold_ahead(room: *mut Room, avatar: int, foe: int, dist: f32) {
         assert(int(again.fate) == int(fight::Fate.Hit) and again.lost == unit.damage, "a foe in reach loses the weapon's own damage: ${again.lost}")
     }
     os::remove_all(&mut allocator, dir) orelse _ {}
+}
+
+// Player Engage orders round-trip over the 8-byte wire format without extra bytes, fail closed on nonzero y_steps
+// or out-of-range targets, reject friendly targets at `room::admit`, and apply valid opposing targets / ANY_ENEMY.
+#alloc fn test_player_engage_wire_codec_and_room_admit() {
+    let mut arena     = #alloc mem::Arena.create(256 * mem::MB)
+    let mut allocator = mut arena.allocator()
+    let net   = fixture::shipped_net(&mut allocator)
+    let steps = net.wire.position_steps_per_m
+
+    // Encode/decode round-trip for ANY_ENEMY and named enemy target.
+    let enc_any = session::encode_order(orders::Order(formation = 1, aim = orders::Aim.Engage(target = orders::ANY_ENEMY)), 1, steps) orelse panic("encode ANY_ENEMY failed")
+    assert(enc_any.kind == int(uplink::OrderKind.Engage) and enc_any.x_steps == 0 and enc_any.y_steps == 0, "ANY_ENEMY packs into x_steps=0, y_steps=0")
+    let dec_any = session::decode_order(enc_any, steps) orelse panic("decode ANY_ENEMY failed")
+    assert(dec_any.formation == 1, "decoded formation matches")
+    if let eng = dec_any.aim as orders::Aim.Engage {
+        assert(eng.target == orders::ANY_ENEMY, "decoded target is ANY_ENEMY")
+    } else {
+        panic("decoded aim is not Engage")
+    }
+
+    let enc_named = session::encode_order(orders::Order(formation = 2, aim = orders::Aim.Engage(target = 12)), 2, steps) orelse panic("encode named Engage failed")
+    assert(enc_named.x_steps == 13 and enc_named.y_steps == 0, "named target packs as target + 1")
+    let dec_named = session::decode_order(enc_named, steps) orelse panic("decode named Engage failed")
+    if let eng = dec_named.aim as orders::Aim.Engage {
+        assert(eng.target == 12, "decoded target is 12")
+    } else {
+        panic("decoded aim is not Engage")
+    }
+
+    // Fail closed on invalid encode/decode payloads.
+    assert(session::encode_order(orders::Order(formation = 0, aim = orders::Aim.Engage(target = -2)), 3, steps) == none, "negative target below ANY_ENEMY is refused")
+    assert(session::encode_order(orders::Order(formation = 0, aim = orders::Aim.Engage(target = 65535)), 4, steps) == none, "target exceeding u16 - 1 is refused")
+    assert(session::decode_order(uplink::Order(id = 5, formation = 0, kind = int(uplink::OrderKind.Engage), x_steps = 1, y_steps = 1), steps) == none, "nonzero y_steps on Engage fails closed")
+
+    // Room admission: friendly target is refused; valid enemy target and ANY_ENEMY are applied cleanly.
+    let mut room = Room.coop(&mut allocator, &net)
+    let seat  = 0
+    let mine  = room.w.formation[room.w.players[seat].agent]
+    let ally  = room.w.formation[room.w.players[1].agent]
+    let enemy = room.w.formations.len() - 1
+    assert(room.w.formations[mine].side == room.w.formations[ally].side and room.w.formations[mine].side != room.w.formations[enemy].side)
+
+    let bad_friendly = session::encode_order(orders::Order(formation = mine, aim = orders::Aim.Engage(target = ally)), 1, steps)  orelse panic("encode ally failed")
+    let good_enemy   = session::encode_order(orders::Order(formation = mine, aim = orders::Aim.Engage(target = enemy)), 2, steps) orelse panic("encode enemy failed")
+    let batch        = [bad_friendly, good_enemy]
+    let mut taken = Array[Taken].with_cap(&mut allocator, 2)
+    admit(&mut room, seat, &ordering(&mut allocator, batch.slice(0, batch.len())), &mut allocator, &net, &mut taken)
+    assert(taken.len() == 1 and taken[0].id == 2 and taken[0].formation == mine, "friendly Engage target is refused while opposing target is taken")
+    assert(not room.w.formations[mine].held and not room.w.formations[mine].ordered and room.w.formations[mine].assigned_enemy == enemy, "assigned_enemy is set to targeted enemy formation")
+
+    let good_any = session::encode_order(orders::Order(formation = mine, aim = orders::Aim.Engage(target = orders::ANY_ENEMY)), 3, steps) orelse panic("encode any failed")
+    let next     = [good_any]
+    mut taken.clear()
+    admit(&mut room, seat, &ordering(&mut allocator, next.slice(0, next.len())), &mut allocator, &net, &mut taken)
+    assert(taken.len() == 1 and room.w.formations[mine].assigned_enemy == orders::ANY_ENEMY, "ANY_ENEMY Engage clears specific assigned_enemy")
+}
+
+// Seat ownership handoff (`take_seat` / `free_seat`) clears transient AI plans on actual transitions (even mid-interval
+// between two decision ticks) while preserving `committed` and existing orders, is idempotent on unchanged ownership,
+// covers multi-formation seats (`west-1` + `west-horse-north`), and never lets AI steal disconnected-but-still-owned
+// formations on a resumed host.
+#alloc fn test_seat_handoff_and_resumed_disconnected_ownership() {
+    let mut arena     = #alloc mem::Arena.create(256 * mem::MB)
+    let mut allocator = mut arena.allocator()
+    let net     = fixture::shipped_net(&mut allocator)
+    let hosting = content::Hosting.load(&mut allocator, "content/net", "content/battle", "coop") orelse panic("coop hosting refused")
+
+    // Open unseated so AI commands all west formations, including seat 0's two formations (west-1 + west-horse-north).
+    let mut room = Room.open(&mut allocator, &hosting.battle, &net, hosting.seats.slice(0, hosting.seats.len()), seated = false)
+    let seat0_forms = {
+        let mut first  = -1
+        let mut second = -1
+        for idx, form in &room.w.formations {
+            if form.seat == 0 {
+                if first < 0 {
+                    set first = idx
+                } else if second < 0 {
+                    set second = idx
+                }
+            }
+        }
+        assert(first >= 0 and second >= 0, "coop seat 0 commands two formations (west-1 and west-horse-north)")
+        struct(first = first, second = second)
+    }
+    let enemy0 = room.w.formations.index_of_where({ form =>
+        form.side != room.w.formations[seat0_forms.first].side
+    }) orelse panic("no enemy formation")
+
+    // Advance past tick 0 (decision) to tick 5 (mid-interval before tick 30).
+    for _ in 0..5 {
+        advance(&mut room, none)
+    }
+    assert(room.w.tick == 5, "mid-interval between decisions 0 and 30")
+
+    // Seed active transient plans + latched `committed` on seat 0's cavalry and active March order on seat 0's infantry.
+    orders::apply(&mut room.w, orders::Order(formation = seat0_forms.first, aim = orders::Aim.March(x = 180.0, y = 40.0)))
+    set room.commander.plans[seat0_forms.first].task         = ai::Task.AdvanceLine
+    set room.commander.plans[seat0_forms.first].target_enemy = enemy0
+    set room.commander.plans[seat0_forms.first].has_stage    = true
+    set room.commander.plans[seat0_forms.first].stage_x      = 180.0
+    set room.commander.plans[seat0_forms.first].stage_y      = 40.0
+    set room.commander.plans[seat0_forms.first].hold_ticks   = 60
+
+    set room.commander.plans[seat0_forms.second].committed    = true
+    set room.commander.plans[seat0_forms.second].task         = ai::Task.FlankStage
+    set room.commander.plans[seat0_forms.second].leg          = ai::FlankLeg.PassWing
+    set room.commander.plans[seat0_forms.second].target_enemy = enemy0
+    set room.commander.plans[seat0_forms.second].wing         = -1
+    set room.commander.plans[seat0_forms.second].has_stage    = true
+    set room.commander.plans[seat0_forms.second].stage_x      = 220.0
+    set room.commander.plans[seat0_forms.second].stage_y      = 30.0
+
+    // 1. Idempotent `free_seat` while already AI-owned must NOT clear active tactical plans!
+    mut room.free_seat(0)
+    assert(room.commander.plans[seat0_forms.first].task == ai::Task.AdvanceLine, "idempotent free_seat preserves AI infantry plan")
+    assert(room.commander.plans[seat0_forms.second].task == ai::Task.FlankStage and room.commander.plans[seat0_forms.second].committed, "idempotent free_seat preserves AI cavalry plan")
+
+    // 2. Real AI -> Player handoff mid-interval clears transient plans on BOTH seat-0 formations, keeps committed & orders.
+    mut room.take_seat(0)
+    assert(room.w.formations[seat0_forms.first].commander == 0 and room.w.formations[seat0_forms.second].commander == 0, "seat 0 now commands both formations")
+    assert(room.commander.plans[seat0_forms.first].task == ai::Task.None and not room.commander.plans[seat0_forms.first].has_stage, "take_seat cleared infantry transient plan")
+    assert(room.w.formations[seat0_forms.first].ordered and room.w.formations[seat0_forms.first].goal_x == 180.0, "take_seat preserved existing March order")
+    assert(room.commander.plans[seat0_forms.second].task == ai::Task.None and room.commander.plans[seat0_forms.second].committed, "take_seat cleared cavalry transient plan while preserving committed")
+
+    // 3. Idempotent `take_seat` changes nothing.
+    mut room.take_seat(0)
+    assert(room.commander.plans[seat0_forms.second].committed and room.w.formations[seat0_forms.first].commander == 0, "idempotent take_seat preserves ownership and committed")
+
+    // 4. Mid-interval Player -> AI handoff back before tick 30 keeps `committed`, leaves transient clean for next decision.
+    mut room.free_seat(0)
+    assert(room.w.formations[seat0_forms.first].commander == world::AI_COMMANDER and room.w.formations[seat0_forms.second].commander == world::AI_COMMANDER, "free_seat hands both back to AI")
+    assert(room.commander.plans[seat0_forms.first].task == ai::Task.None and room.commander.plans[seat0_forms.second].committed, "free_seat preserves committed and leaves transient plan clean")
+
+    // 5. Resumed host with disconnected-but-still-player-owned formations (`held[0] == false`, `commander == 0`):
+    //    AI MUST NOT order them across decision ticks!
+    mut room.take_seat(0)
+    orders::apply(&mut room.w, orders::Order(formation = seat0_forms.first, aim = orders::Aim.March(x = 175.0, y = 45.0)))
+    set room.held[0] = false
+    for _ in 0..30 {
+        advance(&mut room, none)
+    }
+    assert(room.w.tick == 35, "crossed decision tick 30 while seat 0 is disconnected but still owns its formations")
+    assert(room.w.formations[seat0_forms.first].commander == 0 and room.w.formations[seat0_forms.first].ordered and room.w.formations[seat0_forms.first].goal_x == 175.0, "AI did not steal disconnected player-owned formation")
+    assert(room.commander.plans[seat0_forms.first].task == ai::Task.None and room.commander.plans[seat0_forms.second].task == ai::Task.None, "disconnected player-owned formations carry no AI plans")
 }

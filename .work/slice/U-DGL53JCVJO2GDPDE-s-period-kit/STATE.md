@@ -10,6 +10,8 @@ success_criteria:
   - Every blow, guard, idle movement and cut works on the new bodies, shown by the pose tests and by shots of the pose and gore scenarios
   - The frame cost on gpc21 is measured against the old kit in interleaved runs, and the render gate's limits hold
   - 'The owner judges on a sheet what the first one left open: riders, captains, bearers and marks on the round shields'
+awaiting: owner
+awaiting_since: 2026-12-23
 ---
 
 # slice/s-period-kit
@@ -31,7 +33,9 @@ Out: new block shapes, moving cloaks and elbows (U-EOQTUGW5SDVVYXGT); soldiers o
 - The scripts that took the sheet's pictures are in gpc21:/scratch/agent2/horse-and-sword/U-DGL53JCVJO2GDPDE/tools (final.sh, sheet.py), with the old kit's content and the marks beside them; final.sh wants the build folder of the new client in new.out. Remove the folder when this slice is closed.
 
 ## Next
-s-m2-gates runs the render gate on a quiet gpc21 (mise run bench:gate -- render waits for one). When the limits hold, finalize and close this slice, and remove gpc21:/scratch/agent2/horse-and-sword/U-DGL53JCVJO2GDPDE.
+Hold: Which machine and which limits count for the time of a frame? The owner ruled out gpc21 for measurements on 2026-12-23 and named deb15.lan, whose graphics chip is about 14 times too slow (L-WIQTFDSEZWY7XQXT). Asked in chat on 2026-12-23.
+
+Then the render gate runs on the machine they name, together with s-gore's. The old kit against the new was measured on gpc21 already. When the limits hold, finalize and close this slice, and remove gpc21:/scratch/agent2/horse-and-sword/U-DGL53JCVJO2GDPDE.
 
 ## Evidence
 <!-- Proof against success_criteria: test runs, commits, measurements. -->
@@ -58,6 +62,7 @@ s-m2-gates runs the render gate on a quiet gpc21 (mise run bench:gate -- render 
   - The marks painted in the shader cost nothing that could be measured: in render_gate_crush the GPU's p50 was 3.60 and 3.95 ms with plain shields, 3.80 and 3.87 with rings, 3.83 and 3.96 with the whirl (load 30 to 49).
   - The heaviest frame of render_gate_follow has 47 of 5,000 soldiers in view and builds the near blocks of all: the tier goes by distance alone (tier_of in client/pose.pmr), seen or not.
 - The owner on drive-calls/2026-12-22h-period-kit (2026-12-22): riders and bearers yes, as they are, "we'll revisit when we make real troop trees and actual equipment lists"; captains cannot have a look of their own, the mark tells players apart (D-POAL7IKML5WCRJDP); shields plain "for now" (B-NUBMPFSQ6WYGNGH4). Nothing is left to build.
+- 2026-12-23, deb15.lan's graphics chip cannot judge this: 238 ms a frame at the median for 5,000 soldiers at 1920x1080, against a limit of 16.67 ms (L-WIQTFDSEZWY7XQXT).
 
 ## Harvest
 <!-- Candidates found along the way. Finalize promotes or drops every unchecked item:

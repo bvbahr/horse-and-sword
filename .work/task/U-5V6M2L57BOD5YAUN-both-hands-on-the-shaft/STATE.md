@@ -9,6 +9,8 @@ success_criteria:
   - Along every blow, every guard and every change between them neither hand leaves the shaft by more than a hand's width, measured, and the weapon passes through their own body and the comrade beside no more than today's spear does
   - They stand, walk, fall and lie without a shield, and nothing of one is left hovering
   - Nothing of today's bodies moves, posing costs what it did, and mise run check passes; the work is on its branch, ready to join the rabble's bodies once the owner has chosen their looks
+  - 'Second round, the owner''s ask of 2026-12-23: in all four guards the hands stand clearly farther apart on the shaft, at least half as much again as at dbc1219 and 60 cm or more where the arms reach, measured, and nothing touches deeper than it did there'
+  - A straw hat on a fallen man lies down instead of standing on its brim
 ---
 
 # task/both-hands-on-the-shaft
@@ -27,10 +29,18 @@ Out: how the rabble show their side, their middle and far forms, their troop, se
 - It joins the rabble's bodies on their branch, not main: a body no troop wears does not ship.
 
 ## Next
-An Opus coder builds the rig on the branch both-hands; then an independent look, then it waits for the rabble's looks.
+Second round, for the wider grip in the four guards, with the hat's brim from B-TYVB74JZPDT6UVLA. Then one review with one round of fixes, and the branch both-hands joins the rabble's bodies on the branch s-four-tiers, not main; the merge message names the feint that opens the left hand by 15 cm if it is still there, since dbc1219's says too much. Then finalize and close.
 
 ## Evidence
 <!-- Proof against success_criteria: test runs, commits, measurements. -->
+- Built on the branch both-hands, 467ad87 and 587eaee (pushed): rig both_hands, bodies rabble_fork, rabble_spear, rabble_hat, idle profile and corpse build rabble; no mechanism but a corpse part laid by its block's own roll. mise run check passed in the hook of both commits. The coder's measures, 314 paths a man at 60 frames a second: main hand 0.0 cm from the shaft, off hand at most 7.2 cm (blows from rest and changes of way), 4.2 cm (guards); wrong for a blow out of the high guard, see the review. Today's bodies: 0 pixels differ over 18 frames; posing 1,200 levies 2.56 ms before, 2.60 now at load 24 to 26, the new men 2.12.
+- NOT met as written: the weapon touches a body on 190 to 222 of the 314 paths, today's spear on 77. It goes no deeper (2.5 cm) and clears sooner (longest 217 ms against 850, mostly 8 to 33 against 310), mostly on the weapon of the comrade to the left; but it brushes the man's own chest on 29 or 30 paths, up to 67 ms, which today's spear never does.
+- Independent Opus review of 467ad87 and 587eaee: fix first. Right: level, by hand and over 120,000 blocks of today's corpses (0 differ); the joints; no shield left over; a player sees neither the touch of the own chest nor that of the comrade's weapon. Wrong: the changed test passes without the fix; the off hand leaves the shaft by 11.4 cm in an overarm blow drawn out of the high guard, which every soldier of the host does; the foe cannot see the raised underarm thrust. Lower: the chest turns over a belt that does not, the straw hat's brim stands on edge on a corpse.
+- The fix round, c3065c4, c89cc9a, 06a4ccd, dbc1219 (pushed), as the coder reports it: a test that fails without the corpse fix (0.35 m) and passes with it; the off hand at most 7.2 cm from the shaft, a blow out of a guard included (was 11.4; the review below found a feint that goes further); wind-ups that show beside the foe's own helmet; belt and skirt turn with the chest. Not done: the straw hat's brim on a corpse, which needs a mechanism. Contacts with the corrected ways: 300 to 337 of 462 against 82 for today's spear, longest 275 to 358 ms against 858, deepest 3.2 cm against 2.5.
+- The same reviewer's look at the fixes: merge, nothing open at medium or above. Confirmed: the test fails at 0.35 m without the fix; the off hand at most 7.2 cm off standing, 7.1 walking, 6.5 after a blow that is dropped; the two wind-ups differ more for the foe than today's spear does (2444 pixels against 1575 half raised, 3126 against 2385 raised), the raised underarm thrust the faintest; the longer touches do not show to a player. Low, left open: a player's quick feint (overarm, the high guard for 30 to 170 ms, overarm again) pulls the off hand 15.1 cm off for up to 117 ms (17.9 before the fixes), so dbc1219's "in any way of a fight" says too much; one blow turned into the other just after the high guard, 8.2 cm for 33 ms; the low guard of a man in the second rank goes 3 cm, 5 at most, into the man ahead on his left; the thigh shows 10 cm out of the skirt when he walks with his guard up.
+- So the second criterion is not met as written, in that feint and in the number of touches. Whether it will do is the owner's call.
+- Found when the owner's question was reviewed, not in the review of the rig: in a line, an enemy in front can hardly tell the low, left and right guards apart, where a spearman shows his shield (hold-foe-guards.webp beside the sheet). The question says so, and its second option asks for clearer guards. A touch is of more than 1 cm on 64 % of the ways tried, today's spear on 17 %.
+- The owner on the hold (drive-calls/2026-12-23b-gear-and-tiers, question two-hands, 2026-12-23): 'overall, it's the right direction, but i'd like for the two-handed wield of a spear in the guard positions to have the hands more separated (more space between the grips)'. The sheet named the touches, the feint and the guards that are hard to tell apart in a line; they asked for none of those.
 
 ## Harvest
 <!-- Candidates found along the way. Finalize promotes or drops every unchecked item:
@@ -39,3 +49,5 @@ An Opus coder builds the rig on the branch both-hands; then an independent look,
      - [ ] backlog: …    → record backlog
      - [ ] process: …    → retrospective (change the process, or drop it)
 -->
+- [x] learning: a guard falls in the same tick as the blow that ends it begins, so the two poses add up; a new rig is measured that way (L-X6K4IUBZWW7DFWH5)
+- [x] backlog: a hat goes with the head until a fall lays it flat, as the cape does with the torso (rabble_hat's brim stands on edge), with the review's small findings (B-TYVB74JZPDT6UVLA)

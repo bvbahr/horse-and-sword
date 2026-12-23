@@ -12,6 +12,8 @@ success_criteria:
   - The render gate holds on gpc21 with it on, in a melee and in the crush; far detail tiers draw less or none of it
   - The owner judges the look on a sheet with shots, close and from the follow camera
   - The switch is a checkbox on a game options screen, and the choice lasts between runs
+awaiting: owner
+awaiting_since: 2026-12-23
 ---
 
 # slice/s-gore
@@ -48,13 +50,16 @@ Depends on s-chop-thrust (blow kinds, poses).
 
 
 ## Next
-s-m2-gates runs the render gate with gore on, on a quiet gpc21, in a melee and in the crush; when it holds, finalize and close this slice.
+Hold: Which machine and which limits count for the time of a frame? The owner ruled out gpc21 for measurements on 2026-12-23 and named deb15.lan, whose graphics chip is about 14 times too slow (L-WIQTFDSEZWY7XQXT). Asked in chat on 2026-12-23.
+
+Then the render gate runs on the machine they name, with gore on, in a melee and in the crush; D-KPT4F4OSPTZG3BFM, the hosts in content/bench and the criterion that names gpc21 follow their answer.
 
 ## Evidence
 <!-- Proof against success_criteria: test runs, commits, measurements. -->
 - Merged build: check, every part of smoke, net:hash and save:resume pass. The render gate is owed: gpc21 is loaded, so s-m2-gates takes it. Sheet: drive-calls/2026-12-22b-gore.
 - On main as ca01bb9, 2026-12-22: check, net:hash, save:resume and every part of smoke pass. The part look lost its scripted orders once, squeezed beside the others, and passed alone (B-QSCQIX5LHZMABM4G). Left: the owner's word on the options screen, and the render gate, which s-m2-gates takes.
 - The owner accepted the options screen on 2026-12-22, so every criterion holds but the render gate with gore on.
+- 2026-12-23, deb15.lan's graphics chip cannot judge this: 238 ms a frame at the median for 5,000 soldiers at 1920x1080, against a limit of 16.67 ms (L-WIQTFDSEZWY7XQXT).
 
 ## Harvest
 <!-- Candidates found along the way. Finalize promotes or drops every unchecked item:

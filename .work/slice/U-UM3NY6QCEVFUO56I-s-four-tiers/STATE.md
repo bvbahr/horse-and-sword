@@ -11,8 +11,6 @@ success_criteria:
   - Rabble guard without a shield by the rule of s-four-aims' step 5
   - Each tier shows the gear that counts, at three distances, and the owner accepts the looks
   - A battle of the shipped content shows all four, and check, smoke, net:hash and save:resume pass on the merged result
-awaiting: owner
-awaiting_since: 2026-12-23
 ---
 
 # slice/s-four-tiers
@@ -37,12 +35,14 @@ Order: a guard without a shield (done, U-KD2GBWCGPD2HRS3W); the owner's choice o
 - What the studies found for the bodies: the rabble need a rig without a shield and the strip under the fork swings stiffly with it; the far forms must keep the head strip, the gold head or the dark shoulders; on B the sword arm sinks 6 to 7 cm into the fur, on C the legs come 14 cm through the coat unless it is slit, which costs two blocks; A's comb and the slit coat belong to no fallen part yet.
 
 ## Next
-Hold: The owner chooses the looks of the rabble and the household guard on drive-calls/2026-12-23b-gear-and-tiers (questions rabble and guard). Then their bodies, and the rest of the order in Scope.
+Two pieces side by side. On this branch: the household guard's troop, items, set and body A at three distances, with falls, cuts, idle movement and a bearer. On both-hands: the wider grip the owner asked for (U-5V6M2L57BOD5YAUN), which then joins here with the rabble's bodies, their strips and their middle and far forms. Then the trials, asking the owner with the rabble's figures whether the guard without a shield should be narrower than 60 degrees, and a battle that shows all four.
 
 ## Evidence
 <!-- Proof against success_criteria: test runs, commits, measurements. -->
 - Studies of the looks (2026-12-23, content only, on the bodies of s-gear-counts): rabble of three sorts (two-tined fork, poor spear, three-tined fork with straw hat; 16 to 24 blocks near) with the side shown by tied strips or by a dyed tunic, and three household guards in a longer coat (A gilt helm with a comb, B fur mantle, C striped cloak; 34 blocks near, the retainer has 32). Looked at by the lead. Drawings, sources and how to remake them: gpc21:/scratch/agent2/horse-and-sword/U-UM3NY6QCEVFUO56I/studies/work, pictures in for-owner beside it. Not made: falls, cuts, middle and far forms, the rabble's own rig and guard.
 - The trials' program is on main (U-ELKETRPTTUA4WBBZ, 2026-12-23). The rabble's rig for a shaft in both hands is a task of its own, U-5V6M2L57BOD5YAUN, since no answer about their looks touches it.
+- The rabble's two-handed hold is built and reviewed on the branch both-hands (U-5V6M2L57BOD5YAUN, dbc1219) and waits for the owner's word on the same sheet, question two-hands.
+- The owner's choice of looks (drive-calls/2026-12-23b-gear-and-tiers, 2026-12-23): the rabble show their side by strips of dyed cloth round the head or hat and under the fork or spear head, 'we will make it so that the rabble's formation is less uniform at some point too'; the household guard is A, the gilt helmet with a low comb in the side's colour.
 
 ## Harvest
 <!-- Candidates found along the way. Finalize promotes or drops every unchecked item:

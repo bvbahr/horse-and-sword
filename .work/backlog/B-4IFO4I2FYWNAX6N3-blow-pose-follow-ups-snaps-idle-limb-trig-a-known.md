@@ -21,3 +21,5 @@ From the review of s-elbows (U-UW7AQ2UYUXITPZHB):
 - a rig that hangs both arms on one trunk limb counts them as one arm (client/poses.pmr#arm_of), so a guard stills both and the weapon jumps on the move again; no rig does so today, and s-four-aims meets it if it turns the trunk;
 - a fallen spearman's right forearm lies 5.6 cm deeper in the upper arm than it should (content/render/corpses.json, the forearm's joint);
 - the sleeves' creases gather in the middle of each block, not at the elbow (client/shaders.pmr, the limb cloth).
+- From both-hands-on-the-shaft (U-5V6M2L57BOD5YAUN): its rig hangs both arms on the trunk and wants them stilled as one, so the note above matters only to a rig that turns the trunk and moves one arm.
+- From its review: nothing tells a modder when a body's joints disagree between bodies.json, poses.json, idle.json and corpses.json; three moved by 30 to 40 cm loaded and passed every test, and the limbs of standing or fallen men come out displaced. Every rig repeats its joints by hand. Better one place that states them than a check that compares four.
