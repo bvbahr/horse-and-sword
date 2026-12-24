@@ -22,3 +22,4 @@ Formations currently behave too rigidly (owner feedback, 2026-12-24):
 - Queued by the owner (2026-12-24) as the next piece of work after the inflight `slice/s-army-commander` (`U-IX3BEL3I5IEH7PXV`) lands.
 - Touches Layer 2 formation geometry, marching, slot compaction, and melee engagement steering (`core/battle/march.pmr`, `core/battle/steer.pmr`, `core/battle/company.pmr`, order/UI drag or width controls).
 - Natural synergy with `B-ANLBFXKR73JX2DYI` (terminology alignment to Formation) and `B-BWYM6DQX2K57FOVC` (less uniform formation spacing for rabble).
+- Done on the branch fluid-formations, which waits for the owner as pull request 11. Its save has version 18, and so has main's since 8d269f7, for another layout: whoever merges raises it to 19, or a save of the one is misread by the other. Git sees no conflict there.
