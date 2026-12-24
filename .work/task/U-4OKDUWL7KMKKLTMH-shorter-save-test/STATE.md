@@ -1,5 +1,5 @@
 ---
-phase: execute
+phase: finalize
 owner:
   - claude
 created: 2026-12-24
@@ -38,12 +38,12 @@ It holds several proofs in one body (2700 ticks of army_asymmetric beside every 
 
 
 ## Next
-<!-- The cursor of the unit being worked: what is about to happen, and for a held unit the reason first.
-     Rewrite it freely. A unit with open children keeps none: its present is its children. -->
-A worker builds it on branch shorter-save-test; then a review and the merge.
+Every criterion holds: finalize and close.
 
 ## Evidence
 <!-- Proof against success_criteria: test runs, commits, measurements. -->
+- On main as c4c8e3f, 2026-12-24: mise run check passed ten times in a row at a load of 31 to 50 (six of them between 39 and 50); the longest of the four new tests needed 2.0 s at most where the old one needed 8.5.
+- Independent review: every assertion of the old test lives on in one of the four, and breaks of the restore on each leg, in the wait, at the seat's hand-over and in the digest are caught. It found one proof lost, a rider in the middle of clearing the wing; the save on that leg now waits until the rider is under way, and the same break fails the test at tick 31. Not caught any more: a restore that refuses a plan older than 1,700 ticks, a bound the code does not have.
 
 ## Harvest
 <!-- Candidates found along the way. Finalize promotes or drops every unchecked item:
