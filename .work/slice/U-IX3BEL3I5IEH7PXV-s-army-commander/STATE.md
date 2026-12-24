@@ -42,31 +42,32 @@ Out:
 - Quiet performance & determinism measurements run on `ssh deb15.lan`; `mise run smoke` and `mise run check` run on `gpc21`.
 
 ## Next
-Run Round 4 independent verification review (`openai-codex/gpt-6.3-astra` at `high`) over `c2501bc` + updated evidence, then open the PR for owner review and merge (finalizing the slice only after PR merge). Explicit owner review items on the PR:
-- Confirm pre-existing `bench-net` snapshot order-budget baseline disposition (tracked under `B-WT7L56LVAGSPQOME`, `needs: owner`, reopening `D-HIF5COZLUTITDA4D`, reproduced identically on untouched `origin/main` `07042bd` on `deb15`).
+Run Round 5 independent verification review (`openai-codex/gpt-6.3-astra` at `high`) over `bd1af46` + updated evidence, then push `army-commander` and open the PR for owner review and merge (finalizing the slice only after PR merge). Explicit owner review items on the PR:
+- Confirm pre-existing `bench-net` snapshot order-budget baseline disposition (tracked under `B-WT7L56LVAGSPQOME`, `needs: owner`, reopening `D-HIF5COZLUTITDA4D`, same failure classes reproduced on untouched `origin/main` `07042bd` on `deb15`).
 - Confirm S4 reserve-commitment semantics: `commit_loss` commits reserves defensively without forcing `BattlePhase.Release` counter-attack (documented in `DESIGN.md`).
 
 ## Evidence
-- Commits on `army-commander`: `b88f43e` (slice init), `326904d` (`B-MEKQ62E4D6LOJY55` executor polish), `9b0c484` (unified `ai.json` + `TroopAffinity`), `90cabe8` (`ai_assess.pmr` + `ai_plan.pmr`), `ca500e4` (Layer 4 integration + Save v17), `3e7c669` (`army_personas` & `army_asymmetric` showcase scenarios), `93ebbbd` (Round 1 Astra fix pass `M1–M9`, `S1–S7`, `N1–N2`), `4ac2f12` (Round 2 Astra fix pass `F1–F9`, `N1`, `N2`, `S7`), `549fe7c` (R2 evidence), `c2501bc` (Round 3 Astra fix pass `R3.1–R3.8` + F1 60-tick continuation), `abf6bbf` (owner-requested follow-up backlog `B-O67ENFMRSE4R4ODY`).
+- Commits on `army-commander`: `b88f43e` (slice init), `326904d` (`B-MEKQ62E4D6LOJY55` executor polish), `9b0c484` (unified `ai.json` + `TroopAffinity`), `90cabe8` (`ai_assess.pmr` + `ai_plan.pmr`), `ca500e4` (Layer 4 integration + Save v17), `3e7c669` (`army_personas` & `army_asymmetric` showcase scenarios), `93ebbbd` (Round 1 Astra fix pass `M1–M9`, `S1–S7`, `N1–N2`), `4ac2f12` (Round 2 Astra fix pass `F1–F9`, `N1`, `N2`, `S7`), `549fe7c` (R2 evidence), `c2501bc` (Round 3 Astra fix pass `R3.1–R3.8` + F1 60-tick continuation), `abf6bbf` (owner-requested follow-up backlog `B-O67ENFMRSE4R4ODY`), `5cf0626` (R3 evidence), `bd1af46` (Round 4 Astra fix pass `R4.1–R4.3` + 5 nits).
 - Reviews & design records on dert:
   - Proposal: `http://10.11.1.21:8766/_/s/4am6ow63hw`
   - Architectural review (`openai-codex/gpt-6.3-astra`, `high`): `http://10.11.1.21:8766/_/s/6gxtbsjyby`
   - Implementation review R1 (`openai-codex/gpt-6.3-astra`, `high`, Request changes): `http://10.11.1.21:8766/_/s/6ylmysyybx`
   - Implementation review R2 (`openai-codex/gpt-6.3-astra`, `high`, Request changes): `http://10.11.1.21:8766/_/s/zftrbueqiv`
   - Implementation review R3 (`openai-codex/gpt-6.3-astra`, `high`, Request changes): `http://10.11.1.21:8766/_/s/xuovxx26ue`
-- Showcase, quiet-host measurements, and verbatim transcripts on dert (`c2501bc`):
+  - Implementation review R4 (`openai-codex/gpt-6.3-astra`, `high`, Request changes): `http://10.11.1.21:8766/_/s/houpvnyaxo`
+- Showcase, quiet-host measurements, and verbatim transcripts on dert (`bd1af46`):
   - Showcase & measurement summary: `http://10.11.1.21:8766/_/s/aisu42r6rt`
   - Quiet-host `deb15` benchmark/determinism/trace log (plus matched `origin/main` `07042bd` snapshot baseline): `http://10.11.1.21:8766/_/s/o3c53523qx`
   - Verbatim `gpc21` `mise run check` & `mise run smoke` log: `http://10.11.1.21:8766/_/s/is463m23le`
-- Build, tests, and smoke (`gpc21`, `c2501bc`):
-  - `mise run check`: `255 passed, 0 failed` (`155 core`, `98 client`, `1 dev`, `1 bench/trials`), `pomar fmt --check` clean, `dp check` + `reuse lint` ok, zero warnings (`64.55 s`).
-  - `mise run smoke`: passed (`exit 0`, `334.32 s`), including `dev/smoke-resume.sh` Save v17 SIGTERM/resume/reseat.
-- Quiet-host verification (`deb15`, Intel i7-4790, load `0.00, 0.01, 0.08` before, `c2501bc`):
+- Build, tests, and smoke (`gpc21`, `bd1af46`):
+  - `mise run check`: `255 passed, 0 failed` (`155 core`, `98 client`, `1 dev`, `1 bench/trials`), `pomar fmt --check` clean, `dp check` + `reuse lint` ok, zero warnings (`63.97 s`).
+  - `mise run smoke`: passed (`exit 0`, `314.05 s`), including `dev/smoke-resume.sh` Save v17 SIGTERM/resume/reseat.
+- Quiet-host verification (`deb15`, Intel i7-4790, load `0.08, 0.02, 0.08` before, `bd1af46`):
   - `net-hash` (1t vs 4t, `eight`, 3,600 ticks): exact agreement on world hash and `ai::digest` at ticks 900, 1,800, 3,600 (`0xf3b548cd3f3e9801` / `0xe4fa76d36985f14c`).
-  - `save-resume` (Save v17, tick 2,415, 1t & 4t): 300/300 ticks bit-identical, byte-identical final saves (`3,305,140 bytes`), save `7.6–7.8 ms`, load `6.7–6.8 ms`.
+  - `save-resume` (Save v17, tick 2,415, 1t & 4t): 300/300 ticks bit-identical, byte-identical final saves (`3,305,140 bytes`), save `7.7–7.8 ms`, load `6.9–7.0 ms`.
   - `bench-trials`: `retainers-levies` `100 swordsman == 177 spearman` (`174..180`, 8/8 crossing); `without-shield` `1.27×` at 20 s, `1.06×` at 60 s.
-  - `bench-battle` (8.0 ms p99 gate): all paired 1t/4t scenarios bit-identical on `digest` and `ai_digest` (`crush` 1t `3.704 ms` / 4t `1.235 ms`; `bench` `1.629 / 0.773 ms`; `coop` `1.538 / 0.792 ms`; `hosting coop` 1t-only `2.040 ms`; `tactical_flank` `0.914 / 0.526 ms`; `army_personas` `0.692 / 0.445 ms`; `army_asymmetric` `0.653 / 0.409 ms`; `--stress-128` 128 formations / 5,120 agents `3.152 / 2.131 ms`, 1t `command` p99 `0.655 ms`, `command (tactical)` `0.623/0.712 ms (n=100)`, `command (review)` `0.642/0.851 ms (n=20)`).
-  - `bench-net`: `lockstep` (`0` stalls, `0` desyncs of 273 digests, orders p99 `239.0 ms`), `melee` (all within budget), and `udp` pass cleanly. Both `snapshot` order-gate failures (`eight`: `108/108, worst 252.0 ms: OVER (1 late)` vs `origin/main` `255.0 ms (1 late)`; `five`: `16 given, 15 shown: OVER` identical to `origin/main`) are pre-existing baseline failures already tracked for owner decision in `B-WT7L56LVAGSPQOME` (`needs: owner`, reopening `D-HIF5COZLUTITDA4D`); flagged explicitly for owner confirmation at PR review rather than silently waiving the gate.
+  - `bench-battle` (8.0 ms p99 gate): all paired 1t/4t scenarios bit-identical on `digest` and `ai_digest` (`crush` 1t `3.866 ms` / 4t `1.356 ms`; `bench` `1.612 / 0.812 ms`; `coop` `1.532 / 0.824 ms`; `hosting coop` 1t-only `2.076 ms`; `tactical_flank` `0.913 / 0.551 ms`; `army_personas` `0.708 / 0.431 ms`; `army_asymmetric` `0.664 / 0.406 ms`; `--stress-128` 128 formations / 5,120 agents `3.135 / 2.142 ms`, 1t `command` p99 `0.651 ms`, `command (tactical)` `0.626/0.690 ms (n=100)`, `command (review)` `0.644/0.840 ms (n=20)`).
+  - `bench-net`: `lockstep` (`0` stalls, `0` desyncs of 273 digests, host p99 `0.145 ms`, orders p99 `239.0 ms`), `melee` (all within budget), and `udp` pass cleanly. Both `snapshot` order-gate failures (`eight`: `108/108, p99 248.0, worst 252.0 ms: OVER (1 late)` vs `origin/main` `p99 232.0, worst 255.0 ms (1 late)`; `five`: `16 given, 15 shown: OVER` same as `origin/main`) are pre-existing baseline failure classes already tracked for owner decision in `B-WT7L56LVAGSPQOME` (`needs: owner`, reopening `D-HIF5COZLUTITDA4D`); flagged explicitly for owner confirmation at PR review rather than silently waiving the gate.
 - Residual risk note: `net-hash` exercises fixed-policy multiplayer (`eight`) at 1t vs 4t; adaptive soft-pivot + seat-handoff determinism is covered by deterministic host save/restore and unit/integration tests (`test_army_commander_coop_handoff_support_cap_and_all_cavalry_release_guard`, `test_host_save_restore_flank_legs_seat_handoff_and_digest_completeness`), with full adaptive multi-seat network stress deferred to a follow-up scenario.
 
 ## Harvest
