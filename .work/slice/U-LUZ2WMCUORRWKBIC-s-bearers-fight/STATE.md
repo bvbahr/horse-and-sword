@@ -42,10 +42,11 @@ From s-banners-avatars (U-CRQIJIOCENWV4TLN): content/render/poses.json has no ri
 
 
 ## Next
-Built on the branch s-bearers-fight by the brief named above, then reviewed, then shown to the owner on a sheet with what the rabble's bearer carries as a question of its own.
+Under independent review by gpc21:/scratch/agent1/horse-and-sword/scratch/drive/brief-bearers-review.md; above all whether the branch makes the spectating gate fail more often. Then a fix round if needed, and the owner's sheet: how the bearers look as they fight, the short spear of the rabble's bearer, the lean of the pole.
 
 ## Evidence
 <!-- Proof against success_criteria: test runs, commits, measurements. -->
+- Built on s-bearers-fight (7d9151e, pushed), the author's figures, not yet reviewed: every blow and guard is posed on all bearer bodies in the three tiers; no pole or cloth in a head or body in any pose, weapons graze the body about as deep as comrades' do; net:hash is main's at ticks 900, 1800 and 3600; mise run check passes. No whole smoke run has passed: render_gate_spectate stopped with SoldierNeverTaken (12 runs by turns: the branch 4, main 1; undisturbed rounds 1 and 1), taken for the race of B-PCDNZZMLTQOVWUWB and not proven. Bars, programs, logs and pictures: gpc21:/scratch/agent1/horse-and-sword/scratch/bearers/.
 
 ## Harvest
 <!-- Candidates found along the way. Finalize promotes or drops every unchecked item:
