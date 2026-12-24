@@ -1,11 +1,13 @@
-// What a bench run measures each frame and the report it prints: the frame time, the CPU spent feeding, posing,
-// uploading and submitting, the GPU time, and how many agents and blocks each detail tier drew. A battle a host
-// sends adds what the host and the client spent on its snapshots.
+// What a bench run measures each frame and the report it prints: the frame time, what the processor did in each
+// part of it, how long it was held by the card, the GPU time, and how many agents and blocks each detail tier drew.
+// A battle a host sends adds what the host and the client spent on its snapshots.
 //
 // A frame's measurements are counted into histograms as the frame is finished and then let go, so a run's memory
 // is the same however many frames it draws: along a path walked in real time the frames come as fast as the
 // machine can make them, and no count of them can be bounded beforehand. Percentiles are therefore read to the
-// histogram's resolution, within 0.4 % of the value (core/stats/histogram.pmr).
+// histogram's resolution, within 0.4 % of the value (core/stats/histogram.pmr). A run asked for its rows keeps a
+// row a frame besides, and writes them when it has ended, so that no frame pays for a file.
+import "../core/stats/frame_rows"
 import "../core/stats/histogram"
 import "./look"
 import "./pose"
@@ -15,13 +17,12 @@ import "./pose"
 pub struct Sample {
     pub at_s:        f32,
     pub frame_ns:    u64,
-    pub feed_ns:     u64,   // placing the agents: the stub's march, or taking in the host's snapshots and interpolating them
-    pub pose_ns:     u64,
-    pub upload_ns:   u64,
-    pub submit_ns:   u64,   // the GL calls of the draw, not the GPU's work
+    pub parts_ns:    [frame_rows::PARTS]u64,   // the processor's time, by frame_rows::Part
+    pub wait_ns:     u64,                      // the processor held until the card had done an earlier frame
     pub gpu_ns:      u64,
+    pub blocks:      int,                      // the blocks drawn, markers among them
     pub posed:       pose::Posed,
-    pub agents_seen: int,   // agents whose feet are inside the view
+    pub agents_seen: int,                      // agents whose feet are inside the view
 }
 
 pub struct Run {
@@ -38,50 +39,52 @@ pub struct Run {
 
 // The spread of each cost of a set of frames.
 struct Times {
-    frame:  histogram::Histogram,
-    feed:   histogram::Histogram,
-    pose:   histogram::Histogram,
-    upload: histogram::Histogram,
-    submit: histogram::Histogram,
-    gpu:    histogram::Histogram,
+    frame: histogram::Histogram,
+    parts: Array[histogram::Histogram],   // by frame_rows::Part
+    wait:  histogram::Histogram,
+    gpu:   histogram::Histogram,
 }
 
 fn Times.make(allocator: *mut mem::Allocator, recording: bool) -> Times {
+    let mut parts = Array[histogram::Histogram].with_cap(mut allocator, frame_rows::PARTS)
+    for _ in 0..frame_rows::PARTS {
+        mut parts.push(mut allocator, histogram::Histogram.make(mut allocator, recording))
+    }
     return Times(
-        frame  = histogram::Histogram.make(mut allocator, recording),
-        feed   = histogram::Histogram.make(mut allocator, recording),
-        pose   = histogram::Histogram.make(mut allocator, recording),
-        upload = histogram::Histogram.make(mut allocator, recording),
-        submit = histogram::Histogram.make(mut allocator, recording),
-        gpu    = histogram::Histogram.make(mut allocator, recording),
+        frame = histogram::Histogram.make(mut allocator, recording),
+        parts = parts,
+        wait  = histogram::Histogram.make(mut allocator, recording),
+        gpu   = histogram::Histogram.make(mut allocator, recording),
     )
 }
 
 fn add(times: *mut Times, sample: Sample) {
     mut times.frame.record(sample.frame_ns)
-    mut times.feed.record(sample.feed_ns)
-    mut times.pose.record(sample.pose_ns)
-    mut times.upload.record(sample.upload_ns)
-    mut times.submit.record(sample.submit_ns)
+    for part in 0..frame_rows::PARTS {
+        mut times.parts[part].record(sample.parts_ns[part])
+    }
+    mut times.wait.record(sample.wait_ns)
     mut times.gpu.record(sample.gpu_ns)
 }
 
 // What a run's frames add up to: the spreads of their times, and per tier how many agents and blocks they drew.
 pub struct Tally {
-    agents:      int,                     // the army, to tell the frames that see all of it
-    warmup:      int,                     // frames left out of the figures, while the driver settles
-    given:       int,                     // frames added, warm-up included
+    agents:      int,                      // the army, to tell the frames that see all of it
+    warmup:      int,                      // frames left out of the figures, while the driver settles
+    given:       int,                      // frames added, warm-up included
     every:       Times,
-    whole:       Times,                   // the frames with the whole army in view
-    tier_agents: [look::TIERS_MOST]int,   // summed over the frames kept
+    whole:       Times,                    // the frames with the whole army in view
+    tier_agents: [look::TIERS_MOST]int,    // summed over the frames kept
     tier_blocks: [look::TIERS_MOST]int,
     most_agents: [look::TIERS_MOST]int,
     most_blocks: [look::TIERS_MOST]int,
-    heaviest:    ?Sample,                 // the frame with the most blocks
+    heaviest:    ?Sample,                  // the frame with the most blocks
+    keeps_rows:  bool,
+    rows:        Array[frame_rows::Row],   // the frames kept, if their rows are
 }
 
 // A tally that counts the frames added, or, when `recording` is false, none of them.
-pub fn Tally.make(allocator: *mut mem::Allocator, agents: int, warmup: int, recording: bool) -> Tally {
+pub fn Tally.make(allocator: *mut mem::Allocator, agents: int, warmup: int, recording: bool, keeps_rows: bool) -> Tally {
     return Tally(
         agents      = agents,
         warmup      = warmup,
@@ -93,13 +96,25 @@ pub fn Tally.make(allocator: *mut mem::Allocator, agents: int, warmup: int, reco
         most_agents = [look::TIERS_MOST]int(fill = 0),
         most_blocks = [look::TIERS_MOST]int(fill = 0),
         heaviest    = none,
+        keeps_rows  = keeps_rows,
+        rows        = Array[frame_rows::Row].with_cap(mut allocator, if keeps_rows then 16384 else 0),
     )
 }
 
 // Counts a finished frame, unless it is one of the warm-up.
-pub fn add(tally: *mut Tally, sample: Sample) {
+pub fn add(tally: *mut Tally, allocator: *mut mem::Allocator, sample: Sample) {
     set tally.given += 1
     if tally.given <= tally.warmup then return
+    if tally.keeps_rows {
+        mut tally.rows.push(mut allocator, frame_rows::Row(
+            at_ms    = int(sample.at_s * 1000.0),
+            frame_ns = sample.frame_ns,
+            parts_ns = sample.parts_ns,
+            wait_ns  = sample.wait_ns,
+            gpu_ns   = sample.gpu_ns,
+            blocks   = sample.blocks,
+        ))
+    }
     mut tally.every.add(sample)
     if sample.agents_seen == tally.agents {
         mut tally.whole.add(sample)
@@ -114,6 +129,10 @@ pub fn add(tally: *mut Tally, sample: Sample) {
         if sample.posed.blocks <= heaviest.posed.blocks then return
     }
     set tally.heaviest = sample
+}
+
+pub fn kept_rows(tally: *Tally) -> Array[frame_rows::Row] {
+    return tally.rows
 }
 
 // Prints the report of a run: the times of all frames and of those with the whole army in view, then the
@@ -153,15 +172,15 @@ fn print_times(label: Str, times: *Times) {
     if times.frame.count() == 0 then return
     let frame = &times.frame
     println("  frame       ${ms(frame.percentile(50))} / ${ms(frame.percentile(99))}   (${fps(frame.percentile(50))} / ${fps(frame.percentile(99))} fps)")
-    print_part("  cpu feed  ", &times.feed)
-    print_part("  cpu pose  ", &times.pose)
-    print_part("  cpu upload", &times.upload)
-    print_part("  cpu submit", &times.submit)
-    print_part("  gpu       ", &times.gpu)
+    for part in 0..frame_rows::PARTS {
+        print_part("  cpu", frame_rows::part_name(frame_rows::Part(part)), &times.parts[part])
+    }
+    print_part("  gpu", "wait", &times.wait)
+    print_part("  gpu", "", &times.gpu)
 }
 
-fn print_part(label: Str, costs: *histogram::Histogram) {
-    println("${label} ${ms(costs.percentile(50))} / ${ms(costs.percentile(99))}")
+fn print_part(kind: Str, name: Str, costs: *histogram::Histogram) {
+    println("${kind} ${name} ${ms(costs.percentile(50))} / ${ms(costs.percentile(99))}")
 }
 
 fn ms(nanos: u64) -> Fixed {
