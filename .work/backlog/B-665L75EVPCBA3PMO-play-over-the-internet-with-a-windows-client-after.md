@@ -16,3 +16,4 @@ The owner wants play over the internet with a Windows client after M1's LAN play
 ## Notes
 Related to B-G44T4S34LIATDSAX (a Windows cross-build from Linux), which would ease making the Windows client. NAT work is the owner's to do by port forwarding.
 - Needs B-ZKFYLQWY6ML4LXL5 (the anti-flood cookie) before a host listens on a public address: until then a forwarded port lets the host be used to flood third parties (D-UMJTEI2HUZCMKOKL).
+- A Windows host does not save as its console is closed or on Ctrl+Break, only on Ctrl+C and at its regular times (from s-battle-save): it should save then too.
