@@ -1,5 +1,5 @@
 ---
-phase: execute
+phase: finalize
 parent: U-YYHEYD4N4Z4PVPFX
 owner:
   - claude
@@ -37,10 +37,12 @@ A player who wants a slower mouse or an inverted view has to edit content, and t
 The screen, its widgets and the kept file are there (client/ui/options.pmr, client/choices.pmr); a slider is not.
 
 ## Next
-A coder works on the branch mouse-options; an independent review follows, and the owner sees the screen.
+An independent review of the branch mouse-options runs; then the fixes, the merge, and the picture of the screen for the owner.
 
 ## Evidence
 <!-- Proof against success_criteria: test runs, commits, measurements. -->
+- 2026-12-24, branch mouse-options at 2a56bdc: mise run check passed there; smoke, net:hash and save:resume passed at de6f10e, after which only the cursor's starting height changed. Tests cover old files, each option through the file and back, one client's choice beside another's, the shares at half and double the mouse's steps, the refused bounds and a missing HUD level; each failed with its part taken out. Fitted controls of a player who chose nothing equal the content's (0.15 degrees and 30 steps).
+- 2026-12-24, 5da6441 (sliders of even ratios, 100 % in the middle, an eighth to eight times; the HUD key works while the screen is open): mise run check and smoke passed. An independent review of 2a56bdc found nothing at medium or above: kept files old, broken and out of bounds tried with the release client; one write of the file takes 0.08 ms on average. The lead read the last commit's diff and looked at the screen at 1920x1080 and 1280x720. Not tried: a real mouse on a real window.
 
 ## Harvest
 <!-- Candidates found along the way. Finalize promotes or drops every unchecked item:

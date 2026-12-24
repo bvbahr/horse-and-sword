@@ -15,3 +15,4 @@ The review of the options screen left small things that hurt no one while there 
 
 ## Notes
 That a choice changes only its own value in the file is part of U-HODQR5E4KDMCJUEQ. `client/choices.pmr`, `core/save/battle.pmr`.
+- 2026-12-24: the options screen can only be pictured with a patch, since a scripted run cannot open it; an unwritable file prints one line on stderr for each step of a slider dragged.
