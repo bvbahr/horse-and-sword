@@ -28,9 +28,9 @@
 - [x] Add deterministic unit tests in `core/battle/company_test.pmr` and `core/battle/sim_test.pmr` (short lateral shift, boundary just below/above distance and 45° thresholds, long wheel + arrival facing, obstruction stop, mounted pivoting)
 
 ### Phase 4: Cross-File Casualty Gap Compaction
-- [ ] Run `compact_formation` at the start of `company::step` before Pass 1 motion snapshot so snapshot & slots strictly agree
-- [ ] Implement O(M) indexed cross-file hollow-file refilling (from nearest uncommitted rear ranks, never pulling active front duelists) and duel-preserving column contraction below `eff_min_ranks` with bounded AI-only lateral anchor recentering (excluded on active `March` and anchored `Hold`) and unique live player slot reservation
-- [ ] Update `levy_mob` `close_ranks_s` (if enabled) and `company_test.pmr` assertions; add unit tests covering flank wipeout fill, uniform casualty contraction, 51-in-50 thin-line preservation, player slot safety, anchored `Hold` stability, and Save/Resume parity mid-compaction
+- [x] Run `compact_formation` at the start of `company::step` before Pass 1 motion snapshot so snapshot & slots strictly agree
+- [x] Implement O(M) indexed cross-file hollow-file refilling (from nearest uncommitted rear ranks, never pulling active front duelists) and duel-preserving column contraction below `eff_min_ranks` with bounded AI-only lateral anchor recentering (excluded on active `March` and anchored `Hold`) and unique live player slot reservation
+- [x] Update `levy_mob` `close_ranks_s` (if enabled) and `company_test.pmr` assertions; add unit tests covering flank wipeout fill, uniform casualty contraction, 51-in-50 thin-line preservation, player slot safety, anchored `Hold` stability, and Save/Resume parity mid-compaction
 
 ### Phase 5: Rome TW–Style Full-Formation Contact Wrap & Clean Withdrawal
 - [ ] Add `any_contact`, per-enemy contact counts, deterministic `wrap_enemy` selection (with hysteresis), and `(wrap_contact_x, wrap_contact_y)` centroid in `company.pmr` Pass 1 while preserving directional `front_contact` for `front_lead` and `in_clash`
