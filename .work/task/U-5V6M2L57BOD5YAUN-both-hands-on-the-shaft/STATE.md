@@ -31,7 +31,7 @@ Out: how the rabble show their side, their middle and far forms, their troop, se
 - It joins the rabble's bodies on their branch, not main: a body no troop wears does not ship.
 
 ## Next
-Joined to s-four-tiers. The owner sees both guards on the next sheet, the old beside the new; their word closes the sixth criterion. gpc21:/scratch/agent1/horse-and-sword/scratch/level-guards holds the solver until then.
+On main since ddc3322. The owner sees both level guards on the next sheet, the old beside the new; their word closes the sixth criterion. gpc21:/scratch/agent1/horse-and-sword/scratch/level-guards holds the solver until then.
 
 ## Evidence
 <!-- Proof against success_criteria: test runs, commits, measurements. -->
@@ -62,6 +62,5 @@ Joined to s-four-tiers. The owner sees both guards on the next sheet, the old be
 - [x] learning: a guard falls in the same tick as the blow that ends it begins, so the two poses add up; a new rig is measured that way (L-X6K4IUBZWW7DFWH5)
 - [x] backlog: a hat goes with the head until a fall lays it flat, as the cape does with the torso (rabble_hat's brim stands on edge), with the review's small findings (B-TYVB74JZPDT6UVLA)
 - [x] learning: judge a guard from the enemy's own camera, behind and above him: a lean of 40 degrees like that of rest passed unnoticed at eye height (L-A7GTHJXKVVCEZZMC)
-- [ ] learning: judge weapons that cross in a line by how often a fight brings it about, not by a posed line: level guards side by side are 0.7 % of a man's time
-- [ ] learning: bound where an upper arm's top may stand when solving a two-handed pose, or the arms leave the shoulders while hands and shaft measure well
-- [ ] backlog: a blow out of a level guard sweeps the shaft up to 13.5 cm through the man on the right; a feint through the high guard pulls the off hand 13.3 cm off
+- [x] learning: judge weapons that cross in a line by how often a fight brings it about, and bound the shoulders when solving a two-handed pose (L-CG2E7UTFEDPNRNNO)
+- [x] backlog: what the level guards still do on the way (noted on B-TYVB74JZPDT6UVLA)

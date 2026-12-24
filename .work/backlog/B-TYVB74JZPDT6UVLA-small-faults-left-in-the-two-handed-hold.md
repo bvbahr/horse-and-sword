@@ -20,3 +20,4 @@ The hold passed its reviews with these left. None shows from the player's camera
 ## Notes
 - The rig is `both_hands` on the branch s-four-tiers (U-UM3NY6QCEVFUO56I); nothing here starts before it reaches main.
 - Two-handed axes and swords (B-P5EL3JZGWL7AFQZQ) need the left hand led too.
+- The rig is on main since ddc3322 (2026-12-24). The high and low guards are level now (86d6f9d), so the figures above for the way through them are out of date: a blow out of a level guard sweeps the shaft up to 13.5 cm through the man on the right for up to 217 ms, a feint through the high guard pulls the off hand 12.7 cm off, and from an overarm blow to the low guard the shaft cuts 5.8 cm into the man's own chest for 170 ms, about once in 2.7 minutes of one man's fight. The player's camera shows none of it.
