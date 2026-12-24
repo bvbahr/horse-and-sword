@@ -132,11 +132,17 @@ struct WorldPoint {
     y: f32,
 }
 
+struct Footprint {
+    half_w: f32,
+    depth:  f32,
+}
+
 struct FlankRoute {
     feasible:  bool,
     start_leg: FlankLeg,
     stage_x:   f32,
     stage_y:   f32,
+    columns:   int,   // 0 keeps current width; > 0 requests narrowed corridor frontage
 }
 
 pub struct Commander {
@@ -163,7 +169,11 @@ pub struct Commander {
     snap_ai_alive:        Array[int],
     snap_power:           Array[f32],
     snap_radius:          Array[f32],
+    snap_body_radius:     Array[f32],
     snap_pace:            Array[f32],
+    prosp_half_w:         Array[f32],
+    line_want_cols:       Array[int],
+    flank_want_cols:      Array[int],
     body_boxes:           Array[geometry::OccupiedBox],
     body_clear_cache:     Array[f32],
     threat_dist_cache:    Array[f32],
@@ -403,7 +413,11 @@ pub fn Commander.make(allocator: *mut mem::Allocator, battle: *content::Content,
         snap_ai_alive        = Array[int].with_len(mut allocator, form_count),
         snap_power           = Array[f32].with_len(mut allocator, form_count),
         snap_radius          = Array[f32].with_len(mut allocator, form_count),
+        snap_body_radius     = Array[f32].with_len(mut allocator, form_count),
         snap_pace            = Array[f32].with_len(mut allocator, form_count),
+        prosp_half_w         = Array[f32].with_len(mut allocator, form_count),
+        line_want_cols       = Array[int].with_len(mut allocator, form_count),
+        flank_want_cols      = Array[int].with_len(mut allocator, form_count),
         body_boxes           = Array[geometry::OccupiedBox].with_len(mut allocator, form_count),
         body_clear_cache     = Array[f32].with_len(mut allocator, form_count * form_count),
         threat_dist_cache    = Array[f32].with_len(mut allocator, form_count * form_count),
@@ -662,10 +676,108 @@ fn convert_to_contact_engage(commander: *mut Commander, w: *world::World, side_i
     clear_progress(&mut commander.plans[form_idx])
 }
 
+// Pure prospective footprint for `alive` soldiers packed into `columns` files of `shape` with unit radius `body_radius`.
+pub fn Footprint.prospective(alive: int, columns: int, shape: *content::Shape, body_radius: f32) -> Footprint {
+    let eff_alive = max(alive, 1)
+    let eff_cols  = clamp(columns, 1, eff_alive)
+    let ranks     = (eff_alive + eff_cols - 1) / eff_cols
+    return Footprint(
+        half_w = 0.5 * f32(eff_cols - 1) * shape.spacing + body_radius,
+        depth  = f32(ranks - 1) * shape.rank_spacing + body_radius,
+    )
+}
+
+fn base_shape_columns(w: *world::World, form_idx: int) -> int {
+    let form  = &w.formations[form_idx]
+    let shape = &w.shapes[form.shape]
+    return min(shape.columns, max(form.member_count, 1))
+}
+
+fn narrow_columns_for(w: *world::World, form_idx: int, exec: *content::AiExecution) -> int {
+    let base = base_shape_columns(w, form_idx)
+    let want = max(1, int(round(f32(base) * exec.flank_column_share)))
+    return world::clamp_columns(w, form_idx, want)
+}
+
+fn restore_columns_for(w: *world::World, form_idx: int) -> int {
+    return world::clamp_columns(w, form_idx, base_shape_columns(w, form_idx))
+}
+
+// Requests restoration to base shape frontage only when this formation is currently narrower than its restored width.
+fn restore_if_narrowed(w: *world::World, form_idx: int) -> int {
+    let base = restore_columns_for(w, form_idx)
+    if w.formations[form_idx].ordered_columns < base or w.formations[form_idx].columns < base {
+        return base
+    }
+    return 0
+}
+
+// Returns the maximum available half-width for `form_idx` bounded by adjacent friendly `Role.Line` peers (`0.0` = uncapped).
+// Splits shared clearance symmetrically between two commandable AI lines so simultaneous widening never overlaps.
+fn line_neighbor_half_w(commander: *Commander, w: *world::World, side_idx: int, form_idx: int, exec: *content::AiExecution) -> f32 {
+    let mut max_hw: f32 = 0.0
+    let my_acr = commander.anchor_across[form_idx]
+    for peer in 0..w.formations.len() {
+        if peer == form_idx or w.formations[peer].side != side_idx or commander.snap_ai_alive[peer] == 0 or commander.roles[peer] != Role.Line {
+            continue
+        }
+        let span   = abs(commander.anchor_across[peer] - my_acr) - exec.line_neighbor_gap_m
+        let fixed  = max(0.0, span - commander.foot_half_w[peer])
+        let room   = if is_commandable(commander, w, peer) then min(fixed, max(0.0, 0.5 * span)) else fixed
+        set max_hw = if max_hw > 0.0 then min(max_hw, room) else room
+    }
+    return max_hw
+}
+
+// Computes desired line-matching columns against a non-mobile opposing formation with hysteresis
+// (`line_match_width_margin`), bounded by `line_match_max_mult`, `clamp_columns`, and available half-width
+// clearance `max_half_w` (`<= 0.0` uncapped). Infantry lines do not thin themselves to match wide cavalry screens.
+fn desired_line_columns(commander: *Commander, w: *world::World, form_idx: int, target_enemy: int, exec: *content::AiExecution, max_half_w: f32) -> int {
+    let form = &w.formations[form_idx]
+    if target_enemy < 0 or commander.snap_alive[target_enemy] == 0 or commander.capabilities[target_enemy] == ai_assess::Capability.Mobile {
+        return restore_if_narrowed(w, form_idx)
+    }
+    let shape          = &w.shapes[form.shape]
+    let spacing        = max(shape.spacing, 0.05)
+    let body_r         = commander.snap_body_radius[form_idx]
+    let cur_cols       = max(form.columns, 1)
+    let cur_ord        = max(form.ordered_columns, 1)
+    let my_w           = f32(max(cur_cols - 1, 0)) * spacing
+    let enemy_box      = &commander.body_boxes[target_enemy]
+    let box_w          = max(0.0, enemy_box.max_across - enemy_box.min_across)
+    let nom_enemy_w = max(0.0, 2.0 * (commander.foot_half_w[target_enemy] - commander.snap_body_radius[target_enemy]))
+    let enemy_w        = max(box_w, nom_enemy_w)
+    let base_cols      = restore_columns_for(w, form_idx)
+    let max_match_cols = world::clamp_columns(w, form_idx, max(base_cols, int(round(f32(base_cols) * exec.line_match_max_mult))))
+    let room_cols      = if max_half_w > 0.0 {
+        let avail_w = max(0.0, 2.0 * (max_half_w - body_r))
+        max(1, int(floor(avail_w / spacing)) + 1)
+    } else {
+        max_match_cols
+    }
+    let cap_cols = min(max_match_cols, max(cur_cols, room_cols))
+
+    if cur_ord < base_cols {
+        let restored = min(base_cols, cap_cols)
+        return if restored > cur_ord then restored else 0
+    }
+    let widen_thresh  = my_w * (1.0 + exec.line_match_width_margin)
+    let narrow_thresh = enemy_w * (1.0 + exec.line_match_width_margin)
+    if enemy_w > widen_thresh and cur_ord < cap_cols {
+        let want = min(cap_cols, world::clamp_columns(w, form_idx, int(round(enemy_w / spacing)) + 1))
+        return if want > cur_ord then want else 0
+    }
+    if cur_ord > base_cols and my_w > narrow_thresh {
+        let want = max(base_cols, world::clamp_columns(w, form_idx, int(round(enemy_w / spacing)) + 1))
+        return if want < cur_ord then want else 0
+    }
+    return 0
+}
+
 // Builds save-safe per-formation alive counts, coherent occupied-body OBBs (`body_boxes` over live AI soldiers,
 // falling back to all live agents for player-only formations so lone surviving avatars remain targetable without
-// stretching coherent frontage across empty space), wheel radii, and symmetric opposing frontage clearances
-// directly from persisted `World` fields.
+// stretching coherent frontage across empty space), wheel radii, dynamic live footprints, and symmetric opposing
+// frontage clearances directly from persisted `World` fields.
 fn build_tactical_snaps(commander: *mut Commander, w: *world::World) {
     let form_count = w.formations.len()
     for form_idx in 0..form_count {
@@ -676,6 +788,7 @@ fn build_tactical_snaps(commander: *mut Commander, w: *world::World) {
         let dir_y        = form.dir_y
         let first_agent  = form.first_agent
         let member_count = form.member_count
+        let live_cols    = max(form.columns, 1)
 
         let snap = {
             let mut target_box     = geometry::OccupiedBox.empty(origin_x, origin_y, dir_x, dir_y)
@@ -690,6 +803,9 @@ fn build_tactical_snaps(commander: *mut Commander, w: *world::World) {
             let mut max_r2: f32    = 1.0
             let mut all_pace: f32  = 0.0
             let mut ai_pace: f32   = 0.0
+            let mut max_rad: f32   = 0.0
+            let mut all_rank       = 0
+            let mut ai_rank        = 0
 
             for agent in first_agent..(first_agent + member_count) {
                 if w.health[agent] <= 0.0 {
@@ -704,11 +820,15 @@ fn build_tactical_snaps(commander: *mut Commander, w: *world::World) {
                 let along      = rel_x * dir_x + rel_y * dir_y
                 let across     = -rel_x * dir_y + rel_y * dir_x
                 let kind_idx   = int(w.kind[agent])
-                let agent_pace = w.units[kind_idx].max_speed
+                let unit       = &w.units[kind_idx]
+                let agent_pace = unit.max_speed
+                let slot_rank  = int(w.slot_index[agent]) / live_cols
 
                 set alive_cnt += 1
                 set power_sum += commander.unit_powers[kind_idx]
                 set all_pace = if alive_cnt == 1 then agent_pace else min(all_pace, agent_pace)
+                set max_rad  = max(max_rad, unit.radius)
+                set all_rank = max(all_rank, slot_rank)
                 set sum_tx += w.x[agent]
                 set sum_ty += w.y[agent]
                 if not target_box.has_body {
@@ -727,6 +847,7 @@ fn build_tactical_snaps(commander: *mut Commander, w: *world::World) {
                 if w.player[agent] < 0 {
                     set ai_cnt += 1
                     set ai_pace = if ai_cnt == 1 then agent_pace else min(ai_pace, agent_pace)
+                    set ai_rank = max(ai_rank, slot_rank)
                     set sum_bx += w.x[agent]
                     set sum_by += w.y[agent]
                     if not body_box.has_body {
@@ -761,17 +882,29 @@ fn build_tactical_snaps(commander: *mut Commander, w: *world::World) {
                 ai_alive = ai_cnt,
                 power    = power_sum,
                 radius   = sqrt(max_r2),
+                body_r   = if alive_cnt > 0 then max_rad else w.units[w.troops[form.troop].first].radius,
+                max_rank = if ai_cnt > 0 then ai_rank else all_rank,
                 pace     = if ai_cnt > 0 then ai_pace else all_pace,
                 body_box = body_box,
             )
         }
 
-        set commander.snap_alive[form_idx]    = snap.alive
-        set commander.snap_ai_alive[form_idx] = snap.ai_alive
-        set commander.snap_power[form_idx]    = snap.power
-        set commander.snap_radius[form_idx]   = snap.radius
-        set commander.snap_pace[form_idx]     = snap.pace
-        set commander.body_boxes[form_idx]    = snap.body_box
+        let shape                                = &w.shapes[form.shape]
+        let eff_alive                            = max(snap.alive, 1)
+        let foot = Footprint.prospective(eff_alive, min(live_cols, eff_alive), shape, snap.body_r)
+        let occ_depth                            = f32(snap.max_rank) * shape.rank_spacing + snap.body_r
+        set commander.snap_alive[form_idx]       = snap.alive
+        set commander.snap_ai_alive[form_idx]    = snap.ai_alive
+        set commander.snap_power[form_idx]       = snap.power
+        set commander.snap_radius[form_idx]      = snap.radius
+        set commander.snap_body_radius[form_idx] = snap.body_r
+        set commander.snap_pace[form_idx]        = snap.pace
+        set commander.body_boxes[form_idx]       = snap.body_box
+        set commander.foot_half_w[form_idx]      = foot.half_w
+        set commander.foot_depth[form_idx]       = max(foot.depth, occ_depth)
+        set commander.prosp_half_w[form_idx]     = foot.half_w
+        set commander.line_want_cols[form_idx]   = 0
+        set commander.flank_want_cols[form_idx]  = 0
     }
 
     // Symmetric opposing frontage clearance cache (`body_clear_cache`) AND directional heading-independent threat
@@ -1264,8 +1397,9 @@ fn flank_reval_inflate(half_w: f32, exec: *content::AiExecution) -> f32 {
     return half_w + max(exec.flank_clear_m - exec.flank_reval_relax_m, 0.0)
 }
 
-// Computes the required corridor lateral coordinate outside all live enemies and non-self allies on `wing`.
-fn flank_corridor_across(commander: *Commander, w: *world::World, cav_idx: int, wing: int, exec: *content::AiExecution) -> f32 {
+// Computes the required corridor lateral coordinate outside all live enemies and non-self allies on `wing`
+// for a cavalry formation with half-width `half_w`.
+fn flank_corridor_across(commander: *Commander, w: *world::World, cav_idx: int, wing: int, half_w: f32, exec: *content::AiExecution) -> f32 {
     let form_count = w.formations.len()
     let mut has_edge        = false
     let mut outer_edge: f32 = 0.0
@@ -1283,7 +1417,7 @@ fn flank_corridor_across(commander: *Commander, w: *world::World, cav_idx: int, 
             set outer_edge = max(outer_edge, edge)
         }
     }
-    let pad = commander.foot_half_w[cav_idx] + exec.flank_clear_m + exec.flank_plan_slack_m
+    let pad = half_w + exec.flank_clear_m + exec.flank_plan_slack_m
     if not has_edge {
         return commander.anchor_across[cav_idx] + f32(wing) * pad
     }
@@ -1323,42 +1457,49 @@ fn friendly_line_rear_along(commander: *Commander, w: *world::World, side_idx: i
 }
 
 // Computes the `PassWing` anchor point for `(cav_idx, target_enemy)` on `corridor_across`, verifying full footprint
-// fit on the field. Falls back from `along_hi + flank_depth_m` to flank-level midpoint only if the target hugs the
-// far boundary.
-fn compute_pass_anchor(commander: *Commander, w: *world::World, frame: *BattleFrame, cav_idx: int, target_enemy: int, corridor_across: f32, exec: *content::AiExecution, flank_depth_m: f32) -> ?WorldPoint {
+// fit on the field for `foot`. Falls back from `along_hi + flank_depth_m` to flank-level midpoint only if the target
+// hugs the far boundary.
+fn compute_pass_anchor(commander: *Commander, w: *world::World, frame: *BattleFrame, target_enemy: int, corridor_across: f32, foot: Footprint, exec: *content::AiExecution, flank_depth_m: f32) -> ?WorldPoint {
     let margin     = edge_margin_eff(w, exec)
-    let half_w     = commander.foot_half_w[cav_idx]
-    let depth      = commander.foot_depth[cav_idx]
     let deep_along = commander.along_hi[target_enemy] + flank_depth_m
     let deep_pt    = frame_to_world(frame, deep_along, corridor_across)
-    if footprint_fits_on_field(w, margin, deep_pt.x, deep_pt.y, frame.fwd_x, frame.fwd_y, half_w, depth) {
+    if footprint_fits_on_field(w, margin, deep_pt.x, deep_pt.y, frame.fwd_x, frame.fwd_y, foot.half_w, foot.depth) {
         return some(deep_pt)
     }
     let flank_along = 0.5 * (commander.along_lo[target_enemy] + commander.along_hi[target_enemy])
     let flank_pt    = frame_to_world(frame, flank_along, corridor_across)
-    if footprint_fits_on_field(w, margin, flank_pt.x, flank_pt.y, frame.fwd_x, frame.fwd_y, half_w, depth) {
+    if footprint_fits_on_field(w, margin, flank_pt.x, flank_pt.y, frame.fwd_x, frame.fwd_y, foot.half_w, foot.depth) {
         return some(flank_pt)
     }
     return none
 }
 
-// Evaluates full footprint-aware corridor feasibility for cavalry `cav_idx` around `wing` against `target_enemy`.
-fn evaluate_flank_route(commander: *Commander, w: *world::World, frame: *BattleFrame, side_idx: int, cav_idx: int, target_enemy: int, wing: int, exec: *content::AiExecution, flank_depth_m: f32) -> FlankRoute {
-    let none_route      = FlankRoute(feasible = false, start_leg = FlankLeg.ClearWing, stage_x = 0.0, stage_y = 0.0)
-    let corridor_across = flank_corridor_across(commander, w, cav_idx, wing, exec)
-    let pass_pt         = compute_pass_anchor(commander, w, frame, cav_idx, target_enemy, corridor_across, exec, flank_depth_m) orelse return none_route
+fn evaluate_flank_route_with_foot(
+    commander:     *Commander,
+    w:             *world::World,
+    frame:         *BattleFrame,
+    side_idx:      int,
+    cav_idx:       int,
+    target_enemy:  int,
+    wing:          int,
+    foot:          Footprint,
+    req_cols:      int,
+    exec:          *content::AiExecution,
+    flank_depth_m: f32,
+) -> FlankRoute {
+    let none_route      = FlankRoute(feasible = false, start_leg = FlankLeg.ClearWing, stage_x = 0.0, stage_y = 0.0, columns = 0)
+    let corridor_across = flank_corridor_across(commander, w, cav_idx, wing, foot.half_w, exec)
+    let pass_pt         = compute_pass_anchor(commander, w, frame, target_enemy, corridor_across, foot, exec, flank_depth_m) orelse return none_route
 
     let start_x = w.formations[cav_idx].x
     let start_y = w.formations[cav_idx].y
     let margin  = edge_margin_eff(w, exec)
-    let half_w  = commander.foot_half_w[cav_idx]
-    let depth   = commander.foot_depth[cav_idx]
-    let inflate = half_w + exec.flank_clear_m
+    let inflate = foot.half_w + exec.flank_clear_m
 
     // If already out on the corridor wing, skip straight to `PassWing` when the direct segment is clear.
     let already_clear = f32(wing) * (commander.anchor_across[cav_idx] - corridor_across) >= -exec.arrive_tol_m
     if already_clear and flank_segment_clear(commander, w, cav_idx, target_enemy, start_x, start_y, pass_pt.x, pass_pt.y, inflate) {
-        return FlankRoute(feasible = true, start_leg = FlankLeg.PassWing, stage_x = pass_pt.x, stage_y = pass_pt.y)
+        return FlankRoute(feasible = true, start_leg = FlankLeg.PassWing, stage_x = pass_pt.x, stage_y = pass_pt.y, columns = req_cols)
     }
 
     // Two-leg corridor: first try lateral clear at current `along`, then fall back behind the friendly line rear.
@@ -1367,8 +1508,8 @@ fn evaluate_flank_route(commander: *Commander, w: *world::World, frame: *BattleF
     let wing_dir_y = f32(wing) * frame.right_y
     for clear_along in [commander.anchor_along[cav_idx], rear_along] {
         let clear_pt  = frame_to_world(frame, clear_along, corridor_across)
-        let fits_wing = footprint_fits_on_field(w, margin, clear_pt.x, clear_pt.y, wing_dir_x, wing_dir_y, half_w, depth)
-        let fits_fwd  = footprint_fits_on_field(w, margin, clear_pt.x, clear_pt.y, frame.fwd_x, frame.fwd_y, half_w, depth)
+        let fits_wing = footprint_fits_on_field(w, margin, clear_pt.x, clear_pt.y, wing_dir_x, wing_dir_y, foot.half_w, foot.depth)
+        let fits_fwd  = footprint_fits_on_field(w, margin, clear_pt.x, clear_pt.y, frame.fwd_x, frame.fwd_y, foot.half_w, foot.depth)
         if not (fits_wing and fits_fwd) {
             continue
         }
@@ -1378,9 +1519,26 @@ fn evaluate_flank_route(commander: *Commander, w: *world::World, frame: *BattleF
         if not flank_segment_clear(commander, w, cav_idx, target_enemy, clear_pt.x, clear_pt.y, pass_pt.x, pass_pt.y, inflate) {
             continue
         }
-        return FlankRoute(feasible = true, start_leg = FlankLeg.ClearWing, stage_x = clear_pt.x, stage_y = clear_pt.y)
+        return FlankRoute(feasible = true, start_leg = FlankLeg.ClearWing, stage_x = clear_pt.x, stage_y = clear_pt.y, columns = req_cols)
     }
     return none_route
+}
+
+// Evaluates full footprint-aware corridor feasibility for cavalry `cav_idx` around `wing` against `target_enemy`:
+// tries the live footprint first, and if blocked, checks a narrowed prospective corridor column count before rejecting.
+fn evaluate_flank_route(commander: *Commander, w: *world::World, frame: *BattleFrame, side_idx: int, cav_idx: int, target_enemy: int, wing: int, exec: *content::AiExecution, flank_depth_m: f32) -> FlankRoute {
+    let live_foot = Footprint(half_w = commander.foot_half_w[cav_idx], depth = commander.foot_depth[cav_idx])
+    let direct    = evaluate_flank_route_with_foot(commander, w, frame, side_idx, cav_idx, target_enemy, wing, live_foot, 0, exec, flank_depth_m)
+    if direct.feasible {
+        return direct
+    }
+    let narrow_cols = narrow_columns_for(w, cav_idx, exec)
+    if narrow_cols < w.formations[cav_idx].columns {
+        let shape       = &w.shapes[w.formations[cav_idx].shape]
+        let narrow_foot = Footprint.prospective(commander.snap_alive[cav_idx], narrow_cols, shape, commander.snap_body_radius[cav_idx])
+        return evaluate_flank_route_with_foot(commander, w, frame, side_idx, cav_idx, target_enemy, wing, narrow_foot, narrow_cols, exec, flank_depth_m)
+    }
+    return direct
 }
 
 // Pure outcome of Phase B3 wheel-aware transit stall detection, shared between Layer 4 corridor assessment
@@ -1410,7 +1568,7 @@ fn evaluate_transit_b3(commander: *Commander, w: *world::World, form_idx: int, e
     if not plan_ref.has_progress {
         return B3TransitCheck(stalled = false, incremented = false, next_stall = 0, refresh_prog = true, clear_prog = false)
     }
-    if head_err > profile.wheel_slow_angle_rad and max_omega > 0.001 {
+    if form.march_mode != world::MarchMode.Lateral and head_err > profile.wheel_slow_angle_rad and max_omega > 0.001 {
         return B3TransitCheck(stalled = false, incremented = false, next_stall = plan_ref.stall_ticks, refresh_prog = true, clear_prog = false)
     }
     let moved          = hypot2(form.x - plan_ref.progress_x, form.y - plan_ref.progress_y)
@@ -1449,6 +1607,7 @@ struct FlankStageEval {
     next_poised:      bool,
     next_stage_ticks: int,
     next_stall:       int,
+    columns:          int,
 }
 
 fn evaluate_flank_stage_b4(
@@ -1470,8 +1629,9 @@ fn evaluate_flank_stage_b4(
     let stall_cap    = max(exec.stall_timeout_ticks, 1)
     let half_w       = commander.foot_half_w[form_idx]
     let depth        = commander.foot_depth[form_idx]
+    let live_foot    = Footprint(half_w = half_w, depth = depth)
     let reval_inf    = flank_reval_inflate(half_w, exec)
-    let corridor_acr = flank_corridor_across(commander, w, form_idx, flank_wing, exec)
+    let corridor_acr = flank_corridor_across(commander, w, form_idx, flank_wing, half_w, exec)
     let fail_stall   = if b3_incremented then b3_next_stall else min(b3_next_stall + exec.decide_ticks, stall_cap)
     let fail_action  = if fail_stall >= exec.stall_timeout_ticks {
         FlankStageAction.ClearStalled
@@ -1483,7 +1643,7 @@ fn evaluate_flank_stage_b4(
         let reached_clear = (plan_ref.has_stage and anchor_dist(w, form_idx, plan_ref.stage_x, plan_ref.stage_y) <= exec.arrive_tol_m) or
             (f32(flank_wing) * (commander.anchor_across[form_idx] - corridor_acr) >= -exec.arrive_tol_m)
         if reached_clear {
-            let pass_opt = compute_pass_anchor(commander, w, frame, form_idx, flank_target, corridor_acr, exec, intent.flank_depth_m)
+            let pass_opt = compute_pass_anchor(commander, w, frame, flank_target, corridor_acr, live_foot, exec, intent.flank_depth_m)
             if let pass_pt = pass_opt and flank_segment_clear(commander, w, form_idx, flank_target, form.x, form.y, pass_pt.x, pass_pt.y, reval_inf) {
                 return FlankStageEval(
                     action           = FlankStageAction.AdvancePass,
@@ -1493,6 +1653,7 @@ fn evaluate_flank_stage_b4(
                     next_poised      = false,
                     next_stage_ticks = 0,
                     next_stall       = 0,
+                    columns          = 0,
                 )
             }
             return FlankStageEval(
@@ -1503,6 +1664,7 @@ fn evaluate_flank_stage_b4(
                 next_poised      = false,
                 next_stage_ticks = 0,
                 next_stall       = fail_stall,
+                columns          = 0,
             )
         }
         let wing_dir_x = f32(flank_wing) * frame.right_x
@@ -1519,6 +1681,7 @@ fn evaluate_flank_stage_b4(
                 next_poised      = false,
                 next_stage_ticks = 0,
                 next_stall       = b3_next_stall,
+                columns          = 0,
             )
         }
         let fresh = evaluate_flank_route(commander, w, frame, side_idx, form_idx, flank_target, flank_wing, exec, intent.flank_depth_m)
@@ -1531,6 +1694,7 @@ fn evaluate_flank_stage_b4(
                 next_poised      = false,
                 next_stage_ticks = 0,
                 next_stall       = b3_next_stall,
+                columns          = fresh.columns,
             )
         }
         return FlankStageEval(
@@ -1541,6 +1705,7 @@ fn evaluate_flank_stage_b4(
             next_poised      = false,
             next_stage_ticks = 0,
             next_stall       = fail_stall,
+            columns          = 0,
         )
     }
 
@@ -1578,6 +1743,7 @@ fn evaluate_flank_stage_b4(
                 next_poised      = false,
                 next_stage_ticks = 0,
                 next_stall       = 0,
+                columns          = 0,
             )
         }
         let held_pt = if arrived {
@@ -1593,6 +1759,7 @@ fn evaluate_flank_stage_b4(
             next_poised      = true,
             next_stage_ticks = next_wait,
             next_stall       = 0,
+            columns          = 0,
         )
     }
 
@@ -1608,9 +1775,10 @@ fn evaluate_flank_stage_b4(
             next_poised      = false,
             next_stage_ticks = 0,
             next_stall       = b3_next_stall,
+            columns          = 0,
         )
     }
-    let pass_opt = compute_pass_anchor(commander, w, frame, form_idx, flank_target, corridor_acr, exec, intent.flank_depth_m)
+    let pass_opt = compute_pass_anchor(commander, w, frame, flank_target, corridor_acr, live_foot, exec, intent.flank_depth_m)
     if let pass_pt = pass_opt and flank_segment_clear(commander, w, form_idx, flank_target, form.x, form.y, pass_pt.x, pass_pt.y, reval_inf) {
         return FlankStageEval(
             action           = FlankStageAction.RerouteStage,
@@ -1620,6 +1788,7 @@ fn evaluate_flank_stage_b4(
             next_poised      = false,
             next_stage_ticks = 0,
             next_stall       = b3_next_stall,
+            columns          = 0,
         )
     }
     return FlankStageEval(
@@ -1630,6 +1799,7 @@ fn evaluate_flank_stage_b4(
         next_poised      = false,
         next_stage_ticks = 0,
         next_stall       = fail_stall,
+        columns          = 0,
     )
 }
 
@@ -1699,7 +1869,7 @@ fn compute_screen_order(commander: *mut Commander, w: *world::World, frame: *Bat
         set commander.plans[form_idx].leg = FlankLeg.ClearWing
         clear_stage(&mut commander.plans[form_idx])
         set commander.has_desired[form_idx]    = true
-        set commander.desired_aims[form_idx]   = orders::Aim.Engage(target = target_enemy)
+        set commander.desired_aims[form_idx]   = orders::Aim.Engage(target = target_enemy, columns = restore_if_narrowed(w, form_idx))
         set commander.hold_on_arrive[form_idx] = false
         return
     }
@@ -1729,52 +1899,64 @@ fn compute_screen_order(commander: *mut Commander, w: *world::World, frame: *Bat
         let mut point    = raw_pt
         let mut is_pass  = false
         let mut next_leg = FlankLeg.ClearWing
+        let mut req_cols = 0
         if ally_coherent and wing_ally != form_idx and wing != 0 {
-            let half_w        = commander.foot_half_w[form_idx]
-            let depth         = commander.foot_depth[form_idx]
-            let bypass_pad    = half_w * exec.screen_bypass_width_share
-            let raw_clear     = geometry::point_box_distance(raw_pt.x, raw_pt.y, ally_box)
-            let seg_pad       = min(bypass_pad, max(raw_clear - 0.25, 0.0))
-            let ally_edge     = if wing < 0 then commander.across_lo[wing_ally] else commander.across_hi[wing_ally]
-            let cur_along     = commander.anchor_along[form_idx]
-            let cur_across    = commander.anchor_across[form_idx]
-            let cur_outside   = f32(wing) * (cur_across - ally_edge)
-            let ally_along_lo = commander.along_lo[wing_ally]
-            let ally_along_hi = commander.along_hi[wing_ally]
-            let raw_along     = (raw_pt.x - frame.mid_x) * frame.fwd_x + (raw_pt.y - frame.mid_y) * frame.fwd_y
-            let out_off       = max(half_w + exec.reinforce_gap_m, bypass_pad + exec.arrive_tol_m)
-            let out_across    = ally_edge + f32(wing) * out_off
-            let same_screen   = commander.prev_tasks[form_idx] == Task.ScreenFlank and
-                commander.prev_targets[form_idx] == target_enemy and
-                commander.prev_support[form_idx] == wing_ally and
-                commander.prev_wings[form_idx] == wing
-            let was_cleared = same_screen and commander.prev_legs[form_idx] == FlankLeg.PassWing
-            let stage1_done = if was_cleared {
-                cur_outside >= bypass_pad
-            } else {
-                cur_outside >= out_off - exec.arrive_tol_m
-            }
-            let direct_clear = seg_pad <= 0.0 or geometry::segment_clears_box(form.x, form.y, raw_pt.x, raw_pt.y, ally_box, seg_pad)
-            let wide_clear   = seg_pad <= 0.0 or geometry::segment_clears_box(form.x, form.y, raw_pt.x, raw_pt.y, ally_box, seg_pad + exec.arrive_tol_m)
-            let go_fwd       = raw_along > ally_along_hi
-            let go_rear      = raw_along < ally_along_lo
-            let gate_fwd     = if go_fwd {
-                ally_along_hi + min(exec.reinforce_gap_m, max(raw_along - ally_along_hi - exec.arrive_tol_m, 0.0))
-            } else {
-                ally_along_hi
-            }
-            let gate_rear = if go_rear {
-                ally_along_lo - min(exec.reinforce_gap_m, max(ally_along_lo - raw_along - exec.arrive_tol_m, 0.0))
-            } else {
-                ally_along_lo
-            }
-            let need_fwd    = go_fwd and cur_along < gate_fwd
-            let need_rear   = go_rear and cur_along > gate_rear
-            let need_bypass = (not direct_clear) or (stage1_done and (need_fwd or need_rear) and not wide_clear)
-            if stage1_done or (was_cleared and not need_bypass) {
-                set next_leg = FlankLeg.PassWing
-            }
-            if need_bypass {
+            let narrow_cols = narrow_columns_for(w, form_idx, exec)
+            let tries       = if narrow_cols < form.columns then 2 else 1
+            for attempt in 0..tries {
+                let try_cols = if attempt == 0 then 0 else narrow_cols
+                let foot     = if attempt == 0 {
+                    Footprint(half_w = commander.foot_half_w[form_idx], depth = commander.foot_depth[form_idx])
+                } else {
+                    Footprint.prospective(commander.snap_alive[form_idx], narrow_cols, &w.shapes[form.shape], commander.snap_body_radius[form_idx])
+                }
+                let half_w        = foot.half_w
+                let depth         = foot.depth
+                let bypass_pad    = half_w * exec.screen_bypass_width_share
+                let raw_clear     = geometry::point_box_distance(raw_pt.x, raw_pt.y, ally_box)
+                let seg_pad       = min(bypass_pad, max(raw_clear - 0.25, 0.0))
+                let ally_edge     = if wing < 0 then commander.across_lo[wing_ally] else commander.across_hi[wing_ally]
+                let cur_along     = commander.anchor_along[form_idx]
+                let cur_across    = commander.anchor_across[form_idx]
+                let cur_outside   = f32(wing) * (cur_across - ally_edge)
+                let ally_along_lo = commander.along_lo[wing_ally]
+                let ally_along_hi = commander.along_hi[wing_ally]
+                let raw_along     = (raw_pt.x - frame.mid_x) * frame.fwd_x + (raw_pt.y - frame.mid_y) * frame.fwd_y
+                let out_off       = max(half_w + exec.reinforce_gap_m, bypass_pad + exec.arrive_tol_m)
+                let out_across    = ally_edge + f32(wing) * out_off
+                let same_screen   = commander.prev_tasks[form_idx] == Task.ScreenFlank and
+                    commander.prev_targets[form_idx] == target_enemy and
+                    commander.prev_support[form_idx] == wing_ally and
+                    commander.prev_wings[form_idx] == wing
+                let was_cleared = same_screen and commander.prev_legs[form_idx] == FlankLeg.PassWing
+                let stage1_done = if was_cleared {
+                    cur_outside >= bypass_pad
+                } else {
+                    cur_outside >= out_off - exec.arrive_tol_m
+                }
+                let direct_clear = seg_pad <= 0.0 or geometry::segment_clears_box(form.x, form.y, raw_pt.x, raw_pt.y, ally_box, seg_pad)
+                let wide_clear   = seg_pad <= 0.0 or geometry::segment_clears_box(form.x, form.y, raw_pt.x, raw_pt.y, ally_box, seg_pad + exec.arrive_tol_m)
+                let go_fwd       = raw_along > ally_along_hi
+                let go_rear      = raw_along < ally_along_lo
+                let gate_fwd     = if go_fwd {
+                    ally_along_hi + min(exec.reinforce_gap_m, max(raw_along - ally_along_hi - exec.arrive_tol_m, 0.0))
+                } else {
+                    ally_along_hi
+                }
+                let gate_rear = if go_rear {
+                    ally_along_lo - min(exec.reinforce_gap_m, max(ally_along_lo - raw_along - exec.arrive_tol_m, 0.0))
+                } else {
+                    ally_along_lo
+                }
+                let need_fwd    = go_fwd and cur_along < gate_fwd
+                let need_rear   = go_rear and cur_along > gate_rear
+                let need_bypass = (not direct_clear) or (stage1_done and (need_fwd or need_rear) and not wide_clear)
+                if attempt == 0 and (stage1_done or (was_cleared and not need_bypass)) {
+                    set next_leg = FlankLeg.PassWing
+                }
+                if not need_bypass {
+                    break
+                }
                 let wing_dir_x = f32(wing) * frame.right_x
                 let wing_dir_y = f32(wing) * frame.right_y
                 let pass_dir_x = if go_rear then -frame.fwd_x else frame.fwd_x
@@ -1790,24 +1972,33 @@ fn compute_screen_order(commander: *mut Commander, w: *world::World, frame: *Bat
                 let pass_fits = (not (need_fwd or need_rear)) or footprint_fits_on_field(w, margin, pass_pt.x, pass_pt.y, pass_dir_x, pass_dir_y, half_w, depth)
                 if not stage1_done {
                     if side_fits and pass_fits {
-                        set point   = side_pt
-                        set is_pass = true
+                        set point    = side_pt
+                        set is_pass  = true
+                        set req_cols = try_cols
+                        break
                     }
                 } else if (need_fwd or need_rear) and pass_fits {
-                    set point   = pass_pt
-                    set is_pass = true
+                    set point    = pass_pt
+                    set is_pass  = true
+                    set next_leg = FlankLeg.PassWing
+                    set req_cols = try_cols
+                    break
                 }
             }
         }
-        struct(point = point, is_pass = is_pass, leg = next_leg)
+        struct(point = point, is_pass = is_pass, leg = next_leg, cols = req_cols)
     }
 
+    let face_dx                             = foe_box.body_x - dest.point.x
+    let face_dy                             = foe_box.body_y - dest.point.y
+    let want_face                           = (not dest.is_pass) and (face_dx * face_dx + face_dy * face_dy > 0.01)
+    let face_rad                            = if want_face then trig::arctan2(face_dy, face_dx) else 0.0
     set commander.plans[form_idx].leg       = dest.leg
     set commander.plans[form_idx].has_stage = true
     set commander.plans[form_idx].stage_x   = dest.point.x
     set commander.plans[form_idx].stage_y   = dest.point.y
     set commander.has_desired[form_idx]     = true
-    set commander.desired_aims[form_idx]    = orders::Aim.March(x = dest.point.x, y = dest.point.y)
+    set commander.desired_aims[form_idx]    = orders::Aim.March(x = dest.point.x, y = dest.point.y, columns = dest.cols, has_facing = want_face, facing = face_rad)
     set commander.hold_on_arrive[form_idx]  = not dest.is_pass
 }
 
@@ -1863,14 +2054,14 @@ fn compute_reinforce_order(commander: *mut Commander, w: *world::World, frame: *
     if target_enemy >= 0 and (confirmed or close_enough or arrived or latched_engage) {
         clear_stage(&mut commander.plans[form_idx])
         set commander.has_desired[form_idx]    = true
-        set commander.desired_aims[form_idx]   = orders::Aim.Engage(target = target_enemy)
+        set commander.desired_aims[form_idx]   = orders::Aim.Engage(target = target_enemy, columns = restore_if_narrowed(w, form_idx))
         set commander.hold_on_arrive[form_idx] = false
     } else {
         set commander.plans[form_idx].has_stage = true
         set commander.plans[form_idx].stage_x   = point.x
         set commander.plans[form_idx].stage_y   = point.y
         set commander.has_desired[form_idx]     = true
-        set commander.desired_aims[form_idx]    = orders::Aim.March(x = point.x, y = point.y)
+        set commander.desired_aims[form_idx]    = orders::Aim.march(point.x, point.y)
         set commander.hold_on_arrive[form_idx]  = false
     }
 }
@@ -1921,9 +2112,10 @@ fn sort_threats(indices: *mut Array[int], wings: *mut Array[int], allies: *mut A
     }
 }
 
-// Minimum non-overlapping lateral center separation preserved between adjacent friendly `Role.Line` blocks.
+// Minimum non-overlapping lateral center separation preserved between adjacent friendly `Role.Line` blocks,
+// reading prospective half-widths so widening decisions never overlap neighbors.
 fn line_min_sep(commander: *Commander, left_idx: int, right_idx: int, exec: *content::AiExecution) -> f32 {
-    let ideal_sep = commander.foot_half_w[left_idx] + commander.foot_half_w[right_idx] + exec.line_neighbor_gap_m
+    let ideal_sep = commander.prosp_half_w[left_idx] + commander.prosp_half_w[right_idx] + exec.line_neighbor_gap_m
     let start_sep = max(commander.anchor_across[right_idx] - commander.anchor_across[left_idx], 0.0)
     return min(start_sep, ideal_sep)
 }
@@ -2038,7 +2230,7 @@ fn decide_side(commander: *mut Commander, w: *world::World, side_idx: int, perso
                 is_live_ai     = true,
                 intent         = &intent,
             )
-            set count = mut commander.emit_order(w, count, form_idx, &exec, orders::Aim.Hold, hold_arrive = false, bypass = true)
+            set count = mut commander.emit_order(w, count, form_idx, &exec, orders::Aim.hold(), hold_arrive = false, bypass = true)
         }
         return count
     }
@@ -2628,6 +2820,7 @@ fn decide_side(commander: *mut Commander, w: *world::World, side_idx: int, perso
                     set commander.plans[form_idx].stage_y           = stage_eval.stage_y
                     set commander.plans[form_idx].poised            = false
                     set commander.plans[form_idx].flank_stage_ticks = 0
+                    set commander.flank_want_cols[form_idx]         = stage_eval.columns
                     set commander.bypass_deadband[form_idx]         = true
                 }
                 HoldPoised => {
@@ -2669,6 +2862,8 @@ fn decide_side(commander: *mut Commander, w: *world::World, side_idx: int, perso
     let mut left_flank_count   = 0
     let mut right_flank_count  = 0
 
+    let axis_heading = trig::arctan2(frame.fwd_y, frame.fwd_x)
+
     for form_idx in 0..form_count {
         let form = &w.formations[form_idx]
         if form.side != side_idx or not is_commandable(commander, w, form_idx) {
@@ -2684,7 +2879,7 @@ fn decide_side(commander: *mut Commander, w: *world::World, side_idx: int, perso
             FlankStrike => {
                 set commander.assigned[form_idx]     = true
                 set commander.has_desired[form_idx]  = true
-                set commander.desired_aims[form_idx] = orders::Aim.Engage(target = target)
+                set commander.desired_aims[form_idx] = orders::Aim.Engage(target = target, columns = restore_if_narrowed(w, form_idx))
                 if wing < 0 {
                     set claimed_wing_left = true
                     set left_flank_count += 1
@@ -2697,10 +2892,17 @@ fn decide_side(commander: *mut Commander, w: *world::World, side_idx: int, perso
                 set commander.assigned[form_idx]    = true
                 set commander.has_desired[form_idx] = true
                 if commander.waiting_strike[form_idx] {
-                    set commander.desired_aims[form_idx]   = orders::Aim.Hold
+                    set commander.desired_aims[form_idx] = orders::Aim.Hold(columns = restore_if_narrowed(w, form_idx))
                     set commander.hold_on_arrive[form_idx] = false
                 } else {
-                    set commander.desired_aims[form_idx] = orders::Aim.March(x = commander.plans[form_idx].stage_x, y = commander.plans[form_idx].stage_y)
+                    let is_pass = commander.plans[form_idx].leg == FlankLeg.PassWing
+                    set commander.desired_aims[form_idx] = orders::Aim.March(
+                        x          = commander.plans[form_idx].stage_x,
+                        y          = commander.plans[form_idx].stage_y,
+                        columns    = commander.flank_want_cols[form_idx],
+                        has_facing = is_pass,
+                        facing     = if is_pass then axis_heading else 0.0,
+                    )
                 }
                 if wing < 0 {
                     set claimed_wing_left = true
@@ -2728,7 +2930,7 @@ fn decide_side(commander: *mut Commander, w: *world::World, side_idx: int, perso
                 if engage_sector_stays_assigned(commander, w, side_idx, form_idx, target, &intent, commander.plans[form_idx].hold_ticks, in_contact) {
                     set commander.assigned[form_idx]     = true
                     set commander.has_desired[form_idx]  = true
-                    set commander.desired_aims[form_idx] = orders::Aim.Engage(target = target)
+                    set commander.desired_aims[form_idx] = orders::Aim.Engage(target = target, columns = restore_if_narrowed(w, form_idx))
                 } else {
                     clear_transient_plan(&mut commander.plans[form_idx])
                 }
@@ -3042,7 +3244,7 @@ fn decide_side(commander: *mut Commander, w: *world::World, side_idx: int, perso
                 let alt_wing  = -pref_wing
                 let mut best_wing   = 0
                 let mut best_target = -1
-                let mut best_route  = FlankRoute(feasible = false, start_leg = FlankLeg.ClearWing, stage_x = 0.0, stage_y = 0.0)
+                let mut best_route  = FlankRoute(feasible = false, start_leg = FlankLeg.ClearWing, stage_x = 0.0, stage_y = 0.0, columns = 0)
                 let mut best_uncl   = false
 
                 for cand_wing in [pref_wing, alt_wing] {
@@ -3111,9 +3313,16 @@ fn decide_side(commander: *mut Commander, w: *world::World, side_idx: int, perso
                                     set commander.hold_on_arrive[ret_idx]  = false
                                     set commander.waiting_strike[ret_idx]  = alt_poised
                                     set commander.desired_aims[ret_idx]    = if alt_poised {
-                                        orders::Aim.Hold
+                                        orders::Aim.Hold(columns = restore_if_narrowed(w, ret_idx))
                                     } else {
-                                        orders::Aim.March(x = alt_route.stage_x, y = alt_route.stage_y)
+                                        let is_pass = alt_route.start_leg == FlankLeg.PassWing
+                                        orders::Aim.March(
+                                            x          = alt_route.stage_x,
+                                            y          = alt_route.stage_y,
+                                            columns    = alt_route.columns,
+                                            has_facing = is_pass,
+                                            facing     = if is_pass then axis_heading else 0.0,
+                                        )
                                     }
                                     if opp_wing < 0 {
                                         set claimed_wing_left = true
@@ -3161,9 +3370,16 @@ fn decide_side(commander: *mut Commander, w: *world::World, side_idx: int, perso
                     set commander.assigned[cav_idx]     = true
                     set commander.has_desired[cav_idx]  = true
                     set commander.desired_aims[cav_idx] = if poised_hold {
-                        orders::Aim.Hold
+                        orders::Aim.Hold(columns = restore_if_narrowed(w, cav_idx))
                     } else {
-                        orders::Aim.March(x = best_route.stage_x, y = best_route.stage_y)
+                        let is_pass = best_route.start_leg == FlankLeg.PassWing
+                        orders::Aim.March(
+                            x          = best_route.stage_x,
+                            y          = best_route.stage_y,
+                            columns    = best_route.columns,
+                            has_facing = is_pass,
+                            facing     = if is_pass then axis_heading else 0.0,
+                        )
                     }
                     if best_wing < 0 {
                         set claimed_wing_left = true
@@ -3189,7 +3405,7 @@ fn decide_side(commander: *mut Commander, w: *world::World, side_idx: int, perso
             if empty_target >= 0 {
                 let mut best_ret        = -1
                 let mut best_score: f32 = 0.0
-                let mut best_route      = FlankRoute(feasible = false, start_leg = FlankLeg.ClearWing, stage_x = 0.0, stage_y = 0.0)
+                let mut best_route      = FlankRoute(feasible = false, start_leg = FlankLeg.ClearWing, stage_x = 0.0, stage_y = 0.0, columns = 0)
                 for ret_idx in 0..form_count {
                     if w.formations[ret_idx].side != side_idx or not is_commandable(commander, w, ret_idx) {
                         continue
@@ -3229,9 +3445,16 @@ fn decide_side(commander: *mut Commander, w: *world::World, side_idx: int, perso
                     set commander.hold_on_arrive[best_ret]  = false
                     set commander.waiting_strike[best_ret]  = alt_poised
                     set commander.desired_aims[best_ret]    = if alt_poised {
-                        orders::Aim.Hold
+                        orders::Aim.Hold(columns = restore_if_narrowed(w, best_ret))
                     } else {
-                        orders::Aim.March(x = best_route.stage_x, y = best_route.stage_y)
+                        let is_pass = best_route.start_leg == FlankLeg.PassWing
+                        orders::Aim.March(
+                            x          = best_route.stage_x,
+                            y          = best_route.stage_y,
+                            columns    = best_route.columns,
+                            has_facing = is_pass,
+                            facing     = if is_pass then axis_heading else 0.0,
+                        )
                     }
                     if empty_wing < 0 {
                         set claimed_wing_left = true
@@ -3393,6 +3616,37 @@ fn decide_side(commander: *mut Commander, w: *world::World, side_idx: int, perso
             set commander.line_goal_across[slot] = commander.anchor_across[form_idx] + lat_delta
         }
 
+        // Compute prospective line-matching widths bounded by neighbor clearance BEFORE lane spacing so
+        // `line_min_sep` accounts for the prospective width of every advancing line block.
+        for slot in 0..line_count {
+            let form_idx = commander.line_indices[slot]
+            if not commander.line_is_adv[form_idx] {
+                continue
+            }
+            let target_idx = commander.paired_enemy[form_idx]
+            let mut max_hw: f32 = 0.0
+            if slot > 0 {
+                let left_idx = commander.line_indices[slot - 1]
+                let span_l   = (commander.anchor_across[form_idx] - commander.anchor_across[left_idx]) - exec.line_neighbor_gap_m
+                let fixed_l  = max(0.0, span_l - commander.prosp_half_w[left_idx])
+                let room_l   = if commander.line_is_adv[left_idx] then min(fixed_l, max(0.0, 0.5 * span_l)) else fixed_l
+                set max_hw   = room_l
+            }
+            if slot + 1 < line_count {
+                let right_idx = commander.line_indices[slot + 1]
+                let span_r    = (commander.anchor_across[right_idx] - commander.anchor_across[form_idx]) - exec.line_neighbor_gap_m
+                let fixed_r   = max(0.0, span_r - commander.foot_half_w[right_idx])
+                let room_r = if commander.line_is_adv[right_idx] then min(fixed_r, max(0.0, 0.5 * span_r)) else fixed_r
+                set max_hw    = if max_hw > 0.0 then min(max_hw, room_r) else room_r
+            }
+            let want_cols = desired_line_columns(commander, w, form_idx, target_idx, &exec, max_hw)
+            set commander.line_want_cols[form_idx] = want_cols
+            if want_cols > 0 {
+                let foot = Footprint.prospective(commander.snap_alive[form_idx], want_cols, &w.shapes[w.formations[form_idx].shape], commander.snap_body_radius[form_idx])
+                set commander.prosp_half_w[form_idx] = foot.half_w
+            }
+        }
+
         // Enforce non-overlapping lateral lane spacing across every contiguous run of advancing blocks and against
         // fixed friendly `Role.Line` neighbours (player-held, engaged, or stalled) on either side.
         let mut scan_slot = 0
@@ -3488,12 +3742,12 @@ fn decide_side(commander: *mut Commander, w: *world::World, side_idx: int, perso
                 set commander.plans[form_idx].stage_x   = point.x
                 set commander.plans[form_idx].stage_y   = point.y
                 set commander.has_desired[form_idx]     = true
-                set commander.desired_aims[form_idx]    = orders::Aim.March(x = point.x, y = point.y)
+                set commander.desired_aims[form_idx]    = orders::Aim.March(x = point.x, y = point.y, columns = 0, has_facing = true, facing = axis_heading)
                 set commander.hold_on_arrive[form_idx]  = true
             } else {
                 clear_stage(&mut commander.plans[form_idx])
                 set commander.has_desired[form_idx]  = true
-                set commander.desired_aims[form_idx] = orders::Aim.Hold
+                set commander.desired_aims[form_idx] = orders::Aim.hold()
             }
             set commander.assigned[form_idx] = true
             continue
@@ -3536,12 +3790,20 @@ fn decide_side(commander: *mut Commander, w: *world::World, side_idx: int, perso
             clear_stage(&mut commander.plans[form_idx])
             set commander.assigned[form_idx]     = true
             set commander.has_desired[form_idx]  = true
-            set commander.desired_aims[form_idx] = orders::Aim.Engage(target = engage_target)
+            set commander.desired_aims[form_idx] = orders::Aim.Engage(target = engage_target, columns = restore_if_narrowed(w, form_idx))
             continue
         }
 
-        // Non-advancing formations hold their ground (including guarding WingCavalry).
+        // Non-advancing formations hold their ground (including guarding WingCavalry), matching opposing frontage
+        // when room against adjacent friendly line peers allows.
         if not intent.advancing {
+            let hold_cols = if commander.roles[form_idx] == Role.Line {
+                let max_hw = line_neighbor_half_w(commander, w, side_idx, form_idx, &exec)
+                let foe    = commander.threat_nearest_enemy[form_idx]
+                desired_line_columns(commander, w, form_idx, foe, &exec, max_hw)
+            } else {
+                restore_if_narrowed(w, form_idx)
+            }
             set commander.plans[form_idx].task         = Task.HoldLine
             set commander.plans[form_idx].leg          = FlankLeg.ClearWing
             set commander.plans[form_idx].target_enemy = -1
@@ -3550,7 +3812,7 @@ fn decide_side(commander: *mut Commander, w: *world::World, side_idx: int, perso
             clear_stage(&mut commander.plans[form_idx])
             set commander.assigned[form_idx]     = true
             set commander.has_desired[form_idx]  = true
-            set commander.desired_aims[form_idx] = orders::Aim.Hold
+            set commander.desired_aims[form_idx] = orders::Aim.Hold(columns = hold_cols)
             continue
         }
 
@@ -3578,7 +3840,7 @@ fn decide_side(commander: *mut Commander, w: *world::World, side_idx: int, perso
                     clear_progress(&mut commander.plans[form_idx])
                     set commander.assigned[form_idx]     = true
                     set commander.has_desired[form_idx]  = true
-                    set commander.desired_aims[form_idx] = orders::Aim.Hold
+                    set commander.desired_aims[form_idx] = orders::Aim.Hold(columns = commander.line_want_cols[form_idx])
                     continue
                 }
             }
@@ -3604,7 +3866,7 @@ fn decide_side(commander: *mut Commander, w: *world::World, side_idx: int, perso
                 clear_stage(&mut commander.plans[form_idx])
                 set commander.assigned[form_idx]     = true
                 set commander.has_desired[form_idx]  = true
-                set commander.desired_aims[form_idx] = orders::Aim.Engage(target = paired)
+                set commander.desired_aims[form_idx] = orders::Aim.Engage(target = paired, columns = commander.line_want_cols[form_idx])
             } else {
                 set commander.plans[form_idx].task         = Task.AdvanceLine
                 set commander.plans[form_idx].leg          = FlankLeg.ClearWing
@@ -3627,7 +3889,13 @@ fn decide_side(commander: *mut Commander, w: *world::World, side_idx: int, perso
                 }
                 set commander.assigned[form_idx]     = true
                 set commander.has_desired[form_idx]  = true
-                set commander.desired_aims[form_idx] = orders::Aim.March(x = point.x, y = point.y)
+                set commander.desired_aims[form_idx] = orders::Aim.March(
+                    x          = point.x,
+                    y          = point.y,
+                    columns    = commander.line_want_cols[form_idx],
+                    has_facing = true,
+                    facing     = axis_heading,
+                )
             }
             continue
         }
@@ -3652,9 +3920,15 @@ fn decide_side(commander: *mut Commander, w: *world::World, side_idx: int, perso
                 set commander.plans[form_idx].stall_ticks  = commander.prev_stall_ticks[form_idx]
                 set commander.keep_stall_state[form_idx]   = true
             }
+            let eng_cols = if commander.roles[form_idx] == Role.Line and not confirmed {
+                let max_hw = line_neighbor_half_w(commander, w, side_idx, form_idx, &exec)
+                desired_line_columns(commander, w, form_idx, fallback_foe, &exec, max_hw)
+            } else {
+                restore_if_narrowed(w, form_idx)
+            }
             set commander.assigned[form_idx]     = true
             set commander.has_desired[form_idx]  = true
-            set commander.desired_aims[form_idx] = orders::Aim.Engage(target = fallback_foe)
+            set commander.desired_aims[form_idx] = orders::Aim.Engage(target = fallback_foe, columns = eng_cols)
         }
     }
 
@@ -3687,22 +3961,40 @@ fn decide_side(commander: *mut Commander, w: *world::World, side_idx: int, perso
     return count
 }
 
+fn width_matches(w: *world::World, form_idx: int, req_cols: int) -> bool {
+    if req_cols <= 0 {
+        return true
+    }
+    let want = world::clamp_columns(w, form_idx, req_cols)
+    return w.formations[form_idx].ordered_columns == want and w.formations[form_idx].columns == want
+}
+
+fn facing_matches(form: *world::Formation, has_facing: bool, facing: f32) -> bool {
+    if form.has_target_facing != has_facing {
+        return false
+    }
+    if not has_facing {
+        return true
+    }
+    return abs(math32::wrap_angle(form.target_facing - facing)) <= 0.05
+}
+
 // Emits at most one order for `form_idx` into `commander.decided[count]`, applying anchor-coordinate arrival
-// handoff (`March -> Hold`) and `waypoint_reissue_m` deduplication with M3 bypass rules.
+// handoff (`March -> Hold`) and full-state (`aim`, `columns`, `has_facing`, `facing`) deduplication with M3 bypass rules.
 fn emit_order(commander: *mut Commander, w: *world::World, count: int, form_idx: int, exec: *content::AiExecution, raw_aim: orders::Aim, hold_arrive: bool, bypass: bool) -> int {
     let form   = &w.formations[form_idx]
     let margin = edge_margin_eff(w, exec)
 
     if raw_aim as orders::Aim.{
         Hold => {
-            if form.held {
+            if form.held and width_matches(w, form_idx, raw_aim.columns) {
                 return count
             }
-            set commander.decided[count] = orders::Order(formation = form_idx, aim = orders::Aim.Hold)
+            set commander.decided[count] = orders::Order(formation = form_idx, aim = raw_aim)
             return count + 1
         }
         Engage => {
-            if not form.held and not form.ordered and form.assigned_enemy == raw_aim.target {
+            if not form.held and not form.ordered and form.assigned_enemy == raw_aim.target and width_matches(w, form_idx, raw_aim.columns) {
                 return count
             }
             set commander.decided[count] = orders::Order(formation = form_idx, aim = raw_aim)
@@ -3713,21 +4005,38 @@ fn emit_order(commander: *mut Commander, w: *world::World, count: int, form_idx:
             let anchor_to_want = anchor_dist(w, form_idx, point.x, point.y)
             if hold_arrive and anchor_to_want <= exec.arrive_tol_m {
                 clear_stage(&mut commander.plans[form_idx])
-                if form.held {
+                if form.held and width_matches(w, form_idx, raw_aim.columns) {
                     return count
                 }
-                set commander.decided[count] = orders::Order(formation = form_idx, aim = orders::Aim.Hold)
+                set commander.decided[count] = orders::Order(formation = form_idx, aim = orders::Aim.Hold(columns = raw_aim.columns))
                 return count + 1
             }
             if form.ordered and not bypass {
                 let old_to_new          = hypot2(form.goal_x - point.x, form.goal_y - point.y)
                 let already_arrived_old = anchor_dist(w, form_idx, form.goal_x, form.goal_y) <= w.tuning.arrival_distance
                 let old_on_field        = orders::on_field(form.goal_x, form.goal_y, w.width, w.height)
-                if old_on_field and old_to_new < exec.waypoint_reissue_m and not (already_arrived_old and anchor_to_want > w.tuning.arrival_distance) {
+                if old_on_field and
+                    old_to_new < exec.waypoint_reissue_m and
+                    not (already_arrived_old and anchor_to_want > w.tuning.arrival_distance) and
+                    width_matches(w, form_idx, raw_aim.columns) and
+                    facing_matches(form, raw_aim.has_facing, raw_aim.facing) {
                     return count
                 }
             }
-            set commander.decided[count] = orders::Order(formation = form_idx, aim = orders::Aim.March(x = point.x, y = point.y))
+            set commander.decided[count] = orders::Order(
+                formation = form_idx,
+                aim       = orders::Aim.March(
+                    x          = point.x,
+                    y          = point.y,
+                    columns    = raw_aim.columns,
+                    has_facing = raw_aim.has_facing,
+                    facing     = raw_aim.facing,
+                ),
+            )
+            return count + 1
+        }
+        Reshape => {
+            set commander.decided[count] = orders::Order(formation = form_idx, aim = raw_aim)
             return count + 1
         }
     }

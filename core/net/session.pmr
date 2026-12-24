@@ -1,8 +1,12 @@
 // What the host and a replica of the battle do the same in both models: who sits where, whose orders count, and how a
 // tick is run on a machine that does it single-threaded.
+import "std/math"
+import "std/math32"
 import "../battle/ai"
+import "../battle/melee"
 import "../battle/orders"
 import "../battle/sim"
+import "../battle/trig"
 import "../battle/world"
 import "./content"
 import "./uplink"
@@ -52,7 +56,7 @@ pub fn may_order(w: *world::World, player: int, order: orders::Order) -> bool {
 pub fn hold_commanded(w: *mut world::World) {
     for index in 0..w.formations.len() {
         if w.formations[index].seat >= 0 {
-            orders::apply(mut w, orders::Order(formation = index, aim = orders::Aim.Hold))
+            orders::apply(mut w, orders::Order(formation = index, aim = orders::Aim.hold()))
         }
     }
 }
@@ -76,45 +80,127 @@ pub fn standing(w: *world::World) -> [2]int {
     return out
 }
 
-// The order as the sim takes it: places that went over the wire as steps are metres again. None for a kind of
-// order there is not, or an engage with a nonzero y_steps or out-of-range encoding.
+// The order as the sim takes it: places that went over the wire as steps are metres again. Fails closed (`none`) on
+// unknown order kinds, nonzero reserved flags, out-of-range facing or reshape ops, or nonzero extension fields on
+// non-`FormMarch` kinds.
 pub fn decode_order(order: uplink::Order, steps_per_m: int) -> ?orders::Order {
     if order.kind < 0 or order.kind >= #enum_count(uplink::OrderKind) {
         return none
     }
     let kind = uplink::OrderKind(order.kind)
-    let aim  = if kind == {
-        uplink::OrderKind.March  => orders::Aim.March(x = wire::from_steps(order.x_steps, steps_per_m), y = wire::from_steps(order.y_steps, steps_per_m))
-        uplink::OrderKind.Hold   => orders::Aim.Hold
+    if kind != uplink::OrderKind.FormMarch and (order.columns != 0 or order.flags != 0 or order.facing != 0) {
+        return none
+    }
+    let aim = if kind == {
+        uplink::OrderKind.March  => orders::Aim.march(wire::from_steps(order.x_steps, steps_per_m), wire::from_steps(order.y_steps, steps_per_m))
+        uplink::OrderKind.Hold   => orders::Aim.hold()
         uplink::OrderKind.Engage => {
             if order.y_steps != 0 or order.x_steps < 0 or order.x_steps > 65535 {
                 return none
             }
             let target = if order.x_steps == 0 then orders::ANY_ENEMY else order.x_steps - 1
-            orders::Aim.Engage(target = target)
+            orders::Aim.engage(target)
+        }
+        uplink::OrderKind.FormMarch => {
+            if order.columns < 0 or order.columns > 65535 or (order.flags & ~uplink::FLAG_HAS_FACING) != 0 {
+                return none
+            }
+            let has_facing = (order.flags & uplink::FLAG_HAS_FACING) != 0
+            if not has_facing and order.facing != 0 {
+                return none
+            }
+            if has_facing and (order.facing < 0 or order.facing >= melee::FACE_STEPS) {
+                return none
+            }
+            let facing_rad = if has_facing {
+                math32::wrap_angle(trig::arctan2(melee::face_y(order.facing), melee::face_x(order.facing)))
+            } else {
+                0.0
+            }
+            orders::Aim.March(
+                x          = wire::from_steps(order.x_steps, steps_per_m),
+                y          = wire::from_steps(order.y_steps, steps_per_m),
+                columns    = order.columns,
+                has_facing = has_facing,
+                facing     = facing_rad,
+            )
+        }
+        uplink::OrderKind.Reshape => {
+            if order.y_steps != 0 {
+                return none
+            }
+            if order.x_steps == uplink::RESHAPE_WIDEN {
+                orders::Aim.Reshape(delta = 1)
+            } else if order.x_steps == uplink::RESHAPE_NARROW {
+                orders::Aim.Reshape(delta = -1)
+            } else {
+                return none
+            }
         }
     }
     return orders::Order(formation = order.formation, aim = aim)
 }
 
-// The order as it travels, numbered `id`: places in steps, as the host and every replica decode them. A march to a
-// place that 16 bits of steps cannot say is none: clamped, it could land on the field's edge and be taken as an order
-// that was never given. An engage packs `ANY_ENEMY` as `x_steps = 0` and target `0..65534` as `target + 1` with
-// `y_steps = 0`, using zero extra bytes on the wire.
+// The order as it travels, numbered `id`: places in steps, as the host and every replica decode them. A plain march
+// (`columns == 0 && !has_facing`) stays 8 bytes (`OrderKind.March`); a march with width or facing uses the 12-byte
+// `OrderKind.FormMarch`. `Reshape` packs widen/narrow into 8 bytes (`x_steps = 1|2`, `y_steps = 0`). Out-of-range
+// fields or unsupported wire reshapes on `Hold`/`Engage` return `none`.
 pub fn encode_order(order: orders::Order, id: int, steps_per_m: int) -> ?uplink::Order {
     let aim = order.aim
     return if aim as orders::Aim.{
         March => {
             let x_steps = wire::to_u16_steps(aim.x, steps_per_m) orelse return none
             let y_steps = wire::to_u16_steps(aim.y, steps_per_m) orelse return none
-            some(uplink::Order(id = id, formation = order.formation, kind = int(uplink::OrderKind.March), x_steps = x_steps, y_steps = y_steps))
+            if aim.columns < 0 or aim.columns > 65535 or not math::is_finite(f64(aim.facing)) {
+                return none
+            }
+            if not aim.has_facing and aim.facing != 0.0 {
+                return none
+            }
+            if aim.columns == 0 and not aim.has_facing {
+                some(uplink::Order.simple(id, order.formation, int(uplink::OrderKind.March), x_steps, y_steps))
+            } else {
+                let flags  = if aim.has_facing then uplink::FLAG_HAS_FACING else 0
+                let facing = if aim.has_facing {
+                    melee::face_of(trig::cosine(aim.facing), trig::sine(aim.facing))
+                } else {
+                    0
+                }
+                some(uplink::Order(
+                    id        = id,
+                    formation = order.formation,
+                    kind      = int(uplink::OrderKind.FormMarch),
+                    x_steps   = x_steps,
+                    y_steps   = y_steps,
+                    columns   = aim.columns,
+                    flags     = flags,
+                    facing    = facing,
+                ))
+            }
         }
-        Hold   => some(uplink::Order(id = id, formation = order.formation, kind = int(uplink::OrderKind.Hold), x_steps = 0, y_steps = 0))
+        Hold => {
+            if aim.columns != 0 {
+                return none
+            }
+            some(uplink::Order.simple(id, order.formation, int(uplink::OrderKind.Hold), 0, 0))
+        }
         Engage => {
+            if aim.columns != 0 {
+                return none
+            }
             if aim.target == orders::ANY_ENEMY {
-                some(uplink::Order(id = id, formation = order.formation, kind = int(uplink::OrderKind.Engage), x_steps = 0, y_steps = 0))
+                some(uplink::Order.simple(id, order.formation, int(uplink::OrderKind.Engage), 0, 0))
             } else if aim.target >= 0 and aim.target <= 65534 {
-                some(uplink::Order(id = id, formation = order.formation, kind = int(uplink::OrderKind.Engage), x_steps = aim.target + 1, y_steps = 0))
+                some(uplink::Order.simple(id, order.formation, int(uplink::OrderKind.Engage), aim.target + 1, 0))
+            } else {
+                none
+            }
+        }
+        Reshape => {
+            if aim.delta == 1 {
+                some(uplink::Order.simple(id, order.formation, int(uplink::OrderKind.Reshape), uplink::RESHAPE_WIDEN, 0))
+            } else if aim.delta == -1 {
+                some(uplink::Order.simple(id, order.formation, int(uplink::OrderKind.Reshape), uplink::RESHAPE_NARROW, 0))
             } else {
                 none
             }
