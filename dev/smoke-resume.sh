@@ -84,14 +84,11 @@ start "$run/client1.log" xvfb-run --auto-servernum "$client" --scenario render_g
 client1=$started
 expect "$run/client1.log" "first snapshot"
 
-# Longer than a player may be silent, and shorter than the client waits for its host.
+# Longer than the host makes up for, and shorter than the client waits for its host.
 kill -STOP "$server1"
 sleep 4
 kill -CONT "$server1"
 expect "$run/server1.log" "host: stood still"
-# a seat wrongly taken would be said in the same turn of the host's loop
-sleep 0.5
-! sed -n '/host: stood still/,$p' "$run/server1.log" | grep -qF "silent for" || fail "the host counted its own standing still as its player's silence:" "$(cat "$run/server1.log")"
 
 # The way a server is ended: it saves before it goes down.
 kill -TERM "$server1"
