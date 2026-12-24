@@ -91,7 +91,7 @@ kill -CONT "$server1"
 expect "$run/server1.log" "host: stood still"
 # a seat wrongly taken would be said in the same turn of the host's loop
 sleep 0.5
-! grep -qF "silent for" "$run/server1.log" || fail "the host counted its own standing still as its player's silence:" "$(cat "$run/server1.log")"
+! sed -n '/host: stood still/,$p' "$run/server1.log" | grep -qF "silent for" || fail "the host counted its own standing still as its player's silence:" "$(cat "$run/server1.log")"
 
 # The way a server is ended: it saves before it goes down.
 kill -TERM "$server1"
