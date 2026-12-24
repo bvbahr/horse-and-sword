@@ -14,3 +14,4 @@ From the camera behind the avatar the player's own figure hides a foe's low blow
 ## Notes
 Seen in the elbows study (U-EOQTUGW5SDVVYXGT; facing-sword-times.webp in drive-calls/2026-12-22e-elbows on the shelf). Ways: a camera over the shoulder, one a little higher, or a mark for a low blow. First person does not have the fault.
 With four ways (s-four-aims) it matters more: from behind, a stab, an underarm blow and a low guard are all hidden, and a blow or a guard is told only by what stands above or beside the avatar's helmet. drive-calls/2026-12-23a-four-ways-playtest asks the owner about it (its question "read").
+- From straight in front, without the follow camera, a low thrust drawn back is all but unseen too: the spear points at the viewer and shows as a stub by the hip, for a levy with a shield as for a standard bearer (gpc21:/scratch/agent1/horse-and-sword/scratch/bearers-review/pics/front-spear-blows-drawn.png).
