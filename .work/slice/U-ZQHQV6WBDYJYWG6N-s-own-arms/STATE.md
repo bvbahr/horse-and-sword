@@ -33,10 +33,11 @@ Out: new blows, guards or bodies; third person; a field of view the player sets.
 Promoted from backlog: B-WCFVO3F2RVRYJ6GW First-person melee needs its telegraph in view, with B-37GUJ4FRR6N7AC5J First person sees from the avatar's body, mounted too
 
 ## Next
-A design with a prototype on the branch own-arms, built on dropped-blow; then the owner's word on its pictures if more than one way holds up.
+The design (DESIGN.md) has a playable prototype on the branch own-arms at 8febef3. In order: clips and a sheet for the owner (drive-calls/2026-12-24d-own-arms); after their word, bring in main once a-dropped-blow-settles is merged (the same loop in client/pose.pmr#pose), write the three tests DESIGN.md names, take the frame gate on a quiet host, then an independent review.
 
 ## Evidence
 <!-- Proof against success_criteria: test runs, commits, measurements. -->
+- 2026-12-24, prototype at 8febef3: with a true eye four poses show nothing; carried 0.5 m ahead every draw-back and guard of all five rigs shows at a level look, the two most alike of a rig differing in 7 to 10 % of the view (0 to 2.3 % with a true eye). 37 third-person pictures of 5 repeatable scenes do not differ in a pixel. mise run check, smoke, net:hash and save:resume pass. The frame's cost is not settled: 8 pairs on a loaded host tell only that no large rise is there.
 
 ## Harvest
 <!-- Candidates found along the way. Finalize promotes or drops every unchecked item:
@@ -45,3 +46,8 @@ A design with a prototype on the branch own-arms, built on dropped-blow; then th
      - [ ] backlog: …    → record backlog
      - [ ] process: …    → retrospective (change the process, or drop it)
 -->
+- [ ] decision: the own arms are everyone's poses carried ahead of a true, steady eye; no poses for first person alone
+- [ ] learning: cloth and mail patterns go by a block's true size, so to draw blocks as nearer scale the view and not the blocks
+- [ ] backlog: a player in first person is not told what their blow did, since the marks that tell it hang over the avatar's head
+- [ ] backlog: a standing horse turns about in one step when a foe pushes it back, since above 0.3 m/s it faces the way it moves
+- [ ] backlog: a player can walk on until the eye is inside a foe's head
