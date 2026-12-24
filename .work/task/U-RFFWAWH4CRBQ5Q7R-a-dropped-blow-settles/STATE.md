@@ -47,10 +47,13 @@ Left over from s-four-aims' bodies (2026-12-23), all of it seen only on screen a
 - The measuring scripts were the review's; what they posed is client/pose.pmr#pose, frame by frame at 60 a second.
 
 ## Next
-A coder works on the branch dropped-blow; the lead looks at the clips, and an independent review follows.
+One fix round by the coder on dropped-blow, then one look at the fixes only. Then the owner's word on what the criteria leave open: 0.65 s to come to rest, a spear that comes down faster than it stabs, and the cost if it stays above 2 %.
 
 ## Evidence
 <!-- Proof against success_criteria: test runs, commits, measurements. -->
+- 2026-12-24, 37479fb against c729383, render-gate-crush on rob1.lan, two runs each, same frames: posing 8.29 ms against 7.95 at the median, +4.2 %, runs of one build 0.10 ms apart. The 2 % criterion is not met. The frame's processor time is 11.75 ms against 11.53, p99 17.16 against 16.69, within the limits of 16.67 and 33.3.
+- 2026-12-24: a dropped blow, a start from idle and a stop move the tip no farther than the strike does, for every weapon standing. A recovery still does (1.0 to 1.63 times), by the content's recover_ms and not by a hop; the first frame of a blow let go does for lance (1.04) and both hands (1.13), which have less time to land in. Landing ticks, net:hash and 42 still pictures are as before.
+- 2026-12-24, independent review of 37479fb: the blend is sound, no hop is left in 11 sequences over 60 pairs of kind and blow. To mend: the start of every blow showed 50 to 80 ms later, a blow first seen landed was drawn idling, and the test's bound was too wide. With the true bound a dropped blow of a shielded spear moves faster than its stab (8.8 cm a frame against 5.3), without a jump: criterion 1 is not met for it.
 
 ## Harvest
 <!-- Candidates found along the way. Finalize promotes or drops every unchecked item:
