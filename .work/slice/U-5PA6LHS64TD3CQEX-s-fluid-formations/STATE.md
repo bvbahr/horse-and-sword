@@ -46,7 +46,7 @@ Combines two owner-queued backlog items:
 - `B-LYGJ6CQ735NQJDZE` Prevent AI formation heading oscillation between two nearby enemy formations
 
 ## Next
-Execute Phase 1: fix dual-threat heading oscillation (`B-LYGJ6CQ735NQJDZE`) across `geometry.pmr`, `company.pmr`, and `ai.pmr` with deterministic regression tests and verify with the 2,700-tick scenario probe.
+Execute Phase 7: re-run 2,700-tick oscillation probe, extend `bench/net-hash`, `bench/save-resume`, and `runner_test.pmr`, inspect trajectories & refresh `bench/sim-checkpoints.json`, run paired `deb15.lan` verification, capture visual evidence on dert, run focused Astra 6.3 (`high`) implementation review, clean up scratch/herder artifacts, and open PR.
 
 ## Evidence
 - Empirical oscillation reproducer run on `main` (`cb33377`): captured exact ±22.8° 5.0 s pendulum oscillation on `army_personas` `east-spear-south` (`f=9`) and ±18–23° oscillation on `coop` `west-5` / `east-5`, isolating the rotating-OBB `frontage_clearance` feedback loop and zero-margin `urgent_flank` threshold.

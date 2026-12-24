@@ -2,11 +2,235 @@
 // which the markers show, and the orders the host has not yet taken, which every command to the host repeats until it
 // has. The host decides what an order does; this only asks, and asks nothing the host would refuse for its place: a
 // march off the field is not given, and the markers say so.
+import "std/math32"
 import "std/time"
+import "std/vecmath"
 import "../core/battle/content" as battle_content
 import "../core/battle/orders"
+import "../core/battle/world"
 import "../core/net/session"
 import "../core/net/uplink"
+
+// Agreed formation layout metadata held by the client so drag previews compute the exact same clamped frontage and
+// rank depth that the host applies.
+pub struct FormationMeta {
+    pub member_count: int,
+    pub shape:        battle_content::Shape,
+    pub profile:      battle_content::CompanyProfile,
+}
+
+// Minimum ground drag distance (metres) before a held March key transitions from a position-only tap to a frontage +
+// facing drag order.
+pub let DRAG_THRESHOLD_M: f32 = 1.5
+
+// Computed frontage, rank depth, front-rank anchor center, and away-facing direction for an active hold-and-drag.
+pub struct DragPreview {
+    pub center_x:     f32,   // field coordinates of the front-rank anchor center, m
+    pub center_y:     f32,
+    pub dir_x:        f32,   // unit forward normal in field coordinates
+    pub dir_y:        f32,
+    pub facing:       f32,   // canonical radians in [-pi, pi]
+    pub columns:      int,
+    pub ranks:        int,
+    pub spacing:      f32,
+    pub rank_spacing: f32,
+}
+
+// Computes the preview from drag endpoints `p0` -> `p1` in field metres. Matching `camera::ray_at` (where screen right
+// maps to field `+Y` when looking East along `+X`), dragging left-to-right produces perpendicular away-facing normal
+// `(dy, -dx) / len` (`facing = atan2(-dx, dy)`), and reversing the drag right-to-left faces back toward the player.
+pub fn DragPreview.compute(
+    p0_x:   f32,
+    p0_y:   f32,
+    p1_x:   f32,
+    p1_y:   f32,
+    alive:  int,
+    meta:   *FormationMeta,
+    width:  f32,
+    height: f32,
+) -> DragPreview {
+    let diff_x   = p1_x - p0_x
+    let diff_y   = p1_y - p0_y
+    let span     = sqrt((diff_x * diff_x) + (diff_y * diff_y))
+    let inv_span = if span > 0.0001 then (1.0 / span)         else 0.0
+    let dir_x    = if span > 0.0001 then (diff_y * inv_span)  else 1.0
+    let dir_y    = if span > 0.0001 then (-diff_x * inv_span) else 0.0
+    let facing   = math32::wrap_angle(atan2(dir_y, dir_x))
+    let live     = max(alive, 1)
+    let spacing  = max(meta.shape.spacing, 0.05)
+    let raw_cols = int(round(span / spacing)) + 1
+    let columns  = world::clamp_columns_for_counts(width, height, &meta.shape, &meta.profile, meta.member_count, live, raw_cols)
+    let ranks    = max(1, (live + columns - 1) / columns)
+    return DragPreview(
+        center_x     = (p0_x + p1_x) * 0.5,
+        center_y     = (p0_y + p1_y) * 0.5,
+        dir_x        = dir_x,
+        dir_y        = dir_y,
+        facing       = facing,
+        columns      = columns,
+        ranks        = ranks,
+        spacing      = meta.shape.spacing,
+        rank_spacing = meta.shape.rank_spacing,
+    )
+}
+
+// Outcome of advancing `DragState` by one frame.
+pub enum DragOutcome {
+    None,
+    Refused,
+    Tap { x: f32, y: f32 },
+    Drag { preview: DragPreview },
+}
+
+// Persistent gesture state machine for the live March hold-and-drag interaction.
+pub struct DragState {
+    pub active:    bool,
+    pub formation: int,
+    pub p0_x:      f32,
+    pub p0_y:      f32,
+    pub p1_x:      f32,
+    pub p1_y:      f32,
+    pub exceeded:  bool,
+    pub valid_p1:  bool,
+    pub preview:   DragPreview,
+}
+
+let EMPTY_PREVIEW = DragPreview(
+    center_x     = 0.0,
+    center_y     = 0.0,
+    dir_x        = 1.0,
+    dir_y        = 0.0,
+    facing       = 0.0,
+    columns      = 1,
+    ranks        = 1,
+    spacing      = 1.0,
+    rank_spacing = 1.0,
+)
+
+pub fn DragState.idle() -> DragState {
+    return DragState(
+        active    = false,
+        formation = -1,
+        p0_x      = 0.0,
+        p0_y      = 0.0,
+        p1_x      = 0.0,
+        p1_y      = 0.0,
+        exceeded  = false,
+        valid_p1  = false,
+        preview   = EMPTY_PREVIEW,
+    )
+}
+
+// Cancels any in-flight drag cleanly without emitting an order or refusal.
+pub fn cancel(drag: *mut DragState) {
+    set drag.active    = false
+    set drag.formation = -1
+    set drag.exceeded  = false
+    set drag.valid_p1  = false
+}
+
+// Returns the live grounded preview while the player is actively dragging past `DRAG_THRESHOLD_M` over valid ground.
+pub fn active_preview(drag: *DragState) -> ?DragPreview {
+    if drag.active and drag.exceeded and drag.valid_p1 {
+        return some(drag.preview)
+    }
+    return none
+}
+
+// Per-frame button and cancellation edges fed into `DragState.step`.
+pub struct DragInput {
+    pub pressed:   bool,
+    pub held:      bool,
+    pub cancelled: bool,
+}
+
+// Advances the hold-and-drag state machine for one frame. `ground` is the raycast point in field metres (or none when
+// aiming at the sky / before the first frame). Invalid starts and invalid releases after crossing `DRAG_THRESHOLD_M`
+// return `Refused` (never silently downgrading an invalid drag to a tap); cancellations and selection changes abort
+// cleanly with `None`.
+pub fn step(
+    drag:      *mut DragState,
+    input:     DragInput,
+    selection: ?int,
+    ground:    ?vecmath::Vec2,
+    alive:     int,
+    meta:      ?FormationMeta,
+    width:     f32,
+    height:    f32,
+) -> DragOutcome {
+    if input.cancelled {
+        mut drag.cancel()
+        return DragOutcome.None
+    }
+    if drag.active {
+        if selection != some(drag.formation) {
+            mut drag.cancel()
+            return DragOutcome.None
+        }
+        if let point = ground and orders::on_field(point.x, point.y, width, height) {
+            set drag.p1_x = point.x
+            set drag.p1_y = point.y
+            let diff_x    = point.x - drag.p0_x
+            let diff_y    = point.y - drag.p0_y
+            let dist2     = (diff_x * diff_x) + (diff_y * diff_y)
+            if dist2 >= (DRAG_THRESHOLD_M * DRAG_THRESHOLD_M) {
+                set drag.exceeded = true
+            }
+            if drag.exceeded {
+                if dist2 >= (0.05 * 0.05) {
+                    if let info = meta {
+                        set drag.preview  = DragPreview.compute(drag.p0_x, drag.p0_y, point.x, point.y, alive, &info, width, height)
+                        set drag.valid_p1 = true
+                    } else {
+                        set drag.valid_p1 = false
+                    }
+                } else {
+                    set drag.valid_p1 = false
+                }
+            } else {
+                set drag.valid_p1 = true
+            }
+        } else {
+            set drag.valid_p1 = false
+        }
+        if not input.held {
+            let was_exceeded = drag.exceeded
+            let had_valid_p1 = drag.valid_p1
+            let start_x      = drag.p0_x
+            let start_y      = drag.p0_y
+            let finished     = drag.preview
+            mut drag.cancel()
+            if not was_exceeded {
+                return DragOutcome.Tap(x = start_x, y = start_y)
+            }
+            if had_valid_p1 {
+                return DragOutcome.Drag(preview = finished)
+            }
+            return DragOutcome.Refused
+        }
+        return DragOutcome.None
+    }
+    if not input.pressed {
+        return DragOutcome.None
+    }
+    let form  = selection orelse return DragOutcome.None
+    let start = ground    orelse return DragOutcome.Refused
+    if not orders::on_field(start.x, start.y, width, height) {
+        return DragOutcome.Refused
+    }
+    if not input.held {
+        return DragOutcome.Tap(x = start.x, y = start.y)
+    }
+    set drag.active    = true
+    set drag.formation = form
+    set drag.p0_x      = start.x
+    set drag.p0_y      = start.y
+    set drag.p1_x      = start.x
+    set drag.p1_y      = start.y
+    set drag.exceeded  = false
+    set drag.valid_p1  = true
+    return DragOutcome.None
+}
 
 // What kind of order a formation's marker shows.
 pub enum OrderMark { March, Hold, Engage }
@@ -104,6 +328,19 @@ pub fn give(command: *mut Command, allocator: *mut mem::Allocator, aim: orders::
     if aim as orders::Aim.March {
         set command.marched = command.selected
     }
+}
+
+// Requests a host-evaluated relative width step (`delta = -1` narrow, `+1` widen) for the selected formation without
+// overwriting its active order marker.
+pub fn give_reshape(command: *mut Command, allocator: *mut mem::Allocator, delta: int) {
+    let formation = command.selection() orelse return
+    let sent      = session::encode_order(orders::Order(formation = formation, aim = orders::Aim.Reshape(delta = delta)), command.given + 1, command.steps_per_m) orelse {
+        mut command.refuse()
+        return
+    }
+    set command.given += 1
+    mut command.unacked.push(mut allocator, sent)
+    set command.fresh = true
 }
 
 // The player asked for an order that cannot be given, such as a march to the sky.

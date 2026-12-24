@@ -39,10 +39,10 @@
 - [x] Add deterministic integration tests in `core/battle/company_test.pmr` and `core/battle/sim_test.pmr`: corner-only contact melee participation (unique fighters entering reach, winding up, landing blows), `professional_line` vs `levy_mob` vs `cavalry_wing` discipline, `Hold` local wrap bounds, `wrap -> March away` withdrawal, `wrap -> Hold` retraction, and `test_flank_and_rear_contact_do_not_lock_heading_or_advance_front_lead` preservation
 
 ### Phase 6: Player Hold-and-Drag UX, `[`/`]` Keys & Grounded Preview Marks
-- [ ] Add `narrow_formation` (`[`) and `widen_formation` (`]`) bindings to `content/render/controls.json` AND `content/render/card.json` (plus updated `march` row)
-- [ ] Implement persistent `DragState` gesture machine in `client/controls.pmr`, `client/command.pmr`, `client/main.pmr`, and `client/served.pmr` (tap vs drag, `(dy, -dx)` away-facing normal, front-rank anchor center, cancellation on Esc/`focus_lost`/UI/selection/camera/disconnect, invalid start/release refusal, crosshair + freed cursor support, shape metadata & `marks_most` capacity)
-- [ ] Add minimal grounded frontage/depth/facing preview pegs in `client/marks.pmr` and `content/render/marks.json` (`D-L4D3JETRYKL32WPX`)
-- [ ] Add client unit tests covering drag facing across all 4 cardinal cameras + reversed drags, tap-vs-drag threshold, cancellation/sky refusal, and controls-card loading
+- [x] Add `narrow_formation` (`[`) and `widen_formation` (`]`) bindings to `content/render/controls.json` AND `content/render/card.json` (plus updated `march` row)
+- [x] Implement persistent `DragState` gesture machine in `client/controls.pmr`, `client/command.pmr`, `client/main.pmr`, and `client/served.pmr` (tap vs drag, `(dy, -dx)` away-facing normal, front-rank anchor center, cancellation on Esc/`focus_lost`/UI/selection/camera/disconnect, invalid start/release refusal, crosshair + freed cursor support, shape metadata & `marks_most` capacity)
+- [x] Add minimal grounded frontage/depth/facing preview pegs in `client/marks.pmr` and `content/render/marks.json` (`D-L4D3JETRYKL32WPX`)
+- [x] Add client unit tests covering drag facing across all 4 cardinal cameras + reversed drags, tap-vs-drag threshold, cancellation/sky refusal, and controls-card loading
 
 ### Phase 7: Full Verification, Benchmarks, Visuals, Implementation Review & PR
 - [ ] Re-run 2,700-tick oscillation probe after all behavioral changes; inspect trajectories before refreshing `bench/sim-checkpoints.json` via `.github/scripts/record-sim-digests.sh`; verify full `mise run check` (`0 warnings`, all tests green)
