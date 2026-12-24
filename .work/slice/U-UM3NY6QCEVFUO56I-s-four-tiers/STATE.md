@@ -35,7 +35,7 @@ Order: a guard without a shield (done, U-KD2GBWCGPD2HRS3W); the owner's choice o
 - What the studies found for the bodies: the rabble need a rig without a shield and the strip under the fork swings stiffly with it; the far forms must keep the head strip, the gold head or the dark shoulders; on B the sword arm sinks 6 to 7 cm into the fur, on C the legs come 14 cm through the coat unless it is slit, which costs two blocks; A's comb and the slit coat belong to no fallen part yet.
 
 ## Next
-On main since ddc3322. The owner's word on one sheet closes it: the rabble's looks, the battle's layout (as it is, or closer together), the stop from the right at a shaft (B-CFZICFEV4EO5XP6M), and whether a guard without a shield should be narrower than 60 degrees.
+On main since ddc3322. The owner's word closes it, on drive-calls/2026-12-24a-rabble-guards-frame: the rabble's looks, the battle's layout (as it is, or closer together) and the stop from the right at a shaft (B-CFZICFEV4EO5XP6M). A guard narrower than 60 degrees without a shield is not asked: at 40 degrees next to nothing changes (L-5CV3Z6RFD5GP4DI7).
 
 ## Evidence
 <!-- Proof against success_criteria: test runs, commits, measurements. -->

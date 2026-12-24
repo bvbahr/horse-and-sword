@@ -31,7 +31,7 @@ Out: how the rabble show their side, their middle and far forms, their troop, se
 - It joins the rabble's bodies on their branch, not main: a body no troop wears does not ship.
 
 ## Next
-On main since ddc3322. The owner sees both level guards on the next sheet, the old beside the new; their word closes the sixth criterion. gpc21:/scratch/agent1/horse-and-sword/scratch/level-guards holds the solver until then.
+On main since ddc3322. The owner sees both level guards on drive-calls/2026-12-24a-rabble-guards-frame, the old beside the new; their word closes the sixth criterion. gpc21:/scratch/agent1/horse-and-sword/scratch/level-guards holds the solver until then.
 
 ## Evidence
 <!-- Proof against success_criteria: test runs, commits, measurements. -->
