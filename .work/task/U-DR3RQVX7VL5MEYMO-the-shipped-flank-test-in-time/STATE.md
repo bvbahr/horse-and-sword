@@ -1,5 +1,5 @@
 ---
-phase: execute
+phase: finalize
 parent: U-YYHEYD4N4Z4PVPFX
 owner:
   - claude
@@ -27,8 +27,11 @@ Out: a higher limit, which only moves the day; the cost of the battle's tick.
 Promoted from backlog: B-QG5FPAOWZ6WP2KQH The shipped tactical flank test is the next to run into its time limit.
 
 ## Next
-A worker builds it on the branch flank-test-in-time.
+Both criteria hold: finalize and close.
 
 ## Evidence
+- The bar, written before the change: 5.0 s for the longest test at a load of 50 or more. Ten full checks on each side, taking turns, at loads of 40 to 85: before, 6 of 10 had a test over 5 s, at worst 9.34; after, none, at worst 3.70. The tests of the flank and all others are as they were; only their build is optimised.
+- Eleven faults put into the AI in a throwaway copy were caught by the same asserts, with the same values, in the debug and the optimised build.
+- CI runs core's tests in a debug build for the memory traps an optimised one lacks: a test that reads an array after its arena was reset fails there and passes optimised. On the merged tree check passed (161, 106, 1, 1, 3) and check:traps passed (161).
 
 ## Harvest
