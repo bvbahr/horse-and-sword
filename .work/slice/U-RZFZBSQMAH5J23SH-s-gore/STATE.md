@@ -12,8 +12,6 @@ success_criteria:
   - The render gate holds on gpc21 with it on, in a melee and in the crush; far detail tiers draw less or none of it
   - The owner judges the look on a sheet with shots, close and from the follow camera
   - The switch is a checkbox on a game options screen, and the choice lasts between runs
-awaiting: owner
-awaiting_since: 2026-12-23
 ---
 
 # slice/s-gore
@@ -50,9 +48,7 @@ Depends on s-chop-thrust (blow kinds, poses).
 
 
 ## Next
-Hold: Which machine and which limits count for the time of a frame? The owner ruled out gpc21 for measurements on 2026-12-23 and named deb15.lan, whose graphics chip is about 14 times too slow (L-WIQTFDSEZWY7XQXT). Asked in chat on 2026-12-23.
-
-Then the render gate runs on the machine they name, with gore on, in a melee and in the crush; D-KPT4F4OSPTZG3BFM, the hosts in content/bench and the criterion that names gpc21 follow their answer.
+Waits for U-7AEHCJFH7PQATUOG, which splits the render gate as the owner agreed on 2026-12-24: the processor's part on rob1.lan, the graphics card's on gpc21. Then the gate runs with gore on, in a melee and in the crush, and the criterion that names gpc21 is read that way.
 
 ## Evidence
 <!-- Proof against success_criteria: test runs, commits, measurements. -->
