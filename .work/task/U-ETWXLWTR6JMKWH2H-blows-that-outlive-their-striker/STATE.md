@@ -1,5 +1,5 @@
 ---
-phase: execute
+phase: finalize
 parent: U-YYHEYD4N4Z4PVPFX
 owner:
   - claude
@@ -39,6 +39,7 @@ A coder works on the branch melee-tests.
 
 ## Evidence
 <!-- Proof against success_criteria: test runs, commits, measurements. -->
+- 2026-12-24, branch melee-tests at 6b85bf6: three new tests and the repaired one pass in mise run check, 0.3 s more. Each fails with the line it holds broken; the first with the old fault put back (the striker no longer compared), which today gives a wrong hit and no panic, since a blow keeps the weapon it was struck with. No fault was found to mend. The lead read the diff.
 
 ## Harvest
 <!-- Candidates found along the way. Finalize promotes or drops every unchecked item:
