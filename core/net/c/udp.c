@@ -1,6 +1,6 @@
-// UDP datagrams for core/net/udp.pmr: pomar's std/net has TCP only, so this is the one place the OS socket API is
-// touched. A socket is an int64_t (an fd, or a SOCKET on Windows) that never blocks. Addresses are IPv4, as a host
-// order integer. Failures are negative and pmr_udp_error says why, on the calling thread.
+// UDP datagrams and the lookup of a host's name for core/net/udp.pmr: pomar's std/net has TCP only, so this is the one
+// place the OS socket API is touched. A socket is an int64_t (an fd, or a SOCKET on Windows) that never blocks.
+// Addresses are IPv4, as a host order integer. Failures are negative and pmr_udp_error says why, on the calling thread.
 #ifdef _WIN32
 #define WIN32_LEAN_AND_MEAN
 #include <winsock2.h>
@@ -10,6 +10,7 @@
 #include <arpa/inet.h>
 #include <errno.h>
 #include <fcntl.h>
+#include <netdb.h>
 #include <netinet/in.h>
 #include <sys/socket.h>
 #include <unistd.h>
@@ -76,6 +77,11 @@ static int start_winsock(void) {
 	while (state == 1) Sleep(0);
 	return state == 2;
 }
+// What getaddrinfo's failure was. Winsock's headers give EAI_NODATA the value of EAI_NONAME, so its own codes tell
+// a name with no address of the family asked for from no name.
+static int no_such_name(int code) { return code == WSAHOST_NOT_FOUND; }
+static int no_address(int code) { return code == WSANO_DATA; }
+static const char *lookup_words(int code) { return gai_strerrorA(code); }
 #else
 typedef int sock_t;
 static void remember_error(const char *op) { snprintf(last_error, sizeof last_error, "%s: %s", op, strerror(errno)); }
@@ -108,9 +114,33 @@ static int64_t take(sock_t s, uint8_t *buf, int64_t capacity, struct sockaddr_in
 static int stale_report(void) { return 0; }
 static void ignore_refusals(sock_t s) { (void)s; }
 static int start_winsock(void) { return 1; }
+// What getaddrinfo's failure was.
+static int no_such_name(int code) { return code == EAI_NONAME; }
+static int no_address(int code) { return code == EAI_NODATA || code == EAI_ADDRFAMILY; }
+static const char *lookup_words(int code) { return code == EAI_SYSTEM ? strerror(errno) : gai_strerror(code); }
 #endif
 
 const char *pmr_udp_error(void) { return last_error; }
+
+// The first IPv4 address the system's lookup has for `name`, through `address`: 0, -1 when there is no such name, -2
+// when the name has no IPv4 address, -3 when the lookup itself failed.
+int64_t pmr_udp_lookup(const uint8_t *name, uint32_t *address) {
+	if (!start_winsock()) { snprintf(last_error, sizeof last_error, "WSAStartup failed"); return -3; }
+	struct addrinfo wanted, *found = NULL;
+	memset(&wanted, 0, sizeof wanted);
+	wanted.ai_family = AF_INET;
+	wanted.ai_socktype = SOCK_DGRAM;
+	int code = getaddrinfo((const char *)name, NULL, &wanted, &found);
+	if (code != 0) {
+		if (no_such_name(code)) return -1;
+		if (no_address(code)) return -2;
+		snprintf(last_error, sizeof last_error, "%s", lookup_words(code));
+		return -3;
+	}
+	*address = ntohl(((const struct sockaddr_in *)found->ai_addr)->sin_addr.s_addr);
+	freeaddrinfo(found);
+	return 0;
+}
 
 // A socket bound to `address`:`port` (port 0: the OS picks one), or -1.
 int64_t pmr_udp_open(uint32_t address, int64_t port) {
