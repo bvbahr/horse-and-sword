@@ -1,12 +1,14 @@
 // The frame gate, and the comparison of two builds. No one host can judge a frame: the one that is quiet has a slow
 // card and the one with a fast card is never quiet. So the client is built here once and run on both, the processor's
-// part of each frame is taken from the one and the card's from the other, and combine.pmr puts them together. Two
-// builds are compared on the processor's host alone, where a difference between them can be told from the host's own.
+// part of each frame is taken from the one and the card's from the other, and combine.pmr puts them together. The two
+// are other machines, so they run at the same time. Two builds are compared on the processor's host alone, where a
+// difference between them can be told from the host's own.
 //
 // Nothing of a run is left on a host: what it staged is under a folder of its own, which is stopped and removed when
 // it ends, well or not. A run of ours that is killed cannot do that itself, so whoever starts it sweeps after it.
 import "std/json"
 import "std/os"
+import "std/thread"
 import "std/time"
 import "../../core/stats/frame_rows"
 import "./build"
@@ -26,11 +28,14 @@ let RAN_OUT   = 124
 // How long one try at a held lock lasts, before the host's quiet is waited for again.
 let LOCK_TRY_S = 5
 
+// What the card's runs of one scene are read into.
+let CARD_MB = 256
+
 pub struct Ask {
     pub content: Str,
     pub scratch: Str,   // an absolute path of names
     pub results: Str,
-    pub scene:   Str,   // one scene alone, or "" for all
+    pub scene:   Str,   // one scene alone, or "" for those with limits
     pub compare: Str,   // the other checkout, or "" to judge the gate
     pub tag:     Str,   // names this run's folder on the hosts
     pub dry_run: bool,
@@ -52,7 +57,7 @@ struct RunRecord {
     frames:       int,
     winner:       ?int,
     tick:         ?int,
-    late_ticks:   int,
+    held:         int,
     measured:     ?Timing,
     frame:        ?Timing,
     wait:         ?Timing,
@@ -67,18 +72,17 @@ struct HostRecord {
 // One scene's line in the results file. `status` is over, within, report (the scene has no limits), unjudged or
 // dry-run.
 struct Record {
-    unix_s:           int,
-    commit:           Str,
-    dirty:            bool,
-    scene:            Str,
-    build:            Str,
-    status:           Str,
-    why:              Str,
-    processor:        HostRecord,
-    card:             HostRecord,
-    runs:             Array[RunRecord],
-    judged:           ?Timing,
-    unpaired_seconds: int,
+    unix_s:    int,
+    commit:    Str,
+    dirty:     bool,
+    scene:     Str,
+    build:     Str,
+    status:    Str,
+    why:       Str,
+    processor: HostRecord,
+    card:      HostRecord,
+    runs:      Array[RunRecord],
+    judged:    ?Timing,
 }
 
 // What is timed on a host of the gate.
@@ -91,31 +95,61 @@ struct Staged {
 }
 
 struct Run {
-    record: RunRecord,
-    rows:   ?frame_rows::Run,   // of a run that counts
+    record:  RunRecord,
+    started: bool,   // false when the host could not be had, which another try would wait as long for
+    rows:    ?frame_rows::Run,
+}
+
+// What the runs of one scene on one host are made from.
+struct Turns {
+    ask:      *Ask,
+    frames:   *config::Frames,
+    scene:    *config::Scene,
+    client:   *Staged,
+    measures: Measures,
+    stamp:    Str,   // begins the name of each run's raw output
+}
+
+// What a host's thread is given: its turns, and the memory its runs stay in while the caller keeps it.
+struct Beside {
+    turns: Turns,
+    arena: *mut mem::Arena,
 }
 
 // Judges the gate's scenes, or compares two builds on them, and leaves nothing on the hosts.
-pub fn judge(allocator: *mut mem::Allocator, setup: *config::Setup, ask: Ask) -> Nothing | quiet::Fault {
+#alloc pub fn judge(allocator: *mut mem::Allocator, setup: *config::Setup, ask: Ask) -> Nothing | quiet::Fault {
     let outcome = if ask.compare == "" {
-        gate(mut allocator, setup, &ask)
+        #alloc gate(mut allocator, setup, &ask)
     } else {
         compare(mut allocator, setup, &ask)
     }
     if not ask.dry_run {
-        sweep(mut allocator, setup, ask.scratch, ask.tag) orelse return
+        sweep(mut allocator, setup, ask.scratch, ask.tag) orelse err {
+            // the gate's own error is the one returned, when it has one
+            outcome orelse return
+            return err
+        }
     }
     return outcome orelse return
 }
 
-// Stops whatever still runs from the folders of the run named `tag` and removes them, on both hosts.
+// Stops whatever still runs from the folders of the run named `tag` and removes them, on both hosts, and the folder
+// they were in once nothing is left in it.
 pub fn sweep(allocator: *mut mem::Allocator, setup: *config::Setup, scratch: Str, tag: Str) -> Nothing | quiet::Fault {
     let frames = &setup.frames
+    let mut left = Array[Str].with_cap(mut allocator, 2)
     for index in [frames.processor_host, frames.card_host] {
         let target = &setup.hosts[index]
         let base   = base_dir(mut allocator, scratch, target)
-        let script = fmt(mut allocator, "s=${base}/${tag}; [ -d $s ] || exit 0; for p in /proc/[0-9]*; do case $(readlink $p/exe 2>/dev/null) in $s/*) kill $(basename $p);; esac; done; rm -rf ${base}/${tag}; rmdir ${base} 2>/dev/null; true")
-        let _ = host::run(mut allocator, target, script) orelse return
+        let script = fmt(mut allocator, "s=${base}/${tag}; if [ -d $s ]; then for p in /proc/[0-9]*; do case $(readlink $p/exe 2>/dev/null) in $s/*) kill $(basename $p);; esac; done; rm -rf ${base}/${tag}; fi; rmdir ${base} ${host::parent(base)} 2>/dev/null; true")
+        let _ = host::run(mut allocator, target, script) orelse err {
+            eprintln("bench: could not sweep ${target.id}: ${err}")
+            mut left.push(mut allocator, target.id)
+            continue
+        }
+    }
+    if left.len() > 0 {
+        return quiet::Unfit(why = fmt(mut allocator, "the run ${tag} may have left files on ${join(left, mut allocator, " and ")}"))
     }
 }
 
@@ -126,10 +160,11 @@ fn base_dir(allocator: *mut mem::Allocator, scratch: Str, target: *config::Host)
     return fmt(mut allocator, "${scratch}/gate/run")
 }
 
+// The scene asked for by name, or every scene that has limits: those that only report are run by name alone.
 fn scenes_asked(allocator: *mut mem::Allocator, frames: *config::Frames, asked: Str) -> Array[config::Scene] | quiet::Unfit {
     let mut out = Array[config::Scene].with_cap(mut allocator, frames.scenes.len())
     for scene in &frames.scenes {
-        if asked == "" or scene.id == asked {
+        if scene.id == asked or (asked == "" and scene.limits != none) {
             mut out.push(mut allocator, *scene)
         }
     }
@@ -180,31 +215,39 @@ fn run_script(allocator: *mut mem::Allocator, frames: *config::Frames, scene: *c
 }
 
 // One start of the client: how loaded the host was just before it, which its own load would hide afterwards, and
-// its exit code, none if the host's quiet and lock never came in time.
+// its exit code, or why it was never started.
 struct Start {
     unix_s: int,
     before: Array[quiet::Reading],
     code:   ?int,
+    missed: Str,
 }
 
 fn Start.make(allocator: *mut mem::Allocator, ask: *Ask, frames: *config::Frames, scene: *config::Scene, client: *Staged) -> Start | quiet::Fault {
     let script   = run_script(mut allocator, frames, scene, client)
     let asked_at = time::unix_nanos() / 1000000000
+    let mut held_by_another = false
     loop {
         let calm   = quiet::wait_quiet(mut allocator, ask.content, &client.target) orelse return
         let before = quiet::sample(mut allocator, &client.target) orelse return
         let now    = time::unix_nanos() / 1000000000
         if not calm {
-            return Start(unix_s = now, before = before, code = none)
+            let noise = quiet::describe_noise(mut allocator, before)
+            let also  = if held_by_another then ", after another had held its lock" else ""
+            let why   = fmt(mut allocator, "the host was not quiet in ${client.target.quiet_timeout_s} s: ${noise}${also}")
+            return Start(unix_s = now, before = before, code = none, missed = why.as_str())
         }
         let text = host::run(mut allocator, &client.target, script) orelse return
         let code = text.trim().parse_int() orelse return quiet::Unfit(why = fmt(mut allocator, "${client.target.id}: no exit code from the run: ${text}"))
-        let lock = client.target.lock      orelse return Start(unix_s = now, before = before, code = some(code))
+        let ran  = Start(unix_s = now, before = before, code = some(code), missed = "")
+        let lock = client.target.lock orelse return ran
         if code != LOCK_BUSY {
-            return Start(unix_s = now, before = before, code = some(code))
+            return ran
         }
+        set held_by_another = true
         if time::unix_nanos() / 1000000000 - asked_at >= lock.wait_s {
-            return Start(unix_s = now, before = before, code = none)
+            let why = fmt(mut allocator, "another held the lock ${lock.file} for ${lock.wait_s} s")
+            return Start(unix_s = now, before = before, code = none, missed = why.as_str())
         }
         println("${client.target.id}: ${lock.file} is held")
     }
@@ -225,21 +268,18 @@ fn Run.make(
         host         = client.target.id,
         start_unix_s = start.unix_s,
         counted      = false,
-        why          = "",
+        why          = start.missed,
         frames       = 0,
         winner       = none,
         tick         = none,
-        late_ticks   = 0,
+        held         = 0,
         measured     = none,
         frame        = none,
         wait         = none,
         before       = start.before,
     )
-    let ended_with = start.code orelse {
-        set record.why = fmt(mut allocator, "the host was not quiet or its lock not free in time: ${quiet::describe_noise(mut allocator, record.before)}")
-        return Run(record = record, rows = none)
-    }
-    let raw = fmt(mut allocator, "${ask.scratch}/gate/raw")
+    let ended_with = start.code orelse return Run(record = record, started = false, rows = none)
+    let raw        = fmt(mut allocator, "${ask.scratch}/gate/raw")
     os::make_dir_all(raw) orelse return
     let log = host::run(mut allocator, &client.target, fmt(mut allocator, "cat ${client.dir}/${LOG_FILE}")) orelse return
     os::write_file(fmt(mut allocator, "${raw}/${name}.log"), log.as_bytes()) orelse return
@@ -249,17 +289,17 @@ fn Run.make(
         } else {
             fmt(mut allocator, "the client ended with code ${ended_with}: ${last_line(mut allocator, log)}")
         }
-        return Run(record = record, rows = none)
+        return Run(record = record, started = true, rows = none)
     }
     let text = host::run(mut allocator, &client.target, fmt(mut allocator, "cat ${client.dir}/${ROWS_FILE}")) orelse return
     os::write_file(fmt(mut allocator, "${raw}/${name}.rows"), text.as_bytes()) orelse return
     let rows = frame_rows::Run.decode(mut allocator, text) orelse err {
         set record.why = fmt(mut allocator, "its rows cannot be read: ${err.why}")
-        return Run(record = record, rows = none)
+        return Run(record = record, started = true, rows = none)
     }
-    let shown             = rows.rows.slice(0, rows.rows.len())
-    set record.frames     = rows.rows.len()
-    set record.late_ticks = rows.late_ticks
+    let shown         = rows.rows.slice(0, rows.rows.len())
+    set record.frames = rows.rows.len()
+    set record.held   = rows.held
     if let ended = rows.ended {
         set record.winner = some(ended.winner)
         set record.tick   = some(ended.tick)
@@ -271,14 +311,15 @@ fn Run.make(
     })
     set record.frame = some(Timing.over(mut allocator, shown, { row => row.frame_ns }))
     set record.wait  = some(Timing.over(mut allocator, shown, { row => row.wait_ns }))
-    if rows.late_ticks > 0 {
-        set record.why = fmt(mut allocator, "its host started ${rows.late_ticks} ticks late")
-    } else if rows.rows.len() == 0 {
+    if rows.rows.len() == 0 {
         set record.why = "it timed no frame"
+    } else if measures == Measures.Processor and rows.held > 0 {
+        // the wait is in the frame's processor time; the card's time does not have it
+        set record.why = fmt(mut allocator, "${rows.held} of its frames waited for the host")
     } else {
         set record.counted = true
     }
-    return Run(record = record, rows = if record.counted then some(rows) else none)
+    return Run(record = record, started = true, rows = some(rows))
 }
 
 fn last_line(allocator: *mut mem::Allocator, text: Str) -> Str {
@@ -290,50 +331,52 @@ fn Timing.of(figures: combine::Figures) -> Timing {
     return Timing(p50_ms = f64(figures.p50) / 1.0e6, p99_ms = f64(figures.p99) / 1.0e6)
 }
 
-// One run's own figures, each second of the path alike.
 fn Timing.over(allocator: *mut mem::Allocator, rows: []frame_rows::Row, time: #block(row: *frame_rows::Row) -> u64) -> Timing {
-    let seconds = combine::Seconds.of(mut allocator, rows, time)
-    return Timing.of(combine::Figures.alone(mut allocator, &seconds))
+    return Timing.of(combine::Figures.alone(mut allocator, rows, time))
 }
 
-fn winner_of(rows: *frame_rows::Run) -> int {
-    let ended = rows.ended orelse return combine::UNDECIDED
-    return ended.winner
+// Whether a host is to run again: it has not the runs it is to make that count, has tries left, and was to be had.
+fn wants_more(runs: *Array[Run], want: int, extra: int) -> bool {
+    if runs.len() >= want + extra {
+        return false
+    }
+    if runs.len() > 0 and not runs[runs.len() - 1].started {
+        return false
+    }
+    return counted_of(runs) < want
 }
 
-// Runs the two sides by turns until each has its runs of one end, or cannot. Gives that end, or none. Every run's
-// record is added to `records`, and the runs that count to their side's list.
-fn take_turns(
-    allocator: *mut mem::Allocator,
-    ask:       *Ask,
-    frames:    *config::Frames,
-    scene:     *config::Scene,
-    clients:   []Staged,
-    measures:  []Measures,
-    records:   *mut Array[RunRecord],
-    counted:   *mut Array[Array[frame_rows::Run]],
-    stamp:     Str,
-) -> ?int | quiet::Fault {
-    let mut sides = Array[combine::Side].with_cap(mut allocator, 2)
-    for at in 0..2 {
-        mut sides.push(mut allocator, combine::Side(want = clients[at].target.repeats, tried = 0, winners = Array[int].with_cap(mut allocator, 32)))
-    }
-    loop {
-        let step = combine::next(sides.slice(0, 2), frames.extra_runs)
-        if let done = step as combine::Next.Done {
-            return some(done.winner)
-        }
-        let side = if let turn = step as combine::Next.Run then turn.side else return none
-        let name = fmt(mut allocator, "${stamp}-${scene.id}-${side}-${sides[side].tried + 1}")
-        let run  = Run.make(mut allocator, ask, frames, scene, &clients[side], measures[side], name) orelse return
-        set sides[side].tried += 1
-        mut records.push(mut allocator, run.record)
-        println("  ${describe_run(mut allocator, &run.record)}")
-        if let rows = run.rows {
-            mut sides[side].winners.push(mut allocator, winner_of(&rows))
-            mut counted[side].push(mut allocator, rows)
+fn counted_of(runs: *Array[Run]) -> int {
+    let mut counted = 0
+    for run in runs {
+        if run.record.counted {
+            set counted += 1
         }
     }
+    return counted
+}
+
+// One run more of `turns`, added to `runs`.
+fn take_turn(allocator: *mut mem::Allocator, turns: *Turns, runs: *mut Array[Run]) -> Nothing | quiet::Fault {
+    let name = fmt(mut allocator, "${turns.stamp}-${turns.client.target.id}-${runs.len() + 1}")
+    let run  = Run.make(mut allocator, turns.ask, turns.frames, turns.scene, turns.client, turns.measures, name) orelse return
+    println("  ${describe_run(mut allocator, &run.record)}")
+    mut runs.push(mut allocator, run)
+}
+
+// The runs of one scene on one host, until it has those that count which it is to make, or cannot.
+fn runs_of(allocator: *mut mem::Allocator, turns: *Turns) -> Array[Run] | quiet::Fault {
+    let want = turns.client.target.repeats
+    let mut runs = Array[Run].with_cap(mut allocator, want + turns.frames.extra_runs)
+    while wants_more(&runs, want, turns.frames.extra_runs) {
+        take_turn(mut allocator, turns, &mut runs) orelse return
+    }
+    return runs
+}
+
+fn runs_beside(mut beside: Beside) -> Array[Run] | quiet::Fault {
+    let mut allocator = mut beside.arena.allocator()
+    return runs_of(&mut allocator, &beside.turns) orelse return
 }
 
 fn describe_run(allocator: *mut mem::Allocator, run: *RunRecord) -> Str {
@@ -350,22 +393,39 @@ fn describe_run(allocator: *mut mem::Allocator, run: *RunRecord) -> Str {
             set end = fmt(mut allocator, "side ${winner} won at tick ${tick}")
         }
     }
-    let figures = fmt(mut allocator, "${Fixed.from(measured.p50_ms, 2)} / ${Fixed.from(measured.p99_ms, 2)} ms measured, ${Fixed.from(frame.p50_ms, 2)} / ${Fixed.from(frame.p99_ms, 2)} ms a frame there, ${run.frames} frames, ${end}")
+    let figures = fmt(mut allocator, "${Fixed.from(measured.p50_ms, 2)} / ${Fixed.from(measured.p99_ms, 2)} ms measured, ${Fixed.from(frame.p50_ms, 2)} / ${Fixed.from(frame.p99_ms, 2)} ms a frame there, ${run.frames} frames, ${run.held} held, ${end}")
     return fmt(mut allocator, "${run.host}: ${figures}${if run.counted then "" else "; counts for nothing: "}${run.why} (${load})")
 }
 
-// The runs of one side that ended as asked, at most as many as it wanted.
-fn ended_as(allocator: *mut mem::Allocator, runs: *Array[frame_rows::Run], winner: int, want: int) -> Array[frame_rows::Run] {
-    let mut out = Array[frame_rows::Run].with_cap(mut allocator, want)
+// What shows that the runs that have rows did not all draw the same frames, or none when they did.
+fn unlike(allocator: *mut mem::Allocator, runs: []Run) -> ?Str {
+    let mut first: ?frame_rows::Run = none
+    let mut first_host              = ""
     for run in runs {
-        if winner_of(&run) == winner and out.len() < want {
-            mut out.push(mut allocator, run)
+        let rows = run.rows orelse continue
+        if let one = first {
+            if let differs = combine::difference(mut allocator, &one, &rows) {
+                return some(fmt(mut allocator, "a run on ${first_host} and one on ${run.record.host} differ: ${differs}").as_str())
+            }
+        } else {
+            set first      = some(rows)
+            set first_host = run.record.host
+        }
+    }
+    return none
+}
+
+fn counted_rows(allocator: *mut mem::Allocator, runs: *Array[Run]) -> Array[frame_rows::Run] {
+    let mut out = Array[frame_rows::Run].with_cap(mut allocator, runs.len())
+    for run in runs {
+        if let rows = run.rows and run.record.counted {
+            mut out.push(mut allocator, rows)
         }
     }
     return out
 }
 
-fn gate(allocator: *mut mem::Allocator, setup: *config::Setup, ask: *Ask) -> Nothing | quiet::Fault {
+#alloc fn gate(allocator: *mut mem::Allocator, setup: *config::Setup, ask: *Ask) -> Nothing | quiet::Fault {
     let frames           = &setup.frames
     let processor        = &setup.hosts[frames.processor_host]
     let card             = &setup.hosts[frames.card_host]
@@ -375,18 +435,17 @@ fn gate(allocator: *mut mem::Allocator, setup: *config::Setup, ask: *Ask) -> Not
     let processor_record = HostRecord(id = processor.id, clock = quiet::Clock.held(mut allocator, processor) orelse return)
     let card_record      = HostRecord(id = card.id, clock = quiet::Clock.held(mut allocator, card) orelse return)
     let mut record = Record(
-        unix_s           = time::unix_nanos() / 1000000000,
-        commit           = commit.id,
-        dirty            = commit.dirty,
-        scene            = "",
-        build            = built_by,
-        status           = "",
-        why              = "",
-        processor        = processor_record,
-        card             = card_record,
-        runs             = [],
-        judged           = none,
-        unpaired_seconds = 0,
+        unix_s    = time::unix_nanos() / 1000000000,
+        commit    = commit.id,
+        dirty     = commit.dirty,
+        scene     = "",
+        build     = built_by,
+        status    = "",
+        why       = "",
+        processor = processor_record,
+        card      = card_record,
+        runs      = [],
+        judged    = none,
     )
     if ask.dry_run {
         for index, target in [processor, card] {
@@ -397,77 +456,74 @@ fn gate(allocator: *mut mem::Allocator, setup: *config::Setup, ask: *Ask) -> Not
         println(json::encode(mut allocator, record))
         return
     }
-    let binary  = built(mut allocator, ask, frames, ".", "a") orelse return
-    let clients = [
-        Staged.make(mut allocator, ask, frames, processor, ".", binary, "a") orelse return,
-        Staged.make(mut allocator, ask, frames, card, ".", binary, "a") orelse return,
-    ]
+    let binary  = built(mut allocator, ask, frames, ".", "a")                          orelse return
+    let on_slow = Staged.make(mut allocator, ask, frames, processor, ".", binary, "a") orelse return
+    let on_fast = Staged.make(mut allocator, ask, frames, card, ".", binary, "a")      orelse return
+    let mut beside = #alloc mem::Arena.create(CARD_MB * mem::MB, name = "card runs")
     for scene in &scenes {
         println("${scene.id}")
         set record.unix_s = time::unix_nanos() / 1000000000
         set record.scene  = scene.id
-        let mut runs    = Array[RunRecord].with_cap(mut allocator, 2 * (processor.repeats + frames.extra_runs))
-        let mut counted = Array[Array[frame_rows::Run]].with_cap(mut allocator, 2)
-        for _ in 0..2 {
-            mut counted.push(mut allocator, Array[frame_rows::Run].with_cap(mut allocator, 32))
-        }
-        let stamp                   = fmt(mut allocator, "${commit.id}-${record.unix_s}")
-        let winner                  = take_turns(mut allocator, ask, frames, scene, clients, [Measures.Processor, Measures.Card], &mut runs, &mut counted, stamp) orelse return
-        set record.runs             = runs
-        set record.judged           = none
-        set record.unpaired_seconds = 0
-        if let end = winner {
-            let of_processor = ended_as(mut allocator, &counted[0], end, processor.repeats)
-            let of_card      = ended_as(mut allocator, &counted[1], end, card.repeats)
-            verdict(mut allocator, &mut record, frames, scene, &of_processor, &of_card)
-        } else {
-            set record.status = "unjudged"
-            set record.why    = "too few runs that count and ended alike on both hosts"
-        }
+        let stamp         = fmt(mut allocator, "${commit.id}-${record.unix_s}-${scene.id}")
+        let slow          = Turns(ask = ask, frames = frames, scene = scene, client = &on_slow, measures = Measures.Processor, stamp = stamp.as_str())
+        let fast          = Turns(ask = ask, frames = frames, scene = scene, client = &on_fast, measures = Measures.Card, stamp = stamp.as_str())
+        let own beside_runs = #alloc thread::spawn(runs_beside, Beside(turns = fast, arena = &mut beside))
+        let mine         = runs_of(mut allocator, &slow)
+        let theirs       = thread::join(own beside_runs)
+        let of_processor = mine   orelse return
+        let of_card      = theirs orelse return
+        judge_scene(mut allocator, &mut record, scene, &of_processor, &of_card, processor.repeats, card.repeats)
         report(mut allocator, &record, scene)
         os::make_dir_all(host::parent(ask.results)) orelse return
         os::append_file(ask.results, fmt(mut allocator, "${json::encode(mut allocator, record)}\n").as_bytes()) orelse return
+        mut beside.free_all()
     }
 }
 
-// Judges a scene by the worst pairing of a processor run with a card run, at each percentile.
-fn verdict(
+// Judges a scene by the worst pairing of a processor run with a card run, at each percentile, when all its runs drew
+// the same frames and each host has its runs that count.
+fn judge_scene(
     allocator: *mut mem::Allocator,
     record:    *mut Record,
-    frames:    *config::Frames,
     scene:     *config::Scene,
-    processor: *Array[frame_rows::Run],
-    card:      *Array[frame_rows::Run],
+    processor: *Array[Run],
+    card:      *Array[Run],
+    wanted:    int,
+    of_card:   int,
 ) {
-    let mut worst    = combine::Figures(p50 = 0, p99 = 0)
-    let mut unpaired = 0
-    let mut shared   = true
-    for one in processor {
-        let mine = combine::Seconds.of(mut allocator, one.rows.slice(0, one.rows.len()), { row =>
-            frame_rows::processor_ns(row)
-        })
-        for other in card {
-            let theirs = combine::Seconds.of(mut allocator, other.rows.slice(0, other.rows.len()), { row =>
-                row.gpu_ns
-            })
-            let both      = combine::Paired.of(mut allocator, &mine, &theirs)
-            set worst.p50 = max(worst.p50, both.figures.p50)
-            set worst.p99 = max(worst.p99, both.figures.p99)
-            set unpaired  = max(unpaired, both.unpaired)
-            set shared    = shared and both.seconds > 0
-        }
+    let all = {
+        let mut both = Array[Run].with_cap(mut allocator, processor.len() + card.len())
+        mut both.extend(mut allocator, processor.slice(0, processor.len()))
+        mut both.extend(mut allocator, card.slice(0, card.len()))
+        both
     }
-    set record.unpaired_seconds = unpaired
-    if not shared or unpaired > frames.unpaired_seconds_most {
-        set record.status = "unjudged"
-        set record.why    = fmt(mut allocator, "${unpaired} seconds of the path have frames of one host only, more than ${frames.unpaired_seconds_most}")
+    let records: Array[RunRecord] = all.iter().map_into_array(mut allocator, { run => run.record })
+    set record.runs               = records
+    set record.judged             = none
+    set record.status             = "unjudged"
+    if let differs = unlike(mut allocator, all.slice(0, all.len())) {
+        set record.why = differs
         return
+    }
+    let mine   = counted_rows(mut allocator, processor)
+    let theirs = counted_rows(mut allocator, card)
+    if mine.len() < wanted or theirs.len() < of_card {
+        set record.why = fmt(mut allocator, "too few runs count: ${mine.len()} of ${wanted} for the processor, ${theirs.len()} of ${of_card} for the card")
+        return
+    }
+    let mut worst = combine::Figures(p50 = 0, p99 = 0)
+    for one in &mine {
+        for other in &theirs {
+            let both      = combine::Figures.paired(mut allocator, one.rows.slice(0, one.rows.len()), other.rows.slice(0, other.rows.len()))
+            set worst.p50 = max(worst.p50, both.p50)
+            set worst.p99 = max(worst.p99, both.p99)
+        }
     }
     let judged        = Timing.of(worst)
     set record.judged = some(judged)
+    set record.why    = ""
     let limits        = scene.limits orelse {
         set record.status = "report"
-        set record.why    = ""
         return
     }
     let mut misses = Array[Str].with_cap(mut allocator, 2)
@@ -489,7 +545,7 @@ fn report(allocator: *mut mem::Allocator, record: *Record, scene: *config::Scene
     } else {
         ""
     }
-    println("  frame ${Fixed.from(judged.p50_ms, 2)} / ${Fixed.from(judged.p99_ms, 2)} ms at p50 / p99${limits}; ${record.unpaired_seconds} seconds of the path left out")
+    println("  frame ${Fixed.from(judged.p50_ms, 2)} / ${Fixed.from(judged.p99_ms, 2)} ms at p50 / p99${limits}")
 }
 
 // What of a frame a comparison shows, in the order it is printed: each part, then these.
@@ -542,21 +598,51 @@ fn compare(allocator: *mut mem::Allocator, setup: *config::Setup, ask: *Ask) -> 
     ]
     for scene in &scenes {
         println("${scene.id}")
-        let mut runs    = Array[RunRecord].with_cap(mut allocator, 2 * (target.repeats + frames.extra_runs))
-        let mut counted = Array[Array[frame_rows::Run]].with_cap(mut allocator, 2)
-        for _ in 0..2 {
-            mut counted.push(mut allocator, Array[frame_rows::Run].with_cap(mut allocator, 32))
-        }
-        let stamp  = fmt(mut allocator, "compare-${first.id}-${second.id}-${time::unix_nanos() / 1000000000}")
-        let winner = take_turns(mut allocator, ask, frames, scene, clients, [Measures.Processor, Measures.Processor], &mut runs, &mut counted, stamp) orelse return
-        let end    = winner orelse {
-            println("${scene.id}: not compared: too few runs that count and ended alike for both builds")
-            continue
-        }
-        let of_first  = ended_as(mut allocator, &counted[0], end, target.repeats)
-        let of_second = ended_as(mut allocator, &counted[1], end, target.repeats)
-        print_changes(mut allocator, scene.id, &of_first, &of_second)
+        compare_scene(mut allocator, ask, frames, scene, clients, fmt(mut allocator, "compare-${first.id}-${second.id}-${time::unix_nanos() / 1000000000}-${scene.id}").as_str()) orelse return
     }
+}
+
+// The two builds take turns, so that what drifts on the host falls on both alike.
+fn compare_scene(
+    allocator: *mut mem::Allocator,
+    ask:       *Ask,
+    frames:    *config::Frames,
+    scene:     *config::Scene,
+    clients:   []Staged,
+    stamp:     Str,
+) -> Nothing | quiet::Fault {
+    let want = clients[0].target.repeats
+    let mut first  = Array[Run].with_cap(mut allocator, want + frames.extra_runs)
+    let mut second = Array[Run].with_cap(mut allocator, want + frames.extra_runs)
+    let turns = [
+        Turns(ask = ask, frames = frames, scene = scene, client = &clients[0], measures = Measures.Processor, stamp = fmt(mut allocator, "${stamp}-a").as_str()),
+        Turns(ask = ask, frames = frames, scene = scene, client = &clients[1], measures = Measures.Processor, stamp = fmt(mut allocator, "${stamp}-b").as_str()),
+    ]
+    while wants_more(&first, want, frames.extra_runs) or wants_more(&second, want, frames.extra_runs) {
+        if wants_more(&first, want, frames.extra_runs) {
+            take_turn(mut allocator, &turns[0], &mut first) orelse return
+        }
+        if wants_more(&second, want, frames.extra_runs) {
+            take_turn(mut allocator, &turns[1], &mut second) orelse return
+        }
+    }
+    for build in [&first, &second] {
+        if let differs = unlike(mut allocator, build.slice(0, build.len())) {
+            println("${scene.id}: not compared: ${differs}")
+            return
+        }
+    }
+    let of_first  = counted_rows(mut allocator, &first)
+    let of_second = counted_rows(mut allocator, &second)
+    if of_first.len() < want or of_second.len() < want {
+        println("${scene.id}: not compared: too few runs count: ${of_first.len()} and ${of_second.len()} of ${want}")
+        return
+    }
+    // a build may draw otherwise than the one it is held against, which is worth knowing when reading the figures
+    if let differs = combine::difference(mut allocator, &of_first[0], &of_second[0]) {
+        println("${scene.id}: the two builds drew different frames: ${differs}")
+    }
+    print_changes(mut allocator, scene.id, &of_first, &of_second)
 }
 
 // For each part and each percentile: what each build takes, how much more the second does, and what either build
@@ -582,10 +668,9 @@ struct PerRun {
 fn PerRun.of(allocator: *mut mem::Allocator, runs: *Array[frame_rows::Run], what: int) -> PerRun {
     let mut out = PerRun(median = Array[int].with_cap(mut allocator, runs.len()), tail = Array[int].with_cap(mut allocator, runs.len()))
     for run in runs {
-        let seconds = combine::Seconds.of(mut allocator, run.rows.slice(0, run.rows.len()), { row =>
+        let figures = combine::Figures.alone(mut allocator, run.rows.slice(0, run.rows.len()), { row =>
             shown_time(row, what)
         })
-        let figures = combine::Figures.alone(mut allocator, &seconds)
         mut out.median.push(mut allocator, figures.p50)
         mut out.tail.push(mut allocator, figures.p99)
     }
