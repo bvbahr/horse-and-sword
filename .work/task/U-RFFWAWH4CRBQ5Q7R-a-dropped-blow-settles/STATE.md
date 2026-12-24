@@ -9,6 +9,8 @@ success_criteria:
   - The first frame of a blow let go between two ticks moves the tip no farther than the strike's fastest frame does
   - A blow lands on screen on the tick the host rules it, as before
   - Posing 5,000 soldiers costs no more than 2 % more than before in the crush, interleaved runs
+awaiting: owner
+awaiting_since: 2026-12-24
 ---
 
 # task/a-dropped-blow-settles
@@ -47,7 +49,9 @@ Left over from s-four-aims' bodies (2026-12-23), all of it seen only on screen a
 - The measuring scripts were the review's; what they posed is client/pose.pmr#pose, frame by frame at 60 a second.
 
 ## Next
-The review is over with nothing above low. The coder makes one last try at the cost and gives two bounds of the test their true reason. Then the sheet drive-calls/2026-12-24e-dropped-blow goes to the owner for what the criteria leave open: 0.65 s to come to rest, a dropped spear that moves faster than it stabs, and the cost if it stays above 2 %. Merge after their answer.
+Hold: the owner says on drive-calls/2026-12-24e-dropped-blow whether 0.65 s to come to rest is right and whether 5 % more posing time is taken
+
+The branch dropped-blow is finished at d2f8ca3 and its review is over with nothing above low. What the criteria leave open is on the sheet: 0.65 s to come to rest, a dropped spear that moves faster than it stabs, and the cost. On a yes to both, word the first, second and fourth criterion as the owner took them, merge and close. Another time to rest is rest_ms in content/render/poses.json; more time only where the way is long is not built.
 
 ## Evidence
 <!-- Proof against success_criteria: test runs, commits, measurements. -->
@@ -56,6 +60,7 @@ The review is over with nothing above low. The coder makes one last try at the c
 - 2026-12-24, independent review of 37479fb: the blend is sound, no hop is left in 11 sequences over 60 pairs of kind and blow. To mend: the start of every blow showed 50 to 80 ms later, a blow first seen landed was drawn idling, and the test's bound was too wide. With the true bound a dropped blow of a shielded spear moves faster than its stab (8.8 cm a frame against 5.3), without a jump: criterion 1 is not met for it.
 - 2026-12-24, 8d1243a against c729383, render-gate-crush on rob1.lan: posing 8.25 ms against 7.84 at the median, +5 %, runs of one build 0.10 ms apart; the frame's processor time 11.75 ms against 11.40, p99 17.38 against 16.54. The 2 % criterion is still not met.
 - 2026-12-24, second look by the reviewer at the fixes only (37479fb to 8d1243a): the mends hold, a blow or guard begun from full idle shows as on c729383 to 0.1 mm over 60 pairs, a landed blow idles by nothing, no hop in 16 sequences; nothing above low is left. mise run check passes on the merge with main. A strike let go between two ticks starts faster than a whole one by as much as it has less time to land in (up to 1.13 times, both hands).
+- 2026-12-24, d2f8ca3: a last try at the cost (asking whether the blow moved on before paced) took off 4 % of the extra and was dropped; it stays at +5 %. The test holds a recovery to 1.5 even shares of the way plus the idle's own movement, a dropped blow to a measured 3 (2.5 seen, a jump reads over 30); both fail with the blend off, the let-go bound fails with pacing off. mise run check passes.
 
 ## Harvest
 <!-- Candidates found along the way. Finalize promotes or drops every unchecked item:
