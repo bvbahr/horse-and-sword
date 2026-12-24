@@ -1,5 +1,5 @@
 ---
-phase: execute
+phase: finalize
 parent: U-YYHEYD4N4Z4PVPFX
 owner:
   - claude
@@ -27,8 +27,12 @@ Out: a Windows host's save as its console is closed, which waits with the rest o
 Promoted from backlog: B-BNSNW7CJ75K47F4X Harden the host's save: fsync, Windows console close, and what the digest covers. Its last point, the dev loop's digest after a mixed reload, has been mended since.
 
 ## Next
-A worker builds it on the branch save-on-the-disk.
+Every criterion holds: finalize and close.
 
 ## Evidence
+- On main as 8d269f7, the tree the checks ran on: check 161 and 106 passed, net:hash the three expected hashes, save:resume, and smoke at the second try (the first ran at a load of 85, where one frame took 4.2 s and the client gave the host up).
+- On the disk first: a trace shows write, sync, rename, sync of the folder; the reviewer failed each step in turn and killed the host in the middle of a write, and the old or the new save was whole each time. A power cut itself was not staged, and the Windows half is compiled, never run.
+- Seat map: a save under a moved avatar, the other side or other formations is refused with 'the seats differ' (kept test, fails without the check).
+- The battle's hold per save: median 7.5 ms before the last mend and 4.9 after, 40 interleaved rounds at a load of 30 to 37; a host saving every second made 27 saves and went on from the last. The lead found the server's pointer to its writer aimed at a copy and mended it (d18a7e6).
 
 ## Harvest
