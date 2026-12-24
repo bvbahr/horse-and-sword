@@ -10,8 +10,6 @@ success_criteria:
   - Every blow, guard, idle movement and cut works on the new bodies, shown by the pose tests and by shots of the pose and gore scenarios
   - The frame cost on gpc21 is measured against the old kit in interleaved runs, and the render gate's limits hold
   - 'The owner judges on a sheet what the first one left open: riders, captains, bearers and marks on the round shields'
-awaiting: owner
-awaiting_since: 2026-12-23
 ---
 
 # slice/s-period-kit
@@ -33,9 +31,7 @@ Out: new block shapes, moving cloaks and elbows (U-EOQTUGW5SDVVYXGT); soldiers o
 - The scripts that took the sheet's pictures are in gpc21:/scratch/agent2/horse-and-sword/U-DGL53JCVJO2GDPDE/tools (final.sh, sheet.py), with the old kit's content and the marks beside them; final.sh wants the build folder of the new client in new.out. Remove the folder when this slice is closed.
 
 ## Next
-Hold: Which machine and which limits count for the time of a frame? The owner ruled out gpc21 for measurements on 2026-12-23 and named deb15.lan, whose graphics chip is about 14 times too slow (L-WIQTFDSEZWY7XQXT). Asked in chat on 2026-12-23.
-
-Then the render gate runs on the machine they name, together with s-gore's. The old kit against the new was measured on gpc21 already. When the limits hold, finalize and close this slice, and remove gpc21:/scratch/agent2/horse-and-sword/U-DGL53JCVJO2GDPDE.
+Waits for U-7AEHCJFH7PQATUOG, which splits the render gate as the owner agreed on 2026-12-24: the processor's part on rob1.lan, the graphics card's on gpc21. The gate then runs together with s-gore's; the old kit against the new was measured on gpc21 already. When the limits hold, finalize and close this slice, and remove gpc21:/scratch/agent2/horse-and-sword/U-DGL53JCVJO2GDPDE.
 
 ## Evidence
 <!-- Proof against success_criteria: test runs, commits, measurements. -->

@@ -11,13 +11,14 @@ success_criteria:
   - Nothing of today's bodies moves, posing costs what it did, and mise run check passes; the work is on its branch, ready to join the rabble's bodies once the owner has chosen their looks
   - 'Second round, the owner''s ask of 2026-12-23: in all four guards the hands stand clearly farther apart on the shaft, at least half as much again as at dbc1219 and 60 cm or more where the arms reach, measured, and nothing touches deeper than it did there'
   - 'Third round, the owner''s ask of 2026-12-23: in the high and the low guard the shaft is level and the hands stand alike to the left and right of the body, as a bo staff is held, measured, and the owner accepts them'
+  - 'The hold and its guards serve any shafted weapon held in both hands, as the owner said on 2026-12-23: they are placed by the hands and the body and not by where a weapon''s head ends, and the length of shaft they need is known'
   - A straw hat on a fallen man lies down instead of standing on its brim
 ---
 
 # task/both-hands-on-the-shaft
 
 ## Purpose
-The rabble fight with a fork or a poor spear and no shield, so they need a rig that holds the shaft with both hands; none of the owner's open questions about the rabble's looks touches it.
+A shafted weapon in both hands is held and guarded in one way, whoever carries it. The rabble's fork and poor spear are the first to need it; a great axe, a pollaxe or a great club comes later and takes the same hold (B-P5EL3JZGWL7AFQZQ).
 
 ## Scope
 In: a rig in content/render/poses.json for a shaft held in both hands, its two blows, its four guards and the way back to rest; the three figures of the study with undyed cloth and no strip, near form only, to pose it on; how they stand, walk and fall.
@@ -30,7 +31,7 @@ Out: how the rabble show their side, their middle and far forms, their troop, se
 - It joins the rabble's bodies on their branch, not main: a body no troop wears does not ship.
 
 ## Next
-Third round on the branch level-guards (from s-four-tiers at 53dc76e): the high and low guard level and centred on the body. One look by a reviewer, then it joins s-four-tiers, and the owner sees both guards on the rabble's sheet.
+Third round on the branch level-guards (from s-four-tiers at 881b4ca), being built: the high and low guard level and centred on the body, for any shaft held in both hands, tried on one as short as a great axe's too. One look by a reviewer, then it joins s-four-tiers, and the owner sees both guards on the next sheet.
 
 ## Evidence
 <!-- Proof against success_criteria: test runs, commits, measurements. -->
@@ -47,6 +48,7 @@ Third round on the branch level-guards (from s-four-tiers at 53dc76e): the high 
 - The wider grip's fix round (3fb0741, 0fb5f11, 2026-12-23, by its author's measure, its one look under way): a cut-off head takes its straw hat along and the hat lies flat within 39 cm of it (up to 196 before); the side guards stand 19 and 18 degrees from upright on the enemy's screen (40 and 39 before, rest 49 and 46) with the hands 62 and 64 cm apart; the underarm's butt touches the weapon of the man behind by 0.9 to 1.4 cm and no longer his arm (7.2 cm before). New are touches of the overarm's butt up to 1.0 cm. Today's bodies are drawn as before, 0 pixels apart in 18 frames, and their corpses are byte-identical. mise run check passes. Pictures 7 to 9 in gpc21:/scratch/agent2/horse-and-sword/U-5V6M2L57BOD5YAUN/pictures/wide-grip.
 - The one look at the fixes (at 0fb5f11, 2026-12-23): merge, nothing open at medium or above. Confirmed: the hat reads as falling off and lies flat, as deep in other parts as a cut head or a shield does today (11.6 cm against 12.0 and 11.8); the side guards lean 19 and 18 degrees, the hands 62 and 64 cm apart, no guard mistaken for rest or another at 1.6 and 4 m; today's bodies and their corpses unchanged. Low, left open: a drawn underarm passes up to 2.6 cm into the forearm or shaft of the man to the right in his low guard for half a second (0.6 cm at dbc1219), so the second round's 'nothing touches deeper' is not met there; the left guard hides the right upper arm from behind; a feint through the low guard opens the left hand by 9.2 cm. The branch joined s-four-tiers in d63299d; mise run check passes there. Pictures for the owner: gpc21:/scratch/agent2/horse-and-sword/U-5V6M2L57BOD5YAUN/pictures/wide-grip/7-enemy-camera-4m.png, 8-enemy-camera-1.6m.png and grip-review/pics/fix/own_camera.png beside it.
 - The owner on drive-calls/2026-12-23c-guard-grip-cuts (question grip, 2026-12-23): 'good direction, but the UP and DOWN guard should be more uniformly splayed out from the main body - i.e, reference picture / think of it like a Bo staff'. The picture shows a man facing the viewer, a staff level above his head, the hands alike on both sides and a little wider than the shoulders, elbows slightly bent, chest square. They were told of the hidden arm in the left guard, of the underarm in the neighbour's arm and of the feint, and asked for none of those.
+- Third round (44a1e39 on level-guards, pushed, 2026-12-24, by its author's measure, taken from a copy of the client's posing; its one look under way): high and low guard 1.2 and 0.0 degrees off level from the front, the hands 70 and 77 cm apart and alike to 1.5 and 0.1 cm (41 and 58 before). They use the shaft from 3.6 cm behind the main hand's place at rest to 76 cm ahead, so any shaft of about 93 cm or more fits; tried on one of 1.4 m. At most 7.0 cm between hand and shaft on the way, 13.3 in a feint through high. The cost: at 1.0 m between men the level shafts lie inside each other and 5 to 6 cm in the neighbour's arm, up to 13.5 cm in the right neighbour's body for up to 217 ms; nothing of that before. Other bodies unchanged over 225 frames, bearers not tried; net:hash as before; mise run check passes. Pictures: gpc21:/scratch/agent1/horse-and-sword/scratch/level-guards/pictures.
 
 ## Harvest
 <!-- Candidates found along the way. Finalize promotes or drops every unchecked item:
