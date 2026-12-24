@@ -50,10 +50,27 @@ Also wanted: a short note after a take-over ("a soldier was taken; Tab watches i
 
 
 ## Next
-Launch herded coder on branch `spectate-gate-races` to implement `spectate_gate` scenario, seated `Room` test, `served` avatar transition feed + stance flush, gameplay auto-fly fix, and pure `client/spectate_gate.pmr` tracker + unit tests.
+PR opened on branch `spectate-gate-races` (awaiting owner review and merge). After merge, confirm the `## Harvest` item with the owner and finalize/close `U-CIBB256XFFEWEIS4`.
 
 ## Evidence
-<!-- Proof against success_criteria: test runs, commits, measurements. -->
+- **Commits on `spectate-gate-races` (base `df434f6`):**
+  - `4535a50` — opened `task/spectate-gate-races` from `B-PCDNZZMLTQOVWUWB`
+  - `5a66950` — dedicated `content/battle/scenarios/spectate_gate.json`, `content/render/banners.json`, `core/battle/world_test.pmr`, seated `Room` lifecycle & same-tick handover tests in `core/net/room_test.pmr`, calibrated `content/render/scenarios/render_gate_spectate.json`
+  - `5590b59` — authoritative `BodyChange` transition buffer + immediate `told_stance` flush (`client/served.pmr`), script cue counters (`client/controls.pmr`), separated gameplay auto-fly (`client/main.pmr`), pure extracted `client/spectate_gate.pmr` + `client/spectate_gate_test.pmr`
+  - `6996fb3` — Round-1 review fixes across `client/command.pmr`, `client/main.pmr`, `client/spectate_gate.pmr`, `client/spectate_gate_test.pmr`, and `core/net/room_test.pmr` (per-march ack tracking, frame-0 chase seeding, pre-loop transition drain, multi-cycle & coincident-flight invariants, real-combat `Room` same-tick test)
+  - `2ca0a4f` — Round-2 review fixes + live llvmpipe fix (`client/main.pmr`, `client/spectate_gate.pmr`, `client/spectate_gate_test.pmr`): multi-cycle `SoldierFellFirst` / `living_releases` enforcement, dead branch removal, `fell_wait_frames` + `begin_frames()` so immediate next-frame flight passes under > 500 ms software frames while missed reaction frames still fail `CameraSlow`
+- **Verification on `2ca0a4f`:**
+  - `mise run check` (static checks, fmt, lint, `dp check`, `reuse lint`, all pomar tests including 14 `spectate_gate_test` cases and 42 `room_test` cases): passed with 0 warnings
+  - `mise run smoke`: passed (`exit 0`, ~254 s)
+  - Independent lead offscreen `render_gate_spectate` runs under `xvfb`/llvmpipe:
+    - `--bench --warmup 0` run 1: passed (p99 frame 514.63 ms, agent 14 taken at 14.1 s, released alive to 0 at 16.8 s, 105/106 alive, 1/1 march acked)
+    - `--bench --warmup 0` run 2: passed (p99 frame 604.34 ms, agent 14 taken at 14.1 s, released alive to 0 at 17.1 s, 105/106 alive, 1/1 march acked)
+    - `--shots --shot-every 2.0`: passed (12 PNGs, agent 14 taken at 14.2 s, released alive to 0 at 18.3 s, 1/1 march acked; dert: http://10.11.1.21:8765/_/s/2mvq2ulhrp)
+  - Confirmed `content/battle/scenarios/spectate.json` and `core/net/room.pmr` are untouched
+- **Independent Code Reviews:**
+  - R1 (`openai-codex/gpt-6.3-astra`, http://10.11.1.21:8765/_/s/qpw6xmyhdl): REQUEST CHANGES (8 findings) -> fixed in `6996fb3`
+  - R2 (`claude-fable-5-2`, http://10.11.1.21:8765/_/s/fpmvjchcw3): REQUEST CHANGES (M1, L1, L3) -> fixed in `2ca0a4f`
+  - R3 (`openai-codex/gpt-6.3-astra`, http://10.11.1.21:8765/_/s/tedvhit4ez): **APPROVE** (zero blocking issues)
 
 ## Harvest
 - [ ] backlog: confirm with owner whether the take-over confirmation note ("a soldier was taken; Tab watches instead" from B-PCDNZZMLTQOVWUWB) is obsolete after D-V5EETXPLO65INUOS or should become an owner-approved UX item using `{key}` from controls.json
