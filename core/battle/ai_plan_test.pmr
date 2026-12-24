@@ -1,0 +1,378 @@
+// Unit tests for army-level composition assessment (`ai_assess`) and operational planning (`ai_plan`).
+import "std/os"
+import "./ai_assess"
+import "./ai_plan"
+import "./content"
+import "./world"
+
+fn load_ai_library(allocator: *mut mem::Allocator, battle: *content::Content) -> content::AiLibrary {
+    let text     = os::read_text(mut allocator, "content/battle/ai.json") orelse panic("could not read shipped ai.json")
+    let max_foot = {
+        let mut fastest: f32 = 0.0
+        for unit in battle.units {
+            if not unit.mounted {
+                set fastest = max(fastest, unit.max_speed)
+            }
+        }
+        fastest
+    }
+    return content::AiLibrary.parse(mut allocator, text, &battle.tuning, max_foot) orelse panic("shipped ai.json refused")
+}
+
+fn find_persona(library: *content::AiLibrary, id: Str) -> content::AiPersona {
+    let idx = library.personas.index_of_where({ persona => persona.id == id }) orelse panic("missing persona ${id}")
+    return library.personas[idx]
+}
+
+fn make_assessment(
+    friendly_standing:        int,
+    enemy_standing:           int,
+    friendly_line_standing:   int,
+    enemy_line_standing:      int,
+    friendly_power:           f32,
+    enemy_power:              f32,
+    friendly_front_power:     f32,
+    enemy_front_power:        f32,
+    anvil_share:              f32,
+    shock_share:              f32,
+    mobile_share:             f32,
+    enemy_mobile_share:       f32,
+    commandable_mobile:       int,
+    commandable_mobile_share: f32,
+    wing_mode:                ai_plan::WingMode,
+    front_contact_count:      int,
+    front_contact_share:      f32,
+) -> ai_assess::SideAssessment {
+    let strength_ratio    = if enemy_power       > 0.0 then friendly_power / enemy_power             else 10.0
+    let front_power_ratio = if enemy_front_power > 0.0 then friendly_front_power / enemy_front_power else 10.0
+    let feasible_left     = (wing_mode == ai_plan::WingMode.Left) or (wing_mode == ai_plan::WingMode.Both)
+    let feasible_right    = (wing_mode == ai_plan::WingMode.Right) or (wing_mode == ai_plan::WingMode.Both)
+    let feasible_both     = wing_mode == ai_plan::WingMode.Both
+    return ai_assess::SideAssessment(
+        friendly_standing        = friendly_standing,
+        enemy_standing           = enemy_standing,
+        friendly_line_standing   = friendly_line_standing,
+        enemy_line_standing      = enemy_line_standing,
+        friendly_power           = friendly_power,
+        enemy_power              = enemy_power,
+        friendly_front_power     = friendly_front_power,
+        enemy_front_power        = enemy_front_power,
+        strength_ratio           = strength_ratio,
+        front_power_ratio        = front_power_ratio,
+        friendly_anvil_share     = anvil_share,
+        friendly_shock_share     = shock_share,
+        friendly_mobile_share    = mobile_share,
+        enemy_mobile_share       = enemy_mobile_share,
+        commandable_power        = friendly_power,
+        commandable_mobile       = commandable_mobile,
+        commandable_mobile_power = friendly_power * commandable_mobile_share,
+        commandable_mobile_share = commandable_mobile_share,
+        feasible_left            = feasible_left,
+        feasible_right           = feasible_right,
+        feasible_both            = feasible_both,
+        preferred_wing           = -1,
+        front_live_count         = 2,
+        has_usable_front         = friendly_line_standing > 0,
+        front_contact_count      = front_contact_count,
+        front_contact_share      = front_contact_share,
+    )
+}
+
+// Verifies `melee::taken`-grounded unit strength ratings, shield sensitivity, save-safe physical contact detection
+// on held formations, commandable-resource exclusion of player/avatar-only formations, and bipartite wing feasibility.
+#alloc fn test_army_assessment_power_contact_and_commandable_resources() {
+    let mut arena     = #alloc mem::Arena.create(64 * mem::MB)
+    let mut allocator = mut arena.allocator()
+    let battle     = content::Content.load(&mut allocator, "content/battle", "tactical_flank") orelse panic("tactical_flank refused")
+    let table      = ai_assess::build_unit_power_table(&mut allocator, &battle)
+    let assess_cfg = &battle.ai_config.assessment
+
+    let spear_idx = battle.troops.index_of_where({ troop => troop.id == "spearman" })  orelse panic("no spearman")
+    let sword_idx = battle.troops.index_of_where({ troop => troop.id == "swordsman" }) orelse panic("no swordsman")
+    let horse_idx = battle.troops.index_of_where({ troop => troop.id == "horseman" })  orelse panic("no horseman")
+
+    // Mid-grade spearman (`cap` set) vs swordsman (`mail`) vs horseman (`mail`).
+    let spear_p = table[battle.troops[spear_idx].first + 1]
+    let sword_p = table[battle.troops[sword_idx].first]
+    let horse_p = table[battle.troops[horse_idx].first]
+    assert((spear_p >= assess_cfg.min_unit_power) and (horse_p <= assess_cfg.max_unit_power), "unit ratings stay strictly within configured bounds")
+    assert((sword_p > spear_p * 1.5) and (sword_p < spear_p * 2.1), "swordsman-to-spearman rating matches melee::taken retainers/levies band (ratio=${sword_p / spear_p})")
+    assert(horse_p > sword_p, "mounted horseman rates above foot swordsman")
+
+    // Removing a shield drops unit combat power cleanly by `1 / (1 + shield_bonus)`.
+    let mut unshielded = battle.units[battle.troops[sword_idx].first]
+    set unshielded.shield = false
+    let bare_p            = ai_assess::unit_power(&unshielded, &battle.melee, &battle.tuning, assess_cfg)
+    assert(bare_p < sword_p * 0.85, "removing round_shield reduces unit combat rating")
+
+    // Save-safe physical contact detects held formations that are fighting via persisted `contact_ticks` or `contact_clear_m`.
+    let w = {
+        let mut spawned = world::World.spawn(&mut allocator, &battle)
+        let prof                                   = &spawned.companies[spawned.formations[0].company]
+        set spawned.formations[0].held             = true
+        set spawned.formations[0].posture          = world::Posture.Hold
+        set spawned.formations[0].contact_ticks    = 0
+        set spawned.formations[0].no_contact_ticks = 0
+        assert(not ai_assess::in_physical_contact(&spawned.formations[0], prof, 4, 25.0), "distant held formation is not in physical contact")
+        set spawned.formations[0].contact_ticks = max(prof.contact_enter_ticks, 1)
+        assert(ai_assess::in_physical_contact(&spawned.formations[0], prof, 4, 25.0), "held formation with saturated contact_ticks counts as in physical contact")
+        set spawned.formations[0].contact_ticks = 0
+        assert(ai_assess::in_physical_contact(&spawned.formations[0], prof, 4, prof.contact_clear_m * 0.5), "held formation within contact_clear_m counts as in physical contact")
+        set spawned.formations[0].commander = 0
+        spawned
+    }
+
+    // SideAssessment separates observed friendly power from AI-commandable mobile resources and checks Hall's bipartite wing condition.
+    let form_count = w.formations.len()
+    let arrays     = {
+        let mut caps    = Array[ai_assess::Capability].with_len(&mut allocator, form_count)
+        let mut affs    = Array[content::TroopAffinity].with_len(&mut allocator, form_count)
+        let mut res     = Array[bool].with_len(&mut allocator, form_count)
+        let mut alive   = Array[int].with_len(&mut allocator, form_count)
+        let mut ai_live = Array[int].with_len(&mut allocator, form_count)
+        let mut power   = Array[f32].with_len(&mut allocator, form_count)
+        let mut near_e  = Array[int].with_len(&mut allocator, form_count)
+        let mut near_c  = Array[f32].with_len(&mut allocator, form_count)
+        for idx, group in battle.scenario.groups {
+            let troop      = &battle.troops[group.troop]
+            let mounted    = battle.units[troop.first].mounted
+            set caps[idx]  = ai_assess::capability_for(battle.companies[group.company].manoeuvre, mounted)
+            set affs[idx]  = troop.affinity
+            set res[idx]   = group.reserve
+            set alive[idx] = group.count
+            // Simulate formation 0 (west line) owned by player, and west cav with 0 AI soldiers (lone avatar).
+            set ai_live[idx] = if (group.side == 0) and (caps[idx] == ai_assess::Capability.Mobile) {
+                0
+            } else {
+                group.count
+            }
+            set power[idx]  = f32(group.count) * table[troop.first]
+            set near_e[idx] = -1
+            set near_c[idx] = 200.0
+        }
+        struct(caps = caps, affs = affs, res = res, alive = alive, ai_live = ai_live, power = power, near_e = near_e, near_c = near_c)
+    }
+
+    // Single mobile formation reaching both wings (`left=1, right=1, any=1`) MUST NOT set `feasible_both`.
+    let single_wing = ai_assess::SideAssessment.build(&w, 0, &arrays.caps, &arrays.affs, &arrays.res, &arrays.alive, &arrays.ai_live, &arrays.power, &arrays.near_e, &arrays.near_c, 1, 1, 1, 1)
+    assert(single_wing.feasible_left and single_wing.feasible_right and (not single_wing.feasible_both) and (single_wing.preferred_wing == 1), "one mobile formation cannot simultaneously cover both wings and records preferred_wing")
+    assert((single_wing.commandable_mobile == 0) and (single_wing.friendly_mobile_share > 0.1), "avatar-only mobile formations count toward observed strength but not AI-commandable mobile resources")
+    assert(single_wing.commandable_power < single_wing.friendly_power, "player-owned formation excluded from commandable_power but kept in observed friendly_power")
+
+    let dual_wing = ai_assess::SideAssessment.build(&w, 0, &arrays.caps, &arrays.affs, &arrays.res, &arrays.alive, &arrays.ai_live, &arrays.power, &arrays.near_e, &arrays.near_c, 1, 1, 2, -1)
+    assert(dual_wing.feasible_both, "two distinct mobile formations covering left and right unlock feasible_both")
+
+    // Symmetric `front_power_ratio` (S5): identical mirrored armies with reserve infantry yield exact `1.0`.
+    let sym_assess = ai_assess::SideAssessment.build(&w, 0, &arrays.caps, &arrays.affs, &arrays.res, &arrays.alive, &arrays.alive, &arrays.power, &arrays.near_e, &arrays.near_c, 0, 0, 0, -1)
+    assert(abs(sym_assess.front_power_ratio - 1.0) < 0.001, "identical mirrored armies with reserves have symmetric front_power_ratio == 1.0 (got ${sym_assess.front_power_ratio})")
+}
+
+// Verifies composition-led plan selection (same persona -> different armies pick different plans), persona divergence
+// (same mixed army -> three adaptive personas split across all 3 plans), and deterministic tie-breaking.
+#alloc fn test_army_planner_composition_and_persona_matrices() {
+    let mut arena     = #alloc mem::Arena.create(32 * mem::MB)
+    let mut allocator = mut arena.allocator()
+    let battle = content::Content.load(&mut allocator, "content/battle", "coop") orelse panic("coop refused")
+    let lib    = load_ai_library(&mut allocator, &battle)
+    let ai_cfg = &lib.config
+
+    let cautious = find_persona(&lib, "cautious_castellan")
+    let marshal  = find_persona(&lib, "calculating_marshal")
+    let warlord  = find_persona(&lib, "audacious_warlord")
+
+    // Matrix 1: Same persona (`calculating_marshal`), four distinct armies/geometries.
+    let cav_anvil    = make_assessment(200, 200, 120, 120, 320.0, 320.0, 140.0, 140.0, 0.58, 0.0, 0.42, 0.2, 2, 0.42, ai_plan::WingMode.Both, 0, 0.0)
+    let shock_inf    = make_assessment(180, 180, 180, 180, 315.0, 300.0, 315.0, 300.0, 0.0, 1.0, 0.0, 0.0, 0, 0.0, ai_plan::WingMode.None, 0, 0.0)
+    let outnum_anvil = make_assessment(140, 200, 140, 200, 145.0, 205.0, 145.0, 205.0, 1.0, 0.0, 0.0, 0.0, 0, 0.0, ai_plan::WingMode.None, 0, 0.0)
+    let narrow_cav   = make_assessment(200, 200, 120, 120, 320.0, 320.0, 140.0, 140.0, 0.58, 0.0, 0.42, 0.2, 2, 0.42, ai_plan::WingMode.None, 0, 0.0)
+
+    let sc_cav    = ai_plan::PlanScores.evaluate(ai_cfg, &marshal, &cav_anvil)
+    let sc_shock  = ai_plan::PlanScores.evaluate(ai_cfg, &marshal, &shock_inf)
+    let sc_outnum = ai_plan::PlanScores.evaluate(ai_cfg, &marshal, &outnum_anvil)
+    let sc_narrow = ai_plan::PlanScores.evaluate(ai_cfg, &marshal, &narrow_cav)
+
+    assert((ai_plan::best_feasible_plan(&sc_cav) == content::PlanKind.Envelopment) and (sc_cav.wing == ai_plan::WingMode.Both), "marshal picks double Envelopment for dual-wing cavalry + anvil")
+    assert(ai_plan::best_feasible_plan(&sc_shock) == content::PlanKind.DirectAssault, "marshal picks DirectAssault for shock infantry army")
+    assert(ai_plan::best_feasible_plan(&sc_outnum) == content::PlanKind.DefensiveCounter, "marshal picks DefensiveCounter for outnumbered anvil army")
+    assert((not sc_narrow.feasible[int(content::PlanKind.Envelopment)]) and (ai_plan::best_feasible_plan(&sc_narrow) == content::PlanKind.DefensiveCounter), "narrow field with no corridors makes Envelopment infeasible and degrades cleanly")
+
+    // Matrix 2: Different adaptive personas on the SAME balanced mixed army -> 3-way operational split!
+    let mixed   = make_assessment(200, 200, 160, 160, 320.0, 320.0, 240.0, 240.0, 0.35, 0.40, 0.25, 0.20, 1, 0.25, ai_plan::WingMode.Left, 0, 0.0)
+    let sc_caut = ai_plan::PlanScores.evaluate(ai_cfg, &cautious, &mixed)
+    let sc_mars = ai_plan::PlanScores.evaluate(ai_cfg, &marshal, &mixed)
+    let sc_warl = ai_plan::PlanScores.evaluate(ai_cfg, &warlord, &mixed)
+    assert(ai_plan::best_feasible_plan(&sc_caut) == content::PlanKind.DefensiveCounter, "cautious_castellan picks DefensiveCounter on mixed army")
+    assert((ai_plan::best_feasible_plan(&sc_mars) == content::PlanKind.Envelopment) and (sc_mars.wing == ai_plan::WingMode.Left), "calculating_marshal picks single-wing Envelopment on mixed army")
+    assert(ai_plan::best_feasible_plan(&sc_warl) == content::PlanKind.DirectAssault, "audacious_warlord picks DirectAssault on mixed army")
+
+    // Single mobile formation with both corridors open selects a single wing (`preferred_wing`, never `WingMode.Both`)
+    // and never receives `dual_corridor_bonus` (M1).
+    let one_cav_both_open = ai_assess::SideAssessment(
+        friendly_standing        = 200,
+        enemy_standing           = 200,
+        friendly_line_standing   = 150,
+        enemy_line_standing      = 150,
+        friendly_power           = 320.0,
+        enemy_power              = 320.0,
+        friendly_front_power     = 200.0,
+        enemy_front_power        = 200.0,
+        strength_ratio           = 1.0,
+        front_power_ratio        = 1.0,
+        friendly_anvil_share     = 0.5,
+        friendly_shock_share     = 0.25,
+        friendly_mobile_share    = 0.25,
+        enemy_mobile_share       = 0.25,
+        commandable_power        = 320.0,
+        commandable_mobile       = 1,
+        commandable_mobile_power = 80.0,
+        commandable_mobile_share = 0.25,
+        feasible_left            = true,
+        feasible_right           = true,
+        feasible_both            = false,
+        preferred_wing           = 1,
+        front_live_count         = 2,
+        has_usable_front         = true,
+        front_contact_count      = 0,
+        front_contact_share      = 0.0,
+    )
+    let two_cav_both_open = {
+        let mut built = one_cav_both_open
+        set built.commandable_mobile = 2
+        set built.feasible_both      = true
+        built
+    }
+    let sc_one_both = ai_plan::PlanScores.evaluate(ai_cfg, &marshal, &one_cav_both_open)
+    let sc_two_both = ai_plan::PlanScores.evaluate(ai_cfg, &marshal, &two_cav_both_open)
+    assert(sc_one_both.wing == ai_plan::WingMode.Right, "single mobile formation with both corridors open selects preferred single wing (never WingMode.Both)")
+    assert(sc_two_both.wing == ai_plan::WingMode.Both, "two mobile formations with feasible_both authorize WingMode.Both")
+    assert(abs((sc_two_both.score[int(content::PlanKind.Envelopment)] - sc_one_both.score[int(content::PlanKind.Envelopment)]) - ai_cfg.assessment.dual_corridor_bonus) < 0.001, "dual_corridor_bonus applies only when feasible_both is true (>= 2 mobile formations)")
+
+    // Deterministic tie-breaking: exact equal scores resolve strictly in fixed `PlanKind` enum order.
+    let tied = ai_plan::PlanScores(feasible = [true, true, true], score = [0.5, 0.5, 0.5], wing = ai_plan::WingMode.Left)
+    assert(ai_plan::best_feasible_plan(&tied) == content::PlanKind.Envelopment, "exact 3-way tie breaks to Envelopment")
+    let tied_no_env = ai_plan::PlanScores(feasible = [false, true, true], score = [9.0, 0.5, 0.5], wing = ai_plan::WingMode.None)
+    assert(ai_plan::best_feasible_plan(&tied_no_env) == content::PlanKind.DefensiveCounter, "infeasible Envelopment skipped; 2-way tie breaks to DefensiveCounter")
+}
+
+// Verifies hard infeasibility bypasses lock/pivots, soft pivot hysteresis honors hold/margin/cap, Hammer-and-Anvil
+// staging vs strike separation, commit_loss vs Release separation, and all-cavalry foe non-collapse guard.
+#alloc fn test_army_planner_pivots_degradation_and_hammer_anvil_intent() {
+    let mut arena     = #alloc mem::Arena.create(32 * mem::MB)
+    let mut allocator = mut arena.allocator()
+    let battle = content::Content.load(&mut allocator, "content/battle", "coop") orelse panic("coop refused")
+    let lib    = load_ai_library(&mut allocator, &battle)
+    let ai_cfg = &lib.config
+
+    let marshal  = find_persona(&lib, "calculating_marshal")
+    let cautious = find_persona(&lib, "cautious_castellan")
+    let stand    = find_persona(&lib, "stand")
+    let decide   = ai_cfg.execution.decide_ticks
+
+    // 1. Initial Envelopment -> Hammer-and-Anvil staging (`allow_flank_stage = true`, `allow_flank_strike = false`).
+    let mut side_plan = ai_plan::SidePlan.inactive()
+    assert(ai_plan::is_canonical_inactive(&side_plan), "SidePlan.inactive is canonical")
+    let cav_open = make_assessment(200, 200, 120, 120, 320.0, 320.0, 140.0, 140.0, 0.58, 0.0, 0.42, 0.1, 2, 0.42, ai_plan::WingMode.Both, 0, 0.0)
+    let upd_open = ai_plan::update_side_plan(&mut side_plan, ai_cfg, &marshal, &cav_open, 120, acquired_unlocks_env = false, tick = 0)
+    assert(upd_open.reviewed and side_plan.active and (side_plan.plan == content::PlanKind.Envelopment) and (side_plan.phase == ai_plan::BattlePhase.Opening) and (side_plan.wing_mode == ai_plan::WingMode.Both), "initial review selects Opening Envelopment (Both)")
+
+    // M5: even when `plan_age_ticks` exceeds `flank_strike_wait_ticks`, `PlanIntent.resolve` does NOT unlock
+    // `allow_flank_strike` globally — per-formation poised patience (`flank_stage_ticks`) gates fallback!
+    set side_plan.plan_age_ticks = ai_cfg.plans[int(content::PlanKind.Envelopment)].flank_strike_wait_ticks + 120
+    let int_open                 = ai_plan::PlanIntent.resolve(&side_plan, ai_cfg, &marshal, &cav_open, 120)
+    assert((not int_open.advancing) and int_open.allow_flank_stage and (not int_open.allow_flank_strike) and (int_open.flank_strike_wait_ticks > 0), "Opening Envelopment holds Hammer-and-Anvil strike gate even when plan_age_ticks > flank_strike_wait_ticks")
+    set side_plan.plan_age_ticks = 0
+
+    // Contact pins >= 35% of front -> transitions immediately to Clash AND unlocks `allow_flank_strike`!
+    let cav_pinned = make_assessment(200, 200, 120, 120, 320.0, 320.0, 140.0, 140.0, 0.58, 0.0, 0.42, 0.1, 2, 0.42, ai_plan::WingMode.Both, 1, 0.5)
+    let upd_clash  = ai_plan::update_side_plan(&mut side_plan, ai_cfg, &marshal, &cav_pinned, 120, acquired_unlocks_env = false, tick = decide)
+    assert((not upd_clash.reviewed) and upd_clash.phase_changed and (side_plan.phase == ai_plan::BattlePhase.Clash), "front contact immediately transitions Opening -> Clash between review ticks")
+    let int_clash = ai_plan::PlanIntent.resolve(&side_plan, ai_cfg, &marshal, &cav_pinned, 120)
+    assert(int_clash.advancing and int_clash.allow_flank_stage and int_clash.allow_flank_strike, "pinned front unlocks Hammer-and-Anvil strike")
+
+    // 2. Hard infeasibility degradation: corridors vanish mid-lock (`plan_age_ticks < min_plan_hold_ticks`) -> degrades
+    //    IMMEDIATELY on next review without incrementing `pivots` or rewinding `BattlePhase`!
+    let cav_lost                 = make_assessment(120, 200, 120, 120, 150.0, 320.0, 150.0, 140.0, 1.0, 0.0, 0.0, 0.2, 0, 0.0, ai_plan::WingMode.None, 1, 0.5)
+    set side_plan.plan_age_ticks = marshal.review_ticks - decide
+    let upd_deg                  = ai_plan::update_side_plan(&mut side_plan, ai_cfg, &marshal, &cav_lost, 120, acquired_unlocks_env = false, tick = marshal.review_ticks)
+    assert(upd_deg.reviewed and upd_deg.hard_degraded and (side_plan.plan == content::PlanKind.DefensiveCounter) and (side_plan.wing_mode == ai_plan::WingMode.None) and (side_plan.phase == ai_plan::BattlePhase.Clash) and (side_plan.pivots == 0), "hard infeasibility bypasses lock, preserves Clash phase, and does not spend a soft pivot")
+
+    // 3. Soft pivot hysteresis & F4/M8 ownership-acquisition lock discipline:
+    //    - Setting `review_pending = true` without newly acquired mobile ownership schedules an immediate review,
+    //      but MUST NOT bypass `min_plan_hold_ticks` even when `Envelopment` becomes newly feasible (e.g. obstacle died
+    //      or edited content unlocked a corridor)!
+    let shock_dom                = make_assessment(180, 140, 180, 140, 280.0, 220.0, 280.0, 220.0, 0.0, 1.0, 0.0, 0.0, 0, 0.0, ai_plan::WingMode.None, 1, 0.5)
+    set side_plan.plan_age_ticks = decide
+    set side_plan.review_pending = true
+    let upd_noop_handoff         = ai_plan::update_side_plan(&mut side_plan, ai_cfg, &marshal, &shock_dom, 120, acquired_unlocks_env = false, tick = marshal.review_ticks + decide)
+    assert(upd_noop_handoff.reviewed and (not upd_noop_handoff.plan_changed) and (side_plan.plan == content::PlanKind.DefensiveCounter), "no-op ownership round-trip with review_pending cannot bypass min_plan_hold_ticks")
+
+    let mut cas_open_plan = side_plan
+    set cas_open_plan.plan_age_ticks = decide
+    set cas_open_plan.review_pending = true
+    let upd_no_acq = ai_plan::update_side_plan(&mut cas_open_plan, ai_cfg, &marshal, &cav_open, 120, acquired_unlocks_env = false, tick = marshal.review_ticks + decide * 2)
+    assert(upd_no_acq.reviewed and (not upd_no_acq.plan_changed) and (cas_open_plan.plan == content::PlanKind.DefensiveCounter), "newly feasible Envelopment without newly acquired mobile ownership cannot bypass min_plan_hold_ticks")
+
+    //    - Genuine acquisition of a previously player-owned mobile formation (`acquired_unlocks_env == true`,
+    //      `last_env_feasible: false -> true`) IS allowed to adopt Envelopment immediately inside the hold window!
+    let mut unlock_plan = side_plan
+    set unlock_plan.plan_age_ticks = decide
+    set unlock_plan.review_pending = true
+    let upd_env_unlock             = ai_plan::update_side_plan(&mut unlock_plan, ai_cfg, &marshal, &cav_open, 120, acquired_unlocks_env = true, tick = marshal.review_ticks + decide * 2)
+    assert(upd_env_unlock.reviewed and upd_env_unlock.plan_changed and (unlock_plan.plan == content::PlanKind.Envelopment), "genuine mobile ownership acquisition unlocking newly feasible Envelopment switches immediately")
+
+    //    - Regular soft pivot waits until `plan_age_ticks >= min_plan_hold_ticks`.
+    set side_plan.plan_age_ticks = marshal.review_ticks - decide
+    let upd_locked               = ai_plan::update_side_plan(&mut side_plan, ai_cfg, &marshal, &shock_dom, 120, acquired_unlocks_env = false, tick = marshal.review_ticks * 2)
+    assert(upd_locked.reviewed and (not upd_locked.plan_changed) and (side_plan.plan == content::PlanKind.DefensiveCounter), "soft pivot blocked before min_plan_hold_ticks")
+
+    set side_plan.plan_age_ticks = marshal.min_plan_hold_ticks - decide
+    let upd_pivot                = ai_plan::update_side_plan(&mut side_plan, ai_cfg, &marshal, &shock_dom, 120, acquired_unlocks_env = false, tick = marshal.review_ticks * 3)
+    assert(upd_pivot.reviewed and upd_pivot.plan_changed and (side_plan.plan == content::PlanKind.DirectAssault) and (side_plan.pivots == 1), "soft pivot fires after hold lock with sufficient score margin and increments pivots")
+
+    // Pivot cap exhaustion blocks further soft pivots.
+    set side_plan.pivots         = marshal.max_pivots
+    set side_plan.plan_age_ticks = marshal.min_plan_hold_ticks
+    let upd_capped               = ai_plan::update_side_plan(&mut side_plan, ai_cfg, &marshal, &cav_lost, 120, acquired_unlocks_env = false, tick = marshal.review_ticks * 4)
+    assert(upd_capped.reviewed and (not upd_capped.plan_changed) and (side_plan.plan == content::PlanKind.DirectAssault), "max_pivots cap prevents further soft pivots")
+
+    // 4. Losing `DefensiveCounter` commits reserves on `commit_loss` WITHOUT forcing `BattlePhase.Release` counter-attack!
+    let mut def_plan = ai_plan::SidePlan.inactive()
+    let losing_def = make_assessment(100, 180, 60, 140, 120.0, 220.0, 80.0, 180.0, 1.0, 0.0, 0.0, 0.0, 0, 0.0, ai_plan::WingMode.None, 1, 0.5)
+    let _ = ai_plan::update_side_plan(&mut def_plan, ai_cfg, &cautious, &losing_def, 140, acquired_unlocks_env = false, tick = 0)
+    let def_intent = ai_plan::PlanIntent.resolve(&def_plan, ai_cfg, &cautious, &losing_def, 120)
+    assert((def_plan.phase == ai_plan::BattlePhase.Clash) and def_intent.release_reserves and (not def_intent.advancing), "high attrition commits reserves defensively without forcing Release counter-attack")
+
+    // 5. All-cavalry enemy (`enemy_line_start == 0, enemy_line_standing == 0`) does NOT falsely trigger `Release` at tick 0!
+    let mut vs_cav = ai_plan::SidePlan.inactive()
+    let all_cav_foe = make_assessment(100, 80, 100, 0, 120.0, 200.0, 120.0, 0.0, 1.0, 0.0, 0.0, 1.0, 0, 0.0, ai_plan::WingMode.None, 0, 0.0)
+    let _ = ai_plan::update_side_plan(&mut vs_cav, ai_cfg, &stand, &all_cav_foe, 0, acquired_unlocks_env = false, tick = 0)
+    let stand_int = ai_plan::PlanIntent.resolve(&vs_cav, ai_cfg, &stand, &all_cav_foe, 100)
+    assert((vs_cav.phase == ai_plan::BattlePhase.Opening) and (not stand_int.advancing), "all-cavalry enemy does not falsely trigger enemy-front-collapse Release")
+
+    // 6. M4 & F3: All-reserve advancing army (`has_usable_front == false`, `advancing == true`) — including an
+    //    avatar-only non-reserve front (`friendly_line_standing > 0` with `has_usable_front == false`) — releases
+    //    reserves to break deadlock, whereas non-advancing `stand` keeps reserves stationary!
+    let all_res = make_assessment(100, 100, 0, 0, 160.0, 160.0, 160.0, 160.0, 0.0, 1.0, 0.0, 0.0, 0, 0.0, ai_plan::WingMode.None, 0, 0.0)
+    let mut res_adv = ai_plan::SidePlan.inactive()
+    let _ = ai_plan::update_side_plan(&mut res_adv, ai_cfg, &marshal, &all_res, 0, acquired_unlocks_env = false, tick = 0)
+    set res_adv.phase = ai_plan::BattlePhase.Clash
+    let res_adv_int   = ai_plan::PlanIntent.resolve(&res_adv, ai_cfg, &marshal, &all_res, 0)
+    assert(res_adv_int.advancing and res_adv_int.release_reserves, "all-reserve advancing army releases reserves instead of deadlocking in ReserveHold")
+
+    let avatar_front_only = {
+        let mut built = make_assessment(101, 100, 1, 100, 162.0, 160.0, 162.0, 160.0, 0.0, 1.0, 0.0, 0.0, 0, 0.0, ai_plan::WingMode.None, 0, 0.0)
+        set built.has_usable_front = false
+        built
+    }
+    let av_front_int = ai_plan::PlanIntent.resolve(&res_adv, ai_cfg, &marshal, &avatar_front_only, 1)
+    assert(av_front_int.advancing and av_front_int.release_reserves, "avatar-only front (has_usable_front == false) releases AI reserves when advancing")
+
+    let mut res_stand = ai_plan::SidePlan.inactive()
+    let _ = ai_plan::update_side_plan(&mut res_stand, ai_cfg, &stand, &all_res, 0, acquired_unlocks_env = false, tick = 0)
+    let res_stand_int = ai_plan::PlanIntent.resolve(&res_stand, ai_cfg, &stand, &all_res, 0)
+    assert((not res_stand_int.advancing) and (not res_stand_int.release_reserves), "all-reserve non-advancing stand keeps reserves stationary")
+
+    // 7. M2: Committed mobile reserve on `ReserveReinforce` retains `Assignment.Reserve` (never `FlankWing`).
+    assert(ai_plan::assignment_for(ai_assess::Capability.Mobile, is_reserve = true, is_committed = true, is_reinforcing = true, is_live_ai = true, intent = &int_clash) == ai_plan::Assignment.Reserve, "committed mobile reserve on ReserveReinforce keeps Assignment.Reserve")
+    assert(ai_plan::assignment_for(ai_assess::Capability.Mobile, is_reserve = true, is_committed = true, is_reinforcing = false, is_live_ai = true, intent = &int_clash) == ai_plan::Assignment.FlankWing, "committed mobile reserve not reinforcing transitions to Assignment.FlankWing")
+}
