@@ -13,6 +13,8 @@ success_criteria:
   - A slash that is stopped is drawn stopping at the guard, and one struck in the ranks does not pass through the comrade beside
   - check, net:hash (renewed), save:resume and smoke pass on the merged result, and the tick stays within its budget at 5,000 soldiers
   - 'Feel (owner): in the playtest they can read and stop blows from all four ways, or say what to change'
+awaiting: owner
+awaiting_since: 2026-12-24
 ---
 
 # slice/s-four-aims
@@ -35,6 +37,8 @@ Out: a side blow for the spear (the owner: no); a slash that hits two foes; blow
 - From behind, the player's own figure hides a foe's low blow (B-5QZSLGYWTIX552OL).
 
 ## Next
+Hold: The owner says whether a blocked slash from the right is to be mended, right-cut on drive-calls/2026-12-24a-rabble-guards-frame
+
 The last look found nothing that lost and was left: every value of the melee, the poses and the practice list is still read by the code. The words for a blow past a narrow guard stay as they are, the lead's call. Left is the fifth criterion for a guard without a shield: a slash from the right is drawn stopping in only about 4 of 10 places (B-CFZICFEV4EO5XP6M). The owner is asked as right-cut on drive-calls/2026-12-24a-rabble-guards-frame; with a fix it closes after that work, otherwise at once. Whether the crush must become cheaper still is for the limit of D-BL4EQ7G7ZG3F3M3I to say, once U-7AEHCJFH7PQATUOG can measure it.
 
 ## Evidence
@@ -80,6 +84,7 @@ The last look found nothing that lost and was left: every value of the melee, th
 - The cheaper frame reviewed at 0222f6b (2026-12-24): merge, nothing to change first. No body wrongly left out in about 535,000 camera checks, the worst standing one using 0.0025 m of the 3 m allowed; the two searches equal to the old ones in about 14,600 and 25,600 cases. The pixel is an older fault of the shader, in 5 of about 14,200 pictures (B-YRLAFGWJLIHIY6SF). The gain measured again on deb15.lan, c90e3db against 0222f6b, feed plus pose at the median: crush 14.7 to 14.8 ms, now 12.0 to 12.2; follow 9.6, now 3.85, but that speaks of a camera on empty grass for 23 of 59 seconds: with each second alike it is 13.3 to 13.6, now 6.7, and with the army in view 17.5 to 18.3, now 10.2 to 10.3. The crush goal of 8.9 is still missed by 3.1 to 3.3 ms; what is left to try gives 1.2 to 2.2. Logs: gpc21:/scratch/agent1/horse-and-sword/scratch/frame-cost-review/evidence.
 - Merged as 3121780 (2026-12-24) and looked at again by both reviewers, who say push. With the new bodies of the four tiers: the worst standing one stays 0.40 m inside its reach, and in 5,957 camera checks over seven runs no block is left out that shows or changed that is kept. The joined stop search gives the same stop as before in 3,750 of 3,750 lines at two-handed shafts and bare swords and 2,250 of 2,250 at shields; a stop kept from an earlier frame and blows of spear and lance are not in that. check, net:hash and save:resume pass. Logs: gpc21:/scratch/agent1/horse-and-sword/scratch/rabble-review/logs and frame-cost-review/evidence/logs/main-3121780-*.
 - Smoke on 3121780 (2026-12-24): passed whole in the third run, at a load of about 60; the first two ended with HostSilent and SoldierNeverTaken, the known faults of a loaded host (B-QSCQIX5LHZMABM4G, B-PCDNZZMLTQOVWUWB).
+- The crush holds the limits of D-BL4EQ7G7ZG3F3M3I on the gate of two hosts (client bd4dd7e, 2026-12-24): 11.49 / 16.77 ms against 16.67 / 33.3, so nothing asks for a cheaper one now.
 
 ## Harvest
 <!-- Candidates found along the way. Finalize promotes or drops every unchecked item:

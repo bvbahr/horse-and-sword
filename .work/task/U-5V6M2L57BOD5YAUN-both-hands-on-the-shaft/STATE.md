@@ -13,6 +13,8 @@ success_criteria:
   - 'Third round, the owner''s ask of 2026-12-23: in the high and the low guard the shaft is level and the hands stand alike to the left and right of the body, as a bo staff is held, measured, and the owner accepts them'
   - 'The hold and its guards serve any shafted weapon held in both hands, as the owner said on 2026-12-23: they are placed by the hands and the body and not by where a weapon''s head ends, and the length of shaft they need is known'
   - A straw hat on a fallen man lies down instead of standing on its brim
+awaiting: owner
+awaiting_since: 2026-12-24
 ---
 
 # task/both-hands-on-the-shaft
@@ -31,6 +33,8 @@ Out: how the rabble show their side, their middle and far forms, their troop, se
 - It joins the rabble's bodies on their branch, not main: a body no troop wears does not ship.
 
 ## Next
+Hold: The owner judges the two-handed guards on drive-calls/2026-12-24a-rabble-guards-frame
+
 On main since ddc3322. The owner sees both level guards on drive-calls/2026-12-24a-rabble-guards-frame, the old beside the new; their word closes the sixth criterion. gpc21:/scratch/agent1/horse-and-sword/scratch/level-guards holds the solver until then.
 
 ## Evidence

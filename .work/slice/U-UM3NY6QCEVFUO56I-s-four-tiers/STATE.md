@@ -11,6 +11,8 @@ success_criteria:
   - Rabble guard without a shield by the rule of s-four-aims' step 5
   - Each tier shows the gear that counts, at three distances, and the owner accepts the looks
   - A battle of the shipped content shows all four, and check, smoke, net:hash and save:resume pass on the merged result
+awaiting: owner
+awaiting_since: 2026-12-24
 ---
 
 # slice/s-four-tiers
@@ -35,6 +37,8 @@ Order: a guard without a shield (done, U-KD2GBWCGPD2HRS3W); the owner's choice o
 - What the studies found for the bodies: the rabble need a rig without a shield and the strip under the fork swings stiffly with it; the far forms must keep the head strip, the gold head or the dark shoulders; on B the sword arm sinks 6 to 7 cm into the fur, on C the legs come 14 cm through the coat unless it is slit, which costs two blocks; A's comb and the slit coat belong to no fallen part yet.
 
 ## Next
+Hold: The owner judges the rabble's looks on drive-calls/2026-12-24a-rabble-guards-frame
+
 On main since ddc3322. The owner's word closes it, on drive-calls/2026-12-24a-rabble-guards-frame: the rabble's looks. The layout of the battle is the lead's call and becomes the closer one, half the soldiers in narrow blocks, so that all four kinds are seen as it opens; it waits for s-arms-length, which builds on the same file (candidate: gpc21:/scratch/agent1/horse-and-sword/scratch/rabble-review/logs/candidate-closer-four-tiers.json). The slash from the right at a shaft is asked there too, for B-CFZICFEV4EO5XP6M. A guard narrower than 60 degrees without a shield is not asked: at 40 degrees next to nothing changes (L-5CV3Z6RFD5GP4DI7).
 
 ## Evidence

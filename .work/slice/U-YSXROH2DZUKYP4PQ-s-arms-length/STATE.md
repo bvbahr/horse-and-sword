@@ -8,6 +8,8 @@ created: 2026-12-24
 success_criteria:
   - Trial fights show what an arm's length between fighters does to the fallen and to a battle's length
   - The owner has seen the two side by side and chosen
+awaiting: owner
+awaiting_since: 2026-12-24
 ---
 
 # slice/s-arms-length
@@ -45,6 +47,8 @@ Keeping a distance changes the fight itself: who is in reach, how fast a line gi
 
 
 ## Next
+Hold: The owner chooses between today's press and an arm's length on drive-calls/2026-12-24b-arms-length
+
 Reviewed; the owner's sheet is drive-calls/2026-12-24b-arms-length on the shelf, one question, arms-length. The branch s-arms-length (0729ca5) stays off main until they have chosen. On a yes a slice follows before s-m2-gates, which mends what the review found before the rule becomes the game: its cost, also for a battle that does not use it, the west's edge in an even battle, men idle with a foe in reach, one value that switches on both keeping room and waiting behind a comrade; then the tiers, the shield and the spear's reach are tuned again, riders under the rule are looked at, and the four tiers get their closer layout. On a no the branch is deleted, the unit closes and the closer layout goes in by itself.
 
 ## Evidence
