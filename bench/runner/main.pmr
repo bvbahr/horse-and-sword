@@ -1,28 +1,22 @@
-// The gate runner: takes the periodic gate measurements of D-KPT4F4OSPTZG3BFM, which are periodic because the hosts
-// are shared and a number is only worth recording from a quiet one. A bench is run only after its host reads quiet,
-// and a run whose repeats disagree is recorded as noisy rather than trusted, but a run over its bar is recorded as
-// over whether or not it was noisy, so noise never hides a miss. Hosts, bars, benches and what to read from their
-// output are content, so the runner names no bench. Each record cites the commit it ran on.
+// The gate runner: takes the periodic gate measurements, which are periodic because the hosts are shared and a
+// number is only worth recording from a quiet one. Hosts, bars, benches, scenes and what to read from a bench's
+// output are content, so the runner names none. Each record cites the commit it ran on.
 //
-// The probes are read again after the repeats and recorded, but not judged: the load average includes the run's
-// own load.
+// Asked for a host, it runs that host's benches: a bench is run only after its host reads quiet, and a run whose
+// repeats disagree is recorded as noisy rather than trusted, but a run over its bar is recorded as over whether or
+// not it was noisy, so noise never hides a miss. The probes are read again after the repeats and recorded, but not
+// judged: the load average includes the run's own load. Asked for the frame gate, it measures a frame on two hosts
+// (frame.pmr).
 import "std/flag"
 import "std/json"
 import "std/os"
-import "std/process"
 import "std/time"
-import "../../core/content/reader"
+import "./build"
 import "./config"
+import "./frame"
 import "./host"
+import "./quiet"
 import "./stats"
-
-// pomar compiles its generated C with $CC, and reads no other compiler setting from the environment. A -march=native
-// there would build a binary the low-end gate host cannot run, so it is refused.
-let NATIVE_FLAG = "march=native"
-
-error Unfit { why: Str }
-
-error Fault = reader::ReadError | host::HostError | process::CaptureError | os::FsError | os::IoError | Unfit
 
 struct Options {
     content:    Str,
@@ -31,6 +25,9 @@ struct Options {
     bench:      Str,
     dry_run:    bool,
     probe_only: bool,
+    compare:    Str,
+    tag:        Str,
+    sweep:      bool,
     host:       Str,
 }
 
@@ -39,12 +36,15 @@ fn Options.read(allocator: *mut mem::Allocator) -> Options {
     let content    = mut flags.add_str(mut allocator, "content", "content/bench", "the folder of hosts.json and benches.json")
     let scratch    = mut flags.add_str(mut allocator, "scratch", "", "the folder for builds and raw output (HAS_OUT)")
     let results    = mut flags.add_str(mut allocator, "results", "bench/results/gate.jsonl", "the file a record of each run is appended to")
-    let bench      = mut flags.add_str(mut allocator, "bench", "", "run only this bench, by id")
+    let bench      = mut flags.add_str(mut allocator, "bench", "", "run only this bench, or this scene of the frame gate, by id")
     let dry_run    = mut flags.add_bool(mut allocator, "dry-run", default = false, usage = "wait for a quiet host and record its readings; build and run nothing")
     let probe_only = mut flags.add_bool(mut allocator, "probe-only", default = false, usage = "read the host's probes once and exit 0 only if it is quiet")
+    let compare    = mut flags.add_str(mut allocator, "compare", "", "with the frame gate: in place of judging, compare this checkout with the one at this absolute path, on the processor's host")
+    let tag        = mut flags.add_str(mut allocator, "tag", "", "with the frame gate: the name of this run's folder on the hosts, so that a later --sweep can find it")
+    let sweep      = mut flags.add_bool(mut allocator, "sweep", default = false, usage = "with --tag: stop and remove whatever that run of the frame gate left on its hosts, and do nothing else")
     mut flags.parse_or_exit(mut allocator, os::args())
     if flags.narg() != 1 {
-        eprintln("usage: bench-runner [flags] <host>")
+        eprintln("usage: bench-runner [flags] <host>|<frame gate>")
         os::exit(2)
     }
     return Options(
@@ -54,25 +54,11 @@ fn Options.read(allocator: *mut mem::Allocator) -> Options {
         bench      = bench.get(flags),
         dry_run    = dry_run.get(flags),
         probe_only = probe_only.get(flags),
+        compare    = compare.get(flags),
+        tag        = tag.get(flags),
+        sweep      = sweep.get(flags),
         host       = flags.arg(0) orelse "",
     )
-}
-
-// One probe's value on the host, and the most it may be for the host to count as quiet.
-struct Reading {
-    name:  Str,
-    value: f64,
-    max:   f64,
-}
-
-// The host's CPU frequency policy as the kernel reports it, read from /sys/devices/system/cpu/cpu*/cpufreq/. Each
-// field joins the distinct values over the cores, so a mixed host shows as "performance,powersave"; a field the host
-// does not have is "". A host with no governor has no cpufreq: a virtual machine.
-struct Clock {
-    governor: Str,
-    epp:      Str,   // intel_pstate's energy performance preference
-    min_khz:  Str,   // the lowest scaling_min_freq of any core
-    max_khz:  Str,   // the highest scaling_max_freq of any core
 }
 
 struct Summary {
@@ -96,162 +82,82 @@ struct Record {
     repeats: int,
     status:  Str,
     why:     Str,
-    clock:   Clock,
-    before:  Array[Reading],
-    after:   Array[Reading],
+    clock:   quiet::Clock,
+    before:  Array[quiet::Reading],
+    after:   Array[quiet::Reading],
     metrics: Array[Summary],
 }
 
-#alloc fn main() -> Nothing | Fault {
-    let mut arena     = #alloc mem::Arena.create(64 * mem::MB, name = "runner")
+#alloc fn main() -> Nothing | quiet::Fault {
+    let mut arena     = #alloc mem::Arena.create(512 * mem::MB, name = "runner")
     let mut allocator = mut arena.allocator()
     let options              = Options.read(&mut allocator)
     let setup                = config::Setup.load(&mut allocator, options.content) orelse return
+    let judges_frames        = options.host == setup.frames.id
     let host_ids: Array[Str] = setup.hosts.iter().map_into_array(&mut allocator, { host => host.id })
-    let index                = host_ids.index_of(options.host) orelse return Unfit(why = fmt(&mut allocator, "no host ${options.host} in hosts.json"))
-    let target               = &setup.hosts[index]
     if options.probe_only {
-        let readings = sample(&mut allocator, target) orelse return
+        let index    = host_ids.index_of(options.host) orelse return quiet::Unfit(why = fmt(&mut allocator, "no host ${options.host} in hosts.json"))
+        let readings = quiet::sample(&mut allocator, &setup.hosts[index]) orelse return
         for reading in readings {
-            println("${reading.name} ${Fixed.from(reading.value, 2)} (at most ${Fixed.from(reading.max, 2)})")
+            println("${reading.name} ${Fixed.from(reading.value, 2)}${if let max = reading.max then fmt(&mut allocator, " (at most ${Fixed.from(max, 2)})") else ""}")
         }
-        os::exit(if is_quiet(readings) then 0 else 1)
+        os::exit(if quiet::is_quiet(readings) then 0 else 1)
     }
     if options.scratch == "" {
-        return Unfit(why = "--scratch is needed: the folder for builds and raw output")
+        return quiet::Unfit(why = "--scratch is needed: the folder for builds and raw output")
     }
     if not config::is_path(options.scratch, absolute = true) {
-        return Unfit(why = "--scratch must be an absolute path of names: it is part of the commands the hosts run")
+        return quiet::Unfit(why = "--scratch must be an absolute path of names: it is part of the commands the hosts run")
     }
-    let _ = refuse_native_build(&mut allocator)     orelse return
-    let commit = Commit.read(&mut allocator)        orelse return
-    let tool   = host::Exit.local(&mut allocator, "pomar", ["version"]) orelse return
-    let clock  = Clock.read(&mut allocator, target) orelse return
-    if let held = target.clock {
-        let _ = refuse_unheld(&mut allocator, target, &held, &clock) orelse return
+    if options.tag != "" and not config::is_path(options.tag, absolute = false) {
+        return quiet::Unfit(why = "--tag must be a name: it is part of the commands the hosts run")
     }
+    if options.sweep {
+        // a sweep follows every run of the task, the sim gate's too, which keeps nothing of its own to sweep
+        if judges_frames and options.tag != "" {
+            frame::sweep(&mut allocator, &setup, options.scratch, options.tag) orelse return
+        }
+        os::exit(0)
+    }
+    let _ = build::refuse_native(&mut allocator) orelse return
+    let tool    = host::Exit.local(&mut allocator, "pomar", ["version"]) orelse return
+    let version = (tool.checked("pomar version") orelse return).trim()
+    if judges_frames {
+        frame::judge(&mut allocator, &setup, frame::Ask(
+            content = options.content,
+            scratch = options.scratch,
+            results = options.results,
+            scene   = options.bench,
+            compare = options.compare,
+            tag     = if options.tag == "" then fmt(&mut allocator, "run-${time::unix_nanos()}") else options.tag,
+            dry_run = options.dry_run,
+            tool    = version,
+        )) orelse return
+        return
+    }
+    let index  = host_ids.index_of(options.host) orelse return quiet::Unfit(why = fmt(&mut allocator, "no host ${options.host} in hosts.json"))
+    let target = &setup.hosts[index]
+    let commit = build::Commit.read(&mut allocator, ".")   orelse return
+    let clock  = quiet::Clock.held(&mut allocator, target) orelse return
     let mut ran = 0
     for bench in &setup.benches {
         if bench.host != index or (options.bench != "" and bench.id != options.bench) {
             continue
         }
-        let record = Record.gate(&mut allocator, &options, &setup, target, bench, &commit, &clock, (tool.checked("pomar version") orelse return).trim()) orelse return
+        let record = Record.gate(&mut allocator, &options, &setup, target, bench, &commit, &clock, version) orelse return
         report(&record)
         let line = fmt(&mut allocator, "${json::encode(&mut allocator, record)}\n")
         if options.dry_run {
             println(line.trim())
         } else {
-            os::make_dir_all(parent(options.results))         orelse return
+            os::make_dir_all(host::parent(options.results))   orelse return
             os::append_file(options.results, line.as_bytes()) orelse return
         }
         set ran += 1
     }
     if ran == 0 {
-        return Unfit(why = fmt(&mut allocator, "no bench for host ${options.host}${if options.bench != "" then " named " else ""}${options.bench}"))
+        return quiet::Unfit(why = fmt(&mut allocator, "no bench for host ${options.host}${if options.bench != "" then " named " else ""}${options.bench}"))
     }
-}
-
-struct Commit {
-    id:    Str,
-    dirty: bool,   // the working tree differs from it, bench/results aside, which a run itself changes
-}
-
-fn Commit.read(allocator: *mut mem::Allocator) -> Commit | Fault {
-    let id     = host::Exit.local(mut allocator, "git", ["rev-parse", "--short=10", "HEAD"]) orelse return
-    let status = host::Exit.local(mut allocator, "git", ["status", "--porcelain", "--", ".", ":!bench/results"]) orelse return
-    return Commit(
-        id    = (id.checked("git rev-parse") orelse return).trim(),
-        dirty = (status.checked("git status") orelse return).trim() != "",
-    )
-}
-
-fn refuse_native_build(allocator: *mut mem::Allocator) -> Nothing | Unfit {
-    if let value = os::getenv(mut allocator, "CC") {
-        if value.contains(NATIVE_FLAG) {
-            return Unfit(why = fmt(mut allocator, "CC asks for ${NATIVE_FLAG}: a binary built so may not run on every gate host"))
-        }
-    }
-}
-
-// The host's frequency policy, read now. The script is the runner's own, so it is not content.
-let CLOCK_SCRIPT = "cd /sys/devices/system/cpu && echo governor=$(cat cpu*/cpufreq/scaling_governor 2>/dev/null | sort -u | paste -sd,) && echo epp=$(cat cpu*/cpufreq/energy_performance_preference 2>/dev/null | sort -u | paste -sd,) && echo min_khz=$(cat cpu*/cpufreq/scaling_min_freq 2>/dev/null | sort -n | head -n 1) && echo max_khz=$(cat cpu*/cpufreq/scaling_max_freq 2>/dev/null | sort -n | tail -n 1)"
-
-fn Clock.read(allocator: *mut mem::Allocator, target: *config::Host) -> Clock | Fault {
-    let text = host::run(mut allocator, target, CLOCK_SCRIPT) orelse return
-    let mut clock = Clock(governor = "", epp = "", min_khz = "", max_khz = "")
-    for line in text.lines_collect(mut allocator) {
-        let cut = line.trim().split_once("=") orelse continue
-        if cut.before == {
-            "governor" => set clock.governor = cut.after
-            "epp"      => set clock.epp = cut.after
-            "min_khz"  => set clock.min_khz = cut.after
-            "max_khz"  => set clock.max_khz = cut.after
-            else       => {}
-        }
-    }
-    return clock
-}
-
-// Refuses a host whose cores do not all hold their clock up, before anything is built or waited for.
-fn refuse_unheld(allocator: *mut mem::Allocator, target: *config::Host, held: *config::Clock, clock: *Clock) -> Nothing | Unfit {
-    let name = if let ssh = target.transport as config::Transport.Ssh then ssh.address else target.id
-    if clock.governor == "" {
-        if held.accept_no_cpufreq {
-            return
-        }
-        return Unfit(why = fmt(mut allocator, "${name}: the host has no cpufreq, so nothing shows that its clock is held up; a gate run needs a host that reports the governor ${join(held.holding, mut allocator, " or ")}"))
-    }
-    let mut wrong = Array[Str].with_cap(mut allocator, 2)
-    for governor in clock.governor.split_iter(",") {
-        if not held.holding.contains(governor) {
-            mut wrong.push(mut allocator, governor)
-        }
-    }
-    if wrong.len() > 0 {
-        return Unfit(why = fmt(mut allocator, "${name}: the CPU governor is ${join(wrong, mut allocator, ", ")}, which lets the clock fall between ticks; a gate run needs ${join(held.holding, mut allocator, " or ")} on every core. Set it as root on ${name}, which this runner cannot do: ${held.fix}"))
-    }
-}
-
-// The probes of the host, read now.
-fn sample(allocator: *mut mem::Allocator, target: *config::Host) -> Array[Reading] | Fault {
-    let mut out = Array[Reading].with_cap(mut allocator, target.probes.len())
-    for probe in &target.probes {
-        let text  = host::run(mut allocator, target, probe.command) orelse return
-        let value = text.trim().parse_float() orelse return Unfit(why = fmt(mut allocator, "probe ${probe.name} did not print a number: ${text}"))
-        mut out.push(mut allocator, Reading(name = probe.name, value = value, max = probe.max))
-    }
-    return out
-}
-
-fn is_quiet(readings: []Reading) -> bool {
-    return readings.iter().all({ reading => reading.value <= reading.max })
-}
-
-// The readings that were over their max, for a record to say why a host was not quiet.
-fn describe_noise(allocator: *mut mem::Allocator, readings: []Reading) -> Str {
-    let mut parts = Array[Str].with_cap(mut allocator, readings.len())
-    for reading in readings {
-        if reading.value > reading.max {
-            mut parts.push(mut allocator, fmt(mut allocator, "${reading.name} ${Fixed.from(reading.value, 2)} over ${Fixed.from(reading.max, 2)}"))
-        }
-    }
-    return join(parts, mut allocator, ", ")
-}
-
-// Waits, through waitfor, until this program, run with --probe-only, finds the host quiet. Whether it did.
-fn wait_quiet(allocator: *mut mem::Allocator, options: *Options, target: *config::Host) -> bool | Fault {
-    let me   = os::executable(mut allocator) orelse return
-    let exit = host::Exit.local(mut allocator, "waitfor", [
-        "--until",
-        "--timeout", fmt(mut allocator, "${target.quiet_timeout_s}s"),
-        "--every", fmt(mut allocator, "${target.quiet_every_s}s"),
-        "--", me, "--content", options.content, "--probe-only", target.id,
-    ]) orelse return
-    println("${target.id}: ${exit.output.trim()}")
-    if exit.code != 0 and exit.code != 3 {
-        return host::Failed(what = "waitfor", code = exit.code, output = exit.output)
-    }
-    return exit.code == 0
 }
 
 fn Record.gate(
@@ -260,10 +166,10 @@ fn Record.gate(
     setup:     *config::Setup,
     target:    *config::Host,
     bench:     *config::Bench,
-    commit:    *Commit,
-    clock:     *Clock,
+    commit:    *build::Commit,
+    clock:     *quiet::Clock,
     tool:      Str,
-) -> Record | Fault {
+) -> Record | quiet::Fault {
     let format  = &setup.formats[bench.format]
     let stage   = stage_dir(mut allocator, options, target, commit, bench)
     let started = time::unix_nanos() / 1000000000
@@ -273,7 +179,7 @@ fn Record.gate(
         dirty   = commit.dirty,
         host    = target.id,
         bench   = bench.id,
-        build   = fmt(mut allocator, "${tool}: pomar build ${bench.program} --release${compiler_note(mut allocator)}"),
+        build   = fmt(mut allocator, "${tool}: pomar build ${bench.program} --release${build::compiler_note(mut allocator)}"),
         repeats = target.repeats,
         clock   = *clock,
         status  = "",
@@ -285,9 +191,9 @@ fn Record.gate(
     if options.dry_run {
         return measure(mut allocator, options, target, bench, format, commit, record)
     }
-    let binary  = build(mut allocator, options, bench) orelse return
+    let binary  = built(mut allocator, options, bench) orelse return
     let outcome = staged(mut allocator, options, target, bench, format, commit, record, binary)
-    let _ = host::run(mut allocator, target, fmt(mut allocator, "rm -rf ${stage}; rmdir ${parent(stage)}"))
+    let _ = host::run(mut allocator, target, fmt(mut allocator, "rm -rf ${stage}; rmdir ${host::parent(stage)}"))
     return outcome orelse return
 }
 
@@ -298,16 +204,16 @@ fn staged(
     target:    *config::Host,
     bench:     *config::Bench,
     format:    *config::Format,
-    commit:    *Commit,
+    commit:    *build::Commit,
     record:    Record,
     binary:    Str,
-) -> Record | Fault {
-    stage_files(mut allocator, target, bench, binary, stage_dir(mut allocator, options, target, commit, bench)) orelse return
+) -> Record | quiet::Fault {
+    host::stage(mut allocator, target, ".", binary, bench.content, stage_dir(mut allocator, options, target, commit, bench)) orelse return
     return measure(mut allocator, options, target, bench, format, commit, record) orelse return
 }
 
 // Where the host keeps this bench's files while it runs.
-fn stage_dir(allocator: *mut mem::Allocator, options: *Options, target: *config::Host, commit: *Commit, bench: *config::Bench) -> Str {
+fn stage_dir(allocator: *mut mem::Allocator, options: *Options, target: *config::Host, commit: *build::Commit, bench: *config::Bench) -> Str {
     let base = if let ssh = target.transport as config::Transport.Ssh {
         ssh.work_dir
     } else {
@@ -316,30 +222,12 @@ fn stage_dir(allocator: *mut mem::Allocator, options: *Options, target: *config:
     return fmt(mut allocator, "${base}/${commit.id}/${bench.id}")
 }
 
-fn build(allocator: *mut mem::Allocator, options: *Options, bench: *config::Bench) -> Str | Fault {
+// The bench's binary, named for it.
+fn built(allocator: *mut mem::Allocator, options: *Options, bench: *config::Bench) -> Str | quiet::Fault {
     os::make_dir_all(fmt(mut allocator, "${options.scratch}/gate/build")) orelse return
     let binary = fmt(mut allocator, "${options.scratch}/gate/build/${bench.id}")
-    let exit   = host::Exit.local(mut allocator, "pomar", ["build", bench.program, "--release", "--quiet", "-o", binary]) orelse return
-    let _ = exit.checked("pomar build") orelse return
+    build::release(mut allocator, ".", bench.program, binary) orelse return
     return binary
-}
-
-// Puts the binary, named for the bench, and the content folders beside it, each at its own path from the repo root.
-fn stage_files(allocator: *mut mem::Allocator, target: *config::Host, bench: *config::Bench, binary: Str, stage: Str) -> Nothing | Fault {
-    let mut folders = Array[Str].with_cap(mut allocator, 1 + bench.content.len())
-    mut folders.push(mut allocator, stage)
-    mut folders.extend_as(mut allocator, bench.content, { path => fmt(mut allocator, "${stage}/${parent(path)}") })
-    let _ = host::run(mut allocator, target, fmt(mut allocator, "mkdir -p ${join(folders, mut allocator, " ")}")) orelse return
-    host::put(mut allocator, target, binary, stage) orelse return
-    for path in bench.content {
-        host::put(mut allocator, target, path, fmt(mut allocator, "${stage}/${parent(path)}")) orelse return
-    }
-}
-
-// The folder a path is in, or "." for a path with none.
-fn parent(path: Str) -> Str {
-    let cut = path.last_index_of("/") orelse return "."
-    return path.slice(0, cut)
 }
 
 // The wait, the repeats and the verdict, on a host the bench has been staged on.
@@ -349,19 +237,19 @@ fn measure(
     target:    *config::Host,
     bench:     *config::Bench,
     format:    *config::Format,
-    commit:    *Commit,
+    commit:    *build::Commit,
     record:    Record,
-) -> Record | Fault {
+) -> Record | quiet::Fault {
     let mut result = record
-    let _ = sample(mut allocator, target) orelse return   // a probe that fails fails the run now, not after the wait
-    let quiet = wait_quiet(mut allocator, options, target) orelse return
-    if not quiet {
-        set result.before = sample(mut allocator, target) orelse return
+    let _ = quiet::sample(mut allocator, target) orelse return   // a probe that fails fails the run now, not after the wait
+    let calm = quiet::wait_quiet(mut allocator, options.content, target) orelse return
+    if not calm {
+        set result.before = quiet::sample(mut allocator, target) orelse return
         set result.status = "timeout"
-        set result.why    = fmt(mut allocator, "no quiet host in ${target.quiet_timeout_s} s: ${describe_noise(mut allocator, result.before)}")
+        set result.why    = fmt(mut allocator, "no quiet host in ${target.quiet_timeout_s} s: ${quiet::describe_noise(mut allocator, result.before)}")
         return result
     }
-    set result.before = sample(mut allocator, target) orelse return
+    set result.before = quiet::sample(mut allocator, target) orelse return
     if options.dry_run {
         set result.status = "dry-run"
         return result
@@ -380,7 +268,7 @@ fn measure(
             mut series[index].push(mut allocator, read_metric(mut allocator, metric, text) orelse return)
         }
     }
-    set result.after = sample(mut allocator, target) orelse return
+    set result.after = quiet::sample(mut allocator, target) orelse return
     let mut summaries = Array[Summary].with_cap(mut allocator, series.len())
     for index, values in &series {
         let spread = stats::Spread.of(mut allocator, values)
@@ -392,21 +280,21 @@ fn measure(
 }
 
 // The number a metric names in the bench's output.
-fn read_metric(allocator: *mut mem::Allocator, metric: *config::Metric, text: Str) -> f64 | Fault {
+fn read_metric(allocator: *mut mem::Allocator, metric: *config::Metric, text: Str) -> f64 | quiet::Fault {
     for untrimmed in text.lines_collect(mut allocator) {
         let line = untrimmed.trim()
         if not line.starts_with(metric.line) {
             continue
         }
         let words = line.split_whitespace_collect(mut allocator)
-        let at    = words.index_of(metric.after) orelse return Unfit(why = fmt(mut allocator, "${metric.name}: no ${metric.after} on the line ${line}"))
+        let at    = words.index_of(metric.after) orelse return quiet::Unfit(why = fmt(mut allocator, "${metric.name}: no ${metric.after} on the line ${line}"))
         if at + metric.offset >= words.len() {
-            return Unfit(why = fmt(mut allocator, "${metric.name}: no word ${metric.offset} after ${metric.after} on the line ${line}"))
+            return quiet::Unfit(why = fmt(mut allocator, "${metric.name}: no word ${metric.offset} after ${metric.after} on the line ${line}"))
         }
         let word = words[at + metric.offset].trim_suffix(",")
-        return word.parse_float() orelse Unfit(why = fmt(mut allocator, "${metric.name}: ${word} after ${metric.after} is not a number"))
+        return word.parse_float() orelse quiet::Unfit(why = fmt(mut allocator, "${metric.name}: ${word} after ${metric.after} is not a number"))
     }
-    return Unfit(why = fmt(mut allocator, "${metric.name}: no line starting ${metric.line} in the output"))
+    return quiet::Unfit(why = fmt(mut allocator, "${metric.name}: no line starting ${metric.line} in the output"))
 }
 
 // Sets the record's status and why from its numbers. A miss of a bar is over, noisy or not; a noisy run within its
@@ -421,9 +309,9 @@ fn judge(result: *mut Record, allocator: *mut mem::Allocator, bench: *config::Be
     let missed = reasons.len() > 0
     let noise  = &result.metrics[format.noise_metric]
     let mut noisy = false
-    if not is_quiet(result.before) {
+    if not quiet::is_quiet(result.before) {
         set noisy = true
-        mut reasons.push(mut allocator, fmt(mut allocator, "noisy: host not quiet at the start: ${describe_noise(mut allocator, result.before)}"))
+        mut reasons.push(mut allocator, fmt(mut allocator, "noisy: host not quiet at the start: ${quiet::describe_noise(mut allocator, result.before)}"))
     }
     if noise.variation > bench.cv_max {
         set noisy = true
@@ -431,12 +319,6 @@ fn judge(result: *mut Record, allocator: *mut mem::Allocator, bench: *config::Be
     }
     set result.status = if missed then "over" else if noisy then "voided" else "within"
     set result.why    = join(reasons, mut allocator, "; ")
-}
-
-// The compiler pomar was told to use, if it was told.
-fn compiler_note(allocator: *mut mem::Allocator) -> Str {
-    let cc = os::getenv(mut allocator, "CC") orelse return ""
-    return fmt(mut allocator, ", CC=${cc}")
 }
 
 // How the worst repeat missed the gate's bar, or none if it cleared it.
