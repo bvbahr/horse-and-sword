@@ -48,7 +48,7 @@ Hold: merged; the owner looks at the sizes, the start on large windows, small wi
 Merged. The owner is asked on the shelf's drive-calls/2026-12-24f-ui-size: the sizes, whether a large window starts larger by itself, what small windows offer, and whether the crosshair grows.
 
 - The sizes and the words are content (content/render/options.json). A crosshair that keeps its size is a small change where it is drawn.
-- A yes to starting larger: the kept file cannot tell a player who picked 100 % from one who never picked, since every save writes the size. Keep it only once picked, as the inverted pitch and the battle display are, and take the start from the window's height over 1080, down to the nearest size offered and held. Files saved before that hold 100 % as if picked. Pictures and benches at 4K must then name their size.
+- A yes to starting larger: the file holds a size only once the player picked one (D-T4TFBEYAMAZWVY4N), so take the start from the window's height over 1080, down to the nearest size offered and held. Files saved before 2026-12-25 hold 100 % as if picked. Pictures and benches at 4K must then name their size.
 - A yes to a screen that scrolls before the playtest: B-OKKAZNC6PQCZLVJI.
 - Then close, and tidy the worktree, the branch, its builds and the scratch folders ui-scale and ui-scale-review.
 

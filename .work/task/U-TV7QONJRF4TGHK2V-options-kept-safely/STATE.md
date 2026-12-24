@@ -1,5 +1,5 @@
 ---
-phase: execute
+phase: finalize
 parent: U-JM45EQVSSFFE54JJ
 owner:
   - claude
@@ -45,10 +45,18 @@ That a choice changes only its own value in the file is part of U-HODQR5E4KDMCJU
 
 
 ## Next
-Being built on the branch options-kept. Then a review, merge and close.
+Merge into main, then close.
 
 ## Evidence
 <!-- Proof against success_criteria: test runs, commits, measurements. -->
+- Two clients never write one unfinished file: its name holds the process id, seen in the system calls of two clients side by side; a test holds it.
+- The file outlives a loss of power as a save does: every trace shows the file flushed, renamed and its folder flushed, and write_file is gone. Read from the order of the calls; no power was cut.
+- Under --ui-fixture the card offers neither Escape nor F2, which nothing answers there (picture).
+- Either Shift counts, by a rule written where the keys are read: while a screen is open the battle hears neither.
+- The size is in the file only once picked: a key or a click at 100 % picks it, passing over it by Tab or a window that offers none does not (tests, and a second reader's real windows).
+- A drag writes once, as the button is let go, also outside the window; F2 seven times writes seven times; no frame writes by itself. One write waits 1 to 25 ms on gpc21 under load.
+- The review (fable) found one thing at medium: a write that failed was not tried again as the run ended. Mended in 9794f37, with a test seen failing first, and shown in a real window.
+- On the tree merged into main: mise run check, net:hash (the same hashes as before), save:resume and smoke pass.
 
 ## Harvest
 <!-- Candidates found along the way. Finalize promotes or drops every unchecked item:
