@@ -22,10 +22,10 @@
 - [x] Update `core/battle/ai.pmr` & `ai_test.pmr`: live + `prospective_footprint` helper, mode-aware B3 stall detection, explicit intended facing on tactical March legs, full-order deduplication in `emit_order`, corridor narrowing on `FlankStage`/`ScreenFlank`, atomic width restoration on `FlankStrike`/`HoldLine`/`FrontLine`, and poisoned-transient test coverage for all new derived fields
 
 ### Phase 3: Turn-in-Place Lateral Shift
-- [ ] Latch `MarchMode.Lateral` vs `MarchMode.Wheel` on `orders::apply(March)` using profile distance/width/turn bounds
-- [ ] Implement lateral shift kinematics in `core/battle/company.pmr` (travel-aligned cohesion lag, zero bearing slowdown, facing preservation or gentle explicit-facing align, arrival-only facing alignment for `Wheel`, safe zero-distance guard)
-- [ ] Update `core/battle/sim.pmr` so foot soldiers turn in place toward velocity above `lateral_face_speed_m` during `formation.shifting` and restore `formation.dir` on settle (preserving `HorseHeading` for mounted riders)
-- [ ] Add deterministic unit tests in `core/battle/company_test.pmr` and `core/battle/sim_test.pmr` (short lateral shift, boundary just below/above distance and 45° thresholds, long wheel + arrival facing, obstruction stop, mounted pivoting)
+- [x] Latch `MarchMode.Lateral` vs `MarchMode.Wheel` on `orders::apply(March)` using profile distance/width/turn bounds
+- [x] Implement lateral shift kinematics in `core/battle/company.pmr` (travel-aligned cohesion lag, zero bearing slowdown, facing preservation or gentle explicit-facing align, arrival-only facing alignment for `Wheel`, safe zero-distance guard)
+- [x] Update `core/battle/sim.pmr` so foot soldiers turn in place toward velocity above `lateral_face_speed_m` during `formation.shifting` and restore `formation.dir` on settle (preserving `HorseHeading` for mounted riders)
+- [x] Add deterministic unit tests in `core/battle/company_test.pmr` and `core/battle/sim_test.pmr` (short lateral shift, boundary just below/above distance and 45° thresholds, long wheel + arrival facing, obstruction stop, mounted pivoting)
 
 ### Phase 4: Cross-File Casualty Gap Compaction
 - [ ] Run `compact_formation` at the start of `company::step` before Pass 1 motion snapshot so snapshot & slots strictly agree
