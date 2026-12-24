@@ -47,13 +47,15 @@ Left over from s-four-aims' bodies (2026-12-23), all of it seen only on screen a
 - The measuring scripts were the review's; what they posed is client/pose.pmr#pose, frame by frame at 60 a second.
 
 ## Next
-One fix round by the coder on dropped-blow, then one look at the fixes only. Then the owner's word on what the criteria leave open: 0.65 s to come to rest, a spear that comes down faster than it stabs, and the cost if it stays above 2 %.
+The review is over with nothing above low. The coder makes one last try at the cost and gives two bounds of the test their true reason. Then the sheet drive-calls/2026-12-24e-dropped-blow goes to the owner for what the criteria leave open: 0.65 s to come to rest, a dropped spear that moves faster than it stabs, and the cost if it stays above 2 %. Merge after their answer.
 
 ## Evidence
 <!-- Proof against success_criteria: test runs, commits, measurements. -->
 - 2026-12-24, 37479fb against c729383, render-gate-crush on rob1.lan, two runs each, same frames: posing 8.29 ms against 7.95 at the median, +4.2 %, runs of one build 0.10 ms apart. The 2 % criterion is not met. The frame's processor time is 11.75 ms against 11.53, p99 17.16 against 16.69, within the limits of 16.67 and 33.3.
 - 2026-12-24: a dropped blow, a start from idle and a stop move the tip no farther than the strike does, for every weapon standing. A recovery still does (1.0 to 1.63 times), by the content's recover_ms and not by a hop; the first frame of a blow let go does for lance (1.04) and both hands (1.13), which have less time to land in. Landing ticks, net:hash and 42 still pictures are as before.
 - 2026-12-24, independent review of 37479fb: the blend is sound, no hop is left in 11 sequences over 60 pairs of kind and blow. To mend: the start of every blow showed 50 to 80 ms later, a blow first seen landed was drawn idling, and the test's bound was too wide. With the true bound a dropped blow of a shielded spear moves faster than its stab (8.8 cm a frame against 5.3), without a jump: criterion 1 is not met for it.
+- 2026-12-24, 8d1243a against c729383, render-gate-crush on rob1.lan: posing 8.25 ms against 7.84 at the median, +5 %, runs of one build 0.10 ms apart; the frame's processor time 11.75 ms against 11.40, p99 17.38 against 16.54. The 2 % criterion is still not met.
+- 2026-12-24, second look by the reviewer at the fixes only (37479fb to 8d1243a): the mends hold, a blow or guard begun from full idle shows as on c729383 to 0.1 mm over 60 pairs, a landed blow idles by nothing, no hop in 16 sequences; nothing above low is left. mise run check passes on the merge with main. A strike let go between two ticks starts faster than a whole one by as much as it has less time to land in (up to 1.13 times, both hands).
 
 ## Harvest
 <!-- Candidates found along the way. Finalize promotes or drops every unchecked item:
@@ -62,4 +64,10 @@ One fix round by the coder on dropped-blow, then one look at the fixes only. The
      - [ ] backlog: …    → record backlog
      - [ ] process: …    → retrospective (change the process, or drop it)
 -->
+- [ ] decision: a fight and idling are blended by where the blocks are placed, over rest_ms and only near the eye; a fight begun from full idle ends it at once, since its start is read, and one begun on the way to rest goes on from there
+- [ ] learning: a blow let go exactly on a frame hides the jump of its first frame, so a probe must let go between frames
+- [ ] learning: unpaired wall times on a shared host cannot tell 2 % apart; both builds at once on one core narrow it, a quiet host settles it
 - [ ] backlog: the third and fourth points above, which are out of scope here
+- [ ] backlog: with them, a landed blow first seen within rest_ms of a dropped one is drawn up to 2.6 m off for 200 ms, since the limbs' glide is not ended by the landing
+- [ ] backlog: a weapon recovers from a blow up to 1.63 times as fast as it struck, by the content's recover_ms
+- [ ] backlog: the posing cost, if it stays above 2 % and the owner takes it
