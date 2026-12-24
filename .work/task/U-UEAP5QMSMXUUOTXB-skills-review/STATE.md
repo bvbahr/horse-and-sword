@@ -1,5 +1,5 @@
 ---
-phase: execute
+phase: finalize
 owner:
   - BR
   - Astra
@@ -22,11 +22,12 @@ Review actor-skills d23217a and shelf 76a494e. Equal potential in the initial ve
 
 
 ## Next
-Check Carbon findings against the design and owner answers; preserve a durable shelf copy for BR.
+Review delivered. Follow up separately on spear transfer, order attribution and teacher time. No production changes authorised.
 
 ## Evidence
 <!-- Proof against success_criteria: test runs, commits, measurements. -->
 - agent-herder has-soldier skill-design 01MAJPW4XFV2VPRHAZK3S8JZCK: role resolved to agy gemini-4-carbon-high effort high, confirmed came up on gemini-4-carbon-high.
+- Shelf a9d5f54: society/actor-skills-carbon-review.md plus skills-review-notes.md and skills-review.ask.json. Confirmed attack cooldown vs swing interval and takeover re-equipping and clearing state. Replayed Apprentice assess in Node: taught failure plus one difficult success can advance Expert to Master. Data budget concerns not measured failures. No game changes.
 
 ## Harvest
 <!-- Candidates found along the way. Finalize promotes or drops every unchecked item:
