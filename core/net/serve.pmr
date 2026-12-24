@@ -25,6 +25,7 @@ import "../battle/outcome"
 import "../battle/world"
 import "../save/header"
 import "../save/host" as host_save
+import "../save/writer" as save_writer
 import "../stats/histogram"
 import "./content"
 import "./handshake"
@@ -43,10 +44,10 @@ let POLL_S = 0.001
 // The most bytes a datagram to the host may hold; a command is far smaller.
 let RECEIVE_BYTES = 2048
 
-// Where a host keeps the save of its battle, and how often it writes it while it runs.
+// Who puts the save of a host's battle on the disk, and how often it is handed one while the battle runs.
 pub struct Keep {
-    pub path:  Str,
-    pub every: time::Duration,
+    pub writer: *mut save_writer::Writer,   // of the save's file; the host's alone until it has been joined
+    pub every:  time::Duration,
 }
 
 // What the host thread is given. The caller keeps the memory behind every pointer until it has joined the thread.
@@ -143,6 +144,7 @@ struct Run {
     header_bytes:  int,              // what the network adds to each datagram, as the net content says
     outcome_every: time::Duration,   // how often the players are told what the battle came to, once it is decided
     outcome_told:  ?time::Instant,   // when they were last told
+    save_held:     time::Duration,   // how long the battle stood still for the last save handed to the writer
 }
 
 // The battle of `job`, new or as its save left it.
@@ -187,6 +189,7 @@ fn Run.open(allocator: *mut mem::Allocator, job: *mut Job) -> Run | header::Load
         header_bytes  = job.net.wire.udp_ip_header_bytes,
         outcome_every = time::Duration.from_ms(job.net.session.outcome_every_ms),
         outcome_told  = none,
+        save_held     = time::Duration.from_ms(0),
     )
 }
 
@@ -224,8 +227,8 @@ fn run(socket: *udp::Socket, pacer: *pace::Pacer, job: *mut Job, running: *mut R
     let played                 = play(socket, pacer, mut job, mut running)
     set running.report.alive   = world::alive(&running.room.w)
     set running.report.outcome = running.room.outcome
-    if let keep = job.keep {
-        keep_battle(mut job, running, keep.path) orelse err {
+    if let mut keep = job.keep {
+        save_last(mut job, mut running, mut keep.writer) orelse err {
             // the save's error is the one returned, so the run's own is said here
             played orelse stopped { eprintln("host: the run had stopped on ${stopped} before that") }
             return err
@@ -235,17 +238,35 @@ fn run(socket: *udp::Socket, pacer: *pace::Pacer, job: *mut Job, running: *mut R
     return running.report
 }
 
-// Saves the battle to `path`, and says so, or says why not: a save that was not written is never silent.
-fn keep_battle(job: *mut Job, running: *Run, path: Str) -> Nothing | os::FsError {
-    let mut scratch = mut job.scratch.allocator()
+// Encodes the battle as it stands and hands it to `writer`, which puts it on the disk while the battle goes on.
+fn begin_save(job: *mut Job, running: *mut Run, writer: *mut save_writer::Writer) {
     let began = time::Instant.now()
-    host_save::write(&mut scratch, path, &running.room, &running.seating, job.digest) orelse err {
-        // the scratch is not freed: the error's words are in it, and go on to whoever reports it
-        eprintln("host: could not save tick ${running.room.w.tick} to ${path}: ${err}")
+    let mut scratch = mut job.scratch.allocator()
+    let saved  = host_save::encode(&mut scratch, &running.room, &running.seating, job.digest)
+    let orders = orders_given(&mut scratch, &running.room.w)
+    mut writer.begin(running.room.w.tick, saved.slice(0, saved.len()), orders)
+    mut job.scratch.free_all()
+    set running.save_held = began.elapsed()
+}
+
+// Says that the battle was saved, or why not: a save that was not written is never silent.
+fn report_save(running: *Run, writer: *save_writer::Writer, written: *save_writer::Written) -> Nothing | os::FsError {
+    if let err = written.failed {
+        eprintln("host: could not save tick ${written.tick} to ${writer.path()}: ${err}")
         return err
     }
-    eprintln("host: saved tick ${running.room.w.tick} to ${path}, ${os::file_size(path) orelse 0} bytes in ${Fixed.from(began.elapsed().ms(), 1)} ms, ${orders_given(&mut scratch, &running.room.w)}")
-    mut job.scratch.free_all()
+    eprintln("host: saved tick ${written.tick} to ${writer.path()}, ${written.size} bytes on the disk after ${Fixed.from(written.took.ms(), 1)} ms, the battle held ${Fixed.from(running.save_held.ms(), 1)} ms for it, ${written.note}")
+}
+
+// The save the run ends on, waited for, after the one still under way.
+fn save_last(job: *mut Job, running: *mut Run, writer: *mut save_writer::Writer) -> Nothing | os::FsError {
+    if let written = mut writer.wait() {
+        // its failure is said; what the run returns is what comes of the save after it
+        report_save(running, writer, &written) orelse _ {}
+    }
+    begin_save(mut job, mut running, mut writer)
+    let written = mut writer.wait()        orelse panic("the last save was not handed over")
+    report_save(running, writer, &written) orelse return
 }
 
 fn play(socket: *udp::Socket, pacer: *pace::Pacer, job: *mut Job, running: *mut Run) -> Nothing | udp::SocketFailed {
@@ -257,6 +278,12 @@ fn play(socket: *udp::Socket, pacer: *pace::Pacer, job: *mut Job, running: *mut 
     let mut saved_at               = time::Instant.now()
     while not job.stop.load() {
         let mut scratch = mut job.scratch.allocator()
+        if let mut keep = job.keep {
+            if let written = mut keep.writer.done() {
+                // a save that cannot be written is said, and tried again at the next time it is due
+                report_save(running, keep.writer, &written) orelse _ {}
+            }
+        }
         // read before the socket: what a caller said before it allowed a tick is then heard before that tick
         let allowed = if let stepper = job.stepper then stepper.allowed.load() else 0
         hear(socket, &mut scratch, mut buf.slice(0, buf.len()), mut running, job) orelse return
@@ -295,10 +322,13 @@ fn play(socket: *udp::Socket, pacer: *pace::Pacer, job: *mut Job, running: *mut 
             stepper.done.store(running.room.w.tick)
         }
         mut job.scratch.free_all()
-        if let keep = job.keep and (now - saved_at >= keep.every) {
+        if let mut keep = job.keep and (now - saved_at >= keep.every) {
             set saved_at = now
-            // a save that cannot be written is said, and tried again at the next time it is due
-            keep_battle(mut job, running, keep.path) orelse continue
+            if keep.writer.busy() {
+                eprintln("host: tick ${running.room.w.tick} is not saved: the save of an earlier tick is still being written")
+            } else {
+                begin_save(mut job, mut running, mut keep.writer)
+            }
         }
     }
 }
