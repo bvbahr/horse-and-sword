@@ -2,7 +2,12 @@
 // late by however long the client took to look at its socket and the host to start its tick, so a view anchored to
 // each arrival would jump back and forth 20 times a second. This one smooths those estimates and runs a little fast
 // or slow to meet them, so the battle shown never goes backwards and never steps.
-import "std/time"
+//
+// News further off than a link's delay swings says that one end stood still, but one datagram does not: it may be damaged,
+// held up on the way, or have waited in the socket while this client stood. So it moves nothing until more says the same.
+// News ahead of the estimate cannot have been delayed, and a second such is enough. News behind it is what every delay
+// looks like, so it has to go on for a while with nothing near in between. A client that stood knows it did, and takes of
+// what it reads then only the freshest.
 import "../core/net/content" as net_content
 import "../core/stats/histogram"
 
@@ -10,8 +15,12 @@ pub struct ViewClock {
     smoothing:          f64,
     slew:               f64,
     snap_s:             f64,
+    far_s:              f64,                    // news further off than this says that one end stood still
     behind_s:           f64,                    // how far the view trails the host's newest state
-    start:              time::Instant,          // what the client's seconds count from
+    carry_s:            f64,                    // how far past the newest state heard of the view may run, which is as far as its agents are carried
+    newest_s:           f64,                    // the latest host time heard of
+    far_since_s:        ?f64,                   // when the client first heard news further off than far_s, with none near since
+    waited_s:           ?f64,                   // the freshest of the news read after the client stood, weighed once it is all read
     estimate_s:         ?f64,                   // the host's clock less the client's, smoothed; none before the first snapshot
     ahead_s:            f64,                    // the offset the view runs at, which slews toward the estimate
     last_local_s:       f64,
@@ -22,13 +31,17 @@ pub struct ViewClock {
 }
 
 // `measure` keeps the spread of the corrections, for a report.
-pub fn ViewClock.make(allocator: *mut mem::Allocator, timing: *net_content::Snapshot, measure: bool) -> ViewClock {
+pub fn ViewClock.make(allocator: *mut mem::Allocator, timing: *net_content::Snapshot, far_ms: int, measure: bool) -> ViewClock {
     return ViewClock(
         smoothing      = f64(timing.clock_smoothing),
         slew           = f64(timing.clock_slew),
         snap_s         = f64(timing.clock_snap_ms) / 1000.0,
+        far_s          = f64(far_ms) / 1000.0,
         behind_s       = f64(timing.interpolation_ms) / 1000.0,
-        start          = time::Instant.now(),
+        carry_s        = f64(timing.extrapolation_ms) / 1000.0,
+        newest_s       = 0.0,
+        far_since_s    = none,
+        waited_s       = none,
         estimate_s     = none,
         ahead_s        = 0.0,
         last_local_s   = 0.0,
@@ -39,14 +52,33 @@ pub fn ViewClock.make(allocator: *mut mem::Allocator, timing: *net_content::Snap
     )
 }
 
-// A snapshot of host time `host_s` has just arrived, the newest yet.
-pub fn heard(clock: *mut ViewClock, host_s: f64) {
-    let sample = host_s - clock.start.elapsed().secs()
-    if let estimate = clock.estimate_s {
-        set clock.estimate_s = estimate + ((sample - estimate) * clock.smoothing)
-    } else {
-        set clock.estimate_s = sample
+// A snapshot of host time `host_s` has just arrived, the newest yet, at `local_s` of the client's seconds.
+pub fn heard(clock: *mut ViewClock, host_s: f64, local_s: f64) {
+    set clock.newest_s = max(clock.newest_s, host_s)
+    let sample         = host_s - local_s
+    if clock.estimate_s == none {
+        set clock.estimate_s = some(sample)
         set clock.ahead_s    = sample
+    } else if local_s - clock.last_local_s > clock.snap_s {
+        // what is read after standing waited in the socket: all but the freshest says only how long it waited
+        set clock.waited_s = some(max(clock.waited_s orelse sample, sample))
+    } else {
+        mut clock.weigh(sample, local_s)
+    }
+}
+
+// Moves the estimate by what one piece of news says the host's clock is, less the client's.
+fn weigh(clock: *mut ViewClock, sample: f64, local_s: f64) {
+    let estimate = clock.estimate_s orelse return
+    let off      = sample - estimate
+    if abs(off) <= clock.far_s {
+        set clock.estimate_s  = estimate + (off * clock.smoothing)
+        set clock.far_since_s = none
+    } else if let since = clock.far_since_s and (off > 0.0 or (local_s - since >= clock.snap_s)) {
+        set clock.estimate_s  = sample
+        set clock.far_since_s = none
+    } else if clock.far_since_s == none {
+        set clock.far_since_s = local_s
     }
 }
 
@@ -55,11 +87,15 @@ pub fn started(clock: *ViewClock) -> bool {
     return clock.estimate_s != none
 }
 
-// The host time to show now, in seconds: never earlier than the last shown.
-pub fn now_s(clock: *mut ViewClock) -> f64 {
-    let local    = clock.start.elapsed().secs()
+// The host time to show at `local_s`, in seconds: never earlier than the last shown, and no further past the newest
+// state heard of than agents are carried, so a host that says nothing is not run ahead of.
+pub fn now_s(clock: *mut ViewClock, local_s: f64) -> f64 {
+    if let sample = clock.waited_s {
+        set clock.waited_s = none
+        mut clock.weigh(sample, local_s)
+    }
     let estimate = clock.estimate_s orelse return 0.0
-    let elapsed  = local - clock.last_local_s
+    let elapsed  = local_s - clock.last_local_s
     let error    = estimate - clock.ahead_s
     let was      = clock.ahead_s
     if abs(error) > clock.snap_s {
@@ -69,9 +105,9 @@ pub fn now_s(clock: *mut ViewClock) -> f64 {
         let most = clock.slew * elapsed
         set clock.ahead_s += max(-most, min(most, error))
     }
-    set clock.last_local_s = local
+    set clock.last_local_s = local_s
     mut clock.corrections_ns.record(#cast(u64, int(abs(clock.ahead_s - was) * 1000000000.0)))
-    let view = local + clock.ahead_s - clock.behind_s
+    let view = min(local_s + clock.ahead_s - clock.behind_s, clock.newest_s + clock.carry_s)
     if view < clock.shown_s {
         set clock.held += 1
         return clock.shown_s

@@ -3,11 +3,18 @@
 // an entry in benches.json; nothing in the runner's code names one.
 import "../../core/content/reader"
 
-// One reading of the host before a run: it is quiet when every probe reads at most its max.
+// One reading of the host before a run: it is quiet when every probe with a max reads at most that. A probe without
+// one is only recorded.
 pub struct Probe {
     pub name:    Str,
     pub command: Str,   // run through the host's shell; prints one number. Content's own script: it is not checked
-    pub max:     f64,
+    pub max:     ?f64,
+}
+
+// A lock a host's other users hold for their own runs, which each run of ours holds alone and lets go of after.
+pub struct Lock {
+    pub file:   Str,   // for flock, on the host
+    pub wait_s: int,   // the longest one run waits for it, and for the host to be quiet under it
 }
 
 pub enum Transport {
@@ -26,11 +33,12 @@ pub struct Clock {
 pub struct Host {
     pub id:              Str,
     pub transport:       Transport,
-    pub repeats:         int,
+    pub repeats:         int,      // the runs it makes of one thing
     pub quiet_timeout_s: int,
     pub quiet_every_s:   int,
     pub probes:          Array[Probe],
     pub clock:           ?Clock,   // none: the host's clock is recorded but not judged
+    pub lock:            ?Lock,    // none: the host is ours alone, or is shared without one
 }
 
 // A number a bench prints: the word `offset` words after the word `after`, on the first line that starts with
@@ -76,10 +84,38 @@ pub struct Bench {
     pub gates:   Array[Gate],
 }
 
+// The most a frame of a scene may take, at the median and at p99.
+pub struct Limits {
+    pub p50_ms: f64,
+    pub p99_ms: f64,
+}
+
+pub struct Scene {
+    pub id:     Str,
+    pub args:   Array[Str],   // after those every scene gets
+    pub limits: ?Limits,      // none: the scene only reports
+}
+
+// The frame gate: a client drawn on two hosts, one that measures the processor's part of each frame and one that
+// measures the card's, and judged by the two together. It is asked for by its id, in place of a host's.
+pub struct Frames {
+    pub id:             Str,
+    pub processor_host: int,   // index into Setup.hosts
+    pub card_host:      int,   // the same
+    pub program:        Str,
+    pub content:        Array[Str],
+    pub args:           Array[Str],
+    pub env:            Array[EnvVar],
+    pub run_timeout_s:  int,   // the longest one run of the client may take
+    pub extra_runs:     int,   // how many runs a host may make over its repeats, for those that count for nothing
+    pub scenes:         Array[Scene],
+}
+
 pub struct Setup {
     pub hosts:   Array[Host],
     pub formats: Array[Format],
     pub benches: Array[Bench],
+    pub frames:  Frames,
 }
 
 pub let HOSTS_MOST   = 16
@@ -90,8 +126,56 @@ pub fn Setup.load(allocator: *mut mem::Allocator, dir: Str) -> Setup | reader::R
     let mut root = reader::Reader.load(mut allocator, dir, "benches")      orelse return
     let formats = read_formats(mut allocator, &mut root)                   orelse return
     let benches = read_benches(mut allocator, &mut root, &hosts, &formats) orelse return
+    let frames  = Frames.read(mut allocator, &mut root, &hosts)            orelse return
     root.finish()                                                          orelse return
-    return Setup(hosts = hosts, formats = formats, benches = benches)
+    return Setup(hosts = hosts, formats = formats, benches = benches, frames = frames)
+}
+
+fn Frames.read(allocator: *mut mem::Allocator, root: *mut reader::Reader, hosts: *Array[Host]) -> Frames | reader::Invalid {
+    let host_ids: Array[Str] = hosts.iter().map_into_array(mut allocator, { host => host.id })
+    let mut record = mut root.section(mut allocator, "frames") orelse return
+    let id = name_of(&mut record, "id") orelse return
+    if host_ids.contains(id) {
+        return record.breaks("id", "be no host's id, as it is asked for in place of one")
+    }
+    let processor = mut record.text("processor_host") orelse return
+    let card      = mut record.text("card_host")      orelse return
+    let frames    = Frames(
+        id             = id,
+        processor_host = host_ids.index_of(processor) orelse return record.breaks("processor_host", "name a host of hosts.json"),
+        card_host      = host_ids.index_of(card) orelse return record.breaks("card_host", "name a host of hosts.json"),
+        program        = path_of(&mut record, "program", absolute = false) orelse return,
+        content        = read_paths(mut allocator, &mut record, "content") orelse return,
+        args           = words_of(mut allocator, &mut record, "args", 0, 32) orelse return,
+        env            = read_env(mut allocator, &mut record) orelse return,
+        run_timeout_s  = mut record.integer("run_timeout_s", 10, 3600) orelse return,
+        extra_runs     = mut record.integer("extra_runs", 0, 16) orelse return,
+        scenes         = read_scenes(mut allocator, &mut record) orelse return,
+    )
+    record.finish() orelse return
+    return frames
+}
+
+fn read_scenes(allocator: *mut mem::Allocator, frames: *mut reader::Reader) -> Array[Scene] | reader::Invalid {
+    let mut records = mut frames.records(mut allocator, "scenes", 1, 32) orelse return
+    let mut ids     = Array[Str].with_cap(mut allocator, records.len())
+    let mut out     = Array[Scene].with_cap(mut allocator, records.len())
+    for mut record in &mut records {
+        let id = unique_id(mut record, &ids) orelse return
+        mut ids.push(mut allocator, id)
+        let mut limits: ?Limits = none
+        if record.has("limits") {
+            let mut section = mut record.section(mut allocator, "limits") orelse return
+            set limits = some(Limits(
+                p50_ms = f64(mut section.float("p50_ms", 0.0, 1.0e6) orelse return),
+                p99_ms = f64(mut section.float("p99_ms", 0.0, 1.0e6) orelse return),
+            ))
+            section.finish() orelse return
+        }
+        mut out.push(mut allocator, Scene(id = id, args = words_of(mut allocator, mut record, "args", 0, 32) orelse return, limits = limits))
+        record.finish() orelse return
+    }
+    return out
 }
 
 // What reaches a shell or scp from content is never quoted, so it must need no quoting and must not be able to
@@ -219,18 +303,15 @@ fn read_hosts(allocator: *mut mem::Allocator, dir: Str) -> Array[Host] | reader:
             else    => return record.breaks("transport", "be ssh or local")
         }
         mut ids.push(mut allocator, id)
-        let repeats = mut record.integer("repeats", 3, REPEATS_MOST) orelse return
-        if repeats % 2 == 0 {
-            return record.breaks("repeats", "be odd, so the median is one of the repeats")
-        }
         mut out.push(mut allocator, Host(
             id              = id,
             transport       = kind,
-            repeats         = repeats,
+            repeats         = mut record.integer("repeats", 1, REPEATS_MOST) orelse return,
             quiet_timeout_s = mut record.integer("quiet_timeout_s", 1, 3600) orelse return,
             quiet_every_s   = mut record.integer("quiet_every_s", 1, 600) orelse return,
             probes          = read_probes(mut allocator, mut record) orelse return,
             clock           = read_clock(mut allocator, mut record) orelse return,
+            lock            = read_lock(mut allocator, mut record) orelse return,
         ))
         record.finish() orelse return
     }
@@ -258,14 +339,31 @@ fn read_clock(allocator: *mut mem::Allocator, host: *mut reader::Reader) -> ?Clo
     return some(clock)
 }
 
+fn read_lock(allocator: *mut mem::Allocator, host: *mut reader::Reader) -> ?Lock | reader::Invalid {
+    if not host.has("lock") {
+        return none
+    }
+    let mut record = mut host.section(mut allocator, "lock") orelse return
+    let lock = Lock(
+        file   = path_of(&mut record, "file", absolute = true) orelse return,
+        wait_s = mut record.integer("wait_s", 1, 7200) orelse return,
+    )
+    record.finish() orelse return
+    return some(lock)
+}
+
 fn read_probes(allocator: *mut mem::Allocator, host: *mut reader::Reader) -> Array[Probe] | reader::Invalid {
     let mut records = mut host.records(mut allocator, "probes", 1, 16) orelse return
     let mut out     = Array[Probe].with_cap(mut allocator, records.len())
     for mut record in &mut records {
+        let mut max: ?f64 = none
+        if record.has("max") {
+            set max = some(f64(mut record.float("max", 0.0, 1000000.0) orelse return))
+        }
         mut out.push(mut allocator, Probe(
             name    = name_of(mut record, "name") orelse return,
             command = mut record.text("command") orelse return,
-            max     = f64(mut record.float("max", 0.0, 1000000.0) orelse return),
+            max     = max,
         ))
         record.finish() orelse return
     }
@@ -338,9 +436,13 @@ fn read_benches(
         let format_index = format_ids.index_of(format) orelse return record.breaks("format", "name a format of this document")
         let program      = path_of(mut record, "program", absolute = false) orelse return
         let content      = read_paths(mut allocator, mut record, "content") orelse return
+        let host_index   = host_ids.index_of(host)     orelse return record.breaks("host", "name a host of hosts.json")
+        if hosts[host_index].repeats < 3 or (hosts[host_index].repeats % 2 == 0) {
+            return record.breaks("host", "name a host whose repeats are odd and 3 or more, so the median is one of the repeats")
+        }
         mut out.push(mut allocator, Bench(
             id      = id,
-            host    = host_ids.index_of(host) orelse return record.breaks("host", "name a host of hosts.json"),
+            host    = host_index,
             program = program,
             content = content,
             args    = words_of(mut allocator, mut record, "args", 0, 32) orelse return,

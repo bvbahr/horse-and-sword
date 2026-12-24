@@ -13,6 +13,8 @@ success_criteria:
   - 'Third round, the owner''s ask of 2026-12-23: in the high and the low guard the shaft is level and the hands stand alike to the left and right of the body, as a bo staff is held, measured, and the owner accepts them'
   - 'The hold and its guards serve any shafted weapon held in both hands, as the owner said on 2026-12-23: they are placed by the hands and the body and not by where a weapon''s head ends, and the length of shaft they need is known'
   - A straw hat on a fallen man lies down instead of standing on its brim
+awaiting: owner
+awaiting_since: 2026-12-24
 ---
 
 # task/both-hands-on-the-shaft
@@ -31,7 +33,9 @@ Out: how the rabble show their side, their middle and far forms, their troop, se
 - It joins the rabble's bodies on their branch, not main: a body no troop wears does not ship.
 
 ## Next
-Third round on the branch level-guards (from s-four-tiers at 881b4ca), being built: the high and low guard level and centred on the body, for any shaft held in both hands, tried on one as short as a great axe's too. One look by a reviewer, then it joins s-four-tiers, and the owner sees both guards on the next sheet.
+Hold: The owner judges the two-handed guards on drive-calls/2026-12-24a-rabble-guards-frame
+
+On main since ddc3322. The owner sees both level guards on drive-calls/2026-12-24a-rabble-guards-frame, the old beside the new; their word closes the sixth criterion. gpc21:/scratch/agent1/horse-and-sword/scratch/level-guards holds the solver until then.
 
 ## Evidence
 <!-- Proof against success_criteria: test runs, commits, measurements. -->
@@ -50,6 +54,7 @@ Third round on the branch level-guards (from s-four-tiers at 881b4ca), being bui
 - The owner on drive-calls/2026-12-23c-guard-grip-cuts (question grip, 2026-12-23): 'good direction, but the UP and DOWN guard should be more uniformly splayed out from the main body - i.e, reference picture / think of it like a Bo staff'. The picture shows a man facing the viewer, a staff level above his head, the hands alike on both sides and a little wider than the shoulders, elbows slightly bent, chest square. They were told of the hidden arm in the left guard, of the underarm in the neighbour's arm and of the feint, and asked for none of those.
 - Third round (44a1e39 on level-guards, pushed, 2026-12-24, by its author's measure, taken from a copy of the client's posing; its one look under way): high and low guard 1.2 and 0.0 degrees off level from the front, the hands 70 and 77 cm apart and alike to 1.5 and 0.1 cm (41 and 58 before). They use the shaft from 3.6 cm behind the main hand's place at rest to 76 cm ahead, so any shaft of about 93 cm or more fits; tried on one of 1.4 m. At most 7.0 cm between hand and shaft on the way, 13.3 in a feint through high. The cost: at 1.0 m between men the level shafts lie inside each other and 5 to 6 cm in the neighbour's arm, up to 13.5 cm in the right neighbour's body for up to 217 ms; nothing of that before. Other bodies unchanged over 225 frames, bearers not tried; net:hash as before; mise run check passes. Pictures: gpc21:/scratch/agent1/horse-and-sword/scratch/level-guards/pictures.
 - The third round's review (at 44a1e39, 2026-12-24, by the client's own posing, with which the author's figures agree to 0.1): fix first, one medium fault. The tops of the upper arms stand 18.5 cm outside the chest in the low guard and 18.4 (main) in the high one, 7.7 and 9.0 at rest, and the off arm of the high guard is pushed 10.7 cm in beside the head: the player sees two arm blocks float beside their own man. Level, evenness, the short shaft, an axe's edge, today's bodies and the bearers hold; check passes, net:hash as before. Low: in a fight of 75 against 75 rabble over 60 s a man holds a level guard beside a neighbour in the same one 0.7 % of his time, for half a second, and at 3 and 10 m it cannot be told from the guards before; the shaft sweeps up to 13.5 cm into the man on the right for up to 217 ms on the way, which was not to be seen in the fight either; the way from high to low tilts by 25 degrees before the face. Turning the shaft about the upright so that neighbours' shafts lie like tiles was tried: no one angle clears both guards, 22 and 8 degrees do but deepen the sweep and pull the hands 8.1 cm off. Pictures: gpc21:/scratch/agent1/horse-and-sword/scratch/guards-review/for-owner.
+- The fix of the third round and the one look at it (86d6f9d, 2026-12-24, by the client's own posing): merge, joined to s-four-tiers in 4edb81f. The tops of the upper arms stand within 3.6 cm sideways, 5.4 up or down and 5.1 fore or aft of their place at rest. High and low are 0.3 and 0.0 degrees off level, the hands alike to 0.7 and 0.0 cm and 60.1 and 65.5 cm apart (70 and 77 before the fix): shoulder width by the joints, not wider. Hands at most 6.6 cm off the shaft outside feints, 12.7 in one through high; they use it from 3.1 cm behind the main hand's place at rest to 71 ahead. New: on the way from an overarm blow to the low guard the shaft cuts 5.8 cm into the front corner of the man's own chest for 170 ms (3.8 for 130 before), about once in 2.7 minutes of one man's fight, on the side the player's camera does not see. mise run check passes. For the owner: gpc21:/scratch/agent1/horse-and-sword/scratch/guards-review/for-owner.
 
 ## Harvest
 <!-- Candidates found along the way. Finalize promotes or drops every unchecked item:
@@ -61,6 +66,5 @@ Third round on the branch level-guards (from s-four-tiers at 881b4ca), being bui
 - [x] learning: a guard falls in the same tick as the blow that ends it begins, so the two poses add up; a new rig is measured that way (L-X6K4IUBZWW7DFWH5)
 - [x] backlog: a hat goes with the head until a fall lays it flat, as the cape does with the torso (rabble_hat's brim stands on edge), with the review's small findings (B-TYVB74JZPDT6UVLA)
 - [x] learning: judge a guard from the enemy's own camera, behind and above him: a lean of 40 degrees like that of rest passed unnoticed at eye height (L-A7GTHJXKVVCEZZMC)
-- [ ] learning: judge weapons that cross in a line by how often a fight brings it about, not by a posed line: level guards side by side are 0.7 % of a man's time
-- [ ] learning: bound where an upper arm's top may stand when solving a two-handed pose, or the arms leave the shoulders while hands and shaft measure well
-- [ ] backlog: a blow out of a level guard sweeps the shaft up to 13.5 cm through the man on the right; a feint through the high guard pulls the off hand 13.3 cm off
+- [x] learning: judge weapons that cross in a line by how often a fight brings it about, and bound the shoulders when solving a two-handed pose (L-CG2E7UTFEDPNRNNO)
+- [x] backlog: what the level guards still do on the way (noted on B-TYVB74JZPDT6UVLA)

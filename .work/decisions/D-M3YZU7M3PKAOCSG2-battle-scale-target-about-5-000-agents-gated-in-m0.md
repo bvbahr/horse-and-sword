@@ -13,7 +13,7 @@ supersedes:
 # D-M3YZU7M3PKAOCSG2 Battle scale target: about 5,000 agents, gated in M0
 
 ## Context
-Owner's kickoff answer `battle-scale`, 2026-12-19: about 5,000 agents on the field at once. The reference-machine question that this decision once left open is settled by the gates (D-BL4EQ7G7ZG3F3M3I) and the bench hosts (D-KPT4F4OSPTZG3BFM).
+Owner's kickoff answer `battle-scale`, 2026-12-19: about 5,000 agents on the field at once. The reference-machine question that this decision once left open is settled by the gates (D-BL4EQ7G7ZG3F3M3I) and the bench hosts (D-BVLTGV3LTDOXIAG7).
 
 ## Decision
 Battles are designed for about 5,000 agents each, and M0 measures that scale against the gates.
