@@ -1,5 +1,5 @@
 ---
-phase: execute
+phase: finalize
 parent: U-YYHEYD4N4Z4PVPFX
 owner:
   - claude
@@ -27,10 +27,13 @@ Out: the sim's rules, numbers of balance, any gate on the figures: they inform, 
 
 
 ## Next
-A coder builds it on the branch pace-trial; then an independent review, then merge.
+Done; close.
 
 ## Evidence
 <!-- Proof against success_criteria: test runs, commits, measurements. -->
+- 2026-12-24, a9a93f2: mise run bench:trials pace-four-tiers and pace-coop, four seeds each. coop: the end 129 s after the first fallen (127..131), 1084 fallen at 60 s, 12.8 % of blows stopped. four_tiers: 74 s (73..75), 566 fallen at 60 s, 15.1 % stopped. A battle nobody decides (spar) is named so and gives no length.
+- The four older trials print what they printed before; net:hash gives its three hashes, save:resume, smoke and check pass; nothing under core/ changed. The count: a dictated fight must give 5 landed and 3 stopped, and a broken counter gives 18 of 30; on a four_tiers battle the landed blows and the fallen equal those of the thrown-away tool.
+- Reviewed by the lead, 2026-12-24: nothing above low. A soldier's wind-up ends in one place (sim.pmr#steer_agent), so no blow is missed or counted twice.
 
 ## Harvest
 <!-- Candidates found along the way. Finalize promotes or drops every unchecked item:
