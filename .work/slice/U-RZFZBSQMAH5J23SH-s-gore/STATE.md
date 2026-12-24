@@ -1,5 +1,5 @@
 ---
-phase: execute
+phase: finalize
 parent: U-YYHEYD4N4Z4PVPFX
 owner:
   - BR
@@ -48,7 +48,7 @@ Depends on s-chop-thrust (blow kinds, poses).
 
 
 ## Next
-Waits for U-7AEHCJFH7PQATUOG, which splits the render gate as the owner agreed on 2026-12-24: the processor's part on rob1.lan, the graphics card's on gpc21. Then the gate runs with gore on, in a melee and in the crush, and the criterion that names gpc21 is read that way.
+Every criterion holds: finalize and close.
 
 ## Evidence
 <!-- Proof against success_criteria: test runs, commits, measurements. -->
@@ -56,6 +56,7 @@ Waits for U-7AEHCJFH7PQATUOG, which splits the render gate as the owner agreed o
 - On main as ca01bb9, 2026-12-22: check, net:hash, save:resume and every part of smoke pass. The part look lost its scripted orders once, squeezed beside the others, and passed alone (B-QSCQIX5LHZMABM4G). Left: the owner's word on the options screen, and the render gate, which s-m2-gates takes.
 - The owner accepted the options screen on 2026-12-22, so every criterion holds but the render gate with gore on.
 - 2026-12-23, deb15.lan's graphics chip cannot judge this: 238 ms a frame at the median for 5,000 soldiers at 1920x1080, against a limit of 16.67 ms (L-WIQTFDSEZWY7XQXT).
+- Frame gate, client bd4dd7e, 2026-12-24 (D-BVLTGV3LTDOXIAG7: processor on rob1.lan, card on gpc21), 5,000 soldiers at 1920x1080 against 16.67 / 33.3 ms: in a melee round the player's figure (render-gate-follow) 5.98 / 13.19 ms, in the crush 11.49 / 16.77. Records: bench/results/gate.jsonl. A bench draws all the blood and severing unless told otherwise (client/choices.pmr#DEFAULTS), and the runner does not tell it. With distance less is drawn: no spray beyond 60 m, no splats beyond 140 m, no pools beyond 260 m (content/render/blood.json).
 
 ## Harvest
 <!-- Candidates found along the way. Finalize promotes or drops every unchecked item:

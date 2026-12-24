@@ -6,7 +6,7 @@ owner:
   - claude
 created: 2026-12-20
 success_criteria:
-  - The art branch's look (gritty_lowfi, D-ZH3RZGOSY5JDPI3L) is the game's renderer, with the avatar mark, order marks and controls card drawn in it; the render gate holds on gpc21 and the 1,000-agent bench on turd1
+  - The art branch's look (gritty_lowfi, D-ZH3RZGOSY5JDPI3L) is the game's renderer, with the avatar mark, order marks and controls card drawn in it; the frame gate holds (D-BVLTGV3LTDOXIAG7) and the 1,000-agent bench on turd1
   - Each formation carries a banner of its own, and avatars look different from soldiers and from each other
   - The mouse looks freely in battle, in first person and third person, and orders to the ground under the cursor work in both
   - Melee is chop and thrust, and the sword's slashes from the right and the left, picked by a flick of the mouse (the owner, 2026-12-22), with a wind-up a player can read and a guard that drops when let go; soldiers read the guard they face by a chance; wind-ups, blows and guards read from the bodies, replacing the bars and plates
@@ -24,7 +24,7 @@ In: the steps of PLAN.md, gear and the four troop tiers among them. The owner ke
 Out: charge, the orders menu, ranged weapons and guard countermeasures, which are M3 candidates.
 
 ## Context & constraints
-M0's and M1's gates stay true on all of it. The render gate wants a quiet gpc21 (load under 2), which others share.
+M0's and M1's gates stay true on all of it. Where each is measured: D-BVLTGV3LTDOXIAG7.
 
 
 ## Next

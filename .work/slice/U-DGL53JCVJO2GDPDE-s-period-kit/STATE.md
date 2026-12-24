@@ -1,5 +1,5 @@
 ---
-phase: execute
+phase: finalize
 parent: U-YYHEYD4N4Z4PVPFX
 owner:
   - BR
@@ -31,7 +31,7 @@ Out: new block shapes, moving cloaks and elbows (U-EOQTUGW5SDVVYXGT); soldiers o
 - The scripts that took the sheet's pictures are in gpc21:/scratch/agent2/horse-and-sword/U-DGL53JCVJO2GDPDE/tools (final.sh, sheet.py), with the old kit's content and the marks beside them; final.sh wants the build folder of the new client in new.out. Remove the folder when this slice is closed.
 
 ## Next
-Waits for U-7AEHCJFH7PQATUOG, which splits the render gate as the owner agreed on 2026-12-24: the processor's part on rob1.lan, the graphics card's on gpc21. The gate then runs together with s-gore's; the old kit against the new was measured on gpc21 already. When the limits hold, finalize and close this slice, and remove gpc21:/scratch/agent2/horse-and-sword/U-DGL53JCVJO2GDPDE.
+Every criterion holds: finalize and close. gpc21:/scratch/agent2/horse-and-sword/U-DGL53JCVJO2GDPDE (61 MB, agent2's) waits for the owner's word to be removed.
 
 ## Evidence
 <!-- Proof against success_criteria: test runs, commits, measurements. -->
@@ -59,6 +59,7 @@ Waits for U-7AEHCJFH7PQATUOG, which splits the render gate as the owner agreed o
   - The heaviest frame of render_gate_follow has 47 of 5,000 soldiers in view and builds the near blocks of all: the tier goes by distance alone (tier_of in client/pose.pmr), seen or not.
 - The owner on drive-calls/2026-12-22h-period-kit (2026-12-22): riders and bearers yes, as they are, "we'll revisit when we make real troop trees and actual equipment lists"; captains cannot have a look of their own, the mark tells players apart (D-POAL7IKML5WCRJDP); shields plain "for now" (B-NUBMPFSQ6WYGNGH4). Nothing is left to build.
 - 2026-12-23, deb15.lan's graphics chip cannot judge this: 238 ms a frame at the median for 5,000 soldiers at 1920x1080, against a limit of 16.67 ms (L-WIQTFDSEZWY7XQXT).
+- Frame gate, client bd4dd7e, 2026-12-24 (D-BVLTGV3LTDOXIAG7: processor on rob1.lan, card on gpc21), 5,000 soldiers at 1920x1080 against 16.67 / 33.3 ms: in a melee round the player's figure (render-gate-follow) 5.98 / 13.19 ms, in the crush 11.49 / 16.77. Records: bench/results/gate.jsonl. All soldiers wear the kit in it.
 
 ## Harvest
 <!-- Candidates found along the way. Finalize promotes or drops every unchecked item:

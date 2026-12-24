@@ -12,3 +12,4 @@ A scripted battle ends in one of two ways by the client's frame rate, since the 
 
 ## Notes
 From the review of the split render gate (U-7AEHCJFH7PQATUOG, 2026-12-24). What it costs today is small: the most blocks drawn are 145,402 against 145,406.
+- 2026-12-24: met for a bench that hosts its own battle, which goes by the frame since U-7AEHCJFH7PQATUOG. Left: runs that go by the clock, such as those for screenshots.
