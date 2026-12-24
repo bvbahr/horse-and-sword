@@ -7,8 +7,8 @@
 // A player joins by saying so (core/net/handshake): a join that holds the host's content takes a free seat, and the
 // host answers with the seat, the player's lasting key and who is in the battle. Every later datagram of the player
 // carries the key, which is how the host knows them, and where they speak from may change. The battle's clock starts
-// when the first player joins, and a tick that starts late is counted, never skipped, so the host shows when it cannot
-// keep its rate.
+// when the first player joins. A tick that starts late is counted and still played, so the host shows when it cannot
+// keep its rate; only the time a host stood still altogether is left out of its battle (core/net/beat).
 //
 // A host can go on from a save of a battle it served (core/save/host): the seats keep their players' lasting keys, and
 // no one sits in them until a player comes back with theirs, who is then seated where they were. The seats' formations
@@ -27,6 +27,7 @@ import "../save/header"
 import "../save/host" as host_save
 import "../save/writer" as save_writer
 import "../stats/histogram"
+import "./beat"
 import "./content"
 import "./handshake"
 import "./pace"
@@ -89,6 +90,7 @@ pub struct Stepper {
 pub struct Report {
     pub ticks:           int,
     pub late_ticks:      int,                           // ticks that started more than a tick after they were due
+    pub skipped_ticks:   int,                           // ticks the battle never played, for the host stood still
     pub sim_ns:          histogram::Histogram,
     pub encode_ns:       histogram::Histogram,
     pub transmit_ns:     histogram::Histogram,
@@ -178,6 +180,7 @@ fn Run.open(allocator: *mut mem::Allocator, job: *mut Job) -> Run | header::Load
     let report = Report(
         ticks           = 0,
         late_ticks      = 0,
+        skipped_ticks   = 0,
         sim_ns          = histogram::Histogram.make(mut allocator, job.measure),
         encode_ns       = histogram::Histogram.make(mut allocator, job.measure),
         transmit_ns     = histogram::Histogram.make(mut allocator, job.measure),
@@ -327,9 +330,10 @@ fn play(socket: *udp::Socket, pacer: *pace::Pacer, job: *mut Job, running: *mut 
     let mut allocator = mut job.arena.allocator()
     let mut buf       = Array[u8].with_len(&mut allocator, RECEIVE_BYTES)
     let tick_s = 1.0 / f64(running.room.w.tuning.tick_hz)
-    let mut start: ?time::Instant  = none
-    let mut opened: ?time::Instant = none   // when the first player took a seat, which is when the battle's clock began
-    let mut saved_at               = time::Instant.now()
+    let began  = time::Instant.now()        // the beat's seconds are counted from here
+    let mut beat                   = beat::Beat.open(0.0, tick_s, f64(job.net.session.make_up_most_ms) / 1000.0)
+    let mut opened: ?time::Instant = none   // when the first player took a seat, less what the host has stood still since
+    let mut saved_at               = began
     while not job.stop.load() {
         let mut scratch = mut job.scratch.allocator()
         if let mut keep = job.keep {
@@ -341,33 +345,46 @@ fn play(socket: *udp::Socket, pacer: *pace::Pacer, job: *mut Job, running: *mut 
         // read before the socket: what a caller said before it allowed a tick is then heard before that tick
         let allowed = if let stepper = job.stepper then stepper.allowed.load() else 0
         hear(socket, &mut scratch, mut buf.slice(0, buf.len()), mut running, job) orelse return
-        // a stepped host's players are heard from at its caller's frames, however long those take
+        // a stepped host is paced by its caller, whose players are heard from at its frames, however long those take
         if job.stepper == none {
-            free_silent(mut running, opened, time::Duration.from_ms(job.net.session.seat_silence_ms))
+            let woke  = time::Instant.now()
+            let still = mut beat.turn((woke - began).secs())
+            if still > 0.0 {
+                let since = time::Duration.from_secs(still)
+                seating::stood(&mut running.seating, since, woke)
+                if let at = opened {
+                    set opened = at + since
+                }
+                if beat::started(&beat) {
+                    let skipped = int(still / tick_s)
+                    set running.report.skipped_ticks += skipped
+                    eprintln("host: stood still for ${Fixed.from(still, 1)} s, and goes on from tick ${running.room.w.tick}: ${skipped} ticks are not played")
+                }
+            }
+            free_silent(mut running, opened, woke, time::Duration.from_ms(job.net.session.seat_silence_ms))
         }
-        if start == none and seating::occupied(&running.seating) {
+        let now = time::Instant.now()
+        if not beat::started(&beat) and seating::occupied(&running.seating) {
             // a battle resumed from a save is already at its tick: the clock starts as if it had played them
-            let joined = time::Instant.now()
-            set opened = joined
-            set start  = joined + time::Duration.from_secs(-f64(running.room.w.tick) * tick_s)
+            set opened = now
+            mut beat.begin((now - began).secs(), running.room.w.tick)
         }
-        let began = start orelse {
+        let due_s = beat::due_s(&beat, running.room.w.tick) orelse {
             pacer.wait(POLL_S)
             continue
         }
-        let now = time::Instant.now()
         if job.stepper != none {
             if running.room.w.tick >= allowed {
                 pacer.wait(POLL_S)
                 continue
             }
         } else {
-            let due = began + time::Duration.from_secs(f64(running.room.w.tick + 1) * tick_s)
-            if now < due {
-                pacer.wait(min(POLL_S, (due - now).secs()))
+            let late_s = (now - began).secs() - due_s
+            if late_s < 0.0 {
+                pacer.wait(min(POLL_S, -late_s))
                 continue
             }
-            if (now - due).secs() > tick_s {
+            if late_s > tick_s {
                 set running.report.late_ticks += 1
             }
         }
@@ -389,8 +406,7 @@ fn play(socket: *udp::Socket, pacer: *pace::Pacer, job: *mut Job, running: *mut 
 
 // Hands the formations of every seat whose player has said nothing for `silence` to the AI, and those of a seat whose
 // player a host that went on from a save has not heard from in that long since its battle `started`. The seat stays theirs.
-fn free_silent(running: *mut Run, started: ?time::Instant, silence: time::Duration) {
-    let now = time::Instant.now()
+fn free_silent(running: *mut Run, started: ?time::Instant, now: time::Instant, silence: time::Duration) {
     loop {
         let seat = seating::silent(&running.seating, now, silence) orelse break
         seating::lapse(&mut running.seating, seat)

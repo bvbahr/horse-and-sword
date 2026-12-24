@@ -1,0 +1,25 @@
+---
+status: accepted
+date: 2026-12-24
+read_if:
+  - you change when a host's ticks are due
+  - you change when a silent player loses their seat
+refs:
+  - core/net/beat.pmr
+  - core/net/serve.pmr#play
+  - core/net/seating.pmr#stood
+---
+
+# D-VEGHZUKPX6ACK7Q5 A host that stood still goes on from where it stood
+
+## Context
+A host that stood still for some seconds played every tick it had missed at 12 to 20 times the battle's speed, with the keys its player held as they came back, and took its players' seats for the silence it could not have heard broken.
+
+## Decision
+What a host missed for no longer than `make_up_most_ms` it makes up. Held longer, it goes on from where it stood, and that time counts neither for the battle nor as any player's silence. It says so, and how much it left out.
+
+## Why
+The clients' clocks are set by the host's ticks, so a save or a busy tick has to be made up or every such hitch would show. A stall is another thing: whoever plays on that machine was away too, and those who joined it saw nothing meanwhile, so ticks played all at once run the battle past everyone.
+
+## Consequences
+The battle's time falls behind the clock on the wall by what was left out, and nothing may work out a tick from the time since the battle began. No test sees the host's loop give its players that time back: the loop reads the clock and the sockets itself.

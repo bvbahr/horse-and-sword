@@ -1,5 +1,5 @@
 ---
-phase: execute
+phase: finalize
 parent: U-YYHEYD4N4Z4PVPFX
 owner:
   - claude
@@ -51,6 +51,11 @@ A coder works on the branch after-a-stall; an independent review follows.
 
 ## Evidence
 <!-- Proof against success_criteria: test runs, commits, measurements. -->
+- Stalls, real processes stopped with SIGSTOP, view within 6 ticks of the host after going on: hosted 8 and 20 s in 278 and 305 ms, 240 and 600 ticks not played, 30 ticks a second, no jump of the avatar (before: 1.65 and 2.5 s at 150 to 430 ticks a second); joined with the client stopped 8 and 20 s in 31 and 19 ms (before: 5.3 and 2.35 s); joined with the host stopped 4 s in 347 ms (before: 1.65 s). The view never went backwards.
+- Seats: a present player keeps the seat through the host's stall; one gone 1 s before a stop of 4 s loses it 2 s after the host goes on (review). The call itself has no test.
+- Refused as net.json loads: listen_most_ms below 250, make_up_most_ms below 250 or from 3000 up.
+- Undisturbed: old and new clock give the same view on net.json's link and at 3 and 5 times its jitter and loss; hitches of 150 and 200 ms are made up; net:hash as before at ticks 900, 1800 and 3600. At ten times and more the view's time stands 1.6 to 7.9 % where the old one ran on past standing soldiers.
+- Two reviews: the first found two medium faults, both mended with tests that fail without the mends; the second, of the mends, says merge. check, net:hash, save:resume and smoke pass on 20955fe, whose tree the merge has.
 
 ## Harvest
 <!-- Candidates found along the way. Finalize promotes or drops every unchecked item:
