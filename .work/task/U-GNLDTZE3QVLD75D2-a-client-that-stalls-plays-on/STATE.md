@@ -1,5 +1,5 @@
 ---
-phase: execute
+phase: finalize
 parent: U-YYHEYD4N4Z4PVPFX
 owner:
   - claude
@@ -8,7 +8,7 @@ success_criteria:
   - time the client spent stalled does not count as the host's silence
   - a host that is really gone still ends the client in time
   - A client whose own frame took 8 s goes on in the battle it was in, commanding its own formations
-  - The room for datagrams that arrive while a client or host is busy comes from net.json, and a datagram size that the internet's links would split is refused at load
+  - A datagram size that the internet's links would split is refused at load, and the room for datagrams that arrive while a client or host is busy is set where it helps
 ---
 
 # task/a-client-that-stalls-plays-on
@@ -53,6 +53,11 @@ Seen once on llvmpipe with a 5677 ms first frame, before the warm-up. From U-WVQ
 
 ## Evidence
 <!-- Proof against success_criteria: test runs, commits, measurements. -->
+- A joined client and one that hosts for itself, stopped for 8 and for 20 s, go on in the same battle in their own seat, and every order they gave was acknowledged; before, both ended with HostSilent. The coder and the independent reviewer each ran it, the reviewer also two stalls in a row and one before the first snapshot.
+- A host that is killed or stopped ends the client after 5.05 s, after 5.17 s when it dies during the client's own stall, and a fresh host on the same port after 5.06 s; a client that draws a frame every 1.6 s notices after 8.0 s.
+- A datagram size above 1232 bytes is refused as net.json loads. The sockets keep the system's buffers: a larger one only holds older news, so the criterion, which first asked for a setting, was changed by the lead.
+- On the merged tree check, net:hash and save:resume pass; the review found nothing in the change at medium or above. What is left is in two backlog items.
+- Smoke passes on the merged tree at a load of 22 to 27.
 
 ## Harvest
 <!-- Candidates found along the way. Finalize promotes or drops every unchecked item:

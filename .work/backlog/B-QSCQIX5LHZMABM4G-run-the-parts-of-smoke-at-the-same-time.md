@@ -18,3 +18,4 @@ created: 2026-12-22
 - 2026-12-23: smoke's battle parts end with HostSilent above a load of about 90 on gpc21, main and branch alike (render_gate_follow by turns: both failed 2 of 2 at load 95 to 134 and both passed at 70 to 80).
 - 2026-12-24: a whole run ended with HostSilent at load 69 to 83, another passed at 33 to 68.
 - 2026-12-24: HostSilent again on 3121780 at a load of about 50; the runner drew a frame in 2 to 4.7 s.
+- 2026-12-24: a client whose own frame stalls no longer ends with HostSilent (U-GNLDTZE3QVLD75D2), so the parts that ended so under load should pass now; a part that still does means a host that said nothing.
