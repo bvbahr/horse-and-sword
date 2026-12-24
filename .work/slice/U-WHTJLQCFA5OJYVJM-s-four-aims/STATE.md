@@ -35,7 +35,7 @@ Out: a side blow for the spear (the owner: no); a slash that hits two foes; blow
 - From behind, the player's own figure hides a foe's low blow (B-5QZSLGYWTIX552OL).
 
 ## Next
-The cheaper frame is on main since 3121780, and the decisions are amended. Left: the owner's answer to narrow-words on drive-calls/2026-12-24a-rabble-guards-frame (the words for a blow that a narrow guard let through), then a last look for anything that lost and was not deleted, and the close. Whether the crush must become cheaper still is for the limit of D-BL4EQ7G7ZG3F3M3I to say, once U-7AEHCJFH7PQATUOG can measure it.
+The last look found nothing that lost and was left: every value of the melee, the poses and the practice list is still read by the code. The words for a blow past a narrow guard stay as they are, the lead's call. Left is the fifth criterion for a guard without a shield: a slash from the right is drawn stopping in only about 4 of 10 places (B-CFZICFEV4EO5XP6M). The owner is asked as right-cut on drive-calls/2026-12-24a-rabble-guards-frame; with a fix it closes after that work, otherwise at once. Whether the crush must become cheaper still is for the limit of D-BL4EQ7G7ZG3F3M3I to say, once U-7AEHCJFH7PQATUOG can measure it.
 
 ## Evidence
 <!-- Proof against success_criteria: test runs, commits, measurements. -->
@@ -105,7 +105,7 @@ The cheaper frame is on main since 3121780, and the decisions are amended. Left:
 - [x] learning: when a blow cannot clear a neighbour, look at the neighbour's pose first: in L-A7GTHJXKVVCEZZMC
 - [x] learning: a fade between poses that keeps the way it was off and lets it shrink evenly over the moving pose stays within a strike's speed; turning the shortest way or easing did not; the angles chosen for a pose also choose the path to it: L-CNGSU6V2JNFSMX5Q
 - [x] learning: a time that is cut to a tick lasts up to a tick less than its constant says, so a test of what fits into it takes the shortest case: in L-CNGSU6V2JNFSMX5Q
-- [x] backlog: with the sparring fight without a shield, ask the owner for the words of a blow that passes a narrow guard: the practice list says 'your guard faced away' of one from 35 degrees off the front (content/render/hud.json): asked as narrow-words on drive-calls/2026-12-24a-rabble-guards-frame
+- [x] backlog: with the sparring fight without a shield, ask the owner for the words of a blow that passes a narrow guard: the practice list says 'your guard faced away' of one from 35 degrees off the front (content/render/hud.json): not asked; the list has a line of its own for it since 7e8d905, and words are cheap to change after a playtest
 - [x] learning: a weapon that guards has to be met by how near two lines come, not by crossing a face, and the least share of the strike decides how far past a thin guard a slash at close quarters ends: in D-3OIKB6IBVTZERPZ5
 - [x] learning: a one-foe spar never shows a blow passing a narrow guard, since the man turns to the foe he faces; it takes two foes: in L-7UCZAJLFVZFNEGPY
 - [x] learning: whether two builds draw the same is told only from a recorded state replayed in both; two live runs of one build already differ in 15 of 15 pictures of render_gate_follow: L-JI7UFG3OVUNCVU6V
