@@ -1256,31 +1256,254 @@ fn evaluate_flank_route(commander: *Commander, w: *world::World, frame: *BattleF
     return none_route
 }
 
-// Whether AI-commandable mobile formation `cav_idx` has a viable envelopment corridor on `wing` against `target_enemy`,
-// counting an active `FlankStrike` or re-validation-valid `FlankStage` on that wing so ongoing envelopments never
-// spuriously trip hard-infeasibility degradation during mid-battle operational reviews.
-fn wing_corridor_viable(commander: *Commander, w: *world::World, frame: *BattleFrame, side_idx: int, cav_idx: int, target_enemy: int, wing: int, exec: *content::AiExecution, flank_depth_m: f32) -> bool {
-    if target_enemy < 0 {
-        return false
+// Pure outcome of Phase B3 wheel-aware transit stall detection, shared between Layer 4 corridor assessment
+// and live Phase B3 execution so review-boundary stall expiries agree 1:1 with `stalled_this_tick`.
+struct B3TransitCheck {
+    stalled:      bool,
+    incremented:  bool,
+    next_stall:   int,
+    refresh_prog: bool,
+    clear_prog:   bool,
+}
+
+fn evaluate_transit_b3(commander: *Commander, w: *world::World, form_idx: int, exec: *content::AiExecution) -> B3TransitCheck {
+    let form      = &w.formations[form_idx]
+    let plan_ref  = &commander.plans[form_idx]
+    let stall_cap = max(exec.stall_timeout_ticks, 1)
+    if not form.ordered {
+        return B3TransitCheck(stalled = false, incremented = false, next_stall = 0, refresh_prog = false, clear_prog = true)
     }
-    let cur_plan = &commander.plans[cav_idx]
-    if cur_plan.task == Task.FlankStrike and cur_plan.wing == wing and cur_plan.target_enemy >= 0 and commander.snap_alive[cur_plan.target_enemy] > 0 {
-        return true
+    let goal_dist = anchor_dist(w, form_idx, form.goal_x, form.goal_y)
+    if goal_dist <= exec.arrive_tol_m {
+        return B3TransitCheck(stalled = false, incremented = false, next_stall = 0, refresh_prog = false, clear_prog = true)
     }
-    if cur_plan.task == Task.FlankStage and cur_plan.wing == wing and cur_plan.has_stage and cur_plan.target_enemy >= 0 and commander.snap_alive[cur_plan.target_enemy] > 0 {
-        let form      = &w.formations[cav_idx]
-        let margin    = edge_margin_eff(w, exec)
-        let half_w    = commander.foot_half_w[cav_idx]
-        let depth     = commander.foot_depth[cav_idx]
-        let reval_inf = flank_reval_inflate(half_w, exec)
-        let head_x    = if cur_plan.leg == FlankLeg.ClearWing then f32(wing) * frame.right_x else frame.fwd_x
-        let head_y    = if cur_plan.leg == FlankLeg.ClearWing then f32(wing) * frame.right_y else frame.fwd_y
-        if footprint_fits_on_field(w, margin, cur_plan.stage_x, cur_plan.stage_y, head_x, head_y, half_w, depth) and
-            flank_segment_clear(commander, w, cav_idx, cur_plan.target_enemy, form.x, form.y, cur_plan.stage_x, cur_plan.stage_y, reval_inf) {
-            return true
+    let profile   = &w.companies[form.company]
+    let max_omega = min(w.tuning.turn_rate, commander.snap_pace[form_idx] * profile.wheel_speed_reserve / max(commander.snap_radius[form_idx], 1.0))
+    let head_err  = abs(math32::wrap_angle(trig::arctan2(form.goal_y - form.y, form.goal_x - form.x) - form.heading))
+    if not plan_ref.has_progress {
+        return B3TransitCheck(stalled = false, incremented = false, next_stall = 0, refresh_prog = true, clear_prog = false)
+    }
+    if head_err > profile.wheel_slow_angle_rad and max_omega > 0.001 {
+        return B3TransitCheck(stalled = false, incremented = false, next_stall = plan_ref.stall_ticks, refresh_prog = true, clear_prog = false)
+    }
+    let moved          = hypot2(form.x - plan_ref.progress_x, form.y - plan_ref.progress_y)
+    let prev_goal_dist = hypot2(form.goal_x - plan_ref.progress_x, form.goal_y - plan_ref.progress_y)
+    if moved >= exec.stall_progress_m or (prev_goal_dist - goal_dist >= exec.stall_progress_m) {
+        return B3TransitCheck(stalled = false, incremented = false, next_stall = 0, refresh_prog = true, clear_prog = false)
+    }
+    let next_stall = min(plan_ref.stall_ticks + exec.decide_ticks, stall_cap)
+    return B3TransitCheck(
+        stalled      = next_stall >= exec.stall_timeout_ticks,
+        incremented  = next_stall > plan_ref.stall_ticks,
+        next_stall   = next_stall,
+        refresh_prog = false,
+        clear_prog   = false,
+    )
+}
+
+// Pure outcome of Phase B4 multi-leg `FlankStage` progression (`ClearWing -> PassWing -> FlankStrike`),
+// shared between Layer 4 corridor assessment and live Phase B4 execution so same-decision strike promotion,
+// route re-validation, and stall-expiry clearing agree 1:1 with Phase C & D4.
+enum FlankStageAction {
+    KeepStage,
+    AdvancePass,
+    RerouteStage,
+    HoldPoised,
+    PromoteStrike,
+    ClearFresh,
+    ClearStalled,
+}
+
+struct FlankStageEval {
+    action:           FlankStageAction,
+    next_leg:         FlankLeg,
+    stage_x:          f32,
+    stage_y:          f32,
+    next_poised:      bool,
+    next_stage_ticks: int,
+    next_stall:       int,
+}
+
+fn evaluate_flank_stage_b4(
+    commander:      *Commander,
+    w:              *world::World,
+    frame:          *BattleFrame,
+    side_idx:       int,
+    form_idx:       int,
+    exec:           *content::AiExecution,
+    intent:         *ai_plan::PlanIntent,
+    b3_next_stall:  int,
+    b3_incremented: bool,
+) -> FlankStageEval {
+    let form         = &w.formations[form_idx]
+    let plan_ref     = &commander.plans[form_idx]
+    let flank_target = plan_ref.target_enemy
+    let flank_wing   = plan_ref.wing
+    let margin       = edge_margin_eff(w, exec)
+    let stall_cap    = max(exec.stall_timeout_ticks, 1)
+    let half_w       = commander.foot_half_w[form_idx]
+    let depth        = commander.foot_depth[form_idx]
+    let reval_inf    = flank_reval_inflate(half_w, exec)
+    let corridor_acr = flank_corridor_across(commander, w, form_idx, flank_wing, exec)
+    let fail_stall   = if b3_incremented then b3_next_stall else min(b3_next_stall + exec.decide_ticks, stall_cap)
+    let fail_action  = if fail_stall >= exec.stall_timeout_ticks {
+        FlankStageAction.ClearStalled
+    } else {
+        FlankStageAction.ClearFresh
+    }
+
+    if plan_ref.leg == FlankLeg.ClearWing {
+        let reached_clear = (plan_ref.has_stage and anchor_dist(w, form_idx, plan_ref.stage_x, plan_ref.stage_y) <= exec.arrive_tol_m) or
+            (f32(flank_wing) * (commander.anchor_across[form_idx] - corridor_acr) >= -exec.arrive_tol_m)
+        if reached_clear {
+            let pass_opt = compute_pass_anchor(commander, w, frame, form_idx, flank_target, corridor_acr, exec, intent.flank_depth_m)
+            if let pass_pt = pass_opt and flank_segment_clear(commander, w, form_idx, flank_target, form.x, form.y, pass_pt.x, pass_pt.y, reval_inf) {
+                return FlankStageEval(
+                    action           = FlankStageAction.AdvancePass,
+                    next_leg         = FlankLeg.PassWing,
+                    stage_x          = pass_pt.x,
+                    stage_y          = pass_pt.y,
+                    next_poised      = false,
+                    next_stage_ticks = 0,
+                    next_stall       = 0,
+                )
+            }
+            return FlankStageEval(
+                action           = fail_action,
+                next_leg         = FlankLeg.ClearWing,
+                stage_x          = 0.0,
+                stage_y          = 0.0,
+                next_poised      = false,
+                next_stage_ticks = 0,
+                next_stall       = fail_stall,
+            )
         }
+        let wing_dir_x = f32(flank_wing) * frame.right_x
+        let wing_dir_y = f32(flank_wing) * frame.right_y
+        let stage_ok   = plan_ref.has_stage and
+            footprint_fits_on_field(w, margin, plan_ref.stage_x, plan_ref.stage_y, wing_dir_x, wing_dir_y, half_w, depth) and
+            flank_segment_clear(commander, w, form_idx, flank_target, form.x, form.y, plan_ref.stage_x, plan_ref.stage_y, reval_inf)
+        if stage_ok {
+            return FlankStageEval(
+                action           = FlankStageAction.KeepStage,
+                next_leg         = FlankLeg.ClearWing,
+                stage_x          = plan_ref.stage_x,
+                stage_y          = plan_ref.stage_y,
+                next_poised      = false,
+                next_stage_ticks = 0,
+                next_stall       = b3_next_stall,
+            )
+        }
+        let fresh = evaluate_flank_route(commander, w, frame, side_idx, form_idx, flank_target, flank_wing, exec, intent.flank_depth_m)
+        if fresh.feasible {
+            return FlankStageEval(
+                action           = FlankStageAction.RerouteStage,
+                next_leg         = fresh.start_leg,
+                stage_x          = fresh.stage_x,
+                stage_y          = fresh.stage_y,
+                next_poised      = false,
+                next_stage_ticks = 0,
+                next_stall       = b3_next_stall,
+            )
+        }
+        return FlankStageEval(
+            action           = fail_action,
+            next_leg         = FlankLeg.ClearWing,
+            stage_x          = 0.0,
+            stage_y          = 0.0,
+            next_poised      = false,
+            next_stage_ticks = 0,
+            next_stall       = fail_stall,
+        )
     }
-    return evaluate_flank_route(commander, w, frame, side_idx, cav_idx, target_enemy, wing, exec, flank_depth_m).feasible
+
+    // `FlankLeg.PassWing`: commit to `FlankStrike` once past the flank AND either `intent.allow_flank_strike`
+    // authorizes immediate strike OR this formation has waited the full `intent.flank_strike_wait_ticks` after its
+    // first poised observation; otherwise hold poised with zero stall.
+    let foe_clear  = body_clear_between(commander, form_idx, flank_target)
+    let to_cav_x   = commander.body_boxes[form_idx].body_x - commander.body_boxes[flank_target].body_x
+    let to_cav_y   = commander.body_boxes[form_idx].body_y - commander.body_boxes[flank_target].body_y
+    let to_cav_len = sqrt(to_cav_x * to_cav_x + to_cav_y * to_cav_y)
+    let foe_dir_x  = w.formations[flank_target].dir_x
+    let foe_dir_y  = w.formations[flank_target].dir_y
+    let in_flank   = to_cav_len > 0.001 and (to_cav_x * foe_dir_x + to_cav_y * foe_dir_y <= exec.flank_arc_cos * to_cav_len)
+    let arrived    = plan_ref.has_stage and anchor_dist(w, form_idx, plan_ref.stage_x, plan_ref.stage_y) <= exec.arrive_tol_m
+    let past_rear  = commander.anchor_along[form_idx] >= commander.along_hi[flank_target] and foe_clear <= exec.flank_commit_m
+    let ready_here = if intent.allow_flank_strike {
+        arrived or (in_flank and foe_clear <= exec.flank_commit_m) or past_rear
+    } else {
+        arrived or past_rear
+    }
+    if ready_here {
+        let next_wait = if plan_ref.poised {
+            min(plan_ref.flank_stage_ticks + exec.decide_ticks, TACTICAL_TICK_CEILING)
+        } else {
+            0
+        }
+        let strike_now = intent.allow_flank_strike or
+            (plan_ref.poised and intent.flank_strike_wait_ticks > 0 and next_wait >= intent.flank_strike_wait_ticks)
+        if strike_now {
+            return FlankStageEval(
+                action           = FlankStageAction.PromoteStrike,
+                next_leg         = FlankLeg.ClearWing,
+                stage_x          = 0.0,
+                stage_y          = 0.0,
+                next_poised      = false,
+                next_stage_ticks = 0,
+                next_stall       = 0,
+            )
+        }
+        let held_pt = if arrived {
+            WorldPoint(x = plan_ref.stage_x, y = plan_ref.stage_y)
+        } else {
+            clamp_anchor(w, margin, form.x, form.y)
+        }
+        return FlankStageEval(
+            action           = FlankStageAction.HoldPoised,
+            next_leg         = FlankLeg.PassWing,
+            stage_x          = held_pt.x,
+            stage_y          = held_pt.y,
+            next_poised      = true,
+            next_stage_ticks = next_wait,
+            next_stall       = 0,
+        )
+    }
+
+    let stage_ok = plan_ref.has_stage and
+        footprint_fits_on_field(w, margin, plan_ref.stage_x, plan_ref.stage_y, frame.fwd_x, frame.fwd_y, half_w, depth) and
+        flank_segment_clear(commander, w, form_idx, flank_target, form.x, form.y, plan_ref.stage_x, plan_ref.stage_y, reval_inf)
+    if stage_ok {
+        return FlankStageEval(
+            action           = FlankStageAction.KeepStage,
+            next_leg         = FlankLeg.PassWing,
+            stage_x          = plan_ref.stage_x,
+            stage_y          = plan_ref.stage_y,
+            next_poised      = false,
+            next_stage_ticks = 0,
+            next_stall       = b3_next_stall,
+        )
+    }
+    let pass_opt = compute_pass_anchor(commander, w, frame, form_idx, flank_target, corridor_acr, exec, intent.flank_depth_m)
+    if let pass_pt = pass_opt and flank_segment_clear(commander, w, form_idx, flank_target, form.x, form.y, pass_pt.x, pass_pt.y, reval_inf) {
+        return FlankStageEval(
+            action           = FlankStageAction.RerouteStage,
+            next_leg         = FlankLeg.PassWing,
+            stage_x          = pass_pt.x,
+            stage_y          = pass_pt.y,
+            next_poised      = false,
+            next_stage_ticks = 0,
+            next_stall       = b3_next_stall,
+        )
+    }
+    return FlankStageEval(
+        action           = fail_action,
+        next_leg         = FlankLeg.PassWing,
+        stage_x          = 0.0,
+        stage_y          = 0.0,
+        next_poised      = false,
+        next_stage_ticks = 0,
+        next_stall       = fail_stall,
+    )
 }
 
 // Outermost live enemy on `wing`, preferring `Posture.Engaged` enemies, tie-broken by lowest index.
@@ -1721,11 +1944,15 @@ fn decide_side(commander: *mut Commander, w: *world::World, side_idx: int, perso
     let need_review = ai_plan::review_due(&commander.side_plans[side_idx], persona, exec.decide_ticks, w.tick)
     let env_spec    = &commander.ai_config.plans[int(content::PlanKind.Envelopment)]
     let corridors   = if need_review and env_spec.flank_enable {
-        let env_plan     = ai_plan::project_envelopment_plan(&commander.side_plans[side_idx], &commander.ai_config, persona, &assess, commander.enemy_line_start[side_idx])
-        let env_intent   = ai_plan::PlanIntent.resolve(&env_plan, &commander.ai_config, persona, &assess, commander.line_start[side_idx])
-        let env_hold_cap = max(env_intent.task_persist_ticks, 1)
-        let foe_left     = outer_enemy_on_wing(commander, w, side_idx, -1)
-        let foe_right    = outer_enemy_on_wing(commander, w, side_idx, 1)
+        let cur_side_plan             = &commander.side_plans[side_idx]
+        let env_plan                  = ai_plan::project_envelopment_plan(cur_side_plan, &commander.ai_config, persona, &assess, commander.enemy_line_start[side_idx])
+        let env_intent                = ai_plan::PlanIntent.resolve(&env_plan, &commander.ai_config, persona, &assess, commander.line_start[side_idx])
+        let env_hold_cap              = max(env_intent.task_persist_ticks, 1)
+        let env_plan_or_phase_changes = (not cur_side_plan.active) or
+            (cur_side_plan.plan != content::PlanKind.Envelopment) or
+            (cur_side_plan.phase != env_plan.phase)
+        let foe_left  = outer_enemy_on_wing(commander, w, side_idx, -1)
+        let foe_right = outer_enemy_on_wing(commander, w, side_idx, 1)
         let mut left_cnt    = 0
         let mut right_cnt   = 0
         let mut any_cnt     = 0
@@ -1740,58 +1967,150 @@ fn decide_side(commander: *mut Commander, w: *world::World, side_idx: int, perso
             if commander.capabilities[form_idx] != ai_assess::Capability.Mobile {
                 continue
             }
-            // Match actual D4 launch & Phase B2/C retention eligibility using the exact shared predicates under the
-            // projected `Envelopment` `PlanIntent` (`env_intent`):
-            // - Uncommitted mobile reserves cannot stage under `Envelopment` until committed, globally released, or
-            //   strike-authorized (`committed or release_reserves or allow_flank_strike`).
-            // - Mobile formations currently in non-flank contact/self-defense or whose non-flank mission
-            //   (`ReserveReinforce`, `ScreenFlank` including `ConvertTargetEngage`, or `EngageSector`) will be
-            //   retained/assigned by Phase B1b/B2/C cannot be commandeered by D4 and must not inflate `WingMode`.
-            // - Active `FlankStrike` (or contact/self-defense `FlankStage`) formations stay locked to their wing;
-            //   unengaged `FlankStage` formations stay flexible because D4 can rebalance them across wings.
+            // Match exact pre-D4 Reconciliation + Phase B1/B2/B3/B4/C + D4 outcomes under projected `Envelopment`
+            // `PlanIntent` (`env_intent`) using the shared pure helpers so corridor feasibility never over- or
+            // under-promises executable wings:
+            // - Uncommitted mobile reserves cannot stage until committed, globally released, or strike-authorized.
+            // - Retained or combat-converted non-flank missions and B3/B4 stall expiries are excluded.
+            // - Only surviving `FlankStrike`s (reconciliation + live target) and same-decision B1/B4 strike
+            //   promotions lock their wing and receive retained-strike viability; cleared strikes or dead-target
+            //   unengaged flankers fall through as fresh flexible route candidates.
+            // - Retained flexible `FlankStage` formations keep their verified wing via shared B4 evaluation and
+            //   count the opposite wing iff D4's fresh `evaluate_flank_route` succeeds there.
             let plan_ref = &commander.plans[form_idx]
             if commander.reserve[form_idx] and not plan_ref.committed and not env_intent.release_reserves and not env_intent.allow_flank_strike {
                 continue
             }
-            let in_contact = form_in_contact(commander, w, form_idx)
-            let near_dist  = commander.body_nearest_clear[form_idx]
-            let near_sd    = exec.self_defense_m > 0.0 and commander.body_nearest_enemy[form_idx] >= 0 and near_dist <= exec.self_defense_m
-            let is_flank   = plan_ref.task == Task.FlankStage or plan_ref.task == Task.FlankStrike
-            if not is_flank and (in_contact or near_sd) {
-                continue
-            }
-            let next_hold = if plan_ref.task != Task.None {
+            let in_contact   = form_in_contact(commander, w, form_idx)
+            let near_foe     = commander.body_nearest_enemy[form_idx]
+            let near_dist    = commander.body_nearest_clear[form_idx]
+            let near_sd      = exec.self_defense_m > 0.0 and near_foe >= 0 and near_dist <= exec.self_defense_m
+            let cur_wing     = plan_ref.wing
+            let cur_target   = plan_ref.target_enemy
+            let target_valid = cur_target >= 0 and commander.snap_alive[cur_target] > 0 and w.formations[cur_target].side != side_idx
+            let wing_valid   = cur_wing == -1 or cur_wing == 1
+            let next_hold    = if plan_ref.task != Task.None {
                 min(plan_ref.hold_ticks + exec.decide_ticks, env_hold_cap)
             } else {
                 0
             }
-            let retained_non_flank = if plan_ref.task as Task.{
-                ReserveReinforce => reserve_reinforce_retained(commander, w, side_idx, form_idx, &exec, &env_intent, next_hold, in_contact)
-                ScreenFlank      => {
-                    let screen_outcome = evaluate_screen_retention(commander, w, side_idx, form_idx, &exec, &env_intent, in_contact)
-                    if screen_outcome as ScreenRetention.{
-                        Invalid              => false
-                        RetainScreen         => true
-                        ConvertContactEngage => true
-                        ConvertTargetEngage  => engage_sector_stays_assigned(commander, w, side_idx, form_idx, plan_ref.target_enemy, &env_intent, hold_ticks = 0, in_contact = false)
+
+            let mut check_fresh_left  = false
+            let mut check_fresh_right = false
+            let mut left_ok           = false
+            let mut right_ok          = false
+
+            if plan_ref.task as Task.{
+                None, HoldLine, ReserveHold => {
+                    if not in_contact and not near_sd {
+                        set check_fresh_left  = true
+                        set check_fresh_right = true
+                    }
+                }
+                AdvanceLine => {
+                    if not in_contact and not near_sd {
+                        let kept_adv = env_intent.advancing and not (near_foe >= 0 and near_dist <= env_intent.engage_m)
+                        let stalled_b3 = kept_adv and evaluate_transit_b3(commander, w, form_idx, &exec).stalled
+                        if not stalled_b3 {
+                            set check_fresh_left  = true
+                            set check_fresh_right = true
+                        }
+                    }
+                }
+                ReserveReinforce => {
+                    if not in_contact and
+                        not near_sd and
+                        not reserve_reinforce_retained(commander, w, side_idx, form_idx, &exec, &env_intent, next_hold, in_contact) {
+                        set check_fresh_left  = true
+                        set check_fresh_right = true
+                    }
+                }
+                ScreenFlank => {
+                    if not in_contact and not near_sd {
+                        let screen_outcome  = evaluate_screen_retention(commander, w, side_idx, form_idx, &exec, &env_intent, in_contact)
+                        let retained_screen = if screen_outcome as ScreenRetention.{
+                            Invalid              => false
+                            RetainScreen         => true
+                            ConvertContactEngage => true
+                            ConvertTargetEngage  => engage_sector_stays_assigned(commander, w, side_idx, form_idx, cur_target, &env_intent, hold_ticks = 0, in_contact = false)
+                        }
+                        if not retained_screen {
+                            set check_fresh_left  = true
+                            set check_fresh_right = true
+                        }
                     }
                 }
                 EngageSector => {
-                    let retarget   = engage_sector_retarget_target(commander, w, side_idx, form_idx, &exec, &env_intent, next_hold, in_contact)
-                    let eff_target = if retarget >= 0 then retarget else plan_ref.target_enemy
-                    let eff_hold   = if retarget >= 0 then 0        else next_hold
-                    engage_sector_stays_assigned(commander, w, side_idx, form_idx, eff_target, &env_intent, eff_hold, in_contact)
+                    if not in_contact and not near_sd {
+                        let retarget   = engage_sector_retarget_target(commander, w, side_idx, form_idx, &exec, &env_intent, next_hold, in_contact)
+                        let eff_target = if retarget >= 0 then retarget else cur_target
+                        let eff_hold   = if retarget >= 0 then 0        else next_hold
+                        if not engage_sector_stays_assigned(commander, w, side_idx, form_idx, eff_target, &env_intent, eff_hold, in_contact) {
+                            set check_fresh_left  = true
+                            set check_fresh_right = true
+                        }
+                    }
                 }
-                None, HoldLine, AdvanceLine, ReserveHold, FlankStage, FlankStrike => false
+                FlankStrike => {
+                    let strike_survives = target_valid and
+                        wing_valid and
+                        ((not env_plan_or_phase_changes) or env_intent.allow_flank_strike or in_contact)
+                    if strike_survives {
+                        set left_ok  = cur_wing == -1
+                        set right_ok = cur_wing == 1
+                    } else if not in_contact and not near_sd {
+                        set check_fresh_left  = true
+                        set check_fresh_right = true
+                    }
+                }
+                FlankStage => {
+                    if in_contact or near_sd {
+                        // Phase B1 promotes a `FlankStage` on a valid wing to `FlankStrike` against `contact_hit`/`near_foe`
+                        // before Phase B2, locking it to `cur_wing`.
+                        if wing_valid and near_foe >= 0 {
+                            set left_ok  = cur_wing == -1
+                            set right_ok = cur_wing == 1
+                        }
+                    } else if not (target_valid and wing_valid) {
+                        set check_fresh_left  = true
+                        set check_fresh_right = true
+                    } else {
+                        let stall_check = evaluate_transit_b3(commander, w, form_idx, &exec)
+                        if not stall_check.stalled {
+                            let stage_eval = evaluate_flank_stage_b4(commander, w, &frame, side_idx, form_idx, &exec, &env_intent, stall_check.next_stall, stall_check.incremented)
+                            if stage_eval.action as FlankStageAction.{
+                                PromoteStrike => {
+                                    // Phase B4 promotes this flanker to `FlankStrike` on `cur_wing` before D4; neither
+                                    // rebalancer can move a `FlankStrike`.
+                                    set left_ok  = cur_wing == -1
+                                    set right_ok = cur_wing == 1
+                                }
+                                KeepStage, AdvancePass, RerouteStage, HoldPoised => {
+                                    if cur_wing == -1 {
+                                        set left_ok           = true
+                                        set check_fresh_right = true
+                                    } else {
+                                        set right_ok         = true
+                                        set check_fresh_left = true
+                                    }
+                                }
+                                ClearFresh => {
+                                    set check_fresh_left  = true
+                                    set check_fresh_right = true
+                                }
+                                ClearStalled => {}
+                            }
+                        }
+                    }
+                }
             }
-            if retained_non_flank {
-                continue
+
+            if check_fresh_left and foe_left >= 0 {
+                set left_ok = evaluate_flank_route(commander, w, &frame, side_idx, form_idx, foe_left, -1, &exec, env_intent.flank_depth_m).feasible
             }
-            let locked_in_flight = plan_ref.task == Task.FlankStrike or
-                (plan_ref.task == Task.FlankStage and (in_contact or near_sd))
-            let locked_wing = if locked_in_flight then plan_ref.wing else 0
-            let left_ok     = (locked_wing == 0 or locked_wing == -1) and wing_corridor_viable(commander, w, &frame, side_idx, form_idx, foe_left, -1, &exec, env_intent.flank_depth_m)
-            let right_ok    = (locked_wing == 0 or locked_wing == 1) and wing_corridor_viable(commander, w, &frame, side_idx, form_idx, foe_right, 1, &exec, env_intent.flank_depth_m)
+            if check_fresh_right and foe_right >= 0 {
+                set right_ok = evaluate_flank_route(commander, w, &frame, side_idx, form_idx, foe_right, 1, &exec, env_intent.flank_depth_m).feasible
+            }
             if left_ok {
                 set left_cnt += 1
             }
@@ -1885,6 +2204,9 @@ fn decide_side(commander: *mut Commander, w: *world::World, side_idx: int, perso
                         if in_contact {
                             convert_to_contact_engage(mut commander, w, side_idx, form_idx)
                         } else {
+                            if evaluate_transit_b3(commander, w, form_idx, &exec).stalled {
+                                set commander.stalled_this_tick[form_idx] = true
+                            }
                             clear_transient_plan(&mut commander.plans[form_idx])
                         }
                     }
@@ -1892,7 +2214,7 @@ fn decide_side(commander: *mut Commander, w: *world::World, side_idx: int, perso
                 FlankStrike => {
                     let strike_ok = intent.allow_flank_stage and
                         wing_allowed(commander.plans[form_idx].wing, &intent) and
-                        (intent.allow_flank_strike or in_contact)
+                        ((not plan_update.plan_changed and not plan_update.phase_changed) or intent.allow_flank_strike or in_contact)
                     if not strike_ok {
                         if in_contact {
                             convert_to_contact_engage(mut commander, w, side_idx, form_idx)
@@ -2069,9 +2391,10 @@ fn decide_side(commander: *mut Commander, w: *world::World, side_idx: int, perso
             continue
         }
 
-        // B3. Wheel-aware lack-of-progress stall detection for active `March` transit legs.
-        let pre_b3_stall = commander.plans[form_idx].stall_ticks
-        let is_transit   = if cur_task as Task.{
+        // B3. Wheel-aware lack-of-progress stall detection for active `March` transit legs (shared with Layer 4
+        // corridor assessment via `evaluate_transit_b3`).
+        let mut b3_incremented = false
+        let is_transit = if cur_task as Task.{
             None             => false
             HoldLine         => false
             AdvanceLine      => true
@@ -2082,41 +2405,22 @@ fn decide_side(commander: *mut Commander, w: *world::World, side_idx: int, perso
             FlankStage       => true
             FlankStrike      => false
         }
-        if is_transit and form.ordered {
-            let goal_dist = anchor_dist(w, form_idx, form.goal_x, form.goal_y)
-            if goal_dist > exec.arrive_tol_m {
-                let profile   = &w.companies[form.company]
-                let max_omega = min(w.tuning.turn_rate, commander.snap_pace[form_idx] * profile.wheel_speed_reserve / max(commander.snap_radius[form_idx], 1.0))
-                let head_err  = abs(math32::wrap_angle(trig::arctan2(form.goal_y - form.y, form.goal_x - form.x) - form.heading))
-                if not commander.plans[form_idx].has_progress {
-                    record_progress(&mut commander.plans[form_idx], w, form_idx)
-                    set commander.plans[form_idx].stall_ticks = 0
-                } else if head_err > profile.wheel_slow_angle_rad and max_omega > 0.001 {
-                    // Legitimately wheeling in place: hold stall timer steady and refresh anchor reference.
-                    record_progress(&mut commander.plans[form_idx], w, form_idx)
-                } else {
-                    let prev_x         = commander.plans[form_idx].progress_x
-                    let prev_y         = commander.plans[form_idx].progress_y
-                    let moved          = hypot2(form.x - prev_x, form.y - prev_y)
-                    let prev_goal_dist = hypot2(form.goal_x - prev_x, form.goal_y - prev_y)
-                    if moved >= exec.stall_progress_m or (prev_goal_dist - goal_dist >= exec.stall_progress_m) {
-                        record_progress(&mut commander.plans[form_idx], w, form_idx)
-                        set commander.plans[form_idx].stall_ticks = 0
-                    } else {
-                        set commander.plans[form_idx].stall_ticks = min(commander.plans[form_idx].stall_ticks + exec.decide_ticks, stall_cap)
-                        if commander.plans[form_idx].stall_ticks >= exec.stall_timeout_ticks {
-                            set commander.prev_stall_ticks[form_idx]  = stall_cap
-                            set commander.prev_has_progress[form_idx] = commander.plans[form_idx].has_progress
-                            set commander.prev_progress_x[form_idx]   = commander.plans[form_idx].progress_x
-                            set commander.prev_progress_y[form_idx]   = commander.plans[form_idx].progress_y
-                            set commander.stalled_this_tick[form_idx] = true
-                            clear_transient_plan(&mut commander.plans[form_idx])
-                            continue
-                        }
-                    }
-                }
-            } else {
-                set commander.plans[form_idx].stall_ticks = 0
+        if is_transit {
+            let stall_check = evaluate_transit_b3(commander, w, form_idx, &exec)
+            if stall_check.stalled {
+                set commander.prev_stall_ticks[form_idx]  = stall_cap
+                set commander.prev_has_progress[form_idx] = commander.plans[form_idx].has_progress
+                set commander.prev_progress_x[form_idx]   = commander.plans[form_idx].progress_x
+                set commander.prev_progress_y[form_idx]   = commander.plans[form_idx].progress_y
+                set commander.stalled_this_tick[form_idx] = true
+                clear_transient_plan(&mut commander.plans[form_idx])
+                continue
+            }
+            set b3_incremented = stall_check.incremented
+            set commander.plans[form_idx].stall_ticks = stall_check.next_stall
+            if stall_check.refresh_prog {
+                record_progress(&mut commander.plans[form_idx], w, form_idx)
+            } else if stall_check.clear_prog {
                 clear_progress(&mut commander.plans[form_idx])
             }
         } else if cur_task == Task.EngageSector and commander.plans[form_idx].has_progress and commander.plans[form_idx].stall_ticks > 0 {
@@ -2136,157 +2440,68 @@ fn decide_side(commander: *mut Commander, w: *world::World, side_idx: int, perso
 
         // B4. Multi-leg flank progression (`ClearWing -> PassWing -> FlankStrike`), route re-validation (carrying
         // post-B3 stall state so genuine movement is never overwritten by a stale pre-B3 snapshot), and per-formation
-        // poised Hammer-and-Anvil patience (`flank_stage_ticks`).
+        // poised Hammer-and-Anvil patience (`flank_stage_ticks`), shared 1:1 with Layer 4 corridor assessment via
+        // `evaluate_flank_stage_b4`.
         if commander.plans[form_idx].task == Task.FlankStage {
-            let b3_incremented                        = commander.plans[form_idx].stall_ticks > pre_b3_stall
             set commander.prev_stall_ticks[form_idx]  = commander.plans[form_idx].stall_ticks
             set commander.prev_has_progress[form_idx] = commander.plans[form_idx].has_progress
             set commander.prev_progress_x[form_idx]   = commander.plans[form_idx].progress_x
             set commander.prev_progress_y[form_idx]   = commander.plans[form_idx].progress_y
 
-            let flank_target = commander.plans[form_idx].target_enemy
-            let flank_wing   = commander.plans[form_idx].wing
-            let half_w       = commander.foot_half_w[form_idx]
-            let depth        = commander.foot_depth[form_idx]
-            let reval_inf    = flank_reval_inflate(half_w, &exec)
-            let corridor_acr = flank_corridor_across(commander, w, form_idx, flank_wing, &exec)
-
-            if commander.plans[form_idx].leg == FlankLeg.ClearWing {
-                set commander.plans[form_idx].poised            = false
-                set commander.plans[form_idx].flank_stage_ticks = 0
-                let reached_clear                               = (commander.plans[form_idx].has_stage and anchor_dist(w, form_idx, commander.plans[form_idx].stage_x, commander.plans[form_idx].stage_y) <= exec.arrive_tol_m) or
-                    (f32(flank_wing) * (commander.anchor_across[form_idx] - corridor_acr) >= -exec.arrive_tol_m)
-                if reached_clear {
-                    let pass_opt = compute_pass_anchor(commander, w, &frame, form_idx, flank_target, corridor_acr, &exec, intent.flank_depth_m)
-                    if let pass_pt = pass_opt and flank_segment_clear(commander, w, form_idx, flank_target, form.x, form.y, pass_pt.x, pass_pt.y, reval_inf) {
-                        set commander.plans[form_idx].leg               = FlankLeg.PassWing
-                        set commander.plans[form_idx].has_stage         = true
-                        set commander.plans[form_idx].stage_x           = pass_pt.x
-                        set commander.plans[form_idx].stage_y           = pass_pt.y
-                        set commander.plans[form_idx].stall_ticks       = 0
-                        set commander.plans[form_idx].poised            = false
-                        set commander.plans[form_idx].flank_stage_ticks = 0
-                        record_progress(&mut commander.plans[form_idx], w, form_idx)
-                        set commander.bypass_deadband[form_idx] = true
-                    } else {
-                        let next_stall = if b3_incremented {
-                            commander.prev_stall_ticks[form_idx]
-                        } else {
-                            min(commander.prev_stall_ticks[form_idx] + exec.decide_ticks, stall_cap)
-                        }
-                        set commander.prev_stall_ticks[form_idx] = next_stall
-                        if next_stall >= exec.stall_timeout_ticks {
-                            set commander.stalled_this_tick[form_idx] = true
-                        }
-                        clear_transient_plan(&mut commander.plans[form_idx])
-                    }
-                } else {
-                    let wing_dir_x = f32(flank_wing) * frame.right_x
-                    let wing_dir_y = f32(flank_wing) * frame.right_y
-                    let stage_ok   = commander.plans[form_idx].has_stage and
-                        footprint_fits_on_field(w, margin, commander.plans[form_idx].stage_x, commander.plans[form_idx].stage_y, wing_dir_x, wing_dir_y, half_w, depth) and
-                        flank_segment_clear(commander, w, form_idx, flank_target, form.x, form.y, commander.plans[form_idx].stage_x, commander.plans[form_idx].stage_y, reval_inf)
-                    if not stage_ok {
-                        let fresh = evaluate_flank_route(commander, w, &frame, side_idx, form_idx, flank_target, flank_wing, &exec, intent.flank_depth_m)
-                        if fresh.feasible {
-                            set commander.plans[form_idx].leg               = fresh.start_leg
-                            set commander.plans[form_idx].has_stage         = true
-                            set commander.plans[form_idx].stage_x           = fresh.stage_x
-                            set commander.plans[form_idx].stage_y           = fresh.stage_y
-                            set commander.plans[form_idx].poised            = false
-                            set commander.plans[form_idx].flank_stage_ticks = 0
-                            set commander.bypass_deadband[form_idx]         = true
-                        } else {
-                            let next_stall = if b3_incremented {
-                                commander.prev_stall_ticks[form_idx]
-                            } else {
-                                min(commander.prev_stall_ticks[form_idx] + exec.decide_ticks, stall_cap)
-                            }
-                            set commander.prev_stall_ticks[form_idx] = next_stall
-                            if next_stall >= exec.stall_timeout_ticks {
-                                set commander.stalled_this_tick[form_idx] = true
-                            }
-                            clear_transient_plan(&mut commander.plans[form_idx])
-                        }
-                    }
-                }
-            } else {
-                // `FlankLeg.PassWing`: commit to `FlankStrike` once past the flank AND either `intent.allow_flank_strike`
-                // authorizes immediate strike OR this formation has waited the full `intent.flank_strike_wait_ticks`
-                // after its first poised observation (`poised` latched at 0 elapsed ticks on arrival, incrementing by
-                // `decide_ticks` on each subsequent poised decision tick); otherwise hold poised with zero stall.
-                let foe_clear  = body_clear_between(commander, form_idx, flank_target)
-                let to_cav_x   = commander.body_boxes[form_idx].body_x - commander.body_boxes[flank_target].body_x
-                let to_cav_y   = commander.body_boxes[form_idx].body_y - commander.body_boxes[flank_target].body_y
-                let to_cav_len = sqrt(to_cav_x * to_cav_x + to_cav_y * to_cav_y)
-                let foe_dir_x  = w.formations[flank_target].dir_x
-                let foe_dir_y  = w.formations[flank_target].dir_y
-                let in_flank   = to_cav_len > 0.001 and (to_cav_x * foe_dir_x + to_cav_y * foe_dir_y <= exec.flank_arc_cos * to_cav_len)
-                let arrived    = commander.plans[form_idx].has_stage and anchor_dist(w, form_idx, commander.plans[form_idx].stage_x, commander.plans[form_idx].stage_y) <= exec.arrive_tol_m
-                let past_rear  = commander.anchor_along[form_idx] >= commander.along_hi[flank_target] and foe_clear <= exec.flank_commit_m
-                let ready_here = if intent.allow_flank_strike {
-                    arrived or (in_flank and foe_clear <= exec.flank_commit_m) or past_rear
-                } else {
-                    arrived or past_rear
-                }
-                if ready_here {
-                    let strike_now = if intent.allow_flank_strike {
-                        true
-                    } else if not commander.plans[form_idx].poised {
-                        set commander.plans[form_idx].poised            = true
-                        set commander.plans[form_idx].flank_stage_ticks = 0
-                        false
-                    } else {
-                        let next_wait = min(commander.plans[form_idx].flank_stage_ticks + exec.decide_ticks, TACTICAL_TICK_CEILING)
-                        set commander.plans[form_idx].flank_stage_ticks = next_wait
-                        intent.flank_strike_wait_ticks > 0 and next_wait >= intent.flank_strike_wait_ticks
-                    }
-                    if strike_now {
-                        set commander.plans[form_idx].task = Task.FlankStrike
-                        set commander.plans[form_idx].leg  = FlankLeg.ClearWing
-                        clear_stage(&mut commander.plans[form_idx])
-                        set commander.plans[form_idx].hold_ticks        = 0
-                        set commander.plans[form_idx].stall_ticks       = 0
-                        set commander.plans[form_idx].poised            = false
-                        set commander.plans[form_idx].flank_stage_ticks = 0
-                        clear_progress(&mut commander.plans[form_idx])
-                    } else {
-                        if not arrived {
-                            let held_pt                             = clamp_anchor(w, margin, form.x, form.y)
-                            set commander.plans[form_idx].has_stage = true
-                            set commander.plans[form_idx].stage_x   = held_pt.x
-                            set commander.plans[form_idx].stage_y   = held_pt.y
-                        }
-                        set commander.plans[form_idx].stall_ticks = 0
-                        clear_progress(&mut commander.plans[form_idx])
-                        set commander.waiting_strike[form_idx] = true
-                    }
-                } else {
+            let stage_eval = evaluate_flank_stage_b4(commander, w, &frame, side_idx, form_idx, &exec, &intent, commander.plans[form_idx].stall_ticks, b3_incremented)
+            if stage_eval.action as FlankStageAction.{
+                KeepStage => {
                     set commander.plans[form_idx].poised            = false
                     set commander.plans[form_idx].flank_stage_ticks = 0
-                    let stage_ok                                    = commander.plans[form_idx].has_stage and
-                        footprint_fits_on_field(w, margin, commander.plans[form_idx].stage_x, commander.plans[form_idx].stage_y, frame.fwd_x, frame.fwd_y, half_w, depth) and
-                        flank_segment_clear(commander, w, form_idx, flank_target, form.x, form.y, commander.plans[form_idx].stage_x, commander.plans[form_idx].stage_y, reval_inf)
-                    if not stage_ok {
-                        let pass_opt = compute_pass_anchor(commander, w, &frame, form_idx, flank_target, corridor_acr, &exec, intent.flank_depth_m)
-                        if let pass_pt = pass_opt and flank_segment_clear(commander, w, form_idx, flank_target, form.x, form.y, pass_pt.x, pass_pt.y, reval_inf) {
-                            set commander.plans[form_idx].has_stage = true
-                            set commander.plans[form_idx].stage_x   = pass_pt.x
-                            set commander.plans[form_idx].stage_y   = pass_pt.y
-                            set commander.bypass_deadband[form_idx] = true
-                        } else {
-                            let next_stall = if b3_incremented {
-                                commander.prev_stall_ticks[form_idx]
-                            } else {
-                                min(commander.prev_stall_ticks[form_idx] + exec.decide_ticks, stall_cap)
-                            }
-                            set commander.prev_stall_ticks[form_idx] = next_stall
-                            if next_stall >= exec.stall_timeout_ticks {
-                                set commander.stalled_this_tick[form_idx] = true
-                            }
-                            clear_transient_plan(&mut commander.plans[form_idx])
-                        }
-                    }
+                }
+                AdvancePass => {
+                    set commander.plans[form_idx].leg               = stage_eval.next_leg
+                    set commander.plans[form_idx].has_stage         = true
+                    set commander.plans[form_idx].stage_x           = stage_eval.stage_x
+                    set commander.plans[form_idx].stage_y           = stage_eval.stage_y
+                    set commander.plans[form_idx].stall_ticks       = 0
+                    set commander.plans[form_idx].poised            = false
+                    set commander.plans[form_idx].flank_stage_ticks = 0
+                    record_progress(&mut commander.plans[form_idx], w, form_idx)
+                    set commander.bypass_deadband[form_idx] = true
+                }
+                RerouteStage => {
+                    set commander.plans[form_idx].leg               = stage_eval.next_leg
+                    set commander.plans[form_idx].has_stage         = true
+                    set commander.plans[form_idx].stage_x           = stage_eval.stage_x
+                    set commander.plans[form_idx].stage_y           = stage_eval.stage_y
+                    set commander.plans[form_idx].poised            = false
+                    set commander.plans[form_idx].flank_stage_ticks = 0
+                    set commander.bypass_deadband[form_idx]         = true
+                }
+                HoldPoised => {
+                    set commander.plans[form_idx].poised            = stage_eval.next_poised
+                    set commander.plans[form_idx].flank_stage_ticks = stage_eval.next_stage_ticks
+                    set commander.plans[form_idx].has_stage         = true
+                    set commander.plans[form_idx].stage_x           = stage_eval.stage_x
+                    set commander.plans[form_idx].stage_y           = stage_eval.stage_y
+                    set commander.plans[form_idx].stall_ticks       = 0
+                    clear_progress(&mut commander.plans[form_idx])
+                    set commander.waiting_strike[form_idx] = true
+                }
+                PromoteStrike => {
+                    set commander.plans[form_idx].task = Task.FlankStrike
+                    set commander.plans[form_idx].leg  = FlankLeg.ClearWing
+                    clear_stage(&mut commander.plans[form_idx])
+                    set commander.plans[form_idx].hold_ticks        = 0
+                    set commander.plans[form_idx].stall_ticks       = 0
+                    set commander.plans[form_idx].poised            = false
+                    set commander.plans[form_idx].flank_stage_ticks = 0
+                    clear_progress(&mut commander.plans[form_idx])
+                }
+                ClearFresh => {
+                    set commander.prev_stall_ticks[form_idx] = stage_eval.next_stall
+                    clear_transient_plan(&mut commander.plans[form_idx])
+                }
+                ClearStalled => {
+                    set commander.prev_stall_ticks[form_idx]  = stage_eval.next_stall
+                    set commander.stalled_this_tick[form_idx] = true
+                    clear_transient_plan(&mut commander.plans[form_idx])
                 }
             }
         }
