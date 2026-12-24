@@ -3,6 +3,9 @@
 # practice; the server saves on its way out. A second server goes on from that save, and the same client key file gets
 # its seat back by its key.
 #
+# The first server is also held still for a while, which only a real process can be: its tests hold the arithmetic,
+# and this that the host still asks it.
+#
 # Run it through mise (`mise run smoke`), which builds the server and the client. It needs nothing but
 # bash and what the smoke already uses, so CI runs it as it is.
 set -euo pipefail
@@ -80,6 +83,15 @@ expect "$run/server1.log" "server up"
 start "$run/client1.log" xvfb-run --auto-servernum "$client" --scenario render_gate --join "127.0.0.1:$(port_of "$run/server1.log")" --key-file "$run/player.key" --frames 100000
 client1=$started
 expect "$run/client1.log" "first snapshot"
+
+# Longer than a player may be silent, and shorter than the client waits for its host.
+kill -STOP "$server1"
+sleep 4
+kill -CONT "$server1"
+expect "$run/server1.log" "host: stood still"
+# a seat wrongly taken would be said in the same turn of the host's loop
+sleep 0.5
+! grep -qF "silent for" "$run/server1.log" || fail "the host counted its own standing still as its player's silence:" "$(cat "$run/server1.log")"
 
 # The way a server is ended: it saves before it goes down.
 kill -TERM "$server1"
