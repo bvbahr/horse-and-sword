@@ -1,5 +1,5 @@
 ---
-phase: execute
+phase: finalize
 parent: U-YYHEYD4N4Z4PVPFX
 owner:
   - claude
@@ -49,6 +49,10 @@ TODO
 
 ## Evidence
 <!-- Proof against success_criteria: test runs, commits, measurements. -->
+- The reach comes from the content (a39f31a, D above it): posed at every blow, guard, idle, gait, glide and fall over 640 rows of kinds in nine variants, shipped and at the loaders' limits, no block came nearer than 0.019 m to the reach of its kind, and what the old room of 3 m missed is taken in. On the old code the test fails with a foot 9.07 m out against a reach of 7.33 m.
+- A style whose sun stands lower than 5 degrees is refused, and the hours of the atmosphere cast from no lower; the lowest shipped sun stands at about 16 degrees.
+- A scenario whose seats command formations of different sides, and a hosting whose seats sit on different sides, are refused, and the refusal names both seats; shown on the server with modded content, and by two tests that fail on the old code.
+- All eight styles and all other shipped content load: check, net:hash, save:resume and smoke pass on the merged code. The independent review found nothing at medium or above; its two low findings are one backlog item.
 
 ## Harvest
 <!-- Candidates found along the way. Finalize promotes or drops every unchecked item:
