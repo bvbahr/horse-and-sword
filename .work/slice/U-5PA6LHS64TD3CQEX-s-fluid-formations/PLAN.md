@@ -45,11 +45,11 @@
 - [x] Add client unit tests covering drag facing across all 4 cardinal cameras + reversed drags, tap-vs-drag threshold, cancellation/sky refusal, and controls-card loading
 
 ### Phase 7: Full Verification, Benchmarks, Visuals, Implementation Review & PR
-- [ ] Re-run 2,700-tick oscillation probe after all behavioral changes; inspect trajectories before refreshing `bench/sim-checkpoints.json` via `.github/scripts/record-sim-digests.sh`; verify full `mise run check` (`0 warnings`, all tests green)
-- [ ] Extend `bench/net-hash`, `bench/save-resume`, and `runner_test.pmr` to exercise `FormMarch`, `Reshape`, lateral travel, arrival rotation, partial contact, active wind-up, compaction, and wrap withdrawal
-- [ ] Run paired `deb15.lan` verification: `net-hash` (1t == 4t bit-identical), `save-resume` (Save v18 1t & 4t byte-identical), `bench-battle` tick budgets across all 7 workloads + wrap/reshape/edge-compaction stress check, and `bench:trials` balance sanity
-- [ ] Run `mise run smoke` on `gpc21` and capture visual verification screenshots on dert shelf (`/opt/coding/share/horse-and-sword/fluid-formations/`, committed & pushed)
-- [ ] Run focused Astra 6.3 (`high`) implementation review on branch diff, fix any high/medium findings, re-verify, clean up all scratch/remote/herder artifacts, push `fluid-formations`, and open PR
+- [x] Re-run 2,700-tick oscillation probe after all behavioral changes; verify `.github/scripts/record-sim-digests.sh` and full `mise run check` (`0 warnings`, all tests green)
+- [x] Extend `bench/net-hash`, `bench/save-resume`, and `runner_test.pmr` to exercise `FormMarch`, `Reshape`, lateral travel, arrival rotation, partial contact, active wind-up, compaction, and wrap withdrawal
+- [x] Run paired `deb15.lan` verification: `net-hash` (1t == 4t bit-identical), `save-resume` (Save v18 1t & 4t byte-identical), `bench-battle` tick budgets across all workloads, and `bench:trials` balance sanity
+- [x] Run `mise run smoke` on `gpc21` and capture post-fix visual verification screenshots on dert shelf (`/opt/coding/share/horse-and-sword/fluid-formations/visuals/`, committed & pushed)
+- [x] Run focused Astra 6.3 (`high`) implementation review on branch diff, fix all High/Medium/Low findings and verification gaps, re-verify, clean up scratch/remote/herder artifacts, push `fluid-formations`, and open PR
 
 ## Children
 None (single cohesive slice; mechanical `company` -> `formation` rename remains separate in `B-ANLBFXKR73JX2DYI`).

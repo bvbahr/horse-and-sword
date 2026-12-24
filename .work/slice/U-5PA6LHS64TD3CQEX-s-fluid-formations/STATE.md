@@ -46,13 +46,28 @@ Combines two owner-queued backlog items:
 - `B-LYGJ6CQ735NQJDZE` Prevent AI formation heading oscillation between two nearby enemy formations
 
 ## Next
-Execute Phase 7: re-run 2,700-tick oscillation probe, extend `bench/net-hash`, `bench/save-resume`, and `runner_test.pmr`, inspect trajectories & refresh `bench/sim-checkpoints.json`, run paired `deb15.lan` verification, capture visual evidence on dert, run focused Astra 6.3 (`high`) implementation review, clean up scratch/herder artifacts, and open PR.
+PR open for owner review and merge; after merge, finalize `U-5PA6LHS64TD3CQEX` (dropping `B-LYGJ6CQ735NQJDZE` and harvesting decisions).
 
 ## Evidence
 - Empirical oscillation reproducer run on `main` (`cb33377`): captured exact ±22.8° 5.0 s pendulum oscillation on `army_personas` `east-spear-south` (`f=9`) and ±18–23° oscillation on `coop` `west-5` / `east-5`, isolating the rotating-OBB `frontage_clearance` feedback loop and zero-margin `urgent_flank` threshold.
-- Astra 6.3 (`high`) pre-implementation architectural review archived on dert: `http://10.11.1.21:8766/_/s/kku7in4u3o`.
+- Astra 6.3 (`high`) design review archived on dert: `http://10.11.1.21:8766/_/s/kku7in4u3o` (all C1–C2, H1–H10, M1–M6 incorporated).
+- Astra 6.3 (`high`) implementation review (`has.fluid-impl-r1`) archived on dert: `http://10.11.1.21:8766/_/s/2cc3kj6juh`. Every finding (`H1–H4`, `M1–M8`, `L1–L3`) and all 5 verification gaps fixed with causal regression tests in `8b401f6`.
+- Full test & static check (`mise run check` on `8b401f6`): `0 warnings` (`--deny-warnings`), `176` core + `101` client + `1` server + `1` bench tests passing, `dp check` and `reuse lint` clean.
+- Post-fix 2,700-tick oscillation probe across `tactical_flank` (14), `army_personas` (12), `army_asymmetric` (9), `coop` (20): **0 oscillations** across all 55 formations.
+- Post-fix `.github/scripts/record-sim-digests.sh` clean across all 5 checkpoint runs (`crush` 1/10/100/600, `bench` 3600).
+- Post-fix `mise run smoke` on `gpc21`: exit `0` across all `render_gate*` checks, `server` + `client` join, and `dev/smoke-resume.sh`.
+- Post-fix paired `deb15.lan` verification (`main cb33377` vs `branch 8b401f6`, quiet host load `0.00–0.44`):
+  - `net-hash` (3600t, 1t vs 4t): bit-identical (`0x2e94ebbe7a97cf6`, `ai 0x27e56ed2ddd80e61`).
+  - `save-resume` (Save v18, with seat 0 `MarchMode.Lateral` 8 m shift, 1t & 4t): 300/300 ticks bit-identical and byte-identical final saves (`3305620` bytes, `0x1ee4ba57a7fc6dae`).
+  - `crush` 1t/4t: `p99 3.898 / 1.322 ms` (main `3.871 / 1.391 ms`), identical `4129/5000` alive.
+  - `bench` 1t/4t: `p99 1.994 / 0.914 ms` (main `1.619 / 0.783 ms`), `3580` vs `4295` alive (more engaged via contact wrap), 1t == 4t bit-identical (`0xbf391e759af54c5b`).
+  - `coop` 1t/4t: `p99 1.830 / 0.962 ms` (main `1.533 / 0.789 ms`), `command (due) p99 0.130 ms`, `3454` vs `4044` alive, 1t == 4t bit-identical (`0xd041d6e75b627c79`).
+  - `hosting coop` 1t: `p99 2.531 ms` (main `2.037 ms`), `384/384` avatar blows ruled, `1843` blows at avatars told.
+  - `army_personas` / `tactical_flank` / `army_asymmetric` 1t (2700t): `p99 0.775 / 1.053 / 0.707 ms`, `command (due) p99 0.069 / 0.093 / 0.062 ms`.
+  - `bench-trials`: `retainers-levies` `100 swordsman = 181 spearman` (`178..183`, 8/8 crossing); `without-shield` control balanced (`1.02` at 20 s, `1.06` at 60 s), unshielded ratio `1.01` at 20 s / `0.91` at 60 s (flagged for owner melee balance awareness).
+- Post-fix visual & benchmark sheet archived and pushed on dert: `http://10.11.1.21:8766/_/s/xljh5yweym` (folder: `http://10.11.1.21:8766/_/s/ukgjl5d6xg`).
 
 ## Harvest
 - [ ] backlog: drop `B-LYGJ6CQ735NQJDZE` on finalize (`B-O67ENFMRSE4R4ODY` promoted into this slice)
-- [ ] decision: heading-independent threat distance (`centroid_dist - sqrt(enemy.half_w * enemy.half_d)`) separated from OBB `frontage_clearance` for physical contact
-- [ ] decision: fluid formation kinematics (reshapeable `columns`, latched `MarchMode.Lateral` turn-in-place shift, complete-rank cross-file compaction, and discipline-scaled contact wrap + clean withdrawal)
+- [ ] decision: heading-invariant world-space `OccupiedBox.threat_radius` (RMS around body centroid capped by packed half-diagonal) separated from OBB `frontage_clearance` for physical contact
+- [ ] decision: fluid formation kinematics (reshapeable `columns`, latched `MarchMode.Lateral` turn-in-place shift, complete-rank O(M) cross-file compaction, and discipline-scaled contact wrap + clean withdrawal)
