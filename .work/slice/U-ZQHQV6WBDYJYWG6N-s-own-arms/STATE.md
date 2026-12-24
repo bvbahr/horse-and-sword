@@ -11,6 +11,8 @@ success_criteria:
   - The first-person eye is where the avatar's body has its head, on foot and mounted
   - Third person and every soldier look as before, and a frame costs no more than before within what the frame gate can tell
   - 'Look (owner): the owner accepts the first-person view from clips or by playing'
+awaiting: owner
+awaiting_since: 2026-12-24
 ---
 
 # slice/s-own-arms
@@ -33,7 +35,9 @@ Out: new blows, guards or bodies; third person; a field of view the player sets.
 Promoted from backlog: B-WCFVO3F2RVRYJ6GW First-person melee needs its telegraph in view, with B-37GUJ4FRR6N7AC5J First person sees from the avatar's body, mounted too
 
 ## Next
-The owner judges the look on drive-calls/2026-12-24d-own-arms: forearms alone (6afcbad) or whole arms (8febef3), and whether three poses of a two-handed shaft change for everyone. After their word, in order: bring in main once a-dropped-blow-settles is merged (the same loop in client/pose.pmr#pose), write the three tests DESIGN.md names, take the frame gate on a quiet host, then an independent review.
+Hold: the owner judges the look on drive-calls/2026-12-24d-own-arms: forearms alone (6afcbad) or whole arms (8febef3), and whether three poses of a two-handed shaft change for everyone
+
+After their word, in order: bring in main once a-dropped-blow-settles is merged (the same loop in client/pose.pmr#pose), write the three tests DESIGN.md names, take the frame gate on a quiet host, then an independent review.
 
 ## Evidence
 <!-- Proof against success_criteria: test runs, commits, measurements. -->
