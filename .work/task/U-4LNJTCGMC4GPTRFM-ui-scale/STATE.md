@@ -9,8 +9,7 @@ success_criteria:
   - Regression tests cover non-1.0 UI scale factors alongside non-1:1 window-to-drawable HiDPI coordinates.
   - The player sets the size of the whole UI on the options screen, it holds after a restart, and pointer and keys still hit what is drawn
   - At the size of today every UI fixture picture is the same pixel for pixel
-awaiting: owner
-awaiting_since: 2026-12-24
+  - A player who has picked no size starts at the one that makes the UI as large as on 1920x1080, as far as the window holds it, and a size once picked stays
 ---
 
 # task/ui-scale
@@ -43,14 +42,7 @@ Origin: ui-layout-spike.ask.json (responsive-scaling = add-ui-scale).
 
 
 ## Next
-Hold: merged; the owner looks at the sizes, the start on large windows, small windows and the crosshair on drive-calls/2026-12-24f-ui-size
-
-Merged. The owner is asked on the shelf's drive-calls/2026-12-24f-ui-size: the sizes, whether a large window starts larger by itself, what small windows offer, and whether the crosshair grows.
-
-- The sizes and the words are content (content/render/options.json). A crosshair that keeps its size is a small change where it is drawn.
-- A yes to starting larger: the file holds a size only once the player picked one (D-T4TFBEYAMAZWVY4N), so take the start from the window's height over 1080, down to the nearest size offered and held. Files saved before 2026-12-25 hold 100 % as if picked. Pictures and benches at 4K must then name their size.
-- A yes to a screen that scrolls before the playtest: B-OKKAZNC6PQCZLVJI.
-- Then close, and tidy the worktree, the branch, its builds and the scratch folders ui-scale and ui-scale-review.
+Merged but for one thing the owner said yes to: a large window starts at a larger size by itself, for a player who has picked none. It goes to a worker as soon as one of the two running is done (branch start-size). Reckon it from the window over 1920x1080, down to the nearest size offered and held; the file holds a size only once the player picked one (D-T4TFBEYAMAZWVY4N), and files saved before 2026-12-25 hold 100 % as if picked. Then review, merge, close, and tidy the scratch folders ui-scale, ui-scale-review and start-size.
 
 ## Evidence
 - Scales cleanly, pointer included: a second reader played the release client in a real window at 1280x720, 1366x768, 1600x900, 1920x1080 and 2560x1440; the sliders answer where they are drawn, and Tab and the arrows go through every row. Letters are baked at the size asked. The options screen's small letters are 16 pixels at 100 % and grow from there; the battle's soldier counts were 14 before this and still are (B-ZQCNMF2HXW3JLB7B).
@@ -58,6 +50,7 @@ Merged. The owner is asked on the shelf's drive-calls/2026-12-24f-ui-size: the s
 - Holds after a restart, and a size the window cannot hold stays in the file while another option is changed. A window holds 125 % at 1600x900, 150 % at 1920x1080, 200 % from 2560x1440; below 1600x900 the row is left out.
 - The same at 100 %: the roster, the battle HUD, the bitmap letters, the practice list, the controls card, and the options screen at 800x600 and 1280x720 differ in no pixel. **Not met by 25 pixels in the settlement mock-up**, where the line under the title was one pixel thinner at its right end by a rounding fault that this change mends. The owner is told on the sheet and may take it or not.
 - Two reviews: the first found one medium (approved texts shortened) and four low; the second looked at the fixes and found nothing at medium or above.
+- The owner's answers of 2026-12-24 (drive-calls/2026-12-24f-ui-size): the sizes are good; a large window starts larger by itself; small windows stay without the row; the crosshair grows with the rest. The sheet told them of the 25 pixels in the settlement mock-up, and they raised nothing against it.
 
 ## Harvest
 <!-- Candidates found along the way. Finalize promotes or drops every unchecked item:
