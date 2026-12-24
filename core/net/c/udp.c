@@ -29,18 +29,35 @@ typedef SOCKET sock_t;
 static void remember_error(const char *op) {
 	snprintf(last_error, sizeof last_error, "%s: winsock error %d", op, WSAGetLastError());
 }
-static int would_block(void) { return WSAGetLastError() == WSAEWOULDBLOCK; }
+static int nothing_now(void) {
+	int error = WSAGetLastError();
+	return error == WSAEWOULDBLOCK || error == WSAENOBUFS || error == WSAEINTR;
+}
+static int socket_broken(void) {
+	switch (WSAGetLastError()) {
+	case WSANOTINITIALISED: case WSAEBADF: case WSAENOTSOCK: case WSAEFAULT: case WSAEOPNOTSUPP:
+	case WSAENOTCONN: case WSAESHUTDOWN: case WSAEDESTADDRREQ:
+		return 1;
+	default:
+		return 0;
+	}
+}
 static int make_nonblocking(sock_t s) {
 	u_long on = 1;
 	return ioctlsocket(s, FIONBIO, &on);
 }
 static void close_sock(sock_t s) { closesocket(s); }
-// A datagram longer than the buffer: Winsock fails the call with this but has filled the buffer, where BSD sockets
-// cut the datagram silently.
-static int truncated(void) { return WSAGetLastError() == WSAEMSGSIZE; }
-// An earlier send found nobody listening, which Winsock reports on the next receive of the socket; it says nothing of
-// the datagram being asked for.
-static int stale_refusal(void) { return WSAGetLastError() == WSAECONNRESET; }
+// The next datagram into buf: its length, or -1 on failure. `cut` says it was longer than buf, which Winsock reports
+// as a failure.
+static int64_t take(sock_t s, uint8_t *buf, int64_t capacity, struct sockaddr_in *peer, int *cut) {
+	int length = sizeof *peer;
+	int got = recvfrom(s, (char *)buf, (int)capacity, 0, (struct sockaddr *)peer, &length);
+	*cut = got < 0 && WSAGetLastError() == WSAEMSGSIZE;
+	return got;
+}
+// An earlier send found nobody listening, or ran out of hops, which Winsock reports on a later receive of the socket;
+// it says nothing of the datagram being asked for.
+static int stale_report(void) { return WSAGetLastError() == WSAECONNRESET || WSAGetLastError() == WSAENETRESET; }
 #ifndef SIO_UDP_CONNRESET
 #define SIO_UDP_CONNRESET _WSAIOW(IOC_VENDOR, 12)
 #endif
@@ -62,15 +79,33 @@ static int start_winsock(void) {
 #else
 typedef int sock_t;
 static void remember_error(const char *op) { snprintf(last_error, sizeof last_error, "%s: %s", op, strerror(errno)); }
-static int would_block(void) { return errno == EAGAIN || errno == EWOULDBLOCK; }
+static int nothing_now(void) {
+	return errno == EAGAIN || errno == EWOULDBLOCK || errno == ENOBUFS || errno == ENOMEM || errno == EINTR;
+}
+static int socket_broken(void) {
+	switch (errno) {
+	case EBADF: case ENOTSOCK: case EFAULT: case EOPNOTSUPP: case ENOTCONN: case EPIPE: case EDESTADDRREQ:
+		return 1;
+	default:
+		return 0;
+	}
+}
 static int make_nonblocking(sock_t s) {
 	int flags = fcntl(s, F_GETFL, 0);
 	return flags < 0 ? -1 : fcntl(s, F_SETFL, flags | O_NONBLOCK);
 }
 static void close_sock(sock_t s) { close(s); }
-// BSD sockets cut a datagram that is too long without saying so, and report no refusals of earlier sends.
-static int truncated(void) { return 0; }
-static int stale_refusal(void) { return 0; }
+// The next datagram into buf: its length, or -1 on failure. `cut` says it was longer than buf, which BSD sockets say
+// only in the message's flags.
+static int64_t take(sock_t s, uint8_t *buf, int64_t capacity, struct sockaddr_in *peer, int *cut) {
+	struct iovec into = { .iov_base = buf, .iov_len = (size_t)capacity };
+	struct msghdr message = { .msg_name = peer, .msg_namelen = sizeof *peer, .msg_iov = &into, .msg_iovlen = 1 };
+	ssize_t got = recvmsg(s, &message, 0);
+	*cut = got >= 0 && (message.msg_flags & MSG_TRUNC) != 0;
+	return got;
+}
+// BSD sockets report no refusals of earlier sends on a socket that is not connected.
+static int stale_report(void) { return 0; }
 static void ignore_refusals(sock_t s) { (void)s; }
 static int start_winsock(void) { return 1; }
 #endif
@@ -101,7 +136,10 @@ int64_t pmr_udp_port(int64_t s) {
 	return ntohs(local.sin_port);
 }
 
-// Sends one datagram of n bytes: n on success, -1 on failure. A full send buffer drops the datagram, as a network would.
+// Sends one datagram of n bytes: n on success, -1 when the socket itself has failed, -2 when this address could not be
+// sent to. A datagram there is no room for is dropped, as a network would.
+// An error not known to be the socket's is taken to be the address's: ending a host over one player's address costs
+// everyone the battle, while a socket that is truly dead fails its next receive too.
 int64_t pmr_udp_send(int64_t s, uint32_t address, int64_t port, const uint8_t *data, int64_t n) {
 	struct sockaddr_in peer;
 	memset(&peer, 0, sizeof peer);
@@ -110,23 +148,24 @@ int64_t pmr_udp_send(int64_t s, uint32_t address, int64_t port, const uint8_t *d
 	peer.sin_port = htons((uint16_t)port);
 	int64_t sent = sendto((sock_t)s, (const char *)data, (int)n, 0, (struct sockaddr *)&peer, sizeof peer);
 	if (sent < 0) {
-		if (would_block()) return 0;
+		if (nothing_now()) return 0;
+		int broken = socket_broken();
 		remember_error("sendto");
-		return -1;
+		return broken ? -1 : -2;
 	}
 	return sent;
 }
 
-// Takes the next datagram into buf: its length, and its sender through from_address and from_port; -2 when none has
-// arrived; -1 on failure.
+// Takes the next datagram that fits into buf: its length, and its sender through from_address and from_port; -2 when
+// none has arrived; -1 on failure. One longer than buf is dropped: what is left of it could pass for a whole one.
 int64_t pmr_udp_receive(int64_t s, uint8_t *buf, int64_t capacity, uint32_t *from_address, int64_t *from_port) {
 	struct sockaddr_in peer;
-	socklen_t length = sizeof peer;
-	int64_t got = recvfrom((sock_t)s, (char *)buf, (int)capacity, 0, (struct sockaddr *)&peer, &length);
-	if (got < 0 && truncated()) got = capacity;
+	int64_t got;
+	int cut;
+	do got = take((sock_t)s, buf, capacity, &peer, &cut); while (cut);
 	if (got < 0) {
-		if (would_block() || stale_refusal()) return -2;
-		remember_error("recvfrom");
+		if (nothing_now() || stale_report()) return -2;
+		remember_error("receive");
 		return -1;
 	}
 	*from_address = ntohl(peer.sin_addr.s_addr);

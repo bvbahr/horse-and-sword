@@ -43,6 +43,11 @@ let POLL_S = 0.001
 // The most bytes a datagram to the host may hold; a command is far smaller.
 let RECEIVE_BYTES = 2048
 
+// How long an address goes without a failed send before its next one begins a new run of failures, which is said
+// again; and the most addresses whose runs are told apart, the oldest forgotten beyond them.
+let QUIET_S        = 1
+let UNREACHED_MOST = 64
+
 // Where a host keeps the save of its battle, and how often it writes it while it runs.
 pub struct Keep {
     pub path:  Str,
@@ -96,6 +101,7 @@ pub struct Report {
     pub agents:          int,
     pub alive:           int,                           // when the run ended
     pub outcome:         ?outcome::Outcome,             // what the battle had come to by then
+    pub unsent:          int,                           // datagrams the system would not send to their address; the counts above take them as sent
 }
 
 // What can stop a host: the socket, a save it cannot go on from, or one it cannot write.
@@ -132,6 +138,12 @@ fn per_seat(allocator: *mut mem::Allocator, seats: int, measure: bool) -> Array[
     return spreads
 }
 
+// An address a send has failed for, and when one last did.
+struct Unreachable {
+    peer: udp::Peer,
+    last: time::Instant,
+}
+
 // What a run holds: the battle served, who sits in each seat, and what the run has cost.
 struct Run {
     room:          room::Room,
@@ -143,6 +155,7 @@ struct Run {
     header_bytes:  int,              // what the network adds to each datagram, as the net content says
     outcome_every: time::Duration,   // how often the players are told what the battle came to, once it is decided
     outcome_told:  ?time::Instant,   // when they were last told
+    unreachable:   Array[Unreachable],
 }
 
 // The battle of `job`, new or as its save left it.
@@ -176,6 +189,7 @@ fn Run.open(allocator: *mut mem::Allocator, job: *mut Job) -> Run | header::Load
         agents          = room.w.count,
         alive           = 0,
         outcome         = none,
+        unsent          = 0,
     )
     return Run(
         room          = room,
@@ -187,6 +201,7 @@ fn Run.open(allocator: *mut mem::Allocator, job: *mut Job) -> Run | header::Load
         header_bytes  = job.net.wire.udp_ip_header_bytes,
         outcome_every = time::Duration.from_ms(job.net.session.outcome_every_ms),
         outcome_told  = none,
+        unreachable   = Array[Unreachable].with_cap(mut allocator, UNREACHED_MOST),
     )
 }
 
@@ -199,6 +214,45 @@ fn note_move(running: *mut Run, seat: int, to: udp::Peer, scratch: *mut mem::All
     }
     set running.moves_at = time::Instant.now()
     eprintln("host: seat ${seat} now speaks from ${udp::show(mut scratch, to)}")
+}
+
+// Sends one datagram to `to`, a player or a stranger. One the system will not send there is counted and let go, and
+// said once for each run of failures. It frees no seat, since a cable pulled for a second is not a player gone: a
+// player out of reach is not heard from either, and free_silent hands their seat to the AI.
+fn post(running: *mut Run, socket: *udp::Socket, scratch: *mut mem::Allocator, to: udp::Peer, bytes: []u8) -> Nothing | udp::SocketFailed {
+    udp::send(socket, mut scratch, to, bytes) orelse err {
+        if err as udp::SendFailed.{
+            Unreached => {
+                set running.report.unsent += 1
+                if begins_a_run(mut running, to) {
+                    let whom = if let seat = running.seating.places.index_of_where({ place =>
+                        if let peer = place.peer then udp::same(peer, to) else false
+                    }) {
+                        fmt(mut scratch, "seat ${seat}'s player at ${udp::show(mut scratch, to)}")
+                    } else {
+                        udp::show(mut scratch, to)
+                    }
+                    eprintln("host: cannot send to ${whom}, and goes on: ${err.reason}")
+                }
+            }
+            SocketFailed => return err
+        }
+    }
+}
+
+// Notes a failed send to `to`, and says whether it is the first of a run.
+fn begins_a_run(running: *mut Run, to: udp::Peer) -> bool {
+    let now = time::Instant.now()
+    if let at = running.unreachable.index_of_where({ known => udp::same(known.peer, to) }) {
+        let quiet = (now - running.unreachable[at].last).secs() >= f64(QUIET_S)
+        set running.unreachable[at].last = now
+        return quiet
+    }
+    if running.unreachable.len() == UNREACHED_MOST {
+        let _ = mut running.unreachable.remove_at(0)
+    }
+    let _ = mut running.unreachable.try_push(Unreachable(peer = to, last = now))
+    return true
 }
 
 // The formations a player orders that march on it, and where to, or that hold on it, for the host's log: what a save
@@ -358,7 +412,7 @@ fn hear(
         let datagram = buf.slice(0, taken.count)
         let said     = handshake::read_version(datagram) orelse continue
         if said != version {
-            refuse(socket, mut scratch, taken.from, version, handshake::Reason.Version) orelse return
+            refuse(mut running, socket, mut scratch, taken.from, version, handshake::Reason.Version) orelse return
             continue
         }
         let upstream = handshake::Upstream.read(datagram) orelse continue
@@ -402,11 +456,11 @@ fn answer(
 ) -> Nothing | udp::SocketFailed {
     let version = handshake::VERSION
     if join.digest != job.digest {
-        return refuse(socket, mut scratch, from, version, handshake::Reason.Content)
+        return refuse(mut running, socket, mut scratch, from, version, handshake::Reason.Content)
     }
     let known  = seating::seat_of(&running.seating, key) != none
     let seated = seating::join(&mut running.seating, key, from, time::Instant.now()) orelse {
-        return refuse(socket, mut scratch, from, version, handshake::Reason.Full)
+        return refuse(mut running, socket, mut scratch, from, version, handshake::Reason.Full)
     }
     if seated.fresh {
         mut running.room.restart_seat(seated.seat, join.flies)
@@ -423,7 +477,7 @@ fn answer(
         holds  = running.room.holds_soldier(seated.seat),
         roster = running.roster,
     ))
-    udp::send(socket, mut scratch, from, bytes.slice(0, bytes.len())) orelse return
+    post(mut running, socket, mut scratch, from, bytes.slice(0, bytes.len())) orelse return
 }
 
 fn outcome_due(running: *Run) -> bool {
@@ -439,9 +493,9 @@ fn describe(allocator: *mut mem::Allocator, ended: outcome::Outcome) -> Str {
     return fmt(mut allocator, "side ${1 - ended.winner} beaten at tick ${ended.tick}: side ${ended.winner} wins")
 }
 
-fn refuse(socket: *udp::Socket, scratch: *mut mem::Allocator, to: udp::Peer, version: int, reason: handshake::Reason) -> Nothing | udp::SocketFailed {
+fn refuse(running: *mut Run, socket: *udp::Socket, scratch: *mut mem::Allocator, to: udp::Peer, version: int, reason: handshake::Reason) -> Nothing | udp::SocketFailed {
     let bytes = handshake::encode_refusal(mut scratch, version, reason)
-    udp::send(socket, mut scratch, to, bytes.slice(0, bytes.len())) orelse return
+    post(mut running, socket, mut scratch, to, bytes.slice(0, bytes.len())) orelse return
 }
 
 // Sends every seated player the snapshot of the tick just run, and once the battle is decided, every outcome_every
@@ -456,7 +510,7 @@ fn send_all(socket: *udp::Socket, scratch: *mut mem::Allocator, captured: *room:
     for snapshot in &captured.snapshots {
         let peer = running.seating.places[snapshot.seat].peer orelse continue
         if let bytes = ended {
-            udp::send(socket, mut scratch, peer, bytes.slice(0, bytes.len())) orelse return
+            post(mut running, socket, mut scratch, peer, bytes.slice(0, bytes.len())) orelse return
             set running.report.datagrams += 1
             set running.report.bytes     += bytes.len() - handshake::PREFIX_BYTES
         }
@@ -465,7 +519,7 @@ fn send_all(socket: *udp::Socket, scratch: *mut mem::Allocator, captured: *room:
         let mut on_wire = 0
         for bytes in &snapshot.datagrams {
             let framed = handshake::frame_news(mut scratch, version, bytes.slice(0, bytes.len()))
-            udp::send(socket, mut scratch, peer, framed.slice(0, framed.len())) orelse return
+            post(mut running, socket, mut scratch, peer, framed.slice(0, framed.len())) orelse return
             set sent    += bytes.len()
             set on_wire += framed.len() + running.header_bytes
         }
@@ -484,7 +538,7 @@ fn tell_fights(socket: *udp::Socket, scratch: *mut mem::Allocator, stepped: *roo
     for fight in &stepped.fights {
         let peer   = running.seating.places[fight.seat].peer orelse continue
         let framed = handshake::frame_news(mut scratch, version, fight.bytes.slice(0, fight.bytes.len()))
-        udp::send(socket, mut scratch, peer, framed.slice(0, framed.len())) orelse return
+        post(mut running, socket, mut scratch, peer, framed.slice(0, framed.len())) orelse return
         set running.report.seat_fights[fight.seat]     += 1
         set running.report.seat_fight_wire[fight.seat] += framed.len() + running.header_bytes
     }
