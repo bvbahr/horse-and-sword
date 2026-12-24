@@ -15,3 +15,4 @@ The client is the other half: any one send that fails ends it, so a cable pulled
 
 ## Notes
 From U-RIPCNWCRPJXF2LLM. core/net/udp.pmr already tells an address out of reach from a dead socket. The client's part touches client/served.pmr, which the branch spectate-gate-races is changing: start after it is merged.
+- The scripts that made the bad links and the hostile datagrams, run under unshare -Urn, are kept in gpc21:/scratch/agent1/horse-and-sword/scratch/bad-link until this is done.
