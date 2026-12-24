@@ -12,3 +12,4 @@ created: 2026-12-24
 
 ## Notes
 Worth doing once one of them times out, or when the battle's tick gets dearer. From U-4OKDUWL7KMKKLTMH.
+- 2026-12-24: it ran into the 10 s limit in a check on main at a load of about 30, with a save run and a bench beside it, and passed the next time. So it is due.

@@ -1,5 +1,5 @@
 ---
-phase: execute
+phase: finalize
 parent: U-YYHEYD4N4Z4PVPFX
 owner:
   - claude
@@ -28,8 +28,13 @@ Out: floods and strangers (B-ZKFYLQWY6ML4LXL5), buffer sizes (B-5I4LN2D23MH7D6K4
 Promoted from backlog: B-FEDH75FWXUILKC3R Sort UDP socket errors into a dropped datagram and a dead socket, with B-KOEJRBBT3XPMIBF7 Range-check the uplink's counters before they reach a save.
 
 ## Next
-A worker builds it on the branch one-bad-client.
+Every criterion holds: finalize and close.
 
 ## Evidence
+- On main as eceddd6: check 159 and 106 passed on the second run (the first ran into the time limit of the shipped tactical flank test, B-QG5FPAOWZ6WP2KQH, which this work does not touch), net:udp and save:resume passed; net:hash and smoke passed on the same code before the merge.
+- Failed sends, in a network namespace: one player's address removed ended the host before; now the other keeps receiving about 420 datagrams a second, the host says it once, and the lost player's seat goes to the AI after 3 s of silence. A player heard but out of reach keeps the seat (backlog).
+- Cut datagrams: 2048 bytes are taken, 2049 and more dropped, where a 3000-byte one used to be decoded. Numbers: 2^31 in either field made the host panic at its next save; now the command is refused, and the greatest number taken is saved and resumed (kept test, fails without either check).
+- Independent review: merge; 5,284 commands at the edges of every field, 4,000 mutated ones, unanswerable senders and links cut one way and both did not end or stall the host. What it found is below medium and in the backlog. The Windows half is compiled and read, never run.
+- One number is left that no single command can push too far, only some 134 million events of one seated player, many minutes of a flood: with the floods, B-ZKFYLQWY6ML4LXL5.
 
 ## Harvest
