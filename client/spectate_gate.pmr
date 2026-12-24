@@ -1,0 +1,310 @@
+// Pure state machine verifying the spectate / free-camera / soldier hand-over lifecycle on scripted runs.
+// Kept dependency-free (no GL/SDL/UDP) so every race and ordering invariant is unit-tested deterministically.
+
+// How long the host has, once the player flies a free camera from a living soldier, to take it back to the AI:
+// the choice reaches it in a command and the new word on the avatar comes back in a snapshot.
+pub let SOLDIER_GIVEN_UP_WITHIN_S = 3.0
+
+// How long after the client is told its avatar, or a soldier it steers, is down its camera has to fly free:
+// the frame after the news, and slack for a stalled frame.
+pub let CAMERA_FLIES_WITHIN_S = 0.5
+
+// An authoritative avatar state transition accepted from the host.
+pub struct Transition {
+    pub tick:  int,
+    pub agent: int,
+    pub alive: bool,
+}
+
+// What a scripted run expects to execute by the end of a full unclipped run.
+pub struct Expectations {
+    pub full_script:        bool,
+    pub expected_free_asks: int,
+    pub expected_marches:   int,
+}
+
+pub let NO_EXPECTATIONS = Expectations(full_script = false, expected_free_asks = 0, expected_marches = 0)
+
+// Per-frame client control and camera state, fed AFTER that frame's authoritative body transitions
+// (because client.take() receives snapshots produced before this frame's stance toggle is sent).
+pub struct FrameInput {
+    pub now_s:          f64,
+    pub explicit_free:  bool,   // player/script explicitly asked free_camera while fallen
+    pub auto_flew:      bool,   // client forced free camera after a newly observed fall
+    pub refused_free:   bool,   // player/script asked free_camera while avatar had not fallen
+    pub flying:         bool,   // resulting camera flying state this frame
+    pub camera_follows: bool,   // whether the camera follows the avatar (vs fixed path)
+}
+
+// A scripted run that asked for a free camera while its avatar stood, so the run did not show what its script says.
+pub error CameraRefused { asked: int }
+
+// A scripted run whose free camera flew on with a living soldier that the host had not taken back to the AI within
+// `SOLDIER_GIVEN_UP_WITHIN_S`, so the run did not show the soldier given up.
+pub error SoldierKept { agent: int }
+
+// A scripted run whose host gave the player a soldier, `agent`, before the player asked for one, so the run showed a
+// fall that is not followed by a free camera.
+pub error SoldierUnasked { agent: int }
+
+// A scripted run whose camera did not fly within `CAMERA_FLIES_WITHIN_S` of the avatar's, or a soldier's, fall.
+pub error CameraSlow { waited_s: f64 }
+
+// A scripted run whose soldier the host had already told the client was down when the player asked to give it up, so
+// the run showed no living soldier given back.
+pub error SoldierFellFirst { agent: int }
+
+// A scripted run whose soldier fell after the player explicitly asked to give it up, before the host released it back
+// to the AI, so the run never proved a living hand-back.
+pub error SoldierFellBeforeRelease { agent: int }
+
+// A scripted run whose host gave the player a soldier, `agent`, and never gave it back to the AI after give-up.
+pub error SoldierNotReleased { agent: int }
+
+// A scripted run that asked to take and give up a soldier, but whose host never gave the player one.
+pub error SoldierNeverTaken
+
+// A scripted run that asked for the free camera `asked` times, which is for a soldier taken and given back, but never
+// proved a living soldier given up.
+pub error SoldierNeverGivenUp { asked: int }
+
+// A full scripted run that ended without executing all expected cues or acknowledgements.
+pub error ScriptIncomplete { reason: Str }
+
+pub error GateError = CameraRefused | SoldierKept | SoldierUnasked | CameraSlow | SoldierFellFirst | SoldierFellBeforeRelease | SoldierNotReleased | SoldierNeverTaken | SoldierNeverGivenUp | ScriptIncomplete
+
+pub struct Gate {
+    home:                      int,
+    expectations:              Expectations,
+    observed_agent:            int,
+    observed_alive:            bool,
+    home_known_fallen:         bool,
+    flying:                    bool,
+    camera_follows:            bool,
+    desired_watching:          bool,
+    camera_refused:            int,
+    asked_free:                int,
+    chose_soldier:             bool,
+    ever_taken:                bool,
+    give_up_requested:         bool,
+    awaiting_handover_release: bool,
+    pending_release_agent:     ?int,
+    living_releases:           int,
+    fell_at:                   ?f64,
+    kept_since:                ?f64,
+    slow_s:                    f64,
+    kept:                      ?int,
+    unasked:                   ?int,
+    fell_first:                ?int,
+    fell_before_release:       ?int,
+}
+
+pub fn Gate.make(home: int, initial_alive: bool, initial_now_s: f64, expectations: Expectations, camera_follows: bool) -> Gate {
+    let fell_at = if not initial_alive and camera_follows then some(initial_now_s) else none
+    return Gate(
+        home                      = home,
+        expectations              = expectations,
+        observed_agent            = home,
+        observed_alive            = initial_alive,
+        home_known_fallen         = not initial_alive,
+        flying                    = false,
+        camera_follows            = camera_follows,
+        desired_watching          = true,
+        camera_refused            = 0,
+        asked_free                = 0,
+        chose_soldier             = false,
+        ever_taken                = false,
+        give_up_requested         = false,
+        awaiting_handover_release = false,
+        pending_release_agent     = none,
+        living_releases           = 0,
+        fell_at                   = fell_at,
+        kept_since                = none,
+        slow_s                    = 0.0,
+        kept                      = none,
+        unasked                   = none,
+        fell_first                = none,
+        fell_before_release       = none,
+    )
+}
+
+// Processes one authoritative avatar transition accepted during a frame's `take()`.
+// Must be called in arrival order BEFORE `on_frame` for that same frame.
+pub fn on_body_change(gate: *mut Gate, change: Transition, now_s: f64) {
+    let prev_agent = gate.observed_agent
+    let prev_alive = gate.observed_alive
+    if change.agent == prev_agent and change.alive == prev_alive {
+        return
+    }
+    if change.agent != prev_agent {
+        set gate.kept_since = none
+        if change.agent != gate.home {
+            set gate.ever_taken = true
+            if not gate.chose_soldier and gate.unasked == none {
+                set gate.unasked = some(change.agent)
+            }
+            if change.alive {
+                set gate.fell_at = none
+                if gate.awaiting_handover_release {
+                    set gate.awaiting_handover_release = false
+                    set gate.pending_release_agent     = some(change.agent)
+                } else if gate.desired_watching and gate.chose_soldier {
+                    set gate.pending_release_agent = some(change.agent)
+                }
+            } else {
+                // Dead home -> dead soldier S (or dead S1 -> dead S2) is a newly observed death.
+                if gate.awaiting_handover_release {
+                    set gate.awaiting_handover_release = false
+                    if gate.fell_before_release == none {
+                        set gate.fell_before_release = some(change.agent)
+                    }
+                }
+                if gate.camera_follows and not gate.flying and gate.fell_at == none {
+                    set gate.fell_at = some(now_s)
+                }
+            }
+        } else {
+            // Returned to home from another soldier: release, never a new death.
+            if not change.alive {
+                set gate.home_known_fallen = true
+            }
+            if prev_alive and (gate.pending_release_agent == some(prev_agent) or gate.give_up_requested) {
+                set gate.living_releases += 1
+                set gate.pending_release_agent     = none
+                set gate.awaiting_handover_release = false
+            }
+        }
+    } else if prev_alive and not change.alive {
+        // Same agent just died.
+        if change.agent == gate.home {
+            set gate.home_known_fallen = true
+        }
+        if gate.pending_release_agent == some(change.agent) {
+            set gate.pending_release_agent = none
+            if gate.fell_before_release == none {
+                set gate.fell_before_release = some(change.agent)
+            }
+        }
+        if gate.camera_follows and not gate.flying and gate.fell_at == none {
+            set gate.fell_at = some(now_s)
+        }
+        set gate.kept_since = none
+    } else if not prev_alive and change.alive {
+        set gate.fell_at = none
+    }
+    set gate.observed_agent = change.agent
+    set gate.observed_alive = change.alive
+}
+
+// Applies this frame's control/camera state AFTER all authoritative body transitions for this frame.
+pub fn on_frame(gate: *mut Gate, input: FrameInput) {
+    set gate.camera_follows = input.camera_follows
+    if input.refused_free {
+        set gate.camera_refused += 1
+    }
+    if input.explicit_free {
+        set gate.asked_free += 1
+    }
+    let prev_flying = gate.flying
+    set gate.flying = input.flying
+
+    if input.explicit_free {
+        if prev_flying and not input.flying {
+            // Toggled from flying to requesting a soldier. If a previously held soldier already fell and
+            // auto-flew before the script's give-up cue arrived, record SoldierFellFirst cleanly.
+            if gate.chose_soldier and gate.observed_agent != gate.home and not gate.observed_alive and gate.living_releases == 0 {
+                if gate.fell_first == none {
+                    set gate.fell_first = some(gate.observed_agent)
+                }
+            }
+            set gate.chose_soldier             = true
+            set gate.desired_watching          = false
+            set gate.awaiting_handover_release = false
+        } else if not prev_flying and input.flying {
+            // Toggled from soldier to flying (explicit give-up).
+            set gate.desired_watching = true
+            if gate.chose_soldier {
+                set gate.give_up_requested = true
+                if gate.observed_agent != gate.home {
+                    if gate.observed_alive {
+                        set gate.pending_release_agent     = some(gate.observed_agent)
+                        set gate.awaiting_handover_release = false
+                    } else if gate.fell_first == none {
+                        set gate.fell_first = some(gate.observed_agent)
+                    }
+                } else if gate.living_releases == 0 {
+                    // Asked to give up before the requested soldier snapshot arrived.
+                    set gate.awaiting_handover_release = true
+                }
+            }
+        }
+    } else if input.auto_flew {
+        // Forced flight after a fall: never counted as an explicit player give-up.
+        set gate.desired_watching = true
+    }
+
+    if let at = gate.fell_at {
+        if input.flying {
+            set gate.fell_at = none
+        } else if input.now_s - at > CAMERA_FLIES_WITHIN_S {
+            if gate.slow_s == 0.0 {
+                set gate.slow_s = input.now_s - at
+            }
+            set gate.fell_at = none
+        }
+    }
+
+    if input.flying and gate.observed_agent != gate.home and gate.observed_alive {
+        if let since = gate.kept_since {
+            if (input.now_s - since > SOLDIER_GIVEN_UP_WITHIN_S) and gate.kept == none {
+                set gate.kept = some(gate.observed_agent)
+            }
+        } else {
+            set gate.kept_since = some(input.now_s)
+        }
+    } else {
+        set gate.kept_since = none
+    }
+}
+
+// Evaluates the final gate verdict for a scripted run.
+pub fn verdict(gate: *Gate, orders_given: int, orders_acked: int, orders_not_given: int) -> Nothing | GateError {
+    if gate.camera_refused > 0 {
+        return CameraRefused(asked = gate.camera_refused)
+    }
+    if let agent = gate.kept {
+        return SoldierKept(agent = agent)
+    }
+    if let agent = gate.unasked {
+        return SoldierUnasked(agent = agent)
+    }
+    if gate.slow_s > 0.0 {
+        return CameraSlow(waited_s = gate.slow_s)
+    }
+    if let agent = gate.fell_first {
+        return SoldierFellFirst(agent = agent)
+    }
+    if let agent = gate.fell_before_release {
+        return SoldierFellBeforeRelease(agent = agent)
+    }
+    if let agent = gate.pending_release_agent {
+        return SoldierNotReleased(agent = agent)
+    }
+    if gate.expectations.full_script and gate.asked_free < gate.expectations.expected_free_asks {
+        return ScriptIncomplete(reason = "fewer free_camera cues ran than the script contains")
+    }
+    if (gate.give_up_requested or gate.asked_free >= 2) and not gate.ever_taken {
+        return SoldierNeverTaken
+    }
+    if (gate.give_up_requested or gate.asked_free >= 2) and gate.living_releases == 0 {
+        return SoldierNeverGivenUp(asked = gate.asked_free)
+    }
+    if gate.expectations.full_script {
+        if gate.fell_at != none {
+            return ScriptIncomplete(reason = "the run ended after a fall before the camera flew")
+        }
+        if gate.expectations.expected_marches > 0 and (orders_given == 0 or orders_acked == 0 or orders_not_given > 0) {
+            return ScriptIncomplete(reason = "a scripted march order was not acknowledged by the host")
+        }
+    }
+}
