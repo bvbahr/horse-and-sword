@@ -1,5 +1,5 @@
 ---
-phase: execute
+phase: finalize
 parent: U-JM45EQVSSFFE54JJ
 owner:
   - BR
@@ -42,11 +42,10 @@ Out:
 - Quiet performance & determinism measurements run on `ssh deb15.lan`; `mise run smoke` and `mise run check` run on `gpc21`.
 
 ## Next
-Ready for owner PR review and merge (finalize `slice/s-army-commander` after PR merge). Explicit owner review items on the PR:
-- Confirm pre-existing `bench-net` snapshot order-budget baseline disposition (tracked under `B-WT7L56LVAGSPQOME`, `needs: owner`, reopening `D-HIF5COZLUTITDA4D`, same failure classes reproduced on untouched `origin/main` `07042bd` on `deb15`).
-- Confirm S4 reserve-commitment semantics: `commit_loss` commits reserves defensively without forcing `BattlePhase.Release` counter-attack (documented in `DESIGN.md`).
+Close `slice/s-army-commander` after PR #9 merge (`5da4cb4`).
 
 ## Evidence
+- Merged to `main` via PR #9 (`5da4cb4`).
 - Commits on `army-commander`: `b88f43e` (slice init), `326904d` (`B-MEKQ62E4D6LOJY55` executor polish), `9b0c484` (unified `ai.json` + `TroopAffinity`), `90cabe8` (`ai_assess.pmr` + `ai_plan.pmr`), `ca500e4` (Layer 4 integration + Save v17), `3e7c669` (`army_personas` & `army_asymmetric` showcase scenarios), `93ebbbd` (Round 1 Astra fix pass `M1–M9`, `S1–S7`, `N1–N2`), `4ac2f12` (Round 2 Astra fix pass `F1–F9`, `N1`, `N2`, `S7`), `549fe7c` (R2 evidence), `c2501bc` (Round 3 Astra fix pass `R3.1–R3.8` + F1 60-tick continuation), `abf6bbf` (owner-requested follow-up backlog `B-O67ENFMRSE4R4ODY`), `5cf0626` (R3 evidence), `bd1af46` (Round 4 Astra fix pass `R4.1–R4.3` + 5 nits), `9935665` (R4 evidence), `43d30d4` (`bench/battle/main.pmr` label fix `ai_digest` -> `ai` for `.github/scripts/record-sim-digests.sh` greedy `sed`), `f0d8ab9` (Round 5 Astra fix pass `R5.1`, `R5.2`, and all 4 nits), `24d9f7d` (queued owner drop as backlog `B-LYGJ6CQ735NQJDZE`), `73bbfcb` (R5 evidence), `bc30a4b` (Round 6 `R6.1`–`R6.2` `FlankStage` reconciliation stall-precedence fix + regressions; no R7 per owner direction).
 - Reviews & design records on dert:
   - Proposal: `http://10.11.1.21:8766/_/s/4am6ow63hw`
@@ -75,6 +74,6 @@ Ready for owner PR review and merge (finalize `slice/s-army-commander` after PR 
 - Residual risk note: `net-hash` exercises fixed-policy multiplayer (`eight`) at 1t vs 4t; adaptive soft-pivot + seat-handoff determinism is covered by deterministic host save/restore and unit/integration tests (`test_army_commander_coop_handoff_support_cap_and_all_cavalry_release_guard`, `test_host_save_restore_flank_legs_seat_handoff_and_digest_completeness`), with full adaptive multi-seat network stress deferred to a follow-up scenario.
 
 ## Harvest
-- [ ] backlog: close B-MEKQ62E4D6LOJY55 once cleanup lands and passes review
-- [ ] decision: record Army Commander Brain architecture (PlanIntent boundary, separated strength/geometry, hybrid affinities, 3 plans x 3 adaptive personas)
-- [ ] backlog: follow-up slice for initial dynamic reserve allocation (frozen cohort), delayed-wing RefusedFlank, and optional opening variety
+- [x] backlog: dropped B-MEKQ62E4D6LOJY55 (completed in 326904d, merged in PR #9)
+- [x] decision: recorded D-W7372W4XQZPDEO6G (structural: PlanIntent boundary, separated SideAssessment, hybrid affinities, 3 plans x 3 adaptive personas)
+- [x] backlog: recorded B-553ORL46FD3FI3UG (Slice 2: frozen dynamic reserve cohort, RefusedFlank, opening variety)
