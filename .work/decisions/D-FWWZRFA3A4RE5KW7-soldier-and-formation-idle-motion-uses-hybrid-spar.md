@@ -24,3 +24,5 @@ Direct Simplex noise caused whole ranks to sway continuously like grass, while p
 
 ## Consequences
 All idle parameters remain content-driven in content/render/idle.json with strict load validation and zero silent fallbacks. Future morale/veterancy modulation (B-LHNBDRHDDZGRAXUA) and Round 2 horse/environmental idle (B-47TAIWD4MBYPQKVL) build on this profile and LOD structure.
+
+The levy kinds and their two profiles are gone since 2026-12-24, as their gear was what the kit of around 830 replaced (D-3VOD47REEAKK7P5Z). A steady and a restless profile are still both kept, which was the point: the rabble's moves a man as much and as often as the levy spearman's did, and idle_discipline shows it beside the regulars.

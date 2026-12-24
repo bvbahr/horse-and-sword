@@ -1,5 +1,5 @@
 ---
-phase: execute
+phase: finalize
 parent: U-JM45EQVSSFFE54JJ
 owner:
   - claude
@@ -38,10 +38,15 @@ The kit of around 830 has no crosses or knightly gear (D-3VOD47REEAKK7P5Z). The 
 
 
 ## Next
-A coder works on the branch period-scenes; then a review, with the pictures before and after.
+Merge into main, then close.
 
 ## Evidence
 <!-- Proof against success_criteria: test runs, commits, measurements. -->
+- No cross, tabard, heater shield or old flag in any of the 42 scenes, and no body with them in content/render/bodies.json: every scene shot before and after by the coder and again by an independent reviewer (fable), who found nothing high, one thing at medium (idle_discipline had the same men on both sides) and four below; the medium one and two of the others are mended in d12ba86.
+- Every man wears parts already approved: torchbearers the swordsman's and the rider's kit, bearers the battles' standard bearer, the restless side of idle_discipline the rabble. The arm with the torch is the old one in mail, still without a hand. Tents and the gatehouse fly a company's arms in place of the flag with a cross; the owner is told, with pictures.
+- Benches: 1000/0, 5000/0 and 5000/40 soldiers/lights before and after; the most blocks in a frame 47,610 against 47,758 (gfx_bench_5k), 50,646 against 50,731 (night), 18,368 against 18,450 (1k); median frame of five rounds 5.19 against 5.18 ms on gpc21, with about 30 % between rounds of one build.
+- 17 battle scenes are the same to the pixel and crush_1k to 4 pixels, with the host stepped by the frame (coder's trial build); ai_battle and coop_players were not compared.
+- On the tree merged into main: mise run check, net:hash (the same hashes as before), save:resume and smoke pass.
 
 ## Harvest
 <!-- Candidates found along the way. Finalize promotes or drops every unchecked item:
@@ -50,3 +55,5 @@ A coder works on the branch period-scenes; then a review, with the pictures befo
      - [ ] backlog: …    → record backlog
      - [ ] process: …    → retrospective (change the process, or drop it)
 -->
+- [x] backlog: the arm that holds the torch has no hand → B-7LTRSZ4IG7Q5BRGU
+- [x] decision: the rabble stands in for the levy as the restless side → a line in D-FWWZRFA3A4RE5KW7
