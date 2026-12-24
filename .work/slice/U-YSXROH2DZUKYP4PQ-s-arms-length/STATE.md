@@ -45,10 +45,11 @@ Keeping a distance changes the fight itself: who is in reach, how fast a line gi
 
 
 ## Next
-Try the ways on the branch s-arms-length (brief: gpc21:/scratch/agent1/horse-and-sword/scratch/drive/brief-arms-length.md), then an independent review, then the owner's sheet. The branch stays off main until they have chosen.
+Built and measured on the branch s-arms-length (0729ca5, pushed, off main). Left: an independent review (brief: gpc21:/scratch/agent1/horse-and-sword/scratch/drive/brief-arms-length-review.md), then the owner's sheet with the two battles side by side. The branch stays off main until they have chosen.
 
 ## Evidence
 <!-- Proof against success_criteria: test runs, commits, measurements. -->
+- The trial on the branch (0d1133a to 0729ca5, 2026-12-24), by its author's measure, not yet reviewed: a company with arms_length_m (1.05 m) gives ground to any nearer foe, and a man out of reach waits behind a comrade nearer the foe. four_tiers, mean of 8 battles (4 seeds, sides swapped), today then arm's length: median distance of a sword blow 0.80 and 1.05 m; under 80 cm 48.3 and 0.0 %; stopped 11 and 21 %; fallen 60 s after the first 566 and 328, in the end 664 and 663; length from the first fallen 73 and 130 s (coop 130 and 254, crush_1k 48 and 79). Retainers against levies 177 and 221, which leaves 150 to 200. Men who tremble 7.0 and 3.3 %, but 9.4 and 13.2 in crush_1k. The largest cause of today's press is comrades pushing a man already in reach. With the rule off net:hash is main's. check, net:hash, save:resume and smoke pass. Pictures, clips and logs: gpc21:/scratch/agent1/horse-and-sword/scratch/arms-length.
 
 ## Harvest
 <!-- Candidates found along the way. Finalize promotes or drops every unchecked item:
