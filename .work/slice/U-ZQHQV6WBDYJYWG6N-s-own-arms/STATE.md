@@ -34,13 +34,14 @@ Out: new blows, guards or bodies; third person; a field of view the player sets.
 Promoted from backlog: B-WCFVO3F2RVRYJ6GW First-person melee needs its telegraph in view, with B-37GUJ4FRR6N7AC5J First person sees from the avatar's body, mounted too
 
 ## Next
-A worker does it on the branch own-arms (brief gpc21:/scratch/agent1/horse-and-sword/scratch/drive/brief-own-eyes.md): main into the branch, the carrying and the depth trick out, the eye at the body's eyes, only the head not drawn. Then DESIGN.md anew, an independent review, the owner's sheet with every blow and guard from inside, the frame gate, and main. Poses with a two-handed shaft are changed for the view from inside only after the owner has played (their answer: later).
+Built on own-arms (499d3f9, main's code in it, pushed): the eye at the body's own eyes, only the head not drawn. One independent review runs, with a trial of what longer reaches would do (brief gpc21:/scratch/agent1/horse-and-sword/scratch/drive/brief-own-eyes-review.md), and the frame gate against main. Then the owner's sheet drive-calls/2026-12-25d-own-eyes, DESIGN.md anew from gpc21:/scratch/agent1/horse-and-sword/scratch/own-arms/DESIGN-new.md, and main after their yes.
 
 ## Evidence
 <!-- Proof against success_criteria: test runs, commits, measurements. -->
 - 2026-12-24, prototype at 8febef3: with a true eye four poses show nothing; carried 0.5 m ahead every draw-back and guard of all five rigs shows at a level look, the two most alike of a rig differing in 7 to 10 % of the view (0 to 2.3 % with a true eye). 37 third-person pictures of 5 repeatable scenes do not differ in a pixel. mise run check, smoke, net:hash and save:resume pass. The frame's cost is not settled: 8 pairs on a loaded host tell only that no large rise is there.
 - 2026-12-24, forearms alone at 0.6 m (6afcbad): no two poses of a rig differ by less than 2.6 % of the view (0 to 2.3 % with a true eye, 7.4 % with whole arms at 0.5 m); the arms cover 16 % of it in the shaft's overarm draw-back against 44 %. The 37 third-person pictures do not differ in a pixel; check, smoke, net:hash and save:resume pass.
 - The owner on drive-calls/2026-12-24d-own-arms (2026-12-24), own-arms, neither: 'can't we just position the camera in the head (eyes) and make the head invisible? The illusion right now that the weapon is nearer the enemy than it actually is does _not_ work - it actively misleads the player'. Shaft-poses: later.
+- 2026-12-25, 499d3f9, by its author's measure, not yet reviewed: from inside, the own body is posed block for block as from outside and only the head is unseen, which still casts its shadow; 304 third-person pictures of 6 scenes that repeat do not differ from main in a pixel. At a level look with a foe in reach 12 draw-backs and guards of the five rigs show nothing and 7 hide the crosshair; 20 degrees down 13 and 10. A blow counts to 1.1 m for the sword, 1.7 for spear and shaft and 1.6 for the lance, middle to middle, and the tip is drawn at 1.4 to 1.5, 2.3 to 2.4 and 2.6 to 2.8, for everyone and before this too. check, smoke, net:hash and save:resume pass. Pictures and clips: gpc21:/scratch/agent1/horse-and-sword/scratch/own-arms/eyes/show.
 
 ## Harvest
 <!-- Candidates found along the way. Finalize promotes or drops every unchecked item:
@@ -54,3 +55,5 @@ A worker does it on the branch own-arms (brief gpc21:/scratch/agent1/horse-and-s
 - [ ] backlog: a player in first person is not told what their blow did, since the marks that tell it hang over the avatar's head
 - [ ] backlog: a standing horse turns about in one step when a foe pushes it back, since above 0.3 m/s it faces the way it moves
 - [ ] backlog: a player can walk on until the eye is inside a foe's head
+- [ ] learning: how near a block is to the eye is measured from the head as the walk lifts it; from a steady eye a sleeve comes and goes with each step
+- [ ] backlog: a foe within a lance's reach is behind the horse's head at a level look
