@@ -46,7 +46,7 @@ Keeping a distance changes the fight itself: who is in reach, how fast a line gi
 - Reaches as drawn, tried alone (2026-12-25, 4 seeds, before the brains): 100 swordsmen are worth 144 spearmen (181 then), 100 spearmen 144 rabble (144), 100 household guards 146 swordsmen (139), and men still walk in to 1.03 m with the sword (0.84) and 1.58 with the spear (1.23), so the longer weapon still goes through the man.
 
 ## Next
-A designer writes DESIGN.md: how a man's brain keeps him at his weapon's length, on today's main, where brains and fluid formations have come in since the trial. It starts from what the trial's branch s-arms-length (0729ca5) and its review found: the cost, the west's edge in an even battle, men idle with a foe in reach, one value that switches on both keeping room and waiting behind a comrade. Then it is built, the tiers, the shield and the reaches are tuned, and the owner sees a battle before and after. The brains came from another drive (agy's); ask before changing what it still works on. After bearers with swords and level slashes, which change weapons and what is drawn.
+A designer (gpc21:/scratch/agent1/horse-and-sword/scratch/drive/brief-weapon-lengths-design.md) writes DESIGN.md on today's main, where brains and fluid formations are finished: how a man's brain keeps him at his weapon's length, starting from what the trial s-arms-length (0729ca5) and its review found. Then an independent review of the design and the owner's questions in it; then it is built and tuned, and the owner sees a battle before and after.
 
 ## Evidence
 <!-- Proof against success_criteria: test runs, commits, measurements. -->
