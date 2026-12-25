@@ -9,6 +9,8 @@ success_criteria:
   - 'Gate A: authored 20x20 km Vale + typed world-agnostic campaign mechanisms pass 0-merchant sanity, 3-condition counterfactual (open/flooded/widened path + unseen vs witnessed covert + bidirectional knowledge gating), vale_alt mod swap with zero code edits, and vale_stress_1k <= 50 ms/day p99 & <= 2 ms/frame on deb15.lan'
   - 'Gate B: isolated co-op campaign host (shared party token, live 1x clock + unanimous-consent fast-forward) and checked binary campaign save pass the 4 silent-break invariants (no double-spend/vanish, idempotent deadline/breach across reconnect, step-size invariant arrival/deadline ties, uninterrupted == saved/resumed digest)'
   - 'Gate C: playable 2D cartographic Vale map on client/ui/ (Facts & Pins Journal, grounded Bargain/Enquiry with unbacked third-party promises, encounter situation derivation + Standoff/Yield/Retreat/resolve + exported battle JSON fixture) passes mise run check, xvfb smoke capture, and is ready for blind first-morning playtest via dert'
+awaiting: owner
+awaiting_since: 2026-12-25
 ---
 
 # slice/s-campaign-world-spike
@@ -29,18 +31,32 @@ Out:
 - 3D terrain map or separate co-op party tokens (owner chose 2D tabletop map, live 1x + unanimous-consent FF, and shared party token).
 
 ## Context & constraints
-- Worktree: `/scratch/agent2/horse-and-sword/campaign-spike` (branch `campaign-spike`), isolated with zero file overlap against `origin/soldier-record`.
-- Owner answers recorded on `campaign-spike/campaign-spike-plan.ask.json` (applied): `tabletop-2d`, `live-1x-consent-ff`, `shared-party`, `derive-and-fixture`.
+- Worktree: `gpc21:/scratch/agent2/horse-and-sword/campaign-spike` (branch `campaign-spike`), isolated with zero file overlap against `origin/soldier-record`.
+- Dert shelf: `gpc21:/opt/coding/share/horse-and-sword/campaign-spike` (proposal, reviews, evidence logs, Gate C shots and playtest sheet).
+- Owner answers recorded on `gpc21:/opt/coding/share/horse-and-sword/campaign-spike/campaign-spike-plan.ask.json` (applied): `tabletop-2d`, `live-1x-consent-ff`, `shared-party`, `derive-and-fixture`.
 - Performance measurements run on `ssh deb15.lan` under `flock /run/lock`; builds stay under `$HAS_BUILD`; REUSE (`EUPL-1.2` code, `CC-BY-SA-4.0` content).
 - Note on Vale society scope: `content/campaign/vale/society.json` models the 248 valley inhabitants via aggregate settlement `population` + 14 named `PersonSpec` actors across 5 households and 2 offices.
 
 ## Next
-Finish Stage 1 Carbon High review fixes, run `mise run check` + Gate A + `deb15.lan` stress & M0 legacy campaign benchmarks, commit & push, then build Stage 2 (`core/campaign_save/`, `core/campaign_net/`, `campaign_server/`, Gate B tests, and Stage 2 Carbon High review).
+Hold: Awaiting owner Gate C playtest and feel call on campaign-spike
+
+Run Gate C blind first-morning playtest via `gpc21:/opt/coding/share/horse-and-sword/campaign-spike/gate-c-playtest.ask.json` (solo `mise run run:campaign` and 2-seat LAN `mise run run:campaign-server` + `mise run run:campaign -- --join 127.0.0.1:7788 --seat 1`) and decide whether to open a PR to `main`, iterate on feel/balance/UI, or follow up with live UDP battle handoff after `origin/soldier-record` merges.
 
 ## Evidence
-- Stage 1 independent Carbon High review archived at `campaign-spike/reviews/stage1-review.md` (5 blockers, 5 majors, minors — all addressed in Stage 1 fix commit).
-- Pending updated Gate A, `deb15.lan` 1k stress + M0 campaign baseline, Stage 2 Gate B + review, and Stage 3 xvfb captures + review.
+- **Gate A (Stage 1, `5083a9f`, re-verified at Stage 3 HEAD)**: `mise run bench:campaign-world -- gate-a content/campaign/vale content/campaign/vale_alt` passes **45/45 checks** (0-merchant conservation & circulation, 3-condition road/flood/covert/knowledge counterfactuals, `vale_alt` Salt Reach swap with zero code edits, strict bad-pack rejection, battle fixture derivation). Log: `gpc21:/opt/coding/share/horse-and-sword/campaign-spike/evidence/stage1-gate-a.log`, fixture: `gpc21:/opt/coding/share/horse-and-sword/campaign-spike/evidence/stage1-battle-fixture.json`.
+- **`deb15.lan` 1,000-settlement / 500-party stress & M0 baseline (`5083a9f`)**: `vale_stress_1k` full day p99 = **21.480 ms** (budget <= 50 ms), morning planner p99 = **3.425 ms**, 60 FPS live frame p99 = **0.008 ms** (budget <= 2 ms), 0 rule faults; legacy M0 `bench-campaign` daily tick p99 = **2.626 ms**. Log: `gpc21:/opt/coding/share/horse-and-sword/campaign-spike/evidence/stage1-deb15-bench.log`.
+- **Gate B (Stage 2, `fe72e14`, `247cbe7`, expanded at Stage 3 HEAD)**: Isolated co-op UDP host (`core/campaign_net/`, `campaign_server/`) + checked binary save (`core/campaign_save/`, `.hscw`) pass all 4 silent-break invariants (canonical `(seat, seq)` order & conservation, idempotent dedup/deadline replay, 60 Hz vs 15 Hz exact integer subtick step-size invariance at 1x and 12x FF auto-drop, uninterrupted == mid-transit save/resume digest), plus untrusted wire hardening, per-seat Day 1 purpose isolation after NPC `hal_cart` transfer, negotiation hold release on travel, and live SIGINT crash-safe save/resume smoke. Log: `gpc21:/opt/coding/share/horse-and-sword/campaign-spike/evidence/stage2-gate-b.log`.
+- **Gate C (Stage 3, `d62dfaf` + Stage 3 review fixes)**: 2D cartographic tabletop client (`campaign_client/`) on `client/ui/` passes full `mise run check` (including 11/11 tests across `core/campaign_save`, `core/campaign_net`, `campaign_client`, `dp check`, `reuse lint`), live 2-seat UDP `--join` smoke, conflicting `--join` flag refusal, 7 verified `xvfb-run` captures (`01-first-morning-map.png` .. `07-salt-reach-pack.png` covering Vale, Day 3 flood reroute, Facts & Pins Journal, Settlement Bargain & `HOLD 1x`, Encounter Standoff + battle JSON fixture, 1280x720 layout, and Salt Reach pack), and **0 overlapping files** vs `origin/soldier-record` and forbidden paths. Evidence: `gpc21:/opt/coding/share/horse-and-sword/campaign-spike/evidence/stage3-gate-c.log` and `gpc21:/opt/coding/share/horse-and-sword/campaign-spike/shots/`.
+- **Independent Carbon High (`agy` / `agent-herder`) Reviews**:
+  - Plan review: `gpc21:/opt/coding/share/horse-and-sword/campaign-spike/reviews/carbon-high-plan-review.md`
+  - Stage 1 review: `gpc21:/opt/coding/share/horse-and-sword/campaign-spike/reviews/stage1-review.md` (5 blockers, 5 majors — all fixed in `5083a9f`)
+  - Stage 2 review: `gpc21:/opt/coding/share/horse-and-sword/campaign-spike/reviews/stage2-review.md` (5 blockers, 4 majors — all fixed in `247cbe7`)
+  - Stage 3 & pre-PR review: `gpc21:/opt/coding/share/horse-and-sword/campaign-spike/reviews/stage3-review.md` (5 blockers B1–B5, 5 majors M1–M5, 5 minors P1–P5 — all fixed in Stage 3 review-fix commit)
 
 ## Harvest
 - [ ] learning: Author road `length_km >= euclidean_dist(from, to)` and enforce `min_cost_per_km <= min(surface.base_cost_per_km)` at load time so A* remains provably admissible and consistent across all content packs.
 - [ ] learning: Use exact integer subticks (`CLOCK_SUBTICKS_PER_SEC = 3600`) for live campaign clocks and recompute derived `f64` cargo caches from canonical integer lots so step-size invariance and save/resume determinism hold bit-for-bit.
+- [ ] learning: Gate per-seat opening choices (`SelectPurpose`) on per-seat actor invariants (unchanged purse, zero reservations/rights/obligations, unchanged initial lots) rather than global world transfer counters so autonomous NPC economy ticks and sibling co-op seats never lock out another seat.
+- [ ] learning: Read authoritative host clock bitmasks (`ff_consent_mask`, `negotiating_mask`) directly in the campaign UI instead of optimistic client booleans, and clear host negotiation holds on departure so players cannot get trapped at `HOLD 1x` on the road.
+- [ ] learning: Ping-pong two snapshot decode arenas (`snap_arena_a` / `snap_arena_b`) so corrupt or rejected UDP snapshot frames never discard the last good rendered snapshot.
+- [ ] backlog: Integrate live UDP campaign-to-battle mode switch once `origin/soldier-record` merges (replacing standalone battle JSON fixture export while keeping encounter situation derivation).
