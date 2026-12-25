@@ -42,10 +42,11 @@ The owner, on drive-calls/2026-12-20o-banners (colours): "remove the selection i
 
 
 ## Next
-A designer tries ways to show it on the branch selected-standard, with pictures; the owner picks one on a sheet, then it is finished and reviewed.
+Built on the branch selected-standard (2a1e363, with main merged in): a pale gold edge round the cloth, violet with a cross when an order is refused, an empty frame over the first man where no standard is up; two other ways as patches in gpc21:/scratch/agent1/horse-and-sword/scratch/selected-standard/patches/. An independent review runs over it, the far standards and the owner's sheet together (drive-calls/2026-12-25a-standards). Then the owner answers, then the frame gate on rob1.lan, then the merge.
 
 ## Evidence
 <!-- Proof against success_criteria: test runs, commits, measurements. -->
+- 2026-12-25, the designer's own figures on the merged tree: mise run check, net:hash, save:resume and smoke pass; with nobody selected the picture is the same as main's in every pixel. The 2 % bound on the frame is not shown (1.001 of main, 95 % between 0.946 and 1.042): the gate on rob1.lan settles it.
 
 ## Harvest
 <!-- Candidates found along the way. Finalize promotes or drops every unchecked item:
@@ -54,3 +55,7 @@ A designer tries ways to show it on the branch selected-standard, with pictures;
      - [ ] backlog: …    → record backlog
      - [ ] process: …    → retrospective (change the process, or drop it)
 -->
+- [ ] decision: the sign of the selected company is on its standard and nowhere else, and what stands in where no standard is up
+- [ ] learning: a script asks one thing a frame, so a run that saves pictures faster than it draws falls behind its script
+- [ ] backlog: the player's own mark can cover the standard of their company, which now carries the only sign
+- [ ] backlog: nothing on the screen names the selected company when its standard is out of view
