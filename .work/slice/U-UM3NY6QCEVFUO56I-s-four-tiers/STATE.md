@@ -1,5 +1,5 @@
 ---
-phase: execute
+phase: finalize
 parent: U-YYHEYD4N4Z4PVPFX
 owner:
   - BR
@@ -11,8 +11,6 @@ success_criteria:
   - Rabble guard without a shield by the rule of s-four-aims' step 5
   - Each tier shows the gear that counts, at three distances, and the owner accepts the looks
   - A battle of the shipped content shows all four, and check, smoke, net:hash and save:resume pass on the merged result
-awaiting: owner
-awaiting_since: 2026-12-24
 ---
 
 # slice/s-four-tiers
@@ -37,8 +35,6 @@ Order: a guard without a shield (done, U-KD2GBWCGPD2HRS3W); the owner's choice o
 - What the studies found for the bodies: the rabble need a rig without a shield and the strip under the fork swings stiffly with it; the far forms must keep the head strip, the gold head or the dark shoulders; on B the sword arm sinks 6 to 7 cm into the fur, on C the legs come 14 cm through the coat unless it is slit, which costs two blocks; A's comb and the slit coat belong to no fallen part yet.
 
 ## Next
-Hold: The owner judges the rabble's looks on drive-calls/2026-12-24a-rabble-guards-frame
-
 On main since ddc3322. The owner's word closes it, on drive-calls/2026-12-24a-rabble-guards-frame: the rabble's looks. The layout of the battle is the lead's call and becomes the closer one, half the soldiers in narrow blocks, so that all four kinds are seen as it opens; it waits for s-arms-length, which builds on the same file (candidate: gpc21:/scratch/agent1/horse-and-sword/scratch/rabble-review/logs/candidate-closer-four-tiers.json). The slash from the right at a shaft is asked there too, for B-CFZICFEV4EO5XP6M. A guard narrower than 60 degrees without a shield is not asked: at 40 degrees next to nothing changes (L-5CV3Z6RFD5GP4DI7).
 
 ## Evidence
@@ -54,6 +50,7 @@ On main since ddc3322. The owner's word closes it, on drive-calls/2026-12-24a-ra
 - The rabble (15da1bd, content only), by an independent review of 2026-12-23: merge, nothing at medium or above. 100 levies equal 155 rabble (154 to 156, 8 of 8 crossing; 154 on eight other seeds, and 155 again with main merged in). Red and blue are told apart in all 16 views from 30 to 250 m; at 150 m that is a line of heads one or two pixels high. All eight ways the four bodies lie hold a head under 7.2 cm. check, net:hash, save:resume and smoke pass on 15da1bd, and check on the branch with main merged in (881b4ca). For the owner's eye: on the two spears the strip sits 30 cm below the head, the strip is stiff with the weapon, and the captain wears a sash that is no item. Beyond 75 m fork and spear differ only by the colour of the shaft. Pictures: gpc21:/scratch/agent1/horse-and-sword/scratch/tiers-review/for-owner.
 - The rabble finished and all four tiers in one battle (s-four-tiers at c68de5c, 2026-12-24), by the author's measure and not yet reviewed. Main merged in first (f63361c); net:hash there and on the last commit 0x44a3878dd16cfe7e, 0x161b0147de7c5e3d, 0xd62e4f3ef71ae95a at ticks 900, 1800 and 3600, main's own once the two new troops' indices are mapped back. The strip sits right under both spears' heads and falls and is cut so, the captain's sash is gone, the poor spear's far forms end where the near one does, and the rabble have a company of their own, the same as the professional line. A slash that a two-handed guard stops is drawn stopping 3.0 to 5.8 cm from the shaft from the left and 6.0 to 7.7 from the right, none in head or trunk; stops at a shield are unchanged. mise run run:four-tiers has 200 rabble, 160 levies, 120 retainers and 80 household guards a side. 100 levies still equal 155 rabble. check and save:resume pass; smoke did not pass whole at load 30 to 66 (HostSilent, OrdersLost), each part alone did. Pictures: gpc21:/scratch/agent1/horse-and-sword/scratch/rabble-finish/for-owner.
 - The independent review of c68de5c (2026-12-24): merge, nothing at medium or above to mend. Bodies, strips, falls, refusals and the battle hold; by its own measure too 0 of 7,208 lines of the battle's hash differ from main's once the two new troops' indices are mapped back. The battle of four tiers lasts 110 to 113 s on three seeds and no tier misbehaves. The second place on a slash from the right also changes the stop at a bare sword in 35 of 125 places tried, slightly nearer to the blade. On main in ddc3322: check, net:hash (0x44a3878dd16cfe7e, 0x161b0147de7c5e3d, 0xd62e4f3ef71ae95a) and save:resume pass there; smoke passed whole on c68de5c, whose tree outside .work main's is. For the owner: gpc21:/scratch/agent1/horse-and-sword/scratch/rabble-review/for-owner, and a closer layout of the battle, which shows all four enemy tiers as it opens, in rabble-review/logs/candidate-closer-four-tiers.json beside it.
+- The owner on drive-calls/2026-12-24a-rabble-guards-frame (rabble-looks, 2026-12-25): the rabble's looks are right as they are. That was the last open criterion; the closer layout of the battle goes in with U-YSXROH2DZUKYP4PQ, whichever way that is answered.
 
 ## Harvest
 <!-- Candidates found along the way. Finalize promotes or drops every unchecked item:
