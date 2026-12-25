@@ -43,7 +43,7 @@ Keeping a distance changes the fight itself: who is in reach, how fast a line gi
 - Middle to middle a blow counts to 1.1 m for the sword, 1.7 for spear and shaft, 1.6 for the lance; the tip is drawn at 1.4 to 1.5, 2.3 to 2.4 and 2.6 to 2.8.
 - Ways to try: a fighter with a foe closer than an arm's length gives ground if there is room behind; those behind stop pressing on a man who fights; or both.
 - The owner on drive-calls/2026-12-23c-guard-grip-cuts (2026-12-23): try it, and show them both side by side: two battles, with the fallen and the length of each. Nothing changes in the game until they have seen it. Before the playtest.
-
+- Reaches as drawn, tried alone (2026-12-25, 4 seeds, before the brains): 100 swordsmen are worth 144 spearmen (181 then), 100 spearmen 144 rabble (144), 100 household guards 146 swordsmen (139), and men still walk in to 1.03 m with the sword (0.84) and 1.58 with the spear (1.23), so the longer weapon still goes through the man.
 
 ## Next
 A designer writes DESIGN.md: how a man's brain keeps him at his weapon's length, on today's main, where brains and fluid formations have come in since the trial. It starts from what the trial's branch s-arms-length (0729ca5) and its review found: the cost, the west's edge in an even battle, men idle with a foe in reach, one value that switches on both keeping room and waiting behind a comrade. Then it is built, the tiers, the shield and the reaches are tuned, and the owner sees a battle before and after. The brains came from another drive (agy's); ask before changing what it still works on. After bearers with swords and level slashes, which change weapons and what is drawn.

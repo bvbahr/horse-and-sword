@@ -1,5 +1,5 @@
 ---
-phase: execute
+phase: finalize
 parent: U-YYHEYD4N4Z4PVPFX
 owner:
   - BR
@@ -47,6 +47,7 @@ Main (7b05db4) is in own-arms (c6fa177, pushed) and mise run check passes. After
 - 2026-12-25, fix round 7d16ddf, by its author: six tests hold the eye in the face, not trailing, as high on a slope as on the flat, the body's heading from inside, what of it is unseen, and the marks before it; each was made to fail by the break it guards against. The eye is now lifted by the ground the body stands on. check, net:hash, save:resume and smoke pass.
 - 2026-12-25, second look by the same reviewer at 7d16ddf: merge yes. Four breaks put in by them each failed a test; every other camera is lifted as before; the chest that fills the view comes from the halt and not from a hit. Their review: drive-calls/2026-12-25d-own-eyes/review.md on the shelf.
 - The owner on drive-calls/2026-12-25d-own-eyes (2026-12-25): own-view good; unseen-poses, leave them until they have played; weapon-reach, the rule gives way, which U-YSXROH2DZUKYP4PQ takes up.
+- 2026-12-25, c6fa177 with main 7b05db4 in it: mise run check, net:hash (main's hashes), save:resume and smoke pass. Seen from inside, sword alone and both hands on a shaft, left and right, six slashes each: the guard goes out to the slash it stops and comes back without a jump, and nothing of the own body flashes or is cut open.
 
 ## Harvest
 <!-- Candidates found along the way. Finalize promotes or drops every unchecked item:
@@ -55,12 +56,8 @@ Main (7b05db4) is in own-arms (c6fa177, pushed) and mise run check passes. After
      - [ ] backlog: …    → record backlog
      - [ ] process: …    → retrospective (change the process, or drop it)
 -->
-- [ ] decision: first person sees the own body where it is, from its eyes and without its head; arms carried ahead were tried and refused by the owner, since the weapon then seems nearer the enemy than it is; no poses for first person alone
-- [ ] learning: cloth and mail patterns go by a block's true size, so to draw blocks as nearer scale the view and not the blocks
-- [ ] backlog: a player in first person is not told what their blow did, since the marks that tell it hang over the avatar's head
-- [ ] backlog: a standing horse turns about in one step when a foe pushes it back, since above 0.3 m/s it faces the way it moves
-- [ ] backlog: a player can walk on until the eye is inside a foe's head
-- [ ] learning: how near a block is to the eye is measured from the head as the walk lifts it; from a steady eye a sleeve comes and goes with each step
-- [ ] backlog: a foe within a lance's reach is behind the horse's head at a level look
-- [ ] learning: longer reaches alone do not keep men apart: they still walk in to about 1 m, so a weapon drawn as long as it reaches still goes through
-- [ ] backlog: coming to a halt while looking steeply down, the own chest fills half the view for half a second
+- [x] decision: first person sees the own body where it is (D-D3CZHTVLYVZBNKB2)
+- [x] learning: scale the view and not the blocks (L-CR7KCVIYM3F7T4K3)
+- [x] learning: how near a block is to the eye is measured from the head (L-I4XRN336TI6FNGIL)
+- [x] backlog: the small faults of the view, in one item (B-6MMXGWCM22E2MNNM)
+- [x] learning: longer reaches alone do not keep men apart; in the notes of U-YSXROH2DZUKYP4PQ, which it is for
