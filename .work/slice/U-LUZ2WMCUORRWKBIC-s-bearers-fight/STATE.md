@@ -44,7 +44,7 @@ From s-banners-avatars (U-CRQIJIOCENWV4TLN): content/render/poses.json has no ri
 
 
 ## Next
-Both parts of the owner's answers of 2026-12-24 are built on the branch bearer-rules (bccb8a8, pushed). The independent review found one fault that stops the merge, a save that cannot be resumed; the one fix round runs, then one look at the fixes. After that the owner sees the club, the pole behind the shoulder and how the bearers fall; then the records in the harvest, the merge and the close. A slash he blocks is drawn by what U-QNZMIGPZR4AURYXX finds for a guard without a shield.
+The fix round is done on bearer-rules (bb707a0, bc24eab; main brought in at 23410c6, pushed). The reviewer takes one look at the fixes and at the owner's sheet, /opt/coding/share/horse-and-sword/drive-calls/2026-12-25b-bearers-club/bearers-club.ask.json (the club's look, its strength, comrades' weapons through the pole). After the owner's yes: the records in the harvest, the merge and the close. A slash he blocks is drawn by what U-QNZMIGPZR4AURYXX finds for a guard without a shield.
 
 ## Evidence
 <!-- Proof against success_criteria: test runs, commits, measurements. -->
@@ -55,6 +55,7 @@ Both parts of the owner's answers of 2026-12-24 are built on the branch bearer-r
 - The owner on drive-calls/2026-12-24c-bearers (2026-12-24): the bearers' look is good, but he blocks like a man without a shield (narrow-guard); the rabble's bearer carries a club. They were told that both need the rules to know who carries the standard, that he becomes easier to kill, and that he then fights differently from his comrades.
 - 2026-12-25, bccb8a8 on bearer-rules, the author's figures, not yet reviewed: check, a whole smoke run, net:hash (1 and 4 threads agree) and save:resume pass. The battle's hash changes in every scenario since the digest now holds the bearer; without that, bench is the same fight to the bit, and eight up to tick 1800. The crush in 14 interleaved pairs: CPU time 1.000 of main, higher in 5 of 14. Trials: 100 retainers equal 181 levies, 100 levies 144 rabble, 100 household guards 139 retainers, the same on main and now. Pictures: gpc21:/scratch/agent1/horse-and-sword/scratch/bearer-rules/for-owner/.
 - Independent review of bccb8a8 (2026-12-25): do not merge yet. High, reproduced on four_tiers at tick 4254: a rabble bearer killed while he winds up a side blow gets his fork back and keeps the blow, and every later save of that battle is refused. Medium: neither save:resume nor net:hash plays a hand-over between different weapons. The rest holds by reading: the host alone picks him, clients and late joiners follow. Not checked: the pole's crossings in a fight, the reason given for the trial without-shield.
+- The fix round (bb707a0, bc24eab, 2026-12-25, by its author, its one look under way): a fallen bearer keeps the entry he died with, on the host, the wire and in the save, and arming a man drops the blow his new weapon lacks, so the save the reviewer found is taken again; both tests fail without it. save:resume also plays four_tiers with a bearer struck down in a side blow, 1.7 s more. net:hash moved nowhere, and four_tiers gives one battle at 1 and 4 threads over 5400 ticks. His own club stays 6.9 cm or more from his pole over 211 ways. Comrades' weapons are through the pole 21.5 % of the time in four_tiers, 21.9 with the pole in main's place, 12.9 at the best of 380 places; the spearmen's bearer 9.0. check, net:hash, save:resume and smoke pass on bc24eab.
 
 ## Harvest
 <!-- Candidates found along the way. Finalize promotes or drops every unchecked item:
@@ -71,3 +72,4 @@ Both parts of the owner's answers of 2026-12-24 are built on the branch bearer-r
 - [ ] backlog: the trial without-shield hangs on one early death and on the commander's limit of 1.25
 - [ ] backlog: the odds of severing belong to the kind of blow, so a club cuts off a head as a sword does
 - [ ] backlog: a client that joins later sees an already fallen bearer as an ordinary comrade
+- [ ] backlog: when a player moves on from a fallen avatar the host arms that body as a soldier again, so a late joiner sees a soldier where the others see a captain
