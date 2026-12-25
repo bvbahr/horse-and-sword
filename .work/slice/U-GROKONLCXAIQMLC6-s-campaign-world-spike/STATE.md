@@ -14,27 +14,33 @@ success_criteria:
 # slice/s-campaign-world-spike
 
 ## Purpose
-TODO: why this unit exists, in one or two sentences.
+Build and verify a self-contained, playable Campaign World Spike ("The Vale") proving the world-agnostic typed economy, social/epistemic agency, co-op shared-party host with live 1x + unanimous-consent fast-forward clock, checked binary campaign save, and 2D tabletop cartographic UI without colliding with concurrent M2 melee or `origin/soldier-record` work.
 
 ## Scope
-In: TODO
-Out: TODO
+In:
+- Typed world-agnostic campaign simulation (`core/campaign_world/`), additive graph/CEL/legacy campaign fixes (`core/graph.pmr`, `core/cel/vm.pmr`, `core/campaign/`), authored Vale pack (`content/campaign/vale/`) and swap-in Salt Reach pack (`content/campaign/vale_alt/`), Gate A verification + 1,000-settlement / 500-party stress bench (`bench/campaign_world/`).
+- Isolated co-op campaign host & UDP transport (`core/campaign_net/`, `campaign_server/`), checked binary campaign save (`core/campaign_save/`), and the 4 Gate B silent-break `#test` invariants.
+- Playable 2D cartographic tabletop client (`campaign_client/`) on `client/ui/` (`layout.pmr` + `draw.pmr`) with Facts & Pins Journal, grounded Bargain/Enquiry, Encounter Standoff & Battle JSON Fixture export, plus xvfb captures and Gate C dert review sheet.
+- Independent `agent-herder` (`agy` / `carbon-high`) branch review at Stage 1, Stage 2, and Stage 3 (pre-PR).
+
+Out:
+- Modifying forbidden files (`core/battle/`, `core/net/{room,serve,handshake}.pmr`, `core/save/{header,host}.pmr`, `client/{main,served,render}.pmr`).
+- Live UDP battle-mode handoff (deferred until `origin/soldier-record` merges; spike exports standalone verified battle JSON fixtures).
+- 3D terrain map or separate co-op party tokens (owner chose 2D tabletop map, live 1x + unanimous-consent FF, and shared party token).
 
 ## Context & constraints
-TODO: what is already true, what must stay true, resources available.
-
+- Worktree: `/scratch/agent2/horse-and-sword/campaign-spike` (branch `campaign-spike`), isolated with zero file overlap against `origin/soldier-record`.
+- Owner answers recorded on `campaign-spike/campaign-spike-plan.ask.json` (applied): `tabletop-2d`, `live-1x-consent-ff`, `shared-party`, `derive-and-fixture`.
+- Performance measurements run on `ssh deb15.lan` under `flock /run/lock`; builds stay under `$HAS_BUILD`; REUSE (`EUPL-1.2` code, `CC-BY-SA-4.0` content).
+- Note on Vale society scope: `content/campaign/vale/society.json` models the 248 valley inhabitants via aggregate settlement `population` + 14 named `PersonSpec` actors across 5 households and 2 offices.
 
 ## Next
-<!-- The cursor of the unit being worked: what is about to happen, and for a held unit the reason first.
-     Rewrite it freely. A unit with open children keeps none: its present is its children. -->
+Finish Stage 1 Carbon High review fixes, run `mise run check` + Gate A + `deb15.lan` stress & M0 legacy campaign benchmarks, commit & push, then build Stage 2 (`core/campaign_save/`, `core/campaign_net/`, `campaign_server/`, Gate B tests, and Stage 2 Carbon High review).
 
 ## Evidence
-<!-- Proof against success_criteria: test runs, commits, measurements. -->
+- Stage 1 independent Carbon High review archived at `campaign-spike/reviews/stage1-review.md` (5 blockers, 5 majors, minors — all addressed in Stage 1 fix commit).
+- Pending updated Gate A, `deb15.lan` 1k stress + M0 campaign baseline, Stage 2 Gate B + review, and Stage 3 xvfb captures + review.
 
 ## Harvest
-<!-- Candidates found along the way. Finalize promotes or drops every unchecked item:
-     - [ ] decision: …   → record decision
-     - [ ] learning: …   → record learning
-     - [ ] backlog: …    → record backlog
-     - [ ] process: …    → retrospective (change the process, or drop it)
--->
+- [ ] learning: Author road `length_km >= euclidean_dist(from, to)` and enforce `min_cost_per_km <= min(surface.base_cost_per_km)` at load time so A* remains provably admissible and consistent across all content packs.
+- [ ] learning: Use exact integer subticks (`CLOCK_SUBTICKS_PER_SEC = 3600`) for live campaign clocks and recompute derived `f64` cargo caches from canonical integer lots so step-size invariance and save/resume determinism hold bit-for-bit.
