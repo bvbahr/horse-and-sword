@@ -29,7 +29,7 @@
   - Apply zero-trig `melee::turn_toward` using precomputed `foot_turn_cos/sin` (free & guarded) on unmounted AI facing updates.
   - Add unit tests in `core/battle/brain_test.pmr` and `core/net/room_test.pmr` proving ready-guard timing/commitment/`stance_share`, AI-vs-AI and player-vs-AI ripostes, spear anti-cavalry & threat-attacker scoring, and measured flanking vulnerability window.
 
-- [ ] **Step 4 — AI Cocking & Feinting (Exact One-Throw Parity + Client Hygiene)** *(green commit — confirmed `full-shared-feints`)*:
+- [x] **Step 4 — AI Cocking & Feinting (Exact One-Throw Parity + Client Hygiene)** *(green commit — confirmed `full-shared-feints`)*:
   - Update `watches` to reject `w.cocked[victim] > 0` (mutual exclusion across AI and player-originated `fight::hear`).
   - Implement AI cock entry (clearing `stopped`/`victim`), hold countdown, cancellation cleanup, and release (`max(wind_up - held, release)`, release-time cooldown, `swing_from_cock`/`swing_changed`) in `sim::seek`.
   - Implement `threat_expired` release preservation (`not w.swing_from_cock[cur_attacker]`) and exact `D-BO75YJHZJRGPGLYU` one-throw resolution in `resolve::read_wind_ups` (`drawn_foe`/`drawn_guard` covering unchanged, switched, unread, cancelled, and superseded cocks).
