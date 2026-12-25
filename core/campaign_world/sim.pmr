@@ -1,0 +1,1265 @@
+// Core simulation loop for the campaign world: world creation, fixed-step campaign clock, dynamic party-aware
+// routing, mid-leg crossing reversal, independent morning make-or-buy settlement planner, autonomous schedules,
+// CEL rule evaluation, and idempotent deadline / fallback settlement.
+import "std/math"
+import "../cel"
+import "../graph"
+
+// Deterministic xorshift64* PRNG for world simulation (independent of libc).
+pub fn next_rng(world: *mut World) -> u64 {
+    let mut state = world.rng_state
+    set state           = state ^ (state >> 12)
+    set state           = state ^ (state << 25)
+    set state           = state ^ (state >> 27)
+    set world.rng_state = state
+    return wrapping_mul(state, 0x2545f4914f6cdd1d)
+}
+
+pub fn rng_unit(world: *mut World) -> f64 {
+    let bits = next_rng(mut world) >> 11
+    return f64(bits) / 9007199254740992.0
+}
+
+pub fn push_chronicle(world: *mut World, seat: int, text: Str) {
+    if world.chronicle.len() >= 256 {
+        let mut trimmed = Array[ChronicleEntry].with_cap(mut world.allocator, 256)
+        for idx in 64..world.chronicle.len() {
+            mut trimmed.push(mut world.allocator, world.chronicle[idx])
+        }
+        set world.chronicle = trimmed
+    }
+    mut world.chronicle.push(mut world.allocator, ChronicleEntry(at_min = world.total_minutes, seat = seat, text = text))
+}
+
+pub fn format_clock(allocator: *mut mem::Allocator, total_minutes: int) -> Str {
+    let day   = (total_minutes / MINUTES_PER_DAY) + 1
+    let rem   = total_minutes % MINUTES_PER_DAY
+    let hour  = rem / 60
+    let mins  = rem % 60
+    let h_pad = if hour < 10 then "0" else ""
+    let m_pad = if mins < 10 then "0" else ""
+    return fmt(mut allocator, "Day ${day} ${h_pad}${hour}:${m_pad}${mins}")
+}
+
+fn build_graph_from_content(spec: *CampaignContent, allocator: *mut mem::Allocator) -> graph::Graph {
+    let node_x: Array[f64]                = spec.nodes.iter().map_into_array(mut allocator, { node => node.x_km })
+    let node_y: Array[f64]                = spec.nodes.iter().map_into_array(mut allocator, { node => node.y_km })
+    let links: Array[graph::AuthoredLink] = spec.edges.iter().map_into_array(mut allocator, { edge =>
+        graph::AuthoredLink(
+            a         = edge.from_node,
+            b         = edge.to_node,
+            length_km = edge.length_km,
+            cost      = edge.length_km * spec.surfaces[edge.surface].base_cost_per_km,
+        )
+    })
+    return graph::Graph.from_authored(node_x, node_y, links, mut allocator)
+}
+
+// Creates a live simulation world from validated content.
+pub fn World.create(spec: CampaignContent, allocator: *mut mem::Allocator) -> World {
+    let map        = build_graph_from_content(&spec, mut allocator)
+    let planner    = graph::Planner.for_graph(&map, mut allocator)
+    let good_count = spec.goods.len()
+
+    let nodes = {
+        let mut out = Array[NodeState].with_cap(mut allocator, spec.nodes.len())
+        for node_spec in spec.nodes {
+            let mut bid_price = Array[int].with_len(mut allocator, good_count)
+            let mut ask_price = Array[int].with_len(mut allocator, good_count)
+            let lab_dom  = Array[f64].with_len(mut allocator, good_count)
+            let prod_day = Array[int].with_len(mut allocator, good_count)
+            let buy_day  = Array[int].with_len(mut allocator, good_count)
+            let sell_day = Array[int].with_len(mut allocator, good_count)
+            let mut partner = Array[int].with_len(mut allocator, good_count)
+            let tot_prod = Array[int].with_len(mut allocator, good_count)
+            let tot_buy  = Array[int].with_len(mut allocator, good_count)
+            let tot_sell = Array[int].with_len(mut allocator, good_count)
+            for g_idx in 0..good_count {
+                let base             = spec.goods[g_idx].base_price
+                set bid_price[g_idx] = max(1, (base * 9) / 10)
+                set ask_price[g_idx] = max(2, (base * 11) / 10)
+                set partner[g_idx]   = -1
+            }
+            mut out.push(mut allocator, NodeState(
+                bid_price               = bid_price,
+                ask_price               = ask_price,
+                silver                  = node_spec.initial_silver,
+                reserved_silver         = 0,
+                labour_domestic         = lab_dom,
+                labour_trade            = 0.0,
+                domestic_produced_today = prod_day,
+                bought_today            = buy_day,
+                sold_today              = sell_day,
+                trade_partner_today     = partner,
+                total_domestic_produced = tot_prod,
+                total_bought            = tot_buy,
+                total_sold              = tot_sell,
+                price_bias              = 1.0,
+            ))
+        }
+        out
+    }
+
+    let edges: Array[EdgeState] = spec.edges.iter().map_into_array(mut allocator, { edge_spec =>
+        EdgeState(
+            closed             = edge_spec.initial_closed,
+            flooded            = false,
+            toll_silver        = edge_spec.toll_silver,
+            controlling_office = edge_spec.controlling_office,
+            max_cart_load_kg   = edge_spec.max_cart_load_kg,
+        )
+    })
+
+    let mut people = Array[PersonState].with_cap(mut allocator, spec.people.len())
+    for p_spec in spec.people {
+        let mut broad   = Array[f64].with_cap(mut allocator, p_spec.broad_skills.len())
+        let mut factors = Array[f64].with_cap(mut allocator, p_spec.skill_factors.len())
+        mut broad.extend(mut allocator, p_spec.broad_skills)
+        mut factors.extend(mut allocator, p_spec.skill_factors)
+        let mut favours = Array[FavourEntry].with_cap(mut allocator, p_spec.favours.len() + 4)
+        mut favours.extend_as(mut allocator, p_spec.favours, { fav =>
+            FavourEntry(toward_person = fav.toward_person, value = fav.value)
+        })
+        mut people.push(mut allocator, PersonState(
+            id              = p_spec.id,
+            name            = p_spec.name,
+            appearance_seed = p_spec.appearance_seed,
+            home_node       = p_spec.home_node,
+            household_id    = p_spec.household_id,
+            node            = p_spec.home_node,
+            party_id        = -1,
+            broad_skills    = broad,
+            skill_factors   = factors,
+            purse_silver    = p_spec.purse_silver,
+            reserved_silver = 0,
+            reliability     = p_spec.reliability,
+            favours         = favours,
+            caution         = p_spec.caution,
+            greed           = p_spec.greed,
+            is_player       = p_spec.is_player,
+            seat            = p_spec.seat,
+        ))
+    }
+
+    let offices: Array[OfficeState] = spec.offices.iter().map_into_array(mut allocator, { o_spec =>
+        OfficeState(
+            holder_person       = o_spec.holder_person,
+            controlled_edge     = o_spec.controlled_edge,
+            contested_by_person = o_spec.contested_by_person,
+            concession_fee      = o_spec.concession_fee,
+            support_holder      = 2,
+            support_rival       = 1,
+        )
+    })
+
+    let mut found_player_party = 0
+    let parties = {
+        let mut out = Array[PartyState].with_cap(mut allocator, spec.parties.len())
+        for idx, pt_spec in spec.parties {
+            if pt_spec.kind == PartyKind.PlayerCompany {
+                set found_player_party = idx
+            }
+            set people[pt_spec.leader_person].party_id = idx
+            set people[pt_spec.leader_person].node     = pt_spec.start_node
+            mut out.push(mut allocator, PartyState(
+                id                  = pt_spec.id,
+                name                = pt_spec.name,
+                leader_person       = pt_spec.leader_person,
+                home_node           = pt_spec.home_node,
+                kind                = pt_spec.kind,
+                men                 = pt_spec.men,
+                wounded             = 0,
+                speed_km_per_day    = pt_spec.speed_km_per_day,
+                load_capacity_kg    = pt_spec.load_capacity_kg,
+                cart_class_kg       = pt_spec.cart_class_kg,
+                posture             = pt_spec.posture,
+                node                = pt_spec.start_node,
+                x_km                = map.x[pt_spec.start_node],
+                y_km                = map.y[pt_spec.start_node],
+                route               = Array[int].with_len(mut allocator, 64),
+                route_len           = 0,
+                route_next          = 0,
+                leg_edge            = -1,
+                leg_origin          = pt_spec.start_node,
+                leg_target          = pt_spec.start_node,
+                leg_done            = 0.0,
+                leg_cost            = 0.0,
+                reversing           = false,
+                arrived_at_min      = f64((spec.start_day - 1) * MINUTES_PER_DAY + spec.start_minute),
+                active_offer        = -1,
+                active_schedule_idx = 0,
+                wait_until_min      = 0,
+                alive               = true,
+                trade_good          = -1,
+                trade_dest          = -1,
+                carrying_trade      = false,
+            ))
+        }
+        out
+    }
+    let player_party = found_player_party
+
+    let seats = {
+        let mut out = Array[SeatState].with_cap(mut allocator, 8)
+        for p_idx, person in people {
+            if person.is_player and person.seat >= 0 {
+                set people[p_idx].party_id = player_party
+                set people[p_idx].node     = parties[player_party].node
+                let mut heard_list = Array[LastHeardEntry].with_cap(mut allocator, spec.nodes.len())
+                for n_idx in 0..spec.nodes.len() {
+                    mut heard_list.push(mut allocator, LastHeardEntry(
+                        node             = n_idx,
+                        heard_at_min     = -1,
+                        source_person    = -1,
+                        ask_prices       = Array[int].with_len(mut allocator, good_count),
+                        stocks           = Array[int].with_len(mut allocator, good_count),
+                        crossing_flooded = false,
+                        has_heard        = false,
+                    ))
+                }
+                mut out.push(mut allocator, SeatState(
+                    seat           = person.seat,
+                    person_id      = p_idx,
+                    purpose_preset = 0,
+                    last_heard     = heard_list,
+                ))
+            }
+        }
+        out
+    }
+
+    let offers = {
+        let mut out = Array[OfferState].with_cap(mut allocator, spec.offers.len())
+        for idx in 0..spec.offers.len() {
+            mut out.push(mut allocator, OfferState(
+                spec_index    = idx,
+                active        = true,
+                accepted_by   = -1,
+                fallback_used = false,
+                completed     = false,
+                expired       = false,
+                obligation_id = -1,
+            ))
+        }
+        out
+    }
+
+    let start_total = (spec.start_day - 1) * MINUTES_PER_DAY + spec.start_minute
+    let mut world = World(
+        content          = spec,
+        graph            = map,
+        planner          = planner,
+        allocator        = allocator,
+        day              = spec.start_day,
+        minute_of_day    = spec.start_minute,
+        total_minutes    = start_total,
+        clock_accum_min  = 0.0,
+        weather_index    = 0,
+        water_level      = spec.weather_schedule[0].water_level,
+        visibility       = spec.weather_schedule[0].visibility,
+        weather_speed    = spec.weather_schedule[0].speed_mult,
+        water_override   = -1.0,
+        disable_carters  = false,
+        nodes            = nodes,
+        edges            = edges,
+        people           = people,
+        offices          = offices,
+        parties          = parties,
+        holdings         = Array[HoldingLot].with_cap(mut allocator, spec.nodes.len() * good_count + 64),
+        offers           = offers,
+        rights           = Array[RightRecord].with_cap(mut allocator, 32),
+        obligations      = Array[ObligationRecord].with_cap(mut allocator, 64),
+        occurrences      = Array[OccurrenceRecord].with_cap(mut allocator, 128),
+        accounts         = Array[AccountRecord].with_cap(mut allocator, 256),
+        seats            = seats,
+        pins             = Array[PinRecord].with_cap(mut allocator, 32),
+        active_encounter = -1,
+        encounters       = Array[EncounterRecord].with_cap(mut allocator, 32),
+        chronicle        = Array[ChronicleEntry].with_cap(mut allocator, 128),
+        player_party     = player_party,
+        next_right_id    = 1,
+        next_oblig_id    = 1,
+        next_occur_id    = 1,
+        next_pin_id      = 1,
+        next_enc_id      = 1,
+        rng_state        = u64(spec.seed) ^ 0x9e3779b97f4a7c15,
+        extra            = Array[int].with_len(mut allocator, #enum_count(RuleExtra)),
+        counters         = WorldCounters(
+            days_run           = 0,
+            transfers          = 0,
+            reserves           = 0,
+            planner_runs       = 0,
+            carters_dispatched = 0,
+            mid_leg_reversals  = 0,
+            offers_fallback    = 0,
+            breaches           = 0,
+            occurrences        = 0,
+            reports_shared     = 0,
+            encounters_derived = 0,
+            rule_evaluations   = 0,
+            rule_faults        = 0,
+        ),
+    )
+
+    for n_idx, node_spec in world.content.nodes {
+        for g_idx, qty in node_spec.initial_stocks {
+            if qty > 0 {
+                add_stock(&mut world, OwnerKind.Settlement, n_idx, CustodianKind.Settlement, n_idx, g_idx, qty)
+            }
+        }
+    }
+    for p_idx, pt_spec in world.content.parties {
+        for g_idx, qty in pt_spec.initial_cargo {
+            if qty > 0 {
+                let owner_kind = if pt_spec.kind == PartyKind.PlayerCompany then OwnerKind.Person else OwnerKind.Party
+                let owner_id   = if pt_spec.kind == PartyKind.PlayerCompany then pt_spec.leader_person else p_idx
+                add_stock(&mut world, owner_kind, owner_id, CustodianKind.Party, p_idx, g_idx, qty)
+            }
+        }
+    }
+
+    for fact in world.content.initial_facts {
+        let occ_id = world.next_occur_id
+        set world.next_occur_id += 1
+        mut world.occurrences.push(mut world.allocator, OccurrenceRecord(
+            id                   = occ_id,
+            at_min               = start_total,
+            node                 = fact.node,
+            edge                 = -1,
+            actor_person         = fact.actor_person,
+            advocate_person      = fact.advocate_person,
+            public_act           = fact.public_act,
+            private_terms        = fact.private_terms,
+            fact_tag             = fact.fact_tag,
+            subject_id           = fact.node,
+            covert               = fact.covert,
+            resolved_consequence = false,
+        ))
+        mut world.accounts.extend_as(mut world.allocator, fact.known_by, { knower =>
+            let is_actor = knower == fact.actor_person or knower == fact.advocate_person
+            AccountRecord(
+                owner_person        = knower,
+                occurrence_id       = occ_id,
+                source              = if is_actor then KnowledgeSource.DirectWitness else KnowledgeSource.Reported,
+                speaker_person      = if is_actor then knower else fact.actor_person,
+                learned_at_min      = start_total,
+                knows_private_terms = is_actor,
+            )
+        })
+        mut world.accounts.extend_as(mut world.allocator, fact.suspected_by, { suspecter =>
+            AccountRecord(
+                owner_person        = suspecter,
+                occurrence_id       = occ_id,
+                source              = KnowledgeSource.Suspicion,
+                speaker_person      = -1,
+                learned_at_min      = start_total,
+                knows_private_terms = false,
+            )
+        })
+    }
+
+    refresh_weather_and_rules(&mut world)
+    reprice_all_nodes(&mut world)
+    for seat_idx in 0..world.seats.len() {
+        record_direct_observation(&mut world, seat_idx, world.parties[world.player_party].node)
+    }
+    return world
+}
+
+// Updates a seat's LastHeard entry for `node_id` from direct presence (`source_person = -1`) or from a speaker.
+pub fn record_node_knowledge(world: *mut World, seat_idx: int, node_id: int, source_person: int) {
+    if seat_idx < 0 or seat_idx >= world.seats.len() or node_id < 0 or node_id >= world.nodes.len() {
+        return
+    }
+    let mut entry = &mut world.seats[seat_idx].last_heard[node_id]
+    set entry.heard_at_min  = world.total_minutes
+    set entry.source_person = source_person
+    set entry.has_heard     = true
+    let mut any_flood = false
+    for road in world.graph.first[node_id]..world.graph.first[node_id + 1] {
+        let eid = world.graph.edge_id[road]
+        if world.edges[eid].flooded or world.edges[eid].closed {
+            set any_flood = true
+        }
+    }
+    set entry.crossing_flooded = any_flood
+    for g_idx in 0..world.content.goods.len() {
+        set entry.ask_prices[g_idx] = world.nodes[node_id].ask_price[g_idx]
+        set entry.stocks[g_idx]     = settlement_stock(world, node_id, g_idx)
+    }
+}
+
+pub fn record_direct_observation(world: *mut World, seat_idx: int, node_id: int) {
+    record_node_knowledge(mut world, seat_idx, node_id, -1)
+}
+
+// Evaluates weather stage, dynamic crossing flood closure, and content CEL rules.
+pub fn refresh_weather_and_rules(world: *mut World) {
+    let mut chosen = 0
+    for idx, stage in world.content.weather_schedule {
+        if world.day >= stage.start_day {
+            set chosen = idx
+        }
+    }
+    set world.weather_index = chosen
+    let stage               = &world.content.weather_schedule[chosen]
+    set world.water_level   = if world.water_override >= 0.0 then world.water_override else stage.water_level
+    set world.visibility    = stage.visibility
+    set world.weather_speed = stage.speed_mult
+
+    for e_idx, edge_spec in world.content.edges {
+        let crossing                   = &world.content.crossing_kinds[edge_spec.crossing_kind]
+        let flooded = crossing.weather_closes_at >= 0.0 and world.water_level >= crossing.weather_closes_at
+        set world.edges[e_idx].flooded = flooded
+        set world.edges[e_idx].closed  = edge_spec.initial_closed or flooded
+    }
+
+    for mut node_st in &mut world.nodes {
+        set node_st.price_bias = 1.0
+    }
+
+    let hour                                   = f64(world.minute_of_day) / 60.0
+    set world.extra[int(RuleExtra.Day)]        = world.day
+    set world.extra[int(RuleExtra.Hour)]       = #bitcast(int, hour)
+    set world.extra[int(RuleExtra.WaterLevel)] = #bitcast(int, world.water_level)
+    set world.extra[int(RuleExtra.Visibility)] = #bitcast(int, world.visibility)
+    let no_stats: []f64                        = []
+    for rule in &world.content.rules {
+        let mut ctx = cel::Ctx(subject = no_stats, other = no_stats, extra = world.extra, fault = false)
+        let holds = cel::run_bool(&rule.when, &mut ctx)
+        set world.counters.rule_evaluations += 1
+        if ctx.fault {
+            set world.counters.rule_faults += 1
+            continue
+        }
+        if not holds {
+            continue
+        }
+        if rule.mechanism == {
+            RuleMechanism.SetCrossingWeather => {
+                if rule.target_id >= 0 and rule.target_id < world.edges.len() {
+                    let close_it                            = rule.value > 0.5
+                    set world.edges[rule.target_id].flooded = close_it
+                    set world.edges[rule.target_id].closed  = close_it
+                }
+            }
+            RuleMechanism.PriceBias => {
+                if rule.target_id >= 0 and rule.target_id < world.nodes.len() {
+                    set world.nodes[rule.target_id].price_bias *= rule.value
+                } else if rule.target_id < 0 {
+                    for mut node_st in &mut world.nodes {
+                        set node_st.price_bias *= rule.value
+                    }
+                }
+            }
+            RuleMechanism.DemandShift => {
+                if rule.target_id >= 0 and rule.target_id < world.nodes.len() {
+                    set world.nodes[rule.target_id].price_bias *= rule.value
+                }
+            }
+            RuleMechanism.EmitEvent => {
+                if world.minute_of_day == MORNING_MINUTE and rule.event_name != "" {
+                    push_chronicle(mut world, -1, fmt(mut world.allocator, "[${rule.id}] ${rule.event_name}"))
+                }
+            }
+        }
+    }
+}
+
+// Dynamic party-aware edge traversal cost, or -1.0 when impassable for this party.
+pub fn edge_cost_for_party(world: *World, party_id: int, edge_id: int, allow_clandestine: bool) -> f64 {
+    let edge_state = &world.edges[edge_id]
+    if edge_state.closed or edge_state.flooded {
+        return -1.0
+    }
+    let edge_spec = &world.content.edges[edge_id]
+    if edge_spec.clandestine and not allow_clandestine {
+        return -1.0
+    }
+    let party     = &world.parties[party_id]
+    let surface   = &world.content.surfaces[edge_spec.surface]
+    let max_load  = min(edge_state.max_cart_load_kg, surface.max_cart_load_kg)
+    let load_need = party.cart_class_kg + party_cargo_weight_kg(world, party_id)
+    if load_need > max_load {
+        return -1.0
+    }
+    let crossing = &world.content.crossing_kinds[edge_spec.crossing_kind]
+    if crossing.requires_pass and not edge_spec.clandestine {
+        let leader   = party.leader_person
+        let has_pass = has_active_right(world, leader, RightScope.EdgePassage, edge_id)
+        let toll     = edge_state.toll_silver
+        if not has_pass and toll > 0 and free_silver(&world.people[leader]) < toll {
+            return -1.0
+        }
+    }
+    let base        = edge_spec.length_km * surface.base_cost_per_km
+    let toll_weight = if edge_state.toll_silver > 0 and not has_active_right(world, party.leader_person, RightScope.EdgePassage, edge_id) {
+        f64(edge_state.toll_silver) * 0.15
+    } else {
+        0.0
+    }
+    return base + toll_weight
+}
+
+// Edge cost for a settlement trade cart of load `cart_load_kg`.
+pub fn edge_cost_for_trade(world: *World, edge_id: int, cart_load_kg: f64) -> f64 {
+    let edge_state = &world.edges[edge_id]
+    let edge_spec  = &world.content.edges[edge_id]
+    if edge_state.closed or edge_state.flooded or edge_spec.clandestine {
+        return -1.0
+    }
+    let surface  = &world.content.surfaces[edge_spec.surface]
+    let max_load = min(edge_state.max_cart_load_kg, surface.max_cart_load_kg)
+    if cart_load_kg > max_load {
+        return -1.0
+    }
+    return edge_spec.length_km * surface.base_cost_per_km
+}
+
+pub fn party_is_traveling(party: *PartyState) -> bool {
+    return party.route_len > party.route_next or party.reversing
+}
+
+fn start_party_leg(world: *mut World, party_id: int, allow_clandestine: bool) -> bool {
+    let next_node = world.parties[party_id].route[world.parties[party_id].route_next]
+    let from_node = world.parties[party_id].node
+    let eid       = graph::find_edge(&world.graph, from_node, next_node)
+    if eid < 0 {
+        return false
+    }
+    let cost = edge_cost_for_party(world, party_id, eid, allow_clandestine)
+    if cost < 0.0 {
+        return false
+    }
+    let toll   = world.edges[eid].toll_silver
+    let leader = world.parties[party_id].leader_person
+    if toll > 0 and not world.content.edges[eid].clandestine and not has_active_right(world, leader, RightScope.EdgePassage, eid) {
+        let office_id = world.edges[eid].controlling_office
+        if office_id >= 0 {
+            let holder = world.offices[office_id].holder_person
+            if holder != leader {
+                let _paid = transfer_person_silver_atomic(mut world, leader, holder, toll)
+            }
+        }
+    }
+    set world.parties[party_id].leg_edge   = eid
+    set world.parties[party_id].leg_origin = from_node
+    set world.parties[party_id].leg_target = next_node
+    set world.parties[party_id].leg_done   = 0.0
+    set world.parties[party_id].leg_cost   = cost
+    set world.parties[party_id].reversing  = false
+    return true
+}
+
+// Plans a party-aware dynamic route to `target_node` and starts walking. Returns hops count (0 if unreachable).
+pub fn route_party_to(world: *mut World, party_id: int, target_node: int, allow_clandestine: bool) -> int {
+    let origin = if party_is_traveling(&world.parties[party_id]) {
+        world.parties[party_id].leg_target
+    } else {
+        world.parties[party_id].node
+    }
+    if origin == target_node {
+        return 0
+    }
+    let mut scratch = [64]int(fill = 0)
+    let hops = graph::route_to_dynamic(
+        &mut world.planner,
+        &world.graph,
+        origin,
+        target_node,
+        world.content.min_cost_per_km,
+        mut scratch.slice(0, 64),
+        { edge_id => edge_cost_for_party(world, party_id, edge_id, allow_clandestine) },
+    )
+    if hops == 0 {
+        return 0
+    }
+    if party_is_traveling(&world.parties[party_id]) {
+        if (hops + 1) > world.parties[party_id].route.len() {
+            return 0
+        }
+        set world.parties[party_id].route[0] = origin
+        for idx in 0..hops {
+            set world.parties[party_id].route[idx + 1] = scratch[idx]
+        }
+        set world.parties[party_id].route_len  = hops + 1
+        set world.parties[party_id].route_next = 0
+        return hops
+    }
+    for idx in 0..hops {
+        set world.parties[party_id].route[idx] = scratch[idx]
+    }
+    set world.parties[party_id].route_len  = hops
+    set world.parties[party_id].route_next = 0
+    if not start_party_leg(mut world, party_id, allow_clandestine) {
+        set world.parties[party_id].route_len  = 0
+        set world.parties[party_id].route_next = 0
+        return 0
+    }
+    return hops
+}
+
+fn sync_party_people_location(world: *mut World, party_id: int, node_id: int) {
+    let leader = world.parties[party_id].leader_person
+    set world.people[leader].node = node_id
+    if party_id == world.player_party {
+        for seat in world.seats {
+            set world.people[seat.person_id].node = node_id
+        }
+    }
+}
+
+fn on_party_arrived(world: *mut World, party_id: int, node_id: int) {
+    sync_party_people_location(mut world, party_id, node_id)
+
+    if party_id == world.player_party {
+        for seat_idx in 0..world.seats.len() {
+            record_direct_observation(mut world, seat_idx, node_id)
+        }
+        check_haul_deliveries_at_node(mut world, node_id)
+        return
+    }
+
+    if world.parties[party_id].carrying_trade and world.parties[party_id].trade_dest == node_id {
+        let good = world.parties[party_id].trade_good
+        let qty  = lot_free(world, OwnerKind.Party, party_id, CustodianKind.Party, party_id, good)
+        if qty > 0 {
+            let price = world.nodes[node_id].bid_price[good]
+            let paid  = min(node_free_silver(&world.nodes[node_id]), qty * price)
+            if transfer_stock_atomic(
+                mut world,
+                OwnerKind.Party,
+                party_id,
+                CustodianKind.Party,
+                party_id,
+                OwnerKind.Settlement,
+                node_id,
+                CustodianKind.Settlement,
+                node_id,
+                good,
+                qty,
+            ) {
+                set world.nodes[node_id].silver -= paid
+                set world.nodes[node_id].bought_today[good] += qty
+                set world.nodes[node_id].total_bought[good] += qty
+                let home = world.parties[party_id].home_node
+                set world.nodes[home].silver += paid
+            }
+        }
+        set world.parties[party_id].carrying_trade = false
+        set world.parties[party_id].trade_good     = -1
+        set world.parties[party_id].trade_dest     = -1
+        if node_id != world.parties[party_id].home_node {
+            let _back = route_party_to(mut world, party_id, world.parties[party_id].home_node, allow_clandestine = false)
+        }
+    }
+}
+
+// Reverses a traveling party mid-leg when its ahead crossing floods or closes (MAJOR 6).
+fn reverse_party_mid_leg(world: *mut World, party_id: int) {
+    let old_origin                         = world.parties[party_id].leg_origin
+    let old_target                         = world.parties[party_id].leg_target
+    let old_cost                           = max(world.parties[party_id].leg_cost, 0.001)
+    let along                              = clamp(world.parties[party_id].leg_done / old_cost, 0.0, 1.0)
+    set world.parties[party_id].leg_origin = old_target
+    set world.parties[party_id].leg_target = old_origin
+    set world.parties[party_id].leg_done   = (1.0 - along) * old_cost
+    set world.parties[party_id].reversing  = true
+    set world.parties[party_id].route[0]   = old_origin
+    set world.parties[party_id].route_len  = 1
+    set world.parties[party_id].route_next = 0
+    set world.counters.mid_leg_reversals += 1
+    if party_id == world.player_party {
+        push_chronicle(mut world, -1, fmt(mut world.allocator, "Crossing closed ahead on ${world.content.edges[world.parties[party_id].leg_edge].name}; turning back to ${world.content.nodes[old_origin].name}."))
+    }
+}
+
+// Walks all traveling parties for `minutes` campaign time, preserving arrival remainder & exact arrival timestamp.
+pub fn step_party_movement(world: *mut World, minutes: int) {
+    let days = f64(minutes) / f64(MINUTES_PER_DAY)
+    for party_id in 0..world.parties.len() {
+        if not world.parties[party_id].alive or not party_is_traveling(&world.parties[party_id]) {
+            continue
+        }
+        let eid = world.parties[party_id].leg_edge
+        if not world.parties[party_id].reversing and eid >= 0 and (world.edges[eid].closed or world.edges[eid].flooded) {
+            reverse_party_mid_leg(mut world, party_id)
+        }
+        let posture   = &world.content.postures[world.parties[party_id].posture]
+        let speed_day = world.parties[party_id].speed_km_per_day * posture.speed_mult * world.weather_speed
+        let speed_min = max(speed_day / f64(MINUTES_PER_DAY), 0.0001)
+        let mut left = speed_day * days
+        loop {
+            let remaining = world.parties[party_id].leg_cost - world.parties[party_id].leg_done
+            if left < remaining {
+                set world.parties[party_id].leg_done += left
+                let cost  = max(world.parties[party_id].leg_cost, 0.0001)
+                let along = clamp(world.parties[party_id].leg_done / cost, 0.0, 1.0)
+                let from  = world.parties[party_id].leg_origin
+                let dest  = world.parties[party_id].leg_target
+                set world.parties[party_id].x_km = math::lerp(world.graph.x[from], world.graph.x[dest], along)
+                set world.parties[party_id].y_km = math::lerp(world.graph.y[from], world.graph.y[dest], along)
+                break
+            }
+            set left -= remaining
+            let arrived                           = world.parties[party_id].leg_target
+            set world.parties[party_id].node      = arrived
+            set world.parties[party_id].x_km      = world.graph.x[arrived]
+            set world.parties[party_id].y_km      = world.graph.y[arrived]
+            set world.parties[party_id].reversing = false
+            set world.parties[party_id].route_next += 1
+            if world.parties[party_id].route_next >= world.parties[party_id].route_len {
+                set world.parties[party_id].route_len      = 0
+                set world.parties[party_id].route_next     = 0
+                set world.parties[party_id].leg_edge       = -1
+                set world.parties[party_id].leg_done       = 0.0
+                set world.parties[party_id].leg_cost       = 0.0
+                set world.parties[party_id].arrived_at_min = f64(world.total_minutes) - (left / speed_min)
+                on_party_arrived(mut world, party_id, arrived)
+                break
+            }
+            if not start_party_leg(mut world, party_id, allow_clandestine = false) {
+                set world.parties[party_id].route_len      = 0
+                set world.parties[party_id].route_next     = 0
+                set world.parties[party_id].leg_edge       = -1
+                set world.parties[party_id].arrived_at_min = f64(world.total_minutes) - (left / speed_min)
+                on_party_arrived(mut world, party_id, arrived)
+                break
+            }
+        }
+    }
+}
+
+// Recomputes settlement bid/ask prices smoothly from stock cover ratio and active CEL price_bias.
+pub fn reprice_all_nodes(world: *mut World) {
+    for n_idx, node_spec in world.content.nodes {
+        let bias = world.nodes[n_idx].price_bias
+        for g_idx, good in world.content.goods {
+            let need_day = max(1.0, (f64(node_spec.population) * good.daily_need_per_100) / 100.0)
+            let target   = max(f64(good.trade_unit), need_day * node_spec.target_days)
+            let stock    = f64(settlement_stock(world, n_idx, g_idx))
+            let ratio    = clamp(stock / target, 0.15, 2.5)
+            let mult     = clamp((1.45 - (ratio * 0.45)) * bias, 0.55, 2.6)
+            let mid      = max(2.0, f64(good.base_price) * mult)
+            set world.nodes[n_idx].bid_price[g_idx] = max(1, int(floor(mid * 0.92)))
+            set world.nodes[n_idx].ask_price[g_idx] = max(2, int(ceil(mid * 1.08)))
+        }
+    }
+}
+
+fn find_idle_carter_at(world: *World, node_id: int) -> int {
+    if world.disable_carters {
+        return -1
+    }
+    for idx, party in world.parties {
+        if party.alive and (party.kind == PartyKind.Carter or party.kind == PartyKind.Merchant) and not party_is_traveling(&party) and not party.carrying_trade and party.node == node_id {
+            return idx
+        }
+    }
+    return -1
+}
+
+struct BestSupplier {
+    node:        int,
+    landed_cost: f64,
+    first_hop:   int,
+    hops:        int,
+}
+
+// Bounded 2-hop CSR neighbour scan (O(degree^2), scaling cleanly to 1,000+ settlements without O(N^2) scans).
+fn find_cheapest_supplier(world: *World, buyer_node: int, good_id: int, cart_load_kg: f64) -> BestSupplier {
+    let mut best = BestSupplier(node = -1, landed_cost = 1.0e12, first_hop = -1, hops = 0)
+    let trade_u  = max(1, world.content.goods[good_id].trade_unit)
+    let max_hops = world.content.max_trade_hops
+
+    for road1 in world.graph.first[buyer_node]..world.graph.first[buyer_node + 1] {
+        let edge1 = world.graph.edge_id[road1]
+        let cost1 = edge_cost_for_trade(world, edge1, cart_load_kg)
+        if cost1 < 0.0 {
+            continue
+        }
+        let near_node = world.graph.destination[road1]
+        let toll1     = f64(world.edges[edge1].toll_silver) / f64(trade_u)
+        let avail1    = settlement_free_stock(world, near_node, good_id)
+        if avail1 >= trade_u {
+            let landed = f64(world.nodes[near_node].ask_price[good_id]) + (cost1 * 0.45) + toll1
+            if landed < best.landed_cost {
+                set best = BestSupplier(node = near_node, landed_cost = landed, first_hop = near_node, hops = 1)
+            }
+        }
+        if max_hops < 2 {
+            continue
+        }
+        for road2 in world.graph.first[near_node]..world.graph.first[near_node + 1] {
+            let far_node = world.graph.destination[road2]
+            if far_node == buyer_node {
+                continue
+            }
+            let edge2 = world.graph.edge_id[road2]
+            let cost2 = edge_cost_for_trade(world, edge2, cart_load_kg)
+            if cost2 < 0.0 {
+                continue
+            }
+            let avail2 = settlement_free_stock(world, far_node, good_id)
+            if avail2 >= trade_u {
+                let toll2  = f64(world.edges[edge2].toll_silver) / f64(trade_u)
+                let landed = f64(world.nodes[far_node].ask_price[good_id]) + ((cost1 + cost2) * 0.45) + toll1 + toll2
+                if landed < best.landed_cost {
+                    set best = BestSupplier(node = far_node, landed_cost = landed, first_hop = near_node, hops = 2)
+                }
+            }
+        }
+    }
+    return best
+}
+
+// Independent morning make-vs-buy settlement planner (`L-UVK6E6WZMSZ4C5JC`, `valley/choice.md`).
+pub fn run_morning_planner(world: *mut World) {
+    set world.counters.planner_runs += 1
+    let good_count = world.content.goods.len()
+    let cart_load  = 320.0
+
+    for n_idx in 0..world.nodes.len() {
+        let node_spec = world.content.nodes[n_idx]
+        if node_spec.is_external {
+            for g_idx, good in world.content.goods {
+                let stock = settlement_stock(world, n_idx, g_idx)
+                let cap   = good.trade_unit * 8
+                if stock < cap {
+                    add_stock(mut world, OwnerKind.Settlement, n_idx, CustodianKind.Settlement, n_idx, g_idx, good.trade_unit)
+                }
+            }
+            continue
+        }
+
+        set world.nodes[n_idx].labour_trade = 0.0
+        for g_idx in 0..good_count {
+            set world.nodes[n_idx].labour_domestic[g_idx]         = 0.0
+            set world.nodes[n_idx].domestic_produced_today[g_idx] = 0
+            set world.nodes[n_idx].bought_today[g_idx]            = 0
+            set world.nodes[n_idx].sold_today[g_idx]              = 0
+            set world.nodes[n_idx].trade_partner_today[g_idx]     = -1
+        }
+
+        for g_idx, good in world.content.goods {
+            if good.consumable and good.daily_need_per_100 > 0.0 {
+                let need   = int(ceil((f64(node_spec.population) * good.daily_need_per_100) / 100.0))
+                let _eaten = consume_free_stock(mut world, OwnerKind.Settlement, n_idx, CustodianKind.Settlement, n_idx, g_idx, need)
+            }
+        }
+
+        let mut free_workers      = f64(node_spec.workers)
+        let mut best_export_good  = 0
+        let mut best_export_yield = 0.0
+        for g_idx in 0..good_count {
+            let yield_val = node_spec.resource_yields[g_idx]
+            let export_v  = yield_val * f64(world.content.goods[g_idx].base_price)
+            if export_v > best_export_yield {
+                set best_export_yield = export_v
+                set best_export_good  = g_idx
+            }
+        }
+
+        for g_idx, good in world.content.goods {
+            let need_day = (f64(node_spec.population) * good.daily_need_per_100) / 100.0
+            if need_day <= 0.0 {
+                continue
+            }
+            let stock   = f64(settlement_stock(world, n_idx, g_idx))
+            let target  = need_day * node_spec.target_days
+            let deficit = max(0.0, target - stock)
+            if deficit <= 0.0 {
+                continue
+            }
+            let local_yield = node_spec.resource_yields[g_idx]
+            let dom_cost    = if local_yield > 0.001 {
+                max(1.0, best_export_yield / local_yield)
+            } else {
+                1.0e9
+            }
+
+            let supplier = if world.disable_carters {
+                BestSupplier(node = -1, landed_cost = 1.0e12, first_hop = -1, hops = 0)
+            } else {
+                find_cheapest_supplier(world, n_idx, g_idx, cart_load)
+            }
+
+            let prefer_buy = (supplier.node >= 0) and (supplier.landed_cost < (dom_cost * 0.95)) and (node_free_silver(&world.nodes[n_idx]) >= (world.nodes[supplier.node].ask_price[g_idx] * good.trade_unit))
+
+            if prefer_buy {
+                let qty    = good.trade_unit
+                let price  = world.nodes[supplier.node].ask_price[g_idx]
+                let cost   = qty * price
+                set world.nodes[n_idx].trade_partner_today[g_idx] = supplier.node
+                let carter = find_idle_carter_at(world, supplier.node)
+                if carter >= 0 and node_free_silver(&world.nodes[n_idx]) >= cost {
+                    if transfer_stock_atomic(
+                        mut world,
+                        OwnerKind.Settlement,
+                        supplier.node,
+                        CustodianKind.Settlement,
+                        supplier.node,
+                        OwnerKind.Party,
+                        carter,
+                        CustodianKind.Party,
+                        carter,
+                        g_idx,
+                        qty,
+                    ) {
+                        set world.parties[carter].carrying_trade = true
+                        set world.parties[carter].trade_good     = g_idx
+                        set world.parties[carter].trade_dest     = n_idx
+                        let hops = route_party_to(mut world, carter, n_idx, allow_clandestine = false)
+                        if hops > 0 {
+                            set world.nodes[supplier.node].sold_today[g_idx] += qty
+                            set world.nodes[supplier.node].total_sold[g_idx] += qty
+                            set world.counters.carters_dispatched            += 1
+                            set world.nodes[n_idx].labour_trade              += 1.0
+                            continue
+                        } else {
+                            let _restored = transfer_stock_atomic(
+                                mut world,
+                                OwnerKind.Party,
+                                carter,
+                                CustodianKind.Party,
+                                carter,
+                                OwnerKind.Settlement,
+                                supplier.node,
+                                CustodianKind.Settlement,
+                                supplier.node,
+                                g_idx,
+                                qty,
+                            )
+                            set world.parties[carter].carrying_trade = false
+                            set world.parties[carter].trade_good     = -1
+                            set world.parties[carter].trade_dest     = -1
+                        }
+                    }
+                } else if node_free_silver(&world.nodes[n_idx]) >= cost and free_workers >= 1.0 {
+                    if transfer_stock_atomic(
+                        mut world,
+                        OwnerKind.Settlement,
+                        supplier.node,
+                        CustodianKind.Settlement,
+                        supplier.node,
+                        OwnerKind.Settlement,
+                        n_idx,
+                        CustodianKind.Settlement,
+                        n_idx,
+                        g_idx,
+                        qty,
+                    ) {
+                        set world.nodes[n_idx].silver -= cost
+                        set world.nodes[supplier.node].silver            += cost
+                        set world.nodes[n_idx].bought_today[g_idx]       += qty
+                        set world.nodes[n_idx].total_bought[g_idx]       += qty
+                        set world.nodes[supplier.node].sold_today[g_idx] += qty
+                        set world.nodes[supplier.node].total_sold[g_idx] += qty
+                        set world.nodes[n_idx].labour_trade              += 1.0
+                        set free_workers -= 1.0
+                        continue
+                    }
+                }
+            }
+
+            if local_yield > 0.001 and free_workers > 0.0 {
+                let workers_needed = min(free_workers, ceil(deficit / local_yield))
+                let produced       = int(floor(workers_needed * local_yield))
+                if produced > 0 {
+                    add_stock(mut world, OwnerKind.Settlement, n_idx, CustodianKind.Settlement, n_idx, g_idx, produced)
+                    set world.nodes[n_idx].labour_domestic[g_idx]         += workers_needed
+                    set world.nodes[n_idx].domestic_produced_today[g_idx] += produced
+                    set world.nodes[n_idx].total_domestic_produced[g_idx] += produced
+                    set free_workers -= workers_needed
+                }
+            }
+        }
+
+        if free_workers > 0.0 and node_spec.resource_yields[best_export_good] > 0.001 {
+            let produced = int(floor(free_workers * node_spec.resource_yields[best_export_good]))
+            if produced > 0 {
+                add_stock(mut world, OwnerKind.Settlement, n_idx, CustodianKind.Settlement, n_idx, best_export_good, produced)
+                set world.nodes[n_idx].labour_domestic[best_export_good]         += free_workers
+                set world.nodes[n_idx].domestic_produced_today[best_export_good] += produced
+                set world.nodes[n_idx].total_domestic_produced[best_export_good] += produced
+            }
+        }
+    }
+    reprice_all_nodes(mut world)
+}
+
+// Checks open Haul obligations on arrival at `node_id` and settles them atomically & idempotently.
+pub fn check_haul_deliveries_at_node(world: *mut World, node_id: int) {
+    for idx in 0..world.obligations.len() {
+        let obl = world.obligations[idx]
+        if obl.status != ObligationStatus.Open or obl.settled_once or obl.target_node != node_id {
+            continue
+        }
+        if obl.is_silver or obl.good_id < 0 or obl.qty <= 0 {
+            continue
+        }
+        let pid = world.people[obl.debtor_person].party_id
+        if pid < 0 or world.parties[pid].node != node_id {
+            continue
+        }
+        let delivered = settle_reserved_stock_atomic(
+            mut world,
+            OwnerKind.Person,
+            obl.creditor_person,
+            CustodianKind.Party,
+            pid,
+            OwnerKind.Settlement,
+            node_id,
+            CustodianKind.Settlement,
+            node_id,
+            obl.good_id,
+            obl.qty,
+        )
+        if not delivered {
+            continue
+        }
+        set world.obligations[idx].status       = ObligationStatus.Fulfilled
+        set world.obligations[idx].settled_once = true
+        if obl.offer_id >= 0 and obl.offer_id < world.offers.len() {
+            let spec                                 = world.content.offers[world.offers[obl.offer_id].spec_index]
+            let _paid                                = settle_reserved_silver_atomic(mut world, obl.creditor_person, obl.debtor_person, spec.silver_amount)
+            set world.offers[obl.offer_id].completed = true
+            set world.offers[obl.offer_id].active    = false
+        }
+        adjust_reliability(mut world, obl.debtor_person, 4.0)
+        push_chronicle(mut world, world.people[obl.debtor_person].seat, fmt(mut world.allocator, "Delivered ${obl.label} at ${world.content.nodes[node_id].name}; wage settled."))
+    }
+}
+
+// Runs autonomous NPC schedules (departing on the clock without waiting for players) and idempotent deadlines/fallbacks.
+pub fn step_schedules_and_deadlines(world: *mut World) {
+    for p_idx in 0..world.parties.len() {
+        if not world.parties[p_idx].alive or world.parties[p_idx].kind == PartyKind.PlayerCompany {
+            continue
+        }
+        if party_is_traveling(&world.parties[p_idx]) or world.parties[p_idx].carrying_trade {
+            continue
+        }
+        let sched = &world.content.parties[p_idx].schedule
+        if sched.len() == 0 {
+            continue
+        }
+        let s_idx = world.parties[p_idx].active_schedule_idx
+        if s_idx >= sched.len() {
+            continue
+        }
+        let stop = sched[s_idx]
+        if world.total_minutes >= stop.depart_minute {
+            let hops = route_party_to(mut world, p_idx, stop.target_node, allow_clandestine = false)
+            if hops > 0 {
+                if stop.repeat_days > 0 {
+                    set world.parties[p_idx].active_schedule_idx = (s_idx + 1) % sched.len()
+                } else {
+                    set world.parties[p_idx].active_schedule_idx = s_idx + 1
+                }
+                push_chronicle(mut world, -1, fmt(mut world.allocator, "${world.parties[p_idx].name} departed on schedule for ${world.content.nodes[stop.target_node].name}."))
+            }
+        }
+    }
+
+    for mut right in &mut world.rights {
+        if right.active and world.total_minutes > right.expires_at_min {
+            set right.active         = false
+            set right.revoked_reason = "expired"
+        }
+    }
+
+    for o_idx in 0..world.offers.len() {
+        let offer = world.offers[o_idx]
+        if not offer.active or offer.accepted_by >= 0 or offer.expired {
+            continue
+        }
+        let spec = world.content.offers[offer.spec_index]
+        if world.total_minutes >= spec.deadline_minute {
+            set world.offers[o_idx].active        = false
+            set world.offers[o_idx].expired       = true
+            set world.offers[o_idx].fallback_used = spec.fallback_person >= 0
+            if spec.fallback_person >= 0 {
+                set world.counters.offers_fallback += 1
+                push_chronicle(mut world, -1, fmt(mut world.allocator, "${world.people[spec.issuer_person].name} fell back to ${world.people[spec.fallback_person].name} for '${spec.label}'."))
+            }
+        }
+    }
+
+    for idx in 0..world.obligations.len() {
+        let obl = world.obligations[idx]
+        if obl.status != ObligationStatus.Open or obl.settled_once {
+            continue
+        }
+        if world.total_minutes < obl.deadline_min {
+            continue
+        }
+        if obl.ground == ObligationGround.Pledge and obl.depends_on_right >= 0 {
+            if obl.backing == BackingStatus.Backed and has_active_right(world, obl.debtor_person, RightScope.EdgePassage, obl.depends_on_right) {
+                set world.obligations[idx].status       = ObligationStatus.Fulfilled
+                set world.obligations[idx].settled_once = true
+                adjust_reliability(mut world, obl.debtor_person, 5.0)
+                adjust_favour(mut world, obl.creditor_person, obl.debtor_person, 4.0)
+                push_chronicle(mut world, world.people[obl.debtor_person].seat, fmt(mut world.allocator, "Kept pledge '${obl.label}' for ${world.people[obl.creditor_person].name}."))
+                continue
+            }
+        }
+        set world.obligations[idx].status       = ObligationStatus.Breached
+        set world.obligations[idx].settled_once = true
+        set world.counters.breaches += 1
+        if obl.offer_id >= 0 and obl.offer_id < world.offers.len() {
+            let spec                                     = world.content.offers[world.offers[obl.offer_id].spec_index]
+            let _rel = release_person_silver(mut world, obl.creditor_person, spec.silver_amount)
+            set world.offers[obl.offer_id].active        = false
+            set world.offers[obl.offer_id].expired       = true
+            set world.offers[obl.offer_id].fallback_used = spec.fallback_person >= 0
+        }
+        adjust_reliability(mut world, obl.debtor_person, -12.0)
+        adjust_favour(mut world, obl.creditor_person, obl.debtor_person, -6.0)
+        let _occ = record_occurrence(
+            mut world,
+            obl.node,
+            -1,
+            obl.debtor_person,
+            -1,
+            fmt(mut world.allocator, "breached_${obl.id}"),
+            fmt(mut world.allocator, "${world.people[obl.debtor_person].name} missed deadline for '${obl.label}'"),
+            "deadline_breach",
+            covert       = false,
+            counterparty = obl.creditor_person,
+        )
+        push_chronicle(mut world, world.people[obl.debtor_person].seat, fmt(mut world.allocator, "Breached deadline for '${obl.label}' (${world.people[obl.creditor_person].name})."))
+    }
+}
+
+// Records a new Occurrence and grants DirectWitness accounts ONLY to people actually present (or spotters if covert).
+pub fn record_occurrence(
+    world:           *mut World,
+    node_id:         int,
+    edge_id:         int,
+    actor_person:    int,
+    advocate_person: int,
+    fact_tag:        Str,
+    public_act:      Str,
+    private_terms:   Str,
+    covert:          bool,
+    counterparty:    int,
+) -> int {
+    let occ_id = world.next_occur_id
+    set world.next_occur_id        += 1
+    set world.counters.occurrences += 1
+    mut world.occurrences.push(mut world.allocator, OccurrenceRecord(
+        id                   = occ_id,
+        at_min               = world.total_minutes,
+        node                 = node_id,
+        edge                 = edge_id,
+        actor_person         = actor_person,
+        advocate_person      = advocate_person,
+        public_act           = public_act,
+        private_terms        = private_terms,
+        fact_tag             = fact_tag,
+        subject_id           = if edge_id >= 0 then edge_id else node_id,
+        covert               = covert,
+        resolved_consequence = false,
+    ))
+
+    mut world.accounts.push(mut world.allocator, AccountRecord(
+        owner_person        = actor_person,
+        occurrence_id       = occ_id,
+        source              = KnowledgeSource.DirectWitness,
+        speaker_person      = actor_person,
+        learned_at_min      = world.total_minutes,
+        knows_private_terms = true,
+    ))
+    if counterparty >= 0 and counterparty != actor_person {
+        mut world.accounts.push(mut world.allocator, AccountRecord(
+            owner_person        = counterparty,
+            occurrence_id       = occ_id,
+            source              = KnowledgeSource.DirectWitness,
+            speaker_person      = counterparty,
+            learned_at_min      = world.total_minutes,
+            knows_private_terms = true,
+        ))
+    }
+
+    let actor_stealth = applied_skill(world, actor_person, world.content.woodcraft_skill)
+    let is_night      = world.minute_of_day < 360 or world.minute_of_day >= 1200
+    let vis_factor    = world.visibility * (if is_night then 0.55 else 1.0)
+    for p_idx, person in world.people {
+        if p_idx == actor_person or p_idx == counterparty {
+            continue
+        }
+        let present = if node_id >= 0 {
+            person.node == node_id
+        } else if edge_id >= 0 {
+            person.node == world.content.edges[edge_id].from_node or person.node == world.content.edges[edge_id].to_node
+        } else {
+            false
+        }
+        if not present {
+            continue
+        }
+        if covert {
+            let scout = applied_skill(world, p_idx, world.content.scouting_skill) * vis_factor
+            if scout <= actor_stealth {
+                continue
+            }
+        }
+        mut world.accounts.push(mut world.allocator, AccountRecord(
+            owner_person        = p_idx,
+            occurrence_id       = occ_id,
+            source              = KnowledgeSource.DirectWitness,
+            speaker_person      = p_idx,
+            learned_at_min      = world.total_minutes,
+            knows_private_terms = false,
+        ))
+    }
+    return occ_id
+}
+
+// Advances the simulation by exactly one campaign minute (the deterministic fixed quantum).
+pub fn step_one_minute(world: *mut World) {
+    set world.total_minutes += 1
+    set world.minute_of_day = world.total_minutes % MINUTES_PER_DAY
+    let new_day             = (world.total_minutes / MINUTES_PER_DAY) + 1
+    if new_day != world.day {
+        set world.day = new_day
+        set world.counters.days_run += 1
+        refresh_weather_and_rules(mut world)
+    }
+    if world.minute_of_day == MORNING_MINUTE {
+        refresh_weather_and_rules(mut world)
+        run_morning_planner(mut world)
+    }
+    step_party_movement(mut world, 1)
+    step_schedules_and_deadlines(mut world)
+    check_encounters(mut world)
+}
+
+// Advances the simulation by `count` campaign minutes, halting early if an encounter opens.
+pub fn advance_minutes(world: *mut World, count: int) -> int {
+    let mut stepped = 0
+    for _step in 0..count {
+        if world.active_encounter >= 0 {
+            break
+        }
+        step_one_minute(mut world)
+        set stepped += 1
+    }
+    return stepped
+}
+
+// Advances real wall seconds (`dt_s * speed_mult`) via the fixed 1-minute quantum accumulator.
+pub fn advance_real_seconds(world: *mut World, dt_s: f64, speed_mult: f64) -> int {
+    if dt_s <= 0.0 or speed_mult <= 0.0 or world.active_encounter >= 0 {
+        return 0
+    }
+    let add_min = (dt_s * speed_mult * f64(MINUTES_PER_DAY)) / world.content.day_seconds
+    set world.clock_accum_min += add_min
+    let whole = int(floor(world.clock_accum_min))
+    if whole <= 0 {
+        return 0
+    }
+    set world.clock_accum_min -= f64(whole)
+    return advance_minutes(mut world, whole)
+}

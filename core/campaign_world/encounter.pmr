@@ -1,0 +1,328 @@
+// Situation-driven encounter derivation (`setting/encounters.md`), playable Standoff/Yield/Retreat/Fight
+// resolution in campaign state, and standalone battle JSON fixture export (deferring live UDP battle mode-switch
+// until `origin/soldier-record` merges).
+
+pub enum EncounterChoice { Parley, PayToll, YieldCargo, Evade, Fight }
+
+fn party_detection_range_km(world: *World, party_id: int, terrain_woodland: bool) -> f64 {
+    let cfg      = &world.content.encounter_config
+    let party    = &world.parties[party_id]
+    let posture  = &world.content.postures[party.posture]
+    let scout    = applied_skill(world, party.leader_person, world.content.scouting_skill)
+    let is_night = world.minute_of_day < 360 or world.minute_of_day >= 1200
+    let mut range = cfg.base_detect_km * (0.65 + (scout / 100.0)) * posture.detect_mult * world.visibility
+    if terrain_woodland {
+        set range *= cfg.woodland_detect_mult
+    }
+    if is_night {
+        set range *= cfg.night_detect_mult
+    }
+    return max(0.25, range)
+}
+
+fn terrain_is_woodland(world: *World, node_id: int) -> bool {
+    if node_id < 0 or node_id >= world.content.nodes.len() {
+        return false
+    }
+    return world.content.nodes[node_id].terrain == TerrainKind.Woodland
+}
+
+// Derives the exact encounter opening from map state: detection distance, posture vulnerability, speed, and strength.
+pub fn derive_opening(
+    world:            *World,
+    player_party_id:  int,
+    other_party_id:   int,
+    terrain_woodland: bool,
+) -> EncounterOpening {
+    let cfg       = &world.content.encounter_config
+    let p_range   = party_detection_range_km(world, player_party_id, terrain_woodland)
+    let o_range   = party_detection_range_km(world, other_party_id, terrain_woodland)
+    let p_party   = &world.parties[player_party_id]
+    let o_party   = &world.parties[other_party_id]
+    let p_posture = &world.content.postures[p_party.posture]
+    let o_posture = &world.content.postures[o_party.posture]
+
+    let p_power = f64(max(1, p_party.men - p_party.wounded)) * (1.0 + (applied_skill(world, p_party.leader_person, world.content.command_skill) + applied_skill(world, p_party.leader_person, world.content.melee_skill)) / 200.0)
+    let o_power = f64(max(1, o_party.men - o_party.wounded)) * (1.0 + (applied_skill(world, o_party.leader_person, world.content.command_skill) + applied_skill(world, o_party.leader_person, world.content.melee_skill)) / 200.0)
+
+    if (o_range >= p_range + cfg.ambush_margin_km) and p_posture.vulnerable {
+        return EncounterOpening.Ambush
+    }
+    if (p_range >= o_range + cfg.ambush_margin_km) and o_posture.vulnerable {
+        return EncounterOpening.Ambush
+    }
+    if o_party.kind == PartyKind.Raider and (p_power >= o_power * cfg.yield_power_ratio) {
+        return EncounterOpening.Yield
+    }
+    if not terrain_woodland and (o_party.speed_km_per_day >= p_party.speed_km_per_day * cfg.rundown_speed_ratio) {
+        return EncounterOpening.RunDown
+    }
+    if abs(p_range - o_range) < cfg.ambush_margin_km {
+        return EncounterOpening.Standoff
+    }
+    return EncounterOpening.Pitched
+}
+
+// Checks whether the player company has come into contact with any active raider/warden party.
+pub fn check_encounters(world: *mut World) {
+    if world.active_encounter >= 0 {
+        return
+    }
+    let p_idx    = world.player_party
+    let player_x = world.parties[p_idx].x_km
+    let player_y = world.parties[p_idx].y_km
+    let rad      = world.content.encounter_config.contact_radius_km
+    let rad2     = rad * rad
+
+    for other_idx in 0..world.parties.len() {
+        if other_idx == p_idx or not world.parties[other_idx].alive {
+            continue
+        }
+        let kind = world.parties[other_idx].kind
+        if kind != PartyKind.Raider and kind != PartyKind.Warden {
+            continue
+        }
+        if world.total_minutes < world.parties[other_idx].wait_until_min {
+            continue
+        }
+        let dx = world.parties[other_idx].x_km - player_x
+        let dy = world.parties[other_idx].y_km - player_y
+        if ((dx * dx) + (dy * dy)) > rad2 {
+            continue
+        }
+        let near_node = world.parties[p_idx].node
+        let woodland  = terrain_is_woodland(world, near_node)
+        let p_range   = party_detection_range_km(world, p_idx, woodland)
+        let o_range   = party_detection_range_km(world, other_idx, woodland)
+        let opening   = derive_opening(world, p_idx, other_idx, woodland)
+        let enc_id    = world.next_enc_id
+        set world.next_enc_id                 += 1
+        set world.counters.encounters_derived += 1
+
+        let terrain_label = if woodland then "woodland_road" else "valley_road"
+        let weather_label = world.content.weather_schedule[world.weather_index].label
+        let toll_demand   = world.content.encounter_config.default_toll_demand
+        let summary       = fmt(
+            mut world.allocator,
+            "${world.parties[other_idx].name} (${world.parties[other_idx].men} men) met on ${terrain_label} (${weather_label}); opening derived from map state.",
+        )
+
+        let rec = EncounterRecord(
+            id                    = enc_id,
+            at_min                = world.total_minutes,
+            player_party          = p_idx,
+            other_party           = other_idx,
+            node                  = near_node,
+            edge                  = world.parties[p_idx].leg_edge,
+            opening               = opening,
+            outcome               = EncounterOutcome.Pending,
+            player_detected_first = p_range >= o_range,
+            other_detected_first  = o_range > p_range,
+            detection_range_km    = max(p_range, o_range),
+            toll_demand_silver    = toll_demand,
+            cargo_demand_good     = 0,
+            cargo_demand_qty      = 2,
+            terrain_label         = terrain_label,
+            weather_label         = weather_label,
+            summary               = summary,
+        )
+        let slot = world.encounters.len()
+        mut world.encounters.push(mut world.allocator, rec)
+        set world.active_encounter = slot
+        push_chronicle(mut world, -1, summary)
+        return
+    }
+}
+
+pub fn opening_name(opening: EncounterOpening) -> Str {
+    return if opening == {
+        EncounterOpening.None     => "None"
+        EncounterOpening.Ambush   => "Ambush"
+        EncounterOpening.RunDown  => "Run-Down"
+        EncounterOpening.Standoff => "Standoff"
+        EncounterOpening.Yield    => "Yield"
+        EncounterOpening.Pitched  => "Pitched"
+    }
+}
+
+// Resolves the currently active encounter in campaign state with deterministic rules and reconciles losses/loot/deeds.
+pub fn resolve_encounter(world: *mut World, seat: int, choice: EncounterChoice) -> ActionResult {
+    if world.active_encounter < 0 or world.active_encounter >= world.encounters.len() {
+        return fail_res("no_encounter", "No encounter is active.")
+    }
+    let e_idx     = world.active_encounter
+    let enc       = world.encounters[e_idx]
+    let p_idx     = enc.player_party
+    let o_idx     = enc.other_party
+    let player_id = seat_person(world, seat)
+    if player_id < 0 {
+        return fail_res("bad_seat", "Seat has no actor.")
+    }
+
+    set world.parties[o_idx].wait_until_min = world.total_minutes + 240
+
+    let mut force_fight = false
+    if choice as EncounterChoice.{
+        Parley => {
+            let pers = applied_skill(world, player_id, world.content.persuasion_skill)
+            let roll = rng_unit(mut world) * 100.0
+            if enc.opening == EncounterOpening.Yield or pers >= 45.0 or (roll < pers + 25.0) {
+                set world.encounters[e_idx].outcome = if enc.opening == EncounterOpening.Yield {
+                    EncounterOutcome.Dispersed
+                } else {
+                    EncounterOutcome.Parleyed
+                }
+                set world.active_encounter = -1
+                let msg = fmt(mut world.allocator, "Parleyed cleanly with ${world.parties[o_idx].name}; both sides stood down.")
+                push_chronicle(mut world, seat, msg)
+                return ok_res("parleyed", msg)
+            }
+            return fail_res("parley_rejected", fmt(mut world.allocator, "${world.parties[o_idx].name} rejected parley — pay toll, evade, or fight."))
+        }
+        PayToll => {
+            let toll = enc.toll_demand_silver
+            if free_silver(&world.people[player_id]) < toll {
+                return fail_res("insufficient_silver", fmt(mut world.allocator, "Need ${toll} free ${world.content.currency_name} to pay off ${world.parties[o_idx].name}."))
+            }
+            let _paid = transfer_person_silver_atomic(mut world, player_id, world.parties[o_idx].leader_person, toll)
+            set world.encounters[e_idx].outcome = EncounterOutcome.PaidToll
+            set world.active_encounter          = -1
+            let msg                             = fmt(mut world.allocator, "Paid ${toll} ${world.content.currency_name} to ${world.parties[o_idx].name} and passed unhindered.")
+            push_chronicle(mut world, seat, msg)
+            return ok_res("paid_toll", msg)
+        }
+        YieldCargo => {
+            let good = enc.cargo_demand_good
+            let qty  = min(enc.cargo_demand_qty, lot_free(world, OwnerKind.Person, player_id, CustodianKind.Party, p_idx, good))
+            if qty > 0 {
+                let _moved = transfer_stock_atomic(
+                    mut world,
+                    OwnerKind.Person,
+                    player_id,
+                    CustodianKind.Party,
+                    p_idx,
+                    OwnerKind.Party,
+                    o_idx,
+                    CustodianKind.Party,
+                    o_idx,
+                    good,
+                    qty,
+                )
+            }
+            set world.encounters[e_idx].outcome = EncounterOutcome.Yielded
+            set world.active_encounter          = -1
+            let msg                             = fmt(mut world.allocator, "Yielded ${qty} ${world.content.goods[good].name} to ${world.parties[o_idx].name} and broke contact.")
+            push_chronicle(mut world, seat, msg)
+            return ok_res("yielded", msg)
+        }
+        Evade => {
+            let wood  = applied_skill(world, player_id, world.content.woodcraft_skill)
+            let scout = applied_skill(world, player_id, world.content.scouting_skill)
+            let o_sc  = applied_skill(world, world.parties[o_idx].leader_person, world.content.scouting_skill)
+            if (((wood + scout) * 0.55) >= o_sc) or enc.player_detected_first {
+                set world.encounters[e_idx].outcome = EncounterOutcome.Evaded
+                set world.active_encounter          = -1
+                let msg = fmt(mut world.allocator, "Evaded ${world.parties[o_idx].name} through cover.")
+                push_chronicle(mut world, seat, msg)
+                return ok_res("evaded", msg)
+            }
+            set force_fight = true
+        }
+        Fight => {
+            set force_fight = true
+        }
+    }
+    if not force_fight {
+        return fail_res("unresolved", "Encounter not resolved.")
+    }
+
+    let p_cmd   = applied_skill(world, player_id, world.content.command_skill)
+    let p_mel   = applied_skill(world, player_id, world.content.melee_skill)
+    let o_lead  = world.parties[o_idx].leader_person
+    let o_cmd   = applied_skill(world, o_lead, world.content.command_skill)
+    let o_mel   = applied_skill(world, o_lead, world.content.melee_skill)
+    let p_bonus = if enc.opening == EncounterOpening.Ambush and enc.player_detected_first {
+        1.25
+    } else if enc.opening == EncounterOpening.Ambush and enc.other_detected_first {
+        0.78
+    } else {
+        1.0
+    }
+    let p_score = f64(max(1, world.parties[p_idx].men - world.parties[p_idx].wounded)) * (1.0 + (p_cmd * 0.008) + (p_mel * 0.006)) * p_bonus
+    let o_score = f64(max(1, world.parties[o_idx].men - world.parties[o_idx].wounded)) * (1.0 + (o_cmd * 0.008) + (o_mel * 0.006))
+    let won     = p_score >= o_score
+
+    if won {
+        let p_wounds                     = max(0, int(floor(f64(world.parties[p_idx].men) * 0.15)))
+        set world.parties[p_idx].wounded = min(world.parties[p_idx].men - 1, world.parties[p_idx].wounded + p_wounds)
+        set world.parties[o_idx].men     = max(0, world.parties[o_idx].men / 3)
+        if world.parties[o_idx].men <= 1 {
+            set world.parties[o_idx].alive = false
+        }
+        let loot = min(20, free_silver(&world.people[o_lead]))
+        if loot > 0 {
+            let _taken = transfer_person_silver_atomic(mut world, o_lead, player_id, loot)
+        }
+        set world.encounters[e_idx].outcome = EncounterOutcome.FoughtWon
+        set world.active_encounter          = -1
+        let _occ                            = record_occurrence(
+            mut world,
+            enc.node,
+            enc.edge,
+            player_id,
+            -1,
+            fmt(mut world.allocator, "skirmish_won_${enc.id}"),
+            fmt(mut world.allocator, "${world.people[player_id].name} drove off ${world.parties[o_idx].name} (${opening_name(enc.opening)})"),
+            fmt(mut world.allocator, "loot_${loot}_wounds_${p_wounds}"),
+            covert       = false,
+            counterparty = o_lead,
+        )
+        let msg = fmt(mut world.allocator, "Won ${opening_name(enc.opening)} skirmish against ${world.parties[o_idx].name}: ${p_wounds} wounded, recovered ${loot} ${world.content.currency_name}.")
+        push_chronicle(mut world, seat, msg)
+        return ok_res("fought_won", msg)
+    }
+
+    let p_wounds                        = max(1, int(floor(f64(world.parties[p_idx].men) * 0.35)))
+    set world.parties[p_idx].wounded    = min(world.parties[p_idx].men - 1, world.parties[p_idx].wounded + p_wounds)
+    set world.encounters[e_idx].outcome = EncounterOutcome.FoughtLost
+    set world.active_encounter          = -1
+    let msg = fmt(mut world.allocator, "Forced back by ${world.parties[o_idx].name} (${p_wounds} wounded).")
+    push_chronicle(mut world, seat, msg)
+    return ok_res("fought_lost", msg)
+}
+
+// Exports a standalone JSON battle descriptor derived directly from the encounter's map state, forces, terrain,
+// weather, time of day, and derived opening formation posture (ready for future Battle Mode handoff).
+pub fn format_battle_fixture_json(world: *World, enc_idx: int, allocator: *mut mem::Allocator) -> Str {
+    if enc_idx < 0 or enc_idx >= world.encounters.len() {
+        return "{}"
+    }
+    let enc     = &world.encounters[enc_idx]
+    let p_party = &world.parties[enc.player_party]
+    let o_party = &world.parties[enc.other_party]
+    let hour    = f64(enc.at_min % MINUTES_PER_DAY) / 60.0
+    let opening = opening_name(enc.opening)
+    let p_form  = if enc.opening == EncounterOpening.Ambush and enc.other_detected_first {
+        "column_caught"
+    } else {
+        "shield_line"
+    }
+    let o_form = if enc.opening == EncounterOpening.Ambush and enc.other_detected_first {
+        "flank_ambush"
+    } else {
+        "skirmish_line"
+    }
+    let header = fmt(
+        mut allocator,
+        "{\n  \"source_pack\": \"${world.content.pack_id}\",\n  \"encounter_id\": ${enc.id},\n  \"campaign_minute\": ${enc.at_min},\n  \"time_of_day_hour\": ${Fixed.from(hour, 2)},\n  \"terrain\": \"${enc.terrain_label}\",\n  \"weather\": \"${enc.weather_label}\",\n  \"water_level\": ${Fixed.from(world.water_level, 2)},\n  \"opening\": \"${opening}\",\n  \"detection_range_km\": ${Fixed.from(enc.detection_range_km, 2)},\n",
+    )
+    let side_a = fmt(
+        mut allocator,
+        "  \"sides\": [\n    { \"role\": \"player_company\", \"party\": \"${p_party.id}\", \"template\": \"${world.content.encounter_config.escort_template}\", \"men\": ${p_party.men}, \"wounded\": ${p_party.wounded}, \"opening_posture\": \"${p_form}\" },\n",
+    )
+    let side_b = fmt(
+        mut allocator,
+        "    { \"role\": \"opponent\", \"party\": \"${o_party.id}\", \"template\": \"${world.content.encounter_config.raider_template}\", \"men\": ${o_party.men}, \"wounded\": ${o_party.wounded}, \"opening_posture\": \"${o_form}\" }\n  ]\n}\n",
+    )
+    return fmt(mut allocator, "${header}${side_a}${side_b}")
+}
