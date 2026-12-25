@@ -67,7 +67,7 @@ Slice 1 of slice/s-army-commander intentionally deferred dynamic reserve creatio
 Harvested at finalize of slice/s-army-commander (U-IX3BEL3I5IEH7PXV, merged in PR #9 at 5da4cb4).
 
 ## Next
-Execute Step 1 (vertical plumbing commit: `orders::predict_march_mode`, 5-plan schema & `ai.json`, exhaustive switches, Save v22 staged reader/writer/digest, and tests) in `/scratch/agent2/horse-and-sword/army-commander-2`.
+Execute Step 6 (adaptive determinism fixtures, showcase scenarios, quiet-host `deb15.lan` verification & benchmarks, and `dert` visual/trace evidence) in `/scratch/agent2/horse-and-sword/army-commander-2`.
 
 ## Evidence
 - Slice initialized from `B-553ORL46FD3FI3UG` in worktree `/scratch/agent2/horse-and-sword/army-commander-2` on `main` (`5ab432f`), synced with `origin/main` (`b288643`).

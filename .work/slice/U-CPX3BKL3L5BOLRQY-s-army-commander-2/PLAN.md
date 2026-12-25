@@ -35,12 +35,12 @@ Structured as **always-green vertical commits** (`M6`): every commit compiles cl
 - [x] Add tests covering 2v2, 3v2, single advancer between two fixed blocks, `brawl` fallback, anti-kiting across stalls/pivots/casualties, contact non-withdrawal, `Release` sweep, and Save v22 mid-transit resume parity; verify `mise run check` green and commit.
 
 ## Step 5 — Layer 3 `CenterBreakthrough`, Centralized Width Resolution & Corridor Parity
-- [ ] Implement centralized `resolved_columns_for(...)` across ALL order emission paths (`H2`), never widening on contact and never widening casualty-contracted live columns (tested across `orders::apply` + multiple compaction cycles!).
-- [ ] Implement every-tick `focus_form` & single persisted `echelon_form` maintenance (`on_seat_handoff`, dead spearhead re-election + stale support/latch invalidation, pre-corridor hard-infeasibility trigger).
-- [ ] Implement directional `assess_breakthrough_lane` (`OccupiedHealthy` / `WeakenedShoulder` / `OpenGap` + `breach_ticks` expiry memory, `C3`).
-- [ ] Implement Step D2b breakthrough admission over unassigned `Assignment.Reserve` formations regardless of `committed` (`C1`), prospective rear-OBB shadowing with edge-collapse & swept-approach guards (`C2`), and `Task.BreakthroughExploit` waypoint-gated shoulder/gap admission (zero rear-ending!).
-- [ ] Update corridor projection parity (`project_envelopment_plan` sets `focus_form = -1` / `echelon_form = -1`, `BreakthroughExploit` non-retained, `ReserveHold` B3 stall parity, `H6`).
-- [ ] Add tests covering deepening + compaction, occupied-center staging without rear-ending, shoulder/gap exploitation, `Release` & `commit_loss` same-tick breakthrough, dead-spearhead-between-ticks Save v22 resume, and corridor projection differential tests; verify `mise run check` and `mise run check:traps` green and commit.
+- [x] Implement centralized `resolved_columns_for(...)` across ALL order emission paths (`H2`), never widening on contact and never widening casualty-contracted live columns (tested across `orders::apply` + multiple compaction cycles!).
+- [x] Implement every-tick `focus_form` & single persisted `echelon_form` maintenance (`on_seat_handoff`, dead spearhead re-election + stale support/latch invalidation, pre-corridor hard-infeasibility trigger).
+- [x] Implement directional `assess_breakthrough_lane` (`OccupiedHealthy` / `WeakenedShoulder` / `OpenGap` + `breach_ticks` expiry memory, `C3`).
+- [x] Implement Step D2b breakthrough admission over unassigned `Assignment.Reserve` formations regardless of `committed` (`C1`), prospective rear-OBB shadowing with edge-collapse & swept-approach guards (`C2`), and `Task.BreakthroughExploit` waypoint-gated shoulder/gap admission (zero rear-ending!).
+- [x] Update corridor projection parity (`project_envelopment_plan` sets `focus_form = -1` / `echelon_form = -1`, `BreakthroughExploit` non-retained, `ReserveHold` B3 stall parity, `H6`).
+- [x] Add tests covering deepening + compaction, occupied-center staging without rear-ending, shoulder/gap exploitation, `Release` & `commit_loss` same-tick breakthrough, dead-spearhead-between-ticks Save v22 resume, and corridor projection differential tests; verify `mise run check` and `mise run check:traps` green and commit.
 
 ## Step 6 — Adaptive Determinism Fixtures, Showcase Scenarios & Quiet-Host `deb15.lan` Benchmarks
 - [ ] Add adaptive deterministic runner / net-hash / save-resume fixtures exercising dynamic reserves, both new plans, and non-zero opening variety (keeping fixed-policy `coop`/`eight` as regression controls, `M7`).
