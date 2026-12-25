@@ -1,0 +1,424 @@
+// Individual combat soldier brains: content-driven fighting policies bound per troop in `units.json`, validated fail-closed
+// against `melee.json` at load time, plus a pure deterministic `SkillMod` seam for person-owned proficiency (`slice/actor-skills`).
+//
+// Deliberately independent of `world.pmr` (zero module cycles); `World` lookup adapters live in `world.pmr`.
+import "std/math32"
+import "./melee"
+import "./trig"
+import "../content/digest"
+import "../content/reader"
+
+// Fighting policy role (no hardcoded unit IDs). Future ranged slices extend this enum with `Skirmisher` and `Archer`
+// once ranged weapons and ammunition exist.
+pub enum BrainStyle { RabbleMob, SpearLine, SwordShield, BareFighter, ShockCavalry }
+
+// Pure deterministic modulation seam mediating tactical judgment probabilities and guard timings. Neutral identity
+// (`NEUTRAL_SKILL`) today; person-owned proficiency plugs into `world::skill_for` without restructuring `sim.pmr` or
+// `brains.json`.
+pub struct SkillMod {
+    pub read_scale:       f32,   // applied once to read_chance & read_change_chance
+    pub see_scale:        f32,   // applied once to see_chance & proactive_guard_chance
+    pub feint_scale:      f32,   // applied once to feint_chance & feint_switch_chance
+    pub guard_hold_scale: f32,   // applied once to guard_hold_ticks (guard_commit_ticks clamped <= hold)
+}
+
+pub let NEUTRAL_SKILL = SkillMod(read_scale = 1.0, see_scale = 1.0, feint_scale = 1.0, guard_hold_scale = 1.0)
+
+// Mounted cavalry charge-pass-breakoff-wheel specification, required iff `style == BrainStyle.ShockCavalry`.
+pub struct ChargeSpec {
+    pub trigger_min_m:        f32,
+    pub trigger_max_m:        f32,
+    pub acquire_lead_m:       f32,
+    pub acquire_every_ticks:  int,
+    pub min_speed_mps:        f32,
+    pub pass_offset_m:        f32,
+    pub pass_through_m:       f32,
+    pub lead_reach_margin:    f32,
+    pub lead_arc_cos:         f32,
+    pub overshoot_m:          f32,
+    pub break_off_ticks:      int,
+    pub wheel_turn_steps:     int,
+    pub reform_dist_m:        f32,
+    pub max_charge_ticks:     int,
+    pub stuck_speed_mps:      f32,
+    pub stuck_timeout_ticks:  int,
+    pub melee_fallback_ticks: int,
+}
+
+// Validated, tick- and fixed-point-converted combat brain profile for one troop archetype.
+pub struct BrainProfile {
+    pub id:                          Str,
+    pub style:                       BrainStyle,
+    pub read_steps:                  int,          // 0..CHANCE_SCALE
+    pub read_change_steps:           int,          // 0..CHANCE_SCALE
+    pub see_steps:                   int,          // 0..CHANCE_SCALE
+    pub guard_hold_ticks:            int,
+    pub guard_commit_ticks:          int,
+    pub proactive_guard_steps:       int,          // 0..CHANCE_SCALE
+    pub proactive_guard_range_m:     f32,
+    pub proactive_guard_every_ticks: int,          // 0 when disabled; >= 1 when active
+    pub proactive_requires_shield:   bool,
+    pub riposte_window_ticks:        int,          // 0 disables riposte window
+    pub riposte_see_bonus_steps:     int,          // additive bonus during riposte, 0..CHANCE_SCALE
+    pub feint_steps:                 int,          // 0 disables AI cocking/feinting
+    pub feint_hold_min_ticks:        int,
+    pub feint_hold_max_ticks:        int,
+    pub feint_switch_steps:          int,          // 0..CHANCE_SCALE
+    pub aim_weights:                 Array[int],   // per aim of melee.json, positive integer weights
+    pub foot_turn_deg_s:             f32,          // 0.0 = instant snap; else [45, 1440]
+    pub foot_turn_cos_free:          f32,          // precomputed step cos (-1.0 for instant snap)
+    pub foot_turn_sin_free:          f32,          // precomputed step sin (0.0 for instant snap)
+    pub foot_turn_cos_guard:         f32,          // precomputed guarded/cocked step cos
+    pub foot_turn_sin_guard:         f32,          // precomputed guarded/cocked step sin
+    pub target_threat_bonus_m:       f32,
+    pub target_front_bonus_m:        f32,
+    pub target_mounted_bonus_m:      f32,
+    pub has_target_bonuses:          bool,
+    pub charge:                      ?ChargeSpec,
+}
+
+let DOCUMENT        = "brains"
+let BRAINS_MOST     = 64
+let HOLD_MOST_MS    = 60000
+let RIPOSTE_MOST_MS = 5000
+let U16_MAX         = 65535
+let U8_MAX          = 255
+
+// Loads `brains.json` from `dir`, hashes it into `hashed`, and validates every profile against `rules` and `tick_hz`.
+pub fn load(allocator: *mut mem::Allocator, dir: Str, tick_hz: int, rules: *melee::Rules, hashed: *mut digest::Digest) -> Array[BrainProfile] | reader::ReadError {
+    let mut root = reader::Reader.load_hashed(mut allocator, dir, DOCUMENT, mut hashed) orelse return
+    return read_from(mut allocator, &mut root, tick_hz, rules) orelse return
+}
+
+// Parses `brains.json` directly from JSON text for unit tests.
+pub fn parse(allocator: *mut mem::Allocator, text: Str, tick_hz: int, rules: *melee::Rules) -> Array[BrainProfile] | reader::LoadError {
+    let mut root = reader::Reader.open(mut allocator, DOCUMENT, text) orelse return
+    return read_from(mut allocator, &mut root, tick_hz, rules)        orelse return
+}
+
+fn parse_style(name: Str) -> ?BrainStyle {
+    return if name == {
+        "rabble_mob"    => some(BrainStyle.RabbleMob)
+        "spear_line"    => some(BrainStyle.SpearLine)
+        "sword_shield"  => some(BrainStyle.SwordShield)
+        "bare_fighter"  => some(BrainStyle.BareFighter)
+        "shock_cavalry" => some(BrainStyle.ShockCavalry)
+        else            => none
+    }
+}
+
+fn chance_to_steps(chance: f32) -> int {
+    return clamp(int(round(chance * f32(melee::CHANCE_SCALE))), 0, melee::CHANCE_SCALE)
+}
+
+fn ms_to_ticks(record: *reader::Reader, key: Str, ms: int, tick_hz: int, max_ticks: int) -> int | reader::Invalid {
+    if ms == 0 {
+        return 0
+    }
+    let ticks = (ms * tick_hz + 999) / 1000
+    if ticks > max_ticks {
+        return record.breaks(key, "fit within persisted tick bounds at the battle's tick rate")
+    }
+    return ticks
+}
+
+fn secs_to_ticks(record: *reader::Reader, key: Str, seconds: f32, tick_hz: int, allow_zero: bool, max_ticks: int) -> int | reader::Invalid {
+    if seconds == 0.0 {
+        if allow_zero {
+            return 0
+        }
+        return record.breaks(key, "be greater than 0 when the behaviour is enabled")
+    }
+    let ticks = int(round(seconds * f32(tick_hz)))
+    if ticks < 1 {
+        return record.breaks(key, "be zero or at least half a tick at the battle's tick rate")
+    }
+    if ticks > max_ticks {
+        return record.breaks(key, "fit within persisted tick bounds at the battle's tick rate")
+    }
+    return ticks
+}
+
+fn read_charge(record: *mut reader::Reader, tick_hz: int, rules: *melee::Rules) -> ChargeSpec | reader::Invalid {
+    let trigger_min_m       = mut record.float("trigger_min_m", 0.5, 30.0)       orelse return
+    let trigger_max_m       = mut record.float("trigger_max_m", 0.5, 60.0)       orelse return
+    let acquire_lead_m      = mut record.float("acquire_lead_m", 0.0, 12.0)      orelse return
+    let acquire_every_ticks = mut record.integer("acquire_every_ticks", 1, 30)   orelse return
+    let min_speed_mps       = mut record.float("min_speed_mps", 0.5, 30.0)       orelse return
+    let pass_offset_m       = mut record.float("pass_offset_m", 0.2, 3.0)        orelse return
+    let pass_through_m      = mut record.float("pass_through_m", 1.0, 20.0)      orelse return
+    let lead_reach_margin   = mut record.float("lead_reach_margin", 0.5, 0.98)   orelse return
+    let lead_arc_margin_deg = mut record.float("lead_arc_margin_deg", 0.0, 30.0) orelse return
+    let overshoot_m         = mut record.float("overshoot_m", 0.1, 5.0)          orelse return
+    let break_off_s         = mut record.float("break_off_s", 0.2, 15.0)         orelse return
+    let wheel_turn_deg_s    = mut record.float("wheel_turn_deg_s", 30.0, 360.0)  orelse return
+    let reform_dist_m       = mut record.float("reform_dist_m", 0.5, 30.0)       orelse return
+    let max_charge_s        = mut record.float("max_charge_s", 0.5, 20.0)        orelse return
+    let stuck_speed_mps     = mut record.float("stuck_speed_mps", 0.1, 30.0)     orelse return
+    let stuck_timeout_s     = mut record.float("stuck_timeout_s", 0.1, 10.0)     orelse return
+    let melee_fallback_s    = mut record.float("melee_fallback_s", 0.2, 15.0)    orelse return
+    record.finish()                                                              orelse return
+
+    if trigger_max_m < trigger_min_m + 0.5 {
+        return record.breaks("trigger_max_m", "be at least trigger_min_m + 0.5")
+    }
+    if lead_arc_margin_deg >= rules.arc_deg * 0.5 {
+        return record.breaks("lead_arc_margin_deg", "be strictly less than half of melee.arc_deg")
+    }
+    if reform_dist_m < trigger_min_m {
+        return record.breaks("reform_dist_m", "be at least trigger_min_m")
+    }
+    if stuck_speed_mps > min_speed_mps {
+        return record.breaks("stuck_speed_mps", "be at most min_speed_mps")
+    }
+
+    let break_off_ticks      = secs_to_ticks(record, "break_off_s", break_off_s, tick_hz, allow_zero = false, max_ticks = U16_MAX)           orelse return
+    let max_charge_ticks     = secs_to_ticks(record, "max_charge_s", max_charge_s, tick_hz, allow_zero = false, max_ticks = U16_MAX)         orelse return
+    let stuck_timeout_ticks  = secs_to_ticks(record, "stuck_timeout_s", stuck_timeout_s, tick_hz, allow_zero = false, max_ticks = U8_MAX)    orelse return
+    let melee_fallback_ticks = secs_to_ticks(record, "melee_fallback_s", melee_fallback_s, tick_hz, allow_zero = false, max_ticks = U16_MAX) orelse return
+    let wheel_turn_steps     = max(1, int(round(wheel_turn_deg_s * f32(melee::FACE_STEPS) / (360.0 * f32(tick_hz)))))
+    let lead_arc_cos         = trig::cosine(math32::deg_to_rad(rules.arc_deg * 0.5 - lead_arc_margin_deg))
+
+    return ChargeSpec(
+        trigger_min_m        = trigger_min_m,
+        trigger_max_m        = trigger_max_m,
+        acquire_lead_m       = acquire_lead_m,
+        acquire_every_ticks  = acquire_every_ticks,
+        min_speed_mps        = min_speed_mps,
+        pass_offset_m        = pass_offset_m,
+        pass_through_m       = pass_through_m,
+        lead_reach_margin    = lead_reach_margin,
+        lead_arc_cos         = lead_arc_cos,
+        overshoot_m          = overshoot_m,
+        break_off_ticks      = break_off_ticks,
+        wheel_turn_steps     = wheel_turn_steps,
+        reform_dist_m        = reform_dist_m,
+        max_charge_ticks     = max_charge_ticks,
+        stuck_speed_mps      = stuck_speed_mps,
+        stuck_timeout_ticks  = stuck_timeout_ticks,
+        melee_fallback_ticks = melee_fallback_ticks,
+    )
+}
+
+struct TurnTrig {
+    cos: f32,
+    sin: f32,
+}
+
+fn TurnTrig.of(deg_s: f32, tick_hz: int) -> TurnTrig {
+    if deg_s <= 0.0 {
+        return TurnTrig(cos = -1.0, sin = 0.0)
+    }
+    let rad = min(math32::deg_to_rad(deg_s) / f32(tick_hz), math32::PI)
+    if rad >= math32::PI {
+        return TurnTrig(cos = -1.0, sin = 0.0)
+    }
+    return TurnTrig(cos = trig::cosine(rad), sin = trig::sine(rad))
+}
+
+fn read_from(allocator: *mut mem::Allocator, root: *mut reader::Reader, tick_hz: int, rules: *melee::Rules) -> Array[BrainProfile] | reader::LoadError {
+    let mut records = mut root.records(mut allocator, "brains", 1, BRAINS_MOST) orelse return
+    let mut out     = Array[BrainProfile].with_cap(mut allocator, records.len())
+    let min_hold_ms = max(rules.wind_up_ms, rules.change_grace_ms)
+    for mut record in &mut records {
+        let id = mut record.text("id") orelse return
+        if id == "" {
+            return record.breaks("id", "be non-empty")
+        }
+        if out.contains_where({ known => known.id == id }) {
+            return record.breaks("id", "be unique")
+        }
+        let style_id = mut record.text("style") orelse return
+        let style    = parse_style(style_id)    orelse return record.breaks("style", "be one of rabble_mob, spear_line, sword_shield, bare_fighter, shock_cavalry")
+
+        let read_chance        = mut record.float("read_chance", 0.0, 1.0)                              orelse return
+        let read_change_chance = mut record.float("read_change_chance", 0.0, 1.0)                       orelse return
+        let see_chance         = mut record.float("see_chance", 0.0, 1.0)                               orelse return
+        let guard_hold_ms      = mut record.integer("guard_hold_ms", min_hold_ms, HOLD_MOST_MS)         orelse return
+        let guard_commit_ms    = mut record.integer("guard_commit_ms", rules.wind_up_ms, guard_hold_ms) orelse return
+
+        let proactive_guard_chance    = mut record.float("proactive_guard_chance", 0.0, 1.0)   orelse return
+        let proactive_guard_range_m   = mut record.float("proactive_guard_range_m", 0.0, 20.0) orelse return
+        let proactive_guard_every_s   = mut record.float("proactive_guard_every_s", 0.0, 60.0) orelse return
+        let proactive_requires_shield = mut record.flag("proactive_requires_shield")           orelse return
+
+        let riposte_window_ms = mut record.integer("riposte_window_ms", 0, RIPOSTE_MOST_MS) orelse return
+        let riposte_see_bonus = mut record.float("riposte_see_bonus", 0.0, 1.0)             orelse return
+
+        let feint_chance        = mut record.float("feint_chance", 0.0, 1.0)               orelse return
+        let feint_hold_min_ms   = mut record.integer("feint_hold_min_ms", 0, HOLD_MOST_MS) orelse return
+        let feint_hold_max_ms   = mut record.integer("feint_hold_max_ms", 0, HOLD_MOST_MS) orelse return
+        let feint_switch_chance = mut record.float("feint_switch_chance", 0.0, 1.0)        orelse return
+
+        let aim_weights = {
+            let mut weights_sec  = mut record.section(mut allocator, "aim_weights") orelse return
+            let mut read_weights = Array[int].with_cap(mut allocator, rules.aims.len())
+            for aim_name in rules.aims {
+                let weight = mut weights_sec.float(aim_name, 0.01, 100.0) orelse return
+                mut read_weights.push(mut allocator, max(1, int(round(weight * 100.0))))
+            }
+            weights_sec.finish() orelse return
+            read_weights
+        }
+
+        let foot_turn_deg_s  = mut record.float("foot_turn_deg_s", 0.0, 1440.0) orelse return
+        let guard_turn_scale = mut record.float("guard_turn_scale", 0.1, 1.0)   orelse return
+        if foot_turn_deg_s > 0.0 and foot_turn_deg_s < 45.0 {
+            return record.breaks("foot_turn_deg_s", "be 0.0 or at least 45.0")
+        }
+
+        let target_threat_bonus_m  = mut record.float("target_threat_bonus_m", 0.0, 20.0)  orelse return
+        let target_front_bonus_m   = mut record.float("target_front_bonus_m", 0.0, 20.0)   orelse return
+        let target_mounted_bonus_m = mut record.float("target_mounted_bonus_m", 0.0, 20.0) orelse return
+
+        let has_charge = record.has("charge")
+        if style == BrainStyle.ShockCavalry and not has_charge {
+            return record.breaks("charge", "be present for shock_cavalry brains")
+        }
+        if style != BrainStyle.ShockCavalry and has_charge {
+            return record.breaks("charge", "be left out of non-cavalry brains")
+        }
+        let charge: ?ChargeSpec = if has_charge {
+            let mut charge_sec = mut record.section(mut allocator, "charge") orelse return
+            some(read_charge(&mut charge_sec, tick_hz, rules) orelse return)
+        } else {
+            none
+        }
+        record.finish() orelse return
+
+        let guard_hold_ticks   = ms_to_ticks(record, "guard_hold_ms", guard_hold_ms, tick_hz, U16_MAX)     orelse return
+        let guard_commit_ticks = ms_to_ticks(record, "guard_commit_ms", guard_commit_ms, tick_hz, U16_MAX) orelse return
+        if guard_hold_ticks < max(rules.wind_up_ticks, rules.change_grace_ticks) {
+            return record.breaks("guard_hold_ms", "be at least max(wind_up_ticks, change_grace_ticks)")
+        }
+        if guard_commit_ticks < rules.wind_up_ticks or guard_commit_ticks > guard_hold_ticks {
+            return record.breaks("guard_commit_ms", "lie within [wind_up_ticks, guard_hold_ticks]")
+        }
+
+        let proactive_guard_steps = chance_to_steps(proactive_guard_chance)
+        let proactive_active      = proactive_guard_steps > 0 and proactive_guard_range_m > 0.0
+        let proactive_every_ticks = secs_to_ticks(record, "proactive_guard_every_s", proactive_guard_every_s, tick_hz, allow_zero = not proactive_active, max_ticks = U16_MAX) orelse return
+
+        let riposte_window_ticks = ms_to_ticks(record, "riposte_window_ms", riposte_window_ms, tick_hz, U16_MAX) orelse return
+
+        let feint_steps     = chance_to_steps(feint_chance)
+        let feint_min_ticks = if feint_steps == 0 {
+            if feint_hold_min_ms != 0 {
+                return record.breaks("feint_hold_min_ms", "be 0 when feint_chance is 0")
+            }
+            if feint_hold_max_ms != 0 {
+                return record.breaks("feint_hold_max_ms", "be 0 when feint_chance is 0")
+            }
+            if feint_switch_chance != 0.0 {
+                return record.breaks("feint_switch_chance", "be 0 when feint_chance is 0")
+            }
+            0
+        } else {
+            if feint_hold_min_ms <= 0 {
+                return record.breaks("feint_hold_min_ms", "be positive when feint_chance > 0")
+            }
+            if feint_hold_max_ms < feint_hold_min_ms {
+                return record.breaks("feint_hold_max_ms", "be at least feint_hold_min_ms")
+            }
+            let min_t = ms_to_ticks(record, "feint_hold_min_ms", feint_hold_min_ms, tick_hz, U16_MAX) orelse return
+            if min_t <= rules.change_grace_ticks {
+                return record.breaks("feint_hold_min_ms", "exceed melee.change_grace_ms in ticks")
+            }
+            min_t
+        }
+        let feint_max_ticks = if feint_steps == 0 {
+            0
+        } else {
+            let max_t = ms_to_ticks(record, "feint_hold_max_ms", feint_hold_max_ms, tick_hz, U16_MAX) orelse return
+            if max_t >= rules.hold_ticks {
+                return record.breaks("feint_hold_max_ms", "be strictly less than melee.cock_hold_ms in ticks")
+            }
+            max_t
+        }
+
+        let turn_free  = TurnTrig.of(foot_turn_deg_s, tick_hz)
+        let turn_guard = TurnTrig.of(foot_turn_deg_s * guard_turn_scale, tick_hz)
+
+        mut out.push(mut allocator, BrainProfile(
+            id                          = id,
+            style                       = style,
+            read_steps                  = chance_to_steps(read_chance),
+            read_change_steps           = chance_to_steps(read_change_chance),
+            see_steps                   = chance_to_steps(see_chance),
+            guard_hold_ticks            = guard_hold_ticks,
+            guard_commit_ticks          = guard_commit_ticks,
+            proactive_guard_steps       = proactive_guard_steps,
+            proactive_guard_range_m     = proactive_guard_range_m,
+            proactive_guard_every_ticks = proactive_every_ticks,
+            proactive_requires_shield   = proactive_requires_shield,
+            riposte_window_ticks        = riposte_window_ticks,
+            riposte_see_bonus_steps     = chance_to_steps(riposte_see_bonus),
+            feint_steps                 = feint_steps,
+            feint_hold_min_ticks        = feint_min_ticks,
+            feint_hold_max_ticks        = feint_max_ticks,
+            feint_switch_steps          = chance_to_steps(feint_switch_chance),
+            aim_weights                 = aim_weights,
+            foot_turn_deg_s             = foot_turn_deg_s,
+            foot_turn_cos_free          = turn_free.cos,
+            foot_turn_sin_free          = turn_free.sin,
+            foot_turn_cos_guard         = turn_guard.cos,
+            foot_turn_sin_guard         = turn_guard.sin,
+            target_threat_bonus_m       = target_threat_bonus_m,
+            target_front_bonus_m        = target_front_bonus_m,
+            target_mounted_bonus_m      = target_mounted_bonus_m,
+            has_target_bonuses          = (target_threat_bonus_m > 0.0) or (target_front_bonus_m > 0.0) or (target_mounted_bonus_m > 0.0),
+            charge                      = charge,
+        ))
+    }
+    root.finish() orelse return
+    return out
+}
+
+// Scales a 24-bit chance threshold once; explicitly disabled (0) chances remain strictly 0 regardless of skill scale.
+fn scale_steps(base_steps: int, scale: f32) -> int {
+    if base_steps <= 0 {
+        return 0
+    }
+    if scale <= 0.0 {
+        return 0
+    }
+    return clamp(int(round(f32(base_steps) * scale)), 0, melee::CHANCE_SCALE)
+}
+
+pub fn effective_read_steps(profile: *BrainProfile, skill: SkillMod) -> int {
+    return scale_steps(profile.read_steps, skill.read_scale)
+}
+
+pub fn effective_read_change_steps(profile: *BrainProfile, skill: SkillMod) -> int {
+    return scale_steps(profile.read_change_steps, skill.read_scale)
+}
+
+// Composes `see_scale` once with the brain's base `see_steps`, then adds `riposte_see_bonus_steps` when riposting.
+pub fn effective_see_steps(profile: *BrainProfile, skill: SkillMod, riposte: bool) -> int {
+    let base  = scale_steps(profile.see_steps, skill.see_scale)
+    let bonus = if riposte then profile.riposte_see_bonus_steps else 0
+    return clamp(base + bonus, 0, melee::CHANCE_SCALE)
+}
+
+pub fn effective_proactive_guard_steps(profile: *BrainProfile, skill: SkillMod) -> int {
+    return scale_steps(profile.proactive_guard_steps, skill.see_scale)
+}
+
+pub fn effective_feint_steps(profile: *BrainProfile, skill: SkillMod) -> int {
+    return scale_steps(profile.feint_steps, skill.feint_scale)
+}
+
+pub fn effective_feint_switch_steps(profile: *BrainProfile, skill: SkillMod) -> int {
+    return scale_steps(profile.feint_switch_steps, skill.feint_scale)
+}
+
+pub fn effective_guard_hold_ticks(profile: *BrainProfile, rules: *melee::Rules, skill: SkillMod) -> int {
+    let min_hold = max(rules.wind_up_ticks, rules.change_grace_ticks)
+    let scaled   = int(round(f32(profile.guard_hold_ticks) * max(skill.guard_hold_scale, 0.0)))
+    return clamp(scaled, min_hold, U16_MAX)
+}
+
+pub fn effective_guard_commit_ticks(profile: *BrainProfile, rules: *melee::Rules, skill: SkillMod) -> int {
+    let hold = effective_guard_hold_ticks(profile, rules, skill)
+    return clamp(profile.guard_commit_ticks, rules.wind_up_ticks, hold)
+}
