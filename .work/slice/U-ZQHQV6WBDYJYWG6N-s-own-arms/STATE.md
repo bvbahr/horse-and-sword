@@ -34,7 +34,7 @@ Out: new blows, guards or bodies; third person; a field of view the player sets.
 Promoted from backlog: B-WCFVO3F2RVRYJ6GW First-person melee needs its telegraph in view, with B-37GUJ4FRR6N7AC5J First person sees from the avatar's body, mounted too
 
 ## Next
-Built on own-arms (499d3f9, main's code in it, pushed): the eye at the body's own eyes, only the head not drawn. One independent review runs, with a trial of what longer reaches would do (brief gpc21:/scratch/agent1/horse-and-sword/scratch/drive/brief-own-eyes-review.md), and the frame gate against main. Then the owner's sheet drive-calls/2026-12-25d-own-eyes, DESIGN.md anew from gpc21:/scratch/agent1/horse-and-sword/scratch/own-arms/DESIGN-new.md, and main after their yes.
+Reviewed at 499d3f9: merge once the tests hold what matters. The fix round runs on own-arms (brief gpc21:/scratch/agent1/horse-and-sword/scratch/drive/brief-own-eyes-fix.md): tests, the eye on a slope, the design put right. Then one look at the fixes and the sheet's new words, the owner's sheet drive-calls/2026-12-25d-own-eyes, DESIGN.md anew from gpc21:/scratch/agent1/horse-and-sword/scratch/own-arms/DESIGN-new.md, and main after their yes.
 
 ## Evidence
 <!-- Proof against success_criteria: test runs, commits, measurements. -->
@@ -43,6 +43,7 @@ Built on own-arms (499d3f9, main's code in it, pushed): the eye at the body's ow
 - The owner on drive-calls/2026-12-24d-own-arms (2026-12-24), own-arms, neither: 'can't we just position the camera in the head (eyes) and make the head invisible? The illusion right now that the weapon is nearer the enemy than it actually is does _not_ work - it actively misleads the player'. Shaft-poses: later.
 - 2026-12-25, 499d3f9, by its author's measure, not yet reviewed: from inside, the own body is posed block for block as from outside and only the head is unseen, which still casts its shadow; 304 third-person pictures of 6 scenes that repeat do not differ from main in a pixel. At a level look with a foe in reach 12 draw-backs and guards of the five rigs show nothing and 7 hide the crosshair; 20 degrees down 13 and 10. A blow counts to 1.1 m for the sword, 1.7 for spear and shaft and 1.6 for the lance, middle to middle, and the tip is drawn at 1.4 to 1.5, 2.3 to 2.4 and 2.6 to 2.8, for everyone and before this too. check, smoke, net:hash and save:resume pass. Pictures and clips: gpc21:/scratch/agent1/horse-and-sword/scratch/own-arms/eyes/show.
 - 2026-12-25, frame gate on rob1, 499d3f9 against main, four runs each scene in turns: the processor's time at the median and p99 is 2.95 / 4.49 ms against 2.98 / 4.56 (render-tiered), 5.76 / 13.06 against 5.78 / 13.24 (render-gate-follow), 11.46 / 16.98 against 11.55 / 16.70 (render-gate-crush), nowhere slower beyond the spread. The scenes are in third person: the view from inside, which adds the own body's blocks, is not timed.
+- 2026-12-25, independent review of 499d3f9: in a blow and in guard the weapon stands where others see it; the eye is within 7 cm of a footman's face and 17 of a rider's; nothing seen is cut open; a scene that repeats is main's to the pixel; far surfaces flash no more with the near plane at 0.025 m than at 0.30 (741.4 and 741.8 pixels a picture at 150 m). Trial with the reaches as drawn, 4 seeds: 100 swordsmen equal 144 spearmen (181 today), 100 spearmen 144 rabble (144), 100 household guards 146 swordsmen (139); the order of the four kinds holds, spears strike no more from the second row, four tiers end 65 s after the first fallen (68), co-op 101 (95), and soldiers still close to 1.03 m with the sword (0.84) and 1.58 with the spear (1.23).
 
 ## Harvest
 <!-- Candidates found along the way. Finalize promotes or drops every unchecked item:
@@ -58,3 +59,5 @@ Built on own-arms (499d3f9, main's code in it, pushed): the eye at the body's ow
 - [ ] backlog: a player can walk on until the eye is inside a foe's head
 - [ ] learning: how near a block is to the eye is measured from the head as the walk lifts it; from a steady eye a sleeve comes and goes with each step
 - [ ] backlog: a foe within a lance's reach is behind the horse's head at a level look
+- [ ] learning: longer reaches alone do not keep men apart: they still walk in to about 1 m, so a weapon drawn as long as it reaches still goes through
+- [ ] backlog: hit while looking steeply down at a halt, the own chest fills half the view for half a second
