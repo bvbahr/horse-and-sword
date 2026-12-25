@@ -1,5 +1,5 @@
 ---
-phase: execute
+phase: finalize
 parent: U-JM45EQVSSFFE54JJ
 owner:
   - BR
@@ -67,9 +67,10 @@ Slice 1 of slice/s-army-commander intentionally deferred dynamic reserve creatio
 Harvested at finalize of slice/s-army-commander (U-IX3BEL3I5IEH7PXV, merged in PR #9 at 5da4cb4).
 
 ## Next
-Owner review and merge of the `army-commander-2` PR against `main`, then finalize `slice/s-army-commander-2` and prune the worktree.
+Merged via PR #13 (`776d7d6`); harvested durable records and ready to close `slice/s-army-commander-2`.
 
 ## Evidence
+- PR #13 (`https://github.com/bvbahr/horse-and-sword/pull/13`) merged to `main` at `776d7d6`.
 - Slice initialized from `B-553ORL46FD3FI3UG` in worktree `/scratch/agent2/horse-and-sword/army-commander-2` on `main` (`5ab432f`), synced with `origin/main` (`fe352db`, Pomar `0.1.3`).
 - Read-only `gpt-6.3-astra (high)` design review completed and archived on the dert shelf (`army-commander-2/design-review-astra.md`); all `C1`–`C6`, `H1`–`H11`, and `M1`–`M8` findings incorporated into `DESIGN.md` and `PLAN.md`.
 - Owner confirmed all 9 design calls (`Q1`–`Q9`, all recommended options) on the `dert` sheet (`army-commander-2/army-commander-2-design.ask.json`, marked `applied`).
@@ -88,9 +89,5 @@ Owner review and merge of the `army-commander-2` PR against `main`, then finaliz
   - `bench-net` zero wire changes (`lockstep` 0 stalls / 0 desyncs / `0.038 Mbit/s`; `snapshot eight` `0.443 Mbit/s` with pre-existing `1 late` `worst 251.0 ms` `OVER` and `snapshot five` `0.330 Mbit/s` with pre-existing `15/16 shown` `OVER`, both disclosed verbatim) and `bench-trials` calibration stable (`100:175`, `100:147`, `100:140`, pace `68 s` / `102 s`).
 
 ## Harvest
-<!-- Candidates found along the way. Finalize promotes or drops every unchecked item:
-     - [ ] decision: …   → record decision
-     - [ ] learning: …   → record learning
-     - [ ] backlog: …    → record backlog
-     - [ ] process: …    → retrospective (change the process, or drop it)
--->
+- [x] decision: `D-ERTKHWE7GACYMUZU` Army commander freezes dynamic reserves at tick 0 and gates rearward echeloning on one-shot lateral shifts.
+- [x] backlog: `B-EUOV2PBIFA2GYKA3` Calibrate `opening_variety_margin` for adaptive personas via multi-seed 5-plan sweeps.
