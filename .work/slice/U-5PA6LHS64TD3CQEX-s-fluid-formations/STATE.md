@@ -1,5 +1,5 @@
 ---
-phase: execute
+phase: finalize
 parent: U-JM45EQVSSFFE54JJ
 owner:
   - BR
@@ -46,7 +46,7 @@ Combines two owner-queued backlog items:
 - `B-LYGJ6CQ735NQJDZE` Prevent AI formation heading oscillation between two nearby enemy formations
 
 ## Next
-PR open for owner review and merge; after merge, finalize `U-5PA6LHS64TD3CQEX` (dropping `B-LYGJ6CQ735NQJDZE` and harvesting decisions).
+Finalized and closed after merging PR #11 (`18c205e`).
 
 ## Evidence
 - Empirical oscillation reproducer run on `main` (`cb33377`): captured exact ±22.8° 5.0 s pendulum oscillation on `army_personas` `east-spear-south` (`f=9`) and ±18–23° oscillation on `coop` `west-5` / `east-5`, isolating the rotating-OBB `frontage_clearance` feedback loop and zero-margin `urgent_flank` threshold.
@@ -68,6 +68,6 @@ PR open for owner review and merge; after merge, finalize `U-5PA6LHS64TD3CQEX` (
 - Post-fix visual & benchmark sheet archived and pushed on dert: `http://10.11.1.21:8766/_/s/xljh5yweym` (folder: `http://10.11.1.21:8766/_/s/ukgjl5d6xg`).
 
 ## Harvest
-- [ ] backlog: drop `B-LYGJ6CQ735NQJDZE` on finalize (`B-O67ENFMRSE4R4ODY` promoted into this slice)
-- [ ] decision: heading-invariant world-space `OccupiedBox.threat_radius` (RMS around body centroid capped by packed half-diagonal) separated from OBB `frontage_clearance` for physical contact
-- [ ] decision: fluid formation kinematics (reshapeable `columns`, latched `MarchMode.Lateral` turn-in-place shift, complete-rank O(M) cross-file compaction, and discipline-scaled contact wrap + clean withdrawal)
+- [x] backlog: drop `B-LYGJ6CQ735NQJDZE` on finalize (`B-O67ENFMRSE4R4ODY` promoted into this slice) — dropped via `dp drop B-LYGJ6CQ735NQJDZE`
+- [x] decision: heading-invariant world-space `OccupiedBox.threat_radius` (RMS around body centroid capped by packed half-diagonal) separated from OBB `frontage_clearance` for physical contact — recorded as `D-RBO3HAGVEEIUFIWW`
+- [x] decision: fluid formation kinematics (reshapeable `columns`, latched `MarchMode.Lateral` turn-in-place shift, complete-rank O(M) cross-file compaction, and discipline-scaled contact wrap + clean withdrawal) — recorded as `D-R2I3PI5SLS7CJUJK`
