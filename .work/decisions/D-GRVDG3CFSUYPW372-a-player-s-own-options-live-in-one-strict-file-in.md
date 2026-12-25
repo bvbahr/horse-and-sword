@@ -21,4 +21,4 @@ One file for all hosts, in the player's state folder, read as strictly as conten
 Falling back to the defaults would show full violence to the one person who had turned it off, which is the one mistake this switch must not make. A choice kept per host would be asked again at every new one. A flag that wrote the file would let a test or a guest change what the player chose.
 
 ## Consequences
-A played client needs a state folder even when it joins no one. A new option needs a default for files written before it.
+A played client needs a state folder even when it joins no one. A new option needs a default for files written before it. A client from before an option refuses a file that holds it, so a branch with older options is brought up to main before anyone plays it beside a newer client.
