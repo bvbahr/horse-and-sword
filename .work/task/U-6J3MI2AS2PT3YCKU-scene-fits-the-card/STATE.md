@@ -39,10 +39,11 @@ From U-J6YUO5JNI74I3YRN. The scene's targets have a size of their own since then
 
 
 ## Next
-A worker builds it on scene-size, worktree gpc21:/scratch/agent1/horse-and-sword/scene-size.
+One more round by the author, brief gpc21:/scratch/agent1/horse-and-sword/scratch/drive/brief-scene-size-2.md: a load that the smallest size can hold, a run at that size beside the rule's, and no quick turn back. Then an independent review, the frame gate and the merge.
 
 ## Evidence
 <!-- Proof against success_criteria: test runs, commits, measurements. -->
+- 2026-12-25, bea6bb1 on scene-size, by its author, not yet reviewed: a played scene is drawn with fewer pixels while the card is late, never under 1920x1080, and gets them back; a minimised client draws nothing and still hears its host. Pictures, benches and a card with room draw as main, to the byte. Not met: under a load that crush does not hold even at the smallest size, the settled p99 is 17.0 to 18.2 ms, and once the size went 1920, 2095, 1920 within 1.6 s. check, net:hash, save:resume and smoke pass. Runs and pictures: gpc21:/scratch/agent1/horse-and-sword/scratch/scene-size.
 
 ## Harvest
 <!-- Candidates found along the way. Finalize promotes or drops every unchecked item:
@@ -52,3 +53,5 @@ A worker builds it on scene-size, worktree gpc21:/scratch/agent1/horse-and-sword
      - [ ] process: …    → retrospective (change the process, or drop it)
 -->
 - [ ] backlog: the owner judges how fine ink, grain and hatching are on a 4K display, from pictures beside 1920x1080's (from B-RQO5HUIRAK3NIXM3)
+- [ ] learning: a card saving power runs at a low clock until it is almost busy, so its time tells how slow it is only near a full load; a frame the card holds shows in the buffer upload
+- [ ] backlog: a minimised client on Wayland goes on drawing, since Wayland does not say that it is minimised
