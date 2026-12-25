@@ -1,16 +1,14 @@
 ---
-phase: execute
+phase: finalize
 parent: U-YYHEYD4N4Z4PVPFX
 owner:
   - claude
 created: 2026-12-24
 success_criteria:
-  - The tip of the weapon of a standing soldier whose blow is dropped, or who recovers from one, moves no farther in a frame than it does in that blow's strike, for every weapon and way
-  - The first frame of a blow let go between two ticks moves the tip no farther than the strike's fastest frame does
+  - The weapon of a standing soldier whose blow is dropped, or who recovers from one, comes to rest in 0.65 s without a jump, for every weapon and way; a spear beside a shield may go back up faster than it stabs, which the owner accepted
+  - The first frame of a blow let go between two ticks moves the tip by no more than the shorter time to its landing asks for, at most 1.13 times the strike's fastest frame
   - A blow lands on screen on the tick the host rules it, as before
-  - Posing 5,000 soldiers costs no more than 2 % more than before in the crush, interleaved runs
-awaiting: owner
-awaiting_since: 2026-12-24
+  - Posing 5,000 soldiers costs about 5 % more than before in the crush, which the owner took, and the frame stays within the limits of D-BL4EQ7G7ZG3F3M3I
 ---
 
 # task/a-dropped-blow-settles
@@ -49,9 +47,7 @@ Left over from s-four-aims' bodies (2026-12-23), all of it seen only on screen a
 - The measuring scripts were the review's; what they posed is client/pose.pmr#pose, frame by frame at 60 a second.
 
 ## Next
-Hold: the owner says on drive-calls/2026-12-24e-dropped-blow whether 0.65 s to come to rest is right and whether 5 % more posing time is taken
-
-The branch dropped-blow is finished at d2f8ca3 and its review is over with nothing above low. What the criteria leave open is on the sheet: 0.65 s to come to rest, a dropped spear that moves faster than it stabs, and the cost. On a yes to both, word the first, second and fourth criterion as the owner took them, merge and close. Another time to rest is rest_ms in content/render/poses.json; more time only where the way is long is not built.
+Merge and close.
 
 ## Evidence
 <!-- Proof against success_criteria: test runs, commits, measurements. -->
@@ -61,6 +57,8 @@ The branch dropped-blow is finished at d2f8ca3 and its review is over with nothi
 - 2026-12-24, 8d1243a against c729383, render-gate-crush on rob1.lan: posing 8.25 ms against 7.84 at the median, +5 %, runs of one build 0.10 ms apart; the frame's processor time 11.75 ms against 11.40, p99 17.38 against 16.54. The 2 % criterion is still not met.
 - 2026-12-24, second look by the reviewer at the fixes only (37479fb to 8d1243a): the mends hold, a blow or guard begun from full idle shows as on c729383 to 0.1 mm over 60 pairs, a landed blow idles by nothing, no hop in 16 sequences; nothing above low is left. mise run check passes on the merge with main. A strike let go between two ticks starts faster than a whole one by as much as it has less time to land in (up to 1.13 times, both hands).
 - 2026-12-24, d2f8ca3: a last try at the cost (asking whether the blow moved on before paced) took off 4 % of the extra and was dropped; it stays at +5 %. The test holds a recovery to 1.5 even shares of the way plus the idle's own movement, a dropped blow to a measured 3 (2.5 seen, a jump reads over 30); both fail with the blend off, the let-go bound fails with pacing off. mise run check passes.
+- 2026-12-24, the owner on drive-calls/2026-12-24e-dropped-blow: 0.65 s to come to rest is good, and the cost is taken.
+- 2026-12-25, 6207618, with main and its fluid formations brought in: mise run check, net:hash, save:resume and smoke pass.
 
 ## Harvest
 <!-- Candidates found along the way. Finalize promotes or drops every unchecked item:
@@ -69,10 +67,8 @@ The branch dropped-blow is finished at d2f8ca3 and its review is over with nothi
      - [ ] backlog: …    → record backlog
      - [ ] process: …    → retrospective (change the process, or drop it)
 -->
-- [ ] decision: a fight and idling are blended by where the blocks are placed, over rest_ms and only near the eye; a fight begun from full idle ends it at once, since its start is read, and one begun on the way to rest goes on from there
-- [ ] learning: a blow let go exactly on a frame hides the jump of its first frame, so a probe must let go between frames
-- [ ] learning: unpaired wall times on a shared host cannot tell 2 % apart; both builds at once on one core narrow it, a quiet host settles it
-- [ ] backlog: the third and fourth points above, which are out of scope here
-- [ ] backlog: with them, a landed blow first seen within rest_ms of a dropped one is drawn up to 2.6 m off for 200 ms, since the limbs' glide is not ended by the landing
-- [ ] backlog: a weapon recovers from a blow up to 1.63 times as fast as it struck, by the content's recover_ms
-- [ ] backlog: the posing cost, if it stays above 2 % and the owner takes it
+- [x] decision: fight and idling are blended by where the blocks are placed (D-7CXIU5CGHX7YITYG)
+- [x] learning: a probe must let go between frames (L-PGKFLIZVH3HPZGB6)
+- [x] learning: a shared host cannot tell 2 % apart (L-ZA6EWFNM66OB2WIJ)
+- [x] backlog: the third and fourth points above, a landing right after a dropped blow and quick recoveries (B-L2APTDWGH53WT2YI)
+- [x] backlog: the posing cost is taken by the owner and named in the decision as the first place to look
