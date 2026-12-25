@@ -1,0 +1,549 @@
+// Playable 2D tabletop campaign world spike client (`campaign_client/main.pmr`).
+// Uses the exact same UDP client/server protocol (`core/campaign_net`) for both local loopback solo play
+// (`127.0.0.1:0`, `D-Y2CTB5SOQUWWXMAL`) and LAN co-op (`--join host:port`), renders exclusively from the
+// authoritative decoded snapshot on `client/ui/{layout,draw,font}`, and keeps zero heap/arena growth per frame.
+import "std/flag"
+import "std/os"
+import "std/path" as paths
+import "std/time"
+import "vendor/gl"
+import "vendor/sdl3"
+import "vendor/stb/image_write"
+import "../client/card"
+import "../client/scroll"
+import "../client/ui/draw"
+import "../client/ui/font"
+import "../client/ui/input"
+import "../client/ui/layout"
+import "../core/campaign_net" as cnet
+import "../core/campaign_save" as csave
+import "../core/campaign_world" as cw
+import "../core/net/udp"
+import "./palette" as pal
+import "./panels"
+
+struct Options {
+    content_dir: Str,
+    render_dir:  Str,
+    join_addr:   Str,
+    seat:        int,
+    resume_path: Str,
+    save_path:   Str,
+    allow_pause: bool,
+    ff_speed:    f64,
+    width:       int,
+    height:      int,
+    frames:      int,
+    screenshot:  Str,
+    scene:       pal::ShowcaseScene,
+    fixture_out: Str,
+}
+
+fn Options.parse(allocator: *mut mem::Allocator) -> Options {
+    let mut flags = flag::FlagSet(mut allocator, "campaign")
+    let f_content = mut flags.add_str(mut allocator, "content", "content/campaign/vale", "Path to campaign content pack directory")
+    let f_render  = mut flags.add_str(mut allocator, "render-dir", "content/render", "Path to UI font/render asset directory")
+    let f_join    = mut flags.add_str(mut allocator, "join", "", "Join a running campaign-server at host:port (omit for local loopback host)")
+    let f_seat    = mut flags.add_int(mut allocator, "seat", 0, "Preferred co-op seat index (0..7)")
+    let f_resume  = mut flags.add_str(mut allocator, "resume", "", "Resume loopback host from a .hssc save file")
+    let f_save    = mut flags.add_str(mut allocator, "save", "", "Save file path for loopback host (enables Save button & clean save on exit)")
+    let f_pause   = mut flags.add_bool(mut allocator, "allow-pause", default = false, usage = "Allow host-enabled shared pause on loopback host")
+    let f_ff      = mut flags.add_int(mut allocator, "ff-speed", 6, "Unanimous co-op fast-forward multiplier on loopback host (2..12)")
+    let f_width   = mut flags.add_int(mut allocator, "width", 1920, "Window width in pixels")
+    let f_height  = mut flags.add_int(mut allocator, "height", 1080, "Window height in pixels")
+    let f_frames  = mut flags.add_int(mut allocator, "frames", 0, "Exit automatically after N frames (0 = interactive)")
+    let f_shot    = mut flags.add_str(mut allocator, "screenshot", "", "Write final frame PNG screenshot to path (typically with --frames)")
+    let f_scene   = mut flags.add_str(mut allocator, "scene", "", "Deterministic loopback showcase scene: first_morning | flood_reroute | journal | settlement_bargain | encounter_standoff")
+    let f_fixture = mut flags.add_str(mut allocator, "fixture-out", "", "Output path for Export Battle JSON Fixture")
+
+    mut flags.parse_or_exit(mut allocator, os::args())
+    let scene_str = f_scene.get(flags)
+    let scene     = pal::ShowcaseScene.parse(scene_str) orelse {
+        eprintln("error: unknown --scene '${scene_str}' (expected first_morning | flood_reroute | journal | settlement_bargain | encounter_standoff)")
+        os::exit(2)
+        pal::ShowcaseScene.None
+    }
+    return Options(
+        content_dir = f_content.get(flags),
+        render_dir  = f_render.get(flags),
+        join_addr   = f_join.get(flags),
+        seat        = max(0, min(7, f_seat.get(flags))),
+        resume_path = f_resume.get(flags),
+        save_path   = f_save.get(flags),
+        allow_pause = f_pause.get(flags),
+        ff_speed    = clamp(f64(f_ff.get(flags)), 2.0, 12.0),
+        width       = max(800, f_width.get(flags)),
+        height      = max(600, f_height.get(flags)),
+        frames      = max(0, f_frames.get(flags)),
+        screenshot  = f_shot.get(flags),
+        scene       = scene,
+        fixture_out = f_fixture.get(flags),
+    )
+}
+
+fn resolve_peer(addr_str: Str, allocator: *mut mem::Allocator) -> ?udp::Peer {
+    let written = udp::Written.parse(mut allocator, addr_str) orelse {
+        eprintln("error: --join '${addr_str}' must be host:port (e.g. 127.0.0.1:7788)")
+        return none
+    }
+    let ip = if let dotted = written.address {
+        dotted
+    } else {
+        udp::lookup(mut allocator, written.host) orelse err {
+            eprintln("error: ${err}")
+            return none
+        }
+    }
+    return some(udp::Peer(address = ip, port = written.port))
+}
+
+fn scancode_of(allocator: *mut mem::Allocator, name: Str) -> int {
+    return int(#unsafe sdl3::get_scancode_from_name(name.to_cstr(mut allocator).ptr()))
+}
+
+fn ensure_parent_dir(path: Str, scratch: *mut mem::Allocator) {
+    let parent = paths::dir(mut scratch, path)
+    if parent != "" and parent != "." {
+        let _ = os::make_dir_all(parent)
+    }
+}
+
+fn save_loopback_host(host: *cnet::CampaignHost, path: Str, scratch: *mut mem::Allocator) -> bool {
+    if path == "" {
+        return false
+    }
+    ensure_parent_dir(path, mut scratch)
+    csave::save_world_to_file(&host.world, path, mut scratch) orelse err {
+        eprintln("campaign save failed (${path}): ${err}")
+        return false
+    }
+    return true
+}
+
+fn export_battle_fixture(world: *cw::World, out_path: Str, scratch: *mut mem::Allocator) -> ?Str {
+    if world.active_encounter < 0 or world.active_encounter >= world.encounters.len() {
+        return none
+    }
+    let json = cw::format_battle_fixture_json(world, world.active_encounter, mut scratch)
+    let dest = if out_path != "" {
+        out_path
+    } else {
+        fmt(mut scratch, "/scratch/agent2/horse-and-sword/campaign-spike-artifacts/battle-fixture-enc-${world.encounters[world.active_encounter].id}.json")
+    }
+    ensure_parent_dir(dest, mut scratch)
+    os::write_file(dest, json.as_bytes()) orelse err {
+        eprintln("export battle fixture failed (${dest}): ${err}")
+        return none
+    }
+    return some(dest)
+}
+
+own struct HostLink {
+    pub local: ?own cnet::CampaignServerNet,
+    pub peer:  udp::Peer,
+}
+
+fn HostLink.open(
+    opts:       *Options,
+    setup:      *mut mem::Allocator,
+    host_alloc: *mut mem::Allocator,
+    err_alloc:  *mut mem::Allocator,
+) -> ?own HostLink {
+    if opts.join_addr != "" {
+        let peer = resolve_peer(opts.join_addr, mut setup) orelse return none
+        return some(HostLink(local = none, peer = peer))
+    }
+    let host_content = cw::load_content(opts.content_dir, mut host_alloc) orelse err {
+        eprintln("failed to load loopback host content: ${err}")
+        return none
+    }
+    let mut world = if opts.resume_path != "" {
+        csave::load_world_from_file(opts.resume_path, host_content, mut host_alloc, accept_edited = false) orelse err {
+            eprintln("failed to resume save '${opts.resume_path}': ${err}")
+            return none
+        }
+    } else {
+        cw::World.create(host_content, mut host_alloc)
+    }
+    set world.err_allocator = err_alloc
+    let mut host = cnet::CampaignHost.create(mut world, mut host_alloc, opts.allow_pause, opts.ff_speed)
+    let own srv  = cnet::CampaignServerNet.open(udp::LOOPBACK, 0, mut host, mut setup) orelse err {
+        eprintln("failed to bind loopback campaign server: ${err.reason}")
+        return none
+    }
+    let port = cnet::server_port(&srv)
+    return some(HostLink(local = some(own srv), peer = udp::Peer(address = udp::LOOPBACK, port = port)))
+}
+
+fn close_host_link(link: own HostLink) {
+    if let srv = own link.local {
+        cnet::close_server(own srv)
+    }
+}
+
+#alloc fn main() {
+    let mut setup_arena = #alloc mem::Arena.create(128 * mem::MB, name = "campaign_setup")
+    let mut setup       = mut setup_arena.allocator()
+    let mut host_arena  = #alloc mem::Arena.create(64 * mem::MB, name = "campaign_host")
+    let mut host_alloc  = mut host_arena.allocator()
+    let mut err_arena   = #alloc mem::Arena.create(2 * mem::MB, name = "campaign_host_err")
+    let mut err_alloc   = mut err_arena.allocator()
+    let mut snap_arena  = #alloc mem::Arena.create(32 * mem::MB, name = "campaign_snap")
+    let mut frame_arena = #alloc mem::Arena.create(32 * mem::MB, name = "campaign_frame")
+
+    let opts    = Options.parse(&mut setup)
+    let content = cw::load_content(opts.content_dir, &mut setup) orelse err {
+        eprintln("failed to load campaign content '${opts.content_dir}': ${err}")
+        os::exit(1)
+        return
+    }
+
+    let own host_link = HostLink.open(&opts, &mut setup, &mut host_alloc, &mut err_alloc) orelse {
+        os::exit(1)
+        return
+    }
+
+    let own client = cnet::CampaignClientNet.open(host_link.peer, opts.seat, content.digest, content.pack_id, &mut setup) orelse err {
+        eprintln("failed to open campaign UDP client: ${err.reason}")
+        close_host_link(own host_link)
+        os::exit(1)
+        return
+    }
+
+    let mut ui_state = pal::CampaignUiState.initial(
+        save_enabled   = opts.save_path != "" and opts.join_addr == "",
+        is_remote_join = opts.join_addr != "",
+    )
+
+    // Handshake & receive initial authoritative snapshot over UDP (same path for solo loopback & LAN!).
+    // Pass dt_sec = 0.0 during handshake so Day 1 opens at exact pack start time before frame 1 renders.
+    let mut handshake_ok = false
+    for _attempt in 0..200 {
+        let mut step_alloc = mut frame_arena.allocator()
+        if let mut srv = &mut host_link.local {
+            cnet::poll_and_step(mut srv, 0.0, &mut step_alloc)
+        }
+        let got = cnet::poll_client(&mut client, 0.016, &mut step_alloc)
+        mut frame_arena.free_all()
+        if client.rejected {
+            let mut rej_alloc = mut frame_arena.allocator()
+            eprintln("campaign server rejected join: ${cnet::client_rejected_reason(&client, &mut rej_alloc)}")
+            cnet::close_client(own client)
+            close_host_link(own host_link)
+            os::exit(1)
+            return
+        }
+        if client.assigned_seat >= 0 and (got or client.has_snapshot) {
+            set handshake_ok = true
+            break
+        }
+        os::sleep(0.005)
+    }
+    if not handshake_ok {
+        eprintln("timed out waiting for authoritative campaign snapshot from host")
+        cnet::close_client(own client)
+        close_host_link(own host_link)
+        os::exit(1)
+        return
+    }
+
+    // Apply optional deterministic loopback showcase scene & sync fresh snapshot over UDP before first frame.
+    if opts.scene != pal::ShowcaseScene.None {
+        if let mut srv = &mut host_link.local {
+            panels::apply_showcase_scene(&mut srv.host, &mut ui_state, opts.scene, client.assigned_seat)
+            let mut tx_alloc = mut frame_arena.allocator()
+            cnet::broadcast_snapshot_now(mut srv, &mut tx_alloc)
+            mut frame_arena.free_all()
+            for _sync in 0..16 {
+                let mut sync_alloc = mut frame_arena.allocator()
+                let got_scene = cnet::poll_client(&mut client, 0.016, &mut sync_alloc)
+                mut frame_arena.free_all()
+                if got_scene {
+                    break
+                }
+                os::sleep(0.002)
+            }
+        }
+    }
+
+    // Load UI font atlas & open OpenGL window.
+    let base_font = card::Font.load(&mut setup, opts.render_dir) orelse err {
+        eprintln("failed to load base font from '${opts.render_dir}': ${err}")
+        cnet::close_client(own client)
+        close_host_link(own host_link)
+        os::exit(1)
+        return
+    }
+    let atlas = #alloc font::FontAtlas.load(&mut setup, opts.render_dir, &base_font, font::Preset.PtSans) orelse err {
+        eprintln("failed to pack PT Sans UI font atlas: ${err}")
+        cnet::close_client(own client)
+        close_host_link(own host_link)
+        os::exit(1)
+        return
+    }
+    let win_title = fmt(&mut setup, "Horse & Sword — ${content.pack_title}")
+    let own window = #alloc sdl3::GlWindow.open(&mut setup, win_title, opts.width, opts.height, vsync = opts.frames == 0) orelse err {
+        eprintln("failed to open OpenGL window: ${err}")
+        cnet::close_client(own client)
+        close_host_link(own host_link)
+        os::exit(1)
+        return
+    }
+    let own renderer = #alloc draw::UiRenderer.open(&mut setup, atlas) orelse err {
+        eprintln("failed to initialize UI OpenGL renderer: ${err}")
+        sdl3::close(own window)
+        cnet::close_client(own client)
+        close_host_link(own host_link)
+        os::exit(1)
+        return
+    }
+
+    let mut layout_state = layout::State.create(&mut setup)
+
+    let key_esc = scancode_of(&mut setup, "Escape")
+    let key_f   = scancode_of(&mut setup, "F")
+    let key_p   = scancode_of(&mut setup, "P")
+    let key_m   = scancode_of(&mut setup, "M")
+    let key_j   = scancode_of(&mut setup, "J")
+    let key_c   = scancode_of(&mut setup, "C")
+    let key_1   = scancode_of(&mut setup, "1")
+    let key_2   = scancode_of(&mut setup, "2")
+    let key_3   = scancode_of(&mut setup, "3")
+    let key_4   = scancode_of(&mut setup, "4")
+
+    // Decode initial snapshot into `snap_arena` (resets cleanly on every new snapshot — zero leak!).
+    let mut snap_content = cw::load_content(opts.content_dir, &mut setup) orelse err {
+        eprintln("failed to load snapshot content mirror: ${err}")
+        draw::close(own renderer)
+        sdl3::close(own window)
+        cnet::close_client(own client)
+        close_host_link(own host_link)
+        os::exit(1)
+        return
+    }
+    let mut current_snap: ?cnet::DecodedSnapshot = none
+    {
+        let mut snap_alloc = mut snap_arena.allocator()
+        let mut decoded    = cnet::decode_host_snapshot(
+            client.latest_snapshot_bytes.slice(0, client.latest_snapshot_bytes.len()),
+            snap_content,
+            &mut snap_alloc,
+            accept_edited = false,
+        ) orelse err {
+            eprintln("failed to decode initial host snapshot: ${err}")
+            draw::close(own renderer)
+            sdl3::close(own window)
+            cnet::close_client(own client)
+            close_host_link(own host_link)
+            os::exit(1)
+            return
+        }
+        if opts.scene == pal::ShowcaseScene.None {
+            set ui_state.selected_node = decoded.world.parties[decoded.world.player_party].node
+        }
+        set current_snap = some(decoded)
+    }
+
+    if opts.scene == pal::ShowcaseScene.EncounterStandoff and opts.fixture_out != "" {
+        if let snap = &current_snap {
+            let mut fix_alloc = mut frame_arena.allocator()
+            if let wrote = export_battle_fixture(&snap.world, opts.fixture_out, &mut fix_alloc) {
+                set ui_state.fixture_exported = true
+                pal::set_toast(&mut ui_state, ok = true, text = fmt(&mut fix_alloc, "Exported battle fixture: ${wrote}"), ttl_s = 10.0)
+            }
+            mut frame_arena.free_all()
+        }
+    }
+
+    let fixed_dt = 1.0 / 60.0
+    let mut last_frame = time::Instant.now()
+    let mut frame_num  = 0
+    let mut running    = true
+
+    while running {
+        let now        = time::Instant.now()
+        let dt_s       = if opts.frames > 0 then fixed_dt else clamp((now - last_frame).secs(), 0.001, 0.10)
+        set last_frame = now
+        if ui_state.toast_ttl_s > 0.0 {
+            set ui_state.toast_ttl_s = max(0.0, ui_state.toast_ttl_s - f32(dt_s))
+        }
+
+        let poll_res = {
+            let mut scroll_delta: f32 = 0.0
+            let alive = scroll::poll(&mut window, &mut scroll_delta)
+            struct(alive = alive, scrolled = scroll_delta)
+        }
+        if not poll_res.alive or sdl3::pressed(&window, key_esc) {
+            set running = false
+            break
+        }
+
+        let mut frame_alloc = mut frame_arena.allocator()
+        if let mut srv = &mut host_link.local {
+            let step_dt = if opts.frames > 0 then 0.0 else dt_s
+            cnet::poll_and_step(mut srv, step_dt, &mut frame_alloc)
+            mut err_arena.free_all()
+        }
+        let got_snap = cnet::poll_client(&mut client, dt_s, &mut frame_alloc)
+        if got_snap {
+            if let old = current_snap {
+                set snap_content = old.world.content
+            }
+            set current_snap = none
+            mut snap_arena.free_all()
+            let mut snap_alloc = mut snap_arena.allocator()
+            if let mut decoded = cnet::decode_host_snapshot(
+                client.latest_snapshot_bytes.slice(0, client.latest_snapshot_bytes.len()),
+                snap_content,
+                &mut snap_alloc,
+                accept_edited = false,
+            ) {
+                set current_snap = some(decoded)
+            }
+        }
+
+        if let ack = cnet::client_last_ack(&client, &mut frame_alloc) {
+            if ack.seq > ui_state.last_ack_seq_seen {
+                set ui_state.last_ack_seq_seen = ack.seq
+                pal::set_toast(&mut ui_state, ack.ok, ack.detail, ttl_s = 6.0)
+            }
+        }
+
+        if opts.frames == 0 {
+            if sdl3::pressed(&window, key_m) {
+                set ui_state.tab = pal::UiTab.Map
+            } else if sdl3::pressed(&window, key_j) {
+                set ui_state.tab = pal::UiTab.Journal
+            } else if sdl3::pressed(&window, key_c) {
+                set ui_state.tab = pal::UiTab.Chronicle
+            }
+            if let snap = &current_snap {
+                if sdl3::pressed(&window, key_f) and snap.world.active_encounter < 0 {
+                    let cur_ff = (snap.clock.ff_consent_mask & (1 << client.assigned_seat)) != 0
+                    let _ = cnet::send_command(&mut client, cnet::CommandKind.SetClockConsent(want_ff = not cur_ff), &mut frame_alloc)
+                }
+                if sdl3::pressed(&window, key_p) and snap.clock.host_pause_allowed {
+                    let _ = cnet::send_command(&mut client, cnet::CommandKind.SetPause(paused = not snap.clock.paused), &mut frame_alloc)
+                }
+                if snap.world.active_encounter < 0 {
+                    let post_count = snap.world.content.postures.len()
+                    if sdl3::pressed(&window, key_1) and post_count > 0 {
+                        let _ = cnet::send_command(&mut client, cnet::CommandKind.SetPosture(posture = 0), &mut frame_alloc)
+                    } else if sdl3::pressed(&window, key_2) and post_count > 1 {
+                        let _ = cnet::send_command(&mut client, cnet::CommandKind.SetPosture(posture = 1), &mut frame_alloc)
+                    } else if sdl3::pressed(&window, key_3) and post_count > 2 {
+                        let _ = cnet::send_command(&mut client, cnet::CommandKind.SetPosture(posture = 2), &mut frame_alloc)
+                    } else if sdl3::pressed(&window, key_4) and post_count > 3 {
+                        let _ = cnet::send_command(&mut client, cnet::CommandKind.SetPosture(posture = 3), &mut frame_alloc)
+                    }
+                }
+            }
+        }
+
+        let size    = sdl3::drawable_size(&window)
+        let scale   = renderer.atlas.scale
+        let view_w  = f32(size.w) / scale
+        let view_h  = f32(size.h) / scale
+        let pointer = if opts.frames > 0 {
+            layout::POINTER_NONE
+        } else {
+            input::pointer_in(&window, size.w, size.h, scale, scrolled = poll_res.scrolled)
+        }
+
+        #unsafe gl::bind_framebuffer(gl::FRAMEBUFFER, 0)
+        #unsafe gl::viewport(0, 0, #cast(i32, size.w), #cast(i32, size.h))
+        #unsafe gl::clear_color(0.055, 0.050, 0.045, 1.0)
+        #unsafe gl::clear(gl::COLOR_BUFFER_BIT)
+
+        if let snap = &current_snap {
+            let seat_idx = cw::seat_index(&snap.world, client.assigned_seat)
+            let built    = panels::BuiltFrame.build(
+                &mut ui_state,
+                &mut layout_state,
+                &snap.world,
+                &snap.clock,
+                client.assigned_seat,
+                view_w,
+                view_h,
+                pointer,
+                &mut frame_alloc,
+                { text, style => font::measure_text(&renderer.atlas, text, style) },
+            )
+            #alloc draw::draw(&mut renderer, built.commands.slice(0, built.commands.len()), size.w, size.h, { mut batch, item =>
+                panels::draw_custom_widget(mut batch, item, &snap.world, &ui_state, seat_idx, &mut frame_alloc)
+            })
+
+            for act in built.actions {
+                if act as pal::UiAction.{
+                    SendCommand => {
+                        let _ = cnet::send_command(&mut client, act.kind, &mut frame_alloc)
+                    }
+                    ExportFixture => {
+                        if let wrote = export_battle_fixture(&snap.world, opts.fixture_out, &mut frame_alloc) {
+                            set ui_state.fixture_exported = true
+                            pal::set_toast(&mut ui_state, ok = true, text = fmt(&mut frame_alloc, "Exported battle JSON: ${wrote}"), ttl_s = 8.0)
+                        } else {
+                            pal::set_toast(&mut ui_state, ok = false, text = "Failed to write battle fixture JSON.", ttl_s = 6.0)
+                        }
+                    }
+                    SaveWorld => {
+                        if let srv = &host_link.local {
+                            if save_loopback_host(&srv.host, opts.save_path, &mut frame_alloc) {
+                                pal::set_toast(&mut ui_state, ok = true, text = "Campaign saved cleanly.", ttl_s = 5.0)
+                            } else {
+                                pal::set_toast(&mut ui_state, ok = false, text = "Save failed — see stderr.", ttl_s = 6.0)
+                            }
+                        }
+                    }
+                    SelectNode => {
+                        set ui_state.selected_node = act.node_id
+                    }
+                    ToggleClandestine => {
+                        set ui_state.allow_clandestine = not ui_state.allow_clandestine
+                    }
+                    SetTab => {
+                        set ui_state.tab = act.tab
+                    }
+                    ToggleNegotiating => {
+                        set ui_state.negotiating = not ui_state.negotiating
+                        let _ = cnet::send_command(&mut client, cnet::CommandKind.SetNegotiating(active = ui_state.negotiating), &mut frame_alloc)
+                    }
+                }
+            }
+        }
+
+        set frame_num += 1
+        let is_final = opts.frames > 0 and frame_num >= opts.frames
+        if is_final and opts.screenshot != "" {
+            ensure_parent_dir(opts.screenshot, &mut frame_alloc)
+            let pixels = gl::read_rgb(&mut frame_alloc, size.w, size.h)
+            #alloc image_write::write_png(&mut frame_alloc, opts.screenshot, size.w, size.h, 3, pixels) orelse err {
+                eprintln("failed to write screenshot '${opts.screenshot}': ${err}")
+                mut frame_arena.free_all()
+                break
+            }
+            println("campaign screenshot saved: ${opts.screenshot} (${size.w}x${size.h})")
+        }
+
+        sdl3::swap(&window)
+        mut frame_arena.free_all()
+
+        if is_final {
+            set running = false
+        }
+    }
+
+    let mut cleanup_alloc = mut frame_arena.allocator()
+    cnet::disconnect_client(&mut client, &mut cleanup_alloc)
+    if let mut srv = &mut host_link.local {
+        cnet::poll_and_step(mut srv, 0.016, &mut cleanup_alloc)
+        if opts.save_path != "" {
+            let _ = save_loopback_host(&srv.host, opts.save_path, &mut cleanup_alloc)
+        }
+    }
+
+    draw::close(own renderer)
+    sdl3::close(own window)
+    cnet::close_client(own client)
+    close_host_link(own host_link)
+}
