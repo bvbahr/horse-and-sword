@@ -10,6 +10,8 @@ success_criteria:
   - No change of the scene's size costs a frame, and the size does not go back and forth while the battle on screen stays alike
   - Benches, pictures and scripted runs draw every pixel, as before, and so does a played run whose card has room
   - A minimised client spares the card and still hears its host
+awaiting: owner
+awaiting_since: 2026-12-25
 ---
 
 # task/scene-fits-the-card
@@ -39,7 +41,9 @@ From U-J6YUO5JNI74I3YRN. The scene's targets have a size of their own since then
 
 
 ## Next
-One look at the fixes by the reviewer (brief gpc21:/scratch/agent1/horse-and-sword/scratch/drive/brief-scene-size-look.md): does growing without clear room cost a card at its limit more than it gives? Then the frame gate and the merge.
+Hold: The owner says on drive-calls/2026-12-25k-picture-size whether the picture may try to get sharper during a battle, and whether the softest one will do
+
+On his answer to tries: rarer (recommended): one more small round by the author: the wait doubles after each step taken back, up to four times, and clear room gives all it shows at once (tried in gpc21:/scratch/agent1/horse-and-sword/scratch/scene-size-review/look/var), the third criterion reworded to what he allows, MADE_UP_BY from content and fps; each-minute: the criterion reworded, merge; never: the tries come out. Then one look, the frame gate, merge. The run a1-rule-3 is void: the slashes were filmed beside it.
 
 ## Evidence
 <!-- Proof against success_criteria: test runs, commits, measurements. -->
@@ -62,3 +66,4 @@ One look at the fixes by the reviewer (brief gpc21:/scratch/agent1/horse-and-swo
 - [ ] learning: runs that draw pictures and runs that time the card disturb each other; look who else is on it before and during a timing run
 - [ ] learning: a count of bad stretches in a row is blind to late frames that come sparsely
 - [ ] backlog: the scene's size aims at 60 frames a second whatever the display's refresh: at 50 Hz it gives pixels away, at 144 Hz it settles for 60
+- [ ] backlog: the picture tries to get sharper only once the battle itself has eased, by what the game counts to draw
