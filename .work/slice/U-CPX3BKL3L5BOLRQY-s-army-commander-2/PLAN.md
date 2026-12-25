@@ -28,11 +28,11 @@ Structured as **always-green vertical commits** (`M6`): every commit compiles cl
 - [x] Add comprehensive `core/battle/ai_plan_test.pmr` tests covering all 5 plans, feasibility/degradation, wing hysteresis, boundary-margin sensitivity (`M5`), symmetric vs asymmetric draws, multi-seed variation, and non-resampling across reviews/pivots/reloads; verify `mise run check` green and commit.
 
 ## Step 4 — Layer 3 `RefusedFlank`, Pre-Phase-B Refused Mask & Single-Advancer Lane Protection
-- [ ] Implement pre-Phase-B `refused_mask` (with membership hysteresis) and shared `form_advancing(intent, is_refused)` across Reconciliation, Phase B2, `engage_sector_stays_assigned`, Phase C, and Step D5.
-- [ ] Implement immediate pre-corridor hard-infeasibility detection (`review_pending = true` before `need_review`) when `RefusedFlank` drops below 2 commandable front lines.
-- [ ] Extend Step D5 lane solver & order emission to `adv_count >= 1` whenever fixed `Role.Line` neighbours exist (`H1`), keeping pace-wait gated on `adv_count >= 2`.
-- [ ] Implement `Task.RefusedHold` with the shared one-shot `RepositionState` oblique step-back (with B3 transit stall -> `Aborted`, contact/threat abort, `brawl` Hold fallback, and `BattlePhase.Release` sweep).
-- [ ] Add tests covering 2v2, 3v2, single advancer between two fixed blocks, `brawl` fallback, anti-kiting across stalls/pivots/casualties, contact non-withdrawal, `Release` sweep, and Save v22 mid-transit resume parity; verify `mise run check` green and commit.
+- [x] Implement pre-Phase-B `refused_mask` (with membership hysteresis) and shared `form_advancing(intent, is_refused)` across Reconciliation, Phase B2, `engage_sector_stays_assigned`, Phase C, and Step D5.
+- [x] Implement immediate pre-corridor hard-infeasibility detection (`review_pending = true` before `need_review`) when `RefusedFlank` drops below 2 commandable front lines.
+- [x] Extend Step D5 lane solver & order emission to `adv_count >= 1` whenever fixed `Role.Line` neighbours exist (`H1`), keeping pace-wait gated on `adv_count >= 2`.
+- [x] Implement `Task.RefusedHold` with the shared one-shot `RepositionState` oblique step-back (with B3 transit stall -> `Aborted`, contact/threat abort, `brawl` Hold fallback, and `BattlePhase.Release` sweep).
+- [x] Add tests covering 2v2, 3v2, single advancer between two fixed blocks, `brawl` fallback, anti-kiting across stalls/pivots/casualties, contact non-withdrawal, `Release` sweep, and Save v22 mid-transit resume parity; verify `mise run check` green and commit.
 
 ## Step 5 — Layer 3 `CenterBreakthrough`, Centralized Width Resolution & Corridor Parity
 - [ ] Implement centralized `resolved_columns_for(...)` across ALL order emission paths (`H2`), never widening on contact and never widening casualty-contracted live columns (tested across `orders::apply` + multiple compaction cycles!).

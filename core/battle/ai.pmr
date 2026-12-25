@@ -1487,6 +1487,11 @@ fn engage_sector_retarget_target(
     return -1
 }
 
+// Per-formation advance permission: refused-wing formations never advance while the refused wing is active.
+fn form_advancing(intent: *ai_plan::PlanIntent, is_refused: bool) -> bool {
+    return intent.advancing and (not is_refused)
+}
+
 // Shared `Task.EngageSector` retention predicate matching Phase B2 invalidation + Phase C assignment persistence.
 fn engage_sector_stays_assigned(
     commander:  *Commander,
@@ -1495,6 +1500,7 @@ fn engage_sector_stays_assigned(
     form_idx:   int,
     target:     int,
     intent:     *ai_plan::PlanIntent,
+    advancing:  bool,
     hold_ticks: int,
     in_contact: bool,
 ) -> bool {
@@ -1502,13 +1508,13 @@ fn engage_sector_stays_assigned(
         return false
     }
     let near_dist = commander.body_nearest_clear[form_idx]
-    if not intent.advancing and not in_contact and near_dist > intent.hold_release_m {
+    if not advancing and not in_contact and near_dist > intent.hold_release_m {
         return false
     }
     return in_contact or
         hold_ticks < intent.task_persist_ticks or
-        (not intent.advancing and near_dist <= intent.hold_release_m) or
-        (intent.advancing and near_dist <= intent.engage_m)
+        (not advancing and near_dist <= intent.hold_release_m) or
+        (advancing and near_dist <= intent.engage_m)
 }
 
 // Whether placing a formation of `(half_w, depth)` at anchor `(world_x, world_y)` facing unit `(head_x, head_y)`
@@ -2846,6 +2852,21 @@ fn decide_side(commander: *mut Commander, w: *world::World, side_idx: int, perso
         0,
         0,
     )
+    // H7: Trigger an immediate pre-corridor operational review if an active adaptive plan became hard-infeasible
+    // (RefusedFlank with < 2 commandable front lines, or CenterBreakthrough failing continuation feasibility).
+    if commander.side_plans[side_idx].active and persona.adaptive {
+        let cur_plan        = commander.side_plans[side_idx].plan
+        let hard_infeasible = if cur_plan == content::PlanKind.RefusedFlank {
+            assess.commandable_front_lines < 2
+        } else if cur_plan == content::PlanKind.CenterBreakthrough {
+            not ai_plan::breakthrough_can_continue(&commander.side_plans[side_idx], &assess)
+        } else {
+            false
+        }
+        if hard_infeasible {
+            set commander.side_plans[side_idx].review_pending = true
+        }
+    }
     let need_review = ai_plan::review_due(&commander.side_plans[side_idx], persona, exec.decide_ticks, w.tick)
     let env_spec    = &commander.ai_config.plans[int(content::PlanKind.Envelopment)]
     let corridors   = if need_review and env_spec.flank_enable {
@@ -2947,7 +2968,7 @@ fn decide_side(commander: *mut Commander, w: *world::World, side_idx: int, perso
                             Invalid              => false
                             RetainScreen         => true
                             ConvertContactEngage => true
-                            ConvertTargetEngage  => engage_sector_stays_assigned(commander, w, side_idx, form_idx, cur_target, &env_intent, hold_ticks = 0, in_contact = false)
+                            ConvertTargetEngage  => engage_sector_stays_assigned(commander, w, side_idx, form_idx, cur_target, &env_intent, env_intent.advancing, hold_ticks = 0, in_contact = false)
                         }
                         if not retained_screen {
                             set check_fresh_left  = true
@@ -2960,7 +2981,7 @@ fn decide_side(commander: *mut Commander, w: *world::World, side_idx: int, perso
                         let retarget   = engage_sector_retarget_target(commander, w, side_idx, form_idx, &exec, &env_intent, next_hold, in_contact)
                         let eff_target = if retarget >= 0 then retarget else cur_target
                         let eff_hold   = if retarget >= 0 then 0        else next_hold
-                        if not engage_sector_stays_assigned(commander, w, side_idx, form_idx, eff_target, &env_intent, eff_hold, in_contact) {
+                        if not engage_sector_stays_assigned(commander, w, side_idx, form_idx, eff_target, &env_intent, env_intent.advancing, eff_hold, in_contact) {
                             set check_fresh_left  = true
                             set check_fresh_right = true
                         }
@@ -3098,6 +3119,57 @@ fn decide_side(commander: *mut Commander, w: *world::World, side_idx: int, perso
     let margin          = edge_margin_eff(w, &exec)
     let need_reconcile  = plan_update.plan_changed or plan_update.wing_changed or plan_update.phase_changed
 
+    // H5: Compute provisional pre-Phase-B refused-wing membership before Reconciliation / Phase B / C so
+    // `form_advancing(&intent, refused_mask[i])` governs every task retention, invalidation, and emission path.
+    for form_idx in 0..form_count {
+        set commander.refused_mask[form_idx] = false
+    }
+    if intent.refused_wing != 0 {
+        let mut ref_count = 0
+        for form_idx in 0..form_count {
+            if w.formations[form_idx].side == side_idx and
+                is_commandable(commander, w, form_idx) and
+                not commander.effective_reserve[form_idx] and
+                commander.capabilities[form_idx] == ai_assess::Capability.Line {
+                set commander.refused_slots[ref_count] = form_idx
+                set ref_count += 1
+            }
+        }
+        if ref_count >= 2 {
+            let wing_sign        = f32(intent.refused_wing)
+            let use_refused_hyst = (not plan_update.plan_changed) and (not plan_update.wing_changed)
+            for pos in 1..ref_count {
+                let key_idx  = commander.refused_slots[pos]
+                let key_hyst = if use_refused_hyst and commander.assignments[key_idx] == ai_plan::Assignment.RefusedWing {
+                    exec.refused_membership_hysteresis_m
+                } else {
+                    0.0
+                }
+                let key_score = wing_sign * commander.anchor_across[key_idx] + key_hyst
+                let mut scan = pos - 1
+                while scan >= 0 {
+                    let cur_idx  = commander.refused_slots[scan]
+                    let cur_hyst = if use_refused_hyst and commander.assignments[cur_idx] == ai_plan::Assignment.RefusedWing {
+                        exec.refused_membership_hysteresis_m
+                    } else {
+                        0.0
+                    }
+                    let cur_score = wing_sign * commander.anchor_across[cur_idx] + cur_hyst
+                    if cur_score > key_score or (cur_score == key_score and cur_idx < key_idx) {
+                        break
+                    }
+                    set commander.refused_slots[scan + 1] = cur_idx
+                    set scan -= 1
+                }
+                set commander.refused_slots[scan + 1] = key_idx
+            }
+            let refused_count = clamp(int(floor(f32(ref_count) * intent.refused_wing_share)), 1, ref_count - 1)
+            for slot in 0..refused_count {
+                set commander.refused_mask[commander.refused_slots[slot]] = true
+            }
+        }
+    }
+
     for form_idx in 0..form_count {
         set commander.stalled_this_tick[form_idx] = false
         set commander.waiting_strike[form_idx]    = false
@@ -3192,7 +3264,7 @@ fn decide_side(commander: *mut Commander, w: *world::World, side_idx: int, perso
                     }
                 }
                 AdvanceLine => {
-                    if not intent.advancing {
+                    if not form_advancing(&intent, commander.refused_mask[form_idx]) {
                         if in_contact {
                             convert_to_contact_engage(mut commander, w, side_idx, form_idx)
                         } else {
@@ -3201,12 +3273,12 @@ fn decide_side(commander: *mut Commander, w: *world::World, side_idx: int, perso
                     }
                 }
                 EngageSector => {
-                    if not intent.advancing and not in_contact and commander.body_nearest_clear[form_idx] > intent.hold_release_m {
+                    if not form_advancing(&intent, commander.refused_mask[form_idx]) and not in_contact and commander.body_nearest_clear[form_idx] > intent.hold_release_m {
                         clear_transient_plan(&mut commander.plans[form_idx])
                     }
                 }
                 RefusedHold => {
-                    if intent.refused_wing == 0 {
+                    if not commander.refused_mask[form_idx] {
                         if in_contact {
                             convert_to_contact_engage(mut commander, w, side_idx, form_idx)
                         } else {
@@ -3354,13 +3426,20 @@ fn decide_side(commander: *mut Commander, w: *world::World, side_idx: int, perso
                 set invalid = true
             }
         }
+        let is_refused   = commander.refused_mask[form_idx]
+        let my_advancing = form_advancing(&intent, is_refused)
         if not invalid and cur_task == Task.EngageSector {
-            if not intent.advancing and not in_contact and commander.body_nearest_clear[form_idx] > intent.hold_release_m {
+            if not my_advancing and not in_contact and commander.body_nearest_clear[form_idx] > intent.hold_release_m {
                 set invalid = true
             }
         }
         if not invalid and cur_task == Task.AdvanceLine {
-            if not intent.advancing or in_contact or (near_foe >= 0 and near_dist <= intent.engage_m) {
+            if not my_advancing or in_contact or (near_foe >= 0 and near_dist <= intent.engage_m) {
+                set invalid = true
+            }
+        }
+        if not invalid and cur_task == Task.RefusedHold {
+            if not is_refused or in_contact or (near_foe >= 0 and near_dist <= intent.hold_engage_m) {
                 set invalid = true
             }
         }
@@ -3564,7 +3643,7 @@ fn decide_side(commander: *mut Commander, w: *world::World, side_idx: int, perso
                 compute_reinforce_order(mut commander, w, &frame, side_idx, form_idx, &exec, &intent)
             }
             EngageSector => {
-                if engage_sector_stays_assigned(commander, w, side_idx, form_idx, target, &intent, commander.plans[form_idx].hold_ticks, in_contact) {
+                if engage_sector_stays_assigned(commander, w, side_idx, form_idx, target, &intent, form_advancing(&intent, commander.refused_mask[form_idx]), commander.plans[form_idx].hold_ticks, in_contact) {
                     set commander.assigned[form_idx]     = true
                     set commander.has_desired[form_idx]  = true
                     set commander.desired_aims[form_idx] = orders::Aim.Engage(target = target, columns = restore_if_narrowed(w, form_idx))
@@ -3593,6 +3672,10 @@ fn decide_side(commander: *mut Commander, w: *world::World, side_idx: int, perso
         if intent.release_reserves and commander.effective_reserve[form_idx] {
             set commander.plans[form_idx].committed = true
             abort_reposition_if_transit(&mut commander.plans[form_idx])
+        }
+        if commander.refused_mask[form_idx] {
+            set commander.assignments[form_idx] = ai_plan::Assignment.RefusedWing
+            continue
         }
         let cur_task        = commander.plans[form_idx].task
         let keep_as_reserve = commander.effective_reserve[form_idx] and
@@ -4116,8 +4199,9 @@ fn decide_side(commander: *mut Commander, w: *world::World, side_idx: int, perso
     // stalled peers act as fixed lateral neighbours), and live enemy order across `right`.
     // Pair advancing line blocks against enemy `Role.Line` formations first, falling back to all live enemies only
     // when no enemy line stands, so enemy wing cavalry and rear reserves never skew line lanes into collisions.
-    // Order-preserving lateral lane deconfliction runs whenever `adv_count >= 2`; only pace-waiting `Hold` and
-    // `sync_base_along` throttling are gated on `intent.sync_pace`.
+    // Order-preserving lateral lane deconfliction runs whenever `adv_count >= 1` and either multiple advancing
+    // blocks or fixed friendly `Role.Line` neighbours exist (H1); pace-waiting `Hold` and `sync_base_along`
+    // throttling remain gated strictly on `adv_count >= 2 and intent.sync_pace`.
     let lag_stall_ticks = max(int(round(f32(exec.stall_timeout_ticks) * exec.line_lag_stall_share)), 1)
     let line_scan       = {
         let mut line_count           = 0
@@ -4128,6 +4212,8 @@ fn decide_side(commander: *mut Commander, w: *world::World, side_idx: int, perso
         let mut sync_base_along: f32 = 0.0
         let mut mean_line_sum: f32   = 0.0
         let mut mean_line_wt: f32    = 0.0
+        let mut main_front_sum: f32  = 0.0
+        let mut main_front_wt: f32   = 0.0
         let mut mean_front_sum: f32  = 0.0
         let mut mean_front_wt: f32   = 0.0
 
@@ -4158,8 +4244,12 @@ fn decide_side(commander: *mut Commander, w: *world::World, side_idx: int, perso
                 let line_weight = f32(commander.snap_alive[form_idx])
                 set mean_line_sum += commander.anchor_along[form_idx] * line_weight
                 set mean_line_wt  += line_weight
+                if not commander.refused_mask[form_idx] {
+                    set main_front_sum += commander.anchor_along[form_idx] * line_weight
+                    set main_front_wt  += line_weight
+                }
             }
-            if intent.advancing and is_commandable(commander, w, form_idx) and not commander.assigned[form_idx] and commander.assignments[form_idx] == ai_plan::Assignment.FrontLine and commander.capabilities[form_idx] == ai_assess::Capability.Line {
+            if form_advancing(&intent, commander.refused_mask[form_idx]) and is_commandable(commander, w, form_idx) and not commander.assigned[form_idx] and commander.assignments[form_idx] == ai_plan::Assignment.FrontLine and commander.capabilities[form_idx] == ai_assess::Capability.Line {
                 let confirmed = form_in_contact(commander, w, form_idx)
                 if not confirmed and commander.body_nearest_clear[form_idx] > intent.engage_m and not commander.stalled_this_tick[form_idx] {
                     // Exclude a block that has failed to make progress for `lag_stall_ticks` (time-based, independent
@@ -4212,16 +4302,18 @@ fn decide_side(commander: *mut Commander, w: *world::World, side_idx: int, perso
             0
         }
 
+        let mean_line_along = if mean_line_wt > 0.0 then mean_line_sum / mean_line_wt else 0.0
         struct(
             line_count         = line_count,
             adv_count          = adv_count,
             enemy_count        = enemy_count,
             sync_base_along    = sync_base_along,
             has_advancing_line = mean_line_wt > 0.0,
-            mean_line_along    = if mean_line_wt > 0.0 then mean_line_sum / mean_line_wt else 0.0,
+            mean_line_along    = mean_line_along,
+            main_front_along   = if main_front_wt > 0.0 then main_front_sum / main_front_wt else mean_line_along,
             has_front_ref      = mean_line_wt > 0.0 or mean_front_wt > 0.0,
             front_ref_along    = if mean_line_wt > 0.0 {
-                (mean_line_sum / mean_line_wt)
+                mean_line_along
             } else if mean_front_wt > 0.0 {
                 (mean_front_sum / mean_front_wt)
             } else {
@@ -4235,14 +4327,15 @@ fn decide_side(commander: *mut Commander, w: *world::World, side_idx: int, perso
     let sync_base_along    = line_scan.sync_base_along
     let has_advancing_line = line_scan.has_advancing_line
     let mean_line_along    = line_scan.mean_line_along
+    let main_front_along   = line_scan.main_front_along
     let has_front_ref      = line_scan.has_front_ref
     let front_ref_along    = line_scan.front_ref_along
+    let use_line_lanes     = (adv_count >= 1) and ((adv_count >= 2) or (line_count > adv_count)) and (enemy_count > 0)
 
-    if adv_count >= 2 and enemy_count > 0 {
+    if use_line_lanes {
         sort_by_across(&mut commander.line_indices, line_count, &commander.anchor_across)
         sort_by_across(&mut commander.enemy_indices, enemy_count, &commander.anchor_across)
 
-        let mut adv_rank    = 0
         let mut prev_chosen = 0
         for slot in 0..line_count {
             let form_idx = commander.line_indices[slot]
@@ -4250,15 +4343,16 @@ fn decide_side(commander: *mut Commander, w: *world::World, side_idx: int, perso
                 set commander.line_goal_across[slot] = commander.anchor_across[form_idx]
                 continue
             }
-            // Symmetric rank mapping prevents one-sided bias when `enemy_count != adv_count`.
-            let base_rank = min(((2 * adv_rank + 1) * enemy_count) / (2 * adv_count), enemy_count - 1)
+            // Symmetric rank mapping over full line slots prevents one-sided bias when `enemy_count != line_count`
+            // and pairs partial/single-advancer wings against their matching opposing wing.
+            let base_rank = min(((2 * slot + 1) * enemy_count) / (2 * line_count), enemy_count - 1)
             let mut chosen = max(base_rank, prev_chosen)
             if chosen >= enemy_count {
                 set chosen = enemy_count - 1
             }
-            // Keep adjacent previous target without crossing when enemy count exceeds advancing block count.
+            // Keep adjacent previous target without crossing when enemy count exceeds line block count.
             let prev_target = commander.prev_targets[form_idx]
-            if enemy_count > adv_count and prev_target >= 0 {
+            if enemy_count > line_count and prev_target >= 0 {
                 let lo_rank = max(prev_chosen, max(0, base_rank - 1))
                 let hi_rank = min(enemy_count - 1, base_rank + 1)
                 for cand_rank in lo_rank..(hi_rank + 1) {
@@ -4269,10 +4363,9 @@ fn decide_side(commander: *mut Commander, w: *world::World, side_idx: int, perso
                 }
             }
             set prev_chosen = chosen
-            set adv_rank += 1
-            let target_idx = commander.enemy_indices[chosen]
+            let target_idx  = commander.enemy_indices[chosen]
             set commander.paired_enemy[form_idx] = target_idx
-            let lat_delta  = clamp(commander.anchor_across[target_idx] - commander.anchor_across[form_idx], -exec.line_max_lateral_step_m, exec.line_max_lateral_step_m)
+            let lat_delta   = clamp(commander.anchor_across[target_idx] - commander.anchor_across[form_idx], -exec.line_max_lateral_step_m, exec.line_max_lateral_step_m)
             set commander.line_goal_across[slot] = commander.anchor_across[form_idx] + lat_delta
         }
 
@@ -4435,12 +4528,14 @@ fn decide_side(commander: *mut Commander, w: *world::World, side_idx: int, perso
             )
         }
 
-        let confirmed   = form_in_contact(commander, w, form_idx)
-        let near_foe    = commander.body_nearest_enemy[form_idx]
-        let near_dist   = commander.body_nearest_clear[form_idx]
-        let close_limit = if intent.advancing then intent.engage_m else intent.hold_engage_m
+        let is_refused   = commander.refused_mask[form_idx]
+        let my_advancing = form_advancing(&intent, is_refused)
+        let confirmed    = form_in_contact(commander, w, form_idx)
+        let near_foe     = commander.body_nearest_enemy[form_idx]
+        let near_dist    = commander.body_nearest_clear[form_idx]
+        let close_limit  = if my_advancing then intent.engage_m else intent.hold_engage_m
 
-        // Close combat takes precedence over advance/hold idle defaults.
+        // Close combat takes precedence over advance/hold/refused defaults.
         if near_foe >= 0 and (confirmed or near_dist <= close_limit) {
             let engage_target = if confirmed {
                 let contact_hit = contact_target_for(commander, w, side_idx, form_idx, near_foe)
@@ -4457,15 +4552,48 @@ fn decide_side(commander: *mut Commander, w: *world::World, side_idx: int, perso
             set commander.plans[form_idx].support_ally = -1
             set commander.plans[form_idx].wing         = 0
             clear_stage(&mut commander.plans[form_idx])
+            abort_reposition_if_transit(&mut commander.plans[form_idx])
             set commander.assigned[form_idx]     = true
             set commander.has_desired[form_idx]  = true
             set commander.desired_aims[form_idx] = orders::Aim.Engage(target = engage_target, columns = restore_if_narrowed(w, form_idx))
             continue
         }
 
+        // Refused-wing blocks hold in oblique echelon via the shared one-shot lateral reposition state machine
+        // (guaranteed never to issue a rearward `Wheel`, falling back to `Hold` on `brawl` / threats / stalls).
+        if is_refused {
+            let max_hw                                 = line_neighbor_half_w(commander, w, side_idx, form_idx, &exec)
+            let foe                                    = commander.threat_nearest_enemy[form_idx]
+            let hold_cols = desired_line_columns(commander, w, form_idx, foe, &exec, max_hw)
+            set commander.plans[form_idx].task         = Task.RefusedHold
+            set commander.plans[form_idx].leg          = FlankLeg.ClearWing
+            set commander.plans[form_idx].target_enemy = -1
+            set commander.plans[form_idx].support_ally = -1
+            set commander.plans[form_idx].wing         = 0
+            clear_stage(&mut commander.plans[form_idx])
+            let want_step = commander.anchor_along[form_idx] - (main_front_along - intent.refused_echelon_m)
+            let repo_aim  = step_one_shot_reposition(
+                mut commander,
+                w,
+                &frame,
+                form_idx,
+                &exec,
+                &intent,
+                want_step,
+                intent.refused_echelon_m,
+                hold_cols    = hold_cols,
+                axis_heading = axis_heading,
+                margin       = margin,
+            )
+            set commander.assigned[form_idx]     = true
+            set commander.has_desired[form_idx]  = true
+            set commander.desired_aims[form_idx] = repo_aim
+            continue
+        }
+
         // Non-advancing formations hold their ground (including guarding WingCavalry), matching opposing frontage
         // when room against adjacent friendly line peers allows.
-        if not intent.advancing {
+        if not my_advancing {
             let hold_cols = if commander.roles[form_idx] == Role.Line {
                 let max_hw = line_neighbor_half_w(commander, w, side_idx, form_idx, &exec)
                 let foe    = commander.threat_nearest_enemy[form_idx]
@@ -4485,12 +4613,12 @@ fn decide_side(commander: *mut Commander, w: *world::World, side_idx: int, perso
             continue
         }
 
-        // Order-preserving line advance for `adv_eligible` blocks (`adv_count >= 2`), with pace-waiting Hold
-        // gated strictly on `intent.sync_pace and exec.line_sync_lead_m > 0.0` so `DirectAssault` keeps clean
-        // deconflicted lanes without pausing faster blocks.
+        // Order-preserving line advance for `adv_eligible` blocks (`use_line_lanes`), with pace-waiting Hold
+        // gated strictly on `adv_count >= 2 and intent.sync_pace and exec.line_sync_lead_m > 0.0` so `DirectAssault`
+        // keeps clean deconflicted lanes without pausing faster blocks and single advancers never pace-wait.
         let paired = commander.paired_enemy[form_idx]
-        if paired >= 0 and adv_count >= 2 {
-            let sync_pace_on = intent.sync_pace and exec.line_sync_lead_m > 0.0
+        if paired >= 0 and use_line_lanes {
+            let sync_pace_on = (adv_count >= 2) and intent.sync_pace and (exec.line_sync_lead_m > 0.0)
             if sync_pace_on {
                 let was_waiting = commander.prev_tasks[form_idx] == Task.AdvanceLine and form.held
                 let wait_limit  = if was_waiting {
