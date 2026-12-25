@@ -1,0 +1,159 @@
+// Dedicated headless campaign world server (`core/campaign_net` over `core/net/udp`).
+// Hosts an authoritative campaign world (loopback or LAN) with checked binary save/resume and live 1x + unanimous-FF co-op clock.
+import "std/flag"
+import "std/os"
+import "std/time"
+import "../core/campaign_net" as cnet
+import "../core/campaign_save" as csave
+import "../core/campaign_world" as cw
+import "../core/net/udp"
+
+pub error BadOption { flag: Str, must: Str }
+
+pub #impl(core::fmt) fn format(err: BadOption, writer: *mut string::Writer) {
+    write(mut writer, "--${err.flag} must ${err.must}")
+}
+
+pub error ServerError = BadOption | cw::LoadError | csave::SaveError | udp::SocketFailed
+
+struct Options {
+    content_dir:   Str,
+    address:       u32,
+    port:          int,
+    seconds:       int,
+    resume_path:   Str,
+    accept_edited: bool,
+    save_path:     Str,
+    autosave_sec:  int,
+    allow_pause:   bool,
+    ff_speed:      int,
+}
+
+fn Options.parse(allocator: *mut mem::Allocator) -> Options | BadOption {
+    let mut flags = flag::FlagSet(mut allocator, "campaign-server")
+    let content      = mut flags.add_str(mut allocator, "content", "content/campaign/vale", "campaign pack folder (e.g. content/campaign/vale)")
+    let address      = mut flags.add_str(mut allocator, "address", "127.0.0.1", "IPv4 address to listen on (0.0.0.0 or LAN IPv4 for co-op)")
+    let port         = mut flags.add_int(mut allocator, "port", 7780, "UDP port to listen on (0 lets the OS pick)")
+    let seconds      = mut flags.add_int(mut allocator, "seconds", 0, "run for this many seconds then save and exit (0 = run until stopped)")
+    let resume       = mut flags.add_str(mut allocator, "resume", "", "resume campaign state from a saved .hscw file")
+    let accept       = mut flags.add_bool(mut allocator, "accept-edited-content", default = false, usage = "allow --resume when content digest differs")
+    let save         = mut flags.add_str(mut allocator, "save", "", "write crash-safe .hscw save to this path on exit and autosave")
+    let autosave_sec = mut flags.add_int(mut allocator, "autosave-seconds", 120, "periodic autosave interval in seconds when --save is set (0 disables)")
+    let allow_pause  = mut flags.add_bool(mut allocator, "allow-pause", default = false, usage = "allow connected seats to toggle shared pause")
+    let ff_speed     = mut flags.add_int(mut allocator, "ff-speed", 6, "fast-forward speed multiplier when all connected seats consent (2..12)")
+    mut flags.parse_or_exit(mut allocator, os::args())
+    let given = struct(
+        content      = content.get(flags),
+        address      = address.get(flags),
+        port         = port.get(flags),
+        seconds      = seconds.get(flags),
+        resume_path  = resume.get(flags),
+        accept       = accept.get(flags),
+        save_path    = save.get(flags),
+        autosave_sec = autosave_sec.get(flags),
+        allow_pause  = allow_pause.get(flags),
+        ff_speed     = ff_speed.get(flags),
+    )
+
+    let bind_addr = udp::parse_address(mut allocator, given.address) orelse {
+        return BadOption(flag = "address", must = "be an IPv4 address in dotted form, such as 127.0.0.1 or 0.0.0.0")
+    }
+    if given.port < 0 or given.port > 65535 {
+        return BadOption(flag = "port", must = "be 0 to 65535")
+    }
+    if given.seconds < 0 {
+        return BadOption(flag = "seconds", must = "be 0 or more")
+    }
+    if given.autosave_sec < 0 {
+        return BadOption(flag = "autosave-seconds", must = "be 0 or more")
+    }
+    if given.ff_speed < 2 or given.ff_speed > 12 {
+        return BadOption(flag = "ff-speed", must = "be 2 to 12")
+    }
+    if given.accept and given.resume_path == "" {
+        return BadOption(flag = "accept-edited-content", must = "be used with --resume")
+    }
+    return Options(
+        content_dir   = given.content,
+        address       = bind_addr,
+        port          = given.port,
+        seconds       = given.seconds,
+        resume_path   = given.resume_path,
+        accept_edited = given.accept,
+        save_path     = given.save_path,
+        autosave_sec  = given.autosave_sec,
+        allow_pause   = given.allow_pause,
+        ff_speed      = given.ff_speed,
+    )
+}
+
+#alloc fn main() -> Nothing | ServerError {
+    let mut world_arena = #alloc mem::Arena.create(128 * mem::MB, name = "campaign-server")
+    let mut allocator   = mut world_arena.allocator()
+    let mut frame_arena = #alloc mem::Arena.create(8 * mem::MB, name = "campaign-server-frame")
+    let mut frame_alloc = mut frame_arena.allocator()
+
+    let opts = Options.parse(&mut allocator) orelse return
+    let spec = cw::load_content(opts.content_dir, &mut allocator) orelse return
+
+    let mut world = if opts.resume_path != "" {
+        csave::load_world_from_file(opts.resume_path, spec, &mut allocator, opts.accept_edited) orelse return
+    } else {
+        cw::World.create(spec, &mut allocator)
+    }
+
+    let pack_title = world.content.pack_title
+    let seat_count = world.seats.len()
+    let mut host = cnet::CampaignHost.create(mut world, &mut allocator, opts.allow_pause, f64(opts.ff_speed))
+    let own srv  = cnet::CampaignServerNet.open(opts.address, opts.port, mut host, &mut allocator) orelse return
+
+    let serving = udp::show(&mut allocator, udp::Peer(address = opts.address, port = cnet::server_port(&srv)))
+    eprintln("campaign-server up: ${pack_title} on ${serving} (${seat_count} seats, pause=${opts.allow_pause}, ff=${opts.ff_speed}x)")
+    if opts.resume_path != "" {
+        eprintln("campaign-server resumed from ${opts.resume_path} at ${cw::format_clock(&mut allocator, srv.host.world.total_minutes)}")
+    }
+
+    let step_dt: f64 = 1.0 / 60.0
+    let began        = time::Instant.now()
+    let mut last_tick     = time::Instant.now()
+    let mut accum_sec     = 0.0
+    let mut last_save_sec = 0.0
+
+    while opts.seconds == 0 or began.elapsed().secs() < f64(opts.seconds) {
+        let now       = time::Instant.now()
+        let elapsed   = min(0.25, last_tick.elapsed().secs())
+        set last_tick = now
+        set accum_sec += elapsed
+        while accum_sec >= step_dt {
+            mut frame_arena.free_all()
+            cnet::poll_and_step(&mut srv, step_dt, &mut frame_alloc)
+            set accum_sec -= step_dt
+        }
+        if opts.save_path != "" and opts.autosave_sec > 0 {
+            let up_sec = began.elapsed().secs()
+            if (up_sec - last_save_sec) >= f64(opts.autosave_sec) {
+                set last_save_sec = up_sec
+                mut frame_arena.free_all()
+                csave::save_world_to_file(&srv.host.world, opts.save_path, &mut frame_alloc) orelse err {
+                    eprintln("campaign-server autosave failed: ${err}")
+                }
+            }
+        }
+        os::sleep(0.004)
+    }
+
+    if opts.save_path != "" {
+        mut frame_arena.free_all()
+        csave::save_world_to_file(&srv.host.world, opts.save_path, &mut frame_alloc) orelse err {
+            cnet::close_server(own srv)
+            return err
+        }
+        eprintln("campaign-server saved world to ${opts.save_path}")
+    }
+
+    let final_clock  = cw::format_clock(&mut allocator, srv.host.world.total_minutes)
+    let final_digest = cw::state_digest(&srv.host.world)
+    let ticks        = srv.host.host_tick
+    cnet::close_server(own srv)
+    eprintln("campaign-server down: ${ticks} ticks, clock=${final_clock}, digest=${final_digest}")
+}

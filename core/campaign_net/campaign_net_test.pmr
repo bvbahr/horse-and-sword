@@ -1,0 +1,383 @@
+// Gate B verification suite for authoritative co-op hosting, clock consent, determinism, and UDP transport:
+// 1. Concurrent co-op commands (Seat 0 & Seat 1) sorted canonically by (seat, seq) — zero double-spend, exact conservation.
+// 2. Idempotent command dedup, deadline payout/breach once-only, and reconnect snapshot replay safety.
+// 3. Exact bit-for-bit step-size invariance (dt = 1/60s vs dt = 1/15s across a full campaign day).
+// 4. Co-op live `1x` default + unanimous-consent FF + negotiation hold + disconnect cleanup + auto-drop triggers.
+// 5. End-to-end UDP loopback (`127.0.0.1:0`) handshake, digest refusal, chunked snapshot reassembly, command Ack, and reconnect.
+import "std/os"
+import "../campaign_world" as cw
+import "../net/udp"
+
+fn load_vale_content(allocator: *mut mem::Allocator) -> cw::CampaignContent {
+    return cw::load_content("content/campaign/vale", mut allocator) orelse err {
+        panic("failed loading vale: ${err}")
+    }
+}
+
+#alloc fn test_gate_b1_concurrent_coop_canonical_order_and_conservation() {
+    let mut arena       = #alloc mem::Arena.create(64 * mem::MB, name = "test-gate-b1")
+    let mut allocator   = mut arena.allocator()
+    let mut frame_arena = #alloc mem::Arena.create(2 * mem::MB, name = "test-gate-b1-frame")
+    let mut frame_alloc = mut frame_arena.allocator()
+
+    let mut world_a = cw::World.create(load_vale_content(&mut allocator), &mut allocator)
+    let mut world_b = cw::World.create(load_vale_content(&mut allocator), &mut allocator)
+    let mut host_a  = CampaignHost.create(mut world_a, &mut allocator, host_pause_allowed = false, ff_mult = 6.0)
+    let mut host_b  = CampaignHost.create(mut world_b, &mut allocator, host_pause_allowed = false, ff_mult = 6.0)
+    connect_seat(&mut host_a, 0)
+    connect_seat(&mut host_a, 1)
+    connect_seat(&mut host_b, 0)
+    connect_seat(&mut host_b, 1)
+
+    let init_silver = cw::world_total_silver(&host_a.world)
+    let init_good0  = cw::world_total_good(&host_a.world, 0)
+    let init_good1  = cw::world_total_good(&host_a.world, 1)
+
+    // Both seats race on the same settlement stock (good 0) AND the same unique offer (offer 0).
+    let cmd_s0_buy   = CommandEnvelope(seat = 0, seq = 1, kind = CommandKind.Buy(good_id = 0, qty = 5))
+    let cmd_s0_offer = CommandEnvelope(seat = 0, seq = 2, kind = CommandKind.AcceptOffer(offer_idx = 0))
+    let cmd_s1_buy   = CommandEnvelope(seat = 1, seq = 1, kind = CommandKind.Buy(good_id = 0, qty = 5))
+    let cmd_s1_offer = CommandEnvelope(seat = 1, seq = 2, kind = CommandKind.AcceptOffer(offer_idx = 0))
+
+    // Submit in forward order to host_a and reversed arrival order to host_b.
+    submit(&mut host_a, cmd_s0_buy)
+    submit(&mut host_a, cmd_s0_offer)
+    submit(&mut host_a, cmd_s1_buy)
+    submit(&mut host_a, cmd_s1_offer)
+
+    submit(&mut host_b, cmd_s1_offer)
+    submit(&mut host_b, cmd_s1_buy)
+    submit(&mut host_b, cmd_s0_offer)
+    submit(&mut host_b, cmd_s0_buy)
+
+    let rec_a    = step_host(&mut host_a, 1.0 / 60.0, &mut frame_alloc)
+    let rec_b    = step_host(&mut host_b, 1.0 / 60.0, &mut frame_alloc)
+    let digest_a = cw::state_digest(&host_a.world)
+    let digest_b = cw::state_digest(&host_b.world)
+    let end_silv = cw::world_total_silver(&host_a.world)
+    let end_g0   = cw::world_total_good(&host_a.world, 0)
+    let end_g1   = cw::world_total_good(&host_a.world, 1)
+
+    assert(rec_a.len() == 4 and rec_b.len() == 4, "all 4 commands should produce receipts")
+    assert(digest_a == digest_b, "arrival order must not alter authoritative state digest")
+
+    // Offer 0 must be accepted by exactly one seat (Seat 0 canonically) and refused for Seat 1.
+    let mut offer_accepted_count = 0
+    let mut offer_refused_count  = 0
+    for rec in &rec_a {
+        if rec.code == "haul_accepted" {
+            set offer_accepted_count += 1
+        }
+        if rec.code == "offer_closed" {
+            set offer_refused_count += 1
+        }
+    }
+    assert(offer_accepted_count == 1 and offer_refused_count == 1, "racing accept_offer must succeed exactly once and reject the second")
+
+    // Exact silver and good conservation across concurrent trades & haul reservation.
+    assert(end_silv == init_silver, "total world silver must be conserved")
+    assert(end_g0 == init_good0, "total good 0 must be conserved")
+    assert(end_g1 == init_good1, "total good 1 must be conserved")
+}
+
+#alloc fn test_gate_b2_idempotent_dedup_deadlines_and_snapshot_replay() {
+    let mut arena       = #alloc mem::Arena.create(64 * mem::MB, name = "test-gate-b2")
+    let mut allocator   = mut arena.allocator()
+    let mut frame_arena = #alloc mem::Arena.create(4 * mem::MB, name = "test-gate-b2-frame")
+    let mut frame_alloc = mut frame_arena.allocator()
+
+    let mut world0 = cw::World.create(load_vale_content(&mut allocator), &mut allocator)
+    let mut host   = CampaignHost.create(mut world0, &mut allocator, host_pause_allowed = true, ff_mult = 6.0)
+    connect_seat(&mut host, 0)
+
+    let p0           = cw::seat_person(&host.world, 0)
+    let start_silver = host.world.people[p0].purse_silver
+    let buy_once     = CommandEnvelope(seat = 0, seq = 1, kind = CommandKind.Buy(good_id = 0, qty = 2))
+    let accept_haul  = CommandEnvelope(seat = 0, seq = 2, kind = CommandKind.AcceptOffer(offer_idx = 0))
+    submit(&mut host, buy_once)
+    submit(&mut host, accept_haul)
+    let _rec1 = step_host(&mut host, 1.0 / 60.0, &mut frame_alloc)
+
+    let after_first_buy = host.world.people[p0].purse_silver
+    let digest_after_1  = cw::state_digest(&host.world)
+    assert(after_first_buy < start_silver, "initial buy should debit silver once")
+
+    // Re-submit duplicate seq=1 and seq=2 (simulating UDP retry or reconnect replay).
+    submit(&mut host, buy_once)
+    submit(&mut host, accept_haul)
+    let dup_recs = drain_commands(&mut host, &mut frame_alloc)
+    assert(dup_recs.len() == 2, "duplicates should return idempotent receipts")
+    assert(dup_recs[0].code == "duplicate_ignored" and dup_recs[1].code == "duplicate_ignored", "duplicate seq must be ignored idempotently")
+    assert(host.world.people[p0].purse_silver == after_first_buy, "duplicate buy must never double-spend")
+    assert(cw::state_digest(&host.world) == digest_after_1, "duplicate replay must not mutate world state")
+
+    // Encode snapshot and verify decoded clock + world preserve last_applied_seq and digest.
+    let snap_bytes = encode_host_snapshot(&host, &mut frame_alloc)
+    let decoded    = decode_host_snapshot(snap_bytes, load_vale_content(&mut allocator), &mut allocator, accept_edited = false) orelse err {
+        panic("decode_host_snapshot failed: ${err}")
+    }
+    assert(cw::state_digest(&decoded.world) == digest_after_1, "decoded snapshot digest must match host")
+    assert(decoded.clock.last_applied_seq[0] == 2, "decoded clock snapshot must preserve last_applied_seq")
+
+    // Advance past the haul deadline (3 days) — verify breach settles once-only and never repeats.
+    let _adv              = cw::advance_minutes(&mut host.world, 3 * cw::MINUTES_PER_DAY)
+    let breaches_after_3d = host.world.counters.breaches
+    let rel_after_3d      = host.world.people[p0].reliability
+    assert(breaches_after_3d == 1, "unfulfilled haul past deadline must breach once")
+    let _adv2 = cw::advance_minutes(&mut host.world, 2 * cw::MINUTES_PER_DAY)
+    assert(host.world.counters.breaches == breaches_after_3d, "already-breached obligation must never breach twice")
+    assert(host.world.people[p0].reliability == rel_after_3d, "reliability penalty must not reapply on later ticks")
+}
+
+#alloc fn test_gate_b3_step_size_invariance_60hz_vs_15hz() {
+    let mut arena       = #alloc mem::Arena.create(64 * mem::MB, name = "test-gate-b3")
+    let mut allocator   = mut arena.allocator()
+    let mut frame_arena = #alloc mem::Arena.create(2 * mem::MB, name = "test-gate-b3-frame")
+    let mut frame_alloc = mut frame_arena.allocator()
+
+    let mut world_60 = cw::World.create(load_vale_content(&mut allocator), &mut allocator)
+    let mut world_15 = cw::World.create(load_vale_content(&mut allocator), &mut allocator)
+    let mut host_60  = CampaignHost.create(mut world_60, &mut allocator, host_pause_allowed = false, ff_mult = 6.0)
+    let mut host_15  = CampaignHost.create(mut world_15, &mut allocator, host_pause_allowed = false, ff_mult = 6.0)
+    connect_seat(&mut host_60, 0)
+    connect_seat(&mut host_15, 0)
+
+    let travel_cmd = CommandEnvelope(seat = 0, seq = 1, kind = CommandKind.Travel(target_node = 3, allow_clandestine = false))
+    submit(&mut host_60, travel_cmd)
+    submit(&mut host_15, travel_cmd)
+
+    // Run 300 real seconds (= 1 full campaign day in Vale at 1x) at 60 Hz vs 15 Hz.
+    for _step in 0..(300 * 60) {
+        mut frame_arena.free_all()
+        let _rec = step_host(&mut host_60, 1.0 / 60.0, &mut frame_alloc)
+    }
+    let digest_60  = cw::state_digest(&host_60.world)
+    let mins_60    = host_60.world.total_minutes
+    let arrived_60 = host_60.world.parties[host_60.world.player_party].arrived_at_min
+
+    for _step in 0..(300 * 15) {
+        mut frame_arena.free_all()
+        let _rec = step_host(&mut host_15, 1.0 / 15.0, &mut frame_alloc)
+    }
+
+    assert(digest_60 == cw::state_digest(&host_15.world), "60 Hz and 15 Hz must produce bit-for-bit identical campaign digests")
+    assert(mins_60 == host_15.world.total_minutes, "60 Hz and 15 Hz total_minutes must match")
+    let p_idx = host_15.world.player_party
+    assert(arrived_60 == host_15.world.parties[p_idx].arrived_at_min, "arrival timestamps must be invariant to dt")
+}
+
+#alloc fn test_coop_live_clock_unanimous_ff_holds_and_autodrop() {
+    let mut arena       = #alloc mem::Arena.create(32 * mem::MB, name = "test-coop-clock")
+    let mut allocator   = mut arena.allocator()
+    let mut frame_arena = #alloc mem::Arena.create(2 * mem::MB, name = "test-coop-clock-frame")
+    let mut frame_alloc = mut frame_arena.allocator()
+
+    let mut world0 = cw::World.create(load_vale_content(&mut allocator), &mut allocator)
+    let mut host   = CampaignHost.create(mut world0, &mut allocator, host_pause_allowed = false, ff_mult = 6.0)
+    // Empty server waits in lobby (0x) until at least one seat connects.
+    assert(effective_speed(&host) == 0.0 and not is_ff_active(&host), "empty host must hold clock at 0x until a seat joins")
+    connect_seat(&mut host, 0)
+    connect_seat(&mut host, 1)
+
+    // Default is live 1x.
+    assert(effective_speed(&host) == 1.0 and not is_ff_active(&host), "clock must default to live 1x")
+
+    // Pause is refused when host_pause_allowed = false.
+    submit(&mut host, CommandEnvelope(seat = 0, seq = 1, kind = CommandKind.SetPause(paused = true)))
+    let pause_recs = step_host(&mut host, 1.0 / 60.0, &mut frame_alloc)
+    assert(not pause_recs[0].ok and pause_recs[0].code == "pause_disabled", "pause must be refused when disabled by host")
+    assert(effective_speed(&host) == 1.0, "speed remains 1x after refused pause")
+
+    // Only Seat 0 consenting keeps clock at 1x.
+    submit(&mut host, CommandEnvelope(seat = 0, seq = 2, kind = CommandKind.SetClockConsent(want_ff = true)))
+    let _r1 = step_host(&mut host, 1.0 / 60.0, &mut frame_alloc)
+    assert(effective_speed(&host) == 1.0 and not is_ff_active(&host), "FF requires unanimous consent across all connected seats")
+
+    // Both Seat 0 and Seat 1 consenting activates 6x FF.
+    submit(&mut host, CommandEnvelope(seat = 1, seq = 1, kind = CommandKind.SetClockConsent(want_ff = true)))
+    let _r2 = step_host(&mut host, 1.0 / 60.0, &mut frame_alloc)
+    assert(effective_speed(&host) == 6.0 and is_ff_active(&host), "unanimous consent must activate FF")
+
+    // Opening a negotiation hold on Seat 1 drops speed to 1x immediately.
+    submit(&mut host, CommandEnvelope(seat = 1, seq = 2, kind = CommandKind.SetNegotiating(active = true)))
+    let _r3 = step_host(&mut host, 1.0 / 60.0, &mut frame_alloc)
+    assert(effective_speed(&host) == 1.0 and not is_ff_active(&host), "negotiation hold must drop FF back to 1x")
+
+    // Disconnecting Seat 1 clears their stale hold, so remaining Seat 0 (already consenting) immediately resumes FF.
+    disconnect_seat(&mut host, 1)
+    assert(effective_speed(&host) == 6.0 and is_ff_active(&host), "disconnecting a negotiating seat must clear stale hold")
+
+    // Traveling to a neighbour under FF auto-drops FF consent back to 1x upon arrival.
+    submit(&mut host, CommandEnvelope(seat = 0, seq = 3, kind = CommandKind.Travel(target_node = 1, allow_clandestine = false)))
+    let _r4 = step_host(&mut host, 1.0 / 60.0, &mut frame_alloc)
+    let mut arrived_dropped = false
+    for _tick in 0..4000 {
+        mut frame_arena.free_all()
+        let _rt = step_host(&mut host, 1.0 / 60.0, &mut frame_alloc)
+        if not cw::party_is_traveling(&host.world.parties[host.world.player_party]) {
+            set arrived_dropped = not is_ff_active(&host) and effective_speed(&host) == 1.0
+            break
+        }
+    }
+    assert(arrived_dropped, "arrival at destination must auto-drop FF consent to 1x")
+}
+
+#alloc fn test_udp_loopback_handshake_snapshots_commands_and_reconnect() {
+    let mut arena       = #alloc mem::Arena.create(64 * mem::MB, name = "test-udp-loopback")
+    let mut allocator   = mut arena.allocator()
+    let mut frame_arena = #alloc mem::Arena.create(4 * mem::MB, name = "test-udp-frame")
+    let mut frame_alloc = mut frame_arena.allocator()
+    let mut snap_arena  = #alloc mem::Arena.create(16 * mem::MB, name = "test-udp-snap")
+    let mut snap_alloc  = mut snap_arena.allocator()
+
+    let spec_srv = load_vale_content(&mut allocator)
+    let digest   = spec_srv.digest
+    let pack_id  = spec_srv.pack_id
+    let mut world_s = cw::World.create(spec_srv, &mut allocator)
+    let mut host    = CampaignHost.create(mut world_s, &mut allocator, host_pause_allowed = true, ff_mult = 6.0)
+    let own srv     = CampaignServerNet.open(udp::LOOPBACK, 0, mut host, &mut allocator) orelse err {
+        panic("failed opening server socket: ${err.reason}")
+    }
+    let srv_peer = udp::Peer(address = udp::LOOPBACK, port = server_port(&srv))
+
+    // 1. Client with mismatched content digest is loudly rejected.
+    let own bad_cli = CampaignClientNet.open(srv_peer, 0, digest ^ 0x5555, pack_id, &mut allocator) orelse err {
+        close_server(own srv)
+        panic("failed opening bad client socket: ${err.reason}")
+    }
+    for _step in 0..20 {
+        mut frame_arena.free_all()
+        let _got = poll_client(&mut bad_cli, 0.05, &mut frame_alloc)
+        poll_and_step(&mut srv, 0.05, &mut frame_alloc)
+        if bad_cli.rejected {
+            break
+        }
+        os::sleep(0.002)
+    }
+    assert(bad_cli.rejected, "client with wrong content digest must be rejected by server")
+    close_client(own bad_cli)
+
+    // 2. Two valid clients connect on Seat 0 & Seat 1, sync chunked snapshots, send commands, and match digests.
+    let own cli0 = CampaignClientNet.open(srv_peer, 0, digest, pack_id, &mut allocator) orelse err {
+        close_server(own srv)
+        panic("failed opening cli0: ${err.reason}")
+    }
+    let own cli1 = CampaignClientNet.open(srv_peer, 1, digest, pack_id, &mut allocator) orelse err {
+        close_client(own cli0)
+        close_server(own srv)
+        panic("failed opening cli1: ${err.reason}")
+    }
+
+    for _step in 0..40 {
+        mut frame_arena.free_all()
+        let _g0 = poll_client(&mut cli0, 0.02, &mut frame_alloc)
+        let _g1 = poll_client(&mut cli1, 0.02, &mut frame_alloc)
+        poll_and_step(&mut srv, 0.02, &mut frame_alloc)
+        if cli0.assigned_seat == 0 and cli1.assigned_seat == 1 and cli0.has_snapshot and cli1.has_snapshot {
+            break
+        }
+        os::sleep(0.002)
+    }
+    assert(cli0.assigned_seat == 0 and cli1.assigned_seat == 1, "both clients must receive assigned seats")
+    assert(cli0.has_snapshot and cli1.has_snapshot, "both clients must reassemble full chunked snapshot")
+
+    // Send concurrent commands over UDP: Seat 0 buys good 0, Seat 1 consents to FF + Seat 0 consents to FF.
+    let _q0 = send_command(&mut cli0, CommandKind.Buy(good_id = 0, qty = 2), &mut frame_alloc)
+    let _q1 = send_command(&mut cli0, CommandKind.SetClockConsent(want_ff = true), &mut frame_alloc)
+    let _q2 = send_command(&mut cli1, CommandKind.SetClockConsent(want_ff = true), &mut frame_alloc)
+
+    for _step in 0..60 {
+        mut frame_arena.free_all()
+        let _g0 = poll_client(&mut cli0, 0.02, &mut frame_alloc)
+        let _g1 = poll_client(&mut cli1, 0.02, &mut frame_alloc)
+        poll_and_step(&mut srv, 0.02, &mut frame_alloc)
+        if srv.host.last_applied_seq[0] == 2 and srv.host.last_applied_seq[1] == 1 and is_ff_active(&srv.host) and cli0.latest_snap_seq == srv.snap_seq {
+            break
+        }
+        os::sleep(0.002)
+    }
+    assert(srv.host.last_applied_seq[0] == 2 and srv.host.last_applied_seq[1] == 1, "server must apply all queued commands in order")
+    assert(is_ff_active(&srv.host), "server must activate FF once both UDP clients consent")
+
+    // Capture live FF snapshot on cli0 and verify ff_active is reflected over UDP.
+    for _step in 0..20 {
+        mut frame_arena.free_all()
+        let _g0 = poll_client(&mut cli0, 0.02, &mut frame_alloc)
+        if cli0.latest_snap_seq == srv.snap_seq {
+            break
+        }
+        os::sleep(0.002)
+    }
+    let spec_cli = load_vale_content(&mut allocator)
+    mut snap_arena.free_all()
+    let live_decoded = decode_host_snapshot(cli0.latest_snapshot_bytes, spec_cli, &mut snap_alloc, accept_edited = false) orelse err {
+        close_client(own cli0)
+        close_client(own cli1)
+        close_server(own srv)
+        panic("live client snapshot decode failed: ${err}")
+    }
+    assert(live_decoded.clock.ff_active, "client snapshot must show unanimous FF active")
+
+    // Pause host via UDP so server stops advancing subticks, then verify bit-for-bit client == server digest!
+    let _qp = send_command(&mut cli0, CommandKind.SetPause(paused = true), &mut frame_alloc)
+    for _step in 0..30 {
+        mut frame_arena.free_all()
+        let _g0 = poll_client(&mut cli0, 0.02, &mut frame_alloc)
+        poll_and_step(&mut srv, 0.02, &mut frame_alloc)
+        if srv.host.paused and cli0.latest_snap_seq == srv.snap_seq {
+            break
+        }
+        os::sleep(0.002)
+    }
+    assert(srv.host.paused, "SetPause command over UDP must pause host when allowed")
+    mut snap_arena.free_all()
+    let decoded = decode_host_snapshot(cli0.latest_snapshot_bytes, spec_cli, &mut snap_alloc, accept_edited = false) orelse err {
+        close_client(own cli0)
+        close_client(own cli1)
+        close_server(own srv)
+        panic("client snapshot decode failed: ${err}")
+    }
+    assert(cw::state_digest(&decoded.world) == cw::state_digest(&srv.host.world), "client reassembled snapshot must match server state digest bit-for-bit")
+    assert(decoded.clock.paused and decoded.clock.ff_consent_mask == 3, "client snapshot must show paused host and both seats consenting")
+
+    // 3. Seat 1 disconnects cleanly and reconnects with a brand-new client socket: next_seq syncs from Welcome!
+    disconnect_client(&mut cli1, &mut frame_alloc)
+    close_client(own cli1)
+    for _step in 0..10 {
+        mut frame_arena.free_all()
+        poll_and_step(&mut srv, 0.02, &mut frame_alloc)
+        os::sleep(0.002)
+    }
+    assert(not srv.host.connected[1], "leaving client must disconnect cleanly")
+
+    let own cli1_re = CampaignClientNet.open(srv_peer, 1, digest, pack_id, &mut allocator) orelse err {
+        close_client(own cli0)
+        close_server(own srv)
+        panic("failed opening reconnecting client: ${err.reason}")
+    }
+    for _step in 0..30 {
+        mut frame_arena.free_all()
+        let _gr = poll_client(&mut cli1_re, 0.02, &mut frame_alloc)
+        poll_and_step(&mut srv, 0.02, &mut frame_alloc)
+        if cli1_re.assigned_seat == 1 and cli1_re.has_snapshot {
+            break
+        }
+        os::sleep(0.002)
+    }
+    let reconnect_seq = send_command(&mut cli1_re, CommandKind.Buy(good_id = 0, qty = 1), &mut frame_alloc)
+    assert(reconnect_seq == 2, "reconnected client must advance next_seq past Welcome.last_applied_seq")
+    for _step in 0..30 {
+        mut frame_arena.free_all()
+        let _gr = poll_client(&mut cli1_re, 0.02, &mut frame_alloc)
+        poll_and_step(&mut srv, 0.02, &mut frame_alloc)
+        if srv.host.last_applied_seq[1] == 2 {
+            break
+        }
+        os::sleep(0.002)
+    }
+    assert(srv.host.last_applied_seq[1] == 2, "reconnected client command must execute immediately without stale seq drop")
+
+    close_client(own cli1_re)
+    close_client(own cli0)
+    close_server(own srv)
+}
