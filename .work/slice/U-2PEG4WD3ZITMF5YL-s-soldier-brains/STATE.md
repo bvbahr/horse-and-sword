@@ -1,16 +1,16 @@
 ---
-phase: execute
+phase: finalize
 parent: U-JM45EQVSSFFE54JJ
 owner:
   - BR
   - agy
 created: 2026-12-25
 success_criteria:
-  - "Content-driven per-troop combat brains (content/battle/brains.json, referenced by units.json, fail-closed validated) drive distinct, observable fighting behavior across rabble, levy spear, retainer sword, household guard, bare duelist, and shock cavalry with zero hardcoded unit IDs and zero magic damage/health/speed tier multipliers (D-KFSHJL3IKMMU7E5P)."
-  - "A pure, deterministic skill-modulation seam (brain::SkillMod) mediates tactical judgment probabilities and guard timings with neutral defaults so person-owned Model C proficiency (slice/actor-skills) plugs in without restructuring sim.pmr or brains.json."
-  - "Player and AI combat rules are reconciled on shared mechanics: AI cocking/feinting uses w.cocked, stance_share, release-time cooldown, and reads_change; AI foot turning uses bounded foot_turn_deg_s instead of 1-tick 180-degree snaps; and mounted riders (player avatars and AI horsemen alike) keep driving through lance wind-up under mounted_swing_drive_share with matching client prediction and rewind landing projection."
-  - "Mounted cavalry (ShockCavalry) executes a readable charge-pass-breakoff-wheel cycle with closing-speed wind-up lead and pinned-melee fallback while remaining obedient to Formation Hold/March orders and Layer 3 flanking manoeuvres."
-  - "Determinism (1t == 4t bit-identical net-hash and Save v20 save-resume across crush_1k, coop, four_tiers, tactical_flank, spar), mise run check (0 warnings), zero snapshot wire bloat, 5,000-agent deb15.lan performance within gates, and mise run bench:trials before/after ratios are all measured and verified."
+  - Content-driven per-troop combat brains (content/battle/brains.json, referenced by units.json, fail-closed validated) drive distinct, observable fighting behavior across rabble, levy spear, retainer sword, household guard, bare duelist, and shock cavalry with zero hardcoded unit IDs and zero magic damage/health/speed tier multipliers (D-KFSHJL3IKMMU7E5P).
+  - A pure, deterministic skill-modulation seam (brain::SkillMod) mediates tactical judgment probabilities and guard timings with neutral defaults so person-owned Model C proficiency (slice/actor-skills) plugs in without restructuring sim.pmr or brains.json.
+  - 'Player and AI combat rules are reconciled on shared mechanics: AI cocking/feinting uses w.cocked, stance_share, release-time cooldown, and reads_change; AI foot turning uses bounded foot_turn_deg_s instead of 1-tick 180-degree snaps; and mounted riders (player avatars and AI horsemen alike) keep driving through lance wind-up under mounted_swing_drive_share with matching client prediction and rewind landing projection.'
+  - Mounted cavalry (ShockCavalry) executes a readable charge-pass-breakoff-wheel cycle with closing-speed wind-up lead and pinned-melee fallback while remaining obedient to Formation Hold/March orders and Layer 3 flanking manoeuvres.
+  - Determinism (1t == 4t bit-identical net-hash and Save v20 save-resume across crush_1k, coop, four_tiers, tactical_flank, spar), mise run check (0 warnings), zero snapshot wire bloat, 5,000-agent deb15.lan performance within gates, and mise run bench:trials before/after ratios are all measured and verified.
 ---
 
 # slice/s-soldier-brains
@@ -61,9 +61,10 @@ The owner (drive-calls/2026-12-21a-chop-thrust, on soldiers' guards): "look into
 - 2026-12-24/25, the owner queued Layer 1 right after fluid formations, asking for differentiation across veterancy seam, unit type (melee inf, melee cav, future skirmisher/archer seam), troop tier (professional vs levy), and weapon/attack type, plus player-AI constraint parity and a mounted cavalry charge cycle.
 
 ## Next
-PR open against `main` — await owner review (including transparent `without-shield` balance callout per `L-5CV3Z6RFD5GP4DI7`) and merge, then finalize slice and proceed to Army Commander Slice 2 (`B-553ORL46FD3FI3UG`).
+Merged via PR #12 (`a63ef5b`); harvested durable records and ready to close `slice/s-soldier-brains`.
 
 ## Evidence
+- PR #12 (`https://github.com/bvbahr/horse-and-sword/pull/12`) merged to `main` at `a63ef5b`.
 - Design & plan drafted and revised after read-only Astra 6.3 (`high`) review (`design-review-astra.md` archived on the dert shelf): all 6 Critical, 9 High, and Medium findings addressed.
 - Owner answered all 6 design calls on `soldier-brains/soldier-brains-design.ask.json` (all 6 `(a)` recommended options confirmed: `constrained-hybrid`, `movement-first`, `bounded-foot-turn`, `full-shared-feints`, `brains-only`, `strict-formation-envelope`); sheet marked `applied`.
 - Implementation complete across Steps 1–5 (`bd54d5c`, `d9a0b4a`, `a42e2df`, `139ade4`, `26419ca`) and hardened across Astra 6.3 (`high`) code reviews #1–#4 (`c02d45f`, `62bb2fb`, `7e2b171`, `0bf4f02`, plus Review #4 `N3` fix; reviews archived on the dert shelf: `http://10.11.1.21:8766/_/s/y6vpc3vfq5`, `http://10.11.1.21:8766/_/s/43mv4nyukh`, `http://10.11.1.21:8766/_/s/zn4wxc6teh`, `http://10.11.1.21:8766/_/s/vbtydqb7lj`).
@@ -75,9 +76,6 @@ PR open against `main` — await owner review (including transparent `without-sh
   - Visual evidence captured across `four_tiers`, `tactical_flank`, `spar`, and `spar_bare` and published on the dert shelf (`http://10.11.1.21:8766/_/s/r2b436iy4f`).
 
 ## Harvest
-<!-- Candidates found along the way. Finalize promotes or drops every unchecked item:
-     - [ ] decision: …   → record decision
-     - [ ] learning: …   → record learning
-     - [ ] backlog: …    → record backlog
-     - [ ] process: …    → retrospective (change the process, or drop it)
--->
+- [x] decision: `D-PQKRP7TP742ZRI5A` Individual combat brains live in `brains.json` under shared player-AI combat rules.
+- [x] learning: `L-H5BXNV5745ZCP2GS` Save v20 restores need explicit cock cancellation provenance and scoped rapid-handover pending checks.
+- [x] backlog: couched-lance speed damage (`B-3G3MYWJ3FFC35SHS`) and ranged weapons/troops (`B-SBNZEFSBKX2VOGZY`) are already tracked in the backlog.
