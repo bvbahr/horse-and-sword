@@ -8,6 +8,8 @@ success_criteria:
   - With no soldier of the seat standing, the prompt does not say one is coming or can be taken
   - After a rejoin the seconds the prompt counts are those the host still waits
   - Once the battle is decided the prompt promises no soldier
+awaiting: owner
+awaiting_since: 2026-12-25
 ---
 
 # task/true-fall-prompt
@@ -25,12 +27,16 @@ Promoted from B-KBSYFEC2L6W2KL2I and B-VW67NDPE27JI535J, from the reviews of the
 The simulation's hash stays; the handshake rises, and so it does on bearer-rules: whichever merges second takes the next number.
 
 ## Next
-Reviewed at d964b84: nothing in the code holds the merge. The author mends the small findings (a damaged alive byte, the words for none left, a test for the outcome told again at a join). What the line says once the battle is decided is asked on drive-calls/2026-12-25e-after-the-battle (decided-line): the host still gives a soldier then, so the third criterion, written before that was seen, goes with the owner's answer. On offer: flying_decided, falling_decided and the decided argument go away. Then the merge. The handshake is 19 here and on bearer-rules: whichever merges second takes 20.
+Hold: The owner says what the line tells once the battle is decided, sheet drive-calls/2026-12-25e-after-the-battle (decided-line)
+
+The branch fall-prompt (496072d, pushed) is reviewed and its small findings are mended. On offer: take out flying_decided, falling_decided and the decided argument, so the lines after a decision are those of the battle; the third criterion then reads that the line is true once the battle is decided too. On watch: merge as it is. On no-more: the host gives no soldier once it is decided, which goes with B-JZTYCLLROZAABBKC. Then the merge. The handshake is 19 here and on bearer-rules: whichever merges second takes 20.
 
 ## Evidence
 - 2026-12-25, d964b84, by its author, not yet reviewed: the host's seconds and whether a soldier is left ride in the snapshot's header, at most 1 byte more a snapshot; over loopback the line goes on from the host's count after a rejoin (23 s before leaving, 20 s after, of 40); with none left and once the battle is decided it promises no soldier. check, net:hash (main's hash), save:resume, smoke and bench:net pass; five breaks on purpose each made a test fail. Pictures: gpc21:/scratch/agent1/horse-and-sword/scratch/fall-prompt/show.
 - 2026-12-25, independent review of d964b84: who can be taken is one rule for the host's word and the take-over; the word costs 5.7 us for all 8 seats at 5,040 agents; the first snapshot after a resume from a save tells the wait as it was before; stray flags, too long a wait and a header cut short are refused. Medium, the owner's: once the battle is decided the lines hide that F3 still gives a soldier.
+- 2026-12-25, 496072d: a byte that says neither standing nor down and flags nobody defines are refused, and each check taken out fails test_a_wait_out_of_range_is_refused; with none left the line says that none of your foot soldiers is left, which fits at 800x600. check, net:hash (main's), save:resume and smoke pass.
 
 ## Harvest
 - [ ] decision: a fallen player's wait and whether a soldier is left ride in the snapshot's header; the client counts no clock of its own
 - [ ] backlog: the net bench's scenario eight reads order p99 251 ms against 250 on main and still exits 0
+- [ ] backlog: no test drives core/net/serve.pmr: nothing fails if a join no longer has the outcome told again, nor if client/main.pmr hands the prompt a wrong value (goes with B-RMOEWMKPQVWWENRO)
