@@ -24,12 +24,13 @@ Promoted from B-JJHPTYT3QZEAPNKI (from the review of U-EHSD2YBZNCPZTYHJ). After 
 A join is the same case: its first snapshots stand alone until the first confirmation is back, and must not become slower. The wire does not change. The rig is gpc21:/scratch/agent1/horse-and-sword/scratch/bad-link-review (lan.py, bounds.txt): host and three clients on one bridge.
 
 ## Next
-The author's one fix round, brief gpc21:/scratch/agent1/horse-and-sword/scratch/drive/brief-quiet-upload-fix.md, then one look at the fixes and the merge.
+One look at the fixes by the reviewer, the host that lags and catches up among them; then main in, net:hash, save:resume, smoke and bench:net, and the merge. For the owner: capping a join's one burst (121,728 B; at 90 blocks 72,704 B, and the join is whole 165 to 270 ms after main instead of 50 to 100), and whether a far battle may stand still when only the player's uplink fails.
 
 ## Evidence
 <!-- Proof against success_criteria: test runs, commits, measurements. -->
 - Built on quiet-upload 8b22e16. A player who is cut off costs 5 to 8 datagrams a second in place of 400 to 420, and the others' longest gap falls from 0.9 s to 0.08 s where the host cannot resolve that player's address.
 - The independent review (8b22e16) stops the merge: after a cut of 0.3 to 1 s what is near the player comes back up to 330 ms later than on main, and more blows at the avatar are never told: 4 % where main tells all through short uplink bursts, up to a third where the uplink fails for about a second. Files: gpc21:/scratch/agent1/horse-and-sword/scratch/quiet-upload-review.
+- The fix round, ddbed07 (pushed, 2026-12-25), the author's figures, not yet looked at. After a cut every near block is newer 110 to 240 ms later than on main at p99 (bound 250 met, aim 125 not: a try is confirmed and waits for a snapshot, 130 ms at p50). Untold blows of 3442, main and now: downlink bursts 350 and 230, both ways 350 and 195, down only 1 s 1461 and 310, down only 300 ms 268 and 270, both at 267 with loss and jitter off. Most held for a cut player 66,688 to 78,848 B of 212,992 (main all of it), 155,968 if the address is lost as he confirms; nothing refused; the others' longest gap 96 to 140 ms (main 84 to 2054), 151 once against a bound of 150. Open: a host that lags and catches up sends a well player 402,752 B in 283 ms (main 255,168), covered by no harness; near blocks older than 250 ms more of the time (up only 1 s: 0 to 31 %). check, net:hash as its base, save:resume and smoke pass; main's client plays on the new host.
 
 ## Harvest
 <!-- Candidates found along the way. Finalize promotes or drops every unchecked item:

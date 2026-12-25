@@ -1,5 +1,5 @@
 ---
-phase: execute
+phase: finalize
 parent: U-YYHEYD4N4Z4PVPFX
 owner:
   - BR
@@ -44,7 +44,7 @@ From s-banners-avatars (U-CRQIJIOCENWV4TLN): content/render/poses.json has no ri
 
 
 ## Next
-On the answer: main brought into bearer-swords, net:hash, save:resume and smoke, then the merge. The riders' patch goes in with s-weapon-lengths if the owner agrees, and this slice's second criterion moves there.
+Closed with the merge of bearer-swords.
 
 ## Evidence
 <!-- Proof against success_criteria: test runs, commits, measurements. -->
@@ -62,6 +62,7 @@ On the answer: main brought into bearer-swords, net:hash, save:resume and smoke,
 - bearer-swords 1241a7c (pushed, 2026-12-25), the author's figures, not yet reviewed: the levies' bearer wields a worn arming sword and shares the rig, idle profile and corpse of the other sword bearers. Arm at most 5.3 cm in the head as the retainers' bearer, sword 4.2 cm in the trunk in 5 of 264 ways; his guards meet 125 of 125 slashes both ways. check, save:resume and smoke pass; scenario eight 0x9fdffa10f4eda8b4, 3712 alive, 1 and 4 threads agree. 100 retainers equal 175 levies (176 before), levies against rabble unchanged. The riders' bearer is a patch, gpc21:/scratch/agent1/horse-and-sword/scratch/bearer-rules/rider-sword.patch: the rules refuse a reach of 1.1 m on a horse (0.7 + 0.7 needed); blows landed a minute near a foe: lance 6.4, sword of 1.1 m 5.5, of 1.4 m 7.9.
 - Independent review of 1241a7c (2026-12-25): merge. The two sim tests read the rule right: a lone survivor takes the standard up and drops a blow his new weapon lacks. mise run check passes on it merged with the level slashes; his guards meet 125 of 125 both ways there. Waiting for the weapon lengths is right for the riders' bearer: his sword is drawn reaching 1.41 to 1.50 m from the saddle, the rule asks 1.4. Not checked: net:hash, save:resume and smoke after the last edit of two tests, the rider's blows a minute.
 - The owner on drive-calls/2026-12-25g-level-slashes (2026-12-25): the levies' bearer with his sword is good; the mounted bearer gets his with the weapon lengths, where his criterion has moved.
+- The levies' part is on main (2026-12-25, bearer-swords 397dab8 with main 0ea519c in it): check (404 tests), net:hash (scenario eight 0x9fdffa10f4eda8b4, 3712 alive, 1 and 4 threads agree), save:resume (300 of 300 ticks) and a whole smoke run at a load of 37 to 60 pass. An earlier smoke run stopped at the strike step, on main and branch alike side by side, since it alone drew the full window; it draws the small one now.
 
 ## Harvest
 <!-- Candidates found along the way. Finalize promotes or drops every unchecked item:
@@ -73,6 +74,7 @@ On the answer: main brought into bearer-swords, net:hash, save:resume and smoke,
 - [x] decision: how the bearers' rigs are made, and that only a test over the shipped units finds a bearer whose blows are not drawn (D-M3QM6JP4M63S7F3O)
 - [x] decision: the bearer is part of the battle, an entry of the unit table and not a flag (D-AWH367FRIRYNDNY5; D-S472IJSU3DWRUARW keeps the look)
 - [x] backlog: the rider's pole, the far form, severing by a club, what a late joiner sees of the fallen (B-OMUKHQF3MIP6KMU5)
-- [ ] learning: a battle filmed with --shots needs a slowed clock, since one picture takes about half a second to write
-- [ ] backlog: the trial without-shield hangs on one early death and on the commander's limit of 1.25
-- [ ] learning: a lone last man takes the standard up and drops his blow if his weapon changes, so a test with one fighter leaves the troop without a bearer
+- [x] learning: a battle filmed with --shots needs a slowed clock, since one picture takes about half a second to write (L-AUIYW6R2PN5HCQPB)
+- [x] backlog: the trial without-shield hangs on one early death and on the commander's limit of 1.25 (B-CK4SZDLVRXPZJSKK)
+- [x] learning: a lone last man takes the standard up and drops his blow if his weapon changes, so a test with one fighter leaves the troop without a bearer (L-2ZBYVQN5GHBDWV63)
+- [x] decision: a bearer's weapon is one made for one hand (D-RFKOGXCGXOYMT6HW)
