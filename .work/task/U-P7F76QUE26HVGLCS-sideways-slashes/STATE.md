@@ -6,11 +6,10 @@ owner:
 created: 2026-12-25
 success_criteria:
   - 'A one-handed slash is a racket stroke (the owner, 2026-12-25): wound up with the elbow down, the forearm level and the blade upright, the fist travels level from release to follow-through, the blade crosses the foe level, and each slash ends about where the other begins, with a shield and without, measured'
-  - Half raised, either slash is still told from the other, from a chop and from a thrust at the player's own starting camera, and no slash passes deeper through a comrade a metre beside, a raised shield or the striker's own body than on main
+  - Half raised, either slash is still told from the other, from a chop and from a thrust at the player's own starting camera, and no slash passes deeper through a raised shield or the striker's own body than on main; into a comrade a metre beside no deeper than the owner accepted (drive-calls/2026-12-25h-racket-stroke, 2026-12-25)
+  - The guards that meet a side cut are 15 to 20 cm lower where they were above the stroke, still told apart, and who guards to his right with a shield draws his weapon back (the owner, 2026-12-25)
   - A stopped slash is seen stopping at the shield or the weapon that guards at least as often as on main, and what is blocked does not change
   - The owner has seen both slashes as clips, at true speed and slowed, and accepted them
-awaiting: owner
-awaiting_since: 2026-12-25
 ---
 
 # task/sideways-slashes
@@ -20,7 +19,7 @@ The owner, on the clips of the parry (drive-calls/2026-12-25c-two-handed-guards-
 
 ## Scope
 In: the slash from the right and from the left of a sword in one hand, with a shield and without: wind-up, strike, follow-through; how far a guarding weapon goes out to meet them, where the new path asks for it.
-Out: which blow is stopped by which guard, timing and reach, which are rules; chop and thrust; the guards at rest, which the owner has accepted; the spear, which has no slash.
+Out: which blow is stopped by which guard, timing and reach, which are rules; chop and thrust and the guards against them; the spear, which has no slash; a body that turns with the blow or the block, and men who do not cut from the side in close order, both of which the owner named for later.
 
 ## Context & constraints
 - The path is diagonal because of the ranks: a slash swung wide passes through a comrade a metre beside, so the owner chose the one that goes up and over him (drive-calls/2026-12-22f-four-aims, slash-in-line). Shown a level strike with a high wind-up and one that spares the comrade (drive-calls/2026-12-25g-level-slashes), they took neither: the whole stroke is level. What that costs a comrade beside is measured, and shown to them if it is more than on main.
@@ -28,9 +27,7 @@ Out: which blow is stopped by which guard, timing and reach, which are rules; ch
 - The unit stands on guard-elbows, which holds the parry.
 
 ## Next
-Hold: the racket stroke and which gives way, stroke or guards: sheet drive-calls/2026-12-25h-racket-stroke (http://10.11.1.21:8765/_/s/yn2lfqiuke)
-
-After a yes: the side guards lower (shields, and a lone sword against a cut from the right), stops, parry, ranks out of step, less of the own shield in the man on the left if it can be had, and the review's low findings; then main in (content/render/poses.json clashes: take the bearer's side), the bearers' sword against the pole again, merge, and close with four-aims.
+Step B by the author, brief gpc21:/scratch/agent1/horse-and-sword/scratch/drive/brief-sideways-slashes-4.md: main in, the side guards down, the weapon drawn back when guarding to the right with a shield, stops, parry, the review's low findings. Then an independent review, merge, and close with four-aims.
 
 ## Evidence
 <!-- Proof against success_criteria: test runs, commits, measurements. -->
@@ -40,6 +37,7 @@ After a yes: the side guards lower (shields, and a lone sword against a cut from
 - The racket stroke's poses (2026-12-25), the author's figures, not reviewed and not committed (copy: gpc21:/scratch/agent1/horse-and-sword/scratch/sideways-slashes/racket-step-a.patch): from release to follow-through the fist rises and falls 4.6 cm from the right and 4.3 from the left (main 37 and 24, turned down 51 and 13), the tip crosses the foe 1 degree off level, 7 at worst, and each ends within 3 degrees of the other's wind-up; the four raised blows are told apart. The blade crosses at 1.2 m, under the shield held against it (from 1.24 m up), so two tests of stops and parry fail until the side guards come down or the stroke goes up. A comrade a metre beside, at rest: 4 cm deep from the right and 2 from the left, main none; that breaks the second criterion, which the owner decides on the sheet. The own shield swings aside. From the striker's own eyes only the tip shows, along the lower edge; from behind his back hides the level part.
 - The review of the sheet and the poses (2026-12-25): the fist, the level blade over the foe, the heights and the ends hold when measured again; lowering the side guards 15 to 20 cm is right, for the shields and a lone sword against a cut from the right (a lone sword on the left and a two-handed shaft reach low enough), and it sets them better apart from the high guard. Before the owner looks: the backhand's tip is 1.08 m out at the hit and past the foe's middle (forehand 1.37, main 1.40); the blade falls outward to the side over 390 of 450 ms, where a racket's head is laid back; forearm and hilt go 7 to 8 cm into the arm of a man at rest on the right, 8.2 cm of blade into a raised one (main at most 1.9 and 4.8). Files: gpc21:/scratch/agent1/horse-and-sword/scratch/swords-review/racket/.
 - The racket stroke mended (2026-12-25), measured by the author and again by the reviewer on other scripts, not committed (copy: gpc21:/scratch/agent1/horse-and-sword/scratch/sideways-slashes/racket-step-a-2.patch; the version laid right back: content-back beside it): at the hit the tip is 1.40 m out from the right and 1.42 from the left, within 12 cm of the middle of a foe 1.3 m away (the last version's backhand 1.08 and 54 cm); the fist rises and falls 4.7 and 5.6 cm; the blade is within 15 degrees of level about 60 ms after release, a third of the way, and within 2 over the foe; each ends within 3 degrees and 2.5 cm of the other's start. A comrade a metre beside: blade 3.2 cm at most into men at rest (main none), 7.3 cm into a raised arm on the right for 40 ms, 8.2 into one on the left for 25 ms; the striker's own shield, swung aside, 8.2 cm through the sword arm and 6.6 into the trunk of the man on the left for up to 0.58 s (main 2.2), in the last version too, unmeasured until now. That breaks the second criterion, which the owner decides on the sheet. The same two tests fail until the side guards come down. A swing laid right back goes 13.4 cm into the head of the man on the right. Files: gpc21:/scratch/agent1/horse-and-sword/scratch/swords-review/racket/ (hit.py, mates.py).
+- The owner on drive-calls/2026-12-25h-racket-stroke (2026-12-25): the stroke yes, the version called new, with what it costs the men beside: "yes, much better. And i think that even in real life, you'd never use backhand/forehand in a tight formation - whereas it's feasible in single combat. But we don't have to model this right now"; the guards come down: "also: guarding to the (sword)right hand side, should restract the sword/weapon a bit. Really, both blocks and attacks aren't made only with the wielding hand/arm - it's a full body - and two hand/arm - manoeuvre".
 
 ## Harvest
 <!-- Candidates found along the way. Finalize promotes or drops every unchecked item:
