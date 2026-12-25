@@ -7,13 +7,11 @@ owner:
 created: 2026-12-24
 success_criteria:
   - A bearer's blows and guards show on each of the bearers' bodies
-  - Each bearer carries the standard in the shield hand and a one-handed weapon such as a sword in the other, on foot and mounted, never a spear or a lance (the owner, 2026-12-25); he shows no shield, and no pose puts pole, cloth or weapon through his head or body
+  - Each bearer on foot carries the standard in the shield hand and a one-handed weapon such as a sword in the other, never a spear (the owner, 2026-12-25; the mounted one's sword goes with s-weapon-lengths by the owner's answer of that day); he shows no shield, and no pose puts pole, cloth or weapon through his head or body
   - 'The bearers'' bodies change no battle: net:hash stayed main''s when they went in'
   - The owner has seen the bearers strike and guard and accepted them
   - 'The rules know who carries each standard: he guards the front of a man without a shield, a comrade takes the standard up when he falls, and host, clients and a resumed save agree on who it is'
   - The rabble's bearer carries a club and strikes with it, seen coming and stopped as any blow is, and the owner accepts his looks
-awaiting: owner
-awaiting_since: 2026-12-25
 ---
 
 # slice/s-bearers-fight
@@ -46,8 +44,6 @@ From s-banners-avatars (U-CRQIJIOCENWV4TLN): content/render/poses.json has no ri
 
 
 ## Next
-Hold: The levies' bearer with a sword, and when the riders' bearer gets his: drive-calls/2026-12-25g-level-slashes/slashes.ask.json, questions levy-bearer and rider-bearer
-
 On the answer: main brought into bearer-swords, net:hash, save:resume and smoke, then the merge. The riders' patch goes in with s-weapon-lengths if the owner agrees, and this slice's second criterion moves there.
 
 ## Evidence
@@ -65,6 +61,7 @@ On the answer: main brought into bearer-swords, net:hash, save:resume and smoke,
 - The rules' part is on main (2026-12-25, bearer-rules 87bbdd3 with main 17b0b70 in it), the lead's look at how the conflicts were settled: right. check, net:hash at 1 and 4 threads, save:resume (300 of 300 ticks in three runs, one with a bearer fallen in the middle of a blow), smoke and bench:net pass; each cure broken once more fails its test. net:hash moves by the bearer's kit alone: with his comrades' kit every scenario is main's to the tick. Scenario eight, tick 3600: 0x57a090e9f576342b, 3696 stand (main before: 0x388552d6180b4db5, 3664). A swordsman's slash is seen stopping against the rabble bearer's club at 123 of 125 places from the right and 125 from the left; the mounted bearer's spear 103 and 125, which part two takes from him.
 - bearer-swords 1241a7c (pushed, 2026-12-25), the author's figures, not yet reviewed: the levies' bearer wields a worn arming sword and shares the rig, idle profile and corpse of the other sword bearers. Arm at most 5.3 cm in the head as the retainers' bearer, sword 4.2 cm in the trunk in 5 of 264 ways; his guards meet 125 of 125 slashes both ways. check, save:resume and smoke pass; scenario eight 0x9fdffa10f4eda8b4, 3712 alive, 1 and 4 threads agree. 100 retainers equal 175 levies (176 before), levies against rabble unchanged. The riders' bearer is a patch, gpc21:/scratch/agent1/horse-and-sword/scratch/bearer-rules/rider-sword.patch: the rules refuse a reach of 1.1 m on a horse (0.7 + 0.7 needed); blows landed a minute near a foe: lance 6.4, sword of 1.1 m 5.5, of 1.4 m 7.9.
 - Independent review of 1241a7c (2026-12-25): merge. The two sim tests read the rule right: a lone survivor takes the standard up and drops a blow his new weapon lacks. mise run check passes on it merged with the level slashes; his guards meet 125 of 125 both ways there. Waiting for the weapon lengths is right for the riders' bearer: his sword is drawn reaching 1.41 to 1.50 m from the saddle, the rule asks 1.4. Not checked: net:hash, save:resume and smoke after the last edit of two tests, the rider's blows a minute.
+- The owner on drive-calls/2026-12-25g-level-slashes (2026-12-25): the levies' bearer with his sword is good; the mounted bearer gets his with the weapon lengths, where his criterion has moved.
 
 ## Harvest
 <!-- Candidates found along the way. Finalize promotes or drops every unchecked item:
