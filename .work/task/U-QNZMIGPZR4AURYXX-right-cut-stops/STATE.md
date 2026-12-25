@@ -43,10 +43,11 @@ A player who sees a blade pass through a foe that is unhurt reads a fault, not a
 
 
 ## Next
-Runs on the branch guard-elbows, on top of the new guards (brief gpc21:/scratch/agent1/horse-and-sword/scratch/drive/brief-right-cut.md): the path of the slash, the left guard, or a guard that goes to meet the blow, for shaft, bare sword and bearers. Then one review with U-5V6M2L57BOD5YAUN and the owner's sheet, before main.
+Built on guard-elbows (31d78cc, main brought in at 910deb7, pushed): a weapon that guards goes out to meet the slash it stops. One independent review of it and of U-5V6M2L57BOD5YAUN runs (brief gpc21:/scratch/agent1/horse-and-sword/scratch/drive/brief-guards-review.md), with the owner's sheet /opt/coding/share/horse-and-sword/drive-calls/2026-12-25c-two-handed-guards-parry/guards.ask.json. Then the sheet goes out, and main only after the owner's yes.
 
 ## Evidence
 <!-- Proof against success_criteria: test runs, commits, measurements. -->
+- 2026-12-25, 31d78cc, by its author's measure, not yet reviewed: a stopped slash from the right is drawn stopping in 481 of 500 places at a shaft in both hands (main 214, the new hold alone 158), 125 of 125 at a bare sword (49), at a bearer with a sword (49) or a spear (73), 109 at a mounted bearer (41); from the left in all of them (main 464 of 500 and 89, 90, 116 of 125). At a shaft the 19 misses go past the man, none through him. Stops at a shield are main's in all 2,100 places. The bearer's club on bearer-rules, from a scratch copy: 122 and 125. Posing 5,000 men 3.37 ms against 3.26 with nobody fighting, 11.5 against 18.8 with 2,500 stopped, four pairs at a load of 20 to 49. NOT met: 'nothing passes deeper than on main': the bearer's spear lies up to 14.5 cm in a striker close up (8.2), the shaft up to 7.3 (6.2), and the guarding shaft still lies in the striker's own shield in 50 of 500 places (52). check, net:hash, save:resume and smoke pass. Pictures 8 to 11: gpc21:/scratch/agent1/horse-and-sword/scratch/guard-elbows/pictures.
 
 ## Harvest
 <!-- Candidates found along the way. Finalize promotes or drops every unchecked item:
@@ -55,3 +56,5 @@ Runs on the branch guard-elbows, on top of the new guards (brief gpc21:/scratch/
      - [ ] backlog: …    → record backlog
      - [ ] process: …    → retrospective (change the process, or drop it)
 -->
+- [ ] decision: a weapon that guards goes out to meet the slash it stops, so the slash and the guards at rest keep their looks; how far is content of each rig
+- [ ] learning: only the left and the right guard stop slashes, and only swords slash from the side, so a new weapon's guard is tried against swords alone

@@ -32,7 +32,7 @@ Out: how the rabble show their side, their middle and far forms, their troop, se
 - It joins the rabble's bodies on their branch, not main: a body no troop wears does not ship.
 
 ## Next
-The fourth round is built on the branch guard-elbows (5db48fd, pushed). U-QNZMIGPZR4AURYXX goes on top of it on the same branch, since it may move the left guard again; then one independent review of both, one sheet for the owner with the pictures, and only then main. For the owner to judge: high and low against their drawing, neighbours' hands that meet in a line, the overarm landing 8 cm lower.
+Built on guard-elbows (5db48fd); reviewed together with U-QNZMIGPZR4AURYXX on the same branch, then the owner's sheet /opt/coding/share/horse-and-sword/drive-calls/2026-12-25c-two-handed-guards-parry/guards.ask.json, and main only after their yes. For the owner to judge: high and low against their drawing, neighbours' hands that meet in a line, the left guard that covers an eye, the overarm landing 8 cm lower.
 
 ## Evidence
 <!-- Proof against success_criteria: test runs, commits, measurements. -->
