@@ -26,12 +26,18 @@ This follows the repo's single-word module/content convention (`brains.json`/`br
 | Content validation errors (`core/battle/content.pmr`) | `"name a company of companies.json"` | `"name a drill of drills.json"` |
 | World state (`core/battle/world.pmr`) | `Formation.company`, `World.companies`, `World.company_snaps` | `Formation.drill`, `World.drills`, `World.formation_snaps` |
 | Retune error (`core/battle/world.pmr`) | `"units[${index}].company, which formations bind at spawn"` | `"units[${index}].drill, which formations bind at spawn"` |
-| Layer 1/2 integration (`core/battle/sim.pmr`, `orders.pmr`, `geometry.pmr`, `ai.pmr`, `ai_assess.pmr`) | `import "./company"`, `company::step`, `company_target_of`, `w.companies`, `form.company`, `w.company_snaps` | `import "./drill"`, `drill::step`, `formation_target_of`, `w.drills`, `form.drill`, `w.formation_snaps` |
+| Layer 1/2 integration (`core/battle/sim.pmr`, `sim_test.pmr`, `orders.pmr`, `orders_test.pmr`, `geometry.pmr`, `ai.pmr`, `ai_assess.pmr`, `ai_test.pmr`, `ai_plan_test.pmr`, `runner_test.pmr`) | `import "./company"`, `company::step`, `company_target_of`, `w.companies`, `form.company`, `w.company_snaps` | `import "./drill"`, `drill::step`, `formation_target_of`, `w.drills`, `form.drill`, `w.formation_snaps` |
+| Abbreviated test/bench company locals (`content_test.pmr`, `ai_test.pmr`, `orders_test.pmr`, `sim_test.pmr`, `host_test.pmr`, `bench/battle/main.pmr`) | `"test_co"`, `line_co`, `cav_co`, `brawl_co`, `mov_comp_idx`, `edited_comps`, `comp` (drill selection) | `"test_drill"`, `line_drill`, `cav_drill`, `brawl_drill`, `mov_drill_idx`, `edited_drills`, `drill` *(keep compaction `comp` at `sim_test.pmr` untouched)* |
 | Save layer (`core/save/battle.pmr`, `battle_test.pmr`, `host_test.pmr`) | `w.companies[formation.company]`, `"a formation's company id"`, `company_id`, comments & test names | `w.drills[formation.drill]`, `"a formation's drill id"`, `drill_id`, comments & test names |
 | Hot-reload tests (`dev/battle/reload_test.pmr`, `core/battle/world_test.pmr`) | `"companies.json"`, `applies_live("companies")`, test names & variables | `"drills.json"`, `applies_live("drills")`, test names & variables |
-| Client (`client/command.pmr`, `served.pmr`, `served_test.pmr`, `idle.pmr`) | `battle_content::CompanyProfile`, `battle.companies[group.company]`, idle comment | `battle_content::DrillProfile`, `battle.drills[group.drill]`, updated comment |
+| Client (`client/command.pmr`, `served.pmr`, `served_test.pmr`, `idle.pmr`) | `FormationMeta.profile: battle_content::CompanyProfile`, `battle.companies[group.company]`, idle comment | `FormationMeta.drill: battle_content::DrillProfile`, `battle.drills[group.drill]`, updated comment |
 | Benchmarks & trials (`bench/battle/main.pmr`, `bench/battle/workload.pmr`, `bench/trials/plan.pmr`) | `battle.companies`, `group.company`, `"  company: mean_scatter..."` | `battle.drills`, `group.drill`, `"  formation: mean_scatter..."` |
 | `.work/decisions/` `refs:` (checked by `dp check`) | `D-R2I3PI5SLS7CJUJK` (`core/battle/company.pmr#step`, `content/battle/companies.json`), `D-RBO3HAGVEEIUFIWW` (`core/battle/company.pmr#step`) | `core/battle/drill.pmr#step`, `content/battle/drills.json` (plus prose pointer in `D-R2I3PI5SLS7CJUJK`) |
+
+### Semantic Split for Comments & Assertions
+Never apply blind `s/company/drill/` substitution to prose or test assertions:
+- **Runtime tactical body** -> `formation` (e.g. `Formation -> Soldier directive`, `formation anchor`, `formations are engaged before save`, `distributed across a formation`, `leashed formation soldier`, `disciplined formations`, `formation contact share`).
+- **Layer 2 behaviour profile / engine module** -> `drill` (e.g. `drill profile`, `drills.json`, `drill::step`, `formation's drill id`).
 
 ## 3. Compatibility, Determinism & Safety Invariants
 

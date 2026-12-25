@@ -1,5 +1,5 @@
 ---
-phase: initialize
+phase: execute
 parent: U-JM45EQVSSFFE54JJ
 owner:
   - BR
@@ -52,15 +52,11 @@ The owner prefers Formation over company as the game's canonical term (2026-12-2
 - Worktree: `/scratch/agent2/horse-and-sword/formation-drill-rename` (branch `formation-drill-rename` from `main` `de91f50`).
 
 ## Next
-Run read-only `agent-herder` `agy` `carbon-high` review of `DESIGN.md` and `PLAN.md`, integrate findings, execute the rename, verify on `gpc21` and `deb15.lan`, and open PR against `main`.
+Execute Step 1 atomic `git mv` + code/content/decision-ref rename across all 32 files + 2 testdata symlinks + 2 decision records, add fail-closed `"drill"` / legacy `"company"` loader tests, verify on `gpc21` and quiet `deb15.lan`, and open PR against `main`.
 
 ## Evidence
 - Initialized `task/formation-drill-rename` (`U-NGOOQGWH5IGPPCNQ`) from `B-ANLBFXKR73JX2DYI` in `/scratch/agent2/horse-and-sword/formation-drill-rename` (`de91f50`).
+- Read-only `agent-herder` `agy` `gemini-4-carbon-high` design & plan review completed (`APPROVE WITH NOTES`: 0 Critical, 0 High, 3 Medium, 4 Low/Nits; archived on `dert` shelf at `formation-drill-rename/design-review-carbon.md`, http://10.11.1.21:8766/_/s/dsjnzcpbc2). All 7 findings incorporated into `DESIGN.md`, `PLAN.md`, and `STATE.md`.
 
 ## Harvest
-<!-- Candidates found along the way. Finalize promotes or drops every unchecked item:
-     - [ ] decision: …   → record decision
-     - [ ] learning: …   → record learning
-     - [ ] backlog: …    → record backlog
-     - [ ] process: …    → retrospective (change the process, or drop it)
--->
+- [ ] decision: document canonical battle terminology split (`Formation` runtime entity, `formations.json` / `Shape` geometry, `drills.json` / `DrillProfile` Layer 2 behaviour, campaign mercenary `company` distinct) so `dp find` surfaces it.
