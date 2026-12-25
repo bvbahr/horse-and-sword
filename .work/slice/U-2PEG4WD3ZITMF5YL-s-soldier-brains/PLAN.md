@@ -50,8 +50,8 @@
     - Full `mise run bench:trials` before/after comparison across all 6 trials (`retainers-levies`, `levies-rabble`, `guards-retainers`, `without-shield`, `pace-four-tiers`, `pace-coop`).
   - Capture dert visual evidence (`four_tiers`, cavalry charge-pass-wheel in `tactical_flank`/`coop`, `spar`/`spar_bare` duels) and publish on the dert shelf.
 
-- [ ] **Step 7 — Code Review & PR Readiness**:
-  - Run Astra 6.3 (`high`) code review on the branch diff, integrate any real findings, verify clean `mise run check`, push branch, and open PR.
+- [x] **Step 7 — Code Review & PR Readiness**:
+  - Ran Astra 6.3 (`high`) code reviews #1–#4 (`code-review-astra.md`, `code-review-astra-2.md`, `code-review-astra-3.md`, `code-review-astra-4.md` on the dert shelf), remediated every Critical, High, and Medium finding (including Review #4 `N3` rapid-handover queue-eviction compatibility), verified `mise run check` (`369/369`, 0 warnings) and `mise run check:traps` (`217/217`), pushed branch, and opened PR against `main`.
 
 ## Children
 None (single cohesive slice).
