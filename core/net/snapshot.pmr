@@ -122,12 +122,13 @@ fn carried(place: int, vel: int, ticks: int, wire: *content::Wire, tick_hz: int)
     return place + (vel * ticks * wire.position_steps_per_m) / (wire.velocity_steps_per_mps * tick_hz)
 }
 
-// What the host keeps of each client: which tick of each block the client has confirmed receiving, and how many
-// snapshots it has been sent, which paces its far blocks: counted for the host as a whole, every player would see
-// the same few far blocks and never the rest.
+// What the host keeps of each client.
 struct Book {
-    acked: Array[int],
-    sent:  int,
+    acked:     Array[int],   // per block, the newest tick of it the client has confirmed, 0 for none
+    told:      Array[int],   // per block, the tick it was last sent, 0 for never
+    snapshots: int,          // how many it has been due, which paces its far blocks: counted for the host as a whole, every player would see the same few far blocks and never the rest
+    confirmed: int,          // the newest tick it has confirmed anything of, 0 for none
+    reached:   int,          // the tick the host was at when that confirmation came
 }
 
 pub struct Host {
@@ -140,6 +141,7 @@ pub struct Host {
     rest_y:      Array[u16],
     full_health: Array[f32],    // each unit table entry's health
     books:       Array[Book],   // per player
+    tick:        int,           // the newest captured, 0 before the first
 }
 
 pub fn Host.make(allocator: *mut mem::Allocator, w: *world::World, net: *content::Net, players: int) -> Host {
@@ -154,7 +156,13 @@ pub fn Host.make(allocator: *mut mem::Allocator, w: *world::World, net: *content
     assert(max(w.width, w.height) * f32(net.wire.position_steps_per_m) < 65535.0, "the field is bigger than a position step count can say")
     let mut books = Array[Book].with_cap(mut allocator, players)
     for _ in 0..players {
-        mut books.push(mut allocator, Book(acked = Array[int].with_len(mut allocator, history.blocks), sent = 0))
+        mut books.push(mut allocator, Book(
+            acked     = Array[int].with_len(mut allocator, history.blocks),
+            told      = Array[int].with_len(mut allocator, history.blocks),
+            snapshots = 0,
+            confirmed = 0,
+            reached   = 0,
+        ))
     }
     return Host(
         wire        = net.wire,
@@ -166,6 +174,7 @@ pub fn Host.make(allocator: *mut mem::Allocator, w: *world::World, net: *content
         rest_y      = Array[u16].with_len(mut allocator, w.count),
         full_health = full,
         books       = books,
+        tick        = 0,
     )
 }
 
@@ -252,6 +261,7 @@ pub fn capture(host: *mut Host, w: *world::World) {
     for block in 0..host.history.blocks {
         set host.history.tick_of[(w.tick % host.history.depth) * host.history.blocks + block] = w.tick
     }
+    set host.tick = w.tick
 }
 
 // Takes in what a client has confirmed.
@@ -261,15 +271,32 @@ pub fn acknowledge(host: *mut Host, player: int, acks: []uplink::Ack) {
         for block in ack.first_block..min(ack.first_block + ack.blocks, book.acked.len()) {
             set book.acked[block] = max(book.acked[block], ack.tick)
         }
+        if ack.tick > book.confirmed {
+            set book.confirmed = ack.tick
+            set book.reached   = host.tick
+        }
     }
 }
 
-// Forgets what the client of `player` has confirmed, as when the player comes back as a client that holds nothing: its
-// next snapshots stand alone.
+// Forgets the client of `player`, as when the player comes back as one that holds nothing: what it is sent next stands
+// alone.
 pub fn forget(host: *mut Host, player: int) {
-    for block in 0..host.books[player].acked.len() {
-        set host.books[player].acked[block] = 0
+    let mut book = &mut host.books[player]
+    for block in 0..book.acked.len() {
+        set book.acked[block] = 0
+        set book.told[block]  = 0
     }
+    set book.confirmed = 0
+    set book.reached   = 0
+}
+
+// Whether what the host sends `player` arrives, as far as it can know: the client has confirmed something new within the
+// time it carries the battle on without news. After that it stands still for them, so nothing they still see is lost by
+// sending them less, while to send them all of it takes the socket and the upload from the others.
+pub fn in_reach(host: *Host, player: int) -> bool {
+    let book     = &host.books[player]
+    let patience = host.cfg.extrapolation_ms * host.tick_hz / 1000
+    return book.confirmed > 0 and (host.tick - book.reached <= patience)
 }
 
 // The tick the delta of `block` is taken from for this client, or 0 for none: the one it confirmed, if the history
@@ -282,9 +309,42 @@ fn baseline(host: *Host, book: *Book, tick: int, block: int) -> int {
     return 0
 }
 
-// Whether the client is sent `block` at this snapshot: always when it is near the player's avatar, and now and then when not.
+// The most ticks from one snapshot that carries a far block to the next.
+fn far_ticks(host: *Host) -> int {
+    return (host.cfg.far_every * host.tick_hz + host.cfg.rate_hz - 1) / host.cfg.rate_hz
+}
+
+// The blocks `player` is sent at this snapshot, ascending. One out of reach is sent the avatar's own block alone, as
+// seldom as a far one: they confirm it as soon as they can be reached again, and what they are owed goes at once.
+fn due_blocks(host: *Host, allocator: *mut mem::Allocator, w: *world::World, player: int, avatar: int) -> Array[int] {
+    let book = &host.books[player]
+    let mut due = Array[int].with_cap(mut allocator, host.history.blocks)
+    if not host.in_reach(player) {
+        let avatars = avatar / host.history.block_agents
+        if book.told[avatars] == 0 or (w.tick - book.told[avatars] >= far_ticks(host)) {
+            mut due.push(mut allocator, avatars)
+        }
+        return due
+    }
+    for block in 0..host.history.blocks {
+        if is_due_block(host, book, w, avatar, block) {
+            mut due.push(mut allocator, block)
+        }
+    }
+    return due
+}
+
+// Whether a client in reach is sent `block` at this snapshot: always when it is near the player's avatar, and now and
+// then when not, or at once when it has waited longer than that, as after a time out of reach. A block it holds no baseline
+// of goes whole, and is on its way until something later is confirmed without it: to send it again before that would send
+// the whole battle several times over. The avatar's own goes each time, for the player's own state goes with it.
 fn is_due_block(host: *Host, book: *Book, w: *world::World, avatar: int, block: int) -> bool {
-    if (book.sent + block) % host.cfg.far_every == 0 {
+    if baseline(host, book, w.tick, block) == 0 {
+        let avatars = avatar / host.history.block_agents
+        return block == avatars or book.told[block] < book.confirmed
+    }
+    let its_turn = (book.snapshots + block) % host.cfg.far_every == 0
+    if its_turn or (w.tick - book.told[block] > far_ticks(host)) {
         return true
     }
     let reach = host.cfg.near_radius_m * host.cfg.near_radius_m
@@ -424,10 +484,8 @@ pub fn send(host: *mut Host, allocator: *mut mem::Allocator, w: *world::World, p
     )
     let mut open: ?Open  = none
     let mut lead_pending = true
-    for block in 0..host.history.blocks {
-        if not is_due_block(host, book, w, avatar, block) {
-            continue
-        }
+    let due = due_blocks(host, mut allocator, w, player, avatar)
+    for block in due {
         let base = baseline(host, book, tick, block)
         if let mut current = &mut open {
             if current.count >= BLOCKS_MOST {
@@ -460,7 +518,11 @@ pub fn send(host: *mut Host, allocator: *mut mem::Allocator, w: *world::World, p
     if let mut current = &mut open {
         finish(mut current, mut allocator, mut out)
     }
-    set host.books[player].sent += 1
+    let mut kept = &mut host.books[player]
+    set kept.snapshots += 1
+    for block in due {
+        set kept.told[block] = tick
+    }
 }
 
 // What a client learns from one snapshot datagram.
