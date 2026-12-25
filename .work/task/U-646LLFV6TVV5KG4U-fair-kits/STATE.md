@@ -1,5 +1,5 @@
 ---
-phase: execute
+phase: finalize
 parent: U-YYHEYD4N4Z4PVPFX
 owner:
   - BR; agent1's lead
@@ -23,10 +23,12 @@ Out: how strong a kit is; an advantage that comes from the layout of a battle, w
 - Soldiers of a troop differ by the gear they carry (D-6JB2OE7R4UTDWKBB): a front rank all dressed alike is no cure.
 
 ## Next
-Measured by a worker in the worktree fair-kits (brief gpc21:/scratch/agent1/horse-and-sword/scratch/drive/brief-fair-kits.md). If the kits do not decide, close with the figures; if they do, the change, a review, and merge.
+Close.
 
 ## Evidence
 <!-- Proof against success_criteria: test runs, commits, measurements. -->
+- 2026-12-25, bounds written first (gpc21:/scratch/agent1/horse-and-sword/scratch/fair-kits/criteria.txt): 48 seeds each of the eight shipped battles with several kits to a troop, as dealt, exchanged and alike. West's wins as dealt and exchanged, and the shift of the margin beside its bound, in points of a hundred: coop 0 and 0, +0.07 of 0.89; four_tiers 23 and 27, +0.52 of 1.44; army_center_breakthrough 48 and 48, 0.00 of 0.77; army_dynamic_reserves 1 and 0, -0.40 of 1.06; army_personas 10 and 4, -0.02 of 1.59. On 96 seeds: coop_adaptive 96 and 96, +0.72 of 2.55; army_refused_flank 49 and 41, -0.67 of 2.75; tactical_flank 96 and 96, -0.72 of 1.08, its interval reaching 1.25, over the bound by the letter on the first 48 and well inside it on 48 fresh ones. The winner does not follow the kits. The lead recomputed the table from the raw battles: the same.
+- The second criterion asks for nothing, as the winner does not follow the kits: no code or content changed.
 
 ## Harvest
 <!-- Candidates found along the way. Finalize promotes or drops every unchecked item:
