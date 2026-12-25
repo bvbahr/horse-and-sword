@@ -14,6 +14,8 @@ success_criteria:
   - 'Fourth round, the owner''s ask of 2026-12-25: in the high and the low guard the elbows stand outside the shoulders and the hands outside the elbows, as in their drawing, and no pose of the hold turns an elbow in; the arms look able to take a blow, and the owner accepts them'
   - 'The hold and its guards serve any shafted weapon held in both hands, as the owner said on 2026-12-23: they are placed by the hands and the body and not by where a weapon''s head ends, and the length of shaft they need is known'
   - A straw hat on a fallen man lies down instead of standing on its brim
+awaiting: owner
+awaiting_since: 2026-12-25
 ---
 
 # task/both-hands-on-the-shaft
@@ -32,6 +34,8 @@ Out: how the rabble show their side, their middle and far forms, their troop, se
 - It joins the rabble's bodies on their branch, not main: a body no troop wears does not ship.
 
 ## Next
+Hold: The owner looks at the guards, sheet drive-calls/2026-12-25c-two-handed-guards-parry (level-guards, left-guard)
+
 Built on guard-elbows (5db48fd); reviewed together with U-QNZMIGPZR4AURYXX on the same branch, then the owner's sheet /opt/coding/share/horse-and-sword/drive-calls/2026-12-25c-two-handed-guards-parry/guards.ask.json, and main only after their yes. For the owner to judge: high and low against their drawing, neighbours' hands that meet in a line, the left guard that covers an eye, the overarm landing 8 cm lower.
 
 ## Evidence

@@ -8,6 +8,8 @@ success_criteria:
   - A stopped slash from the right is seen stopping over the whole cover, at shaft and bare sword alike, or the owner has taken it as it is
   - The slash from the left is seen stopping as often as before, a stop at a shield does not change, and nothing passes deeper through a comrade or the striker's own body than on main
   - The owner has seen the new pictures and accepted them before it goes to main
+awaiting: owner
+awaiting_since: 2026-12-25
 ---
 
 # task/right-cut-stops
@@ -43,6 +45,8 @@ A player who sees a blade pass through a foe that is unhurt reads a fault, not a
 
 
 ## Next
+Hold: The owner looks at the parry, sheet drive-calls/2026-12-25c-two-handed-guards-parry (parry, rider-parry)
+
 Reviewed at f1883a8 on guard-elbows (pushed): merge yes, after the owner's yes on the sheet drive-calls/2026-12-25c-two-handed-guards-parry, whose words the reviewer confirms now. If they want the mounted bearer to swing less, it is his reach in content/render/poses.json (bearer_lance, parry), and it need not hold the merge. own-arms changes the same loop in client/pose.pmr (who is unseen): whichever merges second takes both, and stop_blows must not skip the own body then.
 
 ## Evidence
