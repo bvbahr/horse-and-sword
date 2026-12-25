@@ -25,10 +25,11 @@ Promoted from B-KBSYFEC2L6W2KL2I and B-VW67NDPE27JI535J, from the reviews of the
 The simulation's hash stays; the handshake rises, and so it does on bearer-rules: whichever merges second takes the next number.
 
 ## Next
-Built on fall-prompt (d964b84, pushed); an independent review runs (brief gpc21:/scratch/agent1/horse-and-sword/scratch/drive/brief-fall-prompt-review.md). Then the merge, and the owner is told the four new lines. The handshake is 19 here and on bearer-rules: whichever merges second takes 20.
+Reviewed at d964b84: nothing in the code holds the merge. The author mends the small findings (a damaged alive byte, the words for none left, a test for the outcome told again at a join). What the line says once the battle is decided is asked on drive-calls/2026-12-25e-after-the-battle (decided-line): the host still gives a soldier then, so the third criterion, written before that was seen, goes with the owner's answer. On offer: flying_decided, falling_decided and the decided argument go away. Then the merge. The handshake is 19 here and on bearer-rules: whichever merges second takes 20.
 
 ## Evidence
 - 2026-12-25, d964b84, by its author, not yet reviewed: the host's seconds and whether a soldier is left ride in the snapshot's header, at most 1 byte more a snapshot; over loopback the line goes on from the host's count after a rejoin (23 s before leaving, 20 s after, of 40); with none left and once the battle is decided it promises no soldier. check, net:hash (main's hash), save:resume, smoke and bench:net pass; five breaks on purpose each made a test fail. Pictures: gpc21:/scratch/agent1/horse-and-sword/scratch/fall-prompt/show.
+- 2026-12-25, independent review of d964b84: who can be taken is one rule for the host's word and the take-over; the word costs 5.7 us for all 8 seats at 5,040 agents; the first snapshot after a resume from a save tells the wait as it was before; stray flags, too long a wait and a header cut short are refused. Medium, the owner's: once the battle is decided the lines hide that F3 still gives a soldier.
 
 ## Harvest
 - [ ] decision: a fallen player's wait and whether a soldier is left ride in the snapshot's header; the client counts no clock of its own
