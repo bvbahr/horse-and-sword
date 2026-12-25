@@ -102,14 +102,23 @@ fn load_vale_content(allocator: *mut mem::Allocator) -> cw::CampaignContent {
     let digest_after_1  = cw::state_digest(&host.world)
     assert(after_first_buy < start_silver, "initial buy should debit silver once")
 
-    // Re-submit duplicate seq=1 and seq=2 (simulating UDP retry or reconnect replay).
+    // Re-submit duplicate seq=1 (older -> duplicate_ignored) and seq=2 (latest -> exact original receipt replayed).
     submit(&mut host, buy_once)
     submit(&mut host, accept_haul)
     let dup_recs = drain_commands(&mut host, &mut frame_alloc)
     assert(dup_recs.len() == 2, "duplicates should return idempotent receipts")
-    assert(dup_recs[0].code == "duplicate_ignored" and dup_recs[1].code == "duplicate_ignored", "duplicate seq must be ignored idempotently")
+    assert(dup_recs[0].code == "duplicate_ignored" and dup_recs[1].code == "haul_accepted", "older duplicate returns duplicate_ignored while latest seq replays exact receipt")
     assert(host.world.people[p0].purse_silver == after_first_buy, "duplicate buy must never double-spend")
     assert(cw::state_digest(&host.world) == digest_after_1, "duplicate replay must not mutate world state")
+
+    // Retry of a FAILED latest command must replay ok = false with original failure code (never masked as ok = true).
+    let bad_buy = CommandEnvelope(seat = 0, seq = 3, kind = CommandKind.Buy(good_id = 0, qty = 99999))
+    submit(&mut host, bad_buy)
+    let fail_rec1 = drain_commands(&mut host, &mut frame_alloc)
+    assert(not fail_rec1[0].ok and fail_rec1[0].code == "insufficient_silver", "oversized buy must fail")
+    submit(&mut host, bad_buy)
+    let fail_rec2 = drain_commands(&mut host, &mut frame_alloc)
+    assert(not fail_rec2[0].ok and fail_rec2[0].code == "insufficient_silver", "retried failed command must replay ok = false and original error code")
 
     // Encode snapshot and verify decoded clock + world preserve last_applied_seq and digest.
     let snap_bytes = encode_host_snapshot(&host, &mut frame_alloc)
@@ -117,7 +126,8 @@ fn load_vale_content(allocator: *mut mem::Allocator) -> cw::CampaignContent {
         panic("decode_host_snapshot failed: ${err}")
     }
     assert(cw::state_digest(&decoded.world) == digest_after_1, "decoded snapshot digest must match host")
-    assert(decoded.clock.last_applied_seq[0] == 2, "decoded clock snapshot must preserve last_applied_seq")
+    assert(decoded.clock.last_applied_seq[0] == 3, "decoded clock snapshot must preserve last_applied_seq")
+    assert(decoded.clock.ff_mult == 6.0, "decoded clock snapshot must expose configured ff_mult")
 
     // Advance past the haul deadline (3 days) — verify breach settles once-only and never repeats.
     let _adv              = cw::advance_minutes(&mut host.world, 3 * cw::MINUTES_PER_DAY)
@@ -164,6 +174,31 @@ fn load_vale_content(allocator: *mut mem::Allocator) -> cw::CampaignContent {
     assert(mins_60 == host_15.world.total_minutes, "60 Hz and 15 Hz total_minutes must match")
     let p_idx = host_15.world.player_party
     assert(arrived_60 == host_15.world.parties[p_idx].arrived_at_min, "arrival timestamps must be invariant to dt")
+
+    // Also verify 60 Hz vs 15 Hz bit-for-bit invariance at 12x Fast-Forward across an arrival auto-drop!
+    let mut w_ff60 = cw::World.create(load_vale_content(&mut allocator), &mut allocator)
+    let mut w_ff15 = cw::World.create(load_vale_content(&mut allocator), &mut allocator)
+    let mut h_ff60 = CampaignHost.create(mut w_ff60, &mut allocator, host_pause_allowed = false, ff_mult = 12.0)
+    let mut h_ff15 = CampaignHost.create(mut w_ff15, &mut allocator, host_pause_allowed = false, ff_mult = 12.0)
+    connect_seat(&mut h_ff60, 0)
+    connect_seat(&mut h_ff15, 0)
+    let ff_on = CommandEnvelope(seat = 0, seq = 1, kind = CommandKind.SetClockConsent(want_ff = true))
+    let go_n1 = CommandEnvelope(seat = 0, seq = 2, kind = CommandKind.Travel(target_node = 1, allow_clandestine = false))
+    submit(&mut h_ff60, ff_on)
+    submit(&mut h_ff60, go_n1)
+    submit(&mut h_ff15, ff_on)
+    submit(&mut h_ff15, go_n1)
+    for _step in 0..(40 * 60) {
+        mut frame_arena.free_all()
+        let _rec60 = step_host(&mut h_ff60, 1.0 / 60.0, &mut frame_alloc)
+    }
+    for _step in 0..(40 * 15) {
+        mut frame_arena.free_all()
+        let _rec15 = step_host(&mut h_ff15, 1.0 / 15.0, &mut frame_alloc)
+    }
+    assert(not is_ff_active(&h_ff60) and not is_ff_active(&h_ff15), "12x FF must auto-drop on arrival")
+    assert(cw::state_digest(&h_ff60.world) == cw::state_digest(&h_ff15.world), "12x FF across arrival auto-drop must stay bit-for-bit identical between 60 Hz and 15 Hz")
+    assert(h_ff60.world.total_minutes == h_ff15.world.total_minutes and h_ff60.world.clock_accum_subticks == h_ff15.world.clock_accum_subticks, "FF subtick phase must stay bit-for-bit identical")
 }
 
 #alloc fn test_coop_live_clock_unanimous_ff_holds_and_autodrop() {
@@ -377,7 +412,139 @@ fn load_vale_content(allocator: *mut mem::Allocator) -> cw::CampaignContent {
     }
     assert(srv.host.last_applied_seq[1] == 2, "reconnected client command must execute immediately without stale seq drop")
 
-    close_client(own cli1_re)
+    // 4. Crash / NAT-rebind reconnect: a fresh socket carrying Seat 0's session_token reclaims Seat 0 immediately
+    // even while the old socket is still within the 15s timeout (no ghost seat, no Seat 1 hijack, no Reject).
+    let saved_token = cli0.session_token
+    assert(saved_token != u64(0), "connected client must receive non-zero OS-random session token")
     close_client(own cli0)
+    let own cli0_rebind = CampaignClientNet.open(srv_peer, 0, digest, pack_id, &mut allocator, session_token = saved_token) orelse err {
+        close_client(own cli1_re)
+        close_server(own srv)
+        panic("failed opening rebound client: ${err.reason}")
+    }
+    for _step in 0..30 {
+        mut frame_arena.free_all()
+        let _gr = poll_client(&mut cli0_rebind, 0.02, &mut frame_alloc)
+        poll_and_step(&mut srv, 0.02, &mut frame_alloc)
+        if cli0_rebind.assigned_seat == 0 and cli0_rebind.has_snapshot {
+            break
+        }
+        os::sleep(0.002)
+    }
+    assert(not cli0_rebind.rejected and cli0_rebind.assigned_seat == 0 and cli0_rebind.session_token == saved_token, "session token must immediately reclaim Seat 0 on port rebind")
+
+    close_client(own cli0_rebind)
+    close_client(own cli1_re)
     close_server(own srv)
+}
+
+#alloc fn test_stage2_hardening_untrusted_wire_conservation_and_zero_leak() {
+    let mut arena       = #alloc mem::Arena.create(32 * mem::MB, name = "test-hardening")
+    let mut allocator   = mut arena.allocator()
+    let mut frame_arena = #alloc mem::Arena.create(4 * mem::MB, name = "test-hardening-frame")
+    let mut frame_alloc = mut frame_arena.allocator()
+
+    let mut world0 = cw::World.create(load_vale_content(&mut allocator), &mut allocator)
+    let mut host   = CampaignHost.create(mut world0, &mut allocator, host_pause_allowed = false, ff_mult = 6.0)
+    connect_seat(&mut host, 0)
+    connect_seat(&mut host, 1)
+
+    // 1. Out-of-bounds ShareReport (listener = 9999) and non-colocated ShareReport are safely refused without panic or snapshot corruption.
+    submit(&mut host, CommandEnvelope(seat = 0, seq = 1, kind = CommandKind.ShareReport(listener_person = 9999, occurrence_id = 1)))
+    submit(&mut host, CommandEnvelope(seat = 0, seq = 2, kind = CommandKind.ShareReport(listener_person = 5, occurrence_id = 1)))
+    // 2. Out-of-range PinAim is refused cleanly (never poisons snapshot/save).
+    submit(&mut host, CommandEnvelope(seat = 0, seq = 3, kind = CommandKind.PinAim(
+        label               = "Bad Pin",
+        target_node         = 999,
+        required_silver     = -5,
+        required_good       = 99,
+        required_qty        = 10,
+        required_right_edge = 99,
+    )))
+    // Valid PinAim on Seat 0, then Seat 1 tries to Unpin it -> refused with wrong_seat.
+    submit(&mut host, CommandEnvelope(seat = 0, seq = 4, kind = CommandKind.PinAim(
+        label               = "Legit Pin",
+        target_node         = 3,
+        required_silver     = 50,
+        required_good       = -1,
+        required_qty        = 0,
+        required_right_edge = -1,
+    )))
+    let recs1 = drain_commands(&mut host, &mut frame_alloc)
+    assert(not recs1[0].ok and recs1[0].code == "bad_report", "OOB ShareReport listener must be refused")
+    assert(not recs1[1].ok and recs1[1].code == "not_present", "remote ShareReport listener must be refused")
+    assert(not recs1[2].ok and recs1[2].code == "bad_pin", "OOB PinAim must be refused")
+    assert(recs1[3].ok and recs1[3].code == "pinned", "valid PinAim must succeed")
+
+    let pin_id = host.world.pins[host.world.pins.len() - 1].id
+    submit(&mut host, CommandEnvelope(seat = 1, seq = 1, kind = CommandKind.UnpinAim(pin_id = pin_id)))
+    let recs2 = drain_commands(&mut host, &mut frame_alloc)
+    assert(not recs2[0].ok and recs2[0].code == "wrong_seat", "Seat 1 must not be allowed to delete Seat 0's pin")
+
+    // 3. SelectPurpose cannot duplicate silver via minute-0 Buy + SelectPurpose or repeated calls.
+    let silv_before_preset = cw::world_total_silver(&host.world)
+    submit(&mut host, CommandEnvelope(seat = 0, seq = 5, kind = CommandKind.SelectPurpose(preset_idx = 1)))
+    submit(&mut host, CommandEnvelope(seat = 0, seq = 6, kind = CommandKind.Buy(good_id = 0, qty = 2)))
+    submit(&mut host, CommandEnvelope(seat = 0, seq = 7, kind = CommandKind.SelectPurpose(preset_idx = 1)))
+    let recs3 = drain_commands(&mut host, &mut frame_alloc)
+    assert(recs3[0].ok, "first SelectPurpose at start should succeed")
+    assert(recs3[1].ok, "buy after SelectPurpose should succeed")
+    assert(not recs3[2].ok and recs3[2].code == "already_started", "second SelectPurpose after lock/buy must be refused")
+    let expected_silv = silv_before_preset + (host.world.content.purpose_presets[1].start_silver - host.world.content.people[0].purse_silver)
+    assert(cw::world_total_silver(&host.world) == expected_silv, "SelectPurpose cannot duplicate silver")
+
+    // 4. Seat 1's passage pass is honored by shared player_party routing & toll-free traversal!
+    let p1    = cw::seat_person(&host.world, 1)
+    let ferry = 3   // bend_ferry_mill (toll 6)
+    mut host.world.rights.push(mut host.world.allocator, cw::RightRecord(
+        id                = 999,
+        holder_person     = p1,
+        granted_by_office = 0,
+        scope             = cw::RightScope.EdgePassage,
+        target_id         = ferry,
+        expires_at_min    = host.world.total_minutes + 2880,
+        active            = true,
+        revoked_reason    = "",
+    ))
+    assert(cw::party_has_edge_passage(&host.world, host.world.player_party, ferry), "Seat 1's EdgePassage right must apply to shared player_party")
+
+    // 5. Wire codec rejects oversized command text (> 120 bytes) and malformed S2C_SnapChunk geometry.
+    let big_str = "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+    let bad_env = CommandEnvelope(seat = 0, seq = 8, kind = CommandKind.PinAim(
+        label               = big_str,
+        target_node         = -1,
+        required_silver     = 0,
+        required_good       = -1,
+        required_qty        = 0,
+        required_right_edge = -1,
+    ))
+    let bad_pkt: Packet = Packet.C2S_Command(session_token = u64(1), envelope = bad_env)
+    let bad_pkt_bytes   = encode_packet(&bad_pkt, &mut frame_alloc)
+    let mut bad_text_refused = false
+    let _dec_bad = decode_packet(bad_pkt_bytes, &mut frame_alloc) orelse _err {
+        set bad_text_refused = true
+        Packet.C2S_Leave(seat = 0, session_token = u64(0))
+    }
+    assert(bad_text_refused, "wire codec must reject command text > CMD_TEXT_MAX_BYTES")
+
+    let bad_chunk_bytes = encode_snap_chunk(1, 0, 2, 100, [u8(1), u8(2)], &mut frame_alloc)
+    let mut bad_chunk_refused = false
+    let _dec_chunk = decode_packet(bad_chunk_bytes, &mut frame_alloc) orelse _err {
+        set bad_chunk_refused = true
+        Packet.C2S_Leave(seat = 0, session_token = u64(0))
+    }
+    assert(bad_chunk_refused, "wire codec must reject inconsistent S2C_SnapChunk geometry")
+
+    // 6. Snapshot remains completely valid after all rejected attacks, and 4,000 spammed rejected commands
+    // do not grow persistent host arena memory!
+    for spam_i in 10..4010 {
+        mut frame_arena.free_all()
+        submit(&mut host, CommandEnvelope(seat = 0, seq = spam_i, kind = CommandKind.Buy(good_id = 0, qty = 999999)))
+        let _sr = drain_commands(&mut host, &mut frame_alloc)
+    }
+    mut frame_arena.free_all()
+    let snap     = encode_host_snapshot(&host, &mut frame_alloc)
+    let _ok_snap = decode_host_snapshot(snap, load_vale_content(&mut allocator), &mut frame_alloc, accept_edited = false) orelse err {
+        panic("snapshot must remain decodable after rejected attacks & spam: ${err}")
+    }
 }

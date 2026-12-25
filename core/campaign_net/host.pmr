@@ -1,6 +1,7 @@
-// Authoritative campaign host: canonical `(seat, seq)` deterministic command drain, idempotent dedup,
-// live `1x` shared clock with unanimous-consent fast-forward, negotiation hold, auto-drop on arrival/sighting/
-// flood-reversal/encounter, and combined clock + world snapshot encoding.
+// Authoritative campaign host: canonical `(seat, seq)` deterministic command drain, idempotent dedup
+// with exact last-receipt replay, live `1x` shared clock with unanimous-consent fast-forward, negotiation hold,
+// step-size-invariant per-minute auto-drop on arrival/sighting/player-flood-reversal/encounter, and zero-leak
+// inline receipt/envelope storage.
 import "../bytes"
 import "../campaign_save" as csave
 import "../campaign_world" as cw
@@ -8,6 +9,7 @@ import "../campaign_world" as cw
 pub let HOST_SNAP_MAGIC: Str   = "HSHS"
 pub let HOST_SNAP_VERSION: int = 1
 let MAX_RECENT_RECEIPTS: int   = 24
+let MAX_PENDING_PER_TICK: int  = 128
 
 pub struct CampaignHost {
     pub world:              cw::World,
@@ -19,9 +21,10 @@ pub struct CampaignHost {
     pub ff_consent:         Array[bool],
     pub negotiating:        Array[bool],
     pub last_applied_seq:   Array[int],
-    pub pending:            Array[CommandEnvelope],
-    pub recent_receipts:    Array[CommandReceipt],
-    pub hostile_sighted:    bool,
+    last_receipt:           Array[StoredReceipt],
+    pending:                Array[StoredEnvelope],
+    recent_receipts:        Array[StoredReceipt],
+    pub hostile_sight_mask: u64,
     pub state_version:      int,
     pub allocator:          *mut mem::Allocator,
 }
@@ -31,26 +34,32 @@ pub struct DecodedSnapshot {
     pub world: cw::World,
 }
 
-fn any_hostile_sighted(world: *cw::World) -> bool {
-    let p_idx  = world.player_party
-    let px     = world.parties[p_idx].x_km
-    let py     = world.parties[p_idx].y_km
-    let radius = world.content.encounter_config.base_detect_km * 1.5
-    let rad2   = radius * radius
+// Per-hostile sighting bitmask using map-state detection range (scouting, posture, woodland, night, visibility, wait_until_min).
+fn sighted_hostile_mask(world: *cw::World) -> u64 {
+    let p_idx    = world.player_party
+    let px       = world.parties[p_idx].x_km
+    let py       = world.parties[p_idx].y_km
+    let woodland = cw::terrain_is_woodland(world, world.parties[p_idx].node)
+    let radius   = cw::party_detection_range_km(world, p_idx, woodland)
+    let rad2     = radius * radius
+    let mut mask: u64 = 0
     for other_idx, other in world.parties {
-        if other_idx == p_idx or not other.alive {
+        if other_idx == p_idx or not other.alive or other_idx >= 64 {
             continue
         }
         if other.kind != cw::PartyKind.Raider and other.kind != cw::PartyKind.Warden {
             continue
         }
+        if world.total_minutes < other.wait_until_min {
+            continue
+        }
         let dx = other.x_km - px
         let dy = other.y_km - py
         if ((dx * dx) + (dy * dy)) <= rad2 {
-            return true
+            set mask = mask | (u64(1) << u64(other_idx))
         }
     }
-    return false
+    return mask
 }
 
 pub fn CampaignHost.create(
@@ -60,20 +69,25 @@ pub fn CampaignHost.create(
     ff_mult:            f64,
 ) -> CampaignHost {
     let seat_count = world.seats.len()
-    let sighted    = any_hostile_sighted(&world)
+    let sight_mask = sighted_hostile_mask(&world)
+    let mut last_recs = Array[StoredReceipt].with_cap(mut allocator, seat_count)
+    for _idx in 0..seat_count {
+        mut last_recs.push(mut allocator, StoredReceipt.empty())
+    }
     return CampaignHost(
         world              = world,
         host_tick          = 0,
         host_pause_allowed = host_pause_allowed,
         paused             = false,
-        ff_mult            = max(2.0, ff_mult),
+        ff_mult            = clamp(ff_mult, 2.0, 12.0),
         connected          = Array[bool].with_len(mut allocator, seat_count),
         ff_consent         = Array[bool].with_len(mut allocator, seat_count),
         negotiating        = Array[bool].with_len(mut allocator, seat_count),
         last_applied_seq   = Array[int].with_len(mut allocator, seat_count),
-        pending            = Array[CommandEnvelope].with_cap(mut allocator, 32),
-        recent_receipts    = Array[CommandReceipt].with_cap(mut allocator, MAX_RECENT_RECEIPTS),
-        hostile_sighted    = sighted,
+        last_receipt       = last_recs,
+        pending            = Array[StoredEnvelope].with_cap(mut allocator, MAX_PENDING_PER_TICK),
+        recent_receipts    = Array[StoredReceipt].with_cap(mut allocator, MAX_RECENT_RECEIPTS),
+        hostile_sight_mask = sight_mask,
         state_version      = 1,
         allocator          = allocator,
     )
@@ -145,11 +159,15 @@ pub fn effective_speed(host: *CampaignHost) -> f64 {
     return 1.0
 }
 
+// Queues a command envelope safely by copying any string payload inline into fixed-capacity storage.
 pub fn submit(host: *mut CampaignHost, env: CommandEnvelope) {
-    mut host.pending.push(mut host.allocator, env)
+    if host.pending.len() >= MAX_PENDING_PER_TICK {
+        return
+    }
+    mut host.pending.push(mut host.allocator, store_envelope(&env))
 }
 
-fn push_receipt(host: *mut CampaignHost, rec: CommandReceipt) {
+fn push_receipt(host: *mut CampaignHost, rec: StoredReceipt) {
     if host.recent_receipts.len() >= MAX_RECENT_RECEIPTS {
         for idx in 1..host.recent_receipts.len() {
             set host.recent_receipts[idx - 1] = host.recent_receipts[idx]
@@ -166,7 +184,9 @@ fn apply_command(host: *mut CampaignHost, env: *CommandEnvelope, s_idx: int) -> 
     return if kind as CommandKind.{
         Travel     => cw::travel_company_to(&mut host.world, seat, kind.target_node, kind.allow_clandestine)
         SetPosture => {
-            if kind.posture < 0 or kind.posture >= host.world.content.postures.len() {
+            if host.world.active_encounter >= 0 {
+                cw::ActionResult(ok = false, code = "in_encounter", detail = "Resolve the active encounter before changing posture.")
+            } else if kind.posture < 0 or kind.posture >= host.world.content.postures.len() {
                 cw::ActionResult(ok = false, code = "bad_posture", detail = "Invalid travel posture.")
             } else {
                 let p_idx = host.world.player_party
@@ -181,29 +201,23 @@ fn apply_command(host: *mut CampaignHost, env: *CommandEnvelope, s_idx: int) -> 
         Sell              => cw::trade_sell_good(&mut host.world, seat, kind.good_id, kind.qty)
         AcceptOffer       => cw::accept_offer(&mut host.world, seat, kind.offer_idx)
         RequestPass       => cw::request_passage_pass(&mut host.world, seat, kind.office_idx, kind.duration_hours)
-        ThirdPartyPromise => cw::make_third_party_promise(&mut host.world, seat, kind.creditor_person, kind.target_edge, kind.deadline_hours, clone(mut host.world.allocator, kind.label))
+        ThirdPartyPromise => cw::make_third_party_promise(&mut host.world, seat, kind.creditor_person, kind.target_edge, kind.deadline_hours, kind.label)
         CovertCross       => cw::attempt_covert_crossing(&mut host.world, seat, kind.edge_id)
         Enquire           => cw::enquire_person(&mut host.world, seat, kind.target_person)
         PressFact         => cw::press_fact_to(&mut host.world, seat, kind.target_person, kind.fact_tag)
         PayObligation     => cw::pay_silver_obligation(&mut host.world, seat, kind.obligation_id)
-        UnboughtHelp      => cw::offer_unbought_help(&mut host.world, seat, kind.target_person, clone(mut host.world.allocator, kind.note))
-        PinAim            => {
-            let pid = cw::pin_aim(
-                &mut host.world,
-                seat,
-                clone(mut host.world.allocator, kind.label),
-                kind.target_node,
-                kind.required_silver,
-                kind.required_good,
-                kind.required_qty,
-                kind.required_right_edge,
-            )
-            cw::ActionResult(ok = true, code = "pinned", detail = fmt(mut host.world.allocator, "Pinned aim #${pid}."))
-        }
-        UnpinAim => {
-            cw::unpin_aim(&mut host.world, kind.pin_id)
-            cw::ActionResult(ok = true, code = "unpinned", detail = fmt(mut host.world.allocator, "Unpinned aim #${kind.pin_id}."))
-        }
+        UnboughtHelp      => cw::offer_unbought_help(&mut host.world, seat, kind.target_person, kind.note)
+        PinAim            => cw::pin_aim_checked(
+            &mut host.world,
+            seat,
+            kind.label,
+            kind.target_node,
+            kind.required_silver,
+            kind.required_good,
+            kind.required_qty,
+            kind.required_right_edge,
+        )
+        UnpinAim         => cw::unpin_aim_for_seat(&mut host.world, seat, kind.pin_id)
         ResolveEncounter => cw::resolve_encounter(&mut host.world, seat, kind.choice)
         SetClockConsent  => {
             set host.ff_consent[s_idx] = kind.want_ff
@@ -234,14 +248,11 @@ fn apply_command(host: *mut CampaignHost, env: *CommandEnvelope, s_idx: int) -> 
             }
         }
         SelectPurpose => cw::apply_purpose_preset(&mut host.world, seat, kind.preset_idx)
-        ShareReport   => {
-            let speaker = cw::seat_person(&host.world, seat)
-            cw::share_report_with(&mut host.world, speaker, kind.listener_person, kind.occurrence_id)
-        }
+        ShareReport   => cw::share_report_player(&mut host.world, seat, kind.listener_person, kind.occurrence_id)
     }
 }
 
-fn envelope_less(left: *CommandEnvelope, right: *CommandEnvelope) -> bool {
+fn stored_less(left: *StoredEnvelope, right: *StoredEnvelope) -> bool {
     if left.seat != right.seat {
         return left.seat < right.seat
     }
@@ -249,7 +260,8 @@ fn envelope_less(left: *CommandEnvelope, right: *CommandEnvelope) -> bool {
 }
 
 // Sorts pending commands canonically by `(seat, seq)` ascending, deduplicates idempotently against
-// `last_applied_seq[seat]`, applies serially on authoritative `world`, and returns receipts in `frame_alloc`.
+// `last_applied_seq[seat]` (replaying exact `last_receipt` on retry of the latest seq), applies serially
+// with `frame_alloc` for rejection formatting, and returns receipts in `frame_alloc`.
 pub fn drain_commands(host: *mut CampaignHost, frame_alloc: *mut mem::Allocator) -> Array[CommandReceipt] {
     let count = host.pending.len()
     let mut out = Array[CommandReceipt].with_cap(mut frame_alloc, count)
@@ -261,19 +273,19 @@ pub fn drain_commands(host: *mut CampaignHost, frame_alloc: *mut mem::Allocator)
     for idx in 1..count {
         let key = host.pending[idx]
         let mut pos = idx
-        while pos > 0 and envelope_less(&key, &host.pending[pos - 1]) {
+        while pos > 0 and stored_less(&key, &host.pending[pos - 1]) {
             set host.pending[pos] = host.pending[pos - 1]
             set pos -= 1
         }
         set host.pending[pos] = key
     }
 
-    for env in &host.pending {
-        let s_idx = cw::seat_index(&host.world, env.seat)
-        if s_idx < 0 or env.seq <= 0 {
+    for stored in &host.pending {
+        let s_idx = cw::seat_index(&host.world, stored.seat)
+        if s_idx < 0 or stored.seq <= 0 {
             let bad = CommandReceipt(
-                seat           = max(0, env.seat),
-                seq            = max(0, env.seq),
+                seat           = max(0, stored.seat),
+                seq            = max(0, stored.seq),
                 ok             = false,
                 code           = "bad_envelope",
                 detail         = "Invalid seat or sequence number.",
@@ -282,76 +294,118 @@ pub fn drain_commands(host: *mut CampaignHost, frame_alloc: *mut mem::Allocator)
             mut out.push(mut frame_alloc, bad)
             continue
         }
-        if env.seq <= host.last_applied_seq[s_idx] {
-            let dup = CommandReceipt(
-                seat           = env.seat,
-                seq            = env.seq,
-                ok             = true,
-                code           = "duplicate_ignored",
-                detail         = "Already applied.",
-                applied_at_min = host.world.total_minutes,
-            )
-            mut out.push(mut frame_alloc, dup)
+        if stored.seq <= host.last_applied_seq[s_idx] {
+            if stored.seq == host.last_applied_seq[s_idx] and host.last_receipt[s_idx].valid and host.last_receipt[s_idx].seq == stored.seq {
+                mut out.push(mut frame_alloc, restore_receipt(&host.last_receipt[s_idx], mut frame_alloc))
+            } else {
+                let dup = CommandReceipt(
+                    seat           = stored.seat,
+                    seq            = stored.seq,
+                    ok             = true,
+                    code           = "duplicate_ignored",
+                    detail         = "Already applied.",
+                    applied_at_min = host.world.total_minutes,
+                )
+                mut out.push(mut frame_alloc, dup)
+            }
             continue
         }
-        let res = apply_command(mut host, env, s_idx)
+        let env                          = restore_envelope(stored, mut frame_alloc)
+        set host.world.err_allocator     = frame_alloc
+        let res                          = apply_command(mut host, &env, s_idx)
+        set host.world.err_allocator     = host.allocator
         set host.last_applied_seq[s_idx] = env.seq
         set host.state_version += 1
-        let rec = CommandReceipt(
+        let raw_rec = CommandReceipt(
             seat           = env.seat,
             seq            = env.seq,
             ok             = res.ok,
-            code           = clone(mut host.allocator, res.code),
-            detail         = clone(mut host.allocator, res.detail),
+            code           = res.code,
+            detail         = res.detail,
             applied_at_min = host.world.total_minutes,
         )
-        push_receipt(mut host, rec)
-        mut out.push(mut frame_alloc, rec)
+        let saved_rec                = store_receipt(&raw_rec)
+        set host.last_receipt[s_idx] = saved_rec
+        push_receipt(mut host, saved_rec)
+        mut out.push(mut frame_alloc, restore_receipt(&saved_rec, mut frame_alloc))
     }
 
     mut host.pending.clear()
     return out
 }
 
-// Advances one authoritative host step: drains queued commands canonically, steps time at `effective_speed`,
-// and auto-drops fast-forward consent on encounter, arrival, flood reversal, or hostile first sighting.
+// Advances one authoritative host step: drains queued commands canonically, steps exact subticks minute-by-minute
+// so FF auto-drops (encounter, arrival, player flood reversal, newly sighted hostile) fire at the exact same
+// subtick boundary regardless of tick rate (15/30/60/120/144/240 Hz).
 pub fn step_host(host: *mut CampaignHost, dt_sec: f64, frame_alloc: *mut mem::Allocator) -> Array[CommandReceipt] {
     let receipts = drain_commands(mut host, mut frame_alloc)
     set host.host_tick += 1
 
-    let prev_enc      = host.world.active_encounter
-    let prev_rev      = host.world.counters.mid_leg_reversals
-    let was_traveling = cw::party_is_traveling(&host.world.parties[host.world.player_party])
-    let prev_sighted  = host.hostile_sighted
-    let speed         = effective_speed(host)
-    let stepped       = if speed > 0.0 and dt_sec > 0.0 {
-        cw::advance_real_seconds(&mut host.world, dt_sec, speed)
+    let mut rem_sub = if dt_sec > 0.0 {
+        int(round(dt_sec * f64(cw::CLOCK_SUBTICKS_PER_SEC)))
     } else {
         0
     }
+    let day_sub = max(1, int(round(host.world.content.day_seconds * f64(cw::CLOCK_SUBTICKS_PER_SEC))))
+    let mut stepped_mins = 0
+    let mut dropped_ff   = false
 
-    let now_traveling = cw::party_is_traveling(&host.world.parties[host.world.player_party])
-    let now_sighted   = any_hostile_sighted(&host.world)
-    let enc_opened    = prev_enc < 0 and host.world.active_encounter >= 0
-    let arrived       = was_traveling and not now_traveling
-    let flood_rev     = host.world.counters.mid_leg_reversals > prev_rev
-    let first_sight   = not prev_sighted and now_sighted
+    while rem_sub > 0 {
+        let speed = effective_speed(host)
+        if speed <= 0.0 or host.world.active_encounter >= 0 {
+            break
+        }
+        let per_sub = max(1, int(round(speed * f64(cw::MINUTES_PER_DAY))))
+        let need    = day_sub - host.world.clock_accum_subticks
+        if (rem_sub * per_sub) < need {
+            set host.world.clock_accum_subticks += rem_sub * per_sub
+            set rem_sub = 0
+            break
+        }
+        let used_sub = min(rem_sub, max(1, (need + per_sub - 1) / per_sub))
+        set host.world.clock_accum_subticks += (used_sub * per_sub) - day_sub
+        set rem_sub -= used_sub
 
-    if enc_opened or arrived or flood_rev or first_sight {
-        clear_all_ff_consent(mut host)
+        let prev_enc      = host.world.active_encounter
+        let prev_rev      = host.world.counters.player_reversals
+        let was_traveling = cw::party_is_traveling(&host.world.parties[host.world.player_party])
+        let prev_mask     = host.hostile_sight_mask
+
+        cw::step_one_minute(&mut host.world)
+        set stepped_mins += 1
+
+        let now_traveling = cw::party_is_traveling(&host.world.parties[host.world.player_party])
+        let now_mask      = sighted_hostile_mask(&host.world)
+        let enc_opened    = prev_enc < 0 and host.world.active_encounter >= 0
+        let arrived       = was_traveling and not now_traveling
+        let flood_rev     = host.world.counters.player_reversals > prev_rev
+        let newly_sighted = (now_mask & prev_mask) != now_mask
+
+        set host.hostile_sight_mask = now_mask
+        if enc_opened or arrived or flood_rev or newly_sighted {
+            clear_all_ff_consent(mut host)
+            set dropped_ff = true
+        }
+        if host.world.active_encounter >= 0 {
+            set host.world.clock_accum_subticks = 0
+            break
+        }
     }
-    set host.hostile_sighted = now_sighted
-    if stepped > 0 or enc_opened or arrived or flood_rev or first_sight {
+
+    if stepped_mins > 0 or dropped_ff {
         set host.state_version += 1
     }
     return receipts
 }
 
-fn bitmask_from_bools(flags: []bool) -> int {
+fn bitmask_from_seat_bools(host: *CampaignHost, flags: []bool) -> int {
     let mut mask = 0
     for idx, flag in flags {
-        if flag and idx < MAX_SEATS {
-            set mask = mask | (1 << idx)
+        if flag and idx < host.world.seats.len() {
+            let seat_num = host.world.seats[idx].seat
+            if seat_num >= 0 and seat_num < MAX_SEATS {
+                set mask = mask | (1 << seat_num)
+            }
         }
     }
     return mask
@@ -359,16 +413,20 @@ fn bitmask_from_bools(flags: []bool) -> int {
 
 pub fn clock_snapshot(host: *CampaignHost, allocator: *mut mem::Allocator) -> HostClockSnapshot {
     let seqs = host.last_applied_seq.iter().into_array(mut allocator)
-    let recs = host.recent_receipts.iter().into_array(mut allocator)
+    let mut recs = Array[CommandReceipt].with_cap(mut allocator, host.recent_receipts.len())
+    for stored in &host.recent_receipts {
+        mut recs.push(mut allocator, restore_receipt(stored, mut allocator))
+    }
     return HostClockSnapshot(
         host_tick          = host.host_tick,
         effective_speed    = effective_speed(host),
+        ff_mult            = host.ff_mult,
         ff_active          = is_ff_active(host),
         paused             = host.paused,
         host_pause_allowed = host.host_pause_allowed,
-        connected_mask     = bitmask_from_bools(host.connected),
-        ff_consent_mask    = bitmask_from_bools(host.ff_consent),
-        negotiating_mask   = bitmask_from_bools(host.negotiating),
+        connected_mask     = bitmask_from_seat_bools(host, host.connected),
+        ff_consent_mask    = bitmask_from_seat_bools(host, host.ff_consent),
+        negotiating_mask   = bitmask_from_seat_bools(host, host.negotiating),
         last_applied_seq   = seqs,
         recent_receipts    = recs,
     )
@@ -400,8 +458,8 @@ pub fn decode_host_snapshot(
     if version != HOST_SNAP_VERSION {
         return bytes::Unusable(why = bytes::Why.OtherVersion(found = version, wanted = HOST_SNAP_VERSION))
     }
-    let clock     = get_clock_snapshot(&mut src, mut allocator)               orelse return
-    let world_len = mut src.get_i32_in(1, 4 * 1024 * 1024, "hsnap.world_len") orelse return
+    let clock     = get_clock_snapshot(&mut src, mut allocator) orelse return
+    let world_len = mut src.get_i32_in(1, MAX_SNAPSHOT_BYTES, "hsnap.world_len") orelse return
     let mut raw = Array[u8].with_len(mut allocator, world_len)
     mut src.get_u8s_at(&mut raw, 0, world_len, "hsnap.world_bytes")              orelse return
     mut src.finish()                                                             orelse return
