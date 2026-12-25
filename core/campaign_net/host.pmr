@@ -35,23 +35,36 @@ pub struct DecodedSnapshot {
 }
 
 // Per-hostile sighting bitmask using bidirectional spatial spotting (observer & target NavGrid terrain,
-// target size/stealth, scouting, night, visibility, and post-encounter cooldown).
+// target size/stealth, scouting, night, visibility, and post-encounter cooldown). Iterates precomputed
+// `raider_ids` and `warden_ids` (`O(R + W)`) with compact bit slots `0..63` so worlds with >= 64 carters
+// still detect every Raider/Warden band.
 fn sighted_hostile_mask(world: *cw::World) -> u64 {
     let p_idx = world.player_party
     let mut mask: u64 = 0
-    for other_idx, other in world.parties {
-        if other_idx == p_idx or not other.alive or other_idx >= 64 {
-            continue
+    let mut slot      = 0
+    for other_idx in world.raider_ids {
+        if slot >= 64 {
+            return mask
         }
-        if other.kind != cw::PartyKind.Raider and other.kind != cw::PartyKind.Warden {
-            continue
+        if other_idx >= 0 and other_idx < world.parties.len() and other_idx != p_idx {
+            let other = &world.parties[other_idx]
+            if other.alive and other.at_settlement < 0 and world.total_minutes >= other.wait_until_min and cw::can_party_see_party(world, p_idx, other_idx) {
+                set mask = mask | (u64(1) << u64(slot))
+            }
         }
-        if other.at_settlement >= 0 or world.total_minutes < other.wait_until_min {
-            continue
+        set slot += 1
+    }
+    for other_idx in world.warden_ids {
+        if slot >= 64 {
+            return mask
         }
-        if cw::can_party_see_party(world, p_idx, other_idx) {
-            set mask = mask | (u64(1) << u64(other_idx))
+        if other_idx >= 0 and other_idx < world.parties.len() and other_idx != p_idx {
+            let other = &world.parties[other_idx]
+            if other.alive and other.at_settlement < 0 and world.total_minutes >= other.wait_until_min and cw::can_party_see_party(world, p_idx, other_idx) {
+                set mask = mask | (u64(1) << u64(slot))
+            }
         }
+        set slot += 1
     }
     return mask
 }
@@ -184,11 +197,18 @@ fn other_seat_in_bargain(host: *CampaignHost, s_idx: int) -> bool {
     return false
 }
 
-fn clear_negotiating_if_departed(host: *mut CampaignHost) {
-    if host.world.parties[host.world.player_party].at_settlement < 0 {
+fn clear_negotiating_if_relocated(host: *mut CampaignHost, prev_at: int) {
+    let cur_at = host.world.parties[host.world.player_party].at_settlement
+    if cur_at < 0 or cur_at != prev_at {
         for mut neg in &mut host.negotiating {
             set *neg = false
         }
+    }
+}
+
+fn unpause_if_allowed(host: *mut CampaignHost) {
+    if host.host_pause_allowed {
+        set host.paused = false
     }
 }
 
@@ -197,13 +217,18 @@ fn apply_command(host: *mut CampaignHost, env: *CommandEnvelope, s_idx: int) -> 
     let kind = env.kind
     return if kind as CommandKind.{
         Travel => {
-            let cur_at = host.world.parties[host.world.player_party].at_settlement
-            if cur_at >= 0 and kind.target_node != cur_at and other_seat_in_bargain(host, s_idx) {
+            let prev_at = host.world.parties[host.world.player_party].at_settlement
+            if prev_at >= 0 and kind.target_node != prev_at and other_seat_in_bargain(host, s_idx) {
                 cw::ActionResult(ok = false, code = "teammate_in_bargain", detail = "TEAMMATE_IN_BARGAIN")
             } else {
                 let res = cw::travel_company_to(&mut host.world, seat, kind.target_node, kind.allow_clandestine)
                 if res.ok {
-                    clear_negotiating_if_departed(mut host)
+                    clear_negotiating_if_relocated(mut host, prev_at)
+                    if res.code == "entered" {
+                        clear_all_ff_consent(mut host)
+                    } else if res.code == "departed" {
+                        unpause_if_allowed(mut host)
+                    }
                 }
                 res
             }
@@ -215,27 +240,59 @@ fn apply_command(host: *mut CampaignHost, env: *CommandEnvelope, s_idx: int) -> 
                 cw::ActionResult(ok = false, code = "bad_posture", detail = "BAD_POSTURE")
             } else {
                 let p_idx = host.world.player_party
-                set host.world.parties[p_idx].posture = kind.posture
                 let pname = host.world.content.postures[kind.posture].name
-                let msg   = fmt(mut host.world.allocator, "POSTURE | ${pname}")
-                cw::push_chronicle(&mut host.world, seat, msg)
-                cw::ActionResult(ok = true, code = "posture_set", detail = msg)
+                if host.world.parties[p_idx].posture == kind.posture {
+                    let msg = fmt(mut host.world.err_allocator, "POSTURE | ${pname}")
+                    cw::ActionResult(ok = true, code = "posture_set", detail = msg)
+                } else {
+                    set host.world.parties[p_idx].posture = kind.posture
+                    let msg = fmt(mut host.world.allocator, "POSTURE | ${pname}")
+                    cw::push_chronicle(&mut host.world, seat, msg)
+                    cw::ActionResult(ok = true, code = "posture_set", detail = msg)
+                }
             }
         }
-        Buy               => cw::trade_buy_good(&mut host.world, seat, kind.good_id, kind.qty)
-        Sell              => cw::trade_sell_good(&mut host.world, seat, kind.good_id, kind.qty)
-        AcceptOffer       => cw::accept_offer(&mut host.world, seat, kind.offer_idx)
+        Buy         => cw::trade_buy_good(&mut host.world, seat, kind.good_id, kind.qty)
+        Sell        => cw::trade_sell_good(&mut host.world, seat, kind.good_id, kind.qty)
+        AcceptOffer => {
+            let prev_at    = host.world.parties[host.world.player_party].at_settlement
+            let is_passage = if kind.offer_idx >= 0 and kind.offer_idx < host.world.offers.len() {
+                let spec_idx = host.world.offers[kind.offer_idx].spec_index
+                spec_idx >= 0 and spec_idx < host.world.content.offers.len() and host.world.content.offers[spec_idx].kind == cw::OfferKind.QuietPassage
+            } else {
+                false
+            }
+            if is_passage and other_seat_in_bargain(host, s_idx) {
+                cw::ActionResult(ok = false, code = "teammate_in_bargain", detail = "TEAMMATE_IN_BARGAIN")
+            } else {
+                let res = cw::accept_offer(&mut host.world, seat, kind.offer_idx)
+                if res.ok {
+                    clear_negotiating_if_relocated(mut host, prev_at)
+                    let cur_at = host.world.parties[host.world.player_party].at_settlement
+                    if cur_at != prev_at or host.world.active_encounter >= 0 {
+                        for mut neg in &mut host.negotiating {
+                            set *neg = false
+                        }
+                        clear_all_ff_consent(mut host)
+                    }
+                }
+                res
+            }
+        }
         RequestPass       => cw::request_passage_pass(&mut host.world, seat, kind.office_idx, kind.duration_hours)
         ThirdPartyPromise => cw::make_third_party_promise(&mut host.world, seat, kind.creditor_person, kind.target_edge, kind.deadline_hours, kind.label)
         CovertCross       => {
+            let prev_at = host.world.parties[host.world.player_party].at_settlement
             if other_seat_in_bargain(host, s_idx) {
                 cw::ActionResult(ok = false, code = "teammate_in_bargain", detail = "TEAMMATE_IN_BARGAIN")
             } else {
                 let res = cw::attempt_covert_crossing(&mut host.world, seat, kind.edge_id)
                 if res.ok {
+                    clear_negotiating_if_relocated(mut host, prev_at)
                     for mut neg in &mut host.negotiating {
                         set *neg = false
                     }
+                    clear_all_ff_consent(mut host)
                 }
                 res
             }
@@ -258,6 +315,9 @@ fn apply_command(host: *mut CampaignHost, env: *CommandEnvelope, s_idx: int) -> 
         ResolveEncounter => cw::resolve_encounter(&mut host.world, seat, kind.choice)
         SetClockConsent  => {
             set host.ff_consent[s_idx] = kind.want_ff
+            if kind.want_ff {
+                unpause_if_allowed(mut host)
+            }
             cw::ActionResult(ok = true, code = "clock_consent", detail = if kind.want_ff then "FF_ON" else "FF_OFF")
         }
         SetNegotiating => {
@@ -283,57 +343,67 @@ fn apply_command(host: *mut CampaignHost, env: *CommandEnvelope, s_idx: int) -> 
         SelectPurpose => cw::apply_purpose_preset(&mut host.world, seat, kind.preset_idx)
         ShareReport   => cw::share_report_player(&mut host.world, seat, kind.listener_person, kind.occurrence_id)
         MoveToPoint   => {
+            let prev_at = host.world.parties[host.world.player_party].at_settlement
             if other_seat_in_bargain(host, s_idx) {
                 cw::ActionResult(ok = false, code = "teammate_in_bargain", detail = "TEAMMATE_IN_BARGAIN")
             } else {
                 let res = cw::order_move_to_point(&mut host.world, seat, kind.x_km, kind.y_km, kind.allow_clandestine)
                 if res.ok {
-                    clear_negotiating_if_departed(mut host)
+                    clear_negotiating_if_relocated(mut host, prev_at)
                     if res.code == "arrived" {
                         clear_all_ff_consent(mut host)
-                    } else if kind.want_ff {
-                        set host.ff_consent[s_idx] = true
+                    } else {
+                        set host.ff_consent[s_idx] = kind.want_ff
+                        if res.code == "moving" {
+                            unpause_if_allowed(mut host)
+                        }
                     }
                 }
                 res
             }
         }
         EnterSettlement => {
-            let cur_at = host.world.parties[host.world.player_party].at_settlement
-            if cur_at >= 0 and kind.node_id != cur_at and other_seat_in_bargain(host, s_idx) {
+            let prev_at = host.world.parties[host.world.player_party].at_settlement
+            if prev_at >= 0 and kind.node_id != prev_at and other_seat_in_bargain(host, s_idx) {
                 cw::ActionResult(ok = false, code = "teammate_in_bargain", detail = "TEAMMATE_IN_BARGAIN")
             } else {
                 let res = cw::order_enter_settlement(&mut host.world, seat, kind.node_id, kind.allow_clandestine)
                 if res.ok {
-                    clear_negotiating_if_departed(mut host)
+                    clear_negotiating_if_relocated(mut host, prev_at)
                     if res.code == "entered" {
                         clear_all_ff_consent(mut host)
-                    } else if kind.want_ff {
-                        set host.ff_consent[s_idx] = true
+                    } else {
+                        set host.ff_consent[s_idx] = kind.want_ff
+                        if res.code == "departed" {
+                            unpause_if_allowed(mut host)
+                        }
                     }
                 }
                 res
             }
         }
         ChaseParty => {
+            let prev_at = host.world.parties[host.world.player_party].at_settlement
             if other_seat_in_bargain(host, s_idx) {
                 cw::ActionResult(ok = false, code = "teammate_in_bargain", detail = "TEAMMATE_IN_BARGAIN")
             } else {
                 let res = cw::order_chase_party(&mut host.world, seat, kind.target_party, kind.allow_clandestine)
                 if res.ok {
-                    clear_negotiating_if_departed(mut host)
-                    if kind.want_ff {
-                        set host.ff_consent[s_idx] = true
+                    clear_negotiating_if_relocated(mut host, prev_at)
+                    set host.ff_consent[s_idx] = kind.want_ff
+                    if res.code == "chasing" {
+                        unpause_if_allowed(mut host)
                     }
                 }
                 res
             }
         }
         SteerDir => {
+            let prev_at = host.world.parties[host.world.player_party].at_settlement
             if kind.dir_idx < 0 {
                 let res = cw::order_stop_party(&mut host.world, seat)
                 if res.ok {
-                    set host.ff_consent[s_idx] = false
+                    clear_all_ff_consent(mut host)
                 }
                 res
             } else if other_seat_in_bargain(host, s_idx) {
@@ -342,7 +412,11 @@ fn apply_command(host: *mut CampaignHost, env: *CommandEnvelope, s_idx: int) -> 
                 let dir = steer_dir_vector(kind.dir_idx)
                 let res = cw::order_steer_dir(&mut host.world, seat, dir.dx, dir.dy, allow_clandestine = kind.allow_clandestine)
                 if res.ok {
-                    clear_negotiating_if_departed(mut host)
+                    clear_negotiating_if_relocated(mut host, prev_at)
+                    set host.ff_consent[s_idx] = false
+                    if res.code == "steering" {
+                        unpause_if_allowed(mut host)
+                    }
                 }
                 res
             }
@@ -350,22 +424,29 @@ fn apply_command(host: *mut CampaignHost, env: *CommandEnvelope, s_idx: int) -> 
         StopParty => {
             let res = cw::order_stop_party(&mut host.world, seat)
             if res.ok {
-                set host.ff_consent[s_idx] = false
+                clear_all_ff_consent(mut host)
             }
             res
         }
         LeaveSettlement => {
+            let prev_at = host.world.parties[host.world.player_party].at_settlement
             if other_seat_in_bargain(host, s_idx) {
                 cw::ActionResult(ok = false, code = "teammate_in_bargain", detail = "TEAMMATE_IN_BARGAIN")
             } else {
                 let res = cw::order_leave_settlement(&mut host.world, seat)
                 if res.ok {
-                    clear_negotiating_if_departed(mut host)
+                    clear_negotiating_if_relocated(mut host, prev_at)
                 }
                 res
             }
         }
-        WaitHere => cw::order_wait_here(&mut host.world, seat)
+        WaitHere => {
+            let res = cw::order_wait_here(&mut host.world, seat)
+            if res.ok {
+                unpause_if_allowed(mut host)
+            }
+            res
+        }
     }
 }
 
