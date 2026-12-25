@@ -7,13 +7,11 @@ owner:
 created: 2026-12-24
 success_criteria:
   - A bearer's blows and guards show on each of the bearers' bodies
-  - Each bearer's body carries the standard in the shield hand and his troop's weapon in the other, shows no shield, and no pose puts pole, cloth or weapon through his head or body
+  - Each bearer carries the standard in the shield hand and a one-handed weapon such as a sword in the other, on foot and mounted, never a spear or a lance (the owner, 2026-12-25); he shows no shield, and no pose puts pole, cloth or weapon through his head or body
   - 'The bearers'' bodies change no battle: net:hash stayed main''s when they went in'
   - The owner has seen the bearers strike and guard and accepted them
   - 'The rules know who carries each standard: he guards the front of a man without a shield, a comrade takes the standard up when he falls, and host, clients and a resumed save agree on who it is'
   - The rabble's bearer carries a club and strikes with it, seen coming and stopped as any blow is, and the owner accepts his looks
-awaiting: owner
-awaiting_since: 2026-12-25
 ---
 
 # slice/s-bearers-fight
@@ -46,9 +44,7 @@ From s-banners-avatars (U-CRQIJIOCENWV4TLN): content/render/poses.json has no ri
 
 
 ## Next
-Hold: The owner's sheet drive-calls/2026-12-25b-bearers-club/bearers-club.ask.json: the club's look and strength, and comrades' weapons through the pole.
-
-Built, reviewed and checked on bearer-rules (23410c6, main in it, pushed). After the owner's yes: the records in the harvest, the merge and the close; a change of the club's harm is one number in content/battle/items.json. A slash he blocks is drawn by what U-QNZMIGPZR4AURYXX finds for a guard without a shield.
+Two steps, by one worker, brief gpc21:/scratch/agent1/horse-and-sword/scratch/drive/brief-bearer-swords.md. First main into bearer-rules (six conflicts; the save's format becomes 21, the handshake the next free number), all checks, one look at how the conflicts were settled, and the merge. Then the levies' and the riders' bearers get a sword in place of the spear and the lance, with a review, and pictures for the owner.
 
 ## Evidence
 <!-- Proof against success_criteria: test runs, commits, measurements. -->
@@ -61,6 +57,7 @@ Built, reviewed and checked on bearer-rules (23410c6, main in it, pushed). After
 - Independent review of bccb8a8 (2026-12-25): do not merge yet. High, reproduced on four_tiers at tick 4254: a rabble bearer killed while he winds up a side blow gets his fork back and keeps the blow, and every later save of that battle is refused. Medium: neither save:resume nor net:hash plays a hand-over between different weapons. The rest holds by reading: the host alone picks him, clients and late joiners follow. Not checked: the pole's crossings in a fight, the reason given for the trial without-shield.
 - The fix round (bb707a0, bc24eab, 2026-12-25, by its author, its one look under way): a fallen bearer keeps the entry he died with, on the host, the wire and in the save, and arming a man drops the blow his new weapon lacks, so the save the reviewer found is taken again; both tests fail without it. save:resume also plays four_tiers with a bearer struck down in a side blow, 1.7 s more. net:hash moved nowhere, and four_tiers gives one battle at 1 and 4 threads over 5400 ticks. His own club stays 6.9 cm or more from his pole over 211 ways. Comrades' weapons are through the pole 21.5 % of the time in four_tiers, 21.9 with the pole in main's place, 12.9 at the best of 380 places; the spearmen's bearer 9.0. check, net:hash, save:resume and smoke pass on bc24eab.
 - The one look at the fixes (2026-12-25): merge, the high finding is cured at its root. The reviewer's own run over 6000 ticks of four_tiers: 88 saves over 28 hand-overs, every one restored to the same digest (the first version was refused at tick 4254). Low, left: a dead man's wind-up stays in saves, so content whose weapons' offers were edited can be refused for a corpse, as before the branch. check, net:hash, save:resume and smoke pass on 23410c6.
+- The owner on drive-calls/2026-12-25b-bearers-club (2026-12-25): the club's look is good; it hits as hard as the fork ("we will introduce damage types at some point, in which case it's blunt"); comrades' weapons through the pole stay as they are. On drive-calls/2026-12-25f-rider-parry, asked how far a mounted bearer swings his spear to parry: "the standard bearer shouldn't wield a spear. He should wield a 1h weapon such as a sword".
 
 ## Harvest
 <!-- Candidates found along the way. Finalize promotes or drops every unchecked item:
