@@ -24,11 +24,13 @@ Out: what the rules decide; reach, timing and which guard stops which blow. The 
 - Not a part of M2's plan until the owner says so.
 
 ## Next
-The design and the sketch by a worker (brief gpc21:/scratch/agent1/horse-and-sword/scratch/drive/brief-body-turns-design.md). Then a review of it, and a sheet to the owner.
+The design and the draft of its sheet (shelf drive-calls/2026-12-25m-turning-body) are with a reviewer (brief gpc21:/scratch/agent1/horse-and-sword/scratch/drive/brief-body-turns-review.md). Then the owner: how strong, a small turn in a block with a shield or none, before or after the playtest. If they want it: the seven steps of DESIGN.md, after the slashes' branch is on main.
 
 ## Evidence
 <!-- Proof against success_criteria: test runs, commits, measurements. -->
 - The owner, on the shaft's parry in drive-calls/2026-12-25l-riders-slash (2026-12-25): "no, don't turn, instead orient the guard such that the shaft is properly blocking the incoming attack without the turn", and "attacks should not differ depending on who is attacking who". So a guard covers the blow by how it is held; a turn of the body may only come on top, and none for a shaft's parry.
+- Design and sketch (2026-12-25), sword with shield on c0cc835, not reviewed: gpc21:/scratch/agent1/horse-and-sword/scratch/body-turns/DESIGN.md, clips beside it. The chest turns 34 to 45 degrees wound up and 26 to 30 the other way at the landing, the hips 17 at most, the feet stay; the arms are fitted to it, so fist and tip stay within 2.2 cm of the accepted path in the strike. Half raised, the two blows most alike differ in 21 % of the man's pixels from the foe's camera (today 13). A frame with 2,000 men striking near the eye took 1.17 times as long, at load 49. Riders, spear, bare sword and bearers are designed, not sketched.
+- Independent review of the design (2026-12-25): sound, all three recommendations agreed. High, mended in design and sheet: the stroke does not stay within 2 cm from release; fist and tip start up to 15 cm away at full (7.6 light), are on the path again half way through the slashes, and land within 1.1 cm. Medium, mended: with all kinds of comrade beside him the shield goes 8.2 cm into the man on the left today and at full, its arm 7.8 at full (today 1.1); the thrust and the chop go from 2.2 to 5.7 and 4.4. A frame of the fallen's step comes before the first poses. The two contact figures are to be taken again on the slashes' final guards. Files: gpc21:/scratch/agent1/horse-and-sword/scratch/swords-review/body-turns.md.
 
 ## Harvest
 <!-- Candidates found along the way. Finalize promotes or drops every unchecked item:
