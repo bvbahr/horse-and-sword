@@ -9,8 +9,6 @@ success_criteria:
   - 'Gate A: authored 20x20 km Vale + typed world-agnostic campaign mechanisms pass 0-merchant sanity, 3-condition counterfactual (open/flooded/widened path + unseen vs witnessed covert + bidirectional knowledge gating), vale_alt mod swap with zero code edits, and vale_stress_1k <= 50 ms/day p99 & <= 2 ms/frame on deb15.lan'
   - 'Gate B: isolated co-op campaign host (shared party token, live 1x clock + unanimous-consent fast-forward) and checked binary campaign save pass the 4 silent-break invariants (no double-spend/vanish, idempotent deadline/breach across reconnect, step-size invariant arrival/deadline ties, uninterrupted == saved/resumed digest)'
   - 'Gate C: playable 2D cartographic Vale map on client/ui/ (Facts & Pins Journal, grounded Bargain/Enquiry with unbacked third-party promises, encounter situation derivation + Standoff/Yield/Retreat/resolve + exported battle JSON fixture) passes mise run check, xvfb smoke capture, and is ready for blind first-morning playtest via dert'
-awaiting: owner
-awaiting_since: 2026-12-25
 ---
 
 # slice/s-campaign-world-spike
@@ -40,9 +38,7 @@ Out:
 - Note on Vale society scope: `content/campaign/vale/society.json` models the 248 valley inhabitants via aggregate settlement `population` + 14 named `PersonSpec` actors across 5 households and 2 offices.
 
 ## Next
-Hold: Owner Gate C v2 playtest and PR go-ahead on gpc21:/opt/coding/share/horse-and-sword/campaign-spike/gate-c-v2-playtest.ask.json
-
-Run independent Gemini Carbon High (`agy` / `agent-herder`) Stage 4C & pre-PR branch review, fix any findings and get sign-off, then publish Gate C v2 playtest review sheet on dert and arm background `dert wait`.
+Finish owner feedback pass (+50% legible font done; confirm whether to also tighten [N] World Reference epistemic gating), run Carbon High review, update dert shelf shots & re-hold for Gate C v2 sign-off.
 
 ## Evidence
 - **Stage 4C — Bannerlord-Style Living 2D World Map, Free-Roam Controls, Zero-Prose HUD, Help Pages & World Reference (Gate C v2)**:
