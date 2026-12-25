@@ -235,6 +235,7 @@ pub struct Commander {
     scratch_loaded_plans:    Array[FormationPlan],
     scratch_loaded_assigns:  Array[ai_plan::Assignment],
     scratch_loaded_reserves: Array[bool],
+    scratch_reserve_busy:    Array[bool],
     refused_mask:            Array[bool],
     refused_slots:           Array[int],
     cand_indices:            Array[int],
@@ -273,6 +274,22 @@ pub struct Commander {
     desired_aims:            Array[orders::Aim],
     hold_on_arrive:          Array[bool],
     bypass_deadband:         Array[bool],
+}
+
+// Whether a reserve formation is currently occupied by a non-breakthrough active mission or already committed
+// outside `Assignment.Reserve`, excluding it from `SideAssessment.commandable_ready_reserves`.
+fn reserve_is_busy(plan: *FormationPlan, assign: ai_plan::Assignment) -> bool {
+    let task_busy = if plan.task as Task.{
+        None, ReserveHold, BreakthroughExploit => false
+        HoldLine, AdvanceLine, EngageSector, ReserveReinforce, ScreenFlank, FlankStage, FlankStrike, RefusedHold => true
+    }
+    return task_busy or (plan.committed and (assign != ai_plan::Assignment.Reserve))
+}
+
+fn fill_reserve_busy(commander: *mut Commander, plans: *Array[FormationPlan], assigns: *Array[ai_plan::Assignment]) {
+    for form_idx in 0..plans.len() {
+        set commander.scratch_reserve_busy[form_idx] = reserve_is_busy(&plans[form_idx], assigns[form_idx])
+    }
 }
 
 // Rebuilds `roles` and `line_start` deterministically from `effective_reserve` and immutable formation `member_count`.
@@ -508,6 +525,7 @@ pub fn Commander.make(allocator: *mut mem::Allocator, battle: *content::Content,
         scratch_loaded_plans    = Array[FormationPlan].with_len(mut allocator, form_count),
         scratch_loaded_assigns  = Array[ai_plan::Assignment].with_len(mut allocator, form_count),
         scratch_loaded_reserves = Array[bool].with_len(mut allocator, form_count),
+        scratch_reserve_busy    = Array[bool].with_len(mut allocator, form_count),
         refused_mask            = Array[bool].with_len(mut allocator, form_count),
         refused_slots           = Array[int].with_len(mut allocator, form_count),
         cand_indices            = Array[int].with_len(mut allocator, form_count),
@@ -2723,6 +2741,8 @@ fn decide_side(commander: *mut Commander, w: *world::World, side_idx: int, perso
     }
 
     if counts.enemy_standing == 0 {
+        let _ = project_into_frame(mut commander, w, side_idx, commander.side_fwd_x[side_idx], commander.side_fwd_y[side_idx])
+        fill_reserve_busy(mut commander, &commander.plans, &commander.assignments)
         let assess = ai_assess::SideAssessment.build(
             w,
             side_idx,
@@ -2734,13 +2754,28 @@ fn decide_side(commander: *mut Commander, w: *world::World, side_idx: int, perso
             &commander.snap_power,
             &commander.body_nearest_enemy,
             &commander.body_nearest_clear,
+            &commander.anchor_across,
+            &commander.scratch_reserve_busy,
+            commander.side_plans[side_idx].echelon_form,
+            exec.support_max_dist_m,
+            &commander.ai_config.assessment,
             0,
             0,
             0,
-            -1,
+            0,
         )
         let mut side_plan = commander.side_plans[side_idx]
-        let term_update = ai_plan::update_side_plan(&mut side_plan, &commander.ai_config, persona, &assess, commander.enemy_line_start[side_idx], acquired_unlocks_env = false, tick = w.tick)
+        let term_update = ai_plan::update_side_plan(
+            &mut side_plan,
+            &commander.ai_config,
+            persona,
+            &assess,
+            commander.enemy_line_start[side_idx],
+            acquired_unlocks_env = false,
+            scenario_seed        = commander.scenario_seed,
+            side_idx             = side_idx,
+            tick                 = w.tick,
+        )
         set commander.side_plans[side_idx] = side_plan
         if term_update.reviewed {
             record_reviewed_owned(mut commander, w, side_idx)
@@ -2789,6 +2824,7 @@ fn decide_side(commander: *mut Commander, w: *world::World, side_idx: int, perso
     compute_side_local_ratios(mut commander, w, side_idx, &exec)
 
     // --- Layer 4: Army operational assessment, plan update, and `PlanIntent` resolution ---
+    fill_reserve_busy(mut commander, &commander.plans, &commander.assignments)
     let mut assess = ai_assess::SideAssessment.build(
         w,
         side_idx,
@@ -2800,10 +2836,15 @@ fn decide_side(commander: *mut Commander, w: *world::World, side_idx: int, perso
         &commander.snap_power,
         &commander.body_nearest_enemy,
         &commander.body_nearest_clear,
+        &commander.anchor_across,
+        &commander.scratch_reserve_busy,
+        commander.side_plans[side_idx].echelon_form,
+        exec.support_max_dist_m,
+        &commander.ai_config.assessment,
         0,
         0,
         0,
-        -1,
+        0,
     )
     let need_review = ai_plan::review_due(&commander.side_plans[side_idx], persona, exec.decide_ticks, w.tick)
     let env_spec    = &commander.ai_config.plans[int(content::PlanKind.Envelopment)]
@@ -2817,12 +2858,12 @@ fn decide_side(commander: *mut Commander, w: *world::World, side_idx: int, perso
             (cur_side_plan.phase != env_plan.phase)
         let foe_left  = outer_enemy_on_wing(commander, w, side_idx, -1)
         let foe_right = outer_enemy_on_wing(commander, w, side_idx, 1)
-        let mut left_cnt    = 0
-        let mut right_cnt   = 0
-        let mut any_cnt     = 0
-        let mut old_any_cnt = 0
-        let mut pref_wing   = -1
-        let mut has_pref    = false
+        let mut left_cnt             = 0
+        let mut right_cnt            = 0
+        let mut any_cnt              = 0
+        let mut old_any_cnt          = 0
+        let mut flex_across_sum: f32 = 0.0
+        let mut flex_count           = 0
         for form_idx in 0..form_count {
             let form = &w.formations[form_idx]
             if form.side != side_idx or not is_commandable(commander, w, form_idx) {
@@ -2996,11 +3037,19 @@ fn decide_side(commander: *mut Commander, w: *world::World, side_idx: int, perso
                 if plan_ref.reviewed_owned {
                     set old_any_cnt += 1
                 }
-                if left_ok and right_ok and not has_pref {
-                    set pref_wing = if commander.anchor_across[form_idx] <= 0.0 then -1 else 1
-                    set has_pref  = true
+                if left_ok and right_ok {
+                    set flex_across_sum += commander.anchor_across[form_idx]
+                    set flex_count      += 1
                 }
             }
+        }
+        // Preserve exact `0` symmetry on `pref_wing` when dual-corridor flexible mobile formations are centered.
+        let pref_wing = if (flex_count == 0) or (abs(flex_across_sum) <= 0.5) {
+            0
+        } else if flex_across_sum > 0.0 {
+            1
+        } else {
+            -1
         }
         // True iff the side is already active and newly acquired mobile formations (`not reviewed_owned`) themselves
         // caused `Envelopment` corridor feasibility to flip from 0 viable wings (`old_any_cnt == 0`) to >= 1.
@@ -3009,12 +3058,22 @@ fn decide_side(commander: *mut Commander, w: *world::World, side_idx: int, perso
         struct(left = left_cnt, right = right_cnt, any = any_cnt, pref_wing = pref_wing, acquired_unlocks_env = acquired_unlocks_env, env_intent = proj_env_intent)
     } else {
         let no_env_intent: ?ai_plan::PlanIntent = none
-        struct(left = 0, right = 0, any = 0, pref_wing = -1, acquired_unlocks_env = false, env_intent = no_env_intent)
+        struct(left = 0, right = 0, any = 0, pref_wing = 0, acquired_unlocks_env = false, env_intent = no_env_intent)
     }
-    mut assess.set_corridors(corridors.left, corridors.right, corridors.any, corridors.pref_wing)
+    mut assess.set_corridors(corridors.left, corridors.right, corridors.any, corridors.pref_wing, &commander.ai_config.assessment)
     let plan_update = {
         let mut side_plan = commander.side_plans[side_idx]
-        let updated = ai_plan::update_side_plan(&mut side_plan, &commander.ai_config, persona, &assess, commander.enemy_line_start[side_idx], corridors.acquired_unlocks_env, w.tick)
+        let updated = ai_plan::update_side_plan(
+            &mut side_plan,
+            &commander.ai_config,
+            persona,
+            &assess,
+            commander.enemy_line_start[side_idx],
+            corridors.acquired_unlocks_env,
+            commander.scenario_seed,
+            side_idx,
+            w.tick,
+        )
         set commander.side_plans[side_idx] = side_plan
         updated
     }
@@ -5225,6 +5284,7 @@ pub fn get(commander: *mut Commander, source: *mut bytes::Source, w: *world::Wor
                     }
                 }
                 let _ = project_into_frame(mut commander, w, side_idx, commander.side_fwd_x[side_idx], commander.side_fwd_y[side_idx])
+                fill_reserve_busy(mut commander, &commander.scratch_loaded_plans, &commander.scratch_loaded_assigns)
                 let assess = ai_assess::SideAssessment.build(
                     w,
                     side_idx,
@@ -5236,10 +5296,15 @@ pub fn get(commander: *mut Commander, source: *mut bytes::Source, w: *world::Wor
                     &commander.snap_power,
                     &commander.body_nearest_enemy,
                     &commander.body_nearest_clear,
+                    &commander.anchor_across,
+                    &commander.scratch_reserve_busy,
+                    commander.side_plans[side_idx].echelon_form,
+                    commander.ai_config.execution.support_max_dist_m,
+                    &commander.ai_config.assessment,
                     0,
                     0,
                     0,
-                    -1,
+                    0,
                 )
                 set commander.scratch_side_intents[side_idx] = some(ai_plan::PlanIntent.resolve(&commander.side_plans[side_idx], &commander.ai_config, &persona, &assess, commander.line_start[side_idx]))
             } else {
