@@ -13,8 +13,6 @@ success_criteria:
   - A slash that is stopped is drawn stopping at the guard, and one struck in the ranks does not pass through the comrade beside
   - check, net:hash (renewed), save:resume and smoke pass on the merged result, and the tick stays within its budget at 5,000 soldiers
   - 'Feel (owner): in the playtest they can read and stop blows from all four ways, or say what to change'
-awaiting: owner
-awaiting_since: 2026-12-24
 ---
 
 # slice/s-four-aims
@@ -37,10 +35,6 @@ Out: a side blow for the spear (the owner: no); a slash that hits two foes; blow
 - From behind, the player's own figure hides a foe's low blow (B-5QZSLGYWTIX552OL).
 
 ## Next
-Hold: The owner says whether a blocked slash from the right is to be mended, right-cut on drive-calls/2026-12-24a-rabble-guards-frame
-
-The last look found nothing that lost and was left: every value of the melee, the poses and the practice list is still read by the code. The words for a blow past a narrow guard stay as they are, the lead's call. Left is the fifth criterion for a guard without a shield: a slash from the right is drawn stopping in only about 4 of 10 places (B-CFZICFEV4EO5XP6M). The owner is asked as right-cut on drive-calls/2026-12-24a-rabble-guards-frame; with a fix it closes after that work, otherwise at once. Whether the crush must become cheaper still is for the limit of D-BL4EQ7G7ZG3F3M3I to say, once U-7AEHCJFH7PQATUOG can measure it.
-
 ## Evidence
 <!-- Proof against success_criteria: test runs, commits, measurements. -->
 - The design on paper: DESIGN.md (2026-12-22). An independent review found 18 points, 2 of them high, and its second look found them settled and named five more, one medium; those are worked in, in its words, and it has not looked again. The review stands beside the sheet. No game code has changed.
@@ -85,6 +79,7 @@ The last look found nothing that lost and was left: every value of the melee, th
 - Merged as 3121780 (2026-12-24) and looked at again by both reviewers, who say push. With the new bodies of the four tiers: the worst standing one stays 0.40 m inside its reach, and in 5,957 camera checks over seven runs no block is left out that shows or changed that is kept. The joined stop search gives the same stop as before in 3,750 of 3,750 lines at two-handed shafts and bare swords and 2,250 of 2,250 at shields; a stop kept from an earlier frame and blows of spear and lance are not in that. check, net:hash and save:resume pass. Logs: gpc21:/scratch/agent1/horse-and-sword/scratch/rabble-review/logs and frame-cost-review/evidence/logs/main-3121780-*.
 - Smoke on 3121780 (2026-12-24): passed whole in the third run, at a load of about 60; the first two ended with HostSilent and SoldierNeverTaken, the known faults of a loaded host (B-QSCQIX5LHZMABM4G, B-PCDNZZMLTQOVWUWB).
 - The crush holds the limits of D-BL4EQ7G7ZG3F3M3I on the gate of two hosts (client bd4dd7e, 2026-12-24): 11.49 / 16.77 ms against 16.67 / 33.3, so nothing asks for a cheaper one now.
+- The owner on drive-calls/2026-12-24a-rabble-guards-frame (right-cut, 2026-12-25): fix it now. They were told that the slash from the right or the left guard must look different for it, and that they see pictures before it goes in.
 
 ## Harvest
 <!-- Candidates found along the way. Finalize promotes or drops every unchecked item:

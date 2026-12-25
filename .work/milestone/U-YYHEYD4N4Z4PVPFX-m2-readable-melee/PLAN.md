@@ -21,7 +21,7 @@ The owner set M2's scope on drive-calls/2026-12-20h-after-m1: the art, the camer
 | 5i | s-bearers-fight | a standard bearer is seen striking and guarding, the standard in his shield hand and a weapon in the other (B-NX6T3CDVX47DO4ZX); from the same answers | 5g | C |
 | 5j | s-own-arms | first person shows the player's own arms, weapon and shield, posed as for everyone (B-WCFVO3F2RVRYJ6GW); from the owner's answers of 2026-12-21 (drive-calls/2026-12-21a-chop-thrust), and before the playtest, where a player may fight in first person | 5e | C |
 | 6 | s-m2-gates | M0's and M1's gates on the new renderer, melee, gore, kit, elbows and gear; 100 retainers still worth about 180 levies | 3, 5, 5b to 5j | C |
-| 7 | s-playtest-2 | the owner's LAN playtest: reading and stopping blows, and whether a big battle's length is right (about 155 s from the first fallen, where the owner was told a minute); each player fits the look and the flick to their mouse on the options screen first, and all play one build (D-GRVDG3CFSUYPW372) | 6 | last |
+| 7 | s-playtest-2 | the owner's LAN playtest: reading and stopping blows, and whether a big battle's length is right (129 s from the first fallen on 2026-12-24 by `mise run bench:trials pace-coop`, where the owner was told a minute); each player fits the look and the flick to their mouse on the options screen first, and all play one build (D-GRVDG3CFSUYPW372) | 6 | last |
 
 ## Verification
 Criterion 1 by slices 1 and 6; 2 by 3; 3 by 2; 4 by 4, 5 and 5e; 5 by 6; 6 by 7.
