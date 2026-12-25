@@ -10,8 +10,8 @@ Rust would have saved a UDP shim, part of the strict content reader and maybe th
 
 What would change it, each with its trigger:
 
-- **The silent statement split.** A line that starts with `-` or `&` (operators that are also prefix operators) silently starts a new statement in 0.1.2, even under `--deny-warnings`; other leading operators are compile errors (L-QOMVWHCSGFUU5BKG). None is in our code. The risk is closed once `mise run check` rejects such lines; it would change the verdict if one ships a wrong result before then.
-- **Upstream stalls.** pomar is six days past 0.1.0 and still 0.x (L-SYBFOU4YDMT7VOOW). Trigger: no fix or reply within four weeks of the first upstream report, once the owner files one (filing waits on the owner), or a release that breaks the gates with no way back but the old pin.
+- **The silent statement split.** A line that starts with `-` or `&` (operators that are also prefix operators) silently starts a new statement in 0.1.2, even under `--deny-warnings`; other leading operators are compile errors (L-QOMVWHCSGFUU5BKG). None is in our code. Closed since: `mise run check` refuses such lines, and from 0.1.3 the compiler refuses all but one kind of them.
+- **Upstream stalls.** pomar is six days past 0.1.0 and still 0.x (L-SYBFOU4YDMT7VOOW). Trigger: no fix or reply within four weeks of the first upstream report, or a release that breaks the gates with no way back but the old pin. The first report, of the split above, was answered by a release in six days.
 - **A need no C shim can meet.** Every gap so far closed with pomar or one C file. CEL had no implementation with a C ABI, only C++, Go, Rust and TypeScript ones (L-T6SFZE6KIAQNHZAJ); we wrote ours. Trigger: a dependency the game needs that has no C ABI and would take more than the CEL evaluator's ~1,100 lines, or about two weeks, to write.
 
 ## The gates
