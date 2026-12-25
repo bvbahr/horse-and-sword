@@ -114,11 +114,11 @@ Every `BrainProfile` is range- and cross-field-validated at load time (converted
   - **Crucial `bench/trials` compatibility**: `SpearLine` and `SwordShield` do **NOT** fail load if a kit lacks a shield (`bench/trials/plan.pmr:238-291` dynamically strips `round_shield` to measure `without-shield`); instead, `proactive_requires_shield = true` disables shield-wall ready guards automatically on shieldless kits at runtime!
 - Shipped bindings: `rabble -> rabble_mob`, `spearman -> levy_spear`, `swordsman -> retainer_sword`, `household_guard -> guard_duelist`, `swordsman_bare -> bare_duelist`, `horseman -> shock_cavalry`.
 
-#### C. `content/battle/melee.json` Single Source of Truth (Owner Call #5)
+#### C. `content/battle/melee.json` Single Source of Truth (Owner Call #5 — Confirmed: `brains-only`)
 - Remove the 5 AI-only judgment keys (`read_chance`, `read_change_chance`, `see_chance`, `guard_hold_ms`, `guard_commit_ms`) from `melee.json` (none are read by clients; `content/net/scenarios/melee.json`'s separate bot `guard_hold_ms` is untouched).
 - Bound `change_grace_ms` in `melee::Rules.read` to `[0, HOLD_MOST_MS]` (with cross-file validation `brain.guard_hold_ms >= melee.change_grace_ms` when loading `brains.json`).
 - Add `mounted_swing_drive_share` (`[0.0, 1.0]`, default `1.0`) — shared identically by player riders and AI horsemen.
-- (Only if Owner Call #2 selects kinetic damage): add forward-speed-gated kinetic charge parameters to `melee.json`.
+- No kinetic speed-based charge damage multiplier in this slice (Owner Call #2 confirmed: `movement-first`).
 
 #### D. `world::retune` Safety
 - `brains.json` is restart-only (`applies_live("brains") == false`), matching `companies.json` and `melee.json`.
@@ -347,29 +347,12 @@ Active ONLY for mounted AI soldiers with `BrainStyle.ShockCavalry` when Formatio
 - **Performance & bandwidth gates (`content/bench/benches.json`)**: `battle-crush-1t`, `battle-crush-4t`, and `battle-coop-paced-1t` all gate **p99 ≤ 8.0 ms**; proactive guards and feints also increase combat state changes in snapshots. Mitigation: measure exact `p99_ms`, snapshot bandwidth, and melee latency on quiet `deb15.lan`.
 - **Cavalry wrap/Engaged interaction under strict Formation leash**: Under strict `eff_leash`, `cavalry_wing`'s `6.0 m` `leash_engage_m` (when `wrap_active` drops) bounds how wide riders wheel. Mitigation: stress-test all-riders-break-off-together in unit tests and `tactical_flank`/`coop` before considering any Layer 2 leash widening.
 
-### Owner Design Calls (Decisions Needed Before `phase: execute`)
+### Owner Design Calls (Confirmed 2026-12-25 via `soldier-brains-design.ask.json`)
 
-1. **Tier judgment dice now vs waiting for `slice/actor-skills`?**
-   - **(a) Recommended — Constrained hybrid**: Differentiate fighting style & tactical discipline across roles immediately (proactive shield readiness, riposte window, weapon aim weights, anti-cavalry spear priority, bare-vs-shield stance, cavalry charge cycle, and modest role guard-hold/feint discipline), while avoiding a broad troop-wide `read_chance`/`see_chance` accuracy ladder that duplicates `slice/actor-skills` Model C (and routing all judgment through `SkillMod` applied once).
-   - **(b) Strict judgment-dice freeze**: Keep `read_chance = 0.35`, `read_change_chance = 0.60`, `see_chance = 0.35`, `guard_hold_ms = 1200` identical on every troop until `slice/actor-skills` ships; differentiate only role/weapon/tactic behaviors now.
-   - **(c) Full tier judgment ladder now**: Differentiate `read_chance`, `see_chance`, `guard_hold_ms`, and `feint_chance` broadly across `rabble -> spearman -> swordsman -> household_guard` immediately (re-measuring `bench:trials`).
-
-2. **Mounted kinetic charge damage bonus?**
-   - **(a) Recommended — Movement & charge-pass-wheel cycle only first**: Ship `mounted_swing_drive_share = 1.0` + 2D cavalry charge-pass-wheel without speed-based damage scaling, establishing readable effective cavalry passes before layering a separate damage multiplier.
-   - **(b) Add forward-speed lance charge damage bonus now**: Physics-only bonus requiring rider forward speed above threshold (charge-capable weapons only, applied equally to player riders and AI horsemen across `sim::resolve`, `judge_blows`, and `judge_strikes`).
-
-3. **On-foot AI turn-rate cap (`foot_turn_deg_s`)?**
-   - **(a) Recommended — Enable smooth bounded foot turning** (zero-trig precomputed step; e.g., `360–450 deg/s` free, `~0.7x` while guarding/cocked) as an AI reaction constraint giving flankers a real measured ~0.45–0.50 s vulnerability window before a defender's 120° shield cone swings around.
-   - **(b) Keep instant 1-tick foot facing snap** (`foot_turn_deg_s = 0.0` in shipped brains).
-
-4. **AI cocking & feinting scope?**
-   - **(a) Recommended — Full shared-rule AI cocking & feinting** (with exact `D-BO75YJHZJRGPGLYU` one-throw parity via persisted `drawn_foe`/`drawn_guard`, mutual exclusion in `watches`, and clean client cancellation transitions) on skilled duelists (`retainer_sword`, `guard_duelist`, `bare_duelist`).
-   - **(b) Defer AI feinting to a follow-up slice** and ship the remaining Layer 1 behaviors first.
-
-5. **Single source of truth for AI judgment keys (`melee.json` vs `brains.json`)?**
-   - **(a) Recommended — Move the 5 AI-only judgment keys (`read_chance`, `read_change_chance`, `see_chance`, `guard_hold_ms`, `guard_commit_ms`) out of `melee.json` into `brains.json`** so `melee.json` holds purely shared physical/directional rules.
-   - **(b) Keep fallback defaults in `melee.json`** and allow `brains.json` overrides.
-
-6. **Cavalry charge freedom vs Formation discipline?** *(surfaced by Astra review)*
-   - **(a) Recommended — Strict Formation envelope**: Riders charge, pass, and wheel strictly inside Layer 2's active Formation leash (`eff_leash`) and only during `Posture.Advance` / `Posture.Engaged` / `Brawl`, obeying `Hold` and `March` strictly. Only revisit Layer 2 leash if evidence shows `cavalry_wing`'s `6.0 m` engage leash is too tight.
-   - **(b) Formation-authorized pass envelope**: Add an explicit `leash_charge_pass_m` allowance in `companies.json` (`cavalry_wing`) granting wider pass/wheel room during `Advance`/`Engaged`.
+All 6 owner design calls are locked in on the recommended `(a)` options:
+1. **`tier-judgment` = `constrained-hybrid`**: Differentiate fighting style & tactical discipline across roles immediately (proactive shield readiness, riposte window, weapon aim weights, anti-cavalry spear priority, bare-vs-shield stance, cavalry charge cycle, and modest role guard-hold/feint discipline), keeping a tight `read_chance`/`see_chance` baseline so we do not duplicate `slice/actor-skills` Model C, with all judgment routed through `brain::SkillMod`.
+2. **`kinetic-charge-damage` = `movement-first`**: Ship `mounted_swing_drive_share = 1.0` + 2D cavalry charge-pass-wheel without speed-based damage scaling in this slice.
+3. **`foot-turn-rate` = `bounded-foot-turn`**: Enable zero-trig bounded foot turning (`foot_turn_deg_s` ~360–450 deg/s free, `guard_turn_scale` ~0.7x) as an AI reaction constraint.
+4. **`ai-feinting` = `full-shared-feints`**: Ship full shared-rule AI cocking & feinting (exact `D-BO75YJHZJRGPGLYU` one-throw parity via persisted `drawn_foe`/`drawn_guard`, mutual exclusion in `watches`, clean client cancellation transitions) on skilled duelists.
+5. **`judgment-source-of-truth` = `brains-only`**: Move the 5 AI-only judgment keys (`read_chance`, `read_change_chance`, `see_chance`, `guard_hold_ms`, `guard_commit_ms`) cleanly out of `melee.json` into `brains.json`.
+6. **`cavalry-leash-discipline` = `strict-formation-envelope`**: Riders charge, pass, and wheel strictly inside Layer 2's active Formation leash (`eff_leash`) during `Posture.Advance` / `Posture.Engaged` / `Brawl`, obeying `Hold` and `March` strictly, without touching `companies.json`.

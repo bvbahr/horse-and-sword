@@ -1,5 +1,5 @@
 ---
-phase: initialize
+phase: execute
 parent: U-JM45EQVSSFFE54JJ
 owner:
   - BR
@@ -25,7 +25,7 @@ In:
 - Per-brain tactical judgment (`read_chance`, `read_change_chance`, `see_chance`, `guard_hold_ms`, `guard_commit_ms`), weapon-aware weighted strike selection, proactive ready-guard policy, and post-block riposte initiative — all routed through a neutral `brain::SkillMod` integration hook for `slice/actor-skills`.
 - AI cocking & feinting using the exact player `w.cocked` + `stance_share` + `max(wind_up - held, release)` + release-cooldown + `reads_change` pipeline, visible on clients with zero snapshot wire changes (plus `state.cocked` in AI `lock_combat`).
 - Race-free threat-aware target selection (active attacker, front-arc, and spear anti-cavalry priority) and bounded on-foot turn rate (`foot_turn_deg_s` with optional stance-turn scaling).
-- Mounted `ShockCavalry` charge-pass-breakoff-wheel cycle plus shared player/AI `mounted_swing_drive_share` wind-up parity (host `sim.pmr`, `fight.pmr` moving-release projection, `client/served.pmr`, `client/avatar.pmr`) and optional physics-only closing-speed charge damage bonus (owner call).
+- Mounted `ShockCavalry` charge-pass-breakoff-wheel cycle (strictly inside Layer 2 Formation `eff_leash` envelope) plus shared player/AI `mounted_swing_drive_share` wind-up parity (host `sim.pmr`, `fight.pmr` moving-release projection, `client/served.pmr`, `client/avatar.pmr`). No speed-based charge damage multiplier in this slice (movement-first per owner call).
 - Compact persisted per-agent brain state (Save v20), fail-closed validation, deterministic `1t == 4t` tests, `deb15.lan` 5k perf gates, `bench:trials` report, and dert visual evidence.
 
 Out:
@@ -61,10 +61,18 @@ The owner (drive-calls/2026-12-21a-chop-thrust, on soldiers' guards): "look into
 - 2026-12-24/25, the owner queued Layer 1 right after fluid formations, asking for differentiation across veterancy seam, unit type (melee inf, melee cav, future skirmisher/archer seam), troop tier (professional vs levy), and weapon/attack type, plus player-AI constraint parity and a mounted cavalry charge cycle.
 
 ## Next
-Wait for BR's answers on the 6 Owner Design Calls (dert review sheet `soldier-brains/soldier-brains-design.ask.json` and chat summary), apply decisions to `DESIGN.md`/`PLAN.md`, and advance to `phase: execute`.
+Execute Steps 1–7 of `PLAN.md`:
+1. `core/battle/brain.pmr`, `content/battle/brains.json`, `units.json` bindings, and pure `melee.pmr` helpers.
+2. World state, `world::digest`, Save v20 (`content_changed`), and single-source judgment migration out of `melee.json`.
+3. Proactive ready guard, post-block riposte, threat-aware targeting, and zero-trig bounded foot turning.
+4. Shared-rule AI cocking & feinting + client cancellation hygiene.
+5. Mounted wind-up drive parity (`mounted_swing_drive_share`), rewind landing projection, and 2D `ShockCavalry` charge-pass-breakoff-wheel cycle.
+6. Determinism (`1t == 4t`, Save v20), quiet-host `deb15.lan` perf/bandwidth/latency gates, `bench:trials` table, and dert visual evidence.
+7. Astra 6.3 (`high`) code review and PR.
 
 ## Evidence
 - Design & plan drafted and revised after read-only Astra 6.3 (`high`) review (`design-review-astra.md` archived on the dert shelf): all 6 Critical, 9 High, and Medium findings addressed.
+- Owner answered all 6 design calls on `soldier-brains/soldier-brains-design.ask.json` (all 6 `(a)` recommended options confirmed: `constrained-hybrid`, `movement-first`, `bounded-foot-turn`, `full-shared-feints`, `brains-only`, `strict-formation-envelope`); sheet marked `applied`.
 - `dp check` and `reuse lint` green.
 
 ## Harvest

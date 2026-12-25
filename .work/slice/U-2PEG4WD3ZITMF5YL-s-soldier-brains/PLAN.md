@@ -7,7 +7,7 @@
 - [x] **Step 0 — Design Draft, Astra 6.3 (`high`) Review & Revisions (`phase: initialize`)**:
   - Drafted `STATE.md`, `DESIGN.md`, `PLAN.md`.
   - Ran read-only Astra 6.3 (`high`) review, archived permanently on the dert shelf (`soldier-brains/design-review-astra.md`), and incorporated all C1–C6, H1–H9, and Medium findings.
-  - Publish dert owner review sheet (`soldier-brains/soldier-brains-design.ask.json`), commit `initialize` docs, and await BR's answers on the 6 Owner Design Calls before advancing to `phase: execute`.
+  - Published dert owner review sheet (`soldier-brains/soldier-brains-design.ask.json`), committed `initialize` docs, received BR's confirmation on all 6 recommended `(a)` options, marked sheet `applied`, and entered `phase: execute`.
 
 - [ ] **Step 1 — `core/battle/brain.pmr`, `brains.json`, `units.json` Binding & Pure `melee.pmr` Helpers** *(green commit)*:
   - Create `core/battle/brain.pmr` (zero `world` dependency): `BrainStyle`, `ChargeSpec`, `BrainProfile`, `SkillMod`, `NEUTRAL_SKILL`, pure effective-chance/timing resolvers, fail-closed JSON parser & cross-field validation (including tick-width bounds, zero-cadence check, `ShockCavalry` mount check, and `without-shield` compatibility).
@@ -29,7 +29,7 @@
   - Apply zero-trig `melee::turn_toward` using precomputed `foot_turn_cos/sin` (free & guarded) on unmounted AI facing updates.
   - Add unit tests in `core/battle/brain_test.pmr` and `core/net/room_test.pmr` proving ready-guard timing/commitment/`stance_share`, AI-vs-AI and player-vs-AI ripostes, spear anti-cavalry & threat-attacker scoring, and measured flanking vulnerability window.
 
-- [ ] **Step 4 — AI Cocking & Feinting (Exact One-Throw Parity + Client Hygiene)** *(green commit, if Owner Call #4 = (a))*:
+- [ ] **Step 4 — AI Cocking & Feinting (Exact One-Throw Parity + Client Hygiene)** *(green commit — confirmed `full-shared-feints`)*:
   - Update `watches` to reject `w.cocked[victim] > 0` (mutual exclusion across AI and player-originated `fight::hear`).
   - Implement AI cock entry (clearing `stopped`/`victim`), hold countdown, cancellation cleanup, and release (`max(wind_up - held, release)`, release-time cooldown, `swing_from_cock`/`swing_changed`) in `sim::seek`.
   - Implement `threat_expired` release preservation (`not w.swing_from_cock[cur_attacker]`) and exact `D-BO75YJHZJRGPGLYU` one-throw resolution in `resolve::read_wind_ups` (`drawn_foe`/`drawn_guard` covering unchanged, switched, unread, cancelled, and superseded cocks).
