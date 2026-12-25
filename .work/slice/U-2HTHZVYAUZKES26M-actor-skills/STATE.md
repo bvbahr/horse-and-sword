@@ -47,7 +47,7 @@ The owner, on the strafe sheet (2026-12-20), keeping one wind-up for all for now
 ## Next
 Hold: BR: playtest the cadence bouts and record feel verdict on society/skills-cadence-bout.ask.json
 
-Awaiting BR's playtest and feel verdict via `society/skills-cadence-bout.ask.json` (playtest guide: `society/skills-cadence-bout.md`).
+Awaiting BR's playtest and feel verdict via `society/skills-cadence-bout.ask.json` (playtest guide: `society/skills-cadence-bout.md`). An observer-only M vs N fight fixture (`mise run run:observe`) is now ready on `actor-skills` for watching 1v1, 2v1/1v2, 2v2, skills, equipment, brains, and ephemeral `--cadence wide` A/B curves without changing shipped `content/battle/skills.json`.
 
 ## Evidence
 <!-- Proof against success_criteria: test runs, commits, measurements. -->
@@ -70,7 +70,12 @@ Awaiting BR's playtest and feel verdict via `society/skills-cadence-bout.ask.jso
   - Wire (`bench:net` snapshot 8p 40s / 5p 10s, `bench:melee` 5 seeds): exact 0-byte delta (`0.443` / `0.330 Mbit/s`, `15,740` / `1,830` datagrams identical; zero per-tick skill broadcast; melee host tick p50 4.4 -> 4.5 ms, p99 5.7 -> 5.7 ms, 0 late verdicts).
   - Memory: +8 B/agent hot state (40 KB at 5k); `crush` 1t Max RSS `11,456 KB` -> `11,544 KB` (+88 KB neutral; `21,436 KB` for 5,000 unique JSON fixture people).
   - Save v23 (5,040 `coop` tick 2415): `3,583,672 B` -> `3,583,680 B` (+8 B neutral; save 29.8 -> 32.1 ms, read 7.4 -> 7.3 ms); 5,040 all-skilled unique IDs `3,674,412 B` (+90,740 B / +2.53%; save 32.3 ms, read 50.1 ms).
-- BR's feel verdict (kept separate from measured results): **Pending** — playtest guide and feel-verdict sheet published on shelf (`society/skills-cadence-bout.md`, `society/skills-cadence-bout.ask.json`).
+- Observer-only M vs N fixture (requested by BR for comparing 1v1, 2v1/1v2, 2v2, skills, equipment, brains, and cadence A/B):
+  - Optional per-group `"brain"` override in `core/battle` (`core/battle/content.pmr`, `core/battle/world.pmr`, `core/save/battle.pmr`) with fail-closed validation (valid brain ID, mounted iff `shock_cavalry`, charge pass offset) and Save v23 round-trip tests; neutral combat digests bit-identical.
+  - 0-player observer mode in `client` (`client/observer.pmr`, `--observe` flag, optional `"seat"`/`"script"` in `client/scenario.pmr`, free-fly camera + `P`/`-`/`=`/`R`/`N`/`T` controls, per-actor Model C & combat readout in `client/skill_readout.pmr`, and `client/observer_test.pmr`).
+  - Headless `--trials N` multi-seed summary in `bench/battle/main.pmr` (re-seeding both `scenario.seed` and `melee.seed`), shipped presets `observe_{1v1,2v1,2v2}`, and flexible ephemeral overlay runner (`dev/observe_bout.py`, `mise run run:observe`) supporting arbitrary `--west`/`--east` units, pinned sets, custom `items=...` loadouts, inline/preset skills, `@brain`, `--config`/`--dump-config`, and ephemeral `--cadence current|wide` / `--slow-at-zero` / `--min-mult` / `--half-gain`.
+  - Verified across `mise run check` (`core` 259/259, `client` 171/171, `dev` 3/3, `bench/trials` 2/2, `bench/runner` 3/3, `pomar check --deny-warnings`, `pomar fmt --check`, `check-line-starts.sh`, `reuse lint`, `shellcheck`, `dp check`), `mise run check:traps` (259/259), `mise run net:hash` (1t == 4t, bit-identical to `main` `de91f50`), `mise run save:resume` (300/300 post-resume ticks bit-identical), headless 3D `xvfb-run` observer bouts (`1v1`, `2v2`, custom `items=... --cadence wide`), and `--trials 20` comparisons (`1v1` baseline 20-0 vet avg 35.5 HP vs `--cadence wide` 20-0 vet avg 62.1 HP; `1v2` baseline 0-20 avg 2.00 novices vs `--cadence wide` 0-20 avg 1.80 novices; `2v2` baseline 15-5; `brains` 5-5; `equipment` 10-0; `transfer` 0-20; `over100` 16-4).
+- BR's feel verdict (kept separate from measured results): **Pending** — playtest & observer guide and feel-verdict sheet published on shelf (`society/skills-cadence-bout.md`, `society/skills-cadence-bout.ask.json`); shipped `content/battle/skills.json` remains at baseline pending BR's confirmation.
 
 ## Harvest
 <!-- Candidates found along the way. Finalize promotes or drops every unchecked item:
