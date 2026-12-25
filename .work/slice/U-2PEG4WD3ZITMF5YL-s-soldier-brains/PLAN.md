@@ -9,7 +9,7 @@
   - Ran read-only Astra 6.3 (`high`) review, archived permanently on the dert shelf (`soldier-brains/design-review-astra.md`), and incorporated all C1–C6, H1–H9, and Medium findings.
   - Published dert owner review sheet (`soldier-brains/soldier-brains-design.ask.json`), committed `initialize` docs, received BR's confirmation on all 6 recommended `(a)` options, marked sheet `applied`, and entered `phase: execute`.
 
-- [ ] **Step 1 — `core/battle/brain.pmr`, `brains.json`, `units.json` Binding & Pure `melee.pmr` Helpers** *(green commit)*:
+- [x] **Step 1 — `core/battle/brain.pmr`, `brains.json`, `units.json` Binding & Pure `melee.pmr` Helpers** *(green commit)*:
   - Create `core/battle/brain.pmr` (zero `world` dependency): `BrainStyle`, `ChargeSpec`, `BrainProfile`, `SkillMod`, `NEUTRAL_SKILL`, pure effective-chance/timing resolvers, fail-closed JSON parser & cross-field validation (including tick-width bounds, zero-cadence check, `ShockCavalry` mount check, and `without-shield` compatibility).
   - Add `mounted_swing_drive_share`, `melee::pick_weighted`, zero-trig `melee::turn_toward`, and explicit-chance `reads_with` / `reads_change_with` helpers to `core/battle/melee.pmr` (keeping legacy `melee.json` fields temporarily until Step 2 migrates callers atomically).
   - Wire `brains.json` loading/hashing into `core/battle/content.pmr`, add `"brain"` to `Troop` and `content/battle/units.json`, update `world::retune` to reject troop brain rebinds and keep `brains` restart-only (`dev/battle/reload_test.pmr`).
