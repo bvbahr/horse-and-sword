@@ -1,5 +1,5 @@
 ---
-phase: initialize
+phase: execute
 owner:
   - BR
   - Astra
@@ -9,8 +9,6 @@ success_criteria:
   - Validated content controls the example skills, proficiency mappings and effect. Show partial transfer, equal potential, no gear or tier multiplier and application above 100. Reject invalid content clearly.
   - Host, predicting clients and autonomous fighters agree on the applicable values. Verify handover, release, save/resume or explicit incompatibility, and deterministic replay across supported worker counts.
   - Neutral settings preserve existing combat. Measure 5,000-agent time, memory, save and wire costs against the same baseline within project gates; no per-tick skill-sheet broadcast.
-awaiting: owner
-awaiting_since: 2026-12-24
 ---
 
 # slice/actor-skills
@@ -19,16 +17,16 @@ awaiting_since: 2026-12-24
 Let players feel and verify the difference between a novice and a veteran using identical kit, without changing who owns the skill.
 
 ## Scope
-In (proposed): a shared actor skill and proficiency calculation, exercised through one playable melee comparison. Use authored starting practice, not XP. Compare the same kit and opponents with only practice changed. First candidate: change time to the next attack only, not time to guard. Use matched loadouts in separate runs for familiarity, not a new inventory system. Inspect inputs and resolved values in a developer readout.
+In (approved 2026-12-25 via `society/skills-slice.answers.jsonl`: `scope=bout`, `effect=cadence`, `start=fixture`): a shared Model C actor skill and proficiency calculation, validated content (`content/battle/skills.json` + optional fixed-person fixtures), and repeatable playable melee comparisons isolating attack cadence (`cooldown_ticks`, time until next attack) on identical `swordsman` kit. Use authored starting practice, not XP. Compare neutral, novice, veteran, unfamiliar-weapon, above-100, opponent-veteran, and takeover/release cases. Inspect inputs, resolved values, and actual observed bout timing in an opt-in post-bout developer readout (`--skill-readout` + `mise run skills-bout` blind runner). See `DESIGN.md` and `PLAN.md`.
 
-Out: attributes, innate potential, perks, specialty effects, XP accumulation, teaching, a complete catalogue, noncombat systems, character creation UI, weapon switching, AI tactics, rank-based bonuses, or changing the takeover kit rule. Damage, wind-up and AI guard judgement are separate later tests, not simultaneous modifiers.
+Out: attributes, innate potential, perks, specialty effects, XP accumulation, teaching, a complete catalogue, noncombat systems, character creation UI, weapon switching, AI tactics or `brain::SkillMod` changes, rank-based bonuses, post-swing guard locks, wind-up/damage/defence changes, or changing the takeover kit rule. Persistent campaign identity stays deferred until `soldier-record` (`U-B4RIGQINFMGKONCQ`) integrates.
 
 ## Context & constraints
-Independent of M2. No production work until BR agrees scope and sequencing. Start from the reviewed actor-skills research plus main cb33377. D-NI7THLLXTDZ7TRCR: apply proficiency once to skill, not equipment; 100 is soft. D-UDVIVHE7ZSLQRODQ and D-KFSHJL3IKMMU7E5P: no innate modifiers or tier bonuses. D-7L52R77YM5E56AE5 and D-SK633LYPSD52GBVT: control changes do not transfer practice. L-THJVU2UYSQ3XTF2T: steered kit and transient combat state may change. Match captain and ranker kit for comparison, then test actual takeover separately.
+Independent of M2. Merged `main` (`de91f50`; Save v22 -> v23, Wire v20) onto `actor-skills`. D-NI7THLLXTDZ7TRCR: apply proficiency once to skill, not equipment; 100 is soft. D-UDVIVHE7ZSLQRODQ and D-KFSHJL3IKMMU7E5P: no innate modifiers or tier bonuses. D-7L52R77YM5E56AE5 and D-SK633LYPSD52GBVT: control changes do not transfer practice. L-THJVU2UYSQ3XTF2T: steered kit and transient combat state may change; match captain and ranker kit (`swordsman`) for isolated comparison, and test actual takeover (matched and differing kit) separately.
 
-Dependency: soldier-record U-B4RIGQINFMGKONCQ is on another branch. Establish a compatible person and assignment boundary before persistent integration. Use a named, stable-key fixture for isolated work only; never key experience by seat, battle index or troop kind. Do not fork the roster or merge old save layouts wholesale. Match the current save and protocol versions at execution. If identity integration is unavailable, stop before claiming persistent support.
+Dependency: `soldier-record` (`U-B4RIGQINFMGKONCQ`) is on another branch (`Roll`/`Person`/`Muster` mapping `agent_index -> person_id`). Use a named, stable-key fixture (`content/battle/skill_fixtures/<name>.json` + scenario slot-to-person assignments) for isolated bouts; never key experience by seat, battle index, or troop kind. Do not fork `Roll` or merge old save layouts.
 
-Compare host core/net/fight.pmr and autonomous core/battle/sim.pmr with client prediction. Preserve legal directional blocks, authoritative resolution, equal single/co-op behaviour and typed, validated content. Approval of a test is not a decision to ship the tuning.
+Compare host `core/net/fight.pmr`, autonomous `core/battle/sim.pmr`, and client prediction `core/net/fighter.pmr` / `client/served.pmr`. Preserve legal directional blocks, authoritative resolution, equal single/co-op behaviour, neutral bit-for-bit baseline, zero per-tick skill-sheet broadcast, and typed fail-closed content. Approval of a bout is not a decision to merge to `main` or ship the tuning.
 
 ### Origin
 Promoted from backlog: B-LAUSP74POXC4JWN3 Attributes and skills for every actor: veterans fight better than levies
@@ -45,13 +43,13 @@ The owner, on the strafe sheet (2026-12-20), keeping one wind-up for all for now
 
 
 ## Next
-Hold: BR: confirm scope, first isolated effect and when execution may begin.
-
-Apply the owner choices to scope and criteria. Verify current soldier-record interface and save boundaries before any integration. Keep outside M2.
+Implement Step 1 of `PLAN.md`: `core/battle/skills.pmr`, `content/battle/skills.json`, scenario fixture loading in `core/battle/content.pmr`, and fail-closed unit tests.
 
 ## Evidence
 <!-- Proof against success_criteria: test runs, commits, measurements. -->
-- Scope proposal only: shelf 4695a55 society/skills-slice.md and checked skills-slice.ask.json. Prior design and studies: society/actor-skills.md, skills-review-notes.md and Careers.html. No gameplay or integration proof yet.
+- Owner answers recorded and applied: shelf `84d99cf` (`society/skills-slice.answers.jsonl`: `scope=bout`, `effect=cadence`, `start=fixture`).
+- Merged `main` (`de91f50`) onto `actor-skills`; baseline `dp check` and `mise run check:static` green.
+- Prior design and studies: shelf `society/skills-slice.md`, `society/actor-skills.md`, `society/skills-review-notes.md`, `society/Careers.html`.
 
 ## Harvest
 <!-- Candidates found along the way. Finalize promotes or drops every unchecked item:
