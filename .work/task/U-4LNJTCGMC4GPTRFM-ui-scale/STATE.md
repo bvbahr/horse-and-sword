@@ -1,5 +1,5 @@
 ---
-phase: execute
+phase: finalize
 parent: U-JM45EQVSSFFE54JJ
 owner:
   - claude
@@ -42,7 +42,7 @@ Origin: ui-layout-spike.ask.json (responsive-scaling = add-ui-scale).
 
 
 ## Next
-Merged but for one thing the owner said yes to: a large window starts at a larger size by itself, for a player who has picked none. It goes to a worker as soon as one of the two running is done (branch start-size). Reckon it from the window over 1920x1080, down to the nearest size offered and held; the file holds a size only once the player picked one (D-T4TFBEYAMAZWVY4N), and files saved before 2026-12-25 hold 100 % as if picked. Then review, merge, close, and tidy the scratch folders ui-scale, ui-scale-review and start-size.
+Merged; finalize and close.
 
 ## Evidence
 - Scales cleanly, pointer included: a second reader played the release client in a real window at 1280x720, 1366x768, 1600x900, 1920x1080 and 2560x1440; the sliders answer where they are drawn, and Tab and the arrows go through every row. Letters are baked at the size asked. The options screen's small letters are 16 pixels at 100 % and grow from there; the battle's soldier counts were 14 before this and still are (B-ZQCNMF2HXW3JLB7B).
@@ -51,6 +51,7 @@ Merged but for one thing the owner said yes to: a large window starts at a large
 - The same at 100 %: the roster, the battle HUD, the bitmap letters, the practice list, the controls card, and the options screen at 800x600 and 1280x720 differ in no pixel. **Not met by 25 pixels in the settlement mock-up**, where the line under the title was one pixel thinner at its right end by a rounding fault that this change mends. The owner is told on the sheet and may take it or not.
 - Two reviews: the first found one medium (approved texts shortened) and four low; the second looked at the fixes and found nothing at medium or above.
 - The owner's answers of 2026-12-24 (drive-calls/2026-12-24f-ui-size): the sizes are good; a large window starts larger by itself; small windows stay without the row; the crosshair grows with the rest. The sheet told them of the 25 pixels in the settlement mock-up, and they raised nothing against it.
+- 2026-12-25, a large window starts larger (ccc67bf, merged): in real windows and with an empty options file 2560x1440 starts at 125 %, 3840x2160 at 200 % and 1920x1080 at 100 %; a size once picked stays on a larger window, also 100 %; changing another option writes no size. An independent review found nothing at medium or above. mise run check, net:hash, save:resume and smoke pass on bea7da6, the tree merged here.
 
 ## Harvest
 <!-- Candidates found along the way. Finalize promotes or drops every unchecked item:
@@ -65,4 +66,4 @@ Merged but for one thing the owner said yes to: a large window starts at a large
 - [x] backlog: the game does not follow its window's size or pixel density in a run → B-7SEE7JC453X4R77R
 - [x] backlog: an options body that scrolls → B-OKKAZNC6PQCZLVJI
 - [x] backlog: a controls card that can grow at 1920x1080, and the battle's counts at 14 pixels → B-ZQCNMF2HXW3JLB7B
-- [ ] backlog: a large window starts at a larger size, if the owner says yes on the sheet and it is not done here
+- [x] backlog: a large window starts at a larger size → done here (D-E43ITKXDJEPB4LEE); the window itself always opens at 1920x1080 → B-KS5PMEPOA6OYNZRG
