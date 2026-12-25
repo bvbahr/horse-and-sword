@@ -39,10 +39,12 @@ The owner picked tier-cloth on drive-calls/2026-12-20o-banners (far): at the far
 
 
 ## Next
-Being built on the branch far-standards; then a review, and the sizes go to the owner beside the selected standard.
+Built on the branch far-standards (6d221a8, pictures in gpc21:/scratch/agent1/horse-and-sword/scratch/far-standards/for-owner/). Next an independent review, then to the owner on one sheet with the selected standard: the size, the jump to four times the area at 75 m, and as an alternative a cloth that grows evenly with the distance. Then the frame gate on rob1.lan and a look at the flicker at 75 m.
 
 ## Evidence
 <!-- Proof against success_criteria: test runs, commits, measurements. -->
+- 2026-12-25, 6d221a8, the worker's own figures: the cloth of the middle and far forms is 3.2 x 2.1 m (riders 2.9 x 1.9), twice today's; at the far zoom it covers 41 to 52 x 11 to 12 pixels against 21 to 25 x 6, where colours need 28 x 9 to be told apart and devices 42 x 14. So colours tell the companies apart by day and most devices nearly do; at night no size does. mise run check, smoke, net:hash and save:resume pass. The 2 % bound on the frame is not shown: the blocks drawn are as many as before, and gpc21 is too noisy to say more.
+- 2026-12-25, the lead's look at the pictures: at twice the size a purple or dark cloth over a red company is still easily overlooked at the whole far picture, and a flag at 80 m looks twice as large as one at 70 m.
 
 ## Harvest
 <!-- Candidates found along the way. Finalize promotes or drops every unchecked item:
@@ -51,3 +53,6 @@ Being built on the branch far-standards; then a review, and the sizes go to the 
      - [ ] backlog: …    → record backlog
      - [ ] process: …    → retrospective (change the process, or drop it)
 -->
+- [ ] backlog: a form that changes at 75 or 200 m changes back at the same distance, so a body on the edge may flicker between two
+- [ ] backlog: at night a standard cannot be read from the far camera at any size of cloth
+- [ ] learning: from the far camera a hanging cloth is limited by its height and not its width, since that camera looks steeply down
