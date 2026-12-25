@@ -133,6 +133,25 @@ pub fn build_nav_grid(spec: *CampaignContent, allocator: *mut mem::Allocator) ->
     let cell_km = max(spec.nav_cell_km, 0.05)
     let count   = cols * rows
 
+    // 1. Compute admissible minimum per-km heuristic lower bound across roads and off-road terrains.
+    let min_cost = {
+        let mut best = spec.min_cost_per_km
+        for off in &spec.terrain_offroad {
+            let off_cost = 1.0 / max(0.15, off.offroad_speed_factor)
+            if off_cost < best {
+                set best = off_cost
+            }
+        }
+        let cross_div = max(1.0, spec.movement_config.crossing_speed_mult)
+        for surf in &spec.surfaces {
+            let eff_cost = surf.base_cost_per_km / cross_div
+            if eff_cost < best {
+                set best = eff_cost
+            }
+        }
+        best
+    }
+
     let mut cell_kind = Array[u8].with_len(mut allocator, count)
     let mut cell_edge = Array[int].with_len(mut allocator, count)
     for idx in 0..count {
@@ -140,7 +159,7 @@ pub fn build_nav_grid(spec: *CampaignContent, allocator: *mut mem::Allocator) ->
         set cell_edge[idx] = -1
     }
 
-    // 1. Stamp area terrain features (arable, highland, woodland, riverbank) and river water barriers.
+    // 2. Stamp area terrain features (arable, highland, woodland, riverbank) and river water barriers.
     let cell_terrain = {
         let mut terrains = Array[u8].with_len(mut allocator, count)
         for idx in 0..count {
@@ -213,9 +232,10 @@ pub fn build_nav_grid(spec: *CampaignContent, allocator: *mut mem::Allocator) ->
     }
 
     // 3. Stamp authored crossing portals over water + bridge approaches along the crossing edge polyline.
+    let min_portal_r = max(spec.movement_config.crossing_portal_radius_km, cell_km * 1.4)
     for e_idx, edge in &spec.edges {
         for portal in &edge.crossing_portals {
-            let portal_r = max(portal.radius_km, cell_km * 1.4)
+            let portal_r = max(portal.radius_km, min_portal_r)
             let pr2      = portal_r * portal_r
             let min_c    = clamp(int(floor((portal.x_km - portal_r) / cell_km)), 0, cols - 1)
             let max_c    = clamp(int(floor((portal.x_km + portal_r) / cell_km)), 0, cols - 1)
@@ -234,20 +254,6 @@ pub fn build_nav_grid(spec: *CampaignContent, allocator: *mut mem::Allocator) ->
                     }
                 }
             }
-        }
-    }
-
-    // 4. Compute admissible minimum per-km heuristic lower bound across roads and off-road terrains.
-    let mut min_cost = spec.min_cost_per_km
-    for off in &spec.terrain_offroad {
-        let off_cost = 1.0 / max(0.15, off.offroad_speed_factor)
-        if off_cost < min_cost {
-            set min_cost = off_cost
-        }
-    }
-    for surf in &spec.surfaces {
-        if surf.base_cost_per_km < min_cost {
-            set min_cost = surf.base_cost_per_km
         }
     }
 
@@ -273,7 +279,7 @@ pub fn validate_nav_grid_connectivity(spec: *CampaignContent, nav: *NavGrid, all
             return fmt(mut allocator, "node '${node.id}' sits on impassable water in NavGrid")
         }
     }
-    let step_km = max(nav.cell_km * 0.45, 0.08)
+    let step_km = max(nav.cell_km * 0.45, 0.01)
     for e_idx, edge in &spec.edges {
         let p_cnt = edge_point_count(edge)
         for seg in 0..(p_cnt - 1) {
@@ -306,6 +312,8 @@ pub fn NavPlanner.create(cell_count: int, allocator: *mut mem::Allocator) -> Nav
         parent       = Array[int].with_len(mut allocator, cap),
         heap_cell    = Array[int].with_cap(mut allocator, min(cap, 4096)),
         heap_f       = Array[f64].with_cap(mut allocator, min(cap, 4096)),
+        path_rev     = Array[int].with_len(mut allocator, cap),
+        path_chain   = Array[int].with_len(mut allocator, cap),
         cur_stamp    = 0,
     )
 }
@@ -446,11 +454,16 @@ pub fn party_speed_km_day(world: *World, party_id: int) -> f64 {
             max(0.5, 1.0 - cfg.cargo_penalty_rate)
         }
     }
-    let overburden_pen = if cargo_kg > party.load_capacity_kg {
-        let cap_kg = max(1.0, party.load_capacity_kg)
-        cfg.overburden_penalty_rate * ((cargo_kg / cap_kg) - 1.0) * base_km_day
-    } else {
+    let overburden_pen = if cargo_kg <= 0.0 {
         0.0
+    } else {
+        let cap_kg = max(1.0, party.load_capacity_kg)
+        let ratio  = cargo_kg / cap_kg
+        if ratio > 1.0 {
+            cfg.overburden_penalty_rate * (ratio - 1.0) * base_km_day
+        } else {
+            0.0
+        }
     }
 
     let wounded_mult = if party.wounded <= 0 {
@@ -607,28 +620,52 @@ pub fn compute_speed_breakdown(world: *World, party_id: int) -> SpeedBreakdown {
 
 // ---- Crossing portal helpers & per-cell passability
 
-// Returns -1 or +1 indicating which side of crossing portal `edge_id` the point `(x_km, y_km)` lies on.
+// Returns -1 or +1 indicating which side of crossing portal `edge_id` the point `(x_km, y_km)` lies on,
+// projected along the local road polyline segment closest to the portal (handles curved/S-bend roads cleanly).
 pub fn portal_centerline_side(spec: *CampaignContent, edge_id: int, x_km: f64, y_km: f64) -> int {
     if edge_id < 0 or edge_id >= spec.edges.len() {
         return 0
     }
-    let edge = &spec.edges[edge_id]
-    let a    = &spec.nodes[edge.from_node]
-    let b    = &spec.nodes[edge.to_node]
-    let ax   = b.x_km - a.x_km
-    let ay   = b.y_km - a.y_km
-    let px   = if edge.crossing_portals.len() > 0 then edge.crossing_portals[0].x_km else ((a.x_km + b.x_km) * 0.5)
-    let py   = if edge.crossing_portals.len() > 0 then edge.crossing_portals[0].y_km else ((a.y_km + b.y_km) * 0.5)
-    let dot  = ((x_km - px) * ax) + ((y_km - py) * ay)
+    let edge   = &spec.edges[edge_id]
+    let from_n = &spec.nodes[edge.from_node]
+    let to_n   = &spec.nodes[edge.to_node]
+    let port_x = if edge.crossing_portals.len() > 0 {
+        edge.crossing_portals[0].x_km
+    } else {
+        ((from_n.x_km + to_n.x_km) * 0.5)
+    }
+    let port_y = if edge.crossing_portals.len() > 0 {
+        edge.crossing_portals[0].y_km
+    } else {
+        ((from_n.y_km + to_n.y_km) * 0.5)
+    }
+    let p_cnt = edge_point_count(edge)
+    let mut best_ax = to_n.x_km - from_n.x_km
+    let mut best_ay = to_n.y_km - from_n.y_km
+    let mut best_d2 = 1.0e18
+    for seg in 0..(p_cnt - 1) {
+        let seg_a   = edge_point_at(spec, edge_id, seg)
+        let seg_b   = edge_point_at(spec, edge_id, seg + 1)
+        let dist_sq = point_to_segment_dist2(port_x, port_y, seg_a.x_km, seg_a.y_km, seg_b.x_km, seg_b.y_km)
+        let sdx     = seg_b.x_km - seg_a.x_km
+        let sdy     = seg_b.y_km - seg_a.y_km
+        if dist_sq < best_d2 and (((sdx * sdx) + (sdy * sdy)) > 1.0e-9) {
+            set best_d2 = dist_sq
+            set best_ax = sdx
+            set best_ay = sdy
+        }
+    }
+    let dot = ((x_km - port_x) * best_ax) + ((y_km - port_y) * best_ay)
     return if dot >= 0.0 then 1 else -1
 }
 
-pub fn is_within_portal_zone(spec: *CampaignContent, edge_id: int, x_km: f64, y_km: f64, margin_km: f64) -> bool {
-    if edge_id < 0 or edge_id >= spec.edges.len() {
+pub fn is_within_portal_zone(world: *World, edge_id: int, x_km: f64, y_km: f64, margin_km: f64) -> bool {
+    if edge_id < 0 or edge_id >= world.content.edges.len() {
         return false
     }
-    for portal in &spec.edges[edge_id].crossing_portals {
-        let r  = portal.radius_km + margin_km
+    let min_r = max(world.content.movement_config.crossing_portal_radius_km, world.nav.cell_km * 1.4)
+    for portal in &world.content.edges[edge_id].crossing_portals {
+        let r  = max(portal.radius_km, min_r) + margin_km
         let dx = x_km - portal.x_km
         let dy = y_km - portal.y_km
         if ((dx * dx) + (dy * dy)) <= (r * r) {
@@ -805,18 +842,68 @@ fn snap_to_passable_cell(world: *World, party_id: int, target_x: f64, target_y: 
     return best_cell
 }
 
-// Checks supercover line-of-sight between two grid cells without crossing impassable cells, crossing portal
-// boundaries, or pulling a road curve into much slower terrain.
-fn nav_line_clear(world: *World, party_id: int, cell_a: int, cell_b: int, allow_clandestine: bool) -> bool {
-    let start_x = nav_cell_center_x(&world.nav, cell_a)
-    let start_y = nav_cell_center_y(&world.nav, cell_a)
-    let end_x   = nav_cell_center_x(&world.nav, cell_b)
-    let end_y   = nav_cell_center_y(&world.nav, cell_b)
-    let dx      = end_x - start_x
-    let dy      = end_y - start_y
-    let dist    = sqrt((dx * dx) + (dy * dy))
-    let steps   = max(2, int(ceil(dist / max(world.nav.cell_km * 0.35, 0.06))))
+fn nav_segment_cell_ok(
+    world:             *World,
+    party_id:          int,
+    col:               int,
+    row:               int,
+    check_cost_portal: bool,
+    max_allow:         f64,
+    portal_a:          int,
+    allow_clandestine: bool,
+) -> bool {
+    if col < 0 or col >= world.nav.cols or row < 0 or row >= world.nav.rows {
+        return false
+    }
+    let cidx = (row * world.nav.cols) + col
+    let cost = nav_cell_cost_for_party(world, party_id, cidx, allow_clandestine)
+    if cost < 0.0 {
+        return false
+    }
+    if check_cost_portal {
+        if cost > max_allow {
+            return false
+        }
+        let cell_portal = if int(world.nav.cell_kind[cidx]) == int(NavCellKind.CrossingPortal) {
+            world.nav.cell_edge[cidx]
+        } else {
+            -1
+        }
+        if cell_portal != portal_a {
+            return false
+        }
+    }
+    return true
+}
 
+// Exact 2D grid supercover DDA raycast along continuous `(start_x, start_y) -> (end_x, end_y)`.
+// Visits every cell intersected by the continuous line segment and checks BOTH orthogonal neighbors on
+// corners/near-corners (`abs(t_max_x - t_max_y) <= 1e-6`), guaranteeing zero diagonal water/barrier clipping.
+fn nav_segment_dda(
+    world:             *World,
+    party_id:          int,
+    start_x:           f64,
+    start_y:           f64,
+    end_x:             f64,
+    end_y:             f64,
+    check_cost_portal: bool,
+    allow_clandestine: bool,
+) -> bool {
+    let cell_km = world.nav.cell_km
+    let cols    = world.nav.cols
+    let rows    = world.nav.rows
+    let gx0     = clamp(start_x / cell_km, 0.0, f64(cols) - 1.0e-6)
+    let gy0     = clamp(start_y / cell_km, 0.0, f64(rows) - 1.0e-6)
+    let gx1     = clamp(end_x / cell_km, 0.0, f64(cols) - 1.0e-6)
+    let gy1     = clamp(end_y / cell_km, 0.0, f64(rows) - 1.0e-6)
+
+    let mut cx = clamp(int(floor(gx0)), 0, cols - 1)
+    let mut cy = clamp(int(floor(gy0)), 0, rows - 1)
+    let end_c = clamp(int(floor(gx1)), 0, cols - 1)
+    let end_r = clamp(int(floor(gy1)), 0, rows - 1)
+
+    let cell_a = (cy * cols) + cx
+    let cell_b = (end_r * cols) + end_c
     let cost_a = nav_cell_cost_for_party(world, party_id, cell_a, allow_clandestine)
     let cost_b = nav_cell_cost_for_party(world, party_id, cell_b, allow_clandestine)
     if cost_a < 0.0 or cost_b < 0.0 {
@@ -828,34 +915,96 @@ fn nav_line_clear(world: *World, party_id: int, cell_a: int, cell_b: int, allow_
     } else {
         -1
     }
-    let portal_b = if int(world.nav.cell_kind[cell_b]) == int(NavCellKind.CrossingPortal) {
-        world.nav.cell_edge[cell_b]
-    } else {
-        -1
-    }
-    if portal_a != portal_b {
-        return false
-    }
-
-    for step in 1..steps {
-        let frac      = f64(step) / f64(steps)
-        let sample_x  = math::lerp(start_x, end_x, frac)
-        let sample_y  = math::lerp(start_y, end_y, frac)
-        let cell_idx  = nav_cell_at(&world.nav, sample_x, sample_y)
-        let cell_cost = nav_cell_cost_for_party(world, party_id, cell_idx, allow_clandestine)
-        if cell_cost < 0.0 or cell_cost > max_allow {
-            return false
-        }
-        let cell_portal = if int(world.nav.cell_kind[cell_idx]) == int(NavCellKind.CrossingPortal) {
-            world.nav.cell_edge[cell_idx]
+    if check_cost_portal {
+        let portal_b = if int(world.nav.cell_kind[cell_b]) == int(NavCellKind.CrossingPortal) {
+            world.nav.cell_edge[cell_b]
         } else {
             -1
         }
-        if cell_portal != portal_a {
+        if portal_a != portal_b {
+            return false
+        }
+    }
+    if cx == end_c and cy == end_r {
+        return true
+    }
+
+    let dx        = gx1 - gx0
+    let dy        = gy1 - gy0
+    let step_x    = if dx > 0.0    then 1             else if dx < 0.0 then -1 else 0
+    let step_y    = if dy > 0.0    then 1             else if dy < 0.0 then -1 else 0
+    let t_delta_x = if step_x != 0 then abs(1.0 / dx) else 1.0e18
+    let t_delta_y = if step_y != 0 then abs(1.0 / dy) else 1.0e18
+    let mut t_max_x = if step_x > 0 {
+        (f64(cx + 1) - gx0) / dx
+    } else if step_x < 0 {
+        (gx0 - f64(cx)) / (-dx)
+    } else {
+        1.0e18
+    }
+    let mut t_max_y = if step_y > 0 {
+        (f64(cy + 1) - gy0) / dy
+    } else if step_y < 0 {
+        (gy0 - f64(cy)) / (-dy)
+    } else {
+        1.0e18
+    }
+
+    let max_iters = abs(end_c - cx) + abs(end_r - cy) + 4
+    for _iter in 0..max_iters {
+        if cx == end_c and cy == end_r {
+            break
+        }
+        if abs(t_max_x - t_max_y) <= 1.0e-6 and step_x != 0 and step_y != 0 and cx != end_c and cy != end_r {
+            if not nav_segment_cell_ok(world, party_id, cx + step_x, cy, check_cost_portal, max_allow, portal_a, allow_clandestine) {
+                return false
+            }
+            if not nav_segment_cell_ok(world, party_id, cx, cy + step_y, check_cost_portal, max_allow, portal_a, allow_clandestine) {
+                return false
+            }
+            set cx      += step_x
+            set cy      += step_y
+            set t_max_x += t_delta_x
+            set t_max_y += t_delta_y
+        } else if t_max_x < t_max_y and cx != end_c {
+            set cx      += step_x
+            set t_max_x += t_delta_x
+        } else if cy != end_r {
+            set cy      += step_y
+            set t_max_y += t_delta_y
+        } else {
+            set cx      += step_x
+            set t_max_x += t_delta_x
+        }
+        if not nav_segment_cell_ok(world, party_id, cx, cy, check_cost_portal, max_allow, portal_a, allow_clandestine) {
             return false
         }
     }
     return true
+}
+
+fn nav_segment_clear(
+    world:             *World,
+    party_id:          int,
+    start_x:           f64,
+    start_y:           f64,
+    end_x:             f64,
+    end_y:             f64,
+    allow_clandestine: bool,
+) -> bool {
+    return nav_segment_dda(world, party_id, start_x, start_y, end_x, end_y, check_cost_portal = true, allow_clandestine = allow_clandestine)
+}
+
+fn nav_segment_passable(
+    world:             *World,
+    party_id:          int,
+    start_x:           f64,
+    start_y:           f64,
+    end_x:             f64,
+    end_y:             f64,
+    allow_clandestine: bool,
+) -> bool {
+    return nav_segment_dda(world, party_id, start_x, start_y, end_x, end_y, check_cost_portal = false, allow_clandestine = allow_clandestine)
 }
 
 // Plans a continuous 2D path for `party_id` from its current `(x_km, y_km)` to `(goal_x, goal_y)`, writing up to
@@ -984,13 +1133,13 @@ pub fn nav_plan_party_path(
         return 0
     }
 
-    // Reconstruct reversed cell chain into fixed stack scratch (capped cleanly).
-    let mut rev = [1024]int(fill = 0)
-    let rlen = {
+    // Reconstruct reversed cell chain into NavPlanner scratch (full cols*rows capacity — zero 1024 truncation).
+    let max_chain = world.nav_planner.path_rev.len()
+    let rlen      = {
         let mut count = 0
         let mut walk  = goal_c
-        while walk >= 0 and count < 1024 {
-            set rev[count] = walk
+        while walk >= 0 and count < max_chain {
+            set world.nav_planner.path_rev[count] = walk
             set count += 1
             if walk == start_c {
                 break
@@ -999,46 +1148,111 @@ pub fn nav_plan_party_path(
         }
         count
     }
-    if rlen <= 1 {
+    if rlen <= 1 or world.nav_planner.path_rev[rlen - 1] != start_c {
         return 0
     }
 
-    let mut chain = [1024]int(fill = 0)
     for idx in 0..rlen {
-        set chain[idx] = rev[rlen - 1 - idx]
+        set world.nav_planner.path_chain[idx] = world.nav_planner.path_rev[rlen - 1 - idx]
     }
 
-    // Deterministic string-pulling into up to MAX_WAYPOINTS continuous points.
-    let mut out_len = 0
-    let mut anchor  = 0
-    while (anchor < (rlen - 1)) and out_len < MAX_WAYPOINTS {
-        let best_far = {
-            let mut chosen = anchor + 1
-            let max_look = min(rlen - 1, anchor + 36)
-            let mut probe = max_look
-            while probe > (anchor + 1) {
-                if nav_line_clear(world, party_id, chain[anchor], chain[probe], allow_clandestine) {
-                    set chosen = probe
-                    break
-                }
-                set probe -= 1
-            }
-            chosen
+    // Deterministic supercover-verified string-pulling from actual continuous `(start_x, start_y)` to `(final_x, final_y)`.
+    // Never overwrites the 32nd waypoint with an unverified chord to `(final_x, final_y)`; long paths seamlessly
+    // continue with a follow-up chunk when the party reaches the 32nd valid waypoint.
+    let actual_c = nav_cell_at(&world.nav, start_x, start_y)
+    let out_len  = {
+        let mut count  = 0
+        let mut anchor = 0
+        let mut from_x = start_x
+        let mut from_y = start_y
+        if actual_c != start_c {
+            let scx    = nav_cell_center_x(&world.nav, start_c)
+            let scy    = nav_cell_center_y(&world.nav, start_c)
+            set world.parties[party_id].waypoints_x[0] = scx
+            set world.parties[party_id].waypoints_y[0] = scy
+            set count  = 1
+            set from_x = scx
+            set from_y = scy
         }
-        let target_cell = chain[best_far]
-        let wp_x        = if best_far == (rlen - 1) then final_x else nav_cell_center_x(&world.nav, target_cell)
-        let wp_y        = if best_far == (rlen - 1) then final_y else nav_cell_center_y(&world.nav, target_cell)
-        set world.parties[party_id].waypoints_x[out_len] = wp_x
-        set world.parties[party_id].waypoints_y[out_len] = wp_y
-        set out_len += 1
-        set anchor = best_far
-    }
-    // Always preserve final destination if path had > MAX_WAYPOINTS corners.
-    if (anchor < (rlen - 1)) and out_len == MAX_WAYPOINTS {
-        set world.parties[party_id].waypoints_x[MAX_WAYPOINTS - 1] = final_x
-        set world.parties[party_id].waypoints_y[MAX_WAYPOINTS - 1] = final_y
+
+        while (anchor < (rlen - 1)) and count < MAX_WAYPOINTS {
+            let max_look = min(rlen - 1, anchor + 36)
+            let best_far = {
+                let mut chosen = -1
+                let mut probe  = max_look
+                while probe > (anchor + 1) {
+                    let pcell  = world.nav_planner.path_chain[probe]
+                    let cand_x = if probe == (rlen - 1) then final_x else nav_cell_center_x(&world.nav, pcell)
+                    let cand_y = if probe == (rlen - 1) then final_y else nav_cell_center_y(&world.nav, pcell)
+                    if nav_segment_clear(world, party_id, from_x, from_y, cand_x, cand_y, allow_clandestine) {
+                        set chosen = probe
+                        break
+                    }
+                    set probe -= 1
+                }
+                chosen
+            }
+            if best_far > (anchor + 1) {
+                let target_cell = world.nav_planner.path_chain[best_far]
+                let wp_x        = if best_far == (rlen - 1) then final_x else nav_cell_center_x(&world.nav, target_cell)
+                let wp_y        = if best_far == (rlen - 1) then final_y else nav_cell_center_y(&world.nav, target_cell)
+                set world.parties[party_id].waypoints_x[count] = wp_x
+                set world.parties[party_id].waypoints_y[count] = wp_y
+                set count += 1
+                set from_x = wp_x
+                set from_y = wp_y
+                set anchor = best_far
+                continue
+            }
+
+            // Single-cell advance: ensure continuous endpoint never clips a barrier corner.
+            let next_idx  = anchor + 1
+            let next_cell = world.nav_planner.path_chain[next_idx]
+            let next_x    = if next_idx == (rlen - 1) then final_x else nav_cell_center_x(&world.nav, next_cell)
+            let next_y    = if next_idx == (rlen - 1) then final_y else nav_cell_center_y(&world.nav, next_cell)
+            if not nav_segment_passable(world, party_id, from_x, from_y, next_x, next_y, allow_clandestine) {
+                let anc_cell = world.nav_planner.path_chain[anchor]
+                let anc_cx   = nav_cell_center_x(&world.nav, anc_cell)
+                let anc_cy   = nav_cell_center_y(&world.nav, anc_cell)
+                if (abs(from_x - anc_cx) > 1.0e-4 or abs(from_y - anc_cy) > 1.0e-4) and count < MAX_WAYPOINTS {
+                    set world.parties[party_id].waypoints_x[count] = anc_cx
+                    set world.parties[party_id].waypoints_y[count] = anc_cy
+                    set count += 1
+                    set from_x = anc_cx
+                    set from_y = anc_cy
+                    continue
+                }
+                if next_idx == (rlen - 1) {
+                    let gcx = nav_cell_center_x(&world.nav, next_cell)
+                    let gcy = nav_cell_center_y(&world.nav, next_cell)
+                    set world.parties[party_id].waypoints_x[count] = gcx
+                    set world.parties[party_id].waypoints_y[count] = gcy
+                    set count += 1
+                    set from_x = gcx
+                    set from_y = gcy
+                    if count < MAX_WAYPOINTS and (abs(final_x - gcx) > 1.0e-4 or abs(final_y - gcy) > 1.0e-4) {
+                        set world.parties[party_id].waypoints_x[count] = final_x
+                        set world.parties[party_id].waypoints_y[count] = final_y
+                        set count += 1
+                        set from_x = final_x
+                        set from_y = final_y
+                    }
+                    set anchor = next_idx
+                    continue
+                }
+            }
+            set world.parties[party_id].waypoints_x[count] = next_x
+            set world.parties[party_id].waypoints_y[count] = next_y
+            set count += 1
+            set from_x = next_x
+            set from_y = next_y
+            set anchor = next_idx
+        }
+        count
     }
 
+    set world.parties[party_id].target_x_km   = final_x
+    set world.parties[party_id].target_y_km   = final_y
     set world.parties[party_id].waypoint_len  = out_len
     set world.parties[party_id].waypoint_next = 0
     return out_len
@@ -1151,8 +1365,74 @@ pub fn nearest_shelter_node(world: *World, party_id: int) -> int {
     return best_n
 }
 
+fn pick_patrol_point(world: *World, party_id: int) -> MapPoint {
+    let home = world.parties[party_id].home_node
+    let hx   = world.content.nodes[home].x_km
+    let hy   = world.content.nodes[home].y_km
+    let rad  = max(0.5, world.content.movement_config.ai_patrol_radius_km)
+    let step = (world.total_minutes / max(1, world.content.movement_config.ai_replan_minutes)) + (party_id * 7)
+    let ang  = f64(step % 8) * 0.7853981633974483
+    let px   = clamp(hx + (cos(ang) * rad * 0.75), 0.4, world.nav.width_km - 0.4)
+    let py   = clamp(hy + (sin(ang) * rad * 0.75), 0.4, world.nav.height_km - 0.4)
+    return MapPoint(x_km = px, y_km = py)
+}
+
+fn route_ai_home_or_patrol(world: *mut World, party_id: int) {
+    let cur_ord   = world.parties[party_id].move_order
+    let can_route = if cur_ord as MoveOrderKind.{
+        ChaseParty      => true
+        FleeParty       => true
+        Idle            => true
+        GraphRoute      => false
+        MovePoint       => false
+        EnterSettlement => false
+        SteerDir        => false
+        Patrol          => false
+    }
+    if not can_route {
+        return
+    }
+    let has_sched = world.content.parties[party_id].schedule.len() > 0
+    if not has_sched and cur_ord == MoveOrderKind.Idle {
+        let pat_pt = pick_patrol_point(world, party_id)
+        let wp_cnt = nav_plan_party_path(mut world, party_id, pat_pt.x_km, pat_pt.y_km, allow_clandestine = false)
+        if wp_cnt > 0 {
+            set world.parties[party_id].move_order        = MoveOrderKind.Patrol
+            set world.parties[party_id].target_party      = -1
+            set world.parties[party_id].target_settlement = -1
+            set world.parties[party_id].target_x_km       = pat_pt.x_km
+            set world.parties[party_id].target_y_km       = pat_pt.y_km
+            set world.parties[party_id].route_len         = 0
+            set world.parties[party_id].route_next        = 0
+            set world.parties[party_id].leg_edge          = -1
+            set world.parties[party_id].reversing         = false
+            return
+        }
+    }
+    let home   = world.parties[party_id].home_node
+    let home_x = world.content.nodes[home].x_km
+    let home_y = world.content.nodes[home].y_km
+    let wp_cnt = nav_plan_party_path(mut world, party_id, home_x, home_y, allow_clandestine = false)
+    if wp_cnt > 0 {
+        set world.parties[party_id].move_order        = MoveOrderKind.EnterSettlement
+        set world.parties[party_id].target_settlement = home
+        set world.parties[party_id].target_party      = -1
+        set world.parties[party_id].target_x_km       = home_x
+        set world.parties[party_id].target_y_km       = home_y
+        set world.parties[party_id].route_len         = 0
+        set world.parties[party_id].route_next        = 0
+        set world.parties[party_id].leg_edge          = -1
+        set world.parties[party_id].reversing         = false
+    } else {
+        set world.parties[party_id].move_order        = MoveOrderKind.Idle
+        set world.parties[party_id].target_party      = -1
+        set world.parties[party_id].target_settlement = -1
+    }
+}
+
 // Evaluates free-roam AI chase/flee/patrol decisions at fixed campaign-minute cadence (step-size invariant and
-// bounded strictly to `world.raider_ids` / `world.warden_ids` so `vale_stress_1k` stays well within budget).
+// bounded strictly to `world.raider_ids` / `world.warden_ids` + proximity-filtered `carter_merchant_ids` so
+// `vale_stress_1k` stays well within budget).
 pub fn step_party_ai(world: *mut World) {
     let r_len = world.raider_ids.len()
     let w_len = world.warden_ids.len()
@@ -1169,11 +1449,11 @@ pub fn step_party_ai(world: *mut World) {
         if not world.parties[pid].alive or world.parties[pid].at_settlement >= 0 {
             continue
         }
-        set any_outdoor_raider = true
-        if ((world.total_minutes + pid) % cadence) != 0 {
+        if world.total_minutes < world.parties[pid].wait_until_min {
             continue
         }
-        if world.total_minutes < world.parties[pid].wait_until_min {
+        set any_outdoor_raider = true
+        if ((world.total_minutes + pid) % cadence) != 0 {
             continue
         }
         let my_power = party_power_score(world, pid)
@@ -1200,6 +1480,9 @@ pub fn step_party_ai(world: *mut World) {
                 if not world.parties[other].alive or world.parties[other].at_settlement >= 0 {
                     continue
                 }
+                if world.total_minutes < world.parties[other].wait_until_min {
+                    continue
+                }
                 if not can_party_see_party(world, pid, other) {
                     continue
                 }
@@ -1218,14 +1501,16 @@ pub fn step_party_ai(world: *mut World) {
             let flee_pt = pick_flee_target(world, pid, threat_id)
             let wp_cnt  = nav_plan_party_path(mut world, pid, flee_pt.x_km, flee_pt.y_km, allow_clandestine = false)
             if wp_cnt > 0 {
-                set world.parties[pid].move_order       = MoveOrderKind.FleeParty
-                set world.parties[pid].target_party     = threat_id
-                set world.parties[pid].target_x_km      = flee_pt.x_km
-                set world.parties[pid].target_y_km      = flee_pt.y_km
-                set world.parties[pid].route_len        = 0
-                set world.parties[pid].route_next       = 0
-                set world.parties[pid].leg_edge         = -1
-                set world.parties[pid].ai_replan_at_min = world.total_minutes + cadence
+                set world.parties[pid].move_order        = MoveOrderKind.FleeParty
+                set world.parties[pid].target_party      = threat_id
+                set world.parties[pid].target_settlement = -1
+                set world.parties[pid].target_x_km       = flee_pt.x_km
+                set world.parties[pid].target_y_km       = flee_pt.y_km
+                set world.parties[pid].route_len         = 0
+                set world.parties[pid].route_next        = 0
+                set world.parties[pid].leg_edge          = -1
+                set world.parties[pid].reversing         = false
+                set world.parties[pid].ai_replan_at_min  = world.total_minutes + cadence
             }
             continue
         }
@@ -1234,39 +1519,29 @@ pub fn step_party_ai(world: *mut World) {
             let tgt_y  = world.parties[prey_id].y_km
             let wp_cnt = nav_plan_party_path(mut world, pid, tgt_x, tgt_y, allow_clandestine = false)
             if wp_cnt > 0 {
-                set world.parties[pid].move_order       = MoveOrderKind.ChaseParty
-                set world.parties[pid].target_party     = prey_id
-                set world.parties[pid].target_x_km      = tgt_x
-                set world.parties[pid].target_y_km      = tgt_y
-                set world.parties[pid].route_len        = 0
-                set world.parties[pid].route_next       = 0
-                set world.parties[pid].leg_edge         = -1
-                set world.parties[pid].ai_replan_at_min = world.total_minutes + cadence
+                set world.parties[pid].move_order        = MoveOrderKind.ChaseParty
+                set world.parties[pid].target_party      = prey_id
+                set world.parties[pid].target_settlement = -1
+                set world.parties[pid].target_x_km       = tgt_x
+                set world.parties[pid].target_y_km       = tgt_y
+                set world.parties[pid].route_len         = 0
+                set world.parties[pid].route_next        = 0
+                set world.parties[pid].leg_edge          = -1
+                set world.parties[pid].reversing         = false
+                set world.parties[pid].ai_replan_at_min  = world.total_minutes + cadence
             }
             continue
         }
-        if world.parties[pid].move_order == MoveOrderKind.ChaseParty or world.parties[pid].move_order == MoveOrderKind.FleeParty {
-            let home   = world.parties[pid].home_node
-            let home_x = world.content.nodes[home].x_km
-            let home_y = world.content.nodes[home].y_km
-            let wp_cnt = nav_plan_party_path(mut world, pid, home_x, home_y, allow_clandestine = false)
-            if wp_cnt > 0 {
-                set world.parties[pid].move_order        = MoveOrderKind.EnterSettlement
-                set world.parties[pid].target_settlement = home
-                set world.parties[pid].target_party      = -1
-                set world.parties[pid].target_x_km       = home_x
-                set world.parties[pid].target_y_km       = home_y
-            } else {
-                set world.parties[pid].move_order   = MoveOrderKind.Idle
-                set world.parties[pid].target_party = -1
-            }
-        }
+        route_ai_home_or_patrol(mut world, pid)
     }
 
-    if any_outdoor_raider and w_len > 0 {
+    if w_len > 0 {
         for w_i in 0..w_len {
             let pid = world.warden_ids[w_i]
             if not world.parties[pid].alive or world.parties[pid].at_settlement >= 0 {
+                continue
+            }
+            if world.total_minutes < world.parties[pid].wait_until_min {
                 continue
             }
             if ((world.total_minutes + pid) % cadence) != 0 {
@@ -1274,18 +1549,20 @@ pub fn step_party_ai(world: *mut World) {
             }
             let mut best_r  = -1
             let mut best_d2 = 1.0e18
-            for r_i in 0..r_len {
-                let rid = world.raider_ids[r_i]
-                if not world.parties[rid].alive or world.parties[rid].at_settlement >= 0 {
-                    continue
-                }
-                if can_party_see_party(world, pid, rid) {
-                    let dx      = world.parties[rid].x_km - world.parties[pid].x_km
-                    let dy      = world.parties[rid].y_km - world.parties[pid].y_km
-                    let dist_sq = (dx * dx) + (dy * dy)
-                    if dist_sq < best_d2 {
-                        set best_d2 = dist_sq
-                        set best_r  = rid
+            if any_outdoor_raider {
+                for r_i in 0..r_len {
+                    let rid = world.raider_ids[r_i]
+                    if not world.parties[rid].alive or world.parties[rid].at_settlement >= 0 or world.total_minutes < world.parties[rid].wait_until_min {
+                        continue
+                    }
+                    if can_party_see_party(world, pid, rid) {
+                        let dx      = world.parties[rid].x_km - world.parties[pid].x_km
+                        let dy      = world.parties[rid].y_km - world.parties[pid].y_km
+                        let dist_sq = (dx * dx) + (dy * dy)
+                        if dist_sq < best_d2 {
+                            set best_d2 = dist_sq
+                            set best_r  = rid
+                        }
                     }
                 }
             }
@@ -1294,10 +1571,77 @@ pub fn step_party_ai(world: *mut World) {
                 let tgt_y  = world.parties[best_r].y_km
                 let wp_cnt = nav_plan_party_path(mut world, pid, tgt_x, tgt_y, allow_clandestine = false)
                 if wp_cnt > 0 {
-                    set world.parties[pid].move_order   = MoveOrderKind.ChaseParty
-                    set world.parties[pid].target_party = best_r
-                    set world.parties[pid].target_x_km  = tgt_x
-                    set world.parties[pid].target_y_km  = tgt_y
+                    set world.parties[pid].move_order        = MoveOrderKind.ChaseParty
+                    set world.parties[pid].target_party      = best_r
+                    set world.parties[pid].target_settlement = -1
+                    set world.parties[pid].target_x_km       = tgt_x
+                    set world.parties[pid].target_y_km       = tgt_y
+                    set world.parties[pid].route_len         = 0
+                    set world.parties[pid].route_next        = 0
+                    set world.parties[pid].leg_edge          = -1
+                    set world.parties[pid].reversing         = false
+                }
+            } else {
+                route_ai_home_or_patrol(mut world, pid)
+            }
+        }
+    }
+
+    // Bounded carter/merchant shelter-fleeing: only runs when at least one active outdoor raider exists,
+    // using a cheap coordinate box check before spatial spotting so `vale_stress_1k` stays well within budget.
+    if any_outdoor_raider and world.carter_merchant_ids.len() > 0 {
+        let box_km = max(5.5, world.content.encounter_config.base_detect_km * 1.6)
+        for c_i in 0..world.carter_merchant_ids.len() {
+            let cid = world.carter_merchant_ids[c_i]
+            if not world.parties[cid].alive or world.parties[cid].at_settlement >= 0 {
+                continue
+            }
+            if world.parties[cid].move_order == MoveOrderKind.FleeParty {
+                continue
+            }
+            if ((world.total_minutes + cid) % cadence) != 0 {
+                continue
+            }
+            let cx    = world.parties[cid].x_km
+            let cy    = world.parties[cid].y_km
+            let tgt_s = world.parties[cid].target_settlement
+            if tgt_s >= 0 and tgt_s < world.nodes.len() {
+                let ndx = world.content.nodes[tgt_s].x_km - cx
+                let ndy = world.content.nodes[tgt_s].y_km - cy
+                if ((ndx * ndx) + (ndy * ndy)) <= 1.44 {
+                    continue
+                }
+            }
+            let mut threat_r = -1
+            let my_pow = party_power_score(world, cid)
+            for r_i in 0..r_len {
+                let rid = world.raider_ids[r_i]
+                if not world.parties[rid].alive or world.parties[rid].at_settlement >= 0 or world.total_minutes < world.parties[rid].wait_until_min {
+                    continue
+                }
+                if abs(world.parties[rid].x_km - cx) > box_km or abs(world.parties[rid].y_km - cy) > box_km {
+                    continue
+                }
+                if (party_power_score(world, rid) >= (my_pow * 1.25)) and can_party_see_party(world, cid, rid) {
+                    set threat_r = rid
+                    break
+                }
+            }
+            if threat_r >= 0 {
+                let shelter = nearest_shelter_node(world, cid)
+                let sh_x    = world.content.nodes[shelter].x_km
+                let sh_y    = world.content.nodes[shelter].y_km
+                let wp_cnt  = nav_plan_party_path(mut world, cid, sh_x, sh_y, allow_clandestine = false)
+                if wp_cnt > 0 {
+                    set world.parties[cid].move_order        = MoveOrderKind.FleeParty
+                    set world.parties[cid].target_party      = threat_r
+                    set world.parties[cid].target_settlement = shelter
+                    set world.parties[cid].target_x_km       = sh_x
+                    set world.parties[cid].target_y_km       = sh_y
+                    set world.parties[cid].route_len         = 0
+                    set world.parties[cid].route_next        = 0
+                    set world.parties[cid].leg_edge          = -1
+                    set world.parties[cid].reversing         = false
                 }
             }
         }

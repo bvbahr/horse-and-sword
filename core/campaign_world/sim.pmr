@@ -139,6 +139,15 @@ pub fn World.create(spec: CampaignContent, allocator: *mut mem::Allocator) -> Wo
         }
         out
     }
+    let carter_merchant_ids = {
+        let mut out = Array[int].with_cap(mut allocator, 32)
+        for idx, pt_spec in spec.parties {
+            if pt_spec.kind == PartyKind.Carter or pt_spec.kind == PartyKind.Merchant {
+                mut out.push(mut allocator, idx)
+            }
+        }
+        out
+    }
     let scheduled_party_ids = {
         let mut out = Array[int].with_cap(mut allocator, 32)
         for idx, pt_spec in spec.parties {
@@ -383,6 +392,7 @@ pub fn World.create(spec: CampaignContent, allocator: *mut mem::Allocator) -> Wo
         size_speed_lut       = size_speed_lut,
         raider_ids           = raider_ids,
         warden_ids           = warden_ids,
+        carter_merchant_ids  = carter_merchant_ids,
         scheduled_party_ids  = scheduled_party_ids,
         counters             = WorldCounters(
             days_run           = 0,
@@ -704,12 +714,12 @@ fn start_party_leg(world: *mut World, party_id: int, allow_clandestine: bool) ->
     set world.parties[party_id].leg_cost             = world.content.edges[eid].length_km
     set world.parties[party_id].reversing            = false
     set world.parties[party_id].heading_rad          = atan2(world.graph.y[next_node] - world.graph.y[from_node], world.graph.x[next_node] - world.graph.x[from_node])
-    set world.parties[party_id].active_crossing_edge = if world.content.edges[eid].crossing_portals.len() > 0 {
+    set world.parties[party_id].active_crossing_edge = -1
+    set world.parties[party_id].crossing_paid_edge   = if world.content.edges[eid].crossing_portals.len() > 0 {
         eid
     } else {
         -1
     }
-    set world.parties[party_id].crossing_paid_edge = eid
     return true
 }
 
@@ -949,6 +959,8 @@ fn settle_party_at_settlement(world: *mut World, party_id: int, node_id: int, ar
     set world.parties[party_id].at_settlement        = node_id
     set world.parties[party_id].x_km                 = world.graph.x[node_id]
     set world.parties[party_id].y_km                 = world.graph.y[node_id]
+    set world.parties[party_id].prev_x_km            = world.graph.x[node_id]
+    set world.parties[party_id].prev_y_km            = world.graph.y[node_id]
     set world.parties[party_id].move_order           = MoveOrderKind.Idle
     set world.parties[party_id].target_party         = -1
     set world.parties[party_id].target_settlement    = -1
@@ -973,11 +985,22 @@ enum FreeStepResult { Moved, BlockedPortal, BlockedTerrain }
 
 fn release_paid_portal_if_exited(world: *mut World, party_id: int) {
     let paid = world.parties[party_id].crossing_paid_edge
-    if paid >= 0 {
-        if not is_within_portal_zone(&world.content, paid, world.parties[party_id].x_km, world.parties[party_id].y_km, 0.15) {
-            set world.parties[party_id].crossing_paid_edge   = -1
-            set world.parties[party_id].active_crossing_edge = -1
-        }
+    if paid < 0 {
+        return
+    }
+    // Keep a GraphRoute prepaid crossing latch active until the party actually enters and then exits that portal.
+    if world.parties[party_id].active_crossing_edge != paid {
+        return
+    }
+    let px       = world.parties[party_id].x_km
+    let py       = world.parties[party_id].y_km
+    let cur_cell = nav_cell_at(&world.nav, px, py)
+    if cur_cell >= 0 and int(world.nav.cell_kind[cur_cell]) == int(NavCellKind.CrossingPortal) and world.nav.cell_edge[cur_cell] == paid {
+        return
+    }
+    if not is_within_portal_zone(world, paid, px, py, 0.25) {
+        set world.parties[party_id].crossing_paid_edge   = -1
+        set world.parties[party_id].active_crossing_edge = -1
     }
 }
 
@@ -1112,6 +1135,14 @@ fn step_party_movement(world: *mut World, minutes: int) {
     for party_id in 0..world.parties.len() {
         let p_ro = &world.parties[party_id]
         if not p_ro.alive {
+            continue
+        }
+        // Hold outdoor raiders/wardens motionless during post-encounter cooldown (`wait_until_min`) so they never ghost-stalk.
+        if (p_ro.kind == PartyKind.Raider or p_ro.kind == PartyKind.Warden) and p_ro.at_settlement < 0 and world.total_minutes < p_ro.wait_until_min {
+            if p_ro.prev_x_km != p_ro.x_km or p_ro.prev_y_km != p_ro.y_km {
+                set world.parties[party_id].prev_x_km = world.parties[party_id].x_km
+                set world.parties[party_id].prev_y_km = world.parties[party_id].y_km
+            }
             continue
         }
         if not party_is_traveling(p_ro) {
@@ -1314,6 +1345,7 @@ fn step_party_movement(world: *mut World, minutes: int) {
         }
         let mut dist_left = spd_bd.final_km_day * step_days
         let mut entered   = false
+        let mut moved_any = false
 
         while dist_left > 1.0e-6 and world.parties[party_id].waypoint_next < world.parties[party_id].waypoint_len {
             let cur_ord = world.parties[party_id].move_order
@@ -1343,22 +1375,24 @@ fn step_party_movement(world: *mut World, minutes: int) {
             let next_y = world.parties[party_id].y_km + ((dy / dist) * move_d)
             let step_r = try_free_roam_step(mut world, party_id, next_x, next_y, spd_bd.final_km_day)
             if step_r == FreeStepResult.Moved {
+                set moved_any = true
                 set dist_left -= move_d
                 if move_d >= (dist - 1.0e-5) {
                     set world.parties[party_id].waypoint_next += 1
                 }
             } else {
                 // Path blocked mid-march (e.g. ford flooded or toll/pass check failed): attempt dynamic NavGrid detour.
+                let goal_x  = world.parties[party_id].target_x_km
+                let goal_y  = world.parties[party_id].target_y_km
+                let allow_c = world.parties[party_id].allow_clandestine
+                let replan  = nav_plan_party_path(mut world, party_id, goal_x, goal_y, allow_c)
+                let same_wp = replan > 0 and not moved_any and abs(world.parties[party_id].waypoints_x[0] - wp_x) <= 1.0e-4 and abs(world.parties[party_id].waypoints_y[0] - wp_y) <= 1.0e-4
                 set world.counters.mid_leg_reversals += 1
                 if party_id == world.player_party {
                     set world.counters.player_reversals += 1
                     push_chronicle(mut world, -1, "CROSSING_BLOCKED | REPLAN")
                 }
-                let goal_x  = world.parties[party_id].target_x_km
-                let goal_y  = world.parties[party_id].target_y_km
-                let allow_c = world.parties[party_id].allow_clandestine
-                let replan  = nav_plan_party_path(mut world, party_id, goal_x, goal_y, allow_c)
-                if replan == 0 {
+                if replan == 0 or same_wp {
                     set world.parties[party_id].move_order        = MoveOrderKind.Idle
                     set world.parties[party_id].waypoint_len      = 0
                     set world.parties[party_id].waypoint_next     = 0
@@ -1383,6 +1417,21 @@ fn step_party_movement(world: *mut World, minutes: int) {
                 }
             }
             if cur_ord != MoveOrderKind.ChaseParty {
+                // Multi-chunk continuation for paths exceeding MAX_WAYPOINTS without counting a reversal.
+                let rem_dx    = world.parties[party_id].target_x_km - world.parties[party_id].x_km
+                let rem_dy    = world.parties[party_id].target_y_km - world.parties[party_id].y_km
+                let need_more = ((rem_dx * rem_dx) + (rem_dy * rem_dy)) > 0.09
+                if need_more {
+                    let allow_c = world.parties[party_id].allow_clandestine
+                    let more_wp = nav_plan_party_path(mut world, party_id, world.parties[party_id].target_x_km, world.parties[party_id].target_y_km, allow_c)
+                    if more_wp > 0 {
+                        let ndx = world.parties[party_id].waypoints_x[more_wp - 1] - world.parties[party_id].x_km
+                        let ndy = world.parties[party_id].waypoints_y[more_wp - 1] - world.parties[party_id].y_km
+                        if ((ndx * ndx) + (ndy * ndy)) > 0.0025 {
+                            continue
+                        }
+                    }
+                }
                 set world.parties[party_id].move_order        = MoveOrderKind.Idle
                 set world.parties[party_id].waypoint_len      = 0
                 set world.parties[party_id].waypoint_next     = 0
