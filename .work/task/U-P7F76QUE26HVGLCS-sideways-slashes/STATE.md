@@ -26,10 +26,11 @@ Out: which blow is stopped by which guard, timing and reach, which are rules; ch
 - The unit stands on guard-elbows, which holds the parry.
 
 ## Next
-A worker builds it on sideways-slashes, brief gpc21:/scratch/agent1/horse-and-sword/scratch/drive/brief-sideways-slashes.md. Then clips for the owner, an independent review and the merge.
+An independent review runs (gpc21:/scratch/agent1/horse-and-sword/scratch/drive/brief-swords-review.md) of the code and of the owner's sheet drive-calls/2026-12-25g-level-slashes/slashes.ask.json (level, or sparing the men beside, for each slash). Then the sheet goes to the owner; on their answer main is brought in, the checks run and it merges.
 
 ## Evidence
 <!-- Proof against success_criteria: test runs, commits, measurements. -->
+- sideways-slashes ab39f77 (pushed, 2026-12-25), the author's figures, not yet reviewed. Off level across the foe: forehand 59 degrees on main, 7 to 8 now; backhand 37, 3 to 4 now; a second version that spares the men beside has 15 and 33. The four raised blows are told apart at both cameras. A comrade a metre beside, deepest: his raised shield 6.8 cm from the forehand (main none, sparing 1.2) and 7.3 from the backhand (main 2.2), at rest as main, all slashing together 0.3. That breaks the second criterion for a raised shield, which the owner decides on the sheet. Seen stopping, of 125: shields 106 to 119 and 118 to 124, shafts and bare swords 125, the mounted bearer's lance 103 to 25 from the right, who gets a sword. A bare sword goes out farther to parry and cuts up to 14 cm into its holder in a few places. check, save:resume and smoke pass, net:hash main's. Tools and clips: gpc21:/scratch/agent1/horse-and-sword/scratch/sideways-slashes/.
 
 ## Harvest
 <!-- Candidates found along the way. Finalize promotes or drops every unchecked item:
@@ -38,3 +39,5 @@ A worker builds it on sideways-slashes, brief gpc21:/scratch/agent1/horse-and-sw
      - [ ] backlog: …    → record backlog
      - [ ] process: …    → retrospective (change the process, or drop it)
 -->
+- [ ] learning: two poses cannot carry a level cut round a comrade, it needs one between; and the flatter a cut, the earlier it must be parried
+- [ ] backlog: a trunk for the sword rig to put weight in the cut; the forehand's stop on a bare sword, caught near the hilt; the slashes seen from the player's own eyes

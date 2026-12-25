@@ -44,7 +44,7 @@ From s-banners-avatars (U-CRQIJIOCENWV4TLN): content/render/poses.json has no ri
 
 
 ## Next
-The levies' and the riders' bearers get a sword in place of the spear and the lance: branch bearer-swords from main, part 2 of gpc21:/scratch/agent1/horse-and-sword/scratch/drive/brief-bearer-swords.md. Then a review, and pictures and clips for the owner, who is asked about the fifth criterion's bearers in one go.
+The independent review of bearer-swords runs with that of the slashes. The owner is asked on drive-calls/2026-12-25g-level-slashes/slashes.ask.json whether the levies' bearer is right and whether the riders' sword waits for s-weapon-lengths (recommended).
 
 ## Evidence
 <!-- Proof against success_criteria: test runs, commits, measurements. -->
@@ -59,6 +59,7 @@ The levies' and the riders' bearers get a sword in place of the spear and the la
 - The one look at the fixes (2026-12-25): merge, the high finding is cured at its root. The reviewer's own run over 6000 ticks of four_tiers: 88 saves over 28 hand-overs, every one restored to the same digest (the first version was refused at tick 4254). Low, left: a dead man's wind-up stays in saves, so content whose weapons' offers were edited can be refused for a corpse, as before the branch. check, net:hash, save:resume and smoke pass on 23410c6.
 - The owner on drive-calls/2026-12-25b-bearers-club (2026-12-25): the club's look is good; it hits as hard as the fork ("we will introduce damage types at some point, in which case it's blunt"); comrades' weapons through the pole stay as they are. On drive-calls/2026-12-25f-rider-parry, asked how far a mounted bearer swings his spear to parry: "the standard bearer shouldn't wield a spear. He should wield a 1h weapon such as a sword".
 - The rules' part is on main (2026-12-25, bearer-rules 87bbdd3 with main 17b0b70 in it), the lead's look at how the conflicts were settled: right. check, net:hash at 1 and 4 threads, save:resume (300 of 300 ticks in three runs, one with a bearer fallen in the middle of a blow), smoke and bench:net pass; each cure broken once more fails its test. net:hash moves by the bearer's kit alone: with his comrades' kit every scenario is main's to the tick. Scenario eight, tick 3600: 0x57a090e9f576342b, 3696 stand (main before: 0x388552d6180b4db5, 3664). A swordsman's slash is seen stopping against the rabble bearer's club at 123 of 125 places from the right and 125 from the left; the mounted bearer's spear 103 and 125, which part two takes from him.
+- bearer-swords 1241a7c (pushed, 2026-12-25), the author's figures, not yet reviewed: the levies' bearer wields a worn arming sword and shares the rig, idle profile and corpse of the other sword bearers. Arm at most 5.3 cm in the head as the retainers' bearer, sword 4.2 cm in the trunk in 5 of 264 ways; his guards meet 125 of 125 slashes both ways. check, save:resume and smoke pass; scenario eight 0x9fdffa10f4eda8b4, 3712 alive, 1 and 4 threads agree. 100 retainers equal 175 levies (176 before), levies against rabble unchanged. The riders' bearer is a patch, gpc21:/scratch/agent1/horse-and-sword/scratch/bearer-rules/rider-sword.patch: the rules refuse a reach of 1.1 m on a horse (0.7 + 0.7 needed); blows landed a minute near a foe: lance 6.4, sword of 1.1 m 5.5, of 1.4 m 7.9.
 
 ## Harvest
 <!-- Candidates found along the way. Finalize promotes or drops every unchecked item:
@@ -72,3 +73,4 @@ The levies' and the riders' bearers get a sword in place of the spear and the la
 - [x] backlog: the rider's pole, the far form, severing by a club, what a late joiner sees of the fallen (B-OMUKHQF3MIP6KMU5)
 - [ ] learning: a battle filmed with --shots needs a slowed clock, since one picture takes about half a second to write
 - [ ] backlog: the trial without-shield hangs on one early death and on the commander's limit of 1.25
+- [ ] learning: a lone last man takes the standard up and drops his blow if his weapon changes, so a test with one fighter leaves the troop without a bearer
