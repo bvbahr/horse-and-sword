@@ -43,7 +43,7 @@ A player who sees a blade pass through a foe that is unhurt reads a fault, not a
 
 
 ## Next
-Waits for U-5V6M2L57BOD5YAUN's fourth round, which moves the arms of the guards this one must meet. Then the same worker finds a way for the slash from the right or the left guard, for shaft, bare sword and bearers alike, and the owner sees it before it goes to main.
+Runs on the branch guard-elbows, on top of the new guards (brief gpc21:/scratch/agent1/horse-and-sword/scratch/drive/brief-right-cut.md): the path of the slash, the left guard, or a guard that goes to meet the blow, for shaft, bare sword and bearers. Then one review with U-5V6M2L57BOD5YAUN and the owner's sheet, before main.
 
 ## Evidence
 <!-- Proof against success_criteria: test runs, commits, measurements. -->
