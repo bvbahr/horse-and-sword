@@ -1,22 +1,52 @@
-// 2D cartographic tabletop map renderer & hit-tester (`campaign_client/map_view.pmr`).
-// 100% data-driven from `world.content` (works identically on `vale`, `vale_alt`, or any future pack).
-// Strictly enforces honest non-omniscient display: remote settlements display only the active seat's `LastHeard`
-// freshness, and raiders/wardens appear only within map-state scouting detection range or an active encounter.
+// Living 2D free-roam campaign map renderer & camera-space hit-tester (`campaign_client/map_view.pmr`).
+// 100% data-driven from `world.content` (works identically on `vale`, `vale_alt`, or any mod pack).
+// Enforces honest bidirectional scouting visibility, age-shaded directional MapTracks, opaque chained
+// `MODE_LINE` river/road/contour strokes (zero vertex alpha dots), frustum culling, and render-only 60 FPS
+// subtick visual interpolation between authoritative UDP snapshots.
+import "std/math"
 import "../client/ui/draw"
 import "../client/ui/layout"
+import "../core/campaign_net" as cnet
 import "../core/campaign_world" as cw
 import "./palette" as pal
 
-// True when the player company is stationed inside `node_id` (not outdoors or mid-road).
+// True when the player company is stationed inside `node_id` (not outdoors or mid-march).
 pub fn company_at_node(world: *cw::World, node_id: int) -> bool {
-    let party = &world.parties[world.player_party]
-    return party.at_settlement == node_id
+    return world.parties[world.player_party].at_settlement == node_id
 }
 
-// Honest visibility rule for parties on the tabletop map:
-// - Player company: always shown.
-// - Raiders & Wardens: shown ONLY within active map-state `party_detection_range_km` or during active encounter.
-// - Friendly carters/merchants: shown ONLY within 2.2x scouting range or when stationed at the company's current settlement.
+// Render-only 60 FPS subtick visual interpolation between `prev_x_km/prev_y_km` and `x_km/y_km`.
+// Never mutates simulation state; guards against instant relocation jumps (e.g. covert cove teleport).
+pub fn party_visual_pos(
+    world:        *cw::World,
+    clock:        *cnet::HostClockSnapshot,
+    snap_age_sec: f64,
+    party_idx:    int,
+) -> cw::MapPoint {
+    let party = &world.parties[party_idx]
+    if clock.effective_speed <= 0.0 or world.active_encounter >= 0 or not cw::party_is_traveling(party) {
+        return cw::MapPoint(x_km = party.x_km, y_km = party.y_km)
+    }
+    let dx = party.x_km - party.prev_x_km
+    let dy = party.y_km - party.prev_y_km
+    if ((dx * dx) + (dy * dy)) > 1.0 {
+        return cw::MapPoint(x_km = party.x_km, y_km = party.y_km)
+    }
+    let day_sub  = max(1.0, world.content.day_seconds * f64(cw::CLOCK_SUBTICKS_PER_SEC))
+    let add_sub = max(0.0, snap_age_sec) * clock.effective_speed * f64(cw::CLOCK_SUBTICKS_PER_SEC * cw::MINUTES_PER_DAY)
+    let pred_sub = clamp(f64(world.clock_accum_subticks) + add_sub, 0.0, day_sub)
+    let frac     = clamp(pred_sub / day_sub, 0.0, 1.0)
+    return cw::MapPoint(
+        x_km = math::lerp(party.prev_x_km, party.x_km, frac),
+        y_km = math::lerp(party.prev_y_km, party.y_km, frac),
+    )
+}
+
+// Honest bidirectional spatial visibility for parties on the living map:
+// - Player company: always visible.
+// - Active encounter opponent: always visible.
+// - Raiders & Wardens: strictly `cw::can_party_see_party` (evaluates both observer & target NavGrid terrain).
+// - Friendly Carters/Merchants/Caravans: visible inside same settlement or within 2.2x bidirectional sight range.
 pub fn party_visible_to_seat(world: *cw::World, _seat_idx: int, party_idx: int) -> bool {
     if party_idx < 0 or party_idx >= world.parties.len() {
         return false
@@ -25,57 +55,136 @@ pub fn party_visible_to_seat(world: *cw::World, _seat_idx: int, party_idx: int) 
     if not party.alive {
         return false
     }
-    if party_idx == world.player_party {
+    let p_idx = world.player_party
+    if party_idx == p_idx {
         return true
     }
     if world.active_encounter >= 0 and world.encounters[world.active_encounter].other_party == party_idx {
         return true
     }
-    let p_idx    = world.player_party
-    let player   = &world.parties[p_idx]
-    let woodland = cw::terrain_is_woodland(world, player.node)
-    let detect   = cw::party_detection_range_km(world, p_idx, woodland)
-    let dx       = party.x_km - player.x_km
-    let dy       = party.y_km - player.y_km
-    let dist2    = (dx * dx) + (dy * dy)
-
     if party.kind == cw::PartyKind.Raider or party.kind == cw::PartyKind.Warden {
-        if world.total_minutes < party.wait_until_min {
-            return false
-        }
-        return dist2 <= (detect * detect)
+        return cw::can_party_see_party(world, p_idx, party_idx)
     }
-
-    let wide = detect * 2.2
-    if dist2 <= (wide * wide) {
-        return true
+    let player = &world.parties[p_idx]
+    if party.at_settlement >= 0 {
+        return player.at_settlement >= 0 and player.at_settlement == party.at_settlement
     }
-    return not cw::party_is_traveling(party) and company_at_node(world, party.node)
+    let wide = cw::party_spotting_range_km(world, p_idx, party_idx) * 2.2
+    let dx   = party.x_km - player.x_km
+    let dy   = party.y_km - player.y_km
+    return ((dx * dx) + (dy * dy)) <= (wide * wide)
 }
 
-// Hit-tests settlement medallions and nameplates in canvas coordinates. Returns node index or -1.
-pub fn hit_test_node(world: *cw::World, xform: pal::MapTransform, mouse_x: f32, mouse_y: f32) -> int {
-    if not layout::rect_contains(xform.rect, mouse_x, mouse_y) {
+// ---- Camera-space hit-testing (parties -> settlements -> tracks)
+
+pub fn hit_test_party(
+    world:        *cw::World,
+    clock:        *cnet::HostClockSnapshot,
+    snap_age_sec: f64,
+    cam:          *pal::MapCamera,
+    rect:         layout::Rect,
+    seat_idx:     int,
+    mouse_x:      f32,
+    mouse_y:      f32,
+) -> int {
+    if not layout::rect_contains(rect, mouse_x, mouse_y) {
         return -1
     }
-    let mut best_idx  = -1
-    let mut best_dist = 36.0
-    for n_idx, node in world.content.nodes {
-        let pos  = pal::km_to_px(xform, node.x_km, node.y_km)
+    let p_idx = world.player_party
+    let mut best_idx       = -1
+    let mut best_dist: f32 = 20.0
+    for idx, party in &world.parties {
+        if idx == p_idx or not party.alive or party.at_settlement >= 0 {
+            continue
+        }
+        if not party_visible_to_seat(world, seat_idx, idx) {
+            continue
+        }
+        let vpos = party_visual_pos(world, clock, snap_age_sec, idx)
+        let pos  = pal::cam_km_to_px(cam, rect, vpos.x_km, vpos.y_km)
         let dx   = mouse_x - pos.x
         let dy   = mouse_y - pos.y
         let dist = f32(sqrt(f64((dx * dx) + (dy * dy))))
-        if dist <= 26.0 and dist < best_dist {
+        if dist < best_dist {
+            set best_dist = dist
+            set best_idx  = idx
+        }
+    }
+    return best_idx
+}
+
+pub fn hit_test_settlement(
+    world:   *cw::World,
+    cam:     *pal::MapCamera,
+    rect:    layout::Rect,
+    mouse_x: f32,
+    mouse_y: f32,
+) -> int {
+    if not layout::rect_contains(rect, mouse_x, mouse_y) {
+        return -1
+    }
+    let mut best_idx       = -1
+    let mut best_dist: f32 = 34.0
+    for n_idx, node in &world.content.nodes {
+        let pos  = pal::cam_km_to_px(cam, rect, node.x_km, node.y_km)
+        let dx   = mouse_x - pos.x
+        let dy   = mouse_y - pos.y
+        let dist = f32(sqrt(f64((dx * dx) + (dy * dy))))
+        let rad  = clamp(cam.px_per_km * 0.36, 16.0, 30.0)
+        if dist <= rad and dist < best_dist {
             set best_dist = dist
             set best_idx  = n_idx
-        } else {
-            let plaque = layout::Rect(x = pos.x - 52.0, y = pos.y + 18.0, w = 104.0, h = 34.0)
-            if layout::rect_contains(plaque, mouse_x, mouse_y) and best_idx < 0 {
+        } else if best_idx < 0 {
+            let plate = layout::Rect(x = pos.x - 48.0, y = pos.y + rad - 2.0, w = 96.0, h = 24.0)
+            if layout::rect_contains(plate, mouse_x, mouse_y) {
                 set best_idx = n_idx
             }
         }
     }
     return best_idx
+}
+
+pub fn hit_test_track(
+    world:   *cw::World,
+    cam:     *pal::MapCamera,
+    rect:    layout::Rect,
+    mouse_x: f32,
+    mouse_y: f32,
+) -> int {
+    if not layout::rect_contains(rect, mouse_x, mouse_y) {
+        return -1
+    }
+    let p_idx = world.player_party
+    let mut best_idx       = -1
+    let mut best_dist: f32 = 14.0
+    for idx, track in &world.tracks {
+        if not track.active or cw::can_party_see_track(world, p_idx, track) <= 0 {
+            continue
+        }
+        let pos  = pal::cam_km_to_px(cam, rect, track.x_km, track.y_km)
+        let dx   = mouse_x - pos.x
+        let dy   = mouse_y - pos.y
+        let dist = f32(sqrt(f64((dx * dx) + (dy * dy))))
+        if dist < best_dist {
+            set best_dist = dist
+            set best_idx  = idx
+        }
+    }
+    return best_idx
+}
+
+// ---- Frustum culling & low-level vector helpers
+
+fn point_in_view(bounds: layout::Rect, pos_x: f32, pos_y: f32, margin: f32) -> bool {
+    return (pos_x >= (bounds.x - margin)) and (pos_x <= (bounds.x + bounds.w + margin)) and (pos_y >= (bounds.y - margin)) and (pos_y <= (bounds.y + bounds.h + margin))
+}
+
+fn seg_in_view(bounds: layout::Rect, ax: f32, ay: f32, bx: f32, by: f32, margin: f32) -> bool {
+    let min_x = min(ax, bx)
+    let max_x = max(ax, bx)
+    let min_y = min(ay, by)
+    let max_y = max(ay, by)
+    return (max_x >= (bounds.x - margin)) and (min_x <= (bounds.x + bounds.w + margin)) and (max_y >= (bounds.y - margin)) and (min_y <= (bounds.y + bounds.h + margin))
 }
 
 fn draw_dashed_line(
@@ -138,15 +247,15 @@ fn draw_pill(
     border_c: layout::Colour,
     text_c:   layout::Colour,
     bold:     bool,
-    pad_x: f32 = 7.0,
-    pad_y: f32 = 3.0,
+    pad_x: f32 = 6.0,
+    pad_y: f32 = 2.0,
 ) {
     let style = pal::text_centered(size_px, text_c, bold = bold)
     let meas  = batch.measure(label, style)
     let box_w = meas.w + (pad_x * 2.0)
     let box_h = meas.h + (pad_y * 2.0)
     let rect  = layout::Rect(x = cx - (box_w * 0.5), y = cy - (box_h * 0.5), w = box_w, h = box_h)
-    let rad   = layout::CornerRadius.all(4.0)
+    let rad   = layout::CornerRadius.all(3.0)
     mut batch.rect(rect, bg, rad)
     if border_c.a > 0.0 {
         mut batch.border(rect, border_c, 1.0, 1.0, 1.0, 1.0, rad)
@@ -155,586 +264,637 @@ fn draw_pill(
     mut batch.text(text_rect, label, style)
 }
 
-// Counts whether edge `edge_idx` shares endpoints with an earlier/later edge so parallel edges bow apart cleanly.
-fn parallel_edge_offset(world: *cw::World, edge_idx: int) -> f32 {
-    let edge  = &world.content.edges[edge_idx]
-    let end_a = min(edge.from_node, edge.to_node)
-    let end_b = max(edge.from_node, edge.to_node)
-    let mut same_count = 0
-    let mut rank       = 0
-    for idx, other in world.content.edges {
-        let oa = min(other.from_node, other.to_node)
-        let ob = max(other.from_node, other.to_node)
-        if oa == end_a and ob == end_b {
-            if idx < edge_idx {
-                set rank += 1
-            }
-            set same_count += 1
-        }
-    }
-    if same_count <= 1 {
-        return 0.0
-    }
-    let centered = f32(rank) - (f32(same_count - 1) * 0.5)
-    return centered * 26.0
+fn edge_point_count(edge: *cw::EdgeSpec) -> int {
+    return edge.waypoints.len() + 2
 }
 
-// Checks whether edge `edge_idx` is part of the player company's active route (current leg or exact chosen queued hops).
-fn edge_on_player_route(world: *cw::World, edge_idx: int) -> bool {
-    let party = &world.parties[world.player_party]
-    if not cw::party_is_traveling(party) {
-        return false
+fn edge_point_at(spec: *cw::CampaignContent, edge_id: int, pt_idx: int) -> cw::MapPoint {
+    let edge = &spec.edges[edge_id]
+    if pt_idx <= 0 {
+        let node = &spec.nodes[edge.from_node]
+        return cw::MapPoint(x_km = node.x_km, y_km = node.y_km)
     }
-    if party.leg_edge == edge_idx {
-        return true
+    if pt_idx <= edge.waypoints.len() {
+        return edge.waypoints[pt_idx - 1]
     }
-    let mut prev = party.leg_target
-    for step in (party.route_next + 1)..party.route_len {
-        let next   = party.route[step]
-        let chosen = cw::find_best_edge_between(world, world.player_party, prev, next, party.allow_clandestine)
-        if chosen == edge_idx {
-            return true
-        }
-        set prev = next
-    }
-    return false
+    let node = &spec.nodes[edge.to_node]
+    return cw::MapPoint(x_km = node.x_km, y_km = node.y_km)
 }
 
-fn draw_parchment_backdrop(batch: *mut draw::Batch, bounds: layout::Rect, xform: pal::MapTransform) {
-    // Outer antique map sheet + warm vignette framing.
-    mut batch.rect(bounds, pal::PARCHMENT_EDGE, layout::CornerRadius.all(4.0))
-    let inner = layout::Rect(x = bounds.x + 8.0, y = bounds.y + 8.0, w = max(0.0, bounds.w - 16.0), h = max(0.0, bounds.h - 16.0))
-    mut batch.rect(inner, pal::PARCHMENT_BG, layout::CornerRadius.all(3.0))
+// ---- Layer 1 & 2: Living Ground Floor & Natural Medieval Terrain Features
 
-    // Double cartographic ruling border.
-    let rule_outer = layout::Rect(x = bounds.x + 10.0, y = bounds.y + 10.0, w = max(0.0, bounds.w - 20.0), h = max(0.0, bounds.h - 20.0))
-    let rule_inner = layout::Rect(x = bounds.x + 15.0, y = bounds.y + 15.0, w = max(0.0, bounds.w - 30.0), h = max(0.0, bounds.h - 30.0))
-    mut batch.border(rule_outer, pal::PARCHMENT_RULE, 2.0, 2.0, 2.0, 2.0, layout::CornerRadius.all(2.0))
-    mut batch.border(rule_inner, pal::PARCHMENT_RULE, 1.0, 1.0, 1.0, 1.0, layout::CornerRadius.all(1.0))
+fn draw_living_ground(batch: *mut draw::Batch, bounds: layout::Rect, world: *cw::World, cam: *pal::MapCamera) {
+    mut batch.rect(bounds, pal::WORLD_OUTSIDE, layout::CornerRadius.all(0.0))
+    let nw_pt = pal::cam_km_to_px(cam, bounds, 0.0, world.content.height_km)
+    let se_pt = pal::cam_km_to_px(cam, bounds, world.content.width_km, 0.0)
+    let w_box = layout::Rect(x = nw_pt.x, y = nw_pt.y, w = max(0.0, se_pt.x - nw_pt.x), h = max(0.0, se_pt.y - nw_pt.y))
+    mut batch.rect(w_box, pal::WORLD_MEADOW, layout::CornerRadius.all(3.0))
 
-    // Subtle 4-km cartographic graticule lines inside the inner frame.
-    let step_km: f64 = 4.0
-    let mut grid_x: f64 = step_km
-    while grid_x < f64(xform.map_w_km) {
-        let top_pt = pal::km_to_px(xform, grid_x, f64(xform.map_h_km))
-        let pos_x  = clamp(top_pt.x, rule_inner.x + 4.0, rule_inner.x + rule_inner.w - 4.0)
-        mut batch.line(pos_x, rule_inner.y + 4.0, pos_x, rule_inner.y + rule_inner.h - 4.0, 1.0, pal::PARCHMENT_GRID)
-        mut batch.line(pos_x, rule_outer.y, pos_x, rule_inner.y, 1.2, pal::PARCHMENT_RULE)
-        mut batch.line(pos_x, rule_inner.y + rule_inner.h, pos_x, rule_outer.y + rule_outer.h, 1.2, pal::PARCHMENT_RULE)
-        set grid_x += step_km
-    }
-    let mut grid_y: f64 = step_km
-    while grid_y < f64(xform.map_h_km) {
-        let side_pt = pal::km_to_px(xform, 0.0, grid_y)
-        let pos_y   = clamp(side_pt.y, rule_inner.y + 4.0, rule_inner.y + rule_inner.h - 4.0)
-        mut batch.line(rule_inner.x + 4.0, pos_y, rule_inner.x + rule_inner.w - 4.0, pos_y, 1.0, pal::PARCHMENT_GRID)
-        mut batch.line(rule_outer.x, pos_y, rule_inner.x, pos_y, 1.2, pal::PARCHMENT_RULE)
-        mut batch.line(rule_inner.x + rule_inner.w, pos_y, rule_outer.x + rule_outer.w, pos_y, 1.2, pal::PARCHMENT_RULE)
-        set grid_y += step_km
-    }
-}
-
-// Exact Euclidean distance from point `(px, py)` to line segment `(ax, ay)-(bx, by)`.
-fn dist_point_to_seg(px: f32, py: f32, ax: f32, ay: f32, bx: f32, by: f32) -> f32 {
-    let seg_x = bx - ax
-    let seg_y = by - ay
-    let len2  = (seg_x * seg_x) + (seg_y * seg_y)
-    if len2 <= 0.001 {
-        let dx = px - ax
-        let dy = py - ay
-        return f32(sqrt(f64((dx * dx) + (dy * dy))))
-    }
-    let proj   = clamp((((px - ax) * seg_x) + ((py - ay) * seg_y)) / len2, 0.0, 1.0)
-    let proj_x = ax + (seg_x * proj)
-    let proj_y = ay + (seg_y * proj)
-    let dx     = px - proj_x
-    let dy     = py - proj_y
-    return f32(sqrt(f64((dx * dx) + (dy * dy))))
-}
-
-// Minimum clearance from candidate label center `(cx, cy)` to all settlements, nameplates, road segments, and prior labels.
-fn terrain_label_clearance(
-    cx:       f32,
-    cy:       f32,
-    bounds:   layout::Rect,
-    world:    *cw::World,
-    xform:    pal::MapTransform,
-    placed_x: []f32,
-    placed_y: []f32,
-) -> f32 {
-    // Reject anchors too close to frame edges, compass (top-right), legend (bottom-left), or scale bar (bottom-right).
-    if (cx < (bounds.x + 86.0)) or (cx > (bounds.x + bounds.w - 86.0)) {
-        return -1000.0
-    }
-    if (cy < (bounds.y + 42.0)) or (cy > (bounds.y + bounds.h - 72.0)) {
-        return -1000.0
-    }
-    if (cx > (bounds.x + bounds.w - 110.0)) and (cy < (bounds.y + 100.0)) {
-        return -1000.0
-    }
-    let mut best: f32 = 9999.0
-    for node in &world.content.nodes {
-        let pos = pal::km_to_px(xform, node.x_km, node.y_km)
-        // Clearance against settlement medallion, nameplate, freshness pill, and stationed company banner.
-        let checks: [4]struct { off_x: f32, off_y: f32, pad: f32 } = [
-            struct(off_x = 0.0,  off_y = 0.0,   pad = 16.0),
-            struct(off_x = 0.0,  off_y = 28.0,  pad = 24.0),
-            struct(off_x = 0.0,  off_y = 48.0,  pad = 22.0),
-            struct(off_x = 24.0, off_y = -42.0, pad = 20.0),
-        ]
-        for chk in checks {
-            let dx   = (cx - (pos.x + chk.off_x)) * 0.72
-            let dy   = cy - (pos.y + chk.off_y)
-            let dist = f32(sqrt(f64((dx * dx) + (dy * dy)))) - chk.pad
-            if dist < best {
-                set best = dist
-            }
-        }
-    }
-    for e_idx, edge in world.content.edges {
-        let from_n = &world.content.nodes[edge.from_node]
-        let to_n   = &world.content.nodes[edge.to_node]
-        let p0     = pal::km_to_px(xform, from_n.x_km, from_n.y_km)
-        let p1     = pal::km_to_px(xform, to_n.x_km, to_n.y_km)
-        let bow    = parallel_edge_offset(world, e_idx)
-        let dx     = p1.x - p0.x
-        let dy     = p1.y - p0.y
-        let len    = max(1.0, f32(sqrt(f64((dx * dx) + (dy * dy)))))
-        let midx   = ((p0.x + p1.x) * 0.5) + ((-dy / len) * bow)
-        let midy   = ((p0.y + p1.y) * 0.5) + ((dx / len) * bow)
-        let seg_d  = min(dist_point_to_seg(cx, cy, p0.x, p0.y, midx, midy), dist_point_to_seg(cx, cy, midx, midy, p1.x, p1.y)) * 1.15
-        if seg_d < best {
-            set best = seg_d
-        }
-    }
-    for idx in 0..placed_x.len() {
-        let dx   = (cx - placed_x[idx]) * 0.65
-        let dy   = cy - placed_y[idx]
-        let dist = f32(sqrt(f64((dx * dx) + (dy * dy)))) - 18.0
-        if dist < best {
-            set best = dist
-        }
-    }
-    return best
-}
-
-fn draw_terrain_features(batch: *mut draw::Batch, bounds: layout::Rect, world: *cw::World, xform: pal::MapTransform) {
-    let mut placed_x: [16]f32 = [0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0]
-    let mut placed_y: [16]f32 = [0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0]
-    let mut placed_len        = 0
-
-    // Pass 1: Land patches (arable, woodland, highland).
-    for feat in &world.content.terrain_features {
-        if feat.kind == "river" or feat.points.len() == 0 {
-            continue
-        }
-        let rad_px = max(24.0, f32(feat.radius_km) * xform.scale)
-        let span   = {
-            let mut min_x: f32 = 99999.0
-            let mut max_x: f32 = -99999.0
-            let mut min_y: f32 = 99999.0
-            let mut max_y: f32 = -99999.0
-            let mut sum_x: f32 = 0.0
-            let mut sum_y: f32 = 0.0
-            for point in &feat.points {
-                let pos = pal::km_to_px(xform, point.x_km, point.y_km)
-                set sum_x += pos.x
-                set sum_y += pos.y
-                set min_x = min(min_x, pos.x)
-                set max_x = max(max_x, pos.x)
-                set min_y = min(min_y, pos.y)
-                set max_y = max(max_y, pos.y)
-                if feat.kind == "woodland" {
-                    let outer = layout::Rect(x = pos.x - rad_px, y = pos.y - (rad_px * 0.85), w = rad_px * 2.0, h = rad_px * 1.70)
-                    mut batch.rect(outer, pal::TERRAIN_WOODS, layout::CornerRadius.all(rad_px * 0.80))
-                    let puffs: [5]struct { off_x: f32, off_y: f32, scale_r: f32 } = [
-                        struct(off_x = -0.42, off_y = -0.20, scale_r = 0.36),
-                        struct(off_x = 0.35,  off_y = -0.26, scale_r = 0.32),
-                        struct(off_x = 0.00,  off_y = 0.05,  scale_r = 0.42),
-                        struct(off_x = -0.32, off_y = 0.28,  scale_r = 0.30),
-                        struct(off_x = 0.40,  off_y = 0.22,  scale_r = 0.34),
-                    ]
-                    for puff in puffs {
-                        let puff_r   = rad_px * puff.scale_r
-                        let puff_box = layout::Rect(x = pos.x + (rad_px * puff.off_x) - puff_r, y = pos.y + (rad_px * puff.off_y) - puff_r, w = puff_r * 2.0, h = puff_r * 2.0)
-                        mut batch.rect(puff_box, pal::TERRAIN_WOODS2, layout::CornerRadius.all(puff_r))
-                    }
-                } else if feat.kind == "highland" {
-                    let outer = layout::Rect(x = pos.x - rad_px, y = pos.y - (rad_px * 0.78), w = rad_px * 2.0, h = rad_px * 1.56)
-                    mut batch.rect(outer, pal::TERRAIN_HIGH, layout::CornerRadius.all(rad_px * 0.72))
-                    let mid = layout::Rect(x = pos.x - (rad_px * 0.66), y = pos.y - (rad_px * 0.50), w = rad_px * 1.32, h = rad_px * 1.00)
-                    mut batch.rect(mid, pal::TERRAIN_HIGH2, layout::CornerRadius.all(rad_px * 0.46))
-                    mut batch.border(mid, pal::PARCHMENT_RULE, 1.0, 1.0, 1.0, 1.0, layout::CornerRadius.all(rad_px * 0.46))
-                    mut batch.line(pos.x - 14.0, pos.y + 5.0, pos.x, pos.y - 9.0, 2.0, pal::PARCHMENT_RULE)
-                    mut batch.line(pos.x, pos.y - 9.0, pos.x + 14.0, pos.y + 5.0, 2.0, pal::PARCHMENT_RULE)
-                } else {
-                    let outer = layout::Rect(x = pos.x - rad_px, y = pos.y - (rad_px * 0.80), w = rad_px * 2.0, h = rad_px * 1.60)
-                    mut batch.rect(outer, pal::TERRAIN_ARABLE, layout::CornerRadius.all(rad_px * 0.65))
-                    let inner = layout::Rect(x = pos.x - (rad_px * 0.68), y = pos.y - (rad_px * 0.52), w = rad_px * 1.36, h = rad_px * 1.04)
-                    mut batch.rect(inner, pal::TERRAIN_ARABLE2, layout::CornerRadius.all(rad_px * 0.40))
-                    for row in -2..3 {
-                        let furrow_y = pos.y + (f32(row) * 9.0)
-                        mut batch.line(pos.x - (rad_px * 0.45), furrow_y, pos.x + (rad_px * 0.45), furrow_y, 1.0, pal::PARCHMENT_GRID)
-                    }
+    // Subtle natural meadow relief patches (deterministic from world bounds, no tabletop grid!).
+    let step_km = 5.0
+    let mut row_i = 0
+    let mut cur_y = 2.5
+    while cur_y < world.content.height_km {
+        let mut col_i = 0
+        let mut cur_x = 2.5
+        while cur_x < world.content.width_km {
+            let max_patch_x = world.content.width_km - 2.0
+            let max_patch_y = world.content.height_km - 1.6
+            let in_bounds   = cur_x >= 2.0 and cur_x <= max_patch_x and cur_y >= 1.6 and cur_y <= max_patch_y
+            if (((row_i + col_i) % 2) == 0) and in_bounds {
+                let pos = pal::cam_km_to_px(cam, bounds, cur_x, cur_y)
+                let rad = cam.px_per_km * 1.95
+                if point_in_view(bounds, pos.x, pos.y, rad) {
+                    let patch = layout::Rect(x = pos.x - rad, y = pos.y - (rad * 0.78), w = rad * 2.0, h = rad * 1.56)
+                    mut batch.rect(patch, pal::WORLD_MEADOW_ALT, layout::CornerRadius.all(rad * 0.75))
                 }
             }
-            struct(min_x = min_x, max_x = max_x, min_y = min_y, max_y = max_y, cx = sum_x / f32(feat.points.len()), cy = sum_y / f32(feat.points.len()))
+            set cur_x += step_km
+            set col_i += 1
         }
-        let cands: [8]struct { x: f32, y: f32 } = [
-            struct(x = span.min_x - (rad_px * 0.62), y = span.cy),
-            struct(x = span.max_x + (rad_px * 0.62), y = span.cy),
-            struct(x = span.cx, y = span.min_y - (rad_px * 0.65)),
-            struct(x = span.cx, y = span.max_y + (rad_px * 0.68)),
-            struct(x = span.min_x - (rad_px * 0.45), y = span.max_y + (rad_px * 0.52)),
-            struct(x = span.max_x + (rad_px * 0.45), y = span.min_y - (rad_px * 0.48)),
-            struct(x = span.max_x + (rad_px * 0.45), y = span.max_y + (rad_px * 0.56)),
-            struct(x = span.min_x - (rad_px * 0.45), y = span.min_y - (rad_px * 0.48)),
-        ]
-        let mut best_x          = span.cx
-        let mut best_y          = span.max_y + (rad_px * 0.68)
-        let mut best_score: f32 = -9999.0
-        for cand in cands {
-            let score = terrain_label_clearance(cand.x, cand.y, bounds, world, xform, placed_x.slice(0, placed_len), placed_y.slice(0, placed_len))
-            if score > best_score {
-                set best_score = score
-                set best_x     = cand.x
-                set best_y     = cand.y
+        set cur_y += step_km
+        set row_i += 1
+    }
+    mut batch.border(w_box, pal::WORLD_EDGE_LINE, 2.0, 2.0, 2.0, 2.0, layout::CornerRadius.all(3.0))
+}
+
+fn draw_terrain_features(batch: *mut draw::Batch, bounds: layout::Rect, world: *cw::World, cam: *pal::MapCamera) {
+    // Pass 1: Arable fields & terraced highlands (drawn beneath woods & rivers, matching map.json NavGrid radii).
+    for feat in &world.content.terrain_features {
+        if feat.kind == "river" or feat.kind == "woodland" or feat.points.len() == 0 {
+            continue
+        }
+        let rad_px = max(14.0, f32(feat.radius_km) * cam.px_per_km)
+        for point in &feat.points {
+            let pos = pal::cam_km_to_px(cam, bounds, point.x_km, point.y_km)
+            if not point_in_view(bounds, pos.x, pos.y, rad_px + 20.0) {
+                continue
+            }
+            if feat.kind == "highland" {
+                let base_r = layout::Rect(x = pos.x - rad_px, y = pos.y - (rad_px * 0.88), w = rad_px * 2.0, h = rad_px * 1.76)
+                mut batch.rect(base_r, pal::LAND_HIGH_BASE, layout::CornerRadius.all(rad_px * 0.78))
+                mut batch.border(base_r, pal::LAND_HIGH_CONTOUR, 1.5, 1.5, 1.5, 1.5, layout::CornerRadius.all(rad_px * 0.78))
+                let slope_r = layout::Rect(x = pos.x - (rad_px * 0.72), y = pos.y - (rad_px * 0.62), w = rad_px * 1.44, h = rad_px * 1.24)
+                mut batch.rect(slope_r, pal::LAND_HIGH_SLOPE, layout::CornerRadius.all(rad_px * 0.56))
+                mut batch.border(slope_r, pal::LAND_HIGH_CONTOUR, 1.2, 1.2, 1.2, 1.2, layout::CornerRadius.all(rad_px * 0.56))
+                let crest_r = layout::Rect(x = pos.x - (rad_px * 0.40), y = pos.y - (rad_px * 0.34), w = rad_px * 0.80, h = rad_px * 0.68)
+                mut batch.rect(crest_r, pal::LAND_HIGH_CREST, layout::CornerRadius.all(rad_px * 0.32))
+                // Crisp opaque ridge line.
+                let ridge_w = max(8.0, rad_px * 0.24)
+                mut batch.line(pos.x - ridge_w, pos.y + (ridge_w * 0.35), pos.x, pos.y - (ridge_w * 0.45), 2.0, pal::LAND_HIGH_CONTOUR)
+                mut batch.line(pos.x, pos.y - (ridge_w * 0.45), pos.x + ridge_w, pos.y + (ridge_w * 0.35), 2.0, pal::LAND_HIGH_CONTOUR)
+            } else {
+                // Arable: sunlit tilled plots with subtle opaque furrows.
+                let outer = layout::Rect(x = pos.x - rad_px, y = pos.y - (rad_px * 0.84), w = rad_px * 2.0, h = rad_px * 1.68)
+                mut batch.rect(outer, pal::LAND_ARABLE, layout::CornerRadius.all(rad_px * 0.66))
+                let inner = layout::Rect(x = pos.x - (rad_px * 0.70), y = pos.y - (rad_px * 0.54), w = rad_px * 1.40, h = rad_px * 1.08)
+                mut batch.rect(inner, pal::LAND_ARABLE_PLOT, layout::CornerRadius.all(rad_px * 0.35))
+                let furrow_step = max(8.0, rad_px * 0.16)
+                let mut f_off = -rad_px * 0.40
+                while f_off <= (rad_px * 0.40) {
+                    mut batch.line(pos.x - (rad_px * 0.52), pos.y + f_off, pos.x + (rad_px * 0.52), pos.y + f_off, 1.2, pal::LAND_FURROW)
+                    set f_off += furrow_step
+                }
             }
         }
-        if placed_len < placed_x.len() {
-            set placed_x[placed_len] = best_x
-            set placed_y[placed_len] = best_y
-            set placed_len += 1
-        }
-        draw_pill(mut batch, best_x, best_y, feat.label, 12.0, pal::REGION_PLAQUE_BG, pal::PARCHMENT_RULE, pal::INK_MAIN, bold = false, pad_x = 7.0, pad_y = 2.0)
     }
 
-    // Pass 2: Dynamic river channels (widen & darken when water_level rises).
-    let flooded_water = world.water_level >= 0.70
-    let water_col     = if flooded_water then pal::RIVER_FLOOD else pal::RIVER_CALM
-    let swell_factor  = 1.0 + f32(max(0.0, world.water_level - 0.35) * 1.35)
+    // Pass 2: Woodland floor & multi-crown tree clusters.
+    for feat in &world.content.terrain_features {
+        if feat.kind != "woodland" or feat.points.len() == 0 {
+            continue
+        }
+        let rad_px = max(14.0, f32(feat.radius_km) * cam.px_per_km)
+        // Forest floor under-canopy.
+        for point in &feat.points {
+            let pos = pal::cam_km_to_px(cam, bounds, point.x_km, point.y_km)
+            if not point_in_view(bounds, pos.x, pos.y, rad_px + 20.0) {
+                continue
+            }
+            let floor_r = layout::Rect(x = pos.x - rad_px, y = pos.y - (rad_px * 0.90), w = rad_px * 2.0, h = rad_px * 1.80)
+            mut batch.rect(floor_r, pal::LAND_WOOD_FLOOR, layout::CornerRadius.all(rad_px * 0.85))
+        }
+        // Individual shaded multi-crown tree clusters.
+        let crowns: [7]struct { off_x: f32, off_y: f32, scale_r: f32 } = [
+            struct(off_x = -0.52, off_y = -0.26, scale_r = 0.29),
+            struct(off_x = 0.08,  off_y = -0.44, scale_r = 0.27),
+            struct(off_x = 0.50,  off_y = -0.18, scale_r = 0.28),
+            struct(off_x = -0.18, off_y = 0.04,  scale_r = 0.34),
+            struct(off_x = 0.28,  off_y = 0.18,  scale_r = 0.30),
+            struct(off_x = -0.46, off_y = 0.32,  scale_r = 0.26),
+            struct(off_x = 0.02,  off_y = 0.44,  scale_r = 0.26),
+        ]
+        for point in &feat.points {
+            let pos = pal::cam_km_to_px(cam, bounds, point.x_km, point.y_km)
+            if not point_in_view(bounds, pos.x, pos.y, rad_px + 20.0) {
+                continue
+            }
+            for crown in crowns {
+                let cr_r = max(5.0, rad_px * crown.scale_r)
+                let cx   = pos.x + (rad_px * crown.off_x)
+                let cy   = pos.y + (rad_px * crown.off_y)
+                let shad = layout::Rect(x = cx - cr_r + 3.0, y = cy - cr_r + 4.0, w = cr_r * 2.0, h = cr_r * 2.0)
+                mut batch.rect(shad, pal::LAND_WOOD_SHADOW, layout::CornerRadius.all(cr_r))
+                let body = layout::Rect(x = cx - cr_r, y = cy - cr_r, w = cr_r * 2.0, h = cr_r * 2.0)
+                mut batch.rect(body, pal::LAND_WOOD_CROWN, layout::CornerRadius.all(cr_r))
+                let hi_r = cr_r * 0.54
+                let hi   = layout::Rect(x = cx - hi_r - (cr_r * 0.18), y = cy - hi_r - (cr_r * 0.20), w = hi_r * 2.0, h = hi_r * 2.0)
+                mut batch.rect(hi, pal::LAND_WOOD_HI, layout::CornerRadius.all(hi_r))
+            }
+        }
+    }
+}
+
+// ---- Layer 3: Rivers (strictly opaque `a = 1.0` chained strokes)
+
+fn draw_rivers(batch: *mut draw::Batch, bounds: layout::Rect, world: *cw::World, cam: *pal::MapCamera) {
+    let flooded  = world.water_level >= 0.70
+    let main_col = if flooded then pal::RIVER_FLOOD_OPAQUE else pal::RIVER_CALM_OPAQUE
+    let swell    = 1.0 + f32(max(0.0, world.water_level - 0.35) * 1.10)
+
     for feat in &world.content.terrain_features {
         if feat.kind != "river" or feat.points.len() < 2 {
             continue
         }
-        let base_w = max(8.0, f32(feat.radius_km) * xform.scale * 0.62) * swell_factor
-        let mut best_rx: f32     = 0.0
-        let mut best_ry: f32     = 0.0
-        let mut best_rscore: f32 = -9999.0
-        let mut has_r_cand       = false
+        let water_w = max(8.0, f32(feat.radius_km) * cam.px_per_km * 1.55) * swell
+        let bank_w  = water_w + max(6.0, cam.px_per_km * 0.16)
+        let deep_w  = water_w * 0.50
+
+        // Pass A: mud bank bed (opaque so joins never darken).
         for idx in 0..(feat.points.len() - 1) {
-            let p0 = pal::km_to_px(xform, feat.points[idx].x_km, feat.points[idx].y_km)
-            let p1 = pal::km_to_px(xform, feat.points[idx + 1].x_km, feat.points[idx + 1].y_km)
-            mut batch.line(p0.x, p0.y, p1.x, p1.y, base_w + 5.0, pal::RIVER_BANK)
-            mut batch.line(p0.x, p0.y, p1.x, p1.y, base_w, water_col)
-            if flooded_water {
-                draw_dashed_line(mut batch, p0.x, p0.y, p1.x, p1.y, 10.0, 12.0, 2.0, pal::RIVER_FOAM)
+            let p0 = pal::cam_km_to_px(cam, bounds, feat.points[idx].x_km, feat.points[idx].y_km)
+            let p1 = pal::cam_km_to_px(cam, bounds, feat.points[idx + 1].x_km, feat.points[idx + 1].y_km)
+            if seg_in_view(bounds, p0.x, p0.y, p1.x, p1.y, bank_w) {
+                mut batch.line(p0.x, p0.y, p1.x, p1.y, bank_w, pal::RIVER_BANK_OPAQUE)
             }
-            let seg_dx        = p1.x - p0.x
-            let seg_dy        = p1.y - p0.y
-            let seg_len       = max(1.0, f32(sqrt(f64((seg_dx * seg_dx) + (seg_dy * seg_dy)))))
-            let norm_x        = -seg_dy / seg_len
-            let norm_y        = seg_dx / seg_len
-            let fracs: [3]f32 = [0.25, 0.50, 0.75]
-            for frac in fracs {
-                let base_x        = p0.x + (seg_dx * frac)
-                let base_y        = p0.y + (seg_dy * frac)
-                let sides: [2]f32 = [56.0, -56.0]
-                for side_off in sides {
-                    let cand_x = base_x + (norm_x * side_off)
-                    let cand_y = base_y + (norm_y * side_off)
-                    let score  = terrain_label_clearance(cand_x, cand_y, bounds, world, xform, placed_x.slice(0, placed_len), placed_y.slice(0, placed_len))
-                    if not has_r_cand or score > best_rscore {
-                        set has_r_cand  = true
-                        set best_rscore = score
-                        set best_rx     = cand_x
-                        set best_ry     = cand_y
+        }
+        // Pass B: main water channel (opaque).
+        for idx in 0..(feat.points.len() - 1) {
+            let p0 = pal::cam_km_to_px(cam, bounds, feat.points[idx].x_km, feat.points[idx].y_km)
+            let p1 = pal::cam_km_to_px(cam, bounds, feat.points[idx + 1].x_km, feat.points[idx + 1].y_km)
+            if seg_in_view(bounds, p0.x, p0.y, p1.x, p1.y, water_w) {
+                mut batch.line(p0.x, p0.y, p1.x, p1.y, water_w, main_col)
+            }
+        }
+        // Pass C: deeper midstream current + flood whitewater dashes (opaque).
+        for idx in 0..(feat.points.len() - 1) {
+            let p0 = pal::cam_km_to_px(cam, bounds, feat.points[idx].x_km, feat.points[idx].y_km)
+            let p1 = pal::cam_km_to_px(cam, bounds, feat.points[idx + 1].x_km, feat.points[idx + 1].y_km)
+            if seg_in_view(bounds, p0.x, p0.y, p1.x, p1.y, water_w) {
+                mut batch.line(p0.x, p0.y, p1.x, p1.y, deep_w, pal::RIVER_DEEP_OPAQUE)
+                if flooded {
+                    draw_dashed_line(mut batch, p0.x, p0.y, p1.x, p1.y, 12.0, 14.0, 2.2, pal::RIVER_FOAM_OPAQUE)
+                }
+            }
+        }
+    }
+}
+
+// ---- Layer 4: Curved Authored Roads & Physical Crossing Portal Structures
+
+fn draw_roads_and_crossings(
+    batch:    *mut draw::Batch,
+    bounds:   layout::Rect,
+    world:    *cw::World,
+    cam:      *pal::MapCamera,
+    ui_state: *pal::CampaignUiState,
+    scratch:  *mut mem::Allocator,
+) {
+    let show_cov = ui_state.allow_clandestine or ui_state.shift_held or ui_state.alt_held
+    let player   = &world.parties[world.player_party]
+    let zoom_mul = clamp(cam.px_per_km / 52.0, 0.85, 2.2)
+
+    // Pass 1: Road & track polylines (opaque `a = 1.0` strokes).
+    for e_idx, edge in &world.content.edges {
+        let edge_st = &world.edges[e_idx]
+        let surface = &world.content.surfaces[edge.surface]
+        let p_cnt   = edge_point_count(edge)
+        let is_fast = surface.speed_factor >= 1.0
+        let verge_w = (if is_fast then 6.0 else 4.2) * zoom_mul
+        let core_w  = (if is_fast then 3.4 else 2.2) * zoom_mul
+
+        for seg in 0..(p_cnt - 1) {
+            let pt_a = edge_point_at(&world.content, e_idx, seg)
+            let pt_b = edge_point_at(&world.content, e_idx, seg + 1)
+            let p0   = pal::cam_km_to_px(cam, bounds, pt_a.x_km, pt_a.y_km)
+            let p1   = pal::cam_km_to_px(cam, bounds, pt_b.x_km, pt_b.y_km)
+            if not seg_in_view(bounds, p0.x, p0.y, p1.x, p1.y, verge_w + 10.0) {
+                continue
+            }
+            if edge.clandestine {
+                let col = if show_cov then pal::ROAD_COVERT_HI else pal::ROAD_COVERT
+                draw_dashed_line(mut batch, p0.x, p0.y, p1.x, p1.y, 6.0 * zoom_mul, 7.0 * zoom_mul, max(2.0, core_w), col)
+            } else if edge_st.flooded or edge_st.closed {
+                draw_dashed_line(mut batch, p0.x, p0.y, p1.x, p1.y, 8.0 * zoom_mul, 6.0 * zoom_mul, max(2.6, core_w), pal::FLOOD_CRIMSON)
+            } else if is_fast {
+                mut batch.line(p0.x, p0.y, p1.x, p1.y, verge_w, pal::ROAD_VERGE)
+                mut batch.line(p0.x, p0.y, p1.x, p1.y, core_w, pal::ROAD_COBBLE)
+            } else {
+                mut batch.line(p0.x, p0.y, p1.x, p1.y, verge_w, pal::ROAD_VERGE)
+                draw_dashed_line(mut batch, p0.x, p0.y, p1.x, p1.y, 10.0 * zoom_mul, 4.0 * zoom_mul, core_w, pal::ROAD_DIRT)
+            }
+        }
+    }
+
+    // Pass 2: Physical crossing structures at every authored crossing portal (fords, bridges, ferry piers, coves).
+    for e_idx, edge in &world.content.edges {
+        if edge.crossing_portals.len() == 0 {
+            continue
+        }
+        let edge_st = &world.edges[e_idx]
+        let ckind   = &world.content.crossing_kinds[edge.crossing_kind]
+        let from_n  = &world.content.nodes[edge.from_node]
+        let to_n    = &world.content.nodes[edge.to_node]
+        let dir_x   = f32(to_n.x_km - from_n.x_km)
+        let dir_y   = -f32(to_n.y_km - from_n.y_km)
+        let dir_len = max(0.01, f32(sqrt(f64((dir_x * dir_x) + (dir_y * dir_y)))))
+        let unit_x  = dir_x / dir_len
+        let unit_y  = dir_y / dir_len
+        let norm_x  = -unit_y
+        let norm_y  = unit_x
+        let span_px = clamp(cam.px_per_km * 0.42, 12.0, 28.0)
+        let half_w  = clamp(cam.px_per_km * 0.14, 4.5, 11.0)
+
+        for portal in &edge.crossing_portals {
+            let pos = pal::cam_km_to_px(cam, bounds, portal.x_km, portal.y_km)
+            if not point_in_view(bounds, pos.x, pos.y, span_px + 40.0) {
+                continue
+            }
+            let end_a_x = pos.x - (unit_x * span_px * 0.5)
+            let end_a_y = pos.y - (unit_y * span_px * 0.5)
+            let end_b_x = pos.x + (unit_x * span_px * 0.5)
+            let end_b_y = pos.y + (unit_y * span_px * 0.5)
+
+            if edge_st.flooded or edge_st.closed {
+                mut batch.line(pos.x - 9.0, pos.y - 9.0, pos.x + 9.0, pos.y + 9.0, 3.2, pal::FLOOD_CRIMSON)
+                mut batch.line(pos.x - 9.0, pos.y + 9.0, pos.x + 9.0, pos.y - 9.0, 3.2, pal::FLOOD_CRIMSON)
+                let tag = if edge_st.flooded then "FLOODED" else "CLOSED"
+                draw_pill(mut batch, pos.x, pos.y - 16.0, tag, 12.0, pal::BTN_DANGER, pal::CRIMSON_BDR, pal::INK_MAIN, bold = true, pad_x = 5.0, pad_y = 1.0)
+            } else if edge.clandestine {
+                // Timber mooring jetty on near/far banks.
+                let jetty = layout::Rect(x = pos.x - 6.0, y = pos.y - 4.0, w = 12.0, h = 8.0)
+                mut batch.rect(jetty, pal::TIMBER_WOOD, layout::CornerRadius.all(2.0))
+                mut batch.border(jetty, if show_cov {
+                    pal::GOLD_BORDER
+                } else {
+                    pal::TIMBER_DARK
+                }, 1.2, 1.2, 1.2, 1.2, layout::CornerRadius.all(2.0))
+                if show_cov {
+                    draw_pill(mut batch, pos.x, pos.y + 15.0, "COVE", 12.0, pal::PLAQUE_BG, pal::GOLD_BORDER, pal::INK_GOLD, bold = true, pad_x = 5.0, pad_y = 1.0)
+                }
+            } else if ckind.weather_closes_at >= 0.0 {
+                // Shallow gravel ford stones across the river.
+                mut batch.line(end_a_x, end_a_y, end_b_x, end_b_y, half_w * 1.9, pal::FORD_SHALLOWS)
+                draw_dashed_line(mut batch, end_a_x, end_a_y, end_b_x, end_b_y, 5.0, 4.0, half_w * 0.9, pal::ROAD_COBBLE)
+            } else if edge_st.toll_silver > 0 or ckind.requires_pass {
+                // Toll ferry landing piers + guide cable across water.
+                let pier_a = layout::Rect(x = end_a_x - 5.0, y = end_a_y - 5.0, w = 10.0, h = 10.0)
+                let pier_b = layout::Rect(x = end_b_x - 5.0, y = end_b_y - 5.0, w = 10.0, h = 10.0)
+                mut batch.line(end_a_x, end_a_y, end_b_x, end_b_y, 2.2, pal::ROAD_COBBLE)
+                mut batch.rect(pier_a, pal::TIMBER_WOOD, layout::CornerRadius.all(2.0))
+                mut batch.border(pier_a, pal::TIMBER_DARK, 1.3, 1.3, 1.3, 1.3, layout::CornerRadius.all(2.0))
+                mut batch.rect(pier_b, pal::TIMBER_WOOD, layout::CornerRadius.all(2.0))
+                mut batch.border(pier_b, pal::TIMBER_DARK, 1.3, 1.3, 1.3, 1.3, layout::CornerRadius.all(2.0))
+                if ui_state.alt_held or cam.px_per_km >= 68.0 or player.crossing_paid_edge == e_idx {
+                    let has_pass = cw::party_has_edge_passage(world, world.player_party, e_idx)
+                    if has_pass {
+                        draw_pill(mut batch, pos.x, pos.y - 16.0, "PASS", 12.0, pal::BTN_PRIMARY, pal::MOSS_BORDER, pal::INK_MOSS, bold = true, pad_x = 5.0, pad_y = 1.0)
+                    } else if edge_st.toll_silver > 0 {
+                        draw_pill(mut batch, pos.x, pos.y - 16.0, fmt(mut scratch, "TOLL ${edge_st.toll_silver}"), 12.0, pal::PLAQUE_BG, pal::BRASS_BORDER, pal::INK_GOLD, bold = false, pad_x = 5.0, pad_y = 1.0)
                     }
                 }
-            }
-        }
-        if has_r_cand {
-            if placed_len < placed_x.len() {
-                set placed_x[placed_len] = best_rx
-                set placed_y[placed_len] = best_ry
-                set placed_len += 1
-            }
-            draw_pill(mut batch, best_rx, best_ry, feat.label, 12.0, layout::Colour(r = 0.10, g = 0.16, b = 0.22, a = 0.90), pal::STEEL_BORDER, pal::INK_STEEL, bold = false, pad_x = 6.0, pad_y = 2.0)
-        }
-    }
-}
-
-fn draw_edges(
-    batch:    *mut draw::Batch,
-    world:    *cw::World,
-    xform:    pal::MapTransform,
-    ui_state: *pal::CampaignUiState,
-    scratch:  *mut mem::Allocator,
-) {
-    for e_idx, edge in world.content.edges {
-        let from_n = &world.content.nodes[edge.from_node]
-        let to_n   = &world.content.nodes[edge.to_node]
-        let p0     = pal::km_to_px(xform, from_n.x_km, from_n.y_km)
-        let p1     = pal::km_to_px(xform, to_n.x_km, to_n.y_km)
-        let bow    = parallel_edge_offset(world, e_idx)
-
-        let dx     = p1.x - p0.x
-        let dy     = p1.y - p0.y
-        let len    = max(1.0, f32(sqrt(f64((dx * dx) + (dy * dy)))))
-        let norm_x = -dy / len
-        let norm_y = dx / len
-        let midx   = ((p0.x + p1.x) * 0.5) + (norm_x * bow)
-        let midy   = ((p0.y + p1.y) * 0.5) + (norm_y * bow)
-
-        let edge_st    = &world.edges[e_idx]
-        let surface    = &world.content.surfaces[edge.surface]
-        let on_route   = edge_on_player_route(world, e_idx)
-        let player_p   = &world.parties[world.player_party]
-        let eff_max_kg = min(edge_st.max_cart_load_kg, surface.max_cart_load_kg)
-        let is_track   = (surface.speed_factor < 1.0) or (eff_max_kg < (player_p.cart_class_kg + player_p.load_capacity_kg))
-
-        if on_route {
-            mut batch.line(p0.x, p0.y, midx, midy, 10.0, pal::ROUTE_GOLD)
-            mut batch.line(midx, midy, p1.x, p1.y, 10.0, pal::ROUTE_GOLD)
-        }
-
-        if edge_st.flooded or edge_st.closed {
-            draw_dashed_line(mut batch, p0.x, p0.y, midx, midy, 8.0, 7.0, 4.0, pal::FLOOD_CRIMSON)
-            draw_dashed_line(mut batch, midx, midy, p1.x, p1.y, 8.0, 7.0, 4.0, pal::FLOOD_CRIMSON)
-            mut batch.line(midx - 11.0, midy - 11.0, midx + 11.0, midy + 11.0, 3.5, pal::FLOOD_CRIMSON)
-            mut batch.line(midx - 11.0, midy + 11.0, midx + 11.0, midy - 11.0, 3.5, pal::FLOOD_CRIMSON)
-            let tag = if edge_st.flooded then "FLOODED" else "CLOSED"
-            draw_pill(mut batch, midx, midy - 19.0, tag, 12.0, pal::BTN_DANGER, pal::CRIMSON_BDR, pal::INK_MAIN, bold = true, pad_x = 6.0, pad_y = 2.0)
-        } else if edge.clandestine {
-            let col = if ui_state.allow_clandestine or on_route then pal::COVERT_ACTIVE else pal::COVERT_STROKE
-            draw_dashed_line(mut batch, p0.x, p0.y, midx, midy, 4.0, 6.0, 2.4, col)
-            draw_dashed_line(mut batch, midx, midy, p1.x, p1.y, 4.0, 6.0, 2.4, col)
-            if ui_state.allow_clandestine or on_route {
-                draw_pill(mut batch, midx, midy + 14.0, "COVERT", 12.0, pal::PLAQUE_BG, pal::GOLD_BORDER, pal::INK_GOLD, bold = false, pad_x = 5.0, pad_y = 1.0)
-            }
-        } else if is_track {
-            draw_dashed_line(mut batch, p0.x, p0.y, midx, midy, 9.0, 5.0, 3.2, pal::TRACK_STROKE)
-            draw_dashed_line(mut batch, midx, midy, p1.x, p1.y, 9.0, 5.0, 3.2, pal::TRACK_STROKE)
-        } else {
-            mut batch.line(p0.x, p0.y, midx, midy, 6.2, pal::ROAD_CASING)
-            mut batch.line(midx, midy, p1.x, p1.y, 6.2, pal::ROAD_CASING)
-            mut batch.line(p0.x, p0.y, midx, midy, 3.4, if on_route then pal::ROUTE_GOLD else pal::ROAD_FILL)
-            mut batch.line(midx, midy, p1.x, p1.y, 3.4, if on_route then pal::ROUTE_GOLD else pal::ROAD_FILL)
-        }
-
-        if not edge_st.flooded and not edge_st.closed and not edge.clandestine and (edge_st.toll_silver > 0 or world.content.crossing_kinds[edge.crossing_kind].requires_pass) {
-            let has_pass = cw::party_has_edge_passage(world, world.player_party, e_idx)
-            if has_pass {
-                draw_pill(mut batch, midx, midy - 16.0, "PASS OK", 12.0, pal::BTN_PRIMARY, pal::MOSS_BORDER, pal::INK_MOSS, bold = true, pad_x = 5.0, pad_y = 1.0)
-            } else if edge_st.toll_silver > 0 {
-                let lbl = fmt(mut scratch, "TOLL ${edge_st.toll_silver}")
-                draw_pill(mut batch, midx, midy - 16.0, lbl, 12.0, pal::PLAQUE_BG, pal::BRASS_BORDER, pal::INK_GOLD, bold = false, pad_x = 5.0, pad_y = 1.0)
-            }
-        }
-    }
-}
-
-fn draw_settlements(
-    batch:    *mut draw::Batch,
-    world:    *cw::World,
-    xform:    pal::MapTransform,
-    ui_state: *pal::CampaignUiState,
-    seat_idx: int,
-    scratch:  *mut mem::Allocator,
-) {
-    for n_idx, node in world.content.nodes {
-        let pos      = pal::km_to_px(xform, node.x_km, node.y_km)
-        let selected = n_idx == ui_state.selected_node
-        let hovered  = n_idx == ui_state.hovered_node
-        let here     = company_at_node(world, n_idx)
-        let rad: f32 = if node.is_external then 16.0 else if node.tier >= 3 then 18.0 else 15.0
-
-        if selected or hovered {
-            let halo_r = rad + 6.0
-            let halo   = layout::Rect(x = pos.x - halo_r, y = pos.y - halo_r, w = halo_r * 2.0, h = halo_r * 2.0)
-            let hcol   = if selected then pal::GOLD_BORDER else layout::Colour(r = 0.86, g = 0.72, b = 0.40, a = 0.55)
-            mut batch.border(halo, hcol, 2.5, 2.5, 2.5, 2.5, layout::CornerRadius.all(halo_r))
-        }
-
-        let shadow = layout::Rect(x = pos.x - rad + 2.0, y = pos.y - rad + 3.0, w = rad * 2.0, h = rad * 2.0)
-        mut batch.rect(shadow, layout::Colour(r = 0.05, g = 0.04, b = 0.03, a = 0.42), layout::CornerRadius.all(rad))
-
-        let outer = layout::Rect(x = pos.x - rad, y = pos.y - rad, w = rad * 2.0, h = rad * 2.0)
-        let fill  = layout::Colour(r = node.heraldry_r, g = node.heraldry_g, b = node.heraldry_b, a = 1.0)
-        mut batch.rect(outer, fill, layout::CornerRadius.all(rad))
-        mut batch.border(outer, pal::PLAQUE_BG, 2.6, 2.6, 2.6, 2.6, layout::CornerRadius.all(rad))
-
-        let inner_r = max(4.0, rad - 4.0)
-        let inner   = layout::Rect(x = pos.x - inner_r, y = pos.y - inner_r, w = inner_r * 2.0, h = inner_r * 2.0)
-        mut batch.border(inner, if selected {
-            pal::GOLD_BORDER
-        } else {
-            pal::BRASS_BORDER
-        }, 1.3, 1.3, 1.3, 1.3, layout::CornerRadius.all(inner_r))
-
-        if node.tier >= 3 {
-            let keep = layout::Rect(x = pos.x - 5.0, y = pos.y - 5.0, w = 10.0, h = 10.0)
-            mut batch.rect(keep, pal::INK_MAIN, layout::CornerRadius.all(2.0))
-        } else {
-            let pip = layout::Rect(x = pos.x - 3.5, y = pos.y - 3.5, w = 7.0, h = 7.0)
-            mut batch.rect(pip, pal::INK_MAIN, layout::CornerRadius.all(3.5))
-        }
-
-        let plate_bdr = if selected then pal::GOLD_BORDER else if here then pal::MOSS_BORDER else pal::BRASS_BORDER
-        draw_pill(mut batch, pos.x, pos.y + rad + 12.0, node.name, 14.0, pal::PLAQUE_BG, plate_bdr, pal::INK_MAIN, bold = true, pad_x = 8.0, pad_y = 2.0)
-
-        let fresh_y = pos.y + rad + 33.0
-        if here {
-            draw_pill(mut batch, pos.x, fresh_y, "COMPANY HERE", 12.0, pal::BTN_PRIMARY, pal::MOSS_BORDER, pal::INK_MOSS, bold = true, pad_x = 6.0, pad_y = 1.0)
-        } else if node.is_external {
-            draw_pill(mut batch, pos.x, fresh_y, "BORDER GATE", 12.0, pal::BADGE_BG, pal::IRON_BORDER, pal::INK_MUTED, bold = false, pad_x = 6.0, pad_y = 1.0)
-        } else if seat_idx >= 0 and seat_idx < world.seats.len() and n_idx < world.seats[seat_idx].last_heard.len() {
-            let heard = &world.seats[seat_idx].last_heard[n_idx]
-            if heard.has_heard {
-                let age = max(0, world.total_minutes - heard.heard_at_min)
-                let lbl = if heard.source_person < 0 {
-                    fmt(mut scratch, "VISITED ${pal::format_hours_ago(mut scratch, age)}")
-                } else {
-                    fmt(mut scratch, "HEARD ${pal::format_hours_ago(mut scratch, age)}")
-                }
-                draw_pill(mut batch, pos.x, fresh_y, lbl, 12.0, layout::Colour(r = 0.13, g = 0.19, b = 0.25, a = 0.92), pal::STEEL_BORDER, pal::INK_STEEL, bold = false, pad_x = 6.0, pad_y = 1.0)
             } else {
-                draw_pill(mut batch, pos.x, fresh_y, "UNHEARD", 12.0, layout::Colour(r = 0.14, g = 0.12, b = 0.10, a = 0.86), pal::IRON_BORDER, pal::INK_DIM, bold = false, pad_x = 6.0, pad_y = 1.0)
+                // Wooden pack-bridge deck + twin parapet rails.
+                mut batch.line(end_a_x, end_a_y, end_b_x, end_b_y, half_w * 1.7, pal::TIMBER_WOOD)
+                mut batch.line(end_a_x + (norm_x * half_w), end_a_y + (norm_y * half_w), end_b_x + (norm_x * half_w), end_b_y + (norm_y * half_w), 2.0, pal::TIMBER_DARK)
+                mut batch.line(end_a_x - (norm_x * half_w), end_a_y - (norm_y * half_w), end_b_x - (norm_x * half_w), end_b_y - (norm_y * half_w), 2.0, pal::TIMBER_DARK)
             }
         }
     }
 }
 
-fn draw_parties(
+// ---- Layer 5: Fading Directional MapTracks (fresh olive-green -> dark earth)
+
+fn draw_tracks(
     batch:    *mut draw::Batch,
+    bounds:   layout::Rect,
     world:    *cw::World,
-    xform:    pal::MapTransform,
-    seat_idx: int,
-    scratch:  *mut mem::Allocator,
+    cam:      *pal::MapCamera,
+    ui_state: *pal::CampaignUiState,
+) {
+    let p_idx  = world.player_party
+    let arm_px = clamp(cam.px_per_km * 0.12, 5.0, 12.0)
+    let stroke = clamp(cam.px_per_km * 0.032, 1.8, 3.0)
+
+    for idx, track in &world.tracks {
+        if not track.active {
+            continue
+        }
+        let tier = cw::can_party_see_track(world, p_idx, track)
+        if tier <= 0 {
+            continue
+        }
+        let pos = pal::cam_km_to_px(cam, bounds, track.x_km, track.y_km)
+        if not point_in_view(bounds, pos.x, pos.y, arm_px + 8.0) {
+            continue
+        }
+        let life_tot = max(1, track.expires_min - track.created_min)
+        let age_frac = clamp(f32(world.total_minutes - track.created_min) / f32(life_tot), 0.0, 1.0)
+        let is_hov   = ui_state.hovered_track == idx
+        let col      = if is_hov then pal::GOLD_BORDER else pal::track_age_colour(age_frac)
+
+        // Screen Y is inverted relative to North-up `y_km`.
+        let fwd_x    = f32(cos(track.heading_rad))
+        let fwd_y    = -f32(sin(track.heading_rad))
+        let right_x  = -fwd_y
+        let right_y  = fwd_x
+        let tip_x    = pos.x + (fwd_x * arm_px * 0.65)
+        let tip_y    = pos.y + (fwd_y * arm_px * 0.65)
+        let back_x   = pos.x - (fwd_x * arm_px * 0.45)
+        let back_y   = pos.y - (fwd_y * arm_px * 0.45)
+        let wing_a_x = back_x + (right_x * arm_px * 0.55)
+        let wing_a_y = back_y + (right_y * arm_px * 0.55)
+        let wing_b_x = back_x - (right_x * arm_px * 0.55)
+        let wing_b_y = back_y - (right_y * arm_px * 0.55)
+        mut batch.line(wing_a_x, wing_a_y, tip_x, tip_y, stroke, col)
+        mut batch.line(wing_b_x, wing_b_y, tip_x, tip_y, stroke, col)
+    }
+}
+
+// ---- Layer 6: Active Player Waypoint Breadcrumb & Subtle Scouting Ring
+
+fn draw_player_path_and_sight(
+    batch:    *mut draw::Batch,
+    bounds:   layout::Rect,
+    world:    *cw::World,
+    clock:    *cnet::HostClockSnapshot,
+    cam:      *pal::MapCamera,
+    ui_state: *pal::CampaignUiState,
 ) {
     let p_idx    = world.player_party
     let player   = &world.parties[p_idx]
-    let woodland = cw::terrain_is_woodland(world, player.node)
-    let detect   = cw::party_detection_range_km(world, p_idx, woodland)
-    let p_px     = pal::km_to_px(xform, player.x_km, player.y_km)
+    let p_vis    = party_visual_pos(world, clock, ui_state.snap_age_sec, p_idx)
+    let p_px     = pal::cam_km_to_px(cam, bounds, p_vis.x_km, p_vis.y_km)
+    let in_woods = cw::nav_terrain_at(world, p_vis.x_km, p_vis.y_km) == cw::TerrainKind.Woodland
+    let sight_km = cw::party_detection_range_km(world, p_idx, in_woods)
+    let ring_col = if ui_state.alt_held or ui_state.hovered_bar_pill == pal::BarPill.Sight {
+        layout::Colour(r = 0.88, g = 0.74, b = 0.40, a = 0.58)
+    } else {
+        layout::Colour(r = 0.85, g = 0.75, b = 0.48, a = 0.22)
+    }
+    draw_circle_outline(mut batch, p_px.x, p_px.y, f32(sight_km) * cam.px_per_km, 40, 1.4, ring_col, dashed = true)
 
-    draw_circle_outline(mut batch, p_px.x, p_px.y, f32(detect) * xform.scale, 36, 1.5, layout::Colour(r = 0.36, g = 0.28, b = 0.16, a = 0.45), dashed = true)
+    if not cw::party_is_traveling(player) {
+        return
+    }
+    if player.move_order == cw::MoveOrderKind.SteerDir {
+        let end_x = p_px.x + (f32(player.steer_dx) * 34.0)
+        let end_y = p_px.y - (f32(player.steer_dy) * 34.0)
+        mut batch.line(p_px.x, p_px.y, end_x, end_y, 2.8, pal::PATH_GOLD)
+        draw_circle_outline(mut batch, end_x, end_y, 5.0, 12, 2.0, pal::PATH_GOLD, dashed = false)
+        return
+    }
 
-    for idx, party in world.parties {
-        if idx == p_idx or not party_visible_to_seat(world, seat_idx, idx) {
+    if player.waypoint_len > player.waypoint_next {
+        let mut prev_x = p_px.x
+        let mut prev_y = p_px.y
+        for wp_i in player.waypoint_next..player.waypoint_len {
+            let wp_px = pal::cam_km_to_px(cam, bounds, player.waypoints_x[wp_i], player.waypoints_y[wp_i])
+            if seg_in_view(bounds, prev_x, prev_y, wp_px.x, wp_px.y, 12.0) {
+                draw_dashed_line(mut batch, prev_x, prev_y, wp_px.x, wp_px.y, 8.0, 6.0, 2.6, pal::PATH_GOLD)
+            }
+            set prev_x = wp_px.x
+            set prev_y = wp_px.y
+        }
+        draw_circle_outline(mut batch, prev_x, prev_y, 7.0, 16, 2.0, pal::PATH_GOLD, dashed = false)
+    } else if player.move_order == cw::MoveOrderKind.ChaseParty and player.target_party >= 0 and player.target_party < world.parties.len() {
+        let tgt_vis = party_visual_pos(world, clock, ui_state.snap_age_sec, player.target_party)
+        let tgt_px  = pal::cam_km_to_px(cam, bounds, tgt_vis.x_km, tgt_vis.y_km)
+        draw_dashed_line(mut batch, p_px.x, p_px.y, tgt_px.x, tgt_px.y, 7.0, 5.0, 2.4, pal::FLOOD_CRIMSON)
+    } else if player.move_order == cw::MoveOrderKind.GraphRoute and player.leg_target >= 0 and player.leg_target < world.content.nodes.len() {
+        let dest = &world.content.nodes[player.leg_target]
+        let d_px = pal::cam_km_to_px(cam, bounds, dest.x_km, dest.y_km)
+        draw_dashed_line(mut batch, p_px.x, p_px.y, d_px.x, d_px.y, 8.0, 6.0, 2.6, pal::PATH_GOLD)
+    }
+}
+
+// ---- Layer 7: Architectural Settlement Silhouettes & Crisp Nameplates
+
+fn draw_settlements(
+    batch:    *mut draw::Batch,
+    bounds:   layout::Rect,
+    world:    *cw::World,
+    cam:      *pal::MapCamera,
+    ui_state: *pal::CampaignUiState,
+    seat_idx: int,
+    scratch:  *mut mem::Allocator,
+) {
+    for n_idx, node in &world.content.nodes {
+        let pos = pal::cam_km_to_px(cam, bounds, node.x_km, node.y_km)
+        if not point_in_view(bounds, pos.x, pos.y, 90.0) {
             continue
         }
-        let pos         = pal::km_to_px(xform, party.x_km, party.y_km)
-        let is_foe      = party.kind == cw::PartyKind.Raider or party.kind == cw::PartyKind.Warden
-        let off_x: f32  = if not cw::party_is_traveling(&party) then -22.0 else 0.0
-        let off_y: f32  = if not cw::party_is_traveling(&party) then -18.0 else 0.0
-        let mark_x: f32 = pos.x + off_x
-        let mark_y: f32 = pos.y + off_y
+        let here    = company_at_node(world, n_idx)
+        let hovered = ui_state.hovered_node == n_idx
+        let rad     = clamp(cam.px_per_km * (if node.tier >= 3 then 0.34 else 0.28), 13.0, 26.0)
+        let crest   = layout::Colour(r = node.heraldry_r, g = node.heraldry_g, b = node.heraldry_b, a = 1.0)
+
+        // Subtle ground shadow + hover/presence ring.
+        let shad = layout::Rect(x = pos.x - rad + 2.0, y = pos.y - rad + 3.0, w = rad * 2.0, h = rad * 2.0)
+        mut batch.rect(shad, layout::Colour(r = 0.04, g = 0.05, b = 0.03, a = 0.45), layout::CornerRadius.all(rad))
+        if hovered or here {
+            let halo_r = rad + 5.0
+            let halo   = layout::Rect(x = pos.x - halo_r, y = pos.y - halo_r, w = halo_r * 2.0, h = halo_r * 2.0)
+            mut batch.border(halo, if here {
+                pal::MOSS_BORDER
+            } else {
+                pal::GOLD_BORDER
+            }, 2.2, 2.2, 2.2, 2.2, layout::CornerRadius.all(halo_r))
+        }
+
+        if node.is_external {
+            // Twin stone border gatehouse pillars.
+            let left_t  = layout::Rect(x = pos.x - rad * 0.72, y = pos.y - rad * 0.55, w = rad * 0.52, h = rad * 1.10)
+            let right_t = layout::Rect(x = pos.x + rad * 0.20, y = pos.y - rad * 0.55, w = rad * 0.52, h = rad * 1.10)
+            mut batch.rect(left_t, pal::STONE_WALL, layout::CornerRadius.all(2.0))
+            mut batch.rect(right_t, pal::STONE_WALL, layout::CornerRadius.all(2.0))
+            mut batch.border(left_t, pal::PLAQUE_BG, 1.5, 1.5, 1.5, 1.5, layout::CornerRadius.all(2.0))
+            mut batch.border(right_t, pal::PLAQUE_BG, 1.5, 1.5, 1.5, 1.5, layout::CornerRadius.all(2.0))
+            mut batch.line(pos.x - rad * 0.55, pos.y - rad * 0.35, pos.x + rad * 0.55, pos.y - rad * 0.35, 3.0, pal::TIMBER_WOOD)
+        } else if node.tier >= 3 {
+            // Walled market town: stone curtain wall + central keep + clay roofs + heraldic shield.
+            let wall = layout::Rect(x = pos.x - rad, y = pos.y - rad, w = rad * 2.0, h = rad * 2.0)
+            mut batch.rect(wall, pal::STONE_WALL, layout::CornerRadius.all(rad))
+            mut batch.border(wall, pal::PLAQUE_BG, 2.2, 2.2, 2.2, 2.2, layout::CornerRadius.all(rad))
+            let yard = layout::Rect(x = pos.x - (rad * 0.76), y = pos.y - (rad * 0.76), w = rad * 1.52, h = rad * 1.52)
+            mut batch.rect(yard, pal::ROAD_DIRT, layout::CornerRadius.all(rad * 0.76))
+            let keep = layout::Rect(x = pos.x - (rad * 0.36), y = pos.y - (rad * 0.36), w = rad * 0.72, h = rad * 0.72)
+            mut batch.rect(keep, pal::ROOF_SLATE, layout::CornerRadius.all(2.0))
+            mut batch.border(keep, pal::PLAQUE_BG, 1.4, 1.4, 1.4, 1.4, layout::CornerRadius.all(2.0))
+            let shield = layout::Rect(x = pos.x + (rad * 0.24), y = pos.y - (rad * 0.90), w = 10.0, h = 11.0)
+            mut batch.rect(shield, crest, layout::CornerRadius.all(2.0))
+            mut batch.border(shield, pal::PLAQUE_BG, 1.2, 1.2, 1.2, 1.2, layout::CornerRadius.all(2.0))
+        } else {
+            // Timber village / hamlet: palisade ring + gabled hall + roofs + heraldic crest.
+            let ring = layout::Rect(x = pos.x - rad, y = pos.y - rad, w = rad * 2.0, h = rad * 2.0)
+            mut batch.rect(ring, pal::TIMBER_WOOD, layout::CornerRadius.all(rad))
+            mut batch.border(ring, pal::PLAQUE_BG, 1.8, 1.8, 1.8, 1.8, layout::CornerRadius.all(rad))
+            let yard = layout::Rect(x = pos.x - (rad * 0.78), y = pos.y - (rad * 0.78), w = rad * 1.56, h = rad * 1.56)
+            mut batch.rect(yard, pal::ROAD_DIRT, layout::CornerRadius.all(rad * 0.78))
+            let hall = layout::Rect(x = pos.x - (rad * 0.44), y = pos.y - (rad * 0.28), w = rad * 0.88, h = rad * 0.56)
+            mut batch.rect(hall, pal::ROOF_CLAY, layout::CornerRadius.all(2.0))
+            mut batch.border(hall, pal::PLAQUE_BG, 1.2, 1.2, 1.2, 1.2, layout::CornerRadius.all(2.0))
+            let shield = layout::Rect(x = pos.x + (rad * 0.22), y = pos.y - (rad * 0.86), w = 9.0, h = 10.0)
+            mut batch.rect(shield, crest, layout::CornerRadius.all(2.0))
+            mut batch.border(shield, pal::PLAQUE_BG, 1.1, 1.1, 1.1, 1.1, layout::CornerRadius.all(2.0))
+        }
+
+        // Crisp nameplate beneath settlement; freshness badge shown only on Alt/hover/presence to keep living map uncluttered.
+        let plate_bdr = if here then pal::MOSS_BORDER else if hovered then pal::GOLD_BORDER else pal::BRASS_BORDER
+        draw_pill(mut batch, pos.x, pos.y + rad + 11.0, node.name, 14.0, pal::PLAQUE_BG, plate_bdr, pal::INK_MAIN, bold = true, pad_x = 7.0, pad_y = 2.0)
+
+        if ui_state.alt_held or hovered or here {
+            let badge_y = pos.y + rad + 30.0
+            if here {
+                draw_pill(mut batch, pos.x, badge_y, "HERE", 12.0, pal::BTN_PRIMARY, pal::MOSS_BORDER, pal::INK_MOSS, bold = true, pad_x = 5.0, pad_y = 1.0)
+            } else if node.is_external {
+                draw_pill(mut batch, pos.x, badge_y, "GATE", 12.0, pal::BADGE_BG, pal::IRON_BORDER, pal::INK_MUTED, bold = false, pad_x = 5.0, pad_y = 1.0)
+            } else if seat_idx >= 0 and seat_idx < world.seats.len() and n_idx < world.seats[seat_idx].last_heard.len() {
+                let heard = &world.seats[seat_idx].last_heard[n_idx]
+                if heard.has_heard {
+                    let age = max(0, world.total_minutes - heard.heard_at_min)
+                    let tag = if heard.source_person < 0 {
+                        fmt(mut scratch, "VISITED ${pal::format_age_short(mut scratch, age)}")
+                    } else {
+                        fmt(mut scratch, "HEARD ${pal::format_age_short(mut scratch, age)}")
+                    }
+                    draw_pill(mut batch, pos.x, badge_y, tag, 12.0, layout::Colour(r = 0.12, g = 0.18, b = 0.24, a = 0.92), pal::STEEL_BORDER, pal::INK_STEEL, bold = false, pad_x = 5.0, pad_y = 1.0)
+                } else {
+                    draw_pill(mut batch, pos.x, badge_y, "UNHEARD", 12.0, pal::PLAQUE_BG, pal::IRON_BORDER, pal::INK_DIM, bold = false, pad_x = 5.0, pad_y = 1.0)
+                }
+            }
+        }
+    }
+}
+
+// ---- Layer 8: Living Parties & Shared Player Company Banner
+
+fn draw_parties(
+    batch:    *mut draw::Batch,
+    bounds:   layout::Rect,
+    world:    *cw::World,
+    clock:    *cnet::HostClockSnapshot,
+    cam:      *pal::MapCamera,
+    ui_state: *pal::CampaignUiState,
+    seat_idx: int,
+    scratch:  *mut mem::Allocator,
+) {
+    let p_idx = world.player_party
+    for idx, party in &world.parties {
+        if idx == p_idx or not party.alive or party.at_settlement >= 0 {
+            continue
+        }
+        if not party_visible_to_seat(world, seat_idx, idx) {
+            continue
+        }
+        let vpos = party_visual_pos(world, clock, ui_state.snap_age_sec, idx)
+        let pos  = pal::cam_km_to_px(cam, bounds, vpos.x_km, vpos.y_km)
+        if not point_in_view(bounds, pos.x, pos.y, 80.0) {
+            continue
+        }
+        let is_foe = party.kind == cw::PartyKind.Raider or party.kind == cw::PartyKind.Warden
+        let is_hov = ui_state.hovered_party == idx
+        let fwd_x  = f32(cos(party.heading_rad))
+        let fwd_y  = -f32(sin(party.heading_rad))
 
         if is_foe {
-            let box_r = layout::Rect(x = mark_x - 9.0, y = mark_y - 9.0, w = 18.0, h = 18.0)
-            mut batch.rect(box_r, pal::BTN_DANGER, layout::CornerRadius.all(3.0))
-            mut batch.border(box_r, pal::CRIMSON_BDR, 2.0, 2.0, 2.0, 2.0, layout::CornerRadius.all(3.0))
-            mut batch.line(mark_x - 4.5, mark_y - 4.5, mark_x + 4.5, mark_y + 4.5, 2.0, pal::INK_MAIN)
-            mut batch.line(mark_x - 4.5, mark_y + 4.5, mark_x + 4.5, mark_y - 4.5, 2.0, pal::INK_MAIN)
-            let foe_lbl = fmt(mut scratch, "${party.name} (${party.men})")
-            draw_pill(mut batch, mark_x, mark_y - 18.0, foe_lbl, 12.0, pal::BTN_DANGER, pal::CRIMSON_BDR, pal::INK_MAIN, bold = true, pad_x = 5.0, pad_y = 1.0)
+            let fill = if party.kind == cw::PartyKind.Raider then pal::BTN_DANGER else pal::BTN_STEEL
+            let bdr  = if is_hov {
+                pal::GOLD_BORDER
+            } else if party.kind == cw::PartyKind.Raider {
+                pal::CRIMSON_BDR
+            } else {
+                pal::STEEL_BORDER
+            }
+            let body = layout::Rect(x = pos.x - 8.5, y = pos.y - 8.5, w = 17.0, h = 17.0)
+            mut batch.rect(body, fill, layout::CornerRadius.all(4.0))
+            mut batch.border(body, bdr, 2.0, 2.0, 2.0, 2.0, layout::CornerRadius.all(4.0))
+            mut batch.line(pos.x, pos.y, pos.x + (fwd_x * 13.0), pos.y + (fwd_y * 13.0), 2.2, pal::INK_MAIN)
+            let lbl = fmt(mut scratch, "${party.name} | ${party.men - party.wounded}")
+            draw_pill(mut batch, pos.x, pos.y - 18.0, lbl, 12.0, fill, bdr, pal::INK_MAIN, bold = true, pad_x = 5.0, pad_y = 1.0)
         } else {
-            let cart = layout::Rect(x = mark_x - 7.0, y = mark_y - 6.0, w = 14.0, h = 12.0)
-            mut batch.rect(cart, pal::CARD_ACTIVE, layout::CornerRadius.all(3.0))
-            mut batch.border(cart, pal::BRASS_BORDER, 1.5, 1.5, 1.5, 1.5, layout::CornerRadius.all(3.0))
+            let body = layout::Rect(x = pos.x - 7.0, y = pos.y - 5.5, w = 14.0, h = 11.0)
+            mut batch.rect(body, pal::CARD_ACTIVE, layout::CornerRadius.all(3.0))
+            mut batch.border(body, if is_hov {
+                pal::GOLD_BORDER
+            } else {
+                pal::BRASS_BORDER
+            }, 1.5, 1.5, 1.5, 1.5, layout::CornerRadius.all(3.0))
+            mut batch.line(pos.x, pos.y, pos.x + (fwd_x * 10.0), pos.y + (fwd_y * 10.0), 1.8, pal::INK_GOLD)
+            if is_hov or ui_state.alt_held or cam.px_per_km >= 78.0 {
+                let lbl = fmt(mut scratch, "${party.name} | ${party.men}")
+                draw_pill(mut batch, pos.x, pos.y - 16.0, lbl, 12.0, pal::PLAQUE_BG, pal::BRASS_BORDER, pal::INK_MAIN, bold = false, pad_x = 5.0, pad_y = 1.0)
+            }
         }
     }
 
-    let stationed = not cw::party_is_traveling(player)
-    let cx        = p_px.x + (if stationed then 22.0 else 0.0)
-    let cy        = p_px.y + (if stationed then -22.0 else 0.0)
+    // Player company banner (interpolated smoothly at 60 FPS).
+    let player     = &world.parties[p_idx]
+    let p_vis      = party_visual_pos(world, clock, ui_state.snap_age_sec, p_idx)
+    let p_px       = pal::cam_km_to_px(cam, bounds, p_vis.x_km, p_vis.y_km)
+    let off_x: f32 = if player.at_settlement >= 0 then 20.0  else 0.0
+    let off_y: f32 = if player.at_settlement >= 0 then -18.0 else 0.0
+    let cx         = p_px.x + off_x
+    let cy         = p_px.y + off_y
 
-    mut batch.line(cx, cy + 11.0, cx, cy - 16.0, 2.8, pal::PLAQUE_BG)
-    let flag = layout::Rect(x = cx + 1.0, y = cy - 16.0, w = 22.0, h = 13.0)
+    if cw::party_is_traveling(player) {
+        let fwd_x = f32(cos(player.heading_rad))
+        let fwd_y = -f32(sin(player.heading_rad))
+        mut batch.line(cx, cy + 4.0, cx + (fwd_x * 16.0), cy + 4.0 + (fwd_y * 16.0), 2.6, pal::PATH_GOLD)
+    }
+
+    mut batch.line(cx, cy + 10.0, cx, cy - 16.0, 2.8, pal::PLAQUE_BG)
+    let flag = layout::Rect(x = cx + 1.0, y = cy - 16.0, w = 22.0, h = 12.0)
     mut batch.rect(flag, pal::GOLD_BORDER, layout::CornerRadius.all(2.0))
     mut batch.border(flag, pal::PLAQUE_BG, 1.5, 1.5, 1.5, 1.5, layout::CornerRadius.all(2.0))
 
-    let token = layout::Rect(x = cx - 10.0, y = cy + 2.0, w = 20.0, h = 16.0)
+    let token = layout::Rect(x = cx - 9.0, y = cy + 1.0, w = 18.0, h = 14.0)
     mut batch.rect(token, pal::PLAQUE_BG, layout::CornerRadius.all(4.0))
     mut batch.border(token, pal::GOLD_BORDER, 2.0, 2.0, 2.0, 2.0, layout::CornerRadius.all(4.0))
-    let posture_name = if player.posture >= 0 and player.posture < world.content.postures.len() {
-        world.content.postures[player.posture].name
+
+    let fit_men = player.men - player.wounded
+    let badge_s = if cw::party_is_traveling(player) and player.order_seat >= 0 {
+        fmt(mut scratch, "${fit_men} | S${player.order_seat}")
     } else {
-        "Travel"
+        fmt(mut scratch, "${fit_men}")
     }
-    let badge_lbl = fmt(mut scratch, "${player.men} men | ${posture_name}")
-    draw_pill(mut batch, cx + 10.0, cy - 27.0, badge_lbl, 12.0, pal::PLAQUE_BG, pal::GOLD_BORDER, pal::INK_GOLD, bold = true, pad_x = 6.0, pad_y = 2.0)
+    draw_pill(mut batch, cx + 8.0, cy - 26.0, badge_s, 12.0, pal::PLAQUE_BG, pal::GOLD_BORDER, pal::INK_GOLD, bold = true, pad_x = 5.0, pad_y = 1.0)
 }
 
-fn draw_cartographic_ornaments(batch: *mut draw::Batch, bounds: layout::Rect, xform: pal::MapTransform, scratch: *mut mem::Allocator) {
-    let cx: f32  = bounds.x + bounds.w - 46.0
-    let cy: f32  = bounds.y + 46.0
-    let rad: f32 = 18.0
-    draw_circle_outline(mut batch, cx, cy, rad, 24, 1.4, pal::PARCHMENT_RULE, dashed = false)
-    mut batch.line(cx, cy - rad - 3.0, cx, cy + rad + 3.0, 1.8, pal::PARCHMENT_RULE)
-    mut batch.line(cx - rad - 3.0, cy, cx + rad + 3.0, cy, 1.5, pal::PARCHMENT_RULE)
-    mut batch.line(cx, cy - rad - 3.0, cx - 5.0, cy - 6.0, 2.0, pal::FLOOD_CRIMSON)
-    mut batch.line(cx, cy - rad - 3.0, cx + 5.0, cy - 6.0, 2.0, pal::FLOOD_CRIMSON)
-    draw_pill(mut batch, cx, cy - rad - 12.0, "N", 12.0, pal::PLAQUE_BG, pal::BRASS_BORDER, pal::INK_GOLD, bold = true, pad_x = 4.0, pad_y = 1.0)
+// ---- Master Living 2D World Renderer
 
-    let bar_km: f32 = 5.0
-    let bar_px      = clamp(bar_km * xform.scale, 56.0, 150.0)
-    let sx1         = bounds.x + bounds.w - 28.0
-    let sx0         = sx1 - bar_px
-    let scale_y     = bounds.y + bounds.h - 28.0
-    let plate       = layout::Rect(x = sx0 - 10.0, y = scale_y - 18.0, w = bar_px + 20.0, h = 28.0)
-    mut batch.rect(plate, pal::PLAQUE_BG, layout::CornerRadius.all(4.0))
-    mut batch.border(plate, pal::BRASS_BORDER, 1.0, 1.0, 1.0, 1.0, layout::CornerRadius.all(4.0))
-    mut batch.line(sx0, scale_y, sx1, scale_y, 2.4, pal::INK_GOLD)
-    mut batch.line(sx0, scale_y - 4.0, sx0, scale_y + 3.0, 2.0, pal::INK_GOLD)
-    mut batch.line((sx0 + sx1) * 0.5, scale_y - 3.0, (sx0 + sx1) * 0.5, scale_y + 2.0, 1.6, pal::INK_GOLD)
-    mut batch.line(sx1, scale_y - 4.0, sx1, scale_y + 3.0, 2.0, pal::INK_GOLD)
-    let scale_end = fmt(mut scratch, "${int(bar_km)} km")
-    let lbl_sty   = pal::text_small(pal::INK_MAIN, wrap = layout::WrapMode.None)
-    let end_meas  = batch.measure(scale_end, lbl_sty)
-    mut batch.text(layout::Rect(x = sx0 - 2.0, y = scale_y - 16.0, w = 24.0, h = 14.0), "0", lbl_sty)
-    mut batch.text(layout::Rect(x = sx1 - end_meas.w + 2.0, y = scale_y - 16.0, w = end_meas.w + 2.0, h = 14.0), scale_end, lbl_sty)
-
-    let leg_x = bounds.x + 24.0
-    let leg_y = bounds.y + bounds.h - 46.0
-    let leg_w = min(430.0, bounds.w - bar_px - 76.0)
-    if leg_w >= 260.0 {
-        let leg_r = layout::Rect(x = leg_x, y = leg_y, w = leg_w, h = 28.0)
-        mut batch.rect(leg_r, pal::PLAQUE_BG, layout::CornerRadius.all(4.0))
-        mut batch.border(leg_r, pal::BRASS_BORDER, 1.0, 1.0, 1.0, 1.0, layout::CornerRadius.all(4.0))
-        let mut cursor = leg_x + 10.0
-        mut batch.line(cursor, leg_y + 14.0, cursor + 16.0, leg_y + 14.0, 3.0, pal::ROAD_FILL)
-        mut batch.text(layout::Rect(x = cursor + 20.0, y = leg_y + 7.0, w = 42.0, h = 14.0), "Road", pal::text_small(pal::INK_MAIN, wrap = layout::WrapMode.None))
-        set cursor += 64.0
-        draw_dashed_line(mut batch, cursor, leg_y + 14.0, cursor + 16.0, leg_y + 14.0, 5.0, 3.0, 2.5, pal::TRACK_STROKE)
-        mut batch.text(layout::Rect(x = cursor + 20.0, y = leg_y + 7.0, w = 44.0, h = 14.0), "Track", pal::text_small(pal::INK_MUTED, wrap = layout::WrapMode.None))
-        set cursor += 66.0
-        mut batch.line(cursor, leg_y + 10.0, cursor + 10.0, leg_y + 18.0, 2.5, pal::FLOOD_CRIMSON)
-        mut batch.line(cursor, leg_y + 18.0, cursor + 10.0, leg_y + 10.0, 2.5, pal::FLOOD_CRIMSON)
-        mut batch.text(layout::Rect(x = cursor + 14.0, y = leg_y + 7.0, w = 60.0, h = 14.0), "Flooded", pal::text_small(pal::INK_CRIMSON, wrap = layout::WrapMode.None))
-        set cursor += 76.0
-        if leg_w >= 340.0 {
-            draw_circle_outline(mut batch, cursor + 6.0, leg_y + 14.0, 6.0, 12, 1.4, pal::INK_GOLD, dashed = true)
-            mut batch.text(layout::Rect(x = cursor + 16.0, y = leg_y + 7.0, w = 90.0, h = 14.0), "Sight Range", pal::text_small(pal::INK_GOLD, wrap = layout::WrapMode.None))
-        }
-    }
-}
-
-// Master custom-widget draw callback for the 2D tabletop map canvas.
 pub fn draw_map_canvas(
     batch:    *mut draw::Batch,
     bounds:   layout::Rect,
     world:    *cw::World,
+    clock:    *cnet::HostClockSnapshot,
     ui_state: *pal::CampaignUiState,
     seat_idx: int,
     scratch:  *mut mem::Allocator,
 ) {
-    let xform = pal::MapTransform.fit(bounds, world.content.width_km, world.content.height_km)
-    draw_parchment_backdrop(mut batch, bounds, xform)
-    draw_terrain_features(mut batch, bounds, world, xform)
-    draw_edges(mut batch, world, xform, ui_state, mut scratch)
-    draw_settlements(mut batch, world, xform, ui_state, seat_idx, mut scratch)
-    draw_parties(mut batch, world, xform, seat_idx, mut scratch)
-    draw_cartographic_ornaments(mut batch, bounds, xform, mut scratch)
+    let cam = &ui_state.camera
+    draw_living_ground(mut batch, bounds, world, cam)
+    draw_terrain_features(mut batch, bounds, world, cam)
+    draw_rivers(mut batch, bounds, world, cam)
+    draw_roads_and_crossings(mut batch, bounds, world, cam, ui_state, mut scratch)
+    draw_tracks(mut batch, bounds, world, cam, ui_state)
+    draw_player_path_and_sight(mut batch, bounds, world, clock, cam, ui_state)
+    draw_settlements(mut batch, bounds, world, cam, ui_state, seat_idx, mut scratch)
+    draw_parties(mut batch, bounds, world, clock, cam, ui_state, seat_idx, mut scratch)
+
+    // Smooth Dawn/Day/Dusk/Night & Weather lighting veil across the living map.
+    let tint = pal::ambient_lighting_tint(world.minute_of_day, world.visibility, world.water_level)
+    if tint.a > 0.005 {
+        mut batch.rect(bounds, tint, layout::CornerRadius.all(0.0))
+    }
 }
