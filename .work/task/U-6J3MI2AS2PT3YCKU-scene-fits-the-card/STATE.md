@@ -39,12 +39,13 @@ From U-J6YUO5JNI74I3YRN. The scene's targets have a size of their own since then
 
 
 ## Next
-Main is brought in (one clash in client/stage.pmr), then an independent review (brief gpc21:/scratch/agent1/horse-and-sword/scratch/drive/brief-scene-size-review.md), the frame gate with the card on gpc21 and the processor on rob1.lan, and the merge.
+One fix round by the author (brief gpc21:/scratch/agent1/horse-and-sword/scratch/drive/brief-scene-size-3.md), one look at the fixes, then the frame gate and the merge.
 
 ## Evidence
 <!-- Proof against success_criteria: test runs, commits, measurements. -->
 - 2026-12-25, bea6bb1 on scene-size, by its author, not yet reviewed: a played scene is drawn with fewer pixels while the card is late, never under 1920x1080, and gets them back; a minimised client draws nothing and still hears its host. Pictures, benches and a card with room draw as main, to the byte. Not met: under a load that crush does not hold even at the smallest size, the settled p99 is 17.0 to 18.2 ms, and once the size went 1920, 2095, 1920 within 1.6 s. check, net:hash, save:resume and smoke pass. Runs and pictures: gpc21:/scratch/agent1/horse-and-sword/scratch/scene-size.
 - Second round, 22a277d on scene-size (pushed, 2026-12-25), by its author, bounds written before the runs (gpc21:/scratch/agent1/horse-and-sword/scratch/scene-size/bounds-2.txt): crush at 3840x2160 under a load chosen by every pixel (p99 18.27 ms) and a control fixed at 1920x1080 (12.00), six rounds in turns, one void since the control missed as well: settled p99 under the rule 13.93 to 15.46 ms, every pixel 23.10 to 37.26, control 12.07 to 13.15; 5 to 7 changes a minute, none taken back; a change +0.11 ms at the median. The turn back of the first round came from the card: with 44 to 62 ms of processor a frame it idled at 450 to 500 MHz and its time doubled; its time no longer counts as tight while the processor works over twice as long. A growth taken back waits 60 s. The whole scene kept through 18 to 29 ms of card was right: the processor held those frames, and a quarter of the pixels changed nothing. With the card as it is the size never moves; 14 of 14 pictures as main's to the byte; a minimised client keeps its seat with the card at 0 %. Weak: one first change came after 9.1 s of late frames. check, net:hash, save:resume and smoke pass.
+- Independent review of 211e8e4 (main beca2c5 in it; check, net:hash as main's, save:resume, smoke pass), 2026-12-25, fable, bounds first (gpc21:/scratch/agent1/horse-and-sword/scratch/scene-size-review/bounds.txt): the five criteria met on gpc21; on render_gate_melee and render_gate_command, which the author had not used, settled p99 13.07 to 14.16 ms with 2 changes and the first after 1.1 to 1.4 s, every pixel 22.7 to 43.5. Two findings at medium, by a simulated card: with one frame in 20 late the first change takes 8 s on average and 25 at worst, since only late stretches in a row count; a card whose clock falls with its load may never read under room_below and stays small for the session. Below: creeping by a few percent, what the tests let through.
 
 ## Harvest
 <!-- Candidates found along the way. Finalize promotes or drops every unchecked item:
@@ -57,3 +58,5 @@ Main is brought in (one clash in client/stage.pmr), then an independent review (
 - [ ] learning: a card saving power runs at a low clock until it is almost busy, so its time tells how slow it is only near a full load; a frame the card holds shows in the buffer upload
 - [ ] backlog: a minimised client on Wayland goes on drawing, since Wayland does not say that it is minimised
 - [ ] learning: runs that draw pictures and runs that time the card disturb each other; look who else is on it before and during a timing run
+- [ ] learning: a count of bad stretches in a row is blind to late frames that come sparsely
+- [ ] backlog: the scene's size aims at 60 frames a second whatever the display's refresh: at 50 Hz it gives pixels away, at 144 Hz it settles for 60
