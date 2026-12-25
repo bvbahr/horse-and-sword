@@ -15,11 +15,11 @@ Revised to resolve every finding (`C1`–`C6`, `H1`–`H11`, `M1`–`M8`) from t
 ### Problem & Cohort Contract
 In Slice 1, reserves come exclusively from scenario JSON (`group.reserve == true`). An army authored without reserve groups has zero operational reserve even under defensive or methodical personas (`cautious_castellan`, `calculating_marshal`). Re-designating reserves mid-battle would corrupt `line_start` casualty accounting (`commit_loss`) and irreversible `committed` semantics.
 
-Slice 2 introduces a **one-shot frozen effective reserve cohort** established at opening activation and persisted verbatim in Save v21:
+Slice 2 introduces a **one-shot frozen effective reserve cohort** established at opening activation and persisted verbatim in Save v22:
 
 1. **Separated authored vs persisted effective cohort (`C5`)**:
    - `Commander.authored_reserve: Array[bool]` — immutable copy of `scenario.groups[i].reserve`.
-   - `Commander.effective_reserve: Array[bool]` — persisted per formation in Save v21 and hashed in `ai::digest`. Initialized to `authored_reserve` in `Commander.make`, mutated **at most once** per side during tick-0 opening activation by `freeze_dynamic_reserves(...)`.
+   - `Commander.effective_reserve: Array[bool]` — persisted per formation in Save v22 and hashed in `ai::digest`. Initialized to `authored_reserve` in `Commander.make`, mutated **at most once** per side during tick-0 opening activation by `freeze_dynamic_reserves(...)`.
    - `is_reserve(commander, form_idx) -> bool` returns `commander.effective_reserve[form_idx]`.
    - Treating `effective_reserve` as the active battle's historical frozen cohort eliminates the `EditedContent -> re-save -> SameContent` contradiction (`C5`): authored reserve flags and persona reserve settings govern **opening-time selection** (and inactive sides), never invalidating an active battle's historical cohort after content edits!
 2. **Opening-only freeze gate (`H9`)**:
@@ -68,7 +68,7 @@ Both `RefusedFlank` oblique echeloning and optional dynamic-reserve opening step
    - `orders::apply` calls the exact same core logic, guaranteeing zero divergence between prediction and execution with zero wire or behavioral change.
    - **Rule**: if `predict_march_mode(...) != world::MarchMode.Lateral`, **Hold** — never emit a speculative rearward march!
 2. **Persisted `RepositionState` state machine (`C4`, `Q9`)**:
-   - Added per formation in `FormationPlan`, persisted in Save v21, and hashed in `ai::digest`:
+   - Added per formation in `FormationPlan`, persisted in Save v22, and hashed in `ai::digest`:
      ```text
      enum RepositionState { NotAttempted = 0, InTransit = 1, Done = 2, Aborted = 3 }
      ```
@@ -213,7 +213,7 @@ Fixed-policy personas (`not adaptive`) bypass `choose_opening_plan` (`M4`) and f
 
 ---
 
-## 5. Content Schema (`content/battle/ai.json`), Save v21 & Performance
+## 5. Content Schema (`content/battle/ai.json`), Save v22 & Performance
 
 ### 5.1 Content Parameters (`content/battle/ai.json`, Fail-Closed Validated, `M3`)
 - `execution` adds:
@@ -253,8 +253,8 @@ Fixed-policy personas (`not adaptive`) bypass `choose_opening_plan` (`M4`) and f
   - `opening_variety_margin: f32` (`[0.0, 5.0]`; fail-closed `== 0.0` when `not adaptive`; `0.0` default per Q4),
   - Fixed-policy personas fail-closed reject `default_plan in {RefusedFlank, CenterBreakthrough}` (`M4`).
 
-### 5.2 Save v21 Staged Reader & Complete Structural Invariants (`C5`, `C6`, `H11`, `Q8`)
-`core/save/header.pmr` bumps `VERSION = 20 -> 21`.
+### 5.2 Save v22 Staged Reader & Complete Structural Invariants (`C5`, `C6`, `H11`, `Q8`)
+`core/save/header.pmr` bumps `VERSION = 21 -> 22`.
 
 - **Persisted & Digested (`ai::put`, `ai::get`, `ai::digest`)**:
   - Per side: existing fields + `focus_form: i32`, `echelon_form: i32`, `breach_ticks: i32`.
@@ -283,16 +283,16 @@ Fixed-policy personas (`not adaptive`) bypass `choose_opening_plan` (`M4`) and f
 
 ---
 
-## 6. Owner Design Decisions (Confirmed via `dert` Sheet Before `execute`)
+## 6. Owner Design Decisions (Confirmed 2026-12-25 via `dert` Sheet)
 
-All 9 questions (`Q1`–`Q9`, consolidating our original 5 + Astra's 4 additions) are published on the `dert` review sheet alongside the archived `gpt-6.3-astra (high)` review:
+All 9 questions (`Q1`–`Q9`) were confirmed on the `dert` review sheet (`army-commander-2/army-commander-2-design.ask.json`, marked `applied`):
 
-1. **Q1 — Authored reserves**: reserve-less armies only (counting authored seat reserves) [Recommended] vs top-up toward `dynamic_reserve_share`.
-2. **Q2 — Dynamic opening step-back**: Hold by default (`dynamic_reserve_stepback_m = 0.0`), mechanism content-gated [Recommended] vs enable ~18 m one-shot lateral step-back by default.
-3. **Q3 — `RefusedFlank` positioning**: one-shot bounded lateral step + Hold (with persisted `RepositionState` latch, `orders::predict_march_mode`, and 1 Hz threat margin) [Recommended] vs Hold-only at spawn.
-4. **Q4 — Opening variety default**: `0.0` initially, opt in per adaptive persona after 5-plan seed-sweep calibration [Recommended] vs subtle `0.12–0.15` on adaptive personas immediately.
-5. **Q5 — `audacious_warlord` dynamic reserve share**: `0.0` initially [Recommended] vs `0.20–0.25`.
-6. **Q6 — `CenterBreakthrough` against an intact occupied center**: deepened spearhead + disciplined staged second echelon waiting for a verified gap or clear shoulder [Recommended] vs massed shove accepting friendly congestion.
-7. **Q7 — Co-op vacant seat budget**: permanently unseated AI resources only (`seat < 0`) [Recommended] vs count all currently AI-commanded formations.
-8. **Q8 — `EditedContent` authored-reserve / policy changes**: preserve persisted `effective_reserve` cohort of active battles [Recommended] vs refuse incompatible edits explicitly.
-9. **Q9 — Rearward repositioning scope**: once per formation per battle [Recommended] vs rearm once per genuine operational plan switch.
+1. **Q1 — Authored reserves**: `reserve-less-only` (counting scenario-authored seat reserves too).
+2. **Q2 — Dynamic opening step-back**: `hold-default` (`dynamic_reserve_stepback_m = 0.0`; mechanism content-gated).
+3. **Q3 — `RefusedFlank` positioning**: `one-shot-lateral-step` (persisted `RepositionState` latch, `orders::predict_march_mode`, 1 Hz threat margin, Hold fallback).
+4. **Q4 — Opening variety default**: `zero-until-calibrated` (`0.0` initially across all personas; opt in per adaptive persona after 5-plan seed-sweep calibration).
+5. **Q5 — `audacious_warlord` dynamic reserve share**: `warlord-zero` (`0.0` initially).
+6. **Q6 — `CenterBreakthrough` against an intact occupied center**: `disciplined-echelon` (deepened spearhead + staged second echelon waiting for a verified gap or clear shoulder).
+7. **Q7 — Co-op vacant seat budget**: `unseated-only` (`seat < 0` formations only for budget and 2-block safety floor).
+8. **Q8 — `EditedContent` authored-reserve / policy changes**: `preserve-effective-cohort` (persist `effective_reserve` verbatim on active battles).
+9. **Q9 — Rearward repositioning scope**: `once-per-battle` (terminal `Done`/`Aborted` per formation).

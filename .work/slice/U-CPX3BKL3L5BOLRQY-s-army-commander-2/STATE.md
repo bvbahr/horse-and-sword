@@ -1,16 +1,16 @@
 ---
-phase: initialize
+phase: execute
 parent: U-JM45EQVSSFFE54JJ
 owner:
   - BR
   - agy
 created: 2026-12-25
 success_criteria:
-  - "Initial dynamic reserve allocation (frozen effective_reserve cohort at tick 0) lets reserve-less AI armies hold back an operational reserve when their persona calls for it, without breaking immutable line_start casualty accounting, irreversible commitment, permanently unseated co-op seat budgets, side-processing-order symmetry, or EditedContent -> re-save -> SameContent invariance."
-  - "RefusedFlank (persisted one-shot lateral-mode oblique echelon verified by shared orders::predict_march_mode + single-advancer fixed-neighbour lane protection + pre-Phase-B refused mask) and CenterBreakthrough (centralized width-preserving deepened spearhead + single persisted second echelon + directional center-lane query + verified shoulder/gap admission) extend PlanKind cleanly through PlanIntent and Assignment without friendly congestion or repeated kiting."
-  - "Optional deterministic seeded opening variety selects among near-equivalent feasible opening plans once at tick 0 using pure integer domain-separated hashing of (scenario_seed, side_idx), preserving bit-identical 1t == 4t, cross-platform, and save-resume determinism while keeping fixed-policy personas strictly pinned."
-  - "Save v21 persists effective_reserve membership, extended PlanKind/Assignment/Task variants, SidePlan focus_form/echelon_form/breach_ticks, and per-formation RepositionState latches via a 6-stage reader with fail-closed SameContent validation, coherent EditedContent reconciliation, full ai::digest coverage, zero snapshot/lockstep wire changes, and zero per-tick heap allocations."
-  - "mise run check (0 warnings), check:traps, fixed and adaptive 1t == 4t net-hash and Save v21 save-resume parity, quiet-host deb15.lan 5,000-agent battle/review/128-formation (authored + reserve-less) gates and bench:trials baseline stability, and visual/trace showcase evidence on dert all pass."
+  - Initial dynamic reserve allocation (frozen effective_reserve cohort at tick 0) lets reserve-less AI armies hold back an operational reserve when their persona calls for it, without breaking immutable line_start casualty accounting, irreversible commitment, permanently unseated co-op seat budgets, side-processing-order symmetry, or EditedContent -> re-save -> SameContent invariance.
+  - RefusedFlank (persisted one-shot lateral-mode oblique echelon verified by shared orders::predict_march_mode + single-advancer fixed-neighbour lane protection + pre-Phase-B refused mask) and CenterBreakthrough (centralized width-preserving deepened spearhead + single persisted second echelon + directional center-lane query + verified shoulder/gap admission) extend PlanKind cleanly through PlanIntent and Assignment without friendly congestion or repeated kiting.
+  - Optional deterministic seeded opening variety selects among near-equivalent feasible opening plans once at tick 0 using pure integer domain-separated hashing of (scenario_seed, side_idx), preserving bit-identical 1t == 4t, cross-platform, and save-resume determinism while keeping fixed-policy personas strictly pinned.
+  - Save v22 persists effective_reserve membership, extended PlanKind/Assignment/Task variants, SidePlan focus_form/echelon_form/breach_ticks, and per-formation RepositionState latches via a 6-stage reader with fail-closed SameContent validation, coherent EditedContent reconciliation, full ai::digest coverage, zero snapshot/lockstep wire changes, and zero per-tick heap allocations.
+  - mise run check (0 warnings), check:traps, fixed and adaptive 1t == 4t net-hash and Save v22 save-resume parity, quiet-host deb15.lan 5,000-agent battle/review/128-formation (authored + reserve-less) gates and bench:trials baseline stability, and visual/trace showcase evidence on dert all pass.
 ---
 
 # slice/s-army-commander-2
@@ -36,7 +36,7 @@ In:
   - Shared persisted one-shot `RepositionState` (`NotAttempted -> InTransit -> Done/Aborted`) verified via `orders::predict_march_mode` + 1 Hz threat margin + Hold fallback.
   - Pre-Phase-B `refused_mask`, formation-specific `form_advancing`, single-advancer fixed-neighbour lane solver, immediate pre-corridor hard-infeasibility trigger, and `Task.RefusedHold`.
   - Centralized intent-aware width resolver (`resolved_columns_for`), directional `assess_breakthrough_lane` + `breach_ticks` memory, single persisted `echelon_form` shadowing with prospective-footprint/edge-collapse/swept-approach guards, Step D2b `Assignment.Reserve` admission (including `Release`/`commit_loss`), `Task.BreakthroughExploit`, and corridor projection parity.
-  - Staged 6-step Save v21 reader/writer/digest (`core/save/header.pmr` `VERSION = 20 -> 21`), pure read-only `project_into_frame` split from `advance_battle_axis`, fail-closed `SameContent` validation, and `EditedContent` cohort-preserving reconciliation.
+  - Staged 6-step Save v22 reader/writer/digest (`core/save/header.pmr` `VERSION = 21 -> 22`), pure read-only `project_into_frame` split from `advance_battle_axis`, fail-closed `SameContent` validation, and `EditedContent` cohort-preserving reconciliation.
 - `bench/battle/main.pmr`, showcase & adaptive determinism/save-resume/reserve-less-128 fixtures, unit/integration/save tests (`core/battle/orders_test.pmr` or `ai_test.pmr`, `ai_plan_test.pmr`, `content_test.pmr`, `core/save/host_test.pmr`), quiet-host `deb15.lan` measurements, and `dert` visual evidence.
 
 Out:
@@ -67,11 +67,12 @@ Slice 1 of slice/s-army-commander intentionally deferred dynamic reserve creatio
 Harvested at finalize of slice/s-army-commander (U-IX3BEL3I5IEH7PXV, merged in PR #9 at 5da4cb4).
 
 ## Next
-Publish the `Q1`–`Q9` owner decision sheet on `dert` and hold in `initialize` until the owner answers; then apply answers and transition `U-CPX3BKL3L5BOLRQY` to `execute`.
+Execute Step 1 (vertical plumbing commit: `orders::predict_march_mode`, 5-plan schema & `ai.json`, exhaustive switches, Save v22 staged reader/writer/digest, and tests) in `/scratch/agent2/horse-and-sword/army-commander-2`.
 
 ## Evidence
-- Slice initialized from `B-553ORL46FD3FI3UG` in worktree `/scratch/agent2/horse-and-sword/army-commander-2` on `main` (`5ab432f`).
+- Slice initialized from `B-553ORL46FD3FI3UG` in worktree `/scratch/agent2/horse-and-sword/army-commander-2` on `main` (`5ab432f`), synced with `origin/main` (`b288643`).
 - Read-only `gpt-6.3-astra (high)` design review completed and archived on the dert shelf (`army-commander-2/design-review-astra.md`); all `C1`–`C6`, `H1`–`H11`, and `M1`–`M8` findings incorporated into `DESIGN.md` and `PLAN.md`.
+- Owner confirmed all 9 design calls (`Q1`–`Q9`, all recommended options) on the `dert` sheet (`army-commander-2/army-commander-2-design.ask.json`, marked `applied`).
 
 ## Harvest
 <!-- Candidates found along the way. Finalize promotes or drops every unchecked item:

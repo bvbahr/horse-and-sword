@@ -2,19 +2,19 @@
 
 Structured as **always-green vertical commits** (`M6`): every commit compiles cleanly and passes `mise run check` with zero warnings, zero out-of-bounds enum arrays, and zero unserialized live state.
 
-## Step 0 — Design Review & Owner Alignment (In Progress)
+## Step 0 — Design Review & Owner Alignment (Complete)
 - [x] Run read-only `gpt-6.3-astra` (`high`) architectural review of `DESIGN.md` and `PLAN.md` via `agent-herder`.
 - [x] Revise `DESIGN.md`, `PLAN.md`, and `STATE.md` to resolve all findings (`C1`–`C6`, `H1`–`H11`, `M1`–`M8`).
-- [ ] Publish consolidated `Q1`–`Q9` owner decision sheet + archived Astra review on `dert` shelf (committed & pushed) and wait for owner answers.
-- [ ] Apply owner answers, update `DESIGN.md` / `STATE.md`, and transition unit to `execute`.
+- [x] Publish consolidated `Q1`–`Q9` owner decision sheet + archived Astra review on `dert` shelf (committed & pushed) and collect owner answers.
+- [x] Apply owner answers (`Q1`–`Q9` all recommended options confirmed), rebase/merge latest `origin/main` (Save v21 -> v22), update `DESIGN.md` / `STATE.md`, and transition unit to `execute`.
 
-## Step 1 — Vertical Plumbing Commit: Schema, Pure `orders::predict_march_mode`, Exhaustive Switches & Save v21 Skeleton
+## Step 1 — Vertical Plumbing Commit: Schema, Pure `orders::predict_march_mode`, Exhaustive Switches & Save v22 Skeleton
 - [ ] Expose pure `orders::predict_march_mode(...)` in `core/battle/orders.pmr` (shared with `decide_march_mode`; zero wire/behavior change) + differential unit tests against `orders::apply` (including `brawl`, post-reshape columns, wheel deadzone, boundary distance).
 - [ ] Append `PlanKind.RefusedFlank` and `PlanKind.CenterBreakthrough` in `core/battle/content.pmr`, extend `AiExecution`, `AiAssessment`, `PlanSpec`, and `AiPersona` with full fail-closed validation (including fixed-policy guards `dynamic_reserve_share == 0.0`, `opening_variety_margin == 0.0`, and rejection of fixed `default_plan in {RefusedFlank, CenterBreakthrough}`).
 - [ ] Update `PlanScores` array lengths to `[#enum_count(content::PlanKind)]`, append `Assignment.RefusedWing`, `Task.RefusedHold`, `Task.BreakthroughExploit`, `RepositionState`, `SidePlan.{focus_form, echelon_form, breach_ticks}`, and `Commander.{authored_reserve, effective_reserve}`.
 - [ ] Update `content/battle/ai.json` (shared via symlinks with `core/net/testdata/{battle,sideways}/ai.json`) and exhaustive enum matches in `bench/battle/main.pmr`.
-- [ ] Bump `core/save/header.pmr` `VERSION = 20 -> 21`; implement the 6-stage `ai::get` reader/validator/reconciler, pure read-only `project_into_frame` split from `advance_battle_axis`, `ai::put`, and full `ai::digest` coverage for all new persisted fields.
-- [ ] Add content loader & Save v21 structural/corruption/edited-round-trip tests in `core/battle/content_test.pmr` and `core/save/host_test.pmr`; verify `mise run check` green and commit (`Work: U-CPX3BKL3L5BOLRQY`).
+- [ ] Bump `core/save/header.pmr` `VERSION = 21 -> 22`; implement the 6-stage `ai::get` reader/validator/reconciler, pure read-only `project_into_frame` split from `advance_battle_axis`, `ai::put`, and full `ai::digest` coverage for all new persisted fields.
+- [ ] Add content loader & Save v22 structural/corruption/edited-round-trip tests in `core/battle/content_test.pmr` and `core/save/host_test.pmr`; verify `mise run check` green and commit (`Work: U-CPX3BKL3L5BOLRQY`).
 
 ## Step 2 — Frozen Dynamic Reserve Cohort, Zero-Leak Assessment & Co-op Safety
 - [ ] Move `let is_reserve = reserves[form_idx]` inside `if form.side == side_idx` in `core/battle/ai_assess.pmr` (`M1`); replace enemy `roles` read in Step D5 (`core/battle/ai.pmr`) with `capabilities == Line and not authored_reserve`.
@@ -32,7 +32,7 @@ Structured as **always-green vertical commits** (`M6`): every commit compiles cl
 - [ ] Implement immediate pre-corridor hard-infeasibility detection (`review_pending = true` before `need_review`) when `RefusedFlank` drops below 2 commandable front lines.
 - [ ] Extend Step D5 lane solver & order emission to `adv_count >= 1` whenever fixed `Role.Line` neighbours exist (`H1`), keeping pace-wait gated on `adv_count >= 2`.
 - [ ] Implement `Task.RefusedHold` with the shared one-shot `RepositionState` oblique step-back (with B3 transit stall -> `Aborted`, contact/threat abort, `brawl` Hold fallback, and `BattlePhase.Release` sweep).
-- [ ] Add tests covering 2v2, 3v2, single advancer between two fixed blocks, `brawl` fallback, anti-kiting across stalls/pivots/casualties, contact non-withdrawal, `Release` sweep, and Save v21 mid-transit resume parity; verify `mise run check` green and commit.
+- [ ] Add tests covering 2v2, 3v2, single advancer between two fixed blocks, `brawl` fallback, anti-kiting across stalls/pivots/casualties, contact non-withdrawal, `Release` sweep, and Save v22 mid-transit resume parity; verify `mise run check` green and commit.
 
 ## Step 5 — Layer 3 `CenterBreakthrough`, Centralized Width Resolution & Corridor Parity
 - [ ] Implement centralized `resolved_columns_for(...)` across ALL order emission paths (`H2`), never widening on contact and never widening casualty-contracted live columns (tested across `orders::apply` + multiple compaction cycles!).
@@ -40,7 +40,7 @@ Structured as **always-green vertical commits** (`M6`): every commit compiles cl
 - [ ] Implement directional `assess_breakthrough_lane` (`OccupiedHealthy` / `WeakenedShoulder` / `OpenGap` + `breach_ticks` expiry memory, `C3`).
 - [ ] Implement Step D2b breakthrough admission over unassigned `Assignment.Reserve` formations regardless of `committed` (`C1`), prospective rear-OBB shadowing with edge-collapse & swept-approach guards (`C2`), and `Task.BreakthroughExploit` waypoint-gated shoulder/gap admission (zero rear-ending!).
 - [ ] Update corridor projection parity (`project_envelopment_plan` sets `focus_form = -1` / `echelon_form = -1`, `BreakthroughExploit` non-retained, `ReserveHold` B3 stall parity, `H6`).
-- [ ] Add tests covering deepening + compaction, occupied-center staging without rear-ending, shoulder/gap exploitation, `Release` & `commit_loss` same-tick breakthrough, dead-spearhead-between-ticks Save v21 resume, and corridor projection differential tests; verify `mise run check` and `mise run check:traps` green and commit.
+- [ ] Add tests covering deepening + compaction, occupied-center staging without rear-ending, shoulder/gap exploitation, `Release` & `commit_loss` same-tick breakthrough, dead-spearhead-between-ticks Save v22 resume, and corridor projection differential tests; verify `mise run check` and `mise run check:traps` green and commit.
 
 ## Step 6 — Adaptive Determinism Fixtures, Showcase Scenarios & Quiet-Host `deb15.lan` Benchmarks
 - [ ] Add adaptive deterministic runner / net-hash / save-resume fixtures exercising dynamic reserves, both new plans, and non-zero opening variety (keeping fixed-policy `coop`/`eight` as regression controls, `M7`).
@@ -48,7 +48,7 @@ Structured as **always-green vertical commits** (`M6`): every commit compiles cl
 - [ ] Add showcase scenarios under `content/battle/scenarios/` demonstrating reserve-less dynamic reserves, asymmetric `RefusedFlank`, and `CenterBreakthrough`.
 - [ ] Build locally, copy artifacts to quiet `ssh deb15.lan`, and run full verification:
   - `net-hash` (fixed + adaptive, 1t == 4t world + `ai::digest`),
-  - `save-resume` (Save v21 fixed + adaptive, 1t & 4t),
+  - `save-resume` (Save v22 fixed + adaptive, 1t & 4t),
   - `bench-battle` (shipped + showcase + `--stress-128` + reserve-less `--stress-128`, measuring opening allocation, refused-wing sort, blocked echelon, forced review, and 128-formation `command (tactical)` / `command (review)` p99 separately, `M8`),
   - `bench-net` (zero wire bloat),
   - `bench-trials` (zero drift on fixed-policy calibration trials).
