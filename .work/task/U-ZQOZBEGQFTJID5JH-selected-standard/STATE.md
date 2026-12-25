@@ -9,6 +9,8 @@ success_criteria:
   - The selected formations' standards are highlighted, and a refused order shows on them
   - A selected formation with no standard up still shows that it is selected
   - The owner judges the look on a sheet with shots from the follow and far cameras
+awaiting: owner
+awaiting_since: 2026-12-25
 ---
 
 # task/selected-standard
@@ -42,11 +44,14 @@ The owner, on drive-calls/2026-12-20o-banners (colours): "remove the selection i
 
 
 ## Next
+Hold: the owner's answers on drive-calls/2026-12-25a-standards (http://10.11.1.21:8765/_/s/gujy3tdirh)
+
 Built on the branch selected-standard (2a1e363, with main merged in): a pale gold edge round the cloth, violet with a cross when an order is refused, an empty frame over the first man where no standard is up; two other ways as patches in gpc21:/scratch/agent1/horse-and-sword/scratch/selected-standard/patches/. An independent review runs over it, the far standards and the owner's sheet together (drive-calls/2026-12-25a-standards). Then the owner answers, then the frame gate on rob1.lan, then the merge.
 
 ## Evidence
 <!-- Proof against success_criteria: test runs, commits, measurements. -->
 - 2026-12-25, the designer's own figures on the merged tree: mise run check, net:hash, save:resume and smoke pass; with nobody selected the picture is the same as main's in every pixel. The 2 % bound on the frame is not shown (1.001 of main, 95 % between 0.946 and 1.042): the gate on rob1.lan settles it.
+- 2026-12-25, an independent review of 2a1e363: nothing at high, nothing that keeps it out of the game; the sign is never on the wrong standard nor left behind. Its three medium findings are what the player loses with the bars (no sign in first person inside the ranks, none on the men themselves) and the repeated jump of the larger cloth; the sheet says all three.
 
 ## Harvest
 <!-- Candidates found along the way. Finalize promotes or drops every unchecked item:
@@ -59,3 +64,4 @@ Built on the branch selected-standard (2a1e363, with main merged in): a pale gol
 - [ ] learning: a script asks one thing a frame, so a run that saves pictures faster than it draws falls behind its script
 - [ ] backlog: the player's own mark can cover the standard of their company, which now carries the only sign
 - [ ] backlog: nothing on the screen names the selected company when its standard is out of view
+- [ ] backlog: a refused order is not tied to a company, so the next one selected within 0.6 s shows it too
