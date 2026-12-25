@@ -14,6 +14,8 @@ success_criteria:
   - 'Fourth round, the owner''s ask of 2026-12-25: in the high and the low guard the elbows stand outside the shoulders and the hands outside the elbows, as in their drawing, and no pose of the hold turns an elbow in; the arms look able to take a blow, and the owner accepts them'
   - 'The hold and its guards serve any shafted weapon held in both hands, as the owner said on 2026-12-23: they are placed by the hands and the body and not by where a weapon''s head ends, and the length of shaft they need is known'
   - A straw hat on a fallen man lies down instead of standing on its brim
+awaiting: owner
+awaiting_since: 2026-12-25
 ---
 
 # task/both-hands-on-the-shaft
@@ -32,7 +34,9 @@ Out: how the rabble show their side, their middle and far forms, their troop, se
 - It joins the rabble's bodies on their branch, not main: a body no troop wears does not ship.
 
 ## Next
-The fourth round is built on the branch guard-elbows (5db48fd, pushed). U-QNZMIGPZR4AURYXX goes on top of it on the same branch, since it may move the left guard again; then one independent review of both, one sheet for the owner with the pictures, and only then main. For the owner to judge: high and low against their drawing, neighbours' hands that meet in a line, the overarm landing 8 cm lower.
+Hold: The owner looks at the guards, sheet drive-calls/2026-12-25c-two-handed-guards-parry (level-guards, left-guard)
+
+Built on guard-elbows (5db48fd); reviewed together with U-QNZMIGPZR4AURYXX on the same branch, then the owner's sheet /opt/coding/share/horse-and-sword/drive-calls/2026-12-25c-two-handed-guards-parry/guards.ask.json, and main only after their yes. For the owner to judge: high and low against their drawing, neighbours' hands that meet in a line, the left guard that covers an eye, the overarm landing 8 cm lower.
 
 ## Evidence
 <!-- Proof against success_criteria: test runs, commits, measurements. -->
@@ -54,6 +58,7 @@ The fourth round is built on the branch guard-elbows (5db48fd, pushed). U-QNZMIG
 - The fix of the third round and the one look at it (86d6f9d, 2026-12-24, by the client's own posing): merge, joined to s-four-tiers in 4edb81f. The tops of the upper arms stand within 3.6 cm sideways, 5.4 up or down and 5.1 fore or aft of their place at rest. High and low are 0.3 and 0.0 degrees off level, the hands alike to 0.7 and 0.0 cm and 60.1 and 65.5 cm apart (70 and 77 before the fix): shoulder width by the joints, not wider. Hands at most 6.6 cm off the shaft outside feints, 12.7 in one through high; they use it from 3.1 cm behind the main hand's place at rest to 71 ahead. New: on the way from an overarm blow to the low guard the shaft cuts 5.8 cm into the front corner of the man's own chest for 170 ms (3.8 for 130 before), about once in 2.7 minutes of one man's fight, on the side the player's camera does not see. mise run check passes. For the owner: gpc21:/scratch/agent1/horse-and-sword/scratch/guards-review/for-owner.
 - The owner on drive-calls/2026-12-24a-rabble-guards-frame (level-guards, 2026-12-25): change it. 'the elbows are inward facing, which doesn't make sense. The IK should be solved such that the stance is more stable (able to absorb force)'. Their drawing (level-guards.png beside the sheet) shows both guards from in front: the low one with the shaft at the foot of the trunk, the upper arms sloping out and down, the forearms near upright; the high one with the shaft well above the trunk, the upper arms sloping out and up, the forearms steep. In both the elbows stand outside the shoulders and the hands outside the elbows, a little over two trunk widths apart.
 - Fourth round (5db48fd, 2026-12-25, by its author's measure, not yet reviewed): in the high and the low guard the elbows stand 15 to 18 cm outside the shoulders and the hands 17 to 20 cm outside the elbows, arms bent by 141 to 144 degrees, the shaft level to 0.2 degrees, the hands 99 and 101 cm apart (the drawing 109 by its own trunk). Left, right and both blows have the elbows out too, but for 1 cm in the two landings. Hands at most 6.5 cm off the shaft outside feints, 7.7 in one (12.7 before); the shaft 0.1 cm in his own chest (6.0 before). The cost: neighbours 1 m apart in the same level guard share the place of their hands and forearms (6 to 7 cm, 0 before), 0.35 % of a man's time; the left guard covers one eye and the mouth. Rest is unchanged and still has the off elbow 14 cm in. Needs about 1.0 m of shaft ahead of the main grip. Check, smoke, save:resume pass; net:hash is main's; other rigs' pictures are the same to the pixel. Pictures: gpc21:/scratch/agent1/horse-and-sword/scratch/guard-elbows/pictures.
+- 2026-12-25, review of 910deb7: the shaft tilts 0.2 degrees, the arms mirror within 2 cm, the hands are 0.99 to 1.00 m apart and about 18 cm outside the shoulders. The forearms stand almost upright, the hands only 0 to 3 cm outside the elbows, where the owner drew them sloping outwards; the sheet says so.
 
 ## Harvest
 <!-- Candidates found along the way. Finalize promotes or drops every unchecked item:
