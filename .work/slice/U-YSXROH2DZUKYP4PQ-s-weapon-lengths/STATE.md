@@ -6,20 +6,21 @@ owner:
   - claude
 created: 2026-12-24
 success_criteria:
-  - Trial fights show what an arm's length between fighters does to the fallen and to a battle's length
-  - The owner has seen the two side by side and chosen
-awaiting: owner
-awaiting_since: 2026-12-24
+  - A blow counts as far as its weapon is drawn reaching, for every weapon, for soldiers and players alike, on the host, in a client's own prediction and after a save
+  - Soldiers make use of their weapon's length. Each kind fights from near the end of its reach while there is room, and does not walk in until the bodies touch
+  - The four kinds keep their order, one kind to the next worth 150 to 200, no side of an even battle wins for where it stands, and no more men with a foe in reach stand idle than today
+  - A frame and a host's tick stay within the agreed limits
+  - 'Look (owner): the owner has seen a battle before and after, knows how much longer it lasts, and accepts it'
 ---
 
-# slice/s-arms-length
+# slice/s-weapon-lengths
 
 ## Purpose
-The owner chooses between today's press, where fighters stand chest to chest, and fighters who keep an arm's length, having seen a battle of each.
+What a player sees of a weapon is what happens: it wounds as far as it is drawn, and men stand where their weapons are of use instead of chest to chest. Seen from the soldier's own eyes, a blade that goes through a man without harm is plain to see.
 
 ## Scope
-In: the ways of keeping men apart, tried and measured; the one that does it at the least cost to the rest of the fight, behind values in content; two battles for the owner, alike but for that, with the fallen and the length of each.
-Out: switching the game over, which waits for the owner's choice, with whatever balance it then needs; ranged weapons; horsemen, unless the way chosen changes them.
+In: reaches as drawn; soldiers who fight at the length of their weapon, by their brains (D-PQKRP7TP742ZRI5A), on foot and mounted; the balance this upsets, the four tiers' closer layout among it.
+Out: other poses or shorter weapons, which the owner did not choose; damage types; ranged weapons.
 
 ## Context & constraints
 - A formation places its men, a fighter closes on his foe up to a share of his weapon's reach, and overlapping bodies push each other apart (core/battle/sim.pmr#steer_agent). Nothing gives ground, and nothing keeps those behind from pressing on.
@@ -37,19 +38,15 @@ A longer reach does not part the men: with the sword's reach at 1.1, 1.4 and 1.6
 
 Keeping a distance changes the fight itself: who is in reach, how fast a line gives way, how long a battle lasts.
 
-### Done-when
-- Trial fights show what an arm's length between fighters does to the fallen and to a battle's length
-- The owner has seen the two side by side and chosen
-
 ### Notes
+- The owner on drive-calls/2026-12-25d-own-eyes (2026-12-25), weapon-reach, the rule gives way and not the drawing: "the soldiers must start leveraging the weapons' length - i.e. not automatically just stand as close as possible. However, this ties into the computer Brain work that runs in parallel". That answers the older question whether men keep an arm's length (drive-calls/2026-12-24b-arms-length), and goes further than its one distance for all.
+- Middle to middle a blow counts to 1.1 m for the sword, 1.7 for spear and shaft, 1.6 for the lance; the tip is drawn at 1.4 to 1.5, 2.3 to 2.4 and 2.6 to 2.8.
 - Ways to try: a fighter with a foe closer than an arm's length gives ground if there is room behind; those behind stop pressing on a man who fights; or both.
 - The owner on drive-calls/2026-12-23c-guard-grip-cuts (2026-12-23): try it, and show them both side by side: two battles, with the fallen and the length of each. Nothing changes in the game until they have seen it. Before the playtest.
-
+- Reaches as drawn, tried alone (2026-12-25, 4 seeds, before the brains): 100 swordsmen are worth 144 spearmen (181 then), 100 spearmen 144 rabble (144), 100 household guards 146 swordsmen (139), and men still walk in to 1.03 m with the sword (0.84) and 1.58 with the spear (1.23), so the longer weapon still goes through the man.
 
 ## Next
-Hold: The owner chooses between today's press and an arm's length on drive-calls/2026-12-24b-arms-length
-
-Reviewed; the owner's sheet is drive-calls/2026-12-24b-arms-length on the shelf, one question, arms-length. The branch s-arms-length (0729ca5) stays off main until they have chosen. On a yes a slice follows before s-m2-gates, which mends what the review found before the rule becomes the game: its cost, also for a battle that does not use it, the west's edge in an even battle, men idle with a foe in reach, one value that switches on both keeping room and waiting behind a comrade; then the tiers, the shield and the spear's reach are tuned again, riders under the rule are looked at, and the four tiers get their closer layout. On a no the branch is deleted, the unit closes and the closer layout goes in by itself.
+A designer (gpc21:/scratch/agent1/horse-and-sword/scratch/drive/brief-weapon-lengths-design.md) writes DESIGN.md on today's main, where brains and fluid formations are finished: how a man's brain keeps him at his weapon's length, starting from what the trial s-arms-length (0729ca5) and its review found. Then an independent review of the design and the owner's questions in it; then it is built and tuned, and the owner sees a battle before and after.
 
 ## Evidence
 <!-- Proof against success_criteria: test runs, commits, measurements. -->

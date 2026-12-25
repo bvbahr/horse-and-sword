@@ -7,7 +7,7 @@ owner:
 created: 2026-12-24
 success_criteria:
   - A bearer's blows and guards show on each of the bearers' bodies
-  - Each bearer's body carries the standard in the shield hand and his troop's weapon in the other, shows no shield, and no pose puts pole, cloth or weapon through his head or body
+  - Each bearer carries the standard in the shield hand and a one-handed weapon such as a sword in the other, on foot and mounted, never a spear or a lance (the owner, 2026-12-25); he shows no shield, and no pose puts pole, cloth or weapon through his head or body
   - 'The bearers'' bodies change no battle: net:hash stayed main''s when they went in'
   - The owner has seen the bearers strike and guard and accepted them
   - 'The rules know who carries each standard: he guards the front of a man without a shield, a comrade takes the standard up when he falls, and host, clients and a resumed save agree on who it is'
@@ -26,7 +26,7 @@ In: how each bearer's body holds the standard and a weapon, at rest, on the marc
 Out: a body a set for bearers; what the loss of a standard does to a company; a player who bears one.
 
 ## Context & constraints
-- Until the second part is in, the rules do not know the bearer: each client picks him (client/served.pmr#raise_standards), so he guards by his troop's shield while none is seen on him.
+- The rules know the bearer since 2026-12-25 (D-AWH367FRIRYNDNY5).
 - The rabble's weapon takes both hands (D-RAYXGI2SDTYKWK7A) and their bearer has one free.
 - Brief: gpc21:/scratch/agent1/horse-and-sword/scratch/drive/brief-bearers.md.
 
@@ -46,9 +46,9 @@ From s-banners-avatars (U-CRQIJIOCENWV4TLN): content/render/poses.json has no ri
 
 
 ## Next
-Hold: The owner's sheet drive-calls/2026-12-25b-bearers-club/bearers-club.ask.json: the club's look and strength, and comrades' weapons through the pole.
+Hold: The levies' bearer with a sword, and when the riders' bearer gets his: drive-calls/2026-12-25g-level-slashes/slashes.ask.json, questions levy-bearer and rider-bearer
 
-Built, reviewed and checked on bearer-rules (23410c6, main in it, pushed). After the owner's yes: the records in the harvest, the merge and the close; a change of the club's harm is one number in content/battle/items.json. A slash he blocks is drawn by what U-QNZMIGPZR4AURYXX finds for a guard without a shield.
+On the answer: main brought into bearer-swords, net:hash, save:resume and smoke, then the merge. The riders' patch goes in with s-weapon-lengths if the owner agrees, and this slice's second criterion moves there.
 
 ## Evidence
 <!-- Proof against success_criteria: test runs, commits, measurements. -->
@@ -61,6 +61,10 @@ Built, reviewed and checked on bearer-rules (23410c6, main in it, pushed). After
 - Independent review of bccb8a8 (2026-12-25): do not merge yet. High, reproduced on four_tiers at tick 4254: a rabble bearer killed while he winds up a side blow gets his fork back and keeps the blow, and every later save of that battle is refused. Medium: neither save:resume nor net:hash plays a hand-over between different weapons. The rest holds by reading: the host alone picks him, clients and late joiners follow. Not checked: the pole's crossings in a fight, the reason given for the trial without-shield.
 - The fix round (bb707a0, bc24eab, 2026-12-25, by its author, its one look under way): a fallen bearer keeps the entry he died with, on the host, the wire and in the save, and arming a man drops the blow his new weapon lacks, so the save the reviewer found is taken again; both tests fail without it. save:resume also plays four_tiers with a bearer struck down in a side blow, 1.7 s more. net:hash moved nowhere, and four_tiers gives one battle at 1 and 4 threads over 5400 ticks. His own club stays 6.9 cm or more from his pole over 211 ways. Comrades' weapons are through the pole 21.5 % of the time in four_tiers, 21.9 with the pole in main's place, 12.9 at the best of 380 places; the spearmen's bearer 9.0. check, net:hash, save:resume and smoke pass on bc24eab.
 - The one look at the fixes (2026-12-25): merge, the high finding is cured at its root. The reviewer's own run over 6000 ticks of four_tiers: 88 saves over 28 hand-overs, every one restored to the same digest (the first version was refused at tick 4254). Low, left: a dead man's wind-up stays in saves, so content whose weapons' offers were edited can be refused for a corpse, as before the branch. check, net:hash, save:resume and smoke pass on 23410c6.
+- The owner on drive-calls/2026-12-25b-bearers-club (2026-12-25): the club's look is good; it hits as hard as the fork ("we will introduce damage types at some point, in which case it's blunt"); comrades' weapons through the pole stay as they are. On drive-calls/2026-12-25f-rider-parry, asked how far a mounted bearer swings his spear to parry: "the standard bearer shouldn't wield a spear. He should wield a 1h weapon such as a sword".
+- The rules' part is on main (2026-12-25, bearer-rules 87bbdd3 with main 17b0b70 in it), the lead's look at how the conflicts were settled: right. check, net:hash at 1 and 4 threads, save:resume (300 of 300 ticks in three runs, one with a bearer fallen in the middle of a blow), smoke and bench:net pass; each cure broken once more fails its test. net:hash moves by the bearer's kit alone: with his comrades' kit every scenario is main's to the tick. Scenario eight, tick 3600: 0x57a090e9f576342b, 3696 stand (main before: 0x388552d6180b4db5, 3664). A swordsman's slash is seen stopping against the rabble bearer's club at 123 of 125 places from the right and 125 from the left; the mounted bearer's spear 103 and 125, which part two takes from him.
+- bearer-swords 1241a7c (pushed, 2026-12-25), the author's figures, not yet reviewed: the levies' bearer wields a worn arming sword and shares the rig, idle profile and corpse of the other sword bearers. Arm at most 5.3 cm in the head as the retainers' bearer, sword 4.2 cm in the trunk in 5 of 264 ways; his guards meet 125 of 125 slashes both ways. check, save:resume and smoke pass; scenario eight 0x9fdffa10f4eda8b4, 3712 alive, 1 and 4 threads agree. 100 retainers equal 175 levies (176 before), levies against rabble unchanged. The riders' bearer is a patch, gpc21:/scratch/agent1/horse-and-sword/scratch/bearer-rules/rider-sword.patch: the rules refuse a reach of 1.1 m on a horse (0.7 + 0.7 needed); blows landed a minute near a foe: lance 6.4, sword of 1.1 m 5.5, of 1.4 m 7.9.
+- Independent review of 1241a7c (2026-12-25): merge. The two sim tests read the rule right: a lone survivor takes the standard up and drops a blow his new weapon lacks. mise run check passes on it merged with the level slashes; his guards meet 125 of 125 both ways there. Waiting for the weapon lengths is right for the riders' bearer: his sword is drawn reaching 1.41 to 1.50 m from the saddle, the rule asks 1.4. Not checked: net:hash, save:resume and smoke after the last edit of two tests, the rider's blows a minute.
 
 ## Harvest
 <!-- Candidates found along the way. Finalize promotes or drops every unchecked item:
@@ -69,12 +73,9 @@ Built, reviewed and checked on bearer-rules (23410c6, main in it, pushed). After
      - [ ] backlog: …    → record backlog
      - [ ] process: …    → retrospective (change the process, or drop it)
 -->
-- [ ] decision: how the bearers' rigs are made: a rig may be like another without some of its limbs, and one bearer serves both troops with swords
-- [ ] learning: the units loader accepts a body that no rig moves, so only a test over the shipped units finds a bearer whose blows are not drawn
-- [ ] backlog: the rider's pole has no rest, its foot hangs beside the horse; the crush cost of the bearers is not measured; the far form shows no weapon
-- [ ] decision: the bearer is an entry of the unit table and not a flag, and the host picks him; it replaces the half of D-S472IJSU3DWRUARW that lets each client pick
+- [x] decision: how the bearers' rigs are made, and that only a test over the shipped units finds a bearer whose blows are not drawn (D-M3QM6JP4M63S7F3O)
+- [x] decision: the bearer is part of the battle, an entry of the unit table and not a flag (D-AWH367FRIRYNDNY5; D-S472IJSU3DWRUARW keeps the look)
+- [x] backlog: the rider's pole, the far form, severing by a club, what a late joiner sees of the fallen (B-OMUKHQF3MIP6KMU5)
 - [ ] learning: a battle filmed with --shots needs a slowed clock, since one picture takes about half a second to write
 - [ ] backlog: the trial without-shield hangs on one early death and on the commander's limit of 1.25
-- [ ] backlog: the odds of severing belong to the kind of blow, so a club cuts off a head as a sword does
-- [ ] backlog: a client that joins later sees an already fallen bearer as an ordinary comrade
-- [ ] backlog: when a player moves on from a fallen avatar the host arms that body as a soldier again, so a late joiner sees a soldier where the others see a captain
+- [ ] learning: a lone last man takes the standard up and drops his blow if his weapon changes, so a test with one fighter leaves the troop without a bearer
