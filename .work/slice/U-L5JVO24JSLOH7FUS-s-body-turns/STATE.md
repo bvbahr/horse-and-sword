@@ -28,6 +28,7 @@ The design and the sketch by a worker (brief gpc21:/scratch/agent1/horse-and-swo
 
 ## Evidence
 <!-- Proof against success_criteria: test runs, commits, measurements. -->
+- The owner, on the shaft's parry in drive-calls/2026-12-25l-riders-slash (2026-12-25): "no, don't turn, instead orient the guard such that the shaft is properly blocking the incoming attack without the turn", and "attacks should not differ depending on who is attacking who". So a guard covers the blow by how it is held; a turn of the body may only come on top, and none for a shaft's parry.
 
 ## Harvest
 <!-- Candidates found along the way. Finalize promotes or drops every unchecked item:

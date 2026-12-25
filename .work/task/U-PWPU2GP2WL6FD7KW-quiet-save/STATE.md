@@ -42,10 +42,11 @@ What the reviews of U-5SPO34SGB3JLCZ5N left, each small:
 
 
 ## Next
-A coder is on it (branch quiet-save). Then one review, main in, save:resume, net:hash and smoke, and the merge. On closing, the five small notes go back to the backlog.
+Paused by the lead on 2026-12-25 for the owner's answer on the slashes, since two workers is the limit; goes on when a place is free (worktree quiet-save, no commits yet). Next in it: whole columns copied where memory and file have the same layout, one buffer kept between saves; if that misses 2.5 ms, the writer's thread makes the bytes from a copy. Then one review, main in, save:resume, net:hash and smoke, and the merge. On closing, the five small notes go back to the backlog.
 
 ## Evidence
 <!-- Proof against success_criteria: test runs, commits, measurements. -->
+- Where the time goes, by the coder on a quiet deb19 (2026-12-25, main e1c197f, 499 saves of the crush in a bench of its own): p50 5.52, p99 5.70, worst 5.88 ms; 4.4 of it is the room's part, nearly all the judge's 37 ticks of history, 3 of the save's 3.5 MB; the world 0.9. The first save is no slower than the others, so new memory is not the cause; bytes put one at a time look like it, not shown yet. Reserving each column and filling it with std's puts won nothing.
 
 ## Harvest
 <!-- Candidates found along the way. Finalize promotes or drops every unchecked item:
