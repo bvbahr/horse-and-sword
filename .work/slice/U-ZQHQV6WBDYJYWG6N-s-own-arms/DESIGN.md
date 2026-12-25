@@ -1,125 +1,132 @@
-# The player's own arms in first person
+# The player's own body in first person
 
-It is built on the branch `own-arms`. The pictures named here are contact sheets of the design work, kept in the drive's scratch
-until the owner has judged the look; those that bear on their choice are on the shelf, under drive-calls/2026-12-24d-own-arms.
+Unit U-ZQHQV6WBDYJYWG6N, on branch `own-arms`. Its pictures and clips are on the owner's sheet, drive-calls/2026-12-25d-own-eyes.
 
 ## The design
 
-The eye goes where the body has its head. **The player sees their forearms, hands, weapon and shield**, in the poses everyone is
-drawn by, but **carried 0.6 m ahead of the eye along the look and 0.08 m up**. The legs and the horse are seen where they are.
-Head, trunk, cape and upper arms are not seen, but still cast their shadow.
+**The player sees from the eyes of their own body, and sees that body where it is.** Arms, weapon, shield, trunk, cape and
+horse are drawn in the place and the pose everyone else sees them in. Only the head and what sits on it is not drawn, and it
+still casts its shadow.
 
-*For the owner to confirm:* that arms may be carried ahead at all, and forearms alone over whole arms.
+**Why.** Arms carried ahead of the eye were built and refused: a weapon drawn nearer the foe than it is tells the player they
+reach him when they do not. A blow or a guard that shows little from inside is the price, and it is paid knowingly. If a pose
+shows too little, the pose changes for everyone; first person never gets one of its own.
 
-**Why the arms are not simply where the body has them.** In most poses the hands are level with the eye or behind it (from
-0.2 m behind to 0.25 m ahead). Seen truly, the drawn-back thrust, the low guard of a bare sword or a shaft and the right guard
-of a bare sword show nothing at all, and an overarm sleeve covers most of the view. No field of view shows what is behind the
-eye. Of all that could give, the arms' place gives least: the eye stays true, no second set of poses is needed, and a new
-weapon or body has nothing to supply.
+## What it rests on
 
-**Why the forearms alone.** An upper arm carried ahead ends in the view with no shoulder to it. At rest that is a cut box in
-each lower corner, and in the overarm draw-back of a shaft a slab across the view. What a player reads is the hand and what it
-holds.
+**The eye is the middle of the face as the body stands at rest.** It turns with the look, and it does not trail the body: an
+eye that lagged would see the weapon reach further than it does. On a slope both are lifted by the ground the body stands on.
+The eye is ahead of the feet, so lifted by the ground under itself it would rise out of the face uphill and sink into the neck
+downhill.
 
-**Why 0.6 m and 0.08 m up.** The low poses are the hardest to tell apart. At this distance the hand is on the sword at rest and
-the low guard of a bare sword shows its blade; at 0.5 m neither is in the view.
+**The view does not bob.** No blow and no guard moves the head. The walk does, by 3 cm, idling by up to 6 cm, and a halt nods
+it: by 5 to 13 cm on foot, and by up to 19 cm in the saddle, where the horse settles as well. An eye that went with it would
+gain nothing but a crosshair that wanders off a foe close by. The arms move with the walk, and that is enough to feel it.
 
-## The alternative: whole arms at 0.5 m
+A steady eye is paid for at a halt, when the player looks steeply down: the own chest nods up under the view. At 80 degrees
+down, the steepest look, it reaches the crosshair and hides the lower half of the view for about half a second; at 60 degrees
+it is a strip along the lower edge, at 40 it does not show. Only a halt does this, also one in the middle of a fight. A hit
+does not, since no body answers one.
 
-The same design with the upper arms seen as well, 0.5 m ahead and not raised (`C_carried_level.png`). It is the commit before
-the last on the branch, 8febef3; choosing it means reverting the last commit, 6afcbad.
+**The body faces the look, on foot.** Others see a body at ease turned the way it goes. Seen so from inside, a player who
+walks back or aside would look out through their own back or shoulder. So at ease the player and everyone else see that body
+turned differently, and the player's own shadow falls as the player sees the body. That is right because nothing is told by it:
+at ease there is no blow or guard to judge a distance by. Once a blow is drawn everyone sees the body face the look, and once a
+guard is up, the foe it turns to, if there is one. From then on there is one body for all. A rider's body always goes with the
+horse.
 
-| | Forearms at 0.6 m | Whole arms at 0.5 m |
-|---|---|---|
-| Least that differs between two poses of a rig (a true eye: 0 to 2.3 %) | 2.6 % of the view | 7.4 % |
-| Covered at rest: bare sword / shaft / sword and shield | 4 / 9 / 16 % | 12 / 19 / 18 % |
-| Covered in the overarm draw-back of a shaft | 16 %, the crosshair free | 44 %, the crosshair hidden |
-| What looks strange | An arm raised with no shield behind it is a short block with both ends in the view. | Cut boxes in the lower corners at rest, on the walk and in the saddle; one sleeve runs through the other. |
+**What the near plane could cut open is not drawn.** From inside, the near plane is 0.025 m off (`eyes_near_m`), so that a hand
+or a shield held to the face stays whole. Any own block nearer than that is left out like the head: one rule for every weapon
+and body, and nothing to list. How near a block is gets measured from the head as the walk lifts it; measured from the steady
+eye, a sleeve would come and go with each step.
 
-Forearms float most in the high guard of a bare sword: two blocks on a blade. Whole arms tell the low poses apart better, but
-mostly by those boxes.
+The rule's price is a block that goes and comes back within a blow. That happens in two of them, once in each: a forearm is gone
+for 0.07 s as a sword goes into its cut from the left, or for as long as the player holds the blow there, and one for 0.02 s as
+a man with a hay fork draws for his overarm thrust. A guard to the right with a shaft in both hands hides a forearm as long as
+it is held; with the poses of `guard-elbows` it no longer does, and the other two stay.
 
-## What the design costs, either way
+The price of the near plane is depth far off. Of two surfaces, the wrong one may be drawn when they are closer together than
+0.1 m at 200 m, and 2.4 m at 1,000 m; in third person it is a twelfth of that. Beside a still of the same army in third
+person's depth, no difference strikes the eye. There are some all the same: at 150 to 300 m, 130 to 580 of 921,600 pixels,
+strewn over the army mostly in ones and twos, the largest patch 29 pixels. Third person keeps its own plane.
 
-- The arms are not where the body has them. Seen from outside nothing changes, and the shadow is the true one.
-- A blow seems to start further on than it does. Where it lands is still told by the foe, who is drawn where he is, and so is
-  his reach.
-- As a blow lands, the weapon is inside the foe and only hand and sleeve are left to see. That is so from outside too, but from
-  the eye the foe fills the view. For a rider the foe is under the horse's head by then.
-- The low poses stay the weakest, since they are low and the view is level. A thrust drawn back low shows a stretch of blade
-  and no hand; the low guard of a shaft shows two hands and no shaft.
-- The right guard lays the forearm on the crosshair, and a raised shield hides much of a foe who stands close.
+**A unit drawn as a body without a face is refused at load,** because a player may be any soldier and would have no eyes.
 
-## What else it rests on
+**The marks that tell what a blow did are left out from inside.** They hang over the avatar's head, at the height of a rider's
+eyes. A player in first person is therefore not told, which needs an answer of its own.
 
-**The arms count as half as far off as they are where something else is before or behind them.** A foe closes to 0.8 m, and
-arms carried ahead would sink into him. Nothing else about their look changes. Making them smaller instead does the same for
-depth, but the cloth and mail patterns go by a block's true size and came out twice as coarse. Drawing them before everything
-would show a blade in front of the man it has gone into.
+## What a player cannot tell from inside
 
-**The body faces the look.** On foot it otherwise turns the way it goes, and a player who walks back would have their arms
-behind them. A rider's body goes with the horse and the arms go with the look, as far as the torso turns: the host holds the
-way a rider's blow points to the same bound. Who looks further round than that sees their arms stay behind, and rightly so.
+At a level look, with a foe in reach:
 
-**The view does not bob.** The eye is the middle of the face as the body stands at rest. A view that rose with the walk or
-the horse would take the crosshair off the foe. The arms do move with the walk, and that is enough to feel it.
+| | Shows nothing | Shows little | Hides the crosshair |
+|---|---|---|---|
+| Sword and shield | drawn low, drawn right, guard low | drawn high | guard high, guard right |
+| Sword alone | drawn low, drawn right, guard low, guard right | drawn high, guard high | |
+| Both hands on a shaft (poses of `guard-elbows`) | drawn low, guard high, guard low | | drawn high |
+| Spear and shield | guard low | | guard high, guard right |
+| Mounted, with a lance | guard low | | guard high, guard right |
 
-**The near plane is 0.07 m, in first person only.** At 0.3 m a raised shield or a foe's fist is seen cut open. The price is
-depth far off: two surfaces closer together than 0.85 m can no longer be told apart at 1,000 m, against 0.2 m before. A
-soldier is some two pixels high there, and at five times enlargement no difference is to be seen at any distance
-(`near_plane_far_soldiers.png`). Third person keeps its own near plane.
+Looking 20 degrees down brings in the rider's low guard and an elbow of the shaft's low draw, and no more. It loses the sleeve
+of a sword drawn or held high, and it lays the hand on the crosshair in the sword's draw to the left and the shaft's left
+guard.
 
-**Which blocks are seen is a rule, not a list.** A limb that carries two others is a trunk; every other limb is of an arm. An
-arm's first limb is its upper arm, unless it already holds the weapon or the shield. Head, trunk and cape are known by the
-tags the idle motion already goes by.
+**The weapon is where it is, but it is longer than its reach.** A blow counts by the distance between the two bodies' middles.
+The tip is drawn further on than that as the blow lands, and some blows carry it further still as they follow through:
 
-**It costs nothing that can be measured here.** Over eight pairs of the crush walked through in first person with whole arms,
-the median frame is 7.8 ms against 8.3 ms on the base, whose own rounds ran from 5.8 to 11.5 ms. The host was busy, so this
-rules out a large cost, not a small one. Forearms alone place the same blocks.
+| | Counts to | Tip as it lands | At its furthest |
+|---|---|---|---|
+| Sword | 1.1 m | 1.41 to 1.50 m | 1.50 m |
+| Spear and shield | 1.7 m | 2.38 to 2.41 m | 2.49 m |
+| Hay fork, and the spear of a rabble's captain | 1.7 m | 2.33 to 2.36 m | 2.37 m |
+| Ash spear of the rabble | 1.7 m | 2.23 to 2.26 m | 2.26 m |
+| Spear of the rabble's standard bearer | 1.7 m | 1.84 to 1.87 m | 1.94 m |
+| Lance | 1.6 m | 2.61 to 2.79 m | 2.85 m |
+
+The other standard bearers reach as far as the men they stand with. The poses of `guard-elbows` take 2 to 5 cm off what is held
+in both hands.
+
+So a weapon still goes into a foe it does not hurt. That is so for everyone and was so before, but from the eyes it is plainer.
+The numbers for reach are balance, and the poses are look: both are the owner's.
 
 ## Ways left out
 
 | Way | Why not |
 |---|---|
-| A true eye, everything true (`A_true_*`) | Four of the poses show nothing. |
-| The eye 0.4 m back and 0.12 m up (`B_eye_back_*`) | The low poses still show nothing, the own collar fills up to a third of the view at 20° down, foes read 0.4 m further off, and the blades of neighbours pass through the eye. |
-| An 80° view (`D_wide_*`) | The low guards still show nothing, and every foe is smaller. A field of view is out of scope too. |
-| Poses for first person alone | Every weapon would need two sets, and the unit rules it out. |
-| Forearms alone at 0.5 m (`E_forearms_level.png`) | Three pairs of low poses differ by 1.7 to 2.1 % of the view, no more than two that look the same to a true eye. |
-| Whole arms at 0.6 m (`C_carried_060_level.png`) | The low poses are plainer, but the ends of the upper arms come further into the view. |
-| The own trunk seen too | At 20° down its collar covers the arms. |
+| Arms carried ahead of the eye | Refused by the owner: it lies about reach. |
+| An eye that goes with the head | It adds a bob, and a nod at every halt, and shows no blow or guard any better. |
+| An eye drawn back behind the face | The own collar fills up to a third of the view, and foes read further off than they are. |
+| A wider view | It shows none of the poses that show nothing, and makes every foe smaller. |
+| Poses for first person alone | Two sets for every weapon, and the player would no longer see what others see. |
 
-A, B and D were shot with the own trunk still drawn. That makes them look fuller, not emptier, so it does not count against
-them. A spear, a lance and a shaft held in both hands have two blows only, so on every sheet their cells for left and right
-repeat the high one. The sheets that look down and the strips (`C_carried_down.png`, `C_carried_under.png`, `strip_*`) show
-whole arms at 0.5 m.
+## Tests
 
-## What goes in content
+Whoever edits a pose, the camera or the drawing looks at it from outside, so a break in here would go unnoticed. Each of these
+fails when what it holds is taken out:
 
-`arms` in `render/cameras/follow_avatar.json`: how far ahead and how much higher the arms are carried, how near they count as,
-and the near plane. `eye_above_m` is gone, since the body says it. A unit drawn as a body without a face is refused at load,
-because a player may be any soldier.
+1. The own body is posed block for block as from outside, and all of it casts its shadow.
+2. The head is unseen, and so is any block nearer than the near plane may cut; nothing further off is.
+3. The eye sits in the face, on foot and in the saddle, turns with the look when the body goes another way, does not trail
+   behind the body, and is as high above the feet on a slope as on the flat.
+4. The body faces the look at rest, going back and in a blow, but not with a guard turned to a foe, in the saddle or fallen.
+5. The marks over the field stay seen while blocks of the own body are not.
+6. A unit whose body has no face is refused.
 
-## Tests worth having
-
-Few, as D-D4FZG3W2Q7WUFBOS asks; none is written yet.
-1. For each shipped rig, each draw-back and guard puts part of the hand, weapon or shield into a level view, and no two look
-   alike. Whoever edits a pose looks at it from outside, so a break here would go unseen.
-2. Every block of the own body casts its shadow exactly once, and nothing of the trunk or an upper arm is seen.
-3. A unit whose body has no face is refused.
+That the card is told to draw the seen blocks for the eye and all of them for the shadow, no test without a card can tell. It
+is two calls in `render.pmr` that each take one number of the scene.
 
 ## Not done, and found on the way
 
-- **A player in first person is not told what a blow did.** The marks that tell it hang over the avatar's head. On foot they
-  were never in view; for a rider they lay right across it, so they are now left out from inside. This needs an answer of its own.
-- **A standing horse turns about in one step when a foe pushes it back**, since above 0.3 m/s a horse faces the way it moves.
-  It is so on the base too and is easy to miss from behind. From the saddle, the player's arms and horse vanish.
-- **A player can walk into a foe until the eye is inside his head.** It was so before.
+- **A player can walk into a foe until the eye is inside his head,** and then looks out through him. It was so before. It now
+  lasts longer, 13 frames instead of 8 in the same fight, since the eye is where the face is and no longer over the body's
+  middle.
+- **A standing horse turns about in one step when a foe pushes it back,** since a horse faces the way it moves. It was so
+  before; from the saddle, the player's arms and horse vanish.
+- **A foe within a lance's reach is behind the horse's head** at a level look, unless he stands aside of it.
 
 ## For the owner to judge
 
-1. Forearms alone at 0.6 m, or whole arms at 0.5 m? Either says yes to arms carried ahead of the eye.
-2. The high guard of a bare sword, two blocks on a blade: bearable, or should the pose change, for everyone?
-3. The low guard of a shaft, two hands and no shaft, and the low draw-back, which shows little of any weapon. If that is too
-   little, the poses themselves should change, for everyone.
-4. No trunk when looking down: legs and horse are there, the chest is not.
+1. Is the view right now that nothing is drawn ahead?
+2. The poses that show nothing: leave them, or change the poses for everyone, and which?
+3. The guards that hide the crosshair and the foe: a raised shield covers the view, as it would. Is that wanted?
+4. Weapons drawn longer than they reach: more reach, shorter weapons, blows that end sooner, or leave it?

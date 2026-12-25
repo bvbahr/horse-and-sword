@@ -12,6 +12,8 @@ success_criteria:
   - The first-person eye is where the avatar's body has its eyes, on foot and mounted
   - Third person and every soldier look as before, and a frame costs no more than before within what the frame gate can tell
   - 'Look (owner): the owner accepts the first-person view from clips or by playing'
+awaiting: owner
+awaiting_since: 2026-12-25
 ---
 
 # slice/s-own-arms
@@ -34,7 +36,9 @@ Out: new blows, guards or bodies; third person; a field of view the player sets.
 Promoted from backlog: B-WCFVO3F2RVRYJ6GW First-person melee needs its telegraph in view, with B-37GUJ4FRR6N7AC5J First person sees from the avatar's body, mounted too
 
 ## Next
-Reviewed at 499d3f9: merge once the tests hold what matters. The fix round runs on own-arms (brief gpc21:/scratch/agent1/horse-and-sword/scratch/drive/brief-own-eyes-fix.md): tests, the eye on a slope, the design put right. Then one look at the fixes and the sheet's new words, the owner's sheet drive-calls/2026-12-25d-own-eyes, DESIGN.md anew from gpc21:/scratch/agent1/horse-and-sword/scratch/own-arms/DESIGN-new.md, and main after their yes.
+Hold: The owner looks at the view from the own eyes, sheet drive-calls/2026-12-25d-own-eyes (own-view, weapon-reach, unseen-poses)
+
+The fix round is done on own-arms (7d16ddf, pushed); the reviewer takes one look at the fixes and at the words of the owner's sheet drive-calls/2026-12-25d-own-eyes. Then the sheet goes out, and main after their yes. With guard-elbows (f1883a8) it conflicts at the start of pose in client/pose.pmr: keep both, the tier of the own body 0 and else rig.drawn_tier, and stop_blows without its unseen, since the own body is drawn now; the author merged it so in a scratch copy and all 156 client tests pass. Look then at a new guard going out to meet a blow from inside.
 
 ## Evidence
 <!-- Proof against success_criteria: test runs, commits, measurements. -->
@@ -44,6 +48,8 @@ Reviewed at 499d3f9: merge once the tests hold what matters. The fix round runs 
 - 2026-12-25, 499d3f9, by its author's measure, not yet reviewed: from inside, the own body is posed block for block as from outside and only the head is unseen, which still casts its shadow; 304 third-person pictures of 6 scenes that repeat do not differ from main in a pixel. At a level look with a foe in reach 12 draw-backs and guards of the five rigs show nothing and 7 hide the crosshair; 20 degrees down 13 and 10. A blow counts to 1.1 m for the sword, 1.7 for spear and shaft and 1.6 for the lance, middle to middle, and the tip is drawn at 1.4 to 1.5, 2.3 to 2.4 and 2.6 to 2.8, for everyone and before this too. check, smoke, net:hash and save:resume pass. Pictures and clips: gpc21:/scratch/agent1/horse-and-sword/scratch/own-arms/eyes/show.
 - 2026-12-25, frame gate on rob1, 499d3f9 against main, four runs each scene in turns: the processor's time at the median and p99 is 2.95 / 4.49 ms against 2.98 / 4.56 (render-tiered), 5.76 / 13.06 against 5.78 / 13.24 (render-gate-follow), 11.46 / 16.98 against 11.55 / 16.70 (render-gate-crush), nowhere slower beyond the spread. The scenes are in third person: the view from inside, which adds the own body's blocks, is not timed.
 - 2026-12-25, independent review of 499d3f9: in a blow and in guard the weapon stands where others see it; the eye is within 7 cm of a footman's face and 17 of a rider's; nothing seen is cut open; a scene that repeats is main's to the pixel; far surfaces flash no more with the near plane at 0.025 m than at 0.30 (741.4 and 741.8 pixels a picture at 150 m). Trial with the reaches as drawn, 4 seeds: 100 swordsmen equal 144 spearmen (181 today), 100 spearmen 144 rabble (144), 100 household guards 146 swordsmen (139); the order of the four kinds holds, spears strike no more from the second row, four tiers end 65 s after the first fallen (68), co-op 101 (95), and soldiers still close to 1.03 m with the sword (0.84) and 1.58 with the spear (1.23).
+- 2026-12-25, fix round 7d16ddf, by its author: six tests hold the eye in the face, not trailing, as high on a slope as on the flat, the body's heading from inside, what of it is unseen, and the marks before it; each was made to fail by the break it guards against. The eye is now lifted by the ground the body stands on. check, net:hash, save:resume and smoke pass.
+- 2026-12-25, second look by the same reviewer at 7d16ddf: merge yes. Four breaks put in by them each failed a test; every other camera is lifted as before; the chest that fills the view comes from the halt and not from a hit. Their review: drive-calls/2026-12-25d-own-eyes/review.md on the shelf.
 
 ## Harvest
 <!-- Candidates found along the way. Finalize promotes or drops every unchecked item:
@@ -60,4 +66,4 @@ Reviewed at 499d3f9: merge once the tests hold what matters. The fix round runs 
 - [ ] learning: how near a block is to the eye is measured from the head as the walk lifts it; from a steady eye a sleeve comes and goes with each step
 - [ ] backlog: a foe within a lance's reach is behind the horse's head at a level look
 - [ ] learning: longer reaches alone do not keep men apart: they still walk in to about 1 m, so a weapon drawn as long as it reaches still goes through
-- [ ] backlog: hit while looking steeply down at a halt, the own chest fills half the view for half a second
+- [ ] backlog: coming to a halt while looking steeply down, the own chest fills half the view for half a second
