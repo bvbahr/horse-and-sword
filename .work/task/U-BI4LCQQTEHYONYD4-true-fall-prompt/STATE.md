@@ -1,5 +1,5 @@
 ---
-phase: execute
+phase: finalize
 parent: U-YYHEYD4N4Z4PVPFX
 owner:
   - BR; agent1's lead
@@ -32,8 +32,10 @@ The author adds the owner's rule on fall-prompt (3ac627d, main in it, pushed): n
 - 2026-12-25, independent review of d964b84: who can be taken is one rule for the host's word and the take-over; the word costs 5.7 us for all 8 seats at 5,040 agents; the first snapshot after a resume from a save tells the wait as it was before; stray flags, too long a wait and a header cut short are refused. Medium, the owner's: once the battle is decided the lines hide that F3 still gives a soldier.
 - 2026-12-25, 496072d: a byte that says neither standing nor down and flags nobody defines are refused, and each check taken out fails test_a_wait_out_of_range_is_refused; with none left the line says that none of your foot soldiers is left, which fits at 800x600. check, net:hash (main's), save:resume and smoke pass.
 - The owner on drive-calls/2026-12-25e-after-the-battle (2026-12-25): decided-line no-more, give no more soldiers once it is decided; next-battle as-now, leave it as it is.
+- 2026-12-25, 8494fb0, with the first-person view of main in it: no one is given a soldier once the battle is decided, by the one rule that also tells the fallen player; whoever holds a standing soldier keeps him over a rejoin; the rule taken out fails three tests, the outcome not restored from a save fails one. Read by the lead: sound. The four lines after the decision were seen on screen with soldiers left and with none. check, net:hash (main's hashes), save:resume and smoke pass. Left: when the datagram that tells the decision is lost, a fallen player may read for a second that none of their soldiers is left.
 
 ## Harvest
-- [ ] decision: a fallen player's wait and whether a soldier is left ride in the snapshot's header; the client counts no clock of its own
-- [ ] backlog: the net bench's scenario eight reads order p99 251 ms against 250 on main and still exits 0
-- [ ] backlog: no test drives core/net/serve.pmr: nothing fails if a join no longer has the outcome told again, nor if client/main.pmr hands the prompt a wrong value (goes with B-RMOEWMKPQVWWENRO)
+- [x] decision: a fallen player's wait and whether a soldier is left ride in the snapshot's header (D-C46MZ6QWKA2QZESJ)
+- [x] decision: once the battle is decided no one is given a soldier (D-ROX2CFNMAAB5ENHU)
+- [x] backlog: the net bench's scenario eight reads order p99 251 ms against 250 on main and still exits 0; a note on B-223HJGXWLXZ5JV56
+- [x] backlog: no test that a join has the outcome told again, nor of what the client hands the prompt (B-BYHBOGALTTMFFNSV)
