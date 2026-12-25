@@ -21,4 +21,4 @@ How a shafted weapon is held and guarded in both hands belongs to the hold, not 
 A player who has learned to read a high guard on one two-handed shaft can read it on all, and a look the owner has accepted once need not be judged again for each weapon. It also keeps a new weapon a matter of content.
 
 ## Consequences
-The guards are placed by the hands and the body, so a weapon's shaft must be long enough for both hands. A great sword has no such shaft, and its guards stay open (B-P5EL3JZGWL7AFQZQ).
+The guards are placed by the hands and the body, so a weapon's shaft must be long enough for both hands: about 1.0 m ahead of the main grip since the elbows stand outside the shoulders (2026-12-25). A shorter two-handed weapon needs a hold of its own. A great sword has no such shaft, and its guards stay open (B-P5EL3JZGWL7AFQZQ).
