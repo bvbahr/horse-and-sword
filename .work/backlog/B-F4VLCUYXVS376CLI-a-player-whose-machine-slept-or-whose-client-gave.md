@@ -7,7 +7,7 @@ created: 2026-12-24
 ## Why
 A client that stood still goes on in its battle, but three ways of being away still cost the player their session, or could:
 - A machine that slept: on Linux the clock does not run meanwhile, so nothing counts as stood still, the host's news lies too far ahead, and the client ends while the host is sending to it.
-- A client that ends because the host was silent says that it leaves, which gives up the key of its seat, so starting it again does not bring the seat back.
+- A client that ends because the host was silent says that it leaves, which gives up the key of its seat, so starting it again does not bring the seat back. (Taken up by U-EHSD2YBZNCPZTYHJ, with its line below.)
 - The player sees a frozen picture and then the program's end, with no word on the screen.
 
 ## Done-when
