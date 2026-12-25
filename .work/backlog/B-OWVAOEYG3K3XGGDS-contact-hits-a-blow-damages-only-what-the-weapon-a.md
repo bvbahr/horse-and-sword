@@ -5,7 +5,7 @@ created: 2026-12-20
 # B-OWVAOEYG3K3XGGDS Contact hits: a blow damages only what the weapon actually touches
 
 ## Why
-TODO: the need or problem, and who has it.
+What a player sees and what the rules decide can differ: a guard of the right way stops a blow from anywhere in its front, whether or not the drawn weapon meets the drawn shield. The owner wants them to be one: "a shield hit is a shield hit - a shield not hit is a strike let through" (drive-calls/2026-12-25l-riders-slash, 2026-12-25). Until then each drawn guard has to be posed so that it meets every blow the rules let it stop.
 
 ## Done-when
 - A spike reports the sim cost per tick at 5k agents in the crush and whether the hash holds on 1 and 4 threads

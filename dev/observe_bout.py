@@ -146,7 +146,7 @@ class Catalog:
         self.units_doc = load_json(battle / "units.json")
         self.brains_doc = load_json(battle / "brains.json")
         self.skills_doc = load_json(battle / "skills.json")
-        self.companies_doc = load_json(battle / "companies.json")
+        self.drills_doc = load_json(battle / "drills.json")
         self.formations_doc = load_json(battle / "formations.json")
         self.tuning_doc = load_json(battle / "tuning.json")
         self.render_units_doc = load_json(render / "units.json")
@@ -156,7 +156,7 @@ class Catalog:
         self.grades = {row["id"]: float(row["factor"]) for row in self.quality_doc["grades"]}
         self.units = {row["id"]: row for row in self.units_doc["units"]}
         self.brains = {row["id"]: row for row in self.brains_doc["brains"]}
-        self.companies = {row["id"]: row for row in self.companies_doc["companies"]}
+        self.drills = {row["id"]: row for row in self.drills_doc["drills"]}
         self.formations = {row["id"]: row for row in self.formations_doc["formations"]}
         self.ranks = {row["id"]: float(row["factor"]) for row in self.skills_doc["ranks"]}
         self.proficiencies = {row["id"] for row in self.skills_doc["proficiencies"]}
@@ -412,7 +412,7 @@ def custom_rig_info(loadout: dict[str, Any]) -> dict[str, Any]:
                 {"item": "short_cape"},
             ],
             "default_brain": "shock_cavalry",
-            "default_company": "cavalry_wing",
+            "default_drill": "cavalry_wing",
             "default_formation": "wing",
         }
     if wields in ("sword", "club"):
@@ -429,7 +429,7 @@ def custom_rig_info(loadout: dict[str, Any]) -> dict[str, Any]:
                     {"item": "short_cape"},
                 ],
                 "default_brain": "retainer_sword",
-                "default_company": "brawl",
+                "default_drill": "brawl",
                 "default_formation": "block",
             }
         return {
@@ -443,7 +443,7 @@ def custom_rig_info(loadout: dict[str, Any]) -> dict[str, Any]:
                 {"item": "short_cape"},
             ],
             "default_brain": "bare_duelist",
-            "default_company": "brawl",
+            "default_drill": "brawl",
             "default_formation": "block",
         }
     if wields == "spear":
@@ -464,7 +464,7 @@ def custom_rig_info(loadout: dict[str, Any]) -> dict[str, Any]:
                     {"item": "arming_sword", "quality": "worn"},
                 ],
                 "default_brain": "levy_spear",
-                "default_company": "brawl",
+                "default_drill": "brawl",
                 "default_formation": "block",
             }
         body = "rabble_fork" if "hay_fork" in item_ids else "rabble_spear"
@@ -477,7 +477,7 @@ def custom_rig_info(loadout: dict[str, Any]) -> dict[str, Any]:
                 {"item": "cudgel", "quality": "worn"},
             ],
             "default_brain": "rabble_mob",
-            "default_company": "brawl",
+            "default_drill": "brawl",
             "default_formation": "block",
         }
     raise ValueError(f"unsupported weapon class '{wields}' for custom render rig")
@@ -578,7 +578,7 @@ def build_config_from_args(args: argparse.Namespace, cat: Catalog) -> dict[str, 
         "unkillable": bool(args.unkillable),
         "dist": args.dist if args.dist is not None else preset.get("dist"),
         "spacing": args.spacing if args.spacing is not None else 2.4,
-        "company": args.company,
+        "drill": args.drill,
         "formation": args.formation,
         "cadence": args.cadence or "current",
         "cadence_overrides": cadence_overrides,
@@ -665,7 +665,7 @@ def materialize_overlay(cfg: dict[str, Any], cat: Catalog, overlay_root: Path) -
         synth_id = f"obs_custom_{len(synth_cache)}"
         unit_obj: dict[str, Any] = {
             "id": synth_id,
-            "company": rig["default_company"],
+            "drill": rig["default_drill"],
             "brain": rig["default_brain"],
             "health": float(loadout["health"]),
             "captain": copy.deepcopy(loadout["items"]),
@@ -759,17 +759,17 @@ def materialize_overlay(cfg: dict[str, Any], cat: Catalog, overlay_root: Path) -
             gid = f"{side_name}-{g_idx + 1}"
             y_off = (g_idx - (group_count - 1) * 0.5) * spacing
             y_pos = max(10.0, min(height - 10.0, mid_y + y_off))
-            company = cfg.get("company") or ("cavalry_wing" if mounted else "brawl")
+            drill = cfg.get("drill") or ("cavalry_wing" if mounted else "brawl")
             formation = cfg.get("formation") or ("wing" if mounted else "block")
-            if company not in cat.companies:
-                raise ValueError(f"unknown company '{company}' (valid: {', '.join(cat.companies)})")
+            if drill not in cat.drills:
+                raise ValueError(f"unknown drill '{drill}' (valid: {', '.join(cat.drills)})")
             if formation not in cat.formations:
                 raise ValueError(f"unknown formation '{formation}' (valid: {', '.join(cat.formations)})")
 
             grp: dict[str, Any] = {
                 "id": gid,
                 "formation": formation,
-                "company": company,
+                "drill": drill,
                 "unit": uid,
                 "count": cnt,
                 "x": round(x_pos, 3),
@@ -892,7 +892,7 @@ def parse_cli(argv: list[str]) -> tuple[argparse.Namespace, list[str]]:
     parser.add_argument("--spacing", type=float, default=None, help="Lateral spacing between fighters on the same side in metres (default 2.4)")
     parser.add_argument("--seed", type=int, default=None, help="Deterministic battle seed (default 20261222)")
     parser.add_argument("--unkillable", action="store_true", help="Keep fighters alive indefinitely to watch continuous cadence")
-    parser.add_argument("--company", default=None, help="Override company profile (default: brawl for foot, cavalry_wing for mounted)")
+    parser.add_argument("--drill", default=None, help="Override formation drill profile (default: brawl for foot, cavalry_wing for mounted)")
     parser.add_argument("--formation", default=None, help="Override formation shape (default: block for foot, wing for mounted)")
     parser.add_argument("--cadence", default=None, choices=sorted(CADENCE_PRESETS.keys()), help="Ephemeral Model C cadence curve preset (current or wide)")
     parser.add_argument("--slow-at-zero", type=float, default=None, help="Override skills.json cadence.slow_at_zero in ephemeral overlay")
