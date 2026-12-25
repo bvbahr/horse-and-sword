@@ -42,7 +42,7 @@
   - Implement `ShockCavalry` `Ride -> Charge -> BreakOff -> Melee` state machine in `sim::seek` with first-pass `Advance` lead acquisition, 2D kinematic impact prediction matching `falls_on`, sweeping lateral `BreakOff` wheel clamped to Formation `eff_leash`, pinned `Melee` fallback, and strict `Hold`/`March` preemption.
   - Add tests covering fractional mounted drive (`0.0`, `0.5`, `1.0`, diagonal, partial analog, reconciliation, handover), mounted rewind landing projection, first-pass hit under shipped Formation directives, second consecutive charge cycle, all-riders-break-off-together leash collapse, pinned melee fallback, and Formation Hold/March preemption.
 
-- [ ] **Step 6 — Determinism, `deb15.lan` Perf/Bandwidth/Latency Gates, Balance Trials & Visual Evidence**:
+- [x] **Step 6 — Determinism, `deb15.lan` Perf/Bandwidth/Latency Gates, Balance Trials & Visual Evidence**:
   - Run `mise exec -- pomar fmt` and `mise run check` (0 warnings).
   - Verify `1t == 4t` `world::digest` and mid-battle Save v20 save-resume parity across `crush_1k`, `coop`, `four_tiers`, `tactical_flank`, `spar`, and `spar_bare` (including active feint/riposte/charge checkpoints) AND run `bench/net-hash` (`eight`, `five`, `melee`) and `bench/save-resume` (`coop`).
   - Build release binaries locally, copy artifacts to `ssh deb15.lan`, and measure vs `main` (`6f8b5d0`) baseline:

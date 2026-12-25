@@ -73,7 +73,13 @@ Execute Steps 1–7 of `PLAN.md`:
 ## Evidence
 - Design & plan drafted and revised after read-only Astra 6.3 (`high`) review (`design-review-astra.md` archived on the dert shelf): all 6 Critical, 9 High, and Medium findings addressed.
 - Owner answered all 6 design calls on `soldier-brains/soldier-brains-design.ask.json` (all 6 `(a)` recommended options confirmed: `constrained-hybrid`, `movement-first`, `bounded-foot-turn`, `full-shared-feints`, `brains-only`, `strict-formation-envelope`); sheet marked `applied`.
-- `dp check` and `reuse lint` green.
+- Implementation complete across Steps 1–5 (`bd54d5c`, `d9a0b4a`, `a42e2df`, `139ade4`, `26419ca`).
+- Verification complete (Step 6, archived on dert shelf as `soldier-brains/evidence.md` + `soldier-brains/shots/`):
+  - `mise run check` green (361 tests passed, 0 failed, 0 warnings, `dp check` ok, `reuse lint` ok); `mise run check:traps` 208/208 passed.
+  - Determinism: `net-hash` (`eight` 3600t, `five` 1800t, `melee` 1200t) 1t == 4t bit-identical; full-length 1t == 4t digests verified on `crush_1k`, `coop`, `four_tiers`, `tactical_flank`, `spar`, `spar_bare`; `save:resume` 300/300 ticks identical at 1t and 4t; mid-battle Save v20 tests covering mid-cock, mid-charge/breakoff, and all 6 scenarios.
+  - Quiet-host `deb15.lan` gates vs `main` (`6f8b5d0`): `battle-crush-1t` p99 `4.299 ms` (main `3.706`, gate `<= 8.0`), `battle-crush-4t` p99 `1.600 ms` (main `1.410`, gate `<= 8.0`), `battle-coop-paced-1t` p99 `3.108 ms` (main `2.795`, gate `<= 8.0`), peak RSS `+444 KiB` (`crush`) / `+0 KiB` (`coop`), Save v20 `+70.9 KiB` (`+2.14%`), snapshot upload `0.444 Mbit/s` mean / `0.764` worst 1s (budget `3.0`, 0 new wire fields), aimed melee latency `0` over `33 ms` own / `0` over `200 ms` defence.
+  - Quiet-host `deb15.lan` `bench-trials` vs `main`: `retainers-levies` `181 -> 176`, `levies-rabble` `144 -> 147` (8/8), `guards-retainers` `139 -> 139`, `without-shield` `1.01/0.91 -> 0.90/0.94`, `pace-four-tiers` `68s (11.6% stopped) -> 71s (15.8% stopped)`, `pace-coop` `95s (10.7% stopped) -> 101s (15.9% stopped)`.
+  - Visual evidence captured across `four_tiers`, `tactical_flank`, `spar`, and `spar_bare` and published on the dert shelf.
 
 ## Harvest
 <!-- Candidates found along the way. Finalize promotes or drops every unchecked item:
