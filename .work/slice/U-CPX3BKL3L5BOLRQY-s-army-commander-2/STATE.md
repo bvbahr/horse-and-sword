@@ -67,12 +67,18 @@ Slice 1 of slice/s-army-commander intentionally deferred dynamic reserve creatio
 Harvested at finalize of slice/s-army-commander (U-IX3BEL3I5IEH7PXV, merged in PR #9 at 5da4cb4).
 
 ## Next
-Execute Step 6 (adaptive determinism fixtures, showcase scenarios, quiet-host `deb15.lan` verification & benchmarks, and `dert` visual/trace evidence) in `/scratch/agent2/horse-and-sword/army-commander-2`.
+Execute Step 7 (independent read-only `gpt-6.3-astra (high)` code review on `main..HEAD`, remediate any Critical/High/Medium findings, open PR against `main`) in `/scratch/agent2/horse-and-sword/army-commander-2`.
 
 ## Evidence
 - Slice initialized from `B-553ORL46FD3FI3UG` in worktree `/scratch/agent2/horse-and-sword/army-commander-2` on `main` (`5ab432f`), synced with `origin/main` (`b288643`).
 - Read-only `gpt-6.3-astra (high)` design review completed and archived on the dert shelf (`army-commander-2/design-review-astra.md`); all `C1`–`C6`, `H1`–`H11`, and `M1`–`M8` findings incorporated into `DESIGN.md` and `PLAN.md`.
 - Owner confirmed all 9 design calls (`Q1`–`Q9`, all recommended options) on the `dert` sheet (`army-commander-2/army-commander-2-design.ask.json`, marked `applied`).
+- Steps 1–6 implemented in always-green vertical commits (`1e5b829`, `386c4a1`, `e90f8eb`, `11c3f59`, `6218e58`, `cb86897`): `mise run check` (`421 passed, 0 failed`, `0 warnings`, `dp check` ok, `reuse lint` clean), `mise run check:traps` (`247 passed, 0 failed`), `.github/scripts/record-sim-digests.sh` (`exit 0`, bit-identical across `gpc21` and `deb15`), and `mise run smoke` (`exit 0`, Save v22 SIGTERM/resume/reseat verified).
+- Quiet-host `deb15` verification & 1920×1080 showcase captures (`army_dynamic_reserves`, `army_refused_flank`, `army_center_breakthrough`) published on the `dert` shelf (`army-commander-2/showcase-and-bench.md`, `deb15-bench-2026-12-25.log`, `gpc21-check-and-smoke-2026-12-25.log`):
+  - `net-hash` 1t == 4t exact agreement on `eight`, `eight_adaptive` (`variety=0.0`), and `eight_adaptive` (`variety=0.35`).
+  - Save v22 `save-resume` 300/300 tick & final-byte parity across `coop` (1t & 4t), `four_tiers` (4t), and `coop_adaptive` (1t & 4t at `variety=0.0` & `0.35`).
+  - `bench-battle` 1t == 4t across all 12 paired scenarios, all well within the `8.0 ms` p99 gate: `--stress-128` 4t p99 `2.408 ms` (`opening 1.125 ms`, `tactical p99 0.896 ms`), `--stress-128-no-reserves` 4t p99 `2.333 ms` (`opening 1.277 ms`, `tactical p99 1.027 ms`).
+  - `bench-net` zero wire bloat (`lockstep` 0 stalls / 0 desyncs, `snapshot` `0.443 Mbit/s`) and `bench-trials` calibration stability verified.
 
 ## Harvest
 <!-- Candidates found along the way. Finalize promotes or drops every unchecked item:

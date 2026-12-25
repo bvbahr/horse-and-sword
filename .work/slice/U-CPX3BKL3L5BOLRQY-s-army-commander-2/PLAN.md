@@ -43,16 +43,16 @@ Structured as **always-green vertical commits** (`M6`): every commit compiles cl
 - [x] Add tests covering deepening + compaction, occupied-center staging without rear-ending, shoulder/gap exploitation, `Release` & `commit_loss` same-tick breakthrough, dead-spearhead-between-ticks Save v22 resume, and corridor projection differential tests; verify `mise run check` and `mise run check:traps` green and commit.
 
 ## Step 6 — Adaptive Determinism Fixtures, Showcase Scenarios & Quiet-Host `deb15.lan` Benchmarks
-- [ ] Add adaptive deterministic runner / net-hash / save-resume fixtures exercising dynamic reserves, both new plans, and non-zero opening variety (keeping fixed-policy `coop`/`eight` as regression controls, `M7`).
-- [ ] Add a reserve-less `--stress-128` benchmark variant covering worst-case opening dynamic reserve allocation (`M7`).
-- [ ] Add showcase scenarios under `content/battle/scenarios/` demonstrating reserve-less dynamic reserves, asymmetric `RefusedFlank`, and `CenterBreakthrough`.
-- [ ] Build locally, copy artifacts to quiet `ssh deb15.lan`, and run full verification:
+- [x] Add adaptive deterministic runner / net-hash / save-resume fixtures exercising dynamic reserves, both new plans, and non-zero opening variety (keeping fixed-policy `coop`/`eight` as regression controls, `M7`).
+- [x] Add a reserve-less `--stress-128` benchmark variant covering worst-case opening dynamic reserve allocation (`M7`).
+- [x] Add showcase scenarios under `content/battle/scenarios/` demonstrating reserve-less dynamic reserves, asymmetric `RefusedFlank`, and `CenterBreakthrough`.
+- [x] Build locally, copy artifacts to quiet `ssh deb15.lan`, and run full verification:
   - `net-hash` (fixed + adaptive, 1t == 4t world + `ai::digest`),
   - `save-resume` (Save v22 fixed + adaptive, 1t & 4t),
   - `bench-battle` (shipped + showcase + `--stress-128` + reserve-less `--stress-128`, measuring opening allocation, refused-wing sort, blocked echelon, forced review, and 128-formation `command (tactical)` / `command (review)` p99 separately, `M8`),
   - `bench-net` (zero wire bloat),
   - `bench-trials` (zero drift on fixed-policy calibration trials).
-- [ ] Capture visual snapshots & trace summaries and publish evidence report on `dert` shelf (`/opt/coding/share/horse-and-sword/army-commander-2/`).
+- [x] Capture visual snapshots & trace summaries and publish evidence report on `dert` shelf (`/opt/coding/share/horse-and-sword/army-commander-2/`).
 
 ## Step 7 — Independent Code Review, Remediation & PR
 - [ ] Run read-only `gpt-6.3-astra` (`high`) code review on full changeset via `agent-herder`.
