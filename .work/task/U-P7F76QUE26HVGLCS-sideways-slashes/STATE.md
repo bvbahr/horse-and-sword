@@ -9,6 +9,8 @@ success_criteria:
   - Half raised, either slash is still told from the other, from a chop and from a thrust at the player's own starting camera, and no slash passes deeper through a comrade a metre beside, a raised shield or the striker's own body than on main
   - A stopped slash is seen stopping at the shield or the weapon that guards at least as often as on main, and what is blocked does not change
   - The owner has seen both slashes as clips, at true speed and slowed, and accepted them
+awaiting: owner
+awaiting_since: 2026-12-25
 ---
 
 # task/sideways-slashes
@@ -26,11 +28,14 @@ Out: which blow is stopped by which guard, timing and reach, which are rules; ch
 - The unit stands on guard-elbows, which holds the parry.
 
 ## Next
-An independent review runs (gpc21:/scratch/agent1/horse-and-sword/scratch/drive/brief-swords-review.md) of the code and of the owner's sheet drive-calls/2026-12-25g-level-slashes/slashes.ask.json (level, or sparing the men beside, for each slash). Then the sheet goes to the owner; on their answer main is brought in, the checks run and it merges.
+Hold: Level slashes, or slashes that spare the men beside: drive-calls/2026-12-25g-level-slashes/slashes.ask.json, questions forehand and backhand
+
+On the answer: one fix round by the author (the forehand's spring back off a bare sword, the parry's reach against chops and thrusts, a test of the spring back), main with the bearers' swords brought in, the bearer's sword against his own pole measured again, net:hash, save:resume and smoke, then the merge.
 
 ## Evidence
 <!-- Proof against success_criteria: test runs, commits, measurements. -->
 - sideways-slashes ab39f77 (pushed, 2026-12-25), the author's figures, not yet reviewed. Off level across the foe: forehand 59 degrees on main, 7 to 8 now; backhand 37, 3 to 4 now; a second version that spares the men beside has 15 and 33. The four raised blows are told apart at both cameras. A comrade a metre beside, deepest: his raised shield 6.8 cm from the forehand (main none, sparing 1.2) and 7.3 from the backhand (main 2.2), at rest as main, all slashing together 0.3. That breaks the second criterion for a raised shield, which the owner decides on the sheet. Seen stopping, of 125: shields 106 to 119 and 118 to 124, shafts and bare swords 125, the mounted bearer's lance 103 to 25 from the right, who gets a sword. A bare sword goes out farther to parry and cuts up to 14 cm into its holder in a few places. check, save:resume and smoke pass, net:hash main's. Tools and clips: gpc21:/scratch/agent1/horse-and-sword/scratch/sideways-slashes/.
+- Independent review of ab39f77 (2026-12-25): the code is sound and as small as it can be, nothing high; merge once the owner has chosen. Angles and stops hold when run again (shields 120 and 124, bare swords 125 and 125 of 125 with the levies' bearer's sword merged in). Corrected: 6.8 and 7.3 cm are in the raised arm of a neighbour without a shield; a raised shield is crossed by two fifths of the blade from the right and a fifth from the left, up to 3.8 cm into the arm behind it. Medium: out of step with a neighbour who strikes the other slash, the level backhand goes 8.1 cm into him in 9 of 34 timings, main never; the mounted bearer's lance is seen stopping 25 of 125 from the right, main 103, until he has a sword. Low, for the fix round after the owner's answer: a forehand on a bare sword springs back 40 % past its wind-up; parry_clear_m is one value for all, so chops and thrusts stopped by a weapon may be drawn otherwise, not measured; no test holds the spring back through the pose between. Files: gpc21:/scratch/agent1/horse-and-sword/scratch/swords-review/.
 
 ## Harvest
 <!-- Candidates found along the way. Finalize promotes or drops every unchecked item:
