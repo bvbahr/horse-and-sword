@@ -150,6 +150,161 @@ fn cap_stance_speed(self: Point, unit: *content::UnitKind, stance_share: f32, he
     return self
 }
 
+// Idempotently caps voluntary movement of a mounted fighter during wind-up to `mounted_swing_drive_share` of max speed;
+// unmounted fighters and `share <= 0.0` stop in place. Drives already at or below the cap pass through unchanged.
+fn cap_mounted_swing_speed(self: Point, unit: *content::UnitKind, share: f32) -> Point {
+    if not unit.mounted or share <= 0.0 {
+        return Point(x = 0.0, y = 0.0)
+    }
+    let limit  = unit.max_speed * share
+    let length = sqrt(self.x * self.x + self.y * self.y)
+    if length > limit and length > 0.0001 {
+        let scale = limit / length
+        return Point(x = self.x * scale, y = self.y * scale)
+    }
+    return self
+}
+
+// Resets a ShockCavalry rider's persisted charge state to canonical `ChargePhase.Ride`.
+fn reset_charge(w: *mut world::World, agent: int) {
+    set w.charge_phase[agent] = u8(int(world::ChargePhase.Ride))
+    set w.charge_timer[agent] = 0
+    set w.charge_dir[agent]   = 0
+    set w.charge_stuck[agent] = 0
+}
+
+// Clamps a candidate world point inside field margins and (for disciplined formations) the slot-centered `leash` disk.
+fn Point.clamp_leash_and_field(px: f32, py: f32, slot_x: f32, slot_y: f32, leash: f32, is_brawl: bool, width: f32, height: f32) -> Point {
+    let margin_x = min(0.5, width * 0.5)
+    let margin_y = min(0.5, height * 0.5)
+    let mut out_x = clamp(px, margin_x, max(width - margin_x, margin_x))
+    let mut out_y = clamp(py, margin_y, max(height - margin_y, margin_y))
+    if not is_brawl {
+        let off_x = out_x - slot_x
+        let off_y = out_y - slot_y
+        let off2  = off_x * off_x + off_y * off_y
+        if (off2 > leash * leash) and (off2 > 0.0001) {
+            let scale = leash / sqrt(off2)
+            set out_x = clamp(slot_x + off_x * scale, margin_x, max(width - margin_x, margin_x))
+            set out_y = clamp(slot_y + off_y * scale, margin_y, max(height - margin_y, margin_y))
+        }
+    }
+    return Point(x = out_x, y = out_y)
+}
+
+// Steers a charging or wheeling ShockCavalry rider along unit direction `(dir_x, dir_y)` at gallop speed while strictly
+// respecting the Formation's slot-centered `leash` envelope and field bounds.
+fn Point.charge_steer(
+    x:        f32,
+    y:        f32,
+    slot_x:   f32,
+    slot_y:   f32,
+    slot_vx:  f32,
+    slot_vy:  f32,
+    dir_x:    f32,
+    dir_y:    f32,
+    unit:     *content::UnitKind,
+    leash:    f32,
+    is_brawl: bool,
+    dt:       f32,
+    width:    f32,
+    height:   f32,
+) -> Point {
+    let horizon = if is_brawl then 4.0 else min(max(leash, 1.5), 4.0)
+    let goal    = Point.clamp_leash_and_field(x + dir_x * horizon, y + dir_y * horizon, slot_x, slot_y, leash, is_brawl, width, height)
+    let step_x  = goal.x - x
+    let step_y  = goal.y - y
+    let sdist   = sqrt(step_x * step_x + step_y * step_y)
+    if sdist <= 0.001 {
+        return if is_brawl then Point(x = 0.0, y = 0.0) else Point(x = slot_vx, y = slot_vy)
+    }
+    let move_speed = min(unit.max_speed, sdist / (dt * 2.0))
+    let raw_x      = (if is_brawl then 0.0 else slot_vx) + (step_x / sdist) * move_speed
+    let raw_y      = (if is_brawl then 0.0 else slot_vy) + (step_y / sdist) * move_speed
+    let raw_speed  = sqrt(raw_x * raw_x + raw_y * raw_y)
+    if raw_speed > unit.max_speed and raw_speed > 0.0001 {
+        let scale = unit.max_speed / raw_speed
+        return Point(x = raw_x * scale, y = raw_y * scale)
+    }
+    return Point(x = raw_x, y = raw_y)
+}
+
+// Computes the quantized glancing-pass heading passing `pass_offset_m` laterally beside `(tx, ty)` so cavalry grazes
+// within lance reach without head-on body collisions.
+fn glancing_pass_face(agent: int, x: f32, y: f32, vel_x: f32, vel_y: f32, tx: f32, ty: f32, pass_offset_m: f32) -> int {
+    let diff_x = tx - x
+    let diff_y = ty - y
+    let dist   = sqrt(diff_x * diff_x + diff_y * diff_y)
+    if dist < 0.0001 {
+        return melee::face_of(vel_x, vel_y)
+    }
+    let unit_x         = diff_x / dist
+    let unit_y         = diff_y / dist
+    let perp_x         = -unit_y
+    let perp_y         = unit_x
+    let lat_vel        = vel_x * perp_x + vel_y * perp_y
+    let side_sign: f32 = if abs(lat_vel) > 0.5 {
+        if lat_vel >= 0.0 then 1.0 else -1.0
+    } else if (agent & 1) == 0 {
+        1.0
+    } else {
+        -1.0
+    }
+    let aim_x = tx + perp_x * (pass_offset_m * side_sign)
+    let aim_y = ty + perp_y * (pass_offset_m * side_sign)
+    return melee::face_of(aim_x - x, aim_y - y)
+}
+
+// 2D kinematic impact prediction for ShockCavalry lance wind-up: rolls `Motion.step` forward over `wind_up_ticks`
+// ticks along the exact leash-clamped charge steer and `mounted_swing_drive_share` cap against constant-velocity
+// target motion, returning true iff the target lands inside `reach * lead_reach_margin` and `lead_arc_cos` of the
+// rider's torso-clamped facing `w.face_x/face_y`.
+fn predict_charge_hit(
+    w:        *world::World,
+    agent:    int,
+    target:   int,
+    unit:     *content::UnitKind,
+    spec:     *brain::ChargeSpec,
+    slot_x:   f32,
+    slot_y:   f32,
+    slot_vx:  f32,
+    slot_vy:  f32,
+    dir_x:    f32,
+    dir_y:    f32,
+    leash:    f32,
+    is_brawl: bool,
+) -> bool {
+    let steps  = w.melee.wind_up_ticks
+    let motion = {
+        let mut cur_motion  = Motion(x = w.x[agent], y = w.y[agent], vel_x = w.vel_x[agent], vel_y = w.vel_y[agent])
+        let mut pred_slot_x = slot_x
+        let mut pred_slot_y = slot_y
+        for _ in 0..steps {
+            let want       = Point.charge_steer(cur_motion.x, cur_motion.y, pred_slot_x, pred_slot_y, slot_vx, slot_vy, dir_x, dir_y, unit, leash, is_brawl, w.dt, w.width, w.height).cap_mounted_swing_speed(unit, w.melee.mounted_swing_drive_share)
+            set cur_motion = cur_motion.step(want.x, want.y, unit, w.dt, w.width, w.height)
+            if not is_brawl {
+                set pred_slot_x = clamp(pred_slot_x + slot_vx * w.dt, 0.0, w.width)
+                set pred_slot_y = clamp(pred_slot_y + slot_vy * w.dt, 0.0, w.height)
+            }
+        }
+        cur_motion
+    }
+    let lead_s    = f32(steps) * w.dt
+    let pred_tx   = clamp(w.x[target] + w.vel_x[target] * lead_s, 0.0, w.width)
+    let pred_ty   = clamp(w.y[target] + w.vel_y[target] * lead_s, 0.0, w.height)
+    let rel_x     = pred_tx - motion.x
+    let rel_y     = pred_ty - motion.y
+    let dist_land = sqrt(rel_x * rel_x + rel_y * rel_y)
+    let max_reach = unit.reach * spec.lead_reach_margin
+    if dist_land > max_reach {
+        return false
+    }
+    if dist_land < 0.0001 {
+        return true
+    }
+    return (rel_x * w.face_x[agent] + rel_y * w.face_y[agent]) >= spec.lead_arc_cos * dist_land
+}
+
 fn steer_agent(w: *mut world::World, agent: int) {
     let tuning = &w.tuning
     let unit   = &w.units[int(w.kind[agent])]
@@ -172,12 +327,13 @@ fn steer_agent(w: *mut world::World, agent: int) {
     let driver = w.player[agent]
     if driver >= 0 {
         let player = &w.players[driver]
-        let free   = w.wind[agent] == 0
         let held   = w.cocked[agent] > 0 or w.guard[agent] >= 0
-        let capped = Point(
-            x = if free then player.drive_x * unit.max_speed else 0.0,
-            y = if free then player.drive_y * unit.max_speed else 0.0,
-        ).cap_stance_speed(unit, w.melee.stance_share, held)
+        let raw    = Point(x = player.drive_x * unit.max_speed, y = player.drive_y * unit.max_speed)
+        let capped = if w.wind[agent] > 0 {
+            raw.cap_mounted_swing_speed(unit, w.melee.mounted_swing_drive_share)
+        } else {
+            raw.cap_stance_speed(unit, w.melee.stance_share, held)
+        }
         set want_x            = capped.x
         set want_y            = capped.y
         set w.target[agent]   = -1
@@ -211,7 +367,11 @@ fn steer_agent(w: *mut world::World, agent: int) {
         // Use this agent's effective stance for its own speed cap while leaving start-of-tick w.guard immutable for
         // other workers reading it in parallel.
         let held   = (w.guard[agent] >= 0 and not w.drop_guard[agent]) or w.cocked[agent] > 0
-        let capped = wanted.cap_stance_speed(unit, w.melee.stance_share, held)
+        let capped = if w.wind[agent] > 0 {
+            wanted.cap_mounted_swing_speed(unit, w.melee.mounted_swing_drive_share)
+        } else {
+            wanted.cap_stance_speed(unit, w.melee.stance_share, held)
+        }
         set want_x = capped.x
         set want_y = capped.y
     }
@@ -285,6 +445,8 @@ fn company_target_of(
     can_wrap:        bool,
     held:            bool,
     withdrawing:     bool,
+    charge_lead_m:   f32,
+    charge_poll:     int,
 ) -> int {
     let tuning = &w.tuning
     let mut target = w.target[agent]
@@ -338,9 +500,9 @@ fn company_target_of(
         }
         return target
     }
-    let reach_limit  = leash + unit.reach
+    let reach_limit  = leash + unit.reach + charge_lead_m
     let reach_limit2 = reach_limit * reach_limit
-    let drop_range   = if can_wrap then max(tuning.drop_range, reach_limit) else tuning.drop_range
+    let drop_range = if can_wrap or charge_lead_m > 0.0 then max(tuning.drop_range, reach_limit) else tuning.drop_range
     let drop2        = drop_range * drop_range
     if target >= 0 {
         let bdx = w.x[target] - x
@@ -370,8 +532,14 @@ fn company_target_of(
             }
         }
     }
-    if target < 0 and ((w.tick + agent) % tuning.retarget_ticks == 0) {
-        let normal_range = min(tuning.acquire_range, formation_leash + unit.reach)
+    let off_slot_x    = x - slot_x
+    let off_slot_y    = y - slot_y
+    let in_slot_leash = (off_slot_x * off_slot_x + off_slot_y * off_slot_y) <= (formation_leash * formation_leash)
+    let use_lead      = charge_lead_m > 0.0 and in_slot_leash
+    let poll_ticks    = if use_lead then charge_poll else tuning.retarget_ticks
+    if target < 0 and ((w.tick + agent) % poll_ticks == 0) {
+        let lead_bonus   = if use_lead then charge_lead_m else 0.0
+        let normal_range = min(tuning.acquire_range, formation_leash + unit.reach + lead_bonus)
         set target       = best_enemy_in(w, agent, brain_prof, slot_x, slot_y, normal_range)
         if target < 0 and can_wrap {
             // No foe in this file's normal engagement envelope: acquire along the wider wrap envelope around the
@@ -383,10 +551,8 @@ fn company_target_of(
             }
         }
         if target < 0 and not held {
-            let off_x     = x - slot_x
-            let off_y     = y - slot_y
             let straggler = profile.straggler_defense_m
-            if off_x * off_x + off_y * off_y > straggler * straggler {
+            if off_slot_x * off_slot_x + off_slot_y * off_slot_y > straggler * straggler {
                 // Returning straggler on Advance/Engaged still defends itself against an enemy directly in melee reach.
                 set target = best_enemy_in(w, agent, brain_prof, x, y, unit.reach + profile.rear_defense_margin_m)
             }
@@ -554,6 +720,46 @@ fn seek(w: *mut world::World, agent: int, x: f32, y: f32, unit: *content::UnitKi
     let mut want_x = dress.x
     let mut want_y = dress.y
 
+    let is_brawl      = profile.manoeuvre == content::Manoeuvre.Brawl
+    let columns       = max(formation.columns, 1)
+    let slot_i        = int(w.slot_index[agent])
+    let rank          = slot_i / columns
+    let col           = slot_i % columns
+    let is_flank_file = (profile.wrap_flank_files > 0) and
+        (columns > 2 * profile.wrap_flank_files) and
+        ((col < profile.wrap_flank_files) or (col >= columns - profile.wrap_flank_files))
+    let can_wrap = (not is_brawl) and formation.wrap_active and ((formation.active_ranks <= 0) or (rank < formation.active_ranks) or is_flank_file)
+    let is_rear  = if is_brawl or formation.active_ranks <= 0 or can_wrap {
+        false
+    } else {
+        rank >= formation.active_ranks
+    }
+    let eff_leash = if can_wrap {
+        max(formation.leash_m, formation.wrap_leash_m)
+    } else {
+        formation.leash_m
+    }
+    let eff_acquire = if can_wrap {
+        max(tuning.acquire_range, profile.wrap_acquire_m)
+    } else {
+        tuning.acquire_range
+    }
+    let eff_slot_blend = if can_wrap then profile.wrap_slot_blend else formation.slot_blend
+
+    let charge_spec = if unit.mounted and brain_prof.style == brain::BrainStyle.ShockCavalry {
+        brain_prof.charge
+    } else {
+        none
+    }
+    let charge_permitted = (not formation.held) and (not formation.withdrawing) and (is_brawl or formation.posture == world::Posture.Advance or formation.posture == world::Posture.Engaged)
+    let ride_phase       = u8(int(world::ChargePhase.Ride))
+    let charge_phase_id  = u8(int(world::ChargePhase.Charge))
+    let break_phase_id   = u8(int(world::ChargePhase.BreakOff))
+    let melee_phase_id   = u8(int(world::ChargePhase.Melee))
+    if charge_spec != none and not charge_permitted and w.charge_phase[agent] != ride_phase {
+        reset_charge(mut w, agent)
+    }
+
     let riposte_active = w.riposte_left[agent] > 0
     if w.riposte_left[agent] > 0 {
         set w.riposte_left[agent] -= 1
@@ -563,16 +769,28 @@ fn seek(w: *mut world::World, agent: int, x: f32, y: f32, unit: *content::UnitKi
     let mut wind     = w.wind[agent]
     set w.blow[agent] = -1
     if wind > 0 {
-        // A blow in its wind-up is aimed at the target it began on, which everyone sees it telegraphed at: the agent
-        // holds still and lets it fall, on that target if it still stands in reach and in the front arc the agent
-        // faced when the blow began, and on no one otherwise. Always preserved ahead of company/rank updates.
-        set want_x = 0.0
-        set want_y = 0.0
+        // A blow in its wind-up is aimed at the target it began on, which everyone sees it telegraphed at: footmen hold
+        // still, while charging mounted riders keep riding along their pass tangent up to `mounted_swing_drive_share`.
+        let charging_wind = unit.mounted and w.melee.mounted_swing_drive_share > 0.0 and w.charge_phase[agent] == charge_phase_id and charge_permitted
+        if charging_wind {
+            let dir_x  = melee::face_x(int(w.charge_dir[agent]))
+            let dir_y  = melee::face_y(int(w.charge_dir[agent]))
+            let pass   = Point.charge_steer(x, y, slot_x, slot_y, slot_vx, slot_vy, dir_x, dir_y, unit, eff_leash, is_brawl, w.dt, w.width, w.height).cap_mounted_swing_speed(unit, w.melee.mounted_swing_drive_share)
+            set want_x = pass.x
+            set want_y = pass.y
+            if w.charge_timer[agent] > 0 {
+                set w.charge_timer[agent] -= 1
+            }
+        } else {
+            set want_x = 0.0
+            set want_y = 0.0
+        }
         if unit.mounted {
+            let desired_h = if charging_wind then int(w.charge_dir[agent]) else int(w.heading[agent])
             let next_h = melee::HorseHeading(heading = int(w.heading[agent]), frac = int(w.heading_frac[agent])).step(
                 w.vel_x[agent],
                 w.vel_y[agent],
-                int(w.heading[agent]),
+                desired_h,
                 melee::HorseTurn.of(&w.melee),
             )
             set w.heading[agent]      = u8(next_h.heading)
@@ -582,33 +800,15 @@ fn seek(w: *mut world::World, agent: int, x: f32, y: f32, unit: *content::UnitKi
         if wind == 0 {
             set w.swing_ended[agent] = true
             set w.blow[agent]        = falls_on(w, agent)
+            if let spec = charge_spec {
+                if w.charge_phase[agent] == charge_phase_id and charge_permitted {
+                    set w.charge_phase[agent] = break_phase_id
+                    set w.charge_timer[agent] = u16(spec.break_off_ticks)
+                    set w.charge_stuck[agent] = 0
+                }
+            }
         }
     } else {
-        let is_brawl      = profile.manoeuvre == content::Manoeuvre.Brawl
-        let columns       = max(formation.columns, 1)
-        let slot_i        = int(w.slot_index[agent])
-        let rank          = slot_i / columns
-        let col           = slot_i % columns
-        let is_flank_file = (profile.wrap_flank_files > 0) and
-            (columns > 2 * profile.wrap_flank_files) and
-            ((col < profile.wrap_flank_files) or (col >= columns - profile.wrap_flank_files))
-        let can_wrap = (not is_brawl) and formation.wrap_active and ((formation.active_ranks <= 0) or (rank < formation.active_ranks) or is_flank_file)
-        let is_rear  = if is_brawl or formation.active_ranks <= 0 or can_wrap {
-            false
-        } else {
-            rank >= formation.active_ranks
-        }
-        let eff_leash = if can_wrap {
-            max(formation.leash_m, formation.wrap_leash_m)
-        } else {
-            formation.leash_m
-        }
-        let eff_acquire = if can_wrap {
-            max(tuning.acquire_range, profile.wrap_acquire_m)
-        } else {
-            tuning.acquire_range
-        }
-        let eff_slot_blend = if can_wrap then profile.wrap_slot_blend else formation.slot_blend
         // An AI soldier holding a cocked blow stays committed to its cocked target while that target remains standing,
         // in weapon reach, in the front arc, inside leash, and while the formation is not withdrawing; any violation
         // cancels the cock cleanly and falls through to normal target selection and movement.
@@ -689,13 +889,254 @@ fn seek(w: *mut world::World, agent: int, x: f32, y: f32, unit: *content::UnitKi
             }
         }
         if not handled_cock {
+            let advance_lead = if (not is_brawl) and (not is_rear) and charge_permitted and formation.posture == world::Posture.Advance {
+                if let spec = charge_spec {
+                    struct(lead_m = spec.acquire_lead_m, poll = spec.acquire_every_ticks)
+                } else {
+                    struct(lead_m = f32(0.0), poll = tuning.retarget_ticks)
+                }
+            } else {
+                struct(lead_m = f32(0.0), poll = tuning.retarget_ticks)
+            }
             let target = if is_brawl {
                 brawl_target_of(w, agent, x, y, unit, brain_prof)
             } else {
-                company_target_of(w, agent, x, y, slot_x, slot_y, unit, brain_prof, profile, formation.leash_m, eff_leash, eff_acquire, is_rear, can_wrap, formation.held, formation.withdrawing)
+                company_target_of(w, agent, x, y, slot_x, slot_y, unit, brain_prof, profile, formation.leash_m, eff_leash, eff_acquire, is_rear, can_wrap, formation.held, formation.withdrawing, advance_lead.lead_m, advance_lead.poll)
             }
             set w.target[agent] = target
-            if target >= 0 {
+            let mut handled_charge = false
+            if charge_permitted {
+                if let spec = charge_spec {
+                    let fight_leash = if is_rear then max(eff_leash, profile.rear_defense_margin_m) else eff_leash
+                    let off_slot_x  = x - slot_x
+                    let off_slot_y  = y - slot_y
+                    let leash_pad   = fight_leash + 0.35
+                    let over_leash  = (not is_brawl) and (not is_rear) and ((off_slot_x * off_slot_x + off_slot_y * off_slot_y) > (leash_pad * leash_pad))
+                    let has_target  = target >= 0 and w.health[target] > 0.0
+                    let target_dx   = if has_target then w.x[target] - x else 0.0
+                    let target_dy   = if has_target then w.y[target] - y else 0.0
+                    let target_dist = if has_target then sqrt(target_dx * target_dx + target_dy * target_dy) else 0.0
+                    let cur_phase   = w.charge_phase[agent]
+
+                    // State transitions before steering on this tick.
+                    if cur_phase == ride_phase {
+                        if has_target and target_dist >= spec.trigger_min_m and target_dist <= spec.trigger_max_m and (not over_leash) and cooldown <= w.melee.wind_up_ticks {
+                            let pass_face             = glancing_pass_face(agent, x, y, w.vel_x[agent], w.vel_y[agent], w.x[target], w.y[target], spec.pass_offset_m)
+                            set w.charge_phase[agent] = charge_phase_id
+                            set w.charge_timer[agent] = u16(spec.max_charge_ticks)
+                            set w.charge_dir[agent]   = u8(pass_face)
+                            set w.charge_stuck[agent] = 0
+                        }
+                    } else if cur_phase == melee_phase_id {
+                        if w.charge_timer[agent] > 0 {
+                            set w.charge_timer[agent] -= 1
+                        }
+                        if (not has_target) or target_dist >= spec.trigger_min_m {
+                            reset_charge(mut w, agent)
+                        } else if w.charge_timer[agent] == 0 {
+                            let away_x    = x - w.x[target]
+                            let away_y    = y - w.y[target]
+                            let peel_face = if target_dist > 0.001 {
+                                let side_sign: f32 = if (agent & 1) == 0 then 0.35 else -0.35
+                                melee::face_of(away_x - away_y * side_sign, away_y + away_x * side_sign)
+                            } else {
+                                melee::face_of(-formation.dir_x, -formation.dir_y)
+                            }
+                            set w.charge_phase[agent] = break_phase_id
+                            set w.charge_timer[agent] = u16(spec.break_off_ticks)
+                            set w.charge_dir[agent]   = u8(peel_face)
+                            set w.charge_stuck[agent] = 0
+                        }
+                    }
+
+                    let phase_now = w.charge_phase[agent]
+                    if phase_now == charge_phase_id {
+                        if not has_target {
+                            reset_charge(mut w, agent)
+                        } else {
+                            if w.charge_timer[agent] > 0 {
+                                set w.charge_timer[agent] -= 1
+                            }
+                            let mut dir_x = melee::face_x(int(w.charge_dir[agent]))
+                            let mut dir_y = melee::face_y(int(w.charge_dir[agent]))
+                            let along     = target_dx * dir_x + target_dy * dir_y
+                            let fwd_speed = w.vel_x[agent] * dir_x + w.vel_y[agent] * dir_y
+                            if along < -spec.overshoot_m or w.charge_timer[agent] == 0 {
+                                set w.charge_phase[agent] = break_phase_id
+                                set w.charge_timer[agent] = u16(spec.break_off_ticks)
+                                set w.charge_stuck[agent] = 0
+                            } else {
+                                if fwd_speed < spec.stuck_speed_mps {
+                                    set w.charge_stuck[agent] = u8(min(int(w.charge_stuck[agent]) + 1, spec.stuck_timeout_ticks))
+                                } else {
+                                    set w.charge_stuck[agent] = 0
+                                }
+                                if int(w.charge_stuck[agent]) >= spec.stuck_timeout_ticks {
+                                    set w.charge_phase[agent] = melee_phase_id
+                                    set w.charge_timer[agent] = u16(spec.melee_fallback_ticks)
+                                    set w.charge_stuck[agent] = 0
+                                } else {
+                                    // Track moving targets gently while still >2.0 m short of the pass point.
+                                    if along > 2.0 {
+                                        let want_pass           = glancing_pass_face(agent, x, y, w.vel_x[agent], w.vel_y[agent], w.x[target], w.y[target], spec.pass_offset_m)
+                                        let turn_lim            = max(1, spec.wheel_turn_steps / 2)
+                                        set w.charge_dir[agent] = u8(melee::step_face(int(w.charge_dir[agent]), want_pass, turn_lim))
+                                        set dir_x               = melee::face_x(int(w.charge_dir[agent]))
+                                        set dir_y               = melee::face_y(int(w.charge_dir[agent]))
+                                    }
+                                    let speed = sqrt(w.vel_x[agent] * w.vel_x[agent] + w.vel_y[agent] * w.vel_y[agent])
+                                    if target_dist <= unit.reach and speed < spec.min_speed_mps {
+                                        // Closed into melee reach below charge speed: fight in Melee instead of stalling.
+                                        set w.charge_phase[agent] = melee_phase_id
+                                        set w.charge_timer[agent] = u16(spec.melee_fallback_ticks)
+                                        set w.charge_stuck[agent] = 0
+                                    } else {
+                                        let pass_want = Point.charge_steer(x, y, slot_x, slot_y, slot_vx, slot_vy, dir_x, dir_y, unit, fight_leash, is_brawl, w.dt, w.width, w.height)
+                                        set want_x    = pass_want.x
+                                        set want_y    = pass_want.y
+                                        let desired_t = if target_dist > 0.0001 {
+                                            melee::face_of(target_dx, target_dy)
+                                        } else {
+                                            int(w.charge_dir[agent])
+                                        }
+                                        let next_h = melee::HorseHeading(heading = int(w.heading[agent]), frac = int(w.heading_frac[agent])).step(
+                                            w.vel_x[agent],
+                                            w.vel_y[agent],
+                                            int(w.charge_dir[agent]),
+                                            melee::HorseTurn.of(&w.melee),
+                                        )
+                                        set w.heading[agent]      = u8(next_h.heading)
+                                        set w.heading_frac[agent] = u8(next_h.frac)
+                                        let clamped = melee::face_within(desired_t, next_h.heading, w.melee.torso_steps)
+                                        set w.face_x[agent]       = melee::face_x(clamped)
+                                        set w.face_y[agent]       = melee::face_y(clamped)
+                                        let can_drop              = w.guard[agent] < 0 or w.guard_commit[agent] == 0
+                                        if cooldown == 0 and can_drop and (not over_leash) and speed >= spec.min_speed_mps {
+                                            if predict_charge_hit(w, agent, target, unit, &spec, slot_x, slot_y, slot_vx, slot_vy, dir_x, dir_y, fight_leash, is_brawl) {
+                                                if w.guard[agent] >= 0 {
+                                                    set w.drop_guard[agent] = true
+                                                }
+                                                let see_steps              = brain::effective_see_steps(brain_prof, skill, riposte = riposte_active)
+                                                set w.riposte_left[agent]  = 0
+                                                set w.arc_x[agent]         = w.face_x[agent]
+                                                set w.arc_y[agent]         = w.face_y[agent]
+                                                set w.swing[agent]         = melee::pick_weighted(&w.melee, unit.weapon, w.tick + 1, agent, w.guard[target], see_steps, brain_prof.aim_weights.slice(0, brain_prof.aim_weights.len()))
+                                                set w.swing_started[agent] = true
+                                                set wind                   = w.melee.wind_up_ticks
+                                                set cooldown               = unit.cooldown_ticks
+                                                let capped_pass            = pass_want.cap_mounted_swing_speed(unit, w.melee.mounted_swing_drive_share)
+                                                set want_x                 = capped_pass.x
+                                                set want_y                 = capped_pass.y
+                                            }
+                                        }
+                                        set handled_charge = true
+                                    }
+                                }
+                            }
+                        }
+                    }
+
+                    if (not handled_charge) and w.charge_phase[agent] == break_phase_id {
+                        if w.charge_timer[agent] == 0 {
+                            reset_charge(mut w, agent)
+                        } else {
+                            set w.charge_timer[agent] -= 1
+                            let speed = sqrt(w.vel_x[agent] * w.vel_x[agent] + w.vel_y[agent] * w.vel_y[agent])
+                            if speed < spec.stuck_speed_mps {
+                                set w.charge_stuck[agent] = u8(min(int(w.charge_stuck[agent]) + 1, spec.stuck_timeout_ticks))
+                            } else {
+                                set w.charge_stuck[agent] = 0
+                            }
+                            if int(w.charge_stuck[agent]) >= spec.stuck_timeout_ticks {
+                                set w.charge_phase[agent] = melee_phase_id
+                                set w.charge_timer[agent] = u16(spec.melee_fallback_ticks)
+                                set w.charge_stuck[agent] = 0
+                            } else if w.charge_timer[agent] == 0 {
+                                reset_charge(mut w, agent)
+                            } else {
+                                let ref_pt = if has_target {
+                                    Point(x = w.x[target], y = w.y[target])
+                                } else if formation.wrap_active {
+                                    Point(x = formation.wrap_contact_x, y = formation.wrap_contact_y)
+                                } else if is_brawl {
+                                    let exit_x = melee::face_x(int(w.charge_dir[agent]))
+                                    let exit_y = melee::face_y(int(w.charge_dir[agent]))
+                                    Point(x = x - exit_x * 3.0, y = y - exit_y * 3.0)
+                                } else {
+                                    Point(x = slot_x + formation.dir_x * 3.0, y = slot_y + formation.dir_y * 3.0)
+                                }
+                                let reform = {
+                                    let back_raw_x    = if is_brawl then (x - ref_pt.x) else (slot_x - ref_pt.x)
+                                    let back_raw_y    = if is_brawl then (y - ref_pt.y) else (slot_y - ref_pt.y)
+                                    let back_len      = sqrt(back_raw_x * back_raw_x + back_raw_y * back_raw_y)
+                                    let back_ux = if back_len > 0.001 then back_raw_x / back_len else -formation.dir_x
+                                    let back_uy = if back_len > 0.001 then back_raw_y / back_len else -formation.dir_y
+                                    let lat_sign: f32 = if (agent & 1) == 0 then 1.0 else -1.0
+                                    let lat_ux        = -back_uy * lat_sign
+                                    let lat_uy        = back_ux * lat_sign
+                                    let cand_x        = ref_pt.x + back_ux * spec.reform_dist_m + lat_ux * (spec.reform_dist_m * 0.45)
+                                    let cand_y        = ref_pt.y + back_uy * spec.reform_dist_m + lat_uy * (spec.reform_dist_m * 0.45)
+                                    Point.clamp_leash_and_field(cand_x, cand_y, slot_x, slot_y, fight_leash, is_brawl, w.width, w.height)
+                                }
+                                let to_ref_x     = reform.x - x
+                                let to_ref_y     = reform.y - y
+                                let to_ref_dist  = sqrt(to_ref_x * to_ref_x + to_ref_y * to_ref_y)
+                                let elapsed      = spec.break_off_ticks - int(w.charge_timer[agent])
+                                let extend_ticks = max(spec.break_off_ticks / 3, 1)
+                                let slot_d2      = off_slot_x * off_slot_x + off_slot_y * off_slot_y
+                                let near_edge    = x < 2.5 or (x > w.width - 2.5) or y < 2.5 or (y > w.height - 2.5)
+                                let near_leash   = (not is_brawl) and (slot_d2 > (fight_leash * 0.85) * (fight_leash * 0.85))
+                                if elapsed >= extend_ticks and to_ref_dist <= 1.25 and has_target and target_dist >= spec.trigger_min_m and cooldown <= w.melee.wind_up_ticks {
+                                    // Already reformed at charge range with lance ready: exit BreakOff cleanly into Ride.
+                                    reset_charge(mut w, agent)
+                                } else {
+                                    let want_face = if elapsed < extend_ticks and (not near_edge) and (not near_leash) {
+                                        let cur_dx    = melee::face_x(int(w.charge_dir[agent]))
+                                        let cur_dy    = melee::face_y(int(w.charge_dir[agent]))
+                                        let bank: f32 = if (agent & 1) == 0 then 0.35 else -0.35
+                                        melee::face_of(cur_dx - cur_dy * bank, cur_dy + cur_dx * bank)
+                                    } else if to_ref_dist > 0.5 {
+                                        melee::face_of(to_ref_x, to_ref_y)
+                                    } else if has_target {
+                                        melee::face_of(target_dx, target_dy)
+                                    } else {
+                                        melee::face_of(formation.dir_x, formation.dir_y)
+                                    }
+                                    let step_lim = if elapsed < extend_ticks and (not near_edge) and (not near_leash) {
+                                        max(1, spec.wheel_turn_steps / 2)
+                                    } else {
+                                        spec.wheel_turn_steps
+                                    }
+                                    set w.charge_dir[agent] = u8(melee::step_face(int(w.charge_dir[agent]), want_face, step_lim))
+                                    let wheel_dx            = melee::face_x(int(w.charge_dir[agent]))
+                                    let wheel_dy            = melee::face_y(int(w.charge_dir[agent]))
+                                    let wheel_want          = Point.charge_steer(x, y, slot_x, slot_y, slot_vx, slot_vy, wheel_dx, wheel_dy, unit, fight_leash, is_brawl, w.dt, w.width, w.height)
+                                    set want_x              = wheel_want.x
+                                    set want_y              = wheel_want.y
+                                    let next_h              = melee::HorseHeading(heading = int(w.heading[agent]), frac = int(w.heading_frac[agent])).step(
+                                        w.vel_x[agent],
+                                        w.vel_y[agent],
+                                        int(w.charge_dir[agent]),
+                                        melee::HorseTurn.of(&w.melee),
+                                    )
+                                    set w.heading[agent]      = u8(next_h.heading)
+                                    set w.heading_frac[agent] = u8(next_h.frac)
+                                    let desired_look          = if has_target and target_dist > 0.0001 {
+                                        melee::face_of(target_dx, target_dy)
+                                    } else {
+                                        next_h.heading
+                                    }
+                                    let clamped = melee::face_within(desired_look, next_h.heading, w.melee.torso_steps)
+                                    set w.face_x[agent] = melee::face_x(clamped)
+                                    set w.face_y[agent] = melee::face_y(clamped)
+                                    set handled_charge  = true
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+            if not handled_charge and target >= 0 {
                 let dx   = w.x[target] - x
                 let dy   = w.y[target] - y
                 let dist = sqrt(dx * dx + dy * dy)
@@ -796,7 +1237,7 @@ fn seek(w: *mut world::World, agent: int, x: f32, y: f32, unit: *content::UnitKi
                         }
                     }
                 }
-            } else {
+            } else if not handled_charge {
                 let wrap_steer = if can_wrap {
                     let flow   = Point.wrap_flow_point(x, y, slot_x, slot_y, formation, eff_leash)
                     let step_x = flow.x - x
@@ -1367,6 +1808,52 @@ pub fn foe_ahead(w: *world::World, avatar: int) -> int {
         }
     }
     return best
+}
+
+// The foe a moving mounted `avatar` will strike at `land` (falling back to `foe_ahead` when unmounted, stationary,
+// or when no enemy stands at the projected landing point). Gives AI defenders facing a galloping player rider the
+// same wind-up telegraph opportunity as against AI cavalry.
+pub fn foe_ahead_led(w: *world::World, avatar: int, land: int) -> int {
+    let unit       = &w.units[int(w.kind[avatar])]
+    let lead_ticks = min(max(land - w.tick, 0), w.melee.wind_up_ticks)
+    if (not unit.mounted) or (w.melee.mounted_swing_drive_share <= 0.0) or (lead_ticks <= 0) {
+        return foe_ahead(w, avatar)
+    }
+    let want = if w.player[avatar] >= 0 {
+        let player = &w.players[w.player[avatar]]
+        Point(x = player.drive_x * unit.max_speed, y = player.drive_y * unit.max_speed).cap_mounted_swing_speed(unit, w.melee.mounted_swing_drive_share)
+    } else {
+        Point(x = w.vel_x[avatar], y = w.vel_y[avatar]).cap_mounted_swing_speed(unit, w.melee.mounted_swing_drive_share)
+    }
+    let proj = {
+        let mut cur_proj = Motion(x = w.x[avatar], y = w.y[avatar], vel_x = w.vel_x[avatar], vel_y = w.vel_y[avatar])
+        for _ in 0..lead_ticks {
+            set cur_proj = cur_proj.step(want.x, want.y, unit, w.dt, w.width, w.height)
+        }
+        cur_proj
+    }
+    let lead_s = f32(lead_ticks) * w.dt
+    let reach  = unit.reach
+    let mut best       = -1
+    let mut best_dist2 = reach * reach
+    for other in 0..w.count {
+        if w.health[other] <= 0.0 or w.side[other] == w.side[avatar] {
+            continue
+        }
+        let other_x = clamp(w.x[other] + w.vel_x[other] * lead_s, 0.0, w.width)
+        let other_y = clamp(w.y[other] + w.vel_y[other] * lead_s, 0.0, w.height)
+        let off_x   = other_x - proj.x
+        let off_y   = other_y - proj.y
+        let dist2   = off_x * off_x + off_y * off_y
+        if dist2 <= best_dist2 and (best < 0 or dist2 < best_dist2) and melee::within_arc(&w.melee, proj.x, proj.y, w.face_x[avatar], w.face_y[avatar], other_x, other_y) {
+            set best       = other
+            set best_dist2 = dist2
+        }
+    }
+    if best >= 0 {
+        return best
+    }
+    return foe_ahead(w, avatar)
 }
 
 // Commits guards dropped in parallel `steer` when a soldier begins a blow, keeping `steer` race-free.

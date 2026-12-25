@@ -3140,3 +3140,203 @@ fn formation_health_and_centre(w: *world::World, form_idx: int) -> struct { stan
     sim::on_block(&mut room.w, avatar, room.w.tick)
     assert(room.w.riposte_left[avatar] == 0, "player avatar never receives AI riposte_left")
 }
+
+// Verifies Fix C4 (idempotent mounted wind-up drive cap & prediction reconciliation across 0.0/0.5/1.0, diagonal,
+// partial analog, and server cap enforcement) and Fix H7 (mounted moving-release rewind landing projection, untrusted
+// fallback, ownership/oldest fence, untouched foot path, and `foe_ahead_led` mounted telegraph parity).
+#alloc fn test_mounted_wind_up_reconciliation_rewind_projection_and_telegraph_parity() {
+    let mut arena     = #alloc mem::Arena.create(256 * mem::MB)
+    let mut allocator = mut arena.allocator()
+    let net = fixture::shipped_net(&mut allocator)
+
+    // 1. Idempotent mounted wind-up reconciliation across share = 0.0, 0.5, 1.0 (axial, diagonal, partial analog).
+    for share_case in [f32(0.0), f32(0.5), f32(1.0)] {
+        let mut room = Room.coop(&mut allocator, &net)
+        let seat                                   = 0
+        let avatar                                 = room.avatar(seat)
+        let horse = room.w.units.index_of_where({ unit => unit.mounted }) orelse panic("no mounted unit")
+        set room.w.kind[avatar]                    = u8(horse)
+        set room.w.melee.mounted_swing_drive_share = share_case
+        set room.w.x[avatar]                       = 5.0
+        set room.w.y[avatar]                       = 5.0
+        set room.w.vel_x[avatar]                   = 0.0
+        set room.w.vel_y[avatar]                   = 0.0
+        set room.w.heading[avatar]                 = 0
+        set room.w.heading_frac[avatar]            = 0
+        let mut pred = predict::Predictor.make(
+            &mut allocator,
+            room.w.units[horse],
+            net.avatar,
+            melee::HorseTurn.of(&room.w.melee),
+            room.w.dt,
+            room.w.width,
+            room.w.height,
+            sim::Motion(x = 5.0, y = 5.0, vel_x = 0.0, vel_y = 0.0),
+            melee::HorseHeading(heading = 0, frac = 0),
+            64,
+        )
+        let cap_steps = int(floor(share_case * predict::STEER_FULL))
+        // Diagonal quantized floor so sqrt(dx^2 + dy^2) <= share_case * 127.0.
+        let diag_step = {
+            let mut diag_val = int(floor(f32(cap_steps) * 0.70710678))
+            while (f32(diag_val * diag_val * 2) > (share_case * predict::STEER_FULL) * (share_case * predict::STEER_FULL)) and diag_val > 0 {
+                set diag_val -= 1
+            }
+            diag_val
+        }
+        let part_step = min(int(round(0.3 * predict::STEER_FULL)), cap_steps)
+        let steers    = [
+            predict::Steer(x = i8(cap_steps), y = 0, face = 0),
+            predict::Steer(x = i8(diag_step), y = i8(diag_step), face = 0),
+            predict::Steer(x = i8(part_step), y = 0, face = 0),
+        ]
+        let mut input_no = 0
+        for step_idx in 0..18 {
+            set room.w.wind[avatar] = 10
+            let chosen              = steers[step_idx / 6]
+            set input_no            = mut pred.press(chosen)
+            advance(&mut room, some(Local(seat = seat, steer = chosen)))
+            let host_m = sim::Motion(x = room.w.x[avatar], y = room.w.y[avatar], vel_x = room.w.vel_x[avatar], vel_y = room.w.vel_y[avatar])
+            let host_h = melee::HorseHeading(heading = int(room.w.heading[avatar]), frac = int(room.w.heading_frac[avatar]))
+            let miss   = mut pred.reconcile(host_m, host_h, input_no)
+            assert(miss.metres < 0.0001, "mounted wind-up share=${share_case} tick ${step_idx} agrees bit-for-bit with Predictor (miss=${miss.metres} m)")
+        }
+        if share_case == 0.5 {
+            // Host independently enforces cap on unscaled (127, 127) input during wind-up.
+            let limit = room.w.units[horse].max_speed * 0.5 + 0.02
+            for _ in 0..15 {
+                set room.w.wind[avatar] = 10
+                advance(&mut room, some(Local(seat = seat, steer = predict::Steer(x = 127, y = 127, face = 0))))
+                let speed = sqrt(room.w.vel_x[avatar] * room.w.vel_x[avatar] + room.w.vel_y[avatar] * room.w.vel_y[avatar])
+                assert(speed <= limit, "host caps unscaled diagonal mounted wind-up at share=0.5 (${speed} <= ${limit})")
+            }
+        }
+    }
+
+    // 2. Mounted moving-release rewind landing projection (trusted hit, untrusted fallback, ownership/oldest fence)
+    //    AND mounted player telegraph parity (`foe_ahead_led`).
+    let mut room = Room.coop(&mut allocator, &net)
+    let seat                = 0
+    let avatar              = room.avatar(seat)
+    let horse               = room.w.units.index_of_where({ unit => unit.mounted }) orelse panic("no mounted unit")
+    set room.w.kind[avatar] = u8(horse)
+    set room.w.melee.mounted_swing_drive_share = 1.0
+    // Pick one standing enemy and clear everyone else out of the open test lane.
+    let enemy = room.w.side.index_of_where({ side => side != room.w.side[avatar] }) orelse panic("coop has enemy")
+    for other in 0..room.w.count {
+        if other != avatar and other != enemy {
+            set room.w.health[other] = 0.0
+            world::clear_dead_combat(&mut room.w, other)
+        }
+    }
+    let enemy_br = room.w.troops[room.w.formations[room.w.formation[enemy]].troop].brain
+    set room.w.brains[enemy_br].read_steps            = 1 << 24
+    set room.w.brains[enemy_br].proactive_guard_steps = 0
+
+    // Accelerate mounted rider east to full gallop along y = 15.0.
+    set room.w.x[avatar]             = 20.0
+    set room.w.y[avatar]             = 15.0
+    set room.w.vel_x[avatar]         = room.w.units[horse].max_speed
+    set room.w.vel_y[avatar]         = 0.0
+    set room.w.heading[avatar]       = 0
+    set room.w.heading_frac[avatar]  = 0
+    set room.w.face_x[avatar]        = 1.0
+    set room.w.face_y[avatar]        = 0.0
+    set room.w.players[seat].drive_x = 1.0
+    set room.w.players[seat].drive_y = 0.0
+    set room.w.players[seat].face    = 0
+    // Place enemy 4.0 m ahead facing west: outside static reach (1.6 m), right at led landing spot!
+    set room.w.x[enemy]        = room.w.x[avatar] + 4.0
+    set room.w.y[enemy]        = 15.0
+    set room.w.vel_x[enemy]    = 0.0
+    set room.w.vel_y[enemy]    = 0.0
+    set room.w.face_x[enemy]   = -1.0
+    set room.w.face_y[enemy]   = 0.0
+    set room.w.guard[enemy]    = -1
+    set room.w.cooldown[enemy] = 1000
+    assert(sim::foe_ahead(&room.w, avatar) == -1, "enemy 4.0 m ahead is outside static foe_ahead")
+    assert(sim::foe_ahead_led(&room.w, avatar, room.w.tick + room.w.melee.wind_up_ticks) == enemy, "foe_ahead_led detects enemy at projected mounted landing spot")
+
+    // Deliver Cock while galloping: enemy 4.0 m ahead MUST telegraph-read and raise its answering guard.
+    let mut taken = Array[Taken].with_cap(&mut allocator, 1)
+    let cock = [uplink::Event(id = 1, kind = uplink::EventKind.Cock, aim = 0, stamp = room.w.tick, face = 0, x_steps = 0, y_steps = 0)]
+    admit(&mut room, seat, &fighting(&mut allocator, cock.slice(0, cock.len())), &mut allocator, &net, &mut taken)
+    assert(room.w.guard[enemy] == room.w.melee.answer(world::weapon_of(&room.w, avatar), 0), "galloping mounted player Cock telegraphs enemy via foe_ahead_led")
+
+    // Now test moving-release rewind landing projection: reset enemy unguarded at release + (ride_dist + 0.9 m)
+    // and report release-time client position offset by +0.25 m (within trust_m) while galloping through release_ticks.
+    set room.w.brains[enemy_br].read_steps = 0
+    set room.w.guard[enemy]                = -1
+    set room.w.guard_left[enemy]           = 0
+    set room.w.guard_commit[enemy]         = 0
+    set room.w.threat_land[enemy]          = -1
+    set room.w.threat_attacker[enemy]      = -1
+    for _ in 0..room.w.melee.wind_up_ticks {
+        set room.w.x[enemy]        = room.w.x[avatar] + 10.0
+        set room.w.y[enemy]        = 15.0
+        set room.w.cooldown[enemy] = 1000
+        advance(&mut room, some(Local(seat = seat, steer = predict::Steer(x = 127, y = 0, face = 0))))
+    }
+    let rel_x              = room.w.x[avatar]
+    let rel_y              = room.w.y[avatar]
+    let ride_dist          = room.w.units[horse].max_speed * (f32(room.w.melee.release_ticks) * room.w.dt)
+    let client_offset: f32 = 0.25
+    // Put enemy at `rel_x + ride_dist + client_offset + 1.45 m`: hits ONLY if projected client offset (+0.25 m) is trusted
+    // (1.45 <= 1.6 reach), whereas raw stood_x would see 1.70 > 1.6 reach, and unprojected rel_x would be ~3.2 m away!
+    let target_x = rel_x + ride_dist + client_offset + 1.45
+    let blow     = [uplink::Event(
+        id      = 2,
+        kind    = uplink::EventKind.Blow,
+        aim     = 0,
+        stamp   = room.w.tick,
+        face    = 0,
+        x_steps = wire::to_steps(rel_x + client_offset, net.wire.position_steps_per_m),
+        y_steps = wire::to_steps(rel_y, net.wire.position_steps_per_m),
+    )]
+    admit(&mut room, seat, &fighting(&mut allocator, blow.slice(0, blow.len())), &mut allocator, &net, &mut taken)
+    for _ in 0..(room.w.melee.release_ticks + 2) {
+        set room.w.x[enemy]        = target_x
+        set room.w.y[enemy]        = 15.0
+        set room.w.vel_x[enemy]    = 0.0
+        set room.w.vel_y[enemy]    = 0.0
+        set room.w.guard[enemy]    = -1
+        set room.w.cooldown[enemy] = 1000
+        advance(&mut room, some(Local(seat = seat, steer = predict::Steer(x = 127, y = 0, face = 0))))
+    }
+    let down = mut room.judge.down_for(seat, room.w.tick, &mut allocator) orelse panic("mounted moving blow owes verdict")
+    assert(int(down.verdicts[down.verdicts.len() - 1].fate) == int(fight::Fate.Hit), "mounted moving-release blow projects trusted client offset forward to landing tick")
+
+    // Untrusted release claim (+5.0 m > trust_m) falls back to authoritative stood_x (so enemy 1.45 m ahead of +5.0 m misses).
+    for _ in 0..(room.w.units[horse].cooldown_ticks + 2) {
+        set room.w.x[avatar]     = 20.0
+        set room.w.vel_x[avatar] = room.w.units[horse].max_speed
+        set room.w.x[enemy]      = 40.0
+        advance(&mut room, some(Local(seat = seat, steer = predict::Steer(x = 127, y = 0, face = 0))))
+    }
+    let cock2 = [uplink::Event(id = 3, kind = uplink::EventKind.Cock, aim = 0, stamp = room.w.tick, face = 0, x_steps = 0, y_steps = 0)]
+    admit(&mut room, seat, &fighting(&mut allocator, cock2.slice(0, cock2.len())), &mut allocator, &net, &mut taken)
+    for _ in 0..room.w.melee.wind_up_ticks {
+        set room.w.x[enemy] = room.w.x[avatar] + 15.0
+        advance(&mut room, some(Local(seat = seat, steer = predict::Steer(x = 127, y = 0, face = 0))))
+    }
+    let rel_x2    = room.w.x[avatar]
+    let spoofed_x = rel_x2 + 5.0
+    let target_x2 = spoofed_x + ride_dist + 1.0
+    let blow2     = [uplink::Event(
+        id      = 4,
+        kind    = uplink::EventKind.Blow,
+        aim     = 0,
+        stamp   = room.w.tick,
+        face    = 0,
+        x_steps = wire::to_steps(spoofed_x, net.wire.position_steps_per_m),
+        y_steps = wire::to_steps(15.0, net.wire.position_steps_per_m),
+    )]
+    admit(&mut room, seat, &fighting(&mut allocator, blow2.slice(0, blow2.len())), &mut allocator, &net, &mut taken)
+    for _ in 0..(room.w.melee.release_ticks + 2) {
+        set room.w.x[enemy] = target_x2
+        set room.w.y[enemy] = 15.0
+        advance(&mut room, some(Local(seat = seat, steer = predict::Steer(x = 127, y = 0, face = 0))))
+    }
+    let down2 = mut room.judge.down_for(seat, room.w.tick, &mut allocator) orelse panic("spoofed mounted blow owes verdict")
+    assert(int(down2.verdicts[down2.verdicts.len() - 1].fate) == int(fight::Fate.Miss), "untrusted mounted release claim falls back to authoritative landing spot")
+}

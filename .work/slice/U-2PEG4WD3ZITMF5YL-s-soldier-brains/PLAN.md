@@ -36,7 +36,7 @@
   - Update `client/served.pmr` (`lock_combat` adds `or state.cocked`; `fight_of` resets `motion.drawn`/`motion.floor` on cock -> idle/guard cancellation and handover), `core/net/fight.pmr:603` (`w.cocked == 0` guard on delayed verdicts), and `bench/net/melee_run.pmr:365` (detect newly started shortened feint swings).
   - Add unit & integration tests covering all 5 cock outcomes (unchanged, switched, unread, cancelled, superseded), 35% single-throw rate verification, mutual exclusion, `stance_share`, client cancellation state reset, and Save v20 mid-cock round-trip.
 
-- [ ] **Step 5 — Mounted Wind-Up Parity & 2D Cavalry Charge–Pass–Wheel Cycle** *(green commit)*:
+- [x] **Step 5 — Mounted Wind-Up Parity & 2D Cavalry Charge–Pass–Wheel Cycle** *(green commit)*:
   - Implement idempotent `mounted_swing_drive_share` cap identically across `sim.pmr` (player + AI), `client/served.pmr` (`stands()`, `stance()`), and `client/avatar.pmr` (`field_steer` with `floor(most * STEER_FULL)` quantization cap + `AT_EASE` update).
   - Implement mounted-only moving-release projection in `core/net/fight.pmr` `judge_blows` (preserving foot path untouched, checking `oldest()` availability, ownership/embodiment fence, and post-projection `trust_m` bound) + `foe_ahead_led` mounted player telegraph parity.
   - Implement `ShockCavalry` `Ride -> Charge -> BreakOff -> Melee` state machine in `sim::seek` with first-pass `Advance` lead acquisition, 2D kinematic impact prediction matching `falls_on`, sweeping lateral `BreakOff` wheel clamped to Formation `eff_leash`, pinned `Melee` fallback, and strict `Hold`/`March` preemption.
