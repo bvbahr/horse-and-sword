@@ -7,6 +7,8 @@ created: 2026-12-25
 success_criteria:
   - A blow and a guard of a fighter on foot turn the trunk with the arms, for one weapon at least, and the owner has seen it as clips
   - Nothing the rules decide changes with it, and the frame limits hold
+awaiting: owner
+awaiting_since: 2026-12-25
 ---
 
 # slice/s-body-turns
@@ -24,7 +26,9 @@ Out: what the rules decide; reach, timing and which guard stops which blow. The 
 - Not a part of M2's plan until the owner says so.
 
 ## Next
-The design and the draft of its sheet (shelf drive-calls/2026-12-25m-turning-body) are with a reviewer (brief gpc21:/scratch/agent1/horse-and-sword/scratch/drive/brief-body-turns-review.md). Then the owner: how strong, a small turn in a block with a shield or none, before or after the playtest. If they want it: the seven steps of DESIGN.md, after the slashes' branch is on main.
+Hold: The owner says on drive-calls/2026-12-25m-turning-body how far the body turns with a blow, whether a little in a block with a shield, and whether before the playtest
+
+If they want it: the seven steps of DESIGN.md (gpc21:/scratch/agent1/horse-and-sword/scratch/body-turns/), the fallen's before the first poses, all after the slashes' branch is on main, since it changes the guards and takes the turn out of the shaft's parry.
 
 ## Evidence
 <!-- Proof against success_criteria: test runs, commits, measurements. -->
