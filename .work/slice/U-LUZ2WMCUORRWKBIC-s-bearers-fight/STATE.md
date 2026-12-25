@@ -44,7 +44,7 @@ From s-banners-avatars (U-CRQIJIOCENWV4TLN): content/render/poses.json has no ri
 
 
 ## Next
-Both parts of the owner's answers of 2026-12-24 are built on the branch bearer-rules (bccb8a8): the rules know who carries the standard, and the rabble's bearer has a club. An independent review runs (brief gpc21:/scratch/agent1/horse-and-sword/scratch/drive/brief-bearer-rules-review.md). Then the owner sees the club, the pole behind the shoulder and how the bearers fall; then the records in the harvest, the merge and the close. A slash he blocks is drawn by what U-QNZMIGPZR4AURYXX finds for a guard without a shield.
+Both parts of the owner's answers of 2026-12-24 are built on the branch bearer-rules (bccb8a8, pushed). The independent review found one fault that stops the merge, a save that cannot be resumed; the one fix round runs, then one look at the fixes. After that the owner sees the club, the pole behind the shoulder and how the bearers fall; then the records in the harvest, the merge and the close. A slash he blocks is drawn by what U-QNZMIGPZR4AURYXX finds for a guard without a shield.
 
 ## Evidence
 <!-- Proof against success_criteria: test runs, commits, measurements. -->
@@ -54,6 +54,7 @@ Both parts of the owner's answers of 2026-12-24 are built on the branch bearer-r
 - Independent look at the fixes, d79cc8a (2026-12-24): merge, nothing high or medium. The pole's figures hold when run again; weapons of comrades through the pole over eight places, main and now: swordsmen 49 and 59 of 1312, levies 56 and 0, riders 46 and 0, the rabble's forks 100 and 73, its spears 69 and 71 of 608. The check failed once on two core tests' time limit at a load of 41 to 50 and passed when run again. Not checked: what the bearers cost in the crush.
 - The owner on drive-calls/2026-12-24c-bearers (2026-12-24): the bearers' look is good, but he blocks like a man without a shield (narrow-guard); the rabble's bearer carries a club. They were told that both need the rules to know who carries the standard, that he becomes easier to kill, and that he then fights differently from his comrades.
 - 2026-12-25, bccb8a8 on bearer-rules, the author's figures, not yet reviewed: check, a whole smoke run, net:hash (1 and 4 threads agree) and save:resume pass. The battle's hash changes in every scenario since the digest now holds the bearer; without that, bench is the same fight to the bit, and eight up to tick 1800. The crush in 14 interleaved pairs: CPU time 1.000 of main, higher in 5 of 14. Trials: 100 retainers equal 181 levies, 100 levies 144 rabble, 100 household guards 139 retainers, the same on main and now. Pictures: gpc21:/scratch/agent1/horse-and-sword/scratch/bearer-rules/for-owner/.
+- Independent review of bccb8a8 (2026-12-25): do not merge yet. High, reproduced on four_tiers at tick 4254: a rabble bearer killed while he winds up a side blow gets his fork back and keeps the blow, and every later save of that battle is refused. Medium: neither save:resume nor net:hash plays a hand-over between different weapons. The rest holds by reading: the host alone picks him, clients and late joiners follow. Not checked: the pole's crossings in a fight, the reason given for the trial without-shield.
 
 ## Harvest
 <!-- Candidates found along the way. Finalize promotes or drops every unchecked item:
