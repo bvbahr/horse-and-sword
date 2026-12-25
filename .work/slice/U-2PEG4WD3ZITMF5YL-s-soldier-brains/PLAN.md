@@ -22,7 +22,7 @@
   - Route `sim.pmr` (`defend_*`, `take_up`, `lower_guards`, `seek` strike picking) and `core/net/fight.pmr` (`guard_hold_ticks`) through per-brain profiles + `world::skill_for`, and atomically remove the 5 legacy AI judgment keys from `melee.json` / `melee.pmr` (per Owner Call #5), updating `melee_test.pmr`, `core/battle/fixture/melee.json`, `sim_test.pmr`, `runner_test.pmr`, and `room_test.pmr` (leaving `content/net/scenarios/melee.json`'s separate bot `guard_hold_ms` intact).
   - Add Save v20 round-trip, corruption-rejection, `EditedContent` normalization, and per-field `world::digest` sensitivity tests in `core/save/battle_test.pmr`, `core/save/host_test.pmr`, and `core/battle/world_test.pmr`.
 
-- [ ] **Step 3 — Proactive Ready Guard, Post-Block Riposte, Threat-Aware Targeting & Zero-Trig Foot Turning** *(green commit)*:
+- [x] **Step 3 — Proactive Ready Guard, Post-Block Riposte, Threat-Aware Targeting & Zero-Trig Foot Turning** *(green commit)*:
   - Implement race-free `want_guard` steer intent and `commit_want_guards` in serial `sim::resolve` (after impacts & `lower_guards`, before `read_wind_ups`) plus Fix H5 in `take_up` (`prev_land < 0` commits same-aim ready-to-reactive guards).
   - Implement shared `sim::on_block(mut w, victim, impact_tick)` called from BOTH `sim::resolve` (AI-vs-AI blocks) and `core/net/fight.pmr` `judge_blows` (player-vs-AI blocks with historical ownership check & elapsed latency deduction), checking `riposte_left > 0` before decrementing in `steer`.
   - Implement `best_enemy_in` (preserving hard eligibility disks and squared-distance fast path, keeping `nearest_enemy_in` for `face_at_foe`) + immediate self-defense retarget when hit in melee while target is out of reach.
