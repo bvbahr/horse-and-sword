@@ -25,6 +25,8 @@ On 2026-12-24 the client of 07042bd ran the render gate's scenes on rob1.lan (Co
 | gore | 1920x1080 | 36.4 / 40.5 | 1.0 to 1.8 / 1.1 to 4.9 | 0.1 + 1.0 / 0.1 + 1.1 |
 | bench | 1920x1080 | 35.1 / 53.9 | 1.2 to 4.2 / 4.2 to 7.6 | 0.5 + 1.8 / 0.7 + 3.9 |
 
+The client of 3121780, with the cheaper frame, two runs a scene on the same day: feed + pose + upload 3.7 + 7.6 + 0.4 / 5.0 + 13.2 + 1.7 in the crush and 3.5 + 1.6 + 0.0 / 5.2 + 7.1 + 0.8 in the follow scene. What the processor does while it submits is not in these figures.
+
 Two runs of the crush lie within 0.4 % of each other. Near bodies draw in the usual style, where deb15.lan's driver waits for ever. Gore and bench were cut off after 100 s.
 
 ## Why it matters

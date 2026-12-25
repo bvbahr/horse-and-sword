@@ -22,11 +22,11 @@ Make formations fluid and responsive: reshapeable frontage/depth on move orders,
 ## Scope
 In:
 - Root-cause fix + regression tests for AI dual-threat heading oscillation (`B-LYGJ6CQ735NQJDZE`) across Layer 2 (`core/battle/company.pmr`) and Layer 3 (`core/battle/ai.pmr`)
-- Dynamic per-formation frontage/depth reshaping & target facing on move orders (`core/battle/world.pmr`, `orders.pmr`, `company.pmr`, `ai.pmr`, Wire v18 in `core/net/`, Save v18 in `core/save/`, and player hold-drag / `[`-`]` hotkey UX + minimal preview marks + controls card in `client/` & `content/render/`)
+- Dynamic per-formation frontage/depth reshaping & target facing on move orders (`core/battle/world.pmr`, `orders.pmr`, `company.pmr`, `ai.pmr`, Wire v18 in `core/net/`, Save v19 in `core/save/`, and player hold-drag / `[`-`]` hotkey UX + minimal preview marks + controls card in `client/` & `content/render/`)
 - Turn-in-place lateral shift kinematics for short sideways moves (`company.pmr`, `sim.pmr`)
 - Cross-file casualty gap compaction & width contraction (`company.pmr`)
 - Rome: Total War–style full-formation contact wrap & clean disengagement (`company.pmr`, `sim.pmr`, `geometry.pmr`, `content/battle/companies.json`)
-- Full determinism (`1t == 4t`), Save v18 resume parity, `deb15.lan` performance verification, and visual evidence on dert
+- Full determinism (`1t == 4t`), Save v19 resume parity, `deb15.lan` performance verification, and visual evidence on dert
 
 Out:
 - Mechanical repo-wide rename of legacy `company.pmr` / `companies.json` (`B-ANLBFXKR73JX2DYI`; all new symbols/docs/comments use `Formation`)
@@ -58,7 +58,7 @@ PR open for owner review and merge; after merge, finalize `U-5PA6LHS64TD3CQEX` (
 - Post-fix `mise run smoke` on `gpc21`: exit `0` across all `render_gate*` checks, `server` + `client` join, and `dev/smoke-resume.sh`.
 - Post-fix paired `deb15.lan` verification (`main cb33377` vs `branch 8b401f6`, quiet host load `0.00–0.44`):
   - `net-hash` (3600t, 1t vs 4t): bit-identical (`0x2e94ebbe7a97cf6`, `ai 0x27e56ed2ddd80e61`).
-  - `save-resume` (Save v18, with seat 0 `MarchMode.Lateral` 8 m shift, 1t & 4t): 300/300 ticks bit-identical and byte-identical final saves (`3305620` bytes, `0x1ee4ba57a7fc6dae`).
+  - `save-resume` (Save v18 -> bumped to Save v19 after merging `main` `8d269f7` seat-map v18, with seat 0 `MarchMode.Lateral` 8 m shift, 1t & 4t): 300/300 ticks bit-identical and byte-identical final saves (`3305620` bytes, `0x1ee4ba57a7fc6dae`).
   - `crush` 1t/4t: `p99 3.898 / 1.322 ms` (main `3.871 / 1.391 ms`), identical `4129/5000` alive.
   - `bench` 1t/4t: `p99 1.994 / 0.914 ms` (main `1.619 / 0.783 ms`), `3580` vs `4295` alive (more engaged via contact wrap), 1t == 4t bit-identical (`0xbf391e759af54c5b`).
   - `coop` 1t/4t: `p99 1.830 / 0.962 ms` (main `1.533 / 0.789 ms`), `command (due) p99 0.130 ms`, `3454` vs `4044` alive, 1t == 4t bit-identical (`0xd041d6e75b627c79`).

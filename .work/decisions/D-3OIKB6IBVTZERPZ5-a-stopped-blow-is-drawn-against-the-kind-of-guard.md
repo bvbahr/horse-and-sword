@@ -21,5 +21,7 @@ A blow may name a second place, for a guard that is a weapon, from which its pat
 ## Why
 One place for both kinds of guard either lets the blade through the shaft or stops it in the air before the shield. The place belongs to the blow, since it says how far that swing must have come to look like a blow, and not to each pair of weapons, which would grow with every weapon added.
 
+A board is met by crossing its face; a sword or a shaft has none to speak of, so it is met where the two lines come nearest.
+
 ## Consequences
 It reaches the swordsman without a shield too: from the right, his guarding sword is met a little earlier than before in 35 of 125 places tried, slightly nearer to the blade. A stop from the right is still drawn for under half of the cover, for shaft and bare sword alike.

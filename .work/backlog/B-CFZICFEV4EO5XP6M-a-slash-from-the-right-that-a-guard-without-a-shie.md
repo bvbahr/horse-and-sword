@@ -16,3 +16,5 @@ A player who sees a blade pass through a foe that is unhurt reads a fault, not a
 - Found by the review of the finished rabble (U-UM3NY6QCEVFUO56I, 2026-12-24); it was so for the bare sword the owner accepted. No cheap fix was found: the blow's path or the guard's lean has to change.
 - No test poses a sword against a shaft held in both hands; add one with the fix.
 - It goes to the owner on the next sheet.
+- Asked as right-cut on drive-calls/2026-12-24a-rabble-guards-frame.
+- Counted again on 3121780 (2026-12-24): of the slashes from the right that do not stop, the blade ends in the body in 228 of 858 at a shaft and 87 of 228 at a sword; the others go past the weapon. Face to face the player's own fighter hides most of it from the starting camera; it shows in the men beside. Asked as right-cut on drive-calls/2026-12-24a-rabble-guards-frame, with a picture of the fault.

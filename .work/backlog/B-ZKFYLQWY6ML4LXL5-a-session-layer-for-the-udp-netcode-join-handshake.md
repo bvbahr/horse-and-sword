@@ -16,3 +16,4 @@ M1's slices build the rest of the session layer (D-UMJTEI2HUZCMKOKL). What waits
 Deferred from M1 on the owner's word (2026-12-20, drive-calls/2026-12-20d).
 The host's resilience to one player's failing sends and the ack clamp are held by udp-hardening's harvest.
 - s-join (U-QTPFPC4R5OD27VSN) left this unchanged: a join still takes a seat and triggers snapshots before any cookie.
+- From the review of U-RIPCNWCRPJXF2LLM (2026-12-24), all by a flood and none by a player: before the first join, datagrams the host refuses fill its scratch, which is freed only after a tick, and it panics after about 2 to 9 million of them; past 64 failing addresses the host writes a line of log for every failed datagram; a seated player who sends about 134 million events pushes the judge's count of them past what a save can hold (read, not run).

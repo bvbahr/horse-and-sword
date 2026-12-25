@@ -8,6 +8,8 @@ created: 2026-12-24
 success_criteria:
   - Trial fights show what an arm's length between fighters does to the fallen and to a battle's length
   - The owner has seen the two side by side and chosen
+awaiting: owner
+awaiting_since: 2026-12-24
 ---
 
 # slice/s-arms-length
@@ -45,10 +47,14 @@ Keeping a distance changes the fight itself: who is in reach, how fast a line gi
 
 
 ## Next
-Try the ways on the branch s-arms-length (brief: gpc21:/scratch/agent1/horse-and-sword/scratch/drive/brief-arms-length.md), then an independent review, then the owner's sheet. The branch stays off main until they have chosen.
+Hold: The owner chooses between today's press and an arm's length on drive-calls/2026-12-24b-arms-length
+
+Reviewed; the owner's sheet is drive-calls/2026-12-24b-arms-length on the shelf, one question, arms-length. The branch s-arms-length (0729ca5) stays off main until they have chosen. On a yes a slice follows before s-m2-gates, which mends what the review found before the rule becomes the game: its cost, also for a battle that does not use it, the west's edge in an even battle, men idle with a foe in reach, one value that switches on both keeping room and waiting behind a comrade; then the tiers, the shield and the spear's reach are tuned again, riders under the rule are looked at, and the four tiers get their closer layout. On a no the branch is deleted, the unit closes and the closer layout goes in by itself.
 
 ## Evidence
 <!-- Proof against success_criteria: test runs, commits, measurements. -->
+- The trial on the branch (0d1133a to 0729ca5, 2026-12-24), by its author's measure, not yet reviewed: a company with arms_length_m (1.05 m) gives ground to any nearer foe, and a man out of reach waits behind a comrade nearer the foe. four_tiers, mean of 8 battles (4 seeds, sides swapped), today then arm's length: median distance of a sword blow 0.80 and 1.05 m; under 80 cm 48.3 and 0.0 %; stopped 11 and 21 %; fallen 60 s after the first 566 and 328, in the end 664 and 663; length from the first fallen 73 and 130 s (coop 130 and 254, crush_1k 48 and 79). Retainers against levies 177 and 221, which leaves 150 to 200. Men who tremble 7.0 and 3.3 %, but 9.4 and 13.2 in crush_1k. The largest cause of today's press is comrades pushing a man already in reach. With the rule off net:hash is main's. check, net:hash, save:resume and smoke pass. Pictures, clips and logs: gpc21:/scratch/agent1/horse-and-sword/scratch/arms-length.
+- The independent review (2026-12-24, 72 battles each way of four_tiers and 12 of coop): the rule does what it says, is deterministic and leaves main's battles as they are to the bit; median sword blow 0.80 and 1.05 m, stopped 11.1 and 21.6 %, fallen after 60 s 562 and 324, in the end 660 and 665, length 73 and 133 s, coop 134 and 254. The battle is longer because 225 men have a foe in reach where 380 had, not because blows fail. Corrected: the author's cost was timed before the armies met; steering is 9 to 18 % dearer with the rule off and 20 to 30 % with it on, against main (a loaded host, separately built). A standing player is not safer but left out: 0.65 foes in reach where 1.60 were, none for 20 s in 3 of 8 runs. New: in the even battle at arm's length the west wins 54 of 72 by 4 fallen of 336, cause unknown, and nothing of the sort on main; 8 % of the men in reach stand idle, 1.2 % today, nearly all with a target out of reach while another foe is in it. Logs: gpc21:/scratch/agent1/horse-and-sword/scratch/arms-length-review/logs.
 
 ## Harvest
 <!-- Candidates found along the way. Finalize promotes or drops every unchecked item:
