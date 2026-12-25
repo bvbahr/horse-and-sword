@@ -61,14 +61,7 @@ The owner (drive-calls/2026-12-21a-chop-thrust, on soldiers' guards): "look into
 - 2026-12-24/25, the owner queued Layer 1 right after fluid formations, asking for differentiation across veterancy seam, unit type (melee inf, melee cav, future skirmisher/archer seam), troop tier (professional vs levy), and weapon/attack type, plus player-AI constraint parity and a mounted cavalry charge cycle.
 
 ## Next
-Execute Steps 1–7 of `PLAN.md`:
-1. `core/battle/brain.pmr`, `content/battle/brains.json`, `units.json` bindings, and pure `melee.pmr` helpers.
-2. World state, `world::digest`, Save v20 (`content_changed`), and single-source judgment migration out of `melee.json`.
-3. Proactive ready guard, post-block riposte, threat-aware targeting, and zero-trig bounded foot turning.
-4. Shared-rule AI cocking & feinting + client cancellation hygiene.
-5. Mounted wind-up drive parity (`mounted_swing_drive_share`), rewind landing projection, and 2D `ShockCavalry` charge-pass-breakoff-wheel cycle.
-6. Determinism (`1t == 4t`, Save v20), quiet-host `deb15.lan` perf/bandwidth/latency gates, `bench:trials` table, and dert visual evidence.
-7. Astra 6.3 (`high`) code review and PR.
+Address Astra 6.3 (`high`) code review findings (`code-review-astra.md` on the dert shelf), re-verify determinism and affected quiet-host `deb15.lan` gates/trials, run follow-up Astra 6.3 (`high`) verification review, update evidence, and open PR against `main`.
 
 ## Evidence
 - Design & plan drafted and revised after read-only Astra 6.3 (`high`) review (`design-review-astra.md` archived on the dert shelf): all 6 Critical, 9 High, and Medium findings addressed.
