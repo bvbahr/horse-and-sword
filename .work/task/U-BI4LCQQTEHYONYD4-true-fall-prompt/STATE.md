@@ -25,8 +25,11 @@ Promoted from B-KBSYFEC2L6W2KL2I and B-VW67NDPE27JI535J, from the reviews of the
 The simulation's hash stays; the handshake rises, and so it does on bearer-rules: whichever merges second takes the next number.
 
 ## Next
-A worker builds it on `fall-prompt` (gpc21:/scratch/agent1/horse-and-sword/fall-prompt, brief gpc21:/scratch/agent1/horse-and-sword/scratch/drive/brief-fall-prompt.md). Then an independent review, and the owner sees the words.
+Built on fall-prompt (d964b84, pushed); an independent review runs (brief gpc21:/scratch/agent1/horse-and-sword/scratch/drive/brief-fall-prompt-review.md). Then the merge, and the owner is told the four new lines. The handshake is 19 here and on bearer-rules: whichever merges second takes 20.
 
 ## Evidence
+- 2026-12-25, d964b84, by its author, not yet reviewed: the host's seconds and whether a soldier is left ride in the snapshot's header, at most 1 byte more a snapshot; over loopback the line goes on from the host's count after a rejoin (23 s before leaving, 20 s after, of 40); with none left and once the battle is decided it promises no soldier. check, net:hash (main's hash), save:resume, smoke and bench:net pass; five breaks on purpose each made a test fail. Pictures: gpc21:/scratch/agent1/horse-and-sword/scratch/fall-prompt/show.
 
 ## Harvest
+- [ ] decision: a fallen player's wait and whether a soldier is left ride in the snapshot's header; the client counts no clock of its own
+- [ ] backlog: the net bench's scenario eight reads order p99 251 ms against 250 on main and still exits 0
