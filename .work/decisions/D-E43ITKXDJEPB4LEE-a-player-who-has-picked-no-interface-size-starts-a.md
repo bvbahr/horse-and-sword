@@ -12,17 +12,16 @@ refs:
 # D-E43ITKXDJEPB4LEE A player who has picked no interface size starts at the one for their window, and only a played run does so
 
 ## Context
-TODO: the forces and constraints that made a decision necessary.
+On a 4K screen the interface at 100 % is too small to read, and a new player would have to find the options before they could. The owner chose on 2026-12-24 that a large window starts larger by itself. The options file names a size only once the player has picked one (D-T4TFBEYAMAZWVY4N), so the two can be told apart.
 
 ## Decision
-TODO: one or two sentences of intent. Point at the code through `refs`; do not describe it.
+A played run with no size picked starts at the one that makes the interface as large as on the display its layouts were drawn for, as far as the window holds it. A run nobody plays keeps 100 % on every window.
 
 ## Why
-A new player on a 4K screen should be able to read the game before they find the options. So a player who has picked no size starts at the one that makes the interface as large as on the display its layouts were drawn for (the owner, 2026-12-24).
-
-Only a played run does so. Benches and pictures keep 100 %, whatever window they are given, or their numbers and pictures would change meaning with the machine they run on.
-
-The size a player picks is written and kept, also when it is the one they started at: after that the window no longer decides. There is no way back but to delete the options file; nobody has asked for one.
+- Nobody should have to hunt for a setting to be able to read, least of all at a playtest where players bring screens of their own.
+- Benches and pictures must mean the same on every machine, so the window may not change what they draw.
+- A size the player picked is theirs, also when it is the one they started at: a later, larger window does not overrule it.
 
 ## Consequences
-TODO: what this makes easier, harder, or forbidden from now on.
+- Whoever touches the slider once keeps that size for good; the way back to the size for the window is to delete the options file.
+- A picture of what a player on a large screen sees at the start needs a played run in a real window.
