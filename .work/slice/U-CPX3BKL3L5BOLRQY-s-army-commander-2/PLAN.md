@@ -17,10 +17,10 @@ Structured as **always-green vertical commits** (`M6`): every commit compiles cl
 - [x] Add content loader & Save v22 structural/corruption/edited-round-trip tests in `core/battle/content_test.pmr` and `core/save/host_test.pmr`; verify `mise run check` green and commit (`Work: U-CPX3BKL3L5BOLRQY`).
 
 ## Step 2 — Frozen Dynamic Reserve Cohort, Zero-Leak Assessment & Co-op Safety
-- [ ] Move `let is_reserve = reserves[form_idx]` inside `if form.side == side_idx` in `core/battle/ai_assess.pmr` (`M1`); replace enemy `roles` read in Step D5 (`core/battle/ai.pmr`) with `capabilities == Line and not authored_reserve`.
-- [ ] Implement tick-0 opening-only `freeze_dynamic_reserves` (`w.tick == 0 and not was_active`, reserve-less gate, permanently unseated co-op budget + 2-block autonomous front floor, spearhead-preserving Tier 0/Tier 1 ranking, all-cavalry fallback, `line_start` + `roles` rebuild).
-- [ ] Implement the persisted one-shot `RepositionState` helper (`NotAttempted -> InTransit -> Done/Aborted`) with `orders::predict_march_mode` and `reposition_threat_margin_m`, wired to optional dynamic-reserve opening step-back (respecting Q2 default).
-- [ ] Add unit, co-op seat, reversed side-processing-order, and `EditedContent -> re-save -> SameContent` cohort-invariance tests in `core/battle/ai_test.pmr` and `core/save/host_test.pmr`; verify `mise run check` green and commit.
+- [x] Move `let is_reserve = reserves[form_idx]` inside `if form.side == side_idx` in `core/battle/ai_assess.pmr` (`M1`); replace enemy `roles` read in Step D5 (`core/battle/ai.pmr`) with `capabilities == Line and not authored_reserve`.
+- [x] Implement tick-0 opening-only `freeze_dynamic_reserves` (`w.tick == 0 and not was_active`, reserve-less gate, permanently unseated co-op budget + 2-block autonomous front floor, spearhead-preserving Tier 0/Tier 1 ranking, all-cavalry fallback, `line_start` + `roles` rebuild).
+- [x] Implement the persisted one-shot `RepositionState` helper (`NotAttempted -> InTransit -> Done/Aborted`) with `orders::predict_march_mode` and `reposition_threat_margin_m`, wired to optional dynamic-reserve opening step-back (respecting Q2 default).
+- [x] Add unit, co-op seat, reversed side-processing-order, and `EditedContent -> re-save -> SameContent` cohort-invariance tests in `core/battle/ai_test.pmr` and `core/save/host_test.pmr`; verify `mise run check` green and commit.
 
 ## Step 3 — Layer 4 Extended Assessment, 5-Plan Scoring & Seeded Opening Variety
 - [ ] Extend `core/battle/ai_assess.pmr` (`SideAssessment`): physical signed wing balance, post-`set_corridors` signed `wing_advantage` (preserving exact `0` symmetry on `preferred_wing` and `preferred_main_wing`, single-corridor bonus applied once), `commandable_front_lines`, `commandable_ready_reserves`, `commandable_any_reserves`, `best_spearhead`, and bounded `center_power_ratio`.

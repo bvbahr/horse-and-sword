@@ -124,6 +124,11 @@ fn abort_reposition_if_transit(plan: *mut FormationPlan) {
     }
 }
 
+fn complete_reposition(plan: *mut FormationPlan) {
+    set plan.reposition_state = RepositionState.Done
+    clear_reposition_coords(mut plan)
+}
+
 fn reset_reposition(plan: *mut FormationPlan) {
     set plan.reposition_state = RepositionState.NotAttempted
     clear_reposition_coords(mut plan)
@@ -1537,6 +1542,399 @@ fn flank_segment_clear(commander: *Commander, w: *world::World, cav_idx: int, ta
     return true
 }
 
+fn affinity_reserve_rank(affinity: content::TroopAffinity) -> int {
+    return if affinity as content::TroopAffinity.{
+        Neutral => 0
+        Mobile  => 0
+        Shock   => 1
+        Anvil   => 2
+    }
+}
+
+// One-shot tick-0 opening dynamic reserve cohort freeze (C5, H8, H9, M2, M3, Q1, Q5, Q7).
+// Runs strictly when `w.tick == 0 and not side_plan.active` on reserve-less adaptive armies (`authored_reserve_count
+// == 0`, counting seated authored reserves too) with `persona.dynamic_reserve_share > 0.0`. Budget and the 2-block
+// autonomous front-line safety floor count strictly permanently unseated (`seat < 0`) AI formations so co-op player
+// joins never leave the AI commanding only a reserve. Preserves wing flanks and central shock spearhead (M2), falls
+// back to `Capability.Mobile` on all-cavalry armies, and rebuilds `roles` and `line_start` once after freezing.
+fn freeze_dynamic_reserves(commander: *mut Commander, w: *world::World, side_idx: int, persona: *content::AiPersona) {
+    if w.tick != 0 or commander.side_plans[side_idx].active {
+        return
+    }
+    let exec = &commander.ai_config.execution
+    if not persona.adaptive or persona.dynamic_reserve_share <= 0.0 or exec.dynamic_reserve_max_count <= 0 or exec.dynamic_reserve_max_share <= 0.0 {
+        return
+    }
+
+    let form_count = w.formations.len()
+    // Q1 (reserve-less-only): if ANY formation on this side (including player-seat groups) was authored as a reserve,
+    // honor scenario-authored reserves and freeze zero dynamic reserves.
+    for form_idx in 0..form_count {
+        if w.formations[form_idx].side == side_idx and commander.authored_reserve[form_idx] {
+            return
+        }
+    }
+
+    // Determine active pool (`Capability.Line` primary, `Capability.Mobile` fallback on all-cavalry armies).
+    let mut any_friendly_line = 0
+    for form_idx in 0..form_count {
+        if w.formations[form_idx].side == side_idx and commander.snap_alive[form_idx] > 0 and commander.capabilities[form_idx] == ai_assess::Capability.Line {
+            set any_friendly_line += 1
+        }
+    }
+    let use_mobile_pool = any_friendly_line == 0
+    let pool_cap        = if use_mobile_pool then ai_assess::Capability.Mobile else ai_assess::Capability.Line
+
+    // Q7 (unseated-only): power budget and autonomous 2-block front safety floor count strictly `seat < 0`.
+    let scan = {
+        let mut unseated_power: f32   = 0.0
+        let mut unseated_pool_front   = 0
+        let mut pool_count            = 0
+        let mut pool_front_along: f32 = 0.0
+        let mut pool_acr_sum: f32     = 0.0
+        let mut pool_left_idx         = -1
+        let mut pool_left_acr: f32    = 0.0
+        let mut pool_left_along: f32  = 0.0
+        let mut pool_right_idx        = -1
+        let mut pool_right_acr: f32   = 0.0
+        let mut pool_right_along: f32 = 0.0
+        let mut cand_count            = 0
+
+        for form_idx in 0..form_count {
+            let form = &w.formations[form_idx]
+            if form.side != side_idx or commander.snap_ai_alive[form_idx] == 0 {
+                continue
+            }
+            let cmd_ok = is_commandable(commander, w, form_idx)
+            if cmd_ok and form.seat < 0 {
+                set unseated_power += commander.snap_power[form_idx]
+            }
+            if commander.capabilities[form_idx] != pool_cap or commander.effective_reserve[form_idx] {
+                continue
+            }
+            let along = commander.anchor_along[form_idx]
+            let acr   = commander.anchor_across[form_idx]
+            if pool_count == 0 {
+                set pool_front_along = along
+                set pool_left_idx    = form_idx
+                set pool_left_acr    = acr
+                set pool_left_along  = along
+                set pool_right_idx   = form_idx
+                set pool_right_acr   = acr
+                set pool_right_along = along
+            } else {
+                set pool_front_along = max(pool_front_along, along)
+                if acr < pool_left_acr or (acr == pool_left_acr and along > pool_left_along) {
+                    set pool_left_idx   = form_idx
+                    set pool_left_acr   = acr
+                    set pool_left_along = along
+                }
+                if acr > pool_right_acr or (acr == pool_right_acr and along >= pool_right_along) {
+                    set pool_right_idx   = form_idx
+                    set pool_right_acr   = acr
+                    set pool_right_along = along
+                }
+            }
+            set pool_acr_sum += acr
+            set pool_count   += 1
+
+            if cmd_ok and form.seat < 0 {
+                set unseated_pool_front += 1
+                let safe_dist = commander.body_nearest_enemy[form_idx] < 0 or commander.body_nearest_clear[form_idx] > exec.self_defense_m
+                if not form_in_contact(commander, w, form_idx) and safe_dist {
+                    set commander.cand_indices[cand_count] = form_idx
+                    set cand_count += 1
+                }
+            }
+        }
+        struct(
+            unseated_power      = unseated_power,
+            unseated_pool_front = unseated_pool_front,
+            pool_count          = pool_count,
+            pool_front_along    = pool_front_along,
+            pool_across_mid     = if pool_count > 0 then pool_acr_sum / f32(pool_count) else 0.0,
+            pool_left_idx       = pool_left_idx,
+            pool_left_acr       = pool_left_acr,
+            pool_left_along     = pool_left_along,
+            pool_right_idx      = pool_right_idx,
+            pool_right_acr      = pool_right_acr,
+            pool_right_along    = pool_right_along,
+            cand_count          = cand_count,
+        )
+    }
+
+    if scan.unseated_power <= 0.0 or scan.unseated_pool_front <= 2 or scan.cand_count == 0 {
+        return
+    }
+
+    // M2: Protect the central spearhead in the Line pool when `pool_count >= 3` using the exact shared selector.
+    let protected_spearhead = if not use_mobile_pool and scan.pool_count >= 3 {
+        ai_assess::pick_best_spearhead(
+            w,
+            side_idx,
+            &commander.capabilities,
+            &commander.affinities,
+            &commander.effective_reserve,
+            &commander.snap_ai_alive,
+            &commander.snap_power,
+            &commander.anchor_across,
+            &commander.ai_config.assessment,
+        )
+    } else {
+        -1
+    }
+
+    let target_power   = scan.unseated_power * persona.dynamic_reserve_share
+    let cap_share      = min(persona.dynamic_reserve_share * exec.dynamic_reserve_overshoot_mult, exec.dynamic_reserve_max_share)
+    let hard_cap_power = scan.unseated_power * cap_share
+
+    let mut selected_count           = 0
+    let mut selected_power: f32      = 0.0
+    let mut remaining_unseated_front = scan.unseated_pool_front
+    let chord_span = scan.pool_right_acr - scan.pool_left_acr
+
+    while selected_count < exec.dynamic_reserve_max_count and selected_power < target_power and remaining_unseated_front > 2 {
+        let remaining_target = target_power - selected_power
+        // Tier 0: genuinely rear-deployed candidates (either screened directly in front by another front formation
+        // at least `reinforce_gap_m` ahead, or interior behind the front-line wing chord by at least `reinforce_gap_m`).
+        // Using the front-line chord prevents tilted battle axes from misclassifying co-planar outer wings as rear.
+        let mut best_t0          = -1
+        let mut best_t0_alg: f32 = 0.0
+        let mut best_t0_mid: f32 = 0.0
+        for slot in 0..scan.cand_count {
+            let cand = commander.cand_indices[slot]
+            if commander.effective_reserve[cand] {
+                continue
+            }
+            if selected_power + commander.snap_power[cand] > hard_cap_power {
+                continue
+            }
+            let alg = commander.anchor_along[cand]
+            let acr = commander.anchor_across[cand]
+            let mut covered_ahead = false
+            for ahead_idx in 0..form_count {
+                if ahead_idx == cand or w.formations[ahead_idx].side != side_idx or commander.snap_ai_alive[ahead_idx] == 0 {
+                    continue
+                }
+                if commander.capabilities[ahead_idx] != pool_cap or commander.effective_reserve[ahead_idx] {
+                    continue
+                }
+                let lat_band = commander.foot_half_w[ahead_idx] + commander.foot_half_w[cand] + exec.reinforce_gap_m + exec.line_neighbor_gap_m
+                if (commander.anchor_along[ahead_idx] - alg >= exec.reinforce_gap_m) and (abs(commander.anchor_across[ahead_idx] - acr) <= lat_band) {
+                    set covered_ahead = true
+                    break
+                }
+            }
+            let behind_chord = if cand != scan.pool_left_idx and cand != scan.pool_right_idx and abs(chord_span) > 0.5 {
+                let frac        = clamp((acr - scan.pool_left_acr) / chord_span, 0.0, 1.0)
+                let chord_along = scan.pool_left_along + (scan.pool_right_along - scan.pool_left_along) * frac
+                (chord_along - alg) >= exec.reinforce_gap_m
+            } else {
+                false
+            }
+            if not covered_ahead and not behind_chord {
+                continue
+            }
+            let mid_d  = abs(commander.anchor_across[cand] - scan.pool_across_mid)
+            let better = if best_t0 < 0 {
+                true
+            } else if alg != best_t0_alg {
+                alg < best_t0_alg
+            } else if mid_d != best_t0_mid {
+                mid_d < best_t0_mid
+            } else {
+                cand < best_t0
+            }
+            if better {
+                set best_t0     = cand
+                set best_t0_alg = alg
+                set best_t0_mid = mid_d
+            }
+        }
+
+        let chosen = if best_t0 >= 0 {
+            best_t0
+        } else {
+            // Tier 1: interior co-planar candidates (never stripping outer wings; preserving central spearhead).
+            let mut best_t1          = -1
+            let mut best_t1_sp       = 0
+            let mut best_t1_mid: f32 = 0.0
+            let mut best_t1_aff      = 0
+            let mut best_t1_fit: f32 = 0.0
+            for slot in 0..scan.cand_count {
+                let cand = commander.cand_indices[slot]
+                if commander.effective_reserve[cand] {
+                    continue
+                }
+                if cand == scan.pool_left_idx or cand == scan.pool_right_idx {
+                    continue
+                }
+                if cand == protected_spearhead and scan.pool_count < 4 {
+                    continue
+                }
+                let cand_pow = commander.snap_power[cand]
+                if selected_power + cand_pow > hard_cap_power {
+                    continue
+                }
+                let sp_rank  = if cand == protected_spearhead then 1 else 0
+                let mid_d    = abs(commander.anchor_across[cand] - scan.pool_across_mid)
+                let aff_rank = affinity_reserve_rank(commander.affinities[cand])
+                let fit_err  = abs(remaining_target - cand_pow)
+                let better   = if best_t1 < 0 {
+                    true
+                } else if sp_rank != best_t1_sp {
+                    sp_rank < best_t1_sp
+                } else if mid_d != best_t1_mid {
+                    mid_d < best_t1_mid
+                } else if aff_rank != best_t1_aff {
+                    aff_rank < best_t1_aff
+                } else if fit_err != best_t1_fit {
+                    fit_err < best_t1_fit
+                } else {
+                    cand < best_t1
+                }
+                if better {
+                    set best_t1     = cand
+                    set best_t1_sp  = sp_rank
+                    set best_t1_mid = mid_d
+                    set best_t1_aff = aff_rank
+                    set best_t1_fit = fit_err
+                }
+            }
+            best_t1
+        }
+
+        if chosen < 0 {
+            break
+        }
+        set commander.effective_reserve[chosen] = true
+        set selected_count += 1
+        set selected_power += commander.snap_power[chosen]
+        set remaining_unseated_front -= 1
+    }
+
+    if selected_count > 0 {
+        rebuild_cohort_derived(mut commander, w)
+    }
+}
+
+// Persisted one-shot rearward lateral repositioning state machine shared by `Task.RefusedHold` and optional
+// dynamic-reserve opening step-back (`exec.dynamic_reserve_stepback_m > 0`).
+// Guarantees via `orders::predict_march_mode == MarchMode.Lateral` that rearward repositioning NEVER issues a
+// `Wheel` march, latches one world-space destination (`reposition_x/y/facing`), aborts permanently on contact,
+// threat margin, B3 stall, or path obstruction, and falls back to `orders::Aim.Hold(columns = hold_cols)`.
+fn step_one_shot_reposition(
+    commander:    *mut Commander,
+    w:            *world::World,
+    frame:        *BattleFrame,
+    form_idx:     int,
+    exec:         *content::AiExecution,
+    intent:       *ai_plan::PlanIntent,
+    want_step_m:  f32,
+    max_step_m:   f32,
+    hold_cols:    int,
+    axis_heading: f32,
+    margin:       f32,
+) -> orders::Aim {
+    let form    = &w.formations[form_idx]
+    let profile = &w.companies[form.company]
+    let state   = commander.plans[form_idx].reposition_state
+
+    if state as RepositionState.{
+        Done, Aborted => {
+            return orders::Aim.Hold(columns = hold_cols)
+        }
+        InTransit => {
+            let in_contact = form_in_contact(commander, w, form_idx)
+            if in_contact or commander.stalled_this_tick[form_idx] or max_step_m <= 0.0 {
+                abort_reposition_if_transit(&mut commander.plans[form_idx])
+                set commander.plans[form_idx].stall_ticks = 0
+                clear_progress(&mut commander.plans[form_idx])
+                return orders::Aim.Hold(columns = hold_cols)
+            }
+            let dest_x    = commander.plans[form_idx].reposition_x
+            let dest_y    = commander.plans[form_idx].reposition_y
+            let dest_face = commander.plans[form_idx].reposition_facing
+            let face_tol  = max(0.15, profile.wheel_deadzone_rad)
+            let facing_ok = form.held or abs(math32::wrap_angle(form.heading - dest_face)) <= face_tol
+            if anchor_dist(w, form_idx, dest_x, dest_y) <= exec.arrive_tol_m and facing_ok {
+                complete_reposition(&mut commander.plans[form_idx])
+                set commander.plans[form_idx].stall_ticks = 0
+                clear_progress(&mut commander.plans[form_idx])
+                return orders::Aim.Hold(columns = hold_cols)
+            }
+            let near_foe     = commander.body_nearest_enemy[form_idx]
+            let near_dist    = commander.body_nearest_clear[form_idx]
+            let threat_close = near_foe >= 0 and (near_dist <= intent.hold_engage_m + exec.reposition_threat_margin_m)
+            let seg_clear    = orders::on_field(dest_x, dest_y, w.width, w.height) and
+                flank_segment_clear(commander, w, form_idx, -1, form.x, form.y, dest_x, dest_y, commander.foot_half_w[form_idx])
+            if threat_close or not seg_clear {
+                abort_reposition_if_transit(&mut commander.plans[form_idx])
+                set commander.plans[form_idx].stall_ticks = 0
+                clear_progress(&mut commander.plans[form_idx])
+                return orders::Aim.Hold(columns = hold_cols)
+            }
+            let already_lateral = form.ordered and
+                form.march_mode == world::MarchMode.Lateral and
+                hypot2(form.goal_x - dest_x, form.goal_y - dest_y) <= 0.05 and
+                width_matches(w, form_idx, hold_cols) and
+                facing_matches(form, has_facing = true, facing = dest_face)
+            if already_lateral {
+                return orders::Aim.March(x = dest_x, y = dest_y, columns = hold_cols, has_facing = true, facing = dest_face)
+            }
+            if orders::predict_march_mode(w, form_idx, dest_x, dest_y, hold_cols, has_facing = true, raw_facing = dest_face) == world::MarchMode.Lateral {
+                return orders::Aim.March(x = dest_x, y = dest_y, columns = hold_cols, has_facing = true, facing = dest_face)
+            }
+            abort_reposition_if_transit(&mut commander.plans[form_idx])
+            set commander.plans[form_idx].stall_ticks = 0
+            clear_progress(&mut commander.plans[form_idx])
+            return orders::Aim.Hold(columns = hold_cols)
+        }
+        NotAttempted => {
+            if want_step_m <= exec.arrive_tol_m or max_step_m <= exec.arrive_tol_m {
+                return orders::Aim.Hold(columns = hold_cols)
+            }
+            if form_in_contact(commander, w, form_idx) or commander.stalled_this_tick[form_idx] {
+                return orders::Aim.Hold(columns = hold_cols)
+            }
+            let lat_limit = orders::lateral_shift_limit(w, form_idx, hold_cols)
+            let step_m    = min(want_step_m, min(max_step_m, lat_limit * 0.95))
+            if step_m <= exec.arrive_tol_m {
+                return orders::Aim.Hold(columns = hold_cols)
+            }
+            // H4: 1 Hz closing-speed threat budget before starting rearward lateral step.
+            let near_foe  = commander.body_nearest_enemy[form_idx]
+            let near_dist = commander.body_nearest_clear[form_idx]
+            if near_foe >= 0 and (near_dist <= intent.hold_engage_m + step_m + exec.reposition_threat_margin_m) {
+                return orders::Aim.Hold(columns = hold_cols)
+            }
+            let raw_pt     = frame_to_world(frame, commander.anchor_along[form_idx] - step_m, commander.anchor_across[form_idx])
+            let clamped_pt = clamp_anchor(w, margin, raw_pt.x, raw_pt.y)
+            if hypot2(clamped_pt.x - form.x, clamped_pt.y - form.y) <= exec.arrive_tol_m {
+                return orders::Aim.Hold(columns = hold_cols)
+            }
+            if not footprint_fits_on_field(w, margin, clamped_pt.x, clamped_pt.y, frame.fwd_x, frame.fwd_y, commander.foot_half_w[form_idx], commander.foot_depth[form_idx]) {
+                return orders::Aim.Hold(columns = hold_cols)
+            }
+            if not flank_segment_clear(commander, w, form_idx, -1, form.x, form.y, clamped_pt.x, clamped_pt.y, commander.foot_half_w[form_idx]) {
+                return orders::Aim.Hold(columns = hold_cols)
+            }
+            let target_face = math32::wrap_angle(axis_heading)
+            if orders::predict_march_mode(w, form_idx, clamped_pt.x, clamped_pt.y, hold_cols, has_facing = true, raw_facing = target_face) != world::MarchMode.Lateral {
+                return orders::Aim.Hold(columns = hold_cols)
+            }
+            set commander.plans[form_idx].reposition_state  = RepositionState.InTransit
+            set commander.plans[form_idx].reposition_x      = clamped_pt.x
+            set commander.plans[form_idx].reposition_y      = clamped_pt.y
+            set commander.plans[form_idx].reposition_facing = target_face
+            record_progress(&mut commander.plans[form_idx], w, form_idx)
+            set commander.keep_stall_state[form_idx] = true
+            set commander.bypass_deadband[form_idx]  = true
+            return orders::Aim.March(x = clamped_pt.x, y = clamped_pt.y, columns = hold_cols, has_facing = true, facing = target_face)
+        }
+    }
+}
+
 // Re-validation inflation for an in-progress `FlankStage` leg (tighter than initial planning so arrival tolerance and
 // minor movement never drop a healthy flank corridor while real blockers still invalidate it).
 fn flank_reval_inflate(half_w: f32, exec: *content::AiExecution) -> f32 {
@@ -2387,6 +2785,7 @@ fn decide_side(commander: *mut Commander, w: *world::World, side_idx: int, perso
         0.0
     }
     let frame = build_battle_frame(mut commander, w, side_idx, &exec, engaged_line_share)
+    freeze_dynamic_reserves(mut commander, w, side_idx, persona)
     compute_side_local_ratios(mut commander, w, side_idx, &exec)
 
     // --- Layer 4: Army operational assessment, plan update, and `PlanIntent` resolution ---
@@ -2466,10 +2865,19 @@ fn decide_side(commander: *mut Commander, w: *world::World, side_idx: int, perso
             let mut right_ok          = false
 
             if plan_ref.task as Task.{
-                None, HoldLine, ReserveHold, BreakthroughExploit => {
+                None, HoldLine, BreakthroughExploit => {
                     if not in_contact and not near_sd {
                         set check_fresh_left  = true
                         set check_fresh_right = true
+                    }
+                }
+                ReserveHold => {
+                    if not in_contact and not near_sd {
+                        let stalled_b3 = plan_ref.reposition_state == RepositionState.InTransit and evaluate_transit_b3(commander, w, form_idx, &exec).stalled
+                        if not stalled_b3 {
+                            set check_fresh_left  = true
+                            set check_fresh_right = true
+                        }
                     }
                 }
                 RefusedHold => {}
@@ -3125,6 +3533,7 @@ fn decide_side(commander: *mut Commander, w: *world::World, side_idx: int, perso
         }
         if intent.release_reserves and commander.effective_reserve[form_idx] {
             set commander.plans[form_idx].committed = true
+            abort_reposition_if_transit(&mut commander.plans[form_idx])
         }
         let cur_task        = commander.plans[form_idx].task
         let keep_as_reserve = commander.effective_reserve[form_idx] and
@@ -3660,6 +4069,8 @@ fn decide_side(commander: *mut Commander, w: *world::World, side_idx: int, perso
         let mut sync_base_along: f32 = 0.0
         let mut mean_line_sum: f32   = 0.0
         let mut mean_line_wt: f32    = 0.0
+        let mut mean_front_sum: f32  = 0.0
+        let mut mean_front_wt: f32   = 0.0
 
         for form_idx in 0..form_count {
             if commander.snap_alive[form_idx] == 0 {
@@ -3668,11 +4079,18 @@ fn decide_side(commander: *mut Commander, w: *world::World, side_idx: int, perso
             let form = &w.formations[form_idx]
             if form.side != side_idx {
                 set enemy_all_count += 1
-                if commander.roles[form_idx] == Role.Line {
+                // M1: Use public scenario/physical truth (never opposing `effective_reserve`/`roles`) so side
+                // processing order never leaks private dynamic-reserve state between opposing AI commanders.
+                if commander.capabilities[form_idx] == ai_assess::Capability.Line and not commander.authored_reserve[form_idx] {
                     set commander.enemy_indices[enemy_line_count] = form_idx
                     set enemy_line_count += 1
                 }
                 continue
+            }
+            if not commander.effective_reserve[form_idx] and commander.snap_ai_alive[form_idx] > 0 {
+                let front_weight = f32(commander.snap_alive[form_idx])
+                set mean_front_sum += commander.anchor_along[form_idx] * front_weight
+                set mean_front_wt  += front_weight
             }
             if commander.roles[form_idx] == Role.Line and commander.snap_ai_alive[form_idx] > 0 {
                 set commander.line_indices[line_count] = form_idx
@@ -3742,6 +4160,14 @@ fn decide_side(commander: *mut Commander, w: *world::World, side_idx: int, perso
             sync_base_along    = sync_base_along,
             has_advancing_line = mean_line_wt > 0.0,
             mean_line_along    = if mean_line_wt > 0.0 then mean_line_sum / mean_line_wt else 0.0,
+            has_front_ref      = mean_line_wt > 0.0 or mean_front_wt > 0.0,
+            front_ref_along    = if mean_line_wt > 0.0 {
+                (mean_line_sum / mean_line_wt)
+            } else if mean_front_wt > 0.0 {
+                (mean_front_sum / mean_front_wt)
+            } else {
+                0.0
+            },
         )
     }
     let line_count         = line_scan.line_count
@@ -3750,6 +4176,8 @@ fn decide_side(commander: *mut Commander, w: *world::World, side_idx: int, perso
     let sync_base_along    = line_scan.sync_base_along
     let has_advancing_line = line_scan.has_advancing_line
     let mean_line_along    = line_scan.mean_line_along
+    let has_front_ref      = line_scan.has_front_ref
+    let front_ref_along    = line_scan.front_ref_along
 
     if adv_count >= 2 and enemy_count > 0 {
         sort_by_across(&mut commander.line_indices, line_count, &commander.anchor_across)
@@ -3895,7 +4323,8 @@ fn decide_side(commander: *mut Commander, w: *world::World, side_idx: int, perso
             continue
         }
 
-        // Uncommitted reserves hold (or shadow behind an advancing line).
+        // Uncommitted reserves hold, step back once via guaranteed lateral shift if content enables
+        // `dynamic_reserve_stepback_m > 0.0` (Q2 default `0.0`), or shadow behind an advancing line.
         if commander.assignments[form_idx] == ai_plan::Assignment.Reserve and commander.effective_reserve[form_idx] and not commander.plans[form_idx].committed {
             let behind        = mean_line_along - commander.anchor_along[form_idx]
             let was_shadow = commander.prev_tasks[form_idx] == Task.ReserveHold and commander.plans[form_idx].has_stage
@@ -3909,6 +4338,7 @@ fn decide_side(commander: *mut Commander, w: *world::World, side_idx: int, perso
             set commander.plans[form_idx].support_ally = -1
             set commander.plans[form_idx].wing         = 0
             if should_shadow {
+                abort_reposition_if_transit(&mut commander.plans[form_idx])
                 let raw_pt                              = frame_to_world(&frame, mean_line_along - intent.reserve_trail_m, commander.anchor_across[form_idx])
                 let point                               = clamp_anchor(w, margin, raw_pt.x, raw_pt.y)
                 set commander.plans[form_idx].has_stage = true
@@ -3917,7 +4347,14 @@ fn decide_side(commander: *mut Commander, w: *world::World, side_idx: int, perso
                 set commander.has_desired[form_idx]     = true
                 set commander.desired_aims[form_idx]    = orders::Aim.March(x = point.x, y = point.y, columns = 0, has_facing = true, facing = axis_heading)
                 set commander.hold_on_arrive[form_idx]  = true
+            } else if not commander.authored_reserve[form_idx] and not intent.advancing and has_front_ref and (exec.dynamic_reserve_stepback_m > 0.0 or commander.plans[form_idx].reposition_state == RepositionState.InTransit) {
+                clear_stage(&mut commander.plans[form_idx])
+                let want_step = commander.anchor_along[form_idx] - (front_ref_along - exec.dynamic_reserve_stepback_m)
+                let repo_aim                         = step_one_shot_reposition(mut commander, w, &frame, form_idx, &exec, &intent, want_step, exec.dynamic_reserve_stepback_m, hold_cols = 0, axis_heading = axis_heading, margin = margin)
+                set commander.has_desired[form_idx]  = true
+                set commander.desired_aims[form_idx] = repo_aim
             } else {
+                abort_reposition_if_transit(&mut commander.plans[form_idx])
                 clear_stage(&mut commander.plans[form_idx])
                 set commander.has_desired[form_idx]  = true
                 set commander.desired_aims[form_idx] = orders::Aim.hold()
@@ -4124,6 +4561,15 @@ fn decide_side(commander: *mut Commander, w: *world::World, side_idx: int, perso
         if (task_changed or leg_changed or screen_mission_changed) and not commander.keep_stall_state[form_idx] {
             set commander.plans[form_idx].stall_ticks = 0
             clear_progress(&mut commander.plans[form_idx])
+        }
+        // Structural invariant guard: `RepositionState.InTransit` may only survive on `RefusedHold` or an
+        // uncommitted `ReserveHold`; any other transition permanently aborts it before order emission / save.
+        if commander.plans[form_idx].reposition_state == RepositionState.InTransit {
+            let cur_task = commander.plans[form_idx].task
+            let repo_ok  = cur_task == Task.RefusedHold or (cur_task == Task.ReserveHold and commander.effective_reserve[form_idx] and not commander.plans[form_idx].committed)
+            if not repo_ok {
+                abort_reposition_if_transit(&mut commander.plans[form_idx])
+            }
         }
         let bypass = commander.bypass_deadband[form_idx] or task_changed or leg_changed or screen_mission_changed or commander.stalled_this_tick[form_idx]
         if commander.has_desired[form_idx] {
