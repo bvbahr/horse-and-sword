@@ -25,11 +25,12 @@ Promoted from B-BBHSTYPLLDDYCRV3 (from U-RIPCNWCRPJXF2LLM), with the second crit
 Nothing new goes over the wire. The scripts that made bad links and hostile datagrams, run under `unshare -Urn`, are kept in gpc21:/scratch/agent1/horse-and-sword/scratch/bad-link until this is done.
 
 ## Next
-Built on bad-link, pushed; an independent review runs, brief gpc21:/scratch/agent1/horse-and-sword/scratch/drive/brief-bad-link-review.md. Merges after fall-prompt, which it starts from.
+Fix round on bad-link: tests of the seat's rules, and a word from a new address. Then one look at the fixes. Merges after fall-prompt, which it starts from.
 
 ## Evidence
 <!-- Proof against success_criteria: test runs, commits, measurements. -->
 - bad-link a08181f (three commits on fall-prompt 496072d), by the author: real host and clients in network namespaces. Client's link down 1 s and 4 s: plays on (496072d ended at 0.07 s); down for good: ends 5.04 s after the last snapshot. Join with the link up after 2 s: joined 0.10 s later. Host cannot send for 4 s: the AI has the seat at 3.00 s, the player again 0.06 s after sends work; 1 s and 2.5 s cost nothing. Client ended on silence and started again: same seat. check, net:hash (main's), save:resume, smoke, bench:net pass; nine deliberate breaks each fail a test.
+- Independent review of a08181f: merge; no path to a seat nobody or two command. Bridged home network, 60 s after a cut, six cases: the others got at least 19 snapshots in any second, no gap over 96 ms, no send refused. The author's 0.9 s of starvation needs the host's own end down (its neighbour entry gone). Out of reach: AI at 2.98 s, back 0.03 s after sends resume. Fix round for tests of three rules in core/net/seating.pmr.
 
 ## Harvest
 <!-- Candidates found along the way. Finalize promotes or drops every unchecked item:
@@ -40,6 +41,9 @@ Built on bad-link, pushed; an independent review runs, brief gpc21:/scratch/agen
 -->
 - [ ] decision: a player's word counts for their seat only after a datagram has gone out to them, and a join is never a player's word
 - [ ] learning: a send the system takes but that never arrives cannot be noticed by the host; only the player's silence shows it
-- [ ] backlog: one player's dead link leaves the others without snapshots for about 0.9 s (shared send buffer); the review measures it on a bridged network
+- [x] backlog: a player whose confirmations stopped is sent every snapshot in full, which starves the others where the host cannot resolve that player's address (recorded)
 - [ ] backlog: --join with a host name fails at once while the network is down, because the name lookup does
 - [ ] backlog: while the host is silent soldiers stand frozen, the own avatar still moves, and at 5 s the window closes with the reason only on the console (with B-GWAP6ZBOD4F4J7E5; the words are the owner's)
+- [ ] learning: a rig that takes the host's own link down flushes its neighbour entries and shows faults a home network does not have
+- [ ] backlog: a datagram the system has no room for is taken as sent, neither told nor counted (core/net/c/udp.c)
+- [ ] backlog: on Windows a receive that fails with anything but would-block, no buffers, interrupt or a reset ends client or host; the client's end on silence does not say why sends failed
