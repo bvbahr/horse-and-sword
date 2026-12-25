@@ -1,0 +1,121 @@
+// What every measurement asks of a host before it counts: its readings, its clock, and the wait for it to be quiet.
+import "std/os"
+import "std/process"
+import "../../core/content/reader"
+import "./config"
+import "./host"
+
+pub error Unfit { why: Str }
+
+pub error Fault = reader::ReadError | host::HostError | process::CaptureError | os::FsError | os::IoError | Unfit
+
+// One probe's value on the host, and the most it may be for the host to count as quiet, if it is judged at all.
+pub struct Reading {
+    pub name:  Str,
+    pub value: f64,
+    pub max:   ?f64,
+}
+
+// The host's CPU frequency policy as the kernel reports it, read from /sys/devices/system/cpu/cpu*/cpufreq/. Each
+// field joins the distinct values over the cores, so a mixed host shows as "performance,powersave"; a field the host
+// does not have is "". A host with no governor has no cpufreq: a virtual machine.
+pub struct Clock {
+    pub governor: Str,
+    pub epp:      Str,   // intel_pstate's energy performance preference
+    pub min_khz:  Str,   // the lowest scaling_min_freq of any core
+    pub max_khz:  Str,   // the highest scaling_max_freq of any core
+}
+
+// The host's frequency policy, read now. The script is the runner's own, so it is not content.
+let CLOCK_SCRIPT = "cd /sys/devices/system/cpu && echo governor=$(cat cpu*/cpufreq/scaling_governor 2>/dev/null | sort -u | paste -sd,) && echo epp=$(cat cpu*/cpufreq/energy_performance_preference 2>/dev/null | sort -u | paste -sd,) && echo min_khz=$(cat cpu*/cpufreq/scaling_min_freq 2>/dev/null | sort -n | head -n 1) && echo max_khz=$(cat cpu*/cpufreq/scaling_max_freq 2>/dev/null | sort -n | tail -n 1)"
+
+pub fn Clock.read(allocator: *mut mem::Allocator, target: *config::Host) -> Clock | Fault {
+    let text = host::run(mut allocator, target, CLOCK_SCRIPT) orelse return
+    let mut clock = Clock(governor = "", epp = "", min_khz = "", max_khz = "")
+    for line in text.lines_collect(mut allocator) {
+        let cut = line.trim().split_once("=") orelse continue
+        if cut.before == {
+            "governor" => set clock.governor = cut.after
+            "epp"      => set clock.epp = cut.after
+            "min_khz"  => set clock.min_khz = cut.after
+            "max_khz"  => set clock.max_khz = cut.after
+            else       => {}
+        }
+    }
+    return clock
+}
+
+// The host's clock, refused when the host must hold it up and does not: before anything is built or waited for.
+pub fn Clock.held(allocator: *mut mem::Allocator, target: *config::Host) -> Clock | Fault {
+    let clock = Clock.read(mut allocator, target) orelse return
+    if let wanted = target.clock {
+        let _ = refuse_unheld(mut allocator, target, &wanted, &clock) orelse return
+    }
+    return clock
+}
+
+fn refuse_unheld(allocator: *mut mem::Allocator, target: *config::Host, held: *config::Clock, clock: *Clock) -> Nothing | Unfit {
+    let name = if let ssh = target.transport as config::Transport.Ssh then ssh.address else target.id
+    if clock.governor == "" {
+        if held.accept_no_cpufreq {
+            return
+        }
+        return Unfit(why = fmt(mut allocator, "${name}: the host has no cpufreq, so nothing shows that its clock is held up; a gate run needs a host that reports the governor ${join(held.holding, mut allocator, " or ")}"))
+    }
+    let mut wrong = Array[Str].with_cap(mut allocator, 2)
+    for governor in clock.governor.split_iter(",") {
+        if not held.holding.contains(governor) {
+            mut wrong.push(mut allocator, governor)
+        }
+    }
+    if wrong.len() > 0 {
+        return Unfit(why = fmt(mut allocator, "${name}: the CPU governor is ${join(wrong, mut allocator, ", ")}, which lets the clock fall between ticks; a gate run needs ${join(held.holding, mut allocator, " or ")} on every core. Set it as root on ${name}, which this runner cannot do: ${held.fix}"))
+    }
+}
+
+// The probes of the host, read now.
+pub fn sample(allocator: *mut mem::Allocator, target: *config::Host) -> Array[Reading] | Fault {
+    let mut out = Array[Reading].with_cap(mut allocator, target.probes.len())
+    for probe in &target.probes {
+        let text  = host::run(mut allocator, target, probe.command) orelse return
+        let value = text.trim().parse_float() orelse return Unfit(why = fmt(mut allocator, "probe ${probe.name} did not print a number: ${text}"))
+        mut out.push(mut allocator, Reading(name = probe.name, value = value, max = probe.max))
+    }
+    return out
+}
+
+fn is_over(reading: Reading) -> bool {
+    let max = reading.max orelse return false
+    return reading.value > max
+}
+
+pub fn is_quiet(readings: []Reading) -> bool {
+    return not readings.iter().any({ reading => is_over(reading) })
+}
+
+// The readings that were over their max, for a record to say why a host was not quiet.
+pub fn describe_noise(allocator: *mut mem::Allocator, readings: []Reading) -> Str {
+    let mut parts = Array[Str].with_cap(mut allocator, readings.len())
+    for reading in readings {
+        if let max = reading.max and reading.value > max {
+            mut parts.push(mut allocator, fmt(mut allocator, "${reading.name} ${Fixed.from(reading.value, 2)} over ${Fixed.from(max, 2)}"))
+        }
+    }
+    return join(parts, mut allocator, ", ")
+}
+
+// Waits, through waitfor, until this program, run with --probe-only, finds the host quiet. Whether it did.
+pub fn wait_quiet(allocator: *mut mem::Allocator, content: Str, target: *config::Host) -> bool | Fault {
+    let me   = os::executable(mut allocator) orelse return
+    let exit = host::Exit.local(mut allocator, "waitfor", [
+        "--until",
+        "--timeout", fmt(mut allocator, "${target.quiet_timeout_s}s"),
+        "--every", fmt(mut allocator, "${target.quiet_every_s}s"),
+        "--", me, "--content", content, "--probe-only", target.id,
+    ]) orelse return
+    println("${target.id}: ${exit.output.trim()}")
+    if exit.code != 0 and exit.code != 3 {
+        return host::Failed(what = "waitfor", code = exit.code, output = exit.output)
+    }
+    return exit.code == 0
+}

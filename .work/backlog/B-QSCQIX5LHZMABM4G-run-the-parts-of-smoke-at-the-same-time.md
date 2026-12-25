@@ -17,3 +17,6 @@ created: 2026-12-22
 - 2026-12-23: the last part of smoke also fails now and then on GitHub's runner, where the parts run one at a time: OrdersLost(not_given = 1), one order asked for off the field, in 2 of that day's 10 runs of main that ended (51408767295, 51427159034), both on commits that touch records only.
 - 2026-12-23: smoke's battle parts end with HostSilent above a load of about 90 on gpc21, main and branch alike (render_gate_follow by turns: both failed 2 of 2 at load 95 to 134 and both passed at 70 to 80).
 - 2026-12-24: a whole run ended with HostSilent at load 69 to 83, another passed at 33 to 68.
+- 2026-12-24: HostSilent again on 3121780 at a load of about 50; the runner drew a frame in 2 to 4.7 s.
+- 2026-12-24: a client whose own frame stalls no longer ends with HostSilent (U-GNLDTZE3QVLD75D2), so the parts that ended so under load should pass now; a part that still does means a host that said nothing.
+- 2026-12-25: at a load of about 40 the strike run ended with "the host ruled on none of the held strikes", drawn at 1920x1080 at 0.65 s a frame; main and branch alike side by side (51 and 52 frames, then 22 and 18, no blow struck), and both strike three times and are ruled on at 320x180. It draws the small window since.

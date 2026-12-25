@@ -1,0 +1,67 @@
+---
+phase: execute
+parent: U-YYHEYD4N4Z4PVPFX
+owner:
+  - BR
+  - claude
+created: 2026-12-24
+success_criteria:
+  - A blow counts as far as its weapon is drawn reaching, for every weapon, for soldiers and players alike, on the host, in a client's own prediction and after a save
+  - Soldiers make use of their weapon's length. Each kind fights from near the end of its reach while there is room, and does not walk in until the bodies touch
+  - The four kinds keep their order, one kind to the next worth 150 to 200, no side of an even battle wins for where it stands, and no more men with a foe in reach stand idle than today
+  - The mounted standard bearer wields a one-handed sword instead of the lance, reaches a foe with it from the saddle by the rules, and leans into the blow if that can be drawn well (the owner, 2026-12-25)
+  - A frame and a host's tick stay within the agreed limits
+  - 'Look (owner): the owner has seen a battle before and after, knows how much longer it lasts, and accepts it'
+---
+
+# slice/s-weapon-lengths
+
+## Purpose
+What a player sees of a weapon is what happens: it wounds as far as it is drawn, and men stand where their weapons are of use instead of chest to chest. Seen from the soldier's own eyes, a blade that goes through a man without harm is plain to see.
+
+## Scope
+In: reaches as drawn; soldiers who fight at the length of their weapon, by their brains (D-PQKRP7TP742ZRI5A), on foot and mounted; the balance this upsets, the four tiers' closer layout among it.
+Out: other poses or shorter weapons, which the owner did not choose; damage types; ranged weapons.
+
+## Context & constraints
+- A formation places its men, a fighter closes on his foe up to a share of his weapon's reach, and overlapping bodies push each other apart (core/battle/sim.pmr#steer_agent). Nothing gives ground, and nothing keeps those behind from pressing on.
+- A player's client predicts its own avatar by the same step and pushes (core/net/predict.pmr), so a rule that moves avatars has to be known there too.
+- The steps between the tiers were tuned on today's press: 100 retainers to 177 levies, 100 guards to 155 retainers, 100 levies to 155 rabble.
+- A trial battle ends by the game's own rule, with sides swapped and several seeds (L-BVZMMVXKEBYLNDCQ), and its figure holds only for the combat it was run in (L-5CV3Z6RFD5GP4DI7).
+
+### Origin
+Promoted from backlog: B-JD6DGF6WOHYWYBYL Fighting men stand chest to chest, where no blade has room
+
+### Why
+Half the sword's stopped blows are struck from less than 80 cm, which is two bodies touching. A 90 cm blade has no room there, so chops and stabs go through the shield however they are posed, a stopped one cannot be shown stopping, and a stab is hard to see coming.
+
+A longer reach does not part the men: with the sword's reach at 1.1, 1.4 and 1.6 m the median distance is 80, 80 and 85 cm in crush_1k (coop 78 cm at 1.1, 101 at 1.4), as the press behind pushes them together. At a metre and more a stopped cut reads: the blade is in the man in 2 to 4 % of stopped sword blows, against 22 to 52 % closer in (U-WHTJLQCFA5OJYVJM, step 4).
+
+Keeping a distance changes the fight itself: who is in reach, how fast a line gives way, how long a battle lasts.
+
+### Notes
+- The owner on drive-calls/2026-12-25d-own-eyes (2026-12-25), weapon-reach, the rule gives way and not the drawing: "the soldiers must start leveraging the weapons' length - i.e. not automatically just stand as close as possible. However, this ties into the computer Brain work that runs in parallel". That answers the older question whether men keep an arm's length (drive-calls/2026-12-24b-arms-length), and goes further than its one distance for all.
+- Middle to middle a blow counts to 1.1 m for the sword, 1.7 for spear and shaft, 1.6 for the lance; the tip is drawn at 1.4 to 1.5, 2.3 to 2.4 and 2.6 to 2.8.
+- Ways to try: a fighter with a foe closer than an arm's length gives ground if there is room behind; those behind stop pressing on a man who fights; or both.
+- The owner on drive-calls/2026-12-23c-guard-grip-cuts (2026-12-23): try it, and show them both side by side: two battles, with the fallen and the length of each. Nothing changes in the game until they have seen it. Before the playtest.
+- Reaches as drawn, tried alone (2026-12-25, 4 seeds, before the brains): 100 swordsmen are worth 144 spearmen (181 then), 100 spearmen 144 rabble (144), 100 household guards 146 swordsmen (139), and men still walk in to 1.03 m with the sword (0.84) and 1.58 with the spear (1.23), so the longer weapon still goes through the man.
+
+## Next
+The designer's one round on the review (gpc21:/scratch/agent1/horse-and-sword/scratch/drive/brief-weapon-lengths-design-2.md), then one look by the reviewer; then the design in this folder, the owner's questions with clips on a sheet, and the building.
+
+## Evidence
+<!-- Proof against success_criteria: test runs, commits, measurements. -->
+- The trial on the branch (0d1133a to 0729ca5, 2026-12-24), by its author's measure, not yet reviewed: a company with arms_length_m (1.05 m) gives ground to any nearer foe, and a man out of reach waits behind a comrade nearer the foe. four_tiers, mean of 8 battles (4 seeds, sides swapped), today then arm's length: median distance of a sword blow 0.80 and 1.05 m; under 80 cm 48.3 and 0.0 %; stopped 11 and 21 %; fallen 60 s after the first 566 and 328, in the end 664 and 663; length from the first fallen 73 and 130 s (coop 130 and 254, crush_1k 48 and 79). Retainers against levies 177 and 221, which leaves 150 to 200. Men who tremble 7.0 and 3.3 %, but 9.4 and 13.2 in crush_1k. The largest cause of today's press is comrades pushing a man already in reach. With the rule off net:hash is main's. check, net:hash, save:resume and smoke pass. Pictures, clips and logs: gpc21:/scratch/agent1/horse-and-sword/scratch/arms-length.
+- The independent review (2026-12-24, 72 battles each way of four_tiers and 12 of coop): the rule does what it says, is deterministic and leaves main's battles as they are to the bit; median sword blow 0.80 and 1.05 m, stopped 11.1 and 21.6 %, fallen after 60 s 562 and 324, in the end 660 and 665, length 73 and 133 s, coop 134 and 254. The battle is longer because 225 men have a foe in reach where 380 had, not because blows fail. Corrected: the author's cost was timed before the armies met; steering is 9 to 18 % dearer with the rule off and 20 to 30 % with it on, against main (a loaded host, separately built). A standing player is not safer but left out: 0.65 foes in reach where 1.60 were, none for 20 s in 3 of 8 runs. New: in the even battle at arm's length the west wins 54 of 72 by 4 fallen of 336, cause unknown, and nothing of the sort on main; 8 % of the men in reach stand idle, 1.2 % today, nearly all with a target out of reach while another foe is in it. Logs: gpc21:/scratch/agent1/horse-and-sword/scratch/arms-length-review/logs.
+- 2026-12-25: the fluid formations came to main (18c205e) and move men into contact otherwise. All figures of the trials above, the owner's clip among them, are from before; the branch conflicts in core/battle/content.pmr, core/battle/sim.pmr and companies.json. After a yes everything is measured anew before a value is tuned.
+- The owner on drive-calls/2026-12-25g-level-slashes (2026-12-25), rider-bearer: he gets his sword with the weapon lengths, and "maybe he can lean when striking with the sword?". Today the rules refuse a reach under 1.4 m on a horse; his sword is drawn reaching 1.41 to 1.50 m without a lean. The patch: gpc21:/scratch/agent1/horse-and-sword/scratch/bearer-rules/rider-sword.patch.
+- The design is written (2026-12-25), not yet reviewed: gpc21:/scratch/agent1/horse-and-sword/scratch/weapon-lengths/DESIGN.md, with a trial's code, values, logs and pictures. Reaches as drawn, held to the drawing by a check at load; each brain says in shares of his own weapon how far off he fights; men no longer walk into comrades and hold against the push behind; a man whose foe is out of reach takes one who is in it. The trial, today and after, the designer's figures: sword's median blow from 0.80 and 1.25 m, spear's 1.35 and 2.06; steps 176, 147, 140 and 167, 162, 181; idle with a foe in reach 6.05 and 1.10 % in coop; coop 102 and 136 s, riders left about 320 and 95 of 400. Its own bounds broken: a player 3 m off has fewer foes, one at 1.5 m is struck five times as often; men turn about more often.
+- Independent review of the design (2026-12-25): build it with changes; gpc21:/scratch/agent1/horse-and-sword/scratch/weapon-lengths-review/REVIEW.md. Distances, idle men, the three steps (167, 162, 182), sides, digests and lengths hold on other seeds. High: round a standing player a foe is nearer than 0.9 m 84 % of the time (today 78), since men keep their distance only from the one they aim at; the riders die of the design (82 to 124 of 400 left, today 295 to 329), as a spear now reaches 1.3 m past a horse and the battle is 40 % longer, and not of the commander's timing; reaches stand at the short end of what is drawn, so a thrust is seen up to 0.31 m in an unharmed man. Medium: a player in the levies' rank is struck four times as often; the co-op battle changes its winner; kits by place are not needed; the bearer's sword must wait for his lean, or it kills men it passes over; four values a brain do for seven. Not checked: the host's tick.
+
+## Harvest
+<!-- Candidates found along the way. Finalize promotes or drops every unchecked item:
+     - [ ] decision: …   → record decision
+     - [ ] learning: …   → record learning
+     - [ ] backlog: …    → record backlog
+     - [ ] process: …    → retrospective (change the process, or drop it)
+-->

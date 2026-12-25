@@ -7,16 +7,17 @@
 // A player joins by saying so (core/net/handshake): a join that holds the host's content takes a free seat, and the
 // host answers with the seat, the player's lasting key and who is in the battle. Every later datagram of the player
 // carries the key, which is how the host knows them, and where they speak from may change. The battle's clock starts
-// when the first player joins, and a tick that starts late is counted, never skipped, so the host shows when it cannot
-// keep its rate.
+// when the first player joins. A tick that starts late is counted and still played, so the host shows when it cannot
+// keep its rate; only the time a host stood still altogether is left out of its battle (core/net/beat).
 //
 // A host can go on from a save of a battle it served (core/save/host): the seats keep their players' lasting keys, and
 // no one sits in them until a player comes back with theirs, who is then seated where they were. The seats' formations
 // keep the orders they were given and stay their players', the avatars standing, until their players are back.
 //
 // A seat no player sits in is the AI's: one no one has taken, one whose player left, and one whose player has been
-// silent too long. A player who comes back to their seat by their key takes its formations back as they stand. Once a
-// side is beaten the host tells every player what the battle came to, again every so often, and the battle runs on.
+// silent, or out of the host's reach, too long. A player who comes back to their seat by their key takes its formations
+// back as they stand. Once a side is beaten the host tells every player what the battle came to, again every so often,
+// and the battle runs on.
 import "std/os"
 import "std/thread"
 import "std/time"
@@ -25,7 +26,9 @@ import "../battle/outcome"
 import "../battle/world"
 import "../save/header"
 import "../save/host" as host_save
+import "../save/writer" as save_writer
 import "../stats/histogram"
+import "./beat"
 import "./content"
 import "./handshake"
 import "./pace"
@@ -43,10 +46,15 @@ let POLL_S = 0.001
 // The most bytes a datagram to the host may hold; a command is far smaller.
 let RECEIVE_BYTES = 2048
 
-// Where a host keeps the save of its battle, and how often it writes it while it runs.
+// How long an address goes without a failed send before its next one begins a new run of failures, which is said
+// again; and the most addresses whose runs are told apart, the oldest forgotten beyond them.
+let QUIET_S        = 1
+let UNREACHED_MOST = 64
+
+// Who puts the save of a host's battle on the disk, and how often it is handed one while the battle runs.
 pub struct Keep {
-    pub path:  Str,
-    pub every: time::Duration,
+    pub writer: *mut save_writer::Writer,   // of the save's file; the host's alone until it has been joined
+    pub every:  time::Duration,
 }
 
 // What the host thread is given. The caller keeps the memory behind every pointer until it has joined the thread.
@@ -66,6 +74,14 @@ pub struct Job {
     pub ready:   thread::Channel[int],   // the host's port once it listens, or -1 if it cannot
     pub stop:    *thread::AtomicBool,    // set by the caller to end the run
     pub ended:   *thread::AtomicBool,    // set by the host when it returns, for whatever reason, so the caller can see it has
+    pub stepper: ?*Stepper,              // who says which ticks are due, in place of the clock
+}
+
+// A caller that paces the host itself: the host ticks while it is behind `allowed`, and says in `done` how many ticks
+// the battle has had once the last one's datagrams are sent. No tick of such a host is late.
+pub struct Stepper {
+    pub allowed: thread::AtomicInt,
+    pub done:    thread::AtomicInt,
 }
 
 // What a run cost the host. Times are in nanoseconds: one per tick for the sim, one per snapshot sent to a player
@@ -75,6 +91,7 @@ pub struct Job {
 pub struct Report {
     pub ticks:           int,
     pub late_ticks:      int,                           // ticks that started more than a tick after they were due
+    pub skipped_ticks:   int,                           // ticks the battle never played, for the host stood still
     pub sim_ns:          histogram::Histogram,
     pub encode_ns:       histogram::Histogram,
     pub transmit_ns:     histogram::Histogram,
@@ -87,6 +104,8 @@ pub struct Report {
     pub bytes:           int,                           // of the snapshots and the outcome, without the network's headers
     pub agents:          int,
     pub alive:           int,                           // when the run ended
+    pub outcome:         ?outcome::Outcome,             // what the battle had come to by then
+    pub unsent:          int,                           // datagrams the system would not send to their address; the counts above take them as sent
 }
 
 // What can stop a host: the socket, a save it cannot go on from, or one it cannot write.
@@ -123,6 +142,12 @@ fn per_seat(allocator: *mut mem::Allocator, seats: int, measure: bool) -> Array[
     return spreads
 }
 
+// An address a send has failed for, and when one last did.
+struct Unreachable {
+    peer: udp::Peer,
+    last: time::Instant,
+}
+
 // What a run holds: the battle served, who sits in each seat, and what the run has cost.
 struct Run {
     room:          room::Room,
@@ -134,6 +159,8 @@ struct Run {
     header_bytes:  int,              // what the network adds to each datagram, as the net content says
     outcome_every: time::Duration,   // how often the players are told what the battle came to, once it is decided
     outcome_told:  ?time::Instant,   // when they were last told
+    save_held:     time::Duration,   // how long the battle stood still for the last save handed to the writer
+    unreachable:   Array[Unreachable],
 }
 
 // The battle of `job`, new or as its save left it.
@@ -154,6 +181,7 @@ fn Run.open(allocator: *mut mem::Allocator, job: *mut Job) -> Run | header::Load
     let report = Report(
         ticks           = 0,
         late_ticks      = 0,
+        skipped_ticks   = 0,
         sim_ns          = histogram::Histogram.make(mut allocator, job.measure),
         encode_ns       = histogram::Histogram.make(mut allocator, job.measure),
         transmit_ns     = histogram::Histogram.make(mut allocator, job.measure),
@@ -166,6 +194,8 @@ fn Run.open(allocator: *mut mem::Allocator, job: *mut Job) -> Run | header::Load
         bytes           = 0,
         agents          = room.w.count,
         alive           = 0,
+        outcome         = none,
+        unsent          = 0,
     )
     return Run(
         room          = room,
@@ -177,6 +207,8 @@ fn Run.open(allocator: *mut mem::Allocator, job: *mut Job) -> Run | header::Load
         header_bytes  = job.net.wire.udp_ip_header_bytes,
         outcome_every = time::Duration.from_ms(job.net.session.outcome_every_ms),
         outcome_told  = none,
+        save_held     = time::Duration.from_ms(0),
+        unreachable   = Array[Unreachable].with_cap(mut allocator, UNREACHED_MOST),
     )
 }
 
@@ -189,6 +221,48 @@ fn note_move(running: *mut Run, seat: int, to: udp::Peer, scratch: *mut mem::All
     }
     set running.moves_at = time::Instant.now()
     eprintln("host: seat ${seat} now speaks from ${udp::show(mut scratch, to)}")
+}
+
+// Sends one datagram to `to`, a player or a stranger, and says whether it went out. One the system will not send there
+// is counted and let go, and said once for each run of failures. It frees no seat, since a cable pulled for a second is
+// not a player gone; free_silent hands the seat of one who stays out of reach to the AI.
+fn post(running: *mut Run, socket: *udp::Socket, scratch: *mut mem::Allocator, to: udp::Peer, bytes: []u8) -> bool | udp::SocketFailed {
+    udp::send(socket, mut scratch, to, bytes) orelse err {
+        if err as udp::SendFailed.{
+            Unreached => {
+                set running.report.unsent += 1
+                if begins_a_run(mut running, to) {
+                    let whom = if let seat = running.seating.places.index_of_where({ place =>
+                        if let peer = place.peer then udp::same(peer, to) else false
+                    }) {
+                        fmt(mut scratch, "seat ${seat}'s player at ${udp::show(mut scratch, to)}")
+                    } else {
+                        udp::show(mut scratch, to)
+                    }
+                    eprintln("host: cannot send to ${whom}, and goes on: ${err.reason}")
+                }
+                return false
+            }
+            SocketFailed => return err
+        }
+    }
+    seating::reach(&mut running.seating, to)
+    return true
+}
+
+// Notes a failed send to `to`, and says whether it is the first of a run.
+fn begins_a_run(running: *mut Run, to: udp::Peer) -> bool {
+    let now = time::Instant.now()
+    if let at = running.unreachable.index_of_where({ known => udp::same(known.peer, to) }) {
+        let quiet = (now - running.unreachable[at].last).secs() >= f64(QUIET_S)
+        set running.unreachable[at].last = now
+        return quiet
+    }
+    if running.unreachable.len() == UNREACHED_MOST {
+        let _ = mut running.unreachable.remove_at(0)
+    }
+    let _ = mut running.unreachable.try_push(Unreachable(peer = to, last = now))
+    return true
 }
 
 // The formations a player orders that march on it, and where to, or that hold on it, for the host's log: what a save
@@ -211,10 +285,11 @@ fn orders_given(allocator: *mut mem::Allocator, w: *world::World) -> Str {
 // The battle served until the host is told to stop. The save goes on every so often while it runs and once more however it
 // ends, the socket failing included, so what a stopped or failed host loses is what the last save did not hold.
 fn run(socket: *udp::Socket, pacer: *pace::Pacer, job: *mut Job, running: *mut Run) -> Report | Failed {
-    let played               = play(socket, pacer, mut job, mut running)
-    set running.report.alive = world::alive(&running.room.w)
-    if let keep = job.keep {
-        keep_battle(mut job, running, keep.path) orelse err {
+    let played                 = play(socket, pacer, mut job, mut running)
+    set running.report.alive   = world::alive(&running.room.w)
+    set running.report.outcome = running.room.w.outcome
+    if let mut keep = job.keep {
+        save_last(mut job, mut running, mut keep.writer) orelse err {
             // the save's error is the one returned, so the run's own is said here
             played orelse stopped { eprintln("host: the run had stopped on ${stopped} before that") }
             return err
@@ -224,85 +299,143 @@ fn run(socket: *udp::Socket, pacer: *pace::Pacer, job: *mut Job, running: *mut R
     return running.report
 }
 
-// Saves the battle to `path`, and says so, or says why not: a save that was not written is never silent.
-fn keep_battle(job: *mut Job, running: *Run, path: Str) -> Nothing | os::FsError {
-    let mut scratch = mut job.scratch.allocator()
+// Encodes the battle as it stands into `writer`'s memory and hands it over, to be put on the disk while the battle goes
+// on. It leaves the job's scratch alone, which may hold the words of the error the run stopped on.
+fn begin_save(job: *Job, running: *mut Run, writer: *mut save_writer::Writer) {
     let began = time::Instant.now()
-    host_save::write(&mut scratch, path, &running.room, &running.seating, job.digest) orelse err {
-        // the scratch is not freed: the error's words are in it, and go on to whoever reports it
-        eprintln("host: could not save tick ${running.room.w.tick} to ${path}: ${err}")
+    let mut room = mut writer.fresh()
+    let saved  = host_save::encode(&mut room, &running.room, &running.seating, job.digest)
+    let orders = orders_given(&mut room, &running.room.w)
+    mut writer.begin(running.room.w.tick, saved.slice(0, saved.len()), orders)
+    set running.save_held = began.elapsed()
+}
+
+// Says that the battle was saved, or why not: a save that was not written is never silent.
+fn report_save(running: *Run, writer: *save_writer::Writer, written: *save_writer::Written) -> Nothing | os::FsError {
+    if let err = written.failed {
+        eprintln("host: could not save tick ${written.tick} to ${writer.path()}: ${err}")
         return err
     }
-    eprintln("host: saved tick ${running.room.w.tick} to ${path}, ${os::file_size(path) orelse 0} bytes in ${Fixed.from(began.elapsed().ms(), 1)} ms, ${orders_given(&mut scratch, &running.room.w)}")
-    mut job.scratch.free_all()
+    eprintln("host: saved tick ${written.tick} to ${writer.path()}, ${written.size} bytes on the disk after ${Fixed.from(written.took.ms(), 1)} ms, the battle held ${Fixed.from(running.save_held.ms(), 1)} ms for it, ${written.note}")
+}
+
+// The save the run ends on, waited for, after the one still under way.
+fn save_last(job: *mut Job, running: *mut Run, writer: *mut save_writer::Writer) -> Nothing | os::FsError {
+    if let written = mut writer.wait() {
+        // its failure is said; what the run returns is what comes of the save after it
+        report_save(running, writer, &written) orelse _ {}
+    }
+    begin_save(job, mut running, mut writer)
+    let written = mut writer.wait()        orelse panic("the last save was not handed over")
+    report_save(running, writer, &written) orelse return
 }
 
 fn play(socket: *udp::Socket, pacer: *pace::Pacer, job: *mut Job, running: *mut Run) -> Nothing | udp::SocketFailed {
     let mut allocator = mut job.arena.allocator()
     let mut buf       = Array[u8].with_len(&mut allocator, RECEIVE_BYTES)
     let tick_s = 1.0 / f64(running.room.w.tuning.tick_hz)
-    let mut start: ?time::Instant  = none
-    let mut opened: ?time::Instant = none   // when the first player took a seat, which is when the battle's clock began
-    let mut saved_at               = time::Instant.now()
+    let began  = time::Instant.now()        // the beat's seconds are counted from here
+    let mut beat                   = beat::Beat.open(0.0, tick_s, f64(job.net.session.make_up_most_ms) / 1000.0)
+    let mut opened: ?time::Instant = none   // when the first player took a seat, less what the host has stood still since
+    let mut saved_at               = began
     while not job.stop.load() {
         let mut scratch = mut job.scratch.allocator()
-        hear(socket, &mut scratch, mut buf.slice(0, buf.len()), mut running, job) orelse return
-        free_silent(mut running, opened, time::Duration.from_ms(job.net.session.seat_silence_ms))
-        if start == none and seating::occupied(&running.seating) {
-            // a battle resumed from a save is already at its tick: the clock starts as if it had played them
-            let joined = time::Instant.now()
-            set opened = joined
-            set start  = joined + time::Duration.from_secs(-f64(running.room.w.tick) * tick_s)
+        if let mut keep = job.keep {
+            if let written = mut keep.writer.done() {
+                // a save that cannot be written is said, and tried again at the next time it is due
+                report_save(running, keep.writer, &written) orelse _ {}
+            }
         }
-        let began = start orelse {
+        // read before the socket: what a caller said before it allowed a tick is then heard before that tick
+        let allowed = if let stepper = job.stepper then stepper.allowed.load() else 0
+        hear(socket, &mut scratch, mut buf.slice(0, buf.len()), mut running, job) orelse return
+        // a stepped host is paced by its caller, whose players are heard from at its frames, however long those take
+        if job.stepper == none {
+            let woke  = time::Instant.now()
+            let still = mut beat.turn((woke - began).secs())
+            if still > 0.0 {
+                let since = time::Duration.from_secs(still)
+                seating::stood(&mut running.seating, since, woke)
+                if let at = opened {
+                    set opened = at + since
+                }
+                if beat::started(&beat) {
+                    let skipped = int(still / tick_s)
+                    set running.report.skipped_ticks += skipped
+                    eprintln("host: stood still for ${Fixed.from(still, 1)} s, and goes on from tick ${running.room.w.tick}: ${skipped} ticks are not played")
+                }
+            }
+            free_silent(mut running, opened, woke, time::Duration.from_ms(job.net.session.seat_silence_ms))
+        }
+        let now = time::Instant.now()
+        if not beat::started(&beat) and seating::occupied(&running.seating) {
+            // a battle resumed from a save is already at its tick: the clock starts as if it had played them
+            set opened = now
+            mut beat.begin((now - began).secs(), running.room.w.tick)
+        }
+        let due_s = beat::due_s(&beat, running.room.w.tick) orelse {
             pacer.wait(POLL_S)
             continue
         }
-        let due = began + time::Duration.from_secs(f64(running.room.w.tick + 1) * tick_s)
-        let now = time::Instant.now()
-        if now < due {
-            pacer.wait(min(POLL_S, (due - now).secs()))
-            continue
-        }
-        if (now - due).secs() > tick_s {
-            set running.report.late_ticks += 1
+        if job.stepper != none {
+            if running.room.w.tick >= allowed {
+                pacer.wait(POLL_S)
+                continue
+            }
+        } else {
+            let late_s = (now - began).secs() - due_s
+            if late_s < 0.0 {
+                pacer.wait(min(POLL_S, -late_s))
+                continue
+            }
+            if late_s > tick_s {
+                set running.report.late_ticks += 1
+            }
         }
         tick(mut running, socket, &mut scratch, handshake::VERSION) orelse return
+        if let stepper = job.stepper {
+            stepper.done.store(running.room.w.tick)
+        }
         mut job.scratch.free_all()
-        if let keep = job.keep and (now - saved_at >= keep.every) {
+        if let mut keep = job.keep and (now - saved_at >= keep.every) {
             set saved_at = now
-            // a save that cannot be written is said, and tried again at the next time it is due
-            keep_battle(mut job, running, keep.path) orelse continue
+            if keep.writer.busy() {
+                eprintln("host: tick ${running.room.w.tick} is not saved: the save of an earlier tick is still being written")
+            } else {
+                begin_save(job, mut running, mut keep.writer)
+            }
         }
     }
 }
 
-// Hands the formations of every seat whose player has said nothing for `silence` to the AI, and those of a seat whose
-// player a host that went on from a save has not heard from in that long since its battle `started`. The seat stays theirs.
-fn free_silent(running: *mut Run, started: ?time::Instant, silence: time::Duration) {
-    let now = time::Instant.now()
+// Hands the formations of every seat whose player has said nothing, or could not be sent to, for `silence` to the AI, and
+// those of a seat whose player a host that went on from a save has not had back in that long since its battle `started`.
+// The seat stays theirs.
+fn free_silent(running: *mut Run, started: ?time::Instant, now: time::Instant, silence: time::Duration) {
     loop {
         let seat = seating::silent(&running.seating, now, silence) orelse break
-        seating::lapse(&mut running.seating, seat)
-        mut running.room.free_seat(seat)
-        eprintln("host: seat ${seat} silent for ${silence}, the AI commands it")
+        let why  = if running.seating.places[seat].reached then "silent" else "out of reach"
+        if seating::lapse(&mut running.seating, seat) {
+            mut running.room.free_seat(seat)
+            eprintln("host: seat ${seat} ${why} for ${silence}, the AI commands it")
+        }
     }
     let since = started orelse return
     loop {
         let seat = seating::unreturned(&running.seating, since, now, silence) orelse break
-        seating::lapse(&mut running.seating, seat)
+        let _ = seating::lapse(&mut running.seating, seat)
         mut running.room.free_seat(seat)
         eprintln("host: seat ${seat}'s player has not come back in ${silence}, the AI commands it")
     }
 }
 
 // The host's one tick: the room's (core/net/room), whose fight datagrams go out before its snapshots are built, and
-// whose snapshots are sent to the seated players.
+// whose snapshots are sent to every player who speaks.
 fn tick(running: *mut Run, socket: *udp::Socket, scratch: *mut mem::Allocator, version: int) -> Nothing | udp::SocketFailed {
-    let undecided = running.room.outcome == none
-    let seats     = seated_seats(running, mut scratch)
+    let undecided = running.room.w.outcome == none
+    let seats     = seats_spoken_for(running, mut scratch)
     let stepped   = mut running.room.advance_and_tell(none, seats.slice(0, seats.len()), mut scratch)
-    if let ended = running.room.outcome and undecided {
+    if let ended = running.room.w.outcome and undecided {
         eprintln("host: ${describe(mut scratch, ended)}")
     }
     mut running.report.sim_ns.record(stepped.sim_ns)
@@ -332,7 +465,7 @@ fn hear(
         let datagram = buf.slice(0, taken.count)
         let said     = handshake::read_version(datagram) orelse continue
         if said != version {
-            refuse(socket, mut scratch, taken.from, version, handshake::Reason.Version) orelse return
+            refuse(mut running, socket, mut scratch, taken.from, version, handshake::Reason.Version) orelse return
             continue
         }
         let upstream = handshake::Upstream.read(datagram) orelse continue
@@ -348,13 +481,16 @@ fn hear(
             continue
         }
         let command = uplink::Command.decode(mut scratch, upstream.body) orelse continue
-        let back    = running.seating.places[seat].peer == none
-        let moved   = seating::hear(&mut running.seating, seat, taken.from, time::Instant.now())
-        if back {
+        let word    = seating::hear(&mut running.seating, seat, taken.from, time::Instant.now())
+        if word.back {
             mut running.room.take_seat(seat)
             eprintln("host: seat ${seat} is back, from ${udp::show(mut scratch, taken.from)}")
-        } else if moved {
+        } else if word.moved {
             note_move(mut running, seat, taken.from, mut scratch)
+        }
+        // an order for a seat that is the AI's would be taken for given: unread, the client says it again
+        if not running.seating.places[seat].sits {
+            continue
         }
         let mut ignored = Array[room::Taken].with_cap(mut scratch, 2)
         mut running.room.admit(seat, &command, mut scratch, job.net, &mut ignored)
@@ -363,8 +499,8 @@ fn hear(
 
 // Answers a join: a refusal, or the seat with the player's key and the roster. A player who joins again from the
 // address they were seated at, because the answer was lost, is answered again and loses nothing; one who comes from
-// a new address as a new run of the client begins the seat anew. Either way the player orders the seat's formations
-// from then on.
+// a new address as a new run of the client begins the seat anew, and orders its formations from then on. One the answer
+// cannot be sent to is as one never heard: they take no seat, which another may hold a key to, and ask again.
 fn answer(
     socket:  *udp::Socket,
     scratch: *mut mem::Allocator,
@@ -376,28 +512,34 @@ fn answer(
 ) -> Nothing | udp::SocketFailed {
     let version = handshake::VERSION
     if join.digest != job.digest {
-        return refuse(socket, mut scratch, from, version, handshake::Reason.Content)
+        return refuse(mut running, socket, mut scratch, from, version, handshake::Reason.Content)
     }
-    let known  = seating::seat_of(&running.seating, key) != none
-    let seated = seating::join(&mut running.seating, key, from, time::Instant.now()) orelse {
-        return refuse(socket, mut scratch, from, version, handshake::Reason.Full)
+    let known = seating::seat_of(&running.seating, key) != none
+    let offer = seating::offer(&running.seating, key, from) orelse {
+        return refuse(mut running, socket, mut scratch, from, version, handshake::Reason.Full)
     }
-    if seated.fresh {
-        mut running.room.restart_seat(seated.seat, join.flies)
-        eprintln("host: seat ${seated.seat} ${if known then "taken again by its key from" else "taken by"} ${udp::show(mut scratch, from)}")
-    }
-    mut running.room.take_seat(seated.seat)
-    let agent = running.room.avatar(seated.seat)
+    let agent = running.room.avatar(offer.seat)
     let bytes = handshake::encode_accept(mut scratch, version, &handshake::Accept(
-        seat   = seated.seat,
-        key    = seated.key,
+        seat   = offer.seat,
+        key    = offer.key,
         agent  = agent,
         x      = running.room.w.x[agent],
         y      = running.room.w.y[agent],
-        holds  = running.room.holds_soldier(seated.seat),
+        holds  = running.room.holds_soldier(offer.seat),
         roster = running.roster,
     ))
-    udp::send(socket, mut scratch, from, bytes.slice(0, bytes.len())) orelse return
+    let answered = post(mut running, socket, mut scratch, from, bytes.slice(0, bytes.len())) orelse return
+    if not answered {
+        return
+    }
+    seating::sit(&mut running.seating, offer, from, time::Instant.now())
+    if offer.fresh {
+        mut running.room.restart_seat(offer.seat, join.flies)
+        mut running.room.take_seat(offer.seat)
+        eprintln("host: seat ${offer.seat} ${if known then "taken again by its key from" else "taken by"} ${udp::show(mut scratch, from)}")
+    }
+    // told with the next snapshot, so a player who joins a decided battle is not shown it as running in the meantime
+    set running.outcome_told = none
 }
 
 fn outcome_due(running: *Run) -> bool {
@@ -413,15 +555,15 @@ fn describe(allocator: *mut mem::Allocator, ended: outcome::Outcome) -> Str {
     return fmt(mut allocator, "side ${1 - ended.winner} beaten at tick ${ended.tick}: side ${ended.winner} wins")
 }
 
-fn refuse(socket: *udp::Socket, scratch: *mut mem::Allocator, to: udp::Peer, version: int, reason: handshake::Reason) -> Nothing | udp::SocketFailed {
+fn refuse(running: *mut Run, socket: *udp::Socket, scratch: *mut mem::Allocator, to: udp::Peer, version: int, reason: handshake::Reason) -> Nothing | udp::SocketFailed {
     let bytes = handshake::encode_refusal(mut scratch, version, reason)
-    udp::send(socket, mut scratch, to, bytes.slice(0, bytes.len())) orelse return
+    let _ = post(mut running, socket, mut scratch, to, bytes.slice(0, bytes.len())) orelse return
 }
 
-// Sends every seated player the snapshot of the tick just run, and once the battle is decided, every outcome_every
+// Sends every player who speaks the snapshot of the tick just run, and once the battle is decided, every outcome_every
 // what it came to: a datagram may be lost, and a player may come back later, so it is said again, but seldom.
 fn send_all(socket: *udp::Socket, scratch: *mut mem::Allocator, captured: *room::Captured, running: *mut Run, version: int) -> Nothing | udp::SocketFailed {
-    let ended = if let decided = running.room.outcome and outcome_due(running) {
+    let ended = if let decided = running.room.w.outcome and outcome_due(running) {
         set running.outcome_told = time::Instant.now()
         some(handshake::encode_outcome(mut scratch, version, decided))
     } else {
@@ -430,7 +572,7 @@ fn send_all(socket: *udp::Socket, scratch: *mut mem::Allocator, captured: *room:
     for snapshot in &captured.snapshots {
         let peer = running.seating.places[snapshot.seat].peer orelse continue
         if let bytes = ended {
-            udp::send(socket, mut scratch, peer, bytes.slice(0, bytes.len())) orelse return
+            let _ = post(mut running, socket, mut scratch, peer, bytes.slice(0, bytes.len())) orelse return
             set running.report.datagrams += 1
             set running.report.bytes     += bytes.len() - handshake::PREFIX_BYTES
         }
@@ -439,7 +581,7 @@ fn send_all(socket: *udp::Socket, scratch: *mut mem::Allocator, captured: *room:
         let mut on_wire = 0
         for bytes in &snapshot.datagrams {
             let framed = handshake::frame_news(mut scratch, version, bytes.slice(0, bytes.len()))
-            udp::send(socket, mut scratch, peer, framed.slice(0, framed.len())) orelse return
+            let _ = post(mut running, socket, mut scratch, peer, framed.slice(0, framed.len())) orelse return
             set sent    += bytes.len()
             set on_wire += framed.len() + running.header_bytes
         }
@@ -453,19 +595,19 @@ fn send_all(socket: *udp::Socket, scratch: *mut mem::Allocator, captured: *room:
     }
 }
 
-// Sends every seated player what is new to them of the fight after the tick just run.
+// Sends every player who speaks what is new to them of the fight after the tick just run.
 fn tell_fights(socket: *udp::Socket, scratch: *mut mem::Allocator, stepped: *room::Stepped, running: *mut Run, version: int) -> Nothing | udp::SocketFailed {
     for fight in &stepped.fights {
         let peer   = running.seating.places[fight.seat].peer orelse continue
         let framed = handshake::frame_news(mut scratch, version, fight.bytes.slice(0, fight.bytes.len()))
-        udp::send(socket, mut scratch, peer, framed.slice(0, framed.len())) orelse return
+        let _ = post(mut running, socket, mut scratch, peer, framed.slice(0, framed.len())) orelse return
         set running.report.seat_fights[fight.seat]     += 1
         set running.report.seat_fight_wire[fight.seat] += framed.len() + running.header_bytes
     }
 }
 
-// The seats a player sits in, which the host sends to.
-fn seated_seats(running: *Run, scratch: *mut mem::Allocator) -> Array[int] {
+// The seats whose players speak, which the host sends to: also one that is the AI's while its player is out of reach.
+fn seats_spoken_for(running: *Run, scratch: *mut mem::Allocator) -> Array[int] {
     let mut seats = Array[int].with_cap(mut scratch, running.seating.places.len())
     for seat, place in &running.seating.places {
         if place.peer != none {

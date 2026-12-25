@@ -2,6 +2,7 @@
 // D-2LJ2I6WHLDORPTKO): optional adaptive sun shadow map, procedural sky dome, procedural ground,
 // single-draw instanced rigid blocks with material/face/heraldry/bevel/cel shading into an MSAA HDR + G-buffer
 // target, resolved and composited through a fullscreen post-process pass (ink outlines, tonemapping, grading).
+import "std/time"
 import "std/vecmath"
 import "vendor/gl"
 import "./atmosphere"
@@ -20,6 +21,9 @@ import "./terrain"
 pub let GPU_LAG = 4
 
 let SHADOW_SIZE = 2048
+
+// Fainter shadows than this are not drawn at all.
+pub let SHADOWS_FROM: f32 = 0.001
 
 // Where the camera is and how it projects.
 pub struct Camera {
@@ -48,6 +52,9 @@ struct SceneTarget {
     colour:      u32,
     gbuf:        u32,
     depth:       u32,
+    samples:     int,
+    width:       int,
+    height:      int,
 }
 
 // Single-sampled texture framebuffer resolved from SceneTarget for the post-process pass.
@@ -164,13 +171,14 @@ pub own struct Renderer {
     ground_vertices: int,
     empty_vao:       u32,
     face_atlas:      u32,
-    banner_devices:  u32,   // the devices' masks, one above the next
-    banner_table:    u32,   // the banners' colours and devices, banners::TABLE_TEXELS a banner, a banner a row
+    banner_devices:  u32,              // the devices' masks, one above the next
+    banner_table:    u32,              // the banners' colours and devices, banners::TABLE_TEXELS a banner, a banner a row
     shadow_target:   ShadowTarget,
     drawn:           SceneTarget,
     resolved:        ResolvedTarget,
-    pub width:       int,
+    pub width:       int,              // the window's frame, which the scene's targets may differ from while it changes
     pub height:      int,
+    reshaped:        ?time::Instant,   // when the frame last changed, until the targets are made at it
     shadows_enabled: bool,
     bleeding:        blood_pass::Pass,
     queries:         [GPU_LAG]u32,
@@ -318,11 +326,40 @@ let GROUND_GRID_CELLS = 112
         resolved        = resolved,
         width           = width,
         height          = height,
+        reshaped        = none,
         shadows_enabled = preset.shadows,
         bleeding        = bleeding,
         queries         = queries,
         frame           = 0,
     )
+}
+
+// How much wider than high the frame is.
+pub fn aspect(r: *Renderer) -> f32 {
+    return f32(r.width) / f32(r.height)
+}
+
+// How long a window keeps its size before the scene's targets are made at it. Making a 4K window's takes a 60 Hz frame's
+// time (16 ms on an RTX 3080 Ti), which every frame of a drag of its edge would spend.
+let SETTLED_S = 0.1
+
+// Has the frame drawn next fill a window of `width` by `height` pixels: call it before every frame of a window that may
+// change. The scene is stretched from the targets it has until the window keeps its size.
+#alloc pub fn fit(r: *mut Renderer, width: int, height: int) -> Nothing | TargetFailed {
+    if width != r.width or height != r.height {
+        set r.width    = width
+        set r.height   = height
+        set r.reshaped = some(time::Instant.now())
+        return
+    }
+    let since = r.reshaped orelse { return }
+    if since.elapsed().secs() < SETTLED_S then return
+    set r.reshaped = none
+    // the old ones go first: a 4K window's take most of a gigabyte, which a small card may not have twice
+    r.drawn.delete()
+    r.resolved.delete()
+    set r.drawn    = #alloc SceneTarget.make(r.drawn.samples, width, height) orelse return
+    set r.resolved = #alloc ResolvedTarget.make(width, height)               orelse return
 }
 
 // Replaces the blocks drawn with `instances`: the driver takes a fresh buffer, so the GPU may still be drawing
@@ -337,13 +374,18 @@ pub fn upload_blood(r: *Renderer, thrown: *mut blood::Blood) {
     r.bleeding.upload(mut thrown)
 }
 
-// Draws shadows, sky, ground, the `count` posed blocks, the blood of `bled` if it is to show, and the post-process
-// composite into the window's framebuffer. `time_s` drives scenario-coupled motion (wind/cloth) while `atmo_time_s` drives continuous
+// The card's time of the frame drawn GPU_LAG frames before the next one, holding the processor until the card has
+// done that frame, or none while there is none so old. Call it before each draw, which reuses its query: the wait is
+// also what keeps the processor from running ahead of the card, offscreen as in a window.
+pub fn await_earlier_frame(r: *Renderer) -> ?u64 {
+    return if r.frame >= GPU_LAG then some(gpu_nanos(r.queries[r.frame % GPU_LAG])) else none
+}
+
+// Draws shadows, sky, ground, the blocks of `scene`, which `upload` was given, the blood of `bled` if it is to show, and
+// the post-process composite into the window's framebuffer. `time_s` drives scenario-coupled motion (wind/cloth) while `atmo_time_s` drives continuous
 // atmosphere/sky/flame/window presentation without resetting across watched scenario loops.
-pub fn draw(r: *mut Renderer, camera: Camera, count: int, time_s: f32, atmo_time_s: f32, frame_atmo: *atmosphere::FrameAtmosphere, lights: *atmosphere::PointLightUpload, bled: ?*blood::Blood) -> ?u64 {
-    let slot  = r.frame % GPU_LAG
-    let query = r.queries[slot]
-    let late  = if r.frame >= GPU_LAG then some(gpu_nanos(query)) else none
+pub fn draw(r: *mut Renderer, camera: Camera, scene: pose::Scene, time_s: f32, atmo_time_s: f32, frame_atmo: *atmosphere::FrameAtmosphere, lights: *atmosphere::PointLightUpload, bled: ?*blood::Blood) {
+    let query = r.queries[r.frame % GPU_LAG]
     set r.frame += 1
 
     let shadow_strength = if r.shadows_enabled then frame_atmo.shadow_strength else 0.0
@@ -361,7 +403,7 @@ pub fn draw(r: *mut Renderer, camera: Camera, count: int, time_s: f32, atmo_time
     #unsafe gl::disable(gl::SCISSOR_TEST)
 
     // Pass 1: directional sun/moon shadow map (skipped cleanly when shadows disabled or faded to zero in deadzone)
-    if r.shadows_enabled and (shadow_strength > 0.001) {
+    if r.shadows_enabled and (shadow_strength > SHADOWS_FROM) {
         #unsafe gl::bind_framebuffer(gl::FRAMEBUFFER, r.shadow_target.framebuffer)
         #unsafe gl::viewport(0, 0, #cast(i32, SHADOW_SIZE), #cast(i32, SHADOW_SIZE))
         #unsafe gl::clear(gl::DEPTH_BUFFER_BIT)
@@ -371,13 +413,13 @@ pub fn draw(r: *mut Renderer, camera: Camera, count: int, time_s: f32, atmo_time
         #unsafe gl::uniform_matrix4fv(r.shadow_uniforms.light_view_proj, 1, 0, &light_vp.elements[0])
         #unsafe gl::uniform1f(r.shadow_uniforms.time_s, time_s)
         #unsafe gl::bind_vertex_array(r.blocks_vao)
-        #unsafe gl::draw_arrays_instanced(gl::TRIANGLES, 0, #cast(i32, CUBE_VERTICES), #cast(i32, count))
+        #unsafe gl::draw_arrays_instanced(gl::TRIANGLES, 0, #cast(i32, CUBE_VERTICES), #cast(i32, scene.casting))
         #unsafe gl::disable(gl::POLYGON_OFFSET_FILL)
     }
 
     // Pass 2: main MSAA HDR + G-buffer scene pass
     #unsafe gl::bind_framebuffer(gl::FRAMEBUFFER, r.drawn.framebuffer)
-    #unsafe gl::viewport(0, 0, #cast(i32, r.width), #cast(i32, r.height))
+    #unsafe gl::viewport(0, 0, #cast(i32, r.drawn.width), #cast(i32, r.drawn.height))
     // The colour's alpha is the markers' coverage (client/shaders.pmr), none where nothing is drawn.
     #unsafe gl::clear_color(frame_atmo.sky_zenith.x, frame_atmo.sky_zenith.y, frame_atmo.sky_zenith.z, 0.0)
     #unsafe gl::clear(gl::COLOR_BUFFER_BIT | gl::DEPTH_BUFFER_BIT)
@@ -481,7 +523,7 @@ pub fn draw(r: *mut Renderer, camera: Camera, count: int, time_s: f32, atmo_time
         #unsafe gl::uniform4fv(r.block_uniforms.point_light_col, light_count, &lights.col[0])
     }
     #unsafe gl::bind_vertex_array(r.blocks_vao)
-    #unsafe gl::draw_arrays_instanced(gl::TRIANGLES, 0, #cast(i32, CUBE_VERTICES), #cast(i32, count))
+    #unsafe gl::draw_arrays_instanced(gl::TRIANGLES, 0, #cast(i32, CUBE_VERTICES), #cast(i32, scene.seen))
 
     // 2e: the blood in the air
     if let seen = bled {
@@ -515,7 +557,6 @@ pub fn draw(r: *mut Renderer, camera: Camera, count: int, time_s: f32, atmo_time
     // hands the frame to the GPU now: a window's swap would, but an offscreen one may not, and the query would
     // then also time the GPU's wait for the next frame
     #unsafe gl::flush()
-    return late
 }
 
 // The GPU times of the frames drawn but not yet read, oldest first, waiting for the GPU to finish them.
@@ -1028,7 +1069,7 @@ fn delete(target: *ShadowTarget) {
     #unsafe gl::draw_buffers(2, &bufs[0])
     let status = #unsafe gl::check_framebuffer_status(gl::FRAMEBUFFER)
     #unsafe gl::bind_framebuffer(gl::FRAMEBUFFER, 0)
-    let target = SceneTarget(framebuffer = fbo, colour = colour, gbuf = gbuf, depth = depth)
+    let target = SceneTarget(framebuffer = fbo, colour = colour, gbuf = gbuf, depth = depth, samples = samples, width = width, height = height)
     if status != gl::FRAMEBUFFER_COMPLETE {
         target.delete()
         return TargetFailed(status = status)
@@ -1089,8 +1130,8 @@ fn delete(target: *ResolvedTarget) {
 }
 
 fn resolve(r: *Renderer) {
-    let w = #cast(i32, r.width)
-    let h = #cast(i32, r.height)
+    let w = #cast(i32, r.drawn.width)
+    let h = #cast(i32, r.drawn.height)
     #unsafe gl::bind_framebuffer(gl::READ_FRAMEBUFFER, r.drawn.framebuffer)
     #unsafe gl::bind_framebuffer(gl::DRAW_FRAMEBUFFER, r.resolved.framebuffer)
     #unsafe gl::read_buffer(gl::COLOR_ATTACHMENT0)
