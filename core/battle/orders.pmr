@@ -1,15 +1,36 @@
 // What players do to a battle from outside it: a formation is ordered, and a player's avatar is steered. Both are
 // applied between ticks, so a tick is still a pure function of the world and of what was applied to it.
+import "std/math"
+import "std/math32"
+import "./trig"
 import "./world"
 
-// What an order asks of a formation: to march to (x, y), where it halts, to hold where it stands, or to engage: to
-// close with a named opposing formation (`target >= 0`) or the nearest enemy (`target == ANY_ENEMY`) and fight it.
+// What an order asks of a formation:
+// - `March`: march to `(x, y)`, optionally reshaping to `columns` (`0` = keep current) and/or aligning to explicit
+//   `facing` (`has_facing = true`, radians; `0.0` when `has_facing = false`),
+// - `Hold`: stand where it is, optionally reshaping to `columns` (`0` = keep current),
+// - `Engage`: close with a named opposing formation (`target >= 0`) or nearest enemy (`target == ANY_ENEMY`),
+//   optionally reshaping to `columns` (`0` = keep current),
+// - `Reshape`: host-evaluated relative widen (`delta = +1`) or narrow (`delta = -1`) preserving the active order.
 pub let ANY_ENEMY = -1
 
 pub enum Aim {
-    March { x: f32, y: f32 },
-    Hold,
-    Engage { target: int },
+    March { x: f32, y: f32, columns: int, has_facing: bool, facing: f32 },
+    Hold { columns: int },
+    Engage { target: int, columns: int },
+    Reshape { delta: int },
+}
+
+pub fn Aim.march(x: f32, y: f32) -> Aim {
+    return Aim.March(x = x, y = y, columns = 0, has_facing = false, facing = 0.0)
+}
+
+pub fn Aim.hold() -> Aim {
+    return Aim.Hold(columns = 0)
+}
+
+pub fn Aim.engage(target: int) -> Aim {
+    return Aim.Engage(target = target, columns = 0)
 }
 
 // An order to one formation. Who may give it is the host's rule, not the sim's.
@@ -18,47 +39,141 @@ pub struct Order {
     pub aim:       Aim,
 }
 
-// Whether `order` names a formation of `w`, a march a place on its field, and an engage either `ANY_ENEMY` or an
-// opposing formation of `w`.
+// Whether `order` names a formation of `w`, a march a place on its field with finite facing and non-negative columns,
+// an engage either `ANY_ENEMY` or an opposing formation of `w`, and a reshape `delta` of `-1` or `+1`.
 pub fn is_valid(w: *world::World, order: Order) -> bool {
     if order.formation < 0 or order.formation >= w.formations.len() {
         return false
     }
     let aim = order.aim
     return if aim as Aim.{
-        March  => on_field(aim.x, aim.y, w.width, w.height)
-        Hold   => true
-        Engage => aim.target == ANY_ENEMY or (aim.target >= 0 and aim.target < w.formations.len() and w.formations[aim.target].side != w.formations[order.formation].side)
+        March => {
+            on_field(aim.x, aim.y, w.width, w.height) and
+                aim.columns >= 0 and
+                math::is_finite(f64(aim.facing)) and
+                (aim.has_facing or aim.facing == 0.0)
+        }
+        Hold   => aim.columns >= 0
+        Engage => aim.columns >= 0 and
+            (aim.target == ANY_ENEMY or (aim.target >= 0 and aim.target < w.formations.len() and w.formations[aim.target].side != w.formations[order.formation].side and w.formations[aim.target].alive > 0))
+        Reshape => aim.delta == -1 or aim.delta == 1
     }
 }
 
 // Whether (x, y) lies on a field of `width` by `height`, where a march may go.
 pub fn on_field(x: f32, y: f32, width: f32, height: f32) -> bool {
-    return x >= 0.0 and x <= width and y >= 0.0 and y <= height
+    return math::is_finite(f64(x)) and math::is_finite(f64(y)) and x >= 0.0 and x <= width and y >= 0.0 and y <= height
 }
 
-// Puts a valid order into effect: the formation's next march step heads for its goal, stands, or engages.
+// Applies an explicit requested width (`requested_columns > 0`) on March/Hold/Engage to `form_idx`. An unchanged
+// effective ordered width (`clamped == clamp_columns(cur_ord)`) is a strict no-op so routine orders never undo
+// casualty-driven compaction or relatch `min_compact_ranks`. When `force_live` is true (explicit `Aim.Reshape`),
+// changing from live `columns` is applied even if the new target coincides with the previous `ordered_columns`.
+fn apply_reshape(w: *mut world::World, form_idx: int, requested_columns: int, force_live: bool) {
+    if requested_columns <= 0 {
+        return
+    }
+    let clamped     = world::clamp_columns(w, form_idx, requested_columns)
+    let cur_ord     = w.formations[form_idx].ordered_columns
+    let eff_cur_ord = world::clamp_columns(w, form_idx, cur_ord)
+    let cur_col     = w.formations[form_idx].columns
+    if not force_live and clamped == eff_cur_ord {
+        return
+    }
+    if clamped == cur_ord and clamped == cur_col {
+        return
+    }
+    let profile                                  = &w.companies[w.formations[form_idx].company]
+    set w.formations[form_idx].ordered_columns   = clamped
+    set w.formations[form_idx].min_compact_ranks = world::latch_min_compact_ranks(profile, w.formations[form_idx].alive, clamped)
+    if clamped != cur_col {
+        world::repack_formation(mut w, form_idx, clamped)
+    }
+}
+
+// Latches `MarchMode.Lateral` vs `MarchMode.Wheel` for a fresh `March` order from active width, distance, and turn.
+fn decide_march_mode(w: *world::World, form_idx: int, goal_x: f32, goal_y: f32, has_facing: bool, canonical_facing: f32) -> world::MarchMode {
+    let form    = &w.formations[form_idx]
+    let profile = &w.companies[form.company]
+    if profile.lateral_shift_max_m <= 0.0 {
+        return world::MarchMode.Wheel
+    }
+    let dx    = goal_x - form.x
+    let dy    = goal_y - form.y
+    let dist2 = dx * dx + dy * dy
+    if dist2 <= 0.0001 {
+        return world::MarchMode.Wheel
+    }
+    let shape     = &w.shapes[form.shape]
+    let width_m   = f32(max(form.columns - 1, 0)) * shape.spacing
+    let lat_limit = min(profile.lateral_shift_max_m, max(profile.lateral_shift_min_m, width_m * profile.lateral_shift_width_mult))
+    if dist2 > lat_limit * lat_limit {
+        return world::MarchMode.Wheel
+    }
+    let bearing_err = abs(math32::wrap_angle(trig::arctan2(dy, dx) - form.heading))
+    let facing_diff = if has_facing then abs(math32::wrap_angle(canonical_facing - form.heading)) else 0.0
+    if has_facing and facing_diff > profile.lateral_max_turn_rad {
+        return world::MarchMode.Wheel
+    }
+    // Nearly straight-ahead marches with no lateral shift or facing change advance normally at full march pace.
+    if bearing_err <= 0.25 and (not has_facing or facing_diff <= profile.wheel_deadzone_rad) {
+        return world::MarchMode.Wheel
+    }
+    return world::MarchMode.Lateral
+}
+
+// Puts a valid order into effect: the formation's next march step heads for its goal, stands, engages, or reshapes.
 pub fn apply(w: *mut world::World, order: Order) {
     assert(is_valid(w, order), "order for formation ${order.formation} is not valid")
-    let mut formation = &mut w.formations[order.formation]
-    let aim = order.aim
+    let form_idx = order.formation
+    let aim      = order.aim
     if aim as Aim.{
         March => {
-            set formation.ordered        = true
-            set formation.held           = false
-            set formation.goal_x         = aim.x
-            set formation.goal_y         = aim.y
-            set formation.assigned_enemy = ANY_ENEMY
+            if aim.columns > 0 {
+                apply_reshape(mut w, form_idx, aim.columns, force_live = false)
+            }
+            let canonical_facing = if aim.has_facing then math32::wrap_angle(aim.facing) else 0.0
+            let mode             = decide_march_mode(w, form_idx, aim.x, aim.y, aim.has_facing, canonical_facing)
+            let mut formation = &mut w.formations[form_idx]
+            set formation.ordered           = true
+            set formation.held              = false
+            set formation.goal_x            = aim.x
+            set formation.goal_y            = aim.y
+            set formation.assigned_enemy    = ANY_ENEMY
+            set formation.march_mode        = mode
+            set formation.has_target_facing = aim.has_facing
+            set formation.target_facing     = canonical_facing
         }
         Hold => {
-            set formation.ordered        = false
-            set formation.held           = true
-            set formation.assigned_enemy = ANY_ENEMY
+            if aim.columns > 0 {
+                apply_reshape(mut w, form_idx, aim.columns, force_live = false)
+            }
+            let mut formation = &mut w.formations[form_idx]
+            set formation.ordered           = false
+            set formation.held              = true
+            set formation.assigned_enemy    = ANY_ENEMY
+            set formation.march_mode        = world::MarchMode.Wheel
+            set formation.has_target_facing = false
+            set formation.target_facing     = 0.0
         }
         Engage => {
-            set formation.ordered        = false
-            set formation.held           = false
-            set formation.assigned_enemy = aim.target
+            if aim.columns > 0 {
+                apply_reshape(mut w, form_idx, aim.columns, force_live = false)
+            }
+            let mut formation = &mut w.formations[form_idx]
+            set formation.ordered           = false
+            set formation.held              = false
+            set formation.assigned_enemy    = aim.target
+            set formation.march_mode        = world::MarchMode.Wheel
+            set formation.has_target_facing = false
+            set formation.target_facing     = 0.0
+        }
+        Reshape => {
+            let base      = max(w.formations[form_idx].columns, 1)
+            let share     = w.companies[w.formations[form_idx].company].reshape_step_share
+            let step      = max(1, int(round(f32(base) * share)))
+            let requested = max(1, base + aim.delta * step)
+            apply_reshape(mut w, form_idx, requested, force_live = true)
         }
     }
 }

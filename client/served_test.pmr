@@ -1,7 +1,9 @@
 // Wrap-safe visual heading interpolation, smoothing, low-speed hysteresis, and 3D ray picking math.
 import "std/math32"
 import "std/vecmath"
+import "../core/battle/content" as battle_content
 import "../core/battle/orders"
+import "../core/net/uplink"
 import "./battle_view"
 import "./camera"
 import "./camera_path"
@@ -9,6 +11,7 @@ import "./card"
 import "./command"
 import "./controls"
 import "./marks"
+import "./pose"
 
 fn test_visual_heading_handoff_is_wrap_safe_and_hysteretic() {
     // Shortest-arc lerp crosses +/-PI cleanly without swinging the long way round.
@@ -148,4 +151,163 @@ fn Motion.stub(standing: bool) -> Motion {
     set motion[3].standing = false
     assert(PickedEnemy.pick_in(0, some(0), 200.0, 160.0, shown.slice(0, 4), roster.slice(0, 4), motion.slice(0, 4), bearers.slice(0, 4), ray_empty, views.slice(0, 4), &marked.pick) == none, "pick returns none with zero enemies")
     assert(flag_place_in(0, 0, live_target, 200.0, 160.0, shown.slice(0, 4), roster.slice(0, 4), motion.slice(0, 4), views.slice(0, 4)) == none, "engage flag hides cleanly when zero enemies stand")
+}
+
+#alloc fn test_fluid_formation_drag_facing_cardinals_gesture_state_and_preview_marks() {
+    let mut arena     = #alloc mem::Arena.create(16 * mem::MB)
+    let mut allocator = mut arena.allocator()
+
+    // 1. Controls, controls card bijection, and marks.json preview section load cleanly.
+    let tuning = controls::Tuning.load(&mut allocator, "content/render") orelse err {
+        panic("controls.json failed to load reshape bindings: ${err}")
+    }
+    assert(tuning.bound().contains_where({ bound =>
+        bound.action == "narrow_formation"
+    }), "controls.json must bind narrow_formation")
+    assert(tuning.bound().contains_where({ bound =>
+        bound.action == "widen_formation"
+    }), "controls.json must bind widen_formation")
+    let _ = card::Layout.load(&mut allocator, "content/render", &tuning) orelse err {
+        panic("card.json must include narrow_formation and widen_formation rows: ${err}")
+    }
+    let marked = marks::Marks.load(&mut allocator, "content/render") orelse err {
+        panic("marks.json must load preview section: ${err}")
+    }
+    let battle = battle_content::Content.load(&mut allocator, "content/battle", "coop") orelse err {
+        panic("battle content failed to load: ${err}")
+    }
+    let group0 = &battle.scenario.groups[0]
+    let meta   = command::FormationMeta(
+        member_count = group0.count,
+        shape        = battle.shapes[group0.shape],
+        profile      = battle.companies[group0.company],
+    )
+    let width  = battle.scenario.width
+    let height = battle.scenario.height
+    let half_x = width * 0.5
+    let half_z = height * 0.5
+
+    // 2. Left-to-right drag faces AWAY from the camera across all 4 cardinal directions, and right-to-left reverses by PI.
+    let lens        = camera::Lens(fov = 1.0, near_m = 0.1, far_m = 500.0)
+    let aspect: f32 = 16.0 / 9.0
+    let views       = [
+        struct(name = "East", view = camera_path::View(eye = vecmath::Vec3(0.0, 20.0, 0.0), target = vecmath::Vec3(40.0, 0.0, 0.0)), want = f32(0.0)),
+        struct(name = "South", view = camera_path::View(eye = vecmath::Vec3(0.0, 20.0, 0.0), target = vecmath::Vec3(0.0, 0.0, 40.0)), want = f32(math32::PI * 0.5)),
+        struct(name = "West", view = camera_path::View(eye = vecmath::Vec3(0.0, 20.0, 0.0), target = vecmath::Vec3(-40.0, 0.0, 0.0)), want = f32(math32::PI)),
+        struct(name = "North", view = camera_path::View(eye = vecmath::Vec3(0.0, 20.0, 0.0), target = vecmath::Vec3(0.0, 0.0, -40.0)), want = f32(-math32::PI * 0.5)),
+    ]
+    for entry in views {
+        let left_hit        = camera::ground_at(entry.view, lens, aspect, 0.3, 0.5) orelse panic("${entry.name} left ray must hit ground")
+        let right_hit       = camera::ground_at(entry.view, lens, aspect, 0.7, 0.5) orelse panic("${entry.name} right ray must hit ground")
+        let p0_x            = left_hit.x + half_x
+        let p0_y            = left_hit.y + half_z
+        let p1_x            = right_hit.x + half_x
+        let p1_y            = right_hit.y + half_z
+        let forward_preview = command::DragPreview.compute(p0_x, p0_y, p1_x, p1_y, meta.member_count, &meta, width, height)
+        let diff_fwd        = abs(math32::wrap_angle(forward_preview.facing - entry.want))
+        assert(diff_fwd < 0.02, "${entry.name} left-to-right drag must face away (${forward_preview.facing} vs ${entry.want})")
+
+        let reverse_preview = command::DragPreview.compute(p1_x, p1_y, p0_x, p0_y, meta.member_count, &meta, width, height)
+        let diff_rev = abs(math32::wrap_angle(reverse_preview.facing - math32::wrap_angle(entry.want + math32::PI)))
+        assert(diff_rev < 0.02, "${entry.name} right-to-left drag must face toward camera (${reverse_preview.facing})")
+        assert(abs(forward_preview.center_x - ((p0_x + p1_x) * 0.5)) < 0.001, "${entry.name} anchor center_x must be drag midpoint")
+        assert(abs(forward_preview.center_y - ((p0_y + p1_y) * 0.5)) < 0.001, "${entry.name} anchor center_y must be drag midpoint")
+    }
+
+    // 3. DragState gesture machine: tap, same-frame tap, drag past threshold, sky refusal, never-downgrade invalid release, cancel, selection change.
+    let press_hold   = command::DragInput(pressed = true, held = true, cancelled = false)
+    let press_tap    = command::DragInput(pressed = true, held = false, cancelled = false)
+    let hold_move    = command::DragInput(pressed = false, held = true, cancelled = false)
+    let hold_cancel  = command::DragInput(pressed = false, held = true, cancelled = true)
+    let release_only = command::DragInput(pressed = false, held = false, cancelled = false)
+    let mut drag = command::DragState.idle()
+
+    // No selection: pressing F does nothing and does not refuse.
+    let out_nosel = mut drag.step(press_hold, none, some(vecmath::Vec2(100.0, 100.0)), 40, some(meta), width, height)
+    assert((out_nosel as command::DragOutcome.None) and not drag.active, "press without selection stays idle")
+
+    // Sky / off-field press refuses cleanly without arming.
+    let out_sky = mut drag.step(press_hold, some(0), none, 40, some(meta), width, height)
+    assert((out_sky as command::DragOutcome.Refused) and not drag.active, "sky press refuses without arming")
+    let out_off = mut drag.step(press_hold, some(0), some(vecmath::Vec2(-5.0, 50.0)), 40, some(meta), width, height)
+    assert((out_off as command::DragOutcome.Refused) and not drag.active, "off-field press refuses without arming")
+
+    // Same-frame press + release -> immediate Tap at P0.
+    let out_quick = mut drag.step(press_tap, some(0), some(vecmath::Vec2(120.0, 90.0)), 40, some(meta), width, height)
+    if let tap = out_quick as command::DragOutcome.Tap {
+        assert(abs(tap.x - 120.0) < 0.001 and abs(tap.y - 90.0) < 0.001, "same-frame tap emits P0")
+    } else {
+        panic("same-frame press+release must return Tap")
+    }
+    assert(not drag.active, "drag is idle after same-frame tap")
+
+    // Hold + move below DRAG_THRESHOLD_M (1.5 m) + release -> Tap at P0 (never FormMarch).
+    assert((mut drag.step(press_hold, some(0), some(vecmath::Vec2(100.0, 100.0)), 40, some(meta), width, height)) as command::DragOutcome.None, "arm drag")
+    assert((mut drag.step(hold_move, some(0), some(vecmath::Vec2(100.0, 101.0)), 40, some(meta), width, height)) as command::DragOutcome.None, "sub-threshold move stays unarmed for preview")
+    assert(drag.active_preview() == none, "sub-threshold hold does not draw preview pegs")
+    let out_tap = mut drag.step(release_only, some(0), some(vecmath::Vec2(100.0, 101.0)), 40, some(meta), width, height)
+    if let tap = out_tap as command::DragOutcome.Tap {
+        assert(abs(tap.x - 100.0) < 0.001 and abs(tap.y - 100.0) < 0.001, "sub-threshold release taps P0")
+    } else {
+        panic("sub-threshold release must return Tap")
+    }
+
+    // Hold + move >= 1.5 m -> shows live preview -> release on valid ground -> Drag with center/columns/facing.
+    assert((mut drag.step(press_hold, some(0), some(vecmath::Vec2(100.0, 80.0)), 40, some(meta), width, height)) as command::DragOutcome.None, "arm drag 2")
+    assert((mut drag.step(hold_move, some(0), some(vecmath::Vec2(100.0, 100.0)), 40, some(meta), width, height)) as command::DragOutcome.None, "drag past threshold")
+    let live_prev = drag.active_preview() orelse panic("drag past threshold must publish active_preview")
+    assert(live_prev.columns >= meta.profile.min_columns and live_prev.columns <= 40, "preview columns clamped cleanly (${live_prev.columns})")
+    let out_drag = mut drag.step(release_only, some(0), some(vecmath::Vec2(100.0, 100.0)), 40, some(meta), width, height)
+    if let finished = out_drag as command::DragOutcome.Drag {
+        assert(abs(finished.preview.center_x - 100.0) < 0.001 and abs(finished.preview.center_y - 90.0) < 0.001, "drag midpoint matches (P0+P1)/2")
+        assert(abs(finished.preview.facing) < 0.001, "dragging +Y faces +X (East, 0 rad)")
+    } else {
+        panic("valid drag release must return Drag")
+    }
+
+    // Drag past threshold then release on sky -> Refused (NEVER silently downgraded to Tap).
+    assert((mut drag.step(press_hold, some(0), some(vecmath::Vec2(100.0, 80.0)), 40, some(meta), width, height)) as command::DragOutcome.None, "arm drag 3")
+    assert((mut drag.step(hold_move, some(0), some(vecmath::Vec2(100.0, 95.0)), 40, some(meta), width, height)) as command::DragOutcome.None, "cross threshold")
+    assert((mut drag.step(hold_move, some(0), none, 40, some(meta), width, height)) as command::DragOutcome.None, "move to sky")
+    assert(drag.active_preview() == none, "sky aim hides active preview")
+    let out_invalid_rel = mut drag.step(release_only, some(0), none, 40, some(meta), width, height)
+    assert((out_invalid_rel as command::DragOutcome.Refused) and not drag.active, "invalid sky release after threshold refuses instead of tapping")
+
+    // Cancel (Escape/focus_lost) and selection change abort cleanly; continuing to hold F afterward does not re-fire.
+    assert((mut drag.step(press_hold, some(0), some(vecmath::Vec2(100.0, 80.0)), 40, some(meta), width, height)) as command::DragOutcome.None, "arm drag 4")
+    assert((mut drag.step(hold_cancel, some(0), some(vecmath::Vec2(100.0, 95.0)), 40, some(meta), width, height)) as command::DragOutcome.None, "cancel aborts cleanly")
+    assert(not drag.active and drag.active_preview() == none, "cancel clears active drag")
+    assert((mut drag.step(release_only, some(0), some(vecmath::Vec2(100.0, 95.0)), 40, some(meta), width, height)) as command::DragOutcome.None, "releasing after cancel emits nothing")
+
+    assert((mut drag.step(press_hold, some(0), some(vecmath::Vec2(100.0, 80.0)), 40, some(meta), width, height)) as command::DragOutcome.None, "arm drag 5")
+    assert((mut drag.step(hold_move, some(1), some(vecmath::Vec2(100.0, 95.0)), 40, some(meta), width, height)) as command::DragOutcome.None, "selection change aborts cleanly")
+    assert(not drag.active, "selection change clears active drag")
+
+    // 4. `give_reshape` queues OrderKind.Reshape without overwriting the active target marker.
+    let mut cmd = command::Command.make(&mut allocator, &battle.scenario, 0, 16)
+    mut cmd.select(0)
+    let hold_mark = command::Target(x = 111.0, y = 222.0, kind = command::OrderMark.Hold, target = orders::ANY_ENEMY)
+    mut cmd.give(&mut allocator, orders::Aim.hold(), hold_mark)
+    mut cmd.give_reshape(&mut allocator, -1)
+    mut cmd.give_reshape(&mut allocator, 1)
+    assert(cmd.tally().given == 3 and cmd.unacked.len() == 3, "hold + narrow + widen queued 3 orders")
+    assert(cmd.unacked[1].kind == int(uplink::OrderKind.Reshape) and cmd.unacked[1].x_steps == uplink::RESHAPE_NARROW, "narrow queues RESHAPE_NARROW")
+    assert(cmd.unacked[2].kind == int(uplink::OrderKind.Reshape) and cmd.unacked[2].x_steps == uplink::RESHAPE_WIDEN, "widen queues RESHAPE_WIDEN")
+    let kept_target = cmd.target() orelse panic("target marker must remain intact after reshape")
+    assert(kept_target.kind == command::OrderMark.Hold and abs(kept_target.x - 111.0) < 0.001, "give_reshape preserves active target marker")
+
+    // 5. `marks::preview_formation` emits bounded grounded blocks for both wide and narrow multi-rank formations.
+    let mut blocks = Array[pose::Instance].with_len(&mut allocator, marks::PREVIEW_BLOCKS_MOST)
+    let wide_prev  = command::DragPreview(center_x = 120.0, center_y = 100.0, dir_x = 1.0, dir_y = 0.0, facing = 0.0, columns = 40, ranks = 3, spacing = 1.4, rank_spacing = 1.6)
+    let wide_count = marked.preview_formation(&wide_prev, half_x, half_z, mut blocks.slice(0, blocks.len()))
+    assert(wide_count == 27 and wide_count <= marks::PREVIEW_BLOCKS_MOST, "40-col 3-rank preview emits 24 sampled front pegs + 2 rear corners + 1 facing tick (got ${wide_count})")
+
+    let thin_prev  = command::DragPreview(center_x = 120.0, center_y = 100.0, dir_x = 0.0, dir_y = 1.0, facing = math32::PI * 0.5, columns = 1, ranks = 5, spacing = 1.4, rank_spacing = 1.6)
+    let thin_count = marked.preview_formation(&thin_prev, half_x, half_z, mut blocks.slice(0, blocks.len()))
+    assert(thin_count == 3, "1-col multi-rank preview emits 1 front peg + 1 rear peg + 1 facing tick (got ${thin_count})")
+
+    // 6. H4 edge clamp: dragging near a field edge clamps preview anchor inward so all ranks stay on-field.
+    let edge_prev  = command::DragPreview.compute(2.0, 190.0, 2.0, 210.0, 80, &meta, width, height)
+    let edge_depth = f32(max(edge_prev.ranks - 1, 0)) * edge_prev.rank_spacing
+    assert(edge_prev.center_x >= edge_depth - 0.01, "east-facing drag near west edge shifts anchor inward to keep all ${edge_prev.ranks} ranks on field (center_x=${edge_prev.center_x}, depth=${edge_depth})")
 }

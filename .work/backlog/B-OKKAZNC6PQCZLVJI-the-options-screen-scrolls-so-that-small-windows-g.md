@@ -13,4 +13,4 @@ The options screen must fit its window whole, so each new row takes a size away 
 - The owner has looked at it
 
 ## Notes
-TODO
+- The owner on 2026-12-24 (drive-calls/2026-12-24f-ui-size): small windows stay without a size for now, so nothing needs this before the options outgrow the screen.
