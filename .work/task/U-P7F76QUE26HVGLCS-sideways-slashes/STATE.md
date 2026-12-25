@@ -26,7 +26,7 @@ Out: which blow is stopped by which guard, timing and reach, which are rules; ch
 - The unit stands on guard-elbows, which holds the parry.
 
 ## Next
-A worker builds it on the branch sideways-slashes, brief gpc21:/scratch/agent1/horse-and-sword/scratch/drive/brief-sideways-slashes.md. Then an independent review, and clips for the owner before the merge.
+A worker builds it on sideways-slashes, brief gpc21:/scratch/agent1/horse-and-sword/scratch/drive/brief-sideways-slashes.md. Then clips for the owner, an independent review and the merge.
 
 ## Evidence
 <!-- Proof against success_criteria: test runs, commits, measurements. -->

@@ -24,10 +24,12 @@ Promoted from B-JJHPTYT3QZEAPNKI (from the review of U-EHSD2YBZNCPZTYHJ). After 
 A join is the same case: its first snapshots stand alone until the first confirmation is back, and must not become slower. The wire does not change. The rig is gpc21:/scratch/agent1/horse-and-sword/scratch/bad-link-review (lan.py, bounds.txt): host and three clients on one bridge.
 
 ## Next
-A worker builds it on quiet-upload, from main; brief gpc21:/scratch/agent1/horse-and-sword/scratch/drive/brief-quiet-upload.md. Then an independent review and the merge.
+The author's one fix round, brief gpc21:/scratch/agent1/horse-and-sword/scratch/drive/brief-quiet-upload-fix.md, then one look at the fixes and the merge.
 
 ## Evidence
 <!-- Proof against success_criteria: test runs, commits, measurements. -->
+- Built on quiet-upload 8b22e16. A player who is cut off costs 5 to 8 datagrams a second in place of 400 to 420, and the others' longest gap falls from 0.9 s to 0.08 s where the host cannot resolve that player's address.
+- The independent review (8b22e16) stops the merge: after a cut of 0.3 to 1 s what is near the player comes back up to 330 ms later than on main, and more blows at the avatar are never told: 4 % where main tells all through short uplink bursts, up to a third where the uplink fails for about a second. Files: gpc21:/scratch/agent1/horse-and-sword/scratch/quiet-upload-review.
 
 ## Harvest
 <!-- Candidates found along the way. Finalize promotes or drops every unchecked item:
@@ -36,3 +38,6 @@ A worker builds it on quiet-upload, from main; brief gpc21:/scratch/agent1/horse
      - [ ] backlog: …    → record backlog
      - [ ] process: …    → retrospective (change the process, or drop it)
 -->
+- [ ] decision: a player is sent state only while they confirm it, and what goes out while they do not
+- [ ] learning: the kernel charges 2304 bytes for a full datagram, so 46 fill half the default send buffer; and a measure over every block hides how late what is near comes back
+- [ ] backlog: the host asks for a larger send buffer, cf. D-SZVAEUIP3EZTSXEY
