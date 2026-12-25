@@ -55,5 +55,5 @@ Structured as **always-green vertical commits** (`M6`): every commit compiles cl
 - [x] Capture visual snapshots & trace summaries and publish evidence report on `dert` shelf (`/opt/coding/share/horse-and-sword/army-commander-2/`).
 
 ## Step 7 — Independent Code Review, Remediation & PR
-- [ ] Run read-only `gpt-6.3-astra` (`high`) code review on full changeset via `agent-herder`.
-- [ ] Fix all Critical/High/Medium findings (skip re-review if only Low/Nits remain per owner rule), re-verify `mise run check` + `deb15.lan` parity, push branch, and open PR against `main`.
+- [x] Run read-only `gpt-6.3-astra` (`high`) code review on full changeset via `agent-herder`.
+- [x] Fix all Critical/High/Medium findings (skip re-review if only Low/Nits remain per owner rule), re-verify `mise run check` + `deb15.lan` parity, push branch, and open PR against `main`.

@@ -67,18 +67,25 @@ Slice 1 of slice/s-army-commander intentionally deferred dynamic reserve creatio
 Harvested at finalize of slice/s-army-commander (U-IX3BEL3I5IEH7PXV, merged in PR #9 at 5da4cb4).
 
 ## Next
-Execute Step 7 (independent read-only `gpt-6.3-astra (high)` code review on `main..HEAD`, remediate any Critical/High/Medium findings, open PR against `main`) in `/scratch/agent2/horse-and-sword/army-commander-2`.
+Owner review and merge of the `army-commander-2` PR against `main`, then finalize `slice/s-army-commander-2` and prune the worktree.
 
 ## Evidence
-- Slice initialized from `B-553ORL46FD3FI3UG` in worktree `/scratch/agent2/horse-and-sword/army-commander-2` on `main` (`5ab432f`), synced with `origin/main` (`b288643`).
+- Slice initialized from `B-553ORL46FD3FI3UG` in worktree `/scratch/agent2/horse-and-sword/army-commander-2` on `main` (`5ab432f`), synced with `origin/main` (`fe352db`, Pomar `0.1.3`).
 - Read-only `gpt-6.3-astra (high)` design review completed and archived on the dert shelf (`army-commander-2/design-review-astra.md`); all `C1`–`C6`, `H1`–`H11`, and `M1`–`M8` findings incorporated into `DESIGN.md` and `PLAN.md`.
 - Owner confirmed all 9 design calls (`Q1`–`Q9`, all recommended options) on the `dert` sheet (`army-commander-2/army-commander-2-design.ask.json`, marked `applied`).
-- Steps 1–6 implemented in always-green vertical commits (`1e5b829`, `386c4a1`, `e90f8eb`, `11c3f59`, `6218e58`, `cb86897`): `mise run check` (`421 passed, 0 failed`, `0 warnings`, `dp check` ok, `reuse lint` clean), `mise run check:traps` (`247 passed, 0 failed`), `.github/scripts/record-sim-digests.sh` (`exit 0`, bit-identical across `gpc21` and `deb15`), and `mise run smoke` (`exit 0`, Save v22 SIGTERM/resume/reseat verified).
-- Quiet-host `deb15` verification & 1920×1080 showcase captures (`army_dynamic_reserves`, `army_refused_flank`, `army_center_breakthrough`) published on the `dert` shelf (`army-commander-2/showcase-and-bench.md`, `deb15-bench-2026-12-25.log`, `gpc21-check-and-smoke-2026-12-25.log`):
+- Steps 1–6 implemented in always-green vertical commits (`1e5b829`, `386c4a1`, `e90f8eb`, `11c3f59`, `6218e58`, `cb86897`, `fc3b51b`) and merged with `origin/main` (`56d51da`).
+- Independent read-only `gpt-6.3-astra (high)` code review completed and archived (`army-commander-2/code-review-astra.md`, http://10.11.1.21:8766/_/s/yvfu2nsqwb): 0 Critical, 3 High (`H1`–`H3`), 7 Medium (`M1`–`M7`), 2 Low (`L1`–`L2`). All 12 findings remediated in `e364be2` (with 4 targeted regression suites) + `368f2d9` (`army_center_breakthrough` showcase flank balance so live `BreakthroughExploit` + `H1` lane-closure revocation fire cleanly) + updated `showcase-and-bench.md` (`L2`).
+- Final-HEAD (`368f2d9`, Pomar `0.1.3`) verification on `gpc21` (archived verbatim in `army-commander-2/gpc21-check-and-smoke-2026-12-25.log`, http://10.11.1.21:8766/_/s/qyk6s4n7si):
+  - `mise run check` (`66.97 s`): `425 passed, 0 failed` (`251 core`, `167 client`, `2 reload`, `2 trials`, `3 bench-render`), `0 warnings`, `dp check` ok, `reuse lint` clean.
+  - `mise run check:traps`: `251 passed, 0 failed`.
+  - `.github/scripts/record-sim-digests.sh`: `exit 0` (`crush` `0xaea37ea91e5edb38`, `bench` `0x1fb7a7a685e957a4`, exact parity with `deb15`).
+  - `mise run smoke`: `exit 0` (`216.14 s`, Save v22 SIGTERM/resume/reseat verified).
+  - Refreshed 18× `1920×1080` showcase captures (`army_dynamic_reserves`, `army_refused_flank`, `army_center_breakthrough`).
+- Final-HEAD (`368f2d9`, Pomar `0.1.3`) quiet-host `deb15` verification & showcase report (`army-commander-2/showcase-and-bench.md`, http://10.11.1.21:8766/_/s/2bpgraiyzk; raw log `army-commander-2/deb15-bench-2026-12-25.log`, http://10.11.1.21:8766/_/s/6l3vvcmwm3):
   - `net-hash` 1t == 4t exact agreement on `eight`, `eight_adaptive` (`variety=0.0`), and `eight_adaptive` (`variety=0.35`).
   - Save v22 `save-resume` 300/300 tick & final-byte parity across `coop` (1t & 4t), `four_tiers` (4t), and `coop_adaptive` (1t & 4t at `variety=0.0` & `0.35`).
-  - `bench-battle` 1t == 4t across all 12 paired scenarios, all well within the `8.0 ms` p99 gate: `--stress-128` 4t p99 `2.408 ms` (`opening 1.125 ms`, `tactical p99 0.896 ms`), `--stress-128-no-reserves` 4t p99 `2.333 ms` (`opening 1.277 ms`, `tactical p99 1.027 ms`).
-  - `bench-net` zero wire bloat (`lockstep` 0 stalls / 0 desyncs, `snapshot` `0.443 Mbit/s`) and `bench-trials` calibration stability verified.
+  - `bench-battle` 1t == 4t bit-identical across all 13 paired scenarios, all well within the `8.0 ms` p99 gate: `--stress-128` 4t p99 `2.425 ms` (`opening 1.163 ms`, `tactical p99 0.894 ms`, `forced-review n=2 p99 0.770 ms`), `--stress-128-no-reserves` 4t p99 `2.357 ms` (`opening 1.262 ms`, `tactical p99 1.025 ms`, `forced-review n=2 p99 0.799 ms`), `--stress-128-forced-review` 4t p99 `1.690 ms` (`forced-review n=3 p50 0.597 ms / p99 0.789 ms`).
+  - `bench-net` zero wire changes (`lockstep` 0 stalls / 0 desyncs / `0.038 Mbit/s`; `snapshot eight` `0.443 Mbit/s` with pre-existing `1 late` `worst 251.0 ms` `OVER` and `snapshot five` `0.330 Mbit/s` with pre-existing `15/16 shown` `OVER`, both disclosed verbatim) and `bench-trials` calibration stable (`100:175`, `100:147`, `100:140`, pace `68 s` / `102 s`).
 
 ## Harvest
 <!-- Candidates found along the way. Finalize promotes or drops every unchecked item:
