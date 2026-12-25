@@ -9,6 +9,8 @@ success_criteria:
   - 'Gate A: authored 20x20 km Vale + typed world-agnostic campaign mechanisms pass 0-merchant sanity, 3-condition counterfactual (open/flooded/widened path + unseen vs witnessed covert + bidirectional knowledge gating), vale_alt mod swap with zero code edits, and vale_stress_1k <= 50 ms/day p99 & <= 2 ms/frame on deb15.lan'
   - 'Gate B: isolated co-op campaign host (shared party token, live 1x clock + unanimous-consent fast-forward) and checked binary campaign save pass the 4 silent-break invariants (no double-spend/vanish, idempotent deadline/breach across reconnect, step-size invariant arrival/deadline ties, uninterrupted == saved/resumed digest)'
   - 'Gate C: playable 2D cartographic Vale map on client/ui/ (Facts & Pins Journal, grounded Bargain/Enquiry with unbacked third-party promises, encounter situation derivation + Standoff/Yield/Retreat/resolve + exported battle JSON fixture) passes mise run check, xvfb smoke capture, and is ready for blind first-morning playtest via dert'
+awaiting: owner
+awaiting_since: 2026-12-25
 ---
 
 # slice/s-campaign-world-spike
@@ -38,9 +40,14 @@ Out:
 - Note on Vale society scope: `content/campaign/vale/society.json` models the 248 valley inhabitants via aggregate settlement `population` + 14 named `PersonSpec` actors across 5 households and 2 offices.
 
 ## Next
+Hold: Owner Gate C v2 playtest and PR go-ahead on gpc21:/opt/coding/share/horse-and-sword/campaign-spike/gate-c-v2-playtest.ask.json
+
 Finish owner feedback pass (+50% legible font done; confirm whether to also tighten [N] World Reference epistemic gating), run Carbon High review, update dert shelf shots & re-hold for Gate C v2 sign-off.
 
 ## Evidence
+- **+50% Legibility Typography, Responsive MapBar & Overlay Hardening Pass (`2a86cd8`, `efba9b9`)**:
+  - Owner-requested +50% font pass (`campaign_client/palette.pmr`, `map_view.pmr`, `panels.pmr`, `main.pmr`, `ui_test.pmr`) bumping all campaign UI and map labels onto strict 1:1 canonical PT Sans atlas sizes (`18/22/24 px`, all `>= TEXT_LEAST_PX = 16.0`), responsive `MapBar` (`MAP_BAR_TWO_ROW_BELOW_W = 1860.0` switching cleanly to a 2-row dock on `1280x720` and `1680x1050` with exact `map_bar_clearance_px` framing), non-occluding `world_hover_card` & `z=45` wrapping `map_toast_badge`, enlarged party/settlement pill hit-testing, and real PT Sans `font::FontAtlas` scroll-scissor & overlay containment tests (`3/3 PASS --deny-warnings`, full `mise run check` `148/148 PASS`, 0 file overlap vs `origin/soldier-record`).
+  - Independent Gemini Carbon High (`agy` / `agent-herder`, `came up on: gemini-4-carbon-high`) review (`gpc21:/opt/coding/share/horse-and-sword/campaign-spike/reviews/stage4c-font-review.md`): 0 Blockers, 3 Majors (`M1`–`M3`), 4 Minors (`P1`–`P4`) — all 7 fixed in `efba9b9` and signed off **`APPROVE`** (`0` Blockers, `0` Majors, `0` Minors open; archived at `gpc21:/opt/coding/share/horse-and-sword/campaign-spike/reviews/stage4c-font-signoff.md`). Updated 10 `xvfb-run` captures & playtest sheet published to `gpc21:/opt/coding/share/horse-and-sword/campaign-spike/shots-v2/`.
 - **Stage 4C — Bannerlord-Style Living 2D World Map, Free-Roam Controls, Zero-Prose HUD, Help Pages & World Reference (Gate C v2)**:
   - Full-bleed living medieval 2D map renderer (`campaign_client/palette.pmr`, `map_view.pmr`) with muted natural ground/arable/multi-crown woodland/terraced highland layers, strictly opaque `a = 1.0` rivers & curved roads, physical ford/bridge/ferry/cove portal structures, olive->dark age-shaded directional `MapTrack` chevrons, 60 FPS subtick visual interpolation (`party_visual_pos`), bidirectional seat-scoped visibility, and smooth Dawn/Day/Dusk/Night + weather ambient tint.
   - Continuous `MapCamera` (`28..160 px/km`, `fit_world` reserving bottom MapBar clearance at both `1920x1080` and `1280x720`, cursor-anchored scroll zoom, WASD + Right/Middle drag pan, `F`/`Home` follow & recenter), Bannerlord controls (`campaign_client/main.pmr`: Left-click move/chase/enter, Double-click FF with instant arrival drop, edge-triggered 16-way arrow `SteerDir` / release stops, `Space`/`1`/`2`/`3` time with default solo pause and `--no-pause` override, `Left Alt` tooltip expansion, `Z` posture, `J`/`C`/`N`/`H`/`F1`/`Esc` modals, `--join` loopback flag exclusion).
@@ -77,3 +84,4 @@ Finish owner feedback pass (+50% legible font done; confirm whether to also tigh
 - [ ] learning: Ping-pong two snapshot decode arenas (`snap_arena_a` / `snap_arena_b`) so corrupt or rejected UDP snapshot frames never discard the last good rendered snapshot.
 - [ ] backlog: Integrate live UDP campaign-to-battle mode switch once `origin/soldier-record` merges (replacing standalone battle JSON fixture export while keeping encounter situation derivation).
 - [ ] backlog: Add `pomar test campaign_client --deny-warnings` to `mise-tasks/check/static` once `origin/soldier-record` and `campaign-spike` both merge to `main` (intentionally omitted during spike to keep 0 file overlap with `origin/soldier-record`).
+- [ ] backlog: Tighten `[N]` World Reference non-settlement tabs (`Roads & Crossings`, `People`, `Offices`) to strict character-knowledge gating post-spike (owner confirmed keeping as-is for the spike).
