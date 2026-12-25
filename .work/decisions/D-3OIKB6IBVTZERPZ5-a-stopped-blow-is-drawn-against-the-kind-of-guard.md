@@ -24,4 +24,4 @@ One place for both kinds of guard either lets the blade through the shaft or sto
 A board is met by crossing its face; a sword or a shaft has none to speak of, so it is met where the two lines come nearest.
 
 ## Consequences
-It reaches the swordsman without a shield too: from the right, his guarding sword is met a little earlier than before in 35 of 125 places tried, slightly nearer to the blade. A stop from the right is still drawn for under half of the cover, for shaft and bare sword alike.
+It reaches the swordsman without a shield too: from the right, his guarding sword is met a little earlier than before in 35 of 125 places tried, slightly nearer to the blade. That a weapon held still meets a slash from the right in under half of the places it covers led to D-2SOAG5C5F64A75TA.
