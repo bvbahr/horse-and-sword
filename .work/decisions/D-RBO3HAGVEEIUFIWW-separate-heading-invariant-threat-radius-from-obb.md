@@ -7,7 +7,7 @@ refs:
   - core/battle/geometry.pmr#OccupiedBox
   - core/battle/geometry.pmr#threat_distance
   - core/battle/geometry.pmr#frontage_clearance
-  - core/battle/company.pmr#step
+  - core/battle/drill.pmr#step
   - core/battle/ai.pmr#decide_side
 ---
 
