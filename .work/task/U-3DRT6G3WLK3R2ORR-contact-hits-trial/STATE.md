@@ -43,7 +43,7 @@ Start with a spike: move the pose timeline into core, test swept segment against
 
 
 ## Next
-A worker builds and measures it (brief: gpc21:/scratch/agent1/horse-and-sword/scratch/drive/brief-contact-hits-trial.md). Then another reviews its recommendations, and the owner gets a dert sheet.
+The author mends what the review found (sides swapped in the tables, the recommended rule's cost, a shield the blade is already past). Then the reviewer looks at the final sheet, drive-calls/2026-12-26b-contact/contact.ask.json, and it goes to the owner.
 
 ## Evidence
 <!-- Proof against success_criteria: test runs, commits, measurements. -->
@@ -55,3 +55,6 @@ A worker builds and measures it (brief: gpc21:/scratch/agent1/horse-and-sword/sc
      - [ ] backlog: …    → record backlog
      - [ ] process: …    → retrospective (change the process, or drop it)
 -->
+- [ ] learning: following a strike tick by tick costs half of what checking it whole at the landing does
+- [ ] learning: riders join the co-op battle only after tick 3000, so a shorter run shows no horse
+- [ ] decision, if the owner says yes: poses and bodies become rules and belong in the content digest
