@@ -26,8 +26,9 @@ anyway".
 
 Some Windows 11 computers have Smart App Control on. It blocks the game, offers no "Run anyway" and makes no exception
 for one program. Such a computer can neither play nor host unless Smart App Control is turned off (Windows Security,
-App & browser control), which takes that protection away from every program you run, not only this one. If you do not
-want that, play on another computer.
+App & browser control). That takes its protection away from every program you run, not only this one, and on some
+computers it cannot be turned on again without installing Windows anew. If you do not want that, play on another
+computer.
 
 Hosting and joining a battle are done in PowerShell, not in Command Prompt. To open it in the game's folder: on
 Windows 11, right-click an empty spot in the folder and choose "Open in Terminal"; on Windows 10, hold Shift,
