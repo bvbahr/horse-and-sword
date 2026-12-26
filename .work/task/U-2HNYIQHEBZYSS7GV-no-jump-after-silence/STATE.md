@@ -37,10 +37,11 @@ A rider who keeps the key held from before the host falls silent until it is bac
 
 
 ## Next
-A worker finds the cause and mends it on the branch no-jump-after-silence (brief gpc21:/scratch/agent1/horse-and-sword/scratch/drive/brief-no-jump-after-silence.md); then an independent review.
+In review (brief gpc21:/scratch/agent1/horse-and-sword/scratch/drive/brief-no-jump-after-silence-review.md); merged when nothing at medium or above is left. It meets a-spear-stops-a-horse in core/net/predict.pmr.
 
 ## Evidence
 <!-- Proof against success_criteria: test runs, commits, measurements. -->
+- 03c1666, by its author (raw output and tools gpc21:/scratch/agent1/horse-and-sword/scratch/no-jump-after-silence/): the held key at 8 s, five runs each of a stopped host and a link cut one way or both, mounted and on foot, moves the avatar by 0.00 m (main: rider 4.01 m stopped, 14.06 m unheard; foot 7.45 m unheard); 164 runs of all ways 0.12 m at the most; 26 on the commit itself 0.00 m. net:hash unchanged; bench:net p99 and worst misses unchanged, one median 0.022 to 0.023 m; 18 losses of 0.1 to 0.2 s never have the avatar stand. check, check:traps, smoke, save:resume pass.
 
 ## Harvest
 <!-- Candidates found along the way. Finalize promotes or drops every unchecked item:
@@ -49,3 +50,4 @@ A worker finds the cause and mends it on the branch no-jump-after-silence (brief
      - [ ] backlog: …    → record backlog
      - [ ] process: …    → retrospective (change the process, or drop it)
 -->
+- [ ] decision: after a stall the avatars go where their players' own screens showed them, while the battle goes on from where it stood (against D-VEGHZUKPX6ACK7Q5)

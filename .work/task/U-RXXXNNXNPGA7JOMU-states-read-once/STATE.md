@@ -37,10 +37,11 @@ Reading what each soldier does for a frame costs 2.5 to 3.0 ms in the crush on d
 
 
 ## Next
-A worker measures and builds it on the branch states-read-once (brief gpc21:/scratch/agent1/horse-and-sword/scratch/drive/brief-states-read-once.md); then an independent review.
+In review (brief gpc21:/scratch/agent1/horse-and-sword/scratch/drive/brief-states-read-once-review.md); merged when nothing at medium or above is left. steps-back-at-a-halt and own-blow-told meet it in client/served.pmr.
 
 ## Evidence
 <!-- Proof against success_criteria: test runs, commits, measurements. -->
+- 2aed0d0, by its author (raw output and tools gpc21:/scratch/agent1/horse-and-sword/scratch/states-read-once/): place at 5,000 soldiers, old and new in turn inside one process, 600 frames a run at load 23 to 41: 221, 231, 197 us saved in the crush and 208, 247, 219 us in a walked clash, of 2.6 to 2.9 ms; one redundant read added costs 215 to 274 us. The 0.7 to 1.2 ms first guessed is disproved. Views the same bit for bit on 3,240 frames (crush, walked clash, co-op with 4 % loss and changes of seat). check, smoke, save:resume, net:hash 0x62f4b749f8746e51 pass.
 
 ## Harvest
 <!-- Candidates found along the way. Finalize promotes or drops every unchecked item:
@@ -49,3 +50,4 @@ A worker measures and builds it on the branch states-read-once (brief gpc21:/scr
      - [ ] backlog: …    → record backlog
      - [ ] process: …    → retrospective (change the process, or drop it)
 -->
+- [ ] learning: a soldier's state handed on by value costs as much as reading it from the history again; by pointer it costs nothing
