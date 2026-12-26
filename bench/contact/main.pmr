@@ -1,0 +1,353 @@
+// What the drawn weapons of a battle touch, beside what the rules say of the same blows: one line for each blow that lands,
+// for a table to be made of. The battle is that of its content: with a contact.json that only tells, it goes as it does
+// without, and with one that decides, as it goes when what is touched counts.
+//
+//     bench-contact --content <folder> --scenario crush --ticks 600
+import "std/flag"
+import "std/os"
+import "std/vecmath"
+import "../../core/battle/ai"
+import "../../core/battle/contact"
+import "../../core/battle/content"
+import "../../core/battle/forms"
+import "../../core/battle/melee"
+import "../../core/battle/outcome"
+import "../../core/battle/runner"
+import "../../core/battle/sim"
+import "../../core/battle/strikes"
+import "../../core/battle/world"
+import "../../core/net/session"
+import "../../core/net/snapshot"
+
+// How many ticks back the poses are kept that a player may have seen.
+let SEEN_MOST = 8
+
+// How far a target that was missed is moved to find what it was missed by.
+let SHIFT_M     = 0.05
+let SHIFTS_MOST = 30
+
+// position_steps_per_m in content/net/net.json.
+let WIRE_STEPS: f32 = 32.0
+
+// What a blow touched and how the one touched stood then.
+struct Met {
+    touch:  contact::Touch,
+    tick:   int,
+    raised: int,   // the guard held, -1 for none
+    shield: bool,
+    side:   f32,   // degrees from the front of the one touched to where the striker stands, to its shield side below 0
+    apart:  f32,
+    square: f32,   // the cosine between the way the weapon goes there and straight into what it touches
+    speed:  f32,   // of the weapon there, m a tick
+}
+
+let NOT_MET = Met(touch = contact::UNTOUCHED, tick = 0, raised = -1, shield = false, side = 0.0, apart = 0.0, square = 0.0, speed = 0.0)
+
+fn guard_of(w: *world::World, agent: int) -> int {
+    return if w.drop_guard[agent] then -1 else w.guard[agent]
+}
+
+// Where `striker` stands seen from `struck`: 0 before it, 90 to its weapon side, -90 to its shield side, 180 behind.
+fn side_of(striker: *contact::Stand, struck: *contact::Stand) -> f32 {
+    let dx     = striker.x - struck.x
+    let dy     = striker.y - struck.y
+    let ahead  = (dx * struck.face_x) + (dy * struck.face_y)
+    let beside = (dx * struck.face_y) - (dy * struck.face_x)
+    return f32(atan2(beside, ahead) * 57.29578)
+}
+
+// The way the weapon goes where it touches, against the face of the solid it is nearest there.
+fn met_how(table: *forms::Forms, striker: *contact::Stand, struck: *contact::Stand, slot: int, tick: int, touch: *contact::Touch) -> vecmath::Vec2 {
+    let form = &table.forms[striker.form]
+    let seen = contact::seen_by(striker, struck)
+    let span = contact::span_at(table, form, slot, tick, int(touch.piece))
+    let step = clamp(int(round(touch.when * f32(span.steps))), 1, span.steps)
+    let one  = contact::edge_at(table, span, step - 1, span.steps)
+    let two  = contact::edge_at(table, span, step, span.steps)
+    let long = max(vecmath::distance(two.butt, two.tip), 0.001)
+    let part = clamp(touch.along / long, 0.0, 1.0)
+    let from = one.butt + ((one.tip - one.butt) * part)
+    let onto = two.butt + ((two.tip - two.butt) * part)
+    let gone = ((onto - from) * f32(span.steps)) - vecmath::Vec3(seen.went_x, 0.0, seen.went_z)
+    let fast = vecmath::length(gone)
+    if touch.part == forms::Part.Weapon or fast < 0.0001 {
+        return vecmath::Vec2(0.0, fast)
+    }
+    let solid  = contact::solid_seen(contact::solid_at(table, &table.forms[struck.form], struck.pose, int(touch.index)), &seen)
+    let way    = forms::into(&solid.frame, gone * (1.0 / fast))
+    let spot   = forms::into(&solid.frame, onto - solid.frame.pos)
+    let out_x  = abs(spot.x) / solid.half.x
+    let out_y  = abs(spot.y) / solid.half.y
+    let out_z  = abs(spot.z) / solid.half.z
+    let square = if solid.disc or (out_z >= out_x and out_z >= out_y) {
+        abs(way.z)
+    } else if out_x >= out_y {
+        abs(way.x)
+    } else {
+        abs(way.y)
+    }
+    return vecmath::Vec2(square, fast)
+}
+
+// What the whole strike of the blow in `slot` touches first of all who stand near, as they stand in `stands`, enemies of
+// `agent` or none of them.
+fn swept(w: *world::World, stands: []contact::Stand, agent: int, striker: *contact::Stand, slot: int, way: forms::Way, as_told: bool) -> contact::Touch {
+    let table = &w.forms
+    let mut best = contact::UNTOUCHED
+    for other in 0..w.count {
+        let near = &stands[other]
+        if w.side[other] == w.side[agent] or w.health[other] <= 0.0 or abs(near.x - striker.x) > 6.0 or abs(near.y - striker.y) > 6.0 {
+            continue
+        }
+        let stand = if as_told then told(*near) else *near
+        contact::touch(table, way, slot, 0, striker, &stand, other, clash = true, best = &mut best)
+    }
+    return best
+}
+
+// As the wire tells of a soldier: places in steps, and facings in 32 of a turn.
+fn told(stand: contact::Stand) -> contact::Stand {
+    let code = snapshot::quantize_face(melee::face_of(stand.face_x, stand.face_y))
+    let mut out = stand
+    set out.x      = round(stand.x * WIRE_STEPS) / WIRE_STEPS
+    set out.y      = round(stand.y * WIRE_STEPS) / WIRE_STEPS
+    set out.face_x = melee::face_x(code)
+    set out.face_y = melee::face_y(code)
+    return out
+}
+
+// By how much, and to which way of the striker, the one missed would have to stand elsewhere to be touched: 1 nearer, 2
+// further, 3 to a side, 0 for none within what is tried.
+fn missed_by(table: *forms::Forms, striker: *contact::Stand, struck: *contact::Stand, slot: int) -> vecmath::Vec2 {
+    let dx   = struck.x - striker.x
+    let dy   = struck.y - striker.y
+    let long = max(sqrt((dx * dx) + (dy * dy)), 0.001)
+    for nth in 1..=SHIFTS_MOST {
+        let by = f32(nth) * SHIFT_M
+        for way in 0..4 {
+            let ahead  = if way == 0 then -by else if way == 1 then by else 0.0
+            let beside = if way == 2 then -by else if way == 3 then by else 0.0
+            let mut moved = *struck
+            set moved.x += ((dx * ahead) + (dy * beside)) / long
+            set moved.y += ((dy * ahead) - (dx * beside)) / long
+            let mut best = contact::UNTOUCHED
+            contact::touch(table, forms::Way.Sweep, slot, 0, striker, &moved, 0, clash = true, best = &mut best)
+            if best.who >= 0 {
+                return vecmath::Vec2(f32(min(way, 2) + 1), by)
+            }
+        }
+    }
+    return vecmath::Vec2(0.0, 0.0)
+}
+
+fn part_name(touch: *contact::Touch) -> Str {
+    if touch.who < 0 {
+        return "none"
+    }
+    return if touch.part as forms::Part.{
+        Shield => "shield"
+        Weapon => "weapon"
+        Head   => "head"
+        Trunk  => "trunk"
+        Arm    => "arm"
+        Leg    => "leg"
+        Horse  => "horse"
+    }
+}
+
+struct Watch {
+    met:     Array[Met],              // of the blow each strikes, what it touched of its enemies
+    friend:  Array[Met],              // and of its comrades
+    stands:  Array[contact::Stand],   // by tick and agent
+    tests:   int,                     // blows followed for a tick
+    ticks:   int,
+    busiest: int,
+}
+
+fn stands_at(watch: *Watch, w: *world::World, tick: int) -> []contact::Stand {
+    let first = (tick % SEEN_MOST) * w.count
+    return watch.stands.slice(first, first + w.count)
+}
+
+fn met_now(w: *world::World, agent: int, striker: *contact::Stand, slot: int, touch: contact::Touch, way: forms::Way) -> Met {
+    let struck = strikes::stand_of(w, touch.who)
+    let tick   = w.forms.timing.strike - 1 - w.wind[agent]
+    let how    = if way == forms::Way.Steps {
+        met_how(&w.forms, striker, &struck, slot, tick, &touch)
+    } else {
+        vecmath::Vec2(0.0, 0.0)
+    }
+    return Met(
+        touch  = touch,
+        tick   = w.tick,
+        raised = guard_of(w, touch.who),
+        shield = world::entry_has_shield(w, int(w.kind[touch.who])),
+        side   = side_of(striker, &struck),
+        apart  = vecmath::length(vecmath::Vec2(struck.x - striker.x, struck.y - striker.y)),
+        square = how.x,
+        speed  = how.y,
+    )
+}
+
+fn observe(watch: *mut Watch, w: *world::World) {
+    let table = &w.forms
+    let first = (w.tick % SEEN_MOST) * w.count
+    for agent in 0..w.count {
+        if w.health[agent] > 0.0 {
+            set watch.stands[first + agent] = strikes::stand_of(w, agent)
+        }
+    }
+    let mut tests = 0
+    for agent in 0..w.count {
+        if w.health[agent] <= 0.0 {
+            continue
+        }
+        if w.swing_started[agent] or w.swing_from_cock[agent] {
+            set watch.met[agent]    = NOT_MET
+            set watch.friend[agent] = NOT_MET
+        }
+        let wind  = w.wind[agent]
+        let kind  = strikes::kind_of(w, agent)
+        let ended = w.swing_ended[agent]
+        if kind < 0 or not (ended or (wind > 0 and wind < table.timing.strike)) {
+            continue
+        }
+        let striker = watch.stands[first + agent]
+        let slot    = table.stances[table.forms[striker.form].rig].slots[kind]
+        if slot < 0 {
+            continue
+        }
+        if watch.met[agent].touch.who < 0 {
+            set tests += 1
+            // worked out again here, so that a build in which another way decides is told of alike
+            let touch = strikes::first_touch(w, agent, &striker, kind, wind, forms::Way.Steps, friends = false)
+            if touch.who >= 0 {
+                set watch.met[agent] = met_now(w, agent, &striker, slot, touch, forms::Way.Steps)
+            }
+            if watch.friend[agent].touch.who < 0 {
+                let own_side = strikes::first_touch(w, agent, &striker, kind, wind, forms::Way.Steps, friends = true)
+                if own_side.who >= 0 and (touch.who < 0 or own_side.when < touch.when) {
+                    set watch.friend[agent] = met_now(w, agent, &striker, slot, own_side, forms::Way.Steps)
+                }
+            }
+        }
+        if ended {
+            landed(watch, w, agent, &striker, slot, kind)
+        }
+    }
+    set watch.tests += tests
+    set watch.ticks += 1
+    set watch.busiest = max(watch.busiest, tests)
+}
+
+fn landed(watch: *Watch, w: *world::World, agent: int, striker: *contact::Stand, slot: int, kind: int) {
+    let table  = &w.forms
+    let now    = stands_at(watch, w, w.tick)
+    let met    = &watch.met[agent]
+    let friend = &watch.friend[agent]
+    let whole  = swept(w, now, agent, striker, slot, forms::Way.Sweep, as_told = false)
+    let still  = swept(w, now, agent, striker, slot, forms::Way.Landing, as_told = false)
+    let coarse = swept(w, now, agent, striker, slot, forms::Way.Sweep, as_told = true)
+    // what today's rules make of it
+    let victim = w.blow[agent]
+    let stops  = victim >= 0 and melee::stops(&w.melee, world::weapon_of(w, agent), sim::covering(w, agent, victim, guard_of(w, victim)), w.swing[agent])
+    let today  = if victim < 0 then "none" else if stops then "stopped" else "hit"
+    // the one it is struck at, or whom it falls on
+    let aimed  = if victim >= 0 then victim else w.target[agent]
+    let stood  = aimed >= 0 and w.health[aimed] > 0.0
+    let missed = if met.touch.who < 0 and stood {
+        missed_by(table, striker, &now[aimed], slot)
+    } else {
+        vecmath::Vec2(-1.0, 0.0)
+    }
+    let aim_side  = if stood then side_of(striker, &now[aimed]) else 0.0
+    let aim_apart = if stood {
+        vecmath::length(vecmath::Vec2(now[aimed].x - striker.x, now[aimed].y - striker.y))
+    } else {
+        -1.0
+    }
+    let aim_raised = if stood then guard_of(w, aimed) else -1
+    let aim_shield = stood and world::entry_has_shield(w, int(w.kind[aimed]))
+    // the same strike against the others as a player some ticks late saw them, and as the wire would tell them now
+    let late = {
+        let mut seen = [3]contact::Touch(fill = contact::UNTOUCHED)
+        for index, back in [2, 4, 6] {
+            if w.tick >= back {
+                set seen[index] = swept(w, stands_at(watch, w, w.tick - back), agent, striker, slot, forms::Way.Sweep, as_told = false)
+            }
+        }
+        seen
+    }
+    print("blow,${w.tick},${agent},${w.melee.weapons[world::weapon_of(w, agent)].id},${w.melee.kinds[kind]},${today},${victim}")
+    print(",${part_name(&met.touch)},${met.touch.who},${w.tick - met.tick},${met.touch.when},${met.touch.along},${int(met.touch.piece)},${met.raised},${int(met.shield)},${met.side},${met.apart},${met.square},${met.speed}")
+    print(",${part_name(&friend.touch)},${part_name(&whole)},${part_name(&still)},${still.who}")
+    print(",${int(missed.x)},${missed.y},${aim_side},${aim_apart},${aim_raised},${int(aim_shield)}")
+    print(",${part_name(&late[0])},${part_name(&late[1])},${part_name(&late[2])},${part_name(&coarse)}")
+    println(",${int(w.units[int(w.kind[agent])].mounted)}")
+    // what each blow the weapon offers would touch from here
+    let offers = &w.melee.weapons[world::weapon_of(w, agent)].offers
+    for offered in offers {
+        if offered < 0 or not stood {
+            continue
+        }
+        let other = table.stances[table.forms[striker.form].rig].slots[offered]
+        if other < 0 {
+            continue
+        }
+        let mut best = contact::UNTOUCHED
+        contact::touch(table, forms::Way.Sweep, other, 0, striker, &now[aimed], aimed, clash = true, best = &mut best)
+        println("offer,${w.melee.weapons[world::weapon_of(w, agent)].id},${w.melee.kinds[offered]},${part_name(&best)},${aim_side},${aim_apart},${aim_raised},${int(aim_shield)}")
+    }
+}
+
+struct Options {
+    content:  Str,
+    scenario: Str,
+    ticks:    int,
+}
+
+fn Options.read(allocator: *mut mem::Allocator) -> Options {
+    let mut flags = flag::FlagSet(mut allocator, "bench-contact")
+    let dir      = mut flags.add_str(mut allocator, "content", "content/battle", "the folder of battle content, with a contact.json")
+    let scenario = mut flags.add_str(mut allocator, "scenario", "crush", "the scenario to run")
+    let ticks    = mut flags.add_int(mut allocator, "ticks", 600, "the most ticks to run")
+    mut flags.parse_or_exit(mut allocator, os::args())
+    return Options(content = dir.get(flags), scenario = scenario.get(flags), ticks = ticks.get(flags))
+}
+
+#alloc fn main() {
+    let mut arena     = #alloc mem::Arena.create(1024 * mem::MB, name = "contact")
+    let mut allocator = mut arena.allocator()
+    let options = Options.read(&mut allocator)
+    let battle  = content::Content.load(&mut allocator, options.content, options.scenario) orelse err {
+        panic("battle load failed: ${err}")
+    }
+    let mut world = world::World.spawn(&mut allocator, &battle)
+    let shared = runner::Shared()
+    let own runner    = #alloc runner::Runner.start(&mut allocator, 0, &mut world, &shared)
+    let mut commander = ai::Commander.make(&mut allocator, &battle, &world)
+    let mut watch     = Watch(
+        met     = Array[Met].with_len(&mut allocator, world.count),
+        friend  = Array[Met].with_len(&mut allocator, world.count),
+        stands  = Array[contact::Stand].with_len(&mut allocator, world.count * SEEN_MOST),
+        tests   = 0,
+        ticks   = 0,
+        busiest = 0,
+    )
+    let start = session::standing(&world)
+    for _ in 0..options.ticks {
+        session::command(&mut commander, &mut world)
+        mut runner.tick({ phase =>
+            if phase == runner::Phase.Strike {
+                observe(&mut watch, &world)
+            }
+        })
+        if let ended = outcome::judge(&battle.outcome, session::standing(&world), start, world.tick, battle.tuning.tick_hz) {
+            println("ended,${ended.tick},${ended.winner}")
+            break
+        }
+    }
+    runner::stop(own runner)
+    println("followed,${watch.tests},${watch.ticks},${watch.busiest}")
+    println("alive,${world::alive(&world)},${world.count},${world.tick}")
+}
