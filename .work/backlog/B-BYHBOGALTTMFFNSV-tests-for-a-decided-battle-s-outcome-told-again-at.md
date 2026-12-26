@@ -13,3 +13,4 @@ Two breaks made on purpose in the review of the fall prompt failed no test: a pl
 
 ## Notes
 - Goes well with B-RMOEWMKPQVWWENRO.
+- uplink's excuse_tick is untested too: broken, a runner's avatar would stand through the ticks a host makes up after a hold-up, and be set back each time (review of U-7RSEOZ3QHHILUSDS).

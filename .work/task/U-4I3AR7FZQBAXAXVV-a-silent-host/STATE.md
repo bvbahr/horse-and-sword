@@ -9,6 +9,8 @@ success_criteria:
   - A player whose host is silent reads so on the screen, and why the client ended when it does
   - The own avatar is thrown back no further than a man walks in half a second after a host that stood still for 4 s is heard again, or it is written down why not
   - The owner has seen what the screen says of a silent host and is content
+awaiting: owner
+awaiting_since: 2026-12-26
 ---
 
 # task/a-silent-host
@@ -43,6 +45,8 @@ From the reviews of U-GNLDTZE3QVLD75D2 (2026-12-24).
 
 
 ## Next
+Hold: The owner reads the line about a silent host on the next sheet
+
 Merged. The line and its words go on the owner's next sheet, with the sign of the selected company (U-FBJZPJOUGJMMULBR); pictures and clip in gpc21:/scratch/agent1/horse-and-sword/scratch/silent-host/pictures.
 
 ## Evidence
