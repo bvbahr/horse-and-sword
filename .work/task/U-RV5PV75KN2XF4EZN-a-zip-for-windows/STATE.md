@@ -17,7 +17,7 @@ The owner's friends play on Windows. One of them should unpack a zip and play, w
 
 ## Scope
 In: `mise run pack` on Windows; the player text for Windows; a check in the Windows workflow that plays from the unpacked zip.
-Out: the workflow that releases from a tag and how a release goes out (B-JC2NYBOWIDDRQ5PO, the owner's call); signing; what a failed start says (B-GM4VY3ALD3TVIRNT).
+Out: the workflow that releases from a tag and how a release goes out (B-JC2NYBOWIDDRQ5PO, the owner's call); signing; what a failed start says (U-5PVN43U2HC7HESMF).
 
 ## Context & constraints
 - GitHub's runner is the only Windows we have, and it has the compiler and its runtime, which a player's machine lacks. What the programs need is therefore read from the programs.
