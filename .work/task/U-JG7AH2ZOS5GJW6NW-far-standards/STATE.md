@@ -47,6 +47,7 @@ Goes to main together with U-ZQOZBEGQFTJID5JH, by its branch: checks and one fra
 - 2026-12-25, the lead's look at the pictures: at twice the size a purple or dark cloth over a red company is still easily overlooked at the whole far picture, and a flag at 80 m looks twice as large as one at 70 m.
 - 2026-12-25, an independent review of 6d221a8: nothing that blocks; the cloth stands clear of heads and spears, the pole holds it, the culling box and the shadow follow. A body that crosses 75 m back and forth jumps each time, as the harvest says.
 - The owner on drive-calls/2026-12-25a-standards (2026-12-26): twice the size beyond 75 m, with the jump, as built.
+- 2026-12-26, merged into selected-standard as 73dc574; the cloth of the rabble's and the levies' bearers, whose places had changed on main, has the doubled size too. Checks as noted in U-ZQOZBEGQFTJID5JH.
 
 ## Harvest
 <!-- Candidates found along the way. Finalize promotes or drops every unchecked item:

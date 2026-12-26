@@ -17,3 +17,4 @@ A rider runs on through a spear that has struck him. The owner on drive-calls/20
 
 ## Notes
 Goes with the riders' step of s-weapon-lengths (U-YSXROH2DZUKYP4PQ, step 5), which makes them ride out of a fight: a stopped rider stands among spears and has to get away from a stand. A blow that a shield stops does not count as a hit, unless the owner says otherwise. How a horse shows it (rearing, or down on its haunches) is a look for the owner. Later the speed the two meet at can also say how deep the spear goes.
+- Open, for the owner's next dert sheet (with the clips of the slashes): does a thrust that the rider's shield stops halt the horse too, or only one that hits? Built as only a hit until they answer.

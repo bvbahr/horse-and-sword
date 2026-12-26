@@ -49,6 +49,7 @@ Main and far-standards brought into this branch, the conflicts solved, the check
 - 2026-12-25, the designer's own figures on the merged tree: mise run check, net:hash, save:resume and smoke pass; with nobody selected the picture is the same as main's in every pixel. The 2 % bound on the frame is not shown (1.001 of main, 95 % between 0.946 and 1.042): the gate on rob1.lan settles it.
 - 2026-12-25, an independent review of 2a1e363: nothing at high, nothing that keeps it out of the game; the sign is never on the wrong standard nor left behind. Its three medium findings are what the player loses with the bars (no sign in first person inside the ranks, none on the men themselves) and the repeated jump of the larger cloth; the sheet says all three.
 - The owner on drive-calls/2026-12-25a-standards (2026-12-26): the pale gold edge round the cloth, violet with a cross for a refused order, the gold kept. All three are as built, so the look is accepted.
+- 2026-12-26, 73dc574 on selected-standard: main (9cc43cb) and far-standards merged in. mise run check and smoke pass; net:hash is main's (0x62f4b749f8746e51 at tick 3600, 1 and 4 threads alike); save:resume 300 of 300 ticks. Pictures of the joined build show the gold edge near and far and the violet cross on a refused order. The frame comparison with main on rob1.lan is under way.
 
 ## Harvest
 <!-- Candidates found along the way. Finalize promotes or drops every unchecked item:
