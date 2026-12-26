@@ -27,7 +27,7 @@ Get-ChildItem $folder -Recurse -File | ForEach-Object { "{0,9}  {1}" -f $_.Lengt
 # the runner's checkout is as committed, so the player text has to name that commit and nothing more
 $source = Select-String -Path (Join-Path $folder "README.txt") -Pattern "source of these programs is commit (.*) of" -CaseSensitive
 if (-not $source -or $source.Matches[0].Groups[1].Value -match "local changes") {
-    throw "the player text names no clean commit: $($source.Line)`n$(git status --porcelain | Out-String)"
+    throw "the player text names no clean commit: $($source.Line)`n$(git diff | Out-String)"
 }
 Copy-Item (Join-Path $Mesa "*.dll") $folder
 
