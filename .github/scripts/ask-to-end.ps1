@@ -13,6 +13,10 @@ Add-Type -Namespace Ask -Name Win -MemberDefinition @'
 [DllImport("kernel32.dll", SetLastError = true)] public static extern bool FreeConsole();
 [DllImport("kernel32.dll", SetLastError = true)] public static extern bool AttachConsole(uint id);
 [DllImport("kernel32.dll", SetLastError = true)] public static extern bool GenerateConsoleCtrlEvent(uint what, uint group);
+public delegate bool Heard(uint what);
+[DllImport("kernel32.dll", SetLastError = true)] static extern bool SetConsoleCtrlHandler(Heard heard, bool add);
+static readonly Heard ignore = what => true;
+public static bool IgnoreCtrlEvents() { return SetConsoleCtrlHandler(ignore, true); }
 [DllImport("kernel32.dll")] public static extern IntPtr GetConsoleWindow();
 [DllImport("user32.dll", SetLastError = true)] public static extern bool PostMessage(IntPtr window, uint message, IntPtr w, IntPtr l);
 [DllImport("user32.dll", SetLastError = true, CharSet = CharSet.Unicode)] public static extern IntPtr FindWindow(string kind, string title);
@@ -48,7 +52,8 @@ if ($Way -eq "Session") {
 [void] [Ask.Win]::FreeConsole()
 Stop-OnFailure ([Ask.Win]::AttachConsole($Id)) "reaching the program's console"
 if ($Way -eq "Break") {
-    # everyone on that console is told, this script too, which has said when by then
+    # everyone on that console is told, this script too
+    Stop-OnFailure ([Ask.Win]::IgnoreCtrlEvents()) "going on after Ctrl+Break"
     Get-Now
     Stop-OnFailure ([Ask.Win]::GenerateConsoleCtrlEvent($ctrlBreak, 0)) "Ctrl+Break"
     exit 0

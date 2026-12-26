@@ -22,8 +22,9 @@ $run = Join-Path ([IO.Path]::GetTempPath()) "server-ends"
 if (Test-Path $run) { Remove-Item $run -Recurse }
 [void] (New-Item $run -ItemType Directory)
 
+# What the log holds, which is no text at all, and not an empty one, while its program has said nothing.
 function Get-Log([string] $log) {
-    if (Test-Path $log) { Get-Content $log -Raw } else { "" }
+    if (Test-Path $log) { [string] (Get-Content $log -Raw) } else { "" }
 }
 
 # Waits until the log matches, and gives the match's first group.
@@ -49,24 +50,24 @@ function Test-End([string] $way) {
     $save = Join-Path $run "$way.save"
     $log = Join-Path $run "$way-server.log"
     $clientLog = Join-Path $run "$way-client.log"
-    $server = Start-Logged $Server @("--port", "0", "--save", $save) $log
+    $serving = Start-Logged $Server @("--port", "0", "--save", $save) $log
     $port = Wait-ForLog $log 'server up: .* on [0-9.]+:(\d+),'
-    $client = Start-Logged $Client @("--scenario", "render_gate", "--join", "127.0.0.1:$port", "--key-file", (Join-Path $run "$way.key"), "--frames", "100000", "--width", "320", "--height", "180") $clientLog
+    $playing = Start-Logged $Client @("--scenario", "render_gate", "--join", "127.0.0.1:$port", "--key-file", (Join-Path $run "$way.key"), "--frames", "100000", "--width", "320", "--height", "180") $clientLog
     try {
         [void] (Wait-ForLog $clientLog '(first snapshot)')
         Start-Sleep -Seconds $playedS
 
-        $said = pwsh -NoProfile -File (Join-Path $PSScriptRoot "ask-to-end.ps1") -Id $server.Id -Way $way 2>&1 | Out-String
+        $said = pwsh -NoProfile -File (Join-Path $PSScriptRoot "ask-to-end.ps1") -Id $serving.Id -Way $way 2>&1 | Out-String
         $asked = [regex]::Match($said, '\d{4}-\d\d-\d\dT[0-9:.]+Z')
-        if (-not $asked.Success) { throw "the server was not asked to end: $said" }
-        if (-not $server.WaitForExit($deadlineS * 1000)) { throw "the server went on:`n$(Get-Log $log)" }
+        if ($LASTEXITCODE -ne 0 -or -not $asked.Success) { throw "the server was not asked to end: $said" }
+        if (-not $serving.WaitForExit($deadlineS * 1000)) { throw "the server went on:`n$(Get-Log $log)" }
     } finally {
-        if (-not $client.HasExited) { $client.Kill() }
-        if (-not $server.HasExited) { $server.Kill() }
+        if (-not $playing.HasExited) { $playing.Kill() }
+        if (-not $serving.HasExited) { $serving.Kill() }
     }
-    $tookMs = ($server.ExitTime.ToUniversalTime() - [DateTime]::Parse($asked.Value, $null, "RoundtripKind")).TotalMilliseconds
+    $tookMs = ($serving.ExitTime.ToUniversalTime() - [DateTime]::Parse($asked.Value, $null, "RoundtripKind")).TotalMilliseconds
     $told = Get-Log $log
-    if ($server.ExitCode -ne 0) { throw "the server ended with $($server.ExitCode), $tookMs ms after it was asked:`n$told" }
+    if ($serving.ExitCode -ne 0) { throw "the server ended with $($serving.ExitCode), $tookMs ms after it was asked:`n$told" }
     if ($tookMs -ge $allowedMs) { throw "the server took $tookMs ms to end, of $allowedMs`n$told" }
     $saved = [regex]::Match($told, 'saved tick (\d+) to .*, (\d+ bytes on the disk after [0-9.]+ ms)')
     if (-not $saved.Success -or [int] $saved.Groups[1].Value -eq 0) { throw "the server did not save the battle played:`n$told" }
