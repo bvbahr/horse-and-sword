@@ -69,18 +69,24 @@ function Wait-Played([string] $run, $process) {
 Wait-Played "alone" (Start-Logged "alone" "$folder\horse-and-sword.exe" @("--frames", "120") $elsewhere)
 
 $address = (Get-NetIPConfiguration | Where-Object IPv4DefaultGateway | Select-Object -First 1).IPv4Address.IPAddress
-$hosting = "./horse-and-sword-server --hosting coop --address $address --join-command `"./horse-and-sword --join`" --seconds $deadlineS"
-$serving = Start-Typed "server" $hosting
-try {
+# Waits until the server has said what matches, and gives the match's first group.
+function Wait-Told([string] $pattern) {
     $waited = [Diagnostics.Stopwatch]::StartNew()
     do {
-        if ($serving.HasExited -or $waited.Elapsed.TotalSeconds -gt $deadlineS) { throw "no line to join by:`n$(Get-Log "$logs\server.err")" }
+        if ($serving.HasExited -or $waited.Elapsed.TotalSeconds -gt $deadlineS) { throw "no '$pattern':`n$(Get-Log "$logs\server.err")" }
         Start-Sleep -Milliseconds 200
-        $told = [regex]::Match((Get-Log "$logs\server.err"), "to join from another machine, type: ([^\r\n]+)")
+        $told = [regex]::Match((Get-Log "$logs\server.err"), $pattern)
     } until ($told.Success)
-    $line = $told.Groups[1].Value
+    return $told.Groups[1].Value
+}
+
+$hosting = "./horse-and-sword-server --hosting coop --address $address --join-command `"./horse-and-sword --join`" --save battle.save"
+$serving = Start-Typed "server" "$hosting --seconds $deadlineS"
+try {
+    $line = Wait-Told "to join from another machine, type: ([^\r\n]+)"
 
     Wait-Played "joined" (Start-Typed "joined" "$line --frames 300")
+    [void] (Wait-Told "host: (saved tick)")
 
     # what the player text turns a player away from, shown to be so
     $cmd = Start-Logged "cmd" "$env:SystemRoot\System32\cmd.exe" @("/d", "/c", "$line --frames 5") $folder
@@ -90,4 +96,12 @@ try {
     Write-Host "--- server"
     Write-Host (Get-Log "$logs\server.err")
     if (-not $serving.HasExited) { $serving.Kill($true) }
+    # the next server listens on the same port
+    [void] $serving.WaitForExit($deadlineS * 1000)
 }
+
+# the battle goes on from what the server saved
+$resumed = Start-Typed "resumed" "$hosting --seconds 1 --resume battle.save"
+if (-not $resumed.WaitForExit($deadlineS * 1000)) { $resumed.Kill($true); throw "the resumed server went on" }
+Write-Host (Get-Log "$logs\resumed.err")
+if ($resumed.ExitCode -ne 0 -or (Get-Log "$logs\resumed.err") -notmatch "host: resumed from") { throw "the battle did not go on from its save" }

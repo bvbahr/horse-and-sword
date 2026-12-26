@@ -24,6 +24,11 @@ holds what it has to say; closing that one ends the game too.
 Windows does not know who made this program, and may say "Windows protected your PC". Press "More info", then "Run
 anyway".
 
+Some Windows 11 computers have Smart App Control on. It blocks the game, offers no "Run anyway" and makes no exception
+for one program. Such a computer can neither play nor host unless Smart App Control is turned off (Windows Security,
+App & browser control), which takes that protection away from every program you run, not only this one. If you do not
+want that, play on another computer.
+
 Hosting and joining a battle are done in PowerShell, not in Command Prompt. To open it in the game's folder: on
 Windows 11, right-click an empty spot in the folder and choose "Open in Terminal"; on Windows 10, hold Shift,
 right-click an empty spot and choose "Open PowerShell window here".
@@ -37,7 +42,7 @@ with the address and port your friend gives you. You both need the same release.
 
 Host a battle
 -------------
-    ./horse-and-sword-server --hosting coop --address YOUR-ADDRESS --join-command "./horse-and-sword --join"
+    ./horse-and-sword-server --hosting coop --address YOUR-ADDRESS --join-command "./horse-and-sword --join" --save battle.save
 
 @@linux
 YOUR-ADDRESS is this machine's own address on your network, such as 192.168.1.5: run `hostname -I` and take the first
@@ -46,8 +51,10 @@ one it prints.
 YOUR-ADDRESS is this machine's own address on your network, such as 192.168.1.5: run `ipconfig` and take the "IPv4
 Address" under your Wi-Fi or Ethernet adapter.
 
-The first time, Windows Firewall asks whether the server may be reached. Tick "Private networks" and press "Allow
-access", or your friends cannot get in. If Windows calls your network public, set it to private first (Settings,
+The first time, Windows Firewall may ask whether the server may be reached: allow it on private networks, or your
+friends cannot get in. It does not ask again. If you said no, open Windows Security, Firewall & network protection,
+"Allow an app through firewall", press "Change settings" and tick horse-and-sword-server under Private. Allowing it
+takes an administrator of the computer. If Windows calls your network public, set it to private first (Settings,
 Network & internet). The game itself may be asked about the same way.
 @@both
 
@@ -55,6 +62,9 @@ The server prints what friends on that network type to join, and runs until you 
 at your router's public address, once the router forwards UDP port 7777 to this machine. For now, anyone who finds the
 address of a host that is open to the internet can join it. To play in your own battle, join it as above from a second
 terminal.
+
+The server saves the battle in battle.save, in this folder, now and then and when it ends. To go on from there, run the
+same line with --resume battle.save added. Without that a new battle begins, and its save replaces the old one.
 
 What it runs on
 ---------------
@@ -79,5 +89,5 @@ licences/.
 @@windows
 The PT Sans fonts are (c) 2010 ParaType Ltd., under the OFL-1.1. SDL3.dll is SDL, as its project builds it, under the
 zlib licence, and holds parts by others under licences of their own. The programs hold parts of the pomar runtime and
-standard library, of the stb libraries and of code generated from the Khronos OpenGL registry, and Microsoft's C
-runtime. Every other text is in licences/.
+standard library, of the stb libraries and of code generated from the Khronos OpenGL registry. Microsoft's C runtime is
+in the programs and in SDL3.dll; it stays Microsoft's and is not under the EUPL. Every other text is in licences/.

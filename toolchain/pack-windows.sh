@@ -24,10 +24,6 @@ prepare_link() {
     export LIB
 }
 
-linked_sdl() {
-    echo "$sdl_file"
-}
-
 # Every DLL a shipped file imports has to be one Windows 10 brings, or SDL3.dll: a runner has Visual C++'s runtime,
 # which a player's machine may not, so what runs here says nothing about it.
 check_programs() {

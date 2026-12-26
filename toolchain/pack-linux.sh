@@ -45,12 +45,15 @@ prepare_link() {
     export LD_RUN_PATH='$ORIGIN' POMAR_NO_FAST_LD=1
 }
 
-# the SDL the client was linked against is the system's
-linked_sdl() {
-    ldd "$out/build/client" | awk '$1 == "libSDL3.so.0" { print $3 }'
-}
-
 check_programs() {
+    # the SDL the client was linked against is the system's, and is to be the one packed
+    local linked linked_version
+    linked=$(ldd "$out/build/client" | awk '$1 == "libSDL3.so.0" { print $3 }')
+    linked_version=$("$python" -I -c 'import ctypes, sys
+v = ctypes.CDLL(sys.argv[1]).SDL_GetVersion()
+print(f"{v // 1000000}.{v // 1000 % 1000}.{v % 1000}")' "$linked")
+    [[ $linked_version == "$sdl_version" ]] ||
+        fail "the client is linked against SDL $linked_version ($linked), and SDL $sdl_version is packed"
     # shellcheck disable=SC2016
     readelf -d "$folder/horse-and-sword" | grep -q 'runpath: \[\$ORIGIN\]' || fail "the client has no \$ORIGIN run path"
     # Nothing shipped may fail to load for want of a library: beside SDL3, only the C library's own files.
