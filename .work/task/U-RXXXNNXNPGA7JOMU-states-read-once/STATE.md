@@ -37,11 +37,12 @@ Reading what each soldier does for a frame costs 2.5 to 3.0 ms in the crush on d
 
 
 ## Next
-In review (brief gpc21:/scratch/agent1/horse-and-sword/scratch/drive/brief-states-read-once-review.md); merged when nothing at medium or above is left. steps-back-at-a-halt and own-blow-told meet it in client/served.pmr.
+The author takes newest_held out; then merge.
 
 ## Evidence
 <!-- Proof against success_criteria: test runs, commits, measurements. -->
 - 2aed0d0, by its author (raw output and tools gpc21:/scratch/agent1/horse-and-sword/scratch/states-read-once/): place at 5,000 soldiers, old and new in turn inside one process, 600 frames a run at load 23 to 41: 221, 231, 197 us saved in the crush and 208, 247, 219 us in a walked clash, of 2.6 to 2.9 ms; one redundant read added costs 215 to 274 us. The 0.7 to 1.2 ms first guessed is disproved. Views the same bit for bit on 3,240 frames (crush, walked clash, co-op with 4 % loss and changes of seat). check, smoke, save:resume, net:hash 0x62f4b749f8746e51 pass.
+- 2aed0d0 merged with main, by an independent reviewer (gpc21:/scratch/agent1/horse-and-sword/scratch/states-read-once-review/): all 3,240 frame digests equal, with every case of the span met but a newest tick that is not held; the pointers point only at place's own locals; 183 to 317 us saved over 8 runs, median 210, three below 200; check, smoke, save:resume, net:hash 0x62f4b749f8746e51 pass; steps-back-at-a-halt and own-blow-told merge cleanly on top. Low: newest_held is worth 15 us and is taken out before the merge.
 
 ## Harvest
 <!-- Candidates found along the way. Finalize promotes or drops every unchecked item:
@@ -51,3 +52,4 @@ In review (brief gpc21:/scratch/agent1/horse-and-sword/scratch/drive/brief-state
      - [ ] process: …    → retrospective (change the process, or drop it)
 -->
 - [ ] learning: a soldier's state handed on by value costs as much as reading it from the history again; by pointer it costs nothing
+- [ ] backlog: the state at the newest tick is still a third read for 92 % of the soldiers a frame (client/served.pmr#hear_of_stop)
