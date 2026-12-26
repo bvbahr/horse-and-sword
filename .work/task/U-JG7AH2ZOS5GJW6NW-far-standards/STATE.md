@@ -1,5 +1,5 @@
 ---
-phase: execute
+phase: finalize
 parent: U-JM45EQVSSFFE54JJ
 owner:
   - claude
@@ -39,7 +39,7 @@ The owner picked tier-cloth on drive-calls/2026-12-20o-banners (far): at the far
 
 
 ## Next
-Goes to main together with U-ZQOZBEGQFTJID5JH, by its branch: checks and one frame gate for both.
+Merged by the branch of U-ZQOZBEGQFTJID5JH and harvested; close.
 
 ## Evidence
 <!-- Proof against success_criteria: test runs, commits, measurements. -->
@@ -48,6 +48,7 @@ Goes to main together with U-ZQOZBEGQFTJID5JH, by its branch: checks and one fra
 - 2026-12-25, an independent review of 6d221a8: nothing that blocks; the cloth stands clear of heads and spears, the pole holds it, the culling box and the shadow follow. A body that crosses 75 m back and forth jumps each time, as the harvest says.
 - The owner on drive-calls/2026-12-25a-standards (2026-12-26): twice the size beyond 75 m, with the jump, as built.
 - 2026-12-26, merged into selected-standard as 73dc574; the cloth of the rabble's and the levies' bearers, whose places had changed on main, has the doubled size too. Checks as noted in U-ZQOZBEGQFTJID5JH.
+- The frame comparison of both units together is in U-ZQOZBEGQFTJID5JH: at most 0.7 % on the frame. Both criteria hold: by day the colours tell a side's companies apart at the far zoom, and the owner took the size.
 
 ## Harvest
 <!-- Candidates found along the way. Finalize promotes or drops every unchecked item:
@@ -56,6 +57,6 @@ Goes to main together with U-ZQOZBEGQFTJID5JH, by its branch: checks and one fra
      - [ ] backlog: …    → record backlog
      - [ ] process: …    → retrospective (change the process, or drop it)
 -->
-- [ ] backlog: a form that changes at 75 or 200 m changes back at the same distance, so a body on the edge may flicker between two
-- [ ] backlog: at night a standard cannot be read from the far camera at any size of cloth
-- [ ] learning: from the far camera a hanging cloth is limited by its height and not its width, since that camera looks steeply down
+- [x] backlog: a form that changes at 75 or 200 m changes back at the same distance, so a body on the edge may flicker between two (B-NBNYWXNF7XVXGQGC)
+- [x] backlog: at night a standard cannot be read from the far camera at any size of cloth (B-NBNYWXNF7XVXGQGC)
+- [x] learning: from the far camera a hanging cloth is limited by its height and not its width, since that camera looks steeply down (L-VXVBWVJJ3QIYXZGQ)
