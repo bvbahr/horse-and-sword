@@ -1,8 +1,9 @@
-// Playable Bannerlord-style free-roam 2D campaign world client (`campaign_client/main.pmr`).
+// Playable Bannerlord-style 3D miniature battle-map campaign world client (`campaign_client/main.pmr`).
 // Uses the exact same UDP client/server protocol (`core/campaign_net`, v2) for solo loopback (`127.0.0.1:0`,
 // always-live 1x with solo pause enabled by default unless `--no-pause`) and LAN co-op (`--join host:port`),
-// renders exclusively from authoritative decoded snapshots on `client/ui/{layout,draw,font}`, and keeps zero
-// heap/arena growth per frame.
+// renders the 3D miniature `gritty_lowfi` valley (`world_geom`, `world_scene`, `world_render`) followed by
+// crisp 3D-projected plaques & HUD (`client/ui/{layout,draw,font}`) exclusively from authoritative snapshots,
+// and keeps zero heap/arena growth per frame.
 import "std/flag"
 import "std/os"
 import "std/path" as paths
@@ -10,6 +11,7 @@ import "std/time"
 import "vendor/gl"
 import "vendor/sdl3"
 import "vendor/stb/image_write"
+import "../client/atmosphere"
 import "../client/card"
 import "../client/scroll"
 import "../client/ui/draw"
@@ -23,6 +25,9 @@ import "../core/net/udp"
 import "./map_view"
 import "./palette" as pal
 import "./panels"
+import "./world_geom" as wg
+import "./world_render" as wrender
+import "./world_scene" as wscene
 
 struct Options {
     content_dir: Str,
@@ -38,6 +43,7 @@ struct Options {
     frames:      int,
     screenshot:  Str,
     scene:       pal::ShowcaseScene,
+    tod_token:   Str,
     fixture_out: Str,
 }
 
@@ -45,7 +51,7 @@ fn Options.parse(allocator: *mut mem::Allocator) -> Options {
     let parsed = {
         let mut flags = flag::FlagSet(mut allocator, "campaign")
         let f_content = mut flags.add_str(mut allocator, "content", "content/campaign/vale", "Path to campaign content pack directory")
-        let f_render  = mut flags.add_str(mut allocator, "render-dir", "content/render", "Path to UI font/render asset directory")
+        let f_render  = mut flags.add_str(mut allocator, "render-dir", "content/render", "Path to 3D battle look & UI font asset directory")
         let f_join    = mut flags.add_str(mut allocator, "join", "", "Join a running campaign-server at host:port (omit for local loopback host)")
         let f_seat    = mut flags.add_int(mut allocator, "seat", 0, "Preferred co-op seat index (0..7)")
         let f_resume  = mut flags.add_str(mut allocator, "resume", "", "Resume loopback host from a .hscw save file")
@@ -56,7 +62,8 @@ fn Options.parse(allocator: *mut mem::Allocator) -> Options {
         let f_height  = mut flags.add_int(mut allocator, "height", 1080, "Window height in pixels")
         let f_frames  = mut flags.add_int(mut allocator, "frames", 0, "Exit automatically after N frames (0 = interactive)")
         let f_shot    = mut flags.add_str(mut allocator, "screenshot", "", "Write final frame PNG screenshot to path (typically with --frames)")
-        let f_scene   = mut flags.add_str(mut allocator, "scene", "", "Deterministic loopback showcase scene: first_morning | zoomed_chase_tracks | flood_reroute | settlement_menu | ledger | help_pages | reference | encounter_standoff")
+        let f_scene   = mut flags.add_str(mut allocator, "scene", "", "Deterministic loopback showcase scene: first_morning | zoomed_chase_tracks | flood_reroute | dusk_hearth | settlement_menu | ledger | help_pages | reference | encounter_standoff")
+        let f_tod     = mut flags.add_str(mut allocator, "tod", "", "Optional visual time-of-day override (preset name like dawn/midday/dusk/night or hour 0..24; empty follows world clock)")
         let f_fixture = mut flags.add_str(mut allocator, "fixture-out", "", "Output path for Export Battle JSON Fixture")
 
         mut flags.parse_or_exit(mut allocator, os::args())
@@ -74,6 +81,7 @@ fn Options.parse(allocator: *mut mem::Allocator) -> Options {
             frames_raw  = f_frames.get(flags),
             screenshot  = f_shot.get(flags),
             scene_str   = f_scene.get(flags),
+            tod_token   = f_tod.get(flags),
             fixture_out = f_fixture.get(flags),
         )
     }
@@ -101,6 +109,7 @@ fn Options.parse(allocator: *mut mem::Allocator) -> Options {
         frames      = max(0, parsed.frames_raw),
         screenshot  = parsed.screenshot,
         scene       = scene,
+        tod_token   = parsed.tod_token,
         fixture_out = parsed.fixture_out,
     )
 }
@@ -208,7 +217,7 @@ fn close_host_link(link: own HostLink) {
 }
 
 #alloc fn main() {
-    let mut setup_arena  = #alloc mem::Arena.create(128 * mem::MB, name = "campaign_setup")
+    let mut setup_arena  = #alloc mem::Arena.create(256 * mem::MB, name = "campaign_setup")
     let mut setup        = mut setup_arena.allocator()
     let mut host_arena   = #alloc mem::Arena.create(64 * mem::MB, name = "campaign_host")
     let mut host_alloc   = mut host_arena.allocator()
@@ -224,6 +233,41 @@ fn close_host_link(link: own HostLink) {
         eprintln("failed to load campaign content '${opts.content_dir}': ${err}")
         os::exit(1)
         return
+    }
+
+    // Build pack-driven 3D valley terrain heightfield, road/biome textures, and battle render assets.
+    let terrain    = wg::WorldTerrain.build(content, &mut setup)
+    let scene_init = {
+        let mut init_assets = wscene::RenderAssets.load(opts.render_dir, &mut setup) orelse err {
+            eprintln("failed to load 3D battle render assets from '${opts.render_dir}': ${err}")
+            os::exit(1)
+            return
+        }
+        let mut init_scratch = mut frame_arena.allocator()
+        let built_d = wscene::StaticDiorama.build(
+            content,
+            &terrain,
+            &init_assets.shapes,
+            init_assets.painted.slice(0, init_assets.painted.len()),
+            &init_assets.heraldry,
+            &mut init_assets.rig,
+            &mut setup,
+            &mut init_scratch,
+        )
+        mut frame_arena.free_all()
+        struct(assets = init_assets, diorama = built_d)
+    }
+    let assets             = scene_init.assets
+    let diorama            = scene_init.diorama
+    let tod_override: ?f32 = if opts.tod_token != "" {
+        let parsed_tod = atmosphere::parse_tod_token(&assets.atmo, opts.tod_token) orelse {
+            eprintln("error: unknown --tod '${opts.tod_token}' (use dawn/midday/dusk/night or hour 0..24)")
+            os::exit(2)
+            0.0
+        }
+        some(parsed_tod)
+    } else {
+        none
     }
 
     let own host_link = HostLink.open(&opts, &mut setup, &mut host_alloc, &mut err_alloc) orelse {
@@ -314,8 +358,18 @@ fn close_host_link(link: own HostLink) {
         os::exit(1)
         return
     }
+    let init_size = sdl3::drawable_size(&window)
+    let own world_ren = #alloc wrender::WorldRenderer.open(&mut setup, &assets, content, &terrain, init_size.w, init_size.h) orelse err {
+        eprintln("failed to initialize 3D miniature world renderer: ${err}")
+        sdl3::close(own window)
+        cnet::close_client(own client)
+        close_host_link(own host_link)
+        os::exit(1)
+        return
+    }
     let own renderer = #alloc draw::UiRenderer.open(&mut setup, atlas) orelse err {
         eprintln("failed to initialize UI OpenGL renderer: ${err}")
+        wrender::close(own world_ren)
         sdl3::close(own window)
         cnet::close_client(own client)
         close_host_link(own host_link)
@@ -325,7 +379,7 @@ fn close_host_link(link: own HostLink) {
 
     let mut layout_state = layout::State.create(&mut setup)
 
-    // Bannerlord-aligned scancodes (zero collisions across camera, steering, time, posture, and modals).
+    // Bannerlord-aligned scancodes (zero collisions across 3D camera, steering, time, posture, and modals).
     let key_esc    = scancode_of(&mut setup, "Escape")
     let key_space  = scancode_of(&mut setup, "Space")
     let key_1      = scancode_of(&mut setup, "1")
@@ -335,6 +389,8 @@ fn close_host_link(link: own HostLink) {
     let key_a      = scancode_of(&mut setup, "A")
     let key_s      = scancode_of(&mut setup, "S")
     let key_d      = scancode_of(&mut setup, "D")
+    let key_q      = scancode_of(&mut setup, "Q")
+    let key_e      = scancode_of(&mut setup, "E")
     let key_up     = scancode_of(&mut setup, "Up")
     let key_down   = scancode_of(&mut setup, "Down")
     let key_left   = scancode_of(&mut setup, "Left")
@@ -364,6 +420,7 @@ fn close_host_link(link: own HostLink) {
         ) orelse err {
             eprintln("failed to decode initial host snapshot: ${err}")
             draw::close(own renderer)
+            wrender::close(own world_ren)
             sdl3::close(own window)
             cnet::close_client(own client)
             close_host_link(own host_link)
@@ -392,10 +449,11 @@ fn close_host_link(link: own HostLink) {
     let mut running    = true
 
     while running {
-        let now        = time::Instant.now()
-        let dt_s       = if opts.frames > 0 then fixed_dt else clamp((now - last_frame).secs(), 0.001, 0.10)
-        let elapsed_s  = (now - start_t).secs()
-        set last_frame = now
+        let now         = time::Instant.now()
+        let dt_s        = if opts.frames > 0 then fixed_dt else clamp((now - last_frame).secs(), 0.001, 0.10)
+        let elapsed_s   = (now - start_t).secs()
+        let anim_t: f32 = if opts.frames > 0 then 2.0 else f32(elapsed_s)
+        set last_frame  = now
         if ui_state.toast_ttl_s > 0.0 {
             set ui_state.toast_ttl_s = max(0.0, ui_state.toast_ttl_s - f32(dt_s))
         }
@@ -475,7 +533,7 @@ fn close_host_link(link: own HostLink) {
             input::pointer_in(&window, size.w, size.h, scale, scrolled = poll_res.scrolled)
         }
 
-        // Interactive Bannerlord-standard keyboard, camera, edge-triggered steering, and map click handling.
+        // Interactive Bannerlord-standard 3D camera, keyboard, edge-triggered steering, and map click handling.
         if opts.frames == 0 {
             set ui_state.alt_held   = sdl3::down(&window, key_lalt) or sdl3::down(&window, key_ralt)
             set ui_state.shift_held = sdl3::down(&window, key_lshift) or sdl3::down(&window, key_rshift)
@@ -564,18 +622,29 @@ fn close_host_link(link: own HostLink) {
                         let _ = cnet::send_command(&mut client, cnet::CommandKind.SetPosture(posture = next_p), &mut frame_alloc)
                     }
 
-                    // Camera pan/zoom/follow & edge-triggered arrow steering (only when no modal/encounter open).
+                    // 3D Camera pan/orbit/follow & edge-triggered arrow steering (only when no modal/encounter open).
                     if ui_state.modal == pal::UiModal.None and snap.world.active_encounter < 0 {
                         if sdl3::pressed(&window, key_f) or sdl3::pressed(&window, key_home) {
-                            let vpos                         = map_view::party_visual_pos(&snap.world, &snap.clock, ui_state.snap_age_sec, p_idx)
-                            set ui_state.camera.center_x_km  = vpos.x_km
-                            set ui_state.camera.center_y_km  = vpos.y_km
-                            set ui_state.camera.follow_party = true
-                            pal::clamp_camera(&mut ui_state.camera, snap.world.content.width_km, snap.world.content.height_km)
+                            let vpos                           = map_view::party_visual_pos(&snap.world, &snap.clock, ui_state.snap_age_sec, p_idx)
+                            set ui_state.camera.center_x_km    = vpos.x_km
+                            set ui_state.camera.center_y_km    = vpos.y_km
+                            set ui_state.camera.yaw_rad        = 0.0
+                            set ui_state.camera.pitch_bias_rad = 0.0
+                            set ui_state.camera.follow_party   = true
+                            wg::clamp_camera(&mut ui_state.camera, snap.world.content.width_km, snap.world.content.height_km)
                         }
 
-                        // WASD smooth camera pan
-                        let pan_speed: f32 = f32(520.0 * dt_s)
+                        // Q / E smooth 3D camera yaw orbit
+                        let orbit_spd: f32 = f32(1.55 * dt_s)
+                        if sdl3::down(&window, key_q) {
+                            wg::orbit_camera(&mut ui_state.camera, orbit_spd, 0.0, &terrain)
+                        }
+                        if sdl3::down(&window, key_e) {
+                            wg::orbit_camera(&mut ui_state.camera, -orbit_spd, 0.0, &terrain)
+                        }
+
+                        // WASD smooth screen-relative 3D ground pan
+                        let pan_speed: f32 = f32(540.0 * dt_s)
                         let mut pan_dx: f32 = 0.0
                         let mut pan_dy: f32 = 0.0
                         if sdl3::down(&window, key_a) {
@@ -590,8 +659,8 @@ fn close_host_link(link: own HostLink) {
                         if sdl3::down(&window, key_s) {
                             set pan_dy -= pan_speed
                         }
-                        if pan_dx != 0.0 or pan_dy != 0.0 {
-                            pal::pan_px(&mut ui_state.camera, pan_dx, pan_dy, snap.world.content.width_km, snap.world.content.height_km)
+                        if (pan_dx != 0.0 or pan_dy != 0.0) and ui_state.map_rect.h > 1.0 {
+                            wg::pan_screen(&mut ui_state.camera, &terrain, ui_state.map_rect, pan_dx, pan_dy)
                         }
 
                         // Follow player party smoothly at 60 FPS when follow_party is active.
@@ -599,7 +668,7 @@ fn close_host_link(link: own HostLink) {
                             let vpos = map_view::party_visual_pos(&snap.world, &snap.clock, ui_state.snap_age_sec, p_idx)
                             set ui_state.camera.center_x_km = vpos.x_km
                             set ui_state.camera.center_y_km = vpos.y_km
-                            pal::clamp_camera(&mut ui_state.camera, snap.world.content.width_km, snap.world.content.height_km)
+                            wg::clamp_camera(&mut ui_state.camera, snap.world.content.width_km, snap.world.content.height_km)
                         }
 
                         // Edge-triggered quantized arrow-key direct steer (sends SteerDir ONLY on heading change!).
@@ -625,6 +694,7 @@ fn close_host_link(link: own HostLink) {
                         }
                     } else {
                         set ui_state.dragging_cam = false
+                        set ui_state.orbiting_cam = false
                         if ui_state.last_steer_dir >= 0 {
                             set ui_state.last_steer_dir = -1
                             if snap.world.active_encounter < 0 {
@@ -636,11 +706,6 @@ fn close_host_link(link: own HostLink) {
             }
         }
 
-        #unsafe gl::bind_framebuffer(gl::FRAMEBUFFER, 0)
-        #unsafe gl::viewport(0, 0, #cast(i32, size.w), #cast(i32, size.h))
-        #unsafe gl::clear_color(0.065, 0.070, 0.058, 1.0)
-        #unsafe gl::clear(gl::COLOR_BUFFER_BIT)
-
         if let snap = &current_snap {
             let seat_idx = cw::seat_index(&snap.world, client.assigned_seat)
             let built    = panels::BuiltFrame.build(
@@ -648,6 +713,7 @@ fn close_host_link(link: own HostLink) {
                 &mut layout_state,
                 &snap.world,
                 &snap.clock,
+                &terrain,
                 client.assigned_seat,
                 view_w,
                 view_h,
@@ -656,18 +722,22 @@ fn close_host_link(link: own HostLink) {
                 { text, style => font::measure_text(&renderer.atlas, text, style) },
             )
 
-            // Pointer-gated map controls run AFTER `BuiltFrame.build` (`layout::Ui.begin`) and BEFORE `draw::draw`
+            // Pointer-gated 3D map controls run AFTER `BuiltFrame.build` (`layout::Ui.begin`) and BEFORE 3D+2D draw
             // so `ui_state.map_hovered` reflects the current frame's exact cursor position (zero 1-frame stale click
-            // or wheel-scroll bleed through MapBar / Settlement GameMenu) while pan/zoom renders on this same frame.
+            // or wheel-scroll bleed through MapBar / Settlement GameMenu) while pan/orbit/zoom renders on this frame.
             if opts.frames == 0 {
                 let seat_ready = client.assigned_seat >= 0 and client.assigned_seat < cnet::MAX_SEATS
                 if seat_ready and ui_state.modal == pal::UiModal.None and snap.world.active_encounter < 0 {
                     let p_idx  = snap.world.player_party
                     let cur_at = snap.world.parties[p_idx].at_settlement
 
-                    // Right/Middle-mouse drag camera pan (bits 2 and 4 -> mask 6)
-                    let drag_btn = (window.buttons & u32(6)) != u32(0)
-                    if drag_btn {
+                    // Middle-mouse drag (bit 2): 3D ground pan
+                    let mid_btn = (window.buttons & u32(2)) != u32(0)
+                    // Right-mouse drag (bit 4): 3D Bannerlord camera yaw/pitch orbit
+                    let right_btn = (window.buttons & u32(4)) != u32(0)
+
+                    if mid_btn and not right_btn {
+                        set ui_state.orbiting_cam = false
                         if not ui_state.dragging_cam and ui_state.map_hovered {
                             set ui_state.dragging_cam = true
                             set ui_state.drag_last_x  = pointer.x
@@ -678,28 +748,36 @@ fn close_host_link(link: own HostLink) {
                             set ui_state.drag_last_x = pointer.x
                             set ui_state.drag_last_y = pointer.y
                             if ddx != 0.0 or ddy != 0.0 {
-                                pal::pan_px(&mut ui_state.camera, ddx, ddy, snap.world.content.width_km, snap.world.content.height_km)
+                                wg::pan_screen(&mut ui_state.camera, &terrain, ui_state.map_rect, ddx, ddy)
+                            }
+                        }
+                    } else if right_btn {
+                        set ui_state.dragging_cam = false
+                        if not ui_state.orbiting_cam and ui_state.map_hovered {
+                            set ui_state.orbiting_cam = true
+                            set ui_state.drag_last_x  = pointer.x
+                            set ui_state.drag_last_y  = pointer.y
+                        } else if ui_state.orbiting_cam {
+                            let ddx = pointer.x - ui_state.drag_last_x
+                            let ddy = pointer.y - ui_state.drag_last_y
+                            set ui_state.drag_last_x = pointer.x
+                            set ui_state.drag_last_y = pointer.y
+                            if ddx != 0.0 or ddy != 0.0 {
+                                wg::orbit_camera(&mut ui_state.camera, -ddx * 0.006, ddy * 0.004, &terrain)
                             }
                         }
                     } else {
                         set ui_state.dragging_cam = false
+                        set ui_state.orbiting_cam = false
                     }
 
-                    // Cursor-anchored scroll zoom (strictly gated on same-frame `ui_state.map_hovered`)
+                    // Cursor-anchored 3D terrain zoom (strictly gated on same-frame `ui_state.map_hovered`)
                     if poll_res.scrolled != 0.0 and ui_state.map_hovered {
-                        pal::zoom_at_cursor(
-                            &mut ui_state.camera,
-                            ui_state.map_rect,
-                            pointer.x,
-                            pointer.y,
-                            poll_res.scrolled,
-                            snap.world.content.width_km,
-                            snap.world.content.height_km,
-                        )
+                        wg::zoom_at_cursor(&mut ui_state.camera, &terrain, ui_state.map_rect, pointer.x, pointer.y, poll_res.scrolled)
                     }
 
-                    // Left-click / Double-click on living map (strictly gated on same-frame `ui_state.map_hovered`!)
-                    if ui_state.map_hovered and pointer.pressed and not ui_state.dragging_cam and built.actions.len() == 0 {
+                    // Left-click / Double-click on 3D living world (strictly gated on same-frame `ui_state.map_hovered`!)
+                    if ui_state.map_hovered and pointer.pressed and not ui_state.dragging_cam and not ui_state.orbiting_cam and built.actions.len() == 0 {
                         let cdx                        = pointer.x - ui_state.last_click_x
                         let cdy                        = pointer.y - ui_state.last_click_y
                         let is_dbl                     = ((elapsed_s - ui_state.last_click_time_s) <= 0.30) and (((cdx * cdx) + (cdy * cdy)) <= 144.0)
@@ -707,11 +785,11 @@ fn close_host_link(link: own HostLink) {
                         set ui_state.last_click_x      = pointer.x
                         set ui_state.last_click_y      = pointer.y
                         let cov                        = ui_state.allow_clandestine or ui_state.shift_held
-                        let hit_p                      = map_view::hit_test_party(&snap.world, &snap.clock, ui_state.snap_age_sec, &ui_state.camera, ui_state.map_rect, seat_idx, ui_state.alt_held, ui_state.hovered_party, pointer.x, pointer.y)
+                        let hit_p                      = map_view::hit_test_party(&snap.world, &snap.clock, ui_state.snap_age_sec, &ui_state.camera, &terrain, ui_state.map_rect, seat_idx, ui_state.alt_held, ui_state.hovered_party, pointer.x, pointer.y)
                         if hit_p >= 0 {
                             let _ = cnet::send_command(&mut client, cnet::CommandKind.ChaseParty(target_party = hit_p, allow_clandestine = cov, want_ff = is_dbl), &mut frame_alloc)
                         } else {
-                            let hit_n = map_view::hit_test_settlement(&snap.world, &ui_state.camera, ui_state.map_rect, pointer.x, pointer.y)
+                            let hit_n = map_view::hit_test_settlement(&snap.world, &ui_state.camera, &terrain, ui_state.map_rect, pointer.x, pointer.y)
                             if hit_n >= 0 {
                                 if cur_at == hit_n {
                                     set ui_state.show_settlement_menu = true
@@ -719,18 +797,49 @@ fn close_host_link(link: own HostLink) {
                                     let _ = cnet::send_command(&mut client, cnet::CommandKind.EnterSettlement(node_id = hit_n, allow_clandestine = cov, want_ff = is_dbl), &mut frame_alloc)
                                 }
                             } else {
-                                let world_pt = pal::cam_px_to_km(&ui_state.camera, ui_state.map_rect, pointer.x, pointer.y)
+                                let world_pt = wg::raycast_ground_km(&ui_state.camera, &terrain, ui_state.map_rect, pointer.x, pointer.y)
                                 let _ = cnet::send_command(&mut client, cnet::CommandKind.MoveToPoint(x_km = world_pt.x_km, y_km = world_pt.y_km, allow_clandestine = cov, want_ff = is_dbl), &mut frame_alloc)
                             }
                         }
                     }
                 } else {
                     set ui_state.dragging_cam = false
+                    set ui_state.orbiting_cam = false
                 }
             }
 
+            // Pass A: Render 3D miniature battle-map scene onto framebuffer 0.
+            let cam_frame = wg::compute_camera_frame(&ui_state.camera, &terrain, ui_state.map_rect)
+            let synth     = wscene::synthesize_frame(
+                &diorama,
+                &assets.rig,
+                &snap.world,
+                &snap.clock,
+                &terrain,
+                &ui_state,
+                seat_idx,
+                cam_frame.eye,
+                anim_t,
+                &mut frame_alloc,
+            )
+            let show_cov = ui_state.allow_clandestine or ui_state.shift_held or ui_state.alt_held
+            #alloc wrender::draw(
+                &mut world_ren,
+                &assets,
+                &snap.world,
+                &cam_frame,
+                synth.blocks.slice(0, synth.blocks.len()),
+                synth.emitters.slice(0, synth.emitters.len()),
+                show_cov,
+                tod_override,
+                anim_t,
+                size.w,
+                size.h,
+            )
+
+            // Pass B: Composite crisp 3D-projected plaques & floating HUD over the 3D scene.
             #alloc draw::draw(&mut renderer, built.commands.slice(0, built.commands.len()), size.w, size.h, { mut batch, item =>
-                panels::draw_custom_widget(mut batch, item, &snap.world, &snap.clock, &ui_state, seat_idx, &mut frame_alloc)
+                panels::draw_custom_widget(mut batch, item, &snap.world, &snap.clock, &terrain, &ui_state, seat_idx, &mut frame_alloc)
             })
 
             for act in built.actions {
@@ -774,11 +883,13 @@ fn close_host_link(link: own HostLink) {
                         set ui_state.show_settlement_menu = act.open
                     }
                     RecenterCamera => {
-                        let vpos                         = map_view::party_visual_pos(&snap.world, &snap.clock, ui_state.snap_age_sec, snap.world.player_party)
-                        set ui_state.camera.center_x_km  = vpos.x_km
-                        set ui_state.camera.center_y_km  = vpos.y_km
-                        set ui_state.camera.follow_party = true
-                        pal::clamp_camera(&mut ui_state.camera, snap.world.content.width_km, snap.world.content.height_km)
+                        let vpos                           = map_view::party_visual_pos(&snap.world, &snap.clock, ui_state.snap_age_sec, snap.world.player_party)
+                        set ui_state.camera.center_x_km    = vpos.x_km
+                        set ui_state.camera.center_y_km    = vpos.y_km
+                        set ui_state.camera.yaw_rad        = 0.0
+                        set ui_state.camera.pitch_bias_rad = 0.0
+                        set ui_state.camera.follow_party   = true
+                        wg::clamp_camera(&mut ui_state.camera, snap.world.content.width_km, snap.world.content.height_km)
                     }
                     FocusSettlement => {
                         if act.node_id >= 0 and act.node_id < snap.world.content.nodes.len() {
@@ -786,13 +897,18 @@ fn close_host_link(link: own HostLink) {
                             set ui_state.camera.center_x_km  = node.x_km
                             set ui_state.camera.center_y_km  = node.y_km
                             set ui_state.camera.follow_party = false
-                            set ui_state.camera.px_per_km    = max(ui_state.camera.px_per_km, 78.0)
-                            pal::clamp_camera(&mut ui_state.camera, snap.world.content.width_km, snap.world.content.height_km)
+                            set ui_state.camera.zoom_dist_m  = min(ui_state.camera.zoom_dist_m, 128.0)
+                            wg::clamp_camera(&mut ui_state.camera, snap.world.content.width_km, snap.world.content.height_km)
                             set ui_state.modal = pal::UiModal.None
                         }
                     }
                 }
             }
+        } else {
+            #unsafe gl::bind_framebuffer(gl::FRAMEBUFFER, 0)
+            #unsafe gl::viewport(0, 0, #cast(i32, size.w), #cast(i32, size.h))
+            #unsafe gl::clear_color(0.065, 0.070, 0.058, 1.0)
+            #unsafe gl::clear(gl::COLOR_BUFFER_BIT)
         }
 
         set frame_num += 1
@@ -826,6 +942,7 @@ fn close_host_link(link: own HostLink) {
     }
 
     draw::close(own renderer)
+    wrender::close(own world_ren)
     sdl3::close(own window)
     cnet::close_client(own client)
     close_host_link(own host_link)

@@ -1,0 +1,544 @@
+// GLSL 330 core shaders for the 3D miniature battle-map campaign world (`campaign_client/world_shaders.pmr`).
+// Reuses `client/shaders.pmr` verbatim for shadows, sky dome, rigid blocks, and post-process grading;
+// adds pack-driven gritty_lowfi campaign terrain (biomes, curved roads, riverbanks, shadows, 24 point lights)
+// and animated 3D river water (dynamic flood level, ripples, Fresnel sky/sun glints, shoreline foam, shadows).
+
+pub let CAMPAIGN_GROUND_VERT = """
+#version 330 core
+layout(location = 0) in vec3 pos;
+layout(location = 1) in vec3 normal;
+uniform mat4 view_proj;
+uniform mat4 light_view_proj;
+out vec3 world;
+centroid out vec4 light_clip;
+out vec3 v_terrain_n;
+out float v_ground_y;
+
+void main() {
+    world = pos;
+    v_terrain_n = normal;
+    v_ground_y = pos.y;
+    light_clip = light_view_proj * vec4(world, 1.0);
+    gl_Position = view_proj * vec4(world, 1.0);
+}
+"""
+
+pub let CAMPAIGN_GROUND_FRAG = """
+#version 330 core
+in vec3 world;
+centroid in vec4 light_clip;
+in vec3 v_terrain_n;
+in float v_ground_y;
+
+uniform vec3 eye;
+uniform vec3 sun_towards;
+uniform vec3 sun_colour;
+uniform vec3 sky_horizon;
+uniform vec3 ambient_above;
+uniform vec3 shadow_tint;
+uniform vec3 ground_a;
+uniform vec3 ground_b;
+uniform vec3 ground_dirt;
+uniform vec3 fog_colour;
+uniform vec2 fog_range;
+uniform float fog_density;
+uniform float shadow_strength;
+uniform float key_visibility;
+uniform float wetness;
+uniform float water_y;
+uniform float show_covert;
+uniform vec4 map_bounds;      // x: tex_min_x, y: tex_min_z, z: 1/tex_span_x, w: 1/tex_span_z
+uniform vec2 world_extent;    // playable world_w_m, world_h_m
+uniform sampler2D shadow_map;
+uniform sampler2D map_roads;  // R=road, G=road_style, B=river_bank, A=covert_trail
+uniform sampler2D map_biomes; // R=arable, G=woodland, B=highland, A=settlement_yard
+uniform int point_light_count;
+uniform vec4 point_light_pos[24];
+uniform vec4 point_light_col[24];
+uniform vec4 light_params;    // x: core_soften_m2, y: diffuse_wrap, z: ground_grazing_floor, w: max_total_radiance
+
+layout(location = 0) out vec4 out_colour;
+layout(location = 1) out vec4 out_gbuf;
+
+vec3 safe_half(vec3 L, vec3 V) {
+    vec3 s = L + V;
+    float len2 = dot(s, s);
+    return (len2 > 1e-6) ? (s * inversesqrt(len2)) : vec3(0.0, 1.0, 0.0);
+}
+
+float hash21(vec2 p) {
+    p = fract(p * vec2(127.1, 311.7));
+    p += dot(p, p + 34.23);
+    return fract(p.x * p.y);
+}
+
+float vnoise(vec2 p) {
+    vec2 i = floor(p);
+    vec2 f = fract(p);
+    f = f * f * (3.0 - 2.0 * f);
+    float a = hash21(i);
+    float b = hash21(i + vec2(1.0, 0.0));
+    float c = hash21(i + vec2(0.0, 1.0));
+    float d = hash21(i + vec2(1.0, 1.0));
+    return mix(mix(a, b, f.x), mix(c, d, f.x), f.y);
+}
+
+// Analytical-derivative value noise matching client/shaders.pmr (L-65HNXYHG5XWE4SGE).
+vec3 vnoise_d(vec2 p) {
+    vec2 i = floor(p);
+    vec2 f = fract(p);
+    vec2 u = f * f * (3.0 - 2.0 * f);
+    vec2 du = 6.0 * f * (1.0 - f);
+    float a = hash21(i);
+    float b = hash21(i + vec2(1.0, 0.0));
+    float c = hash21(i + vec2(0.0, 1.0));
+    float d = hash21(i + vec2(1.0, 1.0));
+    float k1 = b - a;
+    float k2 = c - a;
+    float k3 = a - b - c + d;
+    return vec3(
+        a + k1 * u.x + k2 * u.y + k3 * u.x * u.y,
+        du.x * (k1 + k3 * u.y),
+        du.y * (k2 + k3 * u.x)
+    );
+}
+
+float sample_shadow(vec4 lc) {
+    if (shadow_strength <= 0.001) return 1.0;
+    vec3 proj = lc.xyz / lc.w;
+    proj = proj * 0.5 + 0.5;
+    if (proj.x <= 0.002 || proj.x >= 0.998 || proj.y <= 0.002 || proj.y >= 0.998 || proj.z >= 0.999) {
+        return 1.0;
+    }
+    vec2 texel = 1.0 / vec2(textureSize(shadow_map, 0));
+    float bias = 0.00075;
+    float sum = 0.0;
+    for (int y = -1; y <= 1; y++) {
+        for (int x = -1; x <= 1; x++) {
+            float d = texture(shadow_map, proj.xy + vec2(x, y) * texel * 1.25).r;
+            sum += (proj.z - bias <= d) ? 1.0 : 0.0;
+        }
+    }
+    float vis = sum / 9.0;
+    float edge = min(min(proj.x, 1.0 - proj.x), min(proj.y, 1.0 - proj.y));
+    float z_fade = 1.0 - smoothstep(0.92, 0.995, proj.z);
+    vis = mix(1.0, vis, smoothstep(0.0, 0.06, edge) * z_fade);
+    return mix(1.0 - shadow_strength, 1.0, vis);
+}
+
+vec2 oct_encode(vec3 n) {
+    n /= (abs(n.x) + abs(n.y) + abs(n.z));
+    if (n.z < 0.0) {
+        vec2 s = vec2(n.x >= 0.0 ? 1.0 : -1.0, n.y >= 0.0 ? 1.0 : -1.0);
+        n.xy = (1.0 - abs(n.yx)) * s;
+    }
+    return n.xy * 0.5 + 0.5;
+}
+
+void main() {
+    float dist = distance(world, eye);
+    vec3 base_n = normalize(v_terrain_n);
+    vec2 p = world.xz;
+    float slope = clamp(1.0 - base_n.y, 0.0, 1.0);
+
+    // Sample pack-derived road & biome fields (zero outside pack bounds so scenic rim blends naturally).
+    vec2 map_uv = (p - map_bounds.xy) * map_bounds.zw;
+    float in_tex = step(0.0, map_uv.x) * step(map_uv.x, 1.0) * step(0.0, map_uv.y) * step(map_uv.y, 1.0);
+    vec4 road_tex  = texture(map_roads,  clamp(map_uv, vec2(0.0), vec2(1.0))) * in_tex;
+    vec4 biome_tex = texture(map_biomes, clamp(map_uv, vec2(0.0), vec2(1.0))) * in_tex;
+
+    float road_m    = road_tex.r;
+    float road_sty  = road_tex.g;
+    float bank_m    = road_tex.b;
+    float covert_m  = road_tex.a;
+    float arable_m  = biome_tex.r;
+    float wood_m    = biome_tex.g;
+    float high_m    = biome_tex.b;
+    float yard_m    = biome_tex.a;
+
+    float close_detail = 1.0 - smoothstep(20.0, 130.0, dist);
+    float mid_detail   = 1.0 - smoothstep(45.0, 320.0, dist);
+    float hill_detail  = 1.0 - smoothstep(80.0, 760.0, dist);
+
+    // Domain-warped 4-octave northern European moorland hierarchy matching battle GROUND_FRAG.
+    vec2 warp = vec2(vnoise(p * 0.011 + vec2(1.7, 9.2)), vnoise(p * 0.011 + vec2(8.3, 2.8))) - 0.5;
+    vec3 n1 = vnoise_d(p * 0.018 + warp * 1.45);
+    vec3 n2 = vnoise_d(p * 0.056 + warp * 0.85);
+    vec3 n3 = vnoise_d(p * 0.165 + warp * 0.40);
+    vec3 n4 = vnoise_d(p * 0.44 + vec2(n2.x * 1.1, -n2.x * 0.9));
+    float h_drift_n = vnoise(p * 0.024 - warp * 1.25);
+
+    float macro_biome = n1.x * 0.68 + n2.x * 0.32;
+    float heather_drift = smoothstep(0.36, 0.78, h_drift_n * 0.72 + n2.x * 0.28)
+                        * clamp(0.22 + 0.78 * smoothstep(2.0, 15.0, v_ground_y) + high_m * 0.45, 0.0, 1.0);
+    float dry_sedge = smoothstep(0.44, 0.80, n2.x * 0.62 + n3.x * 0.38)
+                    * clamp(0.32 + 0.68 * smoothstep(3.0, 20.0, v_ground_y) + high_m * 0.35, 0.0, 1.0);
+    float damp_hollow = (1.0 - smoothstep(0.24, 0.56, macro_biome)) * (1.0 - smoothstep(-1.5, 9.0, v_ground_y));
+
+    vec3 meadow = mix(ground_a, ground_b, smoothstep(0.24, 0.78, macro_biome));
+    meadow = mix(meadow, vec3(0.26, 0.21, 0.13), heather_drift * 0.52);
+    meadow = mix(meadow, mix(ground_b * 1.12, vec3(0.36, 0.34, 0.20), 0.48), dry_sedge * 0.44);
+    meadow = mix(meadow, ground_a * vec3(0.74, 0.88, 0.68), damp_hollow * 0.38);
+    meadow *= mix(0.83, 1.18, n2.x * 0.38 + n3.x * 0.36 + n4.x * 0.26);
+
+    // Arable medieval strip-fields & ploughed earth furrows (organic elongated strips, soft hedgerow balks).
+    vec2 furrow_grad = vec2(0.0);
+    if (arable_m > 0.02) {
+        vec2 f_warp = vec2(n1.x - 0.5, h_drift_n - 0.5) * 7.5;
+        vec2 rot_p = vec2(p.x * 0.90 - p.y * 0.43, p.x * 0.43 + p.y * 0.90) + f_warp;
+        vec2 plot_sz = vec2(44.0, 15.0);
+        vec2 plot_id = floor(rot_p / plot_sz);
+        float plot_h = hash21(plot_id + vec2(3.7, 1.9));
+        float plot_v = hash21(plot_id + vec2(11.3, 7.1));
+        vec2 f_uv = fract(rot_p / plot_sz);
+        float hedge = smoothstep(0.0, 0.055, f_uv.x) * smoothstep(0.0, 0.055, 1.0 - f_uv.x)
+                    * smoothstep(0.0, 0.09, f_uv.y) * smoothstep(0.0, 0.09, 1.0 - f_uv.y);
+        float furrow_wave = sin((plot_v > 0.35 ? rot_p.y : rot_p.x) * 2.1 + n2.x * 1.4);
+        vec3 barley_col  = mix(vec3(0.37, 0.35, 0.19), vec3(0.31, 0.33, 0.17), plot_v);
+        vec3 pasture_col = mix(ground_a * 1.12, ground_b * 1.04, plot_v);
+        vec3 fallow_col  = mix(ground_dirt * 1.04, vec3(0.28, 0.25, 0.17), plot_v);
+        vec3 crop_col    = (plot_h > 0.48) ? barley_col : ((plot_h > 0.22) ? pasture_col : fallow_col);
+        crop_col *= (0.94 + 0.07 * furrow_wave * mid_detail) * (0.92 + 0.16 * n3.x);
+        crop_col = mix(ground_a * 0.78, crop_col, 0.42 + 0.58 * hedge);
+        float field_w = arable_m * (1.0 - slope * 3.0) * (1.0 - road_m * 0.9) * (1.0 - bank_m * 0.85);
+        meadow = mix(meadow, crop_col, clamp(field_w * 0.74, 0.0, 0.78));
+        furrow_grad = vec2(furrow_wave * 0.07, -furrow_wave * 0.04) * clamp(field_w, 0.0, 1.0) * mid_detail;
+    }
+
+    // Woodland forest floor (deep mossy humus & fallen needles under 3D trees).
+    if (wood_m > 0.02) {
+        vec3 forest_floor = mix(vec3(0.14, 0.19, 0.10), vec3(0.19, 0.16, 0.10), smoothstep(0.30, 0.76, n3.x));
+        forest_floor *= (0.84 + 0.32 * n4.x);
+        meadow = mix(meadow, forest_floor, clamp(wood_m * 0.72, 0.0, 0.76));
+    }
+
+    // Close-up grass tuft & pebble micro-detail.
+    vec2 close_grad = vec2(0.0);
+    float close_peb = 0.5;
+    if (close_detail > 0.01) {
+        vec3 c1 = vnoise_d(p * 1.9);
+        vec3 c2 = vnoise_d(p * 7.5);
+        close_peb = c2.x;
+        float tufts = c1.x * 0.68 + c2.x * 0.32;
+        meadow = mix(meadow, meadow * 0.74, smoothstep(0.48, 0.82, tufts) * 0.36 * close_detail);
+        meadow *= (1.0 + (c2.x - 0.5) * 0.15 * close_detail);
+        close_grad = -(c1.yz * 0.48 + c2.yz * 0.44);
+    }
+
+    // Slope-driven craggy grey-slate outcrops on highlands & rim hills (suppressed on low muddy riverbanks!).
+    float rock_n = n2.x * 0.55 + n3.x * 0.45;
+    float upland_gate = smoothstep(2.6, 8.0, v_ground_y) * (1.0 - smoothstep(0.04, 0.35, bank_m));
+    float scree = smoothstep(0.075, 0.22, slope + high_m * 0.032 + (rock_n - 0.5) * 0.065) * upland_gate;
+    vec3 albedo = meadow;
+    if (scree > 0.005) {
+        float ridge_crack = 1.0 - abs(n4.x * 2.0 - 1.0);
+        vec3 slate = mix(vec3(0.21, 0.21, 0.20), vec3(0.36, 0.34, 0.30), smoothstep(0.22, 0.80, n3.x));
+        slate *= (0.76 + ridge_crack * 0.34);
+        float clay_rim = smoothstep(0.0, 0.42, scree) * (1.0 - smoothstep(0.42, 0.92, scree));
+        vec3 scree_col = mix(slate, ground_dirt * 0.92, clay_rim * 0.48);
+        if (close_detail > 0.01) {
+            scree_col *= (0.86 + close_peb * 0.28 * close_detail);
+        }
+        albedo = mix(meadow, scree_col, scree);
+    }
+
+    // Trodden earth & cobble village green under settlements.
+    float soil_mask = 0.0;
+    if (yard_m > 0.02) {
+        vec3 yard_col = mix(ground_dirt * 1.06, vec3(0.34, 0.30, 0.24), smoothstep(0.35, 0.80, n3.x));
+        albedo = mix(albedo, yard_col, yard_m * 0.62);
+        soil_mask = max(soil_mask, yard_m * 0.55);
+    }
+
+    // Pack-driven winding medieval roads (packed earth, wheel ruts, cobbled highways, hill tracks).
+    float damp_mud = 0.0;
+    float puddle = 0.0;
+    if (road_m > 0.01) {
+        float edge_grass = smoothstep(0.10, 0.55, road_m);
+        float ruts = smoothstep(0.32, 0.72, road_m) * (1.0 - smoothstep(0.76, 0.96, road_m)) * (0.65 + 0.35 * n3.x);
+        vec3 packed_earth = ground_dirt * (0.94 + 0.36 * n4.x);
+        vec3 cobble = mix(vec3(0.39, 0.36, 0.31), vec3(0.49, 0.45, 0.38), smoothstep(0.30, 0.75, n4.x));
+        vec3 road_col = mix(packed_earth, cobble, smoothstep(0.62, 0.95, road_sty) * 0.72);
+        road_col = mix(road_col, ground_dirt * 0.66, ruts * 0.45);
+        if (close_detail > 0.01) {
+            road_col = mix(road_col, vec3(0.47, 0.44, 0.39), smoothstep(0.74, 0.92, close_peb) * 0.32 * close_detail);
+        }
+        albedo = mix(albedo, road_col, edge_grass * 0.92);
+        soil_mask = max(soil_mask, edge_grass);
+
+        float rain_pools = smoothstep(0.48, 0.78, wetness);
+        if (rain_pools > 0.01 && close_detail > 0.01) {
+            float p_field = vnoise(p * 0.38 + vec2(5.1, -2.3)) * 0.58 + vnoise(p * 1.05 + vec2(-2.7, 4.1)) * 0.42;
+            puddle = clamp(ruts * smoothstep(0.54, 0.72, p_field) * rain_pools * 0.85, 0.0, 1.0) * close_detail;
+            damp_mud = clamp((ruts * 0.45 + edge_grass * 0.22) * wetness, 0.0, 1.0);
+            albedo *= (1.0 - damp_mud * 0.16);
+        } else if (wetness > 0.01) {
+            damp_mud = edge_grass * 0.14 * wetness;
+            albedo *= (1.0 - damp_mud * 0.14);
+        }
+    }
+
+    // Covert footpath (subtle forest trail; faintly illuminated in ochre when Alt/Covert active).
+    if (covert_m > 0.02) {
+        vec3 cov_col = mix(ground_dirt * 0.82, vec3(0.64, 0.50, 0.22), clamp(show_covert, 0.0, 1.0) * 0.82);
+        float cov_w = covert_m * mix(0.36, 0.88, clamp(show_covert, 0.0, 1.0));
+        albedo = mix(albedo, cov_col, cov_w);
+    }
+
+    // Rich mossy-muddy riverbank verge, damp dark silt & gravel bar (never pale concrete).
+    float below_bank = 1.0 - smoothstep(water_y - 0.30, water_y + 1.45, v_ground_y);
+    float wet_bank = clamp(max(bank_m * 0.92, below_bank), 0.0, 1.0);
+    if (wet_bank > 0.02) {
+        vec3 reed_verge = mix(vec3(0.18, 0.21, 0.12), ground_dirt * 0.72, smoothstep(0.25, 0.78, n3.x));
+        vec3 wet_silt   = mix(vec3(0.16, 0.14, 0.11), vec3(0.23, 0.20, 0.16), smoothstep(0.25, 0.80, n4.x));
+        vec3 bank_col   = mix(reed_verge, wet_silt, clamp(below_bank * 1.15, 0.0, 1.0));
+        albedo = mix(albedo, bank_col, wet_bank * 0.82);
+        damp_mud = max(damp_mud, below_bank * 0.55);
+    }
+
+    // Subtle atmospheric desaturation far outside playable valley bounds so the valley naturally reads as the focus.
+    float out_d = length(max(max(-p, p - world_extent), vec2(0.0)));
+    if (out_d > 8.0) {
+        float out_f = smoothstep(8.0, 160.0, out_d);
+        float lum_o = dot(albedo, vec3(0.299, 0.587, 0.114));
+        albedo = mix(albedo, mix(vec3(lum_o), albedo, 0.76) * 0.88, out_f * 0.45);
+    }
+
+    // Compose analytical relief normal + furrow + micro-bump.
+    float h_amp = mix(0.13, 0.30, scree) * hill_detail * (1.0 - puddle * 0.88);
+    vec2 bump_xz = -(n2.yz * 0.34 + n3.yz * 0.40 + n4.yz * 0.32 * mid_detail) * h_amp + furrow_grad;
+    if (close_detail > 0.01) {
+        float bump_s = mix(0.15, 0.32, max(soil_mask, scree)) * close_detail * (1.0 - puddle * 0.90);
+        bump_xz += close_grad * bump_s;
+    }
+    vec3 ground_n = normalize(base_n + vec3(bump_xz.x, 0.0, bump_xz.y));
+
+    float sh = sample_shadow(light_clip);
+    float ndotl = max(dot(ground_n, sun_towards), 0.0);
+    vec3 amb = ambient_above * mix(shadow_tint, vec3(1.0), sh);
+    vec3 direct = sun_colour * ndotl * sh;
+    vec3 col = albedo * (amb + direct);
+
+    vec3 V_ground = normalize(eye - world);
+    if (damp_mud > 0.01) {
+        vec3 R_mud = reflect(-V_ground, ground_n);
+        float f_mud = 0.04 + 0.48 * pow(clamp(1.0 - max(dot(ground_n, V_ground), 0.0), 0.0, 1.0), 4.0);
+        vec3 sky_r = mix(sky_horizon * 0.88, fog_colour * 0.65, clamp(R_mud.y * 2.0, 0.0, 1.0));
+        vec3 H = safe_half(sun_towards, V_ground);
+        float m_spec = pow(max(dot(ground_n, H), 0.0), mix(18.0, 52.0, damp_mud)) * sh;
+        col += sky_r * f_mud * damp_mud * 0.46 + sun_colour * m_spec * damp_mud * 0.34;
+    }
+    if (puddle > 0.01) {
+        vec2 rip = vec2(vnoise(p * 3.8) - 0.5, vnoise(p * 3.8 + 11.7) - 0.5) * 0.030;
+        vec3 puddle_n = normalize(vec3(rip.x, 1.0, rip.y));
+        vec3 R = reflect(-V_ground, puddle_n);
+        float fresnel = mix(0.22, 0.82, pow(clamp(1.0 - max(V_ground.y, 0.0), 0.0, 1.0), 2.8));
+        vec3 sky_refl = mix(sky_horizon * 0.96, fog_colour * 0.72, clamp(R.y * 2.2, 0.0, 1.0));
+        float sun_spec = pow(max(dot(R, sun_towards), 0.0), 72.0) * sh;
+        sky_refl += sun_colour * sun_spec * 1.10;
+        col = mix(col * (1.0 - puddle * 0.28), sky_refl, puddle * fresnel);
+    }
+
+    // Bounded local dynamic point lights (settlement campfires, lanterns, braziers, carried torches).
+    if (point_light_count > 0) {
+        int n_lights = min(point_light_count, 24);
+        vec3 pl_diff = vec3(0.0);
+        for (int i = 0; i < n_lights; i++) {
+            vec4 lp = point_light_pos[i];
+            vec3 to_l = lp.xyz - world;
+            float d2 = dot(to_l, to_l);
+            float ratio = d2 * lp.w;
+            if (ratio >= 1.0 || d2 < 1e-6) continue;
+            float w = 1.0 - ratio * ratio;
+            float atten = (w * w) / (d2 + light_params.x);
+            vec3 L = to_l * inversesqrt(d2);
+            float ndotl_raw = dot(ground_n, L);
+            float ndotl_pl = max(ndotl_raw, 0.0);
+            float wrap_pl = max((ndotl_raw + light_params.y) / (1.0 + light_params.y), 0.0);
+            float eff_ndotl = max(ndotl_pl, wrap_pl * (0.5 + light_params.z));
+            pl_diff += point_light_col[i].rgb * atten * eff_ndotl;
+        }
+        col += min(max(albedo * pl_diff, vec3(0.0)), vec3(light_params.w));
+    }
+
+    float haze = clamp((dist - fog_range.x) / max(fog_range.y - fog_range.x, 1.0), 0.0, 1.0);
+    haze = pow(haze, 1.15) * fog_density;
+    vec3 V_dir = normalize(world - eye);
+    vec3 fog_c = fog_colour + sun_colour * pow(max(dot(V_dir, sun_towards), 0.0), 6.0) * 0.08 * clamp(key_visibility, 0.0, 1.0);
+    col = mix(col, fog_c, haze);
+
+    out_colour = vec4(col, 0.0);
+    out_gbuf = vec4(oct_encode(base_n), log2(1.0 + dist), 0.0);
+}
+"""
+
+pub let CAMPAIGN_WATER_VERT = """
+#version 330 core
+layout(location = 0) in vec3 pos_bed;    // x_m, bed_y, z_m
+layout(location = 1) in vec3 river_uv;   // along_m, across_u, half_w
+uniform mat4 view_proj;
+uniform mat4 light_view_proj;
+uniform float water_y;
+
+out vec3 world;
+out vec3 v_uv;
+out float v_depth;
+centroid out vec4 light_clip;
+
+void main() {
+    world = vec3(pos_bed.x, water_y, pos_bed.z);
+    v_uv = river_uv;
+    v_depth = water_y - pos_bed.y;
+    light_clip = light_view_proj * vec4(world, 1.0);
+    gl_Position = view_proj * vec4(world, 1.0);
+}
+"""
+
+pub let CAMPAIGN_WATER_FRAG = """
+#version 330 core
+in vec3 world;
+in vec3 v_uv;
+in float v_depth;
+centroid in vec4 light_clip;
+
+uniform vec3 eye;
+uniform float time_s;
+uniform float flood;
+uniform vec3 sun_towards;
+uniform vec3 sun_colour;
+uniform vec3 sky_zenith;
+uniform vec3 sky_horizon;
+uniform vec3 ambient_above;
+uniform vec3 shadow_tint;
+uniform vec3 fog_colour;
+uniform vec2 fog_range;
+uniform float fog_density;
+uniform float shadow_strength;
+uniform float key_visibility;
+uniform sampler2D shadow_map;
+uniform int point_light_count;
+uniform vec4 point_light_pos[24];
+uniform vec4 point_light_col[24];
+uniform vec4 light_params;
+
+layout(location = 0) out vec4 out_colour;
+layout(location = 1) out vec4 out_gbuf;
+
+float hash21(vec2 p) {
+    p = fract(p * vec2(127.1, 311.7));
+    p += dot(p, p + 34.23);
+    return fract(p.x * p.y);
+}
+
+vec3 vnoise_d(vec2 p) {
+    vec2 i = floor(p);
+    vec2 f = fract(p);
+    vec2 u = f * f * (3.0 - 2.0 * f);
+    vec2 du = 6.0 * f * (1.0 - f);
+    float a = hash21(i);
+    float b = hash21(i + vec2(1.0, 0.0));
+    float c = hash21(i + vec2(0.0, 1.0));
+    float d = hash21(i + vec2(1.0, 1.0));
+    float k1 = b - a;
+    float k2 = c - a;
+    float k3 = a - b - c + d;
+    return vec3(
+        a + k1 * u.x + k2 * u.y + k3 * u.x * u.y,
+        du.x * (k1 + k3 * u.y),
+        du.y * (k2 + k3 * u.x)
+    );
+}
+
+float sample_shadow(vec4 lc) {
+    if (shadow_strength <= 0.001) return 1.0;
+    vec3 proj = lc.xyz / lc.w;
+    proj = proj * 0.5 + 0.5;
+    if (proj.x <= 0.002 || proj.x >= 0.998 || proj.y <= 0.002 || proj.y >= 0.998 || proj.z >= 0.999) {
+        return 1.0;
+    }
+    vec2 texel = 1.0 / vec2(textureSize(shadow_map, 0));
+    float bias = 0.00075;
+    float sum = 0.0;
+    for (int y = -1; y <= 1; y++) {
+        for (int x = -1; x <= 1; x++) {
+            float d = texture(shadow_map, proj.xy + vec2(x, y) * texel * 1.25).r;
+            sum += (proj.z - bias <= d) ? 1.0 : 0.0;
+        }
+    }
+    float vis = sum / 9.0;
+    float edge = min(min(proj.x, 1.0 - proj.x), min(proj.y, 1.0 - proj.y));
+    float z_fade = 1.0 - smoothstep(0.92, 0.995, proj.z);
+    vis = mix(1.0, vis, smoothstep(0.0, 0.06, edge) * z_fade);
+    return mix(1.0 - shadow_strength, 1.0, vis);
+}
+
+void main() {
+    if (v_depth <= 0.01) discard;
+    float shore_alpha = smoothstep(0.01, 0.34, v_depth);
+    float dist = distance(world, eye);
+
+    // Downstream advected dual-layer analytical ripples.
+    float flow_spd = mix(1.85, 4.6, flood);
+    vec2 flow_uv = vec2(v_uv.y * v_uv.z * 0.55, v_uv.x * 0.38 - time_s * flow_spd * 0.25);
+    vec3 r1 = vnoise_d(flow_uv * 1.15 + vec2(0.0, -time_s * 0.42));
+    vec3 r2 = vnoise_d(flow_uv * 2.65 + vec2(r1.x * 0.9, -time_s * 0.85));
+    float rip_amp = mix(0.075, 0.165, flood);
+    vec3 wn = normalize(vec3((r1.y + r2.y * 0.65) * rip_amp, 1.0, (r1.z + r2.z * 0.65) * rip_amp));
+
+    vec3 V = normalize(eye - world);
+    vec3 R = reflect(-V, wn);
+    float ndotv = clamp(dot(wn, V), 0.0, 1.0);
+    float fresnel = mix(0.08, 0.82, pow(1.0 - ndotv, 3.2));
+
+    // Calm northern European river vs muddy surging floodwater.
+    float deep_t = smoothstep(0.15, 1.45, v_depth);
+    vec3 calm_shallow = vec3(0.17, 0.23, 0.20);
+    vec3 calm_deep    = vec3(0.07, 0.14, 0.19);
+    vec3 flood_mud    = vec3(0.15, 0.13, 0.10);
+    vec3 water_base   = mix(mix(calm_shallow, calm_deep, deep_t), flood_mud, flood * 0.72);
+
+    float sh = sample_shadow(light_clip);
+    vec3 lit_base = water_base * (ambient_above * mix(shadow_tint, vec3(1.0), sh) + sun_colour * max(dot(wn, sun_towards), 0.0) * sh * 0.65);
+
+    vec3 sky_refl = mix(sky_horizon * 0.95, sky_zenith * 1.10, clamp(R.y * 1.6, 0.0, 1.0));
+    float spec_exp = mix(96.0, 36.0, flood);
+    float sun_spec = pow(max(dot(R, sun_towards), 0.0), spec_exp) * sh * clamp(key_visibility, 0.0, 1.0);
+    vec3 col = mix(lit_base, sky_refl, fresnel) + sun_colour * sun_spec * mix(1.35, 0.75, flood);
+
+    // Subtle shoreline ripple edge & flood whitewater foam streaks.
+    float shore_foam = (1.0 - smoothstep(0.04, 0.42, v_depth)) * smoothstep(0.42, 0.76, r2.x) * (0.32 + 0.48 * flood);
+    float rapid_foam = flood * smoothstep(0.62, 0.84, r1.x * 0.55 + r2.x * 0.45) * smoothstep(0.15, 0.85, v_depth);
+    float foam = clamp(shore_foam + rapid_foam * 0.75, 0.0, 0.85);
+    vec3 foam_col = mix(vec3(0.64, 0.69, 0.72), vec3(0.76, 0.74, 0.68), flood) * (ambient_above + sun_colour * sh * 0.55);
+    col = mix(col, foam_col, foam);
+
+    // Shimmering point-light reflections from bridge lanterns, campfires & passing torches.
+    if (point_light_count > 0) {
+        int n_lights = min(point_light_count, 24);
+        vec3 pl_sum = vec3(0.0);
+        for (int i = 0; i < n_lights; i++) {
+            vec4 lp = point_light_pos[i];
+            vec3 to_l = lp.xyz - world;
+            float d2 = dot(to_l, to_l);
+            float ratio = d2 * lp.w;
+            if (ratio >= 1.0 || d2 < 1e-6) continue;
+            float w = 1.0 - ratio * ratio;
+            float atten = (w * w) / (d2 + light_params.x);
+            vec3 L = to_l * inversesqrt(d2);
+            float sp = pow(max(dot(R, L), 0.0), 48.0);
+            pl_sum += point_light_col[i].rgb * atten * (0.18 + sp * 1.15);
+        }
+        col += min(max(pl_sum, vec3(0.0)), vec3(light_params.w));
+    }
+
+    float haze = clamp((dist - fog_range.x) / max(fog_range.y - fog_range.x, 1.0), 0.0, 1.0);
+    haze = pow(haze, 1.15) * fog_density;
+    vec3 V_dir = normalize(world - eye);
+    vec3 fog_c = fog_colour + sun_colour * pow(max(dot(V_dir, sun_towards), 0.0), 6.0) * 0.08 * clamp(key_visibility, 0.0, 1.0);
+    col = mix(col, fog_c, haze);
+
+    // Blend uses gl::blend_func_separate(SRC_ALPHA, ONE_MINUS_SRC_ALPHA, ZERO, ONE) so scene.a (marker coverage) stays 0.0.
+    out_colour = vec4(col, shore_alpha * 0.94);
+    out_gbuf = vec4(0.5, 0.5, log2(1.0 + dist), 0.0);
+}
+"""

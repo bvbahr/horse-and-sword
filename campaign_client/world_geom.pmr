@@ -1,0 +1,1303 @@
+// Pack-driven 3D miniature battle-map terrain heightfield, road/biome data maps, river water mesh,
+// and perspective 3D diorama camera with terrain raycasting (`campaign_client/world_geom.pmr`).
+// Pure CPU (zero GL/SDL dependencies) so both the live OpenGL client and headless `ui_test.pmr`
+// share identical elevation, projection, framing, and raycast math across any campaign pack.
+import "std/math32"
+import "std/vecmath"
+import "../client/ui/layout"
+import "../core/campaign_world" as cw
+
+// 1.0 campaign km maps to 24.0 miniature 3D battle-world metres (a 20x20 km Vale becomes a 480x480 m rolling valley).
+pub let WORLD_METRES_PER_KM: f32 = 24.0
+pub let SCENIC_APRON_M: f32      = 460.0
+pub let RIVER_BED_Y: f32         = -3.4
+
+pub let TERRAIN_GRID_CELLS = 224
+pub let HEIGHT_LUT_RES     = 256
+pub let DATA_TEX_RES       = 512
+
+pub let CAM_MIN_DIST_M: f32     = 44.0
+pub let CAM_MAX_DIST_M: f32     = 760.0
+pub let CAM_FOV_RAD: f32        = 0.6632251   // 38 degrees vertical FOV: natural miniature telephoto framing
+pub let CAM_NEAR_M: f32         = 2.0
+pub let CAM_FAR_M: f32          = 3200.0
+pub let CAM_PITCH_MIN_RAD: f32  = 0.38        // ~22 deg
+pub let CAM_PITCH_MAX_RAD: f32  = 1.24        // ~71 deg
+pub let CAM_PITCH_BIAS_MAX: f32 = 0.24
+
+// ---- Coordinate conversions (+X = East, -Z = North, +Y = Up)
+
+pub fn km_to_world_x(x_km: f64) -> f32 {
+    return f32(x_km) * WORLD_METRES_PER_KM
+}
+
+pub fn km_to_world_z(world_h_km: f64, y_km: f64) -> f32 {
+    return f32(world_h_km - y_km) * WORLD_METRES_PER_KM
+}
+
+pub fn world_x_to_km(x_m: f32) -> f64 {
+    return f64(x_m) / f64(WORLD_METRES_PER_KM)
+}
+
+pub fn world_z_to_km(world_h_km: f64, z_m: f32) -> f64 {
+    return world_h_km - (f64(z_m) / f64(WORLD_METRES_PER_KM))
+}
+
+// Converts campaign heading_rad (0 = +X East, +PI/2 = +Y_km North) into battle AgentView.heading
+// (0 = +Z South, +PI/2 = +X East, PI = -Z North).
+pub fn campaign_heading_to_agent(heading_rad: f64) -> f32 {
+    let dir_x = f32(cos(heading_rad))
+    let dir_z = -f32(sin(heading_rad))
+    return atan2(dir_x, dir_z)
+}
+
+// Water surface elevation in world metres driven smoothly by authoritative `world.water_level`.
+// Calm river sits in the carved trench (-1.78 m) leaving exposed ford stepping-stones; flood (>= 0.70)
+// swells up to -0.52 m, submerging shallow fords and climbing the muddy banks.
+pub fn water_surface_y(water_level: f64) -> f32 {
+    let lvl = clamp(f32(water_level), 0.0, 1.0)
+    if lvl <= 0.45 {
+        let t = lvl / 0.45
+        return -1.92 + (t * 0.34)
+    }
+    let t = (lvl - 0.45) / 0.55
+    return -1.58 + (t * 1.12)
+}
+
+// Flood turbulence factor in [0, 1] used by the water shader & crossing visuals.
+pub fn flood_intensity(water_level: f64) -> f32 {
+    return smoothstep_f32(0.55, 0.80, f32(water_level))
+}
+
+// ---- Math & deterministic hashing helpers
+
+fn smoothstep_f32(edge0: f32, edge1: f32, val: f32) -> f32 {
+    if edge1 <= edge0 {
+        return if val >= edge1 then 1.0 else 0.0
+    }
+    let frac = clamp((val - edge0) / (edge1 - edge0), 0.0, 1.0)
+    return frac * frac * (3.0 - (2.0 * frac))
+}
+
+fn lerp_f32(val_a: f32, val_b: f32, frac: f32) -> f32 {
+    return val_a + ((val_b - val_a) * frac)
+}
+
+fn hash21(px: f32, pz: f32) -> f32 {
+    let dot_v = (px * 127.1) + (pz * 311.7)
+    let raw   = sin(dot_v) * 43758.5453123
+    return raw - floor(raw)
+}
+
+fn value_noise(px: f32, pz: f32) -> f32 {
+    let ix = floor(px)
+    let iz = floor(pz)
+    let fx = px - ix
+    let fz = pz - iz
+    let ux = fx * fx * (3.0 - (2.0 * fx))
+    let uz = fz * fz * (3.0 - (2.0 * fz))
+    let a  = hash21(ix, iz)
+    let b  = hash21(ix + 1.0, iz)
+    let c  = hash21(ix, iz + 1.0)
+    let d  = hash21(ix + 1.0, iz + 1.0)
+    return lerp_f32(lerp_f32(a, b, ux), lerp_f32(c, d, ux), uz)
+}
+
+fn fbm2(px: f32, pz: f32) -> f32 {
+    let n1 = value_noise(px, pz)
+    let n2 = value_noise((px * 2.03) + 13.7, (pz * 2.03) - 7.1)
+    let n3 = value_noise((px * 4.11) - 5.3, (pz * 4.11) + 19.4)
+    return (n1 * 0.56) + (n2 * 0.29) + (n3 * 0.15)
+}
+
+fn point_seg_dist_sq(px: f32, pz: f32, ax: f32, az: f32, bx: f32, bz: f32) -> f32 {
+    let abx  = bx - ax
+    let abz  = bz - az
+    let len2 = (abx * abx) + (abz * abz)
+    if len2 <= 0.0001 {
+        let dx = px - ax
+        let dz = pz - az
+        return (dx * dx) + (dz * dz)
+    }
+    let proj = clamp((((px - ax) * abx) + ((pz - az) * abz)) / len2, 0.0, 1.0)
+    let cx   = ax + (abx * proj)
+    let cz   = az + (abz * proj)
+    let dx   = px - cx
+    let dz   = pz - cz
+    return (dx * dx) + (dz * dz)
+}
+
+fn edge_point_count(edge: *cw::EdgeSpec) -> int {
+    return edge.waypoints.len() + 2
+}
+
+fn edge_point_world(spec: *cw::CampaignContent, edge_id: int, pt_idx: int) -> vecmath::Vec2 {
+    let edge = &spec.edges[edge_id]
+    if pt_idx <= 0 {
+        let node = &spec.nodes[edge.from_node]
+        return vecmath::Vec2(km_to_world_x(node.x_km), km_to_world_z(spec.height_km, node.y_km))
+    }
+    if pt_idx <= edge.waypoints.len() {
+        let wp = edge.waypoints[pt_idx - 1]
+        return vecmath::Vec2(km_to_world_x(wp.x_km), km_to_world_z(spec.height_km, wp.y_km))
+    }
+    let node = &spec.nodes[edge.to_node]
+    return vecmath::Vec2(km_to_world_x(node.x_km), km_to_world_z(spec.height_km, node.y_km))
+}
+
+// Smoothly samples an edge polyline at `t in [0, 1]` along segment `seg` using quadratic corner rounding.
+fn edge_curve_point(spec: *cw::CampaignContent, edge_id: int, seg: int, frac: f32) -> vecmath::Vec2 {
+    let cnt = edge_point_count(&spec.edges[edge_id])
+    let p_a = edge_point_world(spec, edge_id, seg)
+    let p_b = edge_point_world(spec, edge_id, seg + 1)
+    if cnt <= 2 {
+        return vecmath::Vec2(lerp_f32(p_a.x, p_b.x, frac), lerp_f32(p_a.y, p_b.y, frac))
+    }
+    let p_prev = edge_point_world(spec, edge_id, max(0, seg - 1))
+    let p_next = edge_point_world(spec, edge_id, min(cnt - 1, seg + 2))
+    let m0x    = (p_b.x - p_prev.x) * 0.35
+    let m0z    = (p_b.y - p_prev.y) * 0.35
+    let m1x    = (p_next.x - p_a.x) * 0.35
+    let m1z    = (p_next.y - p_a.y) * 0.35
+    let t2     = frac * frac
+    let t3     = t2 * frac
+    let h00    = (2.0 * t3) - (3.0 * t2) + 1.0
+    let h10    = t3 - (2.0 * t2) + frac
+    let h01    = (-2.0 * t3) + (3.0 * t2)
+    let h11    = t3 - t2
+    return vecmath::Vec2(
+        (h00 * p_a.x) + (h10 * m0x) + (h01 * p_b.x) + (h11 * m1x),
+        (h00 * p_a.y) + (h10 * m0z) + (h01 * p_b.y) + (h11 * m1z),
+    )
+}
+
+// ---- Pack-derived 3D terrain heightfield & GPU data textures
+
+pub struct WorldTerrain {
+    pub world_w_km:   f64,
+    pub world_h_km:   f64,
+    pub world_w_m:    f32,
+    pub world_h_m:    f32,
+    pub lut_min_x:    f32,
+    pub lut_min_z:    f32,
+    pub lut_span_x:   f32,
+    pub lut_span_z:   f32,
+    pub lut_res:      int,
+    pub heights:      Array[f32],   // HEIGHT_LUT_RES * HEIGHT_LUT_RES baked heights over playable world + margin
+    pub node_pad_y:   Array[f32],   // level terrace elevation under each settlement
+    pub node_pad_r:   Array[f32],   // terrace radius (m) under each settlement
+    pub tex_min_x:    f32,
+    pub tex_min_z:    f32,
+    pub tex_span_x:   f32,
+    pub tex_span_z:   f32,
+    pub tex_res:      int,
+    pub roads_rgba:   Array[u8],    // R=road, G=road_style, B=river_bank, A=covert_trail
+    pub biomes_rgba:  Array[u8],    // R=arable, G=woodland, B=highland, A=settlement_yard
+    pub has_rivers:   bool,
+    pub rim_pass_x:   Array[f32],   // valley rim pass anchors (rivers + outward border nodes)
+    pub rim_pass_z:   Array[f32],
+    pub max_height_m: f32,
+}
+
+struct ElevStats {
+    min_elev:   f32,
+    elev_span:  f32,
+    relief_cap: f32,
+}
+
+fn compute_elev_stats(spec: *cw::CampaignContent) -> ElevStats {
+    if spec.nodes.len() == 0 {
+        return ElevStats(min_elev = 0.0, elev_span = 1.0, relief_cap = 0.0)
+    }
+    let mut lo: f32 = 1.0e9
+    let mut hi: f32 = -1.0e9
+    for node in &spec.nodes {
+        let ev = f32(node.elevation_m)
+        set lo = min(lo, ev)
+        set hi = max(hi, ev)
+    }
+    let span = max(0.0, hi - lo)
+    // Scale pack elevation span naturally: Vale (225 m span) -> ~24.5 m ridge relief; flat coastal pack (8 m) -> ~0.9 m.
+    let cap = min(span, 260.0) * 0.11
+    return ElevStats(min_elev = lo, elev_span = max(1.0, span), relief_cap = cap)
+}
+
+fn nearest_river_info(spec: *cw::CampaignContent, x_m: f32, z_m: f32) -> struct { dist_m: f32, chan_hw: f32 } {
+    let mut best_d2: f32 = 1.0e12
+    let mut best_hw: f32 = 7.5
+    for feat in &spec.terrain_features {
+        if feat.kind != "river" or feat.points.len() < 2 {
+            continue
+        }
+        let hw = max(4.8, f32(feat.radius_km) * WORLD_METRES_PER_KM * 0.72)
+        for seg in 0..(feat.points.len() - 1) {
+            let p0 = feat.points[seg]
+            let p1 = feat.points[seg + 1]
+            let ax = km_to_world_x(p0.x_km)
+            let az = km_to_world_z(spec.height_km, p0.y_km)
+            let bx = km_to_world_x(p1.x_km)
+            let bz = km_to_world_z(spec.height_km, p1.y_km)
+            let d2 = point_seg_dist_sq(x_m, z_m, ax, az, bx, bz)
+            if d2 < best_d2 {
+                set best_d2 = d2
+                set best_hw = hw
+            }
+        }
+    }
+    let raw_d  = sqrt(best_d2)
+    let wobble = (fbm2((x_m * 0.042) + 3.1, (z_m * 0.042) - 1.9) - 0.5) * 3.8
+    return struct(dist_m = max(0.0, raw_d + wobble), chan_hw = best_hw)
+}
+
+fn nearest_shallow_ford_dist(spec: *cw::CampaignContent, x_m: f32, z_m: f32) -> f32 {
+    let mut best_d2: f32 = 1.0e12
+    for edge in &spec.edges {
+        if edge.clandestine or edge.toll_silver > 0 {
+            continue
+        }
+        let ckind = &spec.crossing_kinds[edge.crossing_kind]
+        if ckind.requires_pass or ckind.weather_closes_at < 0.0 {
+            continue
+        }
+        for portal in &edge.crossing_portals {
+            let px = km_to_world_x(portal.x_km)
+            let pz = km_to_world_z(spec.height_km, portal.y_km)
+            let dx = x_m - px
+            let dz = z_m - pz
+            let d2 = (dx * dx) + (dz * dz)
+            if d2 < best_d2 {
+                set best_d2 = d2
+            }
+        }
+    }
+    return sqrt(best_d2)
+}
+
+fn raw_base_elevation(spec: *cw::CampaignContent, stats: *ElevStats, x_m: f32, z_m: f32) -> f32 {
+    // Organic rolling northern European valley swells (matching battle map character).
+    let und = ((sin((x_m * 0.017) + (z_m * 0.011) + 0.6) * 0.46) +
+        (cos((x_m * 0.012) - (z_m * 0.019) - 0.4) * 0.34) +
+        (sin((x_m * 0.034) + (z_m * 0.027) + 1.8) * 0.20)) * 1.45
+
+    // Smooth inverse-distance node elevation field (gives Hill a genuine elevated ridge shoulder).
+    let mut w_sum: f32 = 0.0
+    let mut e_sum: f32 = 0.0
+    if stats.relief_cap > 0.2 {
+        for node in &spec.nodes {
+            let node_x = km_to_world_x(node.x_km)
+            let node_z = km_to_world_z(spec.height_km, node.y_km)
+            let dx     = x_m - node_x
+            let dz     = z_m - node_z
+            let norm   = (f32(node.elevation_m) - stats.min_elev) / stats.elev_span
+            let inv_w  = 1.0 / (2600.0 + (dx * dx) + (dz * dz))
+            set w_sum += inv_w
+            set e_sum += inv_w * norm * stats.relief_cap
+        }
+    }
+    let node_h = if w_sum > 0.0 then (e_sum / w_sum) else 0.0
+
+    // Sculpted upland ridges from authored `"highland"` features + gentle lowland flattening on `"arable"`.
+    let mut high_h: f32 = 0.0
+    let mut arab_w: f32 = 0.0
+    for feat in &spec.terrain_features {
+        if feat.kind != "highland" and feat.kind != "arable" {
+            continue
+        }
+        let rad_m = max(18.0, f32(feat.radius_km) * WORLD_METRES_PER_KM)
+        for point in &feat.points {
+            let feat_x = km_to_world_x(point.x_km)
+            let feat_z = km_to_world_z(spec.height_km, point.y_km)
+            let dx     = x_m - feat_x
+            let dz     = z_m - feat_z
+            let dist   = sqrt((dx * dx) + (dz * dz))
+            let mask   = 1.0 - smoothstep_f32(rad_m * 0.12, rad_m * 1.18, dist)
+            if feat.kind == "highland" {
+                let crag   = 0.72 + (0.56 * fbm2(x_m * 0.016, z_m * 0.016))
+                let peak   = 21.5 * mask * mask * crag
+                set high_h = max(high_h, peak)
+            } else {
+                set arab_w = max(arab_w, mask)
+            }
+        }
+    }
+    let floor_swells = und * (1.0 - (arab_w * 0.45))
+    return 1.2 + floor_swells + (node_h * 0.72) + high_h
+}
+
+fn rim_elevation(
+    world_w_m:  f32,
+    world_h_m:  f32,
+    rim_pass_x: []f32,
+    rim_pass_z: []f32,
+    x_m:        f32,
+    z_m:        f32,
+) -> f32 {
+    let dx_out   = max(0.0, max(-x_m, x_m - world_w_m))
+    let dz_out   = max(0.0, max(-z_m, z_m - world_h_m))
+    let out_dist = sqrt((dx_out * dx_out) + (dz_out * dz_out))
+    if out_dist <= 0.1 {
+        return 0.0
+    }
+    let rim_t = smoothstep_f32(18.0, 290.0, out_dist)
+    let n_hi  = fbm2((x_m * 0.0055) + 4.1, (z_m * 0.0055) - 2.7)
+    let n_cr  = fbm2((x_m * 0.014) - 8.3, (z_m * 0.014) + 5.9)
+    let raw   = rim_t * ((14.0 + (34.0 * n_hi * n_hi)) + (8.0 * n_cr))
+
+    // Gently carve valley passes where rivers or outward border gates meet the rim.
+    let mut pass_carve: f32 = 1.0
+    for idx in 0..rim_pass_x.len() {
+        let dx         = x_m - rim_pass_x[idx]
+        let dz         = z_m - rim_pass_z[idx]
+        let dist       = sqrt((dx * dx) + (dz * dz))
+        let drop       = 1.0 - (0.86 * (1.0 - smoothstep_f32(18.0, 120.0, dist)))
+        set pass_carve = min(pass_carve, drop)
+    }
+    return raw * pass_carve
+}
+
+// Evaluates exact pack-derived terrain height at `(x_m, z_m)` before LUT baking.
+fn eval_exact_height(
+    spec:       *cw::CampaignContent,
+    stats:      *ElevStats,
+    node_pad_y: []f32,
+    node_pad_r: []f32,
+    rim_pass_x: []f32,
+    rim_pass_z: []f32,
+    world_w_m:  f32,
+    world_h_m:  f32,
+    x_m:        f32,
+    z_m:        f32,
+) -> f32 {
+    let mut elev = raw_base_elevation(spec, stats, x_m, z_m)
+
+    // Flatten level terraces under settlements so cottages/walls never float on slopes.
+    for n_idx, node in &spec.nodes {
+        let node_x = km_to_world_x(node.x_km)
+        let node_z = km_to_world_z(spec.height_km, node.y_km)
+        let dx     = x_m - node_x
+        let dz     = z_m - node_z
+        let dist   = sqrt((dx * dx) + (dz * dz))
+        let pad_r  = node_pad_r[n_idx]
+        if dist < (pad_r + 16.0) {
+            let blend = 1.0 - smoothstep_f32(pad_r * 0.72, pad_r + 16.0, dist)
+            set elev  = lerp_f32(elev, node_pad_y[n_idx], blend)
+        }
+    }
+
+    // Add scenic surrounding valley hills outside playable bounds.
+    set elev += rim_elevation(world_w_m, world_h_m, rim_pass_x, rim_pass_z, x_m, z_m)
+
+    // Carve natural gently-sloping river valley channel (shoaled across shallow fords so stones break calm water).
+    let riv = nearest_river_info(spec, x_m, z_m)
+    if riv.dist_m < (riv.chan_hw * 3.15) {
+        let mut target_bed = RIVER_BED_Y
+        let ford_d = nearest_shallow_ford_dist(spec, x_m, z_m)
+        if ford_d < 16.0 {
+            let ford_t     = 1.0 - smoothstep_f32(5.0, 16.0, ford_d)
+            set target_bed = lerp_f32(RIVER_BED_Y, -1.96, ford_t)
+        }
+        let bank_w = 1.0 - smoothstep_f32(riv.chan_hw * 0.58, riv.chan_hw * 3.05, riv.dist_m)
+        set elev   = lerp_f32(elev, target_bed, bank_w * bank_w * (3.0 - (2.0 * bank_w)))
+    }
+    return elev
+}
+
+fn clamp_u8(val: f32) -> u8 {
+    return u8(clamp(int(round(clamp(val, 0.0, 1.0) * 255.0)), 0, 255))
+}
+
+// Builds the full baked CPU heightfield & 512x512 RGBA road/biome maps once for a loaded campaign pack.
+pub fn WorldTerrain.build(spec: *cw::CampaignContent, allocator: *mut mem::Allocator) -> WorldTerrain {
+    let world_w_m = f32(spec.width_km) * WORLD_METRES_PER_KM
+    let world_h_m = f32(spec.height_km) * WORLD_METRES_PER_KM
+    let stats     = compute_elev_stats(spec)
+
+    // Collect valley rim pass points (river endpoints + outward border nodes).
+    let rim = {
+        let mut pass_x     = Array[f32].with_cap(mut allocator, 16)
+        let mut pass_z     = Array[f32].with_cap(mut allocator, 16)
+        let mut any_rivers = false
+        for feat in &spec.terrain_features {
+            if feat.kind == "river" and feat.points.len() >= 2 {
+                set any_rivers = true
+                let first      = feat.points[0]
+                let last       = feat.points[feat.points.len() - 1]
+                mut pass_x.push(mut allocator, km_to_world_x(first.x_km))
+                mut pass_z.push(mut allocator, km_to_world_z(spec.height_km, first.y_km))
+                mut pass_x.push(mut allocator, km_to_world_x(last.x_km))
+                mut pass_z.push(mut allocator, km_to_world_z(spec.height_km, last.y_km))
+            }
+        }
+        for node in &spec.nodes {
+            if node.is_external {
+                mut pass_x.push(mut allocator, km_to_world_x(node.x_km))
+                mut pass_z.push(mut allocator, km_to_world_z(spec.height_km, node.y_km))
+            }
+        }
+        struct(pass_x = pass_x, pass_z = pass_z, has_rivers = any_rivers)
+    }
+
+    // Compute clean terrace pad height for every settlement.
+    let pads = {
+        let mut pad_y_arr = Array[f32].with_cap(mut allocator, spec.nodes.len())
+        let mut pad_r_arr = Array[f32].with_cap(mut allocator, spec.nodes.len())
+        for node in &spec.nodes {
+            let node_x     = km_to_world_x(node.x_km)
+            let node_z     = km_to_world_z(spec.height_km, node.y_km)
+            let raw_y      = raw_base_elevation(spec, &stats, node_x, node_z)
+            let pad_y: f32 = max(1.6, raw_y)
+            let pad_r: f32 = if node.is_external then 17.5 else if node.tier >= 3 then 16.5 else 13.0
+            mut pad_y_arr.push(mut allocator, pad_y)
+            mut pad_r_arr.push(mut allocator, pad_r)
+        }
+        struct(pad_y = pad_y_arr, pad_r = pad_r_arr)
+    }
+
+    // Bake fast bilinear heightfield LUT covering playable world + 90 m margin (~2.6 m/cell on Vale).
+    let margin_m: f32   = 90.0
+    let lut_min_x: f32  = -margin_m
+    let lut_min_z: f32  = -margin_m
+    let lut_span_x: f32 = world_w_m + (margin_m * 2.0)
+    let lut_span_z: f32 = world_h_m + (margin_m * 2.0)
+    let baked_h         = {
+        let mut h_arr       = Array[f32].with_len(mut allocator, HEIGHT_LUT_RES * HEIGHT_LUT_RES)
+        let mut peak_h: f32 = 4.0
+        for row in 0..HEIGHT_LUT_RES {
+            let sample_z = lut_min_z + ((f32(row) / f32(HEIGHT_LUT_RES - 1)) * lut_span_z)
+            for col in 0..HEIGHT_LUT_RES {
+                let sample_x = lut_min_x + ((f32(col) / f32(HEIGHT_LUT_RES - 1)) * lut_span_x)
+                let elev_h   = eval_exact_height(
+                    spec,
+                    &stats,
+                    pads.pad_y.slice(0, pads.pad_y.len()),
+                    pads.pad_r.slice(0, pads.pad_r.len()),
+                    rim.pass_x.slice(0, rim.pass_x.len()),
+                    rim.pass_z.slice(0, rim.pass_z.len()),
+                    world_w_m,
+                    world_h_m,
+                    sample_x,
+                    sample_z,
+                )
+                set h_arr[(row * HEIGHT_LUT_RES) + col] = elev_h
+                set peak_h = max(peak_h, elev_h)
+            }
+        }
+        struct(heights = h_arr, max_h = peak_h)
+    }
+
+    // Pre-subdivide curved road polylines for fast 512x512 road distance rasterization.
+    let seg_sub = 8
+    let roads   = {
+        let mut seg_ax    = Array[f32].with_cap(mut allocator, 256)
+        let mut seg_az    = Array[f32].with_cap(mut allocator, 256)
+        let mut seg_bx    = Array[f32].with_cap(mut allocator, 256)
+        let mut seg_bz    = Array[f32].with_cap(mut allocator, 256)
+        let mut seg_hw    = Array[f32].with_cap(mut allocator, 256)
+        let mut seg_style = Array[f32].with_cap(mut allocator, 256)
+        let mut seg_cov   = Array[bool].with_cap(mut allocator, 256)
+
+        for e_idx, edge in &spec.edges {
+            let surf        = &spec.surfaces[edge.surface]
+            let is_pave     = surf.speed_factor >= 1.15
+            let is_cart     = surf.speed_factor >= 1.0
+            let half_w: f32 = if edge.clandestine {
+                1.8
+            } else if is_pave {
+                3.3
+            } else if is_cart {
+                2.7
+            } else {
+                2.1
+            }
+            let style_v: f32 = if is_pave then 0.95 else if is_cart then 0.55 else 0.18
+            let p_cnt        = edge_point_count(edge)
+            for seg in 0..(p_cnt - 1) {
+                let mut prev = edge_curve_point(spec, e_idx, seg, 0.0)
+                for step in 1..(seg_sub + 1) {
+                    let frac = f32(step) / f32(seg_sub)
+                    let curr = edge_curve_point(spec, e_idx, seg, frac)
+                    mut seg_ax.push(mut allocator, prev.x)
+                    mut seg_az.push(mut allocator, prev.y)
+                    mut seg_bx.push(mut allocator, curr.x)
+                    mut seg_bz.push(mut allocator, curr.y)
+                    mut seg_hw.push(mut allocator, half_w)
+                    mut seg_style.push(mut allocator, style_v)
+                    mut seg_cov.push(mut allocator, edge.clandestine)
+                    set prev = curr
+                }
+            }
+        }
+        struct(ax = seg_ax, az = seg_az, bx = seg_bx, bz = seg_bz, hw = seg_hw, style = seg_style, cov = seg_cov)
+    }
+
+    // Bake 512x512 RGBA8 roads & biomes textures covering playable world + 48 m border.
+    let tex_pad: f32    = 48.0
+    let tex_min_x: f32  = -tex_pad
+    let tex_min_z: f32  = -tex_pad
+    let tex_span_x: f32 = world_w_m + (tex_pad * 2.0)
+    let tex_span_z: f32 = world_h_m + (tex_pad * 2.0)
+    let total_px        = DATA_TEX_RES * DATA_TEX_RES
+    let mut roads_rgba  = Array[u8].with_len(mut allocator, total_px * 4)
+    let mut biomes_rgba = Array[u8].with_len(mut allocator, total_px * 4)
+
+    for row in 0..DATA_TEX_RES {
+        let tex_z: f32 = tex_min_z + (((f32(row) + 0.5) / f32(DATA_TEX_RES)) * tex_span_z)
+        for col in 0..DATA_TEX_RES {
+            let tex_x: f32 = tex_min_x + (((f32(col) + 0.5) / f32(DATA_TEX_RES)) * tex_span_x)
+            let wobble     = (value_noise(tex_x * 0.14, tex_z * 0.14) - 0.5) * 0.95
+
+            // Roads & covert trails
+            let road_px = {
+                let mut road_m: f32  = 0.0
+                let mut style_m: f32 = 0.5
+                let mut cov_m: f32   = 0.0
+                for s_idx in 0..roads.ax.len() {
+                    let dist_sq = point_seg_dist_sq(tex_x, tex_z, roads.ax[s_idx], roads.az[s_idx], roads.bx[s_idx], roads.bz[s_idx])
+                    let half_w  = roads.hw[s_idx]
+                    let lim     = (half_w * 2.2) + 1.5
+                    if dist_sq > (lim * lim) {
+                        continue
+                    }
+                    let dist = sqrt(dist_sq) + wobble
+                    let band = 1.0 - smoothstep_f32(half_w * 0.55, half_w * 1.65, dist)
+                    if roads.cov[s_idx] {
+                        set cov_m = max(cov_m, band)
+                    } else if band > road_m {
+                        set road_m  = band
+                        set style_m = roads.style[s_idx]
+                    }
+                }
+                struct(road_m = road_m, style_m = style_m, cov_m = cov_m)
+            }
+
+            // Riverbank wet mud verge
+            let riv    = nearest_river_info(spec, tex_x, tex_z)
+            let bank_m = 1.0 - smoothstep_f32(riv.chan_hw * 0.80, riv.chan_hw * 2.15, riv.dist_m + (wobble * 1.6))
+
+            // Biome masks (arable, woodland, highland, settlement yard)
+            let bio_px = {
+                let mut arable_m: f32 = 0.0
+                let mut wood_m: f32   = 0.0
+                let mut high_m: f32   = 0.0
+                let edge_wob = (fbm2(tex_x * 0.028, tex_z * 0.028) - 0.5) * 14.0
+                for feat in &spec.terrain_features {
+                    if feat.kind == "river" {
+                        continue
+                    }
+                    let rad_m = max(16.0, f32(feat.radius_km) * WORLD_METRES_PER_KM)
+                    for point in &feat.points {
+                        let feat_x = km_to_world_x(point.x_km)
+                        let feat_z = km_to_world_z(spec.height_km, point.y_km)
+                        let dx     = tex_x - feat_x
+                        let dz     = tex_z - feat_z
+                        let dist   = sqrt((dx * dx) + (dz * dz)) + edge_wob
+                        let weight = 1.0 - smoothstep_f32(rad_m * 0.48, rad_m * 1.08, dist)
+                        if feat.kind == {
+                            "arable"   => { set arable_m = max(arable_m, weight) }
+                            "woodland" => { set wood_m = max(wood_m, weight) }
+                            "highland" => { set high_m = max(high_m, weight) }
+                            else       => {}
+                        }
+                    }
+                }
+                let mut yard_m: f32 = 0.0
+                for n_idx, node in &spec.nodes {
+                    let node_x = km_to_world_x(node.x_km)
+                    let node_z = km_to_world_z(spec.height_km, node.y_km)
+                    let dx     = tex_x - node_x
+                    let dz     = tex_z - node_z
+                    let dist   = sqrt((dx * dx) + (dz * dz)) + (wobble * 2.2)
+                    let pad_r  = pads.pad_r[n_idx]
+                    let yard_w = 1.0 - smoothstep_f32(pad_r * 0.58, pad_r * 1.18, dist)
+                    set yard_m = max(yard_m, yard_w)
+                }
+                struct(arable_m = arable_m, wood_m = wood_m, high_m = high_m, yard_m = yard_m)
+            }
+
+            let out_i                  = ((row * DATA_TEX_RES) + col) * 4
+            set roads_rgba[out_i]      = clamp_u8(road_px.road_m)
+            set roads_rgba[out_i + 1]  = clamp_u8(road_px.style_m)
+            set roads_rgba[out_i + 2]  = clamp_u8(bank_m)
+            set roads_rgba[out_i + 3]  = clamp_u8(road_px.cov_m)
+            set biomes_rgba[out_i]     = clamp_u8(bio_px.arable_m)
+            set biomes_rgba[out_i + 1] = clamp_u8(bio_px.wood_m)
+            set biomes_rgba[out_i + 2] = clamp_u8(bio_px.high_m)
+            set biomes_rgba[out_i + 3] = clamp_u8(bio_px.yard_m)
+        }
+    }
+
+    return WorldTerrain(
+        world_w_km   = spec.width_km,
+        world_h_km   = spec.height_km,
+        world_w_m    = world_w_m,
+        world_h_m    = world_h_m,
+        lut_min_x    = lut_min_x,
+        lut_min_z    = lut_min_z,
+        lut_span_x   = lut_span_x,
+        lut_span_z   = lut_span_z,
+        lut_res      = HEIGHT_LUT_RES,
+        heights      = baked_h.heights,
+        node_pad_y   = pads.pad_y,
+        node_pad_r   = pads.pad_r,
+        tex_min_x    = tex_min_x,
+        tex_min_z    = tex_min_z,
+        tex_span_x   = tex_span_x,
+        tex_span_z   = tex_span_z,
+        tex_res      = DATA_TEX_RES,
+        roads_rgba   = roads_rgba,
+        biomes_rgba  = biomes_rgba,
+        has_rivers   = rim.has_rivers,
+        rim_pass_x   = rim.pass_x,
+        rim_pass_z   = rim.pass_z,
+        max_height_m = baked_h.max_h,
+    )
+}
+
+// Fast bilinear height query across the playable world + smooth scenic rim continuation outside the LUT.
+pub fn height_at(terrain: *WorldTerrain, x_m: f32, z_m: f32) -> f32 {
+    let max_x  = terrain.lut_min_x + terrain.lut_span_x
+    let max_z  = terrain.lut_min_z + terrain.lut_span_z
+    let norm_u = clamp((x_m - terrain.lut_min_x) / terrain.lut_span_x, 0.0, 1.0)
+    let norm_v = clamp((z_m - terrain.lut_min_z) / terrain.lut_span_z, 0.0, 1.0)
+    let grid_x = norm_u * f32(terrain.lut_res - 1)
+    let grid_z = norm_v * f32(terrain.lut_res - 1)
+    let col0   = min(terrain.lut_res - 2, max(0, int(floor(grid_x))))
+    let row0_i = min(terrain.lut_res - 2, max(0, int(floor(grid_z))))
+    let frac_x = grid_x - f32(col0)
+    let frac_z = grid_z - f32(row0_i)
+    let row0   = row0_i * terrain.lut_res
+    let row1   = (row0_i + 1) * terrain.lut_res
+    let h00    = terrain.heights[row0 + col0]
+    let h10    = terrain.heights[row0 + col0 + 1]
+    let h01    = terrain.heights[row1 + col0]
+    let h11    = terrain.heights[row1 + col0 + 1]
+    let base   = lerp_f32(lerp_f32(h00, h10, frac_x), lerp_f32(h01, h11, frac_x), frac_z)
+
+    if x_m >= terrain.lut_min_x and x_m <= max_x and z_m >= terrain.lut_min_z and z_m <= max_z {
+        return base
+    }
+    // Smooth scenic rim continuation past the LUT margin so distant hills roll gracefully to the horizon.
+    let clmp_x = clamp(x_m, terrain.lut_min_x, max_x)
+    let clmp_z = clamp(z_m, terrain.lut_min_z, max_z)
+    let r_c    = rim_elevation(terrain.world_w_m, terrain.world_h_m, terrain.rim_pass_x.slice(0, terrain.rim_pass_x.len()), terrain.rim_pass_z.slice(0, terrain.rim_pass_z.len()), clmp_x, clmp_z)
+    let r_p    = rim_elevation(terrain.world_w_m, terrain.world_h_m, terrain.rim_pass_x.slice(0, terrain.rim_pass_x.len()), terrain.rim_pass_z.slice(0, terrain.rim_pass_z.len()), x_m, z_m)
+    return base + (r_p - r_c)
+}
+
+pub fn normal_at(terrain: *WorldTerrain, x_m: f32, z_m: f32) -> vecmath::Vec3 {
+    let step: f32 = 1.25
+    let hl        = height_at(terrain, x_m - step, z_m)
+    let hr        = height_at(terrain, x_m + step, z_m)
+    let hd        = height_at(terrain, x_m, z_m - step)
+    let hu        = height_at(terrain, x_m, z_m + step)
+    return vecmath::normalize(vecmath::Vec3(hl - hr, step * 2.0, hd - hu))
+}
+
+pub fn road_mask_at(terrain: *WorldTerrain, x_m: f32, z_m: f32) -> f32 {
+    let u = (x_m - terrain.tex_min_x) / terrain.tex_span_x
+    let v = (z_m - terrain.tex_min_z) / terrain.tex_span_z
+    if u < 0.0 or u > 1.0 or v < 0.0 or v > 1.0 {
+        return 0.0
+    }
+    let col = clamp(int(u * f32(terrain.tex_res)), 0, terrain.tex_res - 1)
+    let row = clamp(int(v * f32(terrain.tex_res)), 0, terrain.tex_res - 1)
+    let idx = ((row * terrain.tex_res) + col) * 4
+    return f32(terrain.roads_rgba[idx]) / 255.0
+}
+
+pub fn river_bank_mask_at(terrain: *WorldTerrain, x_m: f32, z_m: f32) -> f32 {
+    let u = (x_m - terrain.tex_min_x) / terrain.tex_span_x
+    let v = (z_m - terrain.tex_min_z) / terrain.tex_span_z
+    if u < 0.0 or u > 1.0 or v < 0.0 or v > 1.0 {
+        return 0.0
+    }
+    let col = clamp(int(u * f32(terrain.tex_res)), 0, terrain.tex_res - 1)
+    let row = clamp(int(v * f32(terrain.tex_res)), 0, terrain.tex_res - 1)
+    let idx = ((row * terrain.tex_res) + col) * 4
+    return f32(terrain.roads_rgba[idx + 2]) / 255.0
+}
+
+// Returns `(arable, woodland, highland, settlement_yard)` biome masks in `[0, 1]` at `(x_m, z_m)`.
+pub fn biome_weights_at(terrain: *WorldTerrain, x_m: f32, z_m: f32) -> vecmath::Vec4 {
+    let u = (x_m - terrain.tex_min_x) / terrain.tex_span_x
+    let v = (z_m - terrain.tex_min_z) / terrain.tex_span_z
+    if u < 0.0 or u > 1.0 or v < 0.0 or v > 1.0 {
+        return vecmath::Vec4(0.0, 0.0, 0.0, 0.0)
+    }
+    let col = clamp(int(u * f32(terrain.tex_res)), 0, terrain.tex_res - 1)
+    let row = clamp(int(v * f32(terrain.tex_res)), 0, terrain.tex_res - 1)
+    let idx = ((row * terrain.tex_res) + col) * 4
+    return vecmath::Vec4(
+        f32(terrain.biomes_rgba[idx]) / 255.0,
+        f32(terrain.biomes_rgba[idx + 1]) / 255.0,
+        f32(terrain.biomes_rgba[idx + 2]) / 255.0,
+        f32(terrain.biomes_rgba[idx + 3]) / 255.0,
+    )
+}
+
+// Unit road tangent `(dx, dz)` along `edge_id` nearest `(x_m, z_m)` so bridges/fords/ferries align accurately.
+pub fn edge_tangent_near(spec: *cw::CampaignContent, edge_id: int, x_m: f32, z_m: f32) -> vecmath::Vec2 {
+    if edge_id < 0 or edge_id >= spec.edges.len() {
+        return vecmath::Vec2(1.0, 0.0)
+    }
+    let cnt = edge_point_count(&spec.edges[edge_id])
+    let mut best_d2: f32 = 1.0e18
+    let mut best_dir     = vecmath::Vec2(1.0, 0.0)
+    for seg in 0..(cnt - 1) {
+        let mut prev = edge_curve_point(spec, edge_id, seg, 0.0)
+        for step in 1..9 {
+            let curr = edge_curve_point(spec, edge_id, seg, f32(step) / 8.0)
+            let d2   = point_seg_dist_sq(x_m, z_m, prev.x, prev.y, curr.x, curr.y)
+            if d2 < best_d2 {
+                let tx = curr.x - prev.x
+                let tz = curr.y - prev.y
+                let ln = sqrt((tx * tx) + (tz * tz))
+                if ln > 0.001 {
+                    set best_d2  = d2
+                    set best_dir = vecmath::Vec2(tx / ln, tz / ln)
+                }
+            }
+            set prev = curr
+        }
+    }
+    return best_dir
+}
+
+// Battle-agent heading (`0 = +Z`, `PI/2 = +X`) facing out along `node_id`'s fastest connected road.
+pub fn settlement_road_heading(spec: *cw::CampaignContent, node_id: int) -> f32 {
+    let mut best_spd: f64 = -1.0
+    let mut best_dx: f32  = 0.0
+    let mut best_dz: f32  = 1.0
+    let node_x = km_to_world_x(spec.nodes[node_id].x_km)
+    let node_z = km_to_world_z(spec.height_km, spec.nodes[node_id].y_km)
+    for e_idx, edge in &spec.edges {
+        if edge.clandestine {
+            continue
+        }
+        if edge.from_node != node_id and edge.to_node != node_id {
+            continue
+        }
+        let spd = spec.surfaces[edge.surface].speed_factor
+        if spd <= best_spd {
+            continue
+        }
+        let cnt      = edge_point_count(edge)
+        let neighbor = if edge.from_node == node_id {
+            edge_curve_point(spec, e_idx, 0, 0.35)
+        } else {
+            edge_curve_point(spec, e_idx, cnt - 2, 0.65)
+        }
+        let dx = neighbor.x - node_x
+        let dz = neighbor.y - node_z
+        if ((dx * dx) + (dz * dz)) > 0.01 {
+            set best_spd = spd
+            set best_dx  = dx
+            set best_dz  = dz
+        }
+    }
+    return atan2(best_dx, best_dz)
+}
+
+// ---- Non-uniform 3D terrain mesh generator (dense ~3.0 m cells inside valley, expanding smoothly over scenic rim)
+
+fn terrain_axis_pos(idx: int, cells: int, inner_len: f32, apron: f32) -> f32 {
+    let rim_cells   = 32
+    let inner_cells = cells - (rim_cells * 2)
+    if idx < rim_cells {
+        let u = f32(rim_cells - idx) / f32(rim_cells)
+        return -apron * ((0.18 * u) + (0.82 * u * u))
+    }
+    if idx > (rim_cells + inner_cells) {
+        let u = f32(idx - (rim_cells + inner_cells)) / f32(rim_cells)
+        return inner_len + (apron * ((0.18 * u) + (0.82 * u * u)))
+    }
+    let u = f32(idx - rim_cells) / f32(inner_cells)
+    return u * inner_len
+}
+
+struct TerrainSample {
+    pos:    vecmath::Vec3,
+    normal: vecmath::Vec3,
+}
+
+fn push_terrain_vert(out: *mut Array[f32], allocator: *mut mem::Allocator, sample: TerrainSample) {
+    mut out.extend(mut allocator, [
+        sample.pos.x, sample.pos.y, sample.pos.z,
+        sample.normal.x, sample.normal.y, sample.normal.z,
+    ])
+}
+
+// Builds interleaved `(pos.xyz, normal.xyz)` triangles for the 3D valley + scenic horizon terrain VBO.
+pub fn build_terrain_mesh(terrain: *WorldTerrain, allocator: *mut mem::Allocator) -> Array[f32] {
+    let cells = TERRAIN_GRID_CELLS
+    let side  = cells + 1
+    let mut lattice = Array[TerrainSample].with_cap(mut allocator, side * side)
+    for row in 0..side {
+        let z_m = terrain_axis_pos(row, cells, terrain.world_h_m, SCENIC_APRON_M)
+        for col in 0..side {
+            let x_m = terrain_axis_pos(col, cells, terrain.world_w_m, SCENIC_APRON_M)
+            let y_m = height_at(terrain, x_m, z_m)
+            let nrm = normal_at(terrain, x_m, z_m)
+            mut lattice.push(mut allocator, TerrainSample(pos = vecmath::Vec3(x_m, y_m, z_m), normal = nrm))
+        }
+    }
+    let verts = cells * cells * 6
+    let mut grid = Array[f32].with_cap(mut allocator, verts * 6)
+    for row in 0..cells {
+        for col in 0..cells {
+            let v00 = lattice[(row * side) + col]
+            let v10 = lattice[(row * side) + col + 1]
+            let v01 = lattice[((row + 1) * side) + col]
+            let v11 = lattice[((row + 1) * side) + col + 1]
+            push_terrain_vert(&mut grid, mut allocator, v00)
+            push_terrain_vert(&mut grid, mut allocator, v01)
+            push_terrain_vert(&mut grid, mut allocator, v11)
+            push_terrain_vert(&mut grid, mut allocator, v00)
+            push_terrain_vert(&mut grid, mut allocator, v11)
+            push_terrain_vert(&mut grid, mut allocator, v10)
+        }
+    }
+    return grid
+}
+
+// ---- 3D River Water Surface Ribbon Mesh
+// Vertex format (6 floats = 24 bytes): `(x_m, bed_y, z_m, along_m, across_u, half_width_m)`
+// Vertex shader places `world.y = u_water_y` so the water naturally swells up the carved banks during floods!
+
+struct WaterVert {
+    x_m:      f32,
+    bed_y:    f32,
+    z_m:      f32,
+    along_m:  f32,
+    across_u: f32,   // -1.0 (left bank) .. 0.0 (midstream) .. +1.0 (right bank)
+    half_w:   f32,
+}
+
+fn push_water_vert(out: *mut Array[f32], allocator: *mut mem::Allocator, vert: WaterVert) {
+    mut out.extend(mut allocator, [vert.x_m, vert.bed_y, vert.z_m, vert.along_m, vert.across_u, vert.half_w])
+}
+
+pub fn build_river_mesh(spec: *cw::CampaignContent, terrain: *WorldTerrain, allocator: *mut mem::Allocator) -> Array[f32] {
+    let mut out = Array[f32].with_cap(mut allocator, 8192)
+    let across_steps = 4
+    let cols         = across_steps + 1
+
+    for feat in &spec.terrain_features {
+        if feat.kind != "river" or feat.points.len() < 2 {
+            continue
+        }
+        let chan_hw = max(4.8, f32(feat.radius_km) * WORLD_METRES_PER_KM * 0.72)
+        // Ribbon extends wide enough to cover maximum flood swell against the carved banks.
+        let rib_hw = chan_hw * 1.90
+
+        // Resample polyline into smooth ~6 m longitudinal steps.
+        let mut spine_x      = Array[f32].with_cap(mut allocator, 128)
+        let mut spine_z      = Array[f32].with_cap(mut allocator, 128)
+        let mut spine_s      = Array[f32].with_cap(mut allocator, 128)
+        let mut accum_s: f32 = 0.0
+
+        for seg in 0..(feat.points.len() - 1) {
+            let seg_ax  = km_to_world_x(feat.points[seg].x_km)
+            let seg_az  = km_to_world_z(spec.height_km, feat.points[seg].y_km)
+            let seg_bx  = km_to_world_x(feat.points[seg + 1].x_km)
+            let seg_bz  = km_to_world_z(spec.height_km, feat.points[seg + 1].y_km)
+            let dist    = sqrt(((seg_bx - seg_ax) * (seg_bx - seg_ax)) + ((seg_bz - seg_az) * (seg_bz - seg_az)))
+            let divs    = max(2, int(ceil(dist / 6.0)))
+            let start_i = if seg == 0 then 0 else 1
+            for step in start_i..(divs + 1) {
+                let frac = f32(step) / f32(divs)
+                let pt_x = lerp_f32(seg_ax, seg_bx, frac)
+                let pt_z = lerp_f32(seg_az, seg_bz, frac)
+                if spine_x.len() > 0 {
+                    let step_dx = pt_x - spine_x[spine_x.len() - 1]
+                    let step_dz = pt_z - spine_z[spine_z.len() - 1]
+                    set accum_s += sqrt((step_dx * step_dx) + (step_dz * step_dz))
+                }
+                mut spine_x.push(mut allocator, pt_x)
+                mut spine_z.push(mut allocator, pt_z)
+                mut spine_s.push(mut allocator, accum_s)
+            }
+        }
+        let n_rows = spine_x.len()
+        if n_rows < 2 {
+            continue
+        }
+
+        let mut verts = Array[WaterVert].with_cap(mut allocator, n_rows * cols)
+        for row in 0..n_rows {
+            let prev_i = max(0, row - 1)
+            let next_i = min(n_rows - 1, row + 1)
+            let tan_x  = spine_x[next_i] - spine_x[prev_i]
+            let tan_z  = spine_z[next_i] - spine_z[prev_i]
+            let tlen   = max(0.001, sqrt((tan_x * tan_x) + (tan_z * tan_z)))
+            // Right-hand perpendicular in XZ
+            let perp_x = tan_z / tlen
+            let perp_z = -tan_x / tlen
+            for col in 0..cols {
+                let across = ((f32(col) / f32(across_steps)) * 2.0) - 1.0
+                let rib_x  = spine_x[row] + (perp_x * rib_hw * across)
+                let rib_z  = spine_z[row] + (perp_z * rib_hw * across)
+                let bed    = height_at(terrain, rib_x, rib_z)
+                mut verts.push(mut allocator, WaterVert(
+                    x_m      = rib_x,
+                    bed_y    = bed,
+                    z_m      = rib_z,
+                    along_m  = spine_s[row],
+                    across_u = across,
+                    half_w   = chan_hw,
+                ))
+            }
+        }
+
+        for row in 0..(n_rows - 1) {
+            for col in 0..across_steps {
+                let v00 = verts[(row * cols) + col]
+                let v10 = verts[(row * cols) + col + 1]
+                let v01 = verts[((row + 1) * cols) + col]
+                let v11 = verts[((row + 1) * cols) + col + 1]
+                // Upward-facing (+Y) CCW winding: (v01 - v00) x (v11 - v00) = T x R = +Y
+                push_water_vert(&mut out, mut allocator, v00)
+                push_water_vert(&mut out, mut allocator, v01)
+                push_water_vert(&mut out, mut allocator, v11)
+                push_water_vert(&mut out, mut allocator, v00)
+                push_water_vert(&mut out, mut allocator, v11)
+                push_water_vert(&mut out, mut allocator, v10)
+            }
+        }
+    }
+    return out
+}
+
+// ---- Perspective 3D Miniature Diorama Camera, Projection & Terrain Raycasting
+
+pub struct Camera3D {
+    pub center_x_km:    f64,
+    pub center_y_km:    f64,
+    pub zoom_dist_m:    f32,
+    pub yaw_rad:        f32,
+    pub pitch_bias_rad: f32,
+    pub follow_party:   bool,
+    pub initialized:    bool,
+}
+
+pub fn Camera3D.initial() -> Camera3D {
+    return Camera3D(
+        center_x_km    = 10.0,
+        center_y_km    = 10.0,
+        zoom_dist_m    = 360.0,
+        yaw_rad        = 0.0,
+        pitch_bias_rad = 0.0,
+        follow_party   = false,
+        initialized    = false,
+    )
+}
+
+pub fn camera_pitch_rad(cam: *Camera3D) -> f32 {
+    let frac = clamp((cam.zoom_dist_m - CAM_MIN_DIST_M) / (560.0 - CAM_MIN_DIST_M), 0.0, 1.0)
+    // Close-up ~32 deg dramatic miniature diorama view -> strategic overview ~58 deg clear valley pitch.
+    let auto_p = lerp_f32(0.55, 1.01, sqrt(frac))
+    return clamp(auto_p + cam.pitch_bias_rad, CAM_PITCH_MIN_RAD, CAM_PITCH_MAX_RAD)
+}
+
+// Approximate screen pixels per campaign km at the camera focus point (for detail thresholds & LOD pills).
+pub fn approx_px_per_km(cam: *Camera3D, rect_h: f32) -> f32 {
+    let half_h_m = max(1.0, cam.zoom_dist_m * tan(CAM_FOV_RAD * 0.5))
+    let px_per_m = max(1.0, rect_h) / (2.0 * half_h_m)
+    return px_per_m * WORLD_METRES_PER_KM
+}
+
+pub fn clamp_camera(cam: *mut Camera3D, world_w_km: f64, world_h_km: f64) {
+    set cam.zoom_dist_m    = clamp(cam.zoom_dist_m, CAM_MIN_DIST_M, CAM_MAX_DIST_M)
+    set cam.center_x_km    = clamp(cam.center_x_km, -0.5, max(1.0, world_w_km + 0.5))
+    set cam.center_y_km    = clamp(cam.center_y_km, -0.5, max(1.0, world_h_km + 0.5))
+    set cam.pitch_bias_rad = clamp(cam.pitch_bias_rad, -CAM_PITCH_BIAS_MAX, CAM_PITCH_BIAS_MAX)
+    // Normalize yaw into [-PI, PI]
+    let two_pi = math32::TAU
+    let mut yw = fmod(cam.yaw_rad + math32::PI, two_pi)
+    if yw < 0.0 {
+        set yw += two_pi
+    }
+    set cam.yaw_rad = yw - math32::PI
+}
+
+pub struct CamFrame {
+    pub eye:        vecmath::Vec3,
+    pub target:     vecmath::Vec3,
+    pub forward:    vecmath::Vec3,
+    pub right:      vecmath::Vec3,   // scaled by half_w = tan(fov/2) * aspect
+    pub up_axis:    vecmath::Vec3,   // scaled by half_h = tan(fov/2)
+    pub right_unit: vecmath::Vec3,
+    pub fwd_xz:     vecmath::Vec3,
+    pub view_proj:  vecmath::Mat4,
+    pub dist_m:     f32,
+    pub aspect:     f32,
+}
+
+pub fn compute_camera_frame(cam: *Camera3D, terrain: *WorldTerrain, rect: layout::Rect) -> CamFrame {
+    let tgt_x  = km_to_world_x(cam.center_x_km)
+    let tgt_z  = km_to_world_z(terrain.world_h_km, cam.center_y_km)
+    let tgt_y  = max(0.0, height_at(terrain, tgt_x, tgt_z))
+    let target = vecmath::Vec3(tgt_x, tgt_y, tgt_z)
+    let pitch  = camera_pitch_rad(cam)
+    let cos_p  = cos(pitch)
+    let sin_p  = sin(pitch)
+    let sin_y  = sin(cam.yaw_rad)
+    let cos_y  = cos(cam.yaw_rad)
+    // At yaw = 0, camera sits south (+Z) looking north (-Z) so +X is screen-right (East).
+    let back_dir = vecmath::Vec3(-sin_y * cos_p, sin_p, cos_y * cos_p)
+    let eye      = target + (back_dir * cam.zoom_dist_m)
+    let safe_w   = max(1.0, rect.w)
+    let safe_h   = max(1.0, rect.h)
+    let aspect   = safe_w / safe_h
+    let view     = vecmath::Mat4.look_at(eye, target, vecmath::AXIS_Y)
+    let proj     = vecmath::Mat4.perspective(CAM_FOV_RAD, aspect, CAM_NEAR_M, CAM_FAR_M)
+    let forward  = vecmath::normalize(target - eye)
+    let r_unit   = vecmath::normalize(vecmath::cross(forward, vecmath::AXIS_Y))
+    let u_unit   = vecmath::cross(r_unit, forward)
+    let half_h   = tan(CAM_FOV_RAD * 0.5)
+    let half_w   = half_h * aspect
+    let fwd_xz   = vecmath::normalize(vecmath::Vec3(forward.x, 0.0, forward.z))
+    return CamFrame(
+        eye        = eye,
+        target     = target,
+        forward    = forward,
+        right      = r_unit * half_w,
+        up_axis    = u_unit * half_h,
+        right_unit = r_unit,
+        fwd_xz     = fwd_xz,
+        view_proj  = proj * view,
+        dist_m     = cam.zoom_dist_m,
+        aspect     = aspect,
+    )
+}
+
+pub struct ScreenProj {
+    pub x:        f32,
+    pub y:        f32,
+    pub depth:    f32,
+    pub in_front: bool,
+}
+
+pub fn project_world_to_px(frame: *CamFrame, rect: layout::Rect, world_pos: vecmath::Vec3) -> ScreenProj {
+    let clip = frame.view_proj.transform(vecmath::Vec4.from_xyz(world_pos, 1.0))
+    if clip.w <= 0.05 {
+        return ScreenProj(x = -9999.0, y = -9999.0, depth = -1.0, in_front = false)
+    }
+    let inv_w = 1.0 / clip.w
+    let ndc_x = clip.x * inv_w
+    let ndc_y = clip.y * inv_w
+    let ndc_z = clip.z * inv_w
+    let px    = rect.x + (((ndc_x * 0.5) + 0.5) * rect.w)
+    let py    = rect.y + (((1.0 - ndc_y) * 0.5) * rect.h)
+    return ScreenProj(x = px, y = py, depth = ndc_z, in_front = (ndc_z >= -1.0) and (ndc_z <= 1.0))
+}
+
+pub fn project_km_to_px(
+    cam:     *Camera3D,
+    terrain: *WorldTerrain,
+    rect:    layout::Rect,
+    x_km:    f64,
+    y_km:    f64,
+    lift_m: f32 = 0.0,
+) -> ScreenProj {
+    let frame = compute_camera_frame(cam, terrain, rect)
+    let wx    = km_to_world_x(x_km)
+    let wz    = km_to_world_z(terrain.world_h_km, y_km)
+    let wy    = max(water_surface_y(0.25), height_at(terrain, wx, wz)) + lift_m
+    return project_world_to_px(&frame, rect, vecmath::Vec3(wx, wy, wz))
+}
+
+// Casts an exact perspective ray through `(mouse_x, mouse_y)` and intersects the 3D terrain heightfield.
+pub fn raycast_ground_km(
+    cam:     *Camera3D,
+    terrain: *WorldTerrain,
+    rect:    layout::Rect,
+    mouse_x: f32,
+    mouse_y: f32,
+) -> cw::MapPoint {
+    let frame  = compute_camera_frame(cam, terrain, rect)
+    let safe_w = max(1.0, rect.w)
+    let safe_h = max(1.0, rect.h)
+    let ndc_x  = (((mouse_x - rect.x) / safe_w) * 2.0) - 1.0
+    let ndc_y  = 1.0 - (((mouse_y - rect.y) / safe_h) * 2.0)
+    let dir    = vecmath::normalize(frame.forward + (frame.right * ndc_x) + (frame.up_axis * ndc_y))
+
+    // Coarse march along the ray to bracket the first terrain surface crossing, then 10 binary steps.
+    let step_m: f32 = 8.0
+    let max_t: f32  = 2200.0
+    let mut prev_t: f32 = 1.0
+    let prev_p = frame.eye + (dir * prev_t)
+    let mut prev_diff = prev_p.y - height_at(terrain, prev_p.x, prev_p.z)
+    let mut hit_x     = frame.target.x
+    let mut hit_z     = frame.target.z
+    let mut found     = false
+
+    let mut cur_t = step_m
+    while cur_t <= max_t {
+        let ray_pt = frame.eye + (dir * cur_t)
+        let diff   = ray_pt.y - height_at(terrain, ray_pt.x, ray_pt.z)
+        if diff <= 0.0 {
+            let mut lo = prev_t
+            let mut hi = cur_t
+            for _iter in 0..10 {
+                let mid    = (lo + hi) * 0.5
+                let mid_pt = frame.eye + (dir * mid)
+                if (mid_pt.y - height_at(terrain, mid_pt.x, mid_pt.z)) <= 0.0 {
+                    set hi = mid
+                } else {
+                    set lo = mid
+                }
+            }
+            let fin   = frame.eye + (dir * ((lo + hi) * 0.5))
+            set hit_x = fin.x
+            set hit_z = fin.z
+            set found = true
+            break
+        }
+        set prev_t    = cur_t
+        set prev_diff = diff
+        set cur_t += step_m
+    }
+
+    if not found and dir.y < -0.02 {
+        let t_plane = (frame.target.y - frame.eye.y) / dir.y
+        if t_plane > 0.0 {
+            let fin   = frame.eye + (dir * t_plane)
+            set hit_x = fin.x
+            set hit_z = fin.z
+        }
+    }
+    let _ = prev_diff
+    return cw::MapPoint(
+        x_km = clamp(world_x_to_km(hit_x), 0.0, terrain.world_w_km),
+        y_km = clamp(world_z_to_km(terrain.world_h_km, hit_z), 0.0, terrain.world_h_km),
+    )
+}
+
+// Fits the 3D overview camera so every authored settlement + its nameplate fits cleanly above `bar_clear_px`.
+pub fn fit_world(
+    cam:          *mut Camera3D,
+    terrain:      *WorldTerrain,
+    spec:         *cw::CampaignContent,
+    view_w:       f32,
+    view_h:       f32,
+    bar_clear_px: f32,
+) {
+    let mut min_x = terrain.world_w_km * 0.15
+    let mut max_x = terrain.world_w_km * 0.85
+    let mut min_y = terrain.world_h_km * 0.15
+    let mut max_y = terrain.world_h_km * 0.85
+    if spec.nodes.len() > 0 {
+        set min_x = 1.0e9
+        set max_x = -1.0e9
+        set min_y = 1.0e9
+        set max_y = -1.0e9
+        for node in &spec.nodes {
+            set min_x = min(min_x, node.x_km)
+            set max_x = max(max_x, node.x_km)
+            set min_y = min(min_y, node.y_km)
+            set max_y = max(max_y, node.y_km)
+        }
+    }
+    let mid_x = clamp((min_x + max_x) * 0.5, 0.0, terrain.world_w_km)
+    // Shift focus slightly south so southern settlements + nameplates sit comfortably above the bottom MapBar.
+    let mid_y = clamp(((min_y + max_y) * 0.5) - 0.95, 0.0, terrain.world_h_km)
+
+    set cam.center_x_km    = mid_x
+    set cam.center_y_km    = mid_y
+    set cam.yaw_rad        = 0.0
+    set cam.pitch_bias_rad = 0.0
+    set cam.follow_party   = false
+    set cam.initialized    = true
+
+    let rect         = layout::Rect(x = 0.0, y = 0.0, w = max(320.0, view_w), h = max(240.0, view_h))
+    let pad_x: f32   = 128.0
+    let pad_top: f32 = 56.0
+    let pad_bot: f32 = bar_clear_px + 64.0
+
+    // Binary search minimum overview distance that keeps every settlement cleanly framed above the MapBar.
+    let mut lo: f32 = 160.0
+    let mut hi: f32 = CAM_MAX_DIST_M
+    for _step in 0..14 {
+        let mid_d           = (lo + hi) * 0.5
+        set cam.zoom_dist_m = mid_d
+        let frame           = compute_camera_frame(cam, terrain, rect)
+        let mut all_ok = true
+        for node in &spec.nodes {
+            let node_x = km_to_world_x(node.x_km)
+            let node_z = km_to_world_z(terrain.world_h_km, node.y_km)
+            let node_y = height_at(terrain, node_x, node_z)
+            let proj   = project_world_to_px(&frame, rect, vecmath::Vec3(node_x, node_y, node_z))
+            let max_px = view_w - pad_x
+            let max_py = view_h - pad_bot
+            if (not proj.in_front) or (proj.x < pad_x) or (proj.x > max_px) or (proj.y < pad_top) or (proj.y > max_py) {
+                set all_ok = false
+                break
+            }
+        }
+        if all_ok {
+            set hi = mid_d
+        } else {
+            set lo = mid_d
+        }
+    }
+    set cam.zoom_dist_m = clamp(hi * 1.04, CAM_MIN_DIST_M, CAM_MAX_DIST_M)
+    clamp_camera(mut cam, terrain.world_w_km, terrain.world_h_km)
+}
+
+// Cursor-anchored 3D ground zoom: keeps the terrain point under the cursor stationary while zooming in/out.
+pub fn zoom_at_cursor(
+    cam:        *mut Camera3D,
+    terrain:    *WorldTerrain,
+    rect:       layout::Rect,
+    cursor_x:   f32,
+    cursor_y:   f32,
+    wheel_step: f32,
+) {
+    if wheel_step == 0.0 or rect.w <= 1.0 or rect.h <= 1.0 {
+        return
+    }
+    let before           = raycast_ground_km(cam, terrain, rect, cursor_x, cursor_y)
+    let factor           = f32(pow(0.86, f64(wheel_step)))
+    set cam.zoom_dist_m  = clamp(cam.zoom_dist_m * factor, CAM_MIN_DIST_M, CAM_MAX_DIST_M)
+    set cam.follow_party = false
+    // Converge in 3 quick fixpoint steps so changing camera-target terrain elevation keeps the cursor pinned tightly.
+    for _iter in 0..3 {
+        let after = raycast_ground_km(cam, terrain, rect, cursor_x, cursor_y)
+        let err_x = before.x_km - after.x_km
+        let err_y = before.y_km - after.y_km
+        set cam.center_x_km += err_x
+        set cam.center_y_km += err_y
+        clamp_camera(mut cam, terrain.world_w_km, terrain.world_h_km)
+        if abs(err_x) < 0.002 and abs(err_y) < 0.002 {
+            break
+        }
+    }
+}
+
+// Screen-relative horizontal pan on the 3D ground plane (positive delta_x drags world right, delta_y drags world down).
+pub fn pan_screen(
+    cam:     *mut Camera3D,
+    terrain: *WorldTerrain,
+    rect:    layout::Rect,
+    delta_x: f32,
+    delta_y: f32,
+) {
+    let frame     = compute_camera_frame(cam, terrain, rect)
+    let px_per_km = max(12.0, approx_px_per_km(cam, rect.h))
+    let shift_e   = -delta_x / px_per_km
+    let shift_f   = delta_y / (px_per_km * max(0.35, sin(camera_pitch_rad(cam))))
+    let move_wx   = (frame.right_unit.x * shift_e) + (frame.fwd_xz.x * shift_f)
+    let move_wz   = (frame.right_unit.z * shift_e) + (frame.fwd_xz.z * shift_f)
+    set cam.center_x_km += f64(move_wx)
+    set cam.center_y_km -= f64(move_wz)
+    set cam.follow_party = false
+    clamp_camera(mut cam, terrain.world_w_km, terrain.world_h_km)
+}
+
+// Orbits camera yaw & subtly tilts pitch (Bannerlord Right-drag / Q-E orbit).
+pub fn orbit_camera(cam: *mut Camera3D, delta_yaw: f32, delta_pitch: f32, terrain: *WorldTerrain) {
+    set cam.yaw_rad        += delta_yaw
+    set cam.pitch_bias_rad += delta_pitch
+    clamp_camera(mut cam, terrain.world_w_km, terrain.world_h_km)
+}
