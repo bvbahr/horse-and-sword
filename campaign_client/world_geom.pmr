@@ -173,6 +173,14 @@ fn edge_curve_point(spec: *cw::CampaignContent, edge_id: int, seg: int, frac: f3
 
 // ---- Pack-derived 3D terrain heightfield & GPU data textures
 
+pub struct BridgeSpan {
+    pub mid_x:     f32,
+    pub mid_z:     f32,
+    pub tan_x:     f32,
+    pub tan_z:     f32,
+    pub half_span: f32,
+}
+
 pub struct WorldTerrain {
     pub world_w_km:   f64,
     pub world_h_km:   f64,
@@ -197,6 +205,7 @@ pub struct WorldTerrain {
     pub rim_pass_x:   Array[f32],   // valley rim pass anchors (rivers + outward border nodes)
     pub rim_pass_z:   Array[f32],
     pub max_height_m: f32,
+    pub bridges:      Array[BridgeSpan],
 }
 
 struct ElevStats {
@@ -626,7 +635,7 @@ pub fn WorldTerrain.build(spec: *cw::CampaignContent, allocator: *mut mem::Alloc
         }
     }
 
-    return WorldTerrain(
+    let mut built = WorldTerrain(
         world_w_km   = spec.width_km,
         world_h_km   = spec.height_km,
         world_w_m    = world_w_m,
@@ -650,7 +659,29 @@ pub fn WorldTerrain.build(spec: *cw::CampaignContent, allocator: *mut mem::Alloc
         rim_pass_x   = rim.pass_x,
         rim_pass_z   = rim.pass_z,
         max_height_m = baked_h.max_h,
+        bridges      = Array[BridgeSpan].with_cap(mut allocator, 8),
     )
+    for e_idx, edge in &spec.edges {
+        if not is_bridge_crossing(spec, edge) {
+            continue
+        }
+        for portal in &edge.crossing_portals {
+            let port_x = km_to_world_x(portal.x_km)
+            let port_z = km_to_world_z(spec.height_km, portal.y_km)
+            let tang   = edge_tangent_near(spec, e_idx, port_x, port_z)
+            let spans  = crossing_bank_spans(&built, port_x, port_z, tang.x, tang.y)
+            let mid_s  = (spans.y - spans.x) * 0.5
+            let hspan  = max(12.0, ((spans.x + spans.y) * 0.5) + 1.2)
+            mut built.bridges.push(mut allocator, BridgeSpan(
+                mid_x     = port_x + (tang.x * mid_s),
+                mid_z     = port_z + (tang.y * mid_s),
+                tan_x     = tang.x,
+                tan_z     = tang.y,
+                half_span = hspan,
+            ))
+        }
+    }
+    return built
 }
 
 // Fast bilinear height query across the playable world + smooth scenic rim continuation outside the LUT.
@@ -796,6 +827,143 @@ pub fn settlement_road_heading(spec: *cw::CampaignContent, node_id: int) -> f32 
         }
     }
     return atan2(best_dx, best_dz)
+}
+
+// Returns true iff `edge` carries an open, non-toll, non-flooding 3D Bridge crossing.
+pub fn is_bridge_crossing(spec: *cw::CampaignContent, edge: *cw::EdgeSpec) -> bool {
+    if edge.crossing_portals.len() == 0 or edge.clandestine or edge.toll_silver > 0 {
+        return false
+    }
+    if edge.crossing_kind < 0 or edge.crossing_kind >= spec.crossing_kinds.len() {
+        return false
+    }
+    let ckind = &spec.crossing_kinds[edge.crossing_kind]
+    return (not ckind.requires_pass) and (ckind.weather_closes_at < 0.0)
+}
+
+// Marches outward from `(port_x, port_z)` along `-(tan_x, tan_z)` and `+(tan_x, tan_z)` until the terrain rises
+// cleanly onto dry bank above floodwater (`>= 0.10 m`), returning `(neg_span, pos_span)` clamped to `[10.5, 36.0]`.
+// Ensures bridge abutments, ferry piers, and ford gauges anchor flush into real 3D banks on any river width or obliquity.
+pub fn crossing_bank_spans(terrain: *WorldTerrain, port_x: f32, port_z: f32, tan_x: f32, tan_z: f32) -> vecmath::Vec2 {
+    let mut neg_span: f32 = 12.0
+    let mut pos_span: f32 = 12.0
+    for sgn_i in 0..2 {
+        let sgn: f32 = if sgn_i == 0 then -1.0 else 1.0
+        let mut dist: f32 = 5.0
+        let mut found     = false
+        while dist <= 36.0 {
+            let sample_x = port_x + (tan_x * sgn * dist)
+            let sample_z = port_z + (tan_z * sgn * dist)
+            if height_at(terrain, sample_x, sample_z) >= 0.10 {
+                let clamped = clamp(dist, 10.5, 36.0)
+                if sgn_i == 0 {
+                    set neg_span = clamped
+                } else {
+                    set pos_span = clamped
+                }
+                set found = true
+                break
+            }
+            set dist += 0.75
+        }
+        if not found {
+            if sgn_i == 0 {
+                set neg_span = 20.0
+            } else {
+                set pos_span = 20.0
+            }
+        }
+    }
+    return vecmath::Vec2(neg_span, pos_span)
+}
+
+// Walkable / guide surface elevation at `(x_m, z_m)`: lifts smoothly onto 3D Bridge decks above floodwater and stays
+// cleanly on or above live `water_surface_y(water_level)` across ferries and fords so companies and path dashes never
+// plunge underneath bridges or sink below rising floodwater.
+pub fn walk_surface_y(terrain: *WorldTerrain, water_level: f64, x_m: f32, z_m: f32) -> f32 {
+    let gnd     = height_at(terrain, x_m, z_m)
+    let water_y = water_surface_y(water_level)
+    let mut top = max(gnd, water_y - 0.04)
+
+    for bridge in &terrain.bridges {
+        let dx  = x_m - bridge.mid_x
+        let dz  = z_m - bridge.mid_z
+        let lim = (bridge.half_span * 1.25) + 4.0
+        if ((dx * dx) + (dz * dz)) > (lim * lim) {
+            continue
+        }
+        let along  = (dx * bridge.tan_x) + (dz * bridge.tan_z)
+        let across = (dx * bridge.tan_z) - (dz * bridge.tan_x)
+        let a_abs  = abs(along)
+        let c_abs  = abs(across)
+        if (a_abs <= (bridge.half_span * 1.18)) and (c_abs <= 4.0) {
+            let crown_t  = 1.0 - smoothstep_f32(0.38, 1.02, a_abs / max(1.0, bridge.half_span))
+            let deck_top = lerp_f32(0.56, 0.98, crown_t)
+            let w_along  = 1.0 - smoothstep_f32(bridge.half_span * 0.94, bridge.half_span * 1.18, a_abs)
+            let w_across = 1.0 - smoothstep_f32(2.4, 4.0, c_abs)
+            let blend    = w_along * w_across
+            let bridged  = lerp_f32(top, max(top, deck_top), blend)
+            set top      = max(top, bridged)
+        }
+    }
+    return top
+}
+
+// Computes the staged 3D world-metre midpoint `(mid_x, mid_z)` for an Encounter Standoff, pushing it cleanly onto open
+// ground outside any settlement terrace (`node_pad_r + 10.5 m`) so opposing 3D companies never clip inside cottages.
+pub fn standoff_midpoint_world(
+    spec:    *cw::CampaignContent,
+    terrain: *WorldTerrain,
+    px_km:   f64,
+    py_km:   f64,
+    ox_km:   f64,
+    oy_km:   f64,
+) -> vecmath::Vec2 {
+    let mut mid_x = km_to_world_x((px_km + ox_km) * 0.5)
+    let mut mid_z = km_to_world_z(spec.height_km, (py_km + oy_km) * 0.5)
+    let min_x: f32 = 18.0
+    let max_x: f32 = max(min_x, terrain.world_w_m - 18.0)
+    let min_z: f32 = 18.0
+    let max_z: f32 = max(min_z, terrain.world_h_m - 18.0)
+
+    for n_idx, node in &spec.nodes {
+        let node_x  = km_to_world_x(node.x_km)
+        let node_z  = km_to_world_z(spec.height_km, node.y_km)
+        let clear_r = terrain.node_pad_r[n_idx] + 10.5
+        let dx      = mid_x - node_x
+        let dz      = mid_z - node_z
+        let dist_sq = (dx * dx) + (dz * dz)
+        if dist_sq < (clear_r * clear_r) {
+            let push_r = terrain.node_pad_r[n_idx] + 12.5
+            let base_h = if dist_sq > 4.0 {
+                atan2(dx, dz)
+            } else {
+                settlement_road_heading(spec, n_idx)
+            }
+            // Try base road/radial heading first; fall back to rotated quadrants if river water blocks the spot.
+            let tries: [4]f32 = [0.0, 1.05, -1.05, 3.14159]
+            let mut best_x = clamp(node_x + (sin(base_h) * push_r), min_x, max_x)
+            let mut best_z = clamp(node_z + (cos(base_h) * push_r), min_z, max_z)
+            for off_rad in tries {
+                let ang    = base_h + off_rad
+                let cand_x = clamp(node_x + (sin(ang) * push_r), min_x, max_x)
+                let cand_z = clamp(node_z + (cos(ang) * push_r), min_z, max_z)
+                if height_at(terrain, cand_x, cand_z) >= 0.05 {
+                    set best_x = cand_x
+                    set best_z = cand_z
+                    break
+                }
+            }
+            set mid_x = best_x
+            set mid_z = best_z
+        }
+    }
+    return vecmath::Vec2(mid_x, mid_z)
+}
+
+// Scales maximum strategic zoom distance dynamically to support larger mod packs cleanly.
+pub fn max_cam_dist_m(world_w_m: f32, world_h_m: f32) -> f32 {
+    return max(CAM_MAX_DIST_M, max(world_w_m, world_h_m) * 1.65)
 }
 
 // ---- Non-uniform 3D terrain mesh generator (dense ~3.0 m cells inside valley, expanding smoothly over scenic rim)
@@ -1007,7 +1175,8 @@ pub fn approx_px_per_km(cam: *Camera3D, rect_h: f32) -> f32 {
 }
 
 pub fn clamp_camera(cam: *mut Camera3D, world_w_km: f64, world_h_km: f64) {
-    set cam.zoom_dist_m    = clamp(cam.zoom_dist_m, CAM_MIN_DIST_M, CAM_MAX_DIST_M)
+    let max_d = max_cam_dist_m(f32(world_w_km) * WORLD_METRES_PER_KM, f32(world_h_km) * WORLD_METRES_PER_KM)
+    set cam.zoom_dist_m    = clamp(cam.zoom_dist_m, CAM_MIN_DIST_M, max_d)
     set cam.center_x_km    = clamp(cam.center_x_km, -0.5, max(1.0, world_w_km + 0.5))
     set cam.center_y_km    = clamp(cam.center_y_km, -0.5, max(1.0, world_h_km + 0.5))
     set cam.pitch_bias_rad = clamp(cam.pitch_bias_rad, -CAM_PITCH_BIAS_MAX, CAM_PITCH_BIAS_MAX)
@@ -1045,18 +1214,22 @@ pub fn compute_camera_frame(cam: *Camera3D, terrain: *WorldTerrain, rect: layout
     let cos_y  = cos(cam.yaw_rad)
     // At yaw = 0, camera sits south (+Z) looking north (-Z) so +X is screen-right (East).
     let back_dir = vecmath::Vec3(-sin_y * cos_p, sin_p, cos_y * cos_p)
-    let eye      = target + (back_dir * cam.zoom_dist_m)
-    let safe_w   = max(1.0, rect.w)
-    let safe_h   = max(1.0, rect.h)
-    let aspect   = safe_w / safe_h
-    let view     = vecmath::Mat4.look_at(eye, target, vecmath::AXIS_Y)
-    let proj     = vecmath::Mat4.perspective(CAM_FOV_RAD, aspect, CAM_NEAR_M, CAM_FAR_M)
-    let forward  = vecmath::normalize(target - eye)
-    let r_unit   = vecmath::normalize(vecmath::cross(forward, vecmath::AXIS_Y))
-    let u_unit   = vecmath::cross(r_unit, forward)
-    let half_h   = tan(CAM_FOV_RAD * 0.5)
-    let half_w   = half_h * aspect
-    let fwd_xz   = vecmath::normalize(vecmath::Vec3(forward.x, 0.0, forward.z))
+    let raw_eye  = target + (back_dir * cam.zoom_dist_m)
+    // Never allow low-pitch zoomed-in cameras to dip underground into highland ridges or scenic rim hills.
+    let eye_floor = height_at(terrain, raw_eye.x, raw_eye.z) + 4.5
+    let eye       = vecmath::Vec3(raw_eye.x, max(raw_eye.y, eye_floor), raw_eye.z)
+    let safe_w    = max(1.0, rect.w)
+    let safe_h    = max(1.0, rect.h)
+    let aspect    = safe_w / safe_h
+    let far_m     = max(CAM_FAR_M, max_cam_dist_m(terrain.world_w_m, terrain.world_h_m) * 4.2)
+    let view      = vecmath::Mat4.look_at(eye, target, vecmath::AXIS_Y)
+    let proj      = vecmath::Mat4.perspective(CAM_FOV_RAD, aspect, CAM_NEAR_M, far_m)
+    let forward   = vecmath::normalize(target - eye)
+    let r_unit    = vecmath::normalize(vecmath::cross(forward, vecmath::AXIS_Y))
+    let u_unit    = vecmath::cross(r_unit, forward)
+    let half_h    = tan(CAM_FOV_RAD * 0.5)
+    let half_w    = half_h * aspect
+    let fwd_xz    = vecmath::normalize(vecmath::Vec3(forward.x, 0.0, forward.z))
     return CamFrame(
         eye        = eye,
         target     = target,
@@ -1124,7 +1297,7 @@ pub fn raycast_ground_km(
 
     // Coarse march along the ray to bracket the first terrain surface crossing, then 10 binary steps.
     let step_m: f32 = 8.0
-    let max_t: f32  = 2200.0
+    let max_t: f32  = max(2200.0, max_cam_dist_m(terrain.world_w_m, terrain.world_h_m) * 3.0)
     let mut prev_t: f32 = 1.0
     let prev_p = frame.eye + (dir * prev_t)
     let mut prev_diff = prev_p.y - height_at(terrain, prev_p.x, prev_p.z)
@@ -1159,12 +1332,22 @@ pub fn raycast_ground_km(
         set cur_t += step_m
     }
 
-    if not found and dir.y < -0.02 {
-        let t_plane = (frame.target.y - frame.eye.y) / dir.y
-        if t_plane > 0.0 {
-            let fin   = frame.eye + (dir * t_plane)
-            set hit_x = fin.x
-            set hit_z = fin.z
+    if not found {
+        if dir.y < -0.02 {
+            let t_plane = (frame.target.y - frame.eye.y) / dir.y
+            if t_plane > 0.0 {
+                let fin   = frame.eye + (dir * t_plane)
+                set hit_x = fin.x
+                set hit_z = fin.z
+            }
+        } else {
+            // Grazing horizon click: project outward along horizontal ray azimuth toward the map border.
+            let hlen = sqrt((dir.x * dir.x) + (dir.z * dir.z))
+            if hlen > 0.001 {
+                let reach = max(terrain.world_w_m, terrain.world_h_m) * 1.5
+                set hit_x = frame.eye.x + ((dir.x / hlen) * reach)
+                set hit_z = frame.eye.z + ((dir.z / hlen) * reach)
+            }
         }
     }
     let _ = prev_diff
@@ -1201,7 +1384,8 @@ pub fn fit_world(
     }
     let mid_x = clamp((min_x + max_x) * 0.5, 0.0, terrain.world_w_km)
     // Shift focus slightly south so southern settlements + nameplates sit comfortably above the bottom MapBar.
-    let mid_y = clamp(((min_y + max_y) * 0.5) - 0.95, 0.0, terrain.world_h_km)
+    let south_shift = terrain.world_h_km * 0.0475
+    let mid_y       = clamp(((min_y + max_y) * 0.5) - south_shift, 0.0, terrain.world_h_km)
 
     set cam.center_x_km    = mid_x
     set cam.center_y_km    = mid_y
@@ -1214,11 +1398,12 @@ pub fn fit_world(
     let pad_x: f32   = 128.0
     let pad_top: f32 = 56.0
     let pad_bot: f32 = bar_clear_px + 64.0
+    let max_d        = max_cam_dist_m(terrain.world_w_m, terrain.world_h_m)
 
     // Binary search minimum overview distance that keeps every settlement cleanly framed above the MapBar.
-    let mut lo: f32 = 160.0
-    let mut hi: f32 = CAM_MAX_DIST_M
-    for _step in 0..14 {
+    let mut lo: f32 = CAM_MIN_DIST_M
+    let mut hi: f32 = max_d
+    for _step in 0..16 {
         let mid_d           = (lo + hi) * 0.5
         set cam.zoom_dist_m = mid_d
         let frame           = compute_camera_frame(cam, terrain, rect)
@@ -1241,7 +1426,7 @@ pub fn fit_world(
             set lo = mid_d
         }
     }
-    set cam.zoom_dist_m = clamp(hi * 1.04, CAM_MIN_DIST_M, CAM_MAX_DIST_M)
+    set cam.zoom_dist_m = clamp(hi * 1.04, CAM_MIN_DIST_M, max_d)
     clamp_camera(mut cam, terrain.world_w_km, terrain.world_h_km)
 }
 
@@ -1259,7 +1444,8 @@ pub fn zoom_at_cursor(
     }
     let before           = raycast_ground_km(cam, terrain, rect, cursor_x, cursor_y)
     let factor           = f32(pow(0.86, f64(wheel_step)))
-    set cam.zoom_dist_m  = clamp(cam.zoom_dist_m * factor, CAM_MIN_DIST_M, CAM_MAX_DIST_M)
+    let max_d            = max_cam_dist_m(terrain.world_w_m, terrain.world_h_m)
+    set cam.zoom_dist_m  = clamp(cam.zoom_dist_m * factor, CAM_MIN_DIST_M, max_d)
     set cam.follow_party = false
     // Converge in 3 quick fixpoint steps so changing camera-target terrain elevation keeps the cursor pinned tightly.
     for _iter in 0..3 {
