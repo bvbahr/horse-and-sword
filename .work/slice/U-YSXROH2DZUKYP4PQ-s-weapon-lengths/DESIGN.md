@@ -2,9 +2,19 @@
 
 Unit U-YSXROH2DZUKYP4PQ. Measured on main b288643 (2026-12-25, pomar 0.1.2) in a checkout that is thrown away; the trial's code is gpc21:/scratch/agent1/horse-and-sword/scratch/weapon-lengths/trial.patch, a sketch and not a draft of the product. The code to be written is for pomar 0.1.3. "Today" is main b288643, "after" the final trial (`content/J`).
 
+## What the owner decided
+
+On drive-calls/2026-12-25j-weapon-lengths and in the session (2026-12-26). These go before anything said below.
+
+- **Yes** to the distances, the front rank, the longer battles, riders who strike for a second and ride out, the sword at 10.5, the long mail at 4.3, the rabble's spear 17 cm farther forward, and four_tiers in closer columns once the rest is in.
+- **The lance stays at 18.** Riders may become worth more in the open.
+- **No step between the kinds is held.** What they are worth is reported; the two values above are set once and not turned again to keep a step.
+- **"the attack (peak striking point) should go where the cross hair is."** The blows aimed at the man straight ahead (step 2) are the sideways half of it, for soldiers and players; up and down is B-3KDWCCLV7T4LXUMF.
+- **"a spear hit in the opposite direction of travel should stop a horse(man) dead in their tracks."** B-HI47ET454WA53Y3D, after step 5.
+
 ## What the last review changed
 
-These go before anything said below.
+These go before anything said below, but for what the owner decided.
 
 - **The sword's reach is about 1.50 m, not 1.55.** With the side cuts the owner has approved, the cut from the right meets a man only to 1.53 or 1.54 m, and the check would refuse 1.55. Take it by the rule once those cuts are on main, then fight the three steps again: only four_tiers was fought at 1.50, and nothing but the distance moved there (1.27 m for 1.31).
 - **The aim gives back a degree**, or the pose test's bound on jumps is broken (0.0646 against 0.0645).
@@ -147,13 +157,12 @@ Nothing new per agent, nothing saved, nothing sent; no version moves. The conten
 
 ## Balance
 
-Tuned in this order, so that each value moves a step the ones after it leave alone. With the rules alone the steps are about 150 and 149 and four_tiers lasts 79 s.
+With the rules alone the steps are about 150 and 149 and four_tiers lasts 79 s. Two values are set, once:
 
-1. `arming_sword.damage` 9 to 10.5: retainers over levies to 160. At 10 it is 153, at the edge.
+1. `arming_sword.damage` 9 to 10.5: retainers over levies to 160.
 2. `long_mail.armour` 3.5 to 4.3: guards over retainers to 169. Only the guards wear it.
-3. `lance.damage` 18 to 13, as above. None of the foot carries one.
 
-The spear, health, cooldowns, skills, the shield and the companies stay, and so do the shares in `content/bench/trials.json`: all three crossings lie within them. If the new slashes move a step, these are turned again, in this order.
+The lance, the spear, health, cooldowns, skills, the shield and the companies stay.
 
 **Closer four_tiers** (columns ten wide, half the counts, lanes of 20 m) works with the new rules: 72 s, today 62; sword 1.32 m, spear 2.08; idle 0.9 %, today 3.0. No earlier figure of four_tiers can be compared after it, so it is a commit of its own after the balance.
 
@@ -184,8 +193,8 @@ Each ends in `mise run check`, `net:hash`, `save:resume` and `smoke`. "To the bi
 3. **4a, slowing**, `slow_within_ms` 66. To the bit.
 4. **4b, room**, `room_m` 0 and `beset_m` 0. To the bit, with players. Then all four values as above. Check: the bounds below, both ranks; then **the tick on deb19**, here, while the rules can still change.
 5. **Riders who leave**, `melee_fallback_s` 1.0. To the bit where nobody rides. Check: riders left in coop, riders against foot.
-6. **Balance**: the three values, nothing else. Check: `bench:trials` whole; length, winner and riders left in coop; the tick on deb19 again.
-7. **The owner looks**, plays and decides. Merge after his yes. Closer four_tiers after that, if he wants it.
+6. **Balance**: the two values, nothing else. Report, not held to a band: `bench:trials` whole; length, winner and riders left in coop. Check: the tick on deb19 again.
+7. **The owner looks**, plays and decides. Merge after their yes. Closer four_tiers after that.
 8. **The bearer's sword and the lean**, on a branch of their own. Check: a pose test that sword, arm and hand clear neck, head, pole and cloth over -60 to +60 degrees of turn, every blow; pictures from the side and from his eyes.
 
 **What the owner sees at step 7**: the clips again from the build itself, the crush, since men turn about twice as often there as today, the table with length, winner and riders left, and `mise run run:four-tiers` on the branch: stand in the sword rank and only guard for half a minute, then in the spear rank; look at the nearest foe and say whether a blade is in him; step back two paces; lead a wing of riders into the levies and get them out.
@@ -210,17 +219,6 @@ Each ends in `mise run check`, `net:hash`, `save:resume` and `smoke`. "To the bi
 | crush at most 1.15 times today's steering at p50 | whole battle 1.05: met. **In the windows just after the lines meet 1.13 to 1.24: missed.** The gate is 8 ms p99 at 5,000 agents on deb19 |
 
 If deb19 says no: the only lever found is the look, and it buys time with idle men, so the time has to come out of `steer_agent` itself: the walk for the push and the search of the look go over much the same cells and could be one. I have not tried it.
-
-## Questions for the owner
-
-1. **The co-op battle lasts about 120 s instead of 101, four_tiers 76 instead of 70. The attackers still win the co-op battle, and by about twice the men.** Recommended: yes. It is the price of lines that hold; giving the defenders a fairer start is a matter of that battle and not of the weapons.
-2. **In the front rank of swords you can no longer stand about. Today the enemy runs past you; after, whoever keeps his place and does nothing falls in about 16 s. Among spears it is as today.** Recommended: yes, after playing it. You are struck as often as the man beside you and no more, and you see what comes.
-3. **Every blow is turned a little inward, so that it goes into the man in front of you and not past his shoulder, and it counts as far as you see it touch.** Recommended: yes. Today a sword goes up to half a metre past the point where it counts, a spear 80 cm; after, 6 cm, with the lance 18.
-4. **Riders caught among spears strike for a second and ride out, instead of standing there.** About 300 of 400 live through the co-op battle, as today; without this one in three. Their lance is made weaker (18 to 13), or they would beat a third more levies than today. Recommended: yes to both.
-5. **The sword cuts deeper (9 to 10.5) and the guards' long mail stops more (3.5 to 4.3).** Recommended: yes; it keeps each kind worth about 160 to 170 of the next.
-6. **The rabble's spear sits 17 cm farther forward in his hands** (picture), so that it is as long as the levy's. Recommended: yes.
-7. **four_tiers in closer columns, half the men.** Recommended: yes, afterwards. All four fights are then in sight of each other.
-8. **The mounted standard bearer keeps the lance until his sword and his lean are drawn together.** Recommended: yes; without the lean his sword passes over men's heads.
 
 ## Tried and dropped
 

@@ -20,4 +20,4 @@ Draw the fewest synthetic markers: a mark over each player's avatar, in a colour
 The owner's call: markers break the diegetic feel the game must keep, but in multiplayer a player must find their own avatar and the other players'. A colour per player, not per side, tells players apart, which a side colour cannot.
 
 ## Consequences
-The selection's plates stay until orders have a diegetic way to show the selection. The look of troops waits for the art branch (B-N5THL6FE6AJ4QXBA).
+The selection shows on the selected company's standard (D-LD2B5XNWBKVKG5DG). The look of troops waits for the art branch (B-N5THL6FE6AJ4QXBA).
