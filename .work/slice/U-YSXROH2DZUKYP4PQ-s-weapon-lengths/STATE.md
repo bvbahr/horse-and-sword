@@ -47,7 +47,9 @@ Keeping a distance changes the fight itself: who is in reach, how fast a line gi
 - Reaches as drawn, tried alone (2026-12-25, 4 seeds, before the brains): 100 swordsmen are worth 144 spearmen (181 then), 100 spearmen 144 rabble (144), 100 household guards 146 swordsmen (139), and men still walk in to 1.03 m with the sword (0.84) and 1.58 with the spear (1.23), so the longer weapon still goes through the man.
 
 ## Next
-Steps 2 to 8 of DESIGN.md, which opens with what the owner decided. Step 1, the look, is on main with the value at 0. The reaches (step 2) wait for the redrawn slashes of U-P7F76QUE26HVGLCS; with a reach of 2.5 m the look walks 5 by 5 cells for 3 by 3, so time the tick again there. Before the value goes to 100: the riders' cure is in, and tests hold the disk round the slot, that riders do not look, and that a value under a tick comes to one; the comment over the look says that a rear rank and a brawl have no disk.
+Steps 3 to 5 of DESIGN.md (slowing, room for the weapon, riders who leave) and the look's missing tests are being written on the branch weapon-lengths (2026-12-26; brief gpc21:/scratch/agent1/horse-and-sword/scratch/drive/brief-weapon-lengths-room.md). Slowing and room ship with neutral values and go to main after their review, once every scenario ends as before to the bit; the riders' step changes the co-op battle and stays on the branch. With the design's values set, the tick is timed on deb19 before the rules are settled.
+
+The reaches (step 2) wait for the redrawn slashes of U-P7F76QUE26HVGLCS, and for the weapons' shapes in the rules if the owner says yes to contact hits (U-3DRT6G3WLK3R2ORR). Only then are the values set, the owner plays the branch, and steps 6 to 8 follow.
 
 ## Evidence
 <!-- Proof against success_criteria: test runs, commits, measurements. -->
