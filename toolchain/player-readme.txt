@@ -27,14 +27,12 @@ terminal.
 What it runs on
 ---------------
 Linux on a 64-bit x86 processor with glibc @GLIBC@ or newer, a desktop with X11 or Wayland, and OpenGL 3.3.
-libSDL3.so.0 is in this folder. These libraries it does not bring, and your system needs them:
-
-@LIBRARIES@
+libSDL3.so.0 is in this folder; it uses the display, OpenGL and sound libraries your desktop already has.
 
 Licences
 --------
 The game's code is under the EUPL-1.2 and its content, in content/, under CC-BY-SA-4.0, both (c) Björn Roberg. The
 source of these programs is commit @COMMIT@ of https://github.com/bvbahr/horse-and-sword.
-The PT Sans fonts are (c) 2010 ParaType Ltd., under the OFL-1.1. libSDL3.so.0 is SDL as Debian builds it, under the
+The PT Sans fonts are (c) 2010 ParaType Ltd., under the OFL-1.1. libSDL3.so.0 is SDL, built from its source, under the
 zlib licence. The programs hold parts of the pomar runtime and standard library, of the stb libraries and of code
 generated from the Khronos OpenGL registry. Every text is in licences/.
