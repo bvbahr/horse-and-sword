@@ -32,7 +32,7 @@ Out: which blow is stopped by which guard, timing and reach, which are rules; ch
 ## Next
 Hold: the owner's eye on the level slashes and their guards, drive-calls/2026-12-26c-slashes
 
-The owner answers the sheet drive-calls/2026-12-26c-slashes (the shaft's left guard: 2263f46's or, on their word, that commit taken back). Then the frame compare with main on rob1 is read, the branch merged, and this closed with four-aims. The answer on a thrust that a rider's shield stops goes into B-HI47ET454WA53Y3D.
+Everything but the owner's eye is done: they answer the sheet drive-calls/2026-12-26c-slashes (the shaft's left guard: 2263f46's or, on their word, that commit taken back). Then the branch is merged and this closed with four-aims. The answer on a thrust that a rider's shield stops goes into B-HI47ET454WA53Y3D.
 
 ## Evidence
 <!-- Proof against success_criteria: test runs, commits, measurements. -->
@@ -54,6 +54,7 @@ The owner answers the sheet drive-calls/2026-12-26c-slashes (the shaft's left gu
 - The fix round after the owner's answers, 2263f46 (pushed, 2026-12-26), by its author: level at riders too, side guards lower on foot and in the saddle, the shaft parries without a turn of the chest, the mounted bearer guards right with the lance sloped down along his leg. Seen stopping, of 125 from the right and the left: shaft 123 and 125, bearer 125 and 125, rider 123 and 125, swordsman and spearman 124 and 125. Costs of the shaft's left guard with the face free: 9.7 cm into the next man in a rank a metre apart, a bow of up to 34 degrees (16 before), 28 of 250 slashes drawn passing a fork's guard on the wrong side (10 before, main 57). The version before it, 446648e, covers the face and stays clear of the next man; the owner chooses.
 - The one look at those fixes (2026-12-26): merge once the owner has seen the clips. The three medium findings are cured; one of the two new tests was broken on a copy and failed as it should, the shield's height test was only read; nothing new at medium or above. check:traps on a clean copy of 2263f46: 253 passed, none failed. Not measured again: how far the bearer's guard is told from rest, and the 28 of 250.
 - Main brought in, 04ca9e9 (pushed, 2026-12-26): the hook's check passed (272, 177, 3, 2 and 3 tests), net:hash is main's (eight, tick 3600, 0x62f4b749f8746e51), save:resume 300 of 300 ticks alike, smoke passed. The owner's sheet: gpc21:/opt/coding/share/horse-and-sword/drive-calls/2026-12-26c-slashes/slashes.ask.json.
+- Frame times of 04ca9e9 beside main 2e3f76a on rob1's processor, 5,000 soldiers, two interleaved runs each (2026-12-26), p50 and p99 in ms, main in brackets: render-tiered 3.02 and 4.61 (3.11, 4.74); render-gate-follow 5.80 and 14.81 (5.85, 14.64); render-gate-crush 12.46 and 18.27 (12.27, 17.78). So at most 0.2 ms at the middle and 0.5 at p99, that last one inside the spread between runs, and well under the limits of 16.67 and 33.3. The card there is too slow to judge and was not judged. Log: gpc21:/scratch/agent1/horse-and-sword/scratch/slashes-gate/compare-04ca9e9.log.
 
 ## Harvest
 <!-- Candidates found along the way. Finalize promotes or drops every unchecked item:
