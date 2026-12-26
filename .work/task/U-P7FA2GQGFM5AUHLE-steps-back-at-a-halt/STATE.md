@@ -45,6 +45,8 @@ Seen on 2026-12-26 in army_refused_flank at 26 s, the owner's company of swords,
 
 ## Evidence
 <!-- Proof against success_criteria: test runs, commits, measurements. -->
+- Fix round, dae0028 (2026-12-26), the author's figures: a man gives ground for at most 2 m (content), then turns and stays turned; no limit of speed any more; his legs keep their way for 0.25 s. A company sent 40 m to the rear: backwards for 4.2 s at most (2.1 m at 0.5 m/s) and never twice, nine in ten turned after 19.8 s as on main (13.8 s backwards at 16ac014). At the halt of army_refused_flank nobody turns about. Men seen turning to and fro 2.6, 3.6 and 8.9 a second in three battles. check, net:hash as main's, save:resume and smoke pass. Still open: some men give ground for more than the 2 m, up to 4.6, and the halt's clip is not in step with main's; both with the author.
+- Second look (2026-12-26, Claude Fable, own runs, main against dae0028): may be merged once the owner is content; nothing above low. 40 m to the rear: backwards for 4.2 s at most, nobody twice, nine in ten turned after 19.8 s as on main; 12 m: 0.48 s against 0.3. The halt at 24 to 30 s: turned man-frames 3,683 to 0 watched and 3,177 to 3 played. Legs that reverse twice within 0.2 s: 12,678 to 1 in four_tiers. Low, left as it is: each raised weapon or guard begins the 2 m anew, so a man who fights may back up to 4.6 m (main 2.6); legs swing backwards in 2.6 % of the moving man-frames drawn going forward. 81 lines beside the tests where the brief allowed 60; the player's own reversed legs, about 13 of them, are kept, since a player who walks backwards is seen to walk forwards without them.
 
 ## Harvest
 <!-- Candidates found along the way. Finalize promotes or drops every unchecked item:
