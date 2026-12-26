@@ -8,6 +8,8 @@ success_criteria:
   - In first person a player sees at a glance whether their blow hit or was stopped, at the moment third person tells it
   - It hides nothing of the man aimed at that matters, and is not taken for the way of the next blow
   - The owner has seen it and is content with it, or has chosen to go without
+awaiting: owner
+awaiting_since: 2026-12-26
 ---
 
 # task/own-blow-told
@@ -24,6 +26,8 @@ Taken out of B-6MMXGWCM22E2MNNM. The owner wants the fewest markers (D-L4D3JETRY
 
 
 ## Next
+Hold: the owner's look: drive-calls/2026-12-26g-spear-and-blow, question blow-sign
+
 Reviewed: nothing above low in the code, may be merged once the owner is content with the look. Goes on the next sheet together with the spear's clips. Meets selected-company-seen in client/main.pmr twice: the Fed of show_army takes both ruled = none and standard = none; keep main's reads lines and add marks::SCREEN_BLOCKS to stage::show.
 
 ## Evidence

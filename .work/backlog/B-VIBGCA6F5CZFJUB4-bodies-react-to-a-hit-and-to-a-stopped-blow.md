@@ -15,3 +15,4 @@ A man who is struck does not flinch, a shield that stops a blow does not give, a
 ## Notes
 - Whether it comes before M2's playtest is the owner's to say: a question for the next sheet.
 - Best after the slashes, the turning body and the step back are on main, since all pose the same bodies.
+- Asked on drive-calls/2026-12-26g-spear-and-blow, question react-first.
