@@ -19,3 +19,4 @@ Related to B-G44T4S34LIATDSAX (a Windows cross-build from Linux), which would ea
 - A Windows host does not save as its console is closed or on Ctrl+Break, only on Ctrl+C and at its regular times (from s-battle-save): it should save then too.
 - The Windows half of core/net/c/udp.c sorts errors and drops cut datagrams since U-RIPCNWCRPJXF2LLM, compiled but never run. net:udp covers one good send and receive: before a playtest on Windows it should also show that a send to 255.255.255.255 is told apart from a dead socket and that a datagram too long is dropped. A stale refusal there ends the receive pass early, a millisecond's delay each.
 - Encryption is its own item, for the owner: B-BPFNBZF53ICSICUA. A zip to unpack and run comes with U-RIJTR3U3S4TTBSZX for Linux and B-JC2NYBOWIDDRQ5PO for Windows.
+- How friends start and join is asked on drive-calls/2026-12-26h-with-friends (how-to-join).

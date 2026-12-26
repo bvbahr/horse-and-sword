@@ -1,5 +1,6 @@
 ---
 created: 2026-12-26
+needs: owner
 ---
 
 # B-YFIEEEHJJUOFNF53 Only the friends who were asked can join a host on the internet
@@ -13,5 +14,11 @@ Whoever finds a host that listens on the internet can join it. In the review of 
 
 ## Notes
 - The same on main before the cookie: a home network has no strangers.
-- The plain way: the host is given a word, its friends start their clients with it, and a join shows it knows the word without sending it. A part of the owner's answer on encryption (B-BPFNBZF53ICSICUA), so asked together with it.
+- The recommended way: the host makes up a code and prints it in the line that joins, and every datagram both ways is signed under it with the cookie's hash. An independent review found that this keeps out a stranger and one who can read the traffic alike only if:
+  - the code is itself the key, 128 bits of the system's randomness: the hash is so fast that a short code or a chosen word falls to guessing at home;
+  - what is signed holds a value the host draws for each run, since players' keys and codes outlive an evening;
+  - every kind of datagram carries a counter and an older one is not taken, the leave included;
+  - the join's signature covers the cookie, so that a repeated command moves no seat.
 - Whether a seat may be taken from a player who fell silent a moment ago, when their key could still bring them back, is a question of its own: today a newcomer gets it if no other is free.
+- Asked on drive-calls/2026-12-26h-with-friends, question join-code, together with encryption. The tools that forge, flood and race joins are in gpc21:/scratch/agent1/horse-and-sword/scratch/a-join-proves-its-address/tools.
+- held: the owner's answer on drive-calls/2026-12-26h-with-friends, question join-code
