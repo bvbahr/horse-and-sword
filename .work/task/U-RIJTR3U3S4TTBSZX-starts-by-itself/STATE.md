@@ -1,5 +1,5 @@
 ---
-phase: execute
+phase: finalize
 parent: U-JM45EQVSSFFE54JJ
 owner:
   - BR; agent1's lead
@@ -26,10 +26,14 @@ Out: the Windows zip, the workflow that releases from a tag, signing and a menu 
 
 
 ## Next
-A worker builds it on the branch starts-by-itself (brief gpc21:/scratch/agent1/horse-and-sword/scratch/drive/brief-starts-by-itself.md); then an independent review.
+One fix round by the author, a look at the fixes, then merge, record, close.
 
 ## Evidence
 <!-- Proof against success_criteria: test runs, commits, measurements. -->
+- b2dcb02, c28001d, 1ff80c2: without flags the client opens the co-op battle (content/render/start.json) with the player seated; content is found beside the program, then in the current folder, then an error that names both, for client and server; mise run pack makes a zip whose programs need only the C library, SDL 3.2.10 being built from its source; it ran in a sandbox with no SDL3, sndio, libdecor, PipeWire or Pulse, on X11, and a packed client joined the packed server; two packs are byte for byte the same. check, check:traps, smoke, save:resume pass, net:hash 0x62f4b749f8746e51. Not tried: Wayland, sound, another distribution.
+- The whole Windows workflow passed on 1ff80c2 (GitHub run 51972605230), the pictures of the measuring scene included.
+- Independent review on the merge with b893249: no finding above medium. Missing licence notices of parts inside SDL, the bench content with machine names, a fetch that broke off and the player text go into one fix round; what a failed start says is its own backlog item. All checks passed on the merge, and three packs gave the same bytes.
+- 06ae06d after the fix round: every licence text the packed SDL asks for is in the zip, the bench content is out, and the reviewer's own pack started, hosted and joined from an unpacked folder. Reviewed again: may be merged as it is.
 
 ## Harvest
 <!-- Candidates found along the way. Finalize promotes or drops every unchecked item:
@@ -38,3 +42,5 @@ A worker builds it on the branch starts-by-itself (brief gpc21:/scratch/agent1/h
      - [ ] backlog: …    → record backlog
      - [ ] process: …    → retrospective (change the process, or drop it)
 -->
+- [x] decision: the zip brings its own SDL (D-VCEKGV6WLZYSLYV2; L-PYKJ4F7LKGPFOMAQ corrected)
+- [x] backlog: a start that fails says why (B-GM4VY3ALD3TVIRNT)
