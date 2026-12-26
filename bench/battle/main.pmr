@@ -14,7 +14,11 @@ import "../../core/battle/ai"
 import "../../core/battle/ai_assess"
 import "../../core/battle/ai_plan"
 import "../../core/battle/content"
+import "../../core/battle/melee"
+import "../../core/battle/outcome"
 import "../../core/battle/runner"
+import "../../core/battle/sim"
+import "../../core/battle/skills"
 import "../../core/battle/world"
 import "../../core/net/content" as net_content
 import "../../core/net/session"
@@ -42,6 +46,8 @@ struct Options {
     stress_128_forced_review: bool,
     variety_margin:           f32,
     trace:                    bool,
+    trials:                   int,
+    max_ticks:                int,
 }
 
 fn Options.read(allocator: *mut mem::Allocator) -> Options {
@@ -60,6 +66,8 @@ fn Options.read(allocator: *mut mem::Allocator) -> Options {
     let stress_128_forced_review = mut flags.add_bool(mut allocator, "stress-128-forced-review", default = false, usage = "run the 128-formation stress scenario with deterministic off-cadence hard-infeasibility events to measure forced-review cost")
     let variety_margin           = mut flags.add_float(mut allocator, "variety-margin", 0.0, "override adaptive personas' opening_variety_margin (0 keeps content)")
     let trace                    = mut flags.add_bool(mut allocator, "trace", default = false, usage = "print timestamped operational plan, phase, wing, and task transitions")
+    let trials                   = mut flags.add_int(mut allocator, "trials", 0, "run N deterministic 0-player trials (seed..seed+N-1) and print win rates and per-actor combat stats")
+    let max_ticks = mut flags.add_int(mut allocator, "max-ticks", 3600, "maximum ticks per trial when --trials > 0")
     mut flags.parse_or_exit(mut allocator, os::args())
     return Options(
         ticks                    = ticks.get(flags),
@@ -76,6 +84,8 @@ fn Options.read(allocator: *mut mem::Allocator) -> Options {
         stress_128_forced_review = stress_128_forced_review.get(flags),
         variety_margin           = f32(variety_margin.get(flags)),
         trace                    = trace.get(flags),
+        trials                   = trials.get(flags),
+        max_ticks                = max_ticks.get(flags),
     )
 }
 
@@ -188,6 +198,7 @@ fn build_stress_128(allocator: *mut mem::Allocator, dir: Str, no_reserves: bool)
                 shape   = shape,
                 troop   = kind,
                 drill   = drill,
+                brain   = -1,
                 side    = 0,
                 count   = 40,
                 x       = 60.0 + f32(row) * 24.0,
@@ -204,6 +215,7 @@ fn build_stress_128(allocator: *mut mem::Allocator, dir: Str, no_reserves: bool)
                 shape   = shape,
                 troop   = kind,
                 drill   = drill,
+                brain   = -1,
                 side    = 1,
                 count   = 40,
                 x       = 540.0 - f32(row) * 24.0,
@@ -223,6 +235,7 @@ fn build_stress_128(allocator: *mut mem::Allocator, dir: Str, no_reserves: bool)
         side_ids   = side_ids,
         personas   = personas,
         groups     = groups,
+        skills     = skills::Fixture.empty(mut allocator),
     )
     return battle
 }
@@ -297,6 +310,22 @@ fn print_trace_deltas(commander: *ai::Commander, w: *world::World, prev_plans: *
     if stress_modes > 1 {
         eprintln("bench-battle: at most one --stress-128* flag may be set")
         os::exit(2)
+    }
+    if options.trials < 0 {
+        eprintln("bench-battle: --trials must be >= 0")
+        os::exit(2)
+    }
+    if options.max_ticks < 1 {
+        eprintln("bench-battle: --max-ticks must be >= 1")
+        os::exit(2)
+    }
+    if options.trials > 0 {
+        if options.hosting != "" or stress_modes > 0 {
+            eprintln("bench-battle: --trials cannot be combined with --hosting or --stress-128*")
+            os::exit(2)
+        }
+        #alloc run_trials(&mut allocator, &options) orelse return
+        return
     }
     if options.hosting != "" {
         if options.scenario != SCENARIO or options.threads != 1 or stress_modes > 0 {
@@ -501,6 +530,221 @@ fn print_trace_deltas(commander: *ai::Commander, w: *world::World, prev_plans: *
     if options.workload {
         workload::print(&run.tracker, battle.tuning.tick_hz)
     }
+}
+
+// Per-actor accumulator across N headless trials.
+struct ActorAggregate {
+    side_id:       Str,
+    group_id:      Str,
+    unit_id:       Str,
+    brain_id:      Str,
+    damage:        f32,
+    armour:        f32,
+    shield:        bool,
+    max_hp:        f32,
+    resolved:      skills::Resolved,
+    survived:      int,
+    swings:        int,
+    hits_landed:   int,
+    blows_blocked: int,
+    misses:        int,
+    hits_taken:    int,
+    blocks_made:   int,
+    final_hp_sum:  f64,
+    gap_sum:       int,
+    gap_count:     int,
+}
+
+// Runs `options.trials` deterministic 0-player trials (`seed + 0 .. seed + N - 1`), stopping each at `outcome::judge`
+// or `options.max_ticks`, and prints win rates, bout duration spread, and per-actor skill/combat averages.
+#alloc fn run_trials(allocator: *mut mem::Allocator, options: *Options) -> Nothing | content::Refused {
+    let battle    = content::Content.load(mut allocator, options.dir, options.scenario) orelse return
+    let base_seed = battle.scenario.seed
+    let tick_hz   = max(battle.tuning.tick_hz, 1)
+    let rate_hz   = f64(tick_hz)
+    let side_ids  = {
+        let mut names = [2]Str["west", "east"]
+        for idx in 0..min(battle.scenario.side_ids.len(), 2) {
+            set names[idx] = battle.scenario.side_ids[idx]
+        }
+        names
+    }
+    let template_world = world::World.spawn(mut allocator, &battle)
+    let agent_count    = template_world.count
+    let start_standing = session::standing(&template_world)
+    let summary        = {
+        let mut actors = Array[ActorAggregate].with_cap(mut allocator, agent_count)
+        for agent in 0..agent_count {
+            let form      = template_world.formation[agent]
+            let side      = int(template_world.side[agent])
+            let side_name = if side >= 0 and side < 2 then side_ids[side] else "side"
+            let group_id  = if form >= 0 and form < battle.scenario.groups.len() {
+                battle.scenario.groups[form].id
+            } else {
+                "group"
+            }
+            let unit     = &template_world.units[int(template_world.kind[agent])]
+            let brain_id = world::brain_of(&template_world, agent).id
+            let resolved = world::resolve_skill(&template_world, agent)
+            mut actors.push(mut allocator, ActorAggregate(
+                side_id       = side_name,
+                group_id      = group_id,
+                unit_id       = unit.id,
+                brain_id      = brain_id,
+                damage        = unit.damage,
+                armour        = unit.armour,
+                shield        = unit.shield,
+                max_hp        = unit.health,
+                resolved      = resolved,
+                survived      = 0,
+                swings        = 0,
+                hits_landed   = 0,
+                blows_blocked = 0,
+                misses        = 0,
+                hits_taken    = 0,
+                blocks_made   = 0,
+                final_hp_sum  = 0.0,
+                gap_sum       = 0,
+                gap_count     = 0,
+            ))
+        }
+
+        let mut trial_arena = #alloc mem::Arena.create(64 * mem::MB, name = "trial")
+        let mut west_wins   = 0
+        let mut east_wins   = 0
+        let mut draws       = 0
+        let mut undecided   = 0
+        let mut west_surv   = 0
+        let mut east_surv   = 0
+        let mut durations   = Array[int].with_cap(mut allocator, options.trials)
+        let mut pre_ended   = Array[bool].with_len(mut allocator, agent_count)
+        let mut pre_blow    = Array[int].with_len(mut allocator, agent_count)
+        let mut last_swing  = Array[int].with_len(mut allocator, agent_count)
+
+        for trial_idx in 0..options.trials {
+            mut trial_arena.free_all()
+            let mut trial_alloc = mut trial_arena.allocator()
+            let seeded = {
+                let mut copy = battle
+                let trial_seed         = base_seed + u64(trial_idx)
+                set copy.scenario.seed = trial_seed
+                set copy.melee         = melee::seeded(copy.melee, trial_seed)
+                copy
+            }
+            for mut prev in &mut last_swing {
+                set *prev = -1
+            }
+            let outcome_run = {
+                let mut w         = world::World.spawn(&mut trial_alloc, &seeded)
+                let mut commander = ai::Commander.make(&mut trial_alloc, &seeded, &w)
+                let mut decided: ?outcome::Outcome = none
+                for _ in 0..options.max_ticks {
+                    session::command(&mut commander, &mut w)
+                    sim::relieve(&mut w)
+                    sim::march(&mut w)
+                    sim::build_grid(&mut w)
+                    sim::steer(&mut w, 0, w.count)
+                    let tick_start = w.tick
+                    for agent in 0..w.count {
+                        set pre_ended[agent] = w.swing_ended[agent]
+                        set pre_blow[agent]  = w.blow[agent]
+                        if w.swing_started[agent] {
+                            set actors[agent].swings += 1
+                            if last_swing[agent] >= 0 and tick_start > last_swing[agent] {
+                                set actors[agent].gap_sum   += tick_start - last_swing[agent]
+                                set actors[agent].gap_count += 1
+                            }
+                            set last_swing[agent] = tick_start
+                        }
+                    }
+                    sim::resolve(&mut w)
+                    for agent in 0..w.count {
+                        if pre_ended[agent] {
+                            let victim = pre_blow[agent]
+                            if victim < 0 or victim >= w.count {
+                                set actors[agent].misses += 1
+                            } else if w.stopped[agent] {
+                                set actors[agent].blows_blocked += 1
+                                set actors[victim].blocks_made  += 1
+                            } else {
+                                set actors[agent].hits_landed += 1
+                                set actors[victim].hits_taken += 1
+                            }
+                        }
+                    }
+                    if not w.unkillable {
+                        if let verdict = outcome::judge(&seeded.outcome, session::standing(&w), start_standing, w.tick, tick_hz) {
+                            set w.outcome = some(verdict)
+                            set decided   = some(verdict)
+                            break
+                        }
+                    }
+                }
+                for agent in 0..w.count {
+                    if w.health[agent] > 0.0 {
+                        set actors[agent].survived += 1
+                    }
+                    set actors[agent].final_hp_sum += f64(max(w.health[agent], 0.0))
+                }
+                struct(alive = session::standing(&w), ticks = w.tick, decided = decided)
+            }
+            set west_surv += outcome_run.alive[0]
+            set east_surv += outcome_run.alive[1]
+            if let verdict = outcome_run.decided {
+                mut durations.push(mut allocator, verdict.tick)
+                if verdict.winner == {
+                    0             => set west_wins += 1
+                    1             => set east_wins += 1
+                    outcome::DRAW => set draws += 1
+                    else          => set undecided += 1
+                }
+            } else {
+                mut durations.push(mut allocator, outcome_run.ticks)
+                set undecided += 1
+            }
+        }
+        mut durations.sort()
+        struct(
+            actors    = actors,
+            west_wins = west_wins,
+            east_wins = east_wins,
+            draws     = draws,
+            undecided = undecided,
+            west_surv = west_surv,
+            east_surv = east_surv,
+            durations = durations,
+        )
+    }
+
+    let total_f  = f64(options.trials)
+    let west_pct = (100.0 * f64(summary.west_wins)) / total_f
+    let east_pct = (100.0 * f64(summary.east_wins)) / total_f
+    let min_t    = summary.durations[0]
+    let max_t    = summary.durations[summary.durations.len() - 1]
+    let med_t    = if (summary.durations.len() % 2) == 1 {
+        f64(summary.durations[summary.durations.len() / 2])
+    } else {
+        0.5 * f64(summary.durations[(summary.durations.len() / 2) - 1] + summary.durations[summary.durations.len() / 2])
+    }
+    println("=== trials summary: scenario=${options.scenario} trials=${options.trials} base_seed=${base_seed} max_ticks=${options.max_ticks} (${tick_hz} Hz) ${start_standing[0]}v${start_standing[1]} ===")
+    println("results: ${side_ids[0]}=${summary.west_wins} (${Fixed.from(west_pct, 1)}%)  ${side_ids[1]}=${summary.east_wins} (${Fixed.from(east_pct, 1)}%)  draw=${summary.draws}  undecided=${summary.undecided}")
+    println("duration: min=${min_t}t (${Fixed.from(f64(min_t) / rate_hz, 2)}s)  median=${Fixed.from(med_t, 1)}t (${Fixed.from(med_t / rate_hz, 2)}s)  max=${max_t}t (${Fixed.from(f64(max_t) / rate_hz, 2)}s)  avg_survivors: ${side_ids[0]}=${Fixed.from(f64(summary.west_surv) / total_f, 2)}  ${side_ids[1]}=${Fixed.from(f64(summary.east_surv) / total_f, 2)}")
+    for agent, actor in &summary.actors {
+        let res      = &actor.resolved
+        let who      = if res.assigned then res.person_id else "neutral"
+        let sh_str   = if actor.shield then "yes"         else "no"
+        let surv_pct = (100.0 * f64(actor.survived)) / total_f
+        let gap_str  = if actor.gap_count > 0 {
+            let avg_gap = f64(actor.gap_sum) / f64(actor.gap_count)
+            fmt(mut allocator, "${Fixed.from(avg_gap, 1)}t (${Fixed.from(avg_gap / rate_hz, 2)}s)").as_str()
+        } else {
+            "n/a"
+        }
+        println("[${actor.side_id}] agent=${agent} group=${actor.group_id} person=${who} unit=${actor.unit_id} brain=${actor.brain_id} weapon=${res.weapon_id} dmg=${Fixed.from(f64(actor.damage), 1)} arm=${Fixed.from(f64(actor.armour), 1)} shield=${sh_str}")
+        println("  Model C: ${res.skill_id}=${Fixed.from(f64(res.broad), 1)} x ${res.proficiency_id}(${res.rank_id}=${Fixed.from(f64(res.factor), 2)}) => applied=${Fixed.from(f64(res.applied), 1)}, mult=${Fixed.from(f64(res.multiplier), 3)}, cd=${res.cooldown_ticks}t (base=${res.base_ticks}t)")
+        println("  Avg/${options.trials}: surv=${Fixed.from(surv_pct, 1)}%  swings=${Fixed.from(f64(actor.swings) / total_f, 2)} (hit=${Fixed.from(f64(actor.hits_landed) / total_f, 2)} blk=${Fixed.from(f64(actor.blows_blocked) / total_f, 2)} miss=${Fixed.from(f64(actor.misses) / total_f, 2)})  taken=${Fixed.from(f64(actor.hits_taken) / total_f, 2)}  blocks=${Fixed.from(f64(actor.blocks_made) / total_f, 2)}  hp=${Fixed.from(actor.final_hp_sum / total_f, 1)}/${Fixed.from(f64(actor.max_hp), 1)}  avg_gap=${gap_str}")
+    }
+    println("=== end trials summary ===")
 }
 
 // The battle as a host serves it, with a scripted player in every seat of the hosting, on one thread.
