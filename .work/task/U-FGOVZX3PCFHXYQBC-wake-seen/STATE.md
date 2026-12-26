@@ -1,5 +1,5 @@
 ---
-phase: execute
+phase: finalize
 parent: U-YYHEYD4N4Z4PVPFX
 owner:
   - BR; agent1's lead
@@ -42,10 +42,12 @@ When a host that stood still wakes, each avatar goes at once to where its own pl
 
 
 ## Next
-A worker films it with two clients on one host and mends what stands out, on the branch wake-seen (brief gpc21:/scratch/agent1/horse-and-sword/scratch/drive/brief-wake-seen.md); then an independent review.
+Under independent review (brief gpc21:/scratch/agent1/horse-and-sword/scratch/drive/brief-wake-seen-review.md); then merge, record, close.
 
 ## Evidence
 <!-- Proof against success_criteria: test runs, commits, measurements. -->
+- 1026513 on wake-seen (client/set_on.pmr, 65 lines beside tests): on the other's screen a rider hopped 2.8 to 3.1 m in one frame at the wake and a footman 0.4 to 0.5 m; now both go over evenly within avatar.set_on_ms (500), the rider at 11 m/s at most, the footman at 5 (16 wakes). 3.6 million views without a stall are the same bit for bit. Pressed against a block, 23 runs: at worst 0.16 m deeper than the usual press for 4 ticks, nobody thrown, no more health lost, so nothing is built for it. check, check:traps, smoke, save:resume and net:hash pass. Stills in gpc21:/scratch/agent1/horse-and-sword/scratch/wake-seen/pictures/.
+- Independent review: may be merged as it is, nothing above low, and the owner need not look. 16 wakes of its own: rider 9.5 to 13.2 m/s, footman 4.4 to 5.3, in place within 0.5 s, no slide and no turn; three battles without a stall over links with 5 to 15 % loss, and stalls of 0.3 and 0.45 s: none taken for one that was set on. check, check:traps, smoke, save:resume and net:hash (0x62f4b749f8746e51) pass on the merge, whose code is the branch's. The second criterion is met by the crowd: no avatar stayed inside a block.
 
 ## Harvest
 <!-- Candidates found along the way. Finalize promotes or drops every unchecked item:
@@ -54,3 +56,5 @@ A worker films it with two clients on one host and mends what stands out, on the
      - [ ] backlog: …    → record backlog
      - [ ] process: …    → retrospective (change the process, or drop it)
 -->
+- [x] decision: an avatar a woken host has set on goes to its place on the others' screens in set_on_ms, and only there
+- [x] backlog: at a wake every body steps with the view clock and then stands for about 0.3 s, with the review's low findings and the notes above
