@@ -1,8 +1,8 @@
 # Asks a program that has a console window of its own to end, in one of the ways Windows or its user does, and prints when
 # it did (UTC, round-trip format). It gives up its own console to reach the other's, so it is run as a process of its own.
 #
-# Break is Ctrl+Break, Close the console window's close button. Session is what a window of the program is told as the user
-# logs off: the messages are Windows' own, but no session ends.
+# Break is Ctrl+Break, Close the close button of the window its console is in, Windows Terminal's or the classic one.
+# Session is what a window of the program is told as the user logs off: the messages are Windows' own, but no session ends.
 param(
     [Parameter(Mandatory)] [int] $Id,
     [Parameter(Mandatory)] [ValidateSet("Break", "Close", "Session")] [string] $Way
@@ -18,6 +18,7 @@ public delegate bool Heard(uint what);
 static readonly Heard ignore = what => true;
 public static bool IgnoreCtrlEvents() { return SetConsoleCtrlHandler(ignore, true); }
 [DllImport("kernel32.dll")] public static extern IntPtr GetConsoleWindow();
+[DllImport("user32.dll")] public static extern IntPtr GetAncestor(IntPtr window, uint which);
 [DllImport("user32.dll", SetLastError = true)] public static extern bool PostMessage(IntPtr window, uint message, IntPtr w, IntPtr l);
 [DllImport("user32.dll", SetLastError = true, CharSet = CharSet.Unicode)] public static extern IntPtr FindWindow(string kind, string title);
 [DllImport("user32.dll", SetLastError = true)] public static extern uint GetWindowThreadProcessId(IntPtr window, out uint id);
@@ -30,6 +31,7 @@ function Stop-OnFailure([bool] $worked, [string] $what) {
 function Get-Now { [DateTime]::UtcNow.ToString("o") }
 
 $ctrlBreak = 1
+$rootOwner = 3
 $wmClose = 0x10
 $wmQueryEndSession = 0x11
 $wmEndSession = 0x16
@@ -61,5 +63,7 @@ if ($Way -eq "Break") {
 $window = [Ask.Win]::GetConsoleWindow()
 [void] [Ask.Win]::FreeConsole()
 if ($window -eq [IntPtr]::Zero) { throw "the program's console has no window" }
+# what the user sees and closes is the terminal's window, which owns the console's own hidden one, unless they are the same
+$window = [Ask.Win]::GetAncestor($window, $rootOwner)
 Get-Now
 Stop-OnFailure ([Ask.Win]::PostMessage($window, $wmClose, [IntPtr]::Zero, [IntPtr]::Zero)) "closing the console's window"

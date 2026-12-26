@@ -52,7 +52,7 @@ function Test-End([string] $way) {
     $clientLog = Join-Path $run "$way-client.log"
     $serving = Start-Logged $Server @("--port", "0", "--save", $save) $log
     $port = Wait-ForLog $log 'server up: .* on [0-9.]+:(\d+),'
-    $playing = Start-Logged $Client @("--scenario", "render_gate", "--join", "127.0.0.1:$port", "--key-file", (Join-Path $run "$way.key"), "--frames", "100000", "--width", "320", "--height", "180") $clientLog
+    $playing = Start-Logged $Client @("--scenario", "render_gate", "--join", "localhost:$port", "--key-file", (Join-Path $run "$way.key"), "--frames", "100000", "--width", "320", "--height", "180") $clientLog
     try {
         [void] (Wait-ForLog $clientLog '(first snapshot)')
         Start-Sleep -Seconds $playedS
@@ -69,7 +69,8 @@ function Test-End([string] $way) {
     $told = Get-Log $log
     if ($serving.ExitCode -ne 0) { throw "the server ended with $($serving.ExitCode), $tookMs ms after it was asked:`n$told" }
     if ($tookMs -ge $allowedMs) { throw "the server took $tookMs ms to end, of $allowedMs`n$told" }
-    $saved = [regex]::Match($told, 'saved tick (\d+) to .*, (\d+ bytes on the disk after [0-9.]+ ms)')
+    # the last, as the host also saves every so often
+    $saved = [regex]::Match($told, 'saved tick (\d+) to .*, (\d+ bytes on the disk after [0-9.]+ ms)', "RightToLeft")
     if (-not $saved.Success -or [int] $saved.Groups[1].Value -eq 0) { throw "the server did not save the battle played:`n$told" }
 
     $nextLog = Join-Path $run "$way-next.log"
