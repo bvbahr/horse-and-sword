@@ -8,6 +8,8 @@ success_criteria:
   - A man who steps back into his place at a halt is drawn stepping back, not turning about
   - A company sent the other way still turns and marches
   - The owner has seen a company halt and step back into place, and is content with it
+awaiting: owner
+awaiting_since: 2026-12-26
 ---
 
 # task/steps-back-at-a-halt
@@ -40,8 +42,9 @@ Seen on 2026-12-26 in army_refused_flank at 26 s, the owner's company of swords,
 
 
 ## Next
-<!-- The cursor of the unit being worked: what is about to happen, and for a held unit the reason first.
-     Rewrite it freely. A unit with open children keeps none: its present is its children. -->
+Hold: The owner looks at the step back (drive-calls/2026-12-26e-steps-back/steps-back.ask.json on the dert shelf).
+
+Written and reviewed: branch steps-back-at-a-halt, 94545df with main in it. Its frame times against main are being taken on rob1 (gpc21:/scratch/agent1/horse-and-sword/scratch/steps-back/gate/compare.log). On the owner's yes and within the limits: merge, record, close, mark the sheet applied, and remove the worktree, its builds and scratch/steps-back. If they want men to turn sooner: gives_ground_m in content/render/units.json.
 
 ## Evidence
 <!-- Proof against success_criteria: test runs, commits, measurements. -->
