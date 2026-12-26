@@ -12,8 +12,6 @@ success_criteria:
   - The mounted standard bearer wields a one-handed sword instead of the lance, reaches a foe with it from the saddle by the rules, and leans into the blow if that can be drawn well (the owner, 2026-12-25)
   - A frame and a host's tick stay within the agreed limits
   - 'Look (owner): the owner has seen a battle before and after, knows how much longer it lasts, and accepts it'
-awaiting: owner
-awaiting_since: 2026-12-25
 ---
 
 # slice/s-weapon-lengths
@@ -49,9 +47,7 @@ Keeping a distance changes the fight itself: who is in reach, how fast a line gi
 - Reaches as drawn, tried alone (2026-12-25, 4 seeds, before the brains): 100 swordsmen are worth 144 spearmen (181 then), 100 spearmen 144 rabble (144), 100 household guards 146 swordsmen (139), and men still walk in to 1.03 m with the sword (0.84) and 1.58 with the spear (1.23), so the longer weapon still goes through the man.
 
 ## Next
-Hold: The owner judges the distance, the balance and the riders on drive-calls/2026-12-25j-weapon-lengths (eight questions, all recommended yes)
-
-Step 1, the look, is on main with the value at 0. On the owner's yes: steps 2 to 8 of DESIGN.md. The reaches (step 2) wait for the redrawn slashes of U-P7F76QUE26HVGLCS; with a reach of 2.5 m the look walks 5 by 5 cells for 3 by 3, so time the tick again there. Before the value goes to 100: the riders' cure is in, and tests hold the disk round the slot, that riders do not look, and that a value under a tick comes to one; the comment over the look says that a rear rank and a brawl have no disk.
+Steps 2 to 8 of DESIGN.md, which opens with what the owner decided. Step 1, the look, is on main with the value at 0. The reaches (step 2) wait for the redrawn slashes of U-P7F76QUE26HVGLCS; with a reach of 2.5 m the look walks 5 by 5 cells for 3 by 3, so time the tick again there. Before the value goes to 100: the riders' cure is in, and tests hold the disk round the slot, that riders do not look, and that a value under a tick comes to one; the comment over the look says that a rear rank and a brawl have no disk.
 
 ## Evidence
 <!-- Proof against success_criteria: test runs, commits, measurements. -->
@@ -66,6 +62,7 @@ Step 1, the look, is on main with the value at 0. On the owner's yes: steps 2 to
 - Step 1, the look, f399704 on weapon-lengths (pushed, 2026-12-25), by its author, bounds first (gpc21:/scratch/agent1/horse-and-sword/scratch/weapon-lengths-build/), not yet reviewed: look_every_ms ships at 0, and with it all 18 shipped scenarios end as on main, digest, tick, winner and losses, at 1 and 4 threads; crush on deb19 p99 5.42 and 5.40 ms at 1 thread (main 5.41, 5.40), 1.85 and 1.86 at 4 (1.83, 1.84), the median at 4 threads about 1 % slower, unexplained. With 100, seeds 1 to 4: idle with a foe in reach 2.5 to 0.8 % in four_tiers and 5.9 to 1.3 in coop; four_tiers' winner from west in all four to two each; coop east in all, 110 s for 101, riders left 267 to 286 of 400 for 308 to 333; crush p99 5.61 and 2.13 ms. A man in a company's fighting ranks takes nobody outside the disk round his slot, whom he would let go on the next tick. check, net:hash, save:resume and smoke pass.
 - Independent review of f399704 (2026-12-25): nothing above low, merged with the value at 0. By reading and by run: with 0 one compare more for each man and main's battles; with 100 the same at 1 and 4 threads in six scenarios on two seeds; the disk is company_target_of's own. Low, for the step that sets the value: 100 not before the riders' cure, as it alone costs coop about 40 of 400 riders; no test holds the disk, that riders do not look, or that 1 to 33 ms come to a tick; the look adds 0.2 to 0.3 ms to the crush's p99.
 - The owner, in the session (2026-12-26): no band for what the troops are worth against each other ("drop it and just report the numbers"), and "the battles are too fast anyways". That settles two of the sheet's eight questions: damage (no tuning of the sword and the long mail to keep the steps; DESIGN.md's tuning falls away but for what a player feels) and coop (that the battle gets longer and the attackers' lead larger is all right). The other six still wait.
+- The owner on drive-calls/2026-12-25j-weapon-lengths (2026-12-26): distance, front rank, longer co-op, the sword at 10.5 and the long mail at 4.3, the rabble's spear 17 cm forward and the closer layout of the four fights: yes. Aim, no choice, but: "the attack (peak striking point) should go where the cross hair is". Riders: they strike and ride out, and the lance stays at 18; with it: "a spear hit in the opposite direction of travel should stop a horse(man) dead in their tracks".
 
 ## Harvest
 <!-- Candidates found along the way. Finalize promotes or drops every unchecked item:
