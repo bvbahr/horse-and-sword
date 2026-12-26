@@ -43,12 +43,15 @@ From the reviews of U-GNLDTZE3QVLD75D2 (2026-12-24).
 
 
 ## Next
-The one fix round is with the author: go on listening after giving up, the clock's guard in one place, plainer words, a clip. Then a last look at the fixes, main into the branch, and the line on a sheet for the owner.
+Merged. The line and its words go on the owner's next sheet, with the sign of the selected company (U-FBJZPJOUGJMMULBR); pictures and clip in gpc21:/scratch/agent1/horse-and-sword/scratch/silent-host/pictures.
 
 ## Evidence
 <!-- Proof against success_criteria: test runs, commits, measurements. -->
 - Built on the branch a-silent-host, 8bf54f0 (2026-12-26). By the author's runs, bounds and logs in gpc21:/scratch/agent1/horse-and-sword/scratch/silent-host/: a client stopped for 60 s with its clock held back goes on in its seat, the view right after 0.42 s, where main ends; a host begun anew on the port is not taken for its own; a host stopped for 4 s while the player runs throws the avatar back 0.25 to 0.53 m on the screen, 14.40 on main, the bound 0.72, with 1.05 m to correct beneath (1.72 riding); a host stopped for good is named on the screen from 1.5 s on and as gone after 5 s. Not checked: a real suspend, a real card, two machines.
 - Independent review of 8bf54f0 (2026-12-26, Claude Fable, own runs): sound, may be merged; the way back into the seat holds for lost and doubled answers, a seat taken by another, a fallen or watching player and a host begun anew. To stand after 250 ms of silence harms no player at 1 % loss and 20 ms of jitter. Medium: a client that gave up is deaf, so a host back after 6 s costs a restart; going on to listen was tried and works. Low: by_clock guards the silence in five places; a vouched tick never lapses, which gives a forger nothing they do not have already.
+- The last look at the fixes, 3de17bf (2026-12-26, Claude Fable): merge. Listening on breaks nothing; a player who closes the window while the host does not answer keeps their seat's key. By the author's runs: a host stopped for 8 s is gone on with after 0.10 s and 0.54 m back; a link cut for 8 s after 0.46 to 0.49 s with all orders taken and one jump of 9.2 to 9.6 m, since the host repeats a runner's last input for 3 s (B-443U5V5DZOIJNMS3); 60 s of sleep as before.
+- With main in it, d774333: check 279+197+3+2+3, net:hash as main's (0x62f4b749f8746e51), save:resume pass.
+- On the same d774333: smoke and check:traps (279) pass.
 
 ## Harvest
 <!-- Candidates found along the way. Finalize promotes or drops every unchecked item:
