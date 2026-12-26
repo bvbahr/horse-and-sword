@@ -24,3 +24,5 @@ Who hears nothing cannot play, and to be heard alone says nothing of that. The A
 
 ## Consequences
 The host needs to know whether a send was taken, so a send that fails is a fact to tell the seating and no error that ends the host. What the system takes and loses on the way it cannot see; there the player's own silence decides.
+
+A send the host's system has no room for says nothing of the player it was for, and does not count against their seat: it would hit all players at once, and take every seat for a fault of the host's own. The price is a player who still speaks while everything for them lacks room: they keep the seat, and their soldiers, without seeing the battle.
