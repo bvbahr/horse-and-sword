@@ -7,11 +7,10 @@ created: 2026-12-25
 success_criteria:
   - 'A one-handed slash is a racket stroke (the owner, 2026-12-25): wound up with the elbow down, the forearm level and the blade upright, the fist travels level from release to follow-through, the blade crosses the foe level, and each slash ends about where the other begins, with a shield and without, measured'
   - Half raised, either slash is still told from the other, from a chop and from a thrust at the player's own starting camera, and no slash passes deeper through a raised shield or the striker's own body than on main; into a comrade a metre beside no deeper than the owner accepted (drive-calls/2026-12-25h-racket-stroke, 2026-12-25)
-  - The guards that meet a side cut are 15 to 20 cm lower where they were above the stroke, still told apart, and who guards to his right with a shield draws his weapon back (the owner, 2026-12-25)
+  - A shield that guards to a side hangs with its middle at about the height of the level stroke, on foot and mounted, and no longer before the face (the owner, "the shield shouldn't be held so high when blocking sideways", drive-calls/2026-12-25m-turning-body, 2026-12-25); the guards are still told apart, and who guards to his right with a shield draws his weapon back
   - A stopped slash is seen stopping at the shield or the weapon that guards at least as often as on main, and what is blocked does not change
-  - The owner has seen both slashes as clips, at true speed and slowed, and accepted them
-awaiting: owner
-awaiting_since: 2026-12-25
+  - The slash is drawn the same whoever strikes and whoever is struck; a rider's side guards hang low enough to stop a level one from the ground, and a two-handed shaft stops it by how it is held, without a turn of the body (the owner, drive-calls/2026-12-25l-riders-slash, 2026-12-25)
+  - The owner has seen both slashes, the riders' side guards and the shafts' as clips, at true speed and slowed, and accepted them
 ---
 
 # task/sideways-slashes
@@ -20,7 +19,7 @@ awaiting_since: 2026-12-25
 The owner, on the clips of the parry (drive-calls/2026-12-25c-two-handed-guards-parry, 2026-12-25): "seeing this, i declare we need to do another pass on the 1h sideways (forehand/backhand) animations. The one I'm seeing in the clips here aren't actually sideways, but rather diagonal".
 
 ## Scope
-In: the slash from the right and from the left of a sword in one hand, with a shield and without: wind-up, strike, follow-through; how far a guarding weapon goes out to meet them, where the new path asks for it.
+In: the slash from the right and from the left of a sword in one hand, with a shield and without: wind-up, strike, follow-through; the side guards that meet it, on foot, mounted and with a shaft in both hands, and how far a guarding weapon goes out, where the new path asks for it.
 Out: which blow is stopped by which guard, timing and reach, which are rules; chop and thrust and the guards against them; the spear, which has no slash; a body that turns with the blow or the block, and men who do not cut from the side in close order, both of which the owner named for later.
 
 ## Context & constraints
@@ -29,9 +28,7 @@ Out: which blow is stopped by which guard, timing and reach, which are rules; ch
 - The unit stands on guard-elbows, which holds the parry.
 
 ## Next
-Hold: the owner on the rise at a rider's shield, the wider turn of the shaft's parry, and one more short round for the two open points: dert sheet 2026-12-25l-riders-slash (gpc21:/opt/coding/share/horse-and-sword/drive-calls/)
-
-On yes to the round: the author makes a rise go on where it was when the guard it rises to changes, and holds kept's rise and the rise's term in strike_pace by tests; one look at only that. Then main in, net:hash, save:resume and smoke, the frame gate's figures (running, gpc21:/scratch/agent1/horse-and-sword/scratch/slashes-gate/compare.log), merge, and close with four-aims. On as it is: the same without the round, and the two go to the backlog.
+The author takes the rise out, brings the riders' side guards down to the way of a level slash, and gives the two-handed shaft side guards that stop it by how they are held, without a turn of the chest (gpc21:/scratch/agent1/horse-and-sword/scratch/drive/brief-slashes-level-at-all.md). Then a review, the owner's eye on the riders' and the shafts' new guards, main in, net:hash, save:resume, smoke, the frame gate, merge, and close with four-aims.
 
 ## Evidence
 <!-- Proof against success_criteria: test runs, commits, measurements. -->
@@ -46,6 +43,10 @@ On yes to the round: the author makes a rise go on where it was when the guard i
 - Independent review of 4c48456 (2026-12-25): not to main yet. High: a slash from the ground passes under a rider's shield (0 and 3 of 125 seen stopping, main 101 and 28), and side guards 35 cm lower do not mend it (0 and 8); the stroke has to rise at a rider. Medium: no test counts the stops that are seen, and three planted breaks passed them all; 3.8 cm of a lone sword through his own head; the backhand's tip 78 cm past a raised shield (main 58). Holds: the stroke as the owner accepted it, the stops on foot, chops and thrusts as on main, the own shield within the 8.2 cm he accepted. Not looked at yet: the side guards and the weapon drawn back measured again, jerks between blows, the share seen from the player's own eyes, the levy's twist of 60 degrees. Files: gpc21:/scratch/agent1/horse-and-sword/scratch/swords-review/.
 - The one fix round (2026-12-25), by its author, main brought in, not yet looked at. A slash from the ground rises about the striking shoulder to the guard that stops it, as far as content says (67 and 50 degrees): seen stopping, of 125 from the right and the left, by a rider's shield 102 and 75 (main 101, 28), by the mounted bearer 124 and 125 (103, 125); no row on foot changed. It came out at 103 lines beside its tests where the brief had allowed 80; taken all the same, since without it the riders are worse than on main. The player's own blow rises before the stop is known; told late, few stops are seen. A lone sword no longer through his own head (3.8 cm); the backhand's tip past a raised shield 58 cm, as main. Tests hold the four planted breaks. Left: the levy's fork 119 (124), the spear's overarm blow 38.5 cm a frame (36.4). Clips: gpc21:/scratch/agent1/horse-and-sword/scratch/sideways-slashes/clips/rider-*.webp.
 - The one look at the fixes, 36cb0e0 (2026-12-25): may go to main once the owner has seen the rise, two medium points open. Holds: the riders' stops (102 and 75, 124 and 125), the blade 0.0 cm in the striker's own head, trunk and shield, no row on foot changed, the four planted breaks caught, side guards 15 cm lower, hand 23 to 25 cm back, a man who dies in the stroke no worse than on main, the bend at the pose between is needed. A forehand is not deeper behind a raised shield (42 cm at most, main 47): the reviewer's first figure took the wrong side of a turned board. Open, medium: the player's own blow between two riders who both guard can change whom it rises to, a twitch of one frame, rare by reading and not counted; two breaks in the rise pass every test (kept without the rise, strike_pace without its term). Low, left: a chop begun up to 6 frames after a backhand stopped by a rider goes 3.4 to 4.1 cm into the striker's own head (main 0.0); a backhand again after a stopped one stands out 25.6 cm in one frame (16.8). Files: gpc21:/scratch/agent1/horse-and-sword/scratch/swords-review/ (seq-xh.txt, seq-xm.txt).
+- The owner on drive-calls/2026-12-25l-riders-slash (2026-12-25). The rise at a rider's shield: level at riders too, "the rider's side blocks should be lower". The shaft's parry with the turned chest: "no, don't turn, instead orient the guard such that the shaft is properly blocking the incoming attack without the turn". The last mending: yes, "attacks should not differ depending on who is attacking who, but bugs shall be fixed, unless the code causing them are removed".
+- Frame time of 36cb0e0 beside main bef9a48 on rob1's processor (2026-12-25), stopped with two of three scenes done, since the build changes: render-tiered 2.94 against main's 2.89 ms at the middle, render-gate-follow 8.54 against 8.27 at the middle and 16.53 against 16.02 at p99. So it cost 0.3 and 0.5 ms there, well inside the limits. To be measured again on the last build.
+- The owner added to the riders' answer (2026-12-25, after the sheet was marked applied): "a shield hit is a shield hit - a shield not hit is a strike let through". Under today's rules, which go by the guard's way and front, every stopped slash must then be seen meeting the guard, all 125 of 125 places, and the author reports the places where a natural guard cannot. Whether real contact decides is B-OWVAOEYG3K3XGGDS, asked with the next sheet.
+- The owner on the side guards on foot, drive-calls/2026-12-25m-turning-body (2026-12-25): "another issue: the shield shouldn't be held so high when blocking sideways (I mentioned this on the rider's block too)". Passed on to the author; two clips of a man on foot go on the next sheet.
 
 ## Harvest
 <!-- Candidates found along the way. Finalize promotes or drops every unchecked item:
@@ -61,3 +62,4 @@ On yes to the round: the author makes a rise go on where it was when the guard i
 - [ ] learning: a stroke that bends toward a guard must know of it as the strike begins, so the player's own blow has to act on a stop that may come
 - [ ] backlog: the levy's fork is seen stopping five forehands of 125 fewer than before the racket stroke, and the spear's overarm blow after the right guard moves 38.5 cm a frame
 - [ ] backlog: small jerks round a stopped slash: a chop within 6 frames of a backhand that a rider stopped goes 4 cm into the striker's own head, and a second backhand after a stopped one jumps 26 cm in a frame
+- [ ] decision: a blow is drawn the same whoever strikes and whoever is struck; the guard answers to the blow (the owner, 2026-12-25), which D-2SOAG5C5F64A75TA said for weapons

@@ -7,11 +7,9 @@ created: 2026-12-25
 success_criteria:
   - In a played run whose card cannot draw the window's every pixel at 60 fps, the scene is drawn with fewer pixels until it can, and gets them back once the card has room; never fewer than a 1920x1080 window's, and the interface and the pointer always go by the window
   - On gpc21 at 3840x2160, with the card's time per pixel made so large that crush misses 16.67 ms at p99 with every pixel, it holds 16.67 ms at p99 once the scene has settled
-  - No change of the scene's size costs a frame, and the size does not go back and forth while the battle on screen stays alike
+  - No change of the scene's size costs a frame; while the battle on screen stays alike the size goes back and forth only to try for more, after about one, three and seven minutes and then every four (the owner, drive-calls/2026-12-25k-picture-size, 2026-12-25)
   - Benches, pictures and scripted runs draw every pixel, as before, and so does a played run whose card has room
   - A minimised client spares the card and still hears its host
-awaiting: owner
-awaiting_since: 2026-12-25
 ---
 
 # task/scene-fits-the-card
@@ -41,9 +39,7 @@ From U-J6YUO5JNI74I3YRN. The scene's targets have a size of their own since then
 
 
 ## Next
-Hold: The owner says on drive-calls/2026-12-25k-picture-size whether the picture may try to get sharper during a battle, and whether the softest one will do
-
-On his answer to tries: rarer (recommended): one more small round by the author: the wait doubles after each step taken back, up to four times, and clear room gives all it shows at once (tried in gpc21:/scratch/agent1/horse-and-sword/scratch/scene-size-review/look/var), the third criterion reworded to what he allows, MADE_UP_BY from content and fps; each-minute: the criterion reworded, merge; never: the tries come out. Then one look, the frame gate, merge. The run a1-rule-3 is void: the slashes were filmed beside it.
+One more small round: the wait doubles after each step taken back, up to four times, and clear room gives all it shows at once (tried in gpc21:/scratch/agent1/horse-and-sword/scratch/scene-size-review/look/var); how many good stretches make up for a late one comes from content and holds at any refresh. Brief: gpc21:/scratch/agent1/horse-and-sword/scratch/drive/brief-scene-size-rarer.md; it starts when a worker's place is free. Then one look at that alone, main in, checks, the frame gate, and the merge. The run a1-rule-3 is void: the slashes were filmed beside it.
 
 ## Evidence
 <!-- Proof against success_criteria: test runs, commits, measurements. -->
@@ -52,6 +48,7 @@ On his answer to tries: rarer (recommended): one more small round by the author:
 - Independent review of 211e8e4 (main beca2c5 in it; check, net:hash as main's, save:resume, smoke pass), 2026-12-25, fable, bounds first (gpc21:/scratch/agent1/horse-and-sword/scratch/scene-size-review/bounds.txt): the five criteria met on gpc21; on render_gate_melee and render_gate_command, which the author had not used, settled p99 13.07 to 14.16 ms with 2 changes and the first after 1.1 to 1.4 s, every pixel 22.7 to 43.5. Two findings at medium, by a simulated card: with one frame in 20 late the first change takes 8 s on average and 25 at worst, since only late stretches in a row count; a card whose clock falls with its load may never read under room_below and stays small for the session. Below: creeping by a few percent, what the tests let through.
 - Fix round, e9cd6a1 on scene-size (pushed, 2026-12-25), by its author, bounds first (gpc21:/scratch/agent1/horse-and-sword/scratch/scene-size/bounds-3.txt), not yet looked at: late stretches add up and seven in time make up for one; after a minute without trouble the scene tries a step up without clear room; 85 % of the pixels is the least step. Simulated: one frame in 20 late, first change after 3.1 s on average and 4.8 at worst (8 and 25 before); a card resting at a low clock has every pixel back within 23 s. On the card, crush at 41 skies, three rounds that count: settled p99 14.32 to 15.07 ms, every pixel 19.8 to 26.3, control 12.7 to 13.8, 7 to 10 changes; three more do not count, since the control missed on a crowded host. Failed: in two of these a growth was taken back after 2.6 and 3.2 s, the battle having grown harder, without a late frame. Not shown: that the rule helps on the brink (5 skies, first change after 8.8 s). Worse: a battle that swings every 20 s gives 16 to 29 changes in 4 minutes, 7 to 14 before. check, net:hash, save:resume and smoke pass.
 - One look at the fixes, e9cd6a1, 2026-12-25, fable, by a simulated card with other seeds (gpc21:/scratch/agent1/horse-and-sword/scratch/scene-size-review/logs/look-*.out): the slow first change, the scene that stays small and the creeping are mended, the first shown in simulation only. Opened by the fixes, medium: a card at its limit gets a step up and back once a minute for as long as a battle lasts, 1.9 to 2.0 changes a minute where there were none, which the third criterion forbids; no frame is late from it. In a battle that swings, 5.1 to 6.8 changes a minute against 2.2 to 2.9, and fewer pixels. Tried in a scratch copy: with the wait doubled after each step taken back, up to four times, and with clear room given all at once, 0.8 to 0.9 changes a minute and falling, and a resting card still whole 63 s after the battle eases. Low: the seven stretches that make up for a late one hold for 60 fps only and are a value for content; one frame in 3 hitching gives 5 to 6 changes in the first minute.
+- The owner on drive-calls/2026-12-25k-picture-size (2026-12-25): the picture may try to get sharper in a battle, but more rarely each time it fails; the softest picture is good enough to play.
 
 ## Harvest
 <!-- Candidates found along the way. Finalize promotes or drops every unchecked item:
