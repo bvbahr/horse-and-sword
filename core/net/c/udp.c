@@ -30,8 +30,9 @@ typedef SOCKET sock_t;
 static void remember_error(const char *op) {
 	snprintf(last_error, sizeof last_error, "%s: winsock error %d", op, WSAGetLastError());
 }
-// Winsock says access is denied where another program holds the port for itself alone.
-static int port_taken(void) { return WSAGetLastError() == WSAEADDRINUSE || WSAGetLastError() == WSAEACCES; }
+static int port_taken(void) { return WSAGetLastError() == WSAEADDRINUSE; }
+// The system keeps the port in reserve, or another program holds it for itself alone.
+static int port_denied(void) { return WSAGetLastError() == WSAEACCES; }
 static int address_not_here(void) { return WSAGetLastError() == WSAEADDRNOTAVAIL; }
 static int none_waiting(void) { return WSAGetLastError() == WSAEWOULDBLOCK; }
 static int no_room(void) { return WSAGetLastError() == WSAEWOULDBLOCK || WSAGetLastError() == WSAENOBUFS; }
@@ -84,8 +85,9 @@ static const char *lookup_words(int code) { return gai_strerrorA(code); }
 #else
 typedef int sock_t;
 static void remember_error(const char *op) { snprintf(last_error, sizeof last_error, "%s: %s", op, strerror(errno)); }
+static int port_taken(void) { return errno == EADDRINUSE; }
 // A low port is denied to a program without the system's leave.
-static int port_taken(void) { return errno == EADDRINUSE || errno == EACCES; }
+static int port_denied(void) { return errno == EACCES; }
 static int address_not_here(void) { return errno == EADDRNOTAVAIL; }
 static int none_waiting(void) { return errno == EAGAIN || errno == EWOULDBLOCK; }
 static int no_room(void) { return errno == EAGAIN || errno == EWOULDBLOCK || errno == ENOBUFS || errno == ENOMEM; }
@@ -142,8 +144,8 @@ int64_t pmr_udp_lookup(const uint8_t *name, uint32_t *address) {
 	return 0;
 }
 
-// A socket bound to `address`:`port` (port 0: the OS picks one). Otherwise -2 when the port is not to be had, -3 when the
-// address is none of this machine's, and -1 for any other failure.
+// A socket bound to `address`:`port` (port 0: the OS picks one). Otherwise -2 when another program has the port, -3 when the
+// address is none of this machine's, -4 when the system denies the port, and -1 for any other failure.
 int64_t pmr_udp_open(uint32_t address, int64_t port) {
 	if (!start_winsock()) { snprintf(last_error, sizeof last_error, "WSAStartup failed"); return -1; }
 	sock_t s = socket(AF_INET, SOCK_DGRAM, 0);
@@ -154,7 +156,7 @@ int64_t pmr_udp_open(uint32_t address, int64_t port) {
 	local.sin_addr.s_addr = htonl(address);
 	local.sin_port = htons((uint16_t)port);
 	if (bind(s, (struct sockaddr *)&local, sizeof local) != 0) {
-		int64_t failed = port_taken() ? -2 : address_not_here() ? -3 : -1;
+		int64_t failed = port_taken() ? -2 : address_not_here() ? -3 : port_denied() ? -4 : -1;
 		remember_error("bind");
 		close_sock(s);
 		return failed;
