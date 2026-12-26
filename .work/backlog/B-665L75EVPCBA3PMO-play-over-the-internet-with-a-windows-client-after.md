@@ -15,7 +15,8 @@ The owner wants play over the internet with a Windows client after M1's LAN play
 
 ## Notes
 Related to B-G44T4S34LIATDSAX (a Windows cross-build from Linux), which would ease making the Windows client. NAT work is the owner's to do by port forwarding.
-- Needs B-ZKFYLQWY6ML4LXL5 (the anti-flood cookie) before a host listens on a public address: until then a forwarded port lets the host be used to flood third parties (D-UMJTEI2HUZCMKOKL).
+- Needs B-YFIEEEHJJUOFNF53 before a host listens on a public address: until then a stranger can take every seat. Nobody can have the host flood a third party any more (D-ZL3OJD4D4VSXN474).
 - A Windows host does not save as its console is closed or on Ctrl+Break, only on Ctrl+C and at its regular times (from s-battle-save): it should save then too.
 - The Windows half of core/net/c/udp.c sorts errors and drops cut datagrams since U-RIPCNWCRPJXF2LLM, compiled but never run. net:udp covers one good send and receive: before a playtest on Windows it should also show that a send to 255.255.255.255 is told apart from a dead socket and that a datagram too long is dropped. A stale refusal there ends the receive pass early, a millisecond's delay each.
-- The cookie, the budget for what a host reads and the rule for a seat that moves are U-O3T2TGSUWL574PXN (from B-ZKFYLQWY6ML4LXL5); encryption is its own item, for the owner.
+- Encryption is its own item, for the owner: B-BPFNBZF53ICSICUA. A zip to unpack and run comes with U-RIJTR3U3S4TTBSZX for Linux and B-JC2NYBOWIDDRQ5PO for Windows.
+- How friends start and join is asked on drive-calls/2026-12-26h-with-friends (how-to-join).

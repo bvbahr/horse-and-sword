@@ -23,7 +23,7 @@ Put a thin session layer between the UDP sockets and the netcode's messages, and
 - s-ai-side (slice 7): the silence timeout that frees a seat, and leave;
 - s-battle-save (slice 8): keeps the player key in the save, so a resumed battle re-seats players by it.
 
-A stray or old client is refused by name, not misread. The anti-flood cookie (a request at least as long as the host's answer, a cookie the host checks without state), a budget for incoming datagrams, and encryption wait for internet play (B-ZKFYLQWY6ML4LXL5, B-665L75EVPCBA3PMO).
+A stray or old client is refused by name, not misread. The anti-flood cookie and a budget for incoming datagrams waited for internet play and came with D-ZL3OJD4D4VSXN474; encryption waits for it still (B-BPFNBZF53ICSICUA, B-665L75EVPCBA3PMO).
 
 ## Why
 - Address and port alone let anyone who can forge or guess them speak for a player, and a NAT that moves a client to a new port turns it into a new player and leaves a seat that is never freed.
@@ -33,14 +33,13 @@ A stray or old client is refused by name, not misread. The anti-flood cookie (a 
 
 ## Consequences
 - A few bytes more per datagram (header, player key), which comes out of the 3 Mbit/s per player budget.
-- Join and accept add a round trip before the first snapshot, and the cookie will add a second, so a player waits that long longer to see the battle.
+- Join and accept add a round trip before the first snapshot, and the cookie a second, so a player waits that long longer to see the battle.
 - Single player goes through the same join over the loopback, which keeps the two modes from drifting apart.
 - A lasting player identity, handed out at join and kept in the save, because a reconnecting client comes from a new port and a restarted host has no session state. A key that lasts one session would not do.
 - A content digest at join, because a version alone misses mod and content mismatches (B-SC6LYDIAIAVD5UTK).
 - A frozen prefix: the protocol id, version and refusal layout never change, so a client of another version can still be told why it was refused.
-- The address-change rule: on a LAN in M1, a valid player key from a new address moves the seat (reconnects, NAT rebinding), and anyone on the same link could take a seat. Whether that is acceptable beyond friends on a LAN is decided with encryption, at internet play.
+- The address-change rule: a join with a valid player key moves the seat to the address it came from (reconnects, NAT rebinding), once that address has shown that it hears the host (D-ZL3OJD4D4VSXN474). Whoever can read the traffic can so take a seat. Whether that is acceptable beyond friends on a LAN is decided with encryption, at internet play.
 - Only client-to-host datagrams need the key, since the client already checks the host's source.
 - A leave message can be lost, so the timeout is the real mechanism and leave only speeds it up.
-- Until the cookie lands, a host on a public address answers a join, which is a few bytes, with kilobytes of snapshots at 20 Hz, so it can be used to flood a third party with a forged source address. That is why the host stays on a LAN until internet play.
 - Leaving out encryption means a player on the same path can read or alter traffic. That is accepted for co-op among friends on a LAN, and has to be revisited before internet play, any hosting service or matchmaking.
 - The seat a client gets no longer depends on the order datagrams arrive in. Which seat a player takes moves to the join, where the roster at join (B-TOCQUX5LCQ72PTCX) also belongs.

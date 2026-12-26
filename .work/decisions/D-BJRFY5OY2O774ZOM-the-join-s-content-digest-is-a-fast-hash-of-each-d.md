@@ -23,4 +23,4 @@ The digest is FNV-1a 64 over the text of every document the reader loads, added 
 
 ## Consequences
 - Whitespace or key order changed in a document refuses a join, though the content means the same; the fix is the same files on both sides.
-- Before internet play or matchmaking, whether the digest must resist forgery is decided with encryption (B-ZKFYLQWY6ML4LXL5).
+- Before internet play or matchmaking, whether the digest must resist forgery is decided with encryption (B-BPFNBZF53ICSICUA).

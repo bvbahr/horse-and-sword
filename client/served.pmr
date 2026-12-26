@@ -242,6 +242,7 @@ pub own struct Served {
     pub silence_s:   f64,                             // how long that may last before the host is one that does not answer
     digest:          u64,                             // of the content the host serves, which every join says
     rejoin:          rejoin::Rejoin,
+    cookie:          ?u64,                            // one the host has handed out and no join has said back
     foreign_noted:   bool,                            // whether a datagram from another address has been logged
     newest:          int,                             // the newest tick a snapshot has brought, 0 before the first
     buf:             Array[u8],
@@ -475,6 +476,7 @@ pub fn Served.join(
         silence_s       = f64(net.snapshot.silence_ms) / 1000.0,
         digest          = digest,
         rejoin          = rejoin::Rejoin.make(f64(net.session.join_retry_ms) / 1000.0),
+        cookie          = none,
         foreign_noted   = false,
         newest          = 0,
         buf             = Array[u8].with_len(mut allocator, RECEIVE_BYTES),
@@ -532,19 +534,20 @@ fn firsts_of(allocator: *mut mem::Allocator, cast: *roster::Roster) -> Array[int
     return firsts
 }
 
-fn join_of(allocator: *mut mem::Allocator, digest: u64, key: u64) -> Array[u8] {
-    return handshake::encode_join(mut allocator, handshake::VERSION, key, handshake::Join(digest = digest, flies = uplink::FLYING.watching))
+fn join_of(allocator: *mut mem::Allocator, digest: u64, key: u64, goes_on: bool, cookie: u64) -> Array[u8] {
+    return handshake::encode_join(mut allocator, handshake::VERSION, key, handshake::Join(digest = digest, flies = uplink::FLYING.watching, goes_on = goes_on, cookie = cookie))
 }
 
-// Says it would join, again every join_retry_ms, until the host accepts or refuses, or join_give_up_ms have gone. A
-// datagram is lost now and then, and a host out of reach for a moment, so a join is said until it is answered.
+// Says it would join, at once with each cookie the host hands out and again every join_retry_ms, until the host accepts or
+// refuses, or join_give_up_ms have gone. A datagram is lost now and then, and a host out of reach for a moment, so a join
+// is said until it is answered.
 fn ask(socket: *udp::Socket, allocator: *mut mem::Allocator, host: udp::Peer, digest: u64, key: u64, net: *net_content::Net) -> handshake::Accept | JoinError {
     let session = &net.session
-    let join    = join_of(mut allocator, digest, key)
-    let mut buf = Array[u8].with_len(mut allocator, RECEIVE_BYTES)
+    let mut join = join_of(mut allocator, digest, key, goes_on = false, cookie = 0)
+    let mut buf  = Array[u8].with_len(mut allocator, RECEIVE_BYTES)
     let began = time::Instant.now()
     let mut waiting      = silence::Silence.start(0.0, f64(net.snapshot.listen_most_ms) / 1000.0)
-    let mut said         = 0
+    let mut due_ms       = 0      // the wait at which the join is said next
     let mut reach        = reach::Reach.start()
     let mut unsent: ?Str = none   // why the last join was not sent
     loop {
@@ -554,8 +557,8 @@ fn ask(socket: *udp::Socket, allocator: *mut mem::Allocator, host: udp::Peer, di
         if waited_ms >= session.join_give_up_ms {
             return JoinUnanswered(waited_s = f64(session.join_give_up_ms) / 1000.0, why = unsent orelse "the host said nothing")
         }
-        if waited_ms >= said * session.join_retry_ms {
-            set said += 1
+        if waited_ms >= due_ms {
+            set due_ms = waited_ms + session.join_retry_ms
             set unsent = mut reach.send(socket, mut allocator, host, join.slice(0, join.len()), began.elapsed().secs()) orelse return
         }
         loop {
@@ -566,7 +569,11 @@ fn ask(socket: *udp::Socket, allocator: *mut mem::Allocator, host: udp::Peer, di
             }
             let heard = handshake::Downstream.read(mut allocator, buf.slice(0, taken.count), handshake::VERSION) orelse continue
             if heard as handshake::Downstream.{
-                Refused  => return JoinRefused(why = handshake::describe(mut allocator, heard.value))
+                Refused => return JoinRefused(why = handshake::describe(mut allocator, heard.value))
+                Cookie  => {
+                    set join   = join_of(mut allocator, digest, key, goes_on = false, cookie = heard.value)
+                    set due_ms = waited_ms
+                }
                 Accepted => return heard.value
                 News     => {}
                 Ended    => {}
@@ -602,17 +609,12 @@ fn check(accept: *handshake::Accept, troops: int, sides: int, formations: int) -
 // key and all. The word may be lost, and then the host finds the player silent a little later.
 pub fn close(served: own Served, allocator: *mut mem::Allocator, leaves: bool) {
     if leaves {
-        served.leave(mut allocator, served.key)
+        let leave = handshake::encode_leave(mut allocator, handshake::VERSION, served.key)
+        udp::send(&served.socket, mut allocator, served.host, leave.slice(0, leave.len())) orelse err {
+            eprintln("client: could not tell the host the player leaves: ${err}")
+        }
     }
     udp::close(own served.socket)
-}
-
-// Tells the host that the player of `key` leaves.
-fn leave(served: *Served, allocator: *mut mem::Allocator, key: u64) {
-    let leave = handshake::encode_leave(mut allocator, handshake::VERSION, key)
-    udp::send(&served.socket, mut allocator, served.host, leave.slice(0, leave.len())) orelse err {
-        eprintln("client: could not tell the host the player leaves: ${err}")
-    }
 }
 
 // What the battle came to for the player, once the host has said.
@@ -757,12 +759,15 @@ pub fn take(
     let decode_ns = mut served.receive(mut keep) orelse return
     let acks      = mut served.states.take_acks(mut frame)
     let asks      = mut served.rejoin.asks(served.listening.silent_s)
-    if asks or acks.len() > 0 or (served.avatar.last_input() > served.told) or served.command.fresh or served.fighter.owes() or (served.stance.number != served.told_stance) {
+    if acks.len() > 0 or (served.avatar.last_input() > served.told) or served.command.fresh or served.fighter.owes() or (served.stance.number != served.told_stance) {
         mut served.say(mut frame, acks) orelse return
     }
-    // after the command, which has the host give the player back a seat the AI may have taken since the news in doubt
-    if asks {
-        let join = join_of(mut frame, served.digest, served.key)
+    // the host hands a cookie to a player it does not send to where they speak from: their address is another than it was, or
+    // the AI has had their seat. A join takes the seat back, or there; one lost is said again, since the next command is
+    // answered with a cookie again
+    if asks or served.cookie != none {
+        let join = join_of(mut frame, served.digest, served.key, goes_on = true, cookie = served.cookie orelse 0)
+        set served.cookie = none
         let _ = mut served.reach.send(&served.socket, mut frame, served.host, join.slice(0, join.len()), served.began.elapsed().secs()) orelse return
     }
     let predicted = mut served.avatar.shown(frame_s)
@@ -916,8 +921,12 @@ fn receive(served: *mut Served, keep: *mut mem::Allocator) -> u64 | udp::SocketF
                 }
                 continue
             }
+            Cookie => {
+                set served.cookie = heard.value
+                continue
+            }
             Accepted => {
-                mut served.answered(mut keep, heard.value.key, heard.value.seat)
+                mut served.answered(&heard.value)
                 continue
             }
             Refused => continue
@@ -935,8 +944,8 @@ fn receive(served: *mut Served, keep: *mut mem::Allocator) -> u64 | udp::SocketF
         // a datagram that is dropped still cost its decoding, which belongs to the snapshot being taken in
         let landed = arrival orelse {
             set served.pending_ns += decoded
-            if let ahead = served.states.ahead {
-                mut served.rejoin.doubt(&ahead, served.seat)
+            if served.states.ahead {
+                mut served.rejoin.doubt()
             }
             continue
         }
@@ -1064,16 +1073,16 @@ fn seat_players(served: *mut Served, named: header_code::Players, handover_tick:
     mut served.cast.hear(named)
 }
 
-// Takes in that a host answered a join with `key` and `seat`: the host's own answer has its news in doubt believed. One
-// begun on its address since hands out another key, whose seat no one would sit in, so it is given back.
-fn answered(served: *mut Served, allocator: *mut mem::Allocator, key: u64, seat: int) {
-    if let tick = mut served.rejoin.answered(ours = key == served.key and seat == served.seat) {
-        mut served.states.vouch(tick)
-        eprintln("client: the host ran on from tick ${served.newest} to ${tick} meanwhile, and knows the player: the battle goes on")
+// Takes in that a host answered a join: one that knows the player by their key is the host they were with, so its news is
+// believed from the tick it says it is at.
+fn answered(served: *mut Served, accept: *handshake::Accept) {
+    if accept.key != served.key or accept.seat != served.seat {
+        return
     }
-    if key != served.key {
-        served.leave(mut allocator, key)
+    if served.rejoin.doubted {
+        eprintln("client: the host ran on from tick ${served.newest} to ${accept.tick} meanwhile, and knows the player: the battle goes on")
     }
+    mut served.states.vouch(accept.tick)
 }
 
 // Tells the host the avatar's newest inputs and its fight, again, and confirms `acks`. A command that cannot be sent is
