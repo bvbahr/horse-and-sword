@@ -85,7 +85,8 @@ $serving = Start-Typed "server" "$hosting --seconds $deadlineS"
 try {
     $line = Wait-Told "to join from another machine, type: ([^\r\n]+)"
 
-    Wait-Played "joined" (Start-Typed "joined" "$line --frames 300")
+    # as few frames as alone: the runner draws each on its processor, in about half a second
+    Wait-Played "joined" (Start-Typed "joined" "$line --frames 120")
     [void] (Wait-Told "host: (saved tick)")
 
     # what the player text turns a player away from, shown to be so
