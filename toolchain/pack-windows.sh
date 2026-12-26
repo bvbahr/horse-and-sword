@@ -38,7 +38,7 @@ check_programs() {
         # a listing that names not even the kernel was not read
         grep -qx 'kernel32\.dll' <<< "$imports" || fail "dumpbin lists no imports of $file"
         echo "pack: $file imports ${imports//$'\n'/ }"
-        others=$(grep -Evx '(sdl3|advapi32|gdi32|imm32|kernel32|ole32|oleaut32|opengl32|setupapi|shell32|user32|version|winmm|ws2_32)\.dll' <<< "$imports" || true)
+        others=$(grep -Evx '(sdl3|advapi32|bcrypt|gdi32|imm32|kernel32|ole32|oleaut32|setupapi|shell32|user32|version|winmm|ws2_32)\.dll' <<< "$imports" || true)
         [[ -z $others ]] || fail "$file imports what a player's Windows may not have: ${others//$'\n'/ }"
     done
 }
