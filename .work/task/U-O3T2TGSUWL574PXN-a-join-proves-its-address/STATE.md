@@ -1,11 +1,11 @@
 ---
-phase: execute
+phase: finalize
 parent: U-JM45EQVSSFFE54JJ
 owner:
   - BR; agent1's lead
 created: 2026-12-26
 success_criteria:
-  - A client is seated only after returning a cookie the host checks without keeping state, and the join request is at least as long as the host's answer
+  - A client is seated only after returning a cookie the host checks without keeping state, and an address that has returned none is sent no more than it sent
   - '`hear` in core/net/serve.pmr stops draining datagrams at a budget, so a flood cannot starve the tick'
   - A player already seated is not moved to an address that has not returned a cookie
   - A join over a LAN takes one round trip longer than before and no more
@@ -44,12 +44,14 @@ The host's resilience to one player's failing sends and the ack clamp are held b
 
 
 ## Next
-Under independent review (brief gpc21:/scratch/agent1/horse-and-sword/scratch/drive/brief-a-join-proves-its-address-review.md); then merge, correct D-UMJTEI2HUZCMKOKL, record, close.
+The author adds tests for the budget, the freed scratch and the budget's least value, and brings main in; then merge, record, close.
 
 ## Evidence
 <!-- Proof against success_criteria: test runs, commits, measurements. -->
 - The change is written (10399a0, ea14749): a cookie by SipHash-2-4, a seat that moves only by a join that brings one, a budget of 1,024 datagrams a turn, and the three old faults. mise run check passes; 2,000 random datagrams from three unproven ports were never answered with more bytes than they had. The runs against a real host, the floods and the timings are still to come.
 - Measured on ea14749 (pushed; results in gpc21:/scratch/agent1/horse-and-sword/scratch/a-join-proves-its-address/out/): no address without a cookie is ever ahead (main sends 16.8 times what it had); floods to 50,000 datagrams a second, 0 late ticks and no seat lost, a player loses up to 13.3 % of theirs (main 10.6 %); a join takes 2.4 ms longer on the loopback and 103 ms at a round trip of 100 ms; a changed port leaves 267 ms of silence (main 166). Both old floods stop main's host and not this one. check, check:traps, smoke, save:resume, net:hash, net:udp and bench:net pass.
+- Independent review on the merge with 80689c1: may be merged as it is. The hash equals openssl's SipHash for the test's four values; no answer was longer than its datagram on any path; 8 players and a host stopped for 5 s left 222 datagrams, all read before it went on. check, check:traps, smoke, save:resume, net:udp and net:hash pass. One finding above low, the same on main: strangers can take every seat (its own backlog item).
+- Head 042c4b7 (main merged in, three tests added for the budget, the freed scratch and the budget's least value; each fails with its rule taken out): check, smoke, save:resume, net:hash 0x62f4b749f8746e51 and net:udp pass. check:traps failed once on the 10 s limit of the tactical flank test at load 33; that test then passed alone three times, and the whole rerun 289 of 289.
 
 ## Harvest
 <!-- Candidates found along the way. Finalize promotes or drops every unchecked item:
@@ -58,5 +60,5 @@ Under independent review (brief gpc21:/scratch/agent1/horse-and-sword/scratch/dr
      - [ ] backlog: …    → record backlog
      - [ ] process: …    → retrospective (change the process, or drop it)
 -->
-- [ ] decision: a seat moves only by a join that brings a cookie, not by a key alone (corrects the address-change rule in D-UMJTEI2HUZCMKOKL)
-- [ ] backlog: a stranger with an address of their own can take the free seats of a host that listens on the internet
+- [x] decision: a seat moves only by a join that brings a cookie, not by a key alone (D-ZL3OJD4D4VSXN474; D-UMJTEI2HUZCMKOKL, D-SXE6KA5N5FPAX3WO and D-SZVAEUIP3EZTSXEY corrected)
+- [x] backlog: a stranger with an address of their own can take the seats of a host that listens on the internet (B-YFIEEEHJJUOFNF53)
