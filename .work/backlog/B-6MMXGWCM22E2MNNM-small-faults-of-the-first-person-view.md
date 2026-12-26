@@ -11,7 +11,6 @@ Small faults of the view from the avatar's own eyes, told to the owner on 2026-1
 - Each is mended, or the owner has played and does not mind it
 
 ## Notes
-- A player is not told what their blow did: the marks that tell it hang over the avatar's own head.
 - Coming to a halt while looking steeply down, the own chest fills the lower half of the view for half a second.
 - A player can walk on until the eye is inside a foe's head.
 - A foe within a lance's reach is behind the horse's head at a level look.

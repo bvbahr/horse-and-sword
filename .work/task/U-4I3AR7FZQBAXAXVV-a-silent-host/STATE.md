@@ -45,9 +45,9 @@ From the reviews of U-GNLDTZE3QVLD75D2 (2026-12-24).
 
 
 ## Next
-Hold: The owner reads the line about a silent host on the next sheet
+Hold: The owner reads the silent host's line on drive-calls/2026-12-26f-on-the-screen
 
-Merged. The line and its words go on the owner's next sheet, with the sign of the selected company (U-FBJZPJOUGJMMULBR); pictures and clip in gpc21:/scratch/agent1/horse-and-sword/scratch/silent-host/pictures.
+Merged. The line and its words are question host-line on drive-calls/2026-12-26f-on-the-screen; pictures and clip in gpc21:/scratch/agent1/horse-and-sword/scratch/silent-host/pictures.
 
 ## Evidence
 <!-- Proof against success_criteria: test runs, commits, measurements. -->

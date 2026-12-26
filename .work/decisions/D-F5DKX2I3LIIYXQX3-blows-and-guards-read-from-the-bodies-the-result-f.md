@@ -20,4 +20,4 @@ The telegraph's blow bars and guard plates are gone: a blow and a guard read fro
 Bars and plates were placeholders the owner asked to replace with bodies. Without hit reactions or sound, dropping the flashes would leave a blow's result unread until a fall, 12 to 18 blows later.
 
 ## Consequences
-Hit reactions and combat sound, when they come, must carry hit, blocked and missed well enough to drop the flashes; until then the flashes stay in results.json. In first person the flashes stand out of view (B-6MMXGWCM22E2MNNM).
+Hit reactions and combat sound, when they come, must carry hit, blocked and missed well enough to drop the flashes; until then the flashes stay in results.json. In first person the flashes stand out of view.
