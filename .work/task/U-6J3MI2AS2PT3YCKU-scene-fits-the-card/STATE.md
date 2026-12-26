@@ -1,5 +1,5 @@
 ---
-phase: execute
+phase: finalize
 parent: U-YYHEYD4N4Z4PVPFX
 owner:
   - BR; agent1's lead
@@ -50,6 +50,7 @@ The frame times beside main on rob1 are running (scratch/scene-size/gate/compare
 - One look at the fixes, e9cd6a1, 2026-12-25, fable, by a simulated card with other seeds (gpc21:/scratch/agent1/horse-and-sword/scratch/scene-size-review/logs/look-*.out): the slow first change, the scene that stays small and the creeping are mended, the first shown in simulation only. Opened by the fixes, medium: a card at its limit gets a step up and back once a minute for as long as a battle lasts, 1.9 to 2.0 changes a minute where there were none, which the third criterion forbids; no frame is late from it. In a battle that swings, 5.1 to 6.8 changes a minute against 2.2 to 2.9, and fewer pixels. Tried in a scratch copy: with the wait doubled after each step taken back, up to four times, and with clear room given all at once, 0.8 to 0.9 changes a minute and falling, and a resting card still whole 63 s after the battle eases. Low: the seven stretches that make up for a late one hold for 60 fps only and are a value for content; one frame in 3 hitching gives 5 to 6 changes in the first minute.
 - The owner on drive-calls/2026-12-25k-picture-size (2026-12-25): the picture may try to get sharper in a battle, but more rarely each time it fails; the softest picture is good enough to play.
 - The round the owner asked for on 2026-12-25 (tries more rarely each time they fail), branch scene-size at 5a93ca6, was looked at once more on 2026-12-26: nothing above low, may be merged. In simulation the tries of a steady battle come 63, 187, 430, 674 and 920 s after it settled; each of the three changes taken out fails a test. Of the bounds written before the runs three were missed, all judged low: 4 of 16 swinging battles change size more often than the reviewer's variant, by at most 0.35 a minute, while all 16 together change less (24 against 30); at 120 frames a second a card with 1 frame in 400 late shrinks once within two minutes in 1 of 100 runs, before the round in 11; and under an even load that has this host's card clock itself down to 780 MHz it rests at the softest picture without a try, as it did before the round. Mending that was tried: a little more of the picture for some 900 late frames. On the card a lighter even load had its tries at 1.0 and 3.1 minutes and no frame late from them. Logs: gpc21:/scratch/agent1/horse-and-sword/scratch/scene-size/logs and scene-size-review/logs.
+- Merged on 2026-12-26 as 5a93ca6, whose code is what main now has: check, save:resume and smoke pass there, net:hash is main's. Frame times on rob1's processor beside main, 5,000 soldiers, two interleaved runs each, p50 and p99 in ms, main in brackets: render-tiered 3.10 and 4.78 (3.06, 4.70); render-gate-follow 5.84 and 14.49 (5.87, 14.61); render-gate-crush 12.32 and 17.58 (12.27, 17.70): every difference within the spread between runs. Log: gpc21:/scratch/agent1/horse-and-sword/scratch/slashes-gate/compare-5a93ca6.log.
 
 ## Harvest
 <!-- Candidates found along the way. Finalize promotes or drops every unchecked item:
@@ -58,10 +59,12 @@ The frame times beside main on rob1 are running (scratch/scene-size/gate/compare
      - [ ] backlog: …    → record backlog
      - [ ] process: …    → retrospective (change the process, or drop it)
 -->
-- [ ] backlog: the owner judges how fine ink, grain and hatching are on a 4K display, from pictures beside 1920x1080's (from B-RQO5HUIRAK3NIXM3)
-- [ ] learning: a card saving power runs at a low clock until it is almost busy, so its time tells how slow it is only near a full load; a frame the card holds shows in the buffer upload
-- [ ] backlog: a minimised client on Wayland goes on drawing, since Wayland does not say that it is minimised
-- [ ] learning: runs that draw pictures and runs that time the card disturb each other; look who else is on it before and during a timing run
-- [ ] learning: a count of bad stretches in a row is blind to late frames that come sparsely
-- [ ] backlog: the scene's size aims at 60 frames a second whatever the display's refresh: at 50 Hz it gives pixels away, at 144 Hz it settles for 60
-- [ ] backlog: the picture tries to get sharper only once the battle itself has eased, by what the game counts to draw
+- [x] backlog: the owner judges how fine ink, grain and hatching are on a 4K display, from pictures beside 1920x1080's (from B-RQO5HUIRAK3NIXM3): B-2A73XU7ZSCEM3PCQ
+- [x] learning: a card saving power runs at a low clock until it is almost busy, so its time tells how slow it is only near a full load; a frame the card holds shows in the buffer upload: L-BM6U7JG3HRE555LW
+- [x] backlog: a minimised client on Wayland goes on drawing, since Wayland does not say that it is minimised: B-N2QQWUT4TCM2RR7Z
+- [x] learning: runs that draw pictures and runs that time the card disturb each other; look who else is on it before and during a timing run: L-BM6U7JG3HRE555LW
+- [x] learning: a count of bad stretches in a row is blind to late frames that come sparsely: L-BM6U7JG3HRE555LW
+- [x] backlog: the scene's size aims at 60 frames a second whatever the display's refresh: at 50 Hz it gives pixels away, at 144 Hz it settles for 60: B-N2QQWUT4TCM2RR7Z
+- [x] backlog: the picture tries to get sharper only once the battle itself has eased, by what the game counts to draw: B-N2QQWUT4TCM2RR7Z
+- [x] decision: the rule itself, with the owner's word on the tries: D-2AMWX7FM7RTPTJS3
+- [x] process: a merge that commits by itself runs no check: B-2DBFYYYSY7FWJRYD
