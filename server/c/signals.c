@@ -25,6 +25,11 @@ static BOOL WINAPI on_console(DWORD event) {
 
 static LRESULT CALLBACK on_message(HWND window, UINT message, WPARAM ends, LPARAM what) {
 	if (message == WM_ENDSESSION && ends) end_unanswered();
+	// taskkill asks a program to end by closing its windows. This one stays, for a session that ends meanwhile.
+	if (message == WM_CLOSE) {
+		InterlockedExchange(&caught, 1);
+		return 0;
+	}
 	return DefWindowProcW(window, message, ends, what);
 }
 

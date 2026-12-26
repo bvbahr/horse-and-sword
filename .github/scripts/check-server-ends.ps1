@@ -38,6 +38,13 @@ function Wait-ForLog([string] $log, [string] $pattern) {
     throw "'$pattern' never came to ${log}:`n$(Get-Log $log)"
 }
 
+# A UDP port nothing listens on, for a server that cannot be asked which it got.
+function Get-FreePort {
+    $probe = [Net.Sockets.UdpClient]::new(0)
+    $probe.Client.LocalEndPoint.Port
+    $probe.Dispose()
+}
+
 # Starts a program in a console of its own, as a player's double click does, with what it says going to the log.
 function Start-Logged([string] $program, [string[]] $arguments, [string] $log) {
     $process = Start-Process $program -ArgumentList $arguments -RedirectStandardError $log -PassThru
@@ -46,12 +53,19 @@ function Start-Logged([string] $program, [string[]] $arguments, [string] $log) {
     return $process
 }
 
-function Test-End([string] $way) {
+# With $onConsole what the server says goes to its console, as a player's does, and only its end and its save can tell.
+function Test-End([string] $way, [switch] $onConsole) {
     $save = Join-Path $run "$way.save"
     $log = Join-Path $run "$way-server.log"
     $clientLog = Join-Path $run "$way-client.log"
-    $serving = Start-Logged $Server @("--port", "0", "--save", $save) $log
-    $port = Wait-ForLog $log 'server up: .* on [0-9.]+:(\d+),'
+    $port = Get-FreePort
+    $arguments = @("--port", $port, "--save", $save)
+    if ($onConsole) {
+        $serving = Start-Process $Server -ArgumentList $arguments -PassThru
+        [void] $serving.Handle
+    } else {
+        $serving = Start-Logged $Server $arguments $log
+    }
     $playing = Start-Logged $Client @("--scenario", "render_gate", "--join", "localhost:$port", "--key-file", (Join-Path $run "$way.key"), "--frames", "100000", "--width", "320", "--height", "180") $clientLog
     try {
         [void] (Wait-ForLog $clientLog '(first snapshot)')
@@ -69,18 +83,19 @@ function Test-End([string] $way) {
     $told = Get-Log $log
     if ($serving.ExitCode -ne 0) { throw "the server ended with $($serving.ExitCode), $tookMs ms after it was asked:`n$told" }
     if ($tookMs -ge $allowedMs) { throw "the server took $tookMs ms to end, of $allowedMs`n$told" }
-    # the last, as the host also saves every so often
-    $saved = [regex]::Match($told, 'saved tick (\d+) to .*, (\d+ bytes on the disk after [0-9.]+ ms)', "RightToLeft")
-    if (-not $saved.Success -or [int] $saved.Groups[1].Value -eq 0) { throw "the server did not save the battle played:`n$told" }
 
     $nextLog = Join-Path $run "$way-next.log"
     $next = Start-Logged $Server @("--port", "0", "--resume", $save, "--seconds", "1") $nextLog
     if (-not $next.WaitForExit($deadlineS * 1000)) { $next.Kill(); throw "the second server went on:`n$(Get-Log $nextLog)" }
-    $resumed = [regex]::Match((Get-Log $nextLog), 'resumed from .* at tick (\d+),')
-    if ($next.ExitCode -ne 0 -or $resumed.Groups[1].Value -ne $saved.Groups[1].Value) {
-        throw "the second server did not go on from tick $($saved.Groups[1].Value):`n$(Get-Log $nextLog)"
+    $resumed = [int] [regex]::Match((Get-Log $nextLog), 'resumed from .* at tick (\d+),').Groups[1].Value
+    if ($next.ExitCode -ne 0 -or $resumed -eq 0) { throw "the second server did not go on from the battle played:`n$(Get-Log $nextLog)" }
+    if (-not $onConsole) {
+        # the last, as the host also saves every so often
+        $saved = [regex]::Match($told, 'saved tick (\d+) to .*, (\d+ bytes on the disk after [0-9.]+ ms)', "RightToLeft")
+        if ($saved.Groups[1].Value -ne "$resumed") { throw "the second server went on from tick $resumed, which is not the first one's last save:`n$told" }
     }
-    Write-Host "${way}: ended by itself $([int] $tookMs) ms after it was asked; tick $($saved.Groups[1].Value) saved, $($saved.Groups[2].Value), and gone on from"
+    Write-Host "${way}: ended by itself $([int] $tookMs) ms after it was asked, and gone on from at tick ${resumed}$(if ($saved) { ", $($saved.Groups[2].Value)" })"
 }
 
-foreach ($way in "Break", "Close", "Session") { Test-End $way }
+foreach ($way in "Break", "Session", "Taskkill") { Test-End $way }
+Test-End "Close" -onConsole

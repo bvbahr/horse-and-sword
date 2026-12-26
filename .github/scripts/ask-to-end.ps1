@@ -1,11 +1,12 @@
 # Asks a program that has a console window of its own to end, in one of the ways Windows or its user does, and prints when
 # it did (UTC, round-trip format). It gives up its own console to reach the other's, so it is run as a process of its own.
 #
-# Break is Ctrl+Break, Close the close button of the window its console is in, Windows Terminal's or the classic one.
+# Break is Ctrl+Break, Close the close button of the window its console is in, Windows Terminal's or the classic one, and
+# Taskkill the command of that name without its force.
 # Session is what a window of the program is told as the user logs off: the messages are Windows' own, but no session ends.
 param(
     [Parameter(Mandatory)] [int] $Id,
-    [Parameter(Mandatory)] [ValidateSet("Break", "Close", "Session")] [string] $Way
+    [Parameter(Mandatory)] [ValidateSet("Break", "Close", "Session", "Taskkill")] [string] $Way
 )
 $ErrorActionPreference = "Stop"
 
@@ -36,6 +37,13 @@ $wmClose = 0x10
 $wmQueryEndSession = 0x11
 $wmEndSession = 0x16
 $logOff = [IntPtr]::new(0x80000000L)
+
+if ($Way -eq "Taskkill") {
+    Get-Now
+    taskkill /PID $Id
+    if ($LASTEXITCODE -ne 0) { throw "taskkill failed with $LASTEXITCODE" }
+    exit 0
+}
 
 if ($Way -eq "Session") {
     $window = [Ask.Win]::FindWindow("session watch", [NullString]::Value)
