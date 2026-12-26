@@ -20,3 +20,4 @@ Calls for the owner, to put on a sheet when this is picked (recommendation first
 - macOS: not now; nothing builds there yet.
 Read L-PYKJ4F7LKGPFOMAQ (SDL3 pinned in two places) and L-WGJOKQOQQFJ2IAEV (release C may fuse multiply-adds) first.
 - The start without flags, content beside the program and the Linux zip are U-RIJTR3U3S4TTBSZX; what is left here is the Windows zip, the workflow from a tag and the owner's calls above.
+- The owner's calls are on drive-calls/2026-12-26h-with-friends (linux-age, publishing); signing is left for later there.
