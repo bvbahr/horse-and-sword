@@ -1,5 +1,5 @@
 ---
-phase: initialize
+phase: execute
 parent: U-YYHEYD4N4Z4PVPFX
 owner:
   - BR; agent1's lead
@@ -26,7 +26,7 @@ Out: standard bearers, whose pole would tear from the shoulder; what the rules d
 - What a comrade beside, a shield and the own body cut into is measured anew on the slashes' final guards.
 
 ## Next
-The seven steps of DESIGN.md in their order, once the slashes' branch is on main, since it changes the side guards and takes the turn out of the shaft's parry. The fallen (step 3) need nothing of it and can go first if a place is free. The sketch, its tools and clips: gpc21:/scratch/agent1/horse-and-sword/scratch/body-turns/.
+Step 3, the fallen, is being written on the branch fallen-from-their-pose (2026-12-26; brief gpc21:/scratch/agent1/horse-and-sword/scratch/drive/brief-fallen-from-their-pose.md). The other six steps of DESIGN.md follow in their order once the slashes' branch is on main, since it changes the side guards and takes the turn out of the shaft's parry. The sketch, its tools and clips: gpc21:/scratch/agent1/horse-and-sword/scratch/body-turns/.
 
 ## Evidence
 <!-- Proof against success_criteria: test runs, commits, measurements. -->
