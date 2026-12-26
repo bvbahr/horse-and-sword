@@ -13,7 +13,8 @@ sdl_fetch() {
     # in its place only once it is what is pinned, so that a fetch that broke off costs one more fetch
     if ! { [[ -f $file ]] && echo "$pin$file" | sha256sum --check --status; }; then
         mkdir -p "$HAS_OUT/sdl"
-        curl -fsSL -o "$file.partial" "https://github.com/libsdl-org/SDL/releases/download/release-$sdl_version/$1"
+        curl -fsSL -o "$file.partial" "https://github.com/libsdl-org/SDL/releases/download/release-$sdl_version/$1" ||
+            return 1
         echo "$pin$file.partial" | sha256sum --check --status || {
             echo "$file.partial is not the pinned $1" >&2
             return 1
@@ -26,8 +27,10 @@ sdl_fetch() {
 # sdl_windows: unpacks SDL's package for MSVC, where SDL3.lib to link and SDL3.dll to run are in lib/x64; prints its folder
 sdl_windows() {
     local folder=$HAS_OUT/sdl/SDL3-$sdl_version archive
-    archive=$(sdl_fetch "SDL3-devel-$sdl_version-VC.zip" "$sdl_windows_sha256")
+    archive=$(sdl_fetch "SDL3-devel-$sdl_version-VC.zip" "$sdl_windows_sha256") || return 1
     rm -rf "$folder"
-    unzip -q "$archive" -d "$HAS_OUT/sdl"
+    # Windows' own tar reads a zip; Git Bash's tar does not, and it need not bring unzip.
+    "$(cygpath -u "$SYSTEMROOT")/System32/tar.exe" -xf "$(cygpath -w "$archive")" -C "$(cygpath -w "$HAS_OUT/sdl")" ||
+        return 1
     echo "$folder"
 }
