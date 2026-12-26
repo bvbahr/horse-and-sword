@@ -47,6 +47,7 @@ import "./pose"
 import "./reach"
 import "./rejoin"
 import "./results"
+import "./retry"
 import "./set_on"
 import "./silence"
 import "./skill_readout"
@@ -526,24 +527,32 @@ fn join_of(allocator: *mut mem::Allocator, digest: u64, key: u64, goes_on: bool,
     return handshake::encode_join(mut allocator, handshake::VERSION, key, handshake::Join(digest = digest, flies = uplink::FLYING.watching, goes_on = goes_on, cookie = cookie))
 }
 
-// A join that has no answer yet. It is said at once with each cookie the host hands out and again every `retry_s`: a
-// datagram is lost now and then, and a host out of reach for a moment, so a join is said until it is answered. For how
-// long is up to whoever waits.
+// The most datagrams of one look that a client waiting to be taken in reads: more than a host has to say to it, and few
+// enough that a flood of them neither holds the window up nor fills the frame's memory.
+let HEARD_MOST = 256
+
+// A join that has no answer yet. It is said until it is answered, since a datagram is lost now and then, and a host out of
+// reach for a moment. For how long is up to whoever waits.
+//
+// What answers may be no host of ours, and only the player ends the wait, so what it says must not add up: nothing of it is
+// kept but the answer that ends the wait, and however many cookies it hands out, only one is said back before the next
+// join that is due.
 pub own struct Asking {
-    socket:      own udp::Socket,
-    host:        udp::Peer,
-    digest:      u64,
-    key:         u64,
-    join:        Array[u8],
-    buf:         Array[u8],
-    began:       time::Instant,
-    waiting:     silence::Silence,   // how long the host has given no answer, in the client's seconds
-    retry_s:     f64,
-    due_s:       f64,                // the wait at which the join is said next
-    reach:       reach::Reach,
-    unsent:      ?Str,               // why the last join was not sent
-    pub took_in: ?handshake::Accept,
-    pub refused: ?handshake::Refusal,
+    socket:         own udp::Socket,
+    host:           udp::Peer,
+    digest:         u64,
+    key:            u64,
+    cookie:         u64,                // the newest the host has handed out, 0 before the first
+    buf:            Array[u8],
+    began:          time::Instant,
+    waiting:        silence::Silence,   // how long the host has given no answer, in the client's seconds
+    retry:          retry::Retry,
+    due_s:          f64,                // the wait at which the join is said next
+    answers_cookie: bool,               // whether a cookie is said back at once, as the first after a join that was due is
+    reach:          reach::Reach,
+    unsent:         String,             // why the last join was not sent, empty if it was
+    pub took_in:    ?handshake::Accept,
+    pub refused:    ?handshake::Refusal,
 }
 
 // Starts to ask the host at `host` for a seat in the battle of the content of `digest`. `key` is the player's lasting key
@@ -556,53 +565,63 @@ pub fn Asking.start(allocator: *mut mem::Allocator, host: udp::Peer, digest: u64
         0
     }, 0) orelse return
     return Asking(
-        socket  = own socket,
-        host    = host,
-        digest  = digest,
-        key     = key,
-        join    = join_of(mut allocator, digest, key, goes_on = false, cookie = 0),
-        buf     = Array[u8].with_len(mut allocator, RECEIVE_BYTES),
-        began   = time::Instant.now(),
-        waiting = silence::Silence.start(0.0, f64(net.snapshot.listen_most_ms) / 1000.0),
-        retry_s = f64(net.session.join_retry_ms) / 1000.0,
-        due_s   = 0.0,
-        reach   = reach::Reach.start(),
-        unsent  = none,
-        took_in = none,
-        refused = none,
+        socket         = own socket,
+        host           = host,
+        digest         = digest,
+        key            = key,
+        cookie         = 0,
+        buf            = Array[u8].with_len(mut allocator, RECEIVE_BYTES),
+        began          = time::Instant.now(),
+        waiting        = silence::Silence.start(0.0, f64(net.snapshot.listen_most_ms) / 1000.0),
+        retry          = retry::Retry.of(net),
+        due_s          = 0.0,
+        answers_cookie = false,
+        reach          = reach::Reach.start(),
+        unsent         = String.with_cap(mut allocator, 128),
+        took_in        = none,
+        refused        = none,
     )
 }
 
-fn say_join(asking: *mut Asking, allocator: *mut mem::Allocator) -> Nothing | udp::SocketFailed {
-    set asking.due_s  = asking.waiting.silent_s + asking.retry_s
-    set asking.unsent = mut asking.reach.send(&asking.socket, mut allocator, asking.host, asking.join.slice(0, asking.join.len()), asking.began.elapsed().secs()) orelse return
+fn say_join(asking: *mut Asking, keep: *mut mem::Allocator, scratch: *mut mem::Allocator) -> Nothing | udp::SocketFailed {
+    let join         = join_of(mut scratch, asking.digest, asking.key, goes_on = false, cookie = asking.cookie)
+    set asking.due_s = asking.retry.next_s(asking.waiting.silent_s)
+    let unsent       = mut asking.reach.send(&asking.socket, mut scratch, asking.host, join.slice(0, join.len()), asking.began.elapsed().secs()) orelse return
+    mut asking.unsent.truncate(0)
+    mut asking.unsent.push_str(mut keep, unsent orelse "")
 }
 
-// Says the join if it is due and hears what has come, until the host has taken the player in or refused them.
-pub fn step(asking: *mut Asking, allocator: *mut mem::Allocator) -> Nothing | udp::SocketFailed {
+// Says the join if it is due and hears what has come, until the host has taken the player in or refused them. `keep` holds
+// what outlives this look.
+pub fn step(asking: *mut Asking, keep: *mut mem::Allocator, scratch: *mut mem::Allocator) -> Nothing | udp::SocketFailed {
     // time stood still is no wait on the host, whose answer may lie unread
     mut asking.waiting.listen(asking.began.elapsed().secs())
     if asking.waiting.silent_s >= asking.due_s {
-        mut asking.say_join(mut allocator) orelse return
+        mut asking.say_join(mut keep, mut scratch) orelse return
+        set asking.answers_cookie = true
     }
-    loop {
-        let received = udp::receive(&mut asking.socket, mut allocator, mut asking.buf.slice(0, asking.buf.len())) orelse return
+    for _ in 0..HEARD_MOST {
+        let received = udp::receive(&mut asking.socket, mut scratch, mut asking.buf.slice(0, asking.buf.len())) orelse return
         let taken    = received orelse break
         if not udp::same(taken.from, asking.host) {
             continue
         }
-        let heard = handshake::Downstream.read(mut allocator, asking.buf.slice(0, taken.count), handshake::VERSION) orelse continue
+        let heard = handshake::Downstream.read(mut scratch, asking.buf.slice(0, taken.count), handshake::VERSION) orelse continue
         if heard as handshake::Downstream.{
             Refused => {
                 set asking.refused = heard.value
                 return
             }
             Cookie => {
-                set asking.join = join_of(mut allocator, asking.digest, asking.key, goes_on = false, cookie = heard.value)
-                mut asking.say_join(mut allocator) orelse return
+                set asking.cookie = heard.value
+                // waiting for the next join that is due would hold up every player who joins
+                if asking.answers_cookie {
+                    set asking.answers_cookie = false
+                    mut asking.say_join(mut keep, mut scratch) orelse return
+                }
             }
             Accepted => {
-                set asking.took_in = heard.value
+                set asking.took_in = clone(mut keep, heard.value)
                 return
             }
             News  => {}
@@ -621,11 +640,12 @@ pub fn failure(asking: *Asking, allocator: *mut mem::Allocator) -> JoinError {
     if let refusal = asking.refused {
         return JoinRefused(refusal = refusal, why = handshake::describe(mut allocator, refusal))
     }
-    return JoinUnanswered(waited_s = asking.waiting.silent_s, why = asking.why_silent())
+    return JoinUnanswered(waited_s = asking.waiting.silent_s, why = clone(mut allocator, asking.why_silent()))
 }
 
+// Good until the next step.
 pub fn why_silent(asking: *Asking) -> Str {
-    return asking.unsent orelse "the host said nothing"
+    return if asking.unsent.len() > 0 then asking.unsent.as_str() else "the host said nothing"
 }
 
 pub fn give_up(asking: own Asking) {
