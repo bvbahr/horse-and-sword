@@ -11,7 +11,7 @@ refs:
 # D-SPIGKMVSQSTISJ23 Armour takes a fixed amount off a blow, and a share always passes
 
 ## Context
-Armour must count in a fight. The owner chose the clear step on drive-calls/2026-12-22g-items (2026-12-22): mail makes 100 retainers worth about 180 levies. What it takes off a blow follows from that and moves as combat does: 2.5 then, 2.9 since 2026-12-23.
+Armour must count in a fight. The owner chose the clear step on drive-calls/2026-12-22g-items (2026-12-22): mail makes 100 retainers worth about 180 levies. What it takes off a blow followed from that and moved as combat did: 2.5 then, 2.9 since 2026-12-23. On 2026-12-26 they dropped that worth as a bar, since nobody is owed a balance yet, so a change to combat no longer has to move the armour with it.
 
 ## Decision
 A blow does its damage by the weapon's quality, less the sum of all armour worn, but never less than a share set in content. The same rule holds for players and soldiers.

@@ -24,4 +24,4 @@ On this machine's fast disk waiting costs little in the middle (2 to 15 ms) and 
 The seat map needs a mark of its own because the content digest cannot hold it: a client that joins never loads the hosting and could not agree on it, and accepting edited content lets any difference of the digest by, which is just when a changed seat would slip in.
 
 ## Consequences
-Making the bytes still holds the battle for most of a tick or more in a large one; that is the part left to shorten. The save's memory is set by the size of the battle when the server starts, about seven times what a save takes; one that outgrew it would end the host.
+Making the bytes still holds the battle, for about a millisecond with 5,000 soldiers, which leaves the tick beside it within its limit; a larger battle or a save that holds more would bring back the question of making them elsewhere. The save's memory is set by the size of the battle when the server starts, about seven times what a save takes; one that outgrew it would end the host.
