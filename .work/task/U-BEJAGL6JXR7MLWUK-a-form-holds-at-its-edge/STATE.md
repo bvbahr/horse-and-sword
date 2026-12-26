@@ -22,10 +22,11 @@ Out: the distances themselves (B-VZDKRZFTAPB4UMOX, the owner's), the jump in the
 Promoted from B-NBNYWXNF7XVXGQGC. Six branches that wait for the owner touch client/pose.pmr, so the change there stays small. Brief: gpc21:/scratch/agent1/horse-and-sword/scratch/drive/brief-form-holds.md.
 
 ## Next
-A worker builds it on branch a-form-holds-at-its-edge; then a review. The night's pictures go on the owner's next sheet.
+In review (brief gpc21:/scratch/agent1/horse-and-sword/scratch/drive/brief-form-holds-review.md); merged when nothing at medium or above is left. Meets fallen-from-their-pose in client/pose.pmr, a-spear-stops-a-horse and selected-company-seen in client/stage.pmr. The night's pictures (gpc21:/scratch/agent1/horse-and-sword/scratch/form-holds/pictures/) go on the next sheet.
 
 ## Evidence
 <!-- Proof against success_criteria: test runs, commits, measurements. -->
+- c00b448, by its author (raw output and tools gpc21:/scratch/agent1/horse-and-sword/scratch/form-holds/): a body swinging about an edge by up to 10 m changes its form once instead of 39 times; changes a second in a battle seen while walking: crush 36.0 to 25.4, co-op 26.3 to 24.2; undone within half a second 37 to 1 (bound none: missed by one body, as the camera swung); after a jump of 300 m none is wrong beyond the band; pose -0.10 ms and frame -0.135 ms over 12 pairs, inside the noise; blocks -3 %. check, smoke, net:hash (unchanged) pass, save:resume on the commit before.
 
 ## Harvest
 <!-- Candidates found along the way. Finalize promotes or drops every unchecked item:

@@ -1,5 +1,5 @@
 ---
-phase: execute
+phase: finalize
 parent: U-YYHEYD4N4Z4PVPFX
 owner:
   - BR; agent1's lead
@@ -35,10 +35,12 @@ A player who waits for a host that does not answer cannot look about them: from 
 
 
 ## Next
-A worker builds it on branch look-about-while-waiting; then review and merge, no word of the owner needed.
+Merged; closing.
 
 ## Evidence
 <!-- Proof against success_criteria: test runs, commits, measurements. -->
+- 5a63f1c, by its author (raw output gpc21:/scratch/agent1/horse-and-sword/scratch/look-about/): with the host stopped for 8 s, on foot and mounted, the view turns, tilts and switches and a flying camera flies, where main stays still; past 5 s the client sends the avatar standing with one facing, no order, event, stance or join ask, as main does; Escape closes 0.6 s after the key. Missed: a rider's standing horse pivots to the look once the host is back, 180 degrees in 2 s. check, smoke, save:resume pass, net:hash unchanged.
+- 5a63f1c merged with main a3ee9ea, by an independent reviewer (gpc21:/scratch/agent1/horse-and-sword/scratch/look-about-review/): check and smoke pass, net:hash 0x62f4b749f8746e51; past 5 s of silence the client's commands carry no step, the facing from before, no order or stance; in a second silence the facing of the first's end; a rider who stood turns to the look in about 1 s for 90 degrees, his place unchanged. Nothing above low; what is left is in B-WUXBNCQX4YML3ZIQ. Not seen by the reviewer: first person, the free camera, the return on foot (the author's pictures and logs).
 
 ## Harvest
 <!-- Candidates found along the way. Finalize promotes or drops every unchecked item:
@@ -47,3 +49,4 @@ A worker builds it on branch look-about-while-waiting; then review and merge, no
      - [ ] backlog: …    → record backlog
      - [ ] process: …    → retrospective (change the process, or drop it)
 -->
+- [x] backlog: in first person a rider who looks back sees his own white collar fill the lower third of the view, with a living host too while he rides on; belongs to B-6MMXGWCM22E2MNNM
