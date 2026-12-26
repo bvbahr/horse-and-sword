@@ -2,25 +2,34 @@
 // memory in order. Agents are kinematic points, not physics bodies (D-M3YZU7M3PKAOCSG2). An agent keeps its index
 // for the whole battle, and every loop visits agents in index order, so a battle replays the same from the same
 // content whoever computes which agent.
+import "./brain"
 import "./content"
 import "./geometry"
 import "./melee"
+import "./outcome"
 import "./trig"
 
-// Subordinate posture computed by the company brain from commander orders and field contact (never overwrites orders).
+// Subordinate posture computed by the formation brain from commander orders and field contact (never overwrites orders).
 pub enum Posture { Hold, March, Advance, Engaged }
 
-// Canonical formation-local coordinates for one slot, shared identically by spawn, compaction, and save restore.
+// Mounted ShockCavalry charge state machine phases (persisted as u8 in Save v20; append new phases to preserve codes).
+pub enum ChargePhase { Ride, Charge, BreakOff, Melee, Wheel }
+
+// Transit manoeuvre mode latched when a March order is applied: `Wheel` pivots and marches along heading;
+// `Lateral` translates directly on short moves while soldiers turn in place and restore formation facing on settle.
+pub enum MarchMode { Wheel, Lateral }
+
+// Canonical formation-local coordinates for one slot, shared identically by spawn, reshaping, compaction, and save restore.
 pub struct SlotCoord {
     pub along:  f32,
     pub across: f32,
 }
 
-pub fn SlotCoord.of(shape: *content::Shape, member_count: int, slot_index: u32) -> SlotCoord {
-    let columns = min(shape.columns, member_count)
-    let idx     = int(slot_index)
-    let along   = -f32(idx / columns) * shape.rank_spacing
-    let across  = (f32(idx % columns) - f32(columns - 1) / 2.0) * shape.spacing
+pub fn SlotCoord.of(shape: *content::Shape, columns: int, slot_index: u32) -> SlotCoord {
+    let cols   = max(columns, 1)
+    let idx    = int(slot_index)
+    let along  = -f32(idx / cols) * shape.rank_spacing
+    let across = (f32(idx % cols) - f32(cols - 1) / 2.0) * shape.spacing
     return SlotCoord(along = along, across = across)
 }
 
@@ -33,17 +42,18 @@ pub struct FormationSnap {
     pub pace:           f32,   // m/s, the slowest of its soldiers, or of its players' avatars when it has none left
     pub body_radius:    f32,   // m, the widest of the same
     pub blocking_enemy: int,   // opposing formation with most directional front-arc contacts, or -1
+    pub edge_clip_mask: u8,    // bitmask of boundaries clipping raw slots (1: lo_x, 2: hi_x, 4: lo_y, 8: hi_y)
 }
 
 // A formation: the origin agents hold their slots around, and where it is marching. The origin is the middle of
 // the front rank, and the formation looks along (dir_x, dir_y).
 pub struct Formation {
     pub side:           int,
-    pub troop:          int,     // index into World.troops
-    pub shape:          int,     // index into World.shapes
-    pub company:        int,     // index into World.companies
-    pub first_agent:    int,     // first agent index in the contiguous formation slice
-    pub member_count:   int,     // total spawned members (live + fallen)
+    pub troop:          int,            // index into World.troops
+    pub shape:          int,            // index into World.shapes
+    pub drill:          int,            // index into World.drills
+    pub first_agent:    int,            // first agent index in the contiguous formation slice
+    pub member_count:   int,            // total spawned members (live + fallen)
     pub x:              f32,
     pub y:              f32,
     pub heading:        f32,
@@ -51,27 +61,43 @@ pub struct Formation {
     pub dir_y:          f32,
     pub vel_x:          f32,
     pub vel_y:          f32,
-    pub omega:          f32,     // rad/s angular velocity this tick, for rotational slot feed-forward
+    pub omega:          f32,            // rad/s angular velocity this tick, for rotational slot feed-forward
     pub alive:          int,
-    pub seat:           int,     // the seat whose player orders it while they sit in it, or -1 for none
-    pub commander:      int,     // who orders it now: its seat's player, or AI_COMMANDER while no player does
-    pub ordered:        bool,    // marching to (goal_x, goal_y) on an order, not on the nearest enemy
-    pub held:           bool,    // standing where it is on an order, its agents fighting only who comes near
+    pub bearer:         int,            // the soldier who carries its standard, or -1 for none; once he falls, until the next tick hands it on
+    pub seat:           int,            // the seat whose player orders it while they sit in it, or -1 for none
+    pub commander:      int,            // who orders it now: its seat's player, or AI_COMMANDER while no player does
+    pub ordered:        bool,           // marching to (goal_x, goal_y) on an order, not on the nearest enemy
+    pub held:           bool,           // standing where it is on an order, its agents fighting only who comes near
     pub goal_x:         f32,
     pub goal_y:         f32,
-    pub assigned_enemy: int,     // commander-assigned enemy formation for Engage, or -1 for nearest
-    // Persisted company-brain state.
-    pub posture:          Posture,
-    pub focus_enemy:      int,   // enemy formation index currently tracked for wheel/advance hysteresis, or -1
-    pub focus_ticks:      int,   // ticks spent tracking focus_enemy (saturated at focus_persist_ticks)
-    pub contact_ticks:    int,   // accumulated hysteresis ticks with front contact at or above contact_enter_share (held steady in deadband, saturated)
-    pub no_contact_ticks: int,   // accumulated hysteresis ticks with front contact at or below contact_exit_share (held steady in deadband, saturated)
-    // Per-tick derived company -> soldier directive (recomputed in serial march, not persisted).
-    pub leash_m:      f32,
-    pub slot_blend:   f32,
-    pub lateral_gain: f32,
-    pub active_ranks: int,       // 0 means all ranks engage
-    pub hold_facing:  bool,
+    pub assigned_enemy: int,            // commander-assigned enemy formation for Engage, or -1 for nearest
+    // Persisted formation-brain & fluid-formation state.
+    pub posture:           Posture,
+    pub focus_enemy:       int,         // enemy formation index currently tracked for wheel/advance hysteresis, or -1
+    pub focus_ticks:       int,         // ticks spent tracking focus_enemy (saturated at focus_persist_ticks)
+    pub contact_ticks:     int,         // accumulated hysteresis ticks with contact at or above enter threshold (saturated)
+    pub no_contact_ticks:  int,         // accumulated hysteresis ticks with contact at or below exit threshold (saturated)
+    pub columns:           int,         // active packed file count (1..member_count)
+    pub ordered_columns:   int,         // commander-requested frontage (1..member_count), preserved across casualty compaction
+    pub min_compact_ranks: int,         // complete-rank floor latched at spawn or explicit effective ordered_columns change
+    pub march_mode:        MarchMode,   // latched transit mode for active March orders
+    pub has_target_facing: bool,        // whether an active March order requests an explicit final facing
+    pub target_facing:     f32,         // canonical radians in [-pi, pi] when has_target_facing, else 0.0
+    // Per-tick derived formation -> soldier directive (recomputed in serial march, not persisted).
+    pub leash_m:        f32,
+    pub slot_blend:     f32,
+    pub lateral_gain:   f32,
+    pub active_ranks:   int,            // 0 means all ranks engage
+    pub hold_facing:    bool,
+    pub shifting:       bool,           // true while translating in MarchMode.Lateral
+    pub any_contact:    int,            // all-direction contacting AI soldiers this tick
+    pub wrap_active:    bool,           // whether full-formation contact wrap steering is active this tick
+    pub wrap_enemy:     int,            // enemy formation being wrapped this tick, or -1
+    pub wrap_box:       geometry::OccupiedBox,
+    pub wrap_contact_x: f32,            // contact centroid x on wrap_enemy (fallback when inside wrap_box or box degenerate)
+    pub wrap_contact_y: f32,            // contact centroid y on wrap_enemy
+    pub wrap_leash_m:   f32,            // slot-centered wrap leash for this tick's posture (0.0 when disabled)
+    pub withdrawing:    bool,           // true on Posture.March to disengage cleanly without abandoning active wind-up
     // Per-tick live cohesion/contact summary (recomputed in serial march, not persisted).
     pub cohesion_lag:   f32,
     pub scatter_share:  f32,
@@ -113,7 +139,8 @@ pub struct World {
     pub troops:     Array[content::Troop],
     pub units:      Array[content::UnitKind],   // the unit table, which a soldier's kind indexes
     pub shapes:     Array[content::Shape],
-    pub companies:  Array[content::CompanyProfile],
+    pub drills:     Array[content::DrillProfile],
+    pub brains:     Array[brain::BrainProfile],
     pub width:      f32,
     pub height:     f32,
     pub dt:         f32,                        // s per tick
@@ -125,6 +152,9 @@ pub struct World {
     // then resolve leaves them in at_avatars. Otherwise they land like any other, against the guard the avatar holds.
     pub host_judges: bool,
     pub unkillable:  bool,                      // no blow brings anyone down, as the scenario says
+    // What the battle came to, once a side is beaten: the host judges it, since it keeps what each side began with,
+    // and saves it with its own state. It stands here because no soldier is given after it.
+    pub outcome: ?outcome::Outcome,
 
     // Per agent. Positions and velocities are double buffered: a tick reads x, y, vel_x, vel_y and writes next_*, so
     // what an agent sees of the others does not depend on the order agents are visited in. A dead agent's
@@ -161,6 +191,18 @@ pub struct World {
     pub swing_started:        Array[bool],   // per-tick steer intent: true when this agent began a new blow's wind-up this tick
     pub swing_ended:          Array[bool],   // per-tick steer intent: true when this agent's released swing finished on this tick (hit or miss)
     pub drop_guard:           Array[bool],   // per-tick steer intent: true when this agent drops its held guard to begin a blow this tick
+    pub want_guard:           Array[i8],     // per-tick steer intent: proactive ready-guard aim (-1 for none), committed in serial resolve
+    pub cock_started:         Array[bool],   // per-tick steer intent: true when an AI soldier began a cocked blow this tick
+    pub swing_from_cock:      Array[bool],   // per-tick steer intent: true when an AI soldier released a cocked blow into wind-up this tick
+    pub swing_changed:        Array[bool],   // per-tick steer intent: true when a released AI cock switched aim from its drawn aim
+    pub riposte_left:         Array[u16],    // remaining ticks in post-block riposte priority window (0 for inactive)
+    pub feint_hold:           Array[u16],    // chosen hold duration in ticks for an AI soldier's active cock (0 when uncocked)
+    pub drawn_foe:            Array[int],    // defender shown the active AI cock at entry, or -1 if none / NotAsked
+    pub drawn_guard:          Array[i8],     // guard aim taken up by drawn_foe at cock entry, or -1 if unread / none
+    pub charge_phase:         Array[u8],     // ShockCavalry charge-pass-wheel phase (Ride..Wheel)
+    pub charge_timer:         Array[u16],    // remaining ticks in the active ShockCavalry phase (0 in CHARGE_RIDE)
+    pub charge_dir:           Array[u8],     // quantized direction (0..255) for ShockCavalry pass/wheel (0 in CHARGE_RIDE)
+    pub charge_stuck:         Array[u8],     // consecutive slow ticks in ShockCavalry Charge/BreakOff (0 in CHARGE_RIDE)
     pub face_x:               Array[f32],    // the way it faces, a unit vector: a soldier toward its target, an avatar where its player has it look
     pub face_y:               Array[f32],
     pub heading:              Array[u8],     // body/horse heading in melee::face_of steps (0..255), shared by player and AI cavalry
@@ -186,12 +228,24 @@ pub struct World {
     pub cell_fill:   Array[int],
     pub cell_items:  Array[int],
 
-    // Preallocated serial scratch for the company brain (overwritten each tick, never persisted).
-    pub company_snaps:    Array[FormationSnap],
-    pub blocking_counts:  Array[int],
-    pub blocking_dist2:   Array[f32],
-    pub compaction_slots: Array[int],
-    pub compaction_next:  Array[int],
+    // Preallocated serial scratch for the formation brain (overwritten each tick, never persisted).
+    pub formation_snaps:       Array[FormationSnap],
+    pub blocking_counts:       Array[int],
+    pub blocking_dist2:        Array[f32],
+    pub compaction_slots:      Array[int],
+    pub compaction_next:       Array[int],
+    pub reshape_order:         Array[int],
+    pub reshape_along:         Array[f32],
+    pub reshape_across:        Array[f32],
+    pub reshape_pinned:        Array[bool],
+    pub compaction_counts:     Array[int],
+    pub compaction_donors:     Array[int],
+    pub compaction_prev_donor: Array[int],
+    pub compaction_next_donor: Array[int],
+    pub contact_counts:        Array[int],
+    pub contact_sum_x:         Array[f32],
+    pub contact_sum_y:         Array[f32],
+    pub contact_dist2:         Array[f32],
 }
 
 // Puts the armies of `battle` on the field, each agent in its formation's slot.
@@ -200,135 +254,177 @@ pub fn World.spawn(allocator: *mut mem::Allocator, battle: *content::Content) ->
     let tuning   = battle.tuning
     let mut count            = 0
     let mut max_member_count = 1
-    let mut max_columns      = 1
     for group in scenario.groups {
         set count += group.count
         set max_member_count = max(max_member_count, group.count)
-        set max_columns      = max(max_columns, min(battle.shapes[group.shape].columns, group.count))
     }
     let grid_width  = int(ceil(scenario.width / tuning.cell_size))
     let grid_height = int(ceil(scenario.height / tuning.cell_size))
     let mut world = World(
-        tuning               = tuning,
-        melee                = battle.melee,
-        troops               = battle.troops,
-        units                = battle.units,
-        shapes               = battle.shapes,
-        companies            = battle.companies,
-        width                = scenario.width,
-        height               = scenario.height,
-        dt                   = 1.0 / f32(tuning.tick_hz),
-        tick                 = 0,
-        count                = count,
-        formations           = Array[Formation].with_cap(mut allocator, scenario.groups.len()),
-        players              = Array[Player].with_cap(mut allocator, 8),
-        host_judges          = false,
-        unkillable           = scenario.unkillable,
-        x                    = Array[f32].with_len(mut allocator, count),
-        y                    = Array[f32].with_len(mut allocator, count),
-        vel_x                = Array[f32].with_len(mut allocator, count),
-        vel_y                = Array[f32].with_len(mut allocator, count),
-        next_x               = Array[f32].with_len(mut allocator, count),
-        next_y               = Array[f32].with_len(mut allocator, count),
-        next_vel_x           = Array[f32].with_len(mut allocator, count),
-        next_vel_y           = Array[f32].with_len(mut allocator, count),
-        health               = Array[f32].with_len(mut allocator, count),
-        side                 = Array[u8].with_len(mut allocator, count),
-        kind                 = Array[u8].with_len(mut allocator, count),
-        formation            = Array[int].with_len(mut allocator, count),
-        slot_index           = Array[u32].with_len(mut allocator, count),
-        slot_x               = Array[f32].with_len(mut allocator, count),
-        slot_y               = Array[f32].with_len(mut allocator, count),
-        target               = Array[int].with_len(mut allocator, count),
-        cooldown             = Array[int].with_len(mut allocator, count),
-        blow                 = Array[int].with_len(mut allocator, count),
-        wind                 = Array[int].with_len(mut allocator, count),
-        swing                = Array[int].with_len(mut allocator, count),
-        stopped              = Array[bool].with_len(mut allocator, count),
-        victim               = Array[int].with_len(mut allocator, count),
-        guard                = Array[int].with_len(mut allocator, count),
-        guard_left           = Array[int].with_len(mut allocator, count),
-        guard_commit         = Array[int].with_len(mut allocator, count),
-        threat_land          = Array[int].with_len(mut allocator, count),
-        threat_attacker      = Array[int].with_len(mut allocator, count),
-        guard_at_impact      = Array[int].with_len(mut allocator, count),
-        guard_at_impact_tick = -1,
-        swing_started        = Array[bool].with_len(mut allocator, count),
-        swing_ended          = Array[bool].with_len(mut allocator, count),
-        drop_guard           = Array[bool].with_len(mut allocator, count),
-        face_x               = Array[f32].with_len(mut allocator, count),
-        face_y               = Array[f32].with_len(mut allocator, count),
-        heading              = Array[u8].with_len(mut allocator, count),
-        heading_frac         = Array[u8].with_len(mut allocator, count),
-        arc_x                = Array[f32].with_len(mut allocator, count),
-        arc_y                = Array[f32].with_len(mut allocator, count),
-        cocked               = Array[int].with_len(mut allocator, count),
-        player               = Array[int].with_len(mut allocator, count),
-        kill_blow            = Array[int].with_len(mut allocator, count),
-        kill_from            = Array[int].with_len(mut allocator, count),
-        at_avatars           = Array[Blow].with_len(mut allocator, count),
-        at_avatars_count     = 0,
-        grid_width           = grid_width,
-        grid_height          = grid_height,
-        cell_of              = Array[int].with_len(mut allocator, count),
-        cell_start           = Array[int].with_len(mut allocator, grid_width * grid_height + 1),
-        cell_fill            = Array[int].with_len(mut allocator, grid_width * grid_height),
-        cell_items           = Array[int].with_len(mut allocator, count),
-        company_snaps        = Array[FormationSnap].with_len(mut allocator, scenario.groups.len()),
-        blocking_counts      = Array[int].with_len(mut allocator, scenario.groups.len()),
-        blocking_dist2       = Array[f32].with_len(mut allocator, scenario.groups.len()),
-        compaction_slots     = Array[int].with_len(mut allocator, max_member_count),
-        compaction_next      = Array[int].with_len(mut allocator, max_columns),
+        tuning                = tuning,
+        melee                 = battle.melee,
+        troops                = battle.troops,
+        units                 = battle.units,
+        shapes                = battle.shapes,
+        drills                = battle.drills,
+        brains                = battle.brains,
+        width                 = scenario.width,
+        height                = scenario.height,
+        dt                    = 1.0 / f32(tuning.tick_hz),
+        tick                  = 0,
+        count                 = count,
+        formations            = Array[Formation].with_cap(mut allocator, scenario.groups.len()),
+        players               = Array[Player].with_cap(mut allocator, 8),
+        host_judges           = false,
+        unkillable            = scenario.unkillable,
+        outcome               = none,
+        x                     = Array[f32].with_len(mut allocator, count),
+        y                     = Array[f32].with_len(mut allocator, count),
+        vel_x                 = Array[f32].with_len(mut allocator, count),
+        vel_y                 = Array[f32].with_len(mut allocator, count),
+        next_x                = Array[f32].with_len(mut allocator, count),
+        next_y                = Array[f32].with_len(mut allocator, count),
+        next_vel_x            = Array[f32].with_len(mut allocator, count),
+        next_vel_y            = Array[f32].with_len(mut allocator, count),
+        health                = Array[f32].with_len(mut allocator, count),
+        side                  = Array[u8].with_len(mut allocator, count),
+        kind                  = Array[u8].with_len(mut allocator, count),
+        formation             = Array[int].with_len(mut allocator, count),
+        slot_index            = Array[u32].with_len(mut allocator, count),
+        slot_x                = Array[f32].with_len(mut allocator, count),
+        slot_y                = Array[f32].with_len(mut allocator, count),
+        target                = Array[int].with_len(mut allocator, count),
+        cooldown              = Array[int].with_len(mut allocator, count),
+        blow                  = Array[int].with_len(mut allocator, count),
+        wind                  = Array[int].with_len(mut allocator, count),
+        swing                 = Array[int].with_len(mut allocator, count),
+        stopped               = Array[bool].with_len(mut allocator, count),
+        victim                = Array[int].with_len(mut allocator, count),
+        guard                 = Array[int].with_len(mut allocator, count),
+        guard_left            = Array[int].with_len(mut allocator, count),
+        guard_commit          = Array[int].with_len(mut allocator, count),
+        threat_land           = Array[int].with_len(mut allocator, count),
+        threat_attacker       = Array[int].with_len(mut allocator, count),
+        guard_at_impact       = Array[int].with_len(mut allocator, count),
+        guard_at_impact_tick  = -1,
+        swing_started         = Array[bool].with_len(mut allocator, count),
+        swing_ended           = Array[bool].with_len(mut allocator, count),
+        drop_guard            = Array[bool].with_len(mut allocator, count),
+        want_guard            = Array[i8].with_len(mut allocator, count),
+        cock_started          = Array[bool].with_len(mut allocator, count),
+        swing_from_cock       = Array[bool].with_len(mut allocator, count),
+        swing_changed         = Array[bool].with_len(mut allocator, count),
+        riposte_left          = Array[u16].with_len(mut allocator, count),
+        feint_hold            = Array[u16].with_len(mut allocator, count),
+        drawn_foe             = Array[int].with_len(mut allocator, count),
+        drawn_guard           = Array[i8].with_len(mut allocator, count),
+        charge_phase          = Array[u8].with_len(mut allocator, count),
+        charge_timer          = Array[u16].with_len(mut allocator, count),
+        charge_dir            = Array[u8].with_len(mut allocator, count),
+        charge_stuck          = Array[u8].with_len(mut allocator, count),
+        face_x                = Array[f32].with_len(mut allocator, count),
+        face_y                = Array[f32].with_len(mut allocator, count),
+        heading               = Array[u8].with_len(mut allocator, count),
+        heading_frac          = Array[u8].with_len(mut allocator, count),
+        arc_x                 = Array[f32].with_len(mut allocator, count),
+        arc_y                 = Array[f32].with_len(mut allocator, count),
+        cocked                = Array[int].with_len(mut allocator, count),
+        player                = Array[int].with_len(mut allocator, count),
+        kill_blow             = Array[int].with_len(mut allocator, count),
+        kill_from             = Array[int].with_len(mut allocator, count),
+        at_avatars            = Array[Blow].with_len(mut allocator, count),
+        at_avatars_count      = 0,
+        grid_width            = grid_width,
+        grid_height           = grid_height,
+        cell_of               = Array[int].with_len(mut allocator, count),
+        cell_start            = Array[int].with_len(mut allocator, grid_width * grid_height + 1),
+        cell_fill             = Array[int].with_len(mut allocator, grid_width * grid_height),
+        cell_items            = Array[int].with_len(mut allocator, count),
+        formation_snaps       = Array[FormationSnap].with_len(mut allocator, scenario.groups.len()),
+        blocking_counts       = Array[int].with_len(mut allocator, scenario.groups.len()),
+        blocking_dist2        = Array[f32].with_len(mut allocator, scenario.groups.len()),
+        compaction_slots      = Array[int].with_len(mut allocator, max_member_count),
+        compaction_next       = Array[int].with_len(mut allocator, max_member_count),
+        reshape_order         = Array[int].with_len(mut allocator, max_member_count),
+        reshape_along         = Array[f32].with_len(mut allocator, max_member_count),
+        reshape_across        = Array[f32].with_len(mut allocator, max_member_count),
+        reshape_pinned        = Array[bool].with_len(mut allocator, max_member_count),
+        compaction_counts     = Array[int].with_len(mut allocator, max_member_count),
+        compaction_donors     = Array[int].with_len(mut allocator, max_member_count),
+        compaction_prev_donor = Array[int].with_len(mut allocator, max_member_count),
+        compaction_next_donor = Array[int].with_len(mut allocator, max_member_count),
+        contact_counts        = Array[int].with_len(mut allocator, scenario.groups.len()),
+        contact_sum_x         = Array[f32].with_len(mut allocator, scenario.groups.len()),
+        contact_sum_y         = Array[f32].with_len(mut allocator, scenario.groups.len()),
+        contact_dist2         = Array[f32].with_len(mut allocator, scenario.groups.len()),
     )
     let mut next = 0
     for index, group in scenario.groups {
-        let shape   = &battle.shapes[group.shape]
-        let profile = &battle.companies[group.company]
-        let dir_x   = trig::cosine(group.heading)
-        let dir_y   = trig::sine(group.heading)
+        let shape     = &battle.shapes[group.shape]
+        let profile   = &battle.drills[group.drill]
+        let dir_x     = trig::cosine(group.heading)
+        let dir_y     = trig::sine(group.heading)
+        let init_cols = min(shape.columns, group.count)
+        let min_ranks = latch_min_compact_ranks(profile, group.count, init_cols)
         mut world.formations.push(mut allocator, Formation(
-            side             = group.side,
-            troop            = group.troop,
-            shape            = group.shape,
-            company          = group.company,
-            first_agent      = next,
-            member_count     = group.count,
-            x                = group.x,
-            y                = group.y,
-            heading          = group.heading,
-            dir_x            = dir_x,
-            dir_y            = dir_y,
-            vel_x            = 0.0,
-            vel_y            = 0.0,
-            omega            = 0.0,
-            alive            = group.count,
-            seat             = group.seat,
-            commander        = AI_COMMANDER,
-            ordered          = false,
-            held             = false,
-            goal_x           = group.x,
-            goal_y           = group.y,
-            assigned_enemy   = -1,
-            posture          = Posture.Advance,
-            focus_enemy      = -1,
-            focus_ticks      = 0,
-            contact_ticks    = 0,
-            no_contact_ticks = 0,
-            leash_m          = profile.leash_advance_m,
-            slot_blend       = 0.0,
-            lateral_gain     = profile.lateral_restore_gain,
-            active_ranks     = profile.active_ranks,
-            hold_facing      = false,
-            cohesion_lag     = 0.0,
-            scatter_share    = 0.0,
-            lateral_error    = 0.0,
-            front_eligible   = 0,
-            front_contact    = 0,
+            side              = group.side,
+            troop             = group.troop,
+            shape             = group.shape,
+            drill             = group.drill,
+            first_agent       = next,
+            member_count      = group.count,
+            x                 = group.x,
+            y                 = group.y,
+            heading           = group.heading,
+            dir_x             = dir_x,
+            dir_y             = dir_y,
+            vel_x             = 0.0,
+            vel_y             = 0.0,
+            omega             = 0.0,
+            alive             = group.count,
+            bearer            = -1,
+            seat              = group.seat,
+            commander         = AI_COMMANDER,
+            ordered           = false,
+            held              = false,
+            goal_x            = group.x,
+            goal_y            = group.y,
+            assigned_enemy    = -1,
+            posture           = Posture.Advance,
+            focus_enemy       = -1,
+            focus_ticks       = 0,
+            contact_ticks     = 0,
+            no_contact_ticks  = 0,
+            columns           = init_cols,
+            ordered_columns   = init_cols,
+            min_compact_ranks = min_ranks,
+            march_mode        = MarchMode.Wheel,
+            has_target_facing = false,
+            target_facing     = 0.0,
+            leash_m           = profile.leash_advance_m,
+            slot_blend        = 0.0,
+            lateral_gain      = profile.lateral_restore_gain,
+            active_ranks      = profile.active_ranks,
+            hold_facing       = false,
+            shifting          = false,
+            any_contact       = 0,
+            wrap_active       = false,
+            wrap_enemy        = -1,
+            wrap_box          = geometry::OccupiedBox.empty(group.x, group.y, dir_x, dir_y),
+            wrap_contact_x    = group.x,
+            wrap_contact_y    = group.y,
+            wrap_leash_m      = 0.0,
+            withdrawing       = false,
+            cohesion_lag      = 0.0,
+            scatter_share     = 0.0,
+            lateral_error     = 0.0,
+            front_eligible    = 0,
+            front_contact     = 0,
         ))
         let init_h = u8(melee::face_of(dir_x, dir_y))
         let troop  = &battle.troops[group.troop]
         for member in 0..group.count {
-            let coord                        = SlotCoord.of(shape, group.count, u32(member))
+            let coord                        = SlotCoord.of(shape, init_cols, u32(member))
             let agent                        = next + member
             set world.slot_index[agent]      = u32(member)
             set world.slot_x[agent]          = coord.along
@@ -345,6 +441,9 @@ pub fn World.spawn(allocator: *mut mem::Allocator, battle: *content::Content) ->
             set world.guard_at_impact[agent] = -1
             set world.threat_land[agent]     = -1
             set world.threat_attacker[agent] = -1
+            set world.want_guard[agent]      = i8(-1)
+            set world.drawn_foe[agent]       = -1
+            set world.drawn_guard[agent]     = i8(-1)
             set world.face_x[agent]          = dir_x
             set world.face_y[agent]          = dir_y
             set world.heading[agent]         = init_h
@@ -358,6 +457,7 @@ pub fn World.spawn(allocator: *mut mem::Allocator, battle: *content::Content) ->
         }
         set next += group.count
     }
+    mut world.raise_standards()
     return world
 }
 
@@ -373,9 +473,9 @@ pub #impl(core::fmt) fn format(err: NeedsRestart, w: *mut string::Writer) {
 // Gives a running world the values of `battle`: the tuning and the numbers of the unit table. Agents are laid out by
 // the scenario, the formations' shapes and the grid's cell size, and tick lengths are counted in ticks, so those stay
 // as spawned, and so do a troop's health, which is only what an agent starts with, its sets and their shares, which say
-// the entry each agent was given, and its company, which formations bind; a change to any of them, or to which troops
-// there are, is refused and nothing is applied. The new unit table lives in `allocator`'s memory, which must outlive the
-// world's use of it.
+// the entry each agent was given, whether it has a bearer, and its drill and brain, which formations bind; a change to
+// any of them, or to which troops there are, is refused and nothing is applied. The new unit table lives in
+// `allocator`'s memory, which must outlive the world's use of it.
 pub fn retune(allocator: *mut mem::Allocator, w: *mut World, battle: *content::Content) -> Nothing | NeedsRestart {
     if battle.tuning.tick_hz != w.tuning.tick_hz {
         return NeedsRestart(what = "tuning.tick_hz")
@@ -394,8 +494,14 @@ pub fn retune(allocator: *mut mem::Allocator, w: *mut World, battle: *content::C
         if troop.health != spawned.health {
             return NeedsRestart(what = fmt(mut allocator, "units[${index}].health, which agents are given when they spawn"))
         }
-        if battle.companies[troop.company].id != w.companies[spawned.company].id {
-            return NeedsRestart(what = fmt(mut allocator, "units[${index}].company, which formations bind at spawn"))
+        if battle.drills[troop.drill].id != w.drills[spawned.drill].id {
+            return NeedsRestart(what = fmt(mut allocator, "units[${index}].drill, which formations bind at spawn"))
+        }
+        if (troop.bearer == none) != (spawned.bearer == none) {
+            return NeedsRestart(what = fmt(mut allocator, "whether units[${index}] has a bearer, which moves the entries of those after it"))
+        }
+        if battle.brains[troop.brain].id != w.brains[spawned.brain].id {
+            return NeedsRestart(what = fmt(mut allocator, "units[${index}].brain, which troops bind at spawn"))
         }
         if troop.sets.len() != spawned.sets.len() {
             return NeedsRestart(what = fmt(mut allocator, "the number of units[${index}].sets, which agents are given when they spawn"))
@@ -403,6 +509,14 @@ pub fn retune(allocator: *mut mem::Allocator, w: *mut World, battle: *content::C
         for set_index, id in troop.sets {
             if id != spawned.sets[set_index] or troop.upto[set_index] != spawned.upto[set_index] {
                 return NeedsRestart(what = fmt(mut allocator, "units[${index}].sets[${set_index}]'s id or share, which agents are given when they spawn"))
+            }
+        }
+    }
+    for agent in 0..w.count {
+        if w.health[agent] > 0.0 and w.cocked[agent] > 0 {
+            let new_weapon = battle.units[int(w.kind[agent])].weapon
+            if not w.melee.offers(new_weapon, w.swing[agent]) {
+                return NeedsRestart(what = fmt(mut allocator, "agent ${agent}'s weapon while aim ${w.swing[agent]} is cocked"))
             }
         }
     }
@@ -430,16 +544,93 @@ pub fn recount(w: *mut World) {
     }
 }
 
-// Gives `agent` the entry of the unit table it is now: its troop's captain's while it is a player's fighter, and
-// otherwise that of the set it is drawn to wear. Its health stays as it is.
-pub fn arm(w: *mut World, agent: int) {
-    set w.kind[agent] = u8(entry_for(w, agent, steered = w.player[agent] >= 0))
+// Gives `agent` the entry of the unit table it is now: its troop's captain's while it is a player's fighter, its
+// bearer's if it `bears` its formation's standard, and otherwise that of the set it is drawn to wear. This is the one
+// place that asks which of them it is: whoever fights it, draws it or judges it reads the entry. Its health stays as it
+// is. A blow it was winding up or holding back with another weapon is dropped: the one it has now may not strike that
+// way.
+pub fn arm(w: *mut World, agent: int, bears: bool) {
+    let troop         = &w.troops[w.formations[w.formation[agent]].troop]
+    let drawn         = troop.entry_of(agent)
+    let held          = weapon_of(w, agent)
+    set w.kind[agent] = u8(if w.player[agent] >= 0 {
+        troop.captain
+    } else if bears {
+        troop.bearer orelse drawn
+    } else {
+        drawn
+    })
+    if weapon_of(w, agent) != held {
+        set w.wind[agent]    = 0
+        set w.stopped[agent] = false
+        set w.victim[agent]  = -1
+        if w.cocked[agent] > 0 {
+            drop_cock(mut w, agent)
+        }
+    }
 }
 
-// The entry `agent` is while a player steers it (`steered`) or while none does.
-pub fn entry_for(w: *World, agent: int, steered: bool) -> int {
-    let troop = &w.troops[w.formations[w.formation[agent]].troop]
-    return if steered then troop.captain else troop.entry_of(agent)
+// Whether `agent` is armed as its formation's bearer: the one who carries the standard, and each who fell carrying it,
+// since the fallen lie as what they were.
+pub fn is_bearer(w: *World, agent: int) -> bool {
+    let entry = w.troops[w.formations[w.formation[agent]].troop].bearer orelse return false
+    return int(w.kind[agent]) == entry
+}
+
+// Whether `formation` may have a standard: not one of a troop without a bearer, nor one of a single soldier, who has no
+// one to rally.
+pub fn has_standard(w: *World, formation: *Formation) -> bool {
+    return w.troops[formation.troop].bearer != none and formation.member_count >= 2
+}
+
+// Hands the standard of every formation whose bearer has fallen, or is a player's fighter, or who has none yet, to the
+// soldier of it nearest the middle of those who stand, the lowest index of equals. No player's fighter carries one. The
+// bearer before keeps the entry he has, his own as he fell or the captain's.
+pub fn raise_standards(w: *mut World) {
+    for index in 0..w.formations.len() {
+        let formation = &w.formations[index]
+        let before    = formation.bearer
+        if not has_standard(w, formation) or (before >= 0 and w.health[before] > 0.0 and w.player[before] < 0) {
+            continue
+        }
+        let chosen = if formation.alive > 0 then nearest_the_middle(w, formation) else -1
+        set w.formations[index].bearer = chosen
+        if chosen >= 0 {
+            mut w.arm(chosen, bears = true)
+        }
+    }
+}
+
+// The soldier of `formation` no player steers who stands nearest the middle of all of it who stand, or -1 for none.
+fn nearest_the_middle(w: *World, formation: *Formation) -> int {
+    let last = formation.first_agent + formation.member_count
+    let mut sum_x: f32 = 0.0
+    let mut sum_y: f32 = 0.0
+    let mut standing   = 0
+    for agent in formation.first_agent..last {
+        if w.health[agent] > 0.0 {
+            set sum_x    += w.x[agent]
+            set sum_y    += w.y[agent]
+            set standing += 1
+        }
+    }
+    let middle_x = sum_x / f32(max(standing, 1))
+    let middle_y = sum_y / f32(max(standing, 1))
+    let mut chosen       = -1
+    let mut nearest: f32 = 0.0
+    for agent in formation.first_agent..last {
+        if w.health[agent] <= 0.0 or w.player[agent] >= 0 {
+            continue
+        }
+        let dx    = w.x[agent] - middle_x
+        let dy    = w.y[agent] - middle_y
+        let dist2 = dx * dx + dy * dy
+        if chosen < 0 or dist2 < nearest {
+            set chosen  = agent
+            set nearest = dist2
+        }
+    }
+    return chosen
 }
 
 // Hands `agent` to a new player, who steers it from now on, and gives the player's index.
@@ -447,7 +638,8 @@ pub fn add_player(w: *mut World, allocator: *mut mem::Allocator, agent: int) -> 
     let index = w.players.len()
     mut w.players.push(mut allocator, Player(agent = agent, body = agent, drive_x = 0.0, drive_y = 0.0, face = int(w.heading[agent]), watching = false, fallen_at = -1, fell_x = 0.0, fell_y = 0.0))
     set w.player[agent] = index
-    mut w.arm(agent)
+    mut w.arm(agent, bears = false)
+    mut w.raise_standards()
     return index
 }
 
@@ -461,6 +653,10 @@ fn clear_combat(w: *mut World, agent: int) {
     set w.swing_started[agent]   = false
     set w.swing_ended[agent]     = false
     set w.drop_guard[agent]      = false
+    set w.want_guard[agent]      = i8(-1)
+    set w.cock_started[agent]    = false
+    set w.swing_from_cock[agent] = false
+    set w.swing_changed[agent]   = false
     set w.target[agent]          = -1
     set w.cooldown[agent]        = 0
     set w.guard[agent]           = -1
@@ -469,6 +665,73 @@ fn clear_combat(w: *mut World, agent: int) {
     set w.guard_commit[agent]    = 0
     set w.threat_land[agent]     = -1
     set w.threat_attacker[agent] = -1
+    set w.riposte_left[agent]    = 0
+    set w.feint_hold[agent]      = 0
+    set w.drawn_foe[agent]       = -1
+    set w.drawn_guard[agent]     = i8(-1)
+    set w.charge_phase[agent]    = u8(int(ChargePhase.Ride))
+    set w.charge_timer[agent]    = 0
+    set w.charge_dir[agent]      = 0
+    set w.charge_stuck[agent]    = 0
+}
+
+// Clears active combat and AI state on a fallen agent while preserving render-only death fields (`kill_blow`,
+// `kill_from`, `stopped`, `victim`) and `guard_at_impact`.
+pub fn clear_dead_combat(w: *mut World, agent: int) {
+    set w.wind[agent]            = 0
+    set w.cocked[agent]          = 0
+    set w.blow[agent]            = -1
+    set w.swing_started[agent]   = false
+    set w.swing_ended[agent]     = false
+    set w.drop_guard[agent]      = false
+    set w.want_guard[agent]      = i8(-1)
+    set w.cock_started[agent]    = false
+    set w.swing_from_cock[agent] = false
+    set w.swing_changed[agent]   = false
+    set w.target[agent]          = -1
+    set w.cooldown[agent]        = 0
+    set w.guard[agent]           = -1
+    set w.guard_left[agent]      = 0
+    set w.guard_commit[agent]    = 0
+    set w.threat_land[agent]     = -1
+    set w.threat_attacker[agent] = -1
+    set w.riposte_left[agent]    = 0
+    set w.feint_hold[agent]      = 0
+    set w.drawn_foe[agent]       = -1
+    set w.drawn_guard[agent]     = i8(-1)
+    set w.charge_phase[agent]    = u8(int(ChargePhase.Ride))
+    set w.charge_timer[agent]    = 0
+    set w.charge_dir[agent]      = 0
+    set w.charge_stuck[agent]    = 0
+}
+
+// Cancels any surviving AI cock targeting or remembering `dead_victim`. Preserves the tick-boundary invariant a save is
+// read by across both battle resolution and host-judged deaths.
+pub fn cancel_ai_cocks_on(w: *mut World, dead_victim: int) {
+    for agent in 0..w.count {
+        if w.player[agent] >= 0 or w.cocked[agent] == 0 {
+            continue
+        }
+        if w.target[agent] == dead_victim or w.drawn_foe[agent] == dead_victim {
+            drop_cock(mut w, agent)
+        }
+    }
+}
+
+// Drops the blow `agent` holds back, what it remembers of it, and the uncommitted threat of every defender who tracks it.
+fn drop_cock(w: *mut World, agent: int) {
+    set w.cocked[agent]       = 0
+    set w.feint_hold[agent]   = 0
+    set w.drawn_foe[agent]    = -1
+    set w.drawn_guard[agent]  = i8(-1)
+    set w.cock_started[agent] = false
+    for defender in 0..w.count {
+        if w.threat_land[defender] == 0 and w.threat_attacker[defender] == agent {
+            set w.guard_commit[defender]    = 0
+            set w.threat_land[defender]     = -1
+            set w.threat_attacker[defender] = -1
+        }
+    }
 }
 
 // Hands `player` the agent `soldier` to steer in place of the one it steered, which no one steers from now on. Combat
@@ -481,8 +744,8 @@ pub fn hand_over(w: *mut World, player: int, soldier: int) {
     set w.player[soldier]           = player
     set w.players[player].agent     = soldier
     set w.players[player].fallen_at = -1
-    mut w.arm(previous)
-    mut w.arm(soldier)
+    mut w.arm(previous, bears = false)
+    mut w.arm(soldier, bears = false)
 }
 
 // Takes the soldier `player` took over out of their hands, to the AI's, and gives them back the avatar they began with,
@@ -496,8 +759,8 @@ pub fn release(w: *mut World, player: int) {
     set w.players[player].fallen_at      = w.tick
     set w.players[player].fell_x         = w.x[soldier]
     set w.players[player].fell_y         = w.y[soldier]
-    mut w.arm(soldier)
-    mut w.arm(w.players[player].body)
+    mut w.arm(soldier, bears = false)
+    mut w.arm(w.players[player].body, bears = false)
 }
 
 // How many agents still stand.
@@ -507,6 +770,18 @@ pub fn alive(w: *World) -> int {
         set total += formation.alive
     }
     return total
+}
+
+// The combat brain profile bound to `agent`'s troop.
+pub fn brain_of(w: *World, agent: int) -> *brain::BrainProfile {
+    return &w.brains[w.troops[w.formations[w.formation[agent]].troop].brain]
+}
+
+// Per-agent skill modulation seam mediating tactical judgment probabilities and guard timings. Returns neutral
+// identity today; person-owned proficiency (`slice/actor-skills`) supplies per-agent modifiers through this adapter.
+pub fn skill_for(w: *World, agent: int) -> brain::SkillMod {
+    let _ = w.tick + agent
+    return brain::NEUTRAL_SKILL
 }
 
 // The weapon `agent` fights with, an index into the melee's weapons.
@@ -519,24 +794,266 @@ pub fn entry_has_shield(w: *World, entry: int) -> bool {
     return w.units[entry].shield
 }
 
+// Complete-rank floor latched at spawn or on an explicit effective change to `ordered_columns`: uses floor division
+// of complete initial ranks so an intentionally thin line (e.g. 51 men reshaped to 50 columns) latches 1 instead of
+// immediately collapsing on the next compaction tick.
+pub fn latch_min_compact_ranks(profile: *content::DrillProfile, alive: int, ordered_columns: int) -> int {
+    if profile.compact_min_ranks <= 0 or alive <= 0 or ordered_columns <= 0 {
+        return 0
+    }
+    let complete_ranks = max(1, alive / ordered_columns)
+    return min(profile.compact_min_ranks, complete_ranks)
+}
+
+// Shared column-width clamping for `orders::apply`, Layer 3 AI planning, and client preview: enforces profile
+// `min_columns`, practical physical width (`min(profile.max_width_m, 0.5 * min(width, height))`), practical depth
+// (`<= 0.5 * min(width, height)`), and live headcount, while never clamping below a scenario's spawned shape width.
+pub fn clamp_columns_for_counts(width: f32, height: f32, shape: *content::Shape, profile: *content::DrillProfile, member_count: int, live_count: int, requested: int) -> int {
+    let cap        = max(min(member_count, max(live_count, 1)), 1)
+    let spawn_cols = min(shape.columns, cap)
+    let field_max  = min(profile.max_width_m, 0.5 * min(width, height))
+    let width_cols = max(1, int(floor(field_max / max(shape.spacing, 0.05))) + 1)
+    let hard_max   = max(1, min(cap, max(width_cols, spawn_cols)))
+    let max_depth  = 0.5 * min(width, height)
+    let max_ranks  = max(1, int(floor(max_depth / max(shape.rank_spacing, 0.05))) + 1)
+    let depth_min  = max(1, (cap + max_ranks - 1) / max_ranks)
+    let min_cols   = max(1, min(max(profile.min_columns, depth_min), hard_max))
+    return clamp(requested, min_cols, hard_max)
+}
+
+// Clamps a front-rank anchor `(x, y)` inward so a formation footprint of `(columns, live_count)` facing unit vector
+// `(dir_x, dir_y)` fits cleanly inside `[0, width] x [0, height]` whenever the footprint fits within the field.
+pub fn clamp_anchor_for_footprint(x: f32, y: f32, dir_x: f32, dir_y: f32, columns: int, live_count: int, shape: *content::Shape, width: f32, height: f32) -> geometry::WorldPoint {
+    let live   = max(live_count, 1)
+    let cols   = clamp(columns, 1, live)
+    let ranks  = max(1, (live + cols - 1) / cols)
+    let half_w = 0.5 * f32(max(cols - 1, 0)) * shape.spacing
+    let depth  = f32(max(ranks - 1, 0)) * shape.rank_spacing
+    let min_dx = min(0.0, -dir_x * depth) - abs(dir_y) * half_w
+    let max_dx = max(0.0, -dir_x * depth) + abs(dir_y) * half_w
+    let min_dy = min(0.0, -dir_y * depth) - abs(dir_x) * half_w
+    let max_dy = max(0.0, -dir_y * depth) + abs(dir_x) * half_w
+    let lo_x   = -min_dx
+    let hi_x   = width - max_dx
+    let lo_y   = -min_dy
+    let hi_y   = height - max_dy
+    let cx     = if lo_x <= hi_x then clamp(x, lo_x, hi_x) else clamp(0.5 * (lo_x + hi_x), 0.0, width)
+    let cy     = if lo_y <= hi_y then clamp(y, lo_y, hi_y) else clamp(0.5 * (lo_y + hi_y), 0.0, height)
+    return geometry::WorldPoint(x = cx, y = cy)
+}
+
+// Clamps a requested formation column count for `form_idx` against profile, field-fit, and live headcount bounds.
+pub fn clamp_columns(w: *World, form_idx: int, requested: int) -> int {
+    let form    = &w.formations[form_idx]
+    let shape   = &w.shapes[form.shape]
+    let profile = &w.drills[form.drill]
+    return clamp_columns_for_counts(w.width, w.height, shape, profile, form.member_count, form.alive, requested)
+}
+
+fn comes_before_along(a: int, b: int, first_agent: int, along: *Array[f32]) -> bool {
+    let aa = along[a - first_agent]
+    let ab = along[b - first_agent]
+    return aa > ab or (aa == ab and a < b)
+}
+
+fn comes_before_across(a: int, b: int, first_agent: int, across: *Array[f32]) -> bool {
+    let aa = across[a - first_agent]
+    let ab = across[b - first_agent]
+    return aa < ab or (aa == ab and a < b)
+}
+
+// Deterministic in-place O(n log n) heapsort of `order[lo..hi]` without allocations (`by_along = true` sorts
+// descending by `values`, `by_along = false` sorts ascending by `values`, both tie-breaking by lowest agent index).
+pub fn sort_agents_by_coord(order: *mut Array[int], lo: int, hi: int, first_agent: int, values: *Array[f32], by_along: bool) {
+    let n = hi - lo
+    if n <= 1 {
+        return
+    }
+    let mut start = n / 2 - 1
+    while start >= 0 {
+        sift_down_agents(mut order, lo, n, start, first_agent, values, by_along)
+        set start -= 1
+    }
+    let mut end = n - 1
+    while end > 0 {
+        let tmp             = order[lo]
+        set order[lo]       = order[lo + end]
+        set order[lo + end] = tmp
+        sift_down_agents(mut order, lo, end, 0, first_agent, values, by_along)
+        set end -= 1
+    }
+}
+
+fn sift_down_agents(order: *mut Array[int], lo: int, size: int, start: int, first_agent: int, values: *Array[f32], by_along: bool) {
+    let mut root = start
+    while root * 2 + 1 < size {
+        let left     = root * 2 + 1
+        let right    = left + 1
+        let swap_idx = {
+            let mut best = root
+            let r_agent = order[lo + best]
+            let l_agent = order[lo + left]
+            let l_later = if by_along {
+                comes_before_along(r_agent, l_agent, first_agent, values)
+            } else {
+                comes_before_across(r_agent, l_agent, first_agent, values)
+            }
+            if l_later {
+                set best = left
+            }
+            if right < size {
+                let s_agent  = order[lo + best]
+                let ri_agent = order[lo + right]
+                let r_later  = if by_along {
+                    comes_before_along(s_agent, ri_agent, first_agent, values)
+                } else {
+                    comes_before_across(s_agent, ri_agent, first_agent, values)
+                }
+                if r_later {
+                    set best = right
+                }
+            }
+            best
+        }
+        if swap_idx == root {
+            return
+        }
+        let tmp                  = order[lo + root]
+        set order[lo + root]     = order[lo + swap_idx]
+        set order[lo + swap_idx] = tmp
+        set root                 = swap_idx
+    }
+}
+
+// Deterministically repacks formation `form_idx` into `new_columns` files using O(M log M) rank-band + across sorting
+// over preallocated scratch buffers: uniquely reserves every live player's slot within `[0, member_count)`, preserves
+// front-to-back and left-to-right spatial order for live AI soldiers, and recomputes `(slot_x, slot_y)` for all live
+// members from `SlotCoord.of`.
+pub fn repack_formation(w: *mut World, form_idx: int, new_columns: int) {
+    let first_agent  = w.formations[form_idx].first_agent
+    let member_count = w.formations[form_idx].member_count
+    if member_count <= 0 {
+        return
+    }
+    let cols = clamp(new_columns, 1, member_count)
+    set w.formations[form_idx].columns = cols
+    if w.formations[form_idx].alive <= 0 {
+        return
+    }
+    let origin_x = w.formations[form_idx].x
+    let origin_y = w.formations[form_idx].y
+    let dir_x    = w.formations[form_idx].dir_x
+    let dir_y    = w.formations[form_idx].dir_y
+    let shape    = w.shapes[w.formations[form_idx].shape]
+
+    for slot in 0..member_count {
+        set w.compaction_slots[slot] = -1
+    }
+
+    // Reserve live players' slots uniquely within `[0, member_count)` and refresh their coordinates to the new width.
+    for agent in first_agent..(first_agent + member_count) {
+        if w.health[agent] <= 0.0 or w.player[agent] < 0 {
+            continue
+        }
+        let mut chosen = int(w.slot_index[agent])
+        if chosen < 0 or chosen >= member_count or w.compaction_slots[chosen] >= 0 {
+            set chosen = 0
+            while chosen < member_count and w.compaction_slots[chosen] >= 0 {
+                set chosen += 1
+            }
+        }
+        set w.compaction_slots[chosen] = agent
+        set w.slot_index[agent]        = u32(chosen)
+        let coord                      = SlotCoord.of(&shape, cols, u32(chosen))
+        set w.slot_x[agent]            = coord.along
+        set w.slot_y[agent]            = coord.across
+    }
+
+    // Collect live AI soldiers and cache their live formation-local `(along, across)`.
+    let ai_count = {
+        let mut count = 0
+        for agent in first_agent..(first_agent + member_count) {
+            if w.health[agent] <= 0.0 or w.player[agent] >= 0 {
+                continue
+            }
+            let dx                      = w.x[agent] - origin_x
+            let dy                      = w.y[agent] - origin_y
+            let local                   = agent - first_agent
+            set w.reshape_along[local]  = dx * dir_x + dy * dir_y
+            set w.reshape_across[local] = -dx * dir_y + dy * dir_x
+            set w.reshape_order[count]  = agent
+            set count += 1
+        }
+        count
+    }
+    if ai_count == 0 {
+        return
+    }
+
+    // Front-most soldiers take the front ranks; within each rank band, sort left-to-right by `across` so soldiers
+    // slide smoothly to nearby files with minimal crossing.
+    sort_agents_by_coord(&mut w.reshape_order, 0, ai_count, first_agent, &w.reshape_along, by_along = true)
+
+    let mut assigned = 0
+    let mut rank     = 0
+    while assigned < ai_count {
+        let rank_lo = rank * cols
+        if rank_lo >= member_count {
+            break
+        }
+        let rank_hi = min(rank_lo + cols, member_count)
+        let mut free_in_rank = 0
+        for slot in rank_lo..rank_hi {
+            if w.compaction_slots[slot] < 0 {
+                set free_in_rank += 1
+            }
+        }
+        if free_in_rank > 0 {
+            let take = min(free_in_rank, ai_count - assigned)
+            sort_agents_by_coord(&mut w.reshape_order, assigned, assigned + take, first_agent, &w.reshape_across, by_along = false)
+            let mut cursor = assigned
+            for slot in rank_lo..rank_hi {
+                if cursor >= assigned + take {
+                    break
+                }
+                if w.compaction_slots[slot] >= 0 {
+                    continue
+                }
+                let agent               = w.reshape_order[cursor]
+                set w.slot_index[agent] = u32(slot)
+                let coord               = SlotCoord.of(&shape, cols, u32(slot))
+                set w.slot_x[agent]     = coord.along
+                set w.slot_y[agent]     = coord.across
+                set cursor += 1
+            }
+            set assigned += take
+        }
+        set rank += 1
+    }
+}
+
 // A hash of the authoritative world state a replay or save continuation must reproduce: the tick, every formation's
-// binding and company state, every player's ownership/drive/fall state, and every live agent's index, entry of the
-// unit table, controller, kinematics, melee, and formation slot. Equal digests at equal ticks mean equal authoritative
-// live state. What only the drawing reads is left out, for no fight can part over it: whom an agent's blow falls on
-// and whether a guard stops it, which are worked out from what is hashed here, and what killed the fallen.
+// binding and fluid-formation state, every player's ownership/drive/fall state, and every live agent's index, entry
+// of the unit table, controller, kinematics, melee, and formation slot. Equal digests at equal ticks mean equal
+// authoritative live state. What only the drawing reads is left out, for no fight can part over it: whom an agent's
+// blow falls on and whether a guard stops it, which are worked out from what is hashed here, and what killed the fallen.
 pub fn digest(w: *World) -> u64 {
     let mut hash: u64 = 0xcbf29ce484222325
     set hash = wrapping_mul(hash ^ u64(w.tick), 0x100000001b3)
     for formation in w.formations {
         for bits in [
             #cast(u32, formation.side), #cast(u32, formation.troop),
-            #cast(u32, formation.shape), #cast(u32, formation.company),
+            #cast(u32, w.troops[formation.troop].brain),
+            #cast(u32, formation.shape), #cast(u32, formation.drill),
             #bitcast(u32, formation.x), #bitcast(u32, formation.y), #bitcast(u32, formation.heading),
             u32(if formation.ordered then 1 else 0), u32(if formation.held then 1 else 0),
             #bitcast(u32, formation.goal_x), #bitcast(u32, formation.goal_y),
-            #cast(u32, formation.commander), #cast(u32, formation.assigned_enemy), u32(int(formation.posture)),
+            #cast(u32, formation.bearer), #cast(u32, formation.commander), #cast(u32, formation.assigned_enemy), u32(int(formation.posture)),
             #cast(u32, formation.focus_enemy), u32(formation.focus_ticks),
             u32(formation.contact_ticks), u32(formation.no_contact_ticks),
+            u32(formation.columns), u32(formation.ordered_columns), u32(formation.min_compact_ranks),
+            u32(int(formation.march_mode)), u32(if formation.has_target_facing then 1 else 0),
+            #bitcast(u32, formation.target_facing),
         ] {
             set hash = wrapping_mul(hash ^ u64(bits), 0x100000001b3)
         }
@@ -569,6 +1086,10 @@ pub fn digest(w: *World) -> u64 {
             #bitcast(u32, w.face_x[agent]), #bitcast(u32, w.face_y[agent]),
             u32(w.heading[agent]), u32(w.heading_frac[agent]),
             #bitcast(u32, w.arc_x[agent]), #bitcast(u32, w.arc_y[agent]), u32(w.cocked[agent]),
+            u32(w.riposte_left[agent]), u32(w.feint_hold[agent]),
+            #cast(u32, w.drawn_foe[agent]), #cast(u32, int(w.drawn_guard[agent])),
+            u32(w.charge_phase[agent]), u32(w.charge_timer[agent]),
+            u32(w.charge_dir[agent]), u32(w.charge_stuck[agent]),
         ] {
             set hash = wrapping_mul(hash ^ u64(bits), 0x100000001b3)
         }
