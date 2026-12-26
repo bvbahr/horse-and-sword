@@ -24,10 +24,11 @@ Taken out of B-6MMXGWCM22E2MNNM. The owner wants the fewest markers (D-L4D3JETRY
 
 
 ## Next
-A worker builds it on branch own-blow-told; then a review, and the pictures on a sheet for the owner.
+Built on branch own-blow-told (bba1f22, pushed); an independent review runs (brief gpc21:/scratch/agent1/horse-and-sword/scratch/drive/brief-own-blow-told-review.md); then the pictures go on a sheet for the owner.
 
 ## Evidence
 <!-- Proof against success_criteria: test runs, commits, measurements. -->
+- bba1f22, by its author (raw figures gpc21:/scratch/agent1/horse-and-sword/scratch/own-blow/): at the crosshair a hit shows four red wedges, a stopped blow a pale shield, a miss nothing. The signs share at most 7.8 % of their pixels (bound 10), cover at most 0.21 % of a man at 1.5 m (bound 1), come and go in the same frame as the bar in third person over 26 blows at 0 and 100 ms. A mark on the man struck, tried in pictures, was hidden by his shield or the own arm as the blow landed in two of three. Missed: the sign takes about 9 microseconds a frame against the crosshair's 6 to 7, for 0.6 s. check, smoke, net:hash (unchanged) and save:resume passed.
 
 ## Harvest
 <!-- Candidates found along the way. Finalize promotes or drops every unchecked item:
@@ -36,3 +37,4 @@ A worker builds it on branch own-blow-told; then a review, and the pictures on a
      - [ ] backlog: …    → record backlog
      - [ ] process: …    → retrospective (change the process, or drop it)
 -->
+- [ ] decision: in first person the own blow is told at the crosshair and not on the man struck, whom his shield or the own arm hides as it lands
