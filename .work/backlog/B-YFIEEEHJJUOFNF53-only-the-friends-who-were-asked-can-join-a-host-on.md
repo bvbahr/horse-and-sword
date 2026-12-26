@@ -22,3 +22,4 @@ Whoever finds a host that listens on the internet can join it. In the review of 
 - Whether a seat may be taken from a player who fell silent a moment ago, when their key could still bring them back, is a question of its own: today a newcomer gets it if no other is free.
 - Asked on drive-calls/2026-12-26h-with-friends, question join-code, together with encryption. The tools that forge, flood and race joins are in gpc21:/scratch/agent1/horse-and-sword/scratch/a-join-proves-its-address/tools.
 - held: the owner's answer on drive-calls/2026-12-26h-with-friends, question join-code
+- The code could also name the file a player's key is kept in, which today goes by the host's address and is lost with it (B-J2UIWAQLN46BHHPU).

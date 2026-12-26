@@ -1,17 +1,36 @@
-// The one check that goes through the operating system: the loopback is found by its name, and a command crosses real
-// UDP sockets on it and decodes to what was sent. It says nothing of a network's behaviour; it says the C shim and the
-// codec work on this platform.
+// The one check that goes through the operating system: the loopback is found by its name, a command crosses real UDP
+// sockets on it and decodes to what was sent, and what the system says of a socket is told apart into what ends a host and
+// what does not. It says nothing of a network's behaviour; it says that the C shim and the codec work on this platform,
+// and pomar's tests do not run on all of them.
 import "std/os"
 import "../../core/net/predict"
 import "../../core/net/udp"
 import "../../core/net/uplink"
+#c_source("c/udp_faults.c")
 
-// How many times the check looks for the datagram, a ms apart, before it gives up.
+#link("net_faults_report_refusals") extern fn c_report_refusals(socket: int) -> int
+#link("net_faults_next")            extern fn c_next_failure   (socket: int) -> int
+#link("net_faults_close")           extern fn c_close(socket: int)
+
+// How many times the check looks for a datagram, a ms apart, before it gives up.
 let POLLS = 2000
+
+// The most bytes of a datagram that is taken in.
+let RECEIVE_BYTES = 2048
+
+// Everyone on the network, whom a socket is not let to send to unless it asks for that.
+let EVERYONE: u32 = 0xffffffff
+
+// How many good datagrams the stray failures come between, and how long the loopback has to bring both: far longer than it
+// takes, so that a good one not found then was passed over.
+let ROUNDS  = 30
+let CROSS_S = 0.02
 
 pub error Broken { what: Str }
 
-#alloc pub fn run(allocator: *mut mem::Allocator) -> Nothing | Broken | udp::SendFailed | udp::LookupError {
+pub error CheckFailed = Broken | udp::SendFailed | udp::LookupError
+
+#alloc pub fn run(allocator: *mut mem::Allocator) -> Nothing | CheckFailed {
     let named = udp::lookup(mut allocator, "localhost") orelse return
     if not udp::loopback(named) {
         return Broken(what = fmt(mut allocator, "localhost was looked up as ${udp::show(mut allocator, udp::Peer(address = named, port = 0))}"))
@@ -21,10 +40,32 @@ pub error Broken { what: Str }
         udp::close(own listener)
         return err
     }
-    let outcome = exchange(&listener, &talker, mut allocator)
+    let outcome = exchange_all(&mut listener, &mut talker, mut allocator)
     udp::close(own listener)
     udp::close(own talker)
     return outcome
+}
+
+fn exchange_all(listener: *mut udp::Socket, talker: *mut udp::Socket, allocator: *mut mem::Allocator) -> Nothing | CheckFailed {
+    let count = exchange(mut listener, talker, mut allocator) orelse return
+    println("udp loopback: ${count} bytes from port ${talker.port} to port ${listener.port}, decoded as sent")
+
+    let refused = refused_broadcast(talker, mut allocator, listener.port) orelse return
+    let _ = exchange(mut listener, talker, mut allocator)                 orelse return
+    println("udp loopback: a send to everyone is refused (${refused}), and the socket goes on")
+
+    drop_too_long(mut listener, talker, mut allocator) orelse return
+    println("udp loopback: datagrams too long are dropped, and the one behind them is taken in")
+
+    let failure = pass_strays(mut listener, talker, mut allocator) orelse return
+    println("udp loopback: ${ROUNDS} datagrams taken in between receives that failed with the system's error ${failure}")
+
+    let reason = die(mut allocator) orelse return
+    println("udp loopback: a dead socket is told as one (${reason})")
+}
+
+fn to(port: int) -> udp::Peer {
+    return udp::Peer(address = udp::LOOPBACK, port = port)
 }
 
 fn sample(allocator: *mut mem::Allocator) -> uplink::Command {
@@ -36,24 +77,104 @@ fn sample(allocator: *mut mem::Allocator) -> uplink::Command {
     return uplink::Command(newest = 7, steers = steers, orders = orders, acks = Array[uplink::Ack].with_len(mut allocator, 0), turn_ack = 4, fight = uplink::Fight.quiet(mut allocator), stance = uplink::CALM)
 }
 
-// Sends the sample command from `talker` to `listener` and checks what arrives.
-fn exchange(listener: *udp::Socket, talker: *udp::Socket, allocator: *mut mem::Allocator) -> Nothing | Broken | udp::SendFailed {
+// Sends the sample command from `talker` to `listener`, checks what arrives, and says how many bytes that was.
+fn exchange(listener: *mut udp::Socket, talker: *udp::Socket, allocator: *mut mem::Allocator) -> int | CheckFailed {
     let command = sample(mut allocator)
     let bytes   = uplink::encode(&command, mut allocator)
-    udp::send(talker, mut allocator, udp::Peer(address = udp::LOOPBACK, port = listener.port), bytes.slice(0, bytes.len())) orelse return
-    let mut buf = Array[u8].with_len(mut allocator, 2048)
+    udp::send(talker, mut allocator, to(listener.port), bytes.slice(0, bytes.len())) orelse return
+    let mut buf = Array[u8].with_len(mut allocator, RECEIVE_BYTES)
     for _ in 0..POLLS {
-        let taken = udp::receive(listener, mut allocator, mut buf.slice(0, buf.len())) orelse return
+        let taken = udp::receive(mut listener, mut allocator, mut buf.slice(0, buf.len())) orelse return
         if let received = taken {
             let decoded = uplink::Command.decode(mut allocator, buf.slice(0, received.count)) orelse return Broken(what = "the datagram did not decode")
             let same    = (decoded.newest == 7) and (decoded.orders.len() == 1) and (decoded.orders[0].x_steps == 3200) and (decoded.turn_ack == 4) and (decoded.steers[0].y == -127)
             if not same {
                 return Broken(what = "the datagram decoded to something else")
             }
-            println("udp loopback: ${received.count} bytes from port ${received.from.port} to port ${listener.port}, decoded as sent")
-            return
+            return received.count
         }
         os::sleep(0.001)
     }
     return Broken(what = fmt(mut allocator, "no datagram arrived in ${POLLS} ms"))
+}
+
+// Sends to everyone, as a player's datagram that claims to be from there would have a host do, and says why it was refused.
+fn refused_broadcast(talker: *udp::Socket, allocator: *mut mem::Allocator, port: int) -> Str | CheckFailed {
+    udp::send(talker, mut allocator, udp::Peer(address = EVERYONE, port = port), [1, 2, 3]) orelse err {
+        if err as udp::SendFailed.{
+            Unreached => return err.reason
+            else      => return err
+        }
+    }
+    return Broken(what = "a send to everyone on the network went out")
+}
+
+// Datagrams too long for the receiver, and a good one behind them.
+fn drop_too_long(listener: *mut udp::Socket, talker: *udp::Socket, allocator: *mut mem::Allocator) -> Nothing | CheckFailed {
+    let long = Array[u8].with_len(mut allocator, RECEIVE_BYTES + 1)
+    for _ in 0..3 {
+        udp::send(talker, mut allocator, to(listener.port), long.slice(0, long.len())) orelse return
+    }
+    let _ = exchange(mut listener, talker, mut allocator) orelse return
+}
+
+// Has receives of `listener` fail over what became of its own sends to a port no one listens at, between the good datagrams
+// of `talker`, each of which must be what the next receive gives. Says the system's number for the failure.
+fn pass_strays(listener: *mut udp::Socket, talker: *udp::Socket, allocator: *mut mem::Allocator) -> int | CheckFailed {
+    let nobody = {
+        let own gone = udp::Socket.open(mut allocator, udp::LOOPBACK, 0) orelse return
+        let port = gone.port
+        udp::close(own gone)
+        port
+    }
+    if #unsafe c_report_refusals(listener.handle) == 0 {
+        return Broken(what = "the system will not report a refused send on a receive")
+    }
+    stray(listener, mut allocator, nobody)
+    os::sleep(CROSS_S)
+    let failure = #unsafe c_next_failure(listener.handle)
+    if failure == 0 {
+        return Broken(what = "no receive failed over a refused send, so the check would show nothing")
+    }
+    let mut buf = Array[u8].with_len(mut allocator, RECEIVE_BYTES)
+    for round in 0..ROUNDS {
+        for _ in 0..(1 + (round % 3)) {
+            stray(listener, mut allocator, nobody)
+        }
+        udp::send(talker, mut allocator, to(listener.port), [u8(round)]) orelse return
+        os::sleep(CROSS_S)
+        let taken    = udp::receive(mut listener, mut allocator, mut buf.slice(0, buf.len())) orelse return
+        let received = taken orelse return Broken(what = fmt(mut allocator, "datagram ${round} was not found behind the failures"))
+        if received.count != 1 or int(buf[0]) != round {
+            return Broken(what = fmt(mut allocator, "datagram ${round} came as ${received.count} bytes that begin with ${buf[0]}"))
+        }
+    }
+    return failure
+}
+
+// A send that no one is there to hear. It may itself be told that the one before it was refused.
+fn stray(socket: *udp::Socket, allocator: *mut mem::Allocator, nobody: int) {
+    udp::send(socket, mut allocator, to(nobody), [0]) orelse _ {}
+}
+
+// Closes a socket beneath its holder, and says why a receive and a send of it then fail.
+fn die(allocator: *mut mem::Allocator) -> Str | CheckFailed {
+    let own socket = udp::Socket.open(mut allocator, udp::LOOPBACK, 0) orelse return
+    let port = socket.port
+    #unsafe c_close(socket.handle)
+    let mut buf = Array[u8].with_len(mut allocator, 16)
+    let received = udp::receive(&mut socket, mut allocator, mut buf.slice(0, buf.len()))
+    let mut told = false
+    udp::send(&socket, mut allocator, to(port), [0]) orelse err {
+        set told = if err as udp::SendFailed.{
+            SocketFailed => true
+            else         => false
+        }
+    }
+    udp::close(own socket)
+    if not told {
+        return Broken(what = "a send of a dead socket is not told as the socket's failure")
+    }
+    let _ = received orelse err { return err.reason }
+    return Broken(what = "a receive of a dead socket did not fail")
 }
