@@ -1,5 +1,5 @@
 ---
-phase: execute
+phase: finalize
 owner:
   - BR
   - Astra
@@ -9,8 +9,6 @@ success_criteria:
   - Validated content controls the example skills, proficiency mappings and effect. Show partial transfer, equal potential, no gear or tier multiplier and application above 100. Reject invalid content clearly.
   - Host, predicting clients and autonomous fighters agree on the applicable values. Verify handover, release, save/resume or explicit incompatibility, and deterministic replay across supported worker counts.
   - Neutral settings preserve existing combat. Measure 5,000-agent time, memory, save and wire costs against the same baseline within project gates; no per-tick skill-sheet broadcast.
-awaiting: owner
-awaiting_since: 2026-12-25
 ---
 
 # slice/actor-skills
@@ -45,9 +43,7 @@ The owner, on the strafe sheet (2026-12-20), keeping one wind-up for all for now
 
 
 ## Next
-Hold: BR: playtest the cadence bouts and record feel verdict on society/skills-cadence-bout.ask.json
-
-Awaiting BR's playtest and feel verdict via `society/skills-cadence-bout.ask.json` (playtest guide: `society/skills-cadence-bout.md`). An observer-only M vs N fight fixture (`mise run run:observe`) is now ready on `actor-skills` for watching 1v1, 2v1/1v2, 2v2, skills, equipment, brains, and ephemeral `--cadence wide` A/B curves without changing shipped `content/battle/skills.json`.
+Finalize and close `slice/actor-skills` (`U-2HTHZVYAUZKES26M`) on `main` following green CI and PR #15 merge (`a8f60ea`).
 
 ## Evidence
 <!-- Proof against success_criteria: test runs, commits, measurements. -->
@@ -75,7 +71,10 @@ Awaiting BR's playtest and feel verdict via `society/skills-cadence-bout.ask.jso
   - 0-player observer mode in `client` (`client/observer.pmr`, `--observe` flag, optional `"seat"`/`"script"` in `client/scenario.pmr`, free-fly camera + `P`/`-`/`=`/`R`/`N`/`T` controls, per-actor Model C & combat readout in `client/skill_readout.pmr`, and `client/observer_test.pmr`).
   - Headless `--trials N` multi-seed summary in `bench/battle/main.pmr` (re-seeding both `scenario.seed` and `melee.seed`), shipped presets `observe_{1v1,2v1,2v2}`, and flexible ephemeral overlay runner (`dev/observe_bout.py`, `mise run run:observe`) supporting arbitrary `--west`/`--east` units, pinned sets, custom `items=...` loadouts, inline/preset skills, `@brain`, `--config`/`--dump-config`, and ephemeral `--cadence current|wide` / `--slow-at-zero` / `--min-mult` / `--half-gain`.
   - Verified across `mise run check` (`core` 259/259, `client` 171/171, `dev` 3/3, `bench/trials` 2/2, `bench/runner` 3/3, `pomar check --deny-warnings`, `pomar fmt --check`, `check-line-starts.sh`, `reuse lint`, `shellcheck`, `dp check`), `mise run check:traps` (259/259), `mise run net:hash` (1t == 4t, bit-identical to `main` `de91f50`), `mise run save:resume` (300/300 post-resume ticks bit-identical), headless 3D `xvfb-run` observer bouts (`1v1`, `2v2`, custom `items=... --cadence wide`), and `--trials 20` comparisons (`1v1` baseline 20-0 vet avg 35.5 HP vs `--cadence wide` 20-0 vet avg 62.1 HP; `1v2` baseline 0-20 avg 2.00 novices vs `--cadence wide` 0-20 avg 1.80 novices; `2v2` baseline 15-5; `brains` 5-5; `equipment` 10-0; `transfer` 0-20; `over100` 16-4).
-- BR's feel verdict (kept separate from measured results): **Pending** — playtest & observer guide and feel-verdict sheet published on shelf (`society/skills-cadence-bout.md`, `society/skills-cadence-bout.ask.json`); shipped `content/battle/skills.json` remains at baseline pending BR's confirmation.
+- PR #15 (`https://github.com/bvbahr/horse-and-sword/pull/15`) merged into `main` at `a8f60ea` after merging `origin/main` (`37a8f8e`, adopting canonical `drill` terminology) and passing GitHub CI (`linux / Checks and smoke run`, 6m58s) plus local `mise run check` (`core` 261/261, `client` 171/171, `dev` 3/3, `bench/trials` 2/2, `bench/runner` 3/3), `mise run check:traps` (261/261), `mise run smoke`, `mise run net:hash` (1t == 4t, bit-identical), and `mise run save:resume` (300/300 ticks bit-identical).
+- BR's feel verdict (recorded separately from measured results):
+  - Earlier playable-bout sheet (`society/skills-cadence-bout.answers.jsonl`, 2026-12-25): `blind-difference=subtle-tune-wider` (noticeable, but too subtle), commenting that veteran vs novice should "feel unfair". Tracked for a follow-up tuning pass in `B-QEGKELOFXAKGIQC2`.
+  - Follow-up after inspecting the `observe` fixture (2026-12-26): BR judged the slice and `observe` fixture good enough for now and directed to open PR, merge on green CI, and finalize.
 
 ## Harvest
 <!-- Candidates found along the way. Finalize promotes or drops every unchecked item:
@@ -84,4 +83,6 @@ Awaiting BR's playtest and feel verdict via `society/skills-cadence-bout.ask.jso
      - [ ] backlog: …    → record backlog
      - [ ] process: …    → retrospective (change the process, or drop it)
 -->
-- [ ] backlog: replace O(P^2) linear duplicate person-ID scan in `core/battle/skills.pmr` and `core/save/battle.pmr` with an O(P log P) / hashed check before persistent 5,000-person campaign rolls land (~50 ms save read at 5,040 unique IDs today).
+- [x] backlog: replace O(P^2) linear duplicate person-ID scan in `core/battle/skills.pmr` and `core/save/battle.pmr` with an O(P log P) / hashed check before persistent 5,000-person campaign rolls land -> `B-IFEPCWULJUKSSAG7`.
+- [x] backlog: widen Model C novice-vs-veteran attack-cadence spread in a follow-up tuning pass based on BR's playtest feel verdict -> `B-QEGKELOFXAKGIQC2`.
+- [x] learning: multi-seed battle runners must re-seed both `scenario.seed` and `battle.melee` (`melee::seeded`) -> `L-XUR2PXUJ3FSNWTRE`.
