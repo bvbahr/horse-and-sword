@@ -1,0 +1,149 @@
+// Verifies that a player's avatar is where their own client shows it, over the simulated link with a host's room at its
+// end: while nothing the player says arrives, and once a host that stood still goes on, whether it makes that time up or
+// leaves it out.
+import "../core/battle/melee"
+import "../core/battle/sim"
+import "../core/net/beat"
+import "../core/net/content" as net_content
+import "../core/net/fixture" as net_fixture
+import "../core/net/link"
+import "../core/net/predict"
+import "../core/net/room"
+import "../core/net/snapshot"
+import "../core/net/uplink"
+import "./avatar"
+import "./controls"
+
+let SEAT   = 0
+let RTT_MS = 60
+let CUT_MS = 1000   // when the silence begins: the avatar is at its full speed by then
+
+// What came of a ride through a silence.
+struct Ride {
+    missed: f32,   // the furthest a word of the host's found the avatar from where the client had it, in ticks of its full speed
+    jumped: f32,   // the furthest one moved it at once, in metres
+    ridden: int,   // the ticks from the silence's begin to its end that the host had it ridden for
+    stood:  int,   // and that it had it stand for
+}
+
+// Rides straight on through a silence of `silent_ms`, in which the host stands still if `stops`, and otherwise nothing the
+// client says arrives.
+#alloc fn Ride.through(silent_ms: int, stops: bool) -> Ride {
+    let mut arena     = #alloc mem::Arena.create(256 * mem::MB)
+    let mut allocator = mut arena.allocator()
+    let net = net_fixture::shipped_net(&mut allocator)
+    // the shipped battle with the fewest men: what they do does not matter here, and they cost the most
+    let hosting = net_content::Hosting.load(&mut allocator, "content/net", "content/battle", "strike_apart") orelse panic("the shipped strike_apart hosting is refused")
+    let mut host = room::Room.open(&mut allocator, &hosting.battle, &net, hosting.seats.slice(0, hosting.seats.len()), seated = true)
+    let agent = host.avatar(SEAT)
+    // on a horse, the fastest there is, and where nobody is in its way
+    set host.w.kind[agent] = u8(host.w.units.index_of_where({ unit => unit.mounted }) orelse panic("no mounted unit"))
+    set host.w.x[agent]    = 20.0
+    set host.w.y[agent]    = 20.0
+    let unit               = host.w.units[int(host.w.kind[agent])]
+    let tick_hz            = host.w.tuning.tick_hz
+    let start              = sim::Motion(x = 20.0, y = 20.0, vel_x = 0.0, vel_y = 0.0)
+    let heading            = melee::HorseHeading(heading = int(host.w.heading[agent]), frac = 0)
+    let predictor          = predict::Predictor.make(&mut allocator, unit, net.avatar, melee::HorseTurn.of(&host.w.melee), host.w.dt, host.w.width, host.w.height, start, heading, 64)
+    let mut mine     = avatar::Avatar.make(agent, 0.0, predictor, tick_hz, net.avatar.input_redundancy, net.snapshot.carry_ticks(tick_hz), fallen = false)
+    let mut states   = snapshot::Client.make(&mut allocator, &net, host.w.count, tick_hz)
+    let mut wire     = link::Link.make(&mut allocator, &net_content::Link(rtt_ms = RTT_MS, jitter_ms = 0, loss_percent = 0.0, seed = 1), 0, 2)
+    let mut unread   = Array[link::Datagram].with_cap(&mut allocator, 512)   // what has arrived at the host while it stood
+    let mut arrived  = Array[link::Datagram].with_cap(&mut allocator, 64)
+    let mut taken    = Array[room::Taken].with_cap(&mut allocator, 1)
+    let mut beating  = beat::Beat.open(0.0, 1.0 / f64(tick_hz), f64(net.session.make_up_most_ms) / 1000.0)
+    let mut heard_ms = 0
+    let mut came_of  = Ride(missed = 0.0, jumped = 0.0, ridden = 0, stood = 0)
+    let ends_ms = CUT_MS + silent_ms
+    mut beating.begin(0.0, 0)
+    for now_ms in 1..(ends_ms + 1500) {
+        let silent = (now_ms >= CUT_MS) and (now_ms < ends_ms)
+        mut arrived.clear()
+        mut wire.take_due(now_ms, &mut arrived, &mut allocator)
+        for datagram in arrived {
+            if datagram.receiver == 0 {
+                mut unread.push(&mut allocator, datagram)
+                continue
+            }
+            let arrival  = mut states.receive(&mut allocator, datagram.bytes.slice(0, datagram.bytes.len())) orelse continue
+            set heard_ms = now_ms
+            if let word = arrival.avatar {
+                let miss           = mut mine.hear(word, arrival.input_ack, arrival.tick)
+                set came_of.missed = max(came_of.missed, miss.metres / (unit.max_speed * host.w.dt))
+                set came_of.jumped = max(came_of.jumped, miss.jump_m)
+            }
+        }
+
+        // the client's frame: it has the avatar stand while it hears nothing, as the game's does (client/served.pmr#stalled)
+        let asked = {
+            let mut ahead = controls::STILL
+            set ahead.forward = 1.0
+            if now_ms - heard_ms > net.snapshot.extrapolation_ms then controls::standing(ahead) else ahead
+        }
+        let before = avatar::last_input(&mine)
+        mut mine.steer(asked, 0.0, avatar::AT_EASE, none, f64(now_ms) / 1000.0)
+        if avatar::last_input(&mine) > before and (stops or not silent) {
+            let said    = avatar::said(&mine, &mut allocator)
+            let command = uplink::Command(newest = said.newest, steers = said.steers, orders = Array[uplink::Order].with_len(&mut allocator, 0), acks = mut states.take_acks(&mut allocator), turn_ack = 0, fight = uplink::Fight.quiet(&mut allocator), stance = uplink::CALM)
+            mut wire.send(&mut allocator, now_ms, 1, 0, uplink::encode(&command, &mut allocator))
+        }
+
+        // a turn of the host's loop (core/net/serve.pmr#play)
+        if stops and silent {
+            continue
+        }
+        for datagram in unread {
+            let command = uplink::Command.decode(&mut allocator, datagram.bytes) orelse panic("a command is refused")
+            mut host.admit(SEAT, &command, &mut allocator, &net, &mut taken)
+        }
+        mut unread.clear()
+        let now_s = f64(now_ms) / 1000.0
+        if mut beating.turn(now_s) > 0.0 {
+            mut host.catch_up(&mut allocator, net.avatar)
+        }
+        mut host.make_up(beating.missed)
+        let due_s = beat::due_s(&beating, host.w.tick) orelse panic("the clock has started")
+        if now_s < due_s {
+            continue
+        }
+        let makes_up = mut beating.makes_up(now_s - due_s)
+        let seats    = [SEAT]
+        let _ = mut host.advance_and_tell(none, seats.slice(0, 1), &mut allocator)
+        if makes_up {
+            mut host.excuse_tick()
+        }
+        if silent {
+            let rides = host.w.players[SEAT].drive_y > 0.0   // ahead of a camera that looks along the field's y axis
+            set came_of.ridden += if rides then 1 else 0
+            set came_of.stood  += if rides then 0 else 1
+        }
+        let captured = mut host.capture_and_snapshot(seats.slice(0, 1), &mut allocator)
+        for snapshot in &captured.snapshots {
+            for bytes in snapshot.datagrams {
+                mut wire.send(&mut allocator, now_ms, 0, 1, bytes)
+            }
+        }
+    }
+    return came_of
+}
+
+#alloc fn test_the_avatar_is_where_its_client_shows_it_through_a_silence() {
+    let cases = [
+        struct(silent_ms = 400, stops = true, why = "a host that stood still for less than it makes up"),
+        struct(silent_ms = 1000, stops = true, why = "a host that stood still for longer"),
+        struct(silent_ms = 4000, stops = true, why = "a host that stood still for longer than it keeps inputs for"),
+        struct(silent_ms = 4000, stops = false, why = "a host that heard nothing for longer than the client keeps inputs for"),
+    ]
+    for case in cases {
+        let came_of = #alloc Ride.through(case.silent_ms, case.stops)
+        // a client knows what became of what it said a round trip later at the soonest, 2 ticks, and once a snapshot is due, 2 more
+        assert(came_of.missed <= 4.0 and came_of.jumped == 0.0, "with ${case.why} the avatar was ${came_of.missed} ticks from where its client had it, and jumped ${came_of.jumped} m")
+    }
+}
+
+// Datagrams lost for less than the host goes on by the last input stop nobody, on either side.
+#alloc fn test_a_moment_of_lost_inputs_stops_no_avatar() {
+    let came_of = #alloc Ride.through(200, stops = false)
+    assert(came_of.ridden == 6 and came_of.stood == 0, "in 0.2 s of lost inputs the avatar was ridden for ${came_of.ridden} ticks and stood for ${came_of.stood}")
+    assert(came_of.missed <= 1.01 and came_of.jumped == 0.0, "through them it was ${came_of.missed} ticks from where its client had it")
+}
