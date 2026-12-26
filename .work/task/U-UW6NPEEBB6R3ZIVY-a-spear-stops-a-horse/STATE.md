@@ -43,10 +43,11 @@ Goes with the riders' step of s-weapon-lengths (U-YSXROH2DZUKYP4PQ, step 5), whi
 
 
 ## Next
-A worker builds it on branch a-spear-stops-a-horse; then a review, and the clips on a sheet for the owner.
+Built on branch a-spear-stops-a-horse (9d73cab, pushed); an independent review runs (brief gpc21:/scratch/agent1/horse-and-sword/scratch/drive/brief-spear-stops-horse-review.md); then the clips go on a sheet for the owner.
 
 ## Evidence
 <!-- Proof against success_criteria: test runs, commits, measurements. -->
+- 9d73cab, by its author (raw logs gpc21:/scratch/agent1/horse-and-sword/scratch/spear-stops-horse/): a rider met head on goes from 7.48 m/s to 0 in that tick, from the side, from behind or guarded he does not; nearest rider behind a stopped one 1.63 m, none rode through; battles on five seeds: army_personas 90 to 91 s, co-op 101 to 102 s, tactical_flank 105 to 108 s, winners unchanged, a stop lasts about 1.1 s. A player's horse goes back up to 0.47/0.89/1.44 m at 0/100/200 ms, worked off within 0.38 s, no snap. Missed: the rear comes down 0.137 m a picture (bound 0.122); unproven: the cost of a tick, noise above the 1 % bound.
 
 ## Harvest
 <!-- Candidates found along the way. Finalize promotes or drops every unchecked item:
@@ -55,3 +56,5 @@ A worker builds it on branch a-spear-stops-a-horse; then a review, and the clips
      - [ ] backlog: …    → record backlog
      - [ ] process: …    → retrospective (change the process, or drop it)
 -->
+- [ ] learning: foot spears never stopped a player at full gallop in 640 staged rides, for they thrust too late; that belongs to braced pikes (B-3G3MYWJ3FFC35SHS)
+- [ ] backlog: a standing player's horse that others push snaps round to the way it is pushed, up to 169 degrees in a tick (core/battle/melee.pmr#step)
