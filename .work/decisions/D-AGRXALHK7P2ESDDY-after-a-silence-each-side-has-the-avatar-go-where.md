@@ -23,5 +23,5 @@ Both sides come to the same place from what each already knows. A host that stoo
 A larger teleport distance or a smoothed step would only hide that the two disagree, and a blow struck in that moment would be judged from another place than the player saw. The inputs were in the host's socket all along, and the host's word already names the last one it took, so nothing new has to be sent. The numbers on the inputs are the client's to name, so they may not decide how far an avatar goes at once.
 
 ## Consequences
-- The others see such an avatar set on in one tick, a rider by some metres, past whatever stood in its way.
+- The host sets such an avatar on in one tick, a rider by some metres, past whatever stood in its way. The others see it go there (D-FDPOV2PUHQMFUUE6).
 - A host whose ticks come unevenly late answers the hand a little later than one that never makes anything up.
