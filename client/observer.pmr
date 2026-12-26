@@ -1,0 +1,879 @@
+// Direct in-process 0-player observer feed for M vs N combat inspection. Runs `world::World` and `ai::Commander`
+// with zero seated avatars (`world.players.len() == 0`), interpolates smoothly between ticks, drives a free-flying
+// observer camera, exposes playback hotkeys (pause, speed, replay, next seed, recenter), and collects exact
+// per-actor Model C skill, kit, brain, and combat telemetry.
+import "std/math32"
+import "std/os"
+import "std/vecmath"
+import "vendor/sdl3"
+import "../core/battle/ai"
+import "../core/battle/melee" as battle_melee
+import "../core/battle/outcome"
+import "../core/battle/sim"
+import "../core/battle/world"
+import "../core/game"
+import "../core/net/session"
+import "./battle_view"
+import "./bench"
+import "./blood"
+import "./blow_log"
+import "./bodies"
+import "./camera"
+import "./controls"
+import "./follow"
+import "./pose"
+import "./scenario"
+import "./sides"
+import "./skill_readout"
+import "./stage"
+import "./ui/hud"
+import "./units"
+
+// Playback speeds stepped with `-` and `=`; index 2 is real-time 1.0x.
+let SPEEDS              = [5]f64[0.25, 0.5, 1.0, 2.0, 4.0]
+let DEFAULT_SPEED_IDX   = 2
+let MAX_TICKS_PER_FRAME = 8
+let OBSERVER_ARENA_MB   = 128
+
+// Per-agent sim state snapshotted at tick N-1 (`prev`) and tick N (`curr`) for smooth inter-tick interpolation.
+struct Snap {
+    x:       f32,
+    y:       f32,
+    vel_x:   f32,
+    vel_y:   f32,
+    face_x:  f32,
+    face_y:  f32,
+    heading: u8,
+    alive:   bool,
+}
+
+// Per-agent visual smoothing and combat-pose state.
+struct Motion {
+    heading:     f32,
+    heading_vel: bool,
+    travelled_m: f32,
+    placed:      bool,
+    x:           f32,
+    z:           f32,
+    blow:        int,   // blow kind of newest swing, -1 before first
+    aim:         int,
+    lands:       f64,
+    stopped:     bool,
+    victim:      int,
+    drawn:       f32,
+    floor:       f32,
+    fell_tick:   int,   // -1 while standing
+}
+
+// Auto-framed free-camera placement looking inward at the fighting actors.
+pub struct Framing {
+    pub eye:   vecmath::Vec3,
+    pub yaw:   f32,
+    pub pitch: f32,
+}
+
+// Live per-side headcount and power tally for the observer HUD.
+pub struct ForceTally {
+    pub west_standing: int,
+    pub east_standing: int,
+    pub west_power:    f32,
+    pub east_power:    f32,
+}
+
+// Headless-testable 0-player battle observer state.
+pub struct Sim {
+    pub w:          world::World,
+    pub commander:  ai::Commander,
+    pub bout:       skill_readout::ObserverBout,
+    pub seed:       u64,
+    pub outcome:    ?outcome::Outcome,
+    outcome_rules:  outcome::Rules,
+    side_ids:       [2]Str,
+    side_paint:     [2]int,
+    banners:        Array[int],
+    drawn:          *units::Units,
+    centre_x:       f32,
+    centre_z:       f32,
+    turn_above_mps: f32,
+    raising:        f32,
+    tick_hz:        f64,
+    tick_s:         f64,
+    start_standing: [2]int,
+    unit_power:     Array[f32],
+    prev:           Array[Snap],
+    curr:           Array[Snap],
+    motion:         Array[Motion],
+    pre_started:    Array[bool],
+    pre_ended:      Array[bool],
+    pre_blow:       Array[int],
+    pre_alive:      Array[bool],
+    frame_hits:     Array[blood::Hit],
+    hit_seen:       Array[bool],
+    hit_count:      int,
+    hurt:           Array[f32],
+    pub accum_s:    f64,
+}
+
+// Spawns a fresh 0-player observer simulation for `battle` at `seed`.
+pub fn Sim.make(
+    allocator: *mut mem::Allocator,
+    battle:    *scenario::Battle,
+    drawn:     *units::Units,
+    raising:   f32,
+    seed:      u64,
+) -> Sim {
+    let seeded = {
+        let mut copy = battle.content
+        set copy.scenario.seed = seed
+        set copy.melee         = battle_melee::seeded(copy.melee, seed)
+        copy
+    }
+    let w         = world::World.spawn(mut allocator, &seeded)
+    let commander = ai::Commander.make(mut allocator, &seeded, &w)
+    let tick_hz   = f64(max(w.tuning.tick_hz, 1))
+    let side_ids  = {
+        let mut names = [2]Str["west", "east"]
+        for idx in 0..min(seeded.scenario.side_ids.len(), 2) {
+            set names[idx] = seeded.scenario.side_ids[idx]
+        }
+        names
+    }
+    let side_paint = {
+        let mut paints = [2]int(fill = 0)
+        for idx in 0..min(battle.sides.len(), 2) {
+            set paints[idx] = battle.sides[idx]
+        }
+        paints
+    }
+    let banners = Array[int].from(mut allocator, battle.banners.slice(0, battle.banners.len()))
+    let bout    = {
+        let mut created = skill_readout::ObserverBout.make(
+            mut allocator,
+            seed,
+            tick_hz,
+            w.melee.wind_up_ticks,
+            w.melee.release_ticks,
+            w.unkillable,
+            side_ids,
+            w.count,
+        )
+        for agent in 0..w.count {
+            let form      = w.formation[agent]
+            let side      = int(w.side[agent])
+            let side_name = if side >= 0 and side < 2 then side_ids[side] else "side"
+            let group_id  = if form >= 0 and form < seeded.scenario.groups.len() {
+                seeded.scenario.groups[form].id
+            } else {
+                "group"
+            }
+            let unit     = &w.units[int(w.kind[agent])]
+            let brain_id = world::brain_of(&w, agent).id
+            let resolved = world::resolve_skill(&w, agent)
+            mut created.add_fighter(
+                mut allocator,
+                agent,
+                side,
+                side_name,
+                group_id,
+                unit.id,
+                brain_id,
+                unit.damage,
+                unit.armour,
+                unit.shield,
+                unit.health,
+                resolved,
+            )
+        }
+        created
+    }
+    let unit_power = {
+        let mut powers = Array[f32].with_cap(mut allocator, w.units.len())
+        for unit in w.units {
+            let cooldown_s = f32(max(unit.cooldown_ticks, 1)) / f32(tick_hz)
+            let dps        = unit.damage / cooldown_s
+            mut powers.push(mut allocator, sqrt(max(unit.health * dps, 0.0)))
+        }
+        powers
+    }
+    let mut prev        = Array[Snap].with_cap(mut allocator, w.count)
+    let mut curr        = Array[Snap].with_cap(mut allocator, w.count)
+    let mut motion      = Array[Motion].with_cap(mut allocator, w.count)
+    let mut pre_started = Array[bool].with_len(mut allocator, w.count)
+    let mut pre_ended   = Array[bool].with_len(mut allocator, w.count)
+    let mut pre_blow    = Array[int].with_len(mut allocator, w.count)
+    let mut pre_alive   = Array[bool].with_len(mut allocator, w.count)
+    let mut hit_seen    = Array[bool].with_len(mut allocator, w.count)
+    let mut hurt        = Array[f32].with_len(mut allocator, w.count)
+    for agent in 0..w.count {
+        let snap = snap_of(&w, agent)
+        mut prev.push(mut allocator, snap)
+        mut curr.push(mut allocator, snap)
+        let unit = &w.units[int(w.kind[agent])]
+        let hdg  = if unit.mounted then looking(int(w.heading[agent])) else facing(w.face_x[agent], w.face_y[agent])
+        mut motion.push(mut allocator, Motion(
+            heading     = hdg,
+            heading_vel = false,
+            travelled_m = 0.0,
+            placed      = false,
+            x           = w.x[agent] - (w.width * 0.5),
+            z           = w.y[agent] - (w.height * 0.5),
+            blow        = -1,
+            aim         = -1,
+            lands       = 0.0,
+            stopped     = false,
+            victim      = -1,
+            drawn       = 0.0,
+            floor       = 0.0,
+            fell_tick   = -1,
+        ))
+        set pre_started[agent] = false
+        set pre_ended[agent]   = false
+        set pre_blow[agent]    = -1
+        set pre_alive[agent]   = snap.alive
+        set hit_seen[agent]    = false
+        set hurt[agent]        = 0.0
+    }
+    return Sim(
+        w              = w,
+        commander      = commander,
+        bout           = bout,
+        seed           = seed,
+        outcome        = none,
+        outcome_rules  = seeded.outcome,
+        side_ids       = side_ids,
+        side_paint     = side_paint,
+        banners        = banners,
+        drawn          = drawn,
+        centre_x       = w.width * 0.5,
+        centre_z       = w.height * 0.5,
+        turn_above_mps = drawn.turn_above_mps,
+        raising        = raising,
+        tick_hz        = tick_hz,
+        tick_s         = 1.0 / tick_hz,
+        start_standing = session::standing(&w),
+        unit_power     = unit_power,
+        prev           = prev,
+        curr           = curr,
+        motion         = motion,
+        pre_started    = pre_started,
+        pre_ended      = pre_ended,
+        pre_blow       = pre_blow,
+        pre_alive      = pre_alive,
+        frame_hits     = Array[blood::Hit].with_len(mut allocator, max(w.count, 1)),
+        hit_seen       = hit_seen,
+        hit_count      = 0,
+        hurt           = hurt,
+        accum_s        = 0.0,
+    )
+}
+
+fn snap_of(w: *world::World, agent: int) -> Snap {
+    return Snap(
+        x       = w.x[agent],
+        y       = w.y[agent],
+        vel_x   = w.vel_x[agent],
+        vel_y   = w.vel_y[agent],
+        face_x  = w.face_x[agent],
+        face_y  = w.face_y[agent],
+        heading = w.heading[agent],
+        alive   = w.health[agent] > 0.0,
+    )
+}
+
+// Clears per-frame blood hit tracking before stepping zero or more ticks for the next rendered frame.
+pub fn begin_frame(state: *mut Sim) {
+    set state.hit_count = 0
+    for mut seen in &mut state.hit_seen {
+        set *seen = false
+    }
+}
+
+// Advances the 0-player simulation by one deterministic tick and updates per-actor telemetry and blood hits.
+pub fn step_tick(state: *mut Sim, allocator: *mut mem::Allocator) {
+    session::command(&mut state.commander, &mut state.w)
+    for agent in 0..state.w.count {
+        set state.prev[agent] = state.curr[agent]
+    }
+    sim::relieve(&mut state.w)
+    sim::march(&mut state.w)
+    sim::build_grid(&mut state.w)
+    sim::steer(&mut state.w, 0, state.w.count)
+    let tick_start = state.w.tick
+    for agent in 0..state.w.count {
+        set state.pre_started[agent] = state.w.swing_started[agent]
+        set state.pre_ended[agent]   = state.w.swing_ended[agent]
+        set state.pre_blow[agent]    = state.w.blow[agent]
+        set state.pre_alive[agent]   = state.w.health[agent] > 0.0
+        if state.w.swing_started[agent] {
+            mut state.bout.record_observer_swing(mut allocator, agent, tick_start)
+            let mut motion = &mut state.motion[agent]
+            set motion.floor = if state.w.swing_from_cock[agent] then motion.drawn else 0.0
+            set motion.drawn = 0.0
+        }
+    }
+    sim::resolve(&mut state.w)
+    let tick_now         = state.w.tick
+    set state.bout.ticks = tick_now
+    for agent in 0..state.w.count {
+        set state.curr[agent] = snap_of(&state.w, agent)
+        mut state.bout.set_observer_hp(agent, state.w.health[agent])
+        if state.pre_alive[agent] and state.w.health[agent] <= 0.0 {
+            mut state.bout.record_observer_fall(agent, tick_now)
+            set state.motion[agent].fell_tick = tick_now
+        }
+        if state.pre_ended[agent] {
+            let victim  = state.pre_blow[agent]
+            let stopped = victim >= 0 and state.w.stopped[agent]
+            mut state.bout.record_observer_blow(agent, victim, stopped)
+            set state.motion[agent].stopped = stopped
+            set state.motion[agent].victim  = victim
+            if victim >= 0 and not stopped {
+                let atk_unit = &state.w.units[int(state.w.kind[agent])]
+                let vic_unit = &state.w.units[int(state.w.kind[victim])]
+                let dmg      = battle_melee::taken(&state.w.melee, atk_unit.damage, vic_unit.armour)
+                let took     = clamp(dmg / max(vic_unit.health, 1.0), 0.0, 1.0)
+                let kills    = state.pre_alive[victim] and state.w.health[victim] <= 0.0
+                let from     = facing(state.w.x[agent] - state.w.x[victim], state.w.y[agent] - state.w.y[victim])
+                if not state.hit_seen[victim] {
+                    set state.hit_seen[victim]            = true
+                    set state.frame_hits[state.hit_count] = blood::Hit(
+                        x     = state.w.x[victim] - state.centre_x,
+                        z     = state.w.y[victim] - state.centre_z,
+                        from  = from,
+                        took  = took,
+                        kills = kills,
+                    )
+                    set state.hit_count += 1
+                } else if kills {
+                    for idx in 0..state.hit_count {
+                        let hit_x = state.frame_hits[idx].x
+                        let hit_z = state.frame_hits[idx].z
+                        if abs(hit_x - (state.w.x[victim] - state.centre_x)) < 0.01 and abs(hit_z - (state.w.y[victim] - state.centre_z)) < 0.01 {
+                            set state.frame_hits[idx].kills = true
+                            break
+                        }
+                    }
+                }
+            }
+        }
+        let mut motion = &mut state.motion[agent]
+        if state.w.health[agent] <= 0.0 {
+            set motion.drawn = 0.0
+            set motion.floor = 0.0
+        } else if state.w.wind[agent] > 0 {
+            let weapon         = state.w.units[int(state.w.kind[agent])].weapon
+            let aim            = state.w.swing[agent]
+            let blow           = if aim >= 0 then state.w.melee.weapons[weapon].offers[aim] else -1
+            set motion.blow    = blow
+            set motion.aim     = aim
+            set motion.lands   = f64(tick_now + state.w.wind[agent])
+            set motion.stopped = state.w.stopped[agent]
+            set motion.victim  = state.w.victim[agent]
+        } else if state.w.cocked[agent] > 0 {
+            set motion.drawn = min(f32(state.w.cocked[agent]) / f32(max(state.w.melee.wind_up_ticks, 1)), state.raising)
+        } else {
+            set motion.drawn = 0.0
+            set motion.floor = 0.0
+        }
+    }
+    if state.outcome == none and not state.w.unkillable {
+        if let decided = outcome::judge(&state.outcome_rules, session::standing(&state.w), state.start_standing, tick_now, state.w.tuning.tick_hz) {
+            set state.w.outcome = some(decided)
+            set state.outcome   = some(decided)
+            mut state.bout.set_observer_outcome(decided.winner, decided.tick)
+        }
+    }
+}
+
+// Writes interpolated `AgentView`s for all agents at the current accumulator fraction and updates `hurt`.
+pub fn sample_views(sim: *mut Sim, frame_s: f32, mut out: []mut battle_view::AgentView) -> int {
+    let alpha     = clamp(f32(sim.accum_s / sim.tick_s), 0.0, 1.0)
+    let seen_tick = if sim.w.tick == 0 then 0.0 else f64(sim.w.tick - 1) + f64(alpha)
+    let wind_up   = f64(max(sim.w.melee.wind_up_ticks, 1))
+    for agent in 0..sim.w.count {
+        let prev_snap = sim.prev[agent]
+        let curr_snap = sim.curr[agent]
+        let alive     = curr_snap.alive
+        let x         = (prev_snap.x + ((curr_snap.x - prev_snap.x) * alpha)) - sim.centre_x
+        let z         = (prev_snap.y + ((curr_snap.y - prev_snap.y) * alpha)) - sim.centre_z
+        let vel_x     = prev_snap.vel_x + ((curr_snap.vel_x - prev_snap.vel_x) * alpha)
+        let vel_z     = prev_snap.vel_y + ((curr_snap.vel_y - prev_snap.vel_y) * alpha)
+        let speed     = sqrt((vel_x * vel_x) + (vel_z * vel_z))
+        let unit      = &sim.w.units[int(sim.w.kind[agent])]
+        let motion    = {
+            let mut slot = &mut sim.motion[agent]
+            if slot.placed {
+                let dx = x - slot.x
+                let dz = z - slot.z
+                set slot.travelled_m += sqrt((dx * dx) + (dz * dz))
+            }
+            set slot.placed = true
+            set slot.x      = x
+            set slot.z      = z
+            if alive {
+                let lock_combat = not unit.mounted and (sim.w.cocked[agent] > 0 or sim.w.wind[agent] > 0 or sim.w.guard[agent] >= 0)
+                let use_vel     = if lock_combat {
+                    false
+                } else {
+                    heading_use_vel(slot.heading_vel, speed, sim.turn_above_mps)
+                }
+                set slot.heading_vel = use_vel
+                let target_hdg       = if use_vel {
+                    facing(vel_x, vel_z)
+                } else if unit.mounted {
+                    lerp_angle(looking(int(prev_snap.heading)), looking(int(curr_snap.heading)), alpha)
+                } else {
+                    lerp_angle(facing(prev_snap.face_x, prev_snap.face_y), facing(curr_snap.face_x, curr_snap.face_y), alpha)
+                }
+                set slot.heading = if frame_s > 0.0 {
+                    smooth_heading(slot.heading, target_hdg, f64(frame_s))
+                } else {
+                    target_hdg
+                }
+            }
+            *slot
+        }
+        let form  = sim.w.formation[agent]
+        let troop = sim.w.formations[form].troop
+        let dress = &sim.drawn.dress[troop]
+        let entry = int(sim.w.kind[agent])
+        let bears = sim.w.troops[troop].bearer == some(entry)
+        let kind  = if bears {
+            dress.bearer orelse dress.standing[0]
+        } else {
+            let set_idx = clamp(entry - sim.w.troops[troop].first, 0, dress.standing.len() - 1)
+            dress.standing[set_idx]
+        }
+        let paint_side = sim.side_paint[clamp(int(sim.w.side[agent]), 0, 1)]
+        let fight      = if not alive {
+            battle_view::AT_REST
+        } else if sim.w.cocked[agent] > 0 {
+            let weapon = unit.weapon
+            let aim    = sim.w.swing[agent]
+            let blow   = if aim >= 0 then sim.w.melee.weapons[weapon].offers[aim] else -1
+            let ticks  = max(f64(sim.w.cocked[agent]) - 1.0 + f64(alpha), 0.0)
+            battle_view::Fight(
+                blow     = blow,
+                wound    = min(f32(ticks / wind_up), sim.raising),
+                struck_s = 0.0,
+                guard    = sim.w.guard[agent],
+                stop     = none,
+            )
+        } else if motion.blow >= 0 {
+            let stop = if motion.stopped {
+                let holder = if motion.victim >= 0 and motion.victim < sim.w.count then motion.victim else -1
+                some(battle_view::Stop(holder = holder, at = 1.0, held_s = none))
+            } else {
+                none
+            }
+            let left = motion.lands - seen_tick
+            if left > 0.0 {
+                battle_view::Fight(
+                    blow     = motion.blow,
+                    wound    = max(f32(max(1.0 - (left / wind_up), 0.0)), motion.floor),
+                    struck_s = 0.0,
+                    guard    = sim.w.guard[agent],
+                    stop     = stop,
+                )
+            } else {
+                battle_view::Fight(
+                    blow     = motion.blow,
+                    wound    = 1.0,
+                    struck_s = f32((-left) / sim.tick_hz),
+                    guard    = sim.w.guard[agent],
+                    stop     = stop,
+                )
+            }
+        } else {
+            battle_view::Fight(blow = -1, wound = 0.0, struck_s = 0.0, guard = sim.w.guard[agent], stop = none)
+        }
+        let fell = if alive {
+            none
+        } else {
+            let since_s = if motion.fell_tick >= 0 {
+                f32(max(seen_tick - f64(motion.fell_tick), 0.0) / sim.tick_hz)
+            } else {
+                0.0
+            }
+            let from = if sim.w.kill_from[agent] >= 0 then looking(sim.w.kill_from[agent]) else motion.heading
+            some(battle_view::Fell(blow = sim.w.kill_blow[agent], from = from, since_s = since_s))
+        }
+        let hp_share        = if alive then clamp(sim.w.health[agent] / max(unit.health, 1.0), 0.0, 1.0) else 0.0
+        set sim.hurt[agent] = 1.0 - hp_share
+        set out[agent]      = battle_view::AgentView(
+            agent       = agent,
+            x           = x,
+            z           = z,
+            heading     = motion.heading,
+            travelled_m = motion.travelled_m,
+            speed_mps   = if alive then speed else 0.0,
+            kind        = kind,
+            side        = paint_side,
+            paint       = paint_side,
+            banner      = sim.banners[form],
+            sign        = battle_view::Sign.None,
+            fight       = fight,
+            fell        = fell,
+        )
+    }
+    return sim.w.count
+}
+
+pub fn hits(sim: *Sim) -> []blood::Hit { return sim.frame_hits.slice(0, sim.hit_count) }
+pub fn hurt(sim: *Sim) -> []f32        { return sim.hurt.slice(0, sim.w.count) }
+
+// Maximum posed blocks needed by all agents in this observer battle (bounding every set and bearer).
+pub fn blocks_most(sim: *Sim, rig: *pose::Rig) -> int {
+    let mut total        = 0
+    let mut bearer_extra = 0
+    for agent in 0..sim.w.count {
+        let form  = sim.w.formation[agent]
+        let dress = &sim.drawn.dress[sim.w.formations[form].troop]
+        let mut base = 0
+        for standing_kind in dress.standing {
+            set base = max(base, rig.corpse_blocks_of(standing_kind))
+        }
+        if let bear_kind = dress.bearer {
+            set base         = max(base, rig.corpse_blocks_of(bear_kind))
+            set bearer_extra = max(bearer_extra, max(0, rig.blocks_of(bear_kind) - base))
+        }
+        set total += base
+    }
+    let bearers = min(2 * sim.w.formations.len(), sim.w.count)
+    return total + (bearers * bearer_extra)
+}
+
+// Live West vs East standing count and unit-derived power for the HUD balance bar.
+pub fn forces(sim: *Sim) -> ForceTally {
+    let blow_sum = {
+        let mut sums   = [2]f32(fill = 0.0)
+        let mut counts = [2]int(fill = 0)
+        for agent in 0..sim.w.count {
+            if sim.w.health[agent] > 0.0 {
+                let side = clamp(int(sim.w.side[agent]), 0, 1)
+                set sums[side]   += sim.w.units[int(sim.w.kind[agent])].damage
+                set counts[side] += 1
+            }
+        }
+        for side in 0..2 {
+            set sums[side] /= f32(max(counts[side], 1))
+        }
+        sums
+    }
+    let mut west_standing   = 0
+    let mut east_standing   = 0
+    let mut west_power: f32 = 0.0
+    let mut east_power: f32 = 0.0
+    for agent in 0..sim.w.count {
+        if sim.w.health[agent] <= 0.0 then continue
+        let side  = clamp(int(sim.w.side[agent]), 0, 1)
+        let entry = int(sim.w.kind[agent])
+        let unit  = &sim.w.units[entry]
+        let share = clamp(sim.w.health[agent] / max(unit.health, 1.0), 0.0, 1.0)
+        let blow  = blow_sum[1 - side]
+        let worth = if blow > 0.0 {
+            sqrt(blow / battle_melee::taken(&sim.w.melee, blow, unit.armour))
+        } else {
+            1.0
+        }
+        let power = sim.unit_power[entry] * worth * share
+        if side == 0 {
+            set west_standing += 1
+            set west_power    += power
+        } else {
+            set east_standing += 1
+            set east_power    += power
+        }
+    }
+    return ForceTally(
+        west_standing = west_standing,
+        east_standing = east_standing,
+        west_power    = west_power,
+        east_power    = east_power,
+    )
+}
+
+// Computes an inward-looking free-camera framing centered on standing agents (or all agents if none stand),
+// placing West to the left and East to the right.
+pub fn camera_frame(sim: *Sim) -> Framing {
+    let mut sum_x: f32 = 0.0
+    let mut sum_z: f32 = 0.0
+    let mut count      = 0
+    for agent in 0..sim.w.count {
+        if sim.w.health[agent] > 0.0 {
+            set sum_x += sim.w.x[agent] - sim.centre_x
+            set sum_z += sim.w.y[agent] - sim.centre_z
+            set count += 1
+        }
+    }
+    let only_alive = count > 0
+    if not only_alive {
+        for agent in 0..sim.w.count {
+            set sum_x += sim.w.x[agent] - sim.centre_x
+            set sum_z += sim.w.y[agent] - sim.centre_z
+            set count += 1
+        }
+    }
+    let center_x = if count > 0 then sum_x / f32(count) else 0.0
+    let center_z = if count > 0 then sum_z / f32(count) else 0.0
+    let mut max_r: f32 = 0.0
+    for agent in 0..sim.w.count {
+        if only_alive and sim.w.health[agent] <= 0.0 then continue
+        let dx    = (sim.w.x[agent] - sim.centre_x) - center_x
+        let dz    = (sim.w.y[agent] - sim.centre_z) - center_z
+        set max_r = max(max_r, sqrt((dx * dx) + (dz * dz)))
+    }
+    let dist  = clamp((max_r * 1.35) + 4.5, 8.5, 42.0)
+    let eye_y = clamp(dist * 0.42, 3.2, 18.0)
+    let pitch = -atan2(eye_y - 1.1, dist)
+    return Framing(
+        eye   = vecmath::Vec3(center_x, eye_y, center_z + dist),
+        yaw   = math32::PI,
+        pitch = pitch,
+    )
+}
+
+// Runs the live 0-player observer window and returns its frame tally.
+#alloc pub fn show(
+    on_stage:      *mut stage::Stage,
+    battle:        *scenario::Battle,
+    cam:           *camera::Camera,
+    chase:         *mut ?follow::Chase,
+    drawn:         *units::Units,
+    shapes:        *bodies::Bodies,
+    painted:       []sides::Side,
+    scenario_name: Str,
+    print_readout: bool,
+    readout_file:  Str,
+    played:        bool,
+    ask:           #block(moment: stage::Moment) -> controls::Controls,
+) -> bench::Tally | stage::ShowError | os::IoError {
+    let mut run_arena   = #alloc mem::Arena.create(OBSERVER_ARENA_MB * mem::MB, name = "observer sim")
+    let mut title_arena = #alloc mem::Arena.create(1 * mem::MB, name = "observer title")
+    let raising = 1.0 - on_stage.rig.fights.strike_share
+    let mut seed: u64 = battle.content.scenario.seed
+    let mut run_alloc = mut run_arena.allocator()
+    let mut state     = Sim.make(&mut run_alloc, battle, drawn, raising, seed)
+    let agent_count = state.w.count
+    let block_cap   = state.blocks_most(on_stage.rig)
+    let field       = follow::Field(half_x = state.centre_x, half_z = state.centre_z)
+    if cam.follows() {
+        let initial = state.camera_frame()
+        set *chase  = cam.chase_free(initial.eye, initial.yaw, initial.pitch)
+    }
+    let west_field = side_banner_field(painted, shapes, state.side_paint[0])
+    let east_field = side_banner_field(painted, shapes, state.side_paint[1])
+    let empty_log  = blow_log::Log.make(mut on_stage.keep)
+
+    let key_pause  = scancode(mut on_stage.keep, "P")
+    let key_slower = scancode(mut on_stage.keep, "-")
+    let key_faster = scancode(mut on_stage.keep, "=")
+    let key_replay = scancode(mut on_stage.keep, "R")
+    let key_next   = scancode(mut on_stage.keep, "N")
+    let key_center = scancode(mut on_stage.keep, "T")
+
+    let mut paused     = false
+    let mut speed_idx  = DEFAULT_SPEED_IDX
+    let mut announced  = false
+    let mut last_west  = -1
+    let mut last_east  = -1
+    let mut title_need = true
+    let mut session_ro = String.with_cap(mut on_stage.keep, 2048)
+
+    if played {
+        eprintln("observer: scenario=${scenario_name} seed=${seed} (${state.start_standing[0]} vs ${state.start_standing[1]}, 0 players) — WASD/Space/C fly, Mouse look, Alt cursor, P pause, -/= speed, R replay, N next seed, T recenter")
+    }
+
+    let pace  = if played then stage::Pace.Real else stage::Pace.Fixed
+    let tally = #alloc stage::show(mut on_stage, pace, agent_count, block_cap, 0, agent_count * on_stage.rig.most_emitters, { mut moment, mut out, _ =>
+        let wanted = {
+            let mut raw = ask(moment)
+            // Observer mode has no avatar to return to: keep the follow camera permanently free-flying.
+            set raw.free_camera = false
+            raw
+        }
+        let wipe_blood = if played and not moment.screen_open {
+            if key_pause > 0 and sdl3::pressed(moment.window, key_pause) {
+                set paused     = not paused
+                set title_need = true
+            }
+            if key_slower > 0 and sdl3::pressed(moment.window, key_slower) {
+                let next_idx = max(speed_idx - 1, 0)
+                if next_idx != speed_idx {
+                    set speed_idx  = next_idx
+                    set title_need = true
+                }
+            }
+            if key_faster > 0 and sdl3::pressed(moment.window, key_faster) {
+                let next_idx = min(speed_idx + 1, SPEEDS.len() - 1)
+                if next_idx != speed_idx {
+                    set speed_idx  = next_idx
+                    set title_need = true
+                }
+            }
+            let do_replay = key_replay > 0 and sdl3::pressed(moment.window, key_replay)
+            let do_next   = key_next > 0 and sdl3::pressed(moment.window, key_next)
+            let reset_now = do_replay or do_next
+            if reset_now {
+                if state.w.tick > 0 and (print_readout or readout_file != "") {
+                    let mut tmp = mut title_arena.allocator()
+                    let text = skill_readout::format_observer(&state.bout, &mut tmp, scenario_name)
+                    if print_readout {
+                        eprintln(text)
+                    }
+                    if readout_file != "" {
+                        mut session_ro.push_str(mut on_stage.keep, text)
+                    }
+                    mut title_arena.free_all()
+                }
+                if do_next {
+                    set seed += 1
+                }
+                mut run_arena.free_all()
+                let mut fresh_alloc = mut run_arena.allocator()
+                set state      = Sim.make(&mut fresh_alloc, battle, drawn, raising, seed)
+                set announced  = false
+                set title_need = true
+                eprintln("observer: ${if do_next then "next seed" else "replay"} seed=${seed}")
+            }
+            if key_center > 0 and sdl3::pressed(moment.window, key_center) and cam.follows() {
+                let framing = state.camera_frame()
+                cam.recenter_free(mut chase, framing.eye, framing.yaw, framing.pitch)
+            }
+            reset_now
+        } else {
+            false
+        }
+        let _ = cam.steer(mut chase, field, wanted, moment.at_s, moment.frame_s)
+
+        mut state.begin_frame()
+        if not paused {
+            let dt_s = min(f64(max(moment.frame_s, 0.0)), 0.1)
+            set state.accum_s += dt_s * SPEEDS[speed_idx]
+            let mut stepped    = 0
+            let mut step_alloc = mut run_arena.allocator()
+            while state.accum_s >= state.tick_s and stepped < MAX_TICKS_PER_FRAME {
+                mut state.step_tick(&mut step_alloc)
+                set state.accum_s -= state.tick_s
+                set stepped += 1
+            }
+            if stepped == MAX_TICKS_PER_FRAME and state.accum_s > state.tick_s {
+                set state.accum_s = state.tick_s
+            }
+        }
+        if let decided = state.outcome and not announced {
+            set announced  = true
+            set title_need = true
+            let sec        = f64(decided.tick) / state.tick_hz
+            let alive_side = session::standing(&state.w)
+            let verdict    = outcome_label(decided.winner, state.side_ids)
+            eprintln("observer: seed=${seed} decided at ${Fixed.from(sec, 2)}s — ${verdict} (${state.side_ids[0]} ${alive_side[0]} vs ${state.side_ids[1]} ${alive_side[1]})")
+        }
+        let count     = mut state.sample_views(moment.frame_s, mut out)
+        let view      = cam.view(mut chase, moment.at_s, none, on_stage.rig, moment.frame_s)
+        let tally_now = state.forces()
+        if played and (title_need or tally_now.west_standing != last_west or tally_now.east_standing != last_east) {
+            set last_west  = tally_now.west_standing
+            set last_east  = tally_now.east_standing
+            set title_need = false
+            let mut title_alloc = mut title_arena.allocator()
+            let state_tag = if paused {
+                "PAUSED"
+            } else {
+                fmt(&mut title_alloc, "${Fixed.from(SPEEDS[speed_idx], 2)}x").as_str()
+            }
+            let suffix = if let decided = state.outcome {
+                let sec = f64(decided.tick) / state.tick_hz
+                fmt(&mut title_alloc, " | ${outcome_label(decided.winner, state.side_ids)} (${Fixed.from(sec, 1)}s)").as_str()
+            } else {
+                ""
+            }
+            let title = fmt(&mut title_alloc, "${game::TITLE} [Observer ${state_tag}] seed=${seed} | ${state.side_ids[0]} ${tally_now.west_standing} vs ${state.side_ids[1]} ${tally_now.east_standing}${suffix} | P -/= R N T")
+            #alloc sdl3::set_title(moment.window, &mut title_alloc, title.as_str())
+            mut title_arena.free_all()
+        }
+        let hud_sample = hud::ForceSample(
+            own_standing   = tally_now.west_standing,
+            enemy_standing = tally_now.east_standing,
+            own_power      = tally_now.west_power,
+            enemy_power    = tally_now.east_power,
+            own_field      = west_field,
+            enemy_field    = east_field,
+        )
+        some(stage::Fed(
+            agents     = count,
+            marks      = 0,
+            view       = view,
+            inside     = none,
+            sights     = false,
+            picked     = none,
+            card       = false,
+            cycle_hud  = wanted.hud,
+            options    = wanted.options,
+            prompt     = none,
+            hits       = state.hits(),
+            hurt       = state.hurt(),
+            wipe_blood = wipe_blood,
+            battle     = some(hud::Battle(forces = hud_sample, blows = &empty_log)),
+        ))
+    }) orelse return
+
+    if print_readout or readout_file != "" {
+        let mut final_alloc = mut title_arena.allocator()
+        let final_text = skill_readout::format_observer(&state.bout, &mut final_alloc, scenario_name)
+        if print_readout {
+            eprintln(final_text)
+        }
+        if readout_file != "" {
+            mut session_ro.push_str(mut on_stage.keep, final_text)
+            os::write_file(readout_file, session_ro.as_bytes()) orelse return
+        }
+        mut title_arena.free_all()
+    }
+    return tally
+}
+
+fn outcome_label(winner: int, side_ids: [2]Str) -> Str {
+    return if winner == {
+        outcome::DRAW => "draw"
+        0             => if side_ids[0] == "west" then "west won" else "side 0 won"
+        1             => if side_ids[1] == "east" then "east won" else "side 1 won"
+        else          => "decided"
+    }
+}
+
+fn scancode(allocator: *mut mem::Allocator, name: Str) -> int {
+    let code = int(#unsafe sdl3::get_scancode_from_name(name.to_cstr(mut allocator).ptr()))
+    return if code > 0 and code < 512 then code else 0
+}
+
+fn side_banner_field(painted: []sides::Side, shapes: *bodies::Bodies, paint_idx: int) -> vecmath::Vec3 {
+    if (paint_idx < 0) or (paint_idx >= painted.len()) {
+        return vecmath::Vec3(0.45, 0.45, 0.45)
+    }
+    let side = &painted[paint_idx]
+    return sides::colour_of(side, shapes, "banner_field") orelse (sides::colour_of(side, shapes, "tabard") orelse vecmath::Vec3(0.45, 0.45, 0.45))
+}
+
+fn looking(code: int) -> f32 {
+    return facing(battle_melee::face_x(code), battle_melee::face_y(code))
+}
+
+fn facing(x: f32, y: f32) -> f32 {
+    return atan2(x, y)
+}
+
+fn lerp_angle(from: f32, to: f32, part: f32) -> f32 {
+    return math32::wrap_angle(from + math32::wrap_angle(to - from) * clamp(part, 0.0, 1.0))
+}
+
+fn heading_use_vel(was_vel: bool, speed: f32, turn_above_mps: f32) -> bool {
+    let enter = turn_above_mps * 1.25
+    let exit  = turn_above_mps * 0.75
+    return if was_vel then speed > exit else speed > enter
+}
+
+fn smooth_heading(current: f32, target: f32, frame_s: f64) -> f32 {
+    let alpha = clamp(f32(max(frame_s, 0.0)) * 14.0, 0.0, 1.0)
+    return math32::wrap_angle(current + math32::wrap_angle(target - current) * alpha)
+}
