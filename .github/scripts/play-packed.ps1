@@ -24,6 +24,11 @@ Expand-Archive $zip.FullName -DestinationPath $unpacked
 $folder = Join-Path $unpacked "horse-and-sword"
 Write-Host "$($zip.Name): $($zip.Length) bytes, and in it"
 Get-ChildItem $folder -Recurse -File | ForEach-Object { "{0,9}  {1}" -f $_.Length, $_.FullName.Substring($folder.Length + 1) }
+# the runner's checkout is as committed, so the player text has to name that commit and nothing more
+$source = Select-String -Path (Join-Path $folder "README.txt") -Pattern "source of these programs is commit (.*) of" -CaseSensitive
+if (-not $source -or $source.Matches[0].Groups[1].Value -match "local changes") {
+    throw "the player text names no clean commit: $($source.Line)`n$(git status --porcelain | Out-String)"
+}
 Copy-Item (Join-Path $Mesa "*.dll") $folder
 
 $env:PATH = "$env:SystemRoot\System32;$env:SystemRoot;$env:SystemRoot\System32\WindowsPowerShell\v1.0"
