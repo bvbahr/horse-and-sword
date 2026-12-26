@@ -8,6 +8,8 @@ success_criteria:
   - What a blow that follows the drawn weapon costs a tick at 5,000 men in the crush is measured on deb19, on 1 and 4 threads, and whether hash and save hold
   - A table says what each way of striking first touches, from in front, from either side and from behind, against a shield raised and at rest
   - The owner has the answer on a dert sheet, reviewed by another, and has decided whether contact hits are built
+awaiting: owner
+awaiting_since: 2026-12-26
 ---
 
 # task/contact-hits-trial
@@ -43,10 +45,16 @@ Start with a spike: move the pose timeline into core, test swept segment against
 
 
 ## Next
-The author mends what the review found (sides swapped in the tables, the recommended rule's cost, a shield the blade is already past). Then the reviewer looks at the final sheet, drive-calls/2026-12-26b-contact/contact.ask.json, and it goes to the owner.
+Hold: the owner's answers on drive-calls/2026-12-26b-contact, whether blows hit what they touch
+
+On a yes: the steps of DESIGN.md beside this become slices, the shapes in the rules first, since weapon lengths' reach check needs them too, and the host on two threads. Then this closes, its branch goes and D: poses are rules is recorded. On a no: a decision says why.
 
 ## Evidence
 <!-- Proof against success_criteria: test runs, commits, measurements. -->
+- The author's trial, contact-hits-trial add97d2 (pushed, 2026-12-26), four seeds each, files and design in gpc21:/scratch/agent1/horse-and-sword/scratch/contact-hits/ (DESIGN.md). The rule recommended: what the weapon is in or past as the strike begins counts for nothing until it has left it; a shield, raised or at rest, stops a blade that comes to it; a weapon only while a guard is held with it; comrades are passed through. Crush of 5,000 on deb19, p99 of a tick when it decides: 8.93, 4.87 and 3.05 ms on 1, 2 and 4 threads (without this code 5.04 on 1 and 1.74 on 4; limit 8), so the game's host has to use two. Hash alike on 1 and 4 threads, a saved battle resumes alike.
+- What a blow first touches from every side, shield raised and at rest: tables-consistent.txt there. The sword's forehand at a shield at rest, four kinds of troops, body and shield of 100: in front 28 and 42, shield side 54 and 5, weapon side 39 and 24, behind 57 and 6. About half of all blows end otherwise than today. Battles 77 s with 28 % stopped, in co-op 110 s with 31 % (today 68 and 102 s, 16 %). If a body it stands in is hit: 58 and 78 s, 12 and 11 %; if a shield it is past stops: 98 and 156 s, 47 and 60 %. One bound written beforehand is missed: 25.8 % of blows touch nothing with four kinds of troops, today 24.0 % land on no one.
+- Two independent reviews (2026-12-26): the first found shield side and weapon side swapped in the tables, mended; the second that bodies the weapon stands in, not the shields, made battles short, which led to the rule above.
+- If every weapon stops a blow, not only one that guards, with the rule else as recommended: 107 s and 51 % stopped, in co-op 137 s and 50 % (pace6.txt, 2026-12-26; a control run gave the earlier battles again line for line). An earlier build had said 77 s and 34 %. A third look by the reviewer found the rule built as described and agrees with each first option of the sheet.
 
 ## Harvest
 <!-- Candidates found along the way. Finalize promotes or drops every unchecked item:
