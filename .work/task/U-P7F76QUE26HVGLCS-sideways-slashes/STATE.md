@@ -11,8 +11,6 @@ success_criteria:
   - A stopped slash is seen stopping at the shield or the weapon that guards at least as often as on main, and what is blocked does not change
   - The slash is drawn the same whoever strikes and whoever is struck; a rider's side guards hang low enough to stop a level one from the ground, and a two-handed shaft stops it by how it is held, without a turn of the body (the owner, drive-calls/2026-12-25l-riders-slash, 2026-12-25)
   - The owner has seen both slashes, the riders' side guards and the shafts' as clips, at true speed and slowed, and accepted them
-awaiting: owner
-awaiting_since: 2026-12-26
 ---
 
 # task/sideways-slashes
@@ -30,9 +28,7 @@ Out: which blow is stopped by which guard, timing and reach, which are rules; ch
 - The unit stands on guard-elbows, which holds the parry.
 
 ## Next
-Hold: the owner's eye on the level slashes and their guards, drive-calls/2026-12-26c-slashes
-
-Everything but the owner's eye is done: they answer the sheet drive-calls/2026-12-26c-slashes (the shaft's left guard: 2263f46's or, on their word, that commit taken back). Then the branch is merged and this closed with four-aims. The answer on a thrust that a rider's shield stops goes into B-HI47ET454WA53Y3D.
+Re-pose only the two-handed shaft's left guard so the pointy end points up and the shaft meets the level slash perpendicularly (without turning the chest), merge main (which now includes fallen-from-their-pose), review, and show the owner the updated shaft-left clips before merging.
 
 ## Evidence
 <!-- Proof against success_criteria: test runs, commits, measurements. -->
@@ -55,6 +51,7 @@ Everything but the owner's eye is done: they answer the sheet drive-calls/2026-1
 - The one look at those fixes (2026-12-26): merge once the owner has seen the clips. The three medium findings are cured; one of the two new tests was broken on a copy and failed as it should, the shield's height test was only read; nothing new at medium or above. check:traps on a clean copy of 2263f46: 253 passed, none failed. Not measured again: how far the bearer's guard is told from rest, and the 28 of 250.
 - Main brought in, 04ca9e9 (pushed, 2026-12-26): the hook's check passed (272, 177, 3, 2 and 3 tests), net:hash is main's (eight, tick 3600, 0x62f4b749f8746e51), save:resume 300 of 300 ticks alike, smoke passed. The owner's sheet: gpc21:/opt/coding/share/horse-and-sword/drive-calls/2026-12-26c-slashes/slashes.ask.json.
 - Frame times of 04ca9e9 beside main 2e3f76a on rob1's processor, 5,000 soldiers, two interleaved runs each (2026-12-26), p50 and p99 in ms, main in brackets: render-tiered 3.02 and 4.61 (3.11, 4.74); render-gate-follow 5.80 and 14.81 (5.85, 14.64); render-gate-crush 12.46 and 18.27 (12.27, 17.78). So at most 0.2 ms at the middle and 0.5 at p99, that last one inside the spread between runs, and well under the limits of 16.67 and 33.3. The card there is too slow to judge and was not judged. Log: gpc21:/scratch/agent1/horse-and-sword/scratch/slashes-gate/compare-04ca9e9.log.
+- The owner on drive-calls/2026-12-26c-slashes (2026-12-27): riders, foot and bearer good; shaft-left neither — "let's keep it simple: the pointy end of the spear should keep pointing up and the shaft should meet the attack perpendicularly".
 
 ## Harvest
 <!-- Candidates found along the way. Finalize promotes or drops every unchecked item:

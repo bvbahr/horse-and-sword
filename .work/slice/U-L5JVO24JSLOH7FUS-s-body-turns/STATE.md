@@ -10,8 +10,6 @@ success_criteria:
   - A man killed in the middle of a blow falls from the pose he died in
   - Nothing the rules decide changes with it, and the frame limits hold
   - The owner has seen the finished blows and guards as clips and accepted them
-awaiting: owner
-awaiting_since: 2026-12-26
 ---
 
 # slice/s-body-turns
@@ -28,11 +26,7 @@ Out: standard bearers, whose pole would tear from the shoulder; what the rules d
 - What a comrade beside, a shield and the own body cut into is measured anew on the slashes' final guards.
 
 ## Next
-Hold: The owner looks at the fallen (drive-calls/2026-12-26d-fallen/fallen.ask.json on the dert shelf); the other steps wait for the slashes, which wait for the owner too (drive-calls/2026-12-26c-slashes).
-
-Step 3, the fallen, is written, reviewed and within the frame limits: branch fallen-from-their-pose, cfc6329 with main in it. On the owner's yes: merge it, record, and remove its worktree, its builds and the scratch folder fallen; the unit stays open. Where it meets the slashes' branch, the three calls of shipped_fighters those add in client/pose_test.pmr need idle_and_fall = false, or the tests do not compile.
-
-The other six steps of DESIGN.md follow in their order once the slashes' branch is on main, since it changes the side guards and takes the turn out of the shaft's parry. The sketch, its tools and clips: gpc21:/scratch/agent1/horse-and-sword/scratch/body-turns/.
+Step 3 (the fallen) is merged to main at 2f35683. The remaining six steps of DESIGN.md wait for task/sideways-slashes to land on main, since it changes the side guards and takes the turn out of the shaft's parry. The sketch, its tools and clips: gpc21:/scratch/agent1/horse-and-sword/scratch/body-turns/.
 
 ## Evidence
 <!-- Proof against success_criteria: test runs, commits, measurements. -->
@@ -43,6 +37,7 @@ The other six steps of DESIGN.md follow in their order once the slashes' branch 
 - Step 3, the fallen (2026-12-26): a man killed in a blow or behind a raised shield is posed again from his track as it stood when he died, and that pose is faded out over the first 350 ms of the fall; nothing is kept per corpse. Tests on level ground, on a slope and for a stopped blow; how he lies in the end is block for block as before. cfc6329: 272+196+3+2+3 tests pass; net:hash as main's, save:resume and smoke pass on 7ec3cff.
 - Independent review of step 3 (2026-12-26, Claude Fable): may be merged once the owner is content with the look. Medium, for the merge with the slashes only: three test calls, see Next. Low: an arm cut off while raised swings to the hip in about 130 ms before it flies (on main it snaps there in one frame; asked on the sheet). At most 29 men fall and 20 fade at once in the densest render scene; placing them takes 0.17 ms in the middle and 0.42 ms at p99, main's share included, at load 17 to 19.
 - Frame times of step 3 on rob1, 5,000 soldiers at 1920x1080, cfc6329 against main c09cc4f, limits 16.67 and 33.3 ms (2026-12-26), p50 / p99: render-tiered 2.96 / 4.51 against 3.02 / 4.62, render-gate-follow 5.80 / 14.91 against 5.83 / 14.69, render-gate-crush 12.63 / 17.90 against 12.35 / 18.33, all far inside. Posing in the crush takes 8.84 ms in the middle against 8.52, a little more than runs of one build differ (0.23); the frame as a whole stays within what they differ. Log: gpc21:/scratch/agent1/horse-and-sword/scratch/fallen/gate/compare-cfc6329.log.
+- The owner on drive-calls/2026-12-26d-fallen (2026-12-27): fall good (noted the fixture's killing blow does not touch the dying soldier, which contact hits / weapon lengths address), cut-arm leave. Merged to main at 2f35683 (resolved client/pose.pmr with a-form-holds-at-its-edge; mise run check passed, 205 client tests).
 
 ## Harvest
 <!-- Candidates found along the way. Finalize promotes or drops every unchecked item:
@@ -51,4 +46,4 @@ The other six steps of DESIGN.md follow in their order once the slashes' branch 
      - [ ] backlog: …    → record backlog
      - [ ] process: …    → retrospective (change the process, or drop it)
 -->
-- [ ] decision: the fallen are posed again from their frozen track rather than keeping a pose per corpse (client/pose.pmr#stand_again)
+- [x] decision: the fallen are posed again from their frozen track rather than keeping a pose per corpse (client/pose.pmr#stand_again) — D-Q5PD33QU5E6QN6YP
