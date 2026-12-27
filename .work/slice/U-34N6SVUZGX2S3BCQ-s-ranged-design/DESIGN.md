@@ -4,7 +4,7 @@
 
 M3 opens with ranged combat—bows first, then javelins on the same ballistic mechanism—while preserving M0–M2 gates (8 ms p99 sim at 5,000 agents on `deb19`, 3 Mbit/s per-player upload at 20 Hz, `1t == 4t` bit-identical determinism, host-authoritative netcode, forward-moving saves, and typed moddability).
 
-Ranged weapons cut across every layer simultaneously: 3D ballistic flight and swept contact against bodies and shields (including shields at rest), multi-weapon carry and weapon swapping, Model C `archery`/`throwing` skill integration, weapon-driven ranged AI with friendly-fire hold-off and order override, snapshot/wire state for hundreds of simultaneous projectiles plus bounded stuck-missile visuals, and player bow lag compensation. Designing and measuring the hot path up front prevents M3 slices from colliding with the 8 ms tick gate or 3 Mbit/s wire budget.
+Ranged weapons cut across every layer simultaneously: 3D ballistic flight and swept contact against bodies and shields (including shields at rest), multi-weapon carry and weapon swapping across captain/bearer transitions, Model C `archery`/`throwing` skill integration, weapon-driven ranged AI with friendly-fire hold-off and order override, replicated snapshot/wire state for hundreds of simultaneous projectiles under a shared per-seat bandwidth scheduler plus bounded stuck-missile visuals, and player bow lag compensation against exact historical stands. Designing and measuring the hot path up front prevents M3 slices from colliding with the 8 ms tick gate or 3 Mbit/s wire budget.
 
 ## Scope & Resolved Owner Calls
 
@@ -13,11 +13,11 @@ From `drive-calls/2026-12-27a-archers/archers.answers.jsonl` (all 9 applied):
 - **Order & scope:** Ranged first (`what-is-m3=ranged-first`), bows in the first cut (`first-cut=bows`), javelins next on the same ballistic core, then charge (`B-3G3MYWJ3FFC35SHS`), orders menu (`B-IHOIMSWUL2YMJO5P`), and guard countermeasures (`B-MZWO5AMUL756IGVU`).
 - **Two bows in content:** Long bow (`long_bow`) and steppe recurve bow (`steppe_recurve_bow`).
 - **Contact geometry regardless of melee decision:** `unless-contact=arrows-touch` — even if `drive-calls/2026-12-26b-contact` had rejected melee contact hits, missiles still hit what they touch, including shields at rest. No guard-table fallback branch exists for missiles.
-- **Update from `drive-calls/2026-12-26b-contact/contact.answers.jsonl` (answered `2026-12-27T21:16:57Z`):** The owner answered `touch=yes` (**Branch A — shared contact hits — is adopted**), `starts-inside` blocked (`inside: "counts"`, cramped soldiers use overhead/thrust), `weapon-in-the-way=always` (`clash: "any"`), and `comrades=stop`. (That sheet belongs to `task/contact-hits-trial` and is not marked applied by this slice; both Branch A and Branch B plus the new `inside=counts, clash=any` rule were measured on `deb19.lan` below.)
+- **Update from `drive-calls/2026-12-26b-contact/contact.answers.jsonl` (answered `2026-12-27T21:16:57Z`):** The owner answered `touch=yes` (**Branch A — shared contact hits — is adopted**), `starts-inside` blocked (`inside: "counts"`, cramped soldiers use overhead/thrust), `weapon-in-the-way=always` (`clash: "any"`), and `comrades=stop`. (That sheet belongs to `task/contact-hits-trial` and is not marked applied by this slice; the probe measures `inside=counts, clash=any`, baseline `consistent`, and Branch B on `deb19.lan`, while cramped-condition attack selection remains owned by `task/contact-hits-trial`.)
 - **Player bows:** In the first cut (`player-bows=in-cut`, `s-avatar-bow`).
 - **Quivers:** Limited in base content (`quiver=limited`), data-driven so mods can set unlimited (`count: 0`).
 - **Friendly fire & orders:** Arrows hit whoever they touch; AI archers hold fire into melees containing friends (`friendly-fire=hits-anyone-careful`), unless explicitly ordered to shoot that formation (`ordered-into-melee=order-overrides`).
-- **Mounted archers:** Deferred (`mounted-archers=later`), but physics, content schemas, and AI keep the door open cleanly.
+- **Mounted archers:** Deferred (`mounted-archers=later`), while mounted **targets** already exist and are covered by flight geometry, schemas, and M3 oracle gates.
 - **Skills:** Integrate `archery` (bows) and then `throwing` (javelins) under Model C (`D-NI7THLLXTDZ7TRCR`).
 - **Merge gating:** Only `s-ranged-design` executes now beside M2. Permanent code slices (`s-two-weapons` → `s-arrows-fly` → `s-arrows-seen` → `s-archer-troops` → `s-archers-commanded` → `s-avatar-bow` → `s-archer-gates` → `s-archer-playtest`) begin after M2's sim slices (including adopted contact hits) merge. The throwaway probe will be re-run on M2's merged tree before `s-arrows-fly` starts.
 
@@ -33,11 +33,18 @@ Ballistic flight is completely generic over content (`PILLARS.md`, `D-IXVTAKKSGL
 
 Each active missile in `World` holds SoA arrays indexed by slot `0..MISSILES_MOST-1` (`MISSILES_MOST = 4096`):
 
-- `id: u32` (monotonic host-assigned ID starting at 1; `0` = inactive slot),
-- `kind: u8` (index into `Content.missiles`),
-- `shooter: i32`, `side: u8`, `weapon_slot: u8`, `launch_tick: i32`, `age_ticks: u16`,
-- `x, y, z: f32`, `vx, vy, vz: f32` (current 3D position and velocity; `z = 0` is ground),
-- `base_damage: f32` (captured at launch from the shooter's active graded weapon so mid-flight swaps, takeovers, or shooter death never alter an airborne missile).
+- **Identity & replication metadata (immutable after admission):**
+  - `id: u32` (monotonic host-assigned ID starting at `1`; `0` = inactive slot; wrap policy skips `0` and skips any currently active ID),
+  - `published_rev: u32` (monotonic host publication revision starting at `1`, distinct from physical `release_tick`; assigned when a missile enters `w.missiles`, so rewound player releases and tick-0 launches always exceed any earlier block acknowledgement),
+  - `kind: u8` (index into `Content.missiles`, `0..254`),
+  - `shooter: i32`, `side: u8`, `weapon_slot: u8`, `release_tick: i32`,
+  - `base_damage: f32` (captured at launch from the shooter's active graded weapon so mid-flight swaps, takeovers, or shooter death never alter an airborne missile),
+  - **Canonical quantized launch state (immutable, retained for wire retransmission and save/resume):** `qx0, qy0, qz0: u16` (`1/32 m` XY, `1/64 m` Z) and `qvx0, qvy0, qvz0: i16` (`1/64 m/s`), `flags: u8` (bit 0 = player-launched, remaining bits reserved zero).
+- **Live flight state (mutated each tick):**
+  - `age_ticks: u16`,
+  - `x, y, z: f32`, `vx, vy, vz: f32` (current 3D position and velocity; `z = 0` is ground).
+
+**Canonical quantized initial state:** At launch, the host quantizes the physical launch position and velocity into `(qx0..qvz0)` and initializes `(x, y, z, vx, vy, vz)` directly from those exact dequantized `f32` values (`qx0 / 32.0`, `qz0 / 64.0`, `qvx0 / 64.0`, etc.; `<= 3.1 cm` XY, `<= 1.6 cm` Z, `<= 1.6 cm/s` velocity). Because both the host simulation and client visual prediction start from the exact same `f32` initial vector and execute the exact same pure `ballistics::step`, client-rendered flight paths stay bit-identical to host trajectories across arbitrary flight durations without accumulating quantization drift.
 
 Per tick (`dt = 1.0 / f32(tick_hz)`), symplectic Euler with quadratic aerodynamic drag advances `(P0, V0) → (P1, V1)`:
 
@@ -49,39 +56,63 @@ Per tick (`dt = 1.0 / f32(tick_hz)`), symplectic Euler with quadratic aerodynami
 - `P1 = P0 + V1 * dt`
 
 Why symplectic Euler with quadratic drag:
-- Zero transcendental math (`trig.pmr` is only needed at launch, never in flight).
-- Identical pure function runs on host sim and client trajectory prediction (`core/battle/ballistics.pmr`), keeping client rendering bit-aligned with host state.
+- Zero transcendental math (`core/battle/trig.pmr` is only needed at launch, never in flight).
+- Identical pure function runs on host sim and client prediction (`core/battle/ballistics.pmr`).
 - **Velocity inheritance:** At launch, `V_launch = V_muzzle + shooter_vel * kind.inherit_velocity_share` (`0.0..1.0`). Setting `inherit_velocity_share = 1.0` naturally carries horse speed when mounted archers arrive later, with zero future physics rewrite.
-- **Termination:** A missile terminates on earliest of: (a) contact hit with a solid, (b) ground impact `z1 <= 0.0` at exact `t_ground = z0 / (z0 - z1)`, (c) leaving the battle field `[0, width] × [0, height]`, or (d) `age_ticks >= kind.max_flight_ticks`.
+- **Termination:** A missile terminates on earliest of: (a) contact hit with a solid before `t_end`, (b) ground impact `z1 <= 0.0` at `t_ground = z0 / (z0 - z1)` or battlefield exit at `t_oob` (see §2), or (c) `age_ticks >= kind.max_flight_ticks`.
 - **Speed-scaled impact damage:** `impact_damage = base_damage * clamp(speed / kind.ref_speed_mps, kind.min_speed_scale, kind.max_speed_scale)` (setting `min = max = 1.0` gives flat damage in mods).
 
-#### Content Schemas (all hashed into `battle.digest`, fail-closed at load)
+#### Content Schemas & Fail-Closed Bounds (all hashed into `battle.digest`)
 
 1. **`content/battle/missiles.json`:**
-   - `gravity_mps2` (range `0.1..50.0`, base `9.81`).
-   - `missiles[]`: `{ id, radius_m, drag_k, max_flight_s, inherit_velocity_share, ref_speed_mps, min_speed_scale, max_speed_scale, shield_stops, part_multipliers: { head, trunk, arm, leg, horse }, kill_kind }`.
-   - Base entries: `bodkin_arrow` (heavier long-bow shaft, lower drag `0.0020`, `radius_m = 0.025`), `steppe_arrow` (lighter recurve shaft, drag `0.0028`, `radius_m = 0.025`), and later `javelin_missile`.
-   - `part_multipliers` default to `1.0` across all parts initially; content controls any headshot or mount scaling without code changes.
-   - `kill_kind` names an entry in `melee.json#kinds` (or dedicated ranged kill kind added to the shared kill-kind table, kept strictly `<= 16` so `AIM_BITS = 4` holds).
+   - `gravity_mps2 ∈ [0.1, 50.0]` (base `9.81`).
+   - `missiles[]`: `1..=255` entries (`kind: u8`, `255` reserved/invalid):
+     - `id: Str` (unique),
+     - `radius_m ∈ (0.0, 0.5]`,
+     - `drag_k ∈ [0.0, 1.0]`,
+     - `max_flight_s ∈ [0.1, 15.0]` with `max_flight_ticks = ceil(max_flight_s * tick_hz)` strictly in `1..=65534` (`u16`; `15 s = 450` ticks at 30 Hz, bounding client catch-up work),
+     - `inherit_velocity_share ∈ [0.0, 1.0]`,
+     - `ref_speed_mps ∈ (0.1, 511.0]`, `0.0 <= min_speed_scale <= max_speed_scale <= 10.0`,
+     - `shield_stops: bool`,
+     - `part_multipliers: { head, trunk, arm, leg, horse }`, each `∈ [0.0, 10.0]` (base `1.0` across all parts initially),
+     - `kill_kind: Str` naming an entry in `melee.json#kinds` (total kill kinds strictly `<= 16` so `AIM_BITS = 4` holds).
+   - Base entries: `bodkin_arrow` (heavier long-bow shaft, drag `0.0020`, `radius_m = 0.025`), `steppe_arrow` (lighter recurve shaft, drag `0.0028`, `radius_m = 0.025`), and later `javelin_missile`.
 
 2. **`content/battle/items.json` (extended in `s-two-weapons` / `s-arrows-fly`):**
    - Melee weapons (`slot: "weapon"`) gain optional `"hands": "one" | "two"` (default `"one"`).
-   - Ranged weapons (`slot: "ranged"`) specify: `id`, `family` (mapped 1:1 in `skills.json`), `missile` (names `missiles.json`), `hands` (`"one"` | `"two"`), `mounted_allowed: bool`, `damage`, `muzzle_speed_mps`, `draw_s`, `min_draw_s`, `reload_s`, `min_reload_s`, `max_hold_s`, `draw_move_share`, `spread_deg`, `min_spread_deg`, `min_pitch_deg`, `max_pitch_deg`, `release_height_m`, `ammo_source`: `"quiver"` (bows) or `"stack"` with `stack_count` (future javelins, `0` = unlimited).
-   - Quivers (`slot: "quiver"`) specify: `id`, `missile` (names `missiles.json`), `count` (`0` = unlimited for mods, `1..65534` finite).
+   - Shared swap duration (`tuning.json#weapon_swap_s ∈ [0.05, 5.0]` → `1 <= swap_ticks <= 255`).
+   - Ranged weapons (`slot: "ranged"`) specify:
+     - `id`, `family` (mapped 1:1 in `skills.json`), `missile` (names `missiles.json`), `hands` (`"one"` | `"two"`), `mounted_allowed: bool`,
+     - `damage ∈ [0.0, 10000.0]`, `muzzle_speed_mps ∈ [1.0, 500.0]`,
+     - `0.0 < min_draw_s <= draw_s <= max_hold_s <= 15.0` → `1 <= min_draw_ticks <= draw_ticks <= max_hold_ticks <= 65534`, with base `draw_ticks <= 255` (`core/net/content.pmr#fit`),
+     - `0.0 < min_reload_s <= reload_s <= 15.0` → `1 <= min_reload_ticks <= reload_ticks <= 65534`,
+     - `draw_move_share ∈ [0.0, 1.0]`,
+     - `0.0 <= min_spread_deg <= spread_deg <= 45.0`,
+     - `-85.0 <= min_pitch_deg < max_pitch_deg <= 85.0` (avoids vertical gimbal singularity),
+     - `release_height_m ∈ [0.2, 4.0]`,
+     - `ammo_source`: `"quiver"` (bows) or `"stack"` with `stack_count ∈ 0..=65534` (`0` = unlimited).
+   - Quivers (`slot: "quiver"`): `id`, `missile` (names `missiles.json`), `count ∈ 0..=65534` (`0` = unlimited, stored internally as `0xFFFF`).
    - **Base bow entries:**
      - `long_bow`: `hands: "two"`, `mounted_allowed: false`, `family: "long_bow"`, `missile: "bodkin_arrow"`, slower draw/nock (`draw_s ~ 1.05`, `reload_s ~ 0.75`), faster flatter shot (`muzzle_speed_mps ~ 58`), higher damage, tighter `min_spread_deg`, paired with `long_quiver` (`count: 24`).
      - `steppe_recurve_bow`: `hands: "two"`, `mounted_allowed: true`, `family: "recurve_bow"`, `missile: "steppe_arrow"`, faster draw/nock (`draw_s ~ 0.75`, `reload_s ~ 0.55`), nimbler `draw_move_share`, slightly lower speed (`~52 m/s`), paired with `steppe_quiver` (`count: 30`).
-   - **Fail-closed kit rules (`core/battle/content.pmr`):**
-     - A kit holds `1..WEAPON_SLOTS_MOST` (`4`) weapons (melee and/or ranged). At least one melee weapon is required if a troop has no unlimited ammo (or melee fallback is enforced per unit design); duplicate weapon slots are ordered by kit list (`slot 0` = starting active slot).
-     - Two-handed weapon + shield in the same kit is allowed ONLY if the kit also carries a one-handed weapon, and the shield is stowed on the back (inactive for melee guard and drawn on the back) while the two-handed weapon is active; alternatively, for clarity in M3's bow cut, foot archers carry bow + quiver + one-handed sidearm (no shield), while future javelin skirmishers carry one-handed javelins + shield + sidearm. Any kit pairing a `hands: "two"` weapon with a `bearer` role fails closed (`D-RFKOGXCGXOYMT6HW`: standard hand cannot draw a two-handed bow or carry a shield).
-     - A `mounted` troop equipping a ranged weapon with `mounted_allowed == false` fails closed at load.
-     - Every `"ammo_source": "quiver"` weapon requires a quiver in the same kit whose `missile` matches the weapon's `missile` (or compatible class); an unmatched quiver fails closed.
+
+3. **Cross-document numerical & wire bounds (fail-closed at load in `core/battle/content.pmr` & `core/net/content.pmr#fit`):**
+   - **Drag stability (prevents velocity reversal):** For every `(ranged_weapon, unit)` pairing, let `v_max_launch = weapon.muzzle_speed_mps + max_unit_speed * kind.inherit_velocity_share`, `v_terminal = if kind.drag_k > 0.0 then sqrt(gravity_mps2 / kind.drag_k) else v_max_launch + gravity_mps2 * kind.max_flight_s`, and `v_bound = max(v_max_launch, v_terminal)`. Fail closed unless `kind.drag_k * v_bound * dt <= 0.5` (ensuring `1 - drag_k * |v| * dt >= 0.5 > 0` on every step) AND `v_max_launch <= 511.0 m/s` (fits `i16` `1/64 m/s` wire velocity `[-512.0, +511.984]`).
+   - **Wire launch-coordinate bounds:** When a battle loads ranged weapons, fail closed unless scenario `width <= 2047.0 m`, `height <= 2047.0 m` (fits `u16` `1/32 m` XY `0..2047.968 m`), and max `release_height_m <= 1023.0 m` (fits `u16` `1/64 m` Z `0..1023.984 m`).
+   - **Definitively settled kit rules (no deferred alternatives):**
+     1. Every unit entry carries `1..=WEAPON_SLOTS_MOST (4)` weapons (`slot 0` = starting active slot).
+     2. Any unit entry carrying a finite-ammo ranged weapon (`count > 0` / `stack_count > 0`) MUST also carry at least one melee weapon (`slot: "weapon"`); ranged-only kits are permitted only when every ranged weapon in the kit has unlimited ammo (`0`).
+     3. **No two-handed + shield in M3:** A kit combining any `hands: "two"` weapon with a shield (`slot: "shield"`) fails closed at load (foot archers carry bow + quiver + 1h sidearm; future 1h javelin skirmishers carry javelins + shield + 1h sidearm).
+     4. **Bearer kit (`D-RFKOGXCGXOYMT6HW`):** A troop's `bearer` kit MUST carry no shield, no `hands: "two"` weapon, and (in M3's bow cut) a single 1h melee weapon (`slot 0`).
+     5. **Mounted kit:** A `mounted` troop equipping a ranged weapon with `mounted_allowed == false` fails closed at load.
+     6. **Quiver matching & shared ammo pools:** Every `"ammo_source": "quiver"` weapon requires a quiver in the same kit matching its `missile` ID (fail closed if missing or unused). Two `"quiver"` weapons sharing a quiver map to the same `ammo_pool` index (never duplicating ammo); each `"stack"` weapon owns its own `ammo_pool` index (`AMMO_POOLS_MOST = 4`).
+     7. **Troop captain/set slot parity:** Within each troop, `captain` and every set in `sets[]` MUST have identical `weapon_count`, identical per-slot role (`is_ranged`), and identical ammo-pool layout (`ammo_source` + `missile` ID per pool). Captain and ranker sets may still differ in armour, cloak/crest, weapon quality/grade, or melee weapon skin (matching existing `content/battle/units.json`).
 
 ---
 
 ### 2. Swept Hit Geometry (Both Remaining `26b-contact` Branches)
 
-Under `unless-contact=arrows-touch`, missiles always intersect the posed 3D solids built from `content/render/bodies.json` + `poses.json` (`core/battle/forms.pmr`).
+Under `unless-contact=arrows-touch`, missiles always intersect the posed 3D solids built from `content/render/bodies.json` + `poses.json` (`core/battle/forms.pmr`). Because `contact::meets` is currently private inside `core/battle/contact.pmr`, `s-arrows-fly` exposes a dedicated public `contact::meets_segment` wrapper sharing the exact same expanded-OBB and finite-disc intersection test (note: `contact::meets` tests expanded boxes and finite discs rather than exact rounded-box Minkowski surfaces; missile precision is defined relative to that shared rule, retaining degenerate-segment `P0 == P1` tests and conservative floating-point margins).
 
 #### Both Branches After `26b-contact`
 
@@ -92,36 +123,42 @@ Under `unless-contact=arrows-touch`, missiles always intersect the posed 3D soli
 
 #### Collision Pipeline & Conservative Prefilter Proof (`L-SAG26UYNULBIZRSI`, `L-LNF2X3KW4YE4BRXH`)
 
-Every prefilter bound is precomputed at bake time from the exact baked solids and proven strictly conservative (zero false negatives).
+Every prefilter bound is precomputed at bake time from the exact baked solids and proven strictly conservative against `contact::meets_segment` (zero false negatives).
 
-**Minkowski box-corner radius (`box_pad = sqrt(3) * r`):** Because `contact::meets` tests a ray against each OBB expanded on all three local axes by `r` (`(hx + r, hy + r, hz + r)`), the circumsphere of the expanded OBB has radius `sqrt((hx+r)^2 + (hy+r)^2 + (hz+r)^2) <= solid.round + sqrt(3) * r` (up to `~18 mm` larger than `solid.round + r` for `r = 0.025 m`). Every conservative bounding-sphere and height/grid pad therefore uses `box_pad = kind.radius_m * 1.733 + 0.001` (`> sqrt(3) * r`), guaranteeing zero false negatives against `contact::meets` (verified by brute-force oracle: `0 / 12,705` mismatches).
+**Minkowski box-corner radius (`box_pad = sqrt(3) * r`):** Because `contact::meets` expands each OBB along all three local axes by `r` (`(hx + r, hy + r, hz + r)`), the expanded OBB circumsphere radius is `sqrt((hx+r)^2 + (hy+r)^2 + (hz+r)^2) <= solid.round + sqrt(3) * r` (which also covers finite-disc expansion). Every conservative bounding-sphere, height, and grid pad uses `box_pad = kind.radius_m * 1.733 + 0.001` (`> sqrt(3) * r`), guaranteeing zero false negatives against `contact::meets_segment`.
 
 1. **Bake-time bounds added to `forms::Forms` and `forms::Form`:**
    - `form.tall_m = max over all non-Weapon solids of form across all poses of (solid.frame.pos.y + solid.round)`
    - `forms.tallest_m = max over all forms of form.tall_m`
    - `w.max_went_m = max over unit in w.units of (unit.max_speed * w.dt)` (replaces hardcoded `WENT_MOST_M = 0.35`, so modded fast units never outrun the grid pad).
-2. **Tick-level vertical cull:** If `min(z0, z1_eff) > table.tallest_m + box_pad`, skip all grid lookup and collision tests for this missile. High-arc volleys spend ~80–90% of flight time above `tallest_m` (~2.0–2.8 m) and cost only ~15 FLOPs/tick.
-3. **Ground clamp (with matched target interpolation):** If `z0 > 0.0` and `z1 <= 0.0`, compute `t_end = clamp(z0 / (z0 - z1), 0.0, 1.0)` and clip the missile end to `P1_eff = P0 + (P1 - P0) * t_end` (`t_end = 1.0` otherwise). So plunging arrows cannot hit feet underground after striking dirt AND moving targets remain synchronized over `[0, t_end]`, the target's end position is also interpolated to `Q1_eff = (struck.x - struck.went_x * (1 - t_end), struck.y - struck.went_y * (1 - t_end), 0)`, and any hit fraction `frac` from `contact::meets` scales to tick time `t_hit = frac * t_end`.
+2. **Ground AND field-exit clamp (with synchronized target interpolation):**
+   - Ground exit: if `z0 > 0.0` and `z1 <= 0.0`, `t_ground = clamp(z0 / (z0 - z1), 0.0, 1.0)`, else `t_ground = 2.0`.
+   - Battlefield boundary exit: if `(x1, y1)` leaves `[0, width] × [0, height]`, compute exact 2D slab exit fraction `t_oob ∈ [0.0, 1.0]` of `(x0, y0) → (x1, y1)` against `[0, width] × [0, height]`, else `t_oob = 2.0`.
+   - Set **`t_end = clamp(min(1.0, min(t_ground, t_oob)), 0.0, 1.0)`**, clip the missile end to `P1_eff = P0 + (P1 - P0) * t_end`, and interpolate every candidate target's end position identically over `[0, t_end]` to `Q1_eff = (struck.x - struck.went_x * (1.0 - t_end), struck.y - struck.went_y * (1.0 - t_end), 0.0)`. Any hit fraction `frac` from `contact::meets_segment` scales to tick time `t_hit = frac * t_end`.
+   - Thus arrows cannot hit targets underground or outside the battlefield, moving targets remain synchronized across clipped ticks, and if no solid is hit before `t_end`: `t_ground <= t_oob` records a ground impact (`LandedEvent(Surface.Ground)`), whereas `t_oob < t_ground` terminates silently as `OutOfBounds` (no floating off-map stuck arrows).
+3. **Tick-level vertical cull:** If `min(z0, z1_eff) > table.tallest_m + box_pad`, skip all grid lookup and collision tests for this missile. High-arc volleys spend ~80–90% of flight above `tallest_m` (~2.0–2.8 m).
 4. **2D grid walk (`w.cell_start`, `w.cell_items`, `cell_size = 2.0 m`):**
    Walk the 2D cells overlapping the clipped horizontal segment `(x0, y0) → (x1_eff, y1_eff)` padded by `pad = table.widest_m + w.max_went_m + box_pad`.
    For each live agent `other` in those cells (`other != shooter`; **friends are NOT skipped** per `friendly-fire=hits-anyone-careful`):
    - **Per-form height cull:** Skip if `min(z0, z1_eff) > other_form.tall_m + box_pad`.
-   - **Horizontal segment-to-point cull:** Let `struck = &w.stands[other]`, `went = hypot(struck.went_x, struck.went_y)`, `core_r = table.cores[other_form.far_first + struck.pose]` (already proven max over all non-Weapon solids of `ball_reach(solid)` in `forms.pmr`). Skip if squared 2D distance from `(struck.x, struck.y)` to segment `(x0, y0)-(x1_eff, y1_eff)` exceeds `(core_r + went + box_pad)^2`.
+   - **Horizontal segment-to-point cull:** Let `struck = &w.stands[other]`, `went = hypot(struck.went_x, struck.went_y)`, `core_r = table.cores[other_form.far_first + struck.pose]`. Skip if squared 2D distance from `(struck.x, struck.y)` to segment `(x0, y0)-(x1_eff, y1_eff)` exceeds `(core_r + went + box_pad)^2`.
 5. **Single-segment body-frame transform (no `solid_seen` rotation needed):**
-   Because the missile moves linearly from `P0` to `P1_eff` and `struck` moves linearly from `Q0 = (struck.x - struck.went_x, struck.y - struck.went_y, 0)` to `Q1_eff` over `[0, t_end]`, their relative motion is a single straight 3D segment:
-   - `R0 = (x0 - Q0.x, y0 - Q0.y, z0)`
-   - `R1 = (x1_eff - Q1_eff.x, y1_eff - Q1_eff.y, z1_eff)`
-   Transform `R0` and `R1` **once** into `struck`'s body frame (`+x` left, `+y` up, `+z` forward; matching `contact.pmr#seen_by` and `strikes.pmr#Area.of`):
+   Because the missile moves linearly from `P0` to `P1_eff` and `struck` moves linearly from `Q0 = (struck.x - struck.went_x, struck.y - struck.went_y, 0)` to `Q1_eff` over `[0, t_end]`, their relative motion is one straight 3D segment:
+   - `R0 = (x0 - Q0.x, y0 - Q0.y, z0)`, `R1 = (x1_eff - Q1_eff.x, y1_eff - Q1_eff.y, z1_eff)`.
+   Transform `R0` and `R1` **once** into `struck`'s body frame (`+x` left, `+y` up, `+z` forward; matching `contact.pmr#seen_by` and inverting `strikes.pmr#Area.of`):
    - `B = (face_y * R.x - face_x * R.y, R.z, face_x * R.x + face_y * R.y)`
    Construct `seg = forms::Shaft(butt = B0, tip = B1, thick = r, thin = r, flat = (0, 0, 0))`.
-6. **Per-solid `Ball` cull → exact analytical `contact::meets`:**
-   Iterate `nth in 0..(form.stills + form.moveds)`, skipping `Part.Weapon` (bare weapon shafts/crossguards do not intercept arrows). Test 3D point-to-segment distance from `table.balls[idx]` to `(B0, B1)` against `(ball.round + box_pad)^2`, then call `contact::meets(&seg, &table.solids[idx], 0.0, 0.0, 0.0)` directly in `struck`'s frame.
+6. **Per-solid `Ball` cull → exact analytical `contact::meets_segment`:**
+   Iterate `nth in 0..(form.stills + form.moveds)`:
+   - Skip `Part.Weapon` (explicit missile rule, distinct from melee's `clash=any` rule: bare weapon shafts do not intercept arrows).
+   - Skip `Part.Shield` **iff `not kind.shield_stops`** (so a shield-piercing modded missile never lets a non-stopping shield shadow a body hit behind it).
+   - Test 3D point-to-segment distance from `table.balls[idx]` to `(B0, B1)` against `(ball.round + box_pad)^2`, then call `contact::meets_segment(&seg, &table.solids[idx])` directly in `struck`'s frame.
    - `solid.disc == true` handles shields analytically—both raised in guard AND **carried at rest** (`doing.guard == -1` keeps the shield limb in its resting pose in `forms.solids`).
    - **Deterministic earliest-hit tie-break:** Prefer strictly smaller `t_hit = frac * t_end`; on exact `t_hit` equality, `Part.Shield` beats body/horse parts, then smaller `victim` index, then smaller `solid` index `nth`.
 7. **Damage & hit resolution (in serial `sim::resolve`):**
-   - `Part.Shield` with `kind.shield_stops`: stops the missile (`damage = 0`), emits `LandedEvent(Surface.Shield)`.
+   - `Part.Shield` (reached only when `kind.shield_stops == true`): stops the missile (`damage = 0`), emits `LandedEvent(Surface.Shield)`.
    - `Part.Head | Trunk | Arm | Leg | Horse`: multiplies `impact_damage` by `kind.part_multipliers[part]`, applies summed armour via `melee::taken(&w.melee, dmg, victim_unit.armour)` (`D-SPIGKMVSQSTISJ23` holds until per-part armour coverage arrives), emits `LandedEvent(Surface.Body | Surface.Horse)`. On kill (`health <= 0`), runs `world::clear_dead_combat` + `cancel_ai_cocks_on`, sets `kill_blow` to `kind.kill_kind` and `kill_from = melee::face_of(-vx, -vy)`.
-   - **Avatars hit by missiles:** Because missiles fly in live host time and hit what they touch (including resting or raised shields), arrows resolve directly against live `w.stands[avatar]` in `sim::resolve` without queuing into melee's `w.at_avatars` guard-delay queue.
+   - **Avatars hit by missiles:** Arrows fly in live host time and hit what they touch (including resting or raised shields), so they resolve directly against live `w.stands[avatar]` in `sim::resolve` without queuing into melee's `w.at_avatars` guard-delay queue.
 
 ---
 
@@ -140,33 +177,57 @@ relieve (serial)
 → resolve (serial)                    // melee blows → missile hits (ascending missile_id) → missile launches (ascending agent index) → free-list release → swap commits → recount → buffer swap → tick += 1
 ```
 
-#### Pool, Free List & Determinism Invariants (`L-E7Y7MYDA5E6ECSCN`)
+#### Pool, Free List & Deterministic Saturation (`L-E7Y7MYDA5E6ECSCN`)
 
-- **Fixed-capacity slot pool (`MISSILES_MOST = 4096`):** Active slots are stored in parallel SoA arrays; a dense `active_slots: Array[u16]` (length `w.missile_count`, maintained in ascending `slot` order or ascending `id` order during serial `resolve`) lets `Work.MissileStep` dispatch `CHUNK = 64` slices over ONLY the `w.missile_count` live missiles, never scanning empty slots.
-- **FIFO free queue (`free_slots` ring):** Initialized `0..MISSILES_MOST-1`. Released slots append to the tail in deterministic ascending `missile_id` order during serial `resolve`. FIFO avoids immediate slot reuse across RTT windows for the wire codec and keeps allocation `O(1)` with zero heap traffic.
-- **Pool saturation policy (fail-safe & deterministic):** If `w.missile_count == MISSILES_MOST`, new AI launches wait (keeping ammo intact); player shots still resolve (or evict the oldest AI arrow if ever full, though 4,096 concurrent arrows is >2× a 1,000-archer sustained volley).
-- **Zero race conditions & variable-length `Runner.share_out`:** `Work.MissileStep` reads only immutable `w.stands[]`, `w.cell_start`/`w.cell_items`, `w.forms`, and current missile arrays; each worker writes ONLY its own slot's `missile_next_*` and `missile_hit[slot]`. Because `Work.MissileStep` runs over `w.missile_count` (which varies per tick and differs from `w.count`), `runner::Shared` packs `(gen << 24) | (total << 4) | work` into one atomic `phase_desc` and advances `next_ticket` monotonically per generation (`gen << 24` + offset) alongside the existing `pending` `WaitGroup`. Late-waking workers from an earlier pass reject mismatched generations (`ticket_g != desc_g`) without touching `pending`, while the caller still proceeds as soon as the last chunk completes without waiting on sleeping workers (preventing multi-millisecond wake-up tail spikes).
-- **Serial commit order:** `sim::resolve` processes hits in ascending `missile_id` order (so two arrows hitting the same victim on the same tick always credit the exact same killer and leave the exact same health regardless of thread count), then admits new launches in ascending `agent` index order.
-- **Pure RNG & trig:** All aiming/spread/stagger draws use `melee::draw` (`Purpose` extended with `RangedSpreadYaw`, `RangedSpreadPitch`, `RangedStagger`, `RangedTarget`) and `core/battle/trig.pmr` only—zero shared RNG, zero C `libm` trig.
-- **Digest:** Active missile state (`id`, `kind`, `x, y, z`, `vx, vy, vz`, `age_ticks`, `base_damage`) and `next_missile_id` are hashed into `world::digest`, so `1t == 2t == 4t` parity covers every airborne arrow.
+- **Fixed-capacity slot pool (`MISSILES_MOST = 4096`):** Engineering capacity sizing (>2× a 1,000-archer sustained volley; not claimed as an upper bound for arbitrary modded fire rates). A dense `active_slots: Array[u16]` (length `w.missile_count`, maintained in ascending `slot` order during serial `resolve`) lets `Work.MissileStep` dispatch `CHUNK = 64` slices over ONLY the `w.missile_count` live missiles.
+- **FIFO free queue (`free_slots` ring):** Initialized `0..MISSILES_MOST-1`. Released slots append to the tail in deterministic ascending `missile_id` order during serial `resolve`, avoiding immediate slot reuse across RTT windows and keeping allocation `O(1)` with zero heap traffic.
+- **Single deterministic saturation policy (no eviction):** Reserve `PLAYER_SLOTS_RESERVED = 64` slots (`8 × SEATS_MOST`) inside `MISSILES_MOST = 4096`.
+  - AI launches allocate only when `w.missile_count < MISSILES_MOST - PLAYER_SLOTS_RESERVED` (`4,032`); if at the AI ceiling, the AI defers launch without spending ammo and retries on the next tick.
+  - Player launches allocate up to `MISSILES_MOST` (`4,096`), so AI saturation cannot starve player shots. If all `4,096` slots are simultaneously full (e.g., pathological modded fire rate with 8 players), a player `Loose` deterministically rejects with `Fate.Rejected` and spends **0 ammo** (see §7).
+  - `next_missile_id: u32` starts at `1`; if it ever wraps past `0xFFFFFFFF` (`> 49` days at 1,000 arrows/s), it skips `0` and advances past any active ID in the pool before admission.
+- **Variable-length `Runner.share_out` — Generation-Checked CAS Protocol (`std/thread.pmr#AtomicInt.compare_exchange`):**
+  `Work.MissileStep` dispatches over `total = w.missile_count`, which varies per tick and differs from `w.count`. Because `std/thread.pmr` provides native 64-bit `AtomicInt.compare_exchange(expected, value) -> bool`, `runner::Shared` eliminates the fetch-add/descriptor race with a generation-checked CAS claim loop:
+  - **Bit layout (strictly 63-bit non-negative signed 64-bit `int`; bit 63 always `0`, avoiding signed arithmetic-shift hazards):**
+    - `phase_desc: AtomicInt` = `(gen << 24) | (total << 4) | work`: `gen` = 39-bit monotonic phase generation (`1 .. (1<<39)-1`, `> 145` years at 120 phases/s; if ever reaching `(1<<39)-1`, quiesce/join workers before resetting `gen = 1`), `total` = 20-bit count (`0..1,048,575`, covering `AGENTS_MOST = 100,000` and `MISSILES_MOST = 4,096`), `work` = 4-bit `Work` enum (`0..15`).
+    - `ticket: AtomicInt` = `(gen << 24) | next_first`: `next_first` = 24-bit unsigned offset (`0..16,777,215`).
+    - `pending: WaitGroup` = remaining chunk count for the active generation.
+  - **Caller publication (`share_out(runner, work, total)`):**
+    1. If `total == 0`, return immediately (zero wakes, zero atomics).
+    2. Increment caller-owned `runner.gen += 1`; compute `chunks = (total + CHUNK - 1) / CHUNK`.
+    3. `shared.pending.add(chunks)` **BEFORE** any ticket of `gen` is published (`ticket` still holds `(gen - 1) << 24 | exhausted`).
+    4. `shared.phase_desc.store((gen << 24) | (total << 4) | int(work))` **BEFORE** opening `ticket`.
+    5. `shared.ticket.store(gen << 24)` — atomically opens claiming for `gen` at `first = 0`.
+    6. Send non-blocking wakes (`if wake.len() == 0 { wake.send(1) }`), run `run_pieces(w, shared)` on caller thread, then `shared.pending.wait()`.
+  - **Worker / caller claim loop (`run_pieces`):**
+    1. `cur = shared.ticket.load()`; extract `t_gen = cur >> 24`, `first = cur & 0xFFFFFF`. If `t_gen == 0`, return.
+    2. `desc = shared.phase_desc.load()`; extract `d_gen = desc >> 24`. If `d_gen != t_gen`, **retry (`continue`) without modifying `ticket` or `pending`**.
+    3. Extract `total = (desc >> 4) & 0xFFFFF`. If `first >= total`, return (all chunks claimed).
+    4. Attempt `shared.ticket.compare_exchange(cur, (t_gen << 24) | (first + CHUNK))`. If CAS fails (another thread claimed it OR a new generation overwrote `ticket`), **retry (`continue`) without consuming any valid chunk**.
+    5. On CAS success, this thread exclusively owns `[first, min(first + CHUNK, total))` of `t_gen`. Because `pending.add(chunks)` happened-before `phase_desc.store` happened-before `ticket.store` happened-before this CAS, `pending` cannot reach `0`—and therefore the caller cannot leave `pending.wait()` or begin `gen + 1`—until this thread finishes `dispatch(desc & 0xF, w, first, last)` and calls `shared.pending.done()`.
+  - **Mandatory verification in `s-arrows-fly`:** Dedicated runner unit test injecting deliberate worker delays across alternating empty (`0`), tiny (`1..64`), and full (`5,000`) phases to verify both liveness (no lost tickets / deadlocks) and `1t == 2t == 4t` digest parity.
+- **Serial commit order & pure RNG:** `sim::resolve` commits missile hits in ascending `missile_id` order, then admits new AI launches in ascending `agent` index order. All aiming/spread/stagger draws use `melee::draw` (`Purpose` extended with `RangedSpreadYaw`, `RangedSpreadPitch`, `RangedStagger`, `RangedTarget`) and `core/battle/trig.pmr` only.
+- **Complete `world::digest` coverage:** Hash ALL behavior-affecting ranged state into `world::digest`: every active missile (`id`, `published_rev`, `kind`, `shooter`, `side`, `weapon_slot`, `release_tick`, `age_ticks`, canonical `(qx0..qvz0)`, live `(x..vz)`, `base_damage`, `flags`), pool allocation state (`next_missile_id`, `missile_rev`, `free_head`, `free_tail`, live `free_slots` queue order, `block_change_rev`), per-agent carry/draw state (`active_slot`, `swap_ticks`, `ammo_pool_left`, `draw_ticks`, `draw_pitch`), and formation ranged orders (`shoot_target`, `hold_fire`, `shoot_override`).
 
 ---
 
-### 4. Multi-Weapon Carry (`s-two-weapons`) & Takeover/Bearer Invariants
+### 4. Multi-Weapon Carry (`s-two-weapons`), Shared Ammo Pools & Captain/Bearer Transitions
 
-- **`UnitKind` (`core/battle/content.pmr`):** Replaces single `weapon/damage/reach/cooldown_ticks` with `weapons: [WEAPON_SLOTS_MOST]WeaponSlot` (`WEAPON_SLOTS_MOST = 4`) and `weapon_count: u8` (`1..4`). Each `WeaponSlot` tags melee vs ranged stats, hand count, and initial ammo (`0xFFFF` sentinel for unlimited).
+- **`UnitKind` (`core/battle/content.pmr`):** Replaces single `weapon/damage/reach/cooldown_ticks` with `weapons: [WEAPON_SLOTS_MOST]WeaponSlot` (`WEAPON_SLOTS_MOST = 4`), `weapon_count: u8` (`1..4`), and `ammo_pool_cap: [AMMO_POOLS_MOST]u16` (`AMMO_POOLS_MOST = 4`; `0xFFFF` = unlimited, `0` = unused). Each `WeaponSlot` holds melee or ranged stats, hand count, and `ammo_pool: i8` (`-1` for melee/unlimited, `0..AMMO_POOLS_MOST-1` indexing the unit's shared pool table). Two `"quiver"` weapons matching the same quiver share the same `ammo_pool` index and never duplicate ammo; each `"stack"` weapon owns its own pool index.
 - **Per-agent state (`core/battle/world.pmr`):**
   - `active_slot: Array[u8]` (`0..weapon_count-1`)
-  - `swap_ticks: Array[u8]` (remaining swap animation/lockout ticks; cannot strike, block, or draw while `> 0`)
-  - `ammo_left: Array[u16]` (flat `count * WEAPON_SLOTS_MOST`; 40 KB at 5,000 agents)
-  - `draw_ticks: Array[u16]` (for ranged draw progress on living archers; 0 when not drawing)
-  - `draw_pitch: Array[i8]` (quantized aim elevation while drawing, for snapshot/pose rendering)
-- **Form mapping (`core/battle/forms.pmr`):** `forms.of_entry` widens to `of_entry_slot` (`entry * WEAPON_SLOTS_MOST + slot -> form_index`) so an archer holding a bow uses the bow body/rig and the same soldier swapped to a sword uses the sword body/rig.
-- **Invariants:**
-  - **Weapon-at-release:** `fight::Pending` records `weapon_slot` alongside `entry`, and active missiles record `base_damage` + `kind` at launch, so mid-swing or mid-flight swaps never corrupt resolution.
-  - **Takeover (`D-V5EETXPLO65INUOS`):** Taking over a soldier preserves that soldier's `active_slot` and remaining `ammo_left[]` (never refilling quivers or swapping gear); `fight::on_embody` clears any in-progress draw and sets `owned_since = w.tick`.
-  - **Standard pickup (`D-RFKOGXCGXOYMT6HW`):** A soldier picking up a fallen standard switches to the troop's `bearer` unit entry (`active_slot = 0`, one-handed sidearm, no shield, no two-handed bow).
-  - **Swap cancels active state:** Initiating a swap drops any held guard, cancels any cocked melee blow or drawn bow (preserving the arrow in the quiver!), and refreshes `effective_cooldown[agent]` and cached skill curves for `(w.person[agent], new_slot)`.
+  - `swap_ticks: Array[u8]` (`0..255`; cannot strike, block, or draw while `> 0`)
+  - `ammo_pool_left: Array[u16]` (flat `count * AMMO_POOLS_MOST`; 40 KB at 5,000 agents)
+  - `draw_ticks: Array[u16]` (`0` when not drawing)
+  - `draw_pitch: Array[u8]` (quantized aim pitch bucket `0..15` while drawing)
+- **Form mapping (`core/battle/forms.pmr`):** `forms.of_entry` widens to `of_entry_slot` (`entry * WEAPON_SLOTS_MOST + slot -> form_index`) so an archer holding a bow uses the bow body/rig and swapped to a sidearm uses the sidearm body/rig.
+- **Captain-entry replacement rule retained & exact transition table (`world.pmr#arm`, `L-THJVU2UYSQ3XTF2T`):**
+  We **retain** the existing captain-entry model (`world::arm` assigns `troop.captain` while `w.player[agent] >= 0`, `troop.bearer` while `bears`, else `troop.entry_of(agent)`; `core/save/battle.pmr` reconstructs `w.kind[agent]` from the same rule; `client/served.pmr` resolves `Member.{avatar, bearer, standing}` identically). Because §1 Rule 7 enforces identical `weapon_count`, per-slot `is_ranged`, and ammo-pool layout across a troop's `captain` and every set in `sets[]`, every entry transition is exact and fail-safe:
+  1. **Ranker ↔ Captain (`hand_over` taking a ranker, `release` returning a ranker):** `w.kind[agent]` transitions `drawn ↔ troop.captain`. `active_slot[agent]` is preserved 1:1. Each `ammo_pool_left[agent, p]` is preserved and clamped to `min(current, new_entry.ammo_pool_cap[p])` (never refilling spent arrows on takeover or release). `clear_combat` + `fight::on_embody` cancel any active draw, swap, cock, wind-up, or guard (0 ammo spent) and refresh skill curves for `(w.person[agent], new_entry, active_slot)`.
+  2. **Ranker → Bearer (`raise_standards` standard pickup):** `w.kind[agent]` becomes `troop.bearer`. `active_slot[agent]` resets to `0` (bearer's 1h melee weapon), transient combat/draw/swap state clears, and existing `ammo_pool_left` stays dormant (neither spent nor refilled while carrying the standard).
+  3. **Bearer → Captain (`hand_over` taking over a standing bearer):** `hand_over` clears `bears`, sets `w.kind[agent] = troop.captain`, and `raise_standards` immediately hands the standard to another standing non-player soldier (`world.pmr:625–639`). `active_slot[agent]` resets to `0` (captain's default slot) and dormant `ammo_pool_left[agent, p]` clamps to `min(current, captain.ammo_pool_cap[p])` (so a ranker who already fired arrows before picking up the standard does not regain spent ammo when taken over).
+  4. **Living → Fallen:** Fallen agents retain their final `w.kind[agent]`, `active_slot[agent]`, and `bears` bit so corpses render with the weapon/standard they fell holding.
+  5. **Weapon-at-release & swap cancellation:** `fight::Pending` records `weapon_slot` alongside `entry`, and active missiles capture `base_damage` + `kind` at launch. Initiating a swap drops any held guard, cancels any cocked blow or drawn bow (preserving the arrow in its pool), and refreshes `effective_cooldown` / ranged cadence caches for `(w.person[agent], new_slot)`.
+- **Client resolution contract (`client/served.pmr`):** `Member` retains `{standing, bearer, avatar}` and indexes render body kinds by `(entry_role, active_slot)` using `active_slot` directly from the snapshot's `stance` byte at that historical tick.
 
 ---
 
@@ -176,50 +237,56 @@ relieve (serial)
 
 - Add broad skill `"archery"` (bows cut) and later `"throwing"` (javelins cut).
 - Add weapon-family proficiencies `"long_bow"`, `"recurve_bow"` (and later `"javelin"`).
-- `skills.json#weapons` enforces 1:1 fail-closed mapping of every melee AND ranged weapon family.
-- Model C (`applied_skill = max(broad_skill, 0.0) * rank.factor`, unclamped above 100, exact `1.0` at `neutral_applied = 50.0`, zero float work when `person_index < 0`) modulates **only person contributions**, never equipment base stats (`muzzle_speed_mps`, `drag_k`, `damage`, `quiver.count`):
-  1. **Draw & reload cadence:** Applies `cadence_multiplier` to `(draw_ticks, reload_ticks)`, floored at the weapon's physical `(min_draw_ticks, min_reload_ticks)`.
-  2. **Aiming dispersion / sway:** Adds an `accuracy` curve section in `skills.json` (`neutral_applied = 50.0 → 1.0`, wider below neutral, hyperbolic diminishing reduction above neutral, unclamped above 100) scaling `spread_deg` down toward the weapon's mechanical floor `min_spread_deg`. Both AI release dispersion and player reticle sway/dispersion read this exact curve (`D-4V36OLH2HLC3LFL4`).
-  3. **AI tactical modulation (`brain::SkillMod`):** Extends `SkillMod` with neutral-`1.0` `lead_scale` (moving-target lead accuracy) and `ff_margin_scale` (friendly-fire hold-off tightness).
+- Generalize `skills.pmr:173–195` (currently melee-indexed against `melee_rules.weapons`) to a unified weapon-family mapping table covering every melee AND ranged weapon family 1:1 fail-closed.
+- Model C (`applied_skill = max(broad_skill, 0.0) * rank.factor`, unclamped above 100, exact `1.0` at `neutral_applied = 50.0`, zero float work when `person_index < 0`, `D-NI7THLLXTDZ7TRCR`) modulates **only person contributions**, never equipment base stats (`muzzle_speed_mps`, `drag_k`, `damage`, `quiver.count`):
+  1. **Draw & reload cadence (`skills::resolve_ranged_cadence`):** Applies `cadence_multiplier` to `(draw_ticks, reload_ticks)`, floored at the weapon's physical `(min_draw_ticks, min_reload_ticks)`. Used identically by AI archers and host-authoritative player `Loose` validation (`D-4V36OLH2HLC3LFL4`).
+  2. **Aiming dispersion / sway:** Adds an `accuracy` curve section in `skills.json` (`neutral_applied = 50.0 → 1.0`, wider below neutral, hyperbolic diminishing reduction above neutral, unclamped above 100) scaling `spread_deg` down toward `min_spread_deg` for both AI release dispersion and player reticle sway.
+  3. **AI tactical modulation (`brain::SkillMod`):** Extends `SkillMod` with neutral-`1.0` `lead_scale` and `ff_margin_scale`.
 
-#### Weapon-Driven Ranged AI (Departure from `D-PQKRP7TP742ZRI5A`)
+#### Weapon-Driven Ranged AI (Replacing Future `BrainStyle` Consequence of `D-PQKRP7TP742ZRI5A`)
 
-`D-PQKRP7TP742ZRI5A` originally noted that future ranged troops would extend `BrainStyle` with `Skirmisher` and `Archer`. We intentionally **do not** add ranged variants to `BrainStyle`: doing so couples melee fighting style with ranged carry and causes combinatorial churn (e.g., levy bowmen with cudgels vs retainer archers with swords vs shield-bearing javelin skirmishers vs future mounted horse archers).
+`D-PQKRP7TP742ZRI5A` noted in its consequences that future ranged troops would extend `BrainStyle` with `Skirmisher` and `Archer`. We keep `D-PQKRP7TP742ZRI5A`'s melee-profile decision intact while explicitly replacing that future consequence: extending `BrainStyle` couples melee fighting style with ranged carry and causes combinatorial churn across levy bowmen, retainer archers, shielded skirmishers, and future mounted archers.
 
 Instead:
-- `BrainStyle` remains purely the melee/manoeuvre fighting style (`RabbleMob`, `SpearLine`, `SwordShield`, `BareFighter`, `ShockCavalry`).
+- `BrainStyle` remains purely the melee/manoeuvre style (`RabbleMob`, `SpearLine`, `SwordShield`, `BareFighter`, `ShockCavalry`).
 - `BrainProfile` gains an optional `"ranged": RangedSpec` section in `brains.json` (fail-closed: required iff the troop's kit contains any ranged weapon; forbidden otherwise).
 - `RangedSpec` holds: `engage_min_m`, `engage_max_m`, `sidearm_enter_m`, `sidearm_exit_m`, `volley_stagger_s`, `draw_hold_min_ms`, `draw_hold_max_ms`, `lead_accuracy`, `ff_corridor_half_m`, `ff_clearance_height_m`, `muzzle_clear_m`.
 - **Behaviour in `sim::steer`:**
-  - **Sidearm hysteresis:** If any enemy is within `sidearm_enter_m` (or ammo is 0 and melee slot exists), request swap to melee slot; if wielding melee with ammo > 0 and no enemy within `sidearm_exit_m`, swap back to ranged slot (skipped while formation is ordered `Engage`).
+  - **Sidearm hysteresis:** If any enemy is within `sidearm_enter_m` (or active ranged pool is `0` and a melee slot exists), request swap to melee slot; if wielding melee with ranged ammo > 0 and no enemy within `sidearm_exit_m`, swap back to ranged slot (skipped while formation is ordered `Engage`).
   - **Target selection:** Picks an enemy within `(engage_min_m, engage_max_m)`—preferring the formation's ordered `shoot_target` formation if set, else nearest valid enemy formation—evaluating at `retarget_ticks` cadence.
-  - **Ballistic lead & elevation solver:** Estimates flight time `T` with drag correction (`T ≈ R / (v0 * cos θ) * (1 + 0.5 * drag_k * R)`), leads target velocity by `lead_accuracy * SkillMod.lead_scale`, solves low-arc launch pitch via `trig::arctan2` + `sqrt`, applies 1 drag-compensation refinement, and rejects shots outside `[min_pitch_deg, max_pitch_deg]` or range.
-  - **Friendly-fire check (`hits-anyone-careful` vs `order-overrides`) & shallow archer shapes:**
-    1. *Intra-formation clearance & default archer shapes (found in probe):* Tight multi-rank infantry blocks (`block`, 10 ranks × `1.1 m` spacing) firing low arcs (`~10°` at 105 m) shoot directly into their own front rank's heads (`1.45 + 1.1*tan(10°) = 1.64 m < 1.85 m`). Archer formations therefore default in `content/battle/formations.json` to a shallow, wider-spaced `archer_line` / skirmish shape (2–4 ranks, `rank_spacing >= 2.2–2.4 m`, or staggered half-column ranks).
-    2. *Muzzle safety (always on, even under override):* checks immediate `1..2` grid cells in front (`<= muzzle_clear_m`) and verifies trajectory height `z(d) > comrade_tall_m + margin` over front-rank comrades so deep or tightly compressed rear ranks hold fire (or loft over them when range allows) instead of hitting their own rank-mates.
-    3. *Line/melee safety (`O(F)` over friendly formations, skippable when `formation.shoot_override == true`):* for each friendly formation whose `OccupiedBox` overlaps the 2D corridor of half-width `ff_corridor_half_m`, evaluates ballistic height `z(s)` at that distance; holds fire if `z(s) < tallest_foot_m + ff_clearance_height_m`.
-  - **Draw telegraph & release:** Draws for `effective_draw_ticks + stagger` while exposing `DRAWN_BACK` + quantized pitch in snapshots so targets and players see the volley coming, then writes `launch_intent[agent]` for serial admission in `sim::resolve`.
+  - **Ballistic lead & elevation solver:** Estimates flight time with drag correction (`T ≈ R / (v0 * cos θ) * (1 + 0.5 * drag_k * R)`), leads target velocity by `lead_accuracy * SkillMod.lead_scale`, solves low-arc launch pitch via `trig::arctan2` + `sqrt`, applies 1 drag-compensation refinement, and rejects shots outside `[min_pitch_deg, max_pitch_deg]` or range.
+  - **Friendly-fire restraint (`hits-anyone-careful` vs `order-overrides`) & shallow archer shapes:**
+    1. *Default archer shapes (`content/battle/formations.json`):* Tight 10-rank infantry blocks (`block`, `1.1 m` rank spacing) firing low arcs shoot into their own front rank's heads (`1.45 + 1.1·tan 10° = 1.64 m < 1.85 m`). Archer formations default to a shallow, wider-spaced `archer_line` / skirmish shape (2–4 ranks, `rank_spacing >= 2.2–2.4 m`).
+    2. *Muzzle safety (always on, even under override):* checks immediate `1..2` grid cells ahead (`<= muzzle_clear_m`) and requires trajectory height `z(d) > comrade_tall_m + margin` over front-rank comrades so compressed rear ranks hold fire rather than shooting their own rank-mates.
+    3. *Line/melee safety (`O(F)` over friendly formations, skipped ONLY when `formation.shoot_override == true`):* for each friendly formation whose `OccupiedBox` overlaps the 2D corridor of half-width `ff_corridor_half_m`, evaluates `z(s)` at that distance and holds fire if `z(s) < tallest_foot_m + ff_clearance_height_m`.
+    4. **Override auto-expiry invariant:** `formation.shoot_override` is bound specifically to `formation.shoot_target`; whenever `shoot_target` is eliminated (`alive == 0`), invalid, or replaced by any non-`ShootFormation` order (e.g. `FireMode`, `Hold`, `March`, `Engage`), `shoot_override` clears to `false` immediately so an override never silently authorizes firing through friends at a fallback target.
+  - **Draw telegraph & release:** Draws for `effective_draw_ticks + stagger` while exposing `DRAWN_BACK` + quantized pitch in snapshots, then writes `launch_intent[agent]` for serial admission in `sim::resolve`.
 
 #### Formation Orders & AI Commander (`s-archers-commanded`)
 
-- Append to `uplink::OrderKind` and `orders::Aim`:
-  - `ShootFormation { target: int }` — directs a ranged formation to focus fire on enemy formation `target`, setting `shoot_override = true` (overriding friendly-fire melee hold-off per `ordered-into-melee=order-overrides`).
-  - `FireMode { hold_fire: bool }` — toggles `HoldFire` / `FireAtWill` (and clears `shoot_override`).
-- AI commander (`ai_assess`, `ai_plan`, `ai`) classifies ranged-primary formations (`Capability.Ranged` derived from kit, not unit IDs), positions them behind the line or on open flanks within `engage_max_m`, holds fire when saving ammo out of range, and issues `FireAtWill` (never recklessly overriding into its own melee unless scripted/ordered).
+- Append to `uplink::OrderKind` (8-byte simple orders) and `orders::Aim`:
+  - `ShootFormation { target: int }` — focuses fire on enemy formation `target` and sets `shoot_override = true` for that target (`ordered-into-melee=order-overrides`).
+  - `FireMode { hold_fire: bool }` — toggles `HoldFire` / `FireAtWill` and clears `shoot_override = false`.
+- AI commander (`ai_assess`, `ai_plan`, `ai`) derives `Capability.Ranged` from kit (never unit IDs), positions ranged formations behind the line or on open flanks within `engage_max_m`, holds fire out of range, and issues `FireAtWill` (never recklessly overriding into friendly melee unless explicitly ordered).
 
 ---
 
-### 6. Snapshot/Wire State, Bounded Landed Display & Budget Proof
+### 6. Snapshot/Wire State, Bounded Landed Display & Shared Bandwidth Proof
 
-#### A. Agent Snapshot Extension (`core/net/agent_code.pmr`, `header_code.pmr`)
+#### A. Agent Snapshot Extension & Ranged-Aware Decode (`core/net/agent_code.pmr`, `header_code.pmr`, `snapshot.pmr`)
 
 - Widen `STANCE_BITS` from `2` to `5` (`STANCE_MOST = 31`):
   - bit 0 (`1`): `DRAWN_BACK` (living: melee cocked OR ranged drawing) / `KILL_KNOWN` (dead)
   - bit 1 (`2`): `BEARS`
   - bits 2..3 (`4, 8`): `WEAPON_SLOT` (`active_slot & 3`, covers `WEAPON_SLOTS_MOST = 4`)
   - bit 4 (`16`): `SWAPPING` (`swap_ticks > 0`)
-- When a living agent's active slot is ranged, `swing` carries 4-bit quantized draw pitch (`0..15`, strictly `< AT_YOU = 16`, covering weapon pitch bounds in ~7° steps) and `wind` carries remaining draw/swap ticks (`0..255`). Because both ends share content (`agreed_digest`), the client knows deterministically whether `active_slot` is ranged or melee.
-- `header_code::AvatarState` adds `ammo_left: u16` (+2 B) and `slot_flags: u8` (+1 B) so the player's HUD quiver count and active slot stay authoritative across prediction, loss, and reconnect (`AVATAR_BYTES: 24 → 27`, `WORST_BYTES: 71 → 74`).
+- **Ranged-aware decode in `snapshot::held` (eliminates collision with `STOPPED = 8` / `AT_YOU = 16` in `snapshot.pmr:794–796`):**
+  1. **Dead (`state.health == 0`):** `swing = 0`, `stopped = false`, `at_you = false`, `pitch = 0`, `swapping = false`, `slot = (stance >> 2) & 3`, `bears = (stance & BEARS) != 0`, `kill = if (stance & KILL_KNOWN) != 0 then some(Kill(state.swing, state.face)) else none`.
+  2. **Alive & swapping (`(stance & SWAPPING) != 0`):** `swapping = true`, `wind = state.wind` (remaining swap ticks, `<= 255`), `cocked = false`, `swing = 0`, `stopped = false`, `at_you = false`, `pitch = 0`, `guard = -1`.
+  3. **Alive & not swapping:** Determine `is_ranged = client.slot_is_ranged(agent, bears = (stance & BEARS) != 0, slot = (stance >> 2) & 3)`. Because §1 Rule 7 guarantees `captain` and every set in `sets[]` have identical `is_ranged` per slot and `bears` is carried in the exact same `stance` byte of that historical tick, `is_ranged` is unambiguous at every historical tick without tracking historical player ownership:
+     - **If `is_ranged`:** `pitch = state.swing & 15` (`0..15`, linearly mapping `[min_pitch_deg, max_pitch_deg]`, NEVER masked by `STOPPED = 8` or `AT_YOU = 16`), `swing = 0`, `stopped = false`, `at_you = false`, `cocked = (stance & DRAWN_BACK) != 0`, `wind = state.wind` (remaining draw ticks; encoder saturates `min(remaining_ticks, 255)` while sim holds `u16`, and `core/net/content.pmr#fit` enforces base `draw_ticks <= 255` and `swap_ticks <= 255`).
+     - **If melee (`not is_ranged`):** Existing melee decode unchanged (`swing = state.swing % STOPPED`, `stopped = (state.swing & STOPPED) != 0`, `at_you = state.swing >= AT_YOU`, `pitch = 0`).
+- `header_code::AvatarState` adds `ammo_left: u16` (+2 B, active slot's pool) and `slot_flags: u8` (+1 B: active slot + swapping/drawing flags) so HUD quiver count stays authoritative (`AVATAR_BYTES: 24 → 27`, `WORST_BYTES: 71 → 74`).
 - **Exact `check_blocks` proof (`core/net/content.pmr`):**
   - `datagram_bytes = 1200`, `PREFIX_BYTES = 6`, `WORST_BYTES = 74`, `tag_worst_bits(65535, 255) = 51`.
   - `room = (1200 - 6 - 74) * 8 - 51 = 8,909` bits.
@@ -227,152 +294,253 @@ Instead:
   - `motion = 2*35 + 2*17 + 17 = 121` bits; `melee = 17 + 11 + 9 + 17 + 11 = 65` bits (`signed_bits(31) = 11`).
   - `worst_bits = max(87, 1 + 121 + 1 + 65) = 188` bits/agent.
   - `32 * 188 = 6,016` bits `<= 8,909` bits (**2,893 bits = 90 bits/agent headroom**).
-  - Steady-state cost for non-swapping slot-0 soldiers: **0 extra bits** (`dstand == 0`).
+  - Unchanged slot-0 delta frames cost **0 extra bits** (`dstand == 0`); whole snapshots add 3 bits only on agents with non-zero `face` or `stance`.
 
 #### B. In-Flight Missiles as Snapshot State (`KIND_MISSILES = 10` in `handshake.pmr`)
 
-In-flight missiles are replicated as **state**, never fire-and-forget spawn events, so packet loss, reorder, late join, reconnect, or save resume cannot silently lose airborne arrows.
+In-flight missiles are replicated as **state**, never fire-and-forget spawn events, using an authoritative monotonic **publication revision** (`w.missile_rev: u32`, starting at `0`, bumped `+1` on every missile admission or removal; `0` is the unacked/empty sentinel) completely decoupled from physical `release_tick`.
 
-- Partition the `4096` missile slots into **`128` atomic blocks of `32` slots** (`MISSILE_BLOCK = 32`).
-- Each player's `MissileBook` holds fixed `O(1)` state: `acked_tick: [128]int`, `sent_at: [128]int`, `known_empty: [128]bool`, `landed_cursor: u64` (~1.2 KB/player, zero dynamic allocation).
-- For each non-empty block (or newly-emptied block where `not known_empty[b]`):
-  - `block_idx: u8` (1 B), `active_mask: u32` (4 B), `new_mask: u32` (4 B).
-  - A slot `s` is set in `new_mask` iff it is active AND `launch_tick[s] > book.acked_tick[b]` (not yet confirmed by this client).
-  - For each set bit in `new_mask`, append its immutable 20-byte launch record: `id: u32`, `kind: u8`, `age_ticks: u16`, `x0, y0, z0: 3×u16` (`1/32 m` XY, `1/64 m` Z), `vx0, vy0, vz0: 3×i16` (`1/64 m/s`), `flags: u8`.
-  - **Worst-case single block:** `9 + 32 * 20 = 649` bytes, strictly `<= 1187` bytes available after `PREFIX_BYTES (6) + KIND_MISSILES header (7)` — every block is atomic and always fits one datagram.
-  - **Steady-state already-confirmed arrows:** cost **0 bytes** beyond the 1-bit `active_mask` flag (9 B for up to 32 flying arrows!).
-  - **Loss recovery & termination:** Client acknowledges received missile block runs in `uplink::Command` (`missile_acks`, same `(tick, first_block, blocks)` run-length format as agent acks, max 16 runs). Any block lost in transit keeps its older `acked_tick[b]`, so `launch_tick > acked_tick[b]` automatically resends its unconfirmed launches on the next snapshot (`sent_at[b] < confirmed`). Any terminated arrow whose landing event was dropped is immediately cleared as soon as its bit clears in `active_mask` (or its slot holds a new `id`).
+- **16-slot atomic blocks:** Partition `MISSILES_MOST = 4096` into **`MISSILE_BLOCKS = 256` atomic blocks of `MISSILE_BLOCK = 16` slots**.
+  - Per-block mutation tracking in `World`: `block_change_rev: [256]u32` (bumped to `w.missile_rev` whenever any slot in block `b` is admitted or terminated).
+  - Per-seat `MissileBook` (fixed `O(1)` allocation = **`3,340 B/seat`**, `26.7 KB` for 8 seats):
+    - `acked_rev: [256]u32` (initialized `0`),
+    - `sent_rev: [256]u32` (highest `snap_rev` sent to this seat for block `b`; initialized `0`),
+    - `sent_snap: [256]u32` (snapshot counter when block `b` was last sent; initialized `0`),
+    - `sent_nonempty: [256]bool` (`true` once a non-empty block `b` has been sent, cleared when `active_mask == 0` is confirmed),
+    - `landed_cursor: u64`, `snapshots: u32`.
+- **Datagram & block wire layout:**
+  - `PREFIX_BYTES (6)` + `KIND_MISSILES` header (`11 B`: `kind: u8 = 10`, `snap_rev: u32`, `host_tick: u32`, `block_count: u8`, `landed_count: u8`) → **`1,183 B`** payload per `1,200 B` datagram.
+  - Each encoded block carries a **`5 B` header** (`block_idx: u8`, `active_mask: u16`, `new_mask: u16`) followed by `popcount(new_mask)` immutable **`20 B` launch records**: `id: u32`, `kind: u8`, `age_ticks: u16`, `qx0, qy0, qz0: 3×u16`, `qvx0, qvy0, qvz0: 3×i16`, `flags: u8`.
+  - **Worst-case single block:** `5 + 16 * 20 = 325 B`. **`3` full blocks (`975 B`)** fit in a single `1,200 B` datagram (leaving `208 B` for additional launches, steady-state blocks, or landed events). Steady-state already-acked blocks cost `5 B` each (up to `236` blocks = `3,776` flying arrows in 1 datagram).
+- **Eligibility, `new_mask ⊆ active_mask`, & empty-block confirmation:**
+  - Block `b` needs transmission iff: (i) `active_mask != 0` (live arrows exist), OR (ii) `active_mask == 0` AND `book.sent_nonempty[b]` AND `book.acked_rev[b] < w.block_change_rev[b]` (client has not yet confirmed the block emptied). Fresh clients with `sent_nonempty[b] == false` never receive empty blocks.
+  - Bit `i` in `new_mask` is set iff bit `i` is set in `active_mask` AND `w.missile_pub_rev[b*16 + i] > book.acked_rev[b]`. Because `published_rev >= 1` is assigned at admission, tick-0 launches (`1 > 0`), rewound player releases (`release_tick < w.tick`, admitted at `published_rev > acked_rev[b]`), and rapid slot replacements (`new_pub_rev > acked_rev[b]`) are ALL guaranteed to be sent, and **`new_mask ⊆ active_mask` holds by construction**.
+  - On send at `snap_rev = w.missile_rev`: `book.sent_rev[b] = max(book.sent_rev[b], snap_rev)`, `book.sent_snap[b] = book.snapshots`; if `active_mask != 0`, set `book.sent_nonempty[b] = true`.
+- **Validated host acknowledgements:**
+  - Client acknowledges decoded block runs `(rev: u32, first_block: u8, blocks: u8)` in `uplink::Command.missile_acks` (max `MISSILE_ACKS_MOST = 16` runs, `6 B`/run).
+  - Host rejects any run with `blocks == 0` or `first_block + blocks > 256`; for each `b` in the run, ignores `ack.rev == 0` or `ack.rev > book.sent_rev[b]` (preventing forged acks or post-save-rollback poisoning). Otherwise sets `book.acked_rev[b] = max(book.acked_rev[b], ack.rev)`, and clears `book.sent_nonempty[b] = false` if `active_mask == 0` and `book.acked_rev[b] >= w.block_change_rev[b]`.
+- **Client decode, stale-block rejection, slot replacement & no-ack-on-corrupt:**
+  - Client validates the ENTIRE datagram before mutating state or queueing ANY acknowledgement: reject the whole datagram (apply nothing, queue **0 acks**) on cursor truncation, duplicate/invalid `block_idx`, `(new_mask & ~active_mask) != 0`, `id == 0`, unknown `kind >= content.missiles.len()`, `age_ticks >= kind.max_flight_ticks`, or out-of-range coordinates/flags.
+  - Per-block **stale rejection:** client tracks `last_block_rev: [256]u32` (init `0`). If `snap_rev <= client.last_block_rev[b]`, skip block `b` (out-of-order UDP datagrams cannot resurrect dead arrows or regress slots).
+  - When `snap_rev > client.last_block_rev[b]`: set `last_block_rev[b] = snap_rev`, queue ack `(snap_rev, b)`, clear every slot with `active_mask` bit `0`, install/replace every slot with `new_mask` bit `1` (overwriting any previous `id` cleanly), and retain already-known slots with `active_mask == 1, new_mask == 0`.
+- **Reconnect & unreachability reset:**
+  - Fresh join / `goes_on == false` (`forget(player)`): zero `acked_rev`, `sent_rev`, `sent_snap`, `sent_nonempty`, and set `landed_cursor = current_landed_seq`. Every active block immediately resends cleanly under the scheduler; empty blocks cost `0 B`.
+  - Temporary unreachability (`not host.in_reach(player)`): skip `KIND_MISSILES` and `LandedEvent`s completely (**`0 B/s`**). When `in_reach` resumes (`goes_on == true`), advance `landed_cursor = max(landed_cursor, current_landed_seq - LANDED_PER_SNAP_MOST)` so no landed backlog floods the link while dirty/emptied blocks catch up inside the scheduler.
 
 #### C. Bounded Visual Landed Missiles
 
-- **Host:** Single fixed ring `landed: [1024]LandedEvent` with monotonic `landed_seq: u64` (zero per-client retention, not persisted in saves). Each `LandedEvent` (`17 B` on body/shield, `15 B` on ground) carries `missile_id: u32`, `kind: u8`, `surface: u8`, `victim: 24-bit agent id`, body-local `(bx, by, bz): 3×i16` (or ground `(x, y)`), and impact `(yaw: u8, pitch: i8)`.
-- **Delivery:** Best-effort (no retransmission), strictly capped at `LANDED_PER_SNAP_MOST = 64` newest events within `LANDED_TTL_TICKS = 15` (`0.5 s`), packed after active missile blocks inside the same per-player byte cap. Overflow drops the oldest visual landings silently while `active_mask` and agent health snapshots remain authoritative.
-- **Client:** Fixed-cap stuck-missile ring (e.g., 1,024 total, max 6 per body/shield) with oldest-eviction and TTL fade. Respects the gore switch (`D-PVTOV3P2MKUUD6FJ`): body/horse stuck visuals are suppressed client-side when gore is off, while shield and ground arrows remain visible.
+- **Host:** Single fixed ring `landed: [1024]LandedEvent` with monotonic `landed_seq: u64` (`24,576 B` global, zero per-client retention, not persisted in saves). Each `LandedEvent` (`17 B` body/shield, `15 B` ground) carries `missile_id: u32`, `kind: u8`, `surface: u8`, `victim: 24-bit agent id`, body-local `(bx, by, bz): 3×i16` (or ground `(x, y)`), and impact `(yaw: u8, pitch: i8)`.
+- **Delivery:** Best-effort (no retransmission), capped at `LANDED_PER_SNAP_MOST = 64` newest events within `LANDED_TTL_TICKS = 15` (`0.5 s`), packed only into leftover bytes after active missile blocks.
+- **Client:** Fixed-cap stuck-missile ring (1,024 total, max 6 per body/shield) with oldest-eviction and TTL fade. Respects the gore switch (`D-PVTOV3P2MKUUD6FJ`): body/horse stuck visuals are suppressed client-side when gore is off, while shield and ground arrows remain visible.
 
-#### D. Worst-Case Bandwidth & Unreachable-Client Proof (`D-HIF5COZLUTITDA4D`)
+#### D. Shared Per-Seat Bandwidth Scheduler & Worst-Case Budget Proof (`D-HIF5COZLUTITDA4D`)
 
-- **Hard ceiling per active `in_reach` player:** `missile_budget_bytes_per_snap = 6,000 B` (max 5 datagrams × 1,200 B + 5 × 28 B UDP/IP = `6,140 B/snap` × 20 Hz = **`0.982 Mbit/s` absolute ceiling**). Synchronized 1,000-arrow bursts (`~20 KB`) pace cleanly across 3–4 snapshots (150–200 ms), nearest blocks to the player's avatar first, without dropping state or bursting past the link budget.
-- **Sustained heavy volley (1,000 archers at 1 shot / 1.8 s = 556 arrows/s, ~1,260–1,320 airborne):**
-  Without RTT resend pacing (`launch_tick > acked_tick[b]` resending unacked launches on every 20 Hz snapshot across a 100 ms RTT for 50 ms loss recovery), measured steady-state missile + landed wire cost is **`0.379–0.382 Mbit/s`** per active seat (`~62.5` launch records including RTT resends + `~21` landed events + active block masks + 28 B UDP/IP headers). Combined with agent snapshots on the busiest melee clash seat (`~2.21 Mbit/s`), total peak upload is **`2.593 Mbit/s <= 3.000 Mbit/s`** (`0.407 Mbit/s` headroom). `MissileBook.sent_at[b]` is already retained if future larger bursts ever want optional RTT resend pacing (which halves launch resends to `~0.25 Mbit/s`).
-- **Unreachable client (`not host.in_reach(player)`):**
-  - `KIND_MISSILES` and `LandedEvent`s are **skipped completely** (matching `room.pmr#fights_for`): **`0 B/s`** missile/landed traffic.
-  - On reconnection (`in_reach` becomes true), `landed_cursor` jumps to `max(landed_cursor, current_seq - LANDED_PER_SNAP_MOST)`, preventing any catch-up flood, while `acked_tick[b] == 0` sends only currently live airborne arrows inside the `6,000 B/snap` cap.
-  - Host memory is strictly **`O(1)`** (`~1.2 KB/seat` + single 24 KB global ring) regardless of how long a client stays unreachable.
+Rather than giving missiles an independent upload cap that could stack above `3.000 Mbit/s` on top of busy melee agent traffic, **every seat's downstream traffic shares one unified per-seat budget scheduler** enforcing `<= upload_mbit_per_player` (`3.000 Mbit/s` at `20 Hz` = **`18,750 B/snap`**, tracked over a 1-second / 20-snapshot sliding window = `375,000 B/s`, counting `framed_bytes + udp_ip_header_bytes (28 B)` per datagram):
 
-#### E. Protocol & Uplink Changes
+1. **Priority 1 — `KIND_FIGHT`:** Always sent first (gameplay verdicts; `< 150 B/s`), deducted from the seat's snapshot budget.
+2. **Priority 2 — Guaranteed missile floor (`1,228 B/snap` = 1 datagram = `0.196 Mbit/s`):** Reserved before optional far-agent blocks so removals, starvation-aged blocks, and nearby arrows are never starved by melee agent bursts.
+3. **Priority 3 — `KIND_SNAPSHOT` agent blocks:** Consumes up to `seat_budget_remaining - missile_floor`, deducting exact wire bytes of every agent datagram emitted.
+4. **Priority 4 — `KIND_MISSILES` + `LandedEvent`s:** Consumes up to **`min(seat_budget_remaining, MISSILE_SNAP_CAP)`**, where `MISSILE_SNAP_CAP = 3 * 1,228 = 3,684 B/snap` (`0.589 Mbit/s` cap on heavy seats, strictly bounded by `seat_budget_remaining` so combined output can **never** exceed `3.000 Mbit/s`).
+   - **Combined worst-case proof on busiest measured clash seat:** `2.210 Mbit/s` (agents) + `0.002 Mbit/s` (fight) + `0.589 Mbit/s` (3-datagram missile cap) = **`2.801 Mbit/s <= 3.000 Mbit/s`** (`0.199 Mbit/s` headroom). Even if agent traffic spiked to `2.800 Mbit/s`, the shared scheduler automatically clamps missiles down to the `0.196 Mbit/s` floor (`2.998 Mbit/s <= 3.000 Mbit/s`).
+   - **Sub-priorities & starvation bound inside `KIND_MISSILES`:**
+     - *Tier 1 (Removals & starvation guard):* Any block with cleared `active_mask` bits / newly emptied (`acked_rev < block_change_rev`) OR any dirty active block unsent for `>= STARVE_SNAPS` (`4` snapshots = `200 ms`, guaranteeing bounded distant-block liveness).
+     - *Tier 2 (Unacked launches, nearest-first):* Remaining blocks with `new_mask != 0`, ordered ascending by squared 2D distance from the player's avatar to the block's nearest active arrow.
+     - *Tier 3 (Steady-state heartbeats):* Unchanged already-acked active blocks (`5 B` each) sent every `far_every` snapshots.
+     - *Tier 4 (Best-effort `LandedEvent`s):* Newest visual landings within remaining bytes.
+- **Exact 1,000-arrow simultaneous burst arithmetic:**
+  - `1,000` simultaneous launches fill `ceil(1000 / 16) = 63` blocks (`62 × 325 B + 1 × 165 B = 20,315 B` payload).
+  - Packing `3` full blocks (`975 B <= 1,183 B`) per `1,200 B` datagram requires **`21` datagrams** (`20 × 3 = 60` full blocks + 21st datagram carrying `2` full + `1` partial = `815 B`).
+  - At `3` datagrams/snap (`0.589 Mbit/s`), all `1,000` simultaneous arrows replicate across **`7` snapshots (`350 ms`)** with zero budget breach (`<= 2.801 Mbit/s` combined on busiest seat), while the ~`144` arrows nearest the player arrive on snapshot 1 (`50 ms`).
+  - **Untested M3 gate:** The throwaway probe below measured steady-state sustained volleys (`~556` launches/s) without the shared scheduler; **synchronized 1,000-arrow burst + reconnect catch-up + 5% packet loss under the shared scheduler** is a mandatory verification gate in `s-arrows-seen` / `s-archer-gates`.
+
+#### E. Protocol & Full Uplink Size Proof (`core/net/uplink.pmr`, `core/net/handshake.pmr`)
 
 - Bump `handshake::VERSION` (`21 → 22+` per slice changing wire format).
-- Widen `uplink::EventKind` tag byte from 2-bit kind + 6-bit aim to **4-bit kind + 4-bit aim/slot**, appending `Swap`, `Draw`, `Loose`, `CancelDraw` at the end of `EventKind`. `Loose` carries `yaw: u8`, `pitch: i8`, `x_steps: u16`, `y_steps: u16`, `draw_ticks: u16`.
+- Widen `uplink::EventKind` tag byte from 2-bit kind + 6-bit aim to **4-bit kind + 4-bit payload**:
+  - `kind ∈ 0..15`: existing `Guard(0), Cock(1), Blow(2), Way(3)` + appended `Swap(4), Draw(5), Loose(6), CancelDraw(7)` (`8 <= 16`).
+  - `payload ∈ 0..15`: `aim + 1` (`0..8`, fits since `AIMS_MOST = 8`) for melee kinds; `target_slot` (`0..3`) for `Swap`; initial `pitch_bucket` (`0..15`) for `Draw`; `0` (fail-closed) for `Loose` and `CancelDraw`.
+  - `Loose` payload adds `yaw: u8`, `pitch: i8`, `x_steps: u16`, `y_steps: u16` (**`13 B` total per `Loose` event; NO client-supplied `draw_ticks`**).
+- Cap repeated unacked orders per command at `ORDERS_PER_COMMAND_MOST = 16` (matching `EVENTS_MOST = 16` and `ACKS_MOST = 64`), and append `missile_acks` (`MISSILE_ACKS_MOST = 16` runs × `6 B`).
+- **Complete worst-case uplink datagram byte proof (against `core/net/uplink.pmr:165–204` + `handshake.pmr:107`):**
+  - `PREFIX_BYTES (6) + KEY_BYTES (8)` = `14 B`
+  - `KIND_COMMAND (1) + newest: u32 (4)` = `5 B`
+  - `steer_count (1) + max 16 redundant steers × 3 B` = `49 B` (`10 B` at base `input_redundancy = 3`)
+  - `order_count (1) + max 16 FormMarch orders × 12 B` = `193 B`
+  - `ack_count (1) + 64 agent ack runs × 7 B` = `449 B`
+  - `missile_ack_count (1) + 16 missile ack runs × 6 B` = `97 B`
+  - `turn_ack (4) + fight.seen (4) + fight.verdict_ack (2)` = `10 B`
+  - `event_count (1) + 16 Loose events × 13 B` = `209 B`
+  - `stance.watching (1) + stance.number (4)` = `5 B`
+  - **Absolute worst-case total = `1,031 B <= 1,200 B`** (`169 B` headroom even with every limit simultaneously maxed!).
 
 ---
 
-### 7. Player Bow & Lag Compensation (`s-avatar-bow`)
+### 7. Player Bow Action Lifecycle & Exact Rewind Lag Compensation (`s-avatar-bow`)
 
 Consistent with `D-FGZVB444O5T66XOK` and the agreed rule (*"rewind to the tick of the release as the player saw it, and the arrow then flies in host time"*):
 
-1. **Client prediction:** Local draw, movement slowdown (`draw_move_share`), reticle sway (from Model C `archery` skill), pitch+yaw aim, hold, cancel/swap, and immediate local arrow launch on release.
-2. **Host validation (`fight::hear`):** Enforces ownership fence (`stamp >= owned_since`), monotonic `stamp >= latest_stamp`, alive, active slot is ranged, `swap_ticks == 0`, `ammo_left > 0`, `stamp >= w.tick - judge.rewind`, draw duration in `[min_draw_ticks, max_hold_ticks]`, cooldown ready, release `(x, y)` within `trust_m` of rewound avatar pos, `yaw` within `trust_steps` of rewound avatar face (clamped by rider torso limit when mounted), `pitch` within weapon bounds.
-3. **`[release_tick → w.tick]` handoff against `rewind::History`:**
-   - Extend `rewind::History` with `active_slot: u8` and `pose: u16` (+3 B/agent/tick ≈ 555 KB total) so exact rewound `contact::Stand`s (with `went = pos(t) - pos(t-1)`) are reconstructible for every tick in `[w.tick - rewind, w.tick]`.
-   - At `release_tick`, the host spawns the validated arrow (consuming 1 ammo) and fast-forwards it tick-by-tick across `[release_tick, w.tick)` against `rewind::History` (using the exact same single-segment `Ball` → `contact::meets` pipeline, ignoring targets already dead at that tick or dead in live `World`).
-   - **Hit within rewind window** (point-blank / close range): resolves immediately against live `World` (if victim still alive), emits `LandedEvent` + `fight::Verdict(Hit | Blocked)`, and does not enter live flight.
-   - **Still airborne at `w.tick`** (medium / long range): admitted directly into `w.missiles` at its exact `w.tick` position/velocity and flies in live host time thereafter, replicated to all clients in `KIND_MISSILES` and blockable by moving shields.
-   - **Cost:** ≤8 seats firing ~1 shot / 1.5 s = ≤5 fast-forwards/sec (< 0.05 ms each).
+#### A. Authoritative Player Bow Lifecycle (`core/net/fight.pmr`)
+
+- **Contiguous event-ID stream:** `Swap`, `Draw`, `Loose`, and `CancelDraw` travel inside `fight::hear`'s existing strictly contiguous `u16` widened event-ID stream (`id == at.taken + 1 <= bytes::NUMBER_MOST`, `fight.pmr:344–366`). Pre-ownership events (`stamp < at.owned_since`) are ignored (and `Loose` emits `Verdict(id, Fate.Rejected)` so prediction reconciles cleanly).
+- **Authoritative `DrawState` on `fight::Seat` (persisted in `core/save/host.pmr`):**
+  `draw_active: bool`, `draw_start: int`, `draw_slot: u8`, `draw_agent: int`.
+- **Transitions:**
+  - `Swap { target_slot }`: valid iff alive, `stamp >= at.latest_stamp`, `target_slot ∈ 0..weapon_count-1`, `target_slot != active_slot`, `swap_ticks == 0`, not `swinging_at`. Cancels any active melee cock, guard, or `draw_active` (0 ammo spent), starts `swap_ticks`, updates `active_slot`, refreshes skill curves.
+  - `Draw { pitch_bucket }`: valid iff `(not at.draw_active or drawn - at.draw_start >= max_hold_ticks)`, `stamp >= at.latest_stamp`, alive, `swap_ticks == 0`, active slot is ranged (and `mounted_allowed` if mounted), `ammo_pool_left > 0`, `drawn >= at.ready` (where `drawn = clamp(event.stamp, max(w.tick - judge.rewind, at.owned_since), w.tick)`), not `swinging_at`, and `guard_at < 0`. Sets `draw_active = true`, `draw_start = drawn`, `draw_slot = active_slot`, `draw_agent = avatar`, `w.draw_ticks[avatar] = max(1, w.tick - drawn + 1)`, `w.draw_pitch[avatar] = pitch_bucket`. Consumes **0 ammo**.
+  - `CancelDraw`: if `at.draw_active` and `stamp >= at.latest_stamp`, clears `draw_active = false`, `w.draw_ticks[avatar] = 0`. Consumes **0 ammo**.
+  - **Unconditional invalidation (0 ammo spent):** `Guard`, `Cock`, `Swap`, avatar death (`clear_dead_combat`), `fight::on_embody` (takeover/release), `fight::restart` (fresh rejoin), and edited-save slot/role changes all clear `draw_active = false` and `w.draw_ticks[avatar] = 0`.
+  - **`Loose { yaw, pitch, x_steps, y_steps }` (no client `draw_ticks`):**
+    1. Immediately capture and clear `was_active = at.draw_active; set at.draw_active = false; set w.draw_ticks[avatar] = 0` (making duplicate same-stamp releases impossible).
+    2. Validate ALL of: `was_active`, `at.draw_agent == avatar`, `at.draw_slot == w.active_slot[avatar]`, `at.draw_start >= at.owned_since`, `stamp >= at.latest_stamp`, `stamp >= at.draw_start`, alive, `swap_ticks == 0`, active slot ranged, `ammo_pool_left > 0`, **effective cadence `eff_min_draw_ticks <= (stamp - at.draw_start) <= weapon.max_hold_ticks`** (computed via `skills::resolve_ranged_cadence`, never trusting client duration), **strict rewind validity `stamp >= max(w.tick - judge.rewind, judge.history.oldest())` and `stamp <= w.tick`** (never silently clamping unavailable or shallow restored ticks; if `stamp < w.tick`, also require `history.owner_at(stamp, avatar) == seat` and `history.alive_at(stamp, avatar)`), `pitch ∈ [min_pitch_deg, max_pitch_deg]`, and **guaranteed pool capacity `w.missile_count < MISSILES_MOST`** checked BEFORE spending ammo!
+    3. **On any validation failure:** consume **0 ammo**, spawn no missile, emit `Verdict(id, Fate.Rejected)` (client removes its predicted ghost arrow immediately and reconciles ammo from `AvatarState.ammo_left`).
+    4. **On acceptance:** consume **exact 1 ammo** from the active pool (if finite), set `at.latest_stamp = stamp`, `at.ready = stamp + eff_reload_ticks`, trust `(client_x, client_y)` within `judge.trust_m` and `yaw` within `judge.trust_steps` of rewound avatar state (falling back to rewound host pos/face when outside, clamped by rider torso limit when mounted, matching `fight.pmr:424–436`), construct canonical quantized launch state `(qx0..qvz0)`, and execute `[stamp, w.tick)` handoff below.
+- **Extended `fight::Fate` (`u8` wire field):** `{ Hit, Blocked, Miss, Rejected, Launched }`:
+  - `Hit` / `Blocked` / `Miss`: accepted shot terminated during `[stamp, w.tick)` rewind (live target hit / shield block / ground, OOB, or intercepted already-dead target).
+  - `Launched`: accepted shot survived `[stamp, w.tick)` and entered live `w.missiles`; client hands over its local predicted arrow to the incoming replicated missile record.
+  - `Rejected`: shot rejected before ammo spend; client removes ghost arrow and restores predicted ammo.
+
+#### B. Exact Historical Collision Stands & `[release_tick → w.tick)` Handoff (`core/net/rewind.pmr`)
+
+`contact-hits-cost/core/battle/strikes.pmr:21–59` computes each agent's collision `Stand` using horse heading for mounted bodies and normalized `next_vel` for moving AI infantry (above `TURNS_ABOVE_MPS`), NOT quantized combat `face`. Recording only `slot` and `pose` in `rewind::History` is therefore insufficient.
+
+1. **Exact collision-stand recording in `rewind::History`:**
+   At the end of tick `t → t+1` (right after `sim::resolve`, while `w.stands[]` still holds the exact post-`Work.Stand` stands used during `t → t+1`), record per agent `a` at slot `t + 1`:
+   - Existing: `x, y: f32`, `guard: i32`, `face: u8`, `heading: u8`, `kind: u8`, `owner: u8`.
+   - Added exact stand fields (`13 B/agent/tick` ≈ `2.4 MB` at 5,000 agents × 37-tick depth):
+     - `stand_form: u16` (`w.stands[a].form`, already indexing `(entry, active_slot)`),
+     - `stand_pose: u16` (`w.stands[a].pose`),
+     - `stand_face_x: f32`, `stand_face_y: f32` (exact unit vector from `w.stands[a]`),
+     - `alive_at_step: u8` (`1` iff agent had `w.health[a] > 0.0` at the START of tick `t → t+1`, before `sim::resolve` kills).
+   - Provide explicit `history.has_tick(t)` (`t >= history.oldest() and t <= history.newest`) instead of relying on `base_of`'s silent clamping.
+2. **Step-by-step fast-forward over `k ∈ [release_tick, w.tick)`:**
+   - If `release_tick == w.tick` (0-tick lag): 0 fast-forward ticks; admit directly into `w.missiles` with `published_rev = (w.missile_rev += 1)` and emit `Verdict(id, Fate.Launched)`.
+   - Otherwise, for each step `k = release_tick .. w.tick - 1`:
+     - Advance missile `P(k) → P(k + 1)` with exact ground/OOB clamp `t_end` (§2).
+     - Candidate lookup uses a **direct linear scan over `other ∈ 0..w.count`** reading ONLY `rewind::History[k]` and `rewind::History[k + 1]` (never the live spatial grid, whose positions are at `w.tick`), preceded by the tick-level vertical cull `min(z0, z1_eff) > table.tallest_m + box_pad` and a 2D segment-AABB reject.
+     - For each candidate with `other != avatar` and `history.alive_at_step[k + 1][other] == 1`, reconstruct the exact historical `Stand` at `k + 1`: `Q0 = (history.x[k], history.y[k])`, `Q1 = (history.x[k + 1], history.y[k + 1])`, `went = Q1 - Q0`, `form = stand_form[k + 1]`, `pose = stand_pose[k + 1]`, `face = (stand_face_x[k + 1], stand_face_y[k + 1])`, and run the exact same `Q1_eff` + `Ball` + `contact::meets_segment` earliest-hit pipeline (§2).
+3. **Separating historical interception from live damage eligibility (no ghosting):**
+   - A target with `alive_at_step[k + 1] == 1` that intercepts the arrow **always terminates the arrow at `k + 1`** (even if that target died later between `k + 1` and `w.tick` — it never becomes transparent to hit someone behind it):
+     - `Part.Shield` (`shield_stops == true`): stops arrow, `damage = 0`, emits `LandedEvent(Surface.Shield)` + `Verdict(id, Fate.Blocked)`.
+     - Body/Horse part AND `w.health[victim] > 0.0` at live `w.tick`: applies live damage (and kill handling if fatal), emits `LandedEvent(Surface.Body | Surface.Horse)` + `Verdict(id, Fate.Hit)`.
+     - Body/Horse part AND `w.health[victim] <= 0.0` already at live `w.tick`: arrow still stops there (0 damage, no double-kill), emits corpse `LandedEvent` + `Verdict(id, Fate.Miss)`.
+   - Ground hit / OOB / max-flight expiry during `[release_tick, w.tick)`: emits `LandedEvent(Surface.Ground)` (if ground) + `Verdict(id, Fate.Miss)`.
+   - Still airborne at `w.tick`: admitted into `w.missiles` at its exact `w.tick` position/velocity with `release_tick = stamp`, `age_ticks = w.tick - stamp`, canonical `(qx0..qvz0)`, and fresh `published_rev = (w.missile_rev += 1)`, emitting `Verdict(id, Fate.Launched)`.
+   - Rewind fast-forward CPU cost will be benchmarked directly in `s-avatar-bow` (not extrapolated from the AI-only probe).
 
 ---
 
-### 8. Save Versioning & Content Digest
+### 8. Save Versioning, Content Digest & `Under.EditedContent` Normalization
 
-- Every slice adding saved state bumps `core/save/header.pmr#VERSION` (`24 → 25+`), refusing old saves with an explicit version reason (`PILLARS.md`).
-- `core/save/battle.pmr` persists `active_slot`, `swap_ticks`, `ammo_left`, `draw_ticks`, `draw_pitch`, formation ranged orders (`shoot_target`, `hold_fire`, `shoot_override`), `next_missile_id`, and all active `w.missiles` slots + FIFO free-list order (NOT the visual-only `landed` ring).
-- `core/save/host.pmr` (`rewind::put`/`get`, `fight::put`/`get`) persists `active_slot`, `pose`, and pending draw state (`draw_start`), normalizing cleanly under `Under.EditedContent` when content edits shrink slots/quivers.
-- `content/battle/missiles.json` and the render contact-shape inputs (`bodies.json`, `poses.json`, `render/units.json`) are hashed into `battle.digest` so host and clients always agree on hit geometry (`agreed_digest`).
+- Every slice adding saved state bumps `core/save/header.pmr#VERSION` (`24 → 25+`), refusing older saves with an explicit version reason (`PILLARS.md`).
+- **`core/save/battle.pmr`:**
+  - Continues reconstructing `w.kind[agent]` via `world::arm` (never saving raw unit indices).
+  - Persists per-agent `active_slot`, `swap_ticks`, `ammo_pool_left[0..AMMO_POOLS_MOST-1]`, `draw_ticks`, `draw_pitch`; per-formation `shoot_target`, `hold_fire`, `shoot_override`; missile string-ID table (`saved_missile_ids[]`, analogous to saved troop/brain IDs); `next_missile_id`, `missile_rev`, `block_change_rev[0..255]`, FIFO `free_slots` queue order, and all active missile slots (including `id`, `published_rev`, `kind`, `shooter`, `side`, `weapon_slot`, `release_tick`, `age_ticks`, canonical `(qx0..qvz0)`, live `(x..vz)`, `base_damage`, `flags`). Does NOT save the visual-only `landed` ring.
+- **`core/save/host.pmr`:**
+  - `rewind::put`/`get` persists `stand_form`, `stand_pose`, `stand_face_x`, `stand_face_y`, and `alive_at_step`.
+  - `fight::put`/`get` persists `DrawState` (`draw_active`, `draw_start`, `draw_slot`, `draw_agent`) and `Verdict` entries (including `Rejected` and `Launched`).
+- **Explicit `Under.EditedContent` remapping rules:**
+  - *Active missiles:* Map each saved missile's `kind` by its saved string ID against edited `missiles.json`. If the kind was removed, `age_ticks >= new_kind.max_flight_ticks`, or `(x, y)` lies outside edited `[0, width] × [0, height]`, drop the missile cleanly (return slot to FIFO free queue, bump `block_change_rev[b]`).
+  - *Weapon slots & ammo pools:* Reconstruct `w.kind[agent]` via `world::arm`. If `active_slot >= new_entry.weapon_count` or the slot's role (`is_ranged`) changed while drawing/winding, reset `active_slot = 0` and clear `draw_ticks`, `swap_ticks`, `cocked`, `wind`, `guard`. Clamp every `ammo_pool_left[agent, p]` to `new_entry.ammo_pool_cap[p]` (`0xFFFF` if unlimited; `0` if pool removed).
+  - *Formation ranged orders:* Clear `shoot_target = -1, shoot_override = false` if `shoot_target` is out of range, friendly, or dead.
+  - *Rewind stand history:* Because edited `bodies.json`/`poses.json`/`units.json` can renumber `form` and `pose` indices, under `Under.EditedContent` invalidate pre-edit stand history by setting `history.first = w.tick` and re-recording only tick `w.tick` from restored `w` (preventing stale `stand_form`/`stand_pose` dereferences).
+  - *Pending player draws:* If `draw_active` references a slot that is no longer ranged, out of bounds, or has `0` ammo after normalization, clear `draw_active = false` and `w.draw_ticks[avatar] = 0`.
+- **Content digest:** `content/battle/missiles.json` and the render contact-shape inputs (`bodies.json`, `poses.json`, `render/units.json`) are hashed into `battle.digest` (`agreed_digest`) so host and clients always agree on hit geometry.
 
 ---
 
 ## Alternatives Considered
 
-1. **Extend `BrainStyle` with `Archer` and `Skirmisher` (as originally anticipated in `D-PQKRP7TP742ZRI5A`) vs. Weapon-driven ranged AI + optional `brains.json#ranged` section:**
-   *Lost:* Adding `BrainStyle` variants couples melee behaviour to ranged equipment and breaks down for hybrid skirmishers or future mounted archers. Weapon-driven shooting + optional `ranged` section composes cleanly with any melee `BrainStyle` and any troop kit.
-2. **Fire-and-forget "arrow launched" net events vs. Slot-block replicated state (`KIND_MISSILES`):**
-   *Lost:* Fire-and-forget events drop arrows silently under packet loss and cannot populate airborne volleys on join, reconnect, or save resume. 32-slot atomic blocks give exact recovery, 0-byte steady-state flight per confirmed arrow, and a hard `649 B` single-block bound.
-3. **Spawn player arrow at `w.tick` without stepping `[release_tick → w.tick]` vs. Fast-forward over `[release_tick → w.tick)` against `rewind::History`:**
-   *Lost:* Spawning at `w.tick` without fast-forwarding makes point-blank shots at moving targets lag by RTT and miss targets the player clearly hit on screen. Stepping `[release_tick → w.tick)` against `rewind::History` makes close shots feel crisp like melee rewind (`D-FGZVB444O5T66XOK`) while keeping medium/long shots in shared live host time.
-4. **Hardcode `WENT_MOST_M = 0.35` or use approximate 2D cylinders for arrows vs. Exact baked `tallest_m`/`form.tall_m`/`cores` + analytical `contact::meets`:**
-   *Lost:* Approximate cylinders break `unless-contact=arrows-touch` (especially shields at rest and body gaps), and hardcoded bounds violate `L-SAG26UYNULBIZRSI` and fail on modded fast mounts.
+1. **Extend `BrainStyle` with `Archer` and `Skirmisher` (future consequence of `D-PQKRP7TP742ZRI5A`) vs. Weapon-driven ranged AI + optional `brains.json#ranged` section:**
+   *Lost:* Adding `BrainStyle` variants couples melee fighting style to ranged equipment and causes combinatorial churn across levy archers, retainer archers, shielded javelin skirmishers, and future mounted archers. Weapon-driven shooting + optional `ranged` section composes cleanly with any melee `BrainStyle` and any troop kit.
+2. **Fire-and-forget "arrow launched" net events vs. Publication-revisioned 16-slot atomic blocks (`KIND_MISSILES`) under a shared per-seat scheduler:**
+   *Lost:* Fire-and-forget events drop arrows silently under packet loss and cannot populate airborne volleys on join, reconnect, or save resume. 32-slot blocks (649 B max) only packed 1 full block per 1,200 B datagram and an uncoupled missile cap could stack above 3.0 Mbit/s. 16-slot blocks (325 B max, 3 full blocks/datagram) with monotonic `published_rev` and a shared per-seat upload scheduler guarantee exact recovery, rewound-launch safety, and a strict `<= 3.000 Mbit/s` combined bound.
+3. **Preserve raw soldier kit across takeover vs. Retain `world::arm` captain-entry replacement with troop slot/pool parity:**
+   *Lost:* Breaking `world::arm` would diverge from `core/save/battle.pmr`, `client/served.pmr`, captain visual identity, and `L-THJVU2UYSQ3XTF2T`. Retaining `world::arm` with fail-closed troop captain/set slot parity and shared ammo pools preserves ammo without duplication, handles `bearer ↔ captain` cleanly, and makes historical `snapshot::held` ranged decoding unambiguous.
+4. **Spawn player arrow at `w.tick` without stepping `[release_tick → w.tick)` vs. Fast-forward over `[release_tick → w.tick)` against exact historical `Stand`s:**
+   *Lost:* Spawning at `w.tick` without fast-forwarding makes point-blank shots at moving targets lag by RTT; reconstructing stands from quantized combat `face` disagrees with `strikes.pmr`'s velocity/horse orientation. Recording exact post-`Work.Stand` stand data in `rewind::History` matches live hit geometry while keeping medium/long shots in live host time.
 
 ---
 
 ## Throwaway Volley + Melee Probe Plan & Pre-Stated Disproving Bounds
 
-Before committing to the architecture, a throwaway probe branched from `contact-hits-cost` (`8846739`) will run on `deb19.lan` (quiet `load1 <= 0.3`, governor `performance`, median of 5 repeats) on **1, 2, and 4 threads**, both headless and serving **8 seats** (7 active `in_reach` seats + 1 unreachable seat).
+Before committing to the architecture, a throwaway probe branched from `contact-hits-cost` (`8846739`) runs on `deb19.lan` (**strictly quiet: `load1 <= 0.30` verified before EVERY block**, governor `performance`, median of 5 repeats) on **1, 2, and 4 threads**, both headless and serving **8 seats** (7 active `in_reach` seats + 1 unreachable seat).
 
-- **Probe scenario:** 5,000 agents (`4,000` melee combatants clashing in dense formation crush + `1,000` archers firing sustained volleys at 1 shot / 1.8 s ≈ 556 launches/s, sustaining ~1,100–1,800 concurrent airborne missiles hitting bodies and shields at rest/guard, plus 1% packet loss simulation on wire accounting).
+- **Probe scenario:** 5,000 agents (`4,000` melee combatants clashing in dense formation crush + `1,000` archers in 4 `archer_line` groups of 63×4 at ~130 m range firing sustained volleys at 1 shot / 1.8 s ≈ 556 launches/s, sustaining ~1,250–1,320 concurrent airborne missiles hitting bodies and shields at rest/guard, plus 1% packet loss + 100 ms RTT ack feedback on wire accounting).
 - **Modes measured:**
-  - **Branch A:** Melee `Strike` (contact hits) + `Stand` + `MissileStep` + `Resolve` + 8-seat serving.
-  - **Branch B:** Missile-only shapes (`Stand` + `MissileStep` + `Resolve`, melee `Strike` off) + 8-seat serving.
+  - **Branch A (`26b-contact` adopted rule: `inside=counts, clash=any`):** 1t/2t/4t headless, 1t/2t/4t served, and 4t unculled brute-force oracle.
+  - **Branch A (`consistent` `8846739` baseline: `inside=ignored, clash=guarding`):** 1t/2t/4t headless, 1t/2t/4t served, and 4t unculled brute-force oracle.
+  - **Branch B (missile-only shapes, melee `Strike` off):** 1t/2t/4t headless and 1t/2t/4t served.
 
 ### Pre-Stated Disproving Bounds (Committed Before Measurement)
 
 Derived strictly from `D-BL4EQ7G7ZG3F3M3I` (8 ms p99 sim gate), `D-HIF5COZLUTITDA4D` (3 Mbit/s per player, 1,200 B datagram), and `L-SAG26UYNULBIZRSI`:
 
-1. **Sim tick p99 (5,000 agents, median of 5 quiet runs on `deb19.lan`):**
-   - **Branch A (shared contact hits + 1,000-archer volley):** Disproved if headless or 8-seat served p99 **> 8.0 ms** on **4 threads** or **2 threads** (1t also measured against **8.0 ms**; baseline `contact-hits-cost` 1t is `6.78 ms`, leaving `1.22 ms` headroom).
+1. **Sim tick p99 (5,000 agents, median of 5 strictly quiet runs on `deb19.lan` with `load_before <= 0.30`):**
+   - **Branch A (shared contact hits + 1,000-archer volley):** Disproved if headless or 8-seat served p99 **> 8.0 ms** on **4 threads** or **2 threads** (1t also measured against **8.0 ms**).
    - **Branch B (missile-only shapes + 1,000-archer volley):** Disproved if headless or 8-seat served p99 **> 8.0 ms** on **1, 2, or 4 threads**.
 2. **Wire upload & unreachable seat (`D-HIF5COZLUTITDA4D`):**
    - Disproved if any active `in_reach` seat exceeds **3.0 Mbit/s** sustained upload (agents + fights + `KIND_MISSILES` + `LandedEvent`s + 28 B UDP/IP headers), OR any framed datagram exceeds **1,200 B**, OR the unreachable seat receives **> 0 B** of missile/landed traffic or grows host memory beyond fixed allocation.
 3. **Determinism & zero-false-negative prefilter oracle:**
-   - Disproved if `world::digest` differs across **1t, 2t, 4t**, OR if the volley produces **0 shield stops** or **0 body hits**, OR if any missile hit differs from an unculled brute-force solid check over a verification window.
+   - Disproved if `world::digest` differs across **1t, 2t, 4t**, OR if the volley produces **0 shield stops** or **0 body hits**, OR if any missile hit differs from an unculled brute-force solid check over the verification window.
 
 ---
 
-## Probe Results (`deb19.lan`)
+## Probe Results (`deb19.lan`, Strictly Quiet Suite)
 
-Executed on `deb19.lan` (`Intel Core i5-7500 @ 3.40 GHz`, 4 physical cores, Debian 6.12, CPU governor `performance`, `load_start = 0.09`; sequential blocks raised 1-minute `loadavg` from the probe itself while repeat-to-repeat p50 spread stayed `< 1%` across all 5 repeats) on top of `contact-hits-cost` (`8846739`), `--skip 120 --ticks 600` (5,000 agents: 4,000 dense `press` melee at `x=148/152` + 1,000 archers in 4 `archer_line` groups of 63×4 at `x=20/280`, ~130 m range, ~1,260–1,319 concurrent airborne arrows; served mode runs 8 seats = 7 active `in_reach` with 1% packet loss + 100 ms RTT ack feedback + 1 unreachable seat).
+Executed on `deb19.lan` (`Intel Core i5-7500 @ 3.40 GHz`, 4 physical cores, Debian 6.12, CPU governor `performance`) with a **strict `load1 <= 0.30` cool-down gate verified before EVERY single block** (`load_before ∈ [0.08, 0.30]` across all 18 timing blocks and both oracle runs; raw log `deb19-volley-probe-quiet.log`). Built on `contact-hits-cost` (`8846739`), `--skip 120 --ticks 600` (5,000 agents: 4,000 dense `press` melee at `x=148/152` + 1,000 archers in 4 `archer_line` groups of 63×4 at `x=20/280`, ~130 m range, ~1,257–1,279 concurrent airborne arrows; served mode runs 8 seats = 7 active `in_reach` with 1% packet loss + 100 ms RTT ack feedback + 1 unreachable seat). Repeat-to-repeat p50 spread `(max - min) / median` stayed `0.6%–2.5%` on 16/18 blocks and `6.5%–6.8%` on the two 4t Branch A headless blocks (exact per-block spreads shown below).
 
-### 1. Simulation & Host Timings (Median of 5 Repeats, ms)
+### 1. Simulation & Host Timings (Median of 5 Strictly Quiet Repeats, ms)
 
-| Mode & Contact Rule | Threads | Sim p50 | **Sim p99** | 8.0 ms Gate | `stand` p99 | `strike` p99 | `missile` p50/p99 | `resolve` p99 | `missile_snap` (7 seats) p99 | `host_total` p99 (33.3 ms tick) |
-|---|---:|---:|---:|---|---:|---:|---:|---:|---:|---:|
-| **Branch A headless** (`consistent` `8846739`) | 1t | 4.281 | **6.275** | **PASS (+1.725)** | 0.145 | 3.476 | 0.137 / 0.184 | 0.229 | — | — |
-| **Branch A headless** (`consistent` `8846739`) | 2t | 2.641 | **3.809** | **PASS (+4.191)** | 0.102 | 1.826 | 0.101 / 0.156 | 0.239 | — | — |
-| **Branch A headless** (`consistent` `8846739`) | 4t | 1.758 | **2.519** | **PASS (+5.481)** | 0.094 | 1.155 | 0.091 / 0.148 | 0.226 | — | — |
-| **Branch A served 8 seats** (`consistent`) | 1t | 4.637 | **6.811** | **PASS (+1.189)** | 0.144 | 3.534 | 0.138 / 0.185 | 0.261 | 0.272 | 13.136 *(agents 6.526)* |
-| **Branch A served 8 seats** (`consistent`) | 2t | 2.973 | **4.090** | **PASS (+3.910)** | 0.100 | 1.829 | 0.099 / 0.149 | 0.265 | 0.273 | 10.488 *(agents 6.552)* |
-| **Branch A served 8 seats** (`consistent`) | 4t | 2.181 | **2.978** | **PASS (+5.022)** | 0.100 | 1.210 | 0.110 / 0.177 | 0.269 | 0.279 | 9.416 *(agents 6.573)* |
-| **Branch A headless** (`26b-contact`: `inside=counts, clash=any`) | 1t | 3.591 | **5.637** | **PASS (+2.363)** | 0.144 | 2.686 | 0.138 / 0.184 | 0.231 | — | — |
-| **Branch A headless** (`26b-contact`: `inside=counts, clash=any`) | 2t | 2.252 | **3.259** | **PASS (+4.741)** | 0.099 | 1.386 | 0.100 / 0.149 | 0.234 | — | — |
-| **Branch A headless** (`26b-contact`: `inside=counts, clash=any`) | 4t | 1.552 | **2.247** | **PASS (+5.753)** | 0.093 | 0.856 | 0.089 / 0.134 | 0.227 | — | — |
-| **Branch A served 8 seats** (`26b-contact`: `inside=counts, clash=any`) | 4t | 2.001 | **2.649** | **PASS (+5.351)** | 0.099 | 0.878 | 0.111 / 0.171 | 0.272 | 0.276 | 9.163 *(agents 6.602)* |
-| **Branch B headless** (missile-only shapes) | 1t | 2.422 | **3.292** | **PASS (+4.708)** | 0.139 | 0.000 | 0.136 / 0.185 | 0.223 | — | — |
-| **Branch B headless** (missile-only shapes) | 2t | 1.619 | **2.061** | **PASS (+5.939)** | 0.095 | 0.000 | 0.096 / 0.134 | 0.234 | — | — |
-| **Branch B headless** (missile-only shapes) | 4t | 1.185 | **1.420** | **PASS (+6.580)** | 0.095 | 0.000 | 0.083 / 0.135 | 0.225 | — | — |
-| **Branch B served 8 seats** (missile-only shapes) | 1t | 2.824 | **3.640** | **PASS (+4.360)** | 0.145 | 0.000 | 0.139 / 0.186 | 0.256 | 0.265 | 10.002 *(agents 6.342)* |
-| **Branch B served 8 seats** (missile-only shapes) | 2t | 2.006 | **2.433** | **PASS (+5.567)** | 0.096 | 0.000 | 0.098 / 0.135 | 0.257 | 0.267 | 8.820 *(agents 6.333)* |
-| **Branch B served 8 seats** (missile-only shapes) | 4t | 1.587 | **2.056** | **PASS (+5.944)** | 0.098 | 0.000 | 0.087 / 0.149 | 0.264 | 0.275 | 8.479 *(agents 6.374)* |
+| Mode & Contact Rule | Threads | `load_before` | Sim p50 *(spread)* | **Sim p99** | 8.0 ms Gate | `stand` p99 | `strike` p99 | `missile` p50/p99 | `resolve` p99 | `missile_snap` (7 seats) p99 | `host_total` p99 (33.3 ms tick) |
+|---|---:|---:|---:|---:|---|---:|---:|---:|---:|---:|---:|
+| **Branch A headless** (`26b-contact` adopted: `inside=counts, clash=any`) | 1t | 0.08 | 3.601 *(0.6%)* | **5.660** | **PASS (+2.340)** | 0.144 | 2.700 | 0.137 / 0.182 | 0.228 | — | — |
+| **Branch A headless** (`26b-contact` adopted: `inside=counts, clash=any`) | 2t | 0.28 | 2.253 *(0.6%)* | **3.281** | **PASS (+4.719)** | 0.100 | 1.391 | 0.100 / 0.150 | 0.241 | — | — |
+| **Branch A headless** (`26b-contact` adopted: `inside=counts, clash=any`) | 4t | 0.28 | 1.566 *(6.8%)* | **2.289** | **PASS (+5.711)** | 0.095 | 0.868 | 0.090 / 0.138 | 0.229 | — | — |
+| **Branch A served 8 seats** (`26b-contact` adopted: `inside=counts, clash=any`) | 1t | 0.30 | 3.988 *(1.5%)* | **5.869** | **PASS (+2.131)** | 0.145 | 2.557 | 0.138 / 0.179 | 0.270 | 0.273 | 12.308 *(agents 6.553)* |
+| **Branch A served 8 seats** (`26b-contact` adopted: `inside=counts, clash=any`) | 2t | 0.27 | 2.643 *(2.1%)* | **3.596** | **PASS (+4.404)** | 0.097 | 1.330 | 0.100 / 0.149 | 0.272 | 0.275 | 10.015 *(agents 6.579)* |
+| **Branch A served 8 seats** (`26b-contact` adopted: `inside=counts, clash=any`) | 4t | 0.28 | 1.996 *(0.9%)* | **2.762** | **PASS (+5.238)** | 0.100 | 0.855 | 0.111 / 0.173 | 0.273 | 0.271 | 9.285 *(agents 6.588)* |
+| **Branch A headless** (`consistent` `8846739`) | 1t | 0.26 | 4.281 *(0.8%)* | **6.348** | **PASS (+1.652)** | 0.142 | 3.496 | 0.136 / 0.181 | 0.225 | — | — |
+| **Branch A headless** (`consistent` `8846739`) | 2t | 0.28 | 2.607 *(0.8%)* | **3.626** | **PASS (+4.374)** | 0.101 | 1.781 | 0.100 / 0.149 | 0.229 | — | — |
+| **Branch A headless** (`consistent` `8846739`) | 4t | 0.28 | 1.757 *(6.5%)* | **2.468** | **PASS (+5.532)** | 0.097 | 1.135 | 0.090 / 0.144 | 0.223 | — | — |
+| **Branch A served 8 seats** (`consistent` `8846739`) | 1t | 0.28 | 4.628 *(0.6%)* | **6.786** | **PASS (+1.214)** | 0.145 | 3.510 | 0.138 / 0.182 | 0.264 | 0.278 | 13.197 *(agents 6.548)* |
+| **Branch A served 8 seats** (`consistent` `8846739`) | 2t | 0.29 | 2.975 *(0.6%)* | **4.084** | **PASS (+3.916)** | 0.099 | 1.821 | 0.100 / 0.150 | 0.264 | 0.271 | 10.500 *(agents 6.516)* |
+| **Branch A served 8 seats** (`consistent` `8846739`) | 4t | 0.28 | 2.172 *(0.7%)* | **2.958** | **PASS (+5.042)** | 0.101 | 1.199 | 0.110 / 0.166 | 0.269 | 0.281 | 9.470 *(agents 6.583)* |
+| **Branch B headless** (missile-only shapes) | 1t | 0.29 | 2.425 *(0.9%)* | **3.280** | **PASS (+4.720)** | 0.139 | 0.000 | 0.136 / 0.182 | 0.224 | — | — |
+| **Branch B headless** (missile-only shapes) | 2t | 0.28 | 1.617 *(0.6%)* | **2.060** | **PASS (+5.940)** | 0.092 | 0.000 | 0.096 / 0.136 | 0.235 | — | — |
+| **Branch B headless** (missile-only shapes) | 4t | 0.28 | 1.187 *(0.8%)* | **1.488** | **PASS (+6.512)** | 0.095 | 0.000 | 0.082 / 0.130 | 0.222 | — | — |
+| **Branch B served 8 seats** (missile-only shapes) | 1t | 0.26 | 2.827 *(1.1%)* | **3.647** | **PASS (+4.353)** | 0.140 | 0.000 | 0.139 / 0.187 | 0.249 | 0.274 | 10.026 *(agents 6.346)* |
+| **Branch B served 8 seats** (missile-only shapes) | 2t | 0.27 | 2.011 *(2.5%)* | **2.427** | **PASS (+5.573)** | 0.097 | 0.000 | 0.097 / 0.147 | 0.260 | 0.270 | 8.845 *(agents 6.329)* |
+| **Branch B served 8 seats** (missile-only shapes) | 4t | 0.27 | 1.593 *(2.3%)* | **1.845** | **PASS (+6.155)** | 0.098 | 0.000 | 0.087 / 0.139 | 0.261 | 0.269 | 8.281 *(agents 6.361)* |
 
-*(Note: in served runs, `sim_tick` matches `bench/battle/seated.pmr` and `core/net/serve.pmr#sim_ns` (`admit + advance + judge + fight_encode`) against the 8.0 ms sim gate; `agent_snap` and `missile_snap` report 7-seat 20 Hz snapshot encoding separately, and `host_total` sums all host work against the 33.3 ms tick period.)*
+*(Timing scope note: `core/net/room.pmr:288–292` stops `sim_ns` immediately after `room.advance`, before `fights_for`, and `core/net/serve.pmr:471` records that value. The probe's served `sim_tick` follows the broader `bench/battle/seated.pmr:81–90` scope—`admit + advance + fight_encode`—making the `<= 8.0 ms` check strictly conservative relative to `room::sim_ns`. `agent_snap` and `missile_snap` time 7-seat 20 Hz snapshot encoding separately, and `host_total` sums all host work against the `33.3 ms` tick period.)*
 
 ### 2. Wire, Determinism & Brute-Force Oracle Verification
 
-| Check | Pre-Stated Bound | Measured (`deb19.lan`) | Verdict |
+| Check | Pre-Stated Bound | Measured (`deb19.lan`, quiet `load_before <= 0.30`) | Verdict |
 |---|---|---|---|
-| Peak active-seat upload (Branch A `consistent`) | `<= 3.000 Mbit/s` | **`2.593 Mbit/s`** (agents `2.210`, fight `0.002`, missiles **`0.381`**) | **PASS** |
-| Peak active-seat upload (Branch A `26b-contact`) | `<= 3.000 Mbit/s` | **`2.545 Mbit/s`** (missiles `0.381`) | **PASS** |
-| Peak active-seat upload (Branch B) | `<= 3.000 Mbit/s` | **`2.344 Mbit/s`** (missiles `0.379`) | **PASS** |
+| Peak active-seat sustained upload (Branch A `26b-contact` adopted) | `<= 3.000 Mbit/s` | **`2.545 Mbit/s`** (agents `2.162`, fight `0.002`, missiles **`0.381`**) | **PASS** *(sustained volley)* |
+| Peak active-seat sustained upload (Branch A `consistent`) | `<= 3.000 Mbit/s` | **`2.593 Mbit/s`** (agents `2.210`, fight `0.002`, missiles **`0.381`**) | **PASS** *(sustained volley)* |
+| Peak active-seat sustained upload (Branch B) | `<= 3.000 Mbit/s` | **`2.344 Mbit/s`** (agents `1.962`, fight `0.003`, missiles **`0.379`**) | **PASS** *(sustained volley)* |
 | Max framed datagram length | `<= 1,200 B` | **`1,200 B`** across every seat & mode | **PASS** |
-| Unreachable seat (seat 7) missile/landed traffic & state | `0 B`, `O(1)` memory | **`0 B`** (`0.000 Mbit/s`); `1,160 B/seat` book + `24,576 B` global ring | **PASS** |
-| `1t == 2t == 4t` bit-identical `world::digest` | Identical across 1t/2t/4t | Branch A headless `0x24f300fd4607f2c8`, served `0xffecbacbaa28f3f9`; `26b-contact` headless `0x983e6621fb209c4d`; Branch B headless `0xd66451699db9e189`, served `0x9cd2d9cba0e1fc14` (15/15 repeats each) | **PASS** |
-| Unculled brute-force solid oracle (`deb19.lan`) | `0` mismatches | **`checked = 12,705`, `mismatches = 0`** | **PASS** |
-| Non-zero shield stops (incl. at rest) & body hits | `> 0` both | Branch A headless: `launched=10,127`, `avg_active=1,263.5`, `max_active=1,313`, **`shield_stops=578 (at_rest=331)`**, **`body_hits=3,611`**, `ground_hits=4,688`, `kills=85` | **PASS** |
+| Unreachable seat (seat 7) missile/landed traffic & state | `0 B`, `O(1)` memory | **`0 B`** (`0.000 Mbit/s`); probe's 32-slot book `1,160 B/seat` + `24,576 B` ring *(production 16-slot design: `3,340 B/seat`)* | **PASS** |
+| `1t == 2t == 4t` bit-identical `world::digest` | Identical across 1t/2t/4t | All 6 groups (15/15 repeats each): adopted A headless `0x983e6621fb209c4d`, adopted A served `0x57532cbbe39928a5`, consistent A headless `0x24f300fd4607f2c8`, consistent A served `0xffecbacbaa28f3f9`, Branch B headless `0xd66451699db9e189`, Branch B served `0x9cd2d9cba0e1fc14` | **PASS** |
+| Unculled brute-force solid oracle (4t, 30 ticks, `load_before = 0.27`) | `0` mismatches | Adopted `26b-contact`: **`checked = 12,693, mismatches = 0`**; `consistent`: **`checked = 12,705, mismatches = 0`** | **PASS** *(infantry targets)* |
+| Non-zero shield stops (incl. at rest) & body hits | `> 0` both | Adopted A headless: `launched=10,127`, `avg_active=1,267.9`, `max_active=1,319`, **`shield_stops=588 (at_rest=360)`**, **`body_hits=3,700`**, `ground_hits=4,587`, `kills=89` *(raw physical `friendly_hits=2,544`, `horse_hits=0`; see untested gates below)* | **PASS** |
 
-**Key takeaway:** Ballistic simulation (`missile` `0.09–0.18 ms` p99, `resolve` delta `< 0.05 ms`) and 7-seat `KIND_MISSILES` encoding (`0.27 ms` p99 total, `0.38 Mbit/s`/seat) are an order of magnitude smaller than the existing melee and agent-snapshot costs. Every pre-stated disproving bound passed—including **1-thread Branch A served** (`6.811 ms <= 8.0 ms`) and the owner's adopted `26b-contact` rule (`2.649 ms` 4t served, `5.637 ms` 1t headless).
+**Key takeaway:** Under strictly quiet conditions (`load_before <= 0.30` before every block), ballistic flight (`missile` `0.082–0.187 ms` p99, `resolve` `0.222–0.273 ms` p99) and 7-seat `KIND_MISSILES` encoding (`0.269–0.281 ms` p99 total, `0.379–0.381 Mbit/s`/seat sustained) are an order of magnitude smaller than existing melee and agent-snapshot costs. All 18 measured simulation blocks and both brute-force oracles passed their pre-stated disproving bounds—including **1-thread served Branch A** under the owner's adopted `26b-contact` rule (**`5.869 ms <= 8.0 ms`**, `+2.131 ms` headroom; 2t **`3.596 ms`**; 4t **`2.762 ms`**). Note that the throwaway probe measured the sustained-volley steady state with the earlier 32-slot codec (without the shared per-seat scheduler, synchronized 1,000-arrow burst, mounted targets, AI friendly-fire hold-off, or player rewind fast-forward); all six of those remain explicit verification gates in M3's implementation slices below.
 
 ---
 
-## Risks & Open Questions
+## Risks, Scope Limits & Mandatory M3 Implementation Gates
 
-- **M2 merge baseline drift:** The probe runs on `contact-hits-cost` (`8846739`) before M2's open sim slices merge; re-running the probe on M2's merged `main` is a mandatory gate before `s-arrows-fly` begins.
-- **1-thread headroom under Branch A:** On `contact-hits-cost` (`8846739`), Branch A + volley fits inside `8.0 ms` even on 1 thread (`6.275 ms` headless, `6.811 ms` 8-seat served; `5.637 ms` headless under the owner's `inside=counts, clash=any` rule), and has `> 5.0 ms` headroom on 4 threads (`2.519 ms` headless, `2.978 ms` served). Re-measuring after M2's remaining sim slices merge remains mandatory before `s-arrows-fly`.
+- **What the throwaway probe measured vs. what remains an M3 implementation gate:**
+  - *Measured by the probe:* 5,000-agent dense melee + 1,000-archer sustained volley CPU cost (`1t/2t/4t`, headless and 8-seat served) under adopted `26b-contact`, baseline `consistent`, and Branch B; steady-state sustained wire rate (`~556` arrows/s), 1,200 B framing, 0 B unreachable traffic; `1t == 2t == 4t` digests; and 30-tick unculled brute-force oracle parity on infantry targets (`0` mismatches).
+  - *Untested by the probe — mandatory gates in M3 slices:*
+    1. **M2 merge baseline drift (`pre-s-arrows-fly`):** Re-run the volley probe on M2's merged `main` before starting `s-arrows-fly`.
+    2. **Delayed-worker runner liveness (`s-arrows-fly`):** Stress-test the generation-checked CAS `Runner.share_out` with deliberately delayed workers across alternating `0`, `1..64`, and `5,000` phases.
+    3. **Mounted targets in oracle & combat (`s-arrows-fly`, `s-archer-gates`):** Probe scenario had `horse_hits = 0`; add cavalry targets testing horse interception, rider orientation, and moving shields on horseback against the brute-force oracle.
+    4. **Shared bandwidth scheduler under burst, reconnect & loss (`s-arrows-seen`, `s-archer-gates`):** Probe used the earlier 32-slot steady-state codec without the shared per-seat scheduler; verify 16-slot blocks + `published_rev` + shared scheduler under synchronized 1,000-arrow bursts, reconnect catch-up, and 5% packet loss against `<= 3.000 Mbit/s`.
+    5. **AI friendly-fire restraint & override expiry (`s-archer-troops`, `s-archers-commanded`):** Probe had raw physical friendly hits (`~2,350–2,490`) demonstrating physical contact, NOT AI hold-off; test muzzle safety, corridor hold-off, `ShootFormation` override, and automatic `shoot_override` expiry when the ordered target falls or changes.
+    6. **Player bow lifecycle & rewind fast-forward (`s-avatar-bow`):** Benchmark rewind linear-scan cost across 8 firing seats and test draw/cancel/swap/takeover/saturation/corpse-interception/edited-save invariants.
 - **Multi-weapon visual poses (`s-arrows-seen`):** Bow draw/aim rigs and quiver meshes in `content/render/` are owner-judged art/look calls deferred to `s-arrows-seen` / `s-archer-playtest`.
 - **Per-part armour coverage:** Summed armour (`D-SPIGKMVSQSTISJ23`) remains in force for arrows until a future gear-coverage slice lands.
