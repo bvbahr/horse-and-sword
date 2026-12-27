@@ -3,7 +3,7 @@ date: 2026-12-27
 read_if:
   - you design or port how a weapon leaves or enters a solid
 refs:
-  - .work/task/U-3DRT6G3WLK3R2ORR-contact-hits-trial/DESIGN.md
+  - .work/decisions/D-ENMXGY6ZVKDLQPSP-blows-hit-what-the-drawn-weapon-touches-under-phys.md
 ---
 
 # L-LNF2X3KW4YE4BRXH Contact hits (our design): what a weapon is in must not hang on a prefilter

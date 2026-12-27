@@ -16,3 +16,4 @@ A man who is struck does not flinch, a shield that stops a blow does not give, a
 - Whether it comes before M2's playtest is the owner's to say: a question for the next sheet.
 - Best after the slashes, the turning body and the step back are on main, since all pose the same bodies.
 - Asked on drive-calls/2026-12-26g-spear-and-blow, question react-first.
+- Owner answered bodies-first (2026-12-27, drive-calls/2026-12-26g-spear-and-blow, react-first): bodies react to hits and stopped blows before M2 playtest; sound later. Comes after slashes, turning body, and step back.

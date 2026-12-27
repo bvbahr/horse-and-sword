@@ -1,5 +1,5 @@
 ---
-phase: execute
+phase: finalize
 parent: U-YYHEYD4N4Z4PVPFX
 owner:
   - BR; agent1's lead
@@ -10,8 +10,6 @@ success_criteria:
   - The horse is seen to stop, and those behind it do not ride through it
   - 'A battle with riders before and after is reported: how many live, how often they are stopped, how long it lasts; nothing is tuned for it'
   - The owner has seen it in the game
-awaiting: owner
-awaiting_since: 2026-12-26
 ---
 
 # task/a-spear-stops-a-horse
@@ -45,9 +43,7 @@ Goes with the riders' step of s-weapon-lengths (U-YSXROH2DZUKYP4PQ, step 5), whi
 
 
 ## Next
-Hold: the owner's look: drive-calls/2026-12-26g-spear-and-blow, questions horse-stop and own-horse-stands
-
-Reviewed twice, nothing above low: may be merged once the owner is content with the look. The clips and two questions are on drive-calls/2026-12-26g-spear-and-blow (horse-stop, own-horse-stands). Meets fallen-from-their-pose in client/pose.pmr, selected-company-seen in client/main.pmr, weapon-lengths in core/battle/sim.pmr (keep the halted block).
+Delivered and merged to main at ae9d0c2; ready to close. Follow-up 0.9 s player horse stand tracked in B-TLVAT4YFSSOJ3UIO.
 
 ## Evidence
 <!-- Proof against success_criteria: test runs, commits, measurements. -->
@@ -56,6 +52,8 @@ Reviewed twice, nothing above low: may be merged once the owner is content with 
 - 5deb953 (fixes 02636e5, 28a4753, 5deb953) merged with main, by the same independent reviewer (gpc21:/scratch/agent1/horse-and-sword/scratch/spear-stops-horse-review/): check, check:traps and save:resume pass, net:hash 0x9794cfeb499a165c on 1 and 4 threads; no false rear in co-op at 1x, 2x and 4x, 226 of 228 true stops rear at 1x and 2x, 244 of 245 at 4x; pictures of 100 ms bring no false one; the horse of a player who let go turns at most its pivot, 2.83 degrees a tick, in 25 of 25 stops; client and host agree in 300 of 300 ticks; each of five rules taken out fails one test. Smoke passed by the author only. Nothing medium or above is left.
 - The owner on drive-calls/2026-12-26c-slashes (2026-12-27), stopped-thrust: no — a thrust stopped by the rider's shield does not stop the horse (matches what is built).
 
+- The owner on drive-calls/2026-12-26g-spear-and-blow (2026-12-27): horse-stop=good, own-horse-stands=stand (0.9 s player horse stand recorded in B-TLVAT4YFSSOJ3UIO). Merged to main at ae9d0c2 (`mise run check` passed: 294 core + 211 client tests; `net:hash` 0x9794cfeb499a165c agreed on 1 and 4 threads; `save:resume` passed 300/300 ticks across all scenarios).
+
 ## Harvest
 <!-- Candidates found along the way. Finalize promotes or drops every unchecked item:
      - [ ] decision: …   → record decision
@@ -63,7 +61,7 @@ Reviewed twice, nothing above low: may be merged once the owner is content with 
      - [ ] backlog: …    → record backlog
      - [ ] process: …    → retrospective (change the process, or drop it)
 -->
-- [ ] decision: a horse whose player holds no key is never turned by its velocity, for the crowd that pushes it would spin it and its rider's arc with it (core/battle/melee.pmr#step)
-- [ ] learning: what a body does in a battle that can be watched faster or slower is timed by the battle's clock, or every horse brakes four times as hard at 4x (client/idle.pmr#step_track_horse)
-- [ ] backlog: with the key held a stopped player's horse still snaps round when others push it, 2 of 25 staged stops, 114 degrees at most (goes away if it stands, question own-horse-stands)
-- [ ] backlog: a player's own thrust stops the rider a round trip late, about 1.2 m further on at 100 ms; about one stop in 45 draws no rear
+- [x] decision: a horse whose player holds no key is never turned by its velocity, for the crowd that pushes it would spin it and its rider's arc with it (core/battle/melee.pmr#step) (D-E22YCOJGAHQXU3YE; also recorded D-2YLXXFG42LOA5CWF for stopped-thrust=no)
+- [x] learning: what a body does in a battle that can be watched faster or slower is timed by the battle's clock, or every horse brakes four times as hard at 4x (client/idle.pmr#step_track_horse) (L-UKYQZ5SWCLH2U5RZ)
+- [x] backlog: with the key held a stopped player's horse still snaps round when others push it, 2 of 25 staged stops, 114 degrees at most (goes away if it stands, question own-horse-stands) (B-TLVAT4YFSSOJ3UIO)
+- [x] backlog: a player's own thrust stops the rider a round trip late, about 1.2 m further on at 100 ms; about one stop in 45 draws no rear (B-BCEEBWD2S6O2XQL2)

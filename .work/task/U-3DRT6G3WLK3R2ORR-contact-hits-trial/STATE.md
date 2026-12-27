@@ -1,5 +1,5 @@
 ---
-phase: execute
+phase: finalize
 parent: U-YYHEYD4N4Z4PVPFX
 owner:
   - BR; agent1's lead
@@ -8,8 +8,6 @@ success_criteria:
   - What a blow that follows the drawn weapon costs a tick at 5,000 men in the crush is measured on deb19, on 1 and 4 threads, and whether hash and save hold
   - A table says what each way of striking first touches, from in front, from either side and from behind, against a shield raised and at rest
   - The owner has the answer on a dert sheet, reviewed by another, and has decided whether contact hits are built
-awaiting: owner
-awaiting_since: 2026-12-26
 ---
 
 # task/contact-hits-trial
@@ -45,9 +43,7 @@ Start with a spike: move the pose timeline into core, test swept segment against
 
 
 ## Next
-Hold: the owner's answers on drive-calls/2026-12-26b-contact, whether blows hit what they touch
-
-On a yes: the steps of DESIGN.md beside this become slices, the shapes in the rules first, since weapon lengths' reach check needs them too, and the host on two threads. Then this closes, its branch goes and D: poses are rules is recorded. On a no: a decision says why.
+Delivered: owner approved contact hits under physical blocking rules (D-ENMXGY6ZVKDLQPSP), step 1 opened as slice/s-contact-shapes (U-TZCXE3DR6OJFWGIB); ready to close.
 
 ## Evidence
 <!-- Proof against success_criteria: test runs, commits, measurements. -->
@@ -56,6 +52,8 @@ On a yes: the steps of DESIGN.md beside this become slices, the shapes in the ru
 - Two independent reviews (2026-12-26): the first found shield side and weapon side swapped in the tables, mended; the second that bodies the weapon stands in, not the shields, made battles short, which led to the rule above.
 - If every weapon stops a blow, not only one that guards, with the rule else as recommended: 107 s and 51 % stopped, in co-op 137 s and 50 % (pace6.txt, 2026-12-26; a control run gave the earlier battles again line for line). An earlier build had said 77 s and 34 %. A third look by the reviewer found the rule built as described and agrees with each first option of the sheet.
 
+- The owner on drive-calls/2026-12-26b-contact (2026-12-27): touch=yes (once soldiers keep their weapon's distance); starts-inside=blocked if starting inside anything, and in cramped conditions soldiers use only overhead straight-down chop or thrust; weapon-in-the-way=always (realistic, near-physics-based system); comrades=stop. Recorded in D-ENMXGY6ZVKDLQPSP and step 1 opened as U-TZCXE3DR6OJFWGIB (slice/s-contact-shapes). Note U-6RWQAFCZM22UHHNQ brought crush 1-thread p99 down to 6.78 ms (< 8 ms budget).
+
 ## Harvest
 <!-- Candidates found along the way. Finalize promotes or drops every unchecked item:
      - [ ] decision: …   → record decision
@@ -63,6 +61,6 @@ On a yes: the steps of DESIGN.md beside this become slices, the shapes in the ru
      - [ ] backlog: …    → record backlog
      - [ ] process: …    → retrospective (change the process, or drop it)
 -->
-- [ ] learning: following a strike tick by tick costs half of what checking it whole at the landing does
-- [ ] learning: riders join the co-op battle only after tick 3000, so a shorter run shows no horse
-- [ ] decision, if the owner says yes: poses and bodies become rules and belong in the content digest
+- [x] learning: following a strike tick by tick costs half of what checking it whole at the landing does (L-ZPB5TZC75DOF45ZE)
+- [x] learning: riders join the co-op battle only after tick 3000, so a shorter run shows no horse (L-RYVNEVZ7DAYJMBSE)
+- [x] decision, if the owner says yes: poses and bodies become rules and belong in the content digest (D-ENMXGY6ZVKDLQPSP)

@@ -3,7 +3,7 @@ date: 2026-12-27
 read_if:
   - you make contact or hit tests cheaper, or add a prefilter to them
 refs:
-  - .work/task/U-3DRT6G3WLK3R2ORR-contact-hits-trial/DESIGN.md
+  - .work/decisions/D-ENMXGY6ZVKDLQPSP-blows-hit-what-the-drawn-weapon-touches-under-phys.md
 ---
 
 # L-SAG26UYNULBIZRSI Performance (our design): a cheaper contact bound must be proven, not shown by digests

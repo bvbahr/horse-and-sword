@@ -1,5 +1,5 @@
 ---
-phase: execute
+phase: finalize
 parent: U-YYHEYD4N4Z4PVPFX
 owner:
   - BR; agent1's lead
@@ -9,8 +9,6 @@ success_criteria:
   - A player whose host is silent reads so on the screen, and why the client ended when it does
   - The own avatar is thrown back no further than a man walks in half a second after a host that stood still for 4 s is heard again, or it is written down why not
   - The owner has seen what the screen says of a silent host and is content
-awaiting: owner
-awaiting_since: 2026-12-26
 ---
 
 # task/a-silent-host
@@ -45,9 +43,7 @@ From the reviews of U-GNLDTZE3QVLD75D2 (2026-12-24).
 
 
 ## Next
-Hold: The owner reads the silent host's line on drive-calls/2026-12-26f-on-the-screen
-
-Merged. The line and its words are question host-line on drive-calls/2026-12-26f-on-the-screen; pictures and clip in gpc21:/scratch/agent1/horse-and-sword/scratch/silent-host/pictures.
+Delivered (already merged on main, owner approved host-line: good); ready to close.
 
 ## Evidence
 <!-- Proof against success_criteria: test runs, commits, measurements. -->
@@ -56,6 +52,7 @@ Merged. The line and its words are question host-line on drive-calls/2026-12-26f
 - The last look at the fixes, 3de17bf (2026-12-26, Claude Fable): merge. Listening on breaks nothing; a player who closes the window while the host does not answer keeps their seat's key. By the author's runs: a host stopped for 8 s is gone on with after 0.10 s and 0.54 m back; a link cut for 8 s after 0.46 to 0.49 s with all orders taken and one jump of 9.2 to 9.6 m, since the host repeats a runner's last input for 3 s (B-443U5V5DZOIJNMS3); 60 s of sleep as before.
 - With main in it, d774333: check 279+197+3+2+3, net:hash as main's (0x62f4b749f8746e51), save:resume pass.
 - On the same d774333: smoke and check:traps (279) pass.
+- The owner on drive-calls/2026-12-26f-on-the-screen (2026-12-27), host-line: good.
 
 ## Harvest
 <!-- Candidates found along the way. Finalize promotes or drops every unchecked item:
