@@ -11,6 +11,8 @@ success_criteria:
   - A stopped slash is seen stopping at the shield or the weapon that guards at least as often as on main, and what is blocked does not change
   - The slash is drawn the same whoever strikes and whoever is struck; a rider's side guards hang low enough to stop a level one from the ground, and a two-handed shaft stops it by how it is held, without a turn of the body (the owner, drive-calls/2026-12-25l-riders-slash, 2026-12-25)
   - The owner has seen both slashes, the riders' side guards and the shafts' as clips, at true speed and slowed, and accepted them
+awaiting: owner
+awaiting_since: 2026-12-28
 ---
 
 # task/sideways-slashes
@@ -28,6 +30,8 @@ Out: which blow is stopped by which guard, timing and reach, which are rules; ch
 - The unit stands on guard-elbows, which holds the parry.
 
 ## Next
+Hold: Owner review of upright shaft-left guard on drive-calls/2026-12-27-shaft-left/shaft-left.ask.json
+
 Re-pose only the two-handed shaft's left guard so the pointy end points up and the shaft meets the level slash perpendicularly (without turning the chest), merge main (which now includes fallen-from-their-pose), review, and show the owner the updated shaft-left clips before merging.
 
 ## Evidence
@@ -52,6 +56,8 @@ Re-pose only the two-handed shaft's left guard so the pointy end points up and t
 - Main brought in, 04ca9e9 (pushed, 2026-12-26): the hook's check passed (272, 177, 3, 2 and 3 tests), net:hash is main's (eight, tick 3600, 0x62f4b749f8746e51), save:resume 300 of 300 ticks alike, smoke passed. The owner's sheet: gpc21:/opt/coding/share/horse-and-sword/drive-calls/2026-12-26c-slashes/slashes.ask.json.
 - Frame times of 04ca9e9 beside main 2e3f76a on rob1's processor, 5,000 soldiers, two interleaved runs each (2026-12-26), p50 and p99 in ms, main in brackets: render-tiered 3.02 and 4.61 (3.11, 4.74); render-gate-follow 5.80 and 14.81 (5.85, 14.64); render-gate-crush 12.46 and 18.27 (12.27, 17.78). So at most 0.2 ms at the middle and 0.5 at p99, that last one inside the spread between runs, and well under the limits of 16.67 and 33.3. The card there is too slow to judge and was not judged. Log: gpc21:/scratch/agent1/horse-and-sword/scratch/slashes-gate/compare-04ca9e9.log.
 - The owner on drive-calls/2026-12-26c-slashes (2026-12-27): riders, foot and bearer good; shaft-left neither — "let's keep it simple: the pointy end of the spear should keep pointing up and the shaft should meet the attack perpendicularly".
+- Upright perpendicular shaft-left guard on `sideways-slashes` (`e96ec09` merging `origin/main` `3b51c5d`, feature commit `5ef7899`, 2026-12-27): only `both_hands` left guard and `both_hands.parry.pitch_deg` (34 -> 16 deg) changed, plus regression test `test_a_shaft_held_to_guard_the_left_stands_upright_with_its_point_up`. Point strictly up on all 4 `both_hands` bodies (`10.9 deg` from vertical, meets horizontal `from_right` blade at `79.5 deg`, `0 deg` chest yaw), stops `123/125` `from_right` and `125/125` `from_left`, wrong-side pass-through `4-5/250`, 1.0 m rank `0.0 cm` comrade body/arm/leg overlap (`2.4 cm` weapon-vs-weapon vs high guard), held shaft/trunk/hat `0.0 cm` (`3.4 cm` right forearm/tunic overlap), first-person occlusion `0.0%`, transition peak `33.0 cm/frame` (below `446648e` `48.2` / `2263f46` `44.4` / spear `36.4`, above `main` `both_hands` `28.4`), trading for mid-transition lower-shaft trunk graze (`11.0 cm` `left<->rest`, `8.2 cm` `low<->left`, forearm `6.4 cm`, off-forearm/head `3.4 cm`). All 4 gates (`check` 217 client tests, `net:hash` 1t/4t `0x9794cfeb499a165c`, `save:resume` 300/300, `smoke`) passed.
+- Independent review of `5ef7899` + sheet (`astra` / `openai-codex/gpt-6.3-astra`, 2026-12-27): Code Verdict `APPROVE` (0 medium/high; 1 low on counting qualifying head blocks in `pose_test.pmr`); Sheet Recommendation Verdict `ENDORSE` after tightening baselines and disclosing missed transition bounds. Sheet: `gpc21:/opt/coding/share/horse-and-sword/drive-calls/2026-12-27-shaft-left/shaft-left.ask.json`.
 
 ## Harvest
 <!-- Candidates found along the way. Finalize promotes or drops every unchecked item:
@@ -60,6 +66,9 @@ Re-pose only the two-handed shaft's left guard so the pointy end points up and t
      - [ ] backlog: …    → record backlog
      - [ ] process: …    → retrospective (change the process, or drop it)
 -->
+- [ ] decision: two-handed shaft left guard stands upright (~11 deg from vertical, point up, zero chest yaw, parry pitch 16 deg) to meet level slashes perpendicularly
+- [ ] learning: on `both_hands` per-axis Euler glides, `arm.roll` couples transition tip speed (`ways.py`) and mid-glide lower-shaft trunk overlap; include `rabble_hat` (0.52 m brim) whenever fitting upright shaft poses
+- [ ] backlog: tighten `test_a_shaft_held_to_guard_the_left_stands_upright_with_its_point_up` to assert >= 1 qualifying head block per body and check shaft X at y = 1.20 m; explore midpoint/shortest-arc limb blending if `both_hands` needs both <= 33 cm/f glide speed and 0 cm mid-glide trunk clearance
 - [ ] learning: two poses cannot carry a level cut round a comrade, it needs one between; and the flatter a cut, the earlier it must be parried
 - [ ] backlog: a trunk for the sword rig to put weight in the cut; the forehand's stop on a bare sword, caught near the hilt; the slashes seen from the player's own eyes
 - [ ] learning: a guard's weapon must lie near the wind-up of the blow that follows it, or that blow whips
