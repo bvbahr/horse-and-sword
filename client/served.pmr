@@ -46,7 +46,9 @@ import "./felt"
 import "./marks"
 import "./pose"
 import "./reach"
+import "./rejoin"
 import "./results"
+import "./set_on"
 import "./silence"
 import "./skill_readout"
 import "./stops"
@@ -227,14 +229,20 @@ pub own struct Served {
     players:         header_code::Players,            // who holds which seat, as the host's newest word says
     players_tick:    int,                             // the tick of that word, 0 before the first
     seat_of:         Array[int],                      // per agent, the seat whose player steers it, -1 for none
+    set_on:          [header_code::SEATS_MOST]set_on::SetOn,
+    set_on_s:        f64,                             // how long an avatar the host has set on takes to its place
+    rounding_m:      f32,                             // how far two places may be off each other for being told in steps
     dressed:         avatars::Avatars,                // the palettes of the players' avatars
     firsts:          Array[int],                      // per formation, its first agent; the agents of one are consecutive
     meta:            Array[command::FormationMeta],   // per formation, agreed shape & drill for drag preview clamping
     bearers:         Array[int],                      // per formation, the agent who carries its standard as the host says, -1 for none
     laid_avatars:    [AVATARS_LIE_MOST]int,           // the agents that lie as avatars, the next over the one that fell first
     avatars_laid:    int,                             // how many ever did
-    listening:       silence::Silence,                // how long the host has sent no snapshot that was taken in, counted from `began`
-    pub silence_s:   f64,                             // how long a silent host is listened to
+    listening:       silence::Silence,                // how long the host has sent no snapshot that was taken in, by the client's seconds
+    pub silence_s:   f64,                             // how long that may last before the host is one that does not answer
+    digest:          u64,                             // of the content the host serves, which every join says
+    rejoin:          rejoin::Rejoin,
+    cookie:          ?u64,                            // one the host has handed out and no join has said back
     foreign_noted:   bool,                            // whether a datagram from another address has been logged
     newest:          int,                             // the newest tick a snapshot has brought, 0 before the first
     buf:             Array[u8],
@@ -277,7 +285,7 @@ pub fn Served.join(
     } else {
         0
     }, 0) orelse return
-    let accepted = ask(&socket, mut allocator, host, digest, key, net) orelse err {
+    let accepted = ask(&mut socket, mut allocator, host, digest, key, net) orelse err {
         udp::close(own socket)
         return err
     }
@@ -390,7 +398,7 @@ pub fn Served.join(
         view = view_clock::ViewClock.make(mut allocator, &net.snapshot, net.session.make_up_most_ms, measure),
         began           = time::Instant.now(),
         scene_s         = none,
-        avatar          = avatar::Avatar.make(accepted.agent, own_agent_heading, predictor, tick_hz, net.avatar.input_redundancy, f64(net.snapshot.listen_most_ms) / 1000.0, accepted.holds),
+        avatar          = avatar::Avatar.make(accepted.agent, own_agent_heading, predictor, tick_hz, net.avatar.input_redundancy, net.snapshot.carry_ticks(tick_hz), accepted.holds),
         stance          = if accepted.holds then uplink::CALM else uplink::FLYING,
         // the battle's formations are numbered as its content's groups, which the host's digest says both ends hold
         command = command::Command.make(mut allocator, &battle.scenario, accepted.seat, net.wire.position_steps_per_m),
@@ -453,6 +461,9 @@ pub fn Served.join(
         players         = header_code::NO_PLAYERS,
         players_tick    = 0,
         seat_of         = seat_of,
+        set_on          = [header_code::SEATS_MOST]set_on::SetOn(fill = set_on::UNSEEN),
+        set_on_s        = f64(net.avatar.set_on_ms) / 1000.0,
+        rounding_m      = sqrt(f32(2.0)) / f32(net.wire.position_steps_per_m),
         dressed         = *dressed,
         firsts          = firsts_of(mut allocator, &accepted.roster),
         meta            = meta,
@@ -463,6 +474,9 @@ pub fn Served.join(
         held_shown      = 0,
         listening       = silence::Silence.start(0.0, f64(net.snapshot.listen_most_ms) / 1000.0),
         silence_s       = f64(net.snapshot.silence_ms) / 1000.0,
+        digest          = digest,
+        rejoin          = rejoin::Rejoin.make(f64(net.session.join_retry_ms) / 1000.0),
+        cookie          = none,
         foreign_noted   = false,
         newest          = 0,
         buf             = Array[u8].with_len(mut allocator, RECEIVE_BYTES),
@@ -520,37 +534,46 @@ fn firsts_of(allocator: *mut mem::Allocator, cast: *roster::Roster) -> Array[int
     return firsts
 }
 
-// Says it would join, again every join_retry_ms, until the host accepts or refuses, or join_give_up_ms have gone. A
-// datagram is lost now and then, and a host out of reach for a moment, so a join is said until it is answered.
-fn ask(socket: *udp::Socket, allocator: *mut mem::Allocator, host: udp::Peer, digest: u64, key: u64, net: *net_content::Net) -> handshake::Accept | JoinError {
+fn join_of(allocator: *mut mem::Allocator, digest: u64, key: u64, goes_on: bool, cookie: u64) -> Array[u8] {
+    return handshake::encode_join(mut allocator, handshake::VERSION, key, handshake::Join(digest = digest, flies = uplink::FLYING.watching, goes_on = goes_on, cookie = cookie))
+}
+
+// Says it would join, at once with each cookie the host hands out and again every join_retry_ms, until the host accepts or
+// refuses, or join_give_up_ms have gone. A datagram is lost now and then, and a host out of reach for a moment, so a join
+// is said until it is answered.
+fn ask(socket: *mut udp::Socket, allocator: *mut mem::Allocator, host: udp::Peer, digest: u64, key: u64, net: *net_content::Net) -> handshake::Accept | JoinError {
     let session = &net.session
-    let join    = handshake::encode_join(mut allocator, handshake::VERSION, key, handshake::Join(digest = digest, flies = uplink::FLYING.watching))
-    let mut buf = Array[u8].with_len(mut allocator, RECEIVE_BYTES)
+    let mut join = join_of(mut allocator, digest, key, goes_on = false, cookie = 0)
+    let mut buf  = Array[u8].with_len(mut allocator, RECEIVE_BYTES)
     let began = time::Instant.now()
     let mut waiting      = silence::Silence.start(0.0, f64(net.snapshot.listen_most_ms) / 1000.0)
-    let mut said         = 0
+    let mut due_ms       = 0      // the wait at which the join is said next
     let mut reach        = reach::Reach.start()
     let mut unsent: ?Str = none   // why the last join was not sent
     loop {
         // time stood still is no wait on the host, whose answer may lie unread
-        let _ = mut waiting.listen(began.elapsed().secs())
+        mut waiting.listen(began.elapsed().secs())
         let waited_ms = int(waiting.silent_s * 1000.0)
         if waited_ms >= session.join_give_up_ms {
             return JoinUnanswered(waited_s = f64(session.join_give_up_ms) / 1000.0, why = unsent orelse "the host said nothing")
         }
-        if waited_ms >= said * session.join_retry_ms {
-            set said += 1
+        if waited_ms >= due_ms {
+            set due_ms = waited_ms + session.join_retry_ms
             set unsent = mut reach.send(socket, mut allocator, host, join.slice(0, join.len()), began.elapsed().secs()) orelse return
         }
         loop {
-            let received = udp::receive(socket, mut allocator, mut buf.slice(0, buf.len())) orelse return
+            let received = udp::receive(mut socket, mut allocator, mut buf.slice(0, buf.len())) orelse return
             let taken    = received orelse break
             if not udp::same(taken.from, host) {
                 continue
             }
             let heard = handshake::Downstream.read(mut allocator, buf.slice(0, taken.count), handshake::VERSION) orelse continue
             if heard as handshake::Downstream.{
-                Refused  => return JoinRefused(why = handshake::describe(mut allocator, heard.value))
+                Refused => return JoinRefused(why = handshake::describe(mut allocator, heard.value))
+                Cookie  => {
+                    set join   = join_of(mut allocator, digest, key, goes_on = false, cookie = heard.value)
+                    set due_ms = waited_ms
+                }
                 Accepted => return heard.value
                 News     => {}
                 Ended    => {}
@@ -702,6 +725,18 @@ pub fn silent_s(served: *Served) -> f64 {
     return served.listening.silent_s
 }
 
+// Whether the host has been silent for longer than the soldiers are carried on by their velocity: they stand from then
+// on, and whatever way the avatar went on it would be thrown back once the host is heard.
+pub fn stalled(served: *Served) -> bool {
+    return served.listening.silent_s > served.extrapolation_s
+}
+
+// Whether the host has been silent for so long that a run no player watches ends, and a player is told how to close theirs.
+// The client listens on all the same: a host or a link that is back later gives them their battle back.
+pub fn unanswered(served: *Served) -> bool {
+    return served.listening.silent_s > served.silence_s
+}
+
 // Authoritative avatar transitions accepted during this frame's `take()`.
 pub fn body_changes(served: *Served) -> []BodyChange {
     return served.body_changes.slice(0, served.body_changes.len())
@@ -719,12 +754,21 @@ pub fn take(
 ) -> Intake | udp::SocketFailed {
     mut served.body_changes.clear()
     set served.frame_s = f64(frame_s)
-    let stood_s        = mut served.listening.listen(served.began.elapsed().secs())
-    mut served.states.stood(int(ceil(stood_s * served.tick_hz)))
+    // by the scene's seconds where a bench says them: its host answers within them however long a frame takes to draw
+    mut served.listening.listen(served.local_s())
     let decode_ns = mut served.receive(mut keep) orelse return
     let acks      = mut served.states.take_acks(mut frame)
+    let asks      = mut served.rejoin.asks(served.listening.silent_s)
     if acks.len() > 0 or (served.avatar.last_input() > served.told) or served.command.fresh or served.fighter.owes() or (served.stance.number != served.told_stance) {
         mut served.say(mut frame, acks) orelse return
+    }
+    // the host hands a cookie to a player it does not send to where they speak from: their address is another than it was, or
+    // the AI has had their seat. A join takes the seat back, or there; one lost is said again, since the next command is
+    // answered with a cookie again
+    if asks or served.cookie != none {
+        let join = join_of(mut frame, served.digest, served.key, goes_on = true, cookie = served.cookie orelse 0)
+        set served.cookie = none
+        let _ = mut served.reach.send(&served.socket, mut frame, served.host, join.slice(0, join.len()), served.began.elapsed().secs()) orelse return
     }
     let predicted = mut served.avatar.shown(frame_s)
     if served.newest == 0 {
@@ -767,12 +811,20 @@ fn place(served: *mut Served, seen_at: f64, predicted: ?sim::Motion, mut out: []
         let agents = served.states.agents_of(block)
         let newest = newest_of(&served.states, block, served.newest)
         for agent in agents.first..agents.last {
-            let drawn            = if agent == served.avatar.agent then predicted else none
-            set out[count]       = mut served.view(agent, span, seen_at, drawn)
+            // the states the view lies between are read once, for all that follows: every agent of the battle passes here every frame
+            let from  = served.states.held(span.first_tick(), agent)
+            let until = if span.before != 0 and span.after != 0 {
+                some(served.states.held(span.after, agent))
+            } else {
+                none
+            }
+            let drawn = if agent == served.avatar.agent then predicted else none
+            // handed on by pointer: a copy of them at each call costs what reading them once saves
+            set out[count]       = mut served.view(agent, span, &from, &until, seen_at, drawn)
             set out[count].fight = if agent == served.avatar.agent {
                 mut served.own_fight(newest)
             } else {
-                mut served.fight_of(agent, span, newest)
+                mut served.fight_of(agent, span, newest, &from)
             }
             if not served.felt.clashing() and served.seat_of[agent] < 0 and out[count].fight.blow >= 0 {
                 mut served.felt.contact(served.newest)
@@ -849,7 +901,7 @@ fn hear_of_standard(served: *mut Served, agent: int, bears: bool, alive: bool) {
 fn receive(served: *mut Served, keep: *mut mem::Allocator) -> u64 | udp::SocketFailed {
     let mut spent: u64 = 0
     loop {
-        let received = udp::receive(&served.socket, mut keep, mut served.buf.slice(0, served.buf.len())) orelse return
+        let received = udp::receive(&mut served.socket, mut keep, mut served.buf.slice(0, served.buf.len())) orelse return
         let taken    = received orelse return spent
         if not udp::same(taken.from, served.host) {
             if not served.foreign_noted {
@@ -859,8 +911,8 @@ fn receive(served: *mut Served, keep: *mut mem::Allocator) -> u64 | udp::SocketF
             continue
         }
         let heard = handshake::Downstream.read(mut keep, served.buf.slice(0, taken.count), handshake::VERSION) orelse continue
-        // what is not news or the outcome (an accept again, a refusal of an earlier datagram) says nothing the battle
-        // needs; the host says the outcome again every so often, and the first is kept
+        // a refusal of an earlier datagram says nothing the battle needs; the host says the outcome again every so often,
+        // and the first is kept
         let body = if heard as handshake::Downstream.{
             News  => heard.value
             Ended => {
@@ -869,7 +921,15 @@ fn receive(served: *mut Served, keep: *mut mem::Allocator) -> u64 | udp::SocketF
                 }
                 continue
             }
-            else => continue
+            Cookie => {
+                set served.cookie = heard.value
+                continue
+            }
+            Accepted => {
+                mut served.answered(&heard.value)
+                continue
+            }
+            Refused => continue
         }
         if let down = fight::Down.decode(mut keep, body) {
             if down.tick >= served.newest - served.states.depth() {
@@ -884,6 +944,9 @@ fn receive(served: *mut Served, keep: *mut mem::Allocator) -> u64 | udp::SocketF
         // a datagram that is dropped still cost its decoding, which belongs to the snapshot being taken in
         let landed = arrival orelse {
             set served.pending_ns += decoded
+            if served.states.ahead {
+                mut served.rejoin.doubt()
+            }
             continue
         }
         let tick = landed.tick
@@ -895,10 +958,11 @@ fn receive(served: *mut Served, keep: *mut mem::Allocator) -> u64 | udp::SocketF
             set served.pending_ns   = 0
         }
         set served.pending_ns += decoded
-        // only the newest snapshot's datagrams show the host alive: a host begun again, whose ticks lie behind
-        // the newest held, must end in silence
+        // only the newest snapshot's datagrams show the host alive: one begun again, whose ticks lie behind the newest
+        // held, is silent to this battle
         if tick >= served.newest {
             mut served.listening.heard()
+            mut served.rejoin.heard()
         }
         if tick > served.newest {
             if served.newest > 0 {
@@ -936,7 +1000,7 @@ fn receive(served: *mut Served, keep: *mut mem::Allocator) -> u64 | udp::SocketF
                 if first_word {
                     mut served.fighter.anchor(tick)
                 }
-                let miss = mut served.avatar.hear(word, landed.input_ack)
+                let miss = mut served.avatar.hear(word, landed.input_ack, tick)
                 mut served.felt.missed(miss)
                 if word.agent != served.last_word_agent or word.alive != served.last_word_alive {
                     mut served.body_changes.push(mut keep, BodyChange(tick = tick, agent = word.agent, alive = word.alive))
@@ -1007,6 +1071,18 @@ fn apply_seat_players(players: *mut header_code::Players, mut seat_of: []mut int
 fn seat_players(served: *mut Served, named: header_code::Players, handover_tick: int) {
     apply_seat_players(&mut served.players, mut served.seat_of.slice(0, served.seat_of.len()), mut served.motion.slice(0, served.motion.len()), named, handover_tick)
     mut served.cast.hear(named)
+}
+
+// Takes in that a host answered a join: one that knows the player by their key is the host they were with, so its news is
+// believed from the tick it says it is at.
+fn answered(served: *mut Served, accept: *handshake::Accept) {
+    if accept.key != served.key or accept.seat != served.seat {
+        return
+    }
+    if served.rejoin.doubted {
+        eprintln("client: the host ran on from tick ${served.newest} to ${accept.tick} meanwhile, and knows the player: the battle goes on")
+    }
+    mut served.states.vouch(accept.tick)
 }
 
 // Tells the host the avatar's newest inputs and its fight, again, and confirms `acks`. A command that cannot be sent is
@@ -1215,6 +1291,11 @@ struct Span {
     after:  int,
 }
 
+// The tick of the state the view starts from.
+fn first_tick(span: Span) -> int {
+    return if span.before == 0 then span.after else span.before
+}
+
 fn bracket(states: *snapshot::Client, block: int, seen_at: f64, newest: int) -> Span {
     let at = int(floor(seen_at))
     let mut before = 0
@@ -1247,13 +1328,9 @@ fn newest_of(states: *snapshot::Client, block: int, newest: int) -> int {
 
 // The view of `agent` at `seen_at`, which also moves its gait and its heading on. The player's own avatar is
 // `drawn` where its prediction puts it, and only its health is the snapshots'.
-fn view(served: *mut Served, agent: int, span: Span, seen_at: f64, drawn: ?sim::Motion) -> battle_view::AgentView {
-    // each state is read from the history once, for all that follows: every agent of the battle passes here every frame
-    let states  = &served.states
-    let from    = states.held(if span.before == 0 then span.after else span.before, agent)
-    let until   = if span.before != 0 and span.after != 0 then some(states.held(span.after, agent))       else none
-    let part    = if until != none then f32((seen_at - f64(span.before)) / f64(span.after - span.before)) else 0.0
-    let carried = if let until = until {
+fn view(served: *mut Served, agent: int, span: Span, from: *snapshot::Held, until: *?snapshot::Held, seen_at: f64, drawn: ?sim::Motion) -> battle_view::AgentView {
+    let part    = if *until != none then f32((seen_at - f64(span.before)) / f64(span.after - span.before)) else 0.0
+    let carried = if let until = *until {
         snapshot::Held(
             x       = from.x + ((until.x - from.x) * part),
             y       = from.y + ((until.y - from.y) * part),
@@ -1272,7 +1349,7 @@ fn view(served: *mut Served, agent: int, span: Span, seen_at: f64, drawn: ?sim::
         )
     } else if span.before == 0 {
         // the battle's first state still lies ahead: it is shown as it will be
-        from
+        *from
     } else {
         let ahead = f32(min((seen_at - f64(span.before)) / served.tick_hz, served.extrapolation_s))
         snapshot::Held(x = from.x + (from.vel_x * ahead), y = from.y + (from.vel_y * ahead), vel_x = from.vel_x, vel_y = from.vel_y, health = from.health, wind = from.wind, swing = from.swing, stopped = from.stopped, at_you = from.at_you, guard = from.guard, face = from.face, cocked = from.cocked, bears = from.bears, kill = from.kill)
@@ -1283,10 +1360,13 @@ fn view(served: *mut Served, agent: int, span: Span, seen_at: f64, drawn: ?sim::
         carried
     }
     let member = served.roster[agent]
+    let place  = vecmath::Vec2(state.x - served.centre_x, state.y - served.centre_z)
+    let going  = mut served.going_over(agent, span, from, until, place)
     let mut motion = &mut served.motion[agent]
-    let x          = state.x - served.centre_x
-    let z          = state.y - served.centre_z
-    let speed      = sqrt((state.vel_x * state.vel_x) + (state.vel_y * state.vel_y))
+    let x          = if let going = going then going.at.x else place.x
+    let z          = if let going = going then going.at.y else place.y
+    let vel        = if let going = going then going.vel  else vecmath::Vec2(state.vel_x, state.vel_y)
+    let speed      = sqrt((vel.x * vel.x) + (vel.y * vel.y))
     let alive      = state.health > 0.0
     let was_placed = motion.placed
     if was_placed {
@@ -1340,14 +1420,14 @@ fn view(served: *mut Served, agent: int, span: Span, seen_at: f64, drawn: ?sim::
         }
         set motion.heading_vel = use_vel
         let target_heading     = if use_vel {
-            facing(state.vel_x, state.vel_y)
+            facing(vel.x, vel.y)
         } else if agent == served.avatar.agent {
             // Unmounted local avatar at low speed outside strafe keeps its last heading rather than snapping.
             motion.heading
         } else {
             // the way the states say the agent faces, turned from the one before to the one after while it lives; worked
             // out only for those that go by it, as most of an army does not in most frames
-            if let until = until and until.health > 0.0 {
+            if let until = *until and until.health > 0.0 {
                 lerp_angle(looking(from.face), looking(until.face), part)
             } else {
                 looking(from.face)
@@ -1396,6 +1476,19 @@ fn view(served: *mut Served, agent: int, span: Span, seen_at: f64, drawn: ?sim::
         fight       = battle_view::AT_REST,
         fell        = fell,
     )
+}
+
+// Where `agent` is shown on its way to `place`, which its states give it, if it is another player's avatar that a host which
+// stood still has set on.
+fn going_over(served: *mut Served, agent: int, span: Span, from: *snapshot::Held, until: *?snapshot::Held, place: vecmath::Vec2) -> ?struct { at: vecmath::Vec2, vel: vecmath::Vec2 } {
+    let seat = served.seat_of[agent]
+    if seat < 0 or agent == served.avatar.agent {
+        return none
+    }
+    let at     = if let until = *until then vecmath::Vec2(until.x, until.y) else vecmath::Vec2(from.x, from.y)
+    let tick_m = served.units[served.cast.entry(agent)].max_speed / f32(served.tick_hz)
+    mut served.set_on[seat].told(agent, max(span.before, span.after), at, tick_m, served.rounding_m, served.set_on_s)
+    return mut served.set_on[seat].go(vecmath::Vec2(served.motion[agent].x, served.motion[agent].z), place, served.frame_s)
 }
 
 // The seat whose avatar the fallen `agent` lies as, -1 for a soldier, `seat` being whose player it is now, if any. One that
@@ -1484,9 +1577,8 @@ fn step_cock_transition(motion: *mut Motion, alive: bool, cocked: bool, wind: in
     return false
 }
 
-fn fight_of(served: *mut Served, agent: int, span: Span, newest: int) -> battle_view::Fight {
-    let from  = if span.before == 0 then span.after else span.before
-    let state = served.states.held(from, agent)
+fn fight_of(served: *mut Served, agent: int, span: Span, newest: int, state: *snapshot::Held) -> battle_view::Fight {
+    let from = span.first_tick()
     let mut motion = &mut served.motion[agent]
     let alive = state.health > 0.0
     let blow  = if state.cocked or state.wind > 0 then served.blow_of(agent, state.swing) else -1

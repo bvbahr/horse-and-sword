@@ -28,7 +28,7 @@ Out: which blow is stopped by which guard, timing and reach, which are rules; ch
 - The unit stands on guard-elbows, which holds the parry.
 
 ## Next
-The author takes the rise out, brings the riders' side guards down to the way of a level slash, and gives the two-handed shaft side guards that stop it by how they are held, without a turn of the chest (gpc21:/scratch/agent1/horse-and-sword/scratch/drive/brief-slashes-level-at-all.md). Then a review, the owner's eye on the riders' and the shafts' new guards, main in, net:hash, save:resume, smoke, the frame gate, merge, and close with four-aims.
+Re-pose only the two-handed shaft's left guard so the pointy end points up and the shaft meets the level slash perpendicularly (without turning the chest), merge main (which now includes fallen-from-their-pose), review, and show the owner the updated shaft-left clips before merging.
 
 ## Evidence
 <!-- Proof against success_criteria: test runs, commits, measurements. -->
@@ -47,6 +47,11 @@ The author takes the rise out, brings the riders' side guards down to the way of
 - Frame time of 36cb0e0 beside main bef9a48 on rob1's processor (2026-12-25), stopped with two of three scenes done, since the build changes: render-tiered 2.94 against main's 2.89 ms at the middle, render-gate-follow 8.54 against 8.27 at the middle and 16.53 against 16.02 at p99. So it cost 0.3 and 0.5 ms there, well inside the limits. To be measured again on the last build.
 - The owner added to the riders' answer (2026-12-25, after the sheet was marked applied): "a shield hit is a shield hit - a shield not hit is a strike let through". Under today's rules, which go by the guard's way and front, every stopped slash must then be seen meeting the guard, all 125 of 125 places, and the author reports the places where a natural guard cannot. Whether real contact decides is B-OWVAOEYG3K3XGGDS, asked with the next sheet.
 - The owner on the side guards on foot, drive-calls/2026-12-25m-turning-body (2026-12-25): "another issue: the shield shouldn't be held so high when blocking sideways (I mentioned this on the rider's block too)". Passed on to the author; two clips of a man on foot go on the next sheet.
+- The fix round after the owner's answers, 2263f46 (pushed, 2026-12-26), by its author: level at riders too, side guards lower on foot and in the saddle, the shaft parries without a turn of the chest, the mounted bearer guards right with the lance sloped down along his leg. Seen stopping, of 125 from the right and the left: shaft 123 and 125, bearer 125 and 125, rider 123 and 125, swordsman and spearman 124 and 125. Costs of the shaft's left guard with the face free: 9.7 cm into the next man in a rank a metre apart, a bow of up to 34 degrees (16 before), 28 of 250 slashes drawn passing a fork's guard on the wrong side (10 before, main 57). The version before it, 446648e, covers the face and stays clear of the next man; the owner chooses.
+- The one look at those fixes (2026-12-26): merge once the owner has seen the clips. The three medium findings are cured; one of the two new tests was broken on a copy and failed as it should, the shield's height test was only read; nothing new at medium or above. check:traps on a clean copy of 2263f46: 253 passed, none failed. Not measured again: how far the bearer's guard is told from rest, and the 28 of 250.
+- Main brought in, 04ca9e9 (pushed, 2026-12-26): the hook's check passed (272, 177, 3, 2 and 3 tests), net:hash is main's (eight, tick 3600, 0x62f4b749f8746e51), save:resume 300 of 300 ticks alike, smoke passed. The owner's sheet: gpc21:/opt/coding/share/horse-and-sword/drive-calls/2026-12-26c-slashes/slashes.ask.json.
+- Frame times of 04ca9e9 beside main 2e3f76a on rob1's processor, 5,000 soldiers, two interleaved runs each (2026-12-26), p50 and p99 in ms, main in brackets: render-tiered 3.02 and 4.61 (3.11, 4.74); render-gate-follow 5.80 and 14.81 (5.85, 14.64); render-gate-crush 12.46 and 18.27 (12.27, 17.78). So at most 0.2 ms at the middle and 0.5 at p99, that last one inside the spread between runs, and well under the limits of 16.67 and 33.3. The card there is too slow to judge and was not judged. Log: gpc21:/scratch/agent1/horse-and-sword/scratch/slashes-gate/compare-04ca9e9.log.
+- The owner on drive-calls/2026-12-26c-slashes (2026-12-27): riders, foot and bearer good; shaft-left neither — "let's keep it simple: the pointy end of the spear should keep pointing up and the shaft should meet the attack perpendicularly".
 
 ## Harvest
 <!-- Candidates found along the way. Finalize promotes or drops every unchecked item:
@@ -63,3 +68,7 @@ The author takes the rise out, brings the riders' side guards down to the way of
 - [ ] backlog: the levy's fork is seen stopping five forehands of 125 fewer than before the racket stroke, and the spear's overarm blow after the right guard moves 38.5 cm a frame
 - [ ] backlog: small jerks round a stopped slash: a chop within 6 frames of a backhand that a rider stopped goes 4 cm into the striker's own head, and a second backhand after a stopped one jumps 26 cm in a frame
 - [ ] decision: a blow is drawn the same whoever strikes and whoever is struck; the guard answers to the blow (the owner, 2026-12-25), which D-2SOAG5C5F64A75TA said for weapons
+- [ ] decision: a guard may name the limb it is held with
+- [ ] learning: 125 places are too coarse for a shield held edge-on; use the finer grid
+- [ ] backlog: the mounted bearer's left guard goes up to 23 cm into his horse and 41 cm into the ground when he parries close by; his sword replaces it
+- [ ] backlog: the rider's low guard has its shield 18 cm in the horse, on main too; a level slash from the saddle needs its own stroke before riders get swords

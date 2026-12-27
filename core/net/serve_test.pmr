@@ -1,0 +1,350 @@
+// The host over real sockets, as a stranger meets it. An address that has said no cookie back is sent no more than it sent,
+// whatever it says, a seated player's own key included: were it sent more, a host on a public address could be had to flood
+// anyone, and no play would show it. A player who does say one back goes on at a new address in the seat they had.
+//
+// Each socket's port stands for an address: that is all the host knows one by.
+//
+// What a flood may cost one turn of the host is asked of `hear` alone: from outside no one sees where a turn ends.
+import "std/os"
+import "std/rand"
+import "std/thread"
+import "std/time"
+import "../save/header"
+import "./content"
+import "./fixture"
+import "./handshake"
+import "./predict"
+import "./seating"
+import "./udp"
+import "./uplink"
+
+// How long a test waits for the host before it fails.
+let PATIENCE_S = 20.0
+
+// How many datagrams the strangers send, and after how many of them the battle goes on.
+let TURNS        = 2000
+let TURNS_PLAYED = 200
+
+// The ticks within which a player is sent the battle at least once. The test's player confirms no snapshot, and the host
+// tries such a one at a far block's pace: every 6 ticks, and then at the next tick with a snapshot.
+let NEWS_TICKS = 8
+
+// Who speaks to the host from a socket of their own, and all that they have heard.
+struct Caller {
+    socket:   *mut udp::Socket,
+    host:     udp::Peer,
+    got:      int,       // the bytes
+    cookies:  int,       // how many of each came
+    refusals: int,
+    news:     int,
+    cookie:   u64,       // the newest
+    accept:   ?Seated,   // the newest
+}
+
+struct Seated {
+    seat: int,
+    key:  u64,
+}
+
+fn Caller.at(socket: *mut udp::Socket, host: udp::Peer) -> Caller {
+    return Caller(socket = socket, host = host, got = 0, cookies = 0, refusals = 0, news = 0, cookie = 0, accept = none)
+}
+
+fn say(caller: *mut Caller, allocator: *mut mem::Allocator, bytes: []u8) {
+    udp::send(caller.socket, mut allocator, caller.host, bytes) orelse err {
+        panic("could not send to the host: ${err}")
+    }
+}
+
+fn listen(caller: *mut Caller, allocator: *mut mem::Allocator, mut buf: []mut u8) {
+    loop {
+        let received = udp::receive(mut caller.socket, mut allocator, mut buf) orelse err {
+            panic("could not hear the host: ${err}")
+        }
+        let taken = received orelse return
+        set caller.got += taken.count
+        let heard = handshake::Downstream.read(mut allocator, buf.slice(0, taken.count), handshake::VERSION) orelse panic("the host said what no client reads")
+        if heard as handshake::Downstream.{
+            Refused => { set caller.refusals += 1 }
+            Cookie  => {
+                set caller.cookies += 1
+                set caller.cookie = heard.value
+            }
+            Accepted => { set caller.accept = some(Seated(seat = heard.value.seat, key = heard.value.key)) }
+            News     => { set caller.news += 1 }
+            Ended    => {}
+        }
+    }
+}
+
+// Joins as a client does, with the first cookie the host hands out.
+fn join(caller: *mut Caller, allocator: *mut mem::Allocator, mut buf: []mut u8, digest: u64, key: u64, goes_on: bool) -> Seated {
+    set caller.accept = none
+    let began         = time::Instant.now()
+    let mut said = -1
+    while began.elapsed().secs() < PATIENCE_S {
+        if caller.cookies > said {
+            set said  = caller.cookies
+            let bytes = handshake::encode_join(mut allocator, handshake::VERSION, key, handshake::Join(digest = digest, flies = false, goes_on = goes_on, cookie = caller.cookie))
+            mut caller.say(mut allocator, bytes.slice(0, bytes.len()))
+        }
+        mut caller.listen(mut allocator, mut buf)
+        if let seated = caller.accept {
+            return seated
+        }
+        os::sleep(0.0005)
+    }
+    panic("the host did not take a player in within ${PATIENCE_S} s")
+}
+
+// Has the host play the ticks up to `tick`.
+fn play_to(stepper: *Stepper, tick: int) {
+    stepper.allowed.store(tick)
+    let began = time::Instant.now()
+    while stepper.done.load() < tick {
+        assert(began.elapsed().secs() < PATIENCE_S, "the host did not play tick ${tick}")
+        os::sleep(0.0005)
+    }
+}
+
+fn command_of(allocator: *mut mem::Allocator, key: u64) -> Array[u8] {
+    let command = uplink::Command(newest = 0, steers = Array[predict::Steer].with_len(mut allocator, 0), orders = Array[uplink::Order].with_len(mut allocator, 0), acks = Array[uplink::Ack].with_len(mut allocator, 0), turn_ack = 0, fight = uplink::Fight.quiet(mut allocator), stance = uplink::CALM)
+    let bytes   = uplink::encode(&command, mut allocator)
+    return handshake::frame_command(mut allocator, handshake::VERSION, key, bytes.slice(0, bytes.len()))
+}
+
+// One of the datagrams a stranger may send: a join with no cookie, a made-up one or `foreign`, handed to another address, or
+// of another version; a command or a leave with a made-up key; a command or a join with the key `known` of a player; and
+// noise, under our prefix or none. Most are whole, and some are cut short.
+fn forged(rng: *mut rand::Rng, allocator: *mut mem::Allocator, digest: u64, known: u64, foreign: u64) -> Array[u8] {
+    let key     = if mut rng.chance(0.5) then known               else mut rng.next_u64()
+    let cookie  = if mut rng.chance(0.3) then 0 else if mut rng.chance(0.5) then foreign else mut rng.next_u64()
+    let version = if mut rng.chance(0.2) then mut rng.intn(65536) else handshake::VERSION
+    let what    = mut rng.intn(4)
+    let mut out = if what == 0 {
+        command_of(mut allocator, key)
+    } else if what == 1 {
+        // a player's leave gives their seat up from any address, so it is not said with their key
+        handshake::encode_leave(mut allocator, version, mut rng.next_u64())
+    } else {
+        handshake::encode_join(mut allocator, version, if mut rng.chance(0.3) {
+            0
+        } else {
+            key
+        }, handshake::Join(digest = if mut rng.chance(0.2) {
+            1
+        } else {
+            digest
+        }, flies = false, goes_on = mut rng.chance(0.5), cookie = cookie))
+    }
+    if what == 3 {
+        for at in (if mut rng.chance(0.5) then handshake::PREFIX_BYTES else 0)..out.len() {
+            set out[at] = u8(mut rng.intn(256))
+        }
+    }
+    if mut rng.chance(0.3) {
+        mut out.truncate(mut rng.intn(out.len() + 1))
+    }
+    return out
+}
+
+fn shipped_coop(allocator: *mut mem::Allocator) -> content::Hosting {
+    return content::Hosting.load(mut allocator, "content/net", "content/battle", "coop") orelse panic("the shipped coop hosting is refused")
+}
+
+// The work of a host of `hosting` on the loopback that keeps no save.
+fn job_of(
+    arena:   *mut mem::Arena,
+    scratch: *mut mem::Arena,
+    net:     *content::Net,
+    hosting: *content::Hosting,
+    ready:   thread::Channel[int],
+    stop:    *thread::AtomicBool,
+    ended:   *thread::AtomicBool,
+    stepper: ?*Stepper,
+) -> Job {
+    return Job(
+        arena   = arena,
+        scratch = scratch,
+        battle  = &hosting.battle,
+        net     = net,
+        digest  = content::agreed_digest(net, &hosting.battle),
+        seats   = hosting.seats.slice(0, hosting.seats.len()),
+        resume  = none,
+        under   = header::Under.SameContent,
+        keep    = none,
+        measure = false,
+        address = udp::LOOPBACK,
+        port    = 0,
+        ready   = ready,
+        stop    = stop,
+        ended   = ended,
+        stepper = stepper,
+    )
+}
+
+// How many datagrams a turn takes in where a flood of them waits, fewer than the battle has seats.
+let TURN_MOST = 3
+
+// Every player leaves at once, which the host's own seats tell: a turn that took in more than its budget has emptied more
+// of them, and one that let the rest go would leave some held.
+#alloc fn test_a_turn_takes_in_its_budget_and_leaves_the_rest_to_the_next() {
+    let mut arena     = #alloc mem::Arena.create(512 * mem::MB)
+    let mut scratch   = #alloc mem::Arena.create(mem::MB)
+    let mut allocator = mut arena.allocator()
+    let mut net       = fixture::shipped_net(&mut allocator)
+    set net.session.hear_most = TURN_MOST
+    let hosting               = shipped_coop(&mut allocator)
+    let unset                 = thread::AtomicBool(false)
+    let mut job     = job_of(&mut arena, &mut scratch, &net, &hosting, thread::Channel[int].make(&mut allocator, 1), &unset, &unset, none)
+    let mut running = Run.open(&mut allocator, &mut job) orelse err { panic("the host does not open: ${err}") }
+    let mut buf     = Array[u8].with_len(&mut allocator, RECEIVE_BYTES)
+    let own socket  = udp::Socket.open(&mut allocator, udp::LOOPBACK, 0) orelse err { panic("no socket: ${err}") }
+    let own away    = udp::Socket.open(&mut allocator, udp::LOOPBACK, 0) orelse err { panic("no socket: ${err}") }
+    let mut caller  = Caller.at(&mut away, udp::Peer(address = udp::LOOPBACK, port = socket.port))
+
+    let seats = hosting.seats.len()
+    assert(seats > 2 * TURN_MOST, "${seats} players leave too few turns to tell apart")
+    for seat in 0..seats {
+        let from  = udp::Peer(address = udp::LOOPBACK, port = seat + 1)
+        let offer = seating::offer(&running.seating, 0, from, goes_on = false) orelse panic("no seat for player ${seat}")
+        let _ = seating::sit(&mut running.seating, offer, from, time::Instant.now())
+    }
+    for place in running.seating.places {
+        let leave = handshake::encode_leave(&mut allocator, handshake::VERSION, place.key)
+        mut caller.say(&mut allocator, leave.slice(0, leave.len()))
+    }
+    let began = time::Instant.now()
+    let mut held = seats
+    while held > 0 {
+        assert(began.elapsed().secs() < PATIENCE_S, "${held} leaves were never taken in")
+        hear(&mut socket, mut buf.slice(0, buf.len()), &mut running, &mut job) orelse err {
+            panic("the host failed: ${err}")
+        }
+        let left = seating::keys_held(&running.seating)
+        assert(held - left <= TURN_MOST, "a turn took in ${held - left} datagrams, of a budget of ${TURN_MOST}")
+        set held = left
+    }
+    udp::close(own socket)
+    udp::close(own away)
+}
+
+// A scratch that holds a few refusals, and a flood that is owed many more of them in one turn.
+let SCRATCH_BYTES = 64
+let REFUSED       = 100
+
+#alloc fn test_a_turn_refuses_more_than_its_scratch_would_hold_at_once() {
+    let mut arena     = #alloc mem::Arena.create(512 * mem::MB)
+    let mut scratch   = #alloc mem::Arena.create(SCRATCH_BYTES)
+    let mut allocator = mut arena.allocator()
+    let net     = fixture::shipped_net(&mut allocator)
+    let hosting = shipped_coop(&mut allocator)
+    let unset   = thread::AtomicBool(false)
+    let mut job     = job_of(&mut arena, &mut scratch, &net, &hosting, thread::Channel[int].make(&mut allocator, 1), &unset, &unset, none)
+    let mut running = Run.open(&mut allocator, &mut job) orelse err { panic("the host does not open: ${err}") }
+    let mut buf     = Array[u8].with_len(&mut allocator, RECEIVE_BYTES)
+    let own socket  = udp::Socket.open(&mut allocator, udp::LOOPBACK, 0) orelse err { panic("no socket: ${err}") }
+    let own away    = udp::Socket.open(&mut allocator, udp::LOOPBACK, 0) orelse err { panic("no socket: ${err}") }
+    let mut caller  = Caller.at(&mut away, udp::Peer(address = udp::LOOPBACK, port = socket.port))
+
+    let refusal = handshake::encode_refusal(&mut allocator, handshake::VERSION, handshake::Reason.Version)
+    assert((REFUSED * refusal.len() > 2 * SCRATCH_BYTES) and (net.session.hear_most >= REFUSED), "${REFUSED} refusals of ${refusal.len()} bytes in turns of ${net.session.hear_most} show too little")
+    let other = handshake::encode_leave(&mut allocator, handshake::VERSION + 1, 1)
+    for _ in 0..REFUSED {
+        mut caller.say(&mut allocator, other.slice(0, other.len()))
+    }
+    let began = time::Instant.now()
+    while caller.refusals < REFUSED {
+        assert(began.elapsed().secs() < PATIENCE_S, "only ${caller.refusals} of ${REFUSED} datagrams were refused")
+        hear(&mut socket, mut buf.slice(0, buf.len()), &mut running, &mut job) orelse err {
+            panic("the host failed: ${err}")
+        }
+        mut caller.listen(&mut allocator, mut buf.slice(0, buf.len()))
+    }
+    udp::close(own socket)
+    udp::close(own away)
+}
+
+#alloc fn test_an_address_that_says_no_cookie_back_is_sent_no_more_than_it_sent() {
+    let mut arena     = #alloc mem::Arena.create(256 * mem::MB)
+    let mut allocator = mut arena.allocator()
+    let net     = fixture::shipped_net(&mut allocator)
+    let hosting = shipped_coop(&mut allocator)
+    let digest  = content::agreed_digest(&net, &hosting.battle)
+    let mut host_arena   = #alloc mem::Arena.create(512 * mem::MB)
+    let mut host_scratch = #alloc mem::Arena.create(64 * mem::MB)
+    let stop    = thread::AtomicBool(false)
+    let ended   = thread::AtomicBool(false)
+    let ready   = thread::Channel[int].make(&mut allocator, 1)
+    let stepper = Stepper(allowed = thread::AtomicInt(0), done = thread::AtomicInt(0))
+    let own host = #alloc thread::spawn(serve, job_of(&mut host_arena, &mut host_scratch, &net, &hosting, ready, &stop, &ended, &stepper))
+    let port = ready.recv() orelse -1
+    let at   = udp::Peer(address = udp::LOOPBACK, port = port)
+    let mut buf        = Array[u8].with_len(&mut allocator, 65536)
+    let mut said_arena = #alloc mem::Arena.create(16 * mem::MB)
+    let mut said       = mut said_arena.allocator()
+
+    let own home   = udp::Socket.open(&mut allocator, udp::LOOPBACK, 0) orelse err { panic("no socket: ${err}") }
+    let own away   = udp::Socket.open(&mut allocator, udp::LOOPBACK, 0) orelse err { panic("no socket: ${err}") }
+    let own first  = udp::Socket.open(&mut allocator, udp::LOOPBACK, 0) orelse err { panic("no socket: ${err}") }
+    let own second = udp::Socket.open(&mut allocator, udp::LOOPBACK, 0) orelse err { panic("no socket: ${err}") }
+    let own third  = udp::Socket.open(&mut allocator, udp::LOOPBACK, 0) orelse err { panic("no socket: ${err}") }
+
+    let mut player = Caller.at(&mut home, at)
+    let seated = mut player.join(&mut said, mut buf.slice(0, buf.len()), digest, 0, goes_on = false)
+    assert(player.cookies > 0, "a player was seated who said no cookie back")
+
+    let mut strangers = [Caller.at(&mut first, at), Caller.at(&mut second, at), Caller.at(&mut third, at)]
+    let mut rng       = rand::Rng(20261226)
+    for turn in 1..TURNS + 1 {
+        let who      = mut rng.intn(strangers.len())
+        let foreign  = strangers[(who + 1) % strangers.len()].cookie
+        let bytes    = forged(&mut rng, &mut said, digest, seated.key, foreign)
+        let answered = strangers[who].got
+        mut strangers[who].say(&mut said, bytes.slice(0, bytes.len()))
+        // the host answers in the order it hears, so once the player has their answer the stranger has theirs
+        let _ = mut player.join(&mut said, mut buf.slice(0, buf.len()), digest, seated.key, goes_on = true)
+        if turn % TURNS_PLAYED == 0 {
+            let heard = player.news
+            play_to(&stepper, turn / TURNS_PLAYED * NEWS_TICKS)
+            mut player.listen(&mut said, mut buf.slice(0, buf.len()))
+            assert(player.news > heard, "the player is no longer sent the battle after ${turn} datagrams of strangers")
+        }
+        for mut stranger in &mut strangers {
+            mut stranger.listen(&mut said, mut buf.slice(0, buf.len()))
+            assert(stranger.news == 0 and stranger.accept == none, "an address that said no cookie back was seated, or sent the battle")
+        }
+        let got = strangers[who].got - answered
+        assert(got <= bytes.len(), "datagram ${turn}, of ${bytes.len()} bytes from an address that said no cookie back, was answered with ${got}")
+        mut said_arena.free_all()
+    }
+    for stranger in &strangers {
+        assert(stranger.cookies > 100 and stranger.refusals > 10, "a stranger was handed ${stranger.cookies} cookies and ${stranger.refusals} refusals, which shows too little")
+    }
+
+    // the player's router gives them another port: their first command from there is answered with a cookie, and a join with it
+    // has the battle sent there and no more to where they were
+    let played = TURNS / TURNS_PLAYED * NEWS_TICKS
+    let mut moved = Caller.at(&mut away, at)
+    let word = command_of(&mut said, seated.key)
+    mut moved.say(&mut said, word.slice(0, word.len()))
+    play_to(&stepper, played + NEWS_TICKS)
+    mut player.listen(&mut said, mut buf.slice(0, buf.len()))
+    mut moved.listen(&mut said, mut buf.slice(0, buf.len()))
+    assert(moved.cookies == 1 and moved.news == 0, "a command from a new address was answered with ${moved.cookies} cookies, and ${moved.news} datagrams of the battle")
+    let again = mut moved.join(&mut said, mut buf.slice(0, buf.len()), digest, seated.key, goes_on = true)
+    assert(again.key == seated.key and again.seat == seated.seat, "a player who moved was given another seat")
+    let heard = player.news
+    play_to(&stepper, played + 2 * NEWS_TICKS)
+    mut player.listen(&mut said, mut buf.slice(0, buf.len()))
+    mut moved.listen(&mut said, mut buf.slice(0, buf.len()))
+    assert(moved.news > 0 and player.news == heard, "a player who moved heard ${moved.news} datagrams, and ${player.news - heard} still went to where they were")
+
+    stop.store(true)
+    let _ = thread::join(own host) orelse err { panic("the host failed: ${err}") }
+    udp::close(own home)
+    udp::close(own away)
+    udp::close(own first)
+    udp::close(own second)
+    udp::close(own third)
+}
