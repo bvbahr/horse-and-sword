@@ -1,5 +1,5 @@
 ---
-phase: execute
+phase: finalize
 parent: U-RUBOIRVSAQVTOEIF
 owner:
   - BR
@@ -28,7 +28,7 @@ Out: permanent simulation, net, save, or render code (waits for M2's sim slices 
 
 
 ## Next
-Complete Round-4 independent review with `astra` (`has-ranged`) verifying the two Round-3 save/epoch fixes (`saved_tick_hz` in `Under.EditedContent` and confirmed `KIND_MISSILES` epoch-reset delivery + modular epoch advance); once approved, record the 5 structural design decisions in `.work/decisions/`, finalize, and close `slice/s-ranged-design`.
+Ready to close `slice/s-ranged-design`: `DESIGN.md` approved by `astra` (Round 4 `APPROVE`), quiet `deb19.lan` probe passed all pre-stated disproving bounds, and all 5 structural decisions recorded in `.work/decisions/`.
 
 ## Evidence
 - Owner scope calls applied: `drive-calls/2026-12-27a-archers/archers.answers.jsonl` (9/9 answered, pushed `4f33234`); `drive-calls/2026-12-26b-contact/contact.answers.jsonl` (`touch=yes`, `inside=counts`, `clash=any`, `comrades=stop`) reflected in design & probe without modifying `task/contact-hits-trial`'s sheet.
@@ -41,11 +41,12 @@ Complete Round-4 independent review with `astra` (`has-ranged`) verifying the tw
 - Independent review (`astra`, `openai-codex/gpt-6.3-astra` via `agent-herder`):
   - Round 1: `REVISE` (9 blocking + 7 non-blocking findings).
   - Round 2: `REVISE` — quiet benchmark, runner CAS, historical stand reconstruction, and snapshot/uplink math verified PASS; 6 protocol/state-transition findings + 6 non-blocking caveats raised.
-  - Round 3: `REVISE` — all Round-2 protocol, scheduler, `Launched.missile_id`, `has_exit`, ammo/bearer, and non-blocking items verified resolved; 2 remaining save/epoch edge cases raised (`saved_tick_hz` in `Under.EditedContent`, guaranteed empty-world epoch-reset delivery + modular epoch advance). Round-4 revisions applied in `DESIGN.md`; Round-4 verdict pending.
+  - Round 3: `REVISE` — all Round-2 findings and caveats verified resolved; 2 save/epoch edge cases raised.
+  - Round 4 (`e368a15`): **`APPROVE`** — all findings resolved, all arithmetic and quiet benchmark verified, all 5 structural decisions approved for recording (`D-FVIQ5YUNTRIAS6VZ`, `D-RPXTEBYEFLLWUSEA`, `D-5EHJMYBNWY2UI3IH`, `D-46LZ2D2GMD4OVZTW`, `D-YMCWSZVFTLXPM4DD`).
 
 ## Harvest
-- [ ] decision: weapon-driven ranged AI with optional brains.json#ranged replacing D-PQKRP7TP742ZRI5A future BrainStyle consequence
-- [ ] decision: general content-driven ballistic missiles and shared posed contact geometry (shields at rest included)
-- [ ] decision: publication-revisioned atomic missile snapshot blocks under a shared per-seat bandwidth scheduler and bounded visual-only landed display
-- [ ] decision: authoritative player bow lifecycle with exact historical stand rewind to release tick followed by live host flight
-- [ ] decision: multi-weapon carry with shared ammo pools, retained captain/bearer transitions, and Model C archery/throwing person-only skill integration
+- [x] decision: weapon-driven ranged AI with optional brains.json#ranged replacing D-PQKRP7TP742ZRI5A future BrainStyle consequence (`D-FVIQ5YUNTRIAS6VZ`)
+- [x] decision: general content-driven ballistic missiles and shared posed contact geometry (shields at rest included) (`D-RPXTEBYEFLLWUSEA`)
+- [x] decision: publication-revisioned atomic missile snapshot blocks under a shared per-seat bandwidth scheduler and bounded visual-only landed display (`D-5EHJMYBNWY2UI3IH`)
+- [x] decision: authoritative player bow lifecycle with exact historical stand rewind to release tick followed by live host flight (`D-46LZ2D2GMD4OVZTW`)
+- [x] decision: multi-weapon carry with shared ammo pools, retained captain/bearer transitions, and Model C archery/throwing person-only skill integration (`D-YMCWSZVFTLXPM4DD`)
