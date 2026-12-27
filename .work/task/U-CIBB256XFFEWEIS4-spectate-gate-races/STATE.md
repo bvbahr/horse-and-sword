@@ -1,5 +1,5 @@
 ---
-phase: execute
+phase: finalize
 parent: U-YYHEYD4N4Z4PVPFX
 owner:
   - BR
@@ -74,6 +74,7 @@ PR opened on branch `spectate-gate-races` (awaiting owner review and merge). Aft
   - R1 (`openai-codex/gpt-6.3-astra`, http://10.11.1.21:8765/_/s/qpw6xmyhdl): REQUEST CHANGES (8 findings) -> fixed in `6996fb3`
   - R2 (`claude-fable-5-2`, http://10.11.1.21:8765/_/s/fpmvjchcw3): REQUEST CHANGES (M1, L1, L3) -> fixed in `2ca0a4f`
   - R3 (`openai-codex/gpt-6.3-astra`, http://10.11.1.21:8765/_/s/tedvhit4ez): **APPROVE** (zero blocking issues)
+- Merged into main via PR #10 (d04baf5); harvest item promoted to B-EERDNHM76NHY5MC6.
 
 ## Harvest
-- [ ] backlog: confirm with owner whether the take-over confirmation note ("a soldier was taken; Tab watches instead" from B-PCDNZZMLTQOVWUWB) is obsolete after D-V5EETXPLO65INUOS or should become an owner-approved UX item using `{key}` from controls.json
+- [x] backlog: confirm with owner whether the take-over confirmation note ("a soldier was taken; Tab watches instead" from B-PCDNZZMLTQOVWUWB) is obsolete after D-V5EETXPLO65INUOS or should become an owner-approved UX item using `{key}` from controls.json — B-EERDNHM76NHY5MC6
