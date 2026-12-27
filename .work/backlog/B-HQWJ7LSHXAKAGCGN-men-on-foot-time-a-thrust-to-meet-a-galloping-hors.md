@@ -1,6 +1,5 @@
 ---
 created: 2026-12-26
-needs: owner
 ---
 
 # B-HQWJ7LSHXAKAGCGN Men on foot time a thrust to meet a galloping horse
@@ -19,3 +18,4 @@ A spear stops a horse it hits from the front (U-UW6NPEEBB6R3ZIVY), but men on fo
 - The figures come from one seed; players at a full gallop against men on foot were not staged (640 rides at 71 to 91 % of full drive stopped none).
 - Not a braced pike, which is a pose of its own (B-3G3MYWJ3FFC35SHS).
 - held: asked on drive-calls/2026-12-26g-spear-and-blow, question foot-spears
+- Owner answered yes (2026-12-27, drive-calls/2026-12-26g-spear-and-blow, foot-spears): spearmen on foot time their thrust to meet a galloping horse. Best built once weapon lengths land.
