@@ -468,6 +468,11 @@ let HOST_SCRATCH_MB = 64
                 return err
             }
         }
+    } else if mode as stage::Mode.Shots {
+        if let hosted = shown.hosted {
+            let host = &hosted.host
+            eprintln("host: ${host.ticks} ticks; ${host.alive} of ${host.agents} agents alive at the end")
+        }
     }
     card::close(own controls_card)
     render::close(own renderer)
@@ -618,10 +623,16 @@ fn asked(driving: *mut Driving, mut moment: stage::Moment, weapon: int) -> contr
     return Shown(count = army.count(), tally = tally, hosted = none)
 }
 
+// A bench or screenshot run against the client's own host paces it by the frames drawn, so frame rate and disk writes
+// do not change the battle; a run that joins another host follows that host's clock.
+fn paces_host(mode: stage::Mode, joined: bool) -> bool {
+    return not joined and ((mode as stage::Mode.Bench) or (mode as stage::Mode.Shots))
+}
+
 // A battle a host runs on its own thread, which the client joins over the loopback, in real time unless it is
-// benched, or that of the host already running at `options.join`, or watched directly with 0 seated players when
-// `--observe` is set or the render scenario omits `"seat"`. The host is stopped and joined whatever becomes of
-// the run, so its memory, which lives here, outlives it.
+// benched or photographed, or that of the host already running at `options.join`, or watched directly with 0 seated
+// players when `--observe` is set or the render scenario omits `"seat"`. The host is stopped and joined whatever
+// becomes of the run, so its memory, which lives here, outlives it.
 #alloc fn show_battle(on_stage: *mut stage::Stage, battle: *scenario::Battle, driving: *mut Driving, marked: *marks::Marks, dressed: *avatars::Avatars, options: *Options, render_dir: Str, shapes: *bodies::Bodies, painted: []sides::Side) -> Shown | StartError {
     let content_dir = options.content_dir
     let drawn       = units::Units.load(mut on_stage.keep, render_dir, shapes, &battle.content, &on_stage.rig.fights, on_stage.rig.lying_of()) orelse return
@@ -694,27 +705,54 @@ fn asked(driving: *mut Driving, mut moment: stage::Moment, weapon: int) -> contr
         return Shown(count = seen.count, tally = seen.tally, hosted = none)
     }
 
-    let mut host_arena   = #alloc mem::Arena.create(HOST_MB * mem::MB, name = "host")
-    let mut host_scratch = #alloc mem::Arena.create(HOST_SCRATCH_MB * mem::MB, name = "host tick")
+    let mut watched: ?(Watched | StartError) = none
+    let outcome = #alloc HostedOutcome.host_battle(mut on_stage.keep, on_stage.mode, on_stage.warmup, battle, &net, HOST_MB, HOST_SCRATCH_MB, { peer, steps =>
+        set watched = some(#alloc watch(mut on_stage, peer, 0, "", options, battle, &net, &drawn, dressed, mut driving, marked, &told, &mut feed_arena, shapes, painted, steps))
+    }) orelse return
+    let seen = (watched orelse panic("client: the host listened on no port and reported no failure")) orelse return
+    return Shown(count = seen.count, tally = seen.tally, hosted = Hosted(host = outcome.host, held = outcome.held, decode_ns = seen.decode_ns, clock = seen.clock))
+}
+
+// What the local host thread reported once joined, together with how many join ticks and held frames stepped pacing saw.
+struct HostedOutcome {
+    host:   serve::Report,
+    held:   int,
+    joined: int,
+}
+
+// Runs the local host thread for `battle`, invokes `drive` once the host socket is bound, and always stops and joins
+// the host before returning so the host arenas outlive it. `drive` must not early-return out of its caller.
+#alloc fn HostedOutcome.host_battle(
+    allocator:  *mut mem::Allocator,
+    mode:       stage::Mode,
+    warmup:     int,
+    battle:     *scenario::Battle,
+    net:        *net_content::Net,
+    host_mb:    int,
+    scratch_mb: int,
+    drive:      #block(peer: udp::Peer, steps: ?*mut stepped::Steps),
+) -> HostedOutcome | StartError {
+    let mut host_arena   = #alloc mem::Arena.create(host_mb * mem::MB, name = "host")
+    let mut host_scratch = #alloc mem::Arena.create(scratch_mb * mem::MB, name = "host tick")
     let stop  = thread::AtomicBool(false)
     let ended = thread::AtomicBool(false)
-    let ready = thread::Channel[int].make(mut on_stage.keep, 1)
+    let ready = thread::Channel[int].make(mut allocator, 1)
     let taken = battle.seat orelse panic("client: hosted battle has no seat")
     let seats = [1]net_content::Seat[taken]
-    // a bench measures the same frames of the same battle wherever it runs, so its own host goes by them
-    let stepped_run = on_stage.mode as stage::Mode.Bench
+    // a bench or screenshot run shows the same frames of the same battle wherever it runs, so its own host goes by them
+    let stepped_run = paces_host(mode, joined = false)
     let stepper     = serve::Stepper(allowed = thread::AtomicInt(0), done = thread::AtomicInt(0))
     let own host = #alloc thread::spawn(serve::serve, serve::Job(
         arena   = &mut host_arena,
         scratch = &mut host_scratch,
         battle  = &battle.content,
-        net     = &net,
-        digest  = net_content::agreed_digest(&net, &battle.content),
+        net     = net,
+        digest  = net_content::agreed_digest(net, &battle.content),
         seats   = seats.slice(0, 1),
         resume  = none,
         under   = header::Under.SameContent,
         keep    = none,
-        measure = on_stage.mode as stage::Mode.Bench,
+        measure = mode as stage::Mode.Bench,
         address = udp::LOOPBACK,
         port    = 0,
         ready   = ready,
@@ -723,20 +761,17 @@ fn asked(driving: *mut Driving, mut moment: stage::Moment, weapon: int) -> contr
         stepper = if stepped_run then some(&stepper) else none,
     ))
     let port = ready.recv() orelse -1
-    let mut steps = stepped::Steps.make(&stepper, &ended, battle.content.tuning.tick_hz, on_stage.warmup)
-    let watched = if port < 0 {
-        none
-    } else {
-        some(#alloc watch(mut on_stage, udp::Peer(address = udp::LOOPBACK, port = port), 0, "", options, battle, &net, &drawn, dressed, mut driving, marked, &told, &mut feed_arena, shapes, painted, if stepped_run {
+    let mut steps = stepped::Steps.make(&stepper, &ended, battle.content.tuning.tick_hz, warmup)
+    if port >= 0 {
+        drive(udp::Peer(address = udp::LOOPBACK, port = port), if stepped_run {
             some(&mut steps)
         } else {
             none
-        }))
+        })
     }
     stop.store(true)
     let hosted = thread::join(own host) orelse return
-    let seen   = (watched orelse panic("client: the host listened on no port and reported no failure")) orelse return
-    return Shown(count = seen.count, tally = seen.tally, hosted = Hosted(host = hosted, held = steps.held, decode_ns = seen.decode_ns, clock = seen.clock))
+    return HostedOutcome(host = hosted, held = steps.held, joined = steps.joined)
 }
 
 // What the client saw of a hosted battle.
@@ -834,12 +869,55 @@ fn side_banner_field(painted: []sides::Side, shapes: *bodies::Bodies, paint_idx:
     return sides::colour_of(side, shapes, "banner_field") orelse (sides::colour_of(side, shapes, "tabard") orelse vecmath::Vec3(0.45, 0.45, 0.45))
 }
 
-// `show_served` with the prompt it draws for a fallen avatar's player, which it owns.
-#alloc fn show_with_prompt(on_stage: *mut stage::Stage, client: *mut served::Served, driving: *mut Driving, marked: *marks::Marks, told: *results::Results, feed_arena: *mut mem::Arena, started: time::Instant, joining: time::Instant, card_at_join: bool, fall: *mut prompt::Prompt, shapes: *bodies::Bodies, painted: []sides::Side, steps: ?*mut stepped::Steps) -> bench::Tally | StartError {
-    let home = client.avatar.agent
-    let mut steered   = home
-    let mut was_alive = client.avatar.alive
-    let expectations = if not driving.played and on_stage.frames == 0 {
+// Per-frame state of a joined battle loop shared between the windowed stage and headless integration tests.
+struct BattleLoop {
+    home:          int,
+    steered:       int,
+    was_alive:     bool,
+    gate:          spectate_gate::Gate,
+    avatar:        ?battle_view::AgentView,
+    started:       time::Instant,
+    need_auto_fly: bool,
+    // the frame on screen, which an order points into: the views stay in `out` until this frame's take writes over them
+    seen:  ?camera_path::View,
+    drawn: int,
+    // how far the last march's formation stood from its flag when the order was given, and in the last frame
+    gap_given: ?f32,
+    gap_last:  ?f32,
+    announced: bool,
+    told_yaw:  f32,   // where the player looked when the host last answered, which is the way it is told
+    drag:      command::DragState,
+    // a player reads why the battle stands still, and waits for the host or closes the game; no one does in another run
+    reads: bool,
+}
+
+// Frame outputs of `BattleLoop.step` needed by the windowed stage for overlays, prompts, and the window title.
+struct SteppedFrame {
+    agents:                   int,
+    view:                     camera_path::View,
+    inside:                   ?int,
+    wanted:                   controls::Controls,
+    flying:                   bool,
+    saw_new_death:            bool,
+    cancel_drag_with_options: bool,
+    drag_preview:             ?command::DragPreview,
+    announced_verdict:        ?Str,
+}
+
+// The join handshake must complete before frame 0 so the camera, raise timing, and spectate gate start from a full snapshot.
+fn BattleLoop.join(
+    keep:       *mut mem::Allocator,
+    client:     *mut served::Served,
+    driving:    *mut Driving,
+    rig:        *pose::Rig,
+    feed_arena: *mut mem::Arena,
+    started:    time::Instant,
+    joining:    time::Instant,
+    frames:     int,
+    steps:      ?*mut stepped::Steps,
+) -> BattleLoop | StartError {
+    let home         = client.avatar.agent
+    let expectations = if not driving.played and frames == 0 {
         if let script = &driving.script {
             spectate_gate::Expectations(
                 full_script        = true,
@@ -854,258 +932,336 @@ fn side_banner_field(painted: []sides::Side, shapes: *bodies::Bodies, paint_idx:
     }
     let initial_now_s = if let paced = steps then paced.local_s(0.0) else started.elapsed().secs()
     let mut gate  = spectate_gate::Gate.make(home, client.avatar.alive, initial_now_s, expectations, driving.camera.follows())
-    let mut first = Array[battle_view::AgentView].with_len(mut on_stage.keep, client.agents())
-    let mut avatar: ?battle_view::AgentView = none
-    loop {
-        if let mut paced = steps {
-            mut paced.join_tick()
-            set client.scene_s = some(paced.local_s(0.0))
-        }
-        let mut scratch = mut feed_arena.allocator()
-        let intake = mut client.take(mut on_stage.keep, &mut scratch, 0.0, mut first.slice(0, first.len())) orelse return
-        mut feed_arena.free_all()
-        let pre_now_s = if let paced = steps then paced.local_s(0.0) else started.elapsed().secs()
-        for change in client.body_changes() {
-            if change.agent != steered {
-                set steered = change.agent
-                mut driving.new_body()
-                eprintln("client: at 0.0 s the player's avatar became agent ${steered}")
+    let mut first = Array[battle_view::AgentView].with_len(mut keep, client.agents())
+    let joined = {
+        let mut steered   = home
+        let mut was_alive = client.avatar.alive
+        let mut avatar: ?battle_view::AgentView = none
+        loop {
+            if let mut paced = steps {
+                mut paced.join_tick()
+                set client.scene_s = some(paced.local_s(0.0))
             }
-            set was_alive = change.alive
-            mut gate.on_body_change(spectate_gate::Transition(tick = change.tick, agent = change.agent, alive = change.alive), pre_now_s)
+            let mut scratch = mut feed_arena.allocator()
+            let intake = mut client.take(mut keep, &mut scratch, 0.0, mut first.slice(0, first.len())) orelse return
+            mut feed_arena.free_all()
+            let pre_now_s = if let paced = steps then paced.local_s(0.0) else started.elapsed().secs()
+            for change in client.body_changes() {
+                if change.agent != steered {
+                    set steered = change.agent
+                    mut driving.new_body()
+                    eprintln("client: at 0.0 s the player's avatar became agent ${steered}")
+                }
+                set was_alive = change.alive
+                mut gate.on_body_change(spectate_gate::Transition(tick = change.tick, agent = change.agent, alive = change.alive), pre_now_s)
+            }
+            if intake.agents == client.agents() {
+                set avatar = intake.avatar
+                break
+            }
+            if client.unanswered() then return HostSilent(waited_s = client.silence_s)
+            os::sleep(0.001)
         }
-        if intake.agents == client.agents() {
-            set avatar = intake.avatar
-            break
-        }
-        if client.unanswered() then return HostSilent(waited_s = client.silence_s)
-        os::sleep(0.001)
+        struct(steered = steered, was_alive = was_alive, avatar = avatar)
     }
     eprintln("client: first snapshot ${int(joining.elapsed().secs() * 1000.0)} ms after the join began, ${int(started.elapsed().secs() * 1000.0)} ms after the client started")
     set driving.chase = driving.camera.chase(client.avatar.facing)
     // Seed chase.focus and chase.eye from the initial snapshot so frame 0 auto-fly launches from the fallen avatar.
-    if avatar != none {
-        let _ = driving.camera.view(&mut driving.chase, 0.0, avatar, on_stage.rig, 0.0)
+    if joined.avatar != none {
+        let _ = driving.camera.view(&mut driving.chase, 0.0, joined.avatar, rig, 0.0)
     }
-    set client.raising = 1.0 - on_stage.rig.fights.strike_share
-    let lens           = on_stage.lens
-    let span           = 2.0 * tan(lens.fov * 0.5)   // how tall the view is at a metre from the eye
-    let mut need_auto_fly = not client.avatar.alive
+    set client.raising = 1.0 - rig.fights.strike_share
+    let need_auto_fly  = not client.avatar.alive
     mut gate.begin_frames()
-    // the frame on screen, which an order points into: the views stay in `out` until this frame's take writes over them
-    let mut seen: ?camera_path::View = none
-    let mut drawn = 0
-    // how far the last march's formation stood from its flag when the order was given, and in the last frame
-    let mut gap_given: ?f32 = none
-    let mut gap_last: ?f32  = none
-    let mut announced       = false
-    let mut told_yaw: f32   = 0.0                    // where the player looked when the host last answered, which is the way it is told
-    let mut drag            = command::DragState.idle()
-    let mut showing         = card::Showing.at_join(on_stage.card.show_s, shown = card_at_join, played = driving.played)
+    return BattleLoop(
+        home          = home,
+        steered       = joined.steered,
+        was_alive     = joined.was_alive,
+        gate          = gate,
+        avatar        = joined.avatar,
+        started       = started,
+        need_auto_fly = need_auto_fly,
+        seen          = none,
+        drawn         = 0,
+        gap_given     = none,
+        gap_last      = none,
+        announced     = false,
+        told_yaw      = 0.0,
+        drag          = command::DragState.idle(),
+        reads         = driving.played and frames == 0,
+    )
+}
+
+// Kept separate from the GL stage so headless tests exercise the exact frame clock, steering, snapshot intake, and pacing order.
+fn step(
+    battle_loop:   *mut BattleLoop,
+    keep:          *mut mem::Allocator,
+    client:        *mut served::Served,
+    driving:       *mut Driving,
+    rig:           *pose::Rig,
+    marked:        *marks::Marks,
+    feed_arena:    *mut mem::Arena,
+    lens:          camera::Lens,
+    aspect:        f32,
+    at_s:          f32,
+    frame_s:       f32,
+    asked:         controls::Controls,
+    screen_open:   bool,
+    ui_owns_mouse: bool,
+    focus_lost:    bool,
+    mut out:       []mut battle_view::AgentView,
+    steps:         ?*mut stepped::Steps,
+) -> SteppedFrame | StartError {
+    let now_s = if let paced = steps then paced.local_s(at_s) else battle_loop.started.elapsed().secs()
+    // Set ahead of melee and avatar steering so every subsystem reads the same frame's scene clock.
+    if steps != none {
+        set client.scene_s = some(now_s)
+    }
+    let was_flying = driving.camera.flying(&driving.chase)
+    let unanswered = client.unanswered()   // since an earlier frame, whose line told the player so
+    // only the player of an avatar that has fallen may let go of it for a free camera, and the player whose avatar, or
+    // soldier, fell flies at once, the host taking a soldier only when they ask for one
+    let step_ask = {
+        let mut wanted = asked
+        // what is asked of a host is said until it is taken, which must not pile up while the player waits
+        if unanswered {
+            set wanted = controls::unheard(wanted, was_flying)
+        }
+        let mut explicit  = false
+        let mut refused   = false
+        let mut auto_flew = false
+        if wanted.free_camera {
+            if client.avatar.fallen {
+                set explicit = true
+            } else {
+                set wanted.free_camera = false
+                set refused            = true
+            }
+        }
+        if battle_loop.need_auto_fly {
+            if not was_flying and not client.avatar.alive {
+                set wanted.free_camera = true
+                set auto_flew          = true
+            }
+            set battle_loop.need_auto_fly = false
+        }
+        struct(wanted = wanted, explicit_free = explicit, refused_free = refused, auto_flew = auto_flew)
+    }
+    let wanted = step_ask.wanted
+    let half   = client.half_field()
+    let field  = follow::Field(half_x = half.x, half_z = half.z)
+    let yaw    = driving.camera.steer(&mut driving.chase, field, wanted, at_s, frame_s)
+    // the host is told which the player chose, and a flying camera leaves their avatar, or the soldier they have yet to
+    // give up, standing and fighting nothing
+    let flying = driving.camera.flying(&driving.chase)
+    mut client.choose(flying or not client.avatar.fallen)
+    // a blow and a guard start at the frame on screen, and while the blow winds up the avatar stands; a blow drawn back
+    // when a screen opens is given up, since its button is let go for the screen and not to swing
+    if screen_open or unanswered {
+        mut client.stand_down(mut keep)
+    } else {
+        mut client.melee(mut keep, if flying {
+            none
+        } else {
+            wanted.guard
+        }, if flying then controls::NO_STRIKE else wanted.strike)
+    }
+    // a guard up turns the avatar to a foe on the frame on screen
+    let mut scratch = mut feed_arena.allocator()
+    let sight = if let view = battle_loop.seen {
+        client.guarding(&mut scratch, view, out.slice(0, battle_loop.drawn), driving.tuning.facing)
+    } else {
+        none
+    }
+    let local_s = client.local_s()
+    // a rider's arc follows the look, and every input says where the avatar faces
+    if not unanswered {
+        set battle_loop.told_yaw = yaw
+    }
+    mut client.avatar.steer(if client.stands() or flying or client.stalled() {
+        controls::standing(wanted)
+    } else {
+        wanted
+    }, battle_loop.told_yaw, client.stance(), sight, local_s)
+    // Pressing Escape while actively dragging cancels the drag without opening the options screen on that frame.
+    let cancel_drag_with_options = battle_loop.drag.active and wanted.options and not screen_open
+    // an order goes into the command before the take, which says it to the host in the frame it was read
+    if let ask = wanted.order {
+        let before = client.command.tally().given
+        give_order(mut client, mut keep, ask, out.slice(0, battle_loop.drawn), battle_loop.seen, lens, aspect, &marked.pick)
+        if client.command.tally().given > before and (ask as controls::Ask.March) {
+            set battle_loop.gap_given = client.march_gap(out.slice(0, battle_loop.drawn))
+        }
+    }
+    // Live hold-and-drag March gesture: tap emits position-only March, drag past threshold emits FormMarch with
+    // front-rank anchor center, clamped frontage width, and away-facing perpendicular normal.
+    let drag_ground = if battle_loop.drag.active or wanted.march.pressed {
+        if let view = battle_loop.seen {
+            if let hit = camera::ground_at(view, lens, aspect, wanted.march.across, wanted.march.down) {
+                let field_pt = client.to_field(hit.x, hit.y)
+                some(vecmath::Vec2(x = field_pt.x, y = field_pt.y))
+            } else {
+                none
+            }
+        } else {
+            none
+        }
+    } else {
+        none
+    }
+    let sel_form      = client.command.selection()
+    let sel_meta      = if let form = sel_form then client.formation_meta(form) else none
+    let sel_alive     = if let form = sel_form then client.standing_in(form)    else 0
+    let field_dims    = client.field_size()
+    let view_switched = wanted.switch_view and not flying
+    let drag_cancel   = wanted.march.cancel or focus_lost or screen_open or ui_owns_mouse or (flying != was_flying) or view_switched or (client.avatar.agent != battle_loop.steered) or (wanted.order != none)
+    let drag_input    = command::DragInput(pressed = wanted.march.pressed, held = wanted.march.held, cancelled = drag_cancel)
+    let drag_out      = mut battle_loop.drag.step(drag_input, sel_form, drag_ground, sel_alive, sel_meta, field_dims.width, field_dims.height)
+    if drag_out as command::DragOutcome.{
+        None    => {}
+        Refused => mut client.command.refuse()
+        Tap     => {
+            let before = client.command.tally().given
+            mut client.command.give(mut keep, orders::Aim.march(drag_out.x, drag_out.y), command::Target(x = drag_out.x, y = drag_out.y, kind = command::OrderMark.March, target = orders::ANY_ENEMY))
+            if client.command.tally().given > before {
+                set battle_loop.gap_given = client.march_gap(out.slice(0, battle_loop.drawn))
+            }
+        }
+        Drag => {
+            let before   = client.command.tally().given
+            let finished = drag_out.preview
+            mut client.command.give(
+                mut keep,
+                orders::Aim.March(x = finished.center_x, y = finished.center_y, columns = finished.columns, has_facing = true, facing = finished.facing),
+                command::Target(x = finished.center_x, y = finished.center_y, kind = command::OrderMark.March, target = orders::ANY_ENEMY),
+            )
+            if client.command.tally().given > before {
+                set battle_loop.gap_given = client.march_gap(out.slice(0, battle_loop.drawn))
+            }
+        }
+    }
+    if let mut paced = steps {
+        mut paced.take_in()
+    }
+    let intake = mut client.take(mut keep, &mut scratch, frame_s, mut out) orelse return
+    mut feed_arena.free_all()
+    if let mut paced = steps {
+        mut paced.run_on(frame_s)
+    }
+    let closes = unanswered and wanted.options and not screen_open
+    if client.unanswered() and (closes or not battle_loop.reads) then return HostSilent(waited_s = client.silence_s)
+    if intake.avatar != none {
+        set battle_loop.avatar = intake.avatar
+    }
+    let announced_verdict: ?Str = if let verdict = client.verdict() and not battle_loop.announced {
+        set battle_loop.announced = true
+        let said = describe(verdict)
+        eprintln("client: at ${Fixed.from(at_s, 1)} s the battle is decided: ${said}")
+        some(said)
+    } else {
+        none
+    }
+    // Authoritative transitions from client.take() causally preceded this frame's stance toggle:
+    // process them in arrival order before feeding this frame's controls/camera state to the gate tracker.
+    let saw_new_death = {
+        let mut saw = false
+        for change in client.body_changes() {
+            let prev_agent = battle_loop.steered
+            let prev_alive = battle_loop.was_alive
+            if change.agent != prev_agent {
+                set battle_loop.steered = change.agent
+                mut driving.new_body()
+                mut battle_loop.drag.cancel()
+                eprintln("client: at ${Fixed.from(at_s, 1)} s the player's avatar became agent ${battle_loop.steered}")
+            }
+            let died_same  = change.agent == prev_agent and prev_alive and not change.alive
+            let died_other = change.agent != prev_agent and change.agent != battle_loop.home and not change.alive
+            if died_same or died_other {
+                set saw = true
+            }
+            set battle_loop.was_alive = change.alive
+            mut battle_loop.gate.on_body_change(spectate_gate::Transition(tick = change.tick, agent = change.agent, alive = change.alive), now_s)
+        }
+        saw
+    }
+    if flying != was_flying {
+        mut battle_loop.drag.cancel()
+    }
+    if client.avatar.alive {
+        set battle_loop.need_auto_fly = false
+    } else if saw_new_death {
+        set battle_loop.need_auto_fly = true
+    }
+    mut battle_loop.gate.on_frame(spectate_gate::FrameInput(
+        now_s          = now_s,
+        explicit_free  = step_ask.explicit_free,
+        auto_flew      = step_ask.auto_flew,
+        refused_free   = step_ask.refused_free,
+        flying         = flying,
+        camera_follows = driving.camera.follows(),
+    ))
+    let inside = if driving.camera.inside(&driving.chase) then intake.avatar_at else none
+    if let at = inside {
+        set out[at].heading    = client.avatar.heading_inside(out[at].heading, yaw, client.stance().mounted)
+        set battle_loop.avatar = some(out[at])
+    }
+    let view = driving.camera.view(&mut driving.chase, at_s, battle_loop.avatar, rig, frame_s)
+    client.sign_standard(marked, mut out.slice(0, intake.agents))
+    let shown             = out.slice(0, intake.agents)
+    set battle_loop.seen  = view
+    set battle_loop.drawn = intake.agents
+    if let gap = client.march_gap(shown) {
+        set battle_loop.gap_last = gap
+    }
+    return SteppedFrame(
+        agents                   = intake.agents,
+        view                     = view,
+        inside                   = inside,
+        wanted                   = wanted,
+        flying                   = flying,
+        saw_new_death            = saw_new_death,
+        cancel_drag_with_options = cancel_drag_with_options,
+        drag_preview             = battle_loop.drag.active_preview(),
+        announced_verdict        = announced_verdict,
+    )
+}
+
+// Must run before closing the host so any final-frame tick completes and the scripted verdict reflects the full run.
+fn finish(battle_loop: *BattleLoop, client: *served::Served, driving: *Driving, steps: ?*mut stepped::Steps) -> Nothing | StartError {
+    if let paced = steps {
+        paced.finish()
+    }
+    // a window closed on a host that does not answer is no player leaving their seat
+    if client.unanswered() then return HostSilent(waited_s = client.silence_s)
+    if let given = battle_loop.gap_given {
+        if let last = battle_loop.gap_last {
+            eprintln("client: the last march's formation stood ${Fixed.from(given, 1)} m from its flag when ordered, ${Fixed.from(last, 1)} m at the end")
+        }
+    }
+    if not driving.played {
+        let orders = client.command.tally()
+        battle_loop.gate.verdict(orders.marches_given, orders.marches_acked, orders.not_given) orelse return
+    }
+}
+
+// `show_served` with the prompt it draws for a fallen avatar's player, which it owns.
+#alloc fn show_with_prompt(on_stage: *mut stage::Stage, client: *mut served::Served, driving: *mut Driving, marked: *marks::Marks, told: *results::Results, feed_arena: *mut mem::Arena, started: time::Instant, joining: time::Instant, card_at_join: bool, fall: *mut prompt::Prompt, shapes: *bodies::Bodies, painted: []sides::Side, steps: ?*mut stepped::Steps) -> bench::Tally | StartError {
+    let mut battle_loop = BattleLoop.join(mut on_stage.keep, mut client, mut driving, on_stage.rig, mut feed_arena, started, joining, on_stage.frames, steps) orelse return
+    let lens = on_stage.lens
+    let span = 2.0 * tan(lens.fov * 0.5)   // how tall the view is at a metre from the eye
+    let mut showing = card::Showing.at_join(on_stage.card.show_s, shown = card_at_join, played = driving.played)
     let initial_forces = client.forces()
     let own_field      = side_banner_field(painted, shapes, initial_forces.ally.paint_side)
     let enemy_field    = side_banner_field(painted, shapes, initial_forces.enemy.paint_side)
     let pace           = if steps == none then stage::Pace.Real else stage::Pace.Fixed
-    // a player reads why the battle stands still, and waits for the host or closes the game; no one does in another run
-    let reads = driving.played and on_stage.frames == 0
-    let tally = #alloc stage::show(mut on_stage, pace, client.agents(), client.blocks_most(on_stage.rig), served::MARKS_MOST + marks::SCREEN_BLOCKS, client.agents() * on_stage.rig.most_emitters, { mut moment, mut out, mut placed =>
-        let now_s      = if let paced = steps then paced.local_s(moment.at_s) else started.elapsed().secs()
-        let was_flying = driving.camera.flying(&driving.chase)
-        let unanswered = client.unanswered()   // since an earlier frame, whose line told the player so
-        // only the player of an avatar that has fallen may let go of it for a free camera, and the player whose avatar, or
-        // soldier, fell flies at once, the host taking a soldier only when they ask for one
-        let step_ask = {
-            let mut asked = mut driving.asked(mut moment, client.weapon())
-            // what is asked of a host is said until it is taken, which must not pile up while the player waits
-            if unanswered {
-                set asked = controls::unheard(asked, was_flying)
-            }
-            let mut explicit  = false
-            let mut refused   = false
-            let mut auto_flew = false
-            if asked.free_camera {
-                if client.avatar.fallen {
-                    set explicit = true
-                } else {
-                    set asked.free_camera = false
-                    set refused           = true
-                }
-            }
-            if need_auto_fly {
-                if not was_flying and not client.avatar.alive {
-                    set asked.free_camera = true
-                    set auto_flew         = true
-                }
-                set need_auto_fly = false
-            }
-            struct(wanted = asked, explicit_free = explicit, refused_free = refused, auto_flew = auto_flew)
-        }
-        let wanted = step_ask.wanted
-        let half   = client.half_field()
-        let field  = follow::Field(half_x = half.x, half_z = half.z)
-        let yaw    = driving.camera.steer(&mut driving.chase, field, wanted, moment.at_s, moment.frame_s)
-        // the host is told which the player chose, and a flying camera leaves their avatar, or the soldier they have yet to
-        // give up, standing and fighting nothing
-        let flying = driving.camera.flying(&driving.chase)
-        mut client.choose(flying or not client.avatar.fallen)
-        // a blow and a guard start at the frame on screen, and while the blow winds up the avatar stands; a blow drawn back
-        // when a screen opens is given up, since its button is let go for the screen and not to swing
-        if moment.screen_open or unanswered {
-            mut client.stand_down(mut on_stage.keep)
-        } else {
-            mut client.melee(mut on_stage.keep, if flying {
-                none
-            } else {
-                wanted.guard
-            }, if flying then controls::NO_STRIKE else wanted.strike)
-        }
-        // a guard up turns the avatar to a foe on the frame on screen
-        let mut scratch = mut feed_arena.allocator()
-        let sight = if let view = seen {
-            client.guarding(&mut scratch, view, out.slice(0, drawn), driving.tuning.facing)
-        } else {
-            none
-        }
-        let local_s = client.local_s()
-        // a rider's arc follows the look, and every input says where the avatar faces
-        if not unanswered {
-            set told_yaw = yaw
-        }
-        mut client.avatar.steer(if client.stands() or flying or client.stalled() {
-            controls::standing(wanted)
-        } else {
-            wanted
-        }, told_yaw, client.stance(), sight, local_s)
-        // Pressing Escape while actively dragging cancels the drag without opening the options screen on that frame.
-        let cancel_drag_with_options = drag.active and wanted.options and not moment.screen_open
-        // an order goes into the command before the take, which says it to the host in the frame it was read
-        if let ask = wanted.order {
-            let before = client.command.tally().given
-            give_order(mut client, mut on_stage.keep, ask, out.slice(0, drawn), seen, lens, on_stage.renderer.aspect(), &marked.pick)
-            if client.command.tally().given > before and (ask as controls::Ask.March) {
-                set gap_given = client.march_gap(out.slice(0, drawn))
-            }
-        }
-        // Live hold-and-drag March gesture: tap emits position-only March, drag past threshold emits FormMarch with
-        // front-rank anchor center, clamped frontage width, and away-facing perpendicular normal.
-        let drag_ground = if drag.active or wanted.march.pressed {
-            if let view = seen {
-                if let hit = camera::ground_at(view, lens, on_stage.renderer.aspect(), wanted.march.across, wanted.march.down) {
-                    let field_pt = client.to_field(hit.x, hit.y)
-                    some(vecmath::Vec2(x = field_pt.x, y = field_pt.y))
-                } else {
-                    none
-                }
-            } else {
-                none
-            }
-        } else {
-            none
-        }
-        let sel_form      = client.command.selection()
-        let sel_meta      = if let form = sel_form then client.formation_meta(form) else none
-        let sel_alive     = if let form = sel_form then client.standing_in(form)    else 0
-        let field_dims    = client.field_size()
-        let view_switched = wanted.switch_view and not flying
-        let drag_cancel   = wanted.march.cancel or moment.window.focus_lost or moment.screen_open or moment.ui_owns_mouse or (flying != was_flying) or view_switched or (client.avatar.agent != steered) or (wanted.order != none)
-        let drag_input    = command::DragInput(pressed = wanted.march.pressed, held = wanted.march.held, cancelled = drag_cancel)
-        let drag_out      = mut drag.step(drag_input, sel_form, drag_ground, sel_alive, sel_meta, field_dims.width, field_dims.height)
-        if drag_out as command::DragOutcome.{
-            None    => {}
-            Refused => mut client.command.refuse()
-            Tap     => {
-                let before = client.command.tally().given
-                mut client.command.give(mut on_stage.keep, orders::Aim.march(drag_out.x, drag_out.y), command::Target(x = drag_out.x, y = drag_out.y, kind = command::OrderMark.March, target = orders::ANY_ENEMY))
-                if client.command.tally().given > before {
-                    set gap_given = client.march_gap(out.slice(0, drawn))
-                }
-            }
-            Drag => {
-                let before   = client.command.tally().given
-                let finished = drag_out.preview
-                mut client.command.give(
-                    mut on_stage.keep,
-                    orders::Aim.March(x = finished.center_x, y = finished.center_y, columns = finished.columns, has_facing = true, facing = finished.facing),
-                    command::Target(x = finished.center_x, y = finished.center_y, kind = command::OrderMark.March, target = orders::ANY_ENEMY),
-                )
-                if client.command.tally().given > before {
-                    set gap_given = client.march_gap(out.slice(0, drawn))
-                }
-            }
-        }
-        if let mut paced = steps {
-            mut paced.take_in()
-            set client.scene_s = some(paced.local_s(moment.at_s))
-        }
-        let intake = mut client.take(mut on_stage.keep, &mut scratch, moment.frame_s, mut out) orelse return
-        mut feed_arena.free_all()
-        if let mut paced = steps {
-            mut paced.run_on(moment.frame_s)
-        }
-        let closes = unanswered and wanted.options and not moment.screen_open
-        if client.unanswered() and (closes or not reads) then return HostSilent(waited_s = client.silence_s)
-        if intake.avatar != none {
-            set avatar = intake.avatar
-        }
-        if let verdict = client.verdict() and not announced {
-            set announced = true
-            let said      = describe(verdict)
-            eprintln("client: at ${Fixed.from(moment.at_s, 1)} s the battle is decided: ${said}")
+    let tally          = #alloc stage::show(mut on_stage, pace, client.agents(), client.blocks_most(on_stage.rig), served::MARKS_MOST + marks::SCREEN_BLOCKS, client.agents() * on_stage.rig.most_emitters, { mut moment, mut out, mut placed =>
+        let asked = mut driving.asked(mut moment, client.weapon())
+        let frame = mut battle_loop.step(mut on_stage.keep, mut client, mut driving, on_stage.rig, marked, mut feed_arena, lens, on_stage.renderer.aspect(), moment.at_s, moment.frame_s, asked, moment.screen_open, moment.ui_owns_mouse, moment.window.focus_lost, mut out, steps) orelse return
+        if let said = frame.announced_verdict {
             #alloc sdl3::set_title(moment.window, mut on_stage.keep, fmt(mut on_stage.keep, "${game::TITLE}: ${said}").as_str())
         }
-        // Authoritative transitions from client.take() causally preceded this frame's stance toggle:
-        // process them in arrival order before feeding this frame's controls/camera state to the gate tracker.
-        let saw_new_death = {
-            let mut seen = false
-            for change in client.body_changes() {
-                let prev_agent = steered
-                let prev_alive = was_alive
-                if change.agent != prev_agent {
-                    set steered = change.agent
-                    mut driving.new_body()
-                    mut drag.cancel()
-                    eprintln("client: at ${Fixed.from(moment.at_s, 1)} s the player's avatar became agent ${steered}")
-                }
-                let died_same  = change.agent == prev_agent and prev_alive and not change.alive
-                let died_other = change.agent != prev_agent and change.agent != home and not change.alive
-                if died_same or died_other {
-                    set seen = true
-                }
-                set was_alive = change.alive
-                mut gate.on_body_change(spectate_gate::Transition(tick = change.tick, agent = change.agent, alive = change.alive), now_s)
-            }
-            seen
-        }
-        if flying != was_flying {
-            mut drag.cancel()
-        }
-        if client.avatar.alive {
-            set need_auto_fly = false
-        } else if saw_new_death {
-            set need_auto_fly = true
-        }
-        mut gate.on_frame(spectate_gate::FrameInput(
-            now_s          = now_s,
-            explicit_free  = step_ask.explicit_free,
-            auto_flew      = step_ask.auto_flew,
-            refused_free   = step_ask.refused_free,
-            flying         = flying,
-            camera_follows = driving.camera.follows(),
-        ))
-        let inside = if driving.camera.inside(&driving.chase) then intake.avatar_at else none
-        if let at = inside {
-            set out[at].heading = client.avatar.heading_inside(out[at].heading, yaw, client.stance().mounted)
-            set avatar          = some(out[at])
-        }
-        let view = driving.camera.view(&mut driving.chase, moment.at_s, avatar, on_stage.rig, moment.frame_s)
-        client.sign_standard(marked, mut out.slice(0, intake.agents))
-        let shown = out.slice(0, intake.agents)
-        set seen  = view
-        set drawn = intake.agents
-        if let gap = client.march_gap(shown) {
-            set gap_last = gap
-        }
-        let sight       = marks::Sight(eye = view.eye, span = span, inside = inside, standard = selected_standard(client, marked, shown, inside, shapes))
+        let shown       = out.slice(0, frame.agents)
+        let sight       = marks::Sight(eye = frame.view.eye, span = span, inside = frame.inside, standard = selected_standard(client, marked, shown, frame.inside, shapes))
         let live_forces = client.forces()
         let hud_sample  = hud::ForceSample(
             own_standing   = live_forces.ally.standing,
@@ -1115,42 +1271,32 @@ fn side_banner_field(painted: []sides::Side, shapes: *bodies::Bodies, paint_idx:
             own_field      = own_field,
             enemy_field    = enemy_field,
         )
-        let drag_preview = drag.active_preview()
+        let mut prompt_scratch = mut feed_arena.allocator()
         some(stage::Fed(
-            agents    = intake.agents,
-            marks     = client.mark(marked, told, shown, sight, drag_preview, mut placed),
-            view      = view,
-            inside    = inside,
+            agents    = frame.agents,
+            marks     = client.mark(marked, told, shown, sight, frame.drag_preview, mut placed),
+            view      = frame.view,
+            inside    = frame.inside,
             sights    = driving.camera.follows() and (driving.captured or not driving.played),
             picked    = client.picked(),
-            ruled     = if inside == none then none else client.fate_told(on_stage.sights.showing_s),
-            card      = mut showing.step(moment.frame_s, wanted, fell = saw_new_death),
-            cycle_hud = wanted.hud,
-            options   = wanted.options and not cancel_drag_with_options,
-            prompt    = if #alloc mut fall.step(&mut scratch, client.silent_s(), client.avatar.alive, flying, client.avatar.soldier_in_s, client.outcome != none) {
+            ruled     = if frame.inside == none then none else client.fate_told(on_stage.sights.showing_s),
+            card      = mut showing.step(moment.frame_s, frame.wanted, fell = frame.saw_new_death),
+            cycle_hud = frame.wanted.hud,
+            options   = frame.wanted.options and not frame.cancel_drag_with_options,
+            prompt    = if #alloc mut fall.step(&mut prompt_scratch, client.silent_s(), client.avatar.alive, frame.flying, client.avatar.soldier_in_s, client.outcome != none) {
                 some(fall)
             } else {
                 none
             },
             hits       = client.hits(),
-            hurt       = client.hurt(intake.agents),
+            hurt       = client.hurt(frame.agents),
             wipe_blood = false,
             battle     = some(hud::Battle(forces = hud_sample, blows = &client.blows)),
             standard   = sight.standard,
             battle_s   = client.battle_s(),
         ))
     }) orelse return
-    // a window closed on a host that does not answer is no player leaving their seat
-    if client.unanswered() then return HostSilent(waited_s = client.silence_s)
-    if let given = gap_given {
-        if let last = gap_last {
-            eprintln("client: the last march's formation stood ${Fixed.from(given, 1)} m from its flag when ordered, ${Fixed.from(last, 1)} m at the end")
-        }
-    }
-    if not driving.played {
-        let orders = client.command.tally()
-        gate.verdict(orders.marches_given, orders.marches_acked, orders.not_given) orelse return
-    }
+    battle_loop.finish(client, driving, steps) orelse return
     return tally
 }
 
