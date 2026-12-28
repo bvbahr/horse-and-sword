@@ -22,12 +22,12 @@ In:
 Out: Changes to `dev/smoke-lib.sh`, `dev/smoke-xvfb.sh`, or `mise-tasks/check/static` already landed by `U-AUGHHFAHSAW4XF5H`; parallel scheduler (`U-CGFXSYZ5GKIPSL2W`); any `.pmr`, `.c`, `.json`, or `.work/` edits.
 
 ## Context & constraints
-- Second vertical child of `U-JG4XRI7AJ2KUDN3A` (`slice/s-parallel-smoke-runs`), waits for sibling `U-AUGHHFAHSAW4XF5H` (`task/smoke-xvfb-and-lib`) to merge onto `main`.
+- Third vertical child of `U-JG4XRI7AJ2KUDN3A` (`slice/s-parallel-smoke-runs`), waits for siblings `U-AUGHHFAHSAW4XF5H` (`task/smoke-lib`) and `U-ZBK3WLDPWWG4YTPH` (`task/smoke-xvfb-wrapper`) to merge onto `main`.
 - Reference implementation already verified by `astra` with 0 findings on branch `smoke-isolation-and-xvfb` (`0d7e3c5b`).
 
 
 ## Next
-Wait for sibling `U-AUGHHFAHSAW4XF5H` (`task/smoke-xvfb-and-lib`) to merge onto `main`, then branch and wire per-part isolation and `dev/smoke-xvfb.sh` into `dev/smoke-resume.sh` and `mise-tasks/smoke`.
+Wait for siblings `U-AUGHHFAHSAW4XF5H` (`task/smoke-lib`) and `U-ZBK3WLDPWWG4YTPH` (`task/smoke-xvfb-wrapper`) to merge onto `main`, then branch and wire per-part isolation and `dev/smoke-xvfb.sh` into `dev/smoke-resume.sh` and `mise-tasks/smoke`.
 
 ## Evidence
 <!-- Proof against success_criteria: test runs, commits, measurements. -->
