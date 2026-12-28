@@ -27,7 +27,7 @@ Out: standard bearers, whose pole would tear from the shoulder; what the rules d
 - Step 3 (the fallen) merged to main at `2f35683`; `task/sideways-slashes` (`slice/s-four-aims`) landed at `7faed0e2`; Step 1 (`task/body-turns-groundwork`, `U-ALUGUWA5N4BRB3M4`) merged to main at `a82c3bf8` (`LIMBS_MOST = 10`, independent shared-trunk arms, explicit `parry.limb` + parent-frame upright-preserving parry math, zero change of look). Prototype sketch, tools, and clips: `gpc21:/scratch/agent1/horse-and-sword/scratch/body-turns/`.
 
 ## Next
-Step 1 (`body-turns-groundwork`) and Step 3 (the fallen) are on `main`; next is Step 2 (offline arm-fitting tool + zero-turn identity & drift check, sequenced cleanly alongside `slice/s-contact-shapes` shared shape readers so the tool uses exact shared kinematics with zero external Python deps), followed by Steps 4–7 content fits, clips, and owner review sheet.
+<!-- Open child unit U-P4MSIZDI7FMGO55K carries current state. -->
 
 ## Evidence
 <!-- Proof against success_criteria: test runs, commits, measurements. -->
