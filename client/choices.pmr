@@ -8,6 +8,11 @@ import "../core/content/reader"
 import "../core/save/disk"
 import "./state_folder"
 
+#c_source("c/choices.c")
+
+#link("pmr_choices_lock")   extern fn c_lock  (fd: int, exclusive: int) -> int
+#link("pmr_choices_unlock") extern fn c_unlock(fd: int)                 -> int
+
 let DOCUMENT = "options"
 
 // The furthest a share of the content's value may be from it, whatever content bounds it to.
@@ -129,10 +134,58 @@ fn Kept.at(allocator: *mut mem::Allocator, folder: Str) -> Kept | BadChoices {
     return Kept(folder = folder, path = path, choices = choices, unwritten = NO_CHANGES, due = false, failing = false)
 }
 
-// What the file at `path` in `folder` holds now.
+// A lock on `${path}.lock` held across a read (shared) or a read-modify-write (exclusive) of the options file, so
+// concurrent clients neither overwrite each other's changes nor rename over a file another client holds open.
+own struct Lock {
+    file: own os::File,
+}
+
+fn Lock.take(allocator: *mut mem::Allocator, path: Str, exclusive: bool) -> own Lock | os::FsError {
+    let lock_path = fmt(mut allocator, "${path}.lock")
+    let own file = os::File.open_append(lock_path, mode = os::Mode.Private) orelse err {
+        if exclusive {
+            return err
+        }
+        let own ro = os::File.open(lock_path) orelse return err
+        if (#unsafe c_lock(os::handle(&ro), 0)) != 0 {
+            let _ = os::close(own ro)
+            return os::OpFailed(op = "lock", path = lock_path)
+        }
+        return Lock(file = own ro)
+    }
+    if (#unsafe c_lock(os::handle(&file), if exclusive then 1 else 0)) != 0 {
+        let _ = os::close(own file)
+        return os::OpFailed(op = "lock", path = lock_path)
+    }
+    return Lock(file = own file)
+}
+
+fn release(lock: own Lock) {
+    let _ = #unsafe c_unlock(os::handle(&lock.file))
+    let _ = os::close(own lock.file)
+}
+
+// What the file at `path` in `folder` holds now, under a shared lock when the file or its lock exists.
 fn Choices.stored(allocator: *mut mem::Allocator, folder: Str, path: Str) -> Choices | BadChoices {
+    let name      = fmt(mut allocator, "${DOCUMENT}.json")
+    let lock_name = fmt(mut allocator, "${DOCUMENT}.json.lock")
+    let present   = holds_any(mut allocator, folder, name, lock_name) orelse err {
+        return BadChoices(path = path, why = fmt(mut allocator, "${err}"))
+    }
+    if not present {
+        return DEFAULTS
+    }
+    let own lock = Lock.take(mut allocator, path, exclusive = false) orelse err {
+        return BadChoices(path = path, why = fmt(mut allocator, "${err}"))
+    }
+    let read = Choices.stored_unlocked(mut allocator, folder, path)
+    release(own lock)
+    return read
+}
+
+fn Choices.stored_unlocked(allocator: *mut mem::Allocator, folder: Str, path: Str) -> Choices | BadChoices {
     let name = fmt(mut allocator, "${DOCUMENT}.json")
-    let held = holds(mut allocator, folder, name) orelse err {
+    let held = holds_any(mut allocator, folder, name, name) orelse err {
         return BadChoices(path = path, why = fmt(mut allocator, "${err}"))
     }
     if not held {
@@ -143,16 +196,16 @@ fn Choices.stored(allocator: *mut mem::Allocator, folder: Str, path: Str) -> Cho
     }
 }
 
-// Whether `folder` holds an entry `name`; it holds none when it is not there itself. A folder that cannot be looked into is
-// an error and not an empty one, which `os::exists` would make of it.
-fn holds(allocator: *mut mem::Allocator, folder: Str, name: Str) -> bool | os::FsError {
+// Whether `folder` holds `first` or `second`; it holds neither when it is not there itself. A folder that cannot be
+// looked into is an error and not an empty one, which `os::exists` would make of it.
+fn holds_any(allocator: *mut mem::Allocator, folder: Str, first: Str, second: Str) -> bool | os::FsError {
     let entries = os::read_dir(mut allocator, folder) orelse err {
         if err as os::NotFound {
             return false
         }
         return err
     }
-    return entries.index_of_where({ entry => entry.name == name }) != none
+    return entries.index_of_where({ entry => entry.name == first or entry.name == second }) != none
 }
 
 fn Choices.load(allocator: *mut mem::Allocator, folder: Str) -> Choices | reader::ReadError {
@@ -213,7 +266,15 @@ pub fn keep_unwritten(kept: *mut Kept, allocator: *mut mem::Allocator) -> bool {
 
 // Puts the player's changes in the file as it stands: what another client keeps there stays.
 fn write(kept: *mut Kept, allocator: *mut mem::Allocator) -> Nothing | WriteError {
-    let held = Choices.stored(mut allocator, kept.folder, kept.path) orelse return
+    os::make_dir_all(kept.folder, mode = os::Mode.Private)               orelse return
+    let own lock = Lock.take(mut allocator, kept.path, exclusive = true) orelse return
+    let wrote = mut kept.write_locked(mut allocator)
+    release(own lock)
+    return wrote
+}
+
+fn write_locked(kept: *mut Kept, allocator: *mut mem::Allocator) -> Nothing | WriteError {
+    let held = Choices.stored_unlocked(mut allocator, kept.folder, kept.path) orelse return
     let made = kept.unwritten.over(held)
 
     let mut text = json::Writer(mut allocator, 2)
@@ -231,7 +292,6 @@ fn write(kept: *mut Kept, allocator: *mut mem::Allocator) -> Nothing | WriteErro
             mut text.field("hud_level", level)
         }
     })
-    os::make_dir_all(kept.folder, mode = os::Mode.Private) orelse return
     let place = disk::Place.apart(mut allocator, kept.path)
     disk::write_lasting(&place, text.finish().as_bytes()) orelse err {
         disk::discard(&place)

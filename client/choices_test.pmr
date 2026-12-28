@@ -2,6 +2,7 @@
 // a player who had turned it off. And a choice changes its own value alone, whatever else keeps to the same file.
 import "std/os"
 import "std/path"
+import "std/thread"
 
 // The folder `name` for a test, without what a run before left in it.
 fn fresh_folder(allocator: *mut mem::Allocator, name: Str) -> Str {
@@ -174,6 +175,148 @@ fn names_a_size(allocator: *mut mem::Allocator, path: Str) -> bool {
     let left = os::read_text(&mut alloc, theirs) orelse err { panic("another's unfinished file must stay: ${err}") }
     assert(left == "{ \"viol", "and as it was, not ${left}")
     let entries = os::read_dir(&mut alloc, folder) orelse err { panic("${err}") }
-    assert(entries.len() == 2, "a write must leave nothing of its own unfinished, and left ${entries.len()} entries")
+    assert(entries.len() == 3, "a write must leave nothing of its own unfinished, and left ${entries.len()} entries")
+    for entry in entries {
+        assert(["options.json", "options.json.lock", "options.json.partial"].contains(entry.name), "unexpected file left behind: ${entry.name}")
+    }
+    os::remove_all(&mut alloc, folder) orelse err { panic("${err}") }
+}
+
+struct PutJob {
+    kept:  *mut Kept,
+    arena: *mut mem::Arena,
+    ready: *thread::AtomicBool,
+    done:  *thread::AtomicBool,
+    was:   Choices,
+    now:   Choices,
+}
+
+fn put_job(mut job: PutJob) -> bool {
+    let mut alloc = mut job.arena.allocator()
+    job.ready.store(true)
+    let wrote = mut job.kept.put(&mut alloc, was = job.was, now = job.now)
+    job.done.store(true)
+    return wrote
+}
+
+struct ReadJob {
+    folder: Str,
+    arena:  *mut mem::Arena,
+    ready:  *thread::AtomicBool,
+    done:   *thread::AtomicBool,
+}
+
+fn read_job(mut job: ReadJob) -> Choices {
+    let mut alloc = mut job.arena.allocator()
+    job.ready.store(true)
+    let kept = Kept.at(&mut alloc, job.folder) orelse err { panic("${err}") }
+    job.done.store(true)
+    return kept.choices
+}
+
+struct ContendJob {
+    folder: Str,
+    arena:  *mut mem::Arena,
+    start:  *thread::AtomicBool,
+    first:  bool,
+    rounds: int,
+}
+
+fn contend_job(mut job: ContendJob) -> bool {
+    let mut alloc = mut job.arena.allocator()
+    let mut kept  = Kept.at(&mut alloc, job.folder) orelse err { panic("${err}") }
+    let mut held  = kept.choices
+    while not job.start.load() {
+        os::sleep(0.001)
+    }
+    for step in 0..job.rounds {
+        let mut next = held
+        if job.first {
+            set next.violence     = (step % 2) == 0
+            set next.invert_pitch = some((step % 2) == 1)
+        } else {
+            set next.hud_level = some(if (step % 2) == 0 then "minimal" else "gone")
+            set next.ui_size   = some(if (step % 2) == 0 then 1.25 else 1.5)
+        }
+        if not mut kept.put(&mut alloc, was = held, now = next) {
+            return false
+        }
+        set held = next
+    }
+    return true
+}
+
+#alloc fn test_concurrent_writers_and_readers_serialize_on_the_options_lock() {
+    let mut arena = #alloc mem::Arena.create(1 * mem::MB)
+    let mut alloc = mut arena.allocator()
+    let folder = fresh_folder(&mut alloc, "choices-lock-test")
+    let file   = path::join(&mut alloc, folder, "options.json")
+    os::make_dir_all(folder) orelse err { panic("${err}") }
+    os::write_file(file, "{\n  \"violence\": true\n}\n".as_bytes()) orelse err { panic("${err}") }
+
+    // A client that already loaded its options must block on write while another holds the lock, then merge over what
+    // the lock holder wrote rather than clobbering it.
+    let mut worker_arena = #alloc mem::Arena.create(1 * mem::MB)
+    let mut preloaded    = Kept.at(&mut alloc, folder) orelse err { panic("${err}") }
+    let write_ready = thread::AtomicBool(false)
+    let write_done  = thread::AtomicBool(false)
+    let mut wants = preloaded.choices
+    set wants.flick_share = 0.55
+
+    let own write_lock = Lock.take(&mut alloc, file, exclusive = true) orelse err { panic("${err}") }
+    let own writer     = #alloc thread::spawn(put_job, PutJob(
+        kept  = &mut preloaded,
+        arena = &mut worker_arena,
+        ready = &write_ready,
+        done  = &write_done,
+        was   = preloaded.choices,
+        now   = wants,
+    ))
+    while not write_ready.load() {
+        os::sleep(0.001)
+    }
+    os::sleep(0.02)
+    assert(not write_done.load(), "a writer must wait while another holds the exclusive lock")
+    os::write_file(file, "{\n  \"violence\": false,\n  \"look_share\": 1.5\n}\n".as_bytes()) orelse err {
+        panic("${err}")
+    }
+    release(own write_lock)
+    assert(thread::join(own writer), "the waiting writer must succeed once the lock is released")
+    let after = Choices.reread(&mut alloc, folder)
+    assert(not after.violence and after.look_share == 1.5 and after.flick_share == 0.55, "both the lock holder's write and the waiting writer's change must survive")
+
+    // A startup reader must also wait while a writer holds the exclusive lock, so it never reads across a rename.
+    let mut reader_arena = #alloc mem::Arena.create(1 * mem::MB)
+    let read_ready = thread::AtomicBool(false)
+    let read_done  = thread::AtomicBool(false)
+    let own read_lock = Lock.take(&mut alloc, file, exclusive = true) orelse err { panic("${err}") }
+    let own reader    = #alloc thread::spawn(read_job, ReadJob(
+        folder = folder,
+        arena  = &mut reader_arena,
+        ready  = &read_ready,
+        done   = &read_done,
+    ))
+    while not read_ready.load() {
+        os::sleep(0.001)
+    }
+    os::sleep(0.02)
+    assert(not read_done.load(), "a reader must wait while the exclusive lock is held")
+    os::write_file(file, "{\n  \"violence\": true,\n  \"look_share\": 2.0,\n  \"flick_share\": 0.55\n}\n".as_bytes()) orelse err {
+        panic("${err}")
+    }
+    release(own read_lock)
+    let read_back = thread::join(own reader)
+    assert(read_back.violence and read_back.look_share == 2.0, "the waiting reader must see what the writer put in place")
+
+    // Two concurrent writers repeatedly updating distinct options must lose zero updates.
+    let mut first_arena  = #alloc mem::Arena.create(2 * mem::MB)
+    let mut second_arena = #alloc mem::Arena.create(2 * mem::MB)
+    let start = thread::AtomicBool(false)
+    let own first_task  = #alloc thread::spawn(contend_job, ContendJob(folder = folder, arena = &mut first_arena, start = &start, first = true, rounds = 20))
+    let own second_task = #alloc thread::spawn(contend_job, ContendJob(folder = folder, arena = &mut second_arena, start = &start, first = false, rounds = 20))
+    start.store(true)
+    assert(thread::join(own first_task) and thread::join(own second_task), "every concurrent write must succeed")
+    let final = Choices.reread(&mut alloc, folder)
+    assert(not final.violence and final.invert_pitch == some(true) and final.hud_level == some("gone") and final.ui_size == some(1.5), "neither concurrent writer may lose its final choices")
     os::remove_all(&mut alloc, folder) orelse err { panic("${err}") }
 }
