@@ -3,7 +3,7 @@ date: 2026-12-22
 read_if:
   - you write or change a blow, a guard or a rig in poses.json
 refs:
-  - client/poses.pmr#LIMBS_MOST
+  - core/shapes/poses.pmr#LIMBS_MOST
   - content/render/poses.json
 ---
 

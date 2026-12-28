@@ -3,8 +3,8 @@ date: 2026-12-28
 read_if:
   - you pose or fit a blow, guard, through-pose, or two-handed shaft glide in poses.json
 refs:
-  - client/poses.pmr#Through
-  - client/poses.pmr#on_strike
+  - core/shapes/poses.pmr#Through
+  - core/shapes/poses.pmr#on_strike
   - client/pose.pmr#Rig
 ---
 
