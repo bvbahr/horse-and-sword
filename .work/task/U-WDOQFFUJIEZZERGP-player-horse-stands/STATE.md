@@ -1,5 +1,5 @@
 ---
-phase: execute
+phase: finalize
 parent: U-YYHEYD4N4Z4PVPFX
 owner:
   - BR; agy lead
@@ -43,15 +43,16 @@ Promoted from owner answer own-horse-stands: stand on drive-calls/2026-12-26g-sp
 
 
 ## Next
-Launch Slot 2 coder (`neon-xhigh`) in worktree `gpc21:/scratch/agent1/horse-and-sword/player-horse-stands` to implement the 0.9 s player horse stand across sim, save validation, net header/prediction, and tests.
+Ready to close `U-WDOQFFUJIEZZERGP` once final `STATE.md` is committed.
 
 ## Evidence
-<!-- Proof against success_criteria: test runs, commits, measurements. -->
+- Merged to `main` via `--no-ff` (`cc69ed8`, commits `1e65303`, `0146f6d`, `4cbc120`, `95b4eb1`):
+  - **0.9 s stand with drive key held + clean rear:** `test_a_thrust_against_its_way_stops_a_player_horse` and `test_halted_player_horse_lead_aim_death_takeover_release_and_unmount` (`core/battle/sim_test.pmr`) prove exact 27-tick (`0.9 s`) `ChargePhase.Halted` stand at `vel == (0, 0)` under full drive + 3-angle crowd push, clean exit on tick 27 and acceleration on tick 28, and cleanup on death/`hand_over`/`release`/unmount `arm`/`retune`. `test_spear_stopped_player_horse_rears_cleanly_with_drive_key_held` (`client/avatar_test.pmr`) proves `peak_rears = 1.0` with `max_rear_u = 0.9833` (loopback) and `0.9167` (100 ms RTT), both `>= 0.88`.
+  - **Strike and guard while standing:** `test_halted_player_horse_stands_strikes_guards_and_reconciles` (`core/net/room_test.pmr`) proves mid-stand guard (`Fate.Blocked`, 0 HP lost) and counter-strike (`Fate.Hit`) while remaining `Halted` for all 27 ticks.
+  - **Client/host agreement & zero crowd-push snaps:** `AvatarState.halted_ticks` (`HAS_HALTED = 32`, `handshake::VERSION = 22`, Save v24 unchanged with halted player validation + zero-velocity check), `Predictor.step_halted` in `room::catch_up` for unretained inputs (`test_catch_up_consumes_halted_ticks_for_missing_inputs`), remote seat `passed()` silence recovery (`test_remote_seat_halted_horse_admit_judge_and_passed_stall`), and **25/25** staged key-held crowd-push spear stops with **0 heading snaps** (max halted delta `2.834° < 5°`, straight-ahead post-resume `0.0°`, pre-reconcile `pred.heading() == host_h` and `pred.halted_ticks() == host_halted`).
+- **Independent `astra` review:** Round 1 (`REQUEST CHANGES`: 1 Medium `room::catch_up` missing-input stand ticks, 2 Low) -> Fix Round 1 (`95b4eb1`) -> Verification Pass 1: Medium and Low-1 resolved, only 1 Low RTT `pre_halted` test assertion left (harvested to `B-XGUWLXETLGSMFNRN`).
+- **Verification gates on merged `main` (`cc69ed8`):** `mise run check` (522/522 passed), `mise run check:traps` (302/302 passed), `mise run net:hash` (1t/4t agree, bit-identical to baseline `0x9794cfeb499a165c`), `mise run save:resume` (300/300 × 4 byte-identical saves); plus `mise run smoke` passed on `95b4eb1` (identical code tree to `cc69ed8`).
 
 ## Harvest
-<!-- Candidates found along the way. Finalize promotes or drops every unchecked item:
-     - [ ] decision: …   → record decision
-     - [ ] learning: …   → record learning
-     - [ ] backlog: …    → record backlog
-     - [ ] process: …    → retrospective (change the process, or drop it)
--->
+- [x] learning: Live `world::retune` must clear derived mounted state to match save validation (`L-BFHCXQZ3IBDTTAUN`)
+- [x] backlog: Player horse stand follow-ups: RTT `pre_halted` assertion (`astra` Low) and post-stand `body_turns_mps` acceleration heading snap observation (`B-XGUWLXETLGSMFNRN`)
