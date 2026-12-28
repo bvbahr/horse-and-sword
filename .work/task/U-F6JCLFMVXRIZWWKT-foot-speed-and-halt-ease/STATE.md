@@ -5,12 +5,10 @@ owner:
   - BR; agy lead
 created: 2026-12-27
 success_criteria:
-  - Foot soldier max speeds are tuned down by approximately 50% in content while mounted speeds stay unchanged
-  - Formation/slot arrival smoothly reduces speed over the last 3 m (content-configured) so a halting company eases into its target position without overshooting and sliding back
+  - Foot soldier max speeds are tuned down by approximately 50% in content while mounted speeds stay unchanged (owner confirmed keep-50 on drive-calls/2026-12-28-foot-speed-and-halt-ease; cavalry speed and quick march deferred to fatigue)
+  - Formation/slot arrival smoothly reduces speed over a short content-configured distance (arrival_ease_m = 0.5 m per owner feedback on drive-calls/2026-12-28-foot-speed-and-halt-ease) so a halting company eases into its target position without overshooting and sliding back
   - Effects on battle pace, steering/formation tests, net:hash, save:resume, and smoke are measured and reported
-  - Owner has seen before-and-after halt clips (including with steps-back-at-a-halt's 2 m backing rule) on a dert sheet and judged the speed and halt feel
-awaiting: owner
-awaiting_since: 2026-12-28
+  - Owner has seen before-and-after halt clips at arrival_ease_m = 0.5 m (including with steps-back-at-a-halt's 2 m backing rule) on a dert sheet and approved the shorter halt feel
 ---
 
 # task/foot-speed-and-halt-ease
@@ -28,11 +26,14 @@ Out: mounted cavalry speeds, combat strike timing/reaches, and merging before th
 - Pairs with `U-P7FA2GQGFM5AUHLE` (`task/steps-back-at-a-halt`, branch `steps-back-at-a-halt` `94545df`, `gives_ground_m = 2.0`).
 
 ## Next
-Hold: Owner feel review of ~50% foot speeds and 3.0 m halt ease-in on drive-calls/2026-12-28-foot-speed-and-halt-ease/foot-speed-and-halt-ease.ask.json (http://10.11.1.21:8765/_/s/ag2rqj4dyx); before merging, also resolve astra Verification Pass 1 Medium finding on large-field (x=65536..100000 m) March ULP floor in core/battle/drill.pmr:922,1184
+Owner answered `drive-calls/2026-12-28-foot-speed-and-halt-ease/foot-speed-and-halt-ease.ask.json` (2026-12-28T14:18:42Z):
+- `foot-speed: keep-50` (*"we will revisit when we have fatigue, because we'll add a quick march then too. The cavalry should also get slower, but we'll revisit it then"*).
+- `halt-ease: shorter-ease` (*"yes, the ease is way too long. let's try a really short one - e.g. 0.5 meter"*).
 
-Worktree `gpc21:/scratch/agent1/horse-and-sword/foot-speed-and-halt-ease` (branch `foot-speed-and-halt-ease`, `6f66f4f`) is preserved cleanly and worker panes are closed. Once the owner answers the sheet, apply any requested tuning change plus the position-resolution-aware March floor for valid fields up to `100000 m`, verify with `astra`, and merge alongside `task/steps-back-at-a-halt` (`94545df`).
+Next: on worktree `gpc21:/scratch/agent1/horse-and-sword/foot-speed-and-halt-ease` (branch `foot-speed-and-halt-ease`, `6f66f4f`), rebase onto current `main` (bumping Save `VERSION` above `main`), change `arrival_ease_m` to `0.5` m in `content/battle/tuning.json`, fix the 1 remaining `astra` Verification Pass 1 Medium (`core/battle/drill.pmr:922,1184` position-resolution-aware March ULP floor for valid fields up to `100000 m`), re-measure overshoot/battle-pace and film fresh 0.5 m halt comparison clips for a quick owner dert check, get `astra` code + sheet verification, then merge alongside `task/steps-back-at-a-halt` (`94545df`).
 
 ## Evidence
+- Owner answered `drive-calls/2026-12-28-foot-speed-and-halt-ease/foot-speed-and-halt-ease.ask.json` (2026-12-28T14:18:42Z): accepted ~50% foot speeds (`keep-50`, revisiting infantry/cavalry speeds and quick march when fatigue lands) and requested trying a much shorter `arrival_ease_m = 0.5` m (`shorter-ease`).
 - Commits on branch `foot-speed-and-halt-ease`: `0bf2034` (halved all 5 unmounted `max_speed` in `content/battle/units.json`, `arrival_ease_m = 3.0` in `content/battle/tuning.json` + `core/battle/drill.pmr`, removed 1-tick slot phase lead in `core/battle/sim.pmr`, Save v25) and `6f66f4f` (Fix Round 1: constrained arrived-March coasting in disciplined + Brawl, `step_position_and_vel` exact velocity stepping, coupled linear+angular wheeling Hold braking with `formation.omega` in Save v25 + `world::digest`, fail-closed velocity/omega Save v25 validation + `EditedContent` clamping).
 - Pre-written bounds and raw probe logs (`gpc21:/scratch/agent1/horse-and-sword/scratch/U-F6JCLFMVXRIZWWKT-foot-speed/probe-fix1-final.log`): all 9 measured `army_refused_flank` Holds (including straight F1/F3/F5/F8/F10 and wheeling F8/F1), controlled 100-swordsman `halt_ordered`, and controlled 35°/80° foot wheeling Holds measured `0.000 m` overshoot and `0` soldiers `< -0.05 m/s`; wheeling cavalry Hold measured `0.00076 m` overshoot and `0` `< -0.05 m/s`.
 - Battle-pace over 3600 ticks (`main -> 6f66f4f`): `four_tiers` contact `30.5 -> 41.2 s`, kill `37.4 -> 47.7 s`, dead `[389, 373] -> [314, 308]`; `coop_adaptive` contact `40.9 -> 39.1 s`, kill `44.4 -> 41.4 s`, dead `[541, 499] -> [178, 26]`; `army_refused_flank` contact `66.4 -> 99.3 s`, kill `72.7 -> 100.8 s`, dead `[233, 220] -> [2, 22]`.
