@@ -6,6 +6,7 @@
 #ifdef _WIN32
 #include "../../core/save/c/win_acl.h"
 #include <aclapi.h>
+#include <sddl.h>
 #include <string.h>
 
 #define PATH_MOST 4096
@@ -93,6 +94,14 @@ static int verify_owner_sid(HANDLE file, int64_t *err_out) {
 	}
 	return 1;
 }
+
+static int validate_lock_handle_win(HANDLE file, int64_t *err_out) {
+	return validate_disk_regular_handle(file, err_out) &&
+		verify_persistent_acls(file, err_out) &&
+		verify_owner_sid(file, err_out);
+}
+
+int64_t pmr_choices_win_missing_fallback_kind(int64_t create_err, int64_t exists_after, int64_t attr_err, int64_t *err_out);
 
 // Checks whether `file` already carries SE_DACL_PROTECTED and a single non-inherited ACCESS_ALLOWED_ACE granting
 // FILE_ALL_ACCESS exclusively to the current TokenUser SID, so shared startup skips redundant DACL rewrites.
@@ -207,9 +216,7 @@ static int open_existing_shared_win(const wchar_t *wide, HANDLE *handle_out, int
 			return -1;
 		}
 	}
-	if (!validate_disk_regular_handle(file, err_out) ||
-		!verify_persistent_acls(file, err_out) ||
-		!verify_owner_sid(file, err_out)) {
+	if (!validate_lock_handle_win(file, err_out)) {
 		CloseHandle(file);
 		return -1;
 	}
@@ -253,17 +260,19 @@ static int64_t choices_open_shared_handle(const uint8_t *path, int64_t length, i
 			CloseHandle(created);
 		} else {
 			DWORD create_err = GetLastError();
+			int64_t exists_after = 0;
+			int64_t attr_err = 0;
 			if (create_err == ERROR_ACCESS_DENIED || create_err == ERROR_WRITE_PROTECT) {
 				DWORD attrs = GetFileAttributesW(wide);
-				if (attrs == INVALID_FILE_ATTRIBUTES) {
-					DWORD attr_err = GetLastError();
-					if (attr_err == ERROR_FILE_NOT_FOUND || attr_err == ERROR_PATH_NOT_FOUND) {
-						return 1;
-					}
+				if (attrs != INVALID_FILE_ATTRIBUTES) {
+					exists_after = 1;
+				} else {
+					attr_err = (int64_t)GetLastError();
 				}
-			} else if (create_err != ERROR_FILE_EXISTS) {
-				*err_out = (int64_t)create_err;
-				return -1;
+			}
+			int64_t kind = pmr_choices_win_missing_fallback_kind((int64_t)create_err, exists_after, attr_err, err_out);
+			if (kind != 0) {
+				return kind;
 			}
 		}
 		if (open_existing_shared_win(wide, &file, &have_write_dac, err_out) <= 0) {
@@ -286,7 +295,7 @@ static int64_t choices_lock_shared_handle(int64_t handle, int64_t can_tighten, i
 		*err_out = (int64_t)code;
 		return -2;
 	}
-	if (!validate_disk_regular_handle(file, err_out) || !verify_owner_sid(file, err_out)) {
+	if (!validate_lock_handle_win(file, err_out)) {
 		unlock_and_close_win(file);
 		return -1;
 	}
@@ -503,11 +512,7 @@ int64_t pmr_choices_open_exclusive(const uint8_t *path, int64_t length, int64_t 
 	DWORD open_err = GetLastError();
 	int already_existed = (open_err == ERROR_ALREADY_EXISTS);
 
-	if (!validate_disk_regular_handle(file, err_out) || !verify_persistent_acls(file, err_out)) {
-		CloseHandle(file);
-		return -1;
-	}
-	if (already_existed && !verify_owner_sid(file, err_out)) {
+	if (!validate_lock_handle_win(file, err_out)) {
 		CloseHandle(file);
 		return -1;
 	}
@@ -521,7 +526,7 @@ int64_t pmr_choices_open_exclusive(const uint8_t *path, int64_t length, int64_t 
 		return -2;
 	}
 
-	if (!validate_disk_regular_handle(file, err_out) || !verify_owner_sid(file, err_out)) {
+	if (!validate_lock_handle_win(file, err_out)) {
 		unlock_and_close_win(file);
 		return -1;
 	}
@@ -636,5 +641,113 @@ int64_t pmr_choices_errno_emlink(void) {
 	return (int64_t)ERROR_ACCESS_DENIED;
 #else
 	return (int64_t)EMLINK;
+#endif
+}
+
+enum {
+	PMR_WIN_ERR_FILE_NOT_FOUND = 2,
+	PMR_WIN_ERR_PATH_NOT_FOUND = 3,
+	PMR_WIN_ERR_ACCESS_DENIED  = 5,
+	PMR_WIN_ERR_WRITE_PROTECT  = 19,
+	PMR_WIN_ERR_FILE_EXISTS    = 80
+};
+
+#ifdef _WIN32
+_Static_assert(PMR_WIN_ERR_FILE_NOT_FOUND == ERROR_FILE_NOT_FOUND, "ERROR_FILE_NOT_FOUND mismatch");
+_Static_assert(PMR_WIN_ERR_PATH_NOT_FOUND == ERROR_PATH_NOT_FOUND, "ERROR_PATH_NOT_FOUND mismatch");
+_Static_assert(PMR_WIN_ERR_ACCESS_DENIED  == ERROR_ACCESS_DENIED,  "ERROR_ACCESS_DENIED mismatch");
+_Static_assert(PMR_WIN_ERR_WRITE_PROTECT  == ERROR_WRITE_PROTECT,  "ERROR_WRITE_PROTECT mismatch");
+_Static_assert(PMR_WIN_ERR_FILE_EXISTS    == ERROR_FILE_EXISTS,    "ERROR_FILE_EXISTS mismatch");
+#endif
+
+// Classifies a failed Windows CREATE_NEW sidecar creation so only read-only/access-denied creation with confirmed
+// file absence in an existing parent (ERROR_FILE_NOT_FOUND, never ERROR_PATH_NOT_FOUND) qualifies for unlocked
+// fallback. Returns 1 for LockUnavailable fallback, 0 to reopen via open_existing_shared_win, or -1 to fail closed
+// with `*err_out` set.
+int64_t pmr_choices_win_missing_fallback_kind(int64_t create_err, int64_t exists_after, int64_t attr_err, int64_t *err_out) {
+	if (create_err == PMR_WIN_ERR_FILE_EXISTS) {
+		*err_out = 0;
+		return 0;
+	}
+	if (create_err == PMR_WIN_ERR_ACCESS_DENIED || create_err == PMR_WIN_ERR_WRITE_PROTECT) {
+		if (exists_after) {
+			*err_out = 0;
+			return 0;
+		}
+		if (attr_err == PMR_WIN_ERR_FILE_NOT_FOUND) {
+			*err_out = 0;
+			return 1;
+		}
+		*err_out = attr_err != 0 ? attr_err : create_err;
+		return -1;
+	}
+	*err_out = create_err;
+	return -1;
+}
+
+// Reads the exact owner + DACL SDDL string for `path` into `buf` (UTF-8, up to `cap` bytes), returning byte length
+// (>= 0) on success or -1 on inspection failure with `*err_out` set (no-op returning 0 on Unix; test helper).
+int64_t pmr_choices_win_security_sddl(const uint8_t *path, int64_t length, uint8_t *buf, int64_t cap, int64_t *err_out) {
+#ifdef _WIN32
+	if (buf == NULL || cap <= 1) {
+		*err_out = (int64_t)ERROR_INSUFFICIENT_BUFFER;
+		return -1;
+	}
+	wchar_t wide[PATH_MOST];
+	if (!widen(path, length, wide, err_out)) return -1;
+
+	PSECURITY_DESCRIPTOR sd = NULL;
+	DWORD sec_err = GetNamedSecurityInfoW(
+		wide,
+		SE_FILE_OBJECT,
+		OWNER_SECURITY_INFORMATION | DACL_SECURITY_INFORMATION,
+		NULL,
+		NULL,
+		NULL,
+		NULL,
+		&sd
+	);
+	if (sec_err != ERROR_SUCCESS) {
+		*err_out = (int64_t)sec_err;
+		return -1;
+	}
+
+	LPWSTR sddl_wide = NULL;
+	ULONG sddl_chars = 0;
+	if (!ConvertSecurityDescriptorToStringSecurityDescriptorW(
+			sd,
+			SDDL_REVISION_1,
+			OWNER_SECURITY_INFORMATION | DACL_SECURITY_INFORMATION,
+			&sddl_wide,
+			&sddl_chars)) {
+		DWORD code = GetLastError();
+		LocalFree(sd);
+		*err_out = (int64_t)(code ? code : ERROR_INVALID_DATA);
+		return -1;
+	}
+	LocalFree(sd);
+	(void)sddl_chars;
+
+	if (sddl_wide == NULL) {
+		*err_out = (int64_t)ERROR_INVALID_DATA;
+		return -1;
+	}
+	int out_cap = cap > 65536 ? 65536 : (int)cap;
+	int utf8_len = WideCharToMultiByte(CP_UTF8, 0, sddl_wide, -1, (char *)buf, out_cap, NULL, NULL);
+	DWORD conv_err = (utf8_len <= 0) ? GetLastError() : ERROR_SUCCESS;
+	LocalFree(sddl_wide);
+	if (utf8_len <= 0) {
+		*err_out = (int64_t)(conv_err ? conv_err : ERROR_INSUFFICIENT_BUFFER);
+		return -1;
+	}
+	*err_out = 0;
+	return (int64_t)(utf8_len - 1);
+#else
+	(void)path;
+	(void)length;
+	(void)buf;
+	(void)cap;
+	*err_out = 0;
+	return 0;
 #endif
 }
