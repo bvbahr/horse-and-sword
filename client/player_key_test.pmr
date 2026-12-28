@@ -1,6 +1,6 @@
-// A player's lasting key is written durably and privately (`0o600` on Unix, owner-only protected DACL on Windows),
-// replaces permissive key files with fresh private inodes, and cleans up `.partial` files while reporting concrete
-// OS reasons on failure.
+// A player's lasting key is held exclusively by one client at a time through the shared hardened sidecar lock, written
+// durably and privately (`0o600` on Unix, owner-only protected DACL on Windows), replaces permissive key files with
+// fresh private inodes, and cleans up `.partial` files while reporting concrete OS reasons on failure.
 import "std/build"
 import "std/os"
 import "std/path"
@@ -11,6 +11,155 @@ fn fresh_folder(allocator: *mut mem::Allocator, name: Str) -> Str {
     let folder = path::join(mut allocator, root, name)
     os::remove_all(mut allocator, folder) orelse err { panic("what a run before left must go: ${err}") }
     return folder
+}
+
+#alloc fn test_player_key_hold_locks_exclusively_with_hardened_sidecar() {
+    let mut arena = #alloc mem::Arena.create(1 * mem::MB)
+    let mut alloc = mut arena.allocator()
+    let folder    = fresh_folder(&mut alloc, "player-key-lock-test")
+    let file      = path::join(&mut alloc, folder, "host.key")
+    let lock_file = fmt(&mut alloc, "${file}.lock")
+
+    // Missing parent folder fails cleanly with LockFailed naming the path and open step.
+    if let unexpected = Held.hold(&mut alloc, file) {
+        release(own unexpected)
+        panic("Held.hold must fail when the parent folder does not exist")
+    } else err {
+        assert(err as LockFailed, "missing folder must fail with LockFailed, got ${err}")
+        let words = fmt(&mut alloc, "${err}")
+        assert(words.contains(file) and words.contains("open "), "LockFailed must explain why it failed, got '${words}'")
+    }
+
+    os::make_dir_all(folder) orelse err { panic("${err}") }
+    let own first = Held.hold(&mut alloc, file) orelse err { panic("first Held.hold failed: ${err}") }
+    if build::WINDOWS {
+        assert(disk::verify_private_acl(lock_file) == 0, "player key lock file on Windows must have owner-only protected DACL")
+    } else {
+        let lock_mode = os::file_mode(lock_file) orelse err { panic("${err}") }
+        assert((lock_mode & 0o777) == 0o600, "player key lock file must be mode 0600, got ${lock_mode}")
+    }
+
+    if let second = Held.hold(&mut alloc, file) {
+        release(own second)
+        release(own first)
+        panic("a second Held.hold on the same key must fail with KeyInUse")
+    } else err {
+        assert(err as KeyInUse, "second Held.hold must fail with KeyInUse, got ${err}")
+        let words = fmt(&mut alloc, "${err}")
+        assert(words.contains(file) and words.contains("another client"), "KeyInUse must name the key file, got '${words}'")
+    }
+
+    release(own first)
+
+    // Pre-existing permissive .key.lock is tightened in place without replacing the locked inode, keeping serialization.
+    let inode_before: ?int = if build::WINDOWS {
+        os::remove_file(lock_file) orelse err { panic("${err}") }
+        os::write_file(lock_file, "".as_bytes(), mode = os::Mode.Default) orelse err { panic("${err}") }
+        assert(disk::verify_private_acl(lock_file) != 0, "pre-existing player key lock on Windows must start with non-private inherited ACL")
+        none
+    } else {
+        os::chmod(lock_file, 0o644) orelse err { panic("${err}") }
+        let ino = disk::file_inode(lock_file)
+        assert(ino >= 0, "file_inode must read player key lock inode")
+        some(ino)
+    }
+    let own again = Held.hold(&mut alloc, file) orelse err {
+        panic("Held.hold must succeed after release: ${err}")
+    }
+    if build::WINDOWS {
+        assert(disk::verify_private_acl(lock_file) == 0, "re-locked player key sidecar on Windows must have owner-only protected DACL")
+    } else {
+        let mode_after = os::file_mode(lock_file) orelse err { panic("${err}") }
+        assert((mode_after & 0o777) == 0o600, "pre-existing 0644 player key lock must be tightened to 0600, got ${mode_after}")
+        let before_ino = inode_before orelse panic("inode_before missing on Unix")
+        assert(disk::file_inode(lock_file) == before_ino, "tightening player key lock must preserve inode")
+    }
+    if let contested = Held.hold(&mut alloc, file) {
+        release(own contested)
+        release(own again)
+        panic("second Held.hold on tightened .key.lock must fail with KeyInUse")
+    } else err {
+        assert(err as KeyInUse, "second Held.hold on tightened .key.lock must return KeyInUse, got ${err}")
+    }
+    release(own again)
+
+    // Restrictive umask on fresh .key.lock creation still yields mode 0600 on Unix.
+    if not build::WINDOWS {
+        for mask in [0o277, 0o777] {
+            let masked_key  = path::join(&mut alloc, folder, fmt(&mut alloc, "umask-${mask}.key"))
+            let masked_lock = fmt(&mut alloc, "${masked_key}.lock")
+            let prev_mask   = lock::set_umask(mask)
+            let own held_res = Held.hold(&mut alloc, masked_key)
+            let _ = lock::set_umask(prev_mask)
+            let own masked = own held_res orelse err {
+                panic("Held.hold under umask ${mask} must succeed: ${err}")
+            }
+            let mode = os::file_mode(masked_lock) orelse err { panic("${err}") }
+            assert((mode & 0o777) == 0o600, "fresh .key.lock under umask ${mask} must be mode 0600, got ${mode}")
+            release(own masked)
+        }
+    }
+
+    // Symlink at .key.lock is refused without modifying its canary target.
+    if not build::WINDOWS {
+        let sym_canary = path::join(&mut alloc, folder, "sym-canary.txt")
+        let sym_key    = path::join(&mut alloc, folder, "linked.key")
+        let sym_lock   = fmt(&mut alloc, "${sym_key}.lock")
+        os::write_file(sym_canary, "symlink canary untouched".as_bytes()) orelse err { panic("${err}") }
+        os::chmod(sym_canary, 0o644)      orelse err { panic("${err}") }
+        os::symlink(sym_canary, sym_lock) orelse err { panic("${err}") }
+        if let unexpected = Held.hold(&mut alloc, sym_key) {
+            release(own unexpected)
+            panic("Held.hold must reject a symlink at .key.lock")
+        } else err {
+            assert(err as LockFailed, "symlink at .key.lock must fail with LockFailed, got ${err}")
+        }
+        let mode = os::file_mode(sym_canary) orelse err { panic("${err}") }
+        assert((mode & 0o777) == 0o644, "rejected symlink key lock must leave canary mode 0644, got ${mode}")
+        let text = os::read_text(&mut alloc, sym_canary) orelse err { panic("${err}") }
+        assert(text == "symlink canary untouched", "rejected symlink key lock must leave canary untouched")
+    }
+
+    // Readerless FIFO at .key.lock fails immediately instead of hanging.
+    if not build::WINDOWS {
+        let fifo_key  = path::join(&mut alloc, folder, "fifo.key")
+        let fifo_lock = fmt(&mut alloc, "${fifo_key}.lock")
+        assert(lock::make_fifo(fifo_lock, 0o600) == 0, "mkfifo must create test FIFO")
+        if let unexpected = Held.hold(&mut alloc, fifo_key) {
+            release(own unexpected)
+            panic("Held.hold must reject a FIFO at .key.lock without hanging")
+        } else err {
+            assert(err as LockFailed, "FIFO at .key.lock must fail with LockFailed, got ${err}")
+        }
+    }
+
+    // Hard-linked .key.lock pointing at a same-user 0644 canary must be refused without altering canary mode or bytes.
+    let hl_canary = path::join(&mut alloc, folder, "hardlink-canary.txt")
+    let hl_key    = path::join(&mut alloc, folder, "hardlinked.key")
+    let hl_lock   = fmt(&mut alloc, "${hl_key}.lock")
+    os::write_file(hl_canary, "hardlink canary untouched".as_bytes()) orelse err { panic("${err}") }
+    if not build::WINDOWS {
+        os::chmod(hl_canary, 0o644) orelse err { panic("${err}") }
+    }
+    let link_err = lock::hard_link(hl_canary, hl_lock)
+    assert(link_err == 0, "hard_link must create test hard link, got error ${link_err}")
+    if let unexpected = Held.hold(&mut alloc, hl_key) {
+        release(own unexpected)
+        panic("Held.hold must reject a multiply hard-linked .key.lock file")
+    } else err {
+        assert(err as LockFailed, "hard-linked .key.lock must fail with LockFailed, got ${err}")
+        let text   = fmt(&mut alloc, "${err}")
+        let prefix = fmt(&mut alloc, "could not lock the player key ${hl_key} (open ${hl_lock}: ")
+        assert(text.starts_with(prefix) and (text.len() > prefix.len() + 1), "hard-link LockFailed must report OS reason, got '${text}'")
+    }
+    if not build::WINDOWS {
+        let mode = os::file_mode(hl_canary) orelse err { panic("${err}") }
+        assert((mode & 0o777) == 0o644, "rejected hard-link key lock must leave canary mode 0644, got ${mode}")
+    }
+    let canary_text = os::read_text(&mut alloc, hl_canary) orelse err { panic("${err}") }
+    assert(canary_text == "hardlink canary untouched", "rejected hard-link key lock must leave canary contents untouched")
+
+    os::remove_all(&mut alloc, folder) orelse err { panic("${err}") }
 }
 
 #alloc fn test_player_key_save_is_durable_private_and_replaces_readable_file() {
