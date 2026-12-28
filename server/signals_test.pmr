@@ -1,0 +1,182 @@
+// Unix signal-handling tests for server/signals.pmr and end-to-end host save-on-SIGHUP verification.
+// Forked child checks isolate signal dispositions from the test runner, and the subprocess checks explicitly set SIGHUP
+// to SIG_DFL or SIG_IGN so results do not depend on whether the outer shell ran under nohup.
+import "std/build"
+import "std/os"
+import "std/path"
+import "std/process"
+import "std/time"
+#c_source("c/signals_test.c")
+
+#link("pmr_signals_test_probe")        extern fn c_probe       (mode: int)            -> int
+#link("pmr_signals_test_spawn_server") extern fn c_spawn_server(exe: *u8, hosting: *u8, save_path: *u8, resume_path: *u8, log_path: *u8, ignore_hup: int) -> int
+#link("pmr_signals_test_send")         extern fn c_send        (pid: int, which: int) -> int
+#link("pmr_signals_test_poll")         extern fn c_poll        (pid: int)             -> int
+
+let SIG_HUP  = 1
+let SIG_TERM = 2
+let SIG_KILL = 3
+
+let RUNNING = -2
+
+fn kill_and_reap(pid: int) {
+    let _ = #unsafe c_send(pid, SIG_KILL)
+    let began = time::Instant.now()
+    while began.elapsed().secs() < 2.0 {
+        if #unsafe c_poll(pid) != RUNNING {
+            return
+        }
+        os::sleep(0.01)
+    }
+}
+
+fn wait_for_log(allocator: *mut mem::Allocator, pid: int, log_path: Str, needle: Str, deadline_s: f64) -> Str {
+    let began = time::Instant.now()
+    while began.elapsed().secs() < deadline_s {
+        let text = os::read_text(mut allocator, log_path) orelse ""
+        if text.contains(needle) {
+            return text
+        }
+        let status = #unsafe c_poll(pid)
+        if status != RUNNING {
+            panic("server exited early (status ${status}) before '${needle}':\n${text}")
+        }
+        os::sleep(0.01)
+    }
+    let text = os::read_text(mut allocator, log_path) orelse ""
+    kill_and_reap(pid)
+    panic("timed out waiting for '${needle}' in ${log_path}:\n${text}")
+}
+
+fn wait_for_exit(allocator: *mut mem::Allocator, pid: int, log_path: Str, deadline_s: f64) -> int {
+    let began = time::Instant.now()
+    while began.elapsed().secs() < deadline_s {
+        let status = #unsafe c_poll(pid)
+        if status != RUNNING {
+            return status
+        }
+        os::sleep(0.01)
+    }
+    let text = os::read_text(mut allocator, log_path) orelse ""
+    kill_and_reap(pid)
+    panic("server did not exit within ${deadline_s} s:\n${text}")
+}
+
+fn spawn_server(
+    allocator:   *mut mem::Allocator,
+    exe:         Str,
+    hosting:     Str,
+    save_path:   Str,
+    resume_path: Str,
+    log_path:    Str,
+    ignore_hup:  bool,
+) -> int {
+    let pid = #unsafe c_spawn_server(
+        exe.to_cstr(mut allocator).ptr(),
+        hosting.to_cstr(mut allocator).ptr(),
+        save_path.to_cstr(mut allocator).ptr(),
+        resume_path.to_cstr(mut allocator).ptr(),
+        log_path.to_cstr(mut allocator).ptr(),
+        if ignore_hup then 1 else 0,
+    )
+    assert(pid > 0, "failed to spawn server (pid=${pid})")
+    return pid
+}
+
+fn test_unix_sighup_caught_and_sig_ign_preserved() {
+    if not build::UNIX {
+        return
+    }
+    assert(not caught(), "caught() must start false before any signal")
+    assert(#unsafe c_probe(0) == 0, "SIGHUP with SIG_DFL must be caught and set caught() == true")
+    assert(#unsafe c_probe(1) == 0, "SIGHUP with SIG_IGN (nohup) must stay SIG_IGN while SIGTERM is still caught")
+    assert(#unsafe c_probe(2) == 0, "SIGINT must be caught and set caught() == true")
+    assert(#unsafe c_probe(3) == 0, "SIGTERM must be caught and set caught() == true")
+    assert(not caught(), "forked signal checks must not pollute parent caught() state")
+}
+
+#alloc fn test_server_saves_and_resumes_on_sighup_and_preserves_sig_ign() {
+    if not build::UNIX {
+        return
+    }
+    let mut arena = #alloc mem::Arena.create(8 * mem::MB)
+    let mut alloc = mut arena.allocator()
+    let root     = os::getenv(&mut alloc, "HAS_OUT") orelse os::temp_dir(&mut alloc)
+    let work_dir = path::join(&mut alloc, root, fmt(&mut alloc, "signals-sighup-test-${os::pid()}"))
+    os::remove_all(&mut alloc, work_dir) orelse _ {}
+    os::make_dir_all(work_dir)           orelse err { panic("make_dir_all failed: ${err}") }
+
+    let server_bin = path::join(&mut alloc, work_dir, "server")
+    let build_cmd  = process::Cmd(&mut alloc, "pomar", ["build", "server", "-o", server_bin, "--quiet"])
+    let built      = process::Output.capture(&mut alloc, &mut alloc, &build_cmd) orelse err {
+        panic("failed to invoke pomar build server: ${err}")
+    }
+    if not process::success(built.status) {
+        let out_err = Str.from_bytes(built.stderr.slice(0, built.stderr.len()))
+        panic("pomar build server failed (code ${built.status.code}):\n${out_err}")
+    }
+
+    // 1. Default SIGHUP disposition: sending SIGHUP triggers clean exit 0, signal message, and a resumable save file.
+    let save_path = path::join(&mut alloc, work_dir, "sighup.save")
+    let hup_log   = path::join(&mut alloc, work_dir, "sighup.log")
+    let pid1      = spawn_server(&mut alloc, server_bin, "strike_apart", save_path, "", hup_log, ignore_hup = false)
+    let _ = wait_for_log(&mut alloc, pid1, hup_log, "server up:", 5.0)
+    os::sleep(0.1)
+    if #unsafe c_send(pid1, SIG_HUP) != 0 {
+        kill_and_reap(pid1)
+        panic("failed to send SIGHUP to server")
+    }
+    let status1 = wait_for_exit(&mut alloc, pid1, hup_log, 5.0)
+    let log1    = os::read_text(&mut alloc, hup_log) orelse ""
+    assert(status1 == 0, "server exited with status ${status1} on SIGHUP:\n${log1}")
+    assert(log1.contains("asked to end by a signal"), "SIGHUP shutdown log missing signal line:\n${log1}")
+    assert(log1.contains("host: saved tick"), "SIGHUP shutdown log missing save line:\n${log1}")
+    let saved_bytes = os::file_size(save_path) orelse err { panic("SIGHUP left no save at ${save_path}: ${err}") }
+    assert(saved_bytes > 0, "SIGHUP save file must be non-empty")
+
+    // Verify the SIGHUP save file actually resumes cleanly in a second server.
+    let resume_log = path::join(&mut alloc, work_dir, "resume.log")
+    let pid2       = spawn_server(&mut alloc, server_bin, "strike_apart", "", save_path, resume_log, ignore_hup = false)
+    let log2_up    = wait_for_log(&mut alloc, pid2, resume_log, "server up:", 5.0)
+    if not log2_up.contains("resumed from") {
+        kill_and_reap(pid2)
+        panic("second server did not resume from SIGHUP save:\n${log2_up}")
+    }
+    if #unsafe c_send(pid2, SIG_TERM) != 0 {
+        kill_and_reap(pid2)
+        panic("failed to send SIGTERM to resumed server")
+    }
+    let status2 = wait_for_exit(&mut alloc, pid2, resume_log, 5.0)
+    assert(status2 == 0, "resumed server exited with status ${status2} on SIGTERM")
+
+    // 2. Ignored SIGHUP disposition (like nohup): server survives SIGHUP and still saves cleanly on SIGTERM.
+    let nohup_save = path::join(&mut alloc, work_dir, "nohup.save")
+    let nohup_log  = path::join(&mut alloc, work_dir, "nohup.log")
+    let pid3       = spawn_server(&mut alloc, server_bin, "strike_apart", nohup_save, "", nohup_log, ignore_hup = true)
+    let _ = wait_for_log(&mut alloc, pid3, nohup_log, "server up:", 5.0)
+    if #unsafe c_send(pid3, SIG_HUP) != 0 {
+        kill_and_reap(pid3)
+        panic("failed to send SIGHUP to nohup server")
+    }
+    os::sleep(0.35)
+    let poll3 = #unsafe c_poll(pid3)
+    if poll3 != RUNNING {
+        let log3_early = os::read_text(&mut alloc, nohup_log) orelse ""
+        panic("server started with SIGHUP=SIG_IGN exited on SIGHUP (status ${poll3}):\n${log3_early}")
+    }
+    if #unsafe c_send(pid3, SIG_TERM) != 0 {
+        kill_and_reap(pid3)
+        panic("failed to send SIGTERM to nohup server")
+    }
+    let status3 = wait_for_exit(&mut alloc, pid3, nohup_log, 5.0)
+    let log3    = os::read_text(&mut alloc, nohup_log) orelse ""
+    assert(status3 == 0, "nohup server exited with status ${status3} on SIGTERM:\n${log3}")
+    assert(log3.contains("asked to end by a signal"), "nohup server missing signal line on SIGTERM:\n${log3}")
+    assert(log3.contains("host: saved tick"), "nohup server missing save line on SIGTERM:\n${log3}")
+    let nohup_bytes = os::file_size(nohup_save) orelse err {
+        panic("nohup server left no save at ${nohup_save}: ${err}")
+    }
+    assert(nohup_bytes > 0, "nohup server save file must be non-empty")
+
+    os::remove_all(&mut alloc, work_dir) orelse _ {}
+}
