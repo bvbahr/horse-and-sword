@@ -126,12 +126,12 @@ fn carried(place: int, vel: int, ticks: int, wire: *content::Wire, tick_hz: int)
 
 // What the host keeps of each client.
 struct Book {
-    acked:     Array[int],    // per block, the newest tick of it the client has confirmed, 0 for none
-    sent_at:   Array[int],    // per block, the tick it was last sent, 0 for never
-    deferred:  Array[bool],   // per block, whether a refused or deferred datagram left it unsent for the next snapshot
-    snapshots: int,           // how many it has been due, which paces its far blocks: counted for the host as a whole, every player would see the same few far blocks and never the rest
-    confirmed: int,           // the newest tick it has confirmed anything of, 0 for none
-    reached:   int,           // the tick the host was at when that confirmation came, or when it began to wait for the first, and one more for each tick excused since
+    acked:       Array[int],   // per block, the newest tick of it the client has confirmed, 0 for none
+    sent_at:     Array[int],   // per block, the tick it was last sent, 0 for never
+    deferred_at: Array[int],   // per block, the oldest tick at which a refused or burst-capped datagram left it unsent, 0 for none
+    snapshots:   int,          // how many it has been due, which paces its far blocks: counted for the host as a whole, every player would see the same few far blocks and never the rest
+    confirmed:   int,          // the newest tick it has confirmed anything of, 0 for none
+    reached:     int,          // the tick the host was at when that confirmation came, or when it began to wait for the first, and one more for each tick excused since
 }
 
 pub struct Host {
@@ -165,12 +165,12 @@ pub fn Host.make(allocator: *mut mem::Allocator, w: *world::World, net: *content
     let mut books = Array[Book].with_cap(mut allocator, players)
     for _ in 0..players {
         mut books.push(mut allocator, Book(
-            acked     = Array[int].with_len(mut allocator, history.blocks),
-            sent_at   = Array[int].with_len(mut allocator, history.blocks),
-            deferred  = Array[bool].with_len(mut allocator, history.blocks),
-            snapshots = 0,
-            confirmed = 0,
-            reached   = 0,
+            acked       = Array[int].with_len(mut allocator, history.blocks),
+            sent_at     = Array[int].with_len(mut allocator, history.blocks),
+            deferred_at = Array[int].with_len(mut allocator, history.blocks),
+            snapshots   = 0,
+            confirmed   = 0,
+            reached     = 0,
         ))
     }
     return Host(
@@ -333,9 +333,9 @@ pub fn acknowledge(host: *mut Host, player: int, acks: []uplink::Ack) {
 pub fn forget(host: *mut Host, player: int) {
     let mut book = &mut host.books[player]
     for block in 0..book.acked.len() {
-        set book.acked[block]    = 0
-        set book.sent_at[block]  = 0
-        set book.deferred[block] = false
+        set book.acked[block]       = 0
+        set book.sent_at[block]     = 0
+        set book.deferred_at[block] = 0
     }
     set book.confirmed = 0
     set book.reached   = host.tick
@@ -346,17 +346,20 @@ pub fn forget(host: *mut Host, player: int) {
 pub fn note_sent(host: *mut Host, player: int, tick: int, blocks: []int) {
     let mut book = &mut host.books[player]
     for block in blocks {
-        set book.sent_at[block]  = max(book.sent_at[block], tick)
-        set book.deferred[block] = false
+        set book.sent_at[block]     = max(book.sent_at[block], tick)
+        set book.deferred_at[block] = 0
     }
 }
 
 // Records that the blocks carried by a datagram were refused for want of room or deferred by a burst cap: `sent_at`
-// stays unadvanced and each block is marked due on the very next snapshot.
+// stays unadvanced and each block keeps its oldest deferral tick so earlier deferred blocks drain before newer ones.
 pub fn note_deferred(host: *mut Host, player: int, blocks: []int) {
+    let since = max(host.tick, 1)
     let mut book = &mut host.books[player]
     for block in blocks {
-        set book.deferred[block] = true
+        if book.deferred_at[block] == 0 {
+            set book.deferred_at[block] = since
+        }
     }
 }
 
@@ -421,7 +424,7 @@ fn due_blocks(host: *Host, allocator: *mut mem::Allocator, w: *world::World, pla
     if not host.in_reach(player) {
         let avatars = avatar / host.history.block_agents
         let silence = w.tick - book.reached
-        if book.deferred[avatars] or (w.tick - book.sent_at[avatars] >= min(silence / TRY_SHARE, far_ticks(host))) {
+        if book.deferred_at[avatars] > 0 or (w.tick - book.sent_at[avatars] >= min(silence / TRY_SHARE, far_ticks(host))) {
             mut due.push(mut allocator, avatars)
         }
         return due
@@ -440,7 +443,7 @@ fn due_blocks(host: *Host, allocator: *mut mem::Allocator, w: *world::World, pla
 // later is confirmed without it: to send it again before that would send the whole battle several times over. The
 // avatar's own goes each time, for the player's own state goes with it.
 fn is_due_block(host: *Host, book: *Book, w: *world::World, avatar: int, block: int) -> bool {
-    if book.deferred[block] {
+    if book.deferred_at[block] > 0 {
         return true
     }
     if baseline(host, book, w.tick, block) == 0 {
@@ -574,38 +577,104 @@ fn finish(open: *mut Open, allocator: *mut mem::Allocator, out: *mut Array[Array
     mut offsets.push(mut allocator, prev + open.count)
 }
 
-// Reorders multi-datagram due blocks so the avatar's own block and near blocks go in the first datagrams, followed
-// by far blocks above them (which pack on without a wrap) and then far blocks below them. Returns none when `due`
-// already has no far block ahead of a near block.
-fn prioritize_near(host: *Host, allocator: *mut mem::Allocator, w: *world::World, avatar: int, due: []int) -> ?Array[int] {
+// Appends `far` blocks to `ordered`, emitting those above `after` first so they can pack onto the preceding run
+// without a wrap, then any at or below `after`.
+fn append_far(ordered: *mut Array[int], allocator: *mut mem::Allocator, far: []int, after: int) {
+    for block in far {
+        if block > after {
+            mut ordered.push(mut allocator, block)
+        }
+    }
+    for block in far {
+        if block <= after {
+            mut ordered.push(mut allocator, block)
+        }
+    }
+}
+
+fn same_order(first: []int, second: []int) -> bool {
+    for idx in 0..first.len() {
+        if first[idx] != second[idx] {
+            return false
+        }
+    }
+    return true
+}
+
+fn append_tier(ordered: *mut Array[int], allocator: *mut mem::Allocator, near: []int, far: []int) {
+    if near.len() > 0 {
+        mut ordered.extend(mut allocator, near)
+        append_far(mut ordered, mut allocator, far, near[near.len() - 1])
+    } else {
+        mut ordered.extend(mut allocator, far)
+    }
+}
+
+fn oldest_deferred(book: *Book, due: []int) -> int {
+    let mut oldest = 0
+    for block in due {
+        let since = book.deferred_at[block]
+        if since > 0 and (oldest == 0 or since < oldest) {
+            set oldest = since
+        }
+    }
+    return oldest
+}
+
+// Reorders multi-datagram due blocks by oldest deferral wave first (oldest deferred near -> oldest deferred far ->
+// newer deferred near -> newer deferred far -> fresh near -> fresh far), preventing both fresh dirty near blocks
+// and newer deferred near blocks from ping-pong starving earlier deferred far blocks under sustained tight NoRoom.
+// Returns none when `due` is already in this order.
+fn prioritize_due(host: *Host, allocator: *mut mem::Allocator, player: int, w: *world::World, avatar: int, due: []int) -> ?Array[int] {
+    let book    = &host.books[player]
     let avatars = avatar / host.history.block_agents
-    let split   = {
-        let mut near = Array[int].with_cap(mut allocator, due.len())
-        let mut far  = Array[int].with_cap(mut allocator, due.len())
+    let oldest  = oldest_deferred(book, due)
+    let groups  = {
+        let mut old_near   = Array[int].with_cap(mut allocator, due.len())
+        let mut old_far    = Array[int].with_cap(mut allocator, due.len())
+        let mut new_near   = Array[int].with_cap(mut allocator, due.len())
+        let mut new_far    = Array[int].with_cap(mut allocator, due.len())
+        let mut fresh_near = Array[int].with_cap(mut allocator, due.len())
+        let mut fresh_far  = Array[int].with_cap(mut allocator, due.len())
         for block in due {
-            if block == avatars or has_living_near(host, w, avatar, block) {
-                mut near.push(mut allocator, block)
+            let near  = block == avatars or has_living_near(host, w, avatar, block)
+            let since = book.deferred_at[block]
+            if since > 0 and since == oldest {
+                if near {
+                    mut old_near.push(mut allocator, block)
+                } else {
+                    mut old_far.push(mut allocator, block)
+                }
+            } else if since > 0 {
+                if near {
+                    mut new_near.push(mut allocator, block)
+                } else {
+                    mut new_far.push(mut allocator, block)
+                }
+            } else if near {
+                mut fresh_near.push(mut allocator, block)
             } else {
-                mut far.push(mut allocator, block)
+                mut fresh_far.push(mut allocator, block)
             }
         }
-        struct(near = near, far = far)
+        struct(
+            old_near   = old_near,
+            old_far    = old_far,
+            new_near   = new_near,
+            new_far    = new_far,
+            fresh_near = fresh_near,
+            fresh_far  = fresh_far,
+        )
     }
-    if split.near.len() == 0 or split.far.len() == 0 or (split.near[split.near.len() - 1] < split.far[0]) {
+    let ordered = {
+        let mut out = Array[int].with_cap(mut allocator, due.len())
+        append_tier(&mut out, mut allocator, groups.old_near.slice(0, groups.old_near.len()), groups.old_far.slice(0, groups.old_far.len()))
+        append_tier(&mut out, mut allocator, groups.new_near.slice(0, groups.new_near.len()), groups.new_far.slice(0, groups.new_far.len()))
+        append_tier(&mut out, mut allocator, groups.fresh_near.slice(0, groups.fresh_near.len()), groups.fresh_far.slice(0, groups.fresh_far.len()))
+        out
+    }
+    if same_order(due, ordered.slice(0, ordered.len())) {
         return none
-    }
-    let last_near = split.near[split.near.len() - 1]
-    let mut ordered = Array[int].with_cap(mut allocator, due.len())
-    mut ordered.extend(mut allocator, split.near.slice(0, split.near.len()))
-    for block in split.far {
-        if block > last_near {
-            mut ordered.push(mut allocator, block)
-        }
-    }
-    for block in split.far {
-        if block < last_near {
-            mut ordered.push(mut allocator, block)
-        }
     }
     return some(ordered)
 }
@@ -733,7 +802,7 @@ pub fn encode(host: *mut Host, allocator: *mut mem::Allocator, w: *world::World,
         players = players,
     )
     let due   = due_blocks(host, mut allocator, w, player, avatar)
-    let batch = if let prioritized = prioritize_near(host, mut allocator, w, avatar, due.slice(0, due.len())) {
+    let batch = if let prioritized = prioritize_due(host, mut allocator, player, w, avatar, due.slice(0, due.len())) {
         if let single = try_single_datagram(host, mut allocator, player, tick, order_ack, input_ack, lead, due.slice(0, due.len()), budget) {
             let mut datagrams = Array[Array[u8]].with_cap(mut allocator, 1)
             mut datagrams.push(mut allocator, single)
