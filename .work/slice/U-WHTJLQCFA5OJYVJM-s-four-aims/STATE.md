@@ -1,5 +1,5 @@
 ---
-phase: execute
+phase: finalize
 parent: U-YYHEYD4N4Z4PVPFX
 owner:
   - BR
@@ -80,6 +80,7 @@ Out: a side blow for the spear (the owner: no); a slash that hits two foes; blow
 - Smoke on 3121780 (2026-12-24): passed whole in the third run, at a load of about 60; the first two ended with HostSilent and SoldierNeverTaken, the known faults of a loaded host (B-QSCQIX5LHZMABM4G, B-PCDNZZMLTQOVWUWB).
 - The crush holds the limits of D-BL4EQ7G7ZG3F3M3I on the gate of two hosts (client bd4dd7e, 2026-12-24): 11.49 / 16.77 ms against 16.67 / 33.3, so nothing asks for a cheaper one now.
 - The owner on drive-calls/2026-12-24a-rabble-guards-frame (right-cut, 2026-12-25): fix it now. They were told that the slash from the right or the left guard must look different for it, and that they see pictures before it goes in.
+- Child task `U-P7F76QUE26HVGLCS` (`task/sideways-slashes`) completed the racket-stroke sideways slashes, lowered foot/rider side guards, and upright perpendicular two-handed shaft-left guard; owner accepted (`shaft-left-upright: good` on `drive-calls/2026-12-27-shaft-left/shaft-left.ask.json`, 2026-12-28). Merged onto `main` at `bbbe53f6` with cross-OS `pomar check` (0/0), `mise run check` (`core` 342/0, `client` 244/0, `server` 2/0, `dev` 3/0, `bench/*` 9/0), `check:traps` (342/0), `net:hash` (`0x9794cfeb499a165c` 1T==4T), `save:resume` (4/4 `300/300`), and `smoke` (`330.87s`) all green. All slice criteria satisfied.
 
 ## Harvest
 <!-- Candidates found along the way. Finalize promotes or drops every unchecked item:

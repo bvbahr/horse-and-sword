@@ -1,5 +1,5 @@
 ---
-phase: execute
+phase: finalize
 parent: U-WHTJLQCFA5OJYVJM
 owner:
   - BR; agent1's lead
@@ -11,8 +11,6 @@ success_criteria:
   - A stopped slash is seen stopping at the shield or the weapon that guards at least as often as on main, and what is blocked does not change
   - The slash is drawn the same whoever strikes and whoever is struck; a rider's side guards hang low enough to stop a level one from the ground, and a two-handed shaft stops it by how it is held, without a turn of the body (the owner, drive-calls/2026-12-25l-riders-slash, 2026-12-25)
   - The owner has seen both slashes, the riders' side guards and the shafts' as clips, at true speed and slowed, and accepted them
-awaiting: owner
-awaiting_since: 2026-12-28
 ---
 
 # task/sideways-slashes
@@ -30,9 +28,7 @@ Out: which blow is stopped by which guard, timing and reach, which are rules; ch
 - The unit stands on guard-elbows, which holds the parry.
 
 ## Next
-Hold: Owner review of upright shaft-left guard on drive-calls/2026-12-27-shaft-left/shaft-left.ask.json
-
-Re-pose only the two-handed shaft's left guard so the pointy end points up and the shaft meets the level slash perpendicularly (without turning the chest), merge main (which now includes fallen-from-their-pose), review, and show the owner the updated shaft-left clips before merging.
+Finalizing after owner approval (`shaft-left-upright: good` on `drive-calls/2026-12-27-shaft-left/shaft-left.ask.json`) and full post-merge gates passing on `bbbe53f6`.
 
 ## Evidence
 <!-- Proof against success_criteria: test runs, commits, measurements. -->
@@ -58,6 +54,7 @@ Re-pose only the two-handed shaft's left guard so the pointy end points up and t
 - The owner on drive-calls/2026-12-26c-slashes (2026-12-27): riders, foot and bearer good; shaft-left neither — "let's keep it simple: the pointy end of the spear should keep pointing up and the shaft should meet the attack perpendicularly".
 - Upright perpendicular shaft-left guard on `sideways-slashes` (`e96ec09` merging `origin/main` `3b51c5d`, feature commit `5ef7899`, 2026-12-27): only `both_hands` left guard and `both_hands.parry.pitch_deg` (34 -> 16 deg) changed, plus regression test `test_a_shaft_held_to_guard_the_left_stands_upright_with_its_point_up`. Point strictly up on all 4 `both_hands` bodies (`10.9 deg` from vertical, meets horizontal `from_right` blade at `79.5 deg`, `0 deg` chest yaw), stops `123/125` `from_right` and `125/125` `from_left`, wrong-side pass-through `4-5/250`, 1.0 m rank `0.0 cm` comrade body/arm/leg overlap (`2.4 cm` weapon-vs-weapon vs high guard), held shaft/trunk/hat `0.0 cm` (`3.4 cm` right forearm/tunic overlap), first-person occlusion `0.0%`, transition peak `33.0 cm/frame` (below `446648e` `48.2` / `2263f46` `44.4` / spear `36.4`, above `main` `both_hands` `28.4`), trading for mid-transition lower-shaft trunk graze (`11.0 cm` `left<->rest`, `8.2 cm` `low<->left`, forearm `6.4 cm`, off-forearm/head `3.4 cm`). All 4 gates (`check` 217 client tests, `net:hash` 1t/4t `0x9794cfeb499a165c`, `save:resume` 300/300, `smoke`) passed.
 - Independent review of `5ef7899` + sheet (`astra` / `openai-codex/gpt-6.3-astra`, 2026-12-27): Code Verdict `APPROVE` (0 medium/high; 1 low on counting qualifying head blocks in `pose_test.pmr`); Sheet Recommendation Verdict `ENDORSE` after tightening baselines and disclosing missed transition bounds. Sheet: `gpc21:/opt/coding/share/horse-and-sword/drive-calls/2026-12-27-shaft-left/shaft-left.ask.json`.
+- Owner answered `shaft-left-upright: good` on `drive-calls/2026-12-27-shaft-left/shaft-left.ask.json` (2026-12-28). Merged `--no-ff` onto `main` at `bbbe53f6` (6 files: `client/{glide_test,pose,pose_test,poses,poses_test}.pmr`, `content/render/poses.json`). Post-merge gates on `bbbe53f6`: cross-OS `pomar check . --os linux|macos|windows --deny-warnings` (0/0), `mise run check` (`core` 342/0, `client` 244/0, `server` 2/0, `dev` 3/0, `bench/*` 9/0, `check:records` `ok`), `mise run check:traps` (342/0), `mise run net:hash` (tick 3600 alive 3477, `0x9794cfeb499a165c` 1T==4T), `mise run save:resume` (4/4 configs `300/300` identical digests & save bytes), and `mise run smoke` (`330.87s`, incl. `smoke-resume`).
 
 ## Harvest
 <!-- Candidates found along the way. Finalize promotes or drops every unchecked item:
@@ -66,18 +63,18 @@ Re-pose only the two-handed shaft's left guard so the pointy end points up and t
      - [ ] backlog: …    → record backlog
      - [ ] process: …    → retrospective (change the process, or drop it)
 -->
-- [ ] decision: two-handed shaft left guard stands upright (~11 deg from vertical, point up, zero chest yaw, parry pitch 16 deg) to meet level slashes perpendicularly
-- [ ] learning: on `both_hands` per-axis Euler glides, `arm.roll` couples transition tip speed (`ways.py`) and mid-glide lower-shaft trunk overlap; include `rabble_hat` (0.52 m brim) whenever fitting upright shaft poses
-- [ ] backlog: tighten `test_a_shaft_held_to_guard_the_left_stands_upright_with_its_point_up` to assert >= 1 qualifying head block per body and check shaft X at y = 1.20 m; explore midpoint/shortest-arc limb blending if `both_hands` needs both <= 33 cm/f glide speed and 0 cm mid-glide trunk clearance
-- [ ] learning: two poses cannot carry a level cut round a comrade, it needs one between; and the flatter a cut, the earlier it must be parried
-- [ ] backlog: a trunk for the sword rig to put weight in the cut; the forehand's stop on a bare sword, caught near the hilt; the slashes seen from the player's own eyes
-- [ ] learning: a guard's weapon must lie near the wind-up of the blow that follows it, or that blow whips
-- [ ] backlog: men 0.6 m apart stand with side guards and strokes 13 to 16 cm in each other, 8 on main
-- [ ] learning: a stroke that bends toward a guard must know of it as the strike begins, so the player's own blow has to act on a stop that may come
-- [ ] backlog: the levy's fork is seen stopping five forehands of 125 fewer than before the racket stroke, and the spear's overarm blow after the right guard moves 38.5 cm a frame
-- [ ] backlog: small jerks round a stopped slash: a chop within 6 frames of a backhand that a rider stopped goes 4 cm into the striker's own head, and a second backhand after a stopped one jumps 26 cm in a frame
-- [ ] decision: a blow is drawn the same whoever strikes and whoever is struck; the guard answers to the blow (the owner, 2026-12-25), which D-2SOAG5C5F64A75TA said for weapons
-- [ ] decision: a guard may name the limb it is held with
-- [ ] learning: 125 places are too coarse for a shield held edge-on; use the finer grid
-- [ ] backlog: the mounted bearer's left guard goes up to 23 cm into his horse and 41 cm into the ground when he parries close by; his sword replaces it
-- [ ] backlog: the rider's low guard has its shield 18 cm in the horse, on main too; a level slash from the saddle needs its own stroke before riders get swords
+- [x] decision: two-handed shaft left guard stands upright (~11 deg from vertical, point up, zero chest yaw, parry pitch 16 deg) to meet level slashes perpendicularly — D-Z6PUCEQYA7RIR7YO
+- [x] learning: on `both_hands` per-axis Euler glides, `arm.roll` couples transition tip speed (`ways.py`) and mid-glide lower-shaft trunk overlap; include `rabble_hat` (0.52 m brim) whenever fitting upright shaft poses — L-KZF5JD25AWK3BWXF
+- [x] backlog: tighten `test_a_shaft_held_to_guard_the_left_stands_upright_with_its_point_up` to assert >= 1 qualifying head block per body and check shaft X at y = 1.20 m; explore midpoint/shortest-arc limb blending if `both_hands` needs both <= 33 cm/f glide speed and 0 cm mid-glide trunk clearance — B-WLJOD52JNQ43VIC2
+- [x] learning: two poses cannot carry a level cut round a comrade, it needs one between; and the flatter a cut, the earlier it must be parried — L-KZF5JD25AWK3BWXF
+- [x] backlog: a trunk for the sword rig to put weight in the cut; the forehand's stop on a bare sword, caught near the hilt; the slashes seen from the player's own eyes — trunk owned by U-L5JVO24JSLOH7FUS (slice/s-body-turns); bare-sword hilt stop and first-person sight in B-WLJOD52JNQ43VIC2
+- [x] learning: a guard's weapon must lie near the wind-up of the blow that follows it, or that blow whips — L-KZF5JD25AWK3BWXF
+- [x] backlog: men 0.6 m apart stand with side guards and strokes 13 to 16 cm in each other, 8 on main — B-WLJOD52JNQ43VIC2 (and cramped attack selection in s-contact-hits)
+- [x] learning: a stroke that bends toward a guard must know of it as the strike begins, so the player's own blow has to act on a stop that may come — rationale captured in D-Z6PUCEQYA7RIR7YO
+- [x] backlog: the levy's fork is seen stopping five forehands of 125 fewer than before the racket stroke, and the spear's overarm blow after the right guard moves 38.5 cm a frame — B-WLJOD52JNQ43VIC2
+- [x] backlog: small jerks round a stopped slash: a chop within 6 frames of a backhand that a rider stopped goes 4 cm into the striker's own head, and a second backhand after a stopped one jumps 26 cm in a frame — B-WLJOD52JNQ43VIC2
+- [x] decision: a blow is drawn the same whoever strikes and whoever is struck; the guard answers to the blow (the owner, 2026-12-25), which D-2SOAG5C5F64A75TA said for weapons — D-Z6PUCEQYA7RIR7YO
+- [x] decision: a guard may name the limb it is held with — D-Z6PUCEQYA7RIR7YO
+- [x] learning: 125 places are too coarse for a shield held edge-on; use the finer grid — L-R2CW64NG3QCDP2UC
+- [x] backlog: the mounted bearer's left guard goes up to 23 cm into his horse and 41 cm into the ground when he parries close by; his sword replaces it — tracked by U-YSXROH2DZUKYP4PQ (slice/s-weapon-lengths) and noted in B-EBV6EWVFOAC5WCHN
+- [x] backlog: the rider's low guard has its shield 18 cm in the horse, on main too; a level slash from the saddle needs its own stroke before riders get swords — B-EBV6EWVFOAC5WCHN
