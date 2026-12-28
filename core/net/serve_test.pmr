@@ -9,12 +9,15 @@ import "std/os"
 import "std/rand"
 import "std/thread"
 import "std/time"
+import "../battle/world"
 import "../save/header"
 import "./content"
 import "./fixture"
 import "./handshake"
 import "./predict"
+import "./room"
 import "./seating"
+import "./snapshot"
 import "./udp"
 import "./uplink"
 
@@ -418,4 +421,618 @@ let REFUSED       = 100
     udp::close(own first)
     udp::close(own second)
     udp::close(own third)
+}
+
+fn send_client_acks(caller: *mut Caller, snap: *mut snapshot::Client, key: u64, allocator: *mut mem::Allocator) {
+    loop {
+        let acks = mut snap.take_acks(mut allocator)
+        if acks.len() == 0 {
+            return
+        }
+        let command = uplink::Command(
+            newest   = 0,
+            steers   = Array[predict::Steer].with_len(mut allocator, 0),
+            orders   = Array[uplink::Order].with_len(mut allocator, 0),
+            acks     = acks,
+            turn_ack = 0,
+            fight    = uplink::Fight.quiet(mut allocator),
+            stance   = uplink::CALM,
+        )
+        let bytes  = uplink::encode(&command, mut allocator)
+        let framed = handshake::frame_command(mut allocator, handshake::VERSION, key, bytes.slice(0, bytes.len()))
+        mut caller.say(mut allocator, framed.slice(0, framed.len()))
+    }
+}
+
+fn drain_snapshots(caller: *mut Caller, snap: *mut snapshot::Client, seen: *mut Array[bool], allocator: *mut mem::Allocator, mut buf: []mut u8) -> struct { datagrams: int, leads: int, players_maps: int } {
+    let mut datagrams    = 0
+    let mut leads        = 0
+    let mut players_maps = 0
+    loop {
+        let step = udp::receive(mut caller.socket, mut allocator, mut buf) orelse err {
+            panic("could not hear the host: ${err}")
+        }
+        let taken = if step as udp::Step.{
+            Got     => step.value
+            Skipped => continue
+            Empty   => break
+        }
+        let heard = handshake::Downstream.read(mut allocator, buf.slice(0, taken.count), handshake::VERSION) orelse panic("host sent unreadable datagram")
+        if heard as handshake::Downstream.{
+            News => {
+                let body = heard.value
+                if let arrival = mut snap.receive(mut allocator, body.slice(0, body.len())) {
+                    set datagrams += 1
+                    if arrival.avatar != none {
+                        set leads += 1
+                    }
+                    if arrival.players != none {
+                        set players_maps += 1
+                    }
+                    for block in arrival.blocks {
+                        set seen[block] = true
+                    }
+                }
+            }
+            else => {}
+        }
+    }
+    return struct(datagrams = datagrams, leads = leads, players_maps = players_maps)
+}
+
+fn block_is_near(w: *world::World, block_agents: int, near_radius_m: f32, avatar: int, block: int) -> bool {
+    if block == avatar / block_agents {
+        return true
+    }
+    let reach = near_radius_m * near_radius_m
+    for agent in (block * block_agents)..min((block + 1) * block_agents, w.count) {
+        if w.health[agent] > 0.0 {
+            let dx = w.x[agent] - w.x[avatar]
+            let dy = w.y[agent] - w.y[avatar]
+            if dx * dx + dy * dy <= reach {
+                return true
+            }
+        }
+    }
+    return false
+}
+
+// Eight seated clients all owed the whole 5,040-agent battle on the same tick over real loopback UDP (keeping OS
+// default socket buffers): snapshot 1 delivers every seat's lead datagram + seat map + near blocks fairly under the
+// per-snapshot burst cap with 0 NoRoom refusals, and all 8 seats converge cleanly to 100% of the battle.
+#alloc fn test_eight_seat_full_battle_burst_converges_fairly_over_loopback() {
+    let mut arena     = #alloc mem::Arena.create(256 * mem::MB)
+    let mut allocator = mut arena.allocator()
+    let net         = fixture::shipped_net(&mut allocator)
+    let hosting     = shipped_coop(&mut allocator)
+    let ref_world   = world::World.spawn(&mut allocator, &hosting.battle)
+    let digest      = content::agreed_digest(&net, &hosting.battle)
+    let seat_count  = hosting.seats.len()
+    let block_count = (ref_world.count + net.snapshot.block_agents - 1) / net.snapshot.block_agents
+    let mut host_arena   = #alloc mem::Arena.create(512 * mem::MB)
+    let mut host_scratch = #alloc mem::Arena.create(64 * mem::MB)
+    let stop    = thread::AtomicBool(false)
+    let ended   = thread::AtomicBool(false)
+    let ready   = thread::Channel[int].make(&mut allocator, 1)
+    let stepper = Stepper(allowed = thread::AtomicInt(0), done = thread::AtomicInt(0))
+    let own host = #alloc thread::spawn(serve, Job(
+        arena   = &mut host_arena,
+        scratch = &mut host_scratch,
+        battle  = &hosting.battle,
+        net     = &net,
+        digest  = digest,
+        seats   = hosting.seats.slice(0, hosting.seats.len()),
+        resume  = none,
+        under   = header::Under.SameContent,
+        keep    = none,
+        measure = true,
+        address = udp::LOOPBACK,
+        port    = 0,
+        ready   = ready,
+        stop    = &stop,
+        ended   = &ended,
+        stepper = &stepper,
+    ))
+    let port = ready.recv() orelse -1
+    let at   = udp::Peer(address = udp::LOOPBACK, port = port)
+    let mut buf = Array[u8].with_len(&mut allocator, 65536)
+
+    let own sockets = Array[own udp::Socket].with_cap(&mut allocator, seat_count)
+    for _ in 0..seat_count {
+        let own sock = udp::Socket.open(&mut allocator, udp::LOOPBACK, 0) orelse err { panic("no socket: ${err}") }
+        mut sockets.push(&mut allocator, own sock)
+    }
+    let mut callers = Array[Caller].with_cap(&mut allocator, seat_count)
+    let mut snaps   = Array[snapshot::Client].with_cap(&mut allocator, seat_count)
+    let mut seen    = Array[Array[bool]].with_cap(&mut allocator, seat_count)
+    for idx in 0..seat_count {
+        mut callers.push(&mut allocator, Caller.at(&mut sockets[idx], at))
+        mut snaps.push(&mut allocator, snapshot::Client.make(&mut allocator, &net, ref_world.count, hosting.battle.tuning.tick_hz))
+        mut seen.push(&mut allocator, Array[bool].with_len(&mut allocator, block_count))
+    }
+    let joined = {
+        let mut keys    = Array[u64].with_len(&mut allocator, seat_count)
+        let mut avatars = Array[int].with_len(&mut allocator, seat_count)
+        for idx in 0..seat_count {
+            let seated = mut callers[idx].join(&mut allocator, mut buf.slice(0, buf.len()), digest, 0, goes_on = false)
+            assert(seated.seat == idx, "seat ${idx} taken in order")
+            set keys[idx]    = seated.key
+            set avatars[idx] = ref_world.formations[hosting.seats[idx].formation].first_agent + hosting.seats[idx].member
+        }
+        struct(keys = keys, avatars = avatars)
+    }
+
+    // Tick 2: first due snapshot delivers each seat's avatar block; all 8 seats confirm simultaneously so tick 3 owes
+    // the entire 158-block battle to all 8 seats at once.
+    play_to(&stepper, 2)
+    let began_greet = time::Instant.now()
+    for idx in 0..seat_count {
+        let mut got_greet = false
+        while not got_greet {
+            assert(began_greet.elapsed().secs() < PATIENCE_S, "seat ${idx} never received greeting avatar block")
+            let got = drain_snapshots(&mut callers[idx], &mut snaps[idx], &mut seen[idx], &mut allocator, mut buf.slice(0, buf.len()))
+            if got.datagrams > 0 {
+                set got_greet = true
+            } else {
+                os::sleep(0.0005)
+            }
+        }
+        send_client_acks(&mut callers[idx], &mut snaps[idx], joined.keys[idx], &mut allocator)
+        for blk in 0..block_count {
+            set seen[idx][blk] = false
+        }
+    }
+
+    let mut tick           = 2
+    let mut snapshots      = 0
+    let mut converged_snap = -1
+    let mut snap1_dgrams   = 0
+    while snapshots < 12 {
+        set tick += 1
+        play_to(&stepper, tick)
+        let is_due = (tick * net.snapshot.rate_hz) / hosting.battle.tuning.tick_hz != ((tick - 1) * net.snapshot.rate_hz) / hosting.battle.tuning.tick_hz
+        if not is_due {
+            continue
+        }
+        set snapshots += 1
+        let mut all_full = true
+        for idx in 0..seat_count {
+            let mut got_dgrams = 0
+            let mut got_leads  = 0
+            let mut got_maps   = 0
+            let wait_began = time::Instant.now()
+            let need_min   = if snapshots == 1 then SNAPSHOT_BURST_MOST / seat_count else 1
+            while got_dgrams < need_min {
+                assert(wait_began.elapsed().secs() < PATIENCE_S, "seat ${idx} got ${got_dgrams}/${need_min} datagrams on snapshot ${snapshots}")
+                let step = drain_snapshots(&mut callers[idx], &mut snaps[idx], &mut seen[idx], &mut allocator, mut buf.slice(0, buf.len()))
+                set got_dgrams += step.datagrams
+                set got_leads  += step.leads
+                set got_maps   += step.players_maps
+                if got_dgrams < need_min {
+                    os::sleep(0.0005)
+                }
+            }
+            // Drain any remaining datagrams already queued in the loopback socket for this snapshot.
+            let tail = drain_snapshots(&mut callers[idx], &mut snaps[idx], &mut seen[idx], &mut allocator, mut buf.slice(0, buf.len()))
+            set got_dgrams += tail.datagrams
+            set got_leads  += tail.leads
+            set got_maps   += tail.players_maps
+
+            assert(got_leads >= 1 and got_maps >= 1, "snapshot ${snapshots} seat ${idx} received Lead avatar + Players seat map")
+            if snapshots == 1 {
+                set snap1_dgrams += got_dgrams
+                let expected_per_seat = SNAPSHOT_BURST_MOST / seat_count
+                assert(got_dgrams == expected_per_seat, "snapshot 1 seat ${idx} received fair share ${got_dgrams} (expected ${expected_per_seat})")
+                let mut near_got = 0
+                for blk in 0..block_count {
+                    if seen[idx][blk] and block_is_near(&ref_world, net.snapshot.block_agents, net.snapshot.near_radius_m, joined.avatars[idx], blk) {
+                        set near_got += 1
+                    }
+                }
+                assert(near_got >= 20, "snapshot 1 seat ${idx} prioritized near blocks (got ${near_got})")
+            }
+            let mut held_blocks = 0
+            for has in seen[idx] {
+                if has {
+                    set held_blocks += 1
+                }
+            }
+            if held_blocks < block_count {
+                set all_full = false
+            }
+            assert(snaps[idx].unusable == 0, "seat ${idx} suffered 0 unusable datagrams")
+            send_client_acks(&mut callers[idx], &mut snaps[idx], joined.keys[idx], &mut allocator)
+        }
+        if snapshots == 1 {
+            assert(snap1_dgrams == SNAPSHOT_BURST_MOST, "snapshot 1 capped total burst at ${SNAPSHOT_BURST_MOST} datagrams (got ${snap1_dgrams})")
+        }
+        if all_full and converged_snap < 0 {
+            set converged_snap = snapshots
+            break
+        }
+    }
+    assert(converged_snap > 0 and converged_snap <= 10, "all 8 seats converged to 100% of ${block_count} blocks within 10 snapshots (converged at ${converged_snap})")
+
+    // Two steady-state delta snapshots after convergence: normal 8-seat play stays far under SNAPSHOT_BURST_MOST
+    // with zero deferral (1-2 datagrams per seat).
+    for _ in 0..2 {
+        loop {
+            set tick += 1
+            play_to(&stepper, tick)
+            let is_due = (tick * net.snapshot.rate_hz) / hosting.battle.tuning.tick_hz != ((tick - 1) * net.snapshot.rate_hz) / hosting.battle.tuning.tick_hz
+            if not is_due {
+                continue
+            }
+            let mut delta_total = 0
+            for idx in 0..seat_count {
+                let wait_began = time::Instant.now()
+                let mut got = 0
+                while got == 0 {
+                    assert(wait_began.elapsed().secs() < PATIENCE_S, "steady delta seat ${idx} got no datagram")
+                    let step = drain_snapshots(&mut callers[idx], &mut snaps[idx], &mut seen[idx], &mut allocator, mut buf.slice(0, buf.len()))
+                    set got += step.datagrams
+                    if got == 0 {
+                        os::sleep(0.0005)
+                    }
+                }
+                set delta_total += got
+                send_client_acks(&mut callers[idx], &mut snaps[idx], joined.keys[idx], &mut allocator)
+            }
+            assert((delta_total <= 2 * seat_count) and delta_total < SNAPSHOT_BURST_MOST, "steady 8-seat delta snapshot stays tiny (${delta_total} datagrams)")
+            break
+        }
+    }
+
+    stop.store(true)
+    let report = thread::join(own host) orelse err { panic("the host failed: ${err}") }
+    assert(report.no_room == 0, "8-seat full-battle burst suffered 0 NoRoom refusals (got ${report.no_room})")
+    assert(report.unsent == 0, "8-seat full-battle burst suffered 0 Unreached errors (got ${report.unsent})")
+    for seat in 0..seat_count {
+        assert(report.seat_datagrams[seat].count() > 0, "report recorded per-seat datagram spread for seat ${seat}")
+    }
+    for sock in consume(own sockets) {
+        udp::close(own sock)
+    }
+}
+
+// Seats all 8 players in `running` at loopback ports `base_port + seat`, greets them at tick 1, and returns one
+// `snapshot::Client` per seat ready to receive the simultaneous full-battle burst on the next due tick.
+fn seat_and_greet_all(running: *mut Run, net: *content::Net, base_port: int, allocator: *mut mem::Allocator) -> Array[snapshot::Client] {
+    let seats = running.room.seats()
+    let mut clients = Array[snapshot::Client].with_cap(mut allocator, seats)
+    let now = time::Instant.now()
+    for seat in 0..seats {
+        let from  = udp::Peer(address = udp::LOOPBACK, port = base_port + seat)
+        let offer = seating::offer(&running.seating, 0, from, goes_on = false) orelse panic("no seat ${seat}")
+        let _ = seating::sit(&mut running.seating, offer, from, now)
+        mut running.room.take_seat(seat)
+        mut clients.push(mut allocator, snapshot::Client.make(mut allocator, net, running.room.w.count, running.room.w.tuning.tick_hz))
+    }
+    set running.room.w.tick = 1
+    mut running.room.host.capture(&running.room.w)
+    let players = running.room.players()
+    for seat in 0..seats {
+        let greeting = mut running.room.stage_snapshot_for(seat, players, mut allocator)
+        for dgram in 0..greeting.datagrams.len() {
+            let raw    = greeting.datagrams[dgram].slice(0, greeting.datagrams[dgram].len())
+            let landed = mut clients[seat].receive(mut allocator, raw) orelse panic("seat ${seat} greeting datagram refused")
+            mut running.room.host.note_sent(seat, greeting.tick, snapshot::blocks_of(&greeting, dgram))
+            for block in landed.blocks {
+                mut running.room.host.acknowledge(seat, [uplink::Ack(tick = landed.tick, first_block = block, blocks = 1)])
+            }
+        }
+    }
+    return clients
+}
+
+// Explicit NoRoom pressure mid-burst: verifies round-robin interleaving (lead datagrams first across all 8 seats),
+// rotating starting seat across snapshots, immediate stop on NoRoom without hammering, unadvanced sent_at for
+// refused and remaining datagrams, 100% delivery of all deferred blocks on the VERY NEXT snapshot with 0 differing
+// agents and no redundant re-send of already-accepted blocks.
+#alloc fn test_send_all_interleaves_rotates_and_recovers_all_blocks_after_no_room() {
+    let mut arena     = #alloc mem::Arena.create(512 * mem::MB)
+    let mut scratch   = #alloc mem::Arena.create(64 * mem::MB)
+    let mut allocator = mut arena.allocator()
+    let net     = fixture::shipped_net(&mut allocator)
+    let hosting = shipped_coop(&mut allocator)
+    let unset   = thread::AtomicBool(false)
+    let mut job     = job_of(&mut arena, &mut scratch, &net, &hosting, thread::Channel[int].make(&mut allocator, 1), &unset, &unset, none)
+    let mut running = Run.open(&mut allocator, &mut job) orelse err { panic("host failed to open: ${err}") }
+    let base_port = 31000
+    let seats     = running.room.seats()
+    let mut clients = seat_and_greet_all(&mut running, &net, base_port, &mut allocator)
+    let block_count = clients[0].blocks()
+    let seat_list   = seats_spoken_for(&running, &mut allocator)
+
+    // Snapshot 1 (tick 2): inject NoRoom on the 21st datagram (after 20 sent: 2 full rounds of 8 + seats 0..3 of round 2).
+    set running.room.w.tick = 2
+    let snap1               = {
+        let mut tmp1 = mut scratch.allocator()
+        let cap1 = mut running.room.capture_and_stage(seat_list.slice(0, seat_list.len()), &mut tmp1)
+        assert(cap1.due and cap1.snapshots.len() == seats, "tick 2 stages snapshots for all ${seats} seats")
+        let mut order  = Array[int].with_cap(&mut allocator, 32)
+        let mut lead   = Array[bool].with_cap(&mut allocator, 32)
+        let mut blocks = Array[Array[bool]].with_cap(&mut allocator, seats)
+        for _ in 0..seats {
+            mut blocks.push(&mut allocator, Array[bool].with_len(&mut allocator, block_count))
+        }
+        let mut attempts = 0
+        send_all_by(&mut tmp1, &cap1, &mut running, handshake::VERSION, SNAPSHOT_BURST_MOST, { mut _, peer, bytes =>
+            set attempts += 1
+            if attempts == 21 {
+                some(udp::NoRoom(op = "send", reason = "simulated full send buffer"))
+            } else {
+                let seat  = peer.port - base_port
+                let heard = handshake::Downstream.read(&mut allocator, bytes, handshake::VERSION) orelse panic("unreadable downstream")
+                if heard as handshake::Downstream.{
+                    News => {
+                        let body    = heard.value
+                        let arrival = mut clients[seat].receive(&mut allocator, body.slice(0, body.len())) orelse panic("snapshot 1 datagram refused")
+                        assert(clients[seat].differing(&running.room.host, seat, arrival.tick, arrival.blocks) == 0, "snapshot 1 seat ${seat} decoded bit-identically")
+                        mut order.push(&mut allocator, seat)
+                        mut lead.push(&mut allocator, arrival.avatar != none and arrival.players != none)
+                        for block in arrival.blocks {
+                            set blocks[seat][block] = true
+                        }
+                    }
+                    else => panic("unexpected non-News datagram")
+                }
+                none
+            }
+        }) orelse err { panic("unexpected SocketFailed: ${err}") }
+        mut scratch.free_all()
+        struct(attempts = attempts, order = order, lead = lead, blocks = blocks)
+    }
+
+    assert(snap1.attempts == 21, "send_all stopped immediately on NoRoom without hammering (attempts=${snap1.attempts})")
+    assert(running.report.no_room == 1, "report.no_room recorded exactly 1 refusal (got ${running.report.no_room})")
+    assert(running.report.datagrams == 20, "report.datagrams counts only the 20 accepted datagrams, excluding NoRoom (got ${running.report.datagrams})")
+    assert(snap1.order.len() == 20, "20 datagrams went out before NoRoom")
+    for idx in 0..20 {
+        assert(snap1.order[idx] == idx % seats, "round-robin order at index ${idx}: got seat ${snap1.order[idx]}, expected ${idx % seats}")
+        assert(snap1.lead[idx] == (idx < seats), "round 0 sends Lead+Players for every seat first (index ${idx}, lead=${snap1.lead[idx]})")
+    }
+
+    // Snapshot 2 (tick 3 — VERY NEXT snapshot, with NO new acks from tick 2): sends succeed with uncapped budget.
+    // Starting seat must rotate to seat 1, EVERY refused/deferred block must arrive with 0 differing agents, and
+    // already-accepted non-avatar baseline==0 blocks from tick 2 must NOT re-send.
+    set running.room.w.tick = 3
+    let snap2               = {
+        let mut tmp2 = mut scratch.allocator()
+        let cap2 = mut running.room.capture_and_stage(seat_list.slice(0, seat_list.len()), &mut tmp2)
+        assert(cap2.due, "tick 3 is the very next due snapshot")
+        let mut order  = Array[int].with_cap(&mut allocator, 512)
+        let mut lead   = Array[bool].with_cap(&mut allocator, 512)
+        let mut blocks = Array[Array[bool]].with_cap(&mut allocator, seats)
+        for _ in 0..seats {
+            mut blocks.push(&mut allocator, Array[bool].with_len(&mut allocator, block_count))
+        }
+        send_all_by(&mut tmp2, &cap2, &mut running, handshake::VERSION, 1000, { mut _, peer, bytes =>
+            let seat  = peer.port - base_port
+            let heard = handshake::Downstream.read(&mut allocator, bytes, handshake::VERSION) orelse panic("unreadable downstream")
+            if heard as handshake::Downstream.{
+                News => {
+                    let body    = heard.value
+                    let arrival = mut clients[seat].receive(&mut allocator, body.slice(0, body.len())) orelse panic("snapshot 2 datagram refused")
+                    assert(clients[seat].differing(&running.room.host, seat, arrival.tick, arrival.blocks) == 0, "snapshot 2 seat ${seat} decoded bit-identically")
+                    mut order.push(&mut allocator, seat)
+                    mut lead.push(&mut allocator, arrival.avatar != none and arrival.players != none)
+                    for block in arrival.blocks {
+                        set blocks[seat][block] = true
+                    }
+                }
+                else => panic("unexpected non-News datagram")
+            }
+            none
+        }) orelse err { panic("unexpected SocketFailed: ${err}") }
+        mut scratch.free_all()
+        struct(order = order, lead = lead, blocks = blocks)
+    }
+
+    for idx in 0..seats {
+        let expected_seat = (1 + idx) % seats
+        assert(snap2.order[idx] == expected_seat and snap2.lead[idx], "snapshot 2 rotated start to seat 1 and sent Lead first (idx ${idx}: seat ${snap2.order[idx]})")
+    }
+    for seat in 0..seats {
+        let avatar_block = running.room.avatar(seat) / running.room.host.block_agents()
+        for block in 0..block_count {
+            let held = snap1.blocks[seat][block] or snap2.blocks[seat][block]
+            assert(held, "seat ${seat} block ${block} must be delivered by the very next snapshot after NoRoom")
+            if snap1.blocks[seat][block] and block != avatar_block {
+                assert(not snap2.blocks[seat][block], "seat ${seat} already-accepted baseline==0 block ${block} must not re-send before confirmation")
+            }
+        }
+        assert(clients[seat].unusable == 0, "seat ${seat} suffered 0 unusable datagrams")
+    }
+
+    // Confirm all blocks on all 8 seats, then verify starting seat rotates across 8 consecutive delta snapshots.
+    for seat in 0..seats {
+        let acks = mut clients[seat].take_acks(&mut allocator)
+        mut running.room.host.acknowledge(seat, acks.slice(0, acks.len()))
+    }
+    let mut tick = 3
+    for turn in 0..seats {
+        let expected_first = (2 + turn) % seats
+        loop {
+            set tick += 1
+            set running.room.w.tick = tick
+            let mut tmp = mut scratch.allocator()
+            let cap = mut running.room.capture_and_stage(seat_list.slice(0, seat_list.len()), &mut tmp)
+            if not cap.due {
+                mut scratch.free_all()
+                continue
+            }
+            let mut first_seat = -1
+            send_all_by(&mut tmp, &cap, &mut running, handshake::VERSION, SNAPSHOT_BURST_MOST, { mut _, peer, _ =>
+                if first_seat < 0 {
+                    set first_seat = peer.port - base_port
+                }
+                none
+            }) orelse err { panic("unexpected SocketFailed: ${err}") }
+            assert(first_seat == expected_first, "rotation turn ${turn} started at seat ${first_seat} (expected ${expected_first})")
+            mut scratch.free_all()
+            break
+        }
+    }
+}
+
+// `Unreached` on one seat's address must NOT halt sends, defer blocks for that seat (honoring D-VLJP2HYTE7DP36G7),
+// or consume the per-snapshot send-buffer budget owed to the other 7 seats.
+#alloc fn test_unreached_on_one_seat_does_not_halt_or_defer_other_seats() {
+    let mut arena     = #alloc mem::Arena.create(512 * mem::MB)
+    let mut scratch   = #alloc mem::Arena.create(64 * mem::MB)
+    let mut allocator = mut arena.allocator()
+    let net     = fixture::shipped_net(&mut allocator)
+    let hosting = shipped_coop(&mut allocator)
+    let unset   = thread::AtomicBool(false)
+    let mut job     = job_of(&mut arena, &mut scratch, &net, &hosting, thread::Channel[int].make(&mut allocator, 1), &unset, &unset, none)
+    let mut running = Run.open(&mut allocator, &mut job) orelse err { panic("host failed to open: ${err}") }
+    let base_port = 32000
+    let seats     = running.room.seats()
+    let bad_seat  = 2
+    let mut clients = seat_and_greet_all(&mut running, &net, base_port, &mut allocator)
+    let block_count = clients[0].blocks()
+    let seat_list   = seats_spoken_for(&running, &mut allocator)
+
+    // Snapshot 1 (tick 2) with budget = 7 * 8 = 56: bad_seat hits Unreached on every datagram, yet all 7 healthy
+    // seats still receive their full 8 datagrams each (56 total) because Unreached never charges the send buffer.
+    set running.room.w.tick = 2
+    let got1                = {
+        let mut tmp1 = mut scratch.allocator()
+        let cap1 = mut running.room.capture_and_stage(seat_list.slice(0, seat_list.len()), &mut tmp1)
+        let mut counts = Array[int].with_len(&mut allocator, seats)
+        send_all_by(&mut tmp1, &cap1, &mut running, handshake::VERSION, 56, { mut _, peer, bytes =>
+            let seat = peer.port - base_port
+            if seat == bad_seat {
+                some(udp::Unreached(op = "send", reason = "simulated unreachable peer"))
+            } else {
+                let heard = handshake::Downstream.read(&mut allocator, bytes, handshake::VERSION) orelse panic("unreadable downstream")
+                if heard as handshake::Downstream.{
+                    News => {
+                        let body    = heard.value
+                        let arrival = mut clients[seat].receive(&mut allocator, body.slice(0, body.len())) orelse panic("healthy seat ${seat} datagram refused")
+                        assert(clients[seat].differing(&running.room.host, seat, arrival.tick, arrival.blocks) == 0, "healthy seat ${seat} decoded bit-identically")
+                        set counts[seat] += 1
+                    }
+                    else => panic("unexpected non-News datagram")
+                }
+                none
+            }
+        }) orelse err { panic("unexpected SocketFailed: ${err}") }
+        mut scratch.free_all()
+        counts
+    }
+
+    assert(running.report.no_room == 0, "Unreached must never count as NoRoom")
+    assert(running.report.unsent == 8, "bad_seat's 8 round-robin attempts counted as unsent (got ${running.report.unsent})")
+    for seat in 0..seats {
+        let expected = if seat == bad_seat then 0 else 8
+        assert(got1[seat] == expected, "seat ${seat} received ${got1[seat]} datagrams (expected ${expected})")
+    }
+
+    // Snapshot 2 (tick 3) with uncapped budget: all 7 healthy seats finish receiving 100% of the 158 blocks; bad_seat's
+    // Unreached blocks are marked sent (not deferred), so snapshot 3 (tick 5) does not re-blast bad_seat's full battle.
+    set running.room.w.tick = 3
+    let bad_attempts_snap2  = {
+        let mut tmp2 = mut scratch.allocator()
+        let cap2 = mut running.room.capture_and_stage(seat_list.slice(0, seat_list.len()), &mut tmp2)
+        let mut attempts = 0
+        send_all_by(&mut tmp2, &cap2, &mut running, handshake::VERSION, 1000, { mut _, peer, bytes =>
+            let seat = peer.port - base_port
+            if seat == bad_seat {
+                set attempts += 1
+                some(udp::Unreached(op = "send", reason = "simulated unreachable peer"))
+            } else {
+                let heard = handshake::Downstream.read(&mut allocator, bytes, handshake::VERSION) orelse panic("unreadable downstream")
+                if heard as handshake::Downstream.{
+                    News => {
+                        let body    = heard.value
+                        let arrival = mut clients[seat].receive(&mut allocator, body.slice(0, body.len())) orelse panic("healthy seat ${seat} snap2 datagram refused")
+                        assert(clients[seat].differing(&running.room.host, seat, arrival.tick, arrival.blocks) == 0, "healthy seat ${seat} snap2 decoded bit-identically")
+                    }
+                    else => panic("unexpected non-News datagram")
+                }
+                none
+            }
+        }) orelse err { panic("unexpected SocketFailed: ${err}") }
+        mut scratch.free_all()
+        attempts
+    }
+
+    assert(running.report.no_room == 0, "Unreached still never triggers NoRoom")
+    for seat in 0..seats {
+        if seat == bad_seat {
+            continue
+        }
+        for block in 0..block_count {
+            let holds = clients[seat].holds_block(2, block) or clients[seat].holds_block(3, block)
+            assert(holds, "healthy seat ${seat} must hold block ${block} despite bad_seat Unreached")
+        }
+    }
+
+    // Tick 5: bad_seat's unconfirmed blocks were all attempted via Unreached (marked sent, NOT deferred), so bad_seat
+    // only sends its avatar block (1 datagram), NOT the whole 53-datagram battle again.
+    set running.room.w.tick = 5
+    let mut tmp3 = mut scratch.allocator()
+    let cap3 = mut running.room.capture_and_stage(seat_list.slice(0, seat_list.len()), &mut tmp3)
+    let mut bad_dgrams_snap3 = -1
+    for snap in &cap3.snapshots {
+        if snap.seat == bad_seat {
+            set bad_dgrams_snap3 = snap.datagrams.len()
+        }
+    }
+    assert(bad_dgrams_snap3 == 1 and bad_attempts_snap2 > 10, "Unreached blocks were marked sent, not deferred (snap2=${bad_attempts_snap2} dgrams, snap3=${bad_dgrams_snap3} dgram)")
+}
+
+// A single-player full join of the 5,040-agent co-op battle fits cleanly under SNAPSHOT_BURST_MOST and completes in
+// 1 snapshot with zero deferral.
+#alloc fn test_single_seat_full_join_completes_in_one_snapshot_under_burst_cap() {
+    let mut arena     = #alloc mem::Arena.create(512 * mem::MB)
+    let mut scratch   = #alloc mem::Arena.create(64 * mem::MB)
+    let mut allocator = mut arena.allocator()
+    let net     = fixture::shipped_net(&mut allocator)
+    let hosting = shipped_coop(&mut allocator)
+    let unset   = thread::AtomicBool(false)
+    let mut job     = job_of(&mut arena, &mut scratch, &net, &hosting, thread::Channel[int].make(&mut allocator, 1), &unset, &unset, none)
+    let mut running = Run.open(&mut allocator, &mut job) orelse err { panic("host failed to open: ${err}") }
+    let from  = udp::Peer(address = udp::LOOPBACK, port = 33000)
+    let offer = seating::offer(&running.seating, 0, from, goes_on = false) orelse panic("no seat")
+    let _ = seating::sit(&mut running.seating, offer, from, time::Instant.now())
+    mut running.room.take_seat(0)
+    let mut client = snapshot::Client.make(&mut allocator, &net, running.room.w.count, running.room.w.tuning.tick_hz)
+
+    set running.room.w.tick = 1
+    mut running.room.host.capture(&running.room.w)
+    let greeting = mut running.room.stage_snapshot_for(0, running.room.players(), &mut allocator)
+    for dgram in 0..greeting.datagrams.len() {
+        let raw    = greeting.datagrams[dgram].slice(0, greeting.datagrams[dgram].len())
+        let landed = mut client.receive(&mut allocator, raw) orelse panic("greeting refused")
+        mut running.room.host.note_sent(0, greeting.tick, snapshot::blocks_of(&greeting, dgram))
+        for block in landed.blocks {
+            mut running.room.host.acknowledge(0, [uplink::Ack(tick = landed.tick, first_block = block, blocks = 1)])
+        }
+    }
+
+    set running.room.w.tick = 2
+    let mut tmp = mut scratch.allocator()
+    let cap = mut running.room.capture_and_stage([0], &mut tmp)
+    let mut sent_dgrams = 0
+    send_all_by(&mut tmp, &cap, &mut running, handshake::VERSION, SNAPSHOT_BURST_MOST, { mut _, _, bytes =>
+        let heard = handshake::Downstream.read(&mut allocator, bytes, handshake::VERSION) orelse panic("unreadable downstream")
+        if heard as handshake::Downstream.{
+            News => {
+                let body    = heard.value
+                let arrival = mut client.receive(&mut allocator, body.slice(0, body.len())) orelse panic("single-seat datagram refused")
+                assert(client.differing(&running.room.host, 0, arrival.tick, arrival.blocks) == 0, "single-seat datagram decoded bit-identically")
+                set sent_dgrams += 1
+            }
+            else => panic("unexpected non-News datagram")
+        }
+        none
+    }) orelse err { panic("unexpected SocketFailed: ${err}") }
+
+    assert(sent_dgrams <= SNAPSHOT_BURST_MOST, "single-seat full join (${sent_dgrams} dgrams) stays under SNAPSHOT_BURST_MOST (${SNAPSHOT_BURST_MOST})")
+    for block in 0..client.blocks() {
+        assert(client.holds_block(2, block), "single-seat full join delivered block ${block} in 1 snapshot without deferral")
+    }
 }
