@@ -587,36 +587,34 @@ fn arrived_brake_speed(old_spd: f32, march_ref: f32, ease_m: f32, avail_m: f32, 
     return min(max(old_spd - brake_dv, 0.0), avail_m / dt)
 }
 
-// Distance from `|coord|` (clamped to `[1.0, 1.0e20]`) to the next representable f32, giving the worst-case f32
-// position quantum at that coordinate magnitude without subnormal or infinity edge cases.
-fn coord_ulp(coord: f32) -> f32 {
-    let mag = clamp(abs(coord), 1.0, 1.0e20)
-    return #bitcast(f32, #bitcast(u32, mag) + u32(1)) - mag
-}
-
-// Minimum March arrival-ease speed at `(px, py)` along unit direction `(ux, uy)` so every tick's position delta
-// exceeds `0.5 ULP` on the dominant axis and defeats round-to-nearest-even stalls across the full valid field range
-// (up to 100000 m), while preserving the 0.016 m/s floor on ordinary fields.
-fn arrival_min_speed(px: f32, py: f32, ux: f32, uy: f32, dt: f32) -> f32 {
-    let ulp_x    = coord_ulp(px)
-    let ulp_y    = coord_ulp(py)
-    let min_step = 1.1 * (ulp_x * abs(ux) + ulp_y * abs(uy))
-    return max(0.016, min_step / dt)
-}
-
-// Integrates formation position from `(px, py)` at velocity `(vx, vy)` inside `[0, width] x [0, height]`, preserving
-// exact intended velocity unless an axis actually clips against the field boundary so f32 position quantization at
-// large coordinates can never defeat braking.
-fn step_position_and_vel(px: f32, py: f32, vx: f32, vy: f32, dt: f32, width: f32, height: f32) -> struct { x: f32, y: f32, vel_x: f32, vel_y: f32 } {
-    let raw_x  = px + vx * dt
-    let raw_y  = py + vy * dt
-    let next_x = clamp(raw_x, 0.0, width)
-    let next_y = clamp(raw_y, 0.0, height)
-    let clip_x = (raw_x < 0.0) or (raw_x > width) or (px <= 0.0 and vx < 0.0) or (px >= width and vx > 0.0)
-    let clip_y = (raw_y < 0.0) or (raw_y > height) or (py <= 0.0 and vy < 0.0) or (py >= height and vy > 0.0)
+// Integrates formation position from `(px + sub_x, py + sub_y)` in f64 at velocity `(vx, vy)` inside
+// `[0, width] x [0, height]`, preserving the sub-ULP fractional remainder `(sub_x, sub_y)` across ticks so
+// arbitrarily slow valid speeds (such as `march_pace = 0.05` or partial cohesion scaling on large fields up to
+// 100000 m) make exact progress without violating speed caps or stalling on f32 position quantization. Preserves
+// exact intended velocity unless an axis actually clips against the field boundary.
+fn step_position_and_vel(px: f32, py: f32, sub_x: f32, sub_y: f32, vx: f32, vy: f32, dt: f32, width: f32, height: f32, keep_sub_when_paused: bool) -> struct { x: f32, y: f32, sub_x: f32, sub_y: f32, vel_x: f32, vel_y: f32 } {
+    if vx == 0.0 and vy == 0.0 {
+        let kept_sub_x = if keep_sub_when_paused and sub_x != 0.0 then sub_x else f32(0.0)
+        let kept_sub_y = if keep_sub_when_paused and sub_y != 0.0 then sub_y else f32(0.0)
+        return struct(x = px, y = py, sub_x = kept_sub_x, sub_y = kept_sub_y, vel_x = 0.0, vel_y = 0.0)
+    }
+    let total_x    = if vx == 0.0 then f64(px) else f64(px) + f64(sub_x) + f64(vx) * f64(dt)
+    let total_y    = if vy == 0.0 then f64(py) else f64(py) + f64(sub_y) + f64(vy) * f64(dt)
+    let raw_x      = f32(total_x)
+    let raw_y      = f32(total_y)
+    let next_x     = clamp(raw_x, 0.0, width)
+    let next_y     = clamp(raw_y, 0.0, height)
+    let clip_x     = (vx != 0.0) and ((raw_x < 0.0) or (raw_x > width) or (total_x < 0.0) or (total_x > f64(width)) or (px <= 0.0 and vx < 0.0) or (px >= width and vx > 0.0))
+    let clip_y     = (vy != 0.0) and ((raw_y < 0.0) or (raw_y > height) or (total_y < 0.0) or (total_y > f64(height)) or (py <= 0.0 and vy < 0.0) or (py >= height and vy > 0.0))
+    let rem_x      = f32(total_x - f64(next_x))
+    let rem_y      = f32(total_y - f64(next_y))
+    let next_sub_x = if clip_x or vx == 0.0 or rem_x == 0.0 then f32(0.0) else rem_x
+    let next_sub_y = if clip_y or vy == 0.0 or rem_y == 0.0 then f32(0.0) else rem_y
     return struct(
         x     = next_x,
         y     = next_y,
+        sub_x = next_sub_x,
+        sub_y = next_sub_y,
         vel_x = if clip_x then 0.0 else vx,
         vel_y = if clip_y then 0.0 else vy,
     )
@@ -627,6 +625,8 @@ fn step_formation(w: *mut world::World, index: int) {
     let alive = w.formations[index].alive
     if alive == 0 {
         let mut form = &mut w.formations[index]
+        set form.sub_x            = 0.0
+        set form.sub_y            = 0.0
         set form.vel_x            = 0.0
         set form.vel_y            = 0.0
         set form.omega            = 0.0
@@ -936,20 +936,9 @@ fn step_formation(w: *mut world::World, index: int) {
             } else {
                 march_ref
             }
-            let march_ux = if is_lateral and dist_goal > 0.0001 {
-                goal_dx / dist_goal
-            } else {
-                snap.box.dir_x
-            }
-            let march_uy = if is_lateral and dist_goal > 0.0001 {
-                goal_dy / dist_goal
-            } else {
-                snap.box.dir_y
-            }
-            let rem       = max(dist_goal - w.tuning.arrival_distance, 0.0)
-            let floor_spd = arrival_min_speed(snap.box.x, snap.box.y, march_ux, march_uy, w.dt)
-            let eased     = if ease_m > 0.0 and rem < ease_m {
-                max(march_max * sqrt(rem / ease_m), min(march_max, floor_spd))
+            let rem   = max(dist_goal - w.tuning.arrival_distance, 0.0)
+            let eased = if ease_m > 0.0 and rem < ease_m {
+                max(march_max * sqrt(rem / ease_m), min(march_max, 0.016))
             } else {
                 march_max
             }
@@ -1078,24 +1067,15 @@ fn step_formation(w: *mut world::World, index: int) {
     } else {
         struct(x = dir_x, y = dir_y)
     }
-    let move_x    = move_dir.x
-    let move_y    = move_dir.y
-    let march_rem = max(dist_goal - w.tuning.arrival_distance, 0.0)
-    let march_cap = if is_lateral then march_ref * profile.lateral_pace else march_ref
-    let speed     = if (posture == world::Posture.March) and (not arrived) and (ease_m > 0.0) and (march_rem < ease_m) and (motion.speed > 0.0) and (angle_factor >= 0.5) {
-        let rem_budget = max(combined_budget - abs(motion.omega) * radius, 0.0)
-        let floor_spd  = arrival_min_speed(snap.box.x, snap.box.y, move_x, move_y, w.dt)
-        let max_floor  = min(min(march_cap, rem_budget), dist_goal / w.dt)
-        max(motion.speed, min(floor_spd, max_floor))
-    } else {
-        motion.speed
-    }
-
-    let stepped = step_position_and_vel(snap.box.x, snap.box.y, move_x * speed, move_y * speed, w.dt, w.width, w.height)
-    let next_x  = stepped.x
-    let next_y  = stepped.y
-    let vel_x   = stepped.vel_x
-    let vel_y   = stepped.vel_y
+    let move_x   = move_dir.x
+    let move_y   = move_dir.y
+    let speed    = motion.speed
+    let keep_sub = (posture == world::Posture.March) and (not arrived)
+    let stepped  = step_position_and_vel(snap.box.x, snap.box.y, w.formations[index].sub_x, w.formations[index].sub_y, move_x * speed, move_y * speed, w.dt, w.width, w.height, keep_sub_when_paused = keep_sub)
+    let next_x   = stepped.x
+    let next_y   = stepped.y
+    let vel_x    = stepped.vel_x
+    let vel_y    = stepped.vel_y
 
     // 6. Commit formation state and derived Formation -> Soldier directive (including wrap & withdrawal).
     let wrap_leash = if (profile.wrap_min_contacts <= 0) or (posture == world::Posture.March) {
@@ -1118,6 +1098,8 @@ fn step_formation(w: *mut world::World, index: int) {
     let mut form = &mut w.formations[index]
     set form.x                = next_x
     set form.y                = next_y
+    set form.sub_x            = stepped.sub_x
+    set form.sub_y            = stepped.sub_y
     set form.heading          = heading
     set form.dir_x            = dir_x
     set form.dir_y            = dir_y
@@ -1195,12 +1177,16 @@ fn step_brawl(w: *mut world::World, index: int, profile: *content::DrillProfile)
             let new_spd    = min(max(old_spd - brake_dv, 0.0), pace)
             let dir_vx     = old_vx / old_spd
             let dir_vy     = old_vy / old_spd
-            let stepped    = step_position_and_vel(snap.box.x, snap.box.y, dir_vx * new_spd, dir_vy * new_spd, w.dt, w.width, w.height)
+            let stepped    = step_position_and_vel(snap.box.x, snap.box.y, form.sub_x, form.sub_y, dir_vx * new_spd, dir_vy * new_spd, w.dt, w.width, w.height, keep_sub_when_paused = false)
             set form.x     = stepped.x
             set form.y     = stepped.y
+            set form.sub_x = stepped.sub_x
+            set form.sub_y = stepped.sub_y
             set form.vel_x = stepped.vel_x
             set form.vel_y = stepped.vel_y
         } else {
+            set form.sub_x = 0.0
+            set form.sub_y = 0.0
             set form.vel_x = 0.0
             set form.vel_y = 0.0
         }
@@ -1219,16 +1205,17 @@ fn step_brawl(w: *mut world::World, index: int, profile: *content::DrillProfile)
     let rem          = max(dist - halt, 0.0)
     let marching     = rem > 0.0
     if marching {
-        let floor_spd = arrival_min_speed(snap.box.x, snap.box.y, form.dir_x, form.dir_y, w.dt)
-        let eased     = if ease_m > 0.0 and rem < ease_m {
-            max(pace * sqrt(rem / ease_m), min(pace, floor_spd))
+        let eased = if ease_m > 0.0 and rem < ease_m {
+            max(pace * sqrt(rem / ease_m), min(pace, 0.016))
         } else {
             pace
         }
         let eff_pace   = min(eased, dist / w.dt)
-        let stepped    = step_position_and_vel(snap.box.x, snap.box.y, form.dir_x * eff_pace, form.dir_y * eff_pace, w.dt, w.width, w.height)
+        let stepped    = step_position_and_vel(snap.box.x, snap.box.y, form.sub_x, form.sub_y, form.dir_x * eff_pace, form.dir_y * eff_pace, w.dt, w.width, w.height, keep_sub_when_paused = ordered)
         set form.x     = stepped.x
         set form.y     = stepped.y
+        set form.sub_x = stepped.sub_x
+        set form.sub_y = stepped.sub_y
         set form.vel_x = stepped.vel_x
         set form.vel_y = stepped.vel_y
     } else if ordered and ease_m > 0.0 and old_spd > 0.0001 {
@@ -1236,12 +1223,16 @@ fn step_brawl(w: *mut world::World, index: int, profile: *content::DrillProfile)
         let dir_vy     = old_vy / old_spd
         let avail_m    = arrived_coast_room(snap.box.x, snap.box.y, goal_x, goal_y, dir_vx, dir_vy, w.tuning.arrival_distance)
         let new_spd    = min(arrived_brake_speed(old_spd, pace, ease_m, avail_m, w.dt), pace)
-        let stepped    = step_position_and_vel(snap.box.x, snap.box.y, dir_vx * new_spd, dir_vy * new_spd, w.dt, w.width, w.height)
+        let stepped    = step_position_and_vel(snap.box.x, snap.box.y, form.sub_x, form.sub_y, dir_vx * new_spd, dir_vy * new_spd, w.dt, w.width, w.height, keep_sub_when_paused = false)
         set form.x     = stepped.x
         set form.y     = stepped.y
+        set form.sub_x = stepped.sub_x
+        set form.sub_y = stepped.sub_y
         set form.vel_x = stepped.vel_x
         set form.vel_y = stepped.vel_y
     } else {
+        set form.sub_x = 0.0
+        set form.sub_y = 0.0
         set form.vel_x = 0.0
         set form.vel_y = 0.0
     }
@@ -1539,10 +1530,12 @@ fn contract_formation_duel_preserving(w: *mut world::World, index: int, profile:
             struct(sum = sum_acr, count = ai_live)
         }
         if rec.count > 0 {
-            let mean_across           = rec.sum / f32(rec.count)
-            let shift                 = clamp(mean_across, -profile.recenter_max_m, profile.recenter_max_m)
-            set w.formations[index].x = clamp(old_x - dir_y * shift, 0.0, w.width)
-            set w.formations[index].y = clamp(old_y + dir_x * shift, 0.0, w.height)
+            let mean_across               = rec.sum / f32(rec.count)
+            let shift                     = clamp(mean_across, -profile.recenter_max_m, profile.recenter_max_m)
+            set w.formations[index].x     = clamp(old_x - dir_y * shift, 0.0, w.width)
+            set w.formations[index].y     = clamp(old_y + dir_x * shift, 0.0, w.height)
+            set w.formations[index].sub_x = 0.0
+            set w.formations[index].sub_y = 0.0
         }
     }
 
