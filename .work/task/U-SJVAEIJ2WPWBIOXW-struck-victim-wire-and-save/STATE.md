@@ -1,5 +1,5 @@
 ---
-phase: execute
+phase: finalize
 parent: U-I77TLATDSNI2YGEQ
 owner:
   - BR; agy lead
@@ -33,15 +33,19 @@ Out: Changing `client/served.pmr`'s incoming-hit flash cache/lifecycle (owned by
 
 
 ## Next
-Launch coder worker in worktree `struck-victim-wire-and-save` (Slot 1) to land the clean wire/save/dedup/MTU foundation, run all 4 gates, and send to independent `astra` review.
+Finalize and close `U-SJVAEIJ2WPWBIOXW` after clean merge (`4decacb`) and all 5 post-merge gates passing.
 
 ## Evidence
-<!-- Proof against success_criteria: test runs, commits, measurements. -->
+- Commit `8a1d35d` merged `--no-ff` into `main` (`4decacb`, 23 files, +756/-71): added authoritative `fight::Struck.victim` across wire v24 (`handshake::VERSION = 24`) and host save v26 (`header::VERSION = 26`, validated in `[0, w.count - 1]` under both `SameContent` and `EditedContent`), authoritative `header_code::AvatarState.owned_since` (`u32`, `<= tick`) across `room.pmr`/`snapshot.pmr`, bounds-checked `(attacker, victim, land)` dedup in `fighter::hear`, shared leaf `core/net/fight_code.pmr` (`943` B framed worst-case) enforced in `Wire.read` and `content::fit`, and minimal `client/served.pmr` compatibility (+2/-2).
+- Independent `astra` (`openai-codex/gpt-6.3-astra`) Round 1 review: `APPROVE` (0 High, 0 Medium, 1 non-blocking Low test-hardening nit in `core/net/fighter_test.pmr:260-262` folded into sibling `U-YFMMWZAGVEEPDFCB`).
+- Post-merge verification on `main` (`4decacb`), all 5 gates green:
+  - `mise run check`: `ok (1 root)`, `core` `329 passed`, `client` `227 passed`, `dev` `3 passed`, `bench/trials` `2 passed`, `bench/runner` `3 passed`, `bench/save-resume` `4 passed`, 0 failed (88.94s).
+  - `mise run check:traps`: `329 passed, 0 failed`.
+  - `mise run net:hash`: `1 thread(s) and 4 agree` over 3600 ticks, 5040 agents (16.08s).
+  - `mise run save:resume`: all 4 runs matched `300 of 300 ticks` and byte-identical final saves (`5075536`, `5075536`, `1127946`, `3288500` bytes; 26.26s).
+  - `mise run smoke`: `smoke-resume: the saved battle went on, and its player got their seat back by their key`, 14 blows at avatar, 61 fight datagrams (225.74s).
 
 ## Harvest
-<!-- Candidates found along the way. Finalize promotes or drops every unchecked item:
-     - [ ] decision: …   → record decision
-     - [ ] learning: …   → record learning
-     - [ ] backlog: …    → record backlog
-     - [ ] process: …    → retrospective (change the process, or drop it)
--->
+- [x] learning: `L-NUZEWPWU4VYC2KFS` — Wire worst-case sizing constants belong in a handshake-only leaf module (`fight_code.pmr`) to break `content` ↔ `fight` import cycles.
+- [x] learning: `L-I6L7KUHTO5SBYI4E` — Bounds-check untrusted `fight::Down` agent IDs before mutating `fighter.heard` dedup ring.
+- [x] backlog: Low `astra` test nit (`core/net/fighter_test.pmr:260-262`: keep fate identical when varying victim + assert same-key/different-fate retransmission) folded into sibling child `U-YFMMWZAGVEEPDFCB`.

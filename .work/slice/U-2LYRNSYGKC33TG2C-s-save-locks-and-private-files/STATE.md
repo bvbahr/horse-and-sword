@@ -11,23 +11,22 @@ success_criteria:
   - A write that failed leaves no `.partial`, and says why it failed
 ---
 
-# task/save-locks-and-private-files
+# slice/s-save-locks-and-private-files
 
 ## Purpose
 Close the four remaining durability, locking, privacy, and error-reporting gaps in host battle saves and client key/options files (`B-CHUE55TFR25E3Y2Z`) so two hosts cannot clobber one `--save`, player keys survive power cuts, host saves stay private (`0600`) because they hold every seat's secret player key, and every failed write cleans up its partial file and says why it failed.
 
 ## Scope
-In:
-1. Acquire an exclusive non-blocking sidecar lock (`${path}.lock`, `os::Mode.Private`) inside `core/save/writer.pmr` (sharing the cross-platform `flock`/`LockFileEx` helper with `client/player_key.pmr`) so two hosts given the same `--save` cannot run concurrently on one save while `--resume <p> --save <p>` still works.
-2. Upgrade `client/player_key.pmr#save` from `os::write_file` to `disk::write_lasting` (`Place.apart`, `os::Mode.Private`), add macOS `F_FULLFSYNC` (with `fsync` fallback) in `core/save/disk_unix.pmr`, and verify bare relative paths (`path::dir` -> `"."`).
-3. Make `core/save/disk.pmr#write_lasting` create partials with `mode: os::Mode = os::Mode.Private` (`0600`) so host saves (`writer.pmr`, `host.pmr`), player keys (`player_key.pmr`), and options (`choices.pmr`) are private to their user, including when replacing an existing `0644` file.
-4. Make `core/save/disk.pmr#write_lasting` report the failing stage, path, and concrete OS reason (`errno`/`GetLastError`, allocation-free on the writer thread), preserving exact error codes across cleanup and guaranteeing no `.partial` file is left behind after any post-create failure without touching pre-existing files/symlinks on `create_new` failure.
+In: Split cleanly across its two independent subsystems after Round 1 + Fix Round 1 (`98e4faf`) under `Reviews end`:
+1. `U-BMVMB2F4BB3NSRN5` (`task/lasting-write-durability-and-acls`): durable, private lasting writes in `core/save/disk*` (Unix single `dir_fd` + syntactic uncleaned parent for `link/..` + macOS `F_FULLFSYNC` fallback; Windows protected owner-only DACL with explicit `SetSecurityDescriptorOwner` prepared outside the writer thread; fixed-width bounded attempt naming from attempt 0; zero-alloc `WriteError` capturing exact OS error + C `discard` `cleanup_code` with Windows `FILE_ATTRIBUTE_READONLY` clearing and recovery without `EEXIST` wedging; `client/player_key.pmr#save` upgraded to `disk::write_lasting`).
+2. `U-BOLUNB4JVXKLC65S` (`task/save-and-key-sidecar-locks`, runs after `U-BMVMB2F4BB3NSRN5` merges): cross-platform exclusive sidecar locks in `core/save/lock*`, `core/save/writer.pmr` (`SaveInUse` contention guard with `--resume <p> --save <p>` support), `client/player_key.pmr`, and hardened exclusive/shared locks in `client/choices.pmr`/`client/c/choices.c`, rejecting symlinks, FIFOs (`O_NONBLOCK` + `fstat`), non-regular files, foreign-owned files, and multiply hard-linked sidecars (`st_nlink != 1` / `nNumberOfLinks != 1`) before tightening permissive `0644` sidecars in place without replacing the locked inode.
 Out: Save format (`header::VERSION`) or wire protocol (`handshake::VERSION`) version bumps, encryption at rest, or running Windows/macOS binaries on Linux.
 
 ## Context & constraints
 - Must honor `D-IKDENXIJMUHXGM4Z`, `D-KLPWWUPW4RO6SENQ`, `D-Y2CTB5SOQUWWXMAL` (cornerstone), `L-3VYBH3HVTY6L5URN`, `L-YIIHWFQG5A7WSGL2`, and `L-GDSGKC43TNDNTCXZ`.
 - `core/save/writer.pmr`'s worker thread has no allocator (`L-YIIHWFQG5A7WSGL2`): `disk::write_lasting` must remain strictly allocation-free on both success and failure paths.
-- `task/options-and-save-durability` (`6f9e485`) already added `disk::Place.apart`, `os::File.create_new`, and `disk::discard` on failure; this task builds directly on top of it.
+- Preserved reference branch `save-locks-and-private-files` (`98e4faf`) holds the stopped combined attempt; remove its worktree/branch once both split children land.
+- Native Windows ACL test assertions (`disk::verify_private_acl`) cross-compile and link against `advapi32` on Linux; native runtime execution on Windows will be tracked in the backlog at slice finalize.
 
 ### Origin
 Promoted from backlog: B-CHUE55TFR25E3Y2Z The files a host and a client keep: two hosts on one save, keys readable by others, writes that failed
@@ -48,7 +47,7 @@ The files a host and a client keep have small faults, each harmless until the da
 
 
 ## Next
-Launch coder worker in worktree `save-locks-and-private-files` (Slot 2) to implement and verify all four criteria with regression tests.
+<!-- Unheld parent with open children: U-BMVMB2F4BB3NSRN5 then U-BOLUNB4JVXKLC65S. -->
 
 ## Evidence
 <!-- Proof against success_criteria: test runs, commits, measurements. -->

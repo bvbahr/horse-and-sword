@@ -22,16 +22,17 @@ In:
   2. **Post-clock activation (inside `take()`, strictly AFTER `served.seen = view.now_s(...) * tick_hz`):** recheck recency against `NEWS_S * tick_hz` for any unactivated entry matching `served.avatar.agent`, drop stale entries (`seen - land > NEWS_S * tick_hz`), and activate surviving entries with `from = max(land, seen)` so stalled view jumps past `showing_s` (while `<= NEWS_S`) never expire a flash on its first frame.
 - Update `core/net/content.pmr` comment/prose only where accurate.
 - Add end-to-end `Served.take()` regression tests in `client/served_test.pmr` covering Order (a)/(b) across `showing_s < delay <= NEWS_S` through `take()`, dropped-spectate same-soldier re-embody with exact `land == owned_since` boundary, 3-packet B-hit → A-spectate → B-re-embody ordering, equal-tick `Hit` vs `Blocked`, eviction bounds, and intact telemetry/stops/blow-log/skill-bout accounting.
-Out: Wire protocol or save format changes (completed first by `U-SJVAEIJ2WPWBIOXW`).
+- Fold in `astra`'s non-blocking Low test hardening from Child 1 (`core/net/fighter_test.pmr:260-262`): keep `fate` identical when varying `victim` and add a same-key/different-fate retransmission assertion so `(attacker, victim, land)` dedup cannot pass on `(attacker, fate, land)`.
+Out: Wire protocol or save format changes (already landed on `main` in `U-SJVAEIJ2WPWBIOXW`, `4decacb`).
 
 ## Context & constraints
-- Second child of `slice/s-struck-victim-identity` (`U-I77TLATDSNI2YGEQ`); waits for `U-SJVAEIJ2WPWBIOXW` (`task/struck-victim-wire-and-save`) to merge onto `main` first.
+- Second child of `slice/s-struck-victim-identity` (`U-I77TLATDSNI2YGEQ`); Child 1 (`U-SJVAEIJ2WPWBIOXW`) is merged on `main` (`4decacb`, Wire v24, Save v26).
 - Directly addresses the two `client/served.pmr` architectural invariants surfaced in `U-I77TLATDSNI2YGEQ`'s Verification Pass 1 (`receive()` running before `take()` advances `served.seen`, and departing-body future-tick flashes during reordered spectate snapshots).
 - Avoid touching `client/served.pmr` lines near `1426` (`steps-back-at-a-halt`).
 
 
 ## Next
-Wait for `U-SJVAEIJ2WPWBIOXW` (`task/struck-victim-wire-and-save`) to land on `main`, then branch and launch coder for the two-phase `client/served.pmr` flash lifecycle.
+Launch coder worker in worktree `struck-flash-lifecycle` (Slot 1) for the two-phase post-`view.now_s()` `client/served.pmr` flash lifecycle and end-to-end `Served.take()` regression tests.
 
 ## Evidence
 <!-- Proof against success_criteria: test runs, commits, measurements. -->
