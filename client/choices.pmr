@@ -9,9 +9,14 @@ import "../core/save/disk"
 import "./state_folder"
 
 #c_source("c/choices.c")
+#library("advapi32", only = windows)
 
-#link("pmr_choices_lock")   extern fn c_lock  (fd: int, exclusive: int) -> int
-#link("pmr_choices_unlock") extern fn c_unlock(fd: int)                 -> int
+#link("pmr_choices_open_exclusive")       extern fn c_open_exclusive      (path: *u8, length: int, handle: *mut int, err: *mut int) -> int
+#link("pmr_choices_open_shared") extern fn c_open_shared                  (path: *u8, length: int, handle: *mut int, err: *mut int) -> int
+#link("pmr_choices_open_shared_prepared") extern fn c_open_shared_prepared(path: *u8, length: int, handle: *mut int, can_tighten: *mut int, err: *mut int) -> int
+#link("pmr_choices_finish_shared_lock")   extern fn c_finish_shared_lock  (handle: int, can_tighten: int, err: *mut int)            -> int
+#link("pmr_choices_unlock_close")         extern fn c_unlock_close(handle: int)
+#link("pmr_choices_errno_emlink")         extern fn c_errno_emlink() -> int
 
 let DOCUMENT = "options"
 
@@ -113,7 +118,7 @@ pub #impl(core::fmt) fn format(err: BadChoices, w: *mut string::Writer) {
 
 pub error ChoicesError = BadChoices | state_folder::NoStateFolder
 
-error WriteError = BadChoices | os::FsError | disk::WriteError
+error WriteError = BadChoices | os::FsError | disk::WriteError | LockFailed
 
 // The choices kept between runs, and the file they are kept in.
 pub struct Kept {
@@ -141,64 +146,110 @@ fn Kept.at(allocator: *mut mem::Allocator, folder: Str) -> Kept | BadChoices {
 // A lock on `${path}.lock` held across a read (shared) or a read-modify-write (exclusive) of the options file, so
 // concurrent clients neither overwrite each other's changes nor rename over a file another client holds open.
 own struct Lock {
-    file: own os::File,
+    handle: int,
 }
 
 error LockUnavailable {}
-error SharedLockError = os::FsError | LockUnavailable
+error LockFailed      { step: Str, path: Str, code: int }
 
-fn Lock.on(file: own os::File, lock_path: Str, exclusive: bool) -> own Lock | os::FsError {
-    if (#unsafe c_lock(os::handle(&file), if exclusive then 1 else 0)) != 0 {
-        let _ = os::close(own file)
-        return os::OpFailed(op = "lock", path = lock_path)
+#impl(core::fmt) fn format(err: LockFailed, w: *mut string::Writer) {
+    mut w.put_str(err.step)
+    mut w.put_str(" ")
+    mut w.put_str(err.path)
+    mut w.put_str(": ")
+    disk::format_os_error(err.code, mut w)
+}
+
+error SharedLockError = LockFailed | LockUnavailable
+
+let LOCKED           = 0
+let LOCK_UNAVAILABLE = 1
+let OPEN_FAILED      = -1
+let LOCK_FAILED      = -2
+
+fn lock_step(status: int) -> Str {
+    if status == OPEN_FAILED {
+        return "open"
     }
-    return Lock(file = own file)
+    if status == LOCK_FAILED {
+        return "lock"
+    }
+    return "protect"
 }
 
-fn Lock.take_exclusive(allocator: *mut mem::Allocator, path: Str) -> own Lock | os::FsError {
+fn Lock.take_exclusive(allocator: *mut mem::Allocator, path: Str) -> own Lock | LockFailed {
     let lock_path = fmt(mut allocator, "${path}.lock")
-    let own file = os::File.open_append(lock_path, mode = os::Mode.Private) orelse return
-    return Lock.on(own file, lock_path, exclusive = true)
+    let mut handle = -1
+    let mut code   = 0
+    let status = #unsafe c_open_exclusive(lock_path.ptr(), lock_path.len(), &mut handle, &mut code)
+    if status != LOCKED {
+        return LockFailed(step = lock_step(status), path = lock_path, code = code)
+    }
+    return Lock(handle = handle)
 }
 
-// Opens `${path}.lock` read-only for a shared lock so it works in read-only folders and uses GENERIC_READ on Windows,
-// creating the sidecar first when migrating from a legacy options.json that predates it. Gives `LockUnavailable` only
-// when no lock file exists and the folder cannot create one, so startup can still read options.json without failing or
+// Opens `${path}.lock` for a blocking shared lock so concurrent readers serialize with writers while still working in
+// read-only folders, tightening permissive existing sidecars in place when writable and creating a private sidecar
+// when migrating from a legacy options.json that predates it. Gives `LockUnavailable` only when no sidecar exists and
+// creation is denied by read-only or access permissions, so startup can still read options.json without failing or
 // falling back to defaults.
 fn Lock.take_shared(allocator: *mut mem::Allocator, path: Str) -> own Lock | SharedLockError {
     let lock_path = fmt(mut allocator, "${path}.lock")
-    let own file = open_shared_file(lock_path)             orelse return
-    return Lock.on(own file, lock_path, exclusive = false) orelse return
+    let mut handle = -1
+    let mut code   = 0
+    let status = #unsafe c_open_shared(lock_path.ptr(), lock_path.len(), &mut handle, &mut code)
+    if status == LOCK_UNAVAILABLE {
+        return LockUnavailable()
+    }
+    if status != LOCKED {
+        return LockFailed(step = lock_step(status), path = lock_path, code = code)
+    }
+    return Lock(handle = handle)
 }
 
-fn open_shared_file(lock_path: Str) -> own os::File | SharedLockError {
-    let own file = os::File.open(lock_path) orelse _ {
-        return create_or_reopen_shared(lock_path)
-    }
-    return own file
+// Package-private split of `Lock.take_shared` for deterministic post-lock race tests: opens and pre-lock-validates
+// `${path}.lock` without acquiring the shared lock yet.
+own struct PreparedSharedLock {
+    handle:      int,
+    can_tighten: int,
+    lock_path:   Str,
 }
 
-// Handles both a missing sidecar and a concurrent first-time creator: `std/os`'s `File.open` checks path presence
-// after the open fails, so a racing creator can surface as `OpFailed` rather than `NotFound`.
-fn create_or_reopen_shared(lock_path: Str) -> own os::File | SharedLockError {
-    let own created = os::File.create_new(lock_path, mode = os::Mode.Private) orelse err {
-        if err as os::Exists {
-            return os::File.open(lock_path) orelse return
-        }
-        return os::File.open(lock_path) orelse open_err {
-            if os::exists(lock_path) or os::is_symlink(lock_path) {
-                return open_err
-            }
-            return LockUnavailable()
-        }
+fn PreparedSharedLock.open(allocator: *mut mem::Allocator, path: Str) -> own PreparedSharedLock | SharedLockError {
+    let lock_path = fmt(mut allocator, "${path}.lock")
+    let mut handle      = -1
+    let mut can_tighten = 0
+    let mut code        = 0
+    let status = #unsafe c_open_shared_prepared(lock_path.ptr(), lock_path.len(), &mut handle, &mut can_tighten, &mut code)
+    if status == LOCK_UNAVAILABLE {
+        return LockUnavailable()
     }
-    let _ = os::close(own created)
-    return os::File.open(lock_path) orelse return
+    if status != LOCKED {
+        return LockFailed(step = lock_step(status), path = lock_path, code = code)
+    }
+    return PreparedSharedLock(handle = handle, can_tighten = can_tighten, lock_path = lock_path)
+}
+
+fn finish_shared(prepared: own PreparedSharedLock) -> own Lock | LockFailed {
+    let handle      = prepared.handle
+    let can_tighten = prepared.can_tighten
+    let lock_path   = prepared.lock_path
+    #unsafe forget(own prepared)
+    let mut code = 0
+    let status = #unsafe c_finish_shared_lock(handle, can_tighten, &mut code)
+    if status != LOCKED {
+        return LockFailed(step = lock_step(status), path = lock_path, code = code)
+    }
+    return Lock(handle = handle)
+}
+
+fn errno_emlink() -> int {
+    return #unsafe c_errno_emlink()
 }
 
 fn release(lock: own Lock) {
-    let _ = #unsafe c_unlock(os::handle(&lock.file))
-    let _ = os::close(own lock.file)
+    #unsafe c_unlock_close(lock.handle)
+    #unsafe forget(own lock)
 }
 
 // What the file at `path` in `folder` holds now, under a shared lock when the file or its lock exists.
@@ -336,6 +387,6 @@ fn write_locked(kept: *mut Kept, allocator: *mut mem::Allocator) -> Nothing | Wr
         }
     })
     let mut place = disk::Place.apart(mut allocator, kept.path)
-    disk::write_lasting(&mut place, text.finish().as_bytes()) orelse return
+    disk::write_lasting(&mut place, text.finish().as_bytes(), mode = os::Mode.Private) orelse return
     set kept.unwritten = NO_CHANGES
 }
