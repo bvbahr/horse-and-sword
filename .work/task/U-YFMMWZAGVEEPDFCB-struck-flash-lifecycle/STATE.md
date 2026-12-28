@@ -1,5 +1,5 @@
 ---
-phase: execute
+phase: finalize
 parent: U-I77TLATDSNI2YGEQ
 owner:
   - BR; agy lead
@@ -32,15 +32,16 @@ Out: Wire protocol or save format changes (already landed on `main` in `U-SJVAEI
 
 
 ## Next
-Launch coder worker in worktree `struck-flash-lifecycle` (Slot 1) for the two-phase post-`view.now_s()` `client/served.pmr` flash lifecycle and end-to-end `Served.take()` regression tests.
 
 ## Evidence
-<!-- Proof against success_criteria: test runs, commits, measurements. -->
+- **Commits (merged `--no-ff` onto `main` at `3b9eb9f`)**: `4510ef6` (two-phase `PendingStruck` lifecycle in `client/served.pmr`, `results::SHOWING_MOST_S`, `core/net/content.pmr` doc comment, `core/net/fighter_test.pmr` dedup hardening, E2E `Served.take()` tests) and Fix Round 1 `da7448b` (preserve already-shown `from <= served.seen` display clocks across delayed `owned_since` re-embodiment + loopback UDP coverage for delayed re-embody, bounded-eviction floods, and non-lead multi-datagram `first_word`).
+- **Independent review (`astra`, `openai-codex/gpt-6.3-astra`)**: Verification Pass 1 (`pane %40`) returned **`APPROVE` (0 High, 0 Medium, 0 Low)** after confirming all 3 Round 1 findings resolved cleanly with no regressions.
+- **Post-merge 5-gate verification on `main` (`3b9eb9f`)**:
+  - `mise run check` (`68.70s`): `check:records ok (1 root)`, `pomar check`, `pomar fmt --check`, `check-line-starts.sh`, `reuse lint`, **582 passed, 0 failed** (`337` core, `233` client, `3 + 2 + 3 + 4`).
+  - `mise run check:traps`: **337 passed, 0 failed**.
+  - `mise run net:hash` (`20.61s`): `battle hash: 1 thread(s) and 4 agree` (`tick 3600`: hash `0x9794cfeb499a165c`, ai `0x9b34fba64ea0ecc`).
+  - `mise run save:resume` (`26.81s`): all 4 runs matched uninterrupted digests for `300 of 300 ticks` (`5075536`, `5075536`, `1127946`, `3288500` bytes).
+  - `mise run smoke` (`221.30s`): `smoke-resume: the saved battle went on, and its player got their seat back by their key`.
 
 ## Harvest
-<!-- Candidates found along the way. Finalize promotes or drops every unchecked item:
-     - [ ] decision: …   → record decision
-     - [ ] learning: …   → record learning
-     - [ ] backlog: …    → record backlog
-     - [ ] process: …    → retrospective (change the process, or drop it)
--->
+- [x] learning: `L-WVA6SLHCGAFXVGKN` — two-phase post-`view.now_s()` incoming-hit flash activation, `word_tick > 0` multi-datagram gating, separate recency vs moddable display retention, and preserving already-shown display clocks across delayed `owned_since` re-embodiment.

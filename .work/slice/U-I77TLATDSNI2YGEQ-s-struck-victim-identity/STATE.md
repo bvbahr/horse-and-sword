@@ -1,5 +1,5 @@
 ---
-phase: execute
+phase: finalize
 parent: U-YYHEYD4N4Z4PVPFX
 owner:
   - BR; agy lead
@@ -42,15 +42,10 @@ Harvested from `U-TZK66A6Z54FORP6Q` (`task/newest-blow-verdict`, `astra` Round 1
 
 
 ## Next
-<!-- Unheld parent with open children: U-SJVAEIJ2WPWBIOXW then U-YFMMWZAGVEEPDFCB. -->
 
 ## Evidence
-<!-- Proof against success_criteria: test runs, commits, measurements. -->
+- **Child 1 `U-SJVAEIJ2WPWBIOXW` (`task/struck-victim-wire-and-save`)**: merged `--no-ff` at `4decacb`, closed at `b152e6a` (`astra` Round 1 `APPROVE`, all 5 post-merge gates green) — Wire v24 `fight::Struck.victim`, `header_code::AvatarState.owned_since`, Save v26 `fight::put`/`get` validation, shared `core/net/fight_code.pmr` 943 B MTU enforcement, and `(attacker, victim, land)` dedup in `fighter::hear`.
+- **Child 2 `U-YFMMWZAGVEEPDFCB` (`task/struck-flash-lifecycle`)**: merged `--no-ff` at `3b9eb9f` (`astra` Verification Pass 1 `APPROVE` 0/0/0, all 5 post-merge gates green: `check` 582/0, `check:traps` 337/0, `net:hash` 1t=4t `0x9794cfeb499a165c`, `save:resume` 4/4 `300/300`, `smoke` pass) — two-phase post-`view.now_s()` flash lifecycle in `client/served.pmr`, `owned_since` fencing across body switches & dropped-spectate re-embodiment, preserved already-shown clocks, and E2E loopback UDP `Served.take()` tests.
 
 ## Harvest
-<!-- Candidates found along the way. Finalize promotes or drops every unchecked item:
-     - [ ] decision: …   → record decision
-     - [ ] learning: …   → record learning
-     - [ ] backlog: …    → record backlog
-     - [ ] process: …    → retrospective (change the process, or drop it)
--->
+- [x] learning: `L-NUZEWPWU4VYC2KFS`, `L-I6L7KUHTO5SBYI4E` (Child 1), and `L-WVA6SLHCGAFXVGKN` (Child 2).
