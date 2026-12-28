@@ -192,7 +192,9 @@ static int format_partial_wide(const uint8_t *prefix, int64_t prefix_len, int64_
 }
 
 // Exclusively creates a new partial file for `attempt` without following symlinks, applying the owner-only protected
-// security descriptor whenever `(perm & 0077) == 0` (failing closed if initialization failed). Returns 1 on success.
+// security descriptor whenever `(perm & 0077) == 0` (failing closed if initialization failed). Requests
+// FILE_READ_ATTRIBUTES alongside GENERIC_WRITE so GetVolumeInformationByHandleW can verify persistent ACL support.
+// Returns 1 on success.
 int64_t pmr_disk_create_new_attempt(const uint8_t *prefix, int64_t prefix_len, int64_t attempt, int64_t perm, int64_t *handle_out, int64_t *err_out) {
 	wchar_t wide[PATH_MOST];
 	if (!format_partial_wide(prefix, prefix_len, attempt, wide, err_out)) return 0;
@@ -203,12 +205,27 @@ int64_t pmr_disk_create_new_attempt(const uint8_t *prefix, int64_t prefix_len, i
 		sa_ptr = &sa;
 	}
 	DWORD attrs = ((perm & 0200) ? FILE_ATTRIBUTE_NORMAL : FILE_ATTRIBUTE_READONLY) | FILE_FLAG_OPEN_REPARSE_POINT;
-	HANDLE h = CreateFileW(wide, GENERIC_WRITE, 0, sa_ptr, CREATE_NEW, attrs, NULL);
+	HANDLE h = CreateFileW(wide, GENERIC_WRITE | FILE_READ_ATTRIBUTES, 0, sa_ptr, CREATE_NEW, attrs, NULL);
 	if (h == INVALID_HANDLE_VALUE) {
 		*err_out = (int64_t)GetLastError();
 		return 0;
 	}
 	*handle_out = (int64_t)(intptr_t)h;
+	return 1;
+}
+
+// Verifies that the volume hosting `handle` enforces persistent ACLs (rejecting FAT/exFAT for private writes
+// before any sensitive bytes are written). Returns 1 when FILE_PERSISTENT_ACLS is set, else 0 with `*err_out`.
+int64_t pmr_disk_has_persistent_acls(int64_t handle, int64_t *err_out) {
+	DWORD fs_flags = 0;
+	if (!GetVolumeInformationByHandleW((HANDLE)(intptr_t)handle, NULL, 0, NULL, NULL, &fs_flags, NULL, 0)) {
+		*err_out = (int64_t)GetLastError();
+		return 0;
+	}
+	if ((fs_flags & FILE_PERSISTENT_ACLS) == 0) {
+		*err_out = (int64_t)ERROR_NOT_SUPPORTED;
+		return 0;
+	}
 	return 1;
 }
 
@@ -269,6 +286,7 @@ int64_t pmr_disk_rename_attempt(const uint8_t *prefix, int64_t prefix_len, int64
 // Deletes attempt `attempt`'s partial file. Treats ERROR_FILE_NOT_FOUND as success (setting `*err_out = 0`).
 // If DeleteFileW fails with ERROR_ACCESS_DENIED on a regular non-reparse file carrying FILE_ATTRIBUTE_READONLY
 // (such as a failed Mode.ReadOnly write), clears FILE_ATTRIBUTE_READONLY and retries DeleteFileW once.
+// Captures each failing Win32 call's GetLastError() immediately and normalizes ERROR_FILE_NOT_FOUND to success.
 int64_t pmr_disk_delete_attempt(const uint8_t *prefix, int64_t prefix_len, int64_t attempt, int64_t *err_out) {
 	wchar_t wide[PATH_MOST];
 	if (!format_partial_wide(prefix, prefix_len, attempt, wide, err_out)) return 0;
@@ -283,21 +301,36 @@ int64_t pmr_disk_delete_attempt(const uint8_t *prefix, int64_t prefix_len, int64
 	}
 	if (code == ERROR_ACCESS_DENIED) {
 		DWORD attrs = GetFileAttributesW(wide);
-		if (attrs != INVALID_FILE_ATTRIBUTES &&
-			(attrs & FILE_ATTRIBUTE_READONLY) != 0 &&
+		if (attrs == INVALID_FILE_ATTRIBUTES) {
+			code = GetLastError();
+			if (code == ERROR_FILE_NOT_FOUND) {
+				*err_out = 0;
+				return 1;
+			}
+			*err_out = (int64_t)code;
+			return 0;
+		}
+		if ((attrs & FILE_ATTRIBUTE_READONLY) != 0 &&
 			(attrs & (FILE_ATTRIBUTE_DIRECTORY | FILE_ATTRIBUTE_REPARSE_POINT)) == 0) {
 			DWORD cleared = attrs & ~(DWORD)FILE_ATTRIBUTE_READONLY;
 			if (cleared == 0) cleared = FILE_ATTRIBUTE_NORMAL;
-			if (SetFileAttributesW(wide, cleared)) {
-				if (DeleteFileW(wide)) {
-					*err_out = 0;
-					return 1;
-				}
+			if (!SetFileAttributesW(wide, cleared)) {
 				code = GetLastError();
 				if (code == ERROR_FILE_NOT_FOUND) {
 					*err_out = 0;
 					return 1;
 				}
+				*err_out = (int64_t)code;
+				return 0;
+			}
+			if (DeleteFileW(wide)) {
+				*err_out = 0;
+				return 1;
+			}
+			code = GetLastError();
+			if (code == ERROR_FILE_NOT_FOUND) {
+				*err_out = 0;
+				return 1;
 			}
 		}
 	}

@@ -99,6 +99,17 @@ int64_t pmr_disk_create_new_at(int64_t dir_fd, const uint8_t *name_prefix, int64
 	return 1;
 }
 
+// Enforces exact mode `perm` on an opened descriptor so a restrictive process umask cannot strip owner permissions
+// from private saves or player keys. Returns 1 on success.
+int64_t pmr_disk_fchmod(int64_t fd, int64_t perm, int64_t *err_out) {
+	while (fchmod((int)fd, (mode_t)(perm & 07777)) != 0) {
+		if (errno == EINTR) continue;
+		*err_out = (int64_t)errno;
+		return 0;
+	}
+	return 1;
+}
+
 // Writes all `length` bytes of `data` to `fd`. Returns 1 on success.
 int64_t pmr_disk_write_all(int64_t fd, const uint8_t *data, int64_t length, int64_t *err_out) {
 	int64_t done = 0;
@@ -192,6 +203,35 @@ int64_t pmr_disk_unlink_at(int64_t dir_fd, const uint8_t *name_prefix, int64_t n
 
 int64_t pmr_disk_invalid_path_error(void) {
 	return (int64_t)EINVAL;
+}
+
+int64_t pmr_disk_errno_ebadf(void) {
+	return (int64_t)EBADF;
+}
+
+int64_t pmr_disk_errno_eacces(void) {
+	return (int64_t)EACCES;
+}
+
+// Opens an existing file read-only (used by Unix tests to induce a deterministic EBADF write failure).
+int64_t pmr_disk_open_readonly(const uint8_t *path, int64_t length, int64_t *handle_out, int64_t *err_out) {
+	char buf[PATH_MOST];
+	if (!copy_path(path, length, buf, err_out)) return 0;
+	int fd;
+	do {
+		fd = open(buf, O_RDONLY | O_CLOEXEC);
+	} while (fd < 0 && errno == EINTR);
+	if (fd < 0) {
+		*err_out = (int64_t)errno;
+		return 0;
+	}
+	*handle_out = (int64_t)fd;
+	return 1;
+}
+
+// Sets the process umask and returns the previous mask (used by Unix tests).
+int64_t pmr_disk_set_umask(int64_t mask) {
+	return (int64_t)umask((mode_t)(mask & 0777));
 }
 
 // Returns the inode (`st_ino`) of `path` without following symlinks (used by Unix tests).
