@@ -8,6 +8,8 @@ success_criteria:
   - With eight seats and everyone owed the whole battle at once, no send is refused, or what is refused goes out with the next snapshot
   - Snapshot datagrams are interleaved across seats (lead datagrams first, rotating starting seat across snapshots) and blocks carried by NoRoom-refused or deferred datagrams are never marked sent_at, so refused or deferred blocks automatically go out on the very next snapshot without extra RTT stalls and while keeping OS default socket buffers (D-SZVAEUIP3EZTSXEY)
   - Automated tests in core/net/snapshot_test.pmr and core/net/serve_test.pmr verify 8-seat simultaneous full-battle convergence under real loopback and NoRoom pressure (every refused or deferred block sent on the next snapshot, near blocks prioritized/fair across seats), with cross-OS pomar check and all 4 mise gates passing
+awaiting: owner
+awaiting_since: 2026-12-28
 ---
 
 # task/eight-seat-snapshot-send-burst
@@ -42,7 +44,7 @@ From the reviews of U-EZ622GTLNRWFEPIH (2026-12-25). Never seen, only reckoned: 
 
 
 ## Next
-Commit unit initialization on `main`, branch `eight-seat-snapshot-send-burst` from `main`, and launch Slot 1 coder worker to measure an 8-seat full-battle send burst, implement fair interleaved sending + `NoRoom`-safe block deferral, and verify with unit tests and full gates.
+Hold: Owner criterion call on bounded multi-snapshot pacing vs single-snapshot delivery for 8-seat full-battle bursts on drive-calls/2026-12-28-eight-seat-burst/eight-seat-burst.ask.json (http://10.11.1.21:8765/_/s/y7zx4em5ca); before merging branch eight-seat-snapshot-send-burst (39b5b7e), also fix astra Verification Pass 1 Medium on loopback greeting retry under NoRoom in core/net/serve_test.pmr:614-618
 
 ## Evidence
 <!-- Proof against success_criteria: test runs, commits, measurements. -->
