@@ -1,5 +1,5 @@
 ---
-phase: execute
+phase: finalize
 parent: U-YYHEYD4N4Z4PVPFX
 owner:
   - BR; agy lead
@@ -45,15 +45,14 @@ A host saves however Windows ends it, but not when its terminal on Linux is clos
 
 
 ## Next
-Commit unit initialization on `main`, branch `host-sighup-and-udp-receive-budget` from `main`, and launch Slot 1 coder worker for `SIGHUP` host saving, `core/net/udp.pmr` receive failure/oversized-datagram turn-budget accounting, and `bench/net/udp_check.pmr` persistent-failure verification.
+Finalize and close `U-VK7TW5CX2L56CF6Y`, push `main`, and remove the `host-sighup-and-udp-receive-budget` worktree and branch.
 
 ## Evidence
-<!-- Proof against success_criteria: test runs, commits, measurements. -->
+- Commits `d33883a..aef3d99` merged `--no-ff` onto `main` at `9bfd1a1` (13 files, +1045/-76: Unix `sigaction` `SIGHUP` catching with `SIG_IGN` preservation and guaranteed lock-free C11 atomic signal flag in `server/c/signals.c`; forked + real-binary `SIGHUP` save/resume and `SIG_IGN` tests in `server/c/signals_test.c` & `server/signals_test.pmr` wired into `mise-tasks/check/static` and constrained to `$HAS_BUILD`; `udp::Step` + pure `FailureWindow` turn-budget accounting across `core/net/udp.pmr`, `core/net/serve.pmr`, `client/served.pmr`, and `bench/net/udp_check.pmr` + `bench/net/c/udp_faults.c`).
+- Independent `astra` Verification Pass 1 (`horse-and-sword.host-sighup-and-udp-receive-budget-review.01MAXV87T2YVJ0EGC4ZJB3V6S0.11.md`): `APPROVE` (0 High, 0 Medium, 0 Low; all 2 Medium + 2 Low Round 1 findings verified resolved).
+- Strict Linux C (`cc -std=c11` and `-std=gnu11`, `-Wall -Wextra -Werror`) and Windows cross-compile (`zig cc -target x86_64-windows-gnu -std=c11 -Wall -Wextra -Werror`) on all 4 C files: 0 warnings/errors; cross-OS `pomar check . --deny-warnings` passed on `linux`, `macos`, and `windows`.
+- All 6 post-merge gates on `main` (`9bfd1a1`): `mise run check` (`check:records ok`, `core 342`, `client 234`, `server 2`, `dev 3`, `bench/trials 2`, `bench/runner 3`, `bench/save-resume 4` — 590 passed, 0 failed), `mise run check:traps` (`342 passed, 0 failed`), `mise run net:udp` (80 oversized datagrams skipped in one turn + 100 continuous unknown receive failures over `5.07 s` ended socket with `Connection refused`), `mise run net:hash` (1t = 4t agree), `mise run save:resume` (4/4 scenarios `300 of 300 ticks` identical), `mise run smoke` (`smoke-resume` passed).
 
 ## Harvest
-<!-- Candidates found along the way. Finalize promotes or drops every unchecked item:
-     - [ ] decision: …   → record decision
-     - [ ] learning: …   → record learning
-     - [ ] backlog: …    → record backlog
-     - [ ] process: …    → retrospective (change the process, or drop it)
--->
+- [x] learning: reset `SIGHUP` via C `sigaction` between `fork` and `execv` in Unix signal tests and use a guaranteed lock-free C11 atomic flag across threads → `L-4SBE5QWMXID6F2XF`
+- [x] backlog: append remaining native Windows host runtime measurements (console text-selection shutdown stall and Wi-Fi-drop Winsock error on a bound UDP socket) to `B-2SIP66DRWMHPXGSL`
