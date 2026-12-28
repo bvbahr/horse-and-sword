@@ -1,5 +1,5 @@
 ---
-phase: execute
+phase: finalize
 parent: U-2LYRNSYGKC33TG2C
 owner:
   - BR; agy lead
@@ -30,15 +30,20 @@ Out: `core/save/lock*`, `core/save/writer*`, `server/main.pmr`, `client/player_k
 
 
 ## Next
-Launch coder worker after `U-BOLUNB4JVXKLC65S` (`task/host-and-key-sidecar-locks`) lands or in the next available slot to implement hardened `client/choices` shared/exclusive locks cleanly.
+All criteria met and verified on `main` (`9eaa0ee`); finalizing and closing `U-MJA2NF35WMQF3ONK`.
 
 ## Evidence
-<!-- Proof against success_criteria: test runs, commits, measurements. -->
+- Commits `b07ec46`, `58d6fbc` merged `--no-ff` onto `main` at `9eaa0ee` (`client/c/choices.c`, `client/choices.pmr`, `client/choices_test.pmr`, +1356/-76).
+- Independent `astra` review (`pi` / `openai-codex/gpt-6.3-astra`, medium): Round 1 raised 2 Medium (Windows `validate_lock_handle_win` completeness and `ERROR_PATH_NOT_FOUND` fallback classification) + 1 Low (exact canary SDDL comparison); all 3 resolved in `58d6fbc`; Verification Pass 1 returned `APPROVE` (0 High, 0 Medium, 0 Low).
+- Post-merge verification on `9eaa0ee`:
+  - `mise run check`: `check:records ok`; `core` 342/0, `client` 238/0 (13 choices tests), `server` 2/0, `dev` 3/0, `bench/trials` 2/0, `bench/runner` 3/0, `bench/save-resume` 4/0; fmt/line-starts/reuse/env-test/shellcheck clean (`73.84s`).
+  - `mise run check:traps`: 342 passed, 0 failed.
+  - `mise run net:hash`: `battle hash: 1 thread(s) and 4 agree`.
+  - `mise run save:resume`: 4/4 scenarios 300/300 ticks bit-identical (`21.48s`).
+  - `mise run smoke`: all client/server smoke scenarios + `smoke-resume` pass (`214.29s`).
+  - Cross-OS `pomar check . --deny-warnings`: `linux` (296), `macos` (296), `windows` (293) all 0 warnings.
+  - Strict C builds: Linux `cc -std=c11` and `-std=gnu11 -D_GNU_SOURCE -Wall -Wextra -Werror` (`0/0`); Windows `zig cc -target x86_64-windows-gnu -std=c11 -Wall -Wextra -Werror -shared core/save/c/disk_windows.c client/c/choices.c -ladvapi32` (`0/0`).
 
 ## Harvest
-<!-- Candidates found along the way. Finalize promotes or drops every unchecked item:
-     - [ ] decision: …   → record decision
-     - [ ] learning: …   → record learning
-     - [ ] backlog: …    → record backlog
-     - [ ] process: …    → retrospective (change the process, or drop it)
--->
+- [x] learning: `L-G2OFBGCC6FHH5NPY` — splitting sidecar lock acquisition into package-private pre-lock and lock phases lets post-lock TOCTOU race tests synchronize on atomics instead of sleeps while running identical production validation code.
+- [x] backlog: appended native Windows runtime verification details for `client/c/choices.c` (`validate_lock_handle_win`, `FileDispositionInfo` cleanup, `ERROR_FILE_NOT_FOUND`-only fallback, `Kept.at` SDDL preservation/tightening) to `B-2SIP66DRWMHPXGSL`.

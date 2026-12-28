@@ -1,5 +1,5 @@
 ---
-phase: execute
+phase: finalize
 parent: U-YYHEYD4N4Z4PVPFX
 owner:
   - BR; agy lead
@@ -48,15 +48,15 @@ The files a host and a client keep have small faults, each harmless until the da
 
 
 ## Next
-<!-- Unheld parent with open children: U-BMVMB2F4BB3NSRN5 then U-BOLUNB4JVXKLC65S. -->
+All three child tasks (`U-BMVMB2F4BB3NSRN5`, `U-BOLUNB4JVXKLC65S`, `U-MJA2NF35WMQF3ONK`) are merged and verified on `main`; closing `U-MJA2NF35WMQF3ONK` and finalizing/closing `U-2LYRNSYGKC33TG2C`.
 
 ## Evidence
-<!-- Proof against success_criteria: test runs, commits, measurements. -->
+- Criterion 1 (two hosts given the same `--save` cannot overwrite each other): delivered by `U-BOLUNB4JVXKLC65S` (`task/host-and-key-sidecar-locks`, merge `d950022`, closed `6cb3ac9`) via cross-platform non-blocking exclusive sidecar lock in `core/save/lock*`, `core/save/writer.pmr`, and `server/main.pmr` (`SaveInUse`, supporting `--resume <p> --save <p>`), independently approved by `astra` and verified by all 5 post-merge gates (`check` 585/0, `check:traps` 339/0, `net:hash`, `save:resume`, `smoke`).
+- Criterion 2 (client key and options on disk once reported saved): delivered by `U-BMVMB2F4BB3NSRN5` (`task/lasting-write-durability-and-acls`, merge `102a872`, closed `0d99711`) via durable `disk::write_lasting` (`F_FULLFSYNC` on macOS, `FlushFileBuffers` on Windows, `fsync` + parent dir sync on Unix) wired into `client/player_key.pmr#save` and `core/save/writer.pmr`, plus hardened `options.json.lock` shared/exclusive locking in `U-MJA2NF35WMQF3ONK` (`task/options-sidecar-lock-hardening`, merge `9eaa0ee`).
+- Criterion 3 (host save and client key private to user): delivered across `U-BMVMB2F4BB3NSRN5` (`102a872`, `0600` / Windows owner+protected single-user DACL with `FILE_PERSISTENT_ACLS` check), `U-BOLUNB4JVXKLC65S` (`d950022`, private sidecar lock ACL enforcement & pre-relock tightening), and `U-MJA2NF35WMQF3ONK` (`9eaa0ee`, hardened `options.json.lock` validation and safe in-place `Kept.at` tightening).
+- Criterion 4 (failed writes leave no `.partial` and report why): delivered by `U-BMVMB2F4BB3NSRN5` (`102a872`, closed `0d99711`, allocation-free error reporting and `.partial` cleanup including Windows `FILE_ATTRIBUTE_READONLY` clearing) and handle-based `FileDispositionInfo` cleanup without `DeleteFileW` races in `U-MJA2NF35WMQF3ONK` (`9eaa0ee`).
+- Final slice verification on `main` (`9eaa0ee`): `mise run check` (`check:records ok`, `core` 342/0, `client` 238/0, `server` 2/0, `dev` 3/0, `bench/*` 9/0), `mise run check:traps` (342/0), `mise run net:hash` (1t=4t agree), `mise run save:resume` (4/4 `300/300`), `mise run smoke` + `smoke-resume`, cross-OS `pomar check . --deny-warnings` (`linux`/`macos`/`windows`), and strict Linux C11/GNU11 + Windows `zig cc -ladvapi32` builds all passed.
 
 ## Harvest
-<!-- Candidates found along the way. Finalize promotes or drops every unchecked item:
-     - [ ] decision: …   → record decision
-     - [ ] learning: …   → record learning
-     - [ ] backlog: …    → record backlog
-     - [ ] process: …    → retrospective (change the process, or drop it)
--->
+- [x] learning: `L-4N2O6VUKRB6DA4DK` (from `U-BOLUNB4JVXKLC65S`) and `L-G2OFBGCC6FHH5NPY` (from `U-MJA2NF35WMQF3ONK`).
+- [x] backlog: native Windows runtime verification for `disk::write_lasting`, `core/save/c/lock.c`, and `client/c/choices.c` plus macOS `F_FULLFSYNC` verification recorded on `B-2SIP66DRWMHPXGSL`.
