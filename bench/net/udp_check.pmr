@@ -3,6 +3,7 @@
 // what does not. It says nothing of a network's behaviour; it says that the C shim and the codec work on this platform,
 // and pomar's tests do not run on all of them.
 import "std/os"
+import "std/time"
 import "../../core/net/predict"
 import "../../core/net/udp"
 import "../../core/net/uplink"
@@ -18,6 +19,12 @@ let POLLS = 2000
 // The most bytes of a datagram that is taken in.
 let RECEIVE_BYTES = 2048
 
+// A burst of oversized datagrams sent into a small buffer so the whole burst fits inside any OS default receive buffer
+// (including Windows's 64 KiB default) while still proving a long run of dropped datagrams neither fails the socket nor
+// hides the valid datagram behind it.
+let TOO_LONG_BURST = 80
+let SMALL_BUF      = 32
+
 // Everyone on the network, whom a socket is not let to send to unless it asks for that.
 let EVERYONE: u32 = 0xffffffff
 
@@ -25,6 +32,12 @@ let EVERYONE: u32 = 0xffffffff
 // takes, so that a good one not found then was passed over.
 let ROUNDS  = 30
 let CROSS_S = 0.02
+
+// Pacing for the persistent unknown-receive-failure check: short enough that each step counts its full elapsed time
+// toward core/net/udp's failure window, yet long enough for loopback ICMP/reset delivery before the receive polls.
+let PERSISTENT_STEP_S     = 0.05
+let PERSISTENT_MIN_S      = 4.8
+let PERSISTENT_DEADLINE_S = 12.0
 
 pub error Broken { what: Str }
 
@@ -57,8 +70,14 @@ fn exchange_all(listener: *mut udp::Socket, talker: *mut udp::Socket, allocator:
     drop_too_long(mut listener, talker, mut allocator) orelse return
     println("udp loopback: datagrams too long are dropped, and the one behind them is taken in")
 
+    let burst_skipped = drop_too_long_burst(mut listener, talker, mut allocator) orelse return
+    println("udp loopback: ${burst_skipped} oversized datagrams skipped in one turn without failing, and the valid datagram behind them was taken in")
+
     let failure = pass_strays(mut listener, talker, mut allocator) orelse return
     println("udp loopback: ${ROUNDS} datagrams taken in between receives that failed with the system's error ${failure}")
+
+    let persistent = PersistentOutcome.fail_continuously(mut allocator) orelse return
+    println("udp loopback: continuous unknown receive failures (${persistent.skips} skips over ${Fixed.from(persistent.elapsed_s, 2)} s) ended the socket (${persistent.reason})")
 
     let reason = die(mut allocator) orelse return
     println("udp loopback: a dead socket is told as one (${reason})")
@@ -84,16 +103,20 @@ fn exchange(listener: *mut udp::Socket, talker: *udp::Socket, allocator: *mut me
     udp::send(talker, mut allocator, to(listener.port), bytes.slice(0, bytes.len())) orelse return
     let mut buf = Array[u8].with_len(mut allocator, RECEIVE_BYTES)
     for _ in 0..POLLS {
-        let taken = udp::receive(mut listener, mut allocator, mut buf.slice(0, buf.len())) orelse return
-        if let received = taken {
-            let decoded = uplink::Command.decode(mut allocator, buf.slice(0, received.count)) orelse return Broken(what = "the datagram did not decode")
-            let same    = (decoded.newest == 7) and (decoded.orders.len() == 1) and (decoded.orders[0].x_steps == 3200) and (decoded.turn_ack == 4) and (decoded.steers[0].y == -127)
-            if not same {
-                return Broken(what = "the datagram decoded to something else")
+        let step = udp::receive(mut listener, mut allocator, mut buf.slice(0, buf.len())) orelse return
+        if step as udp::Step.{
+            Got => {
+                let received = step.value
+                let decoded  = uplink::Command.decode(mut allocator, buf.slice(0, received.count)) orelse return Broken(what = "the datagram did not decode")
+                let same     = (decoded.newest == 7) and (decoded.orders.len() == 1) and (decoded.orders[0].x_steps == 3200) and (decoded.turn_ack == 4) and (decoded.steers[0].y == -127)
+                if not same {
+                    return Broken(what = "the datagram decoded to something else")
+                }
+                return received.count
             }
-            return received.count
+            Skipped => continue
+            Empty   => os::sleep(0.001)
         }
-        os::sleep(0.001)
     }
     return Broken(what = fmt(mut allocator, "no datagram arrived in ${POLLS} ms"))
 }
@@ -116,6 +139,43 @@ fn drop_too_long(listener: *mut udp::Socket, talker: *udp::Socket, allocator: *m
         udp::send(talker, mut allocator, to(listener.port), long.slice(0, long.len())) orelse return
     }
     let _ = exchange(mut listener, talker, mut allocator) orelse return
+}
+
+// A burst of >64 oversized datagrams followed by a valid datagram must never trip SocketFailed and must deliver the
+// valid datagram within one budgeted turn.
+fn drop_too_long_burst(listener: *mut udp::Socket, talker: *udp::Socket, allocator: *mut mem::Allocator) -> int | CheckFailed {
+    let long   = Array[u8].with_len(mut allocator, SMALL_BUF + 1)
+    let marker = [u8(0x48), u8(0x41), u8(0x53), u8(0x57)]
+    for _ in 0..TOO_LONG_BURST {
+        udp::send(talker, mut allocator, to(listener.port), long.slice(0, long.len())) orelse return
+    }
+    udp::send(talker, mut allocator, to(listener.port), marker.slice(0, marker.len())) orelse return
+    os::sleep(CROSS_S)
+
+    let mut small      = Array[u8].with_len(mut allocator, SMALL_BUF)
+    let mut skipped    = 0
+    let mut got_marker = false
+    for _ in 0..(TOO_LONG_BURST + 32) {
+        let step = udp::receive(mut listener, mut allocator, mut small.slice(0, small.len())) orelse return
+        if step as udp::Step.{
+            Got => {
+                if step.value.count != 4 or small[0] != 0x48 or small[1] != 0x41 or small[2] != 0x53 or small[3] != 0x57 {
+                    return Broken(what = fmt(mut allocator, "datagram behind oversized burst came as ${step.value.count} bytes"))
+                }
+                set got_marker = true
+                break
+            }
+            Skipped => { set skipped += 1 }
+            Empty   => break
+        }
+    }
+    if not got_marker {
+        return Broken(what = fmt(mut allocator, "valid datagram behind ${TOO_LONG_BURST} oversized datagrams did not arrive in one turn (skipped ${skipped})"))
+    }
+    if skipped < TOO_LONG_BURST {
+        return Broken(what = fmt(mut allocator, "expected at least ${TOO_LONG_BURST} oversized skips in one turn, saw ${skipped}"))
+    }
+    return skipped
 }
 
 // Has receives of `listener` fail over what became of its own sends to a port no one listens at, between the good datagrams
@@ -143,13 +203,80 @@ fn pass_strays(listener: *mut udp::Socket, talker: *udp::Socket, allocator: *mut
         }
         udp::send(talker, mut allocator, to(listener.port), [u8(round)]) orelse return
         os::sleep(CROSS_S)
-        let taken    = udp::receive(mut listener, mut allocator, mut buf.slice(0, buf.len())) orelse return
-        let received = taken orelse return Broken(what = fmt(mut allocator, "datagram ${round} was not found behind the failures"))
+        let mut found: ?udp::Received = none
+        for _ in 0..16 {
+            let step = udp::receive(mut listener, mut allocator, mut buf.slice(0, buf.len())) orelse return
+            if step as udp::Step.{
+                Got => {
+                    set found = some(step.value)
+                    break
+                }
+                Skipped => continue
+                Empty   => break
+            }
+        }
+        let received = found orelse return Broken(what = fmt(mut allocator, "datagram ${round} was not found behind the failures"))
         if received.count != 1 or int(buf[0]) != round {
             return Broken(what = fmt(mut allocator, "datagram ${round} came as ${received.count} bytes that begin with ${buf[0]}"))
         }
     }
     return failure
+}
+
+struct PersistentOutcome {
+    skips:     int,
+    elapsed_s: f64,
+    reason:    Str,
+}
+
+// Feeds continuous unknown receive failures (-3) over real loopback UDP until `udp::receive` concludes the socket is
+// dead and returns `SocketFailed`.
+fn PersistentOutcome.fail_continuously(allocator: *mut mem::Allocator) -> PersistentOutcome | CheckFailed {
+    let own socket = udp::Socket.open(mut allocator, udp::LOOPBACK, 0) orelse return
+    let nobody = {
+        let own gone = udp::Socket.open(mut allocator, udp::LOOPBACK, 0) orelse err {
+            udp::close(own socket)
+            return err
+        }
+        let port = gone.port
+        udp::close(own gone)
+        port
+    }
+    if #unsafe c_report_refusals(socket.handle) == 0 {
+        udp::close(own socket)
+        return Broken(what = "the system will not report a refused send on a receive")
+    }
+    let mut buf   = Array[u8].with_len(mut allocator, 16)
+    let mut skips = 0
+    let began = time::Instant.now()
+    while began.elapsed().secs() < PERSISTENT_DEADLINE_S {
+        udp::send(&socket, mut allocator, to(nobody), [0]) orelse err {
+            udp::close(own socket)
+            return err
+        }
+        os::sleep(PERSISTENT_STEP_S)
+        let step = udp::receive(&mut socket, mut allocator, mut buf.slice(0, buf.len())) orelse err {
+            let elapsed = began.elapsed().secs()
+            udp::close(own socket)
+            if elapsed < PERSISTENT_MIN_S or skips < 20 {
+                return Broken(what = fmt(mut allocator, "persistent receive failure tripped too early (${skips} skips in ${Fixed.from(elapsed, 2)} s): ${err.reason}"))
+            }
+            return PersistentOutcome(skips = skips, elapsed_s = elapsed, reason = err.reason)
+        }
+        if step as udp::Step.{
+            Skipped => { set skips += 1 }
+            Empty   => {
+                udp::close(own socket)
+                return Broken(what = fmt(mut allocator, "expected continuous unknown receive failure at step ${skips}, got Step.Empty"))
+            }
+            Got => {
+                udp::close(own socket)
+                return Broken(what = fmt(mut allocator, "unexpected datagram of ${step.value.count} bytes during persistent failure check"))
+            }
+        }
+    }
+    udp::close(own socket)
+    return Broken(what = fmt(mut allocator, "continuous unknown receive failures (${skips} skips over ${PERSISTENT_DEADLINE_S} s) never tripped SocketFailed"))
 }
 
 // A send that no one is there to hear. It may itself be told that the one before it was refused.
