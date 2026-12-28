@@ -5,11 +5,9 @@ owner:
   - BR; agy lead
 created: 2026-12-28
 success_criteria:
-  - With eight seats and everyone owed the whole battle at once, no send is refused, or what is refused goes out with the next snapshot
-  - Snapshot datagrams are interleaved across seats (lead datagrams first, rotating starting seat across snapshots) and blocks carried by NoRoom-refused or deferred datagrams are never marked sent_at, so refused or deferred blocks automatically go out on the very next snapshot without extra RTT stalls and while keeping OS default socket buffers (D-SZVAEUIP3EZTSXEY)
-  - Automated tests in core/net/snapshot_test.pmr and core/net/serve_test.pmr verify 8-seat simultaneous full-battle convergence under real loopback and NoRoom pressure (every refused or deferred block sent on the next snapshot, near blocks prioritized/fair across seats), with cross-OS pomar check and all 4 mise gates passing
-awaiting: owner
-awaiting_since: 2026-12-28
+  - 'With eight seats and everyone owed the whole battle at once, snapshot bursts stay bounded (64 datagrams/snapshot, OS default socket buffers per D-SZVAEUIP3EZTSXEY) with zero send starvation: every seat gets lead state and nearby blocks promptly, and deferred or NoRoom-refused blocks remain eligible and drain across subsequent snapshots oldest-first without waiting for another acknowledgement while the seat stays in reach (owner-approved on drive-calls/2026-12-28-eight-seat-burst)'
+  - Snapshot datagrams are interleaved across seats (lead datagrams first, rotating starting seat across snapshots) and blocks carried by NoRoom-refused or deferred datagrams are never marked sent_at, so refused or deferred blocks automatically stay due for subsequent snapshots without extra RTT stalls while keeping OS default socket buffers (D-SZVAEUIP3EZTSXEY)
+  - Automated tests in core/net/snapshot_test.pmr and core/net/serve_test.pmr verify 8-seat simultaneous full-battle convergence under real loopback (allowing greeting retries before synchronizing the battle burst) and under NoRoom pressure (refused blocks sent on the next snapshot and bounded multi-snapshot convergence for all 8 seats, near blocks prioritized/fair across seats), with cross-OS pomar check and all 6 mise gates including net:udp passing
 ---
 
 # task/eight-seat-snapshot-send-burst
@@ -44,10 +42,11 @@ From the reviews of U-EZ622GTLNRWFEPIH (2026-12-25). Never seen, only reckoned: 
 
 
 ## Next
-Hold: Owner criterion call on bounded multi-snapshot pacing vs single-snapshot delivery for 8-seat full-battle bursts on drive-calls/2026-12-28-eight-seat-burst/eight-seat-burst.ask.json (http://10.11.1.21:8765/_/s/y7zx4em5ca); before merging branch eight-seat-snapshot-send-burst (39b5b7e), also fix astra Verification Pass 1 Medium on loopback greeting retry under NoRoom in core/net/serve_test.pmr:614-618
+Owner answered `drive-calls/2026-12-28-eight-seat-burst/eight-seat-burst.ask.json` (`burst-delivery-guarantee: accept-bounded-pacing`, 2026-12-28T14:16:12Z). On branch `eight-seat-snapshot-send-burst` (`39b5b7e` in `gpc21:/scratch/agent1/horse-and-sword/eight-seat-snapshot-send-burst`), fix the 1 remaining `astra` Verification Pass 1 Medium in `core/net/serve_test.pmr:614-618` (allow loopback greeting retries under `NoRoom` before synchronizing the 8-seat battle burst), rerun checks including `net:udp`, get independent `astra` verification on the fix, and merge to `main`.
 
 ## Evidence
 <!-- Proof against success_criteria: test runs, commits, measurements. -->
+- Owner confirmed bounded multi-snapshot pacing (`accept-bounded-pacing`) on `drive-calls/2026-12-28-eight-seat-burst/eight-seat-burst.ask.json` (2026-12-28T14:16:12Z).
 
 ## Harvest
 <!-- Candidates found along the way. Finalize promotes or drops every unchecked item:
@@ -56,3 +55,4 @@ Hold: Owner criterion call on bounded multi-snapshot pacing vs single-snapshot d
      - [ ] backlog: …    → record backlog
      - [ ] process: …    → retrospective (change the process, or drop it)
 -->
+- [ ] decision: Bounded multi-snapshot pacing (64 datagrams/snapshot, round-robin lead-first with nearby and oldest-deferred priority, OS default socket buffers) for 8-seat full-battle snapshot bursts (owner-approved on 2026-12-28-eight-seat-burst)
