@@ -4801,6 +4801,243 @@ fn open_mounted_spear_room(allocator: *mut mem::Allocator, net: *content::Net, k
     }
 }
 
+// Genuine remote seat (`local = none`): client steers and fight `seen` ticks flow through real `uplink::Command` +
+// `room::admit` over a 3-tick RTT (1-tick uplink + 2-tick downlink). An AI spearman strikes the mounted remote player
+// while holding full drive, `fight::Judge` holds and judges the strike once `seen` arrives to arm `Halted`, real
+// `snapshot::Host.send` -> `snapshot::Client.receive` snapshots reconcile through `Predictor.passed()`, and a 4-tick
+// mid-stand uplink silence advances `passed()` cleanly while host carries on, recovering with < 0.001 m miss, exact
+// `(heading, frac)` parity, and a clean resume to `Ride`.
+#alloc fn test_remote_seat_halted_horse_admit_judge_and_passed_stall() {
+    let mut arena     = #alloc mem::Arena.create(256 * mem::MB)
+    let mut allocator = mut arena.allocator()
+    let net       = fixture::shipped_net(&mut allocator)
+    let ride_id   = u8(int(world::ChargePhase.Ride))
+    let halted_id = u8(int(world::ChargePhase.Halted))
+    let mut staged = open_mounted_spear_room(&mut allocator, &net, keep_crowd = false)
+    let avatar      = staged.avatar
+    let spearman    = staged.spearman
+    let bearer      = staged.bearer
+    let stop        = staged.room.w.melee.horse_stop orelse panic("shipped battle has no horse_stop")
+    let stand_ticks = stop.stand_ticks
+    assert(stand_ticks == 27, "shipped horse_stop stand_ticks is ${stand_ticks}, expected 27")
+    let high = staged.room.w.melee.aims.index_of("high") orelse panic("no high aim")
+
+    // Hold full East drive while looking South so heading and heading_frac actively pivot throughout the stand.
+    let drive_and_look                     = predict::Steer(x = 127, y = 0, face = 64)
+    set staged.room.w.x[avatar]            = 6.0
+    set staged.room.w.y[avatar]            = 15.0
+    set staged.room.w.vel_x[avatar]        = 7.0
+    set staged.room.w.vel_y[avatar]        = 0.0
+    set staged.room.w.heading[avatar]      = 0
+    set staged.room.w.heading_frac[avatar] = 0
+    set staged.room.w.x[spearman]          = 38.0
+    set staged.room.w.y[spearman]          = 25.0
+    set staged.room.w.vel_x[spearman]      = 0.0
+    set staged.room.w.vel_y[spearman]      = 0.0
+    set staged.room.w.cooldown[spearman]   = 10000
+    set staged.room.w.health[spearman]     = staged.room.w.units[int(staged.room.w.kind[spearman])].health
+
+    let mut snap_cli = snapshot::Client.make(&mut allocator, &net, staged.room.w.count, staged.room.w.tuning.tick_hz)
+    let mut last_seen_tick = 0
+    mut staged.room.host.capture(&staged.room.w)
+    let mut greet_dgrams = Array[Array[u8]].with_cap(&mut allocator, 8)
+    mut staged.room.snapshot_for(0, staged.room.players(), &mut allocator, &mut greet_dgrams)
+    for bytes in greet_dgrams {
+        let landed         = mut snap_cli.receive(&mut allocator, bytes.slice(0, bytes.len())) orelse panic("greeting snapshot refused")
+        set last_seen_tick = max(last_seen_tick, landed.tick)
+        for block in landed.blocks {
+            mut staged.room.host.acknowledge(0, [uplink::Ack(tick = landed.tick, first_block = block, blocks = 1)])
+        }
+    }
+
+    let mut pred = predict::Predictor.make(
+        &mut allocator,
+        staged.room.w.units[staged.horse],
+        net.avatar,
+        melee::HorseTurn.of(&staged.room.w.melee),
+        staged.room.w.dt,
+        staged.room.w.width,
+        staged.room.w.height,
+        sim::Motion(x = staged.room.w.x[avatar], y = staged.room.w.y[avatar], vel_x = staged.room.w.vel_x[avatar], vel_y = staged.room.w.vel_y[avatar]),
+        melee::HorseHeading(heading = 0, frac = 0),
+        64,
+    )
+    let _ = mut pred.passed(0, last_seen_tick)
+
+    let uplink_delay         = 1
+    let downlink_delay       = 2
+    let blow_step            = 3
+    let expected_stop_step   = blow_step + uplink_delay + downlink_delay
+    let silence_start        = expected_stop_step + 5
+    let silence_ticks        = 4
+    let recovery_client_step = silence_start + silence_ticks + uplink_delay + downlink_delay
+    let total_steps          = expected_stop_step + stand_ticks + 10
+
+    let mut up_q   = Array[struct { deliver_at: int, bytes: Array[u8] }].with_cap(&mut allocator, total_steps + 2)
+    let mut up_hd  = 0
+    let mut down_q = Array[struct { deliver_at: int, dgrams: Array[Array[u8]] }].with_cap(&mut allocator, total_steps + 2)
+    let mut dn_hd  = 0
+    let mut taken  = Array[Taken].with_cap(&mut allocator, 1)
+
+    let mut pred_records = Array[struct { recorded: bool, heading: int, frac: int, halted: int }].with_len(&mut allocator, total_steps + 4)
+    for mut rec in &mut pred_records {
+        set *rec = struct(recorded = false, heading = 0, frac = 0, halted = 0)
+    }
+
+    let mut host_stopped_at        = -1
+    let mut client_saw_stop        = false
+    let mut passed_advanced_count  = 0
+    let mut max_alone              = 0
+    let mut max_recovery_miss: f32 = 0.0
+    let mut exact_heading_matches  = 0
+    let mut last_checked_applied   = 0
+
+    for step in 0..total_steps {
+        // 1. Client receives arriving snapshots and reconciles via `Predictor.passed(arrival.input_ack, arrival.tick)`.
+        while dn_hd < down_q.len() and down_q[dn_hd].deliver_at == step {
+            let arrival = {
+                let mut got_word: ?header_code::AvatarState = none
+                let mut got_ack  = 0
+                let mut got_tick = 0
+                for bytes in down_q[dn_hd].dgrams {
+                    let landed         = mut snap_cli.receive(&mut allocator, bytes.slice(0, bytes.len())) orelse panic("remote step=${step}: snapshot refused")
+                    set last_seen_tick = max(last_seen_tick, landed.tick)
+                    if let avatar_word = landed.avatar {
+                        set got_word = some(avatar_word)
+                        set got_ack  = landed.input_ack
+                        set got_tick = landed.tick
+                    }
+                }
+                struct(word = got_word orelse panic("remote step=${step}: snapshot carried no AvatarState"), ack = got_ack, tick = got_tick)
+            }
+            set dn_hd += 1
+            let word       = arrival.word
+            let passed_ack = mut pred.passed(arrival.ack, arrival.tick)
+            let miss       = mut pred.reconcile(
+                sim::Motion(x = word.x, y = word.y, vel_x = word.vel_x, vel_y = word.vel_y),
+                melee::HorseHeading(heading = word.heading, frac = word.heading_frac),
+                passed_ack,
+                host_halted = word.halted_ticks,
+            )
+            if word.halted_ticks > 0 and not client_saw_stop {
+                set client_saw_stop = true
+                assert(word.halted_ticks == stand_ticks, "remote stop snapshot carries halted_ticks=${word.halted_ticks}, expected ${stand_ticks}")
+                assert(pred.shown().vel_x == 0.0 and pred.shown().vel_y == 0.0, "remote stop arrival zeroes client velocity")
+                assert(not miss.snapped and pred.halted_ticks() > 0, "remote stop arrival reconciles without snap and arms client stand")
+            }
+            if client_saw_stop and pred.halted_ticks() > 0 {
+                assert(pred.shown().vel_x == 0.0 and pred.shown().vel_y == 0.0, "remote step=${step}: client vel stays 0 during stand")
+            }
+            if step >= silence_start and step < recovery_client_step and passed_ack > arrival.ack {
+                set passed_advanced_count += 1
+                set max_alone = max(max_alone, pred.alone)
+            }
+            if step >= recovery_client_step {
+                assert(miss.metres < 0.001 and not miss.snapped, "remote recovery step=${step}: miss=${miss.metres} m, snapped=${miss.snapped}")
+                set max_recovery_miss = max(max_recovery_miss, miss.metres)
+            }
+            if client_saw_stop {
+                let last_in               = pred.last_input()
+                set pred_records[last_in] = struct(recorded = true, heading = pred.heading().heading, frac = pred.heading().frac, halted = pred.halted_ticks())
+            }
+        }
+
+        // 2. Client predicts this tick's steer and sends an uplink command unless inside the 4-tick uplink silence.
+        let input_no = mut pred.press(drive_and_look)
+        if step < silence_start or (step >= silence_start + silence_ticks) {
+            let cmd = uplink::Command(
+                newest   = input_no,
+                steers   = pred.recent(&mut allocator, net.avatar.input_redundancy),
+                orders   = Array[uplink::Order].with_cap(&mut allocator, 0),
+                acks     = mut snap_cli.take_acks(&mut allocator),
+                turn_ack = 0,
+                fight    = uplink::Fight(seen = last_seen_tick, verdict_ack = 0, events = Array[uplink::Event].with_cap(&mut allocator, 0)),
+                stance   = uplink::CALM,
+            )
+            mut up_q.push(&mut allocator, struct(deliver_at = step + uplink_delay, bytes = uplink::encode(&cmd, &mut allocator)))
+        }
+
+        // 3. Host admits arriving uplink commands through real `uplink::Command.decode` + `room::admit`.
+        while up_hd < up_q.len() and up_q[up_hd].deliver_at == step {
+            let decoded = uplink::Command.decode(&mut allocator, up_q[up_hd].bytes.slice(0, up_q[up_hd].bytes.len())) orelse panic("remote step=${step}: uplink command decode failed")
+            admit(&mut staged.room, 0, &decoded, &mut allocator, &net, &mut taken)
+            set up_hd += 1
+        }
+
+        // 4. Host runs a genuine remote tick (`local = none`); on `blow_step` an AI spearman finishes a head-on thrust.
+        set staged.room.w.x[bearer]        = 38.0
+        set staged.room.w.y[bearer]        = 28.0
+        set staged.room.w.cooldown[bearer] = 1000
+        if step == blow_step {
+            set staged.room.w.x[spearman]        = staged.room.w.x[avatar] + 1.4
+            set staged.room.w.y[spearman]        = staged.room.w.y[avatar]
+            set staged.room.w.vel_x[spearman]    = 0.0
+            set staged.room.w.vel_y[spearman]    = 0.0
+            set staged.room.w.face_x[spearman]   = -1.0
+            set staged.room.w.face_y[spearman]   = 0.0
+            set staged.room.w.arc_x[spearman]    = -1.0
+            set staged.room.w.arc_y[spearman]    = 0.0
+            set staged.room.w.wind[spearman]     = 1
+            set staged.room.w.swing[spearman]    = high
+            set staged.room.w.target[spearman]   = avatar
+            set staged.room.w.cooldown[spearman] = 0
+        } else {
+            set staged.room.w.x[spearman]        = 38.0
+            set staged.room.w.y[spearman]        = 25.0
+            set staged.room.w.vel_x[spearman]    = 0.0
+            set staged.room.w.vel_y[spearman]    = 0.0
+            set staged.room.w.wind[spearman]     = 0
+            set staged.room.w.cooldown[spearman] = 10000
+        }
+        advance(&mut staged.room, none)
+
+        if step == blow_step {
+            assert(staged.room.w.at_avatars_count == 1, "AI spearman landed blow into w.at_avatars on blow_step")
+            assert(staged.room.w.charge_phase[avatar] == ride_id, "remote strike is held by fight::Judge until client seen arrives")
+        } else if step > blow_step and step < expected_stop_step {
+            assert(staged.room.w.charge_phase[avatar] == ride_id, "remote step=${step}: strike remains held while seen < blow_tick")
+        } else if step == expected_stop_step {
+            set host_stopped_at = step
+            assert(staged.room.w.charge_phase[avatar] == halted_id and int(staged.room.w.charge_timer[avatar]) == stand_ticks, "remote judge_strikes armed Halted/${stand_ticks} once seen arrived (phase=${staged.room.w.charge_phase[avatar]}, timer=${staged.room.w.charge_timer[avatar]})")
+            assert(staged.room.w.vel_x[avatar] == 0.0 and staged.room.w.vel_y[avatar] == 0.0, "remote judge_strikes zeroed horse velocity")
+        } else if step > expected_stop_step and (step < expected_stop_step + stand_ticks) {
+            let want_rem = stand_ticks - (step - expected_stop_step)
+            assert(staged.room.w.charge_phase[avatar] == halted_id and int(staged.room.w.charge_timer[avatar]) == want_rem, "remote step=${step}: Halted timer ${staged.room.w.charge_timer[avatar]} == ${want_rem}")
+            assert(staged.room.w.vel_x[avatar] == 0.0 and staged.room.w.vel_y[avatar] == 0.0, "remote step=${step}: host vel stays 0 during stand")
+        } else if step == expected_stop_step + stand_ticks {
+            assert(staged.room.w.charge_phase[avatar] == ride_id and staged.room.w.charge_timer[avatar] == 0, "remote step=${step}: transitions cleanly to Ride/0")
+            assert(staged.room.w.vel_x[avatar] == 0.0 and staged.room.w.vel_y[avatar] == 0.0, "remote step=${step}: final stand tick keeps vel 0")
+        } else if step > expected_stop_step + stand_ticks {
+            assert(staged.room.w.charge_phase[avatar] == ride_id and staged.room.w.vel_x[avatar] > 0.0, "remote step=${step}: accelerates cleanly in Ride after stand (vx=${staged.room.w.vel_x[avatar]})")
+        }
+
+        // Verify exact (heading, frac, halted_ticks) agreement between reconciled Predictor and host at each applied input.
+        let applied = staged.room.inputs[0].applied
+        if applied > last_checked_applied and applied < pred_records.len() and pred_records[applied].recorded {
+            set last_checked_applied = applied
+            let rec                  = pred_records[applied]
+            let host_halted          = if staged.room.w.charge_phase[avatar] == halted_id {
+                int(staged.room.w.charge_timer[avatar])
+            } else {
+                0
+            }
+            assert(int(staged.room.w.heading[avatar]) == rec.heading and int(staged.room.w.heading_frac[avatar]) == rec.frac and host_halted == rec.halted, "remote applied=${applied}: host (${staged.room.w.heading[avatar]},${staged.room.w.heading_frac[avatar]},h=${host_halted}) != pred (${rec.heading},${rec.frac},h=${rec.halted})")
+            set exact_heading_matches += 1
+        }
+
+        // 5. Host captures and sends real snapshot datagrams (`snapshot::Host.send` via `room::snapshot_for`).
+        mut staged.room.host.capture(&staged.room.w)
+        let mut dgrams = Array[Array[u8]].with_cap(&mut allocator, 8)
+        mut staged.room.snapshot_for(0, staged.room.players(), &mut allocator, &mut dgrams)
+        mut down_q.push(&mut allocator, struct(deliver_at = step + downlink_delay, dgrams = dgrams))
+    }
+
+    assert(host_stopped_at == expected_stop_step and client_saw_stop, "remote spear stop triggered through judge_strikes and reached client")
+    assert(passed_advanced_count == 3 and max_alone == 4, "mid-stand uplink silence advanced Predictor.passed() (${passed_advanced_count} ticks, max_alone=${max_alone})")
+    assert(exact_heading_matches == 31 and max_recovery_miss < 0.001, "verified exact (heading, frac, halted) parity across stand, stall, and resume (${exact_heading_matches} inputs, max_recovery_miss=${max_recovery_miss} m)")
+    assert(staged.room.w.charge_phase[avatar] == ride_id and staged.room.w.vel_x[avatar] > 0.0 and pred.halted_ticks() == 0 and pred.shown().vel_x > 0.0, "both host and remote Predictor resumed Ride cleanly")
+}
+
 // Across 25 distinct key-held crowd-push spear-stop cases (5 drive/look angle combos x 5 overlapping enemy crowd
 // layouts), the horse never snaps heading above mounted_pivot_substeps (~2.83 deg/tick, strictly < 5 deg), stays at
 // zero velocity throughout stand_ticks, and matches client Predictor heading bit-for-bit on every halted tick.
@@ -4962,4 +5199,97 @@ fn open_mounted_spear_room(allocator: *mut mem::Allocator, net: *content::Net, k
     assert(cases_checked == 25, "checked all 25 staged crowd-push cases (got ${cases_checked})")
     let max_delta_deg = f32(max_delta_sub) * 360.0 / f32(whole)
     assert(max_delta_sub > 0 and max_delta_sub <= pivot_cap and max_delta_deg < 5.0, "max halted heading delta ${max_delta_sub} sub-steps (${max_delta_deg} deg) <= pivot ${pivot_cap} (< 5 deg)")
+
+    // Straight-ahead (`drive == look == start_h`) check across all 5 crowd layouts: overlapping infantry clear out
+    // during the 0.9 s stand, so both the stand and post-resume ticks `stand_ticks + 1 ..= stand_ticks + 5` hold exact
+    // heading 0 with 0 sub-step snaps and accelerate monotonically along East with zero lateral deflection.
+    let mut straight_checked        = 0
+    let mut max_post_resume_sub     = 0
+    let mut min_post_resume_vx: f32 = 1000.0
+    for layout_idx, offsets in layouts {
+        let mut staged = open_mounted_spear_room(&mut allocator, &net, keep_crowd = true)
+        let avatar      = staged.avatar
+        let spearman    = staged.spearman
+        let bearer      = staged.bearer
+        let stop        = staged.room.w.melee.horse_stop orelse panic("shipped battle has no horse_stop")
+        let stand_ticks = stop.stand_ticks
+        let high        = staged.room.w.melee.aims.index_of("high") orelse panic("no high aim")
+
+        let cx: f32                            = 20.0
+        let cy: f32                            = 15.0
+        set staged.room.w.x[avatar]            = cx
+        set staged.room.w.y[avatar]            = cy
+        set staged.room.w.vel_x[avatar]        = 6.5
+        set staged.room.w.vel_y[avatar]        = 0.0
+        set staged.room.w.heading[avatar]      = 0
+        set staged.room.w.heading_frac[avatar] = 0
+
+        set staged.room.w.x[spearman]        = cx + 0.90
+        set staged.room.w.y[spearman]        = cy
+        set staged.room.w.vel_x[spearman]    = 0.0
+        set staged.room.w.vel_y[spearman]    = 0.0
+        set staged.room.w.face_x[spearman]   = -1.0
+        set staged.room.w.face_y[spearman]   = 0.0
+        set staged.room.w.cooldown[spearman] = 1000
+
+        let crowd = {
+            let mut picked = Array[int].with_cap(&mut allocator, 5)
+            for agent in 0..staged.room.w.count {
+                if agent != spearman and agent != bearer and staged.room.w.side[agent] != staged.room.w.side[avatar] and staged.room.w.health[agent] > 0.0 {
+                    if picked.len() < 5 {
+                        mut picked.push(&mut allocator, agent)
+                    } else {
+                        set staged.room.w.health[agent] = 0.0
+                    }
+                }
+            }
+            picked
+        }
+        assert(crowd.len() == 5, "straight layout ${layout_idx}: expected 5 crowd enemies, got ${crowd.len()}")
+        for idx, enemy in crowd {
+            let off                           = offsets[idx]
+            set staged.room.w.x[enemy]        = cx + off.f
+            set staged.room.w.y[enemy]        = cy + off.r
+            set staged.room.w.vel_x[enemy]    = 0.0
+            set staged.room.w.vel_y[enemy]    = 0.0
+            set staged.room.w.cooldown[enemy] = 1000
+        }
+
+        let straight_steer = predict::Steer(x = 127, y = 0, face = 0)
+        mut staged.room.advance_by(some(Local(seat = 0, steer = straight_steer)), { mut w =>
+            session::step(mut w)
+            set w.at_avatars[w.at_avatars_count] = world::Blow(attacker = spearman, victim = avatar, swing = high, tick = w.tick)
+            set w.at_avatars_count += 1
+        })
+        assert(staged.room.w.charge_phase[avatar] == u8(int(world::ChargePhase.Halted)) and int(staged.room.w.charge_timer[avatar]) == stand_ticks, "straight layout ${layout_idx}: spear thrust stopped horse")
+
+        let mut prev_vx: f32 = 0.0
+        for step in 1..=(stand_ticks + 5) {
+            set staged.room.w.cooldown[spearman] = 1000
+            set staged.room.w.cooldown[bearer]   = 1000
+            for enemy in crowd {
+                set staged.room.w.cooldown[enemy] = 1000
+            }
+            let prev_h = melee::HorseHeading(heading = int(staged.room.w.heading[avatar]), frac = int(staged.room.w.heading_frac[avatar]))
+            advance(&mut staged.room, some(Local(seat = 0, steer = straight_steer)))
+            let host_h  = melee::HorseHeading(heading = int(staged.room.w.heading[avatar]), frac = int(staged.room.w.heading_frac[avatar]))
+            let forward = (((host_h.heading - prev_h.heading) * melee::HEADING_FRAC_SCALE) + host_h.frac - prev_h.frac + whole) % whole
+            let delta   = min(forward, whole - forward)
+            if step <= stand_ticks {
+                assert(delta == 0, "straight layout ${layout_idx} tick ${step}: halted heading drifted by ${delta} sub-steps")
+                assert(staged.room.w.vel_x[avatar] == 0.0 and staged.room.w.vel_y[avatar] == 0.0, "straight layout ${layout_idx} tick ${step}: vel stayed (0, 0)")
+            } else {
+                set max_post_resume_sub = max(max_post_resume_sub, delta)
+                assert(staged.room.w.charge_phase[avatar] == u8(int(world::ChargePhase.Ride)), "straight layout ${layout_idx} tick ${step}: resumed Ride")
+                assert(delta == 0 and host_h.heading == 0 and host_h.frac == 0, "straight layout ${layout_idx} tick ${step}: post-resume heading drifted ${delta} sub-steps to (${host_h.heading}, ${host_h.frac})")
+                assert(staged.room.w.vel_x[avatar] > prev_vx and staged.room.w.vel_y[avatar] == 0.0, "straight layout ${layout_idx} tick ${step}: post-resume vel=(${staged.room.w.vel_x[avatar]}, ${staged.room.w.vel_y[avatar]}) did not accelerate cleanly along East (prev_vx=${prev_vx})")
+                set prev_vx = staged.room.w.vel_x[avatar]
+                if step == stand_ticks + 5 {
+                    set min_post_resume_vx = min(min_post_resume_vx, staged.room.w.vel_x[avatar])
+                }
+            }
+        }
+        set straight_checked += 1
+    }
+    assert(straight_checked == 5 and max_post_resume_sub == 0 and min_post_resume_vx > 1.5, "checked all 5 straight-ahead layouts (max_post_resume_sub=${max_post_resume_sub}, min_vx_at_t+5=${min_post_resume_vx})")
 }
