@@ -9,8 +9,6 @@ success_criteria:
   - 'Gate A: authored 20x20 km Vale + typed world-agnostic campaign mechanisms pass 0-merchant sanity, 3-condition counterfactual (open/flooded/widened path + unseen vs witnessed covert + bidirectional knowledge gating), vale_alt mod swap with zero code edits, and vale_stress_1k <= 50 ms/day p99 & <= 2 ms/frame on deb15.lan'
   - 'Gate B: isolated co-op campaign host (shared party token, live 1x clock + unanimous-consent fast-forward) and checked binary campaign save pass the 4 silent-break invariants (no double-spend/vanish, idempotent deadline/breach across reconnect, step-size invariant arrival/deadline ties, uninterrupted == saved/resumed digest)'
   - 'Gate C: playable 2D cartographic Vale map on client/ui/ (Facts & Pins Journal, grounded Bargain/Enquiry with unbacked third-party promises, encounter situation derivation + Standoff/Yield/Retreat/resolve + exported battle JSON fixture) passes mise run check, xvfb smoke capture, and is ready for blind first-morning playtest via dert'
-awaiting: owner
-awaiting_since: 2026-12-26
 ---
 
 # slice/s-campaign-world-spike
@@ -23,16 +21,18 @@ In:
 - Typed world-agnostic campaign simulation (`core/campaign_world/`), additive graph/CEL/legacy campaign fixes (`core/graph.pmr`, `core/cel/vm.pmr`, `core/campaign/`), authored Vale pack (`content/campaign/vale/`) and swap-in Salt Reach pack (`content/campaign/vale_alt/`), Gate A verification + 1,000-settlement / 500-party stress bench (`bench/campaign_world/`).
 - Isolated co-op campaign host & UDP transport (`core/campaign_net/`, `campaign_server/`), checked binary campaign save (`core/campaign_save/`), and the 4 Gate B silent-break `#test` invariants.
 - Stage 5 — Playable Bannerlord-style free-roam **3D Miniature Battle-Map Campaign Client** (`campaign_client/`) reproducing the `gritty_lowfi` battle renderer (`client/bodies`, `client/pose`, `client/atmosphere`, `client/shaders` + bespoke data-driven 3D terrain & river water shaders) as a living miniature synopsis of the real world: sculpted pack-derived 3D valley terrain, arable/woodland/highland biomes, rutted/cobbled roads, dynamic rising 3D river water, 3D miniature settlements/crossings/groves, animated miniature party vignettes with heraldic standards/carts/torches, full 24h Time-of-Day + weather lighting, perspective 3D orbit/pan/zoom camera & terrain raycasting, composited cleanly beneath `client/ui/` plaques, `MapBar`, Settlement `GameMenu`, Help Pages, Reference, Ledger, Events, and Encounter Standoff.
-- Independent `agent-herder` (`agy` / `carbon-high`) branch review at every stage increment (Stages 1-3, 4A, 4B, 4C, Font Pass, Stage 5 3D Map) and pre-PR.
+- Stage 6 — Battle-Map Integration & Core Playable Loop (**1) recruit soldiers/companies → 2) hunt enemies on the live 3D battle map → 3) loot spoils & sell at markets**): sync branch to `main`, pack-driven party troop/company rosters (`content/battle/units.json`), settlement recruitment pools & wages/healing, varied respawning enemy bands, minimal additive battle-engine/host/client hooks (`core/battle/content.pmr`, `core/net/serve.pmr`, `client/banners.pmr`) for host-authoritative Campaign <-> 3D Battle mode switching in one SDL/GL window (solo loopback + co-op), real post-battle casualty & kit-derived loot reconciliation, and Recruitment / Aftermath & Spoils / bulk Market UI.
+- Independent `agent-herder` branch review at every stage increment (Stages 1-5 on `carbon-high`; Stage 6 on configured `reviewer` role `astra`) and pre-PR.
 
 Out:
-- Modifying forbidden files (`core/battle/`, `core/net/{room,serve,handshake}.pmr`, `core/save/{header,host}.pmr`, `client/{main,served,render}.pmr`, `client/ui/`).
-- Live UDP battle-mode handoff (deferred until `origin/soldier-record` merges; spike exports standalone verified battle JSON fixtures).
-- Separate co-op party tokens.
+- Modifying unrelated M2 melee files (`core/battle/{contact,melee,sim,ai}.pmr`, `client/{pose,idle}.pmr`) or breaking existing battle/net/save tests; any battle-integration hook in shared files stays minimal and additive.
+- Mid-battle whole-game save (`B-AB6DHJDBJSFW25OC`, deferred; Stage 6 autosaves campaign state before/after battle).
+- Separate co-op party tokens (`B-PQSB6YGVKNO44VKO`) and deeper RPG/resident-story polish (queued after Stage 6 core loop per owner direction).
 
 ## Context & constraints
-- Worktree: `gpc21:/scratch/agent2/horse-and-sword/campaign-spike` (branch `campaign-spike`), isolated with zero file overlap against `origin/soldier-record`.
+- Worktree: `gpc21:/scratch/agent1/horse-and-sword/campaign-spike` (branch `campaign-spike`; previously `agent2` through Stage 5).
 - Dert shelf: `gpc21:/opt/coding/share/horse-and-sword/campaign-spike` (proposal, research, reviews, evidence logs, shots, sheets).
+- Owner Stage 5 visual review answers recorded on `gpc21:/opt/coding/share/horse-and-sword/campaign-spike/stage5-3d-map.ask.json` (applied): `approve-3d-look`, `approve-dynamic-states`, `approve-hud-3d`, and next-focus comment directing Stage 6 to integrate the live battle map first around the core playable loop (**1) recruit soldiers/companies → 2) hunt enemies → 3) sell loot**), with RPG/resident elements following incrementally.
 - Owner answers recorded on `gpc21:/opt/coding/share/horse-and-sword/campaign-spike/campaign-spike-plan.ask.json` (applied): `tabletop-2d`, `live-1x-consent-ff`, `shared-party`, `derive-and-fixture`.
 - Owner Gate C answers recorded on `gpc21:/opt/coding/share/horse-and-sword/campaign-spike/gate-c-playtest.ask.json` (applied): `rethink-map` (Bannerlord-style free-roam campaign map, keeping simplified 2D to start — drop tabletop feel), `polish-agency-ui` (remove narrative/tutorial prose from live UI; put all playable info in Help Pages), `approve-fixture-handoff` (keep encounter derivation + battle JSON fixture), `iterate-first` (complete Bannerlord campaign map research pass first).
 - Owner Stage 4 redesign answers recorded on `gpc21:/opt/coding/share/horse-and-sword/campaign-spike/bannerlord-map-redesign.ask.json` (applied): `bannerlord-standard` (Left-click move/chase/enter, Double-click FF, WASD & Right/Middle-drag pan, Scroll zoom, Arrow edge-triggered direct steer, Space/1-3 time, Left Alt expand tooltips, Posture on MapBar/Z), `always-live-1x-solo-pause` (live 1x start in solo & co-op, solo pause enabled by default, co-op optional `--allow-pause`), `strict-hud-help-and-ref` (zero prose in live UI/toasts/Events/Encounter/purpose card, per-pack `[H]`/`[F1]` Help Pages + `[N]` Reference), `go-stage-4`.
@@ -41,9 +41,7 @@ Out:
 - Note on Vale society scope: `content/campaign/vale/society.json` models the 248 valley inhabitants via aggregate settlement `population` + 14 named `PersonSpec` actors across 5 households and 2 offices.
 
 ## Next
-Hold: Waiting for owner visual review of Stage 5 3D miniature battle-map (stage5-3d-map.ask.json)
-
-Follow-up after owner 3D map review answers on `gpc21:/opt/coding/share/horse-and-sword/campaign-spike/stage5-3d-map.ask.json` (`http://10.11.1.21:8766/_/s/nkyirs22rv`): apply any requested 3D polish or proceed to resident story interest & Help/favor payoff clarity.
+Stage 6.0: merge `main` into `campaign-spike` and adapt the 6 changed client/net/shader APIs (`core/shapes/bodies`, `core/shapes/poses`, `AgentView.{sign, halted}`, `POST_FRAG` `part`/`part_last`, `udp::Step`, `signals::catch`), then write and independently review (`astra`) the Stage 6 Battle-Integrated Core Loop plan (`recruit soldiers/companies -> hunt enemies on live 3D battle map -> loot & sell`).
 
 ## Evidence
 - **Stage 5 — 3D Miniature Battle-Map Campaign World (`ddf61c7`, `db15080`)**:
