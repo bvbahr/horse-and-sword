@@ -28,7 +28,7 @@ Out: changing melee verdicts or switching strikes to contact (later step after `
 - Follow `L-LNF2X3KW4YE4BRXH` and `L-SAG26UYNULBIZRSI`.
 
 ## Next
-Wait for sibling `U-X7B4QGSF2ZI4HKES` (`task/shared-shape-readers`) to merge onto `main`, then branch and land `core/battle/{forms,contact}.pmr`, `Content.digest` shape hashing, and agreement tests on top of `core/shapes/*`.
+Sibling `U-X7B4QGSF2ZI4HKES` (`task/shared-shape-readers`) landed on `main` (`db03c237`). Branch off `main` and dispatch Slot 2 coder to port `core/battle/{forms,contact}.pmr`, `Content.digest` shape hashing, and client-vs-sim agreement tests cleanly onto `core/shapes/*`.
 
 ## Evidence
 <!-- Proof against success_criteria: test runs, commits, measurements. -->

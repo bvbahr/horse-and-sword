@@ -29,15 +29,14 @@ Out: Wiring `dev/smoke-resume.sh` and `mise-tasks/smoke` (sibling `U-5YEEU4OHUMO
 - Build/test temp files stay under `$HAS_OUT` / `tempfile` (never polluting the repo tree).
 
 ## Next
-Launch Slot 2 coder worker in worktree `/scratch/agent1/horse-and-sword/smoke-py-runner` to implement `dev/smoke_run.py`, `dev/smoke_run_test.py`, and `mise-tasks/check/static`.
+Paused under `Reviews end` behind M2 critical-path product slices (`5l`, `5k`, `5h`, `5m`, `5n`). Branch `smoke-py-runner` (`6ca4185c`, worktree removed to keep scratch tidy) passed 34/34 unit tests and `astra` Verification Pass 1 resolved both High findings and 2 Mediums, leaving 3 Mediums open: (1) reusable library `run_parallel` lacks `PR_SET_CHILD_SUBREAPER` while CLI enables it, (2) log collision check uses `realpath` while execution uses `abspath` (diverges when `..` follows a symlink), (3) escalated test `SIGKILL` cleanup only sweeps Xvfb when `stray_xvfb_root` is passed and not separately sessioned clients. If resumed later, narrow scope to CLI-only (drop the public library API contract), execute the exact canonicalized log destination, and run tests under a subreaper or isolated process supervisor.
 
 ## Evidence
-<!-- Proof against success_criteria: test runs, commits, measurements. -->
+- Commits `877f02c2` and `6ca4185c` on preserved branch `smoke-py-runner` (34/34 unittest OK with trap `ps` and `-W error::ResourceWarning`, `shellcheck -x`, `reuse lint`, `mise run check:static` green).
+- Independent `astra` Verification Pass 1 (`01MAYG9TTE9HY69Y1A478ZCGBK.8.md`): High 1, High 2, Medium 4, Medium 6 RESOLVED; Mediums 3, 5, 7 OPEN -> stopped under `Reviews end`.
 
 ## Harvest
-<!-- Candidates found along the way. Finalize promotes or drops every unchecked item:
-     - [ ] decision: …   → record decision
-     - [ ] learning: …   → record learning
-     - [ ] backlog: …    → record backlog
-     - [ ] process: …    → retrospective (change the process, or drop it)
--->
+- [ ] learning: `Xvfb -auth <empty>` defers `LoadAuthorization()` until first client; pre-seeding a `0o600` `FamilyWild` (`0xFFFF`) `MIT-MAGIC-COOKIE-1` closes the startup window, and `-noreset` prevents server-reset disconnects across sequential X11 clients
+- [ ] learning: `Xvfb -displayfd` opens `/tmp/.X11-unix/X<display>` without creating `/tmp/.X<display>-lock`
+- [ ] learning: Invoke Python in `mise-tasks/check/static` with `PYTHONDONTWRITEBYTECODE=1 python3 -B` so untracked `__pycache__/` does not pollute checkouts
+- [ ] learning: `dev/smoke-resume.sh` sends `SIGSTOP` to `server1`, so any parallel-smoke `INT`/`TERM` trap must send `SIGCONT` before `SIGTERM`/`SIGKILL` to its inner process groups
