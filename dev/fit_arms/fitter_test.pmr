@@ -1,0 +1,2695 @@
+// Unit and integration tests for the offline arm-fitting engine (fitter):
+// fitted turn bounds and rig-level validation, one-handed zero-yaw parry fitting vs two-handed
+// guard-turn rejection, exact zero-turn identity (including sub-tenth/sub-mm precision and +/-360 deg
+// boundary round-trips), partial refit and hips-removal guards, and full-turn convergence across all
+// four rig families independently verified through in-memory hierarchical FK without emit/check/main dependencies.
+import "std/json"
+import "std/math32"
+import "std/os"
+import "std/vecmath"
+import "../../core/content/digest"
+import "../../core/content/reader"
+
+struct LoadedContent {
+    shapes:     bodies::Bodies,
+    rules:      melee::Rules,
+    fights:     poses::Poses,
+    poses_text: Str,
+}
+
+fn LoadedContent.load(allocator: *mut mem::Allocator) -> LoadedContent {
+    let shapes = bodies::Bodies.load(mut allocator, "content/render", none, bodies::FACE_GROUPS_MOST, bodies::COAT_GROUPS_MOST) orelse err {
+        panic("bodies load failed: ${err}")
+    }
+    let mut hashed = digest::Digest.start()
+    let rules = melee::Rules.load(mut allocator, "content/battle", 30, &mut hashed) orelse err {
+        panic("melee load failed: ${err}")
+    }
+    let fights = poses::Poses.load(mut allocator, "content/render", &shapes, poses::Melee.of(&rules)) orelse err {
+        panic("poses load failed: ${err}")
+    }
+    let poses_text = os::read_text(mut allocator, "content/render/poses.json") orelse err {
+        panic("read content/render/poses.json failed: ${err}")
+    }
+    return LoadedContent(
+        shapes     = shapes,
+        rules      = rules,
+        fights     = fights,
+        poses_text = poses_text,
+    )
+}
+
+fn read_poses_text(allocator: *mut mem::Allocator, text: Str, shapes: *bodies::Bodies, rules: *melee::Rules) -> poses::Poses {
+    let mut root = reader::Reader.open(mut allocator, poses::DOCUMENT, text) orelse err {
+        panic("poses.json failed Reader.open: ${err}")
+    }
+    return poses::Poses.read(mut allocator, &mut root, shapes, poses::Melee.of(rules)) orelse err {
+        panic("poses.json failed Poses.read: ${err}")
+    }
+}
+
+fn find_rig(fights: *poses::Poses, rig_id: Str) -> *poses::Rig {
+    let idx = fights.rigs.index_of_where({ rig => rig.id == rig_id }) orelse panic("rig '${rig_id}' missing")
+    return &fights.rigs[idx]
+}
+
+fn find_blow(rules: *melee::Rules, rig: *poses::Rig, kind: Str) -> *poses::Blow {
+    let idx = rules.kinds.index_of(kind) orelse panic("blow kind '${kind}' missing")
+    if let blow = &rig.blows[idx] {
+        return blow
+    }
+    panic("rig '${rig.id}' does not strike '${kind}'")
+}
+
+fn find_guard(rules: *melee::Rules, rig: *poses::Rig, aim: Str) -> *poses::Guard {
+    let idx = rules.aims.index_of(aim) orelse panic("aim '${aim}' missing")
+    return &rig.guards[idx]
+}
+
+fn find_limb_def(limbs: []FittedLimbDef, limb_id: Str) -> ?FittedLimbDef {
+    for limb in limbs {
+        if limb.id == limb_id {
+            return some(limb)
+        }
+    }
+    return none
+}
+
+fn find_row(rows: []FittedLimbTurn, limb_id: Str) -> ?FittedLimbTurn {
+    for row in rows {
+        if row.limb == limb_id {
+            return some(row)
+        }
+    }
+    return none
+}
+
+fn assert_turn_near64(label: Str, got: math3::Turn64, want: math3::Turn64, tol: f64) {
+    assert(abs(got.pitch_deg - want.pitch_deg) <= tol, "${label}: pitch_deg ${got.pitch_deg} != expected ${want.pitch_deg}")
+    assert(abs(got.roll_deg - want.roll_deg) <= tol, "${label}: roll_deg ${got.roll_deg} != expected ${want.roll_deg}")
+    assert(abs(got.yaw_deg - want.yaw_deg) <= tol, "${label}: yaw_deg ${got.yaw_deg} != expected ${want.yaw_deg}")
+    assert(abs(got.shift.x - want.shift.x) <= tol, "${label}: shift.x ${got.shift.x} != expected ${want.shift.x}")
+    assert(abs(got.shift.y - want.shift.y) <= tol, "${label}: shift.y ${got.shift.y} != expected ${want.shift.y}")
+    assert(abs(got.shift.z - want.shift.z) <= tol, "${label}: shift.z ${got.shift.z} != expected ${want.shift.z}")
+}
+
+fn assert_turn_exact64(label: Str, got: math3::Turn64, want_pitch: f64, want_roll: f64, want_yaw: f64) {
+    assert(got.pitch_deg == want_pitch, "${label}: pitch_deg ${got.pitch_deg} != exact ${want_pitch}")
+    assert(got.roll_deg == want_roll, "${label}: roll_deg ${got.roll_deg} != exact ${want_roll}")
+    assert(got.yaw_deg == want_yaw, "${label}: yaw_deg ${got.yaw_deg} != exact ${want_yaw}")
+    assert(got.shift.x == 0.0 and got.shift.y == 0.0 and got.shift.z == 0.0, "${label}: shift must be exact zero")
+}
+
+fn assert_turn_matches_shipped(rig_id: Str, item_name: Str, limb_id: Str, got: math3::Turn64, shipped_turn: poses::Turn) {
+    let want = math3::Turn64.from_pose_turn(shipped_turn)
+    assert(abs(got.pitch_deg - want.pitch_deg) < 1e-9, "${rig_id}.${item_name}.${limb_id}: pitch_deg ${got.pitch_deg} != shipped ${want.pitch_deg}")
+    assert(abs(got.roll_deg - want.roll_deg) < 1e-9, "${rig_id}.${item_name}.${limb_id}: roll_deg ${got.roll_deg} != shipped ${want.roll_deg}")
+    assert(abs(got.yaw_deg - want.yaw_deg) < 1e-9, "${rig_id}.${item_name}.${limb_id}: yaw_deg ${got.yaw_deg} != shipped ${want.yaw_deg}")
+    assert(abs(got.shift.x - want.shift.x) < 1e-9, "${rig_id}.${item_name}.${limb_id}: shift.x ${got.shift.x} != shipped ${want.shift.x}")
+    assert(abs(got.shift.y - want.shift.y) < 1e-9, "${rig_id}.${item_name}.${limb_id}: shift.y ${got.shift.y} != shipped ${want.shift.y}")
+    assert(abs(got.shift.z - want.shift.z) < 1e-9, "${rig_id}.${item_name}.${limb_id}: shift.z ${got.shift.z} != shipped ${want.shift.z}")
+}
+
+fn assert_pose_rows_match_shipped(rig_id: Str, item_name: Str, pose_name: Str, rig: *poses::Rig, orig_pose: *poses::Pose, rows: []FittedLimbTurn) {
+    let mut expected_count = 0
+    for idx, limb in rig.limbs {
+        if not orig_pose.moves[idx] then continue
+        assert(expected_count < rows.len(), "${rig_id}.${item_name}.${pose_name}: fewer emitted rows than moved limbs (missing '${limb.id}')")
+        let row = rows[expected_count]
+        assert(row.limb == limb.id, "${rig_id}.${item_name}.${pose_name}: row ${expected_count} limb '${row.limb}' != expected '${limb.id}'")
+        assert_turn_matches_shipped(rig_id, item_name, limb.id, row.turn, orig_pose.turns[idx])
+        set expected_count += 1
+    }
+    assert(rows.len() == expected_count, "${rig_id}.${item_name}.${pose_name}: emitted row count ${rows.len()} != moved count ${expected_count}")
+}
+
+fn assert_zero_metrics(rig_id: Str, item_kind: Str, item_name: Str, metrics: ChainMetrics) {
+    assert(metrics.strike_max_cm <= 0.01, "${rig_id}.${item_kind}.${item_name} [${metrics.chain_name}]: strike_max_cm ${metrics.strike_max_cm} > 0.01 cm")
+    assert(metrics.landing_cm <= 0.01, "${rig_id}.${item_kind}.${item_name} [${metrics.chain_name}]: landing_cm ${metrics.landing_cm} > 0.01 cm")
+    assert(metrics.overall_max_cm <= 0.01, "${rig_id}.${item_kind}.${item_name} [${metrics.chain_name}]: overall_max_cm ${metrics.overall_max_cm} > 0.01 cm")
+    assert(metrics.flat_max_deg <= 0.01, "${rig_id}.${item_kind}.${item_name} [${metrics.chain_name}]: flat_max_deg ${metrics.flat_max_deg} > 0.01 deg")
+    assert(metrics.cost <= 1e-18, "${rig_id}.${item_kind}.${item_name} [${metrics.chain_name}]: cost ${metrics.cost} > 1e-18")
+}
+
+fn assert_nonzero_blow_bounds(rig_id: Str, blow_kind: Str, metrics: ChainMetrics) {
+    assert(metrics.strike_max_cm <= 2.5, "${rig_id}.blow.${blow_kind} [${metrics.chain_name}]: strike_max_cm ${metrics.strike_max_cm} > 2.5 cm")
+    assert(metrics.landing_cm <= 2.5, "${rig_id}.blow.${blow_kind} [${metrics.chain_name}]: landing_cm ${metrics.landing_cm} > 2.5 cm")
+    assert(metrics.overall_max_cm <= 7.0, "${rig_id}.blow.${blow_kind} [${metrics.chain_name}]: overall_max_cm ${metrics.overall_max_cm} > 7.0 cm")
+    assert(metrics.flat_max_deg <= 15.0, "${rig_id}.blow.${blow_kind} [${metrics.chain_name}]: flat_max_deg ${metrics.flat_max_deg} > 15.0 deg")
+    assert(metrics.chest_pen_mm <= 75.0, "${rig_id}.blow.${blow_kind} [${metrics.chain_name}]: chest_pen_mm ${metrics.chest_pen_mm} > 75.0 mm")
+    assert(metrics.shield_pen_mm <= 25.0, "${rig_id}.blow.${blow_kind} [${metrics.chain_name}]: shield_pen_mm ${metrics.shield_pen_mm} > 25.0 mm")
+}
+
+fn assert_nonzero_guard_bounds(rig_id: Str, aim: Str, metrics: ChainMetrics) {
+    assert(metrics.overall_max_cm <= 0.5, "${rig_id}.guard.${aim} [${metrics.chain_name}]: overall_max_cm ${metrics.overall_max_cm} > 0.5 cm")
+    assert(metrics.flat_max_deg <= 2.0, "${rig_id}.guard.${aim} [${metrics.chain_name}]: flat_max_deg ${metrics.flat_max_deg} > 2.0 deg")
+    assert(metrics.chest_pen_mm <= 75.0, "${rig_id}.guard.${aim} [${metrics.chain_name}]: chest_pen_mm ${metrics.chest_pen_mm} > 75.0 mm")
+    assert(metrics.shield_pen_mm <= 25.0, "${rig_id}.guard.${aim} [${metrics.chain_name}]: shield_pen_mm ${metrics.shield_pen_mm} > 25.0 mm")
+}
+
+struct PoseTurnMap {
+    moved: Array[bool],
+    turns: Array[math3::Turn64],
+}
+
+fn build_pose_limbs(allocator: *mut mem::Allocator, rig_id: Str, defs: []FittedLimbDef) -> Array[poses::Limb] {
+    let mut out = Array[poses::Limb].with_cap(mut allocator, defs.len())
+    for idx, def in defs {
+        let parent_idx = if def.parent == "" {
+            -1
+        } else {
+            let mut found = -1
+            for prev_idx in 0..idx {
+                if defs[prev_idx].id == def.parent {
+                    set found = prev_idx
+                    break
+                }
+            }
+            assert(found >= 0, "${rig_id}: fitted limb '${def.id}' parent '${def.parent}' must precede it")
+            found
+        }
+        mut out.push(mut allocator, poses::Limb(
+            id     = def.id,
+            joint  = vecmath::Vec3(f32(def.joint.x), f32(def.joint.y), f32(def.joint.z)),
+            parent = parent_idx,
+        ))
+    }
+    return out
+}
+
+fn PoseTurnMap.of_rows(allocator: *mut mem::Allocator, label: Str, limbs: []poses::Limb, rows: []FittedLimbTurn) -> PoseTurnMap {
+    let mut moved = Array[bool].with_len(mut allocator, limbs.len())
+    let mut turns = Array[math3::Turn64].with_cap(mut allocator, limbs.len())
+    for _ in 0..limbs.len() {
+        mut turns.push(mut allocator, math3::REST64)
+    }
+    for row in rows {
+        let idx = limbs.index_of_where({ limb =>
+            limb.id == row.limb
+        }) orelse panic("${label}: unknown fitted limb '${row.limb}'")
+        assert(not moved[idx], "${label}: duplicate fitted row for limb '${row.limb}'")
+        set moved[idx] = true
+        set turns[idx] = row.turn
+    }
+    return PoseTurnMap(moved = moved, turns = turns)
+}
+
+fn eval_fitted_blow_turns(
+    allocator: *mut mem::Allocator,
+    poses_doc: *poses::Poses,
+    orig_blow: *poses::Blow,
+    wind_up:   *PoseTurnMap,
+    through:   ?PoseTurnMap,
+    strike:    *PoseTurnMap,
+    follow:    ?PoseTurnMap,
+    limb_cnt:  int,
+    t_s:       f64,
+) -> Array[math3::Turn64] {
+    let wind_up_s    = f64(poses_doc.wind_up_s)
+    let strike_share = f64(poses_doc.strike_share)
+    let raising      = 1.0 - strike_share
+    let recover_s    = f64(poses_doc.recover_s)
+    let wound        = clamp(t_s / wind_up_s, 0.0, 1.0)
+    let struck_s     = max(t_s - wind_up_s, 0.0)
+
+    let mut out = Array[math3::Turn64].with_cap(mut allocator, limb_cnt)
+    for i in 0..limb_cnt {
+        let wound_up = if wind_up.moved[i] then wind_up.turns[i] else math3::REST64
+        let struck   = if strike.moved[i]  then strike.turns[i]  else math3::REST64
+
+        let turn = if t_s < (raising * wind_up_s) {
+            let raised = wound / raising
+            math3::turn_blend(math3::REST64, wound_up, raised * (2.0 - raised))
+        } else if t_s < wind_up_s {
+            let part = (wound - raising) / strike_share
+            if let orig_th = orig_blow.through {
+                let th_map   = through orelse panic("fitted blow missing 'through' pose")
+                let th_moves = th_map.moved[i]
+                let th_turn  = if th_moves then th_map.turns[i] else math3::REST64
+                fk::eval_on_strike64(wound_up, th_moves, th_turn, f64(orig_th.share), f64(orig_th.bend), struck, part)
+            } else {
+                math3::turn_blend(wound_up, struck, part)
+            }
+        } else if let orig_fo = orig_blow.follow {
+            let fo_map  = follow orelse panic("fitted blow missing 'follow' pose")
+            let ended   = if fo_map.moved[i] then fo_map.turns[i] else struck
+            let until_s = f64(orig_fo.until_s)
+            if struck_s < until_s {
+                math3::turn_blend(struck, ended, struck_s / until_s)
+            } else {
+                math3::turn_blend(ended, math3::REST64, min((struck_s - until_s) / (recover_s - until_s), 1.0))
+            }
+        } else {
+            math3::turn_blend(struck, math3::REST64, min(struck_s / recover_s, 1.0))
+        }
+        mut out.push(mut allocator, turn)
+    }
+    return out
+}
+
+// Independently verifies FitResult in memory directly through fk::eval_frames across all 40 BlowGrid
+// samples and every guard aim without trusting ChainMetrics or importing emit/check/main.
+fn verify_fit_result_fk(
+    allocator: *mut mem::Allocator,
+    shapes:    *bodies::Bodies,
+    poses_doc: *poses::Poses,
+    rules:     *melee::Rules,
+    orig_rig:  *poses::Rig,
+    fit_spec:  *spec::FitSpec,
+    result:    *FitResult,
+) {
+    let geom = fk::RigGeom.extract(orig_rig, shapes) orelse err {
+        panic("verify_fit_result_fk: RigGeom.extract failed for '${orig_rig.id}': ${err}")
+    }
+    let orig_limbs    = orig_rig.limbs.slice(0, orig_rig.limbs.len())
+    let fit_limbs_arr = build_pose_limbs(mut allocator, orig_rig.id, result.limbs.slice(0, result.limbs.len()))
+    let fit_limbs     = fit_limbs_arr.slice(0, fit_limbs_arr.len())
+
+    let weapon_id      = orig_rig.limbs[geom.weapon_chain[2]].id
+    let fit_weapon_idx = fit_limbs.index_of_where({ limb =>
+        limb.id == weapon_id
+    }) orelse panic("${orig_rig.id}: fitted rig missing weapon limb '${weapon_id}'")
+    let fit_shield_idx = if geom.has_shield {
+        let shield_id = orig_rig.limbs[geom.shield_chain[2]].id
+        fit_limbs.index_of_where({ limb =>
+            limb.id == shield_id
+        }) orelse panic("${orig_rig.id}: fitted rig missing shield limb '${shield_id}'")
+    } else {
+        -1
+    }
+    let fit_hips_idx  = fit_limbs.index_of_where({ limb => limb.id == "hips" })  orelse -1
+    let fit_trunk_idx = fit_limbs.index_of_where({ limb => limb.id == "trunk" }) orelse -1
+    if result.added_body_limbs and not fit_spec.use_hips {
+        assert(fit_hips_idx < 0, "${orig_rig.id}: added_body_limbs with use_hips=false must omit 'hips' limb")
+    }
+
+    let shoulder = math3::Vec3.from32(orig_rig.limbs[geom.weapon_chain[0]].joint)
+    let sh_m0    = if geom.has_shield {
+        math3::Vec3.from32(orig_rig.limbs[geom.shield_chain[2]].joint)
+    } else {
+        math3::ZERO
+    }
+    let sh_m1 = math3::vadd(geom.board_c, math3::vscale(geom.board_u, 0.3))
+    let sh_m2 = math3::vadd(geom.board_c, math3::vscale(geom.board_v, 0.3))
+
+    // Verify all fitted blows across all 40 BlowGrid samples.
+    let mut expected_blow_count = 0
+    for kind_idx in 0..rules.kinds.len() {
+        if kind_idx < orig_rig.blows.len() and orig_rig.blows[kind_idx] != none {
+            set expected_blow_count += 1
+        }
+    }
+    let mut seen_blows = Array[Str].with_cap(mut allocator, result.blows.len())
+    for fblow in result.blows {
+        assert(not seen_blows.contains(fblow.kind), "${orig_rig.id}: duplicate fitted blow '${fblow.kind}'")
+        mut seen_blows.push(mut allocator, fblow.kind)
+        let orig_blow = find_blow(rules, orig_rig, fblow.kind)
+        let grid      = fk::BlowGrid.build(mut allocator, poses_doc, orig_blow)
+        assert(grid.pose_count > 0 and grid.pose_names[0] == "wind_up", "${orig_rig.id}.${fblow.kind}: first blow pose must be wind_up")
+        assert(fblow.poses.len() == grid.pose_count, "${orig_rig.id}.${fblow.kind}: fitted pose count ${fblow.poses.len()} != ${grid.pose_count}")
+
+        let lead         = if orig_blow.through != none then spec::through_lead_for(fit_spec, fblow.kind) else 0.0
+        let planned_blow = {
+            let mut bodies       = Array[spec::RoundedBody].with_cap(mut allocator, grid.pose_count)
+            let mut max_pose_mag = 0.0
+            for pose_idx in 0..grid.pose_count {
+                let pname        = grid.pose_names[pose_idx]
+                let ang          = spec::blow_turn_for(fit_spec, fblow.kind, pname)
+                set max_pose_mag = max(max_pose_mag, spec::turn_mag(ang))
+                let plead        = if pname == "through" then lead else 0.0
+                mut bodies.push(mut allocator, spec::rounded_body_turn(fit_spec, ang, plead))
+            }
+            struct(bodies = bodies, turn_mag = max_pose_mag + abs(lead))
+        }
+        let planned       = planned_blow.bodies
+        let blow_turn_mag = planned_blow.turn_mag
+
+        // Map FittedPose rows into PoseTurnMap slots and check hips/trunk turns on nonzero blows.
+        let pose_maps = {
+            let mut wu_opt: ?PoseTurnMap = none
+            let mut th_opt: ?PoseTurnMap = none
+            let mut st_opt: ?PoseTurnMap = none
+            let mut fo_opt: ?PoseTurnMap = none
+            for pose_idx in 0..grid.pose_count {
+                let pname = grid.pose_names[pose_idx]
+                let fpose = &fblow.poses[pose_idx]
+                assert(fpose.name == pname, "${orig_rig.id}.${fblow.kind}: pose[${pose_idx}] '${fpose.name}' != '${pname}'")
+                let label = fmt(mut allocator, "${orig_rig.id}.${fblow.kind}.${pname}")
+                let pmap  = PoseTurnMap.of_rows(mut allocator, label, fit_limbs, fpose.rows.slice(0, fpose.rows.len()))
+                if blow_turn_mag > 0.0 {
+                    if fit_spec.use_hips {
+                        assert(fit_hips_idx >= 0 and pmap.moved[fit_hips_idx], "${label}: missing hips turn")
+                        assert_turn_near64(fmt(mut allocator, "${label}.hips"), pmap.turns[fit_hips_idx], planned[pose_idx].hips, 1e-9)
+                    }
+                    assert(fit_trunk_idx >= 0 and pmap.moved[fit_trunk_idx], "${label}: missing trunk turn")
+                    assert_turn_near64(fmt(mut allocator, "${label}.trunk"), pmap.turns[fit_trunk_idx], planned[pose_idx].trunk, 1e-9)
+                } else if result.added_body_limbs {
+                    if geom.hips_idx < 0 and fit_hips_idx >= 0 {
+                        assert(not pmap.moved[fit_hips_idx], "${label}: zero-turn blow must not move newly added 'hips'")
+                    }
+                    if geom.trunk_idx < 0 and fit_trunk_idx >= 0 {
+                        assert(not pmap.moved[fit_trunk_idx], "${label}: zero-turn blow must not move newly added 'trunk'")
+                    }
+                }
+                if pname == {
+                    "wind_up" => set wu_opt = some(pmap)
+                    "through" => set th_opt = some(pmap)
+                    "strike"  => set st_opt = some(pmap)
+                    "follow"  => set fo_opt = some(pmap)
+                    else      => panic("${label}: unexpected blow pose name")
+                }
+            }
+            struct(
+                wu_map = wu_opt orelse panic("${orig_rig.id}.${fblow.kind}: missing wind_up"),
+                th_opt = th_opt,
+                st_map = st_opt orelse panic("${orig_rig.id}.${fblow.kind}: missing strike"),
+                fo_opt = fo_opt,
+            )
+        }
+
+        let wu_back = {
+            let wu_yaw = planned[0].total_yaw
+            let rot_sh = math3::mvec(math3::Mat3.rot_y_deg(wu_yaw), shoulder)
+            math3::Vec3(x = 0.0, y = 0.0, z = (rot_sh.z - shoulder.z) * spec::hand_back_for(fit_spec, fblow.kind))
+        }
+
+        let blow_err = {
+            let mut w_strike_mm  = 0.0
+            let mut w_landing_mm = 0.0
+            let mut w_overall_mm = 0.0
+            let mut w_flat_deg   = 0.0
+            let mut s_strike_mm  = 0.0
+            let mut s_landing_mm = 0.0
+            let mut s_overall_mm = 0.0
+            let mut s_flat_deg   = 0.0
+
+            for sample in 0..grid.sample_count {
+                let orig_t = fk::eval_blow_turns(mut allocator, poses_doc, orig_rig, orig_blow, grid.times_s[sample], none)
+                let orig_f = fk::eval_frames(mut allocator, orig_limbs, orig_t.slice(0, orig_t.len()))
+                let fit_t  = eval_fitted_blow_turns(
+                    mut allocator,
+                    poses_doc,
+                    orig_blow,
+                    &pose_maps.wu_map,
+                    pose_maps.th_opt,
+                    &pose_maps.st_map,
+                    pose_maps.fo_opt,
+                    fit_limbs.len(),
+                    grid.times_s[sample],
+                )
+                let fit_f = fk::eval_frames(mut allocator, fit_limbs, fit_t.slice(0, fit_t.len()))
+
+                let wu_weight = grid.pose_weights[sample * grid.pose_count]
+                let back_s    = math3::vscale(wu_back, wu_weight)
+                let orig_w    = orig_f[geom.weapon_chain[2]]
+                let fit_w     = fit_f[fit_weapon_idx]
+                let goal_w    = math3::Frame(r = orig_w.r, base = math3::vadd(orig_w.base, back_s))
+
+                let e_fist = math3::vdist(math3::apply(fit_w, geom.fist), math3::apply(goal_w, geom.fist)) * 1000.0
+                let e_tip  = math3::vdist(math3::apply(fit_w, geom.blade_tip), math3::apply(goal_w, geom.blade_tip)) * 1000.0
+                let w_err  = max(e_fist, e_tip)
+
+                set w_overall_mm = max(w_overall_mm, w_err)
+                if grid.is_strike[sample] {
+                    set w_strike_mm = max(w_strike_mm, w_err)
+                    let w_ang       = math3::angle_between_deg(math3::mvec(fit_w.r, geom.blade_flat), math3::mvec(goal_w.r, geom.blade_flat))
+                    set w_flat_deg  = max(w_flat_deg, w_ang)
+                }
+                if sample == grid.landing_sample {
+                    set w_landing_mm = w_err
+                }
+
+                if geom.has_shield {
+                    let mut hips_s  = math3::REST64
+                    let mut trunk_s = math3::REST64
+                    let row_off = sample * grid.pose_count
+                    for pose_idx in 0..grid.pose_count {
+                        let weight = grid.pose_weights[row_off + pose_idx]
+                        if weight == 0.0 then continue
+                        set hips_s  = math3::turn_add(hips_s, math3::turn_scale(planned[pose_idx].hips, weight))
+                        set trunk_s = math3::turn_add(trunk_s, math3::turn_scale(planned[pose_idx].trunk, weight))
+                    }
+                    let body_yaw = hips_s.yaw_deg + trunk_s.yaw_deg
+                    let ride_yaw = (min(body_yaw, 0.0) * fit_spec.rides) + (max(body_yaw, 0.0) * fit_spec.rides_left)
+                    let y_mat    = math3::Mat3.rot_y_deg(ride_yaw)
+
+                    let orig_s  = orig_f[geom.shield_chain[2]]
+                    let fit_s   = fit_f[fit_shield_idx]
+                    let goal_sh = math3::Frame(r = math3::mmul(y_mat, orig_s.r), base = math3::mvec(y_mat, orig_s.base))
+
+                    let err0  = math3::vdist(math3::apply(fit_s, sh_m0), math3::apply(goal_sh, sh_m0)) * 1000.0
+                    let err1  = math3::vdist(math3::apply(fit_s, sh_m1), math3::apply(goal_sh, sh_m1)) * 1000.0
+                    let err2  = math3::vdist(math3::apply(fit_s, sh_m2), math3::apply(goal_sh, sh_m2)) * 1000.0
+                    let s_err = max(err0, max(err1, err2))
+
+                    set s_overall_mm = max(s_overall_mm, s_err)
+                    if grid.is_strike[sample] {
+                        set s_strike_mm = max(s_strike_mm, s_err)
+                        let s_ang       = math3::angle_between_deg(math3::mvec(fit_s.r, geom.board_n), math3::mvec(goal_sh.r, geom.board_n))
+                        set s_flat_deg  = max(s_flat_deg, s_ang)
+                    }
+                    if sample == grid.landing_sample {
+                        set s_landing_mm = s_err
+                    }
+                }
+            }
+
+            struct(
+                w_strike_mm  = w_strike_mm,
+                w_landing_mm = w_landing_mm,
+                w_overall_mm = w_overall_mm,
+                w_flat_deg   = w_flat_deg,
+                s_strike_mm  = s_strike_mm,
+                s_landing_mm = s_landing_mm,
+                s_overall_mm = s_overall_mm,
+                s_flat_deg   = s_flat_deg,
+            )
+        }
+
+        let lim_strike  = if blow_turn_mag == 0.0 then 0.1 else 25.0
+        let lim_landing = if blow_turn_mag == 0.0 then 0.1 else 25.0
+        let lim_overall = if blow_turn_mag == 0.0 then 0.1 else 70.0
+        let lim_flat    = if blow_turn_mag == 0.0 then 0.1 else 15.0
+
+        assert(blow_err.w_strike_mm <= lim_strike, "FK ${orig_rig.id}.blow.${fblow.kind} [weapon]: strike ${blow_err.w_strike_mm} mm > ${lim_strike} mm")
+        assert(blow_err.w_landing_mm <= lim_landing, "FK ${orig_rig.id}.blow.${fblow.kind} [weapon]: landing ${blow_err.w_landing_mm} mm > ${lim_landing} mm")
+        assert(blow_err.w_overall_mm <= lim_overall, "FK ${orig_rig.id}.blow.${fblow.kind} [weapon]: overall ${blow_err.w_overall_mm} mm > ${lim_overall} mm")
+        assert(blow_err.w_flat_deg <= lim_flat, "FK ${orig_rig.id}.blow.${fblow.kind} [weapon]: flat ${blow_err.w_flat_deg} deg > ${lim_flat} deg")
+
+        if geom.has_shield {
+            assert(blow_err.s_strike_mm <= lim_strike, "FK ${orig_rig.id}.blow.${fblow.kind} [shield]: strike ${blow_err.s_strike_mm} mm > ${lim_strike} mm")
+            assert(blow_err.s_landing_mm <= lim_landing, "FK ${orig_rig.id}.blow.${fblow.kind} [shield]: landing ${blow_err.s_landing_mm} mm > ${lim_landing} mm")
+            assert(blow_err.s_overall_mm <= lim_overall, "FK ${orig_rig.id}.blow.${fblow.kind} [shield]: overall ${blow_err.s_overall_mm} mm > ${lim_overall} mm")
+            assert(blow_err.s_flat_deg <= lim_flat, "FK ${orig_rig.id}.blow.${fblow.kind} [shield]: flat ${blow_err.s_flat_deg} deg > ${lim_flat} deg")
+        }
+    }
+    assert(seen_blows.len() == expected_blow_count, "${orig_rig.id}: fitted blow count ${seen_blows.len()} != expected ${expected_blow_count}")
+    for kind_idx, kind in rules.kinds {
+        if kind_idx < orig_rig.blows.len() and orig_rig.blows[kind_idx] != none {
+            assert(seen_blows.contains(kind), "${orig_rig.id}: missing fitted blow '${kind}'")
+        }
+    }
+
+    // Verify all fitted guards (zero ride, zero hand_back).
+    let mut seen_guards = Array[Str].with_cap(mut allocator, result.guards.len())
+    for fguard in result.guards {
+        assert(not seen_guards.contains(fguard.aim), "${orig_rig.id}: duplicate fitted guard '${fguard.aim}'")
+        mut seen_guards.push(mut allocator, fguard.aim)
+        let orig_guard = find_guard(rules, orig_rig, fguard.aim)
+        let guard_ang  = spec::guard_turn_for(fit_spec, fguard.aim)
+        let guard_mag  = spec::turn_mag(guard_ang)
+        let planned_g  = spec::rounded_body_turn(fit_spec, guard_ang, 0.0)
+        let label      = fmt(mut allocator, "${orig_rig.id}.guard.${fguard.aim}")
+
+        let mut orig_t = Array[math3::Turn64].with_cap(mut allocator, orig_limbs.len())
+        for i in 0..orig_limbs.len() {
+            let turn = if orig_guard.pose.moves[i] {
+                math3::Turn64.from_pose_turn(orig_guard.pose.turns[i])
+            } else {
+                math3::REST64
+            }
+            mut orig_t.push(mut allocator, turn)
+        }
+        let fit_map = PoseTurnMap.of_rows(mut allocator, label, fit_limbs, fguard.pose.slice(0, fguard.pose.len()))
+        if guard_mag > 0.0 {
+            if fit_spec.use_hips {
+                assert(fit_hips_idx >= 0 and fit_map.moved[fit_hips_idx], "${label}: missing hips turn")
+                assert_turn_near64(fmt(mut allocator, "${label}.hips"), fit_map.turns[fit_hips_idx], planned_g.hips, 1e-9)
+            }
+            assert(fit_trunk_idx >= 0 and fit_map.moved[fit_trunk_idx], "${label}: missing trunk turn")
+            assert_turn_near64(fmt(mut allocator, "${label}.trunk"), fit_map.turns[fit_trunk_idx], planned_g.trunk, 1e-9)
+        } else if result.added_body_limbs {
+            if geom.hips_idx < 0 and fit_hips_idx >= 0 {
+                assert(not fit_map.moved[fit_hips_idx], "${label}: zero-turn guard must not move newly added 'hips'")
+            }
+            if geom.trunk_idx < 0 and fit_trunk_idx >= 0 {
+                assert(not fit_map.moved[fit_trunk_idx], "${label}: zero-turn guard must not move newly added 'trunk'")
+            }
+        }
+
+        let orig_f = fk::eval_frames(mut allocator, orig_limbs, orig_t.slice(0, orig_t.len()))
+        let fit_f  = fk::eval_frames(mut allocator, fit_limbs, fit_map.turns.slice(0, fit_map.turns.len()))
+
+        let orig_w = orig_f[geom.weapon_chain[2]]
+        let fit_w  = fit_f[fit_weapon_idx]
+        let e_fist = math3::vdist(math3::apply(fit_w, geom.fist), math3::apply(orig_w, geom.fist)) * 1000.0
+        let e_tip  = math3::vdist(math3::apply(fit_w, geom.blade_tip), math3::apply(orig_w, geom.blade_tip)) * 1000.0
+        let w_err  = max(e_fist, e_tip)
+        let w_ang  = math3::angle_between_deg(math3::mvec(fit_w.r, geom.blade_flat), math3::mvec(orig_w.r, geom.blade_flat))
+
+        let lim_pos  = if guard_mag == 0.0 then 0.1 else 5.0
+        let lim_flat = if guard_mag == 0.0 then 0.1 else 2.0
+
+        assert(w_err <= lim_pos, "FK ${label} [weapon]: drift ${w_err} mm > ${lim_pos} mm")
+        assert(w_ang <= lim_flat, "FK ${label} [weapon]: flat ${w_ang} deg > ${lim_flat} deg")
+
+        if geom.has_shield {
+            let orig_s = orig_f[geom.shield_chain[2]]
+            let fit_s  = fit_f[fit_shield_idx]
+            let err0   = math3::vdist(math3::apply(fit_s, sh_m0), math3::apply(orig_s, sh_m0)) * 1000.0
+            let err1   = math3::vdist(math3::apply(fit_s, sh_m1), math3::apply(orig_s, sh_m1)) * 1000.0
+            let err2   = math3::vdist(math3::apply(fit_s, sh_m2), math3::apply(orig_s, sh_m2)) * 1000.0
+            let s_err  = max(err0, max(err1, err2))
+            let s_ang  = math3::angle_between_deg(math3::mvec(fit_s.r, geom.board_n), math3::mvec(orig_s.r, geom.board_n))
+            assert(s_err <= lim_pos, "FK ${label} [shield]: drift ${s_err} mm > ${lim_pos} mm")
+            assert(s_ang <= lim_flat, "FK ${label} [shield]: normal ${s_ang} deg > ${lim_flat} deg")
+        }
+    }
+    assert(seen_guards.len() == rules.aims.len(), "${orig_rig.id}: fitted guard count ${seen_guards.len()} != expected ${rules.aims.len()}")
+    for aim in rules.aims {
+        assert(seen_guards.contains(aim), "${orig_rig.id}: missing fitted guard '${aim}'")
+    }
+}
+
+fn mutate_rig_parry_in_poses(
+    allocator: *mut mem::Allocator,
+    poses_str: Str,
+    rig_id:    Str,
+    limb_id:   Str,
+    pitch_deg: f64,
+    roll_deg:  f64,
+    yaw_deg:   f64,
+) -> Str {
+    let mut doc = json::Value.parse(mut allocator, poses_str) orelse err {
+        panic("mutate_rig_parry_in_poses parse failed: ${err}")
+    }
+    let rigs_val = json::get(&doc, "rigs") orelse panic("missing rigs")
+    let mut rigs = json::Value.new_array(mut allocator)
+    let mut hit  = false
+    json::items(&rigs_val, { rig =>
+        let cur_id = if let id_val = json::get(&rig, "id") then (json::as_str(&id_val) orelse "") else ""
+        if cur_id != rig_id {
+            json::append(&mut rigs, mut allocator, rig)
+        } else {
+            let mut new_rig   = json::Value.new_object(mut allocator)
+            let mut new_parry = json::Value.new_object(mut allocator)
+            json::put(&mut new_parry, mut allocator, "limb", json::Value.Text(limb_id))
+            json::put(&mut new_parry, mut allocator, "pitch_deg", json::Value.Num(math3::fmt_tenths(mut allocator, pitch_deg)))
+            json::put(&mut new_parry, mut allocator, "roll_deg", json::Value.Num(math3::fmt_tenths(mut allocator, roll_deg)))
+            json::put(&mut new_parry, mut allocator, "yaw_deg", json::Value.Num(math3::fmt_tenths(mut allocator, yaw_deg)))
+            json::members(&rig, { rkey, rval =>
+                if rkey == "parry" {
+                    json::put(&mut new_rig, mut allocator, rkey, new_parry)
+                    set hit = true
+                } else {
+                    json::put(&mut new_rig, mut allocator, rkey, rval)
+                }
+            })
+            if not hit {
+                json::put(&mut new_rig, mut allocator, "parry", new_parry)
+                set hit = true
+            }
+            json::append(&mut rigs, mut allocator, new_rig)
+        }
+    })
+    assert(hit, "mutate_rig_parry_in_poses failed to locate '${rig_id}'")
+    json::put(&mut doc, mut allocator, "rigs", rigs)
+    return fmt(mut allocator, "${json::encode_indent(mut allocator, doc, 2)}\n").as_str()
+}
+
+fn rename_rig_in_poses(allocator: *mut mem::Allocator, poses_str: Str, old_id: Str, new_id: Str) -> Str {
+    let mut doc = json::Value.parse(mut allocator, poses_str) orelse err {
+        panic("rename_rig_in_poses parse failed: ${err}")
+    }
+    let rigs_val = json::get(&doc, "rigs") orelse panic("missing rigs")
+    let mut rigs = json::Value.new_array(mut allocator)
+    let mut hit  = false
+    json::items(&rigs_val, { rig =>
+        let cur_id = if let id_val = json::get(&rig, "id") then (json::as_str(&id_val) orelse "") else ""
+        if cur_id != old_id {
+            json::append(&mut rigs, mut allocator, rig)
+        } else {
+            let mut new_rig = json::Value.new_object(mut allocator)
+            json::members(&rig, { rkey, rval =>
+                if rkey == "id" {
+                    json::put(&mut new_rig, mut allocator, rkey, json::Value.Text(new_id))
+                    set hit = true
+                } else {
+                    json::put(&mut new_rig, mut allocator, rkey, rval)
+                }
+            })
+            json::append(&mut rigs, mut allocator, new_rig)
+        }
+    })
+    assert(hit, "rename_rig_in_poses failed to locate '${old_id}'")
+    json::put(&mut doc, mut allocator, "rigs", rigs)
+    return fmt(mut allocator, "${json::encode_indent(mut allocator, doc, 2)}\n").as_str()
+}
+
+// Disproving bounds (fitted turn schema limits and FitResult.fit_rig rig-level rejections):
+// - `validate_fitted_turn` must accept exact `+/-360.0 deg` and `+/-2.0 m` (both sign combos) and reject
+//   `360.1`, `-360.1`, `2.001`, `-2.001`, `NaN` pitch/shift, and `+Inf`/`-Inf`.
+// - `FitResult.fit_rig` must reject unknown rigs, unknown/unstruck blow kinds and `hand_back_by_blow` keys,
+//   unknown guard aims, single-sided inverted `chest_lo_m` or `chest_hi_m` against extracted `RigGeom`,
+//   unsupported `through`/`follow` phases on `sword` `chop`, and nonzero guard turns on two-handed `both_hands`.
+#alloc fn test_fitter_turn_bounds_and_rig_validation() {
+    let mut arena     = #alloc mem::Arena.create(32 * mem::MB)
+    let mut allocator = mut arena.allocator()
+    let content = LoadedContent.load(&mut allocator)
+
+    // 1) validate_fitted_turn boundary acceptance and out-of-range / non-finite rejections.
+    let ok_hi = math3::Turn64(pitch_deg = 360.0, roll_deg = -360.0, yaw_deg = 360.0, shift = math3::Vec3(x = 2.0, y = -2.0, z = 2.0))
+    let ok_lo = math3::Turn64(pitch_deg = -360.0, roll_deg = 360.0, yaw_deg = -360.0, shift = math3::Vec3(x = -2.0, y = 2.0, z = -2.0))
+    validate_fitted_turn(&mut allocator, "boundary_hi", ok_hi) orelse err {
+        panic("validate_fitted_turn must accept +/-360 deg and +/-2.0 m: ${err}")
+    }
+    validate_fitted_turn(&mut allocator, "boundary_lo", ok_lo) orelse err {
+        panic("validate_fitted_turn must accept -/+360 deg and -/+2.0 m: ${err}")
+    }
+    let bad_turns = [
+        struct(label = "pitch 360.1", turn = math3::Turn64(pitch_deg = 360.1, roll_deg = 0.0, yaw_deg = 0.0, shift = math3::ZERO)),
+        struct(label = "yaw -360.1", turn = math3::Turn64(pitch_deg = 0.0, roll_deg = 0.0, yaw_deg = -360.1, shift = math3::ZERO)),
+        struct(label = "shift.x 2.001", turn = math3::Turn64(pitch_deg = 0.0, roll_deg = 0.0, yaw_deg = 0.0, shift = math3::Vec3(x = 2.001, y = 0.0, z = 0.0))),
+        struct(label = "shift.y -2.001", turn = math3::Turn64(pitch_deg = 0.0, roll_deg = 0.0, yaw_deg = 0.0, shift = math3::Vec3(x = 0.0, y = -2.001, z = 0.0))),
+        struct(label = "NaN pitch", turn = math3::Turn64(pitch_deg = math::NAN, roll_deg = 0.0, yaw_deg = 0.0, shift = math3::ZERO)),
+        struct(label = "NaN shift.z", turn = math3::Turn64(pitch_deg = 0.0, roll_deg = 0.0, yaw_deg = 0.0, shift = math3::Vec3(x = 0.0, y = 0.0, z = math::NAN))),
+        struct(label = "+Inf roll", turn = math3::Turn64(pitch_deg = 0.0, roll_deg = math::INF, yaw_deg = 0.0, shift = math3::ZERO)),
+        struct(label = "-Inf yaw", turn = math3::Turn64(pitch_deg = 0.0, roll_deg = 0.0, yaw_deg = -math::INF, shift = math3::ZERO)),
+        struct(label = "+Inf shift.x", turn = math3::Turn64(pitch_deg = 0.0, roll_deg = 0.0, yaw_deg = 0.0, shift = math3::Vec3(x = math::INF, y = 0.0, z = 0.0))),
+        struct(label = "-Inf shift.y", turn = math3::Turn64(pitch_deg = 0.0, roll_deg = 0.0, yaw_deg = 0.0, shift = math3::Vec3(x = 0.0, y = -math::INF, z = 0.0))),
+    ]
+    for bad in bad_turns {
+        if let _ = validate_fitted_turn(&mut allocator, bad.label, bad.turn) {
+            panic("validate_fitted_turn must reject '${bad.label}'")
+        } else _ {}
+    }
+
+    // 2) FitResult.fit_rig rejects rig-level mismatches, single-sided chest AABB inversions, and unsupported requests.
+    let bad_rig_specs = [
+        struct(label = "unknown rig", json = """{"rig": "no_such_rig"}"""),
+        struct(label = "unknown blow kind", json = """{"rig": "sword", "blows": {"from_rihgt": {"wind_up": [0, 0, -10], "strike": [0, 0, 10]}}}"""),
+        struct(label = "unstruck blow kind", json = """{"rig": "sword", "blows": {"overarm": {"wind_up": [0, 0, -10], "strike": [0, 0, 10]}}}"""),
+        struct(label = "unknown hand_back_by_blow", json = """{"rig": "sword", "hand_back_by_blow": {"from_rihgt": 0.8}}"""),
+        struct(label = "unstruck hand_back_by_blow", json = """{"rig": "sword", "hand_back_by_blow": {"overarm": 0.8}}"""),
+        struct(label = "unknown guard aim", json = """{"rig": "sword", "guards": {"hgih": [0, 0, -10]}}"""),
+        struct(label = "single-sided inverted chest_lo_m", json = """{"rig": "sword", "chest_lo_m": [0.5, 0.84, -0.14]}"""),
+        struct(label = "single-sided inverted chest_hi_m", json = """{"rig": "sword", "chest_hi_m": [-0.5, 1.48, 0.14]}"""),
+        struct(
+            label = "nonzero through on sword chop",
+            json  = """{"rig": "sword", "blows": {"chop": {"wind_up": [0.0, 0.0, -8.0], "through": [0.0, 0.0, 5.0], "strike": [0.0, 0.0, 10.0]}}}""",
+        ),
+        struct(
+            label = "nonzero follow on sword chop",
+            json  = """{"rig": "sword", "blows": {"chop": {"wind_up": [0.0, 0.0, -8.0], "strike": [0.0, 0.0, 10.0], "follow": [0.0, 0.0, 5.0]}}}""",
+        ),
+        struct(
+            label = "nonzero guard turn on two-handed both_hands",
+            json  = """{"rig": "both_hands", "use_hips": false, "guards": {"high": [0.0, 0.0, -10.0]}}""",
+        ),
+    ]
+    for bad_case in bad_rig_specs {
+        let parsed = spec::FitSpec.parse(&mut allocator, bad_case.json) orelse err {
+            panic("rig-validation case '${bad_case.label}' should parse before FitResult.fit_rig: ${err}")
+        }
+        if let _ = FitResult.fit_rig(&mut allocator, &content.shapes, &content.fights, &content.rules, &parsed) {
+            panic("expected FitResult.fit_rig to reject '${bad_case.label}'")
+        } else _ {}
+    }
+}
+
+// Disproving bounds (fitter-level one-handed zero-yaw parry vs two-handed branching-carrier rejection):
+// - A one-handed `bare_sword` mutated to `parry = { limb: "arm", pitch_deg: 40.0, roll_deg: 45.0, yaw_deg: 0.0 }`
+//   reloads cleanly through `poses::Poses.read` and fits nonzero guards (`guard_strength = 0.5`) cleanly via
+//   `FitResult.fit_rig` (`added_body_limbs == true`, all 4 guards `<= 0.5 cm`, `<= 2.0 deg`, `<= 75.0 mm` chest,
+//   no shield chain, independently FK-verified).
+// - `FitResult.fit_rig` rejects nonzero guard turns on two-handed branching-carrier rigs (both shipped `both_hands`
+//   and renamed `"halberd"` reloaded via `poses::Poses.read`) while accepting zero guard turns on `"halberd"` with
+//   `added_body_limbs == false` and passing independent FK verification.
+#alloc fn test_fit_one_handed_zero_yaw_parry_vs_two_handed_rejection() {
+    let mut arena     = #alloc mem::Arena.create(64 * mem::MB)
+    let mut allocator = mut arena.allocator()
+    let content = LoadedContent.load(&mut allocator)
+
+    // 1) Mutate bare_sword in memory to zero-yaw one-handed parry on "arm", reload via Poses.read, and fit nonzero guards.
+    let zero_yaw_json  = mutate_rig_parry_in_poses(&mut allocator, content.poses_text, "bare_sword", "arm", 40.0, 45.0, 0.0)
+    let zero_yaw_poses = read_poses_text(&mut allocator, zero_yaw_json, &content.shapes, &content.rules)
+    let bare_z_rig     = find_rig(&zero_yaw_poses, "bare_sword")
+    let bare_z_parry   = bare_z_rig.parry orelse panic("mutated bare_sword missing parry")
+    assert(bare_z_rig.limbs[bare_z_parry.limb].id == "arm" and bare_z_parry.most.yaw == 0.0, "mutated bare_sword parry must be arm with yaw == 0.0")
+
+    let bare_guard_spec = spec::FitSpec.parse(
+        &mut allocator,
+        """{
+            "rig": "bare_sword",
+            "guard_strength": 0.5,
+            "use_hips": true,
+            "guards": {
+                "high": [-5.0, 0.0, -14.0],
+                "low": [6.0, 0.0, -14.0],
+                "left": [2.0, 0.0, 26.0],
+                "right": [2.0, 0.0, -32.0]
+            }
+        }""",
+    ) orelse err {
+        panic("bare_guard_spec parse failed: ${err}")
+    }
+    let bare_z_fit = FitResult.fit_rig(&mut allocator, &content.shapes, &zero_yaw_poses, &content.rules, &bare_guard_spec) orelse err {
+        panic("FitResult.fit_rig must fit nonzero guards on one-handed zero-yaw parry bare_sword: ${err}")
+    }
+    assert(bare_z_fit.added_body_limbs, "one-handed zero-yaw bare_sword guard fit must add body limbs")
+    for guard in bare_z_fit.guards {
+        assert(guard.shield == none, "bare_sword guard '${guard.aim}' must have no shield chain")
+        assert_nonzero_guard_bounds("bare_sword_zero_yaw", guard.aim, guard.weapon)
+    }
+    verify_fit_result_fk(&mut allocator, &content.shapes, &zero_yaw_poses, &content.rules, bare_z_rig, &bare_guard_spec, &bare_z_fit)
+
+    // 2) FitResult.fit_rig rejects nonzero guard turns on shipped two-handed `both_hands`.
+    let bh_nz = spec::FitSpec.parse(&mut allocator, """{"rig": "both_hands", "use_hips": false, "guards": {"high": [0.0, 0.0, -10.0]}}""") orelse err {
+        panic("bh_nz parse failed: ${err}")
+    }
+    if let _ = FitResult.fit_rig(&mut allocator, &content.shapes, &content.fights, &content.rules, &bh_nz) {
+        panic("FitResult.fit_rig must reject nonzero guard turns on shipped 'both_hands'")
+    } else _ {}
+
+    // 3) Renamed two-handed branching-carrier rig `"halberd"` reloaded via Poses.read: reject nonzero guards, accept zero guards.
+    let halberd_json  = rename_rig_in_poses(&mut allocator, content.poses_text, "both_hands", "halberd")
+    let halberd_poses = read_poses_text(&mut allocator, halberd_json, &content.shapes, &content.rules)
+    let halberd_rig   = find_rig(&halberd_poses, "halberd")
+
+    let halberd_nz = spec::FitSpec.parse(&mut allocator, """{"rig": "halberd", "use_hips": false, "guards": {"high": [0.0, 0.0, -10.0]}}""") orelse err {
+        panic("halberd_nz parse failed: ${err}")
+    }
+    if let _ = FitResult.fit_rig(&mut allocator, &content.shapes, &halberd_poses, &content.rules, &halberd_nz) {
+        panic("FitResult.fit_rig must reject nonzero guard turns on renamed 'halberd' two-handed rig")
+    } else _ {}
+
+    let halberd_z = spec::FitSpec.parse(&mut allocator, """{"rig": "halberd", "use_hips": false, "guards": {"high": [0.0, 0.0, 0.0]}}""") orelse err {
+        panic("halberd_z parse failed: ${err}")
+    }
+    let halberd_fit = FitResult.fit_rig(&mut allocator, &content.shapes, &halberd_poses, &content.rules, &halberd_z) orelse err {
+        panic("FitResult.fit_rig must accept zero guard turns on renamed 'halberd' two-handed rig: ${err}")
+    }
+    assert(not halberd_fit.added_body_limbs, "zero guard turn on renamed 'halberd' must keep added_body_limbs == false")
+    verify_fit_result_fk(&mut allocator, &content.shapes, &halberd_poses, &content.rules, halberd_rig, &halberd_z, &halberd_fit)
+}
+
+// Disproving bounds (derived from DESIGN.md Step 2 & two-handed parry preservation):
+// - Zero-turn fitting across `sword`, `spear`, `bare_sword`, `lance`, and `both_hands` must NOT add body limbs
+//   (`added_body_limbs == false`) or alter limb count.
+// - Every blow and guard chain must satisfy `<= 0.01 cm` (0.1 mm) strike/landing/overall error, `<= 0.01 deg`
+//   orientation error, and `cost <= 1e-18`.
+// - Every emitted blow and guard row must match shipped `content/render/poses.json` angles and shifts to `1e-9`,
+//   and independent `fk::eval_frames` verification must confirm `<= 0.1 mm` position drift and `<= 0.1 deg`
+//   orientation drift across all 40 blow samples and all 4 guards.
+// - `both_hands` retains `parry` on `"trunk"` with `poses::carries_branch == true` and `most.yaw == 0.0`, and
+//   `format_fit_summary` produces non-empty output naming the rig, blows, and guards.
+#alloc fn test_zero_turn_identity_all_four_families_and_both_hands() {
+    let mut arena     = #alloc mem::Arena.create(64 * mem::MB)
+    let mut allocator = mut arena.allocator()
+    let content = LoadedContent.load(&mut allocator)
+
+    let families = [
+        struct(rig_id = "sword",      use_hips = true),
+        struct(rig_id = "spear",      use_hips = true),
+        struct(rig_id = "bare_sword", use_hips = true),
+        struct(rig_id = "lance",      use_hips = false),
+        struct(rig_id = "both_hands", use_hips = false),
+    ]
+
+    for fam in families {
+        let orig_rig = find_rig(&content.fights, fam.rig_id)
+        let fit_spec = spec::FitSpec.zero(&mut allocator, fam.rig_id, fam.use_hips)
+        let result   = FitResult.fit_rig(&mut allocator, &content.shapes, &content.fights, &content.rules, &fit_spec) orelse err {
+            panic("zero-turn fit failed for '${fam.rig_id}': ${err}")
+        }
+
+        assert(not result.added_body_limbs, "${fam.rig_id}: zero-turn fit must not add body limbs")
+        assert(result.limbs.len() == orig_rig.limbs.len(), "${fam.rig_id}: limb count must match shipped rig")
+
+        for blow in result.blows {
+            let orig_blow = find_blow(&content.rules, orig_rig, blow.kind)
+            assert_zero_metrics(fam.rig_id, "blow", blow.kind, blow.weapon)
+            if let shield = blow.shield {
+                assert_zero_metrics(fam.rig_id, "blow", blow.kind, shield)
+            }
+            for fpose in blow.poses {
+                let orig_pose = blow_base_pose(orig_blow, fpose.name)
+                assert_pose_rows_match_shipped(
+                    fam.rig_id,
+                    blow.kind,
+                    fpose.name,
+                    orig_rig,
+                    orig_pose,
+                    fpose.rows.slice(0, fpose.rows.len()),
+                )
+            }
+        }
+
+        for guard in result.guards {
+            let orig_guard = find_guard(&content.rules, orig_rig, guard.aim)
+            assert_zero_metrics(fam.rig_id, "guard", guard.aim, guard.weapon)
+            if let shield = guard.shield {
+                assert_zero_metrics(fam.rig_id, "guard", guard.aim, shield)
+            }
+            assert_pose_rows_match_shipped(
+                fam.rig_id,
+                guard.aim,
+                "pose",
+                orig_rig,
+                &orig_guard.pose,
+                guard.pose.slice(0, guard.pose.len()),
+            )
+        }
+
+        verify_fit_result_fk(&mut allocator, &content.shapes, &content.fights, &content.rules, orig_rig, &fit_spec, &result)
+
+        if fam.rig_id == "both_hands" {
+            let parry = orig_rig.parry orelse panic("both_hands must keep parry definition")
+            assert(orig_rig.limbs[parry.limb].id == "trunk", "both_hands parry must be on 'trunk'")
+            assert(
+                poses::carries_branch(orig_rig.limbs.slice(0, orig_rig.limbs.len()), parry.limb, orig_rig.weapon),
+                "both_hands parry limb must satisfy poses::carries_branch",
+            )
+            assert(parry.most.yaw == 0.0, "both_hands parry yaw must be 0.0")
+        }
+
+        if fam.rig_id == "sword" {
+            let summary = format_fit_summary(&mut allocator, &result)
+            assert(summary.len() > 0, "format_fit_summary must not be empty")
+            assert(summary.contains("rig 'sword'"), "format_fit_summary must name rig id")
+            assert(summary.contains("blow chop"), "format_fit_summary must include blow kind")
+            assert(summary.contains("guard high"), "format_fit_summary must include guard aim")
+        }
+    }
+}
+
+// Disproving bounds (sword straight blows `chop`, `thrust` + all 4 guards, `starts=4`):
+// - `added_body_limbs == true`, 8 limbs `hips -> trunk -> {arm, off_arm}`, `|hips.yaw| <= 17.0 deg`.
+// - Requested blows within `<= 2.5 cm` strike/landing, `<= 7.0 cm` overall, `<= 15.0 deg` flat, `<= 75.0 mm`
+//   chest, `<= 25.0 mm` shield; all 4 guards within `<= 0.5 cm`, `<= 2.0 deg`; unrequested cuts at zero drift;
+//   independently verified via `fk::eval_frames`.
+#alloc fn test_fit_sword_told_straight_blows_and_guards() {
+    let mut arena     = #alloc mem::Arena.create(64 * mem::MB)
+    let mut allocator = mut arena.allocator()
+    let content  = LoadedContent.load(&mut allocator)
+    let orig_rig = find_rig(&content.fights, "sword")
+    let full     = spec::FitSpec.told_sword(&mut allocator)
+
+    let mut straight_blows = Array[spec::BlowTurns].with_cap(&mut allocator, 2)
+    for blow in full.blows {
+        if blow.kind == "chop" or blow.kind == "thrust" {
+            mut straight_blows.push(&mut allocator, blow)
+        }
+    }
+    let fit_spec = spec::FitSpec(
+        rig                  = full.rig,
+        strength             = full.strength,
+        guard_strength       = full.guard_strength,
+        use_hips             = full.use_hips,
+        hips_share           = full.hips_share,
+        hips_most_deg        = full.hips_most_deg,
+        through_lead_deg     = full.through_lead_deg,
+        hand_back            = full.hand_back,
+        hand_back_by_blow    = Array[spec::HandBackOverride].with_cap(&mut allocator, 0),
+        rides                = full.rides,
+        rides_left           = full.rides_left,
+        trunk_joint_override = none,
+        hips_joint_override  = none,
+        chest_lo_override    = none,
+        chest_hi_override    = none,
+        blows                = straight_blows,
+        guards               = full.guards,
+    )
+
+    let result = FitResult.fit_rig(&mut allocator, &content.shapes, &content.fights, &content.rules, &fit_spec) orelse err {
+        panic("sword straight+guards fit_rig failed: ${err}")
+    }
+    assert(result.added_body_limbs, "sword straight+guards turn must add hips and trunk")
+    assert(result.limbs.len() == 8, "sword full turn must have 8 limbs, got ${result.limbs.len()}")
+    let limbs_sl = result.limbs.slice(0, result.limbs.len())
+    let hips_def = find_limb_def(limbs_sl, "hips")    orelse panic("sword missing hips limb")
+    let trk_def  = find_limb_def(limbs_sl, "trunk")   orelse panic("sword missing trunk limb")
+    let arm_def  = find_limb_def(limbs_sl, "arm")     orelse panic("sword missing arm limb")
+    let off_def  = find_limb_def(limbs_sl, "off_arm") orelse panic("sword missing off_arm limb")
+    assert(hips_def.parent == "", "hips must be root limb")
+    assert(trk_def.parent == "hips", "trunk must be parented on hips")
+    assert(arm_def.parent == "trunk" and off_def.parent == "trunk", "arm and off_arm must be reparented on trunk")
+
+    for blow in result.blows {
+        let shield = blow.shield orelse panic("sword blow '${blow.kind}' must have shield metrics")
+        if blow.kind == "chop" or blow.kind == "thrust" {
+            assert_nonzero_blow_bounds("sword", blow.kind, blow.weapon)
+            assert_nonzero_blow_bounds("sword", blow.kind, shield)
+            for fpose in blow.poses {
+                let hips_row = find_row(fpose.rows.slice(0, fpose.rows.len()), "hips") orelse panic("sword.${blow.kind}.${fpose.name} missing hips row")
+                assert(abs(hips_row.turn.yaw_deg) <= (17.0 + 1e-9), "sword.${blow.kind}.${fpose.name} hips yaw ${hips_row.turn.yaw_deg} exceeds 17.0")
+            }
+        } else {
+            assert_zero_metrics("sword", "blow", blow.kind, blow.weapon)
+            assert_zero_metrics("sword", "blow", blow.kind, shield)
+        }
+    }
+    for guard in result.guards {
+        assert_nonzero_guard_bounds("sword", guard.aim, guard.weapon)
+        let shield = guard.shield orelse panic("sword guard '${guard.aim}' must have shield metrics")
+        assert_nonzero_guard_bounds("sword", guard.aim, shield)
+        let hips_row = find_row(guard.pose.slice(0, guard.pose.len()), "hips") orelse panic("sword.guard.${guard.aim} missing hips row")
+        assert(abs(hips_row.turn.yaw_deg) <= (17.0 + 1e-9), "sword.guard.${guard.aim} hips yaw ${hips_row.turn.yaw_deg} exceeds 17.0")
+    }
+
+    verify_fit_result_fk(&mut allocator, &content.shapes, &content.fights, &content.rules, orig_rig, &fit_spec, &result)
+}
+
+// Disproving bounds (sword 4-pose cut blows `from_right`, `from_left` with `through`/`follow`/`through_lead_deg`/`hand_back_by_blow`, `starts=4`):
+// - `added_body_limbs == true`, 8 limbs, `|hips.yaw| <= 17.0 deg` on every cut pose.
+// - `from_right`/`from_left` within `<= 2.5 cm` strike/landing, `<= 7.0 cm` overall, `<= 15.0 deg` flat,
+//   `<= 75.0 mm` chest, `<= 25.0 mm` shield; unrequested blows and guards at zero drift (`<= 0.01 cm`, `cost <= 1e-18`);
+//   independently verified via `fk::eval_frames`.
+#alloc fn test_fit_sword_told_cut_blows() {
+    let mut arena     = #alloc mem::Arena.create(64 * mem::MB)
+    let mut allocator = mut arena.allocator()
+    let content  = LoadedContent.load(&mut allocator)
+    let orig_rig = find_rig(&content.fights, "sword")
+    let full     = spec::FitSpec.told_sword(&mut allocator)
+
+    let mut cut_blows = Array[spec::BlowTurns].with_cap(&mut allocator, 2)
+    for blow in full.blows {
+        if blow.kind == "from_right" or blow.kind == "from_left" {
+            mut cut_blows.push(&mut allocator, blow)
+        }
+    }
+    let fit_spec = spec::FitSpec(
+        rig                  = full.rig,
+        strength             = full.strength,
+        guard_strength       = full.guard_strength,
+        use_hips             = full.use_hips,
+        hips_share           = full.hips_share,
+        hips_most_deg        = full.hips_most_deg,
+        through_lead_deg     = full.through_lead_deg,
+        hand_back            = full.hand_back,
+        hand_back_by_blow    = full.hand_back_by_blow,
+        rides                = full.rides,
+        rides_left           = full.rides_left,
+        trunk_joint_override = none,
+        hips_joint_override  = none,
+        chest_lo_override    = none,
+        chest_hi_override    = none,
+        blows                = cut_blows,
+        guards               = Array[spec::GuardTurn].with_cap(&mut allocator, 0),
+    )
+
+    let result = FitResult.fit_rig(&mut allocator, &content.shapes, &content.fights, &content.rules, &fit_spec) orelse err {
+        panic("sword cut blows fit_rig failed: ${err}")
+    }
+    assert(result.added_body_limbs and result.limbs.len() == 8, "sword cut blows must add hips and trunk (8 limbs)")
+
+    for blow in result.blows {
+        let shield = blow.shield orelse panic("sword blow '${blow.kind}' must have shield metrics")
+        if blow.kind == "from_right" or blow.kind == "from_left" {
+            assert_nonzero_blow_bounds("sword", blow.kind, blow.weapon)
+            assert_nonzero_blow_bounds("sword", blow.kind, shield)
+            for fpose in blow.poses {
+                let hips_row = find_row(fpose.rows.slice(0, fpose.rows.len()), "hips") orelse panic("sword.${blow.kind}.${fpose.name} missing hips row")
+                assert(abs(hips_row.turn.yaw_deg) <= (17.0 + 1e-9), "sword.${blow.kind}.${fpose.name} hips yaw ${hips_row.turn.yaw_deg} exceeds 17.0")
+            }
+        } else {
+            assert_zero_metrics("sword", "blow", blow.kind, blow.weapon)
+            assert_zero_metrics("sword", "blow", blow.kind, shield)
+        }
+    }
+    for guard in result.guards {
+        let shield = guard.shield orelse panic("sword guard '${guard.aim}' must have shield metrics")
+        assert_zero_metrics("sword", "guard", guard.aim, guard.weapon)
+        assert_zero_metrics("sword", "guard", guard.aim, shield)
+    }
+
+    verify_fit_result_fk(&mut allocator, &content.shapes, &content.fights, &content.rules, orig_rig, &fit_spec, &result)
+}
+
+// Disproving bounds (spear full turns `default_spear`, `starts=4`):
+// - `added_body_limbs == true`, 8 limbs `hips -> trunk -> {arm, off_arm}`, `|hips.yaw| <= 17.0 deg`.
+// - Both blows within `<= 2.5 cm` strike/landing, `<= 7.0 cm` overall, `<= 15.0 deg` flat; all 4 guards
+//   within `<= 0.5 cm`, `<= 2.0 deg`; clearances `<= 75.0 mm` chest, `<= 25.0 mm` shield; independently FK-verified.
+#alloc fn test_fit_spear_full_turns() {
+    let mut arena     = #alloc mem::Arena.create(64 * mem::MB)
+    let mut allocator = mut arena.allocator()
+    let content  = LoadedContent.load(&mut allocator)
+    let orig_rig = find_rig(&content.fights, "spear")
+    let fit_spec = spec::FitSpec.default_spear(&mut allocator)
+
+    let result = FitResult.fit_rig(&mut allocator, &content.shapes, &content.fights, &content.rules, &fit_spec) orelse err {
+        panic("spear fit_rig failed: ${err}")
+    }
+    assert(result.added_body_limbs and result.limbs.len() == 8, "spear full turn must add hips and trunk (8 limbs)")
+    let limbs_sl = result.limbs.slice(0, result.limbs.len())
+    let hips_def = find_limb_def(limbs_sl, "hips")    orelse panic("spear missing hips limb")
+    let trk_def  = find_limb_def(limbs_sl, "trunk")   orelse panic("spear missing trunk limb")
+    let arm_def  = find_limb_def(limbs_sl, "arm")     orelse panic("spear missing arm limb")
+    let off_def  = find_limb_def(limbs_sl, "off_arm") orelse panic("spear missing off_arm limb")
+    assert(hips_def.parent == "" and trk_def.parent == "hips", "spear must wire hips -> trunk")
+    assert(arm_def.parent == "trunk" and off_def.parent == "trunk", "spear arms must reparent on trunk")
+
+    for blow in result.blows {
+        assert_nonzero_blow_bounds("spear", blow.kind, blow.weapon)
+        let shield = blow.shield orelse panic("spear blow '${blow.kind}' must have shield metrics")
+        assert_nonzero_blow_bounds("spear", blow.kind, shield)
+        for fpose in blow.poses {
+            let hips_row = find_row(fpose.rows.slice(0, fpose.rows.len()), "hips") orelse panic("spear.${blow.kind}.${fpose.name} missing hips row")
+            assert(abs(hips_row.turn.yaw_deg) <= (17.0 + 1e-9), "spear.${blow.kind}.${fpose.name} hips yaw ${hips_row.turn.yaw_deg} exceeds 17.0")
+        }
+    }
+    for guard in result.guards {
+        assert_nonzero_guard_bounds("spear", guard.aim, guard.weapon)
+        let shield = guard.shield orelse panic("spear guard '${guard.aim}' must have shield metrics")
+        assert_nonzero_guard_bounds("spear", guard.aim, shield)
+        let hips_row = find_row(guard.pose.slice(0, guard.pose.len()), "hips") orelse panic("spear.guard.${guard.aim} missing hips row")
+        assert(abs(hips_row.turn.yaw_deg) <= (17.0 + 1e-9), "spear.guard.${guard.aim} hips yaw ${hips_row.turn.yaw_deg} exceeds 17.0")
+    }
+
+    verify_fit_result_fk(&mut allocator, &content.shapes, &content.fights, &content.rules, orig_rig, &fit_spec, &result)
+}
+
+// Disproving bounds (weapon-only `bare_sword` straight blows `chop`/`thrust` + 4 guards, `starts=4`):
+// - No shield chain (`blow.shield == none`, `guard.shield == none`), 7 limbs `hips -> trunk -> {arm, off_arm}`,
+//   `|hips.yaw| <= 17.0 deg`.
+// - Requested straight blows within `<= 2.5 cm` strike/landing, `<= 7.0 cm` overall, `<= 15.0 deg` flat,
+//   `<= 75.0 mm` chest; all 4 guards within `<= 0.5 cm`, `<= 2.0 deg`; unrequested cuts at zero drift;
+//   free arm (`off_arm`/`off_forearm`) in guards retains exact shipped turns; independently FK-verified.
+#alloc fn test_fit_bare_sword_straight_and_guards() {
+    let mut arena     = #alloc mem::Arena.create(64 * mem::MB)
+    let mut allocator = mut arena.allocator()
+    let content  = LoadedContent.load(&mut allocator)
+    let orig_rig = find_rig(&content.fights, "bare_sword")
+    let full     = spec::FitSpec.default_bare_sword(&mut allocator)
+
+    let mut straight_blows = Array[spec::BlowTurns].with_cap(&mut allocator, 2)
+    for blow in full.blows {
+        if blow.kind == "chop" or blow.kind == "thrust" {
+            mut straight_blows.push(&mut allocator, blow)
+        }
+    }
+    let fit_spec = spec::FitSpec(
+        rig                  = full.rig,
+        strength             = full.strength,
+        guard_strength       = full.guard_strength,
+        use_hips             = full.use_hips,
+        hips_share           = full.hips_share,
+        hips_most_deg        = full.hips_most_deg,
+        through_lead_deg     = full.through_lead_deg,
+        hand_back            = full.hand_back,
+        hand_back_by_blow    = Array[spec::HandBackOverride].with_cap(&mut allocator, 0),
+        rides                = full.rides,
+        rides_left           = full.rides_left,
+        trunk_joint_override = none,
+        hips_joint_override  = none,
+        chest_lo_override    = none,
+        chest_hi_override    = none,
+        blows                = straight_blows,
+        guards               = full.guards,
+    )
+
+    let result = FitResult.fit_rig(&mut allocator, &content.shapes, &content.fights, &content.rules, &fit_spec) orelse err {
+        panic("bare_sword straight+guards fit_rig failed: ${err}")
+    }
+    assert(result.added_body_limbs and result.limbs.len() == 7, "bare_sword full turn must have 7 limbs (hips+trunk+5)")
+
+    for blow in result.blows {
+        assert(blow.shield == none, "bare_sword blow '${blow.kind}' must have no shield chain")
+        if blow.kind == "chop" or blow.kind == "thrust" {
+            assert_nonzero_blow_bounds("bare_sword", blow.kind, blow.weapon)
+            for fpose in blow.poses {
+                let hips_row = find_row(fpose.rows.slice(0, fpose.rows.len()), "hips") orelse panic("bare_sword.${blow.kind}.${fpose.name} missing hips row")
+                assert(abs(hips_row.turn.yaw_deg) <= (17.0 + 1e-9), "bare_sword.${blow.kind}.${fpose.name} hips yaw ${hips_row.turn.yaw_deg} exceeds 17.0")
+            }
+        } else {
+            assert_zero_metrics("bare_sword", "blow", blow.kind, blow.weapon)
+        }
+    }
+
+    let off_arm_idx = orig_rig.limbs.index_of_where({ limb =>
+        limb.id == "off_arm"
+    }) orelse panic("bare_sword missing off_arm")
+    let off_forearm_idx = orig_rig.limbs.index_of_where({ limb =>
+        limb.id == "off_forearm"
+    }) orelse panic("bare_sword missing off_forearm")
+    for guard in result.guards {
+        assert(guard.shield == none, "bare_sword guard '${guard.aim}' must have no shield chain")
+        assert_nonzero_guard_bounds("bare_sword", guard.aim, guard.weapon)
+        let orig_guard = find_guard(&content.rules, orig_rig, guard.aim)
+        let rows       = guard.pose.slice(0, guard.pose.len())
+        let hips_row   = find_row(rows, "hips")        orelse panic("bare_sword.guard.${guard.aim} missing hips row")
+        let oa_row     = find_row(rows, "off_arm")     orelse panic("bare_sword.guard.${guard.aim} missing off_arm")
+        let of_row     = find_row(rows, "off_forearm") orelse panic("bare_sword.guard.${guard.aim} missing off_forearm")
+        assert(abs(hips_row.turn.yaw_deg) <= (17.0 + 1e-9), "bare_sword.guard.${guard.aim} hips yaw ${hips_row.turn.yaw_deg} exceeds 17.0")
+        assert_turn_near64(
+            fmt(&mut allocator, "bare_sword.${guard.aim}.off_arm"),
+            oa_row.turn,
+            round_turn64(math3::Turn64.from_pose_turn(orig_guard.pose.turns[off_arm_idx])),
+            1e-9,
+        )
+        assert_turn_near64(
+            fmt(&mut allocator, "bare_sword.${guard.aim}.off_forearm"),
+            of_row.turn,
+            round_turn64(math3::Turn64.from_pose_turn(orig_guard.pose.turns[off_forearm_idx])),
+            1e-9,
+        )
+    }
+
+    verify_fit_result_fk(&mut allocator, &content.shapes, &content.fights, &content.rules, orig_rig, &fit_spec, &result)
+}
+
+// Disproving bounds (weapon-only `bare_sword` 4-pose cut blows `from_right`/`from_left`, `starts=4`):
+// - No shield chain (`blow.shield == none`, `guard.shield == none`), 7 limbs, `|hips.yaw| <= 17.0 deg`.
+// - `from_right`/`from_left` within `<= 2.5 cm` strike/landing, `<= 7.0 cm` overall, `<= 15.0 deg` flat,
+//   `<= 75.0 mm` chest; unrequested blows and guards at zero drift with free arm unchanged; independently FK-verified.
+#alloc fn test_fit_bare_sword_cut_blows() {
+    let mut arena     = #alloc mem::Arena.create(64 * mem::MB)
+    let mut allocator = mut arena.allocator()
+    let content  = LoadedContent.load(&mut allocator)
+    let orig_rig = find_rig(&content.fights, "bare_sword")
+    let full     = spec::FitSpec.default_bare_sword(&mut allocator)
+
+    let mut cut_blows = Array[spec::BlowTurns].with_cap(&mut allocator, 2)
+    for blow in full.blows {
+        if blow.kind == "from_right" or blow.kind == "from_left" {
+            mut cut_blows.push(&mut allocator, blow)
+        }
+    }
+    let fit_spec = spec::FitSpec(
+        rig                  = full.rig,
+        strength             = full.strength,
+        guard_strength       = full.guard_strength,
+        use_hips             = full.use_hips,
+        hips_share           = full.hips_share,
+        hips_most_deg        = full.hips_most_deg,
+        through_lead_deg     = full.through_lead_deg,
+        hand_back            = full.hand_back,
+        hand_back_by_blow    = full.hand_back_by_blow,
+        rides                = full.rides,
+        rides_left           = full.rides_left,
+        trunk_joint_override = none,
+        hips_joint_override  = none,
+        chest_lo_override    = none,
+        chest_hi_override    = none,
+        blows                = cut_blows,
+        guards               = Array[spec::GuardTurn].with_cap(&mut allocator, 0),
+    )
+
+    let result = FitResult.fit_rig(&mut allocator, &content.shapes, &content.fights, &content.rules, &fit_spec) orelse err {
+        panic("bare_sword cut blows fit_rig failed: ${err}")
+    }
+    assert(result.added_body_limbs and result.limbs.len() == 7, "bare_sword cut blows must have 7 limbs (hips+trunk+5)")
+
+    for blow in result.blows {
+        assert(blow.shield == none, "bare_sword blow '${blow.kind}' must have no shield chain")
+        if blow.kind == "from_right" or blow.kind == "from_left" {
+            assert_nonzero_blow_bounds("bare_sword", blow.kind, blow.weapon)
+            for fpose in blow.poses {
+                let hips_row = find_row(fpose.rows.slice(0, fpose.rows.len()), "hips") orelse panic("bare_sword.${blow.kind}.${fpose.name} missing hips row")
+                assert(abs(hips_row.turn.yaw_deg) <= (17.0 + 1e-9), "bare_sword.${blow.kind}.${fpose.name} hips yaw ${hips_row.turn.yaw_deg} exceeds 17.0")
+            }
+        } else {
+            assert_zero_metrics("bare_sword", "blow", blow.kind, blow.weapon)
+        }
+    }
+
+    let off_arm_idx = orig_rig.limbs.index_of_where({ limb =>
+        limb.id == "off_arm"
+    }) orelse panic("bare_sword missing off_arm")
+    let off_forearm_idx = orig_rig.limbs.index_of_where({ limb =>
+        limb.id == "off_forearm"
+    }) orelse panic("bare_sword missing off_forearm")
+    for guard in result.guards {
+        assert(guard.shield == none, "bare_sword guard '${guard.aim}' must have no shield chain")
+        assert_zero_metrics("bare_sword", "guard", guard.aim, guard.weapon)
+        let orig_guard = find_guard(&content.rules, orig_rig, guard.aim)
+        let rows       = guard.pose.slice(0, guard.pose.len())
+        let oa_row     = find_row(rows, "off_arm")     orelse panic("bare_sword.guard.${guard.aim} missing off_arm")
+        let of_row     = find_row(rows, "off_forearm") orelse panic("bare_sword.guard.${guard.aim} missing off_forearm")
+        assert_turn_matches_shipped("bare_sword", guard.aim, "off_arm", oa_row.turn, orig_guard.pose.turns[off_arm_idx])
+        assert_turn_matches_shipped("bare_sword", guard.aim, "off_forearm", of_row.turn, orig_guard.pose.turns[off_forearm_idx])
+    }
+
+    verify_fit_result_fk(&mut allocator, &content.shapes, &content.fights, &content.rules, orig_rig, &fit_spec, &result)
+}
+
+// Disproving bounds (rider lance chest-only rig `default_rider_lance` + `high` `[0, 0, 8]` quantization regression, `starts=4`):
+// - `use_hips == false`, no `"hips"` limb, 7 limbs with root `"trunk"` (`parent == ""`, `joint.y == 0.85`).
+// - Sideways shield (+X normal) and ~3.16 m iron lance tip converge within `<= 2.5 cm` blow strike/landing,
+//   `<= 7.0 cm` overall, `<= 15.0 deg` flat, `<= 0.5 cm` guard, `<= 2.0 deg` guard flat, `<= 75.0 mm` chest,
+//   `<= 25.0 mm` shield, including the `high` `[0, 0, 8]` quantization-stacking case; independently FK-verified.
+#alloc fn test_fit_rider_lance_chest_only() {
+    let mut arena     = #alloc mem::Arena.create(96 * mem::MB)
+    let mut allocator = mut arena.allocator()
+    let content  = LoadedContent.load(&mut allocator)
+    let orig_rig = find_rig(&content.fights, "lance")
+    let fit_spec = spec::FitSpec.default_rider_lance(&mut allocator)
+
+    let result = FitResult.fit_rig(&mut allocator, &content.shapes, &content.fights, &content.rules, &fit_spec) orelse err {
+        panic("lance fit_rig failed: ${err}")
+    }
+    assert(result.added_body_limbs, "lance fit must add trunk limb")
+    assert(not result.use_hips, "lance fit must keep use_hips == false")
+    assert(result.limbs.len() == 7, "lance chest-only must have 7 limbs (trunk + 6), got ${result.limbs.len()}")
+    let limbs_sl = result.limbs.slice(0, result.limbs.len())
+    assert(find_limb_def(limbs_sl, "hips") == none, "lance must not have a hips limb")
+    let trk_def = find_limb_def(limbs_sl, "trunk")   orelse panic("lance missing trunk limb")
+    let arm_def = find_limb_def(limbs_sl, "arm")     orelse panic("lance missing arm limb")
+    let off_def = find_limb_def(limbs_sl, "off_arm") orelse panic("lance missing off_arm limb")
+    assert(trk_def.parent == "", "lance trunk must be root limb")
+    assert(abs(trk_def.joint.y - 0.85) < 1e-5, "lance trunk joint.y must be 0.85, got ${trk_def.joint.y}")
+    assert(arm_def.parent == "trunk" and off_def.parent == "trunk", "lance arms must reparent on trunk")
+
+    for blow in result.blows {
+        assert_nonzero_blow_bounds("lance", blow.kind, blow.weapon)
+        let shield = blow.shield orelse panic("lance blow '${blow.kind}' must have shield metrics")
+        assert_nonzero_blow_bounds("lance", blow.kind, shield)
+    }
+    for guard in result.guards {
+        assert_nonzero_guard_bounds("lance", guard.aim, guard.weapon)
+        let shield = guard.shield orelse panic("lance guard '${guard.aim}' must have shield metrics")
+        assert_nonzero_guard_bounds("lance", guard.aim, shield)
+    }
+    verify_fit_result_fk(&mut allocator, &content.shapes, &content.fights, &content.rules, orig_rig, &fit_spec, &result)
+
+    // Quantization-stacking regression: long (~3.16 m) iron lance guard high [0, 0, 8] stays <= 5.0 mm / <= 2.0 deg.
+    let high8_spec = spec::FitSpec.parse(&mut allocator, """{"rig": "lance", "use_hips": false, "guards": {"high": [0.0, 0.0, 8.0]}}""") orelse err {
+        panic("lance high8 spec parse failed: ${err}")
+    }
+    let high8_fit = FitResult.fit_rig(&mut allocator, &content.shapes, &content.fights, &content.rules, &high8_spec) orelse err {
+        panic("lance high8 fit_rig failed: ${err}")
+    }
+    let mut saw_high8 = false
+    for guard in high8_fit.guards {
+        if guard.aim == "high" {
+            set saw_high8 = true
+            assert_nonzero_guard_bounds("lance_high8", guard.aim, guard.weapon)
+            let shield = guard.shield orelse panic("lance high8 guard missing shield metrics")
+            assert_nonzero_guard_bounds("lance_high8", guard.aim, shield)
+        }
+    }
+    assert(saw_high8, "lance high8 fit missing high guard")
+    verify_fit_result_fk(&mut allocator, &content.shapes, &content.fights, &content.rules, orig_rig, &high8_spec, &high8_fit)
+}
+
+fn turn64_to_pose_turn(turn: math3::Turn64) -> poses::Turn {
+    return poses::Turn(
+        pitch = f32(turn.pitch_deg * math3::DEG_TO_RAD),
+        roll  = f32(turn.roll_deg * math3::DEG_TO_RAD),
+        yaw   = f32(turn.yaw_deg * math3::DEG_TO_RAD),
+        shift = vecmath::Vec3(f32(turn.shift.x), f32(turn.shift.y), f32(turn.shift.z)),
+    )
+}
+
+fn pose_from_fitted_rows(allocator: *mut mem::Allocator, label: Str, limbs: []poses::Limb, rows: []FittedLimbTurn) -> poses::Pose {
+    let pmap = PoseTurnMap.of_rows(mut allocator, label, limbs, rows)
+    let mut turns = Array[poses::Turn].with_cap(mut allocator, limbs.len())
+    let mut spins = Array[poses::Spin].with_cap(mut allocator, limbs.len())
+    for i in 0..limbs.len() {
+        let turn = if pmap.moved[i] then turn64_to_pose_turn(pmap.turns[i]) else poses::REST
+        mut turns.push(mut allocator, turn)
+        mut spins.push(mut allocator, if pmap.moved[i] then poses::Spin.of(turn) else poses::STILL)
+    }
+    return poses::Pose(moves = pmap.moved, turns = turns, spins = spins)
+}
+
+fn remap_limb_index(orig_limbs: []poses::Limb, new_limbs: []poses::Limb, orig_idx: int) -> int {
+    if orig_idx < 0 or orig_idx >= orig_limbs.len() {
+        return -1
+    }
+    let id = orig_limbs[orig_idx].id
+    return new_limbs.index_of_where({ limb => limb.id == id }) orelse -1
+}
+
+fn poses_doc_from_fit_result(
+    allocator: *mut mem::Allocator,
+    base_doc:  *poses::Poses,
+    rules:     *melee::Rules,
+    orig_rig:  *poses::Rig,
+    fit:       *FitResult,
+) -> poses::Poses {
+    let orig_limbs = orig_rig.limbs.slice(0, orig_rig.limbs.len())
+    let new_limbs  = build_pose_limbs(mut allocator, orig_rig.id, fit.limbs.slice(0, fit.limbs.len()))
+    let new_sl     = new_limbs.slice(0, new_limbs.len())
+
+    let blows = {
+        let mut out = Array[?poses::Blow].with_cap(mut allocator, rules.kinds.len())
+        for _ in 0..rules.kinds.len() {
+            mut out.push(mut allocator, none)
+        }
+        for fblow in fit.blows {
+            let kind_idx  = rules.kinds.index_of(fblow.kind) orelse panic("unknown blow kind '${fblow.kind}'")
+            let orig_blow = &orig_rig.blows[kind_idx]        orelse panic("orig rig missing blow '${fblow.kind}'")
+            let mut wu_opt: ?poses::Pose    = none
+            let mut th_opt: ?poses::Through = none
+            let mut st_opt: ?poses::Pose    = none
+            let mut fo_opt: ?poses::Follow  = none
+            for fpose in fblow.poses {
+                let label = fmt(mut allocator, "${orig_rig.id}.${fblow.kind}.${fpose.name}")
+                let pose  = pose_from_fitted_rows(mut allocator, label, new_sl, fpose.rows.slice(0, fpose.rows.len()))
+                if fpose.name == {
+                    "wind_up" => set wu_opt = some(pose)
+                    "through" => {
+                        let orig_th = orig_blow.through orelse panic("unexpected through on '${fblow.kind}'")
+                        set th_opt  = some(poses::Through(pose = pose, share = orig_th.share, bend = orig_th.bend))
+                    }
+                    "strike" => set st_opt = some(pose)
+                    "follow" => {
+                        let orig_fo = orig_blow.follow orelse panic("unexpected follow on '${fblow.kind}'")
+                        set fo_opt  = some(poses::Follow(pose = pose, until_s = orig_fo.until_s))
+                    }
+                    else => panic("unexpected blow pose '${fpose.name}'")
+                }
+            }
+            let stills        = Array[bool].with_len(mut allocator, new_sl.len())
+            set out[kind_idx] = some(poses::Blow(
+                wind_up      = wu_opt orelse panic("fitted blow '${fblow.kind}' missing wind_up"),
+                through      = th_opt,
+                strike       = st_opt orelse panic("fitted blow '${fblow.kind}' missing strike"),
+                follow       = fo_opt,
+                strike_least = orig_blow.strike_least,
+                stills       = stills,
+            ))
+        }
+        out
+    }
+
+    let guards = {
+        let mut out = Array[poses::Guard].with_cap(mut allocator, rules.aims.len())
+        for aim_idx, aim in rules.aims {
+            let fguard_idx = fit.guards.index_of_where({ guard =>
+                guard.aim == aim
+            }) orelse panic("fitted guards missing '${aim}'")
+            let fguard     = &fit.guards[fguard_idx]
+            let orig_guard = &orig_rig.guards[aim_idx]
+            let label      = fmt(mut allocator, "${orig_rig.id}.guard.${aim}")
+            let pose = pose_from_fitted_rows(mut allocator, label, new_sl, fguard.pose.slice(0, fguard.pose.len()))
+            let stills     = Array[bool].with_len(mut allocator, new_sl.len())
+            mut out.push(mut allocator, poses::Guard(
+                pose   = pose,
+                stills = stills,
+                limb   = remap_limb_index(orig_limbs, new_sl, orig_guard.limb),
+            ))
+        }
+        out
+    }
+
+    let bodies = orig_rig.bodies.iter().into_array(mut allocator)
+    let parry  = if let orig_parry = orig_rig.parry {
+        let mapped = remap_limb_index(orig_limbs, new_sl, orig_parry.limb)
+        if mapped >= 0 then some(poses::Parry(limb = mapped, most = orig_parry.most)) else none
+    } else {
+        none
+    }
+    let mut rigs = Array[poses::Rig].with_cap(mut allocator, 1)
+    mut rigs.push(mut allocator, poses::Rig(
+        id     = orig_rig.id,
+        bodies = bodies,
+        limbs  = new_limbs,
+        blows  = blows,
+        guards = guards,
+        weapon = remap_limb_index(orig_limbs, new_sl, orig_rig.weapon),
+        shield = remap_limb_index(orig_limbs, new_sl, orig_rig.shield),
+        parry  = parry,
+    ))
+    return poses::Poses(
+        strike_share  = base_doc.strike_share,
+        recover_s     = base_doc.recover_s,
+        glide_s       = base_doc.glide_s,
+        rest_s        = base_doc.rest_s,
+        rest_within_m = base_doc.rest_within_m,
+        spring_share  = base_doc.spring_share,
+        spring_s      = base_doc.spring_s,
+        parry_s       = base_doc.parry_s,
+        parry_clear_m = base_doc.parry_clear_m,
+        parry_short_m = base_doc.parry_short_m,
+        wind_up_s     = base_doc.wind_up_s,
+        rigs          = rigs,
+    )
+}
+
+// Disproving bounds (refitting a hips-bearing rig with `use_hips = false`, fail-closed on dropped hips turns):
+// - On a hips-bearing `spear` rig where only `overarm` moves `hips` nonzero (while `underarm` and guards leave
+//   `hips` unmoved or moved to exact zero), refitting with `use_hips = false` and `overarm` turned succeeds
+//   cleanly, drops `"hips"`, and passes independent FK verification across all blows and guards.
+// - Refitting that same hips-bearing rig with `use_hips = false` when `overarm` is unturned (only `underarm`
+//   turned) fails closed with `FitError` rather than silently dropping `overarm`'s nonzero `hips` turn.
+// - Likewise, on a hips-bearing `spear` rig where guard `"high"` moves `hips` nonzero, refitting with
+//   `use_hips = false` when guard `"high"` is unturned (only `"low"` turned) fails closed with `FitError`.
+#alloc fn test_refit_hips_bearing_rig_with_use_hips_false() {
+    let mut arena     = #alloc mem::Arena.create(64 * mem::MB)
+    let mut allocator = mut arena.allocator()
+    let content    = LoadedContent.load(&mut allocator)
+    let spear_orig = find_rig(&content.fights, "spear")
+
+    // 1) Fit spear with use_hips = true on overarm only -> hips-bearing rig with nonzero hips on overarm,
+    //    unmoved hips on underarm and all 4 guards.
+    let seed_blow_spec = spec::FitSpec.parse(
+        &mut allocator,
+        """{
+            "rig": "spear",
+            "use_hips": true,
+            "blows": {
+                "overarm": {"wind_up": [-4.0, 0.0, -30.0], "strike": [6.0, 0.0, 20.0]}
+            }
+        }""",
+    ) orelse err {
+        panic("seed_blow_spec parse failed: ${err}")
+    }
+    let seed_blow_fit = FitResult.fit_rig_with_starts(&mut allocator, &content.shapes, &content.fights, &content.rules, &seed_blow_spec, starts = 1) orelse err {
+        panic("seed_blow_fit failed: ${err}")
+    }
+    let hips_poses = {
+        let mut built = poses_doc_from_fit_result(&mut allocator, &content.fights, &content.rules, spear_orig, &seed_blow_fit)
+        // Also mark hips moved with exact zero turn on an unturned guard ("high") to confirm zero-valued hips does not false-reject.
+        let hips_idx = built.rigs[0].limbs.index_of_where({ limb =>
+            limb.id == "hips"
+        }) orelse panic("hips-bearing spear missing 'hips'")
+        let high_idx = content.rules.aims.index_of("high") orelse panic("missing 'high' aim")
+        set built.rigs[0].guards[high_idx].pose.moves[hips_idx] = true
+        set built.rigs[0].guards[high_idx].pose.turns[hips_idx] = poses::REST
+        set built.rigs[0].guards[high_idx].pose.spins[hips_idx] = poses::STILL
+        built
+    }
+    let hips_rig = &hips_poses.rigs[0]
+
+    // (a) Refitting with use_hips = false and overarm turned succeeds cleanly and drops 'hips'.
+    let refit_ok_spec = spec::FitSpec.parse(
+        &mut allocator,
+        """{
+            "rig": "spear",
+            "use_hips": false,
+            "blows": {
+                "overarm": {"wind_up": [-4.0, 0.0, -24.0], "strike": [6.0, 0.0, 16.0]}
+            }
+        }""",
+    ) orelse err {
+        panic("refit_ok_spec parse failed: ${err}")
+    }
+    let refit_ok = FitResult.fit_rig_with_starts(&mut allocator, &content.shapes, &hips_poses, &content.rules, &refit_ok_spec, starts = 1) orelse err {
+        panic("refit with use_hips=false when unturned blows/guards have no nonzero hips must succeed: ${err}")
+    }
+    assert(refit_ok.added_body_limbs and not refit_ok.use_hips, "refit_ok must be chest-only with added_body_limbs")
+    assert(refit_ok.limbs.len() == 7, "refit_ok must drop hips (7 limbs), got ${refit_ok.limbs.len()}")
+    assert(find_limb_def(refit_ok.limbs.slice(0, refit_ok.limbs.len()), "hips") == none, "refit_ok must omit 'hips'")
+    verify_fit_result_fk(&mut allocator, &content.shapes, &hips_poses, &content.rules, hips_rig, &refit_ok_spec, &refit_ok)
+
+    // (b) Refitting with use_hips = false when overarm (which HAS nonzero moved hips) is unturned must fail closed.
+    let refit_drop_blow = spec::FitSpec.parse(
+        &mut allocator,
+        """{
+            "rig": "spear",
+            "use_hips": false,
+            "blows": {
+                "underarm": {"wind_up": [0.0, 0.0, -24.0], "strike": [5.0, 0.0, 16.0]}
+            }
+        }""",
+    ) orelse err {
+        panic("refit_drop_blow parse failed: ${err}")
+    }
+    if let _ = FitResult.fit_rig_with_starts(&mut allocator, &content.shapes, &hips_poses, &content.rules, &refit_drop_blow, starts = 1) {
+        panic("refit with use_hips=false must fail closed when unturned blow 'overarm' has nonzero moved hips")
+    } else _ {}
+
+    // (c) Guard branch: seed hips-bearing spear with nonzero hips on guard "high", then refit with use_hips = false
+    //     and only guard "low" turned -> must fail closed on unturned guard "high".
+    let seed_guard_spec = spec::FitSpec.parse(
+        &mut allocator,
+        """{
+            "rig": "spear",
+            "use_hips": true,
+            "guards": {"high": [-5.0, 0.0, -14.0]}
+        }""",
+    ) orelse err {
+        panic("seed_guard_spec parse failed: ${err}")
+    }
+    let seed_guard_fit = FitResult.fit_rig_with_starts(&mut allocator, &content.shapes, &content.fights, &content.rules, &seed_guard_spec, starts = 1) orelse err {
+        panic("seed_guard_fit failed: ${err}")
+    }
+    let hips_guard_poses = poses_doc_from_fit_result(&mut allocator, &content.fights, &content.rules, spear_orig, &seed_guard_fit)
+    let refit_drop_guard = spec::FitSpec.parse(
+        &mut allocator,
+        """{
+            "rig": "spear",
+            "use_hips": false,
+            "guards": {"low": [6.0, 0.0, -14.0]}
+        }""",
+    ) orelse err {
+        panic("refit_drop_guard parse failed: ${err}")
+    }
+    if let _ = FitResult.fit_rig_with_starts(&mut allocator, &content.shapes, &hips_guard_poses, &content.rules, &refit_drop_guard, starts = 1) {
+        panic("refit with use_hips=false must fail closed when unturned guard 'high' has nonzero moved hips")
+    } else _ {}
+}
+
+fn json_turn_row(
+    allocator: *mut mem::Allocator,
+    limb_id:   Str,
+    pitch_str: Str,
+    roll_str:  Str,
+    yaw_str:   Str,
+    sx_str:    Str,
+    sy_str:    Str,
+    sz_str:    Str,
+) -> json::Value {
+    let mut row = json::Value.new_object(mut allocator)
+    json::put(&mut row, mut allocator, "limb",      json::Value.Text(limb_id))
+    json::put(&mut row, mut allocator, "pitch_deg", json::Value.Num(pitch_str))
+    json::put(&mut row, mut allocator, "roll_deg",  json::Value.Num(roll_str))
+    json::put(&mut row, mut allocator, "yaw_deg",   json::Value.Num(yaw_str))
+    let mut shift = json::Value.new_array(mut allocator)
+    json::append(&mut shift, mut allocator, json::Value.Num(sx_str))
+    json::append(&mut shift, mut allocator, json::Value.Num(sy_str))
+    json::append(&mut shift, mut allocator, json::Value.Num(sz_str))
+    json::put(&mut row, mut allocator, "shift_m", shift)
+    return row
+}
+
+fn mutate_spear_sub_precision_in_poses(allocator: *mut mem::Allocator, poses_str: Str) -> Str {
+    let mut doc = json::Value.parse(mut allocator, poses_str) orelse err {
+        panic("mutate_spear_sub_precision_in_poses parse failed: ${err}")
+    }
+    let rigs_val = json::get(&doc, "rigs") orelse panic("missing rigs")
+    let mut rigs      = json::Value.new_array(mut allocator)
+    let mut hit_blow  = false
+    let mut hit_guard = false
+
+    let overarm_arm_row = json_turn_row(mut allocator, "arm", "12.34", "-5.67", "8.91", "0.0004", "-0.0004", "0.0004")
+    let guard_arm_row   = json_turn_row(mut allocator, "arm", "-14.26", "3.74", "-6.18", "0.0004", "0.0", "-0.0004")
+    let guard_off_row   = json_turn_row(mut allocator, "off_arm", "-113.84", "34.96", "13.92", "0.0004", "-0.0004", "0.0004")
+
+    json::items(&rigs_val, { rig =>
+        let cur_id = if let id_val = json::get(&rig, "id") then (json::as_str(&id_val) orelse "") else ""
+        if cur_id != "spear" {
+            json::append(&mut rigs, mut allocator, rig)
+        } else {
+            let mut new_rig = json::Value.new_object(mut allocator)
+            json::members(&rig, { rkey, rval =>
+                if rkey == "blows" {
+                    let mut new_blows = json::Value.new_array(mut allocator)
+                    json::items(&rval, { blow =>
+                        let bkind = if let kind_val = json::get(&blow, "kind") {
+                            (json::as_str(&kind_val) orelse "")
+                        } else {
+                            ""
+                        }
+                        if bkind != "overarm" {
+                            json::append(&mut new_blows, mut allocator, blow)
+                        } else {
+                            let mut new_blow = json::Value.new_object(mut allocator)
+                            json::members(&blow, { bkey, bval =>
+                                if bkey == "strike" {
+                                    let mut new_rows = json::Value.new_array(mut allocator)
+                                    json::items(&bval, { row =>
+                                        let lid = if let limb_val = json::get(&row, "limb") {
+                                            (json::as_str(&limb_val) orelse "")
+                                        } else {
+                                            ""
+                                        }
+                                        if lid == "arm" {
+                                            json::append(&mut new_rows, mut allocator, overarm_arm_row)
+                                            set hit_blow = true
+                                        } else {
+                                            json::append(&mut new_rows, mut allocator, row)
+                                        }
+                                    })
+                                    json::put(&mut new_blow, mut allocator, bkey, new_rows)
+                                } else {
+                                    json::put(&mut new_blow, mut allocator, bkey, bval)
+                                }
+                            })
+                            json::append(&mut new_blows, mut allocator, new_blow)
+                        }
+                    })
+                    json::put(&mut new_rig, mut allocator, rkey, new_blows)
+                } else if rkey == "guards" {
+                    let mut new_guards = json::Value.new_array(mut allocator)
+                    json::items(&rval, { guard =>
+                        let gaim = if let aim_val = json::get(&guard, "aim") {
+                            (json::as_str(&aim_val) orelse "")
+                        } else {
+                            ""
+                        }
+                        if gaim != "high" {
+                            json::append(&mut new_guards, mut allocator, guard)
+                        } else {
+                            let mut new_guard = json::Value.new_object(mut allocator)
+                            json::members(&guard, { gkey, gval =>
+                                if gkey == "pose" {
+                                    let mut new_rows = json::Value.new_array(mut allocator)
+                                    json::append(&mut new_rows, mut allocator, guard_arm_row)
+                                    json::items(&gval, { row =>
+                                        let lid = if let limb_val = json::get(&row, "limb") {
+                                            (json::as_str(&limb_val) orelse "")
+                                        } else {
+                                            ""
+                                        }
+                                        if lid == "off_arm" {
+                                            json::append(&mut new_rows, mut allocator, guard_off_row)
+                                            set hit_guard = true
+                                        } else {
+                                            json::append(&mut new_rows, mut allocator, row)
+                                        }
+                                    })
+                                    json::put(&mut new_guard, mut allocator, gkey, new_rows)
+                                } else {
+                                    json::put(&mut new_guard, mut allocator, gkey, gval)
+                                }
+                            })
+                            json::append(&mut new_guards, mut allocator, new_guard)
+                        }
+                    })
+                    json::put(&mut new_rig, mut allocator, rkey, new_guards)
+                } else {
+                    json::put(&mut new_rig, mut allocator, rkey, rval)
+                }
+            })
+            json::append(&mut rigs, mut allocator, new_rig)
+        }
+    })
+    assert(hit_blow and hit_guard, "mutate_spear_sub_precision_in_poses failed to mutate spear overarm.strike and guards.high")
+    json::put(&mut doc, mut allocator, "rigs", rigs)
+    return fmt(mut allocator, "${json::encode_indent(mut allocator, doc, 2)}\n").as_str()
+}
+
+fn mutate_spear_360_boundary_in_poses(allocator: *mut mem::Allocator, poses_str: Str) -> Str {
+    let mut doc = json::Value.parse(mut allocator, poses_str) orelse err {
+        panic("mutate_spear_360_boundary_in_poses parse failed: ${err}")
+    }
+    let rigs_val = json::get(&doc, "rigs") orelse panic("missing rigs")
+    let mut rigs      = json::Value.new_array(mut allocator)
+    let mut hit_wu    = false
+    let mut hit_st    = false
+    let mut hit_guard = false
+
+    let wu_arm_row    = json_turn_row(mut allocator, "arm", "-360.0", "360.0", "-360.0", "0.0", "0.0", "0.0")
+    let st_arm_row    = json_turn_row(mut allocator, "arm", "360.0", "-360.0", "360.0", "0.0", "0.0", "0.0")
+    let guard_arm_row = json_turn_row(mut allocator, "arm", "360.0", "-360.0", "360.0", "0.0", "0.0", "0.0")
+    let guard_off_row = json_turn_row(mut allocator, "off_arm", "-360.0", "360.0", "-360.0", "0.0", "0.0", "0.0")
+
+    json::items(&rigs_val, { rig =>
+        let cur_id = if let id_val = json::get(&rig, "id") then (json::as_str(&id_val) orelse "") else ""
+        if cur_id != "spear" {
+            json::append(&mut rigs, mut allocator, rig)
+        } else {
+            let mut new_rig = json::Value.new_object(mut allocator)
+            json::members(&rig, { rkey, rval =>
+                if rkey == "blows" {
+                    let mut new_blows = json::Value.new_array(mut allocator)
+                    json::items(&rval, { blow =>
+                        let bkind = if let kind_val = json::get(&blow, "kind") {
+                            (json::as_str(&kind_val) orelse "")
+                        } else {
+                            ""
+                        }
+                        if bkind != "overarm" {
+                            json::append(&mut new_blows, mut allocator, blow)
+                        } else {
+                            let mut new_blow = json::Value.new_object(mut allocator)
+                            json::members(&blow, { bkey, bval =>
+                                if bkey == "wind_up" or bkey == "strike" {
+                                    let is_wu = bkey == "wind_up"
+                                    let mut rows = json::Value.new_array(mut allocator)
+                                    json::items(&bval, { row =>
+                                        let lid = if let limb_val = json::get(&row, "limb") {
+                                            (json::as_str(&limb_val) orelse "")
+                                        } else {
+                                            ""
+                                        }
+                                        if lid == "arm" {
+                                            if is_wu {
+                                                json::append(&mut rows, mut allocator, wu_arm_row)
+                                                set hit_wu = true
+                                            } else {
+                                                json::append(&mut rows, mut allocator, st_arm_row)
+                                                set hit_st = true
+                                            }
+                                        } else {
+                                            json::append(&mut rows, mut allocator, row)
+                                        }
+                                    })
+                                    json::put(&mut new_blow, mut allocator, bkey, rows)
+                                } else {
+                                    json::put(&mut new_blow, mut allocator, bkey, bval)
+                                }
+                            })
+                            json::append(&mut new_blows, mut allocator, new_blow)
+                        }
+                    })
+                    json::put(&mut new_rig, mut allocator, rkey, new_blows)
+                } else if rkey == "guards" {
+                    let mut new_guards = json::Value.new_array(mut allocator)
+                    json::items(&rval, { guard =>
+                        let gaim = if let aim_val = json::get(&guard, "aim") {
+                            (json::as_str(&aim_val) orelse "")
+                        } else {
+                            ""
+                        }
+                        if gaim != "high" {
+                            json::append(&mut new_guards, mut allocator, guard)
+                        } else {
+                            let mut new_guard = json::Value.new_object(mut allocator)
+                            json::members(&guard, { gkey, gval =>
+                                if gkey == "pose" {
+                                    let mut rows = json::Value.new_array(mut allocator)
+                                    json::append(&mut rows, mut allocator, guard_arm_row)
+                                    json::items(&gval, { row =>
+                                        let lid = if let limb_val = json::get(&row, "limb") {
+                                            (json::as_str(&limb_val) orelse "")
+                                        } else {
+                                            ""
+                                        }
+                                        if lid == "off_arm" {
+                                            json::append(&mut rows, mut allocator, guard_off_row)
+                                            set hit_guard = true
+                                        } else if lid != "arm" {
+                                            json::append(&mut rows, mut allocator, row)
+                                        }
+                                    })
+                                    json::put(&mut new_guard, mut allocator, gkey, rows)
+                                } else {
+                                    json::put(&mut new_guard, mut allocator, gkey, gval)
+                                }
+                            })
+                            json::append(&mut new_guards, mut allocator, new_guard)
+                        }
+                    })
+                    json::put(&mut new_rig, mut allocator, rkey, new_guards)
+                } else {
+                    json::put(&mut new_rig, mut allocator, rkey, rval)
+                }
+            })
+            json::append(&mut rigs, mut allocator, new_rig)
+        }
+    })
+    assert(hit_wu and hit_st and hit_guard, "mutate_spear_360_boundary_in_poses failed to mutate spear overarm and guards.high")
+    json::put(&mut doc, mut allocator, "rigs", rigs)
+    return fmt(mut allocator, "${json::encode_indent(mut allocator, doc, 2)}\n").as_str()
+}
+
+fn assert_sub_precision_turn(
+    label:      Str,
+    got:        math3::Turn64,
+    orig_turn:  poses::Turn,
+    want_pitch: f64,
+    want_roll:  f64,
+    want_yaw:   f64,
+    want_shift: math3::Vec3,
+) {
+    let orig_t64 = math3::Turn64.from_pose_turn(orig_turn)
+    assert_turn_near64(label, got, orig_t64, 1e-9)
+    assert(abs(got.pitch_deg - want_pitch) <= 1e-4, "${label}: pitch_deg ${got.pitch_deg} != expected ${want_pitch}")
+    assert(abs(got.roll_deg - want_roll) <= 1e-4, "${label}: roll_deg ${got.roll_deg} != expected ${want_roll}")
+    assert(abs(got.yaw_deg - want_yaw) <= 1e-4, "${label}: yaw_deg ${got.yaw_deg} != expected ${want_yaw}")
+    assert(abs(got.shift.x - want_shift.x) <= 1e-6, "${label}: shift.x ${got.shift.x} != expected ${want_shift.x}")
+    assert(abs(got.shift.y - want_shift.y) <= 1e-6, "${label}: shift.y ${got.shift.y} != expected ${want_shift.y}")
+    assert(abs(got.shift.z - want_shift.z) <= 1e-6, "${label}: shift.z ${got.shift.z} != expected ${want_shift.z}")
+}
+
+fn assert_tight_zero_metrics(label: Str, metrics: ChainMetrics) {
+    assert(metrics.strike_max_cm <= 0.001, "${label} [${metrics.chain_name}]: strike_max_cm ${metrics.strike_max_cm} > 0.001 cm")
+    assert(metrics.landing_cm <= 0.001, "${label} [${metrics.chain_name}]: landing_cm ${metrics.landing_cm} > 0.001 cm")
+    assert(metrics.overall_max_cm <= 0.001, "${label} [${metrics.chain_name}]: overall_max_cm ${metrics.overall_max_cm} > 0.001 cm")
+    assert(metrics.flat_max_deg <= 0.01, "${label} [${metrics.chain_name}]: flat_max_deg ${metrics.flat_max_deg} > 0.01 deg")
+}
+
+// Disproving bounds (partial refits with changed body joint pivots or incompatible hierarchy overrides):
+// - On a hips-bearing `spear` rig with nonzero body turns on unturned blows or guards, refitting with a
+//   changed `trunk_joint_override` (`[0.0, 1.12, 0.0]`) or `hips_joint_override` (`[0.0, 0.84, 0.12]`)
+//   alters the unturned chain parent frame on `out_limbs` and MUST fail closed with `FitError`.
+// - On a hips-bearing rig whose `arm`, `off_arm` (shield), or non-chain `off_arm` (weapon-only `bare_sword`)
+//   parent is `"hips"` while `"trunk"` moves nonzero on an unturned blow, reparenting under `"trunk"` alters
+//   its parent frame and MUST fail closed with `FitError`.
+// - When unturned blows/guards have zero body turns, a changed `trunk_joint_override` (`[0.0, 1.08, 0.0]`)
+//   preserves unturned parent frames, succeeds cleanly with the override joint, and passes `verify_fit_result_fk`.
+// - Refitting a hips-bearing rig with nonzero unturned blows WITHOUT changing pivots succeeds cleanly,
+//   keeps unturned `overarm` within `<= 0.001 cm` / `<= 0.01 deg`, and passes `verify_fit_result_fk`.
+#alloc fn test_partial_refit_body_pivot_and_hierarchy_guards() {
+    let mut arena     = #alloc mem::Arena.create(96 * mem::MB)
+    let mut allocator = mut arena.allocator()
+    let content    = LoadedContent.load(&mut allocator)
+    let spear_orig = find_rig(&content.fights, "spear")
+
+    // 1) Seed a hips-bearing spear rig with BOTH overarm and underarm turned.
+    let seed_both_spec = spec::FitSpec.parse(
+        &mut allocator,
+        """{
+            "rig": "spear",
+            "use_hips": true,
+            "blows": {
+                "overarm": {"wind_up": [-4.0, 0.0, -30.0], "strike": [6.0, 0.0, 20.0]},
+                "underarm": {"wind_up": [0.0, 0.0, -24.0], "strike": [5.0, 0.0, 16.0]}
+            }
+        }""",
+    ) orelse err {
+        panic("seed_both_spec parse failed: ${err}")
+    }
+    let seed_both_fit = FitResult.fit_rig_with_starts(&mut allocator, &content.shapes, &content.fights, &content.rules, &seed_both_spec, starts = 1) orelse err {
+        panic("seed_both_fit failed: ${err}")
+    }
+    let hips_both_poses = poses_doc_from_fit_result(&mut allocator, &content.fights, &content.rules, spear_orig, &seed_both_fit)
+    let hips_both_rig   = &hips_both_poses.rigs[0]
+
+    // (a) Reject partial refit turning ONLY underarm with changed trunk_joint_override.
+    let bad_blow_trunk = spec::FitSpec.parse(
+        &mut allocator,
+        """{
+            "rig": "spear",
+            "use_hips": true,
+            "trunk_joint_m": [0.0, 1.12, 0.0],
+            "blows": {
+                "underarm": {"wind_up": [0.0, 0.0, -20.0], "strike": [5.0, 0.0, 14.0]}
+            }
+        }""",
+    ) orelse err {
+        panic("bad_blow_trunk parse failed: ${err}")
+    }
+    if let _ = FitResult.fit_rig_with_starts(&mut allocator, &content.shapes, &hips_both_poses, &content.rules, &bad_blow_trunk, starts = 1) {
+        panic("expected FitError when trunk_joint_override alters unturned blow 'overarm' parent frame")
+    } else err {
+        assert(
+            err.why.contains("spear") and err.why.contains("overarm") and err.why.contains("weapon") and err.why.contains("incompatible"),
+            "unexpected FitError for bad_blow_trunk: ${err.why}",
+        )
+    }
+
+    // (b) Reject partial refit turning ONLY underarm with changed hips_joint_override.
+    let bad_blow_hips = spec::FitSpec.parse(
+        &mut allocator,
+        """{
+            "rig": "spear",
+            "use_hips": true,
+            "hips_joint_m": [0.0, 0.84, 0.12],
+            "blows": {
+                "underarm": {"wind_up": [0.0, 0.0, -20.0], "strike": [5.0, 0.0, 14.0]}
+            }
+        }""",
+    ) orelse err {
+        panic("bad_blow_hips parse failed: ${err}")
+    }
+    if let _ = FitResult.fit_rig_with_starts(&mut allocator, &content.shapes, &hips_both_poses, &content.rules, &bad_blow_hips, starts = 1) {
+        panic("expected FitError when hips_joint_override alters unturned blow 'overarm' parent frame")
+    } else err {
+        assert(
+            err.why.contains("spear") and err.why.contains("overarm") and err.why.contains("weapon") and err.why.contains("incompatible"),
+            "unexpected FitError for bad_blow_hips: ${err.why}",
+        )
+    }
+
+    // 2) Seed a hips-bearing spear rig with turned guard "high", then reject partial refit turning ONLY "low"
+    //    with changed trunk_joint_override AND with changed hips_joint_override.
+    let seed_guard_spec = spec::FitSpec.parse(
+        &mut allocator,
+        """{
+            "rig": "spear",
+            "use_hips": true,
+            "guards": {"high": [-5.0, 0.0, -14.0]}
+        }""",
+    ) orelse err {
+        panic("seed_guard_spec parse failed: ${err}")
+    }
+    let seed_guard_fit = FitResult.fit_rig_with_starts(&mut allocator, &content.shapes, &content.fights, &content.rules, &seed_guard_spec, starts = 1) orelse err {
+        panic("seed_guard_fit failed: ${err}")
+    }
+    let hips_guard_poses = poses_doc_from_fit_result(&mut allocator, &content.fights, &content.rules, spear_orig, &seed_guard_fit)
+
+    let bad_guard_trunk = spec::FitSpec.parse(
+        &mut allocator,
+        """{
+            "rig": "spear",
+            "use_hips": true,
+            "trunk_joint_m": [0.0, 1.12, 0.0],
+            "guards": {"low": [6.0, 0.0, -14.0]}
+        }""",
+    ) orelse err {
+        panic("bad_guard_trunk parse failed: ${err}")
+    }
+    if let _ = FitResult.fit_rig_with_starts(&mut allocator, &content.shapes, &hips_guard_poses, &content.rules, &bad_guard_trunk, starts = 1) {
+        panic("expected FitError when trunk_joint_override alters unturned guard 'high' parent frame")
+    } else err {
+        assert(
+            err.why.contains("spear") and err.why.contains("high") and err.why.contains("weapon") and err.why.contains("incompatible"),
+            "unexpected FitError for bad_guard_trunk: ${err.why}",
+        )
+    }
+
+    let bad_guard_hips = spec::FitSpec.parse(
+        &mut allocator,
+        """{
+            "rig": "spear",
+            "use_hips": true,
+            "hips_joint_m": [0.0, 0.84, 0.12],
+            "guards": {"low": [6.0, 0.0, -14.0]}
+        }""",
+    ) orelse err {
+        panic("bad_guard_hips parse failed: ${err}")
+    }
+    if let _ = FitResult.fit_rig_with_starts(&mut allocator, &content.shapes, &hips_guard_poses, &content.rules, &bad_guard_hips, starts = 1) {
+        panic("expected FitError when hips_joint_override alters unturned guard 'high' parent frame")
+    } else err {
+        assert(
+            err.why.contains("spear") and err.why.contains("high") and err.why.contains("weapon") and err.why.contains("incompatible"),
+            "unexpected FitError for bad_guard_hips: ${err.why}",
+        )
+    }
+
+    // 3) Reparenting conflicts: hips-bearing rig whose `arm` (or `off_arm`) parent is `"hips"` while `"trunk"`
+    //    moves nonzero on unturned `overarm` -> reparenting under `"trunk"` alters its parent frame and must fail closed.
+    let reparent_poses = {
+        let mut built = poses_doc_from_fit_result(&mut allocator, &content.fights, &content.rules, spear_orig, &seed_both_fit)
+        let hips_idx = built.rigs[0].limbs.index_of_where({ limb =>
+            limb.id == "hips"
+        }) orelse panic("reparent rig missing 'hips'")
+        let arm_idx = built.rigs[0].limbs.index_of_where({ limb =>
+            limb.id == "arm"
+        }) orelse panic("reparent rig missing 'arm'")
+        set built.rigs[0].limbs[arm_idx].parent = hips_idx
+        built
+    }
+    let reparent_shield_poses = {
+        let mut built = poses_doc_from_fit_result(&mut allocator, &content.fights, &content.rules, spear_orig, &seed_both_fit)
+        let hips_idx = built.rigs[0].limbs.index_of_where({ limb =>
+            limb.id == "hips"
+        }) orelse panic("reparent shield rig missing 'hips'")
+        let off_idx = built.rigs[0].limbs.index_of_where({ limb =>
+            limb.id == "off_arm"
+        }) orelse panic("reparent shield rig missing 'off_arm'")
+        set built.rigs[0].limbs[off_idx].parent = hips_idx
+        built
+    }
+    let refit_underarm_only = spec::FitSpec.parse(
+        &mut allocator,
+        """{
+            "rig": "spear",
+            "use_hips": true,
+            "blows": {
+                "underarm": {"wind_up": [0.0, 0.0, -20.0], "strike": [5.0, 0.0, 14.0]}
+            }
+        }""",
+    ) orelse err {
+        panic("refit_underarm_only parse failed: ${err}")
+    }
+    if let _ = FitResult.fit_rig_with_starts(&mut allocator, &content.shapes, &reparent_poses, &content.rules, &refit_underarm_only, starts = 1) {
+        panic("expected FitError when reparenting 'arm' from 'hips' to moved 'trunk' alters unturned blow 'overarm'")
+    } else err {
+        assert(
+            err.why.contains("spear") and err.why.contains("overarm") and err.why.contains("weapon") and err.why.contains("incompatible"),
+            "unexpected FitError for reparent_poses: ${err.why}",
+        )
+    }
+    if let _ = FitResult.fit_rig_with_starts(&mut allocator, &content.shapes, &reparent_shield_poses, &content.rules, &refit_underarm_only, starts = 1) {
+        panic("expected FitError when reparenting 'off_arm' from 'hips' to moved 'trunk' alters unturned blow 'overarm'")
+    } else err {
+        assert(
+            err.why.contains("spear") and err.why.contains("overarm") and err.why.contains("shield") and err.why.contains("incompatible"),
+            "unexpected FitError for reparent_shield_poses: ${err.why}",
+        )
+    }
+
+    // Non-chain limb reparenting conflict on weapon-only `bare_sword` (`geom.has_shield == false`):
+    // `off_arm` parented on `hips` while `trunk` moves nonzero on unturned `chop` -> must fail closed.
+    let bare_orig      = find_rig(&content.fights, "bare_sword")
+    let seed_bare_spec = spec::FitSpec.parse(
+        &mut allocator,
+        """{
+            "rig": "bare_sword",
+            "use_hips": true,
+            "blows": {
+                "chop": {"wind_up": [-8.0, 0.0, -8.0], "strike": [8.0, 0.0, 10.0]},
+                "thrust": {"wind_up": [0.0, 0.0, -45.0], "strike": [5.0, 0.0, 30.0]}
+            }
+        }""",
+    ) orelse err {
+        panic("seed_bare_spec parse failed: ${err}")
+    }
+    let seed_bare_fit = FitResult.fit_rig_with_starts(&mut allocator, &content.shapes, &content.fights, &content.rules, &seed_bare_spec, starts = 1) orelse err {
+        panic("seed_bare_fit failed: ${err}")
+    }
+    let bare_reparent_poses = {
+        let mut built = poses_doc_from_fit_result(&mut allocator, &content.fights, &content.rules, bare_orig, &seed_bare_fit)
+        let hips_idx = built.rigs[0].limbs.index_of_where({ limb =>
+            limb.id == "hips"
+        }) orelse panic("bare reparent rig missing 'hips'")
+        let off_idx = built.rigs[0].limbs.index_of_where({ limb =>
+            limb.id == "off_arm"
+        }) orelse panic("bare reparent rig missing 'off_arm'")
+        set built.rigs[0].limbs[off_idx].parent = hips_idx
+        built
+    }
+    let refit_thrust_only = spec::FitSpec.parse(
+        &mut allocator,
+        """{
+            "rig": "bare_sword",
+            "use_hips": true,
+            "blows": {
+                "thrust": {"wind_up": [0.0, 0.0, -35.0], "strike": [5.0, 0.0, 24.0]}
+            }
+        }""",
+    ) orelse err {
+        panic("refit_thrust_only parse failed: ${err}")
+    }
+    if let _ = FitResult.fit_rig_with_starts(&mut allocator, &content.shapes, &bare_reparent_poses, &content.rules, &refit_thrust_only, starts = 1) {
+        panic("expected FitError when reparenting non-chain 'off_arm' from 'hips' to moved 'trunk' alters unturned blow 'chop'")
+    } else err {
+        assert(
+            err.why.contains("bare_sword") and err.why.contains("chop") and err.why.contains("off_arm") and err.why.contains("incompatible"),
+            "unexpected FitError for bare_reparent_poses: ${err.why}",
+        )
+    }
+
+    // 4) Positive case 1: changed trunk_joint_override succeeds when unturned blows/guards have zero trunk/hips turns.
+    let seed_underarm_spec = spec::FitSpec.parse(
+        &mut allocator,
+        """{
+            "rig": "spear",
+            "use_hips": true,
+            "blows": {
+                "underarm": {"wind_up": [0.0, 0.0, -24.0], "strike": [5.0, 0.0, 16.0]}
+            }
+        }""",
+    ) orelse err {
+        panic("seed_underarm_spec parse failed: ${err}")
+    }
+    let seed_underarm_fit = FitResult.fit_rig_with_starts(&mut allocator, &content.shapes, &content.fights, &content.rules, &seed_underarm_spec, starts = 1) orelse err {
+        panic("seed_underarm_fit failed: ${err}")
+    }
+    let underarm_only_poses = poses_doc_from_fit_result(&mut allocator, &content.fights, &content.rules, spear_orig, &seed_underarm_fit)
+    let underarm_only_rig   = &underarm_only_poses.rigs[0]
+    let override_ok_spec    = spec::FitSpec.parse(
+        &mut allocator,
+        """{
+            "rig": "spear",
+            "use_hips": true,
+            "trunk_joint_m": [0.0, 1.08, 0.0],
+            "blows": {
+                "underarm": {"wind_up": [0.0, 0.0, -20.0], "strike": [5.0, 0.0, 14.0]}
+            }
+        }""",
+    ) orelse err {
+        panic("override_ok_spec parse failed: ${err}")
+    }
+    let override_ok_fit = FitResult.fit_rig_with_starts(&mut allocator, &content.shapes, &underarm_only_poses, &content.rules, &override_ok_spec, starts = 1) orelse err {
+        panic("partial refit with trunk_joint_override on zero-turn unturned blows/guards must succeed: ${err}")
+    }
+    let trk_def = find_limb_def(override_ok_fit.limbs.slice(0, override_ok_fit.limbs.len()), "trunk") orelse panic("override_ok_fit missing trunk")
+    assert(abs(trk_def.joint.x) < 1e-9 and abs(trk_def.joint.y - 1.08) < 1e-9 and abs(trk_def.joint.z) < 1e-9, "trunk limb joint must match override [0, 1.08, 0]")
+    assert(abs(override_ok_fit.trunk_joint.y - 1.08) < 1e-9, "FitResult.trunk_joint must match override")
+    verify_fit_result_fk(&mut allocator, &content.shapes, &underarm_only_poses, &content.rules, underarm_only_rig, &override_ok_spec, &override_ok_fit)
+
+    // 5) Positive case 2: refit hips-bearing spear (both overarm and underarm turned) turning ONLY underarm
+    //    WITHOUT changing pivots -> succeeds, unturned overarm stays <= 0.001 cm / <= 0.01 deg, FK-verified.
+    let same_pivot_fit = FitResult.fit_rig_with_starts(&mut allocator, &content.shapes, &hips_both_poses, &content.rules, &refit_underarm_only, starts = 1) orelse err {
+        panic("partial refit without pivot overrides must succeed: ${err}")
+    }
+    let mut saw_overarm = false
+    for blow in same_pivot_fit.blows {
+        if blow.kind == "overarm" {
+            set saw_overarm = true
+            assert_tight_zero_metrics("same_pivot.overarm", blow.weapon)
+            let shield = blow.shield orelse panic("same_pivot.overarm missing shield metrics")
+            assert_tight_zero_metrics("same_pivot.overarm", shield)
+        }
+    }
+    assert(saw_overarm, "same_pivot_fit missing overarm blow")
+    verify_fit_result_fk(&mut allocator, &content.shapes, &hips_both_poses, &content.rules, hips_both_rig, &refit_underarm_only, &same_pivot_fit)
+}
+
+// Disproving bounds (zero-turn identity preserves sub-tenth angles and sub-millimeter shifts):
+// - Mutated `spear` poses with sub-tenth angles and sub-mm shifts reloaded through `poses::Poses.read`
+//   must retain exact unrounded `Turn64` values (`<= 1e-6 m` / `<= 1e-4 deg` against target floats and
+//   `<= 1e-9` against `Turn64.from_pose_turn`) under both (a) full zero-turn fit and (b) partial fit
+//   turning only `underarm`.
+// - An unturned non-chain limb (`trunk` on a hips-bearing `spear` rig) with sub-tenth/sub-mm values must
+//   likewise preserve exact unrounded values through `build_emitted_rows`.
+// - Unturned metrics stay `<= 0.001 cm` / `<= 0.01 deg` and `verify_fit_result_fk` confirms `<= 0.1 mm` / `<= 0.1 deg`.
+#alloc fn test_zero_turn_identity_preserves_sub_tenth_and_sub_mm_precision() {
+    let mut arena     = #alloc mem::Arena.create(96 * mem::MB)
+    let mut allocator = mut arena.allocator()
+    let content = LoadedContent.load(&mut allocator)
+
+    let mutated_json  = mutate_spear_sub_precision_in_poses(&mut allocator, content.poses_text)
+    let mutated_poses = read_poses_text(&mut allocator, mutated_json, &content.shapes, &content.rules)
+    let mut_rig       = find_rig(&mutated_poses, "spear")
+    let mut_overarm   = find_blow(&content.rules, mut_rig, "overarm")
+    let mut_high      = find_guard(&content.rules, mut_rig, "high")
+    let arm_idx       = mut_rig.limbs.index_of_where({ limb => limb.id == "arm" }) orelse panic("spear missing arm")
+    let off_arm_idx   = mut_rig.limbs.index_of_where({ limb =>
+        limb.id == "off_arm"
+    }) orelse panic("spear missing off_arm")
+
+    let want_blow_shift  = math3::Vec3(x = 0.0004, y = -0.0004, z = 0.0004)
+    let want_g_arm_shift = math3::Vec3(x = 0.0004, y = 0.0, z = -0.0004)
+    let want_g_off_shift = math3::Vec3(x = 0.0004, y = -0.0004, z = 0.0004)
+
+    // (a) Full zero-turn fit on mutated spear rig.
+    let zero_spec = spec::FitSpec.zero(&mut allocator, "spear", use_hips = true)
+    let zero_fit  = FitResult.fit_rig(&mut allocator, &content.shapes, &mutated_poses, &content.rules, &zero_spec) orelse err {
+        panic("full zero-turn fit on sub-precision mutated spear failed: ${err}")
+    }
+    assert(not zero_fit.added_body_limbs, "zero-turn fit must not add body limbs")
+    for blow in zero_fit.blows {
+        assert_tight_zero_metrics(fmt(&mut allocator, "zero_sub.blow.${blow.kind}"), blow.weapon)
+        let shield = blow.shield orelse panic("zero_sub blow missing shield")
+        assert_tight_zero_metrics(fmt(&mut allocator, "zero_sub.blow.${blow.kind}"), shield)
+        if blow.kind == "overarm" {
+            for fpose in blow.poses {
+                if fpose.name == "strike" {
+                    let row = find_row(fpose.rows.slice(0, fpose.rows.len()), "arm") orelse panic("zero_sub overarm.strike missing arm")
+                    assert_sub_precision_turn("zero_sub.overarm.strike.arm", row.turn, mut_overarm.strike.turns[arm_idx], 12.34, -5.67, 8.91, want_blow_shift)
+                }
+            }
+        }
+    }
+    for guard in zero_fit.guards {
+        assert_tight_zero_metrics(fmt(&mut allocator, "zero_sub.guard.${guard.aim}"), guard.weapon)
+        let shield = guard.shield orelse panic("zero_sub guard missing shield")
+        assert_tight_zero_metrics(fmt(&mut allocator, "zero_sub.guard.${guard.aim}"), shield)
+        if guard.aim == "high" {
+            let rows    = guard.pose.slice(0, guard.pose.len())
+            let arm_row = find_row(rows, "arm")     orelse panic("zero_sub guard.high missing arm")
+            let off_row = find_row(rows, "off_arm") orelse panic("zero_sub guard.high missing off_arm")
+            assert_sub_precision_turn("zero_sub.guard.high.arm", arm_row.turn, mut_high.pose.turns[arm_idx], -14.26, 3.74, -6.18, want_g_arm_shift)
+            assert_sub_precision_turn("zero_sub.guard.high.off_arm", off_row.turn, mut_high.pose.turns[off_arm_idx], -113.84, 34.96, 13.92, want_g_off_shift)
+        }
+    }
+    verify_fit_result_fk(&mut allocator, &content.shapes, &mutated_poses, &content.rules, mut_rig, &zero_spec, &zero_fit)
+
+    // (b) Partial fit turning ONLY underarm (leaving mutated overarm and mutated guard "high" unturned).
+    let partial_spec = spec::FitSpec.parse(
+        &mut allocator,
+        """{
+            "rig": "spear",
+            "use_hips": true,
+            "blows": {
+                "underarm": {"wind_up": [0.0, 0.0, -24.0], "strike": [5.0, 0.0, 16.0]}
+            }
+        }""",
+    ) orelse err {
+        panic("partial_spec parse failed: ${err}")
+    }
+    let partial_fit = FitResult.fit_rig_with_starts(&mut allocator, &content.shapes, &mutated_poses, &content.rules, &partial_spec, starts = 1) orelse err {
+        panic("partial fit on sub-precision mutated spear failed: ${err}")
+    }
+    for blow in partial_fit.blows {
+        if blow.kind == "overarm" {
+            assert_tight_zero_metrics("partial_sub.overarm", blow.weapon)
+            let shield = blow.shield orelse panic("partial_sub overarm missing shield")
+            assert_tight_zero_metrics("partial_sub.overarm", shield)
+            for fpose in blow.poses {
+                if fpose.name == "strike" {
+                    let row = find_row(fpose.rows.slice(0, fpose.rows.len()), "arm") orelse panic("partial_sub overarm.strike missing arm")
+                    assert_sub_precision_turn("partial_sub.overarm.strike.arm", row.turn, mut_overarm.strike.turns[arm_idx], 12.34, -5.67, 8.91, want_blow_shift)
+                }
+            }
+        }
+    }
+    for guard in partial_fit.guards {
+        if guard.aim == "high" {
+            assert_tight_zero_metrics("partial_sub.guard.high", guard.weapon)
+            let shield = guard.shield orelse panic("partial_sub guard.high missing shield")
+            assert_tight_zero_metrics("partial_sub.guard.high", shield)
+            let rows    = guard.pose.slice(0, guard.pose.len())
+            let arm_row = find_row(rows, "arm")     orelse panic("partial_sub guard.high missing arm")
+            let off_row = find_row(rows, "off_arm") orelse panic("partial_sub guard.high missing off_arm")
+            assert_sub_precision_turn("partial_sub.guard.high.arm", arm_row.turn, mut_high.pose.turns[arm_idx], -14.26, 3.74, -6.18, want_g_arm_shift)
+            assert_sub_precision_turn("partial_sub.guard.high.off_arm", off_row.turn, mut_high.pose.turns[off_arm_idx], -113.84, 34.96, 13.92, want_g_off_shift)
+        }
+    }
+    verify_fit_result_fk(&mut allocator, &content.shapes, &mutated_poses, &content.rules, mut_rig, &partial_spec, &partial_fit)
+
+    // (c) Unturned non-chain limb (trunk on a hips-bearing spear rig) preserves exact unrounded input via build_emitted_rows.
+    let spear_orig     = find_rig(&content.fights, "spear")
+    let seed_over_spec = spec::FitSpec.parse(
+        &mut allocator,
+        """{
+            "rig": "spear",
+            "use_hips": true,
+            "blows": {
+                "overarm": {"wind_up": [-4.0, 0.0, -30.0], "strike": [6.0, 0.0, 20.0]}
+            }
+        }""",
+    ) orelse err {
+        panic("seed_over_spec parse failed: ${err}")
+    }
+    let seed_over_fit = FitResult.fit_rig_with_starts(&mut allocator, &content.shapes, &content.fights, &content.rules, &seed_over_spec, starts = 1) orelse err {
+        panic("seed_over_fit failed: ${err}")
+    }
+    let want_trunk_shift = math3::Vec3(x = 0.0004, y = -0.0004, z = 0.0004)
+    let want_trunk_t64   = math3::Turn64(pitch_deg = 6.24, roll_deg = -1.36, yaw_deg = 11.47, shift = want_trunk_shift)
+    let want_trunk_pose  = turn64_to_pose_turn(want_trunk_t64)
+    let hips_sub_poses   = {
+        let mut built = poses_doc_from_fit_result(&mut allocator, &content.fights, &content.rules, spear_orig, &seed_over_fit)
+        let trunk_idx = built.rigs[0].limbs.index_of_where({ limb =>
+            limb.id == "trunk"
+        }) orelse panic("hips_sub_poses missing trunk")
+        let over_idx = content.rules.kinds.index_of("overarm") orelse panic("missing overarm kind")
+        if let mut over_blow = &mut built.rigs[0].blows[over_idx] {
+            set over_blow.strike.moves[trunk_idx] = true
+            set over_blow.strike.turns[trunk_idx] = want_trunk_pose
+            set over_blow.strike.spins[trunk_idx] = poses::Spin.of(want_trunk_pose)
+        } else {
+            panic("hips_sub_poses missing overarm blow")
+        }
+        built
+    }
+    let hips_sub_rig = &hips_sub_poses.rigs[0]
+    let hips_sub_fit = FitResult.fit_rig_with_starts(&mut allocator, &content.shapes, &hips_sub_poses, &content.rules, &partial_spec, starts = 1) orelse err {
+        panic("partial refit on sub-precision trunk hips-bearing spear failed: ${err}")
+    }
+    let mut saw_trunk = false
+    for blow in hips_sub_fit.blows {
+        if blow.kind == "overarm" {
+            assert_tight_zero_metrics("nonchain_sub.overarm", blow.weapon)
+            let shield = blow.shield orelse panic("nonchain_sub overarm missing shield")
+            assert_tight_zero_metrics("nonchain_sub.overarm", shield)
+            for fpose in blow.poses {
+                if fpose.name == "strike" {
+                    let trk_row = find_row(fpose.rows.slice(0, fpose.rows.len()), "trunk") orelse panic("nonchain_sub overarm.strike missing trunk")
+                    assert_sub_precision_turn("nonchain_sub.overarm.strike.trunk", trk_row.turn, want_trunk_pose, 6.24, -1.36, 11.47, want_trunk_shift)
+                    set saw_trunk = true
+                }
+            }
+        }
+    }
+    assert(saw_trunk, "nonchain_sub fit did not verify overarm.strike.trunk")
+    verify_fit_result_fk(&mut allocator, &content.shapes, &hips_sub_poses, &content.rules, hips_sub_rig, &partial_spec, &hips_sub_fit)
+}
+
+// Disproving bounds (+/-360 deg exact boundary round-trip and non-loader out-of-range rejection):
+// - A valid `poses.json` fixture with exact `+360.0` / `-360.0` deg on `spear` arm limbs in both a blow
+//   (`overarm.wind_up.arm`, `overarm.strike.arm`) and a guard (`guards.high.arm`, `guards.high.off_arm`)
+//   loads through `poses::Poses.read` with radians literally equal to `+/-math3::MAX_POSE_RAD_32`, and
+//   survives both a full zero-turn `FitResult.fit_rig` (`added_body_limbs == false`) and a partial fit
+//   turning only `underarm` (`added_body_limbs == true`) with exact `+/-360.0` preserved, tight zero metrics
+//   (`<= 0.001 cm`, `<= 0.01 deg`), and independent `verify_fit_result_fk` (`<= 0.1 mm`, `<= 0.1 deg`).
+// - Synthetic non-loader out-of-range / non-finite turns injected directly into `poses::Turn` MUST all be
+//   rejected up front by `FitResult.fit_rig` with `FitError` on both unturned and turned poses:
+//   `+1 ULP` (`6.283186`), `-1 ULP` (`-6.283186`), `+360.1 deg`, `-360.1 deg` on an unturned guard under a
+//   partial spec, `NaN`/`+Inf` on unturned `arm`, `+1 ULP` on non-chain `bare_sword` `off_arm` in a turned
+//   guard, `2.0004 m` shift on `weapon.shift.x` and `+1 ULP` on `forearm.yaw` in a turned blow, `NaN` on
+//   `hips` during a `use_hips = false` partial refit, and `NaN` on `trunk` during a turned blow.
+#alloc fn test_zero_turn_360_boundary_roundtrip_and_out_of_range_rejection() {
+    let mut arena     = #alloc mem::Arena.create(96 * mem::MB)
+    let mut allocator = mut arena.allocator()
+    let content = LoadedContent.load(&mut allocator)
+
+    // 1) Load valid poses.json fixture with exact +/-360.0 deg on spear overarm and guards.high.
+    let boundary_json  = mutate_spear_360_boundary_in_poses(&mut allocator, content.poses_text)
+    let boundary_poses = read_poses_text(&mut allocator, boundary_json, &content.shapes, &content.rules)
+    let bound_rig      = find_rig(&boundary_poses, "spear")
+    let bound_overarm  = find_blow(&content.rules, bound_rig, "overarm")
+    let bound_high     = find_guard(&content.rules, bound_rig, "high")
+    let arm_idx        = bound_rig.limbs.index_of_where({ limb => limb.id == "arm" }) orelse panic("spear missing arm")
+    let off_arm_idx    = bound_rig.limbs.index_of_where({ limb =>
+        limb.id == "off_arm"
+    }) orelse panic("spear missing off_arm")
+
+    let wu_loaded    = bound_overarm.wind_up.turns[arm_idx]
+    let st_loaded    = bound_overarm.strike.turns[arm_idx]
+    let g_arm_loaded = bound_high.pose.turns[arm_idx]
+    let g_off_loaded = bound_high.pose.turns[off_arm_idx]
+    assert(
+        wu_loaded.pitch == -math3::MAX_POSE_RAD_32 and
+            wu_loaded.roll == math3::MAX_POSE_RAD_32 and
+            wu_loaded.yaw == -math3::MAX_POSE_RAD_32,
+        "overarm.wind_up.arm must load to exact -/+/- MAX_POSE_RAD_32",
+    )
+    assert(
+        st_loaded.pitch == math3::MAX_POSE_RAD_32 and
+            st_loaded.roll == -math3::MAX_POSE_RAD_32 and
+            st_loaded.yaw == math3::MAX_POSE_RAD_32,
+        "overarm.strike.arm must load to exact +/-/+ MAX_POSE_RAD_32",
+    )
+    assert(
+        g_arm_loaded.pitch == math3::MAX_POSE_RAD_32 and
+            g_arm_loaded.roll == -math3::MAX_POSE_RAD_32 and
+            g_arm_loaded.yaw == math3::MAX_POSE_RAD_32,
+        "guards.high.arm must load to exact +/-/+ MAX_POSE_RAD_32",
+    )
+    assert(
+        g_off_loaded.pitch == -math3::MAX_POSE_RAD_32 and
+            g_off_loaded.roll == math3::MAX_POSE_RAD_32 and
+            g_off_loaded.yaw == -math3::MAX_POSE_RAD_32,
+        "guards.high.off_arm must load to exact -/+/- MAX_POSE_RAD_32",
+    )
+
+    // 2) Full zero-turn fit preserves exact +/-360.0 with tight zero metrics and FK verification.
+    let zero_spec = spec::FitSpec.zero(&mut allocator, "spear", use_hips = true)
+    let zero_fit  = FitResult.fit_rig(&mut allocator, &content.shapes, &boundary_poses, &content.rules, &zero_spec) orelse err {
+        panic("full zero-turn fit on +/-360 boundary spear failed: ${err}")
+    }
+    assert(not zero_fit.added_body_limbs, "full zero-turn fit must not add body limbs")
+    for blow in zero_fit.blows {
+        assert_tight_zero_metrics(fmt(&mut allocator, "zero_360.blow.${blow.kind}"), blow.weapon)
+        let shield = blow.shield orelse panic("zero_360 blow missing shield")
+        assert_tight_zero_metrics(fmt(&mut allocator, "zero_360.blow.${blow.kind}"), shield)
+        if blow.kind == "overarm" {
+            for fpose in blow.poses {
+                if fpose.name == "wind_up" {
+                    let row = find_row(fpose.rows.slice(0, fpose.rows.len()), "arm") orelse panic("zero_360 overarm.wind_up missing arm")
+                    assert_turn_exact64("zero_360.overarm.wind_up.arm", row.turn, -360.0, 360.0, -360.0)
+                } else if fpose.name == "strike" {
+                    let row = find_row(fpose.rows.slice(0, fpose.rows.len()), "arm") orelse panic("zero_360 overarm.strike missing arm")
+                    assert_turn_exact64("zero_360.overarm.strike.arm", row.turn, 360.0, -360.0, 360.0)
+                }
+            }
+        }
+    }
+    for guard in zero_fit.guards {
+        assert_tight_zero_metrics(fmt(&mut allocator, "zero_360.guard.${guard.aim}"), guard.weapon)
+        let shield = guard.shield orelse panic("zero_360 guard missing shield")
+        assert_tight_zero_metrics(fmt(&mut allocator, "zero_360.guard.${guard.aim}"), shield)
+        if guard.aim == "high" {
+            let rows    = guard.pose.slice(0, guard.pose.len())
+            let arm_row = find_row(rows, "arm")     orelse panic("zero_360 guard.high missing arm")
+            let off_row = find_row(rows, "off_arm") orelse panic("zero_360 guard.high missing off_arm")
+            assert_turn_exact64("zero_360.guard.high.arm", arm_row.turn, 360.0, -360.0, 360.0)
+            assert_turn_exact64("zero_360.guard.high.off_arm", off_row.turn, -360.0, 360.0, -360.0)
+        }
+    }
+    verify_fit_result_fk(&mut allocator, &content.shapes, &boundary_poses, &content.rules, bound_rig, &zero_spec, &zero_fit)
+
+    // 3) Partial fit turning ONLY underarm preserves exact +/-360.0 on unturned overarm and guards.high.
+    let partial_spec = spec::FitSpec.parse(
+        &mut allocator,
+        """{
+            "rig": "spear",
+            "use_hips": true,
+            "blows": {
+                "underarm": {"wind_up": [0.0, 0.0, -24.0], "strike": [5.0, 0.0, 16.0]}
+            }
+        }""",
+    ) orelse err {
+        panic("partial_spec parse failed: ${err}")
+    }
+    let partial_fit = FitResult.fit_rig_with_starts(&mut allocator, &content.shapes, &boundary_poses, &content.rules, &partial_spec, starts = 1) orelse err {
+        panic("partial fit on +/-360 boundary spear failed: ${err}")
+    }
+    assert(partial_fit.added_body_limbs, "partial fit turning underarm must add body limbs")
+    for blow in partial_fit.blows {
+        if blow.kind == "overarm" {
+            assert_tight_zero_metrics("partial_360.overarm", blow.weapon)
+            let shield = blow.shield orelse panic("partial_360 overarm missing shield")
+            assert_tight_zero_metrics("partial_360.overarm", shield)
+            for fpose in blow.poses {
+                if fpose.name == "wind_up" {
+                    let row = find_row(fpose.rows.slice(0, fpose.rows.len()), "arm") orelse panic("partial_360 overarm.wind_up missing arm")
+                    assert_turn_exact64("partial_360.overarm.wind_up.arm", row.turn, -360.0, 360.0, -360.0)
+                } else if fpose.name == "strike" {
+                    let row = find_row(fpose.rows.slice(0, fpose.rows.len()), "arm") orelse panic("partial_360 overarm.strike missing arm")
+                    assert_turn_exact64("partial_360.overarm.strike.arm", row.turn, 360.0, -360.0, 360.0)
+                }
+            }
+        }
+    }
+    for guard in partial_fit.guards {
+        if guard.aim == "high" {
+            assert_tight_zero_metrics("partial_360.guard.high", guard.weapon)
+            let shield = guard.shield orelse panic("partial_360 guard.high missing shield")
+            assert_tight_zero_metrics("partial_360.guard.high", shield)
+            let rows    = guard.pose.slice(0, guard.pose.len())
+            let arm_row = find_row(rows, "arm")     orelse panic("partial_360 guard.high missing arm")
+            let off_row = find_row(rows, "off_arm") orelse panic("partial_360 guard.high missing off_arm")
+            assert_turn_exact64("partial_360.guard.high.arm", arm_row.turn, 360.0, -360.0, 360.0)
+            assert_turn_exact64("partial_360.guard.high.off_arm", off_row.turn, -360.0, 360.0, -360.0)
+        }
+    }
+    verify_fit_result_fk(&mut allocator, &content.shapes, &boundary_poses, &content.rules, bound_rig, &partial_spec, &partial_fit)
+
+    // 4) Synthetic non-loader out-of-range turns injected directly into poses::Turn must all be rejected.
+    let mut oob_poses = read_poses_text(&mut allocator, boundary_json, &content.shapes, &content.rules)
+    let spear_idx   = oob_poses.rigs.index_of_where({ rig => rig.id == "spear" }) orelse panic("oob spear missing")
+    let overarm_idx = content.rules.kinds.index_of("overarm") orelse panic("missing overarm kind")
+    let high_idx    = content.rules.aims.index_of("high")     orelse panic("missing high aim")
+
+    let over_pos: f32 = f32(6.283186)
+    let over_neg: f32 = f32(-6.283186)
+    assert(over_pos > math3::MAX_POSE_RAD_32, "f32(6.283186) must exceed +MAX_POSE_RAD_32 (+1 ULP)")
+    assert(over_neg < -math3::MAX_POSE_RAD_32, "f32(-6.283186) must fall below -MAX_POSE_RAD_32 (-1 ULP)")
+
+    let orig_st_turn   = st_loaded
+    let orig_st_spin   = poses::Spin.of(orig_st_turn)
+    let orig_garm_turn = g_arm_loaded
+    let orig_garm_spin = poses::Spin.of(orig_garm_turn)
+    let orig_goff_turn = g_off_loaded
+    let orig_goff_spin = poses::Spin.of(orig_goff_turn)
+
+    // (a) overarm.strike.arm.pitch = +1 ULP above MAX_POSE_RAD_32 under full zero-turn spec.
+    if let mut over_blow = &mut oob_poses.rigs[spear_idx].blows[overarm_idx] {
+        let mut bad_t = orig_st_turn
+        set bad_t.pitch = over_pos
+        set over_blow.strike.turns[arm_idx] = bad_t
+        set over_blow.strike.spins[arm_idx] = poses::Spin.of(bad_t)
+    } else {
+        panic("oob spear missing overarm blow")
+    }
+    if let _ = FitResult.fit_rig(&mut allocator, &content.shapes, &oob_poses, &content.rules, &zero_spec) {
+        panic("FitResult.fit_rig must reject +1 ULP pitch on overarm.strike.arm")
+    } else err {
+        assert(
+            err.why.contains("overarm") and err.why.contains("arm") and err.why.contains("pitch_deg"),
+            "unexpected FitError for +1 ULP pitch: ${err.why}",
+        )
+    }
+
+    // (b) overarm.strike.arm.roll = -1 ULP below -MAX_POSE_RAD_32 under full zero-turn spec.
+    if let mut over_blow = &mut oob_poses.rigs[spear_idx].blows[overarm_idx] {
+        let mut bad_t = orig_st_turn
+        set bad_t.roll = over_neg
+        set over_blow.strike.turns[arm_idx] = bad_t
+        set over_blow.strike.spins[arm_idx] = poses::Spin.of(bad_t)
+    } else {
+        panic("oob spear missing overarm blow")
+    }
+    if let _ = FitResult.fit_rig(&mut allocator, &content.shapes, &oob_poses, &content.rules, &zero_spec) {
+        panic("FitResult.fit_rig must reject -1 ULP roll on overarm.strike.arm")
+    } else err {
+        assert(
+            err.why.contains("overarm") and err.why.contains("arm") and err.why.contains("roll_deg"),
+            "unexpected FitError for -1 ULP roll: ${err.why}",
+        )
+    }
+
+    // (c) overarm.strike.arm.yaw = NaN and +Inf under full zero-turn spec.
+    if let mut over_blow = &mut oob_poses.rigs[spear_idx].blows[overarm_idx] {
+        let mut bad_t = orig_st_turn
+        set bad_t.yaw = math32::NAN
+        set over_blow.strike.turns[arm_idx] = bad_t
+    } else {
+        panic("oob spear missing overarm blow")
+    }
+    if let _ = FitResult.fit_rig(&mut allocator, &content.shapes, &oob_poses, &content.rules, &zero_spec) {
+        panic("FitResult.fit_rig must reject NaN yaw on overarm.strike.arm")
+    } else err {
+        assert(
+            err.why.contains("overarm") and err.why.contains("arm") and err.why.contains("yaw_deg"),
+            "unexpected FitError for NaN yaw: ${err.why}",
+        )
+    }
+
+    if let mut over_blow = &mut oob_poses.rigs[spear_idx].blows[overarm_idx] {
+        let mut bad_t = orig_st_turn
+        set bad_t.yaw = math32::INF
+        set over_blow.strike.turns[arm_idx] = bad_t
+    } else {
+        panic("oob spear missing overarm blow")
+    }
+    if let _ = FitResult.fit_rig(&mut allocator, &content.shapes, &oob_poses, &content.rules, &zero_spec) {
+        panic("FitResult.fit_rig must reject +Inf yaw on overarm.strike.arm")
+    } else err {
+        assert(
+            err.why.contains("overarm") and err.why.contains("arm") and err.why.contains("yaw_deg"),
+            "unexpected FitError for +Inf yaw: ${err.why}",
+        )
+    }
+
+    // Restore overarm.strike.arm before testing guard rejections.
+    if let mut over_blow = &mut oob_poses.rigs[spear_idx].blows[overarm_idx] {
+        set over_blow.strike.turns[arm_idx] = orig_st_turn
+        set over_blow.strike.spins[arm_idx] = orig_st_spin
+    } else {
+        panic("oob spear missing overarm blow")
+    }
+
+    // (d) guards.high.arm.yaw = +360.1 deg under full zero-turn spec.
+    let mut bad_garm = orig_garm_turn
+    set bad_garm.yaw = f32(360.1 * math3::DEG_TO_RAD)
+    set oob_poses.rigs[spear_idx].guards[high_idx].pose.turns[arm_idx] = bad_garm
+    set oob_poses.rigs[spear_idx].guards[high_idx].pose.spins[arm_idx] = poses::Spin.of(bad_garm)
+    if let _ = FitResult.fit_rig(&mut allocator, &content.shapes, &oob_poses, &content.rules, &zero_spec) {
+        panic("FitResult.fit_rig must reject +360.1 deg yaw on guards.high.arm")
+    } else err {
+        assert(
+            err.why.contains("high") and err.why.contains("arm") and err.why.contains("yaw_deg"),
+            "unexpected FitError for +360.1 deg guard yaw: ${err.why}",
+        )
+    }
+    set oob_poses.rigs[spear_idx].guards[high_idx].pose.turns[arm_idx] = orig_garm_turn
+    set oob_poses.rigs[spear_idx].guards[high_idx].pose.spins[arm_idx] = orig_garm_spin
+
+    // (e) guards.high.off_arm.pitch = -360.1 deg under partial zero-turn spec (turning only underarm).
+    let mut bad_goff = orig_goff_turn
+    set bad_goff.pitch = f32(-360.1 * math3::DEG_TO_RAD)
+    set oob_poses.rigs[spear_idx].guards[high_idx].pose.turns[off_arm_idx] = bad_goff
+    set oob_poses.rigs[spear_idx].guards[high_idx].pose.spins[off_arm_idx] = poses::Spin.of(bad_goff)
+    if let _ = FitResult.fit_rig(&mut allocator, &content.shapes, &oob_poses, &content.rules, &partial_spec) {
+        panic("FitResult.fit_rig must reject -360.1 deg pitch on unturned guards.high.off_arm under partial spec")
+    } else err {
+        assert(
+            err.why.contains("high") and err.why.contains("off_arm") and err.why.contains("pitch_deg"),
+            "unexpected FitError for -360.1 deg guard pitch: ${err.why}",
+        )
+    }
+    set oob_poses.rigs[spear_idx].guards[high_idx].pose.turns[off_arm_idx] = orig_goff_turn
+    set oob_poses.rigs[spear_idx].guards[high_idx].pose.spins[off_arm_idx] = orig_goff_spin
+
+    // 5) Synthetic out-of-range / non-finite turns on TURNED poses (caught up front before rounding or LM).
+    // (a) +1 ULP on non-chain `bare_sword` `off_arm` in a turned guard.
+    let mut bare_oob_poses = read_poses_text(&mut allocator, content.poses_text, &content.shapes, &content.rules)
+    let bare_idx = bare_oob_poses.rigs.index_of_where({ rig =>
+        rig.id == "bare_sword"
+    }) orelse panic("bare_sword missing")
+    let bare_off_idx = bare_oob_poses.rigs[bare_idx].limbs.index_of_where({ limb =>
+        limb.id == "off_arm"
+    }) orelse panic("bare_sword missing off_arm")
+    let mut bad_bare_off = bare_oob_poses.rigs[bare_idx].guards[high_idx].pose.turns[bare_off_idx]
+    set bad_bare_off.pitch     = over_pos
+    set bare_oob_poses.rigs[bare_idx].guards[high_idx].pose.moves[bare_off_idx] = true
+    set bare_oob_poses.rigs[bare_idx].guards[high_idx].pose.turns[bare_off_idx] = bad_bare_off
+    set bare_oob_poses.rigs[bare_idx].guards[high_idx].pose.spins[bare_off_idx] = poses::Spin.of(bad_bare_off)
+    let turned_bare_guard_spec = spec::FitSpec.parse(
+        &mut allocator,
+        """{"rig": "bare_sword", "use_hips": true, "guards": {"high": [-5.0, 0.0, -14.0]}}""",
+    ) orelse err {
+        panic("turned_bare_guard_spec parse failed: ${err}")
+    }
+    if let _ = FitResult.fit_rig(&mut allocator, &content.shapes, &bare_oob_poses, &content.rules, &turned_bare_guard_spec) {
+        panic("FitResult.fit_rig must reject +1 ULP on non-chain bare_sword off_arm in a turned guard")
+    } else err {
+        assert(
+            err.why.contains("bare_sword") and err.why.contains("high") and err.why.contains("off_arm") and err.why.contains("pitch_deg"),
+            "unexpected FitError for turned bare_sword off_arm +1 ULP: ${err.why}",
+        )
+    }
+
+    // (b) 2.0004 m shift on unoptimized `spear` `weapon.shift.x` and +1 ULP on `forearm.yaw` in a turned blow (`underarm`).
+    let underarm_idx = content.rules.kinds.index_of("underarm") orelse panic("missing underarm kind")
+    let forearm_idx  = oob_poses.rigs[spear_idx].limbs.index_of_where({ limb =>
+        limb.id == "forearm"
+    }) orelse panic("spear missing forearm")
+    let weapon_idx = oob_poses.rigs[spear_idx].limbs.index_of_where({ limb =>
+        limb.id == "weapon"
+    }) orelse panic("spear missing weapon")
+    let orig_under_w_turn = if let under_blow = &oob_poses.rigs[spear_idx].blows[underarm_idx] {
+        under_blow.strike.turns[weapon_idx]
+    } else {
+        panic("oob spear missing underarm blow")
+    }
+    let orig_under_f_turn = if let under_blow = &oob_poses.rigs[spear_idx].blows[underarm_idx] {
+        under_blow.strike.turns[forearm_idx]
+    } else {
+        panic("oob spear missing underarm blow")
+    }
+
+    if let mut under_blow = &mut oob_poses.rigs[spear_idx].blows[underarm_idx] {
+        let mut bad_w = orig_under_w_turn
+        set bad_w.shift = vecmath::Vec3(f32(2.0004), bad_w.shift.y, bad_w.shift.z)
+        set under_blow.strike.turns[weapon_idx] = bad_w
+        set under_blow.strike.spins[weapon_idx] = poses::Spin.of(bad_w)
+    } else {
+        panic("oob spear missing underarm blow")
+    }
+    if let _ = FitResult.fit_rig(&mut allocator, &content.shapes, &oob_poses, &content.rules, &partial_spec) {
+        panic("FitResult.fit_rig must reject 2.0004 m shift on turned underarm.strike.weapon.shift.x")
+    } else err {
+        assert(
+            err.why.contains("underarm") and err.why.contains("weapon") and err.why.contains("shift_m.x"),
+            "unexpected FitError for turned weapon shift 2.0004: ${err.why}",
+        )
+    }
+    if let mut under_blow = &mut oob_poses.rigs[spear_idx].blows[underarm_idx] {
+        set under_blow.strike.turns[weapon_idx] = orig_under_w_turn
+        set under_blow.strike.spins[weapon_idx] = poses::Spin.of(orig_under_w_turn)
+    } else {
+        panic("oob spear missing underarm blow")
+    }
+
+    if let mut under_blow = &mut oob_poses.rigs[spear_idx].blows[underarm_idx] {
+        let mut bad_f = orig_under_f_turn
+        set bad_f.yaw = over_pos
+        set under_blow.strike.turns[forearm_idx] = bad_f
+        set under_blow.strike.spins[forearm_idx] = poses::Spin.of(bad_f)
+    } else {
+        panic("oob spear missing underarm blow")
+    }
+    if let _ = FitResult.fit_rig(&mut allocator, &content.shapes, &oob_poses, &content.rules, &partial_spec) {
+        panic("FitResult.fit_rig must reject +1 ULP on turned underarm.strike.forearm.yaw")
+    } else err {
+        assert(
+            err.why.contains("underarm") and err.why.contains("forearm") and err.why.contains("yaw_deg"),
+            "unexpected FitError for turned forearm yaw +1 ULP: ${err.why}",
+        )
+    }
+    if let mut under_blow = &mut oob_poses.rigs[spear_idx].blows[underarm_idx] {
+        set under_blow.strike.turns[forearm_idx] = orig_under_f_turn
+        set under_blow.strike.spins[forearm_idx] = poses::Spin.of(orig_under_f_turn)
+    } else {
+        panic("oob spear missing underarm blow")
+    }
+
+    // (c) NaN on `hips` during a `use_hips = false` partial refit, and NaN on `trunk` during a turned blow.
+    let spear_orig    = find_rig(&content.fights, "spear")
+    let seed_hips_fit = FitResult.fit_rig_with_starts(&mut allocator, &content.shapes, &content.fights, &content.rules, &partial_spec, starts = 1) orelse err {
+        panic("seed_hips_fit failed: ${err}")
+    }
+    let mut hips_nan_poses = poses_doc_from_fit_result(&mut allocator, &content.fights, &content.rules, spear_orig, &seed_hips_fit)
+    let hips_idx = hips_nan_poses.rigs[0].limbs.index_of_where({ limb =>
+        limb.id == "hips"
+    }) orelse panic("hips_nan_poses missing hips")
+    let trunk_idx = hips_nan_poses.rigs[0].limbs.index_of_where({ limb =>
+        limb.id == "trunk"
+    }) orelse panic("hips_nan_poses missing trunk")
+
+    if let mut over_blow = &mut hips_nan_poses.rigs[0].blows[overarm_idx] {
+        let mut bad_hips = poses::REST
+        set bad_hips.yaw = math32::NAN
+        set over_blow.strike.moves[hips_idx] = true
+        set over_blow.strike.turns[hips_idx] = bad_hips
+    } else {
+        panic("hips_nan_poses missing overarm blow")
+    }
+    let no_hips_partial_spec = spec::FitSpec.parse(
+        &mut allocator,
+        """{
+            "rig": "spear",
+            "use_hips": false,
+            "blows": {
+                "underarm": {"wind_up": [0.0, 0.0, -24.0], "strike": [5.0, 0.0, 16.0]}
+            }
+        }""",
+    ) orelse err {
+        panic("no_hips_partial_spec parse failed: ${err}")
+    }
+    if let _ = FitResult.fit_rig(&mut allocator, &content.shapes, &hips_nan_poses, &content.rules, &no_hips_partial_spec) {
+        panic("FitResult.fit_rig must reject NaN hips on hips-bearing spear during use_hips=false partial refit")
+    } else err {
+        assert(
+            err.why.contains("overarm") and err.why.contains("hips") and err.why.contains("yaw_deg"),
+            "unexpected FitError for NaN hips during use_hips=false partial refit: ${err.why}",
+        )
+    }
+    if let mut over_blow = &mut hips_nan_poses.rigs[0].blows[overarm_idx] {
+        set over_blow.strike.moves[hips_idx] = false
+        set over_blow.strike.turns[hips_idx] = poses::REST
+        set over_blow.strike.spins[hips_idx] = poses::STILL
+    } else {
+        panic("hips_nan_poses missing overarm blow")
+    }
+
+    if let mut under_blow = &mut hips_nan_poses.rigs[0].blows[underarm_idx] {
+        let mut bad_trunk = under_blow.strike.turns[trunk_idx]
+        set bad_trunk.yaw = math32::NAN
+        set under_blow.strike.moves[trunk_idx] = true
+        set under_blow.strike.turns[trunk_idx] = bad_trunk
+    } else {
+        panic("hips_nan_poses missing underarm blow")
+    }
+    if let _ = FitResult.fit_rig(&mut allocator, &content.shapes, &hips_nan_poses, &content.rules, &partial_spec) {
+        panic("FitResult.fit_rig must reject NaN trunk on hips-bearing spear during turned underarm blow")
+    } else err {
+        assert(
+            err.why.contains("underarm") and err.why.contains("trunk") and err.why.contains("yaw_deg"),
+            "unexpected FitError for NaN trunk during turned blow: ${err.why}",
+        )
+    }
+}
