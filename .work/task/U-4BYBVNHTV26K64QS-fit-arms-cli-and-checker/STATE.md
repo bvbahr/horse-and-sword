@@ -13,23 +13,23 @@ success_criteria:
 # task/fit-arms-cli-and-checker
 
 ## Purpose
-Layer the JSON emitter, drift checker, and fit-arms CLI cleanly on top of task/fit-arms-core (U-P4MSIZDI7FMGO55K), with symlink-before-dotdot output path collision safety and comprehensive tamper/CLI integration tests.
+Layer the JSON emitter, drift checker, and fit-arms CLI cleanly on top of `task/fit-arms-foundation` (`U-P4MSIZDI7FMGO55K`) and `task/fit-arms-solver` (`U-WS2XRFHPKQ5AKWWZ`), with symlink-before-dotdot output path collision safety, zero-turn precision preservation on emit, and comprehensive tamper/CLI integration tests.
 
 ## Scope
 In:
-- `dev/fit_arms/{emit,check,main}.pmr` and integration tests (`fit_arms_test.pmr`) layered on top of `U-P4MSIZDI7FMGO55K` (`task/fit-arms-core`):
-  - JSON emitters for `poses.json` (detached non-turning `"like"` rigs such as `bearer_sword`/`bearer_lance`) and `bodies.json` (symmetric `waist_y` torso/skirt/cape tagging).
+- `dev/fit_arms/{emit,check,main}.pmr` and integration tests (`fit_arms_test.pmr`) layered on top of `U-P4MSIZDI7FMGO55K` (`task/fit-arms-foundation`) and `U-WS2XRFHPKQ5AKWWZ` (`task/fit-arms-solver`):
+  - JSON emitters for `poses.json` (detached non-turning `"like"` rigs such as `bearer_sword`/`bearer_lance`, plus exact unrounded precision preservation for untouched zero-turn rows) and `bodies.json` (symmetric `waist_y` torso/hips/skirt/cape tagging).
   - Pre-write in-memory preparation of both outputs and true symlink-before-`..` component-wise canonical path collision detection for `--write-poses` / `--write-bodies` (catching `/work/link/../out.json` vs `/data/out.json` where `link -> /data/subdir`).
   - Drift checker (`check.pmr`) verifying `melee.json` timing parity, trajectory strike/landing/overall position & flat drift, guard/parry/`strike_least` semantics, missing/reassigned non-chain limbs, per-body landmarks & torso/skirt tags across all bodies of a rig, and conflicting `--spec`/`--rig` filter rejection.
   - `fit-arms` CLI (`fit` and `check`) + fast debug-mode integration tests (`<= 3 s` each).
-Out: Core numerical FK/LM/spec/fitter modules (`U-P4MSIZDI7FMGO55K`), editing shipped `content/render/*.json`, filming clips, changing battle rules.
+Out: Foundation and solver modules (`U-P4MSIZDI7FMGO55K`, `U-WS2XRFHPKQ5AKWWZ`), editing shipped `content/render/*.json`, filming clips, changing battle rules.
 
 ## Context & constraints
-- Second vertical child of the split from `body-turns-arm-fitter` (`61f22dfc`); waits for sibling `U-P4MSIZDI7FMGO55K` (`task/fit-arms-core`) to merge onto `main`.
-- Specifically addresses `astra` Verification Pass 1 Finding #8 (`emit.pmr:35-36,55-64`: resolve symlinks component-by-component BEFORE collapsing subsequent `..` components, instead of calling `os::abs_path` first).
+- Final vertical child of the split from `body-turns-arm-fitter` (`61f22dfc`); waits for siblings `U-P4MSIZDI7FMGO55K` (`task/fit-arms-foundation`) and `U-WS2XRFHPKQ5AKWWZ` (`task/fit-arms-solver`) to merge onto `main`.
+- Specifically addresses `astra` Verification Pass 1 Finding #8 (`emit.pmr:35-36,55-64`: resolve symlinks component-by-component BEFORE collapsing subsequent `..` components, instead of calling `os::abs_path` first) and zero-turn precision preservation on emit.
 
 ## Next
-Waiting for sibling `U-P4MSIZDI7FMGO55K` (`task/fit-arms-core`) to merge onto `main`, then branch `fit-arms-cli-and-checker` off `main`, port `emit`/`check`/`main` + integration tests from `61f22dfc` with true symlink-before-`..` canonicalization + regression test, verify all gates, and send to `astra` review.
+Waiting for siblings `U-P4MSIZDI7FMGO55K` (`task/fit-arms-foundation`) and `U-WS2XRFHPKQ5AKWWZ` (`task/fit-arms-solver`) to merge onto `main`, then branch `fit-arms-cli-and-checker` off `main`, port `emit`/`check`/`main` + integration tests from `61f22dfc` with true symlink-before-`..` canonicalization and zero-turn emit precision preservation + regression tests, verify all gates, and send to `astra` review.
 
 ## Evidence
 <!-- Proof against success_criteria: test runs, commits, measurements. -->

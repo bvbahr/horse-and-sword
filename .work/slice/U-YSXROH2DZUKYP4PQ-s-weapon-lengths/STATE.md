@@ -45,11 +45,10 @@ Keeping a distance changes the fight itself: who is in reach, how fast a line gi
 - Ways to try: a fighter with a foe closer than an arm's length gives ground if there is room behind; those behind stop pressing on a man who fights; or both.
 - The owner on drive-calls/2026-12-23c-guard-grip-cuts (2026-12-23): try it, and show them both side by side: two battles, with the fallen and the length of each. Nothing changes in the game until they have seen it. Before the playtest.
 - Reaches as drawn, tried alone (2026-12-25, 4 seeds, before the brains): 100 swordsmen are worth 144 spearmen (181 then), 100 spearmen 144 rabble (144), 100 household guards 146 swordsmen (139), and men still walk in to 1.03 m with the sword (0.84) and 1.58 with the spear (1.23), so the longer weapon still goes through the man.
+- Sequencing & remaining plan: neutral steps are on `main`; held back `14baaf2` on `weapon-lengths` (riders who leave) until reaches are set. Active child `U-73DWW2QCHPNBDDJG` (`task/weapon-lengths-aim-and-reach`) delivers Step 2a (aiming straight blows inward toward crosshair, shifting rabble `ash_spear` +17 cm forward, and measuring drawn reaches on `core/battle/forms.pmr` + `contact.pmr`). When reach values are set: sword at 1.55 m, or `leash_advance_m` 1.25 for line drills (since leash + reach < 2.75 m leaves a player in the ranks alone with foes); look at the club too (1.3 and 1.2). Design values as content: `gpc21:/scratch/agent1/horse-and-sword/scratch/weapon-lengths-room/content/design`. Then owner plays the branch, and Steps 6 to 8 follow.
 
 ## Next
-The neutral steps are on main. Held back: 14baaf2 on weapon-lengths, the riders who leave, until the reaches are set. Step 2, the reaches, waits for the slashes to be on main, and for the shapes in the rules if the owner wants hits by contact.
-
-When the values are set: the sword at 1.55 m, or leash_advance_m 1.25 for the line drills, since a leash and a reach of less than 2.75 m together leave a player in the ranks alone with his foes; look at the club too (1.3 and 1.2). The design's values as content: gpc21:/scratch/agent1/horse-and-sword/scratch/weapon-lengths-room/content/design. Then the owner plays the branch, and steps 6 to 8 follow.
+<!-- Open child U-73DWW2QCHPNBDDJG (task/weapon-lengths-aim-and-reach) is advancing Step 2a. -->
 
 ## Evidence
 <!-- Proof against success_criteria: test runs, commits, measurements. -->
