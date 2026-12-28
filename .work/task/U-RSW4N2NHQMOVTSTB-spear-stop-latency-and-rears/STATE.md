@@ -1,5 +1,5 @@
 ---
-phase: execute
+phase: finalize
 parent: U-YYHEYD4N4Z4PVPFX
 owner:
   - BR; agy lead
@@ -40,15 +40,15 @@ Harvested from U-UW6NPEEBB6R3ZIVY (task/a-spear-stops-a-horse).
 
 
 ## Next
-Launch Slot 2 coder (`neon-xhigh`) in worktree `gpc21:/scratch/agent1/horse-and-sword/spear-stop-latency-and-rears` to diagnose both issues, write disproving bounds, fix cleanly, and verify with deterministic tests and all 5 gates.
+Finalize and close `U-RSW4N2NHQMOVTSTB`.
 
 ## Evidence
-<!-- Proof against success_criteria: test runs, commits, measurements. -->
+- **Commits:** `6ab927f` (rebased onto `main` `34f0ab9`: authoritative `agent_code::HALTED` bit, handshake v23, battle-clock `battle_s` rear timing independent of `still_weight`, `rewind::History` velocity in Save v25 + `sim::check_horse_at`, `view_clock::peek_s` + `Served.take` clock-before-`say()` ordering, monotonic nearest-tick `fighter::stamp_at` + integer-stamp `tire()`), `f0fad7b` (Fix Round 1: stable `agent.agent` keying for `pose::Track.settle`, production `Served` loopback path in latency regression test with empirical mutation checks, `VELOCITY_MOST = 1000.0` bound in `rewind::get`), merged `--no-ff` into `main` (bit-identical to `f0fad7b`).
+- **Part A (missed & false rears):** Eliminated both missed surviving rears (`467/467` reared, 0 missed) and false rears (`0` across observer, served, 1x/2x/4x, 100 ms frames, and M0 link — eliminating a 441–708 served far-block extrapolation false-rear flood and 129/246 100 ms-frame misses).
+- **Part B (player thrust horse-stop latency):** `36/36` stops with `0.00 m` overshoot at 100 ms clean and M0 link; `36/36` post-land swerve stops at 200 ms RTT (up from `0/36`); production `Served` loopback test (`client/served_test.pmr#test_e2e_player_thrust_horse_stop_latency_bounds_across_rtts_and_phases`) confirmed failing immediately when either `seen_now()` stamping or `take()` clock ordering is reverted.
+- **Independent review (`astra`):** Round 1 (`horse-and-sword.spear-stop-latency-review`) raised 2 Mediums + 1 Low; Fix Round 1 (`f0fad7b`) resolved all 3; Verification Pass 1 returned **APPROVE** (0 High · 0 Medium · 0 Low, rebase clean).
+- **Full verification gates on merged `main`:** `mise run check` PASS (`core` 307/307, `client` 220/220, remaining suites 3/3, 2/2, 3/3; `[check:records] ok (1 root)`, `pomar fmt --check`, REUSE clean), `mise run check:traps` PASS (`307/307`), `mise run net:hash` PASS (`0x9794cfeb499a165c`, 1t/4t agree, bit-identical to `main`), `mise run save:resume` PASS (`300/300` × 4, byte-identical final saves), `mise run smoke` PASS on identical tree `f0fad7b` (`212.91s`, 0 dropped snapshots, 0 starved frames).
 
 ## Harvest
-<!-- Candidates found along the way. Finalize promotes or drops every unchecked item:
-     - [ ] decision: …   → record decision
-     - [ ] learning: …   → record learning
-     - [ ] backlog: …    → record backlog
-     - [ ] process: …    → retrospective (change the process, or drop it)
--->
+- [x] learning: `L-J2D6FDB3DGPGJEQX` — Drive horse rears from an authoritative halt bit and key pose settle tracks by stable agent id
+- [x] learning: `L-N4TVZ5IRCX3WI5JF` — Rewind target velocity for spear-stops and stamp melee releases with the current frame view clock
