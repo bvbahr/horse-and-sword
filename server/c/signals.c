@@ -1,6 +1,9 @@
 // What asks a server to end, for core/net/serve's host to save on: pomar's std cannot catch a signal, so this is the one
 // place the operating system's own API for it is touched. Whoever is told only sets a flag, which the server's main thread
 // looks at.
+#if !defined(_WIN32) && !defined(_POSIX_C_SOURCE)
+#define _POSIX_C_SOURCE 200809L
+#endif
 #include <stdint.h>
 
 #ifdef _WIN32
@@ -63,25 +66,55 @@ int64_t pmr_signals_catch(void) {
 	return opening.error;
 }
 #else
+#include <errno.h>
 #include <signal.h>
+#include <stdatomic.h>
+#include <stddef.h>
+#include <string.h>
 
-static volatile sig_atomic_t caught = 0;
+_Static_assert(ATOMIC_INT_LOCK_FREE == 2, "signal flag must be lock-free");
+
+static _Atomic int caught = 0;
 
 static void on_signal(int number) {
 	(void)number;
-	caught = 1;
+	atomic_store_explicit(&caught, 1, memory_order_relaxed);
+}
+
+static int install(int number, const struct sigaction *action, int keep_ignored) {
+	if (keep_ignored) {
+		struct sigaction previous;
+		if (sigaction(number, NULL, &previous) != 0) return errno ? errno : -1;
+		if ((previous.sa_flags & SA_SIGINFO) == 0 && previous.sa_handler == SIG_IGN) return 0;
+	}
+	if (sigaction(number, action, NULL) != 0) return errno ? errno : -1;
+	return 0;
 }
 
 // Has what asks the process to end set the flag from now on, instead of ending it: 0, or the system's number for why
-// not all of it will.
+// not all of it will. A SIGHUP that was already ignored (as under nohup) stays ignored.
 int64_t pmr_signals_catch(void) {
-	signal(SIGINT, on_signal);
-	signal(SIGTERM, on_signal);
-	return 0;
+	struct sigaction action;
+	memset(&action, 0, sizeof action);
+	action.sa_handler = on_signal;
+	action.sa_flags = SA_RESTART;
+	if (sigemptyset(&action.sa_mask) != 0) return errno ? errno : -1;
+	int first = 0;
+	int err = install(SIGINT, &action, 0);
+	if (err != 0 && first == 0) first = err;
+	err = install(SIGTERM, &action, 0);
+	if (err != 0 && first == 0) first = err;
+	err = install(SIGHUP, &action, 1);
+	if (err != 0 && first == 0) first = err;
+	return first;
 }
 #endif
 
 // 1 once the server was asked to end, else 0.
 int64_t pmr_signals_caught(void) {
-	return caught;
+#ifdef _WIN32
+	return InterlockedCompareExchange(&caught, 0, 0) != 0 ? 1 : 0;
+#else
+	return atomic_load_explicit(&caught, memory_order_relaxed) != 0 ? 1 : 0;
+#endif
 }
