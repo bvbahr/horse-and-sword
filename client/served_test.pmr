@@ -1,21 +1,51 @@
 // Wrap-safe visual heading interpolation, smoothing, low-speed hysteresis, 3D ray picking math, and a join over a link that is gone.
 import "std/math32"
+import "std/time"
 import "std/vecmath"
 import "../core/battle/content" as battle_content
+import "../core/battle/melee" as battle_melee
 import "../core/battle/orders"
+import "../core/battle/sim"
+import "../core/battle/skills" as battle_skills
 import "../core/net/content" as net_content
 import "../core/net/fight"
+import "../core/net/fighter"
 import "../core/net/header_code"
+import "../core/net/predict"
+import "../core/net/roster"
+import "../core/net/snapshot"
 import "../core/net/udp"
 import "../core/net/uplink"
+import "../core/net/wire"
+import "../core/stats/histogram"
+import "./atmosphere"
+import "./avatar"
+import "./avatars"
 import "./battle_view"
+import "./blood"
+import "./blow_log"
+import "./bodies"
 import "./camera"
 import "./camera_path"
 import "./card"
 import "./command"
 import "./controls"
+import "./faces"
+import "./felt"
+import "./idle"
+import "./look"
 import "./marks"
 import "./pose"
+import "./poses"
+import "./reach"
+import "./rejoin"
+import "./results"
+import "./set_on"
+import "./sides"
+import "./silence"
+import "./skill_readout"
+import "./stops"
+import "./view_clock"
 
 // A host that cannot be sent to is asked again for as long as a silent one, and the error at the end says why. No system
 // sends to port 0, which stands in for a link that is gone.
@@ -102,14 +132,783 @@ fn Motion.stub(standing: bool) -> Motion {
     )
 }
 
-// A verdict shown early gives a blow away before it lands, and one shown too long is taken for the next blow's.
+// A verdict shown early gives a blow away before it lands, one shown too long or belonging to an older blow is taken
+// for the newest blow's, and before any blow on the current body no verdict is told.
 fn test_a_verdict_is_told_from_the_landing_until_the_next_blow() {
-    let ruled = Flash(fate = fight::Fate.Hit, aim = 0, from = 60.0)
-    assert(not ruled.tells(59.9, 18.0, standing = true, winding = false), "told before the blow has landed")
-    assert(ruled.tells(60.0, 18.0, standing = true, winding = false) and ruled.tells(77.9, 18.0, standing = true, winding = false), "not told once the blow has landed")
-    assert(not ruled.tells(78.0, 18.0, standing = true, winding = false), "told after its while")
-    assert(not ruled.tells(60.0, 18.0, standing = true, winding = true), "told while another blow winds up")
-    assert(not ruled.tells(60.0, 18.0, standing = false, winding = false), "told to a fallen avatar")
+    let ruled = Flash(blow = 4, fate = fight::Fate.Hit, aim = 0, from = 60.0)
+    assert(not ruled.tells(59.9, 18.0, standing = true, winding = false, newest_blow = 4), "told before the blow has landed")
+    assert(ruled.tells(60.0, 18.0, standing = true, winding = false, newest_blow = 4) and ruled.tells(77.9, 18.0, standing = true, winding = false, newest_blow = 4), "not told once the blow has landed")
+    assert(not ruled.tells(78.0, 18.0, standing = true, winding = false, newest_blow = 4), "told after its while")
+    assert(not ruled.tells(60.0, 18.0, standing = true, winding = true, newest_blow = 4), "told while another blow winds up")
+    assert(not ruled.tells(60.0, 18.0, standing = false, winding = false, newest_blow = 4), "told to a fallen avatar")
+    assert(not ruled.tells(60.0, 18.0, standing = true, winding = false, newest_blow = 6), "older blow's verdict told after a newer blow")
+    assert(not ruled.tells(60.0, 18.0, standing = true, winding = false, newest_blow = 0), "verdict told before any blow on the current body")
+    let zero_blow = Flash(blow = 0, fate = fight::Fate.Hit, aim = 0, from = 60.0)
+    assert(not zero_blow.tells(60.0, 18.0, standing = true, winding = false, newest_blow = 0), "blow id 0 never matches newest_blow 0")
+}
+
+fn load_test_avatars(allocator: *mut mem::Allocator) -> avatars::Avatars {
+    let seen   = look::Look.load(mut allocator, "content/render")   orelse err { panic("look load failed: ${err}") }
+    let atlas  = faces::Faces.load(mut allocator, "content/render") orelse err { panic("faces load failed: ${err}") }
+    let shapes = bodies::Bodies.load(mut allocator, "content/render", &seen, &atlas) orelse err {
+        panic("bodies load failed: ${err}")
+    }
+    let painted = sides::load(mut allocator, "content/render", &shapes) orelse err {
+        panic("sides load failed: ${err}")
+    }
+    let marked = marks::Marks.load(mut allocator, "content/render") orelse err { panic("marks load failed: ${err}") }
+    let atmo   = atmosphere::Atmosphere.load(mut allocator, "content/render", &shapes) orelse err {
+        panic("atmosphere load failed: ${err}")
+    }
+    let mut rig = pose::Rig.build(mut allocator, &shapes, &seen, painted.slice(0, painted.len()), &atlas, poses::Poses.still(mut allocator), idle::Idle.off(mut allocator), some(&atmo), none)
+    return avatars::Avatars.load(mut allocator, "content/render", &shapes, painted.slice(0, painted.len()), &marked, &mut rig) orelse err {
+        panic("avatars load failed: ${err}")
+    }
+}
+
+fn Served.for_test(allocator: *mut mem::Allocator, battle: *battle_content::Content, net: *net_content::Net, dressed: avatars::Avatars) -> own Served {
+    let own socket = udp::Socket.open(mut allocator, udp::LOOPBACK, 0) orelse err {
+        panic("no socket on the loopback: ${err}")
+    }
+    let tick_hz = battle.tuning.tick_hz
+    let formations: Array[roster::Formation] = battle.scenario.groups.iter().map_into_array(mut allocator, { group =>
+        roster::Formation(
+            side  = group.side,
+            troop = group.troop,
+            count = group.count,
+            dir_x = cos(group.heading),
+            dir_y = sin(group.heading),
+        )
+    })
+    let named_roster = roster::Roster(
+        tick_hz    = tick_hz,
+        width      = battle.scenario.width,
+        height     = battle.scenario.height,
+        formations = formations,
+    )
+    let named                    = roster::agents(&named_roster)
+    let group_counts: Array[int] = battle.scenario.groups.iter().map_into_array(mut allocator, { group => group.count })
+    let agent_person             = battle_skills::agent_person_map(mut allocator, group_counts.slice(0, group_counts.len()), &battle.scenario.skills)
+    let cast                     = {
+        let mut built = roster::Cast.of(mut allocator, &named_roster, &battle.troops)
+        mut built.take(0)
+        built
+    }
+    let members = {
+        let mut built = Array[Member].with_cap(mut allocator, named)
+        for index, formation in named_roster.formations {
+            for _ in 0..formation.count {
+                mut built.push(mut allocator, Member(
+                    formation   = index,
+                    battle_side = formation.side,
+                    side        = formation.side,
+                    banner      = 0,
+                    standing    = 0,
+                    bearer      = 0,
+                    avatar      = 0,
+                ))
+            }
+        }
+        built
+    }
+    let motion = {
+        let mut built = Array[Motion].with_cap(mut allocator, named)
+        for _ in 0..named {
+            mut built.push(mut allocator, Motion.stub(standing = true))
+        }
+        built
+    }
+    let seat_of = {
+        let mut built = Array[int].with_cap(mut allocator, named)
+        for _ in 0..named {
+            mut built.push(mut allocator, -1)
+        }
+        built
+    }
+    let own_kind  = cast.entry(0)
+    let own_unit  = &battle.units[own_kind]
+    let resolved0 = resolve_person_skill(
+        &battle.skills,
+        &battle.melee,
+        battle.scenario.skills.people.slice(0, battle.scenario.skills.people.len()),
+        agent_person.slice(0, agent_person.len()),
+        0,
+        own_unit,
+    )
+    let predictor = predict::Predictor.make(
+        mut allocator,
+        *own_unit,
+        net.avatar,
+        battle_melee::HorseTurn.of(&battle.melee),
+        1.0 / f32(tick_hz),
+        battle.scenario.width,
+        battle.scenario.height,
+        sim::Motion(x = 194.0, y = 160.0, vel_x = 0.0, vel_y = 0.0),
+        battle_melee::HorseHeading(heading = 0, frac = 0),
+        INPUTS_KEPT,
+    )
+    let own served = Served(
+        socket          = own socket,
+        host            = udp::Peer(address = udp::LOOPBACK, port = 1),
+        reach           = reach::Reach.start(),
+        key             = 1,
+        seat            = 0,
+        side            = 0,
+        outcome         = none,
+        states          = snapshot::Client.make(mut allocator, net, named, tick_hz),
+        tick_hz         = f64(tick_hz),
+        extrapolation_s = f64(net.snapshot.extrapolation_ms) / 1000.0,
+        centre_x        = battle.scenario.width * 0.5,
+        centre_z        = battle.scenario.height * 0.5,
+        turn_above_mps  = 0.3,
+        units           = battle.units,
+        unit_power      = Array[f32].with_len(mut allocator, battle.units.len()),
+        side_paint      = [2]int(fill = 0),
+        rules           = battle.melee,
+        skills          = battle.skills,
+        people          = battle.scenario.skills.people,
+        agent_person    = agent_person,
+        shown           = Array[int].with_len(mut allocator, named),
+        hurt            = Array[f32].with_len(mut allocator, named),
+        hits            = Array[blood::Hit].with_len(mut allocator, named),
+        hit_count       = 0,
+        roster          = members,
+        cast            = cast,
+        motion          = motion,
+        stops           = stops::Stops.make(mut allocator, named),
+        view = view_clock::ViewClock.make(mut allocator, &net.snapshot, net.session.make_up_most_ms, measure = false),
+        began           = time::Instant.now(),
+        scene_s         = none,
+        avatar          = avatar::Avatar.make(0, 0.0, predictor, tick_hz, net.avatar.input_redundancy, net.snapshot.carry_ticks(tick_hz), fallen = false),
+        stance          = uplink::CALM,
+        command         = command::Command.make(mut allocator, &battle.scenario, 0, net.wire.position_steps_per_m),
+        fighter         = fighter::Fighter.make(mut allocator, &battle.melee, 0, own_unit, resolved0.cooldown_ticks, net.wire.position_steps_per_m),
+        raising         = 0.5,
+        striking        = false,
+        wind_up_ticks   = battle.melee.wind_up_ticks,
+        seen            = 0.0,
+        mine            = some(stub_view(0, 0.0, 0.0)),
+        ruled           = none,
+        struck          = none,
+        fought          = Fought(
+            blows        = 0,
+            hit          = 0,
+            blocked      = 0,
+            missed       = 0,
+            early        = 0,
+            ruled_ns     = histogram::Histogram.make(mut allocator, recording = true),
+            struck_hit   = 0,
+            struck_stood = 0,
+            struck_ns    = histogram::Histogram.make(mut allocator, recording = true),
+        ),
+        skill_bout = skill_readout::Bout.make(
+            mut allocator,
+            f64(tick_hz),
+            battle.melee.wind_up_ticks,
+            battle.melee.release_ticks,
+            0,
+            own_unit.id,
+            resolved0,
+        ),
+        judged          = Array[Judged].with_cap(mut allocator, 8),
+        blows           = blow_log::Log.make(mut allocator),
+        told            = 0,
+        told_stance     = 0,
+        word_tick       = 0,
+        last_word_agent = 0,
+        last_word_alive = true,
+        body_changes    = Array[BodyChange].with_cap(mut allocator, 4),
+        players         = header_code::NO_PLAYERS,
+        players_tick    = 0,
+        seat_of         = seat_of,
+        set_on          = [header_code::SEATS_MOST]set_on::SetOn(fill = set_on::UNSEEN),
+        set_on_s        = f64(net.avatar.set_on_ms) / 1000.0,
+        rounding_m      = sqrt(f32(2.0)) / f32(net.wire.position_steps_per_m),
+        dressed         = dressed,
+        firsts          = firsts_of(mut allocator, &named_roster),
+        meta            = Array[command::FormationMeta].with_cap(mut allocator, 0),
+        bearers         = named_roster.formations.iter().map_into_array(mut allocator, { _ => -1 }),
+        laid_avatars    = [AVATARS_LIE_MOST]int(fill = -1),
+        avatars_laid    = 0,
+        held_at         = [header_code::SEATS_MOST]int(fill = 0),
+        held_shown      = 0,
+        listening       = silence::Silence.start(0.0, f64(net.snapshot.listen_most_ms) / 1000.0),
+        silence_s       = f64(net.snapshot.silence_ms) / 1000.0,
+        digest          = 0,
+        rejoin          = rejoin::Rejoin.make(f64(net.session.join_retry_ms) / 1000.0),
+        cookie          = none,
+        foreign_noted   = false,
+        newest          = 0,
+        buf             = Array[u8].with_len(mut allocator, RECEIVE_BYTES),
+        pending_tick    = 0,
+        pending_ns      = 0,
+        decode_ns       = histogram::Histogram.make(mut allocator, recording = false),
+        felt            = felt::Felt.make(mut allocator, felt::Limits(
+            extrapolation_s = f64(net.snapshot.extrapolation_ms) / 1000.0,
+            snap_m          = net.budgets.snap_m,
+            cap_m           = net.avatar.correction_cap_m,
+            stall_s         = f64(net.budgets.stall_ms) / 1000.0,
+            tick_s          = 1.0 / f64(tick_hz),
+            backlog_ticks   = net.avatar.input_backlog_ticks,
+            cadence_s       = 1.0 / f64(net.snapshot.rate_hz),
+        ), measure = false),
+        frame_s   = 0.0,
+        rate_hz   = net.snapshot.rate_hz,
+        complete  = false,
+        lead_seen = true,
+    )
+    return own served
+}
+
+fn deliver_verdicts(served: *mut Served, allocator: *mut mem::Allocator, tick: int, verdicts: []fight::Verdict) {
+    let down = fight::Down(
+        tick      = tick,
+        event_ack = wire::low_u16(served.fighter.newest()),
+        verdicts  = Array[fight::Verdict].from(mut allocator, verdicts),
+        struck    = Array[fight::Struck].with_cap(mut allocator, 0),
+    )
+    let news = mut served.fighter.hear(mut allocator, &down)
+    mut served.heed(mut allocator, news)
+}
+
+fn deliver_down(served: *mut Served, allocator: *mut mem::Allocator, tick: int, verdicts: []fight::Verdict, struck: []fight::Struck) {
+    let down = fight::Down(
+        tick      = tick,
+        event_ack = wire::low_u16(served.fighter.newest()),
+        verdicts  = Array[fight::Verdict].from(mut allocator, verdicts),
+        struck    = Array[fight::Struck].from(mut allocator, struck),
+    )
+    let news = mut served.fighter.hear(mut allocator, &down)
+    mut served.heed(mut allocator, news)
+}
+
+fn melee_blow(served: *mut Served, allocator: *mut mem::Allocator, aim: int, draw_at: f64, release_at: f64) -> int {
+    let before      = served.fighter.newest_blow()
+    set served.seen = draw_at
+    mut served.melee(mut allocator, none, controls::Strike(held = true, aim = aim))
+    set served.seen = release_at
+    mut served.melee(mut allocator, none, controls::Strike(held = false, aim = aim))
+    let blow_id = served.fighter.newest_blow()
+    assert(blow_id > before, "melee draw+release must advance newest_blow (${before} -> ${blow_id})")
+    return blow_id
+}
+
+// Proves `served.stops.known[agent].ruling` recorded `(land, expect_stopped)` through `stops`' public API:
+// setting `told = not expect_stopped` at `wound = 1.0` (skipping `look`) causes `show_stops` to emit `expect_stopped`
+// if and only if an explicit host ruling at `land` overrode `told`.
+fn stops_has_ruling(served: *mut Served, agent: int, aim: int, land: f64, expect_stopped: bool) -> bool {
+    mut served.stops.begin(agent, aim, land - 1.0)
+    mut served.stops.begin(agent, aim, land)
+    mut served.stops.tell(agent, stopped = not expect_stopped, at_me = false)
+    let mut view = stub_view(agent, 0.0, 0.0)
+    set view.fight = battle_view::Fight(blow = 0, wound = 1.0, struck_s = 0.0, guard = -1, stop = none)
+    let mut views = [view]
+    mut served.show_stops(some(0), mut views.slice(0, 1))
+    return (views[0].fight.stop != none) == expect_stopped
+}
+
+fn avatar_word(agent: int) -> header_code::AvatarState {
+    return header_code::AvatarState(
+        agent        = agent,
+        x            = 194.0,
+        y            = 160.0,
+        vel_x        = 0.0,
+        vel_y        = 0.0,
+        alive        = true,
+        soldier_in_s = none,
+        heading      = 0,
+        heading_frac = 0,
+        halted_ticks = 0,
+    )
+}
+
+fn result_colour(told: *results::Results, aim: int, fate: fight::Fate) -> u32 {
+    return told.ruled(results::Stand(x = 0.0, z = 0.0, heading = 0.0), aim, fate).colour
+}
+
+fn struck_colour(told: *results::Results, fate: fight::Fate) -> u32 {
+    return told.struck(results::Stand(x = 0.0, z = 0.0, heading = 0.0), fate).colour
+}
+
+// Verifies on a live `Served` instance that only the newest released blow's verdict on the current body may surface
+// in 1st-person (`fate_told`) or 3rd-person (`mark_results`) display while telemetry, stops and the blow log keep
+// every verdict delivered by the host.
+#alloc fn test_newest_blow_verdict_enforced_in_served() {
+    let mut arena     = #alloc mem::Arena.create(64 * mem::MB)
+    let mut allocator = mut arena.allocator()
+    let battle = battle_content::Content.load(&mut allocator, "content/battle", "skills_takeover") orelse err {
+        panic("battle content failed to load: ${err}")
+    }
+    let net  = net_content::Net.load(&mut allocator, "content/net") orelse err { panic("net.json: ${err}") }
+    let told = results::Results.load(&mut allocator, "content/render", battle.melee.aims.slice(0, battle.melee.aims.len())) orelse err {
+        panic("results.json failed to load: ${err}")
+    }
+    let dressed        = load_test_avatars(&mut allocator)
+    let show_s         = told.showing_s
+    let hit_colour     = result_colour(&told, 0, fight::Fate.Hit)
+    let blocked_colour = result_colour(&told, 1, fight::Fate.Blocked)
+    let miss_colour    = result_colour(&told, 2, fight::Fate.Miss)
+    assert(miss_colour != hit_colour and miss_colour != blocked_colour, "Miss result bar colour is distinct from Hit and Blocked")
+    let mut bars = Array[pose::Instance].with_len(&mut allocator, results::BLOCKS)
+
+    // Late verdicts for older blows never show (while blow #2 winds up, after blow #2 lands, or after blow #2's
+    // verdict already arrived, separately or in the same packet) while telemetry, stops and blows log record every
+    // verdict including suppressed ones.
+    {
+        let own served = Served.for_test(&mut allocator, &battle, &net, dressed)
+        let cooldown   = served.fighter.cooldown()
+        let show_ticks = show_s * served.tick_hz
+
+        // Late verdict for blow #1 arriving while blow #2 is winding up.
+        let id1   = melee_blow(&mut served, &mut allocator, 0, 10.0, 11.0)
+        let land1 = served.fighter.lands
+        let tick2 = 11.0 + f64(cooldown) + 1.0
+        let id2   = melee_blow(&mut served, &mut allocator, 1, tick2, tick2 + 1.0)
+        let land2 = served.fighter.lands
+        assert(id2 > id1 and served.fighter.newest_blow() == id2, "blow #2 advances newest_blow")
+
+        set served.seen = tick2 + 3.0
+        assert(served.fighter.winding(served.seen), "blow #2 is winding up when late blow #1 arrives")
+        assert(land2 < served.seen + show_ticks, "late blow #1's showing window would span past blow #2's landing")
+        let verdict1 = [fight::Verdict(id = wire::low_u16(id1), fate = fight::Fate.Blocked)]
+        deliver_verdicts(&mut served, &mut allocator, int(served.seen), verdict1.slice(0, 1))
+        assert(served.fate_told(show_s) == none and served.mark_results(&told, mut bars.slice(0, bars.len())) == 0, "suppressed blow #1 does not show while blow #2 winds up")
+
+        set served.seen = land2
+        assert(not served.fighter.winding(served.seen), "blow #2 has finished swinging")
+        assert(served.fate_told(show_s) == none and served.mark_results(&told, mut bars.slice(0, bars.len())) == 0, "suppressed blow #1 never appears after blow #2 lands")
+        assert(served.fought.blocked == 1 and served.fought.ruled_ns.count() == 1, "suppressed blow #1 increments blocked telemetry and ruled_ns")
+        assert(stops_has_ruling(&mut served, 0, 0, land1, expect_stopped = true), "suppressed blow #1 still updates stops.rule")
+        assert(served.judged.len() == 1, "suppressed blow #1 is queued in judged")
+        mut served.list_blows(&mut allocator)
+        assert(served.judged.len() == 0 and served.blows.mine.blocked == 1 and served.blows.mine.newest.len() == 1, "suppressed blow #1 is listed in blows log")
+
+        // Late verdict for blow #2 arriving after blow #3 has landed (before blow #3's verdict arrives).
+        let tick3       = (tick2 + 1.0) + f64(cooldown) + 2.0
+        let id3         = melee_blow(&mut served, &mut allocator, 2, tick3, tick3 + 1.0)
+        let land3       = served.fighter.lands
+        set served.seen = land3 + 1.0
+        let verdict2    = [fight::Verdict(id = wire::low_u16(id2), fate = fight::Fate.Hit)]
+        deliver_verdicts(&mut served, &mut allocator, int(served.seen), verdict2.slice(0, 1))
+        assert(served.fate_told(show_s) == none and served.mark_results(&told, mut bars.slice(0, bars.len())) == 0, "late blow #2 arriving after blow #3 lands never shows")
+        assert(served.fought.hit == 1 and served.fought.ruled_ns.count() == 2, "suppressed blow #2 increments hit telemetry and ruled_ns")
+        assert(stops_has_ruling(&mut served, 0, 1, land2, expect_stopped = false), "suppressed blow #2 still updates stops.rule")
+        assert(served.judged.len() == 1, "suppressed blow #2 is queued in judged")
+        mut served.list_blows(&mut allocator)
+        assert(served.judged.len() == 0 and served.blows.mine.hit == 1, "suppressed blow #2 is listed in blows log")
+
+        // Late verdict for blow #3 arriving after blow #4's verdict already arrived must not overwrite blow #4.
+        let tick4       = (tick3 + 1.0) + f64(cooldown) + 2.0
+        let id4         = melee_blow(&mut served, &mut allocator, 3, tick4, tick4 + 1.0)
+        let land4       = served.fighter.lands
+        set served.seen = land4
+        let verdict4    = [fight::Verdict(id = wire::low_u16(id4), fate = fight::Fate.Hit)]
+        deliver_verdicts(&mut served, &mut allocator, int(served.seen), verdict4.slice(0, 1))
+        assert(served.fate_told(show_s) == some(fight::Fate.Hit), "blow #4 Hit shows in 1st person")
+        assert(served.mark_results(&told, mut bars.slice(0, bars.len())) == 1 and bars[0].colour == hit_colour, "blow #4 Hit bar shows in 3rd person")
+
+        set served.seen = land4 + 1.0
+        let verdict3    = [fight::Verdict(id = wire::low_u16(id3), fate = fight::Fate.Miss)]
+        deliver_verdicts(&mut served, &mut allocator, int(served.seen), verdict3.slice(0, 1))
+        assert(served.fate_told(show_s) == some(fight::Fate.Hit), "late blow #3 Miss does not overwrite blow #4 Hit in 1st person")
+        assert(served.mark_results(&told, mut bars.slice(0, bars.len())) == 1 and bars[0].colour == hit_colour, "late blow #3 Miss does not overwrite blow #4 Hit bar in 3rd person")
+        assert(served.fought.hit == 2 and served.fought.blocked == 1 and served.fought.missed == 1 and served.fought.ruled_ns.count() == 4, "telemetry keeps both blow #4 and suppressed blow #3 Miss")
+        assert(stops_has_ruling(&mut served, 0, 3, land4, expect_stopped = false), "late blow #3 Miss does not overwrite blow #4's stop ruling")
+        assert(served.judged.len() == 2, "both blow #4 and suppressed blow #3 queued in judged")
+        mut served.list_blows(&mut allocator)
+        assert(served.judged.len() == 0 and served.blows.mine.hit == 2 and served.blows.mine.blocked == 1 and served.blows.mine.missed == 1, "blows log lists blow #4 and suppressed blow #3 Miss")
+
+        // Out-of-order `[verdict6, verdict5]` in a single datagram keeps blow #6 displayed, preserves its stop
+        // ruling, and tallies both verdicts.
+        let tick5       = (tick4 + 1.0) + f64(cooldown) + 2.0
+        let id5         = melee_blow(&mut served, &mut allocator, 0, tick5, tick5 + 1.0)
+        let tick6       = (tick5 + 1.0) + f64(cooldown) + 2.0
+        let id6         = melee_blow(&mut served, &mut allocator, 1, tick6, tick6 + 1.0)
+        let land6       = served.fighter.lands
+        set served.seen = land6
+        let both        = [
+            fight::Verdict(id = wire::low_u16(id6), fate = fight::Fate.Blocked),
+            fight::Verdict(id = wire::low_u16(id5), fate = fight::Fate.Hit),
+        ]
+        deliver_verdicts(&mut served, &mut allocator, int(served.seen), both.slice(0, 2))
+        assert(served.fate_told(show_s) == some(fight::Fate.Blocked), "same-packet out-of-order keeps newest blow #6 Blocked in 1st person")
+        assert(served.mark_results(&told, mut bars.slice(0, bars.len())) == 1 and bars[0].colour == blocked_colour, "same-packet out-of-order keeps newest blow #6 Blocked bar in 3rd person")
+        assert(stops_has_ruling(&mut served, 0, 1, land6, expect_stopped = true), "same-packet out-of-order keeps blow #6 Blocked stop ruling")
+        assert(served.fought.blows == 6 and served.fought.hit == 3 and served.fought.blocked == 2 and served.fought.missed == 1 and served.fought.ruled_ns.count() == 6, "cumulative telemetry preserves all 6 verdicts")
+        mut served.list_blows(&mut allocator)
+        assert(served.judged.len() == 0 and served.blows.mine.hit == 3 and served.blows.mine.blocked == 2 and served.blows.mine.missed == 1, "blows log preserves all 6 verdicts")
+        udp::close(own served.socket)
+    }
+
+    // Blow #1's verdict shown before blow #2 starts never reappears once blow #2 finishes swinging (both via `melee`
+    // and via direct `fighter.strike`), whether blow #2's verdict is absent or is a `Miss`.
+    {
+        let own served = Served.for_test(&mut allocator, &battle, &net, dressed)
+        let cooldown   = served.fighter.cooldown()
+        let show_ticks = show_s * served.tick_hz
+
+        // Blow #2 released via `melee`.
+        let id1         = melee_blow(&mut served, &mut allocator, 0, 10.0, 11.0)
+        let ready1      = 11.0 + f64(cooldown)
+        set served.seen = ready1 - 1.0
+        let verdict1    = [fight::Verdict(id = wire::low_u16(id1), fate = fight::Fate.Hit)]
+        deliver_verdicts(&mut served, &mut allocator, int(served.seen), verdict1.slice(0, 1))
+        assert(served.fate_told(show_s) == some(fight::Fate.Hit) and served.mark_results(&told, mut bars.slice(0, bars.len())) == 1 and bars[0].colour == hit_colour, "blow #1 Hit shows before blow #2 begins")
+
+        let id2   = melee_blow(&mut served, &mut allocator, 2, ready1, ready1 + 1.0)
+        let land2 = served.fighter.lands
+        assert(land2 < (ready1 - 1.0) + show_ticks, "blow #1's showing window would still cover blow #2's landing")
+        assert(served.ruled == none, "melee release eagerly clears prior ruled flash")
+
+        set served.seen = land2
+        assert(served.fate_told(show_s) == none and served.fate_told(5.0) == none and served.mark_results(&told, mut bars.slice(0, bars.len())) == 0, "blow #1 never reappears after melee blow #2 lands with no verdict yet")
+
+        set served.seen = land2 + 1.0
+        let verdict2    = [fight::Verdict(id = wire::low_u16(id2), fate = fight::Fate.Miss)]
+        deliver_verdicts(&mut served, &mut allocator, int(served.seen), verdict2.slice(0, 1))
+        assert(served.fate_told(show_s) == some(fight::Fate.Miss), "blow #2 Miss returns some(Miss) in 1st person")
+        assert(served.mark_results(&told, mut bars.slice(0, bars.len())) == 1 and bars[0].colour == miss_colour, "blow #2 Miss renders 1 bar in missed colour in 3rd person")
+
+        // Blow #4 released directly via `fighter.strike` (bypassing `melee` so `served.ruled` still holds blow #3).
+        let tick3       = (ready1 + 1.0) + f64(cooldown) + 2.0
+        let id3         = melee_blow(&mut served, &mut allocator, 1, tick3, tick3 + 1.0)
+        let ready3      = (tick3 + 1.0) + f64(cooldown)
+        set served.seen = ready3 - 1.0
+        let verdict3    = [fight::Verdict(id = wire::low_u16(id3), fate = fight::Fate.Blocked)]
+        deliver_verdicts(&mut served, &mut allocator, int(served.seen), verdict3.slice(0, 1))
+        assert(served.fate_told(show_s) == some(fight::Fate.Blocked) and served.mark_results(&told, mut bars.slice(0, bars.len())) == 1 and bars[0].colour == blocked_colour, "blow #3 Blocked shows before direct strike begins")
+
+        set served.seen = ready3
+        let field       = served.to_field(0.0, 0.0)
+        assert(mut served.fighter.strike(&mut allocator, 2, served.seen, field.x, field.y, served.avatar.face), "direct fighter.strike starts blow #4")
+        let id4   = served.fighter.newest_blow()
+        let land4 = served.fighter.lands
+        assert(id4 > id3 and (land4 < (ready3 - 1.0) + show_ticks), "blow #3's showing window would still cover blow #4's landing")
+        assert(served.ruled != none, "direct strike left prior Flash in served.ruled so tells() must reject by newest_blow")
+
+        set served.seen = land4
+        assert(served.fate_told(show_s) == none and served.fate_told(5.0) == none and served.mark_results(&told, mut bars.slice(0, bars.len())) == 0, "blow #3 never reappears after direct strike lands with no verdict yet")
+
+        set served.seen = land4 + 1.0
+        let verdict4    = [fight::Verdict(id = wire::low_u16(id4), fate = fight::Fate.Miss)]
+        deliver_verdicts(&mut served, &mut allocator, int(served.seen), verdict4.slice(0, 1))
+        assert(served.fate_told(show_s) == some(fight::Fate.Miss), "direct strike Miss returns some(Miss) in 1st person")
+        assert(served.mark_results(&told, mut bars.slice(0, bars.len())) == 1 and bars[0].colour == miss_colour, "direct strike Miss renders 1 bar in missed colour in 3rd person")
+        udp::close(own served.socket)
+    }
+
+    // The newest blow's own verdict shows normally (both early/loopback arrival hidden until `land` and late/RTT
+    // arrival shown for full `showing_s` from arrival), and cocking+cancelling without releasing keeps the prior
+    // verdict alive.
+    {
+        let own served = Served.for_test(&mut allocator, &battle, &net, dressed)
+        let cooldown   = served.fighter.cooldown()
+        let show_ticks = show_s * served.tick_hz
+
+        // Early/loopback arrival before landing.
+        let id1         = melee_blow(&mut served, &mut allocator, 0, 10.0, 11.0)
+        let land1       = served.fighter.lands
+        set served.seen = land1 - 4.0
+        let verdict1    = [fight::Verdict(id = wire::low_u16(id1), fate = fight::Fate.Hit)]
+        deliver_verdicts(&mut served, &mut allocator, int(served.seen), verdict1.slice(0, 1))
+        assert(served.fought.early == 1 and served.fought.hit == 1 and served.fought.ruled_ns.count() == 1, "early verdict increments early, hit and ruled_ns")
+        assert(served.fate_told(show_s) == none and served.mark_results(&told, mut bars.slice(0, bars.len())) == 0, "early verdict stays hidden while winding")
+        set served.seen = land1 - 0.1
+        assert(served.fate_told(show_s) == none and served.mark_results(&told, mut bars.slice(0, bars.len())) == 0, "early verdict stays hidden right before landing")
+        mut served.list_blows(&mut allocator)
+        assert(served.judged.len() == 1 and served.blows.mine.hit == 0, "early verdict stays in judged until landing")
+
+        set served.seen = land1
+        assert(served.fate_told(show_s) == some(fight::Fate.Hit) and served.mark_results(&told, mut bars.slice(0, bars.len())) == 1 and bars[0].colour == hit_colour, "early verdict appears at landing in 1st and 3rd person")
+        mut served.list_blows(&mut allocator)
+        assert(served.judged.len() == 0 and served.blows.mine.hit == 1, "early verdict moves to blows log at landing")
+        set served.seen = land1 + show_ticks - 0.1
+        assert(served.fate_told(show_s) == some(fight::Fate.Hit) and served.mark_results(&told, mut bars.slice(0, bars.len())) == 1, "early verdict persists until end of showing_s")
+        set served.seen = land1 + show_ticks
+        assert(served.fate_told(show_s) == none and served.mark_results(&told, mut bars.slice(0, bars.len())) == 0, "early verdict expires after showing_s")
+
+        // Late/RTT arrival after landing shows from arrival for full `showing_s`.
+        let tick2       = 11.0 + f64(cooldown) + 2.0
+        let id2         = melee_blow(&mut served, &mut allocator, 1, tick2, tick2 + 1.0)
+        let land2       = served.fighter.lands
+        set served.seen = land2 + 5.0
+        assert(served.fate_told(show_s) == none and served.mark_results(&told, mut bars.slice(0, bars.len())) == 0, "nothing shows before late RTT verdict arrives")
+        let verdict2 = [fight::Verdict(id = wire::low_u16(id2), fate = fight::Fate.Blocked)]
+        deliver_verdicts(&mut served, &mut allocator, int(served.seen), verdict2.slice(0, 1))
+        assert(served.fought.early == 1 and served.fought.blocked == 1 and served.fought.ruled_ns.count() == 2, "late RTT verdict does not count as early")
+        assert(served.fate_told(show_s) == some(fight::Fate.Blocked) and served.mark_results(&told, mut bars.slice(0, bars.len())) == 1 and bars[0].colour == blocked_colour, "late RTT verdict shows immediately on arrival")
+        set served.seen = land2 + 5.0 + show_ticks - 0.1
+        assert(served.fate_told(show_s) == some(fight::Fate.Blocked) and served.mark_results(&told, mut bars.slice(0, bars.len())) == 1, "late RTT verdict stays visible for full showing_s from arrival")
+        set served.seen = land2 + 5.0 + show_ticks
+        assert(served.fate_told(show_s) == none and served.mark_results(&told, mut bars.slice(0, bars.len())) == 0, "late RTT verdict expires after showing_s from arrival")
+
+        // Cocking and cancelling a follow-up blow without releasing preserves blow #3's verdict.
+        let tick3       = (tick2 + 1.0) + f64(cooldown) + 2.0
+        let id3         = melee_blow(&mut served, &mut allocator, 0, tick3, tick3 + 1.0)
+        let ready3      = (tick3 + 1.0) + f64(cooldown)
+        set served.seen = ready3 - 1.0
+        let verdict3    = [fight::Verdict(id = wire::low_u16(id3), fate = fight::Fate.Hit)]
+        deliver_verdicts(&mut served, &mut allocator, int(served.seen), verdict3.slice(0, 1))
+        assert(served.fate_told(show_s) == some(fight::Fate.Hit) and served.mark_results(&told, mut bars.slice(0, bars.len())) == 1, "blow #3 Hit shows before cocking")
+
+        set served.seen = ready3
+        mut served.melee(&mut allocator, none, controls::Strike(held = true, aim = 2))
+        assert(served.fighter.cocked() and served.fighter.newest_blow() == id3, "cocking does not advance newest_blow")
+        assert(served.fate_told(show_s) == some(fight::Fate.Hit) and served.mark_results(&told, mut bars.slice(0, bars.len())) == 1, "cocking without releasing preserves blow #3 Hit")
+
+        // Guard-cancel while holding strike, then lower guard and release button.
+        set served.seen = ready3 + 2.0
+        mut served.melee(&mut allocator, some(0), controls::Strike(held = true, aim = 2))
+        set served.seen = ready3 + 3.0
+        mut served.melee(&mut allocator, none, controls::Strike(held = false, aim = 2))
+        assert(not served.fighter.cocked() and served.fighter.newest_blow() == id3, "guard-cancelled cock does not release a blow")
+        assert(served.fate_told(show_s) == some(fight::Fate.Hit) and served.mark_results(&told, mut bars.slice(0, bars.len())) == 1 and bars[0].colour == hit_colour, "guard-cancelling cock preserves blow #3 Hit")
+
+        // Stand-down cancel of a cocked blow also preserves blow #3's verdict.
+        set served.seen = ready3 + 4.0
+        mut served.melee(&mut allocator, none, controls::Strike(held = true, aim = 2))
+        assert(served.fighter.cocked(), "re-cock before stand_down")
+        set served.seen = ready3 + 5.0
+        mut served.stand_down(&mut allocator)
+        assert(not served.fighter.cocked() and served.fighter.newest_blow() == id3, "stand_down drops cock without advancing newest_blow")
+        assert(served.fate_told(show_s) == some(fight::Fate.Hit) and served.mark_results(&told, mut bars.slice(0, bars.len())) == 1 and bars[0].colour == hit_colour, "stand_down cancel preserves blow #3 Hit")
+        udp::close(own served.socket)
+    }
+
+    // Delayed takeover snapshot (`takeover_tick = 100 <= blow.land = 101 < snapshot_tick = 104`): `embody_avatar`
+    // clears `ruled` so prior-body own-blow verdicts never display on the new body, while incoming `struck` flashes
+    // stay gated by `NEWS_S` so genuine hits landing on the new body before the snapshot are preserved in BOTH packet
+    // orders.
+    let struck_hit_colour     = struck_colour(&told, fight::Fate.Hit)
+    let struck_blocked_colour = struck_colour(&told, fight::Fate.Blocked)
+    {
+        // Order (a): `Fight(Struck)` on the new body arrives BEFORE the delayed takeover snapshot, then
+        // `embody_avatar` runs at `snapshot_tick`, and a duplicate retransmission of that `Struck` is deduplicated by
+        // `fighter.heard`.
+        let own served = Served.for_test(&mut allocator, &battle, &net, dressed)
+        let takeover_tick = 100
+        let blow_land     = 101
+        let snapshot_tick = 104
+        assert(takeover_tick <= blow_land and blow_land < snapshot_tick, "hit landed on new body before delayed takeover snapshot")
+
+        // Prior body (agent 0) has a visible own-blow verdict when `Fight(Struck)` for the new body arrives first.
+        let id0         = melee_blow(&mut served, &mut allocator, 0, 85.0, 86.0)
+        set served.seen = f64(takeover_tick)
+        let verdict0    = [fight::Verdict(id = wire::low_u16(id0), fate = fight::Fate.Hit)]
+        deliver_verdicts(&mut served, &mut allocator, takeover_tick, verdict0.slice(0, 1))
+        assert(served.fate_told(show_s) == some(fight::Fate.Hit), "prior body verdict shows before takeover")
+
+        set served.seen = 102.0
+        let struck_new  = [fight::Struck(attacker = 4, land = blow_land, fate = fight::Fate.Hit)]
+        deliver_down(&mut served, &mut allocator, 102, [], struck_new.slice(0, 1))
+        assert(served.struck != none and served.fought.struck_hit == 1, "new-body struck recorded before delayed snapshot")
+        assert(served.mark_results(&told, mut bars.slice(0, bars.len())) == 2, "both ruled bar and struck mark active before snapshot")
+
+        // Delayed takeover snapshot arrives at `snapshot_tick = 104`: `ruled` clears, `struck` stays preserved.
+        mut served.embody_avatar(&mut allocator, avatar_word(1), 0, snapshot_tick)
+        set served.mine = some(stub_view(1, 0.0, 0.0))
+        set served.seen = f64(snapshot_tick)
+        assert(served.avatar.agent == 1 and served.fighter.newest_blow() == 0, "embody_avatar switches to agent 1 and resets newest_blow to 0")
+        assert(served.ruled == none and served.fate_told(show_s) == none, "embody_avatar clears prior-body ruled flash")
+        assert(served.struck != none, "embody_avatar preserves incoming struck flash")
+        assert(served.mark_results(&told, mut bars.slice(0, bars.len())) == 1 and bars[0].colour == struck_hit_colour, "order (a): mark_results preserves and renders genuine incoming-hit mark on new body")
+
+        // Duplicate retransmission of the same `Struck` is deduplicated by `fighter.heard` without losing the flash.
+        deliver_down(&mut served, &mut allocator, snapshot_tick, [], struck_new.slice(0, 1))
+        assert(served.fought.struck_hit == 1, "duplicate Struck retransmission is deduplicated by fighter.heard")
+        assert(served.struck != none and served.mark_results(&told, mut bars.slice(0, bars.len())) == 1 and bars[0].colour == struck_hit_colour, "order (a): incoming-hit mark remains rendered after deduplicated retransmission")
+        udp::close(own served.socket)
+    }
+
+    {
+        // Order (b): `Fight(Struck)` on the new body arrives AFTER the delayed takeover snapshot (`land < snapshot_tick`,
+        // inside `NEWS_S`).
+        let own served = Served.for_test(&mut allocator, &battle, &net, dressed)
+        let takeover_tick = 100
+        let blow_land     = 101
+        let snapshot_tick = 104
+        assert(takeover_tick <= blow_land and blow_land < snapshot_tick, "hit landed on new body before delayed takeover snapshot")
+
+        mut served.embody_avatar(&mut allocator, avatar_word(1), 0, snapshot_tick)
+        set served.mine = some(stub_view(1, 0.0, 0.0))
+        set served.seen = f64(snapshot_tick)
+        assert(served.avatar.agent == 1 and served.struck == none and served.mark_results(&told, mut bars.slice(0, bars.len())) == 0, "no struck mark before Fight(Struck) arrives")
+
+        let struck_hit = [fight::Struck(attacker = 4, land = blow_land, fate = fight::Fate.Hit)]
+        deliver_down(&mut served, &mut allocator, snapshot_tick, [], struck_hit.slice(0, 1))
+        assert(served.struck != none and served.fought.struck_hit == 1, "order (b): Hit arriving after delayed snapshot sets struck and increments struck_hit")
+        assert(served.fate_told(show_s) == none and served.mark_results(&told, mut bars.slice(0, bars.len())) == 1 and bars[0].colour == struck_hit_colour, "order (b): mark_results renders genuine incoming-hit mark on new body")
+
+        let struck_blk = [fight::Struck(attacker = 4, land = blow_land + 1, fate = fight::Fate.Blocked)]
+        deliver_down(&mut served, &mut allocator, snapshot_tick, [], struck_blk.slice(0, 1))
+        assert(served.struck != none and served.fought.struck_stood == 1, "order (b): Blocked arriving after delayed snapshot sets struck and increments struck_stood")
+        assert(served.mark_results(&told, mut bars.slice(0, bars.len())) == 1 and bars[0].colour == struck_blocked_colour, "order (b): mark_results renders blocked incoming mark on new body")
+
+        // `NEWS_S` still gates genuinely stale incoming-blow flashes after the previous flash expires.
+        let news_ticks  = int(net_content::NEWS_S * served.tick_hz)
+        let later_tick  = snapshot_tick + int(show_s * served.tick_hz) + 10
+        set served.seen = f64(later_tick)
+        assert(served.mark_results(&told, mut bars.slice(0, bars.len())) == 0, "earlier struck flash expired")
+        let stale_struck = [fight::Struck(attacker = 4, land = later_tick - news_ticks - 2, fate = fight::Fate.Hit)]
+        deliver_down(&mut served, &mut allocator, later_tick, [], stale_struck.slice(0, 1))
+        assert(served.fought.struck_hit == 2 and served.mark_results(&told, mut bars.slice(0, bars.len())) == 0, "stale Struck older than NEWS_S increments telemetry without flashing")
+        udp::close(own served.socket)
+    }
+}
+
+// Verifies on a live mixed-weapon `Served` instance (`spar_bearers`, agent 0 swordsman -> "chop", agent 3 spearman ->
+// "overarm") that a delayed verdict for agent 0's blow arriving AFTER `embody_avatar` switches to agent 3 is never
+// skipped by `verdict_ack`, is delivered tagged with `attacker == 0`, updates `fought` telemetry, records `stops.rule`
+// on agent 0 (not agent 3), logs `"chop"` (not `"overarm"`) in `blows`, and never displays in `fate_told` or
+// `mark_results` — neither before agent 3 swings nor after agent 3 swings and lands (pending or `Miss`) — while fresh
+// blows on agent 3 log `"overarm"` and display normally.
+#alloc fn test_delayed_prior_body_verdict_attributed_to_prior_attacker_in_served() {
+    let mut arena     = #alloc mem::Arena.create(64 * mem::MB)
+    let mut allocator = mut arena.allocator()
+    let battle = battle_content::Content.load(&mut allocator, "content/battle", "spar_bearers") orelse err {
+        panic("spar_bearers battle content failed to load: ${err}")
+    }
+    let net  = net_content::Net.load(&mut allocator, "content/net") orelse err { panic("net.json: ${err}") }
+    let told = results::Results.load(&mut allocator, "content/render", battle.melee.aims.slice(0, battle.melee.aims.len())) orelse err {
+        panic("results.json failed to load: ${err}")
+    }
+    let dressed     = load_test_avatars(&mut allocator)
+    let show_s      = told.showing_s
+    let hit_colour  = result_colour(&told, 0, fight::Fate.Hit)
+    let miss_colour = result_colour(&told, 0, fight::Fate.Miss)
+    let mut bars = Array[pose::Instance].with_len(&mut allocator, results::BLOCKS)
+
+    // Case 1: Delayed verdict for agent 0's blow arrives after switching to agent 3 and BEFORE agent 3 swings.
+    {
+        let own served = Served.for_test(&mut allocator, &battle, &net, dressed)
+        let weapon0 = served.units[served.cast.entry(0)].weapon
+        let weapon3 = served.units[served.cast.entry(3)].weapon
+        assert(weapon0 != weapon3, "spar_bearers agent 0 (swordsman) and agent 3 (spearman) must wield different weapons")
+        assert(served.rules.aims[0] == "high", "aim 0 is high")
+        assert(served.rules.kinds[served.rules.weapons[weapon0].offers[0]] == "chop", "agent 0 sword high blow kind is chop")
+        assert(served.rules.kinds[served.rules.weapons[weapon3].offers[0]] == "overarm", "agent 3 spear high blow kind is overarm")
+
+        let id0   = melee_blow(&mut served, &mut allocator, 0, 10.0, 11.0)
+        let land0 = served.fighter.lands
+        assert(served.fighter.told(&mut allocator, 11.0).verdict_ack < id0, "verdict_ack stays below prior blow id before embody")
+
+        let embody_tick = 20
+        mut served.embody_avatar(&mut allocator, avatar_word(3), 0, embody_tick)
+        set served.mine = some(stub_view(3, 0.0, 0.0))
+        set served.seen = land0 + 1.0
+        assert(served.avatar.agent == 3 and served.fighter.newest_blow() == 0, "embody_avatar switches to agent 3 with newest_blow 0")
+        assert(served.fighter.told(&mut allocator, served.seen).verdict_ack < id0, "verdict_ack stays < prior_id after embody until delayed verdict arrives")
+
+        let down0 = fight::Down(
+            tick      = int(served.seen),
+            event_ack = wire::low_u16(served.fighter.newest()),
+            verdicts  = Array[fight::Verdict].from(&mut allocator, [fight::Verdict(id = wire::low_u16(id0), fate = fight::Fate.Blocked)]),
+            struck    = Array[fight::Struck].with_cap(&mut allocator, 0),
+        )
+        let news0 = mut served.fighter.hear(&mut allocator, &down0)
+        assert(news0.verdicts.len() == 1 and news0.verdicts[0].id == id0 and news0.verdicts[0].attacker == 0, "Fighter.hear delivers delayed prior-body verdict with attacker == 0")
+        assert(served.fighter.told(&mut allocator, served.seen).verdict_ack == served.fighter.newest(), "verdict_ack advances once delayed prior-body verdict arrives")
+        mut served.heed(&mut allocator, news0)
+
+        assert(served.fought.blocked == 1 and served.fought.ruled_ns.count() == 1, "delayed prior-body verdict increments fought.blocked and ruled_ns")
+        assert(stops_has_ruling(&mut served, 0, 0, land0, expect_stopped = true), "stops.rule records delayed prior-body ruling on agent 0")
+        assert(not stops_has_ruling(&mut served, 3, 0, land0, expect_stopped = true) and not stops_has_ruling(&mut served, 3, 0, land0, expect_stopped = false), "stops.rule does NOT record prior-body ruling on new body agent 3")
+        assert(served.judged.len() == 1 and served.judged[0].attacker == 0, "served.judged tags prior-body blow with attacker 0")
+        mut served.list_blows(&mut allocator)
+        assert(served.judged.len() == 0 and served.blows.mine.blocked == 1 and served.blows.mine.newest.len() == 1, "list_blows logs prior-body blow")
+        assert(served.blows.mine.newest[0].kind == "chop" and served.blows.mine.newest[0].aim == "high" and served.blows.mine.newest[0].fate == fight::Fate.Blocked, "prior-body blow logs swordsman kind 'chop', not spearman 'overarm'")
+        assert(served.ruled == none and served.fate_told(show_s) == none and served.mark_results(&told, mut bars.slice(0, bars.len())) == 0, "prior-body verdict leaves served.ruled none and never displays before agent 3 swings")
+
+        // Agent 3 now swings at aim 0 while agent 0's arrival window would still be active: never surfaces agent 0's
+        // verdict when agent 3 lands with pending verdict, and shows Miss when agent 3's Miss arrives.
+        let id3a   = melee_blow(&mut served, &mut allocator, 0, land0 + 2.0, land0 + 3.0)
+        let land3a = served.fighter.lands
+        assert(land3a < (land0 + 1.0) + (show_s * served.tick_hz), "agent 3 blow lands inside what would have been prior verdict's showing window")
+        set served.seen = land3a
+        assert(served.ruled == none and served.fate_told(show_s) == none and served.mark_results(&told, mut bars.slice(0, bars.len())) == 0, "prior-body verdict never displays after agent 3 swings and lands with pending verdict")
+
+        set served.seen = land3a + 1.0
+        let verdict3a   = [fight::Verdict(id = wire::low_u16(id3a), fate = fight::Fate.Miss)]
+        deliver_verdicts(&mut served, &mut allocator, int(served.seen), verdict3a.slice(0, 1))
+        assert(served.fate_told(show_s) == some(fight::Fate.Miss), "agent 3 Miss shows in 1st person")
+        assert(served.mark_results(&told, mut bars.slice(0, bars.len())) == 1 and bars[0].colour == miss_colour, "agent 3 Miss renders in 3rd person")
+        mut served.list_blows(&mut allocator)
+        assert(served.blows.mine.missed == 1 and served.blows.mine.newest[0].kind == "overarm" and served.blows.mine.newest[0].fate == fight::Fate.Miss, "agent 3 Miss logs spearman kind 'overarm'")
+
+        // A fresh Hit blow on agent 3 logs "overarm" and displays normally in 1st and 3rd person.
+        let t3b         = (land0 + 3.0) + f64(served.fighter.cooldown()) + 2.0
+        let id3b        = melee_blow(&mut served, &mut allocator, 0, t3b, t3b + 1.0)
+        let land3b      = served.fighter.lands
+        set served.seen = land3b
+        let verdict3b   = [fight::Verdict(id = wire::low_u16(id3b), fate = fight::Fate.Hit)]
+        deliver_verdicts(&mut served, &mut allocator, int(served.seen), verdict3b.slice(0, 1))
+        assert(id3b > id3a and served.fighter.newest_blow() == id3b, "fresh blow on agent 3 advances newest_blow")
+        assert(served.fate_told(show_s) == some(fight::Fate.Hit), "fresh blow on agent 3 displays Hit in 1st person")
+        assert(served.mark_results(&told, mut bars.slice(0, bars.len())) == 1 and bars[0].colour == hit_colour, "fresh blow on agent 3 displays Hit bar in 3rd person")
+        assert(stops_has_ruling(&mut served, 3, 0, land3b, expect_stopped = false), "fresh blow on agent 3 records stops.rule on agent 3")
+        mut served.list_blows(&mut allocator)
+        assert(served.blows.mine.hit == 1 and served.blows.mine.newest[0].kind == "overarm" and served.blows.mine.newest[0].aim == "high" and served.blows.mine.newest[0].fate == fight::Fate.Hit, "fresh blow on agent 3 logs spearman kind 'overarm'")
+        udp::close(own served.socket)
+    }
+
+    // Case 2: Delayed verdict for agent 0's blow arrives AFTER agent 3 has already swung and landed (pending verdict),
+    // then agent 3's Miss verdict arrives afterwards.
+    {
+        let own served = Served.for_test(&mut allocator, &battle, &net, dressed)
+        let id0   = melee_blow(&mut served, &mut allocator, 0, 10.0, 11.0)
+        let land0 = served.fighter.lands
+
+        mut served.embody_avatar(&mut allocator, avatar_word(3), 0, 20)
+        set served.mine = some(stub_view(3, 0.0, 0.0))
+        let id3         = melee_blow(&mut served, &mut allocator, 0, 21.0, 22.0)
+        let land3       = served.fighter.lands
+        set served.seen = land3
+        assert(served.fighter.told(&mut allocator, served.seen).verdict_ack < id0, "verdict_ack stays < prior_id while both prior and new blows are pending")
+
+        let down0 = fight::Down(
+            tick      = int(served.seen),
+            event_ack = wire::low_u16(served.fighter.newest()),
+            verdicts  = Array[fight::Verdict].from(&mut allocator, [fight::Verdict(id = wire::low_u16(id0), fate = fight::Fate.Blocked)]),
+            struck    = Array[fight::Struck].with_cap(&mut allocator, 0),
+        )
+        let news0 = mut served.fighter.hear(&mut allocator, &down0)
+        assert(news0.verdicts.len() == 1 and news0.verdicts[0].id == id0 and news0.verdicts[0].attacker == 0, "delayed prior-body verdict arrives after agent 3 lands with attacker == 0")
+        assert(served.fighter.told(&mut allocator, served.seen).verdict_ack == id3 - 1, "verdict_ack advances to id3 - 1 without skipping agent 3's pending blow")
+        mut served.heed(&mut allocator, news0)
+
+        assert(served.fought.blocked == 1 and served.fought.ruled_ns.count() == 1, "telemetry increments for delayed prior-body verdict")
+        assert(stops_has_ruling(&mut served, 0, 0, land0, expect_stopped = true), "stops.rule records prior-body ruling on agent 0")
+        assert(not stops_has_ruling(&mut served, 3, 0, land0, expect_stopped = true) and not stops_has_ruling(&mut served, 3, 0, land0, expect_stopped = false), "stops.rule leaves agent 3 untouched by prior-body ruling")
+        mut served.list_blows(&mut allocator)
+        assert(served.blows.mine.blocked == 1 and served.blows.mine.newest[0].kind == "chop", "blow log records prior-body blow as 'chop'")
+        assert(served.ruled == none and served.fate_told(show_s) == none and served.mark_results(&told, mut bars.slice(0, bars.len())) == 0, "delayed prior-body verdict never displays over agent 3's landed blow with pending verdict")
+
+        set served.seen = land3 + 1.0
+        let verdict3    = [fight::Verdict(id = wire::low_u16(id3), fate = fight::Fate.Miss)]
+        deliver_verdicts(&mut served, &mut allocator, int(served.seen), verdict3.slice(0, 1))
+        assert(served.fighter.told(&mut allocator, served.seen).verdict_ack == served.fighter.newest(), "verdict_ack advances cleanly after agent 3's verdict arrives")
+        assert(served.fate_told(show_s) == some(fight::Fate.Miss) and served.mark_results(&told, mut bars.slice(0, bars.len())) == 1 and bars[0].colour == miss_colour, "agent 3 Miss displays in 1st and 3rd person")
+        mut served.list_blows(&mut allocator)
+        assert(served.blows.mine.missed == 1 and served.blows.mine.newest[0].kind == "overarm", "agent 3 Miss logs 'overarm'")
+        udp::close(own served.socket)
+    }
+
+    // Case 3: Even if `heed` directly receives a stray `Ruled` while `newest_blow == 0`, `served.ruled` stays `none`
+    // and attribution still goes to `verdict.attacker`.
+    {
+        let own served = Served.for_test(&mut allocator, &battle, &net, dressed)
+        mut served.embody_avatar(&mut allocator, avatar_word(3), 0, 20)
+        set served.mine = some(stub_view(3, 0.0, 0.0))
+        set served.seen = 25.0
+        let mut stray = Array[fighter::Ruled].with_cap(&mut allocator, 1)
+        mut stray.push(&mut allocator, fighter::Ruled(id = 2, attacker = 0, fate = fight::Fate.Hit, aim = 0, land = 24))
+        mut served.heed(&mut allocator, fighter::News(verdicts = stray, struck = Array[fight::Struck].with_cap(&mut allocator, 0)))
+        assert(served.ruled == none and served.fate_told(show_s) == none and served.mark_results(&told, mut bars.slice(0, bars.len())) == 0, "heed never populates ruled while newest_blow is 0")
+        assert(served.judged.len() == 1 and served.judged[0].attacker == 0, "stray verdict still attributed to its attacker")
+        mut served.list_blows(&mut allocator)
+        assert(served.blows.mine.hit == 1 and served.blows.mine.newest[0].kind == "chop", "stray verdict logs prior attacker's weapon kind 'chop'")
+        udp::close(own served.socket)
+    }
 }
 
 #alloc fn test_engage_controls_marks_and_3d_ray_pick_math() {
