@@ -1,5 +1,5 @@
 ---
-phase: execute
+phase: finalize
 parent: U-YYHEYD4N4Z4PVPFX
 owner:
   - BR; agy lead
@@ -43,10 +43,21 @@ From the review of the split render gate (U-7AEHCJFH7PQATUOG, 2026-12-24). What 
 
 
 ## Next
-Launch Slot 1 coder worker in worktree `/scratch/agent1/horse-and-sword/stepped-shots-determinism` to wire stepped host pacing for hosted `--shots`, eliminate any remaining wall-clock leakage between script and host, and verify deterministic repeatability across frame rates.
+Finalized and ready to close after all gates passed on `main` (`806feadb`).
 
 ## Evidence
 <!-- Proof against success_criteria: test runs, commits, measurements. -->
+- Commits `f7da68ab` (*Pace hosted --shots runs by fixed frame steps*) and `aa6061df` (*Test hosted stepped loop across fast, slow, and stalled frames*) merged `--no-ff` into `main` at `806feadb` (strictly 6 files under `client/`: `client/{main,main_test,stage,stage_test,stepped,stepped_test}.pmr`, `+1133/-304`).
+- Hosted `Mode.Shots` now enables `stepped_run` via `paces_host(mode, joined)` alongside `Mode.Bench` while keeping `--join --shots` on `Pace.Real`; `client.scene_s` advances at the top of the frame callback before `melee`/`stands`/`stance`/`avatar.steer`/`spectate_gate`/`client.take`, and `stepped::finish()` drains final-frame allowed ticks before `served::close`/`stop.store(true)`.
+- Automated UDP-loopback hosted integration tests in `client/main_test.pmr` (4 mutation-verified tests covering `Mode.Shots` and `Mode.Bench` across fast, 15 fps, PNG-stalled, and even-frame runs) plus 9 pure-helper unit tests in `client/stage_test.pmr` prove identical battle end ticks and alive counts across frame rates with zero `OrdersLost` (client suite grew from `244` to `256` tests, all passing).
+- Independent review (`astra`, Verification Pass 1, pane `%67`): `APPROVE` (`0` High, `0` Medium, `0` Low within scope). Note from Round 1 Low qualification: zero wall-clock reads remain between script and host in the deterministic stepped path; two excluded out-of-scope wall-clock sites remain (`client/served.pmr:816,1166` `Reach.send` telemetry only; `core/net/serve.pmr:600-602,621-623` UDP packet-loss outcome retransmit timing only), and minor UI-flash/comment cleanups are tracked in `B-DHISWUTNWZAZ2CJZ`.
+- Post-merge verification on `main` (`806feadb`):
+  - Cross-OS `pomar check . --os linux|macos|windows --deny-warnings`: `0` warnings / `0` errors (`237.3 ms`, `221.9 ms`, `322.0 ms`); `./toolchain/check-line-starts.sh`: PASS.
+  - `mise run check` (`94.11s`): `core` `342/0`, `client` `256/0`, `server` `2/0`, `dev` `3/0`, `bench/*` `9/0`, `check:records` `ok (1 root)`.
+  - `mise run check:traps`: `342 passed, 0 failed`.
+  - `mise run net:hash` (`14.62s`): tick `3600`, alive `3477`, hash `0x9794cfeb499a165c` (`1T == 4T`).
+  - `mise run save:resume` (`26.18s`): 4/4 scenarios `300/300` identical digests and save bytes (`5075536`, `5075536`, `1127946`, `3288500`).
+  - `mise run smoke` (`260.90s`): all 10 parts green including `smoke-resume`.
 
 ## Harvest
 <!-- Candidates found along the way. Finalize promotes or drops every unchecked item:
@@ -55,3 +66,5 @@ Launch Slot 1 coder worker in worktree `/scratch/agent1/horse-and-sword/stepped-
      - [ ] backlog: …    → record backlog
      - [ ] process: …    → retrospective (change the process, or drop it)
 -->
+- [x] learning: Advance stepped `scene_s` before frame reads and drain final ticks before closing host — `L-4XIYP55GVGNH7SNP`
+- [x] backlog: Audit remaining client wall-clock UI flash and stale stepped comments — `B-DHISWUTNWZAZ2CJZ`
