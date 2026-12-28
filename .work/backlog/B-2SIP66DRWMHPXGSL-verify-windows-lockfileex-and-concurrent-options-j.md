@@ -12,3 +12,4 @@ created: 2026-12-28
 
 ## Notes
 Harvested from `U-5SWZHBCFNRHV5BKG` (`B-CUMQVMB6LIMDOYZB` item 6). Static review by `astra` verified CRT handle conversion, synchronous `LockFileEx`/`UnlockFileEx` flags, byte ranges, and `MoveFileExW` flags; only runtime execution on Windows remains unverified.
+- Also verify task/lasting-write-durability-and-acls (U-BMVMB2F4BB3NSRN5, merge 102a872) on a native Windows runner (verify_private_acl owner+protected single-user DACL, FAT/exFAT FILE_PERSISTENT_ACLS refusal before writing bytes, FILE_ATTRIBUTE_READONLY partial cleanup) and macOS F_FULLFSYNC once macOS CI exists; cross-compile/link with zig cc -target x86_64-windows-gnu -ladvapi32 passed on Linux.

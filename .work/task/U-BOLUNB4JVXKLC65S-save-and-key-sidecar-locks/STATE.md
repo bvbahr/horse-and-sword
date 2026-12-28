@@ -30,7 +30,7 @@ Out: `core/save/disk*` lasting writes (already landed first by `U-BMVMB2F4BB3NSR
 
 
 ## Next
-Wait for `U-BMVMB2F4BB3NSRN5` (`task/lasting-write-durability-and-acls`) to land on `main`, then branch and launch coder for sidecar locks and hard-link/FIFO/0644 hardening.
+Branch from `main` (which includes Child 1 `U-BMVMB2F4BB3NSRN5` at `102a872`) and launch coder worker in worktree `save-and-key-sidecar-locks` (Slot 2) for sidecar locks and hard-link/FIFO/0644 hardening.
 
 ## Evidence
 <!-- Proof against success_criteria: test runs, commits, measurements. -->

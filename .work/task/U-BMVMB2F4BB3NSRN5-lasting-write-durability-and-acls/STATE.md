@@ -1,5 +1,5 @@
 ---
-phase: execute
+phase: finalize
 parent: U-2LYRNSYGKC33TG2C
 owner:
   - BR; agy lead
@@ -34,15 +34,18 @@ Out: Sidecar `.lock` files (`core/save/lock*`, `Writer` host locking, `client/ch
 
 
 ## Next
-Launch coder worker in worktree `lasting-write-durability-and-acls` (Slot 2) to implement and verify all disk durability/ACL/recovery criteria and send to fresh `astra` review.
 
 ## Evidence
-<!-- Proof against success_criteria: test runs, commits, measurements. -->
+- **Commits (merged `--no-ff` onto `main` at `102a872`)**: `5e34793` (`core/save/disk*` private ACLs, `dir_fd` sync, fixed-width 16-hex partial attempt naming, zero-alloc `WriteError`), `d8223ed` (`client/player_key.pmr#save` upgraded to `disk::write_lasting`), and Fix Round 1 `845f235` (Windows `FILE_PERSISTENT_ACLS` check before writing bytes, Unix `fchmod` under restrictive `umask`, immediate `GetLastError()`/`ERROR_FILE_NOT_FOUND` capture in Windows partial discard, distinct `EBADF`/`EACCES` error test).
+- **Independent review (`astra`, `openai-codex/gpt-6.3-astra`)**: Verification Pass 1 (`pane %39`) returned **`APPROVE` (0 High, 0 Medium, 0 Low)** after confirming all 4 Round 1 findings fixed cleanly.
+- **Cross-OS static & C compilation (`845f235`)**: `pomar check . --deny-warnings` for `linux`, `macos`, `windows`; strict Linux C (`-std=c11 -Wall -Wextra -Werror`) and Windows cross-compile/link (`zig cc -target x86_64-windows-gnu -std=c11 -Wall -Wextra -Werror -shared core/save/c/disk_windows.c <2nd-TU-consumer> -ladvapi32`).
+- **Post-merge 5-gate verification on `main` (`102a872`)**:
+  - `mise run check` (`94.43s`): `check:records ok (1 root)`, `pomar check`, `pomar fmt --check`, `check-line-starts.sh`, `reuse lint`, **578 passed, 0 failed** (`337` core, `229` client, `3 + 2 + 3 + 4`).
+  - `mise run check:traps`: **337 passed, 0 failed**.
+  - `mise run net:hash` (`18.26s`): `battle hash: 1 thread(s) and 4 agree` (`tick 3600`: hash `0x9794cfeb499a165c`, ai `0x9b34fba64ea0ecc`).
+  - `mise run save:resume` (`23.15s`): all 4 runs matched uninterrupted digests for `300 of 300 ticks` (`5075536`, `5075536`, `1127946`, `3288500` bytes).
+  - `mise run smoke` (`275.15s`): `smoke-resume: the saved battle went on, and its player got their seat back by their key`.
 
 ## Harvest
-<!-- Candidates found along the way. Finalize promotes or drops every unchecked item:
-     - [ ] decision: …   → record decision
-     - [ ] learning: …   → record learning
-     - [ ] backlog: …    → record backlog
-     - [ ] process: …    → retrospective (change the process, or drop it)
--->
+- [x] learning: `L-KM7V5AUPPBICHJ5K` — Windows `FILE_PERSISTENT_ACLS` / explicit owner DACL / `FILE_ATTRIBUTE_READONLY` cleanup, Unix `fchmod` under restrictive `umask`, and fixed-width partial attempt naming.
+- [x] backlog: updated `B-2SIP66DRWMHPXGSL` with native Windows runner (`verify_private_acl`, FAT `FILE_PERSISTENT_ACLS`, `FILE_ATTRIBUTE_READONLY`) and macOS `F_FULLFSYNC` runtime verification follow-up.
