@@ -1,7 +1,15 @@
-// Each save handed to the writer is on the disk once it says so, and one that could not be written is told: a host that
-// believed otherwise would have nothing to go on from.
+// Each save handed to the writer is on the disk once it says so, private to its user, and one that could not be
+// written leaves no `.partial`, tells why it failed, and recovers on later attempts even if a prior partial remains.
+import "std/build"
 import "std/os"
 import "std/path" as paths
+
+fn fresh_folder(allocator: *mut mem::Allocator, name: Str) -> Str {
+    let root   = os::getenv(mut allocator, "HAS_OUT") orelse os::temp_dir(mut allocator)
+    let folder = paths::join(mut allocator, root, name)
+    os::remove_all(mut allocator, folder) orelse err { panic("what a run before left must go: ${err}") }
+    return folder
+}
 
 // Hands over `text` as the save of `tick`, made in the writer's memory as a host's is.
 fn hand_over(writer: *mut Writer, tick: int, text: Str) {
@@ -11,20 +19,38 @@ fn hand_over(writer: *mut Writer, tick: int, text: Str) {
     mut writer.begin(tick, data.slice(0, data.len()), "noted")
 }
 
+fn folder_blocks_creates(allocator: *mut mem::Allocator, folder: Str) -> bool {
+    let probe = paths::join(mut allocator, folder, "write.probe")
+    let own file = os::File.create_new(probe, mode = os::Mode.Private) orelse return true
+    let _ = os::close(own file)
+    let _ = os::remove_file(probe)
+    return false
+}
+
 #alloc fn test_each_save_reaches_the_disk_and_a_failure_is_told() {
     let mut arena     = #alloc mem::Arena.create(1 * mem::MB)
     let mut allocator = mut arena.allocator()
-    let root   = os::getenv(&mut allocator, "HAS_OUT") orelse os::temp_dir(&mut allocator)
-    let folder = paths::join(&mut allocator, root, "writer-test")
+    let folder = fresh_folder(&mut allocator, "writer-test")
     let file   = paths::join(&mut allocator, folder, "battle.save")
-    os::remove_all(&mut allocator, folder) orelse err { panic("what a run before left must go: ${err}") }
     let own writer = #alloc Writer.start(&mut allocator, file, 1 * mem::MB)
 
     // the folder is not there yet
     hand_over(&mut writer, 1, "lost")
-    let lost = mut writer.wait() orelse panic("a save handed over comes to an end")
-    assert(lost.failed != none, "a save that could not be written is told")
+    let lost     = mut writer.wait() orelse panic("a save handed over comes to an end")
+    let lost_err = lost.failed       orelse panic("a save that could not be written is told")
+    assert(lost_err.code != 0, "missing folder save failure must carry a non-zero OS error code")
+
     os::make_dir_all(folder) orelse err { panic("${err}") }
+    // Pre-existing permissive save file is replaced atomically with a fresh private inode / ACL.
+    os::write_file(file, "permissive earlier".as_bytes()) orelse err { panic("${err}") }
+    let inode_before: ?int = if build::WINDOWS {
+        none
+    } else {
+        os::chmod(file, 0o644) orelse err { panic("${err}") }
+        let ino = disk::file_inode(file)
+        assert(ino >= 0, "file_inode must read earlier save inode")
+        some(ino)
+    }
 
     hand_over(&mut writer, 2, "the second save")
     let mut polled: ?Written = none
@@ -36,6 +62,15 @@ fn hand_over(writer: *mut Writer, tick: int, text: Str) {
     assert(second.failed == none and second.tick == 2 and second.size == 15 and second.note == "noted", "the save after a failed one is written")
     let read = os::read_file(&mut allocator, file) orelse err { panic("${err}") }
     assert(Str.from_bytes(read.slice(0, read.len())) == "the second save", "the file holds the save")
+    if build::WINDOWS {
+        assert(disk::verify_private_acl(file) == 0, "writer save on Windows must have owner-only protected DACL")
+    } else {
+        let save_mode = os::file_mode(file) orelse err { panic("${err}") }
+        assert((save_mode & 0o777) == 0o600, "writer save must be mode 0600 even over 0644, got ${save_mode}")
+        let before_ino  = inode_before orelse panic("inode_before missing on Unix")
+        let inode_after = disk::file_inode(file)
+        assert(inode_after >= 0 and inode_after != before_ino, "replacing 0644 save must install a fresh inode")
+    }
 
     hand_over(&mut writer, 3, "third")
     let third = mut writer.wait() orelse panic("a save handed over comes to an end")
@@ -45,15 +80,13 @@ fn hand_over(writer: *mut Writer, tick: int, text: Str) {
     os::remove_all(&mut allocator, folder) orelse err { panic("${err}") }
 }
 
-#alloc fn test_writer_leaves_shared_partial_untouched_and_cleans_up_after_rename_error() {
+#alloc fn test_writer_leaves_shared_partial_untouched_and_cleans_up_after_mid_run_failures() {
     let mut arena     = #alloc mem::Arena.create(1 * mem::MB)
     let mut allocator = mut arena.allocator()
-    let root   = os::getenv(&mut allocator, "HAS_OUT") orelse os::temp_dir(&mut allocator)
-    let folder = paths::join(&mut allocator, root, "writer-apart-test")
+    let folder = fresh_folder(&mut allocator, "writer-apart-test")
     let file   = paths::join(&mut allocator, folder, "battle.save")
     let shared = paths::join(&mut allocator, folder, "battle.save.partial")
-    os::remove_all(&mut allocator, folder)          orelse err { panic("what a run before left must go: ${err}") }
-    os::make_dir_all(folder)                        orelse err { panic("${err}") }
+    os::make_dir_all(folder) orelse err { panic("${err}") }
     os::write_file(shared, "other host".as_bytes()) orelse err { panic("${err}") }
 
     let own writer = #alloc Writer.start(&mut allocator, file, 1 * mem::MB)
@@ -66,15 +99,18 @@ fn hand_over(writer: *mut Writer, tick: int, text: Str) {
     assert(kept == "other host", "another host's .partial file must remain untouched")
     stop(own writer)
 
-    // Force a post-create rename failure (target path is a folder) and verify no leftover partial file remains.
-    let blocked_folder = paths::join(&mut allocator, root, "writer-cleanup-test")
+    // Force a post-create rename failure (target path is a folder) and verify concrete reason + zero leftover partials.
+    let blocked_folder = fresh_folder(&mut allocator, "writer-cleanup-test")
     let blocked_target = paths::join(&mut allocator, blocked_folder, "battle.save")
-    os::remove_all(&mut allocator, blocked_folder) orelse err { panic("${err}") }
-    os::make_dir_all(blocked_target)               orelse err { panic("${err}") }
+    os::make_dir_all(blocked_target) orelse err { panic("${err}") }
     let own failing = #alloc Writer.start(&mut allocator, blocked_target, 1 * mem::MB)
     hand_over(&mut failing, 1, "will fail rename")
-    let failed = mut failing.wait() orelse panic("a failing save comes to an end")
-    assert(failed.failed != none, "renaming over a folder must report failure")
+    let failed     = mut failing.wait() orelse panic("a failing save comes to an end")
+    let rename_err = failed.failed      orelse panic("renaming over a folder must report failure")
+    assert(rename_err.step == "rename" and rename_err.path == blocked_target and rename_err.code != 0, "rename failure must carry step, target path, and OS error code")
+    let rename_words  = fmt(&mut allocator, "${rename_err}")
+    let rename_prefix = fmt(&mut allocator, "rename ${blocked_target}: ")
+    assert(rename_words.starts_with(rename_prefix) and rename_words.len() > rename_prefix.len(), "formatted rename failure must include step, path, and OS reason, got '${rename_words}'")
     let entries = os::read_dir(&mut allocator, blocked_folder) orelse err { panic("${err}") }
     assert(entries.len() == 1 and entries[0].name == "battle.save", "a failed writer save must discard its partial file")
 
@@ -85,7 +121,67 @@ fn hand_over(writer: *mut Writer, tick: int, text: Str) {
     assert(recovered.failed == none, "reusing the writer's Place after a post-create failure must succeed")
     let recovered_text = os::read_text(&mut allocator, blocked_target) orelse err { panic("${err}") }
     assert(recovered_text == "recovered save", "the recovered save must hold its bytes")
+
+    // Mid-run read-only folder failure reports create failure with OS reason and recovers once writable again.
+    if not build::WINDOWS {
+        os::chmod(blocked_folder, 0o500) orelse err { panic("${err}") }
+        if folder_blocks_creates(&mut allocator, blocked_folder) {
+            hand_over(&mut failing, 3, "blocked by ro folder")
+            let ro_written = mut failing.wait() orelse panic("read-only save comes to an end")
+            os::chmod(blocked_folder, 0o700)    orelse err { panic("${err}") }
+            let ro_err = ro_written.failed      orelse panic("writing into a read-only folder must report failure")
+            assert(ro_err.step == "create" and ro_err.code != 0, "read-only folder must fail at create with OS code")
+            let ro_words = fmt(&mut allocator, "${ro_err}")
+            assert(ro_words.starts_with(fmt(&mut allocator, "create ${blocked_target}.")) and ro_words.contains(".partial: "), "formatted read-only failure must include step, attempt partial path, and OS reason, got '${ro_words}'")
+            assert(not ro_words.ends_with(".partial: "), "formatted read-only failure must include a non-empty OS reason, got '${ro_words}'")
+            let ro_entries = os::read_dir(&mut allocator, blocked_folder) orelse err { panic("${err}") }
+            for entry in ro_entries {
+                assert(not entry.name.ends_with(".partial"), "read-only failure must leave no .partial file, found ${entry.name}")
+            }
+            hand_over(&mut failing, 4, "recovered after chmod")
+            let after_ro = mut failing.wait() orelse panic("post-ro save comes to an end")
+            assert(after_ro.failed == none, "writer must recover once folder is writable again")
+            let after_ro_text = os::read_text(&mut allocator, blocked_target) orelse err { panic("${err}") }
+            assert(after_ro_text == "recovered after chmod", "recovered save must hold latest bytes")
+        } else {
+            os::chmod(blocked_folder, 0o700) orelse err { panic("${err}") }
+        }
+    }
+
     stop(own failing)
     os::remove_all(&mut allocator, folder)         orelse err { panic("${err}") }
     os::remove_all(&mut allocator, blocked_folder) orelse err { panic("${err}") }
+}
+
+#alloc fn test_writer_recovers_after_leftover_partial_without_eexist_wedge() {
+    let mut arena     = #alloc mem::Arena.create(1 * mem::MB)
+    let mut allocator = mut arena.allocator()
+    let folder = fresh_folder(&mut allocator, "writer-leftover-recovery-test")
+    let file   = paths::join(&mut allocator, folder, "battle.save")
+    os::make_dir_all(folder) orelse err { panic("${err}") }
+
+    let own writer = #alloc Writer.start(&mut allocator, file, 1 * mem::MB)
+    // Simulate an undeletable leftover partial left on disk at attempt 0's fixed-width name.
+    let leftover = writer.first_partial
+    os::write_file(leftover, "undeletable leftover".as_bytes()) orelse err { panic("${err}") }
+
+    hand_over(&mut writer, 1, "first attempt hits leftover")
+    let first_written = mut writer.wait()    orelse panic("first save comes to an end")
+    let first_err     = first_written.failed orelse panic("attempt 0 must fail when its partial name already exists")
+    assert(first_err.step == "create" and first_err.code != 0, "leftover partial must fail at create with OS code")
+    let kept_leftover = os::read_text(&mut allocator, leftover) orelse err { panic("${err}") }
+    assert(kept_leftover == "undeletable leftover", "pre-existing partial must remain untouched")
+
+    // With the leftover partial STILL on disk, the next save on the SAME live Writer advances its attempt name
+    // and succeeds cleanly rather than staying wedged on EEXIST.
+    hand_over(&mut writer, 2, "recovered live writer save")
+    let second_written = mut writer.wait() orelse panic("second save comes to an end")
+    assert(second_written.failed == none, "live Writer must recover on the next attempt despite leftover partial")
+    let saved = os::read_text(&mut allocator, file) orelse err { panic("${err}") }
+    assert(saved == "recovered live writer save", "recovered live Writer save must be on disk")
+    let entries = os::read_dir(&mut allocator, folder) orelse err { panic("${err}") }
+    assert(entries.len() == 2, "only battle.save and the simulated attempt-0 leftover may exist, got ${entries.len()}")
+
+    stop(own writer)
+    os::remove_all(&mut allocator, folder) orelse err { panic("${err}") }
 }

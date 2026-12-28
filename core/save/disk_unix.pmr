@@ -1,10 +1,196 @@
-// A rename is on the disk once the folder that holds the name is.
-import "std/os"
+// Unix lasting file writes and folder sync (c/disk_unix.c). Opens the uncleaned syntactic parent directory once and
+// performs create (`openat`), cleanup (`unlinkat`), replace (`renameat`), and sync on that single directory descriptor.
+// On macOS, sync uses F_FULLFSYNC (falling back to fsync where unsupported).
+#c_source("c/disk_unix.c")
 
-fn rename_lasting(place: *Place) -> Nothing | os::FsError {
-    os::rename(place.partial, place.path)        orelse return
-    let own folder = os::File.open(place.folder) orelse return
-    let synced = os::sync(&mut folder)
-    let _ = os::close(own folder)
-    synced orelse return
+#link("pmr_disk_open_dir") extern fn c_open_dir                    (path: *u8, length: int, handle: *mut int, err: *mut int) -> int
+#link("pmr_disk_create_new_at")      extern fn c_create_new_at     (dir_fd: int, prefix: *u8, prefix_len: int, attempt: int, perm: int, handle: *mut int, err: *mut int) -> int
+#link("pmr_disk_write_all")          extern fn c_write_all         (fd: int, data: *u8, length: int, err: *mut int) -> int
+#link("pmr_disk_sync")               extern fn c_sync              (fd: int, err: *mut int) -> int
+#link("pmr_disk_close")              extern fn c_close             (fd: int, err: *mut int) -> int
+#link("pmr_disk_rename_at")          extern fn c_rename_at         (dir_fd: int, prefix: *u8, prefix_len: int, attempt: int, dst: *u8, dst_len: int, err: *mut int)      -> int
+#link("pmr_disk_unlink_at")          extern fn c_unlink_at(dir_fd: int, prefix: *u8, prefix_len: int, attempt: int, err: *mut int) -> int
+#link("pmr_disk_invalid_path_error") extern fn c_invalid_path_error() -> int
+#link("pmr_disk_file_inode")         extern fn c_file_inode        (path: *u8, length: int, ino: *mut int, err: *mut int) -> int
+#link("pmr_disk_error_text")         extern fn c_error_text        (code: int, buf: *mut u8, cap: int) -> int
+
+fn prepare_private_security() {}
+
+fn discard_attempt(place: *Place, attempt: int) -> int {
+    if not is_valid_target_name(place.name) {
+        return #unsafe c_invalid_path_error()
+    }
+    let mut code   = 0
+    let mut dir_fd = -1
+    if (#unsafe c_open_dir(place.folder.ptr(), place.folder.len(), &mut dir_fd, &mut code)) == 0 {
+        return code
+    }
+    let cleanup_code = unlink_partial_at(dir_fd, place, attempt)
+    let mut ignored = 0
+    let _ = #unsafe c_close(dir_fd, &mut ignored)
+    return cleanup_code
+}
+
+fn unlink_partial_at(dir_fd: int, place: *Place, attempt: int) -> int {
+    let mut code = 0
+    let _ = #unsafe c_unlink_at(dir_fd, place.partial_name_prefix.ptr(), place.partial_name_prefix.len(), attempt, &mut code)
+    return code
+}
+
+fn write_lasting_os(place: *mut Place, data: []u8, perm: int) -> Nothing | WriteError {
+    let attempt       = place.attempt
+    set place.attempt = attempt + 1
+    if not is_valid_target_name(place.name) {
+        return WriteError(
+            step           = "create",
+            path           = place.path,
+            partial_prefix = "",
+            attempt        = attempt,
+            on_partial     = false,
+            code           = #unsafe c_invalid_path_error(),
+            cleanup_code   = 0,
+        )
+    }
+    let mut code = 0
+    let dir_fd = {
+        let mut opened = -1
+        if (#unsafe c_open_dir(place.folder.ptr(), place.folder.len(), &mut opened, &mut code)) == 0 {
+            return WriteError(
+                step           = "open folder",
+                path           = place.folder,
+                partial_prefix = "",
+                attempt        = attempt,
+                on_partial     = false,
+                code           = code,
+                cleanup_code   = 0,
+            )
+        }
+        opened
+    }
+    let handle = {
+        let mut opened = -1
+        if (#unsafe c_create_new_at(dir_fd, place.partial_name_prefix.ptr(), place.partial_name_prefix.len(), attempt, perm, &mut opened, &mut code)) == 0 {
+            let mut ignored = 0
+            let _ = #unsafe c_close(dir_fd, &mut ignored)
+            return WriteError(
+                step           = "create",
+                path           = place.partial,
+                partial_prefix = place.partial_prefix,
+                attempt        = attempt,
+                on_partial     = true,
+                code           = code,
+                cleanup_code   = 0,
+            )
+        }
+        opened
+    }
+    let mut failed_step = ""
+    let mut failed_code = 0
+    if data.len() > 0 and (#unsafe c_write_all(handle, data.ptr(), data.len(), &mut code)) == 0 {
+        set failed_step = "write"
+        set failed_code = code
+    }
+    if failed_step == "" and (#unsafe c_sync(handle, &mut code)) == 0 {
+        set failed_step = "sync"
+        set failed_code = code
+    }
+    let mut close_code = 0
+    let closed = (#unsafe c_close(handle, &mut close_code)) != 0
+    if failed_step != "" {
+        let cleanup_code = unlink_partial_at(dir_fd, place, attempt)
+        let mut ignored = 0
+        let _ = #unsafe c_close(dir_fd, &mut ignored)
+        return WriteError(
+            step           = failed_step,
+            path           = place.partial,
+            partial_prefix = place.partial_prefix,
+            attempt        = attempt,
+            on_partial     = true,
+            code           = failed_code,
+            cleanup_code   = cleanup_code,
+        )
+    }
+    if not closed {
+        let cleanup_code = unlink_partial_at(dir_fd, place, attempt)
+        let mut ignored = 0
+        let _ = #unsafe c_close(dir_fd, &mut ignored)
+        return WriteError(
+            step           = "close",
+            path           = place.partial,
+            partial_prefix = place.partial_prefix,
+            attempt        = attempt,
+            on_partial     = true,
+            code           = close_code,
+            cleanup_code   = cleanup_code,
+        )
+    }
+    return rename_and_sync_in_dir(place, attempt, dir_fd)
+}
+
+fn rename_and_sync_in_dir(place: *Place, attempt: int, dir_fd: int) -> Nothing | WriteError {
+    let mut code = 0
+    if (#unsafe c_rename_at(dir_fd, place.partial_name_prefix.ptr(), place.partial_name_prefix.len(), attempt, place.name.ptr(), place.name.len(), &mut code)) == 0 {
+        let cleanup_code = unlink_partial_at(dir_fd, place, attempt)
+        let mut ignored = 0
+        let _ = #unsafe c_close(dir_fd, &mut ignored)
+        return WriteError(
+            step           = "rename",
+            path           = place.path,
+            partial_prefix = place.partial_prefix,
+            attempt        = attempt,
+            on_partial     = false,
+            code           = code,
+            cleanup_code   = cleanup_code,
+        )
+    }
+    let synced = (#unsafe c_sync(dir_fd, &mut code)) != 0
+    let mut ignored = 0
+    let _ = #unsafe c_close(dir_fd, &mut ignored)
+    if not synced {
+        return WriteError(
+            step           = "sync folder",
+            path           = place.folder,
+            partial_prefix = "",
+            attempt        = attempt,
+            on_partial     = false,
+            code           = code,
+            cleanup_code   = 0,
+        )
+    }
+}
+
+// Writes the OS description of errno `code` into `w` without allocating.
+pub fn format_os_error(code: int, w: *mut string::Writer) {
+    let mut buf = [256]u8(fill = 0)
+    let length = #unsafe c_error_text(code, &mut buf[0], buf.len())
+    if length > 0 {
+        mut w.put_str(Str.from_bytes(buf.slice(0, length)))
+    } else {
+        mut w.put_str("unknown OS error")
+    }
+}
+
+// Windows-only ACL check stub on Unix (Unix tests check POSIX file_mode bits directly).
+pub fn verify_private_acl(path: Str) -> int {
+    let _ = path
+    return 0
+}
+
+// Returns the file inode (`st_ino`) without following symlinks, or -1 on failure (Unix test helper).
+pub fn file_inode(path: Str) -> int {
+    let mut ino  = -1
+    let mut code = 0
+    if (#unsafe c_file_inode(path.ptr(), path.len(), &mut ino, &mut code)) == 0 {
+        return -1
+    }
+    return ino
+}
+
+fn open_dir_fd(path: Str) -> int {
+    let mut fd   = -1
+    let mut code = 0
+    if (#unsafe c_open_dir(path.ptr(), path.len(), &mut fd, &mut code)) == 0 {
+        return -1
+    }
+    return fd
 }

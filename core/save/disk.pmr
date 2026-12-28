@@ -1,76 +1,173 @@
 // Writes a file so that a power cut leaves what was there before or what was written, whole. A rename alone does not:
 // the system may put the new name on the disk before the bytes it names. Each operating system makes a rename last
 // in its own way (disk_unix.pmr, disk_windows.pmr).
+import "std/build"
 import "std/os"
-import "std/path"
 import "std/thread"
 
 let NEXT_PLACE = thread::AtomicInt(0)
 
 // A file to be written, with the names writing it takes worked out, so a write allocates nothing: a thread that has
-// no arena of its own can do it (core/save/writer).
+// no arena of its own can do it (core/save/writer). Each write advances a fixed-width 16-hex-digit `attempt` suffix so
+// an undeletable leftover partial never wedges later writes with EEXIST and partial basenames never grow past NAME_MAX.
 pub struct Place {
-    pub path: Str,
-    partial:  Str,   // written whole before it takes the place of `path`
-    folder:   Str,
+    pub path:            Str,
+    pub partial:         Str,   // attempt 0 full partial path (`${path}.${pid}.${nth}.0000000000000000.partial`)
+    folder:              Str,   // purely syntactic parent path (never lexically collapsing `..`)
+    name:                Str,   // syntactic target basename (`""` / `"."` / `".."` rejected before creating anything)
+    partial_prefix:      Str,   // immutable `${path}.${pid}.${nth}`
+    partial_name_prefix: Str,   // immutable `${name}.${pid}.${nth}` for Unix `*at` calls
+    attempt:             int,
+}
+
+// Why a lasting write failed, captured before cleanup so removing the unfinished file never hides the cause. Holds
+// only immutable slices from the caller's Place and static step names, so failing and formatting allocate nothing.
+// When removing a failed attempt's partial file also fails, `cleanup_code` records that OS error separately.
+pub error WriteError {
+    step:           Str,
+    path:           Str,
+    partial_prefix: Str,
+    attempt:        int,
+    on_partial:     bool,
+    code:           int,
+    cleanup_code:   int,
+}
+
+fn hex16_bytes(n: int) -> [16]u8 {
+    let hex = "0123456789abcdef".as_bytes()
+    let mut out = [16]u8(fill = 0)
+    let value = #cast(u64, n)
+    for i in 0..16 {
+        let shift  = u64((15 - i) * 4)
+        let nibble = int((value >> shift) & u64(0xf))
+        set out[i] = hex[nibble]
+    }
+    return out
+}
+
+fn put_partial_path(prefix: Str, attempt: int, w: *mut string::Writer) {
+    let digits = hex16_bytes(attempt)
+    mut w.put_str(prefix)
+    mut w.put_str(".")
+    mut w.put_str(Str.from_bytes(digits.slice(0, 16)))
+    mut w.put_str(".partial")
+}
+
+fn partial_path_for(allocator: *mut mem::Allocator, place: *Place, attempt: int) -> Str {
+    let digits = hex16_bytes(attempt)
+    return fmt(mut allocator, "${place.partial_prefix}.${Str.from_bytes(digits.slice(0, 16))}.partial")
+}
+
+pub #impl(core::fmt) fn format(err: WriteError, w: *mut string::Writer) {
+    mut w.put_str(err.step)
+    mut w.put_str(" ")
+    if err.on_partial and err.partial_prefix != "" {
+        put_partial_path(err.partial_prefix, err.attempt, mut w)
+    } else {
+        mut w.put_str(err.path)
+    }
+    mut w.put_str(": ")
+    format_os_error(err.code, mut w)
+    if err.cleanup_code != 0 and err.partial_prefix != "" {
+        mut w.put_str("; cleanup ")
+        put_partial_path(err.partial_prefix, err.attempt, mut w)
+        mut w.put_str(": ")
+        format_os_error(err.cleanup_code, mut w)
+    }
+}
+
+fn is_sep(b: u8) -> bool {
+    return b == c'/' or (build::WINDOWS and b == c'\\')
+}
+
+struct SplitPath {
+    folder: Str,
+    name:   Str,
+}
+
+// Splits `file_path` purely syntactically into `(folder, name)` without collapsing `..`, so `link/../battle.save`
+// opens and syncs `link/..` rather than lexically normalizing `link/..` to `.`. Only redundant consecutive separators
+// before `name` are trimmed.
+fn split_parent_name(file_path: Str) -> SplitPath {
+    let bytes  = file_path.as_bytes()
+    let length = bytes.len()
+    if length == 0 {
+        return SplitPath(folder = "", name = "")
+    }
+    let mut last_sep = -1
+    for i in 0..length {
+        if is_sep(bytes[i]) {
+            set last_sep = i
+        }
+    }
+    if last_sep < 0 {
+        if build::WINDOWS and length >= 2 and bytes[1] == c':' {
+            return SplitPath(folder = file_path.slice(0, 2), name = file_path.slice(2, length))
+        }
+        return SplitPath(folder = ".", name = file_path)
+    }
+    let name = file_path.slice(last_sep + 1, length)
+    let mut end = last_sep
+    while end > 0 and is_sep(bytes[end - 1]) {
+        set end = end - 1
+    }
+    if end == 0 {
+        return SplitPath(folder = file_path.slice(0, 1), name = name)
+    }
+    if build::WINDOWS and end == 2 and bytes[1] == c':' {
+        return SplitPath(folder = file_path.slice(0, 3), name = name)
+    }
+    return SplitPath(folder = file_path.slice(0, end), name = name)
+}
+
+fn is_valid_target_name(name: Str) -> bool {
+    if name == {
+        "", ".", ".." => return false
+        else          => return true
+    }
 }
 
 // A place with an unfinished file of this process and writer's own, so two processes or two writers saving to one path
-// never touch each other's unfinished file.
+// never touch each other's unfinished file. Prepares any OS private-file security state outside the writer thread.
 pub fn Place.apart(allocator: *mut mem::Allocator, file_path: Str) -> Place {
-    let nth = NEXT_PLACE.add(1)
+    prepare_private_security()
+    let pid            = os::pid()
+    let nth            = NEXT_PLACE.add(1)
+    let split          = split_parent_name(file_path)
+    let partial_prefix = fmt(mut allocator, "${file_path}.${pid}.${nth}")
+    let attempt0       = hex16_bytes(0)
     return Place(
-        path    = file_path,
-        partial = fmt(mut allocator, "${file_path}.${os::pid()}.${nth}.partial"),
-        folder  = path::dir(mut allocator, file_path),
+        path                = file_path,
+        partial             = fmt(mut allocator, "${partial_prefix}.${Str.from_bytes(attempt0.slice(0, 16))}.partial"),
+        folder              = split.folder,
+        name                = split.name,
+        partial_prefix      = partial_prefix,
+        partial_name_prefix = fmt(mut allocator, "${split.name}.${pid}.${nth}"),
+        attempt             = 0,
     )
 }
 
-// Removes what a failed write left unfinished, which under a process's own name no later run would write over.
-pub fn discard(place: *Place) {
-    let _ = os::remove_file(place.partial)
+// Removes what a failed write left unfinished, returning 0 when removed or already absent, else the OS error code.
+pub fn discard(place: *Place) -> int {
+    let last = if place.attempt > 0 then place.attempt - 1 else 0
+    return discard_attempt(place, last)
 }
 
-// Replaces the file at `place` with `data`, which is on the disk when this returns. A failure before the rename leaves
-// the file as it was, and any failure after creating the unfinished file removes it if it is still there; a failure
-// syncing the folder after the rename still returns an error even though the rename itself happened.
-pub fn write_lasting(place: *Place, data: []u8) -> Nothing | os::FsError {
-    let own file = os::File.create_new(place.partial) orelse err {
-        return create_error_as_fs(place, err)
-    }
-    let written = write_through(&mut file, data)
-    let closed  = os::close(own file)
-    written orelse err {
-        discard(place)
-        return err
-    }
-    if not closed {
-        discard(place)
-        return os::WriteFailed(path = place.partial)
-    }
-    rename_lasting(place) orelse err {
-        discard(place)
-        return err
-    }
+// Replaces the file at `place` with `data`, which is on the disk when this returns. Defaults to private (`0o600` on
+// Unix, owner-only protected DACL with explicit owner on Windows) because host saves hold every seat's lasting player
+// key, and replacing a more permissive file replaces it with a private file. A failure before the rename leaves the
+// target as it was, and any failure after creating the unfinished file removes it while preserving both the original
+// OS error and any cleanup OS error; a failure syncing the folder after the rename still returns an error.
+pub fn write_lasting(place: *mut Place, data: []u8, mode: os::Mode = os::Mode.Private) -> Nothing | WriteError {
+    return write_lasting_os(mut place, data, mode_bits(mode))
 }
 
-fn create_error_as_fs(place: *Place, err: os::CreateError) -> os::FsError {
-    if let write_err = err as os::WriteFailed {
-        return write_err
+fn mode_bits(mode: os::Mode) -> int {
+    if mode as os::Mode.{
+        Default    => return 0o644
+        Private    => return 0o600
+        Executable => return 0o755
+        ReadOnly   => return 0o444
+        Bits       => return mode.value & 0o7777
     }
-    if let missing = err as os::NotFound {
-        return missing
-    }
-    if let op_err = err as os::OpFailed {
-        return op_err
-    }
-    if let dir_err = err as os::DirFailed {
-        return dir_err
-    }
-    return os::OpFailed(op = "create_new", path = place.partial)
-}
-
-fn write_through(file: *mut os::File, data: []u8) -> Nothing | os::FsError {
-    os::write(mut file, data) orelse return
-    os::sync(mut file)        orelse return
 }
