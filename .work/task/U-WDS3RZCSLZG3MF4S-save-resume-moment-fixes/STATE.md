@@ -1,5 +1,5 @@
 ---
-phase: execute
+phase: finalize
 parent: U-YYHEYD4N4Z4PVPFX
 owner:
   - BR; agy lead
@@ -39,15 +39,18 @@ The check that a resumed battle goes on alike fails for some moments of saving o
 
 
 ## Next
-Dispatch neon-xhigh coder in worktree `/scratch/agent1/horse-and-sword/save-resume-moment-fixes` to fix `bench/save-resume/main.pmr`, verify `--save-at 2455 --threads 4`, `--save-at 1800`, and `mise run save:resume`, then run independent `astra` review.
+Finalize, close, push to origin/main, and remove the `save-resume-moment-fixes` worktree and branch.
 
 ## Evidence
-<!-- Proof against success_criteria: test runs, commits, measurements. -->
+- Branch commit `f6ac383` merged `--no-ff` into `main` at `9761f4b` after independent `astra` Round 1 review returned `APPROVE` (0 High, 0 Medium, 1 out-of-scope Low note on pre-existing living-replacement assumption filtered out).
+- Post-merge `mise run check` PASS on `9761f4b` (`check:records` ok, `check:static` + all unit tests including 4 new `bench/save-resume/main_test.pmr` tests wired into `mise-tasks/check/static`).
+- Post-merge `mise run save:resume` PASS (`25.95s`): all 4 shipped scenarios (`coop` 1t/4t tick 2415 -> 300/300 ticks, `5075536` bytes; `four_tiers` 4t `--bearer-falls --fell-at 0` -> 300/300 ticks, `1127946` bytes; `coop_adaptive` 4t tick 900 -> 300/300 ticks, `3288500` bytes).
+- Post-merge direct acceptance runs on merged release binary (`9761f4b`):
+  - `--save-at 2455 --threads 4`: 300/300 ticks match, tick 2755 saves byte-identical (`5075604` bytes, final digest `0xd18d01df9ab27b52`).
+  - `--save-at 1800 --threads 4`: 300/300 ticks match, tick 2100 saves byte-identical (`5075556` bytes, final digest `0xab5596ea05e45d21`), zero giving-seat panic.
+- Coder matrix additionally verified `--save-at 2455 --fell-at 2380`, `--save-at 1800 --threads 1` (identical digest to 4t), `--save-at 1800 --fell-at 0`, `--save-at 200`, `--save-at 141 --fell-at 141`, `--save-at 100` (clean auto-skip), and fast `exit=1` validation errors for `--save-at 1800 --fell-at 2380`, `--fell-at 140`, `--hosting four_tiers --fell-at 500`, and `--fell-at -2`.
 
 ## Harvest
-<!-- Candidates found along the way. Finalize promotes or drops every unchecked item:
-     - [ ] decision: …   → record decision
-     - [ ] learning: …   → record learning
-     - [ ] backlog: …    → record backlog
-     - [ ] process: …    → retrospective (change the process, or drop it)
--->
+- [x] learning: recorded `L-5AXQQ7XJNBCBYZL5` (synthetic kills outside `sim::resolve` must clear dead combat state and AI cocks before saving)
+- [x] learning: unsaved spatial grid rebuild before bot queries already covered by `L-WOHG5J7H6X2YY4HE`
+- [x] backlog: `astra` Low note on pre-existing replacement-availability assumption in `bench/save-resume/main.pmr:336-343` filtered out (no concrete cost on current hostings)
