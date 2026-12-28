@@ -10,7 +10,7 @@ success_criteria:
   - Every parallel part preserves its diagnostic output, fails the run on any part failure (propagating nonzero exit), and cleans up every child process group (including Xvfb and server processes) on exit or failure
 ---
 
-# task/parallel-smoke-runs
+# slice/s-parallel-smoke-runs
 
 ## Purpose
 Run the independent parts of `mise run smoke` in parallel with ephemeral server ports (`--port 0`), race-free Xvfb display allocation, per-part state isolation, and strict process-group cleanup so smoke completes in under 90 s on `gpc21` and concurrent worktrees never collide. Support work unblocking `U-4MLO2YODSWDTYEVM` (`slice/s-m2-gates`) and every remaining M2 slice integration gate.
@@ -50,7 +50,8 @@ Promoted from backlog: B-QSCQIX5LHZMABM4G Run the parts of smoke at the same tim
 
 
 ## Next
-Launch coder worker in worktree `/scratch/agent1/horse-and-sword/parallel-smoke-runs` to parallelize `mise-tasks/smoke` with ephemeral ports, race-free Xvfb allocation, per-part isolation, and clean process-group teardown.
+<!-- The cursor of the unit being worked: what is about to happen, and for a held unit the reason first.
+     Rewrite it freely. A unit with open children keeps none: its present is its children. -->
 
 ## Evidence
 <!-- Proof against success_criteria: test runs, commits, measurements. -->
