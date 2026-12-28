@@ -4,6 +4,7 @@ import "../battle/world"
 import "../bytes"
 import "./content"
 import "./fixture"
+import "./handshake"
 import "./uplink"
 
 #alloc fn test_no_more_events_are_taken_than_a_save_holds() {
@@ -158,4 +159,155 @@ import "./uplink"
     set w.health[0] = 0.0
     hear(&mut judge, &mut w, 0, 0, &empty)
     assert(judge.seats[0].press == -1 and w.cocked[0] == 0, "empty hear clears press and cocked on fallen avatar")
+}
+
+// `Down` wire round-trip preserves `Struck.victim` at 13 bytes per struck entry and rejects every truncated prefix.
+#alloc fn test_down_struck_victim_wire_roundtrip_and_truncation() {
+    let mut arena     = #alloc mem::Arena.create(16 * mem::MB)
+    let mut allocator = mut arena.allocator()
+    let verdicts = [
+        Verdict(id = 7, fate = Fate.Hit),
+        Verdict(id = 8, fate = Fate.Blocked),
+    ]
+    let struck = [
+        Struck(attacker = 42, victim = 0,  land = 100, fate = Fate.Hit),
+        Struck(attacker = 42, victim = 17, land = 100, fate = Fate.Blocked),
+        Struck(attacker = 99, victim = 17, land = 105, fate = Fate.Hit),
+    ]
+    let down = Down(
+        tick      = 108,
+        event_ack = 8,
+        verdicts  = Array[Verdict].from(&mut allocator, verdicts.slice(0, verdicts.len())),
+        struck    = Array[Struck].from(&mut allocator, struck.slice(0, struck.len())),
+    )
+    let bytes    = encode_down(&down, &mut allocator)
+    let expected = 1 + 4 + 2 + 1 + (verdicts.len() * 3) + 1 + (struck.len() * 13)
+    assert(bytes.len() == expected, "Down wire length is ${bytes.len()}, expected ${expected}")
+
+    let decoded = Down.decode(&mut allocator, bytes.slice(0, bytes.len())) orelse panic("valid Down failed to decode")
+    assert(decoded.tick == 108 and decoded.event_ack == 8 and decoded.verdicts.len() == 2 and decoded.struck.len() == 3, "Down header and counts preserved")
+    assert(decoded.verdicts[0].id == 7 and decoded.verdicts[0].fate == Fate.Hit, "verdict 0 preserved")
+    assert(decoded.verdicts[1].id == 8 and decoded.verdicts[1].fate == Fate.Blocked, "verdict 1 preserved")
+    for idx in 0..struck.len() {
+        let want = struck[idx]
+        let got  = decoded.struck[idx]
+        assert(got.attacker == want.attacker and got.victim == want.victim and got.land == want.land and got.fate == want.fate, "Struck[${idx}] wire round-trip mismatch")
+    }
+    for cut in 0..bytes.len() {
+        assert(Down.decode(&mut allocator, bytes.slice(0, cut)) == none, "Down truncated to ${cut} bytes must return none")
+    }
+
+    // Worst-case framed `Down` datagram (`VERDICTS_MOST` verdicts + `STRIKES_MOST` struck entries + handshake prefix)
+    // must fit comfortably within the shipped `wire.datagram_bytes` MTU budget.
+    let net         = fixture::shipped_net(&mut allocator)
+    let max_verdict = {
+        let mut list = Array[Verdict].with_cap(&mut allocator, VERDICTS_MOST)
+        for idx in 0..VERDICTS_MOST {
+            mut list.push(&mut allocator, Verdict(id = idx, fate = Fate.Hit))
+        }
+        list
+    }
+    let max_struck = {
+        let mut list = Array[Struck].with_cap(&mut allocator, STRIKES_MOST)
+        for idx in 0..STRIKES_MOST {
+            mut list.push(&mut allocator, Struck(attacker = idx, victim = idx + 1, land = 100 + idx, fate = Fate.Blocked))
+        }
+        list
+    }
+    let worst       = Down(tick = 200, event_ack = 32, verdicts = max_verdict, struck = max_struck)
+    let worst_bytes = encode_down(&worst, &mut allocator)
+    let framed      = handshake::frame_news(&mut allocator, handshake::VERSION, worst_bytes.slice(0, worst_bytes.len()))
+    assert(worst_bytes.len() == DOWN_WORST_BYTES, "worst-case Down payload length is ${worst_bytes.len()}, counted as ${DOWN_WORST_BYTES}")
+    assert(framed.len() == DOWN_FRAMED_WORST_BYTES, "worst-case framed Down length is ${framed.len()}, counted as ${DOWN_FRAMED_WORST_BYTES}")
+    assert(DOWN_FRAMED_WORST_BYTES <= net.wire.datagram_bytes, "worst-case framed Down (${DOWN_FRAMED_WORST_BYTES} B) exceeds wire.datagram_bytes (${net.wire.datagram_bytes} B)")
+    let decoded_worst = Down.decode(&mut allocator, worst_bytes.slice(0, worst_bytes.len())) orelse panic("worst-case Down failed to decode")
+    assert(decoded_worst.verdicts.len() == VERDICTS_MOST and decoded_worst.struck.len() == STRIKES_MOST, "worst-case Down round-trip preserved all entries")
+}
+
+// `judge_strikes` populates `Struck.victim` from `Strike.victim` across a body handover, `fight::put`/`get`
+// round-trips `told.struck.victim` under both SameContent and EditedContent, and out-of-range victims fail closed.
+#alloc fn test_judge_strikes_victim_identity_and_save_validation() {
+    let mut arena     = #alloc mem::Arena.create(256 * mem::MB)
+    let mut allocator = mut arena.allocator()
+    let net     = fixture::shipped_net(&mut allocator)
+    let hosting = content::Hosting.load(&mut allocator, "content/net", "content/battle", "coop") orelse panic("the shipped coop hosting is refused")
+    let mut w = world::World.spawn(&mut allocator, &hosting.battle)
+    let prior     = 0
+    let next_body = 1
+    let foe       = w.side.index_of_where({ side => side != w.side[prior] }) orelse panic("no enemy in coop")
+    let _ = world::add_player(&mut w, &mut allocator, prior)
+    let mut judge = Judge.make(&mut allocator, &w, &net, 1)
+
+    let foe_aim             = w.melee.struck_at(world::weapon_of(&w, foe), 0)
+    set w.x[prior]          = 40.0
+    set w.y[prior]          = 40.0
+    set w.x[next_body]      = 40.0
+    set w.y[next_body]      = 41.0
+    set w.x[foe]            = 40.5
+    set w.y[foe]            = 40.0
+    set w.health[prior]     = 100.0
+    set w.health[next_body] = 100.0
+    // Queue a remote-seat blow on `prior` (`local = none` so `judge_strikes` waits for player's `seen`), then switch
+    // seat 0 to `next_body` BEFORE resolving so `judge_strikes` resolves `prior`'s delayed strike while
+    // `w.players[0].agent == next_body` — proving `Struck.victim` comes from `Strike.victim`, not current avatar.
+    set w.tick             = 10
+    set w.at_avatars[0]    = world::Blow(attacker = foe, victim = prior, swing = foe_aim, tick = w.tick)
+    set w.at_avatars_count = 1
+    let faces              = [0]
+    mut judge.judge(&mut w, none, faces.slice(0, 1))
+    set w.at_avatars_count = 0
+    assert(judge.seats[0].strikes.len() == 1 and judge.seats[0].told.len() == 0, "remote-seat strike on prior stays pending across body handover")
+
+    // Hand seat 0 over from `prior` to `next_body`, then land a blow on `next_body` and resolve both strikes.
+    assert(judge.owned_since(0) == 0, "initial owned_since is 0")
+    set w.tick              = 12
+    set w.player[prior]     = -1
+    set w.player[next_body] = 0
+    set w.players[0].agent  = next_body
+    mut judge.on_embody(0, prior, next_body, w.tick)
+    assert(judge.owned_since(0) == 12, "on_embody updates owned_since to handover tick")
+    set w.at_avatars[0]    = world::Blow(attacker = foe, victim = next_body, swing = foe_aim, tick = w.tick)
+    set w.at_avatars_count = 1
+    mut judge.judge(&mut w, some(0), faces.slice(0, 1))
+    set w.at_avatars_count = 0
+
+    let down = mut judge.down_for(0, w.tick, &mut allocator) orelse panic("judge owes told blows")
+    assert(down.struck.len() == 2, "both prior-body and new-body blows are told")
+    assert(down.struck[0].attacker == foe and down.struck[0].victim == prior and down.struck[0].land == 10, "first told blow carries prior body victim id")
+    assert(down.struck[1].attacker == foe and down.struck[1].victim == next_body and down.struck[1].land == 12, "second told blow carries new body victim id")
+
+    // Save/restore round-trips both victims cleanly under SameContent and EditedContent.
+    let mut saved = bytes::Sink.with_cap(&mut allocator, 1 << 22)
+    put(&judge, &mut saved)
+    for edited in [false, true] {
+        let mut resumed = Judge.make(&mut allocator, &w, &net, 1)
+        let mut source  = bytes::Source.over(&mut allocator, saved.bytes.slice(0, saved.bytes.len()))
+        get(&mut resumed, &mut source, &mut w, content_changed = edited) orelse err {
+            panic("fight::get (edited=${edited}) refused valid told.struck.victim save: ${err}")
+        }
+        assert(resumed.seats[0].told.len() == 2, "restored told count matches (edited=${edited})")
+        assert(resumed.seats[0].told[0].struck.victim == prior and resumed.seats[0].told[1].struck.victim == next_body, "restored told.struck.victim preserved (edited=${edited})")
+    }
+
+    // Out-of-range told victim indices (`-1` and `w.count`) are rejected fail-closed with `Corrupt`.
+    for bad_victim in [-1, w.count] {
+        set judge.seats[0].told[0].struck.victim = bad_victim
+        let mut bad_sink = bytes::Sink.with_cap(&mut allocator, 1 << 22)
+        put(&judge, &mut bad_sink)
+        for edited in [false, true] {
+            let mut resumed     = Judge.make(&mut allocator, &w, &net, 1)
+            let mut source      = bytes::Source.over(&mut allocator, bad_sink.bytes.slice(0, bad_sink.bytes.len()))
+            let mut got_corrupt = false
+            let mut msg         = ""
+            get(&mut resumed, &mut source, &mut w, content_changed = edited) orelse err {
+                set msg = fmt(&mut allocator, "${err}")
+                let why = err.why
+                if why as bytes::Why.{
+                    Corrupt => { set got_corrupt = true }
+                    else    => {}
+                }
+            }
+            assert(got_corrupt and msg.contains("a told blow's victim"), "out-of-range victim ${bad_victim} (edited=${edited}) refused with Corrupt (got: ${msg})")
+        }
+    }
 }
