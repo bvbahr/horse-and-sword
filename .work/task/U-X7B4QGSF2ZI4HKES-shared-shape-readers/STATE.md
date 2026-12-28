@@ -1,5 +1,5 @@
 ---
-phase: execute
+phase: finalize
 parent: U-TZCXE3DR6OJFWGIB
 owner:
   - BR; agy lead
@@ -28,15 +28,21 @@ Out: `core/battle/forms.pmr`, `core/battle/contact.pmr`, hashing render shapes i
 - Existing client behavior, battle verdicts, and `net:hash` must remain bit-for-bit unchanged.
 
 ## Next
-Launch Slot 1 coder worker in worktree `/scratch/agent1/horse-and-sword/shared-shape-readers` to extract `core/shapes/{bodies,poses,units}.pmr` + tests and refactor `client/{bodies,poses,units}.pmr` onto them.
+Finalized and ready to close after post-merge verification passed on `db03c237`.
 
 ## Evidence
-<!-- Proof against success_criteria: test runs, commits, measurements. -->
+- Commits `c5ca4357` (extract `core/shapes/{bodies,poses,units}{,_test}.pmr`) and `792bfbcc` (thin `client/{bodies,poses,units}.pmr` + 27 callers + 5 moved `.work/` `#symbol` refs), merged `--no-ff` onto `main` at `db03c237`.
+- Independent `astra` Round 1 review (`openai-codex/gpt-6.3-astra`, pane `%88`): `VERDICT: APPROVE` (0 High, 0 Medium, 1 Low CRLF fixture finding recorded in `B-G6Y2D324XHD3KM2Y`).
+- Post-merge verification on `main` (`db03c237`, log `gpc21:/scratch/agent1/horse-and-sword/scratch/m2-drive/postmerge-shared-shape-readers.log`):
+  - Cross-OS `pomar check . --os linux/macos/windows --deny-warnings`: exit 0.
+  - `./toolchain/check-line-starts.sh` and `reuse lint --quiet`: exit 0.
+  - `mise run check`: exit 0 (`dp check` `ok (1 root)`; `core` 367/367, `client` 270/270, `server` 2/2, `dev` 3/3, `bench/trials` 2/2, `bench/runner` 3/3, `bench/save-resume` 4/4).
+  - `mise run check:traps`: exit 0 (`core` 367/367 debug with memory traps).
+  - `mise run net:hash`: exit 0 (1T == 4T exact; tick 3600 `0x556aa9448a79741c`, `ai 0x9b34fba64ea0ecc`, unchanged).
+  - `mise run save:resume`: exit 0 (all 4 scenarios 300/300 ticks exact, identical final save bytes).
+  - `mise run smoke`: exit 0 (`163.03s`, all scenarios + `smoke-resume`).
 
 ## Harvest
-<!-- Candidates found along the way. Finalize promotes or drops every unchecked item:
-     - [ ] decision: …   → record decision
-     - [ ] learning: …   → record learning
-     - [ ] backlog: …    → record backlog
-     - [ ] process: …    → retrospective (change the process, or drop it)
--->
+- [x] learning: Preserve JSON record ordering when a pure reader scatters into canonical order so post-load client diagnostics match file indices — `L-DNKQECVPZJ576IG5`
+- [x] backlog: Make `poses_test` through-bend fixture CRLF-safe (`astra` Low finding) — `B-G6Y2D324XHD3KM2Y`
+- [x] process: Task briefs that relocate `#symbol`-referenced declarations out of existing modules should note upfront whether the worker may atomically repoint affected `.work/` `refs:` lines — dropped (one-line brief habit, no repo process change needed)
