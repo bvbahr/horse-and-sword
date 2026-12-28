@@ -1,8 +1,14 @@
 // A player's newest released blow id must advance strictly on released blows (not on draws, aim changes, guards, or
 // tired drops) and reset on embodiment so client verdict display never attributes an older or prior-body verdict to
 // the current blow while `hear` still delivers every awaited verdict for telemetry and logs.
+import "std/os"
+import "std/path"
 import "../battle/content" as battle_content
+import "../battle/fixture" as battle_fixture
+import "../battle/sim"
+import "../battle/world"
 import "./fight"
+import "./fixture"
 import "./uplink"
 import "./wire"
 
@@ -328,4 +334,96 @@ fn down_verdicts(allocator: *mut mem::Allocator, tick: int, event_ack: int, verd
 
     let retry = mut fighter.hear(&mut allocator, &down_ok, agents)
     assert(retry.struck.len() == 0, "retransmitted legitimate Struck stays deduplicated after invalid flood")
+}
+
+// Reconciling an authoritative swap completion at host tick `T` must floor subsequent client event stamps at `T` so an
+// interpolated client whose view clock `seen` lags behind `T` still stamps post-swap Guard/Cock inputs at `>= host.swap_until`
+// and gets them accepted by `fight::Judge` (no client-side held guard desync).
+#alloc fn test_post_swap_completion_floors_lagging_client_stamps_for_host_acceptance() {
+    let mut arena     = #alloc mem::Arena.create(64 * mem::MB)
+    let mut allocator = mut arena.allocator()
+
+    let bow_fields = "\"slot\": \"ranged\", \"family\": \"bow\", \"missile\": \"arrow\", \"hands\": \"two\", \"mounted_allowed\": false, \"damage\": 20.0, \"muzzle_speed_mps\": 50.0, \"min_draw_s\": 0.2, \"draw_s\": 0.6, \"max_hold_s\": 2.0, \"min_reload_s\": 0.3, \"reload_s\": 0.7, \"draw_move_share\": 0.5, \"min_spread_deg\": 0.5, \"spread_deg\": 2.0, \"min_pitch_deg\": -30.0, \"max_pitch_deg\": 45.0, \"release_height_m\": 1.4, \"ammo_source\": \"quiver\""
+    let items_json = fmt(
+        &mut allocator,
+        "{ \"items\": [ { \"id\": \"arming_sword\", \"slot\": \"weapon\", \"wields\": \"sword\", \"damage\": 9.0, \"reach\": 1.4, \"cooldown\": 1.4 }, { \"id\": \"longbow\", ${bow_fields} }, { \"id\": \"arrow_quiver\", \"slot\": \"quiver\", \"missile\": \"arrow\", \"count\": 12 } ] }",
+    )
+    let kit_json   = "{ \"item\": \"longbow\" }, { \"item\": \"arming_sword\" }, { \"item\": \"arrow_quiver\" }"
+    let units_json = fmt(
+        &mut allocator,
+        "{ \"units\": [ { \"id\": \"swordsman\", \"drill\": \"brawl\", \"brain\": \"retainer_sword\", \"health\": 100.0, \"radius\": 0.4, \"max_speed\": 3.4, \"max_accel\": 15.0, \"sets\": [ { \"id\": \"a\", \"items\": [ ${kit_json} ] } ], \"captain\": [ ${kit_json} ], \"bearer\": [ { \"item\": \"arming_sword\" } ] } ] }",
+    )
+    let scen_json = "{ \"seed\": 31, \"field\": { \"width\": 100.0, \"height\": 100.0 }, \"sides\": [ { \"id\": \"west\", \"groups\": [ { \"id\": \"w-1\", \"formation\": \"block\", \"unit\": \"swordsman\", \"count\": 2, \"x\": 40.0, \"y\": 50.0, \"heading\": 0.0 } ] }, { \"id\": \"east\", \"groups\": [ { \"id\": \"e-1\", \"formation\": \"block\", \"unit\": \"swordsman\", \"count\": 2, \"x\": 60.0, \"y\": 50.0, \"heading\": 180.0 } ] } ] }"
+    let dir       = battle_fixture::with_units(&mut allocator, "fighter-swap-floor", units_json)
+    os::write_file(path::join(&mut allocator, dir, "items.json"), items_json.as_bytes())         orelse panic("write items failed")
+    os::write_file(path::join(&mut allocator, dir, "scenarios/spar.json"), scen_json.as_bytes()) orelse panic("write scen failed")
+
+    let net    = fixture::shipped_net(&mut allocator)
+    let battle = battle_content::Content.load(&mut allocator, dir, "spar") orelse err {
+        panic("swap-floor battle refused: ${err}")
+    }
+    let faces = [0]
+
+    // Verify both completion paths: (a) client saw mid-swap `auth_swapping = true` then `false`,
+    // and (b) intermediate swapping snapshots were dropped so completion arrives directly via `swap_confirmed`.
+    for saw_mid_swap in [true, false] {
+        let mut w = world::World.spawn(&mut allocator, &battle)
+        let _ = world::add_player(&mut w, &mut allocator, 0)
+        set w.tick = 80
+        let mut judge = fight::Judge.make(&mut allocator, &w, &net, 1)
+        let cap_unit = &w.units[int(w.kind[0])]
+        let mut fighter = Fighter.make(&mut allocator, &w.melee, 0, cap_unit, cap_unit.weapons[0].reload_ticks, net.wire.position_steps_per_m, swap_ticks = w.tuning.swap_ticks)
+        mut fighter.anchor(80)
+
+        // Client initiates swap at lagging view tick 80, host receives it 4 ticks later at host tick 84 (`swap_until = 84 + swap_ticks`).
+        assert(mut fighter.swap(&mut allocator, &w.melee, cap_unit, 1, cap_unit.weapons[1].cooldown_ticks, 80.0), "client initiated swap to melee slot 1")
+        let swap_msg = fighter.told(&mut allocator, 80.0)
+        set w.tick   = 84
+        fight::hear(&mut judge, &mut w, 0, 0, &swap_msg)
+        let swap_done = 84 + w.tuning.swap_ticks
+        assert(w.active_slot[0] == 1 and int(w.swap_ticks[0]) == w.tuning.swap_ticks, "host accepted swap at tick 84")
+        let ack_down = fight::Down(tick = 84, event_ack = wire::low_u16(judge.taken(0)), verdicts = Array[fight::Verdict].with_cap(&mut allocator, 0), struck = Array[fight::Struck].with_cap(&mut allocator, 0))
+        let _ = mut fighter.hear(&mut allocator, &ack_down, w.count)
+
+        if saw_mid_swap {
+            let _ = mut fighter.reconcile_slot(&mut allocator, &w.melee, cap_unit, 1, auth_swapping = true, tick = 85, cooldown_ticks = cap_unit.weapons[1].cooldown_ticks)
+            assert(fighter.swapping(f64(swap_done - 4)), "client locked out while host reports auth_swapping")
+        }
+
+        // Advance host until swap completes at `swap_done`.
+        while w.tick < swap_done {
+            sim::relieve(&mut w)
+            sim::march(&mut w)
+            sim::build_grid(&mut w)
+            sim::steer(&mut w, 0, w.count)
+            sim::resolve(&mut w)
+            mut judge.judge(&mut w, none, faces.slice(0, 1))
+        }
+        assert(w.tick == swap_done and w.swap_ticks[0] == 0, "host completed swap at tick ${swap_done}")
+
+        // Completion snapshot arrives at `swap_done` while client's interpolated view clock still lags 4 ticks behind.
+        let lagging_seen = f64(swap_done - 4)
+        let _ = mut fighter.reconcile_slot(&mut allocator, &w.melee, cap_unit, 1, auth_swapping = false, tick = swap_done, cooldown_ticks = cap_unit.weapons[1].cooldown_ticks)
+        assert(not fighter.swapping(lagging_seen), "swap lockout cleared at authoritative completion")
+
+        // Raising guard at lagging `seen = swap_done - 4` must stamp at `swap_done` and be ACCEPTED by host `fight::Judge`.
+        mut fighter.hold(&mut allocator, 0, lagging_seen)
+        assert(fighter.guard == 0, "client raised guard locally")
+        let guard_msg = fighter.told(&mut allocator, lagging_seen)
+        assert(guard_msg.events.len() == 1 and guard_msg.events[0].stamp == swap_done, "post-swap Guard stamped at authoritative floor ${swap_done} (saw_mid_swap=${saw_mid_swap})")
+        fight::hear(&mut judge, &mut w, 0, 0, &guard_msg)
+        assert(w.guard[0] == 0, "host accepted post-swap Guard raised under lagging view clock (saw_mid_swap=${saw_mid_swap})")
+        let ack_g = fight::Down(tick = swap_done, event_ack = wire::low_u16(judge.taken(0)), verdicts = Array[fight::Verdict].with_cap(&mut allocator, 0), struck = Array[fight::Struck].with_cap(&mut allocator, 0))
+        let _ = mut fighter.hear(&mut allocator, &ack_g, w.count)
+
+        // Lowering guard then drawing a blow while view clock still lags must also be ACCEPTED by host `fight::Judge`.
+        mut fighter.hold(&mut allocator, -1, lagging_seen + 0.2)
+        assert(mut fighter.draw(&mut allocator, 0, lagging_seen + 0.4), "client drew blow after lowering guard under lagging view clock")
+        let draw_msg = fighter.told(&mut allocator, lagging_seen + 0.4)
+        assert(draw_msg.events.len() == 2 and draw_msg.events[1].stamp == swap_done, "post-swap Cock stamped at authoritative floor ${swap_done}")
+        fight::hear(&mut judge, &mut w, 0, 0, &draw_msg)
+        assert(w.guard[0] == -1 and w.cocked[0] > 0 and judge.press(0) == swap_done, "host accepted post-swap Cock under lagging view clock (saw_mid_swap=${saw_mid_swap})")
+    }
+
+    os::remove_all(&mut allocator, dir) orelse _ {}
 }
