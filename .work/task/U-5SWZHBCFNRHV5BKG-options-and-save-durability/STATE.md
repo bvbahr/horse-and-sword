@@ -1,5 +1,5 @@
 ---
-phase: execute
+phase: finalize
 parent: U-YYHEYD4N4Z4PVPFX
 owner:
   - BR; agy lead
@@ -49,15 +49,20 @@ Small gaps left when the options came to be kept safely. None hurts a player tod
 
 
 ## Next
-Dispatch neon-xhigh coder in worktree `/scratch/agent1/horse-and-sword/options-and-save-durability` to mend the six gaps with unit/regression tests, then run independent `astra` review.
+Finalize, close, push to origin/main, and remove the `options-and-save-durability` worktree and branch.
 
 ## Evidence
-<!-- Proof against success_criteria: test runs, commits, measurements. -->
+- Branch commits `b0d8938..a64ffa0` (Round 1) + `caf0422`, `f2f7195` (Fix Round 1 addressing all 4 `astra` Round 1 findings: read-only legacy load, first-time `.lock` creation race on `OpFailed`, atomic `File.create_new` partial protection, and pre/post-rename failure doc distinction) merged `--no-ff` into `main` at `6f9e485` after `astra` Verification Pass 1 returned `APPROVE` (0 High, 0 Medium, 0 Low).
+- All 6 gaps from `B-CUMQVMB6LIMDOYZB` accounted for with dedicated regression tests:
+  1. Concurrent `options.json` writes/reads serialized via `client/c/choices.c` + `client/choices.pmr` (`choices_test.pmr`: 9/9 passed including 2-writer 20-round contention, 12×6 barrier cold-start race, and read-only folder legacy/corrupt/unreadable/symlink checks).
+  2. Optional `?f32` `look_share` & `flick_share` omitted until picked, backward-compatible load, `controls::fitted` fallback to `1.0` (`choices_test.pmr`, `controls_test.pmr`, `options_test.pmr`).
+  3. Exclusive unique `disk::Place.apart` (`PID + atomic counter`, `File.create_new`, post-create discard, zero-alloc `writer.pmr`) (`disk_test.pmr`: 3/3, `writer_test.pmr`: 2/2).
+  4. `SCANCODE_LSHIFT`/`SCANCODE_RSHIFT` in `input::KEYS` and load-time refusal on `hud`/`options` while shipped `walk = Left Shift` loads cleanly (`controls_test.pmr`: 4/4).
+  5. `Settling { frames, held }` strips held LMB across options opening until release/fresh click (`options_test.pmr`: 6/6).
+  6. Windows open-file rename prevented by design via shared/exclusive lock serialization across `Choices.stored` and `Kept.write`; Windows runtime execution tracked honestly in `B-2SIP66DRWMHPXGSL`.
+- Post-merge full 5-gate verification PASS on `6f9e485`: `mise run check` (321 core + 226 client + 3 dev + 2 trials + 3 runner + 4 save-resume, `dp check` ok, `reuse lint` ok), `mise run check:traps` PASS, `mise run net:hash` PASS, `mise run save:resume` PASS (4/4), `mise run smoke` PASS (`315.10s`). Zero wire or save format version bumps.
 
 ## Harvest
-<!-- Candidates found along the way. Finalize promotes or drops every unchecked item:
-     - [ ] decision: …   → record decision
-     - [ ] learning: …   → record learning
-     - [ ] backlog: …    → record backlog
-     - [ ] process: …    → retrospective (change the process, or drop it)
--->
+- [x] decision: recorded `D-IKDENXIJMUHXGM4Z` superseding `D-T4TFBEYAMAZWVY4N`
+- [x] learning: recorded `L-3VYBH3HVTY6L5URN` (Pomar `std/os` Windows sharing lacks `FILE_SHARE_DELETE` and failed open races return `OpFailed`)
+- [x] backlog: recorded `B-2SIP66DRWMHPXGSL` (verify Windows `LockFileEx` and concurrent `options.json` read/rename on a Windows runner)
