@@ -1,5 +1,5 @@
 ---
-phase: execute
+phase: finalize
 parent: U-YYHEYD4N4Z4PVPFX
 owner:
   - BR; agy lead
@@ -42,17 +42,22 @@ From the reviews of U-EZ622GTLNRWFEPIH (2026-12-25). Never seen, only reckoned: 
 
 
 ## Next
-Owner answered `drive-calls/2026-12-28-eight-seat-burst/eight-seat-burst.ask.json` (`burst-delivery-guarantee: accept-bounded-pacing`, 2026-12-28T14:16:12Z). On branch `eight-seat-snapshot-send-burst` (`39b5b7e` in `gpc21:/scratch/agent1/horse-and-sword/eight-seat-snapshot-send-burst`), fix the 1 remaining `astra` Verification Pass 1 Medium in `core/net/serve_test.pmr:614-618` (allow loopback greeting retries under `NoRoom` before synchronizing the 8-seat battle burst), rerun checks including `net:udp`, get independent `astra` verification on the fix, and merge to `main`.
+Finalized and ready to close after post-merge verification passed on `46e6a58a`.
 
 ## Evidence
-<!-- Proof against success_criteria: test runs, commits, measurements. -->
 - Owner confirmed bounded multi-snapshot pacing (`accept-bounded-pacing`) on `drive-calls/2026-12-28-eight-seat-burst/eight-seat-burst.ask.json` (2026-12-28T14:16:12Z).
+- Commits `05aaf4dd`, `bb4d8f8b` (rebased cleanly onto `134c04b8` preserving `slice/s-two-weapons`), and `98390b5b` (`core/net/serve_test.pmr` loopback greeting-retry fix), merged `--no-ff` onto `main` at `46e6a58a`.
+- Independent `astra` verification (`openai-codex/gpt-6.3-astra`, pane `%91`): `VERDICT: APPROVE` (greeting-retry Medium RESOLVED, `s-two-weapons` rebase PASS, 0 High, 0 Medium, 1 Low cumulative `report.no_room` test sensitivity note harvested to `B-47SXBXL5IVTIL2VF`).
+- Post-merge verification on `main` (`46e6a58a`, log `gpc21:/scratch/agent1/horse-and-sword/scratch/m2-drive/postmerge-eight-seat-burst.log`):
+  - Cross-OS `pomar check . --os linux/macos/windows --deny-warnings`: exit 0.
+  - `./toolchain/check-line-starts.sh` and `reuse lint --quiet`: exit 0.
+  - `mise run check`: exit 0 (`dp check` `ok (1 root)`; `core` 376/376, `client` 270/270, `server` 2/2, `dev` 3/3, `bench/*` 9/9).
+  - `mise run check:traps`: exit 0 (`core` 376/376 debug with memory traps).
+  - `mise run net:hash`: exit 0 (1T == 4T exact; tick 3600 `0x556aa9448a79741c`, `ai 0x9b34fba64ea0ecc`, unchanged).
+  - `mise run net:udp`: exit 0 (all 7 UDP checks passed).
+  - `mise run save:resume`: exit 0 (all 4 scenarios 300/300 ticks exact, identical final save bytes).
+  - `mise run smoke`: exit 0 (`220.75s`, `0 unsent, 0 for want of room`, `smoke-resume` passed).
 
 ## Harvest
-<!-- Candidates found along the way. Finalize promotes or drops every unchecked item:
-     - [ ] decision: …   → record decision
-     - [ ] learning: …   → record learning
-     - [ ] backlog: …    → record backlog
-     - [ ] process: …    → retrospective (change the process, or drop it)
--->
-- [ ] decision: Bounded multi-snapshot pacing (64 datagrams/snapshot, round-robin lead-first with nearby and oldest-deferred priority, OS default socket buffers) for 8-seat full-battle snapshot bursts (owner-approved on 2026-12-28-eight-seat-burst)
+- [x] decision: Bounded multi-snapshot pacing (64 datagrams/snapshot, round-robin lead-first with nearby and oldest-deferred priority, OS default socket buffers) for 8-seat full-battle snapshot bursts (owner-approved on 2026-12-28-eight-seat-burst) — `D-7XUWLCTCPDKEK57L`
+- [x] backlog: Tighten `serve_test.pmr` post-greeting `report.no_room` sensitivity and pre-existing 100-refusal burst loop — `B-47SXBXL5IVTIL2VF`
