@@ -8,6 +8,11 @@ import "../core/content/reader"
 import "../core/save/disk"
 import "./state_folder"
 
+#c_source("c/choices.c")
+
+#link("pmr_choices_lock")   extern fn c_lock  (fd: int, exclusive: int) -> int
+#link("pmr_choices_unlock") extern fn c_unlock(fd: int)                 -> int
+
 let DOCUMENT = "options"
 
 // The furthest a share of the content's value may be from it, whatever content bounds it to.
@@ -18,12 +23,12 @@ pub let SHARE_MOST  = 10.0
 pub let SIZE_MOST = 4.0
 
 // Every option there is. A new one is read below with its default for a file that does not have it yet, as the files
-// kept before it was added do not. The shares and what is `none` go by the content, so a change of it still reaches a
-// player who chose other things.
+// kept before it was added do not. What is `none` goes by the content, so a change of it still reaches a player who
+// chose other things.
 pub struct Choices {
     pub violence:     bool,    // whether kills are drawn as graphic as they are, or bodies whole and no blood
-    pub look_share:   f32,     // of how far the content turns the view for a movement of the mouse
-    pub flick_share:  f32,     // of how far the content has the mouse move to pick a way
+    pub look_share:   ?f32,    // of how far the content turns the view for a movement of the mouse, none as the content has it
+    pub flick_share:  ?f32,    // of how far the content has the mouse move to pick a way, none as the content has it
     pub invert_pitch: ?bool,   // none as the content has it
     pub hud_level:    ?Str,    // the battle HUD level by its name, none for the content's default
     pub ui_size:      ?f32,    // of today's size of everything the UI draws, none to go by the window; a window too small for it holds less
@@ -39,7 +44,7 @@ pub #impl(op::eq) fn equals(left: Choices, right: Choices) -> bool {
 }
 
 // What holds for a player who has chosen nothing.
-pub let DEFAULTS = Choices(violence = true, look_share = 1.0, flick_share = 1.0, invert_pitch = none, hud_level = none, ui_size = none)
+pub let DEFAULTS = Choices(violence = true, look_share = none, flick_share = none, invert_pitch = none, hud_level = none, ui_size = none)
 
 // What the player changed, `none` for what they left alone.
 struct Changes {
@@ -58,10 +63,10 @@ fn note(changes: *mut Changes, was: Choices, now: Choices) {
         set changes.violence = some(now.violence)
     }
     if now.look_share != was.look_share {
-        set changes.look_share = some(now.look_share)
+        set changes.look_share = now.look_share
     }
     if now.flick_share != was.flick_share {
-        set changes.flick_share = some(now.flick_share)
+        set changes.flick_share = now.flick_share
     }
     if now.invert_pitch != was.invert_pitch {
         set changes.invert_pitch = now.invert_pitch
@@ -77,9 +82,13 @@ fn note(changes: *mut Changes, was: Choices, now: Choices) {
 // `held` with the changes made to it.
 fn over(changes: *Changes, held: Choices) -> Choices {
     let mut made = held
-    set made.violence    = changes.violence    orelse held.violence
-    set made.look_share  = changes.look_share  orelse held.look_share
-    set made.flick_share = changes.flick_share orelse held.flick_share
+    set made.violence = changes.violence orelse held.violence
+    if changes.look_share != none {
+        set made.look_share = changes.look_share
+    }
+    if changes.flick_share != none {
+        set made.flick_share = changes.flick_share
+    }
     if changes.ui_size != none {
         set made.ui_size = changes.ui_size
     }
@@ -129,10 +138,93 @@ fn Kept.at(allocator: *mut mem::Allocator, folder: Str) -> Kept | BadChoices {
     return Kept(folder = folder, path = path, choices = choices, unwritten = NO_CHANGES, due = false, failing = false)
 }
 
-// What the file at `path` in `folder` holds now.
+// A lock on `${path}.lock` held across a read (shared) or a read-modify-write (exclusive) of the options file, so
+// concurrent clients neither overwrite each other's changes nor rename over a file another client holds open.
+own struct Lock {
+    file: own os::File,
+}
+
+error LockUnavailable {}
+error SharedLockError = os::FsError | LockUnavailable
+
+fn Lock.on(file: own os::File, lock_path: Str, exclusive: bool) -> own Lock | os::FsError {
+    if (#unsafe c_lock(os::handle(&file), if exclusive then 1 else 0)) != 0 {
+        let _ = os::close(own file)
+        return os::OpFailed(op = "lock", path = lock_path)
+    }
+    return Lock(file = own file)
+}
+
+fn Lock.take_exclusive(allocator: *mut mem::Allocator, path: Str) -> own Lock | os::FsError {
+    let lock_path = fmt(mut allocator, "${path}.lock")
+    let own file = os::File.open_append(lock_path, mode = os::Mode.Private) orelse return
+    return Lock.on(own file, lock_path, exclusive = true)
+}
+
+// Opens `${path}.lock` read-only for a shared lock so it works in read-only folders and uses GENERIC_READ on Windows,
+// creating the sidecar first when migrating from a legacy options.json that predates it. Gives `LockUnavailable` only
+// when no lock file exists and the folder cannot create one, so startup can still read options.json without failing or
+// falling back to defaults.
+fn Lock.take_shared(allocator: *mut mem::Allocator, path: Str) -> own Lock | SharedLockError {
+    let lock_path = fmt(mut allocator, "${path}.lock")
+    let own file = open_shared_file(lock_path)             orelse return
+    return Lock.on(own file, lock_path, exclusive = false) orelse return
+}
+
+fn open_shared_file(lock_path: Str) -> own os::File | SharedLockError {
+    let own file = os::File.open(lock_path) orelse _ {
+        return create_or_reopen_shared(lock_path)
+    }
+    return own file
+}
+
+// Handles both a missing sidecar and a concurrent first-time creator: `std/os`'s `File.open` checks path presence
+// after the open fails, so a racing creator can surface as `OpFailed` rather than `NotFound`.
+fn create_or_reopen_shared(lock_path: Str) -> own os::File | SharedLockError {
+    let own created = os::File.create_new(lock_path, mode = os::Mode.Private) orelse err {
+        if err as os::Exists {
+            return os::File.open(lock_path) orelse return
+        }
+        return os::File.open(lock_path) orelse open_err {
+            if os::exists(lock_path) or os::is_symlink(lock_path) {
+                return open_err
+            }
+            return LockUnavailable()
+        }
+    }
+    let _ = os::close(own created)
+    return os::File.open(lock_path) orelse return
+}
+
+fn release(lock: own Lock) {
+    let _ = #unsafe c_unlock(os::handle(&lock.file))
+    let _ = os::close(own lock.file)
+}
+
+// What the file at `path` in `folder` holds now, under a shared lock when the file or its lock exists.
 fn Choices.stored(allocator: *mut mem::Allocator, folder: Str, path: Str) -> Choices | BadChoices {
+    let name      = fmt(mut allocator, "${DOCUMENT}.json")
+    let lock_name = fmt(mut allocator, "${DOCUMENT}.json.lock")
+    let present   = holds_any(mut allocator, folder, name, lock_name) orelse err {
+        return BadChoices(path = path, why = fmt(mut allocator, "${err}"))
+    }
+    if not present {
+        return DEFAULTS
+    }
+    let own lock = Lock.take_shared(mut allocator, path) orelse err {
+        if err as LockUnavailable {
+            return Choices.stored_unlocked(mut allocator, folder, path)
+        }
+        return BadChoices(path = path, why = fmt(mut allocator, "${err}"))
+    }
+    let read = Choices.stored_unlocked(mut allocator, folder, path)
+    release(own lock)
+    return read
+}
+
+fn Choices.stored_unlocked(allocator: *mut mem::Allocator, folder: Str, path: Str) -> Choices | BadChoices {
     let name = fmt(mut allocator, "${DOCUMENT}.json")
-    let held = holds(mut allocator, folder, name) orelse err {
+    let held = holds_any(mut allocator, folder, name, name) orelse err {
         return BadChoices(path = path, why = fmt(mut allocator, "${err}"))
     }
     if not held {
@@ -143,16 +235,16 @@ fn Choices.stored(allocator: *mut mem::Allocator, folder: Str, path: Str) -> Cho
     }
 }
 
-// Whether `folder` holds an entry `name`; it holds none when it is not there itself. A folder that cannot be looked into is
-// an error and not an empty one, which `os::exists` would make of it.
-fn holds(allocator: *mut mem::Allocator, folder: Str, name: Str) -> bool | os::FsError {
+// Whether `folder` holds `first` or `second`; it holds neither when it is not there itself. A folder that cannot be
+// looked into is an error and not an empty one, which `os::exists` would make of it.
+fn holds_any(allocator: *mut mem::Allocator, folder: Str, first: Str, second: Str) -> bool | os::FsError {
     let entries = os::read_dir(mut allocator, folder) orelse err {
         if err as os::NotFound {
             return false
         }
         return err
     }
-    return entries.index_of_where({ entry => entry.name == name }) != none
+    return entries.index_of_where({ entry => entry.name == first or entry.name == second }) != none
 }
 
 fn Choices.load(allocator: *mut mem::Allocator, folder: Str) -> Choices | reader::ReadError {
@@ -160,10 +252,10 @@ fn Choices.load(allocator: *mut mem::Allocator, folder: Str) -> Choices | reader
     let mut read = DEFAULTS
     set read.violence = mut root.flag("violence") orelse return
     if root.has("look_share") {
-        set read.look_share = mut root.float("look_share", SHARE_LEAST, SHARE_MOST) orelse return
+        set read.look_share = some(mut root.float("look_share", SHARE_LEAST, SHARE_MOST) orelse return)
     }
     if root.has("flick_share") {
-        set read.flick_share = mut root.float("flick_share", SHARE_LEAST, SHARE_MOST) orelse return
+        set read.flick_share = some(mut root.float("flick_share", SHARE_LEAST, SHARE_MOST) orelse return)
     }
     if root.has("ui_size") {
         set read.ui_size = some(mut root.float("ui_size", 1.0, SIZE_MOST) orelse return)
@@ -213,14 +305,26 @@ pub fn keep_unwritten(kept: *mut Kept, allocator: *mut mem::Allocator) -> bool {
 
 // Puts the player's changes in the file as it stands: what another client keeps there stays.
 fn write(kept: *mut Kept, allocator: *mut mem::Allocator) -> Nothing | WriteError {
-    let held = Choices.stored(mut allocator, kept.folder, kept.path) orelse return
+    os::make_dir_all(kept.folder, mode = os::Mode.Private)       orelse return
+    let own lock = Lock.take_exclusive(mut allocator, kept.path) orelse return
+    let wrote = mut kept.write_locked(mut allocator)
+    release(own lock)
+    return wrote
+}
+
+fn write_locked(kept: *mut Kept, allocator: *mut mem::Allocator) -> Nothing | WriteError {
+    let held = Choices.stored_unlocked(mut allocator, kept.folder, kept.path) orelse return
     let made = kept.unwritten.over(held)
 
     let mut text = json::Writer(mut allocator, 2)
     json::object(&mut text, {
-        mut text.field("violence",    made.violence)
-        mut text.field("look_share",  made.look_share)
-        mut text.field("flick_share", made.flick_share)
+        mut text.field("violence", made.violence)
+        if let look = made.look_share {
+            mut text.field("look_share", look)
+        }
+        if let flick = made.flick_share {
+            mut text.field("flick_share", flick)
+        }
         if let size = made.ui_size {
             mut text.field("ui_size", size)
         }
@@ -231,11 +335,7 @@ fn write(kept: *mut Kept, allocator: *mut mem::Allocator) -> Nothing | WriteErro
             mut text.field("hud_level", level)
         }
     })
-    os::make_dir_all(kept.folder, mode = os::Mode.Private) orelse return
     let place = disk::Place.apart(mut allocator, kept.path)
-    disk::write_lasting(&place, text.finish().as_bytes()) orelse err {
-        disk::discard(&place)
-        return err
-    }
+    disk::write_lasting(&place, text.finish().as_bytes()) orelse return
     set kept.unwritten = NO_CHANGES
 }
