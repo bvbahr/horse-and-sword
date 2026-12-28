@@ -5,8 +5,8 @@ read_if:
 refs:
   - client/pose.pmr#met_by_weapon
   - client/parry.pmr#off_upright
-  - client/poses.pmr#carries_branch
-  - client/poses.pmr#arm_of
+  - core/shapes/poses.pmr#carries_branch
+  - core/shapes/poses.pmr#arm_of
 ---
 
 # L-ZYXE7VKDL2AMKPT2 Parent-frame parry transforms body upright and like-without tracks dropped guard limbs

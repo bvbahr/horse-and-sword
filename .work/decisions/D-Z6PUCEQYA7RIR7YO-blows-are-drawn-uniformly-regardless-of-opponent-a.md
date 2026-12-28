@@ -4,8 +4,8 @@ date: 2026-12-28
 read_if:
   - you change a melee blow path, side guard, guard limb, or two-handed shaft parry in poses.json
 refs:
-  - client/poses.pmr#Guard
-  - client/poses.pmr#guards_by
+  - core/shapes/poses.pmr#Guard
+  - core/shapes/poses.pmr#guards_by
   - client/pose.pmr#Rig
 ---
 
