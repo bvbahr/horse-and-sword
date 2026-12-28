@@ -1993,6 +1993,21 @@ fn send_loopback_down(
     }
 }
 
+fn send_loopback_downs(
+    host_sock:   *udp::Socket,
+    client_peer: udp::Peer,
+    allocator:   *mut mem::Allocator,
+    tick:        int,
+    struck:      []fight::Struck,
+) {
+    let mut at = 0
+    while at < struck.len() {
+        let end = min(at + STRUCK_KEPT, struck.len())
+        send_loopback_down(host_sock, client_peer, mut allocator, tick, struck.slice(at, end))
+        set at = end
+    }
+}
+
 fn step_loopback_take(
     served:      *mut Served,
     host:        *mut snapshot::Host,
@@ -2236,36 +2251,71 @@ fn foe_land_count(served: *Served, attacker: int) -> int {
         udp::close(own host_sock)
     }
 
-    // 4. Pre-`first_word` multi-datagram hold (`served.newest > 0` while `word_tick == 0` MUST NOT activate against
-    //    placeholder `owned_since = 0`), same-agent `first_word` pruning (`land < owned_since` dropped, `==` kept),
-    //    and agent-change `first_word` entering `embody_avatar`.
+    // 4. Real multi-datagram pre-`first_word` hold through loopback UDP `Served.take()`:
+    //    `snapshot::Host.send` splits a 2-block snapshot into a lead datagram (carrying `AvatarState` + block 0)
+    //    and a non-lead datagram (carrying block 1 containing avatar agent 3, with `avatar = none`). Delivering
+    //    the non-lead datagram + `Down` first advances `served.newest == 52 > 0` and populates `served.mine`, while
+    //    `word_tick == 0` holds activation so pre-ownership hits (`land = 45 < 50`) never flash. Delivering the
+    //    lead datagram then runs `first_word`, pruning `land = 45 < 50` and activating `land = 50 == 50`.
     {
+        let multi_net = {
+            let mut cfg = net
+            set cfg.snapshot.block_agents = 3
+            set cfg.wire.datagram_bytes   = 80
+            cfg
+        }
         let mut w         = world::World.spawn(&mut allocator, &battle)
-        let mut host      = snapshot::Host.make(&mut allocator, &w, &net, 1)
+        let mut host      = snapshot::Host.make(&mut allocator, &w, &multi_net, 1)
         let own host_sock = udp::Socket.open(&mut allocator, udp::LOOPBACK, 0) orelse err {
             panic("host socket failed: ${err}")
         }
-        let own served = Served.for_loopback_test(&mut allocator, &battle, &net, dressed, host_sock.port, 0, w.x[0], w.y[0], 0)
+        // Seat accepted avatar on agent 3 (in block 1, the non-lead datagram) so `served.mine` is live before `first_word`.
+        let own served = Served.for_loopback_test(&mut allocator, &battle, &multi_net, dressed, host_sock.port, 3, w.x[3], w.y[3], 1)
         let client_peer = udp::Peer(address = udp::LOOPBACK, port = served.socket.port)
         let mut views = Array[battle_view::AgentView].with_len(&mut allocator, w.count)
 
+        let players = {
+            let mut held = header_code::NO_PLAYERS
+            header_code::hold(&mut held, 0, 3)
+            held
+        }
+        let mut datagrams = Array[Array[u8]].with_cap(&mut allocator, 4)
+
+        // Capture tick 51 and mark client in-reach (with zero block baselines) so tick 52 emits both blocks as keyframes.
+        set w.tick = 51
+        mut host.capture(&w)
+        mut host.acknowledge(0, [uplink::Ack(tick = 51, first_block = 0, blocks = 0)].slice(0, 1))
+        set w.tick = 52
+        mut host.capture(&w)
+        mut host.send(&mut allocator, &w, 0, 3, 50, none, players, 0, 0, &mut datagrams)
+        assert(datagrams.len() == 2, "multi-datagram snapshot split into lead + non-lead (${datagrams.len()})")
+        let lead_dgram     = &datagrams[0]
+        let non_lead_dgram = &datagrams[1]
+        assert(header_code::read(lead_dgram.slice(0, lead_dgram.len())).header.avatar != none, "datagram 0 carries Lead AvatarState")
+        assert(header_code::read(non_lead_dgram.slice(0, non_lead_dgram.len())).header.avatar == none, "datagram 1 is non-lead without AvatarState")
+
+        // Deliver `Down` + non-lead datagram ONLY through real loopback UDP `Served.take()`.
         let pre_snap = [
-            fight::Struck(attacker = 4, victim = 0, land = 45, fate = fight::Fate.Hit),
-            fight::Struck(attacker = 5, victim = 0, land = 50, fate = fight::Fate.Blocked),
+            fight::Struck(attacker = 0, victim = 3, land = 45, fate = fight::Fate.Hit),
+            fight::Struck(attacker = 1, victim = 3, land = 50, fate = fight::Fate.Blocked),
         ]
         send_loopback_down(&host_sock, client_peer, &mut allocator, 50, pre_snap.slice(0, 2))
-        let _ = step_loopback_take(&mut served, &mut host, &mut host_sock, &mut allocator, &mut frame_arena, 50.0 / f64(tick_hz), f32(1.0 / 60.0), mut views.slice(0, views.len()))
-        assert(served.newest == 0 and served.word_tick == 0 and served.struck.len() == 2, "pre-first_word Down buffered unactivated before first snapshot")
-
-        // Simulate a non-lead datagram advancing `served.seen` while `word_tick` is still 0: entries must stay unactivated.
-        set served.seen = 50.0
-        mut served.activate_struck()
+        let framed_non_lead = handshake::frame_news(&mut allocator, handshake::VERSION, non_lead_dgram.slice(0, non_lead_dgram.len()))
+        udp::send(&host_sock, &mut allocator, client_peer, framed_non_lead.slice(0, framed_non_lead.len())) orelse err {
+            panic("non-lead snapshot send failed: ${err}")
+        }
+        let _ = step_loopback_take(&mut served, &mut host, &mut host_sock, &mut allocator, &mut frame_arena, 52.0 / f64(tick_hz), f32(1.0 / 60.0), mut views.slice(0, views.len()))
+        assert(served.newest == 52 and served.word_tick == 0 and served.mine != none, "multi-datagram pre-first_word: non-lead datagram advanced newest=52 and populated mine while word_tick remained 0")
         assert(served.struck.len() == 2 and not served.struck[0].activated and not served.struck[1].activated, "multi-datagram pre-first_word: activate_struck holds activation while word_tick == 0")
-        assert(served.mark_results(&told, mut bars.slice(0, bars.len())) == 0, "multi-datagram pre-first_word: never flashes before first_word sets owned_since")
+        assert(served.mark_results(&told, mut bars.slice(0, bars.len())) == 0, "multi-datagram pre-first_word: never flashes before lead datagram establishes owned_since")
 
-        send_loopback_snapshot(&host_sock, &mut host, &mut w, client_peer, &mut allocator, 52, 0, 50, alive = true)
-        let _ = step_loopback_take(&mut served, &mut host, &mut host_sock, &mut allocator, &mut frame_arena, 52.0 / f64(tick_hz), f32(2.0 / f64(tick_hz)), mut views.slice(0, views.len()))
-        assert(served.owned_since == 50 and served.struck.len() == 1 and served.struck[0].land == 50, "first_word prunes land < owned_since (45) and retains land == owned_since (50)")
+        // Now deliver the lead datagram through loopback UDP `Served.take()`.
+        let framed_lead = handshake::frame_news(&mut allocator, handshake::VERSION, lead_dgram.slice(0, lead_dgram.len()))
+        udp::send(&host_sock, &mut allocator, client_peer, framed_lead.slice(0, framed_lead.len())) orelse err {
+            panic("lead snapshot send failed: ${err}")
+        }
+        let _ = step_loopback_take(&mut served, &mut host, &mut host_sock, &mut allocator, &mut frame_arena, 52.5 / f64(tick_hz), f32(0.5 / f64(tick_hz)), mut views.slice(0, views.len()))
+        assert(served.word_tick == 52 and served.owned_since == 50 and served.struck.len() == 1 and served.struck[0].land == 50 and served.struck[0].activated, "first_word lead datagram prunes land < owned_since (45) and activates land == owned_since (50)")
         assert(served.mark_results(&told, mut bars.slice(0, bars.len())) == 1 and bars[0].colour == struck_blk_colour, "first_word surviving entry (land == owned_since) activates and flashes cleanly")
 
         close(own served, &mut allocator, leaves = false)
@@ -2441,6 +2491,66 @@ fn foe_land_count(served: *Served, attacker: int) -> int {
         send_loopback_snapshot(&host_sock, &mut host, &mut w, client_peer, &mut allocator, 121, 1, 115, alive = true)
         let _ = step_loopback_take(&mut served, &mut host, &mut host_sock, &mut allocator, &mut frame_arena, 121.0 / f64(tick_hz), f32(1.0 / f64(tick_hz)), mut views.slice(0, views.len()))
         assert(served.mark_results(&told, mut bars.slice(0, bars.len())) == 1 and bars[0].colour == struck_hit_colour, "same-soldier (order_b=${order_b}): land > owned_since (116) flashes cleanly")
+
+        close(own served, &mut allocator, leaves = false)
+        udp::close(own host_sock)
+    }
+
+    // 3. Delayed `owned_since` re-embodiment NEVER restarts an already-displayed flash:
+    //    Last accepted B snapshot is tick 114 (`owned_since = 50`); B hit (`land = 117`) arrives at extrapolated view
+    //    tick ~120 and displays across `[120, 138)`. Delayed B snapshot (`owned_since = 116`) arriving at view tick
+    //    ~140 preserves `from` for the already-shown hit (`land = 117 >= 116`) so it does NOT double-flash, while a
+    //    new unshown hit (`land >= 116`) and an unshown future-scheduled hit (`from > seen`) still flash cleanly.
+    {
+        let mut w         = world::World.spawn(&mut allocator, &battle)
+        let mut host      = snapshot::Host.make(&mut allocator, &w, &net, 1)
+        let own host_sock = udp::Socket.open(&mut allocator, udp::LOOPBACK, 0) orelse err {
+            panic("host socket failed: ${err}")
+        }
+        let own served = Served.for_loopback_test(&mut allocator, &battle, &net, dressed, host_sock.port, 1, w.x[1], w.y[1], 0)
+        let client_peer = udp::Peer(address = udp::LOOPBACK, port = served.socket.port)
+        let mut views = Array[battle_view::AgentView].with_len(&mut allocator, w.count)
+
+        // Anchor on B (agent 1, `owned_since = 50`) at tick 114.
+        send_loopback_snapshot(&host_sock, &mut host, &mut w, client_peer, &mut allocator, 114, 1, 50, alive = true)
+        let _ = step_loopback_take(&mut served, &mut host, &mut host_sock, &mut allocator, &mut frame_arena, 114.0 / f64(tick_hz), f32(1.0 / 60.0), mut views.slice(0, views.len()))
+        assert(served.avatar.agent == 1 and served.word_tick == 114 and served.owned_since == 50, "delayed re-embody: anchored on B at tick 114")
+
+        // No new snapshot; extrapolated view advances to ~120.02 and `Down(victim=1, land=117, Hit)` displays immediately.
+        let hit_117 = [fight::Struck(attacker = 4, victim = 1, land = 117, fate = fight::Fate.Hit)]
+        send_loopback_down(&host_sock, client_peer, &mut allocator, 117, hit_117.slice(0, 1))
+        let _ = step_loopback_take(&mut served, &mut host, &mut host_sock, &mut allocator, &mut frame_arena, 122.0 / f64(tick_hz), f32(8.0 / f64(tick_hz)), mut views.slice(0, views.len()))
+        assert(served.word_tick == 114 and served.seen >= 120.0, "delayed re-embody: extrapolated view reached >= 120 (${served.seen}) with last snapshot still 114")
+        assert(served.struck.len() == 1 and served.struck[0].activated and served.mark_results(&told, mut bars.slice(0, bars.len())) == 1 and bars[0].colour == struck_hit_colour, "delayed re-embody: land 117 hit activates and flashes at extrapolated view tick ~120")
+        let shown_from = served.struck[0].from
+
+        // Delayed B snapshot establishing `owned_since = 116` arrives at view tick ~140 (past `[120, 138)`).
+        send_loopback_snapshot(&host_sock, &mut host, &mut w, client_peer, &mut allocator, 142, 1, 116, alive = true)
+        let _ = step_loopback_take(&mut served, &mut host, &mut host_sock, &mut allocator, &mut frame_arena, 142.0 / f64(tick_hz), f32(20.0 / f64(tick_hz)), mut views.slice(0, views.len()))
+        assert(served.avatar.agent == 1 and served.owned_since == 116 and served.seen >= 140.0, "delayed re-embody: applied owned_since=116 at view tick >= 140 (${served.seen})")
+        assert(served.struck.len() == 1 and served.struck[0].activated and served.struck[0].from == shown_from, "delayed re-embody: already-shown land 117 keeps its original display clock (${shown_from})")
+        assert(served.mark_results(&told, mut bars.slice(0, bars.len())) == 0, "delayed re-embody: already-expired land 117 flash does NOT restart or double-flash")
+
+        // A new unshown hit (`land = 139 >= 116`) still activates and flashes cleanly, and an unshown future-scheduled
+        // hit (`land = 148`) still survives a subsequent delayed `owned_since = 144` transition and flashes when due.
+        let hit_139_and_148 = [
+            fight::Struck(attacker = 5, victim = 1, land = 139, fate = fight::Fate.Blocked),
+            fight::Struck(attacker = 4, victim = 1, land = 148, fate = fight::Fate.Hit),
+        ]
+        send_loopback_down(&host_sock, client_peer, &mut allocator, 143, hit_139_and_148.slice(0, 2))
+        send_loopback_snapshot(&host_sock, &mut host, &mut w, client_peer, &mut allocator, 143, 1, 116, alive = true)
+        let _ = step_loopback_take(&mut served, &mut host, &mut host_sock, &mut allocator, &mut frame_arena, 143.0 / f64(tick_hz), f32(1.0 / f64(tick_hz)), mut views.slice(0, views.len()))
+        assert(served.mark_results(&told, mut bars.slice(0, bars.len())) == 1 and bars[0].colour == struck_blk_colour, "delayed re-embody: new unshown hit (land 139 >= 116) flashes cleanly")
+
+        // Second delayed same-agent re-embodiment (`owned_since = 144`) fences `139 < 144`, resets unshown future
+        // `148` (`from = 148 > seen`), and lets `148` flash cleanly once the view reaches 148.
+        send_loopback_snapshot(&host_sock, &mut host, &mut w, client_peer, &mut allocator, 146, 1, 144, alive = true)
+        let _ = step_loopback_take(&mut served, &mut host, &mut host_sock, &mut allocator, &mut frame_arena, 146.0 / f64(tick_hz), f32(3.0 / f64(tick_hz)), mut views.slice(0, views.len()))
+        assert(served.owned_since == 144 and served.struck.len() == 1 and served.struck[0].land == 148 and served.mark_results(&told, mut bars.slice(0, bars.len())) == 0, "delayed re-embody: land 139 < 144 fenced while unshown future land 148 waits for tick 148")
+
+        send_loopback_snapshot(&host_sock, &mut host, &mut w, client_peer, &mut allocator, 151, 1, 144, alive = true)
+        let _ = step_loopback_take(&mut served, &mut host, &mut host_sock, &mut allocator, &mut frame_arena, 151.0 / f64(tick_hz), f32(5.0 / f64(tick_hz)), mut views.slice(0, views.len()))
+        assert(served.seen >= 148.0 and served.mark_results(&told, mut bars.slice(0, bars.len())) == 1 and bars[0].colour == struck_hit_colour, "delayed re-embody: unshown future land 148 flashes cleanly once view reaches 148")
 
         close(own served, &mut allocator, leaves = false)
         udp::close(own host_sock)
@@ -2677,23 +2787,24 @@ fn foe_land_count(served: *Served, attacker: int) -> int {
         send_loopback_snapshot(&host_sock, &mut host, &mut w, client_peer, &mut allocator, 200, 0, 0, alive = true)
         let _ = step_loopback_take(&mut served, &mut host, &mut host_sock, &mut allocator, &mut frame_arena, 200.0 / f64(tick_hz), f32(1.0 / 60.0), mut views.slice(0, views.len()))
 
-        // (a) 1 current-avatar hit (victim=0, land=198, Hit) followed by STRUCK_KEPT + 10 non-current hits (victim=1).
+        // (a) 1 current-avatar hit (victim=0, land=198, Hit) followed by STRUCK_KEPT + 10 non-current hits (victim=1),
+        //     delivered over loopback UDP (chunked across multiple wire-valid Down datagrams) through `Served.take()`.
         let mut mixed = Array[fight::Struck].with_cap(&mut allocator, STRUCK_KEPT + 11)
         mut mixed.push(&mut allocator, fight::Struck(attacker = 4, victim = 0, land = 198, fate = fight::Fate.Hit))
         for idx in 0..(STRUCK_KEPT + 10) {
             mut mixed.push(&mut allocator, fight::Struck(attacker = 5, victim = 1, land = 200 + idx, fate = fight::Fate.Blocked))
         }
-        mut served.heed(&mut allocator, fighter::News(
-            verdicts = Array[fighter::Ruled].with_cap(&mut allocator, 0),
-            struck   = mixed,
-        ))
-        assert(served.struck.len() == STRUCK_KEPT, "mixed flood bounded to STRUCK_KEPT (${served.struck.len()})")
-        assert(served.struck.contains_where({ entry =>
-            entry.victim == 0 and entry.land == 198 and entry.fate == fight::Fate.Hit
-        }), "non-current-avatar flood evicts non-current entries before current-avatar entry")
-
+        send_loopback_downs(&host_sock, client_peer, &mut allocator, 201, mixed.slice(0, mixed.len()))
         send_loopback_snapshot(&host_sock, &mut host, &mut w, client_peer, &mut allocator, 201, 0, 0, alive = true)
         let _ = step_loopback_take(&mut served, &mut host, &mut host_sock, &mut allocator, &mut frame_arena, 201.0 / f64(tick_hz), f32(1.0 / f64(tick_hz)), mut views.slice(0, views.len()))
+        assert(served.struck.len() == STRUCK_KEPT, "mixed UDP flood bounded to STRUCK_KEPT (${served.struck.len()})")
+        assert(not served.struck.contains_where({ entry =>
+            entry.victim == 1 and entry.land == 200
+        }), "oldest non-current-avatar entry evicted first under UDP flood")
+        assert(served.struck.contains_where({ entry =>
+            entry.victim == 0 and entry.land == 198 and entry.fate == fight::Fate.Hit and entry.activated
+        }), "non-current-avatar UDP flood evicts non-current entries before current-avatar entry")
+        assert(served.fought.struck_hit == 1 and (served.fought.struck_stood == STRUCK_KEPT + 10), "every UDP-delivered blow in mixed flood counted in fought telemetry")
         assert(served.mark_results(&told, mut bars.slice(0, bars.len())) == 1 and bars[0].colour == struck_hit_colour, "preserved current-avatar entry activates and flashes through take()")
 
         close(own served, &mut allocator, leaves = false)
@@ -2713,29 +2824,32 @@ fn foe_land_count(served: *Served, attacker: int) -> int {
         send_loopback_snapshot(&host_sock, &mut host, &mut w, client_peer, &mut allocator, 200, 0, 0, alive = true)
         let _ = step_loopback_take(&mut served, &mut host, &mut host_sock, &mut allocator, &mut frame_arena, 200.0 / f64(tick_hz), f32(1.0 / 60.0), mut views.slice(0, views.len()))
 
-        // (b) Flooding STRUCK_KEPT + 10 current-avatar entries with the highest `land` inserted FIRST (at index 0)
-        //     stays capped at STRUCK_KEPT, evicting lowest-`land` entries rather than insertion-index 0.
+        // (b) Flooding STRUCK_KEPT + 10 future current-avatar entries over loopback UDP (chunked across multiple Down
+        //     datagrams) with the highest `land` inserted FIRST stays capped at STRUCK_KEPT right after `take()`,
+        //     evicting lowest-`land` entries rather than insertion-index 0.
         let mut own_flood = Array[fight::Struck].with_cap(&mut allocator, STRUCK_KEPT + 10)
         mut own_flood.push(&mut allocator, fight::Struck(attacker = 3, victim = 0, land = 210 + STRUCK_KEPT + 9, fate = fight::Fate.Blocked))
         for idx in 0..(STRUCK_KEPT + 9) {
             mut own_flood.push(&mut allocator, fight::Struck(attacker = 3, victim = 0, land = 210 + idx, fate = fight::Fate.Hit))
         }
-        mut served.heed(&mut allocator, fighter::News(
-            verdicts = Array[fighter::Ruled].with_cap(&mut allocator, 0),
-            struck   = own_flood,
-        ))
-        assert(served.struck.len() == STRUCK_KEPT, "current-avatar flood bounded to STRUCK_KEPT (${served.struck.len()})")
+        send_loopback_downs(&host_sock, client_peer, &mut allocator, 201, own_flood.slice(0, own_flood.len()))
+        send_loopback_snapshot(&host_sock, &mut host, &mut w, client_peer, &mut allocator, 201, 0, 0, alive = true)
+        let _ = step_loopback_take(&mut served, &mut host, &mut host_sock, &mut allocator, &mut frame_arena, 201.0 / f64(tick_hz), f32(1.0 / f64(tick_hz)), mut views.slice(0, views.len()))
+        assert(served.struck.len() == STRUCK_KEPT, "current-avatar UDP flood bounded to STRUCK_KEPT (${served.struck.len()})")
         assert(not served.struck.contains_where({ entry =>
             entry.land == 210
-        }), "lowest-land current-avatar entry evicted when full")
+        }), "lowest-land current-avatar entry evicted under UDP flood")
         assert(served.struck.contains_where({ entry =>
             entry.victim == 0 and (entry.land == 210 + STRUCK_KEPT + 9) and entry.fate == fight::Fate.Blocked
-        }), "highest-land current-avatar entry retained even when inserted first")
+        }), "highest-land current-avatar entry retained even when inserted first via UDP")
+        assert(served.mark_results(&told, mut bars.slice(0, bars.len())) == 0, "future-land retained entries do not flash before their landing ticks")
+        assert(served.fought.struck_stood == 1 and (served.fought.struck_hit == STRUCK_KEPT + 9), "every UDP-delivered blow in current-avatar flood counted in fought telemetry")
 
         let final_tick = 210 + STRUCK_KEPT + 12
         send_loopback_snapshot(&host_sock, &mut host, &mut w, client_peer, &mut allocator, final_tick, 0, 0, alive = true)
         let _ = step_loopback_take(&mut served, &mut host, &mut host_sock, &mut allocator, &mut frame_arena, f64(final_tick) / f64(tick_hz), f32(1.0 / 60.0), mut views.slice(0, views.len()))
-        assert(served.mark_results(&told, mut bars.slice(0, bars.len())) == 1 and bars[0].colour == struck_blk_colour, "newest retained entry flashes cleanly after eviction")
+        assert(served.struck.len() == 1 and (served.struck[0].land == 210 + STRUCK_KEPT + 9), "earlier entries eclipsed cleanly once view passes highest retained land")
+        assert(served.mark_results(&told, mut bars.slice(0, bars.len())) == 1 and bars[0].colour == struck_blk_colour, "newest retained entry flashes cleanly after UDP flood eviction")
 
         close(own served, &mut allocator, leaves = false)
         udp::close(own host_sock)
