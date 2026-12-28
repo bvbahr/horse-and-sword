@@ -1,5 +1,5 @@
 ---
-phase: execute
+phase: finalize
 parent: U-L5JVO24JSLOH7FUS
 owner:
   - BR; agy lead
@@ -30,15 +30,13 @@ Out: Turning-body pose content (Steps 4–7), offline arm-fitting tool (Step 2),
 
 
 ## Next
-Launch Slot 1 coder worker in worktree `/scratch/agent1/horse-and-sword/body-turns-groundwork` to ship Step 1 groundwork with zero change of look and full unit/pose/glide test coverage.
+Finalized and verified on `main` (`a82c3bf8`); ready to close.
 
 ## Evidence
-<!-- Proof against success_criteria: test runs, commits, measurements. -->
+- Branch commits `08262ebd` and `79be010c` merged `--no-ff` onto `main` (`a82c3bf8`, `+1244/-99` across 9 files: `client/{glide,glide_test,parry,parry_test,pose,pose_test,poses,poses_test}.pmr`, `content/render/poses.json`).
+- Independent `astra` review (`horse-and-sword.body-turns-groundwork-review`): Round 1 caught 1 High (`without` dropping an inherited per-aim guard limb remapping to `-1`) and 1 Medium (`off_upright` projecting onto parent XZ rather than the transformed body upright axis under a tilted parent); Fix Round 1 (`79be010c`) resolved both with regression tests; Verification Pass 1 returned `APPROVE` (0 High, 0 Medium, 0 Low).
+- Post-merge verification on `main` (`a82c3bf8`): cross-OS `pomar check` (`linux`/`macos`/`windows`) and `./toolchain/check-line-starts.sh` exit 0; `mise run check` exit 0 (`129.42s`, `check:records` `ok`, `core` `342/0`, `client` `261/0`, `server` `2/0`, `dev` `3/0`, `bench/*` `9/0`, total `617/0`); `mise run check:traps` `342/0`; `mise run net:hash` (`13.11s`, 1T==4T agree); `mise run save:resume` (`26.44s`, 4/4 match); `mise run smoke` (`325.59s`, all scenarios + `smoke-resume` passed). Zero change of look across all shipped rigs.
 
 ## Harvest
-<!-- Candidates found along the way. Finalize promotes or drops every unchecked item:
-     - [ ] decision: …   → record decision
-     - [ ] learning: …   → record learning
-     - [ ] backlog: …    → record backlog
-     - [ ] process: …    → retrospective (change the process, or drop it)
--->
+- [x] learning: parent-frame parry body-clearance upright transform and `like`+`without` dropped-guard/parry tracking (`L-ZYXE7VKDL2AMKPT2`)
+- [x] backlog: updated `B-4IFO4I2FYWNAX6N3` noting shared-trunk independent-arm stilling (`client/poses.pmr#arm_of`) is resolved by `a82c3bf8`
