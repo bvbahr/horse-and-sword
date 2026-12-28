@@ -30,10 +30,8 @@ typedef SOCKET sock_t;
 static void remember_error(const char *op) {
 	snprintf(last_error, sizeof last_error, "%s: winsock error %d", op, WSAGetLastError());
 }
-static int nothing_now(void) {
-	int error = WSAGetLastError();
-	return error == WSAEWOULDBLOCK || error == WSAENOBUFS || error == WSAEINTR;
-}
+static int none_waiting(void) { return WSAGetLastError() == WSAEWOULDBLOCK; }
+static int no_room(void) { return WSAGetLastError() == WSAEWOULDBLOCK || WSAGetLastError() == WSAENOBUFS; }
 static int socket_broken(void) {
 	switch (WSAGetLastError()) {
 	case WSANOTINITIALISED: case WSAEBADF: case WSAENOTSOCK: case WSAEFAULT: case WSAEOPNOTSUPP:
@@ -56,13 +54,11 @@ static int64_t take(sock_t s, uint8_t *buf, int64_t capacity, struct sockaddr_in
 	*cut = got < 0 && WSAGetLastError() == WSAEMSGSIZE;
 	return got;
 }
-// An earlier send found nobody listening, or ran out of hops, which Winsock reports on a later receive of the socket;
-// it says nothing of the datagram being asked for.
-static int stale_report(void) { return WSAGetLastError() == WSAECONNRESET || WSAGetLastError() == WSAENETRESET; }
 #ifndef SIO_UDP_CONNRESET
 #define SIO_UDP_CONNRESET _WSAIOW(IOC_VENDOR, 12)
 #endif
-// Stops Winsock reporting those refusals at all; the receive's own check stays for a system that ignores this.
+// Winsock reports on a later receive that an earlier send found nobody listening, one failure for each such send. This
+// stops it; a system that ignores it, and what else Winsock reports so, is for the receive's caller to get past.
 static void ignore_refusals(sock_t s) {
 	DWORD off = 0, returned = 0;
 	WSAIoctl(s, SIO_UDP_CONNRESET, &off, sizeof off, NULL, 0, &returned, NULL, NULL);
@@ -85,9 +81,8 @@ static const char *lookup_words(int code) { return gai_strerrorA(code); }
 #else
 typedef int sock_t;
 static void remember_error(const char *op) { snprintf(last_error, sizeof last_error, "%s: %s", op, strerror(errno)); }
-static int nothing_now(void) {
-	return errno == EAGAIN || errno == EWOULDBLOCK || errno == ENOBUFS || errno == ENOMEM || errno == EINTR;
-}
+static int none_waiting(void) { return errno == EAGAIN || errno == EWOULDBLOCK; }
+static int no_room(void) { return errno == EAGAIN || errno == EWOULDBLOCK || errno == ENOBUFS || errno == ENOMEM; }
 static int socket_broken(void) {
 	switch (errno) {
 	case EBADF: case ENOTSOCK: case EFAULT: case EOPNOTSUPP: case ENOTCONN: case EPIPE: case EDESTADDRREQ:
@@ -111,7 +106,6 @@ static int64_t take(sock_t s, uint8_t *buf, int64_t capacity, struct sockaddr_in
 	return got;
 }
 // BSD sockets report no refusals of earlier sends on a socket that is not connected.
-static int stale_report(void) { return 0; }
 static void ignore_refusals(sock_t s) { (void)s; }
 static int start_winsock(void) { return 1; }
 // What getaddrinfo's failure was.
@@ -167,7 +161,7 @@ int64_t pmr_udp_port(int64_t s) {
 }
 
 // Sends one datagram of n bytes: n on success, -1 when the socket itself has failed, -2 when this address could not be
-// sent to. A datagram there is no room for is dropped, as a network would.
+// sent to, -3 when the system has no room for it now, which says nothing of the address.
 // An error not known to be the socket's is taken to be the address's: ending a host over one player's address costs
 // everyone the battle, while a socket that is truly dead fails its next receive too.
 int64_t pmr_udp_send(int64_t s, uint32_t address, int64_t port, const uint8_t *data, int64_t n) {
@@ -178,25 +172,27 @@ int64_t pmr_udp_send(int64_t s, uint32_t address, int64_t port, const uint8_t *d
 	peer.sin_port = htons((uint16_t)port);
 	int64_t sent = sendto((sock_t)s, (const char *)data, (int)n, 0, (struct sockaddr *)&peer, sizeof peer);
 	if (sent < 0) {
-		if (nothing_now()) return 0;
-		int broken = socket_broken();
+		int broken = socket_broken(), full = no_room();
 		remember_error("sendto");
-		return broken ? -1 : -2;
+		return broken ? -1 : full ? -3 : -2;
 	}
 	return sent;
 }
 
-// Takes the next datagram that fits into buf: its length, and its sender through from_address and from_port; -2 when
-// none has arrived; -1 on failure. One longer than buf is dropped: what is left of it could pass for a whole one.
+// Takes the next datagram into buf: its length, and its sender through from_address and from_port. Otherwise -1 when the
+// socket itself has failed, -2 when none has arrived, -3 when the receive failed for a reason not known to be the
+// socket's, such as what became of an earlier send, and -4 when the datagram was longer than buf and is dropped, since
+// what is left of it could pass for a whole one. After -3 and -4 others may be waiting.
 int64_t pmr_udp_receive(int64_t s, uint8_t *buf, int64_t capacity, uint32_t *from_address, int64_t *from_port) {
 	struct sockaddr_in peer;
-	int64_t got;
 	int cut;
-	do got = take((sock_t)s, buf, capacity, &peer, &cut); while (cut);
+	int64_t got = take((sock_t)s, buf, capacity, &peer, &cut);
+	if (cut) return -4;
 	if (got < 0) {
-		if (nothing_now() || stale_report()) return -2;
+		if (none_waiting()) return -2;
+		int broken = socket_broken();
 		remember_error("receive");
-		return -1;
+		return broken ? -1 : -3;
 	}
 	*from_address = ntohl(peer.sin_addr.s_addr);
 	*from_port = ntohs(peer.sin_port);

@@ -1,0 +1,553 @@
+// Each lasting write uses an unfinished file of its own, creates private files (`0o600` on Unix, owner-only protected
+// DACL with explicit owner on Windows), preserves uncleaned syntactic parents (so `link/../battle.save` opens and
+// syncs the real target folder rather than a lexically cleaned parent), uses fixed-width bounded attempt names from
+// attempt 0 onward, reports both primary and cleanup OS errors without allocating, and advances attempt names so a
+// leftover partial never wedges a reused Place.
+import "std/build"
+import "std/os"
+import "std/path" as paths
+
+fn fresh_folder(allocator: *mut mem::Allocator, name: Str) -> Str {
+    let root   = os::getenv(mut allocator, "HAS_OUT") orelse os::temp_dir(mut allocator)
+    let folder = paths::join(mut allocator, root, name)
+    os::remove_all(mut allocator, folder) orelse err { panic("what a run before left must go: ${err}") }
+    os::make_dir_all(folder)              orelse err { panic("${err}") }
+    return folder
+}
+
+fn reason_suffix(allocator: *mut mem::Allocator, err: WriteError) -> Str {
+    let text   = fmt(mut allocator, "${err}")
+    let prefix = fmt(mut allocator, "${err.step} ${err.path}: ")
+    assert(text.starts_with(prefix), "formatted WriteError must start with '${prefix}', got '${text}'")
+    let suffix = text.slice(prefix.len(), text.len())
+    assert(suffix.len() > 0, "formatted WriteError must include a non-empty OS reason, got '${text}'")
+    return suffix
+}
+
+fn folder_blocks_creates(allocator: *mut mem::Allocator, folder: Str) -> bool {
+    let probe = paths::join(mut allocator, folder, "write.probe")
+    let own file = os::File.create_new(probe, mode = os::Mode.Private) orelse return true
+    let _ = os::close(own file)
+    let _ = os::remove_file(probe)
+    return false
+}
+
+fn folder_blocks_reads(allocator: *mut mem::Allocator, folder: Str) -> bool {
+    if let _ = os::read_dir(mut allocator, folder) {
+        return false
+    } else _ {
+        return true
+    }
+}
+
+#alloc fn test_write_lasting_uses_unique_partial_files_and_leaves_shared_partial_untouched() {
+    let mut arena = #alloc mem::Arena.create(1 * mem::MB)
+    let mut alloc = mut arena.allocator()
+    let folder = fresh_folder(&mut alloc, "disk-apart-test")
+    let file   = paths::join(&mut alloc, folder, "battle.save")
+    let shared = paths::join(&mut alloc, folder, "battle.save.partial")
+    os::write_file(shared, "another host half-written".as_bytes()) orelse err { panic("${err}") }
+
+    let mut first  = Place.apart(&mut alloc, file)
+    let mut second = Place.apart(&mut alloc, file)
+    assert(first.partial != shared and second.partial != shared, "Place.apart must not use the shared .partial name")
+    assert(first.partial != second.partial, "separate places for one path must use distinct unfinished files")
+
+    write_lasting(&mut first, "saved whole".as_bytes()) orelse err { panic("${err}") }
+    let read = os::read_text(&mut alloc, file)          orelse err { panic("${err}") }
+    assert(read == "saved whole", "the target must hold what was written")
+    write_lasting(&mut second, "".as_bytes())   orelse err { panic("${err}") }
+    let empty = os::read_text(&mut alloc, file) orelse err { panic("${err}") }
+    assert(empty == "", "an empty lasting write must produce a zero-byte file")
+    let untouched = os::read_text(&mut alloc, shared) orelse err { panic("${err}") }
+    assert(untouched == "another host half-written", "a pre-existing .partial file must remain untouched")
+    let entries = os::read_dir(&mut alloc, folder) orelse err { panic("${err}") }
+    assert(entries.len() == 2, "a successful write must leave no unfinished file of its own, and left ${entries.len()}")
+    os::remove_all(&mut alloc, folder) orelse err { panic("${err}") }
+}
+
+#alloc fn test_write_lasting_uses_fixed_width_bounded_attempt_names() {
+    let mut arena = #alloc mem::Arena.create(1 * mem::MB)
+    let mut alloc = mut arena.allocator()
+    let folder = fresh_folder(&mut alloc, "disk-fixed-width-attempt-test")
+    let file   = paths::join(&mut alloc, folder, "battle.save")
+
+    let mut place = Place.apart(&mut alloc, file)
+    let attempts          = [0, 1, 10, 0xffff, 0x100000000]
+    let names: Array[Str] = attempts.iter().map_into_array(&mut alloc, { attempt =>
+        partial_path_for(&mut alloc, &place, attempt)
+    })
+
+    assert(names[0] == place.partial, "attempt 0 partial path must match place.partial")
+    assert(names[0].ends_with(".0000000000000000.partial"), "attempt 0 must carry fixed 16-hex width, got '${names[0]}'")
+    assert(names[2].ends_with(".000000000000000a.partial"), "attempt 10 must carry fixed 16-hex width, got '${names[2]}'")
+    assert(names[3].ends_with(".000000000000ffff.partial"), "attempt 0xffff must carry fixed 16-hex width, got '${names[3]}'")
+    assert(names[4].ends_with(".0000000100000000.partial"), "attempt 0x100000000 must carry fixed 16-hex width, got '${names[4]}'")
+
+    let fixed_len = names[0].len()
+    for i in 0..names.len() {
+        assert(names[i].len() == fixed_len, "attempt ${attempts[i]} partial path length ${names[i].len()} must equal fixed length ${fixed_len}")
+        for j in (i + 1)..names.len() {
+            assert(names[i] != names[j], "attempts ${attempts[i]} and ${attempts[j]} must have distinct partial paths")
+        }
+    }
+
+    // Prove C and Pomar agree on non-zero attempt naming: pre-creating attempt 10's fixed-width partial must cause
+    // attempt 10 to fail at create and format that exact fixed-width path, while attempt 11 immediately succeeds.
+    let attempt10_path = names[2]
+    os::write_file(attempt10_path, "occupy attempt 10".as_bytes()) orelse err { panic("${err}") }
+    set place.attempt = 10
+    let collide_err   = {
+        let mut found: ?WriteError = none
+        if let _ = write_lasting(&mut place, "collides at 10".as_bytes()) {
+            panic("write_lasting must fail when attempt 10's fixed-width partial already exists")
+        } else err {
+            set found = some(err)
+        }
+        found orelse panic("attempt 10 collision error captured")
+    }
+    assert(collide_err.step == "create" and collide_err.code != 0 and collide_err.cleanup_code == 0, "attempt 10 collision must fail at create without cleanup")
+    let collide_text   = fmt(&mut alloc, "${collide_err}")
+    let collide_prefix = fmt(&mut alloc, "create ${attempt10_path}: ")
+    assert(collide_text.starts_with(collide_prefix) and collide_text.len() > collide_prefix.len(), "formatted error must name attempt 10's exact fixed-width partial, got '${collide_text}'")
+    let kept10 = os::read_text(&mut alloc, attempt10_path) orelse err { panic("${err}") }
+    assert(kept10 == "occupy attempt 10", "pre-existing attempt 10 partial must remain untouched")
+
+    write_lasting(&mut place, "attempt 11 succeeds".as_bytes()) orelse err {
+        panic("attempt 11 on the same Place must succeed: ${err}")
+    }
+    let saved = os::read_text(&mut alloc, file) orelse err { panic("${err}") }
+    assert(saved == "attempt 11 succeeds", "attempt 11 must write the target cleanly")
+    os::remove_all(&mut alloc, folder) orelse err { panic("${err}") }
+}
+
+#alloc fn test_write_lasting_is_private_and_replaces_world_readable_file() {
+    let mut arena = #alloc mem::Arena.create(1 * mem::MB)
+    let mut alloc = mut arena.allocator()
+    let folder = fresh_folder(&mut alloc, "disk-private-test")
+    let file   = paths::join(&mut alloc, folder, "battle.save")
+
+    let mut first = Place.apart(&mut alloc, file)
+    write_lasting(&mut first, "private fresh".as_bytes()) orelse err { panic("${err}") }
+    if build::WINDOWS {
+        assert(verify_private_acl(file) == 0, "fresh lasting write on Windows must have owner-only protected DACL")
+    } else {
+        let mode = os::file_mode(file) orelse err { panic("${err}") }
+        assert((mode & 0o777) == 0o600, "fresh lasting write must be mode 0600, got ${mode}")
+    }
+
+    // Replacing a pre-existing permissive file atomically replaces it with a fresh private inode / ACL.
+    let inode_before: ?int = if build::WINDOWS {
+        os::remove_file(file) orelse err { panic("${err}") }
+        os::write_file(file, "inherited acl".as_bytes()) orelse err { panic("${err}") }
+        none
+    } else {
+        os::chmod(file, 0o644)           orelse err { panic("${err}") }
+        let before = os::file_mode(file) orelse err { panic("${err}") }
+        assert((before & 0o777) == 0o644, "pre-existing file must start at 0644")
+        let ino = file_inode(file)
+        assert(ino >= 0, "file_inode must read pre-existing file inode")
+        some(ino)
+    }
+    let mut second = Place.apart(&mut alloc, file)
+    write_lasting(&mut second, "private replaced".as_bytes()) orelse err { panic("${err}") }
+    if build::WINDOWS {
+        assert(verify_private_acl(file) == 0, "replacing a permissive file on Windows must produce owner-only protected DACL")
+    } else {
+        let after = os::file_mode(file) orelse err { panic("${err}") }
+        assert((after & 0o777) == 0o600, "replacing a 0644 file must produce a 0600 inode, got ${after}")
+        let before_ino  = inode_before orelse panic("inode_before missing on Unix")
+        let inode_after = file_inode(file)
+        assert(inode_after >= 0 and inode_after != before_ino, "replacing a 0644 file must install a fresh inode, got ${inode_after} vs ${before_ino}")
+    }
+    let text = os::read_text(&mut alloc, file) orelse err { panic("${err}") }
+    assert(text == "private replaced", "replaced file must hold the new bytes")
+    os::remove_all(&mut alloc, folder) orelse err { panic("${err}") }
+}
+
+#alloc fn test_write_lasting_enforces_private_mode_under_restrictive_umask() {
+    if build::WINDOWS {
+        return
+    }
+    let mut arena = #alloc mem::Arena.create(1 * mem::MB)
+    let mut alloc = mut arena.allocator()
+    let folder = fresh_folder(&mut alloc, "disk-umask-test")
+
+    for mask in [0o277, 0o777] {
+        let file = paths::join(&mut alloc, folder, fmt(&mut alloc, "save-${mask}.dat"))
+        let mut place = Place.apart(&mut alloc, file)
+        let prev_mask = set_umask(mask)
+        let wrote = write_lasting(&mut place, "private despite restrictive umask".as_bytes(), mode = os::Mode.Private)
+        let _ = set_umask(prev_mask)
+        wrote orelse err {
+            panic("write_lasting under umask ${mask} must succeed: ${err}")
+        }
+        let mode = os::file_mode(file) orelse err { panic("${err}") }
+        assert((mode & 0o777) == 0o600, "private lasting write under umask ${mask} must enforce mode 0600, got ${mode}")
+        let content = os::read_text(&mut alloc, file) orelse err {
+            panic("private lasting write under umask ${mask} must remain owner-readable: ${err}")
+        }
+        assert(content == "private despite restrictive umask", "content must match after restrictive-umask write")
+    }
+
+    os::remove_all(&mut alloc, folder) orelse err { panic("${err}") }
+}
+
+#alloc fn test_write_lasting_handles_bare_relative_filename_and_syntactic_splits() {
+    let mut arena = #alloc mem::Arena.create(1 * mem::MB)
+    let mut alloc = mut arena.allocator()
+    let folder = fresh_folder(&mut alloc, "disk-bare-test")
+
+    // Syntactic splitting preserves `..`, trims only redundant separators before base, and keeps root `/`.
+    assert(Place.apart(&mut alloc, "link/../battle.save").folder == "link/..", "syntactic split must preserve '..'")
+    assert(Place.apart(&mut alloc, "link/..//battle.save").folder == "link/..", "syntactic split must trim redundant slashes before base")
+    assert(Place.apart(&mut alloc, "/battle.save").folder == "/", "root target must sync '/'")
+    assert(Place.apart(&mut alloc, "///battle.save").folder == "/", "multiple leading slashes must sync '/'")
+
+    // Degenerate target names are refused cleanly before touching the filesystem.
+    for bad in ["", "/", "///", "dir/", ".", "..", "dir/.", "dir/..", "link/.."] {
+        let mut bad_place = Place.apart(&mut alloc, bad)
+        if let _ = write_lasting(&mut bad_place, "nope".as_bytes()) {
+            panic("degenerate path '${bad}' must be rejected")
+        } else err {
+            assert(err.step == "create" and err.code != 0 and err.cleanup_code == 0, "degenerate path '${bad}' must fail cleanly with OS error code")
+        }
+    }
+
+    let mut bare = Place.apart(&mut alloc, "battle.save")
+    assert(bare.folder == ".", "a bare filename must sync '.', got '${bare.folder}'")
+
+    let orig_cwd = os::cwd(&mut alloc) orelse err { panic("${err}") }
+    os::chdir(folder) orelse err { panic("${err}") }
+    let wrote = write_lasting(&mut bare, "bare relative save".as_bytes())
+    os::chdir(orig_cwd) orelse err { panic("${err}") }
+
+    wrote orelse err { panic("write_lasting on a bare filename must succeed: ${err}") }
+    let saved = paths::join(&mut alloc, folder, "battle.save")
+    let text  = os::read_text(&mut alloc, saved) orelse err { panic("${err}") }
+    assert(text == "bare relative save", "bare filename write must hold the written bytes")
+    if build::WINDOWS {
+        assert(verify_private_acl(saved) == 0, "bare filename write on Windows must have owner-only protected DACL")
+    } else {
+        let mode = os::file_mode(saved) orelse err { panic("${err}") }
+        assert((mode & 0o777) == 0o600, "bare filename write must be mode 0600, got ${mode}")
+    }
+    let entries = os::read_dir(&mut alloc, folder) orelse err { panic("${err}") }
+    assert(entries.len() == 1 and entries[0].name == "battle.save", "bare filename write must leave no .partial file")
+    os::remove_all(&mut alloc, folder) orelse err { panic("${err}") }
+}
+
+#alloc fn test_write_lasting_syncs_symlink_dotdot_target_folder_not_lexical_parent() {
+    if build::WINDOWS {
+        return
+    }
+    let mut arena = #alloc mem::Arena.create(1 * mem::MB)
+    let mut alloc = mut arena.allocator()
+    let root   = fresh_folder(&mut alloc, "disk-symlink-dotdot-test")
+    let parent = paths::join(&mut alloc, root, "parent")
+    let sub    = paths::join(&mut alloc, root, "sub")
+    let nested = paths::join(&mut alloc, sub, "nested")
+    os::make_dir_all(parent) orelse err { panic("${err}") }
+    os::make_dir_all(nested) orelse err { panic("${err}") }
+
+    let link = paths::join(&mut alloc, parent, "link")
+    os::symlink(nested, link) orelse err { panic("${err}") }
+
+    // `parent/link/../battle.save` resolves to `sub/battle.save`, NOT `parent/battle.save`.
+    let through_link = fmt(&mut alloc, "${link}/../battle.save")
+    let real_target  = paths::join(&mut alloc, sub, "battle.save")
+
+    // Direction 1: `parent` is 0700 (readable), `sub` is 0300 (unreadable). Opening the uncleaned parent `link/..`
+    // must open `sub` and fail at `open folder` (EACCES) rather than opening `parent`.
+    os::chmod(sub, 0o300) orelse err { panic("${err}") }
+    let sub_blocks_open = folder_blocks_reads(&mut alloc, sub)
+    if sub_blocks_open {
+        let mut blocked_place = Place.apart(&mut alloc, through_link)
+        assert(blocked_place.folder == fmt(&mut alloc, "${link}/.."), "Place.apart must preserve uncleaned 'link/..'")
+        let dir_err = {
+            let mut found: ?WriteError = none
+            if let _ = write_lasting(&mut blocked_place, "must not open parent".as_bytes()) {
+                os::chmod(sub, 0o700) orelse _ {}
+                panic("write_lasting must fail at open folder when real target dir 'sub' is 0300")
+            } else err {
+                set found = some(err)
+            }
+            found orelse panic("open folder error captured")
+        }
+        os::chmod(sub, 0o700) orelse err { panic("${err}") }
+        assert(dir_err.step == "open folder" and dir_err.path == blocked_place.folder and dir_err.code != 0, "must report open folder on 'link/..', got ${dir_err}")
+        let _ = reason_suffix(&mut alloc, dir_err)
+        assert(not os::exists(real_target), "failing open folder must not create or touch the target file")
+    } else {
+        os::chmod(sub, 0o700) orelse err { panic("${err}") }
+    }
+
+    // Direction 2: `parent` is 0100 (traversable only, unreadable), `sub` is 0700 (readable+writable). Opening
+    // `parent/link/..` opens `sub` and must succeed, proving we never try to open the lexical parent `parent`.
+    os::chmod(parent, 0o100) orelse err { panic("${err}") }
+    let mut ok_place = Place.apart(&mut alloc, through_link)
+    let wrote = write_lasting(&mut ok_place, "saved into real target".as_bytes())
+    os::chmod(parent, 0o700) orelse err { panic("${err}") }
+    wrote orelse err {
+        panic("write_lasting through 0100 lexical parent to 0700 symlink/../ target must succeed: ${err}")
+    }
+    let text = os::read_text(&mut alloc, real_target) orelse err { panic("${err}") }
+    assert(text == "saved into real target", "bytes must land in real target directory 'sub'")
+    let sub_entries = os::read_dir(&mut alloc, sub) orelse err { panic("${err}") }
+    assert(sub_entries.len() == 2, "sub must contain only nested and battle.save, got ${sub_entries.len()} entries")
+
+    os::remove_all(&mut alloc, root) orelse err { panic("${err}") }
+}
+
+#alloc fn test_write_lasting_discards_its_partial_file_and_reports_concrete_os_reasons() {
+    let mut arena = #alloc mem::Arena.create(1 * mem::MB)
+    let mut alloc = mut arena.allocator()
+    let folder  = fresh_folder(&mut alloc, "disk-cleanup-test")
+    let blocked = paths::join(&mut alloc, folder, "battle.save")
+    // A directory at the target lets the partial file be created and synced, then forces rename to fail.
+    os::make_dir_all(blocked) orelse err { panic("${err}") }
+
+    let mut place = Place.apart(&mut alloc, blocked)
+    let rename_err = {
+        let mut found: ?WriteError = none
+        if let _ = write_lasting(&mut place, "cannot replace a folder".as_bytes()) {
+            panic("renaming a file over a folder must fail")
+        } else err {
+            set found = some(err)
+        }
+        found orelse panic("rename error captured")
+    }
+    assert(rename_err.step == "rename" and rename_err.path == blocked and rename_err.code != 0 and rename_err.cleanup_code == 0, "rename failure must name step 'rename', target path, OS code, and clean cleanup")
+    let rename_reason = reason_suffix(&mut alloc, rename_err)
+    assert(not os::exists(place.partial), "a failed write must remove its unfinished file")
+    let entries = os::read_dir(&mut alloc, folder) orelse err { panic("${err}") }
+    assert(entries.len() == 1 and entries[0].name == "battle.save", "no leftover partial file may remain after a failed write")
+
+    // A failed Mode.ReadOnly write must also remove its partial cleanly (including clearing FILE_ATTRIBUTE_READONLY on Windows).
+    let mut ro_mode_place = Place.apart(&mut alloc, blocked)
+    let ro_mode_err = {
+        let mut found: ?WriteError = none
+        if let _ = write_lasting(&mut ro_mode_place, "read-only partial".as_bytes(), mode = os::Mode.ReadOnly) {
+            panic("renaming a ReadOnly partial over a folder must fail")
+        } else err {
+            set found = some(err)
+        }
+        found orelse panic("ReadOnly rename error captured")
+    }
+    assert(ro_mode_err.step == "rename" and ro_mode_err.code != 0 and ro_mode_err.cleanup_code == 0, "failed ReadOnly write must clean up its partial with cleanup_code == 0, got ${ro_mode_err}")
+    let ro_mode_entries = os::read_dir(&mut alloc, folder) orelse err { panic("${err}") }
+    assert(ro_mode_entries.len() == 1 and ro_mode_entries[0].name == "battle.save", "failed ReadOnly write must leave no .partial file")
+
+    // Missing parent folder reports open folder (Unix) or create (Windows) with a distinct OS error (ENOENT).
+    let missing_file = paths::join(&mut alloc, paths::join(&mut alloc, folder, "missing-dir"), "battle.save")
+    let mut missing_place = Place.apart(&mut alloc, missing_file)
+    let missing_err = {
+        let mut found: ?WriteError = none
+        if let _ = write_lasting(&mut missing_place, "nowhere".as_bytes()) {
+            panic("writing into a missing folder must fail")
+        } else err {
+            set found = some(err)
+        }
+        found orelse panic("missing folder error captured")
+    }
+    if build::WINDOWS {
+        assert(missing_err.step == "create" and missing_err.path == missing_place.partial and missing_err.code != 0, "missing folder on Windows must report create error with OS code")
+    } else {
+        assert(missing_err.step == "open folder" and missing_err.path == missing_place.folder and missing_err.code != 0, "missing folder on Unix must report open folder error with OS code")
+    }
+    let missing_reason = reason_suffix(&mut alloc, missing_err)
+    assert(missing_err.code != rename_err.code and missing_reason != rename_reason, "ENOENT and EISDIR must report distinct OS reasons")
+
+    // Pre-existing partial reports create failure with a distinct OS error (EEXIST / ERROR_FILE_EXISTS).
+    let mut exists_place = Place.apart(&mut alloc, paths::join(&mut alloc, folder, "other.save"))
+    os::write_file(exists_place.partial, "keep".as_bytes()) orelse err { panic("${err}") }
+    let exists_err = {
+        let mut found: ?WriteError = none
+        if let _ = write_lasting(&mut exists_place, "new".as_bytes()) {
+            panic("writing over a pre-existing partial must fail")
+        } else err {
+            set found = some(err)
+        }
+        found orelse panic("exists error captured")
+    }
+    assert(exists_err.step == "create" and exists_err.path == exists_place.partial and exists_err.code != 0, "existing partial must report create error with OS code")
+    let exists_reason = reason_suffix(&mut alloc, exists_err)
+    assert(exists_err.code != missing_err.code and exists_err.code != rename_err.code, "EEXIST must differ from ENOENT and EISDIR")
+    assert(exists_reason != missing_reason and exists_reason != rename_reason, "EEXIST reason must differ from ENOENT and EISDIR")
+
+    // Read-only parent folder (0500) reports create failure with EACCES; write-only unreadable folder (0300) fails at
+    // open folder before touching any target or creating any partial.
+    if not build::WINDOWS {
+        let ro_folder = paths::join(&mut alloc, folder, "readonly")
+        os::make_dir_all(ro_folder) orelse err { panic("${err}") }
+        os::chmod(ro_folder, 0o500) orelse err { panic("${err}") }
+        if folder_blocks_creates(&mut alloc, ro_folder) {
+            let mut ro_place = Place.apart(&mut alloc, paths::join(&mut alloc, ro_folder, "battle.save"))
+            let ro_err = {
+                let mut found: ?WriteError = none
+                if let _ = write_lasting(&mut ro_place, "denied".as_bytes()) {
+                    os::chmod(ro_folder, 0o700) orelse _ {}
+                    panic("writing into a read-only folder must fail")
+                } else err {
+                    set found = some(err)
+                }
+                found orelse panic("read-only error captured")
+            }
+            os::chmod(ro_folder, 0o700) orelse err { panic("${err}") }
+            assert(ro_err.step == "create" and ro_err.path == ro_place.partial and ro_err.code != 0, "read-only folder must report create error with OS code")
+            let ro_reason = reason_suffix(&mut alloc, ro_err)
+            assert(ro_err.code != missing_err.code and ro_err.code != exists_err.code and ro_err.code != rename_err.code, "EACCES must differ from ENOENT, EEXIST, and EISDIR")
+            assert(ro_reason != missing_reason and ro_reason != exists_reason and ro_reason != rename_reason, "EACCES reason must differ from ENOENT, EEXIST, and EISDIR")
+        } else {
+            os::chmod(ro_folder, 0o700) orelse err { panic("${err}") }
+        }
+
+        let wo_folder = paths::join(&mut alloc, folder, "writeonly")
+        let wo_file   = paths::join(&mut alloc, wo_folder, "battle.save")
+        os::make_dir_all(wo_folder) orelse err { panic("${err}") }
+        os::write_file(wo_file, "keep original".as_bytes()) orelse err { panic("${err}") }
+        os::chmod(wo_folder, 0o300) orelse err { panic("${err}") }
+        if folder_blocks_reads(&mut alloc, wo_folder) {
+            let mut wo_place = Place.apart(&mut alloc, wo_file)
+            let dir_err = {
+                let mut found: ?WriteError = none
+                if let _ = write_lasting(&mut wo_place, "must fail before create".as_bytes()) {
+                    os::chmod(wo_folder, 0o700) orelse _ {}
+                    panic("writing into an unreadable 0300 folder must fail at open folder")
+                } else err {
+                    set found = some(err)
+                }
+                found orelse panic("open folder error captured")
+            }
+            os::chmod(wo_folder, 0o700) orelse err { panic("${err}") }
+            assert(dir_err.step == "open folder" and dir_err.path == wo_folder and dir_err.code != 0, "unreadable folder must report step 'open folder' on place.folder with OS code")
+            let _ = reason_suffix(&mut alloc, dir_err)
+            let kept = os::read_text(&mut alloc, wo_file) orelse err { panic("${err}") }
+            assert(kept == "keep original", "failing at open folder must leave existing target untouched")
+            let wo_entries = os::read_dir(&mut alloc, wo_folder) orelse err { panic("${err}") }
+            assert(wo_entries.len() == 1 and wo_entries[0].name == "battle.save", "failing at open folder must create no .partial file")
+        } else {
+            os::chmod(wo_folder, 0o700) orelse err { panic("${err}") }
+        }
+    }
+
+    os::remove_all(&mut alloc, folder) orelse err { panic("${err}") }
+}
+
+#alloc fn test_write_lasting_reports_cleanup_failure_and_recovers_on_same_place() {
+    if build::WINDOWS {
+        return
+    }
+    let mut arena = #alloc mem::Arena.create(1 * mem::MB)
+    let mut alloc = mut arena.allocator()
+    let folder = fresh_folder(&mut alloc, "disk-cleanup-fail-test")
+    let target = paths::join(&mut alloc, folder, "battle.save")
+
+    let mut place = Place.apart(&mut alloc, target)
+    os::write_file(place.partial, "created partial".as_bytes()) orelse err { panic("${err}") }
+    let dir_fd = open_dir_fd(folder)
+    assert(dir_fd >= 0, "open_dir_fd must succeed on writable test folder")
+    let ro_fd = open_readonly_fd(place.partial)
+    assert(ro_fd >= 0, "open_readonly_fd must open created partial read-only")
+
+    // Make folder 0500 after creation so the shared post-create helper hits DISTINCT primary and cleanup OS errors:
+    // write() on the read-only fd fails with EBADF while unlinkat() inside the 0500 folder fails with EACCES.
+    os::chmod(folder, 0o500) orelse err { panic("${err}") }
+    if folder_blocks_creates(&mut alloc, folder) {
+        set place.attempt = 1
+        let fail_err      = {
+            let mut found: ?WriteError = none
+            if let _ = finish_created_in_dir(&place, 0, 0o600, dir_fd, ro_fd, "must fail write".as_bytes()) {
+                os::chmod(folder, 0o700) orelse _ {}
+                panic("finish_created_in_dir must fail when writing to a read-only fd")
+            } else err {
+                set found = some(err)
+            }
+            found orelse panic("cleanup failure error captured")
+        }
+        os::chmod(folder, 0o700) orelse err { panic("${err}") }
+        let want_primary = errno_ebadf()
+        let want_cleanup = errno_eacces()
+        assert(want_primary != 0 and want_cleanup != 0 and want_primary != want_cleanup, "EBADF and EACCES must be distinct non-zero errnos")
+        assert(fail_err.step == "write" and fail_err.path == place.partial, "primary write failure step and path must be preserved, got ${fail_err}")
+        assert(fail_err.code == want_primary, "primary write failure must report exact EBADF (${want_primary}), got ${fail_err.code}")
+        assert(fail_err.cleanup_code == want_cleanup, "failed unlinkat cleanup must report exact EACCES (${want_cleanup}), got ${fail_err.cleanup_code}")
+        let text           = fmt(&mut alloc, "${fail_err}")
+        let primary_prefix = fmt(&mut alloc, "write ${place.partial}: ")
+        let cleanup_marker = fmt(&mut alloc, "; cleanup ${place.partial}: ")
+        assert(text.starts_with(primary_prefix), "formatted error must preserve primary failure, got '${text}'")
+        let marker_at      = text.index_of(cleanup_marker) orelse panic("formatted error must include cleanup path and reason, got '${text}'")
+        let primary_reason = text.slice(primary_prefix.len(), marker_at)
+        let cleanup_reason = text.slice(marker_at + cleanup_marker.len(), text.len())
+        assert(primary_reason.len() > 0 and cleanup_reason.len() > 0, "both primary and cleanup OS reasons must be non-empty, got '${text}'")
+        assert(primary_reason != cleanup_reason, "distinct EBADF and EACCES codes must format distinct OS reasons, got '${primary_reason}' vs '${cleanup_reason}'")
+        assert(os::exists(place.partial), "undeletable partial must still be on disk")
+
+        // With the leftover partial STILL on disk, a subsequent write on the SAME Place must advance its attempt name
+        // and succeed cleanly rather than permanently wedging on EEXIST.
+        write_lasting(&mut place, "recovered over leftover".as_bytes()) orelse err {
+            panic("same Place must recover even with attempt-0 partial still on disk: ${err}")
+        }
+        let saved = os::read_text(&mut alloc, target) orelse err { panic("${err}") }
+        assert(saved == "recovered over leftover", "recovered write must put its bytes in place")
+        assert(os::exists(place.partial), "attempt-0 leftover partial remains untouched")
+        let entries = os::read_dir(&mut alloc, folder) orelse err { panic("${err}") }
+        assert(entries.len() == 2, "recovery write must leave no new .partial file, got ${entries.len()} entries")
+    } else {
+        os::chmod(folder, 0o700) orelse err { panic("${err}") }
+        let _ = finish_created_in_dir(&place, 0, 0o600, dir_fd, ro_fd, "must fail write".as_bytes())
+    }
+
+    os::remove_all(&mut alloc, folder) orelse err { panic("${err}") }
+}
+
+#alloc fn test_write_lasting_refuses_preexisting_file_or_symlink_at_partial_path() {
+    let mut arena = #alloc mem::Arena.create(1 * mem::MB)
+    let mut alloc = mut arena.allocator()
+    let folder = fresh_folder(&mut alloc, "disk-excl-test")
+    let file   = paths::join(&mut alloc, folder, "battle.save")
+    os::write_file(file, "original save".as_bytes()) orelse err { panic("${err}") }
+
+    // A pre-existing regular file at `place.partial` must cause failure without being truncated or discarded.
+    let mut occupied = Place.apart(&mut alloc, file)
+    os::write_file(occupied.partial, "do not clobber".as_bytes()) orelse err { panic("${err}") }
+    if let _ = write_lasting(&mut occupied, "replacement".as_bytes()) {
+        panic("write_lasting must fail when place.partial already exists")
+    } else err {
+        assert(err.step == "create" and err.code != 0 and err.cleanup_code == 0, "existing regular file must fail at create with OS code")
+    }
+    let kept_partial = os::read_text(&mut alloc, occupied.partial) orelse err {
+        panic("a pre-existing file at place.partial must not be discarded: ${err}")
+    }
+    assert(kept_partial == "do not clobber", "a pre-existing file at place.partial must remain unchanged, got ${kept_partial}")
+    let kept_target = os::read_text(&mut alloc, file) orelse err { panic("${err}") }
+    assert(kept_target == "original save", "the destination file must remain unchanged")
+
+    // A symlink at `place.partial` must neither be followed nor discarded.
+    let victim = paths::join(&mut alloc, folder, "victim.txt")
+    let mut link_place = Place.apart(&mut alloc, file)
+    os::write_file(victim, "victim intact".as_bytes()) orelse err { panic("${err}") }
+    os::symlink(victim, link_place.partial)            orelse err { panic("${err}") }
+    if let _ = write_lasting(&mut link_place, "through symlink".as_bytes()) {
+        panic("write_lasting must fail when place.partial is a symlink")
+    } else err {
+        assert(err.step == "create" and err.code != 0 and err.cleanup_code == 0, "symlink at partial must fail at create with OS code")
+    }
+    assert(os::is_symlink(link_place.partial), "a pre-existing symlink at place.partial must not be discarded")
+    let kept_victim = os::read_text(&mut alloc, victim) orelse err { panic("${err}") }
+    assert(kept_victim == "victim intact", "a symlink target at place.partial must not be overwritten")
+
+    // A dangling symlink at `place.partial` must also fail without creating its target or discarding the link.
+    let dangling_target = paths::join(&mut alloc, folder, "dangling-target.txt")
+    let mut dangling_place = Place.apart(&mut alloc, file)
+    os::symlink(dangling_target, dangling_place.partial) orelse err { panic("${err}") }
+    if let _ = write_lasting(&mut dangling_place, "through dangling".as_bytes()) {
+        panic("write_lasting must fail when place.partial is a dangling symlink")
+    } else err {
+        assert(err.step == "create" and err.code != 0 and err.cleanup_code == 0, "dangling symlink at partial must fail at create with OS code")
+    }
+    assert(os::is_symlink(dangling_place.partial), "a pre-existing dangling symlink at place.partial must not be discarded")
+    assert(not os::exists(dangling_target), "write_lasting must not create a dangling symlink's target")
+
+    os::remove_all(&mut alloc, folder) orelse err { panic("${err}") }
+}

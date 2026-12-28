@@ -1,0 +1,18 @@
+---
+date: 2026-12-28
+read_if:
+  - you consider another C compiler than gcc for pomar's output
+  - a program built with another C compiler panics at its first allocation
+refs:
+  - mise.toml
+  - toolchain/apt-packages.txt
+  - core/net/c/udp.c
+---
+
+# L-NMHVAKTBAQPTOWIM Toolchain: ftlc 0.4.28 cannot replace gcc under pomar; it refuses SDL3 and GL and silently skips calls pomar's runtime makes
+
+## Observation
+Toolchain. Tried on 2026-12-28 with pomar 0.1.3 as its CC. ftlc links no prebuilt library by design, so the client (SDL3, GL) cannot be built. The server and three benches built only with a patched pomar: ftlc type-checks across files at link, where pomar's struct tags differ from file to file, and it skips a call through a function pointer whose struct parameter has another tag, returning 0 with no message. pomar's runtime calls allocator handlers that way, so programs panicked at their first allocation. With both worked around, the net hash and two save/resume cases agreed with gcc's, and the crush's median tick was about 35% slower (5.3 against 3.9 ms at one thread on deb15). The details and a reproduction are on the project's shelf, under ftlc-trial.
+
+## Why it matters
+gcc stays. pomar's C relies on calls the C standard leaves undefined and gcc makes, so a compiler that builds it without errors may still be wrong: run the net hash and save/resume before trusting one. ftlc also targets Haswell by default, whose FMA could part the sim hash; pin the baseline (L-WGJOKQOQQFJ2IAEV). Look again if ftlc links system libraries, or for the server alone once pomar's struct types match.

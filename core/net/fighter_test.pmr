@@ -1,0 +1,440 @@
+// A player's newest released blow id must advance strictly on released blows (not on draws, aim changes, guards, or
+// tired drops) and reset on embodiment so client verdict display never attributes an older or prior-body verdict to
+// the current blow while `hear` still delivers every awaited verdict for telemetry and logs.
+import "std/os"
+import "std/path"
+import "../battle/content" as battle_content
+import "../battle/fixture" as battle_fixture
+import "../battle/sim"
+import "../battle/world"
+import "./fight"
+import "./fixture"
+import "./uplink"
+import "./wire"
+
+fn swordsman_index(battle: *battle_content::Content) -> int {
+    let troop = battle.troops.index_of_where({ troop =>
+        troop.id == "swordsman"
+    }) orelse panic("the battle has no swordsman")
+    return battle.troops[troop].captain
+}
+
+fn down_verdicts(allocator: *mut mem::Allocator, tick: int, event_ack: int, verdicts: []fight::Verdict) -> fight::Down {
+    return fight::Down(
+        tick      = tick,
+        event_ack = wire::low_u16(event_ack),
+        verdicts  = Array[fight::Verdict].from(mut allocator, verdicts),
+        struck    = Array[fight::Struck].with_cap(mut allocator, 0),
+    )
+}
+
+#alloc fn test_newest_blow_tracks_only_released_blows() {
+    let mut arena     = #alloc mem::Arena.create(16 * mem::MB)
+    let mut allocator = mut arena.allocator()
+    let battle = battle_content::Content.load(&mut allocator, "content/battle", "skills_takeover") orelse err {
+        panic("battle content load failed: ${err}")
+    }
+    let unit     = &battle.units[swordsman_index(&battle)]
+    let cooldown = unit.weapons[0].cooldown_ticks
+    let mut fighter = Fighter.make(&mut allocator, &battle.melee, 0, unit, cooldown, 16)
+
+    assert(fighter.newest_blow() == 0 and fighter.newest() == 0, "newest_blow starts at 0 before any blow")
+
+    // Non-blow actions (guard, draw, aim change, tire) advance `newest()` without changing `newest_blow()`.
+    mut fighter.hold(&mut allocator, 0, 10.0)
+    assert(fighter.newest() == 1 and fighter.newest_blow() == 0, "raising guard does not set newest_blow")
+    mut fighter.hold(&mut allocator, -1, 11.0)
+    assert(fighter.newest() == 2 and fighter.newest_blow() == 0, "lowering guard does not set newest_blow")
+    assert(mut fighter.draw(&mut allocator, 0, 12.0), "draw succeeds while ready and unguarded")
+    assert(fighter.newest() == 3 and fighter.newest_blow() == 0, "Cock does not set newest_blow")
+    mut fighter.aim_at(&mut allocator, 1, 13.0)
+    assert(fighter.newest() == 4 and fighter.newest_blow() == 0, "Way does not set newest_blow")
+    assert(mut fighter.tire(12.0 + f64(battle.melee.hold_ticks)), "tire drops a cocked blow held to its limit")
+    assert(not fighter.cocked() and fighter.newest_blow() == 0, "tire does not set newest_blow")
+    assert(not mut fighter.release(&mut allocator, 12.0 + f64(battle.melee.hold_ticks) + 1.0, 10.0, 20.0, 0), "release fails when not cocked")
+    assert(fighter.newest_blow() == 0, "failed release leaves newest_blow unchanged")
+
+    // `release` advances `newest_blow()` to the exact `Blow` event id.
+    let first_at = 12.0 + f64(battle.melee.hold_ticks) + 5.0
+    assert(mut fighter.draw(&mut allocator, 0, first_at), "draw blow #1")
+    mut fighter.aim_at(&mut allocator, 1, first_at + 1.0)
+    assert(fighter.newest_blow() == 0, "draw and aim_at before release keep newest_blow at 0")
+    assert(mut fighter.release(&mut allocator, first_at + 2.0, 10.0, 20.0, 0), "release blow #1")
+    let id1 = fighter.newest_blow()
+    assert(id1 == fighter.newest() and id1 == 7, "release sets newest_blow to the Blow event id (${id1})")
+    let sent1 = fighter.told(&mut allocator, first_at + 2.0)
+    let ev1   = sent1.events.iter().find({ event => event.id == id1 }) orelse panic("Blow event #1 missing from told()")
+    assert(ev1.kind == uplink::EventKind.Blow and ev1.aim == 1, "newest_blow id names the released Blow event")
+
+    // Subsequent guard, draw, aim change, guard-cancel, and tire leave `newest_blow()` pinned to blow #1.
+    let after1 = max(fighter.lands + 2.0, first_at + 2.0 + f64(cooldown) + 2.0)
+    mut fighter.hold(&mut allocator, 0, after1)
+    mut fighter.hold(&mut allocator, -1, after1 + 1.0)
+    assert(mut fighter.draw(&mut allocator, 2, after1 + 2.0), "draw before guard cancel")
+    mut fighter.aim_at(&mut allocator, 3, after1 + 3.0)
+    mut fighter.hold(&mut allocator, 0, after1 + 4.0)
+    mut fighter.hold(&mut allocator, -1, after1 + 5.0)
+    assert(mut fighter.draw(&mut allocator, 0, after1 + 6.0), "draw before tire")
+    assert(mut fighter.tire(after1 + 6.0 + f64(battle.melee.hold_ticks)), "tire second cocked blow")
+    assert(fighter.newest() > id1 and fighter.newest_blow() == id1, "non-blow actions after blow #1 leave newest_blow at ${id1} (got ${fighter.newest_blow()})")
+
+    // `strike` emits Cock then Blow and advances `newest_blow()` to the exact `Blow` event id.
+    let second_at     = after1 + 6.0 + f64(battle.melee.hold_ticks) + 2.0
+    let before_strike = fighter.newest()
+    assert(mut fighter.strike(&mut allocator, 2, second_at, 10.0, 20.0, 0), "strike blow #2")
+    let id2 = fighter.newest_blow()
+    assert((id2 == before_strike + 2) and (id2 == fighter.newest()), "strike sets newest_blow to the Blow event id (${id2}, expected ${before_strike + 2})")
+    let sent2 = fighter.told(&mut allocator, second_at)
+    let cock2 = sent2.events.iter().find({ event =>
+        event.id == before_strike + 1
+    }) orelse panic("Cock event for strike missing")
+    let blow2 = sent2.events.iter().find({ event => event.id == id2 }) orelse panic("Blow event for strike missing")
+    assert(cock2.kind == uplink::EventKind.Cock and blow2.kind == uplink::EventKind.Blow and blow2.aim == 2, "strike emits Cock then Blow at newest_blow id")
+
+    // A strike refused during cooldown leaves `newest_blow()` untouched.
+    assert(not mut fighter.strike(&mut allocator, 0, second_at + 1.0, 10.0, 20.0, 0), "strike during cooldown is refused")
+    assert(fighter.newest_blow() == id2, "refused strike leaves newest_blow unchanged")
+}
+
+#alloc fn test_hear_returns_both_older_and_newer_verdicts_in_order_and_out_of_order() {
+    let mut arena     = #alloc mem::Arena.create(16 * mem::MB)
+    let mut allocator = mut arena.allocator()
+    let battle = battle_content::Content.load(&mut allocator, "content/battle", "skills_takeover") orelse err {
+        panic("battle content load failed: ${err}")
+    }
+    let unit     = &battle.units[swordsman_index(&battle)]
+    let cooldown = unit.weapons[0].cooldown_ticks
+
+    // Case 1: in-order verdicts `[v1, v2]` delivered together after blow #2 advances `newest_blow()`.
+    {
+        let mut fighter = Fighter.make(&mut allocator, &battle.melee, 7, unit, cooldown, 16)
+        assert(mut fighter.draw(&mut allocator, 0, 10.0) and mut fighter.release(&mut allocator, 12.0, 10.0, 20.0, 0), "release blow #1")
+        let id1       = fighter.newest_blow()
+        let land1     = int(fighter.lands)
+        let second_at = 12.0 + f64(cooldown) + 2.0
+        assert(mut fighter.strike(&mut allocator, 1, second_at, 10.0, 20.0, 0), "strike blow #2")
+        let id2   = fighter.newest_blow()
+        let land2 = int(fighter.lands)
+        assert(id2 > id1 and fighter.newest_blow() == id2, "blow #2 advances newest_blow past blow #1")
+
+        let pair = [
+            fight::Verdict(id = wire::low_u16(id1), fate = fight::Fate.Hit),
+            fight::Verdict(id = wire::low_u16(id2), fate = fight::Fate.Blocked),
+        ]
+        let down = down_verdicts(&mut allocator, land2, id2, pair.slice(0, pair.len()))
+        let news = mut fighter.hear(&mut allocator, &down, 16)
+        assert(news.verdicts.len() == 2, "in-order hear returns both awaited verdicts (got ${news.verdicts.len()})")
+        assert(news.verdicts[0].id == id1 and news.verdicts[0].attacker == 7 and news.verdicts[0].fate == fight::Fate.Hit and news.verdicts[0].aim == 0 and news.verdicts[0].land == land1, "first verdict preserves blow #1 fields")
+        assert(news.verdicts[1].id == id2 and news.verdicts[1].attacker == 7 and news.verdicts[1].fate == fight::Fate.Blocked and news.verdicts[1].aim == 1 and news.verdicts[1].land == land2, "second verdict preserves blow #2 fields")
+
+        // Re-delivering the same verdicts returns nothing once acknowledged out of `awaiting`.
+        let repeat = mut fighter.hear(&mut allocator, &down, 16)
+        assert(repeat.verdicts.len() == 0, "duplicate verdicts are not returned twice")
+    }
+
+    // Case 2: out-of-order verdicts `[v2, v1]` in one datagram.
+    {
+        let mut fighter = Fighter.make(&mut allocator, &battle.melee, 8, unit, cooldown, 16)
+        assert(mut fighter.strike(&mut allocator, 2, 10.0, 10.0, 20.0, 0), "strike blow #1")
+        let id1       = fighter.newest_blow()
+        let land1     = int(fighter.lands)
+        let second_at = 10.0 + f64(cooldown) + 2.0
+        assert(mut fighter.strike(&mut allocator, 3, second_at, 10.0, 20.0, 0), "strike blow #2")
+        let id2   = fighter.newest_blow()
+        let land2 = int(fighter.lands)
+
+        let pair = [
+            fight::Verdict(id = wire::low_u16(id2), fate = fight::Fate.Miss),
+            fight::Verdict(id = wire::low_u16(id1), fate = fight::Fate.Hit),
+        ]
+        let down = down_verdicts(&mut allocator, land2, id2, pair.slice(0, pair.len()))
+        let news = mut fighter.hear(&mut allocator, &down, 16)
+        assert(news.verdicts.len() == 2, "out-of-order hear returns both awaited verdicts")
+        assert(news.verdicts[0].id == id2 and news.verdicts[0].attacker == 8 and news.verdicts[0].fate == fight::Fate.Miss and news.verdicts[0].aim == 3 and news.verdicts[0].land == land2, "out-of-order blow #2 matches exact id/attacker/aim/land")
+        assert(news.verdicts[1].id == id1 and news.verdicts[1].attacker == 8 and news.verdicts[1].fate == fight::Fate.Hit and news.verdicts[1].aim == 2 and news.verdicts[1].land == land1, "out-of-order blow #1 matches exact id/attacker/aim/land")
+    }
+
+    // Case 3: separate datagrams out of order (blow #2 arrives first, late blow #1 arrives second).
+    {
+        let mut fighter = Fighter.make(&mut allocator, &battle.melee, 9, unit, cooldown, 16)
+        assert(mut fighter.strike(&mut allocator, 0, 10.0, 10.0, 20.0, 0), "strike blow #1")
+        let id1       = fighter.newest_blow()
+        let land1     = int(fighter.lands)
+        let second_at = 10.0 + f64(cooldown) + 2.0
+        assert(mut fighter.strike(&mut allocator, 1, second_at, 10.0, 20.0, 0), "strike blow #2")
+        let id2   = fighter.newest_blow()
+        let land2 = int(fighter.lands)
+
+        let second = [fight::Verdict(id = wire::low_u16(id2), fate = fight::Fate.Blocked)]
+        let news2  = mut fighter.hear(&mut allocator, &down_verdicts(&mut allocator, land2, id2, second.slice(0, second.len())), 16)
+        assert(news2.verdicts.len() == 1 and news2.verdicts[0].id == id2 and news2.verdicts[0].attacker == 9 and news2.verdicts[0].fate == fight::Fate.Blocked, "blow #2 arrives first")
+
+        let first = [fight::Verdict(id = wire::low_u16(id1), fate = fight::Fate.Hit)]
+        let news1 = mut fighter.hear(&mut allocator, &down_verdicts(&mut allocator, land2 + 2, id2, first.slice(0, first.len())), 16)
+        assert(news1.verdicts.len() == 1 and news1.verdicts[0].id == id1 and news1.verdicts[0].attacker == 9 and news1.verdicts[0].fate == fight::Fate.Hit and news1.verdicts[0].aim == 0 and news1.verdicts[0].land == land1, "late blow #1 is still delivered by hear after blow #2")
+        assert(fighter.newest_blow() == id2, "hearing late blow #1 does not alter newest_blow")
+    }
+}
+
+#alloc fn test_embody_resets_newest_blow_and_preserves_prior_body_verdicts() {
+    let mut arena     = #alloc mem::Arena.create(16 * mem::MB)
+    let mut allocator = mut arena.allocator()
+    let battle = battle_content::Content.load(&mut allocator, "content/battle", "skills_takeover") orelse err {
+        panic("battle content load failed: ${err}")
+    }
+    let unit        = &battle.units[swordsman_index(&battle)]
+    let cooldown    = unit.weapons[0].cooldown_ticks
+    let prior_agent = 0
+    let new_agent   = 3
+
+    // Case 1: Delayed prior-body verdict arrives AFTER embody and BEFORE any blow on the new body.
+    {
+        let mut fighter = Fighter.make(&mut allocator, &battle.melee, prior_agent, unit, cooldown, 16)
+        assert(fighter.agent == prior_agent, "Fighter starts on prior_agent")
+
+        assert(mut fighter.strike(&mut allocator, 0, 10.0, 10.0, 20.0, 0), "strike on embodiment #1")
+        let prior_id   = fighter.newest_blow()
+        let prior_land = int(fighter.lands)
+        assert(prior_id > 0 and fighter.awaiting.len() == 1, "embodiment #1 blow is awaited")
+        assert(fighter.told(&mut allocator, 10.0).verdict_ack == prior_id - 1, "verdict_ack holds at prior_id - 1 before embody")
+
+        mut fighter.embody(&mut allocator, &battle.melee, new_agent, unit, cooldown, owned_since = 100)
+        assert(fighter.agent == new_agent, "embody switches agent to new_agent")
+        assert(fighter.newest_blow() == 0, "embody resets newest_blow to 0")
+        assert(fighter.awaiting.len() == 1 and fighter.awaiting[0].id == prior_id and fighter.awaiting[0].attacker == prior_agent, "embody keeps prior-body blow in awaiting with prior_agent")
+        assert(fighter.told(&mut allocator, 100.0).verdict_ack == prior_id - 1, "told().verdict_ack does not skip unreceived prior-body blow after embody")
+
+        let late       = [fight::Verdict(id = wire::low_u16(prior_id), fate = fight::Fate.Hit)]
+        let news_prior = mut fighter.hear(&mut allocator, &down_verdicts(&mut allocator, 102, prior_id, late.slice(0, 1)), 16)
+        assert(news_prior.verdicts.len() == 1, "hear delivers delayed prior-body verdict after embody")
+        assert(news_prior.verdicts[0].id == prior_id and news_prior.verdicts[0].attacker == prior_agent and news_prior.verdicts[0].fate == fight::Fate.Hit and news_prior.verdicts[0].aim == 0 and news_prior.verdicts[0].land == prior_land, "delayed prior-body verdict carries prior_agent, not new_agent")
+        assert(fighter.newest_blow() == 0, "hearing delayed prior-body verdict leaves newest_blow at 0")
+        assert(fighter.awaiting.len() == 0 and fighter.told(&mut allocator, 102.0).verdict_ack == fighter.newest(), "verdict_ack advances cleanly once prior-body verdict arrives")
+
+        assert(mut fighter.strike(&mut allocator, 2, 105.0, 10.0, 20.0, 0), "strike on embodiment #2")
+        let new_id   = fighter.newest_blow()
+        let new_land = int(fighter.lands)
+        assert(new_id > prior_id and new_id > 0, "new-body blow gets fresh non-zero newest_blow (${new_id} > ${prior_id})")
+        let fresh    = [fight::Verdict(id = wire::low_u16(new_id), fate = fight::Fate.Blocked)]
+        let news_new = mut fighter.hear(&mut allocator, &down_verdicts(&mut allocator, new_land, new_id, fresh.slice(0, 1)), 16)
+        assert(news_new.verdicts.len() == 1 and news_new.verdicts[0].id == new_id and news_new.verdicts[0].attacker == new_agent and news_new.verdicts[0].fate == fight::Fate.Blocked and news_new.verdicts[0].aim == 2 and news_new.verdicts[0].land == new_land, "new-body verdict carries new_agent")
+        assert(fighter.awaiting.len() == 0 and fighter.told(&mut allocator, f64(new_land)).verdict_ack == fighter.newest(), "verdict_ack advances cleanly after new-body verdict")
+    }
+
+    // Case 2: New body releases a blow and receives its verdict OUT OF ORDER BEFORE the prior-body verdict arrives.
+    // `told().verdict_ack` must stay at `prior_id - 1` until the prior-body verdict arrives, then advance cleanly.
+    {
+        let mut fighter = Fighter.make(&mut allocator, &battle.melee, prior_agent, unit, cooldown, 16)
+        assert(mut fighter.strike(&mut allocator, 1, 10.0, 10.0, 20.0, 0), "strike on embodiment #1")
+        let prior_id   = fighter.newest_blow()
+        let prior_land = int(fighter.lands)
+
+        mut fighter.embody(&mut allocator, &battle.melee, new_agent, unit, cooldown, owned_since = 100)
+        assert(fighter.agent == new_agent and fighter.newest_blow() == 0 and fighter.awaiting.len() == 1, "embody switches agent, resets newest_blow, keeps awaiting")
+        assert(fighter.told(&mut allocator, 100.0).verdict_ack == prior_id - 1, "verdict_ack stays at prior_id - 1 after embody")
+
+        assert(mut fighter.strike(&mut allocator, 3, 105.0, 10.0, 20.0, 0), "strike on embodiment #2 while prior-body verdict still pending")
+        let new_id   = fighter.newest_blow()
+        let new_land = int(fighter.lands)
+        assert(new_id > prior_id and fighter.awaiting.len() == 2, "new-body blow queues behind prior-body blow in awaiting")
+        assert(fighter.told(&mut allocator, 105.0).verdict_ack == prior_id - 1, "verdict_ack still holds at prior_id - 1 with both blows pending")
+
+        // New-body verdict arrives out of order FIRST.
+        let new_only = [fight::Verdict(id = wire::low_u16(new_id), fate = fight::Fate.Hit)]
+        let news_new = mut fighter.hear(&mut allocator, &down_verdicts(&mut allocator, new_land, new_id, new_only.slice(0, 1)), 16)
+        assert(news_new.verdicts.len() == 1 and news_new.verdicts[0].id == new_id and news_new.verdicts[0].attacker == new_agent and news_new.verdicts[0].fate == fight::Fate.Hit and news_new.verdicts[0].aim == 3 and news_new.verdicts[0].land == new_land, "out-of-order new-body verdict delivers with new_agent")
+        assert(fighter.newest_blow() == new_id, "newest_blow stays at new_id")
+        assert(fighter.awaiting.len() == 1 and (fighter.told(&mut allocator, f64(new_land)).verdict_ack == prior_id - 1), "verdict_ack does NOT skip prior_id after new-body verdict arrives first")
+
+        // Prior-body verdict arrives SECOND with original attacker, then verdict_ack advances to newest.
+        let prior_only = [fight::Verdict(id = wire::low_u16(prior_id), fate = fight::Fate.Blocked)]
+        let news_prior = mut fighter.hear(&mut allocator, &down_verdicts(&mut allocator, new_land + 1, new_id, prior_only.slice(0, 1)), 16)
+        assert(news_prior.verdicts.len() == 1 and news_prior.verdicts[0].id == prior_id and news_prior.verdicts[0].attacker == prior_agent and news_prior.verdicts[0].fate == fight::Fate.Blocked and news_prior.verdicts[0].aim == 1 and news_prior.verdicts[0].land == prior_land, "delayed prior-body verdict delivers with prior_agent after new-body verdict")
+        assert(fighter.newest_blow() == new_id, "delayed prior-body verdict does not disturb newest_blow")
+        assert(fighter.awaiting.len() == 0 and fighter.told(&mut allocator, f64(new_land + 1)).verdict_ack == fighter.newest(), "verdict_ack advances cleanly once delayed prior-body verdict arrives")
+    }
+}
+
+#alloc fn test_hear_deduplicates_struck_by_attacker_victim_and_land() {
+    let mut arena     = #alloc mem::Arena.create(16 * mem::MB)
+    let mut allocator = mut arena.allocator()
+    let battle = battle_content::Content.load(&mut allocator, "content/battle", "skills_takeover") orelse err {
+        panic("battle content load failed: ${err}")
+    }
+    let unit = &battle.units[swordsman_index(&battle)]
+    let mut fighter = Fighter.make(&mut allocator, &battle.melee, 0, unit, unit.weapons[0].cooldown_ticks, 16)
+
+    let blow_v0     = fight::Struck(attacker = 4, victim = 0, land = 100, fate = fight::Fate.Hit)
+    let blow_v0_blk = fight::Struck(attacker = 4, victim = 0, land = 100, fate = fight::Fate.Blocked)
+    let blow_v1     = fight::Struck(attacker = 4, victim = 1, land = 100, fate = fight::Fate.Hit)
+    let blow_t1     = fight::Struck(attacker = 4, victim = 1, land = 101, fate = fight::Fate.Hit)
+    let blow_a5     = fight::Struck(attacker = 5, victim = 1, land = 101, fate = fight::Fate.Hit)
+
+    // First delivery of (attacker=4, victim=0, land=100) succeeds; exact retransmission and a same-key retransmission
+    // with a different `fate` both deduplicate (proving `fate` is not part of the dedup key).
+    let down1 = fight::Down(tick = 100, event_ack = 0, verdicts = Array[fight::Verdict].with_cap(&mut allocator, 0), struck = Array[fight::Struck].from(&mut allocator, [blow_v0]))
+    let news1 = mut fighter.hear(&mut allocator, &down1, 16)
+    assert(news1.struck.len() == 1 and news1.struck[0].attacker == 4 and news1.struck[0].victim == 0 and news1.struck[0].land == 100 and news1.struck[0].fate == fight::Fate.Hit, "first Struck delivers with exact victim")
+
+    let dup1 = mut fighter.hear(&mut allocator, &down1, 16)
+    assert(dup1.struck.len() == 0, "exact duplicate (attacker, victim, land) is deduplicated")
+
+    let down_diff_fate = fight::Down(tick = 100, event_ack = 0, verdicts = Array[fight::Verdict].with_cap(&mut allocator, 0), struck = Array[fight::Struck].from(&mut allocator, [blow_v0_blk]))
+    let dup_diff_fate  = mut fighter.hear(&mut allocator, &down_diff_fate, 16)
+    assert(dup_diff_fate.struck.len() == 0, "same (attacker, victim, land) with a different fate is still deduplicated")
+
+    // Same attacker, land, and identical fate with a DIFFERENT victim (e.g. rapid takeover) must NOT be deduplicated.
+    let down2 = fight::Down(tick = 101, event_ack = 0, verdicts = Array[fight::Verdict].with_cap(&mut allocator, 0), struck = Array[fight::Struck].from(&mut allocator, [blow_v0, blow_v1]))
+    let news2 = mut fighter.hear(&mut allocator, &down2, 16)
+    assert(news2.struck.len() == 1 and news2.struck[0].attacker == 4 and news2.struck[0].victim == 1 and news2.struck[0].land == 100 and news2.struck[0].fate == fight::Fate.Hit, "distinct victim on same attacker, land, and fate is delivered without false dedup")
+
+    // Retransmitting both deduplicates both; distinct land and distinct attacker still deliver.
+    let down3 = fight::Down(tick = 102, event_ack = 0, verdicts = Array[fight::Verdict].with_cap(&mut allocator, 0), struck = Array[fight::Struck].from(&mut allocator, [blow_v0, blow_v1, blow_t1, blow_a5]))
+    let news3 = mut fighter.hear(&mut allocator, &down3, 16)
+    assert(news3.struck.len() == 2, "distinct land and distinct attacker both deliver while prior two deduplicate")
+    assert(news3.struck[0].attacker == 4 and news3.struck[0].victim == 1 and news3.struck[0].land == 101, "distinct land preserved")
+    assert(news3.struck[1].attacker == 5 and news3.struck[1].victim == 1 and news3.struck[1].land == 101, "distinct attacker preserved")
+}
+
+// Invalid attacker/victim IDs are rejected before inserting into `fighter.heard`, so a flood of >= `HEARD_KEPT`
+// malformed `Struck` entries cannot evict valid deduplication history.
+#alloc fn test_hear_rejects_out_of_bounds_struck_before_evicting_dedup_history() {
+    let mut arena     = #alloc mem::Arena.create(16 * mem::MB)
+    let mut allocator = mut arena.allocator()
+    let battle = battle_content::Content.load(&mut allocator, "content/battle", "skills_takeover") orelse err {
+        panic("battle content load failed: ${err}")
+    }
+    let unit   = &battle.units[swordsman_index(&battle)]
+    let agents = 16
+    let mut fighter = Fighter.make(&mut allocator, &battle.melee, 0, unit, unit.weapons[0].cooldown_ticks, 16)
+
+    let legit   = fight::Struck(attacker = 4, victim = 0, land = 100, fate = fight::Fate.Hit)
+    let down_ok = fight::Down(tick = 100, event_ack = 0, verdicts = Array[fight::Verdict].with_cap(&mut allocator, 0), struck = Array[fight::Struck].from(&mut allocator, [legit]))
+    let first   = mut fighter.hear(&mut allocator, &down_ok, agents)
+    assert(first.struck.len() == 1 and fighter.heard.len() == 1, "legitimate Struck accepted and recorded")
+
+    let flood_count = HEARD_KEPT + 8
+    let mut bad = Array[fight::Struck].with_cap(&mut allocator, flood_count)
+    for idx in 0..flood_count {
+        let pick = idx % 4
+        let att  = if pick == 0 then -1 else if pick == 1 then agents + (idx / 4) else 4
+        let vic  = if pick == 2 then -1 else if pick == 3 then agents + (idx / 4) else 0
+        mut bad.push(&mut allocator, fight::Struck(attacker = att, victim = vic, land = 101 + idx, fate = fight::Fate.Hit))
+    }
+    let down_bad = fight::Down(tick = 200, event_ack = 0, verdicts = Array[fight::Verdict].with_cap(&mut allocator, 0), struck = bad)
+    let news_bad = mut fighter.hear(&mut allocator, &down_bad, agents)
+    assert(news_bad.struck.len() == 0, "all out-of-bounds Struck entries dropped")
+    assert(fighter.heard.len() == 1, "invalid Struck flood did not mutate fighter.heard")
+
+    // With `agents == 0`, even `(attacker = 0, victim = 0)` is out of bounds and must not mutate `fighter.heard`.
+    let zero_blow = fight::Struck(attacker = 0, victim = 0, land = 201, fate = fight::Fate.Hit)
+    let down_zero = fight::Down(tick = 201, event_ack = 0, verdicts = Array[fight::Verdict].with_cap(&mut allocator, 0), struck = Array[fight::Struck].from(&mut allocator, [zero_blow]))
+    let news_zero = mut fighter.hear(&mut allocator, &down_zero, 0)
+    assert(news_zero.struck.len() == 0 and fighter.heard.len() == 1, "agents == 0 rejects (0, 0) without mutating fighter.heard")
+
+    let retry = mut fighter.hear(&mut allocator, &down_ok, agents)
+    assert(retry.struck.len() == 0, "retransmitted legitimate Struck stays deduplicated after invalid flood")
+}
+
+// Reconciling an authoritative swap completion at host tick `T` must floor subsequent client event stamps at `T` so an
+// interpolated client whose view clock `seen` lags behind `T` still stamps post-swap Guard/Cock inputs at `>= host.swap_until`
+// and gets them accepted by `fight::Judge` (no client-side held guard desync).
+#alloc fn test_post_swap_completion_floors_lagging_client_stamps_for_host_acceptance() {
+    let mut arena     = #alloc mem::Arena.create(64 * mem::MB)
+    let mut allocator = mut arena.allocator()
+
+    let bow_fields = "\"slot\": \"ranged\", \"family\": \"bow\", \"missile\": \"arrow\", \"hands\": \"two\", \"mounted_allowed\": false, \"damage\": 20.0, \"muzzle_speed_mps\": 50.0, \"min_draw_s\": 0.2, \"draw_s\": 0.6, \"max_hold_s\": 2.0, \"min_reload_s\": 0.3, \"reload_s\": 0.7, \"draw_move_share\": 0.5, \"min_spread_deg\": 0.5, \"spread_deg\": 2.0, \"min_pitch_deg\": -30.0, \"max_pitch_deg\": 45.0, \"release_height_m\": 1.4, \"ammo_source\": \"quiver\""
+    let items_json = fmt(
+        &mut allocator,
+        "{ \"items\": [ { \"id\": \"arming_sword\", \"slot\": \"weapon\", \"wields\": \"sword\", \"damage\": 9.0, \"reach\": 1.4, \"cooldown\": 1.4 }, { \"id\": \"longbow\", ${bow_fields} }, { \"id\": \"arrow_quiver\", \"slot\": \"quiver\", \"missile\": \"arrow\", \"count\": 12 } ] }",
+    )
+    let kit_json   = "{ \"item\": \"longbow\" }, { \"item\": \"arming_sword\" }, { \"item\": \"arrow_quiver\" }"
+    let units_json = fmt(
+        &mut allocator,
+        "{ \"units\": [ { \"id\": \"swordsman\", \"drill\": \"brawl\", \"brain\": \"retainer_sword\", \"health\": 100.0, \"radius\": 0.4, \"max_speed\": 3.4, \"max_accel\": 15.0, \"sets\": [ { \"id\": \"a\", \"items\": [ ${kit_json} ] } ], \"captain\": [ ${kit_json} ], \"bearer\": [ { \"item\": \"arming_sword\" } ] } ] }",
+    )
+    let render_two = "{ \"turn_above_mps\": 0.3, \"units\": [ { \"unit\": \"swordsman\", \"standing\": [ { \"set\": \"a\", \"bodies\": [\"rabble_fork\", \"swordsman\"] } ], \"bearer\": \"standard_bearer\", \"avatar_bodies\": [\"rabble_fork\", \"swordsman_captain\"] } ] }"
+    let scen_json  = "{ \"seed\": 31, \"field\": { \"width\": 100.0, \"height\": 100.0 }, \"sides\": [ { \"id\": \"west\", \"groups\": [ { \"id\": \"w-1\", \"formation\": \"block\", \"unit\": \"swordsman\", \"count\": 2, \"x\": 40.0, \"y\": 50.0, \"heading\": 0.0 } ] }, { \"id\": \"east\", \"groups\": [ { \"id\": \"e-1\", \"formation\": \"block\", \"unit\": \"swordsman\", \"count\": 2, \"x\": 60.0, \"y\": 50.0, \"heading\": 180.0 } ] } ] }"
+    let dir        = battle_fixture::with_units_and_render(&mut allocator, "fighter-swap-floor", units_json, render_two)
+    os::write_file(path::join(&mut allocator, dir, "items.json"), items_json.as_bytes())         orelse panic("write items failed")
+    os::write_file(path::join(&mut allocator, dir, "scenarios/spar.json"), scen_json.as_bytes()) orelse panic("write scen failed")
+
+    let net    = fixture::shipped_net(&mut allocator)
+    let battle = battle_content::Content.load(&mut allocator, dir, "spar") orelse err {
+        panic("swap-floor battle refused: ${err}")
+    }
+    let faces = [0]
+
+    // Verify both completion paths: (a) client saw mid-swap `auth_swapping = true` then `false`,
+    // and (b) intermediate swapping snapshots were dropped so completion arrives directly via `swap_confirmed`.
+    for saw_mid_swap in [true, false] {
+        let mut w = world::World.spawn(&mut allocator, &battle)
+        let _ = world::add_player(&mut w, &mut allocator, 0)
+        set w.tick = 80
+        let mut judge = fight::Judge.make(&mut allocator, &w, &net, 1)
+        let cap_unit = &w.units[int(w.kind[0])]
+        let mut fighter = Fighter.make(&mut allocator, &w.melee, 0, cap_unit, cap_unit.weapons[0].reload_ticks, net.wire.position_steps_per_m, swap_ticks = w.tuning.swap_ticks)
+        mut fighter.anchor(80)
+
+        // Client initiates swap at lagging view tick 80, host receives it 4 ticks later at host tick 84 (`swap_until = 84 + swap_ticks`).
+        assert(mut fighter.swap(&mut allocator, &w.melee, cap_unit, 1, cap_unit.weapons[1].cooldown_ticks, 80.0), "client initiated swap to melee slot 1")
+        let swap_msg = fighter.told(&mut allocator, 80.0)
+        set w.tick   = 84
+        fight::hear(&mut judge, &mut w, 0, 0, &swap_msg)
+        let swap_done = 84 + w.tuning.swap_ticks
+        assert(w.active_slot[0] == 1 and int(w.swap_ticks[0]) == w.tuning.swap_ticks, "host accepted swap at tick 84")
+        let ack_down = fight::Down(tick = 84, event_ack = wire::low_u16(judge.taken(0)), verdicts = Array[fight::Verdict].with_cap(&mut allocator, 0), struck = Array[fight::Struck].with_cap(&mut allocator, 0))
+        let _ = mut fighter.hear(&mut allocator, &ack_down, w.count)
+
+        if saw_mid_swap {
+            let _ = mut fighter.reconcile_slot(&mut allocator, &w.melee, cap_unit, 1, auth_swapping = true, tick = 85, cooldown_ticks = cap_unit.weapons[1].cooldown_ticks)
+            assert(fighter.swapping(f64(swap_done - 4)), "client locked out while host reports auth_swapping")
+        }
+
+        // Advance host until swap completes at `swap_done`.
+        while w.tick < swap_done {
+            sim::relieve(&mut w)
+            sim::march(&mut w)
+            sim::build_grid(&mut w)
+            sim::steer(&mut w, 0, w.count)
+            sim::resolve(&mut w)
+            mut judge.judge(&mut w, none, faces.slice(0, 1))
+        }
+        assert(w.tick == swap_done and w.swap_ticks[0] == 0, "host completed swap at tick ${swap_done}")
+
+        // Before the completion snapshot arrives, even once the local predicted timer (`80 + swap_ticks`) has elapsed,
+        // holding Guard or drawing a blow MUST stay locked out so no premature event is sent or recorded as held.
+        let pre_confirm_seen = f64(80 + w.tuning.swap_ticks)
+        assert(pre_confirm_seen < f64(swap_done), "local predicted timer elapses before host swap_done")
+        assert(fighter.swapping(pre_confirm_seen) and fighter.swapping(pre_confirm_seen + 1.0), "lockout persists past local predicted timer while swap confirmation is outstanding (saw_mid_swap=${saw_mid_swap})")
+        mut fighter.hold(&mut allocator, 0, pre_confirm_seen)
+        assert(fighter.guard == -1 and not fighter.owes(), "pre-confirmation Guard stayed locked out without recording held guard or emitting premature event (saw_mid_swap=${saw_mid_swap})")
+        assert(not mut fighter.draw(&mut allocator, 0, pre_confirm_seen), "pre-confirmation Draw stayed locked out (saw_mid_swap=${saw_mid_swap})")
+
+        // Completion snapshot arrives at `swap_done` while client's interpolated view clock still lags 4 ticks behind.
+        let lagging_seen = f64(swap_done - 4)
+        let _ = mut fighter.reconcile_slot(&mut allocator, &w.melee, cap_unit, 1, auth_swapping = false, tick = swap_done, cooldown_ticks = cap_unit.weapons[1].cooldown_ticks)
+        assert(not fighter.swapping(lagging_seen), "swap lockout cleared at authoritative completion")
+
+        // Repeated held Guard input at lagging `seen = swap_done - 4` now succeeds, stamps at `swap_done`, and is
+        // ACCEPTED by host `fight::Judge` so client and host agree on `guard == 0`.
+        mut fighter.hold(&mut allocator, 0, lagging_seen)
+        assert(fighter.guard == 0, "client raised guard locally once swap confirmed")
+        let guard_msg = fighter.told(&mut allocator, lagging_seen)
+        assert(guard_msg.events.len() == 1 and guard_msg.events[0].stamp == swap_done, "post-swap Guard stamped at authoritative floor ${swap_done} (saw_mid_swap=${saw_mid_swap})")
+        fight::hear(&mut judge, &mut w, 0, 0, &guard_msg)
+        assert(w.guard[0] == 0, "host accepted post-swap Guard raised under lagging view clock (saw_mid_swap=${saw_mid_swap})")
+        let ack_g = fight::Down(tick = swap_done, event_ack = wire::low_u16(judge.taken(0)), verdicts = Array[fight::Verdict].with_cap(&mut allocator, 0), struck = Array[fight::Struck].with_cap(&mut allocator, 0))
+        let _ = mut fighter.hear(&mut allocator, &ack_g, w.count)
+
+        // Lowering guard then drawing a blow while view clock still lags must also be ACCEPTED by host `fight::Judge`.
+        mut fighter.hold(&mut allocator, -1, lagging_seen + 0.2)
+        assert(mut fighter.draw(&mut allocator, 0, lagging_seen + 0.4), "client drew blow after lowering guard under lagging view clock")
+        let draw_msg = fighter.told(&mut allocator, lagging_seen + 0.4)
+        assert(draw_msg.events.len() == 2 and draw_msg.events[1].stamp == swap_done, "post-swap Cock stamped at authoritative floor ${swap_done}")
+        fight::hear(&mut judge, &mut w, 0, 0, &draw_msg)
+        assert(w.guard[0] == -1 and w.cocked[0] > 0 and judge.press(0) == swap_done, "host accepted post-swap Cock under lagging view clock (saw_mid_swap=${saw_mid_swap})")
+    }
+
+    battle_fixture::remove(&mut allocator, dir)
+}

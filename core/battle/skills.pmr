@@ -1,0 +1,422 @@
+// Actor skills and weapon-family proficiency (Model C, D-NI7THLLXTDZ7TRCR, D-UDVIVHE7ZSLQRODQ):
+//
+//     applied_skill = broad_skill * proficiency_factor
+//
+// The proficiency factor is applied once to the person's skill contribution, never to equipment base values or troop
+// tier. 100 is a soft cap: broad and applied scores may exceed 100 without clamping, with diminishing cadence gain
+// bounded by the weapon's wind-up/release floor. Person skill sheets are keyed by stable `person.id`, never by seat,
+// battle index, or troop kind; `Assignment` mirrors `soldier-record`'s `Muster` boundary (`group` + `member` ->
+// unique `person`) so persistent identity can plug in without changing combat mechanics.
+import "./melee"
+import "../content/digest"
+import "../content/reader"
+
+pub let DOCUMENT = "skills"
+let FIXTURES     = "skill_fixtures"
+
+let SKILLS_MOST        = 64
+let PROFICIENCIES_MOST = 64
+let RANKS_MOST         = 16
+let WEAPONS_MOST       = 64
+let PEOPLE_MOST        = 100000
+
+// A proficiency rank and its proportional Model C application factor.
+pub struct Rank {
+    pub id:     Str,
+    pub factor: f32,
+}
+
+// Which broad skill and weapon-family proficiency govern one melee weapon (indexed by `melee.weapons`).
+pub struct WeaponMapping {
+    pub skill:       int,
+    pub proficiency: int,
+}
+
+// Content-driven attack-cadence effect curve mapping Model C applied skill to a cooldown multiplier.
+// At `applied == neutral_applied`, the multiplier is exact 1.0 (preserving existing combat bit-for-bit).
+// Below `neutral_applied`, the multiplier interpolates linearly up to `slow_at_zero` at `applied == 0.0`.
+// Above `neutral_applied`, hyperbolic diminishing returns approach `min_multiplier` without clamping at 100.
+pub struct CadenceRule {
+    pub neutral_applied:         f32,
+    pub slow_at_zero:            f32,
+    pub min_multiplier:          f32,
+    pub half_gain_above_neutral: f32,
+}
+
+// Validated battle skill rules loaded from `skills.json`.
+pub struct Rules {
+    pub skills:        Array[Str],
+    pub proficiencies: Array[Str],
+    pub ranks:         Array[Rank],
+    pub default_rank:  int,
+    pub weapons:       Array[WeaponMapping],   // indexed 1:1 with `melee.weapons`
+    pub cadence:       CadenceRule,
+}
+
+// Authored skill state for one named person, keyed by stable external `id` (equal potential: no innate modifiers).
+pub struct Person {
+    pub id:               Str,
+    pub broad:            Array[f32],   // indexed by `Rules.skills`; >= 0.0, unclamped above 100
+    pub proficiency_rank: Array[int],   // indexed by `Rules.proficiencies`; index into `Rules.ranks`
+}
+
+// One battle-slot assignment binding a spawned group member to a unique person in `Fixture.people`.
+pub struct Assignment {
+    pub group:  int,   // index into `Scenario.groups`
+    pub member: int,   // 0..group.count - 1
+    pub person: int,   // index into `Fixture.people`
+}
+
+// Optional isolated fixed-person fixture attached to a scenario (`name == ""` when unused).
+pub struct Fixture {
+    pub name:        Str,
+    pub people:      Array[Person],
+    pub assignments: Array[Assignment],
+}
+
+// Full breakdown of how one fighter's active weapon cadence resolved, for developer readout and tests.
+pub struct Resolved {
+    pub assigned:       bool,
+    pub person_id:      Str,
+    pub weapon_id:      Str,
+    pub skill_id:       Str,
+    pub broad:          f32,
+    pub proficiency_id: Str,
+    pub rank_id:        Str,
+    pub factor:         f32,
+    pub applied:        f32,
+    pub multiplier:     f32,
+    pub base_ticks:     int,
+    pub cooldown_ticks: int,
+}
+
+// An empty fixture for scenarios that leave every fighter neutral.
+pub fn Fixture.empty(allocator: *mut mem::Allocator) -> Fixture {
+    return Fixture(
+        name        = "",
+        people      = Array[Person].with_cap(mut allocator, 0),
+        assignments = Array[Assignment].with_cap(mut allocator, 0),
+    )
+}
+
+// Loads `skills.json` from `dir`, adds it to `hashed`, and validates every weapon mapping against `melee`.
+pub fn Rules.load(allocator: *mut mem::Allocator, dir: Str, melee_rules: *melee::Rules, hashed: *mut digest::Digest) -> Rules | reader::ReadError {
+    let mut root = reader::Reader.load_hashed(mut allocator, dir, DOCUMENT, mut hashed) orelse return
+    return Rules.read(mut allocator, &mut root, melee_rules) orelse return
+}
+
+// Parses `skills.json` directly from JSON text for unit tests.
+pub fn Rules.parse(allocator: *mut mem::Allocator, text: Str, melee_rules: *melee::Rules) -> Rules | reader::LoadError {
+    let mut root = reader::Reader.open(mut allocator, DOCUMENT, text) orelse return
+    return Rules.read(mut allocator, &mut root, melee_rules)          orelse return
+}
+
+fn Rules.read(allocator: *mut mem::Allocator, root: *mut reader::Reader, melee_rules: *melee::Rules) -> Rules | reader::Invalid {
+    let skill_ids = {
+        let mut records = mut root.records(mut allocator, "skills", 1, SKILLS_MOST) orelse return
+        let mut out     = Array[Str].with_cap(mut allocator, records.len())
+        for mut record in &mut records {
+            let id = mut record.text("id") orelse return
+            if id.len() == 0 {
+                return record.breaks("id", "be non-empty")
+            }
+            if out.contains(id) {
+                return record.breaks("id", "be unique")
+            }
+            record.finish() orelse return
+            mut out.push(mut allocator, id)
+        }
+        out
+    }
+
+    let prof_ids = {
+        let mut records = mut root.records(mut allocator, "proficiencies", 1, PROFICIENCIES_MOST) orelse return
+        let mut out     = Array[Str].with_cap(mut allocator, records.len())
+        for mut record in &mut records {
+            let id = mut record.text("id") orelse return
+            if id.len() == 0 {
+                return record.breaks("id", "be non-empty")
+            }
+            if out.contains(id) {
+                return record.breaks("id", "be unique")
+            }
+            record.finish() orelse return
+            mut out.push(mut allocator, id)
+        }
+        out
+    }
+
+    let ranks = {
+        let mut records = mut root.records(mut allocator, "ranks", 1, RANKS_MOST) orelse return
+        let mut out     = Array[Rank].with_cap(mut allocator, records.len())
+        for mut record in &mut records {
+            let id = mut record.text("id") orelse return
+            if id.len() == 0 {
+                return record.breaks("id", "be non-empty")
+            }
+            if out.contains_where({ known => known.id == id }) {
+                return record.breaks("id", "be unique")
+            }
+            let factor = mut record.float("factor", 0.05, 2.0) orelse return
+            record.finish() orelse return
+            mut out.push(mut allocator, Rank(id = id, factor = factor))
+        }
+        out
+    }
+
+    let default_rank_id = mut root.text("default_rank") orelse return
+    let default_rank    = ranks.index_of_where({ rank => rank.id == default_rank_id }) orelse {
+        return root.breaks("default_rank", "name a rank of ranks")
+    }
+
+    let weapons = {
+        let weapon_count = melee_rules.weapons.len()
+        let mut built  = Array[WeaponMapping].with_len(mut allocator, weapon_count)
+        let mut mapped = Array[bool].with_len(mut allocator, weapon_count)
+        let mut w_recs = mut root.records(mut allocator, "weapons", 1, WEAPONS_MOST) orelse return
+        for mut record in &mut w_recs {
+            let weapon_id = mut record.text("weapon") orelse return
+            let weapon    = melee_rules.weapons.index_of_where({ item => item.id == weapon_id }) orelse {
+                return record.breaks("weapon", "name a weapon of melee.json")
+            }
+            if mapped[weapon] {
+                return record.breaks("weapon", "not map the same weapon twice")
+            }
+            let skill_id = mut record.text("skill") orelse return
+            let skill    = skill_ids.index_of(skill_id) orelse {
+                return record.breaks("skill", "name a skill of skills")
+            }
+            let prof_id = mut record.text("proficiency") orelse return
+            let prof    = prof_ids.index_of(prof_id) orelse {
+                return record.breaks("proficiency", "name a proficiency of proficiencies")
+            }
+            record.finish() orelse return
+            set mapped[weapon] = true
+            set built[weapon]  = WeaponMapping(skill = skill, proficiency = prof)
+        }
+        for index, was_mapped in mapped {
+            if not was_mapped {
+                return root.breaks("weapons", fmt(mut allocator, "map every weapon of melee.json (missing ${melee_rules.weapons[index].id})"))
+            }
+        }
+        built
+    }
+
+    let mut cadence_sec = mut root.section(mut allocator, "cadence")                     orelse return
+    let neutral_applied = mut cadence_sec.float("neutral_applied", 1.0, 1000.0)          orelse return
+    let slow_at_zero    = mut cadence_sec.float("slow_at_zero", 1.0, 5.0)                orelse return
+    let min_multiplier  = mut cadence_sec.float("min_multiplier", 0.1, 1.0)              orelse return
+    let half_gain       = mut cadence_sec.float("half_gain_above_neutral", 1.0, 10000.0) orelse return
+    cadence_sec.finish()                                                                 orelse return
+    root.finish()                                                                        orelse return
+
+    return Rules(
+        skills        = skill_ids,
+        proficiencies = prof_ids,
+        ranks         = ranks,
+        default_rank  = default_rank,
+        weapons       = weapons,
+        cadence       = CadenceRule(
+            neutral_applied         = neutral_applied,
+            slow_at_zero            = slow_at_zero,
+            min_multiplier          = min_multiplier,
+            half_gain_above_neutral = half_gain,
+        ),
+    )
+}
+
+// Loads a fixed-person skill fixture from `dir/skill_fixtures/<name>.json`, adding it to `hashed`.
+pub fn load_people(allocator: *mut mem::Allocator, dir: Str, name: Str, rules: *Rules, hashed: *mut digest::Digest) -> Array[Person] | reader::ReadError {
+    let mut root = reader::Reader.load_hashed(mut allocator, dir, fmt(mut allocator, "${FIXTURES}/${name}"), mut hashed) orelse return
+    return read_people(mut allocator, &mut root, rules) orelse return
+}
+
+// Parses a fixed-person skill fixture directly from JSON text for unit tests.
+pub fn parse_people(allocator: *mut mem::Allocator, text: Str, rules: *Rules) -> Array[Person] | reader::LoadError {
+    let mut root = reader::Reader.open(mut allocator, FIXTURES, text) orelse return
+    return read_people(mut allocator, &mut root, rules)               orelse return
+}
+
+// Validates that a fixture name is a single safe document name with no path traversal.
+pub fn valid_fixture_name(name: Str) -> bool {
+    if name.len() == 0 {
+        return false
+    }
+    if name.contains("/") or name.contains("\\") or name.contains("..") or name.contains(" ") or name.contains("\t") {
+        return false
+    }
+    return true
+}
+
+fn read_people(allocator: *mut mem::Allocator, root: *mut reader::Reader, rules: *Rules) -> Array[Person] | reader::Invalid {
+    let mut records = mut root.records(mut allocator, "people", 1, PEOPLE_MOST) orelse return
+    let mut out     = Array[Person].with_cap(mut allocator, records.len())
+    for mut record in &mut records {
+        let id = mut record.text("id") orelse return
+        if id.len() == 0 {
+            return record.breaks("id", "be non-empty")
+        }
+        if out.contains_where({ known => known.id == id }) {
+            return record.breaks("id", "be unique")
+        }
+        let broad = {
+            let mut scores     = Array[f32].with_len(mut allocator, rules.skills.len())
+            let mut seen_skill = Array[bool].with_len(mut allocator, rules.skills.len())
+            let mut skill_recs = mut record.records(mut allocator, "skills", 0, SKILLS_MOST) orelse return
+            for mut entry in &mut skill_recs {
+                let skill_id = mut entry.text("skill") orelse return
+                let skill    = rules.skills.index_of(skill_id) orelse {
+                    return entry.breaks("skill", "name a skill of skills.json")
+                }
+                if seen_skill[skill] {
+                    return entry.breaks("skill", "not repeat the same skill on one person")
+                }
+                let score = mut entry.float("score", 0.0, 1000.0) orelse return
+                entry.finish() orelse return
+                set seen_skill[skill] = true
+                set scores[skill]     = score
+            }
+            scores
+        }
+
+        let prof_rank = {
+            let mut ranks = Array[int].with_len(mut allocator, rules.proficiencies.len())
+            for mut slot in &mut ranks {
+                set *slot = rules.default_rank
+            }
+            let mut seen_prof = Array[bool].with_len(mut allocator, rules.proficiencies.len())
+            let mut prof_recs = mut record.records(mut allocator, "proficiencies", 0, PROFICIENCIES_MOST) orelse return
+            for mut entry in &mut prof_recs {
+                let prof_id = mut entry.text("proficiency") orelse return
+                let prof    = rules.proficiencies.index_of(prof_id) orelse {
+                    return entry.breaks("proficiency", "name a proficiency of skills.json")
+                }
+                if seen_prof[prof] {
+                    return entry.breaks("proficiency", "not repeat the same proficiency on one person")
+                }
+                let rank_id = mut entry.text("rank") orelse return
+                let rank    = rules.ranks.index_of_where({ item => item.id == rank_id }) orelse {
+                    return entry.breaks("rank", "name a rank of skills.json")
+                }
+                entry.finish() orelse return
+                set seen_prof[prof] = true
+                set ranks[prof]     = rank
+            }
+            ranks
+        }
+        record.finish() orelse return
+        mut out.push(mut allocator, Person(id = id, broad = broad, proficiency_rank = prof_rank))
+    }
+    root.finish() orelse return
+    return out
+}
+
+// Model C proportional skill application: applies proficiency factor once to the broad skill score, unclamped at 100.
+pub fn applied_skill(broad: f32, factor: f32) -> f32 {
+    return max(broad, 0.0) * factor
+}
+
+// Maps Model C `applied` skill to a cooldown multiplier under `rule`.
+// Exact 1.0 at `neutral_applied`; strictly decreasing for all `applied >= 0`, with no clamp at 100.
+pub fn cadence_multiplier(rule: *CadenceRule, applied: f32) -> f32 {
+    let clamped = max(applied, 0.0)
+    if clamped == rule.neutral_applied {
+        return 1.0
+    }
+    if clamped < rule.neutral_applied {
+        let deficit = (rule.neutral_applied - clamped) / rule.neutral_applied
+        return 1.0 + ((rule.slow_at_zero - 1.0) * deficit)
+    }
+    let excess = clamped - rule.neutral_applied
+    let gain   = excess / (excess + rule.half_gain_above_neutral)
+    return 1.0 - ((1.0 - rule.min_multiplier) * gain)
+}
+
+// Computes effective attack cooldown ticks from weapon base ticks and Model C applied skill, enforcing the
+// wind-up/release floor so no actor can strike again before an active blow lands.
+pub fn effective_cooldown_ticks(base_ticks: int, wind_up_ticks: int, release_ticks: int, applied: f32, rule: *CadenceRule) -> int {
+    let floor_ticks = max(max(wind_up_ticks, release_ticks), 1)
+    if applied == rule.neutral_applied {
+        return max(base_ticks, floor_ticks)
+    }
+    let mult   = cadence_multiplier(rule, applied)
+    let scaled = int(round(f32(base_ticks) * mult))
+    return max(scaled, floor_ticks)
+}
+
+// Resolves full Model C skill and cadence details for `person` (`none` for unassigned neutral) wielding `weapon`.
+pub fn resolve(rules: *Rules, melee_rules: *melee::Rules, person: ?*Person, weapon: int, base_ticks: int) -> Resolved {
+    let mapping   = rules.weapons[weapon]
+    let weapon_id = melee_rules.weapons[weapon].id
+    let skill_id  = rules.skills[mapping.skill]
+    let prof_id   = rules.proficiencies[mapping.proficiency]
+    if let who = person {
+        let broad      = who.broad[mapping.skill]
+        let rank       = rules.ranks[who.proficiency_rank[mapping.proficiency]]
+        let applied    = applied_skill(broad, rank.factor)
+        let multiplier = cadence_multiplier(&rules.cadence, applied)
+        let cooldown   = effective_cooldown_ticks(base_ticks, melee_rules.wind_up_ticks, melee_rules.release_ticks, applied, &rules.cadence)
+        return Resolved(
+            assigned       = true,
+            person_id      = who.id,
+            weapon_id      = weapon_id,
+            skill_id       = skill_id,
+            broad          = broad,
+            proficiency_id = prof_id,
+            rank_id        = rank.id,
+            factor         = rank.factor,
+            applied        = applied,
+            multiplier     = multiplier,
+            base_ticks     = base_ticks,
+            cooldown_ticks = cooldown,
+        )
+    }
+    return Resolved(
+        assigned       = false,
+        person_id      = "",
+        weapon_id      = weapon_id,
+        skill_id       = skill_id,
+        broad          = rules.cadence.neutral_applied,
+        proficiency_id = prof_id,
+        rank_id        = "neutral",
+        factor         = 1.0,
+        applied        = rules.cadence.neutral_applied,
+        multiplier     = 1.0,
+        base_ticks     = base_ticks,
+        cooldown_ticks = base_ticks,
+    )
+}
+
+// Fast cooldown resolution shared by World, host judge, and predicting client.
+// When `person_index < 0` (neutral/unassigned), returns `base_ticks` directly with zero floating-point work.
+pub fn resolve_cooldown(rules: *Rules, melee_rules: *melee::Rules, people: []Person, person_index: int, weapon: int, base_ticks: int) -> int {
+    if person_index < 0 {
+        return base_ticks
+    }
+    let person  = &people[person_index]
+    let mapping = rules.weapons[weapon]
+    let broad   = person.broad[mapping.skill]
+    let factor  = rules.ranks[person.proficiency_rank[mapping.proficiency]].factor
+    let applied = applied_skill(broad, factor)
+    return effective_cooldown_ticks(base_ticks, melee_rules.wind_up_ticks, melee_rules.release_ticks, applied, &rules.cadence)
+}
+
+// Builds the per-agent `person_index` map (`-1` for neutral/unassigned) matching `World.spawn` and `Roster.of`
+// contiguous group ordering. Shared identically by World and client prediction.
+pub fn agent_person_map(allocator: *mut mem::Allocator, group_counts: []int, fixture: *Fixture) -> Array[i32] {
+    let mut firsts = Array[int].with_cap(mut allocator, group_counts.len())
+    let mut total  = 0
+    for count in group_counts {
+        mut firsts.push(mut allocator, total)
+        set total += count
+    }
+    let mut out = Array[i32].with_len(mut allocator, total)
+    for idx in 0..total {
+        set out[idx] = i32(-1)
+    }
+    for assign in fixture.assignments {
+        let agent      = firsts[assign.group] + assign.member
+        set out[agent] = i32(assign.person)
+    }
+    return out
+}

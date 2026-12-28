@@ -14,6 +14,25 @@ pub let PLAN_TICK_CEILING = 100000000
 // Maximum soft pivot counter value accepted in saves.
 pub let MAX_PIVOTS_CEILING = 100
 
+// Domain separators for pure integer SplitMix64 tick-0 opening variety draws.
+let OPENING_PLAN_DOMAIN: u64 = 0x504c414e5f4f504e
+let OPENING_WING_DOMAIN: u64 = 0x57494e475f4f504e
+
+// Pure integer SplitMix64 mixer matching `core/battle/melee.pmr` (zero floating-point hash rounding).
+fn mix64(seed: u64) -> u64 {
+    let mut mixed = wrapping_add(seed, 0x9e3779b97f4a7c15)
+    set mixed = wrapping_mul(mixed ^ (mixed >> 30), 0xbf58476d1ce4e5b9)
+    set mixed = wrapping_mul(mixed ^ (mixed >> 27), 0x94d049bb133111eb)
+    return mixed ^ (mixed >> 31)
+}
+
+// Deterministic symmetric wing draw (`Left` or `Right`) used strictly at tick-0 opening when `opening_variety_margin > 0`
+// and both wings are geometrically symmetric (`preferred_wing == 0` or `preferred_main_wing == 0`).
+pub fn WingMode.draw_symmetric_wing(scenario_seed: u64, side_idx: int) -> WingMode {
+    let drawn = mix64(scenario_seed ^ OPENING_WING_DOMAIN ^ wrapping_mul(u64(side_idx) + 1, 0x9e3779b97f4a7c15))
+    return if (drawn & 1) == 0 then WingMode.Left else WingMode.Right
+}
+
 // Monotonic operational battle phase for one AI side.
 pub enum BattlePhase { Opening, Clash, Release }
 
@@ -21,7 +40,7 @@ pub enum BattlePhase { Opening, Clash, Release }
 pub enum WingMode { None, Left, Right, Both }
 
 // Persisted operational assignment for one formation (distinct from immutable `Capability` and active `Task`).
-pub enum Assignment { None, FrontLine, FlankWing, Reserve }
+pub enum Assignment { None, FrontLine, FlankWing, Reserve, RefusedWing }
 
 // Whether `wing` (`-1` left, `+1` right) is authorized by `wing_mode`.
 pub fn wing_mode_allows(wing_mode: WingMode, wing: int) -> bool {
@@ -48,6 +67,9 @@ pub struct SidePlan {
     pub pivots:            int,
     pub review_pending:    bool,
     pub last_env_feasible: bool,
+    pub focus_form:        int,   // retained central spearhead formation index for CenterBreakthrough, or -1
+    pub echelon_form:      int,   // single persisted primary second-echelon reserve for CenterBreakthrough, or -1
+    pub breach_ticks:      int,   // remaining breakthrough exploitation window ticks after center weakening/breach
 }
 
 pub fn SidePlan.inactive() -> SidePlan {
@@ -61,6 +83,9 @@ pub fn SidePlan.inactive() -> SidePlan {
         pivots            = 0,
         review_pending    = false,
         last_env_feasible = false,
+        focus_form        = -1,
+        echelon_form      = -1,
+        breach_ticks      = 0,
     )
 }
 
@@ -74,7 +99,10 @@ pub fn is_canonical_inactive(side_plan: *SidePlan) -> bool {
         (side_plan.phase_age_ticks == 0) and
         (side_plan.pivots == 0) and
         (not side_plan.review_pending) and
-        (not side_plan.last_env_feasible)
+        (not side_plan.last_env_feasible) and
+        (side_plan.focus_form == -1) and
+        (side_plan.echelon_form == -1) and
+        (side_plan.breach_ticks == 0)
 }
 
 // Whether an army-level plan review is due on this tactical decision tick for `side_plan`.
@@ -85,14 +113,28 @@ pub fn review_due(side_plan: *SidePlan, persona: *content::AiPersona, decide_tic
     return (tick % max(persona.review_ticks, 1)) < max(decide_ticks, 1)
 }
 
-// Evaluated feasibility, deterministic scores, and viable wing mode across the 3 `PlanKind` families.
+// Evaluated feasibility, deterministic scores, and viable wing modes across all 5 `PlanKind` families.
 pub struct PlanScores {
-    pub feasible: [3]bool,
-    pub score:    [3]f32,
-    pub wing:     WingMode,
+    pub feasible:     [#enum_count(content::PlanKind)]bool,
+    pub score:        [#enum_count(content::PlanKind)]f32,
+    pub wing:         WingMode,
+    pub refused_wing: WingMode,
 }
 
-// Evaluates plan feasibility and deterministic scores for one side from content weights, persona bias, and assessment.
+// Whether an already-active `CenterBreakthrough` plan still satisfies continuation feasibility (H7):
+// requires at least 1 commandable front line AND (a ready reserve, OR a live commandable `echelon_form`,
+// OR an open breach window with any commandable reserve).
+pub fn breakthrough_can_continue(side_plan: *SidePlan, assess: *ai_assess::SideAssessment) -> bool {
+    if assess.commandable_front_lines < 1 {
+        return false
+    }
+    if (assess.commandable_ready_reserves >= 1) or assess.echelon_live_commandable {
+        return true
+    }
+    return (side_plan.breach_ticks > 0) and (assess.commandable_any_reserves >= 1)
+}
+
+// Evaluates plan entry feasibility and deterministic scores for one side across all 5 operational families.
 pub fn PlanScores.evaluate(ai_config: *content::AiConfig, persona: *content::AiPersona, assess: *ai_assess::SideAssessment) -> PlanScores {
     let envelop_spec = &ai_config.plans[int(content::PlanKind.Envelopment)]
     let wing         = if not envelop_spec.flank_enable {
@@ -138,14 +180,41 @@ pub fn PlanScores.evaluate(ai_config: *content::AiConfig, persona: *content::AiP
         low_mob +
         persona.bias_direct_assault
 
+    // RefusedFlank: feasible when >= 2 live AI-commandable non-reserve Line formations exist; single-corridor
+    // advantage is already reflected once inside `assess.wing_asymmetry` (never double-counted).
+    let refused_feasible = assess.commandable_front_lines >= 2
+    let refused_wing     = if not refused_feasible {
+        WingMode.None
+    } else if assess.preferred_main_wing > 0 {
+        WingMode.Right
+    } else {
+        WingMode.Left
+    }
+    let mild_deficit  = clamp(1.0 - assess.strength_ratio, 0.0, weights.refused_deficit_cap)
+    let refused_score = assess.wing_asymmetry * weights.wing_asymmetry_weight +
+        mild_deficit * weights.outnumbered_refused_weight +
+        persona.bias_refused_flank
+
+    // CenterBreakthrough: entry requires >= 1 commandable front line AND >= 1 ready reserve (continuation may
+    // override feasibility via `breakthrough_can_continue` inside `update_side_plan`).
+    let bt_feasible  = (assess.commandable_front_lines >= 1) and (assess.commandable_ready_reserves >= 1)
+    let center_bonus = clamp(assess.center_power_ratio - 1.0, 0.0, weights.center_power_bonus_cap)
+    let narrow_bt    = if wing == WingMode.None then weights.narrow_field_breakthrough else 0.0
+    let bt_score     = assess.friendly_shock_share * weights.center_shock_weight +
+        center_bonus * weights.center_power_weight +
+        narrow_bt +
+        weights.echelon_reserve_bonus +
+        persona.bias_center_breakthrough
+
     return PlanScores(
-        feasible = [wing != WingMode.None, true, true],
-        score    = [env_score, def_score, ass_score],
-        wing     = wing,
+        feasible     = [wing != WingMode.None, true, true, refused_feasible, bt_feasible],
+        score        = [env_score, def_score, ass_score, refused_score, bt_score],
+        wing         = wing,
+        refused_wing = refused_wing,
     )
 }
 
-// Deterministic argmax across feasible plans with fixed `PlanKind` tie-break order (`Envelopment`, `DefensiveCounter`, `DirectAssault`).
+// Deterministic argmax across feasible plans with fixed `PlanKind` tie-break order.
 pub fn best_feasible_plan(scores: *PlanScores) -> content::PlanKind {
     let mut best_slot       = int(content::PlanKind.DefensiveCounter)
     let mut best_score: f32 = -1.0e9
@@ -161,6 +230,100 @@ pub fn best_feasible_plan(scores: *PlanScores) -> content::PlanKind {
         }
     }
     return content::PlanKind(best_slot)
+}
+
+// Selects an opening plan deterministically, optionally drawing uniformly across feasible near-ties within
+// `persona.opening_variety_margin` using pure integer SplitMix64 mixing on `(scenario_seed, side_idx)`.
+// Fixed-policy personas (`not adaptive`) and `opening_variety_margin <= 0.0` bypass drawing completely (M4).
+pub fn choose_opening_plan(scores: *PlanScores, persona: *content::AiPersona, scenario_seed: u64, side_idx: int) -> content::PlanKind {
+    let best_plan = best_feasible_plan(scores)
+    if (not persona.adaptive) or (persona.opening_variety_margin <= 0.0) {
+        return best_plan
+    }
+    let cutoff = scores.score[int(best_plan)] - persona.opening_variety_margin
+    let mut cands: [#enum_count(content::PlanKind)]int = [0, 0, 0, 0, 0]
+    let mut cand_count = 0
+    for slot in 0..#enum_count(content::PlanKind) {
+        if scores.feasible[slot] and (scores.score[slot] >= cutoff) {
+            set cands[cand_count] = slot
+            set cand_count += 1
+        }
+    }
+    if cand_count <= 1 {
+        return best_plan
+    }
+    let drawn = mix64(scenario_seed ^ OPENING_PLAN_DOMAIN ^ wrapping_mul(u64(side_idx) + 1, 0x9e3779b97f4a7c15))
+    return content::PlanKind(cands[int(drawn % u64(cand_count))])
+}
+
+// Resolves `WingMode` for `target_plan`, applying `RefusedFlank` review flip hysteresis, symmetric tick-0 wing draws,
+// and preservation of previously selected symmetric wings across subsequent reviews.
+fn resolve_plan_wing(
+    target_plan:          content::PlanKind,
+    was_active:           bool,
+    old_plan:             content::PlanKind,
+    old_wing:             WingMode,
+    scores:               *PlanScores,
+    assess:               *ai_assess::SideAssessment,
+    weights:              *content::AiAssessment,
+    opening_draw_allowed: bool,
+    scenario_seed:        u64,
+    side_idx:             int,
+) -> WingMode {
+    return if target_plan as content::PlanKind.{
+        Envelopment => {
+            if (scores.wing == WingMode.Both) or (scores.wing == WingMode.None) {
+                scores.wing
+            } else if assess.feasible_left and assess.feasible_right and (assess.preferred_wing == 0) {
+                if was_active and (old_plan == content::PlanKind.Envelopment) and ((old_wing == WingMode.Left) or (old_wing == WingMode.Right)) {
+                    old_wing
+                } else if opening_draw_allowed {
+                    WingMode.draw_symmetric_wing(scenario_seed, side_idx)
+                } else {
+                    scores.wing
+                }
+            } else {
+                scores.wing
+            }
+        }
+        RefusedFlank => {
+            if was_active and (old_plan == content::PlanKind.RefusedFlank) and ((old_wing == WingMode.Left) or (old_wing == WingMode.Right)) {
+                let cur_sign: f32 = if old_wing == WingMode.Right then 1.0 else -1.0
+                let opp_adv       = -cur_sign * assess.wing_advantage
+                if (opp_adv > 0.0) and (opp_adv >= weights.refused_wing_flip_margin) {
+                    if old_wing == WingMode.Right then WingMode.Left else WingMode.Right
+                } else {
+                    old_wing
+                }
+            } else if assess.preferred_main_wing > 0 {
+                WingMode.Right
+            } else if assess.preferred_main_wing < 0 {
+                WingMode.Left
+            } else if opening_draw_allowed {
+                WingMode.draw_symmetric_wing(scenario_seed, side_idx)
+            } else {
+                WingMode.Left
+            }
+        }
+        DefensiveCounter, DirectAssault, CenterBreakthrough => WingMode.None
+    }
+}
+
+// Synchronizes `CenterBreakthrough` persisted fields (`focus_form`, `echelon_form`, `breach_ticks`) after a review.
+fn sync_breakthrough_fields(side_plan: *mut SidePlan, was_active: bool, old_plan: content::PlanKind, assess: *ai_assess::SideAssessment) {
+    if side_plan.plan != content::PlanKind.CenterBreakthrough {
+        set side_plan.focus_form   = -1
+        set side_plan.echelon_form = -1
+        set side_plan.breach_ticks = 0
+        return
+    }
+    if (not was_active) or (old_plan != content::PlanKind.CenterBreakthrough) {
+        set side_plan.focus_form   = assess.best_spearhead
+        set side_plan.echelon_form = -1
+        set side_plan.breach_ticks = 0
+    } else if side_plan.focus_form < 0 {
+        set side_plan.focus_form = assess.best_spearhead
+    }
 }
 
 // Summary returned by `update_side_plan` telling the executor whether an army review ran or changed the operational plan.
@@ -227,6 +390,9 @@ pub fn project_envelopment_plan(
         pivots            = cur.pivots,
         review_pending    = false,
         last_env_feasible = true,
+        focus_form        = -1,
+        echelon_form      = -1,
+        breach_ticks      = 0,
     )
 }
 
@@ -245,6 +411,8 @@ pub fn update_side_plan(
     assess:               *ai_assess::SideAssessment,
     enemy_line_start:     int,
     acquired_unlocks_env: bool,
+    scenario_seed:        u64,
+    side_idx:             int,
     tick:                 int,
 ) -> PlanUpdate {
     let decide_ticks = max(ai_config.execution.decide_ticks, 1)
@@ -261,16 +429,23 @@ pub fn update_side_plan(
     let mut reviewed      = false
     let mut hard_degraded = false
     if review_due(side_plan, persona, decide_ticks, tick) {
-        set reviewed                    = true
-        set side_plan.review_pending    = false
-        let scores                      = PlanScores.evaluate(ai_config, persona, assess)
+        set reviewed                 = true
+        set side_plan.review_pending = false
+        let scores                   = {
+            let mut evaluated = PlanScores.evaluate(ai_config, persona, assess)
+            if was_active and (side_plan.plan == content::PlanKind.CenterBreakthrough) {
+                set evaluated.feasible[int(content::PlanKind.CenterBreakthrough)] = breakthrough_can_continue(side_plan, assess)
+            }
+            evaluated
+        }
         let old_env_feasible            = side_plan.last_env_feasible
         let cur_env_feasible            = scores.feasible[int(content::PlanKind.Envelopment)]
         set side_plan.last_env_feasible = cur_env_feasible
+        let opening_draw_allowed        = (tick == 0) and (not was_active) and persona.adaptive and (persona.opening_variety_margin > 0.0)
 
         if not persona.adaptive {
             let target_plan = persona.default_plan
-            let target_wing = if target_plan == content::PlanKind.Envelopment then scores.wing else WingMode.None
+            let target_wing = resolve_plan_wing(target_plan, was_active, old_plan, old_wing, &scores, assess, &ai_config.assessment, opening_draw_allowed = false, scenario_seed = scenario_seed, side_idx = side_idx)
             if not was_active {
                 set side_plan.active          = true
                 set side_plan.plan            = target_plan
@@ -284,11 +459,16 @@ pub fn update_side_plan(
                 set side_plan.wing_mode = target_wing
             }
         } else if not was_active {
-            let chosen                    = best_feasible_plan(&scores)
+            let chosen = if opening_draw_allowed {
+                choose_opening_plan(&scores, persona, scenario_seed, side_idx)
+            } else {
+                best_feasible_plan(&scores)
+            }
+            let target_wing               = resolve_plan_wing(chosen, was_active = false, old_plan = old_plan, old_wing = old_wing, scores = &scores, assess = assess, weights = &ai_config.assessment, opening_draw_allowed = opening_draw_allowed, scenario_seed = scenario_seed, side_idx = side_idx)
             set side_plan.active          = true
             set side_plan.plan            = chosen
             set side_plan.phase           = BattlePhase.Opening
-            set side_plan.wing_mode = if chosen == content::PlanKind.Envelopment then scores.wing else WingMode.None
+            set side_plan.wing_mode       = target_wing
             set side_plan.plan_age_ticks  = 0
             set side_plan.phase_age_ticks = 0
             set side_plan.pivots          = 0
@@ -296,22 +476,15 @@ pub fn update_side_plan(
             let cur_slot = int(side_plan.plan)
             if not scores.feasible[cur_slot] {
                 // Hard infeasibility bypasses hold lock, pivot cap, and score margin so the army never stalls.
-                let fallback            = best_feasible_plan(&scores)
-                set side_plan.plan      = fallback
-                set side_plan.wing_mode = if fallback == content::PlanKind.Envelopment {
-                    scores.wing
-                } else {
-                    WingMode.None
-                }
+                let fallback                 = best_feasible_plan(&scores)
+                let target_wing              = resolve_plan_wing(fallback, was_active = true, old_plan = old_plan, old_wing = old_wing, scores = &scores, assess = assess, weights = &ai_config.assessment, opening_draw_allowed = false, scenario_seed = scenario_seed, side_idx = side_idx)
+                set side_plan.plan           = fallback
+                set side_plan.wing_mode      = target_wing
                 set side_plan.plan_age_ticks = 0
                 set hard_degraded            = true
             } else {
-                if side_plan.plan == content::PlanKind.Envelopment {
-                    set side_plan.wing_mode = scores.wing
-                } else {
-                    set side_plan.wing_mode = WingMode.None
-                }
-                let best = best_feasible_plan(&scores)
+                set side_plan.wing_mode = resolve_plan_wing(side_plan.plan, was_active = true, old_plan = old_plan, old_wing = old_wing, scores = &scores, assess = assess, weights = &ai_config.assessment, opening_draw_allowed = false, scenario_seed = scenario_seed, side_idx = side_idx)
+                let best                = best_feasible_plan(&scores)
                 // Only genuinely newly acquired commandable mobile ownership that itself unlocks a previously infeasible
                 // `Envelopment` may bypass `min_plan_hold_ticks` (still honoring `pivot_margin` and `max_pivots`).
                 // Casualties, unrelated reserve handoffs, no-op take/free round-trips, and edited reloads never bypass it.
@@ -323,18 +496,16 @@ pub fn update_side_plan(
                     ((side_plan.plan_age_ticks >= persona.min_plan_hold_ticks) or net_env_unlock)
                 if can_soft_pivot {
                     if (best != side_plan.plan) and (scores.score[int(best)] >= scores.score[cur_slot] + persona.pivot_margin) {
-                        set side_plan.plan      = best
-                        set side_plan.wing_mode = if best == content::PlanKind.Envelopment {
-                            scores.wing
-                        } else {
-                            WingMode.None
-                        }
+                        let target_wing              = resolve_plan_wing(best, was_active = true, old_plan = old_plan, old_wing = old_wing, scores = &scores, assess = assess, weights = &ai_config.assessment, opening_draw_allowed = false, scenario_seed = scenario_seed, side_idx = side_idx)
+                        set side_plan.plan           = best
+                        set side_plan.wing_mode      = target_wing
                         set side_plan.plan_age_ticks = 0
                         set side_plan.pivots         = min(side_plan.pivots + 1, MAX_PIVOTS_CEILING)
                     }
                 }
             }
         }
+        sync_breakthrough_fields(mut side_plan, was_active, old_plan, assess)
     }
 
     // Monotonic phase progression (`Opening -> Clash -> Release`) evaluated every decision tick so front contact
@@ -356,31 +527,37 @@ pub fn update_side_plan(
 
 // Concrete operational policy contract passed from the Army Planner (Layer 4) to the Tactical Executor (Layer 3).
 pub struct PlanIntent {
-    pub plan:                    content::PlanKind,
-    pub phase:                   BattlePhase,
-    pub advancing:               bool,
-    pub sync_pace:               bool,
-    pub allow_flank_left:        bool,
-    pub allow_flank_right:       bool,
-    pub allow_flank_stage:       bool,
-    pub allow_flank_strike:      bool,
-    pub allow_screen:            bool,
-    pub release_reserves:        bool,
-    pub engage_m:                f32,
-    pub hold_engage_m:           f32,
-    pub hold_release_m:          f32,
-    pub commit_loss:             f32,
-    pub task_persist_ticks:      int,
-    pub reinforce_ratio:         f32,
-    pub reinforce_alive:         f32,
-    pub reserve_follow_m:        f32,
-    pub reserve_trail_m:         f32,
-    pub flank_commit_contact:    f32,
-    pub flank_strike_wait_ticks: int,
-    pub flank_depth_m:           f32,
-    pub screen_trigger_m:        f32,
-    pub screen_exit_m:           f32,
-    pub support_max_dist_m:      f32,
+    pub plan:                       content::PlanKind,
+    pub phase:                      BattlePhase,
+    pub advancing:                  bool,
+    pub sync_pace:                  bool,
+    pub allow_flank_left:           bool,
+    pub allow_flank_right:          bool,
+    pub allow_flank_stage:          bool,
+    pub allow_flank_strike:         bool,
+    pub allow_screen:               bool,
+    pub release_reserves:           bool,
+    pub engage_m:                   f32,
+    pub hold_engage_m:              f32,
+    pub hold_release_m:             f32,
+    pub commit_loss:                f32,
+    pub task_persist_ticks:         int,
+    pub reinforce_ratio:            f32,
+    pub reinforce_alive:            f32,
+    pub reserve_follow_m:           f32,
+    pub reserve_trail_m:            f32,
+    pub flank_commit_contact:       f32,
+    pub flank_strike_wait_ticks:    int,
+    pub flank_depth_m:              f32,
+    pub screen_trigger_m:           f32,
+    pub screen_exit_m:              f32,
+    pub support_max_dist_m:         f32,
+    pub refused_wing:               int,
+    pub refused_wing_share:         f32,
+    pub refused_echelon_m:          f32,
+    pub spearhead_form:             int,
+    pub breakthrough_column_share:  f32,
+    pub breakthrough_exploit_alive: f32,
 }
 
 // Resolves `PlanIntent` for one side from its active `SidePlan`, shared `AiConfig`, `AiPersona`, current
@@ -412,15 +589,15 @@ pub fn PlanIntent.resolve(
 
     let allow_flank_left = if not plan_spec.flank_enable {
         false
-    } else if side_plan.plan == content::PlanKind.Envelopment {
-        (side_plan.wing_mode == WingMode.Left) or (side_plan.wing_mode == WingMode.Both)
+    } else if side_plan.plan == content::PlanKind.Envelopment or side_plan.plan == content::PlanKind.RefusedFlank {
+        wing_mode_allows(side_plan.wing_mode, -1)
     } else {
         true
     }
     let allow_flank_right = if not plan_spec.flank_enable {
         false
-    } else if side_plan.plan == content::PlanKind.Envelopment {
-        (side_plan.wing_mode == WingMode.Right) or (side_plan.wing_mode == WingMode.Both)
+    } else if side_plan.plan == content::PlanKind.Envelopment or side_plan.plan == content::PlanKind.RefusedFlank {
+        wing_mode_allows(side_plan.wing_mode, 1)
     } else {
         true
     }
@@ -435,7 +612,7 @@ pub fn PlanIntent.resolve(
         false
     } else if side_plan.plan == content::PlanKind.Envelopment {
         true
-    } else if side_plan.plan == content::PlanKind.DirectAssault {
+    } else if side_plan.plan == content::PlanKind.DirectAssault or side_plan.plan == content::PlanKind.RefusedFlank {
         advancing or (side_plan.phase != BattlePhase.Opening)
     } else {
         strike_ready
@@ -448,33 +625,55 @@ pub fn PlanIntent.resolve(
     // stalling in `ReserveHold`, while intentional non-advancing stand-offs (`stand`, `strike_apart`) stay stationary.
     let no_usable_front  = (not assess.has_usable_front) and advancing and (assess.commandable_power > 0.0)
     let release_reserves = attrition_commit or no_usable_front or (side_plan.phase == BattlePhase.Release)
+    let refused_wing     = if (side_plan.plan == content::PlanKind.RefusedFlank) and (side_plan.phase != BattlePhase.Release) {
+        if side_plan.wing_mode == WingMode.Left {
+            1
+        } else if side_plan.wing_mode == WingMode.Right {
+            -1
+        } else {
+            0
+        }
+    } else {
+        0
+    }
+    let spearhead_form = if side_plan.plan == content::PlanKind.CenterBreakthrough then side_plan.focus_form else -1
 
     return PlanIntent(
-        plan                    = side_plan.plan,
-        phase                   = side_plan.phase,
-        advancing               = advancing,
-        sync_pace               = plan_spec.sync_pace,
-        allow_flank_left        = allow_flank_left,
-        allow_flank_right       = allow_flank_right,
-        allow_flank_stage       = allow_flank_stage,
-        allow_flank_strike      = allow_flank_strike,
-        allow_screen            = screen_trigger_m > 0.0,
-        release_reserves        = release_reserves,
-        engage_m                = plan_spec.engage_m,
-        hold_engage_m           = plan_spec.hold_engage_m,
-        hold_release_m          = plan_spec.hold_release_m,
-        commit_loss             = commit_loss,
-        task_persist_ticks      = plan_spec.task_persist_ticks,
-        reinforce_ratio         = reinforce_ratio,
-        reinforce_alive         = reinforce_alive,
-        reserve_follow_m        = plan_spec.reserve_follow_m,
-        reserve_trail_m         = plan_spec.reserve_trail_m,
-        flank_commit_contact    = flank_commit_contact,
-        flank_strike_wait_ticks = plan_spec.flank_strike_wait_ticks,
-        flank_depth_m           = plan_spec.flank_depth_m,
-        screen_trigger_m        = screen_trigger_m,
-        screen_exit_m           = screen_exit_m,
-        support_max_dist_m      = exec.support_max_dist_m,
+        plan                       = side_plan.plan,
+        phase                      = side_plan.phase,
+        advancing                  = advancing,
+        sync_pace                  = plan_spec.sync_pace,
+        allow_flank_left           = allow_flank_left,
+        allow_flank_right          = allow_flank_right,
+        allow_flank_stage          = allow_flank_stage,
+        allow_flank_strike         = allow_flank_strike,
+        allow_screen               = screen_trigger_m > 0.0,
+        release_reserves           = release_reserves,
+        engage_m                   = plan_spec.engage_m,
+        hold_engage_m              = plan_spec.hold_engage_m,
+        hold_release_m             = plan_spec.hold_release_m,
+        commit_loss                = commit_loss,
+        task_persist_ticks         = plan_spec.task_persist_ticks,
+        reinforce_ratio            = reinforce_ratio,
+        reinforce_alive            = reinforce_alive,
+        reserve_follow_m           = plan_spec.reserve_follow_m,
+        reserve_trail_m            = plan_spec.reserve_trail_m,
+        flank_commit_contact       = flank_commit_contact,
+        flank_strike_wait_ticks    = plan_spec.flank_strike_wait_ticks,
+        flank_depth_m              = plan_spec.flank_depth_m,
+        screen_trigger_m           = screen_trigger_m,
+        screen_exit_m              = screen_exit_m,
+        support_max_dist_m         = exec.support_max_dist_m,
+        refused_wing               = refused_wing,
+        refused_wing_share         = if refused_wing != 0 then plan_spec.refused_wing_share else 0.0,
+        refused_echelon_m          = if refused_wing != 0 then plan_spec.refused_echelon_m else 0.0,
+        spearhead_form             = spearhead_form,
+        breakthrough_column_share  = if spearhead_form >= 0 then plan_spec.breakthrough_column_share else 0.0,
+        breakthrough_exploit_alive = if side_plan.plan == content::PlanKind.CenterBreakthrough {
+            plan_spec.breakthrough_exploit_alive
+        } else {
+            0.0
+        },
     )
 }
 

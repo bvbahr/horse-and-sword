@@ -27,7 +27,7 @@ Benches run periodically, not on each merge. The owner's laptop turd1 is checked
 Each share is measured where it can be: a processor's time needs a quiet host, a card's time hardly notices the host's load. The two shares can be put together only if both hosts drew the same frames. While the battle went by the clock, a slow card made the client take in more of the battle between two frames, which read as about 1 ms of processor time a player never pays, and most runs had to be thrown away because the battle ended otherwise. Judging the worst pairing keeps noise from turning a miss into a pass, so no run is thrown away for being noisy.
 
 ## Consequences
-rob1.lan's processor is the stricter bar, by how much is not measured. Whether a miss there is a failure or only "not shown" is the owner's call, asked on drive-calls/2026-12-24a-rabble-guards-frame; until they answer, a miss is told to them and not judged.
+rob1.lan's processor is the stricter bar, by how much is not measured. A miss there is a failure, though a newer processor might manage: every run then gives a clear answer, and the game stays playable on older machines. The owner decided so on 2026-12-25 (drive-calls/2026-12-24a-rabble-guards-frame) and revises it if a clear reason to widen the gate comes up.
 
 rob1.lan is also another project's measuring machine: one run at a time under its lock, nothing built there and nothing left behind.
 

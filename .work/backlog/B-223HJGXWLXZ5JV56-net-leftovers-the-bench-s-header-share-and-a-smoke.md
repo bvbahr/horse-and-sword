@@ -14,3 +14,4 @@ created: 2026-12-20
 
 ## Notes
 From t-net-header-and-host-tick (U-WA45WVP722FAGNN5).
+- bench:net's scenario eight says itself that orders are over their 250 ms (p99 251, 250 on main, 2026-12-25) and exits 0: decide whether a missed budget fails the run. B-BYHBOGALTTMFFNSV wants the outcome told again at a join tested.

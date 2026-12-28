@@ -7,10 +7,10 @@ read_if:
 refs:
   - core/battle/world.pmr#Formation
   - core/battle/orders.pmr#Aim
-  - core/battle/company.pmr#step
+  - core/battle/drill.pmr#step
   - core/battle/sim.pmr#seek
   - core/save/header.pmr
-  - content/battle/companies.json
+  - content/battle/drills.json
 ---
 
 # D-R2I3PI5SLS7CJUJK Fluid formations reshape on orders, shift laterally in place, compact across files, and wrap on contact
@@ -25,4 +25,4 @@ Allow move and reshape orders to change formation frontage and optional target f
 Keeping reshaping, lateral shifts, compaction, and contact wrap inside the content-driven formation brain and shared order channel preserves player/AI parity (D-4V36OLH2HLC3LFL4), mod-pack configurability (D-IXVTAKKSGLMVXCRF), multi-thread determinism, and bounded O(M) per-tick cost at 5,000 agents, avoiding rigid box behaviour without collapsing disciplined lines into unstructured brawls.
 
 ## Consequences
-All formation profiles in content/battle/companies.json must declare the fluid-formation parameters, Save v19 persists runtime columns, ordered_columns, min_compact_ranks, march_mode, and target_facing, and future formation mechanics must preserve heading-invariant slot bounds inside the field.
+All formation drill profiles in content/battle/drills.json must declare the fluid-formation parameters, Save v19 persists runtime columns, ordered_columns, min_compact_ranks, march_mode, and target_facing, and future formation mechanics must preserve heading-invariant slot bounds inside the field.

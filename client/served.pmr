@@ -8,10 +8,9 @@
 // it, the orders the player gives their formations; its blows and its guard start on this screen at once, and the
 // host's word on them, and on the blows at it, shows from the moment the blow lands. The snapshots also say which
 // seats players hold and the agent each steers, so the players' avatars are marked and dressed apart and the AI's are
-// not. One soldier of each formation, near its middle, carries its standard, and when he falls or a player takes him
-// over another takes it up. Once a side
-// is beaten the host says what the battle came to, and the client keeps it to show; on closing, the client tells the
-// host it leaves.
+// not, and which soldier carries each formation's standard, who is armed as well as drawn otherwise than his comrades.
+// Once a side is beaten the host says what the battle came to, and the client keeps it to show. A player who quits is
+// said to leave, so the host gives the seat up; one whose client ended otherwise keeps it.
 import "std/math32"
 import "std/os"
 import "std/time"
@@ -21,6 +20,7 @@ import "../core/battle/melee" as battle_melee
 import "../core/battle/orders"
 import "../core/battle/outcome"
 import "../core/battle/sim"
+import "../core/battle/skills" as battle_skills
 import "../core/net/content" as net_content
 import "../core/net/fight"
 import "../core/net/fighter"
@@ -31,6 +31,7 @@ import "../core/net/roster"
 import "../core/net/snapshot"
 import "../core/net/udp"
 import "../core/net/uplink"
+import "../core/shapes/units"
 import "../core/stats/histogram"
 import "./avatar"
 import "./avatars"
@@ -45,39 +46,57 @@ import "./corpses"
 import "./felt"
 import "./marks"
 import "./pose"
+import "./reach"
+import "./rejoin"
 import "./results"
+import "./set_on"
 import "./silence"
+import "./skill_readout"
 import "./stops"
-import "./units"
 import "./view_clock"
 
 // The most bytes a snapshot datagram may hold; net.json's wire.datagram_bytes is refused above it.
 let RECEIVE_BYTES = 65536
 
+// The most non-blocking receive steps taken in one join poll or frame, so a flood of skipped errors, oversized
+// datagrams, or foreign traffic cannot spin a client frame indefinitely while still draining a burst to reach host news.
+let RECEIVE_MOST = 1024
+
 // The inputs the prediction keeps to play again over the host's word: far beyond a round trip, after which the
 // host's word is simply believed.
 let INPUTS_KEPT = 64
 
-// How far apart the states of an agent may be for the health lost between them to show as a hit.
-let NEWS_S = 1.0
+// Maximum pending and active incoming-hit flashes kept across packet reordering; matches `fighter::HEARD_KEPT`.
+let STRUCK_KEPT = fighter::HEARD_KEPT
 
 // Who an agent is, which never changes in a battle.
 struct Member {
     formation:   int,
-    battle_side: int,   // which of the battle's sides (0 or 1) this agent fights for
-    side:        int,   // which of the sides the renderer paints
-    banner:      int,   // which of banners::Banners.banners its formation's standard shows
-    standing:    int,   // which of bodies::Bodies.kinds it is drawn as alive
-    bearer:      int,   // as its formation's standard bearer
-    avatar:      int,   // as a player's avatar
+    battle_side: int,                 // which of the battle's sides (0 or 1) this agent fights for
+    side:        int,                 // which of the sides the renderer paints
+    banner:      int,                 // which of banners::Banners.banners its formation's standard shows
+    standing:    units::SlotBodies,   // per-weapon-slot bodies::Bodies.kinds it is drawn as alive
+    bearer:      int,                 // as its formation's standard bearer
+    avatar:      units::SlotBodies,   // per-weapon-slot bodies as a player's avatar
 }
 
-// The host's word on a blow, which shows for a while from the tick `from` of the view on: a verdict on one of the
-// avatar's, toward `aim`, or what one at the avatar did.
+// The host's verdict on one of the avatar's blows (`blow` its event id), toward `aim`, which shows for a while from
+// the tick `from` of the view on.
 struct Flash {
+    blow: int,
     fate: fight::Fate,
     aim:  int,
     from: f64,
+}
+
+// An incoming blow at an avatar buffered during `receive()` without a display clock until `take()` advances
+// `served.seen` via `view.now_s()` and activates entries matching the current avatar.
+struct PendingStruck {
+    victim:    int,
+    land:      int,
+    fate:      fight::Fate,
+    activated: bool,
+    from:      f64,
 }
 
 // A blow the host has said the fate of, until the screen has shown it land and the log lists it.
@@ -112,23 +131,25 @@ pub let AVATARS_LIE_MOST = 64
 // What the client keeps of an agent from frame to frame, for its gait, its heading and its blows. A blow's landing is
 // kept since the snapshots stop saying it once it has landed, while the body still strikes it.
 struct Motion {
-    heading:      f32,
-    heading_vel:  bool,   // low-speed hysteresis latch: true while using velocity facing instead of snapshot face
-    travelled_m:  f32,
-    placed:       bool,   // whether it has been drawn, at (x, z)
-    standing:     bool,   // as last drawn
-    fell_at:      f64,    // the view's tick it was first drawn fallen after standing, -1 if it never was
-    fell_as:      int,    // the seat whose avatar it lies as, -1 for a soldier or one of those that fell long since
-    health_share: f32,    // health share [0, 1] as last seen in snapshots
-    told_at:      int,    // the tick of the state that share is from
-    x:            f32,
-    z:            f32,
-    blow:         int,    // the kind of its newest blow, -1 before the first
-    aim:          int,    // the aim of that blow
-    lands:        f64,    // the tick that blow lands at
-    cocked_at:    f64,    // the tick it was first seen holding a blow drawn back, -1 while it holds none
-    drawn:        f32,    // how far the blow it let go was wound as it was let go, which that blow's wind-up goes on from
-    floor:        f32,    // the same, for the blow it winds up
+    heading:       f32,
+    heading_vel:   bool,   // low-speed hysteresis latch: true while using velocity facing instead of snapshot face
+    travelled_m:   f32,
+    placed:        bool,   // whether it has been drawn, at (x, z)
+    standing:      bool,   // as last drawn
+    fell_at:       f64,    // the view's tick it was first drawn fallen after standing, -1 if it never was
+    fell_as:       int,    // the seat whose avatar it lies as, -1 for a soldier or one of those that fell long since
+    health_share:  f32,    // health share [0, 1] as last seen in snapshots
+    told_at:       int,    // the tick of the state that share is from
+    x:             f32,
+    z:             f32,
+    blow:          int,    // the kind of its newest blow, -1 before the first
+    aim:           int,    // the aim of that blow
+    lands:         f64,    // the tick that blow lands at
+    cocked_at:     f64,    // the tick it was first seen holding a blow drawn back, -1 while it holds none
+    drawn:         f32,    // how far the blow it let go was wound as it was let go, which that blow's wind-up goes on from
+    floor:         f32,    // the same, for the blow it winds up
+    handover_tick: int,    // tick of most recent seat ownership change (0 when none), flushing cock motion as playback crosses it
+    active_slot:   int,    // most recently rendered active weapon slot (0..WEAPON_SLOTS_MOST-1)
 }
 
 // One side's live force tally as seen by the client.
@@ -147,13 +168,14 @@ pub struct ForceSnapshot {
 // The host refused the join; `why` says in what it gave.
 pub error JoinRefused { why: Str }
 
-// The host did not answer the join in the time the net content allows.
-pub error JoinUnanswered { waited_s: f64 }
+// The host did not answer the join in the time the net content allows; `why` is the system's reason if the join could not
+// even be sent.
+pub error JoinUnanswered { waited_s: f64, why: Str }
 
 // The host's accept names what the content this client holds does not have, or no agents at all.
 pub error BadAccept { what: Str }
 
-pub error JoinError = udp::SendFailed | JoinRefused | JoinUnanswered | BadAccept
+pub error JoinError = udp::SocketFailed | JoinRefused | JoinUnanswered | BadAccept
 
 // An authoritative avatar state transition accepted from the host.
 pub struct BodyChange {
@@ -173,6 +195,7 @@ pub struct Intake {
 pub own struct Served {
     socket:          own udp::Socket,
     host:            udp::Peer,
+    reach:           reach::Reach,
     pub key:         u64,                             // the player's lasting key, which the host gave at the first join
     pub seat:        int,                             // the seat the host gave the player
     side:            int,                             // the side the player fights on
@@ -187,6 +210,9 @@ pub own struct Served {
     unit_power:      Array[f32],
     side_paint:      [2]int,
     rules:           battle_melee::Rules,
+    skills:          battle_skills::Rules,
+    people:          Array[battle_skills::Person],
+    agent_person:    Array[i32],
     shown:           Array[int],                      // the agent of each view the last frame wrote
     hurt:            Array[f32],                      // the share of its health each of them has lost
     hits:            Array[blood::Hit],               // the first hit_count are those the last frame noticed
@@ -208,27 +234,35 @@ pub own struct Served {
     seen:            f64,                             // the tick of the host's battle the last frame showed
     mine:            ?battle_view::AgentView,         // the avatar as the last frame showed it
     ruled:           ?Flash,
-    struck:          ?Flash,
+    struck:          Array[PendingStruck],            // pending and active incoming blows, gated on victim and owned_since
     pub fought:      Fought,
+    pub skill_bout:  skill_readout::Bout,
     judged:          Array[Judged],
     pub blows:       blow_log::Log,                   // the newest blows of the avatar and at it, for the player to read
     told:            int,                             // the newest input the host has been sent
     told_stance:     int,                             // the newest stance number the host has been sent
     word_tick:       int,                             // the tick of the host's newest word on the avatar, 0 before the first
+    owned_since:     int,                             // host tick from which the player owns the current avatar (from AvatarState.owned_since)
     last_word_agent: int,                             // the agent of the newest accepted avatar word
     last_word_alive: bool,                            // whether that agent was alive as of that word
     body_changes:    Array[BodyChange],               // authoritative transitions accepted during this frame's take()
     players:         header_code::Players,            // who holds which seat, as the host's newest word says
     players_tick:    int,                             // the tick of that word, 0 before the first
     seat_of:         Array[int],                      // per agent, the seat whose player steers it, -1 for none
+    set_on:          [header_code::SEATS_MOST]set_on::SetOn,
+    set_on_s:        f64,                             // how long an avatar the host has set on takes to its place
+    rounding_m:      f32,                             // how far two places may be off each other for being told in steps
     dressed:         avatars::Avatars,                // the palettes of the players' avatars
     firsts:          Array[int],                      // per formation, its first agent; the agents of one are consecutive
-    meta:            Array[command::FormationMeta],   // per formation, agreed shape & profile for drag preview clamping
-    bearers:         Array[int],                      // per formation, the agent who carries its standard, -1 for none
+    meta:            Array[command::FormationMeta],   // per formation, agreed shape & drill for drag preview clamping
+    bearers:         Array[int],                      // per formation, the agent who carries its standard as the host says, -1 for none
     laid_avatars:    [AVATARS_LIE_MOST]int,           // the agents that lie as avatars, the next over the one that fell first
     avatars_laid:    int,                             // how many ever did
-    listening:       silence::Silence,                // how long the host has sent no snapshot that was taken in, counted from `began`
-    pub silence_s:   f64,                             // how long a silent host is listened to
+    listening:       silence::Silence,                // how long the host has sent no snapshot that was taken in, by the client's seconds
+    pub silence_s:   f64,                             // how long that may last before the host is one that does not answer
+    digest:          u64,                             // of the content the host serves, which every join says
+    rejoin:          rejoin::Rejoin,
+    cookie:          ?u64,                            // one the host has handed out and no join has said back
     foreign_noted:   bool,                            // whether a datagram from another address has been logged
     newest:          int,                             // the newest tick a snapshot has brought, 0 before the first
     buf:             Array[u8],
@@ -271,7 +305,7 @@ pub fn Served.join(
     } else {
         0
     }, 0) orelse return
-    let accepted = ask(&socket, mut allocator, host, digest, key, net) orelse err {
+    let accepted = ask(&mut socket, mut allocator, host, digest, key, net) orelse err {
         udp::close(own socket)
         return err
     }
@@ -284,12 +318,21 @@ pub fn Served.join(
     let unit_power = {
         let mut powers = Array[f32].with_cap(mut allocator, battle.units.len())
         for unit in battle.units {
-            let cooldown_s = f32(max(unit.cooldown_ticks, 1)) / f32(max(tick_hz, 1))
-            let dps        = unit.damage / cooldown_s
+            let melee_slot  = unit.first_melee_slot()
+            let weapon_slot = &unit.weapons[if melee_slot >= 0 then melee_slot else 0]
+            let ticks       = if weapon_slot.is_ranged {
+                max(weapon_slot.draw_ticks + weapon_slot.reload_ticks, 1)
+            } else {
+                max(weapon_slot.cooldown_ticks, 1)
+            }
+            let cooldown_s = f32(ticks) / f32(max(tick_hz, 1))
+            let dps        = weapon_slot.damage / cooldown_s
             mut powers.push(mut allocator, sqrt(max(unit.health * dps, 0.0)))
         }
         powers
     }
+    let group_counts: Array[int] = battle.scenario.groups.iter().map_into_array(mut allocator, { group => group.count })
+    let agent_person             = battle_skills::agent_person_map(mut allocator, group_counts.slice(0, group_counts.len()), &battle.scenario.skills)
     let mut side_paint = [2]int(fill = 0)
     for side_idx in 0..min(painted.len(), 2) {
         set side_paint[side_idx] = painted[side_idx]
@@ -301,32 +344,49 @@ pub fn Served.join(
     let mut own_side               = 0
     let mut own_agent_heading: f32 = 0.0
     let mut own_horse              = 0
-    let mut cast                   = roster::Cast.of(mut allocator, &accepted.roster, &battle.troops)
-    mut cast.take(accepted.agent)
+    let cast = {
+        let mut created = roster::Cast.of(mut allocator, &accepted.roster, &battle.troops)
+        mut created.take(accepted.agent)
+        created
+    }
+    let mut states = snapshot::Client.make(mut allocator, net, named, tick_hz)
     for index, formation in accepted.roster.formations {
-        let dress   = &drawn.dress[formation.troop]
-        let heading = facing(formation.dir_x, formation.dir_y)
-        let horse   = battle_melee::face_of(formation.dir_x, formation.dir_y)
+        let dress       = &drawn.dress[formation.troop]
+        let heading     = facing(formation.dir_x, formation.dir_y)
+        let horse       = battle_melee::face_of(formation.dir_x, formation.dir_y)
+        let cap_unit    = &battle.units[battle.troops[formation.troop].captain]
+        let ranged_mask = {
+            let mut mask = 0
+            for slot in 0..int(cap_unit.weapon_count) {
+                if cap_unit.weapons[slot].is_ranged {
+                    set mask = mask | (1 << slot)
+                }
+            }
+            u8(mask)
+        }
         if formation.side >= 0 and formation.side < 2 {
             set side_paint[formation.side] = painted[formation.side]
         }
         for _ in 0..formation.count {
-            if members.len() == accepted.agent {
-                set own_kind          = cast.entry(members.len())
+            let agent_idx = members.len()
+            mut states.set_ranged_mask(agent_idx, ranged_mask)
+            if agent_idx == accepted.agent {
+                set own_kind          = cast.entry(agent_idx)
                 set own_side          = formation.side
                 set own_agent_heading = heading
                 set own_horse         = horse
             }
+            let worn = cast.drawn(agent_idx) - battle.troops[formation.troop].first
             mut members.push(mut allocator, Member(
                 formation   = index,
                 battle_side = formation.side,
                 side        = painted[formation.side],
                 banner      = flown[index],
-                standing    = dress.standing[cast.drawn(members.len()) - battle.troops[formation.troop].first],
-                bearer      = dress.bearer,
+                standing    = dress.standing[worn],
+                bearer      = dress.bearer orelse dress.standing[worn].kind_for(0),
                 avatar      = dress.avatar,
             ))
-            mut motion.push(mut allocator, Motion(heading = heading, heading_vel = false, travelled_m = 0.0, placed = false, standing = true, fell_at = -1.0, fell_as = -1, health_share = 1.0, told_at = 0, x = 0.0, z = 0.0, blow = -1, aim = -1, lands = 0.0, cocked_at = -1.0, drawn = 0.0, floor = 0.0))
+            mut motion.push(mut allocator, Motion(heading = heading, heading_vel = false, travelled_m = 0.0, placed = false, standing = true, fell_at = -1.0, fell_as = -1, health_share = 1.0, told_at = 0, x = 0.0, z = 0.0, blow = -1, aim = -1, lands = 0.0, cocked_at = -1.0, drawn = 0.0, floor = 0.0, handover_tick = 0, active_slot = 0))
             mut seat_of.push(mut allocator, -1)
         }
     }
@@ -346,17 +406,26 @@ pub fn Served.join(
         command::FormationMeta(
             member_count = group.count,
             shape        = battle.shapes[group.shape],
-            profile      = battle.companies[group.company],
+            drill        = battle.drills[group.drill],
         )
     })
+    let own_resolved = resolve_person_skill(
+        &battle.skills,
+        &battle.melee,
+        battle.scenario.skills.people.slice(0, battle.scenario.skills.people.len()),
+        agent_person.slice(0, agent_person.len()),
+        accepted.agent,
+        &battle.units[own_kind],
+    )
     let own served = Served(
         socket          = own socket,
         host            = host,
+        reach           = reach::Reach.start(),
         key             = accepted.key,
         seat            = accepted.seat,
         side            = own_side,
         outcome         = none,
-        states          = snapshot::Client.make(mut allocator, net, named, tick_hz),
+        states          = states,
         tick_hz         = f64(tick_hz),
         extrapolation_s = f64(net.snapshot.extrapolation_ms) / 1000.0,
         centre_x        = accepted.roster.width * 0.5,
@@ -366,6 +435,9 @@ pub fn Served.join(
         unit_power      = unit_power,
         side_paint      = side_paint,
         rules           = battle.melee,
+        skills          = battle.skills,
+        people          = battle.scenario.skills.people,
+        agent_person    = agent_person,
         shown           = Array[int].with_len(mut allocator, named),
         hurt            = Array[f32].with_len(mut allocator, named),
         hits            = Array[blood::Hit].with_len(mut allocator, named),
@@ -377,18 +449,27 @@ pub fn Served.join(
         view = view_clock::ViewClock.make(mut allocator, &net.snapshot, net.session.make_up_most_ms, measure),
         began           = time::Instant.now(),
         scene_s         = none,
-        avatar          = avatar::Avatar.make(accepted.agent, own_agent_heading, predictor, tick_hz, net.avatar.input_redundancy, f64(net.snapshot.listen_most_ms) / 1000.0, accepted.holds),
+        avatar          = avatar::Avatar.make(accepted.agent, own_agent_heading, predictor, tick_hz, net.avatar.input_redundancy, net.snapshot.carry_ticks(tick_hz), accepted.holds),
         stance          = if accepted.holds then uplink::CALM else uplink::FLYING,
         // the battle's formations are numbered as its content's groups, which the host's digest says both ends hold
         command = command::Command.make(mut allocator, &battle.scenario, accepted.seat, net.wire.position_steps_per_m),
-        fighter       = fighter::Fighter.make(mut allocator, &battle.melee, &battle.units[own_kind], net.wire.position_steps_per_m),
+        fighter = fighter::Fighter.make(
+            mut allocator,
+            &battle.melee,
+            accepted.agent,
+            &battle.units[own_kind],
+            own_resolved.cooldown_ticks,
+            net.wire.position_steps_per_m,
+            slot       = 0,
+            swap_ticks = battle.tuning.swap_ticks,
+        ),
         raising       = 0.5,
         striking      = false,
         wind_up_ticks = battle.melee.wind_up_ticks,
         seen          = 0.0,
         mine          = none,
         ruled         = none,
-        struck        = none,
+        struck        = Array[PendingStruck].with_cap(mut allocator, 8),
         fought        = Fought(
             blows        = 0,
             hit          = 0,
@@ -400,17 +481,30 @@ pub fn Served.join(
             struck_stood = 0,
             struck_ns    = histogram::Histogram.make(mut allocator, measure),
         ),
+        skill_bout = skill_readout::Bout.make(
+            mut allocator,
+            f64(tick_hz),
+            battle.melee.wind_up_ticks,
+            battle.melee.release_ticks,
+            accepted.agent,
+            battle.units[own_kind].id,
+            own_resolved,
+        ),
         judged          = Array[Judged].with_cap(mut allocator, 8),
         blows           = blow_log::Log.make(mut allocator),
         told            = 0,
         told_stance     = 0,
         word_tick       = 0,
+        owned_since     = 0,
         last_word_agent = accepted.agent,
         last_word_alive = true,
         body_changes    = Array[BodyChange].with_cap(mut allocator, 4),
         players         = header_code::NO_PLAYERS,
         players_tick    = 0,
         seat_of         = seat_of,
+        set_on          = [header_code::SEATS_MOST]set_on::SetOn(fill = set_on::UNSEEN),
+        set_on_s        = f64(net.avatar.set_on_ms) / 1000.0,
+        rounding_m      = sqrt(f32(2.0)) / f32(net.wire.position_steps_per_m),
         dressed         = *dressed,
         firsts          = firsts_of(mut allocator, &accepted.roster),
         meta            = meta,
@@ -421,6 +515,9 @@ pub fn Served.join(
         held_shown      = 0,
         listening       = silence::Silence.start(0.0, f64(net.snapshot.listen_most_ms) / 1000.0),
         silence_s       = f64(net.snapshot.silence_ms) / 1000.0,
+        digest          = digest,
+        rejoin          = rejoin::Rejoin.make(f64(net.session.join_retry_ms) / 1000.0),
+        cookie          = none,
         foreign_noted   = false,
         newest          = 0,
         buf             = Array[u8].with_len(mut allocator, RECEIVE_BYTES),
@@ -444,6 +541,46 @@ pub fn Served.join(
     return own served
 }
 
+fn resolve_person_skill(
+    skills:       *battle_skills::Rules,
+    rules:        *battle_melee::Rules,
+    people:       []battle_skills::Person,
+    agent_person: []i32,
+    agent:        int,
+    unit:         *battle_content::UnitKind,
+    slot: int = 0,
+) -> battle_skills::Resolved {
+    let safe_slot   = clamp(slot, 0, int(unit.weapon_count) - 1)
+    let weapon_slot = &unit.weapons[safe_slot]
+    let pidx        = if agent >= 0 and agent < agent_person.len() {
+        int(agent_person[agent])
+    } else {
+        -1
+    }
+    if weapon_slot.is_ranged {
+        return battle_skills::Resolved(
+            assigned       = pidx >= 0 and pidx < people.len(),
+            person_id      = if pidx >= 0 and pidx < people.len() then people[pidx].id else "",
+            weapon_id      = weapon_slot.family,
+            skill_id       = "",
+            broad          = skills.cadence.neutral_applied,
+            proficiency_id = weapon_slot.family,
+            rank_id        = "neutral",
+            factor         = 1.0,
+            applied        = skills.cadence.neutral_applied,
+            multiplier     = 1.0,
+            base_ticks     = weapon_slot.reload_ticks,
+            cooldown_ticks = weapon_slot.reload_ticks,
+        )
+    }
+    let who = if pidx >= 0 and pidx < people.len() {
+        some(&people[pidx])
+    } else {
+        none
+    }
+    return battle_skills::resolve(skills, rules, who, weapon_slot.weapon, weapon_slot.cooldown_ticks)
+}
+
 // The first agent of each of the roster's formations, whose agents are numbered in their order, and the number of
 // agents after the last.
 fn firsts_of(allocator: *mut mem::Allocator, cast: *roster::Roster) -> Array[int] {
@@ -457,35 +594,50 @@ fn firsts_of(allocator: *mut mem::Allocator, cast: *roster::Roster) -> Array[int
     return firsts
 }
 
-// Says it would join, again every join_retry_ms, until the host accepts or refuses, or join_give_up_ms have gone. A
-// datagram is lost now and then, so a join is said until it is answered.
-fn ask(socket: *udp::Socket, allocator: *mut mem::Allocator, host: udp::Peer, digest: u64, key: u64, net: *net_content::Net) -> handshake::Accept | JoinError {
+fn join_of(allocator: *mut mem::Allocator, digest: u64, key: u64, goes_on: bool, cookie: u64) -> Array[u8] {
+    return handshake::encode_join(mut allocator, handshake::VERSION, key, handshake::Join(digest = digest, flies = uplink::FLYING.watching, goes_on = goes_on, cookie = cookie))
+}
+
+// Says it would join, at once with each cookie the host hands out and again every join_retry_ms, until the host accepts or
+// refuses, or join_give_up_ms have gone. A datagram is lost now and then, and a host out of reach for a moment, so a join
+// is said until it is answered.
+fn ask(socket: *mut udp::Socket, allocator: *mut mem::Allocator, host: udp::Peer, digest: u64, key: u64, net: *net_content::Net) -> handshake::Accept | JoinError {
     let session = &net.session
-    let join    = handshake::encode_join(mut allocator, handshake::VERSION, key, handshake::Join(digest = digest, flies = uplink::FLYING.watching))
-    let mut buf = Array[u8].with_len(mut allocator, RECEIVE_BYTES)
+    let mut join = join_of(mut allocator, digest, key, goes_on = false, cookie = 0)
+    let mut buf  = Array[u8].with_len(mut allocator, RECEIVE_BYTES)
     let began = time::Instant.now()
-    let mut waiting = silence::Silence.start(0.0, f64(net.snapshot.listen_most_ms) / 1000.0)
-    let mut said    = 0
+    let mut waiting      = silence::Silence.start(0.0, f64(net.snapshot.listen_most_ms) / 1000.0)
+    let mut due_ms       = 0      // the wait at which the join is said next
+    let mut reach        = reach::Reach.start()
+    let mut unsent: ?Str = none   // why the last join was not sent
     loop {
         // time stood still is no wait on the host, whose answer may lie unread
-        let _ = mut waiting.listen(began.elapsed().secs())
+        mut waiting.listen(began.elapsed().secs())
         let waited_ms = int(waiting.silent_s * 1000.0)
         if waited_ms >= session.join_give_up_ms {
-            return JoinUnanswered(waited_s = f64(session.join_give_up_ms) / 1000.0)
+            return JoinUnanswered(waited_s = f64(session.join_give_up_ms) / 1000.0, why = unsent orelse "the host said nothing")
         }
-        if waited_ms >= said * session.join_retry_ms {
-            set said += 1
-            udp::send(socket, mut allocator, host, join.slice(0, join.len())) orelse return
+        if waited_ms >= due_ms {
+            set due_ms = waited_ms + session.join_retry_ms
+            set unsent = mut reach.send(socket, mut allocator, host, join.slice(0, join.len()), began.elapsed().secs()) orelse return
         }
-        loop {
-            let received = udp::receive(socket, mut allocator, mut buf.slice(0, buf.len())) orelse return
-            let taken    = received orelse break
+        for _ in 0..RECEIVE_MOST {
+            let step  = udp::receive(mut socket, mut allocator, mut buf.slice(0, buf.len())) orelse return
+            let taken = if step as udp::Step.{
+                Got     => step.value
+                Skipped => continue
+                Empty   => break
+            }
             if not udp::same(taken.from, host) {
                 continue
             }
             let heard = handshake::Downstream.read(mut allocator, buf.slice(0, taken.count), handshake::VERSION) orelse continue
             if heard as handshake::Downstream.{
-                Refused  => return JoinRefused(why = handshake::describe(mut allocator, heard.value))
+                Refused => return JoinRefused(why = handshake::describe(mut allocator, heard.value))
+                Cookie  => {
+                    set join   = join_of(mut allocator, digest, key, goes_on = false, cookie = heard.value)
+                    set due_ms = waited_ms
+                }
                 Accepted => return heard.value
                 News     => {}
                 Ended    => {}
@@ -517,12 +669,14 @@ fn check(accept: *handshake::Accept, troops: int, sides: int, formations: int) -
     }
 }
 
-// Tells the host the player leaves, so it hands their formations to the AI at once, and closes. The word may be lost,
-// and then the host finds the player silent a little later.
-pub fn close(served: own Served, allocator: *mut mem::Allocator) {
-    let leave = handshake::encode_leave(mut allocator, handshake::VERSION, served.key)
-    udp::send(&served.socket, mut allocator, served.host, leave.slice(0, leave.len())) orelse err {
-        eprintln("client: could not tell the host the player leaves: ${err}")
+// Closes, and tells the host if the player `leaves`, so it hands their formations to the AI at once and gives the seat up,
+// key and all. The word may be lost, and then the host finds the player silent a little later.
+pub fn close(served: own Served, allocator: *mut mem::Allocator, leaves: bool) {
+    if leaves {
+        let leave = handshake::encode_leave(mut allocator, handshake::VERSION, served.key)
+        udp::send(&served.socket, mut allocator, served.host, leave.slice(0, leave.len())) orelse err {
+            eprintln("client: could not tell the host the player leaves: ${err}")
+        }
     }
     udp::close(own served.socket)
 }
@@ -551,8 +705,10 @@ fn mean_blows(served: *Served) -> [2]f32 {
     let mut counts = [2]int(fill = 0)
     for agent, member in served.roster {
         if served.motion[agent].standing {
-            let side = if member.battle_side == served.side then 0 else 1
-            set sums[side]   += served.units[served.cast.entry(agent)].damage
+            let side       = if member.battle_side == served.side then 0 else 1
+            let unit       = &served.units[served.cast.entry(agent)]
+            let melee_slot = unit.first_melee_slot()
+            set sums[side]   += unit.weapons[if melee_slot >= 0 then melee_slot else 0].damage
             set counts[side] += 1
         }
     }
@@ -606,20 +762,27 @@ pub fn forces(served: *Served) -> ForceSnapshot {
     )
 }
 
-// The most blocks every member of the battle takes together, at the fullest tier: every agent's corpse,
-// which takes no fewer than it does standing, plus the extra blocks of up to one standard bearer per formation, up to
-// SEATS_MOST seated avatars, and the fallen ones that keep their look.
+// The most blocks every member of the battle takes together, at the fullest tier: every agent's corpse, which takes no
+// fewer than it does standing, as a soldier's or as a bearer's, since a standard may pass through every hand of its
+// formation, plus the extra blocks of up to two standing bearers per formation, whom it shows for a moment where a standard
+// changes hands between agents told of at different ticks, up to SEATS_MOST seated avatars, and the fallen ones that keep
+// their look.
 pub fn blocks_most(served: *Served, rig: *pose::Rig) -> int {
     let mut total        = 0
     let mut bearer_extra = 0
     let mut avatar_extra = 0
     for member in served.roster {
-        let base = rig.corpse_blocks_of(member.standing)
+        let mut base = rig.corpse_blocks_of(member.bearer)
+        for slot in 0..member.standing.count {
+            set base = max(base, rig.corpse_blocks_of(member.standing.kinds[slot]))
+        }
         set total += base
         set bearer_extra = max(bearer_extra, max(0, rig.blocks_of(member.bearer) - base))
-        set avatar_extra = max(avatar_extra, max(0, rig.corpse_blocks_of(member.avatar) - base))
+        for slot in 0..member.avatar.count {
+            set avatar_extra = max(avatar_extra, max(0, rig.corpse_blocks_of(member.avatar.kinds[slot]) - base))
+        }
     }
-    let bearers = min(served.bearers.len(), served.roster.len())
+    let bearers = min(2 * served.bearers.len(), served.roster.len())
     let seats   = min(header_code::SEATS_MOST + AVATARS_LIE_MOST, served.roster.len())
     return total + (bearers * bearer_extra) + (seats * avatar_extra)
 }
@@ -628,9 +791,37 @@ pub fn local_s(served: *Served) -> f64 {
     return served.scene_s orelse served.began.elapsed().secs()
 }
 
+// The battle time shown on screen, in seconds; none until the first snapshot arrives.
+pub fn battle_s(served: *Served) -> ?f32 {
+    if served.newest == 0 {
+        return none
+    }
+    return some(f32(served.seen / served.tick_hz))
+}
+
+// Current monotonic view tick for mid-frame input stamping without advancing `view` or duplicating histogram samples.
+fn seen_now(served: *Served) -> f64 {
+    if served.newest == 0 {
+        return served.seen
+    }
+    return max(served.seen, served.view.peek_s(served.local_s()) * served.tick_hz)
+}
+
 // How long the host has been silent to a client that listened, in seconds.
 pub fn silent_s(served: *Served) -> f64 {
     return served.listening.silent_s
+}
+
+// Whether the host has been silent for longer than the soldiers are carried on by their velocity: they stand from then
+// on, and whatever way the avatar went on it would be thrown back once the host is heard.
+pub fn stalled(served: *Served) -> bool {
+    return served.listening.silent_s > served.extrapolation_s
+}
+
+// Whether the host has been silent for so long that a run no player watches ends, and a player is told how to close theirs.
+// The client listens on all the same: a host or a link that is back later gives them their battle back.
+pub fn unanswered(served: *Served) -> bool {
+    return served.listening.silent_s > served.silence_s
 }
 
 // Authoritative avatar transitions accepted during this frame's `take()`.
@@ -647,28 +838,38 @@ pub fn take(
     frame:   *mut mem::Allocator,
     frame_s: f32,
     mut out: []mut battle_view::AgentView,
-) -> Intake | udp::SendFailed {
+) -> Intake | udp::SocketFailed {
     mut served.body_changes.clear()
     set served.frame_s = f64(frame_s)
-    let stood_s        = mut served.listening.listen(served.began.elapsed().secs())
-    mut served.states.stood(int(ceil(stood_s * served.tick_hz)))
+    // by the scene's seconds where a bench says them: its host answers within them however long a frame takes to draw
+    mut served.listening.listen(served.local_s())
     let decode_ns = mut served.receive(mut keep) orelse return
-    let acks      = mut served.states.take_acks(mut frame)
+    if served.newest > 0 {
+        set served.seen = mut served.view.now_s(served.local_s()) * served.tick_hz
+        mut served.activate_struck()
+    }
+    let acks = mut served.states.take_acks(mut frame)
+    let asks = mut served.rejoin.asks(served.listening.silent_s)
     if acks.len() > 0 or (served.avatar.last_input() > served.told) or served.command.fresh or served.fighter.owes() or (served.stance.number != served.told_stance) {
         mut served.say(mut frame, acks) orelse return
+    }
+    // the host hands a cookie to a player it does not send to where they speak from: their address is another than it was, or
+    // the AI has had their seat. A join takes the seat back, or there; one lost is said again, since the next command is
+    // answered with a cookie again
+    if asks or served.cookie != none {
+        let join = join_of(mut frame, served.digest, served.key, goes_on = true, cookie = served.cookie orelse 0)
+        set served.cookie = none
+        let _ = mut served.reach.send(&served.socket, mut frame, served.host, join.slice(0, join.len()), served.began.elapsed().secs()) orelse return
     }
     let predicted = mut served.avatar.shown(frame_s)
     if served.newest == 0 {
         return Intake(agents = 0, decode_ns = decode_ns, avatar = none, avatar_at = none)
     }
-    let local_s     = served.local_s()
-    let seen_at     = mut served.view.now_s(local_s) * served.tick_hz
-    set served.seen = seen_at
+    let seen_at = served.seen
     // cleared here and not on every return above: a frame that shows nothing is not drawn
     set served.hit_count = 0
     set served.mine      = none
-    mut served.raise_standards()
-    let placed = mut served.place(seen_at, predicted, mut out)
+    let placed           = mut served.place(seen_at, predicted, mut out)
     mut served.show_stops(placed.mine_at, mut out.slice(0, placed.count))
     mut served.list_blows(mut keep)
     mut served.feel(placed.count == served.roster.len(), seen_at, placed.stale_ticks, f64(frame_s), served.avatar.moved_m)
@@ -699,12 +900,20 @@ fn place(served: *mut Served, seen_at: f64, predicted: ?sim::Motion, mut out: []
         let agents = served.states.agents_of(block)
         let newest = newest_of(&served.states, block, served.newest)
         for agent in agents.first..agents.last {
-            let drawn            = if agent == served.avatar.agent then predicted else none
-            set out[count]       = mut served.view(agent, span, seen_at, drawn)
+            // the states the view lies between are read once, for all that follows: every agent of the battle passes here every frame
+            let from  = served.states.held(span.first_tick(), agent)
+            let until = if span.before != 0 and span.after != 0 {
+                some(served.states.held(span.after, agent))
+            } else {
+                none
+            }
+            let drawn = if agent == served.avatar.agent then predicted else none
+            // handed on by pointer: a copy of them at each call costs what reading them once saves
+            set out[count]       = mut served.view(agent, span, &from, &until, seen_at, drawn)
             set out[count].fight = if agent == served.avatar.agent {
                 mut served.own_fight(newest)
             } else {
-                mut served.fight_of(agent, span, newest)
+                mut served.fight_of(agent, span, newest, &from)
             }
             if not served.felt.clashing() and served.seat_of[agent] < 0 and out[count].fight.blow >= 0 {
                 mut served.felt.contact(served.newest)
@@ -750,63 +959,47 @@ fn feel(served: *mut Served, placed: bool, seen_at: f64, stale_ticks: f64, frame
     }
 }
 
-// Gives the standard of every formation whose bearer has fallen, or is a player's, or who has none yet, to the soldier
-// of it nearest its middle who stands and is no player's, as the last frame placed them; a formation none of whose
-// soldiers can carry it shows none until one can, and a formation of one, with no one to rally, shows none.
-fn raise_standards(served: *mut Served) {
-    for formation in 0..served.bearers.len() {
-        let bearer = served.bearers[formation]
-        if bearer >= 0 and served.motion[bearer].standing and served.seat_of[bearer] < 0 {
-            continue
+// Takes the host's word on whether `agent` carries its formation's standard, which world::raise_standards gives him, or
+// fell with it: he is armed and drawn as its bearer from then on, and lies as one, though the standard is a comrade's
+// once he falls. The blow he last struck was another weapon's, which the bearer's body does not strike. A standard changes
+// hands between two agents whose states may be of different ticks, and then the newer word names the bearer.
+fn hear_of_standard(served: *mut Served, agent: int, bears: bool, alive: bool) {
+    let formation = served.roster[agent].formation
+    let bearer    = served.bearers[formation]
+    let old_unit  = &served.units[served.cast.entry(agent)]
+    let old_slot  = clamp(served.motion[agent].active_slot, 0, int(old_unit.weapon_count) - 1)
+    let held_ws   = old_unit.weapons[old_slot]
+    if mut served.cast.bear(agent, bears) {
+        set served.motion[agent].blow = -1
+        let new_unit = &served.units[served.cast.entry(agent)]
+        let new_ws   = new_unit.weapons[0]
+        if new_ws.is_ranged != held_ws.is_ranged or new_ws.weapon != held_ws.weapon {
+            // the host drops the blow he held back, and one begun in the same tick is raised from rest
+            reset_cock_motion(&mut served.motion[agent])
         }
-        let first = served.firsts[formation]
-        let last  = served.firsts[formation + 1]
-        if last - first < 2 {
-            continue
+    }
+    if bears and alive {
+        if bearer < 0 or served.motion[agent].told_at >= served.motion[bearer].told_at {
+            set served.bearers[formation] = agent
         }
-        let mut sum_x: f32 = 0.0
-        let mut sum_z: f32 = 0.0
-        let mut found      = 0
-        for agent in first..last {
-            let motion = served.motion[agent]
-            if motion.placed and motion.standing {
-                set sum_x += motion.x
-                set sum_z += motion.z
-                set found += 1
-            }
-        }
-        let mut chosen = -1
-        if found > 0 {
-            let mid_x = sum_x / f32(found)
-            let mid_z = sum_z / f32(found)
-            let mut nearest: f32 = 0.0
-            for agent in first..last {
-                let motion = served.motion[agent]
-                if not motion.placed or not motion.standing or served.seat_of[agent] >= 0 {
-                    continue
-                }
-                let dx       = motion.x - mid_x
-                let dz       = motion.z - mid_z
-                let distance = (dx * dx) + (dz * dz)
-                if chosen < 0 or distance < nearest {
-                    set chosen  = agent
-                    set nearest = distance
-                }
-            }
-        }
-        set served.bearers[formation] = chosen
+    } else if bearer == agent {
+        set served.bearers[formation] = -1
     }
 }
 
-// Takes every datagram waiting, and says how long decoding them took. Only the host's are taken in: anything else
-// sent to the client's port is let go unread, and the first such is logged, since a host that answers from another
-// address than the one joined (several interfaces, a NAT) would otherwise show only as silent. eprintln, since
-// std/log's lines are lost while a thread runs (L-GDSGKC43TNDNTCXZ).
+// Takes up to RECEIVE_MOST waiting datagrams and skipped steps, and says how long decoding them took. Only the host's
+// are taken in: anything else sent to the client's port is let go unread, and the first such is logged, since a host
+// that answers from another address than the one joined (several interfaces, a NAT) would otherwise show only as silent.
+// eprintln, since std/log's lines are lost while a thread runs (L-GDSGKC43TNDNTCXZ).
 fn receive(served: *mut Served, keep: *mut mem::Allocator) -> u64 | udp::SocketFailed {
     let mut spent: u64 = 0
-    loop {
-        let received = udp::receive(&served.socket, mut keep, mut served.buf.slice(0, served.buf.len())) orelse return
-        let taken    = received orelse return spent
+    for _ in 0..RECEIVE_MOST {
+        let step  = udp::receive(&mut served.socket, mut keep, mut served.buf.slice(0, served.buf.len())) orelse return
+        let taken = if step as udp::Step.{
+            Got     => step.value
+            Skipped => continue
+            Empty   => return spent
+        }
         if not udp::same(taken.from, served.host) {
             if not served.foreign_noted {
                 set served.foreign_noted = true
@@ -815,8 +1008,8 @@ fn receive(served: *mut Served, keep: *mut mem::Allocator) -> u64 | udp::SocketF
             continue
         }
         let heard = handshake::Downstream.read(mut keep, served.buf.slice(0, taken.count), handshake::VERSION) orelse continue
-        // what is not news or the outcome (an accept again, a refusal of an earlier datagram) says nothing the battle
-        // needs; the host says the outcome again every so often, and the first is kept
+        // a refusal of an earlier datagram says nothing the battle needs; the host says the outcome again every so often,
+        // and the first is kept
         let body = if heard as handshake::Downstream.{
             News  => heard.value
             Ended => {
@@ -825,11 +1018,22 @@ fn receive(served: *mut Served, keep: *mut mem::Allocator) -> u64 | udp::SocketF
                 }
                 continue
             }
-            else => continue
+            Cookie => {
+                set served.cookie = heard.value
+                continue
+            }
+            Accepted => {
+                mut served.answered(&heard.value)
+                continue
+            }
+            Refused => continue
         }
         if let down = fight::Down.decode(mut keep, body) {
             if down.tick >= served.newest - served.states.depth() {
-                mut served.heed(mut keep, mut served.fighter.hear(mut keep, &down))
+                mut served.heed(mut keep, mut served.fighter.hear(mut keep, &down, served.roster.len()))
+                if served.fighter.has_auth_slot() {
+                    mut served.reconcile_avatar_slot(mut keep, served.fighter.auth_slot(), served.fighter.auth_swapping_seen(), served.fighter.auth_tick())
+                }
             }
             continue
         }
@@ -840,6 +1044,9 @@ fn receive(served: *mut Served, keep: *mut mem::Allocator) -> u64 | udp::SocketF
         // a datagram that is dropped still cost its decoding, which belongs to the snapshot being taken in
         let landed = arrival orelse {
             set served.pending_ns += decoded
+            if served.states.ahead {
+                mut served.rejoin.doubt()
+            }
             continue
         }
         let tick = landed.tick
@@ -851,10 +1058,11 @@ fn receive(served: *mut Served, keep: *mut mem::Allocator) -> u64 | udp::SocketF
             set served.pending_ns   = 0
         }
         set served.pending_ns += decoded
-        // only the newest snapshot's datagrams show the host alive: a host begun again, whose ticks lie behind
-        // the newest held, must end in silence
+        // only the newest snapshot's datagrams show the host alive: one begun again, whose ticks lie behind the newest
+        // held, is silent to this battle
         if tick >= served.newest {
             mut served.listening.heard()
+            mut served.rejoin.heard()
         }
         if tick > served.newest {
             if served.newest > 0 {
@@ -880,7 +1088,7 @@ fn receive(served: *mut Served, keep: *mut mem::Allocator) -> u64 | udp::SocketF
         // overtake each other
         if let named = landed.players and tick > served.players_tick {
             set served.players_tick = tick
-            mut served.seat_players(named)
+            mut served.seat_players(named, tick)
         }
         if landed.avatar != none and tick == served.newest {
             set served.lead_seen = true
@@ -888,73 +1096,171 @@ fn receive(served: *mut Served, keep: *mut mem::Allocator) -> u64 | udp::SocketF
         if let word = landed.avatar and tick > served.word_tick {
             let first_word       = served.word_tick == 0
             set served.word_tick = tick
-            if word.agent == served.avatar.agent {
+            let re_embodied      = not first_word and word.owned_since != served.owned_since
+            if word.agent == served.avatar.agent and not re_embodied {
                 if first_word {
+                    set served.owned_since = word.owned_since
+                    mut served.prune_struck_before(word.agent, word.owned_since)
                     mut served.fighter.anchor(tick)
                 }
-                let miss = mut served.avatar.hear(word, landed.input_ack)
+                let raw_slot      = int(word.slot_flags & header_code::AVATAR_SLOT_MASK)
+                let word_swapping = (word.slot_flags & header_code::AVATAR_SWAPPING) != 0
+                mut served.reconcile_avatar_slot(mut keep, raw_slot, word_swapping, tick)
+                let miss = mut served.avatar.hear(word, landed.input_ack, tick)
                 mut served.felt.missed(miss)
                 if word.agent != served.last_word_agent or word.alive != served.last_word_alive {
                     mut served.body_changes.push(mut keep, BodyChange(tick = tick, agent = word.agent, alive = word.alive))
                     set served.last_word_agent = word.agent
                     set served.last_word_alive = word.alive
                 }
-            } else if word.agent < served.roster.len() {
-                let unit = served.units[served.cast.entry(word.agent)]
-                mut served.avatar.embody(word, unit, landed.input_ack)
-                mut served.fighter.embody(mut keep, &served.rules, &unit, tick)
-                if word.agent != served.last_word_agent or word.alive != served.last_word_alive {
-                    mut served.body_changes.push(mut keep, BodyChange(tick = tick, agent = word.agent, alive = word.alive))
-                    set served.last_word_agent = word.agent
-                    set served.last_word_alive = word.alive
+            } else if word.agent >= 0 and word.agent < served.roster.len() {
+                mut served.embody_avatar(mut keep, word, landed.input_ack, tick)
+            }
+        }
+    }
+    return spent
+}
+
+// Reconciles the local fighter's active slot and swapping status against authoritative `AvatarState.slot_flags`
+// without resetting ownership, event, or verdict state.
+fn reconcile_avatar_slot(served: *mut Served, keep: *mut mem::Allocator, word_slot: int, word_swapping: bool, tick: int) {
+    let agent = served.avatar.agent
+    if agent < 0 or agent >= served.roster.len() {
+        return
+    }
+    let unit      = &served.units[served.cast.entry(agent)]
+    let safe_slot = if word_slot >= 0 and word_slot < int(unit.weapon_count) then word_slot else 0
+    let cooldown  = if safe_slot != served.fighter.active_slot {
+        resolve_person_skill(
+            &served.skills,
+            &served.rules,
+            served.people.slice(0, served.people.len()),
+            served.agent_person.slice(0, served.agent_person.len()),
+            agent,
+            unit,
+            slot = safe_slot,
+        ).cooldown_ticks
+    } else {
+        served.fighter.cooldown()
+    }
+    let _ = mut served.fighter.reconcile_slot(mut keep, &served.rules, unit, safe_slot, word_swapping, tick, cooldown)
+}
+
+// Switches the player's local avatar and combat state to the body `word` names at `tick`, including same-agent
+// re-embodiment when `word.owned_since` advances after a dropped intermediate spectate snapshot. Clears `ruled` and
+// prunes only incoming `struck` entries proven obsolete (`victim == word.agent` predating `word.owned_since`, or
+// `prev_agent` at or before `tick` on a body switch), resetting only unshown future-scheduled entries to unactivated
+// (preserving the display clock of surviving entries that already showed so delayed `owned_since` updates never
+// restart them) so future-tick departing-body and other-victim hits survive reordered spectate/re-embody packets
+// without flashing on the wrong body.
+fn embody_avatar(served: *mut Served, keep: *mut mem::Allocator, word: header_code::AvatarState, input_ack: int, tick: int) {
+    let prev_agent = served.avatar.agent
+    if tick > served.word_tick {
+        set served.word_tick = tick
+    }
+    set served.owned_since = word.owned_since
+    mut served.prune_struck_on_embody(prev_agent, word.agent, word.owned_since, tick)
+    if prev_agent >= 0 and prev_agent < served.motion.len() {
+        mark_handover(&mut served.motion[prev_agent], tick)
+    }
+    if word.agent != prev_agent {
+        mark_handover(&mut served.motion[word.agent], tick)
+    }
+    let unit          = served.units[served.cast.entry(word.agent)]
+    let raw_slot      = int(word.slot_flags & header_code::AVATAR_SLOT_MASK)
+    let word_swapping = (word.slot_flags & header_code::AVATAR_SWAPPING) != 0
+    let safe_slot     = if raw_slot >= 0 and raw_slot < int(unit.weapon_count) then raw_slot else 0
+    let resolved      = resolve_person_skill(
+        &served.skills,
+        &served.rules,
+        served.people.slice(0, served.people.len()),
+        served.agent_person.slice(0, served.agent_person.len()),
+        word.agent,
+        &unit,
+        slot = safe_slot,
+    )
+    mut served.avatar.embody(word, unit, input_ack)
+    mut served.fighter.embody(mut keep, &served.rules, word.agent, &unit, resolved.cooldown_ticks, tick, slot = safe_slot, swapping = word_swapping)
+    set served.ruled = none
+    if word.alive {
+        mut served.skill_bout.on_embody(mut keep, word.agent, unit.id, resolved)
+    }
+    if word.agent != served.last_word_agent or word.alive != served.last_word_alive {
+        mut served.body_changes.push(mut keep, BodyChange(tick = tick, agent = word.agent, alive = word.alive))
+        set served.last_word_agent = word.agent
+        set served.last_word_alive = word.alive
+    }
+}
+
+// Updates `players` and `seat_of` to reflect `named` at `handover_tick`, resetting cocking visual motion and
+// arming a playback handover fence on any agent whose seat ownership changes (vacated, taken over, or transferred
+// between seats) while leaving unchanged seated agents intact.
+fn apply_seat_players(players: *mut header_code::Players, mut seat_of: []mut int, mut motion: []mut Motion, named: header_code::Players, handover_tick: int) {
+    for seat in 0..header_code::SEATS_MOST {
+        let prev = players.agents[seat]
+        if header_code::holds(players, seat) and prev < seat_of.len() {
+            let still_same = header_code::holds(&named, seat) and named.agents[seat] == prev
+            if not still_same {
+                if prev < motion.len() {
+                    mark_handover(&mut motion[prev], handover_tick)
                 }
+                set seat_of[prev] = -1
+            }
+        }
+    }
+    set *players = named
+    for seat in 0..header_code::SEATS_MOST {
+        let next = players.agents[seat]
+        if header_code::holds(players, seat) and next < seat_of.len() {
+            if seat_of[next] != seat {
+                if next < motion.len() {
+                    mark_handover(&mut motion[next], handover_tick)
+                }
+                set seat_of[next] = seat
             }
         }
     }
 }
 
 // Takes `named` to be who holds which seat. An agent the host names that the battle does not have is no one's to mark.
-fn seat_players(served: *mut Served, named: header_code::Players) {
-    for seat in 0..header_code::SEATS_MOST {
-        if let agent = served.marked_agent(seat) {
-            set served.seat_of[agent] = -1
-        }
-    }
-    set served.players = named
+fn seat_players(served: *mut Served, named: header_code::Players, handover_tick: int) {
+    apply_seat_players(&mut served.players, mut served.seat_of.slice(0, served.seat_of.len()), mut served.motion.slice(0, served.motion.len()), named, handover_tick)
     mut served.cast.hear(named)
-    for seat in 0..header_code::SEATS_MOST {
-        if let agent = served.marked_agent(seat) {
-            set served.seat_of[agent] = seat
-        }
-    }
 }
 
-// The agent of the battle the player of `seat` steers, as the host's newest word on the players says, if a player
-// holds it.
-fn marked_agent(served: *Served, seat: int) -> ?int {
-    let agent = served.players.agents[seat]
-    if header_code::holds(&served.players, seat) and agent < served.seat_of.len() {
-        return agent
+// Takes in that a host answered a join: one that knows the player by their key is the host they were with, so its news is
+// believed from the tick it says it is at.
+fn answered(served: *mut Served, accept: *handshake::Accept) {
+    if accept.key != served.key or accept.seat != served.seat {
+        return
     }
-    return none
+    if served.rejoin.doubted {
+        eprintln("client: the host ran on from tick ${served.newest} to ${accept.tick} meanwhile, and knows the player: the battle goes on")
+    }
+    mut served.states.vouch(accept.tick)
 }
 
-// Tells the host the avatar's newest inputs and its fight, again, and confirms `acks`.
-fn say(served: *mut Served, allocator: *mut mem::Allocator, acks: Array[uplink::Ack]) -> Nothing | udp::SendFailed {
-    let inputs  = served.avatar.said(mut allocator)
-    let orders = Array[uplink::Order].from(mut allocator, served.command.unacked.slice(0, served.command.unacked.len()))
-    let command = uplink::Command(newest = inputs.newest, steers = inputs.steers, orders = orders, acks = acks, turn_ack = 0, fight = served.fighter.told(mut allocator, served.seen), stance = served.stance)
-    let bytes   = uplink::encode(&command, mut allocator)
-    let framed  = handshake::frame_command(mut allocator, handshake::VERSION, served.key, bytes.slice(0, bytes.len()))
-    udp::send(&served.socket, mut allocator, served.host, framed.slice(0, framed.len())) orelse return
+// Tells the host the avatar's newest inputs and its fight, again, and confirms `acks`. A command that cannot be sent is
+// taken for said, as one lost on its way is.
+fn say(served: *mut Served, allocator: *mut mem::Allocator, acks: Array[uplink::Ack]) -> Nothing | udp::SocketFailed {
+    let inputs      = served.avatar.said(mut allocator)
+    let order_count = min(served.command.unacked.len(), uplink::ORDERS_PER_COMMAND_MOST)
+    let orders      = Array[uplink::Order].from(mut allocator, served.command.unacked.slice(0, order_count))
+    let command     = uplink::Command(newest = inputs.newest, steers = inputs.steers, orders = orders, acks = acks, turn_ack = 0, fight = served.fighter.told(mut allocator, served.seen), stance = served.stance)
+    let bytes       = uplink::encode(&command, mut allocator)
+    let framed = handshake::frame_command(mut allocator, handshake::VERSION, served.key, bytes.slice(0, bytes.len()))
+    let _ = mut served.reach.send(&served.socket, mut allocator, served.host, framed.slice(0, framed.len()), served.began.elapsed().secs()) orelse return
     set served.told          = inputs.newest
     set served.told_stance   = served.stance.number
     set served.command.fresh = false
 }
 
-// Takes in the host's new word on the fight: each verdict and each blow at the avatar shows from when its blow lands,
-// or from now if that has passed.
+// Takes in the host's new word on the fight: a verdict on the avatar's newest blow shows from when the blow lands or
+// from now if that has passed, while incoming blows at an avatar are queued unactivated for post-`view.now_s()`
+// recency gating and activation in `take()`. Older verdicts and fenced or stale incoming blows are still recorded for
+// telemetry, stops, skill bouts and the blow log without surfacing over the current body.
 fn heed(served: *mut Served, keep: *mut mem::Allocator, news: fighter::News) {
+    let newest_blow = served.fighter.newest_blow()
     let mut fought = &mut served.fought
     for verdict in news.verdicts {
         if verdict.fate == {
@@ -967,13 +1273,17 @@ fn heed(served: *mut Served, keep: *mut mem::Allocator, news: fighter::News) {
             set fought.early += 1
         }
         mut fought.ruled_ns.record(served.ticks_ns(served.seen - land))
-        set served.ruled = some(Flash(fate = verdict.fate, aim = verdict.aim, from = max(land, served.seen)))
-        mut served.stops.rule(served.avatar.agent, land, stopped = verdict.fate == fight::Fate.Blocked)
-        mut served.judged.push(mut keep, Judged(attacker = served.avatar.agent, aim = verdict.aim, fate = verdict.fate, land = verdict.land))
+        if newest_blow > 0 and verdict.id == newest_blow {
+            set served.ruled = some(Flash(blow = verdict.id, fate = verdict.fate, aim = verdict.aim, from = max(land, served.seen)))
+        }
+        if verdict.attacker >= 0 and verdict.attacker < served.roster.len() {
+            mut served.stops.rule(verdict.attacker, land, stopped = verdict.fate == fight::Fate.Blocked)
+            mut served.judged.push(mut keep, Judged(attacker = verdict.attacker, aim = verdict.aim, fate = verdict.fate, land = verdict.land))
+        }
     }
     for blow in news.struck {
         // an agent the host names that the battle does not have struck no one
-        if blow.attacker >= served.roster.len() {
+        if blow.attacker < 0 or blow.attacker >= served.roster.len() or blow.victim < 0 or blow.victim >= served.roster.len() {
             continue
         }
         if blow.fate == fight::Fate.Hit {
@@ -983,9 +1293,152 @@ fn heed(served: *mut Served, keep: *mut mem::Allocator, news: fighter::News) {
         }
         let land = f64(blow.land)
         mut fought.struck_ns.record(served.ticks_ns(served.seen - land))
-        set served.struck = some(Flash(fate = blow.fate, aim = -1, from = max(land, served.seen)))
+        let foe_unit = served.units[served.cast.entry(blow.attacker)]
+        let foe_slot = clamp(served.motion[blow.attacker].active_slot, 0, int(foe_unit.weapon_count) - 1)
+        let foe_res  = resolve_person_skill(
+            &served.skills,
+            &served.rules,
+            served.people.slice(0, served.people.len()),
+            served.agent_person.slice(0, served.agent_person.len()),
+            blow.attacker,
+            &foe_unit,
+            slot = foe_slot,
+        )
+        mut served.skill_bout.record_foe_blow(mut keep, blow.attacker, foe_unit.id, foe_res, blow.land)
+        // Queue raw incoming blows without binding `from` or checking `NEWS_S` against the pre-`view.now_s()`
+        // `served.seen`; `activate_struck()` in `take()` evaluates both against the fresh view clock so flashes
+        // buffered across a stall never expire before embodiment while old wounds past `NEWS_S` are still dropped.
+        let fenced = served.word_tick > 0 and blow.victim == served.avatar.agent and blow.land < served.owned_since
+        if not fenced {
+            mut served.push_struck(mut keep, PendingStruck(
+                victim    = blow.victim,
+                land      = blow.land,
+                fate      = blow.fate,
+                activated = false,
+                from      = 0.0,
+            ))
+        }
         mut served.stops.rule(blow.attacker, land, stopped = blow.fate == fight::Fate.Blocked)
         mut served.judged.push(mut keep, Judged(attacker = blow.attacker, aim = -1, fate = blow.fate, land = blow.land))
+    }
+}
+
+// Appends an unactivated incoming-hit entry to the bounded `struck` buffer. Coalesces unactivated entries sharing
+// `(victim, land)` in favour of `Hit` over `Blocked`; when full, evicts the oldest non-current-avatar entry first,
+// falling back to the lowest-`land` current-avatar entry.
+fn push_struck(served: *mut Served, keep: *mut mem::Allocator, entry: PendingStruck) {
+    for mut existing in &mut served.struck {
+        if not existing.activated and existing.victim == entry.victim and existing.land == entry.land {
+            if entry.fate == fight::Fate.Hit {
+                set existing.fate = fight::Fate.Hit
+            }
+            return
+        }
+    }
+    if served.struck.len() >= STRUCK_KEPT {
+        let evict = served.struck.index_of_where({ existing =>
+            existing.victim != served.avatar.agent
+        }) orelse {
+            let mut oldest = 0
+            for idx, existing in served.struck {
+                if existing.land < served.struck[oldest].land {
+                    set oldest = idx
+                }
+            }
+            oldest
+        }
+        let _ = mut served.struck.remove_at(evict)
+    }
+    mut served.struck.push(mut keep, entry)
+}
+
+// Drops pending or active entries for `agent` that predate `owned_since` (used when `first_word` establishes the
+// authoritative ownership fence).
+fn prune_struck_before(served: *mut Served, agent: int, owned_since: int) {
+    mut served.struck.remove_where({ entry =>
+        entry.victim == agent and entry.land < owned_since
+    })
+}
+
+// Prunes incoming-hit entries proven obsolete at an embodiment transition (`prev_agent` -> `new_agent` at `tick`
+// with ownership from `owned_since`). Preserves the display clock of surviving entries that have already entered
+// their display window (`from <= served.seen`) so delayed `owned_since` snapshots never restart an already-shown
+// flash, while resetting unshown future-scheduled entries (`from > served.seen`) to unactivated for Phase 2.
+fn prune_struck_on_embody(served: *mut Served, prev_agent: int, new_agent: int, owned_since: int, tick: int) {
+    let seen = served.seen
+    mut served.struck.remove_where({ entry =>
+        (entry.victim == new_agent and entry.land < owned_since) or
+            (prev_agent != new_agent and entry.victim == prev_agent and entry.land <= tick)
+    })
+    for mut entry in &mut served.struck {
+        if entry.activated and entry.from > seen {
+            set entry.activated = false
+            set entry.from      = 0.0
+        }
+    }
+}
+
+// Phase 2 of the incoming-hit flash lifecycle: runs in `take()` strictly after `view.now_s()` updates `served.seen`,
+// dropping unactivated wounds older than `NEWS_S` against the fresh view clock, holding activation until `first_word`
+// establishes authoritative `(avatar.agent, owned_since)`, fencing pre-ownership entries, activating entries for the
+// current avatar, and pruning eclipsed or long-expired activated entries without truncating moddable `showing_s`.
+fn activate_struck(served: *mut Served) {
+    let seen       = served.seen
+    let news_ticks = net_content::NEWS_S * served.tick_hz
+    let keep_ticks = max(net_content::NEWS_S, results::SHOWING_MOST_S) * served.tick_hz
+    let agent      = served.avatar.agent
+    let word_tick  = served.word_tick
+    let owned      = served.owned_since
+
+    mut served.struck.remove_where({ entry =>
+        (word_tick > 0 and entry.victim == agent and entry.land < owned) or
+            (not entry.activated and (seen - f64(entry.land) > news_ticks)) or
+            (entry.activated and (seen - entry.from > keep_ticks))
+    })
+
+    // Hold activation until `first_word` establishes the authoritative `(agent, owned_since)`: on a multi-datagram
+    // first snapshot, a later datagram can advance `served.newest` before datagram 0 carries `AvatarState`.
+    if word_tick == 0 {
+        return
+    }
+
+    for mut entry in &mut served.struck {
+        if not entry.activated and entry.victim == agent {
+            set entry.activated = true
+            set entry.from      = max(f64(entry.land), seen)
+        }
+    }
+
+    let mut keep_idx = 0
+    while keep_idx < served.struck.len() {
+        let entry = served.struck[keep_idx]
+        let mut eclipsed = false
+        if entry.activated and entry.victim == agent {
+            for other_idx, other in served.struck {
+                if other_idx == keep_idx or not other.activated or other.victim != agent {
+                    continue
+                }
+                if other.land > entry.land and (other.from <= seen or other.from <= entry.from) {
+                    set eclipsed = true
+                    break
+                }
+                if other.land == entry.land {
+                    if other.fate == fight::Fate.Hit and entry.fate != fight::Fate.Hit {
+                        set eclipsed = true
+                        break
+                    }
+                    if other.fate == entry.fate and (other.from > entry.from or (other.from == entry.from and other_idx > keep_idx)) {
+                        set eclipsed = true
+                        break
+                    }
+                }
+            }
+        }
+        if eclipsed {
+            let _ = mut served.struck.remove_at(keep_idx)
+        } else {
+            set keep_idx += 1
+        }
     }
 }
 
@@ -995,7 +1448,22 @@ fn list_blows(served: *mut Served, keep: *mut mem::Allocator) {
         if served.seen < f64(blow.land) {
             continue
         }
-        let weapon = served.units[served.cast.entry(blow.attacker)].weapon
+        let unit     = &served.units[served.cast.entry(blow.attacker)]
+        let raw_slot = if blow.aim >= 0 {
+            served.fighter.active_slot
+        } else {
+            served.motion[blow.attacker].active_slot
+        }
+        let safe_slot = clamp(raw_slot, 0, int(unit.weapon_count) - 1)
+        let weapon    = if not unit.weapons[safe_slot].is_ranged {
+            unit.weapons[safe_slot].weapon
+        } else {
+            let melee_slot = unit.first_melee_slot()
+            if melee_slot >= 0 then unit.weapons[melee_slot].weapon else -1
+        }
+        if weapon < 0 {
+            continue
+        }
         if blow.aim >= 0 {
             mut served.blows.struck(mut keep, &served.rules, weapon, blow.aim, blow.fate)
         } else {
@@ -1014,9 +1482,11 @@ fn ticks_ns(served: *Served, ticks: f64) -> u64 {
     return #cast(u64, int(max(ticks, 0.0) / served.tick_hz * 1000000000.0))
 }
 
-// The weapon the avatar, or the soldier the player steers, wields, as the battle's melee numbers it.
+// The melee weapon the avatar, or the soldier the player steers, currently wields, or -1 when holding a ranged weapon.
 pub fn weapon(served: *Served) -> int {
-    return served.units[served.cast.entry(served.avatar.agent)].weapon
+    let unit      = &served.units[served.cast.entry(served.avatar.agent)]
+    let safe_slot = clamp(served.fighter.active_slot, 0, int(unit.weapon_count) - 1)
+    return unit.weapons[safe_slot].weapon
 }
 
 // The side of the mouse's flick that picks the way held up, a blow's drawn back or a guard's; none when the avatar holds
@@ -1048,29 +1518,32 @@ pub fn guarding(served: *Served, allocator: *mut mem::Allocator, seen: camera_pa
 }
 
 // Guards at the aim `guard`, -1 for none, and draws a blow back while the strike button is held and swings it when it is let
-// go, as the player asks: at the tick the last frame showed, from where it showed the avatar, which only a standing
-// avatar does. Raising the guard drops a blow drawn back, so one let go in the same frame swings first; a blow cannot be
-// drawn under a guard, so the guard is lowered before one is drawn. A blow held as long as it may be is dropped, and not
-// drawn again until the button has been let go.
+// go, as the player asks: stamped at the current frame's view clock (`seen_now()` / `view.peek_s`), from the avatar's
+// position in `served.mine`, which only a standing avatar does. Raising the guard drops a blow drawn back, so one let go
+// in the same frame swings first; a blow cannot be drawn under a guard, so the guard is lowered before one is drawn. A
+// blow held as long as it may be is dropped, and not drawn again until the button has been let go.
 pub fn melee(served: *mut Served, keep: *mut mem::Allocator, guard: ?int, strike: controls::Strike) {
     let mine = served.mine orelse return
     if not served.motion[served.avatar.agent].standing {
         return
     }
-    let _ = mut served.fighter.tire(served.seen)
+    let seen = served.seen_now()
+    let _ = mut served.fighter.tire(seen)
     if served.striking and not strike.held {
         let field = served.to_field(mine.x, mine.z)
-        mut served.fighter.aim_at(mut keep, strike.aim, served.seen)
-        if mut served.fighter.release(mut keep, served.seen, field.x, field.y, served.avatar.face) {
+        mut served.fighter.aim_at(mut keep, strike.aim, seen)
+        if mut served.fighter.release(mut keep, seen, field.x, field.y, served.avatar.face) {
+            set served.ruled = none
             set served.fought.blows += 1
+            mut served.skill_bout.record_player_blow(mut keep, served.fighter.last_release())
         }
     }
-    mut served.fighter.hold(mut keep, guard orelse -1, served.seen)
-    mut served.blows.guarded(mut keep, served.fighter.guard, served.seen)
+    mut served.fighter.hold(mut keep, guard orelse -1, seen)
+    mut served.blows.guarded(mut keep, served.fighter.guard, served.fighter.stamp_of(seen))
     if strike.held and not served.striking {
-        let _ = mut served.fighter.draw(mut keep, strike.aim, served.seen)
+        let _ = mut served.fighter.draw(mut keep, strike.aim, seen)
     } else if strike.held {
-        mut served.fighter.aim_at(mut keep, strike.aim, served.seen)
+        mut served.fighter.aim_at(mut keep, strike.aim, seen)
     }
     set served.striking = strike.held
 }
@@ -1084,11 +1557,12 @@ pub fn stand_down(served: *mut Served, keep: *mut mem::Allocator) {
     if served.mine == none or not served.motion[served.avatar.agent].standing {
         return
     }
+    let seen = served.seen_now()
     if served.fighter.cocked() {
-        mut served.fighter.hold(mut keep, served.fighter.cocked_aim, served.seen)
+        mut served.fighter.hold(mut keep, served.fighter.cocked_aim, seen)
     }
-    mut served.fighter.hold(mut keep, -1, served.seen)
-    mut served.blows.guarded(mut keep, -1, served.seen)
+    mut served.fighter.hold(mut keep, -1, seen)
+    mut served.blows.guarded(mut keep, -1, served.fighter.stamp_of(seen))
 }
 
 // Tells the host from the next command on whether the player watches from a free camera, or has none to ask a soldier
@@ -1100,20 +1574,27 @@ pub fn choose(served: *mut Served, watching: bool) {
     }
 }
 
-// Whether the avatar stands while its blow swings, as the host has it stand.
+// Whether the avatar stands while its blow swings, as the host has it stand: unmounted fighters always stop during
+// wind-up; mounted riders keep riding up to `mounted_swing_drive_share` when it is positive.
 pub fn stands(served: *Served) -> bool {
-    return served.fighter.winding(served.seen)
+    let seen    = served.seen_now()
+    let mounted = served.units[served.cast.entry(served.avatar.agent)].mounted
+    return served.fighter.winding(seen) and (not mounted or served.rules.mounted_swing_drive_share <= 0.0)
 }
 
 // How the avatar stands to fight: it holds a blow drawn back, swings one or holds the guard up, and whether it rides.
 pub fn stance(served: *Served) -> avatar::Stance {
+    let seen    = served.seen_now()
     let fighter = &served.fighter
+    let winding = fighter.winding(seen)
     return avatar::Stance(
-        aiming  = fighter.cocked() or fighter.guard >= 0 or fighter.winding(served.seen),
-        mounted = served.units[served.cast.entry(served.avatar.agent)].mounted,
-        share   = served.rules.stance_share,
-        torso   = served.rules.torso_steps,
-        horse   = served.avatar.horse,
+        aiming              = fighter.cocked() or fighter.guard >= 0 or winding,
+        winding             = winding,
+        mounted             = served.units[served.cast.entry(served.avatar.agent)].mounted,
+        share               = served.rules.stance_share,
+        mounted_swing_share = served.rules.mounted_swing_drive_share,
+        torso               = served.rules.torso_steps,
+        horse               = served.avatar.horse,
     )
 }
 
@@ -1122,6 +1603,11 @@ pub fn stance(served: *Served) -> avatar::Stance {
 struct Span {
     before: int,
     after:  int,
+}
+
+// The tick of the state the view starts from.
+fn first_tick(span: Span) -> int {
+    return if span.before == 0 then span.after else span.before
 }
 
 fn bracket(states: *snapshot::Client, block: int, seen_at: f64, newest: int) -> Span {
@@ -1156,45 +1642,49 @@ fn newest_of(states: *snapshot::Client, block: int, newest: int) -> int {
 
 // The view of `agent` at `seen_at`, which also moves its gait and its heading on. The player's own avatar is
 // `drawn` where its prediction puts it, and only its health is the snapshots'.
-fn view(served: *mut Served, agent: int, span: Span, seen_at: f64, drawn: ?sim::Motion) -> battle_view::AgentView {
-    // each state is read from the history once, for all that follows: every agent of the battle passes here every frame
-    let states  = &served.states
-    let from    = states.held(if span.before == 0 then span.after else span.before, agent)
-    let until   = if span.before != 0 and span.after != 0 then some(states.held(span.after, agent))       else none
-    let part    = if until != none then f32((seen_at - f64(span.before)) / f64(span.after - span.before)) else 0.0
-    let carried = if let until = until {
+fn view(served: *mut Served, agent: int, span: Span, from: *snapshot::Held, until: *?snapshot::Held, seen_at: f64, drawn: ?sim::Motion) -> battle_view::AgentView {
+    let part    = if *until != none then f32((seen_at - f64(span.before)) / f64(span.after - span.before)) else 0.0
+    let carried = if let until = *until {
         snapshot::Held(
-            x       = from.x + ((until.x - from.x) * part),
-            y       = from.y + ((until.y - from.y) * part),
-            vel_x   = from.vel_x + ((until.vel_x - from.vel_x) * part),
-            vel_y   = from.vel_y + ((until.vel_y - from.vel_y) * part),
-            health  = from.health,
-            wind    = from.wind,
-            swing   = from.swing,
-            stopped = from.stopped,
-            at_you  = from.at_you,
-            guard   = from.guard,
-            face    = from.face,
-            cocked  = from.cocked,
-            kill    = from.kill,
+            x        = from.x + ((until.x - from.x) * part),
+            y        = from.y + ((until.y - from.y) * part),
+            vel_x    = from.vel_x + ((until.vel_x - from.vel_x) * part),
+            vel_y    = from.vel_y + ((until.vel_y - from.vel_y) * part),
+            health   = from.health,
+            wind     = from.wind,
+            swing    = from.swing,
+            stopped  = from.stopped,
+            at_you   = from.at_you,
+            guard    = from.guard,
+            face     = from.face,
+            cocked   = from.cocked,
+            bears    = from.bears,
+            halted   = from.halted,
+            slot     = from.slot,
+            swapping = from.swapping,
+            pitch    = from.pitch,
+            kill     = from.kill,
         )
     } else if span.before == 0 {
         // the battle's first state still lies ahead: it is shown as it will be
-        from
+        *from
     } else {
         let ahead = f32(min((seen_at - f64(span.before)) / served.tick_hz, served.extrapolation_s))
-        snapshot::Held(x = from.x + (from.vel_x * ahead), y = from.y + (from.vel_y * ahead), vel_x = from.vel_x, vel_y = from.vel_y, health = from.health, wind = from.wind, swing = from.swing, stopped = from.stopped, at_you = from.at_you, guard = from.guard, face = from.face, cocked = from.cocked, kill = from.kill)
+        snapshot::Held(x = from.x + (from.vel_x * ahead), y = from.y + (from.vel_y * ahead), vel_x = from.vel_x, vel_y = from.vel_y, health = from.health, wind = from.wind, swing = from.swing, stopped = from.stopped, at_you = from.at_you, guard = from.guard, face = from.face, cocked = from.cocked, bears = from.bears, halted = from.halted, slot = from.slot, swapping = from.swapping, pitch = from.pitch, kill = from.kill)
     }
     let state = if let predicted = drawn {
-        snapshot::Held(x = predicted.x, y = predicted.y, vel_x = predicted.vel_x, vel_y = predicted.vel_y, health = carried.health, wind = carried.wind, swing = carried.swing, stopped = carried.stopped, at_you = carried.at_you, guard = carried.guard, face = carried.face, cocked = carried.cocked, kill = carried.kill)
+        snapshot::Held(x = predicted.x, y = predicted.y, vel_x = predicted.vel_x, vel_y = predicted.vel_y, health = carried.health, wind = carried.wind, swing = carried.swing, stopped = carried.stopped, at_you = carried.at_you, guard = carried.guard, face = carried.face, cocked = carried.cocked, bears = carried.bears, halted = served.avatar.halted(), slot = carried.slot, swapping = carried.swapping, pitch = carried.pitch, kill = carried.kill)
     } else {
         carried
     }
     let member = served.roster[agent]
+    let place  = vecmath::Vec2(state.x - served.centre_x, state.y - served.centre_z)
+    let going  = mut served.going_over(agent, span, from, until, place)
     let mut motion = &mut served.motion[agent]
-    let x          = state.x - served.centre_x
-    let z          = state.y - served.centre_z
-    let speed      = sqrt((state.vel_x * state.vel_x) + (state.vel_y * state.vel_y))
+    let x          = if let going = going then going.at.x else place.x
+    let z          = if let going = going then going.at.y else place.y
+    let vel        = if let going = going then going.vel  else vecmath::Vec2(state.vel_x, state.vel_y)
+    let speed      = sqrt((vel.x * vel.x) + (vel.y * vel.y))
     let alive      = state.health > 0.0
     let was_placed = motion.placed
     if was_placed {
@@ -1206,9 +1696,10 @@ fn view(served: *mut Served, agent: int, span: Span, seen_at: f64, drawn: ?sim::
     let told_at = if span.before == 0 then span.after else span.before
     // no one says who was hit, so it is read from the health lost; a loss between states further apart than NEWS_S is an
     // old wound, for the view was away or jumped
-    let is_news        = motion.placed and (f64(told_at - motion.told_at) <= NEWS_S * served.tick_hz)
+    let is_news        = motion.placed and (f64(told_at - motion.told_at) <= net_content::NEWS_S * served.tick_hz)
     let took           = if is_news then motion.health_share - share else 0.0
     set motion.told_at = told_at
+    mut served.hear_of_standard(agent, state.bears, alive)
     // one this client never drew standing keeps no time of falling, however late its first state came
     if not alive and motion.placed and motion.standing {
         set motion.fell_at = served.seen
@@ -1234,9 +1725,9 @@ fn view(served: *mut Served, agent: int, span: Span, seen_at: f64, drawn: ?sim::
         // snapping (authoritative sim facing is untouched). Note: for remote mounted agents, `state.face` carries
         // horse body heading; rider torso direction is not separately replicated in snapshots.
         let lock_combat = if seat >= 0 and agent != served.avatar.agent {
-            not mounted and (state.cocked or state.guard >= 0 or state.wind > 0)
+            not mounted and not state.swapping and (state.cocked or state.guard >= 0 or state.wind > 0)
         } else if seat < 0 {
-            not mounted and (state.wind > 0 or state.guard >= 0)
+            not mounted and not state.swapping and (state.cocked or state.wind > 0 or state.guard >= 0)
         } else {
             false
         }
@@ -1247,14 +1738,14 @@ fn view(served: *mut Served, agent: int, span: Span, seen_at: f64, drawn: ?sim::
         }
         set motion.heading_vel = use_vel
         let target_heading     = if use_vel {
-            facing(state.vel_x, state.vel_y)
+            facing(vel.x, vel.y)
         } else if agent == served.avatar.agent {
             // Unmounted local avatar at low speed outside strafe keeps its last heading rather than snapping.
             motion.heading
         } else {
             // the way the states say the agent faces, turned from the one before to the one after while it lives; worked
             // out only for those that go by it, as most of an army does not in most frames
-            if let until = until and until.health > 0.0 {
+            if let until = *until and until.health > 0.0 {
                 lerp_angle(looking(from.face), looking(until.face), part)
             } else {
                 looking(from.face)
@@ -1273,14 +1764,16 @@ fn view(served: *mut Served, agent: int, span: Span, seen_at: f64, drawn: ?sim::
     } else {
         some(served.fell(state.kill, motion.fell_at))
     }
-    // the fallen lie as they stood, but for a bearer, whose standard another has taken up
-    let worn = if alive then seat else mut served.worn_fallen(agent, seat)
-    let kind = if worn >= 0 {
-        member.avatar
-    } else if alive and served.bearers[member.formation] == agent {
+    // the fallen lie as they stood
+    let shown_slot         = if alive and agent == served.avatar.agent then served.fighter.active_slot else state.slot
+    set motion.active_slot = shown_slot
+    let worn               = if alive then seat else mut served.worn_fallen(agent, seat)
+    let kind               = if worn >= 0 {
+        member.avatar.kind_for(shown_slot)
+    } else if state.bears {
         member.bearer
     } else {
-        member.standing
+        member.standing.kind_for(shown_slot)
     }
     if took > 0.0 {
         // a blow that did not kill is taken to come from where the one hit faces, which in a fight is the foe
@@ -1299,9 +1792,24 @@ fn view(served: *mut Served, agent: int, span: Span, seen_at: f64, drawn: ?sim::
         side        = member.side,
         paint       = if worn >= 0 then served.dressed.paint(member.side, worn) else member.side,
         banner      = member.banner,
+        sign        = battle_view::Sign.None,
         fight       = battle_view::AT_REST,
         fell        = fell,
+        halted      = alive and mounted and state.halted,
     )
+}
+
+// Where `agent` is shown on its way to `place`, which its states give it, if it is another player's avatar that a host which
+// stood still has set on.
+fn going_over(served: *mut Served, agent: int, span: Span, from: *snapshot::Held, until: *?snapshot::Held, place: vecmath::Vec2) -> ?struct { at: vecmath::Vec2, vel: vecmath::Vec2 } {
+    let seat = served.seat_of[agent]
+    if seat < 0 or agent == served.avatar.agent {
+        return none
+    }
+    let at     = if let until = *until then vecmath::Vec2(until.x, until.y) else vecmath::Vec2(from.x, from.y)
+    let tick_m = served.units[served.cast.entry(agent)].max_speed / f32(served.tick_hz)
+    mut served.set_on[seat].told(agent, max(span.before, span.after), at, tick_m, served.rounding_m, served.set_on_s)
+    return mut served.set_on[seat].go(vecmath::Vec2(served.motion[agent].x, served.motion[agent].z), place, served.frame_s)
 }
 
 // The seat whose avatar the fallen `agent` lies as, -1 for a soldier, `seat` being whose player it is now, if any. One that
@@ -1334,23 +1842,83 @@ fn fell(served: *Served, kill: ?snapshot::Kill, fell_at: f64) -> battle_view::Fe
 // is raised from the tick it was first seen so, and one it winds up counts down from there to the tick it lands at, which is
 // kept for the strike that follows. Whether a guard stops the blow is read from the state at `newest`, the last to come: it
 // is as the host has it now, and the weapon is drawn meeting the guard before the blow lands.
-fn fight_of(served: *mut Served, agent: int, span: Span, newest: int) -> battle_view::Fight {
-    let from  = if span.before == 0 then span.after else span.before
-    let state = served.states.held(from, agent)
-    if state.health <= 0.0 {
-        return battle_view::AT_REST
+// Clears drawn/cocked animation state on death, cancellation, or avatar handover so stale raise never bleeds into a later swing.
+fn reset_cock_motion(motion: *mut Motion) {
+    set motion.cocked_at = -1.0
+    set motion.drawn     = 0.0
+    set motion.floor     = 0.0
+}
+
+// Records a seat-ownership change at `handover_tick`, clearing immediate cock motion and arming a playback boundary
+// so delayed pre-handover snapshots cannot recreate cock state that bleeds across `from >= handover_tick`.
+fn mark_handover(motion: *mut Motion, handover_tick: int) {
+    reset_cock_motion(mut motion)
+    if handover_tick > motion.handover_tick {
+        set motion.handover_tick = handover_tick
     }
-    let mut motion = &mut served.motion[agent]
-    if state.cocked {
+}
+
+// Updates `motion`'s cock/release/cancel transition state for a replicated agent on frame `seen` from snapshot tick `from`.
+// Returns true while the agent is actively holding a cocked blow (caller renders `drawn_at` immediately).
+fn step_cock_transition(motion: *mut Motion, alive: bool, cocked: bool, wind: int, seen: f64, from: int, blow: int, wind_up_ticks: int, raising: f32) -> bool {
+    if motion.handover_tick > 0 and from >= motion.handover_tick {
+        reset_cock_motion(mut motion)
+        set motion.handover_tick = 0
+    }
+    if not alive {
+        reset_cock_motion(mut motion)
+        return false
+    }
+    if cocked {
         if motion.cocked_at < 0.0 {
-            set motion.cocked_at = served.seen
+            set motion.cocked_at = seen
         }
-        set motion.blow = served.blow_of(agent, state.swing)
-        return served.drawn_at(motion.blow, served.seen - motion.cocked_at, state.guard)
+        set motion.blow = blow
+        return true
     }
     if motion.cocked_at >= 0.0 {
-        set motion.drawn     = served.drawn_share(served.seen - motion.cocked_at)
+        if wind > 0 {
+            set motion.drawn = min(f32(max(seen - motion.cocked_at, 0.0) / f64(wind_up_ticks)), raising)
+        } else {
+            // Cancelled cock (to idle or guard): clear drawn raise and floor so a later direct swing starts fresh.
+            set motion.drawn = 0.0
+            set motion.floor = 0.0
+            if f64(from) >= motion.lands {
+                set motion.blow = -1
+            }
+        }
         set motion.cocked_at = -1.0
+    }
+    if wind <= 0 {
+        set motion.drawn = 0.0
+        if f64(from) >= motion.lands {
+            set motion.floor = 0.0
+        }
+    }
+    return false
+}
+
+fn fight_of(served: *mut Served, agent: int, span: Span, newest: int, state: *snapshot::Held) -> battle_view::Fight {
+    let from = span.first_tick()
+    let mut motion = &mut served.motion[agent]
+    let alive     = state.health > 0.0
+    let unit      = &served.units[served.cast.entry(agent)]
+    let safe_slot = clamp(state.slot, 0, int(unit.weapon_count) - 1)
+    let ranged    = not state.bears and unit.weapons[safe_slot].is_ranged
+    if state.swapping or ranged {
+        let _ = step_cock_transition(mut motion, alive = alive, cocked = false, wind = 0, seen = served.seen, from = from, blow = -1, wind_up_ticks = served.wind_up_ticks, raising = served.raising)
+        set motion.blow = -1
+        if not alive or state.swapping {
+            return battle_view::AT_REST
+        }
+        return battle_view::Fight(blow = -1, wound = 0.0, struck_s = 0.0, guard = state.guard, stop = none)
+    }
+    let blow = if state.cocked or state.wind > 0 then served.blow_of(agent, safe_slot, state.swing) else -1
+    if step_cock_transition(mut motion, alive, state.cocked, state.wind, served.seen, from, blow, served.wind_up_ticks, served.raising) {
+        return served.drawn_at(motion.blow, served.seen - motion.cocked_at, state.guard)
+    }
+    if not alive {
+        return battle_view::AT_REST
     }
     if state.wind > 0 {
         let lands = f64(from + state.wind)
@@ -1359,10 +1927,10 @@ fn fight_of(served: *mut Served, agent: int, span: Span, newest: int) -> battle_
             set motion.floor = motion.drawn
             set motion.drawn = 0.0
         }
-        set motion.blow  = served.blow_of(agent, state.swing)
+        set motion.blow  = blow
         set motion.aim   = state.swing
         set motion.lands = lands
-        mut served.stops.begin(agent, state.swing, lands)
+        mut served.stops.begin(agent, state.swing, lands, slot = safe_slot)
     }
     mut served.hear_of_stop(agent, newest, motion.lands)
     return served.fought_at(motion.blow, motion.lands, state.guard, motion.floor)
@@ -1396,21 +1964,30 @@ fn own_fight(served: *mut Served, newest: int) -> battle_view::Fight {
         return battle_view::AT_REST
     }
     let fighter = &served.fighter
+    if fighter.swapping(served.seen) or fighter.is_ranged {
+        return battle_view::Fight(blow = -1, wound = 0.0, struck_s = 0.0, guard = fighter.guard, stop = none)
+    }
     if fighter.cocked() {
-        return served.drawn_at(served.blow_of(served.avatar.agent, fighter.cocked_aim), served.seen - fighter.cocked_at, fighter.guard)
+        return served.drawn_at(served.blow_of(served.avatar.agent, fighter.active_slot, fighter.cocked_aim), served.seen - fighter.cocked_at, fighter.guard)
     }
     let mut blow = -1
     if fighter.swing >= 0 {
-        set blow = served.blow_of(served.avatar.agent, fighter.swing)
-        mut served.stops.begin(served.avatar.agent, fighter.swing, fighter.lands)
+        set blow = served.blow_of(served.avatar.agent, fighter.active_slot, fighter.swing)
+        mut served.stops.begin(served.avatar.agent, fighter.swing, fighter.lands, slot = fighter.active_slot)
         mut served.hear_of_stop(served.avatar.agent, newest, fighter.lands)
     }
     return served.fought_at(blow, fighter.lands, fighter.guard, served.drawn_share(f64(fighter.held)))
 }
 
-// The blow kind `agent`'s weapon strikes at the aim `aim`, -1 for none.
-fn blow_of(served: *Served, agent: int, aim: int) -> int {
-    return served.rules.weapons[served.units[served.cast.entry(agent)].weapon].offers[aim]
+// The blow kind `agent`'s weapon in `slot` strikes at the aim `aim`, -1 for none or ranged.
+fn blow_of(served: *Served, agent: int, slot: int, aim: int) -> int {
+    let unit        = &served.units[served.cast.entry(agent)]
+    let safe_slot   = clamp(slot, 0, int(unit.weapon_count) - 1)
+    let weapon_slot = &unit.weapons[safe_slot]
+    if weapon_slot.is_ranged or weapon_slot.weapon < 0 or aim < 0 {
+        return -1
+    }
+    return served.rules.weapons[weapon_slot.weapon].offers[aim]
 }
 
 // The fight at the tick the view shows of an agent whose newest blow, of the kind `blow` (-1 for none), lands at the
@@ -1712,11 +2289,25 @@ pub fn march_gap(served: *Served, views: []battle_view::AgentView) -> ?f32 {
 
 // Writes the markers of the players, as `sight` sees them, of the player's command (including any active drag preview)
 // and of the fight's results over `views`, the views written last, into `out`, and says how many blocks they took. What
-// does not fit is left out.
+// does not fit is left out, and so are the results where the camera sees from inside the avatar they stand about: a
+// rider's eyes are as high as they are.
 pub fn mark(served: *Served, look: *marks::Marks, told: *results::Results, views: []battle_view::AgentView, sight: marks::Sight, preview: ?command::DragPreview, mut out: []mut pose::Instance) -> int {
     let mut count = served.mark_players(look, views, sight, mut out)
-    set count += served.mark_command(look, views, sight.inside, preview, mut out.slice(count, out.len()))
-    return count + served.mark_results(told, mut out.slice(count, out.len()))
+    set count += served.mark_command(look, views, preview, mut out.slice(count, out.len()))
+    set count += served.mark_unflown(look, views, sight, mut out.slice(count, out.len()))
+    return if sight.inside == none then count + served.mark_results(told, mut out.slice(count, out.len())) else count
+}
+
+// Has the standard of the selected formation among `views`, the views written last, say that it is selected.
+pub fn sign_standard(served: *Served, look: *marks::Marks, mut views: []mut battle_view::AgentView) {
+    let formation = served.command.selection() orelse return
+    let bearer    = served.bearers[formation]
+    for at in 0..views.len() {
+        if served.shown[at] == bearer and served.motion[bearer].standing {
+            set views[at].sign = look.sign(served.command.refused)
+            return
+        }
+    }
 }
 
 // A mark over each standing avatar a player holds, in their seat's colour, but the one the camera sees from inside.
@@ -1738,8 +2329,8 @@ fn mark_players(served: *Served, look: *marks::Marks, views: []battle_view::Agen
 }
 
 // The markers of the player's command, and once the battle is decided, the banner of what it came to beside the
-// player's avatar. The plate of the soldier the camera sees from `inside` is left out, as it would fill the view.
-fn mark_command(served: *Served, look: *marks::Marks, views: []battle_view::AgentView, inside: ?int, preview: ?command::DragPreview, mut out: []mut pose::Instance) -> int {
+// player's avatar.
+fn mark_command(served: *Served, look: *marks::Marks, views: []battle_view::AgentView, preview: ?command::DragPreview, mut out: []mut pose::Instance) -> int {
     let mut count = 0
     if let verdict = served.verdict() and out.len() >= marks::BANNER_BLOCKS {
         for at, seen in views {
@@ -1768,28 +2359,29 @@ fn mark_command(served: *Served, look: *marks::Marks, views: []battle_view::Agen
     if let drag_preview = preview and count < out.len() {
         set count += look.preview_formation(&drag_preview, served.centre_x, served.centre_z, mut out.slice(count, out.len()))
     }
-    for at, seen in views {
-        if count == out.len() {
-            break
-        }
-        let agent = served.shown[at]
-        if served.roster[agent].formation == formation and served.motion[agent].standing and inside != some(at) {
-            set out[count] = look.plate(seen.x, seen.z, served.command.refused)
-            set count += 1
-        }
-    }
     return count
 }
 
-// The most blocks the markers take: a mark over every seat's avatar, a plate over every soldier of the player's
-// largest formation, a target, an active drag preview, the outcome's banner and the fight's results.
-pub fn marks_most(served: *Served) -> int {
-    let mut largest = 0
-    for formation in served.command.formations {
-        set largest = max(largest, served.roster.count_where({ member => member.formation == formation }))
+// The frame of the standard that the selected formation does not fly, over the first of it who stands. The one the camera
+// sees from inside is passed over, as the frame would fill the view. A bearer who fell since standards were last raised
+// still counts as bearing, as the next one takes it up a frame later, and a frame would flash between them.
+fn mark_unflown(served: *Served, look: *marks::Marks, views: []battle_view::AgentView, sight: marks::Sight, mut out: []mut pose::Instance) -> int {
+    let formation = served.command.selection() orelse return 0
+    if served.bearers[formation] >= 0 or out.len() < marks::FRAME_BLOCKS {
+        return 0
     }
-    return header_code::SEATS_MOST + largest + marks::TARGET_BLOCKS + marks::PREVIEW_BLOCKS_MOST + marks::BANNER_BLOCKS + results::BLOCKS
+    for at, seen in views {
+        let agent = served.shown[at]
+        if served.roster[agent].formation == formation and served.motion[agent].standing and sight.inside != some(at) {
+            return look.frame(look.sign(served.command.refused), seen.x, seen.z, sight, mut out)
+        }
+    }
+    return 0
 }
+
+// The most blocks the markers take: a mark over every seat's avatar, a target, an active drag preview, the frame of a
+// standard, the outcome's banner and the fight's results.
+pub let MARKS_MOST = header_code::SEATS_MOST + marks::TARGET_BLOCKS + marks::PREVIEW_BLOCKS_MOST + marks::FRAME_BLOCKS + marks::BANNER_BLOCKS + results::BLOCKS
 
 // Writes the results over the standing avatar into `out`: the host's verdict on its newest blow once it has landed,
 // unless another winds up, and what the newest blow at it did, each for a while.
@@ -1801,20 +2393,76 @@ fn mark_results(served: *Served, told: *results::Results, mut out: []mut pose::I
     let stand   = results::Stand(x = mine.x, z = mine.z, heading = mine.heading)
     let showing = told.showing_s * served.tick_hz
     let mut count = 0
-    if let ruled = served.ruled and not served.fighter.winding(served.seen) and served.shows(ruled, showing) {
+    if let ruled = served.ruling(showing) {
         set out[count] = told.ruled(stand, ruled.aim, ruled.fate)
         set count += 1
     }
-    if let struck = served.struck and served.shows(struck, showing) {
+    if let struck = served.struck_flash(showing) {
         set out[count] = told.struck(stand, struck.fate)
         set count += 1
     }
     return count
 }
 
-// Whether `flash` shows at the tick the view shows, for `showing` ticks from its own.
-fn shows(served: *Served, flash: Flash, showing: f64) -> bool {
-    return (served.seen >= flash.from) and (served.seen < flash.from + showing)
+// The winning activated incoming-hit flash for the current avatar at `served.seen`, preferring the highest landing
+// tick and breaking equal-tick ties in favour of `Hit` over `Blocked`.
+fn struck_flash(served: *Served, showing: f64) -> ?PendingStruck {
+    let mut best: ?PendingStruck = none
+    for entry in served.struck {
+        if entry.victim != served.avatar.agent or not entry.shows_struck(served.seen, showing) {
+            continue
+        }
+        if let chosen = best {
+            let beats = entry.land > chosen.land or
+                (entry.land == chosen.land and entry.fate == fight::Fate.Hit and chosen.fate != fight::Fate.Hit)
+            if beats {
+                set best = some(entry)
+            }
+        } else {
+            set best = some(entry)
+        }
+    }
+    return best
+}
+
+// What the avatar's newest blow did, for a player who does not see the bar over the avatar: on its clock, for `showing_s`.
+pub fn fate_told(served: *Served, showing_s: f64) -> ?fight::Fate {
+    let ruled = served.ruling(showing_s * served.tick_hz) orelse return none
+    return some(ruled.fate)
+}
+
+// The host's verdict on the avatar's newest blow, while the screen tells it, for `showing` ticks.
+fn ruling(served: *Served, showing: f64) -> ?Flash {
+    let ruled    = served.ruled orelse return none
+    let standing = served.motion[served.avatar.agent].standing
+    let winding  = served.fighter.winding(served.seen)
+    return if ruled.tells(served.seen, showing, standing, winding, served.fighter.newest_blow()) {
+        some(ruled)
+    } else {
+        none
+    }
+}
+
+// Whether the verdict `ruled` is told at the view's tick `seen`, for `showing` ticks: only over an avatar that stands,
+// only for the newest blow let go on the current body, and not while another blow winds up, whose verdict it would be
+// taken for.
+fn tells(ruled: Flash, seen: f64, showing: f64, standing: bool, winding: bool, newest_blow: int) -> bool {
+    return standing and not winding and newest_blow > 0 and ruled.blow == newest_blow and ruled.shows(seen, showing)
+}
+
+// Whether a flash starting at `from` shows at the view's tick `seen`, for `showing` ticks.
+fn flash_shows(from: f64, seen: f64, showing: f64) -> bool {
+    return (seen >= from) and (seen < from + showing)
+}
+
+// Whether `flash` shows at the view's tick `seen`, for `showing` ticks from its own.
+fn shows(flash: Flash, seen: f64, showing: f64) -> bool {
+    return flash_shows(flash.from, seen, showing)
+}
+
+// Whether an activated incoming-hit flash shows at the view's tick `seen`, for `showing` ticks from its own.
+fn shows_struck(entry: PendingStruck, seen: f64, showing: f64) -> bool {
+    return entry.activated and flash_shows(entry.from, seen, showing)
 }
 
 // The heading of a view that faces the way `code` says, as melee::face_of counts: the field's y runs along the view's z.

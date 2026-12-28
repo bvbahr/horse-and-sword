@@ -8,7 +8,7 @@ refs:
   - client/pose.pmr#reach_of
   - client/pose.pmr#stirred_most
   - client/idle.pmr#shift_most
-  - client/poses.pmr#shift_most
+  - core/shapes/poses.pmr#shift_most
 ---
 
 # D-T35VGH4NM46SFMPL How far a body may reach against the culling is worked out from the content, and refuses none

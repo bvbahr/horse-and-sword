@@ -1,0 +1,1197 @@
+// The shapes of weapon, shield and body that the client draws, baked from the shared shape readers
+// (core/shapes/{bodies,poses,units}) so a battle rule can ask what a drawn weapon meets (core/battle/contact.pmr).
+// Everything that takes a sine is worked out as the content is loaded using trig's deterministic approximations,
+// never reading C libm spins from core/shapes/poses, so every machine gets the same bits.
+//
+// A shape is posed in its body's own frame, as the client's is: x to the body's left, y up, z the way it faces, from
+// the ground under it. What the client draws beyond that is left out: the walk's swing and bob, idling, a guard gliding
+// up or going out to meet a blow, and the lie of the ground.
+import "std/vecmath"
+import "../content/digest"
+import "../content/reader"
+import "../shapes/bodies" as shape_bodies
+import "../shapes/poses" as shape_poses
+import "../shapes/units" as shape_units
+import "./melee"
+import "./trig"
+
+// What of a fighter a weapon touches.
+pub enum Part { Shield, Weapon, Head, Trunk, Arm, Leg, Horse }
+
+pub let PARTS             = #enum_count(Part)
+pub let LIMBS_MOST        = shape_poses::LIMBS_MOST
+pub let WEAPON_SLOTS_MOST = shape_units::WEAPON_SLOTS_MOST
+
+let SHAFTS_MOST = 8
+
+// Maximum baked contact-table memory footprint allowed in a single load so extreme timing/pose edits fail closed
+// cleanly with reader::Invalid before allocation instead of exhausting the 32 MB reload arena (shipped ~5.7 MiB).
+pub let BAKE_BYTES_MOST: i64 = 16 * 1024 * 1024
+
+// A strike is followed in steps that move no point of the weapon further than this, or as many as may be in a tick.
+pub let STEP_M: f32 = 0.03
+pub let STEPS_MOST  = 20
+
+// Blocks are joined into one box where it is no more than this many times what they fill, and one smaller than this
+// share of the largest of its part is left out.
+let JOIN_MOST: f32   = 1.02
+let SMALL_SHARE: f32 = 0.02
+
+// Of half a shield's board, how far its rim lies: its corners are at 1.08 and the middles of its sides at 1.
+let DISC_SHARE: f32 = 1.04
+
+let SHAFT_LEAST_M: f32 = 0.12
+let BOARD_LEAST_M: f32 = 0.2
+
+// A turned frame: a matrix by rows, whose columns are the frame's own axes, and where it stands.
+pub struct Frame {
+    pub m00: f32,
+    pub m01: f32,
+    pub m02: f32,
+    pub m10: f32,
+    pub m11: f32,
+    pub m12: f32,
+    pub m20: f32,
+    pub m21: f32,
+    pub m22: f32,
+    pub pos: vecmath::Vec3,
+}
+
+let UPRIGHT = Frame(m00 = 1.0, m01 = 0.0, m02 = 0.0, m10 = 0.0, m11 = 1.0, m12 = 0.0, m20 = 0.0, m21 = 0.0, m22 = 1.0, pos = vecmath::Vec3.with_fields(x = 0.0, y = 0.0, z = 0.0))
+
+// The vector `along` of the frame's own axes.
+pub fn out_of(frame: *Frame, along: vecmath::Vec3) -> vecmath::Vec3 {
+    return vecmath::Vec3(
+        (frame.m00 * along.x) + (frame.m01 * along.y) + (frame.m02 * along.z),
+        (frame.m10 * along.x) + (frame.m11 * along.y) + (frame.m12 * along.z),
+        (frame.m20 * along.x) + (frame.m21 * along.y) + (frame.m22 * along.z),
+    )
+}
+
+// The vector `along` by the frame's own axes.
+pub fn into(frame: *Frame, along: vecmath::Vec3) -> vecmath::Vec3 {
+    return vecmath::Vec3(
+        (frame.m00 * along.x) + (frame.m10 * along.y) + (frame.m20 * along.z),
+        (frame.m01 * along.x) + (frame.m11 * along.y) + (frame.m21 * along.z),
+        (frame.m02 * along.x) + (frame.m12 * along.y) + (frame.m22 * along.z),
+    )
+}
+
+// The frame `part` carried by the frame `by`.
+fn times(by: *Frame, part: *Frame) -> Frame {
+    return Frame(
+        m00 = (by.m00 * part.m00) + (by.m01 * part.m10) + (by.m02 * part.m20),
+        m01 = (by.m00 * part.m01) + (by.m01 * part.m11) + (by.m02 * part.m21),
+        m02 = (by.m00 * part.m02) + (by.m01 * part.m12) + (by.m02 * part.m22),
+        m10 = (by.m10 * part.m00) + (by.m11 * part.m10) + (by.m12 * part.m20),
+        m11 = (by.m10 * part.m01) + (by.m11 * part.m11) + (by.m12 * part.m21),
+        m12 = (by.m10 * part.m02) + (by.m11 * part.m12) + (by.m12 * part.m22),
+        m20 = (by.m20 * part.m00) + (by.m21 * part.m10) + (by.m22 * part.m20),
+        m21 = (by.m20 * part.m01) + (by.m21 * part.m11) + (by.m22 * part.m21),
+        m22 = (by.m20 * part.m02) + (by.m21 * part.m12) + (by.m22 * part.m22),
+        pos = by.pos + out_of(by, part.pos),
+    )
+}
+
+// One solid of a posed body: a box, or a disc about its z axis whose radius is `half.x`.
+pub struct Solid {
+    pub frame: Frame,
+    pub half:  vecmath::Vec3,
+    pub round: f32,   // no point of it is further from its middle
+    pub part:  Part,
+    pub disc:  bool,
+}
+
+// Where the middle of a solid is and how far it reaches, kept apart from the rest of it, since most are only asked that.
+pub struct Ball {
+    pub x:     f32,
+    pub y:     f32,
+    pub z:     f32,
+    pub round: f32,
+    pub part:  Part,
+}
+
+fn ball_of(solid: *Solid) -> Ball {
+    return Ball(x = solid.frame.pos.x, y = solid.frame.pos.y, z = solid.frame.pos.z, round = solid.round, part = solid.part)
+}
+
+// One straight piece of a weapon, from its butt, or from the hand, to its end.
+pub struct Shaft {
+    pub butt:  vecmath::Vec3,
+    pub tip:   vecmath::Vec3,
+    pub thick: f32,             // half its thickness, the middle of its thin way and its broad one
+    pub thin:  f32,             // and that of the thin way
+    pub flat:  vecmath::Vec3,   // from there on to its edge, the broad way
+}
+
+// Half the thickness of `shaft` the broad way.
+pub fn broad(shaft: *Shaft) -> f32 {
+    return (2.0 * shaft.thick) - shaft.thin
+}
+
+// One piece of a weapon in the part of a strike between two ticks.
+pub struct Span {
+    pub first:  int,     // its first step in Forms.edges, the later ones following
+    pub steps:  int,
+    pub mid:    Shaft,   // halfway
+    pub wander: f32,     // no point of it is further from where it is halfway
+    pub stride: f32,     // and none goes further from one step to the next
+}
+
+// A body as it is drawn, in every pose the fight gives it.
+pub struct Form {
+    pub body:        Str,
+    pub rig:         int,    // which of Forms.rigs moves it, -1 for a static ranged-only kind
+    pub still_first: int,    // in Forms.solids, what no pose moves
+    pub stills:      int,
+    pub moved_first: int,    // and what they move, those of a pose together
+    pub moveds:      int,
+    pub shaft_first: int,    // in Forms.shafts, those of a pose together
+    pub shafts:      int,
+    pub span_first:  int,    // in Forms.spans, by dense blow slot, then by tick, then by piece
+    pub edges:       int,    // how many pieces of its weapon strike (0 for ranged-only kinds)
+    pub core_m:      f32,    // how far from its upright line its shield and body reach
+    pub far_m:       f32,    // and its weapon
+    pub far_first:   int,    // in Forms.fars, how far the weapon reaches in each pose, and in Forms.cores and Forms.arms
+    pub guards_bare: bool,   // whether it guards with its weapon
+}
+
+// What the forms of one rig have in common.
+pub struct Stance {
+    pub slots:  Array[int],   // per battle blow kind, its dense blow slot in `kinds`, -1 for none
+    pub kinds:  Array[int],   // per dense blow slot, which battle blow kind of melee::Rules.kinds it is
+    pub stride: int,          // poses for each guard held, no guard first
+}
+
+// Baked form indices per weapon slot for one entry of the unit table (`count` in `1..=WEAPON_SLOTS_MOST`).
+pub struct SlotForms {
+    pub count: int,
+    pub forms: [WEAPON_SLOTS_MOST]int,
+}
+
+pub fn SlotForms.single(form: int) -> SlotForms {
+    let mut forms = [WEAPON_SLOTS_MOST]int(fill = 0)
+    set forms[0] = form
+    return SlotForms(count = 1, forms = forms)
+}
+
+pub fn form_for(slots: *SlotForms, slot: int) -> int {
+    return slots.forms[clamp(slot, 0, max(slots.count - 1, 0))]
+}
+
+pub struct Timing {
+    pub wind_up:      int,   // ticks
+    pub strike:       int,   // ticks of it in which the weapon strikes
+    pub recover:      int,   // ticks after the landing until it is back
+    pub raised:       f32,   // how much of the wind-up the weapon is raised over
+    pub strike_share: f32,   // how much of the wind-up the weapon strikes over
+    pub recover_s:    f32,
+    pub tick_s:       f32,
+}
+
+pub struct Forms {
+    pub of_entry:   Array[SlotForms],          // per entry of the unit table, its baked form per weapon slot
+    pub forms:      Array[Form],
+    pub stances:    Array[Stance],
+    pub solids:     Array[Solid],
+    pub balls:      Array[Ball],               // per solid, as in solids
+    pub shafts:     Array[Shaft],
+    pub fars:       Array[f32],
+    pub cores:      Array[f32],                // per pose, as in fars, how far its shield and body reach by their balls
+    pub arms:       Array[f32],                // and its weapon's solids
+    pub spans:      Array[Span],
+    pub edges:      Array[Shaft],
+    pub timing:     Timing,
+    pub widest_m:   f32,                       // the most core_m, and far_m
+    pub farthest_m: f32,
+    pub turn_x:     Array[f32],                // per facing step, melee::face_x and face_y
+    pub turn_y:     Array[f32],
+    pub rigs:       Array[shape_poses::Rig],   // validated rigs from poses.json (turns/moves only; spins are never read)
+    pub blocks:     Array[Array[Block]],       // per form
+}
+
+pub struct Fight {
+    pub guard:    int,
+    pub blow:     int,   // dense blow slot of Stance.kinds, -1 for none
+    pub wound:    f32,
+    pub struck_s: f32,
+}
+
+// Where a limb of `rig` is turned at a moment of a fight, matching client/poses.pmr's turn_of (including `through`
+// interpolation via core/shapes/poses::on_strike, pure IEEE arithmetic with zero libm trig).
+fn turn_of(rig: *shape_poses::Rig, stance: *Stance, timing: *Timing, limb: int, fight: Fight) -> shape_poses::Turn {
+    let held = if fight.guard >= 0 {
+        shape_poses::turn_or(&rig.guards[fight.guard].pose, limb, shape_poses::REST)
+    } else {
+        shape_poses::REST
+    }
+    if fight.blow < 0 {
+        return held
+    }
+    let blow = rig.blows[stance.kinds[fight.blow]] orelse panic("forms: missing blow for stance slot")
+    if fight.wound < timing.raised {
+        let raised = fight.wound / timing.raised
+        return shape_poses::blend(held, shape_poses::turn_or(&blow.wind_up, limb, held), raised * (2.0 - raised))
+    }
+    if fight.wound < 1.0 {
+        return shape_poses::on_strike(&blow, limb, held, (fight.wound - timing.raised) / timing.strike_share)
+    }
+    let struck = shape_poses::turn_or(&blow.strike, limb, held)
+    let follow = blow.follow orelse return shape_poses::blend(struck, held, min(fight.struck_s / timing.recover_s, 1.0))
+    let ended  = shape_poses::turn_or(&follow.pose, limb, struck)
+    if fight.struck_s < follow.until_s {
+        return shape_poses::blend(struck, ended, fight.struck_s / follow.until_s)
+    }
+    return shape_poses::blend(ended, held, min((fight.struck_s - follow.until_s) / (timing.recover_s - follow.until_s), 1.0))
+}
+
+// The frame `by` turned about `joint` in it, using deterministic trig::sine and trig::cosine.
+fn turned(by: *Frame, joint: vecmath::Vec3, turn: shape_poses::Turn) -> Frame {
+    let yaw_cos   = trig::cosine(turn.yaw)
+    let yaw_sin   = trig::sine(turn.yaw)
+    let roll_cos  = trig::cosine(turn.roll)
+    let roll_sin  = trig::sine(turn.roll)
+    let pitch_cos = trig::cosine(turn.pitch)
+    let pitch_sin = trig::sine(turn.pitch)
+    let mut spin = Frame(
+        m00 = yaw_cos * roll_cos,
+        m01 = (yaw_sin * pitch_sin) - (yaw_cos * roll_sin * pitch_cos),
+        m02 = (yaw_sin * pitch_cos) + (yaw_cos * roll_sin * pitch_sin),
+        m10 = roll_sin,
+        m11 = roll_cos * pitch_cos,
+        m12 = -roll_cos * pitch_sin,
+        m20 = -yaw_sin * roll_cos,
+        m21 = (yaw_cos * pitch_sin) + (yaw_sin * roll_sin * pitch_cos),
+        m22 = (yaw_cos * pitch_cos) - (yaw_sin * roll_sin * pitch_sin),
+        pos = joint + turn.shift,
+    )
+    set spin.pos = spin.pos - out_of(&spin, joint)
+    return times(by, &spin)
+}
+
+pub fn frames_of(rig: *shape_poses::Rig, stance: *Stance, timing: *Timing, fight: Fight) -> [LIMBS_MOST]Frame {
+    let mut frames = [LIMBS_MOST]Frame(fill = UPRIGHT)
+    for index, limb in &rig.limbs {
+        let carrier       = if limb.parent < 0 then UPRIGHT else frames[limb.parent]
+        set frames[index] = turned(&carrier, limb.joint, turn_of(rig, stance, timing, index, fight))
+    }
+    return frames
+}
+
+// A block at rest.
+pub struct Block {
+    pub limb:  int,             // that carries it, -1 for none
+    pub part:  Part,
+    pub frame: Frame,
+    pub half:  vecmath::Vec3,
+    pub disc:  bool,
+    pub seat:  vecmath::Vec3,   // where its body sits, a rider's off the ground
+}
+
+// `block` as the frames of the limbs carry it.
+pub fn carried(frames: *[LIMBS_MOST]Frame, block: *Block) -> Frame {
+    let mut out = if block.limb < 0 then block.frame else times(&frames[block.limb], &block.frame)
+    set out.pos = out.pos + block.seat
+    return out
+}
+
+// Where in Forms.solids and Forms.balls the solid `nth` of `form` in `pose` sits.
+pub fn solid_index(form: *Form, pose: int, nth: int) -> int {
+    if nth < form.stills {
+        return form.still_first + nth
+    }
+    return form.moved_first + (pose * form.moveds) + nth - form.stills
+}
+
+// The solid `nth` of the form `form` in the pose `pose`: first those no pose moves, then those it does.
+pub fn solid_at(self: *Forms, form: *Form, pose: int, nth: int) -> *Solid {
+    return &self.solids[solid_index(form, pose, nth)]
+}
+
+// The weapon shaft `nth` of `form` in `pose`.
+pub fn shaft_at(self: *Forms, form: *Form, pose: int, nth: int) -> *Shaft {
+    return &self.shafts[form.shaft_first + (pose * form.shafts) + nth]
+}
+
+// The span of the piece `piece` in the tick `tick` of the strike of the blow in `slot`.
+pub fn span_at(self: *Forms, form: *Form, slot: int, tick: int, piece: int) -> *Span {
+    return &self.spans[form.span_first + (((slot * self.timing.strike) + tick) * form.edges) + piece]
+}
+
+// The form index for an entry of the unit table at weapon slot `slot` (defaults to slot 0).
+pub fn form_of(self: *Forms, entry: int, slot: int = 0) -> int {
+    return form_for(&self.of_entry[entry], slot)
+}
+
+// How many weapon slots the unit table entry `entry` carries.
+pub fn slot_count(self: *Forms, entry: int) -> int {
+    return self.of_entry[entry].count
+}
+
+// How many baked poses the form `form_index` has across no-guard and every guard aim (1 for an unrigged kind).
+pub fn pose_count(self: *Forms, form_index: int) -> int {
+    let rig = self.forms[form_index].rig
+    if rig < 0 {
+        return 1
+    }
+    return self.stances[rig].stride * (self.rigs[rig].guards.len() + 1)
+}
+
+// The farthest horizontal distance from the body's upright line its weapon reaches across all poses for `(entry, slot)`.
+pub fn entry_reach_m(self: *Forms, entry: int, slot: int = 0) -> f32 {
+    return self.forms[self.form_of(entry, slot = slot)].far_m
+}
+
+// The farthest horizontal distance from the striker's upright line that any striking piece of `slot` reaches
+// across the strike ticks of `form_index` (including the weapon's broad half-width).
+pub fn blow_reach_m(self: *Forms, form_index: int, slot: int) -> f32 {
+    let form = &self.forms[form_index]
+    let mut far: f32 = 0.0
+    for tick in 0..self.timing.strike {
+        for piece in 0..form.edges {
+            let span = self.span_at(form, slot, tick, piece)
+            for step in 0..=span.steps {
+                let edge = &self.edges[span.first + step]
+                set far  = max(far, max(level(edge.butt.x, edge.butt.z), level(edge.tip.x, edge.tip.z)) + broad(edge))
+            }
+        }
+    }
+    return far
+}
+
+fn invalid(document: Str, section: Str, key: Str, must: Str) -> reader::Invalid {
+    return reader::Invalid(document = document, section = section, key = key, why = reader::Why.Rule(must = must))
+}
+
+// The rest frame of `block` from bodies.json, using deterministic trig::cosine and trig::sine.
+fn block_frame(block: *shape_bodies::Block) -> Frame {
+    let tilt_cos = trig::cosine(block.tilt)
+    let tilt_sin = trig::sine(block.tilt)
+    let roll_cos = trig::cosine(block.roll)
+    let roll_sin = trig::sine(block.roll)
+    let mut frame = Frame(
+        m00 = roll_cos,
+        m01 = -roll_sin,
+        m02 = 0.0,
+        m10 = tilt_cos * roll_sin,
+        m11 = tilt_cos * roll_cos,
+        m12 = -tilt_sin,
+        m20 = tilt_sin * roll_sin,
+        m21 = tilt_sin * roll_cos,
+        m22 = tilt_cos,
+        pos = block.pivot,
+    )
+    set frame.pos = block.pivot + out_of(&frame, block.centre)
+    return frame
+}
+
+// Whether the limb `limb` hangs on the weapon of `rig`, as a strip of cloth does.
+fn hangs_on_weapon(rig: *shape_poses::Rig, limb: int) -> bool {
+    if rig.weapon < 0 {
+        return false
+    }
+    let mut carrier = rig.limbs[limb].parent
+    while carrier >= 0 {
+        if carrier == rig.weapon {
+            return true
+        }
+        set carrier = rig.limbs[carrier].parent
+    }
+    return false
+}
+
+// Which part of a fighter a block is, by the limb of `rig` it names, or else by the idle group; none for what a weapon
+// goes through or that is no body: cloth that hangs, a tail, a standard.
+fn part_of(rigs: []shape_poses::Rig, rig: int, limb: int, idle: shape_bodies::IdlePart) -> ?Part {
+    if limb >= 0 {
+        let moved = &rigs[rig]
+        if limb == moved.weapon {
+            return some(Part.Weapon)
+        }
+        if hangs_on_weapon(moved, limb) {
+            return none
+        }
+        if shape_poses::is_shield_limb(moved, limb) {
+            return some(Part.Shield)
+        }
+        return some(if idle == shape_bodies::IdlePart.Torso or moved.limbs[limb].id == "trunk" {
+            Part.Trunk
+        } else {
+            Part.Arm
+        })
+    }
+    return if idle == {
+        shape_bodies::IdlePart.Head  => some(Part.Head)
+        shape_bodies::IdlePart.Torso => some(Part.Trunk)
+        shape_bodies::IdlePart.LegL, shape_bodies::IdlePart.LegR, shape_bodies::IdlePart.SeatL, shape_bodies::IdlePart.SeatR => some(Part.Leg)
+        shape_bodies::IdlePart.Arm, shape_bodies::IdlePart.Shield => some(Part.Arm)
+        else                         => none
+    }
+}
+
+fn horse_part(idle: shape_bodies::IdlePart) -> ?Part {
+    return if idle == {
+        shape_bodies::IdlePart.Barrel, shape_bodies::IdlePart.Neck, shape_bodies::IdlePart.Head, shape_bodies::IdlePart.ForeL, shape_bodies::IdlePart.ForeR, shape_bodies::IdlePart.HindL, shape_bodies::IdlePart.HindR => some(Part.Horse)
+        else => none
+    }
+}
+
+struct Drawn {
+    blocks: Array[Block],
+    rig:    int,
+}
+
+// Assembles the contact-bearing blocks of a validated kind from core/shapes/{bodies,poses}.
+fn Drawn.from_shapes(allocator: *mut mem::Allocator, kind: *shape_bodies::Kind, shapes: *shape_bodies::Bodies, poses: *shape_poses::Poses, used_for_melee: bool) -> Drawn | reader::Invalid {
+    let mut drawn = Drawn(blocks = Array[Block].with_cap(mut allocator, shape_bodies::BLOCKS_MOST), rig = -1)
+    let ridden = kind.mounts.len() > 1
+    let rigs   = poses.rigs.slice(0, poses.rigs.len())
+    for nth, mount in &kind.mounts {
+        let rig = poses.rig_of(mount.body) orelse -1
+        if rig >= 0 {
+            assert(drawn.rig < 0, "forms: poses.read allows at most one rigged body per kind")
+            set drawn.rig = rig
+        }
+        let body = &shapes.bodies[mount.body]
+        for parsed in &body.forms[0].blocks {
+            if parsed.surface == shape_bodies::Surface.Standard or parsed.surface == shape_bodies::Surface.Banner {
+                continue
+            }
+            let limb = if rig >= 0 and parsed.limb != "" {
+                rigs[rig].limbs.index_of_where({ item =>
+                    item.id == parsed.limb
+                }) orelse panic("forms: validated body limb missing from rig")
+            } else {
+                -1
+            }
+            let part = (if ridden and nth == 0 {
+                horse_part(parsed.idle)
+            } else {
+                part_of(rigs, rig, limb, parsed.idle)
+            }) orelse continue
+            let frame = block_frame(parsed)
+            let half  = parsed.size * 0.5
+            // the pole of a standard stands high above the arm that holds it, and a blow goes by it
+            let pole = limb < 0 and parsed.idle == shape_bodies::IdlePart.Shield and (half.y > 1.0 or (frame.pos.y > 2.3))
+            if pole {
+                continue
+            }
+            mut drawn.blocks.push(mut allocator, Block(limb = limb, part = part, frame = frame, half = half, disc = false, seat = mount.offset))
+        }
+    }
+    if used_for_melee {
+        if drawn.rig < 0 {
+            return invalid(shape_units::DOCUMENT, "", "units", fmt(mut allocator, "dress every melee unit as a rigged kind (${kind.id} mounts no body named by poses.json)"))
+        }
+        if rigs[drawn.rig].weapon < 0 {
+            return invalid(shape_poses::DOCUMENT, "", "rigs", fmt(mut allocator, "give rig ${rigs[drawn.rig].id} a strikes_with limb for melee kind ${kind.id}"))
+        }
+    }
+    return drawn
+}
+
+// Whether two blocks are carried and turned alike, so that one box may hold both.
+fn alike(one: *Block, two: *Block) -> bool {
+    let a   = &one.frame
+    let b   = &two.frame
+    let off = abs(a.m00 - b.m00) + abs(a.m01 - b.m01) + abs(a.m11 - b.m11) + abs(a.m12 - b.m12) + abs(a.m22 - b.m22)
+    return one.part == two.part and one.limb == two.limb and one.seat.x == two.seat.x and one.seat.y == two.seat.y and one.seat.z == two.seat.z and (off < 0.0001)
+}
+
+// Where the middle of `two` lies along the axes of `one`, from its middle.
+fn apart(one: *Block, two: *Block) -> vecmath::Vec3 {
+    return into(&one.frame, two.frame.pos - one.frame.pos)
+}
+
+fn bulk(half: vecmath::Vec3) -> f32 {
+    return 8.0 * half.x * half.y * half.z
+}
+
+// The box round both `one` and `two`, if it holds little that neither does.
+fn joined(one: *Block, two: *Block, most: f32) -> ?Block {
+    let there  = apart(one, two)
+    let low    = vecmath::Vec3(min(-one.half.x, there.x - two.half.x), min(-one.half.y, there.y - two.half.y), min(-one.half.z, there.z - two.half.z))
+    let high   = vecmath::Vec3(max(one.half.x, there.x + two.half.x), max(one.half.y, there.y + two.half.y), max(one.half.z, there.z + two.half.z))
+    let both_x = min(one.half.x, there.x + two.half.x) - max(-one.half.x, there.x - two.half.x)
+    let both_y = min(one.half.y, there.y + two.half.y) - max(-one.half.y, there.y - two.half.y)
+    let both_z = min(one.half.z, there.z + two.half.z) - max(-one.half.z, there.z - two.half.z)
+    let filled = bulk(one.half) + bulk(two.half) - (max(both_x, 0.0) * max(both_y, 0.0) * max(both_z, 0.0))
+    let half   = (high - low) * 0.5
+    if bulk(half) > most * filled {
+        return none
+    }
+    let mut out = *one
+    set out.frame.pos = one.frame.pos + out_of(&one.frame, (low + high) * 0.5)
+    set out.half      = half
+    return some(out)
+}
+
+fn longest(half: vecmath::Vec3) -> f32 {
+    return max(half.x, max(half.y, half.z))
+}
+
+// The crossed boards of a shield as one disc.
+fn disc_of(blocks: []Block) -> ?Block {
+    let board = blocks.index_of_where({ block =>
+        block.part == Part.Shield and (longest(block.half) >= BOARD_LEAST_M)
+    }) orelse return none
+    let mut disc = blocks[board]
+    let frame = disc.frame
+    let long  = longest(disc.half)
+    let mut thin: f32 = 0.0
+    for block in blocks {
+        if block.part == Part.Shield and block.limb == disc.limb and (longest(block.half) >= BOARD_LEAST_M) {
+            set thin = max(thin, min(block.half.x, block.half.z))
+        }
+    }
+    // laid with its thin way along z
+    if disc.half.x < disc.half.z {
+        set disc.frame = Frame(m00 = frame.m01, m01 = frame.m02, m02 = frame.m00, m10 = frame.m11, m11 = frame.m12, m12 = frame.m10, m20 = frame.m21, m21 = frame.m22, m22 = frame.m20, pos = frame.pos)
+    }
+    set disc.half = vecmath::Vec3(long * DISC_SHARE, long * DISC_SHARE, thin)
+    set disc.disc = true
+    return some(disc)
+}
+
+// The few solids that stand for `blocks`: a shield's crossed boards as one disc (or its oriented boxes when small,
+// such as a buckler below BOARD_LEAST_M), blocks that lie together as one box, and none for a block too small beside
+// the part it dresses to be worth a test of its own. Weapons have shafts instead.
+pub fn solids_of(allocator: *mut mem::Allocator, blocks: []Block) -> Array[Block] {
+    let disc = disc_of(blocks)
+    let mut boxes = Array[Block].with_cap(mut allocator, blocks.len())
+    for block in blocks {
+        // of a weapon only what stands across it, a crossguard, for the rest is in its shafts
+        let across = longest(block.half) >= 0.07 and block.half.y < 0.03
+        if block.part == Part.Weapon and not across {
+            continue
+        }
+        if let as_disc = disc and block.part == Part.Shield and block.limb == as_disc.limb {
+            continue
+        }
+        // joined to one before it where it can be, and that one again to those before it
+        let mut one   = block
+        let mut index = 0
+        while index < boxes.len() {
+            if alike(&boxes[index], &one) {
+                if let both = joined(&boxes[index], &one, JOIN_MOST) {
+                    set one          = both
+                    set boxes[index] = boxes[boxes.len() - 1]
+                    let _ = mut boxes.pop()
+                    set index = 0
+                    continue
+                }
+            }
+            set index += 1
+        }
+        mut boxes.push(mut allocator, one)
+    }
+    let mut kept = Array[Block].with_cap(mut allocator, boxes.len() + 1)
+    if let as_disc = disc {
+        mut kept.push(mut allocator, as_disc)
+    }
+    for one in boxes {
+        let mut most: f32 = 0.0
+        for other in boxes {
+            if other.part == one.part {
+                set most = max(most, bulk(other.half))
+            }
+        }
+        if bulk(one.half) >= SMALL_SHARE * most {
+            mut kept.push(mut allocator, one)
+        }
+    }
+    return kept
+}
+
+// Rotates `block` with a right-handed axis permutation so its longest local axis lies along +y.
+fn align_along_y(block: *Block) -> Block {
+    let mut out = *block
+    let f = &block.frame
+    if block.half.x > block.half.y and block.half.x >= block.half.z {
+        // new X = -old Y, new Y = old X, new Z = old Z
+        set out.frame = Frame(
+            m00 = -f.m01,
+            m01 = f.m00,
+            m02 = f.m02,
+            m10 = -f.m11,
+            m11 = f.m10,
+            m12 = f.m12,
+            m20 = -f.m21,
+            m21 = f.m20,
+            m22 = f.m22,
+            pos = f.pos,
+        )
+        set out.half = vecmath::Vec3(block.half.y, block.half.x, block.half.z)
+    } else if block.half.z > block.half.y and block.half.z > block.half.x {
+        // new X = old X, new Y = old Z, new Z = -old Y
+        set out.frame = Frame(
+            m00 = f.m00,
+            m01 = f.m02,
+            m02 = -f.m01,
+            m10 = f.m10,
+            m11 = f.m12,
+            m12 = -f.m11,
+            m20 = f.m20,
+            m21 = f.m22,
+            m22 = -f.m21,
+            pos = f.pos,
+        )
+        set out.half = vecmath::Vec3(block.half.x, block.half.z, block.half.y)
+    }
+    return out
+}
+
+struct WeaponPiece {
+    block:      Block,   // oriented so y runs along the shaft
+    transverse: bool,    // true when rotated from a wide crosspiece (crossguard, fork crossbar)
+    above_hand: bool,    // for transverse pieces, whether the crosspiece lies beyond the hand along its original y
+}
+
+// The straight pieces of a weapon at rest, the longest first, each a block whose y runs along it.
+// Fails closed if a fighting kind has zero weapon blocks or exceeds SHAFTS_MOST qualifying shafts.
+fn shafts_of(allocator: *mut mem::Allocator, blocks: []Block, grip: vecmath::Vec3, body_id: Str) -> Array[WeaponPiece] | reader::Invalid {
+    let mut out = Array[WeaponPiece].with_cap(mut allocator, SHAFTS_MOST)
+    let main = {
+        let mut found = -1
+        for index, block in blocks {
+            if block.part == Part.Weapon and (found < 0 or block.half.y > blocks[found].half.y) {
+                set found = index
+            }
+        }
+        found
+    }
+    if main < 0 {
+        return invalid(shape_bodies::DOCUMENT, "", "bodies", fmt(mut allocator, "give ${body_id} at least one weapon block"))
+    }
+    let mut long = blocks[main]
+    let base_thick = (long.half.x + long.half.z) * 0.5
+    let mut thick = base_thick
+    // it runs on through what sits on it in line: a spear's head, a pommel; a much thicker in-line head (like a
+    // club's head on a thin handle) or wide crosspiece (crossguard, fork crossbar) becomes its own shaft so the
+    // handle is not inflated and the crosspiece's full width is preserved
+    for index, block in blocks {
+        if index == main or block.part != Part.Weapon {
+            continue
+        }
+        let there       = apart(&long, &block)
+        let in_line     = alike(&long, &block) and (abs(there.x) < 0.03) and (abs(there.z) < 0.03)
+        let block_thick = (block.half.x + block.half.z) * 0.5
+        let crosspiece  = (longest(block.half) >= 0.07) and (block.half.y < max(block.half.x, block.half.z))
+        if crosspiece {
+            if out.len() >= SHAFTS_MOST - 1 {
+                return invalid(shape_bodies::DOCUMENT, "", "bodies", fmt(mut allocator, "give ${body_id} at most ${SHAFTS_MOST} weapon shafts"))
+            }
+            let hand_orig = into(&block.frame, grip - block.frame.pos).y
+            mut out.push(mut allocator, WeaponPiece(block = align_along_y(&block), transverse = true, above_hand = hand_orig < block.half.y))
+            continue
+        }
+        if in_line {
+            let thick_head = (block_thick > 1.5 * base_thick) and (block.half.y >= max(block.half.x, block.half.z))
+            if thick_head {
+                if out.len() >= SHAFTS_MOST - 1 {
+                    return invalid(shape_bodies::DOCUMENT, "", "bodies", fmt(mut allocator, "give ${body_id} at most ${SHAFTS_MOST} weapon shafts"))
+                }
+                mut out.push(mut allocator, WeaponPiece(block = block, transverse = false, above_hand = true))
+                continue
+            }
+            let low  = min(-long.half.y, there.y - block.half.y)
+            let high = max(long.half.y, there.y + block.half.y)
+            // but no thicker for a short collar or pommel below the blade
+            if (there.y + block.half.y > long.half.y) and block.half.y >= max(block.half.x, block.half.z) {
+                set thick = max(thick, block_thick)
+            }
+            set long.frame.pos = long.frame.pos + out_of(&long.frame, vecmath::Vec3(0.0, (low + high) * 0.5, 0.0))
+            set long.half.y    = (high - low) * 0.5
+        } else if (block.half.y * 2.0 >= SHAFT_LEAST_M) and (block.half.y >= 2.0 * max(block.half.x, block.half.z)) {
+            if out.len() >= SHAFTS_MOST - 1 {
+                return invalid(shape_bodies::DOCUMENT, "", "bodies", fmt(mut allocator, "give ${body_id} at most ${SHAFTS_MOST} weapon shafts"))
+            }
+            mut out.push(mut allocator, WeaponPiece(block = block, transverse = false, above_hand = true))
+        }
+    }
+    if thick > (long.half.x + long.half.z) * 0.5 {
+        set long.half.x = thick
+        set long.half.z = thick
+    }
+    let main_piece = WeaponPiece(block = long, transverse = false, above_hand = true)
+    mut out.push(mut allocator, main_piece)
+    let first              = out[0]
+    set out[0]             = main_piece
+    set out[out.len() - 1] = first
+    return out
+}
+
+// The piece of a weapon `block`, in the frame `frame`, from `low` along it on.
+// Endpoints are inset by `thin` within `[low, block.half.y]` so the box Minkowski expansion in `contact::meets`
+// (`solid.half + edge.thin`) matches the drawn weapon block's exact length rather than protruding past its tip.
+fn shaft_from(frame: Frame, block: *Block, low: f32) -> Shaft {
+    let thin     = min(block.half.x, block.half.z)
+    let span_mid = (low + block.half.y) * 0.5
+    let bottom   = min(low + thin, span_mid)
+    let top      = max(block.half.y - thin, span_mid)
+    return Shaft(
+        butt  = frame.pos + out_of(&frame, vecmath::Vec3(0.0, bottom, 0.0)),
+        tip   = frame.pos + out_of(&frame, vecmath::Vec3(0.0, top, 0.0)),
+        thick = (block.half.x + block.half.z) * 0.5,
+        thin  = thin,
+        flat  = out_of(&frame, vecmath::Vec3(block.half.x - thin, 0.0, block.half.z - thin)),
+    )
+}
+
+fn solid_from(frame: Frame, block: *Block) -> Solid {
+    let round = if block.disc {
+        sqrt((block.half.x * block.half.x) + (block.half.z * block.half.z))
+    } else {
+        vecmath::length(block.half)
+    }
+    return Solid(frame = frame, half = block.half, round = round, part = block.part, disc = block.disc)
+}
+
+fn level(x: f32, z: f32) -> f32 {
+    return sqrt((x * x) + (z * z))
+}
+
+// How far from the body's upright line `solid` reaches, seen from above.
+fn reach_of(solid: *Solid) -> f32 {
+    let frame = &solid.frame
+    let out_x = (abs(frame.m00) * solid.half.x) + (abs(frame.m01) * solid.half.y) + (abs(frame.m02) * solid.half.z)
+    let out_z = (abs(frame.m20) * solid.half.x) + (abs(frame.m21) * solid.half.y) + (abs(frame.m22) * solid.half.z)
+    return level(frame.pos.x, frame.pos.z) + level(out_x, out_z)
+}
+
+// How far from the body's upright line, seen from above, a weapon can be and still pass the test of `solid` by its ball.
+fn ball_reach(solid: *Solid) -> f32 {
+    return level(solid.frame.pos.x, solid.frame.pos.z) + solid.round
+}
+
+pub fn between(from: *Shaft, until: *Shaft, part: f32) -> Shaft {
+    return Shaft(
+        butt  = from.butt + ((until.butt - from.butt) * part),
+        tip   = from.tip + ((until.tip - from.tip) * part),
+        thick = from.thick,
+        thin  = from.thin,
+        flat  = from.flat + ((until.flat - from.flat) * part),
+    )
+}
+
+fn way_between(from: *Shaft, until: *Shaft) -> f32 {
+    return max(vecmath::distance(from.butt, until.butt), vecmath::distance(from.tip, until.tip))
+}
+
+// The poses of one blow: a tick each of its wind-up, of its recovery, and the one it is held back in.
+fn phases(timing: *Timing) -> int {
+    return timing.wind_up + timing.recover
+}
+
+// The moment of a fight that the pose `phase` of a blow is of.
+fn moment_of(timing: *Timing, guard: int, blow: int, phase: int) -> Fight {
+    if phase == phases(timing) - 1 {
+        return Fight(guard = guard, blow = blow, wound = timing.raised, struck_s = 0.0)
+    }
+    if phase < timing.wind_up {
+        return Fight(guard = guard, blow = blow, wound = f32(phase + 1) / f32(timing.wind_up), struck_s = 0.0)
+    }
+    return Fight(guard = guard, blow = blow, wound = 1.0, struck_s = f32(phase - timing.wind_up + 1) * timing.tick_s)
+}
+
+// What a fighter does at the end of a tick, by which its pose is found.
+pub struct Doing {
+    pub guard:  int,    // that it holds, -1 for none
+    pub kind:   int,    // of the blow it winds up, holds back or struck last, -1 for none
+    pub wind:   int,    // ticks until that lands, 0 if it does not wind up
+    pub lands:  bool,   // whether it landed in this tick
+    pub cocked: int,    // ticks it has been held back, 0 for none
+    pub landed: int,    // ticks since it landed, 0 for one that has recovered
+}
+
+// Which pose of the table of the form `form` a fighter is in.
+pub fn pose_of(forms: *Forms, form: int, doing: *Doing) -> int {
+    let rig = forms.forms[form].rig
+    if rig < 0 {
+        return 0
+    }
+    let timing = &forms.timing
+    let stance = &forms.stances[rig]
+    let held   = (doing.guard + 1) * stance.stride
+    let slot   = if doing.kind >= 0 then stance.slots[doing.kind] else -1
+    if slot < 0 {
+        return held
+    }
+    let phase = if doing.wind > 0 {
+        timing.wind_up - 1 - doing.wind
+    } else if doing.lands {
+        timing.wind_up - 1
+    } else if doing.cocked > 0 {
+        if f32(doing.cocked - 1) >= timing.raised * f32(timing.wind_up) then phases(timing) - 1 else doing.cocked - 2
+    } else if doing.landed > 0 and doing.landed < timing.recover {
+        timing.wind_up - 1 + doing.landed
+    } else {
+        -1
+    }
+    return if phase < 0 then held else held + 1 + (slot * phases(timing)) + phase
+}
+
+// The moment that the pose `pose` of a form of the rig `rig` is of, as `pose_of` counts them.
+pub fn moment(forms: *Forms, rig: int, pose: int) -> Fight {
+    let stride = forms.stances[rig].stride
+    let guard  = (pose / stride) - 1
+    let within = pose % stride
+    if within == 0 {
+        return Fight(guard = guard, blow = -1, wound = 0.0, struck_s = 0.0)
+    }
+    return moment_of(&forms.timing, guard, (within - 1) / phases(&forms.timing), (within - 1) % phases(&forms.timing))
+}
+
+struct Prepared {
+    body:   Str,
+    drawn:  Drawn,
+    solids: Array[Block],
+    shafts: Array[Block],
+    edges:  Array[Block],
+    starts: Array[f32],
+    stills: int,
+}
+
+fn Prepared.of(allocator: *mut mem::Allocator, body: Str, drawn: Drawn, rigs: []shape_poses::Rig, used_for_melee: bool) -> Prepared | reader::Invalid {
+    let blocks = drawn.blocks.slice(0, drawn.blocks.len())
+    let solids = solids_of(mut allocator, blocks)
+    if solids.len() == 0 {
+        return invalid(shape_bodies::DOCUMENT, "", "bodies", fmt(mut allocator, "give ${body} at least one contact body block"))
+    }
+    let stills = {
+        let mut count = 0
+        for block in solids {
+            if block.limb < 0 {
+                set count += 1
+            }
+        }
+        count
+    }
+    if not used_for_melee {
+        let shafts: Array[Block] = if drawn.rig >= 0 and rigs[drawn.rig].weapon >= 0 and blocks.contains_where({ block =>
+            block.part == Part.Weapon
+        }) {
+            let grip   = rigs[drawn.rig].limbs[rigs[drawn.rig].weapon].joint
+            let pieces = shafts_of(mut allocator, blocks, grip, body) orelse return
+            pieces.iter().map_into_array(mut allocator, { piece => piece.block })
+        } else {
+            Array[Block].with_cap(mut allocator, 0)
+        }
+        return Prepared(
+            body   = body,
+            drawn  = drawn,
+            solids = solids,
+            shafts = shafts,
+            edges  = Array[Block].with_cap(mut allocator, 0),
+            starts = Array[f32].with_cap(mut allocator, 0),
+            stills = stills,
+        )
+    }
+    let grip   = rigs[drawn.rig].limbs[rigs[drawn.rig].weapon].joint
+    let pieces = shafts_of(mut allocator, blocks, grip, body) orelse return
+    let mut shafts = Array[Block].with_cap(mut allocator, pieces.len())
+    let mut edges  = Array[Block].with_cap(mut allocator, pieces.len())
+    let mut starts = Array[f32].with_cap(mut allocator, pieces.len())
+    for piece in pieces {
+        mut shafts.push(mut allocator, piece.block)
+        if piece.transverse {
+            if piece.above_hand {
+                mut edges.push(mut allocator, piece.block)
+                mut starts.push(mut allocator, -piece.block.half.y)
+            }
+        } else {
+            let hand = into(&piece.block.frame, grip - piece.block.frame.pos).y
+            if hand < piece.block.half.y {
+                mut edges.push(mut allocator, piece.block)
+                mut starts.push(mut allocator, clamp(hand, -piece.block.half.y, piece.block.half.y))
+            }
+        }
+    }
+    if edges.len() == 0 {
+        return invalid(shape_bodies::DOCUMENT, "", "bodies", fmt(mut allocator, "give ${body} at least one striking weapon edge beyond the hand"))
+    }
+    return Prepared(body = body, drawn = drawn, solids = solids, shafts = shafts, edges = edges, starts = starts, stills = stills)
+}
+
+// Adds a prepared body, in every pose of its rig (or its single rest pose when unrigged), to `forms`.
+fn bake(allocator: *mut mem::Allocator, forms: *mut Forms, prep: *Prepared) {
+    let mut form = Form(
+        body        = prep.body,
+        rig         = prep.drawn.rig,
+        still_first = forms.solids.len(),
+        stills      = 0,
+        moved_first = 0,
+        moveds      = 0,
+        shaft_first = forms.shafts.len(),
+        shafts      = prep.shafts.len(),
+        span_first  = forms.spans.len(),
+        edges       = prep.edges.len(),
+        core_m      = 0.0,
+        far_m       = 0.0,
+        far_first   = forms.fars.len(),
+        guards_bare = false,
+    )
+    let resting = if prep.drawn.rig >= 0 {
+        frames_of(&forms.rigs[prep.drawn.rig], &forms.stances[prep.drawn.rig], &forms.timing, forms.moment(prep.drawn.rig, 0))
+    } else {
+        [LIMBS_MOST]Frame(fill = UPRIGHT)
+    }
+    // how far what no pose moves reaches by its balls, of the weapon and of the rest
+    let still_reach = {
+        let mut arm: f32  = 0.0
+        let mut core: f32 = 0.0
+        for block in prep.solids {
+            if block.limb < 0 {
+                let solid       = solid_from(carried(&resting, &block), &block)
+                set form.core_m = max(form.core_m, reach_of(&solid))
+                if solid.part == Part.Weapon {
+                    set arm = max(arm, ball_reach(&solid))
+                } else {
+                    set core = max(core, ball_reach(&solid))
+                }
+                set form.stills += 1
+                mut forms.balls.push(mut allocator, ball_of(&solid))
+                mut forms.solids.push(mut allocator, solid)
+            }
+        }
+        struct(arm = arm, core = core)
+    }
+    set form.moveds      = prep.solids.len() - form.stills
+    set form.moved_first = forms.solids.len()
+    if prep.drawn.rig < 0 {
+        mut forms.cores.push(mut allocator, still_reach.core)
+        mut forms.arms.push(mut allocator, still_reach.arm)
+        mut forms.fars.push(mut allocator, 0.0)
+        set forms.widest_m = max(forms.widest_m, form.core_m)
+        mut forms.forms.push(mut allocator, form)
+        mut forms.blocks.push(mut allocator, prep.drawn.blocks)
+        return
+    }
+    let rig              = &forms.rigs[prep.drawn.rig]
+    let stance           = &forms.stances[prep.drawn.rig]
+    set form.guards_bare = rig.shield >= 0 and rig.shield == rig.weapon
+    for pose in 0..stance.stride * (rig.guards.len() + 1) {
+        let frames = frames_of(rig, stance, &forms.timing, forms.moment(prep.drawn.rig, pose))
+        let mut arm  = still_reach.arm
+        let mut core = still_reach.core
+        for block in prep.solids {
+            if block.limb >= 0 {
+                let solid       = solid_from(carried(&frames, &block), &block)
+                set form.core_m = max(form.core_m, reach_of(&solid))
+                if solid.part == Part.Weapon {
+                    set arm = max(arm, ball_reach(&solid))
+                } else {
+                    set core = max(core, ball_reach(&solid))
+                }
+                mut forms.balls.push(mut allocator, ball_of(&solid))
+                mut forms.solids.push(mut allocator, solid)
+            }
+        }
+        mut forms.cores.push(mut allocator, core)
+        mut forms.arms.push(mut allocator, arm)
+        let mut far: f32 = 0.0
+        for block in prep.shafts {
+            let shaft = shaft_from(carried(&frames, &block), &block, -block.half.y)
+            set far = max(far, max(level(shaft.butt.x, shaft.butt.z), level(shaft.tip.x, shaft.tip.z)) + broad(&shaft))
+            mut forms.shafts.push(mut allocator, shaft)
+        }
+        set form.far_m = max(form.far_m, far)
+        mut forms.fars.push(mut allocator, far)
+    }
+    if prep.edges.len() > 0 {
+        for blow in 0..stance.kinds.len() {
+            for tick in 0..forms.timing.strike {
+                for index, block in prep.edges {
+                    add_span(mut allocator, mut forms, prep.drawn.rig, blow, tick, &block, prep.starts[index])
+                }
+            }
+        }
+    }
+    set forms.widest_m   = max(forms.widest_m, form.core_m)
+    set forms.farthest_m = max(forms.farthest_m, form.far_m)
+    mut forms.forms.push(mut allocator, form)
+    mut forms.blocks.push(mut allocator, prep.drawn.blocks)
+}
+
+// Where the piece `block` of a weapon is, from `low` along it on, `wound` of the way through the wind-up of a blow.
+pub fn struck_at(forms: *Forms, rig: int, blow: int, block: *Block, low: f32, wound: f32) -> Shaft {
+    let frames = frames_of(&forms.rigs[rig], &forms.stances[rig], &forms.timing, Fight(guard = -1, blow = blow, wound = wound, struck_s = 0.0))
+    return shaft_from(carried(&frames, block), block, low)
+}
+
+// Adds the way of one piece of a weapon through the tick `tick` of the strike of a blow.
+fn add_span(allocator: *mut mem::Allocator, forms: *mut Forms, rig: int, blow: int, tick: int, block: *Block, low: f32) {
+    let ticks = f32(forms.timing.wind_up)
+    // the first of them begins where the weapon is wound up, which is between two ticks
+    let from  = max(forms.timing.raised, 1.0 - (f32(forms.timing.strike - tick) / ticks))
+    let until = 1.0 - (f32(forms.timing.strike - tick - 1) / ticks)
+    let mut way: f32 = 0.0
+    let mut last     = forms.struck_at(rig, blow, block, low, from)
+    for part in 1..=16 {
+        let next = forms.struck_at(rig, blow, block, low, from + ((until - from) * (f32(part) / 16.0)))
+        set way += way_between(&last, &next)
+        set last = next
+    }
+    let steps = clamp(int(ceil(way / STEP_M)), 1, STEPS_MOST)
+    let mid   = forms.struck_at(rig, blow, block, low, (from + until) * 0.5)
+    let mut span = Span(first = forms.edges.len(), steps = steps, mid = mid, wander = 0.0, stride = 0.0)
+    for step in 0..=steps {
+        // the end of the strike is the landing's own pose, whatever the sum rounds to
+        let wound       = if step == steps then until else from + ((until - from) * (f32(step) / f32(steps)))
+        let edge        = forms.struck_at(rig, blow, block, low, wound)
+        set span.wander = max(span.wander, way_between(&mid, &edge))
+        if step > 0 {
+            set span.stride = max(span.stride, way_between(&forms.edges[forms.edges.len() - 1], &edge))
+        }
+        mut forms.edges.push(mut allocator, edge)
+    }
+    mut forms.spans.push(mut allocator, span)
+}
+
+// Loads and bakes contact geometry for every `(unit_entry, weapon_slot)` in `troops`/`units` from `dir`'s
+// bodies.json, poses.json, and units.json using the shared core/shapes readers, hashing all three raw documents
+// into `hashed` and refusing missing, malformed, incompatible, or oversized documents before allocation.
+pub fn Forms.load(allocator: *mut mem::Allocator, dir: Str, rules: *melee::Rules, tick_hz: int, troops: []shape_units::TroopRef, units: []shape_units::Carried, hashed: *mut digest::Digest) -> Forms | reader::ReadError {
+    let shapes  = shape_bodies::Bodies.load_hashed(mut allocator, dir, none, shape_bodies::FACE_GROUPS_MOST, shape_bodies::COAT_GROUPS_MOST, mut hashed) orelse return
+    let poses   = shape_poses::Poses.load_hashed(mut allocator, dir, &shapes, shape_poses::Melee.of(rules), mut hashed) orelse return
+    let dressed = shape_units::Units.load_hashed(mut allocator, dir, &shapes, troops, units, rules, &poses, mut hashed) orelse return
+
+    let timing = Timing(
+        wind_up      = rules.wind_up_ticks,
+        strike       = int(ceil(poses.strike_share * f32(rules.wind_up_ticks))),
+        recover      = max(int(ceil((poses.recover_s * f32(tick_hz)) - 0.001)), 1),
+        raised       = 1.0 - poses.strike_share,
+        strike_share = poses.strike_share,
+        recover_s    = poses.recover_s,
+        tick_s       = 1.0 / f32(tick_hz),
+    )
+    let turn_x = {
+        let mut out = Array[f32].with_len(mut allocator, melee::FACE_STEPS)
+        for code in 0..melee::FACE_STEPS {
+            set out[code] = melee::face_x(code)
+        }
+        out
+    }
+    let turn_y = {
+        let mut out = Array[f32].with_len(mut allocator, melee::FACE_STEPS)
+        for code in 0..melee::FACE_STEPS {
+            set out[code] = melee::face_y(code)
+        }
+        out
+    }
+
+    let mut stances = Array[Stance].with_cap(mut allocator, poses.rigs.len())
+    for rig in &poses.rigs {
+        let mut slots = Array[int].with_len(mut allocator, rules.kinds.len())
+        let mut kinds = Array[int].with_cap(mut allocator, rules.kinds.len())
+        for kind in 0..rules.kinds.len() {
+            if rig.blows[kind] != none {
+                set slots[kind] = kinds.len()
+                mut kinds.push(mut allocator, kind)
+            } else {
+                set slots[kind] = -1
+            }
+        }
+        mut stances.push(mut allocator, Stance(slots = slots, kinds = kinds, stride = 1 + (kinds.len() * phases(&timing))))
+    }
+    let stances = stances
+
+    // Map each unit-table entry to its per-slot body kinds.
+    let entry_kinds = {
+        let mut mapped = Array[shape_units::SlotBodies].with_len(mut allocator, units.len())
+        let mut seen   = Array[bool].with_len(mut allocator, units.len())
+        for troop_idx, troop in troops {
+            let dress = &dressed.dress[troop_idx]
+            for set_idx, slot_bodies in dress.standing {
+                let entry         = troop.first + set_idx
+                set mapped[entry] = slot_bodies
+                set seen[entry]   = true
+            }
+            set mapped[troop.captain] = dress.avatar
+            set seen[troop.captain]   = true
+            if let bearer_entry = troop.bearer {
+                let bearer_kind          = dress.bearer orelse panic("forms: troop bearer missing dress bearer")
+                set mapped[bearer_entry] = shape_units::SlotBodies.single(bearer_kind)
+                set seen[bearer_entry]   = true
+            }
+        }
+        for covered in seen {
+            assert(covered, "forms: every unit entry must belong to a troop")
+        }
+        mapped
+    }
+
+    // Cache baked forms by `(kind_idx, is_melee)` so a body kind shared by a ranged slot and a melee slot bakes
+    // separate forms: zero striking edges for the ranged slot, full striking sweeps for the melee slot.
+    let mut kind_form = Array[int].with_len(mut allocator, shapes.kinds.len() * 2)
+    for mut mapped in &mut kind_form {
+        set *mapped = -1
+    }
+    let mut of_entry          = Array[SlotForms].with_cap(mut allocator, units.len())
+    let mut prepared          = Array[Prepared].with_cap(mut allocator, shapes.kinds.len() * 2)
+    let mut total_solids: i64 = 0
+    let mut total_poses: i64  = 0
+    let mut total_shafts: i64 = 0
+    let mut total_spans: i64  = 0
+    let rigs_slice = poses.rigs.slice(0, poses.rigs.len())
+    for entry, slot_bodies in &entry_kinds {
+        let mut slot_forms = [WEAPON_SLOTS_MOST]int(fill = 0)
+        for slot in 0..slot_bodies.count {
+            let kind_idx  = slot_bodies.kinds[slot]
+            let is_melee  = not units[entry].weapons[slot].is_ranged
+            let cache_key = (kind_idx * 2) + (if is_melee then 1 else 0)
+            if kind_form[cache_key] < 0 {
+                let kind        = &shapes.kinds[kind_idx]
+                let drawn       = Drawn.from_shapes(mut allocator, kind, &shapes, &poses, is_melee) orelse return
+                let prep        = Prepared.of(mut allocator, kind.id, drawn, rigs_slice, is_melee)  orelse return
+                let pose_n: i64 = if prep.drawn.rig < 0 {
+                    1
+                } else {
+                    i64(stances[prep.drawn.rig].stride) * i64(poses.rigs[prep.drawn.rig].guards.len() + 1)
+                }
+                let moveds = i64(prep.solids.len() - prep.stills)
+                set total_solids += i64(prep.stills) + (pose_n * moveds)
+                set total_poses  += pose_n
+                set total_shafts += pose_n * i64(prep.shafts.len())
+                if prep.drawn.rig >= 0 {
+                    set total_spans += i64(stances[prep.drawn.rig].kinds.len()) * i64(timing.strike) * i64(prep.edges.len())
+                }
+                // Enforce BAKE_BYTES_MOST incrementally before allocation so extreme timings fail cleanly without OOM.
+                let edges_cap  = total_spans * i64(STEPS_MOST + 1)
+                let bake_bytes = (total_solids * i64(#sizeof(Solid) + #sizeof(Ball))) + (total_shafts * i64(#sizeof(Shaft))) + (total_poses * i64(3 * #sizeof(f32))) + (total_spans * i64(#sizeof(Span))) + (edges_cap * i64(#sizeof(Shaft)))
+                if bake_bytes > BAKE_BYTES_MOST {
+                    return invalid(shape_poses::DOCUMENT, "", "recover_ms", fmt(mut allocator, "keep baked contact tables within ${BAKE_BYTES_MOST} bytes (needed ${bake_bytes} bytes)"))
+                }
+                set kind_form[cache_key] = prepared.len()
+                mut prepared.push(mut allocator, prep)
+            }
+            set slot_forms[slot] = kind_form[cache_key]
+        }
+        mut of_entry.push(mut allocator, SlotForms(count = slot_bodies.count, forms = slot_forms))
+    }
+
+    let mut forms = Forms(
+        of_entry   = of_entry,
+        forms      = Array[Form].with_cap(mut allocator, prepared.len()),
+        stances    = stances,
+        solids     = Array[Solid].with_cap(mut allocator, int(total_solids)),
+        balls      = Array[Ball].with_cap(mut allocator, int(total_solids)),
+        shafts     = Array[Shaft].with_cap(mut allocator, int(total_shafts)),
+        fars       = Array[f32].with_cap(mut allocator, int(total_poses)),
+        cores      = Array[f32].with_cap(mut allocator, int(total_poses)),
+        arms       = Array[f32].with_cap(mut allocator, int(total_poses)),
+        spans      = Array[Span].with_cap(mut allocator, int(total_spans)),
+        edges      = Array[Shaft].with_cap(mut allocator, int(total_spans) * (STEPS_MOST + 1)),
+        timing     = timing,
+        widest_m   = 0.0,
+        farthest_m = 0.0,
+        turn_x     = turn_x,
+        turn_y     = turn_y,
+        rigs       = poses.rigs,
+        blocks     = Array[Array[Block]].with_cap(mut allocator, prepared.len()),
+    )
+    for prep in &prepared {
+        bake(mut allocator, &mut forms, prep)
+    }
+    return forms
+}

@@ -1,13 +1,174 @@
-// Windows has no folder to sync: a rename is told to reach the disk before it returns, which std/os's rename does not
-// ask for (c/disk_windows.c).
-import "std/os"
-
+// Windows lasting file writes (c/disk_windows.c): creates private files with an owner-only protected DACL and
+// explicit owner prepared outside zero-allocation threads, replaces targets with MOVEFILE_WRITE_THROUGH, and
+// preserves exact GetLastError() codes for both the primary failure and any partial-file cleanup failure.
 #c_source("c/disk_windows.c")
+#library("advapi32", only = windows)
 
-#link("pmr_disk_rename") extern fn c_rename(from: *u8, from_length: int, destination: *u8, destination_length: int) -> int
+#link("pmr_disk_prepare_private")     extern fn c_prepare_private()
+#link("pmr_disk_create_new_attempt")  extern fn c_create_new_attempt (prefix: *u8, prefix_len: int, attempt: int, perm: int, handle: *mut int, err: *mut int) -> int
+#link("pmr_disk_has_persistent_acls") extern fn c_has_persistent_acls(handle: int, err: *mut int) -> int
+#link("pmr_disk_write_all")           extern fn c_write_all          (handle: int, data: *u8, length: int, err: *mut int) -> int
+#link("pmr_disk_sync")                extern fn c_sync               (handle: int, err: *mut int) -> int
+#link("pmr_disk_close")               extern fn c_close              (handle: int, err: *mut int) -> int
+#link("pmr_disk_rename_attempt")      extern fn c_rename_attempt     (prefix: *u8, prefix_len: int, attempt: int, dst: *u8, dst_len: int, err: *mut int)      -> int
+#link("pmr_disk_delete_attempt")      extern fn c_delete_attempt     (prefix: *u8, prefix_len: int, attempt: int, err: *mut int) -> int
+#link("pmr_disk_invalid_path_error")  extern fn c_invalid_path_error () -> int
+#link("pmr_win_verify_private_acl")   extern fn c_verify_private_acl (path: *u8, length: int, err: *mut int) -> int
+#link("pmr_disk_error_text")          extern fn c_error_text         (code: int, buf: *mut u8, cap: int) -> int
 
-fn rename_lasting(place: *Place) -> Nothing | os::FsError {
-    if (#unsafe c_rename(place.partial.ptr(), place.partial.len(), place.path.ptr(), place.path.len())) == 0 {
-        return os::OpFailed(op = "rename", path = place.path)
+fn prepare_private_security() {
+    #unsafe c_prepare_private()
+}
+
+fn discard_attempt(place: *Place, attempt: int) -> int {
+    if not is_valid_target_name(place.name) {
+        return #unsafe c_invalid_path_error()
     }
+    let mut code = 0
+    let _ = #unsafe c_delete_attempt(place.partial_prefix.ptr(), place.partial_prefix.len(), attempt, &mut code)
+    return code
+}
+
+fn write_lasting_os(place: *mut Place, data: []u8, perm: int) -> Nothing | WriteError {
+    let attempt       = place.attempt
+    set place.attempt = attempt + 1
+    if not is_valid_target_name(place.name) {
+        return WriteError(
+            step           = "create",
+            path           = place.path,
+            partial_prefix = "",
+            attempt        = attempt,
+            on_partial     = false,
+            code           = #unsafe c_invalid_path_error(),
+            cleanup_code   = 0,
+        )
+    }
+    let mut code = 0
+    let handle = {
+        let mut opened = -1
+        if (#unsafe c_create_new_attempt(place.partial_prefix.ptr(), place.partial_prefix.len(), attempt, perm, &mut opened, &mut code)) == 0 {
+            return WriteError(
+                step           = "create",
+                path           = place.partial,
+                partial_prefix = place.partial_prefix,
+                attempt        = attempt,
+                on_partial     = true,
+                code           = code,
+                cleanup_code   = 0,
+            )
+        }
+        opened
+    }
+    let mut failed_step = ""
+    let mut failed_code = 0
+    if (perm & 0o077) == 0 and (#unsafe c_has_persistent_acls(handle, &mut code)) == 0 {
+        set failed_step = "acl"
+        set failed_code = code
+    }
+    if failed_step == "" and data.len() > 0 and (#unsafe c_write_all(handle, data.ptr(), data.len(), &mut code)) == 0 {
+        set failed_step = "write"
+        set failed_code = code
+    }
+    if failed_step == "" and (#unsafe c_sync(handle, &mut code)) == 0 {
+        set failed_step = "sync"
+        set failed_code = code
+    }
+    let mut close_code = 0
+    let closed = (#unsafe c_close(handle, &mut close_code)) != 0
+    if failed_step != "" {
+        let cleanup_code = discard_attempt(place, attempt)
+        return WriteError(
+            step           = failed_step,
+            path           = place.partial,
+            partial_prefix = place.partial_prefix,
+            attempt        = attempt,
+            on_partial     = true,
+            code           = failed_code,
+            cleanup_code   = cleanup_code,
+        )
+    }
+    if not closed {
+        let cleanup_code = discard_attempt(place, attempt)
+        return WriteError(
+            step           = "close",
+            path           = place.partial,
+            partial_prefix = place.partial_prefix,
+            attempt        = attempt,
+            on_partial     = true,
+            code           = close_code,
+            cleanup_code   = cleanup_code,
+        )
+    }
+    if (#unsafe c_rename_attempt(place.partial_prefix.ptr(), place.partial_prefix.len(), attempt, place.path.ptr(), place.path.len(), &mut code)) == 0 {
+        let cleanup_code = discard_attempt(place, attempt)
+        return WriteError(
+            step           = "rename",
+            path           = place.path,
+            partial_prefix = place.partial_prefix,
+            attempt        = attempt,
+            on_partial     = false,
+            code           = code,
+            cleanup_code   = cleanup_code,
+        )
+    }
+}
+
+// Writes the OS description of Win32 error `code` into `w` without allocating.
+pub fn format_os_error(code: int, w: *mut string::Writer) {
+    let mut buf = [256]u8(fill = 0)
+    let length = #unsafe c_error_text(code, &mut buf[0], buf.len())
+    if length > 0 {
+        mut w.put_str(Str.from_bytes(buf.slice(0, length)))
+    } else {
+        mut w.put_str("unknown OS error")
+    }
+}
+
+// Verifies via GetNamedSecurityInfoW / GetSecurityDescriptorControl / GetAclInformation / GetAce / EqualSid that
+// `path` has SE_DACL_PROTECTED, is owned by the current TokenUser SID, and has a single non-inherited ACE granting
+// FILE_ALL_ACCESS only to that user SID. Returns 0 when verified.
+pub fn verify_private_acl(path: Str) -> int {
+    let mut code = 0
+    if (#unsafe c_verify_private_acl(path.ptr(), path.len(), &mut code)) != 0 {
+        return 0
+    }
+    return if code != 0 then code else -1
+}
+
+// Unix-only test helper stubs on Windows (callers guard them with `if not build::WINDOWS`).
+pub fn file_inode(path: Str) -> int {
+    let _ = path
+    return -1
+}
+
+fn open_dir_fd(path: Str) -> int {
+    let _ = path
+    return -1
+}
+
+fn open_readonly_fd(path: Str) -> int {
+    let _ = path
+    return -1
+}
+
+fn set_umask(mask: int) -> int {
+    let _ = mask
+    return 0
+}
+
+fn errno_ebadf() -> int {
+    return 0
+}
+
+fn errno_eacces() -> int {
+    return 0
+}
+
+fn finish_created_in_dir(place: *Place, attempt: int, perm: int, dir_fd: int, handle: int, data: []u8) -> Nothing | WriteError {
+    let _ = place
+    let _ = attempt
+    let _ = perm
+    let _ = dir_fd
+    let _ = handle
+    let _ = data
 }
