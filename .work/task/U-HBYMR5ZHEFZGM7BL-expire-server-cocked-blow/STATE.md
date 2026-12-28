@@ -1,5 +1,5 @@
 ---
-phase: execute
+phase: finalize
 parent: U-YYHEYD4N4Z4PVPFX
 owner:
   - BR; agy lead
@@ -42,15 +42,14 @@ Harvested from `U-HUEEH5D7D2CRGMZU` (`slice/s-company-brains`, Round 2 review ed
 
 
 ## Next
-Launch Slot 2 coder (`neon-xhigh`) in worktree `gpc21:/scratch/agent1/horse-and-sword/expire-server-cocked-blow` to implement server-side expired cocked-blow cleanup and regression tests.
+Finalize and close `U-HBYMR5ZHEFZGM7BL`.
 
 ## Evidence
-<!-- Proof against success_criteria: test runs, commits, measurements. -->
+- **Commit:** `8782b2f` (`core/net/fight.pmr`, `core/net/fight_test.pmr`, `core/net/room_test.pmr`, `+528/-4`, no save or wire version bump), merged `--no-ff` cleanly into `main`.
+- **Behaviour verified:** Unified `press_admissible` / `expire_press` across `fight::hear`, `fight::judge`, and `fight::get` (`EditedContent`), clearing `at.press` (and any residual `w.cocked`) once `at.press + w.melee.hold_ticks < max(w.tick - judge.rewind, at.latest_stamp)` or on avatar death while preserving `wary` foe-read memory (`drawn_*`) and guarding `Way` against stamps past `at.press + w.melee.hold_ticks` during the rewind grace window.
+- **New regression tests (6):** `test_expired_press_clears_without_extra_packets_and_guards_way_and_death` (`fight_test.pmr`), `test_unreleased_cocked_blow_expires_automatically_past_hold_plus_rewind`, `test_stale_way_rejected_during_rewind_grace_without_turning_reader`, `test_delayed_blow_at_inclusive_hold_boundary_succeeds_up_to_rewind`, `test_wary_foe_memory_survives_auto_expired_cocked_blow`, `test_save_resume_parity_across_cocked_blow_expiry_boundary` (`room_test.pmr`).
+- **Independent review (`astra`):** Round 1 (`horse-and-sword.expire-server-cocked-blow-review`) returned **APPROVE** (0 High · 0 Medium · 0 Low).
+- **Full verification gates on merged `main`:** `mise run check` PASS (`core` 313/313, `client` 220/220, remaining suites 3/3, 2/2, 3/3; `[check:records] ok (1 root)`, `pomar fmt --check`, REUSE clean), `mise run check:traps` PASS (`313/313`), `mise run net:hash` PASS (`0x9794cfeb499a165c` 1t/4t), `mise run save:resume` PASS (`300/300` × 4, byte-identical final saves `5075536 B`, `5075536 B`, `1127946 B`, `3288500 B`), `mise run smoke` PASS on `8782b2f` (`282.35s`).
 
 ## Harvest
-<!-- Candidates found along the way. Finalize promotes or drops every unchecked item:
-     - [ ] decision: …   → record decision
-     - [ ] learning: …   → record learning
-     - [ ] backlog: …    → record backlog
-     - [ ] process: …    → retrospective (change the process, or drop it)
--->
+- [x] learning: `L-WB6SSS4YZYPVMLDN` — Server cocked-blow expiry must trail hold_ticks by judge.rewind while blocking stale Way events
