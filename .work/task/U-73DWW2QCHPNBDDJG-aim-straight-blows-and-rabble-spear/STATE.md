@@ -1,5 +1,5 @@
 ---
-phase: execute
+phase: finalize
 parent: U-YSXROH2DZUKYP4PQ
 owner:
   - BR; agy lead
@@ -30,15 +30,21 @@ Out:
 - `D-ENMXGY6ZVKDLQPSP` hashes `poses.json`/`bodies.json` into `Content.digest`, while battle simulation rules (`net:hash`) stay unchanged because `items.json` reaches are NOT edited in this task.
 
 ## Next
-Merge astra-reviewed commit `31ecef67` (`--no-ff`) onto `main`, run all 7 post-merge gates (`cross-OS`, `fmt`, `check-line-starts`, `reuse lint`, `mise run check`, `check:traps`, `net:hash`, `save:resume`, `smoke`), record evidence, harvest learnings, finalize and close `U-73DWW2QCHPNBDDJG`.
+All criteria verified on `main` (`9f8998c6`); ready to finalize, harvest learning, and close `U-73DWW2QCHPNBDDJG`.
 
 ## Evidence
-<!-- Proof against success_criteria: test runs, commits, measurements. -->
+- Commit `31ecef67` merged `--no-ff` onto `main` at `9f8998c6`:
+  - Aimed straight melee blows inward toward the crosshair centerline in `content/render/poses.json` (`sword` & `bare_sword` `chop`/`thrust`, `spear` `overarm`/`underarm` with matching `wind_up` yaw shift preserving the 3.1° sweep and 12.0% jump headroom, `lance` `overarm`/`underarm`; `bearer_sword`/`bearer_lance` inherit via `like`).
+  - Slid rabble `ash_spear` shaft, metal head, and cloth strip +0.17 m forward along the shaft axis across all 3 LODs of `rabble_spear` and `rabble_captain` in `content/render/bodies.json` and updated `rabble_speared` strip joint in `content/render/corpses.json`, with `client/pose_test.pmr` fallen-shaft/corpse-drop/parry coverage updated.
+- Independent `astra` review (`%102` Round 1 `.5.md`): PASS with 0 findings on straight-blow aiming, unrelated poses, rabble spear alignment, and corpse alignment.
+- All 7 post-merge gates passed on `main` (`9f8998c6`):
+  - Cross-OS `pomar check . --os linux/macos/windows --deny-warnings`: 0 warnings (257.6 / 244.8 / 248.3 ms)
+  - `pomar fmt --check .`, `./toolchain/check-line-starts.sh`, `reuse lint --quiet`, `dp check`: all pass
+  - `mise run check`: pass in 172.32 s (`703 passed, 0 failed`, including `client/pose_test.pmr`)
+  - `mise run check:traps`: `393 passed, 0 failed`
+  - `mise run net:hash`: 1t & 4t bit-identical at tick 3600 (`0x556aa9448a79741c`, matching pre-merge `main`) in 19.11 s
+  - `mise run save:resume`: all 4 scenarios bit-identical in 27.16 s
+  - `mise run smoke`: pass in 205.48 s
 
 ## Harvest
-<!-- Candidates found along the way. Finalize promotes or drops every unchecked item:
-     - [ ] decision: …   → record decision
-     - [ ] learning: …   → record learning
-     - [ ] backlog: …    → record backlog
-     - [ ] process: …    → retrospective (change the process, or drop it)
--->
+- [x] learning: shift `wind_up` arm yaw alongside straight-blow `strike` yaw when aiming melee blows inward so `pose_test` let-go jump headroom stays intact (recorded in closing commit)
