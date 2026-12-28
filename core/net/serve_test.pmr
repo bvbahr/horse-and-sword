@@ -89,11 +89,13 @@ fn listen(caller: *mut Caller, allocator: *mut mem::Allocator, mut buf: []mut u8
 fn join(caller: *mut Caller, allocator: *mut mem::Allocator, mut buf: []mut u8, digest: u64, key: u64, goes_on: bool) -> Seated {
     set caller.accept = none
     let began         = time::Instant.now()
-    let mut said = -1
+    let mut said      = -1
+    let mut last_sent = began
     while began.elapsed().secs() < PATIENCE_S {
-        if caller.cookies > said {
-            set said  = caller.cookies
-            let bytes = handshake::encode_join(mut allocator, handshake::VERSION, key, handshake::Join(digest = digest, flies = false, goes_on = goes_on, cookie = caller.cookie))
+        if caller.cookies > said or (said >= 0 and last_sent.elapsed().secs() >= 0.05) {
+            set said      = caller.cookies
+            set last_sent = time::Instant.now()
+            let bytes     = handshake::encode_join(mut allocator, handshake::VERSION, key, handshake::Join(digest = digest, flies = false, goes_on = goes_on, cookie = caller.cookie))
             mut caller.say(mut allocator, bytes.slice(0, bytes.len()))
         }
         mut caller.listen(mut allocator, mut buf)
@@ -467,6 +469,7 @@ fn drain_snapshots(
     snap:      *mut snapshot::Client,
     ref_host:  *snapshot::Host,
     seat:      int,
+    min_tick:  int,
     seen:      *mut Array[bool],
     allocator: *mut mem::Allocator,
     mut buf:   []mut u8,
@@ -489,15 +492,17 @@ fn drain_snapshots(
                 let body = heard.value
                 if let arrival = mut snap.receive(mut allocator, body.slice(0, body.len())) {
                     assert(snap.differing(ref_host, seat, arrival.tick, arrival.blocks) == 0, "loopback seat ${seat} tick ${arrival.tick} decoded bit-identically")
-                    set datagrams += 1
-                    if arrival.avatar != none {
-                        set leads += 1
-                    }
-                    if arrival.players != none {
-                        set players_maps += 1
-                    }
-                    for block in arrival.blocks {
-                        set seen[block] = true
+                    if arrival.tick >= min_tick {
+                        set datagrams += 1
+                        if arrival.avatar != none {
+                            set leads += 1
+                        }
+                        if arrival.players != none {
+                            set players_maps += 1
+                        }
+                        for block in arrival.blocks {
+                            set seen[block] = true
+                        }
                     }
                 }
             }
@@ -599,27 +604,64 @@ fn block_is_near(w: *world::World, block_agents: int, near_radius_m: f32, avatar
         struct(keys = keys, avatars = avatars)
     }
 
-    // Tick 2: first due snapshot delivers each seat's avatar block; all 8 seats confirm simultaneously so tick 3 owes
-    // the entire 158-block battle to all 8 seats at once.
-    play_to(&stepper, 2)
-    while ref_room.w.tick < 2 {
-        let mut ref_tmp = mut ref_scratch.allocator()
-        let _ = mut ref_room.advance_and_tell(none, all_seats.slice(0, all_seats.len()), &mut ref_tmp)
-        mut ref_room.host.capture(&ref_room.w)
-        mut ref_scratch.free_all()
-    }
-    let began_greet = time::Instant.now()
-    for idx in 0..seat_count {
-        let mut got_greet = false
-        while not got_greet {
-            assert(began_greet.elapsed().secs() < PATIENCE_S, "seat ${idx} never received greeting avatar block")
-            let got = drain_snapshots(&mut callers[idx], &mut snaps[idx], &ref_room.host, idx, &mut seen[idx], &mut allocator, mut buf.slice(0, buf.len()))
-            if got.datagrams > 0 {
-                set got_greet = true
-            } else {
-                os::sleep(0.0005)
+    // Greet all 8 seats before confirming any of them so the next due snapshot owes the entire 158-block battle to
+    // all 8 seats at once. Advance `greet_tick` and `ref_room` in lockstep when waiting for remaining seats so a
+    // greeting datagram refused with NoRoom can retry on subsequent snapshots instead of wedging at tick 2.
+    let greet_tick = {
+        let mut tick = 2
+        let began_greet = time::Instant.now()
+        loop {
+            assert(began_greet.elapsed().secs() < PATIENCE_S, "not all ${seat_count} seats received greeting avatar block by tick ${tick}")
+            while not ref_room.host.is_due(tick) {
+                set tick += 1
             }
+            play_to(&stepper, tick)
+            while ref_room.w.tick < tick {
+                let mut ref_tmp = mut ref_scratch.allocator()
+                let _ = mut ref_room.advance_and_tell(none, all_seats.slice(0, all_seats.len()), &mut ref_tmp)
+                mut ref_room.host.capture(&ref_room.w)
+                mut ref_scratch.free_all()
+            }
+            let wait_began  = time::Instant.now()
+            let all_greeted = {
+                let mut done = false
+                loop {
+                    let pass_total = {
+                        let mut total = 0
+                        for idx in 0..seat_count {
+                            let got = drain_snapshots(&mut callers[idx], &mut snaps[idx], &ref_room.host, idx, 1, &mut seen[idx], &mut allocator, mut buf.slice(0, buf.len()))
+                            set total += got.datagrams
+                        }
+                        total
+                    }
+                    let ready_all = {
+                        let mut ready_seats = true
+                        for idx in 0..seat_count {
+                            let avatar_block = joined.avatars[idx] / net.snapshot.block_agents
+                            if not seen[idx][avatar_block] {
+                                set ready_seats = false
+                            }
+                        }
+                        ready_seats
+                    }
+                    if (ready_all or wait_began.elapsed().secs() >= 0.05) and pass_total == 0 {
+                        set done = ready_all
+                        break
+                    }
+                    if pass_total == 0 {
+                        os::sleep(0.0005)
+                    }
+                }
+                done
+            }
+            if all_greeted {
+                break
+            }
+            set tick += 1
         }
+        tick
+    }
+    for idx in 0..seat_count {
         send_client_acks(&mut callers[idx], &mut snaps[idx], joined.keys[idx], &mut allocator)
         for blk in 0..block_count {
             set seen[idx][blk] = false
@@ -627,7 +669,7 @@ fn block_is_near(w: *world::World, block_agents: int, near_radius_m: f32, avatar
     }
 
     let burst = {
-        let mut tick           = 2
+        let mut tick           = greet_tick
         let mut snapshots      = 0
         let mut converged_snap = -1
         let mut snap1_total    = 0
@@ -646,8 +688,7 @@ fn block_is_near(w: *world::World, block_agents: int, near_radius_m: f32, avatar
                 mut ref_room.host.capture(&ref_room.w)
                 mut ref_scratch.free_all()
             }
-            let is_due = (tick * net.snapshot.rate_hz) / hosting.battle.tuning.tick_hz != ((tick - 1) * net.snapshot.rate_hz) / hosting.battle.tuning.tick_hz
-            if not is_due {
+            if not ref_room.host.is_due(tick) {
                 continue
             }
             set snapshots += 1
@@ -659,7 +700,7 @@ fn block_is_near(w: *world::World, block_agents: int, near_radius_m: f32, avatar
             loop {
                 let mut pass_total = 0
                 for idx in 0..seat_count {
-                    let step = drain_snapshots(&mut callers[idx], &mut snaps[idx], &ref_room.host, idx, &mut seen[idx], &mut allocator, mut buf.slice(0, buf.len()))
+                    let step = drain_snapshots(&mut callers[idx], &mut snaps[idx], &ref_room.host, idx, greet_tick + 1, &mut seen[idx], &mut allocator, mut buf.slice(0, buf.len()))
                     set got_dgrams[idx] += step.datagrams
                     set got_leads[idx]  += step.leads
                     set got_maps[idx]   += step.players_maps
@@ -737,46 +778,50 @@ fn block_is_near(w: *world::World, block_agents: int, near_radius_m: f32, avatar
 
     // Two steady-state delta snapshots after convergence: normal 8-seat play stays far under SNAPSHOT_BURST_MOST
     // with zero deferral (1-2 datagrams per seat).
-    let mut tick = burst.tick
-    for _ in 0..2 {
-        loop {
-            set tick += 1
-            play_to(&stepper, tick)
-            while ref_room.w.tick < tick {
-                let mut ref_tmp = mut ref_scratch.allocator()
-                let _ = mut ref_room.advance_and_tell(none, all_seats.slice(0, all_seats.len()), &mut ref_tmp)
-                mut ref_room.host.capture(&ref_room.w)
-                mut ref_scratch.free_all()
-            }
-            let is_due = (tick * net.snapshot.rate_hz) / hosting.battle.tuning.tick_hz != ((tick - 1) * net.snapshot.rate_hz) / hosting.battle.tuning.tick_hz
-            if not is_due {
-                continue
-            }
-            let mut delta_total = 0
-            let wait_began = time::Instant.now()
+    let delta_totals = {
+        let mut tick   = burst.tick
+        let mut totals = Array[int].with_cap(&mut allocator, 2)
+        for _ in 0..2 {
             loop {
-                let mut pass_total = 0
+                set tick += 1
+                play_to(&stepper, tick)
+                while ref_room.w.tick < tick {
+                    let mut ref_tmp = mut ref_scratch.allocator()
+                    let _ = mut ref_room.advance_and_tell(none, all_seats.slice(0, all_seats.len()), &mut ref_tmp)
+                    mut ref_room.host.capture(&ref_room.w)
+                    mut ref_scratch.free_all()
+                }
+                if not ref_room.host.is_due(tick) {
+                    continue
+                }
+                let mut delta_total = 0
+                let wait_began = time::Instant.now()
+                loop {
+                    let mut pass_total = 0
+                    for idx in 0..seat_count {
+                        let step = drain_snapshots(&mut callers[idx], &mut snaps[idx], &ref_room.host, idx, greet_tick + 1, &mut seen[idx], &mut allocator, mut buf.slice(0, buf.len()))
+                        set pass_total += step.datagrams
+                    }
+                    set delta_total += pass_total
+                    if delta_total > 0 and pass_total == 0 {
+                        break
+                    }
+                    if delta_total == 0 and wait_began.elapsed().secs() >= 0.05 {
+                        break
+                    }
+                    if pass_total == 0 {
+                        os::sleep(0.0005)
+                    }
+                }
                 for idx in 0..seat_count {
-                    let step = drain_snapshots(&mut callers[idx], &mut snaps[idx], &ref_room.host, idx, &mut seen[idx], &mut allocator, mut buf.slice(0, buf.len()))
-                    set pass_total += step.datagrams
+                    send_client_acks(&mut callers[idx], &mut snaps[idx], joined.keys[idx], &mut allocator)
                 }
-                set delta_total += pass_total
-                if delta_total > 0 and pass_total == 0 {
-                    break
-                }
-                if delta_total == 0 and wait_began.elapsed().secs() >= 0.05 {
-                    break
-                }
-                if pass_total == 0 {
-                    os::sleep(0.0005)
-                }
+                assert(delta_total <= SNAPSHOT_BURST_MOST, "steady 8-seat delta snapshot respected SNAPSHOT_BURST_MOST (${delta_total}/${SNAPSHOT_BURST_MOST})")
+                mut totals.push(&mut allocator, delta_total)
+                break
             }
-            for idx in 0..seat_count {
-                send_client_acks(&mut callers[idx], &mut snaps[idx], joined.keys[idx], &mut allocator)
-            }
-            assert(delta_total > 0 and (delta_total <= 2 * seat_count) and delta_total < SNAPSHOT_BURST_MOST, "steady 8-seat delta snapshot stays tiny (${delta_total} datagrams)")
-            break
         }
+        totals
     }
 
     stop.store(true)
@@ -793,6 +838,9 @@ fn block_is_near(w: *world::World, block_agents: int, near_radius_m: f32, avatar
             assert(burst.snap1_leads[idx] >= 1 and burst.snap1_maps[idx] >= 1, "snapshot 1 seat ${idx} received Lead avatar + Players seat map")
             assert(burst.snap1_dgrams[idx] == expected_per_seat, "snapshot 1 seat ${idx} received fair share ${burst.snap1_dgrams[idx]} (expected ${expected_per_seat})")
             assert(burst.snap1_near[idx] >= 20, "snapshot 1 seat ${idx} prioritized near blocks (got ${burst.snap1_near[idx]})")
+        }
+        for delta_total in delta_totals {
+            assert(delta_total > 0 and (delta_total <= 2 * seat_count) and delta_total < SNAPSHOT_BURST_MOST, "without NoRoom, steady 8-seat delta snapshot stays tiny (${delta_total} datagrams)")
         }
     }
     for sock in consume(own sockets) {
