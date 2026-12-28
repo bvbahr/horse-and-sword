@@ -68,14 +68,17 @@ int64_t pmr_signals_catch(void) {
 #else
 #include <errno.h>
 #include <signal.h>
+#include <stdatomic.h>
 #include <stddef.h>
 #include <string.h>
 
-static volatile sig_atomic_t caught = 0;
+_Static_assert(ATOMIC_INT_LOCK_FREE == 2, "signal flag must be lock-free");
+
+static _Atomic int caught = 0;
 
 static void on_signal(int number) {
 	(void)number;
-	caught = 1;
+	atomic_store_explicit(&caught, 1, memory_order_relaxed);
 }
 
 static int install(int number, const struct sigaction *action, int keep_ignored) {
@@ -109,5 +112,9 @@ int64_t pmr_signals_catch(void) {
 
 // 1 once the server was asked to end, else 0.
 int64_t pmr_signals_caught(void) {
-	return caught;
+#ifdef _WIN32
+	return InterlockedCompareExchange(&caught, 0, 0) != 0 ? 1 : 0;
+#else
+	return atomic_load_explicit(&caught, memory_order_relaxed) != 0 ? 1 : 0;
+#endif
 }
