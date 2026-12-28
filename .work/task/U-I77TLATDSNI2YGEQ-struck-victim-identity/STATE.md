@@ -1,0 +1,53 @@
+---
+phase: execute
+parent: U-YYHEYD4N4Z4PVPFX
+owner:
+  - BR; agy lead
+created: 2026-12-28
+success_criteria:
+  - fight::Struck carries authoritative victim agent id across wire (encode_down/Down.decode, handshake::VERSION 23->24) and host saves (fight::put/get, header::VERSION 25->26)
+  - Incoming hits on a prior body never flash over a newly embodied avatar, while genuine hits on the new body arriving before or after a delayed takeover snapshot are preserved and rendered in both packet orders
+  - mise run check, mise run check:traps, mise run net:hash, and mise run save:resume pass
+---
+
+# task/struck-victim-identity
+
+## Purpose
+Carry authoritative victim agent identity on `fight::Struck` across the wire and host saves so delayed incoming-hit notifications for a prior body can never flash over a newly embodied avatar, while preserving genuine incoming hits on the new body regardless of fight-vs-snapshot packet order.
+
+## Scope
+In: Add `victim: int` to `fight::Struck` (`core/net/fight.pmr`), encode/decode it on the wire (`handshake::VERSION` 23 → 24) and in host saves (`fight::put`/`get`, `core/save/header.pmr#VERSION` 25 → 26), include `victim` in `fighter::hear` deduplication (`core/net/fighter.pmr`), gate incoming-hit flash rendering and replacement in `client/served.pmr` by authoritative victim identity across both packet orders (fight-before-snapshot and snapshot-before-fight) without breaking telemetry/stops/blow-log accounting, and add thorough regression tests across `fight_test.pmr`, `fighter_test.pmr`, `room_test.pmr`, `host_test.pmr`, and `served_test.pmr`.
+Out: Visual changes to hit-flash geometry/colors, own-blow verdict mechanics (already landed in `U-TZK66A6Z54FORP6Q`), or non-melee systems.
+
+## Context & constraints
+- Must honor `D-KSMQEL3N5LEDM44G`, `D-F5DKX2I3LIIYXQX3`, `L-K4ORGQRDSNXFN6FV`, `L-H5BXNV5745ZCP2GS`, `L-WB6SSS4YZYPVMLDN`, and `L-5VE4ZPVFYXVXSS47`.
+- Wire `handshake::VERSION` is currently `23` (`core/net/handshake.pmr`) and Save `header::VERSION` is currently `25` (`core/save/header.pmr`).
+- Avoid touching `client/served.pmr` lines near `1426` (`steps-back-at-a-halt`) unless needed.
+
+### Origin
+Promoted from backlog: B-3WEHI4LB2KXWV4V3 Carry victim identity on fight::Struck so prior-body incoming hits never flash over a new body
+
+### Why
+Incoming blow notifications (`fight::Struck`) carry only attacker, landing tick, and fate, not the victim agent id or authoritative takeover tick. Because the host switches bodies during simulation and sends fight datagrams before snapshots, gating incoming flashes by snapshot tick loses genuine hits on the new body, while gating only by `NEWS_S` allows a delayed prior-body incoming hit to flash briefly over the newly embodied avatar.
+
+### Done-when
+- `fight::Struck` carries authoritative victim identity (or takeover fencing) across wire and host saves
+- Incoming hits on a prior body never flash over a newly embodied avatar, while genuine hits on the new body before or after a delayed takeover snapshot are preserved in both packet orders
+
+### Notes
+Harvested from `U-TZK66A6Z54FORP6Q` (`task/newest-blow-verdict`, `astra` Round 1 and Verification Pass 1 review findings). Requires wire (`core/net/fight.pmr`, `handshake::VERSION`) and host-save (`fight::put`/`get`) updates, which were out of scope for `task/newest-blow-verdict`.
+
+
+## Next
+Dispatch neon-xhigh coder in worktree `/scratch/agent1/horse-and-sword/struck-victim-identity` to implement victim identity on `fight::Struck`, verify all gates, then run independent `astra` review.
+
+## Evidence
+<!-- Proof against success_criteria: test runs, commits, measurements. -->
+
+## Harvest
+<!-- Candidates found along the way. Finalize promotes or drops every unchecked item:
+     - [ ] decision: …   → record decision
+     - [ ] learning: …   → record learning
+     - [ ] backlog: …    → record backlog
+     - [ ] process: …    → retrospective (change the process, or drop it)
+-->
