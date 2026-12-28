@@ -144,27 +144,56 @@ own struct Lock {
     file: own os::File,
 }
 
-fn Lock.take(allocator: *mut mem::Allocator, path: Str, exclusive: bool) -> own Lock | os::FsError {
-    let lock_path = fmt(mut allocator, "${path}.lock")
-    let own file = if exclusive {
-        os::File.open_append(lock_path, mode = os::Mode.Private) orelse return
-    } else {
-        // Open read-only so shared locks work in read-only folders and use GENERIC_READ on Windows; create the lock
-        // file first when migrating from an existing options.json that predates it.
-        os::File.open(lock_path) orelse err {
-            if not (err as os::NotFound) {
-                return err
-            }
-            let own created = os::File.open_append(lock_path, mode = os::Mode.Private) orelse return
-            let _ = os::close(own created)
-            os::File.open(lock_path) orelse return
-        }
-    }
+error LockUnavailable {}
+error SharedLockError = os::FsError | LockUnavailable
+
+fn Lock.on(file: own os::File, lock_path: Str, exclusive: bool) -> own Lock | os::FsError {
     if (#unsafe c_lock(os::handle(&file), if exclusive then 1 else 0)) != 0 {
         let _ = os::close(own file)
         return os::OpFailed(op = "lock", path = lock_path)
     }
     return Lock(file = own file)
+}
+
+fn Lock.take_exclusive(allocator: *mut mem::Allocator, path: Str) -> own Lock | os::FsError {
+    let lock_path = fmt(mut allocator, "${path}.lock")
+    let own file = os::File.open_append(lock_path, mode = os::Mode.Private) orelse return
+    return Lock.on(own file, lock_path, exclusive = true)
+}
+
+// Opens `${path}.lock` read-only for a shared lock so it works in read-only folders and uses GENERIC_READ on Windows,
+// creating the sidecar first when migrating from a legacy options.json that predates it. Gives `LockUnavailable` only
+// when no lock file exists and the folder cannot create one, so startup can still read options.json without failing or
+// falling back to defaults.
+fn Lock.take_shared(allocator: *mut mem::Allocator, path: Str) -> own Lock | SharedLockError {
+    let lock_path = fmt(mut allocator, "${path}.lock")
+    let own file = open_shared_file(lock_path)             orelse return
+    return Lock.on(own file, lock_path, exclusive = false) orelse return
+}
+
+fn open_shared_file(lock_path: Str) -> own os::File | SharedLockError {
+    let own file = os::File.open(lock_path) orelse _ {
+        return create_or_reopen_shared(lock_path)
+    }
+    return own file
+}
+
+// Handles both a missing sidecar and a concurrent first-time creator: `std/os`'s `File.open` checks path presence
+// after the open fails, so a racing creator can surface as `OpFailed` rather than `NotFound`.
+fn create_or_reopen_shared(lock_path: Str) -> own os::File | SharedLockError {
+    let own created = os::File.create_new(lock_path, mode = os::Mode.Private) orelse err {
+        if err as os::Exists {
+            return os::File.open(lock_path) orelse return
+        }
+        return os::File.open(lock_path) orelse open_err {
+            if os::exists(lock_path) or os::is_symlink(lock_path) {
+                return open_err
+            }
+            return LockUnavailable()
+        }
+    }
+    let _ = os::close(own created)
+    return os::File.open(lock_path) orelse return
 }
 
 fn release(lock: own Lock) {
@@ -182,7 +211,10 @@ fn Choices.stored(allocator: *mut mem::Allocator, folder: Str, path: Str) -> Cho
     if not present {
         return DEFAULTS
     }
-    let own lock = Lock.take(mut allocator, path, exclusive = false) orelse err {
+    let own lock = Lock.take_shared(mut allocator, path) orelse err {
+        if err as LockUnavailable {
+            return Choices.stored_unlocked(mut allocator, folder, path)
+        }
         return BadChoices(path = path, why = fmt(mut allocator, "${err}"))
     }
     let read = Choices.stored_unlocked(mut allocator, folder, path)
@@ -273,8 +305,8 @@ pub fn keep_unwritten(kept: *mut Kept, allocator: *mut mem::Allocator) -> bool {
 
 // Puts the player's changes in the file as it stands: what another client keeps there stays.
 fn write(kept: *mut Kept, allocator: *mut mem::Allocator) -> Nothing | WriteError {
-    os::make_dir_all(kept.folder, mode = os::Mode.Private)               orelse return
-    let own lock = Lock.take(mut allocator, kept.path, exclusive = true) orelse return
+    os::make_dir_all(kept.folder, mode = os::Mode.Private)       orelse return
+    let own lock = Lock.take_exclusive(mut allocator, kept.path) orelse return
     let wrote = mut kept.write_locked(mut allocator)
     release(own lock)
     return wrote
