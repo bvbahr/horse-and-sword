@@ -1370,3 +1370,383 @@ fn is_near(line: *Line, block: int) -> bool {
     let h_draw12 = client.held(12, agent_draw)
     assert(h_draw12.slot == 1 and h_draw12.cocked and h_draw12.wind == 5 and h_draw12.pitch == 6, "delta updates ranged slot and pitch cleanly")
 }
+
+// Deferring datagrams leaves `sent_at` unadvanced and forces every deferred block into the very next snapshot
+// (whether `baseline == 0`, `baseline > 0` on an early tick, expired baseline with `sent_at == confirmed`, or an
+// out-of-reach avatar block), while accepted datagrams do not re-send unnecessarily and `forget()` clears deferred state.
+#alloc fn test_deferred_datagram_blocks_resend_on_the_very_next_snapshot_without_advancing_sent_at() {
+    let mut arena     = #alloc mem::Arena.create(16 * mem::MB)
+    let mut allocator = mut arena.allocator()
+    let net = {
+        let mut tuned = fixture::shipped_tuning(&mut allocator, 2, 16)
+        set tuned.snapshot.near_radius_m = 0.0
+        set tuned.snapshot.far_every     = 4
+        set tuned.wire.datagram_bytes    = 90
+        tuned
+    }
+    let hosting = content::Hosting.load(&mut allocator, "core/net/testdata", "core/net/testdata/battle", "tiny") orelse panic("tiny hosting refused")
+    let mut w      = world::World.spawn(&mut allocator, &hosting.battle)
+    let mut host   = Host.make(&mut allocator, &w, &net, 1)
+    let mut client = Client.make(&mut allocator, &net, w.count, w.tuning.tick_hz)
+
+    // 1. Out-of-reach (`in_reach == false`): deferring the avatar probe leaves `sent_at` unadvanced and retries on
+    //    the very next snapshot even when the normal silence backoff would skip it.
+    set w.tick = 100
+    mut host.capture(&w)
+    let probe = mut host.encode(&mut allocator, &w, 0, 0, 0, none, header_code::NO_PLAYERS, 0, 0)
+    assert(probe.datagrams.len() == 1 and blocks_of(&probe, 0).len() == 1 and blocks_of(&probe, 0)[0] == 0, "out-of-reach player encodes avatar block alone")
+    assert(host.books[0].sent_at[0] == 0, "encode does not advance sent_at before caller commits")
+    mut host.note_deferred(0, blocks_of(&probe, 0))
+    assert(host.books[0].sent_at[0] == 0 and host.books[0].deferred_at[0] == 100, "note_deferred leaves sent_at unadvanced and records deferred_at")
+    // Force an old sent_at recent enough that normal silence/TRY_SHARE backoff would skip tick 101 without deferred_at[].
+    set host.books[0].sent_at[0] = 99
+    set w.tick = 101
+    mut host.capture(&w)
+    let retry_probe = mut host.encode(&mut allocator, &w, 0, 0, 0, none, header_code::NO_PLAYERS, 0, 0)
+    assert(retry_probe.datagrams.len() == 1 and blocks_of(&retry_probe, 0)[0] == 0, "deferred out-of-reach avatar block retries on the very next snapshot")
+    mut host.note_sent(0, retry_probe.tick, blocks_of(&retry_probe, 0))
+    assert(host.books[0].sent_at[0] == 101 and host.books[0].deferred_at[0] == 0, "note_sent advances sent_at and clears deferred_at")
+    set w.tick = 102
+    mut host.capture(&w)
+    let backed_off = mut host.encode(&mut allocator, &w, 0, 0, 0, none, header_code::NO_PLAYERS, 0, 0)
+    assert(backed_off.datagrams.len() == 0, "once committed, out-of-reach avatar probe respects normal backoff")
+
+    // 2. `in_reach == true`, `baseline == 0`: accept datagram 0, defer datagrams 1..N. Accepted non-avatar blocks do
+    //    NOT re-send on the next snapshot; ALL deferred blocks go out immediately on the very next snapshot with zero
+    //    extra RTT wait.
+    mut host.forget(0)
+    set w.tick = 10
+    mut host.capture(&w)
+    let greeting = mut host.encode(&mut allocator, &w, 0, 0, 0, none, header_code::NO_PLAYERS, 0, 0)
+    for dgram in 0..greeting.datagrams.len() {
+        let landed = mut client.receive(&mut allocator, greeting.datagrams[dgram].slice(0, greeting.datagrams[dgram].len())) orelse panic("greeting datagram refused")
+        mut host.note_sent(0, greeting.tick, blocks_of(&greeting, dgram))
+        for block in landed.blocks {
+            mut host.acknowledge(0, [uplink::Ack(tick = landed.tick, first_block = block, blocks = 1)])
+        }
+    }
+    set w.tick = 12
+    mut host.capture(&w)
+    let full = mut host.encode(&mut allocator, &w, 0, 0, 0, none, header_code::NO_PLAYERS, 0, 0)
+    assert(full.datagrams.len() >= 2, "full tiny battle with 90 B datagrams splits across multiple datagrams (got ${full.datagrams.len()})")
+    let split = {
+        let mut accepted = Array[int].with_cap(&mut allocator, full.blocks.len())
+        let mut deferred = Array[int].with_cap(&mut allocator, full.blocks.len())
+        for dgram in 0..full.datagrams.len() {
+            let carried = blocks_of(&full, dgram)
+            if dgram == 0 {
+                let landed = mut client.receive(&mut allocator, full.datagrams[dgram].slice(0, full.datagrams[dgram].len())) orelse panic("datagram 0 refused")
+                assert(landed.blocks.len() == carried.len(), "blocks_of matches decoded datagram 0 block count")
+                for idx in 0..carried.len() {
+                    assert(landed.blocks[idx] == carried[idx], "blocks_of matches decoded datagram 0 block ${idx}")
+                }
+                assert(client.differing(&host, 0, 12, landed.blocks) == 0, "datagram 0 matches host")
+                mut host.note_sent(0, full.tick, carried)
+                mut accepted.extend(&mut allocator, carried)
+            } else {
+                mut host.note_deferred(0, carried)
+                mut deferred.extend(&mut allocator, carried)
+            }
+        }
+        struct(accepted = accepted, deferred = deferred)
+    }
+    for block in split.accepted {
+        assert(host.books[0].sent_at[block] == 12 and host.books[0].deferred_at[block] == 0, "accepted block ${block} marked sent at tick 12")
+    }
+    for block in split.deferred {
+        assert(host.books[0].sent_at[block] == 0 and host.books[0].deferred_at[block] == 12, "deferred baseline==0 block ${block} keeps sent_at==0 and deferred_at==12")
+    }
+    set w.tick = 14
+    mut host.capture(&w)
+    let next_full = mut host.encode(&mut allocator, &w, 0, 0, 0, none, header_code::NO_PLAYERS, 0, 0)
+    for block in split.deferred {
+        assert(next_full.blocks.contains(block), "deferred baseline==0 block ${block} must be sent on the very next snapshot (tick 14)")
+    }
+    for block in split.accepted {
+        if block != 0 {
+            assert(not next_full.blocks.contains(block), "already-accepted baseline==0 block ${block} must not re-send before confirmation")
+        }
+    }
+    for dgram in 0..next_full.datagrams.len() {
+        let landed = mut client.receive(&mut allocator, next_full.datagrams[dgram].slice(0, next_full.datagrams[dgram].len())) orelse panic("tick 14 datagram ${dgram} refused")
+        assert(client.differing(&host, 0, 14, landed.blocks) == 0, "tick 14 datagram ${dgram} matches host")
+        mut host.note_sent(0, next_full.tick, blocks_of(&next_full, dgram))
+    }
+
+    // 3. `in_reach == true`, `baseline > 0` on an early tick where `w.tick - old_sent_at <= far_ticks`: deferring a
+    //    far block whose turn it was MUST send it on the very next snapshot despite `(snapshots + block) % far_every != 0`.
+    let total_blocks = client.blocks()
+    for block in 0..total_blocks {
+        mut host.acknowledge(0, [uplink::Ack(tick = 14, first_block = block, blocks = 1)])
+        set host.books[0].sent_at[block] = 14
+    }
+    set w.tick = 16
+    mut host.capture(&w)
+    let delta_due = mut host.encode(&mut allocator, &w, 0, 0, 0, none, header_code::NO_PLAYERS, 0, 0)
+    assert(delta_due.blocks.len() > 0, "far_every turn produces due delta blocks at tick 16")
+    for dgram in 0..delta_due.datagrams.len() {
+        mut host.note_deferred(0, blocks_of(&delta_due, dgram))
+    }
+    for block in delta_due.blocks {
+        assert(host.books[0].sent_at[block] == 14 and host.books[0].deferred_at[block] == 16, "deferred delta block ${block} keeps old sent_at==14 and deferred_at==16")
+    }
+    // Tick 17: 17 - 14 == 3 <= far_ticks (6), and `book.snapshots` advanced by 1 so normal far_every turn moved on.
+    set w.tick = 17
+    mut host.capture(&w)
+    let delta_retry = mut host.encode(&mut allocator, &w, 0, 0, 0, none, header_code::NO_PLAYERS, 0, 0)
+    for block in delta_due.blocks {
+        assert(delta_retry.blocks.contains(block), "deferred baseline>0 block ${block} must be sent on the very next snapshot (tick 17)")
+    }
+    mut host.note_sent(0, delta_retry.tick, delta_retry.blocks.slice(0, delta_retry.blocks.len()))
+    for block in delta_due.blocks {
+        assert(host.books[0].sent_at[block] == 17 and host.books[0].deferred_at[block] == 0, "committed retry advances sent_at to 17 and clears deferred_at")
+    }
+    // Tick 18: the committed far blocks must not keep firing on the following snapshot.
+    set w.tick = 18
+    mut host.capture(&w)
+    let delta_after = mut host.encode(&mut allocator, &w, 0, 0, 0, none, header_code::NO_PLAYERS, 0, 0)
+    for block in delta_due.blocks {
+        let its_turn = ((host.books[0].snapshots - 1) + block) % host.cfg.far_every == 0
+        assert(delta_after.blocks.contains(block) == its_turn, "after commit, delta block ${block} returns to normal far_every pacing")
+    }
+
+    // 4. Baseline expires from > 0 to 0 while deferred and `sent_at == confirmed`: `deferred[block]` still forces it due.
+    let target                        = total_blocks - 1
+    set host.books[0].acked[target]   = 14
+    set host.books[0].sent_at[target] = 17
+    set host.books[0].confirmed       = 17
+    set host.books[0].reached         = 35
+    mut host.note_deferred(0, [target])
+    set w.tick = 36   // 36 - 14 == 22 >= history.depth (16) -> baseline == 0 while sent_at (17) == confirmed (17)
+    mut host.capture(&w)
+    let expired_retry = mut host.encode(&mut allocator, &w, 0, 0, 0, none, header_code::NO_PLAYERS, 0, 0)
+    assert(expired_retry.blocks.contains(target), "deferred block whose baseline expired to 0 with sent_at == confirmed still goes out immediately")
+
+    // 5. `forget()` clears deferred state cleanly alongside acked and sent_at.
+    mut host.note_deferred(0, [0, 1, target])
+    mut host.forget(0)
+    for block in 0..total_blocks {
+        assert(host.books[0].acked[block] == 0 and host.books[0].sent_at[block] == 0 and host.books[0].deferred_at[block] == 0, "forget clears acked, sent_at, and deferred_at for block ${block}")
+    }
+}
+
+// Multi-datagram snapshots place a player's avatar and near blocks in the earliest datagrams while preserving strictly
+// ascending block indices within every datagram; single-datagram steady snapshots are never split across a wrap.
+#alloc fn test_multi_datagram_snapshot_prioritizes_near_blocks_without_splitting_single_datagram() {
+    let mut arena     = #alloc mem::Arena.create(64 * mem::MB)
+    let mut allocator = mut arena.allocator()
+    let net     = fixture::shipped_net(&mut allocator)
+    let hosting = content::Hosting.load(&mut allocator, "content/net", "content/battle", "coop") orelse panic("coop hosting refused")
+    let mut w = world::World.spawn(&mut allocator, &hosting.battle)
+    // Seat 7's avatar sits in formation 7 (block ~63), far from block 0.
+    let avatar       = w.formations[7].first_agent + 12
+    let avatar_block = avatar / net.snapshot.block_agents
+    assert(avatar_block > 40, "seat 7 avatar sits well past block 0 (block ${avatar_block})")
+
+    let mut host   = Host.make(&mut allocator, &w, &net, 1)
+    let mut client = Client.make(&mut allocator, &net, w.count, w.tuning.tick_hz)
+    set w.tick = 1
+    mut host.capture(&w)
+    let greeting = mut host.encode(&mut allocator, &w, 0, avatar, 0, none, header_code::NO_PLAYERS, 0, 0)
+    for dgram in 0..greeting.datagrams.len() {
+        let landed = mut client.receive(&mut allocator, greeting.datagrams[dgram].slice(0, greeting.datagrams[dgram].len())) orelse panic("greeting datagram refused")
+        mut host.note_sent(0, greeting.tick, blocks_of(&greeting, dgram))
+        for block in landed.blocks {
+            mut host.acknowledge(0, [uplink::Ack(tick = landed.tick, first_block = block, blocks = 1)])
+        }
+    }
+
+    // Full-battle multi-datagram snapshot for seat 7: every near block precedes every far block, every datagram
+    // carries strictly ascending blocks within MTU, and all 158 blocks decode with 0 differing agents.
+    set w.tick = 2
+    mut host.capture(&w)
+    let full = mut host.encode(&mut allocator, &w, 0, avatar, 0, none, header_code::NO_PLAYERS, 0, 0)
+    assert(full.datagrams.len() > 20, "full 5,040-agent snapshot spans many datagrams (got ${full.datagrams.len()})")
+    let mut seen     = Array[bool].with_len(&mut allocator, client.blocks())
+    let mut saw_far  = false
+    let mut near_cnt = 0
+    for dgram in 0..full.datagrams.len() {
+        let raw     = full.datagrams[dgram].slice(0, full.datagrams[dgram].len())
+        let carried = blocks_of(&full, dgram)
+        assert(raw.len() + handshake::PREFIX_BYTES <= net.wire.datagram_bytes, "datagram ${dgram} fits MTU")
+        let landed = mut client.receive(&mut allocator, raw) orelse panic("datagram ${dgram} refused")
+        assert((dgram == 0) == (landed.avatar != none), "only datagram 0 carries Lead avatar state")
+        assert(landed.blocks.len() == carried.len(), "datagram ${dgram} blocks_of count matches Arrival")
+        assert(client.differing(&host, 0, 2, landed.blocks) == 0, "datagram ${dgram} decodes bit-identically")
+        let mut prev = -1
+        for idx, block in landed.blocks {
+            assert(block == carried[idx], "datagram ${dgram} block ${idx} matches blocks_of")
+            assert(block > prev, "datagram ${dgram} carries strictly ascending block indices (${prev} -> ${block})")
+            set prev = block
+            assert(not seen[block], "block ${block} appears at most once in snapshot")
+            set seen[block] = true
+            let near        = block == avatar_block or has_living_near(&host, &w, avatar, block)
+            if near {
+                assert(not saw_far, "near block ${block} must not follow a far block in multi-datagram burst")
+                set near_cnt += 1
+            } else {
+                set saw_far = true
+            }
+        }
+    }
+    assert(near_cnt > 10 and saw_far, "seat 7 has both near (${near_cnt}) and far blocks")
+    for block in 0..client.blocks() {
+        assert(seen[block], "block ${block} present in full snapshot")
+        mut host.acknowledge(0, [uplink::Ack(tick = 2, first_block = block, blocks = 1)])
+    }
+    mut host.note_sent(0, full.tick, full.blocks.slice(0, full.blocks.len()))
+
+    // Steady-state delta snapshot for seat 7: fits in 1 datagram and must NOT split across a near/far wrap.
+    set w.tick = 4
+    mut host.capture(&w)
+    let steady = mut host.encode(&mut allocator, &w, 0, avatar, 0, none, header_code::NO_PLAYERS, 0, 0)
+    assert(steady.blocks.len() > 1 and steady.blocks[0] < avatar_block, "steady delta spans far block ${steady.blocks[0]} ahead of avatar block ${avatar_block}")
+    assert(steady.datagrams.len() == 1, "steady delta snapshot stays 1 datagram even when avatar is at block ${avatar_block} (got ${steady.datagrams.len()})")
+    let landed = mut client.receive(&mut allocator, steady.datagrams[0].slice(0, steady.datagrams[0].len())) orelse panic("steady delta refused")
+    assert(client.differing(&host, 0, 4, landed.blocks) == 0, "steady delta decodes bit-identically")
+}
+
+// Under a per-snapshot burst cap, blocks deferred from an earlier snapshot (even far blocks) must pack ahead of
+// newly dirty non-deferred near blocks on the next snapshot so deferred blocks can never starve.
+#alloc fn test_deferred_blocks_precede_fresh_near_blocks_in_multi_datagram_snapshot() {
+    let mut arena     = #alloc mem::Arena.create(256 * mem::MB)
+    let mut allocator = mut arena.allocator()
+    let net     = fixture::shipped_net(&mut allocator)
+    let hosting = content::Hosting.load(&mut allocator, "content/net", "content/battle", "coop") orelse panic("shipped coop refused")
+    let mut w = world::World.spawn(&mut allocator, &hosting.battle)
+    let seat   = hosting.seats[hosting.seats.len() - 1]
+    let avatar = w.formations[seat.formation].first_agent + seat.member
+    let mut client = Client.make(&mut allocator, &net, w.count, w.tuning.tick_hz)
+    let block_cnt = client.blocks()
+    let staged    = {
+        let mut host = Host.make(&mut allocator, &w, &net, 1)
+        // Tick 1: greet with avatar block so tick 2 owes the entire battle.
+        set w.tick = 1
+        mut host.capture(&w)
+        let greeting = mut host.encode(&mut allocator, &w, 0, avatar, 0, none, header_code::NO_PLAYERS, 0, 0)
+        for dgram in 0..greeting.datagrams.len() {
+            let landed = mut client.receive(&mut allocator, greeting.datagrams[dgram].slice(0, greeting.datagrams[dgram].len())) orelse panic("greeting refused")
+            mut host.note_sent(0, greeting.tick, blocks_of(&greeting, dgram))
+            for block in landed.blocks {
+                mut host.acknowledge(0, [uplink::Ack(tick = landed.tick, first_block = block, blocks = 1)])
+            }
+        }
+
+        // Tick 2: simulate a burst cap after the first 8 datagrams (near blocks accepted and confirmed; remaining far
+        // blocks deferred).
+        set w.tick = 2
+        mut host.capture(&w)
+        let first = mut host.encode(&mut allocator, &w, 0, avatar, 0, none, header_code::NO_PLAYERS, 0, 0)
+        assert(first.datagrams.len() > 20, "full battle spans many datagrams")
+        let accepted = 8
+        let deferred = {
+            let mut deferred_set = Array[bool].with_len(&mut allocator, block_cnt)
+            let mut deferred_cnt = 0
+            for dgram in 0..first.datagrams.len() {
+                let carried = blocks_of(&first, dgram)
+                if dgram < accepted {
+                    let landed = mut client.receive(&mut allocator, first.datagrams[dgram].slice(0, first.datagrams[dgram].len())) orelse panic("snap 1 dgram refused")
+                    mut host.note_sent(0, first.tick, carried)
+                    for block in landed.blocks {
+                        mut host.acknowledge(0, [uplink::Ack(tick = landed.tick, first_block = block, blocks = 1)])
+                    }
+                } else {
+                    mut host.note_deferred(0, carried)
+                    for block in carried {
+                        set deferred_set[block] = true
+                        set deferred_cnt += 1
+                    }
+                }
+            }
+            struct(flags = deferred_set, cnt = deferred_cnt)
+        }
+        assert(deferred.cnt > 50, "many far blocks remain deferred (${deferred.cnt})")
+
+        // Tick 4: accepted near blocks are newly dirty (fresh, deferred == false) while deferred far blocks remain
+        // deferred == true. Every deferred block must precede every fresh block in the packed batch.
+        set w.tick = 4
+        mut host.capture(&w)
+        let second = mut host.encode(&mut allocator, &w, 0, avatar, 0, none, header_code::NO_PLAYERS, 0, 0)
+        struct(host = host, second = second, deferred_set = deferred.flags, deferred_cnt = deferred.cnt)
+    }
+    assert(staged.second.datagrams.len() > 10, "second snapshot spans many datagrams")
+    let mut saw_fresh = false
+    let mut seen_def  = 0
+    let mut seen_new  = 0
+    for dgram in 0..staged.second.datagrams.len() {
+        let raw     = staged.second.datagrams[dgram].slice(0, staged.second.datagrams[dgram].len())
+        let carried = blocks_of(&staged.second, dgram)
+        assert(raw.len() + handshake::PREFIX_BYTES <= net.wire.datagram_bytes, "datagram ${dgram} fits MTU")
+        let landed = mut client.receive(&mut allocator, raw) orelse panic("second snapshot datagram ${dgram} refused")
+        assert(client.differing(&staged.host, 0, 4, landed.blocks) == 0, "second snapshot datagram ${dgram} decodes bit-identically")
+        let mut prev = -1
+        for block in carried {
+            assert(block > prev, "datagram ${dgram} carries strictly ascending block indices (${prev} -> ${block})")
+            set prev = block
+            if staged.deferred_set[block] {
+                assert(not saw_fresh, "deferred block ${block} must precede fresh non-deferred near blocks")
+                set seen_def += 1
+            } else {
+                set saw_fresh = true
+                set seen_new += 1
+            }
+        }
+    }
+    assert(seen_def == staged.deferred_cnt, "all ${staged.deferred_cnt} deferred blocks included (got ${seen_def})")
+    assert(seen_new > 10, "fresh dirty near blocks were also due (${seen_new}) and placed after deferred blocks")
+
+    // Sustained tight NoRoom: accept only 2 datagrams of tick 4 and defer the rest (marking tick-4 fresh near
+    // blocks deferred at tick 4 while older far blocks keep deferred_at = 2). On tick 6, every older deferred_at=2
+    // far block must precede every newer deferred_at=4 near block so near blocks cannot ping-pong starve far blocks.
+    let third_check = {
+        let mut host = staged.host
+        let parts = {
+            let mut older_remaining = Array[bool].with_len(&mut allocator, block_cnt)
+            let mut older_cnt       = 0
+            let mut newer_deferred  = Array[bool].with_len(&mut allocator, block_cnt)
+            let mut newer_cnt       = 0
+            for dgram in 0..staged.second.datagrams.len() {
+                let carried = blocks_of(&staged.second, dgram)
+                if dgram < 2 {
+                    mut host.note_sent(0, staged.second.tick, carried)
+                } else {
+                    mut host.note_deferred(0, carried)
+                    for block in carried {
+                        if staged.deferred_set[block] {
+                            set older_remaining[block] = true
+                            set older_cnt += 1
+                        } else {
+                            set newer_deferred[block] = true
+                            set newer_cnt += 1
+                        }
+                    }
+                }
+            }
+            struct(older_remaining = older_remaining, older_cnt = older_cnt, newer_deferred = newer_deferred, newer_cnt = newer_cnt)
+        }
+        assert(parts.older_cnt > 20 and parts.newer_cnt > 10, "both older tick-2 far (${parts.older_cnt}) and newer tick-4 near (${parts.newer_cnt}) blocks remain deferred")
+        set w.tick = 6
+        mut host.capture(&w)
+        let third = mut host.encode(&mut allocator, &w, 0, avatar, 0, none, header_code::NO_PLAYERS, 0, 0)
+        struct(host = host, third = third, older_remaining = parts.older_remaining, older_cnt = parts.older_cnt, newer_deferred = parts.newer_deferred, newer_cnt = parts.newer_cnt)
+    }
+    let mut saw_newer  = false
+    let mut seen_older = 0
+    let mut seen_newer = 0
+    for dgram in 0..third_check.third.datagrams.len() {
+        let raw     = third_check.third.datagrams[dgram].slice(0, third_check.third.datagrams[dgram].len())
+        let carried = blocks_of(&third_check.third, dgram)
+        let landed  = mut client.receive(&mut allocator, raw) orelse panic("third snapshot datagram ${dgram} refused")
+        assert(client.differing(&third_check.host, 0, 6, landed.blocks) == 0, "third snapshot datagram ${dgram} decodes bit-identically")
+        for block in carried {
+            if third_check.older_remaining[block] {
+                assert(not saw_newer, "older tick-2 deferred far block ${block} must precede newer tick-4 deferred near blocks")
+                set seen_older += 1
+            } else if third_check.newer_deferred[block] {
+                set saw_newer = true
+                set seen_newer += 1
+            }
+        }
+    }
+    assert(seen_older == third_check.older_cnt and seen_newer == third_check.newer_cnt, "tick 6 carried all older (${seen_older}/${third_check.older_cnt}) and newer (${seen_newer}/${third_check.newer_cnt}) deferred blocks")
+}
