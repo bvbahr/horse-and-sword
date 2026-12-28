@@ -1,11 +1,18 @@
 // A player may say as many events as they like, but a save holds only so many: past that the host takes none, or it would
 // write a save that it then refuses to go on from.
+import "std/os"
+import "std/path"
+import "../battle/content" as battle_content
+import "../battle/fixture" as battle_fixture
+import "../battle/sim"
 import "../battle/world"
 import "../bytes"
 import "./content"
 import "./fixture"
 import "./handshake"
+import "./predict"
 import "./uplink"
+import "./wire"
 
 #alloc fn test_no_more_events_are_taken_than_a_save_holds() {
     let mut arena     = #alloc mem::Arena.create(256 * mem::MB)
@@ -251,7 +258,7 @@ import "./uplink"
     // seat 0 to `next_body` BEFORE resolving so `judge_strikes` resolves `prior`'s delayed strike while
     // `w.players[0].agent == next_body` — proving `Struck.victim` comes from `Strike.victim`, not current avatar.
     set w.tick             = 10
-    set w.at_avatars[0]    = world::Blow(attacker = foe, victim = prior, swing = foe_aim, tick = w.tick)
+    set w.at_avatars[0] = world::Blow(attacker = foe, victim = prior, swing = foe_aim, tick = w.tick, weapon_slot = 0)
     set w.at_avatars_count = 1
     let faces              = [0]
     mut judge.judge(&mut w, none, faces.slice(0, 1))
@@ -266,7 +273,7 @@ import "./uplink"
     set w.players[0].agent  = next_body
     mut judge.on_embody(0, prior, next_body, w.tick)
     assert(judge.owned_since(0) == 12, "on_embody updates owned_since to handover tick")
-    set w.at_avatars[0]    = world::Blow(attacker = foe, victim = next_body, swing = foe_aim, tick = w.tick)
+    set w.at_avatars[0]    = world::Blow(attacker = foe, victim = next_body, swing = foe_aim, tick = w.tick, weapon_slot = 0)
     set w.at_avatars_count = 1
     mut judge.judge(&mut w, some(0), faces.slice(0, 1))
     set w.at_avatars_count = 0
@@ -310,4 +317,262 @@ import "./uplink"
             assert(got_corrupt and msg.contains("a told blow's victim"), "out-of-range victim ${bad_victim} (edited=${edited}) refused with Corrupt (got: ${msg})")
         }
     }
+}
+
+// `uplink` encodes/decodes `EventKind.Swap` (slots 0..3), rejects invalid swap payloads and unknown opcodes, enforces
+// `ORDERS_PER_COMMAND_MOST == 16`, and `fight::hear` enforces ranged-slot melee lockouts, `Swap` mid-swap lockouts,
+// post-swap melee `Pending.weapon_slot`, and invalid/dead/same-slot swap rejections while advancing `event_ack`.
+#alloc fn test_uplink_swap_codec_cap_and_judge_swap_lockouts() {
+    let mut arena     = #alloc mem::Arena.create(256 * mem::MB)
+    let mut allocator = mut arena.allocator()
+
+    // 1. Uplink codec: EventKind.Swap slots 0..3 + all melee event kinds round-trip cleanly.
+    let mix_events = [
+        uplink::Event(id = 1, kind = uplink::EventKind.Swap, aim = 0, stamp = 10, face = 0, x_steps = 0, y_steps = 0),
+        uplink::Event(id = 2, kind = uplink::EventKind.Swap, aim = 1, stamp = 11, face = 0, x_steps = 0, y_steps = 0),
+        uplink::Event(id = 3, kind = uplink::EventKind.Swap, aim = 2, stamp = 12, face = 0, x_steps = 0, y_steps = 0),
+        uplink::Event(id = 4, kind = uplink::EventKind.Swap, aim = 3, stamp = 13, face = 0, x_steps = 0, y_steps = 0),
+        uplink::Event(id = 5, kind = uplink::EventKind.Guard, aim = -1, stamp = 14, face = 0, x_steps = 0, y_steps = 0),
+        uplink::Event(id = 6, kind = uplink::EventKind.Cock, aim = 0, stamp = 15, face = 0, x_steps = 0, y_steps = 0),
+        uplink::Event(id = 7, kind = uplink::EventKind.Way, aim = 1, stamp = 16, face = 0, x_steps = 0, y_steps = 0),
+        uplink::Event(id = 8, kind = uplink::EventKind.Blow, aim = 2, stamp = 17, face = 12, x_steps = 100, y_steps = 200),
+    ]
+    let max_orders = {
+        let mut list = Array[uplink::Order].with_cap(&mut allocator, uplink::ORDERS_PER_COMMAND_MOST)
+        for idx in 0..uplink::ORDERS_PER_COMMAND_MOST {
+            mut list.push(&mut allocator, uplink::Order.simple(idx + 1, 0, int(uplink::OrderKind.Hold), 0, 0))
+        }
+        list
+    }
+    assert(uplink::ORDERS_PER_COMMAND_MOST == 16, "ORDERS_PER_COMMAND_MOST is 16")
+    let cmd = uplink::Command(
+        newest   = 1,
+        steers   = Array[predict::Steer].from(&mut allocator, [predict::Steer(x = 0, y = 0, face = 0)]),
+        orders   = max_orders,
+        acks     = Array[uplink::Ack].with_cap(&mut allocator, 0),
+        turn_ack = 0,
+        fight    = uplink::Fight(seen = 20, verdict_ack = 4, events = Array[uplink::Event].from(&mut allocator, mix_events)),
+        stance   = uplink::CALM,
+    )
+    let encoded = uplink::encode(&cmd, &mut allocator)
+    let decoded = uplink::Command.decode(&mut allocator, encoded.slice(0, encoded.len())) orelse panic("valid Swap/16-order Command failed decode")
+    assert(decoded.orders.len() == 16 and decoded.fight.events.len() == mix_events.len(), "16 orders and 8 mixed events preserved")
+    for idx in 0..mix_events.len() {
+        let want = mix_events[idx]
+        let got  = decoded.fight.events[idx]
+        assert(got.id == want.id and got.kind == want.kind and got.aim == want.aim and got.stamp == want.stamp and got.face == want.face and got.x_steps == want.x_steps and got.y_steps == want.y_steps, "event[${idx}] round-trip mismatch")
+    }
+
+    // Invalid Swap payload (>= 4) and unknown opcode (5) fail closed with none.
+    let single_swap = uplink::Command(
+        newest   = 1,
+        steers   = Array[predict::Steer].with_cap(&mut allocator, 0),
+        orders   = Array[uplink::Order].with_cap(&mut allocator, 0),
+        acks     = Array[uplink::Ack].with_cap(&mut allocator, 0),
+        turn_ack = 0,
+        fight    = uplink::Fight(seen = 1, verdict_ack = 0, events = Array[uplink::Event].from(&mut allocator, [
+            uplink::Event(id = 1, kind = uplink::EventKind.Swap, aim = 1, stamp = 1, face = 0, x_steps = 0, y_steps = 0),
+        ])),
+        stance = uplink::CALM,
+    )
+    let swap_bytes = uplink::encode(&single_swap, &mut allocator)
+    // Layout with 0 steers, 0 orders, 0 acks: kind(1)+newest(4)+sc(1)+oc(1)+ac(1)+turn_ack(4)+seen(4)+vack(2)+ec(1)+id(2) = offset 21 is tag byte.
+    let tag_at = 21
+    assert(swap_bytes[tag_at] == u8((int(uplink::EventKind.Swap) << 4) | 1), "located Swap tag byte")
+    let mut bad_slot = clone(&mut allocator, swap_bytes)
+    set bad_slot[tag_at] = u8((int(uplink::EventKind.Swap) << 4) | 4)
+    assert(uplink::Command.decode(&mut allocator, bad_slot.slice(0, bad_slot.len())) == none, "Swap payload >= 4 rejected")
+    let mut bad_opcode = clone(&mut allocator, swap_bytes)
+    set bad_opcode[tag_at] = u8(5 << 4)
+    assert(uplink::Command.decode(&mut allocator, bad_opcode.slice(0, bad_opcode.len())) == none, "unknown event opcode 5 rejected")
+
+    // order_count == 17 (> ORDERS_PER_COMMAND_MOST) rejected fail-closed even with matching payload bytes.
+    let mut over_orders = Array[u8].with_cap(&mut allocator, encoded.len() + 8)
+    // Offset of order_count: kind(1)+newest(4)+sc(1)+1*steer(3) = 9.
+    let order_count_at = 9
+    assert(encoded[order_count_at] == u8(16), "located order_count byte")
+    for idx in 0..order_count_at {
+        mut over_orders.push(&mut allocator, encoded[idx])
+    }
+    mut over_orders.push(&mut allocator, u8(17))
+    uplink::put_order(&mut over_orders, &mut allocator, uplink::Order.simple(17, 0, int(uplink::OrderKind.Hold), 0, 0))
+    for idx in (order_count_at + 1)..encoded.len() {
+        mut over_orders.push(&mut allocator, encoded[idx])
+    }
+    assert(uplink::Command.decode(&mut allocator, over_orders.slice(0, over_orders.len())) == none, "order_count 17 rejected")
+
+    // 2. fight::Judge.hear on a 3-slot multi-weapon troop (slot 0 bow, slot 1 sword, slot 2 spear).
+    let bow_fields = "\"slot\": \"ranged\", \"family\": \"bow\", \"missile\": \"arrow\", \"hands\": \"two\", \"mounted_allowed\": false, \"damage\": 20.0, \"muzzle_speed_mps\": 50.0, \"min_draw_s\": 0.2, \"draw_s\": 0.6, \"max_hold_s\": 2.0, \"min_reload_s\": 0.3, \"reload_s\": 0.7, \"draw_move_share\": 0.5, \"min_spread_deg\": 0.5, \"spread_deg\": 2.0, \"min_pitch_deg\": -30.0, \"max_pitch_deg\": 45.0, \"release_height_m\": 1.4, \"ammo_source\": \"quiver\""
+    let items_json = fmt(
+        &mut allocator,
+        "{ \"items\": [ { \"id\": \"arming_sword\", \"slot\": \"weapon\", \"wields\": \"sword\", \"damage\": 9.0, \"reach\": 1.4, \"cooldown\": 1.4 }, { \"id\": \"ash_spear\", \"slot\": \"weapon\", \"wields\": \"spear\", \"damage\": 8.0, \"reach\": 1.8, \"cooldown\": 1.6 }, { \"id\": \"longbow\", ${bow_fields} }, { \"id\": \"arrow_quiver\", \"slot\": \"quiver\", \"missile\": \"arrow\", \"count\": 12 } ] }",
+    )
+    let kit_json   = "{ \"item\": \"longbow\" }, { \"item\": \"arming_sword\" }, { \"item\": \"ash_spear\" }, { \"item\": \"arrow_quiver\" }"
+    let units_json = fmt(
+        &mut allocator,
+        "{ \"units\": [ { \"id\": \"swordsman\", \"drill\": \"brawl\", \"brain\": \"retainer_sword\", \"health\": 100.0, \"radius\": 0.4, \"max_speed\": 3.4, \"max_accel\": 15.0, \"sets\": [ { \"id\": \"a\", \"items\": [ ${kit_json} ] } ], \"captain\": [ ${kit_json} ], \"bearer\": [ { \"item\": \"arming_sword\" } ] } ] }",
+    )
+    let scen_json = "{ \"seed\": 7, \"field\": { \"width\": 100.0, \"height\": 100.0 }, \"sides\": [ { \"id\": \"west\", \"groups\": [ { \"id\": \"w-1\", \"formation\": \"block\", \"unit\": \"swordsman\", \"count\": 2, \"x\": 40.0, \"y\": 50.0, \"heading\": 0.0 } ] }, { \"id\": \"east\", \"groups\": [ { \"id\": \"e-1\", \"formation\": \"block\", \"unit\": \"swordsman\", \"count\": 2, \"x\": 41.0, \"y\": 50.0, \"heading\": 180.0 } ] } ] }"
+    let dir       = battle_fixture::with_units(&mut allocator, "fight-swap", units_json)
+    os::write_file(path::join(&mut allocator, dir, "items.json"), items_json.as_bytes())         orelse panic("write items failed")
+    os::write_file(path::join(&mut allocator, dir, "scenarios/spar.json"), scen_json.as_bytes()) orelse panic("write scen failed")
+
+    let net    = fixture::shipped_net(&mut allocator)
+    let battle = battle_content::Content.load(&mut allocator, dir, "spar") orelse err {
+        panic("multi-weapon battle refused: ${err}")
+    }
+    let mut w = world::World.spawn(&mut allocator, &battle)
+    let _ = world::add_player(&mut w, &mut allocator, 0)
+    let foe = w.side.index_of_where({ side => side != w.side[0] }) orelse panic("no enemy")
+    for agent in 0..w.count {
+        if agent != 0 and agent != foe {
+            set w.health[agent] = 0.0
+        }
+    }
+    set w.x[0]          = 40.0
+    set w.y[0]          = 50.0
+    set w.face_x[0]     = 1.0
+    set w.face_y[0]     = 0.0
+    set w.x[foe]        = 40.8
+    set w.y[foe]        = 50.0
+    set w.face_x[foe]   = -1.0
+    set w.face_y[foe]   = 0.0
+    set w.cooldown[foe] = 500
+    let mut judge = Judge.make(&mut allocator, &w, &net, 1)
+    let sword_aim = w.melee.struck_at(w.units[int(w.kind[0])].weapons[1].weapon, 0)
+    let x_steps   = wire::to_steps(w.x[0], net.wire.position_steps_per_m)
+    let y_steps   = wire::to_steps(w.y[0], net.wire.position_steps_per_m)
+
+    // Ranged slot 0: melee Cock/Way/Blow/Guard all locked out; Blow returns Miss; event_ack advances.
+    set w.tick     = 10
+    let ranged_try = uplink::Fight(seen = w.tick, verdict_ack = 0, events = Array[uplink::Event].from(&mut allocator, [
+        uplink::Event(id = 1, kind = uplink::EventKind.Cock, aim = sword_aim, stamp = w.tick, face = 0, x_steps = 0, y_steps = 0),
+        uplink::Event(id = 2, kind = uplink::EventKind.Way, aim = sword_aim, stamp = w.tick, face = 0, x_steps = 0, y_steps = 0),
+        uplink::Event(id = 3, kind = uplink::EventKind.Blow, aim = sword_aim, stamp = w.tick, face = 0, x_steps = x_steps, y_steps = y_steps),
+        uplink::Event(id = 4, kind = uplink::EventKind.Guard, aim = 0, stamp = w.tick, face = 0, x_steps = 0, y_steps = 0),
+    ]))
+    hear(&mut judge, &mut w, 0, 0, &ranged_try)
+    assert(judge.taken(0) == 4 and judge.press(0) == -1 and w.cocked[0] == 0 and w.guard[0] == -1 and judge.seats[0].pending.len() == 0, "ranged slot locks out melee Cock/Way/Blow/Guard")
+    assert(judge.seats[0].verdicts.len() == 1 and judge.seats[0].verdicts[0].id == 3 and judge.seats[0].verdicts[0].fate == Fate.Miss, "ranged slot Blow resolves as Fate.Miss")
+
+    // Invalid same-slot Swap(0) and out-of-range Swap(3) rejected while advancing taken; valid Swap(1) accepted.
+    let swap_try = uplink::Fight(seen = w.tick, verdict_ack = 3, events = Array[uplink::Event].from(&mut allocator, [
+        uplink::Event(id = 5, kind = uplink::EventKind.Swap, aim = 0, stamp = w.tick, face = 0, x_steps = 0, y_steps = 0),
+        uplink::Event(id = 6, kind = uplink::EventKind.Swap, aim = 3, stamp = w.tick, face = 0, x_steps = 0, y_steps = 0),
+        uplink::Event(id = 7, kind = uplink::EventKind.Swap, aim = 1, stamp = w.tick, face = 0, x_steps = 0, y_steps = 0),
+    ]))
+    hear(&mut judge, &mut w, 0, 0, &swap_try)
+    assert(judge.taken(0) == 7 and w.active_slot[0] == 1 and int(w.swap_ticks[0]) == w.tuning.swap_ticks, "Swap(1) accepted after rejecting Swap(0) and Swap(3)")
+
+    // Mid-swap (one real sim tick later: tick 11, swap_ticks decremented by 1): Cock/Blow/Guard/Swap(2) all locked out; Blow -> Miss.
+    let faces = [0]
+    sim::relieve(&mut w)
+    sim::march(&mut w)
+    sim::build_grid(&mut w)
+    sim::steer(&mut w, 0, w.count)
+    sim::resolve(&mut w)
+    mut judge.judge(&mut w, none, faces.slice(0, 1))
+    assert(w.tick == 11 and (int(w.swap_ticks[0]) == w.tuning.swap_ticks - 1), "one real sim tick advances tick to 11 and decrements swap_ticks by 1")
+    let mid_swap = uplink::Fight(seen = w.tick, verdict_ack = 3, events = Array[uplink::Event].from(&mut allocator, [
+        uplink::Event(id = 8, kind = uplink::EventKind.Cock, aim = sword_aim, stamp = w.tick, face = 0, x_steps = 0, y_steps = 0),
+        uplink::Event(id = 9, kind = uplink::EventKind.Blow, aim = sword_aim, stamp = w.tick, face = 0, x_steps = x_steps, y_steps = y_steps),
+        uplink::Event(id = 10, kind = uplink::EventKind.Guard, aim = 0, stamp = w.tick, face = 0, x_steps = 0, y_steps = 0),
+        uplink::Event(id = 11, kind = uplink::EventKind.Swap, aim = 2, stamp = w.tick, face = 0, x_steps = 0, y_steps = 0),
+    ]))
+    hear(&mut judge, &mut w, 0, 0, &mid_swap)
+    assert(judge.taken(0) == 11 and w.active_slot[0] == 1 and w.cocked[0] == 0 and w.guard[0] == -1 and judge.seats[0].pending.len() == 0, "mid-swap locks out Cock/Blow/Guard/Swap")
+    assert(judge.seats[0].verdicts.len() == 1 and judge.seats[0].verdicts[0].id == 9 and judge.seats[0].verdicts[0].fate == Fate.Miss, "mid-swap Blow resolves as Fate.Miss")
+
+    // Advance until swap completes, queuing an enemy Strike that lands on the final mid-swap tick (`swap_done - 1`)
+    // with `local = none` so it stays waiting in `strikes` until after `w.swap_ticks[0]` hits 0.
+    let swap_done = 10 + w.tuning.swap_ticks
+    let mid_land  = swap_done - 1
+    assert(mid_land < swap_done and mid_land > 11, "mid_land falls strictly inside swap lockout")
+    let swap_left = int(w.swap_ticks[0])
+    for step in 0..swap_left {
+        sim::relieve(&mut w)
+        sim::march(&mut w)
+        sim::build_grid(&mut w)
+        sim::steer(&mut w, 0, w.count)
+        sim::resolve(&mut w)
+        if w.tick == mid_land {
+            let foe_slot           = if world::is_bearer(&w, foe) then 0 else 1
+            let foe_sword_aim      = w.melee.struck_at(w.units[int(w.kind[foe])].weapons[foe_slot].weapon, 0)
+            set w.x[0]             = 40.0
+            set w.y[0]             = 50.0
+            set w.x[foe]           = 40.8
+            set w.y[foe]           = 50.0
+            set w.at_avatars[0]    = world::Blow(attacker = foe, victim = 0, swing = foe_sword_aim, tick = mid_land, weapon_slot = u8(foe_slot))
+            set w.at_avatars_count = 1
+        }
+        mut judge.judge(&mut w, none, faces.slice(0, 1))
+        set w.at_avatars_count = 0
+        let _ = step
+    }
+    assert(w.swap_ticks[0] == 0 and w.active_slot[0] == 1 and w.tick == swap_done, "swap completed on slot 1 at tick ${swap_done}")
+    assert(judge.seats[0].strikes.len() == 1 and judge.seats[0].strikes[0].land == mid_land, "mid-swap enemy Strike is waiting for player screen")
+
+    // After swap countdown reaches 0, delayed Guard and Cock events stamped during the swap (`stamp = mid_land < swap_done`)
+    // MUST be rejected by the swap completion boundary so they cannot retroactively block `Strike(land = mid_land)` or cock early.
+    let av_hp_before = w.health[0]
+    let delayed_in   = uplink::Fight(seen = mid_land, verdict_ack = 9, events = Array[uplink::Event].from(&mut allocator, [
+        uplink::Event(id = 12, kind = uplink::EventKind.Guard, aim = 0, stamp = mid_land, face = 0, x_steps = 0, y_steps = 0),
+        uplink::Event(id = 13, kind = uplink::EventKind.Cock, aim = sword_aim, stamp = mid_land, face = 0, x_steps = 0, y_steps = 0),
+    ]))
+    hear(&mut judge, &mut w, 0, 0, &delayed_in)
+    assert(judge.taken(0) == 13 and w.guard[0] == -1 and w.cocked[0] == 0 and judge.press(0) == -1, "delayed Guard and Cock stamped during swap rejected after swap countdown ends")
+    mut judge.judge(&mut w, none, faces.slice(0, 1))
+    assert(judge.seats[0].strikes.len() == 0 and w.health[0] < av_hp_before, "mid-swap enemy Strike lands unblocked (delayed Guard could not retroactively cover swap lockout)")
+
+    // Events stamped AT `swap_done` (once swap finished) ARE accepted: Guard raise/lower, then melee Cock + Blow.
+    let boundary_guard = uplink::Fight(seen = w.tick, verdict_ack = 9, events = Array[uplink::Event].from(&mut allocator, [
+        uplink::Event(id = 14, kind = uplink::EventKind.Guard, aim = 0, stamp = swap_done, face = 0, x_steps = 0, y_steps = 0),
+        uplink::Event(id = 15, kind = uplink::EventKind.Guard, aim = -1, stamp = swap_done, face = 0, x_steps = 0, y_steps = 0),
+    ]))
+    hear(&mut judge, &mut w, 0, 0, &boundary_guard)
+    assert(judge.taken(0) == 15 and w.guard[0] == -1 and judge.seats[0].guards.contains_where({ mark =>
+        mark.stamp == swap_done and mark.aim == 0
+    }), "Guard stamped at swap_done boundary accepted")
+
+    set w.x[0]        = 40.0
+    set w.y[0]        = 50.0
+    set w.x[foe]      = 40.8
+    set w.y[foe]      = 50.0
+    set w.guard[foe]  = -1
+    let foe_hp_before = w.health[foe]
+
+    // Post-swap melee Cock + Blow on slot 1 records Pending.weapon_slot == 1, locks out Swap during wind, and lands Hit.
+    let now_x    = wire::to_steps(w.x[0], net.wire.position_steps_per_m)
+    let now_y    = wire::to_steps(w.y[0], net.wire.position_steps_per_m)
+    let swing_ev = uplink::Fight(seen = w.tick, verdict_ack = 9, events = Array[uplink::Event].from(&mut allocator, [
+        uplink::Event(id = 16, kind = uplink::EventKind.Cock, aim = sword_aim, stamp = w.tick, face = 0, x_steps = 0, y_steps = 0),
+        uplink::Event(id = 17, kind = uplink::EventKind.Blow, aim = sword_aim, stamp = w.tick, face = 0, x_steps = now_x, y_steps = now_y),
+        uplink::Event(id = 18, kind = uplink::EventKind.Swap, aim = 2, stamp = w.tick, face = 0, x_steps = 0, y_steps = 0),
+    ]))
+    hear(&mut judge, &mut w, 0, 0, &swing_ev)
+    assert(judge.taken(0) == 18 and judge.seats[0].pending.len() == 1 and judge.seats[0].pending[0].weapon_slot == 1, "post-swap Blow queues Pending with weapon_slot == 1")
+    assert(w.active_slot[0] == 1 and w.swap_ticks[0] == 0, "Swap rejected during active melee wind/swing window")
+
+    let land_tick = judge.seats[0].pending[0].land
+    while w.tick < land_tick {
+        set w.tick += 1
+        set w.x[0]       = 40.0
+        set w.y[0]       = 50.0
+        set w.x[foe]     = 40.8
+        set w.y[foe]     = 50.0
+        set w.guard[foe] = -1
+        mut judge.judge(&mut w, some(0), faces.slice(0, 1))
+    }
+    assert(w.health[foe] < foe_hp_before, "post-swap sword Pending landed damage on foe")
+
+    // Dead avatar rejects Swap while advancing taken.
+    set w.health[0] = 0.0
+    world::clear_dead_combat(&mut w, 0)
+    let dead_swap = uplink::Fight(seen = w.tick, verdict_ack = 17, events = Array[uplink::Event].from(&mut allocator, [
+        uplink::Event(id = 19, kind = uplink::EventKind.Swap, aim = 2, stamp = w.tick, face = 0, x_steps = 0, y_steps = 0),
+    ]))
+    hear(&mut judge, &mut w, 0, 0, &dead_swap)
+    assert(judge.taken(0) == 19 and w.active_slot[0] == 1 and w.swap_ticks[0] == 0, "dead avatar rejects Swap while advancing event_ack")
+
+    os::remove_all(&mut allocator, dir) orelse _ {}
 }

@@ -39,10 +39,11 @@ Needs M1's netcode for aiming and hit judging (D-FGZVB444O5T66XOK) to carry proj
 
 
 ## Next
-Wait for M2's open sim slices (including adopted contact hits) to merge to `main`; then open `s-two-weapons`, re-run the volley+melee probe on merged M2 `main`, and proceed through `s-arrows-fly` → `s-arrows-seen` → `s-archer-troops` → `s-archers-commanded` → `s-avatar-bow` → `s-archer-gates` → `s-archer-playtest`.
+Wait for M2's remaining open sim slices (notably `s-contact-shapes` / `core/battle/forms.pmr`) to merge to `main`, re-run the volley probe on merged M2 `main`, then open `slice/s-arrows-fly` (general ballistic flight + `of_entry_slot`).
 
 ## Evidence
 - `slice/s-ranged-design` (`U-34N6SVUZGX2S3BCQ`) closed with `astra` Round-4 `APPROVE`, strictly quiet `deb19.lan` 5,000-agent volley+melee probe passing all pre-stated bounds (adopted `26b-contact` Branch A served 8 seats 1t/2t/4t `5.869 / 3.596 / 2.762 ms <= 8.0 ms`, peak upload `2.545 Mbit/s <= 3.0 Mbit/s`, `0` brute-force oracle mismatches across `12,693` checks, `1t==2t==4t` digest parity), and 5 structural decisions recorded: `D-FVIQ5YUNTRIAS6VZ`, `D-RPXTEBYEFLLWUSEA`, `D-5EHJMYBNWY2UI3IH`, `D-46LZ2D2GMD4OVZTW`, `D-YMCWSZVFTLXPM4DD`.
+- `slice/s-two-weapons` (`U-UXDZ7HPKIAKVKOC2`) closed with `astra` Round-4 `APPROVE` (0 blocking/major findings), full M0–M2 gates passing (`check`, `check:traps` 353/353, `net:hash` 1t==4t with exact `main` AI commander digest parity, `save:resume` 4/4, `net:udp`, `smoke`), multi-weapon carry/shared ammo pools/swaps/v25 wire (`STANCE_BITS = 6`)/v27 save/client per-slot body lookup landed, and 2 learnings recorded (`L-WE6NFFAOSFDDHKMI`, `L-XOZ2WHIH3YQBWF4C`).
 
 ## Harvest
 <!-- Candidates found along the way. Finalize promotes or drops every unchecked item:
