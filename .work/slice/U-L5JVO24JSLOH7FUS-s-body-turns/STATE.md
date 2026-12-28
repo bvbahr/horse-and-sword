@@ -24,9 +24,10 @@ Out: standard bearers, whose pole would tear from the shoulder; what the rules d
 ## Context & constraints
 - Only the rig of a shaft in both hands has a trunk today, and both arms on one trunk count as one arm (B-4IFO4I2FYWNAX6N3).
 - What a comrade beside, a shield and the own body cut into is measured anew on the slashes' final guards.
+- Step 3 (the fallen) merged to main at `2f35683`; `task/sideways-slashes` (`slice/s-four-aims`) landed at `7faed0e2`. Prototype sketch, tools, and clips: `gpc21:/scratch/agent1/horse-and-sword/scratch/body-turns/`.
 
 ## Next
-Step 3 (the fallen) is merged to main at 2f35683. The remaining six steps of DESIGN.md wait for task/sideways-slashes to land on main, since it changes the side guards and takes the turn out of the shaft's parry. The sketch, its tools and clips: gpc21:/scratch/agent1/horse-and-sword/scratch/body-turns/.
+<!-- Open child U-ALUGUWA5N4BRB3M4 (task/body-turns-groundwork) tracks Step 1. -->
 
 ## Evidence
 <!-- Proof against success_criteria: test runs, commits, measurements. -->

@@ -22,13 +22,13 @@ In:
 Out: Changes to `dev/smoke-xvfb.sh` or `dev/smoke-resume.sh` already landed by `U-AUGHHFAHSAW4XF5H`; any `.pmr`, `.c`, `.json`, or `.work/` edits.
 
 ## Context & constraints
-- Second vertical child of `U-JG4XRI7AJ2KUDN3A` (`slice/s-parallel-smoke-runs`), waits for `U-AUGHHFAHSAW4XF5H` (`task/smoke-isolation-and-xvfb`) to merge onto `main` first.
+- Third vertical child of `U-JG4XRI7AJ2KUDN3A` (`slice/s-parallel-smoke-runs`), waits for siblings `U-AUGHHFAHSAW4XF5H` (`task/smoke-xvfb-and-lib`) and `U-5YEEU4OHUMOFNAMA` (`task/smoke-part-isolation`) to merge onto `main` first.
 - Quiet-host `< 90 s` acceptance gate on `gpc21` must be measured empirically when `gpc21` is quiet (no extrapolating from loaded-host runs).
 - Reference branch `parallel-smoke-runs` (`ce244617`) holds the prior scheduler implementation; this task resolves the remaining `astra` Verification Pass 1 Medium finding on nonempty interrupted-sibling logs (`CANCELLED` header + test `5c`).
 
 
 ## Next
-Wait for sibling `U-AUGHHFAHSAW4XF5H` (`task/smoke-isolation-and-xvfb`) to merge onto `main`, then branch and ship the parallel scheduler with `CANCELLED` interrupted-sibling diagnostic preservation and quiet-host `< 90 s` verification.
+Wait for siblings `U-AUGHHFAHSAW4XF5H` (`task/smoke-xvfb-and-lib`) and `U-5YEEU4OHUMOFNAMA` (`task/smoke-part-isolation`) to merge onto `main`, then branch and ship the parallel scheduler with `CANCELLED` interrupted-sibling diagnostic preservation and quiet-host `< 90 s` verification.
 
 ## Evidence
 <!-- Proof against success_criteria: test runs, commits, measurements. -->
