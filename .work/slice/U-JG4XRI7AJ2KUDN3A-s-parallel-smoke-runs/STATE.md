@@ -17,10 +17,10 @@ Run the independent parts of `mise run smoke` in parallel with ephemeral server 
 
 ## Scope
 In:
-- `mise-tasks/smoke` (and `dev/smoke-resume.sh` only as needed for per-part `XDG_STATE_HOME` isolation or shared port/cleanup helpers), plus optional shell self-test if appropriate (shellcheck-clean, REUSE-compliant).
+- `dev/smoke_run.py` and `dev/smoke_run_test.py` (Python 3.13 stdlib, wired into `mise-tasks/check/static` per `D-I6WPQ446W2MWBGAS`), plus `mise-tasks/smoke` and `dev/smoke-resume.sh` (shellcheck-clean, REUSE-compliant).
 - Bounded parallel execution of every smoke run currently executed by `mise-tasks/smoke` (including `dev/smoke-resume.sh`), preserving every check (`blows struck`, `ruled >= 1`, server liveness before shutdown, exit-code propagation, coherent per-part output).
-- Ephemeral ports (`--port 0`) for both the strike server and join server (replacing hardcoded `17776`/`17777`), race-free Xvfb display selection, per-part `XDG_STATE_HOME`/key/log directories under `$HAS_OUT`, and guaranteed process-group cleanup (`L-MCCIIAU4EPSR6N54`) on normal exit, part failure, or `INT`/`TERM`.
-Out: Any `.pmr`, `.c`, `.json`, or `.work/` file changes; removing or weakening any existing smoke scenario or assertion.
+- Ephemeral ports (`--port 0`) for both the strike server and join server (replacing hardcoded `17776`/`17777`), race-free `Xvfb -displayfd` display selection with stdin-only `xauth`, per-part `XDG_STATE_HOME`/key/log directories under `$HAS_OUT`, and guaranteed process-group cleanup (`L-MCCIIAU4EPSR6N54`) on normal exit, part failure, or `INT`/`TERM`.
+Out: Any `.pmr`, `.c`, `.json`, or `.work/` file changes; removing or weakening any existing smoke scenario or assertion; third-party Python packages.
 
 ## Context & constraints
 - Support work unblocking `U-4MLO2YODSWDTYEVM` (`slice/s-m2-gates`) and all remaining M2 post-merge gates (current sequential `mise run smoke` took 214.29 s on `9eaa0ee` and hardcodes ports `17776`/`17777`).

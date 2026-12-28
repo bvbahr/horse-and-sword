@@ -27,7 +27,8 @@ Out: changing melee verdicts or switching strikes to contact (later step after `
 - Existing battle verdicts and `net:hash` must remain unchanged on `main`.
 
 ## Next
-Stopped after Verification Pass 1 under `dev-drive` "Reviews end" for architectural re-scope. Branch `s-contact-shapes` (`e9efbed` in `gpc21:/scratch/agent1/horse-and-sword/s-contact-shapes`) is preserved cleanly with verified `contact.pmr`, baking, digest hashing, and agreement tests; both remaining Medium findings (`forms.pmr:1656-1659,1690-1705` missing weapon/shield-to-rig check vs `client/units.pmr:78-83`; `forms.pmr:892-899` required `guards_with` vs `client/poses.pmr:269-279`) stem from duplicating ~500 lines of `bodies.json`/`poses.json`/`units.json` parsing in `core/battle/forms.pmr`. Because `task/sideways-slashes` (awaiting owner on `drive-calls/2026-12-27-shaft-left`) also updates `client/poses.pmr` and `poses.json` (`through`, per-guard `limb`, matching M2 `PLAN.md` dependency `5e -> 5l`), wait for `sideways-slashes` to land on `main`, then split out a shared pure shape-schema reader used by both `client/{bodies,poses,units}.pmr` and `core/battle/forms.pmr` and land the preserved `contact.pmr` + baking + tests on top.
+<!-- The cursor of the unit being worked: what is about to happen, and for a held unit the reason first.
+     Rewrite it freely. A unit with open children keeps none: its present is its children. -->
 
 ## Evidence
 <!-- Proof against success_criteria: test runs, commits, measurements. -->

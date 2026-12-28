@@ -1,5 +1,5 @@
 ---
-phase: execute
+phase: finalize
 parent: U-JG4XRI7AJ2KUDN3A
 owner:
   - BR; agy lead
