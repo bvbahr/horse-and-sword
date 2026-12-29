@@ -1,0 +1,44 @@
+#!/usr/bin/env bash
+# check-copy.sh [<commit> [tests]]: runs the quick checks and the records check on a copy of what is staged, or of a
+# commit, and with `tests` the tests too. In a checkout, an edit that is not part of what is checked, often another
+# agent's, could hide a fault or be one. Run from the top of a checkout.
+set -euo pipefail
+shopt -s inherit_errexit
+# shellcheck source=toolchain/env.sh
+. "$(dirname "${BASH_SOURCE[0]}")/env.sh"
+
+# Each run has a folder of its own, since several agents work from one checkout at once.
+copies=$HAS_BUILD/copies
+mkdir -p "$copies"
+# A killed run leaves its folder behind. One a day old has no run any more; that others remove it too is no failure.
+find "$copies" -mindepth 1 -maxdepth 1 -mtime +0 -exec rm -rf {} + 2> /dev/null || true
+run=$(mktemp -d "$copies/XXXXXXXXXXXX")
+trap 'rm -rf "$run"' EXIT
+# Trapped, a signal waits for the check that is running, which would else go on in a folder that is gone.
+trap 'exit 1' HUP INT TERM
+
+if (($#)); then
+    export GIT_INDEX_FILE=$run/index
+    git read-tree "$1"
+fi
+git checkout-index --all --prefix="$run/tree/"
+unset GIT_INDEX_FILE
+cd "$run/tree"
+# The copy is in no repository: one around the build folder must not pass for its own.
+export GIT_CEILING_DIRECTORIES=$run
+
+# mise and toolchain/env.sh each keep something for every path they run in, and this path never comes back, so both
+# are pointed into the run's folder. HAS_BUILD is set inside mise, where the user config can no longer replace it.
+check() {
+    MISE_STATE_DIR=$run/mise MISE_TRUSTED_CONFIG_PATHS=$run/tree \
+        mise x -- env HAS_BUILD="$run/build" "mise-tasks/check/$1"
+}
+
+check quick
+# `dp check --staged` would judge the records in the checkout, where other agents' unfinished ones lie.
+dp check --root .work
+if [[ ${2:-} == tests ]]; then
+    # A pass is recorded for the code without these (toolchain/passed.sh), so a test that reads them has to fail.
+    rm -rf .work docs
+    check tests
+fi
