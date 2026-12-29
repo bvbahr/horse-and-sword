@@ -17,7 +17,7 @@ Add the strictly CLI-only `run` subcommand (bounded parallel smoke orchestrator 
 ## Scope
 In:
 - `dev/smoke_run.py` (`run` subcommand): upfront validation (normalizing `ValueError`/`OverflowError`/`re.error`/`MemoryError` — including Python 3.13 digit-limit `ValueError` inside `_opt_re` — to exit `2` with zero disk writes), canonicalized `--run-dir` + unique derived filenames (`<slug>.log`, `<slug>.state`, `<slug>.server.log`), `O_NOFOLLOW`/`S_ISREG`/`st_nlink == 1` log open & read, ephemeral server `--port 0` readiness + post-client liveness, physical-core `LP_NUM_THREADS` capping, bounded parallel execution (`1..1024`), fail-fast sibling cancellation under neutral `CANCELLED` headers preserving exact triggering exit codes, full-log regex checks, and confirmed `ECHILD` subreaper drain.
-- `dev/smoke_run_test.py`: uses lightweight in-process `PR_SET_CHILD_SUBREAPER` + `SIGCHLD=SIG_DFL` isolation and per-test `tempfile.TemporaryDirectory()` directories per `D-RQ22FRPXTSJNXIVN`, wired into `mise-tasks/check/static` via `PYTHONDONTWRITEBYTECODE=1 python3 -B -W error::ResourceWarning`.
+- `dev/smoke_run_test.py`: imports the shared in-process `dev/smoke_test_harness.py` (`U-MJPV2R4WPK36URPH`, `D-RQ22FRPXTSJNXIVN`) and per-test `tempfile.TemporaryDirectory()` directories, wired into `mise-tasks/check/static` via `PYTHONDONTWRITEBYTECODE=1 python3 -B -W error::ResourceWarning`.
 Out: `xvfb` subcommand foundation (`U-AUGHHFAHSAW4XF5H`), wiring `dev/smoke-resume.sh` and `mise-tasks/smoke` (`U-5YEEU4OHUMOFNAMA`), public Python library API, any `.pmr`, `.c`, `.json`, or `.work/` edits.
 
 ## Context & constraints
