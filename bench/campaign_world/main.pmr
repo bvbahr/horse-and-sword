@@ -1,13 +1,20 @@
-// Gate A counterfactual verification and 1,000-settlement / 500-party scale benchmark for `core/campaign_world`.
+// Gate A counterfactual verification, scale benchmarks (`stress`, `stress-big`, `bench-net`), and
+// large-pack export (`export-big-pack`) for `core/campaign_world` & `core/campaign_net`.
 //
 // Usage:
 //   bench-campaign-world gate-a <vale_dir> <alt_dir> [battle_fixture_out.json]
 //   bench-campaign-world stress <vale_dir> [nodes] [parties] [days]
+//   bench-campaign-world stress-big <base_pack> [nodes=1000] [parties=5000] [days=5]
+//   bench-campaign-world bench-net <base_pack> [nodes=0] [parties=0] [speed=1] [seconds=5]
+//   bench-campaign-world export-big-pack <base_pack> <out_dir> [nodes=1000] [parties=1500]
+import "std/math"
 import "std/os"
 import "std/path" as paths
 import "std/time"
+import "../../core/campaign_net" as cnet
 import "../../core/campaign_save" as csave
 import "../../core/campaign_world" as cw
+import "../../core/net/udp"
 import "../../core/save/disk"
 
 fn write_file(allocator: *mut mem::Allocator, file_path: Str, data: []u8) -> Nothing | os::FsError | disk::WriteError {
@@ -23,6 +30,9 @@ fn usage() {
     eprintln("usage:")
     eprintln("  bench-campaign-world gate-a <vale_dir> <alt_dir> [fixture_out.json]")
     eprintln("  bench-campaign-world stress <vale_dir> [nodes] [parties] [days]")
+    eprintln("  bench-campaign-world stress-big <base_pack> [nodes=1000] [parties=5000] [days=5]")
+    eprintln("  bench-campaign-world bench-net <base_pack> [nodes=0] [parties=0] [speed=1] [seconds=5]")
+    eprintln("  bench-campaign-world export-big-pack <base_pack> <out_dir> [nodes=1000] [parties=1500]")
     os::exit(2)
 }
 
@@ -2166,6 +2176,1994 @@ fn run_stress(vale_dir: Str, node_count: int, party_count: int, days: int, alloc
     }
 }
 
+fn parse_nonneg_int(text: Str, fallback: int) -> int {
+    let mut val = 0
+    if text.len() == 0 {
+        return fallback
+    }
+    for byte in text.as_bytes() {
+        if byte < c'0' or byte > c'9' {
+            return fallback
+        }
+        set val = (val * 10) + int(byte - c'0')
+    }
+    return val
+}
+
+fn big_river1_x(y_km: f64) -> f64 {
+    return 66.0 + (11.0 * sin(y_km * 0.045)) + (4.5 * cos(y_km * 0.095))
+}
+
+fn big_river2_x(y_km: f64) -> f64 {
+    return 136.0 + (12.0 * sin((y_km * 0.040) + 1.4)) + (4.0 * cos(y_km * 0.088))
+}
+
+fn seg_dist_sq(point_x: f64, point_y: f64, seg_ax: f64, seg_ay: f64, seg_bx: f64, seg_by: f64) -> f64 {
+    let abx    = seg_bx - seg_ax
+    let aby    = seg_by - seg_ay
+    let len_sq = (abx * abx) + (aby * aby)
+    if len_sq <= 1.0e-12 {
+        let delta_x = point_x - seg_ax
+        let delta_y = point_y - seg_ay
+        return (delta_x * delta_x) + (delta_y * delta_y)
+    }
+    let proj    = clamp((((point_x - seg_ax) * abx) + ((point_y - seg_ay) * aby)) / len_sq, 0.0, 1.0)
+    let close_x = seg_ax + (abx * proj)
+    let close_y = seg_ay + (aby * proj)
+    let delta_x = point_x - close_x
+    let delta_y = point_y - close_y
+    return (delta_x * delta_x) + (delta_y * delta_y)
+}
+
+fn polyline_dist_sq(point_x: f64, point_y: f64, pts: []cw::MapPoint) -> f64 {
+    if pts.len() == 0 {
+        return 1.0e30
+    }
+    if pts.len() == 1 {
+        let delta_x = point_x - pts[0].x_km
+        let delta_y = point_y - pts[0].y_km
+        return (delta_x * delta_x) + (delta_y * delta_y)
+    }
+    let mut best_sq = 1.0e30
+    for idx in 0..(pts.len() - 1) {
+        let dist_sq = seg_dist_sq(point_x, point_y, pts[idx].x_km, pts[idx].y_km, pts[idx + 1].x_km, pts[idx + 1].y_km)
+        if dist_sq < best_sq {
+            set best_sq = dist_sq
+        }
+    }
+    return best_sq
+}
+
+fn min_river_dist_sq(point_x: f64, point_y: f64, features: []cw::TerrainFeatureSpec) -> f64 {
+    let mut best_sq = 1.0e30
+    for feat in features {
+        if feat.kind != "river" {
+            continue
+        }
+        let dist_sq = polyline_dist_sq(point_x, point_y, feat.points)
+        if dist_sq < best_sq {
+            set best_sq = dist_sq
+        }
+    }
+    return best_sq
+}
+
+fn stress_big_hash(seed_a: int, seed_b: int) -> f64 {
+    let raw = ((seed_a * 1103515245) + (seed_b * 12345) + 987654321) % 1000003
+    let pos = if raw < 0 then -raw else raw
+    return f64(pos) / 1000003.0
+}
+
+fn river_region_of(x_km: f64, y_km: f64) -> int {
+    let river1_x = big_river1_x(y_km)
+    let river2_x = big_river2_x(y_km)
+    if x_km < river1_x {
+        return 0
+    }
+    if x_km < river2_x {
+        return 1
+    }
+    return 2
+}
+
+// Builds a realistic 200x200 km large-world `CampaignContent` with 2 winding rivers, woodlands, highland ridges,
+// ~2.5*N curved roads (6 waypoints each) with river crossing_portals, mixed ford/bridge/toll-ferry crossings,
+// outdoor-ready PlayerCompany, ~72% Carters/Merchants, ~14% stronger Raiders (>=1.4x Carter), and ~14% Wardens.
+fn build_stress_big_content(
+    base:        cw::CampaignContent,
+    node_count:  int,
+    party_count: int,
+    allocator:   *mut mem::Allocator,
+) -> cw::CampaignContent {
+    let width_km    = 200.0
+    let height_km   = 200.0
+    let nav_cell_km = max(0.85, ceil(sqrt((width_km * height_km) / 60000.0) * 20.0) / 20.0)
+    let river_r     = 0.85
+    let good_count  = base.goods.len()
+    let skill_cnt   = base.skills.len()
+    let pi_rad      = 3.141592653589793
+
+    // 1. Realistic terrain features: 2 major winding rivers + 10 woodland patches + 8 highland ridges.
+    let features = {
+        let mut out    = Array[cw::TerrainFeatureSpec].with_cap(mut allocator, 20)
+        let mut r1_pts = Array[cw::MapPoint].with_cap(mut allocator, 33)
+        let mut r2_pts = Array[cw::MapPoint].with_cap(mut allocator, 33)
+        for step in 0..33 {
+            let y_coord = -2.0 + (f64(step) * (204.0 / 32.0))
+            mut r1_pts.push(mut allocator, cw::MapPoint(x_km = big_river1_x(y_coord), y_km = y_coord))
+            mut r2_pts.push(mut allocator, cw::MapPoint(x_km = big_river2_x(y_coord), y_km = y_coord))
+        }
+        mut out.push(mut allocator, cw::TerrainFeatureSpec(
+            id        = "westwind_river",
+            kind      = "river",
+            label     = "Westwind River",
+            radius_km = river_r,
+            points    = r1_pts,
+        ))
+        mut out.push(mut allocator, cw::TerrainFeatureSpec(
+            id        = "eastmere_river",
+            kind      = "river",
+            label     = "Eastmere River",
+            radius_km = river_r,
+            points    = r2_pts,
+        ))
+
+        let wood_centers = [10][3]f64[
+            [24.0, 32.0, 10.5],
+            [38.0, 96.0, 11.0],
+            [22.0, 158.0, 9.5],
+            [96.0, 28.0, 10.0],
+            [102.0, 88.0, 12.0],
+            [94.0, 146.0, 10.5],
+            [108.0, 180.0, 8.5],
+            [168.0, 42.0, 10.0],
+            [176.0, 114.0, 11.5],
+            [162.0, 168.0, 9.5],
+        ]
+        for w_idx in 0..10 {
+            let center_x = wood_centers[w_idx][0]
+            let center_y = wood_centers[w_idx][1]
+            let radius   = wood_centers[w_idx][2]
+            let mut pts = Array[cw::MapPoint].with_cap(mut allocator, 4)
+            mut pts.push(mut allocator, cw::MapPoint(x_km = center_x - 4.0, y_km = center_y - 3.0))
+            mut pts.push(mut allocator, cw::MapPoint(x_km = center_x + 1.5, y_km = center_y - 1.0))
+            mut pts.push(mut allocator, cw::MapPoint(x_km = center_x + 4.5, y_km = center_y + 2.5))
+            mut pts.push(mut allocator, cw::MapPoint(x_km = center_x - 1.0, y_km = center_y + 4.0))
+            mut out.push(mut allocator, cw::TerrainFeatureSpec(
+                id        = fmt(mut allocator, "wood_${w_idx}"),
+                kind      = "woodland",
+                label     = fmt(mut allocator, "Timberwold ${w_idx}"),
+                radius_km = radius,
+                points    = pts,
+            ))
+        }
+
+        let ridge_centers = [8][3]f64[
+            [18.0, 16.0, 8.5],
+            [44.0, 184.0, 8.0],
+            [98.0, 14.0, 9.0],
+            [104.0, 118.0, 7.5],
+            [178.0, 18.0, 9.5],
+            [184.0, 78.0, 8.0],
+            [182.0, 152.0, 8.5],
+            [20.0, 122.0, 7.5],
+        ]
+        for h_idx in 0..8 {
+            let center_x = ridge_centers[h_idx][0]
+            let center_y = ridge_centers[h_idx][1]
+            let radius   = ridge_centers[h_idx][2]
+            let mut pts = Array[cw::MapPoint].with_cap(mut allocator, 4)
+            mut pts.push(mut allocator, cw::MapPoint(x_km = center_x - 5.0, y_km = center_y - 2.0))
+            mut pts.push(mut allocator, cw::MapPoint(x_km = center_x - 1.0, y_km = center_y + 1.0))
+            mut pts.push(mut allocator, cw::MapPoint(x_km = center_x + 3.0, y_km = center_y + 2.0))
+            mut pts.push(mut allocator, cw::MapPoint(x_km = center_x + 6.0, y_km = center_y - 1.0))
+            mut out.push(mut allocator, cw::TerrainFeatureSpec(
+                id        = fmt(mut allocator, "ridge_${h_idx}"),
+                kind      = "highland",
+                label     = fmt(mut allocator, "Crag Ridge ${h_idx}"),
+                radius_km = radius,
+                points    = pts,
+            ))
+        }
+        out
+    }
+
+    // 2. Settlements arranged on a jittered grid across 200x200 km, pushed clear of river beds.
+    let cols   = max(2, int(ceil(sqrt(f64(node_count)))))
+    let rows   = max(2, int(ceil(f64(node_count) / f64(cols))))
+    let step_x = 188.0 / f64(max(1, cols - 1))
+    let step_y = 188.0 / f64(max(1, rows - 1))
+    let safe_r = river_r + (nav_cell_km * 3.0)
+
+    let nodes = {
+        let mut out = Array[cw::NodeSpec].with_cap(mut allocator, node_count)
+        for idx in 0..node_count {
+            let grid_x   = idx % cols
+            let grid_y   = idx / cols
+            let jitter_x = (stress_big_hash(idx, 17) - 0.5) * step_x * 0.44
+            let jitter_y = (stress_big_hash(idx, 53) - 0.5) * step_y * 0.44
+            let node_y   = clamp(6.0 + (f64(grid_y) * step_y) + jitter_y, 4.0, height_km - 4.0)
+            let node_x   = {
+                let mut cand_x = clamp(6.0 + (f64(grid_x) * step_x) + jitter_x, 4.0, width_km - 4.0)
+                // Push cleanly away from both winding rivers so zero nodes ever land on water cells.
+                for _pass in 0..3 {
+                    let rx1 = big_river1_x(node_y)
+                    if abs(cand_x - rx1) < safe_r {
+                        set cand_x = if cand_x <= rx1 then rx1 - (safe_r + 0.6) else rx1 + (safe_r + 0.6)
+                    }
+                    let rx2 = big_river2_x(node_y)
+                    if abs(cand_x - rx2) < safe_r {
+                        set cand_x = if cand_x <= rx2 then rx2 - (safe_r + 0.6) else rx2 + (safe_r + 0.6)
+                    }
+                    set cand_x = clamp(cand_x, 4.0, width_km - 4.0)
+                }
+                // Extra polyline distance check against segmented rivers.
+                if min_river_dist_sq(cand_x, node_y, features) < (safe_r * safe_r) {
+                    let rx1 = big_river1_x(node_y)
+                    let rx2 = big_river2_x(node_y)
+                    if abs(cand_x - rx1) < abs(cand_x - rx2) {
+                        set cand_x = clamp(if cand_x <= rx1 {
+                            rx1 - (safe_r + 1.2)
+                        } else {
+                            rx1 + (safe_r + 1.2)
+                        }, 4.0, width_km - 4.0)
+                    } else {
+                        set cand_x = clamp(if cand_x <= rx2 {
+                            rx2 - (safe_r + 1.2)
+                        } else {
+                            rx2 + (safe_r + 1.2)
+                        }, 4.0, width_km - 4.0)
+                    }
+                }
+                cand_x
+            }
+
+            let terrain = {
+                let mut kind = cw::TerrainKind.Arable
+                let r_d2 = min_river_dist_sq(node_x, node_y, features)
+                if r_d2 <= ((safe_r + 2.5) * (safe_r + 2.5)) {
+                    set kind = cw::TerrainKind.Riverbank
+                } else {
+                    for feat in &features {
+                        if feat.kind == "woodland" and (polyline_dist_sq(node_x, node_y, feat.points) <= (feat.radius_km * feat.radius_km)) {
+                            set kind = cw::TerrainKind.Woodland
+                            break
+                        }
+                        if feat.kind == "highland" and (polyline_dist_sq(node_x, node_y, feat.points) <= (feat.radius_km * feat.radius_km)) {
+                            set kind = cw::TerrainKind.Highland
+                            break
+                        }
+                    }
+                }
+                kind
+            }
+
+            let mut yields = Array[f64].with_len(mut allocator, good_count)
+            let mut stocks = Array[int].with_len(mut allocator, good_count)
+            for g_idx in 0..good_count {
+                let is_salvage = not base.goods[g_idx].consumable and base.goods[g_idx].daily_need_per_100 == 0.0
+                if is_salvage {
+                    set yields[g_idx] = 0.0
+                    set stocks[g_idx] = 0
+                } else {
+                    let specialized   = ((idx + g_idx) % max(1, min(5, good_count))) == 0
+                    set yields[g_idx] = if specialized then 5.6 else 1.2
+                    set stocks[g_idx] = if specialized then 140 else 20
+                }
+            }
+            let mut rpools = Array[cw::RecruitPoolSpec].with_cap(mut allocator, min(3, base.troops.len()))
+            for t_idx in 0..min(3, base.troops.len()) {
+                mut rpools.push(mut allocator, cw::RecruitPoolSpec(
+                    troop_id       = t_idx,
+                    initial        = 4,
+                    max_pool       = 8,
+                    refill_per_day = 1,
+                ))
+            }
+            mut out.push(mut allocator, cw::NodeSpec(
+                id              = fmt(mut allocator, "nb_${idx}"),
+                name            = fmt(mut allocator, "Stead ${idx}"),
+                x_km            = node_x,
+                y_km            = node_y,
+                elevation_m     = 110.0 + f64((idx * 19) % 260),
+                tier            = (idx % 3) + 1,
+                terrain         = terrain,
+                is_external     = false,
+                population      = 42 + ((idx * 13) % 55),
+                workers         = 14 + ((idx * 7) % 16),
+                target_days     = 5.0,
+                initial_silver  = 480,
+                heraldry_r      = f32(0.25 + (0.65 * stress_big_hash(idx, 3))),
+                heraldry_g      = f32(0.25 + (0.65 * stress_big_hash(idx, 7))),
+                heraldry_b      = f32(0.25 + (0.65 * stress_big_hash(idx, 11))),
+                resource_yields = yields,
+                initial_stocks  = stocks,
+                recruit_pools   = rpools,
+            ))
+        }
+        out
+    }
+
+    // 3. ~2.5*N curved roads (6 waypoints per road) with accurate crossing_portals wherever a road crosses a river.
+    let water_touch_r  = river_r + (nav_cell_km * 1.15)
+    let water_touch_r2 = water_touch_r * water_touch_r
+    let raw_edges      = {
+        let mut out          = Array[cw::EdgeSpec].with_cap(mut allocator, node_count * 3)
+        let mut crossing_seq = 0
+        for idx in 0..node_count {
+            let grid_x = idx % cols
+            let grid_y = idx / cols
+            let mut targets = [3]int[-1, -1, -1]
+            let mut t_cnt   = 0
+            if (grid_x + 1 < cols) and (idx + 1 < node_count) {
+                set targets[t_cnt] = idx + 1
+                set t_cnt += 1
+            }
+            if (grid_y + 1 < rows) and (idx + cols < node_count) {
+                set targets[t_cnt] = idx + cols
+                set t_cnt += 1
+            }
+            let want_diag = ((grid_x + grid_y) % 2 == 0) or (((grid_x * 7) + (grid_y * 13)) % 10 == 0)
+            if want_diag and (grid_x + 1 < cols) and (grid_y + 1 < rows) and (idx + cols + 1 < node_count) {
+                set targets[t_cnt] = idx + cols + 1
+                set t_cnt += 1
+            }
+            for t_i in 0..t_cnt {
+                let to_idx  = targets[t_i]
+                let node_a  = &nodes[idx]
+                let node_b  = &nodes[to_idx]
+                let delta_x = node_b.x_km - node_a.x_km
+                let delta_y = node_b.y_km - node_a.y_km
+                let dist    = max(0.5, sqrt((delta_x * delta_x) + (delta_y * delta_y)))
+                let perp_x  = -delta_y / dist
+                let perp_y  = delta_x / dist
+                let e_num   = out.len()
+                let sign    = if (e_num % 2) == 0 then 1.0 else -1.0
+                let same_r  = river_region_of(node_a.x_km, node_a.y_km) == river_region_of(node_b.x_km, node_b.y_km)
+                let amp     = dist * (if same_r then 0.08 else 0.12) * sign
+
+                let waypoints = {
+                    let mut list = Array[cw::MapPoint].with_cap(mut allocator, 6)
+                    for wp_idx in 0..6 {
+                        let frac = f64(wp_idx + 1) / 7.0
+                        let bend = amp * sin(pi_rad * frac)
+                        let wp_y = clamp(math::lerp(node_a.y_km, node_b.y_km, frac) + (perp_y * bend), 1.5, height_km - 1.5)
+                        let wp_x = {
+                            let mut cand_x = clamp(math::lerp(node_a.x_km, node_b.x_km, frac) + (perp_x * bend), 1.5, width_km - 1.5)
+                            // Keep same-region curved roads safely clear of riverbeds so only true crossings touch water.
+                            if same_r and (min_river_dist_sq(cand_x, wp_y, features) < ((water_touch_r + 0.8) * (water_touch_r + 0.8))) {
+                                let rx1       = big_river1_x(wp_y)
+                                let rx2       = big_river2_x(wp_y)
+                                let near_rx   = if abs(cand_x - rx1) < abs(cand_x - rx2) then rx1 else rx2
+                                let reg       = river_region_of(node_a.x_km, node_a.y_km)
+                                let push_left = (reg == 0) or (reg == 1 and abs(cand_x - rx2) < abs(cand_x - rx1))
+                                set cand_x    = clamp(if push_left {
+                                    near_rx - (water_touch_r + 1.1)
+                                } else {
+                                    near_rx + (water_touch_r + 1.1)
+                                }, 1.5, width_km - 1.5)
+                            }
+                            cand_x
+                        }
+                        mut list.push(mut allocator, cw::MapPoint(x_km = wp_x, y_km = wp_y))
+                    }
+                    list
+                }
+
+                // Compute polyline length and scan finely for any river-water runs to stamp crossing_portals.
+                let scan = {
+                    let mut poly_len  = 0.0
+                    let mut portals   = Array[cw::CrossingPortalSpec].with_cap(mut allocator, 4)
+                    let mut in_wet    = false
+                    let mut wet_sx    = 0.0
+                    let mut wet_sy    = 0.0
+                    let mut wet_ex    = 0.0
+                    let mut wet_ey    = 0.0
+                    let mut wet_count = 0
+                    let mut sum_x     = 0.0
+                    let mut sum_y     = 0.0
+
+                    for seg in 0..7 {
+                        let pt_a = if seg == 0 {
+                            cw::MapPoint(x_km = node_a.x_km, y_km = node_a.y_km)
+                        } else {
+                            waypoints[seg - 1]
+                        }
+                        let pt_b = if seg == 6 {
+                            cw::MapPoint(x_km = node_b.x_km, y_km = node_b.y_km)
+                        } else {
+                            waypoints[seg]
+                        }
+                        let sdx  = pt_b.x_km - pt_a.x_km
+                        let sdy  = pt_b.y_km - pt_a.y_km
+                        let slen = sqrt((sdx * sdx) + (sdy * sdy))
+                        set poly_len += slen
+                        let steps = max(4, int(ceil(slen / 0.25)))
+                        for s_i in 0..(steps + 1) {
+                            let seg_frac = f64(s_i) / f64(steps)
+                            let sample_x = math::lerp(pt_a.x_km, pt_b.x_km, seg_frac)
+                            let sample_y = math::lerp(pt_a.y_km, pt_b.y_km, seg_frac)
+                            let wet      = min_river_dist_sq(sample_x, sample_y, features) <= water_touch_r2
+                            if wet {
+                                if not in_wet {
+                                    set in_wet    = true
+                                    set wet_sx    = sample_x
+                                    set wet_sy    = sample_y
+                                    set wet_ex    = sample_x
+                                    set wet_ey    = sample_y
+                                    set wet_count = 1
+                                    set sum_x     = sample_x
+                                    set sum_y     = sample_y
+                                } else {
+                                    set wet_ex = sample_x
+                                    set wet_ey = sample_y
+                                    set wet_count += 1
+                                    set sum_x     += sample_x
+                                    set sum_y     += sample_y
+                                }
+                            } else if in_wet {
+                                if portals.len() < 4 {
+                                    let portal_x = clamp(sum_x / f64(max(1, wet_count)), 0.5, width_km - 0.5)
+                                    let portal_y = clamp(sum_y / f64(max(1, wet_count)), 0.5, height_km - 0.5)
+                                    let span     = sqrt(((wet_ex - wet_sx) * (wet_ex - wet_sx)) + ((wet_ey - wet_sy) * (wet_ey - wet_sy)))
+                                    let prad     = clamp((span * 0.55) + (nav_cell_km * 1.8), 1.8, 7.5)
+                                    mut portals.push(mut allocator, cw::CrossingPortalSpec(x_km = portal_x, y_km = portal_y, radius_km = prad))
+                                }
+                                set in_wet = false
+                            }
+                        }
+                    }
+                    if in_wet and portals.len() < 4 {
+                        let portal_x = clamp(sum_x / f64(max(1, wet_count)), 0.5, width_km - 0.5)
+                        let portal_y = clamp(sum_y / f64(max(1, wet_count)), 0.5, height_km - 0.5)
+                        let span     = sqrt(((wet_ex - wet_sx) * (wet_ex - wet_sx)) + ((wet_ey - wet_sy) * (wet_ey - wet_sy)))
+                        let prad     = clamp((span * 0.55) + (nav_cell_km * 1.8), 1.8, 7.5)
+                        mut portals.push(mut allocator, cw::CrossingPortalSpec(x_km = portal_x, y_km = portal_y, radius_km = prad))
+                    }
+                    struct(poly_len = poly_len, portals = portals)
+                }
+
+                let is_crossing = scan.portals.len() > 0
+                let cross_kind  = if is_crossing {
+                    let chosen_kind = if (crossing_seq % 3) == 0 {
+                        1   // shallow_ford (floods on Day 3 via base pack weather)
+                    } else if (crossing_seq % 3) == 1 {
+                        2   // pack_bridge (stays open during flood)
+                    } else {
+                        min(3, base.crossing_kinds.len() - 1)   // toll_ferry (pass/toll gated)
+                    }
+                    set crossing_seq += 1
+                    chosen_kind
+                } else {
+                    0
+                }
+                let toll_s = if cross_kind == 3 then 8 else 0
+                let surf_i = if t_i == 2 {
+                    min(2, base.surfaces.len() - 1)
+                } else if (e_num % 4) == 0 {
+                    0
+                } else {
+                    min(1, base.surfaces.len() - 1)
+                }
+
+                mut out.push(mut allocator, cw::EdgeSpec(
+                    id   = fmt(mut allocator, "eb_${e_num}"),
+                    name = if is_crossing {
+                        fmt(mut allocator, "Crossing ${e_num}")
+                    } else {
+                        fmt(mut allocator, "Road ${e_num}")
+                    },
+                    from_node          = idx,
+                    to_node            = to_idx,
+                    length_km          = max(0.5, scan.poly_len * 1.02),
+                    surface            = surf_i,
+                    crossing_kind      = cross_kind,
+                    max_cart_load_kg   = if surf_i == 2 then 520.0 else 900.0,
+                    controlling_office = -1,
+                    toll_silver        = toll_s,
+                    clandestine        = false,
+                    initial_closed     = false,
+                    waypoints          = waypoints,
+                    crossing_portals   = scan.portals,
+                ))
+            }
+        }
+        out
+    }
+
+    // 4. Mobile parties: 1 PlayerCompany + ~72% Carters/Merchants + ~14% Raiders (>=1.4x Carter) + ~14% Wardens.
+    let roster = {
+        let mut people     = Array[cw::PersonSpec].with_cap(mut allocator, party_count)
+        let mut parties    = Array[cw::PartySpec].with_cap(mut allocator, party_count)
+        let mut raider_ord = 0
+        let mut carter_ord = 0
+        for p_idx in 0..party_count {
+            let mut broad   = Array[f64].with_len(mut allocator, skill_cnt)
+            let mut factors = Array[f64].with_len(mut allocator, skill_cnt)
+            for s_idx in 0..skill_cnt {
+                set broad[s_idx]   = if p_idx == 0 then 58.0 else 48.0 + f64((p_idx * 7 + s_idx * 11) % 24)
+                set factors[s_idx] = 1.0
+            }
+            let home_node = (p_idx * 7) % node_count
+            mut people.push(mut allocator, cw::PersonSpec(
+                id              = fmt(mut allocator, "bp_${p_idx}"),
+                name            = fmt(mut allocator, "Captain ${p_idx}"),
+                appearance_seed = u32(20000 + p_idx),
+                home_node       = home_node,
+                household_id    = -1,
+                broad_skills    = broad,
+                skill_factors   = factors,
+                purse_silver    = if p_idx == 0 then 850 else 160,
+                reliability     = 65.0,
+                caution         = 50.0,
+                greed           = 45.0,
+                is_player       = p_idx == 0,
+                seat            = if p_idx == 0 then 0 else -1,
+                favours         = Array[cw::InitialFavourSpec].with_cap(mut allocator, 0),
+            ))
+
+            let bucket = (p_idx - 1) % 100
+            let kind   = if p_idx == 0 {
+                cw::PartyKind.PlayerCompany
+            } else if bucket < 14 {
+                cw::PartyKind.Raider
+            } else if bucket < 28 {
+                cw::PartyKind.Warden
+            } else if (bucket % 3) == 0 {
+                cw::PartyKind.Merchant
+            } else {
+                cw::PartyKind.Carter
+            }
+
+            let mut sched = Array[cw::ScheduleStopSpec].with_cap(mut allocator, 2)
+            let mut cargo = Array[int].with_len(mut allocator, good_count)
+            if kind == cw::PartyKind.Raider {
+                // Leave half of Raiders unscheduled so they actively patrol/chase/flee via NavGrid A*.
+                if (raider_ord % 2) == 0 {
+                    let target_n = (home_node + 1 + (raider_ord % max(1, min(cols, node_count - 1)))) % node_count
+                    mut sched.push(mut allocator, cw::ScheduleStopSpec(
+                        depart_minute = 390 + ((p_idx * 17) % 420),
+                        target_node   = if target_n != home_node then target_n else (home_node + 1) % node_count,
+                        cargo_good    = -1,
+                        cargo_qty     = 0,
+                        wait_minutes  = 90,
+                        repeat_days   = 1,
+                    ))
+                    mut sched.push(mut allocator, cw::ScheduleStopSpec(
+                        depart_minute = 960 + ((p_idx * 23) % 240),
+                        target_node   = home_node,
+                        cargo_good    = -1,
+                        cargo_qty     = 0,
+                        wait_minutes  = 120,
+                        repeat_days   = 1,
+                    ))
+                }
+                set raider_ord += 1
+            } else if kind == cw::PartyKind.Carter or kind == cw::PartyKind.Merchant {
+                let cargo_good        = carter_ord % max(1, min(5, good_count))
+                set cargo[cargo_good] = 6 + (carter_ord % 8)
+                // Mix of scheduled traders (~35%) and unscheduled morning-planner carters (~65%).
+                if (carter_ord % 3) == 0 {
+                    let dest_n = (home_node + 1 + ((carter_ord * 3) % max(1, min(cols + 1, node_count - 1)))) % node_count
+                    mut sched.push(mut allocator, cw::ScheduleStopSpec(
+                        depart_minute = 400 + ((p_idx * 13) % 460),
+                        target_node   = if dest_n != home_node then dest_n else (home_node + 1) % node_count,
+                        cargo_good    = -1,
+                        cargo_qty     = 0,
+                        wait_minutes  = 60,
+                        repeat_days   = 1,
+                    ))
+                    mut sched.push(mut allocator, cw::ScheduleStopSpec(
+                        depart_minute = 980 + ((p_idx * 19) % 220),
+                        target_node   = home_node,
+                        cargo_good    = -1,
+                        cargo_qty     = 0,
+                        wait_minutes  = 90,
+                        repeat_days   = 1,
+                    ))
+                }
+                set carter_ord += 1
+            }
+
+            // Troop rosters:
+            // - Carter/Merchant: 4 rabble (power = 2.8)
+            // - Raider: 5 spearman + 4 rabble (power = 8.55 >= 3.0x Carter -> triggers fleeing + NavGrid A*!)
+            // - Warden: 6 spearman + 4 rabble (power = 9.70 -> chases Raiders!)
+            // - PlayerCompany: 16 men mixed
+            let mut init_troops = Array[cw::InitialTroopSpec].with_cap(mut allocator, 3)
+            let men_cnt = if p_idx == 0 {
+                mut init_troops.push(mut allocator, cw::InitialTroopSpec(troop_id = 0, qty = 8))
+                if base.troops.len() > 1 {
+                    mut init_troops.push(mut allocator, cw::InitialTroopSpec(troop_id = 1, qty = 6))
+                    if base.troops.len() > 4 {
+                        mut init_troops.push(mut allocator, cw::InitialTroopSpec(troop_id = 4, qty = 2))
+                    } else {
+                        set init_troops[0].qty += 2
+                    }
+                } else {
+                    set init_troops[0].qty += 8
+                }
+                16
+            } else if kind == cw::PartyKind.Raider {
+                if base.troops.len() > 1 {
+                    mut init_troops.push(mut allocator, cw::InitialTroopSpec(troop_id = 0, qty = 4))
+                    mut init_troops.push(mut allocator, cw::InitialTroopSpec(troop_id = 1, qty = 5))
+                    9
+                } else {
+                    mut init_troops.push(mut allocator, cw::InitialTroopSpec(troop_id = 0, qty = 9))
+                    9
+                }
+            } else if kind == cw::PartyKind.Warden {
+                if base.troops.len() > 1 {
+                    mut init_troops.push(mut allocator, cw::InitialTroopSpec(troop_id = 0, qty = 4))
+                    mut init_troops.push(mut allocator, cw::InitialTroopSpec(troop_id = 1, qty = 6))
+                    10
+                } else {
+                    mut init_troops.push(mut allocator, cw::InitialTroopSpec(troop_id = 0, qty = 10))
+                    10
+                }
+            } else {
+                mut init_troops.push(mut allocator, cw::InitialTroopSpec(troop_id = 0, qty = 4))
+                4
+            }
+
+            let base_speed = if kind == {
+                cw::PartyKind.Warden        => 32.0
+                cw::PartyKind.Raider        => 30.0
+                cw::PartyKind.PlayerCompany => 34.0
+                else                        => 25.0
+            }
+
+            mut parties.push(mut allocator, cw::PartySpec(
+                id               = fmt(mut allocator, "bpt_${p_idx}"),
+                name             = fmt(mut allocator, "Company ${p_idx}"),
+                leader_person    = p_idx,
+                home_node        = home_node,
+                start_node       = home_node,
+                kind             = kind,
+                men              = men_cnt,
+                speed_km_per_day = base_speed,
+                load_capacity_kg = 480.0,
+                cart_class_kg = if kind == cw::PartyKind.Carter or kind == cw::PartyKind.Merchant then 220.0 else 120.0,
+                posture          = 0,
+                initial_cargo    = cargo,
+                initial_troops   = init_troops,
+                respawn_days     = if kind == cw::PartyKind.Raider then 4 else 0,
+                schedule         = sched,
+            ))
+        }
+        struct(people = people, parties = parties)
+    }
+
+    // 5. Offices (controlling toll crossings + regional charters) and offers.
+    let charter_set = {
+        let mut edges_mut = raw_edges
+        let max_offices = min(128, max(0, party_count - 1))
+        let mut offices          = Array[cw::OfficeSpec].with_cap(mut allocator, max_offices)
+        let mut offers           = Array[cw::OfferSpec].with_cap(mut allocator, min(128, max_offices))
+        let mut toll_edge_cursor = 0
+        for off_idx in 0..max_offices {
+            let holder = off_idx + 1
+            let node   = roster.people[holder].home_node
+            let mut auths = Array[int].with_cap(mut allocator, 2)
+            mut auths.push(mut allocator, base.grant_passage_auth)
+            mut auths.push(mut allocator, base.restitution_auth)
+            let ctrl_edge = {
+                let mut found = -1
+                while toll_edge_cursor < edges_mut.len() {
+                    let e_cand = toll_edge_cursor
+                    set toll_edge_cursor += 1
+                    if edges_mut[e_cand].toll_silver > 0 and edges_mut[e_cand].controlling_office < 0 {
+                        set found = e_cand
+                        set edges_mut[e_cand].controlling_office = off_idx
+                        break
+                    }
+                }
+                found
+            }
+            mut offices.push(mut allocator, cw::OfficeSpec(
+                id                  = fmt(mut allocator, "boff_${off_idx}"),
+                name                = fmt(mut allocator, "Charter ${off_idx}"),
+                node                = node,
+                holder_person       = holder,
+                authorities         = auths,
+                controlled_edge     = ctrl_edge,
+                contested_by_person = -1,
+                concession_fee      = 12,
+            ))
+            mut offers.push(mut allocator, cw::OfferSpec(
+                id                  = fmt(mut allocator, "bofr_${off_idx}"),
+                label               = "Valley Haul",
+                issuer_person       = holder,
+                issuer_office       = off_idx,
+                node                = node,
+                kind                = cw::OfferKind.Haul,
+                good_id             = off_idx % max(1, min(5, good_count)),
+                qty                 = 6,
+                silver_amount       = 25,
+                target_node         = (node + 1) % node_count,
+                target_edge         = -1,
+                deadline_minute     = 1440 * ((off_idx % 10) + 1),
+                required_authority  = -1,
+                fallback_person     = if holder + 1 < party_count then holder + 1 else -1,
+                fallback_cost       = 30,
+                requires_known_fact = "",
+                public_act_tag      = "valley_haul",
+                private_terms_tag   = "valley_terms",
+                grants_right_hours  = 0,
+            ))
+        }
+        struct(edges = edges_mut, offices = offices, offers = offers)
+    }
+
+    let presets = {
+        let mut list = Array[cw::PurposePresetSpec].with_cap(mut allocator, 1)
+        mut list.push(mut allocator, cw::PurposePresetSpec(
+            id              = "valley_survey",
+            title           = "Survey the Valley",
+            summary         = "Cross both rivers and chart the steadings.",
+            start_silver    = 250,
+            pin_label       = "Reach far stead",
+            pin_target_node = node_count - 1,
+            pin_silver      = 0,
+            pin_good        = -1,
+            pin_qty         = 0,
+        ))
+        list
+    }
+
+    return cw::CampaignContent(
+        pack_id            = "vale_stress_big",
+        pack_title         = "Vale Stress Big 200km",
+        currency_name      = base.currency_name,
+        digest             = base.digest,
+        width_km           = width_km,
+        height_km          = height_km,
+        nav_cell_km        = nav_cell_km,
+        min_cost_per_km    = base.min_cost_per_km,
+        day_seconds        = base.day_seconds,
+        start_day          = base.start_day,
+        start_minute       = base.start_minute,
+        max_trade_hops     = base.max_trade_hops,
+        seed               = base.seed,
+        terrain_offroad    = base.terrain_offroad,
+        movement_config    = base.movement_config,
+        goods              = base.goods,
+        troops             = base.troops,
+        company_bundles    = base.company_bundles,
+        skills             = base.skills,
+        surfaces           = base.surfaces,
+        crossing_kinds     = base.crossing_kinds,
+        authorities        = base.authorities,
+        postures           = base.postures,
+        terrain_features   = features,
+        nodes              = nodes,
+        edges              = charter_set.edges,
+        people             = roster.people,
+        households         = Array[cw::HouseholdSpec].with_cap(mut allocator, 0),
+        offices            = charter_set.offices,
+        parties            = roster.parties,
+        offers             = charter_set.offers,
+        initial_facts      = Array[cw::InitialFactSpec].with_cap(mut allocator, 0),
+        weather_schedule   = base.weather_schedule,
+        purpose_presets    = presets,
+        encounter_config   = base.encounter_config,
+        combat_config      = base.combat_config,
+        battle_layout      = base.battle_layout,
+        rules              = base.rules,
+        help_topics        = base.help_topics,
+        scouting_skill     = base.scouting_skill,
+        trade_skill        = base.trade_skill,
+        persuasion_skill   = base.persuasion_skill,
+        woodcraft_skill    = base.woodcraft_skill,
+        command_skill      = base.command_skill,
+        melee_skill        = base.melee_skill,
+        grant_passage_auth = base.grant_passage_auth,
+        restitution_auth   = base.restitution_auth,
+        concession_auth    = base.concession_auth,
+    )
+}
+
+fn pick_farthest_node(world: *cw::World, from_x: f64, from_y: f64) -> int {
+    let mut best_id = 0
+    let mut best_d2 = -1.0
+    for idx, node in &world.content.nodes {
+        let delta_x = node.x_km - from_x
+        let delta_y = node.y_km - from_y
+        let dist_sq = (delta_x * delta_x) + (delta_y * delta_y)
+        if dist_sq > best_d2 {
+            set best_d2 = dist_sq
+            set best_id = idx
+        }
+    }
+    return best_id
+}
+
+fn ensure_player_marching_direct(world: *mut cw::World, goal_toggle: *mut int) {
+    let p_idx = world.player_party
+    if world.active_encounter >= 0 or world.aftermath.active {
+        return
+    }
+    if cw::party_is_traveling(&world.parties[p_idx]) {
+        return
+    }
+    let cur_x       = world.parties[p_idx].x_km
+    let cur_y       = world.parties[p_idx].y_km
+    let target_node = if (*goal_toggle % 2) == 0 {
+        pick_farthest_node(world, cur_x, cur_y)
+    } else {
+        let far = pick_farthest_node(world, cur_x, cur_y)
+        if far == 0 then max(0, world.content.nodes.len() - 1) else far
+    }
+    set *goal_toggle += 1
+    let dst = &world.content.nodes[target_node]
+    let _ = cw::order_move_to_point(mut world, 0, dst.x_km, dst.y_km, allow_clandestine = false)
+}
+
+fn resolve_any_encounter_direct(world: *mut cw::World) {
+    if world.active_encounter >= 0 {
+        let _ = cw::resolve_encounter(mut world, 0, cw::EncounterChoice.Evade)
+    }
+    if world.aftermath.active {
+        let _ = cw::close_aftermath(mut world, world.aftermath.encounter_id)
+    }
+}
+
+fn advance_minutes_live(world: *mut cw::World, minutes: int, goal_toggle: *mut int) -> int {
+    let mut done  = 0
+    let mut guard = 0
+    while done < minutes and (guard < (minutes + 256)) {
+        set guard += 1
+        resolve_any_encounter_direct(mut world)
+        ensure_player_marching_direct(mut world, mut goal_toggle)
+        let stepped = cw::advance_minutes(mut world, minutes - done)
+        set done += stepped
+        if stepped == 0 {
+            resolve_any_encounter_direct(mut world)
+            if world.active_encounter >= 0 {
+                // Fallback to Fight if Evade somehow kept pending.
+                let _ = cw::resolve_encounter(mut world, 0, cw::EncounterChoice.Fight)
+                resolve_any_encounter_direct(mut world)
+            }
+        }
+    }
+    return done
+}
+
+// Seeds live outdoor placement (player, unscheduled raiders & wardens) and active ledger churn (~200 rights,
+// ~200 obligations, ~200 occurrences/accounts) right after `cw::World.create`.
+fn seed_stress_big_live_state(world: *mut cw::World, goal_toggle: *mut int) {
+    let p_idx = world.player_party
+    // Put PlayerCompany outdoors (NOT docked!) and issue an initial long-distance MoveToPoint order.
+    set world.parties[p_idx].at_settlement = -1
+    ensure_player_marching_direct(mut world, mut goal_toggle)
+
+    // Move unscheduled Raiders and Wardens outdoors onto nearby passable non-water ground so `step_party_ai`
+    // actively executes patrol/chase/flee with NavGrid A* from minute 1.
+    for pid in 0..world.parties.len() {
+        let kind = world.parties[pid].kind
+        if (kind != cw::PartyKind.Raider and kind != cw::PartyKind.Warden) or world.content.parties[pid].schedule.len() > 0 {
+            continue
+        }
+        let home_n  = world.parties[pid].home_node
+        let home_x  = world.content.nodes[home_n].x_km
+        let home_y  = world.content.nodes[home_n].y_km
+        let angle   = f64(pid % 16) * 0.39269908169872414
+        let cand_x  = clamp(home_x + (cos(angle) * 1.1), 1.0, world.content.width_km - 1.0)
+        let cand_y  = clamp(home_y + (sin(angle) * 1.1), 1.0, world.content.height_km - 1.0)
+        let cell    = cw::nav_cell_at(&world.nav, cand_x, cand_y)
+        let spawn_x = if cell >= 0 and world.nav.cell_kind[cell] != u8(int(cw::NavCellKind.Water)) {
+            cand_x
+        } else {
+            home_x
+        }
+        let spawn_y = if cell >= 0 and world.nav.cell_kind[cell] != u8(int(cw::NavCellKind.Water)) {
+            cand_y
+        } else {
+            home_y
+        }
+        set world.parties[pid].at_settlement = -1
+        set world.parties[pid].x_km          = spawn_x
+        set world.parties[pid].y_km          = spawn_y
+        set world.parties[pid].prev_x_km     = spawn_x
+        set world.parties[pid].prev_y_km     = spawn_y
+    }
+
+    // Seed ~200 active passage rights, ~200 open obligations, and ~200 occurrences + accounts.
+    let people_len  = world.people.len()
+    let edges_len   = world.edges.len()
+    let nodes_len   = world.nodes.len()
+    let offices_len = world.offices.len()
+    let goods_len   = world.content.goods.len()
+
+    let right_count = min(200, max(1, edges_len))
+    for r_i in 0..right_count {
+        let rid = world.next_right_id
+        set world.next_right_id += 1
+        let holder = r_i % people_len
+        let office = if offices_len > 0 then r_i % offices_len else -1
+        let edge_t = (r_i * 7) % edges_len
+        mut world.rights.push(mut world.allocator, cw::RightRecord(
+            id                = rid,
+            holder_person     = holder,
+            granted_by_office = office,
+            scope             = cw::RightScope.EdgePassage,
+            target_id         = edge_t,
+            expires_at_min    = world.total_minutes + (cw::MINUTES_PER_DAY * (3 + (r_i % 8))),
+            active            = true,
+            revoked_reason    = "",
+        ))
+    }
+
+    let obl_count = min(200, max(1, people_len - 1))
+    for o_i in 0..obl_count {
+        let oid = world.next_oblig_id
+        set world.next_oblig_id += 1
+        let debtor   = (o_i + 1) % people_len
+        let creditor = (o_i + 2) % people_len
+        let n_id     = o_i % nodes_len
+        let tgt_id   = (o_i + 1) % nodes_len
+        mut world.obligations.push(mut world.allocator, cw::ObligationRecord(
+            id                = oid,
+            debtor_person     = debtor,
+            creditor_person   = if creditor != debtor then creditor else 0,
+            ground            = cw::ObligationGround.Bargain,
+            is_silver         = (o_i % 2) == 0,
+            good_id           = o_i % max(1, goods_len),
+            qty               = 4 + (o_i % 8),
+            deadline_min      = world.total_minutes + (cw::MINUTES_PER_DAY * (2 + (o_i % 10))),
+            status            = cw::ObligationStatus.Open,
+            backing           = cw::BackingStatus.Backed,
+            depends_on_person = -1,
+            depends_on_right  = -1,
+            settled_once      = false,
+            node              = n_id,
+            target_node       = tgt_id,
+            offer_id          = -1,
+            reserved_silver   = 0,
+            label             = "Charter Duty",
+        ))
+    }
+
+    let acc_count = min(200, people_len)
+    for a_i in 0..acc_count {
+        let occ_id = world.next_occur_id
+        set world.next_occur_id += 1
+        let occ_idx = world.occurrences.len()
+        let actor   = a_i % people_len
+        let n_id    = a_i % nodes_len
+        let e_id    = a_i % edges_len
+        mut world.occurrences.push(mut world.allocator, cw::OccurrenceRecord(
+            id                   = occ_id,
+            at_min               = world.total_minutes,
+            node                 = n_id,
+            edge                 = e_id,
+            actor_person         = actor,
+            advocate_person      = -1,
+            public_act           = "Toll Dispute",
+            private_terms        = "Private Toll Terms",
+            fact_tag             = fmt(mut world.allocator, "seed_fact_${a_i}"),
+            subject_id           = e_id,
+            covert               = false,
+            resolved_consequence = false,
+        ))
+        mut world.accounts.push(mut world.allocator, cw::AccountRecord(
+            owner_person        = actor,
+            occurrence_id       = occ_id,
+            occurrence_idx      = occ_idx,
+            source              = cw::KnowledgeSource.DirectWitness,
+            speaker_person      = -1,
+            learned_at_min      = world.total_minutes,
+            knows_private_terms = true,
+        ))
+    }
+}
+
+fn advance_to_minute_of_day(world: *mut cw::World, target_mod: int, goal_toggle: *mut int) {
+    let cur   = world.minute_of_day
+    let delta = if cur <= target_mod {
+        target_mod - cur
+    } else {
+        (cw::MINUTES_PER_DAY - cur) + target_mod
+    }
+    if delta > 0 {
+        let _ = advance_minutes_live(mut world, delta, mut goal_toggle)
+    }
+    set world.clock_accum_subticks = 0
+}
+
+fn run_frame_sweep_big(
+    world:       *mut cw::World,
+    frames:      int,
+    speed_mult:  f64,
+    goal_toggle: *mut int,
+    allocator:   *mut mem::Allocator,
+) -> Array[f64] {
+    advance_to_minute_of_day(mut world, 1410, mut goal_toggle)   // 23:30 -> crosses BOTH 00:00 and 06:00
+    let dt_s = 1.0 / 60.0
+    let mut out = Array[f64].with_cap(mut allocator, frames)
+    for _frame in 0..frames {
+        resolve_any_encounter_direct(mut world)
+        ensure_player_marching_direct(mut world, mut goal_toggle)
+        let t0 = time::Instant.now()
+        let _ = cw::advance_real_seconds(mut world, dt_s, speed_mult)
+        mut out.push(mut allocator, f64(t0.elapsed().nanos()) / 1.0e6)
+    }
+    return out
+}
+
+#alloc fn run_stress_big(vale_dir: Str, node_count: int, party_count: int, days: int, scratch_alloc: *mut mem::Allocator) {
+    println("=== Campaign World Stress-Big Benchmark (200x200 km) ===")
+    println("  loadavg: ", load_average(mut scratch_alloc))
+
+    let mut world_arena = #alloc mem::Arena.create(1024 * mem::MB, name = "stress-big-world")
+    let mut world_alloc = mut world_arena.allocator()
+
+    let base = load_or_die(vale_dir, &mut world_alloc)
+    let spec = build_stress_big_content(base, node_count, party_count, &mut world_alloc)
+
+    let t_build = time::Instant.now()
+    let mut world = cw::World.create(spec, &mut world_alloc)
+    let build_ms = f64(t_build.elapsed().nanos()) / 1.0e6
+    let nav_err  = cw::validate_nav_grid_connectivity(&world.content, &world.nav, mut scratch_alloc)
+    if nav_err != "" {
+        eprintln("  [WARN] nav_grid_connectivity: ", nav_err)
+    }
+
+    let mut goal_toggle = 0
+    seed_stress_big_live_state(&mut world, &mut goal_toggle)
+    let world_arena_used = world_arena.usage().used
+
+    let nav_cells = world.nav.cols * world.nav.rows
+    println(
+        "  world: ",
+        world.nodes.len(),
+        " settlements, ",
+        world.edges.len(),
+        " roads, ",
+        world.parties.len(),
+        " parties, ",
+        world.content.terrain_features.len(),
+        " terrain_features, ",
+        world.rights.len(),
+        " rights, ",
+        world.obligations.len(),
+        " obligations, ",
+        world.accounts.len(),
+        " accounts",
+    )
+    println(
+        "  nav_cell_km=",
+        Fixed.from(world.nav.cell_km, 2),
+        " nav_cells=",
+        nav_cells,
+        " (",
+        world.nav.cols,
+        "x",
+        world.nav.rows,
+        ")",
+    )
+    println("  build_world_ms=", Fixed.from(build_ms, 3), " world_arena_used_bytes=", world_arena_used)
+
+    // Warmup 2 days, landing at 05:30 (minute_of_day = 330) so subsequent sweeps cross both 06:00 and 00:00.
+    let _ = advance_minutes_live(&mut world, cw::MINUTES_PER_DAY * 2, &mut goal_toggle)
+    advance_to_minute_of_day(&mut world, 330, &mut goal_toggle)
+
+    // Measure `days` full simulated days (1,440 min each) + morning planner + arena growth per day.
+    let arena_before_days = world_arena.usage().used
+    let mut day_samples     = Array[f64].with_cap(mut scratch_alloc, days)
+    let mut planner_samples = Array[f64].with_cap(mut scratch_alloc, days)
+    for _day in 0..days {
+        let t_day = time::Instant.now()
+        let _ = advance_minutes_live(&mut world, cw::MINUTES_PER_DAY, &mut goal_toggle)
+        mut day_samples.push(mut scratch_alloc, f64(t_day.elapsed().nanos()) / 1.0e6)
+
+        let t_plan = time::Instant.now()
+        cw::run_morning_planner(&mut world)
+        mut planner_samples.push(mut scratch_alloc, f64(t_plan.elapsed().nanos()) / 1.0e6)
+    }
+    let arena_after_days     = world_arena.usage().used
+    let arena_growth_per_day = (arena_after_days - arena_before_days) / max(1, days)
+
+    // Frame-paced sweeps starting at 23:30 so EVERY sweep crosses BOTH 00:00 day rollover AND 06:00 morning planner.
+    let mut f1x_samples  = run_frame_sweep_big(&mut world, 3600, 1.0, &mut goal_toggle, mut scratch_alloc)
+    let mut f4x_samples  = run_frame_sweep_big(&mut world, 1800, 4.0, &mut goal_toggle, mut scratch_alloc)
+    let mut f12x_samples = run_frame_sweep_big(&mut world, 1200, 12.0, &mut goal_toggle, mut scratch_alloc)
+
+    // Track visibility scan benchmark: 100 full scans of `world.tracks` using `can_party_see_track`.
+    let active_tracks = {
+        let mut cnt = 0
+        for track in &world.tracks {
+            if track.active {
+                set cnt += 1
+            }
+        }
+        cnt
+    }
+    let mut track_samples = Array[f64].with_cap(mut scratch_alloc, 100)
+    let visible_sink = {
+        let mut total_vis = 0
+        for _iter in 0..100 {
+            let t_tr = time::Instant.now()
+            let mut vis = 0
+            for t_idx in 0..world.tracks.len() {
+                if cw::can_party_see_track(&world, world.player_party, &world.tracks[t_idx]) > 0 {
+                    set vis += 1
+                }
+            }
+            mut track_samples.push(mut scratch_alloc, f64(t_tr.elapsed().nanos()) / 1.0e6)
+            set total_vis += vis
+        }
+        total_vis
+    }
+
+    let day_p99  = report_metric("full_day_ms", &mut day_samples)
+    let plan_p99 = report_metric("morning_planner_ms", &mut planner_samples)
+    let f1x_p99  = report_metric("frame_1x_ms (3600f, 23:30->11:30)", &mut f1x_samples)
+    let f4x_p99  = report_metric("frame_4x_ms (1800f, 23:30->23:30)", &mut f4x_samples)
+    let f12x_p99 = report_metric("frame_12x_ms (1200f, 48h)", &mut f12x_samples)
+    let trk_p99  = report_metric("track_query_ms (100 scans)", &mut track_samples)
+
+    println("  arena_growth_bytes_per_day=", arena_growth_per_day, " active_tracks=", active_tracks, " visible_checks=", visible_sink)
+    println(
+        "  counters: planner_runs=",
+        world.counters.planner_runs,
+        " carters_dispatched=",
+        world.counters.carters_dispatched,
+        " transfers=",
+        world.counters.transfers,
+        " encounters_derived=",
+        world.counters.encounters_derived,
+        " rule_faults=",
+        world.counters.rule_faults,
+    )
+    println("  digest: ", cw::state_digest(&world))
+    println(
+        "  summary: day_p99=",
+        Fixed.from(day_p99, 3),
+        "ms (",
+        if day_p99 <= 50.0 then "PASS" else "OVER",
+        ") plan_p99=",
+        Fixed.from(plan_p99, 3),
+        "ms f1x_p99=",
+        Fixed.from(f1x_p99, 3),
+        "ms (",
+        if f1x_p99 <= 2.0 then "PASS" else "OVER",
+        ") f4x_p99=",
+        Fixed.from(f4x_p99, 3),
+        "ms (",
+        if f4x_p99 <= 4.0 then "PASS" else "OVER",
+        ") f12x_p99=",
+        Fixed.from(f12x_p99, 3),
+        "ms (",
+        if f12x_p99 <= 8.0 then "PASS" else "OVER",
+        ") track_p99=",
+        Fixed.from(trk_p99, 3),
+        "ms",
+    )
+}
+
+// Mirrors `campaign_client/map_view.pmr::party_visual_pos` exactly so `bench-net` measures true rendered motion.
+fn eval_party_visual_pos(
+    world:        *cw::World,
+    clock:        *cnet::HostClockSnapshot,
+    snap_age_sec: f64,
+    party_idx:    int,
+) -> cw::MapPoint {
+    let party = &world.parties[party_idx]
+    if world.active_encounter >= 0 or world.aftermath.active or not cw::party_is_traveling(party) {
+        return cw::MapPoint(x_km = party.x_km, y_km = party.y_km)
+    }
+    let dx = party.x_km - party.prev_x_km
+    let dy = party.y_km - party.prev_y_km
+    if ((dx * dx) + (dy * dy)) > 1.0 {
+        return cw::MapPoint(x_km = party.x_km, y_km = party.y_km)
+    }
+    let day_sub  = max(1.0, world.content.day_seconds * f64(cw::CLOCK_SUBTICKS_PER_SEC))
+    let eff_spd  = max(0.0, clock.effective_speed)
+    let add_sub  = max(0.0, snap_age_sec) * eff_spd * f64(cw::CLOCK_SUBTICKS_PER_SEC * cw::MINUTES_PER_DAY)
+    let pred_sub = clamp(f64(world.clock_accum_subticks) + add_sub, 0.0, day_sub)
+    let frac     = clamp(pred_sub / day_sub, 0.0, 1.0)
+    return cw::MapPoint(
+        x_km = math::lerp(party.prev_x_km, party.x_km, frac),
+        y_km = math::lerp(party.prev_y_km, party.y_km, frac),
+    )
+}
+
+#alloc fn run_bench_net(base_pack: Str, node_count: int, party_count: int, speed: int, seconds: int, bench_alloc: *mut mem::Allocator) {
+    println("=== Campaign Net Loopback Benchmark ===")
+    println("  loadavg: ", load_average(mut bench_alloc))
+
+    let mut host_arena    = #alloc mem::Arena.create(1024 * mem::MB, name = "bench-net-host")
+    let mut host_alloc    = mut host_arena.allocator()
+    let mut client_arena  = #alloc mem::Arena.create(256 * mem::MB, name = "bench-net-client")
+    let mut client_alloc  = mut client_arena.allocator()
+    let mut err_arena     = #alloc mem::Arena.create(4 * mem::MB, name = "bench-net-err")
+    let mut err_alloc     = mut err_arena.allocator()
+    let mut snap_arena_a  = #alloc mem::Arena.create(128 * mem::MB, name = "bench-net-snap-a")
+    let mut snap_arena_b  = #alloc mem::Arena.create(128 * mem::MB, name = "bench-net-snap-b")
+    let mut scratch_arena = #alloc mem::Arena.create(64 * mem::MB, name = "bench-net-scratch")
+
+    let use_big  = node_count > 0
+    let p_target = if party_count > 0 then party_count else 5000
+
+    let host_content = if use_big {
+        let base_h = load_or_die(base_pack, &mut host_alloc)
+        build_stress_big_content(base_h, node_count, p_target, &mut host_alloc)
+    } else {
+        load_or_die(base_pack, &mut host_alloc)
+    }
+    let client_content = if use_big {
+        let base_c = load_or_die(base_pack, &mut client_alloc)
+        build_stress_big_content(base_c, node_count, p_target, &mut client_alloc)
+    } else {
+        load_or_die(base_pack, &mut client_alloc)
+    }
+
+    let mut world = cw::World.create(host_content, &mut host_alloc)
+    set world.err_allocator = &mut err_alloc
+    if use_big {
+        let mut init_toggle = 0
+        seed_stress_big_live_state(&mut world, &mut init_toggle)
+    }
+    let ff_mult = if speed > 1 then clamp(f64(speed), 2.0, 12.0) else 6.0
+    let want_ff = speed > 1
+    let own host = cnet::CampaignHost.create(mut world, &mut host_alloc, host_pause_allowed = true, ff_mult = ff_mult)
+    let own srv  = cnet::CampaignServerNet.open(udp::LOOPBACK, 0, own host, &mut host_alloc) orelse err {
+        eprintln("bench-net: failed to open loopback CampaignServerNet: ", err)
+        os::exit(1)
+        return
+    }
+    let srv_port = cnet::server_port(&srv)
+
+    let raw_init_snap_bytes = {
+        let mut s_alloc = mut scratch_arena.allocator()
+        let raw       = cnet::encode_host_snapshot(&srv.host, &mut s_alloc)
+        let snap_size = raw.len()
+        mut scratch_arena.free_all()
+        snap_size
+    }
+    let exceeds_wire_cap = raw_init_snap_bytes > cnet::MAX_SNAPSHOT_BYTES
+
+    let own client = cnet::CampaignClientNet.open(
+        udp::Peer(address = udp::LOOPBACK, port = srv_port),
+        preferred_seat = 0,
+        content_digest = client_content.digest,
+        pack_id        = client_content.pack_id,
+        allocator      = &mut client_alloc,
+    ) orelse err {
+        eprintln("bench-net: failed to open loopback CampaignClientNet: ", err)
+        cnet::close_server(own srv)
+        os::exit(1)
+        return
+    }
+
+    println(
+        "  config: pack=",
+        client_content.pack_id,
+        " nodes=",
+        client_content.nodes.len(),
+        " edges=",
+        client_content.edges.len(),
+        " parties=",
+        client_content.parties.len(),
+        " speed=",
+        speed,
+        "x seconds=",
+        seconds,
+    )
+    println(
+        "  initial_encoded_snap_bytes=",
+        raw_init_snap_bytes,
+        " (MAX_SNAPSHOT_BYTES=",
+        cnet::MAX_SNAPSHOT_BYTES,
+        if exceeds_wire_cap then ", EXCEEDED" else ", OK",
+        ")",
+    )
+
+    // Handshake: wait for welcome + initial snapshot (or welcome alone if snapshot exceeds MAX_SNAPSHOT_BYTES).
+    let mut active_slot: int  = 0
+    let mut current_snap: ?cnet::DecodedSnapshot = none
+    let mut snap_age_sec: f64 = 0.0
+    let init_decode_peak = {
+        let mut peak = 0
+        for _attempt in 0..120 {
+            let mut s_alloc = mut scratch_arena.allocator()
+            #alloc cnet::poll_and_step(&mut srv, 0.0, &mut s_alloc)
+            let got = cnet::poll_client(&mut client, 0.016, &mut s_alloc)
+            if got {
+                let snap_len = client.latest_snapshot_bytes.len()
+                let mut n_aloc = mut snap_arena_a.allocator()
+                if let mut dec = cnet::decode_host_snapshot(
+                    client.latest_snapshot_bytes.slice(0, snap_len),
+                    client_content,
+                    &mut n_aloc,
+                    accept_edited = false,
+                ) {
+                    set peak         = max(peak, snap_arena_a.usage().used)
+                    set current_snap = some(dec)
+                    set active_slot  = 0
+                    set snap_age_sec = 0.0
+                }
+            }
+            mut scratch_arena.free_all()
+            mut err_arena.free_all()
+            if client.assigned_seat >= 0 and (current_snap != none or exceeds_wire_cap) {
+                break
+            }
+            os::sleep(0.002)
+        }
+        peak
+    }
+
+    if client.assigned_seat < 0 {
+        eprintln("bench-net: handshake failed (assigned_seat < 0)")
+        cnet::close_client(own client)
+        cnet::close_server(own srv)
+        os::exit(1)
+        return
+    }
+
+    // Issue initial long-distance diagonal MoveToPoint order toward opposite corner of map.
+    {
+        let mut s_alloc = mut scratch_arena.allocator()
+        let start_node = client_content.parties[0].start_node
+        let start_x    = client_content.nodes[start_node].x_km
+        let start_y    = client_content.nodes[start_node].y_km
+        let mut best_n = 0
+        let mut best_d = -1.0
+        for idx, node in &client_content.nodes {
+            let delta_x = node.x_km - start_x
+            let delta_y = node.y_km - start_y
+            let dist_sq = (delta_x * delta_x) + (delta_y * delta_y)
+            if dist_sq > best_d {
+                set best_d = dist_sq
+                set best_n = idx
+            }
+        }
+        let dst = &client_content.nodes[best_n]
+        let _ = cnet::send_command(
+            &mut client,
+            cnet::CommandKind.MoveToPoint(
+                x_km              = dst.x_km,
+                y_km              = dst.y_km,
+                allow_clandestine = false,
+                want_ff           = want_ff,
+            ),
+            &mut s_alloc,
+        )
+        mut scratch_arena.free_all()
+    }
+
+    let total_frames = max(1, seconds) * 60
+    let fixed_dt     = 1.0 / 60.0
+    let mut host_step_ms  = Array[f64].with_cap(mut bench_alloc, total_frames)
+    let mut cli_decode_ms = Array[f64].with_cap(mut bench_alloc, total_frames)
+    let mut step_m_list   = Array[f64].with_cap(mut bench_alloc, total_frames)
+
+    let stats = {
+        let mut wire_per_f        = Array[int].with_len(mut bench_alloc, total_frames)
+        let mut decode_arena_peak = init_decode_peak
+        let mut snaps_received    = 0
+        let mut snap_bytes_total  = 0
+        let mut snap_bytes_max    = 0
+        let mut total_wire_bytes  = 0
+        let mut moving_frames     = 0
+        let mut frozen_frames     = 0
+        let mut have_prev_vpos    = false
+        let mut prev_vx           = 0.0
+        let mut prev_vy           = 0.0
+        let mut last_enc_sent     = -1
+        let mut last_aft_sent     = -1
+        let mut move_cooldown     = 0
+
+        for f_idx in 0..total_frames {
+            let mut s_alloc = mut scratch_arena.allocator()
+            set snap_age_sec += fixed_dt
+
+            let t_host = time::Instant.now()
+            #alloc cnet::poll_and_step(&mut srv, fixed_dt, &mut s_alloc)
+            mut host_step_ms.push(mut bench_alloc, f64(t_host.elapsed().nanos()) / 1.0e6)
+            mut err_arena.free_all()
+
+            let t_cli    = time::Instant.now()
+            let got_snap = cnet::poll_client(&mut client, fixed_dt, &mut s_alloc)
+            if got_snap {
+                let snap_len  = client.latest_snapshot_bytes.len()
+                let cur_slot  = active_slot
+                let next_slot = 1 - cur_slot
+                let mut n_aloc = if next_slot == 0 {
+                    mut snap_arena_a.free_all()
+                    mut snap_arena_a.allocator()
+                } else {
+                    mut snap_arena_b.free_all()
+                    mut snap_arena_b.allocator()
+                }
+                if let mut dec = cnet::decode_host_snapshot(
+                    client.latest_snapshot_bytes.slice(0, snap_len),
+                    client_content,
+                    &mut n_aloc,
+                    accept_edited = false,
+                ) {
+                    let used_now = if next_slot == 0 {
+                        snap_arena_a.usage().used
+                    } else {
+                        snap_arena_b.usage().used
+                    }
+                    if used_now > decode_arena_peak {
+                        set decode_arena_peak = used_now
+                    }
+                    set current_snap = some(dec)
+                    set snap_age_sec = 0.0
+                    if cur_slot == 0 {
+                        mut snap_arena_a.free_all()
+                    } else {
+                        mut snap_arena_b.free_all()
+                    }
+                    set active_slot = next_slot
+
+                    set snaps_received   += 1
+                    set snap_bytes_total += snap_len
+                    if snap_len > snap_bytes_max {
+                        set snap_bytes_max = snap_len
+                    }
+                    let chunks            = max(1, (snap_len + cnet::SNAP_CHUNK_BYTES - 1) / cnet::SNAP_CHUNK_BYTES)
+                    let wire_b            = snap_len + (chunks * 68)
+                    set wire_per_f[f_idx] = wire_b
+                    set total_wire_bytes += wire_b
+                }
+            }
+            mut cli_decode_ms.push(mut bench_alloc, f64(t_cli.elapsed().nanos()) / 1.0e6)
+
+            if move_cooldown > 0 {
+                set move_cooldown -= 1
+            }
+            if let snap = &current_snap {
+                let p_idx = snap.world.player_party
+                if snap.world.active_encounter >= 0 {
+                    set have_prev_vpos = false
+                    let eid            = snap.world.encounters[snap.world.active_encounter].id
+                    if eid != last_enc_sent and cnet::client_inflight_len(&client) == 0 {
+                        let _ = cnet::send_command(&mut client, cnet::CommandKind.ResolveEncounter(choice = cw::EncounterChoice.Evade), &mut s_alloc)
+                        set last_enc_sent = eid
+                    }
+                } else if snap.world.aftermath.active {
+                    set have_prev_vpos = false
+                    let aid            = snap.world.aftermath.encounter_id
+                    if aid != last_aft_sent and cnet::client_inflight_len(&client) == 0 {
+                        let _ = cnet::send_command(&mut client, cnet::CommandKind.CloseAftermath(encounter_id = aid), &mut s_alloc)
+                        set last_aft_sent = aid
+                    }
+                } else if cw::party_is_traveling(&snap.world.parties[p_idx]) {
+                    let vpos = eval_party_visual_pos(&snap.world, &snap.clock, snap_age_sec, p_idx)
+                    if have_prev_vpos {
+                        let delta_x = vpos.x_km - prev_vx
+                        let delta_y = vpos.y_km - prev_vy
+                        let step_m  = sqrt((delta_x * delta_x) + (delta_y * delta_y)) * 1000.0
+                        mut step_m_list.push(mut bench_alloc, step_m)
+                        set moving_frames += 1
+                        if step_m < 1.0e-4 {
+                            set frozen_frames += 1
+                        }
+                    }
+                    set prev_vx        = vpos.x_km
+                    set prev_vy        = vpos.y_km
+                    set have_prev_vpos = true
+                } else {
+                    set have_prev_vpos = false
+                    if move_cooldown == 0 and cnet::client_inflight_len(&client) == 0 {
+                        let far = pick_farthest_node(&snap.world, snap.world.parties[p_idx].x_km, snap.world.parties[p_idx].y_km)
+                        let dst = &snap.world.content.nodes[far]
+                        let _ = cnet::send_command(
+                            &mut client,
+                            cnet::CommandKind.MoveToPoint(
+                                x_km              = dst.x_km,
+                                y_km              = dst.y_km,
+                                allow_clandestine = false,
+                                want_ff           = want_ff,
+                            ),
+                            &mut s_alloc,
+                        )
+                        set move_cooldown = 15
+                    }
+                }
+            }
+            mut scratch_arena.free_all()
+        }
+
+        let mut win_sum  = 0
+        let mut win_peak = 0
+        for idx in 0..total_frames {
+            set win_sum += wire_per_f[idx]
+            if idx >= 60 {
+                set win_sum -= wire_per_f[idx - 60]
+            }
+            if win_sum > win_peak {
+                set win_peak = win_sum
+            }
+        }
+        struct(
+            decode_arena_peak = decode_arena_peak,
+            snaps_received    = snaps_received,
+            snap_bytes_total  = snap_bytes_total,
+            snap_bytes_max    = snap_bytes_max,
+            total_wire_bytes  = total_wire_bytes,
+            win_peak_bytes    = win_peak,
+            moving_frames     = moving_frames,
+            frozen_frames     = frozen_frames,
+        )
+    }
+
+    let _host_p99 = report_metric("host_step_ms", &mut host_step_ms)
+    let _cli_p99  = report_metric("client_poll_decode_ms", &mut cli_decode_ms)
+
+    if stats.snaps_received == 0 {
+        if exceeds_wire_cap {
+            println("  snaps_received=0 (EXCEEDED MAX_SNAPSHOT_BYTES)")
+        } else {
+            println("  snaps_received=0")
+        }
+    } else {
+        let snap_mean      = f64(stats.snap_bytes_total) / f64(stats.snaps_received)
+        let wire_mean_kbps = (f64(stats.total_wire_bytes) * 8.0 / 1000.0) / f64(max(1, seconds))
+        let wire_peak_kbps = (f64(stats.win_peak_bytes) * 8.0) / 1000.0
+        println(
+            "  snapshots: snaps_received=",
+            stats.snaps_received,
+            " snap_bytes_mean=",
+            Fixed.from(snap_mean, 1),
+            " snap_bytes_max=",
+            stats.snap_bytes_max,
+            " wire_kbps_mean=",
+            Fixed.from(wire_mean_kbps, 2),
+            " wire_kbps_peak_1s=",
+            Fixed.from(wire_peak_kbps, 2),
+        )
+    }
+    println(
+        "  decode_arena_peak_bytes=",
+        stats.decode_arena_peak,
+        if stats.decode_arena_peak > (32 * mem::MB) then " (EXCEEDS 32 MiB CLIENT ARENA)" else " (within 32 MiB)",
+    )
+
+    if step_m_list.len() > 0 {
+        mut step_m_list.sort()
+        let p50_m  = percentile(step_m_list, 50.0)
+        let p99_m  = percentile(step_m_list, 99.0)
+        let max_m  = step_m_list[step_m_list.len() - 1]
+        let jitter = max_m / max(1.0e-6, p50_m)
+        println(
+            "  motion: moving_frames=",
+            stats.moving_frames,
+            " frozen_frames=",
+            stats.frozen_frames,
+            " step_p50_m=",
+            Fixed.from(p50_m, 3),
+            " step_p99_m=",
+            Fixed.from(p99_m, 3),
+            " step_max_m=",
+            Fixed.from(max_m, 3),
+            " jitter_ratio=",
+            Fixed.from(jitter, 3),
+        )
+    } else {
+        println("  motion: moving_frames=0 frozen_frames=0")
+    }
+
+    let mut clean_alloc = mut scratch_arena.allocator()
+    cnet::disconnect_client(&mut client, &mut clean_alloc)
+    cnet::close_client(own client)
+    cnet::close_server(own srv)
+}
+
+fn terrain_kind_json(t: cw::TerrainKind) -> Str {
+    return if t == {
+        cw::TerrainKind.Arable    => "arable"
+        cw::TerrainKind.Woodland  => "woodland"
+        cw::TerrainKind.Highland  => "highland"
+        cw::TerrainKind.Riverbank => "riverbank"
+        cw::TerrainKind.Outward   => "outward"
+    }
+}
+
+fn party_kind_json(k: cw::PartyKind) -> Str {
+    return if k == {
+        cw::PartyKind.PlayerCompany   => "player_company"
+        cw::PartyKind.Carter          => "carter"
+        cw::PartyKind.Merchant        => "merchant"
+        cw::PartyKind.Warden          => "warden"
+        cw::PartyKind.Raider          => "raider"
+        cw::PartyKind.ExternalCaravan => "external_caravan"
+    }
+}
+
+fn offer_kind_json(k: cw::OfferKind) -> Str {
+    return if k == {
+        cw::OfferKind.Haul              => "haul"
+        cw::OfferKind.Escort            => "escort"
+        cw::OfferKind.TradeBuy          => "trade_buy"
+        cw::OfferKind.TradeSell         => "trade_sell"
+        cw::OfferKind.PassagePass       => "passage_pass"
+        cw::OfferKind.ConcessionSupport => "concession_support"
+        cw::OfferKind.QuietPassage      => "quiet_passage"
+    }
+}
+
+fn copy_pack_file(src_dir: Str, dst_dir: Str, filename: Str, allocator: *mut mem::Allocator) {
+    let src_path = fmt(mut allocator, "${src_dir}/${filename}")
+    let dst_path = fmt(mut allocator, "${dst_dir}/${filename}")
+    let own file = os::File.open(src_path) orelse err {
+        eprintln("export-big-pack: failed to open ", src_path, ": ", err)
+        os::exit(1)
+        return
+    }
+    let data = os::read_all(&mut file, mut allocator) orelse err {
+        let _ = os::close(own file)
+        eprintln("export-big-pack: failed to read ", src_path, ": ", err)
+        os::exit(1)
+        return
+    }
+    let _ = os::close(own file)
+    write_file(mut allocator, dst_path, data) orelse err {
+        eprintln("export-big-pack: failed to write ", dst_path, ": ", err)
+        os::exit(1)
+    }
+}
+
+fn append_text(buf: *mut Array[u8], allocator: *mut mem::Allocator, text: Str) {
+    mut buf.extend(mut allocator, text.as_bytes())
+}
+
+#alloc fn run_export_big_pack(base_pack: Str, out_dir: Str, req_nodes: int, req_parties: int, allocator: *mut mem::Allocator) {
+    let nodes   = clamp(req_nodes, 2, 2000)
+    let parties = clamp(req_parties, 2, 2000)
+    if req_nodes != nodes or req_parties != parties {
+        println(
+            "export-big-pack: clamped nodes=",
+            req_nodes,
+            "->",
+            nodes,
+            " parties=",
+            req_parties,
+            "->",
+            parties,
+            " to satisfy loader record limits (<= 2000)",
+        )
+    }
+    let base = load_or_die(base_pack, mut allocator)
+    let spec = build_stress_big_content(base, nodes, parties, mut allocator)
+
+    os::make_dir_all(out_dir) orelse err {
+        eprintln("export-big-pack: failed to create ", out_dir, ": ", err)
+        os::exit(1)
+    }
+    copy_pack_file(base_pack, out_dir, "vocab.json",      mut allocator)
+    copy_pack_file(base_pack, out_dir, "encounters.json", mut allocator)
+    copy_pack_file(base_pack, out_dir, "help.json",       mut allocator)
+
+    let mut fmt_arena = #alloc mem::Arena.create(8 * mem::MB, name = "export-fmt")
+
+    // Serialize map.json
+    let map_bytes = {
+        let mut buf = Array[u8].with_cap(mut allocator, 4 * mem::MB)
+        {
+            let mut fmt_alloc = mut fmt_arena.allocator()
+            append_text(&mut buf, mut allocator, "{\n")
+            append_text(&mut buf, mut allocator, fmt(&mut fmt_alloc, "  \"width_km\": ${Fixed.from(spec.width_km, 3)},\n"))
+            append_text(&mut buf, mut allocator, fmt(&mut fmt_alloc, "  \"height_km\": ${Fixed.from(spec.height_km, 3)},\n"))
+            append_text(&mut buf, mut allocator, fmt(&mut fmt_alloc, "  \"nav_cell_km\": ${Fixed.from(spec.nav_cell_km, 3)},\n"))
+            append_text(&mut buf, mut allocator, fmt(&mut fmt_alloc, "  \"min_cost_per_km\": ${Fixed.from(spec.min_cost_per_km, 3)},\n"))
+            append_text(&mut buf, mut allocator, "  \"terrain_features\": [\n")
+            mut fmt_arena.free_all()
+        }
+        for f_i, feat in &spec.terrain_features {
+            let mut fmt_alloc = mut fmt_arena.allocator()
+            append_text(
+                &mut buf,
+                mut allocator,
+                fmt(
+                    &mut fmt_alloc,
+                    "    {\"id\": \"${feat.id}\", \"kind\": \"${feat.kind}\", \"label\": \"${feat.label}\", \"radius_km\": ${Fixed.from(feat.radius_km, 3)}, \"points\": [",
+                ),
+            )
+            for p_i, point in &feat.points {
+                if p_i > 0 {
+                    append_text(&mut buf, mut allocator, ", ")
+                }
+                append_text(&mut buf, mut allocator, fmt(&mut fmt_alloc, "{\"x_km\": ${Fixed.from(point.x_km, 3)}, \"y_km\": ${Fixed.from(point.y_km, 3)}}"))
+            }
+            let suffix = if f_i + 1 < spec.terrain_features.len() then "]},\n" else "]}\n"
+            append_text(&mut buf, mut allocator, suffix)
+            mut fmt_arena.free_all()
+        }
+        append_text(&mut buf, mut allocator, "  ],\n  \"nodes\": [\n")
+        for n_i, node in &spec.nodes {
+            let mut fmt_alloc = mut fmt_arena.allocator()
+            let ext_flag = if node.is_external then "true" else "false"
+            append_text(
+                &mut buf,
+                mut allocator,
+                fmt(
+                    &mut fmt_alloc,
+                    "    {\"id\": \"${node.id}\", \"name\": \"${node.name}\", \"x_km\": ${Fixed.from(node.x_km, 3)}, \"y_km\": ${Fixed.from(node.y_km, 3)}, \"elevation_m\": ${Fixed.from(node.elevation_m, 2)}, \"tier\": ${node.tier}, \"terrain\": \"${terrain_kind_json(node.terrain)}\", \"is_external\": ${ext_flag}, \"population\": ${node.population}, \"workers\": ${node.workers}, \"target_days\": ${Fixed.from(node.target_days, 2)}, \"initial_silver\": ${node.initial_silver}, \"heraldry_rgb\": [${Fixed.from(node.heraldry_r, 3)}, ${Fixed.from(node.heraldry_g, 3)}, ${Fixed.from(node.heraldry_b, 3)}], \"resource_yields\": {",
+                ),
+            )
+            for g_i, good in &spec.goods {
+                if g_i > 0 {
+                    append_text(&mut buf, mut allocator, ", ")
+                }
+                append_text(&mut buf, mut allocator, fmt(&mut fmt_alloc, "\"${good.id}\": ${Fixed.from(node.resource_yields[g_i], 2)}"))
+            }
+            append_text(&mut buf, mut allocator, "}, \"initial_stocks\": {")
+            for g_i, good in &spec.goods {
+                if g_i > 0 {
+                    append_text(&mut buf, mut allocator, ", ")
+                }
+                append_text(&mut buf, mut allocator, fmt(&mut fmt_alloc, "\"${good.id}\": ${node.initial_stocks[g_i]}"))
+            }
+            append_text(&mut buf, mut allocator, "}, \"recruit_pools\": [")
+            for r_i, pool in &node.recruit_pools {
+                if r_i > 0 {
+                    append_text(&mut buf, mut allocator, ", ")
+                }
+                let troop_name = spec.troops[pool.troop_id].id
+                append_text(
+                    &mut buf,
+                    mut allocator,
+                    fmt(
+                        &mut fmt_alloc,
+                        "{\"troop_id\": \"${troop_name}\", \"initial\": ${pool.initial}, \"max_pool\": ${pool.max_pool}, \"refill_per_day\": ${pool.refill_per_day}}",
+                    ),
+                )
+            }
+            let suffix = if n_i + 1 < spec.nodes.len() then "]},\n" else "]}\n"
+            append_text(&mut buf, mut allocator, suffix)
+            mut fmt_arena.free_all()
+        }
+        append_text(&mut buf, mut allocator, "  ],\n  \"edges\": [\n")
+        for e_i, edge in &spec.edges {
+            let mut fmt_alloc = mut fmt_arena.allocator()
+            let from_id     = spec.nodes[edge.from_node].id
+            let to_id       = spec.nodes[edge.to_node].id
+            let surf_id     = spec.surfaces[edge.surface].id
+            let cross_id    = spec.crossing_kinds[edge.crossing_kind].id
+            let clan_flag   = if edge.clandestine    then "true" else "false"
+            let closed_flag = if edge.initial_closed then "true" else "false"
+            append_text(
+                &mut buf,
+                mut allocator,
+                fmt(
+                    &mut fmt_alloc,
+                    "    {\"id\": \"${edge.id}\", \"name\": \"${edge.name}\", \"from\": \"${from_id}\", \"to\": \"${to_id}\", \"length_km\": ${Fixed.from(edge.length_km, 3)}, \"surface\": \"${surf_id}\", \"crossing_kind\": \"${cross_id}\", \"max_cart_load_kg\": ${Fixed.from(edge.max_cart_load_kg, 1)}, \"toll_silver\": ${edge.toll_silver}, \"clandestine\": ${clan_flag}, \"initial_closed\": ${closed_flag}, \"waypoints\": [",
+                ),
+            )
+            for w_i, waypt in &edge.waypoints {
+                if w_i > 0 {
+                    append_text(&mut buf, mut allocator, ", ")
+                }
+                append_text(&mut buf, mut allocator, fmt(&mut fmt_alloc, "{\"x_km\": ${Fixed.from(waypt.x_km, 3)}, \"y_km\": ${Fixed.from(waypt.y_km, 3)}}"))
+            }
+            append_text(&mut buf, mut allocator, "], \"crossing_portals\": [")
+            for c_i, portal in &edge.crossing_portals {
+                if c_i > 0 {
+                    append_text(&mut buf, mut allocator, ", ")
+                }
+                append_text(
+                    &mut buf,
+                    mut allocator,
+                    fmt(&mut fmt_alloc, "{\"x_km\": ${Fixed.from(portal.x_km, 3)}, \"y_km\": ${Fixed.from(portal.y_km, 3)}, \"radius_km\": ${Fixed.from(portal.radius_km, 3)}}"),
+                )
+            }
+            let suffix = if e_i + 1 < spec.edges.len() then "]},\n" else "]}\n"
+            append_text(&mut buf, mut allocator, suffix)
+            mut fmt_arena.free_all()
+        }
+        append_text(&mut buf, mut allocator, "  ]\n}\n")
+        buf
+    }
+    let map_path = fmt(mut allocator, "${out_dir}/map.json")
+    write_file(mut allocator, map_path, map_bytes.slice(0, map_bytes.len())) orelse err {
+        eprintln("export-big-pack: failed to write ", map_path, ": ", err)
+        os::exit(1)
+    }
+
+    // Serialize society.json
+    let soc_bytes = {
+        let mut buf = Array[u8].with_cap(mut allocator, 4 * mem::MB)
+        append_text(&mut buf, mut allocator, "{\n  \"people\": [\n")
+        for p_i, person in &spec.people {
+            let mut fmt_alloc = mut fmt_arena.allocator()
+            let home_id     = spec.nodes[person.home_node].id
+            let player_flag = if person.is_player then "true" else "false"
+            append_text(
+                &mut buf,
+                mut allocator,
+                fmt(
+                    &mut fmt_alloc,
+                    "    {\"id\": \"${person.id}\", \"name\": \"${person.name}\", \"appearance_seed\": ${person.appearance_seed}, \"home_node\": \"${home_id}\", \"broad_skills\": {",
+                ),
+            )
+            for s_i, skill in &spec.skills {
+                if s_i > 0 {
+                    append_text(&mut buf, mut allocator, ", ")
+                }
+                append_text(&mut buf, mut allocator, fmt(&mut fmt_alloc, "\"${skill.id}\": ${Fixed.from(person.broad_skills[s_i], 2)}"))
+            }
+            append_text(&mut buf, mut allocator, "}, \"skill_factors\": {")
+            for s_i, skill in &spec.skills {
+                if s_i > 0 {
+                    append_text(&mut buf, mut allocator, ", ")
+                }
+                append_text(&mut buf, mut allocator, fmt(&mut fmt_alloc, "\"${skill.id}\": ${Fixed.from(person.skill_factors[s_i], 2)}"))
+            }
+            let suffix = if p_i + 1 < spec.people.len() then ",\n" else "\n"
+            append_text(
+                &mut buf,
+                mut allocator,
+                fmt(
+                    &mut fmt_alloc,
+                    "}, \"purse_silver\": ${person.purse_silver}, \"reliability\": ${Fixed.from(person.reliability, 2)}, \"caution\": ${Fixed.from(person.caution, 2)}, \"greed\": ${Fixed.from(person.greed, 2)}, \"is_player\": ${player_flag}, \"seat\": ${person.seat}, \"favours\": []}${suffix}",
+                ),
+            )
+            mut fmt_arena.free_all()
+        }
+        append_text(&mut buf, mut allocator, "  ],\n  \"households\": [],\n  \"offices\": [\n")
+        for o_i, off in &spec.offices {
+            let mut fmt_alloc = mut fmt_arena.allocator()
+            let off_node  = spec.nodes[off.node].id
+            let holder_id = spec.people[off.holder_person].id
+            append_text(
+                &mut buf,
+                mut allocator,
+                fmt(&mut fmt_alloc, "    {\"id\": \"${off.id}\", \"name\": \"${off.name}\", \"node\": \"${off_node}\", \"holder_person\": \"${holder_id}\", \"authorities\": ["),
+            )
+            for a_i, aid in off.authorities {
+                if a_i > 0 {
+                    append_text(&mut buf, mut allocator, ", ")
+                }
+                append_text(&mut buf, mut allocator, fmt(&mut fmt_alloc, "\"${spec.authorities[aid]}\""))
+            }
+            let ctrl_edge = if off.controlled_edge >= 0     then spec.edges[off.controlled_edge].id      else ""
+            let rival_id  = if off.contested_by_person >= 0 then spec.people[off.contested_by_person].id else ""
+            let suffix    = if o_i + 1 < spec.offices.len() then ",\n"                                   else "\n"
+            append_text(
+                &mut buf,
+                mut allocator,
+                fmt(&mut fmt_alloc, "], \"controlled_edge\": \"${ctrl_edge}\", \"contested_by\": \"${rival_id}\", \"concession_fee\": ${off.concession_fee}}${suffix}"),
+            )
+            mut fmt_arena.free_all()
+        }
+        append_text(&mut buf, mut allocator, "  ],\n  \"parties\": [\n")
+        for pt_i, party_spec in &spec.parties {
+            let mut fmt_alloc = mut fmt_arena.allocator()
+            let leader_id  = spec.people[party_spec.leader_person].id
+            let home_id    = spec.nodes[party_spec.home_node].id
+            let start_id   = spec.nodes[party_spec.start_node].id
+            let posture_id = spec.postures[party_spec.posture].id
+            append_text(
+                &mut buf,
+                mut allocator,
+                fmt(
+                    &mut fmt_alloc,
+                    "    {\"id\": \"${party_spec.id}\", \"name\": \"${party_spec.name}\", \"leader_person\": \"${leader_id}\", \"home_node\": \"${home_id}\", \"start_node\": \"${start_id}\", \"kind\": \"${party_kind_json(party_spec.kind)}\", \"men\": ${party_spec.men}, \"speed_km_per_day\": ${Fixed.from(party_spec.speed_km_per_day, 2)}, \"load_capacity_kg\": ${Fixed.from(party_spec.load_capacity_kg, 2)}, \"cart_class_kg\": ${Fixed.from(party_spec.cart_class_kg, 2)}, \"posture\": \"${posture_id}\", \"initial_cargo\": {",
+                ),
+            )
+            for g_i, good in &spec.goods {
+                if g_i > 0 {
+                    append_text(&mut buf, mut allocator, ", ")
+                }
+                append_text(&mut buf, mut allocator, fmt(&mut fmt_alloc, "\"${good.id}\": ${party_spec.initial_cargo[g_i]}"))
+            }
+            append_text(&mut buf, mut allocator, "}, \"initial_troops\": [")
+            for t_i, troop_item in &party_spec.initial_troops {
+                if t_i > 0 {
+                    append_text(&mut buf, mut allocator, ", ")
+                }
+                let troop_id = spec.troops[troop_item.troop_id].id
+                append_text(&mut buf, mut allocator, fmt(&mut fmt_alloc, "{\"troop_id\": \"${troop_id}\", \"qty\": ${troop_item.qty}}"))
+            }
+            append_text(&mut buf, mut allocator, fmt(&mut fmt_alloc, "], \"respawn_days\": ${party_spec.respawn_days}, \"schedule\": ["))
+            for s_i, stop in &party_spec.schedule {
+                if s_i > 0 {
+                    append_text(&mut buf, mut allocator, ", ")
+                }
+                let cargo_id = if stop.cargo_good >= 0 then spec.goods[stop.cargo_good].id else ""
+                let tgt_id   = spec.nodes[stop.target_node].id
+                append_text(
+                    &mut buf,
+                    mut allocator,
+                    fmt(
+                        &mut fmt_alloc,
+                        "{\"depart_minute\": ${stop.depart_minute}, \"target_node\": \"${tgt_id}\", \"cargo_good\": \"${cargo_id}\", \"cargo_qty\": ${stop.cargo_qty}, \"wait_minutes\": ${stop.wait_minutes}, \"repeat_days\": ${stop.repeat_days}}",
+                    ),
+                )
+            }
+            let suffix = if pt_i + 1 < spec.parties.len() then "]},\n" else "]}\n"
+            append_text(&mut buf, mut allocator, suffix)
+            mut fmt_arena.free_all()
+        }
+        append_text(&mut buf, mut allocator, "  ],\n  \"offers\": [\n")
+        for f_i, ofr in &spec.offers {
+            let mut fmt_alloc = mut fmt_arena.allocator()
+            let issuer_id   = spec.people[ofr.issuer_person].id
+            let office_id   = if ofr.issuer_office >= 0 then spec.offices[ofr.issuer_office].id else ""
+            let node_id     = spec.nodes[ofr.node].id
+            let good_id     = if ofr.good_id >= 0            then spec.goods[ofr.good_id].id               else ""
+            let tgt_node    = if ofr.target_node >= 0        then spec.nodes[ofr.target_node].id           else ""
+            let tgt_edge    = if ofr.target_edge >= 0        then spec.edges[ofr.target_edge].id           else ""
+            let req_auth    = if ofr.required_authority >= 0 then spec.authorities[ofr.required_authority] else ""
+            let fallback_id = if ofr.fallback_person >= 0    then spec.people[ofr.fallback_person].id      else ""
+            let suffix      = if f_i + 1 < spec.offers.len() then ",\n"                                    else "\n"
+            append_text(
+                &mut buf,
+                mut allocator,
+                fmt(
+                    &mut fmt_alloc,
+                    "    {\"id\": \"${ofr.id}\", \"label\": \"${ofr.label}\", \"issuer_person\": \"${issuer_id}\", \"issuer_office\": \"${office_id}\", \"node\": \"${node_id}\", \"kind\": \"${offer_kind_json(ofr.kind)}\", \"good\": \"${good_id}\", \"qty\": ${ofr.qty}, \"silver_amount\": ${ofr.silver_amount}",
+                ),
+            )
+            append_text(
+                &mut buf,
+                mut allocator,
+                fmt(
+                    &mut fmt_alloc,
+                    ", \"target_node\": \"${tgt_node}\", \"target_edge\": \"${tgt_edge}\", \"deadline_minute\": ${ofr.deadline_minute}, \"required_authority\": \"${req_auth}\", \"fallback_person\": \"${fallback_id}\", \"fallback_cost\": ${ofr.fallback_cost}, \"requires_known_fact\": \"${ofr.requires_known_fact}\", \"public_act_tag\": \"${ofr.public_act_tag}\", \"private_terms_tag\": \"${ofr.private_terms_tag}\", \"grants_right_hours\": ${ofr.grants_right_hours}}${suffix}",
+                ),
+            )
+            mut fmt_arena.free_all()
+        }
+        append_text(&mut buf, mut allocator, "  ],\n  \"initial_facts\": [],\n  \"purpose_presets\": [\n")
+        for pr_i, preset in &spec.purpose_presets {
+            let mut fmt_alloc = mut fmt_arena.allocator()
+            let pin_good = if preset.pin_good >= 0 then spec.goods[preset.pin_good].id else ""
+            let pin_node = spec.nodes[preset.pin_target_node].id
+            let suffix   = if pr_i + 1 < spec.purpose_presets.len() then ",\n" else "\n"
+            append_text(
+                &mut buf,
+                mut allocator,
+                fmt(
+                    &mut fmt_alloc,
+                    "    {\"id\": \"${preset.id}\", \"title\": \"${preset.title}\", \"summary\": \"${preset.summary}\", \"start_silver\": ${preset.start_silver}, \"pin_label\": \"${preset.pin_label}\", \"pin_target_node\": \"${pin_node}\", \"pin_silver\": ${preset.pin_silver}, \"pin_good\": \"${pin_good}\", \"pin_qty\": ${preset.pin_qty}}${suffix}",
+                ),
+            )
+            mut fmt_arena.free_all()
+        }
+        append_text(&mut buf, mut allocator, "  ]\n}\n")
+        buf
+    }
+    let soc_path = fmt(mut allocator, "${out_dir}/society.json")
+    write_file(mut allocator, soc_path, soc_bytes.slice(0, soc_bytes.len())) orelse err {
+        eprintln("export-big-pack: failed to write ", soc_path, ": ", err)
+        os::exit(1)
+    }
+
+    // Validate exported pack through the real loader + NavGrid connectivity checker.
+    let mut check_arena = #alloc mem::Arena.create(256 * mem::MB, name = "export-verify")
+    let mut check_alloc = mut check_arena.allocator()
+    let verified     = load_or_die(out_dir, &mut check_alloc)
+    let verify_world = cw::World.create(verified, &mut check_alloc)
+    let mut fmt_alloc = mut fmt_arena.allocator()
+    let nav_err = cw::validate_nav_grid_connectivity(&verify_world.content, &verify_world.nav, &mut fmt_alloc)
+    if nav_err != "" {
+        eprintln("export-big-pack: nav_grid_connectivity failed: ", nav_err)
+        os::exit(1)
+    }
+    println(
+        "export-big-pack: OK out=",
+        out_dir,
+        " nodes=",
+        verify_world.content.nodes.len(),
+        " edges=",
+        verify_world.content.edges.len(),
+        " parties=",
+        verify_world.content.parties.len(),
+        " nav_cell_km=",
+        Fixed.from(verify_world.content.nav_cell_km, 2),
+        " digest=",
+        verify_world.content.digest,
+    )
+}
+
 #alloc fn main() {
     let args = os::args()
     if args.len() < 2 {
@@ -2174,18 +4172,43 @@ fn run_stress(vale_dir: Str, node_count: int, party_count: int, days: int, alloc
     let mut arena     = #alloc mem::Arena.create(512 * mem::MB, name = "bench-campaign-world")
     let mut allocator = mut arena.allocator()
     let mode = args[0]
-    if mode == "gate-a" {
-        if args.len() < 3 {
+    if mode == {
+        "gate-a" => {
+            if args.len() < 3 {
+                usage()
+            }
+            let fixture_out = if args.len() >= 4 then args[3] else ""
+            run_gate_a(args[1], args[2], fixture_out, &mut allocator)
+        }
+        "stress" => {
+            let nodes   = if args.len() >= 3 then parse_pos_int(args[2], 1000) else 1000
+            let parties = if args.len() >= 4 then parse_pos_int(args[3], 500)  else 500
+            let days    = if args.len() >= 5 then parse_pos_int(args[4], 30)   else 30
+            run_stress(args[1], nodes, parties, days, &mut allocator)
+        }
+        "stress-big" => {
+            let nodes   = if args.len() >= 3 then parse_pos_int(args[2], 1000) else 1000
+            let parties = if args.len() >= 4 then parse_pos_int(args[3], 5000) else 5000
+            let days    = if args.len() >= 5 then parse_pos_int(args[4], 5)    else 5
+            #alloc run_stress_big(args[1], nodes, parties, days, &mut allocator)
+        }
+        "bench-net" => {
+            let nodes   = if args.len() >= 3 then parse_nonneg_int(args[2], 0) else 0
+            let parties = if args.len() >= 4 then parse_nonneg_int(args[3], 0) else 0
+            let speed   = if args.len() >= 5 then parse_pos_int(args[4], 1)    else 1
+            let seconds = if args.len() >= 6 then parse_pos_int(args[5], 5)    else 5
+            #alloc run_bench_net(args[1], nodes, parties, speed, seconds, &mut allocator)
+        }
+        "export-big-pack" => {
+            if args.len() < 3 {
+                usage()
+            }
+            let nodes   = if args.len() >= 4 then parse_pos_int(args[3], 1000) else 1000
+            let parties = if args.len() >= 5 then parse_pos_int(args[4], 1500) else 1500
+            #alloc run_export_big_pack(args[1], args[2], nodes, parties, &mut allocator)
+        }
+        else => {
             usage()
         }
-        let fixture_out = if args.len() >= 4 then args[3] else ""
-        run_gate_a(args[1], args[2], fixture_out, &mut allocator)
-    } else if mode == "stress" {
-        let nodes   = if args.len() >= 3 then parse_pos_int(args[2], 1000) else 1000
-        let parties = if args.len() >= 4 then parse_pos_int(args[3], 500)  else 500
-        let days    = if args.len() >= 5 then parse_pos_int(args[4], 30)   else 30
-        run_stress(args[1], nodes, parties, days, &mut allocator)
-    } else {
-        usage()
     }
 }

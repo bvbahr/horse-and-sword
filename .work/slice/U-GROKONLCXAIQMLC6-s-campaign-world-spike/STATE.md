@@ -9,8 +9,6 @@ success_criteria:
   - 'Gate A: authored 20x20 km Vale + typed world-agnostic campaign mechanisms pass 0-merchant sanity, 3-condition counterfactual (open/flooded/widened path + unseen vs witnessed covert + bidirectional knowledge gating), vale_alt mod swap with zero code edits, and vale_stress_1k <= 50 ms/day p99 & <= 2 ms/frame on deb15.lan'
   - 'Gate B: isolated co-op campaign host (shared party token, live 1x clock + unanimous-consent fast-forward) and checked binary campaign save pass the 4 silent-break invariants (no double-spend/vanish, idempotent deadline/breach across reconnect, step-size invariant arrival/deadline ties, uninterrupted == saved/resumed digest)'
   - 'Gate C: playable 2D cartographic Vale map on client/ui/ (Facts & Pins Journal, grounded Bargain/Enquiry with unbacked third-party promises, encounter situation derivation + Standoff/Yield/Retreat/resolve + exported battle JSON fixture) passes mise run check, xvfb smoke capture, and is ready for blind first-morning playtest via dert'
-awaiting: owner
-awaiting_since: 2026-12-29
 ---
 
 # slice/s-campaign-world-spike
@@ -41,11 +39,6 @@ Out:
 - Owner Gate C v2 answers recorded on `gpc21:/opt/coding/share/horse-and-sword/campaign-spike/gate-c-v2-playtest.ask.json` (applied): `approve-living-map`, `approve-hud-help` (with feedback to restore story-related resident interest & make `Help`/favor payoff legible in a follow-up pass), `iterate-on-feedback` ("this spike is not merge ready for a _long_ while"). Owner directed Stage 5 next: fully revise campaign map graphics into a 3D miniature reproduction/synopsis of the battle map (`gritty_lowfi`).
 - Performance measurements run on `ssh deb15.lan` under `flock /run/lock`; builds stay under `$HAS_BUILD`; REUSE (`EUPL-1.2` code, `CC-BY-SA-4.0` content).
 - Note on Vale society scope: `content/campaign/vale/society.json` models the 248 valley inhabitants via aggregate settlement `population` + 14 named `PersonSpec` actors across 5 households and 2 offices.
-
-## Next
-Hold: owner playtest & visual review of Stage 6 battle-integrated loop
-
-Owner playtest & visual review of Stage 6 battle-integrated loop (`gpc21:/opt/coding/share/horse-and-sword/campaign-spike/stage6-battle-loop.ask.json`).
 
 ## Evidence
 - **Stage 6C — Campaign Loop UI Polish, 3D Troop Vignettes, 5-Battle Multi-Resize Stress & 7 Visual Captures (`astra` R1–R3 `APPROVE`)**:
