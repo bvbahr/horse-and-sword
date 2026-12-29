@@ -41,6 +41,9 @@ _TERM_GRACE_S = 2.0
 _SERVER_TERM_GRACE_S = 5.0
 _KILL_GRACE_S = 2.0
 _DIAG_MAX_BYTES = 65536
+_SERVER_LOG_CHUNK_BYTES = 8192
+_SERVER_LOG_MAX_LINE_BYTES = 65536
+_SERVER_LOG_CHUNKS_PER_POLL = 16
 _MAX_JOBS = 1024
 _TIMEOUT_EXIT_CODE = 124
 _DEAD_STATES = frozenset(("Z", "X", "x"))
@@ -202,6 +205,29 @@ def _write_stream(stream: TextIO, msg: str) -> None:
         stream.write(msg)
     except UnicodeEncodeError:
         stream.write(msg.encode("utf-8", errors="backslashreplace").decode("utf-8"))
+
+
+def _silence_broken_stream(stream: TextIO) -> None:
+    """Redirect a broken stream's fd to /dev/null so interpreter shutdown flushes cleanly."""
+    with suppress(OSError, ValueError, TypeError, AttributeError):
+        fd = stream.fileno()
+        if isinstance(fd, int) and fd >= 0:
+            devnull = os.open(os.devnull, os.O_WRONLY | os.O_CLOEXEC)
+            try:
+                os.dup2(devnull, fd)
+            finally:
+                os.close(devnull)
+            with suppress(OSError):
+                stream.flush()
+
+
+def _flush_stream_ignore_pipe(stream: TextIO) -> bool:
+    try:
+        stream.flush()
+        return True
+    except BrokenPipeError:
+        _silence_broken_stream(stream)
+        return False
 
 
 def _write_err(msg: str) -> None:
@@ -383,8 +409,11 @@ def _run_managed(fn: Callable[[_CancelState], int]) -> int:
             cancel.close()
         if survivors:
             pids = ", ".join(str(p) for p in survivors if p > 0) or "unknown"
-            sys.stderr.write(f"smoke_run: incomplete descendant cleanup; surviving child PIDs: {pids}\n")
-            sys.stderr.flush()
+            try:
+                sys.stderr.write(f"smoke_run: incomplete descendant cleanup; surviving child PIDs: {pids}\n")
+                sys.stderr.flush()
+            except BrokenPipeError:
+                _silence_broken_stream(sys.stderr)
     if cancel.signal_num is not None:
         return 128 + cancel.signal_num
     return (rc if rc != 0 else 1) if survivors else rc
@@ -696,11 +725,16 @@ def _wait_server_port(
 ) -> tuple[int | None, str]:
     offset, pending = 0, bytearray()
     while True:
+        if cancel.cancelled:
+            return None, "cancelled"
+        if time.monotonic() >= deadline:
+            return None, "server readiness timed out"
         fd = -1
         try:
             fd = os.open(server_log_path, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK | os.O_CLOEXEC)
         except OSError:
             fd = -1
+        more_data = False
         if fd >= 0:
             try:
                 st = os.fstat(fd)
@@ -710,17 +744,38 @@ def _wait_server_port(
                 with os.fdopen(fd, "rb") as f:
                     fd = -1
                     f.seek(offset)
-                    if chunk := f.read():
+                    for _ in range(_SERVER_LOG_CHUNKS_PER_POLL):
+                        if cancel.cancelled:
+                            return None, "cancelled"
+                        if time.monotonic() >= deadline:
+                            return None, "server readiness timed out"
+                        chunk = f.read(_SERVER_LOG_CHUNK_BYTES)
+                        if not chunk:
+                            break
                         offset += len(chunk)
                         pending.extend(chunk)
                         while (nl := pending.find(b"\n")) >= 0:
+                            if cancel.cancelled:
+                                return None, "cancelled"
+                            if time.monotonic() >= deadline:
+                                return None, "server readiness timed out"
                             line = bytes(pending[:nl]).decode("utf-8", "replace")
                             del pending[: nl + 1]
                             m = _SERVER_UP_RE.search(line)
                             if m is not None and len(m.group(1)) <= 5 and 1 <= (port := int(m.group(1))) <= 65535:
+                                if cancel.cancelled:
+                                    return None, "cancelled"
+                                if time.monotonic() >= deadline:
+                                    return None, "server readiness timed out"
                                 if _leader_exited(server_proc.pid):
                                     return None, "server exited right after reporting readiness"
                                 return port, ""
+                        if len(pending) > _SERVER_LOG_MAX_LINE_BYTES:
+                            del pending[:-4096]
+                        if len(chunk) < _SERVER_LOG_CHUNK_BYTES:
+                            break
+                    else:
+                        more_data = True
             except OSError:
                 pass
             finally:
@@ -732,8 +787,9 @@ def _wait_server_port(
             return None, "server exited before reporting readiness"
         if (rem := deadline - time.monotonic()) <= 0:
             return None, "server readiness timed out"
-        with suppress(InterruptedError):
-            select.select([cancel.wake_r], [], [], min(0.02, rem))
+        if not more_data:
+            with suppress(InterruptedError):
+                select.select([cancel.wake_r], [], [], min(0.02, rem))
 
 
 def _execute_part(part: _Part, *, canonical_run_dir: str, lp_threads: int, cancel: _CancelState) -> _PartResult:
@@ -889,6 +945,16 @@ def _req_str(val: object, label: str, *, allow_empty: bool = False) -> str:
     return val
 
 
+def _req_manifest_str(val: object, label: str, *, allow_empty: bool = False) -> str:
+    s = _req_str(val, label, allow_empty=allow_empty)
+    try:
+        s.encode("utf-8")
+        os.fsencode(s)
+    except UnicodeEncodeError as exc:
+        raise _CliError(f"{label} contains unencodable characters: {exc}") from exc
+    return s
+
+
 def _validate_screen(raw: object, label: str = "--screen") -> str:
     s = _req_str(raw, label)
     m = _SCREEN_RE.fullmatch(s)
@@ -975,7 +1041,12 @@ def _load_manifest(manifest_arg: str) -> list[_Part]:
     _req_str(manifest_arg, "--manifest")
     try:
         if manifest_arg == "-":
-            raw_text = sys.stdin.read()
+            stdin_buf = getattr(sys.stdin, "buffer", None)
+            if stdin_buf is not None:
+                raw_text = stdin_buf.read().decode("utf-8")
+            else:
+                raw_text = sys.stdin.read()
+                raw_text.encode("utf-8")
         else:
             with open(manifest_arg, encoding="utf-8") as f:
                 raw_text = f.read()
@@ -984,7 +1055,7 @@ def _load_manifest(manifest_arg: str) -> list[_Part]:
             object_pairs_hook=_no_dup_object_pairs,
             parse_constant=_reject_json_constant,
         )
-    except (OSError, UnicodeDecodeError, ValueError, OverflowError, RecursionError, MemoryError) as exc:
+    except (OSError, UnicodeError, ValueError, OverflowError, RecursionError, MemoryError) as exc:
         raise _CliError(f"cannot load manifest {manifest_arg!r}: {exc}") from exc
     if not isinstance(data, list) or not data:
         raise _CliError("manifest must be a non-empty JSON array of part objects")
@@ -992,13 +1063,13 @@ def _load_manifest(manifest_arg: str) -> list[_Part]:
     def _cmd_list(raw: object, label: str) -> tuple[str, ...]:
         if not isinstance(raw, list) or not raw:
             raise _CliError(f"{label} must be a non-empty list of strings")
-        return tuple(_req_str(x, f"{label}[{i}]", allow_empty=(i > 0)) for i, x in enumerate(raw))
+        return tuple(_req_manifest_str(x, f"{label}[{i}]", allow_empty=(i > 0)) for i, x in enumerate(raw))
 
     def _opt_re(item: dict[str, object], key: str, pfx: str) -> re.Pattern[str] | None:
         if (pat := item.get(key)) is None:
             return None
         try:
-            return re.compile(_req_str(pat, f"{pfx}.{key}", allow_empty=True), re.MULTILINE)
+            return re.compile(_req_manifest_str(pat, f"{pfx}.{key}", allow_empty=True), re.MULTILINE)
         except (re.error, OverflowError, MemoryError, ValueError, RecursionError) as exc:
             raise _CliError(f"{pfx}.{key} invalid regex: {exc}") from exc
 
@@ -1011,7 +1082,7 @@ def _load_manifest(manifest_arg: str) -> list[_Part]:
             raise _CliError(f"{pfx} must be an object")
         if unknown := sorted(set(item) - _PART_KEYS):
             raise _CliError(f"{pfx} has unknown keys: {', '.join(unknown)}")
-        name = _req_str(item.get("name"), f"{pfx}.name")
+        name = _req_manifest_str(item.get("name"), f"{pfx}.name")
         if not _SLUG_RE.fullmatch(name) or name in seen:
             raise _CliError(f"{pfx}.name {name!r} invalid or duplicate slug")
         seen.add(name)
@@ -1032,13 +1103,13 @@ def _load_manifest(manifest_arg: str) -> list[_Part]:
             raise _CliError(f"{pfx}.env must be an object")
         env: dict[str, str] = {}
         for k, v in env_raw.items():
-            ks = _req_str(k, f"{pfx}.env key")
+            ks = _req_manifest_str(k, f"{pfx}.env key")
             if "=" in ks:
                 raise _CliError(f"{pfx}.env key {ks!r} must not contain '='")
-            env[ks] = _req_str(v, f"{pfx}.env[{ks!r}]", allow_empty=True)
+            env[ks] = _req_manifest_str(v, f"{pfx}.env[{ks!r}]", allow_empty=True)
         cwd: str | None = None
         if item.get("cwd") is not None:
-            cwd = _req_str(item["cwd"], f"{pfx}.cwd")
+            cwd = _req_manifest_str(item["cwd"], f"{pfx}.cwd")
             if not os.path.isdir(cwd):
                 raise _CliError(f"{pfx}.cwd {cwd!r} must be an existing directory")
         fc = item.get("fail_exit_code")
@@ -1052,7 +1123,9 @@ def _load_manifest(manifest_arg: str) -> list[_Part]:
                 server_cmd=_cmd_list(item["server_cmd"], f"{pfx}.server_cmd") if has_srv else None,
                 client_cmd=_cmd_list(item["client_cmd"], f"{pfx}.client_cmd") if has_cli else None,
                 xvfb=xvfb_raw,
-                screen=_validate_screen(item.get("screen", _DEFAULT_SCREEN), f"{pfx}.screen"),
+                screen=_validate_screen(
+                    _req_manifest_str(item.get("screen", _DEFAULT_SCREEN), f"{pfx}.screen"), f"{pfx}.screen"
+                ),
                 env=env,
                 cwd=cwd,
                 expect_regex=_opt_re(item, "expect_regex", pfx),
@@ -1143,14 +1216,19 @@ def _parse_run(args: list[str]) -> tuple[str, int, list[_Part]]:
     return canonical_run_dir, jobs, _load_manifest(_req_str(opts["--manifest"], "--manifest"))
 
 
-def _dump_section(stream: TextIO, header: str, path: str) -> None:
+def _dump_section(stream: TextIO, header: str, path: str) -> bool:
     text, truncated = _read_file_nofollow(path, _DIAG_MAX_BYTES)
     if not text:
-        return
-    _write_stream(stream, f"{header}\n")
-    if truncated:
-        _write_stream(stream, f"... (truncated to last {_DIAG_MAX_BYTES} bytes; full log: {path}) ...\n")
-    _write_stream(stream, text + ("" if text.endswith("\n") else "\n"))
+        return True
+    try:
+        _write_stream(stream, f"{header}\n")
+        if truncated:
+            _write_stream(stream, f"... (truncated to last {_DIAG_MAX_BYTES} bytes; full log: {path}) ...\n")
+        _write_stream(stream, text + ("" if text.endswith("\n") else "\n"))
+        return True
+    except BrokenPipeError:
+        _silence_broken_stream(stream)
+        return False
 
 
 def _cmd_xvfb(parent_dir: str | None, screen: str, timeout: float | None, cmd: list[str]) -> int:
@@ -1185,42 +1263,83 @@ def _cmd_run(canonical_run_dir: str, jobs: int, parts: list[_Part]) -> int:
     def _emit(res: _PartResult) -> None:
         stream = sys.stdout if res.status == "PASS" else sys.stderr
         suffix = f": {res.reason}" if res.status == "FAIL" else ""
-        _write_stream(stream, f"{res.status} {res.name} ({res.duration_s:.2f}s){suffix}\n")
-        stream.flush()
+        try:
+            _write_stream(stream, f"{res.status} {res.name} ({res.duration_s:.2f}s){suffix}\n")
+            stream.flush()
+        except BrokenPipeError:
+            _silence_broken_stream(stream)
+            raise
 
     def _body(cancel: _CancelState) -> int:
+        pool_err: BaseException | None = None
+        broken_pipe = False
         with ThreadPoolExecutor(max_workers=min(jobs, len(parts))) as pool:
-            futs: dict[Future[_PartResult], _Part] = {
-                pool.submit(
-                    _execute_part, p, canonical_run_dir=canonical_run_dir, lp_threads=lp_threads, cancel=cancel
-                ): p
-                for p in parts
-            }
-            pending: set[Future[_PartResult]] = set(futs)
-            while pending:
-                if cancel.cancelled:
-                    for fut in list(pending):
-                        if fut.cancel():
-                            pending.discard(fut)
-                            p = futs[fut]
-                            res = _PartResult(p.name, "CANCELLED", 0, "cancelled", 0.0, None, None, started=False)
-                            results[p.name] = res
-                            _emit(res)
-                if not pending:
-                    break
-                done, pending = wait(pending, timeout=0.05, return_when=FIRST_COMPLETED)
-                for fut in done:
-                    p = futs[fut]
-                    try:
-                        res = fut.result()
-                    except Exception as exc:
-                        eff = p.fail_exit_code if p.fail_exit_code is not None else 1
-                        cancel.fail(eff)
-                        res = _PartResult(p.name, "FAIL", eff, f"internal error: {exc}", 0.0, None, None)
-                    results[p.name] = res
-                    _emit(res)
+            futs: dict[Future[_PartResult], _Part] = {}
+            pending: set[Future[_PartResult]] = set()
+            try:
+                for p in parts:
+                    if cancel.cancelled:
+                        res = _PartResult(p.name, "CANCELLED", 0, "cancelled", 0.0, None, None, started=False)
+                        results[p.name] = res
+                        _emit(res)
+                        continue
+                    fut = pool.submit(
+                        _execute_part,
+                        p,
+                        canonical_run_dir=canonical_run_dir,
+                        lp_threads=lp_threads,
+                        cancel=cancel,
+                    )
+                    futs[fut] = p
+                    pending.add(fut)
+                while pending:
+                    if cancel.cancelled:
+                        for fut in list(pending):
+                            if fut.cancel():
+                                pending.discard(fut)
+                                p = futs[fut]
+                                res = _PartResult(
+                                    p.name, "CANCELLED", 0, "cancelled", 0.0, None, None, started=False
+                                )
+                                results[p.name] = res
+                                _emit(res)
+                    if not pending:
+                        break
+                    done, pending = wait(pending, timeout=0.05, return_when=FIRST_COMPLETED)
+                    for fut in done:
+                        p = futs[fut]
+                        try:
+                            res = fut.result()
+                        except Exception as exc:
+                            eff = p.fail_exit_code if p.fail_exit_code is not None else 1
+                            cancel.fail(eff)
+                            res = _PartResult(p.name, "FAIL", eff, f"internal error: {exc}", 0.0, None, None)
+                        results[p.name] = res
+                        _emit(res)
+            except BaseException as exc:
+                cancel.fail(1)
+                for fut in list(futs):
+                    fut.cancel()
+                pool.shutdown(wait=False, cancel_futures=True)
+                pool_err = exc
 
+        if pool_err is not None:
+            if isinstance(pool_err, BrokenPipeError):
+                broken_pipe = True
+            elif isinstance(pool_err, Exception):
+                try:
+                    _write_err(f"smoke_run run: {pool_err}\n")
+                    sys.stderr.flush()
+                except BrokenPipeError:
+                    _silence_broken_stream(sys.stderr)
+                    broken_pipe = True
+            else:
+                raise pool_err
+
+        stderr_broken = False
         for status, tag in (("FAIL", None), ("CANCELLED", "(nonempty log)")):
+            if stderr_broken:
+                break
             for p in parts:
                 res = results.get(p.name)
                 if res is None or res.status != status or (status == "CANCELLED" and not res.started):
@@ -1230,19 +1349,32 @@ def _cmd_run(canonical_run_dir: str, jobs: int, parts: list[_Part]) -> int:
                     if tag is None
                     else f"=== CANCELLED {res.name} {tag} ==="
                 )
-                if res.log_path is not None:
-                    _dump_section(sys.stderr, hdr, res.log_path)
-                if res.server_log_path is not None:
-                    _dump_section(sys.stderr, f"--- {status} {res.name} server log ---", res.server_log_path)
+                if res.log_path is not None and not _dump_section(sys.stderr, hdr, res.log_path):
+                    stderr_broken = broken_pipe = True
+                    break
+                if res.server_log_path is not None and not _dump_section(
+                    sys.stderr, f"--- {status} {res.name} server log ---", res.server_log_path
+                ):
+                    stderr_broken = broken_pipe = True
+                    break
 
-        sys.stdout.flush()
-        sys.stderr.flush()
+        if not _flush_stream_ignore_pipe(sys.stdout):
+            broken_pipe = True
+        if not _flush_stream_ignore_pipe(sys.stderr):
+            broken_pipe = True
+
         if cancel.signal_num is not None:
             return 128 + cancel.signal_num
         if cancel.trigger_exit_code is not None:
             return cancel.trigger_exit_code
+        if broken_pipe:
+            return 1
         if len(results) != len(parts) or any(r.status != "PASS" for r in results.values()):
-            sys.stderr.write("smoke_run run: incomplete part results\n")
+            try:
+                _write_err("smoke_run run: incomplete part results\n")
+                sys.stderr.flush()
+            except BrokenPipeError:
+                _silence_broken_stream(sys.stderr)
             return 1
         return 0
 

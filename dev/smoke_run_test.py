@@ -10,11 +10,14 @@ smoke-xvfb-* directories inside per-test TemporaryDirectory() roots.
 
 from __future__ import annotations
 
+from contextlib import ExitStack
 import importlib.util
+import io
 import json
 import os
 from pathlib import Path
 import signal
+import subprocess
 import sys
 import tempfile
 import textwrap
@@ -34,9 +37,13 @@ from dev.smoke_test_harness import (  # noqa: E402
     XLIB_OPEN_SNIPPET,
     assert_socket_gone_or_replaced,
     create_trap_ps_dir,
+    defer_termination,
     leaked_xvfb_dirs,
+    read_temp,
     run_cli,
     set_up_subreaper_module,
+    snapshot_and_drain_descendants,
+    stop_unreaped_proc,
     tear_down_subreaper_module,
 )
 
@@ -115,13 +122,17 @@ _TEST_CLIENT_CODE = XLIB_OPEN_SNIPPET + textwrap.dedent("""
     host, port_s = sys.argv[1].split(":")
     delay_s = float(sys.argv[2])
     exit_rc = int(sys.argv[3])
-    sock_out = sys.argv[4]
-    if os.environ.get("DISPLAY"):
+    expect_xvfb = sys.argv[4] == "1"
+    sock_out = sys.argv[5]
+    if expect_xvfb:
+        disp = os.environ.get("DISPLAY")
+        xauth = os.environ.get("XAUTHORITY")
+        if not disp or not xauth:
+            raise SystemExit(f"expected Xvfb DISPLAY and XAUTHORITY, got DISPLAY={disp!r} XAUTHORITY={xauth!r}")
         x11 = load_xlib()
         dpy = x11.XOpenDisplay(None)
         if not dpy:
             raise SystemExit("client failed to open Xvfb display")
-        disp = os.environ["DISPLAY"]
         sock_path = f"/tmp/.X11-unix/X{disp.lstrip(':')}"
         sst = os.lstat(sock_path)
         if sock_out:
@@ -170,6 +181,8 @@ class SmokeRunCliTests(unittest.TestCase):
         drop: tuple[str, ...] = (),
     ) -> dict[str, str]:
         env = dict(os.environ)
+        env.pop("DISPLAY", None)
+        env.pop("XAUTHORITY", None)
         for key in drop:
             env.pop(key, None)
         env["PATH"] = f"{self._trap_bin}:{env.get('PATH', '')}"
@@ -698,7 +711,7 @@ class SmokeRunCliTests(unittest.TestCase):
                     "xvfb": True,
                     "screen": "320x240x24",
                     "server_cmd": [sys.executable, "-B", "-c", _TEST_SERVER_CODE, "normal"],
-                    "client_cmd": [sys.executable, "-B", "-c", _TEST_CLIENT_CODE, "127.0.0.1:{port}", "0", "0", sock_json],
+                    "client_cmd": [sys.executable, "-B", "-c", _TEST_CLIENT_CODE, "127.0.0.1:{port}", "0", "0", "1", sock_json],
                     "expect_regex": r"^client: connected to [0-9]+ ok$",
                     "forbid_regex": r"ERROR",
                     "expect_server_regex": r"^server: clean shutdown$",
@@ -713,6 +726,32 @@ class SmokeRunCliTests(unittest.TestCase):
             sinfo = json.loads(Path(sock_json).read_text(encoding="utf-8"))
             assert_socket_gone_or_replaced(sinfo["sock_path"], sinfo["sock_dev"], sinfo["sock_ino"])
 
+            # Non-Xvfb server/client ignores bogus DISPLAY/XAUTHORITY in inherited environment.
+            with self.subTest(case="non_xvfb_ignores_bogus_display"):
+                m_nonx = self._write_manifest(
+                    td,
+                    "srv-nonx.json",
+                    [{
+                        "name": "srv_nonx",
+                        "server_cmd": [sys.executable, "-B", "-c", _TEST_SERVER_CODE, "normal"],
+                        "client_cmd": [sys.executable, "-B", "-c", _TEST_CLIENT_CODE, "127.0.0.1:{port}", "0", "0", "0", ""],
+                        "expect_regex": r"^client: connected to [0-9]+ ok$",
+                        "expect_server_regex": r"^server: clean shutdown$",
+                    }],
+                )
+                r_nonx = self._run_smoke(
+                    "run",
+                    "--run-dir",
+                    os.path.join(td, "r1-nonx"),
+                    "--jobs",
+                    "1",
+                    "--manifest",
+                    m_nonx,
+                    env=self._env({"DISPLAY": ":999", "XAUTHORITY": "/nonexistent"}),
+                )
+                self.assertEqual((r_nonx.returncode, r_nonx.timed_out, r_nonx.leaked_pids), (0, False, []), r_nonx)
+                self.assertIn("PASS srv_nonx", r_nonx.stdout)
+
             # Early server exit before readiness fails promptly with server exit code.
             t0 = time.monotonic()
             m_early = self._write_manifest(
@@ -722,7 +761,7 @@ class SmokeRunCliTests(unittest.TestCase):
                     "name": "srv_early",
                     "server_start_timeout": 15.0,
                     "server_cmd": [sys.executable, "-B", "-c", _TEST_SERVER_CODE, "early-die"],
-                    "client_cmd": [sys.executable, "-B", "-c", _TEST_CLIENT_CODE, "127.0.0.1:{port}", "0", "0", ""],
+                    "client_cmd": [sys.executable, "-B", "-c", _TEST_CLIENT_CODE, "127.0.0.1:{port}", "0", "0", "0", ""],
                 }],
             )
             r_early = self._run_smoke("run", "--run-dir", os.path.join(td, "r2"), "--jobs", "1", "--manifest", m_early)
@@ -737,7 +776,7 @@ class SmokeRunCliTests(unittest.TestCase):
                 [{
                     "name": "srv_dead",
                     "server_cmd": [sys.executable, "-B", "-c", _TEST_SERVER_CODE, "die-after-accept"],
-                    "client_cmd": [sys.executable, "-B", "-c", _TEST_CLIENT_CODE, "127.0.0.1:{port}", "0.25", "0", ""],
+                    "client_cmd": [sys.executable, "-B", "-c", _TEST_CLIENT_CODE, "127.0.0.1:{port}", "0.25", "0", "0", ""],
                 }],
             )
             r_dead = self._run_smoke("run", "--run-dir", os.path.join(td, "r3"), "--jobs", "1", "--manifest", m_dead)
@@ -753,7 +792,7 @@ class SmokeRunCliTests(unittest.TestCase):
                     "name": "srv_sto",
                     "server_start_timeout": 0.4,
                     "server_cmd": [sys.executable, "-B", "-c", _TEST_SERVER_CODE, "never-ready"],
-                    "client_cmd": [sys.executable, "-B", "-c", _TEST_CLIENT_CODE, "127.0.0.1:{port}", "0", "0", ""],
+                    "client_cmd": [sys.executable, "-B", "-c", _TEST_CLIENT_CODE, "127.0.0.1:{port}", "0", "0", "0", ""],
                 }],
             )
             r_sto = self._run_smoke("run", "--run-dir", os.path.join(td, "r4"), "--jobs", "1", "--manifest", m_sto)
@@ -772,7 +811,7 @@ class SmokeRunCliTests(unittest.TestCase):
                     "timeout": 0.4,
                     "server_start_timeout": 15.0,
                     "server_cmd": [sys.executable, "-B", "-c", _TEST_SERVER_CODE, "never-ready"],
-                    "client_cmd": [sys.executable, "-B", "-c", _TEST_CLIENT_CODE, "127.0.0.1:{port}", "0", "0", ""],
+                    "client_cmd": [sys.executable, "-B", "-c", _TEST_CLIENT_CODE, "127.0.0.1:{port}", "0", "0", "0", ""],
                 }],
             )
             r_pto = self._run_smoke("run", "--run-dir", os.path.join(td, "r5"), "--jobs", "1", "--manifest", m_pto)
@@ -785,7 +824,7 @@ class SmokeRunCliTests(unittest.TestCase):
                     part: dict[str, object] = {
                         "name": "cli_fail",
                         "server_cmd": [sys.executable, "-B", "-c", _TEST_SERVER_CODE, "normal"],
-                        "client_cmd": [sys.executable, "-B", "-c", _TEST_CLIENT_CODE, "127.0.0.1:{port}", "0", "23", ""],
+                        "client_cmd": [sys.executable, "-B", "-c", _TEST_CLIENT_CODE, "127.0.0.1:{port}", "0", "23", "0", ""],
                     }
                     if fc is not None:
                         part["fail_exit_code"] = fc
@@ -801,7 +840,7 @@ class SmokeRunCliTests(unittest.TestCase):
                 [{
                     "name": "srv_sre",
                     "server_cmd": [sys.executable, "-B", "-c", _TEST_SERVER_CODE, "silent-shutdown"],
-                    "client_cmd": [sys.executable, "-B", "-c", _TEST_CLIENT_CODE, "127.0.0.1:{port}", "0", "0", ""],
+                    "client_cmd": [sys.executable, "-B", "-c", _TEST_CLIENT_CODE, "127.0.0.1:{port}", "0", "0", "0", ""],
                     "expect_server_regex": r"^server: clean shutdown$",
                 }],
             )
@@ -1051,6 +1090,424 @@ class SmokeRunCliTests(unittest.TestCase):
             self.assertEqual((r_det.returncode, r_det.timed_out, r_det.leaked_pids), (0, False, []), r_det)
             self.assertEqual(r_det.stderr, "", r_det)
             self.assertTrue(os.path.isfile(ign_ready) and os.path.isfile(term_seen))
+
+    def test_manifest_surrogates_and_malformed_utf8_exit_2_no_writes(self) -> None:
+        with tempfile.TemporaryDirectory(prefix=TEMP_PREFIX) as td:
+            run_dir = os.path.join(td, "should-not-exist")
+            for tag, esc in (("ud800", r"\ud800"), ("udcff", r"\udcff")):
+                cases = (
+                    ("cmd", '[{"name":"s","cmd":["echo","' + esc + '"]}]'),
+                    ("server_cmd", '[{"name":"s","server_cmd":["echo","' + esc + '"],"client_cmd":["true"]}]'),
+                    ("client_cmd", '[{"name":"s","server_cmd":["true"],"client_cmd":["echo","' + esc + '"]}]'),
+                    ("env_key", '[{"name":"s","cmd":["true"],"env":{"K' + esc + '":"1"}}]'),
+                    ("env_val", '[{"name":"s","cmd":["true"],"env":{"K":"' + esc + '"}}]'),
+                    ("cwd", '[{"name":"s","cmd":["true"],"cwd":"/tmp/' + esc + '"}]'),
+                    ("expect_regex", '[{"name":"s","cmd":["true"],"expect_regex":"' + esc + '"}]'),
+                )
+                for field, raw_json in cases:
+                    mpath = os.path.join(td, f"surr-{tag}-{field}.json")
+                    Path(mpath).write_bytes(raw_json.encode("ascii"))
+                    for via in ("file", "stdin"):
+                        with self.subTest(surrogate=tag, field=field, via=via):
+                            res = (
+                                self._run_smoke("run", "--run-dir", run_dir, "--manifest", mpath, timeout_s=10.0)
+                                if via == "file"
+                                else self._run_smoke_stdin(
+                                    mpath, "run", "--run-dir", run_dir, "--manifest", "-", timeout_s=10.0
+                                )
+                            )
+                            self.assertEqual((res.returncode, res.timed_out, res.leaked_pids), (2, False, []), res)
+                            self.assertTrue(res.stderr.strip(), res)
+                            self.assertNotIn("Traceback", res.stderr)
+                            self.assertFalse(os.path.exists(run_dir))
+
+            raw_bad_path = os.path.join(td, "raw-bad-utf8.json")
+            Path(raw_bad_path).write_bytes(b'[{"name":"bad","cmd":["\xff"]}]')
+            for label, via, extra_env in (
+                ("file", "file", None),
+                ("stdin_default", "stdin", None),
+                ("stdin_surrogateescape", "stdin", {"PYTHONIOENCODING": "utf-8:surrogateescape"}),
+            ):
+                with self.subTest(raw_malformed_utf8=label):
+                    env = self._env(extra_env)
+                    res = (
+                        self._run_smoke("run", "--run-dir", run_dir, "--manifest", raw_bad_path, env=env, timeout_s=10.0)
+                        if via == "file"
+                        else self._run_smoke_stdin(
+                            raw_bad_path, "run", "--run-dir", run_dir, "--manifest", "-", env=env, timeout_s=10.0
+                        )
+                    )
+                    self.assertEqual((res.returncode, res.timed_out, res.leaked_pids), (2, False, []), res)
+                    self.assertTrue(res.stderr.strip(), res)
+                    self.assertNotIn("Traceback", res.stderr)
+                    self.assertFalse(os.path.exists(run_dir))
+
+    def test_pool_submit_error_and_broken_pipe_cancel_untimed_sibling(self) -> None:
+        with self.subTest(case="pool_submit_runtime_error"), tempfile.TemporaryDirectory(prefix=TEMP_PREFIX) as td:
+            mod = _load_smoke_run_module()
+            run_dir = os.path.join(td, "run")
+            ready_file = os.path.join(td, "part1-ready")
+            sleeper_code = textwrap.dedent("""
+                import os, sys, time
+                tmp = sys.argv[1] + ".tmp"
+                with open(tmp, "w", encoding="ascii") as rf:
+                    rf.write(str(os.getpid()))
+                os.replace(tmp, sys.argv[1])
+                time.sleep(60)
+            """)
+            mpath = self._write_manifest(
+                td,
+                "submit-err.json",
+                [
+                    {"name": "untimed_sleeper", "cmd": [sys.executable, "-B", "-c", sleeper_code, ready_file]},
+                    {"name": "second_part", "cmd": ["true"]},
+                ],
+            )
+            parts = mod._load_manifest(mpath)  # type: ignore[attr-defined]
+            real_executor = mod.ThreadPoolExecutor  # type: ignore[attr-defined]
+
+            class _FailingSubmitPool(real_executor):
+                def __init__(self, *args: object, **kwargs: object) -> None:
+                    super().__init__(*args, **kwargs)
+                    self._calls = 0
+
+                def submit(self, fn: object, /, *args: object, **kwargs: object) -> object:
+                    self._calls += 1
+                    if self._calls == 1:
+                        fut = super().submit(fn, *args, **kwargs)
+                        dl = time.monotonic() + 5.0
+                        while not os.path.isfile(ready_file) and time.monotonic() < dl:
+                            time.sleep(0.01)
+                        return fut
+                    raise RuntimeError("can't start new thread")
+
+            stdout_buf, stderr_buf = io.StringIO(), io.StringIO()
+            t0 = time.monotonic()
+            leaked: list[int] = []
+            try:
+                with (
+                    mock.patch.object(mod, "ThreadPoolExecutor", _FailingSubmitPool),
+                    mock.patch.object(mod.sys, "stdout", stdout_buf),  # type: ignore[attr-defined]
+                    mock.patch.object(mod.sys, "stderr", stderr_buf),  # type: ignore[attr-defined]
+                ):
+                    rc = mod._cmd_run(os.path.realpath(run_dir), 2, parts)  # type: ignore[attr-defined]
+            finally:
+                leaked = snapshot_and_drain_descendants()
+            elapsed = time.monotonic() - t0
+            self.assertTrue(os.path.isfile(ready_file))
+            self.assertLess(elapsed, 5.0)
+            self.assertNotEqual(rc, 0)
+            self.assertEqual(leaked, [])
+            self.assertEqual(leaked_xvfb_dirs(run_dir), [])
+            self.assertIn("can't start new thread", stderr_buf.getvalue())
+            self.assertNotIn("Traceback", stderr_buf.getvalue())
+
+        with self.subTest(case="broken_pipe_stdout_e2e"), tempfile.TemporaryDirectory(prefix=TEMP_PREFIX) as td:
+            run_dir = os.path.join(td, "run")
+            ready_file = os.path.join(td, "sib-ready")
+            sock_file = os.path.join(td, "sib-sock.json")
+            sib_code = textwrap.dedent("""
+                import json, os, sys, time
+                disp = os.environ["DISPLAY"]
+                sock = f"/tmp/.X11-unix/X{disp.lstrip(':')}"
+                sst = os.lstat(sock)
+                with open(sys.argv[2], "w", encoding="utf-8") as sf:
+                    json.dump({"sock_path": sock, "sock_dev": sst.st_dev, "sock_ino": sst.st_ino}, sf)
+                tmp = sys.argv[1] + ".tmp"
+                with open(tmp, "w", encoding="ascii") as rf:
+                    rf.write(str(os.getpid()))
+                os.replace(tmp, sys.argv[1])
+                time.sleep(60)
+            """)
+            fast_code = textwrap.dedent("""
+                import os, sys, time
+                dl = time.monotonic() + 10.0
+                while not os.path.isfile(sys.argv[1]) and time.monotonic() < dl:
+                    time.sleep(0.01)
+                if not os.path.isfile(sys.argv[1]):
+                    raise SystemExit("sibling never signaled ready")
+            """)
+            mpath = self._write_manifest(
+                td,
+                "broken-pipe.json",
+                [
+                    {
+                        "name": "untimed_sib",
+                        "xvfb": True,
+                        "screen": "320x240x24",
+                        "cmd": [sys.executable, "-B", "-c", sib_code, ready_file, sock_file],
+                    },
+                    {"name": "fast_pass", "cmd": [sys.executable, "-B", "-c", fast_code, ready_file]},
+                ],
+            )
+            r_fd, w_fd = os.pipe()
+            proc: subprocess.Popen[bytes] | None = None
+            timed_out = False
+            leaked = []
+            t0 = time.monotonic()
+            with ExitStack() as stack:
+                err_f = stack.enter_context(tempfile.TemporaryFile())
+                try:
+                    with defer_termination():
+                        proc = subprocess.Popen(
+                            [sys.executable, "-B", SMOKE_RUN, "run", "--run-dir", run_dir, "--jobs", "2", "--manifest", mpath],
+                            stdin=subprocess.DEVNULL,
+                            stdout=w_fd,
+                            stderr=err_f,
+                            env=self._env(),
+                            cwd=str(REPO_ROOT),
+                            start_new_session=True,
+                        )
+                    os.close(w_fd)
+                    w_fd = -1
+                    os.close(r_fd)
+                    r_fd = -1
+                    try:
+                        proc.wait(timeout=10.0)
+                    except subprocess.TimeoutExpired:
+                        timed_out = True
+                finally:
+                    for fd in (r_fd, w_fd):
+                        if fd >= 0:
+                            os.close(fd)
+                    with defer_termination():
+                        try:
+                            if proc is not None:
+                                stop_unreaped_proc(proc)
+                        finally:
+                            leaked = snapshot_and_drain_descendants()
+                stderr = read_temp(err_f)
+            elapsed = time.monotonic() - t0
+            self.assertFalse(timed_out, f"broken pipe CLI timed out; stderr={stderr!r}")
+            self.assertTrue(os.path.isfile(ready_file), f"sibling never started; stderr={stderr!r}")
+            self.assertLess(elapsed, 5.0, f"broken pipe cancel too slow ({elapsed:.2f}s); stderr={stderr!r}")
+            self.assertIsNotNone(proc)
+            if proc is not None:
+                self.assertNotEqual(proc.returncode, 0, stderr)
+            self.assertEqual(leaked, [])
+            self.assertEqual(leaked_xvfb_dirs(run_dir), [])
+            sinfo = json.loads(Path(sock_file).read_text(encoding="utf-8"))
+            assert_socket_gone_or_replaced(sinfo["sock_path"], sinfo["sock_dev"], sinfo["sock_ino"])
+            self.assertNotIn("Traceback", stderr)
+            self.assertNotIn("BrokenPipeError", stderr)
+
+        with self.subTest(case="post_pool_broken_pipe_and_signal_precedence"), tempfile.TemporaryDirectory(prefix=TEMP_PREFIX) as td:
+            mod = _load_smoke_run_module()
+            run_dir = os.path.join(td, "run")
+            m_fail = self._write_manifest(
+                td,
+                "fail-one.json",
+                [{"name": "boom", "cmd": [sys.executable, "-B", "-c", "print('boom_detail'); raise SystemExit(7)"]}],
+            )
+            fail_parts = mod._load_manifest(m_fail)  # type: ignore[attr-defined]
+            m_pass = self._write_manifest(td, "pass-one.json", [{"name": "ok", "cmd": ["true"]}])
+            pass_parts = mod._load_manifest(m_pass)  # type: ignore[attr-defined]
+
+            # 1) Post-pool _dump_section BrokenPipeError on stderr preserves trigger exit code cleanly.
+            class _BreakAfterFirstEmit:
+                def __init__(self) -> None:
+                    self._writes = 0
+
+                def write(self, s: str) -> int:
+                    self._writes += 1
+                    if self._writes > 1:
+                        raise BrokenPipeError(32, "Broken pipe")
+                    return len(s)
+
+                def flush(self) -> None:
+                    if self._writes > 1:
+                        raise BrokenPipeError(32, "Broken pipe")
+
+            try:
+                with (
+                    mock.patch.object(mod.sys, "stdout", io.StringIO()),  # type: ignore[attr-defined]
+                    mock.patch.object(mod.sys, "stderr", _BreakAfterFirstEmit()),  # type: ignore[attr-defined]
+                ):
+                    rc = mod._cmd_run(os.path.realpath(run_dir), 1, fail_parts)  # type: ignore[attr-defined]
+            finally:
+                leaked = snapshot_and_drain_descendants()
+            self.assertEqual((rc, leaked), (7, []))
+
+            # 2) Post-pool stdout.flush() BrokenPipeError on passing run returns non-zero cleanly.
+            class _BreakOnSecondFlush:
+                def __init__(self) -> None:
+                    self._flushes = 0
+
+                def write(self, s: str) -> int:
+                    return len(s)
+
+                def flush(self) -> None:
+                    self._flushes += 1
+                    if self._flushes >= 2:
+                        raise BrokenPipeError(32, "Broken pipe")
+
+            try:
+                with (
+                    mock.patch.object(mod.sys, "stdout", _BreakOnSecondFlush()),  # type: ignore[attr-defined]
+                    mock.patch.object(mod.sys, "stderr", io.StringIO()),  # type: ignore[attr-defined]
+                ):
+                    rc = mod._cmd_run(os.path.realpath(run_dir), 1, pass_parts)  # type: ignore[attr-defined]
+            finally:
+                leaked = snapshot_and_drain_descendants()
+            self.assertEqual((rc, leaked), (1, []))
+
+            # 3) Signal precedence (128 + SIGTERM) is preserved even when _emit raises BrokenPipeError.
+            class _BreakAndSignal:
+                def write(self, _s: str) -> int:
+                    os.kill(os.getpid(), signal.SIGTERM)
+                    raise BrokenPipeError(32, "Broken pipe")
+
+                def flush(self) -> None:
+                    raise BrokenPipeError(32, "Broken pipe")
+
+            try:
+                with (
+                    mock.patch.object(mod.sys, "stdout", _BreakAndSignal()),  # type: ignore[attr-defined]
+                    mock.patch.object(mod.sys, "stderr", io.StringIO()),  # type: ignore[attr-defined]
+                ):
+                    rc = mod._cmd_run(os.path.realpath(run_dir), 1, pass_parts)  # type: ignore[attr-defined]
+            finally:
+                leaked = snapshot_and_drain_descendants()
+            self.assertEqual((rc, leaked), (128 + signal.SIGTERM, []))
+
+    def test_server_readiness_deadline_spam_and_cancel_boundaries(self) -> None:
+        with self.subTest(case="readiness_after_timeout_never_launches_client"), tempfile.TemporaryDirectory(prefix=TEMP_PREFIX) as td:
+            run_dir = os.path.join(td, "run")
+            client_sentinel = os.path.join(td, "client-ran")
+            late_server = textwrap.dedent("""
+                import socket, time
+                time.sleep(0.55)
+                with socket.socket(socket.AF_INET, socket.SOCK_STREAM) as s:
+                    s.bind(("127.0.0.1", 0))
+                    s.listen(2)
+                    print(f"Horse & Sword server up: test on 127.0.0.1:{s.getsockname()[1]}, 1 seats", flush=True)
+                    time.sleep(10)
+            """)
+            mpath = self._write_manifest(
+                td,
+                "late-ready.json",
+                [{
+                    "name": "srv_late",
+                    "server_start_timeout": 0.2,
+                    "server_cmd": [sys.executable, "-B", "-c", late_server],
+                    "client_cmd": [sys.executable, "-B", "-c", f"open({client_sentinel!r}, 'w').close()"],
+                }],
+            )
+            t0 = time.monotonic()
+            res = self._run_smoke("run", "--run-dir", run_dir, "--jobs", "1", "--manifest", mpath, timeout_s=10.0)
+            self.assertLess(time.monotonic() - t0, 5.0)
+            self.assertEqual((res.timed_out, res.leaked_pids), (False, []), res)
+            self.assertNotEqual(res.returncode, 0, res)
+            self.assertIn("server readiness timed out", res.stderr)
+            self.assertFalse(os.path.exists(client_sentinel))
+
+        with self.subTest(case="sustained_output_spam_respects_timeout"), tempfile.TemporaryDirectory(prefix=TEMP_PREFIX) as td:
+            run_dir = os.path.join(td, "run")
+            client_sentinel = os.path.join(td, "client-ran")
+            spam_server = textwrap.dedent("""
+                import os, time
+                chunk = (b"server spam line without readiness " * 30) + b"\\n"
+                end = time.monotonic() + 10.0
+                while time.monotonic() < end:
+                    os.write(1, chunk)
+                    time.sleep(0)
+            """)
+            mpath = self._write_manifest(
+                td,
+                "spam-srv.json",
+                [{
+                    "name": "srv_spam",
+                    "server_start_timeout": 0.3,
+                    "server_cmd": [sys.executable, "-B", "-c", spam_server],
+                    "client_cmd": [sys.executable, "-B", "-c", f"open({client_sentinel!r}, 'w').close()"],
+                }],
+            )
+            t0 = time.monotonic()
+            res = self._run_smoke("run", "--run-dir", run_dir, "--jobs", "1", "--manifest", mpath, timeout_s=10.0)
+            elapsed = time.monotonic() - t0
+            self.assertLess(elapsed, 5.0, res)
+            self.assertEqual((res.timed_out, res.leaked_pids), (False, []), res)
+            self.assertNotEqual(res.returncode, 0, res)
+            self.assertIn("server readiness timed out", res.stderr)
+            self.assertFalse(os.path.exists(client_sentinel))
+            self.assertGreater(os.path.getsize(os.path.join(run_dir, "srv_spam.server.log")), 8192)
+
+        with self.subTest(case="wait_server_port_unit_boundaries"), tempfile.TemporaryDirectory(prefix=TEMP_PREFIX) as td:
+            mod = _load_smoke_run_module()
+            log_path = os.path.join(td, "srv.log")
+            Path(log_path).write_text("Horse & Sword server up: test on 127.0.0.1:43210, 1 seats\n", encoding="utf-8")
+
+            class _StubProc:
+                pid = 424242
+
+            with mock.patch.object(mod, "_leader_exited", return_value=False):
+                # Already cancelled before polling -> rejects already-present readiness line.
+                c1 = mod._CancelState()  # type: ignore[attr-defined]
+                try:
+                    c1.fail(1)
+                    port, err = mod._wait_server_port(_StubProc(), log_path, c1, time.monotonic() + 10.0)  # type: ignore[attr-defined]
+                    self.assertEqual((port, err), (None, "cancelled"))
+                finally:
+                    c1.close()
+
+                # Deadline already elapsed -> rejects already-present readiness line.
+                c2 = mod._CancelState()  # type: ignore[attr-defined]
+                try:
+                    port, err = mod._wait_server_port(_StubProc(), log_path, c2, time.monotonic() - 0.01)  # type: ignore[attr-defined]
+                    self.assertEqual((port, err), (None, "server readiness timed out"))
+                finally:
+                    c2.close()
+
+                # Deadline crosses mid-read right before accepting matched port -> rejects readiness line.
+                c3 = mod._CancelState()  # type: ignore[attr-defined]
+                try:
+                    ticks = iter((0.0, 0.0, 0.0, 10.0, 10.0, 10.0))
+                    with mock.patch.object(mod.time, "monotonic", side_effect=lambda: next(ticks, 10.0)):  # type: ignore[attr-defined]
+                        port, err = mod._wait_server_port(_StubProc(), log_path, c3, 5.0)  # type: ignore[attr-defined]
+                    self.assertEqual((port, err), (None, "server readiness timed out"))
+                finally:
+                    c3.close()
+
+                # Large multi-chunk log uses bounded read(size) calls only (never unbounded read()).
+                big_log = os.path.join(td, "big-srv.log")
+                Path(big_log).write_text(
+                    ("noise line\n" * 3000) + "Horse & Sword server up: test on 127.0.0.1:43210, 1 seats\n",
+                    encoding="utf-8",
+                )
+                read_sizes: list[int | None] = []
+                real_fdopen = os.fdopen
+
+                class _TrackingFile:
+                    def __init__(self, inner: io.BufferedReader) -> None:
+                        self._inner = inner
+
+                    def __enter__(self) -> _TrackingFile:
+                        self._inner.__enter__()
+                        return self
+
+                    def __exit__(self, *exc: object) -> None:
+                        self._inner.__exit__(*exc)
+
+                    def seek(self, offset: int) -> int:
+                        return self._inner.seek(offset)
+
+                    def read(self, size: int | None = None) -> bytes:
+                        read_sizes.append(size)
+                        return self._inner.read() if size is None else self._inner.read(size)
+
+                c4 = mod._CancelState()  # type: ignore[attr-defined]
+                try:
+                    with mock.patch.object(
+                        mod.os,  # type: ignore[attr-defined]
+                        "fdopen",
+                        side_effect=lambda fd, mode="rb": _TrackingFile(real_fdopen(fd, mode)),
+                    ):
+                        port, err = mod._wait_server_port(_StubProc(), big_log, c4, time.monotonic() + 10.0)  # type: ignore[attr-defined]
+                    self.assertEqual((port, err), (43210, ""))
+                    self.assertGreaterEqual(len(read_sizes), 4)
+                    self.assertTrue(all(sz is not None and 0 < sz <= 8192 for sz in read_sizes), read_sizes)
+                finally:
+                    c4.close()
 
 
 if __name__ == "__main__":
