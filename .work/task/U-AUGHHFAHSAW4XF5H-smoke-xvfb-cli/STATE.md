@@ -1,5 +1,5 @@
 ---
-phase: execute
+phase: finalize
 parent: U-JG4XRI7AJ2KUDN3A
 owner:
   - BR; agy lead
@@ -27,14 +27,18 @@ Out: shared in-process subreaper test harness (`U-MJPV2R4WPK36URPH`), nested two
 - Must stay Python 3.13 stdlib only, zero `ps` dependency (`debian:trixie-slim` CI), `shellcheck -x` clean, `reuse lint` clean.
 
 ## Next
-Branch `smoke-xvfb-cli-inproc` off `main` (which now ships `dev/smoke_test_harness.py` via `8f07d3e8`), port `61ceaa68:dev/smoke_run.py` verbatim plus a concise `dev/smoke_xvfb_test.py` importing `dev/smoke_test_harness.py` (with both Low probe nits fixed), wire into `mise-tasks/check/static`, and send to `astra` Round 1 review.
+Finalizing and closing `task/smoke-xvfb-cli` after `--no-ff` merge onto `main` (`2e449935`) and full post-merge gate pass; unblocks `U-FJT2QNGAJPZDYO62` (`task/smoke-run-cli`).
 
 ## Evidence
 - Reference `smoke-xvfb-inproc` (`61ceaa68`): `astra` Verification Pass 1 (`01MB0KMX8YYM5QMAM7V3Z315M1.12.md`) returned Criterion 1 PASS (`dev/smoke_run.py` 0H/0M/0L including post-drain `cancel.signal_num`); extracted shared in-process test harness into `U-MJPV2R4WPK36URPH` under `Reviews end`.
+- Ported `dev/smoke_run.py` verbatim from `61ceaa68` (verified byte-identical via `diff`), refactored `dev/smoke_xvfb_test.py` (749 lines) to import `dev/smoke_test_harness.py` (fixing both prior Low probe nits and adding `PYTHONOPTIMIZE=1` safety, `-nolisten tcp` check, and unwritable `--dir` check), and wired into `mise-tasks/check/static` (`aa80b640`).
+- Independent `astra` Round 1 code review (`gpc21:/opt/coding/share/horse-and-sword/agent-herder/horse-and-sword.smoke-xvfb-cli-review.01MB0RQRW662YP8R9Y19J9KAN6.6.md`): **APPROVE — 0 High / 0 Medium / 1 Low** (Criteria 1 & 2 PASS; 1 Low Xvfb `/proc/<pid>/environ` cookie check harvested to `B-6VX7SUBR4IPCL473`).
+- Merged `--no-ff` onto `main` (`2e449935`). Full post-merge gates passed on `2e449935`: `mise run check` (`196.70 s`, including `5` harness tests in `1.153 s` + `8` xvfb tests in `19.384 s`), `PYTHONWARNINGS=error::ResourceWarning` (`13/13` in `19.583 s`), `PYTHONOPTIMIZE=1` (`13/13` in `29.709 s`), zero `__pycache__/`, `shellcheck -x`, `reuse lint --quiet`, and `dp check`.
 
 ## Harvest
-- [ ] learning: `Xvfb -auth <empty>` defers `LoadAuthorization()` until first client; pre-seeding a `0o600` `FamilyWild` (`0xFFFF`) `MIT-MAGIC-COOKIE-1` closes the startup window, and `-noreset` prevents server-reset disconnects across sequential X11 clients
-- [ ] learning: `Xvfb -displayfd` opens `/tmp/.X11-unix/X<display>` without creating `/tmp/.X<display>-lock`
-- [ ] learning: Invoke Python in `mise-tasks/check/static` with `PYTHONDONTWRITEBYTECODE=1 python3 -B` so untracked `__pycache__/` does not pollute checkouts
-- [ ] learning: `dev/smoke-resume.sh` sends `SIGSTOP` to `server1`, so any parallel-smoke `INT`/`TERM` trap must send `SIGCONT` before `SIGTERM`/`SIGKILL` to its inner process groups
-- [ ] learning: Subreaper test supervisors must size their outer timeout strictly above `readiness + execution + cleanup_sweep` so the outer test runner never kills the supervisor mid-sweep and orphans live `Xvfb` descendants
+- [x] learning: `Xvfb -auth <empty>` defers `LoadAuthorization()` until first client; pre-seeding a `0o600` `FamilyWild` (`0xFFFF`) `MIT-MAGIC-COOKIE-1` closes the startup window, and `-noreset` prevents server-reset disconnects across sequential X11 clients -> recorded in `L-ITO7S6YQHK2GQVBY`
+- [x] learning: `Xvfb -displayfd` opens `/tmp/.X11-unix/X<display>` without creating `/tmp/.X<display>-lock` -> recorded in `L-ITO7S6YQHK2GQVBY`
+- [x] learning: Invoke Python in `mise-tasks/check/static` with `PYTHONDONTWRITEBYTECODE=1 python3 -B` so untracked `__pycache__/` does not pollute checkouts -> already documented in `D-RQ22FRPXTSJNXIVN`
+- [x] learning: `dev/smoke-resume.sh` sends `SIGSTOP` to `server1`, so any parallel-smoke `INT`/`TERM` trap must send `SIGCONT` before `SIGTERM`/`SIGKILL` to its inner process groups -> recorded in `L-ITO7S6YQHK2GQVBY`
+- [x] learning: Subreaper test supervisors must size their outer timeout strictly above `readiness + execution + cleanup_sweep` so the outer test runner never kills the supervisor mid-sweep and orphans live `Xvfb` descendants -> dropped (superseded by in-process subreaper decision `D-RQ22FRPXTSJNXIVN`)
+- [x] backlog: `astra` Round 1 Low finding (`dev/smoke_xvfb_test.py:119` `/proc/<xvfb_pid>/environ` cookie check) -> recorded in `B-6VX7SUBR4IPCL473`
