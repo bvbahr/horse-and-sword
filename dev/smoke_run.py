@@ -1,19 +1,21 @@
 #!/usr/bin/env python3
 # SPDX-FileCopyrightText: Björn Roberg
 # SPDX-License-Identifier: EUPL-1.2
-"""Isolated-Xvfb CLI runner for headless Linux smoke checks (D-I6WPQ446W2MWBGAS).
+"""Strictly CLI-only isolated-Xvfb and bounded parallel smoke runner (D-I6WPQ446W2MWBGAS).
 
 Replaces Bash trap-eval deferral and procps/ps queries so concurrent smoke runs
-cannot leak displays, auth cookies, or stopped/detached descendants on timeouts
-or signals.
+cannot leak displays, auth cookies, ephemeral servers, or stopped/detached
+descendants on failures, timeouts, or signals.
 """
 
 from __future__ import annotations
 
 from collections.abc import Callable
+from concurrent.futures import FIRST_COMPLETED, Future, ThreadPoolExecutor, wait
 from contextlib import suppress
 import ctypes
 import errno
+import json
 import math
 import os
 import re
@@ -25,45 +27,167 @@ import struct
 import subprocess
 import sys
 import tempfile
+import threading
 import time
+from typing import TextIO
 
 __all__: list[str] = []
 
 _PR_SET_CHILD_SUBREAPER = 36
 _DEFAULT_SCREEN = "1280x1024x24"
 _XVFB_START_TIMEOUT_S = 15.0
+_SERVER_START_TIMEOUT_S = 60.0
 _TERM_GRACE_S = 2.0
+_SERVER_TERM_GRACE_S = 5.0
 _KILL_GRACE_S = 2.0
+_DIAG_MAX_BYTES = 65536
+_MAX_JOBS = 1024
 _TIMEOUT_EXIT_CODE = 124
 _DEAD_STATES = frozenset(("Z", "X", "x"))
 
+_SLUG_RE = re.compile(r"\A[A-Za-z0-9][A-Za-z0-9._-]{0,63}\Z", re.ASCII)
 _SCREEN_RE = re.compile(r"\A([0-9]+)x([0-9]+)x([0-9]+)\Z", re.ASCII)
 _UINT_RE = re.compile(r"\A[0-9]+\Z", re.ASCII)
-_XVFB_USAGE = "usage:\n  smoke_run.py xvfb [--dir DIR] [--screen WxHxD] [--timeout S] -- CMD...\n"
+_SERVER_UP_RE = re.compile(r"server up: .* on [0-9.]+:([0-9]+)(?:[, \t\r]|$)")
+_PART_KEYS = frozenset({
+    "name",
+    "cmd",
+    "server_cmd",
+    "client_cmd",
+    "xvfb",
+    "screen",
+    "env",
+    "cwd",
+    "expect_regex",
+    "forbid_regex",
+    "expect_server_regex",
+    "fail_exit_code",
+    "timeout",
+    "server_start_timeout",
+})
+_USAGE = (
+    "usage:\n"
+    "  smoke_run.py xvfb [--dir DIR] [--screen WxHxD] [--timeout S] -- CMD...\n"
+    "  smoke_run.py run --run-dir DIR [--jobs N] --manifest PATH|-\n"
+)
 
 
 class _CliError(Exception):
-    """Invalid CLI invocation; exits 2 before any filesystem side effects."""
+    """Invalid CLI invocation or manifest; exits 2 before any filesystem side effects."""
 
 
 class _UserTimeoutError(Exception):
     """Caller-specified deadline expired before Xvfb finished starting."""
 
 
+class _LogOpenError(OSError):
+    """Failed to safely open or validate a log destination."""
+
+
+class _Part:
+    __slots__ = (
+        "name",
+        "cmd",
+        "server_cmd",
+        "client_cmd",
+        "xvfb",
+        "screen",
+        "env",
+        "cwd",
+        "expect_regex",
+        "forbid_regex",
+        "expect_server_regex",
+        "fail_exit_code",
+        "timeout",
+        "server_start_timeout",
+    )
+
+    def __init__(
+        self,
+        *,
+        name: str,
+        cmd: tuple[str, ...] | None,
+        server_cmd: tuple[str, ...] | None,
+        client_cmd: tuple[str, ...] | None,
+        xvfb: bool,
+        screen: str,
+        env: dict[str, str],
+        cwd: str | None,
+        expect_regex: re.Pattern[str] | None,
+        forbid_regex: re.Pattern[str] | None,
+        expect_server_regex: re.Pattern[str] | None,
+        fail_exit_code: int | None,
+        timeout: float | None,
+        server_start_timeout: float,
+    ) -> None:
+        self.name = name
+        self.cmd = cmd
+        self.server_cmd = server_cmd
+        self.client_cmd = client_cmd
+        self.xvfb = xvfb
+        self.screen = screen
+        self.env = env
+        self.cwd = cwd
+        self.expect_regex = expect_regex
+        self.forbid_regex = forbid_regex
+        self.expect_server_regex = expect_server_regex
+        self.fail_exit_code = fail_exit_code
+        self.timeout = timeout
+        self.server_start_timeout = server_start_timeout
+
+
+class _PartResult:
+    __slots__ = ("name", "status", "exit_code", "reason", "duration_s", "log_path", "server_log_path", "started")
+
+    def __init__(
+        self,
+        name: str,
+        status: str,
+        exit_code: int,
+        reason: str,
+        duration_s: float,
+        log_path: str | None,
+        server_log_path: str | None = None,
+        *,
+        started: bool = True,
+    ) -> None:
+        self.name = name
+        self.status = status
+        self.exit_code = exit_code
+        self.reason = reason
+        self.duration_s = duration_s
+        self.log_path = log_path
+        self.server_log_path = server_log_path
+        self.started = started
+
+
 class _CancelState:
     def __init__(self) -> None:
+        self._lock = threading.Lock()
         self.cancelled = False
         self.signal_num: int | None = None
+        self.trigger_exit_code: int | None = None
         self.wake_r, self.wake_w = os.pipe()
         os.set_blocking(self.wake_r, False)
         os.set_blocking(self.wake_w, False)
+
+    def _wake(self) -> None:
+        with suppress(OSError):
+            os.write(self.wake_w, b"\x01")
 
     def on_signal(self, signum: int, _frame: object) -> None:
         if self.signal_num is None:
             self.signal_num = signum
         self.cancelled = True
-        with suppress(OSError):
-            os.write(self.wake_w, b"\x01")
+        self._wake()
+
+    def fail(self, exit_code: int) -> None:
+        with self._lock:
+            if self.trigger_exit_code is None:
+                self.trigger_exit_code = exit_code
+            if not self.cancelled:
+                self.cancelled = True
+                self._wake()
 
     def close(self) -> None:
         for fd in (self.wake_r, self.wake_w):
@@ -71,6 +195,17 @@ class _CancelState:
                 with suppress(OSError):
                     os.close(fd)
         self.wake_r = self.wake_w = -1
+
+
+def _write_stream(stream: TextIO, msg: str) -> None:
+    try:
+        stream.write(msg)
+    except UnicodeEncodeError:
+        stream.write(msg.encode("utf-8", errors="backslashreplace").decode("utf-8"))
+
+
+def _write_err(msg: str) -> None:
+    _write_stream(sys.stderr, msg)
 
 
 def _enable_subreaper() -> None:
@@ -81,6 +216,50 @@ def _enable_subreaper() -> None:
     if libc.prctl(_PR_SET_CHILD_SUBREAPER, 1, 0, 0, 0) != 0:
         err = ctypes.get_errno()
         raise OSError(err, os.strerror(err), "prctl(PR_SET_CHILD_SUBREAPER)")
+
+
+def _physical_core_count() -> int:
+    allowed: set[int] | None = None
+    with suppress(AttributeError, OSError):
+        allowed = set(os.sched_getaffinity(0))
+
+    def _txt(path: str) -> str:
+        with suppress(OSError), open(path, encoding="ascii") as f:
+            return f.read().strip()
+        return ""
+
+    sys_cpu = "/sys/devices/system/cpu"
+    if os.path.isdir(sys_cpu):
+        with suppress(OSError):
+            cores = {
+                (pkg, _txt(os.path.join(topo, "die_id")) or "0", core)
+                for e in os.listdir(sys_cpu)
+                if e.startswith("cpu")
+                and e[3:].isascii()
+                and e[3:].isdigit()
+                and (allowed is None or int(e[3:]) in allowed)
+                for topo in (os.path.join(sys_cpu, e, "topology"),)
+                for pkg, core in (
+                    (_txt(os.path.join(topo, "physical_package_id")), _txt(os.path.join(topo, "core_id"))),
+                )
+                if pkg and core
+            }
+            if cores:
+                return len(cores)
+    with suppress(OSError), open("/proc/cpuinfo", encoding="utf-8", errors="replace") as f:
+        pairs: set[tuple[str, str]] = set()
+        for blk in f.read().split("\n\n"):
+            kv = {k.strip(): v.strip() for ln in blk.splitlines() if ":" in ln for k, v in (ln.split(":", 1),)}
+            pid = (
+                int(kv["processor"])
+                if kv.get("processor", "").isascii() and kv.get("processor", "").isdigit()
+                else None
+            )
+            if "physical id" in kv and "core id" in kv and (allowed is None or pid is None or pid in allowed):
+                pairs.add((kv["physical id"], kv["core id"]))
+        if pairs:
+            return len(pairs)
+    return len(allowed) if allowed else (os.cpu_count() or 1)
 
 
 def _iter_proc_stat() -> list[tuple[int, str, int, int]]:
@@ -268,23 +447,54 @@ def _safe_rmtree_private(path: str) -> None:
     os.rmdir(path)
 
 
-def _read_err_tail(path: str, max_bytes: int = 4096) -> str:
-    with suppress(OSError):
-        fd = os.open(path, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK | os.O_CLOEXEC)
+def _open_safe_log_fd(path: str) -> int:
+    """Open a regular, single-link, non-symlink log destination without blocking on FIFOs."""
+    try:
+        try:
+            return os.open(path, os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW | os.O_CLOEXEC, 0o644)
+        except FileExistsError:
+            pass
+        fd = os.open(path, os.O_WRONLY | os.O_NOFOLLOW | os.O_NONBLOCK | os.O_CLOEXEC)
         try:
             st = os.fstat(fd)
-            if not stat.S_ISREG(st.st_mode) or st.st_nlink != 1 or st.st_size == 0:
-                return ""
+            if not stat.S_ISREG(st.st_mode):
+                raise OSError(errno.EINVAL, "refusing non-regular log destination", path)
+            if st.st_nlink != 1:
+                raise OSError(errno.EMLINK, "refusing hard-linked log destination", path)
+            os.ftruncate(fd, 0)
             os.set_blocking(fd, True)
-            with os.fdopen(fd, "rb") as f:
-                fd = -1
-                if st.st_size > max_bytes:
-                    f.seek(st.st_size - max_bytes)
-                return f.read(max_bytes).decode("utf-8", errors="replace").strip()
-        finally:
-            if fd >= 0:
+            return fd
+        except BaseException:
+            os.close(fd)
+            raise
+    except OSError as exc:
+        raise _LogOpenError(exc.errno, exc.strerror or str(exc), path) from exc
+
+
+def _read_file_nofollow(path: str, max_bytes: int | None = None) -> tuple[str | None, bool]:
+    fd = -1
+    try:
+        fd = os.open(path, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK | os.O_CLOEXEC)
+        st = os.fstat(fd)
+        if not stat.S_ISREG(st.st_mode) or st.st_nlink != 1:
+            return None, False
+        os.set_blocking(fd, True)
+        size = st.st_size
+        if size == 0:
+            return "", False
+        truncated = max_bytes is not None and size > max_bytes
+        with os.fdopen(fd, "rb") as f:
+            fd = -1
+            if truncated and max_bytes is not None:
+                f.seek(size - max_bytes)
+            data = f.read(max_bytes) if max_bytes is not None else f.read()
+            return data.decode("utf-8", errors="replace"), truncated
+    except OSError:
+        return None, False
+    finally:
+        if fd >= 0:
+            with suppress(OSError):
                 os.close(fd)
-    return ""
 
 
 def _start_xvfb(
@@ -328,7 +538,7 @@ def _start_xvfb(
         err_fd = -1
 
         def _err(msg: str) -> RuntimeError:
-            tail = _read_err_tail(err_path)
+            tail = (_read_file_nofollow(err_path, 4096)[0] or "").strip()
             return RuntimeError(f"{msg}: {tail}" if tail else msg)
 
         internal_deadline = time.monotonic() + _XVFB_START_TIMEOUT_S
@@ -380,8 +590,33 @@ def _start_xvfb(
                     os.close(fd)
 
 
+def _spawn_session(
+    cmd: list[str] | tuple[str, ...], *, env: dict[str, str], cwd: str | None, log_path: str
+) -> subprocess.Popen[bytes]:
+    log_fd = _open_safe_log_fd(log_path)
+    try:
+        return subprocess.Popen(
+            list(cmd),
+            stdin=subprocess.DEVNULL,
+            stdout=log_fd,
+            stderr=log_fd,
+            env=env,
+            cwd=cwd,
+            start_new_session=True,
+            close_fds=True,
+        )
+    finally:
+        os.close(log_fd)
+
+
 def _run_cmd(
-    cmd: list[str], *, env: dict[str, str], cancel: _CancelState, deadline: float | None
+    cmd: list[str],
+    *,
+    env: dict[str, str],
+    cancel: _CancelState,
+    deadline: float | None,
+    cwd: str | None = None,
+    log_fd: int | None = None,
 ) -> tuple[int, bool, bool, str]:
     if cancel.cancelled:
         return 1, True, False, "cancelled"
@@ -390,7 +625,19 @@ def _run_cmd(
     proc: subprocess.Popen[bytes] | None = None
     torn_down = False
     try:
-        proc = subprocess.Popen(cmd, env=env, start_new_session=True, close_fds=True)
+        if log_fd is not None:
+            proc = subprocess.Popen(
+                cmd,
+                stdin=subprocess.DEVNULL,
+                stdout=log_fd,
+                stderr=log_fd,
+                env=env,
+                cwd=cwd,
+                start_new_session=True,
+                close_fds=True,
+            )
+        else:
+            proc = subprocess.Popen(cmd, env=env, cwd=cwd, start_new_session=True, close_fds=True)
         exited, timed_out = _wait_process(proc, cancel, deadline)
         was_cancelled = (not exited) and cancel.cancelled
         terminate = not exited
@@ -409,7 +656,15 @@ def _run_cmd(
 
 
 def _run_cmd_in_xvfb(
-    cmd: list[str], *, parent_dir: str | None, screen: str, cancel: _CancelState, deadline: float | None
+    cmd: list[str],
+    *,
+    parent_dir: str | None,
+    screen: str,
+    cancel: _CancelState,
+    deadline: float | None,
+    env: dict[str, str] | None = None,
+    cwd: str | None = None,
+    log_fd: int | None = None,
 ) -> tuple[int, bool, bool, str]:
     if deadline is not None and time.monotonic() >= deadline:
         return _TIMEOUT_EXIT_CODE, False, True, "timed out before Xvfb start"
@@ -420,14 +675,212 @@ def _run_cmd_in_xvfb(
     except Exception as exc:
         return (1, True, False, "cancelled") if cancel.cancelled else (1, False, False, str(exc))
     try:
+        base_env = os.environ if env is None else env
         return _run_cmd(
-            cmd, env={**os.environ, "DISPLAY": display, "XAUTHORITY": auth_path}, cancel=cancel, deadline=deadline
+            cmd,
+            env={**base_env, "DISPLAY": display, "XAUTHORITY": auth_path},
+            cancel=cancel,
+            deadline=deadline,
+            cwd=cwd,
+            log_fd=log_fd,
         )
     finally:
         try:
             _teardown_pgid(xvfb_proc, terminate=True)
         finally:
             _safe_rmtree_private(priv_dir)
+
+
+def _wait_server_port(
+    server_proc: subprocess.Popen[bytes], server_log_path: str, cancel: _CancelState, deadline: float
+) -> tuple[int | None, str]:
+    offset, pending = 0, bytearray()
+    while True:
+        fd = -1
+        try:
+            fd = os.open(server_log_path, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK | os.O_CLOEXEC)
+        except OSError:
+            fd = -1
+        if fd >= 0:
+            try:
+                st = os.fstat(fd)
+                if not stat.S_ISREG(st.st_mode) or st.st_nlink != 1:
+                    return None, "server log is not a safe regular file"
+                os.set_blocking(fd, True)
+                with os.fdopen(fd, "rb") as f:
+                    fd = -1
+                    f.seek(offset)
+                    if chunk := f.read():
+                        offset += len(chunk)
+                        pending.extend(chunk)
+                        while (nl := pending.find(b"\n")) >= 0:
+                            line = bytes(pending[:nl]).decode("utf-8", "replace")
+                            del pending[: nl + 1]
+                            m = _SERVER_UP_RE.search(line)
+                            if m is not None and len(m.group(1)) <= 5 and 1 <= (port := int(m.group(1))) <= 65535:
+                                if _leader_exited(server_proc.pid):
+                                    return None, "server exited right after reporting readiness"
+                                return port, ""
+            except OSError:
+                pass
+            finally:
+                if fd >= 0:
+                    os.close(fd)
+        if cancel.cancelled:
+            return None, "cancelled"
+        if _leader_exited(server_proc.pid):
+            return None, "server exited before reporting readiness"
+        if (rem := deadline - time.monotonic()) <= 0:
+            return None, "server readiness timed out"
+        with suppress(InterruptedError):
+            select.select([cancel.wake_r], [], [], min(0.02, rem))
+
+
+def _execute_part(part: _Part, *, canonical_run_dir: str, lp_threads: int, cancel: _CancelState) -> _PartResult:
+    start = time.monotonic()
+    log_path = os.path.join(canonical_run_dir, f"{part.name}.log")
+    state_dir = os.path.join(canonical_run_dir, f"{part.name}.state")
+    srv_log = os.path.join(canonical_run_dir, f"{part.name}.server.log") if part.server_cmd else None
+    if cancel.cancelled:
+        return _PartResult(part.name, "CANCELLED", 0, "cancelled", 0.0, None, None, started=False)
+
+    log_opened = False
+    srv_log_opened = False
+
+    def _fail(raw_code: int, reason: str) -> _PartResult:
+        eff = part.fail_exit_code if part.fail_exit_code is not None else (raw_code or 1)
+        cancel.fail(eff)
+        return _PartResult(
+            part.name,
+            "FAIL",
+            eff,
+            reason,
+            time.monotonic() - start,
+            log_path if log_opened else None,
+            srv_log if srv_log_opened else None,
+        )
+
+    def _cancelled() -> _PartResult:
+        return _PartResult(
+            part.name,
+            "CANCELLED",
+            0,
+            "cancelled",
+            time.monotonic() - start,
+            log_path if log_opened else None,
+            srv_log if srv_log_opened else None,
+        )
+
+    try:
+        _safe_rmtree_private(state_dir)
+        os.mkdir(state_dir, 0o755)
+    except OSError as exc:
+        return _fail(1, f"failed to prepare state dir: {exc}")
+
+    part_env = {**os.environ, "XDG_STATE_HOME": state_dir, "LP_NUM_THREADS": str(lp_threads), **part.env}
+    deadline = (start + part.timeout) if part.timeout is not None else None
+    server_proc: subprocess.Popen[bytes] | None = None
+    server_torn_down = False
+    try:
+        if part.cmd is not None:
+            target_cmd = list(part.cmd)
+        else:
+            if part.server_cmd is None or part.client_cmd is None or srv_log is None:
+                raise RuntimeError(f"invalid server/client part configuration for {part.name!r}")
+            try:
+                server_proc = _spawn_session(part.server_cmd, env=part_env, cwd=part.cwd, log_path=srv_log)
+            except _LogOpenError as exc:
+                return _fail(1, f"failed to open server log: {exc}")
+            except OSError as exc:
+                srv_log_opened = True
+                return _fail(_errno_exit_code(exc), f"failed to spawn server: {exc}")
+            srv_log_opened = True
+            srv_dl = (
+                min(deadline, start + part.server_start_timeout)
+                if deadline is not None
+                else (start + part.server_start_timeout)
+            )
+            port, srv_err = _wait_server_port(server_proc, srv_log, cancel, srv_dl)
+            if port is None:
+                srv_rc = _teardown_pgid(server_proc, terminate=True)
+                server_torn_down = True
+                if srv_err == "cancelled" or cancel.cancelled:
+                    return _cancelled()
+                if srv_err == "server readiness timed out" and deadline is not None and time.monotonic() >= deadline:
+                    return _fail(_TIMEOUT_EXIT_CODE, f"timed out after {part.timeout}s waiting for server readiness")
+                return _fail(srv_rc or 1, f"{srv_err} (server exit {srv_rc})")
+            target_cmd = [a.replace("{port}", str(port)) for a in part.client_cmd]
+
+        if cancel.cancelled:
+            return _cancelled()
+        if deadline is not None and time.monotonic() >= deadline:
+            return _fail(_TIMEOUT_EXIT_CODE, f"timed out after {part.timeout}s")
+
+        log_fd = -1
+        try:
+            log_fd = _open_safe_log_fd(log_path)
+            log_opened = True
+        except _LogOpenError as exc:
+            return _fail(1, f"failed to open log: {exc}")
+        try:
+            rc, was_cancelled, timed_out, err = (
+                _run_cmd_in_xvfb(
+                    target_cmd,
+                    parent_dir=canonical_run_dir,
+                    screen=part.screen,
+                    env=part_env,
+                    cwd=part.cwd,
+                    cancel=cancel,
+                    deadline=deadline,
+                    log_fd=log_fd,
+                )
+                if part.xvfb
+                else _run_cmd(
+                    target_cmd,
+                    env=part_env,
+                    cwd=part.cwd,
+                    cancel=cancel,
+                    deadline=deadline,
+                    log_fd=log_fd,
+                )
+            )
+        finally:
+            if log_fd >= 0:
+                os.close(log_fd)
+
+        if was_cancelled:
+            return _cancelled()
+        if timed_out or err or rc != 0:
+            label = "client exit code" if server_proc is not None else "exit code"
+            return _fail(rc, f"timed out after {part.timeout}s" if timed_out else (err or f"{label} {rc}"))
+        if server_proc is not None:
+            if _leader_exited(server_proc.pid):
+                srv_rc = _teardown_pgid(server_proc, terminate=True)
+                server_torn_down = True
+                return _fail(srv_rc or 1, f"server exited before client finished (exit {srv_rc})")
+            _teardown_pgid(server_proc, terminate=True, grace_s=_SERVER_TERM_GRACE_S)
+            server_torn_down = True
+            if cancel.cancelled:
+                return _cancelled()
+
+        if part.expect_regex is not None or part.forbid_regex is not None:
+            log_text, _ = _read_file_nofollow(log_path)
+            if log_text is None:
+                return _fail(1, "failed to read log for regex check")
+            if part.expect_regex is not None and part.expect_regex.search(log_text) is None:
+                return _fail(1, f"expect_regex not matched: {part.expect_regex.pattern}")
+            if part.forbid_regex is not None and part.forbid_regex.search(log_text) is not None:
+                return _fail(1, f"forbid_regex matched: {part.forbid_regex.pattern}")
+        if part.expect_server_regex is not None and srv_log is not None:
+            srv_text, _ = _read_file_nofollow(srv_log)
+            if srv_text is None:
+                return _fail(1, "failed to read server log for regex check")
+            if part.expect_server_regex.search(srv_text) is None:
+                return _fail(1, f"expect_server_regex not matched: {part.expect_server_regex.pattern}")
+        return _PartResult(part.name, "PASS", 0, "", time.monotonic() - start, log_path, srv_log)
+    finally:
+        if server_proc is not None and not server_torn_down and server_proc.returncode is None:
+            _teardown_pgid(server_proc, terminate=True)
 
 
 def _req_str(val: object, label: str, *, allow_empty: bool = False) -> str:
@@ -450,49 +903,215 @@ def _validate_screen(raw: object, label: str = "--screen") -> str:
     return s
 
 
-def _validate_timeout(raw: object, label: str = "--timeout") -> float:
-    if isinstance(raw, bool) or not isinstance(raw, str):
+def _validate_pos_float(raw: object, label: str = "--timeout", *, allow_number: bool = False) -> float:
+    if isinstance(raw, bool):
         raise _CliError(f"{label} must be a positive finite number")
-    s = _req_str(raw, label)
-    if not s.isascii() or s != s.strip() or "_" in s or len(s) > 128:
-        raise _CliError(f"invalid {label} {s[:64]!r}: expected positive finite number")
-    try:
-        val = float(s)
-    except (ValueError, OverflowError) as exc:
-        raise _CliError(f"invalid {label} {s[:64]!r}: expected positive finite number") from exc
+    if isinstance(raw, str):
+        s = _req_str(raw, label)
+        if not s.isascii() or s != s.strip() or "_" in s or len(s) > 128:
+            raise _CliError(f"invalid {label} {s[:64]!r}: expected positive finite number")
+        try:
+            val = float(s)
+        except (ValueError, OverflowError) as exc:
+            raise _CliError(f"invalid {label} {s[:64]!r}: expected positive finite number") from exc
+    elif allow_number and isinstance(raw, (int, float)):
+        try:
+            val = float(raw)
+        except (ValueError, OverflowError) as exc:
+            raise _CliError(f"invalid {label}: expected positive finite number") from exc
+    else:
+        raise _CliError(f"{label} must be a positive finite number")
     if not math.isfinite(val) or val <= 0:
-        raise _CliError(f"invalid {label} {s!r}: must be positive and finite")
+        raise _CliError(f"invalid {label}: must be positive and finite")
     return val
 
 
-def _parse_opts(args: list[str], allowed: frozenset[str]) -> tuple[dict[str, str], list[str]]:
+def _validate_jobs(raw: str, label: str) -> int:
+    s = _req_str(raw, label)
+    if not _UINT_RE.fullmatch(s) or len(s) > 16:
+        raise _CliError(f"invalid {label} {s[:32]!r}: expected integer in 1..{_MAX_JOBS}")
+    try:
+        val = int(s)
+    except ValueError as exc:
+        raise _CliError(f"invalid {label} {s[:32]!r}: expected integer in 1..{_MAX_JOBS}") from exc
+    if not (1 <= val <= _MAX_JOBS):
+        raise _CliError(f"invalid {label} {s!r}: expected integer in 1..{_MAX_JOBS}")
+    return val
+
+
+def _validate_run_dir(raw: str) -> str:
+    run_dir = _req_str(raw, "--run-dir")
+    try:
+        canonical = os.path.realpath(run_dir)
+    except (OSError, ValueError) as exc:
+        raise _CliError(f"invalid --run-dir {run_dir!r}: {exc}") from exc
+    if os.path.lexists(canonical) and not os.path.isdir(canonical):
+        raise _CliError(f"--run-dir {run_dir!r} resolves to a non-directory")
+    cur = canonical
+    while not os.path.lexists(cur):
+        parent = os.path.dirname(cur)
+        if parent == cur:
+            break
+        cur = parent
+    if os.path.lexists(cur) and not os.path.isdir(cur):
+        raise _CliError(f"--run-dir {run_dir!r} has non-directory ancestor {cur!r}")
+    return canonical
+
+
+def _no_dup_object_pairs(pairs: list[tuple[str, object]]) -> dict[str, object]:
+    obj: dict[str, object] = {}
+    for k, v in pairs:
+        if k in obj:
+            raise ValueError(f"duplicate JSON key: {k!r}")
+        obj[k] = v
+    return obj
+
+
+def _reject_json_constant(tok: str) -> object:
+    raise ValueError(f"invalid JSON constant: {tok!r}")
+
+
+def _load_manifest(manifest_arg: str) -> list[_Part]:
+    _req_str(manifest_arg, "--manifest")
+    try:
+        if manifest_arg == "-":
+            raw_text = sys.stdin.read()
+        else:
+            with open(manifest_arg, encoding="utf-8") as f:
+                raw_text = f.read()
+        data = json.loads(
+            raw_text,
+            object_pairs_hook=_no_dup_object_pairs,
+            parse_constant=_reject_json_constant,
+        )
+    except (OSError, UnicodeDecodeError, ValueError, OverflowError, RecursionError, MemoryError) as exc:
+        raise _CliError(f"cannot load manifest {manifest_arg!r}: {exc}") from exc
+    if not isinstance(data, list) or not data:
+        raise _CliError("manifest must be a non-empty JSON array of part objects")
+
+    def _cmd_list(raw: object, label: str) -> tuple[str, ...]:
+        if not isinstance(raw, list) or not raw:
+            raise _CliError(f"{label} must be a non-empty list of strings")
+        return tuple(_req_str(x, f"{label}[{i}]", allow_empty=(i > 0)) for i, x in enumerate(raw))
+
+    def _opt_re(item: dict[str, object], key: str, pfx: str) -> re.Pattern[str] | None:
+        if (pat := item.get(key)) is None:
+            return None
+        try:
+            return re.compile(_req_str(pat, f"{pfx}.{key}", allow_empty=True), re.MULTILINE)
+        except (re.error, OverflowError, MemoryError, ValueError, RecursionError) as exc:
+            raise _CliError(f"{pfx}.{key} invalid regex: {exc}") from exc
+
+    parts: list[_Part] = []
+    seen: set[str] = set()
+    seen_files: set[str] = set()
+    for idx, item in enumerate(data):
+        pfx = f"manifest[{idx}]"
+        if not isinstance(item, dict):
+            raise _CliError(f"{pfx} must be an object")
+        if unknown := sorted(set(item) - _PART_KEYS):
+            raise _CliError(f"{pfx} has unknown keys: {', '.join(unknown)}")
+        name = _req_str(item.get("name"), f"{pfx}.name")
+        if not _SLUG_RE.fullmatch(name) or name in seen:
+            raise _CliError(f"{pfx}.name {name!r} invalid or duplicate slug")
+        seen.add(name)
+
+        has_cmd, has_srv, has_cli = "cmd" in item, "server_cmd" in item, "client_cmd" in item
+        if has_cmd == (has_srv or has_cli) or has_srv != has_cli:
+            raise _CliError(f"{pfx} ({name}) must specify either 'cmd' or both 'server_cmd' and 'client_cmd'")
+        if has_cmd and ("expect_server_regex" in item or "server_start_timeout" in item):
+            raise _CliError(f"{pfx} ({name}) server-only options require 'server_cmd'")
+        dests = (f"{name}.log", f"{name}.state", f"{name}.server.log") if has_srv else (f"{name}.log", f"{name}.state")
+        for dest in dests:
+            if dest in seen_files:
+                raise _CliError(f"{pfx} ({name}) derived destination {dest!r} collides with another part")
+            seen_files.add(dest)
+        if type(xvfb_raw := item.get("xvfb", False)) is not bool:
+            raise _CliError(f"{pfx}.xvfb must be a boolean")
+        if not isinstance(env_raw := item.get("env", {}), dict):
+            raise _CliError(f"{pfx}.env must be an object")
+        env: dict[str, str] = {}
+        for k, v in env_raw.items():
+            ks = _req_str(k, f"{pfx}.env key")
+            if "=" in ks:
+                raise _CliError(f"{pfx}.env key {ks!r} must not contain '='")
+            env[ks] = _req_str(v, f"{pfx}.env[{ks!r}]", allow_empty=True)
+        cwd: str | None = None
+        if item.get("cwd") is not None:
+            cwd = _req_str(item["cwd"], f"{pfx}.cwd")
+            if not os.path.isdir(cwd):
+                raise _CliError(f"{pfx}.cwd {cwd!r} must be an existing directory")
+        fc = item.get("fail_exit_code")
+        if fc is not None and (type(fc) is not int or not (1 <= fc <= 255)):
+            raise _CliError(f"{pfx}.fail_exit_code must be an integer in 1..255")
+
+        parts.append(
+            _Part(
+                name=name,
+                cmd=_cmd_list(item["cmd"], f"{pfx}.cmd") if has_cmd else None,
+                server_cmd=_cmd_list(item["server_cmd"], f"{pfx}.server_cmd") if has_srv else None,
+                client_cmd=_cmd_list(item["client_cmd"], f"{pfx}.client_cmd") if has_cli else None,
+                xvfb=xvfb_raw,
+                screen=_validate_screen(item.get("screen", _DEFAULT_SCREEN), f"{pfx}.screen"),
+                env=env,
+                cwd=cwd,
+                expect_regex=_opt_re(item, "expect_regex", pfx),
+                forbid_regex=_opt_re(item, "forbid_regex", pfx),
+                expect_server_regex=_opt_re(item, "expect_server_regex", pfx),
+                fail_exit_code=fc,
+                timeout=(
+                    _validate_pos_float(item["timeout"], f"{pfx}.timeout", allow_number=True)
+                    if item.get("timeout") is not None
+                    else None
+                ),
+                server_start_timeout=(
+                    _validate_pos_float(
+                        item["server_start_timeout"], f"{pfx}.server_start_timeout", allow_number=True
+                    )
+                    if item.get("server_start_timeout") is not None
+                    else _SERVER_START_TIMEOUT_S
+                ),
+            )
+        )
+    return parts
+
+
+def _parse_opts(
+    args: list[str], allowed: frozenset[str], *, require_dash_dash: bool, sub: str
+) -> tuple[dict[str, str], list[str]]:
     opts: dict[str, str] = {}
     i = 0
     while i < len(args):
         tok = _req_str(args[i], "argument", allow_empty=True)
         if tok == "--":
-            return opts, args[i + 1 :]
+            if require_dash_dash:
+                return opts, args[i + 1 :]
+            raise _CliError(f"unexpected positional argument for {sub}: {tok!r}")
         if not tok.startswith("-"):
-            raise _CliError("xvfb requires '--' before command")
+            if require_dash_dash:
+                raise _CliError(f"{sub} requires '--' before command")
+            raise _CliError(f"unexpected positional argument for {sub}: {tok!r}")
         if "=" in tok:
             flag, val = tok.split("=", 1)
             i += 1
             if flag not in allowed or flag in opts:
-                raise _CliError(f"{'duplicate' if flag in opts else 'unknown'} option for xvfb: {flag!r}")
+                raise _CliError(f"{'duplicate' if flag in opts else 'unknown'} option for {sub}: {flag!r}")
         else:
             flag = tok
             if flag not in allowed or flag in opts:
-                raise _CliError(f"{'duplicate' if flag in opts else 'unknown'} option for xvfb: {flag!r}")
+                raise _CliError(f"{'duplicate' if flag in opts else 'unknown'} option for {sub}: {flag!r}")
             if i + 1 >= len(args):
                 raise _CliError(f"missing value for {flag!r}")
             val = args[i + 1]
             i += 2
         opts[flag] = _req_str(val, flag, allow_empty=True)
-    raise _CliError("xvfb requires '--' followed by a non-empty command")
+    if require_dash_dash:
+        raise _CliError(f"{sub} requires '--' followed by a non-empty command")
+    return opts, []
 
 
 def _parse_xvfb(args: list[str]) -> tuple[str | None, str, float | None, list[str]]:
-    opts, rest = _parse_opts(args, frozenset(("--dir", "--screen", "--timeout")))
+    opts, rest = _parse_opts(args, frozenset(("--dir", "--screen", "--timeout")), require_dash_dash=True, sub="xvfb")
     parent_dir: str | None = None
     if "--dir" in opts:
         d = _req_str(opts["--dir"], "--dir")
@@ -500,11 +1119,38 @@ def _parse_xvfb(args: list[str]) -> tuple[str | None, str, float | None, list[st
             raise _CliError(f"--dir {d!r} must be an existing directory")
         parent_dir = os.path.realpath(d)
     screen = _validate_screen(opts["--screen"]) if "--screen" in opts else _DEFAULT_SCREEN
-    timeout = _validate_timeout(opts["--timeout"]) if "--timeout" in opts else None
+    timeout = _validate_pos_float(opts["--timeout"], "--timeout") if "--timeout" in opts else None
     cmd = [_req_str(a, "command argument", allow_empty=(idx > 0)) for idx, a in enumerate(rest)]
     if not cmd:
         raise _CliError("xvfb requires a non-empty command")
     return parent_dir, screen, timeout, cmd
+
+
+def _parse_run(args: list[str]) -> tuple[str, int, list[_Part]]:
+    opts, _ = _parse_opts(args, frozenset(("--run-dir", "--jobs", "--manifest")), require_dash_dash=False, sub="run")
+    if "--run-dir" not in opts or "--manifest" not in opts:
+        raise _CliError("run requires --run-dir <dir> and --manifest <path|->")
+    canonical_run_dir = _validate_run_dir(opts["--run-dir"])
+    if "--jobs" in opts:
+        jobs = _validate_jobs(opts["--jobs"], "--jobs")
+    else:
+        env_jobs = os.environ.get("SMOKE_JOBS")
+        jobs = (
+            _validate_jobs(env_jobs, "SMOKE_JOBS")
+            if (env_jobs is not None and env_jobs != "")
+            else min(4, max(1, _physical_core_count()))
+        )
+    return canonical_run_dir, jobs, _load_manifest(_req_str(opts["--manifest"], "--manifest"))
+
+
+def _dump_section(stream: TextIO, header: str, path: str) -> None:
+    text, truncated = _read_file_nofollow(path, _DIAG_MAX_BYTES)
+    if not text:
+        return
+    _write_stream(stream, f"{header}\n")
+    if truncated:
+        _write_stream(stream, f"... (truncated to last {_DIAG_MAX_BYTES} bytes; full log: {path}) ...\n")
+    _write_stream(stream, text + ("" if text.endswith("\n") else "\n"))
 
 
 def _cmd_xvfb(parent_dir: str | None, screen: str, timeout: float | None, cmd: list[str]) -> int:
@@ -518,11 +1164,87 @@ def _cmd_xvfb(parent_dir: str | None, screen: str, timeout: float | None, cmd: l
         if was_cancelled:
             return 1
         if timed_out:
-            sys.stderr.write(f"smoke_run xvfb: timed out after {timeout}s\n")
+            _write_err(f"smoke_run xvfb: timed out after {timeout}s\n")
             return _TIMEOUT_EXIT_CODE
         if err:
-            sys.stderr.write(f"smoke_run xvfb: {err}\n")
+            _write_err(f"smoke_run xvfb: {err}\n")
         return rc
+
+    return _run_managed(_body)
+
+
+def _cmd_run(canonical_run_dir: str, jobs: int, parts: list[_Part]) -> int:
+    try:
+        os.makedirs(canonical_run_dir, exist_ok=True)
+    except OSError as exc:
+        _write_err(f"smoke_run run: failed to create --run-dir {canonical_run_dir!r}: {exc}\n")
+        return 1
+    lp_threads = max(1, _physical_core_count() // jobs)
+    results: dict[str, _PartResult] = {}
+
+    def _emit(res: _PartResult) -> None:
+        stream = sys.stdout if res.status == "PASS" else sys.stderr
+        suffix = f": {res.reason}" if res.status == "FAIL" else ""
+        _write_stream(stream, f"{res.status} {res.name} ({res.duration_s:.2f}s){suffix}\n")
+        stream.flush()
+
+    def _body(cancel: _CancelState) -> int:
+        with ThreadPoolExecutor(max_workers=min(jobs, len(parts))) as pool:
+            futs: dict[Future[_PartResult], _Part] = {
+                pool.submit(
+                    _execute_part, p, canonical_run_dir=canonical_run_dir, lp_threads=lp_threads, cancel=cancel
+                ): p
+                for p in parts
+            }
+            pending: set[Future[_PartResult]] = set(futs)
+            while pending:
+                if cancel.cancelled:
+                    for fut in list(pending):
+                        if fut.cancel():
+                            pending.discard(fut)
+                            p = futs[fut]
+                            res = _PartResult(p.name, "CANCELLED", 0, "cancelled", 0.0, None, None, started=False)
+                            results[p.name] = res
+                            _emit(res)
+                if not pending:
+                    break
+                done, pending = wait(pending, timeout=0.05, return_when=FIRST_COMPLETED)
+                for fut in done:
+                    p = futs[fut]
+                    try:
+                        res = fut.result()
+                    except Exception as exc:
+                        eff = p.fail_exit_code if p.fail_exit_code is not None else 1
+                        cancel.fail(eff)
+                        res = _PartResult(p.name, "FAIL", eff, f"internal error: {exc}", 0.0, None, None)
+                    results[p.name] = res
+                    _emit(res)
+
+        for status, tag in (("FAIL", None), ("CANCELLED", "(nonempty log)")):
+            for p in parts:
+                res = results.get(p.name)
+                if res is None or res.status != status or (status == "CANCELLED" and not res.started):
+                    continue
+                hdr = (
+                    f"=== FAIL {res.name}: {res.reason} ==="
+                    if tag is None
+                    else f"=== CANCELLED {res.name} {tag} ==="
+                )
+                if res.log_path is not None:
+                    _dump_section(sys.stderr, hdr, res.log_path)
+                if res.server_log_path is not None:
+                    _dump_section(sys.stderr, f"--- {status} {res.name} server log ---", res.server_log_path)
+
+        sys.stdout.flush()
+        sys.stderr.flush()
+        if cancel.signal_num is not None:
+            return 128 + cancel.signal_num
+        if cancel.trigger_exit_code is not None:
+            return cancel.trigger_exit_code
+        if len(results) != len(parts) or any(r.status != "PASS" for r in results.values()):
+            sys.stderr.write("smoke_run run: incomplete part results\n")
+            return 1
+        return 0
 
     return _run_managed(_body)
 
@@ -534,28 +1256,37 @@ def main(argv: list[str] | None = None) -> int:
         try:
             _enable_subreaper()
         except OSError as exc:
-            sys.stderr.write(f"smoke_run: failed to enable Linux subreaper: {exc}\n")
+            _write_err(f"smoke_run: failed to enable Linux subreaper: {exc}\n")
             return 1
     args = list(sys.argv[1:] if argv is None else argv)
     try:
         for arg in args:
             _req_str(arg, "argument", allow_empty=True)
         if not args:
-            raise _CliError("usage: smoke_run.py xvfb [--dir DIR] [--screen WxHxD] [--timeout S] -- CMD...")
+            raise _CliError("usage: smoke_run.py <xvfb|run> [options]")
         sub = _req_str(args[0], "subcommand")
         if sub in ("-h", "--help"):
-            sys.stdout.write(_XVFB_USAGE)
+            sys.stdout.write(_USAGE)
             return 0
-        if sub != "xvfb":
+        if sub == "xvfb":
+            xvfb_args = _parse_xvfb(args[1:])
+            run_args = None
+        elif sub == "run":
+            xvfb_args = None
+            run_args = _parse_run(args[1:])
+        else:
             raise _CliError(f"unknown subcommand: {sub!r}")
-        parent_dir, screen, timeout, cmd = _parse_xvfb(args[1:])
     except _CliError as exc:
-        sys.stderr.write(f"smoke_run: {exc}\n")
+        _write_err(f"smoke_run: {exc}\n")
         return 2
     if sys.platform != "linux":
-        sys.stderr.write("smoke_run: Linux is required (PR_SET_CHILD_SUBREAPER / Xvfb)\n")
+        _write_err("smoke_run: Linux is required (PR_SET_CHILD_SUBREAPER / Xvfb)\n")
         return 1
-    return _cmd_xvfb(parent_dir, screen, timeout, cmd)
+    if xvfb_args is not None:
+        return _cmd_xvfb(*xvfb_args)
+    if run_args is None:
+        raise RuntimeError("unreachable")
+    return _cmd_run(*run_args)
 
 
 if __name__ == "__main__":

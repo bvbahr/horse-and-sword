@@ -1,0 +1,1057 @@
+#!/usr/bin/env python3
+# SPDX-FileCopyrightText: Björn Roberg
+# SPDX-License-Identifier: EUPL-1.2
+"""In-process subreaper CLI test suite for dev/smoke_run.py run (D-RQ22FRPXTSJNXIVN).
+
+Uses the shared in-process subreaper harness (dev/smoke_test_harness.py) so every
+test proves zero leaked descendants to confirmed ECHILD and zero leaked
+smoke-xvfb-* directories inside per-test TemporaryDirectory() roots.
+"""
+
+from __future__ import annotations
+
+import importlib.util
+import json
+import os
+from pathlib import Path
+import signal
+import sys
+import tempfile
+import textwrap
+import time
+import unittest
+from unittest import mock
+
+_REPO_ROOT = str(Path(__file__).resolve().parent.parent)
+if _REPO_ROOT not in sys.path:
+    sys.path.insert(0, _REPO_ROOT)
+
+from dev.smoke_test_harness import (  # noqa: E402
+    CliResult,
+    REPO_ROOT,
+    TEMP_PREFIX,
+    WAIT_STOPPED_SNIPPET,
+    XLIB_OPEN_SNIPPET,
+    assert_socket_gone_or_replaced,
+    create_trap_ps_dir,
+    leaked_xvfb_dirs,
+    run_cli,
+    set_up_subreaper_module,
+    tear_down_subreaper_module,
+)
+
+setUpModule = set_up_subreaper_module
+tearDownModule = tear_down_subreaper_module
+
+SMOKE_RUN = str(REPO_ROOT / "dev" / "smoke_run.py")
+
+_STDIN_EXEC_WRAPPER = (
+    "import os, sys; "
+    "fd = os.open(sys.argv[1], os.O_RDONLY); "
+    "os.dup2(fd, 0); "
+    "os.close(fd); "
+    "os.execv(sys.executable, [sys.executable, '-B', *sys.argv[2:]])"
+)
+
+_SIGCHLD_IGN_EXEC_WRAPPER = (
+    "import os, signal, sys; "
+    "signal.signal(signal.SIGCHLD, signal.SIG_IGN); "
+    "os.execv(sys.executable, [sys.executable, '-B', *sys.argv[1:]])"
+)
+
+_IDEMPOTENT_TERM_MARKER_CODE = textwrap.dedent("""
+    import os, signal, sys, time
+    signaled = False
+    def _on_term(_sig, _frame):
+        global signaled
+        if signaled:
+            return
+        signaled = True
+        fd = os.open(sys.argv[2], os.O_CREAT | os.O_WRONLY, 0o600)
+        os.close(fd)
+    signal.signal(signal.SIGTERM, _on_term)
+    fd = os.open(sys.argv[1], os.O_CREAT | os.O_WRONLY, 0o600)
+    os.close(fd)
+    while True:
+        time.sleep(1)
+""")
+
+_TEST_SERVER_CODE = textwrap.dedent("""
+    import signal, socket, sys, time
+    mode = sys.argv[1]
+    if mode == "early-die":
+        print("server: fatal init error", flush=True)
+        raise SystemExit(3)
+    if mode == "never-ready":
+        print("server: hanging before readiness", flush=True)
+        while True:
+            time.sleep(1)
+    with socket.socket(socket.AF_INET, socket.SOCK_STREAM) as s:
+        s.bind(("127.0.0.1", 0))
+        s.listen(4)
+        print(f"Horse & Sword server up: test on 127.0.0.1:{s.getsockname()[1]}, 1 seats", flush=True)
+        stop = False
+        def _on_term(_sig, _f):
+            global stop
+            stop = True
+        signal.signal(signal.SIGTERM, _on_term)
+        s.settimeout(0.05)
+        while not stop:
+            try:
+                conn, _ = s.accept()
+            except TimeoutError:
+                continue
+            with conn:
+                conn.sendall(b"PONG\\n")
+            if mode == "die-after-accept":
+                print("server: dying before client finishes", flush=True)
+                raise SystemExit(0)
+    if mode != "silent-shutdown":
+        print("server: clean shutdown", flush=True)
+""")
+
+_TEST_CLIENT_CODE = XLIB_OPEN_SNIPPET + textwrap.dedent("""
+    import ctypes, json, os, socket, sys, time
+    host, port_s = sys.argv[1].split(":")
+    delay_s = float(sys.argv[2])
+    exit_rc = int(sys.argv[3])
+    sock_out = sys.argv[4]
+    if os.environ.get("DISPLAY"):
+        x11 = load_xlib()
+        dpy = x11.XOpenDisplay(None)
+        if not dpy:
+            raise SystemExit("client failed to open Xvfb display")
+        disp = os.environ["DISPLAY"]
+        sock_path = f"/tmp/.X11-unix/X{disp.lstrip(':')}"
+        sst = os.lstat(sock_path)
+        if sock_out:
+            with open(sock_out, "w", encoding="utf-8") as sf:
+                json.dump({"sock_path": sock_path, "sock_dev": sst.st_dev, "sock_ino": sst.st_ino}, sf)
+        x11.XCloseDisplay(dpy)
+    with socket.create_connection((host, int(port_s)), timeout=5.0) as c:
+        if c.recv(64).decode("utf-8", "replace").strip() != "PONG":
+            raise SystemExit("unexpected server reply")
+    if delay_s > 0:
+        time.sleep(delay_s)
+    print(f"client: connected to {port_s} ok", flush=True)
+    if exit_rc != 0:
+        raise SystemExit(exit_rc)
+""")
+
+
+def _load_smoke_run_module() -> object:
+    spec = importlib.util.spec_from_file_location("_smoke_run_module_under_test", SMOKE_RUN)
+    if spec is None or spec.loader is None:
+        raise RuntimeError(f"failed to create module spec for {SMOKE_RUN}")
+    mod = importlib.util.module_from_spec(spec)
+    with mock.patch.object(sys, "dont_write_bytecode", True):
+        spec.loader.exec_module(mod)
+    return mod
+
+
+@unittest.skipUnless(sys.platform == "linux", "dev/smoke_run.py requires Linux PR_SET_CHILD_SUBREAPER and Xvfb")
+class SmokeRunCliTests(unittest.TestCase):
+    _trap_tmp: tempfile.TemporaryDirectory[str]
+    _trap_bin: str
+
+    @classmethod
+    def setUpClass(cls) -> None:
+        cls._trap_tmp = tempfile.TemporaryDirectory(prefix=TEMP_PREFIX)
+        cls._trap_bin = create_trap_ps_dir(cls._trap_tmp.name)
+
+    @classmethod
+    def tearDownClass(cls) -> None:
+        cls._trap_tmp.cleanup()
+
+    def _env(
+        self,
+        extra: dict[str, str] | None = None,
+        *,
+        drop: tuple[str, ...] = (),
+    ) -> dict[str, str]:
+        env = dict(os.environ)
+        for key in drop:
+            env.pop(key, None)
+        env["PATH"] = f"{self._trap_bin}:{env.get('PATH', '')}"
+        env["PYTHONDONTWRITEBYTECODE"] = "1"
+        if extra:
+            env.update(extra)
+        return env
+
+    def _run_smoke(
+        self,
+        *cli_args: str,
+        env: dict[str, str] | None = None,
+        timeout_s: float = 20.0,
+        signal_on_ready: tuple[str, int] | None = None,
+        ready_timeout_s: float = 10.0,
+    ) -> CliResult:
+        return run_cli(
+            [sys.executable, "-B", SMOKE_RUN, *cli_args],
+            env=self._env() if env is None else env,
+            timeout_s=timeout_s,
+            signal_on_ready=signal_on_ready,
+            ready_timeout_s=ready_timeout_s,
+        )
+
+    def _run_smoke_stdin(
+        self,
+        manifest_path: str,
+        *cli_args: str,
+        env: dict[str, str] | None = None,
+        timeout_s: float = 20.0,
+        signal_on_ready: tuple[str, int] | None = None,
+        ready_timeout_s: float = 10.0,
+    ) -> CliResult:
+        return run_cli(
+            [sys.executable, "-B", "-c", _STDIN_EXEC_WRAPPER, manifest_path, SMOKE_RUN, *cli_args],
+            env=self._env() if env is None else env,
+            timeout_s=timeout_s,
+            signal_on_ready=signal_on_ready,
+            ready_timeout_s=ready_timeout_s,
+        )
+
+    def _write_manifest(self, td: str, name: str, payload: object) -> str:
+        path = os.path.join(td, name)
+        text = payload if isinstance(payload, str) else json.dumps(payload)
+        Path(path).write_text(text, encoding="utf-8")
+        return path
+
+    def test_trap_ps_is_armed(self) -> None:
+        res = run_cli(["ps"], env=self._env(), timeout_s=5.0)
+        self.assertEqual((res.returncode, res.timed_out, res.leaked_pids), (99, False, []), res)
+        self.assertIn("TRAP", res.stderr)
+
+    def test_help_and_cli_validation_exit_2_no_side_effects(self) -> None:
+        for flag in ("-h", "--help"):
+            with self.subTest(help_flag=flag):
+                res = self._run_smoke(flag, timeout_s=10.0)
+                self.assertEqual((res.returncode, res.timed_out, res.leaked_pids), (0, False, []), res)
+                self.assertIn("xvfb", res.stdout)
+                self.assertIn("run", res.stdout)
+                self.assertIn("--run-dir", res.stdout)
+                self.assertIn("--jobs", res.stdout)
+                self.assertIn("--manifest", res.stdout)
+                self.assertEqual(res.stderr, "")
+
+        with tempfile.TemporaryDirectory(prefix=TEMP_PREFIX) as td:
+            run_dir = os.path.join(td, "should-not-exist")
+            reg_file = os.path.join(td, "a-file")
+            sym_file = os.path.join(td, "sym-to-file")
+            sym_loop = os.path.join(td, "sym-loop")
+            bad_utf8 = os.path.join(td, "bad-utf8.json")
+            Path(reg_file).write_text("x", encoding="utf-8")
+            os.symlink(reg_file, sym_file)
+            os.symlink(sym_loop, sym_loop)
+            Path(bad_utf8).write_bytes(b"\xff\xfe\xfd")
+            ok_manifest = self._write_manifest(td, "ok.json", [{"name": "ok", "cmd": ["true"]}])
+
+            bad_jobs = ("", "0", "-1", "1025", "abc", "\u0662", "1_0", " 1", "1\n", "9" * 5000)
+            bad_cli: list[tuple[list[str], dict[str, str] | None]] = [
+                (["run"], None),
+                (["run", "--run-dir", run_dir], None),
+                (["run", "--manifest", ok_manifest], None),
+                (["run", "--run-dir", "", "--manifest", ok_manifest], None),
+                (["run", "--run-dir=", "--manifest", ok_manifest], None),
+                (["run", "--run-dir", reg_file, "--manifest", ok_manifest], None),
+                (["run", "--run-dir", sym_file, "--manifest", ok_manifest], None),
+                (["run", "--run-dir", sym_loop, "--manifest", ok_manifest], None),
+                (["run", "--run-dir", os.path.join(reg_file, "sub"), "--manifest", ok_manifest], None),
+                (["run", "--run-dir", run_dir, "--manifest", ""], None),
+                (["run", "--run-dir", run_dir, "--manifest", "-"], None),
+                (["run", "--run-dir", run_dir, "--manifest", td], None),
+                (["run", "--run-dir", run_dir, "--manifest", bad_utf8], None),
+                (["run", "--run-dir", run_dir, "--manifest", os.path.join(td, "missing.json")], None),
+                (["run", "--run-dir", run_dir, "--manifest", ok_manifest, "--jobs"], None),
+                (["run", "--run-dir", run_dir, "--manifest", ok_manifest, "--extra", "1"], None),
+                (["run", "--run-dir", run_dir, "--manifest", ok_manifest, "--extra=1"], None),
+                (["run", "--run-dir", run_dir, "--manifest", ok_manifest, os.fsdecode(b"--\xff"), "1"], None),
+                (["run", "--run-dir", run_dir, "--manifest", ok_manifest, os.fsdecode(b"--\xff=1")], None),
+                (["run", "--run-dir", run_dir, "--manifest", ok_manifest, "pos"], None),
+                (["run", "--run-dir", run_dir, "--manifest", ok_manifest, "--"], None),
+                (["run", "--run-dir", run_dir, "--jobs", "1", "--jobs=2", "--manifest", ok_manifest], None),
+                (["run", "--run-dir", run_dir, "--run-dir", run_dir, "--manifest", ok_manifest], None),
+                (["run", "--run-dir", run_dir, "--manifest", ok_manifest, "--manifest", ok_manifest], None),
+                *((["run", "--run-dir", run_dir, "--manifest", ok_manifest, "--jobs", j], None) for j in bad_jobs),
+                *(
+                    (["run", "--run-dir", run_dir, "--manifest", ok_manifest], {"SMOKE_JOBS": j})
+                    for j in bad_jobs
+                    if j != ""
+                ),
+            ]
+            for args, extra_env in bad_cli:
+                with self.subTest(args=args, extra_env=extra_env):
+                    res = self._run_smoke(*args, env=self._env(extra_env, drop=("SMOKE_JOBS",)), timeout_s=10.0)
+                    self.assertEqual((res.returncode, res.timed_out, res.leaked_pids), (2, False, []), res)
+                    self.assertTrue(res.stderr.strip(), res)
+                    self.assertFalse(os.path.exists(run_dir))
+
+            huge_repeat = "a{" + ("9" * 5000) + "}"
+            deep_re = ("(" * 5000) + "a" + (")" * 5000)
+            bad_manifests: list[tuple[str, str]] = [
+                ("malformed_json", "{not json"),
+                ("empty_array", "[]"),
+                ("top_object", "{}"),
+                ("non_object_item", "[1]"),
+                ("dup_json_key", '[{"name":"a","cmd":["true"],"cmd":["false"]}]'),
+                ("json_nan", '[{"name":"a","cmd":["true"],"timeout":NaN}]'),
+                ("json_inf", '[{"name":"a","cmd":["true"],"timeout":Infinity}]'),
+                ("deep_json", ("[" * 5000) + ("]" * 5000)),
+                ("unknown_key", json.dumps([{"name": "u", "cmd": ["true"], "bogus": 1}])),
+                ("slug_escape", json.dumps([{"name": "../escape", "cmd": ["true"]}])),
+                ("slug_slash", json.dumps([{"name": "a/b", "cmd": ["true"]}])),
+                ("slug_hidden", json.dumps([{"name": ".hidden", "cmd": ["true"]}])),
+                ("slug_long", json.dumps([{"name": "a" * 65, "cmd": ["true"]}])),
+                ("slug_newline", json.dumps([{"name": "ok\n", "cmd": ["true"]}])),
+                ("slug_dup", json.dumps([{"name": "dup", "cmd": ["true"]}, {"name": "dup", "cmd": ["true"]}])),
+                (
+                    "collision_srv_first",
+                    json.dumps([
+                        {"name": "a", "server_cmd": ["true"], "client_cmd": ["true"]},
+                        {"name": "a.server", "cmd": ["true"]},
+                    ]),
+                ),
+                (
+                    "collision_cmd_first",
+                    json.dumps([
+                        {"name": "a.server", "cmd": ["true"]},
+                        {"name": "a", "server_cmd": ["true"], "client_cmd": ["true"]},
+                    ]),
+                ),
+                ("missing_cmds", json.dumps([{"name": "none"}])),
+                ("half_srv", json.dumps([{"name": "halfsrv", "server_cmd": ["true"]}])),
+                ("half_cli", json.dumps([{"name": "halfcli", "client_cmd": ["true"]}])),
+                ("both_modes", json.dumps([{"name": "both", "cmd": ["true"], "server_cmd": ["true"], "client_cmd": ["true"]}])),
+                ("srv_only_re_on_cmd", json.dumps([{"name": "s1", "cmd": ["true"], "expect_server_regex": "ok"}])),
+                ("srv_only_null_on_cmd", json.dumps([{"name": "s2", "cmd": ["true"], "expect_server_regex": None}])),
+                ("srv_only_to_on_cmd", json.dumps([{"name": "s3", "cmd": ["true"], "server_start_timeout": 5}])),
+                ("empty_cmd", json.dumps([{"name": "ec", "cmd": []}])),
+                ("empty_argv0", json.dumps([{"name": "e0", "cmd": [""]}])),
+                ("nul_name", json.dumps([{"name": "nul\u0000name", "cmd": ["true"]}])),
+                ("nul_cmd", json.dumps([{"name": "nulcmd", "cmd": ["echo", "a\u0000b"]}])),
+                ("nul_env", json.dumps([{"name": "nulenv", "cmd": ["true"], "env": {"K": "a\u0000b"}}])),
+                ("env_eq_key", json.dumps([{"name": "eq", "cmd": ["true"], "env": {"A=B": "1"}}])),
+                ("env_empty_key", json.dumps([{"name": "ek", "cmd": ["true"], "env": {"": "1"}}])),
+                ("env_not_dict", json.dumps([{"name": "ed", "cmd": ["true"], "env": []}])),
+                ("xvfb_not_bool", json.dumps([{"name": "xb", "cmd": ["true"], "xvfb": "true"}])),
+                ("cwd_missing", json.dumps([{"name": "cm", "cmd": ["true"], "cwd": os.path.join(td, "no-cwd")}])),
+                ("cwd_file", json.dumps([{"name": "cf", "cmd": ["true"], "cwd": reg_file}])),
+                ("fc_bool", json.dumps([{"name": "fc1", "cmd": ["true"], "fail_exit_code": True}])),
+                ("fc_zero", json.dumps([{"name": "fc2", "cmd": ["true"], "fail_exit_code": 0}])),
+                ("fc_high", json.dumps([{"name": "fc3", "cmd": ["true"], "fail_exit_code": 256}])),
+                ("fc_float", json.dumps([{"name": "fc4", "cmd": ["true"], "fail_exit_code": 1.5}])),
+                ("bad_screen", json.dumps([{"name": "sc1", "cmd": ["true"], "screen": "0x10x24"}])),
+                ("big_screen", json.dumps([{"name": "sc2", "cmd": ["true"], "screen": f"{'9' * 5000}x10x24"}])),
+                ("to_zero", json.dumps([{"name": "t1", "cmd": ["true"], "timeout": 0}])),
+                ("to_bool", json.dumps([{"name": "t2", "cmd": ["true"], "timeout": True}])),
+                ("to_underscore", json.dumps([{"name": "t3", "cmd": ["true"], "timeout": "1_0"}])),
+                ("to_space", json.dumps([{"name": "t4", "cmd": ["true"], "timeout": " 1.0"}])),
+                ("to_str_inf", json.dumps([{"name": "t5", "cmd": ["true"], "timeout": "1e500"}])),
+                ("to_big_int", '[{"name":"t6","cmd":["true"],"timeout":' + ("9" * 5000) + "}]"),
+                ("to_ovf_int", '[{"name":"t7","cmd":["true"],"timeout":' + ("1" + "0" * 400) + "}]"),
+                ("srv_to_neg", json.dumps([{"name": "st1", "server_cmd": ["true"], "client_cmd": ["true"], "server_start_timeout": -1}])),
+                ("re_syntax", json.dumps([{"name": "r1", "cmd": ["true"], "expect_regex": "[unclosed"}])),
+                ("re_overflow", json.dumps([{"name": "r2", "cmd": ["true"], "expect_regex": "a{4294967296}"}])),
+                ("re_digit_limit_valueerror", json.dumps([{"name": "r3", "cmd": ["true"], "expect_regex": huge_repeat}])),
+                ("re_deep", json.dumps([{"name": "r4", "cmd": ["true"], "expect_regex": deep_re}])),
+                ("forbid_syntax", json.dumps([{"name": "f1", "cmd": ["true"], "forbid_regex": "("}])),
+                ("forbid_digit_limit_valueerror", json.dumps([{"name": "f2", "cmd": ["true"], "forbid_regex": huge_repeat}])),
+                ("srv_re_syntax", json.dumps([{"name": "sr1", "server_cmd": ["true"], "client_cmd": ["true"], "expect_server_regex": "("}])),
+                ("srv_re_overflow", json.dumps([{"name": "sr2", "server_cmd": ["true"], "client_cmd": ["true"], "expect_server_regex": "a{4294967296}"}])),
+                ("srv_re_digit_limit_valueerror", json.dumps([{"name": "sr3", "server_cmd": ["true"], "client_cmd": ["true"], "expect_server_regex": huge_repeat}])),
+            ]
+            for label, mtext in bad_manifests:
+                mpath = self._write_manifest(td, f"bad-{label}.json", mtext)
+                with self.subTest(manifest=label, via="file"):
+                    res = self._run_smoke("run", "--run-dir", run_dir, "--manifest", mpath, timeout_s=10.0)
+                    self.assertEqual((res.returncode, res.timed_out, res.leaked_pids), (2, False, []), res)
+                    self.assertTrue(res.stderr.strip(), res)
+                    self.assertFalse(os.path.exists(run_dir))
+
+            # Verify stdin manifest validation normalization as well (including 5,000-digit regex ValueError).
+            for label in ("malformed_json", "re_digit_limit_valueerror", "forbid_digit_limit_valueerror", "collision_srv_first"):
+                mpath = os.path.join(td, f"bad-{label}.json")
+                with self.subTest(manifest=label, via="stdin"):
+                    res = self._run_smoke_stdin(mpath, "run", "--run-dir", run_dir, "--manifest", "-", timeout_s=10.0)
+                    self.assertEqual((res.returncode, res.timed_out, res.leaked_pids), (2, False, []), res)
+                    self.assertTrue(res.stderr.strip(), res)
+                    self.assertFalse(os.path.exists(run_dir))
+
+            if os.geteuid() != 0:
+                with self.subTest(case="unwritable_run_dir_parent"):
+                    ro_dir = os.path.join(td, "readonly")
+                    os.mkdir(ro_dir, 0o700)
+                    try:
+                        os.chmod(ro_dir, 0o500)
+                        res = self._run_smoke(
+                            "run", "--run-dir", os.path.join(ro_dir, "child"), "--manifest", ok_manifest, timeout_s=10.0
+                        )
+                        self.assertEqual((res.returncode, res.timed_out, res.leaked_pids), (1, False, []), res)
+                        self.assertTrue(res.stderr.strip(), res)
+                        self.assertNotIn("Traceback", res.stderr)
+                    finally:
+                        os.chmod(ro_dir, 0o700)
+
+    def test_log_and_state_path_safety_nofollow_hardlink_fifo(self) -> None:
+        with tempfile.TemporaryDirectory(prefix=TEMP_PREFIX) as td:
+            run_dir = os.path.join(td, "run")
+            os.mkdir(run_dir)
+            secret_target = os.path.join(td, "secret.txt")
+            secret_text = "DO_NOT_LEAK_OR_CLOBBER\n"
+            Path(secret_target).write_text(secret_text, encoding="utf-8")
+
+            secret_dir = os.path.join(td, "secret-dir")
+            os.mkdir(secret_dir)
+            secret_dir_sentinel = os.path.join(secret_dir, "keep.txt")
+            Path(secret_dir_sentinel).write_text("KEEP_ME\n", encoding="utf-8")
+
+            # Symlink at log and server.log.
+            os.symlink(secret_target, os.path.join(run_dir, "sym.log"))
+            m_sym = self._write_manifest(td, "sym.json", [{"name": "sym", "cmd": ["echo", "CLOBBER"]}])
+            r_sym = self._run_smoke("run", "--run-dir", run_dir, "--jobs", "1", "--manifest", m_sym, timeout_s=10.0)
+            self.assertEqual((r_sym.timed_out, r_sym.leaked_pids), (False, []), r_sym)
+            self.assertNotEqual(r_sym.returncode, 0, r_sym)
+            self.assertNotIn("DO_NOT_LEAK_OR_CLOBBER", r_sym.stderr)
+            self.assertEqual(Path(secret_target).read_text(encoding="utf-8"), secret_text)
+
+            os.symlink(secret_target, os.path.join(run_dir, "symsrv.server.log"))
+            m_symsrv = self._write_manifest(
+                td, "symsrv.json", [{"name": "symsrv", "server_cmd": ["echo", "CLOBBER"], "client_cmd": ["true"]}]
+            )
+            r_symsrv = self._run_smoke("run", "--run-dir", run_dir, "--jobs", "1", "--manifest", m_symsrv, timeout_s=10.0)
+            self.assertEqual((r_symsrv.timed_out, r_symsrv.leaked_pids), (False, []), r_symsrv)
+            self.assertNotEqual(r_symsrv.returncode, 0, r_symsrv)
+            self.assertNotIn("DO_NOT_LEAK_OR_CLOBBER", r_symsrv.stderr)
+            self.assertEqual(Path(secret_target).read_text(encoding="utf-8"), secret_text)
+
+            # Hard link (st_nlink == 2) at log and server.log.
+            os.link(secret_target, os.path.join(run_dir, "hlink.log"))
+            m_hl = self._write_manifest(td, "hl.json", [{"name": "hlink", "cmd": ["echo", "CLOBBER"]}])
+            r_hl = self._run_smoke("run", "--run-dir", run_dir, "--jobs", "1", "--manifest", m_hl, timeout_s=10.0)
+            self.assertEqual((r_hl.timed_out, r_hl.leaked_pids), (False, []), r_hl)
+            self.assertNotEqual(r_hl.returncode, 0, r_hl)
+            self.assertNotIn("DO_NOT_LEAK_OR_CLOBBER", r_hl.stderr)
+            self.assertEqual(Path(secret_target).read_text(encoding="utf-8"), secret_text)
+
+            os.link(secret_target, os.path.join(run_dir, "hlinksrv.server.log"))
+            m_hlsrv = self._write_manifest(
+                td, "hlsrv.json", [{"name": "hlinksrv", "server_cmd": ["echo", "CLOBBER"], "client_cmd": ["true"]}]
+            )
+            r_hlsrv = self._run_smoke("run", "--run-dir", run_dir, "--jobs", "1", "--manifest", m_hlsrv, timeout_s=10.0)
+            self.assertEqual((r_hlsrv.timed_out, r_hlsrv.leaked_pids), (False, []), r_hlsrv)
+            self.assertNotEqual(r_hlsrv.returncode, 0, r_hlsrv)
+            self.assertNotIn("DO_NOT_LEAK_OR_CLOBBER", r_hlsrv.stderr)
+            self.assertEqual(Path(secret_target).read_text(encoding="utf-8"), secret_text)
+
+            # Symlink at state dir must never delete target directory.
+            os.symlink(secret_dir, os.path.join(run_dir, "symstate.state"))
+            m_ss = self._write_manifest(td, "ss.json", [{"name": "symstate", "cmd": ["true"]}])
+            r_ss = self._run_smoke("run", "--run-dir", run_dir, "--jobs", "1", "--manifest", m_ss, timeout_s=10.0)
+            self.assertEqual((r_ss.timed_out, r_ss.leaked_pids), (False, []), r_ss)
+            self.assertNotEqual(r_ss.returncode, 0, r_ss)
+            self.assertEqual(Path(secret_dir_sentinel).read_text(encoding="utf-8"), "KEEP_ME\n")
+
+            # Readerless FIFO and FIFO with active reader on both log and server.log must fail promptly without writing.
+            os.mkfifo(os.path.join(run_dir, "fifo_nr.log"))
+            m_fnr = self._write_manifest(td, "fnr.json", [{"name": "fifo_nr", "cmd": ["echo", "NO_BLOCK"]}])
+            r_fnr = self._run_smoke("run", "--run-dir", run_dir, "--jobs", "1", "--manifest", m_fnr, timeout_s=5.0)
+            self.assertEqual((r_fnr.timed_out, r_fnr.leaked_pids), (False, []), r_fnr)
+            self.assertNotEqual(r_fnr.returncode, 0, r_fnr)
+
+            for part_name, filename, part_obj in (
+                ("fifo_r", "fifo_r.log", {"name": "fifo_r", "cmd": ["echo", "NO_BLOCK"]}),
+                (
+                    "fifo_srv",
+                    "fifo_srv.server.log",
+                    {"name": "fifo_srv", "server_cmd": ["echo", "NO_BLOCK"], "client_cmd": ["true"]},
+                ),
+            ):
+                with self.subTest(fifo=part_name):
+                    fifo_path = os.path.join(run_dir, filename)
+                    os.mkfifo(fifo_path)
+                    m_fifo = self._write_manifest(td, f"{part_name}.json", [part_obj])
+                    rfd = os.open(fifo_path, os.O_RDONLY | os.O_NONBLOCK)
+                    try:
+                        r_fifo = self._run_smoke(
+                            "run", "--run-dir", run_dir, "--jobs", "1", "--manifest", m_fifo, timeout_s=5.0
+                        )
+                        self.assertEqual((r_fifo.timed_out, r_fifo.leaked_pids), (False, []), r_fifo)
+                        self.assertNotEqual(r_fifo.returncode, 0, r_fifo)
+                        try:
+                            fifo_data = os.read(rfd, 64)
+                        except BlockingIOError:
+                            fifo_data = b""
+                        self.assertEqual(fifo_data, b"")
+                    finally:
+                        os.close(rfd)
+
+            # Re-running over an existing single-link log + state dir (with locked 000 subdir) succeeds cleanly.
+            reuse_state = os.path.join(run_dir, "reuse.state")
+            locked_sub = os.path.join(reuse_state, "locked")
+            os.makedirs(locked_sub, mode=0o700)
+            os.chmod(locked_sub, 0o000)
+            Path(run_dir, "reuse.log").write_text("OLD_STALE_CONTENT\n", encoding="utf-8")
+            m_reuse = self._write_manifest(
+                td,
+                "reuse.json",
+                [{
+                    "name": "reuse",
+                    "cmd": [sys.executable, "-B", "-c", "print('FRESH_CONTENT')"],
+                    "expect_regex": r"^FRESH_CONTENT$",
+                    "forbid_regex": r"OLD_STALE_CONTENT",
+                }],
+            )
+            r_reuse = self._run_smoke("run", "--run-dir", run_dir, "--jobs", "1", "--manifest", m_reuse, timeout_s=10.0)
+            self.assertEqual((r_reuse.returncode, r_reuse.timed_out, r_reuse.leaked_pids), (0, False, []), r_reuse)
+            self.assertEqual(Path(run_dir, "reuse.log").read_text(encoding="utf-8").strip(), "FRESH_CONTENT")
+
+    def test_parallel_execution_isolation_lp_threads_xvfb_and_regex_checks(self) -> None:
+        mod = _load_smoke_run_module()
+        expected_phys = mod._physical_core_count()  # type: ignore[attr-defined]
+        self.assertGreaterEqual(expected_phys, 1)
+
+        # Verify physical-core topology counting ignores SMT siblings and honors sched_getaffinity.
+        with tempfile.TemporaryDirectory(prefix=TEMP_PREFIX) as fake_sys:
+            for cpu_idx, (pkg, die, core) in enumerate([(0, 0, 0), (0, 0, 0), (0, 0, 1), (0, 0, 1)]):
+                topo = Path(fake_sys, f"cpu{cpu_idx}", "topology")
+                topo.mkdir(parents=True)
+                (topo / "physical_package_id").write_text(f"{pkg}\n", encoding="ascii")
+                (topo / "die_id").write_text(f"{die}\n", encoding="ascii")
+                (topo / "core_id").write_text(f"{core}\n", encoding="ascii")
+            real_isdir = os.path.isdir
+            real_listdir = os.listdir
+            real_open = open
+
+            def _fake_isdir(p: str) -> bool:
+                return True if p == "/sys/devices/system/cpu" else real_isdir(p)
+
+            def _fake_listdir(p: str) -> list[str]:
+                return real_listdir(fake_sys) if p == "/sys/devices/system/cpu" else real_listdir(p)
+
+            def _fake_open(p: object, *args: object, **kwargs: object) -> object:
+                if isinstance(p, str) and p.startswith("/sys/devices/system/cpu/"):
+                    p = os.path.join(fake_sys, p.removeprefix("/sys/devices/system/cpu/"))
+                return real_open(p, *args, **kwargs)  # type: ignore[call-overload]
+
+            with (
+                mock.patch.object(mod.os, "sched_getaffinity", return_value={0, 1, 2, 3}),  # type: ignore[attr-defined]
+                mock.patch.object(mod.os.path, "isdir", side_effect=_fake_isdir),  # type: ignore[attr-defined]
+                mock.patch.object(mod.os, "listdir", side_effect=_fake_listdir),  # type: ignore[attr-defined]
+                mock.patch("builtins.open", side_effect=_fake_open),
+            ):
+                self.assertEqual(mod._physical_core_count(), 2)  # type: ignore[attr-defined]
+            with (
+                mock.patch.object(mod.os, "sched_getaffinity", return_value={0, 1}),  # type: ignore[attr-defined]
+                mock.patch.object(mod.os.path, "isdir", side_effect=_fake_isdir),  # type: ignore[attr-defined]
+                mock.patch.object(mod.os, "listdir", side_effect=_fake_listdir),  # type: ignore[attr-defined]
+                mock.patch("builtins.open", side_effect=_fake_open),
+            ):
+                self.assertEqual(mod._physical_core_count(), 1)  # type: ignore[attr-defined]
+
+        with tempfile.TemporaryDirectory(prefix=TEMP_PREFIX) as td:
+            real_run, link_run, active_dir, seen_dir, part_cwd = (
+                os.path.join(td, n) for n in ("real-run", "link-run", "active", "seen", "part-cwd")
+            )
+            for d in (real_run, active_dir, seen_dir, part_cwd):
+                os.mkdir(d)
+            os.symlink(real_run, link_run)
+            xvfb_sock_json = os.path.join(td, "xvfb-part-sock.json")
+
+            par_code = textwrap.dedent("""
+                import json, os, sys, time
+                adir, sdir, name, barrier = sys.argv[1], sys.argv[2], sys.argv[3], sys.argv[4] == "1"
+                marker = os.path.join(adir, name)
+                with open(marker, "w", encoding="ascii"):
+                    pass
+                peak = len(os.listdir(adir))
+                if barrier:
+                    dl = time.monotonic() + 5.0
+                    while len(os.listdir(adir)) < 2 and time.monotonic() < dl:
+                        time.sleep(0.01)
+                    peak = max(peak, len(os.listdir(adir)))
+                    with open(os.path.join(sdir, name), "w", encoding="ascii"):
+                        pass
+                    while len(os.listdir(sdir)) < 2 and time.monotonic() < dl:
+                        time.sleep(0.01)
+                else:
+                    peak = max(peak, len(os.listdir(adir)))
+                os.unlink(marker)
+                print(json.dumps({
+                    "peak": peak,
+                    "xdg": os.environ["XDG_STATE_HOME"],
+                    "lp": int(os.environ["LP_NUM_THREADS"]),
+                    "cwd": os.getcwd(),
+                }))
+            """)
+            xvfb_part_code = XLIB_OPEN_SNIPPET + textwrap.dedent("""
+                import ctypes, json, os, sys
+                x11 = load_xlib()
+                dpy = x11.XOpenDisplay(None)
+                if not dpy:
+                    raise SystemExit("XOpenDisplay failed")
+                disp = os.environ["DISPLAY"]
+                sock = f"/tmp/.X11-unix/X{disp.lstrip(':')}"
+                sst = os.lstat(sock)
+                with open(sys.argv[1], "w", encoding="utf-8") as sf:
+                    json.dump({"sock_path": sock, "sock_dev": sst.st_dev, "sock_ino": sst.st_ino}, sf)
+                x11.XCloseDisplay(dpy)
+                print("XVFB_PART_OK")
+            """)
+            biglog_code = "print('EARLY_MARKER_LINE_ONE')\nfor _ in range(140):\n    print('x' * 1024)\n"
+            manifest = [
+                {"name": "p1", "cwd": part_cwd, "cmd": [sys.executable, "-B", "-c", par_code, active_dir, seen_dir, "p1", "1"]},
+                {
+                    "name": "p2",
+                    "cmd": [sys.executable, "-B", "-c", par_code, active_dir, seen_dir, "p2", "1"],
+                    "env": {"LP_NUM_THREADS": "7"},
+                },
+                {"name": "p3", "cmd": [sys.executable, "-B", "-c", par_code, active_dir, seen_dir, "p3", "0"]},
+                {
+                    "name": "xvfb_ok",
+                    "xvfb": True,
+                    "screen": "320x240x24",
+                    "cmd": [sys.executable, "-B", "-c", xvfb_part_code, xvfb_sock_json],
+                    "expect_regex": r"^XVFB_PART_OK$",
+                    "forbid_regex": r"SHOULD_NOT_APPEAR",
+                },
+                {
+                    "name": "biglog",
+                    "cmd": [sys.executable, "-B", "-c", biglog_code],
+                    "expect_regex": r"^EARLY_MARKER_LINE_ONE$",
+                    "forbid_regex": r"^FORBIDDEN_ABSENT$",
+                },
+            ]
+            m_par = self._write_manifest(td, "par.json", manifest)
+            # Exercise --manifest - via stdin wrapper AND SMOKE_JOBS=2 + oversized inherited LP_NUM_THREADS=999.
+            res = self._run_smoke_stdin(
+                m_par,
+                "run",
+                "--run-dir",
+                link_run,
+                "--manifest",
+                "-",
+                env=self._env({"SMOKE_JOBS": "2", "LP_NUM_THREADS": "999"}),
+            )
+            self.assertEqual((res.returncode, res.timed_out, res.leaked_pids), (0, False, []), res)
+            canon = os.path.realpath(real_run)
+            self.assertEqual(leaked_xvfb_dirs(canon), [])
+            sinfo = json.loads(Path(xvfb_sock_json).read_text(encoding="utf-8"))
+            assert_socket_gone_or_replaced(sinfo["sock_path"], sinfo["sock_dev"], sinfo["sock_ino"])
+            for name in ("p1", "p2", "p3", "xvfb_ok", "biglog"):
+                self.assertIn(f"PASS {name}", res.stdout)
+                self.assertTrue(os.path.isfile(os.path.join(canon, f"{name}.log")))
+                self.assertTrue(os.path.isdir(os.path.join(canon, f"{name}.state")))
+            infos = [json.loads(Path(canon, f"{n}.log").read_text(encoding="utf-8")) for n in ("p1", "p2", "p3")]
+            self.assertEqual(
+                (infos[0]["xdg"], infos[1]["xdg"], infos[0]["cwd"], infos[1]["lp"]),
+                (os.path.join(canon, "p1.state"), os.path.join(canon, "p2.state"), os.path.realpath(part_cwd), 7),
+            )
+            self.assertEqual(infos[0]["lp"], max(1, expected_phys // 2))
+            self.assertEqual(max(x["peak"] for x in infos), 2)
+
+            # Full-log (>64KB) expect_regex miss and forbid_regex hit both fail with bounded diagnostic tail.
+            m_miss = self._write_manifest(
+                td, "miss.json", [{"name": "miss", "cmd": [sys.executable, "-B", "-c", biglog_code], "expect_regex": r"^NOT_PRESENT$"}]
+            )
+            r_miss = self._run_smoke("run", "--run-dir", link_run, "--jobs", "1", "--manifest", m_miss)
+            self.assertEqual((r_miss.returncode, r_miss.timed_out, r_miss.leaked_pids), (1, False, []), r_miss)
+            self.assertIn("expect_regex not matched", r_miss.stderr)
+            self.assertIn("truncated to last", r_miss.stderr)
+
+            m_forbid = self._write_manifest(
+                td,
+                "forbid.json",
+                [{
+                    "name": "forbid_hit",
+                    "cmd": [sys.executable, "-B", "-c", biglog_code],
+                    "forbid_regex": r"^EARLY_MARKER_LINE_ONE$",
+                    "fail_exit_code": 9,
+                }],
+            )
+            r_forbid = self._run_smoke("run", "--run-dir", link_run, "--jobs", "1", "--manifest", m_forbid)
+            self.assertEqual((r_forbid.returncode, r_forbid.timed_out, r_forbid.leaked_pids), (9, False, []), r_forbid)
+            self.assertIn("forbid_regex matched", r_forbid.stderr)
+            self.assertIn("truncated to last", r_forbid.stderr)
+
+            # Upper --jobs bound (1024) is accepted and clamps LP_NUM_THREADS to >= 1.
+            m_maxj = self._write_manifest(
+                td,
+                "maxjobs.json",
+                [{
+                    "name": "maxj",
+                    "cmd": [sys.executable, "-B", "-c", "import os; print(os.environ['LP_NUM_THREADS'])"],
+                    "expect_regex": r"^1$",
+                }],
+            )
+            r_maxj = self._run_smoke("run", "--run-dir", link_run, "--jobs", "1024", "--manifest", m_maxj)
+            self.assertEqual((r_maxj.returncode, r_maxj.timed_out, r_maxj.leaked_pids), (0, False, []), r_maxj)
+
+    def test_server_client_port_substitution_liveness_and_failures(self) -> None:
+        with tempfile.TemporaryDirectory(prefix=TEMP_PREFIX) as td:
+            sock_json = os.path.join(td, "srv-ok-sock.json")
+            r1 = os.path.join(td, "r1")
+            m_ok = self._write_manifest(
+                td,
+                "srv-ok.json",
+                [{
+                    "name": "srv_ok",
+                    "xvfb": True,
+                    "screen": "320x240x24",
+                    "server_cmd": [sys.executable, "-B", "-c", _TEST_SERVER_CODE, "normal"],
+                    "client_cmd": [sys.executable, "-B", "-c", _TEST_CLIENT_CODE, "127.0.0.1:{port}", "0", "0", sock_json],
+                    "expect_regex": r"^client: connected to [0-9]+ ok$",
+                    "forbid_regex": r"ERROR",
+                    "expect_server_regex": r"^server: clean shutdown$",
+                }],
+            )
+            r_ok = self._run_smoke("run", "--run-dir", r1, "--jobs", "1", "--manifest", m_ok)
+            self.assertEqual((r_ok.returncode, r_ok.timed_out, r_ok.leaked_pids), (0, False, []), r_ok)
+            self.assertIn("PASS srv_ok", r_ok.stdout)
+            self.assertEqual(leaked_xvfb_dirs(r1), [])
+            self.assertTrue(os.path.isfile(os.path.join(r1, "srv_ok.log")))
+            self.assertTrue(os.path.isfile(os.path.join(r1, "srv_ok.server.log")))
+            sinfo = json.loads(Path(sock_json).read_text(encoding="utf-8"))
+            assert_socket_gone_or_replaced(sinfo["sock_path"], sinfo["sock_dev"], sinfo["sock_ino"])
+
+            # Early server exit before readiness fails promptly with server exit code.
+            t0 = time.monotonic()
+            m_early = self._write_manifest(
+                td,
+                "srv-early.json",
+                [{
+                    "name": "srv_early",
+                    "server_start_timeout": 15.0,
+                    "server_cmd": [sys.executable, "-B", "-c", _TEST_SERVER_CODE, "early-die"],
+                    "client_cmd": [sys.executable, "-B", "-c", _TEST_CLIENT_CODE, "127.0.0.1:{port}", "0", "0", ""],
+                }],
+            )
+            r_early = self._run_smoke("run", "--run-dir", os.path.join(td, "r2"), "--jobs", "1", "--manifest", m_early)
+            self.assertLess(time.monotonic() - t0, 5.0)
+            self.assertEqual((r_early.returncode, r_early.timed_out, r_early.leaked_pids), (3, False, []), r_early)
+            self.assertIn("server: fatal init error", r_early.stderr)
+
+            # Server crashes before client finishes -> fails post-client liveness check.
+            m_dead = self._write_manifest(
+                td,
+                "srv-dead.json",
+                [{
+                    "name": "srv_dead",
+                    "server_cmd": [sys.executable, "-B", "-c", _TEST_SERVER_CODE, "die-after-accept"],
+                    "client_cmd": [sys.executable, "-B", "-c", _TEST_CLIENT_CODE, "127.0.0.1:{port}", "0.25", "0", ""],
+                }],
+            )
+            r_dead = self._run_smoke("run", "--run-dir", os.path.join(td, "r3"), "--jobs", "1", "--manifest", m_dead)
+            self.assertEqual((r_dead.returncode, r_dead.timed_out, r_dead.leaked_pids), (1, False, []), r_dead)
+            self.assertIn("server exited before client finished", r_dead.stderr)
+
+            # Server startup timeout (server never prints readiness line).
+            t0 = time.monotonic()
+            m_sto = self._write_manifest(
+                td,
+                "srv-sto.json",
+                [{
+                    "name": "srv_sto",
+                    "server_start_timeout": 0.4,
+                    "server_cmd": [sys.executable, "-B", "-c", _TEST_SERVER_CODE, "never-ready"],
+                    "client_cmd": [sys.executable, "-B", "-c", _TEST_CLIENT_CODE, "127.0.0.1:{port}", "0", "0", ""],
+                }],
+            )
+            r_sto = self._run_smoke("run", "--run-dir", os.path.join(td, "r4"), "--jobs", "1", "--manifest", m_sto)
+            self.assertLess(time.monotonic() - t0, 5.0)
+            self.assertEqual((r_sto.timed_out, r_sto.leaked_pids), (False, []), r_sto)
+            self.assertNotEqual(r_sto.returncode, 0, r_sto)
+            self.assertIn("server readiness timed out", r_sto.stderr)
+            self.assertIn("server: hanging before readiness", r_sto.stderr)
+
+            # Part timeout expiring during server startup maps to exit 124.
+            m_pto = self._write_manifest(
+                td,
+                "srv-pto.json",
+                [{
+                    "name": "srv_pto",
+                    "timeout": 0.4,
+                    "server_start_timeout": 15.0,
+                    "server_cmd": [sys.executable, "-B", "-c", _TEST_SERVER_CODE, "never-ready"],
+                    "client_cmd": [sys.executable, "-B", "-c", _TEST_CLIENT_CODE, "127.0.0.1:{port}", "0", "0", ""],
+                }],
+            )
+            r_pto = self._run_smoke("run", "--run-dir", os.path.join(td, "r5"), "--jobs", "1", "--manifest", m_pto)
+            self.assertEqual((r_pto.returncode, r_pto.timed_out, r_pto.leaked_pids), (124, False, []), r_pto)
+            self.assertIn("timed out", r_pto.stderr)
+
+            # Client non-zero exit code preservation (raw and with fail_exit_code override).
+            for fc, expected_rc in ((None, 23), (1, 1)):
+                with self.subTest(client_fail_exit_code=fc):
+                    part: dict[str, object] = {
+                        "name": "cli_fail",
+                        "server_cmd": [sys.executable, "-B", "-c", _TEST_SERVER_CODE, "normal"],
+                        "client_cmd": [sys.executable, "-B", "-c", _TEST_CLIENT_CODE, "127.0.0.1:{port}", "0", "23", ""],
+                    }
+                    if fc is not None:
+                        part["fail_exit_code"] = fc
+                    m_cf = self._write_manifest(td, f"cf-{fc}.json", [part])
+                    r_cf = self._run_smoke("run", "--run-dir", os.path.join(td, f"r6-{fc}"), "--jobs", "1", "--manifest", m_cf)
+                    self.assertEqual((r_cf.returncode, r_cf.timed_out, r_cf.leaked_pids), (expected_rc, False, []), r_cf)
+                    self.assertIn("client exit code 23", r_cf.stderr)
+
+            # expect_server_regex mismatch fails with server log dump.
+            m_sre = self._write_manifest(
+                td,
+                "srv-sre.json",
+                [{
+                    "name": "srv_sre",
+                    "server_cmd": [sys.executable, "-B", "-c", _TEST_SERVER_CODE, "silent-shutdown"],
+                    "client_cmd": [sys.executable, "-B", "-c", _TEST_CLIENT_CODE, "127.0.0.1:{port}", "0", "0", ""],
+                    "expect_server_regex": r"^server: clean shutdown$",
+                }],
+            )
+            r_sre = self._run_smoke("run", "--run-dir", os.path.join(td, "r7"), "--jobs", "1", "--manifest", m_sre)
+            self.assertEqual((r_sre.returncode, r_sre.timed_out, r_sre.leaked_pids), (1, False, []), r_sre)
+            self.assertIn("expect_server_regex not matched", r_sre.stderr)
+            self.assertIn("--- FAIL srv_sre server log ---", r_sre.stderr)
+
+    def test_fail_fast_sibling_cancellation_exit_codes_and_sigstop(self) -> None:
+        sib_code = WAIT_STOPPED_SNIPPET + textwrap.dedent("""
+            import json, os, signal, subprocess, sys, time
+            print("SIBLING_PARTIAL_DIAGNOSTIC_LINE", flush=True)
+            disp = os.environ["DISPLAY"]
+            sock = f"/tmp/.X11-unix/X{disp.lstrip(':')}"
+            sst = os.lstat(sock)
+            with open(sys.argv[2], "w", encoding="utf-8") as sf:
+                json.dump({"sock_path": sock, "sock_dev": sst.st_dev, "sock_ino": sst.st_ino}, sf)
+            _gc = subprocess.Popen(
+                [sys.executable, "-B", "-c", "import time; time.sleep(60)"],
+                stdin=subprocess.DEVNULL,
+                stdout=subprocess.DEVNULL,
+                stderr=subprocess.DEVNULL,
+                start_new_session=True,
+            )
+            os.kill(_gc.pid, signal.SIGSTOP)
+            wait_until_stopped(_gc.pid)
+            tmp = sys.argv[1] + ".tmp"
+            with open(tmp, "w", encoding="utf-8") as rf:
+                rf.write(f"{os.getpid()} {_gc.pid}\\n")
+            os.replace(tmp, sys.argv[1])
+            time.sleep(60)
+        """)
+        fail_code = textwrap.dedent("""
+            import os, sys, time
+            dl = time.monotonic() + 10.0
+            while not os.path.isfile(sys.argv[1]) and time.monotonic() < dl:
+                time.sleep(0.01)
+            if not os.path.isfile(sys.argv[1]):
+                raise SystemExit("sibling never signaled ready")
+            print(f"FAILING_WITH_{sys.argv[2]}", flush=True)
+            raise SystemExit(int(sys.argv[2]))
+        """)
+        for raw_code, fail_exit_code, expected in ((7, None, 7), (42, 1, 1)):
+            with self.subTest(raw=raw_code, fail_exit_code=fail_exit_code), tempfile.TemporaryDirectory(prefix=TEMP_PREFIX) as td:
+                run_dir, ready_f, sock_f, q_mark = (
+                    os.path.join(td, n) for n in ("run", "ready", "sock.json", "queued-ran")
+                )
+                trig: dict[str, object] = {
+                    "name": "trigger",
+                    "cmd": [sys.executable, "-B", "-c", fail_code, ready_f, str(raw_code)],
+                }
+                if fail_exit_code is not None:
+                    trig["fail_exit_code"] = fail_exit_code
+                manifest = [
+                    {
+                        "name": "sibling",
+                        "xvfb": True,
+                        "screen": "320x240x24",
+                        "cmd": [sys.executable, "-B", "-c", sib_code, ready_f, sock_f],
+                    },
+                    trig,
+                    {"name": "queued", "cmd": [sys.executable, "-B", "-c", f"open({q_mark!r}, 'w').close()"]},
+                ]
+                mpath = self._write_manifest(td, "failfast.json", manifest)
+                res = self._run_smoke("run", "--run-dir", run_dir, "--jobs", "2", "--manifest", mpath)
+                self.assertEqual((res.returncode, res.timed_out, res.leaked_pids), (expected, False, []), res)
+                for needle in (
+                    "FAIL trigger",
+                    "CANCELLED sibling",
+                    "CANCELLED queued",
+                    "=== CANCELLED sibling (nonempty log) ===",
+                    "SIBLING_PARTIAL_DIAGNOSTIC_LINE",
+                    f"FAILING_WITH_{raw_code}",
+                ):
+                    self.assertIn(needle, res.stderr)
+                self.assertNotIn("FAIL sibling", res.stderr)
+                self.assertFalse(os.path.exists(q_mark))
+                self.assertEqual(leaked_xvfb_dirs(run_dir), [])
+                sinfo = json.loads(Path(sock_f).read_text(encoding="utf-8"))
+                assert_socket_gone_or_replaced(sinfo["sock_path"], sinfo["sock_dev"], sinfo["sock_ino"])
+
+    def test_sigint_and_sigterm_during_parallel_run_with_sigstop_and_xvfb(self) -> None:
+        xvfb_part_code = WAIT_STOPPED_SNIPPET + textwrap.dedent("""
+            import json, os, signal, subprocess, sys, time
+            det_ign_code, ign_ready, term_seen, peer_ready, ready_f, sock_f = sys.argv[1:7]
+            disp = os.environ["DISPLAY"]
+            sock = f"/tmp/.X11-unix/X{disp.lstrip(':')}"
+            sst = os.lstat(sock)
+            with open(sock_f, "w", encoding="utf-8") as sf:
+                json.dump({"sock_path": sock, "sock_dev": sst.st_dev, "sock_ino": sst.st_ino}, sf)
+            devnull = dict(
+                stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, start_new_session=True
+            )
+            _det_ign = subprocess.Popen([sys.executable, "-B", "-c", det_ign_code, ign_ready, term_seen], **devnull)
+            _det_stop = subprocess.Popen([sys.executable, "-B", "-c", "import time; time.sleep(60)"], **devnull)
+            dl = time.monotonic() + 10.0
+            while not os.path.isfile(ign_ready) and time.monotonic() < dl:
+                time.sleep(0.01)
+            if not os.path.isfile(ign_ready):
+                raise SystemExit("det_ign never armed SIGTERM handler")
+            os.kill(_det_stop.pid, signal.SIGSTOP)
+            wait_until_stopped(_det_stop.pid)
+            while not os.path.isfile(peer_ready) and time.monotonic() < dl:
+                time.sleep(0.01)
+            if not os.path.isfile(peer_ready):
+                raise SystemExit("peer server-client part never became ready")
+            tmp = ready_f + ".tmp"
+            with open(tmp, "w", encoding="utf-8") as rf:
+                rf.write(f"{os.getpid()} {_det_ign.pid} {_det_stop.pid}\\n")
+            os.replace(tmp, ready_f)
+            time.sleep(60)
+        """)
+        peer_client_code = textwrap.dedent("""
+            import os, socket, sys, time
+            host, port_s = sys.argv[1].split(":")
+            peer_ready = sys.argv[2]
+            with socket.create_connection((host, int(port_s)), timeout=5.0) as c:
+                if c.recv(64).decode("utf-8", "replace").strip() != "PONG":
+                    raise SystemExit("unexpected server reply")
+            tmp = peer_ready + ".tmp"
+            with open(tmp, "w", encoding="utf-8") as pf:
+                pf.write("ready\\n")
+            os.replace(tmp, peer_ready)
+            time.sleep(60)
+        """)
+        for label, sig in (("SIGINT", signal.SIGINT), ("SIGTERM", signal.SIGTERM)):
+            with self.subTest(signal=label), tempfile.TemporaryDirectory(prefix=TEMP_PREFIX) as td:
+                run_dir, ign_ready, term_seen, peer_ready, ready_f, sock_f = (
+                    os.path.join(td, n)
+                    for n in ("run", "ign-ready", "term-seen", "peer-ready", "ready", "sock.json")
+                )
+                manifest = [
+                    {
+                        "name": "xvfb_part",
+                        "xvfb": True,
+                        "screen": "320x240x24",
+                        "cmd": [
+                            sys.executable,
+                            "-B",
+                            "-c",
+                            xvfb_part_code,
+                            _IDEMPOTENT_TERM_MARKER_CODE,
+                            ign_ready,
+                            term_seen,
+                            peer_ready,
+                            ready_f,
+                            sock_f,
+                        ],
+                    },
+                    {
+                        "name": "srv_part",
+                        "server_cmd": [sys.executable, "-B", "-c", _TEST_SERVER_CODE, "normal"],
+                        "client_cmd": [sys.executable, "-B", "-c", peer_client_code, "127.0.0.1:{port}", peer_ready],
+                    },
+                ]
+                mpath = self._write_manifest(td, "sig.json", manifest)
+                res = self._run_smoke(
+                    "run",
+                    "--run-dir",
+                    run_dir,
+                    "--jobs",
+                    "2",
+                    "--manifest",
+                    mpath,
+                    timeout_s=20.0,
+                    signal_on_ready=(ready_f, sig),
+                    ready_timeout_s=10.0,
+                )
+                self.assertEqual((res.returncode, res.timed_out, res.leaked_pids), (128 + sig, False, []), res)
+                self.assertTrue(os.path.isfile(ign_ready) and os.path.isfile(term_seen))
+                self.assertEqual(leaked_xvfb_dirs(run_dir), [])
+                sinfo = json.loads(Path(sock_f).read_text(encoding="utf-8"))
+                assert_socket_gone_or_replaced(sinfo["sock_path"], sinfo["sock_dev"], sinfo["sock_ino"])
+
+    def test_inherited_sigchld_sig_ign_and_detached_grandchildren_on_normal_exit(self) -> None:
+        with tempfile.TemporaryDirectory(prefix=TEMP_PREFIX) as td:
+            run_42 = os.path.join(td, "run-42")
+            m_42 = self._write_manifest(
+                td, "exit42.json", [{"name": "exit42", "cmd": [sys.executable, "-B", "-c", "raise SystemExit(42)"]}]
+            )
+            r_42 = run_cli(
+                [
+                    sys.executable,
+                    "-B",
+                    "-c",
+                    _SIGCHLD_IGN_EXEC_WRAPPER,
+                    SMOKE_RUN,
+                    "run",
+                    "--run-dir",
+                    run_42,
+                    "--jobs",
+                    "1",
+                    "--manifest",
+                    m_42,
+                ],
+                env=self._env(),
+                timeout_s=15.0,
+            )
+            self.assertEqual((r_42.returncode, r_42.timed_out, r_42.leaked_pids), (42, False, []), r_42)
+
+            run_det, ign_ready, term_seen = (os.path.join(td, n) for n in ("run-det", "ign-ready", "term-seen"))
+            spawn_code = WAIT_STOPPED_SNIPPET + textwrap.dedent("""
+                import os, signal, subprocess, sys, time
+                if signal.getsignal(signal.SIGCHLD) != signal.SIG_DFL:
+                    raise SystemExit("SIGCHLD was not restored to SIG_DFL")
+                det_ign_code, ign_ready, term_seen = sys.argv[1:4]
+                devnull = dict(
+                    stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, start_new_session=True
+                )
+                _det_ign = subprocess.Popen([sys.executable, "-B", "-c", det_ign_code, ign_ready, term_seen], **devnull)
+                _det_stop = subprocess.Popen([sys.executable, "-B", "-c", "import time; time.sleep(60)"], **devnull)
+                dl = time.monotonic() + 10.0
+                while not os.path.isfile(ign_ready) and time.monotonic() < dl:
+                    time.sleep(0.01)
+                if not os.path.isfile(ign_ready):
+                    raise SystemExit("det_ign never armed SIGTERM handler")
+                os.kill(_det_stop.pid, signal.SIGSTOP)
+                wait_until_stopped(_det_stop.pid)
+                os._exit(0)
+            """)
+            m_det = self._write_manifest(
+                td,
+                "detached.json",
+                [{
+                    "name": "detached",
+                    "cmd": [sys.executable, "-B", "-c", spawn_code, _IDEMPOTENT_TERM_MARKER_CODE, ign_ready, term_seen],
+                }],
+            )
+            r_det = run_cli(
+                [
+                    sys.executable,
+                    "-B",
+                    "-c",
+                    _SIGCHLD_IGN_EXEC_WRAPPER,
+                    SMOKE_RUN,
+                    "run",
+                    "--run-dir",
+                    run_det,
+                    "--jobs",
+                    "1",
+                    "--manifest",
+                    m_det,
+                ],
+                env=self._env(),
+                timeout_s=20.0,
+            )
+            self.assertEqual((r_det.returncode, r_det.timed_out, r_det.leaked_pids), (0, False, []), r_det)
+            self.assertEqual(r_det.stderr, "", r_det)
+            self.assertTrue(os.path.isfile(ign_ready) and os.path.isfile(term_seen))
+
+
+if __name__ == "__main__":
+    unittest.main()
