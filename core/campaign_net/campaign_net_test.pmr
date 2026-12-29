@@ -5,6 +5,7 @@
 // 4. Co-op live `1x` default + unanimous-consent FF + negotiation hold + disconnect cleanup + auto-drop triggers.
 // 5. End-to-end UDP loopback (`127.0.0.1:0`) handshake, digest refusal, chunked snapshot reassembly, command Ack, and reconnect.
 import "std/os"
+import "../bytes"
 import "../campaign_world" as cw
 import "../net/udp"
 
@@ -751,6 +752,16 @@ fn load_vale_content(allocator: *mut mem::Allocator) -> cw::CampaignContent {
     }
     assert(rej_v1_pkt, "legacy NET_VERSION=1 packet must be refused cleanly")
 
+    let mut v2_pkt_bytes = Array[u8].with_cap(&mut frame_alloc, bad_move_bytes.len())
+    mut v2_pkt_bytes.extend(&mut frame_alloc, bad_move_bytes)
+    set v2_pkt_bytes[4] = u8(2)
+    let mut rej_v2_pkt = false
+    let _dec_v2 = decode_packet(v2_pkt_bytes, &mut frame_alloc) orelse _err {
+        set rej_v2_pkt = true
+        Packet.C2S_Leave(seat = 0, session_token = u64(0))
+    }
+    assert(rej_v2_pkt, "legacy NET_VERSION=2 packet must be refused cleanly")
+
     let bad_steer: Packet = Packet.C2S_Command(
         session_token = u64(1),
         envelope      = CommandEnvelope(seat = 0, seq = 1, kind = CommandKind.SteerDir(dir_idx = 20, allow_clandestine = false)),
@@ -898,4 +909,360 @@ fn load_vale_content(allocator: *mut mem::Allocator) -> cw::CampaignContent {
     let _ra = step_host(&mut h_fr_a, 0.25, &mut frame_alloc)
     let _rb = step_host(&mut h_fr_b, 0.25, &mut frame_alloc)
     assert(cw::state_digest(&h_fr_a.world) == cw::state_digest(&h_fr_b.world), "concurrent free-roam commands must yield identical digest regardless of arrival order")
+}
+
+#alloc fn test_stage6a_net_v3_handshake_acks_and_company_commands() {
+    let mut arena       = #alloc mem::Arena.create(64 * mem::MB, name = "test-stage6a-net-v3")
+    let mut allocator   = mut arena.allocator()
+    let mut frame_arena = #alloc mem::Arena.create(4 * mem::MB, name = "test-stage6a-net-v3-frame")
+    let mut frame_alloc = mut frame_arena.allocator()
+
+    // 1. Wire codec round-trip for all 9 new Stage 6A CommandKind variants + S2C_Welcome.snap_seq + C2S_SnapAck + C2S_InviteAck.
+    let wire_cmds = [
+        CommandKind.RecruitTroop(troop_id = 1, qty = 3),
+        CommandKind.RecruitBundle(bundle_id = 0),
+        CommandKind.DismissTroop(troop_id = 0, qty = 2),
+        CommandKind.StartLiveBattle(encounter_id = 14),
+        CommandKind.BattleReady(battle_gen = u64(77), ok = true),
+        CommandKind.FinishBattle(battle_gen = u64(77), retreated = true),
+        CommandKind.TakeLoot(encounter_id = 14, good_id = 5, qty = 2),
+        CommandKind.TakeAllLoot(encounter_id = 14),
+        CommandKind.CloseAftermath(encounter_id = 14),
+    ]
+    for idx, kind in wire_cmds {
+        let pkt: Packet = Packet.C2S_Command(
+            session_token = u64(0xCAFEBABE),
+            envelope      = CommandEnvelope(seat = 0, seq = idx + 1, kind = kind),
+        )
+        let raw = encode_packet(&pkt, &mut frame_alloc)
+        let dec = decode_packet(raw, &mut frame_alloc) orelse err {
+            panic("stage6a command wire round-trip failed for idx=${idx}: ${err}")
+        }
+        if dec as Packet.{
+            C2S_Command => assert(dec.envelope.seq == idx + 1, "decoded command seq must match")
+            else        => panic("expected C2S_Command packet")
+        }
+    }
+
+    let welcome_pkt: Packet = Packet.S2C_Welcome(
+        seat             = 0,
+        session_token    = u64(0x12345678),
+        content_digest   = u64(0xABCDEF01),
+        seat_count       = 2,
+        last_applied_seq = 5,
+        snap_seq         = u32(15000),
+    )
+    let welcome_dec = decode_packet(encode_packet(&welcome_pkt, &mut frame_alloc), &mut frame_alloc) orelse err {
+        panic("S2C_Welcome v3 decode failed: ${err}")
+    }
+    if welcome_dec as Packet.{
+        S2C_Welcome => assert(welcome_dec.snap_seq == u32(15000), "S2C_Welcome must preserve snap_seq baseline")
+        else        => panic("expected S2C_Welcome")
+    }
+
+    let snap_ack_pkt: Packet = Packet.C2S_SnapAck(seat = 0, session_token = u64(99), snap_seq = u32(15001))
+    let snap_ack_dec = decode_packet(encode_packet(&snap_ack_pkt, &mut frame_alloc), &mut frame_alloc) orelse err {
+        panic("C2S_SnapAck decode failed: ${err}")
+    }
+    if snap_ack_dec as Packet.{
+        C2S_SnapAck => assert(snap_ack_dec.snap_seq == u32(15001), "C2S_SnapAck must preserve snap_seq")
+        else        => panic("expected C2S_SnapAck")
+    }
+
+    let inv_ack_pkt: Packet = Packet.C2S_InviteAck(seat = 0, session_token = u64(99), battle_gen = u64(42))
+    let inv_ack_dec = decode_packet(encode_packet(&inv_ack_pkt, &mut frame_alloc), &mut frame_alloc) orelse err {
+        panic("C2S_InviteAck decode failed: ${err}")
+    }
+    if inv_ack_dec as Packet.{
+        C2S_InviteAck => assert(inv_ack_dec.battle_gen == u64(42), "C2S_InviteAck must preserve battle_gen")
+        else          => panic("expected C2S_InviteAck")
+    }
+
+    // 2. Host snapshot refuses legacy HOST_SNAP_VERSION = 2 cleanly.
+    let mut w_ver   = cw::World.create(load_vale_content(&mut allocator), &mut allocator)
+    let mut h_ver   = CampaignHost.create(mut w_ver, &mut allocator, host_pause_allowed = true, ff_mult = 6.0)
+    let mut v2_snap = encode_host_snapshot(&h_ver, &mut frame_alloc)
+    set v2_snap[4] = u8(2)
+    let mut rej_v2_snap = false
+    let _dec_v2_snap = decode_host_snapshot(v2_snap, load_vale_content(&mut allocator), &mut frame_alloc, accept_edited = false) orelse err {
+        let why = err.why
+        if why as bytes::Why.{
+            OtherVersion => set rej_v2_snap = why.found == 2 and why.wanted == HOST_SNAP_VERSION
+            else         => {}
+        }
+        DecodedSnapshot(clock = clock_snapshot(&h_ver, &mut frame_alloc), world = cw::World.create(load_vale_content(&mut allocator), &mut frame_alloc))
+    }
+    assert(rej_v2_snap, "legacy HOST_SNAP_VERSION=2 must be refused with OtherVersion")
+
+    // 3. Fresh UDP client joining a high-seq server (snap_seq = 15000 > MAX_SNAP_SEQ_JUMP) syncs via S2C_Welcome.snap_seq,
+    // sends C2S_SnapAck & C2S_InviteAck, and executes Recruit/Dismiss/StartLiveBattle/Loot/CloseAftermath over UDP!
+    let spec_s = load_vale_content(&mut allocator)
+    let dig    = spec_s.digest
+    let pid    = spec_s.pack_id
+    let mut w_srv = cw::World.create(spec_s, &mut allocator)
+    // Give Seat 0 ample silver so both recruit + bundle succeed cleanly.
+    let p0 = cw::seat_person(&w_srv, 0)
+    set w_srv.people[p0].purse_silver += 400
+    let mut h_srv = CampaignHost.create(mut w_srv, &mut allocator, host_pause_allowed = true, ff_mult = 6.0)
+    let own srv   = CampaignServerNet.open(udp::LOOPBACK, 0, mut h_srv, &mut allocator) orelse err {
+        panic("failed opening v3 server: ${err.reason}")
+    }
+    set srv.snap_seq = 15000
+    let srv_peer     = udp::Peer(address = udp::LOOPBACK, port = server_port(&srv))
+
+    let own cli = CampaignClientNet.open(srv_peer, 0, dig, pid, &mut allocator) orelse err {
+        close_server(own srv)
+        panic("failed opening v3 client: ${err.reason}")
+    }
+    for _step in 0..40 {
+        mut frame_arena.free_all()
+        let _got = poll_client(&mut cli, 0.02, &mut frame_alloc)
+        poll_and_step(&mut srv, 0.02, &mut frame_alloc)
+        if cli.assigned_seat == 0 and cli.has_snapshot and srv.seat_peers[0].ack_snap_seq >= 15001 {
+            break
+        }
+        os::sleep(0.002)
+    }
+    assert(cli.assigned_seat == 0 and cli.has_snapshot, "high-seq fresh join must reassemble snapshot using S2C_Welcome.snap_seq baseline")
+    assert(cli.latest_snap_seq >= 15001, "client latest_snap_seq must advance past 15000 baseline")
+    assert(srv.seat_peers[0].ack_snap_seq == cli.latest_snap_seq, "C2S_SnapAck must report completed snap_seq to server")
+
+    send_invite_ack(&mut cli, u64(55), &mut frame_alloc)
+    for _step in 0..15 {
+        mut frame_arena.free_all()
+        poll_and_step(&mut srv, 0.02, &mut frame_alloc)
+        if srv.seat_peers[0].ack_invite_gen == u64(55) {
+            break
+        }
+        os::sleep(0.002)
+    }
+    assert(srv.seat_peers[0].ack_invite_gen == u64(55), "C2S_InviteAck must update server peer ack_invite_gen")
+
+    // Recruit troop 0 (+2), hire bundle 0, dismiss 1 from troop 0 over UDP.
+    let men_before = srv.host.world.parties[srv.host.world.player_party].men
+    let _c1        = send_command(&mut cli, CommandKind.RecruitTroop(troop_id = 0, qty = 2), &mut frame_alloc)
+    let _c2        = send_command(&mut cli, CommandKind.RecruitBundle(bundle_id = 0), &mut frame_alloc)
+    let _c3        = send_command(&mut cli, CommandKind.DismissTroop(troop_id = 0, qty = 1), &mut frame_alloc)
+    for _step in 0..60 {
+        mut frame_arena.free_all()
+        let _got = poll_client(&mut cli, 0.02, &mut frame_alloc)
+        poll_and_step(&mut srv, 0.02, &mut frame_alloc)
+        if srv.host.last_applied_seq[0] == 3 {
+            break
+        }
+        os::sleep(0.002)
+    }
+    assert(srv.host.last_applied_seq[0] == 3, "recruit/bundle/dismiss must apply over UDP")
+    assert(srv.host.world.parties[srv.host.world.player_party].men > men_before, "company headcount must grow after recruit + bundle - dismiss")
+
+    // Stage an active encounter on server, verify StartLiveBattle returns structured Stage 6A stub without corrupting state,
+    // then Fight -> aftermath opens -> host pauses clock -> TakeAllLoot -> CloseAftermath.
+    let p_idx                                        = srv.host.world.player_party
+    let r_idx                                        = srv.host.world.raider_ids[0]
+    set srv.host.world.parties[p_idx].at_settlement  = -1
+    set srv.host.world.parties[p_idx].x_km           = 10.0
+    set srv.host.world.parties[p_idx].y_km           = 10.0
+    set srv.host.world.parties[r_idx].at_settlement  = -1
+    set srv.host.world.parties[r_idx].wait_until_min = 0
+    set srv.host.world.parties[r_idx].x_km           = 10.02
+    set srv.host.world.parties[r_idx].y_km           = 10.0
+    cw::check_encounters(&mut srv.host.world)
+    assert(srv.host.world.active_encounter >= 0, "expected active encounter")
+    let enc_id     = srv.host.world.encounters[srv.host.world.active_encounter].id
+    let pre_digest = cw::state_digest(&srv.host.world)
+
+    let _c4 = send_command(&mut cli, CommandKind.StartLiveBattle(encounter_id = enc_id), &mut frame_alloc)
+    let _c5 = send_command(&mut cli, CommandKind.BattleReady(battle_gen = u64(1), ok = true), &mut frame_alloc)
+    let _c6 = send_command(&mut cli, CommandKind.FinishBattle(battle_gen = u64(1), retreated = false), &mut frame_alloc)
+    for _step in 0..60 {
+        mut frame_arena.free_all()
+        let _got = poll_client(&mut cli, 0.02, &mut frame_alloc)
+        poll_and_step(&mut srv, 0.02, &mut frame_alloc)
+        if srv.host.last_applied_seq[0] == 6 {
+            break
+        }
+        os::sleep(0.002)
+    }
+    assert(srv.host.world.active_encounter >= 0 and cw::state_digest(&srv.host.world) == pre_digest, "Stage 6A StartLiveBattle/BattleReady/FinishBattle stubs must fail cleanly with zero state mutation")
+
+    let _c7 = send_command(&mut cli, CommandKind.ResolveEncounter(choice = cw::EncounterChoice.Fight), &mut frame_alloc)
+    for _step in 0..60 {
+        mut frame_arena.free_all()
+        let _got = poll_client(&mut cli, 0.02, &mut frame_alloc)
+        poll_and_step(&mut srv, 0.02, &mut frame_alloc)
+        if srv.host.last_applied_seq[0] == 7 {
+            break
+        }
+        os::sleep(0.002)
+    }
+    assert(srv.host.world.aftermath.active and srv.host.world.aftermath.encounter_id == enc_id, "auto-resolve Fight must open aftermath keyed by stable encounter_id")
+    assert(effective_speed(&srv.host) == 0.0, "host clock must freeze at 0x while aftermath is active")
+
+    let _c8 = send_command(&mut cli, CommandKind.TakeAllLoot(encounter_id = enc_id), &mut frame_alloc)
+    let _c9 = send_command(&mut cli, CommandKind.CloseAftermath(encounter_id = enc_id), &mut frame_alloc)
+    for _step in 0..60 {
+        mut frame_arena.free_all()
+        let _got = poll_client(&mut cli, 0.02, &mut frame_alloc)
+        poll_and_step(&mut srv, 0.02, &mut frame_alloc)
+        if srv.host.last_applied_seq[0] == 9 {
+            break
+        }
+        os::sleep(0.002)
+    }
+    assert(not srv.host.world.aftermath.active, "CloseAftermath over UDP must close aftermath cleanly")
+    assert(effective_speed(&srv.host) == 1.0, "closing aftermath must resume live 1x clock")
+
+    close_client(own cli)
+    close_server(own srv)
+}
+
+#alloc fn test_stage6a_welcome_baseline_and_pinned_snap_seq_ack() {
+    let mut arena       = #alloc mem::Arena.create(64 * mem::MB, name = "test-stage6a-p02-baseline")
+    let mut allocator   = mut arena.allocator()
+    let mut frame_arena = #alloc mem::Arena.create(4 * mem::MB, name = "test-stage6a-p02-frame")
+    let mut frame_alloc = mut frame_arena.allocator()
+
+    let spec_s = load_vale_content(&mut allocator)
+    let dig    = spec_s.digest
+    let pid    = spec_s.pack_id
+    let mut w_s = cw::World.create(spec_s, &mut allocator)
+    let mut h_s = CampaignHost.create(mut w_s, &mut allocator, host_pause_allowed = true, ff_mult = 6.0)
+    let own srv = CampaignServerNet.open(udp::LOOPBACK, 0, mut h_s, &mut allocator) orelse err {
+        panic("failed opening p02 server: ${err.reason}")
+    }
+    set srv.snap_seq = 15000
+    let srv_peer     = udp::Peer(address = udp::LOOPBACK, port = server_port(&srv))
+    let own cli = CampaignClientNet.open(srv_peer, 0, dig, pid, &mut allocator) orelse err {
+        close_server(own srv)
+        panic("failed opening p02 client: ${err.reason}")
+    }
+
+    // 1. Fresh join at high baseline (snap_seq = 15000): deliver ONLY S2C_Welcome(15000) without broadcasting chunks.
+    let _g0 = poll_client(&mut cli, 0.02, &mut frame_alloc)
+    os::sleep(0.002)
+    let mut welcomed = false
+    for _step in 0..20 {
+        mut frame_arena.free_all()
+        let step = udp::receive(&mut srv.socket, &mut frame_alloc, &mut srv.rx_buf) orelse break
+        if step as udp::Step.{
+            Got => {
+                let pkt = decode_packet(srv.rx_buf.slice(0, step.value.count), &mut frame_alloc) orelse continue
+                if pkt as Packet.{
+                    C2S_Hello => {
+                        set welcomed = handle_hello(&mut srv, step.value.from, pkt.preferred_seat, pkt.session_token, pkt.content_digest, pkt.pack_id, &mut frame_alloc)
+                        break
+                    }
+                    else => {}
+                }
+            }
+            Skipped, Empty => os::sleep(0.002)
+        }
+    }
+    assert(welcomed, "server must accept Hello and emit S2C_Welcome(15000)")
+
+    for _step in 0..20 {
+        mut frame_arena.free_all()
+        let _got = poll_client(&mut cli, 0.02, &mut frame_alloc)
+        if cli.assigned_seat == 0 {
+            break
+        }
+        os::sleep(0.002)
+    }
+    assert(cli.assigned_seat == 0, "client must receive S2C_Welcome")
+    assert(cli.snap_seq_baseline == u32(15000), "Welcome must populate snap_seq_baseline = 15000")
+    assert(not cli.has_complete_snap and not cli.has_snapshot, "Welcome alone must NOT mark snapshot complete")
+    assert(cli.last_complete_snap_seq == u32(0) and cli.latest_snap_seq == 0, "Welcome alone must leave last_complete_snap_seq == 0")
+
+    // Advance client clock past HEARTBEAT_INTERVAL_SEC (0.50s) so C2S_Heartbeat is emitted BEFORE any snapshot arrives.
+    mut frame_arena.free_all()
+    let _hb_poll = poll_client(&mut cli, 0.60, &mut frame_alloc)
+    os::sleep(0.002)
+    let mut saw_hb_zero = false
+    for _step in 0..20 {
+        mut frame_arena.free_all()
+        let step = udp::receive(&mut srv.socket, &mut frame_alloc, &mut srv.rx_buf) orelse break
+        if step as udp::Step.{
+            Got => {
+                let pkt = decode_packet(srv.rx_buf.slice(0, step.value.count), &mut frame_alloc) orelse continue
+                if pkt as Packet.{
+                    C2S_Heartbeat => {
+                        assert(pkt.ack_snap_seq == 0, "C2S_Heartbeat before first complete snapshot must carry ack_snap_seq == 0")
+                        set saw_hb_zero = true
+                        break
+                    }
+                    C2S_SnapAck => panic("client must NEVER send C2S_SnapAck before completing a snapshot")
+                    else        => {}
+                }
+            }
+            Skipped, Empty => os::sleep(0.002)
+        }
+    }
+    assert(saw_hb_zero, "expected C2S_Heartbeat with ack_snap_seq == 0 before any snapshot chunks arrive")
+    assert(srv.seat_peers[0].ack_snap_seq == 0, "server must NOT mark snap_seq 15000 ACKed before chunks complete")
+
+    // 2. Deliver snapshot chunks AT exact Welcome baseline (snap_seq == 15000) -> MUST reassemble and apply cleanly!
+    mut frame_arena.free_all()
+    let snap_bytes = encode_host_snapshot(&srv.host, &mut frame_alloc)
+    send_snapshot_to_peer(&srv.socket, srv.seat_peers[0].peer, 15000, snap_bytes, &mut frame_alloc)
+    let mut completed_baseline = false
+    for _step in 0..30 {
+        mut frame_arena.free_all()
+        if poll_client(&mut cli, 0.02, &mut frame_alloc) {
+            set completed_baseline = true
+            break
+        }
+        os::sleep(0.002)
+    }
+    assert(completed_baseline and cli.has_complete_snap and cli.has_snapshot, "snapshot chunks AT exact Welcome baseline 15000 must reassemble")
+    assert(cli.last_complete_snap_seq == u32(15000) and cli.latest_snap_seq == 15000, "completed baseline snapshot must set last_complete_snap_seq = 15000")
+
+    // 3. Only AFTER reassembly completes does C2S_SnapAck(15000) mark 15000 ACKed on the server.
+    //    (Pin server broadcast watermark first so poll_and_step processes C2S_SnapAck without racing a 15001 broadcast.)
+    set srv.last_broadcast_sec = srv.clock_sec
+    set srv.last_sent_version  = srv.host.state_version
+    for _step in 0..20 {
+        mut frame_arena.free_all()
+        poll_and_step(&mut srv, 0.0, &mut frame_alloc)
+        if srv.seat_peers[0].ack_snap_seq == 15000 {
+            break
+        }
+        os::sleep(0.002)
+    }
+    assert(srv.seat_peers[0].ack_snap_seq == 15000, "C2S_SnapAck(15000) after reassembly must update server ack_snap_seq to 15000")
+
+    // Duplicate chunks at already-completed 15000 must be ignored, while wrap-around NUMBER_MOST -> 1 succeeds!
+    mut frame_arena.free_all()
+    send_snapshot_to_peer(&srv.socket, srv.seat_peers[0].peer, 15000, snap_bytes, &mut frame_alloc)
+    os::sleep(0.002)
+    assert(not poll_client(&mut cli, 0.02, &mut frame_alloc), "duplicate chunks at already-completed snap_seq 15000 must be ignored")
+    assert(cli.last_complete_snap_seq == u32(15000), "duplicate chunks at 15000 must leave last_complete_snap_seq unchanged")
+
+    set cli.last_complete_snap_seq = u32(bytes::NUMBER_MOST)
+    set cli.latest_snap_seq        = bytes::NUMBER_MOST
+    set srv.snap_seq               = bytes::NUMBER_MOST
+    mut frame_arena.free_all()
+    broadcast_snapshot_now(&mut srv, &mut frame_alloc)
+    assert(srv.snap_seq == 1, "broadcast_snapshot_now must skip 0 and wrap NUMBER_MOST -> 1")
+    let mut wrapped_ok = false
+    for _step in 0..30 {
+        mut frame_arena.free_all()
+        if poll_client(&mut cli, 0.02, &mut frame_alloc) {
+            set wrapped_ok = true
+            break
+        }
+        os::sleep(0.002)
+    }
+    assert(wrapped_ok and cli.last_complete_snap_seq == u32(1), "wrap-around snapshot seq NUMBER_MOST -> 1 must reassemble cleanly")
+
+    // Wire codec must also reject C2S_SnapAck(0).
+    let zero_ack: Packet = Packet.C2S_SnapAck(seat = 0, session_token = u64(1), snap_seq = u32(0))
+    let mut zero_ack_refused = false
+    let _dec_z = decode_packet(encode_packet(&zero_ack, &mut frame_alloc), &mut frame_alloc) orelse _err {
+        set zero_ack_refused = true
+        Packet.C2S_Leave(seat = 0, session_token = u64(0))
+    }
+    assert(zero_ack_refused, "C2S_SnapAck with snap_seq == 0 must be rejected by wire codec")
+
+    close_client(own cli)
+    close_server(own srv)
 }
