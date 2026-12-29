@@ -1,5 +1,5 @@
 ---
-phase: execute
+phase: finalize
 parent: U-YYHEYD4N4Z4PVPFX
 owner:
   - BR; agy lead
@@ -32,15 +32,17 @@ Out:
 
 
 ## Next
-Branch `smooth-client-interpolation` off `main`, implement client Hermite interpolation, damped reconciliation, monotonic stride, interval-clamped heading, observer authoritative face, filtered settle deceleration, and headless 60 fps ease-window regressions, pass all gates and independent `astra` review, then merge and close.
+Finalized and closing after `astra` Verification Pass 1 APPROVE (`0H/0M/0L`) and green post-merge gates on `main` (`f7593169`).
 
 ## Evidence
-<!-- Proof against success_criteria: test runs, commits, measurements. -->
+- Implementation commits `c9fbb074` + Fix Round 1 `e8cbf444` merged `--no-ff` onto `main` (`f7593169`), touching only 6 client files (`client/{served,served_test,observer,observer_test,idle,idle_test}.pmr`; `content/`, `core/`, `.work/` completely untouched, preserving `D-HIF5COZLUTITDA4D`).
+- Independent `astra` Verification Pass 1 (`gpc21:/opt/coding/share/horse-and-sword/agent-herder/horse-and-sword.smooth-client-interpolation-review.01MB1JV5M8WZE02WQMXRKXCQR4.10.md`): **APPROVE** (`0H/0M/0L`, all 4 Round 1 findings resolved: reordered extrapolation predecessor tracking `prev_prev_tick`, ownership/handover reconciliation history invalidation `reset_reconcile_history`, teleport `travelled_m` suppression at `frame_s > 0` and `frame_s == 0`, negative stride check & shipped-`p32` frame counts).
+- Raw before/after 60 fps ease-window metrics (`gpc21:/scratch/agent1/horse-and-sword/scratch/U-732QGQUCVTNUE55R-smooth-client/baseline.log` vs `after-fix1.log`):
+  - Shipped `p32 + far_every = 4 + 66 ms`: FAR reversals `3 (-30.58 mm) -> 0 (-0.49 mm)`, FAR RMS jerk `10.53 -> 1.32 mm` (`8.0x`), NEAR wheel-halt heading err `36.56 deg (28.99 deg rev) -> 5.65 deg (0.00 deg rev)`, stride violations `6 -> 0`, settle arms `3 -> 1`.
+  - `p128 + far_every = 2 + 66 ms`: passes all 6 pre-declared bounds across NEAR/FAR × loopback/LAN (`0` freezes, `0` reversals, `max_j <= 4.36 mm`, `tr_v = 0`, `hdg_rev = 0.00 deg`, `settle = 1`).
+  - `p64 + far_every = 2 + 66 ms`: passes 23/24 cells (NEAR loop `max_j = 6.11 mm > 5.0 mm`), recorded as range trade-off (`1024 m` vs `512 m`) for `U-F6JCLFMVXRIZWWKT`.
+- Full post-merge gates on `main` (`f7593169`, `gpc21:/scratch/agent1/horse-and-sword/scratch/m2-drive/post-merge-smooth-client.log`): cross-OS `pomar check . --os linux|macos|windows --deny-warnings`, `pomar fmt --check .`, `./toolchain/check-line-starts.sh`, `reuse lint`, `dp check`, `mise run check`, `mise run net:hash` (1t == 4t == `0x96d4ee2f53ebfc43`, bit-identical to pre-merge `main`), `mise run save:resume` (4/4 byte-identical), and `mise run smoke` (`smoke-resume` PASS) all passed.
 
 ## Harvest
-<!-- Candidates found along the way. Finalize promotes or drops every unchecked item:
-     - [ ] decision: …   → record decision
-     - [ ] learning: …   → record learning
-     - [ ] backlog: …    → record backlog
-     - [ ] process: …    → retrospective (change the process, or drop it)
--->
+- [x] learning: Filter deceleration and evaluate settle before re-latching `halt_at_s` in `client/idle.pmr` -> `L-ZDXLXDZEGZEJLJNQ`
+- [x] learning: Client presentation smoothness at 20 Hz / 66 ms requires Hermite spans, damped reconciliation, and `p128 + far_every = 2` -> `L-DRKQ5ZULM6SKRDO4`
