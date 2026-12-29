@@ -25,7 +25,7 @@ Out: `xvfb` subcommand foundation (`U-AUGHHFAHSAW4XF5H`), wiring `dev/smoke-resu
 - Reference branch `smoke-py-cli` (`ee54dff6`, preserved read-only) holds prior `run` implementation where 8/9 findings were already resolved by `astra` Verification Pass 1 (`01MB071C86ZZS1NM0CVC10KSAN.10.md`); only `_opt_re` `ValueError` normalization and uniform supervisor adoption remained.
 
 ## Next
-Wait for `U-AUGHHFAHSAW4XF5H` (`task/smoke-xvfb-cli`) to merge onto `main`, then branch and add the `run` subcommand and `dev/smoke_run_test.py`.
+Implementing run subcommand and dev/smoke_run_test.py on branch smoke-run-cli (base 2e449935).
 
 ## Evidence
 <!-- Proof against success_criteria: test runs, commits, measurements. -->
