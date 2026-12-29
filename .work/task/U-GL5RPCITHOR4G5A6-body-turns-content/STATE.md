@@ -1,0 +1,53 @@
+---
+phase: execute
+parent: U-L5JVO24JSLOH7FUS
+owner:
+  - BR; agy lead
+created: 2026-12-29
+success_criteria:
+  - Tracked turn specs dev/fit_arms/specs/{sword,spear,bare_sword,lance}.json encode the owner's choices (strength=1.0, guard_strength=0.5, use_hips=true on foot rigs and false on lance) and fit content/render/poses.json + content/render/bodies.json via fit-arms fit --write-bodies for all 4 rigs (12 bodies) while keeping both_hands, bearer_sword, and bearer_lance unturned (<= 0.01 mm / <= 0.01 deg drift vs pre-turn main ba47a699)
+  - dev/fit_arms/emit.pmr writes lies_as='cape' when tagging an idle='cape' block without lies_as, all 11 turned bodies with capes carry lies_as='cape' and map to corpse part 'cape' (covered by tests in dev/fit_arms/emit_test.pmr and client/corpses_test.pmr)
+  - Visual mends in content/render/bodies.json resolve the mail-hood/collar notch, collar corner over chin in full thrust, skirt corner through belt in right guard/turns, and rider seated-skirt clearance, verified with close-up rendered screenshots across sword, spear, bare_sword (including blade-parry guards), and lance
+  - core/net/testdata/sideways/render/poses.json and dev/fit_arms test suite stay green (retaining unturned-baseline and like-detachment coverage via compact dev/fit_arms/testdata/base_poses.json plus a shipped-content check against dev/fit_arms/specs/*.json), and mise run check, fit-arms check vs ba47a699, net:hash (battle sim unchanged; expected render digest update), save:resume, smoke, and comrade-beside / own-body contact measurements all pass
+  - Independent astra review passes (0 High / 0 Medium); branch stays unmerged until owner approves before/after clips on an astra-endorsed dert review sheet
+---
+
+# task/body-turns-content
+
+## Purpose
+Land the turned body poses, tracked fit-arms specs, body limb/cape tags, and visual mends across all four M2 turning rigs (`sword`, `spear`, `bare_sword`, `lance`) so the owner can judge the finished blows and guards as clips before M2 playtesting (`slice/s-body-turns` Steps 4–7).
+
+## Scope
+In:
+- Tracked specs `dev/fit_arms/specs/{sword,spear,bare_sword,lance}.json` (`strength = 1.0`, `guard_strength = 0.5`, `use_hips = true` on foot rigs and `false` on `lance`, matching `DESIGN.md` and the owner's `drive-calls/2026-12-25m-turning-body` choices).
+- Fitting `content/render/poses.json` and `content/render/bodies.json` through `fit-arms fit --write-bodies` across all 4 rigs (12 turned bodies), detaching `bearer_sword` and `bearer_lance` unturned and leaving `both_hands` unturned.
+- Updating `dev/fit_arms/emit.pmr` (and `dev/fit_arms/check.pmr` parity + tests in `emit_test.pmr`, `check_test.pmr`, `client/corpses_test.pmr`) so tagging an `idle == "cape"` block without `lies_as` writes `"lies_as": "cape"` and all 11 turned caped bodies map to corpse part `"cape"`.
+- In-place visual mends in `content/render/bodies.json` for the `DESIGN.md` "Looks to mend" items (mail-hood/collar notch, collar corner over chin in full thrust, skirt corner through belt in right guard/turns) plus checking and resolving rider seated-skirt clearance at full turn, verified by close-up screenshots across all 4 rigs (including `bare_sword` blade-parry guards).
+- Keeping `core/net/testdata/sideways/render/poses.json` (whose `bodies.json` is a symlink to `content/render/bodies.json`) and the `dev/fit_arms` test suite green (preserving unturned-baseline and `"like"`-detachment coverage via compact `dev/fit_arms/testdata/base_poses.json` + in-memory stripped `bodies.json`, plus a shipped-content drift check against `dev/fit_arms/specs/*.json`).
+- Re-measuring comrade-beside and own-body contact numbers on the final poses (`DESIGN.md` "(again)" figures) and verifying `client/pose.pmr:2045` rearing-rider comment accuracy.
+
+Out:
+- Turning `both_hands` guards or standard bearers (`bearer_sword`, `bearer_lance`).
+- Changing combat rules, reach, timing, or which guard stops which blow (battle sim hash must stay unchanged).
+- Merging to `main` before owner approval on an independently reviewed dert review sheet (owner-only art/look gate).
+
+## Context & constraints
+- Prerequisite Steps 1–3 (`task/body-turns-groundwork` `a82c3bf8`, `task/fit-arms-cli` `7ce6e6d0`, Step 3 fallen `2f35683`, and `task/sideways-slashes` `7faed0e2`) are all on `main` (`ba47a699`).
+- `weapon-lengths-enable` (`d341a8ea`) only touches `content/render/units.json`, so there is no merge conflict with `content/render/{bodies,poses}.json`.
+- `dev/fit_arms/fitter.pmr` applies `hand_back` and shield `ride_yaw` additively onto base poses, so fitting must run once from the pre-turn baseline (`ba47a699` / `dev/fit_arms/testdata/base_poses.json`), never iteratively on already-turned poses.
+- Preserve block counts and indices in `content/render/bodies.json` (adjust existing collar/skirt/belt blocks in place) so `fit-arms check` against `ba47a699` and `check_test.pmr` block-index helpers remain intact.
+- Relevant durable records: `D-KL6F76ZSPTU6PUUV`, `D-T35VGH4NM46SFMPL`, `D-Q5PD33QU5E6QN6YP`, `D-ENMXGY6ZVKDLQPSP`, `D-LNZ4VMVM7D3GNOV5`, `D-HOOPSH2WKQNBULBC`, `D-2SOAG5C5F64A75TA`, `L-YXW7URKPW652WP5L`, `L-KZF5JD25AWK3BWXF`, `L-A7GTHJXKVVCEZZMC`, `L-ZYXE7VKDL2AMKPT2`, `L-I4XRN336TI6FNGIL`, `L-O2NXIHSLQ7GMAQW4`, `L-JI7UFG3OVUNCVU6V`, `L-5REH3S6WUC66HPSC`.
+
+## Next
+Commit task state on `main`, launch Slot 1 coder (`neon-xhigh`) in worktree `body-turns-content`, review with `astra`, then film stepped before/after clips for an `astra`-endorsed owner review sheet before any merge.
+
+## Evidence
+<!-- Proof against success_criteria: test runs, commits, measurements. -->
+
+## Harvest
+<!-- Candidates found along the way. Finalize promotes or drops every unchecked item:
+     - [ ] decision: …   → record decision
+     - [ ] learning: …   → record learning
+     - [ ] backlog: …    → record backlog
+     - [ ] process: …    → retrospective (change the process, or drop it)
+-->
