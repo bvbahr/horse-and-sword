@@ -1,8 +1,8 @@
 #!/usr/bin/env bash
 # Fails on a pomar line that starts with - or & right after a line that ends a statement. pomar reads such a line as
-# a statement of its own. Since 0.1.3 it refuses one whose value goes nowhere, but not the last line of a block used
-# as a value: `f(a)` over `- b` there silently gives -b, even under --deny-warnings (L-QOMVWHCSGFUU5BKG). Run from the
-# repo root; it reads every .pmr file there.
+# a statement of its own, and refuses it when that drops a value (L-QOMVWHCSGFUU5BKG). One still passes, even under
+# --deny-warnings: the last line of a block used as a value, after a `set x = f(a)` or a `let _ = f(a)`, where `- b`
+# silently gives -b. Run from the repo root; it reads every .pmr file there.
 #
 # The lexer ends a statement at a newline unless the token before it expects more (lex.c, continues()): a comma,
 # opening bracket, `=`, `.`, `:`, `;`, any binary operator, or then, else, in, as, orelse, and, or. A line after
