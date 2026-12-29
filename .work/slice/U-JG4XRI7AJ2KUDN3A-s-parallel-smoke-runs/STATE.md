@@ -1,5 +1,5 @@
 ---
-phase: execute
+phase: finalize
 parent: U-YYHEYD4N4Z4PVPFX
 owner:
   - BR; agy lead
@@ -54,12 +54,18 @@ Promoted from backlog: B-QSCQIX5LHZMABM4G Run the parts of smoke at the same tim
      Rewrite it freely. A unit with open children keeps none: its present is its children. -->
 
 ## Evidence
-<!-- Proof against success_criteria: test runs, commits, measurements. -->
+- Delivered across five independently `astra`-approved vertical tasks merged `--no-ff` onto `main` (with superseded two-process supervisor `U-OKDBZKFTKYZFT6DW` cleanly scrapped via `D-RQ22FRPXTSJNXIVN`, branch `smoke-test-supervisor` `7a6fc78e` preserved untouched pending owner code-fate call):
+  1. `U-MJPV2R4WPK36URPH` (`task/smoke-test-harness`, merged `8f07d3e8`, closed `1dafe71c`): in-process `PR_SET_CHILD_SUBREAPER` + `TemporaryDirectory()` Python smoke test harness (`L-NTWPPCWVMWA5EU24`).
+  2. `U-AUGHHFAHSAW4XF5H` (`task/smoke-xvfb-cli`, merged `2e449935`, closed `bb97e334`): race-free `Xvfb -displayfd` with stdin-only `xauth`, `-noreset`, and `SIGCONT`-first process-group teardown (`L-ITO7S6YQHK2GQVBY`, `B-6VX7SUBR4IPCL473`).
+  3. `U-FJT2QNGAJPZDYO62` (`task/smoke-run-cli`, merged `5b335c63`, closed `efcf946b`): bounded parallel `dev/smoke_run.py run` subcommand with ephemeral `--port 0` server readiness, fail-fast sibling cancellation, and per-part output preservation (`L-JETARBF7HG2Z6M4I`).
+  4. `U-5YEEU4OHUMOFNAMA` (`task/smoke-resume-isolation`, merged `09dc7b88`, closed `c6ca4904`): isolated `dev/smoke-resume.sh` with `SMOKE_RESUME_PARENT`, `--port 0`, isolated `XDG_STATE_HOME`/keys/logs under `$HAS_OUT`, and deferred-signal Bash cleanup (`L-RS62HVYIYGK43INE`).
+  5. `U-45NQSILCKV2TSKPY` (`task/smoke-parallel-task`, merged `ceb6e749`): wired all 10 smoke parts longest-first in `mise-tasks/smoke` via `dev/smoke_run.py`, with strict pre-disk-write CLI/`SMOKE_JOBS` validation, explicit `{"port_template": "..."}` args, exact exit-code parity, and TERM-resistant forced-cancellation cleanup (`L-VNSLKVF6SPBLG56B`).
+- End-to-end verification on `gpc21`:
+  - Quiet-host `mise run smoke` (branch `a748e91b`, pre-run 1-min loadavg `0.76 < 1.5`): **10/10 parts PASS in `75.31 s` (`< 90.0 s`)**, exit `0`, zero leftover `$HAS_BUILD/tmp/smoke-*` dirs or orphan processes (`smoke-parallel-quiet.log`).
+  - Post-merge `mise run smoke` on merged `main` (`ceb6e749`, loadavg `3.64`): **10/10 parts PASS in `79.58 s` (`< 90.0 s`)**, exit `0`, zero leftover `$HAS_BUILD/tmp/smoke-*` dirs (`post-merge-smoke-parallel.log`).
+  - Post-merge `mise run check` (`251.43 s`, including `34/34` Python smoke tests), `PYTHONWARNINGS=error` & `PYTHONOPTIMIZE=1` (`21/21` `smoke_run_test.py`), `shellcheck -x`, `reuse lint --quiet`, `dp check` (`ok (1 root)`): all PASS.
 
 ## Harvest
-<!-- Candidates found along the way. Finalize promotes or drops every unchecked item:
-     - [ ] decision: …   → record decision
-     - [ ] learning: …   → record learning
-     - [ ] backlog: …    → record backlog
-     - [ ] process: …    → retrospective (change the process, or drop it)
--->
+- [x] decisions: `D-I6WPQ446W2MWBGAS`, `D-RQ22FRPXTSJNXIVN` recorded across slice execution.
+- [x] learnings: `L-NTWPPCWVMWA5EU24`, `L-ITO7S6YQHK2GQVBY`, `L-JETARBF7HG2Z6M4I`, `L-RS62HVYIYGK43INE`, `L-VNSLKVF6SPBLG56B` recorded across child tasks.
+- [x] backlog: `B-6VX7SUBR4IPCL473` recorded and updated with low-severity smoke CLI hardening notes.
