@@ -9,6 +9,7 @@ import "../battle/ai_assess"
 import "../battle/ai_plan"
 import "../battle/content" as battle_content
 import "../battle/fixture" as battle_fixture
+import "../battle/melee"
 import "../battle/orders"
 import "../battle/outcome"
 import "../battle/runner"
@@ -3619,7 +3620,7 @@ fn make_fight_cmd(allocator: *mut mem::Allocator, events: []uplink::Event) -> up
         sink.bytes.len()
     }
     // In `host::encode` (`core/save/host.pmr`), `fight::put` is the last section of `room::put`, followed immediately
-    // by `seating::put`. Match the exact `told` table header + both 20-byte `Told` records strictly inside `fight::put`.
+    // by `seating::put`. Match the exact `told` table header + both 24-byte `Told` records strictly inside `fight::put`.
     let fight_start = saved.len() - seating_len - fight_len
     let fight_end   = saved.len() - seating_len
     let want_told   = {
@@ -3629,11 +3630,13 @@ fn make_fight_cmd(allocator: *mut mem::Allocator, events: []uplink::Event) -> up
         mut sink.put_i32(prior)
         mut sink.put_i32(land_prior)
         mut sink.put_i32(int(down_same.struck[0].fate))
+        mut sink.put_i32(down_same.struck[0].aim)
         mut sink.put_i32(land_prior)
         mut sink.put_i32(foe)
         mut sink.put_i32(embodied)
         mut sink.put_i32(land_new)
         mut sink.put_i32(int(down_same.struck[1].fate))
+        mut sink.put_i32(down_same.struck[1].aim)
         mut sink.put_i32(land_new)
         sink.bytes
     }
@@ -3659,23 +3662,25 @@ fn make_fight_cmd(allocator: *mut mem::Allocator, events: []uplink::Event) -> up
         assert(msg_edit.contains("value no battle writes") and msg_edit.contains("a told blow's victim"), "EditedContent refuses corrupt told victim ${bad_victim} with Corrupt (got: ${msg_edit})")
     }
 
-    // 4. Save v27 header (byte 4 mutated to 27) is explicitly refused with OtherVersion (version 27 vs version 28).
-    let mut v27 = clone(&mut allocator, saved)
-    set v27[4] = 27
-    for under in [header::Under.SameContent, header::Under.EditedContent] {
-        let digest = if under == header::Under.SameContent then fixture.digest else fixture.digest ^ 1
-        let mut fresh             = Pair.open(&mut allocator, &fixture, seated = false)
-        let mut got_other_version = false
-        let mut msg               = ""
-        restore(&mut allocator, &mut fresh.room, &mut fresh.seats, v27.slice(0, v27.len()), digest, under) orelse err {
-            set msg = fmt(&mut allocator, "${err}")
-            let why = err.why
-            if why as bytes::Why.{
-                OtherVersion => { set got_other_version = why.found == 27 and why.wanted == 28 }
-                else         => {}
+    // 4. Stale Save v27 and v28 headers (byte 4 mutated to 27/28) are explicitly refused with OtherVersion against v29.
+    for stale_ver in [27, 28] {
+        let mut stale = clone(&mut allocator, saved)
+        set stale[4] = u8(stale_ver)
+        for under in [header::Under.SameContent, header::Under.EditedContent] {
+            let digest = if under == header::Under.SameContent then fixture.digest else fixture.digest ^ 1
+            let mut fresh             = Pair.open(&mut allocator, &fixture, seated = false)
+            let mut got_other_version = false
+            let mut msg               = ""
+            restore(&mut allocator, &mut fresh.room, &mut fresh.seats, stale.slice(0, stale.len()), digest, under) orelse err {
+                set msg = fmt(&mut allocator, "${err}")
+                let why = err.why
+                if why as bytes::Why.{
+                    OtherVersion => { set got_other_version = why.found == stale_ver and why.wanted == 29 }
+                    else         => {}
+                }
             }
+            assert(got_other_version and msg.contains(fmt(&mut allocator, "version ${stale_ver}")) and msg.contains("version 29"), "v${stale_ver} host save refused with OtherVersion ${stale_ver} vs 29 (got: ${msg})")
         }
-        assert(got_other_version and msg.contains("version 27") and msg.contains("version 28"), "v27 host save refused with OtherVersion 27 vs 28 (got: ${msg})")
     }
 }
 
@@ -4246,4 +4251,277 @@ fn LayoutFixture.make(allocator: *mut mem::Allocator, net: *net_content::Net, it
     battle_fixture::remove(&mut allocator, base_fx.dir)
     battle_fixture::remove(&mut allocator, rem_fx.dir)
     battle_fixture::remove(&mut allocator, rng_fx.dir)
+}
+
+fn patched_i32(allocator: *mut mem::Allocator, data: []u8, at: int, val: int) -> Array[u8] {
+    let mut copy = Array[u8].from(mut allocator, data)
+    set copy[at]     = u8(val & 0xff)
+    set copy[at + 1] = u8((val >> 8) & 0xff)
+    set copy[at + 2] = u8((val >> 16) & 0xff)
+    set copy[at + 3] = u8((val >> 24) & 0xff)
+    return copy
+}
+
+// Save v29 persists `Verdict.victim` (`-1` on `Miss`, struck agent index on `Hit`/`Blocked`) and `Struck.aim` under
+// both `SameContent` and `EditedContent`, fails closed with `Corrupt` on out-of-range/mismatched `Verdict.victim`
+// and out-of-range `Struck.aim`, and drops told blows with `aim >= aims` while retaining valid ones when
+// `battle.melee.aims` shrinks under `EditedContent`.
+fn tick_host_step(hosted: *mut room::Room, local: ?room::Local, wind_agent: int, attacker: int, victim: int, blow_aim: int) {
+    mut hosted.advance_by(local, { mut w =>
+        set w.tick += 1
+        if wind_agent >= 0 and w.wind[wind_agent] > 0 {
+            set w.wind[wind_agent] -= 1
+        }
+        if blow_aim >= 0 {
+            set w.at_avatars[0]    = world::Blow(attacker = attacker, victim = victim, swing = blow_aim, tick = w.tick, weapon_slot = 0)
+            set w.at_avatars_count = 1
+        }
+    })
+    if blow_aim >= 0 {
+        set hosted.w.at_avatars_count = 0
+    }
+}
+
+#alloc fn test_save_v29_host_verdict_victim_and_struck_aim_roundtrip_corrupt_and_aim_shrink() {
+    let mut arena     = #alloc mem::Arena.create(512 * mem::MB)
+    let mut allocator = mut arena.allocator()
+    let fixture = Fixture.load_coop(&mut allocator)
+
+    let setup = {
+        let mut played = Pair.open(&mut allocator, &fixture, seated = true)
+        assert(played.room.w.melee.aims.len() == 4, "coop fixture has 4 melee aims")
+        let avatar = played.room.avatar(0)
+        let foe    = played.room.w.side.index_of_where({ side =>
+            side != played.room.w.side[avatar]
+        }) orelse panic("no enemy in coop")
+        let att_weapon  = world::weapon_of(&played.room.w, avatar)
+        let guard_for_1 = melee::answer(&played.room.w.melee, att_weapon, 1)
+        assert(guard_for_1 < 2, "guard answering aim 1 lies within shrunk 2-aim range")
+
+        // Place `avatar` and `foe` isolated from the other formations (which start at x >= 100), so `advance_by` keeps
+        // every world `swing`/`guard`/`drawn_guard` within aims 0..1 while `told` holds aims 3 and 1.
+        set played.room.w.x[avatar]      = 40.0
+        set played.room.w.y[avatar]      = 50.0
+        set played.room.w.face_x[avatar] = 1.0
+        set played.room.w.face_y[avatar] = 0.0
+        set played.room.w.health[avatar] = 500.0
+        set played.room.w.x[foe]         = 40.8
+        set played.room.w.y[foe]         = 50.0
+        set played.room.w.face_x[foe]    = -1.0
+        set played.room.w.face_y[foe]    = 0.0
+        set played.room.w.health[foe]    = 500.0
+        let local0                       = some(room::Local(seat = 0, steer = predict::Steer(x = 0, y = 0, face = 0)))
+        tick_host_step(&mut played.room, local0, -1, -1, -1, -1)
+
+        let x_steps = wire::to_steps(played.room.w.x[avatar], fixture.net.wire.position_steps_per_m)
+        let y_steps = wire::to_steps(played.room.w.y[avatar], fixture.net.wire.position_steps_per_m)
+
+        // 1. Verdict #1: Blow without prior Cock -> immediate Fate.Miss with victim = -1.
+        let miss_in = uplink::Fight(seen = played.room.w.tick, verdict_ack = 0, events = Array[uplink::Event].from(&mut allocator, [
+            uplink::Event(id = 1, kind = uplink::EventKind.Blow, aim = 0, stamp = played.room.w.tick, face = 0, x_steps = x_steps, y_steps = y_steps),
+        ]))
+        fight::hear(&mut played.room.judge, &mut played.room.w, 0, avatar, &miss_in)
+
+        // 2. Verdict #3: Cock + Blow at aim = 0 with foe unguarded -> Fate.Hit with victim = foe.
+        let hit_in = uplink::Fight(seen = played.room.w.tick, verdict_ack = 0, events = Array[uplink::Event].from(&mut allocator, [
+            uplink::Event(id = 2, kind = uplink::EventKind.Cock, aim = 0, stamp = played.room.w.tick, face = 0, x_steps = 0, y_steps = 0),
+            uplink::Event(id = 3, kind = uplink::EventKind.Blow, aim = 0, stamp = played.room.w.tick, face = 0, x_steps = x_steps, y_steps = y_steps),
+        ]))
+        fight::hear(&mut played.room.judge, &mut played.room.w, 0, avatar, &hit_in)
+        set played.room.w.guard[foe]           = -1
+        set played.room.w.guard_left[foe]      = 0
+        set played.room.w.guard_commit[foe]    = 0
+        set played.room.w.threat_land[foe]     = -1
+        set played.room.w.threat_attacker[foe] = -1
+        while played.room.w.wind[avatar] > 0 or fight::in_flight(&played.room.judge) > 0 {
+            tick_host_step(&mut played.room, local0, avatar, -1, -1, -1)
+        }
+
+        // 3. Verdict #5: Wait out cooldown, then Cock + Blow at aim = 1 into foe's matching guard -> Fate.Blocked with victim = foe.
+        let cd_ticks = world::effective_cooldown_ticks(&played.room.w, avatar) + 1
+        for _ in 0..cd_ticks {
+            tick_host_step(&mut played.room, local0, -1, -1, -1, -1)
+        }
+        let blk_in = uplink::Fight(seen = played.room.w.tick, verdict_ack = 0, events = Array[uplink::Event].from(&mut allocator, [
+            uplink::Event(id = 4, kind = uplink::EventKind.Cock, aim = 1, stamp = played.room.w.tick, face = 0, x_steps = 0, y_steps = 0),
+            uplink::Event(id = 5, kind = uplink::EventKind.Blow, aim = 1, stamp = played.room.w.tick, face = 0, x_steps = x_steps, y_steps = y_steps),
+        ]))
+        fight::hear(&mut played.room.judge, &mut played.room.w, 0, avatar, &blk_in)
+        set played.room.w.guard[foe]           = guard_for_1
+        set played.room.w.guard_left[foe]      = 20
+        set played.room.w.guard_commit[foe]    = 0
+        set played.room.w.threat_land[foe]     = -1
+        set played.room.w.threat_attacker[foe] = -1
+        while played.room.w.wind[avatar] > 0 or fight::in_flight(&played.room.judge) > 0 {
+            tick_host_step(&mut played.room, local0, avatar, -1, -1, -1)
+        }
+        set played.room.w.guard[foe]      = -1
+        set played.room.w.guard_left[foe] = 0
+
+        // 4. Two told blows at avatar: first with non-zero aim = 3 (will exceed shrunk aims=2), second with aim = 1.
+        tick_host_step(&mut played.room, local0, -1, foe, avatar, 3)
+        let land_aim3 = played.room.w.tick
+
+        tick_host_step(&mut played.room, local0, -1, foe, avatar, 1)
+        let land_aim1 = played.room.w.tick
+
+        struct(played = played, avatar = avatar, foe = foe, land_aim3 = land_aim3, land_aim1 = land_aim1)
+    }
+    let played    = setup.played
+    let avatar    = setup.avatar
+    let foe       = setup.foe
+    let land_aim3 = setup.land_aim3
+    let land_aim1 = setup.land_aim1
+
+    let saved = encode(&mut allocator, &played.room, &played.seats, fixture.digest)
+
+    // 5. SameContent and EditedContent round-trip all 3 Verdict.victim entries and both Struck.aim entries cleanly.
+    for under in [header::Under.SameContent, header::Under.EditedContent] {
+        let digest = if under == header::Under.SameContent then fixture.digest else fixture.digest ^ 1
+        let mut res = Pair.open(&mut allocator, &fixture, seated = true)
+        restore(&mut allocator, &mut res.room, &mut res.seats, saved.slice(0, saved.len()), digest, under) orelse err {
+            panic("Save v29 restore refused: ${err}")
+        }
+        let down = mut res.room.judge.down_for(0, res.room.w.tick, &mut allocator) orelse panic("restored judge owes verdicts and told blows")
+        assert(down.verdicts.len() == 3, "restored 3 verdicts (got ${down.verdicts.len()})")
+        assert(down.verdicts[0].id == 1 and down.verdicts[0].fate == fight::Fate.Miss and down.verdicts[0].victim == -1, "Miss verdict victim -1 preserved")
+        assert(down.verdicts[1].id == 3 and down.verdicts[1].fate == fight::Fate.Hit and down.verdicts[1].victim == foe, "Hit verdict victim preserved")
+        assert(down.verdicts[2].id == 5 and down.verdicts[2].fate == fight::Fate.Blocked and down.verdicts[2].victim == foe, "Blocked verdict victim preserved")
+        assert(down.struck.len() == 2, "restored 2 told blows (got ${down.struck.len()})")
+        assert(down.struck[0].attacker == foe and down.struck[0].victim == avatar and down.struck[0].land == land_aim3 and down.struck[0].fate == fight::Fate.Hit and down.struck[0].aim == 3, "told blow 0 aim=3 preserved")
+        assert(down.struck[1].attacker == foe and down.struck[1].victim == avatar and down.struck[1].land == land_aim1 and down.struck[1].fate == fight::Fate.Hit and down.struck[1].aim == 1, "told blow 1 aim=1 preserved")
+    }
+
+    // 6. Locate unique verdicts and told blocks inside `fight::put` for fail-closed corruption checks.
+    let fight_len = {
+        let mut sink = bytes::Sink.with_cap(&mut allocator, 1 << 20)
+        fight::put(&played.room.judge, &mut sink)
+        sink.bytes.len()
+    }
+    let seating_len = {
+        let mut sink = bytes::Sink.with_cap(&mut allocator, 1024)
+        seating::put(&played.seats, &mut sink)
+        sink.bytes.len()
+    }
+    let fight_start   = saved.len() - seating_len - fight_len
+    let fight_end     = saved.len() - seating_len
+    let want_verdicts = {
+        let mut sink = bytes::Sink.with_cap(&mut allocator, 64)
+        mut sink.put_i32(3)
+        mut sink.put_i32(1)
+        mut sink.put_i32(int(fight::Fate.Miss))
+        mut sink.put_i32(-1)
+        mut sink.put_i32(3)
+        mut sink.put_i32(int(fight::Fate.Hit))
+        mut sink.put_i32(foe)
+        mut sink.put_i32(5)
+        mut sink.put_i32(int(fight::Fate.Blocked))
+        mut sink.put_i32(foe)
+        sink.bytes
+    }
+    let verdicts_pos = {
+        let mut matches = 0
+        let mut found   = -1
+        for pos in fight_start..(fight_end - want_verdicts.len() + 1) {
+            if saved.slice(pos, pos + want_verdicts.len()).equal(want_verdicts.slice(0, want_verdicts.len())) {
+                set matches += 1
+                set found = pos
+            }
+        }
+        assert(matches == 1 and found >= fight_start, "located unique verdicts block inside fight::put (matches=${matches})")
+        found
+    }
+    let miss_victim_at = verdicts_pos + 4 + 8
+    let hit_victim_at  = verdicts_pos + 4 + 12 + 8
+    let blk_victim_at  = verdicts_pos + 4 + 24 + 8
+
+    let want_told = {
+        let mut sink = bytes::Sink.with_cap(&mut allocator, 64)
+        mut sink.put_i32(2)
+        mut sink.put_i32(foe)
+        mut sink.put_i32(avatar)
+        mut sink.put_i32(land_aim3)
+        mut sink.put_i32(int(fight::Fate.Hit))
+        mut sink.put_i32(3)
+        mut sink.put_i32(land_aim3)
+        mut sink.put_i32(foe)
+        mut sink.put_i32(avatar)
+        mut sink.put_i32(land_aim1)
+        mut sink.put_i32(int(fight::Fate.Hit))
+        mut sink.put_i32(1)
+        mut sink.put_i32(land_aim1)
+        sink.bytes
+    }
+    let told_pos = {
+        let mut matches = 0
+        let mut found   = -1
+        for pos in fight_start..(fight_end - want_told.len() + 1) {
+            if saved.slice(pos, pos + want_told.len()).equal(want_told.slice(0, want_told.len())) {
+                set matches += 1
+                set found = pos
+            }
+        }
+        assert(matches == 1 and found >= fight_start, "located unique told block inside fight::put (matches=${matches})")
+        found
+    }
+    let told0_aim_at = told_pos + 4 + 16
+    let saved_slice  = saved.slice(0, saved.len())
+
+    // 6a. Corrupt Verdict.victim (< -1 or >= w.count) refused fail-closed with Corrupt under both modes.
+    for bad_vic in [-2, played.room.w.count] {
+        let bad      = patched_i32(&mut allocator, saved_slice, hit_victim_at, bad_vic)
+        let msg_same = host_refusal(&mut allocator, &fixture, bad.slice(0, bad.len()), header::Under.SameContent)
+        assert(msg_same.contains("value no battle writes") and msg_same.contains("a verdict's victim"), "SameContent refuses out-of-range verdict victim ${bad_vic} (got: ${msg_same})")
+        let msg_edit = host_refusal_with_digest(&mut allocator, &fixture, bad.slice(0, bad.len()), fixture.digest ^ 1, header::Under.EditedContent)
+        assert(msg_edit.contains("value no battle writes") and msg_edit.contains("a verdict's victim"), "EditedContent refuses out-of-range verdict victim ${bad_vic} (got: ${msg_edit})")
+    }
+
+    // 6b. Mismatched (Miss, victim >= 0), (Hit, victim == -1), and (Blocked, victim == -1) refused with Corrupt.
+    for bad_miss_vic in [0, foe] {
+        let bad      = patched_i32(&mut allocator, saved_slice, miss_victim_at, bad_miss_vic)
+        let msg_same = host_refusal(&mut allocator, &fixture, bad.slice(0, bad.len()), header::Under.SameContent)
+        assert(msg_same.contains("value no battle writes") and msg_same.contains("a verdict's fate disagrees with its victim"), "SameContent refuses (Miss, victim=${bad_miss_vic}) (got: ${msg_same})")
+        let msg_edit = host_refusal_with_digest(&mut allocator, &fixture, bad.slice(0, bad.len()), fixture.digest ^ 1, header::Under.EditedContent)
+        assert(msg_edit.contains("value no battle writes") and msg_edit.contains("a verdict's fate disagrees with its victim"), "EditedContent refuses (Miss, victim=${bad_miss_vic}) (got: ${msg_edit})")
+    }
+    for bad_at in [hit_victim_at, blk_victim_at] {
+        let bad      = patched_i32(&mut allocator, saved_slice, bad_at, -1)
+        let msg_same = host_refusal(&mut allocator, &fixture, bad.slice(0, bad.len()), header::Under.SameContent)
+        assert(msg_same.contains("value no battle writes") and msg_same.contains("a verdict's fate disagrees with its victim"), "SameContent refuses non-Miss verdict with victim -1 (got: ${msg_same})")
+        let msg_edit = host_refusal_with_digest(&mut allocator, &fixture, bad.slice(0, bad.len()), fixture.digest ^ 1, header::Under.EditedContent)
+        assert(msg_edit.contains("value no battle writes") and msg_edit.contains("a verdict's fate disagrees with its victim"), "EditedContent refuses non-Miss verdict with victim -1 (got: ${msg_edit})")
+    }
+
+    // 6c. Out-of-range Struck.aim: -1 and >= melee::AIMS_MOST refused under both modes; == aims (4) refused under SameContent.
+    for bad_aim in [-1, melee::AIMS_MOST] {
+        let bad      = patched_i32(&mut allocator, saved_slice, told0_aim_at, bad_aim)
+        let msg_same = host_refusal(&mut allocator, &fixture, bad.slice(0, bad.len()), header::Under.SameContent)
+        assert(msg_same.contains("value no battle writes") and msg_same.contains("a told blow's aim"), "SameContent refuses told aim=${bad_aim} (got: ${msg_same})")
+        let msg_edit = host_refusal_with_digest(&mut allocator, &fixture, bad.slice(0, bad.len()), fixture.digest ^ 1, header::Under.EditedContent)
+        assert(msg_edit.contains("value no battle writes") and msg_edit.contains("a told blow's aim"), "EditedContent refuses told aim=${bad_aim} (got: ${msg_edit})")
+    }
+    let bad_aim_eq = patched_i32(&mut allocator, saved_slice, told0_aim_at, 4)
+    let msg_eq     = host_refusal(&mut allocator, &fixture, bad_aim_eq.slice(0, bad_aim_eq.len()), header::Under.SameContent)
+    assert(msg_eq.contains("value no battle writes") and msg_eq.contains("a told blow's aim"), "SameContent refuses told aim == aims (4) (got: ${msg_eq})")
+
+    // 7. When `battle.melee.aims` shrinks from 4 to 2: SameContent refuses told aim=3 with Corrupt, while
+    //    EditedContent drops the out-of-range told entry (aim=3) and preserves the in-range told entry (aim=1).
+    let mut res_shrink_same = Pair.open(&mut allocator, &fixture, seated = true)
+    set res_shrink_same.room.w.melee.aims = Array[Str].from(&mut allocator, ["high", "low"])
+    let mut shrink_same_msg = ""
+    restore(&mut allocator, &mut res_shrink_same.room, &mut res_shrink_same.seats, saved_slice, fixture.digest, header::Under.SameContent) orelse err {
+        set shrink_same_msg = fmt(&mut allocator, "${err}")
+    }
+    assert(shrink_same_msg.contains("value no battle writes") and shrink_same_msg.contains("a told blow's aim"), "SameContent refuses told aim=3 against shrunk 2-aim battle (got: ${shrink_same_msg})")
+
+    let mut res_shrink_edit = Pair.open(&mut allocator, &fixture, seated = true)
+    set res_shrink_edit.room.w.melee.aims = Array[Str].from(&mut allocator, ["high", "low"])
+    restore(&mut allocator, &mut res_shrink_edit.room, &mut res_shrink_edit.seats, saved_slice, fixture.digest ^ 1, header::Under.EditedContent) orelse err {
+        panic("EditedContent aim-shrink restore refused: ${err}")
+    }
+    let down_shrink = mut res_shrink_edit.room.judge.down_for(0, res_shrink_edit.room.w.tick, &mut allocator) orelse panic("aim-shrink restored judge owes verdicts and surviving told blow")
+    assert(down_shrink.verdicts.len() == 3, "aim-shrink preserved all 3 verdicts")
+    assert(down_shrink.verdicts[0].victim == -1 and down_shrink.verdicts[1].victim == foe and down_shrink.verdicts[2].victim == foe, "aim-shrink preserved all verdict victims")
+    assert(down_shrink.struck.len() == 1, "aim-shrink dropped aim=3 told blow and kept aim=1 told blow (got ${down_shrink.struck.len()})")
+    assert(down_shrink.struck[0].attacker == foe and down_shrink.struck[0].victim == avatar and down_shrink.struck[0].land == land_aim1 and down_shrink.struck[0].fate == fight::Fate.Hit and down_shrink.struck[0].aim == 1, "surviving told blow carries aim=1")
 }

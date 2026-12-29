@@ -1757,3 +1757,341 @@ fn is_near(line: *Line, block: int) -> bool {
     }
     assert(seen_older == third_check.older_cnt and seen_newer == third_check.newer_cnt, "tick 6 carried all older (${seen_older}/${third_check.older_cnt}) and newer (${seen_newer}/${third_check.newer_cnt}) deferred blocks")
 }
+
+fn react_hit(gen: int, aim: int) -> u8 {
+    return u8((gen << agent_code::REACT_GEN) | (aim & agent_code::REACT_AIM))
+}
+
+fn react_blocked(gen: int, aim: int) -> u8 {
+    return u8((gen << agent_code::REACT_GEN) | agent_code::REACT_BLOCKED | (aim & agent_code::REACT_AIM))
+}
+
+// Single-block whole datagram with `stanced = 1` and explicit 6-bit `react` value for every agent of block 0.
+fn whole_with_react(allocator: *mut mem::Allocator, client: *Client, tick: int, x: int, react: int) -> Array[u8] {
+    let mut writer = begun(mut allocator, tick, 0, 0, 1)
+    for _ in first_agent(&client.history, 0)..last_agent(&client.history, 0) {
+        mut writer.put(mut allocator, u64(x), agent_code::POSITION_BITS)
+        mut writer.put(mut allocator,   0, agent_code::POSITION_BITS)
+        mut writer.put(mut allocator, 128, agent_code::VELOCITY_BITS)
+        mut writer.put(mut allocator, 128, agent_code::VELOCITY_BITS)
+        mut writer.put(mut allocator, 255, agent_code::HEALTH_BITS)
+        mut writer.put(mut allocator,   0, agent_code::WIND_BITS)
+        mut writer.put(mut allocator,   0, agent_code::SWING_BITS)
+        mut writer.put(mut allocator,   0, agent_code::AIM_BITS)
+        mut writer.put(mut allocator,   1, 1)
+        mut writer.put(mut allocator,   0, agent_code::FACE_BITS)
+        mut writer.put(mut allocator,   0, agent_code::STANCE_BITS)
+        mut writer.put(mut allocator, u64(react), agent_code::REACT_BITS)
+    }
+    mut writer.align(mut allocator)
+    return mut writer.finish(mut allocator)
+}
+
+// Single-block delta datagram for block 0 carrying `miss_x = 1` and `dreact` on agent 0, with remaining agents unchanged.
+fn delta_with_dreact(allocator: *mut mem::Allocator, client: *Client, tick: int, age: int, dreact: int) -> Array[u8] {
+    let mut writer = begun(mut allocator, tick, age, 0, 1)
+    let first = first_agent(&client.history, 0)
+    for agent in first..last_agent(&client.history, 0) {
+        if agent == first {
+            mut writer.put(mut allocator, 1, 1)
+            for part in [1, 0, 0, 0, 0] {
+                mut writer.put_signed(mut allocator, part)
+            }
+            mut writer.put(mut allocator, 1, 1)
+            for part in [0, 0, 0, 0, 0, dreact] {
+                mut writer.put_signed(mut allocator, part)
+            }
+        } else {
+            mut writer.put(mut allocator, 0, 1)
+        }
+    }
+    mut writer.align(mut allocator)
+    return mut writer.finish(mut allocator)
+}
+
+// 6-bit combat reaction round-trips on whole (`base == 0`) and delta (`base > 0`) snapshots (including 0, Hit, Blocked,
+// generation cycling 1 -> 2 -> 3 -> 1, and clearing back to 0), recovers cleanly across a dropped snapshot from the
+// acknowledged baseline, and always captures 0 for dead agents even when `w.react` was non-zero.
+#alloc fn test_react_round_trips_whole_delta_dropped_packet_and_dead_capture() {
+    let mut arena     = #alloc mem::Arena.create(32 * mem::MB)
+    let mut allocator = mut arena.allocator()
+    assert(agent_code::valid_react(0), "0 is valid (none)")
+    assert(not agent_code::valid_react(-1), "-1 is invalid")
+    for bad in [1, 7, 8, 15, 64, 127] {
+        assert(not agent_code::valid_react(bad), "react ${bad} must be invalid")
+    }
+    assert(agent_code::valid_react(16) and agent_code::valid_react(agent_code::REACT_MOST), "gen 1..3 bounds (16..63) are valid")
+
+    let hosting = content::Hosting.load(&mut allocator, "core/net/testdata", "core/net/testdata/battle", "tiny") orelse panic("tiny hosting refused")
+    let net     = {
+        let mut tuned = fixture::shipped_tuning(&mut allocator, 4, 16)
+        set tuned.snapshot.near_radius_m = 500.0
+        set tuned.snapshot.far_every     = 1
+        tuned
+    }
+    let mut w      = world::World.spawn(&mut allocator, &hosting.battle)
+    let mut host   = Host.make(&mut allocator, &w, &net, 1)
+    let mut client = Client.make(&mut allocator, &net, w.count, w.tuning.tick_hz)
+
+    // Pick three non-bearer East-facing rankers in formation 0 (`face == 0`, `stance == 0`) so `react != 0` alone
+    // exercises the `stanced` bit on whole snapshots, plus one dead agent in block 1.
+    let bearer0 = w.formations[0].bearer
+    let picked  = {
+        let mut first_r  = -1
+        let mut second_r = -1
+        let mut third_r  = -1
+        for agent in 0..w.formations[0].member_count {
+            if agent == bearer0 {
+                continue
+            }
+            if first_r < 0 {
+                set first_r = agent
+            } else if second_r < 0 {
+                set second_r = agent
+            } else if third_r < 0 {
+                set third_r = agent
+            }
+        }
+        struct(a0 = first_r, a1 = second_r, a2 = third_r)
+    }
+    let a0     = picked.a0
+    let a1     = picked.a1
+    let a2     = picked.a2
+    let a_dead = w.formations[1].first_agent
+    assert(a0 >= 0 and a1 >= 0 and a2 >= 0, "formation 0 has three non-bearer rankers")
+
+    // Tick 10 (whole, base == 0): Hit (gen 1), Blocked (gen 2), None (0), and dead agent with non-zero w.react.
+    let r_hit1           = react_hit(1, 3)
+    let r_blk2           = react_blocked(2, 5)
+    let r_dead_w         = react_blocked(3, 7)
+    set w.react[a0]      = r_hit1
+    set w.react[a1]      = r_blk2
+    set w.react[a2]      = 0
+    set w.health[a_dead] = 0.0
+    set w.react[a_dead]  = r_dead_w
+    set w.tick           = 10
+    mut host.greet(&w, 0)
+    for bytes in snapshot_of(&mut host, &mut allocator, &w) {
+        let landed = mut client.receive(&mut allocator, bytes.slice(0, bytes.len())) orelse panic("tick 10 whole refused")
+        assert(client.differing(&host, 0, 10, landed.blocks) == 0, "tick 10 whole exact match")
+    }
+    assert(client.held(10, a0).react == int(r_hit1), "whole snapshot delivers Hit gen 1 with face==0 and stance==0")
+    assert(client.held(10, a1).react == int(r_blk2), "whole snapshot delivers Blocked gen 2")
+    assert(client.held(10, a2).react == 0, "whole snapshot delivers 0 for quiet agent")
+    assert(client.held(10, a_dead).react == 0 and read_quant(&host.history, 10, a_dead).react == 0, "dead agent captures react == 0 on whole snapshot even when w.react is non-zero")
+    let acks10 = mut client.take_acks(&mut allocator)
+    mut host.acknowledge(0, acks10.slice(0, acks10.len()))
+
+    // Delta round-trips: cycle gen 1 -> 2 -> 3 -> 1, cover Hit, Blocked, REACT_MOST (63), and clearing back to 0.
+    let steps = [
+        struct(tick = 12, r0 = react_blocked(2, 2), r1 = react_hit(3, 7), r2 = react_blocked(1, 0)),
+        struct(tick = 14, r0 = react_blocked(3, 7), r1 = react_hit(1, 0), r2 = u8(0)),
+        struct(tick = 16, r0 = react_hit(1, 1), r1 = u8(0), r2 = u8(0)),
+    ]
+    for step in steps {
+        set w.tick      = step.tick
+        set w.react[a0] = step.r0
+        set w.react[a1] = step.r1
+        set w.react[a2] = step.r2
+        for bytes in snapshot_of(&mut host, &mut allocator, &w) {
+            let landed = mut client.receive(&mut allocator, bytes.slice(0, bytes.len())) orelse panic("tick ${step.tick} delta refused")
+            assert(client.differing(&host, 0, step.tick, landed.blocks) == 0, "tick ${step.tick} delta exact match")
+        }
+        assert(client.held(step.tick, a0).react == int(step.r0), "tick ${step.tick}: a0 react round-trip")
+        assert(client.held(step.tick, a1).react == int(step.r1), "tick ${step.tick}: a1 react round-trip")
+        assert(client.held(step.tick, a2).react == int(step.r2), "tick ${step.tick}: a2 react round-trip")
+        let acks = mut client.take_acks(&mut allocator)
+        mut host.acknowledge(0, acks.slice(0, acks.len()))
+    }
+
+    // Tick 18 (delta): a0 clears back to 0; a1 dies with non-zero w.react and must capture react == 0.
+    set w.tick       = 18
+    set w.react[a0]  = 0
+    set w.health[a1] = 0.0
+    set w.react[a1]  = react_hit(2, 4)
+    for bytes in snapshot_of(&mut host, &mut allocator, &w) {
+        let landed = mut client.receive(&mut allocator, bytes.slice(0, bytes.len())) orelse panic("tick 18 delta refused")
+        assert(client.differing(&host, 0, 18, landed.blocks) == 0, "tick 18 delta exact match")
+    }
+    assert(client.held(18, a0).react == 0, "delta clears a0 react back to 0")
+    assert(client.held(18, a1).react == 0 and read_quant(&host.history, 18, a1).react == 0, "agent dying on delta captures react == 0 even with non-zero w.react")
+    let acks18 = mut client.take_acks(&mut allocator)
+    mut host.acknowledge(0, acks18.slice(0, acks18.len()))
+
+    // Dropped-packet recovery: snapshot N (tick 20) mutates `react` and is dropped; snapshot N+1 (tick 22) is encoded
+    // against acknowledged baseline N-1 (tick 18) and still delivers both the unchanged-since-N and newly-updated reactions.
+    let r_dropped   = react_hit(1, 4)
+    let r_next      = react_hit(3, 1)
+    set w.tick      = 20
+    set w.react[a0] = r_dropped
+    set w.react[a2] = react_blocked(2, 6)
+    let _ = snapshot_of(&mut host, &mut allocator, &w)
+
+    set w.tick      = 22
+    set w.react[a2] = r_next
+    for bytes in snapshot_of(&mut host, &mut allocator, &w) {
+        let landed = mut client.receive(&mut allocator, bytes.slice(0, bytes.len())) orelse panic("tick 22 recovery delta refused")
+        assert(client.differing(&host, 0, 22, landed.blocks) == 0, "tick 22 recovery delta exact match")
+    }
+    assert(client.held(22, a0).react == int(r_dropped), "dropped snapshot N reaction on a0 is recovered by snapshot N+1 against baseline N-1")
+    assert(client.held(22, a2).react == int(r_next), "snapshot N+1 delivers latest reaction on a2 against baseline N-1")
+}
+
+// A non-fighting agent (`fought == false`, `dreact == 0`) pays 0 extra bits for `react` on delta snapshots, whether
+// moving or stationary, regardless of whether its constant `react` is 0 or non-zero.
+#alloc fn test_non_fighting_agent_delta_emits_zero_extra_bits_for_react() {
+    let mut arena     = #alloc mem::Arena.create(32 * mem::MB)
+    let mut allocator = mut arena.allocator()
+    let hosting = content::Hosting.load(&mut allocator, "core/net/testdata", "core/net/testdata/battle", "tiny") orelse panic("tiny hosting refused")
+    let net     = {
+        let mut tuned = fixture::shipped_tuning(&mut allocator, 16, 16)
+        set tuned.snapshot.near_radius_m = 500.0
+        set tuned.snapshot.far_every     = 1
+        tuned
+    }
+    let mut w_const     = world::World.spawn(&mut allocator, &hosting.battle)
+    let mut w_zero      = world::World.spawn(&mut allocator, &hosting.battle)
+    let mut host_const  = Host.make(&mut allocator, &w_const, &net, 1)
+    let mut host_zero   = Host.make(&mut allocator, &w_zero, &net, 1)
+    let mut client      = Client.make(&mut allocator, &net, w_const.count, w_const.tuning.tick_hz)
+    let mut client_zero = Client.make(&mut allocator, &net, w_zero.count, w_zero.tuning.tick_hz)
+
+    let steady_react = react_blocked(2, 3)
+    let agent_count  = w_const.count
+    for agent in 0..agent_count {
+        set w_const.react[agent] = steady_react
+        set w_zero.react[agent]  = 0
+    }
+
+    // Tick 10: whole baseline for both hosts.
+    set w_const.tick = 10
+    set w_zero.tick  = 10
+    mut host_const.greet(&w_const, 0)
+    mut host_zero.greet(&w_zero, 0)
+    for bytes in snapshot_of(&mut host_const, &mut allocator, &w_const) {
+        assert(mut client.receive(&mut allocator, bytes.slice(0, bytes.len())) != none, "const baseline accepted")
+    }
+    for bytes in snapshot_of(&mut host_zero, &mut allocator, &w_zero) {
+        assert(mut client_zero.receive(&mut allocator, bytes.slice(0, bytes.len())) != none, "zero baseline accepted")
+    }
+    let acks10_c = mut client.take_acks(&mut allocator)
+    let acks10_z = mut client_zero.take_acks(&mut allocator)
+    mut host_const.acknowledge(0, acks10_c.slice(0, acks10_c.len()))
+    mut host_zero.acknowledge(0, acks10_z.slice(0, acks10_z.len()))
+
+    // Tick 12: move every agent by +1.0 m (`miss_x = position_steps_per_m`, `fought == false`, `dreact == 0`).
+    // Exact block body bits: tag (1 + gamma(0)[1] + gamma(2)[3] = 5) + 16 * (changed[1] + signed(move_steps) + 4*0[4] + fought=0[1]).
+    // Even 1 extra bit per agent pushes the aligned body size up by 2 bytes.
+    for agent in 0..agent_count {
+        set w_const.x[agent] = w_const.x[agent] + 1.0
+        set w_zero.x[agent]  = w_zero.x[agent] + 1.0
+    }
+    set w_const.tick = 12
+    set w_zero.tick  = 12
+    let sent_const   = snapshot_of(&mut host_const, &mut allocator, &w_const)
+    let sent_zero    = snapshot_of(&mut host_zero, &mut allocator, &w_zero)
+    assert(sent_const.len() == 1 and sent_zero.len() == 1, "16 agents fit in one datagram")
+    let raw_const  = sent_const[0].slice(0, sent_const[0].len())
+    let raw_zero   = sent_zero[0].slice(0, sent_zero[0].len())
+    let head_const = header_code::read(raw_const)
+    assert(head_const.sound, "moved-only delta header is sound")
+    let tag_bits         = 1 + bits::gamma_bits(0) + bits::gamma_bits(2)
+    let agent_move_bits  = 1 + bits::signed_bits(net.wire.position_steps_per_m) + 4 + 1
+    let expect_move_body = (tag_bits + agent_count * agent_move_bits + 7) / 8
+    let actual_move_body = raw_const.len() - head_const.body_at
+    assert(actual_move_body == expect_move_body, "moved-only delta body is ${actual_move_body} B, expected exact ${expect_move_body} B (0 extra react bits)")
+    assert(raw_const.len() == raw_zero.len(), "constant non-zero react adds 0 bytes vs react==0 on moved-only delta")
+    let landed12 = mut client.receive(&mut allocator, raw_const) orelse panic("moved-only delta refused")
+    assert(client.differing(&host_const, 0, 12, landed12.blocks) == 0, "moved-only delta exact match")
+    assert(mut client_zero.receive(&mut allocator, raw_zero) != none, "zero moved-only delta refused")
+    for agent in 0..agent_count {
+        assert(client.held(12, agent).react == int(steady_react), "moved-only delta preserves constant react on agent ${agent}")
+    }
+    let acks12_c = mut client.take_acks(&mut allocator)
+    let acks12_z = mut client_zero.take_acks(&mut allocator)
+    mut host_const.acknowledge(0, acks12_c.slice(0, acks12_c.len()))
+    mut host_zero.acknowledge(0, acks12_z.slice(0, acks12_z.len()))
+
+    // Tick 14: stationary delta (`changed == false`) emits exactly 1 bit per agent and keeps constant react intact.
+    let tick14 = {
+        set w_const.tick = 14
+        set w_zero.tick  = 14
+        let sent14_c     = snapshot_of(&mut host_const, &mut allocator, &w_const)
+        let sent14_z     = snapshot_of(&mut host_zero, &mut allocator, &w_zero)
+        let raw14_c      = sent14_c[0].slice(0, sent14_c[0].len())
+        let raw14_z      = sent14_z[0].slice(0, sent14_z[0].len())
+        let landed14     = mut client.receive(&mut allocator, raw14_c) orelse panic("stationary delta refused")
+        assert(client.differing(&host_const, 0, 14, landed14.blocks) == 0, "stationary delta exact match")
+        struct(raw_c = raw14_c, raw_z = raw14_z, held_client = client)
+    }
+    let head14_c          = header_code::read(tick14.raw_c)
+    let expect_still_body = (tag_bits + agent_count + 7) / 8
+    assert(tick14.raw_c.len() - head14_c.body_at == expect_still_body, "stationary delta emits exact 1 bit per agent")
+    assert(tick14.raw_c.len() == tick14.raw_z.len(), "constant non-zero react adds 0 bytes vs react==0 on stationary delta")
+    for agent in 0..agent_count {
+        assert(tick14.held_client.held(14, agent).react == int(steady_react), "stationary delta preserves constant react on agent ${agent}")
+    }
+}
+
+// Corrupt `react` values are rejected (`receive == none`, client history unchanged) on both whole (`base == 0`)
+// and delta (`base > 0`) decode paths: non-zero `gen == 0` (1..15), underflow (`< 0`), and overflow (`> 63`).
+#alloc fn test_corrupt_react_is_rejected_on_whole_and_delta_paths() {
+    let mut arena     = #alloc mem::Arena.create(16 * mem::MB)
+    let mut allocator = mut arena.allocator()
+    let net = fixture::shipped_tuning(&mut allocator, 2, 8)
+    let mut client = Client.make(&mut allocator, &net, 4, 30)
+
+    // Seed valid whole baseline at tick 5 with `react == 0` and `x == 100`.
+    let base5 = whole_with_react(&mut allocator, &client, 5, 100, 0)
+    assert(mut client.receive(&mut allocator, base5.slice(0, base5.len())) != none, "valid whole baseline accepted")
+    assert(client.holds_block(5, 0) and read_quant(&client.history, 5, 0).x == 100 and client.held(5, 0).react == 0, "tick 5 baseline held")
+
+    // Whole path: reject non-zero `gen == 0` values (1, 8, 15) on both a fresh tick (6) and a slot-colliding tick (13, sharing tick 5's slot).
+    for bad_react in [1, 7, 8, 15] {
+        for tick in [6, 13] {
+            let bad = whole_with_react(&mut allocator, &client, tick, 200, bad_react)
+            assert(mut client.receive(&mut allocator, bad.slice(0, bad.len())) == none, "corrupt whole react ${bad_react} at tick ${tick} must be rejected")
+            assert(not client.holds_block(tick, 0), "rejected whole react ${bad_react} must not commit tick ${tick}")
+            assert(client.newest == 5 and client.holds_block(5, 0), "rejected whole react ${bad_react} leaves newest and tick 5 intact")
+            assert(read_quant(&client.history, 5, 0).x == 100 and client.held(5, 0).react == 0, "rejected whole react ${bad_react} leaves tick 5 history unchanged")
+        }
+    }
+
+    // Delta path from `before.react == 0` (tick 5): reject raw_react < 0 (-1), gen == 0 (1, 8, 15), and raw_react > 63 (64).
+    for bad_dreact in [-1, 1, 8, 15, 64] {
+        let bad = delta_with_dreact(&mut allocator, &client, 6, 1, bad_dreact)
+        assert(mut client.receive(&mut allocator, bad.slice(0, bad.len())) == none, "corrupt delta from 0 with dreact ${bad_dreact} must be rejected")
+        assert(not client.holds_block(6, 0) and client.newest == 5, "rejected delta dreact ${bad_dreact} leaves history unchanged")
+        assert(read_quant(&client.history, 5, 0).x == 100 and client.held(5, 0).react == 0, "tick 5 unchanged after rejected delta dreact ${bad_dreact}")
+    }
+
+    // Valid delta from 0 -> 16 (gen 1, Hit, aim 0) succeeds and advances history cleanly.
+    let ok6 = delta_with_dreact(&mut allocator, &client, 6, 1, 16)
+    assert(mut client.receive(&mut allocator, ok6.slice(0, ok6.len())) != none, "valid delta 0 -> 16 accepted")
+    assert(client.holds_block(6, 0) and read_quant(&client.history, 6, 0).x == 101 and client.held(6, 0).react == 16, "tick 6 holds x=101, react=16")
+
+    // Delta path from `before.react == 16` (tick 6): reject raw_react < 0 (-17 -> -1), gen == 0 (-15 -> 1, -1 -> 15),
+    // and raw_react > 63 (48 -> 64), including on tick 13 (age 7, sharing tick 5's slot).
+    for bad_dreact in [-17, -15, -1, 48] {
+        for tick in [7, 13] {
+            let bad = delta_with_dreact(&mut allocator, &client, tick, tick - 6, bad_dreact)
+            assert(mut client.receive(&mut allocator, bad.slice(0, bad.len())) == none, "corrupt delta from 16 with dreact ${bad_dreact} at tick ${tick} must be rejected")
+            assert(not client.holds_block(tick, 0) and client.newest == 6, "rejected delta dreact ${bad_dreact} leaves newest at 6")
+            assert(client.holds_block(5, 0) and read_quant(&client.history, 5, 0).x == 100 and client.held(5, 0).react == 0, "tick 5 slot untouched after rejected delta at tick ${tick}")
+            assert(client.holds_block(6, 0) and read_quant(&client.history, 6, 0).x == 101 and client.held(6, 0).react == 16, "tick 6 untouched after rejected delta at tick ${tick}")
+        }
+    }
+
+    // Valid delta 16 -> 63 (`REACT_MOST`), then reject 63 + 1 == 64, then accept 63 -> 0 (clear back to none).
+    let ok7 = delta_with_dreact(&mut allocator, &client, 7, 1, agent_code::REACT_MOST - 16)
+    assert(mut client.receive(&mut allocator, ok7.slice(0, ok7.len())) != none, "valid delta 16 -> 63 accepted")
+    assert(client.held(7, 0).react == agent_code::REACT_MOST, "tick 7 holds REACT_MOST (63)")
+
+    let bad8 = delta_with_dreact(&mut allocator, &client, 8, 1, 1)
+    assert(mut client.receive(&mut allocator, bad8.slice(0, bad8.len())) == none, "corrupt delta 63 + 1 == 64 must be rejected")
+    assert(not client.holds_block(8, 0) and client.newest == 7 and client.held(7, 0).react == agent_code::REACT_MOST, "rejected 64 overflow leaves tick 7 intact")
+
+    let ok8 = delta_with_dreact(&mut allocator, &client, 8, 1, -agent_code::REACT_MOST)
+    assert(mut client.receive(&mut allocator, ok8.slice(0, ok8.len())) != none, "valid delta 63 -> 0 accepted")
+    assert(client.held(8, 0).react == 0, "tick 8 clears react back to 0")
+}
