@@ -1,5 +1,5 @@
 ---
-phase: execute
+phase: finalize
 parent: U-L5JVO24JSLOH7FUS
 owner:
   - BR; agy lead
@@ -28,15 +28,12 @@ Out: JSON emission (`emit.pmr`, sibling `U-4BYBVNHTV26K64QS`); OS-split filesyst
 - Zero files touched outside `dev/fit_arms/`.
 
 ## Next
-Wait for `task/fit-arms-emit` (`U-4BYBVNHTV26K64QS`) to merge onto `main`, then branch `fit-arms-check` off `main`, port `check.pmr` and pure in-memory `check_test.pmr` from `65d55409` with exact loaded-precision melee parity, core `1..1000` `tick_hz` validation before parsing either ruleset, and core-`f32` waist parity, verify all gates, and send to `astra` review.
+Delivered and verified on `main` (`80775b31`). Ready to finalize and close; unblocks sibling `U-C3BQ5M7AICXEEFR6` (`task/fit-arms-cli-and-atomic-io`).
 
 ## Evidence
-<!-- Proof against success_criteria: test runs, commits, measurements. -->
+- Commits `4d2478c9` (Round 1) and `9eccc91f` (Fix Round 1), merged `--no-ff` onto `main` at `80775b31`: adds pure-Pomar `dev/fit_arms/check.pmr` (2,299 lines) and pure in-memory `dev/fit_arms/check_test.pmr` (4,900 lines, zero temp-dir/write/remove mutations) with zero edits outside `dev/fit_arms/`.
+- Independent review (`astra`, Round 1 `/opt/coding/share/horse-and-sword/agent-herder/horse-and-sword.fit-arms-check-review.01MAZSCTHW95GK31P4TC27X8NH.7.md` -> Fix Round 1 `9eccc91f` -> Verification Pass 1 `/opt/coding/share/horse-and-sword/agent-herder/horse-and-sword.fit-arms-check-review.01MAZSCTHW95GK31P4TC27X8NH.12.md`): both Round 1 Mediums resolved (`through`/`follow`/`strike_least` exact `f32` equality and bit-exact `#bitcast(u64)` baseline+fitted secondary-body FK deduplication); **`Verdict: APPROVE` (0 High, 0 Medium, 0 Low)**.
+- Post-merge gates on `main` (`80775b31`): `pomar check . --os {linux,macos,windows} --deny-warnings` pass; `pomar fmt --check .`, `./toolchain/check-line-starts.sh`, `reuse lint --quiet`, `dp check` pass; uncontended `pomar test dev -v --deny-warnings --timeout 3s` pass (`83 passed, 0 failed`, all 26 `check_test.pmr` tests `<= 3s`); `mise run check` pass (`773 passed, 0 failed`).
 
 ## Harvest
-<!-- Candidates found along the way. Finalize promotes or drops every unchecked item:
-     - [ ] decision: …   → record decision
-     - [ ] learning: …   → record learning
-     - [ ] backlog: …    → record backlog
-     - [ ] process: …    → retrospective (change the process, or drop it)
--->
+- [x] learning: L-UIE774XGJG5MJK53 (use Reader.open for partial JSON checks because std/json keeps duplicate keys)
