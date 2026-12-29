@@ -3,7 +3,7 @@ date: 2026-12-28
 read_if:
   - you change stepped_run, Mode.Shots, Mode.Bench, scene_s, or BattleLoop shutdown in client/main.pmr or client/stepped.pmr
 refs:
-  - client/main.pmr#BattleLoop
+  - client/play_battle.pmr#BattleLoop
   - client/main.pmr#paces_host
   - client/stepped.pmr#finish
 ---

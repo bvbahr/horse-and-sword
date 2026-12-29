@@ -1,7 +1,9 @@
 // Authoritative UDP server & client transport over `core/net/udp.pmr` with content-digest handshake,
 // OS-random `u64` session tokens (`D-UMJTEI2HUZCMKOKL`) for crash/NAT-rebind seat reclaim, seat-authenticated
-// commands, reliable stop-and-wait retry/Ack, timeout cleanup, validated chunked snapshot sync, and
-// fixed-capacity buffers (zero persistent arena growth).
+// commands, reliable stop-and-wait retry/Ack, timeout cleanup, validated chunked snapshot sync, pinned
+// battle-transition snapshot supersession (`0.35s` retry without periodic preemption), directed private
+// `S2C_BattleInvite` delivery (`0.25s` retry + reconnect resend), and fixed-capacity buffers (zero persistent
+// arena growth).
 // Identical code path for single-player loopback (`127.0.0.1:0`, `D-Y2CTB5SOQUWWXMAL`) and LAN `--join`.
 import "std/rand"
 import "../bytes"
@@ -9,13 +11,16 @@ import "../campaign_world" as cw
 import "../net/udp"
 
 let SNAP_BROADCAST_INTERVAL_SEC: f64 = 0.10
+let PINNED_SNAP_RETRY_SEC: f64       = 0.35
+let INVITE_RETRY_INTERVAL_SEC: f64   = 0.25
+let KEEPALIVE_TX_INTERVAL_SEC: f64   = 2.0
 let HEARTBEAT_INTERVAL_SEC: f64      = 0.50
 let COMMAND_RETRY_INTERVAL_SEC: f64  = 0.15
 let HELLO_RETRY_INTERVAL_SEC: f64    = 0.25
 let DEFAULT_PEER_TIMEOUT_SEC: f64    = 15.0
 let DEFAULT_SERVER_TIMEOUT_SEC: f64  = 15.0
 let MAX_SNAP_SEQ_JUMP: int           = 10000
-let MAX_CLIENT_INFLIGHT: int         = 64
+pub let MAX_CLIENT_INFLIGHT: int     = 64
 
 // Positive snapshot sequence ring (`1..=bytes::NUMBER_MOST`, skipping `0` on wrap; `0` means no snapshot completed yet).
 fn next_snap_seq(seq: int) -> int {
@@ -43,26 +48,41 @@ fn snap_seq_is_newer(cur_seq: int, cand_seq: int) -> bool {
     return delta >= 1 and (delta <= (bytes::NUMBER_MOST / 2))
 }
 
+fn next_hello_nonce(cur: u32) -> u32 {
+    if cur == u32(0) or cur == u32(4294967295) {
+        return u32(1)
+    }
+    return cur + u32(1)
+}
+
 struct SeatPeer {
-    assigned:       bool,
-    peer:           udp::Peer,
-    session_token:  u64,
-    last_heard_sec: f64,
-    ack_snap_seq:   int,
-    ack_invite_gen: u64,
+    assigned:           bool,
+    peer:               udp::Peer,
+    session_token:      u64,
+    token_confirmed:    bool,
+    last_heard_sec:     f64,
+    last_tx_sec:        f64,
+    ack_snap_seq:       int,
+    ack_invite_gen:     u64,
+    last_invite_sent_s: f64,
 }
 
 pub own struct CampaignServerNet {
-    pub socket:         own udp::Socket,
-    pub host:           CampaignHost,
-    seat_peers:         Array[SeatPeer],
-    snap_seq:           int,
-    last_sent_version:  int,
-    last_broadcast_sec: f64,
-    clock_sec:          f64,
-    pub timeout_sec:    f64,
-    rx_buf:             Array[u8],
-    pub allocator:      *mut mem::Allocator,
+    pub socket:                 own udp::Socket,
+    pub host:                   own CampaignHost,
+    seat_peers:                 Array[SeatPeer],
+    snap_seq:                   int,
+    pinned_snap_seq:            int,
+    pinned_snap_bytes:          Array[u8],
+    last_pinned_retry_sec:      f64,
+    last_battle_transition_seq: int,
+    last_oversized_log_sec:     f64,
+    last_sent_version:          int,
+    last_broadcast_sec:         f64,
+    clock_sec:                  f64,
+    pub timeout_sec:            f64,
+    rx_buf:                     Array[u8],
+    pub allocator:              *mut mem::Allocator,
 }
 
 fn fresh_session_token(peers: []SeatPeer) -> u64 {
@@ -92,33 +112,49 @@ fn fresh_session_token(peers: []SeatPeer) -> u64 {
 pub fn CampaignServerNet.open(
     bind_address: u32,
     port:         int,
-    mut host:     CampaignHost,
+    host:         own CampaignHost,
     allocator:    *mut mem::Allocator,
 ) -> own CampaignServerNet | udp::SocketFailed {
-    let own sock = udp::Socket.open(mut allocator, bind_address, port) orelse return
-    let seat_count = host.world.seats.len()
-    let mut peers = Array[SeatPeer].with_cap(mut allocator, seat_count)
-    for _idx in 0..seat_count {
-        mut peers.push(mut allocator, SeatPeer(
-            assigned       = false,
-            peer           = udp::Peer(address = 0, port = 0),
-            session_token  = u64(0),
-            last_heard_sec = 0.0,
-            ack_snap_seq   = 0,
-            ack_invite_gen = u64(0),
-        ))
+    let own sock = udp::Socket.open(mut allocator, bind_address, port) orelse err {
+        close_host(own host)
+        return err
     }
+    set host.battle_bind_address = bind_address
+    let seat_count               = host.world.seats.len()
+    let peers                    = {
+        let mut out = Array[SeatPeer].with_cap(mut allocator, seat_count)
+        for _idx in 0..seat_count {
+            mut out.push(mut allocator, SeatPeer(
+                assigned           = false,
+                peer               = udp::Peer(address = 0, port = 0),
+                session_token      = u64(0),
+                token_confirmed    = false,
+                last_heard_sec     = 0.0,
+                last_tx_sec        = -1.0,
+                ack_snap_seq       = 0,
+                ack_invite_gen     = u64(0),
+                last_invite_sent_s = -1.0,
+            ))
+        }
+        out
+    }
+    let init_trans = host.battle_transition_seq
     return CampaignServerNet(
-        socket             = own sock,
-        host               = host,
-        seat_peers         = peers,
-        snap_seq           = 1,
-        last_sent_version  = 0,
-        last_broadcast_sec = -1.0,
-        clock_sec          = 0.0,
-        timeout_sec        = DEFAULT_PEER_TIMEOUT_SEC,
-        rx_buf             = Array[u8].with_len(mut allocator, MAX_DATAGRAM_BYTES),
-        allocator          = allocator,
+        socket                     = own sock,
+        host                       = own host,
+        seat_peers                 = peers,
+        snap_seq                   = 1,
+        pinned_snap_seq            = 0,
+        pinned_snap_bytes          = Array[u8].with_cap(mut allocator, MAX_SNAPSHOT_BYTES),
+        last_pinned_retry_sec      = -1.0,
+        last_battle_transition_seq = init_trans,
+        last_oversized_log_sec     = -1.0,
+        last_sent_version          = 0,
+        last_broadcast_sec         = -1.0,
+        clock_sec                  = 0.0,
+        timeout_sec                = DEFAULT_PEER_TIMEOUT_SEC,
+        rx_buf                     = Array[u8].with_len(mut allocator, MAX_DATAGRAM_BYTES),
+        allocator                  = allocator,
     )
 }
 
@@ -147,6 +183,37 @@ fn find_token_seat(server: *CampaignServerNet, token: u64) -> int {
     return -1
 }
 
+fn find_pinned_battle_participant_by_token(host: *CampaignHost, token: u64) -> int {
+    if token == u64(0) or host.battle_phase == BattlePhase.Idle {
+        return -1
+    }
+    for b_seat, p_tok in host.battle_participant_tokens {
+        if p_tok == token and b_seat < host.battle_participant_seats.len() {
+            return host.battle_participant_seats[b_seat]
+        }
+    }
+    return -1
+}
+
+fn battle_seat_for_campaign_slot(host: *CampaignHost, s_idx: int) -> int {
+    for b_seat, p_slot in host.battle_participant_seats {
+        if p_slot == s_idx {
+            return b_seat
+        }
+    }
+    return -1
+}
+
+fn seat_acked_snap(entry: *SeatPeer, target_seq: int) -> bool {
+    if target_seq <= 0 {
+        return true
+    }
+    if entry.ack_snap_seq == target_seq {
+        return true
+    }
+    return entry.ack_snap_seq > 0 and snap_seq_is_newer(target_seq, entry.ack_snap_seq)
+}
+
 // Authenticates an incoming non-Hello packet by session token (allowing NAT rebind seamlessly) and seat match.
 fn auth_packet_seat(server: *mut CampaignServerNet, from: udp::Peer, token: u64, claimed_seat: int) -> int {
     if token == u64(0) {
@@ -165,26 +232,115 @@ fn auth_packet_seat(server: *mut CampaignServerNet, from: udp::Peer, token: u64,
     return s_idx
 }
 
-fn send_packet_to(socket: *udp::Socket, peer: udp::Peer, pkt: *Packet, frame_alloc: *mut mem::Allocator) {
+// Promotes a provisional handshake seat into a confirmed campaign participant once the client proves receipt
+// of its session token (via an authenticated Hello or first post-Welcome client packet).
+fn confirm_seat_if_provisional(server: *mut CampaignServerNet, s_idx: int) {
+    set server.seat_peers[s_idx].token_confirmed = true
+    if not server.host.connected[s_idx] {
+        connect_seat(&mut server.host, s_idx)
+    }
+}
+
+fn has_assigned_peer(server: *CampaignServerNet) -> bool {
+    for entry in &server.seat_peers {
+        if entry.assigned {
+            return true
+        }
+    }
+    return false
+}
+
+fn send_packet_to(socket: *udp::Socket, peer: udp::Peer, pkt: *Packet, frame_alloc: *mut mem::Allocator) -> bool {
     let encoded = encode_packet(pkt, mut frame_alloc)
-    let _ = udp::send(socket, mut frame_alloc, peer, encoded)
+    udp::send(socket, mut frame_alloc, peer, encoded) orelse err {
+        eprintln("campaign_net: udp::send failed: ${err}")
+        return false
+    }
+    return true
 }
 
 fn send_snapshot_to_peer(
-    socket:      *udp::Socket,
-    peer:        udp::Peer,
-    snap_seq:    int,
-    snap_bytes:  []u8,
-    frame_alloc: *mut mem::Allocator,
-) {
+    socket:           *udp::Socket,
+    peer:             udp::Peer,
+    host_incarnation: u64,
+    snap_seq:         int,
+    snap_bytes:       []u8,
+    frame_alloc:      *mut mem::Allocator,
+) -> bool {
     let total       = snap_bytes.len()
     let chunk_count = max(1, (total + SNAP_CHUNK_BYTES - 1) / SNAP_CHUNK_BYTES)
+    let mut all_ok = true
     for chunk_idx in 0..chunk_count {
         let start   = chunk_idx * SNAP_CHUNK_BYTES
         let end     = min(total, start + SNAP_CHUNK_BYTES)
-        let encoded = encode_snap_chunk(snap_seq, chunk_idx, chunk_count, total, snap_bytes.slice(start, end), mut frame_alloc)
-        let _ = udp::send(socket, mut frame_alloc, peer, encoded)
+        let encoded = encode_snap_chunk(host_incarnation, snap_seq, chunk_idx, chunk_count, total, snap_bytes.slice(start, end), mut frame_alloc)
+        udp::send(socket, mut frame_alloc, peer, encoded) orelse err {
+            eprintln("campaign_net: snapshot chunk ${chunk_idx}/${chunk_count} send failed: ${err}")
+            set all_ok = false
+        }
     }
+    return all_ok
+}
+
+// Syncs pinned participant session tokens when entering a live battle so reconnects stay authenticated to their battle key.
+// NEVER promotes or pins an unconfirmed provisional seat: only already-confirmed connected participants are pinned.
+fn pin_participant_session_tokens(server: *mut CampaignServerNet) {
+    if server.host.battle_phase == BattlePhase.Idle {
+        return
+    }
+    let count = min(server.host.battle_participant_seats.len(), server.host.battle_participant_tokens.len())
+    for b_seat in 0..count {
+        let s_idx = server.host.battle_participant_seats[b_seat]
+        if s_idx >= 0 and s_idx < server.seat_peers.len() and server.seat_peers[s_idx].assigned and server.seat_peers[s_idx].token_confirmed and server.host.connected[s_idx] {
+            if server.host.battle_participant_tokens[b_seat] == u64(0) {
+                set server.host.battle_participant_tokens[b_seat] = server.seat_peers[s_idx].session_token
+            }
+        }
+    }
+}
+
+fn send_battle_invite_to_slot(server: *mut CampaignServerNet, s_idx: int, frame_alloc: *mut mem::Allocator) -> bool {
+    if server.host.battle_phase != BattlePhase.Preparing and server.host.battle_phase != BattlePhase.Running {
+        return false
+    }
+    if s_idx < 0 or s_idx >= server.seat_peers.len() or not server.seat_peers[s_idx].assigned or not server.seat_peers[s_idx].token_confirmed {
+        return false
+    }
+    let b_seat = battle_seat_for_campaign_slot(&server.host, s_idx)
+    if b_seat < 0 or b_seat >= server.host.battle_keys.len() {
+        return false
+    }
+    if b_seat >= server.host.battle_participant_tokens.len() {
+        return false
+    }
+    let pinned_tok = server.host.battle_participant_tokens[b_seat]
+    if pinned_tok == u64(0) or server.seat_peers[s_idx].session_token != pinned_tok {
+        return false
+    }
+    let invite = Packet.S2C_BattleInvite(
+        host_incarnation = server.host.host_incarnation,
+        battle_gen       = server.host.battle_gen,
+        battle_seat      = b_seat,
+        battle_key       = server.host.battle_keys[b_seat],
+    )
+    let sent = send_packet_to(&server.socket, server.seat_peers[s_idx].peer, &invite, mut frame_alloc)
+    if sent {
+        set server.seat_peers[s_idx].last_invite_sent_s = server.clock_sec
+        set server.seat_peers[s_idx].last_tx_sec        = server.clock_sec
+    }
+    return sent
+}
+
+fn is_pinned_battle_slot_reserved_for_other(host: *CampaignHost, s_idx: int, session_token: u64) -> bool {
+    if host.battle_phase == BattlePhase.Idle {
+        return false
+    }
+    let b_seat = battle_seat_for_campaign_slot(host, s_idx)
+    if b_seat < 0 or b_seat >= host.battle_participant_tokens.len() {
+        return false
+    }
+    let pinned_tok = host.battle_participant_tokens[b_seat]
+    return pinned_tok != u64(0) and session_token != pinned_tok
 }
 
 fn handle_hello(
@@ -194,26 +350,46 @@ fn handle_hello(
     session_token:  u64,
     content_digest: u64,
     pack_id:        Str,
+    hello_nonce:    u32,
     frame_alloc:    *mut mem::Allocator,
 ) -> bool {
     if content_digest != server.host.world.content.digest or pack_id != server.host.world.content.pack_id {
-        let rej = Packet.S2C_Reject(reason = fmt(mut frame_alloc, "content mismatch (host runs '${server.host.world.content.pack_id}')"))
-        send_packet_to(&server.socket, from, &rej, mut frame_alloc)
+        let rej   = Packet.S2C_Reject(reason = fmt(mut frame_alloc, "content mismatch (host runs '${server.host.world.content.pack_id}')"), hello_nonce = hello_nonce)
+        let _sent = send_packet_to(&server.socket, from, &rej, mut frame_alloc)
         return false
     }
+    if server.host.battle_phase != BattlePhase.Idle {
+        pin_participant_session_tokens(mut server)
+    }
     let by_token  = find_token_seat(server, session_token)
+    let by_pinned = find_pinned_battle_participant_by_token(&server.host, session_token)
     let by_peer   = find_peer_seat(server, from)
     let pref_slot = if preferred_seat >= 0 then cw::seat_index(&server.host.world, preferred_seat) else -1
-    let chosen    = if by_token >= 0 {
+
+    // Address-only `by_peer` recovery is ONLY permitted for an unconfirmed initial-handshake retry.
+    // Never recover a pinned battle participant slot or an already-confirmed token without proof of token.
+    if by_token < 0 and by_pinned < 0 and by_peer >= 0 {
+        let peer_pinned_other = is_pinned_battle_slot_reserved_for_other(&server.host, by_peer, session_token)
+        let peer_confirmed    = server.seat_peers[by_peer].token_confirmed
+        if peer_pinned_other or (peer_confirmed and session_token != server.seat_peers[by_peer].session_token) {
+            let rej   = Packet.S2C_Reject(reason = "seat requires matching session token", hello_nonce = hello_nonce)
+            let _sent = send_packet_to(&server.socket, from, &rej, mut frame_alloc)
+            return false
+        }
+    }
+
+    let chosen = if by_token >= 0 {
         by_token
+    } else if by_pinned >= 0 and by_pinned < server.seat_peers.len() and not server.seat_peers[by_pinned].assigned {
+        by_pinned
     } else if by_peer >= 0 {
         by_peer
-    } else if pref_slot >= 0 and pref_slot < server.seat_peers.len() and not server.seat_peers[pref_slot].assigned {
+    } else if pref_slot >= 0 and pref_slot < server.seat_peers.len() and not server.seat_peers[pref_slot].assigned and not is_pinned_battle_slot_reserved_for_other(&server.host, pref_slot, session_token) {
         pref_slot
     } else {
         let mut free_slot = -1
         for idx, entry in server.seat_peers {
-            if not entry.assigned {
+            if not entry.assigned and not is_pinned_battle_slot_reserved_for_other(&server.host, idx, session_token) {
                 set free_slot = idx
                 break
             }
@@ -221,47 +397,142 @@ fn handle_hello(
         free_slot
     }
     if chosen < 0 {
-        let rej = Packet.S2C_Reject(reason = "all campaign seats are currently occupied")
-        send_packet_to(&server.socket, from, &rej, mut frame_alloc)
+        let rej   = Packet.S2C_Reject(reason = "all campaign seats are currently occupied", hello_nonce = hello_nonce)
+        let _sent = send_packet_to(&server.socket, from, &rej, mut frame_alloc)
         return false
     }
-    let assigned_token = if by_token == chosen and session_token != u64(0) {
+    let matched_token     = (by_token == chosen or by_pinned == chosen) and session_token != u64(0)
+    let retry_unconfirmed = by_peer == chosen and not server.seat_peers[chosen].token_confirmed and server.seat_peers[chosen].session_token != u64(0) and not is_pinned_battle_slot_reserved_for_other(&server.host, chosen, session_token)
+    let assigned_token    = if matched_token {
         session_token
-    } else if by_peer == chosen and server.seat_peers[chosen].session_token != u64(0) {
+    } else if retry_unconfirmed {
         server.seat_peers[chosen].session_token
     } else {
         fresh_session_token(server.seat_peers)
     }
-    let was_connected             = server.seat_peers[chosen].assigned
     set server.seat_peers[chosen] = SeatPeer(
-        assigned       = true,
-        peer           = from,
-        session_token  = assigned_token,
-        last_heard_sec = server.clock_sec,
-        ack_snap_seq   = 0,
-        ack_invite_gen = u64(0),
+        assigned           = true,
+        peer               = from,
+        session_token      = assigned_token,
+        token_confirmed    = matched_token,
+        last_heard_sec     = server.clock_sec,
+        last_tx_sec        = server.clock_sec,
+        ack_snap_seq       = 0,
+        ack_invite_gen     = u64(0),
+        last_invite_sent_s = -1.0,
     )
-    if not was_connected {
+    // Fresh unconfirmed Hello assignments stay provisional until the client proves receipt of its token.
+    // Only connect the campaign seat immediately when the Hello itself authenticated with the matching token.
+    if matched_token and not server.host.connected[chosen] {
         connect_seat(&mut server.host, chosen)
     }
-    let welcome = Packet.S2C_Welcome(
+    // Evict any stale queued commands from a departed session generation on `chosen` BEFORE sending
+    // `S2C_Welcome`, so the reported `last_applied_seq` matches what the replacement session will see
+    // and departed commands can never revive or collide with the new client's sequence numbers.
+    discard_stale_pending_for_seat(&mut server.host, chosen)
+    let welcome_seq = if server.pinned_snap_seq > 0 then server.pinned_snap_seq else server.snap_seq
+    let welcome     = Packet.S2C_Welcome(
         seat             = server.host.world.seats[chosen].seat,
         session_token    = assigned_token,
         content_digest   = server.host.world.content.digest,
         seat_count       = server.host.world.seats.len(),
         last_applied_seq = server.host.last_applied_seq[chosen],
-        snap_seq         = u32(server.snap_seq),
+        snap_seq         = u32(welcome_seq),
+        host_incarnation = server.host.host_incarnation,
+        hello_nonce      = hello_nonce,
     )
-    send_packet_to(&server.socket, from, &welcome, mut frame_alloc)
+    if send_packet_to(&server.socket, from, &welcome, mut frame_alloc) {
+        set server.seat_peers[chosen].last_tx_sec = server.clock_sec
+    }
+    if server.pinned_snap_seq > 0 and server.pinned_snap_bytes.len() > 0 {
+        if send_snapshot_to_peer(&server.socket, from, server.host.host_incarnation, server.pinned_snap_seq, server.pinned_snap_bytes, mut frame_alloc) {
+            set server.seat_peers[chosen].last_tx_sec = server.clock_sec
+        }
+    }
+    if matched_token and (server.host.battle_phase == BattlePhase.Preparing or server.host.battle_phase == BattlePhase.Running) {
+        let _inv_sent = send_battle_invite_to_slot(mut server, chosen, mut frame_alloc)
+    }
     return true
 }
 
-// Polls incoming UDP datagrams, checks peer timeouts, steps authoritative host, sends Acks, and broadcasts snapshots.
-pub fn poll_and_step(server: *mut CampaignServerNet, dt_sec: f64, frame_alloc: *mut mem::Allocator) {
-    set server.clock_sec += max(0.0, dt_sec)
-    let mut force_snapshot = false
+fn supersede_pinned_transition_snapshot(server: *mut CampaignServerNet, frame_alloc: *mut mem::Allocator) {
+    let snap_bytes = encode_host_snapshot(&server.host, mut frame_alloc)
+    if snap_bytes.len() > MAX_SNAPSHOT_BYTES {
+        // Fail closed: NEVER advance `last_battle_transition_seq` when transition publication fails.
+        if server.last_oversized_log_sec < 0.0 or ((server.clock_sec - server.last_oversized_log_sec) >= 1.0) {
+            set server.last_oversized_log_sec = server.clock_sec
+            eprintln("campaign_net: pinned transition snapshot size ${snap_bytes.len()} exceeds MAX_SNAPSHOT_BYTES; refusing to acknowledge failed transition")
+        }
+        return
+    }
+    set server.last_oversized_log_sec     = -1.0
+    set server.snap_seq                   = next_snap_seq(server.snap_seq)
+    set server.pinned_snap_seq            = server.snap_seq
+    set server.last_battle_transition_seq = server.host.battle_transition_seq
+    set server.last_sent_version          = server.host.state_version
+    set server.last_broadcast_sec         = server.clock_sec
+    set server.last_pinned_retry_sec      = server.clock_sec
+    mut server.pinned_snap_bytes.clear()
+    mut server.pinned_snap_bytes.extend(mut server.allocator, snap_bytes)
+    for mut entry in &mut server.seat_peers {
+        if entry.assigned {
+            if send_snapshot_to_peer(&server.socket, entry.peer, server.host.host_incarnation, server.pinned_snap_seq, server.pinned_snap_bytes, mut frame_alloc) {
+                set entry.last_tx_sec = server.clock_sec
+            }
+        }
+    }
+}
 
-    // Drain up to 64 waiting datagrams per tick.
+// Keeps healthy peers alive while another peer stalls pinned transition delivery (or during quiet periods)
+// without advancing snapshot sequencing or interfering with snapshot reassembly.
+fn pump_peer_keepalives(server: *mut CampaignServerNet, frame_alloc: *mut mem::Allocator) {
+    let cur_seq = u32(if server.pinned_snap_seq > 0 then server.pinned_snap_seq else server.snap_seq)
+    let ka_pkt  = Packet.S2C_Keepalive(host_incarnation = server.host.host_incarnation, snap_seq = cur_seq)
+    for mut entry in &mut server.seat_peers {
+        if not entry.assigned or not entry.token_confirmed {
+            continue
+        }
+        let last_tx = entry.last_tx_sec
+        if last_tx < 0.0 or ((server.clock_sec - last_tx) >= KEEPALIVE_TX_INTERVAL_SEC) {
+            if send_packet_to(&server.socket, entry.peer, &ka_pkt, mut frame_alloc) {
+                set entry.last_tx_sec = server.clock_sec
+            }
+        }
+    }
+}
+
+fn pump_pending_battle_invites(server: *mut CampaignServerNet, frame_alloc: *mut mem::Allocator) {
+    if server.host.battle_phase != BattlePhase.Preparing and server.host.battle_phase != BattlePhase.Running {
+        return
+    }
+    pin_participant_session_tokens(mut server)
+    let cur_gen = server.host.battle_gen
+    for b_seat in 0..server.host.battle_participant_seats.len() {
+        let s_idx = server.host.battle_participant_seats[b_seat]
+        if s_idx < 0 or s_idx >= server.seat_peers.len() or not server.seat_peers[s_idx].assigned {
+            continue
+        }
+        if server.seat_peers[s_idx].ack_invite_gen == cur_gen {
+            continue
+        }
+        if server.host.battle_phase == BattlePhase.Preparing {
+            let seat_num = server.host.world.seats[s_idx].seat
+            if (server.host.ready_seat_mask & seat_bit_u32(seat_num)) != u32(0) {
+                continue
+            }
+        }
+        let last_s = server.seat_peers[s_idx].last_invite_sent_s
+        if last_s < 0.0 or ((server.clock_sec - last_s) >= INVITE_RETRY_INTERVAL_SEC) {
+            let _sent = send_battle_invite_to_slot(mut server, s_idx, mut frame_alloc)
+        }
+    }
+}
+
+// Drains up to 64 waiting UDP datagrams into host/seat state without advancing simulation.
+// Returns `true` when any packet altered seat assignment/connection state requiring a snapshot broadcast.
+fn drain_incoming_packets(server: *mut CampaignServerNet, frame_alloc: *mut mem::Allocator) -> bool {
+    let mut need_snap = false
+
     for _rx_step in 0..64 {
         let step = udp::receive(&mut server.socket, mut frame_alloc, &mut server.rx_buf) orelse break
         let rx   = if step as udp::Step.{
@@ -272,13 +543,14 @@ pub fn poll_and_step(server: *mut CampaignServerNet, dt_sec: f64, frame_alloc: *
         let pkt = decode_packet(server.rx_buf.slice(0, rx.count), mut frame_alloc) orelse continue
         if pkt as Packet.{
             C2S_Hello => {
-                if handle_hello(mut server, rx.from, pkt.preferred_seat, pkt.session_token, pkt.content_digest, pkt.pack_id, mut frame_alloc) {
-                    set force_snapshot = true
+                if handle_hello(mut server, rx.from, pkt.preferred_seat, pkt.session_token, pkt.content_digest, pkt.pack_id, pkt.hello_nonce, mut frame_alloc) {
+                    set need_snap = true
                 }
             }
             C2S_Command => {
                 let s_idx = auth_packet_seat(mut server, rx.from, pkt.session_token, pkt.envelope.seat)
                 if s_idx >= 0 {
+                    confirm_seat_if_provisional(mut server, s_idx)
                     set server.seat_peers[s_idx].last_heard_sec = server.clock_sec
                     submit(&mut server.host, pkt.envelope)
                 }
@@ -286,6 +558,7 @@ pub fn poll_and_step(server: *mut CampaignServerNet, dt_sec: f64, frame_alloc: *
             C2S_Heartbeat => {
                 let s_idx = auth_packet_seat(mut server, rx.from, pkt.session_token, pkt.seat)
                 if s_idx >= 0 {
+                    confirm_seat_if_provisional(mut server, s_idx)
                     set server.seat_peers[s_idx].last_heard_sec = server.clock_sec
                     if pkt.ack_snap_seq > 0 and snap_seq_is_newer(server.seat_peers[s_idx].ack_snap_seq, pkt.ack_snap_seq) {
                         set server.seat_peers[s_idx].ack_snap_seq = pkt.ack_snap_seq
@@ -295,16 +568,23 @@ pub fn poll_and_step(server: *mut CampaignServerNet, dt_sec: f64, frame_alloc: *
             C2S_Leave => {
                 let s_idx = auth_packet_seat(mut server, rx.from, pkt.session_token, pkt.seat)
                 if s_idx >= 0 {
-                    set server.seat_peers[s_idx].assigned       = false
-                    set server.seat_peers[s_idx].session_token  = u64(0)
-                    set server.seat_peers[s_idx].ack_invite_gen = u64(0)
-                    disconnect_seat(&mut server.host, s_idx)
-                    set force_snapshot = true
+                    let was_connected                               = server.host.connected[s_idx]
+                    set server.seat_peers[s_idx].assigned           = false
+                    set server.seat_peers[s_idx].session_token      = u64(0)
+                    set server.seat_peers[s_idx].token_confirmed    = false
+                    set server.seat_peers[s_idx].last_tx_sec        = -1.0
+                    set server.seat_peers[s_idx].ack_invite_gen     = u64(0)
+                    set server.seat_peers[s_idx].last_invite_sent_s = -1.0
+                    if was_connected {
+                        disconnect_seat(&mut server.host, s_idx)
+                        set need_snap = true
+                    }
                 }
             }
             C2S_SnapAck => {
                 let s_idx = auth_packet_seat(mut server, rx.from, pkt.session_token, pkt.seat)
                 if s_idx >= 0 {
+                    confirm_seat_if_provisional(mut server, s_idx)
                     set server.seat_peers[s_idx].last_heard_sec = server.clock_sec
                     let acked = int(pkt.snap_seq)
                     if acked > 0 and snap_seq_is_newer(server.seat_peers[s_idx].ack_snap_seq, acked) {
@@ -315,65 +595,129 @@ pub fn poll_and_step(server: *mut CampaignServerNet, dt_sec: f64, frame_alloc: *
             C2S_InviteAck => {
                 let s_idx = auth_packet_seat(mut server, rx.from, pkt.session_token, pkt.seat)
                 if s_idx >= 0 {
+                    confirm_seat_if_provisional(mut server, s_idx)
                     set server.seat_peers[s_idx].last_heard_sec = server.clock_sec
                     if pkt.battle_gen > server.seat_peers[s_idx].ack_invite_gen {
                         set server.seat_peers[s_idx].ack_invite_gen = pkt.battle_gen
                     }
                 }
             }
-            S2C_Welcome, S2C_Reject, S2C_Ack, S2C_SnapChunk => {}
+            S2C_Welcome, S2C_Reject, S2C_Ack, S2C_SnapChunk, S2C_BattleInvite, S2C_Keepalive => {}
         }
     }
 
-    // Timeout stale peers so disconnected players never stall unanimous FF or hold negotiation locks.
-    for idx in 0..server.seat_peers.len() {
-        if server.seat_peers[idx].assigned and ((server.clock_sec - server.seat_peers[idx].last_heard_sec) >= server.timeout_sec) {
-            set server.seat_peers[idx].assigned       = false
-            set server.seat_peers[idx].session_token  = u64(0)
-            set server.seat_peers[idx].ack_invite_gen = u64(0)
-            disconnect_seat(&mut server.host, idx)
-            set force_snapshot = true
+    return need_snap
+}
+
+// Polls incoming UDP datagrams, checks peer timeouts, steps authoritative host, sends Acks, pumps private
+// battle invites, and manages pinned transition snapshot supersession + routine snapshot broadcasts.
+pub #alloc fn poll_and_step(server: *mut CampaignServerNet, dt_sec: f64, frame_alloc: *mut mem::Allocator) {
+    set server.clock_sec += max(0.0, dt_sec)
+    let force_snapshot = {
+        let mut need_snap = drain_incoming_packets(mut server, mut frame_alloc)
+
+        // Timeout stale peers so disconnected players (or abandoned provisional handshakes) cleanly free
+        // their slot without stalling unanimous FF, negotiation locks, or battle confirmation.
+        for idx in 0..server.seat_peers.len() {
+            if server.seat_peers[idx].assigned and ((server.clock_sec - server.seat_peers[idx].last_heard_sec) >= server.timeout_sec) {
+                let was_connected                             = server.host.connected[idx]
+                set server.seat_peers[idx].assigned           = false
+                set server.seat_peers[idx].session_token      = u64(0)
+                set server.seat_peers[idx].token_confirmed    = false
+                set server.seat_peers[idx].last_tx_sec        = -1.0
+                set server.seat_peers[idx].ack_invite_gen     = u64(0)
+                set server.seat_peers[idx].last_invite_sent_s = -1.0
+                if was_connected {
+                    disconnect_seat(&mut server.host, idx)
+                    set need_snap = true
+                }
+            }
         }
+
+        // Step host simulation & send Acks to each confirmed seat whose command was processed (including exact replay Acks).
+        let receipts = #alloc step_host(&mut server.host, dt_sec, mut frame_alloc)
+        for rec in &receipts {
+            let s_idx = cw::seat_index(&server.host.world, rec.seat)
+            if s_idx >= 0 and server.seat_peers[s_idx].assigned and server.seat_peers[s_idx].token_confirmed {
+                let ack = Packet.S2C_Ack(host_incarnation = server.host.host_incarnation, receipt = *rec)
+                if send_packet_to(&server.socket, server.seat_peers[s_idx].peer, &ack, mut frame_alloc) {
+                    set server.seat_peers[s_idx].last_tx_sec = server.clock_sec
+                }
+            }
+        }
+        if receipts.len() > 0 {
+            set need_snap = true
+        }
+        need_snap
     }
 
-    // Step host simulation & send Acks to each seat whose command was processed (including exact replay Acks).
-    let receipts = step_host(&mut server.host, dt_sec, mut frame_alloc)
-    for rec in &receipts {
-        let s_idx = cw::seat_index(&server.host.world, rec.seat)
-        if s_idx >= 0 and server.seat_peers[s_idx].assigned {
-            let ack = Packet.S2C_Ack(receipt = *rec)
-            send_packet_to(&server.socket, server.seat_peers[s_idx].peer, &ack, mut frame_alloc)
-        }
+    // Send/retry directed private `S2C_BattleInvite` packets for active battle participants.
+    pump_pending_battle_invites(mut server, mut frame_alloc)
+
+    // Pinned transition snapshot supersession: any new BattlePhase transition supersedes an older pinned seq.
+    let any_peer = has_assigned_peer(server)
+    if server.host.battle_transition_seq != server.last_battle_transition_seq {
+        supersede_pinned_transition_snapshot(mut server, mut frame_alloc)
+        pump_peer_keepalives(mut server, mut frame_alloc)
+        return
     }
-    if receipts.len() > 0 {
-        set force_snapshot = true
+
+    // While a transition snapshot is pinned, never preempt it with routine periodic ticks; retry every 0.35s
+    // to any confirmed connected peer that has not yet ACKed `pinned_snap_seq`, and keep already-ACKed peers alive.
+    if server.pinned_snap_seq > 0 {
+        let mut all_acked = true
+        for entry in &server.seat_peers {
+            if entry.assigned and entry.token_confirmed and not seat_acked_snap(entry, server.pinned_snap_seq) {
+                set all_acked = false
+                break
+            }
+        }
+        if all_acked {
+            set server.pinned_snap_seq = 0
+        } else {
+            if (server.clock_sec - server.last_pinned_retry_sec) >= PINNED_SNAP_RETRY_SEC {
+                set server.last_pinned_retry_sec = server.clock_sec
+                for mut entry in &mut server.seat_peers {
+                    if entry.assigned and entry.token_confirmed and not seat_acked_snap(entry, server.pinned_snap_seq) {
+                        if send_snapshot_to_peer(&server.socket, entry.peer, server.host.host_incarnation, server.pinned_snap_seq, server.pinned_snap_bytes, mut frame_alloc) {
+                            set entry.last_tx_sec = server.clock_sec
+                        }
+                    }
+                }
+            }
+            pump_peer_keepalives(mut server, mut frame_alloc)
+            return
+        }
     }
 
     // Broadcast authoritative chunked snapshots at ~10 Hz or immediately on join/leave/command.
-    let any_peer  = connected_count(&server.host) > 0
     let interval  = (server.clock_sec - server.last_broadcast_sec) >= SNAP_BROADCAST_INTERVAL_SEC
     let stale_ver = server.host.state_version != server.last_sent_version
     if any_peer and (force_snapshot or (interval and (stale_ver or ((server.clock_sec - server.last_broadcast_sec) >= 0.50)))) {
         broadcast_snapshot_now(mut server, mut frame_alloc)
     }
+    pump_peer_keepalives(mut server, mut frame_alloc)
 }
 
-// Immediately encodes and broadcasts the current authoritative snapshot to all connected peers.
+// Immediately encodes and broadcasts the current authoritative snapshot to all assigned peers.
 pub fn broadcast_snapshot_now(server: *mut CampaignServerNet, frame_alloc: *mut mem::Allocator) {
     let snap_bytes = encode_host_snapshot(&server.host, mut frame_alloc)
     if snap_bytes.len() <= MAX_SNAPSHOT_BYTES {
         set server.snap_seq           = next_snap_seq(server.snap_seq)
         set server.last_sent_version  = server.host.state_version
         set server.last_broadcast_sec = server.clock_sec
-        for entry in server.seat_peers {
+        for mut entry in &mut server.seat_peers {
             if entry.assigned {
-                send_snapshot_to_peer(&server.socket, entry.peer, server.snap_seq, snap_bytes, mut frame_alloc)
+                if send_snapshot_to_peer(&server.socket, entry.peer, server.host.host_incarnation, server.snap_seq, snap_bytes, mut frame_alloc) {
+                    set entry.last_tx_sec = server.clock_sec
+                }
             }
         }
     }
 }
 
 pub fn close_server(server: own CampaignServerNet) {
+    close_host(own server.host)
     udp::close(own server.socket)
 }
 
@@ -393,6 +737,9 @@ pub own struct CampaignClientNet {
     pub preferred_seat:         int,
     pub assigned_seat:          int,
     pub session_token:          u64,
+    pub host_incarnation:       u64,
+    pub host_incarnation_epoch: u64,
+    pub active_hello_nonce:     u32,
     pub seat_count:             int,
     pub rejected:               bool,
     rejected_reason_buf:        FixedText,
@@ -412,6 +759,10 @@ pub own struct CampaignClientNet {
     pub has_snapshot:           bool,
     pub latest_snap_seq:        int,
     pub latest_snapshot_bytes:  Array[u8],
+    pub has_battle_invite:      bool,
+    pub invite_battle_gen:      u64,
+    pub invite_battle_seat:     int,
+    pub invite_battle_key:      u64,
     last_ack_stored:            StoredReceipt,
     last_hello_sec:             f64,
     last_heartbeat_sec:         f64,
@@ -439,6 +790,9 @@ pub fn CampaignClientNet.open(
         preferred_seat         = preferred_seat,
         assigned_seat          = -1,
         session_token          = session_token,
+        host_incarnation       = u64(0),
+        host_incarnation_epoch = u64(0),
+        active_hello_nonce     = u32(1),
         seat_count             = 0,
         rejected               = false,
         rejected_reason_buf    = FixedText.empty(),
@@ -458,6 +812,10 @@ pub fn CampaignClientNet.open(
         has_snapshot           = false,
         latest_snap_seq        = 0,
         latest_snapshot_bytes  = Array[u8].with_cap(mut allocator, MAX_SNAPSHOT_BYTES),
+        has_battle_invite      = false,
+        invite_battle_gen      = u64(0),
+        invite_battle_seat     = -1,
+        invite_battle_key      = u64(0),
         last_ack_stored        = StoredReceipt.empty(),
         last_hello_sec         = -1.0,
         last_heartbeat_sec     = 0.0,
@@ -466,6 +824,72 @@ pub fn CampaignClientNet.open(
         rx_buf                 = Array[u8].with_len(mut allocator, MAX_DATAGRAM_BYTES),
         allocator              = allocator,
     )
+}
+
+pub fn clear_battle_invite(client: *mut CampaignClientNet) {
+    set client.has_battle_invite  = false
+    set client.invite_battle_seat = -1
+    set client.invite_battle_key  = u64(0)
+}
+
+// Pure generation-aware retirement rule for a buffered private `S2C_BattleInvite`:
+// - NEVER retire when `invite_gen > snap_gen` (even if `snap_phase == Idle`: the invite arrived ahead of
+//   a delayed/chunked `Preparing` snapshot and was already ACKed).
+// - Retire ONLY when `snap_gen > invite_gen` OR (`snap_gen == invite_gen` AND `snap_phase` is `Idle`,
+//   `Reconciling`, or `Aborted`).
+pub fn should_retire_battle_invite(invite_gen: u64, snap_phase: BattlePhase, snap_gen: u64) -> bool {
+    if invite_gen == u64(0) {
+        return true
+    }
+    if invite_gen > snap_gen {
+        return false
+    }
+    if snap_gen > invite_gen {
+        return true
+    }
+    return if snap_phase as BattlePhase.{
+        Idle, Reconciling, Aborted               => true
+        Preparing, Running, Decided, Withdrawing => false
+    }
+}
+
+// Applies `should_retire_battle_invite` to `client`'s buffered invite, returning `true` if cleared.
+pub fn reconcile_buffered_invite(client: *mut CampaignClientNet, snap_phase: BattlePhase, snap_gen: u64) -> bool {
+    if not client.has_battle_invite {
+        return false
+    }
+    if should_retire_battle_invite(client.invite_battle_gen, snap_phase, snap_gen) {
+        clear_battle_invite(mut client)
+        return true
+    }
+    return false
+}
+
+pub fn client_has_inflight_seq(client: *CampaignClientNet, seq: int) -> bool {
+    if seq <= 0 {
+        return false
+    }
+    for item in &client.inflight {
+        if not item.acked and item.stored.seq == seq {
+            return true
+        }
+    }
+    return false
+}
+
+pub fn client_inflight_len(client: *CampaignClientNet) -> int {
+    return client.inflight.len()
+}
+
+pub fn client_last_ack_ok(client: *CampaignClientNet, seq: int) -> bool {
+    return client.last_ack_stored.valid and client.last_ack_stored.seq == seq and client.last_ack_stored.ok
+}
+
+pub fn server_peer_idle_sec(server: *CampaignServerNet, seat: int) -> f64 {
+    if seat < 0 or seat >= server.seat_peers.len() or not server.seat_peers[seat].assigned {
+        return -1.0
+    }
+    return max(0.0, server.clock_sec - server.seat_peers[seat].last_heard_sec)
 }
 
 pub fn client_last_ack(client: *CampaignClientNet, allocator: *mut mem::Allocator) -> ?CommandReceipt {
@@ -483,8 +907,8 @@ pub fn send_invite_ack(client: *mut CampaignClientNet, battle_gen: u64, frame_al
     if client.assigned_seat < 0 {
         return
     }
-    let pkt = Packet.C2S_InviteAck(seat = client.assigned_seat, session_token = client.session_token, battle_gen = battle_gen)
-    send_packet_to(&client.socket, client.server, &pkt, mut frame_alloc)
+    let pkt   = Packet.C2S_InviteAck(seat = client.assigned_seat, session_token = client.session_token, battle_gen = battle_gen)
+    let _sent = send_packet_to(&client.socket, client.server, &pkt, mut frame_alloc)
 }
 
 pub fn send_command(client: *mut CampaignClientNet, kind: CommandKind, frame_alloc: *mut mem::Allocator) -> int {
@@ -503,8 +927,8 @@ pub fn send_command(client: *mut CampaignClientNet, kind: CommandKind, frame_all
     ))
     // Stop-and-wait per seat so UDP reordering can never skip an earlier sequence number.
     if is_head {
-        let pkt = Packet.C2S_Command(session_token = client.session_token, envelope = restore_envelope(&stored, mut frame_alloc))
-        send_packet_to(&client.socket, client.server, &pkt, mut frame_alloc)
+        let pkt   = Packet.C2S_Command(session_token = client.session_token, envelope = restore_envelope(&stored, mut frame_alloc))
+        let _sent = send_packet_to(&client.socket, client.server, &pkt, mut frame_alloc)
     }
     return seq
 }
@@ -589,14 +1013,16 @@ fn absorb_snap_chunk(
     return false
 }
 
-// Polls incoming server packets, detects server silence, retries Hello/commands until acked, sends heartbeats,
-// and returns `true` whenever a fresh complete authoritative snapshot has been reassembled.
+// Polls incoming server packets, detects server silence, retries Hello/commands until acked, sends heartbeats
+// & `C2S_SnapAck` / `C2S_InviteAck`, and returns `true` whenever a fresh complete authoritative snapshot has
+// been reassembled.
 pub fn poll_client(client: *mut CampaignClientNet, dt_sec: f64, frame_alloc: *mut mem::Allocator) -> bool {
     set client.clock_sec += max(0.0, dt_sec)
 
     // Detect server silence (e.g. server crashed or restarted) and reset connection state to re-handshake.
     if client.assigned_seat >= 0 and client.server_timeout_sec > 0.0 and ((client.clock_sec - client.last_server_heard_sec) >= client.server_timeout_sec) {
         set client.assigned_seat          = -1
+        set client.active_hello_nonce     = next_hello_nonce(client.active_hello_nonce)
         set client.snap_seq_baseline      = u32(0)
         set client.last_complete_snap_seq = u32(0)
         set client.has_complete_snap      = false
@@ -609,19 +1035,24 @@ pub fn poll_client(client: *mut CampaignClientNet, dt_sec: f64, frame_alloc: *mu
 
     // Send or retry Hello until Welcome or Reject.
     if client.assigned_seat < 0 and not client.rejected and ((client.clock_sec - client.last_hello_sec) >= HELLO_RETRY_INTERVAL_SEC) {
+        if client.active_hello_nonce == u32(0) {
+            set client.active_hello_nonce = u32(1)
+        }
         set client.last_hello_sec = client.clock_sec
         let hello                 = Packet.C2S_Hello(
             preferred_seat = client.preferred_seat,
             session_token  = client.session_token,
             content_digest = client.content_digest,
             pack_id        = client.pack_id,
+            hello_nonce    = client.active_hello_nonce,
         )
-        send_packet_to(&client.socket, client.server, &hello, mut frame_alloc)
+        let _sent = send_packet_to(&client.socket, client.server, &hello, mut frame_alloc)
     }
 
     // Drain up to 128 waiting datagrams (snapshots can arrive in bursts of ~20-30 chunks).
-    let got_new_snapshot = {
-        let mut received_snap = false
+    let rx_flags = {
+        let mut received_snap   = false
+        let mut resend_snap_ack = false
         for _rx_step in 0..128 {
             let step = udp::receive(&mut client.socket, mut frame_alloc, &mut client.rx_buf) orelse break
             let rx   = if step as udp::Step.{
@@ -633,33 +1064,74 @@ pub fn poll_client(client: *mut CampaignClientNet, dt_sec: f64, frame_alloc: *mu
                 continue
             }
             let pkt = decode_packet(client.rx_buf.slice(0, rx.count), mut frame_alloc) orelse continue
-            set client.last_server_heard_sec = client.clock_sec
             if pkt as Packet.{
                 S2C_Welcome => {
+                    if client.assigned_seat >= 0 {
+                        continue
+                    }
+                    if pkt.hello_nonce != u32(0) and pkt.hello_nonce != client.active_hello_nonce {
+                        continue
+                    }
+                    set client.last_server_heard_sec = client.clock_sec
+                    set client.rejected              = false
+                    set client.rejected_reason_buf   = FixedText.empty()
+
+                    let incarnation_changed = pkt.host_incarnation != u64(0) and client.host_incarnation != u64(0) and pkt.host_incarnation != client.host_incarnation
+                    if incarnation_changed {
+                        clear_battle_invite(mut client)
+                        set client.invite_battle_gen = u64(0)
+                        set client.host_incarnation_epoch += u64(1)
+                        mut client.inflight.clear()
+                        set client.last_ack_stored        = StoredReceipt.empty()
+                        set client.next_seq               = max(1, pkt.last_applied_seq + 1)
+                        set client.snap_seq_baseline      = pkt.snap_seq
+                        set client.last_complete_snap_seq = u32(0)
+                        set client.has_complete_snap      = false
+                        set client.latest_snap_seq        = 0
+                        set client.has_snapshot           = false
+                        set client.reasm_seq              = 0
+                        set received_snap                 = false
+                    } else {
+                        if (pkt.last_applied_seq + 1) > client.next_seq {
+                            set client.next_seq = pkt.last_applied_seq + 1
+                        }
+                        // Record Welcome baseline separately from completed snapshots so Heartbeat never ACKs an
+                        // unreceived snapshot and chunks AT exact `snap_seq_baseline` still reassemble cleanly.
+                        if client.snap_seq_baseline == u32(0) or snap_seq_is_newer(int(client.snap_seq_baseline), int(pkt.snap_seq)) {
+                            set client.snap_seq_baseline = pkt.snap_seq
+                        }
+                        if client.reasm_seq > 0 and not client.has_complete_snap {
+                            let r_delta = snap_seq_forward_delta(int(client.snap_seq_baseline), client.reasm_seq)
+                            if r_delta < 0 or r_delta > MAX_SNAP_SEQ_JUMP {
+                                set client.reasm_seq = 0
+                            }
+                        }
+                    }
+                    if pkt.host_incarnation != u64(0) {
+                        set client.host_incarnation = pkt.host_incarnation
+                    }
                     set client.assigned_seat    = pkt.seat
                     set client.session_token    = pkt.session_token
                     set client.seat_count       = pkt.seat_count
                     set client.server_timed_out = false
-                    if (pkt.last_applied_seq + 1) > client.next_seq {
-                        set client.next_seq = pkt.last_applied_seq + 1
-                    }
-                    // Record Welcome baseline separately from completed snapshots so Heartbeat never ACKs an
-                    // unreceived snapshot and chunks AT exact `snap_seq_baseline` still reassemble cleanly.
-                    if client.snap_seq_baseline == u32(0) or snap_seq_is_newer(int(client.snap_seq_baseline), int(pkt.snap_seq)) {
-                        set client.snap_seq_baseline = pkt.snap_seq
-                    }
-                    if client.reasm_seq > 0 and not client.has_complete_snap {
-                        let r_delta = snap_seq_forward_delta(int(client.snap_seq_baseline), client.reasm_seq)
-                        if r_delta < 0 or r_delta > MAX_SNAP_SEQ_JUMP {
-                            set client.reasm_seq = 0
-                        }
-                    }
                 }
                 S2C_Reject => {
-                    set client.rejected            = true
-                    set client.rejected_reason_buf = FixedText.from_str(pkt.reason, RECEIPT_DETAIL_MAX)
+                    // Ignore delayed handshake rejections when already connected or belonging to an older nonce.
+                    if client.assigned_seat >= 0 {
+                        continue
+                    }
+                    if pkt.hello_nonce != u32(0) and pkt.hello_nonce != client.active_hello_nonce {
+                        continue
+                    }
+                    set client.last_server_heard_sec = client.clock_sec
+                    set client.rejected              = true
+                    set client.rejected_reason_buf   = FixedText.from_str(pkt.reason, RECEIPT_DETAIL_MAX)
                 }
                 S2C_Ack => {
+                    if client.assigned_seat < 0 or client.host_incarnation == u64(0) or pkt.host_incarnation != client.host_incarnation {
+                        continue
+                    }
+                    set client.last_server_heard_sec = client.clock_sec
                     if pkt.receipt.seat == client.assigned_seat {
                         set client.last_ack_stored = store_receipt(&pkt.receipt)
                         for mut item in &mut client.inflight {
@@ -670,24 +1142,57 @@ pub fn poll_client(client: *mut CampaignClientNet, dt_sec: f64, frame_alloc: *mu
                     }
                 }
                 S2C_SnapChunk => {
-                    if absorb_snap_chunk(mut client, pkt.snap_seq, pkt.chunk_index, pkt.chunk_count, pkt.total_bytes, pkt.payload) {
+                    if client.assigned_seat < 0 or client.host_incarnation == u64(0) or pkt.host_incarnation != client.host_incarnation {
+                        continue
+                    }
+                    set client.last_server_heard_sec = client.clock_sec
+                    if client.has_complete_snap and pkt.snap_seq == int(client.last_complete_snap_seq) {
+                        set resend_snap_ack = true
+                    } else if absorb_snap_chunk(mut client, pkt.snap_seq, pkt.chunk_index, pkt.chunk_count, pkt.total_bytes, pkt.payload) {
                         set received_snap = true
                     }
+                }
+                S2C_BattleInvite => {
+                    if client.assigned_seat < 0 or client.host_incarnation == u64(0) or pkt.host_incarnation != client.host_incarnation {
+                        continue
+                    }
+                    set client.last_server_heard_sec = client.clock_sec
+                    if pkt.battle_gen > u64(0) and pkt.battle_gen >= client.invite_battle_gen {
+                        set client.has_battle_invite  = true
+                        set client.invite_battle_gen  = pkt.battle_gen
+                        set client.invite_battle_seat = pkt.battle_seat
+                        set client.invite_battle_key  = pkt.battle_key
+                    }
+                    if client.assigned_seat >= 0 and pkt.battle_gen > u64(0) {
+                        let inv_ack = Packet.C2S_InviteAck(
+                            seat          = client.assigned_seat,
+                            session_token = client.session_token,
+                            battle_gen    = pkt.battle_gen,
+                        )
+                        let _sent = send_packet_to(&client.socket, client.server, &inv_ack, mut frame_alloc)
+                    }
+                }
+                S2C_Keepalive => {
+                    if client.assigned_seat < 0 or client.host_incarnation == u64(0) or pkt.host_incarnation != client.host_incarnation {
+                        continue
+                    }
+                    set client.last_server_heard_sec = client.clock_sec
                 }
                 C2S_Hello, C2S_Command, C2S_Heartbeat, C2S_Leave, C2S_SnapAck, C2S_InviteAck => {}
             }
         }
-        received_snap
+        struct(got_snap = received_snap, resend_ack = resend_snap_ack)
     }
+    let got_new_snapshot = rx_flags.got_snap
 
-    // Acknowledge completed snapshots immediately so server tracks transition-snapshot delivery reliably.
-    if got_new_snapshot and client.assigned_seat >= 0 and client.has_complete_snap and client.last_complete_snap_seq > u32(0) {
+    // Acknowledge completed snapshots immediately (and re-ACK on duplicate pinned retry) so server tracks transitions reliably.
+    if (got_new_snapshot or rx_flags.resend_ack) and client.assigned_seat >= 0 and client.has_complete_snap and client.last_complete_snap_seq > u32(0) {
         let snap_ack = Packet.C2S_SnapAck(
             seat          = client.assigned_seat,
             session_token = client.session_token,
             snap_seq      = client.last_complete_snap_seq,
         )
-        send_packet_to(&client.socket, client.server, &snap_ack, mut frame_alloc)
+        let _sent = send_packet_to(&client.socket, client.server, &snap_ack, mut frame_alloc)
     }
 
     // Compact acked inflight commands and transmit/retry only the head command so ordering is preserved.
@@ -708,7 +1213,7 @@ pub fn poll_client(client: *mut CampaignClientNet, dt_sec: f64, frame_alloc: *mu
         if head.last_sent_s < 0.0 or ((client.clock_sec - head.last_sent_s) >= COMMAND_RETRY_INTERVAL_SEC) {
             set head.last_sent_s = client.clock_sec
             let pkt              = Packet.C2S_Command(session_token = client.session_token, envelope = restore_envelope(&head.stored, mut frame_alloc))
-            send_packet_to(&client.socket, client.server, &pkt, mut frame_alloc)
+            let _sent            = send_packet_to(&client.socket, client.server, &pkt, mut frame_alloc)
         }
     }
 
@@ -717,7 +1222,7 @@ pub fn poll_client(client: *mut CampaignClientNet, dt_sec: f64, frame_alloc: *mu
         set client.last_heartbeat_sec = client.clock_sec
         let ack_seq                   = if client.has_complete_snap then int(client.last_complete_snap_seq) else 0
         let heartbeat                 = Packet.C2S_Heartbeat(seat = client.assigned_seat, session_token = client.session_token, ack_snap_seq = ack_seq)
-        send_packet_to(&client.socket, client.server, &heartbeat, mut frame_alloc)
+        let _sent                     = send_packet_to(&client.socket, client.server, &heartbeat, mut frame_alloc)
     }
 
     return got_new_snapshot
@@ -726,7 +1231,7 @@ pub fn poll_client(client: *mut CampaignClientNet, dt_sec: f64, frame_alloc: *mu
 pub fn disconnect_client(client: *mut CampaignClientNet, frame_alloc: *mut mem::Allocator) {
     if client.assigned_seat >= 0 {
         let leave = Packet.C2S_Leave(seat = client.assigned_seat, session_token = client.session_token)
-        send_packet_to(&client.socket, client.server, &leave, mut frame_alloc)
+        let _sent = send_packet_to(&client.socket, client.server, &leave, mut frame_alloc)
     }
 }
 

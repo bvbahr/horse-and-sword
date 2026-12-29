@@ -1,0 +1,227 @@
+// SPDX-FileCopyrightText: Björn Roberg
+// SPDX-License-Identifier: EUPL-1.2
+//
+// Unit tests for `battle_spec.pmr`: deterministic campaign-to-battle conversion, stack splitting for
+// 1..8 seats, 1-fit-vs-8-connected boundary, wounded exclusion, Pitched/Ambush/RunDown geometry,
+// `validate_battle_spec` / `net_content::fit`, and enemy-only fallen-kit reconciliation.
+import "std/math"
+import "../battle/content" as battle_content
+import "../net/content" as net_content
+import "../net/serve"
+
+fn stage_encounter(world: *mut World, opening: EncounterOpening, other_detected_first: bool) -> int {
+    let p_idx                               = world.player_party
+    let r_idx                               = world.raider_ids[0]
+    set world.parties[p_idx].at_settlement  = -1
+    set world.parties[p_idx].x_km           = 10.0
+    set world.parties[p_idx].y_km           = 10.0
+    set world.parties[r_idx].at_settlement  = -1
+    set world.parties[r_idx].wait_until_min = 0
+    set world.parties[r_idx].x_km           = 10.01
+    set world.parties[r_idx].y_km           = 10.0
+    check_encounters(mut world)
+    assert(world.active_encounter >= 0, "expected active encounter")
+    let e_idx                                         = world.active_encounter
+    set world.encounters[e_idx].opening               = opening
+    set world.encounters[e_idx].other_detected_first  = other_detected_first
+    set world.encounters[e_idx].player_detected_first = not other_detected_first
+    return world.encounters[e_idx].id
+}
+
+#alloc fn test_battle_spec_splitting_seat_bounds_and_wounded_exclusion() {
+    let mut arena     = #alloc mem::Arena.create(128 * mem::MB, name = "test-bspec")
+    let mut allocator = mut arena.allocator()
+    let base = battle_content::BaseContent.load(&mut allocator, "content/battle") orelse err {
+        panic("BaseContent.load failed: ${err}")
+    }
+    let net = net_content::Net.load(&mut allocator, "content/net") orelse err {
+        panic("Net.load failed: ${err}")
+    }
+    let content = load_content("content/campaign/vale", &mut allocator) orelse err {
+        panic("load_content vale failed: ${err}")
+    }
+    let mut world = World.create(content, &mut allocator)
+    let p_idx = world.player_party
+
+    // Give player 1 fit man + 5 wounded men; request 8 connected seats -> battle_seats MUST clamp to 1 and deploy ONLY 1 man!
+    set_party_single_troop_roster(&mut world, p_idx, 0, 1, 5)
+    let enc_id = stage_encounter(&mut world, EncounterOpening.Pitched, other_detected_first = false)
+
+    let spec_1v8 = build_campaign_battle_spec(&world, &base, enc_id, u64(1), 8, &mut allocator) orelse err {
+        panic("build_campaign_battle_spec 1v8 failed: ${err}")
+    }
+    assert(spec_1v8.battle_seats == 1, "1 fit vs 8 connected seats must clamp battle_seats to 1")
+    assert(spec_1v8.seat_assignments.len() == 1, "must assign exactly 1 battle seat")
+    let mut deployed_side0 = 0
+    for grp in &spec_1v8.groups {
+        if grp.side == 0 {
+            set deployed_side0 += grp.count
+        }
+    }
+    assert(deployed_side0 == 1, "pre-battle wounded must never deploy onto battlefield")
+    let _dig1 = validate_battle_spec(&mut allocator, &base, &net, &spec_1v8) orelse err {
+        panic("validate_battle_spec 1v8 failed: ${err}")
+    }
+
+    // Give player 9 fit men across 1 stack + 3 wounded; request 4 seats -> deterministic split into 4 side-0 formations!
+    set_party_single_troop_roster(&mut world, p_idx, 1, 9, 3)
+    let spec_4a = build_campaign_battle_spec(&world, &base, enc_id, u64(2), 4, &mut allocator) orelse err {
+        panic("build_campaign_battle_spec 4-seat A failed: ${err}")
+    }
+    let spec_4b = build_campaign_battle_spec(&world, &base, enc_id, u64(2), 4, &mut allocator) orelse err {
+        panic("build_campaign_battle_spec 4-seat B failed: ${err}")
+    }
+    assert(spec_4a.battle_seats == 4, "9 fit vs 4 connected seats must produce 4 battle seats")
+    assert(spec_4a.seed == spec_4b.seed, "battle seed must be deterministic")
+    let built_a = build_battle_content_and_seats(&spec_4a, &base, &net, &mut allocator) orelse err {
+        panic("build_battle_content_and_seats A failed: ${err}")
+    }
+    let built_b = build_battle_content_and_seats(&spec_4b, &base, &net, &mut allocator) orelse err {
+        panic("build_battle_content_and_seats B failed: ${err}")
+    }
+    assert(built_a.digest == built_b.digest, "identical specs must produce bit-identical agreed digests")
+    assert(built_a.seats.len() == 4, "must build 4 battle seats")
+
+    // Verify unique formation ownership per seat and total deployed side-0 == 9.
+    let mut sum_s0 = 0
+    for grp in &spec_4a.groups {
+        if grp.side == 0 {
+            set sum_s0 += grp.count
+        } else {
+            assert(grp.seat == -1, "side-1 groups must always have seat == -1")
+        }
+    }
+    assert(sum_s0 == 9, "split side-0 groups must preserve exact fit total (9)")
+    for seat_idx in 0..4 {
+        assert(spec_4a.seat_assignments[seat_idx].formation == seat_idx, "each seat must own its unique formation")
+        assert(spec_4a.groups[seat_idx].seat == seat_idx, "formation seat must match seat assignment")
+    }
+}
+
+#alloc fn test_battle_spec_ambush_and_rundown_geometry_and_enemy_only_loot() {
+    let mut arena     = #alloc mem::Arena.create(128 * mem::MB, name = "test-bspec-openings")
+    let mut allocator = mut arena.allocator()
+    let base = battle_content::BaseContent.load(&mut allocator, "content/battle") orelse err {
+        panic("BaseContent.load failed: ${err}")
+    }
+    let net = net_content::Net.load(&mut allocator, "content/net") orelse err {
+        panic("Net.load failed: ${err}")
+    }
+    let content = load_content("content/campaign/vale", &mut allocator) orelse err {
+        panic("load_content vale failed: ${err}")
+    }
+    let mut world = World.create(content, &mut allocator)
+    let p_idx = world.player_party
+    let r_idx = world.raider_ids[0]
+    set_party_single_troop_roster(&mut world, p_idx, 1, 8, 2)
+    set_party_single_troop_roster(&mut world, r_idx, 0, 6, 0)
+
+    // 1. Enemy Ambush with single 6-man enemy stack must split into Left & Right flanking wings on opposite sides of centerline!
+    let enc_id   = stage_encounter(&mut world, EncounterOpening.Ambush, other_detected_first = true)
+    let spec_amb = build_campaign_battle_spec(&world, &base, enc_id, u64(10), 2, &mut allocator) orelse err {
+        panic("Ambush spec build failed: ${err}")
+    }
+    let _dig_amb = validate_battle_spec(&mut allocator, &base, &net, &spec_amb) orelse err {
+        panic("Ambush spec validate failed: ${err}")
+    }
+    let mut enemy_north = 0
+    let mut enemy_south = 0
+    let mid_y = spec_amb.field_h * f32(0.5)
+    for grp in &spec_amb.groups {
+        if grp.side == 1 {
+            if grp.y < mid_y {
+                set enemy_north += 1
+                assert(grp.heading_rad > f32(0.0), "north ambush wing must face inward (+PI/2)")
+            } else {
+                set enemy_south += 1
+                assert(grp.heading_rad < f32(0.0), "south ambush wing must face inward (-PI/2)")
+            }
+        }
+    }
+    assert(enemy_north >= 1 and enemy_south >= 1, "ambusher with >= 4 men must deploy on both flanks")
+
+    // 2. RunDown: pursuer astern facing +X, fleeing target ahead facing +X!
+    set world.encounters[world.active_encounter].opening = EncounterOpening.RunDown
+    set world.parties[p_idx].speed_km_per_day            = 10.0
+    set world.parties[r_idx].speed_km_per_day            = 16.0
+    let spec_rd = build_campaign_battle_spec(&world, &base, enc_id, u64(11), 2, &mut allocator) orelse err {
+        panic("RunDown spec build failed: ${err}")
+    }
+    let _dig_rd = validate_battle_spec(&mut allocator, &base, &net, &spec_rd) orelse err {
+        panic("RunDown spec validate failed: ${err}")
+    }
+    let mut player_x: f32 = 0.0
+    let mut enemy_x: f32  = 0.0
+    for grp in &spec_rd.groups {
+        assert(abs(f64(grp.heading_rad)) < 0.01, "RunDown formations must both face along +X chase vector")
+        if grp.side == 0 {
+            set player_x = grp.x
+        } else {
+            set enemy_x = grp.x
+        }
+    }
+    assert(player_x > enemy_x, "fleeing player must deploy ahead of faster pursuing enemy")
+
+    // 3. Verify `battle_result_to_combat_outcome` ignores side-0 fallen kits and reconciles strictly enemy-only (side == 1) fallen!
+    let mut form_outs = Array[serve::BattleFormationOutcome].with_cap(&mut allocator, spec_rd.groups.len())
+    let mut kits      = Array[serve::BattleFallenKit].with_cap(&mut allocator, 4)
+    for group_idx, grp in &spec_rd.groups {
+        if grp.side == 0 {
+            // Lose 1 player soldier from first side-0 group -> must NOT appear in enemy_fallen!
+            let lost = if group_idx == 0 then 1 else 0
+            mut form_outs.push(&mut allocator, serve::BattleFormationOutcome(
+                side      = 0,
+                formation = group_idx,
+                standing  = grp.count - lost,
+                total     = grp.count,
+            ))
+            if lost > 0 {
+                mut kits.push(&mut allocator, serve::BattleFallenKit(
+                    side       = 0,
+                    formation  = group_idx,
+                    unit_entry = 0,
+                    is_captain = false,
+                    is_bearer  = false,
+                    count      = lost,
+                ))
+            }
+        } else {
+            // Lose 4 of 6 enemies on side 1.
+            let lost = min(4, grp.count)
+            mut form_outs.push(&mut allocator, serve::BattleFormationOutcome(
+                side      = 1,
+                formation = group_idx,
+                standing  = grp.count - lost,
+                total     = grp.count,
+            ))
+            mut kits.push(&mut allocator, serve::BattleFallenKit(
+                side       = 1,
+                formation  = group_idx,
+                unit_entry = 0,
+                is_captain = false,
+                is_bearer  = false,
+                count      = lost,
+            ))
+        }
+    }
+    let live_res = serve::BattleResult(
+        verdict      = serve::BattleResultVerdict.Side0Won,
+        decided_tick = 120,
+        formations   = form_outs,
+        fallen_kits  = kits,
+    )
+    let outcome_in = battle_result_to_combat_outcome(&world, &spec_rd, &live_res, &mut allocator) orelse err {
+        panic("battle_result_to_combat_outcome failed: ${err}")
+    }
+    assert(outcome_in.verdict == BattleVerdict.PlayerWon, "Side0Won must map to PlayerWon")
+    assert(outcome_in.player_standing[1] == 7, "player standing must reflect 8 - 1 = 7")
+    assert(outcome_in.enemy_standing[0] == 2, "enemy standing must reflect 6 - 4 = 2")
+    assert(outcome_in.enemy_fallen[0] == 4, "enemy_fallen[0] must equal side-1 fallen (4)")
+    assert(outcome_in.enemy_fallen[1] == 0, "side-0 fallen troop 1 must NEVER be attributed to enemy_fallen")
+
+    // Apply via `apply_combat_outcome` and confirm pre-battle wounded (2) are preserved!
+    let app = apply_combat_outcome(&mut world, 0, &outcome_in)
+    assert(app.ok, "apply_combat_outcome must accept mapped live BattleResult")
+    assert(world.parties[p_idx].stacks[1].fit == 7, "fit must update to 7")
+    assert(world.parties[p_idx].stacks[1].wounded >= 2, "pre-battle 2 wounded must be preserved")
+}

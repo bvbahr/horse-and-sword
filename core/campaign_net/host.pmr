@@ -1,37 +1,158 @@
 // Authoritative campaign host: canonical `(seat, seq)` deterministic command drain, idempotent dedup
 // with exact last-receipt replay, live `1x` shared clock with unanimous-consent fast-forward, negotiation hold,
-// step-size-invariant per-minute auto-drop on arrival/sighting/player-flood-reversal/encounter, and zero-leak
-// inline receipt/envelope storage.
+// step-size-invariant per-minute auto-drop on arrival/sighting/player-flood-reversal/encounter, full 7-state
+// `BattlePhase` live 3D battle lifecycle (`Idle -> Preparing -> Running -> Decided/Withdrawing -> Reconciling/Aborted -> Idle`),
+// and zero-leak inline receipt/envelope storage.
+import "std/os"
+import "std/path" as paths
+import "std/thread"
+import "../battle/content" as battle_content
 import "../bytes"
 import "../campaign_save" as csave
 import "../campaign_world" as cw
+import "../net/content" as net_content
+import "../net/cookie"
+import "../net/serve"
+import "../net/udp"
+import "../save/header"
 
-pub let HOST_SNAP_MAGIC: Str   = "HSHS"
-pub let HOST_SNAP_VERSION: int = 3
-let MAX_RECENT_RECEIPTS: int   = 24
-let MAX_PENDING_PER_TICK: int  = 128
+pub let HOST_SNAP_MAGIC: Str       = "HSHS"
+pub let HOST_SNAP_VERSION: int     = 3
+let MAX_RECENT_RECEIPTS: int       = 24
+let MAX_PENDING_PER_TICK: int      = 128
+let DEFAULT_PREPARE_TIMEOUT_S: f64 = 15.0
+let DEFAULT_JOIN_TIMEOUT_S: f64    = 15.0
+let DEFAULT_DECIDED_TIMEOUT_S: f64 = 30.0
+let DEFAULT_WITHDRAW_SAFETY_S: f64 = 10.0
 
-pub struct CampaignHost {
+// Process-wide monotonic counter mixed with OS entropy so every created `CampaignHost` receives a
+// strictly distinct non-zero `host_incarnation`, even when created back-to-back or across restarts.
+let NEXT_HOST_INCARNATION = thread::AtomicInt(0)
+
+fn next_host_incarnation() -> u64 {
+    let seq_low = (u64(NEXT_HOST_INCARNATION.add(1)) % u64(0x00FF_FFFF)) + u64(1)
+    let rnd_hi  = cookie::drawn() << u64(24)
+    return rnd_hi | seq_low
+}
+
+pub error BattleLoadError = battle_content::Refused | net_content::Refused
+
+// Stationary arena-backed battle runtime slot allocated once inside `host.allocator` so pointers passed to
+// `serve::serve` remain at fixed addresses even after `CampaignHost` moves into `CampaignServerNet`.
+struct BattleSlot {
+    host_arena:   mem::Arena,
+    host_scratch: mem::Arena,
+    result_arena: mem::Arena,
+    spec_arena:   mem::Arena,
+    stop:         thread::AtomicBool,
+    ended:        thread::AtomicBool,
+    result_slot:  ?serve::BattleResult,
+    bridge:       serve::LiveBridge,
+    net_copy:     net_content::Net,
+    built:        ?cw::BuiltBattle,
+    keys:         Array[u64],
+}
+
+struct PendingCommand {
+    stored:      StoredEnvelope,
+    session_gen: u64,
+}
+
+pub own struct CampaignHost {
+    pub host_incarnation:   u64,
     pub world:              cw::World,
     pub host_tick:          int,
     pub host_pause_allowed: bool,
     pub paused:             bool,
     pub ff_mult:            f64,
     pub connected:          Array[bool],
+    pub seat_session_gen:   Array[u64],
     pub ff_consent:         Array[bool],
     pub negotiating:        Array[bool],
     pub last_applied_seq:   Array[int],
     last_receipt:           Array[StoredReceipt],
-    pending:                Array[StoredEnvelope],
+    pending:                Array[PendingCommand],
     recent_receipts:        Array[StoredReceipt],
     pub hostile_sight_mask: u64,
     pub state_version:      int,
     pub allocator:          *mut mem::Allocator,
+    // Live battle content & configuration
+    pub battle_content_dir:        Str,
+    pub net_content_dir:           Str,
+    battle_base:                   ?battle_content::BaseContent,
+    battle_net:                    ?net_content::Net,
+    pub prepare_timeout_s:         f64,
+    pub join_timeout_s:            f64,
+    pub decided_confirm_timeout_s: f64,
+    pub battle_bind_address:       u32,
+    pub battle_bind_port:          int,
+    pub battle_stepper:            ?*serve::Stepper,
+    // Live battle state machine (`BattlePhase`)
+    pub battle_phase:              BattlePhase,
+    pub battle_gen:                u64,
+    pub battle_encounter_id:       int,
+    pub battle_port:               int,
+    pub battle_transition_seq:     int,
+    pub battle_verdict_hint:       cw::BattleVerdict,
+    pub battle_spec:               ?cw::BattleSpec,
+    pub battle_participant_seats:  Array[int],
+    pub battle_participant_tokens: Array[u64],
+    pub battle_keys:               Array[u64],
+    pub active_seat_mask:          u32,
+    pub ready_seat_mask:           u32,
+    pub confirm_seat_mask:         u32,
+    pub withdraw_seat_mask:        u32,
+    phase_elapsed_s:               f64,
+    pub checkpoint_path:           ?Str,
+    pub checkpoint_save_count:     int,
+    pub needs_post_battle_save:    bool,
+    pub battle_reconciled_count:   int,
+    pub battle_aborted_count:      int,
+    pub last_battle_host_peak:     int,
+    pub last_battle_scratch_peak:  int,
+    pub last_battle_result_peak:   int,
+    pub last_battle_spec_peak:     int,
+    battle_slot:                   ?*mut BattleSlot,
+    battle_thread:                 ?own thread::Thread[serve::Report | serve::Failed],
 }
 
 pub struct DecodedSnapshot {
     pub clock: HostClockSnapshot,
     pub world: cw::World,
+}
+
+fn log_join_result(res: serve::Report | serve::Failed) {
+    let _ = res orelse err {
+        eprintln("campaign-host: serve thread returned error during reconcile (${err})")
+        return
+    }
+}
+
+// Always stops and joins any active battle thread before arenas go out of scope.
+pub fn shutdown_host(host: *mut CampaignHost) {
+    if let running = mem::replace(&mut host.battle_thread, none) {
+        if let slot = host.battle_slot {
+            slot.stop.store(true)
+        }
+        let _ = thread::join(own running)
+    }
+}
+
+pub fn close_host(host: own CampaignHost) {
+    shutdown_host(&mut host)
+    if let leftover = own host.battle_thread {
+        let _ = thread::join(own leftover)
+    }
+}
+
+// Preloads battle tables (`BaseContent`) and battle `Net` settings once into `host.allocator`.
+pub fn load_battle_content(host: *mut CampaignHost, battle_dir: Str, net_dir: Str) -> Nothing | BattleLoadError {
+    let base                    = battle_content::BaseContent.load(mut host.allocator, battle_dir) orelse return
+    let net                     = net_content::Net.load(mut host.allocator, net_dir)               orelse return
+    set host.battle_content_dir = clone(mut host.allocator, battle_dir)
+    set host.net_content_dir    = clone(mut host.allocator, net_dir)
+    set host.battle_base        = some(base)
+    set host.battle_net         = some(net)
 }
 
 // Per-hostile sighting bitmask using bidirectional spatial spotting (observer & target NavGrid terrain,
@@ -74,48 +195,172 @@ pub fn CampaignHost.create(
     allocator:          *mut mem::Allocator,
     host_pause_allowed: bool,
     ff_mult:            f64,
-) -> CampaignHost {
+) -> own CampaignHost {
     let seat_count = world.seats.len()
     let sight_mask = sighted_hostile_mask(&world)
-    let mut last_recs = Array[StoredReceipt].with_cap(mut allocator, seat_count)
-    for _idx in 0..seat_count {
-        mut last_recs.push(mut allocator, StoredReceipt.empty())
+    let last_recs  = {
+        let mut out = Array[StoredReceipt].with_cap(mut allocator, seat_count)
+        for _idx in 0..seat_count {
+            mut out.push(mut allocator, StoredReceipt.empty())
+        }
+        out
     }
     return CampaignHost(
-        world              = world,
-        host_tick          = 0,
-        host_pause_allowed = host_pause_allowed,
-        paused             = false,
-        ff_mult            = clamp(ff_mult, 2.0, 12.0),
-        connected          = Array[bool].with_len(mut allocator, seat_count),
-        ff_consent         = Array[bool].with_len(mut allocator, seat_count),
-        negotiating        = Array[bool].with_len(mut allocator, seat_count),
-        last_applied_seq   = Array[int].with_len(mut allocator, seat_count),
-        last_receipt       = last_recs,
-        pending            = Array[StoredEnvelope].with_cap(mut allocator, MAX_PENDING_PER_TICK),
-        recent_receipts    = Array[StoredReceipt].with_cap(mut allocator, MAX_RECENT_RECEIPTS),
-        hostile_sight_mask = sight_mask,
-        state_version      = 1,
-        allocator          = allocator,
+        host_incarnation          = next_host_incarnation(),
+        world                     = world,
+        host_tick                 = 0,
+        host_pause_allowed        = host_pause_allowed,
+        paused                    = false,
+        ff_mult                   = clamp(ff_mult, 2.0, 12.0),
+        connected                 = Array[bool].with_len(mut allocator, seat_count),
+        seat_session_gen          = Array[u64].with_len(mut allocator, seat_count),
+        ff_consent                = Array[bool].with_len(mut allocator, seat_count),
+        negotiating               = Array[bool].with_len(mut allocator, seat_count),
+        last_applied_seq          = Array[int].with_len(mut allocator, seat_count),
+        last_receipt              = last_recs,
+        pending                   = Array[PendingCommand].with_cap(mut allocator, MAX_PENDING_PER_TICK),
+        recent_receipts           = Array[StoredReceipt].with_cap(mut allocator, MAX_RECENT_RECEIPTS),
+        hostile_sight_mask        = sight_mask,
+        state_version             = 1,
+        allocator                 = allocator,
+        battle_content_dir        = "content/battle",
+        net_content_dir           = "content/net",
+        battle_base               = none,
+        battle_net                = none,
+        prepare_timeout_s         = DEFAULT_PREPARE_TIMEOUT_S,
+        join_timeout_s            = DEFAULT_JOIN_TIMEOUT_S,
+        decided_confirm_timeout_s = DEFAULT_DECIDED_TIMEOUT_S,
+        battle_bind_address       = udp::LOOPBACK,
+        battle_bind_port          = 0,
+        battle_stepper            = none,
+        battle_phase              = BattlePhase.Idle,
+        battle_gen                = u64(0),
+        battle_encounter_id       = -1,
+        battle_port               = 0,
+        battle_transition_seq     = 0,
+        battle_verdict_hint       = cw::BattleVerdict.Undecided,
+        battle_spec               = none,
+        battle_participant_seats  = Array[int].with_cap(mut allocator, MAX_SEATS),
+        battle_participant_tokens = Array[u64].with_cap(mut allocator, MAX_SEATS),
+        battle_keys               = Array[u64].with_cap(mut allocator, MAX_SEATS),
+        active_seat_mask          = u32(0),
+        ready_seat_mask           = u32(0),
+        confirm_seat_mask         = u32(0),
+        withdraw_seat_mask        = u32(0),
+        phase_elapsed_s           = 0.0,
+        checkpoint_path           = none,
+        checkpoint_save_count     = 0,
+        needs_post_battle_save    = false,
+        battle_reconciled_count   = 0,
+        battle_aborted_count      = 0,
+        last_battle_host_peak     = 0,
+        last_battle_scratch_peak  = 0,
+        last_battle_result_peak   = 0,
+        last_battle_spec_peak     = 0,
+        battle_slot               = none,
+        battle_thread             = none,
     )
+}
+
+// Configures the durable checkpoint file written strictly at the `BattlePhase.Idle` pre-battle
+// boundary (before committing `Preparing`) and after returning to `BattlePhase.Idle` post-battle.
+pub fn set_checkpoint_path(host: *mut CampaignHost, path: Str) {
+    if path == "" {
+        set host.checkpoint_path = none
+    } else {
+        set host.checkpoint_path = some(clone(mut host.allocator, path))
+    }
+}
+
+fn ensure_checkpoint_parent_dir(path: Str, scratch: *mut mem::Allocator) {
+    let parent = paths::dir(mut scratch, path)
+    if parent != "" and parent != "." {
+        let _ = os::make_dir_all(parent)
+    }
+}
+
+// Writes a durable world checkpoint ONLY while `host.battle_phase == BattlePhase.Idle`.
+// Returns `false` without touching disk if called while a battle is active or on write failure.
+pub fn save_checkpoint_if_idle(host: *mut CampaignHost, path: Str, scratch: *mut mem::Allocator) -> bool {
+    if path == "" or host.battle_phase != BattlePhase.Idle {
+        return false
+    }
+    ensure_checkpoint_parent_dir(path, mut scratch)
+    csave::save_world_to_file(&host.world, path, mut scratch) orelse err {
+        eprintln("campaign-host: checkpoint save failed (${path}): ${err}")
+        return false
+    }
+    set host.checkpoint_save_count += 1
+    return true
+}
+
+// Flushes a pending post-battle checkpoint save strictly while `host.battle_phase == BattlePhase.Idle`.
+// Clears `needs_post_battle_save` ONLY after the atomic write confirms success.
+pub fn flush_post_battle_save_if_idle(host: *mut CampaignHost, path: Str, scratch: *mut mem::Allocator) -> bool {
+    if not host.needs_post_battle_save or host.battle_phase != BattlePhase.Idle {
+        return false
+    }
+    if not save_checkpoint_if_idle(mut host, path, mut scratch) {
+        return false
+    }
+    set host.needs_post_battle_save = false
+    return true
+}
+
+// Exposes the live battle synchronization bridge when a battle slot has been allocated (used by tests).
+pub fn host_battle_bridge(host: *mut CampaignHost) -> ?*mut serve::LiveBridge {
+    if let mut slot = host.battle_slot {
+        return some(&mut slot.bridge)
+    }
+    return none
+}
+
+// Evicts queued commands for `seat_idx` whose originating `session_gen` differs from the seat's
+// current `seat_session_gen` so a departed session can never revive commands or collide with a
+// replacement session's sequence numbers or queue capacity.
+pub fn discard_stale_pending_for_seat(host: *mut CampaignHost, seat_idx: int) {
+    if seat_idx < 0 or seat_idx >= host.world.seats.len() or seat_idx >= host.seat_session_gen.len() {
+        return
+    }
+    let seat_num    = host.world.seats[seat_idx].seat
+    let current_gen = host.seat_session_gen[seat_idx]
+    let mut keep = 0
+    for idx in 0..host.pending.len() {
+        let item = host.pending[idx]
+        if item.stored.seat == seat_num and item.session_gen != current_gen {
+            continue
+        }
+        if idx != keep {
+            set host.pending[keep] = item
+        }
+        set keep += 1
+    }
+    while host.pending.len() > keep {
+        let _ = mut host.pending.pop()
+    }
 }
 
 pub fn connect_seat(host: *mut CampaignHost, seat_idx: int) {
     if seat_idx < 0 or seat_idx >= host.connected.len() {
         return
     }
-    set host.connected[seat_idx]   = true
+    set host.connected[seat_idx] = true
+    set host.seat_session_gen[seat_idx] += u64(1)
     set host.ff_consent[seat_idx]  = false
     set host.negotiating[seat_idx] = false
+    discard_stale_pending_for_seat(mut host, seat_idx)
     set host.state_version += 1
 }
 
-// Disconnecting clears stale FF consent & negotiation locks so remaining connected seats are never stalled.
+// Disconnecting clears stale FF consent & negotiation locks and advances `seat_session_gen` so any
+// commands queued by the departed session cannot be revived even if another client claims the seat
+// before command drainage.
 pub fn disconnect_seat(host: *mut CampaignHost, seat_idx: int) {
     if seat_idx < 0 or seat_idx >= host.connected.len() {
         return
     }
-    set host.connected[seat_idx]   = false
+    set host.connected[seat_idx] = false
+    set host.seat_session_gen[seat_idx] += u64(1)
     set host.ff_consent[seat_idx]  = false
     set host.negotiating[seat_idx] = false
     set host.state_version += 1
@@ -138,7 +383,7 @@ pub fn connected_count(host: *CampaignHost) -> int {
 }
 
 pub fn is_ff_active(host: *CampaignHost) -> bool {
-    if host.paused or host.world.active_encounter >= 0 or host.world.aftermath.active {
+    if host.battle_phase != BattlePhase.Idle or host.paused or host.world.active_encounter >= 0 or host.world.aftermath.active {
         return false
     }
     let mut conn = 0
@@ -155,9 +400,10 @@ pub fn is_ff_active(host: *CampaignHost) -> bool {
 }
 
 // Shared `1x` live clock by default once at least one seat is connected; `0x` while empty, host-paused,
-// encounter active, or aftermath active; `ff_mult` ONLY on unanimous consent across all connected seats with zero open negotiation holds.
+// battle active (`BattlePhase != Idle`), encounter active, or aftermath active; `ff_mult` ONLY on unanimous
+// consent across all connected seats with zero open negotiation holds.
 pub fn effective_speed(host: *CampaignHost) -> f64 {
-    if host.paused or host.world.active_encounter >= 0 or host.world.aftermath.active or connected_count(host) == 0 {
+    if host.battle_phase != BattlePhase.Idle or host.paused or host.world.active_encounter >= 0 or host.world.aftermath.active or connected_count(host) == 0 {
         return 0.0
     }
     if is_ff_active(host) {
@@ -166,12 +412,22 @@ pub fn effective_speed(host: *CampaignHost) -> f64 {
     return 1.0
 }
 
-// Queues a command envelope safely by copying any string payload inline into fixed-capacity storage.
+// Queues a command envelope safely by copying any string payload inline into fixed-capacity storage
+// and stamping the seat's current `seat_session_gen`.
 pub fn submit(host: *mut CampaignHost, env: CommandEnvelope) {
     if host.pending.len() >= MAX_PENDING_PER_TICK {
         return
     }
-    mut host.pending.push(mut host.allocator, store_envelope(&env))
+    let s_idx       = cw::seat_index(&host.world, env.seat)
+    let session_gen = if s_idx >= 0 and s_idx < host.seat_session_gen.len() {
+        host.seat_session_gen[s_idx]
+    } else {
+        u64(0)
+    }
+    mut host.pending.push(mut host.allocator, PendingCommand(
+        stored      = store_envelope(&env),
+        session_gen = session_gen,
+    ))
 }
 
 fn push_receipt(host: *mut CampaignHost, rec: StoredReceipt) {
@@ -212,7 +468,596 @@ fn unpause_if_allowed(host: *mut CampaignHost) {
     }
 }
 
-fn apply_command(host: *mut CampaignHost, env: *CommandEnvelope, s_idx: int) -> cw::ActionResult {
+// ---- Live Battle Lifecycle Helpers (`BattlePhase`) ----
+
+fn seat_bit_u32(seat_num: int) -> u32 {
+    if seat_num < 0 or seat_num >= MAX_SEATS {
+        return u32(0)
+    }
+    return u32(1) << u32(seat_num)
+}
+
+fn map_bridge_verdict(verdict: serve::BattleResultVerdict) -> cw::BattleVerdict {
+    return if verdict as serve::BattleResultVerdict.{
+        Side0Won => cw::BattleVerdict.PlayerWon
+        Side1Won => cw::BattleVerdict.EnemyWon
+        Draw     => cw::BattleVerdict.Draw
+        Withdrew => cw::BattleVerdict.Withdrew
+    }
+}
+
+#alloc fn ensure_battle_slot(host: *mut CampaignHost, net_val: net_content::Net) -> *mut BattleSlot {
+    if let mut existing = host.battle_slot {
+        set existing.net_copy = net_val
+        return existing
+    }
+    let mut slot = #unsafe mem::alloc[BattleSlot](mut host.allocator, 1)
+    set slot.host_arena   = #alloc mem::Arena.create(128 * mem::MB, name = "campaign-battle-host")
+    set slot.host_scratch = #alloc mem::Arena.create(8 * mem::MB, name = "campaign-battle-scratch")
+    set slot.result_arena = #alloc mem::Arena.create(4 * mem::MB, name = "campaign-battle-result")
+    set slot.spec_arena   = #alloc mem::Arena.create(32 * mem::MB, name = "campaign-battle-spec")
+    slot.stop.store(false)
+    slot.ended.store(false)
+    set slot.result_slot = none
+    set slot.bridge      = serve::LiveBridge.make(&mut slot.result_arena, &mut slot.result_slot)
+    set slot.net_copy    = net_val
+    set slot.built       = none
+    set slot.keys        = Array[u64].with_cap(mut host.allocator, MAX_SEATS)
+    set host.battle_slot = some(slot)
+    return slot
+}
+
+fn draw_distinct_battle_keys(count: int, out: *mut Array[u64], allocator: *mut mem::Allocator) {
+    mut out.clear()
+    for _key_idx in 0..count {
+        loop {
+            let candidate = cookie::drawn()
+            if candidate == u64(0) {
+                continue
+            }
+            let mut duplicate = false
+            for existing in out {
+                if existing == candidate {
+                    set duplicate = true
+                    break
+                }
+            }
+            if not duplicate {
+                mut out.push(mut allocator, candidate)
+                break
+            }
+        }
+    }
+}
+
+fn collect_sorted_connected_seat_slots(host: *CampaignHost, allocator: *mut mem::Allocator) -> Array[int] {
+    let seat_count = min(host.world.seats.len(), host.connected.len())
+    let mut slots = Array[int].with_cap(mut allocator, seat_count)
+    for idx in 0..seat_count {
+        if host.connected[idx] {
+            mut slots.push(mut allocator, idx)
+        }
+    }
+    // Insertion sort ascending by campaign `seat` number for deterministic participant ordering.
+    for idx in 1..slots.len() {
+        let key_slot = slots[idx]
+        let key_num  = host.world.seats[key_slot].seat
+        let mut pos = idx
+        while pos > 0 and host.world.seats[slots[pos - 1]].seat > key_num {
+            set slots[pos] = slots[pos - 1]
+            set pos -= 1
+        }
+        set slots[pos] = key_slot
+    }
+    return slots
+}
+
+fn reset_battle_transient_fields(host: *mut CampaignHost) {
+    set host.battle_phase        = BattlePhase.Idle
+    set host.battle_encounter_id = -1
+    set host.battle_port         = 0
+    set host.battle_verdict_hint = cw::BattleVerdict.Undecided
+    set host.battle_spec         = none
+    mut host.battle_participant_seats.clear()
+    mut host.battle_participant_tokens.clear()
+    mut host.battle_keys.clear()
+    set host.active_seat_mask   = u32(0)
+    set host.ready_seat_mask    = u32(0)
+    set host.confirm_seat_mask  = u32(0)
+    set host.withdraw_seat_mask = u32(0)
+    set host.phase_elapsed_s    = 0.0
+}
+
+fn record_and_free_battle_arenas(host: *mut CampaignHost) {
+    let mut slot = host.battle_slot orelse return
+    let host_peak                     = slot.host_arena.usage().peak
+    let scratch_peak                  = slot.host_scratch.usage().peak
+    let result_peak                   = slot.result_arena.usage().peak
+    let spec_peak                     = slot.spec_arena.usage().peak
+    set host.last_battle_host_peak    = host_peak
+    set host.last_battle_scratch_peak = scratch_peak
+    set host.last_battle_result_peak  = result_peak
+    set host.last_battle_spec_peak    = spec_peak
+    eprintln("campaign-host: battle arenas peak host=${host_peak}B scratch=${scratch_peak}B result=${result_peak}B spec=${spec_peak}B")
+    set slot.result_slot = none
+    set slot.built       = none
+    mut slot.keys.clear()
+    mut slot.host_arena.free_all()
+    mut slot.host_scratch.free_all()
+    mut slot.result_arena.free_all()
+    mut slot.spec_arena.free_all()
+}
+
+// Always stops & joins any spawned battle thread, resets battle arenas, leaves `active_encounter` untouched,
+// transitions back to `Idle`, and advances `battle_transition_seq`.
+fn complete_abort_to_idle(host: *mut CampaignHost, reason: Str) {
+    set host.battle_phase = BattlePhase.Aborted
+    if let running = mem::replace(&mut host.battle_thread, none) {
+        if let slot = host.battle_slot {
+            slot.stop.store(true)
+        }
+        let _ = thread::join(own running)
+    }
+    eprintln("campaign-host: battle gen=${host.battle_gen} aborted (${reason}); restoring pending encounter")
+    record_and_free_battle_arenas(mut host)
+    reset_battle_transient_fields(mut host)
+    set host.battle_aborted_count  += 1
+    set host.battle_transition_seq += 1
+    set host.state_version         += 1
+}
+
+fn reconcile_committed_result(
+    host:          *mut CampaignHost,
+    spec:          *cw::BattleSpec,
+    committed_res: *serve::BattleResult,
+    frame_alloc:   *mut mem::Allocator,
+) -> bool {
+    let mapped = cw::battle_result_to_combat_outcome(&host.world, spec, committed_res, mut frame_alloc) orelse err {
+        eprintln("campaign-host: battle_result_to_combat_outcome failed: ${err}")
+        return false
+    }
+    let reconciler_seat = if host.battle_participant_seats.len() > 0 {
+        host.world.seats[host.battle_participant_seats[0]].seat
+    } else {
+        0
+    }
+    let app = cw::apply_combat_outcome(&mut host.world, reconciler_seat, &mapped)
+    if not app.ok {
+        eprintln("campaign-host: apply_combat_outcome rejected battle result: ${app.code} (${app.detail})")
+        return false
+    }
+    clear_all_ff_consent(mut host)
+    set host.world.clock_accum_subticks = 0
+    return true
+}
+
+// Always calls `stop.store(true)` before `thread::join`, reconciles the committed `BattleResult` into
+// `CampaignWorld` via `battle_result_to_combat_outcome -> apply_combat_outcome`, resets all battle arenas,
+// transitions back to `Idle`, requests & attempts the Idle post-battle checkpoint save (clearing
+// `needs_post_battle_save` only after write confirmation), and advances `battle_transition_seq`.
+fn complete_reconcile_to_idle(host: *mut CampaignHost, frame_alloc: *mut mem::Allocator) {
+    set host.battle_phase = BattlePhase.Reconciling
+    let slot              = host.battle_slot orelse {
+        complete_abort_to_idle(mut host, "missing battle slot during reconcile")
+        return
+    }
+    if let running = mem::replace(&mut host.battle_thread, none) {
+        slot.stop.store(true)
+        log_join_result(thread::join(own running))
+    }
+
+    let mut reconciled = false
+    if slot.bridge.committed.load() {
+        if let committed_res = &slot.result_slot {
+            if let spec = &host.battle_spec {
+                set reconciled = reconcile_committed_result(mut host, spec, committed_res, mut frame_alloc)
+            }
+        }
+    }
+
+    record_and_free_battle_arenas(mut host)
+    reset_battle_transient_fields(mut host)
+    if reconciled {
+        set host.battle_reconciled_count += 1
+        set host.needs_post_battle_save = true
+        if let cp_path = host.checkpoint_path {
+            let _ = flush_post_battle_save_if_idle(mut host, cp_path, mut frame_alloc)
+        }
+    } else {
+        set host.battle_aborted_count += 1
+    }
+    set host.battle_transition_seq += 1
+    set host.state_version         += 1
+}
+
+#alloc fn start_live_battle_prepare(
+    host:               *mut CampaignHost,
+    encounter_id:       int,
+    caller_slot:        int,
+    caller_session_gen: u64,
+    frame_alloc:        *mut mem::Allocator,
+) -> cw::ActionResult {
+    if host.battle_phase != BattlePhase.Idle {
+        return cw::ActionResult(ok = false, code = "in_battle", detail = "IN_BATTLE")
+    }
+    if caller_slot < 0 or caller_slot >= host.world.seats.len() or caller_slot >= host.connected.len() or not host.connected[caller_slot] or caller_slot >= host.seat_session_gen.len() or caller_session_gen != host.seat_session_gen[caller_slot] {
+        return cw::ActionResult(ok = false, code = "caller_disconnected", detail = "battle initiator is no longer connected")
+    }
+    let active = host.world.active_encounter
+    if active < 0 or active >= host.world.encounters.len() or host.world.encounters[active].id != encounter_id {
+        return cw::ActionResult(ok = false, code = "no_matching_encounter", detail = "NO_MATCHING_ENCOUNTER")
+    }
+    if host.world.encounters[active].outcome != cw::EncounterOutcome.Pending {
+        return cw::ActionResult(ok = false, code = "encounter_not_pending", detail = "ENCOUNTER_NOT_PENDING")
+    }
+    if host.world.aftermath.active {
+        return cw::ActionResult(ok = false, code = "aftermath_pending", detail = "AFTERMATH_PENDING")
+    }
+
+    let sorted_connected = collect_sorted_connected_seat_slots(host, mut frame_alloc)
+    if sorted_connected.len() == 0 {
+        return cw::ActionResult(ok = false, code = "no_connected_participants", detail = "no connected participants for live battle")
+    }
+
+    if host.battle_base == none or host.battle_net == none {
+        load_battle_content(mut host, host.battle_content_dir, host.net_content_dir) orelse err {
+            return cw::ActionResult(ok = false, code = "battle_content_failed", detail = fmt(mut frame_alloc, "${err}"))
+        }
+    }
+    let base = host.battle_base orelse return cw::ActionResult(ok = false, code = "battle_content_failed", detail = "NO_BASE_CONTENT")
+    let net  = host.battle_net  orelse return cw::ActionResult(ok = false, code = "battle_content_failed", detail = "NO_NET_CONTENT")
+
+    let mut slot = #alloc ensure_battle_slot(mut host, net)
+    mut slot.host_arena.free_all()
+    mut slot.host_scratch.free_all()
+    mut slot.result_arena.free_all()
+    mut slot.spec_arena.free_all()
+    set slot.result_slot = none
+    set slot.built       = none
+
+    let next_gen = host.battle_gen + u64(1)
+    let mut spec_alloc = mut slot.spec_arena.allocator()
+
+    // Format any error into `frame_alloc` BEFORE resetting `slot.spec_arena` (which may back the error string).
+    let built_spec = cw::build_campaign_battle_spec(
+        &host.world,
+        &base,
+        encounter_id,
+        next_gen,
+        sorted_connected.len(),
+        &mut spec_alloc,
+    ) orelse err {
+        let detail = fmt(mut frame_alloc, "${err}")
+        mut slot.spec_arena.free_all()
+        return cw::ActionResult(ok = false, code = "battle_spec_invalid", detail = detail)
+    }
+
+    let built = cw::BuiltBattle.build(&mut spec_alloc, &base, &net, &built_spec) orelse err {
+        let detail = fmt(mut frame_alloc, "${err}")
+        mut slot.spec_arena.free_all()
+        return cw::ActionResult(ok = false, code = "battle_fit_invalid", detail = detail)
+    }
+
+    // Compute candidate active seat mask while still strictly in `BattlePhase.Idle`.
+    let active_mask = {
+        let mut mask: u32 = u32(0)
+        for b_seat in 0..built_spec.battle_seats {
+            let p_slot = sorted_connected[b_seat]
+            set mask   = mask | seat_bit_u32(host.world.seats[p_slot].seat)
+        }
+        mask
+    }
+
+    // Preflight transition snapshot size (`<= MAX_SNAPSHOT_BYTES`) while still in `BattlePhase.Idle`,
+    // reserving full worst-case `MAX_RECENT_RECEIPTS` receipt wire headroom so `StartLiveBattle`'s own
+    // receipt plus any battle-phase receipts (`BattleReady` / `FinishBattle`) can never overflow after entry.
+    let preview_battle = BattleSessionView(
+        phase              = BattlePhase.Preparing,
+        battle_gen         = next_gen,
+        encounter_id       = encounter_id,
+        battle_port        = 0,
+        active_seat_mask   = active_mask,
+        ready_seat_mask    = u32(0),
+        confirm_seat_mask  = u32(0),
+        withdraw_seat_mask = u32(0),
+        verdict_hint       = cw::BattleVerdict.Undecided,
+        has_spec           = true,
+        spec               = cw::clone_battle_spec(&built_spec, mut frame_alloc),
+    )
+    let worst_receipts  = worst_case_receipts(mut frame_alloc)
+    let preflight_bytes = encode_host_snapshot_with_battle_and_receipts(host, preview_battle, worst_receipts, mut frame_alloc)
+    if preflight_bytes.len() > MAX_SNAPSHOT_BYTES {
+        mut slot.spec_arena.free_all()
+        return cw::ActionResult(ok = false, code = "snapshot_too_large", detail = "SNAPSHOT_TOO_LARGE")
+    }
+
+    // Explicit pre-battle checkpoint boundary: write the atomic world checkpoint WHILE STILL IN
+    // `BattlePhase.Idle` BEFORE committing `Preparing` or mutating any live battle state.
+    if let cp_path = host.checkpoint_path {
+        ensure_checkpoint_parent_dir(cp_path, mut frame_alloc)
+        csave::save_world_to_file(&host.world, cp_path, mut frame_alloc) orelse err {
+            let detail = fmt(mut frame_alloc, "pre-battle checkpoint save failed: ${err}")
+            mut slot.spec_arena.free_all()
+            return cw::ActionResult(ok = false, code = "checkpoint_save_failed", detail = detail)
+        }
+        set host.checkpoint_save_count += 1
+    }
+
+    // Only after all preflight checks AND the Idle checkpoint succeed, freeze participants, keys, and commit Preparing.
+    mut host.battle_participant_seats.clear()
+    mut host.battle_participant_tokens.clear()
+    for b_seat in 0..built_spec.battle_seats {
+        let p_slot = sorted_connected[b_seat]
+        mut host.battle_participant_seats.push(mut host.allocator, p_slot)
+        mut host.battle_participant_tokens.push(mut host.allocator, u64(0))
+    }
+    draw_distinct_battle_keys(built_spec.battle_seats, &mut host.battle_keys, mut host.allocator)
+    mut slot.keys.clear()
+    for key_val in &host.battle_keys {
+        mut slot.keys.push(mut host.allocator, *key_val)
+    }
+
+    set slot.built               = some(built)
+    set host.battle_gen          = next_gen
+    set host.battle_encounter_id = encounter_id
+    set host.battle_port         = 0
+    set host.battle_verdict_hint = cw::BattleVerdict.Undecided
+    set host.battle_spec         = some(built_spec)
+    set host.active_seat_mask    = active_mask
+    set host.ready_seat_mask     = u32(0)
+    set host.confirm_seat_mask   = u32(0)
+    set host.withdraw_seat_mask  = u32(0)
+    set host.phase_elapsed_s     = 0.0
+    set host.battle_phase        = BattlePhase.Preparing
+
+    clear_all_ff_consent(mut host)
+    for mut neg in &mut host.negotiating {
+        set *neg = false
+    }
+    set host.battle_transition_seq += 1
+    set host.state_version         += 1
+    return cw::ActionResult(
+        ok     = true,
+        code   = "battle_preparing",
+        detail = fmt(mut frame_alloc, "BATTLE_PREPARING | gen=${next_gen} | seats=${built_spec.battle_seats}"),
+    )
+}
+
+#alloc fn spawn_live_battle_server(host: *mut CampaignHost) {
+    let mut slot = host.battle_slot orelse {
+        complete_abort_to_idle(mut host, "missing battle slot at spawn")
+        return
+    }
+    let built_ptr = if let built_ref = &slot.built {
+        built_ref
+    } else {
+        complete_abort_to_idle(mut host, "missing built battle at spawn")
+        return
+    }
+
+    slot.stop.store(false)
+    slot.ended.store(false)
+    set slot.result_slot = none
+    set slot.bridge      = serve::LiveBridge.make(&mut slot.result_arena, &mut slot.result_slot)
+
+    let mut chan_alloc = mut slot.spec_arena.allocator()
+    let ready_ch = thread::Channel[int].make(&mut chan_alloc, 1)
+
+    let own spawned = #alloc thread::spawn(serve::serve, serve::Job(
+        arena            = &mut slot.host_arena,
+        scratch          = &mut slot.host_scratch,
+        battle           = &built_ptr.content,
+        net              = &slot.net_copy,
+        digest           = built_ptr.digest,
+        seats            = built_ptr.seats.slice(0, built_ptr.seats.len()),
+        preassigned_keys = slot.keys.slice(0, slot.keys.len()),
+        bridge           = some(&mut slot.bridge),
+        resume           = none,
+        under            = header::Under.SameContent,
+        keep             = none,
+        measure          = false,
+        address          = host.battle_bind_address,
+        port             = host.battle_bind_port,
+        ready            = ready_ch,
+        stop             = &slot.stop,
+        ended            = &slot.ended,
+        stepper          = host.battle_stepper,
+    ))
+    let bound_port = ready_ch.recv() orelse -1
+    let own previous = mem::replace(&mut host.battle_thread, some(own spawned))
+    if let old_th = own previous {
+        let _ = thread::join(own old_th)
+    }
+
+    if bound_port < 0 {
+        complete_abort_to_idle(mut host, "battle UDP socket bind failed")
+        return
+    }
+
+    set host.battle_port     = bound_port
+    set host.battle_phase    = BattlePhase.Running
+    set host.phase_elapsed_s = 0.0
+    set host.battle_transition_seq += 1
+    set host.state_version         += 1
+}
+
+fn check_running_decided_transition(host: *mut CampaignHost) -> bool {
+    if host.battle_phase != BattlePhase.Running {
+        return false
+    }
+    let slot = host.battle_slot orelse return false
+    if not slot.bridge.decided.load() {
+        return false
+    }
+    let hint = if let res = &slot.result_slot {
+        map_bridge_verdict(res.verdict)
+    } else {
+        cw::BattleVerdict.Undecided
+    }
+    set host.battle_verdict_hint = hint
+    set host.battle_phase        = BattlePhase.Decided
+    set host.phase_elapsed_s     = 0.0
+    set host.battle_transition_seq += 1
+    set host.state_version         += 1
+    return true
+}
+
+fn connected_active_mask(host: *CampaignHost) -> u32 {
+    let conn_mask = u32(bitmask_from_seat_bools(host, host.connected))
+    return host.active_seat_mask & conn_mask
+}
+
+#alloc fn step_battle_phase(host: *mut CampaignHost, dt_sec: f64, frame_alloc: *mut mem::Allocator) {
+    if host.battle_phase == BattlePhase.Idle {
+        return
+    }
+    set host.phase_elapsed_s += max(0.0, dt_sec)
+
+    if host.battle_phase as BattlePhase.{
+        Idle      => {}
+        Preparing => {
+            let all_ready = (host.active_seat_mask != u32(0)) and ((host.ready_seat_mask & host.active_seat_mask) == host.active_seat_mask)
+            let timed_out = host.phase_elapsed_s >= host.prepare_timeout_s
+            if all_ready or (timed_out and host.ready_seat_mask != u32(0)) {
+                #alloc spawn_live_battle_server(mut host)
+            } else if timed_out {
+                complete_abort_to_idle(mut host, "prepare timeout with 0 ready participants")
+            }
+        }
+        Running => {
+            if check_running_decided_transition(mut host) {
+                return
+            }
+            let slot = host.battle_slot orelse {
+                complete_abort_to_idle(mut host, "missing battle slot in Running")
+                return
+            }
+            if slot.ended.load() {
+                if slot.bridge.committed.load() {
+                    complete_reconcile_to_idle(mut host, mut frame_alloc)
+                } else {
+                    complete_abort_to_idle(mut host, "battle thread exited without committing result")
+                }
+                return
+            }
+            if (not slot.bridge.simulation_started.load()) and (host.phase_elapsed_s >= host.join_timeout_s) {
+                complete_abort_to_idle(mut host, "join timeout before battle simulation started")
+                return
+            }
+            let conn_active = connected_active_mask(host)
+            if conn_active != u32(0) and ((host.withdraw_seat_mask & conn_active) == conn_active) {
+                slot.bridge.withdraw_request.store(true)
+                set host.battle_phase    = BattlePhase.Withdrawing
+                set host.phase_elapsed_s = 0.0
+                set host.battle_transition_seq += 1
+                set host.state_version         += 1
+            }
+        }
+        Decided => {
+            let conn_active   = connected_active_mask(host)
+            let all_confirmed = (conn_active == u32(0)) or ((host.confirm_seat_mask & conn_active) == conn_active)
+            let timed_out     = host.phase_elapsed_s >= host.decided_confirm_timeout_s
+            if all_confirmed or timed_out {
+                complete_reconcile_to_idle(mut host, mut frame_alloc)
+            }
+        }
+        Withdrawing => {
+            let slot = host.battle_slot orelse {
+                complete_abort_to_idle(mut host, "missing battle slot in Withdrawing")
+                return
+            }
+            if slot.bridge.committed.load() {
+                complete_reconcile_to_idle(mut host, mut frame_alloc)
+                return
+            }
+            if slot.ended.load() {
+                if slot.bridge.committed.load() {
+                    complete_reconcile_to_idle(mut host, mut frame_alloc)
+                } else {
+                    complete_abort_to_idle(mut host, "battle thread exited before withdrawal committed")
+                }
+                return
+            }
+            if host.phase_elapsed_s >= DEFAULT_WITHDRAW_SAFETY_S {
+                complete_abort_to_idle(mut host, "withdrawal commit safety timeout")
+            }
+        }
+        Reconciling => complete_reconcile_to_idle(mut host, mut frame_alloc)
+        Aborted     => complete_abort_to_idle(mut host, "aborted phase cleanup")
+    }
+}
+
+#alloc fn apply_battle_command(
+    host:               *mut CampaignHost,
+    env:                *CommandEnvelope,
+    s_idx:              int,
+    caller_session_gen: u64,
+    frame_alloc:        *mut mem::Allocator,
+) -> cw::ActionResult {
+    let seat_bit = seat_bit_u32(env.seat)
+    let kind     = env.kind
+    return if kind as CommandKind.{
+        BattleReady => {
+            if host.battle_phase != BattlePhase.Preparing {
+                cw::ActionResult(ok = false, code = "not_preparing", detail = "NOT_PREPARING")
+            } else if kind.battle_gen != host.battle_gen {
+                cw::ActionResult(ok = false, code = "stale_battle_gen", detail = "STALE_BATTLE_GEN")
+            } else if (host.active_seat_mask & seat_bit) == u32(0) {
+                cw::ActionResult(ok = false, code = "not_battle_participant", detail = "NOT_BATTLE_PARTICIPANT")
+            } else if not kind.ok {
+                complete_abort_to_idle(mut host, fmt(mut frame_alloc, "seat ${env.seat} reported BattleReady(ok=false)"))
+                cw::ActionResult(ok = true, code = "battle_aborted", detail = "BATTLE_ABORTED")
+            } else {
+                set host.ready_seat_mask = host.ready_seat_mask | seat_bit
+                cw::ActionResult(ok = true, code = "battle_ready", detail = "BATTLE_READY")
+            }
+        }
+        FinishBattle => {
+            if host.battle_phase == BattlePhase.Running {
+                let _ = check_running_decided_transition(mut host)
+            }
+            if kind.battle_gen != host.battle_gen {
+                cw::ActionResult(ok = false, code = "stale_battle_gen", detail = "STALE_BATTLE_GEN")
+            } else if (host.active_seat_mask & seat_bit) == u32(0) {
+                cw::ActionResult(ok = false, code = "not_battle_participant", detail = "NOT_BATTLE_PARTICIPANT")
+            } else if host.battle_phase == BattlePhase.Running {
+                if not kind.retreated {
+                    cw::ActionResult(ok = false, code = "battle_not_decided", detail = "BATTLE_NOT_DECIDED")
+                } else {
+                    set host.withdraw_seat_mask = host.withdraw_seat_mask | seat_bit
+                    let conn_active             = connected_active_mask(host)
+                    if conn_active != u32(0) and ((host.withdraw_seat_mask & conn_active) == conn_active) {
+                        if let slot = host.battle_slot {
+                            slot.bridge.withdraw_request.store(true)
+                        }
+                        set host.battle_phase    = BattlePhase.Withdrawing
+                        set host.phase_elapsed_s = 0.0
+                        set host.battle_transition_seq += 1
+                    }
+                    cw::ActionResult(ok = true, code = "withdraw_voted", detail = "WITHDRAW_VOTED")
+                }
+            } else if host.battle_phase == BattlePhase.Decided {
+                set host.confirm_seat_mask = host.confirm_seat_mask | seat_bit
+                cw::ActionResult(ok = true, code = "finish_confirmed", detail = "FINISH_CONFIRMED")
+            } else {
+                cw::ActionResult(ok = false, code = "invalid_battle_phase", detail = "INVALID_BATTLE_PHASE")
+            }
+        }
+        StartLiveBattle => #alloc start_live_battle_prepare(mut host, kind.encounter_id, s_idx, caller_session_gen, mut frame_alloc)
+        else            => cw::ActionResult(ok = false, code = "in_battle", detail = "IN_BATTLE")
+    }
+}
+
+#alloc fn apply_command(
+    host:               *mut CampaignHost,
+    env:                *CommandEnvelope,
+    s_idx:              int,
+    caller_session_gen: u64,
+    frame_alloc:        *mut mem::Allocator,
+) -> cw::ActionResult {
+    if host.battle_phase != BattlePhase.Idle {
+        return #alloc apply_battle_command(mut host, env, s_idx, caller_session_gen, mut frame_alloc)
+    }
     let seat = env.seat
     let kind = env.kind
     return if kind as CommandKind.{
@@ -459,53 +1304,53 @@ fn apply_command(host: *mut CampaignHost, env: *CommandEnvelope, s_idx: int) -> 
         RecruitTroop    => cw::recruit_troop(&mut host.world, seat, kind.troop_id, kind.qty)
         RecruitBundle   => cw::recruit_company_bundle(&mut host.world, seat, kind.bundle_id)
         DismissTroop    => cw::dismiss_troop(&mut host.world, seat, kind.troop_id, kind.qty)
-        StartLiveBattle => {
-            let active = host.world.active_encounter
-            if active < 0 or active >= host.world.encounters.len() or host.world.encounters[active].id != kind.encounter_id {
-                cw::ActionResult(ok = false, code = "no_matching_encounter", detail = "NO_MATCHING_ENCOUNTER")
-            } else {
-                // Stage 6B replaces this stub with live `BattlePhase.Preparing` + `serve::serve`.
-                cw::ActionResult(ok = false, code = "live_battle_not_wired", detail = "LIVE_BATTLE_NOT_YET_WIRED")
-            }
-        }
-        BattleReady    => cw::ActionResult(ok = false, code = "no_active_battle", detail = "NO_ACTIVE_BATTLE")
-        FinishBattle   => cw::ActionResult(ok = false, code = "no_active_battle", detail = "NO_ACTIVE_BATTLE")
-        TakeLoot       => cw::take_loot_good(&mut host.world, seat, kind.encounter_id, kind.good_id, kind.qty)
-        TakeAllLoot    => cw::take_all_loot(&mut host.world, seat, kind.encounter_id)
-        CloseAftermath => cw::close_aftermath(&mut host.world, kind.encounter_id)
+        StartLiveBattle => #alloc start_live_battle_prepare(mut host, kind.encounter_id, s_idx, caller_session_gen, mut frame_alloc)
+        BattleReady     => cw::ActionResult(ok = false, code = "no_active_battle", detail = "NO_ACTIVE_BATTLE")
+        FinishBattle    => cw::ActionResult(ok = false, code = "no_active_battle", detail = "NO_ACTIVE_BATTLE")
+        TakeLoot        => cw::take_loot_good(&mut host.world, seat, kind.encounter_id, kind.good_id, kind.qty)
+        TakeAllLoot     => cw::take_all_loot(&mut host.world, seat, kind.encounter_id)
+        CloseAftermath  => cw::close_aftermath(&mut host.world, kind.encounter_id)
     }
 }
 
-fn stored_less(left: *StoredEnvelope, right: *StoredEnvelope) -> bool {
-    if left.seat != right.seat {
-        return left.seat < right.seat
+fn pending_less(left: *PendingCommand, right: *PendingCommand) -> bool {
+    if left.stored.seat != right.stored.seat {
+        return left.stored.seat < right.stored.seat
     }
-    return left.seq < right.seq
+    if left.stored.seq != right.stored.seq {
+        return left.stored.seq < right.stored.seq
+    }
+    return left.session_gen < right.session_gen
 }
 
 // Sorts pending commands canonically by `(seat, seq)` ascending, deduplicates idempotently against
-// `last_applied_seq[seat]` (replaying exact `last_receipt` on retry of the latest seq), applies serially
-// with `frame_alloc` for rejection formatting, and returns receipts in `frame_alloc`.
-pub fn drain_commands(host: *mut CampaignHost, frame_alloc: *mut mem::Allocator) -> Array[CommandReceipt] {
+// `last_applied_seq[seat]` (replaying exact `last_receipt` on retry of the latest seq), verifies
+// originating `seat_session_gen`, applies serially with `frame_alloc` for rejection formatting, and
+// returns receipts in `frame_alloc`.
+pub #alloc fn drain_commands(host: *mut CampaignHost, frame_alloc: *mut mem::Allocator) -> Array[CommandReceipt] {
     let count = host.pending.len()
     let mut out = Array[CommandReceipt].with_cap(mut frame_alloc, count)
     if count == 0 {
         return out
     }
 
-    // Canonical insertion sort by (seat, seq) so arrival order over UDP never alters simulation outcome.
+    // Canonical insertion sort by (seat, seq, session_gen) so arrival order over UDP never alters simulation outcome.
     for idx in 1..count {
         let key = host.pending[idx]
         let mut pos = idx
-        while pos > 0 and stored_less(&key, &host.pending[pos - 1]) {
+        while pos > 0 and pending_less(&key, &host.pending[pos - 1]) {
             set host.pending[pos] = host.pending[pos - 1]
             set pos -= 1
         }
         set host.pending[pos] = key
     }
 
-    for stored in &host.pending {
-        let s_idx = cw::seat_index(&host.world, stored.seat)
+    let mut processed = 0
+    for idx in 0..count {
+        let pending_cmd = host.pending[idx]
+        let stored      = pending_cmd.stored
+        set processed   = idx + 1
+        let s_idx       = cw::seat_index(&host.world, stored.seat)
         if s_idx < 0 or stored.seq <= 0 {
             let bad = CommandReceipt(
                 seat           = max(0, stored.seat),
@@ -516,6 +1361,35 @@ pub fn drain_commands(host: *mut CampaignHost, frame_alloc: *mut mem::Allocator)
                 applied_at_min = host.world.total_minutes,
             )
             mut out.push(mut frame_alloc, bad)
+            continue
+        }
+        if s_idx >= host.seat_session_gen.len() or pending_cmd.session_gen != host.seat_session_gen[s_idx] {
+            if host.connected[s_idx] {
+                // Replacement session already connected on this seat: drop silently without mutating
+                // its `last_applied_seq`, `last_receipt`, or receipt stream.
+                continue
+            }
+            if stored.seq <= host.last_applied_seq[s_idx] {
+                continue
+            }
+            let rej_detail = if stored.kind as CommandKind.{
+                StartLiveBattle => "battle initiator is no longer connected"
+                else            => "caller session ended"
+            }
+            set host.last_applied_seq[s_idx] = stored.seq
+            set host.state_version += 1
+            let raw_rec = CommandReceipt(
+                seat           = stored.seat,
+                seq            = stored.seq,
+                ok             = false,
+                code           = "caller_disconnected",
+                detail         = rej_detail,
+                applied_at_min = host.world.total_minutes,
+            )
+            let saved_rec                = store_receipt(&raw_rec)
+            set host.last_receipt[s_idx] = saved_rec
+            push_receipt(mut host, saved_rec)
+            mut out.push(mut frame_alloc, restore_receipt(&saved_rec, mut frame_alloc))
             continue
         }
         if stored.seq <= host.last_applied_seq[s_idx] {
@@ -534,9 +1408,10 @@ pub fn drain_commands(host: *mut CampaignHost, frame_alloc: *mut mem::Allocator)
             }
             continue
         }
-        let env                          = restore_envelope(stored, mut frame_alloc)
+        let prev_trans_seq               = host.battle_transition_seq
+        let env                          = restore_envelope(&stored, mut frame_alloc)
         set host.world.err_allocator     = frame_alloc
-        let res                          = apply_command(mut host, &env, s_idx)
+        let res = #alloc apply_command(mut host, &env, s_idx, pending_cmd.session_gen, mut frame_alloc)
         set host.world.err_allocator     = host.allocator
         set host.last_applied_seq[s_idx] = env.seq
         set host.state_version += 1
@@ -552,18 +1427,37 @@ pub fn drain_commands(host: *mut CampaignHost, frame_alloc: *mut mem::Allocator)
         set host.last_receipt[s_idx] = saved_rec
         push_receipt(mut host, saved_rec)
         mut out.push(mut frame_alloc, restore_receipt(&saved_rec, mut frame_alloc))
+        // Stop draining further commands once a battle transition occurs so the pinned transition
+        // snapshot is published immediately before any post-transition commands accumulate receipts.
+        if host.battle_transition_seq != prev_trans_seq {
+            break
+        }
     }
 
-    mut host.pending.clear()
+    if processed >= count {
+        mut host.pending.clear()
+    } else {
+        let rem = count - processed
+        for dst in 0..rem {
+            set host.pending[dst] = host.pending[processed + dst]
+        }
+        while host.pending.len() > rem {
+            let _ = mut host.pending.pop()
+        }
+    }
     return out
 }
 
-// Advances one authoritative host step: drains queued commands canonically, steps exact subticks minute-by-minute
-// so FF auto-drops (encounter, arrival, player flood reversal, newly sighted hostile) fire at the exact same
-// subtick boundary regardless of tick rate (15/30/60/120/144/240 Hz).
-pub fn step_host(host: *mut CampaignHost, dt_sec: f64, frame_alloc: *mut mem::Allocator) -> Array[CommandReceipt] {
-    let receipts = drain_commands(mut host, mut frame_alloc)
+// Advances one authoritative host step: drains queued commands canonically, steps live `BattlePhase` state
+// machine (if active), and steps exact subticks minute-by-minute when in `BattlePhase.Idle`.
+pub #alloc fn step_host(host: *mut CampaignHost, dt_sec: f64, frame_alloc: *mut mem::Allocator) -> Array[CommandReceipt] {
+    let receipts = #alloc drain_commands(mut host, mut frame_alloc)
     set host.host_tick += 1
+
+    if host.battle_phase != BattlePhase.Idle {
+        #alloc step_battle_phase(mut host, dt_sec, mut frame_alloc)
+        return receipts
+    }
 
     let mut rem_sub = if dt_sec > 0.0 {
         int(round(dt_sec * f64(cw::CLOCK_SUBTICKS_PER_SEC)))
@@ -637,12 +1531,67 @@ fn bitmask_from_seat_bools(host: *CampaignHost, flags: []bool) -> int {
     return mask
 }
 
-pub fn clock_snapshot(host: *CampaignHost, allocator: *mut mem::Allocator) -> HostClockSnapshot {
-    let seqs = host.last_applied_seq.iter().into_array(mut allocator)
-    let mut recs = Array[CommandReceipt].with_cap(mut allocator, host.recent_receipts.len())
-    for stored in &host.recent_receipts {
-        mut recs.push(mut allocator, restore_receipt(stored, mut allocator))
+pub fn battle_session_view(host: *CampaignHost, allocator: *mut mem::Allocator) -> BattleSessionView {
+    if host.battle_phase == BattlePhase.Idle {
+        let mut idle = BattleSessionView.idle(mut allocator)
+        // Carry the monotonic `battle_gen` even while Idle so clients can distinguish a pre-battle
+        // `Idle(gen=N-1)` snapshot (retain newer invite N!) from a post-battle `Idle(gen=N)` snapshot.
+        set idle.battle_gen = host.battle_gen
+        return idle
     }
+    let has_spec = host.battle_spec != none
+    let spec_out = if let spec_ref = &host.battle_spec {
+        cw::clone_battle_spec(spec_ref, mut allocator)
+    } else {
+        cw::BattleSpec.empty(mut allocator)
+    }
+    return BattleSessionView(
+        phase              = host.battle_phase,
+        battle_gen         = host.battle_gen,
+        encounter_id       = host.battle_encounter_id,
+        battle_port        = host.battle_port,
+        active_seat_mask   = host.active_seat_mask,
+        ready_seat_mask    = host.ready_seat_mask,
+        confirm_seat_mask  = host.confirm_seat_mask,
+        withdraw_seat_mask = host.withdraw_seat_mask,
+        verdict_hint       = host.battle_verdict_hint,
+        has_spec           = has_spec,
+        spec               = spec_out,
+    )
+}
+
+fn worst_case_receipts(allocator: *mut mem::Allocator) -> Array[CommandReceipt] {
+    let mut code_buf = Array[u8].with_len(mut allocator, RECEIPT_CODE_MAX)
+    for idx in 0..RECEIPT_CODE_MAX {
+        set code_buf[idx] = u8(120)
+    }
+    let mut detail_buf = Array[u8].with_len(mut allocator, RECEIPT_DETAIL_MAX)
+    for idx in 0..RECEIPT_DETAIL_MAX {
+        set detail_buf[idx] = u8(120)
+    }
+    let max_code   = Str.from_bytes(code_buf.slice(0, RECEIPT_CODE_MAX))
+    let max_detail = Str.from_bytes(detail_buf.slice(0, RECEIPT_DETAIL_MAX))
+    let mut out = Array[CommandReceipt].with_cap(mut allocator, MAX_RECENT_RECEIPTS)
+    for _idx in 0..MAX_RECENT_RECEIPTS {
+        mut out.push(mut allocator, CommandReceipt(
+            seat           = MAX_SEATS - 1,
+            seq            = bytes::NUMBER_MOST,
+            ok             = true,
+            code           = max_code,
+            detail         = max_detail,
+            applied_at_min = 0,
+        ))
+    }
+    return out
+}
+
+fn clock_snapshot_with_battle_and_receipts(
+    host:      *CampaignHost,
+    battle:    BattleSessionView,
+    recs:      Array[CommandReceipt],
+    allocator: *mut mem::Allocator,
+) -> HostClockSnapshot {
+    let seqs = host.last_applied_seq.iter().into_array(mut allocator)
     return HostClockSnapshot(
         host_tick          = host.host_tick,
         effective_speed    = effective_speed(host),
@@ -655,20 +1604,57 @@ pub fn clock_snapshot(host: *CampaignHost, allocator: *mut mem::Allocator) -> Ho
         negotiating_mask   = bitmask_from_seat_bools(host, host.negotiating),
         last_applied_seq   = seqs,
         recent_receipts    = recs,
+        battle             = battle,
     )
 }
 
-// Encodes combined host clock metadata + full `World` binary snapshot for join/reconnect & state broadcast.
-pub fn encode_host_snapshot(host: *CampaignHost, allocator: *mut mem::Allocator) -> Array[u8] {
-    let clock       = clock_snapshot(host, mut allocator)
+fn clock_snapshot_with_battle(host: *CampaignHost, battle: BattleSessionView, allocator: *mut mem::Allocator) -> HostClockSnapshot {
+    let recs = {
+        let mut out = Array[CommandReceipt].with_cap(mut allocator, host.recent_receipts.len())
+        for stored in &host.recent_receipts {
+            mut out.push(mut allocator, restore_receipt(stored, mut allocator))
+        }
+        out
+    }
+    return clock_snapshot_with_battle_and_receipts(host, battle, recs, mut allocator)
+}
+
+pub fn clock_snapshot(host: *CampaignHost, allocator: *mut mem::Allocator) -> HostClockSnapshot {
+    return clock_snapshot_with_battle(host, battle_session_view(host, mut allocator), mut allocator)
+}
+
+fn encode_host_snapshot_with_battle_and_receipts(
+    host:      *CampaignHost,
+    battle:    BattleSessionView,
+    recs:      Array[CommandReceipt],
+    allocator: *mut mem::Allocator,
+) -> Array[u8] {
+    let clock       = clock_snapshot_with_battle_and_receipts(host, battle, recs, mut allocator)
     let world_bytes = csave::encode_world(&host.world, mut allocator)
-    let mut sink = bytes::Sink.with_cap(mut allocator, world_bytes.len() + 512)
+    let mut sink = bytes::Sink.with_cap(mut allocator, world_bytes.len() + 1024)
     mut sink.tag(HOST_SNAP_MAGIC)
     mut sink.put_i32(HOST_SNAP_VERSION)
     put_clock_snapshot(&mut sink, &clock)
     mut sink.put_i32(world_bytes.len())
     mut sink.put_u8s(world_bytes)
     return sink.bytes
+}
+
+fn encode_host_snapshot_with_battle(host: *CampaignHost, battle: BattleSessionView, allocator: *mut mem::Allocator) -> Array[u8] {
+    let clock       = clock_snapshot_with_battle(host, battle, mut allocator)
+    let world_bytes = csave::encode_world(&host.world, mut allocator)
+    let mut sink = bytes::Sink.with_cap(mut allocator, world_bytes.len() + 1024)
+    mut sink.tag(HOST_SNAP_MAGIC)
+    mut sink.put_i32(HOST_SNAP_VERSION)
+    put_clock_snapshot(&mut sink, &clock)
+    mut sink.put_i32(world_bytes.len())
+    mut sink.put_u8s(world_bytes)
+    return sink.bytes
+}
+
+// Encodes combined host clock metadata + full `World` binary snapshot for join/reconnect & state broadcast.
+pub fn encode_host_snapshot(host: *CampaignHost, allocator: *mut mem::Allocator) -> Array[u8] {
+    return encode_host_snapshot_with_battle(host, battle_session_view(host, mut allocator), mut allocator)
 }
 
 // Decodes a host snapshot into both `HostClockSnapshot` and `cw::World` inside `allocator`.

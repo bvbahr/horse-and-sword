@@ -75,24 +75,85 @@ pub struct Keep {
     pub every:  time::Duration,
 }
 
+// Outcome verdict captured into a caller-owned `LiveBridge` at the deciding tick or upon host-approved withdrawal.
+pub enum BattleResultVerdict { Side0Won, Side1Won, Draw, Withdrew }
+
+// Standing/total soldier count for one formation at battle resolution.
+pub struct BattleFormationOutcome {
+    pub side:      int,
+    pub formation: int,
+    pub standing:  int,
+    pub total:     int,
+}
+
+// Aggregated fallen kit metadata per `(side, formation, unit_entry, is_captain, is_bearer)` at battle resolution.
+pub struct BattleFallenKit {
+    pub side:       int,
+    pub formation:  int,
+    pub unit_entry: int,
+    pub is_captain: bool,
+    pub is_bearer:  bool,
+    pub count:      int,
+}
+
+// Immutable battle outcome snapshot captured in `LiveBridge.result_arena` (distinct from `Job.arena`).
+pub struct BattleResult {
+    pub verdict:      BattleResultVerdict,
+    pub decided_tick: int,
+    pub formations:   Array[BattleFormationOutcome],
+    pub fallen_kits:  Array[BattleFallenKit],
+}
+
+// Caller-owned synchronization and result-capture bridge between `CampaignHost` and a live `serve::serve` thread.
+// Once `committed` becomes `true`, `*result` is immutable and never mutated on subsequent ticks.
+pub struct LiveBridge {
+    pub decided:             thread::AtomicBool,
+    pub withdraw_request:    thread::AtomicBool,
+    pub committed:           thread::AtomicBool,
+    pub any_joined:          thread::AtomicBool,
+    pub simulation_started:  thread::AtomicBool,
+    pub fail_at_tick:        thread::AtomicInt,
+    pub pause_before_commit: thread::AtomicBool,
+    pub at_deciding_commit:  thread::AtomicBool,
+    pub result_arena:        *mut mem::Arena,
+    pub result:              *mut ?BattleResult,
+}
+
+pub fn LiveBridge.make(result_arena: *mut mem::Arena, result: *mut ?BattleResult) -> LiveBridge {
+    return LiveBridge(
+        decided             = thread::AtomicBool(false),
+        withdraw_request    = thread::AtomicBool(false),
+        committed           = thread::AtomicBool(false),
+        any_joined          = thread::AtomicBool(false),
+        simulation_started  = thread::AtomicBool(false),
+        fail_at_tick        = thread::AtomicInt(-1),
+        pause_before_commit = thread::AtomicBool(false),
+        at_deciding_commit  = thread::AtomicBool(false),
+        result_arena        = result_arena,
+        result              = result,
+    )
+}
+
 // What the host thread is given. The caller keeps the memory behind every pointer until it has joined the thread.
 pub struct Job {
-    pub arena:   *mut mem::Arena,        // the battle and the host's state, for the whole run
-    pub scratch: *mut mem::Arena,        // what one datagram heard, or one turn of the host's loop, takes: freed at the next
-    pub battle:  *battle_content::Content,
-    pub net:     *content::Net,
-    pub digest:  u64,                    // of the content the host serves, which a client must hold to join
-    pub seats:   []content::Seat,        // one per player
-    pub resume:  ?Str,                   // the save to go on from, if the battle is not a new one
-    pub under:   header::Under,          // whether a save made under other content may go on under this
-    pub keep:    ?Keep,                  // where to save the battle, which is done every so often and when the run ends, however it ends
-    pub measure: bool,                   // whether to keep the spread of what each tick and snapshot cost, for a report
-    pub address: u32,                    // the address the host listens on
-    pub port:    int,                    // and the port; 0 lets the system choose
-    pub ready:   thread::Channel[int],   // the host's port once it listens, or -1 if it cannot
-    pub stop:    *thread::AtomicBool,    // set by the caller to end the run
-    pub ended:   *thread::AtomicBool,    // set by the host when it returns, for whatever reason, so the caller can see it has
-    pub stepper: ?*Stepper,              // who says which ticks are due, in place of the clock
+    pub arena:            *mut mem::Arena,        // the battle and the host's state, for the whole run
+    pub scratch:          *mut mem::Arena,        // what one datagram heard, or one turn of the host's loop, takes: freed at the next
+    pub battle:           *battle_content::Content,
+    pub net:              *content::Net,
+    pub digest:           u64,                    // of the content the host serves, which a client must hold to join
+    pub seats:            []content::Seat,        // one per player
+    pub preassigned_keys: []u64,                  // when non-empty, locks seating to these exact preassigned keys (1:1 with `seats`)
+    pub bridge:           ?*mut LiveBridge,       // optional caller-owned live result & withdrawal bridge
+    pub resume:           ?Str,                   // the save to go on from, if the battle is not a new one
+    pub under:            header::Under,          // whether a save made under other content may go on under this
+    pub keep:             ?Keep,                  // where to save the battle, which is done every so often and when the run ends, however it ends
+    pub measure:          bool,                   // whether to keep the spread of what each tick and snapshot cost, for a report
+    pub address:          u32,                    // the address the host listens on
+    pub port:             int,                    // and the port; 0 lets the system choose
+    pub ready:            thread::Channel[int],   // the host's port once it listens, or -1 if it cannot
+    pub stop:             *thread::AtomicBool,    // set by the caller to end the run
+    pub ended:            *thread::AtomicBool,    // set by the host when it returns, for whatever reason, so the caller can see it has
+    pub stepper:          ?*Stepper,              // who says which ticks are due, in place of the clock
 }
 
 // A caller that paces the host itself: the host ticks while it is behind `allowed`, and says in `done` how many ticks
@@ -186,7 +247,12 @@ fn Run.open(allocator: *mut mem::Allocator, job: *mut Job) -> Run | header::Load
     let mut room = room::Room.open(mut allocator, job.battle, job.net, job.seats, seated = false)
     // the roster says how the battle begins, so it is read before a save changes the formations' headings
     let roster = roster::Roster.of(mut allocator, &room.w)
-    let mut seating = seating::Seating.open(mut allocator, room.seats())
+    let mut seating = if job.preassigned_keys.len() > 0 {
+        assert(job.preassigned_keys.len() == room.seats(), "preassigned_keys count (${job.preassigned_keys.len()}) must match seat count (${room.seats()})")
+        seating::Seating.open_locked(mut allocator, job.preassigned_keys)
+    } else {
+        seating::Seating.open(mut allocator, room.seats())
+    }
     if let path = job.resume {
         let mut scratch = mut job.scratch.allocator()
         host_save::read(&mut scratch, path, &mut room, &mut seating, job.digest, job.under) orelse return
@@ -405,6 +471,17 @@ fn play(socket: *mut udp::Socket, pacer: *pace::Pacer, job: *mut Job, running: *
     let mut opened: ?time::Instant = none   // when the first player took a seat, less what the host has stood still since
     let mut saved_at               = began
     while not job.stop.load() {
+        if let mut live = job.bridge {
+            let fail_tick = live.fail_at_tick.load()
+            if fail_tick >= 0 and running.room.w.tick >= fail_tick {
+                return udp::SocketFailed(op = "injected", reason = "injected serve::play socket failure")
+            }
+            if live.withdraw_request.load() and not live.committed.load() {
+                set *live.result = some(BattleResult.capture(&running.room.w, BattleResultVerdict.Withdrew, running.room.w.tick, mut live.result_arena))
+                live.committed.store(true)
+                return
+            }
+        }
         let mut scratch = mut job.scratch.allocator()
         if let mut keep = job.keep {
             if let written = mut keep.writer.done() {
@@ -440,6 +517,9 @@ fn play(socket: *mut udp::Socket, pacer: *pace::Pacer, job: *mut Job, running: *
             // a battle resumed from a save is already at its tick: the clock starts as if it had played them
             set opened = now
             mut beat.begin((now - began).secs(), running.room.w.tick)
+            if let live = job.bridge {
+                live.simulation_started.store(true)
+            }
         }
         let due_s = beat::due_s(&beat, running.room.w.tick) orelse {
             pacer.wait(POLL_S)
@@ -462,7 +542,7 @@ fn play(socket: *mut udp::Socket, pacer: *pace::Pacer, job: *mut Job, running: *
             }
             set makes_up = mut beat.makes_up(late_s)
         }
-        tick(mut running, socket, &mut scratch, handshake::VERSION, makes_up) orelse return
+        tick(mut running, socket, pacer, job.stop, &mut scratch, handshake::VERSION, makes_up, mut job.bridge) orelse return
         if let stepper = job.stepper {
             stepper.done.store(running.room.w.tick)
         }
@@ -499,15 +579,92 @@ fn free_silent(running: *mut Run, started: ?time::Instant, now: time::Instant, s
     }
 }
 
+fn BattleResult.capture(w: *world::World, verdict: BattleResultVerdict, decided_tick: int, result_arena: *mut mem::Arena) -> BattleResult {
+    let mut alloc      = mut result_arena.allocator()
+    let mut formations = Array[BattleFormationOutcome].with_cap(&mut alloc, w.formations.len())
+    let mut fallen     = Array[BattleFallenKit].with_cap(&mut alloc, 32)
+    for form_idx, formation in &w.formations {
+        let troop = &w.troops[formation.troop]
+        let mut standing = 0
+        for agent_idx in formation.first_agent..(formation.first_agent + formation.member_count) {
+            if w.health[agent_idx] > 0.0 {
+                set standing += 1
+            } else {
+                let side_id    = int(w.side[agent_idx])
+                let unit_entry = int(w.kind[agent_idx])
+                let is_captain = unit_entry == troop.captain
+                let is_bearer  = if let bearer_entry = troop.bearer then unit_entry == bearer_entry else false
+                let mut found = false
+                for mut kit in &mut fallen {
+                    if kit.side == side_id and kit.formation == form_idx and kit.unit_entry == unit_entry and kit.is_captain == is_captain and kit.is_bearer == is_bearer {
+                        set kit.count += 1
+                        set found = true
+                        break
+                    }
+                }
+                if not found {
+                    mut fallen.push(&mut alloc, BattleFallenKit(
+                        side       = side_id,
+                        formation  = form_idx,
+                        unit_entry = unit_entry,
+                        is_captain = is_captain,
+                        is_bearer  = is_bearer,
+                        count      = 1,
+                    ))
+                }
+            }
+        }
+        mut formations.push(&mut alloc, BattleFormationOutcome(
+            side      = formation.side,
+            formation = form_idx,
+            standing  = standing,
+            total     = formation.member_count,
+        ))
+    }
+    return BattleResult(
+        verdict      = verdict,
+        decided_tick = decided_tick,
+        formations   = formations,
+        fallen_kits  = fallen,
+    )
+}
+
 // The host's one tick: the room's (core/net/room), whose fight datagrams go out before its snapshots are built, and
 // whose snapshots are sent to every player who speaks. One that `makes_up` another is excused once the fight is out,
 // which goes by who was in reach at the tick before it.
-fn tick(running: *mut Run, socket: *udp::Socket, scratch: *mut mem::Allocator, version: int, makes_up: bool) -> Nothing | udp::SocketFailed {
+fn tick(
+    running:    *mut Run,
+    socket:     *udp::Socket,
+    pacer:      *pace::Pacer,
+    stop:       *thread::AtomicBool,
+    scratch:    *mut mem::Allocator,
+    version:    int,
+    makes_up:   bool,
+    mut bridge: ?*mut LiveBridge,
+) -> Nothing | udp::SocketFailed {
     let undecided = running.room.w.outcome == none
     let seats     = seats_spoken_for(running, mut scratch)
     let stepped   = mut running.room.advance_and_tell(none, seats.slice(0, seats.len()), mut scratch)
     if let ended = running.room.w.outcome and undecided {
         eprintln("host: ${describe(mut scratch, ended)}")
+        if let mut live = bridge and not live.committed.load() {
+            if live.pause_before_commit.load() {
+                live.at_deciding_commit.store(true)
+                while live.pause_before_commit.load() and not stop.load() {
+                    pacer.wait(0.0005)
+                }
+            }
+            let verdict = if ended.winner == 0 {
+                BattleResultVerdict.Side0Won
+            } else if ended.winner == 1 {
+                BattleResultVerdict.Side1Won
+            } else {
+                BattleResultVerdict.Draw
+            }
+            set *live.result = some(BattleResult.capture(&running.room.w, verdict, ended.tick, mut live.result_arena))
+            live.committed.store(true)
+            live.decided.store(true)
+        }
     }
     mut running.report.sim_ns.record(stepped.sim_ns)
     set running.report.ticks += 1
@@ -594,18 +751,50 @@ fn answer(
     key:     u64,
     join:    handshake::Join,
 ) -> Nothing | udp::SocketFailed {
+    return answer_by(mut scratch, mut running, job, from, heard, key, join, { mut tmp, peer, data =>
+        send_udp(socket, mut tmp, peer, data)
+    })
+}
+
+fn reply_by(
+    running: *mut Run,
+    scratch: *mut mem::Allocator,
+    to:      udp::Peer,
+    heard:   int,
+    bytes:   []u8,
+    deliver: #block(scratch: *mut mem::Allocator, to: udp::Peer, bytes: []u8) -> ?udp::SendFailed,
+) -> Nothing | udp::SocketFailed {
+    if bytes.len() <= heard {
+        let _ = post_by(mut running, mut scratch, to, bytes, deliver) orelse return
+    }
+}
+
+fn answer_by(
+    scratch: *mut mem::Allocator,
+    running: *mut Run,
+    job:     *Job,
+    from:    udp::Peer,
+    heard:   int,
+    key:     u64,
+    join:    handshake::Join,
+    deliver: #block(scratch: *mut mem::Allocator, to: udp::Peer, bytes: []u8) -> ?udp::SendFailed,
+) -> Nothing | udp::SocketFailed {
     let known = seating::seat_of(&running.seating, key) != none
     if join.goes_on and not known {
         return
     }
     if not running.cookies.good(join.cookie, from, key, time::Instant.now()) {
-        return challenge(mut running, socket, mut scratch, from, heard, key)
+        let cookie = running.cookies.made(from, key, time::Instant.now())
+        let bytes  = handshake::encode_cookie(mut scratch, handshake::VERSION, cookie)
+        return reply_by(mut running, mut scratch, from, heard, bytes.slice(0, bytes.len()), deliver)
     }
     if join.digest != job.digest {
-        return refuse(mut running, socket, mut scratch, from, heard, handshake::Reason.Content)
+        let bytes = handshake::encode_refusal(mut scratch, handshake::VERSION, handshake::Reason.Content)
+        return reply_by(mut running, mut scratch, from, heard, bytes.slice(0, bytes.len()), deliver)
     }
     let offer = seating::offer(&running.seating, key, from, join.goes_on) orelse {
-        return refuse(mut running, socket, mut scratch, from, heard, handshake::Reason.Full)
+        let bytes = handshake::encode_refusal(mut scratch, handshake::VERSION, handshake::Reason.Full)
+        return reply_by(mut running, mut scratch, from, heard, bytes.slice(0, bytes.len()), deliver)
     }
     let agent = running.room.avatar(offer.seat)
     let bytes = handshake::encode_accept(mut scratch, handshake::VERSION, &handshake::Accept(
@@ -618,7 +807,7 @@ fn answer(
         holds  = running.room.holds_soldier(offer.seat),
         roster = running.roster,
     ))
-    let posted = post(mut running, socket, mut scratch, from, bytes.slice(0, bytes.len())) orelse return
+    let posted = post_by(mut running, mut scratch, from, bytes.slice(0, bytes.len()), deliver) orelse return
     if posted != Posted.Sent {
         return
     }
@@ -634,6 +823,11 @@ fn answer(
         }
         seating::Sat.Moved => note_move(mut running, offer.seat, from, mut scratch)
         seating::Sat.Still => {}
+    }
+    // Publish `any_joined` ONLY AFTER `Accept` was actually posted (`Posted.Sent`) and the seat was seated,
+    // so a failed `Accept` transmission (`Unreached` / `NoRoom`) never disables the host's zero-join timeout.
+    if let live = job.bridge {
+        live.any_joined.store(true)
     }
     // told with the next snapshot, so a player who joins a decided battle is not shown it as running in the meantime
     if running.room.w.outcome != none {

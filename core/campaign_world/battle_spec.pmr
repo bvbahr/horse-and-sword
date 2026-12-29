@@ -1,0 +1,978 @@
+// SPDX-FileCopyrightText: Björn Roberg
+// SPDX-License-Identifier: EUPL-1.2
+//
+// Deterministic campaign-to-battle specification builder, full seat/fit validation, and immutable
+// `serve::BattleResult -> CombatOutcomeInput` reconciliation mapping (Stage 6B).
+import "std/math"
+import "../battle/content" as battle_content
+import "../battle/skills" as battle_skills
+import "../battle/trig" as battle_trig
+import "../net/content" as net_content
+import "../net/serve"
+
+pub let BATTLE_SPEC_GROUPS_MOST = 64
+
+pub error BattleSpecError {
+    reason: Str,
+}
+
+pub #impl(core::fmt) fn format(err: BattleSpecError, writer: *mut string::Writer) {
+    write(mut writer, err.reason)
+}
+
+fn spec_err(reason: Str) -> BattleSpecError {
+    return BattleSpecError(reason = reason)
+}
+
+// Which formation and member index one battle seat spawns into on the battlefield.
+pub struct BattleSeatSpec {
+    pub formation: int,
+    pub member:    int,
+}
+
+// One deployed formation on the live 3D battlefield derived from a campaign `TroopStack`.
+pub struct BattleGroupSpec {
+    pub id:                Str,
+    pub side:              int,
+    pub campaign_troop_id: int,
+    pub battle_unit:       Str,
+    pub battle_shape:      Str,
+    pub drill:             Str,
+    pub brain:             Str,
+    pub reserve:           bool,
+    pub seat:              int,
+    pub count:             int,
+    pub x:                 f32,
+    pub y:                 f32,
+    pub heading_rad:       f32,
+    pub banner_id:         Str,
+}
+
+// Authoritative, wire-serializable battle specification shared by host and all connected campaign clients.
+pub struct BattleSpec {
+    pub battle_gen:       u64,
+    pub encounter_id:     int,
+    pub seed:             u64,
+    pub field_w:          f32,
+    pub field_h:          f32,
+    pub side_ids:         [2]Str,
+    pub personas:         [2]Str,
+    pub unkillable:       bool,
+    pub time_of_day_hour: f32,
+    pub weather_rain:     f32,
+    pub weather_overcast: f32,
+    pub battle_seats:     int,
+    pub seat_assignments: Array[BattleSeatSpec],
+    pub groups:           Array[BattleGroupSpec],
+    pub side_paints:      [2]Str,
+}
+
+// Validated battle content, player seats, and agreed host/client content digest built from a `BattleSpec`.
+pub struct BuiltBattle {
+    pub content: battle_content::Content,
+    pub seats:   Array[net_content::Seat],
+    pub digest:  u64,
+}
+
+fn clone_battle_str(allocator: *mut mem::Allocator, text: Str) -> Str {
+    if text.len() == 0 {
+        return ""
+    }
+    return clone(mut allocator, text)
+}
+
+pub fn BattleSpec.empty(allocator: *mut mem::Allocator) -> BattleSpec {
+    return BattleSpec(
+        battle_gen       = u64(0),
+        encounter_id     = -1,
+        seed             = u64(0),
+        field_w          = 0.0,
+        field_h          = 0.0,
+        side_ids         = ["", ""],
+        personas         = ["", ""],
+        unkillable       = false,
+        time_of_day_hour = 12.0,
+        weather_rain     = 0.0,
+        weather_overcast = 0.0,
+        battle_seats     = 0,
+        seat_assignments = Array[BattleSeatSpec].with_cap(mut allocator, 0),
+        groups           = Array[BattleGroupSpec].with_cap(mut allocator, 0),
+        side_paints      = ["", ""],
+    )
+}
+
+// Deep-copies `spec` into `allocator` so callers can move specs safely out of rotating snapshot arenas.
+pub fn clone_battle_spec(spec: *BattleSpec, allocator: *mut mem::Allocator) -> BattleSpec {
+    let seats: Array[BattleSeatSpec]   = spec.seat_assignments.iter().into_array(mut allocator)
+    let groups: Array[BattleGroupSpec] = spec.groups.iter().map_into_array(mut allocator, { grp =>
+        BattleGroupSpec(
+            id                = clone_battle_str(mut allocator, grp.id),
+            side              = grp.side,
+            campaign_troop_id = grp.campaign_troop_id,
+            battle_unit       = clone_battle_str(mut allocator, grp.battle_unit),
+            battle_shape      = clone_battle_str(mut allocator, grp.battle_shape),
+            drill             = clone_battle_str(mut allocator, grp.drill),
+            brain             = clone_battle_str(mut allocator, grp.brain),
+            reserve           = grp.reserve,
+            seat              = grp.seat,
+            count             = grp.count,
+            x                 = grp.x,
+            y                 = grp.y,
+            heading_rad       = grp.heading_rad,
+            banner_id         = clone_battle_str(mut allocator, grp.banner_id),
+        )
+    })
+    return BattleSpec(
+        battle_gen       = spec.battle_gen,
+        encounter_id     = spec.encounter_id,
+        seed             = spec.seed,
+        field_w          = spec.field_w,
+        field_h          = spec.field_h,
+        side_ids         = [clone_battle_str(mut allocator, spec.side_ids[0]), clone_battle_str(mut allocator, spec.side_ids[1])],
+        personas         = [clone_battle_str(mut allocator, spec.personas[0]), clone_battle_str(mut allocator, spec.personas[1])],
+        unkillable       = spec.unkillable,
+        time_of_day_hour = spec.time_of_day_hour,
+        weather_rain     = spec.weather_rain,
+        weather_overcast = spec.weather_overcast,
+        battle_seats     = spec.battle_seats,
+        seat_assignments = seats,
+        groups           = groups,
+        side_paints      = [clone_battle_str(mut allocator, spec.side_paints[0]), clone_battle_str(mut allocator, spec.side_paints[1])],
+    )
+}
+
+fn mix_u64(seed_in: u64) -> u64 {
+    let mix_a: u64 = 0x9E3779B97F4A7C15
+    let mix_b: u64 = 0xBF58476D1CE4E5B9
+    let mix_c: u64 = 0x94D049BB133111EB
+    let mut state = wrapping_add(seed_in, mix_a)
+    set state = wrapping_mul(state ^ (state >> u64(30)), mix_b)
+    set state = wrapping_mul(state ^ (state >> u64(27)), mix_c)
+    return state ^ (state >> u64(31))
+}
+
+fn derive_battle_seed(world_seed: int, encounter_id: int, total_minutes: int, battle_gen: u64) -> u64 {
+    let mut acc = mix_u64(#cast(u64, world_seed))
+    set acc = mix_u64(acc ^ #cast(u64, encounter_id + 1))
+    set acc = mix_u64(acc ^ #cast(u64, total_minutes + 17))
+    set acc = mix_u64(acc ^ battle_gen)
+    return if acc == u64(0) then u64(1) else acc
+}
+
+struct DraftGroup {
+    side:              int,
+    campaign_troop_id: int,
+    battle_unit:       Str,
+    battle_shape:      Str,
+    shape_idx:         int,
+    banner_id:         Str,
+    seat:              int,
+    count:             int,
+    x:                 f32,
+    y:                 f32,
+    heading_rad:       f32,
+}
+
+fn group_span(count: int, shape: *battle_content::Shape) -> struct { width: f32, depth: f32 } {
+    let columns = min(shape.columns, max(1, count))
+    let ranks   = (max(1, count) + columns - 1) / columns
+    let width   = f32(columns - 1) * shape.spacing
+    let depth   = f32(ranks - 1) * shape.rank_spacing
+    return struct(width = width, depth = depth)
+}
+
+fn clamp_group_to_field(
+    pos_x:   f32,
+    pos_y:   f32,
+    heading: f32,
+    count:   int,
+    shape:   *battle_content::Shape,
+    field_w: f32,
+    field_h: f32,
+) -> struct { x: f32, y: f32 } {
+    let span   = group_span(count, shape)
+    let half   = span.width * f32(0.5)
+    let depth  = span.depth
+    let dir_x  = battle_trig::cosine(heading)
+    let dir_y  = battle_trig::sine(heading)
+    let bounds = {
+        let mut min_dx: f32 = 0.0
+        let mut max_dx: f32 = 0.0
+        let mut min_dy: f32 = 0.0
+        let mut max_dy: f32 = 0.0
+        for along in [f32(0.0), -depth] {
+            for across in [-half, half] {
+                let off_x  = (dir_x * along) - (dir_y * across)
+                let off_y  = (dir_y * along) + (dir_x * across)
+                set min_dx = min(min_dx, off_x)
+                set max_dx = max(max_dx, off_x)
+                set min_dy = min(min_dy, off_y)
+                set max_dy = max(max_dy, off_y)
+            }
+        }
+        struct(min_x = min_dx, max_x = max_dx, min_y = min_dy, max_y = max_dy)
+    }
+    let margin = min(f32(1.0), min(field_w, field_h) * f32(0.05))
+    let lo_x   = max(margin, -bounds.min_x + margin)
+    let hi_x   = min(field_w - margin, field_w - bounds.max_x - margin)
+    let lo_y   = max(margin, -bounds.min_y + margin)
+    let hi_y   = min(field_h - margin, field_h - bounds.max_y - margin)
+    let out_x  = if lo_x <= hi_x {
+        clamp(pos_x, lo_x, hi_x)
+    } else {
+        (field_w * f32(0.5)) - ((bounds.min_x + bounds.max_x) * f32(0.5))
+    }
+    let out_y = if lo_y <= hi_y {
+        clamp(pos_y, lo_y, hi_y)
+    } else {
+        (field_h * f32(0.5)) - ((bounds.min_y + bounds.max_y) * f32(0.5))
+    }
+    return struct(x = out_x, y = out_y)
+}
+
+fn split_largest_draft(groups: *mut Array[DraftGroup], allocator: *mut mem::Allocator) -> bool {
+    let picked = {
+        let mut best_idx = -1
+        let mut best_cnt = 1
+        for group_idx, grp in groups {
+            if grp.count > best_cnt {
+                set best_cnt = grp.count
+                set best_idx = group_idx
+            }
+        }
+        struct(idx = best_idx, cnt = best_cnt)
+    }
+    if picked.idx < 0 or picked.cnt < 2 {
+        return false
+    }
+    let first_half               = picked.cnt / 2
+    let second_half              = picked.cnt - first_half
+    let template                 = groups[picked.idx]
+    set groups[picked.idx].count = first_half
+    mut groups.push(mut allocator, DraftGroup(
+        side              = template.side,
+        campaign_troop_id = template.campaign_troop_id,
+        battle_unit       = template.battle_unit,
+        battle_shape      = template.battle_shape,
+        shape_idx         = template.shape_idx,
+        banner_id         = template.banner_id,
+        seat              = template.seat,
+        count             = second_half,
+        x                 = template.x,
+        y                 = template.y,
+        heading_rad       = template.heading_rad,
+    ))
+    return true
+}
+
+fn place_line_vertical(
+    groups:   *mut Array[DraftGroup],
+    base:     *battle_content::BaseContent,
+    line_x:   f32,
+    center_y: f32,
+    heading:  f32,
+    field_w:  f32,
+    field_h:  f32,
+) {
+    let count = groups.len()
+    if count == 0 {
+        return
+    }
+    let gap: f32   = 4.0
+    let total_span = {
+        let mut acc: f32 = 0.0
+        for grp in groups {
+            let span = group_span(grp.count, &base.shapes[grp.shape_idx])
+            set acc += max(f32(3.0), span.width)
+        }
+        acc + (gap * f32(count - 1))
+    }
+    let mut cursor_y = center_y - (total_span * f32(0.5))
+    for group_idx in 0..count {
+        let shape                         = &base.shapes[groups[group_idx].shape_idx]
+        let width                         = max(f32(3.0), group_span(groups[group_idx].count, shape).width)
+        let pos_y                         = cursor_y + (width * f32(0.5))
+        let fixed = clamp_group_to_field(line_x, pos_y, heading, groups[group_idx].count, shape, field_w, field_h)
+        set groups[group_idx].x           = fixed.x
+        set groups[group_idx].y           = fixed.y
+        set groups[group_idx].heading_rad = heading
+        set cursor_y += width + gap
+    }
+}
+
+fn place_line_horizontal(
+    groups:   *mut Array[DraftGroup],
+    indices:  []int,
+    base:     *battle_content::BaseContent,
+    center_x: f32,
+    line_y:   f32,
+    heading:  f32,
+    field_w:  f32,
+    field_h:  f32,
+) {
+    let count = indices.len()
+    if count == 0 {
+        return
+    }
+    let gap: f32   = 4.0
+    let total_span = {
+        let mut acc: f32 = 0.0
+        for idx_val in indices {
+            let span = group_span(groups[idx_val].count, &base.shapes[groups[idx_val].shape_idx])
+            set acc += max(f32(3.0), span.width)
+        }
+        acc + (gap * f32(count - 1))
+    }
+    let mut cursor_x = center_x - (total_span * f32(0.5))
+    for idx_val in indices {
+        let shape                       = &base.shapes[groups[idx_val].shape_idx]
+        let width                       = max(f32(3.0), group_span(groups[idx_val].count, shape).width)
+        let pos_x                       = cursor_x + (width * f32(0.5))
+        let fixed = clamp_group_to_field(pos_x, line_y, heading, groups[idx_val].count, shape, field_w, field_h)
+        set groups[idx_val].x           = fixed.x
+        set groups[idx_val].y           = fixed.y
+        set groups[idx_val].heading_rad = heading
+        set cursor_x += width + gap
+    }
+}
+
+fn side_footprint(side: *Array[DraftGroup], base: *battle_content::BaseContent) -> struct { max_w: f32, sum_w: f32, max_d: f32 } {
+    let mut max_w: f32 = 0.0
+    let mut sum_w: f32 = 0.0
+    let mut max_d: f32 = 0.0
+    for grp in side {
+        let span  = group_span(grp.count, &base.shapes[grp.shape_idx])
+        set max_w = max(max_w, span.width)
+        set sum_w += max(f32(3.0), span.width) + f32(4.0)
+        set max_d = max(max_d, span.depth)
+    }
+    return struct(max_w = max_w, sum_w = sum_w, max_d = max_d)
+}
+
+fn compute_required_field(
+    side0:     *Array[DraftGroup],
+    side1:     *Array[DraftGroup],
+    base:      *battle_content::BaseContent,
+    layout:    *BattleLayoutConfigSpec,
+    opening:   EncounterOpening,
+    total_men: int,
+) -> struct { w: f32, h: f32 } {
+    let scale         = clamp(f64(total_men - 12) / 140.0, 0.0, 1.0)
+    let base_w = f32(clamp(layout.field_min_w + ((layout.field_max_w - layout.field_min_w) * scale), 20.0, 2000.0))
+    let base_h = f32(clamp(layout.field_min_h + ((layout.field_max_h - layout.field_min_h) * scale), 20.0, 2000.0))
+    let foot0         = side_footprint(side0, base)
+    let foot1         = side_footprint(side1, base)
+    let max_span_side = max(foot0.sum_w, foot1.sum_w)
+    let max_depth     = max(foot0.max_d, foot1.max_d)
+    if opening == EncounterOpening.Ambush {
+        let need_w = max_span_side + (max_depth * f32(2.0)) + f32(16.0)
+        let need_h = (f32(layout.ambush_sep_m) * f32(2.0)) + (max_depth * f32(2.0)) + max(foot0.max_w, foot1.max_w) + f32(16.0)
+        return struct(w = clamp(max(base_w, need_w), f32(20.0), f32(2000.0)), h = clamp(max(base_h, need_h), f32(20.0), f32(2000.0)))
+    }
+    let sep    = if opening == EncounterOpening.RunDown then f32(layout.rundown_sep_m) else f32(layout.pitched_sep_m)
+    let need_w = sep + (max_depth * f32(2.0)) + f32(16.0)
+    let need_h = max_span_side + f32(16.0)
+    return struct(w = clamp(max(base_w, need_w), f32(20.0), f32(2000.0)), h = clamp(max(base_h, need_h), f32(20.0), f32(2000.0)))
+}
+
+fn collect_party_drafts(
+    world:     *World,
+    base:      *battle_content::BaseContent,
+    party_idx: int,
+    side:      int,
+    banner_id: Str,
+    allocator: *mut mem::Allocator,
+) -> struct { drafts: Array[DraftGroup], total_fit: int } | BattleSpecError {
+    let mut drafts    = Array[DraftGroup].with_cap(mut allocator, max(8, world.content.troops.len()))
+    let mut total_fit = 0
+    for stack in &world.parties[party_idx].stacks {
+        if stack.fit <= 0 {
+            continue
+        }
+        if stack.troop_id < 0 or stack.troop_id >= world.content.troops.len() {
+            return spec_err(fmt(mut allocator, "invalid side-${side} troop_id ${stack.troop_id}"))
+        }
+        let troop     = &world.content.troops[stack.troop_id]
+        let _u_idx    = battle_content::find_troop(base, troop.battle_unit)  orelse return spec_err(fmt(mut allocator, "unknown battle_unit '${troop.battle_unit}'"))
+        let shape_idx = battle_content::find_shape(base, troop.battle_shape) orelse return spec_err(fmt(mut allocator, "unknown battle_shape '${troop.battle_shape}'"))
+        set total_fit += stack.fit
+        mut drafts.push(mut allocator, DraftGroup(
+            side              = side,
+            campaign_troop_id = stack.troop_id,
+            battle_unit       = clone_battle_str(mut allocator, troop.battle_unit),
+            battle_shape      = clone_battle_str(mut allocator, troop.battle_shape),
+            shape_idx         = shape_idx,
+            banner_id         = banner_id,
+            seat              = -1,
+            count             = stack.fit,
+            x                 = 0.0,
+            y                 = 0.0,
+            heading_rad       = 0.0,
+        ))
+    }
+    return struct(drafts = drafts, total_fit = total_fit)
+}
+
+// Synthesizes an authoritative, deterministic `BattleSpec` directly from a pending campaign encounter.
+// Only fit troops (`stack.fit > 0`) deploy; pre-battle `wounded` remain safely in campaign reserve.
+pub fn build_campaign_battle_spec(
+    world:           *World,
+    base:            *battle_content::BaseContent,
+    encounter_id:    int,
+    battle_gen:      u64,
+    connected_seats: int,
+    allocator:       *mut mem::Allocator,
+) -> BattleSpec | BattleSpecError {
+    if world.active_encounter < 0 or world.active_encounter >= world.encounters.len() {
+        return spec_err("no active encounter")
+    }
+    let enc = &world.encounters[world.active_encounter]
+    if enc.id != encounter_id {
+        return spec_err(fmt(mut allocator, "active encounter ${enc.id} does not match requested ${encounter_id}"))
+    }
+    if enc.outcome != EncounterOutcome.Pending {
+        return spec_err("encounter is not pending")
+    }
+    let p_idx = enc.player_party
+    let o_idx = enc.other_party
+    if p_idx < 0 or p_idx >= world.parties.len() or o_idx < 0 or o_idx >= world.parties.len() or p_idx == o_idx {
+        return spec_err("invalid encounter party indices")
+    }
+    if not world.parties[p_idx].alive or not world.parties[o_idx].alive {
+        return spec_err("encounter party is not alive")
+    }
+
+    let layout        = &world.content.battle_layout
+    let side0_persona = clone_battle_str(mut allocator, layout.player_fallback_ai)
+    let side1_persona = clone_battle_str(mut allocator, if world.parties[o_idx].kind == PartyKind.Warden {
+        layout.warden_ai
+    } else {
+        layout.raider_ai
+    })
+    if battle_content::find_persona(base, side0_persona) == none {
+        return spec_err(fmt(mut allocator, "unknown side 0 AI persona '${side0_persona}'"))
+    }
+    if battle_content::find_persona(base, side1_persona) == none {
+        return spec_err(fmt(mut allocator, "unknown side 1 AI persona '${side1_persona}'"))
+    }
+
+    let side0_banner = clone_battle_str(mut allocator, layout.player_banner)
+    let side1_banner = clone_battle_str(mut allocator, if world.parties[o_idx].kind == PartyKind.Warden {
+        layout.warden_banner
+    } else {
+        layout.raider_banner
+    })
+
+    let collected0 = collect_party_drafts(world, base, p_idx, 0, side0_banner, mut allocator) orelse return
+    let collected1 = collect_party_drafts(world, base, o_idx, 1, side1_banner, mut allocator) orelse return
+    let mut side0_drafts = collected0.drafts
+    let mut side1_drafts = collected1.drafts
+    let total_player_fit = collected0.total_fit
+    let total_enemy_fit  = collected1.total_fit
+
+    if total_player_fit < 1 {
+        return spec_err("player company has no fit soldiers to deploy")
+    }
+    if total_enemy_fit < 1 {
+        return spec_err("opponent company has no fit soldiers to deploy")
+    }
+
+    let wanted_seats = clamp(connected_seats, 1, battle_content::SEATS_MOST)
+    let battle_seats = min(wanted_seats, total_player_fit)
+
+    // Deterministically split largest side-0 stack (lowest index tie-break) until every battle seat owns a unique formation.
+    while side0_drafts.len() < battle_seats {
+        if not split_largest_draft(&mut side0_drafts, mut allocator) {
+            return spec_err("failed to split player stacks to match battle_seats")
+        }
+    }
+
+    // Multi-group small-skirmish Ambush flanking: if the ambusher has >= 4 men in a single group, split into Left & Right wings.
+    let enemy_ambushes  = enc.opening == EncounterOpening.Ambush and enc.other_detected_first
+    let player_ambushes = enc.opening == EncounterOpening.Ambush and not enc.other_detected_first
+    if enemy_ambushes and side1_drafts.len() == 1 and side1_drafts[0].count >= 4 {
+        let _split = split_largest_draft(&mut side1_drafts, mut allocator)
+    } else if player_ambushes and side0_drafts.len() == 1 and side0_drafts[0].count >= 4 {
+        let _split = split_largest_draft(&mut side0_drafts, mut allocator)
+    }
+
+    if (side0_drafts.len() + side1_drafts.len()) > BATTLE_SPEC_GROUPS_MOST {
+        return spec_err(fmt(mut allocator, "deployed group count exceeds ${BATTLE_SPEC_GROUPS_MOST}"))
+    }
+
+    // Assign unique battle seat ownership to side-0 groups 0..battle_seats-1 and round-robin surplus side-0 groups.
+    let seat_assignments = {
+        let mut out = Array[BattleSeatSpec].with_cap(mut allocator, battle_seats)
+        for seat_idx in 0..battle_seats {
+            set side0_drafts[seat_idx].seat = seat_idx
+            mut out.push(mut allocator, BattleSeatSpec(formation = seat_idx, member = 0))
+        }
+        out
+    }
+    for group_idx in battle_seats..side0_drafts.len() {
+        set side0_drafts[group_idx].seat = group_idx % battle_seats
+    }
+    for mut grp in &mut side1_drafts {
+        set grp.seat = -1
+    }
+
+    let dims     = compute_required_field(&side0_drafts, &side1_drafts, base, layout, enc.opening, total_player_fit + total_enemy_fit)
+    let field_w  = dims.w
+    let field_h  = dims.h
+    let center_x = field_w * f32(0.5)
+    let center_y = field_h * f32(0.5)
+    let pi_rad   = f32(math::PI)
+    let half_pi  = pi_rad * f32(0.5)
+
+    if enc.opening == EncounterOpening.Ambush {
+        let sep = clamp(f32(layout.ambush_sep_m), f32(8.0), min(field_w, field_h) * f32(0.35))
+        if enemy_ambushes {
+            let target_ids = {
+                let mut ids = Array[int].with_cap(mut allocator, side0_drafts.len())
+                for group_idx in 0..side0_drafts.len() {
+                    mut ids.push(mut allocator, group_idx)
+                }
+                ids
+            }
+            place_line_horizontal(&mut side0_drafts, target_ids, base, center_x, center_y, f32(0.0), field_w, field_h)
+            let mut north_ids = Array[int].with_cap(mut allocator, side1_drafts.len())
+            let mut south_ids = Array[int].with_cap(mut allocator, side1_drafts.len())
+            for group_idx in 0..side1_drafts.len() {
+                if (group_idx % 2) == 0 {
+                    mut north_ids.push(mut allocator, group_idx)
+                } else {
+                    mut south_ids.push(mut allocator, group_idx)
+                }
+            }
+            place_line_horizontal(&mut side1_drafts, north_ids, base, center_x, center_y - sep, half_pi, field_w, field_h)
+            place_line_horizontal(&mut side1_drafts, south_ids, base, center_x, center_y + sep, -half_pi, field_w, field_h)
+        } else {
+            let target_ids = {
+                let mut ids = Array[int].with_cap(mut allocator, side1_drafts.len())
+                for group_idx in 0..side1_drafts.len() {
+                    mut ids.push(mut allocator, group_idx)
+                }
+                ids
+            }
+            place_line_horizontal(&mut side1_drafts, target_ids, base, center_x, center_y, pi_rad, field_w, field_h)
+            let mut north_ids = Array[int].with_cap(mut allocator, side0_drafts.len())
+            let mut south_ids = Array[int].with_cap(mut allocator, side0_drafts.len())
+            for group_idx in 0..side0_drafts.len() {
+                if (group_idx % 2) == 0 {
+                    mut north_ids.push(mut allocator, group_idx)
+                } else {
+                    mut south_ids.push(mut allocator, group_idx)
+                }
+            }
+            place_line_horizontal(&mut side0_drafts, north_ids, base, center_x, center_y - sep, half_pi, field_w, field_h)
+            place_line_horizontal(&mut side0_drafts, south_ids, base, center_x, center_y + sep, -half_pi, field_w, field_h)
+        }
+    } else if enc.opening == EncounterOpening.RunDown {
+        let sep            = clamp(f32(layout.rundown_sep_m), f32(8.0), field_w * f32(0.42))
+        let player_pursues = world.parties[p_idx].speed_km_per_day > world.parties[o_idx].speed_km_per_day
+        if player_pursues {
+            place_line_vertical(&mut side0_drafts, base, center_x - (sep * f32(0.5)), center_y, f32(0.0), field_w, field_h)
+            place_line_vertical(&mut side1_drafts, base, center_x + (sep * f32(0.5)), center_y, f32(0.0), field_w, field_h)
+        } else {
+            place_line_vertical(&mut side1_drafts, base, center_x - (sep * f32(0.5)), center_y, f32(0.0), field_w, field_h)
+            place_line_vertical(&mut side0_drafts, base, center_x + (sep * f32(0.5)), center_y, f32(0.0), field_w, field_h)
+        }
+    } else {
+        let sep = clamp(f32(layout.pitched_sep_m), f32(10.0), field_w * f32(0.45))
+        place_line_vertical(&mut side0_drafts, base, center_x - (sep * f32(0.5)), center_y, f32(0.0), field_w, field_h)
+        place_line_vertical(&mut side1_drafts, base, center_x + (sep * f32(0.5)), center_y, pi_rad, field_w, field_h)
+    }
+
+    let groups = {
+        let mut out = Array[BattleGroupSpec].with_cap(mut allocator, side0_drafts.len() + side1_drafts.len())
+        for group_idx, grp in &side0_drafts {
+            mut out.push(mut allocator, BattleGroupSpec(
+                id                = fmt(mut allocator, "p_${group_idx}_${grp.campaign_troop_id}"),
+                side              = 0,
+                campaign_troop_id = grp.campaign_troop_id,
+                battle_unit       = grp.battle_unit,
+                battle_shape      = grp.battle_shape,
+                drill             = "",
+                brain             = "",
+                reserve           = false,
+                seat              = grp.seat,
+                count             = grp.count,
+                x                 = grp.x,
+                y                 = grp.y,
+                heading_rad       = grp.heading_rad,
+                banner_id         = grp.banner_id,
+            ))
+        }
+        for group_idx, grp in &side1_drafts {
+            mut out.push(mut allocator, BattleGroupSpec(
+                id                = fmt(mut allocator, "e_${group_idx}_${grp.campaign_troop_id}"),
+                side              = 1,
+                campaign_troop_id = grp.campaign_troop_id,
+                battle_unit       = grp.battle_unit,
+                battle_shape      = grp.battle_shape,
+                drill             = "",
+                brain             = "",
+                reserve           = false,
+                seat              = -1,
+                count             = grp.count,
+                x                 = grp.x,
+                y                 = grp.y,
+                heading_rad       = grp.heading_rad,
+                banner_id         = grp.banner_id,
+            ))
+        }
+        out
+    }
+
+    let raw_s0_id = world.parties[p_idx].id
+    let raw_s1_id = world.parties[o_idx].id
+    let side0_id  = if raw_s0_id.len() > 0 then clone_battle_str(mut allocator, raw_s0_id) else "player_company"
+    let side1_id  = if raw_s1_id.len() > 0 and raw_s1_id != side0_id {
+        clone_battle_str(mut allocator, raw_s1_id)
+    } else {
+        "opponent_company"
+    }
+
+    let tod_hour = clamp(f32(world.minute_of_day) / f32(60.0), f32(0.0), f32(23.99))
+    let overcast = clamp(f32(1.0 - world.visibility), f32(0.0), f32(1.0))
+    let rain     = clamp(f32((world.water_level - 0.35) / 0.65), f32(0.0), f32(1.0))
+
+    return BattleSpec(
+        battle_gen       = battle_gen,
+        encounter_id     = encounter_id,
+        seed             = derive_battle_seed(world.content.seed, encounter_id, world.total_minutes, battle_gen),
+        field_w          = field_w,
+        field_h          = field_h,
+        side_ids         = [side0_id, side1_id],
+        personas         = [side0_persona, side1_persona],
+        unkillable       = false,
+        time_of_day_hour = tod_hour,
+        weather_rain     = rain,
+        weather_overcast = overcast,
+        battle_seats     = battle_seats,
+        seat_assignments = seat_assignments,
+        groups           = groups,
+        side_paints      = [
+            clone_battle_str(mut allocator, layout.player_side_paint),
+            clone_battle_str(mut allocator, layout.opponent_side_paint),
+        ],
+    )
+}
+
+fn validate_and_build_seats(
+    spec:      *BattleSpec,
+    allocator: *mut mem::Allocator,
+) -> Array[net_content::Seat] | BattleSpecError {
+    let mut seat_owned_form = Array[int].with_cap(mut allocator, spec.groups.len())
+    for _idx in 0..spec.groups.len() {
+        mut seat_owned_form.push(mut allocator, -1)
+    }
+    let mut seats = Array[net_content::Seat].with_cap(mut allocator, spec.battle_seats)
+    for seat_idx, assign in &spec.seat_assignments {
+        if assign.formation < 0 or assign.formation >= spec.groups.len() {
+            return spec_err(fmt(mut allocator, "seat ${seat_idx} formation ${assign.formation} out of bounds"))
+        }
+        let grp = &spec.groups[assign.formation]
+        if grp.side != 0 {
+            return spec_err(fmt(mut allocator, "seat ${seat_idx} formation ${assign.formation} is not on side 0"))
+        }
+        if grp.seat != seat_idx {
+            return spec_err(fmt(mut allocator, "seat ${seat_idx} formation ${assign.formation} is commanded by seat ${grp.seat}"))
+        }
+        if assign.member < 0 or assign.member >= grp.count {
+            return spec_err(fmt(mut allocator, "seat ${seat_idx} member ${assign.member} out of range 0..${grp.count}"))
+        }
+        if seat_owned_form[assign.formation] >= 0 {
+            return spec_err(fmt(mut allocator, "formation ${assign.formation} claimed by multiple seats (${seat_owned_form[assign.formation]} and ${seat_idx})"))
+        }
+        set seat_owned_form[assign.formation] = seat_idx
+        mut seats.push(mut allocator, net_content::Seat(formation = assign.formation, member = assign.member))
+    }
+    return seats
+}
+
+fn resolve_spec_groups(
+    spec:      *BattleSpec,
+    base:      *battle_content::BaseContent,
+    allocator: *mut mem::Allocator,
+) -> Array[battle_content::Group] | BattleSpecError {
+    let mut groups = Array[battle_content::Group].with_cap(mut allocator, spec.groups.len())
+    for group_idx, grp in &spec.groups {
+        if grp.id.len() == 0 {
+            return spec_err(fmt(mut allocator, "group ${group_idx} id must be non-empty"))
+        }
+        if grp.side != 0 and grp.side != 1 {
+            return spec_err(fmt(mut allocator, "group ${group_idx} side ${grp.side} must be 0 or 1"))
+        }
+        if grp.side == 0 {
+            if grp.seat < 0 or grp.seat >= spec.battle_seats {
+                return spec_err(fmt(mut allocator, "side-0 group ${group_idx} seat ${grp.seat} out of range 0..${spec.battle_seats}"))
+            }
+        } else if grp.seat != -1 {
+            return spec_err(fmt(mut allocator, "side-1 group ${group_idx} seat must be -1, got ${grp.seat}"))
+        }
+        if grp.count < 1 or grp.count > battle_content::AGENTS_MOST {
+            return spec_err(fmt(mut allocator, "group ${group_idx} count ${grp.count} out of range"))
+        }
+        if not math::is_finite(f64(grp.x)) or not math::is_finite(f64(grp.y)) or not math::is_finite(f64(grp.heading_rad)) {
+            return spec_err(fmt(mut allocator, "group ${group_idx} transform must be finite"))
+        }
+        let troop_idx = battle_content::find_troop(base, grp.battle_unit) orelse {
+            return spec_err(fmt(mut allocator, "group ${group_idx} unknown battle_unit '${grp.battle_unit}'"))
+        }
+        let shape_idx = battle_content::find_shape(base, grp.battle_shape) orelse {
+            return spec_err(fmt(mut allocator, "group ${group_idx} unknown battle_shape '${grp.battle_shape}'"))
+        }
+        let drill_idx = if grp.drill.len() == 0 {
+            base.troops[troop_idx].drill
+        } else {
+            battle_content::find_drill(base, grp.drill) orelse {
+                return spec_err(fmt(mut allocator, "group ${group_idx} unknown drill '${grp.drill}'"))
+            }
+        }
+        let brain_idx = if grp.brain.len() == 0 {
+            -1
+        } else {
+            battle_content::find_brain(base, grp.brain) orelse {
+                return spec_err(fmt(mut allocator, "group ${group_idx} unknown brain '${grp.brain}'"))
+            }
+        }
+        mut groups.push(mut allocator, battle_content::Group(
+            id      = clone_battle_str(mut allocator, grp.id),
+            seat    = grp.seat,
+            reserve = grp.reserve,
+            shape   = shape_idx,
+            troop   = troop_idx,
+            drill   = drill_idx,
+            brain   = brain_idx,
+            side    = grp.side,
+            count   = grp.count,
+            x       = grp.x,
+            y       = grp.y,
+            heading = grp.heading_rad,
+        ))
+    }
+    return groups
+}
+
+// Validates `spec` against all `Seat.read`, `Hosting.load`, `BaseContent.build_battle`, and `net_content::fit`
+// invariants, returning the built battle `Content`, `Seat` table, and agreed host/client content digest.
+//
+// Lifetime contract: all dynamic scenario, group, side, and persona structures (including cloned persona `id`
+// strings) as well as the battle content tables are allocated inside `allocator`, while static read-only
+// `BaseContent` and `net_content::Net` inputs must remain live across the build call (and outlive any caller-
+// held references into `BaseContent`).
+pub fn BuiltBattle.build(
+    allocator: *mut mem::Allocator,
+    base:      *battle_content::BaseContent,
+    net:       *net_content::Net,
+    spec:      *BattleSpec,
+) -> BuiltBattle | BattleSpecError {
+    if not math::is_finite(f64(spec.field_w)) or not math::is_finite(f64(spec.field_h)) {
+        return spec_err("battle field dimensions must be finite")
+    }
+    if spec.field_w < f32(1.0) or spec.field_w > f32(10000.0) or spec.field_h < f32(1.0) or spec.field_h > f32(10000.0) {
+        return spec_err("battle field dimensions out of bounds")
+    }
+    if spec.battle_seats < 1 or spec.battle_seats > battle_content::SEATS_MOST {
+        return spec_err(fmt(mut allocator, "battle_seats ${spec.battle_seats} out of range 1..${battle_content::SEATS_MOST}"))
+    }
+    if spec.seat_assignments.len() != spec.battle_seats {
+        return spec_err(fmt(mut allocator, "seat_assignments length ${spec.seat_assignments.len()} != battle_seats ${spec.battle_seats}"))
+    }
+    if spec.groups.len() < 2 or spec.groups.len() > BATTLE_SPEC_GROUPS_MOST {
+        return spec_err(fmt(mut allocator, "groups length ${spec.groups.len()} out of range 2..${BATTLE_SPEC_GROUPS_MOST}"))
+    }
+    if spec.side_ids[0].len() == 0 or spec.side_ids[1].len() == 0 or spec.side_ids[0] == spec.side_ids[1] {
+        return spec_err("side_ids must be non-empty and distinct")
+    }
+    let persona0 = {
+        let mut found = battle_content::find_persona(base, spec.personas[0]) orelse {
+            return spec_err(fmt(mut allocator, "unknown side 0 persona '${spec.personas[0]}'"))
+        }
+        set found.id = clone_battle_str(mut allocator, found.id)
+        found
+    }
+    let persona1 = {
+        let mut found = battle_content::find_persona(base, spec.personas[1]) orelse {
+            return spec_err(fmt(mut allocator, "unknown side 1 persona '${spec.personas[1]}'"))
+        }
+        set found.id = clone_battle_str(mut allocator, found.id)
+        found
+    }
+
+    let seats  = validate_and_build_seats(spec, mut allocator)  orelse return
+    let groups = resolve_spec_groups(spec, base, mut allocator) orelse return
+
+    let side_ids = {
+        let mut out = Array[Str].with_cap(mut allocator, 2)
+        mut out.push(mut allocator, clone_battle_str(mut allocator, spec.side_ids[0]))
+        mut out.push(mut allocator, clone_battle_str(mut allocator, spec.side_ids[1]))
+        out
+    }
+    let personas = {
+        let mut out = Array[?battle_content::AiPersona].with_cap(mut allocator, 2)
+        mut out.push(mut allocator, some(persona0))
+        mut out.push(mut allocator, some(persona1))
+        out
+    }
+
+    let scenario = battle_content::Scenario(
+        seats      = spec.battle_seats,
+        seed       = spec.seed,
+        unkillable = spec.unkillable,
+        width      = spec.field_w,
+        height     = spec.field_h,
+        sides      = battle_content::SIDES,
+        side_ids   = side_ids,
+        personas   = personas,
+        groups     = groups,
+        skills     = battle_skills::Fixture.empty(mut allocator),
+    )
+
+    let content = base.build_battle(mut allocator, scenario) orelse err {
+        return spec_err(fmt(mut allocator, "build_battle refused: ${err}"))
+    }
+    net_content::fit(mut allocator, net, &content) orelse err {
+        return spec_err(fmt(mut allocator, "net fit refused: ${err}"))
+    }
+    let digest = net_content::agreed_digest(net, &content)
+    return BuiltBattle(content = content, seats = seats, digest = digest)
+}
+
+pub fn build_battle_content_and_seats(
+    spec:      *BattleSpec,
+    base:      *battle_content::BaseContent,
+    net:       *net_content::Net,
+    allocator: *mut mem::Allocator,
+) -> BuiltBattle | BattleSpecError {
+    return BuiltBattle.build(mut allocator, base, net, spec)
+}
+
+pub fn validate_battle_spec(
+    allocator: *mut mem::Allocator,
+    base:      *battle_content::BaseContent,
+    net:       *net_content::Net,
+    spec:      *BattleSpec,
+) -> u64 | BattleSpecError {
+    let built = BuiltBattle.build(mut allocator, base, net, spec) orelse return
+    return built.digest
+}
+
+fn aggregate_standing_counts(
+    spec:        *BattleSpec,
+    result:      *serve::BattleResult,
+    troop_count: int,
+    allocator:   *mut mem::Allocator,
+) -> struct { player: Array[int], enemy: Array[int] } | BattleSpecError {
+    let mut player_stand = Array[int].with_len(mut allocator, troop_count)
+    let mut enemy_stand  = Array[int].with_len(mut allocator, troop_count)
+    for form_idx, form_out in &result.formations {
+        let grp = &spec.groups[form_idx]
+        if form_out.formation != form_idx {
+            return spec_err(fmt(mut allocator, "formation outcome index mismatch at ${form_idx}"))
+        }
+        if form_out.side != grp.side {
+            return spec_err(fmt(mut allocator, "formation ${form_idx} side mismatch (${form_out.side} vs ${grp.side})"))
+        }
+        if form_out.total != grp.count {
+            return spec_err(fmt(mut allocator, "formation ${form_idx} total mismatch (${form_out.total} vs ${grp.count})"))
+        }
+        if form_out.standing < 0 or form_out.standing > form_out.total {
+            return spec_err(fmt(mut allocator, "formation ${form_idx} standing ${form_out.standing} out of bounds 0..${form_out.total}"))
+        }
+        let tid = grp.campaign_troop_id
+        if tid < 0 or tid >= troop_count {
+            return spec_err(fmt(mut allocator, "formation ${form_idx} campaign_troop_id ${tid} out of range"))
+        }
+        if form_out.side == 0 {
+            set player_stand[tid] += form_out.standing
+        } else if form_out.side == 1 {
+            set enemy_stand[tid] += form_out.standing
+        } else {
+            return spec_err(fmt(mut allocator, "formation ${form_idx} invalid side ${form_out.side}"))
+        }
+    }
+    return struct(player = player_stand, enemy = enemy_stand)
+}
+
+// Maps an immutable deciding-tick or cutoff-tick `serve::BattleResult` into a validated `CombatOutcomeInput`
+// for `apply_combat_outcome`, counting spoils strictly from fallen enemy (`side == 1`) troops.
+pub fn battle_result_to_combat_outcome(
+    world:     *World,
+    spec:      *BattleSpec,
+    result:    *serve::BattleResult,
+    allocator: *mut mem::Allocator,
+) -> CombatOutcomeInput | BattleSpecError {
+    if world.active_encounter < 0 or world.active_encounter >= world.encounters.len() {
+        return spec_err("no active encounter for battle reconciliation")
+    }
+    let enc = &world.encounters[world.active_encounter]
+    if enc.id != spec.encounter_id {
+        return spec_err(fmt(mut allocator, "active encounter ${enc.id} does not match battle spec ${spec.encounter_id}"))
+    }
+    if enc.outcome != EncounterOutcome.Pending {
+        return spec_err("encounter is no longer pending")
+    }
+    if result.formations.len() != spec.groups.len() {
+        return spec_err(fmt(mut allocator, "battle result formation count ${result.formations.len()} != spec groups ${spec.groups.len()}"))
+    }
+
+    let troop_count = world.content.troops.len()
+    let standing    = aggregate_standing_counts(spec, result, troop_count, mut allocator) orelse return
+    let mut enemy_fallen   = Array[int].with_len(mut allocator, troop_count)
+    let mut side1_kit_fall = Array[int].with_len(mut allocator, troop_count)
+
+    // Cross-check fallen kits strictly on `side == 1` (never attributing `side == 0` friendly casualties to enemy spoils!).
+    for kit_entry in &result.fallen_kits {
+        if kit_entry.formation < 0 or kit_entry.formation >= spec.groups.len() {
+            return spec_err(fmt(mut allocator, "fallen kit formation ${kit_entry.formation} out of bounds"))
+        }
+        if kit_entry.count < 0 {
+            return spec_err("fallen kit count cannot be negative")
+        }
+        let grp = &spec.groups[kit_entry.formation]
+        if kit_entry.side != grp.side {
+            return spec_err(fmt(mut allocator, "fallen kit side ${kit_entry.side} mismatches formation ${kit_entry.formation} side ${grp.side}"))
+        }
+        if kit_entry.side == 1 {
+            let tid = grp.campaign_troop_id
+            if tid < 0 or tid >= troop_count {
+                return spec_err(fmt(mut allocator, "fallen kit troop_id ${tid} out of range"))
+            }
+            set side1_kit_fall[tid] += kit_entry.count
+        }
+    }
+
+    let p_party = &world.parties[enc.player_party]
+    let o_party = &world.parties[enc.other_party]
+    for troop_idx in 0..troop_count {
+        let pre_p_fit = p_party.stacks[troop_idx].fit
+        let pre_o_fit = o_party.stacks[troop_idx].fit
+        if standing.player[troop_idx] > pre_p_fit {
+            return spec_err(fmt(mut allocator, "player troop ${troop_idx} standing ${standing.player[troop_idx]} exceeds deployed fit ${pre_p_fit}"))
+        }
+        if standing.enemy[troop_idx] > pre_o_fit {
+            return spec_err(fmt(mut allocator, "enemy troop ${troop_idx} standing ${standing.enemy[troop_idx]} exceeds deployed fit ${pre_o_fit}"))
+        }
+        let fallen_cnt = pre_o_fit - standing.enemy[troop_idx]
+        if side1_kit_fall[troop_idx] != fallen_cnt {
+            return spec_err(fmt(mut allocator, "enemy troop ${troop_idx} side-1 fallen kit total ${side1_kit_fall[troop_idx]} != expected fallen ${fallen_cnt}"))
+        }
+        set enemy_fallen[troop_idx] = fallen_cnt
+    }
+
+    let verdict = if result.verdict as serve::BattleResultVerdict.{
+        Side0Won => BattleVerdict.PlayerWon
+        Side1Won => BattleVerdict.EnemyWon
+        Draw     => BattleVerdict.Draw
+        Withdrew => BattleVerdict.Withdrew
+    }
+    return CombatOutcomeInput(
+        encounter_id    = spec.encounter_id,
+        verdict         = verdict,
+        player_standing = standing.player,
+        enemy_standing  = standing.enemy,
+        enemy_fallen    = enemy_fallen,
+    )
+}

@@ -1,0 +1,1977 @@
+// SPDX-FileCopyrightText: Björn Roberg
+// SPDX-License-Identifier: EUPL-1.2
+//
+// Single-window Campaign <-> Live 3D Battle mode switch, shared `CampaignNetPump`, persistent
+// `render::Renderer` / `BattleStaticAssets`, cooperative per-stage preparation pipeline (`PrepStep`),
+// centralized preparation cleanup, retry-safe control command submission, bounded re-entry policy,
+// out-of-band window-close preservation, and pre-swap battle status overlay integration.
+import "std/os"
+import "std/path" as paths
+import "std/time"
+import "vendor/gl"
+import "vendor/sdl3"
+import "../client/atmosphere"
+import "../client/avatars"
+import "../client/banners"
+import "../client/camera"
+import "../client/card"
+import "../client/choices"
+import "../client/controls"
+import "../client/corpses"
+import "../client/crosshair"
+import "../client/felt"
+import "../client/idle"
+import "../client/marks"
+import "../client/pick"
+import "../client/play_battle"
+import "../client/pose"
+import "../client/prompt"
+import "../client/render"
+import "../client/results"
+import "../client/scene_size"
+import "../client/scroll"
+import "../client/served"
+import "../client/sides"
+import "../client/stage"
+import "../client/style"
+import "../client/terrain"
+import "../client/ui/draw"
+import "../client/ui/font"
+import "../client/ui/hud"
+import "../client/ui/layout"
+import "../client/ui/options" as options_screen
+import "../client/units" as client_units
+import "../core/battle/content" as battle_content
+import "../core/campaign_net" as cnet
+import "../core/campaign_save" as csave
+import "../core/campaign_world" as cw
+import "../core/content/reader"
+import "../core/net/content" as net_content
+import "../core/net/udp"
+import "../core/shapes/poses"
+import "../core/shapes/units"
+import "./palette" as pal
+import "./panels"
+import "./world_render" as wrender
+import "./world_scene" as wscene
+
+pub error StaticLoadError = battle_content::Refused | net_content::Refused | reader::ReadError | font::FontLoadError | gl::ShaderFailed
+pub error PrepareError = reader::ReadError | cw::BattleSpecError | render::RenderError | stage::ShowError | card::CardFailed | PrepareFailed
+
+pub error PrepareFailed { reason: Str }
+
+pub #impl(core::fmt) fn format(err: PrepareFailed, writer: *mut string::Writer) {
+    write(mut writer, err.reason)
+}
+
+pub let MAX_REENTRY_ATTEMPTS: int = 3
+pub let REENTRY_BACKOFF_SEC: f64  = 1.0
+let POST_SAVE_RETRY_SEC: f64      = 1.0
+
+fn ensure_parent_dir(path: Str, scratch: *mut mem::Allocator) {
+    let parent = paths::dir(mut scratch, path)
+    if parent != "" and parent != "." {
+        let _ = os::make_dir_all(parent)
+    }
+}
+
+// Writes a loopback host checkpoint strictly while `host.battle_phase == BattlePhase.Idle`.
+pub fn save_host_world(host: *cnet::CampaignHost, path: Str, scratch: *mut mem::Allocator) -> bool {
+    if path == "" or host.battle_phase != cnet::BattlePhase.Idle {
+        return false
+    }
+    ensure_parent_dir(path, mut scratch)
+    csave::save_world_to_file(&host.world, path, mut scratch) orelse err {
+        eprintln("campaign save failed (${path}): ${err}")
+        return false
+    }
+    return true
+}
+
+// Pure P0-2 invite retirement predicate: retains any buffered invite whose `invite_gen > snap_gen`
+// (even when the decoded snapshot is still `Idle(gen=N-1)`), and retires only when `snap_gen > invite_gen`
+// or (`snap_gen == invite_gen` and `snap_phase` is `Idle`, `Reconciling`, or `Aborted`).
+pub fn should_retire_battle_invite(invite_gen: u64, snap_phase: cnet::BattlePhase, snap_gen: u64) -> bool {
+    return cnet::should_retire_battle_invite(invite_gen, snap_phase, snap_gen)
+}
+
+pub fn reconcile_buffered_invite(client: *mut cnet::CampaignClientNet, snap_phase: cnet::BattlePhase, snap_gen: u64) -> bool {
+    return cnet::reconcile_buffered_invite(mut client, snap_phase, snap_gen)
+}
+
+// Single authoritative campaign network + loopback-host pump called during campaign ticks,
+// cooperative preparation, `Served.join_pumped`, `BattleLoop.join_pumped`, active 3D battle frames,
+// `Decided`, `Withdrawing`, and `Reconciling`.
+pub struct CampaignNetPump {
+    pub local_server:       ?*mut cnet::CampaignServerNet,
+    pub client:             *mut cnet::CampaignClientNet,
+    pub content:            cw::CampaignContent,
+    pub snap_arena_a:       *mut mem::Arena,
+    pub snap_arena_b:       *mut mem::Arena,
+    pub active_slot:        *mut int,
+    pub current_snap:       *mut ?cnet::DecodedSnapshot,
+    pub err_arena:          *mut mem::Arena,
+    pub pump_scratch:       *mut mem::Arena,
+    pub ui_state:           *mut pal::CampaignUiState,
+    pub save_path:          Str,
+    pub freeze_host_step:   bool,
+    pub post_save_retry_cd: f64,
+}
+
+#alloc pub fn pump(net: *mut CampaignNetPump, dt_s: f64) -> bool {
+    let mut scratch = mut net.pump_scratch.allocator()
+    if net.post_save_retry_cd > 0.0 {
+        set net.post_save_retry_cd = max(0.0, net.post_save_retry_cd - max(0.0, dt_s))
+    }
+    if let mut srv = net.local_server {
+        let step_dt = if net.freeze_host_step then 0.0 else dt_s
+        #alloc cnet::poll_and_step(mut srv, step_dt, &mut scratch)
+        // Post-battle autosave is strictly gated on `BattlePhase.Idle`; `needs_post_battle_save` is cleared
+        // ONLY inside `flush_post_battle_save_if_idle` once the atomic write confirms success.
+        if net.save_path != "" and srv.host.needs_post_battle_save and srv.host.battle_phase == cnet::BattlePhase.Idle and net.post_save_retry_cd <= 0.0 {
+            if not cnet::flush_post_battle_save_if_idle(&mut srv.host, net.save_path, &mut scratch) {
+                set net.post_save_retry_cd = POST_SAVE_RETRY_SEC
+            }
+        }
+        mut net.err_arena.free_all()
+    }
+    let prev_epoch = net.client.host_incarnation_epoch
+    let got_snap   = cnet::poll_client(mut net.client, dt_s, &mut scratch)
+    if net.client.host_incarnation_epoch != prev_epoch {
+        set net.ui_state.last_ack_seq_seen = 0
+        if not got_snap {
+            set *net.current_snap = none
+            mut net.snap_arena_a.free_all()
+            mut net.snap_arena_b.free_all()
+        }
+    }
+    if net.client.server_timed_out and not net.ui_state.was_timed_out {
+        set net.ui_state.was_timed_out = true
+        pal::set_toast(mut net.ui_state, ok = false, text = "HOST_TIMEOUT | RECONNECTING", ttl_s = 10.0)
+    } else if not net.client.server_timed_out and net.ui_state.was_timed_out {
+        set net.ui_state.was_timed_out = false
+        pal::set_toast(mut net.ui_state, ok = true, text = "HOST_RECONNECTED", ttl_s = 4.0)
+    }
+    if net.client.rejected and not net.ui_state.was_rejected {
+        set net.ui_state.was_rejected = true
+        let rej_txt = cnet::client_rejected_reason(net.client, &mut scratch)
+        pal::set_toast(mut net.ui_state, ok = false, text = fmt(&mut scratch, "REJECTED | ${rej_txt}"), ttl_s = 12.0)
+    } else if not net.client.rejected and net.ui_state.was_rejected {
+        set net.ui_state.was_rejected = false
+    }
+    if got_snap {
+        let cur_slot  = *net.active_slot
+        let next_slot = 1 - cur_slot
+        let mut next_alloc = if next_slot == 0 {
+            mut net.snap_arena_a.free_all()
+            mut net.snap_arena_a.allocator()
+        } else {
+            mut net.snap_arena_b.free_all()
+            mut net.snap_arena_b.allocator()
+        }
+        if let mut decoded = cnet::decode_host_snapshot(
+            net.client.latest_snapshot_bytes.slice(0, net.client.latest_snapshot_bytes.len()),
+            net.content,
+            &mut next_alloc,
+            accept_edited = false,
+        ) {
+            set *net.current_snap         = some(decoded)
+            set net.ui_state.snap_age_sec = 0.0
+            if cur_slot == 0 {
+                mut net.snap_arena_a.free_all()
+            } else {
+                mut net.snap_arena_b.free_all()
+            }
+            set *net.active_slot = next_slot
+        }
+    }
+    if let ack = cnet::client_last_ack(net.client, &mut scratch) {
+        if ack.seq > net.ui_state.last_ack_seq_seen {
+            set net.ui_state.last_ack_seq_seen = ack.seq
+            pal::set_toast(mut net.ui_state, ok = ack.ok, text = ack.detail, ttl_s = 5.0)
+        }
+    }
+    mut net.pump_scratch.free_all()
+    return got_snap
+}
+
+// ---- P1-6: Retry-Safe Control Command Submission (`BattleReady` & `FinishBattle`) ----
+
+pub struct ReadyCommandState {
+    pub pending_gen: u64,
+    pub pending_ok:  bool,
+    pub sent_gen:    u64,
+    pub sent_ok:     bool,
+    pub sent_seq:    int,
+}
+
+pub fn ReadyCommandState.idle() -> ReadyCommandState {
+    return ReadyCommandState(
+        pending_gen = u64(0),
+        pending_ok  = false,
+        sent_gen    = u64(0),
+        sent_ok     = false,
+        sent_seq    = -1,
+    )
+}
+
+pub fn queue_ready_intent(state: *mut ReadyCommandState, battle_gen: u64, ok: bool) {
+    if battle_gen == u64(0) {
+        return
+    }
+    if state.pending_gen == battle_gen and state.pending_ok == ok {
+        return
+    }
+    set state.pending_gen = battle_gen
+    set state.pending_ok  = ok
+    if state.sent_gen != battle_gen or state.sent_ok != ok {
+        set state.sent_gen = u64(0)
+        set state.sent_ok  = false
+        set state.sent_seq = -1
+    }
+}
+
+// Retries `CommandKind.BattleReady` whenever pending and not currently sent/inflight.
+// Latches `sent_gen` / `sent_seq` ONLY when `cnet::send_command` returns `seq >= 0`.
+pub fn flush_ready_intent(
+    state:           *mut ReadyCommandState,
+    client:          *mut cnet::CampaignClientNet,
+    snap_phase:      cnet::BattlePhase,
+    snap_gen:        u64,
+    active_seat:     int,
+    ready_seat_mask: u32,
+    scratch:         *mut mem::Allocator,
+) -> bool {
+    if state.pending_gen == u64(0) {
+        return false
+    }
+    if snap_phase != cnet::BattlePhase.Preparing or snap_gen != state.pending_gen {
+        set state.pending_gen = u64(0)
+        set state.sent_seq    = -1
+        return false
+    }
+    if state.pending_ok and (ready_seat_mask & panels::seat_bit_u32(active_seat)) != u32(0) {
+        set state.sent_gen    = snap_gen
+        set state.sent_ok     = true
+        set state.pending_gen = u64(0)
+        return false
+    }
+    if state.sent_gen == state.pending_gen and state.sent_ok == state.pending_ok and state.sent_seq > 0 {
+        if cnet::client_has_inflight_seq(client, state.sent_seq) {
+            return false
+        }
+        if cnet::client_last_ack_ok(client, state.sent_seq) {
+            return false
+        }
+        // Inflight entry cleared without a positive host ACK (e.g. reconnect or transient rejection): retry.
+        set state.sent_gen = u64(0)
+        set state.sent_seq = -1
+    }
+    let seq = cnet::send_command(
+        mut client,
+        cnet::CommandKind.BattleReady(battle_gen = state.pending_gen, ok = state.pending_ok),
+        mut scratch,
+    )
+    if seq >= 0 {
+        set state.sent_gen = state.pending_gen
+        set state.sent_ok  = state.pending_ok
+        set state.sent_seq = seq
+        return true
+    }
+    return false
+}
+
+pub struct LiveControlIntent {
+    pub battle_gen:    u64,
+    pub want_confirm:  bool,
+    pub sent_confirm:  bool,
+    pub confirm_seq:   int,
+    pub want_withdraw: bool,
+    pub sent_withdraw: bool,
+    pub withdraw_seq:  int,
+}
+
+pub fn LiveControlIntent.for_gen(battle_gen: u64) -> LiveControlIntent {
+    return LiveControlIntent(
+        battle_gen    = battle_gen,
+        want_confirm  = false,
+        sent_confirm  = false,
+        confirm_seq   = -1,
+        want_withdraw = false,
+        sent_withdraw = false,
+        withdraw_seq  = -1,
+    )
+}
+
+pub fn ensure_live_intent_for_gen(intent: *mut LiveControlIntent, battle_gen: u64) {
+    if intent.battle_gen != battle_gen {
+        set *intent = LiveControlIntent.for_gen(battle_gen)
+    }
+}
+
+pub fn reconcile_live_control_intent(intent: *mut LiveControlIntent, snap_phase: cnet::BattlePhase, snap_gen: u64) {
+    if intent.battle_gen == u64(0) or snap_gen == u64(0) {
+        return
+    }
+    if snap_gen > intent.battle_gen {
+        set *intent = LiveControlIntent.for_gen(u64(0))
+        return
+    }
+    if snap_gen == intent.battle_gen {
+        let terminal = if snap_phase as cnet::BattlePhase.{
+            Idle, Reconciling, Aborted               => true
+            Preparing, Running, Decided, Withdrawing => false
+        }
+        if terminal {
+            set *intent = LiveControlIntent.for_gen(u64(0))
+        }
+    }
+}
+
+// Flushes pending `FinishBattle` (confirm outcome in `Decided`, withdraw vote in `Running`) intents.
+// Only latches `sent_confirm` / `sent_withdraw` when `cnet::send_command` returns `seq >= 0`, retrying
+// automatically on subsequent ticks whenever disconnected or the inflight queue is full.
+pub fn flush_live_control_intents(
+    intent:      *mut LiveControlIntent,
+    client:      *mut cnet::CampaignClientNet,
+    battle:      *cnet::BattleSessionView,
+    active_seat: int,
+    scratch:     *mut mem::Allocator,
+) -> bool {
+    if intent.battle_gen == u64(0) {
+        return false
+    }
+    if battle.battle_gen > intent.battle_gen {
+        set *intent = LiveControlIntent.for_gen(u64(0))
+        return false
+    }
+    if battle.battle_gen < intent.battle_gen {
+        return false
+    }
+    let seat_bit = panels::seat_bit_u32(active_seat)
+    let mut submitted = false
+
+    if battle.phase == cnet::BattlePhase.Decided {
+        set intent.want_withdraw = false
+        if (battle.confirm_seat_mask & seat_bit) != u32(0) {
+            set intent.want_confirm = false
+            set intent.sent_confirm = true
+        } else if intent.want_confirm {
+            let need_send = if not intent.sent_confirm or intent.confirm_seq <= 0 {
+                true
+            } else if cnet::client_has_inflight_seq(client, intent.confirm_seq) {
+                false
+            } else if cnet::client_last_ack_ok(client, intent.confirm_seq) {
+                set intent.want_confirm = false
+                false
+            } else {
+                set intent.sent_confirm = false
+                set intent.confirm_seq  = -1
+                true
+            }
+            if need_send {
+                let seq = cnet::send_command(
+                    mut client,
+                    cnet::CommandKind.FinishBattle(battle_gen = intent.battle_gen, retreated = false),
+                    mut scratch,
+                )
+                if seq >= 0 {
+                    set intent.sent_confirm = true
+                    set intent.confirm_seq  = seq
+                    set submitted           = true
+                }
+            }
+        }
+    } else if battle.phase == cnet::BattlePhase.Running {
+        set intent.want_confirm = false
+        if (battle.withdraw_seat_mask & seat_bit) != u32(0) {
+            set intent.want_withdraw = false
+            set intent.sent_withdraw = true
+        } else if intent.want_withdraw {
+            let need_send = if not intent.sent_withdraw or intent.withdraw_seq <= 0 {
+                true
+            } else if cnet::client_has_inflight_seq(client, intent.withdraw_seq) {
+                false
+            } else if cnet::client_last_ack_ok(client, intent.withdraw_seq) {
+                set intent.want_withdraw = false
+                false
+            } else {
+                set intent.sent_withdraw = false
+                set intent.withdraw_seq  = -1
+                true
+            }
+            if need_send {
+                let seq = cnet::send_command(
+                    mut client,
+                    cnet::CommandKind.FinishBattle(battle_gen = intent.battle_gen, retreated = true),
+                    mut scratch,
+                )
+                if seq >= 0 {
+                    set intent.sent_withdraw = true
+                    set intent.withdraw_seq  = seq
+                    set submitted            = true
+                }
+            }
+        }
+    } else {
+        set intent.want_confirm  = false
+        set intent.want_withdraw = false
+    }
+
+    return submitted
+}
+
+// ---- P1-7: Authoritative Completion vs Recoverable Local Interruption Policy ----
+
+pub struct BattleEntryPolicy {
+    pub authoritatively_finished_gen: u64,
+    pub failed_gen:                   u64,
+    pub reentry_attempts:             int,
+    pub next_reentry_sec:             f64,
+}
+
+pub fn BattleEntryPolicy.fresh() -> BattleEntryPolicy {
+    return BattleEntryPolicy(
+        authoritatively_finished_gen = u64(0),
+        failed_gen                   = u64(0),
+        reentry_attempts             = 0,
+        next_reentry_sec             = 0.0,
+    )
+}
+
+pub fn observe_authoritative_snapshot(policy: *mut BattleEntryPolicy, phase: cnet::BattlePhase, snap_gen: u64) {
+    if snap_gen == u64(0) {
+        return
+    }
+    if snap_gen > u64(1) and ((snap_gen - u64(1)) > policy.authoritatively_finished_gen) {
+        set policy.authoritatively_finished_gen = snap_gen - u64(1)
+    }
+    let terminal_phase = if phase as cnet::BattlePhase.{
+        Idle, Reconciling, Aborted               => true
+        Preparing, Running, Decided, Withdrawing => false
+    }
+    if terminal_phase {
+        if snap_gen > policy.authoritatively_finished_gen {
+            set policy.authoritatively_finished_gen = snap_gen
+        }
+        if policy.failed_gen <= snap_gen {
+            set policy.failed_gen       = u64(0)
+            set policy.reentry_attempts = 0
+            set policy.next_reentry_sec = 0.0
+        }
+    }
+}
+
+pub fn record_local_interruption(policy: *mut BattleEntryPolicy, battle_gen: u64, now_sec: f64) -> int {
+    if battle_gen <= policy.authoritatively_finished_gen {
+        return policy.reentry_attempts
+    }
+    if policy.failed_gen != battle_gen {
+        set policy.failed_gen       = battle_gen
+        set policy.reentry_attempts = 1
+    } else {
+        set policy.reentry_attempts += 1
+    }
+    set policy.next_reentry_sec = now_sec + REENTRY_BACKOFF_SEC
+    return policy.reentry_attempts
+}
+
+pub fn record_unrecoverable_gen_failure(policy: *mut BattleEntryPolicy, battle_gen: u64) {
+    if battle_gen > policy.authoritatively_finished_gen {
+        set policy.authoritatively_finished_gen = battle_gen
+    }
+    if policy.failed_gen == battle_gen {
+        set policy.failed_gen       = u64(0)
+        set policy.reentry_attempts = 0
+        set policy.next_reentry_sec = 0.0
+    }
+}
+
+pub fn can_enter_battle_gen(policy: *BattleEntryPolicy, phase: cnet::BattlePhase, snap_gen: u64, now_sec: f64) -> bool {
+    if snap_gen == u64(0) or snap_gen <= policy.authoritatively_finished_gen {
+        return false
+    }
+    let enterable_phase = if phase as cnet::BattlePhase.{
+        Running, Decided, Withdrawing         => true
+        Idle, Preparing, Reconciling, Aborted => false
+    }
+    if not enterable_phase {
+        return false
+    }
+    if policy.failed_gen == snap_gen {
+        if policy.reentry_attempts >= MAX_REENTRY_ATTEMPTS {
+            return false
+        }
+        if now_sec < policy.next_reentry_sec {
+            return false
+        }
+    }
+    return true
+}
+
+// Process-lifetime 3D battle static assets & persistent `render::Renderer` (allocated once in `setup_arena`,
+// closed only on application exit).
+pub own struct BattleStaticAssets {
+    pub render_dir:         Str,
+    pub base_battle:        battle_content::BaseContent,
+    pub battle_net:         net_content::Net,
+    pub battle_atmo:        atmosphere::Atmosphere,
+    pub battle_idling:      idle::Idle,
+    pub battle_camera:      camera::Camera,
+    pub tuning:             controls::Tuning,
+    pub marked:             marks::Marks,
+    pub card_layout:        card::Layout,
+    pub prompt_look:        prompt::Look,
+    pub hud_cfg:            hud::Config,
+    pub options_cfg:        options_screen::Config,
+    pub sights:             crosshair::Crosshair,
+    pub battle_baker:       font::Baker,
+    pub battle_ui_renderer: own draw::UiRenderer,
+    pub battle_renderer:    ?own render::Renderer,
+    pub renderer_warmed:    bool,
+    pub kept_choices:       ?choices::Kept,
+    pub chosen:             choices::Choices,
+    pub overlay_layout:     layout::State,
+    pub key_enter:          int,
+    pub key_backspace:      int,
+    pub key_c:              int,
+}
+
+fn scancode_of(allocator: *mut mem::Allocator, name: Str) -> int {
+    return int(#unsafe sdl3::get_scancode_from_name(name.to_cstr(mut allocator).ptr()))
+}
+
+#alloc pub fn BattleStaticAssets.load(
+    setup_alloc: *mut mem::Allocator,
+    render_dir:  Str,
+    battle_dir:  Str,
+    net_dir:     Str,
+    assets:      *wscene::RenderAssets,
+) -> own BattleStaticAssets | StaticLoadError {
+    let base_battle   = battle_content::BaseContent.load(mut setup_alloc, battle_dir)             orelse return
+    let battle_net    = net_content::Net.load(mut setup_alloc, net_dir)                           orelse return
+    let battle_atmo   = atmosphere::Atmosphere.load(mut setup_alloc, render_dir, &assets.shapes)  orelse return
+    let battle_idling = idle::Idle.load(mut setup_alloc, render_dir, &assets.shapes)              orelse return
+    let battle_camera = camera::Camera.load(mut setup_alloc, render_dir, "follow_avatar")         orelse return
+    let tuning        = controls::Tuning.load(mut setup_alloc, render_dir)                        orelse return
+    let marked        = marks::Marks.load(mut setup_alloc, render_dir)                            orelse return
+    let card_layout   = card::Layout.load(mut setup_alloc, render_dir, &tuning, without = [])     orelse return
+    let prompt_look   = prompt::Look.load(mut setup_alloc, render_dir, &card_layout, &tuning)     orelse return
+    prompt::fit(&prompt_look, f64(battle_net.snapshot.silence_ms) / 1000.0)                       orelse return
+    let hud_cfg     = hud::Config.load(mut setup_alloc, render_dir)                               orelse return
+    let options_cfg = options_screen::Config.load(mut setup_alloc, render_dir, &tuning, &hud_cfg) orelse return
+    let ui_sizes    = options_cfg.offered_sizes(mut setup_alloc)
+    let sights = crosshair::Crosshair.load(mut setup_alloc, render_dir, ui_sizes.slice(0, ui_sizes.len())) orelse return
+
+    let text_sizes   = options_screen::text_sizes(&options_cfg, &hud_cfg)
+    let battle_baker = font::Baker.load(mut setup_alloc, render_dir, &card_layout.font, font::Preset.PtSans, text_sizes.slice(0, text_sizes.len())) orelse return
+    let battle_atlas = #alloc battle_baker.bake(mut setup_alloc, 1.0) orelse return
+    let own battle_ui_renderer = #alloc draw::UiRenderer.open(mut setup_alloc, battle_atlas) orelse return
+
+    let kept_choices: ?choices::Kept = if let loaded = choices::Kept.load(mut setup_alloc) {
+        some(loaded)
+    } else err {
+        eprintln("campaign: battle choices file not loaded (${err}); using defaults")
+        none
+    }
+    let chosen = options_cfg.admit(if let kept = kept_choices then kept.choices else choices::DEFAULTS)
+
+    return BattleStaticAssets(
+        render_dir         = render_dir,
+        base_battle        = base_battle,
+        battle_net         = battle_net,
+        battle_atmo        = battle_atmo,
+        battle_idling      = battle_idling,
+        battle_camera      = battle_camera,
+        tuning             = tuning,
+        marked             = marked,
+        card_layout        = card_layout,
+        prompt_look        = prompt_look,
+        hud_cfg            = hud_cfg,
+        options_cfg        = options_cfg,
+        sights             = sights,
+        battle_baker       = battle_baker,
+        battle_ui_renderer = own battle_ui_renderer,
+        battle_renderer    = none,
+        renderer_warmed    = false,
+        kept_choices       = kept_choices,
+        chosen             = chosen,
+        overlay_layout     = layout::State.create(mut setup_alloc),
+        key_enter          = scancode_of(mut setup_alloc, "Return"),
+        key_backspace      = scancode_of(mut setup_alloc, "Backspace"),
+        key_c              = scancode_of(mut setup_alloc, "C"),
+    )
+}
+
+pub fn close_static_assets(static_assets: own BattleStaticAssets) {
+    if let ren = own static_assets.battle_renderer {
+        render::close(own ren)
+    }
+    draw::close(own static_assets.battle_ui_renderer)
+}
+
+fn battle_terrain(assets: *wscene::RenderAssets) -> terrain::Terrain {
+    if assets.preset.mode == style::StyleMode.Baseline {
+        return terrain::Terrain.flat()
+    }
+    return assets.seen.terrain
+}
+
+#alloc fn ensure_battle_renderer(
+    setup_alloc:   *mut mem::Allocator,
+    static_assets: *mut BattleStaticAssets,
+    assets:        *wscene::RenderAssets,
+    window:        *sdl3::GlWindow,
+) -> *mut render::Renderer | render::RenderError {
+    let size = sdl3::drawable_size(window)
+    let w    = max(1, size.w)
+    let h    = max(1, size.h)
+    if static_assets.battle_renderer == none {
+        let ground = battle_terrain(assets)
+        let own ren = #alloc render::Renderer.open(
+            mut setup_alloc,
+            &assets.seen,
+            &assets.preset,
+            &assets.atlas,
+            &assets.heraldry,
+            &ground,
+            &static_assets.battle_idling,
+            &static_assets.battle_atmo,
+            &assets.bloody,
+            &static_assets.marked.selection,
+            static_assets.battle_camera.lens.fov,
+            1.0,
+            w,
+            h,
+        ) orelse return
+        if let old = mem::replace(&mut static_assets.battle_renderer, some(own ren)) {
+            render::close(own old)
+        }
+    }
+    if let mut ren = &mut static_assets.battle_renderer {
+        #alloc mut ren.fit(w, h) orelse return
+        return ren
+    }
+    panic("campaign: battle_renderer missing immediately after open")
+}
+
+// ---- P1-5 & P2-12: Cooperative Per-Stage Preparation Pipeline & Centralized Cleanup ----
+
+pub enum PrepStep {
+    BuildSpec,
+    LoadPosesAndRig,
+    LoadUnitsAndResults,
+    OpenRenderer,
+    OpenCard,
+    WarmUp,
+    Done,
+}
+
+// In-progress cooperative preparation state allocated strictly inside `battle_client_arena` so
+// aborting or failing at any stage reclaims every byte and GPU handle cleanly.
+pub own struct PrepJob {
+    pub battle_gen:    u64,
+    pub step:          PrepStep,
+    pub spec:          ?cw::BattleSpec,
+    pub built:         ?cw::BuiltBattle,
+    pub side_indices:  ?Array[int],
+    pub group_banners: ?Array[int],
+    pub rig:           ?pose::Rig,
+    pub dressed:       ?avatars::Avatars,
+    pub drawn:         ?units::Units,
+    pub told:          ?results::Results,
+    pub controls_card: ?own card::Card,
+    pub gl_touched:    bool,
+}
+
+pub fn PrepJob.begin(battle_gen: u64) -> own PrepJob {
+    return PrepJob(
+        battle_gen    = battle_gen,
+        step          = PrepStep.BuildSpec,
+        spec          = none,
+        built         = none,
+        side_indices  = none,
+        group_banners = none,
+        rig           = none,
+        dressed       = none,
+        drawn         = none,
+        told          = none,
+        controls_card = none,
+        gl_touched    = false,
+    )
+}
+
+pub fn close_prep_job(job: own PrepJob) {
+    if let card_res = own job.controls_card {
+        card::close(own card_res)
+    }
+}
+
+// Per-battle prepared assets allocated strictly inside resettable `battle_client_arena`.
+own struct PreparedBattle {
+    battle_gen:    u64,
+    spec:          cw::BattleSpec,
+    built:         cw::BuiltBattle,
+    side_indices:  Array[int],
+    group_banners: Array[int],
+    rig:           pose::Rig,
+    dressed:       avatars::Avatars,
+    drawn:         units::Units,
+    told:          results::Results,
+    controls_card: own card::Card,
+}
+
+// Advances one pure-CPU preparation stage (`BuildSpec -> LoadPosesAndRig -> LoadUnitsAndResults -> OpenRenderer`).
+// Shared by the production windowed preparation pipeline and headless cooperative-preparation tests.
+pub fn step_prep_cpu_stage(
+    job:           *mut PrepJob,
+    b_alloc:       *mut mem::Allocator,
+    render_dir:    Str,
+    base_battle:   *battle_content::BaseContent,
+    battle_net:    *net_content::Net,
+    battle_idling: idle::Idle,
+    battle_atmo:   *atmosphere::Atmosphere,
+    marked:        *marks::Marks,
+    assets:        *wscene::RenderAssets,
+    spec_src:      *cw::BattleSpec,
+) -> bool | PrepareError {
+    return if job.step as PrepStep.{
+        BuildSpec => {
+            let spec  = cw::clone_battle_spec(spec_src, mut b_alloc)
+            let built = cw::BuiltBattle.build(mut b_alloc, base_battle, battle_net, &spec) orelse return
+
+            let painted      = assets.painted.slice(0, assets.painted.len())
+            let side_indices = {
+                let mut built_sides = Array[int].with_cap(mut b_alloc, 2)
+                for paint_name in spec.side_paints {
+                    let s_idx = sides::named(painted, paint_name) orelse {
+                        return PrepareFailed(reason = fmt(mut b_alloc, "unknown side paint '${paint_name}'"))
+                    }
+                    mut built_sides.push(mut b_alloc, s_idx)
+                }
+                built_sides
+            }
+
+            let banner_slice  = assets.heraldry.banners.slice(0, assets.heraldry.banners.len())
+            let group_banners = {
+                let mut built_banners = Array[int].with_cap(mut b_alloc, spec.groups.len())
+                for grp in &spec.groups {
+                    let b_idx = banners::named(banner_slice, grp.banner_id) orelse {
+                        return PrepareFailed(reason = fmt(mut b_alloc, "unknown banner '${grp.banner_id}'"))
+                    }
+                    mut built_banners.push(mut b_alloc, b_idx)
+                }
+                built_banners
+            }
+
+            set job.spec          = some(spec)
+            set job.built         = some(built)
+            set job.side_indices  = some(side_indices)
+            set job.group_banners = some(group_banners)
+            set job.step          = PrepStep.LoadPosesAndRig
+            true
+        }
+        LoadPosesAndRig => {
+            let built_ref = if let built_val = &job.built {
+                built_val
+            } else {
+                return PrepareFailed(reason = "missing built battle in LoadPosesAndRig")
+            }
+            let painted = assets.painted.slice(0, assets.painted.len())
+            let fights  = poses::Poses.load(mut b_alloc, render_dir, &assets.shapes, poses::Melee.of(&built_ref.content.melee)) orelse return
+            let fallen  = corpses::Corpses.load(mut b_alloc, render_dir, &assets.shapes, built_ref.content.melee.kinds)         orelse return
+            let mut built_rig = pose::Rig.build(mut b_alloc, &assets.shapes, &assets.seen, painted, &assets.atlas, fights, battle_idling, some(battle_atmo), some(fallen))
+            let built_dressed = avatars::Avatars.load(mut b_alloc, render_dir, &assets.shapes, painted, marked, &mut built_rig) orelse return
+            set job.rig       = some(built_rig)
+            set job.dressed   = some(built_dressed)
+            set job.step      = PrepStep.LoadUnitsAndResults
+            true
+        }
+        LoadUnitsAndResults => {
+            let built_ref = if let built_val = &job.built {
+                built_val
+            } else {
+                return PrepareFailed(reason = "missing built battle in LoadUnitsAndResults")
+            }
+            let rig_ref = if let rig_val = &job.rig {
+                rig_val
+            } else {
+                return PrepareFailed(reason = "missing rig in LoadUnitsAndResults")
+            }
+            let drawn     = client_units::load(mut b_alloc, render_dir, &assets.shapes, &built_ref.content, &rig_ref.fights, rig_ref.lying_of()) orelse return
+            let aims      = built_ref.content.melee.aims.slice(0, built_ref.content.melee.aims.len())
+            let told      = results::Results.load(mut b_alloc, render_dir, aims) orelse return
+            set job.drawn = some(drawn)
+            set job.told  = some(told)
+            set job.step  = PrepStep.OpenRenderer
+            true
+        }
+        OpenRenderer, OpenCard, WarmUp, Done => false
+    }
+}
+
+// Per-session controller managing cooperative `PrepJob`, `PreparedBattle` ownership, retry-safe control
+// commands, bounded re-entry policy, active battle transitions, and arena peak reporting.
+pub own struct BattleController {
+    battle_client_arena:         *mut mem::Arena,
+    feed_arena:                  *mut mem::Arena,
+    stage_scratch:               *mut mem::Arena,
+    face_arena:                  *mut mem::Arena,
+    prep_job:                    ?own PrepJob,
+    prepared:                    ?own PreparedBattle,
+    pub ready_cmd:               ReadyCommandState,
+    pub live_intent:             LiveControlIntent,
+    pub entry_policy:            BattleEntryPolicy,
+    pub last_host_incarnation:   u64,
+    pub clock_sec:               f64,
+    pub last_battle_client_peak: int,
+    pub battles_entered:         int,
+    pub smoke_battle_frames:     int,
+    pub smoke_gl_errors:         int,
+}
+
+pub fn BattleController.create(
+    battle_client_arena: *mut mem::Arena,
+    feed_arena:          *mut mem::Arena,
+    stage_scratch:       *mut mem::Arena,
+    face_arena:          *mut mem::Arena,
+) -> own BattleController {
+    return BattleController(
+        battle_client_arena     = battle_client_arena,
+        feed_arena              = feed_arena,
+        stage_scratch           = stage_scratch,
+        face_arena              = face_arena,
+        prep_job                = none,
+        prepared                = none,
+        ready_cmd               = ReadyCommandState.idle(),
+        live_intent             = LiveControlIntent.for_gen(u64(0)),
+        entry_policy            = BattleEntryPolicy.fresh(),
+        last_host_incarnation   = u64(0),
+        clock_sec               = 0.0,
+        last_battle_client_peak = 0,
+        battles_entered         = 0,
+        smoke_battle_frames     = 0,
+        smoke_gl_errors         = 0,
+    )
+}
+
+pub fn controller_has_prep(ctrl: *BattleController) -> bool {
+    return ctrl.prep_job != none or ctrl.prepared != none
+}
+
+pub fn controller_prep_step(ctrl: *BattleController) -> ?PrepStep {
+    if let job_ref = &ctrl.prep_job {
+        return some(job_ref.step)
+    }
+    return none
+}
+
+#alloc pub fn reset_gl_for_campaign(window: *sdl3::GlWindow, world_ren: *mut wrender::WorldRenderer) {
+    let size = sdl3::drawable_size(window)
+    #unsafe gl::bind_framebuffer(gl::FRAMEBUFFER, 0)
+    #unsafe gl::viewport(0, 0, #cast(i32, max(1, size.w)), #cast(i32, max(1, size.h)))
+    #unsafe gl::enable(gl::DEPTH_TEST)
+    #unsafe gl::depth_mask(1)
+    #unsafe gl::enable(gl::CULL_FACE)
+    #unsafe gl::cull_face(gl::BACK)
+    #unsafe gl::front_face(gl::CCW)
+    #unsafe gl::disable(gl::BLEND)
+    #unsafe gl::disable(gl::SCISSOR_TEST)
+    if size.w > 0 and size.h > 0 {
+        #alloc wrender::ensure_size(mut world_ren, size.w, size.h)
+    }
+}
+
+fn log_and_free_battle_arenas(ctrl: *mut BattleController) {
+    let peak = ctrl.battle_client_arena.usage().peak
+    set ctrl.last_battle_client_peak = peak
+    eprintln("campaign: battle_client_arena peak ${peak} B (${Fixed.from(f64(peak) / f64(mem::MB), 2)} MiB)")
+    mut ctrl.battle_client_arena.free_all()
+    mut ctrl.feed_arena.free_all()
+    mut ctrl.stage_scratch.free_all()
+}
+
+// Non-GL preparation cleanup shared by windowed `cleanup_battle_preparation` and headless controller tests.
+// Returns `true` if any OpenGL battle state was touched and requires renderer drain + GL state restore.
+pub fn cleanup_battle_preparation_headless(ctrl: *mut BattleController) -> bool {
+    let mut touched_gl = false
+    let mut had_any    = false
+    if let job = mem::replace(&mut ctrl.prep_job, none) {
+        set touched_gl = touched_gl or job.gl_touched
+        set had_any    = true
+        close_prep_job(own job)
+    }
+    if let prep = mem::replace(&mut ctrl.prepared, none) {
+        set touched_gl = true
+        set had_any    = true
+        card::close(own prep.controls_card)
+    }
+    if had_any or ctrl.battle_client_arena.usage().used > 0 or ctrl.feed_arena.usage().used > 0 or ctrl.stage_scratch.usage().used > 0 {
+        log_and_free_battle_arenas(mut ctrl)
+    }
+    return touched_gl
+}
+
+// Single centralized cleanup helper invoked on EVERY preparation failure, mid-prep abort, or discard path.
+// Guarantees `controls_card` close, `battle_renderer.drain()` (if opened), `reset_gl_for_campaign`,
+// `battle_client_arena` + scratch resets, and controller preparation state clear.
+#alloc pub fn cleanup_battle_preparation(
+    ctrl:          *mut BattleController,
+    static_assets: *mut BattleStaticAssets,
+    window:        *sdl3::GlWindow,
+    world_ren:     *mut wrender::WorldRenderer,
+) {
+    let touched_gl = cleanup_battle_preparation_headless(mut ctrl)
+    if touched_gl {
+        if let mut ren = &mut static_assets.battle_renderer {
+            let mut scratch = mut ctrl.stage_scratch.allocator()
+            let _ = mut ren.drain(&mut scratch)
+        }
+        #alloc reset_gl_for_campaign(window, mut world_ren)
+        if ctrl.stage_scratch.usage().used > 0 {
+            mut ctrl.stage_scratch.free_all()
+        }
+    }
+}
+
+pub fn close_controller(ctrl: own BattleController) {
+    if let job = own ctrl.prep_job {
+        close_prep_job(own job)
+    }
+    if let prep = own ctrl.prepared {
+        card::close(own prep.controls_card)
+    }
+}
+
+fn map_battle_weather(spec: *cw::BattleSpec) -> struct { overrides: atmosphere::Overrides, weather: atmosphere::WeatherState } {
+    let tod_hour  = clamp(spec.time_of_day_hour, 0.0, 23.99)
+    let rain      = clamp(spec.weather_rain, 0.0, 1.0)
+    let overcast  = clamp(spec.weather_overcast, 0.0, 1.0)
+    let overrides = atmosphere::Overrides(
+        tod_hour     = some(tod_hour),
+        tod_cycle_s  = 0.0,
+        cloud_cover  = if overcast > 0.01 then some(overcast) else none,
+        lights_scale = some(1.0),
+        night_floor  = none,
+    )
+    let weather = atmosphere::WeatherState(
+        wetness_override = if rain > 0.05 then some(rain) else none,
+        fog_range_mul    = clamp(1.0 - (rain * 0.35) - (overcast * 0.15), 0.45, 1.0),
+        cloud_cover_add  = overcast * 0.25,
+        key_atten        = clamp(1.0 - (rain * 0.25) - (overcast * 0.20), 0.45, 1.0),
+        shadow_atten     = clamp(1.0 - (rain * 0.35) - (overcast * 0.25), 0.35, 1.0),
+    )
+    return struct(overrides = overrides, weather = weather)
+}
+
+fn finalize_prep_job(job: own PrepJob) -> own PreparedBattle | PrepareError {
+    let spec = job.spec orelse {
+        close_prep_job(own job)
+        return PrepareFailed(reason = "missing spec finalizing PrepJob")
+    }
+    let built = job.built orelse {
+        close_prep_job(own job)
+        return PrepareFailed(reason = "missing built battle finalizing PrepJob")
+    }
+    let side_indices = job.side_indices orelse {
+        close_prep_job(own job)
+        return PrepareFailed(reason = "missing side indices finalizing PrepJob")
+    }
+    let group_banners = job.group_banners orelse {
+        close_prep_job(own job)
+        return PrepareFailed(reason = "missing group banners finalizing PrepJob")
+    }
+    let rig = job.rig orelse {
+        close_prep_job(own job)
+        return PrepareFailed(reason = "missing rig finalizing PrepJob")
+    }
+    let dressed = job.dressed orelse {
+        close_prep_job(own job)
+        return PrepareFailed(reason = "missing avatars finalizing PrepJob")
+    }
+    let drawn = job.drawn orelse {
+        close_prep_job(own job)
+        return PrepareFailed(reason = "missing drawn units finalizing PrepJob")
+    }
+    let told = job.told orelse {
+        close_prep_job(own job)
+        return PrepareFailed(reason = "missing results finalizing PrepJob")
+    }
+    let own controls_card = own job.controls_card orelse return PrepareFailed(reason = "missing controls card finalizing PrepJob")
+    return PreparedBattle(
+        battle_gen    = job.battle_gen,
+        spec          = spec,
+        built         = built,
+        side_indices  = side_indices,
+        group_banners = group_banners,
+        rig           = rig,
+        dressed       = dressed,
+        drawn         = drawn,
+        told          = told,
+        controls_card = own controls_card,
+    )
+}
+
+// Advances one cooperative stage of `ctrl.prep_job` for `spec_src`, returning `true` once
+// `ctrl.prepared` holds a complete `PreparedBattle` for `spec_src.battle_gen`, or `false` when
+// more frames remain (allowing the main loop to poll SDL events, pump campaign heartbeats/aborts,
+// and render the `"PREPARING 3D BATTLE..."` overlay between every stage).
+#alloc fn step_cooperative_prepare(
+    ctrl:          *mut BattleController,
+    setup_alloc:   *mut mem::Allocator,
+    static_assets: *mut BattleStaticAssets,
+    assets:        *wscene::RenderAssets,
+    window:        *mut sdl3::GlWindow,
+    world_ren:     *mut wrender::WorldRenderer,
+    spec_src:      *cw::BattleSpec,
+) -> bool | PrepareError {
+    if let prep_ref = &ctrl.prepared {
+        if prep_ref.battle_gen == spec_src.battle_gen {
+            return true
+        }
+    }
+
+    let need_new_job = if let job_ref = &ctrl.prep_job {
+        job_ref.battle_gen != spec_src.battle_gen
+    } else {
+        true
+    }
+    if need_new_job {
+        #alloc cleanup_battle_preparation(mut ctrl, mut static_assets, window, mut world_ren)
+        let own fresh = PrepJob.begin(spec_src.battle_gen)
+        if let old = mem::replace(&mut ctrl.prep_job, some(own fresh)) {
+            close_prep_job(own old)
+        }
+    }
+
+    let mut b_alloc = mut ctrl.battle_client_arena.allocator()
+    if let mut job = &mut ctrl.prep_job {
+        if job.step as PrepStep.{
+            BuildSpec, LoadPosesAndRig, LoadUnitsAndResults => {
+                let _ = step_prep_cpu_stage(
+                    mut job,
+                    &mut b_alloc,
+                    static_assets.render_dir,
+                    &static_assets.base_battle,
+                    &static_assets.battle_net,
+                    static_assets.battle_idling,
+                    &static_assets.battle_atmo,
+                    &static_assets.marked,
+                    assets,
+                    spec_src,
+                ) orelse return
+                return false
+            }
+            OpenRenderer => {
+                set job.gl_touched = true
+                let _ = #alloc ensure_battle_renderer(mut setup_alloc, mut static_assets, assets, window) orelse return
+                set job.step = PrepStep.OpenCard
+                return false
+            }
+            OpenCard => {
+                set job.gl_touched = true
+                let own controls_card = #alloc card::Card.open(&mut b_alloc, &static_assets.card_layout) orelse return
+                if let old_c = mem::replace(&mut job.controls_card, some(own controls_card)) {
+                    card::close(own old_c)
+                }
+                set job.step = PrepStep.WarmUp
+                return false
+            }
+            WarmUp => {
+                if not static_assets.renderer_warmed {
+                    set job.gl_touched = true
+                    let mut battle_ren = #alloc ensure_battle_renderer(mut setup_alloc, mut static_assets, assets, window) orelse return
+                    let spec_ref = if let spec_val = &job.spec {
+                        spec_val
+                    } else {
+                        return PrepareFailed(reason = "missing spec in WarmUp")
+                    }
+                    let rig_ref = if let rig_val = &job.rig {
+                        rig_val
+                    } else {
+                        return PrepareFailed(reason = "missing rig in WarmUp")
+                    }
+                    let card_ref = if let card_val = &job.controls_card {
+                        card_val
+                    } else {
+                        return PrepareFailed(reason = "missing controls card in WarmUp")
+                    }
+                    let size          = sdl3::drawable_size(window)
+                    let hud_level_idx = static_assets.options_cfg.hud_level(static_assets.chosen)
+                    let mut warm_hud = hud::Overlay.make(&mut b_alloc, &mut static_assets.battle_ui_renderer, static_assets.hud_cfg, hud_level_idx)
+                    let mut warm_opt = options_screen::Screen.make(&mut b_alloc, &static_assets.options_cfg, &mut static_assets.battle_ui_renderer, &static_assets.battle_baker, mut ctrl.face_arena, static_assets.chosen.ui_size)
+                    let ui_size  = #alloc mut warm_opt.size_to(max(1, size.w), max(1, size.h), mut ctrl.stage_scratch)
+                    let ground   = battle_terrain(assets)
+                    let atmo_cfg = map_battle_weather(spec_ref)
+                    let mut warm_stage = stage::Stage(
+                        view           = window,
+                        renderer       = battle_ren,
+                        card           = card_ref,
+                        prompt         = &static_assets.prompt_look,
+                        sights         = &static_assets.sights,
+                        hud            = some(&mut warm_hud),
+                        options        = some(&mut warm_opt),
+                        ui             = none,
+                        rig            = rig_ref,
+                        marks          = &static_assets.marked,
+                        blood          = &assets.bloody,
+                        preset         = &assets.preset,
+                        atmo           = &static_assets.battle_atmo,
+                        atmo_overrides = atmo_cfg.overrides,
+                        weather        = atmo_cfg.weather,
+                        lens           = static_assets.battle_camera.lens,
+                        length_s       = 3600.0,
+                        ground         = ground,
+                        mode           = stage::Mode.Play,
+                        detail         = pose::Detail.Tiered,
+                        chosen         = static_assets.chosen,
+                        ui_size        = ui_size,
+                        kept           = none,
+                        frames         = 0,
+                        warmup         = 0,
+                        keeps_rows     = false,
+                        least_s        = 0.0,
+                        fitting        = none,
+                        longest        = felt::NO_LONGEST,
+                        keep           = &mut b_alloc,
+                        scratch        = ctrl.stage_scratch,
+                    )
+                    let warming = time::Instant.now()
+                    #alloc stage::warm_up(&mut warm_stage) orelse return
+                    set static_assets.renderer_warmed = true
+                    eprintln("campaign: warmed up 3D battle renderer in ${int(warming.elapsed().secs() * 1000.0)} ms")
+                    #alloc reset_gl_for_campaign(window, mut world_ren)
+                }
+                set job.step = PrepStep.Done
+            }
+            Done => {}
+        }
+    }
+
+    let is_done = if let job_ref = &ctrl.prep_job then job_ref.step == PrepStep.Done else false
+    if is_done {
+        if let done_job = mem::replace(&mut ctrl.prep_job, none) {
+            let own prep = finalize_prep_job(own done_job) orelse return
+            if let old = mem::replace(&mut ctrl.prepared, some(own prep)) {
+                card::close(own old.controls_card)
+            }
+            return true
+        }
+    }
+    return false
+}
+
+struct LiveHookCtx {
+    pump:                 *mut CampaignNetPump,
+    window:               *mut sdl3::GlWindow,
+    window_closed_flag:   *mut bool,
+    campaign_ui_renderer: *mut draw::UiRenderer,
+    overlay_layout:       *mut layout::State,
+    host_incarnation:     u64,
+    battle_gen:           u64,
+    active_seat:          int,
+    key_enter:            int,
+    key_backspace:        int,
+    key_c:                int,
+    prev_enter:           bool,
+    prev_backspace:       bool,
+    prev_c:               bool,
+    withdraw_confirm:     bool,
+    control_intent:       *mut LiveControlIntent,
+    smoke_mode:           bool,
+    smoke_frames:         int,
+    smoke_gl_errors:      int,
+}
+
+// Pumps campaign heartbeats/snapshots during battle join and returns `false` as soon as the campaign
+// host changes incarnation, leaves `battle_gen`, or transitions to a terminal phase (`Idle`, `Aborted`, `Reconciling`).
+#alloc pub fn pump_battle_join_keepalive(net_pump: *mut CampaignNetPump, battle_gen: u64, dt_s: f64) -> bool {
+    let prev_inc = net_pump.client.host_incarnation
+    let _ = #alloc pump(mut net_pump, dt_s)
+    if prev_inc != u64(0) and net_pump.client.host_incarnation != u64(0) and net_pump.client.host_incarnation != prev_inc {
+        return false
+    }
+    if let snap = net_pump.current_snap {
+        if snap.clock.battle.battle_gen != battle_gen {
+            return false
+        }
+        let ended = if snap.clock.battle.phase as cnet::BattlePhase.{
+            Idle, Aborted, Reconciling               => true
+            Preparing, Running, Decided, Withdrawing => false
+        }
+        if ended {
+            return false
+        }
+    }
+    return true
+}
+
+// Invoked continuously during BOTH `Served.join_pumped` (`Hello`/`Cookie`/`Accept`) AND
+// `BattleLoop.join_pumped` (first snapshot wait): keeps campaign heartbeats/snapshots flowing,
+// polls OS window-close events, and aborts immediately when host leaves the active battle gen.
+#alloc fn hook_pump(ctx: *mut LiveHookCtx, dt_s: f64) -> bool {
+    let mut ignored_scroll: f32 = 0.0
+    if not scroll::poll(mut ctx.window, &mut ignored_scroll) {
+        set *ctx.window_closed_flag = true
+        return false
+    }
+    if not #alloc pump_battle_join_keepalive(mut ctx.pump, ctx.battle_gen, dt_s) {
+        return false
+    }
+    if ctx.host_incarnation != u64(0) and ctx.pump.client.host_incarnation != u64(0) and ctx.pump.client.host_incarnation != ctx.host_incarnation {
+        return false
+    }
+    return true
+}
+
+#alloc fn hook_on_frame(ctx: *mut LiveHookCtx, moment: stage::Moment, _served: *served::Served) -> bool {
+    let dt_s = clamp(f64(moment.frame_s), 0.001, 0.10)
+    let _ = #alloc pump(mut ctx.pump, dt_s)
+    if ctx.host_incarnation != u64(0) and ctx.pump.client.host_incarnation != u64(0) and ctx.pump.client.host_incarnation != ctx.host_incarnation {
+        return false
+    }
+
+    let snap = if let cur_snap = ctx.pump.current_snap {
+        cur_snap
+    } else {
+        return true
+    }
+    let battle = &snap.clock.battle
+    let ended  = if battle.phase as cnet::BattlePhase.{
+        Idle, Aborted, Reconciling               => true
+        Preparing, Running, Decided, Withdrawing => false
+    }
+    if ended or battle.battle_gen != ctx.battle_gen {
+        return false
+    }
+
+    let enter_down         = sdl3::down(moment.window, ctx.key_enter)
+    let bs_down            = sdl3::down(moment.window, ctx.key_backspace)
+    let c_down             = sdl3::down(moment.window, ctx.key_c)
+    let enter_edge         = enter_down and not ctx.prev_enter
+    let bs_edge            = bs_down and not ctx.prev_backspace
+    let c_edge             = c_down and not ctx.prev_c
+    set ctx.prev_enter     = enter_down
+    set ctx.prev_backspace = bs_down
+    set ctx.prev_c         = c_down
+
+    if not moment.screen_open {
+        if battle.phase == cnet::BattlePhase.Decided {
+            set ctx.withdraw_confirm = false
+            let already_confirmed    = (battle.confirm_seat_mask & panels::seat_bit_u32(ctx.active_seat)) != u32(0)
+            if enter_edge and not already_confirmed {
+                set ctx.control_intent.want_confirm = true
+            }
+        } else if battle.phase == cnet::BattlePhase.Running {
+            if bs_edge {
+                if not ctx.withdraw_confirm {
+                    set ctx.withdraw_confirm = true
+                } else {
+                    set ctx.withdraw_confirm             = false
+                    set ctx.control_intent.want_withdraw = true
+                }
+            } else if c_edge and ctx.withdraw_confirm {
+                set ctx.withdraw_confirm = false
+            }
+        } else {
+            set ctx.withdraw_confirm = false
+        }
+    }
+
+    if ctx.smoke_mode {
+        set ctx.smoke_frames += 1
+        if ctx.smoke_frames == {
+            20 => {
+                set ctx.withdraw_confirm = true
+            }
+            40 => {
+                set ctx.withdraw_confirm = false
+                if battle.phase == cnet::BattlePhase.Decided {
+                    set ctx.control_intent.want_confirm = true
+                } else {
+                    set ctx.control_intent.want_withdraw = true
+                }
+            }
+            2, 30 => {
+                let gl_check = render::gl_errors("smoke live battle frame")
+                if let _ = gl_check {} else err {
+                    eprintln("campaign smoke: GL error during 3D battle: ${err}")
+                    set ctx.smoke_gl_errors += 1
+                }
+            }
+            else => {}
+        }
+    }
+
+    let mut scratch = mut ctx.pump.pump_scratch.allocator()
+    let _ = flush_live_control_intents(mut ctx.control_intent, mut ctx.pump.client, battle, ctx.active_seat, &mut scratch)
+    mut ctx.pump.pump_scratch.free_all()
+
+    return true
+}
+
+#alloc fn hook_overlay(ctx: *mut LiveHookCtx, w: f32, h: f32) {
+    let snap = if let cur_snap = ctx.pump.current_snap {
+        cur_snap
+    } else {
+        return
+    }
+    let scale  = ctx.campaign_ui_renderer.atlas.scale
+    let view_w = w / scale
+    let view_h = h / scale
+    let mut scratch = mut ctx.pump.pump_scratch.allocator()
+    let cmds = panels::build_live_battle_overlay(
+        mut ctx.overlay_layout,
+        &snap.clock.battle,
+        ctx.active_seat,
+        ctx.withdraw_confirm,
+        view_w,
+        view_h,
+        &mut scratch,
+        { text, style => font::measure_text(&ctx.campaign_ui_renderer.atlas, text, style) },
+    )
+    if cmds.len() > 0 {
+        #alloc draw::draw(mut ctx.campaign_ui_renderer, cmds.slice(0, cmds.len()), int(w), int(h), { _batch, _item =>
+            {}
+        })
+    }
+    mut ctx.pump.pump_scratch.free_all()
+}
+
+pub struct StepResult {
+    pub entered_battle: bool,
+    pub window_closed:  bool,
+}
+
+fn clone_choices(allocator: *mut mem::Allocator, src: choices::Choices) -> choices::Choices {
+    let copied_hud: ?Str = if let level = src.hud_level then some(clone(mut allocator, level)) else none
+    return choices::Choices(
+        violence     = src.violence,
+        look_share   = src.look_share,
+        flick_share  = src.flick_share,
+        invert_pitch = src.invert_pitch,
+        hud_level    = copied_hud,
+        ui_size      = src.ui_size,
+    )
+}
+
+fn host_still_active_for_gen(net_pump: *CampaignNetPump, battle_gen: u64) -> bool {
+    let snap = if let cur = net_pump.current_snap {
+        cur
+    } else {
+        return false
+    }
+    if snap.clock.battle.battle_gen != battle_gen {
+        return false
+    }
+    return if snap.clock.battle.phase as cnet::BattlePhase.{
+        Preparing, Running, Decided, Withdrawing => true
+        Idle, Reconciling, Aborted               => false
+    }
+}
+
+fn handle_post_battle_reentry_state(ctrl: *mut BattleController, net_pump: *mut CampaignNetPump, battle_gen: u64, window_closed: bool, local_interrupted: bool) {
+    if let snap = net_pump.current_snap {
+        observe_authoritative_snapshot(&mut ctrl.entry_policy, snap.clock.battle.phase, snap.clock.battle.battle_gen)
+        let _ = reconcile_buffered_invite(mut net_pump.client, snap.clock.battle.phase, snap.clock.battle.battle_gen)
+    }
+    if window_closed {
+        record_unrecoverable_gen_failure(&mut ctrl.entry_policy, battle_gen)
+        return
+    }
+    if local_interrupted and host_still_active_for_gen(net_pump, battle_gen) {
+        let attempts = record_local_interruption(&mut ctrl.entry_policy, battle_gen, ctrl.clock_sec)
+        let mut scratch = mut net_pump.pump_scratch.allocator()
+        let toast_text = if attempts < MAX_REENTRY_ATTEMPTS {
+            fmt(&mut scratch, "BATTLE_INTERRUPTED | RETRYING (${attempts}/${MAX_REENTRY_ATTEMPTS})")
+        } else {
+            fmt(&mut scratch, "BATTLE_INTERRUPTED | RETRIES_EXHAUSTED")
+        }
+        pal::set_toast(mut net_pump.ui_state, ok = false, text = toast_text, ttl_s = 6.0)
+        mut net_pump.pump_scratch.free_all()
+    }
+}
+
+#alloc fn run_live_battle(
+    ctrl:                 *mut BattleController,
+    prep:                 own PreparedBattle,
+    setup_alloc:          *mut mem::Allocator,
+    static_assets:        *mut BattleStaticAssets,
+    assets:               *wscene::RenderAssets,
+    window:               *mut sdl3::GlWindow,
+    world_ren:            *mut wrender::WorldRenderer,
+    campaign_ui_renderer: *mut draw::UiRenderer,
+    net_pump:             *mut CampaignNetPump,
+    host_peer:            udp::Peer,
+    battle_port:          int,
+    battle_key:           u64,
+    active_seat:          int,
+    win_title:            Str,
+    smoke_mode:           bool,
+) -> StepResult {
+    let battle_gen = prep.battle_gen
+    let mut b_alloc    = mut ctrl.battle_client_arena.allocator()
+    let mut battle_ren = #alloc ensure_battle_renderer(mut setup_alloc, mut static_assets, assets, window) orelse err {
+        eprintln("campaign: failed to prepare battle renderer: ${err}")
+        pal::set_toast(mut net_pump.ui_state, ok = false, text = "BATTLE_RENDERER_FAILED", ttl_s = 6.0)
+        card::close(own prep.controls_card)
+        sdl3::set_relative_mouse(mut window, false)
+        #alloc sdl3::set_title(window, &mut b_alloc, win_title)
+        #alloc reset_gl_for_campaign(window, mut world_ren)
+        log_and_free_battle_arenas(mut ctrl)
+        handle_post_battle_reentry_state(mut ctrl, mut net_pump, battle_gen, window_closed = false, local_interrupted = true)
+        return StepResult(entered_battle = true, window_closed = false)
+    }
+
+    ensure_live_intent_for_gen(&mut ctrl.live_intent, battle_gen)
+    let mut window_closed_flag = false
+    let mut hook_ctx           = LiveHookCtx(
+        pump                 = net_pump,
+        window               = window,
+        window_closed_flag   = &mut window_closed_flag,
+        campaign_ui_renderer = campaign_ui_renderer,
+        overlay_layout       = &mut static_assets.overlay_layout,
+        host_incarnation     = net_pump.client.host_incarnation,
+        battle_gen           = battle_gen,
+        active_seat          = active_seat,
+        key_enter            = static_assets.key_enter,
+        key_backspace        = static_assets.key_backspace,
+        key_c                = static_assets.key_c,
+        prev_enter           = sdl3::down(window, static_assets.key_enter),
+        prev_backspace       = sdl3::down(window, static_assets.key_backspace),
+        prev_c               = sdl3::down(window, static_assets.key_c),
+        withdraw_confirm     = false,
+        control_intent       = &mut ctrl.live_intent,
+        smoke_mode           = smoke_mode,
+        smoke_frames         = 0,
+        smoke_gl_errors      = 0,
+    )
+    let mut hooks = play_battle::Hooks(
+        ctx               = &mut hook_ctx,
+        pump              = hook_pump,
+        on_frame          = hook_on_frame,
+        overlay           = hook_overlay,
+        out_window_closed = some(&mut window_closed_flag),
+    )
+
+    let battle_peer = udp::Peer(address = host_peer.address, port = battle_port)
+    let started     = time::Instant.now()
+    let joining     = time::Instant.now()
+    let own served_client = #alloc play_battle::join_served_pumped(
+        &mut b_alloc,
+        battle_peer,
+        prep.built.digest,
+        battle_key,
+        &prep.built.content,
+        &static_assets.battle_net,
+        prep.side_indices.slice(0, prep.side_indices.len()),
+        prep.group_banners.slice(0, prep.group_banners.len()),
+        &prep.drawn,
+        &prep.dressed,
+        measure = true,
+        played  = true,
+        hooks   = mut hooks,
+    ) orelse err {
+        eprintln("campaign: live 3D battle join ended at port ${battle_port}: ${err}")
+        card::close(own prep.controls_card)
+        let _ = mut battle_ren.drain(&mut b_alloc)
+        sdl3::set_relative_mouse(mut window, false)
+        #alloc sdl3::set_title(window, &mut b_alloc, win_title)
+        #alloc reset_gl_for_campaign(window, mut world_ren)
+        log_and_free_battle_arenas(mut ctrl)
+        let interrupted = not window_closed_flag and host_still_active_for_gen(net_pump, battle_gen)
+        handle_post_battle_reentry_state(mut ctrl, mut net_pump, battle_gen, window_closed = window_closed_flag, local_interrupted = interrupted)
+        return StepResult(entered_battle = true, window_closed = window_closed_flag)
+    }
+    eprintln("campaign: joined live 3D battle gen=${battle_gen} seat=${served_client.seat} on port ${battle_port} after ${int(joining.elapsed().secs() * 1000.0)} ms")
+    set ctrl.battles_entered += 1
+
+    let size          = sdl3::drawable_size(window)
+    let hud_level_idx = static_assets.options_cfg.hud_level(static_assets.chosen)
+    let mut battle_hud = hud::Overlay.make(&mut b_alloc, &mut static_assets.battle_ui_renderer, static_assets.hud_cfg, hud_level_idx)
+    let mut screen     = options_screen::Screen.make(&mut b_alloc, &static_assets.options_cfg, &mut static_assets.battle_ui_renderer, &static_assets.battle_baker, mut ctrl.face_arena, static_assets.chosen.ui_size)
+    let ui_size = #alloc mut screen.size_to(max(1, size.w), max(1, size.h), mut ctrl.stage_scratch)
+    let mut fitting = scene_size::Fitting.make(&mut b_alloc, assets.seen.scene_size, render::GPU_LAG, battle_ren.targets())
+    let atmo_cfg = map_battle_weather(&prep.spec)
+    let ground   = battle_terrain(assets)
+
+    let mut on_stage = stage::Stage(
+        view           = window,
+        renderer       = battle_ren,
+        card           = &prep.controls_card,
+        prompt         = &static_assets.prompt_look,
+        sights         = &static_assets.sights,
+        hud            = some(&mut battle_hud),
+        options        = some(&mut screen),
+        ui             = none,
+        rig            = &prep.rig,
+        marks          = &static_assets.marked,
+        blood          = &assets.bloody,
+        preset         = &assets.preset,
+        atmo           = &static_assets.battle_atmo,
+        atmo_overrides = atmo_cfg.overrides,
+        weather        = atmo_cfg.weather,
+        lens           = static_assets.battle_camera.lens,
+        length_s       = 3600.0,
+        ground         = ground,
+        mode           = stage::Mode.Play,
+        detail         = pose::Detail.Tiered,
+        chosen         = static_assets.chosen,
+        ui_size        = ui_size,
+        kept           = if let mut kept = &mut static_assets.kept_choices then some(kept) else none,
+        frames         = 0,
+        warmup         = 0,
+        keeps_rows     = false,
+        least_s        = 0.0,
+        fitting        = some(&mut fitting),
+        longest        = felt::NO_LONGEST,
+        keep           = &mut b_alloc,
+        scratch        = ctrl.stage_scratch,
+    )
+    let mut driving = play_battle::Driving(
+        camera      = &static_assets.battle_camera,
+        chase       = static_assets.battle_camera.chase(0.0),
+        script      = none,
+        tuning      = static_assets.tuning,
+        played      = true,
+        looks       = not smoke_mode,
+        captured    = false,
+        cursor_down = static_assets.options_cfg.cursor_down,
+        screened    = false,
+        taken       = controls::NONE_TAKEN,
+        melee       = some(prep.built.content.melee),
+        pick        = pick::Pick.fresh(),
+        ways        = pick::FRESH,
+    )
+
+    let take_over_s = f32(prep.built.content.tuning.take_over_ticks) / f32(prep.built.content.tuning.tick_hz)
+    let painted     = assets.painted.slice(0, assets.painted.len())
+    let outcome     = #alloc play_battle::show_served_with_hooks(
+        &mut on_stage,
+        &mut served_client,
+        &mut driving,
+        &static_assets.marked,
+        &prep.told,
+        mut ctrl.feed_arena,
+        started,
+        joining,
+        card_at_join = not smoke_mode,
+        take_over_s  = take_over_s,
+        shapes       = &assets.shapes,
+        painted      = painted,
+        steps        = none,
+        hooks        = mut hooks,
+    )
+    mut on_stage.keep_choices(retry = true)
+    set static_assets.chosen = clone_choices(mut setup_alloc, on_stage.chosen)
+
+    let outcome_info = if let res = outcome {
+        struct(closed = res.window_closed, interrupted = false)
+    } else err {
+        eprintln("campaign: live 3D battle ended with error: ${err}")
+        struct(closed = false, interrupted = true)
+    }
+    let window_closed = window_closed_flag or outcome_info.closed
+    let still_active  = host_still_active_for_gen(net_pump, battle_gen)
+
+    set ctrl.smoke_battle_frames += hook_ctx.smoke_frames
+    set ctrl.smoke_gl_errors     += hook_ctx.smoke_gl_errors
+
+    // Guaranteed LIFO cleanup on EVERY exit path (normal return, abort, error, or window close).
+    // Only send `Leave` when the host finished the battle or the player closed the window; on a
+    // recoverable interruption keep the seat warm for bounded re-entry.
+    served::close(own served_client, &mut b_alloc, leaves = window_closed or not still_active)
+    card::close(own prep.controls_card)
+    let _ = mut battle_ren.drain(&mut b_alloc)
+    sdl3::set_relative_mouse(mut window, false)
+    #alloc sdl3::set_title(window, &mut b_alloc, win_title)
+    #alloc reset_gl_for_campaign(window, mut world_ren)
+    log_and_free_battle_arenas(mut ctrl)
+
+    handle_post_battle_reentry_state(mut ctrl, mut net_pump, battle_gen, window_closed = window_closed, local_interrupted = outcome_info.interrupted or (not window_closed and still_active))
+
+    return StepResult(entered_battle = true, window_closed = window_closed)
+}
+
+// Shared production pre-entry state machine executed on every campaign frame:
+// - resets generation-scoped controller state on host incarnation change (preserving on same-host reconnect)
+// - reconciles buffered invites, authoritative completion watermarks, and pending live control intents
+// - drives terminal-phase & non-participant preparation cleanup automatically
+// - steps cooperative `Preparing` stages and retry-safe `BattleReady` submission
+// - flushes surviving `LiveControlIntent` confirm/withdraw requests even while outside the 3D battle loop
+// Returns `true` ONLY when `battle` is in an active enterable phase (`Running`/`Decided`/`Withdrawing`).
+#alloc fn step_battle_controller_pre_entry[C](
+    ctrl:         *mut BattleController,
+    net_pump:     *mut CampaignNetPump,
+    active_seat:  int,
+    dt_s:         f64,
+    ops_ctx:      *mut C,
+    do_cleanup:   *#alloc fn(*mut C, *mut BattleController),
+    do_prep_step: *#alloc fn(*mut C, *mut BattleController, *cw::BattleSpec) -> bool | PrepareError,
+) -> bool {
+    set ctrl.clock_sec += max(0.0, dt_s)
+
+    let cur_inc = net_pump.client.host_incarnation
+    if cur_inc != u64(0) and cur_inc != ctrl.last_host_incarnation {
+        if ctrl.last_host_incarnation != u64(0) {
+            #alloc do_cleanup(mut ops_ctx, mut ctrl)
+            set ctrl.entry_policy = BattleEntryPolicy.fresh()
+            set ctrl.ready_cmd    = ReadyCommandState.idle()
+            set ctrl.live_intent  = LiveControlIntent.for_gen(u64(0))
+            set net_pump.ui_state.last_ack_seq_seen = 0
+            if not net_pump.client.has_snapshot {
+                set *net_pump.current_snap = none
+                mut net_pump.snap_arena_a.free_all()
+                mut net_pump.snap_arena_b.free_all()
+            }
+        }
+        set ctrl.last_host_incarnation = cur_inc
+    }
+
+    let battle = if let snap = net_pump.current_snap {
+        snap.clock.battle
+    } else {
+        return false
+    }
+
+    // Reconcile buffered private invite, authoritative generation status, and live control intents BEFORE any phase gate.
+    // Never retires a newer-gen ACKed invite (`invite_gen > battle.battle_gen`) on a stale `Idle` snapshot.
+    let _ = reconcile_buffered_invite(mut net_pump.client, battle.phase, battle.battle_gen)
+    observe_authoritative_snapshot(&mut ctrl.entry_policy, battle.phase, battle.battle_gen)
+    reconcile_live_control_intent(&mut ctrl.live_intent, battle.phase, battle.battle_gen)
+
+    let terminal_phase = if battle.phase as cnet::BattlePhase.{
+        Idle, Aborted, Reconciling               => true
+        Preparing, Running, Decided, Withdrawing => false
+    }
+    if terminal_phase {
+        let mut scratch = mut net_pump.pump_scratch.allocator()
+        let _ = flush_ready_intent(&mut ctrl.ready_cmd, mut net_pump.client, battle.phase, battle.battle_gen, active_seat, battle.ready_seat_mask, &mut scratch)
+        mut net_pump.pump_scratch.free_all()
+        if ctrl.prep_job != none or ctrl.prepared != none {
+            #alloc do_cleanup(mut ops_ctx, mut ctrl)
+        }
+        return false
+    }
+
+    // Temporarily disconnected (`active_seat < 0` or client unassigned): seat identity is unavailable,
+    // NOT an authoritative non-participant verdict. Preserve pending intents and preparation state
+    // across disconnected campaign frames until reconnection confirms membership or the host
+    // completes, supersedes, or restarts the battle.
+    if active_seat < 0 or net_pump.client.assigned_seat < 0 {
+        return false
+    }
+
+    if not panels::is_battle_participant(&battle, active_seat) {
+        if ctrl.live_intent.battle_gen <= battle.battle_gen {
+            set ctrl.live_intent = LiveControlIntent.for_gen(u64(0))
+        }
+        if ctrl.ready_cmd.pending_gen <= battle.battle_gen and ctrl.ready_cmd.sent_gen <= battle.battle_gen {
+            set ctrl.ready_cmd = ReadyCommandState.idle()
+        }
+        if ctrl.prep_job != none or ctrl.prepared != none {
+            #alloc do_cleanup(mut ops_ctx, mut ctrl)
+        }
+        return false
+    }
+
+    if battle.phase == cnet::BattlePhase.Preparing {
+        let mut scratch = mut net_pump.pump_scratch.allocator()
+        let _ = flush_ready_intent(&mut ctrl.ready_cmd, mut net_pump.client, battle.phase, battle.battle_gen, active_seat, battle.ready_seat_mask, &mut scratch)
+        mut net_pump.pump_scratch.free_all()
+
+        if ctrl.ready_cmd.sent_gen == battle.battle_gen or ctrl.ready_cmd.pending_gen == battle.battle_gen {
+            return false
+        }
+        if battle.battle_gen <= ctrl.entry_policy.authoritatively_finished_gen {
+            return false
+        }
+        if not battle.has_spec or not net_pump.client.has_battle_invite or net_pump.client.invite_battle_gen != battle.battle_gen {
+            return false
+        }
+
+        let done = #alloc do_prep_step(mut ops_ctx, mut ctrl, &battle.spec) orelse err {
+            eprintln("campaign: battle prepare failed for gen=${battle.battle_gen}: ${err}")
+            #alloc do_cleanup(mut ops_ctx, mut ctrl)
+            record_unrecoverable_gen_failure(&mut ctrl.entry_policy, battle.battle_gen)
+            pal::set_toast(mut net_pump.ui_state, ok = false, text = "BATTLE_PREPARE_FAILED", ttl_s = 6.0)
+            queue_ready_intent(&mut ctrl.ready_cmd, battle.battle_gen, ok = false)
+            let mut tx_scratch = mut net_pump.pump_scratch.allocator()
+            let _ = flush_ready_intent(&mut ctrl.ready_cmd, mut net_pump.client, battle.phase, battle.battle_gen, active_seat, battle.ready_seat_mask, &mut tx_scratch)
+            mut net_pump.pump_scratch.free_all()
+            return false
+        }
+        if done {
+            queue_ready_intent(&mut ctrl.ready_cmd, battle.battle_gen, ok = true)
+            let mut tx_scratch = mut net_pump.pump_scratch.allocator()
+            let _ = flush_ready_intent(&mut ctrl.ready_cmd, mut net_pump.client, battle.phase, battle.battle_gen, active_seat, battle.ready_seat_mask, &mut tx_scratch)
+            mut net_pump.pump_scratch.free_all()
+        }
+        return false
+    }
+
+    // Active battle phase (`Running`, `Decided`, `Withdrawing`): flush any surviving pending confirm/withdraw
+    // intents even while outside the 3D battle loop (e.g. during reconnect or re-entry backoff).
+    {
+        let mut scratch = mut net_pump.pump_scratch.allocator()
+        let _ = flush_live_control_intents(&mut ctrl.live_intent, mut net_pump.client, &battle, active_seat, &mut scratch)
+        mut net_pump.pump_scratch.free_all()
+    }
+    return true
+}
+
+struct HeadlessPrepOps {
+    render_dir:    Str,
+    base_battle:   *battle_content::BaseContent,
+    battle_net:    *net_content::Net,
+    battle_idling: idle::Idle,
+    battle_atmo:   *atmosphere::Atmosphere,
+    marked:        *marks::Marks,
+    assets:        *wscene::RenderAssets,
+}
+
+#alloc fn headless_pre_entry_cleanup(_ops: *mut HeadlessPrepOps, ctrl: *mut BattleController) {
+    let _ = cleanup_battle_preparation_headless(mut ctrl)
+}
+
+#alloc fn headless_pre_entry_step(
+    ops:      *mut HeadlessPrepOps,
+    ctrl:     *mut BattleController,
+    spec_src: *cw::BattleSpec,
+) -> bool | PrepareError {
+    let need_new = if let job_ref = &ctrl.prep_job then job_ref.battle_gen != spec_src.battle_gen else true
+    if need_new {
+        let _ = cleanup_battle_preparation_headless(mut ctrl)
+        let own fresh = PrepJob.begin(spec_src.battle_gen)
+        if let old = mem::replace(&mut ctrl.prep_job, some(own fresh)) {
+            close_prep_job(own old)
+        }
+    }
+    let mut b_alloc = mut ctrl.battle_client_arena.allocator()
+    if let mut job = &mut ctrl.prep_job {
+        let _ = step_prep_cpu_stage(
+            mut job,
+            &mut b_alloc,
+            ops.render_dir,
+            ops.base_battle,
+            ops.battle_net,
+            ops.battle_idling,
+            ops.battle_atmo,
+            ops.marked,
+            ops.assets,
+            spec_src,
+        ) orelse return
+        return job.step == PrepStep.OpenRenderer
+    }
+    return false
+}
+
+// Headless production entry driving the exact same `step_battle_controller_pre_entry` state machine
+// through all CPU preparation stages (`BuildSpec -> LoadPosesAndRig -> LoadUnitsAndResults`), abort cleanup,
+// host incarnation resets, and out-of-battle live control intent flushing without requiring an OpenGL window.
+#alloc pub fn step_battle_mode_headless(
+    ctrl:          *mut BattleController,
+    net_pump:      *mut CampaignNetPump,
+    render_dir:    Str,
+    base_battle:   *battle_content::BaseContent,
+    battle_net:    *net_content::Net,
+    battle_idling: idle::Idle,
+    battle_atmo:   *atmosphere::Atmosphere,
+    marked:        *marks::Marks,
+    assets:        *wscene::RenderAssets,
+    active_seat:   int,
+    dt_s:          f64,
+) -> bool {
+    let mut ops = HeadlessPrepOps(
+        render_dir    = render_dir,
+        base_battle   = base_battle,
+        battle_net    = battle_net,
+        battle_idling = battle_idling,
+        battle_atmo   = battle_atmo,
+        marked        = marked,
+        assets        = assets,
+    )
+    return #alloc step_battle_controller_pre_entry(
+        mut ctrl,
+        mut net_pump,
+        active_seat,
+        dt_s,
+        &mut ops,
+        headless_pre_entry_cleanup,
+        headless_pre_entry_step,
+    )
+}
+
+struct WindowPrepOps {
+    setup_alloc:   *mut mem::Allocator,
+    static_assets: *mut BattleStaticAssets,
+    assets:        *wscene::RenderAssets,
+    window:        *mut sdl3::GlWindow,
+    world_ren:     *mut wrender::WorldRenderer,
+}
+
+#alloc fn window_pre_entry_cleanup(ops: *mut WindowPrepOps, ctrl: *mut BattleController) {
+    #alloc cleanup_battle_preparation(mut ctrl, mut ops.static_assets, ops.window, mut ops.world_ren)
+}
+
+#alloc fn window_pre_entry_step(
+    ops:      *mut WindowPrepOps,
+    ctrl:     *mut BattleController,
+    spec_src: *cw::BattleSpec,
+) -> bool | PrepareError {
+    return #alloc step_cooperative_prepare(mut ctrl, mut ops.setup_alloc, mut ops.static_assets, ops.assets, mut ops.window, mut ops.world_ren, spec_src)
+}
+
+struct HeadlessJoinPumpCtx {
+    net_pump:   *mut CampaignNetPump,
+    battle_gen: u64,
+}
+
+#alloc fn headless_join_pump(ctx: *mut HeadlessJoinPumpCtx, dt_s: f64) -> bool {
+    return #alloc pump_battle_join_keepalive(mut ctx.net_pump, ctx.battle_gen, dt_s)
+}
+
+#alloc fn noop_join_on_frame(_ctx: *mut HeadlessJoinPumpCtx, _moment: stage::Moment, _served: *served::Served) -> bool {
+    return true
+}
+
+#alloc fn noop_join_overlay(_ctx: *mut HeadlessJoinPumpCtx, _w: f32, _h: f32) {}
+
+// Runs `play_battle::join_served_pumped` using the CPU-prepared `ctrl.prep_job` assets and the
+// production `pump_battle_join_keepalive` campaign pump so headless integration tests can verify
+// real host-abort cancellation during the initial battle UDP handshake.
+#alloc pub fn join_headless_prep_against_peer(
+    ctrl:        *mut BattleController,
+    net_pump:    *mut CampaignNetPump,
+    battle_net:  *net_content::Net,
+    battle_peer: udp::Peer,
+    battle_gen:  u64,
+    battle_key:  u64,
+) -> own served::Served | served::JoinError {
+    let job = if let job_ref = &ctrl.prep_job {
+        job_ref
+    } else {
+        panic("join_headless_prep_against_peer requires active prep_job")
+    }
+    let built_ref = if let built_val = &job.built        then built_val else panic("prep_job missing built battle")
+    let side_ref  = if let sides_val = &job.side_indices then sides_val else panic("prep_job missing side_indices")
+    let ban_ref = if let banners_val = &job.group_banners then banners_val else panic("prep_job missing group_banners")
+    let drawn_ref = if let drawn_val = &job.drawn     then drawn_val   else panic("prep_job missing drawn units")
+    let dress_ref = if let dressed_val = &job.dressed then dressed_val else panic("prep_job missing dressed avatars")
+    let mut b_alloc = mut ctrl.battle_client_arena.allocator()
+    let mut ctx     = HeadlessJoinPumpCtx(net_pump = net_pump, battle_gen = battle_gen)
+    let mut hooks   = play_battle::Hooks(
+        ctx               = &mut ctx,
+        pump              = headless_join_pump,
+        on_frame          = noop_join_on_frame,
+        overlay           = noop_join_overlay,
+        out_window_closed = none,
+    )
+    return #alloc play_battle::join_served_pumped(
+        &mut b_alloc,
+        battle_peer,
+        built_ref.digest,
+        battle_key,
+        &built_ref.content,
+        battle_net,
+        side_ref.slice(0, side_ref.len()),
+        ban_ref.slice(0, ban_ref.len()),
+        drawn_ref,
+        dress_ref,
+        measure = false,
+        played  = true,
+        hooks   = mut hooks,
+    )
+}
+
+// Drives the Preparing -> Running -> Idle/Aborted client battle state machine cooperatively on each
+// campaign frame so SDL events, campaign heartbeats, and overlays never freeze during preparation.
+#alloc pub fn step_battle_mode(
+    ctrl:                 *mut BattleController,
+    setup_alloc:          *mut mem::Allocator,
+    static_assets:        *mut BattleStaticAssets,
+    assets:               *wscene::RenderAssets,
+    window:               *mut sdl3::GlWindow,
+    world_ren:            *mut wrender::WorldRenderer,
+    campaign_ui_renderer: *mut draw::UiRenderer,
+    net_pump:             *mut CampaignNetPump,
+    host_peer:            udp::Peer,
+    active_seat:          int,
+    win_title:            Str,
+    smoke_mode:           bool,
+    dt_s:                 f64,
+) -> StepResult {
+    let mut ops = WindowPrepOps(
+        setup_alloc   = setup_alloc,
+        static_assets = static_assets,
+        assets        = assets,
+        window        = window,
+        world_ren     = world_ren,
+    )
+    let active_enterable = #alloc step_battle_controller_pre_entry(
+        mut ctrl,
+        mut net_pump,
+        active_seat,
+        dt_s,
+        &mut ops,
+        window_pre_entry_cleanup,
+        window_pre_entry_step,
+    )
+    if not active_enterable {
+        return StepResult(entered_battle = false, window_closed = false)
+    }
+
+    let battle = if let snap = net_pump.current_snap {
+        snap.clock.battle
+    } else {
+        return StepResult(entered_battle = false, window_closed = false)
+    }
+
+    // Active participant entering or re-entering Running / Decided / Withdrawing:
+    if not can_enter_battle_gen(&ctrl.entry_policy, battle.phase, battle.battle_gen, ctrl.clock_sec) {
+        return StepResult(entered_battle = false, window_closed = false)
+    }
+    if battle.battle_port <= 0 or not net_pump.client.has_battle_invite or net_pump.client.invite_battle_gen != battle.battle_gen {
+        return StepResult(entered_battle = false, window_closed = false)
+    }
+    let battle_key = net_pump.client.invite_battle_key
+
+    // Ensure we have a matching `PreparedBattle` (prepared during `Preparing`, or cooperatively rebuilt on re-entry/late join).
+    let needs_prepare = if let prep_ref = &ctrl.prepared then prep_ref.battle_gen != battle.battle_gen else true
+    if needs_prepare {
+        if not battle.has_spec {
+            return StepResult(entered_battle = false, window_closed = false)
+        }
+        let done = #alloc step_cooperative_prepare(mut ctrl, mut setup_alloc, mut static_assets, assets, mut window, mut world_ren, &battle.spec) orelse err {
+            eprintln("campaign: late battle prepare failed for gen=${battle.battle_gen}: ${err}")
+            #alloc cleanup_battle_preparation(mut ctrl, mut static_assets, window, mut world_ren)
+            record_unrecoverable_gen_failure(&mut ctrl.entry_policy, battle.battle_gen)
+            pal::set_toast(mut net_pump.ui_state, ok = false, text = "BATTLE_PREPARE_FAILED", ttl_s = 6.0)
+            return StepResult(entered_battle = false, window_closed = false)
+        }
+        if not done {
+            return StepResult(entered_battle = false, window_closed = false)
+        }
+    }
+
+    if let prep = mem::replace(&mut ctrl.prepared, none) {
+        return #alloc run_live_battle(
+            mut ctrl,
+            own prep,
+            mut setup_alloc,
+            mut static_assets,
+            assets,
+            mut window,
+            mut world_ren,
+            mut campaign_ui_renderer,
+            mut net_pump,
+            host_peer,
+            battle.battle_port,
+            battle_key,
+            active_seat,
+            win_title,
+            smoke_mode,
+        )
+    }
+    return StepResult(entered_battle = false, window_closed = false)
+}

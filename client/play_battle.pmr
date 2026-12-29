@@ -1,0 +1,940 @@
+// SPDX-FileCopyrightText: Björn Roberg
+// SPDX-License-Identifier: EUPL-1.2
+//
+// Reusable live 3D battle client adapter shared by the standalone `client` binary and the single-window
+// `campaign_client` live-battle mode: steering, snapshot join (with optional host/campaign pumping),
+// per-frame battle loop, stage integration with pre-swap overlay & frame hooks, and post-battle diagnostics.
+import "std/os"
+import "std/time"
+import "std/vecmath"
+import "vendor/sdl3"
+import "../core/battle/content" as battle_content
+import "../core/battle/melee" as battle_melee
+import "../core/battle/orders"
+import "../core/game"
+import "../core/net/content" as net_content
+import "../core/net/udp"
+import "../core/shapes/bodies"
+import "../core/shapes/units"
+import "../core/stats/histogram"
+import "./avatars"
+import "./battle_view"
+import "./bench"
+import "./camera"
+import "./camera_path"
+import "./card"
+import "./command"
+import "./controls"
+import "./follow"
+import "./marks"
+import "./pick"
+import "./pose"
+import "./prompt"
+import "./results"
+import "./served"
+import "./sides"
+import "./spectate_gate"
+import "./stage"
+import "./standard"
+import "./stepped"
+import "./ui/hud"
+import "./view_clock"
+
+pub error HostSilent { waited_s: f64 }
+
+// A scripted run that asked for orders the client did not give, as they pointed off the field, so the run did not
+// show what its script says. Orders still on their way when the run ends are not lost: a short run can end first.
+pub error OrdersLost { not_given: int }
+
+pub error BattleError = stage::ShowError | served::JoinError | card::CardFailed | HostSilent | OrdersLost | spectate_gate::GateError
+
+// Outcome of a served battle stage run, distinguishing clean hook abort and OS window close.
+pub struct ServedOutcome {
+    pub tally:           bench::Tally,
+    pub window_closed:   bool,
+    pub aborted_by_hook: bool,
+}
+
+// Optional caller hooks driving an enclosing host/campaign loop, pre-swap overlay banner, and
+// out-of-band OS window-close reporting (preserved even when `BattleLoop.finish` returns an error).
+pub struct Hooks[C] {
+    pub ctx:               *mut C,
+    pub pump:              *#alloc fn(*mut C, f64) -> bool,
+    pub on_frame:          *#alloc fn(*mut C, stage::Moment, *served::Served) -> bool,
+    pub overlay:           *#alloc fn(*mut C, f32, f32),
+    pub out_window_closed: ?*mut bool,
+}
+
+// Performs the initial UDP `Hello`/`Cookie`/`Accept` battle join while continuously running
+// `hooks.pump`, so host heartbeats, snapshot intake, abort detection, and OS window-close checks
+// stay active before the first-snapshot wait loop even begins.
+#alloc pub fn join_served_pumped[C](
+    allocator: *mut mem::Allocator,
+    host:      udp::Peer,
+    digest:    u64,
+    key:       u64,
+    battle:    *battle_content::Content,
+    net:       *net_content::Net,
+    painted:   []int,
+    flown:     []int,
+    drawn:     *units::Units,
+    dressed:   *avatars::Avatars,
+    measure:   bool,
+    played:    bool,
+    mut hooks: Hooks[C],
+) -> own served::Served | served::JoinError {
+    return #alloc served::Served.join_pumped(
+        mut allocator,
+        host,
+        digest,
+        key,
+        battle,
+        net,
+        painted,
+        flown,
+        drawn,
+        dressed,
+        measure,
+        played,
+        mut hooks.ctx,
+        hooks.pump,
+    )
+}
+
+// Propagates `window_closed` out-of-band BEFORE calling `finish_fn`, so a simultaneous `HostSilent`
+// or `OrdersLost` finish error can never swallow the player's OS window-close intent.
+pub fn finalize_served_stage(
+    tally:             bench::Tally,
+    window_closed:     bool,
+    aborted_by_hook:   bool,
+    out_window_closed: ?*mut bool,
+    finish_fn:         #block() -> Nothing | BattleError,
+) -> ServedOutcome | BattleError {
+    if window_closed {
+        if let mut out_flag = out_window_closed {
+            set *out_flag = true
+        }
+    }
+    if not aborted_by_hook {
+        finish_fn() orelse return
+    }
+    return ServedOutcome(tally = tally, window_closed = window_closed, aborted_by_hook = aborted_by_hook)
+}
+
+fn noop_pump (_ctx: *mut int, _dt_s: f64) -> bool { return true }
+fn noop_frame(_ctx: *mut int, _moment: stage::Moment, _client: *served::Served) -> bool { return true }
+fn noop_overlay(_ctx: *mut int, _w: f32, _h: f32) {}
+
+// What moves the camera and the player's avatar: the player at the keyboard and mouse, or the scenario's script
+// when no one plays.
+pub struct Driving {
+    pub camera:      *camera::Camera,
+    pub chase:       ?follow::Chase,         // how a camera that follows the avatar stands; none for a path
+    pub script:      ?controls::Script,
+    pub tuning:      controls::Tuning,
+    pub played:      bool,
+    pub looks:       bool,                   // whether the player looks around with the mouse, which a camera that follows them lets them
+    pub captured:    bool,                   // whether the window holds the mouse to look, its cursor hidden
+    pub cursor_down: f32,                    // where the cursor starts on the options screen, as a share of the window's height from its top
+    pub screened:    bool,                   // whether the options screen was open in the last frame
+    pub taken:       controls::Taken,        // what was held as the options screen closed, until it is let go
+    pub melee:       ?battle_melee::Rules,   // the aims a battle's melee has, which the mouse's flicks pick from; none before a battle
+    pub pick:        pick::Pick,             // what the mouse has moved toward the next flick
+    pub ways:        pick::Ways,             // the ways held
+}
+
+// Holds a new body's ways, and forgets what the mouse moved for the old one.
+pub fn new_body(driving: *mut Driving) {
+    set driving.pick = pick::Pick.fresh()
+    set driving.ways = pick::FRESH
+}
+
+// What the player, or the script, asks at `moment`; nothing in a run with neither. The mouse looks, its cursor
+// captured, unless the player holds the key that frees it to point, or a screen is open over the battle, which has the
+// keys too. While the mouse looks, its flicks pick the ways held for the avatar, which wields `weapon`.
+pub fn asked(driving: *mut Driving, mut moment: stage::Moment, weapon: int) -> controls::Controls {
+    if driving.played {
+        let tuning   = driving.tuning.fitted(moment.chosen)
+        let looking  = driving.looks and not moment.ui_owns_mouse and not moment.screen_open and not controls::pointing(moment.window, &tuning)
+        let switched = looking != driving.captured
+        if switched {
+            sdl3::set_relative_mouse(mut moment.window, looking)
+            if not looking {
+                controls::put_cursor(mut moment.window, controls::CROSSHAIR_DOWN)
+            }
+            set driving.captured = looking
+        }
+        if moment.screen_open and not driving.screened {
+            controls::put_cursor(mut moment.window, driving.cursor_down)
+        }
+        set driving.screened = moment.screen_open
+        if moment.screen_open {
+            set driving.taken = controls::Taken.held(moment.window)
+        } else {
+            mut driving.taken.let_go(moment.window)
+        }
+        // a flick picks before the asks are read, so a press in the same frame goes its way
+        let listens = looking and not switched and not driving.camera.flying(&driving.chase)
+        if let rules = &driving.melee and weapon >= 0 {
+            if let way = mut driving.pick.take(&tuning.pick, rules, moment.window.mouse_dx, moment.window.mouse_dy, moment.frame_s, listens) {
+                mut driving.ways.picked(rules, weapon, way)
+            }
+        }
+        let mut asks = controls::read(moment.window, &tuning, &driving.taken, moment.frame_s, moment.scrolled, driving.ways, looking, switched)
+        if moment.screen_open {
+            return controls::aside(asks)
+        }
+        if moment.ui_owns_mouse {
+            set asks.strike = controls::NO_STRIKE
+            set asks.guard  = none
+            set asks.march  = controls::CANCEL_MARCH
+            if let order = asks.order and ((order as controls::Ask.March) or (order as controls::Ask.Engage)) {
+                set asks.order = none
+            }
+        }
+        return asks
+    }
+    let mut script = &mut driving.script orelse return controls::STILL
+    return mut script.at(moment.at_s, moment.frame_s)
+}
+
+pub fn side_banner_field(painted: []sides::Side, shapes: *bodies::Bodies, paint_idx: int) -> vecmath::Vec3 {
+    if (paint_idx < 0) or (paint_idx >= painted.len()) {
+        return vecmath::Vec3(0.45, 0.45, 0.45)
+    }
+    let side = &painted[paint_idx]
+    return sides::colour_of(side, shapes, "banner_field") orelse (sides::colour_of(side, shapes, "tabard") orelse vecmath::Vec3(0.45, 0.45, 0.45))
+}
+
+// Per-frame state of a joined battle loop shared between the windowed stage and headless integration tests.
+pub struct BattleLoop {
+    pub home:          int,
+    pub steered:       int,
+    pub was_alive:     bool,
+    pub gate:          spectate_gate::Gate,
+    pub avatar:        ?battle_view::AgentView,
+    pub started:       time::Instant,
+    pub need_auto_fly: bool,
+    // the frame on screen, which an order points into: the views stay in `out` until this frame's take writes over them
+    pub seen:  ?camera_path::View,
+    pub drawn: int,
+    // how far the last march's formation stood from its flag when the order was given, and in the last frame
+    pub gap_given: ?f32,
+    pub gap_last:  ?f32,
+    pub announced: bool,
+    pub told_yaw:  f32,   // where the player looked when the host last answered, which is the way it is told
+    pub drag:      command::DragState,
+    // a player reads why the battle stands still, and waits for the host or closes the game; no one does in another run
+    pub reads:        bool,
+    pub join_aborted: bool,
+}
+
+// Frame outputs of `BattleLoop.step` needed by the windowed stage for overlays, prompts, and the window title.
+pub struct SteppedFrame {
+    pub agents:                   int,
+    pub view:                     camera_path::View,
+    pub inside:                   ?int,
+    pub wanted:                   controls::Controls,
+    pub flying:                   bool,
+    pub saw_new_death:            bool,
+    pub cancel_drag_with_options: bool,
+    pub drag_preview:             ?command::DragPreview,
+    pub announced_verdict:        ?Str,
+}
+
+struct JoinState {
+    home:      int,
+    steered:   int,
+    was_alive: bool,
+    gate:      spectate_gate::Gate,
+    first:     Array[battle_view::AgentView],
+    avatar:    ?battle_view::AgentView,
+}
+
+fn JoinState.begin(
+    keep:    *mut mem::Allocator,
+    client:  *served::Served,
+    driving: *Driving,
+    started: time::Instant,
+    frames:  int,
+    steps:   ?*mut stepped::Steps,
+) -> JoinState {
+    let home         = client.avatar.agent
+    let expectations = if not driving.played and frames == 0 {
+        if let script = &driving.script {
+            spectate_gate::Expectations(
+                full_script        = true,
+                expected_free_asks = script.free_camera_cues(),
+                expected_marches   = script.march_cues(),
+            )
+        } else {
+            spectate_gate::NO_EXPECTATIONS
+        }
+    } else {
+        spectate_gate::NO_EXPECTATIONS
+    }
+    let initial_now_s = if let paced = steps then paced.local_s(0.0) else started.elapsed().secs()
+    let gate          = spectate_gate::Gate.make(home, client.avatar.alive, initial_now_s, expectations, driving.camera.follows())
+    let first         = Array[battle_view::AgentView].with_len(mut keep, client.agents())
+    return JoinState(
+        home      = home,
+        steered   = home,
+        was_alive = client.avatar.alive,
+        gate      = gate,
+        first     = first,
+        avatar    = none,
+    )
+}
+
+fn join_poll(
+    state:      *mut JoinState,
+    keep:       *mut mem::Allocator,
+    client:     *mut served::Served,
+    driving:    *mut Driving,
+    feed_arena: *mut mem::Arena,
+    started:    time::Instant,
+    steps:      ?*mut stepped::Steps,
+) -> bool | BattleError {
+    if let mut paced = steps {
+        mut paced.join_tick()
+        set client.scene_s = some(paced.local_s(0.0))
+    }
+    let mut scratch = mut feed_arena.allocator()
+    let intake = mut client.take(mut keep, &mut scratch, 0.0, mut state.first.slice(0, state.first.len())) orelse return
+    mut feed_arena.free_all()
+    let pre_now_s = if let paced = steps then paced.local_s(0.0) else started.elapsed().secs()
+    for change in client.body_changes() {
+        if change.agent != state.steered {
+            set state.steered = change.agent
+            mut driving.new_body()
+            eprintln("client: at 0.0 s the player's avatar became agent ${state.steered}")
+        }
+        set state.was_alive = change.alive
+        mut state.gate.on_body_change(spectate_gate::Transition(tick = change.tick, agent = change.agent, alive = change.alive), pre_now_s)
+    }
+    if intake.agents == client.agents() {
+        set state.avatar = intake.avatar
+        return true
+    }
+    if client.unanswered() then return HostSilent(waited_s = client.silence_s)
+    return false
+}
+
+fn BattleLoop.from_join_state(
+    state:        *mut JoinState,
+    client:       *mut served::Served,
+    driving:      *mut Driving,
+    rig:          *pose::Rig,
+    started:      time::Instant,
+    joining:      time::Instant,
+    frames:       int,
+    join_aborted: bool,
+) -> BattleLoop {
+    if not join_aborted {
+        eprintln("client: first snapshot ${int(joining.elapsed().secs() * 1000.0)} ms after the join began, ${int(started.elapsed().secs() * 1000.0)} ms after the client started")
+        set driving.chase = driving.camera.chase(client.avatar.facing)
+        // Seed chase.focus and chase.eye from the initial snapshot so frame 0 auto-fly launches from the fallen avatar.
+        if state.avatar != none {
+            let _ = driving.camera.view(&mut driving.chase, 0.0, state.avatar, rig, 0.0)
+        }
+        set client.raising = 1.0 - rig.fights.strike_share
+        mut state.gate.begin_frames()
+    }
+    let need_auto_fly = not client.avatar.alive
+    return BattleLoop(
+        home          = state.home,
+        steered       = state.steered,
+        was_alive     = state.was_alive,
+        gate          = state.gate,
+        avatar        = state.avatar,
+        started       = started,
+        need_auto_fly = need_auto_fly,
+        seen          = none,
+        drawn         = 0,
+        gap_given     = none,
+        gap_last      = none,
+        announced     = false,
+        told_yaw      = 0.0,
+        drag          = command::DragState.idle(),
+        reads         = driving.played and frames == 0,
+        join_aborted  = join_aborted,
+    )
+}
+
+// Waits for the first full snapshot while invoking `pump(dt_s)` on every iteration so an enclosing host/campaign
+// loop keeps making progress. Sets `join_aborted = true` cleanly if `pump` returns `false`.
+#alloc pub fn BattleLoop.join_pumped(
+    keep:       *mut mem::Allocator,
+    client:     *mut served::Served,
+    driving:    *mut Driving,
+    rig:        *pose::Rig,
+    feed_arena: *mut mem::Arena,
+    started:    time::Instant,
+    joining:    time::Instant,
+    frames:     int,
+    steps:      ?*mut stepped::Steps,
+    pump:       #block(dt_s: f64) -> bool,
+) -> BattleLoop | BattleError {
+    let mut state   = JoinState.begin(mut keep, client, driving, started, frames, steps)
+    let mut last_at = time::Instant.now()
+    loop {
+        let now     = time::Instant.now()
+        let dt_s    = clamp((now - last_at).secs(), 0.001, 0.05)
+        set last_at = now
+        if not pump(dt_s) {
+            return BattleLoop.from_join_state(&mut state, mut client, mut driving, rig, started, joining, frames, join_aborted = true)
+        }
+        let done = join_poll(&mut state, mut keep, mut client, mut driving, mut feed_arena, started, steps) orelse return
+        if done then break
+        os::sleep(0.001)
+    }
+    return BattleLoop.from_join_state(&mut state, mut client, mut driving, rig, started, joining, frames, join_aborted = false)
+}
+
+// The join handshake must complete before frame 0 so the camera, raise timing, and spectate gate start from a full snapshot.
+pub fn BattleLoop.join(
+    keep:       *mut mem::Allocator,
+    client:     *mut served::Served,
+    driving:    *mut Driving,
+    rig:        *pose::Rig,
+    feed_arena: *mut mem::Arena,
+    started:    time::Instant,
+    joining:    time::Instant,
+    frames:     int,
+    steps:      ?*mut stepped::Steps,
+) -> BattleLoop | BattleError {
+    let mut state = JoinState.begin(mut keep, client, driving, started, frames, steps)
+    loop {
+        let done = join_poll(&mut state, mut keep, mut client, mut driving, mut feed_arena, started, steps) orelse return
+        if done then break
+        os::sleep(0.001)
+    }
+    return BattleLoop.from_join_state(&mut state, mut client, mut driving, rig, started, joining, frames, join_aborted = false)
+}
+
+// Kept separate from the GL stage so headless tests exercise the exact frame clock, steering, snapshot intake, and pacing order.
+pub fn step(
+    battle_loop:   *mut BattleLoop,
+    keep:          *mut mem::Allocator,
+    client:        *mut served::Served,
+    driving:       *mut Driving,
+    rig:           *pose::Rig,
+    marked:        *marks::Marks,
+    feed_arena:    *mut mem::Arena,
+    lens:          camera::Lens,
+    aspect:        f32,
+    at_s:          f32,
+    frame_s:       f32,
+    asked:         controls::Controls,
+    screen_open:   bool,
+    ui_owns_mouse: bool,
+    focus_lost:    bool,
+    mut out:       []mut battle_view::AgentView,
+    steps:         ?*mut stepped::Steps,
+) -> SteppedFrame | BattleError {
+    let now_s = if let paced = steps then paced.local_s(at_s) else battle_loop.started.elapsed().secs()
+    // Set ahead of melee and avatar steering so every subsystem reads the same frame's scene clock.
+    if steps != none {
+        set client.scene_s = some(now_s)
+    }
+    let was_flying = driving.camera.flying(&driving.chase)
+    let unanswered = client.unanswered()   // since an earlier frame, whose line told the player so
+    // only the player of an avatar that has fallen may let go of it for a free camera, and the player whose avatar, or
+    // soldier, fell flies at once, the host taking a soldier only when they ask for one
+    let step_ask = {
+        let mut wanted = asked
+        // what is asked of a host is said until it is taken, which must not pile up while the player waits
+        if unanswered {
+            set wanted = controls::unheard(wanted, was_flying)
+        }
+        let mut explicit  = false
+        let mut refused   = false
+        let mut auto_flew = false
+        if wanted.free_camera {
+            if client.avatar.fallen {
+                set explicit = true
+            } else {
+                set wanted.free_camera = false
+                set refused            = true
+            }
+        }
+        if battle_loop.need_auto_fly {
+            if not was_flying and not client.avatar.alive {
+                set wanted.free_camera = true
+                set auto_flew          = true
+            }
+            set battle_loop.need_auto_fly = false
+        }
+        struct(wanted = wanted, explicit_free = explicit, refused_free = refused, auto_flew = auto_flew)
+    }
+    let wanted = step_ask.wanted
+    let half   = client.half_field()
+    let field  = follow::Field(half_x = half.x, half_z = half.z)
+    let yaw    = driving.camera.steer(&mut driving.chase, field, wanted, at_s, frame_s)
+    // the host is told which the player chose, and a flying camera leaves their avatar, or the soldier they have yet to
+    // give up, standing and fighting nothing
+    let flying = driving.camera.flying(&driving.chase)
+    mut client.choose(flying or not client.avatar.fallen)
+    // a blow and a guard start at the frame on screen, and while the blow winds up the avatar stands; a blow drawn back
+    // when a screen opens is given up, since its button is let go for the screen and not to swing
+    if screen_open or unanswered {
+        mut client.stand_down(mut keep)
+    } else {
+        mut client.melee(mut keep, if flying {
+            none
+        } else {
+            wanted.guard
+        }, if flying then controls::NO_STRIKE else wanted.strike)
+    }
+    // a guard up turns the avatar to a foe on the frame on screen
+    let mut scratch = mut feed_arena.allocator()
+    let sight = if let view = battle_loop.seen {
+        client.guarding(&mut scratch, view, out.slice(0, battle_loop.drawn), driving.tuning.facing)
+    } else {
+        none
+    }
+    let local_s = client.local_s()
+    // a rider's arc follows the look, and every input says where the avatar faces
+    if not unanswered {
+        set battle_loop.told_yaw = yaw
+    }
+    mut client.avatar.steer(if client.stands() or flying or client.stalled() {
+        controls::standing(wanted)
+    } else {
+        wanted
+    }, battle_loop.told_yaw, client.stance(), sight, local_s)
+    // Pressing Escape while actively dragging cancels the drag without opening the options screen on that frame.
+    let cancel_drag_with_options = battle_loop.drag.active and wanted.options and not screen_open
+    // an order goes into the command before the take, which says it to the host in the frame it was read
+    if let ask = wanted.order {
+        let before = client.command.tally().given
+        give_order(mut client, mut keep, ask, out.slice(0, battle_loop.drawn), battle_loop.seen, lens, aspect, &marked.pick)
+        if client.command.tally().given > before and (ask as controls::Ask.March) {
+            set battle_loop.gap_given = client.march_gap(out.slice(0, battle_loop.drawn))
+        }
+    }
+    // Live hold-and-drag March gesture: tap emits position-only March, drag past threshold emits FormMarch with
+    // front-rank anchor center, clamped frontage width, and away-facing perpendicular normal.
+    let drag_ground = if battle_loop.drag.active or wanted.march.pressed {
+        if let view = battle_loop.seen {
+            if let hit = camera::ground_at(view, lens, aspect, wanted.march.across, wanted.march.down) {
+                let field_pt = client.to_field(hit.x, hit.y)
+                some(vecmath::Vec2(x = field_pt.x, y = field_pt.y))
+            } else {
+                none
+            }
+        } else {
+            none
+        }
+    } else {
+        none
+    }
+    let sel_form      = client.command.selection()
+    let sel_meta      = if let form = sel_form then client.formation_meta(form) else none
+    let sel_alive     = if let form = sel_form then client.standing_in(form)    else 0
+    let field_dims    = client.field_size()
+    let view_switched = wanted.switch_view and not flying
+    let drag_cancel   = wanted.march.cancel or focus_lost or screen_open or ui_owns_mouse or (flying != was_flying) or view_switched or (client.avatar.agent != battle_loop.steered) or (wanted.order != none)
+    let drag_input    = command::DragInput(pressed = wanted.march.pressed, held = wanted.march.held, cancelled = drag_cancel)
+    let drag_out      = mut battle_loop.drag.step(drag_input, sel_form, drag_ground, sel_alive, sel_meta, field_dims.width, field_dims.height)
+    if drag_out as command::DragOutcome.{
+        None    => {}
+        Refused => mut client.command.refuse()
+        Tap     => {
+            let before = client.command.tally().given
+            mut client.command.give(mut keep, orders::Aim.march(drag_out.x, drag_out.y), command::Target(x = drag_out.x, y = drag_out.y, kind = command::OrderMark.March, target = orders::ANY_ENEMY))
+            if client.command.tally().given > before {
+                set battle_loop.gap_given = client.march_gap(out.slice(0, battle_loop.drawn))
+            }
+        }
+        Drag => {
+            let before   = client.command.tally().given
+            let finished = drag_out.preview
+            mut client.command.give(
+                mut keep,
+                orders::Aim.March(x = finished.center_x, y = finished.center_y, columns = finished.columns, has_facing = true, facing = finished.facing),
+                command::Target(x = finished.center_x, y = finished.center_y, kind = command::OrderMark.March, target = orders::ANY_ENEMY),
+            )
+            if client.command.tally().given > before {
+                set battle_loop.gap_given = client.march_gap(out.slice(0, battle_loop.drawn))
+            }
+        }
+    }
+    if let mut paced = steps {
+        mut paced.take_in()
+    }
+    let intake = mut client.take(mut keep, &mut scratch, frame_s, mut out) orelse return
+    mut feed_arena.free_all()
+    if let mut paced = steps {
+        mut paced.run_on(frame_s)
+    }
+    let closes = unanswered and wanted.options and not screen_open
+    if client.unanswered() and (closes or not battle_loop.reads) then return HostSilent(waited_s = client.silence_s)
+    if intake.avatar != none {
+        set battle_loop.avatar = intake.avatar
+    }
+    let announced_verdict: ?Str = if let verdict = client.verdict() and not battle_loop.announced {
+        set battle_loop.announced = true
+        let said = describe(verdict)
+        eprintln("client: at ${Fixed.from(at_s, 1)} s the battle is decided: ${said}")
+        some(said)
+    } else {
+        none
+    }
+    // Authoritative transitions from client.take() causally preceded this frame's stance toggle:
+    // process them in arrival order before feeding this frame's controls/camera state to the gate tracker.
+    let saw_new_death = {
+        let mut saw = false
+        for change in client.body_changes() {
+            let prev_agent = battle_loop.steered
+            let prev_alive = battle_loop.was_alive
+            if change.agent != prev_agent {
+                set battle_loop.steered = change.agent
+                mut driving.new_body()
+                mut battle_loop.drag.cancel()
+                eprintln("client: at ${Fixed.from(at_s, 1)} s the player's avatar became agent ${battle_loop.steered}")
+            }
+            let died_same  = change.agent == prev_agent and prev_alive and not change.alive
+            let died_other = change.agent != prev_agent and change.agent != battle_loop.home and not change.alive
+            if died_same or died_other {
+                set saw = true
+            }
+            set battle_loop.was_alive = change.alive
+            mut battle_loop.gate.on_body_change(spectate_gate::Transition(tick = change.tick, agent = change.agent, alive = change.alive), now_s)
+        }
+        saw
+    }
+    if flying != was_flying {
+        mut battle_loop.drag.cancel()
+    }
+    if client.avatar.alive {
+        set battle_loop.need_auto_fly = false
+    } else if saw_new_death {
+        set battle_loop.need_auto_fly = true
+    }
+    mut battle_loop.gate.on_frame(spectate_gate::FrameInput(
+        now_s          = now_s,
+        explicit_free  = step_ask.explicit_free,
+        auto_flew      = step_ask.auto_flew,
+        refused_free   = step_ask.refused_free,
+        flying         = flying,
+        camera_follows = driving.camera.follows(),
+    ))
+    let inside = if driving.camera.inside(&driving.chase) then intake.avatar_at else none
+    if let at = inside {
+        set out[at].heading    = client.avatar.heading_inside(out[at].heading, yaw, client.stance().mounted)
+        set battle_loop.avatar = some(out[at])
+    }
+    let view = driving.camera.view(&mut driving.chase, at_s, battle_loop.avatar, rig, frame_s)
+    client.sign_standard(marked, mut out.slice(0, intake.agents))
+    let shown             = out.slice(0, intake.agents)
+    set battle_loop.seen  = view
+    set battle_loop.drawn = intake.agents
+    if let gap = client.march_gap(shown) {
+        set battle_loop.gap_last = gap
+    }
+    return SteppedFrame(
+        agents                   = intake.agents,
+        view                     = view,
+        inside                   = inside,
+        wanted                   = wanted,
+        flying                   = flying,
+        saw_new_death            = saw_new_death,
+        cancel_drag_with_options = cancel_drag_with_options,
+        drag_preview             = battle_loop.drag.active_preview(),
+        announced_verdict        = announced_verdict,
+    )
+}
+
+// Must run before closing the host so any final-frame tick completes and the scripted verdict reflects the full run.
+pub fn finish(battle_loop: *BattleLoop, client: *served::Served, driving: *Driving, steps: ?*mut stepped::Steps) -> Nothing | BattleError {
+    if let paced = steps {
+        paced.finish()
+    }
+    // a window closed on a host that does not answer is no player leaving their seat
+    if client.unanswered() then return HostSilent(waited_s = client.silence_s)
+    if let given = battle_loop.gap_given {
+        if let last = battle_loop.gap_last {
+            eprintln("client: the last march's formation stood ${Fixed.from(given, 1)} m from its flag when ordered, ${Fixed.from(last, 1)} m at the end")
+        }
+    }
+    if not driving.played {
+        let orders = client.command.tally()
+        battle_loop.gate.verdict(orders.marches_given, orders.marches_acked, orders.not_given) orelse return
+    }
+}
+
+// `show_served_with_hooks` with the prompt it draws for a fallen avatar's player, which it owns.
+#alloc pub fn show_with_prompt_hooks[C](
+    on_stage:     *mut stage::Stage,
+    client:       *mut served::Served,
+    driving:      *mut Driving,
+    marked:       *marks::Marks,
+    told:         *results::Results,
+    feed_arena:   *mut mem::Arena,
+    started:      time::Instant,
+    joining:      time::Instant,
+    card_at_join: bool,
+    fall:         *mut prompt::Prompt,
+    shapes:       *bodies::Bodies,
+    painted:      []sides::Side,
+    steps:        ?*mut stepped::Steps,
+    mut hooks:    Hooks[C],
+) -> ServedOutcome | BattleError {
+    let mut battle_loop = #alloc BattleLoop.join_pumped(mut on_stage.keep, mut client, mut driving, on_stage.rig, mut feed_arena, started, joining, on_stage.frames, steps, { dt_s =>
+        #alloc hooks.pump(mut hooks.ctx, dt_s)
+    }) orelse return
+    if battle_loop.join_aborted {
+        return ServedOutcome(
+            tally           = bench::Tally.make(mut on_stage.keep, client.agents(), on_stage.warmup, recording = false, keeps_rows = false),
+            window_closed   = false,
+            aborted_by_hook = true,
+        )
+    }
+    let lens = on_stage.lens
+    let span = 2.0 * tan(lens.fov * 0.5)   // how tall the view is at a metre from the eye
+    let mut showing = card::Showing.at_join(on_stage.card.show_s, shown = card_at_join, played = driving.played)
+    let initial_forces = client.forces()
+    let own_field      = side_banner_field(painted, shapes, initial_forces.ally.paint_side)
+    let enemy_field    = side_banner_field(painted, shapes, initial_forces.enemy.paint_side)
+    let pace           = if steps == none then stage::Pace.Real else stage::Pace.Fixed
+    let mut aborted_by_hook = false
+    let stage_res = #alloc stage::show_with_overlay(
+        mut on_stage,
+        pace,
+        client.agents(),
+        client.blocks_most(on_stage.rig),
+        served::MARKS_MOST + marks::SCREEN_BLOCKS,
+        client.agents() * on_stage.rig.most_emitters,
+        mut hooks.ctx,
+        hooks.overlay,
+        { mut moment, mut out, mut placed =>
+            if not (#alloc hooks.on_frame(mut hooks.ctx, moment, client)) {
+                set aborted_by_hook = true
+                none
+            } else {
+                let asked_now = mut driving.asked(mut moment, client.weapon())
+                let frame     = mut battle_loop.step(mut on_stage.keep, mut client, mut driving, on_stage.rig, marked, mut feed_arena, lens, on_stage.renderer.aspect(), moment.at_s, moment.frame_s, asked_now, moment.screen_open, moment.ui_owns_mouse, moment.window.focus_lost, mut out, steps) orelse return
+                if let said = frame.announced_verdict {
+                    #alloc sdl3::set_title(moment.window, mut on_stage.keep, fmt(mut on_stage.keep, "${game::TITLE}: ${said}").as_str())
+                }
+                let shown       = out.slice(0, frame.agents)
+                let sight       = marks::Sight(eye = frame.view.eye, span = span, inside = frame.inside, standard = selected_standard(client, marked, shown, frame.inside, shapes))
+                let live_forces = client.forces()
+                let hud_sample  = hud::ForceSample(
+                    own_standing   = live_forces.ally.standing,
+                    enemy_standing = live_forces.enemy.standing,
+                    own_power      = live_forces.ally.power_sum,
+                    enemy_power    = live_forces.enemy.power_sum,
+                    own_field      = own_field,
+                    enemy_field    = enemy_field,
+                )
+                let mut prompt_scratch = mut feed_arena.allocator()
+                some(stage::Fed(
+                    agents    = frame.agents,
+                    marks     = client.mark(marked, told, shown, sight, frame.drag_preview, mut placed),
+                    view      = frame.view,
+                    inside    = frame.inside,
+                    sights    = driving.camera.follows() and (driving.captured or not driving.played),
+                    picked    = client.picked(),
+                    ruled     = if frame.inside == none then none else client.fate_told(on_stage.sights.showing_s),
+                    card      = mut showing.step(moment.frame_s, frame.wanted, fell = frame.saw_new_death),
+                    cycle_hud = frame.wanted.hud,
+                    options   = frame.wanted.options and not frame.cancel_drag_with_options,
+                    prompt    = if #alloc mut fall.step(&mut prompt_scratch, client.silent_s(), client.avatar.alive, frame.flying, client.avatar.soldier_in_s, client.outcome != none) {
+                        some(fall)
+                    } else {
+                        none
+                    },
+                    hits       = client.hits(),
+                    hurt       = client.hurt(frame.agents),
+                    wipe_blood = false,
+                    battle     = some(hud::Battle(forces = hud_sample, blows = &client.blows)),
+                    standard   = sight.standard,
+                    battle_s   = client.battle_s(),
+                ))
+            }
+        },
+    ) orelse return
+    return finalize_served_stage(
+        stage_res.tally,
+        stage_res.window_closed,
+        aborted_by_hook,
+        hooks.out_window_closed,
+        {
+            battle_loop.finish(client, driving, steps)
+        },
+    )
+}
+
+// Waits for the first snapshot that places every agent, then draws the battle with caller hooks and guaranteed
+// LIFO prompt cleanup on both normal and error paths.
+#alloc pub fn show_served_with_hooks[C](
+    on_stage:     *mut stage::Stage,
+    client:       *mut served::Served,
+    driving:      *mut Driving,
+    marked:       *marks::Marks,
+    told:         *results::Results,
+    feed_arena:   *mut mem::Arena,
+    started:      time::Instant,
+    joining:      time::Instant,
+    card_at_join: bool,
+    take_over_s:  f32,
+    shapes:       *bodies::Bodies,
+    painted:      []sides::Side,
+    steps:        ?*mut stepped::Steps,
+    mut hooks:    Hooks[C],
+) -> ServedOutcome | BattleError {
+    let own fall = #alloc prompt::Prompt.open(mut on_stage.keep, on_stage.prompt, take_over_s, client.silence_s) orelse return
+    let shown = #alloc show_with_prompt_hooks(mut on_stage, mut client, mut driving, marked, told, mut feed_arena, started, joining, card_at_join, &mut fall, shapes, painted, steps, mut hooks)
+    prompt::close(own fall)
+    return shown
+}
+
+// Standalone wrapper around `show_served_with_hooks` with no external hooks.
+#alloc pub fn show_served(
+    on_stage:     *mut stage::Stage,
+    client:       *mut served::Served,
+    driving:      *mut Driving,
+    marked:       *marks::Marks,
+    told:         *results::Results,
+    feed_arena:   *mut mem::Arena,
+    started:      time::Instant,
+    joining:      time::Instant,
+    card_at_join: bool,
+    take_over_s:  f32,
+    shapes:       *bodies::Bodies,
+    painted:      []sides::Side,
+    steps:        ?*mut stepped::Steps,
+) -> bench::Tally | BattleError {
+    let mut unused = 0
+    let mut hooks  = Hooks(ctx = &mut unused, pump = noop_pump, on_frame = noop_frame, overlay = noop_overlay, out_window_closed = none)
+    let outcome = #alloc show_served_with_hooks(
+        mut on_stage,
+        mut client,
+        mut driving,
+        marked,
+        told,
+        mut feed_arena,
+        started,
+        joining,
+        card_at_join,
+        take_over_s,
+        shapes,
+        painted,
+        steps,
+        mut hooks,
+    ) orelse return
+    return outcome.tally
+}
+
+// How long a fallen bearer's standard still counts as his formation's: the next man takes it up a tick or two later, and
+// the empty frame would flash on the screen between them.
+let HANDED_ON_S: f32 = 0.25
+
+// The standard of the formation the player has selected, or the frame that client.mark puts in its place; none while they
+// have selected none, or no one of it stands.
+pub fn selected_standard(client: *served::Served, marked: *marks::Marks, shown: []battle_view::AgentView, inside: ?int, shapes: *bodies::Bodies) -> ?standard::Standard {
+    let formation = client.command.selection()       orelse return none
+    let members   = client.formation_meta(formation) orelse return none
+    let mut first = 0
+    for before in 0..formation {
+        set first += (client.formation_meta(before) orelse return none).member_count
+    }
+    let sign = marked.sign(client.command.refused)
+    let mut stands: ?int = none
+    for at, seen in shown {
+        if seen.agent < first or (seen.agent >= first + members.member_count) {
+            continue
+        }
+        let fell_s = if let fell = seen.fell then fell.since_s else 0.0
+        if let hung = standard::Standard.of(&seen, shapes, sign) and fell_s < HANDED_ON_S {
+            return some(hung)
+        }
+        if seen.fell == none and (stands == none or stands == inside) {
+            set stands = some(at)
+        }
+    }
+    let at = stands orelse return none
+    return some(marked.unflown(sign, shown[at].x, shown[at].z))
+}
+
+// What the view clock and the decoding of snapshots cost a played run, in the same stream as the rest of its report.
+pub fn report_clock(clock: *view_clock::ViewClock, decode_ns: *histogram::Histogram, allocator: *mut mem::Allocator) {
+    eprintln("client view clock: ${clock.corrections_ns.count()} frames, ${clock.held} held where the view would have gone back, ${clock.snaps} put at the host's clock at once after it was found far off")
+    eprintln("client view clock correction per frame: ${clock.corrections_ns.spread(mut allocator, 1000000.0, 2)} ms")
+    eprintln("client decode per snapshot: ${decode_ns.spread(mut allocator, 1000000.0, 2)} ms over ${decode_ns.count()}")
+}
+
+// A cost in ms, on the stream of a played run's report, or as a bench prints it.
+fn say_cost(label: Str, costs: *histogram::Histogram, played: bool, allocator: *mut mem::Allocator) {
+    if played {
+        eprintln("${label}: ${costs.spread(mut allocator, 1000000.0, 2)} ms over ${costs.count()}")
+    } else {
+        bench::print_cost(label, costs)
+    }
+}
+
+// Says what became of the player's fight, when they fought.
+pub fn report_fight(fought: *served::Fought, played: bool, allocator: *mut mem::Allocator) {
+    let struck = fought.struck_hit + fought.struck_stood
+    if fought.blows + struck == 0 {
+        return
+    }
+    eprintln("client: ${fought.blows} blows struck: ${fought.hit} hit, ${fought.blocked} stopped, ${fought.missed} missed, ${fought.early} verdicts before their blow landed; ${struck} blows at the avatar, ${fought.struck_stood} stopped")
+    if fought.ruled_ns.count() > 0 {
+        say_cost("client verdict after its blow landed", &fought.ruled_ns, played, mut allocator)
+    }
+    if fought.struck_ns.count() > 0 {
+        say_cost("client word of a blow at the avatar after it landed", &fought.struck_ns, played, mut allocator)
+    }
+}
+
+// What the battle came to for the player, in words.
+pub fn describe(verdict: marks::Verdict) -> Str {
+    return if verdict == {
+        marks::Verdict.Won   => "your side won"
+        marks::Verdict.Lost  => "your side lost"
+        marks::Verdict.Drawn => "a draw: both sides are beaten"
+    }
+}
+
+// Puts the player's order into the command: a selection, or for the formation selected, a march to the ground under
+// the window's point as the camera at `seen` saw it, or a hold where its soldiers, as `shown`, stand. Before the first
+// frame is on screen, only a selection is taken.
+pub fn give_order(client: *mut served::Served, allocator: *mut mem::Allocator, ask: controls::Ask, shown: []battle_view::AgentView, seen: ?camera_path::View, lens: camera::Lens, aspect: f32, pick: *marks::Pick) {
+    if ask as controls::Ask.{
+        Select => mut client.command.select(ask.nth)
+        March  => {
+            let view = seen orelse {
+                mut client.command.refuse()
+                return
+            }
+            let ground = camera::ground_at(view, lens, aspect, ask.across, ask.down) orelse {
+                mut client.command.refuse()
+                return
+            }
+            let field = client.to_field(ground.x, ground.y)
+            mut client.command.give(mut allocator, orders::Aim.march(field.x, field.y), command::Target(x = field.x, y = field.y, kind = command::OrderMark.March, target = orders::ANY_ENEMY))
+        }
+        Engage => {
+            let _ = client.command.selection() orelse return
+            let view = seen orelse {
+                mut client.command.refuse()
+                return
+            }
+            let ray    = camera::ray_at(view, lens, aspect, ask.across, ask.down)
+            let picked = client.pick_enemy(ray, shown, pick) orelse {
+                mut client.command.refuse()
+                return
+            }
+            mut client.command.give(mut allocator, orders::Aim.engage(picked.target), command::Target(x = picked.x, y = picked.y, kind = command::OrderMark.Engage, target = picked.target))
+        }
+        Hold => {
+            let formation = client.command.selection()         orelse return
+            let centre    = client.centre_of(formation, shown) orelse return
+            mut client.command.give(mut allocator, orders::Aim.hold(), command::Target(x = centre.x, y = centre.y, kind = command::OrderMark.Hold, target = orders::ANY_ENEMY))
+        }
+        Reshape => mut client.command.give_reshape(mut allocator, ask.delta)
+    }
+}

@@ -254,6 +254,48 @@ pub fn restore_receipt(stored: *StoredReceipt, allocator: *mut mem::Allocator) -
     )
 }
 
+pub enum BattlePhase {
+    Idle,
+    Preparing,
+    Running,
+    Decided,
+    Withdrawing,
+    Reconciling,
+    Aborted,
+}
+
+// Authoritative battle-mode synchronization view embedded in `HostClockSnapshot`.
+// Private per-seat battle keys are NEVER placed here; they travel exclusively in directed `S2C_BattleInvite` packets.
+pub struct BattleSessionView {
+    pub phase:              BattlePhase,
+    pub battle_gen:         u64,
+    pub encounter_id:       int,
+    pub battle_port:        int,
+    pub active_seat_mask:   u32,
+    pub ready_seat_mask:    u32,
+    pub confirm_seat_mask:  u32,
+    pub withdraw_seat_mask: u32,
+    pub verdict_hint:       cw::BattleVerdict,
+    pub has_spec:           bool,
+    pub spec:               cw::BattleSpec,
+}
+
+pub fn BattleSessionView.idle(allocator: *mut mem::Allocator) -> BattleSessionView {
+    return BattleSessionView(
+        phase              = BattlePhase.Idle,
+        battle_gen         = u64(0),
+        encounter_id       = -1,
+        battle_port        = 0,
+        active_seat_mask   = u32(0),
+        ready_seat_mask    = u32(0),
+        confirm_seat_mask  = u32(0),
+        withdraw_seat_mask = u32(0),
+        verdict_hint       = cw::BattleVerdict.Undecided,
+        has_spec           = false,
+        spec               = cw::BattleSpec.empty(mut allocator),
+    )
+}
+
 pub struct HostClockSnapshot {
     pub host_tick:          int,
     pub effective_speed:    f64,
@@ -266,19 +308,22 @@ pub struct HostClockSnapshot {
     pub negotiating_mask:   int,
     pub last_applied_seq:   Array[int],
     pub recent_receipts:    Array[CommandReceipt],
+    pub battle:             BattleSessionView,
 }
 
 pub enum Packet {
-    C2S_Hello { preferred_seat: int, session_token: u64, content_digest: u64, pack_id: Str },
+    C2S_Hello { preferred_seat: int, session_token: u64, content_digest: u64, pack_id: Str, hello_nonce: u32 },
     C2S_Command { session_token: u64, envelope: CommandEnvelope },
     C2S_Heartbeat { seat: int, session_token: u64, ack_snap_seq: int },
     C2S_Leave { seat: int, session_token: u64 },
-    S2C_Welcome { seat: int, session_token: u64, content_digest: u64, seat_count: int, last_applied_seq: int, snap_seq: u32 },
-    S2C_Reject { reason: Str },
-    S2C_Ack { receipt: CommandReceipt },
-    S2C_SnapChunk { snap_seq: int, chunk_index: int, chunk_count: int, total_bytes: int, payload: Array[u8] },
+    S2C_Welcome { seat: int, session_token: u64, content_digest: u64, seat_count: int, last_applied_seq: int, snap_seq: u32, host_incarnation: u64, hello_nonce: u32 },
+    S2C_Reject { reason: Str, hello_nonce: u32 },
+    S2C_Ack { host_incarnation: u64, receipt: CommandReceipt },
+    S2C_SnapChunk { host_incarnation: u64, snap_seq: int, chunk_index: int, chunk_count: int, total_bytes: int, payload: Array[u8] },
     C2S_SnapAck { seat: int, session_token: u64, snap_seq: u32 },
     C2S_InviteAck { seat: int, session_token: u64, battle_gen: u64 },
+    S2C_BattleInvite { host_incarnation: u64, battle_gen: u64, battle_seat: int, battle_key: u64 },
+    S2C_Keepalive { host_incarnation: u64, snap_seq: u32 },
 }
 
 fn put_u32(sink: *mut bytes::Sink, val: u32) {
@@ -310,6 +355,218 @@ fn get_f64_bits(src: *mut bytes::Source, allocator: *mut mem::Allocator, reading
         return bytes::Unusable(why = bytes::Why.Corrupt(what = fmt(mut allocator, "${reading} is not finite")))
     }
     return val
+}
+
+fn put_f32_bits(sink: *mut bytes::Sink, val: f32) {
+    put_u32(mut sink, #bitcast(u32, val))
+}
+
+fn get_f32_bits(src: *mut bytes::Source, allocator: *mut mem::Allocator, reading: Str) -> f32 | bytes::Unusable {
+    let raw = get_u32(mut src, reading) orelse return
+    let val = #bitcast(f32, raw)
+    if not math::is_finite(f64(val)) {
+        return bytes::Unusable(why = bytes::Why.Corrupt(what = fmt(mut allocator, "${reading} is not finite")))
+    }
+    return val
+}
+
+fn BattlePhase.decode(raw: int, allocator: *mut mem::Allocator) -> BattlePhase | bytes::Unusable {
+    if raw == int(BattlePhase.Idle) then return BattlePhase.Idle
+    if raw == int(BattlePhase.Preparing) then return BattlePhase.Preparing
+    if raw == int(BattlePhase.Running) then return BattlePhase.Running
+    if raw == int(BattlePhase.Decided) then return BattlePhase.Decided
+    if raw == int(BattlePhase.Withdrawing) then return BattlePhase.Withdrawing
+    if raw == int(BattlePhase.Reconciling) then return BattlePhase.Reconciling
+    if raw == int(BattlePhase.Aborted) then return BattlePhase.Aborted
+    return bytes::Unusable(why = bytes::Why.Corrupt(what = fmt(mut allocator, "battle phase ${raw} out of range")))
+}
+
+fn decode_battle_verdict(raw: int, allocator: *mut mem::Allocator) -> cw::BattleVerdict | bytes::Unusable {
+    if raw == int(cw::BattleVerdict.Undecided) then return cw::BattleVerdict.Undecided
+    if raw == int(cw::BattleVerdict.PlayerWon) then return cw::BattleVerdict.PlayerWon
+    if raw == int(cw::BattleVerdict.EnemyWon) then return cw::BattleVerdict.EnemyWon
+    if raw == int(cw::BattleVerdict.Draw) then return cw::BattleVerdict.Draw
+    if raw == int(cw::BattleVerdict.Withdrew) then return cw::BattleVerdict.Withdrew
+    return bytes::Unusable(why = bytes::Why.Corrupt(what = fmt(mut allocator, "battle verdict ${raw} out of range")))
+}
+
+fn put_battle_spec(sink: *mut bytes::Sink, spec: *cw::BattleSpec) {
+    mut sink.put_u64(spec.battle_gen)
+    mut sink.put_i32(spec.encounter_id)
+    mut sink.put_u64(spec.seed)
+    put_f32_bits(mut sink, spec.field_w)
+    put_f32_bits(mut sink, spec.field_h)
+    mut sink.put_text(spec.side_ids[0])
+    mut sink.put_text(spec.side_ids[1])
+    mut sink.put_text(spec.personas[0])
+    mut sink.put_text(spec.personas[1])
+    mut sink.put_flag(spec.unkillable)
+    put_f32_bits(mut sink, spec.time_of_day_hour)
+    put_f32_bits(mut sink, spec.weather_rain)
+    put_f32_bits(mut sink, spec.weather_overcast)
+    mut sink.put_i32(spec.battle_seats)
+    mut sink.put_i32(spec.seat_assignments.len())
+    for assign in &spec.seat_assignments {
+        mut sink.put_i32(assign.formation)
+        mut sink.put_i32(assign.member)
+    }
+    mut sink.put_i32(spec.groups.len())
+    for grp in &spec.groups {
+        mut sink.put_text(grp.id)
+        mut sink.put_i32(grp.side)
+        mut sink.put_i32(grp.campaign_troop_id)
+        mut sink.put_text(grp.battle_unit)
+        mut sink.put_text(grp.battle_shape)
+        mut sink.put_text(grp.drill)
+        mut sink.put_text(grp.brain)
+        mut sink.put_flag(grp.reserve)
+        mut sink.put_i32(grp.seat)
+        mut sink.put_i32(grp.count)
+        put_f32_bits(mut sink, grp.x)
+        put_f32_bits(mut sink, grp.y)
+        put_f32_bits(mut sink, grp.heading_rad)
+        mut sink.put_text(grp.banner_id)
+    }
+    mut sink.put_text(spec.side_paints[0])
+    mut sink.put_text(spec.side_paints[1])
+}
+
+fn get_battle_spec(src: *mut bytes::Source, allocator: *mut mem::Allocator) -> cw::BattleSpec | bytes::Unusable {
+    let battle_gen   = mut src.get_u64("bspec.gen")                              orelse return
+    let encounter_id = mut src.get_i32_in(0, bytes::NUMBER_MOST, "bspec.enc_id") orelse return
+    let seed         = mut src.get_u64("bspec.seed")                             orelse return
+    let field_w      = get_f32_bits(mut src, mut allocator, "bspec.field_w")     orelse return
+    let field_h      = get_f32_bits(mut src, mut allocator, "bspec.field_h")     orelse return
+    if field_w < f32(1.0) or field_w > f32(10000.0) or field_h < f32(1.0) or field_h > f32(10000.0) {
+        return bytes::Unusable(why = bytes::Why.Corrupt(what = "bspec field bounds invalid"))
+    }
+    let side0_id   = get_bounded_text(mut src, cw::CMD_TEXT_MAX_BYTES, mut allocator, "bspec.side0_id") orelse return
+    let side1_id   = get_bounded_text(mut src, cw::CMD_TEXT_MAX_BYTES, mut allocator, "bspec.side1_id") orelse return
+    let persona0   = get_bounded_text(mut src, cw::CMD_TEXT_MAX_BYTES, mut allocator, "bspec.persona0") orelse return
+    let persona1   = get_bounded_text(mut src, cw::CMD_TEXT_MAX_BYTES, mut allocator, "bspec.persona1") orelse return
+    let unkillable = mut src.get_flag("bspec.unkillable")                           orelse return
+    let tod_hour   = get_f32_bits(mut src, mut allocator, "bspec.tod_hour")         orelse return
+    let rain       = get_f32_bits(mut src, mut allocator, "bspec.rain")             orelse return
+    let overcast   = get_f32_bits(mut src, mut allocator, "bspec.overcast")         orelse return
+    let b_seats    = mut src.get_i32_in(1, MAX_SEATS, "bspec.battle_seats")         orelse return
+    let assign_len = mut src.get_i32_in(1, MAX_SEATS, "bspec.seat_assignments.len") orelse return
+    if assign_len != b_seats {
+        return bytes::Unusable(why = bytes::Why.Corrupt(what = "bspec seat_assignments len != battle_seats"))
+    }
+    let seat_assignments = {
+        let mut out = Array[cw::BattleSeatSpec].with_cap(mut allocator, assign_len)
+        for _assign_idx in 0..assign_len {
+            let formation = mut src.get_i32_in(0, cw::BATTLE_SPEC_GROUPS_MOST - 1, "bspec.seat.form") orelse return
+            let member    = mut src.get_i32_in(0, 100000, "bspec.seat.member") orelse return
+            mut out.push(mut allocator, cw::BattleSeatSpec(formation = formation, member = member))
+        }
+        out
+    }
+    let group_len = mut src.get_i32_in(2, cw::BATTLE_SPEC_GROUPS_MOST, "bspec.groups.len") orelse return
+    let groups    = {
+        let mut out = Array[cw::BattleGroupSpec].with_cap(mut allocator, group_len)
+        for _grp_idx in 0..group_len {
+            let gid = get_bounded_text(mut src, cw::CMD_TEXT_MAX_BYTES, mut allocator, "bspec.grp.id") orelse return
+            let side      = mut src.get_i32_in(0, 1, "bspec.grp.side") orelse return
+            let troop_id  = mut src.get_i32_in(0, 255, "bspec.grp.troop_id") orelse return
+            let b_unit    = get_bounded_text(mut src, cw::CMD_TEXT_MAX_BYTES, mut allocator, "bspec.grp.unit")   orelse return
+            let b_shape   = get_bounded_text(mut src, cw::CMD_TEXT_MAX_BYTES, mut allocator, "bspec.grp.shape")  orelse return
+            let drill     = get_bounded_text(mut src, cw::CMD_TEXT_MAX_BYTES, mut allocator, "bspec.grp.drill")  orelse return
+            let brain     = get_bounded_text(mut src, cw::CMD_TEXT_MAX_BYTES, mut allocator, "bspec.grp.brain")  orelse return
+            let reserve   = mut src.get_flag("bspec.grp.reserve") orelse return
+            let seat      = mut src.get_i32_in(-1, MAX_SEATS - 1, "bspec.grp.seat") orelse return
+            let count     = mut src.get_i32_in(1, 100000, "bspec.grp.count") orelse return
+            let pos_x     = get_f32_bits(mut src, mut allocator, "bspec.grp.x") orelse return
+            let pos_y     = get_f32_bits(mut src, mut allocator, "bspec.grp.y") orelse return
+            let heading   = get_f32_bits(mut src, mut allocator, "bspec.grp.heading") orelse return
+            let banner_id = get_bounded_text(mut src, cw::CMD_TEXT_MAX_BYTES, mut allocator, "bspec.grp.banner") orelse return
+            mut out.push(mut allocator, cw::BattleGroupSpec(
+                id                = gid,
+                side              = side,
+                campaign_troop_id = troop_id,
+                battle_unit       = b_unit,
+                battle_shape      = b_shape,
+                drill             = drill,
+                brain             = brain,
+                reserve           = reserve,
+                seat              = seat,
+                count             = count,
+                x                 = pos_x,
+                y                 = pos_y,
+                heading_rad       = heading,
+                banner_id         = banner_id,
+            ))
+        }
+        out
+    }
+    let paint0 = get_bounded_text(mut src, cw::CMD_TEXT_MAX_BYTES, mut allocator, "bspec.paint0") orelse return
+    let paint1 = get_bounded_text(mut src, cw::CMD_TEXT_MAX_BYTES, mut allocator, "bspec.paint1") orelse return
+    return cw::BattleSpec(
+        battle_gen       = battle_gen,
+        encounter_id     = encounter_id,
+        seed             = seed,
+        field_w          = field_w,
+        field_h          = field_h,
+        side_ids         = [side0_id, side1_id],
+        personas         = [persona0, persona1],
+        unkillable       = unkillable,
+        time_of_day_hour = tod_hour,
+        weather_rain     = rain,
+        weather_overcast = overcast,
+        battle_seats     = b_seats,
+        seat_assignments = seat_assignments,
+        groups           = groups,
+        side_paints      = [paint0, paint1],
+    )
+}
+
+fn put_battle_session_view(sink: *mut bytes::Sink, view: *BattleSessionView) {
+    mut sink.put_i32(int(view.phase))
+    mut sink.put_u64(view.battle_gen)
+    mut sink.put_i32(view.encounter_id)
+    mut sink.put_i32(view.battle_port)
+    put_u32(mut sink, view.active_seat_mask)
+    put_u32(mut sink, view.ready_seat_mask)
+    put_u32(mut sink, view.confirm_seat_mask)
+    put_u32(mut sink, view.withdraw_seat_mask)
+    mut sink.put_i32(int(view.verdict_hint))
+    mut sink.put_flag(view.has_spec)
+    if view.has_spec {
+        put_battle_spec(mut sink, &view.spec)
+    }
+}
+
+fn get_battle_session_view(src: *mut bytes::Source, allocator: *mut mem::Allocator) -> BattleSessionView | bytes::Unusable {
+    let phase_raw    = mut src.get_i32("bview.phase")                             orelse return
+    let phase        = BattlePhase.decode(phase_raw, mut allocator)               orelse return
+    let battle_gen   = mut src.get_u64("bview.gen")                               orelse return
+    let encounter_id = mut src.get_i32_in(-1, bytes::NUMBER_MOST, "bview.enc_id") orelse return
+    let battle_port  = mut src.get_i32_in(0, 65535, "bview.port")                 orelse return
+    let active_mask  = get_u32(mut src, "bview.active_mask")                      orelse return
+    let ready_mask   = get_u32(mut src, "bview.ready_mask")                       orelse return
+    let confirm_mask = get_u32(mut src, "bview.confirm_mask")                     orelse return
+    let wd_mask      = get_u32(mut src, "bview.withdraw_mask")                    orelse return
+    let verd_raw     = mut src.get_i32("bview.verdict_hint")                      orelse return
+    let verdict_hint = decode_battle_verdict(verd_raw, mut allocator)             orelse return
+    let has_spec     = mut src.get_flag("bview.has_spec")                         orelse return
+    let spec         = if has_spec {
+        get_battle_spec(mut src, mut allocator) orelse return
+    } else {
+        cw::BattleSpec.empty(mut allocator)
+    }
+    return BattleSessionView(
+        phase              = phase,
+        battle_gen         = battle_gen,
+        encounter_id       = encounter_id,
+        battle_port        = battle_port,
+        active_seat_mask   = active_mask,
+        ready_seat_mask    = ready_mask,
+        confirm_seat_mask  = confirm_mask,
+        withdraw_seat_mask = wd_mask,
+        verdict_hint       = verdict_hint,
+        has_spec           = has_spec,
+        spec               = spec,
+    )
 }
 
 fn get_bounded_text(src: *mut bytes::Source, max_bytes: int, allocator: *mut mem::Allocator, reading: Str) -> Str | bytes::Unusable {
@@ -729,6 +986,7 @@ pub fn put_clock_snapshot(sink: *mut bytes::Sink, snap: *HostClockSnapshot) {
     for rec in &snap.recent_receipts {
         put_receipt(mut sink, rec)
     }
+    put_battle_session_view(mut sink, &snap.battle)
 }
 
 pub fn get_clock_snapshot(src: *mut bytes::Source, allocator: *mut mem::Allocator) -> HostClockSnapshot | bytes::Unusable {
@@ -748,11 +1006,15 @@ pub fn get_clock_snapshot(src: *mut bytes::Source, allocator: *mut mem::Allocato
     let mut seqs = Array[int].with_len(mut allocator, seq_len)
     mut src.get_i32s(&mut seqs, 0, bytes::NUMBER_MOST, "clock.last_applied") orelse return
     let rec_len = mut src.get_i32_in(0, 64, "clock.receipts.len")            orelse return
-    let mut recs = Array[CommandReceipt].with_cap(mut allocator, rec_len)
-    for _rec_idx in 0..rec_len {
-        let rec = get_receipt(mut src, mut allocator) orelse return
-        mut recs.push(mut allocator, rec)
+    let recs    = {
+        let mut out = Array[CommandReceipt].with_cap(mut allocator, rec_len)
+        for _rec_idx in 0..rec_len {
+            let rec = get_receipt(mut src, mut allocator) orelse return
+            mut out.push(mut allocator, rec)
+        }
+        out
     }
+    let battle = get_battle_session_view(mut src, mut allocator) orelse return
     return HostClockSnapshot(
         host_tick          = host_tick,
         effective_speed    = eff_speed,
@@ -765,22 +1027,25 @@ pub fn get_clock_snapshot(src: *mut bytes::Source, allocator: *mut mem::Allocato
         negotiating_mask   = neg_mask,
         last_applied_seq   = seqs,
         recent_receipts    = recs,
+        battle             = battle,
     )
 }
 
 // Encodes one S2C_SnapChunk directly from a slice without allocating an intermediate payload copy.
 pub fn encode_snap_chunk(
-    snap_seq:      int,
-    chunk_index:   int,
-    chunk_count:   int,
-    total_bytes:   int,
-    payload_slice: []u8,
-    allocator:     *mut mem::Allocator,
+    host_incarnation: u64,
+    snap_seq:         int,
+    chunk_index:      int,
+    chunk_count:      int,
+    total_bytes:      int,
+    payload_slice:    []u8,
+    allocator:        *mut mem::Allocator,
 ) -> Array[u8] {
-    let mut sink = bytes::Sink.with_cap(mut allocator, payload_slice.len() + 40)
+    let mut sink = bytes::Sink.with_cap(mut allocator, payload_slice.len() + 48)
     mut sink.tag(NET_MAGIC)
     mut sink.put_i32(NET_VERSION)
     mut sink.put_i32(8)
+    mut sink.put_u64(host_incarnation)
     mut sink.put_i32(snap_seq)
     mut sink.put_i32(chunk_index)
     mut sink.put_i32(chunk_count)
@@ -802,6 +1067,7 @@ pub fn encode_packet(packet: *Packet, allocator: *mut mem::Allocator) -> Array[u
             mut sink.put_u64(pkt.session_token)
             mut sink.put_u64(pkt.content_digest)
             mut sink.put_text(pkt.pack_id)
+            put_u32(&mut sink, pkt.hello_nonce)
         }
         C2S_Command => {
             mut sink.put_i32(2)
@@ -827,17 +1093,22 @@ pub fn encode_packet(packet: *Packet, allocator: *mut mem::Allocator) -> Array[u
             mut sink.put_i32(pkt.seat_count)
             mut sink.put_i32(pkt.last_applied_seq)
             put_u32(&mut sink, pkt.snap_seq)
+            mut sink.put_u64(pkt.host_incarnation)
+            put_u32(&mut sink, pkt.hello_nonce)
         }
         S2C_Reject => {
             mut sink.put_i32(6)
             mut sink.put_text(pkt.reason)
+            put_u32(&mut sink, pkt.hello_nonce)
         }
         S2C_Ack => {
             mut sink.put_i32(7)
+            mut sink.put_u64(pkt.host_incarnation)
             put_receipt(&mut sink, &pkt.receipt)
         }
         S2C_SnapChunk => {
             mut sink.put_i32(8)
+            mut sink.put_u64(pkt.host_incarnation)
             mut sink.put_i32(pkt.snap_seq)
             mut sink.put_i32(pkt.chunk_index)
             mut sink.put_i32(pkt.chunk_count)
@@ -857,6 +1128,18 @@ pub fn encode_packet(packet: *Packet, allocator: *mut mem::Allocator) -> Array[u
             mut sink.put_u64(pkt.session_token)
             mut sink.put_u64(pkt.battle_gen)
         }
+        S2C_BattleInvite => {
+            mut sink.put_i32(11)
+            mut sink.put_u64(pkt.host_incarnation)
+            mut sink.put_u64(pkt.battle_gen)
+            mut sink.put_i32(pkt.battle_seat)
+            mut sink.put_u64(pkt.battle_key)
+        }
+        S2C_Keepalive => {
+            mut sink.put_i32(12)
+            mut sink.put_u64(pkt.host_incarnation)
+            put_u32(&mut sink, pkt.snap_seq)
+        }
     }
     return sink.bytes
 }
@@ -868,14 +1151,15 @@ pub fn decode_packet(data: []u8, allocator: *mut mem::Allocator) -> Packet | byt
     if version != NET_VERSION {
         return bytes::Unusable(why = bytes::Why.OtherVersion(found = version, wanted = NET_VERSION))
     }
-    let kind_id     = mut src.get_i32_in(1, 10, "net.kind") orelse return
+    let kind_id     = mut src.get_i32_in(1, 12, "net.kind") orelse return
     let out: Packet = if kind_id == {
         1 => {
             let pref   = mut src.get_i32_in(-1, MAX_SEATS - 1, "hello.preferred_seat") orelse return
             let token  = mut src.get_u64("hello.session_token")  orelse return
             let digest = mut src.get_u64("hello.content_digest") orelse return
             let pack = get_bounded_text(&mut src, cw::CMD_TEXT_MAX_BYTES, mut allocator, "hello.pack_id") orelse return
-            Packet.C2S_Hello(preferred_seat = pref, session_token = token, content_digest = digest, pack_id = pack)
+            let nonce  = get_u32(&mut src, "hello.hello_nonce")  orelse return
+            Packet.C2S_Hello(preferred_seat = pref, session_token = token, content_digest = digest, pack_id = pack, hello_nonce = nonce)
         }
         2 => {
             let token = mut src.get_u64("cmd.session_token")          orelse return
@@ -894,14 +1178,19 @@ pub fn decode_packet(data: []u8, allocator: *mut mem::Allocator) -> Packet | byt
             Packet.C2S_Leave(seat = seat, session_token = token)
         }
         5 => {
-            let seat     = mut src.get_i32_in(0, MAX_SEATS - 1, "welcome.seat")              orelse return
-            let token    = mut src.get_u64("welcome.session_token")                          orelse return
-            let digest   = mut src.get_u64("welcome.content_digest")                         orelse return
-            let count    = mut src.get_i32_in(1, MAX_SEATS, "welcome.seat_count")            orelse return
-            let last_seq = mut src.get_i32_in(0, bytes::NUMBER_MOST, "welcome.last_applied") orelse return
-            let snap_seq = get_u32(&mut src, "welcome.snap_seq")                             orelse return
+            let seat        = mut src.get_i32_in(0, MAX_SEATS - 1, "welcome.seat")              orelse return
+            let token       = mut src.get_u64("welcome.session_token")                          orelse return
+            let digest      = mut src.get_u64("welcome.content_digest")                         orelse return
+            let count       = mut src.get_i32_in(1, MAX_SEATS, "welcome.seat_count")            orelse return
+            let last_seq    = mut src.get_i32_in(0, bytes::NUMBER_MOST, "welcome.last_applied") orelse return
+            let snap_seq    = get_u32(&mut src, "welcome.snap_seq")                             orelse return
+            let incarnation = mut src.get_u64("welcome.host_incarnation")                       orelse return
+            let nonce       = get_u32(&mut src, "welcome.hello_nonce")                          orelse return
             if int(snap_seq) < 1 or int(snap_seq) > bytes::NUMBER_MOST {
                 return bytes::Unusable(why = bytes::Why.Corrupt(what = "welcome.snap_seq out of range"))
+            }
+            if incarnation == u64(0) {
+                return bytes::Unusable(why = bytes::Why.Corrupt(what = "welcome.host_incarnation must be non-zero"))
             }
             Packet.S2C_Welcome(
                 seat             = seat,
@@ -910,17 +1199,28 @@ pub fn decode_packet(data: []u8, allocator: *mut mem::Allocator) -> Packet | byt
                 seat_count       = count,
                 last_applied_seq = last_seq,
                 snap_seq         = snap_seq,
+                host_incarnation = incarnation,
+                hello_nonce      = nonce,
             )
         }
         6 => {
             let reason = get_bounded_text(&mut src, RECEIPT_DETAIL_MAX, mut allocator, "reject.reason") orelse return
-            Packet.S2C_Reject(reason = reason)
+            let nonce  = get_u32(&mut src, "reject.hello_nonce") orelse return
+            Packet.S2C_Reject(reason = reason, hello_nonce = nonce)
         }
         7 => {
+            let incarnation = mut src.get_u64("ack.host_incarnation") orelse return
+            if incarnation == u64(0) {
+                return bytes::Unusable(why = bytes::Why.Corrupt(what = "ack.host_incarnation must be non-zero"))
+            }
             let rec = get_receipt(&mut src, mut allocator) orelse return
-            Packet.S2C_Ack(receipt = rec)
+            Packet.S2C_Ack(host_incarnation = incarnation, receipt = rec)
         }
         8 => {
+            let incarnation = mut src.get_u64("snap.host_incarnation") orelse return
+            if incarnation == u64(0) {
+                return bytes::Unusable(why = bytes::Why.Corrupt(what = "snap.host_incarnation must be non-zero"))
+            }
             let snap_seq    = mut src.get_i32_in(1, bytes::NUMBER_MOST, "snap.seq")        orelse return
             let chunk_idx   = mut src.get_i32_in(0, MAX_SNAP_CHUNKS - 1, "snap.chunk_idx") orelse return
             let chunk_cnt   = mut src.get_i32_in(1, MAX_SNAP_CHUNKS, "snap.chunk_count")   orelse return
@@ -941,11 +1241,12 @@ pub fn decode_packet(data: []u8, allocator: *mut mem::Allocator) -> Packet | byt
             let mut payload = Array[u8].with_len(mut allocator, pay_len)
             mut src.get_u8s_at(&mut payload, 0, pay_len, "snap.payload") orelse return
             Packet.S2C_SnapChunk(
-                snap_seq    = snap_seq,
-                chunk_index = chunk_idx,
-                chunk_count = chunk_cnt,
-                total_bytes = total_bytes,
-                payload     = payload,
+                host_incarnation = incarnation,
+                snap_seq         = snap_seq,
+                chunk_index      = chunk_idx,
+                chunk_count      = chunk_cnt,
+                total_bytes      = total_bytes,
+                payload          = payload,
             )
         }
         9 => {
@@ -957,11 +1258,29 @@ pub fn decode_packet(data: []u8, allocator: *mut mem::Allocator) -> Packet | byt
             }
             Packet.C2S_SnapAck(seat = seat, session_token = token, snap_seq = snap_seq)
         }
-        else => {
+        10 => {
             let seat       = mut src.get_i32_in(0, MAX_SEATS - 1, "invite_ack.seat") orelse return
             let token      = mut src.get_u64("invite_ack.session_token")             orelse return
             let battle_gen = mut src.get_u64("invite_ack.battle_gen")                orelse return
             Packet.C2S_InviteAck(seat = seat, session_token = token, battle_gen = battle_gen)
+        }
+        11 => {
+            let incarnation = mut src.get_u64("invite.host_incarnation")          orelse return
+            let battle_gen  = mut src.get_u64("invite.battle_gen")                orelse return
+            let battle_seat = mut src.get_i32_in(0, MAX_SEATS - 1, "invite.seat") orelse return
+            let battle_key  = mut src.get_u64("invite.battle_key")                orelse return
+            if incarnation == u64(0) or battle_gen == u64(0) or battle_key == u64(0) {
+                return bytes::Unusable(why = bytes::Why.Corrupt(what = "invite host_incarnation, battle_gen, and battle_key must be non-zero"))
+            }
+            Packet.S2C_BattleInvite(host_incarnation = incarnation, battle_gen = battle_gen, battle_seat = battle_seat, battle_key = battle_key)
+        }
+        else => {
+            let incarnation = mut src.get_u64("keepalive.host_incarnation") orelse return
+            let snap_seq    = get_u32(&mut src, "keepalive.snap_seq")       orelse return
+            if incarnation == u64(0) {
+                return bytes::Unusable(why = bytes::Why.Corrupt(what = "keepalive.host_incarnation must be non-zero"))
+            }
+            Packet.S2C_Keepalive(host_incarnation = incarnation, snap_seq = snap_seq)
         }
     }
     mut src.finish() orelse return
