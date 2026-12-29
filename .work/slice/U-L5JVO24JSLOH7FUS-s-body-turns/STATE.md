@@ -1,5 +1,5 @@
 ---
-phase: execute
+phase: finalize
 parent: U-YYHEYD4N4Z4PVPFX
 owner:
   - BR; agent1's lead
@@ -39,6 +39,7 @@ Out: standard bearers, whose pole would tear from the shoulder; what the rules d
 - Independent review of step 3 (2026-12-26, Claude Fable): may be merged once the owner is content with the look. Medium, for the merge with the slashes only: three test calls, see Next. Low: an arm cut off while raised swings to the hip in about 130 ms before it flies (on main it snaps there in one frame; asked on the sheet). At most 29 men fall and 20 fade at once in the densest render scene; placing them takes 0.17 ms in the middle and 0.42 ms at p99, main's share included, at load 17 to 19.
 - Frame times of step 3 on rob1, 5,000 soldiers at 1920x1080, cfc6329 against main c09cc4f, limits 16.67 and 33.3 ms (2026-12-26), p50 / p99: render-tiered 2.96 / 4.51 against 3.02 / 4.62, render-gate-follow 5.80 / 14.91 against 5.83 / 14.69, render-gate-crush 12.63 / 17.90 against 12.35 / 18.33, all far inside. Posing in the crush takes 8.84 ms in the middle against 8.52, a little more than runs of one build differ (0.23); the frame as a whole stays within what they differ. Log: gpc21:/scratch/agent1/horse-and-sword/scratch/fallen/gate/compare-cfc6329.log.
 - The owner on drive-calls/2026-12-26d-fallen (2026-12-27): fall good (noted the fixture's killing blow does not touch the dying soldier, which contact hits / weapon lengths address), cut-arm leave. Merged to main at 2f35683 (resolved client/pose.pmr with a-form-holds-at-its-edge; mise run check passed, 205 client tests).
+- Steps 1, 2, 4–7 landed on `main` across `U-ALUGUWA5N4BRB3M4` (`a82c3bf8`), `U-P4MSIZDI7FMGO55K`/`U-WS2XRFHPKQ5AKWWZ`/`U-4BYBVNHTV26K64QS`/`U-6PNXODFDCMQSQFLQ`/`U-C3BQ5M7AICXEEFR6` (`fit-arms` suite & CLI), and `U-GL5RPCITHOR4G5A6` (`3af82f3d`, owner approved `merge` on `drive-calls/2026-12-29-body-turns/body-turns.ask.json` at `2026-12-29T16:46:44Z`): all 4 combat rigs (12 turned bodies, 11 caped with `lies_as: "cape"`) turned with full blows and half-turn guards, `both_hands`/`bearer_sword`/`bearer_lance` unturned (`0.00 mm / 0.00 deg`), `fit-arms check --spec-dir` `101/101 PASS`, `rob1` frame gate inside `16.67 / 33.3 ms` limits (`render-gate-crush` `13.70 / 18.97 ms`), `net:hash` bit-identical (`0x556aa9448a79741c`), and all post-merge gates (`mise run check`, `save:resume`, `smoke`, cross-OS, `dp check`, `reuse lint`) green (`gpc21:/scratch/agent1/horse-and-sword/scratch/m2-drive/post-merge-body-turns.log`).
 
 ## Harvest
 <!-- Candidates found along the way. Finalize promotes or drops every unchecked item:
