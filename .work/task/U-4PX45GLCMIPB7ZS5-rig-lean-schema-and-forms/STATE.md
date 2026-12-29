@@ -1,5 +1,5 @@
 ---
-phase: execute
+phase: finalize
 parent: U-YSXROH2DZUKYP4PQ
 owner:
   - BR; agy lead
@@ -25,10 +25,11 @@ Out: Client `trunk_yaw` / lean runtime posing (split cleanly to sibling `U-J7OXD
 - Cornerstone `D-IXVTAKKSGLMVXCRF`: code holds mechanisms, content holds values; zero `content/` edits and bit-identical `net:hash` / `forms.pmr` digest on shipped content.
 
 ## Next
-Port the verified 11-file `core/` + `dev/fit_arms/` changes from reference branch `rig-lean-mechanism` (`d50b0bea`) cleanly onto `main` in `/scratch/agent1/horse-and-sword/rig-lean-schema-and-forms`, pass all 9 gates + `astra` review, and merge before starting `U-J7OXDCCCCLESUOEM`.
 
 ## Evidence
-<!-- Proof against success_criteria: test runs, commits, measurements. -->
+- Commit `0aa8f8ec` on `rig-lean-schema-and-forms` (11 files under `core/` and `dev/fit_arms/`, zero `client/`/`content/`/`.work/` diff), merged `--no-ff` onto `main` at `298df0cf`.
+- `astra` Verification Pass 1 (`gpc21:/opt/coding/share/horse-and-sword/agent-herder/horse-and-sword.rig-lean-schema-and-forms-review.01MB1X2XJHYCBA238QP06SXEDT.10.md`): **APPROVE — 0 High, 0 Medium, 0 Low** across all 3 criteria (`net-hash-parity.log` confirmed `68ae0622 == 0aa8f8ec` across ticks 900/1800/3600 and AI hashes on 1t and 4t; `proofs.log` confirmed shipped `forms.pmr` digest `content=0x346404c55d5aefe3` / `baked=0x66983bf2e2d9c049`, `lean_share` `max_err = 0.0`, `dev/fit_arms` 101/101).
+- Post-merge gates on `298df0cf` (`gpc21:/scratch/agent1/horse-and-sword/scratch/m2-drive/rig-lean-part1-merge-gates.log`): cross-OS `pomar check . --os linux|macos|windows --deny-warnings` PASS, `dp check` + `reuse lint --quiet` PASS, `mise run check` PASS (`285.79 s`), `mise run net:hash` PASS (`1t == 4t == 0x34a5b8fbf1cdd8de`, ai `0x6e834ee0324c23ea`, bit-identical to `main`), `mise run save:resume` PASS (`4/4` byte-identical in `30.25 s`).
 
 ## Harvest
-- [ ] learning: `dev/fit_arms/emit.pmr#materialize_like_rig` keeps an explicit key allowlist that must stay in sync with `core/shapes/poses.pmr` rig keys (`leans`)
+- [x] learning: `dev/fit_arms/emit.pmr#materialize_like_rig` keeps an explicit key allowlist that must stay in sync with `core/shapes/poses.pmr` rig keys (`leans`) -> L-2UTVHLHDTO5QWP6G
