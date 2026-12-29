@@ -42,10 +42,17 @@ Out:
 Finish Stage P0 harness fixes (addressing `astra` r1 Blocking #1–#4), capture quiet `agent1@deb19.lan` (`load1 <= 0.30`, zero competing GPU jobs) + `gpc21` baseline numbers with 7-pass GPU breakdown, re-submit to `astra` for plan + P0 `APPROVE`, then start Stage P1.
 
 ## Evidence
-- **Stage P0 exploratory run (pre-fix, contended on `deb19.lan`, `2026-12-29`):**
+- **Stage P0 exploratory run (pre-fix, `2026-12-29`):**
   - Archived as exploratory logs: `campaign-spike/evidence/perf-p0-exploratory-contended-{deb19,gpc21}.log`.
-  - Independent `astra` r1 review archived at `campaign-spike/reviews/p0-plan-review-r1.md` (`REQUEST_CHANGES`, 8 blocking issues — all being addressed in P0 harness fixes and revised `DESIGN.md`/`PLAN.md`/`STATE.md`).
-- *(Authoritative quiet Stage P0 baseline logs to be recorded here once the fixed harness completes on quiet `deb19.lan` and `gpc21`.)*
+  - Independent `astra` r1 review archived at `campaign-spike/reviews/p0-plan-review-r1.md` (`REQUEST_CHANGES`, 8 blocking issues).
+- **Stage P0 hardened baseline (`commit 31beaff1`, `2026-12-29`):**
+  - `deb19.lan` (`campaign-spike/evidence/perf-p0-baseline-deb19.log`, Intel i5-7500 / Intel HD 630; GPU idle, CPU load `6.4–7.5` from `agent2` `./search`; exact `31beaff1` binaries preserved at `deb19.lan:/home/agent1/scratch/horse-and-sword/campaign-perf/p0-31beaff1/` for quiet `load1 <= 0.30` back-to-back verification):
+    - `stress-big 1000x5000` (10 non-mutated days, `digest=7934786766647381039`): `build_nav_grid=45.92 ms`, `full_day p50=2332.4 / p99=3456.2 ms`, `scheduled_0600 p99=89.57 ms`, `f1x p99=3.54 / max=72.12 ms`, `f4x p99=4.03 / max=73.96 ms`, `f12x p99=10.52 / max=75.46 ms`, `arena_growth=207,147 B/day`, `active_tracks=256 (hits=3300/25600)`.
+    - `bench-net`: Vale 1x raw UDP `1019.7 / 1156.9 Kbps`, `max_dgram=1064 B`, `enc p99=0.072 ms`, `dec p99=0.739 ms`, `122/299 frozen`, `jitter=6.000x`; Vale 6x `212/299 frozen`, `jitter=INF`; Big 1000x5000 `3,513,617 B > 1 MiB (0 snaps received!)`, `enc p99=16.29 ms`.
+    - `campaign --bench` (Vale 1x Release, 1920x1080, 4x MSAA, 2048 shadow, real `follow_party` + hover): `startup total_usable=1401.9 ms`, `frame_cpu p99=7.03 ms`, `wall_frame p50=46.18 ms`, `Intel HD 630 gpu_total p50=46.19 / p99=47.07 ms` (`shadow=0.42, sky=2.54, ground=28.18, blocks=9.72, water=0.46, resolve_post=4.48, ui=0.26 ms`, `gl_errors=0`, `selected_lights_max=16`), `motion & cam_step: 46/119 frozen, jitter=6.000x` (6x: `84/119 frozen, jitter=INF`).
+  - `gpc21` (`campaign-spike/evidence/perf-p0-baseline-gpc21.log`, RTX 3080 Ti, GPU idle, `load 10.3–16.2`):
+    - `stress-big 1000x5000` (bit-identical `digest=7934786766647381039`): `full_day p50=1512.2 / p99=2040.4 ms`, `scheduled_0600 p99=70.36 ms`, `f1x p99=3.43 / max=53.96 ms`, `arena_growth=207,147 B/day`.
+    - `campaign --bench` (Vale 1x Release): `gpu_total p50=2.90 / p99=3.13 ms` (`shadow=0.08, sky=0.14, ground=0.67, blocks=0.30, water=1.50, resolve_post=0.20, ui=0.01 ms`, `selected_lights_max=16`), `motion & cam_step: 124/299 frozen, jitter=6.000x` (6x: `212/299 frozen, jitter=INF`).
 
 ## Harvest
 <!-- Harvest candidates for decisions/learnings/backlog. -->

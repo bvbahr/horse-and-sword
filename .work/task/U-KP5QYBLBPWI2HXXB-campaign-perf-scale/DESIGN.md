@@ -25,8 +25,42 @@ Three parallel read-only audits across `core/campaign_world/`, `core/campaign_ne
 - **3D Client & UI (`campaign_client/`):**
   - `pad_party_slots` (`world_scene.pmr:1604-1627`) pads up to `5,000 * 6 = 30,000` dummy actors at `Detail.Full`; zero frustum culling & zero LOD produces 600k–1.4M blocks (OOMs 32 MiB `frame_arena`!); `WorldTerrain.build` does `O(tex_res^2 * segs)` checks at startup; depth-precision z-fighting at wide zoom; `hit_test_*` O(N) & 3x `party_visible_to_seat` per party/frame; 1k+ unculled map plaques; `[N] Reference` / `[J] Ledger` / `Residents` emit thousands of rows hitting `O(K^2)` `seen_ids` in forbidden `client/ui/layout.pmr`.
 
-### Empirical Baseline (Stage P0 on `agent1@deb19.lan` & `gpc21`)
-*(Exploratory contended logs archived at `campaign-spike/evidence/perf-p0-exploratory-contended-{deb19,gpc21}.log`. Authoritative quiet Stage P0 baseline with corrected harness, 7-pass GPU breakdown, actual `selected_lights_max`, raw UDP wire telemetry, exact commit SHA, commands, and `load1 <= 0.30` to be populated immediately upon Stage P0 re-capture before Stage P1.)*
+### Empirical Baseline (Stage P0, `commit 31beaff1`, `agent1@deb19.lan` & `gpc21`)
+Captured on `2026-12-29` from exact commit `31beaff1d15d2c8e92262967f7decb9ee1e404bc` (`--release` unless noted; full logs on dert shelf `campaign-spike/evidence/perf-p0-baseline-{deb19,gpc21}.log`; earlier pre-fix exploratory logs archived as `perf-p0-exploratory-contended-{deb19,gpc21}.log`).
+
+> **Host contention & quiet back-to-back protocol:** During P0 capture, `deb19.lan` had **zero competing GPU jobs** (Intel HD 630 GPU pass timings were uncontended, `std < 0.8 ms`), while `agent2` ran 4–5 `./search` CPU workers (`loadavg 6.42–7.49`); `gpc21` had `loadavg 10.34–16.16` and `0%` GPU utilization. Deterministic metrics (digests, `arena_growth`, wire bytes, max datagram size, `selected_lights_max`, frozen frames, jitter) are unaffected by CPU load. The exact `commit 31beaff1` binaries are preserved at `deb19.lan:/home/agent1/scratch/horse-and-sword/campaign-perf/p0-31beaff1/` so Stage P1–P4 verification runs them back-to-back against the optimized binaries once `deb19.lan` reaches `load1 <= 0.30`.
+
+| Benchmark / Metric (`commit 31beaff1`) | `deb19.lan` (i5-7500 / Intel HD 630, `load 6.4–7.5`, GPU idle) | `gpc21` (RTX 3080 Ti, `load 10.3–16.2`, GPU idle) | Pre-declared Target (`STATE.md`) |
+|---|---:|---:|---:|
+| **`stress-big` (200x200 km, 1k nodes, 2405 curved roads, 5k parties, 10 non-mutated days, bit-identical `digest=7934786766647381039`)** | | | |
+| `build_nav_grid_ms` / `build_world_ms` | `45.920 / 94.639 ms` | `25.401 / 59.934 ms` | `nav_grid <= 500 ms` |
+| `full_day_ms` (00:00->24:00) p50 / p99 (10 samples) | `2,332.4 / 3,456.2 ms` | `1,512.2 / 2,040.4 ms` | `p99 <= 25.0 ms` |
+| `scheduled_0600_tick_ms` p50 / p99 (10 samples) | `69.95 / 89.57 ms` | `48.21 / 70.36 ms` | — |
+| `frame_1x_ms` (24h fresh sweep, 7200f) p99 / max | `3.540 / 72.118 ms` | `3.433 / 53.960 ms` | `p99 <= 0.5 / max <= 4.0 ms` |
+| `frame_4x_ms` (24h fresh sweep, 1800f) p99 / max | `4.025 / 73.962 ms` | `4.344 / 55.198 ms` | `p99 <= 1.0 / max <= 4.0 ms` |
+| `frame_12x_ms` (24h fresh sweep, 600f) p99 / max | `10.516 / 75.456 ms` | `7.047 / 56.784 ms` | `p99 <= 2.0 / max <= 4.0 ms` |
+| `arena_growth_bytes_per_day` / `active_tracks` (`hits/checks`) | **`207,147 B/day`** / `256` (`3300/25600`) | **`207,147 B/day`** / `256` (`3300/25600`) | **`0 B/day`** |
+| **`bench-net` (Real Loopback UDP, Socket-Boundary Counters)** | | | |
+| Vale 1x raw UDP mean / peak (`max_dgram`) | `1,019.7 / 1,156.9 Kbps` (`1064 B`) | `1,019.7 / 1,156.9 Kbps` (`1064 B`) | `<= 1500 / 3000 Kbps`, `<= 1232 B` (at 5k!) |
+| Vale 1x `host_encode_ms` p99 / `client_decode_ms` p99 | `0.072 / 0.739 ms` | `0.086 / 0.435 ms` | `enc <= 1.0 / apply <= 0.5 ms` (at 5k!) |
+| Vale 1x motion frozen / jitter (`speed_ratio=1.000`) | **`122 / 299`, `6.000x` (OVER)** | **`122 / 299`, `6.000x` (OVER)** | **`0` frozen, `<= 1.5x`** |
+| Vale 6x motion frozen / jitter / `step_max` | **`212 / 299`, `INF` (FAIL), `176.65 m`** | **`212 / 299`, `INF` (FAIL), `176.65 m`** | **`0` frozen, `<= 1.5x`** |
+| Big 1000x5000 1x initial snap / `snaps_received` | **`3,513,617 B > 1 MiB` (`0` recv!)** | **`3,513,617 B > 1 MiB` (`0` recv!)** | `<= 1232 B/pkt`, full recv |
+| Big 1000x5000 1x `host_encode_ms` p99 / `host_step_ms` p99 | `16.288 / 29.794 ms` | `14.104 / 23.093 ms` | `enc p99 <= 1.0 ms` |
+| **`campaign --bench` (Vale 1920x1080, 4x MSAA, 2048 shadow, real `follow_party` + hover)** | | | |
+| Vale 1x Release `startup total_usable_ms` (`terrain`/`gl_open`/`1st_f`) | `1,401.9 ms` (`445.9 / 849.0 / 29.3`) | `2,881.0 ms` (`279.5 / 2557.0 / 5.9`) | `<= 1,500 ms` (on 1k/5k!) |
+| Vale 1x Release `frame_cpu_ms` p50 / p99 / max | `0.842 / 7.030 / 7.516 ms` | `0.816 / 2.868 / 4.169 ms` | `deb19 p99 <= 4.0 / max <= 8.0 ms` |
+| Vale 1x Release `wall_frame_ms` p50 / p99 (`gpu_wait` p50) | **`46.18 / 51.69 ms`** (`44.94 ms`) | `2.96 / 5.23 ms` (`2.06 ms`) | `deb19 <= 16.67 ms` (60 Hz) |
+| Vale 1x Release `gpu_total_ms` p50 / p99 (`gl_errors=0`) | **`46.19 / 47.07 ms`** (Intel HD 630) | `2.90 / 3.13 ms` (RTX 3080 Ti) | `deb19 <= 16.67 ms`, `gpc21 <= 2.0 ms` |
+| Vale 1x Release 7-pass GPU p50 (`shadow/sky/ground/blocks/water/resolve/ui`) | **`0.42 / 2.54 / 28.18 / 9.72 / 0.46 / 4.48 / 0.26 ms`** | `0.08 / 0.14 / 0.67 / 0.30 / 1.50 / 0.20 / 0.01 ms` | Profile-guided cuts in P3 |
+| Vale 1x Release `selected_lights_max` / `emitters_max` / `hover_checks` | **`16` / `16`** (at 07:00!) / `120` | **`16` / `16`** / `300` | `0` lights at midday |
+| Vale 1x Release `motion` & `cam_step` frozen / jitter | **`46 / 119`, `6.000x` (OVER)** | **`124 / 299`, `6.000x` (OVER)** | **`0` frozen, `<= 1.5x`** |
+| Vale 6x Release `motion` & `cam_step` frozen / jitter / `step_max` | **`84 / 119`, `INF` (FAIL), `166.71 m`** | **`212 / 299`, `INF` (FAIL), `191.71 m`** | **`0` frozen, `<= 1.5x`** |
+| Vale 1x Debug `startup total_usable_ms` / `frame_cpu` p99 (`net_pump` p99) | `1,869.4 ms` / `7.772 ms` (`2.798 ms`) | `5,585.9 ms` / `8.620 ms` (`3.510 ms`) | `run:campaign` uses `--release` |
+
+**Key empirical findings from 7-pass GPU profiling:**
+1. **Intel HD Graphics 630 (`deb19.lan`, uncontended GPU):** `gpu_total_ms = 46.19 ms` (~21.6 FPS), with **82% of GPU time in `ground` (`28.18 ms`) + `blocks` (`9.72 ms`)**, `9.7%` in `resolve_post` (`4.48 ms` double 4x MSAA RGBA16F resolve), and `5.5%` in `sky` (`2.54 ms` drawn BEFORE opaque terrain without early-Z!). All 16 lights are selected (`selected_lights_max = 16`). Drawing sky LAST with `GL_LEQUAL`, removing unused `gbuf` MRT + 2nd MSAA resolve when `outline_strength <= 0`, eliminating daytime point-light shading, frustum-culling static chunks + tiered dynamic parties, and optimizing `CAMPAIGN_GROUND_FRAG` (hardware/4-tap PCF + distance-gated noise octaves) directly attack >90% of Intel HD 630's GPU time!
+2. **RTX 3080 Ti (`gpc21`):** `gpu_water_ms = 1.50 ms` (52% of total GPU time!) correlates directly with per-attachment `glColorMaski(1, 0)` on the 4x MSAA MRT FBO + `discard`; removing unused `gbuf` MRT eliminates `glColorMaski(1, ...)` completely!
 
 ---
 
@@ -139,10 +173,11 @@ Authoritative layout changes and `SAVE_VERSION = 4` ship **together in Stage P1*
    - **Spatial Static Chunks (`STATIC_DRAW` VBO):** bake static landscape props AND static settlement buildings (2-tier close/far static chunks; window glow & wind sway are GPU-animated!) ONCE at load into a 2D chunk grid inside ONE shared `STATIC_DRAW` instance VBO. Each frame, frustum-cull chunks for main pass AND cull against the **shadow orthographic frustum** (NOT the camera frustum, so off-screen shadow casters still cast visible shadows into view!) — zero static CPU copy, zero static re-posing, zero static PCIe upload per frame!
 
 3. **Data-Driven GPU & Intel HD 630 Optimization (`world_render.pmr`, `world_shaders.pmr`):**
-   - **Profile first (P0 7-pass GPU breakdown):** use actual per-pass timings (`shadow`, `sky`, `ground`, `blocks`, `water`, `resolve_post`, `ui`) on quiet `deb19.lan` (Intel HD 630) and `gpc21` (RTX 3080 Ti) to guide every GPU optimization!
-   - Skip `gbuf` MRT attachment write & second MSAA `glBlitFramebuffer` when `preset.outline_strength <= 0.001` (verifying `POST_FRAG` gbuf reads and FBO completeness in both paths!).
-   - Gate emitter brightness with `frame_atmo.local_light_gain` / dusk threshold so `selected_lights == 0` at midday, AND spatially cull emitters to camera bounds before `atmosphere::select_lights`.
-   - Test & validate shader/pass wins independently on Intel HD 630 (distance-gated high-frequency noise octaves in `CAMPAIGN_GROUND_FRAG`, rotated 4-tap / hardware PCF shadows, shadow-map coverage tightened to visible frustum, MSAA/shadow scaling only if owner-approved via dert — never silently degrading `gritty_lowfi` look!).
+   - **Profile first (P0 7-pass GPU breakdown):** Intel HD 630 baseline (`46.19 ms` total: `ground 28.18 ms`, `blocks 9.72 ms`, `resolve_post 4.48 ms`, `sky 2.54 ms`, `water 0.46 ms`, `shadow 0.42 ms`, `ui 0.26 ms`) and RTX 3080 Ti baseline (`2.90 ms` total, `water 1.50 ms` via MRT `glColorMaski(1, 0)`) directly guide our cuts:
+   - Draw sky **LAST** at far depth (`z = 1.0`, `GL_LEQUAL`, depth write off) after opaque terrain + blocks so early-Z rejects ~85–90% of sky pixels (`sky 2.54 ms -> ~0.3 ms`, 100% visually identical!).
+   - Skip `gbuf` MRT attachment write, `glColorMaski(1, ...)`, and second MSAA `glBlitFramebuffer` when `preset.outline_strength <= 0.001` (verifying `POST_FRAG` gbuf reads and FBO completeness in both paths!).
+   - Gate emitter brightness with `frame_atmo.local_light_gain` / dusk threshold so `selected_lights == 0` during bright daytime, AND spatially cull emitters to camera bounds before `atmosphere::select_lights`.
+   - Test & validate `CAMPAIGN_GROUND_FRAG` cuts independently on Intel HD 630 (distance-gated high-frequency noise octaves, rotated 4-tap / hardware `sampler2DShadow` PCF, tightened visible-frustum shadow coverage) — keeping the exact `gritty_lowfi` aesthetic intact (any MSAA/shadow quality trade-off requires owner sign-off via dert!).
    - Compare `SDL_VIDEO_DRIVER=offscreen` vs presented swapchain behavior on `deb19.lan` where possible, warm up shaders in `WorldRenderer.open`, add 100 ms debounced resize, `gl::flush()`, and minimized-window sleep.
 
 ---
