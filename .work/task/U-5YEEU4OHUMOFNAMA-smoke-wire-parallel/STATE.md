@@ -27,7 +27,7 @@ Out: Any `.pmr`, `.c`, `.json`, or `.work/` edits; weakening or removing any exi
 - Must stay `shellcheck -x` clean, `reuse lint` clean, zero `ps` dependency (`debian:trixie-slim` CI).
 
 ## Next
-Wait for siblings `U-AUGHHFAHSAW4XF5H` (`task/smoke-xvfb-cli`) and `U-FJT2QNGAJPZDYO62` (`task/smoke-run-cli`) to merge onto `main`, then branch and wire `dev/smoke_run.py` into `dev/smoke-resume.sh` and `mise-tasks/smoke` and verify the quiet-host `< 90 s` gate.
+Wiring dev/smoke_run.py into dev/smoke-resume.sh and mise-tasks/smoke on branch smoke-wire-parallel (base 5b335c63).
 
 ## Evidence
 <!-- Proof against success_criteria: test runs, commits, measurements. -->
