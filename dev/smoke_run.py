@@ -65,12 +65,14 @@ _PART_KEYS = frozenset({
     "forbid_regex",
     "expect_server_regex",
     "fail_exit_code",
+    "server_fail_exit_code",
     "timeout",
     "server_start_timeout",
 })
 _USAGE = (
     "usage:\n"
     "  smoke_run.py xvfb [--dir DIR] [--screen WxHxD] [--timeout S] -- CMD...\n"
+    "  smoke_run.py exec [--timeout S] -- CMD...\n"
     "  smoke_run.py run --run-dir DIR [--jobs N] --manifest PATH|-\n"
 )
 
@@ -101,6 +103,7 @@ class _Part:
         "forbid_regex",
         "expect_server_regex",
         "fail_exit_code",
+        "server_fail_exit_code",
         "timeout",
         "server_start_timeout",
     )
@@ -111,7 +114,7 @@ class _Part:
         name: str,
         cmd: tuple[str, ...] | None,
         server_cmd: tuple[str, ...] | None,
-        client_cmd: tuple[str, ...] | None,
+        client_cmd: tuple[tuple[bool, str], ...] | None,
         xvfb: bool,
         screen: str,
         env: dict[str, str],
@@ -120,6 +123,7 @@ class _Part:
         forbid_regex: re.Pattern[str] | None,
         expect_server_regex: re.Pattern[str] | None,
         fail_exit_code: int | None,
+        server_fail_exit_code: int | None,
         timeout: float | None,
         server_start_timeout: float,
     ) -> None:
@@ -135,6 +139,7 @@ class _Part:
         self.forbid_regex = forbid_regex
         self.expect_server_regex = expect_server_regex
         self.fail_exit_code = fail_exit_code
+        self.server_fail_exit_code = server_fail_exit_code
         self.timeout = timeout
         self.server_start_timeout = server_start_timeout
 
@@ -803,8 +808,13 @@ def _execute_part(part: _Part, *, canonical_run_dir: str, lp_threads: int, cance
     log_opened = False
     srv_log_opened = False
 
-    def _fail(raw_code: int, reason: str) -> _PartResult:
-        eff = part.fail_exit_code if part.fail_exit_code is not None else (raw_code or 1)
+    def _fail(raw_code: int, reason: str, *, is_server: bool = False) -> _PartResult:
+        if part.fail_exit_code is not None:
+            eff = part.fail_exit_code
+        elif is_server and part.server_fail_exit_code is not None:
+            eff = part.server_fail_exit_code
+        else:
+            eff = raw_code or 1
         cancel.fail(eff)
         return _PartResult(
             part.name,
@@ -846,10 +856,10 @@ def _execute_part(part: _Part, *, canonical_run_dir: str, lp_threads: int, cance
             try:
                 server_proc = _spawn_session(part.server_cmd, env=part_env, cwd=part.cwd, log_path=srv_log)
             except _LogOpenError as exc:
-                return _fail(1, f"failed to open server log: {exc}")
+                return _fail(1, f"failed to open server log: {exc}", is_server=True)
             except OSError as exc:
                 srv_log_opened = True
-                return _fail(_errno_exit_code(exc), f"failed to spawn server: {exc}")
+                return _fail(_errno_exit_code(exc), f"failed to spawn server: {exc}", is_server=True)
             srv_log_opened = True
             srv_dl = (
                 min(deadline, start + part.server_start_timeout)
@@ -858,14 +868,22 @@ def _execute_part(part: _Part, *, canonical_run_dir: str, lp_threads: int, cance
             )
             port, srv_err = _wait_server_port(server_proc, srv_log, cancel, srv_dl)
             if port is None:
+                part_timed_out = (
+                    srv_err == "server readiness timed out"
+                    and deadline is not None
+                    and time.monotonic() >= deadline
+                )
                 srv_rc = _teardown_pgid(server_proc, terminate=True)
                 server_torn_down = True
                 if srv_err == "cancelled" or cancel.cancelled:
                     return _cancelled()
-                if srv_err == "server readiness timed out" and deadline is not None and time.monotonic() >= deadline:
+                if part_timed_out:
                     return _fail(_TIMEOUT_EXIT_CODE, f"timed out after {part.timeout}s waiting for server readiness")
-                return _fail(srv_rc or 1, f"{srv_err} (server exit {srv_rc})")
-            target_cmd = [a.replace("{port}", str(port)) for a in part.client_cmd]
+                return _fail(srv_rc or 1, f"{srv_err} (server exit {srv_rc})", is_server=True)
+            target_cmd = [
+                arg.replace("{port}", str(port)) if is_tmpl else arg
+                for is_tmpl, arg in part.client_cmd
+            ]
 
         if cancel.cancelled:
             return _cancelled()
@@ -913,7 +931,7 @@ def _execute_part(part: _Part, *, canonical_run_dir: str, lp_threads: int, cance
             if _leader_exited(server_proc.pid):
                 srv_rc = _teardown_pgid(server_proc, terminate=True)
                 server_torn_down = True
-                return _fail(srv_rc or 1, f"server exited before client finished (exit {srv_rc})")
+                return _fail(srv_rc or 1, f"server exited before client finished (exit {srv_rc})", is_server=True)
             _teardown_pgid(server_proc, terminate=True, grace_s=_SERVER_TERM_GRACE_S)
             server_torn_down = True
             if cancel.cancelled:
@@ -930,9 +948,9 @@ def _execute_part(part: _Part, *, canonical_run_dir: str, lp_threads: int, cance
         if part.expect_server_regex is not None and srv_log is not None:
             srv_text, _ = _read_file_nofollow(srv_log)
             if srv_text is None:
-                return _fail(1, "failed to read server log for regex check")
+                return _fail(1, "failed to read server log for regex check", is_server=True)
             if part.expect_server_regex.search(srv_text) is None:
-                return _fail(1, f"expect_server_regex not matched: {part.expect_server_regex.pattern}")
+                return _fail(1, f"expect_server_regex not matched: {part.expect_server_regex.pattern}", is_server=True)
         return _PartResult(part.name, "PASS", 0, "", time.monotonic() - start, log_path, srv_log)
     finally:
         if server_proc is not None and not server_torn_down and server_proc.returncode is None:
@@ -1065,6 +1083,24 @@ def _load_manifest(manifest_arg: str) -> list[_Part]:
             raise _CliError(f"{label} must be a non-empty list of strings")
         return tuple(_req_manifest_str(x, f"{label}[{i}]", allow_empty=(i > 0)) for i, x in enumerate(raw))
 
+    def _client_cmd_list(raw: object, label: str) -> tuple[tuple[bool, str], ...]:
+        if not isinstance(raw, list) or not raw:
+            raise _CliError(f"{label} must be a non-empty list of strings or port_template objects")
+        out: list[tuple[bool, str]] = []
+        for i, x in enumerate(raw):
+            if isinstance(x, str):
+                out.append((False, _req_manifest_str(x, f"{label}[{i}]", allow_empty=(i > 0))))
+            elif i > 0 and isinstance(x, dict) and set(x) == {"port_template"}:
+                tmpl = _req_manifest_str(x["port_template"], f"{label}[{i}].port_template", allow_empty=False)
+                if "{port}" not in tmpl:
+                    raise _CliError(f"{label}[{i}].port_template must contain '{{port}}'")
+                out.append((True, tmpl))
+            else:
+                raise _CliError(
+                    f"{label}[{i}] must be a {'string' if i == 0 else 'string or port_template object'}"
+                )
+        return tuple(out)
+
     def _opt_re(item: dict[str, object], key: str, pfx: str) -> re.Pattern[str] | None:
         if (pat := item.get(key)) is None:
             return None
@@ -1090,7 +1126,11 @@ def _load_manifest(manifest_arg: str) -> list[_Part]:
         has_cmd, has_srv, has_cli = "cmd" in item, "server_cmd" in item, "client_cmd" in item
         if has_cmd == (has_srv or has_cli) or has_srv != has_cli:
             raise _CliError(f"{pfx} ({name}) must specify either 'cmd' or both 'server_cmd' and 'client_cmd'")
-        if has_cmd and ("expect_server_regex" in item or "server_start_timeout" in item):
+        if has_cmd and (
+            "expect_server_regex" in item
+            or "server_start_timeout" in item
+            or "server_fail_exit_code" in item
+        ):
             raise _CliError(f"{pfx} ({name}) server-only options require 'server_cmd'")
         dests = (f"{name}.log", f"{name}.state", f"{name}.server.log") if has_srv else (f"{name}.log", f"{name}.state")
         for dest in dests:
@@ -1115,13 +1155,16 @@ def _load_manifest(manifest_arg: str) -> list[_Part]:
         fc = item.get("fail_exit_code")
         if fc is not None and (type(fc) is not int or not (1 <= fc <= 255)):
             raise _CliError(f"{pfx}.fail_exit_code must be an integer in 1..255")
+        sfc = item.get("server_fail_exit_code")
+        if sfc is not None and (type(sfc) is not int or not (1 <= sfc <= 255)):
+            raise _CliError(f"{pfx}.server_fail_exit_code must be an integer in 1..255")
 
         parts.append(
             _Part(
                 name=name,
                 cmd=_cmd_list(item["cmd"], f"{pfx}.cmd") if has_cmd else None,
                 server_cmd=_cmd_list(item["server_cmd"], f"{pfx}.server_cmd") if has_srv else None,
-                client_cmd=_cmd_list(item["client_cmd"], f"{pfx}.client_cmd") if has_cli else None,
+                client_cmd=_client_cmd_list(item["client_cmd"], f"{pfx}.client_cmd") if has_cli else None,
                 xvfb=xvfb_raw,
                 screen=_validate_screen(
                     _req_manifest_str(item.get("screen", _DEFAULT_SCREEN), f"{pfx}.screen"), f"{pfx}.screen"
@@ -1132,6 +1175,7 @@ def _load_manifest(manifest_arg: str) -> list[_Part]:
                 forbid_regex=_opt_re(item, "forbid_regex", pfx),
                 expect_server_regex=_opt_re(item, "expect_server_regex", pfx),
                 fail_exit_code=fc,
+                server_fail_exit_code=sfc,
                 timeout=(
                     _validate_pos_float(item["timeout"], f"{pfx}.timeout", allow_number=True)
                     if item.get("timeout") is not None
@@ -1199,6 +1243,15 @@ def _parse_xvfb(args: list[str]) -> tuple[str | None, str, float | None, list[st
     return parent_dir, screen, timeout, cmd
 
 
+def _parse_exec(args: list[str]) -> tuple[float | None, list[str]]:
+    opts, rest = _parse_opts(args, frozenset(("--timeout",)), require_dash_dash=True, sub="exec")
+    timeout = _validate_pos_float(opts["--timeout"], "--timeout") if "--timeout" in opts else None
+    cmd = [_req_str(a, "command argument", allow_empty=(idx > 0)) for idx, a in enumerate(rest)]
+    if not cmd:
+        raise _CliError("exec requires a non-empty command")
+    return timeout, cmd
+
+
 def _parse_run(args: list[str]) -> tuple[str, int, list[_Part]]:
     opts, _ = _parse_opts(args, frozenset(("--run-dir", "--jobs", "--manifest")), require_dash_dash=False, sub="run")
     if "--run-dir" not in opts or "--manifest" not in opts:
@@ -1246,6 +1299,26 @@ def _cmd_xvfb(parent_dir: str | None, screen: str, timeout: float | None, cmd: l
             return _TIMEOUT_EXIT_CODE
         if err:
             _write_err(f"smoke_run xvfb: {err}\n")
+        return rc
+
+    return _run_managed(_body)
+
+
+def _cmd_exec(timeout: float | None, cmd: list[str]) -> int:
+    def _body(cancel: _CancelState) -> int:
+        deadline = (time.monotonic() + timeout) if timeout is not None else None
+        rc, was_cancelled, timed_out, err = _run_cmd(
+            cmd, env=dict(os.environ), cancel=cancel, deadline=deadline
+        )
+        if cancel.signal_num is not None:
+            return 128 + cancel.signal_num
+        if was_cancelled:
+            return 1
+        if timed_out:
+            _write_err(f"smoke_run exec: timed out after {timeout}s\n")
+            return _TIMEOUT_EXIT_CODE
+        if err:
+            _write_err(f"smoke_run exec: {err}\n")
         return rc
 
     return _run_managed(_body)
@@ -1395,16 +1468,19 @@ def main(argv: list[str] | None = None) -> int:
         for arg in args:
             _req_str(arg, "argument", allow_empty=True)
         if not args:
-            raise _CliError("usage: smoke_run.py <xvfb|run> [options]")
+            raise _CliError("usage: smoke_run.py <xvfb|exec|run> [options]")
         sub = _req_str(args[0], "subcommand")
         if sub in ("-h", "--help"):
             sys.stdout.write(_USAGE)
             return 0
+        xvfb_args = None
+        exec_args = None
+        run_args = None
         if sub == "xvfb":
             xvfb_args = _parse_xvfb(args[1:])
-            run_args = None
+        elif sub == "exec":
+            exec_args = _parse_exec(args[1:])
         elif sub == "run":
-            xvfb_args = None
             run_args = _parse_run(args[1:])
         else:
             raise _CliError(f"unknown subcommand: {sub!r}")
@@ -1416,6 +1492,8 @@ def main(argv: list[str] | None = None) -> int:
         return 1
     if xvfb_args is not None:
         return _cmd_xvfb(*xvfb_args)
+    if exec_args is not None:
+        return _cmd_exec(*exec_args)
     if run_args is None:
         raise RuntimeError("unreachable")
     return _cmd_run(*run_args)
