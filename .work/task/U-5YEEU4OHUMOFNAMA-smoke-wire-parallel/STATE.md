@@ -22,12 +22,12 @@ In:
 Out: Any `.pmr`, `.c`, `.json`, or `.work/` edits; weakening or removing any existing smoke scenario or assertion.
 
 ## Context & constraints
-- Second vertical child of `U-JG4XRI7AJ2KUDN3A` (`slice/s-parallel-smoke-runs`), waits for sibling `U-AUGHHFAHSAW4XF5H` (`task/smoke-py-cli`) to merge onto `main`.
+- Third vertical child of `U-JG4XRI7AJ2KUDN3A` (`slice/s-parallel-smoke-runs`), waits for siblings `U-AUGHHFAHSAW4XF5H` (`task/smoke-xvfb-cli`) and `U-FJT2QNGAJPZDYO62` (`task/smoke-run-cli`) to merge onto `main`.
 - Quiet-host `< 90 s` acceptance gate on `gpc21` must be measured empirically when `gpc21` is quiet (no extrapolating from loaded-host runs).
 - Must stay `shellcheck -x` clean, `reuse lint` clean, zero `ps` dependency (`debian:trixie-slim` CI).
 
 ## Next
-Wait for sibling `U-AUGHHFAHSAW4XF5H` (`task/smoke-py-cli`) to merge onto `main`, then branch and wire `dev/smoke_run.py` into `dev/smoke-resume.sh` and `mise-tasks/smoke` and verify the quiet-host `< 90 s` gate.
+Wait for siblings `U-AUGHHFAHSAW4XF5H` (`task/smoke-xvfb-cli`) and `U-FJT2QNGAJPZDYO62` (`task/smoke-run-cli`) to merge onto `main`, then branch and wire `dev/smoke_run.py` into `dev/smoke-resume.sh` and `mise-tasks/smoke` and verify the quiet-host `< 90 s` gate.
 
 ## Evidence
 <!-- Proof against success_criteria: test runs, commits, measurements. -->
