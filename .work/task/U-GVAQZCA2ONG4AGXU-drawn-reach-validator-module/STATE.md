@@ -1,5 +1,5 @@
 ---
-phase: execute
+phase: finalize
 parent: U-YSXROH2DZUKYP4PQ
 owner:
   - BR; agy lead
@@ -27,15 +27,13 @@ Out:
 - Reference commit `68cd62cd` on branch `drawn-reach-validator` is preserved read-only.
 
 ## Next
-Waiting for sibling `U-XX5PPAMCIH6FD7SI` (`task/contact-farthest-box-z-bound`) to merge onto `main`, then branch `drawn-reach-validator-module` off `main`, wire `reach.pmr` + `reach_test.pmr` to `contact::farthest_box_z_bound`, verify all gates, and send to `astra` review.
+Delivered and verified on `main` (`60b21c75`). Ready to finalize and close; fold `astra`'s Low diagnostic wording nit (`core/battle/reach.pmr:264,274`: label `measured` as `"drawn-reach upper bound"`) into the follow-up load-time wiring task under `U-YSXROH2DZUKYP4PQ`.
 
 ## Evidence
-<!-- Proof against success_criteria: test runs, commits, measurements. -->
+- Commit `fce74d1b` (`Add core/battle/reach drawn-reach measurement and fail-closed validator`), merged `--no-ff` onto `main` at `60b21c75`: adds `core/battle/reach.pmr` (332 lines) and `core/battle/reach_test.pmr` (1,667 lines) built directly on `forms::Forms`, `contact::meets`, and `contact::farthest_box_z_bound` (`U-XX5PPAMCIH6FD7SI`), failing closed with `reader::Invalid` on `contact::NotABox`, with zero changes to `content/battle/items.json`.
+- Independent review (`astra`, Round 1, `/opt/coding/share/horse-and-sword/agent-herder/horse-and-sword.drawn-reach-validator-module-review.01MAZV1BZZWKABFMABQH3P3M7T.7.md`): `Verdict: APPROVE` (0 High, 0 Medium, 1 Low diagnostic wording nit at `core/battle/reach.pmr:264,274`, carried into the follow-up load-time wiring task).
+- 65 shipped melee blow paths verified for soundness and tightness (`max_gap_m = 4.529953e-06 m <= 1e-4 m`, 0 soundness violations), plus fail-closed regressions for disconnected contacts past `reach + 0.20 m`, `>= 0.20 m` mismatch, over-head miss, non-finite inputs, empty troops/units, unexpected disc Trunk/Head solids, and ranged slots with `edges > 0`.
+- Post-merge gates on `main` (`60b21c75`): `pomar check . --os {linux,macos,windows} --deny-warnings` pass; `pomar fmt --check .`, `./toolchain/check-line-starts.sh`, `reuse lint --quiet`, `dp check` pass; `mise run check` pass (747 tests, 0 failed); `mise run check:traps` pass (405/405); `mise run net:hash` pass (1t/4t exact match `0x556aa9448a79741c`, ai `0x9b34fba64ea0ecc`, unchanged from `main`); `mise run save:resume` pass (4/4 scenarios); `mise run smoke` pass (`smoke-resume` ok).
 
 ## Harvest
-<!-- Candidates found along the way. Finalize promotes or drops every unchecked item:
-     - [ ] decision: …   → record decision
-     - [ ] learning: …   → record learning
-     - [ ] backlog: …    → record backlog
-     - [ ] process: …    → retrospective (change the process, or drop it)
--->
+<!-- No separate durable records needed: contact/geometry learnings harvested on U-XX5PPAMCIH6FD7SI; Low diagnostic wording nit at core/battle/reach.pmr:264,274 folded into follow-up load-time wiring task under U-YSXROH2DZUKYP4PQ. -->
