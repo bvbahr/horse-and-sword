@@ -4,7 +4,7 @@ do not take short cuts for code that will be merged
 
 Work here runs through dev-proc: run `dp status` before changing anything.
 
-Everything runs through `mise` tasks (`mise tasks ls`), so the pinned compiler is the one used; `mise run check` before a commit, and `mise run hooks` once per clone to make git run it. A fresh Linux host needs the packages in `toolchain/apt-packages.txt` first. `.githooks` already runs dp's checks, so `dp hooks install` is not needed.
+Everything runs through `mise` tasks (`mise tasks ls`), so the pinned compiler is the one used; `mise run check` before a merge to main, since the hooks run no tests, and `mise run hooks` once per clone to make git run the quick checks at each commit. A fresh Linux host needs the packages in `toolchain/apt-packages.txt` first. `.githooks` already runs dp's checks, so `dp hooks install` is not needed.
 
 Build output and caches go under `$HAS_BUILD`, never into any other directory.
 
