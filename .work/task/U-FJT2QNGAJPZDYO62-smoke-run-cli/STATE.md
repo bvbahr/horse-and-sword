@@ -1,5 +1,5 @@
 ---
-phase: execute
+phase: finalize
 parent: U-JG4XRI7AJ2KUDN3A
 owner:
   - BR; agy lead
@@ -25,15 +25,12 @@ Out: `xvfb` subcommand foundation (`U-AUGHHFAHSAW4XF5H`), wiring `dev/smoke-resu
 - Reference branch `smoke-py-cli` (`ee54dff6`, preserved read-only) holds prior `run` implementation where 8/9 findings were already resolved by `astra` Verification Pass 1 (`01MB071C86ZZS1NM0CVC10KSAN.10.md`); only `_opt_re` `ValueError` normalization and uniform supervisor adoption remained.
 
 ## Next
-Implementing run subcommand and dev/smoke_run_test.py on branch smoke-run-cli (base 2e449935).
+Finalizing and closing `task/smoke-run-cli` after `--no-ff` merge onto `main` (`5b335c63`) and full post-merge gate pass; unblocks `U-5YEEU4OHUMOFNAMA` (`task/smoke-wire-parallel`).
 
 ## Evidence
-<!-- Proof against success_criteria: test runs, commits, measurements. -->
+- Implemented the strictly CLI-only `run` subcommand in `dev/smoke_run.py` (`a65de32a` + Fix Round 1 `50600336`) and its in-process subreaper test suite `dev/smoke_run_test.py` importing `dev/smoke_test_harness.py`, wired into `mise-tasks/check/static` (updating only the 4 `run`-absent assertions in `dev/smoke_xvfb_test.py`).
+- Independent `astra` Verification Pass 1 on `50600336` (`gpc21:/opt/coding/share/horse-and-sword/agent-herder/horse-and-sword.smoke-run-cli-review.01MB0TRWHKYVHA0GG6EQZASE9C.10.md`): **APPROVE — 0 High / 0 Medium / 0 Low** (Criteria 1 & 2 PASS; all 4 Round 1 findings resolved: executor cancel on submit/wait/emit error & broken pipe, strict UTF-8 stdin & surrogate validation, bounded chunked readiness polling with cancel/deadline precedence, and test X11 env isolation).
+- Merged `--no-ff` onto `main` (`5b335c63`). Full post-merge gates passed on `5b335c63`: `mise run check` PASS (`24/24` Python tests + all Pomar checks/tests + `shellcheck -x` + `reuse lint` + `dp check`), `PYTHONWARNINGS=error::ResourceWarning` (`24/24` in `40.373 s`), `PYTHONOPTIMIZE=1` (`24/24` in `88.239 s`), zero `__pycache__/`.
 
 ## Harvest
-<!-- Candidates found along the way. Finalize promotes or drops every unchecked item:
-     - [ ] decision: …   → record decision
-     - [ ] learning: …   → record learning
-     - [ ] backlog: …    → record backlog
-     - [ ] process: …    → retrospective (change the process, or drop it)
--->
+- [x] learning: Combining `from __future__ import annotations` with `@dataclass` in a CLI script loaded via `importlib.util.spec_from_file_location` without `sys.modules` registration fails in Python 3.13 -> recorded in `L-JETARBF7HG2Z6M4I`
