@@ -1,5 +1,5 @@
 ---
-phase: execute
+phase: finalize
 parent: U-52SSQNBTD6VKASUS
 owner:
   - BR; agy lead
@@ -37,15 +37,15 @@ Out:
 
 
 ## Next
-Dispatch coder (`neon-xhigh`) in worktree `/scratch/agent1/horse-and-sword/cramped-vertical-choice` (Slot 2) to implement and verify `U-YWKMMSPIF7OPNNX2`.
+Finalize and close `U-YWKMMSPIF7OPNNX2`.
 
 ## Evidence
-<!-- Proof against success_criteria: test runs, commits, measurements. -->
+- Branch commits `006a0b56..857887c6`, merged `--no-ff` onto `main` at `ce18a69b`, independently reviewed by `astra` (`%238`, Verification Pass 1 `APPROVE`: `0H/0M/0L`, resolving R1 Medium non-unit facing normalization via `Point.unit_face` and R1 Low aliased radius restore in `sim_test.pmr`).
+- Criterion 1 (`melee.json` schema + `dev/fit_arms/check.pmr` parity): `test_cramped_schema_defaults_and_fail_closed` and `dev/fit_arms/check.pmr` parity tests pass across `content/battle/melee.json` and both `core/net/testdata` fixtures (`cramped_ok` defaults `true`, shipped `high`/`low` `true`, `left`/`right` `false`, `cramped.{side_m, front_m, back_m}` validated in `[0.0, 10.0]` and shipped `0.0`).
+- Criterion 2 (neutral parity at `cramped.side_m == 0.0`): pre-merge stamped `BASE=7d33fc0f` vs `HEAD=857887c6` (`PARITY=IDENTICAL`) and post-merge `mise run net:hash` on `ce18a69b` confirm `0` world-digest diff across 1t and 4t (`tick 900: 0x643e82787fbda339`, `tick 1800: 0xb4d8adfb2d5dcdcc`, `tick 3600: 0x34a5b8fbf1cdd8de`, `ai 0x6e834ee0324c23ea`).
+- Criterion 3 (cramped vertical selection across all 4 blow-pick sites + open 1v1 duels): `test_cramped_selection_helpers_and_pick_weighted`, `test_cramped_open_duel_and_cramped_comrade_or_enemy_selection`, `test_cramped_cocked_horizontal_forces_switch_at_release`, `test_cramped_cavalry_charge_site_restricts_horizontal`, and `test_cramped_multithread_determinism_1t_vs_4t` all pass.
+- Criterion 4 (sound broadphase + fail-closed modded fallback): `test_cramped_broadphase_matches_bruteforce_zero_disagreements` (including radii `> cell_size`, exact cell-multiple boundaries, non-unit/degenerate facings, and 0 `cramped_ok` fallback) proves `0` disagreements against un-pruned `O(N)` scan.
+- Criterion 5 (post-merge full gates on `ce18a69b` under `pomar 0.2.0`, log `/scratch/agent1/horse-and-sword/scratch/U-YWKMMSPIF7OPNNX2-fix1/post-merge-gates.log`): cross-OS `pomar check --deny-warnings` (`linux`, `macos`, `windows`), `dp check` (`ok`), `reuse lint`, `mise run check` (`470.31s`), `mise run net:hash` (`26.34s`, 1t==4t), and `mise run save:resume` (`35.78s`, 4/4 runs byte-identical) all PASS (`POST_MERGE_GATES=PASS`).
 
 ## Harvest
-<!-- Candidates found along the way. Finalize promotes or drops every unchecked item:
-     - [ ] decision: …   → record decision
-     - [ ] learning: …   → record learning
-     - [ ] backlog: …    → record backlog
-     - [ ] process: …    → retrospective (change the process, or drop it)
--->
+- [x] learning: `L-SWIZWBQAWA6KV6VB` — `Beside.in_range` broadphase needs coordinate-scaled rounding slack on exact `cell_size` multiples and unit-normalized stored facings (`Point.unit_face`).
