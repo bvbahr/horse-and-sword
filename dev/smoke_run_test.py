@@ -10,18 +10,21 @@ smoke-xvfb-* directories inside per-test TemporaryDirectory() roots.
 
 from __future__ import annotations
 
-from contextlib import ExitStack
+from contextlib import ExitStack, suppress
+import hashlib
 import importlib.util
 import io
 import json
 import os
 from pathlib import Path
+import shlex
 import signal
 import subprocess
 import sys
 import tempfile
 import textwrap
 import time
+from typing import IO
 import unittest
 from unittest import mock
 
@@ -51,6 +54,7 @@ setUpModule = set_up_subreaper_module
 tearDownModule = tear_down_subreaper_module
 
 SMOKE_RUN = str(REPO_ROOT / "dev" / "smoke_run.py")
+SMOKE_RESUME = str(REPO_ROOT / "dev" / "smoke-resume.sh")
 
 _STDIN_EXEC_WRAPPER = (
     "import os, sys; "
@@ -147,6 +151,216 @@ _TEST_CLIENT_CODE = XLIB_OPEN_SNIPPET + textwrap.dedent("""
     print(f"client: connected to {port_s} ok", flush=True)
     if exit_rc != 0:
         raise SystemExit(exit_rc)
+""")
+
+_STUB_SERVER_CODE = textwrap.dedent("""
+    import json, os, signal, socket, sys, time, uuid
+
+    args = sys.argv[1:]
+
+    def _opt(flag):
+        return args[args.index(flag) + 1] if flag in args else None
+
+    port_arg = _opt("--port")
+    hosting = _opt("--hosting") or "default"
+    save_path = _opt("--save")
+    resume_path = _opt("--resume")
+
+    if port_arg != "0":
+        print(f"stub-server: expected --port 0, got {port_arg!r}", file=sys.stderr, flush=True)
+        raise SystemExit(11)
+    if resume_path is not None and not (os.path.isfile(resume_path) and os.path.getsize(resume_path) > 0):
+        print(f"stub-server: missing or empty --resume {resume_path!r}", file=sys.stderr, flush=True)
+        raise SystemExit(12)
+
+    rec_dir = os.environ.get("STUB_RECORD_DIR")
+    if rec_dir:
+        rec = {
+            "kind": "server",
+            "argv": args,
+            "port_arg": port_arg,
+            "hosting": hosting,
+            "save": save_path,
+            "resume": resume_path,
+            "xdg": os.environ.get("XDG_STATE_HOME"),
+        }
+        tmp = os.path.join(rec_dir, f"srv-{os.getpid()}-{uuid.uuid4().hex}.tmp")
+        dst = tmp[:-4] + ".json"
+        with open(tmp, "w", encoding="utf-8") as f:
+            json.dump(rec, f)
+        os.replace(tmp, dst)
+
+    if os.environ.get("STUB_BAD_PORT") == "1":
+        print("Horse & Sword server up: broken line without valid port", flush=True)
+        time.sleep(10)
+        raise SystemExit(0)
+
+    stop = False
+    stood_still = False
+
+    def _on_term(_sig, _frame):
+        global stop
+        stop = True
+
+    def _on_cont(_sig, _frame):
+        global stood_still
+        stood_still = True
+
+    signal.signal(signal.SIGTERM, _on_term)
+    signal.signal(signal.SIGCONT, _on_cont)
+
+    early_ready = os.environ.get("STUB_SERVER1_EARLY_READY_FILE")
+    if early_ready and save_path and save_path.endswith("battle.save") and resume_path is None:
+        tmp = early_ready + ".tmp"
+        with open(tmp, "w", encoding="ascii") as ef:
+            ef.write(f"{os.getpid()}\\n")
+        os.replace(tmp, early_ready)
+        dl = time.monotonic() + 15.0
+        while not stop and time.monotonic() < dl:
+            time.sleep(0.02)
+        raise SystemExit(0)
+
+    conns = []
+    try:
+        with socket.socket(socket.AF_INET, socket.SOCK_STREAM) as s:
+            s.bind(("127.0.0.1", 0))
+            s.listen(8)
+            port = s.getsockname()[1]
+            pid_file = os.environ.get("STUB_SERVER1_PID_FILE")
+            if pid_file and save_path and save_path.endswith("battle.save") and resume_path is None:
+                tmp = pid_file + ".tmp"
+                with open(tmp, "w", encoding="ascii") as pf:
+                    pf.write(f"{os.getpid()}\\n")
+                os.replace(tmp, pid_file)
+            if resume_path is not None:
+                print(f"host: resumed from {resume_path}", flush=True)
+            print(f"Horse & Sword server up: {hosting} on 127.0.0.1:{port}, 1 seats", flush=True)
+            s.settimeout(0.05)
+            reported_still = False
+            while not stop:
+                if stood_still and not reported_still:
+                    print("host: stood still", flush=True)
+                    reported_still = True
+                try:
+                    conn, _ = s.accept()
+                except TimeoutError:
+                    continue
+                except OSError:
+                    break
+                try:
+                    conn.sendall(b"PONG\\n")
+                    if resume_path is not None:
+                        print("host: seat taken again by its key", flush=True)
+                    conns.append(conn)
+                except OSError:
+                    conn.close()
+    finally:
+        for c in conns:
+            try:
+                c.close()
+            except OSError:
+                pass
+    if save_path is not None:
+        with open(save_path, "wb") as sf:
+            sf.write(b"STUB_SAVE_DATA\\n")
+        print("host: saved tick", flush=True)
+    raise SystemExit(0)
+""")
+
+_STUB_CLIENT_CODE = XLIB_OPEN_SNIPPET + WAIT_STOPPED_SNIPPET + textwrap.dedent("""
+    import ctypes, json, os, socket, sys, time, uuid
+
+    args = sys.argv[1:]
+
+    def _opt(flag):
+        return args[args.index(flag) + 1] if flag in args else None
+
+    scenario = _opt("--scenario") or ""
+    join_addr = _opt("--join")
+    key_file = _opt("--key-file")
+    frames = _opt("--frames")
+
+    disp = os.environ.get("DISPLAY")
+    xauth = os.environ.get("XAUTHORITY")
+    if not disp or not xauth:
+        raise SystemExit(f"stub-client: missing DISPLAY/XAUTHORITY ({disp!r}, {xauth!r})")
+    x11 = load_xlib()
+    dpy = x11.XOpenDisplay(None)
+    if not dpy:
+        raise SystemExit("stub-client: XOpenDisplay failed")
+    sock_path = f"/tmp/.X11-unix/X{disp.lstrip(':')}"
+    sst = os.lstat(sock_path)
+    sock_info = {"sock_path": sock_path, "sock_dev": sst.st_dev, "sock_ino": sst.st_ino}
+    x11.XCloseDisplay(dpy)
+
+    if key_file:
+        if not os.path.exists(key_file):
+            with open(key_file, "w", encoding="ascii") as kf:
+                kf.write("deadbeef\\n")
+        else:
+            with open(key_file, "r", encoding="ascii") as kf:
+                if not kf.read().strip():
+                    raise SystemExit(f"stub-client: empty key file {key_file!r}")
+
+    rec_dir = os.environ.get("STUB_RECORD_DIR")
+    if rec_dir:
+        rec = {
+            "kind": "client",
+            "scenario": scenario,
+            "argv": args,
+            "join": join_addr,
+            "key_file": key_file,
+            "frames": frames,
+            "xdg": os.environ.get("XDG_STATE_HOME"),
+            "display": disp,
+            "xauth": xauth,
+            "sock": sock_info,
+        }
+        tmp = os.path.join(rec_dir, f"cli-{os.getpid()}-{uuid.uuid4().hex}.tmp")
+        dst = tmp[:-4] + ".json"
+        with open(tmp, "w", encoding="utf-8") as f:
+            json.dump(rec, f)
+        os.replace(tmp, dst)
+
+    conn = None
+    if join_addr:
+        host, port_s = join_addr.split(":")
+        conn = socket.create_connection((host, int(port_s)), timeout=5.0)
+        if conn.recv(64).decode("utf-8", "replace").strip() != "PONG":
+            raise SystemExit("stub-client: unexpected server reply")
+
+    try:
+        ready_file = os.environ.get("STUB_SIGNAL_READY_FILE")
+        if frames == "100000":
+            print("client: first snapshot", flush=True)
+            pid_file = os.environ.get("STUB_SERVER1_PID_FILE")
+            sock_out = os.environ.get("STUB_SOCK_JSON")
+            if ready_file and pid_file:
+                dl = time.monotonic() + 10.0
+                while not os.path.isfile(pid_file) and time.monotonic() < dl:
+                    time.sleep(0.01)
+                with open(pid_file, encoding="ascii") as pf:
+                    srv_pid = int(pf.read().strip())
+                wait_until_stopped(srv_pid, timeout_s=10.0)
+                if sock_out:
+                    tmp = sock_out + ".tmp"
+                    with open(tmp, "w", encoding="utf-8") as sf:
+                        json.dump(sock_info, sf)
+                    os.replace(tmp, sock_out)
+                tmp = ready_file + ".tmp"
+                with open(tmp, "w", encoding="ascii") as rf:
+                    rf.write(f"{os.getpid()} {srv_pid}\\n")
+                os.replace(tmp, ready_file)
+                time.sleep(60)
+            elif conn is not None:
+                conn.settimeout(15.0)
+                while conn.recv(64):
+                    pass
+            raise SystemExit(0)
+    finally:
+        if conn is not None:
+            conn.close()
+    raise SystemExit(0)
 """)
 
 
@@ -1508,6 +1722,525 @@ class SmokeRunCliTests(unittest.TestCase):
                     self.assertTrue(all(sz is not None and 0 < sz <= 8192 for sz in read_sizes), read_sizes)
                 finally:
                     c4.close()
+
+    def _checkout_has_out(self, has_build: str) -> str:
+        key = hashlib.sha256(str(REPO_ROOT).encode("utf-8")).hexdigest()[:12]
+        return os.path.join(has_build, key)
+
+    def _install_stub_binaries(self, has_build: str, script_dir: str) -> str:
+        has_out = self._checkout_has_out(has_build)
+        os.makedirs(has_out, exist_ok=True)
+        os.makedirs(script_dir, exist_ok=True)
+        for name, code in (("server", _STUB_SERVER_CODE), ("client", _STUB_CLIENT_CODE)):
+            py_path = os.path.join(script_dir, f"stub_{name}.py")
+            Path(py_path).write_text(code, encoding="utf-8")
+            bin_path = os.path.join(has_out, name)
+            Path(bin_path).write_text(
+                f"#!/bin/sh\nexec {shlex.quote(sys.executable)} -B {shlex.quote(py_path)} \"$@\"\n",
+                encoding="utf-8",
+            )
+            os.chmod(bin_path, 0o755)
+        return has_out
+
+    def _load_stub_records(self, rec_dir: str) -> list[dict[str, object]]:
+        return [
+            json.loads(Path(rec_dir, fn).read_text(encoding="utf-8"))
+            for fn in sorted(os.listdir(rec_dir))
+            if fn.endswith(".json")
+        ]
+
+    def _assert_resume_records_isolated(self, records: list[dict[str, object]], expected_parent: str) -> str:
+        self.assertEqual(len(records), 4, records)
+        canon_parent = os.path.realpath(expected_parent)
+        resume_prefix = os.path.join(canon_parent, "smoke-resume.")
+        xdg_vals = {r["xdg"] for r in records}
+        self.assertEqual(len(xdg_vals), 1, xdg_vals)
+        sole_xdg = next(iter(xdg_vals))
+        self.assertIsInstance(sole_xdg, str, sole_xdg)
+        if not isinstance(sole_xdg, str):
+            self.fail("expected XDG_STATE_HOME to be a string")
+        canon_xdg = os.path.realpath(sole_xdg)
+        self.assertTrue(canon_xdg.startswith(resume_prefix), sole_xdg)
+        self.assertTrue(canon_xdg.endswith("/state"), sole_xdg)
+        run_root = os.path.dirname(canon_xdg)
+        self.assertEqual(os.path.dirname(run_root), canon_parent, run_root)
+        for rec in records:
+            if rec["kind"] == "server":
+                self.assertEqual(rec["port_arg"], "0", rec)
+                save = rec["save"]
+                if isinstance(save, str):
+                    self.assertEqual(os.path.dirname(os.path.realpath(save)), run_root, rec)
+            if rec["kind"] == "client":
+                key_file = rec["key_file"]
+                if isinstance(key_file, str):
+                    self.assertEqual(os.path.dirname(os.path.realpath(key_file)), run_root, rec)
+                sock = rec["sock"]
+                if isinstance(sock, dict):
+                    assert_socket_gone_or_replaced(str(sock["sock_path"]), int(sock["sock_dev"]), int(sock["sock_ino"]))
+        return run_root
+
+    def _run_concurrent_smoke_resume(
+        self,
+        *,
+        env_base: dict[str, str],
+        rec_dirs: tuple[str, str],
+    ) -> tuple[list[int], list[int], list[str], list[str]]:
+        procs: list[subprocess.Popen[bytes]] = []
+        outs: list[tuple[IO[bytes], IO[bytes]]] = []
+        leaked: list[int] = []
+        with ExitStack() as stack:
+            for _ in rec_dirs:
+                outs.append((
+                    stack.enter_context(tempfile.TemporaryFile()),
+                    stack.enter_context(tempfile.TemporaryFile()),
+                ))
+            try:
+                with defer_termination():
+                    for (out_f, err_f), rdir in zip(outs, rec_dirs):
+                        drop_keys = () if "SMOKE_RESUME_PARENT" in env_base else ("SMOKE_RESUME_PARENT",)
+                        procs.append(
+                            subprocess.Popen(
+                                [SMOKE_RESUME],
+                                stdin=subprocess.DEVNULL,
+                                stdout=out_f,
+                                stderr=err_f,
+                                env=self._env({**env_base, "STUB_RECORD_DIR": rdir}, drop=drop_keys),
+                                cwd=str(REPO_ROOT),
+                                start_new_session=True,
+                            )
+                        )
+                deadline = time.monotonic() + 30.0
+                rcs = [proc.wait(timeout=max(0.1, deadline - time.monotonic())) for proc in procs]
+            finally:
+                with defer_termination():
+                    try:
+                        for proc in procs:
+                            stop_unreaped_proc(proc)
+                    finally:
+                        leaked = snapshot_and_drain_descendants()
+            stdouts = [read_temp(o) for o, _ in outs]
+            stderrs = [read_temp(e) for _, e in outs]
+        return rcs, leaked, stdouts, stderrs
+
+    def _run_cli_signal_after_delay(
+        self,
+        argv: list[str],
+        *,
+        env: dict[str, str],
+        delay_s: float,
+        sig: int,
+        group: bool = False,
+        timeout_s: float = 20.0,
+    ) -> CliResult:
+        proc: subprocess.Popen[bytes] | None = None
+        timed_out = False
+        leaked_pids: list[int] = []
+        with ExitStack() as stack:
+            out_f = stack.enter_context(tempfile.TemporaryFile())
+            err_f = stack.enter_context(tempfile.TemporaryFile())
+            try:
+                with defer_termination():
+                    proc = subprocess.Popen(
+                        argv,
+                        stdin=subprocess.DEVNULL,
+                        stdout=out_f,
+                        stderr=err_f,
+                        env=env,
+                        cwd=str(REPO_ROOT),
+                        start_new_session=True,
+                    )
+                deadline = time.monotonic() + delay_s
+                while proc.poll() is None:
+                    rem = deadline - time.monotonic()
+                    if rem <= 0:
+                        break
+                    time.sleep(min(0.005, rem))
+                self.assertIsNone(
+                    proc.poll(),
+                    f"process exited early ({proc.returncode}) before {delay_s}s signal {sig}",
+                )
+                with suppress(ProcessLookupError):
+                    if group:
+                        os.killpg(proc.pid, sig)
+                    else:
+                        os.kill(proc.pid, sig)
+                try:
+                    proc.wait(timeout=timeout_s)
+                except subprocess.TimeoutExpired:
+                    timed_out = True
+            finally:
+                with defer_termination():
+                    try:
+                        if proc is not None:
+                            stop_unreaped_proc(proc)
+                    finally:
+                        leaked_pids = snapshot_and_drain_descendants()
+            stdout, stderr = read_temp(out_f), read_temp(err_f)
+        return CliResult(proc.returncode if proc is not None else None, timed_out, stdout, stderr, leaked_pids)
+
+    def test_smoke_resume_standalone_isolation_port_guard_and_sigterm(self) -> None:
+        with tempfile.TemporaryDirectory(prefix=TEMP_PREFIX) as td:
+            has_build = os.path.join(td, "build")
+            script_dir = os.path.join(td, "stub's")
+            has_out = self._install_stub_binaries(has_build, script_dir)
+            rec_dir = os.path.join(td, "records")
+            os.mkdir(rec_dir)
+            ext_state = os.path.join(td, "external-state")
+            ext_resume = os.path.join(td, "external-resume")
+            os.mkdir(ext_state)
+            os.mkdir(ext_resume)
+            state_sentinel = Path(ext_state, "player.prefs")
+            key_sentinel = Path(ext_resume, "player.key")
+            save_sentinel = Path(ext_resume, "battle.save")
+            state_sentinel.write_text("keep-state\n", encoding="utf-8")
+            key_sentinel.write_text("keep-key\n", encoding="utf-8")
+            save_sentinel.write_text("keep-save\n", encoding="utf-8")
+
+            for bin_name in ("server", "client"):
+                syn = run_cli(["/bin/sh", "-n", os.path.join(has_out, bin_name)], env=self._env(), timeout_s=5.0)
+                self.assertEqual((syn.returncode, syn.timed_out, syn.leaked_pids), (0, False, []), syn)
+
+            # 1) Standalone pass ignores pre-existing XDG_STATE_HOME and SMOKE_RESUME_DIR, isolates inside
+            # $HAS_OUT/smoke-resume.*, leaves external sentinels untouched, and cleans up on EXIT.
+            r_ok = run_cli(
+                [SMOKE_RESUME],
+                env=self._env(
+                    {
+                        "HAS_BUILD": has_build,
+                        "STUB_RECORD_DIR": rec_dir,
+                        "XDG_STATE_HOME": ext_state,
+                        "SMOKE_RESUME_DIR": ext_resume,
+                    },
+                    drop=("SMOKE_RESUME_PARENT",),
+                ),
+                timeout_s=25.0,
+            )
+            self.assertEqual((r_ok.returncode, r_ok.timed_out, r_ok.leaked_pids), (0, False, []), r_ok)
+            self.assertIn("smoke-resume: the saved battle went on", r_ok.stdout)
+            self.assertEqual(sorted(os.listdir(has_out)), ["client", "server"])
+            self.assertEqual(sorted(os.listdir(ext_state)), ["player.prefs"])
+            self.assertEqual(sorted(os.listdir(ext_resume)), ["battle.save", "player.key"])
+            self.assertEqual(state_sentinel.read_text(encoding="utf-8"), "keep-state\n")
+            self.assertEqual(key_sentinel.read_text(encoding="utf-8"), "keep-key\n")
+            self.assertEqual(save_sentinel.read_text(encoding="utf-8"), "keep-save\n")
+
+            records = self._load_stub_records(rec_dir)
+            run_root = self._assert_resume_records_isolated(records, has_out)
+            self.assertNotEqual(os.path.join(run_root, "state"), os.path.realpath(ext_state))
+
+            # 2) Two concurrent standalone dev/smoke-resume.sh runs succeed with distinct private run dirs.
+            conc_rec_1 = os.path.join(td, "conc-records-1")
+            conc_rec_2 = os.path.join(td, "conc-records-2")
+            os.mkdir(conc_rec_1)
+            os.mkdir(conc_rec_2)
+            rcs, leaked_conc, conc_stdouts, conc_stderrs = self._run_concurrent_smoke_resume(
+                env_base={
+                    "HAS_BUILD": has_build,
+                    "XDG_STATE_HOME": ext_state,
+                    "SMOKE_RESUME_DIR": ext_resume,
+                },
+                rec_dirs=(conc_rec_1, conc_rec_2),
+            )
+            self.assertEqual((rcs, leaked_conc), ([0, 0], []), (conc_stdouts, conc_stderrs))
+            for out_s in conc_stdouts:
+                self.assertIn("smoke-resume: the saved battle went on", out_s)
+            self.assertEqual(sorted(os.listdir(has_out)), ["client", "server"])
+            self.assertEqual(state_sentinel.read_text(encoding="utf-8"), "keep-state\n")
+            self.assertEqual(key_sentinel.read_text(encoding="utf-8"), "keep-key\n")
+            self.assertEqual(save_sentinel.read_text(encoding="utf-8"), "keep-save\n")
+            conc_run_dirs = {
+                self._assert_resume_records_isolated(self._load_stub_records(rdir), has_out)
+                for rdir in (conc_rec_1, conc_rec_2)
+            }
+            self.assertEqual(len(conc_run_dirs), 2, conc_run_dirs)
+
+            # 3) port_of guard fails cleanly when server log lacks a valid port.
+            r_bad = run_cli(
+                [SMOKE_RESUME],
+                env=self._env(
+                    {
+                        "HAS_BUILD": has_build,
+                        "STUB_BAD_PORT": "1",
+                        "XDG_STATE_HOME": ext_state,
+                        "SMOKE_RESUME_DIR": ext_resume,
+                    },
+                    drop=("SMOKE_RESUME_PARENT",),
+                ),
+                timeout_s=15.0,
+            )
+            self.assertEqual((r_bad.returncode, r_bad.timed_out, r_bad.leaked_pids), (1, False, []), r_bad)
+            self.assertIn("could not parse server port", r_bad.stderr)
+            self.assertEqual(sorted(os.listdir(has_out)), ["client", "server"])
+
+            # 4) SIGTERM during SIGSTOP cleans up stopped server1, Xvfb, and temp dir with exact 143 exit.
+            pid_file = os.path.join(td, "srv1-standalone.pid")
+            ready_file = os.path.join(td, "ready-standalone")
+            sock_json = os.path.join(td, "sock-standalone.json")
+            r_term = run_cli(
+                [SMOKE_RESUME],
+                env=self._env(
+                    {
+                        "HAS_BUILD": has_build,
+                        "STUB_SERVER1_PID_FILE": pid_file,
+                        "STUB_SIGNAL_READY_FILE": ready_file,
+                        "STUB_SOCK_JSON": sock_json,
+                        "XDG_STATE_HOME": ext_state,
+                        "SMOKE_RESUME_DIR": ext_resume,
+                    },
+                    drop=("SMOKE_RESUME_PARENT",),
+                ),
+                timeout_s=20.0,
+                signal_on_ready=(ready_file, signal.SIGTERM),
+                ready_timeout_s=10.0,
+            )
+            self.assertEqual((r_term.returncode, r_term.timed_out, r_term.leaked_pids), (128 + signal.SIGTERM, False, []), r_term)
+            self.assertEqual(sorted(os.listdir(has_out)), ["client", "server"])
+            sinfo = json.loads(Path(sock_json).read_text(encoding="utf-8"))
+            assert_socket_gone_or_replaced(sinfo["sock_path"], sinfo["sock_dev"], sinfo["sock_ino"])
+
+    def test_smoke_resume_parent_validation_concurrency_and_newline_rejection(self) -> None:
+        with tempfile.TemporaryDirectory(prefix=TEMP_PREFIX) as td:
+            has_build = os.path.join(td, "build")
+            script_dir = os.path.join(td, "stubs")
+            has_out = self._install_stub_binaries(has_build, script_dir)
+            ext_state = os.path.join(td, "external-state")
+            os.mkdir(ext_state)
+            state_sentinel = Path(ext_state, "player.prefs")
+            state_sentinel.write_text("keep-ext-state\n", encoding="utf-8")
+
+            # 1) Valid SMOKE_RESUME_PARENT inside $HAS_OUT preserves pre-existing sentinels and removes only
+            # its unique smoke-resume.XXXXXX directory.
+            valid_parent = os.path.join(has_out, "outer-run")
+            os.mkdir(valid_parent)
+            parent_key = Path(valid_parent, "player.key")
+            parent_save = Path(valid_parent, "battle.save")
+            parent_key.write_text("caller-key\n", encoding="utf-8")
+            parent_save.write_text("caller-save\n", encoding="utf-8")
+
+            parent_rec = os.path.join(td, "parent-rec")
+            os.mkdir(parent_rec)
+            r_parent = run_cli(
+                [SMOKE_RESUME],
+                env=self._env({
+                    "HAS_BUILD": has_build,
+                    "SMOKE_RESUME_PARENT": valid_parent,
+                    "XDG_STATE_HOME": ext_state,
+                    "STUB_RECORD_DIR": parent_rec,
+                }),
+                timeout_s=25.0,
+            )
+            self.assertEqual((r_parent.returncode, r_parent.timed_out, r_parent.leaked_pids), (0, False, []), r_parent)
+            self.assertIn("smoke-resume: the saved battle went on", r_parent.stdout)
+            self.assertEqual(sorted(os.listdir(valid_parent)), ["battle.save", "player.key"])
+            self.assertEqual(parent_key.read_text(encoding="utf-8"), "caller-key\n")
+            self.assertEqual(parent_save.read_text(encoding="utf-8"), "caller-save\n")
+            self.assertEqual(sorted(os.listdir(has_out)), ["client", "outer-run", "server"])
+            self.assertEqual(state_sentinel.read_text(encoding="utf-8"), "keep-ext-state\n")
+            self._assert_resume_records_isolated(self._load_stub_records(parent_rec), valid_parent)
+
+            # 2) Two concurrent runs sharing the same valid SMOKE_RESUME_PARENT get distinct smoke-resume.* dirs
+            # and leave pre-existing caller sentinels untouched.
+            conc_p1 = os.path.join(td, "conc-parent-1")
+            conc_p2 = os.path.join(td, "conc-parent-2")
+            os.mkdir(conc_p1)
+            os.mkdir(conc_p2)
+            rcs, leaked_conc, conc_outs, conc_errs = self._run_concurrent_smoke_resume(
+                env_base={
+                    "HAS_BUILD": has_build,
+                    "SMOKE_RESUME_PARENT": valid_parent,
+                    "XDG_STATE_HOME": ext_state,
+                },
+                rec_dirs=(conc_p1, conc_p2),
+            )
+            self.assertEqual((rcs, leaked_conc), ([0, 0], []), (conc_outs, conc_errs))
+            for out_s in conc_outs:
+                self.assertIn("smoke-resume: the saved battle went on", out_s)
+            self.assertEqual(sorted(os.listdir(valid_parent)), ["battle.save", "player.key"])
+            self.assertEqual(parent_key.read_text(encoding="utf-8"), "caller-key\n")
+            self.assertEqual(parent_save.read_text(encoding="utf-8"), "caller-save\n")
+            self.assertEqual(sorted(os.listdir(has_out)), ["client", "outer-run", "server"])
+            shared_run_dirs = {
+                self._assert_resume_records_isolated(self._load_stub_records(rdir), valid_parent)
+                for rdir in (conc_p1, conc_p2)
+            }
+            self.assertEqual(len(shared_run_dirs), 2, shared_run_dirs)
+
+            # 2b) Empty SMOKE_RESUME_PARENT falls back to standalone $HAS_OUT, and SIGTERM during SIGSTOP under
+            # a valid SMOKE_RESUME_PARENT removes only smoke-resume.XXXXXX while preserving caller sentinels.
+            r_empty_parent = run_cli(
+                [SMOKE_RESUME],
+                env=self._env({
+                    "HAS_BUILD": has_build,
+                    "SMOKE_RESUME_PARENT": "",
+                    "STUB_BAD_PORT": "1",
+                }),
+                timeout_s=15.0,
+            )
+            self.assertEqual((r_empty_parent.returncode, r_empty_parent.timed_out, r_empty_parent.leaked_pids), (1, False, []), r_empty_parent)
+            self.assertIn("could not parse server port", r_empty_parent.stderr)
+            self.assertEqual(sorted(os.listdir(has_out)), ["client", "outer-run", "server"])
+
+            p_pid_file = os.path.join(td, "srv1-parent.pid")
+            p_ready_file = os.path.join(td, "ready-parent")
+            p_sock_json = os.path.join(td, "sock-parent.json")
+            r_parent_term = run_cli(
+                [SMOKE_RESUME],
+                env=self._env({
+                    "HAS_BUILD": has_build,
+                    "SMOKE_RESUME_PARENT": valid_parent,
+                    "XDG_STATE_HOME": ext_state,
+                    "STUB_SERVER1_PID_FILE": p_pid_file,
+                    "STUB_SIGNAL_READY_FILE": p_ready_file,
+                    "STUB_SOCK_JSON": p_sock_json,
+                }),
+                timeout_s=20.0,
+                signal_on_ready=(p_ready_file, signal.SIGTERM),
+                ready_timeout_s=10.0,
+            )
+            self.assertEqual((r_parent_term.returncode, r_parent_term.timed_out, r_parent_term.leaked_pids), (128 + signal.SIGTERM, False, []), r_parent_term)
+            self.assertEqual(sorted(os.listdir(valid_parent)), ["battle.save", "player.key"])
+            self.assertEqual(parent_key.read_text(encoding="utf-8"), "caller-key\n")
+            self.assertEqual(parent_save.read_text(encoding="utf-8"), "caller-save\n")
+            self.assertEqual(sorted(os.listdir(has_out)), ["client", "outer-run", "server"])
+            p_sinfo = json.loads(Path(p_sock_json).read_text(encoding="utf-8"))
+            assert_socket_gone_or_replaced(p_sinfo["sock_path"], p_sinfo["sock_dev"], p_sinfo["sock_ino"])
+
+            # 3) Invalid SMOKE_RESUME_PARENT cases are rejected before creating any directory or touching sentinels.
+            ext_parent = os.path.join(td, "external-parent")
+            os.mkdir(ext_parent)
+            ext_key = Path(ext_parent, "player.key")
+            ext_save = Path(ext_parent, "battle.save")
+            ext_key.write_text("ext-key\n", encoding="utf-8")
+            ext_save.write_text("ext-save\n", encoding="utf-8")
+
+            sibling_prefix = f"{has_out}-sibling"
+            os.mkdir(sibling_prefix)
+            sib_key = Path(sibling_prefix, "player.key")
+            sib_save = Path(sibling_prefix, "battle.save")
+            sib_key.write_text("sib-key\n", encoding="utf-8")
+            sib_save.write_text("sib-save\n", encoding="utf-8")
+
+            escape_link = os.path.join(has_out, "escape-link")
+            os.symlink(ext_parent, escape_link)
+
+            reg_file = os.path.join(has_out, "not-a-dir")
+            Path(reg_file).write_text("keep-regular\n", encoding="utf-8")
+
+            nl_dir = os.path.join(has_out, "bad\ndir")
+            os.mkdir(nl_dir)
+            nl_sentinel = Path(nl_dir, "keep.txt")
+            nl_sentinel.write_text("keep-nl\n", encoding="utf-8")
+
+            missing_path = os.path.join(has_out, "missing-parent")
+            dotdot_escape = os.path.join(valid_parent, "..", "..")
+            baseline_has_out = sorted(os.listdir(has_out))
+
+            invalid_parents = (
+                ("external_dir", ext_parent),
+                ("symlink_escape", escape_link),
+                ("dotdot_escape", dotdot_escape),
+                ("sibling_prefix", sibling_prefix),
+                ("relative_missing", "relative-dir"),
+                ("relative_existing", "dev"),
+                ("nonexistent_inside", missing_path),
+                ("regular_file_inside", reg_file),
+                ("newline_existing_dir", nl_dir),
+                ("newline_missing", f"{has_out}/missing\ndir"),
+            )
+            for label, bad_parent in invalid_parents:
+                with self.subTest(invalid_parent=label):
+                    res = run_cli(
+                        [SMOKE_RESUME],
+                        env=self._env({
+                            "HAS_BUILD": has_build,
+                            "SMOKE_RESUME_PARENT": bad_parent,
+                        }),
+                        timeout_s=10.0,
+                    )
+                    self.assertEqual((res.returncode, res.timed_out, res.leaked_pids), (1, False, []), res)
+                    self.assertTrue(res.stderr.strip(), res)
+                    self.assertEqual(sorted(os.listdir(has_out)), baseline_has_out)
+                    self.assertEqual(sorted(os.listdir(valid_parent)), ["battle.save", "player.key"])
+                    self.assertEqual(sorted(os.listdir(ext_parent)), ["battle.save", "player.key"])
+                    self.assertEqual(ext_key.read_text(encoding="utf-8"), "ext-key\n")
+                    self.assertEqual(ext_save.read_text(encoding="utf-8"), "ext-save\n")
+                    self.assertEqual(sorted(os.listdir(sibling_prefix)), ["battle.save", "player.key"])
+                    self.assertEqual(sib_key.read_text(encoding="utf-8"), "sib-key\n")
+                    self.assertEqual(sib_save.read_text(encoding="utf-8"), "sib-save\n")
+                    self.assertEqual(Path(reg_file).read_text(encoding="utf-8"), "keep-regular\n")
+                    self.assertEqual(sorted(os.listdir(nl_dir)), ["keep.txt"])
+                    self.assertEqual(nl_sentinel.read_text(encoding="utf-8"), "keep-nl\n")
+                    self.assertFalse(os.path.exists(missing_path))
+
+            # 4) Newline-containing HAS_BUILD is rejected cleanly before sourcing env.sh or creating any directory.
+            nl_root = os.path.join(td, "nl-build-root")
+            os.mkdir(nl_root)
+            existing_nl_build = os.path.join(nl_root, "existing\nbuild")
+            os.mkdir(existing_nl_build)
+            for label, bad_build in (
+                ("nonexistent_newline", os.path.join(nl_root, "new\nbuild")),
+                ("trailing_newline", f"{has_build}\n"),
+                ("existing_newline", existing_nl_build),
+            ):
+                with self.subTest(bad_has_build=label):
+                    res = run_cli(
+                        [SMOKE_RESUME],
+                        env=self._env({"HAS_BUILD": bad_build}, drop=("SMOKE_RESUME_PARENT",)),
+                        timeout_s=10.0,
+                    )
+                    self.assertEqual((res.returncode, res.timed_out, res.leaked_pids), (1, False, []), res)
+                    self.assertTrue(res.stderr.strip(), res)
+                    self.assertEqual(sorted(os.listdir(nl_root)), ["existing\nbuild"])
+                    self.assertEqual(os.listdir(existing_nl_build), [])
+                    self.assertEqual(sorted(os.listdir(has_out)), baseline_has_out)
+
+    def test_early_and_spawn_window_signals_cleanup_all_descendants(self) -> None:
+        with tempfile.TemporaryDirectory(prefix=TEMP_PREFIX) as td:
+            has_build = os.path.join(td, "build")
+            script_dir = os.path.join(td, "stubs")
+            has_out = self._install_stub_binaries(has_build, script_dir)
+
+            # 1) Deterministic pre-readiness signal triggered right as server1 starts (before "server up").
+            for label, sig in (("SIGTERM", signal.SIGTERM), ("SIGINT", signal.SIGINT)):
+                with self.subTest(kind="pre_readiness_server1", signal=label):
+                    early_ready = os.path.join(td, f"early-{label}")
+                    res = run_cli(
+                        [SMOKE_RESUME],
+                        env=self._env(
+                            {
+                                "HAS_BUILD": has_build,
+                                "STUB_SERVER1_EARLY_READY_FILE": early_ready,
+                            },
+                            drop=("SMOKE_RESUME_PARENT",),
+                        ),
+                        timeout_s=20.0,
+                        signal_on_ready=(early_ready, sig),
+                        ready_timeout_s=10.0,
+                    )
+                    self.assertEqual((res.returncode, res.timed_out, res.leaked_pids), (128 + sig, False, []), res)
+                    self.assertEqual(sorted(os.listdir(has_out)), ["client", "server"])
+
+            # 2) Staggered early delays across startup, env.sh sourcing, mktemp, and async spawn/PID windows.
+            stagger_cases = (
+                (signal.SIGTERM, False, (0.005, 0.02, 0.06, 0.15)),
+                (signal.SIGINT, False, (0.005, 0.03, 0.08)),
+                (signal.SIGTERM, True, (0.005, 0.02)),
+                (signal.SIGINT, True, (0.005, 0.02)),
+            )
+            for sig, group, delays in stagger_cases:
+                for delay_s in delays:
+                    with self.subTest(kind="staggered_early", signal=sig.name, group=group, delay_s=delay_s):
+                        res = self._run_cli_signal_after_delay(
+                            [SMOKE_RESUME],
+                            env=self._env({"HAS_BUILD": has_build}, drop=("SMOKE_RESUME_PARENT",)),
+                            delay_s=delay_s,
+                            sig=sig,
+                            group=group,
+                            timeout_s=20.0,
+                        )
+                        self.assertEqual((res.timed_out, res.leaked_pids), (False, []), res)
+                        self.assertIn(res.returncode, (128 + sig, -sig), res)
+                        self.assertEqual(sorted(os.listdir(has_out)), ["client", "server"])
 
 
 if __name__ == "__main__":
