@@ -27,7 +27,7 @@ Out: `dev/smoke-resume.sh` (landed by `U-5YEEU4OHUMOFNAMA`), `dev/smoke_run.py`,
 - Must stay `shellcheck -x` clean, `reuse lint` clean, zero `ps` dependency (`debian:trixie-slim` CI).
 
 ## Next
-Waiting for `U-5YEEU4OHUMOFNAMA` (`task/smoke-resume-isolation`) to land on `main`.
+Implementing parallel `mise-tasks/smoke` with `SMOKE_RESUME_PARENT=$run_dir`, newline-safe `env.sh` handoff, TERM-resistant forced-cancellation regression, and quiet-host `< 90 s` gate on branch `smoke-parallel-task` (`U-5YEEU4OHUMOFNAMA` merged at `09dc7b88`).
 
 ## Evidence
 <!-- Proof against success_criteria: test runs, commits, measurements. -->
