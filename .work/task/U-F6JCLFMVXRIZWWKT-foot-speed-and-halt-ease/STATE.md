@@ -1,5 +1,5 @@
 ---
-phase: execute
+phase: finalize
 parent: U-YYHEYD4N4Z4PVPFX
 owner:
   - BR; agy lead
@@ -10,8 +10,6 @@ success_criteria:
   - Save v28 sub-ULP formation residuals validate exact direction-specific representable spacing (`f32(f64(raw) + f64(sub)) == raw`, zero at `raw == 0.0`) on both axes so restored slow steps can never reverse direction
   - Effects on battle pace, steering/formation tests, net:hash, save:resume, and smoke are measured and reported
   - Owner has seen fresh non-stuttering before-and-after halt clips at arrival_ease_m = 0.5 m on a dert sheet and approved the shorter halt feel
-awaiting: owner
-awaiting_since: 2026-12-29
 ---
 
 # task/foot-speed-and-halt-ease
@@ -29,9 +27,7 @@ Out: mounted cavalry speeds, combat strike timing/reaches, and merging before th
 - Pairs with `U-P7FA2GQGFM5AUHLE` (`task/steps-back-at-a-halt`, branch `steps-back-at-a-halt` `94545df`, `gives_ground_m = 2.0`).
 
 ## Next
-Hold: Awaiting owner decision on drive-calls/2026-12-29-foot-speed-net-ease/foot-speed-net-ease.ask.json (http://10.11.1.21:8765/_/s/uznrjrg5eb)
 
-Awaiting owner review on `drive-calls/2026-12-29-foot-speed-net-ease/foot-speed-net-ease.ask.json` (http://10.11.1.21:8765/_/s/uznrjrg5eb).
 
 ## Evidence
 - 2026-12-29 Rebased `foot-speed-and-halt-ease` onto `main` `93c9e9d1` (after `U-732QGQUCVTNUE55R` `task/smooth-client-interpolation` landed at `f7593169`), applied `content/net/net.json` tuning (`position_steps_per_m: 32 -> 128`, `far_every: 4 -> 2`, preserving `rate_hz = 20` and `interpolation_ms = 66` per `D-HIF5COZLUTITDA4D`), fixed `core/net/snapshot.pmr#silence_probe_ticks` 200 ms floor and `Client.receive` persistent arena allocation, and added `3.0x` settle-hold hysteresis in `client/idle.pmr` (commits `18269320..f4e3a4fa` + Fix Round 1 `6f6fea5a`, pushed to `origin/foot-speed-and-halt-ease`, unmerged).
@@ -55,9 +51,12 @@ Awaiting owner review on `drive-calls/2026-12-29-foot-speed-net-ease/foot-speed-
 - All 7 gates passed on `b080c4f3`: cross-OS `pomar check . --os linux|macos|windows --deny-warnings` exit 0 (`lead-verify.log`), `fmt`/`line-starts`/`reuse`/`dp check` clean, `mise run check` (`418/274/2/91/2/3/4` in `241.18 s`), `check:traps` (`418/418`), `net:hash` (`1t == 4t == 0x1481573aa3e0dbf3`), `save:resume` (`4/4` byte-identical), `smoke` (`403` ticks, `0` starved, `0` misses `> 0.25 m`, `smoke-resume` PASS).
 - Fresh non-stuttering 30.00 fps comparison clips (`ordered-halt-05m.webm`, `refused-flank-halt-05m.webm`), contact sheets, and probe/smoothness evidence (`max/med` `1.156x` & `1.085x`, 10 Hz phase ratio `1.009x` & `1.001x`, `0.000061 m` ordered overshoot, `0` foot reversals `< -0.05 m/s`) published on `drive-calls/2026-12-29-halt-ease-05m-smooth/halt-ease-05m-smooth.ask.json` (http://10.11.1.21:8765/_/s/uovbogi5nh; raw evidence http://10.11.1.21:8765/_/s/npmfmsdaeo), independently reviewed and **ENDORSED** by `astra` (`drive-calls/2026-12-29-halt-ease-05m-smooth/reviews/astra-review.md`, digest `362edf3deb22bb2a`, `dert check`: sound). Superseded sheet `drive-calls/2026-12-28-halt-ease-05m/halt-ease-05m.ask.json` marked applied.
 
+- 2026-12-29T21:25:32Z Owner answered `drive-calls/2026-12-29-foot-speed-net-ease/foot-speed-net-ease.ask.json`: `halt-ease-smooth: approve-05m`, `wire-position-precision: p128`. Merged `--no-ff` onto `main` at `3530120a`.
+- Post-merge gates on `3530120a` (`gpc21:/scratch/agent1/horse-and-sword/scratch/m2-drive/foot-speed-merge-gates.log`): cross-OS `pomar check . --os linux|macos|windows --deny-warnings` PASS, `dp check` + `reuse lint --quiet` PASS, `mise run check` PASS (`279.65 s`), `mise run check:traps` PASS, `mise run net:hash` PASS (`1t == 4t == 0x34a5b8fbf1cdd8de`, ai `0x6e834ee0324c23ea`), `mise run save:resume` PASS (`4/4` byte-identical in `19.87 s`), `mise run smoke` PASS (`10/10` including `smoke-resume`, `render_gate_*`, `render_bench`).
+
 ## Harvest
-- [ ] learning: `slow.so` filming drops frames before `SLOW_FROM` when PNG saving takes ~80 ms/frame; set `SLOW_FIRST=$SLOW SLOW_FROM=0 SLOW=$SLOW` for uniform 30.00 fps capture.
-- [ ] learning: Recovering `formation.vel_x/vel_y` from `(next_x - prev_x) / dt` quantizes velocity to f32 position ULP / dt and defeats slow braking at large valid field coordinates; store exact intended velocity (clamped only on arena-edge clipping) and scale any terminal arrival speed floor with local f32 position ULP up to `content.pmr`'s 100000 m field bound.
-- [ ] learning: Out-of-reach silence probe backoff (`core/net/snapshot.pmr#silence_probe_ticks`) must enforce a `>= 200 ms` floor decoupled from `far_every` so `far_every = 2` does not double dead-peer probes past `HALF_SEND_BUFFER`.
-- [ ] learning: `core/net/snapshot.pmr#Client.receive` reallocates persistent `client.owed` past capacity 64 and must receive a persistent arena allocator (never a per-tick wiped scratch allocator).
-- [ ] decision: Document `arrival_ease_m`, coupled linear+angular formation Hold braking, and `content/net/net.json` `far_every = 2` / wire precision choice (once owner settles the feel & precision calls and code lands).
+- [x] learning: `slow.so` filming drops frames before `SLOW_FROM` when PNG saving takes ~80 ms/frame; set `SLOW_FIRST=$SLOW SLOW_FROM=0 SLOW=$SLOW` for uniform 30.00 fps capture. -> L-TH57BEQUXYGI3A6S
+- [x] learning: Recovering `formation.vel_x/vel_y` from `(next_x - prev_x) / dt` quantizes velocity to f32 position ULP / dt and defeats slow braking at large valid field coordinates; store exact intended velocity (clamped only on arena-edge clipping) and scale any terminal arrival speed floor with local f32 position ULP up to `content.pmr`'s 100000 m field bound. -> L-GLRTV6YICAOBH4LF
+- [x] learning: Out-of-reach silence probe backoff (`core/net/snapshot.pmr#silence_probe_ticks`) must enforce a `>= 200 ms` floor decoupled from `far_every` so `far_every = 2` does not double dead-peer probes past `HALF_SEND_BUFFER`. -> L-RQXNX3OG5YVH4CPD
+- [x] learning: `core/net/snapshot.pmr#Client.receive` reallocates persistent `client.owed` past capacity 64 and must receive a persistent arena allocator (never a per-tick wiped scratch allocator). -> L-7DDFDDQFN5TAOPBL
+- [x] decision: Document `arrival_ease_m`, coupled linear+angular formation Hold braking, and `content/net/net.json` `far_every = 2` / wire precision choice (once owner settles the feel & precision calls and code lands). -> D-4NRJTNTSJJHCS3AD
