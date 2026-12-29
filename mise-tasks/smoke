@@ -3,51 +3,353 @@
 #MISE depends=["build:server", "build:client"]
 set -euo pipefail
 shopt -s inherit_errexit
-# shellcheck source=toolchain/env.sh
-. "$(dirname "${BASH_SOURCE[0]}")/../toolchain/env.sh"
-cd "$here"
-# A client that plays goes by the options its player kept. The player here is no one's: they have kept none.
-export XDG_STATE_HOME=$HAS_OUT/smoke-state
-rm -rf "$XDG_STATE_HOME"
-xvfb-run --auto-servernum "$HAS_OUT/client" --scenario render_bench --frames 5
-xvfb-run --auto-servernum "$HAS_OUT/client" --scenario render_gate --frames 60
-xvfb-run --auto-servernum "$HAS_OUT/client" --scenario render_gate_follow --frames 60
-# A bench of a battle the client hosts draws 60 frames a second of its script, however long each takes, and the software
-# rasteriser here takes long over a full window: a scripted run is about what the client does, so it draws a small one.
-small=(--width 320 --height 180)
-xvfb-run --auto-servernum "$HAS_OUT/client" --scenario render_gate_command --bench --warmup 0 --frames 60 "${small[@]}"
-# The avatar's script strikes before it raises its guard: a run in which no blow of its own was struck fails.
-melee=$(mktemp -p "$HAS_OUT")
-xvfb-run --auto-servernum "$HAS_OUT/client" --scenario render_gate_melee --bench --warmup 0 --frames 120 "${small[@]}" 2> "$melee" || { cat "$melee" >&2; exit 1; }
-cat "$melee" >&2
-grep -q '^client: [1-9][0-9]* blows struck' "$melee" || { echo "smoke: the avatar struck no blow" >&2; exit 1; }
-rm -f "$melee"
-xvfb-run --auto-servernum "$HAS_OUT/client" --scenario render_gate_look --bench --warmup 0 "${small[@]}"
-xvfb-run --auto-servernum "$HAS_OUT/client" --scenario render_gate_spectate --bench --warmup 0 "${small[@]}"
-# A client that holds its blows drawn back before it lets them go strikes through a server, which judges them. The armies of
-# that battle stand 200 m apart and hold, so nothing reaches the avatar while the script runs, and a blow that finds no one
-# is still ruled: the host's verdicts must come back, whatever load the machine is under.
-"$HAS_OUT/server" --port 17776 --hosting strike_apart &
-striker=$!
-trap 'kill "$striker" 2> /dev/null || true; wait "$striker" 2> /dev/null || true' EXIT
-struck=$(mktemp -p "$HAS_OUT")
-xvfb-run --auto-servernum "$HAS_OUT/client" --scenario render_gate_strike --join 127.0.0.1:17776 --key-file "$HAS_OUT/smoke_strike.key" --bench --warmup 0 --frames 600 "${small[@]}" 2> "$struck" || { cat "$struck" >&2; exit 1; }
-cat "$struck" >&2
-ruled=$(sed -n 's/^client: [0-9]* blows struck: \([0-9]*\) hit, \([0-9]*\) stopped, \([0-9]*\) missed.*/\1 \2 \3/p' "$struck" | awk '{ n += $1 + $2 + $3 } END { print n + 0 }')
-[ "$ruled" -ge 1 ] || { echo "smoke: the host ruled on none of the held strikes" >&2; exit 1; }
-rm -f "$struck"
-kill -0 "$striker"
-kill "$striker"
-wait "$striker" || true
-trap - EXIT
-# The server is ended once the client has played; one that died before then fails the run.
-"$HAS_OUT/server" --port 17777 &
-server=$!
-trap 'kill "$server" 2> /dev/null || true; wait "$server" 2> /dev/null || true' EXIT
-xvfb-run --auto-servernum "$HAS_OUT/client" --scenario render_gate --join 127.0.0.1:17777 --key-file "$HAS_OUT/smoke.key" --frames 60
-kill -0 "$server"
-kill "$server"
-wait "$server" || true
-trap - EXIT
-# A server ended by a signal saves its battle, a second goes on from the save and seats the client by its key.
-dev/smoke-resume.sh
+
+usage() {
+    printf '%s\n' "usage: smoke [--jobs N] [-h|--help]"
+}
+
+die_cli() {
+    printf 'smoke: %s\n' "$*" >&2
+    exit 2
+}
+
+fail() {
+    printf 'smoke: %s\n' "$*" >&2
+    exit 1
+}
+
+validated_jobs=""
+validate_jobs() {
+    local raw=$1 label=$2
+    if [[ ! $raw =~ ^[0123456789]+$ ]] || ((${#raw} > 16)) || ((10#$raw < 1 || 10#$raw > 1024)); then
+        die_cli "invalid $label '${raw:0:32}': expected integer in 1..1024"
+    fi
+    validated_jobs=$((10#$raw))
+}
+
+run_dir=""
+runner_pid=""
+signal_rc=""
+got_signal=0
+spawning=0
+here=""
+HAS_OUT=""
+XDG_CACHE_HOME=""
+resolved_dir=""
+
+cleanup() {
+    local rc=$?
+    trap '' INT TERM
+    set +e
+    if [[ -n $signal_rc ]]; then
+        rc=$signal_rc
+    fi
+    if [[ -n $runner_pid ]]; then
+        local i
+        for ((i = 0; i < 10; i++)); do
+            if ! kill -0 "$runner_pid" 2>/dev/null; then
+                break
+            fi
+            kill -TERM "$runner_pid" 2>/dev/null || true
+            sleep 0.1
+        done
+        wait "$runner_pid" 2>/dev/null || true
+        runner_pid=""
+    fi
+    if [[ -n $run_dir ]]; then
+        rm -rf -- "$run_dir"
+        run_dir=""
+    fi
+    exit "$rc"
+}
+
+forward_signal() {
+    local default_rc=$1
+    got_signal=1
+    if [[ -z $signal_rc ]]; then
+        signal_rc=$default_rc
+    fi
+    if ((spawning)); then
+        return 0
+    fi
+    if [[ -n $runner_pid ]]; then
+        kill -TERM "$runner_pid" 2>/dev/null || true
+    else
+        exit "$signal_rc"
+    fi
+}
+
+check_pending_signal() {
+    if [[ -n $signal_rc ]]; then
+        exit "$signal_rc"
+    fi
+}
+
+# Resolves an existing directory physically without losing trailing newlines, so symlink targets cannot smuggle them.
+resolve_physical_dir() {
+    local target=$1 raw=""
+    check_pending_signal
+    spawning=1
+    raw=$(
+        trap '' INT TERM
+        cd -P -- "$target" 2>/dev/null && pwd -P && printf x
+    ) || raw=""
+    spawning=0
+    check_pending_signal
+    if [[ $raw != *$'\nx' ]]; then
+        return 1
+    fi
+    resolved_dir=${raw%$'\nx'}
+    [[ -n $resolved_dir && $resolved_dir != *$'\n'* ]]
+}
+
+main() {
+    # Validate CLI options and SMOKE_JOBS before installing traps or touching disk so invalid runs and --help have no side effects.
+    local jobs_set=0 jobs="" script_dir env_out canon_out manifest rc=0
+    local run_args=()
+    while (($# > 0)); do
+        case "$1" in
+            -h | --help)
+                if ((jobs_set == 0 && $# == 1)); then
+                    usage
+                    exit 0
+                fi
+                die_cli "unexpected argument with $1"
+                ;;
+            --jobs)
+                ((jobs_set == 0)) || die_cli "duplicate option: --jobs"
+                (($# >= 2)) || die_cli "missing value for --jobs"
+                validate_jobs "$2" "--jobs"
+                jobs=$validated_jobs
+                jobs_set=1
+                shift 2
+                ;;
+            --jobs=*)
+                ((jobs_set == 0)) || die_cli "duplicate option: --jobs"
+                validate_jobs "${1#--jobs=}" "--jobs"
+                jobs=$validated_jobs
+                jobs_set=1
+                shift
+                ;;
+            --)
+                die_cli "unexpected positional argument: --"
+                ;;
+            -*)
+                die_cli "unknown option: $1"
+                ;;
+            *)
+                die_cli "unexpected positional argument: $1"
+                ;;
+        esac
+    done
+
+    if ((jobs_set == 0)) && [[ -n ${SMOKE_JOBS:-} ]]; then
+        validate_jobs "$SMOKE_JOBS" "SMOKE_JOBS"
+    fi
+
+    trap 'forward_signal 130' INT
+    trap 'forward_signal 143' TERM
+    trap cleanup EXIT
+
+    script_dir=${BASH_SOURCE[0]%/*}
+    if [[ $script_dir == "${BASH_SOURCE[0]}" ]]; then
+        script_dir=.
+    elif [[ -z $script_dir ]]; then
+        script_dir=/
+    fi
+
+    if [[ ${BASH_SOURCE[0]} == *$'\n'* || $script_dir == *$'\n'* || $PWD == *$'\n'* || ${HAS_BUILD:-} == *$'\n'* ]]; then
+        fail "paths and HAS_BUILD must not contain newlines"
+    fi
+
+    # Reject symlinked checkout or build roots whose physical paths contain newlines before env.sh creates $HAS_OUT.
+    resolve_physical_dir "$script_dir" || fail "could not resolve script directory without newlines: $script_dir"
+    resolve_physical_dir "$script_dir/.." || fail "could not resolve checkout directory without newlines: $script_dir/.."
+    if [[ -n ${HAS_BUILD:-} && -d $HAS_BUILD ]]; then
+        resolve_physical_dir "$HAS_BUILD" || fail "HAS_BUILD must not resolve to a path with newlines: $HAS_BUILD"
+    fi
+
+    # Source toolchain/env.sh in a signal-shielded subshell while deferring parent exit so a process-group INT/TERM
+    # cannot kill env.sh's pipeline subshell before it reaps sha256sum/cut; reject newlines inside before printing so
+    # the line-delimited handoff is lossless.
+    check_pending_signal
+    spawning=1
+    env_out=$(
+        trap '' INT TERM
+        # shellcheck source=toolchain/env.sh
+        . "$script_dir/../toolchain/env.sh"
+        if [[ $here == *$'\n'* || $HAS_OUT == *$'\n'* || $XDG_CACHE_HOME == *$'\n'* ]]; then
+            echo "smoke: resolved build paths must not contain newlines" >&2
+            exit 1
+        fi
+        printf '%s\n%s\n%s\n' "$here" "$HAS_OUT" "$XDG_CACHE_HOME"
+    )
+    spawning=0
+    check_pending_signal
+    {
+        IFS= read -r here
+        IFS= read -r HAS_OUT
+        IFS= read -r XDG_CACHE_HOME
+    } <<< "$env_out"
+    if [[ -z $here || -z $HAS_OUT || -z $XDG_CACHE_HOME ]]; then
+        fail "failed to resolve build paths from toolchain/env.sh"
+    fi
+    if [[ $here == *$'\n'* || $HAS_OUT == *$'\n'* || $XDG_CACHE_HOME == *$'\n'* ]]; then
+        fail "resolved build paths must not contain newlines"
+    fi
+    export HAS_BUILD HAS_OUT XDG_CACHE_HOME
+
+    resolve_physical_dir "$here" || fail "could not resolve checkout directory without newlines: $here"
+    resolve_physical_dir "$HAS_OUT" || fail "could not resolve HAS_OUT directory: $HAS_OUT"
+    canon_out=$resolved_dir
+    if [[ $canon_out == / ]]; then
+        fail "HAS_OUT must not resolve to /: $HAS_OUT"
+    fi
+    cd -- "$here"
+
+    check_pending_signal
+    spawning=1
+    run_dir=$(
+        trap '' INT TERM
+        exec mktemp -d "$canon_out/smoke-run.XXXXXX"
+    )
+    spawning=0
+    check_pending_signal
+    manifest=$run_dir/manifest.json
+
+    # Ordered longest-first so parallel runs finish near the critical path (D-I6WPQ446W2MWBGAS).
+    # A bench draws 60 frames a second of its script, so scripted runs use a small window for the software rasteriser.
+    # Nesting smoke-resume under $run_dir via SMOKE_RESUME_PARENT ensures outer cleanup removes its temp dir even on SIGKILL.
+    check_pending_signal
+    spawning=1
+    (
+        trap '' INT TERM
+        exec env PYTHONDONTWRITEBYTECODE=1 python3 -B -c '
+import json, os, sys
+
+here, out_dir, run_dir, manifest_path = sys.argv[1:5]
+client = os.path.join(out_dir, "client")
+server = os.path.join(out_dir, "server")
+small = ["--width", "320", "--height", "180"]
+strike_re = (
+    r"^client: [0-9]* blows struck: ("
+    r"[1-9][0-9]* hit, [0-9]+ stopped, [0-9]+ missed|"
+    r"[0-9]+ hit, [1-9][0-9]* stopped, [0-9]+ missed|"
+    r"[0-9]+ hit, [0-9]+ stopped, [1-9][0-9]* missed)"
+)
+parts = [
+    {
+        "name": "render_gate_look",
+        "cmd": [client, "--scenario", "render_gate_look", "--bench", "--warmup", "0", *small],
+        "xvfb": True,
+    },
+    {
+        "name": "render_gate_follow",
+        "cmd": [client, "--scenario", "render_gate_follow", "--frames", "60"],
+        "xvfb": True,
+    },
+    {
+        "name": "render_gate_spectate",
+        "cmd": [client, "--scenario", "render_gate_spectate", "--bench", "--warmup", "0", *small],
+        "xvfb": True,
+    },
+    {
+        "name": "smoke-resume",
+        "cmd": [os.path.join(here, "dev", "smoke-resume.sh")],
+        "env": {"SMOKE_RESUME_PARENT": run_dir},
+        "xvfb": False,
+    },
+    {
+        "name": "render_gate_strike",
+        "server_cmd": [server, "--port", "0", "--hosting", "strike_apart"],
+        "client_cmd": [
+            client,
+            "--scenario", "render_gate_strike",
+            "--join", "127.0.0.1:{port}",
+            "--key-file", os.path.join(run_dir, "render_gate_strike.key"),
+            "--bench", "--warmup", "0", "--frames", "600", *small,
+        ],
+        "xvfb": True,
+        "fail_exit_code": 1,
+        "expect_regex": strike_re,
+    },
+    {
+        "name": "render_gate",
+        "cmd": [client, "--scenario", "render_gate", "--frames", "60"],
+        "xvfb": True,
+    },
+    {
+        "name": "render_gate_join",
+        "server_cmd": [server, "--port", "0"],
+        "client_cmd": [
+            client,
+            "--scenario", "render_gate",
+            "--join", "127.0.0.1:{port}",
+            "--key-file", os.path.join(run_dir, "render_gate_join.key"),
+            "--frames", "60",
+        ],
+        "xvfb": True,
+    },
+    {
+        "name": "render_gate_melee",
+        "cmd": [client, "--scenario", "render_gate_melee", "--bench", "--warmup", "0", "--frames", "120", *small],
+        "xvfb": True,
+        "fail_exit_code": 1,
+        "expect_regex": r"^client: [1-9][0-9]* blows struck",
+    },
+    {
+        "name": "render_gate_command",
+        "cmd": [client, "--scenario", "render_gate_command", "--bench", "--warmup", "0", "--frames", "60", *small],
+        "xvfb": True,
+    },
+    {
+        "name": "render_bench",
+        "cmd": [client, "--scenario", "render_bench", "--frames", "5"],
+        "xvfb": True,
+    },
+]
+with open(manifest_path, "w", encoding="utf-8") as f:
+    json.dump(parts, f)
+' "$here" "$canon_out" "$run_dir" "$manifest"
+    )
+    spawning=0
+    check_pending_signal
+
+    run_args=(run --run-dir "$run_dir" --manifest "$manifest")
+    if ((jobs_set)); then
+        run_args+=(--jobs "$jobs")
+    fi
+
+    check_pending_signal
+    spawning=1
+    (
+        trap - INT TERM
+        exec env PYTHONDONTWRITEBYTECODE=1 python3 -B "$here/dev/smoke_run.py" "${run_args[@]}"
+    ) &
+    runner_pid=$!
+    spawning=0
+    check_pending_signal
+
+    rc=0
+    while true; do
+        got_signal=0
+        check_pending_signal
+        if wait "$runner_pid" 2>/dev/null; then
+            rc=0
+        else
+            rc=$?
+        fi
+        check_pending_signal
+        if ((got_signal == 0)); then
+            break
+        fi
+    done
+    runner_pid=""
+
+    check_pending_signal
+    if ((rc != 0)); then
+        exit "$rc"
+    fi
+}
+
+main "$@"
