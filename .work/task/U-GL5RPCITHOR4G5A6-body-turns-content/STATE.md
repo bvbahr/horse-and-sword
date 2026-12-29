@@ -10,6 +10,8 @@ success_criteria:
   - Visual mends in content/render/bodies.json resolve the mail-hood/collar notch, collar corner over chin in full thrust, skirt corner through belt in right guard/turns, and rider seated-skirt clearance, verified with close-up rendered screenshots across sword, spear, bare_sword (including blade-parry guards), and lance
   - core/net/testdata/sideways/render/poses.json and dev/fit_arms test suite stay green (retaining unturned-baseline and like-detachment coverage via compact dev/fit_arms/testdata/base_poses.json plus a shipped-content check against dev/fit_arms/specs/*.json), and mise run check, fit-arms check vs ba47a699, net:hash (battle sim unchanged; expected render digest update), save:resume, smoke, and comrade-beside / own-body contact measurements all pass
   - Independent astra review passes (0 High / 0 Medium); branch stays unmerged until owner approves before/after clips on an astra-endorsed dert review sheet
+awaiting: owner
+awaiting_since: 2026-12-29
 ---
 
 # task/body-turns-content
@@ -39,10 +41,13 @@ Out:
 - Relevant durable records: `D-KL6F76ZSPTU6PUUV`, `D-T35VGH4NM46SFMPL`, `D-Q5PD33QU5E6QN6YP`, `D-ENMXGY6ZVKDLQPSP`, `D-LNZ4VMVM7D3GNOV5`, `D-HOOPSH2WKQNBULBC`, `D-2SOAG5C5F64A75TA`, `L-YXW7URKPW652WP5L`, `L-KZF5JD25AWK3BWXF`, `L-A7GTHJXKVVCEZZMC`, `L-ZYXE7VKDL2AMKPT2`, `L-I4XRN336TI6FNGIL`, `L-O2NXIHSLQ7GMAQW4`, `L-JI7UFG3OVUNCVU6V`, `L-5REH3S6WUC66HPSC`.
 
 ## Next
+Hold: Awaiting owner visual review of body-turns-content (300de4c0) on drive-calls/2026-12-29-body-turns/body-turns.ask.json
+
 Commit task state on `main`, launch Slot 1 coder (`neon-xhigh`) in worktree `body-turns-content`, review with `astra`, then film stepped before/after clips for an `astra`-endorsed owner review sheet before any merge.
 
 ## Evidence
 <!-- Proof against success_criteria: test runs, commits, measurements. -->
+- Branch body-turns-content (300de4c0, pushed to origin/body-turns-content, unmerged): 4 tracked specs (strength=1.0, guard_strength=0.5, use_hips=true on sword/spear/bare_sword and false on lance), 12 turned bodies fitted from ba47a699 with in-place collar/hood/waist/rider-skirt mends, 11 caped bodies with lies_as=cape (client/corpses_test.pmr 3/3 PASS), both_hands/bearer_sword/bearer_lance untouched (0.00 mm / 0.00 deg). fit-arms check --spec-dir PASS (101/101), dev/fit_arms tests 95/95 PASS, cross-OS check (linux/macos/windows) + pomar fmt PASS, mise run check (225.66 s), net:hash bit-identical to main (tick 3600 alive 3477 hash 0x556aa9448a79741c ai 0x9b34fba64ea0ecc), save:resume (28.70 s), smoke (293.66 s), reuse lint, dp check all PASS. rob1 bench:gate --compare frame (5,000 agents, limits 16.67 / 33.3 ms): render-tiered 3.49/5.12 vs 3.51/5.14 ms, render-gate-follow 6.12/15.83 vs 6.20/14.94 ms (49,327 vs 48,495 blocks), render-gate-crush 13.70/18.97 vs 12.74/17.59 ms (76,016 vs 75,984 blocks; pose +0.85/+1.31 ms). Independent astra code review APPROVE (0H/0M/1L FIFO in load_spec_dir, recorded in Harvest); 13 before/after clips and close-ups + astra-endorsed sheet published at drive-calls/2026-12-29-body-turns/body-turns.ask.json (logs: gpc21:/scratch/agent1/horse-and-sword/scratch/U-GL5RPCITHOR4G5A6-coder/logs/{final_gates.txt,contacts_before_after.txt}, gpc21:/scratch/agent1/horse-and-sword/scratch/m2-drive/{body-turns-bench-frame.log,body-turns-lead-checks.log}).
 
 ## Harvest
 <!-- Candidates found along the way. Finalize promotes or drops every unchecked item:
@@ -51,3 +56,5 @@ Commit task state on `main`, launch Slot 1 coder (`neon-xhigh`) in worktree `bod
      - [ ] backlog: …    → record backlog
      - [ ] process: …    → retrospective (change the process, or drop it)
 -->
+- [ ] backlog: dev/fit_arms/main.pmr#load_spec_dir accepts non-regular non-directory .json entries such as FIFOs that can block os::read_text indefinitely (astra code review Low on 300de4c0)
+- [ ] backlog: dev/fit_arms/main.pmr --spec-dir missing-argument error wording polish (coder harvest note on 300de4c0)
