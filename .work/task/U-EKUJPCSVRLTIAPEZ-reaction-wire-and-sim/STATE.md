@@ -1,5 +1,5 @@
 ---
-phase: execute
+phase: finalize
 parent: U-6SKE3CVEM5GY7IKZ
 owner:
   - BR; agy lead
@@ -28,15 +28,13 @@ Out: Client reaction state/dedup/observer feeds (Step 2 `task/reaction-client-fe
 
 
 ## Next
-Implement Step 1 (`core/` reaction sim, snapshot codec, `fight::Down` victim/aim/PvP Struck, save persistence, and unit/bench proofs) in worktree `/scratch/agent1/horse-and-sword/reaction-wire-and-sim`.
 
 ## Evidence
-<!-- Proof against success_criteria: test runs, commits, measurements. -->
+- Commits `d9257ba7` + `26af843e` on `reaction-wire-and-sim` (rebased cleanly onto `ad6882c7`, Save `VERSION = 29`, 18 files, zero `content/`/`.work/` diff), merged `--no-ff` onto `main` at `9d03ca3f`.
+- `astra` Verification Pass 1 (`gpc21:/opt/coding/share/horse-and-sword/agent-herder/horse-and-sword.reaction-wire-and-sim-review.01MB1XHP3APYWVNR4FWHQ1R9EN.10.md`): **APPROVE — 0 High, 0 Medium, 0 Low** across all 4 criteria (`Fate.Miss` on `Struck` rejected across wire encode/decode, save put/get, and `fighter::hear` before dedup; stamped `net-hash-parity.log` identical across all 3 ticks & AI hashes on 1t/4t; stamped `bench-net-parity.log` `+0.001 Mbit/s` on `eight`, `+0.002 Mbit/s` on `five`, `0` late orders, `0` decode diffs).
+- Post-merge gates on `9d03ca3f` (`gpc21:/scratch/agent1/horse-and-sword/scratch/m2-drive/reaction-wire-merge-gates.log`): cross-OS `pomar check . --os linux|macos|windows --deny-warnings` PASS, `dp check` + `reuse lint --quiet` PASS, `mise run check` PASS (`354.12 s`), `mise run net:hash` PASS (`1t == 4t == 0x34a5b8fbf1cdd8de`, ai `0x6e834ee0324c23ea`, bit-identical to `main`), `mise run save:resume` PASS (`4/4` byte-identical in `32.21 s`), `mise run bench:net` PASS (`eight` mean `0.470 Mbit/s`, worst 1s `0.743 <= 3.0`, `108/108` orders `0` late `p99 242.0 ms`, `0` decode diffs; `five` `0.291 Mbit/s`, `0` decode diffs; lockstep `0.038 Mbit/s`, `0` stalls, `0` desyncs).
 
 ## Harvest
-<!-- Candidates found along the way. Finalize promotes or drops every unchecked item:
-     - [ ] decision: …   → record decision
-     - [ ] learning: …   → record learning
-     - [ ] backlog: …    → record backlog
-     - [ ] process: …    → retrospective (change the process, or drop it)
--->
+- [x] learning: `sim::resolve` calls `sim::land` at `w.tick` (prior tick) while `fight::judge_*` calls `sim::land` after `w.tick` increments; pass resolved tick `w.tick + 1` from `sim::resolve`. -> L-SVGA6QUO4YEGAPAJ
+- [x] learning: Enforce narrower wire/save enum subsets (`valid_struck_fate`) at decode, restore, and `fighter::hear` before deduplication. -> L-4PU2EAKHZNNTO6MJ
+- [x] learning: Verify `core/save/header.pmr#VERSION` explicitly after rebasing across concurrent save bumps to prevent silent `N -> N+1` collisions. -> L-C2GBSAM7VDN2D43G
