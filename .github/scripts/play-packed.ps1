@@ -68,7 +68,11 @@ function Wait-Played([string] $run, $process) {
 # alone, as a double click starts it but for the frames, from a folder that has no content
 Wait-Played "alone" (Start-Logged "alone" "$folder\horse-and-sword.exe" @("--frames", "120") $elsewhere)
 
-$address = (Get-NetIPConfiguration | Where-Object IPv4DefaultGateway | Select-Object -First 1).IPv4Address.IPAddress
+# The address this machine sends from. Connecting a UDP socket picks it and sends nothing; 192.0.2.1 is an address kept
+# for documentation. Get-NetIPConfiguration has failed on a runner, given two adapters where it wants one.
+$probe = [Net.Sockets.UdpClient]::new("192.0.2.1", 9)
+$address = $probe.Client.LocalEndPoint.Address.IPAddressToString
+$probe.Dispose()
 # Waits until the server has said what matches, and gives the match's first group.
 function Wait-Told([string] $pattern) {
     $waited = [Diagnostics.Stopwatch]::StartNew()
