@@ -1,5 +1,5 @@
 ---
-phase: execute
+phase: finalize
 parent: U-L5JVO24JSLOH7FUS
 owner:
   - BR; agy lead
@@ -37,6 +37,7 @@ Branch `fit-arms-cli` off `main`, implement pure-Pomar `dev/fit_arms/main.pmr` a
 
 ## Evidence
 - Prior attempt `task/fit-arms-cli-and-atomic-io` (branch `fit-arms-cli-and-atomic-io`, commit `fa5219f3`, 8,619 lines across custom `fs*.{pmr,c}` and `io.pmr`): stopped under `Reviews end` after `astra` Verification Pass 1 left 2 High / 2 Medium findings in the custom C/rollback layer (`gpc21:/opt/coding/share/horse-and-sword/agent-herder/horse-and-sword.fit-arms-cli-and-atomic-io-review.01MB00N7P25AY3KNMMZQP9PXYH.11.md`), while `dev/fit_arms/main.pmr` had 0 findings across both passes. Rescoped to pure-Pomar `task/fit-arms-cli` reusing `core/save/disk::write_lasting`.
+- Merged --no-ff onto main (commits e4a08c8e + e9787f19, pure-Pomar dev/fit_arms/main.pmr 532 lines + cli_test.pmr 891 lines + shared syntactic join_child in check.pmr; zero files outside dev/fit_arms/, zero custom C/fs/io shims). Independent astra Verification Pass 1 (gpc21:/opt/coding/share/horse-and-sword/agent-herder/horse-and-sword.fit-arms-cli-review.01MB06338VX50G8TTK09A6GQBP.10.md) returned APPROVE (0 High, 0 Medium, 0 Low; all 5 Round 1 findings resolved). Post-merge gates on main all pass: pomar check dev/fit_arms --os linux/macos/windows --deny-warnings (0 warnings), pomar fmt --check, ./toolchain/check-line-starts.sh, reuse lint, dp check, pomar build dev/fit_arms + fit-arms check (73 checks, 0 failures), mise run check (210.8s, 91 passed in dev/fit_arms).
 
 ## Harvest
 - [x] decision: offline dev CLIs reuse `core/save/disk::write_lasting` with directory-scoped outputs rather than duplicating cross-platform C filesystem/rollback engines — D-O744GEXNQVGFJVQU
