@@ -1,5 +1,5 @@
 ---
-phase: execute
+phase: finalize
 parent: U-L5JVO24JSLOH7FUS
 owner:
   - BR; agy lead
@@ -26,15 +26,16 @@ Out: Post-fit drift & melee/tuning parity checker (`check.pmr`, split to sibling
 - Zero files touched outside `dev/fit_arms/`.
 
 ## Next
-Branch `fit-arms-emit` off `main`, port pure `dev/fit_arms/emit.pmr` from `65d55409` with core-`f32` waist classification precision normalization plus focused pure in-memory `dev/fit_arms/emit_test.pmr`, verify all gates, and send to `astra` review.
+Finalize and close `U-4BYBVNHTV26K64QS`, push `main`, clean up the `fit-arms-emit` worktree/branch, and advance sibling `U-6PNXODFDCMQSQFLQ` (`task/fit-arms-check`).
 
 ## Evidence
-<!-- Proof against success_criteria: test runs, commits, measurements. -->
+- **Commits:** `64040dcf` (pure-Pomar `dev/fit_arms/emit.pmr` 926 lines + pure in-memory `dev/fit_arms/emit_test.pmr` 2,681 lines with core-`f32` waist classification), `6507fcca` (Fix Round 1: reject forward `"like"` rig references and `"without"` arrays exceeding `poses::LIMBS_MOST`), merged `--no-ff` onto `main` at `f8c5b7ff`. Zero files modified outside `dev/fit_arms/`; zero filesystem mutations (`mkdir`/`write_text`/`write_bytes`/`remove`/`rename`) in emitter or tests.
+- **Independent review (`astra`):** Verification Pass 1 (`horse-and-sword.fit-arms-emit-review.01MAZNJ7HNJZW100T86PZ8HS8N.8.md`) returned `Verdict: APPROVE` (0 High, 0 Medium, 0 Low).
+- **Post-merge verification on `f8c5b7ff`:**
+  - `pomar test dev -v --deny-warnings --timeout 3s`: `57 passed, 0 failed` (17 `emit_test.pmr` tests, slowest emit test `1.827s`, slowest dev test `2.386s`, all `<= 3s`).
+  - Cross-OS `pomar check . --os {linux,macos,windows} --deny-warnings`: exit 0 (`321`/`321`/`318` modules).
+  - `pomar fmt --check .`, `./toolchain/check-line-starts.sh`, `reuse lint --quiet`, `dp check`: exit 0.
+  - `mise run check`: exit 0 (`195.71s`, all static and record checks passed).
 
 ## Harvest
-<!-- Candidates found along the way. Finalize promotes or drops every unchecked item:
-     - [ ] decision: …   → record decision
-     - [ ] learning: …   → record learning
-     - [ ] backlog: …    → record backlog
-     - [ ] process: …    → retrospective (change the process, or drop it)
--->
+<!-- No new durable records needed; pure emitter patterns follow existing core reader/poses conventions. -->
