@@ -8,6 +8,8 @@ success_criteria:
   - Content.load enforces drawn-reach parity on every battle load via core/battle/reach::check_weapon_reaches against the standing target kind named by render/units.json (reach_target, defaulting to swordsman when omitted), with reach.pmr diagnostics labelling conservative upper bounds accurately
   - Shipped weapon reaches, approved balance values (arming_sword 1.55 m and 10.5 dmg, ash_spear 2.5 m, hay_fork 2.4 m, cudgel 1.3 m, lance 2.72 m and 18.0 dmg kept per owner, long_mail 4.3 armour), tuning (look_every_ms 100, slow_within_ms 200, room_m 1.4, beset_m 0.6), and riders-who-leave (sim.pmr 14baaf2d and brains.json melee_fallback_s 1.0) are enabled on the branch with updated reach-relative tests and fail-closed load regressions
   - Cross-OS pomar check (linux/macos/windows --deny-warnings), pomar fmt --check ., ./toolchain/check-line-starts.sh, reuse lint, dp check, mise run check, check:traps, net:hash (1t and 4t agree), save:resume, smoke, and full mise run bench:trials report all pass
+awaiting: owner
+awaiting_since: 2026-12-29
 ---
 
 # task/weapon-lengths-enable
@@ -34,10 +36,14 @@ Out:
 - Measured drawn reaches on `main`'s crosshair-aimed poses (`core/battle/reach_test.pmr`): `arming_sword 1.5555..1.6331 m` (`1.55`), `ash_spear 2.5011..2.6351 m` (`2.50`), `hay_fork 2.4281..2.4808 m` (`2.40`), `cudgel 1.3215..1.3707 m` (`1.30`), `lance 2.7285..2.9130 m` (`2.72` satisfies both blows within the `0.20 m` window).
 
 ## Next
+Hold: Awaiting owner Step 7 review of weapon-lengths-enable (d341a8ea) on drive-calls/2026-12-29-weapon-lengths-enable/weapon-lengths-enable.ask.json
+
 Branch `weapon-lengths-enable` off `main`, implement load-time reach check wiring + `14baaf2d` riders-leaving + approved content values + updated/new tests, run all gates and `bench:trials`, send to independent `astra` review, then film before/after clips and publish the Step 7 owner review sheet on dert before merging.
 
 ## Evidence
 <!-- Proof against success_criteria: test runs, commits, measurements. -->
+- Branch weapon-lengths-enable (d341a8ea, pushed to origin/weapon-lengths-enable) passed all 8 local gates (cross-OS linux/macos/windows, mise run check, check:traps 410/410, net:hash 1t/4t exact match 0x96d4ee2f53ebfc43 / alive 3447, save:resume 4/4, smoke, bench:trials) and independent astra code review (0H/0M/0L, gpc21:/opt/coding/share/horse-and-sword/agent-herder/horse-and-sword.weapon-lengths-enable-review.01MB01G91C5YAF79ATWB04X5DE.7.md). Fresh deb19 Step 6 tick re-measurement on d341a8ea remains open and is explicitly disclosed on the sheet.
+- Step 7 owner review sheet published with 4 before/after clips, 8 stills, and raw baseline/branch logs (gpc21:/scratch/agent1/horse-and-sword/scratch/m2-drive/step7-baseline, including coop-riders-summary.txt: 309.00/400 -> 253.00/400) at drive-calls/2026-12-29-weapon-lengths-enable/weapon-lengths-enable.ask.json; independently endorsed by astra (0H/0M/0L, reviews/astra-review.md, covers 4c277bef5b655646).
 
 ## Harvest
 <!-- Candidates found along the way. Finalize promotes or drops every unchecked item:

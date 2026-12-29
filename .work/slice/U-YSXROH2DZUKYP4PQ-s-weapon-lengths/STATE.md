@@ -48,7 +48,7 @@ Keeping a distance changes the fight itself: who is in reach, how fast a line gi
 - Sequencing & remaining plan: neutral steps are on `main`; held back `14baaf2` on `weapon-lengths` (riders who leave) until reaches are set. Step 2a is split cleanly into `U-73DWW2QCHPNBDDJG` (`task/aim-straight-blows-and-rabble-spear`: aiming straight blows inward toward crosshair + shifting rabble `ash_spear` +17 cm forward) and `U-XX5PPAMCIH6FD7SI` (`task/drawn-reach-validator`: exact analytical `contact::farthest_z` + `core/battle/reach.pmr` validator on `forms.pmr`/`contact.pmr`). When reach values are set: sword at 1.55 m, or `leash_advance_m` 1.25 for line drills (since leash + reach < 2.75 m leaves a player in the ranks alone with foes); look at the club too (1.3 and 1.2). Design values as content: `gpc21:/scratch/agent1/horse-and-sword/scratch/weapon-lengths-room/content/design`. Then owner plays the branch, and Steps 6 to 8 follow.
 
 ## Next
-<!-- Open child units U-XX5PPAMCIH6FD7SI and U-GVAQZCA2ONG4AGXU carry current state. -->
+<!-- Open child unit U-QBTQAPJUCRXS7ZGC (task/weapon-lengths-enable, held awaiting owner Step 7 review) carries current state. -->
 
 ## Evidence
 <!-- Proof against success_criteria: test runs, commits, measurements. -->
