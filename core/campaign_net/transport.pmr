@@ -6,6 +6,7 @@
 // arena growth).
 // Identical code path for single-player loopback (`127.0.0.1:0`, `D-Y2CTB5SOQUWWXMAL`) and LAN `--join`.
 import "std/rand"
+import "std/time"
 import "../bytes"
 import "../campaign_world" as cw
 import "../net/udp"
@@ -55,6 +56,60 @@ fn next_hello_nonce(cur: u32) -> u32 {
     return cur + u32(1)
 }
 
+pub struct NetTelemetry {
+    pub tx_datagrams:          int,
+    pub tx_bytes:              int,
+    pub tx_snap_bytes:         int,
+    pub tx_ctrl_bytes:         int,
+    pub tx_retry_bytes:        int,
+    pub tx_max_datagram_bytes: int,
+    pub rx_datagrams:          int,
+    pub rx_bytes:              int,
+    pub rx_max_datagram_bytes: int,
+}
+
+pub fn NetTelemetry.empty() -> NetTelemetry {
+    return NetTelemetry(
+        tx_datagrams          = 0,
+        tx_bytes              = 0,
+        tx_snap_bytes         = 0,
+        tx_ctrl_bytes         = 0,
+        tx_retry_bytes        = 0,
+        tx_max_datagram_bytes = 0,
+        rx_datagrams          = 0,
+        rx_bytes              = 0,
+        rx_max_datagram_bytes = 0,
+    )
+}
+
+pub fn reset_telemetry(telem: *mut NetTelemetry) {
+    set *telem = NetTelemetry.empty()
+}
+
+fn record_tx(telem: *mut NetTelemetry, byte_len: int, is_snap: bool, is_retry: bool) {
+    set telem.tx_datagrams += 1
+    set telem.tx_bytes     += byte_len
+    if is_snap {
+        set telem.tx_snap_bytes += byte_len
+    } else {
+        set telem.tx_ctrl_bytes += byte_len
+    }
+    if is_retry {
+        set telem.tx_retry_bytes += byte_len
+    }
+    if byte_len > telem.tx_max_datagram_bytes {
+        set telem.tx_max_datagram_bytes = byte_len
+    }
+}
+
+fn record_rx(telem: *mut NetTelemetry, byte_len: int) {
+    set telem.rx_datagrams += 1
+    set telem.rx_bytes     += byte_len
+    if byte_len > telem.rx_max_datagram_bytes {
+        set telem.rx_max_datagram_bytes = byte_len
+    }
+}
+
 struct SeatPeer {
     assigned:           bool,
     peer:               udp::Peer,
@@ -82,6 +137,11 @@ pub own struct CampaignServerNet {
     clock_sec:                  f64,
     pub timeout_sec:            f64,
     rx_buf:                     Array[u8],
+    pub telemetry:              NetTelemetry,
+    pub last_sim_ms:            f64,
+    pub last_encode_ms:         f64,
+    pub last_net_ms:            f64,
+    pub last_did_encode:        bool,
     pub allocator:              *mut mem::Allocator,
 }
 
@@ -154,6 +214,11 @@ pub fn CampaignServerNet.open(
         clock_sec                  = 0.0,
         timeout_sec                = DEFAULT_PEER_TIMEOUT_SEC,
         rx_buf                     = Array[u8].with_len(mut allocator, MAX_DATAGRAM_BYTES),
+        telemetry                  = NetTelemetry.empty(),
+        last_sim_ms                = 0.0,
+        last_encode_ms             = 0.0,
+        last_net_ms                = 0.0,
+        last_did_encode            = false,
         allocator                  = allocator,
     )
 }
@@ -250,8 +315,16 @@ fn has_assigned_peer(server: *CampaignServerNet) -> bool {
     return false
 }
 
-fn send_packet_to(socket: *udp::Socket, peer: udp::Peer, pkt: *Packet, frame_alloc: *mut mem::Allocator) -> bool {
+fn send_packet_to(
+    socket:      *udp::Socket,
+    telem:       *mut NetTelemetry,
+    peer:        udp::Peer,
+    pkt:         *Packet,
+    frame_alloc: *mut mem::Allocator,
+    is_retry:    bool,
+) -> bool {
     let encoded = encode_packet(pkt, mut frame_alloc)
+    record_tx(mut telem, encoded.len(), is_snap = false, is_retry = is_retry)
     udp::send(socket, mut frame_alloc, peer, encoded) orelse err {
         eprintln("campaign_net: udp::send failed: ${err}")
         return false
@@ -261,11 +334,13 @@ fn send_packet_to(socket: *udp::Socket, peer: udp::Peer, pkt: *Packet, frame_all
 
 fn send_snapshot_to_peer(
     socket:           *udp::Socket,
+    telem:            *mut NetTelemetry,
     peer:             udp::Peer,
     host_incarnation: u64,
     snap_seq:         int,
     snap_bytes:       []u8,
     frame_alloc:      *mut mem::Allocator,
+    is_retry:         bool,
 ) -> bool {
     let total       = snap_bytes.len()
     let chunk_count = max(1, (total + SNAP_CHUNK_BYTES - 1) / SNAP_CHUNK_BYTES)
@@ -274,6 +349,7 @@ fn send_snapshot_to_peer(
         let start   = chunk_idx * SNAP_CHUNK_BYTES
         let end     = min(total, start + SNAP_CHUNK_BYTES)
         let encoded = encode_snap_chunk(host_incarnation, snap_seq, chunk_idx, chunk_count, total, snap_bytes.slice(start, end), mut frame_alloc)
+        record_tx(mut telem, encoded.len(), is_snap = true, is_retry = is_retry)
         udp::send(socket, mut frame_alloc, peer, encoded) orelse err {
             eprintln("campaign_net: snapshot chunk ${chunk_idx}/${chunk_count} send failed: ${err}")
             set all_ok = false
@@ -323,7 +399,8 @@ fn send_battle_invite_to_slot(server: *mut CampaignServerNet, s_idx: int, frame_
         battle_seat      = b_seat,
         battle_key       = server.host.battle_keys[b_seat],
     )
-    let sent = send_packet_to(&server.socket, server.seat_peers[s_idx].peer, &invite, mut frame_alloc)
+    let is_retry = server.seat_peers[s_idx].last_invite_sent_s >= 0.0
+    let sent     = send_packet_to(&server.socket, &mut server.telemetry, server.seat_peers[s_idx].peer, &invite, mut frame_alloc, is_retry = is_retry)
     if sent {
         set server.seat_peers[s_idx].last_invite_sent_s = server.clock_sec
         set server.seat_peers[s_idx].last_tx_sec        = server.clock_sec
@@ -355,7 +432,7 @@ fn handle_hello(
 ) -> bool {
     if content_digest != server.host.world.content.digest or pack_id != server.host.world.content.pack_id {
         let rej   = Packet.S2C_Reject(reason = fmt(mut frame_alloc, "content mismatch (host runs '${server.host.world.content.pack_id}')"), hello_nonce = hello_nonce)
-        let _sent = send_packet_to(&server.socket, from, &rej, mut frame_alloc)
+        let _sent = send_packet_to(&server.socket, &mut server.telemetry, from, &rej, mut frame_alloc, is_retry = false)
         return false
     }
     if server.host.battle_phase != BattlePhase.Idle {
@@ -373,7 +450,7 @@ fn handle_hello(
         let peer_confirmed    = server.seat_peers[by_peer].token_confirmed
         if peer_pinned_other or (peer_confirmed and session_token != server.seat_peers[by_peer].session_token) {
             let rej   = Packet.S2C_Reject(reason = "seat requires matching session token", hello_nonce = hello_nonce)
-            let _sent = send_packet_to(&server.socket, from, &rej, mut frame_alloc)
+            let _sent = send_packet_to(&server.socket, &mut server.telemetry, from, &rej, mut frame_alloc, is_retry = false)
             return false
         }
     }
@@ -398,7 +475,7 @@ fn handle_hello(
     }
     if chosen < 0 {
         let rej   = Packet.S2C_Reject(reason = "all campaign seats are currently occupied", hello_nonce = hello_nonce)
-        let _sent = send_packet_to(&server.socket, from, &rej, mut frame_alloc)
+        let _sent = send_packet_to(&server.socket, &mut server.telemetry, from, &rej, mut frame_alloc, is_retry = false)
         return false
     }
     let matched_token     = (by_token == chosen or by_pinned == chosen) and session_token != u64(0)
@@ -441,11 +518,11 @@ fn handle_hello(
         host_incarnation = server.host.host_incarnation,
         hello_nonce      = hello_nonce,
     )
-    if send_packet_to(&server.socket, from, &welcome, mut frame_alloc) {
+    if send_packet_to(&server.socket, &mut server.telemetry, from, &welcome, mut frame_alloc, is_retry = retry_unconfirmed) {
         set server.seat_peers[chosen].last_tx_sec = server.clock_sec
     }
     if server.pinned_snap_seq > 0 and server.pinned_snap_bytes.len() > 0 {
-        if send_snapshot_to_peer(&server.socket, from, server.host.host_incarnation, server.pinned_snap_seq, server.pinned_snap_bytes, mut frame_alloc) {
+        if send_snapshot_to_peer(&server.socket, &mut server.telemetry, from, server.host.host_incarnation, server.pinned_snap_seq, server.pinned_snap_bytes, mut frame_alloc, is_retry = false) {
             set server.seat_peers[chosen].last_tx_sec = server.clock_sec
         }
     }
@@ -456,7 +533,10 @@ fn handle_hello(
 }
 
 fn supersede_pinned_transition_snapshot(server: *mut CampaignServerNet, frame_alloc: *mut mem::Allocator) {
+    let t_enc      = time::Instant.now()
     let snap_bytes = encode_host_snapshot(&server.host, mut frame_alloc)
+    set server.last_encode_ms += f64(t_enc.elapsed().nanos()) / 1.0e6
+    set server.last_did_encode = true
     if snap_bytes.len() > MAX_SNAPSHOT_BYTES {
         // Fail closed: NEVER advance `last_battle_transition_seq` when transition publication fails.
         if server.last_oversized_log_sec < 0.0 or ((server.clock_sec - server.last_oversized_log_sec) >= 1.0) {
@@ -474,31 +554,37 @@ fn supersede_pinned_transition_snapshot(server: *mut CampaignServerNet, frame_al
     set server.last_pinned_retry_sec      = server.clock_sec
     mut server.pinned_snap_bytes.clear()
     mut server.pinned_snap_bytes.extend(mut server.allocator, snap_bytes)
-    for mut entry in &mut server.seat_peers {
-        if entry.assigned {
-            if send_snapshot_to_peer(&server.socket, entry.peer, server.host.host_incarnation, server.pinned_snap_seq, server.pinned_snap_bytes, mut frame_alloc) {
-                set entry.last_tx_sec = server.clock_sec
+    let t_tx = time::Instant.now()
+    for mut peer_entry in &mut server.seat_peers {
+        if peer_entry.assigned {
+            let peer = peer_entry.peer
+            if send_snapshot_to_peer(&server.socket, &mut server.telemetry, peer, server.host.host_incarnation, server.pinned_snap_seq, server.pinned_snap_bytes, mut frame_alloc, is_retry = false) {
+                set peer_entry.last_tx_sec = server.clock_sec
             }
         }
     }
+    set server.last_net_ms += f64(t_tx.elapsed().nanos()) / 1.0e6
 }
 
 // Keeps healthy peers alive while another peer stalls pinned transition delivery (or during quiet periods)
 // without advancing snapshot sequencing or interfering with snapshot reassembly.
 fn pump_peer_keepalives(server: *mut CampaignServerNet, frame_alloc: *mut mem::Allocator) {
+    let t_ka    = time::Instant.now()
     let cur_seq = u32(if server.pinned_snap_seq > 0 then server.pinned_snap_seq else server.snap_seq)
     let ka_pkt  = Packet.S2C_Keepalive(host_incarnation = server.host.host_incarnation, snap_seq = cur_seq)
-    for mut entry in &mut server.seat_peers {
-        if not entry.assigned or not entry.token_confirmed {
+    for mut peer_entry in &mut server.seat_peers {
+        if not peer_entry.assigned or not peer_entry.token_confirmed {
             continue
         }
-        let last_tx = entry.last_tx_sec
+        let last_tx = peer_entry.last_tx_sec
         if last_tx < 0.0 or ((server.clock_sec - last_tx) >= KEEPALIVE_TX_INTERVAL_SEC) {
-            if send_packet_to(&server.socket, entry.peer, &ka_pkt, mut frame_alloc) {
-                set entry.last_tx_sec = server.clock_sec
+            let peer = peer_entry.peer
+            if send_packet_to(&server.socket, &mut server.telemetry, peer, &ka_pkt, mut frame_alloc, is_retry = false) {
+                set peer_entry.last_tx_sec = server.clock_sec
             }
         }
     }
+    set server.last_net_ms += f64(t_ka.elapsed().nanos()) / 1.0e6
 }
 
 fn pump_pending_battle_invites(server: *mut CampaignServerNet, frame_alloc: *mut mem::Allocator) {
@@ -540,6 +626,7 @@ fn drain_incoming_packets(server: *mut CampaignServerNet, frame_alloc: *mut mem:
             Skipped => continue
             Empty   => break
         }
+        record_rx(&mut server.telemetry, rx.count)
         let pkt = decode_packet(server.rx_buf.slice(0, rx.count), mut frame_alloc) orelse continue
         if pkt as Packet.{
             C2S_Hello => {
@@ -613,8 +700,14 @@ fn drain_incoming_packets(server: *mut CampaignServerNet, frame_alloc: *mut mem:
 // battle invites, and manages pinned transition snapshot supersession + routine snapshot broadcasts.
 pub #alloc fn poll_and_step(server: *mut CampaignServerNet, dt_sec: f64, frame_alloc: *mut mem::Allocator) {
     set server.clock_sec += max(0.0, dt_sec)
-    let force_snapshot = {
+    set server.last_sim_ms     = 0.0
+    set server.last_encode_ms  = 0.0
+    set server.last_net_ms     = 0.0
+    set server.last_did_encode = false
+    let force_snapshot         = {
+        let t_rx = time::Instant.now()
         let mut need_snap = drain_incoming_packets(mut server, mut frame_alloc)
+        set server.last_net_ms += f64(t_rx.elapsed().nanos()) / 1.0e6
 
         // Timeout stale peers so disconnected players (or abandoned provisional handshakes) cleanly free
         // their slot without stalling unanimous FF, negotiation locks, or battle confirmation.
@@ -635,16 +728,21 @@ pub #alloc fn poll_and_step(server: *mut CampaignServerNet, dt_sec: f64, frame_a
         }
 
         // Step host simulation & send Acks to each confirmed seat whose command was processed (including exact replay Acks).
-        let receipts = #alloc step_host(&mut server.host, dt_sec, mut frame_alloc)
+        let t_sim              = time::Instant.now()
+        let receipts           = #alloc step_host(&mut server.host, dt_sec, mut frame_alloc)
+        set server.last_sim_ms = f64(t_sim.elapsed().nanos()) / 1.0e6
+        let t_ack              = time::Instant.now()
         for rec in &receipts {
             let s_idx = cw::seat_index(&server.host.world, rec.seat)
             if s_idx >= 0 and server.seat_peers[s_idx].assigned and server.seat_peers[s_idx].token_confirmed {
-                let ack = Packet.S2C_Ack(host_incarnation = server.host.host_incarnation, receipt = *rec)
-                if send_packet_to(&server.socket, server.seat_peers[s_idx].peer, &ack, mut frame_alloc) {
+                let ack  = Packet.S2C_Ack(host_incarnation = server.host.host_incarnation, receipt = *rec)
+                let peer = server.seat_peers[s_idx].peer
+                if send_packet_to(&server.socket, &mut server.telemetry, peer, &ack, mut frame_alloc, is_retry = false) {
                     set server.seat_peers[s_idx].last_tx_sec = server.clock_sec
                 }
             }
         }
+        set server.last_net_ms += f64(t_ack.elapsed().nanos()) / 1.0e6
         if receipts.len() > 0 {
             set need_snap = true
         }
@@ -652,7 +750,9 @@ pub #alloc fn poll_and_step(server: *mut CampaignServerNet, dt_sec: f64, frame_a
     }
 
     // Send/retry directed private `S2C_BattleInvite` packets for active battle participants.
+    let t_inv = time::Instant.now()
     pump_pending_battle_invites(mut server, mut frame_alloc)
+    set server.last_net_ms += f64(t_inv.elapsed().nanos()) / 1.0e6
 
     // Pinned transition snapshot supersession: any new BattlePhase transition supersedes an older pinned seq.
     let any_peer = has_assigned_peer(server)
@@ -677,13 +777,16 @@ pub #alloc fn poll_and_step(server: *mut CampaignServerNet, dt_sec: f64, frame_a
         } else {
             if (server.clock_sec - server.last_pinned_retry_sec) >= PINNED_SNAP_RETRY_SEC {
                 set server.last_pinned_retry_sec = server.clock_sec
-                for mut entry in &mut server.seat_peers {
-                    if entry.assigned and entry.token_confirmed and not seat_acked_snap(entry, server.pinned_snap_seq) {
-                        if send_snapshot_to_peer(&server.socket, entry.peer, server.host.host_incarnation, server.pinned_snap_seq, server.pinned_snap_bytes, mut frame_alloc) {
-                            set entry.last_tx_sec = server.clock_sec
+                let t_retry = time::Instant.now()
+                for mut peer_entry in &mut server.seat_peers {
+                    if peer_entry.assigned and peer_entry.token_confirmed and not seat_acked_snap(peer_entry, server.pinned_snap_seq) {
+                        let peer = peer_entry.peer
+                        if send_snapshot_to_peer(&server.socket, &mut server.telemetry, peer, server.host.host_incarnation, server.pinned_snap_seq, server.pinned_snap_bytes, mut frame_alloc, is_retry = true) {
+                            set peer_entry.last_tx_sec = server.clock_sec
                         }
                     }
                 }
+                set server.last_net_ms += f64(t_retry.elapsed().nanos()) / 1.0e6
             }
             pump_peer_keepalives(mut server, mut frame_alloc)
             return
@@ -705,18 +808,24 @@ pub fn server_snap_seq(server: *CampaignServerNet) -> int {
 }
 
 pub fn broadcast_snapshot_now(server: *mut CampaignServerNet, frame_alloc: *mut mem::Allocator) {
+    let t_enc      = time::Instant.now()
     let snap_bytes = encode_host_snapshot(&server.host, mut frame_alloc)
+    set server.last_encode_ms += f64(t_enc.elapsed().nanos()) / 1.0e6
+    set server.last_did_encode = true
     if snap_bytes.len() <= MAX_SNAPSHOT_BYTES {
         set server.snap_seq           = next_snap_seq(server.snap_seq)
         set server.last_sent_version  = server.host.state_version
         set server.last_broadcast_sec = server.clock_sec
-        for mut entry in &mut server.seat_peers {
-            if entry.assigned {
-                if send_snapshot_to_peer(&server.socket, entry.peer, server.host.host_incarnation, server.snap_seq, snap_bytes, mut frame_alloc) {
-                    set entry.last_tx_sec = server.clock_sec
+        let t_tx                      = time::Instant.now()
+        for mut peer_entry in &mut server.seat_peers {
+            if peer_entry.assigned {
+                let peer = peer_entry.peer
+                if send_snapshot_to_peer(&server.socket, &mut server.telemetry, peer, server.host.host_incarnation, server.snap_seq, snap_bytes, mut frame_alloc, is_retry = false) {
+                    set peer_entry.last_tx_sec = server.clock_sec
                 }
             }
         }
+        set server.last_net_ms += f64(t_tx.elapsed().nanos()) / 1.0e6
     }
 }
 
@@ -773,6 +882,8 @@ pub own struct CampaignClientNet {
     last_server_heard_sec:      f64,
     clock_sec:                  f64,
     rx_buf:                     Array[u8],
+    pub telemetry:              NetTelemetry,
+    pub last_net_ms:            f64,
     pub allocator:              *mut mem::Allocator,
 }
 
@@ -826,6 +937,8 @@ pub fn CampaignClientNet.open(
         last_server_heard_sec  = 0.0,
         clock_sec              = 0.0,
         rx_buf                 = Array[u8].with_len(mut allocator, MAX_DATAGRAM_BYTES),
+        telemetry              = NetTelemetry.empty(),
+        last_net_ms            = 0.0,
         allocator              = allocator,
     )
 }
@@ -912,7 +1025,7 @@ pub fn send_invite_ack(client: *mut CampaignClientNet, battle_gen: u64, frame_al
         return
     }
     let pkt   = Packet.C2S_InviteAck(seat = client.assigned_seat, session_token = client.session_token, battle_gen = battle_gen)
-    let _sent = send_packet_to(&client.socket, client.server, &pkt, mut frame_alloc)
+    let _sent = send_packet_to(&client.socket, &mut client.telemetry, client.server, &pkt, mut frame_alloc, is_retry = false)
 }
 
 pub fn send_command(client: *mut CampaignClientNet, kind: CommandKind, frame_alloc: *mut mem::Allocator) -> int {
@@ -932,7 +1045,7 @@ pub fn send_command(client: *mut CampaignClientNet, kind: CommandKind, frame_all
     // Stop-and-wait per seat so UDP reordering can never skip an earlier sequence number.
     if is_head {
         let pkt   = Packet.C2S_Command(session_token = client.session_token, envelope = restore_envelope(&stored, mut frame_alloc))
-        let _sent = send_packet_to(&client.socket, client.server, &pkt, mut frame_alloc)
+        let _sent = send_packet_to(&client.socket, &mut client.telemetry, client.server, &pkt, mut frame_alloc, is_retry = false)
     }
     return seq
 }
@@ -1021,6 +1134,7 @@ fn absorb_snap_chunk(
 // & `C2S_SnapAck` / `C2S_InviteAck`, and returns `true` whenever a fresh complete authoritative snapshot has
 // been reassembled.
 pub fn poll_client(client: *mut CampaignClientNet, dt_sec: f64, frame_alloc: *mut mem::Allocator) -> bool {
+    let t_poll_start = time::Instant.now()
     set client.clock_sec += max(0.0, dt_sec)
 
     // Detect server silence (e.g. server crashed or restarted) and reset connection state to re-handshake.
@@ -1042,6 +1156,7 @@ pub fn poll_client(client: *mut CampaignClientNet, dt_sec: f64, frame_alloc: *mu
         if client.active_hello_nonce == u32(0) {
             set client.active_hello_nonce = u32(1)
         }
+        let is_retry              = client.last_hello_sec >= 0.0
         set client.last_hello_sec = client.clock_sec
         let hello                 = Packet.C2S_Hello(
             preferred_seat = client.preferred_seat,
@@ -1050,7 +1165,7 @@ pub fn poll_client(client: *mut CampaignClientNet, dt_sec: f64, frame_alloc: *mu
             pack_id        = client.pack_id,
             hello_nonce    = client.active_hello_nonce,
         )
-        let _sent = send_packet_to(&client.socket, client.server, &hello, mut frame_alloc)
+        let _sent = send_packet_to(&client.socket, &mut client.telemetry, client.server, &hello, mut frame_alloc, is_retry = is_retry)
     }
 
     // Drain up to 128 waiting datagrams (snapshots can arrive in bursts of ~20-30 chunks).
@@ -1064,6 +1179,7 @@ pub fn poll_client(client: *mut CampaignClientNet, dt_sec: f64, frame_alloc: *mu
                 Skipped => continue
                 Empty   => break
             }
+            record_rx(&mut client.telemetry, rx.count)
             if not udp::same(rx.from, client.server) {
                 continue
             }
@@ -1173,7 +1289,7 @@ pub fn poll_client(client: *mut CampaignClientNet, dt_sec: f64, frame_alloc: *mu
                             session_token = client.session_token,
                             battle_gen    = pkt.battle_gen,
                         )
-                        let _sent = send_packet_to(&client.socket, client.server, &inv_ack, mut frame_alloc)
+                        let _sent = send_packet_to(&client.socket, &mut client.telemetry, client.server, &inv_ack, mut frame_alloc, is_retry = false)
                     }
                 }
                 S2C_Keepalive => {
@@ -1196,7 +1312,8 @@ pub fn poll_client(client: *mut CampaignClientNet, dt_sec: f64, frame_alloc: *mu
             session_token = client.session_token,
             snap_seq      = client.last_complete_snap_seq,
         )
-        let _sent = send_packet_to(&client.socket, client.server, &snap_ack, mut frame_alloc)
+        let is_retry = rx_flags.resend_ack and not got_new_snapshot
+        let _sent    = send_packet_to(&client.socket, &mut client.telemetry, client.server, &snap_ack, mut frame_alloc, is_retry = is_retry)
     }
 
     // Compact acked inflight commands and transmit/retry only the head command so ordering is preserved.
@@ -1213,11 +1330,11 @@ pub fn poll_client(client: *mut CampaignClientNet, dt_sec: f64, frame_alloc: *mu
         let _ = mut client.inflight.pop()
     }
     if client.assigned_seat >= 0 and client.inflight.len() > 0 {
-        let mut head = &mut client.inflight[0]
-        if head.last_sent_s < 0.0 or ((client.clock_sec - head.last_sent_s) >= COMMAND_RETRY_INTERVAL_SEC) {
-            set head.last_sent_s = client.clock_sec
-            let pkt              = Packet.C2S_Command(session_token = client.session_token, envelope = restore_envelope(&head.stored, mut frame_alloc))
-            let _sent            = send_packet_to(&client.socket, client.server, &pkt, mut frame_alloc)
+        let prev_sent = client.inflight[0].last_sent_s
+        if prev_sent < 0.0 or ((client.clock_sec - prev_sent) >= COMMAND_RETRY_INTERVAL_SEC) {
+            set client.inflight[0].last_sent_s = client.clock_sec
+            let pkt   = Packet.C2S_Command(session_token = client.session_token, envelope = restore_envelope(&client.inflight[0].stored, mut frame_alloc))
+            let _sent = send_packet_to(&client.socket, &mut client.telemetry, client.server, &pkt, mut frame_alloc, is_retry = prev_sent >= 0.0)
         }
     }
 
@@ -1226,16 +1343,17 @@ pub fn poll_client(client: *mut CampaignClientNet, dt_sec: f64, frame_alloc: *mu
         set client.last_heartbeat_sec = client.clock_sec
         let ack_seq                   = if client.has_complete_snap then int(client.last_complete_snap_seq) else 0
         let heartbeat                 = Packet.C2S_Heartbeat(seat = client.assigned_seat, session_token = client.session_token, ack_snap_seq = ack_seq)
-        let _sent                     = send_packet_to(&client.socket, client.server, &heartbeat, mut frame_alloc)
+        let _sent                     = send_packet_to(&client.socket, &mut client.telemetry, client.server, &heartbeat, mut frame_alloc, is_retry = false)
     }
 
+    set client.last_net_ms = f64(t_poll_start.elapsed().nanos()) / 1.0e6
     return got_new_snapshot
 }
 
 pub fn disconnect_client(client: *mut CampaignClientNet, frame_alloc: *mut mem::Allocator) {
     if client.assigned_seat >= 0 {
         let leave = Packet.C2S_Leave(seat = client.assigned_seat, session_token = client.session_token)
-        let _sent = send_packet_to(&client.socket, client.server, &leave, mut frame_alloc)
+        let _sent = send_packet_to(&client.socket, &mut client.telemetry, client.server, &leave, mut frame_alloc, is_retry = false)
     }
 }
 
