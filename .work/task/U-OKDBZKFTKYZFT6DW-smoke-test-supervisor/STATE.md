@@ -1,5 +1,5 @@
 ---
-phase: execute
+phase: finalize
 parent: U-JG4XRI7AJ2KUDN3A
 owner:
   - BR; agy lead
@@ -26,15 +26,12 @@ Out: `dev/smoke_run.py` (`xvfb` or `run` CLI), Xvfb/Xlib integration tests (`U-A
 - Must stay Python 3.13 stdlib only, zero `ps` dependency, `-W error::ResourceWarning` clean, zero `__pycache__/`, `shellcheck -x` clean, `reuse lint` clean.
 
 ## Next
-Branch `smoke-test-supervisor` off `main`, implement `dev/smoke_test_supervisor.py`, `dev/smoke_test_supervisor_test.py`, and the `mise-tasks/check/static` entry, verify all gates, and send to independent `astra` review.
+Scrapped per `D-RQ22FRPXTSJNXIVN`: unmerged branch `smoke-test-supervisor` (`7a6fc78e`) kept untouched for owner code-fate decision; smoke CLI tests move to lightweight in-process `PR_SET_CHILD_SUBREAPER` + per-test `TemporaryDirectory()` isolation in `U-AUGHHFAHSAW4XF5H` and `U-FJT2QNGAJPZDYO62`.
 
 ## Evidence
-<!-- Proof against success_criteria: test runs, commits, measurements. -->
+- Round 1 (`2a5aa74a`) + Fix Round 1 (`7a6fc78e`, 17/17 tests under `-W error::ResourceWarning`) grew to 2,648 lines across `dev/smoke_test_supervisor.py` and `dev/smoke_test_supervisor_test.py`.
+- `astra` Verification Pass 1 (`01MB0FXDS1Q3QEBBFYC2TFP2XW.11.md`) returned `REQUEST CHANGES` (1 High: root-guard tests passed real `/.`, `/tmp/..`, `.`, `..` to `rmtree_nofollow`; 2 Medium: emergency teardown stops and kills the nested subreaper without reaping zombies under non-reaping PID 1; `/proc`-failure fallback `killpg` reuses a reaped child's PGID).
+- Stopped under `dev-drive` `Reviews end` and scrapped via `D-RQ22FRPXTSJNXIVN`: making the dedicated `unittest` process itself the single subreaper with per-test `tempfile.TemporaryDirectory()` eliminates the nested-subreaper paradox, custom `rmtree_nofollow`, shared-`/tmp` sweeping, and recycled-PGID `killpg` by construction. Unmerged branch `smoke-test-supervisor` (`7a6fc78e`) is preserved untouched pending owner code-fate call.
 
 ## Harvest
-<!-- Candidates found along the way. Finalize promotes or drops every unchecked item:
-     - [ ] decision: …   → record decision
-     - [ ] learning: …   → record learning
-     - [ ] backlog: …    → record backlog
-     - [ ] process: …    → retrospective (change the process, or drop it)
--->
+- [x] decision: use in-process `PR_SET_CHILD_SUBREAPER` + per-test `TemporaryDirectory()` isolation for smoke CLI tests instead of a nested two-process test supervisor — `D-RQ22FRPXTSJNXIVN`
