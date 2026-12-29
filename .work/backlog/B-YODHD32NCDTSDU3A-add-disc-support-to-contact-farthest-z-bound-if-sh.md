@@ -12,3 +12,4 @@ created: 2026-12-29
 
 ## Notes
 Reference prototype (sound tilted-disc solver + constant-XY entry-plane partitioning) lived on branch `contact-farthest-z-bound` at `d98853fc`; the remaining constant-XY sub-threshold disc `r_pad_sq` padding issue is recorded in `astra` Verification Pass 1 (2026-12-29).
+- astra Round 1 on U-XX5PPAMCIH6FD7SI noted two Low box-fuzz test nits in core/battle/contact_test.pmr: line 1989 regime-4 tilt sign always positive because trial % 6 == 4 is even (use (trial / 6) & 1), and lines 2029-2031 total_hits counts nonempty bounds rather than confirmed meets hits.
