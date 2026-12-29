@@ -20,3 +20,4 @@ Read L-PYKJ4F7LKGPFOMAQ (SDL3 pinned in two places) and L-WGJOKQOQQFJ2IAEV (rele
 - Never seen on a real Windows machine: the firewall's question, SmartScreen, Smart App Control, a double click, sound. The player text's words for them are from Microsoft's pages and memory.
 - A release must be packed from a pushed commit, since the player text names the commit as the source the licence promises.
 - Left from the Linux zip: a double click was not tried in a real file manager, nor Wayland or sound; Arch's hostname may not know -I, which the player text uses; the client's bytes hold the builder's home folder, so two hosts do not pack the same bytes.
+- The owner answered publishing on 2026-12-29: the zips wait as a draft until the owner has tried them, and go up on surge at horse-and-sword.surge.sh, not as a GitHub release.
