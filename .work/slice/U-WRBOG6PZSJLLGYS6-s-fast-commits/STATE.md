@@ -1,0 +1,46 @@
+---
+phase: execute
+parent: U-JM45EQVSSFFE54JJ
+owner:
+  - BR; claude lead
+created: 2026-12-29
+success_criteria:
+  - A one-file commit takes under 10 s on gpc21 at a load of 15 or less
+  - In a scratch clone, a push to main is refused for unchecked code that came by merge, fast-forward or direct commit, and accepted for checked code and for a records-only change
+  - A release client or server built after 'build, edit, build, undo the edit' is a fresh build, and one with nothing changed since a clean build is skipped
+  - GitHub still runs every suite on each push to main
+---
+
+# slice/s-fast-commits
+
+## Purpose
+A commit takes seconds, the tests run once for each version of the code, and GitHub's main takes only code whose tests have passed. The owner asked for it on 2026-12-29, since a one-file commit took over four minutes.
+
+## Scope
+In: the git hooks, the check tasks, a task that lands a branch on main, a guard on pushes to main, and skipping release builds of the client and server whose code has not changed.
+Out: what the tests cover and how long each takes, GitHub's workflows beyond their comments, and skipping debug builds or anything that measures.
+
+## Context & constraints
+- Static analysis still gates every commit (PILLARS.md); only the tests move.
+- Several leads share the main checkout, so nothing may hold its index for minutes or run over their staged files.
+- The hooks come from each worktree (`core.hooksPath` is relative), so open worktrees change only when they merge main.
+- The tests' cost is in running them, not in compiling: debug builds take under 0.2 s, release builds of the client about 10 s.
+
+
+## Next
+<!-- The cursor of the unit being worked: what is about to happen, and for a held unit the reason first.
+     Rewrite it freely. A unit with open children keeps none: its present is its children. -->
+Delete `pre-commit-docs-fastpath`, then run the tests once per version of the code (PLAN.md, third step).
+
+## Evidence
+<!-- Proof against success_criteria: test runs, commits, measurements. -->
+- Commit time: 2.4, 2.5 and 2.3 s for a one-file commit on gpc21, each at a load of 10.0 (2026-12-29); the hook before took 264 s.
+- An independent review found that the records check read the checkout and not what is staged, so one agent's unfinished record blocked another's commit; the hook now checks the records in its own copy, and the three cases it was shown with behave.
+
+## Harvest
+<!-- Candidates found along the way. Finalize promotes or drops every unchecked item:
+     - [ ] decision: …   → record decision
+     - [ ] learning: …   → record learning
+     - [ ] backlog: …    → record backlog
+     - [ ] process: …    → retrospective (change the process, or drop it)
+-->
