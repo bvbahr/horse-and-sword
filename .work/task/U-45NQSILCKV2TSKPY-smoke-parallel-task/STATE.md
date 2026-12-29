@@ -1,5 +1,5 @@
 ---
-phase: execute
+phase: finalize
 parent: U-JG4XRI7AJ2KUDN3A
 owner:
   - BR; agy lead
@@ -28,15 +28,18 @@ Out: `dev/smoke-resume.sh` (landed by `U-5YEEU4OHUMOFNAMA`), any `.pmr`, `.c`, `
 - Must stay `shellcheck -x` clean, `reuse lint` clean, zero `ps` dependency (`debian:trixie-slim` CI).
 
 ## Next
-Implementing parallel `mise-tasks/smoke` with `SMOKE_RESUME_PARENT=$run_dir`, newline-safe `env.sh` handoff, TERM-resistant forced-cancellation regression, and quiet-host `< 90 s` gate on branch `smoke-parallel-task` (`U-5YEEU4OHUMOFNAMA` merged at `09dc7b88`).
+Ready to close after post-merge verification and harvest.
 
 ## Evidence
-<!-- Proof against success_criteria: test runs, commits, measurements. -->
+- Branch `smoke-parallel-task` (`a2df4cfd` + Fix Round 1 `a748e91b`) merged `--no-ff` onto `main` at `ceb6e749` (`dev/smoke_run.py`, `dev/smoke_run_test.py`, `mise-tasks/smoke`; zero `.work/` edits on branch).
+- Independent `astra` (`openai-codex/gpt-6.3-astra`) Verification Pass 1 on `a748e91b`: **APPROVE** (`0H / 0M / 1L`; all 5 Round 1 findings resolved, Criterion 2 PASS, Criterion 1 functional PASS pending lead quiet-host gate).
+- Quiet-host empirical `< 90.0 s` gate on `gpc21` (branch `a748e91b`, pre-run 1-min loadavg `0.76 < 1.5`, disproving bound `>= 90.0 s` or nonzero exit or leftover dirs/procs): `mise run smoke` **PASS 10/10 parts in `75.31 s`**, exit `0`, zero leftover `$HAS_BUILD/tmp/smoke-*` directories or orphan processes (`smoke-parallel-quiet.log`).
+- Post-merge gates on `main` (`ceb6e749`, `post-merge-smoke-parallel.log`):
+  - `mise run check` PASS (`251.43 s`, including `5` `smoke_test_harness_test.py` + `8` `smoke_xvfb_test.py` + `21` `smoke_run_test.py` = `34/34` Python smoke tests).
+  - `PYTHONDONTWRITEBYTECODE=1 PYTHONWARNINGS=error python3 -m unittest -v dev/smoke_run_test.py` (`21/21` PASS, `85.94 s`) and `PYTHONOPTIMIZE=1` (`21/21` PASS, `126.92 s`), covering pre-disk-write CLI/`SMOKE_JOBS` validation (direct and via `mise run smoke`), 10-part E2E isolation/argv/hosting/`LP_NUM_THREADS`/`{port}`-in-`HAS_BUILD`/exit-code/signal parity (`render_gate_join` server exit `23 -> 1`), and TERM-resistant `smoke-resume` forced cancellation (`>= 2.0 s` post-readiness grace, zero descendants/dirs).
+  - `shellcheck -x mise-tasks/smoke dev/smoke-resume.sh` PASS, `reuse lint --quiet` PASS, `dp check` PASS (`ok (1 root)`), zero `__pycache__` directories.
+  - Post-merge timed `mise run smoke` on merged `main` (`ceb6e749`, pre-run loadavg `3.64`): **PASS 10/10 parts in `79.58 s` (`< 90.0 s`)**, exit `0`, zero leftover `$HAS_BUILD/tmp/smoke-*` directories.
 
 ## Harvest
-<!-- Candidates found along the way. Finalize promotes or drops every unchecked item:
-     - [ ] decision: …   → record decision
-     - [ ] learning: …   → record learning
-     - [ ] backlog: …    → record backlog
-     - [ ] process: …    → retrospective (change the process, or drop it)
--->
+- [x] learning: recorded `L-VNSLKVF6SPBLG56B` (defer mise build dependencies inside tasks guaranteeing strict pre-disk-write CLI/env validation).
+- [x] backlog: grouped `astra` Verification Pass 1 Low (`dev/smoke_run.py` treating explicit JSON `null` for `server_fail_exit_code`/`fail_exit_code` as omission) as a note on `B-6VX7SUBR4IPCL473`.

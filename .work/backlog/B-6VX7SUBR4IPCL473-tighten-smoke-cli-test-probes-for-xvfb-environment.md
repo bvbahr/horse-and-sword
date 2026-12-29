@@ -12,3 +12,4 @@ During `astra` Round 1 review of `task/smoke-xvfb-cli` (`aa80b640`, Low finding 
 
 ## Notes
 Low finding harvested from `U-AUGHHFAHSAW4XF5H` (`task/smoke-xvfb-cli`, `astra` Round 1 `APPROVE — 0H/0M/1L`). Group any future low-severity smoke CLI test-probe nits here.
+- Also from U-45NQSILCKV2TSKPY (a748e91b, astra Verification Pass 1 Low): dev/smoke_run.py treats explicit JSON null for server_fail_exit_code/fail_exit_code as omission rather than rejecting it.
