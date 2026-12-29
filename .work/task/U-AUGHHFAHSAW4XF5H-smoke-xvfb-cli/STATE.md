@@ -27,7 +27,7 @@ Out: shared in-process subreaper test harness (`U-MJPV2R4WPK36URPH`), nested two
 - Must stay Python 3.13 stdlib only, zero `ps` dependency (`debian:trixie-slim` CI), `shellcheck -x` clean, `reuse lint` clean.
 
 ## Next
-Wait for `U-MJPV2R4WPK36URPH` (`task/smoke-test-harness`) to merge onto `main`, then port `61ceaa68:dev/smoke_run.py` verbatim plus a concise `dev/smoke_xvfb_test.py` importing `dev/smoke_test_harness.py` (with both Low probe nits fixed) and wire it into `mise-tasks/check/static`.
+Branch `smoke-xvfb-cli-inproc` off `main` (which now ships `dev/smoke_test_harness.py` via `8f07d3e8`), port `61ceaa68:dev/smoke_run.py` verbatim plus a concise `dev/smoke_xvfb_test.py` importing `dev/smoke_test_harness.py` (with both Low probe nits fixed), wire into `mise-tasks/check/static`, and send to `astra` Round 1 review.
 
 ## Evidence
 - Reference `smoke-xvfb-inproc` (`61ceaa68`): `astra` Verification Pass 1 (`01MB0KMX8YYM5QMAM7V3Z315M1.12.md`) returned Criterion 1 PASS (`dev/smoke_run.py` 0H/0M/0L including post-drain `cancel.signal_num`); extracted shared in-process test harness into `U-MJPV2R4WPK36URPH` under `Reviews end`.
