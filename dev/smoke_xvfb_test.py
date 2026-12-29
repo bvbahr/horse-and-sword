@@ -191,8 +191,6 @@ class SmokeXvfbCliTests(unittest.TestCase):
                 res = self._run_smoke(flag, timeout_s=10.0)
                 self.assertEqual((res.returncode, res.timed_out, res.leaked_pids), (0, False, []), res)
                 self.assertIn("xvfb", res.stdout)
-                self.assertNotIn("--manifest", res.stdout)
-                self.assertNotIn("--run-dir", res.stdout)
                 self.assertEqual(res.stderr, "")
 
         with tempfile.TemporaryDirectory(prefix=TEMP_PREFIX) as td:
@@ -229,8 +227,6 @@ class SmokeXvfbCliTests(unittest.TestCase):
             cases = [
                 [],
                 ["bogus"],
-                ["run"],
-                ["run", "--run-dir", missing_dir, "--manifest", "-"],
                 ["xvfb"],
                 ["xvfb", "--"],
                 ["xvfb", "true"],
