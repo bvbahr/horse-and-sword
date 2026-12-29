@@ -1,5 +1,5 @@
 ---
-phase: execute
+phase: finalize
 parent: U-JG4XRI7AJ2KUDN3A
 owner:
   - BR; agy lead
@@ -26,15 +26,17 @@ Out: `mise-tasks/smoke` (owned by sibling `U-45NQSILCKV2TSKPY`), `dev/smoke_run.
 - Must stay `shellcheck -x` clean, `reuse lint` clean, zero `ps` dependency (`debian:trixie-slim` CI).
 
 ## Next
-Implement `dev/smoke-resume.sh` hardening (`SMOKE_RESUME_PARENT` validated inside `$HAS_OUT`, direct signal-safe `env.sh` sourcing with newline guard) and unit/integration tests on branch `smoke-resume-isolation`.
+Finalizing and closing `U-5YEEU4OHUMOFNAMA` after `--no-ff` merge `09dc7b88` and full post-merge verification.
 
 ## Evidence
-<!-- Proof against success_criteria: test runs, commits, measurements. -->
+- Branch `smoke-resume-isolation` (`8cd73149`, Fix Round 1 `871afed0`) merged `--no-ff` onto `main` at `09dc7b88`.
+- Independent `astra` Verification Pass 1 (`01MB13XVEZ69RK1T6P52BPWSCX.11.md`): `APPROVE` (`0H/0M/0L`, Criteria 1 & 2 PASS).
+- Post-merge full gates on `09dc7b88`:
+  - `mise run check`: PASS (`205.72 s`, `check:records` `ok (1 root)` + full Pomar/shellcheck/REUSE + 5 + 8 + 14 Python unittest suites).
+  - `PYTHONWARNINGS=error::ResourceWarning` (`27/27` in `72.676 s`): PASS.
+  - `PYTHONOPTIMIZE=1` (`27/27` in `117.866 s`): PASS.
+  - Standalone `dev/smoke-resume.sh` on real built `server`/`client`: PASS (`smoke-resume: the saved battle went on, and its player got their seat back by their key`), zero `$HAS_OUT/smoke-resume.*` leftovers, zero `__pycache__/`.
+  - `dp check`: `ok (1 root)`; `reuse lint --quiet`: exit `0`.
 
 ## Harvest
-<!-- Candidates found along the way. Finalize promotes or drops every unchecked item:
-     - [ ] decision: …   → record decision
-     - [ ] learning: …   → record learning
-     - [ ] backlog: …    → record backlog
-     - [ ] process: …    → retrospective (change the process, or drop it)
--->
+- [x] learning: Bash trap-exit deferral across async spawn/PID registration, signal-shielded `env.sh` subshell, and physical newline-safe path resolution -> recorded as `L-RS62HVYIYGK43INE`.
