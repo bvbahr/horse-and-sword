@@ -40,7 +40,7 @@ Out:
 
 
 ## Next
-
+Open and launch Task 1 (task/contact-2dof-and-bounds) once U-J7OXDCCCCLESUOEM merges.
 
 ## Evidence
 <!-- Proof against success_criteria: test runs, commits, measurements. -->
