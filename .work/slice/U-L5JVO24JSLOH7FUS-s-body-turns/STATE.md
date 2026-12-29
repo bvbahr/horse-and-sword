@@ -27,7 +27,7 @@ Out: standard bearers, whose pole would tear from the shoulder; what the rules d
 - Step 3 (the fallen) merged to main at `2f35683`; `task/sideways-slashes` (`slice/s-four-aims`) landed at `7faed0e2`; Step 1 (`task/body-turns-groundwork`, `U-ALUGUWA5N4BRB3M4`) merged to main at `a82c3bf8` (`LIMBS_MOST = 10`, independent shared-trunk arms, explicit `parry.limb` + parent-frame upright-preserving parry math, zero change of look). Prototype sketch, tools, and clips: `gpc21:/scratch/agent1/horse-and-sword/scratch/body-turns/`.
 
 ## Next
-<!-- Open child units U-4BYBVNHTV26K64QS and U-C3BQ5M7AICXEEFR6 carry current state. -->
+<!-- Open child units U-4BYBVNHTV26K64QS, U-6PNXODFDCMQSQFLQ, and U-C3BQ5M7AICXEEFR6 carry current state. -->
 
 ## Evidence
 <!-- Proof against success_criteria: test runs, commits, measurements. -->
