@@ -17,6 +17,7 @@ import io
 import json
 import os
 from pathlib import Path
+import random
 import re
 import shlex
 import shutil
@@ -3606,6 +3607,71 @@ class SmokeRunCliTests(unittest.TestCase):
                     self.assertEqual((r_nl_co.returncode, r_nl_co.timed_out, r_nl_co.leaked_pids), (1, False, []), r_nl_co)
                     self.assertTrue(r_nl_co.stderr.strip(), r_nl_co)
                     self.assertEqual(os.listdir(empty_has_build), [])
+
+    def test_signal_while_a_child_ends_is_not_lost(self) -> None:
+        # The child has closed its output but not ended yet. bash 5.2 forgets an INT that comes then to a shell that
+        # reads the child through $(...), and a busy machine stretches that moment as the sleep does here.
+        real_mktemp = shutil.which("mktemp")
+        if real_mktemp is None:
+            self.fail("mktemp must be available in PATH")
+        with tempfile.TemporaryDirectory(prefix=TEMP_PREFIX) as td:
+            has_build = os.path.join(td, "build")
+            has_out = self._install_stub_binaries(has_build, os.path.join(td, "stubs"))
+            slow_bin = os.path.join(td, "slow-bin")
+            os.mkdir(slow_bin)
+            slow_mktemp = Path(slow_bin, "mktemp")
+            slow_mktemp.write_text(
+                f'#!/bin/sh\n{shlex.quote(real_mktemp)} "$@"\nexec >&-\n: > "$STUB_MKTEMP_READY"\nsleep 0.5\n',
+                encoding="utf-8",
+            )
+            slow_mktemp.chmod(0o755)
+            for target_name, argv in (("smoke-resume", [SMOKE_RESUME]), ("smoke-task", [SMOKE_TASK, "--jobs", "4"])):
+                for sig in (signal.SIGINT, signal.SIGTERM):
+                    with self.subTest(target=target_name, signal=sig.name):
+                        ready = os.path.join(td, f"mktemp-ready-{target_name}-{sig.name}")
+                        env = self._env(
+                            {"HAS_BUILD": has_build, "STUB_MKTEMP_READY": ready},
+                            drop=("SMOKE_JOBS", "SMOKE_RESUME_PARENT"),
+                        )
+                        env["PATH"] = f"{slow_bin}:{env['PATH']}"
+                        res = run_cli(argv, env=env, timeout_s=20.0, signal_on_ready=(ready, sig), ready_timeout_s=10.0)
+                        self.assertEqual((res.returncode, res.timed_out, res.leaked_pids), (128 + sig, False, []), res)
+                        self.assertEqual(sorted(os.listdir(has_out)), ["client", "server"])
+
+    def test_signal_as_a_child_ends_leaves_no_endless_wait(self) -> None:
+        # bash 5.2 can reap a child and, if a signal comes just then, still count it as running: waiting for it again
+        # lasts as long as the server does. With one CPU for the script and its shell as batch work, which never takes the
+        # CPU from another as it wakes, the child sends the signal and has ended before the shell runs: that moment.
+        with tempfile.TemporaryDirectory(prefix=TEMP_PREFIX) as td:
+            has_build = os.path.join(td, "build")
+            has_out = self._install_stub_binaries(has_build, os.path.join(td, "stubs"))
+            signalling_bin = os.path.join(td, "signalling-bin")
+            os.mkdir(signalling_bin)
+            signalling_sleep = Path(signalling_bin, "sleep")
+            signalling_sleep.write_text(
+                '#!/bin/sh\nread -r _ _ _ _ shell _ < "/proc/$$/stat"\n'
+                'chrt -b -p 0 "$shell"\nkill -s "$STUB_SLEEP_SIGNAL" "$shell"\n',
+                encoding="utf-8",
+            )
+            signalling_sleep.chmod(0o755)
+            for name, rc in (("INT", 130), ("TERM", 143)):
+                with self.subTest(signal=name):
+                    env = self._env(
+                        {"HAS_BUILD": has_build, "STUB_SLEEP_SIGNAL": name}, drop=("SMOKE_JOBS", "SMOKE_RESUME_PARENT")
+                    )
+                    env["PATH"] = f"{signalling_bin}:{env['PATH']}"
+                    cpu = random.choice(sorted(os.sched_getaffinity(0)))
+                    res = run_cli(["taskset", "-c", str(cpu), SMOKE_RESUME], env=env, timeout_s=20.0)
+                    self.assertEqual((res.returncode, res.timed_out, res.leaked_pids), (rc, False, []), res)
+                    self.assertEqual(sorted(os.listdir(has_out)), ["client", "server"])
+
+    def test_shells_with_traps_hold_no_command_substitution(self) -> None:
+        # bash 5.2 reads a trap that comes due as it starts on a $(...) as a part of it, and exits 2. No test can hit
+        # that moment at will, so this one holds the scripts to what keeps them out of it.
+        for script in (SMOKE_TASK, SMOKE_RESUME):
+            with self.subTest(script=script):
+                code = (ln for ln in Path(script).read_text(encoding="utf-8").splitlines() if not ln.lstrip().startswith("#"))
+                self.assertEqual([ln for ln in code if re.search(r"\$\((?!\()|[<>]\(|`", ln)], [])
 
     def test_early_and_spawn_window_signals_cleanup_all_descendants(self) -> None:
         with tempfile.TemporaryDirectory(prefix=TEMP_PREFIX) as td:

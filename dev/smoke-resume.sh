@@ -17,7 +17,9 @@ run=""
 pids=()
 fg_pid=""
 spawning=0
+got_signal=0
 pending_rc=""
+captured=()
 here=""
 HAS_OUT=""
 XDG_CACHE_HOME=""
@@ -96,6 +98,7 @@ cleanup() {
 }
 
 on_signal() {
+    got_signal=1
     if [[ -z $pending_rc ]]; then
         pending_rc=$1
     fi
@@ -111,8 +114,57 @@ check_pending_signal() {
     fi
 }
 
+# Runs a command as a child that ignores INT and TERM, and waits for it however many signals come meanwhile.
+#
+# While INT and TERM have traps, this shell runs its children only with & and wait, and holds neither $(...) nor <(...).
+# bash 5.2 forgets an INT that comes while it reaps a child any other way, and reads a trap that comes due as it starts
+# on a $(...) as a part of that: "unexpected EOF while looking for matching `)'", exit 2. A busy machine widens both
+# windows.
+shielded() {
+    local held=$spawning pid rc
+    check_pending_signal
+    spawning=1
+    (
+        trap '' INT TERM
+        "$@"
+    ) &
+    pid=$!
+    got_signal=0
+    rc=0
+    wait "$pid" || rc=$?
+    # A signal ends the wait. If the child ended at that moment, bash 5.2 has reaped it but still counts it as running,
+    # and would wait again until every other child has ended; the system knows better. The exit code can be lost with it,
+    # which is no matter, as the script ends at its next check.
+    if ((got_signal)); then
+        rc=0
+        while kill -0 "$pid" 2>/dev/null; do
+            wait "$pid" || true
+        done
+    fi
+    spawning=$held
+    ((spawning)) || check_pending_signal
+    return "$rc"
+}
+
+# Keeps the lines a shielded command prints in $captured. They come through a here-string's pipe, which its reader can
+# open for writing too, so that there is no file to name or to clean up; the here-string's own line is skipped.
+capture() {
+    local pipe
+    exec {pipe}<<< ""
+    shielded "$@" >> "/proc/self/fd/$pipe"
+    mapfile -t -s 1 -u "$pipe" captured
+    exec {pipe}<&-
+}
+
 fail() {
     echo "smoke-resume: $*" >&2
+    exit 1
+}
+
+# Fails with a message and the log that shows why.
+fail_with_log() {
+    echo "smoke-resume: $2" >&2
+    shielded cat "$1" >&2 || true
     exit 1
 }
 
@@ -146,13 +198,11 @@ start() {
 # Waits until the file holds the text, within the deadline.
 expect() {
     local file=$1 text=$2 waited=0
-    until grep -qF -- "$text" "$file" 2>/dev/null; do
+    until shielded grep -qF -- "$text" "$file" 2>/dev/null; do
         if ((waited >= deadline_s * 10)); then
-            echo "smoke-resume: '$text' never came to $file in ${deadline_s}s:" >&2
-            cat "$file" >&2
-            exit 1
+            fail_with_log "$file" "'$text' never came to $file in ${deadline_s}s:"
         fi
-        sleep 0.1
+        shielded sleep 0.1
         waited=$((waited + 1))
     done
 }
@@ -162,7 +212,7 @@ await() {
     local pid=$1 waited=0
     while kill -0 "$pid" 2>/dev/null; do
         ((waited < deadline_s * 10)) || fail "process $pid did not end in ${deadline_s}s"
-        sleep 0.1
+        shielded sleep 0.1
         waited=$((waited + 1))
     done
     code=0
@@ -176,40 +226,38 @@ await() {
 port_of() {
     local port
     [[ -r $1 ]] || fail "missing server log $1"
-    check_pending_signal
-    spawning=1
-    port=$(
-        trap '' INT TERM
-        exec sed -nE '/server up: .* on [0-9.]+:[0-9]+([,[:space:]]|$)/{s/.*server up: .* on [0-9.]+:([0-9]+)([,[:space:]]|$).*/\1/p;q;}' "$1"
-    )
-    spawning=0
-    check_pending_signal
+    capture sed -nE '/server up: .* on [0-9.]+:[0-9]+([,[:space:]]|$)/{s/.*server up: .* on [0-9.]+:([0-9]+)([,[:space:]]|$).*/\1/p;q;}' "$1"
+    port=${captured[0]:-}
     if [[ ! $port =~ ^[0123456789]{1,5}$ ]] || ((10#$port < 1 || 10#$port > 65535)); then
-        fail "could not parse server port from $1:" "$(cat "$1" 2>/dev/null || true)"
+        fail_with_log "$1" "could not parse server port from $1:"
     fi
     parsed_port=$port
 }
 
-# Resolves an existing directory physically without losing trailing newlines, so symlink targets cannot smuggle them.
+# Resolves an existing directory physically; the shell's own cd keeps a trailing newline, so symlink targets cannot
+# smuggle one.
 resolve_physical_dir() {
-    local target=$1 raw=""
-    check_pending_signal
-    spawning=1
-    raw=$(
-        trap '' INT TERM
-        cd -P -- "$target" 2>/dev/null && pwd -P && printf x
-    ) || raw=""
-    spawning=0
-    check_pending_signal
-    if [[ $raw != *$'\nx' ]]; then
-        return 1
+    local back=$PWD
+    CDPATH="" cd -P -- "$1" 2>/dev/null || return 1
+    resolved_dir=$PWD
+    cd -- "$back" || return 1
+    [[ $resolved_dir != *$'\n'* ]]
+}
+
+# Sources toolchain/env.sh, for a child to run, and prints a line for each path it works out; rejecting newlines first
+# keeps the lines lossless.
+print_build_paths() {
+    # shellcheck source=toolchain/env.sh
+    . "$1/../toolchain/env.sh"
+    if [[ $here == *$'\n'* || $HAS_OUT == *$'\n'* || $XDG_CACHE_HOME == *$'\n'* ]]; then
+        echo "smoke-resume: resolved build paths must not contain newlines" >&2
+        exit 1
     fi
-    resolved_dir=${raw%$'\nx'}
-    [[ -n $resolved_dir && $resolved_dir != *$'\n'* ]]
+    printf '%s\n%s\n%s\n' "$here" "$HAS_OUT" "$XDG_CACHE_HOME"
 }
 
 main() {
-    local script_dir env_out canon_out canon_parent parent_dir server client smoke_run server1 port1 client1 server2 port2
+    local script_dir canon_out canon_parent parent_dir server client smoke_run server1 port1 client1 server2 port2
 
     trap 'on_signal 130' INT
     trap 'on_signal 143' TERM
@@ -244,33 +292,13 @@ main() {
         resolve_physical_dir "$HAS_BUILD" || fail "HAS_BUILD must not resolve to a path with newlines: $HAS_BUILD"
     fi
 
-    # Source toolchain/env.sh in a signal-shielded subshell while deferring parent exit so a process-group INT/TERM
-    # cannot kill env.sh's pipeline subshell before it reaps sha256sum/cut; reject newlines inside before printing so
-    # the line-delimited handoff is lossless.
-    check_pending_signal
-    spawning=1
-    env_out=$(
-        trap '' INT TERM
-        # shellcheck source=toolchain/env.sh
-        . "$script_dir/../toolchain/env.sh"
-        if [[ $here == *$'\n'* || $HAS_OUT == *$'\n'* || $XDG_CACHE_HOME == *$'\n'* ]]; then
-            echo "smoke-resume: resolved build paths must not contain newlines" >&2
-            exit 1
-        fi
-        printf '%s\n%s\n%s\n' "$here" "$HAS_OUT" "$XDG_CACHE_HOME"
-    )
-    spawning=0
-    check_pending_signal
-    {
-        IFS= read -r here
-        IFS= read -r HAS_OUT
-        IFS= read -r XDG_CACHE_HOME
-    } <<< "$env_out"
+    # Shielded, so that a process-group INT/TERM cannot kill env.sh's pipeline before it reaps sha256sum/cut.
+    capture print_build_paths "$script_dir"
+    here=${captured[0]:-}
+    HAS_OUT=${captured[1]:-}
+    XDG_CACHE_HOME=${captured[2]:-}
     if [[ -z $here || -z $HAS_OUT || -z $XDG_CACHE_HOME ]]; then
         fail "failed to resolve build paths from toolchain/env.sh"
-    fi
-    if [[ $here == *$'\n'* || $HAS_OUT == *$'\n'* || $XDG_CACHE_HOME == *$'\n'* ]]; then
-        fail "resolved build paths must not contain newlines"
     fi
     export HAS_BUILD HAS_OUT XDG_CACHE_HOME
 
@@ -297,17 +325,16 @@ main() {
     client=$canon_out/client
     smoke_run=$here/dev/smoke_run.py
 
+    # No signal is acted on between making the directory and knowing its name, or it would stay behind.
     check_pending_signal
     spawning=1
-    run=$(
-        trap '' INT TERM
-        exec mktemp -d "$parent_dir/smoke-resume.XXXXXX"
-    )
+    capture mktemp -d "$parent_dir/smoke-resume.XXXXXX"
+    run=${captured[0]:-}
     spawning=0
     check_pending_signal
 
     export XDG_STATE_HOME=$run/state
-    mkdir -p -- "$XDG_STATE_HOME"
+    shielded mkdir -p -- "$XDG_STATE_HOME"
     cd -- "$here"
 
     # Any port the system gives, so that the runs of several checkouts at once never meet.
@@ -337,7 +364,7 @@ main() {
     # The way a server is ended: it saves before it goes down.
     kill -TERM "$server1"
     await "$server1"
-    ((code == 0)) || fail "the first server ended with code $code:" "$(cat "$run/server1.log")"
+    ((code == 0)) || fail_with_log "$run/server1.log" "the first server ended with code $code:"
     expect "$run/server1.log" "host: saved tick"
     [[ -s "$run/battle.save" ]] || fail "the first server left no save at $run/battle.save"
     # the client gives up on a host that has gone silent, and lets go of its key file
@@ -361,12 +388,12 @@ main() {
     code=0
     wait "$fg_pid" || code=$?
     fg_pid=""
-    ((code == 0)) || fail "the returning client failed:" "$(cat "$run/client2.log")"
+    ((code == 0)) || fail_with_log "$run/client2.log" "the returning client failed:"
     expect "$run/server2.log" "taken again by its key"
     expect "$run/server2.log" "resumed from"
     kill -TERM "$server2"
     await "$server2"
-    ((code == 0)) || fail "the second server ended with code $code:" "$(cat "$run/server2.log")"
+    ((code == 0)) || fail_with_log "$run/server2.log" "the second server ended with code $code:"
     expect "$run/server2.log" "host: saved tick"
     echo "smoke-resume: the saved battle went on, and its player got their seat back by their key"
 }
