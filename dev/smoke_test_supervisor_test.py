@@ -8,6 +8,7 @@ Pure Python child processes (zero Xvfb dependency, zero `ps` invocations).
 
 from __future__ import annotations
 
+import errno
 import json
 import os
 from pathlib import Path
@@ -18,11 +19,13 @@ import sys
 import tempfile
 import textwrap
 import unittest
+from unittest import mock
 
 _REPO_ROOT = str(Path(__file__).resolve().parent.parent)
 if _REPO_ROOT not in sys.path:
     sys.path.insert(0, _REPO_ROOT)
 
+import dev.smoke_test_supervisor as sup  # noqa: E402
 from dev.smoke_test_supervisor import (  # noqa: E402
     DEFAULT_EXEC_TIMEOUT_S,
     DEFAULT_OUTER_MARGIN_S,
@@ -30,6 +33,9 @@ from dev.smoke_test_supervisor import (  # noqa: E402
     DEFAULT_SWEEP_GRACE_S,
     TIMEOUT_STAGE_EXEC,
     TIMEOUT_STAGE_READY,
+    _check_watched_pids,
+    _cleanup_prefixed_dirs,
+    _snapshot_prefixed_dirs,
     compute_outer_timeout,
     make_trap_ps_bin,
     rmtree_nofollow,
@@ -121,18 +127,36 @@ class BudgetAndRmtreeTests(unittest.TestCase):
                 outer_margin_s=0.0,
             )
 
-    def test_run_supervised_input_validation(self) -> None:
+    def test_run_supervised_input_validation_and_unencodable_paths(self) -> None:
         cmd = [sys.executable, "-B", "-c", "pass"]
-        for bad_argv in ([], "", "echo hi", [123], [""], ["echo", "bad\x00arg"]):
+        for bad_argv in ([], "", "echo hi", [123], [""], ["echo", "bad\x00arg"], ["echo", "\ud800"]):
             with self.subTest(bad_argv=bad_argv), self.assertRaises(ValueError):
                 run_supervised(bad_argv)  # type: ignore[arg-type]
 
         with self.assertRaises(ValueError):
             run_supervised(cmd, stdin_text=123)  # type: ignore[arg-type]
         with self.assertRaises(ValueError):
+            run_supervised(cmd, stdin_text="bad-\ud800")
+        with self.assertRaises(ValueError):
             run_supervised(cmd, env={"BAD=KEY": "1"})
         with self.assertRaises(ValueError):
             run_supervised(cmd, env={"K": "val\x00ue"})
+        with self.assertRaises(ValueError):
+            run_supervised(cmd, env={"K": "\ud800"})
+        with self.assertRaises(ValueError):
+            run_supervised(cmd, env={"\ud800": "1"})
+
+        # Lone-surrogate paths must be rejected upfront with ValueError.
+        for bad_path in ("\ud800", "/tmp/\ud800", "/tmp/\udc80"):
+            with self.subTest(bad_path=repr(bad_path)):
+                with self.assertRaises(ValueError):
+                    run_supervised(cmd, sweep_xvfb_parent=bad_path)
+                with self.assertRaises(ValueError):
+                    run_supervised(cmd, cwd=bad_path)
+                with self.assertRaises(ValueError):
+                    run_supervised(cmd, watch_pids_file=bad_path)
+                with self.assertRaises(ValueError):
+                    run_supervised(cmd, ready_file=bad_path, send_signal="SIGTERM")
 
         with self.assertRaises(ValueError):
             run_supervised(cmd, send_signal="SIGTERM", ready_file=None)
@@ -145,7 +169,7 @@ class BudgetAndRmtreeTests(unittest.TestCase):
             with self.subTest(bad_sig=bad_sig), self.assertRaises(ValueError):
                 run_supervised(cmd, send_signal=bad_sig, ready_file="/tmp/unused")  # type: ignore[arg-type]
 
-        for bad_prefix in ("", "a/b", "bad\x00prefix", 123):
+        for bad_prefix in ("", ".", "..", "a/b", "bad\x00prefix", "bad\ud800", 123):
             with self.subTest(bad_prefix=bad_prefix), self.assertRaises(ValueError):
                 run_supervised(cmd, xvfb_dir_prefix=bad_prefix)  # type: ignore[arg-type]
 
@@ -158,9 +182,34 @@ class BudgetAndRmtreeTests(unittest.TestCase):
         with self.assertRaises(ValueError):
             run_supervised(cmd, outer_margin_s=float("inf"))
 
-    def test_rmtree_nofollow_handles_missing_symlinks_restricted_modes_and_guards_root(self) -> None:
-        for bad_path in ("", "/", "///", "/tmp/bad\x00path"):
-            with self.subTest(bad_path=bad_path), self.assertRaises(ValueError):
+        # Direct teardown helpers must never raise on unencodable paths.
+        snap_dirs, snap_err = _snapshot_prefixed_dirs("\ud800", "smoke-xvfb-")
+        self.assertEqual(snap_dirs, [])
+        self.assertIsNotNone(snap_err)
+        self.assertIn("encodable", snap_err or "")
+
+        clean_dirs, clean_err = _cleanup_prefixed_dirs("\ud800", "smoke-xvfb-")
+        self.assertEqual(clean_dirs, [])
+        self.assertIsNotNone(clean_err)
+        self.assertIn("encodable", clean_err or "")
+
+    def test_rmtree_nofollow_guards_root_dots_intermediate_symlinks_and_modes(self) -> None:
+        for bad_path in (
+            "",
+            "/",
+            "///",
+            "/.",
+            "/./.",
+            "/tmp/..",
+            "/tmp/a/..",
+            ".",
+            "./",
+            "..",
+            "../outside",
+            "/tmp/bad\x00path",
+            "/tmp/\ud800",
+        ):
+            with self.subTest(bad_path=repr(bad_path)), self.assertRaises(ValueError):
                 rmtree_nofollow(bad_path)
 
         with tempfile.TemporaryDirectory(prefix=_TEMP_PREFIX) as td:
@@ -169,11 +218,25 @@ class BudgetAndRmtreeTests(unittest.TestCase):
 
             outside_dir = os.path.join(td, "outside-dir")
             os.mkdir(outside_dir, 0o700)
-            outside_sentinel = os.path.join(outside_dir, "keep.txt")
+            outside_target = os.path.join(outside_dir, "target")
+            os.mkdir(outside_target, 0o700)
+            outside_sentinel = os.path.join(outside_target, "keep.txt")
             Path(outside_sentinel).write_text("intact-dir\n", encoding="utf-8")
 
             outside_file = os.path.join(td, "outside-file.txt")
             Path(outside_file).write_text("intact-file\n", encoding="utf-8")
+
+            # Intermediate symlink MUST raise without deleting anything inside target!
+            inter_link = os.path.join(td, "intermediate-link")
+            os.symlink(outside_dir, inter_link)
+            with self.assertRaises((OSError, ValueError)):
+                rmtree_nofollow(os.path.join(inter_link, "target"))
+            self.assertTrue(os.path.isdir(outside_target))
+            self.assertEqual(Path(outside_sentinel).read_text(encoding="utf-8"), "intact-dir\n")
+
+            with self.assertRaises(ValueError):
+                rmtree_nofollow(os.path.join(inter_link, "."))
+            self.assertEqual(Path(outside_sentinel).read_text(encoding="utf-8"), "intact-dir\n")
 
             # Nested symlinks + restricted directories inside target tree.
             target = os.path.join(td, "smoke-xvfb-tree")
@@ -295,6 +358,7 @@ class SmokeTestSupervisorTests(unittest.TestCase):
             self.assertIsNone(res["xvfb_dirs_before_error"])
             self.assertIsNone(res["xvfb_dirs_cleanup_error"])
             self.assertIsNone(res["watch_pids_error"])
+            self.assertIsNone(res["proc_scan_error"])
             expected_outer = DEFAULT_EXEC_TIMEOUT_S + DEFAULT_SWEEP_GRACE_S + DEFAULT_OUTER_MARGIN_S
             self.assertAlmostEqual(res["outer_timeout_s"], expected_outer, places=9)
 
@@ -377,7 +441,8 @@ class SmokeTestSupervisorTests(unittest.TestCase):
             self.assertIsNone(res["timed_out_stage"], res)
             self.assertIs(res["echild_after"], True)
 
-    def test_inherited_sigchld_sig_ign_preserves_supervisor_reaping(self) -> None:
+    def test_inherited_sigchld_sig_ign_in_helper_and_target_preserves_reaping(self) -> None:
+        # 1) Target inherits SIGCHLD=SIG_IGN via ignore_sigchld=True.
         script = textwrap.dedent("""
             import signal
             assert signal.getsignal(signal.SIGCHLD) == signal.SIG_IGN
@@ -392,6 +457,75 @@ class SmokeTestSupervisorTests(unittest.TestCase):
         self.assertEqual(res["leaked_before"], [], res)
         self.assertEqual(res["leaked_after"], [], res)
         self.assertIs(res["echild_after"], True)
+
+        # 2) Supervisor helper itself genuinely inherits SIGCHLD=SIG_IGN across execve()
+        #    and MUST reset SIGCHLD=SIG_DFL so exit codes and leaked grandchildren are reaped.
+        gc_code = textwrap.dedent("""
+            import signal, sys, time
+            signal.signal(signal.SIGTERM, signal.SIG_IGN)
+            with open(sys.argv[1], "w", encoding="utf-8") as rf:
+                rf.write("ready\\n")
+            time.sleep(30)
+        """)
+        target_code = _WAIT_READY_SNIPPET + textwrap.dedent("""
+            import os, subprocess, sys, time, warnings
+            warnings.simplefilter("ignore", ResourceWarning)
+            gc_code, gc_ready, watch_f = sys.argv[1:4]
+            gc = subprocess.Popen(
+                [sys.executable, "-B", "-c", gc_code, gc_ready],
+                start_new_session=True,
+            )
+            wait_ready(gc_ready)
+            with open(watch_f, "w", encoding="utf-8") as wf:
+                wf.write(f"{gc.pid}\\n")
+            raise SystemExit(42)
+        """)
+        wrapper_code = textwrap.dedent("""
+            import json, os, signal, sys
+            repo_root, target_code, gc_code, gc_ready, watch_f = sys.argv[1:6]
+            sys.path.insert(0, repo_root)
+            from dev.smoke_test_supervisor import run_supervised
+            signal.signal(signal.SIGCHLD, signal.SIG_IGN)
+            res = run_supervised(
+                [sys.executable, "-B", "-c", target_code, gc_code, gc_ready, watch_f],
+                env=dict(os.environ),
+                sweep_grace_s=0.8,
+                watch_pids_file=watch_f,
+            )
+            print(json.dumps(res))
+        """)
+        with tempfile.TemporaryDirectory(prefix=_TEMP_PREFIX) as td:
+            gc_ready = os.path.join(td, "gc-ready")
+            watch_f = os.path.join(td, "watch")
+            proc = subprocess.run(
+                [
+                    sys.executable,
+                    "-B",
+                    "-W",
+                    "error::ResourceWarning",
+                    "-c",
+                    wrapper_code,
+                    _REPO_ROOT,
+                    target_code,
+                    gc_code,
+                    gc_ready,
+                    watch_f,
+                ],
+                env=self._env(),
+                capture_output=True,
+                text=True,
+                timeout=15.0,
+                check=False,
+            )
+            self.assertEqual(proc.returncode, 0, f"stdout={proc.stdout!r} stderr={proc.stderr!r}")
+            self.assertEqual(proc.stderr, "")
+            report = json.loads(proc.stdout)
+            self.assertEqual(report["exit_code"], 42, report)
+            self.assertTrue(report["leaked_before"], report)
+            self.assertEqual(report["leaked_after"], [], report)
+            self.assertIs(report["echild_after"], True)
+            self.assertEqual(report["watched_alive_after"], [], report)
+            _assert_pid_dead(self, int(Path(watch_f).read_text(encoding="utf-8").strip()))
 
     def test_readiness_timeout_and_cumulative_additive_stage_budget(self) -> None:
         # Readiness timeout kills hung child cleanly and skips exec stage.
@@ -481,6 +615,111 @@ class SmokeTestSupervisorTests(unittest.TestCase):
             for pid_tok in Path(watch_f).read_text(encoding="utf-8").split():
                 _assert_pid_dead(self, int(pid_tok))
 
+    def test_outer_timeout_emergency_cleanup_kills_session_child_and_detached_grandchildren(self) -> None:
+        # Spawns a start_new_session=True child, a detached SIGTERM-ignoring grandchild,
+        # and a double-forked orphan reparented directly to the subreaper helper, then
+        # triggers a genuine outer subprocess.TimeoutExpired while all 3 are alive.
+        gc_code = textwrap.dedent("""
+            import signal, sys, time
+            signal.signal(signal.SIGTERM, signal.SIG_IGN)
+            with open(sys.argv[1], "w", encoding="utf-8") as rf:
+                rf.write("ready\\n")
+            time.sleep(60)
+        """)
+        orphan_spawner_code = _WAIT_READY_SNIPPET + textwrap.dedent("""
+            import os, subprocess, sys, time, warnings
+            warnings.simplefilter("ignore", ResourceWarning)
+            gc_code, orphan_ready, orphan_pid_file = sys.argv[1:4]
+            gc = subprocess.Popen(
+                [sys.executable, "-B", "-c", gc_code, orphan_ready],
+                start_new_session=True,
+            )
+            wait_ready(orphan_ready)
+            with open(orphan_pid_file, "w", encoding="utf-8") as pf:
+                pf.write(f"{gc.pid}\\n")
+        """)
+        child_code = _WAIT_READY_SNIPPET + textwrap.dedent("""
+            import os, signal, subprocess, sys, time, warnings
+            warnings.simplefilter("ignore", ResourceWarning)
+            signal.signal(signal.SIGTERM, signal.SIG_IGN)
+            gc_code, orphan_spawner, gc1_ready, orphan_ready, orphan_pid_f, watch_f = sys.argv[1:7]
+            gc1 = subprocess.Popen(
+                [sys.executable, "-B", "-c", gc_code, gc1_ready],
+                start_new_session=True,
+            )
+            wait_ready(gc1_ready)
+            sp = subprocess.run(
+                [sys.executable, "-B", "-c", orphan_spawner, gc_code, orphan_ready, orphan_pid_f],
+                check=True,
+            )
+            assert sp.returncode == 0
+            with open(orphan_pid_f, encoding="utf-8") as pf:
+                gc2_pid = int(pf.read().strip())
+            with open(watch_f, "w", encoding="utf-8") as wf:
+                wf.write(f"{os.getpid()} {gc1.pid} {gc2_pid}\\n")
+            time.sleep(60)
+        """)
+        with tempfile.TemporaryDirectory(prefix=_TEMP_PREFIX) as td:
+            gc1_ready = os.path.join(td, "gc1-ready")
+            orphan_ready = os.path.join(td, "orphan-ready")
+            orphan_pid_f = os.path.join(td, "orphan-pid")
+            watch_f = os.path.join(td, "watch")
+            with (
+                mock.patch.object(sup, "compute_outer_timeout", return_value=1.5),
+                self.assertRaises(subprocess.TimeoutExpired),
+            ):
+                run_supervised(
+                    [
+                        sys.executable,
+                        "-B",
+                        "-c",
+                        child_code,
+                        gc_code,
+                        orphan_spawner_code,
+                        gc1_ready,
+                        orphan_ready,
+                        orphan_pid_f,
+                        watch_f,
+                    ],
+                    env=self._env(),
+                    exec_timeout_s=30.0,
+                    sweep_grace_s=2.0,
+                )
+            pids = [int(tok) for tok in Path(watch_f).read_text(encoding="utf-8").split()]
+            self.assertEqual(len(pids), 3, f"expected 3 spawned pids in watch_f, got {pids}")
+            for pid in pids:
+                _assert_pid_dead(self, pid)
+
+        # Verify a stale/recycled PID in state_file (mismatched starttime / unrelated parent)
+        # is NEVER killed by _emergency_cleanup_helper!
+        with tempfile.TemporaryDirectory(prefix=_TEMP_PREFIX) as td:
+            unrelated = subprocess.Popen(
+                [sys.executable, "-B", "-c", "import time; time.sleep(30)"],
+                start_new_session=True,
+            )
+            helper = subprocess.Popen(
+                [sys.executable, "-B", "-c", "import time; time.sleep(30)"],
+                stdin=subprocess.PIPE,
+                stdout=subprocess.PIPE,
+                stderr=subprocess.PIPE,
+                text=True,
+                start_new_session=True,
+            )
+            try:
+                state_f = os.path.join(td, "stale-state")
+                # Bogus starttime (1) simulating PID reuse by an unrelated process.
+                Path(state_f).write_text(f"{unrelated.pid} 1\n", encoding="utf-8")
+                sup._emergency_cleanup_helper(helper, state_file=state_f)
+                self.assertIsNotNone(helper.returncode)
+                self.assertIsNone(unrelated.poll(), "unrelated process was killed via stale state_file PID!")
+            finally:
+                if unrelated.poll() is None:
+                    unrelated.kill()
+                    unrelated.wait(timeout=2.0)
+                if helper.poll() is None:
+                    helper.kill()
+                    helper.wait(timeout=2.0)
+
     def test_reaps_detached_sigterm_ignoring_and_sigstop_grandchildren(self) -> None:
         ign_code = textwrap.dedent("""
             import signal, sys, time
@@ -494,10 +733,16 @@ class SmokeTestSupervisorTests(unittest.TestCase):
             while True:
                 time.sleep(1)
         """)
+        # SIGSTOP grandchild installs a SIGTERM handler that writes `cont_term_seen` and
+        # exits; the marker is ONLY written if SIGCONT resumes it before SIGKILL.
         stop_code = textwrap.dedent("""
             import os, signal, sys, time
-            ready_f = sys.argv[1]
-            signal.signal(signal.SIGTERM, signal.SIG_IGN)
+            ready_f, cont_term_seen = sys.argv[1:3]
+            def _on_term(_sig, _frame):
+                with open(cont_term_seen, "w", encoding="utf-8") as cf:
+                    cf.write("resumed-and-termed\\n")
+                raise SystemExit(0)
+            signal.signal(signal.SIGTERM, _on_term)
             with open(ready_f, "w", encoding="utf-8") as rf:
                 rf.write("ready\\n")
             os.kill(os.getpid(), signal.SIGSTOP)
@@ -507,13 +752,13 @@ class SmokeTestSupervisorTests(unittest.TestCase):
         parent_code = _WAIT_READY_SNIPPET + _WAIT_STOPPED_SNIPPET + textwrap.dedent("""
             import os, subprocess, sys, time, warnings
             warnings.simplefilter("ignore", ResourceWarning)
-            ign_code, stop_code, ign_ready, term_seen, stop_ready, watch_f = sys.argv[1:7]
+            ign_code, stop_code, ign_ready, term_seen, stop_ready, cont_term_seen, watch_f = sys.argv[1:8]
             p_ign = subprocess.Popen(
                 [sys.executable, "-B", "-c", ign_code, ign_ready, term_seen],
                 start_new_session=True,
             )
             p_stop = subprocess.Popen(
-                [sys.executable, "-B", "-c", stop_code, stop_ready],
+                [sys.executable, "-B", "-c", stop_code, stop_ready, cont_term_seen],
                 start_new_session=True,
             )
             wait_ready(ign_ready)
@@ -526,6 +771,7 @@ class SmokeTestSupervisorTests(unittest.TestCase):
             ign_ready = os.path.join(td, "ign-ready")
             term_seen = os.path.join(td, "term-seen")
             stop_ready = os.path.join(td, "stop-ready")
+            cont_term_seen = os.path.join(td, "cont-term-seen")
             watch_f = os.path.join(td, "watch")
             res = run_supervised(
                 [
@@ -538,6 +784,7 @@ class SmokeTestSupervisorTests(unittest.TestCase):
                     ign_ready,
                     term_seen,
                     stop_ready,
+                    cont_term_seen,
                     watch_f,
                 ],
                 env=self._env(),
@@ -553,6 +800,10 @@ class SmokeTestSupervisorTests(unittest.TestCase):
             self.assertIn(watched[1], leaked_by_pid, res)
             self.assertEqual(leaked_by_pid[watched[1]], "T", res)
             self.assertIs(res["echild_before"], False)
+            self.assertTrue(
+                os.path.isfile(cont_term_seen),
+                "SIGSTOP grandchild did not run SIGTERM handler (SIGCONT did not resume it before SIGKILL)",
+            )
             self.assertTrue(os.path.isfile(term_seen), "SIGTERM was not delivered before SIGKILL escalation")
             self.assertEqual(res["leaked_after"], [], res)
             self.assertIs(res["echild_after"], True)
@@ -630,6 +881,148 @@ class SmokeTestSupervisorTests(unittest.TestCase):
             self.assertIsNone(res["xvfb_dirs_cleanup_error"], res)
             self.assertEqual(res["watched_alive_after"], [], res)
             self.assertEqual(os.listdir(xvfb_parent), ["keep-other-dir"])
+            _assert_pid_dead(self, int(Path(watch_f).read_text(encoding="utf-8").strip()))
+
+    def test_fault_resilience_sweep_parent_symlink_and_dir_replacement_never_touches_victim(self) -> None:
+        ign_gc_code = textwrap.dedent("""
+            import signal, sys, time
+            ready_f = sys.argv[1]
+            signal.signal(signal.SIGTERM, signal.SIG_IGN)
+            with open(ready_f, "w", encoding="utf-8") as rf:
+                rf.write("ready\\n")
+            while True:
+                time.sleep(1)
+        """)
+        replace_with_symlink_code = _WAIT_READY_SNIPPET + textwrap.dedent("""
+            import os, subprocess, sys, time, warnings
+            warnings.simplefilter("ignore", ResourceWarning)
+            gc_code, ready_f, watch_f, sweep_parent, moved_aside, victim_dir = sys.argv[1:7]
+            gc = subprocess.Popen(
+                [sys.executable, "-B", "-c", gc_code, ready_f],
+                start_new_session=True,
+            )
+            wait_ready(ready_f)
+            with open(watch_f, "w", encoding="utf-8") as wf:
+                wf.write(f"{gc.pid}\\n")
+            os.rename(sweep_parent, moved_aside)
+            os.symlink(victim_dir, sweep_parent)
+        """)
+        replace_with_new_dir_code = _WAIT_READY_SNIPPET + textwrap.dedent("""
+            import os, subprocess, sys, time, warnings
+            warnings.simplefilter("ignore", ResourceWarning)
+            gc_code, ready_f, watch_f, sweep_parent, moved_aside = sys.argv[1:6]
+            gc = subprocess.Popen(
+                [sys.executable, "-B", "-c", gc_code, ready_f],
+                start_new_session=True,
+            )
+            wait_ready(ready_f)
+            with open(watch_f, "w", encoding="utf-8") as wf:
+                wf.write(f"{gc.pid}\\n")
+            os.rename(sweep_parent, moved_aside)
+            os.mkdir(sweep_parent, 0o700)
+            os.mkdir(os.path.join(sweep_parent, "smoke-xvfb-replacement"), 0o700)
+        """)
+
+        # 1) Child moves sweep_xvfb_parent and replaces it with a symlink to an unrelated sibling dir.
+        with self.subTest(case="mid_run_symlink_swap"), tempfile.TemporaryDirectory(prefix=_TEMP_PREFIX) as td:
+            xvfb_parent = os.path.join(td, "xvfb-parent")
+            moved_aside = os.path.join(td, "xvfb-moved")
+            victim_dir = os.path.join(td, "victim-sibling")
+            os.mkdir(xvfb_parent, 0o700)
+            os.mkdir(victim_dir, 0o700)
+            victim_entry = os.path.join(victim_dir, "smoke-xvfb-victim")
+            os.mkdir(victim_entry, 0o700)
+            victim_sentinel = os.path.join(victim_entry, "sentinel.txt")
+            Path(victim_sentinel).write_text("victim-intact\n", encoding="utf-8")
+            ready_f = os.path.join(td, "ready")
+            watch_f = os.path.join(td, "watch")
+
+            res = run_supervised(
+                [
+                    sys.executable,
+                    "-B",
+                    "-c",
+                    replace_with_symlink_code,
+                    ign_gc_code,
+                    ready_f,
+                    watch_f,
+                    xvfb_parent,
+                    moved_aside,
+                    victim_dir,
+                ],
+                env=self._env(),
+                sweep_xvfb_parent=xvfb_parent,
+                sweep_grace_s=0.6,
+                watch_pids_file=watch_f,
+            )
+            self.assertEqual(res["exit_code"], 0, res)
+            self.assertTrue(res["leaked_before"], res)
+            self.assertEqual(res["leaked_after"], [], res)
+            self.assertIs(res["echild_after"], True)
+            self.assertEqual(res["watched_alive_after"], [], res)
+            self.assertTrue(os.path.isdir(victim_entry), "victim smoke-xvfb-* directory was deleted!")
+            self.assertEqual(Path(victim_sentinel).read_text(encoding="utf-8"), "victim-intact\n")
+            self.assertIsNotNone(res["xvfb_dirs_before_error"], res)
+            self.assertIn("symlink", res["xvfb_dirs_before_error"])
+            self.assertIsNotNone(res["xvfb_dirs_cleanup_error"], res)
+            self.assertIn("symlink", res["xvfb_dirs_cleanup_error"])
+            _assert_pid_dead(self, int(Path(watch_f).read_text(encoding="utf-8").strip()))
+
+        # 2) Pre-existing symlink sweep_xvfb_parent is rejected before spawn without touching victim.
+        with self.subTest(case="initial_symlink_parent"), tempfile.TemporaryDirectory(prefix=_TEMP_PREFIX) as td:
+            victim_dir = os.path.join(td, "victim-sibling")
+            os.mkdir(victim_dir, 0o700)
+            victim_entry = os.path.join(victim_dir, "smoke-xvfb-victim")
+            os.mkdir(victim_entry, 0o700)
+            symlink_parent = os.path.join(td, "symlink-parent")
+            os.symlink(victim_dir, symlink_parent)
+            res = run_supervised(
+                [sys.executable, "-B", "-c", "pass"],
+                env=self._env(),
+                sweep_xvfb_parent=symlink_parent,
+            )
+            self.assertEqual(res["exit_code"], 0, res)
+            self.assertIs(res["echild_after"], True)
+            self.assertTrue(os.path.isdir(victim_entry))
+            self.assertIsNotNone(res["xvfb_dirs_before_error"], res)
+            self.assertIn("symlink", res["xvfb_dirs_before_error"])
+            self.assertIsNotNone(res["xvfb_dirs_cleanup_error"], res)
+            self.assertIn("symlink", res["xvfb_dirs_cleanup_error"])
+
+        # 3) Child swaps sweep_xvfb_parent with a brand-new directory (different inode).
+        with self.subTest(case="mid_run_dir_swap"), tempfile.TemporaryDirectory(prefix=_TEMP_PREFIX) as td:
+            xvfb_parent = os.path.join(td, "xvfb-parent")
+            moved_aside = os.path.join(td, "xvfb-moved")
+            os.mkdir(xvfb_parent, 0o700)
+            ready_f = os.path.join(td, "ready")
+            watch_f = os.path.join(td, "watch")
+
+            res = run_supervised(
+                [
+                    sys.executable,
+                    "-B",
+                    "-c",
+                    replace_with_new_dir_code,
+                    ign_gc_code,
+                    ready_f,
+                    watch_f,
+                    xvfb_parent,
+                    moved_aside,
+                ],
+                env=self._env(),
+                sweep_xvfb_parent=xvfb_parent,
+                sweep_grace_s=0.6,
+                watch_pids_file=watch_f,
+            )
+            self.assertEqual(res["exit_code"], 0, res)
+            self.assertTrue(res["leaked_before"], res)
+            self.assertEqual(res["leaked_after"], [], res)
+            self.assertIs(res["echild_after"], True)
+            self.assertTrue(os.path.isdir(os.path.join(xvfb_parent, "smoke-xvfb-replacement")))
+            self.assertIsNotNone(res["xvfb_dirs_before_error"], res)
+            self.assertIn("replaced", res["xvfb_dirs_before_error"])
+            self.assertIsNotNone(res["xvfb_dirs_cleanup_error"], res)
+            self.assertIn("replaced", res["xvfb_dirs_cleanup_error"])
             _assert_pid_dead(self, int(Path(watch_f).read_text(encoding="utf-8").strip()))
 
     def test_fault_resilience_permission_error_on_sweep_parent_still_reaps_descendants(self) -> None:
@@ -838,6 +1231,114 @@ class SmokeTestSupervisorTests(unittest.TestCase):
             self.assertIs(res_fifo["echild_after"], True)
             self.assertIsNotNone(res_fifo["watch_pids_error"], res_fifo)
             self.assertIn("not a regular file", res_fifo["watch_pids_error"])
+
+    def test_proc_scan_failure_is_surfaced_and_fallback_teardown_reaps_child(self) -> None:
+        # 1) Direct unit check: _check_watched_pids does not silently report clean when /proc fails.
+        orig_listdir = os.listdir
+
+        def _fail_proc_listdir(path: object = ".") -> list[str]:
+            if path == "/proc":
+                raise PermissionError(errno.EACCES, "simulated /proc failure", "/proc")
+            return orig_listdir(path)  # type: ignore[arg-type]
+
+        with tempfile.TemporaryDirectory(prefix=_TEMP_PREFIX) as td:
+            watch_f = os.path.join(td, "watch")
+            # Include 0 (must NOT probe own pgid) and 2**31 (must NOT raise OverflowError).
+            Path(watch_f).write_text(f"{os.getpid()} 0 2147483648\n", encoding="utf-8")
+            with mock.patch.object(sup.os, "listdir", side_effect=_fail_proc_listdir):
+                alive, err = _check_watched_pids(watch_f)
+            self.assertEqual(alive, [os.getpid()])
+            self.assertIsNotNone(err)
+            self.assertIn("PermissionError", err or "")
+            self.assertIn("out-of-range pid token (0)", err or "")
+            self.assertIn("out-of-range pid token (2147483648)", err or "")
+
+        # 2) End-to-end subreaper helper with /proc listing raising PermissionError:
+        #    - proc_scan_error is populated (never silently None)
+        #    - watch_pids_error is populated (never silently clean)
+        #    - fallback child/pgid teardown still terminates & reaps the child and its session grandchild
+        gc_code = textwrap.dedent("""
+            import signal, sys, time
+            signal.signal(signal.SIGTERM, signal.SIG_IGN)
+            with open(sys.argv[1], "w", encoding="utf-8") as rf:
+                rf.write("ready\\n")
+            time.sleep(30)
+        """)
+        child_code = _WAIT_READY_SNIPPET + textwrap.dedent("""
+            import os, signal, subprocess, sys, time, warnings
+            warnings.simplefilter("ignore", ResourceWarning)
+            signal.signal(signal.SIGTERM, signal.SIG_IGN)
+            gc_code, gc_ready, watch_f = sys.argv[1:4]
+            # Spawn grandchild in the SAME session/pgid as child so fallback pgid kill covers it.
+            gc = subprocess.Popen([sys.executable, "-B", "-c", gc_code, gc_ready])
+            wait_ready(gc_ready)
+            with open(watch_f, "w", encoding="utf-8") as wf:
+                wf.write(f"{os.getpid()} {gc.pid}\\n")
+            time.sleep(30)
+        """)
+        fault_helper_code = textwrap.dedent("""
+            import errno, os, sys
+            repo_root = sys.argv[1]
+            sys.path.insert(0, repo_root)
+            import dev.smoke_test_supervisor as mod
+            orig_listdir = os.listdir
+            def _patched_listdir(path="."):
+                if path == "/proc":
+                    raise PermissionError(errno.EACCES, "simulated /proc failure", "/proc")
+                return orig_listdir(path)
+            os.listdir = _patched_listdir
+            raise SystemExit(mod._supervisor_main())
+        """)
+        with tempfile.TemporaryDirectory(prefix=_TEMP_PREFIX) as td:
+            gc_ready = os.path.join(td, "gc-ready")
+            watch_f = os.path.join(td, "watch")
+            out_file = os.path.join(td, "out")
+            err_file = os.path.join(td, "err")
+            res_file = os.path.join(td, "res.json")
+            state_file = os.path.join(td, "state")
+            cfg = {
+                "argv": [sys.executable, "-B", "-c", child_code, gc_code, gc_ready, watch_f],
+                "env": self._env(),
+                "cwd": td,
+                "stdin_file": None,
+                "out_file": out_file,
+                "err_file": err_file,
+                "result_file": res_file,
+                "state_file": state_file,
+                "ready_file": None,
+                "ready_timeout_s": 0.0,
+                "send_signal": None,
+                "exec_timeout_s": 0.4,
+                "sweep_grace_s": 1.0,
+                "sweep_xvfb_parent": None,
+                "xvfb_dir_prefix": "smoke-xvfb-",
+                "watch_pids_file": watch_f,
+                "ignore_sigchld": False,
+            }
+            proc = subprocess.run(
+                [sys.executable, "-B", "-W", "error::ResourceWarning", "-c", fault_helper_code, _REPO_ROOT],
+                input=json.dumps(cfg),
+                text=True,
+                capture_output=True,
+                env=self._env(),
+                timeout=10.0,
+                check=False,
+            )
+            self.assertEqual(proc.returncode, 0, f"stdout={proc.stdout!r} stderr={proc.stderr!r}")
+            self.assertEqual(proc.stderr, "")
+            report = json.loads(Path(res_file).read_text(encoding="utf-8"))
+            self.assertEqual(report["timed_out_stage"], TIMEOUT_STAGE_EXEC, report)
+            self.assertIsNotNone(report["proc_scan_error"], report)
+            self.assertIn("PermissionError", report["proc_scan_error"])
+            self.assertIn("EACCES", report["proc_scan_error"])
+            self.assertIsNotNone(report["watch_pids_error"], report)
+            self.assertIn("PermissionError", report["watch_pids_error"])
+            self.assertIs(report["echild_after"], True, report)
+            self.assertEqual(report["watched_alive_after"], [], report)
+            pids = [int(tok) for tok in Path(watch_f).read_text(encoding="utf-8").split()]
+            self.assertEqual(len(pids), 2)
+            for pid in pids:
+                _assert_pid_dead(self, pid)
 
     def test_supervised_sweep_cleans_leaked_dir_with_symlinks_without_following(self) -> None:
         child_code = textwrap.dedent("""
