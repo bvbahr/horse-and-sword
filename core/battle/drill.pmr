@@ -587,6 +587,24 @@ fn arrived_brake_speed(old_spd: f32, march_ref: f32, ease_m: f32, avail_m: f32, 
     return min(max(old_spd - brake_dv, 0.0), avail_m / dt)
 }
 
+// Clamps a computed f32 sub-ULP residual `rem` so it always satisfies `world::valid_sub_coord(coord, result)`.
+// In the rare odd-mantissa midpoint case where `f32(total) == coord` yet `f32(total - f64(coord))` rounds away from
+// zero onto exact `+/-half_ulp` (which ties away from odd `coord`), stepping 1 f32 ULP toward zero via IEEE-754
+// sign-magnitude decrement restores the exact representable invariant.
+fn clamp_sub_coord(coord: f32, rem: f32) -> f32 {
+    if coord == 0.0 or rem == 0.0 {
+        return 0.0
+    }
+    if world::valid_sub_coord(coord, rem) {
+        return rem
+    }
+    let nudged = #bitcast(f32, #bitcast(u32, rem) - u32(1))
+    if nudged == 0.0 or not world::valid_sub_coord(coord, nudged) {
+        return 0.0
+    }
+    return nudged
+}
+
 // Integrates formation position from `(px + sub_x, py + sub_y)` in f64 at velocity `(vx, vy)` inside
 // `[0, width] x [0, height]`, preserving the sub-ULP fractional remainder `(sub_x, sub_y)` across ticks so
 // arbitrarily slow valid speeds (such as `march_pace = 0.05` or partial cohesion scaling on large fields up to
@@ -594,8 +612,8 @@ fn arrived_brake_speed(old_spd: f32, march_ref: f32, ease_m: f32, avail_m: f32, 
 // exact intended velocity unless an axis actually clips against the field boundary.
 fn step_position_and_vel(px: f32, py: f32, sub_x: f32, sub_y: f32, vx: f32, vy: f32, dt: f32, width: f32, height: f32, keep_sub_when_paused: bool) -> struct { x: f32, y: f32, sub_x: f32, sub_y: f32, vel_x: f32, vel_y: f32 } {
     if vx == 0.0 and vy == 0.0 {
-        let kept_sub_x = if keep_sub_when_paused and sub_x != 0.0 then sub_x else f32(0.0)
-        let kept_sub_y = if keep_sub_when_paused and sub_y != 0.0 then sub_y else f32(0.0)
+        let kept_sub_x = if keep_sub_when_paused and sub_x != 0.0 then clamp_sub_coord(px, sub_x) else f32(0.0)
+        let kept_sub_y = if keep_sub_when_paused and sub_y != 0.0 then clamp_sub_coord(py, sub_y) else f32(0.0)
         return struct(x = px, y = py, sub_x = kept_sub_x, sub_y = kept_sub_y, vel_x = 0.0, vel_y = 0.0)
     }
     let total_x    = if vx == 0.0 then f64(px) else f64(px) + f64(sub_x) + f64(vx) * f64(dt)
@@ -608,8 +626,8 @@ fn step_position_and_vel(px: f32, py: f32, sub_x: f32, sub_y: f32, vx: f32, vy: 
     let clip_y     = (vy != 0.0) and ((raw_y < 0.0) or (raw_y > height) or (total_y < 0.0) or (total_y > f64(height)) or (py <= 0.0 and vy < 0.0) or (py >= height and vy > 0.0))
     let rem_x      = f32(total_x - f64(next_x))
     let rem_y      = f32(total_y - f64(next_y))
-    let next_sub_x = if clip_x or vx == 0.0 or rem_x == 0.0 then f32(0.0) else rem_x
-    let next_sub_y = if clip_y or vy == 0.0 or rem_y == 0.0 then f32(0.0) else rem_y
+    let next_sub_x = if clip_x or vx == 0.0 or rem_x == 0.0 then f32(0.0) else clamp_sub_coord(next_x, rem_x)
+    let next_sub_y = if clip_y or vy == 0.0 or rem_y == 0.0 then f32(0.0) else clamp_sub_coord(next_y, rem_y)
     return struct(
         x     = next_x,
         y     = next_y,
@@ -871,6 +889,10 @@ fn step_formation(w: *mut world::World, index: int) {
     let max_omega      = min(w.tuning.turn_rate, wheel_capacity / radius)
     let turn_omega_cap = if soft_hinge then max_omega * profile.wrap_wheel_scale else max_omega
     let ease_m         = w.tuning.arrival_ease_m
+    // Continuous C^0 deadzone ramp band derived from the profile's wheeling angle span: rises smoothly from 0 at
+    // `wheel_deadzone_rad` so small bearing crossings never trigger bang-bang chatter, while preserving 100% of
+    // `turn_omega_cap` on real wheeling turns (`~15..90 deg`).
+    let wheel_ramp_rad = max((profile.wheel_slow_angle_rad - profile.wheel_deadzone_rad) * 0.2, 0.05)
     let raw_turn       = {
         let mut wanted: f32 = 0.0
         let mut omega: f32  = 0.0
@@ -890,9 +912,24 @@ fn step_formation(w: *mut world::World, index: int) {
             }
         } else if turn_target.has {
             set wanted = math32::wrap_angle(trig::arctan2(turn_target.y - snap.box.y, turn_target.x - snap.box.x) - old_heading)
-            if abs(wanted) > profile.wheel_deadzone_rad {
-                let step_angle = clamp(wanted, -turn_omega_cap * w.dt, turn_omega_cap * w.dt)
-                set omega      = step_angle / w.dt
+            let excess = abs(wanted) - profile.wheel_deadzone_rad
+            if excess > 0.0 {
+                // Inside `rem < arrival_ease_m` on an active March, ease angular authority alongside linear speed
+                // so `combined_budget` never accelerates spin right before stopping and reverses the inner wing.
+                let base_om_cap = if posture == world::Posture.March and (not arrived) and ease_m > 0.0 {
+                    let rem = max(dist_goal - w.tuning.arrival_distance, 0.0)
+                    if rem < ease_m {
+                        max(turn_omega_cap * sqrt(rem / ease_m), min(turn_omega_cap, 0.016 / radius))
+                    } else {
+                        turn_omega_cap
+                    }
+                } else {
+                    turn_omega_cap
+                }
+                let ramp       = clamp(excess / wheel_ramp_rad, 0.0, 1.0)
+                let om_cap     = base_om_cap * ramp
+                let step_angle = min(om_cap * w.dt, excess)
+                set omega      = if wanted > 0.0 then step_angle / w.dt else -step_angle / w.dt
             }
         }
         struct(wanted = wanted, omega = omega)
