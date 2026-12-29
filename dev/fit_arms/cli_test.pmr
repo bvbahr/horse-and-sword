@@ -1,0 +1,712 @@
+// Fast CLI integration tests for dev/fit_arms/main.pmr covering flag parsing, exit codes, dry-run,
+// --out-dir atomic writes via core/save/disk (with and without --write-bodies), invalid input rejection
+// leaving --out-dir uncreated, write-failure diagnostics without leftover .partial files, and
+// fit-arms check parity / drift failure detection.
+import "std/json"
+import "std/os"
+import "std/path"
+import "./check"
+import "./main"
+import "./spec"
+
+fn env_non_empty(allocator: *mut mem::Allocator, name: Str) -> ?Str {
+    let value = os::getenv(mut allocator, name) orelse return none
+    if value == "" {
+        return none
+    }
+    return some(value)
+}
+
+fn make_test_root(allocator: *mut mem::Allocator, tag: Str) -> Str {
+    let base = env_non_empty(mut allocator, "HAS_OUT") orelse (env_non_empty(mut allocator, "HAS_BUILD") orelse os::temp_dir(mut allocator))
+    let root = path::join(mut allocator, base, fmt(mut allocator, "U-C3BQ5M7AICXEEFR6-fit-arms-cli-${tag}-${os::pid()}"))
+    os::remove_all(mut allocator, root) orelse _ {}
+    os::make_dir_all(root) orelse err {
+        panic("make_dir_all '${root}' failed: ${err}")
+    }
+    return root
+}
+
+fn with_nul_suffix(allocator: *mut mem::Allocator, prefix: Str, suffix: Str) -> Str {
+    let mut bytes = Array[u8].with_cap(mut allocator, prefix.len() + 1 + suffix.len())
+    mut bytes.extend(mut allocator, prefix.as_bytes())
+    mut bytes.push(mut allocator, 0)
+    mut bytes.extend(mut allocator, suffix.as_bytes())
+    return Str.from_bytes(bytes.slice(0, bytes.len()))
+}
+
+fn cleanup_root(allocator: *mut mem::Allocator, root: Str) {
+    os::remove_all(mut allocator, root) orelse err {
+        panic("remove_all '${root}' failed: ${err}")
+    }
+    assert(not os::exists(root), "test root '${root}' must not remain after cleanup")
+}
+
+fn write_text_file(file_path: Str, text: Str) {
+    os::write_file(file_path, text.as_bytes()) orelse err {
+        panic("write_file '${file_path}' failed: ${err}")
+    }
+}
+
+fn assert_no_partial_entries(allocator: *mut mem::Allocator, dir: Str) {
+    let entries = os::read_dir(mut allocator, dir) orelse err {
+        panic("read_dir '${dir}' failed: ${err}")
+    }
+    for entry in entries {
+        assert(not entry.name.ends_with(".partial"), "unexpected leftover partial file '${entry.name}' in '${dir}'")
+    }
+}
+
+fn zero_spear_spec_json() -> Str {
+    return """{
+  "rig": "spear",
+  "strength": 0.0,
+  "guard_strength": 0.0,
+  "use_hips": true
+}
+"""
+}
+
+fn nonzero_spear_spec_json() -> Str {
+    return """{
+  "rig": "spear",
+  "strength": 1.0,
+  "guard_strength": 0.5,
+  "use_hips": true,
+  "hips_share": 0.45,
+  "hips_most_deg": 17.0,
+  "hand_back": 0.6,
+  "rides": 0.5,
+  "rides_left": 0.2,
+  "blows": {
+    "overarm": {
+      "wind_up": [-4.0, 0.0, -24.0],
+      "strike": [6.0, 0.0, 18.0]
+    }
+  },
+  "guards": {
+    "high": [-5.0, 0.0, -14.0]
+  }
+}
+"""
+}
+
+fn strip_torso_idle_blocks(allocator: *mut mem::Allocator, bodies_text: Str) -> Str {
+    // Rewrites `idle: "torso"` on spearman's blocks to `idle: "head"` so Bodies.read still succeeds
+    // while emit_bodies_json rejects missing torso/hips blocks during prepare_fit_outputs.
+    let mut doc = json::Value.parse(mut allocator, bodies_text) orelse err {
+        panic("failed to parse content bodies.json: ${err}")
+    }
+    let bodies_arr = json::get(&doc, "bodies") orelse panic("bodies.json missing 'bodies'")
+    let mut new_bodies = json::Value.new_array(mut allocator)
+    for idx in 0..json::len(&bodies_arr) {
+        let body_val = json::at(&bodies_arr, idx) orelse continue
+        let body_id  = if let id_val = json::get(&body_val, "id") then (json::as_str(&id_val) orelse "") else ""
+        if body_id != "spearman" {
+            json::append(&mut new_bodies, mut allocator, body_val)
+            continue
+        }
+        let mut updated_body = json::Value.new_object(mut allocator)
+        json::members(&body_val, { key, val =>
+            if key != "forms" {
+                json::put(&mut updated_body, mut allocator, key, val)
+            } else {
+                let mut new_forms = json::Value.new_array(mut allocator)
+                for form_idx in 0..json::len(&val) {
+                    let form_val = json::at(&val, form_idx) orelse continue
+                    if form_idx != 0 {
+                        json::append(&mut new_forms, mut allocator, form_val)
+                        continue
+                    }
+                    let mut updated_form = json::Value.new_object(mut allocator)
+                    json::members(&form_val, { fkey, fval =>
+                        if fkey != "blocks" {
+                            json::put(&mut updated_form, mut allocator, fkey, fval)
+                        } else {
+                            let mut new_blocks = json::Value.new_array(mut allocator)
+                            for blk_idx in 0..json::len(&fval) {
+                                let blk      = json::at(&fval, blk_idx) orelse continue
+                                let idle_str = if let idle_val = json::get(&blk, "idle") {
+                                    (json::as_str(&idle_val) orelse "")
+                                } else {
+                                    ""
+                                }
+                                if idle_str != "torso" and idle_str != "cape" {
+                                    json::append(&mut new_blocks, mut allocator, blk)
+                                    continue
+                                }
+                                let mut updated_blk = json::Value.new_object(mut allocator)
+                                json::members(&blk, { bkey, bval =>
+                                    if bkey == "idle" {
+                                        json::put(&mut updated_blk, mut allocator, bkey, json::Value.Text("head"))
+                                    } else {
+                                        json::put(&mut updated_blk, mut allocator, bkey, bval)
+                                    }
+                                })
+                                json::append(&mut new_blocks, mut allocator, updated_blk)
+                            }
+                            json::put(&mut updated_form, mut allocator, "blocks", new_blocks)
+                        }
+                    })
+                    json::append(&mut new_forms, mut allocator, updated_form)
+                }
+                json::put(&mut updated_body, mut allocator, "forms", new_forms)
+            }
+        })
+        json::append(&mut new_bodies, mut allocator, updated_body)
+    }
+    json::put(&mut doc, mut allocator, "bodies", new_bodies)
+    let encoded = json::encode_indent(mut allocator, doc, 2)
+    return fmt(mut allocator, "${encoded}\n").as_str()
+}
+
+fn perturb_spear_guard_poses(allocator: *mut mem::Allocator, poses_text: Str) -> Str {
+    let mut doc = json::Value.parse(mut allocator, poses_text) orelse err {
+        panic("failed to parse content poses.json: ${err}")
+    }
+    let rigs = json::get(&doc, "rigs") orelse panic("poses.json missing 'rigs'")
+    let mut new_rigs  = json::Value.new_array(mut allocator)
+    let mut perturbed = false
+    for idx in 0..json::len(&rigs) {
+        let rig = json::at(&rigs, idx) orelse continue
+        let id  = if let id_val = json::get(&rig, "id") then (json::as_str(&id_val) orelse "") else ""
+        if id != "spear" {
+            json::append(&mut new_rigs, mut allocator, rig)
+            continue
+        }
+        let mut updated_rig = json::Value.new_object(mut allocator)
+        json::members(&rig, { key, val =>
+            if key != "guards" {
+                json::put(&mut updated_rig, mut allocator, key, val)
+            } else {
+                let mut new_guards = json::Value.new_array(mut allocator)
+                for guard_idx in 0..json::len(&val) {
+                    let guard_val = json::at(&val, guard_idx) orelse continue
+                    if guard_idx != 0 {
+                        json::append(&mut new_guards, mut allocator, guard_val)
+                        continue
+                    }
+                    let mut updated_guard = json::Value.new_object(mut allocator)
+                    json::members(&guard_val, { gkey, gval =>
+                        if gkey != "pose" {
+                            json::put(&mut updated_guard, mut allocator, gkey, gval)
+                        } else {
+                            let mut new_pose = json::Value.new_array(mut allocator)
+                            for row_idx in 0..json::len(&gval) {
+                                let row  = json::at(&gval, row_idx) orelse continue
+                                let limb = if let limb_val = json::get(&row, "limb") {
+                                    (json::as_str(&limb_val) orelse "")
+                                } else {
+                                    ""
+                                }
+                                if limb != "off_arm" {
+                                    json::append(&mut new_pose, mut allocator, row)
+                                    continue
+                                }
+                                let mut updated_row = json::Value.new_object(mut allocator)
+                                json::members(&row, { rkey, rval =>
+                                    if rkey == "yaw_deg" {
+                                        let cur = json::as_f64(&rval) orelse 0.0
+                                        json::put(&mut updated_row, mut allocator, rkey, json::Value.Num(fmt(mut allocator, "${cur + 45.0}").as_str()))
+                                        set perturbed = true
+                                    } else {
+                                        json::put(&mut updated_row, mut allocator, rkey, rval)
+                                    }
+                                })
+                                json::append(&mut new_pose, mut allocator, updated_row)
+                            }
+                            json::put(&mut updated_guard, mut allocator, "pose", new_pose)
+                        }
+                    })
+                    json::append(&mut new_guards, mut allocator, updated_guard)
+                }
+                json::put(&mut updated_rig, mut allocator, "guards", new_guards)
+            }
+        })
+        json::append(&mut new_rigs, mut allocator, updated_rig)
+    }
+    assert(perturbed, "expected to perturb spear guard arm yaw_deg")
+    json::put(&mut doc, mut allocator, "rigs", new_rigs)
+    let encoded = json::encode_indent(mut allocator, doc, 2)
+    return fmt(mut allocator, "${encoded}\n").as_str()
+}
+
+#alloc fn test_cli_usage_help_and_flag_validation() {
+    let mut arena     = #alloc mem::Arena.create(16 * mem::MB)
+    let mut allocator = mut arena.allocator()
+
+    // Missing and unknown subcommands exit 2 with usage on stderr.
+    let missing = main::CliResult.run(&mut allocator, [])
+    assert(missing.code == 2, "missing subcommand must exit 2, got ${missing.code}")
+    assert(missing.stderr.contains("missing subcommand") and missing.stderr.contains("Usage: fit-arms"), "missing subcommand stderr='${missing.stderr}'")
+
+    let unknown = main::CliResult.run(&mut allocator, ["bogus"])
+    assert(unknown.code == 2, "unknown subcommand must exit 2, got ${unknown.code}")
+    assert(unknown.stderr.contains("unknown subcommand 'bogus'"), "unknown subcommand stderr='${unknown.stderr}'")
+
+    // Top-level and subcommand help exit 0 on stdout with command-specific usage and empty stderr.
+    for args in [["-h"], ["--help"], ["help"]] {
+        let res = main::CliResult.run(&mut allocator, args)
+        assert(res.code == 0, "top-level help must exit 0, got ${res.code} (stderr='${res.stderr}')")
+        assert(res.stdout.contains("Usage: fit-arms"), "top-level help stdout must contain top usage, got '${res.stdout}'")
+        assert(res.stderr == "", "top-level help must leave stderr empty, got '${res.stderr}'")
+    }
+    for args in [["help", "fit"], ["fit", "--help"]] {
+        let res = main::CliResult.run(&mut allocator, args)
+        assert(res.code == 0, "fit help must exit 0, got ${res.code} (stderr='${res.stderr}')")
+        assert(
+            res.stdout.contains("fit-arms fit") and res.stdout.contains("-out-dir") and res.stdout.contains("-write-bodies"),
+            "fit help must describe fit flags, got '${res.stdout}'",
+        )
+        assert(res.stderr == "", "fit help must leave stderr empty, got '${res.stderr}'")
+    }
+    for args in [["help", "check"], ["check", "-h"]] {
+        let res = main::CliResult.run(&mut allocator, args)
+        assert(res.code == 0, "check help must exit 0, got ${res.code} (stderr='${res.stderr}')")
+        assert(
+            res.stdout.contains("fit-arms check") and res.stdout.contains("-base-content") and res.stdout.contains("-max-strike-mm"),
+            "check help must describe check flags, got '${res.stdout}'",
+        )
+        assert(res.stderr == "", "check help must leave stderr empty, got '${res.stderr}'")
+    }
+
+    let bad_help = main::CliResult.run(&mut allocator, ["help", "unknown"])
+    assert(bad_help.code == 2, "unknown help topic must exit 2, got ${bad_help.code}")
+
+    let extra_help = main::CliResult.run(&mut allocator, ["help", "fit", "extra"])
+    assert(extra_help.code == 2 and extra_help.stderr.contains("unexpected extra argument 'extra'"), "extra help arg must exit 2, got ${extra_help.code} stderr='${extra_help.stderr}'")
+
+    // `fit` usage errors must exit 2.
+    let no_spec = main::CliResult.run(&mut allocator, ["fit"])
+    assert(no_spec.code == 2 and no_spec.stderr.contains("--spec is required"), "missing --spec: code=${no_spec.code} stderr='${no_spec.stderr}'")
+
+    let empty_content = main::CliResult.run(&mut allocator, ["fit", "--content", "", "--spec", "spec.json"])
+    assert(empty_content.code == 2 and empty_content.stderr.contains("--content"), "empty --content: code=${empty_content.code}")
+
+    let bodies_no_dir = main::CliResult.run(&mut allocator, ["fit", "--spec", "spec.json", "--write-bodies"])
+    assert(bodies_no_dir.code == 2 and bodies_no_dir.stderr.contains("--write-bodies requires --out-dir"), "bodies without --out-dir: code=${bodies_no_dir.code} stderr='${bodies_no_dir.stderr}'")
+
+    let bodies_empty_dir = main::CliResult.run(&mut allocator, ["fit", "--spec", "spec.json", "--out-dir", "", "--write-bodies"])
+    assert(bodies_empty_dir.code == 2, "bodies with empty --out-dir must exit 2, got ${bodies_empty_dir.code}")
+
+    let extra_pos = main::CliResult.run(&mut allocator, ["fit", "--spec", "spec.json", "extra"])
+    assert(extra_pos.code == 2 and extra_pos.stderr.contains("unexpected positional argument"), "fit positional: code=${extra_pos.code}")
+
+    // `--write-bodies` is a bool flag, so a following bare token must be rejected as an unexpected positional arg.
+    let bodies_arg = main::CliResult.run(&mut allocator, ["fit", "--spec", "spec.json", "--out-dir", "out", "--write-bodies", "bodies.json"])
+    assert(bodies_arg.code == 2 and bodies_arg.stderr.contains("unexpected positional argument 'bodies.json'"), "bool --write-bodies followed by path must fail with positional error, got code=${bodies_arg.code} stderr='${bodies_arg.stderr}'")
+
+    let unknown_fit_flag = main::CliResult.run(&mut allocator, ["fit", "--spec", "spec.json", "--bogus"])
+    assert(unknown_fit_flag.code == 2, "unknown fit flag must exit 2, got ${unknown_fit_flag.code}")
+
+    // `check` usage and tolerance validation errors must exit 2.
+    let check_pos = main::CliResult.run(&mut allocator, ["check", "extra"])
+    assert(check_pos.code == 2 and check_pos.stderr.contains("unexpected positional argument"), "check positional: code=${check_pos.code}")
+
+    let check_empty_base = main::CliResult.run(&mut allocator, ["check", "--base-content", ""])
+    assert(check_empty_base.code == 2, "empty --base-content must exit 2, got ${check_empty_base.code}")
+
+    let check_empty_fit = main::CliResult.run(&mut allocator, ["check", "--fitted-content", ""])
+    assert(check_empty_fit.code == 2, "empty --fitted-content must exit 2, got ${check_empty_fit.code}")
+
+    let bad_tol_cases = [
+        ["check", "--max-strike-mm", "-1"],
+        ["check", "--max-landing-mm", "-0.5"],
+        ["check", "--max-overall-mm", "-1"],
+        ["check", "--max-guard-mm", "-0.01"],
+        ["check", "--max-flat-deg", "-1"],
+        ["check", "--max-strike-mm", "NaN"],
+        ["check", "--max-flat-deg", "inf"],
+        ["check", "--max-guard-mm", "not-a-number"],
+    ]
+    for args in bad_tol_cases {
+        let res = main::CliResult.run(&mut allocator, args)
+        assert(res.code == 2, "bad check tolerance must exit 2, got ${res.code} (stderr='${res.stderr}')")
+    }
+
+    // Overflowing float literal parses as +Inf in std/flag and exercises check_tolerances_valid finiteness guard.
+    let inf_tol = main::CliResult.run(&mut allocator, ["check", "--max-strike-mm", "1e400"])
+    assert(
+        inf_tol.code == 2 and inf_tol.stderr.contains("finite and non-negative"),
+        "overflowing +Inf tolerance must exit 2 via finiteness check, got code=${inf_tol.code} stderr='${inf_tol.stderr}'",
+    )
+
+    // Path flag validation rejects embedded NUL, invalid UTF-8, and overlong paths with exit 2.
+    let nul_path            = with_nul_suffix(&mut allocator, "bad", "tail")
+    let bad_utf8_raw: [2]u8 = [0xff, 0xfe]
+    let bad_utf8            = Str.from_bytes(bad_utf8_raw.slice(0, 2))
+    let mut long_buf = String.with_cap(&mut allocator, 3910)
+    for _ in 0..3905 {
+        mut long_buf.push_str(&mut allocator, "a")
+    }
+    let long_path = long_buf.as_str()
+
+    let nul_cases: [][]Str = [
+        ["fit", "--content", nul_path, "--spec", "spec.json"],
+        ["fit", "--spec", nul_path],
+        ["fit", "--spec", "spec.json", "--out-dir", nul_path],
+        ["check", "--base-content", nul_path],
+        ["check", "--fitted-content", nul_path],
+        ["check", "--spec", nul_path],
+    ]
+    for args in nul_cases {
+        let res = main::CliResult.run(&mut allocator, args)
+        assert(res.code == 2 and res.stderr.contains("NUL"), "NUL path must exit 2, got code=${res.code} stderr='${res.stderr}'")
+    }
+
+    let utf8_cases: [][]Str = [
+        ["fit", "--spec", "spec.json", "--out-dir", bad_utf8],
+        ["check", "--spec", bad_utf8],
+    ]
+    for args in utf8_cases {
+        let res = main::CliResult.run(&mut allocator, args)
+        assert(res.code == 2 and res.stderr.contains("UTF-8"), "invalid UTF-8 path must exit 2, got code=${res.code} stderr='${res.stderr}'")
+    }
+
+    let long_cases: [][]Str = [
+        ["fit", "--spec", "spec.json", "--out-dir", long_path],
+        ["check", "--base-content", long_path],
+    ]
+    for args in long_cases {
+        let res = main::CliResult.run(&mut allocator, args)
+        assert(res.code == 2 and res.stderr.contains("exceeds limit"), "overlong path must exit 2, got code=${res.code} stderr='${res.stderr}'")
+    }
+
+    // `check` load/parse errors must exit 2 (distinct from exit 1 drift failures).
+    let missing_spec = main::CliResult.run(&mut allocator, ["check", "--spec", "no-such-spec-U-C3BQ5M7AICXEEFR6.json"])
+    assert(missing_spec.code == 2, "check missing --spec must exit 2, got ${missing_spec.code}")
+
+    let missing_dir = main::CliResult.run(&mut allocator, ["check", "--base-content", "no-such-dir-U-C3BQ5M7AICXEEFR6"])
+    assert(missing_dir.code == 2, "check missing --base-content must exit 2, got ${missing_dir.code}")
+}
+
+#alloc fn test_cli_fit_dry_run_touches_nothing_on_disk() {
+    let mut arena     = #alloc mem::Arena.create(64 * mem::MB)
+    let mut allocator = mut arena.allocator()
+    let root      = make_test_root(&mut allocator, "dry-run")
+    let spec_path = path::join(&mut allocator, root, "spec.json")
+    write_text_file(spec_path, zero_spear_spec_json())
+
+    let res = main::CliResult.run(&mut allocator, ["fit", "--content", "content", "--spec", spec_path])
+    assert(res.code == 0, "dry-run fit must exit 0, got ${res.code} (stderr='${res.stderr}')")
+    assert(res.stdout.contains("fit-arms: rig 'spear'"), "dry-run stdout must print fit summary, got '${res.stdout}'")
+    assert(res.stderr == "", "dry-run stderr must be empty, got '${res.stderr}'")
+
+    let entries = os::read_dir(&mut allocator, root) orelse err {
+        panic("read_dir '${root}' failed: ${err}")
+    }
+    assert(entries.len() == 1 and entries[0].name == "spec.json", "dry-run must not create any files in test root, found ${entries.len()} entries")
+
+    // Explicit `--write-bodies=false` without `--out-dir` stays in dry-run mode.
+    let res_false = main::CliResult.run(&mut allocator, ["fit", "--content", "content", "--spec", spec_path, "--write-bodies=false"])
+    assert(res_false.code == 0, "dry-run with --write-bodies=false must exit 0, got ${res_false.code}")
+
+    cleanup_root(&mut allocator, root)
+}
+
+#alloc fn test_cli_fit_out_dir_poses_only_and_check_parity() {
+    let mut arena     = #alloc mem::Arena.create(96 * mem::MB)
+    let mut allocator = mut arena.allocator()
+    let root        = make_test_root(&mut allocator, "poses-only")
+    let spec_path   = path::join(&mut allocator, root, "spec.json")
+    let fitted_root = path::join(&mut allocator, root, "fitted")
+    let out_dir     = path::join(&mut allocator, fitted_root, "render")
+    write_text_file(spec_path, zero_spear_spec_json())
+    assert(not os::exists(out_dir), "out_dir must not exist before fit")
+
+    let res = main::CliResult.run(&mut allocator, ["fit", "--content", "content", "--spec", spec_path, "--out-dir", out_dir])
+    assert(res.code == 0, "fit --out-dir must exit 0, got ${res.code} (stderr='${res.stderr}')")
+    assert(res.stdout.contains("fit-arms: rig 'spear'"), "stdout must contain rig summary")
+    assert(res.stderr == "", "stderr must be empty, got '${res.stderr}'")
+
+    let poses_path  = path::join(&mut allocator, out_dir, "poses.json")
+    let bodies_path = path::join(&mut allocator, out_dir, "bodies.json")
+    assert(os::is_file(poses_path), "poses.json must be written inside --out-dir")
+    assert(not os::exists(bodies_path), "bodies.json must not be written without --write-bodies")
+    assert_no_partial_entries(&mut allocator, out_dir)
+
+    // Verify CheckReport.check_dirs directly and via `fit-arms check`.
+    let parsed_spec = spec::FitSpec.load(&mut allocator, spec_path) orelse err {
+        panic("reload spec failed: ${err}")
+    }
+    let report = check::CheckReport.check_dirs(&mut allocator, "content", fitted_root, some(parsed_spec), check::CheckConfig.default()) orelse err {
+        panic("check_dirs failed on emitted poses.json: ${err}")
+    }
+    assert(report.ok, "check_dirs must pass on emitted poses.json")
+
+    let check_res = main::CliResult.run(&mut allocator, ["check", "--base-content", "content", "--fitted-content", fitted_root, "--spec", spec_path])
+    assert(check_res.code == 0, "fit-arms check must exit 0 on emitted poses.json, got ${check_res.code} (stderr='${check_res.stderr}')")
+
+    // Re-running into an already-existing `--out-dir` (with trailing separator) replaces poses.json cleanly.
+    let out_dir_slash = fmt(&mut allocator, "${out_dir}${path::SEPARATOR}").as_str()
+    let rerun         = main::CliResult.run(&mut allocator, ["fit", "--content", "content", "--spec", spec_path, "--out-dir", out_dir_slash])
+    assert(rerun.code == 0, "second fit into existing --out-dir must exit 0, got ${rerun.code} (stderr='${rerun.stderr}')")
+    assert(os::is_file(poses_path) and not os::exists(bodies_path), "rerun must keep only poses.json")
+    assert_no_partial_entries(&mut allocator, out_dir)
+
+    // Newly created `--out-dir` containing `..` and a trailing separator works with join_child and Place.apart.
+    let sub_anchor = path::join(&mut allocator, root, "sub_anchor")
+    os::make_dir_all(sub_anchor) orelse err { panic("${err}") }
+    let rel_out_dir = fmt(&mut allocator, "${sub_anchor}${path::SEPARATOR}..${path::SEPARATOR}out_rel${path::SEPARATOR}").as_str()
+    let real_rel    = path::join(&mut allocator, root, "out_rel")
+    let rel_res     = main::CliResult.run(&mut allocator, ["fit", "--content", "content", "--spec", spec_path, "--out-dir", rel_out_dir])
+    assert(rel_res.code == 0, "fit with '..' + trailing sep --out-dir must exit 0, got ${rel_res.code} (stderr='${rel_res.stderr}')")
+    assert(os::is_file(path::join(&mut allocator, real_rel, "poses.json")), "poses.json must be written into resolved out_rel")
+    assert_no_partial_entries(&mut allocator, real_rel)
+
+    // Absent battle/tuning.json defaults tick_hz to 30 and fits cleanly.
+    let no_tuning        = path::join(&mut allocator, root, "no_tuning")
+    let no_tuning_render = path::join(&mut allocator, no_tuning, "render")
+    let no_tuning_battle = path::join(&mut allocator, no_tuning, "battle")
+    os::make_dir_all(no_tuning_render)                                           orelse err { panic("${err}") }
+    os::make_dir_all(no_tuning_battle)                                           orelse err { panic("${err}") }
+    let bodies_src = os::read_text(&mut allocator, "content/render/bodies.json") orelse err { panic("${err}") }
+    let poses_src  = os::read_text(&mut allocator, "content/render/poses.json")  orelse err { panic("${err}") }
+    let melee_src  = os::read_text(&mut allocator, "content/battle/melee.json")  orelse err { panic("${err}") }
+    write_text_file(path::join(&mut allocator, no_tuning_render, "bodies.json"), bodies_src)
+    write_text_file(path::join(&mut allocator, no_tuning_render, "poses.json"), poses_src)
+    write_text_file(path::join(&mut allocator, no_tuning_battle, "melee.json"), melee_src)
+    let nt_res = main::CliResult.run(&mut allocator, ["fit", "--content", no_tuning, "--spec", spec_path])
+    assert(nt_res.code == 0, "fit without battle/tuning.json must default to 30 Hz and exit 0, got ${nt_res.code} (stderr='${nt_res.stderr}')")
+
+    cleanup_root(&mut allocator, root)
+}
+
+#alloc fn test_cli_fit_out_dir_with_write_bodies_and_check_parity() {
+    let mut arena     = #alloc mem::Arena.create(128 * mem::MB)
+    let mut allocator = mut arena.allocator()
+    let root        = make_test_root(&mut allocator, "with-bodies")
+    let spec_path   = path::join(&mut allocator, root, "spec.json")
+    let fitted_root = path::join(&mut allocator, root, "fitted")
+    let out_dir     = path::join(&mut allocator, fitted_root, "render")
+    write_text_file(spec_path, nonzero_spear_spec_json())
+
+    let res = main::CliResult.run(
+        &mut allocator,
+        ["fit", "--content", "content", "--spec", spec_path, "--out-dir", out_dir, "--write-bodies"],
+    )
+    assert(res.code == 0, "fit --out-dir --write-bodies must exit 0, got ${res.code} (stderr='${res.stderr}')")
+    assert(res.stdout.contains("fit-arms: rig 'spear'"), "stdout must contain rig summary")
+    assert(res.stderr == "", "stderr must be empty, got '${res.stderr}'")
+
+    let poses_path  = path::join(&mut allocator, out_dir, "poses.json")
+    let bodies_path = path::join(&mut allocator, out_dir, "bodies.json")
+    assert(os::is_file(poses_path), "poses.json must be written")
+    assert(os::is_file(bodies_path), "bodies.json must be written with --write-bodies")
+    assert_no_partial_entries(&mut allocator, out_dir)
+
+    let poses_text  = os::read_text(&mut allocator, poses_path)  orelse err { panic("read poses.json failed: ${err}") }
+    let bodies_text = os::read_text(&mut allocator, bodies_path) orelse err { panic("read bodies.json failed: ${err}") }
+    assert(poses_text.contains("\"hips\"") and poses_text.contains("\"trunk\""), "emitted poses.json must include hips and trunk limbs")
+    assert(bodies_text.contains("\"hips\"") and bodies_text.contains("\"trunk\""), "emitted bodies.json must tag hips and trunk blocks")
+
+    let parsed_spec = spec::FitSpec.load(&mut allocator, spec_path) orelse err {
+        panic("reload spec failed: ${err}")
+    }
+    let report = check::CheckReport.check_dirs(&mut allocator, "content", fitted_root, some(parsed_spec), check::CheckConfig.default()) orelse err {
+        panic("check_dirs failed on emitted poses.json + bodies.json: ${err}")
+    }
+    assert(report.ok, "check_dirs must pass on emitted poses.json + bodies.json")
+
+    let check_res = main::CliResult.run(&mut allocator, ["check", "--base-content", "content", "--fitted-content", fitted_root, "--spec", spec_path])
+    assert(check_res.code == 0, "fit-arms check must exit 0 on fitted content, got ${check_res.code} (stderr='${check_res.stderr}')")
+
+    cleanup_root(&mut allocator, root)
+}
+
+#alloc fn test_cli_fit_invalid_inputs_leave_out_dir_uncreated() {
+    let mut arena     = #alloc mem::Arena.create(64 * mem::MB)
+    let mut allocator = mut arena.allocator()
+    let root = make_test_root(&mut allocator, "invalid-inputs")
+
+    // Case 1: malformed spec JSON.
+    let bad_spec_path = path::join(&mut allocator, root, "bad_spec.json")
+    write_text_file(bad_spec_path, "{ not valid json")
+    let out_a = path::join(&mut allocator, root, "never_a")
+    let res_a = main::CliResult.run(&mut allocator, ["fit", "--content", "content", "--spec", bad_spec_path, "--out-dir", out_a])
+    assert(res_a.code == 1, "malformed spec must exit 1, got ${res_a.code}")
+    assert(res_a.stderr.contains("fit-arms fit:") and res_a.stderr.contains("bad_spec.json"), "malformed spec stderr='${res_a.stderr}'")
+    assert(not os::exists(out_a), "malformed spec must not create --out-dir")
+
+    // Case 2: unknown rig in spec.
+    let unknown_rig_spec = path::join(&mut allocator, root, "unknown_rig.json")
+    write_text_file(unknown_rig_spec, "{\"rig\": \"does_not_exist\"}\n")
+    let out_b = path::join(&mut allocator, root, "never_b")
+    let res_b = main::CliResult.run(&mut allocator, ["fit", "--content", "content", "--spec", unknown_rig_spec, "--out-dir", out_b])
+    assert(res_b.code == 1, "unknown rig must exit 1, got ${res_b.code}")
+    assert(res_b.stderr.contains("does_not_exist"), "unknown rig stderr must name rig, got '${res_b.stderr}'")
+    assert(not os::exists(out_b), "unknown rig must not create --out-dir")
+
+    // Case 3: invalid content (broken poses.json) with valid spec.
+    let valid_spec = path::join(&mut allocator, root, "valid_spec.json")
+    write_text_file(valid_spec, zero_spear_spec_json())
+    let bad_content = path::join(&mut allocator, root, "bad_content")
+    let bad_render  = path::join(&mut allocator, bad_content, "render")
+    let bad_battle  = path::join(&mut allocator, bad_content, "battle")
+    os::make_dir_all(bad_render)                                                 orelse err { panic("${err}") }
+    os::make_dir_all(bad_battle)                                                 orelse err { panic("${err}") }
+    let bodies_src = os::read_text(&mut allocator, "content/render/bodies.json") orelse err { panic("${err}") }
+    let poses_src  = os::read_text(&mut allocator, "content/render/poses.json")  orelse err { panic("${err}") }
+    let melee_src  = os::read_text(&mut allocator, "content/battle/melee.json")  orelse err { panic("${err}") }
+    let tuning_src = os::read_text(&mut allocator, "content/battle/tuning.json") orelse err { panic("${err}") }
+    write_text_file(path::join(&mut allocator, bad_render, "bodies.json"), bodies_src)
+    write_text_file(path::join(&mut allocator, bad_render, "poses.json"), "{ invalid poses")
+    write_text_file(path::join(&mut allocator, bad_battle, "melee.json"), melee_src)
+    let out_c = path::join(&mut allocator, root, "never_c")
+    let res_c = main::CliResult.run(&mut allocator, ["fit", "--content", bad_content, "--spec", valid_spec, "--out-dir", out_c])
+    assert(res_c.code == 1, "invalid poses.json must exit 1, got ${res_c.code}")
+    assert(res_c.stderr.contains("poses.json"), "invalid poses stderr must name poses.json, got '${res_c.stderr}'")
+    assert(not os::exists(out_c), "invalid content must not create --out-dir")
+
+    // Case 4: invalid battle/tuning.json tick_hz out of range (with valid sibling content files).
+    let bad_tuning = path::join(&mut allocator, root, "bad_tuning")
+    let bt_render  = path::join(&mut allocator, bad_tuning, "render")
+    let bt_battle  = path::join(&mut allocator, bad_tuning, "battle")
+    os::make_dir_all(bt_render) orelse err { panic("${err}") }
+    os::make_dir_all(bt_battle) orelse err { panic("${err}") }
+    write_text_file(path::join(&mut allocator, bt_render, "bodies.json"), bodies_src)
+    write_text_file(path::join(&mut allocator, bt_render, "poses.json"), poses_src)
+    write_text_file(path::join(&mut allocator, bt_battle, "melee.json"), melee_src)
+    write_text_file(path::join(&mut allocator, bt_battle, "tuning.json"), "{\"tick_hz\": 0}\n")
+    let out_d = path::join(&mut allocator, root, "never_d")
+    let res_d = main::CliResult.run(&mut allocator, ["fit", "--content", bad_tuning, "--spec", valid_spec, "--out-dir", out_d])
+    assert(res_d.code == 1, "out-of-range tick_hz must exit 1, got ${res_d.code}")
+    assert(res_d.stderr.contains("tick_hz"), "out-of-range tick_hz stderr must name tick_hz, got '${res_d.stderr}'")
+    assert(not os::exists(out_d), "invalid tuning.json must not create --out-dir")
+
+    // Case 5: --out-dir points to an existing regular file.
+    let blocked_file = path::join(&mut allocator, root, "not_a_dir")
+    write_text_file(blocked_file, "keep me untouched")
+    let res_e = main::CliResult.run(&mut allocator, ["fit", "--content", "content", "--spec", valid_spec, "--out-dir", blocked_file])
+    assert(res_e.code == 1, "--out-dir pointing to file must exit 1, got ${res_e.code}")
+    assert(res_e.stderr.contains(blocked_file), "stderr must name blocked output path, got '${res_e.stderr}'")
+    let kept = os::read_text(&mut allocator, blocked_file) orelse err { panic("${err}") }
+    assert(kept == "keep me untouched", "existing regular file at --out-dir must remain untouched")
+
+    // Case 6: prepare_fit_outputs fails AFTER fit_rig succeeds -> --out-dir must remain uncreated.
+    // Rewrites spearman's `idle: "torso"`/`"cape"` blocks to `"head"` so Bodies.read and fit_rig
+    // succeed while emit_bodies_json fails in memory for missing trunk/hips blocks.
+    let no_hips_content = path::join(&mut allocator, root, "no_hips_content")
+    let nh_render       = path::join(&mut allocator, no_hips_content, "render")
+    let nh_battle       = path::join(&mut allocator, no_hips_content, "battle")
+    os::make_dir_all(nh_render) orelse err { panic("${err}") }
+    os::make_dir_all(nh_battle) orelse err { panic("${err}") }
+    write_text_file(path::join(&mut allocator, nh_render, "bodies.json"), strip_torso_idle_blocks(&mut allocator, bodies_src))
+    write_text_file(path::join(&mut allocator, nh_render, "poses.json"), poses_src)
+    write_text_file(path::join(&mut allocator, nh_battle, "melee.json"), melee_src)
+    write_text_file(path::join(&mut allocator, nh_battle, "tuning.json"), tuning_src)
+    let turn_spec = path::join(&mut allocator, root, "turn_spec.json")
+    write_text_file(turn_spec, """{
+  "rig": "spear",
+  "strength": 1.0,
+  "guard_strength": 0.5,
+  "use_hips": true,
+  "guards": { "high": [-5.0, 0.0, -14.0] }
+}
+""")
+    let out_f = path::join(&mut allocator, root, "never_f")
+    let res_f = main::CliResult.run(&mut allocator, ["fit", "--content", no_hips_content, "--spec", turn_spec, "--out-dir", out_f, "--write-bodies"])
+    assert(res_f.code == 1, "emit_bodies_json failure must exit 1, got ${res_f.code}")
+    assert(res_f.stderr.contains("fit_arms emit"), "stderr must report emit failure, got '${res_f.stderr}'")
+    assert(not os::exists(out_f), "prepare_fit_outputs failure must not create --out-dir")
+
+    // Case 7: embedded NUL in --out-dir fails at flag validation without creating the truncated prefix directory.
+    let never_nul_prefix = path::join(&mut allocator, root, "never_nul")
+    let nul_out_dir      = with_nul_suffix(&mut allocator, never_nul_prefix, "ignored")
+    let res_g            = main::CliResult.run(&mut allocator, ["fit", "--content", "content", "--spec", valid_spec, "--out-dir", nul_out_dir])
+    assert(res_g.code == 2 and res_g.stderr.contains("NUL"), "NUL --out-dir must exit 2, got code=${res_g.code} stderr='${res_g.stderr}'")
+    assert(not os::exists(never_nul_prefix), "NUL --out-dir must not create truncated prefix directory")
+
+    cleanup_root(&mut allocator, root)
+}
+
+#alloc fn test_cli_fit_write_failure_reporting_and_no_partial_leftovers() {
+    let mut arena     = #alloc mem::Arena.create(96 * mem::MB)
+    let mut allocator = mut arena.allocator()
+    let root      = make_test_root(&mut allocator, "write-fail")
+    let spec_path = path::join(&mut allocator, root, "spec.json")
+    write_text_file(spec_path, zero_spear_spec_json())
+
+    // Case 1: pre-create a directory at <out_dir>/poses.json -> fails cleanly with exit 1 and no .partial files.
+    let out_a       = path::join(&mut allocator, root, "dir_poses")
+    let poses_dir_a = path::join(&mut allocator, out_a, "poses.json")
+    os::make_dir_all(poses_dir_a) orelse err { panic("${err}") }
+
+    let res_a = main::CliResult.run(&mut allocator, ["fit", "--content", "content", "--spec", spec_path, "--out-dir", out_a])
+    assert(res_a.code == 1, "directory at poses.json must exit 1, got ${res_a.code}")
+    assert(res_a.stderr.contains(poses_dir_a), "stderr must name poses.json path, got '${res_a.stderr}'")
+    assert(os::is_dir(poses_dir_a), "pre-existing directory at poses.json must remain a directory")
+    assert_no_partial_entries(&mut allocator, out_a)
+
+    // Case 2: pre-create a directory at <out_dir>/bodies.json with --write-bodies ->
+    // poses.json succeeds, bodies.json fails, exit 1, stderr names BOTH files and git restore, no .partial files.
+    let out_b        = path::join(&mut allocator, root, "dir_bodies")
+    let poses_file_b = path::join(&mut allocator, out_b, "poses.json")
+    let bodies_dir_b = path::join(&mut allocator, out_b, "bodies.json")
+    os::make_dir_all(bodies_dir_b) orelse err { panic("${err}") }
+
+    let res_b = main::CliResult.run(&mut allocator, ["fit", "--content", "content", "--spec", spec_path, "--out-dir", out_b, "--write-bodies"])
+    assert(res_b.code == 1, "directory at bodies.json must exit 1, got ${res_b.code}")
+    assert(os::is_file(poses_file_b), "poses.json must have been written before bodies.json failed")
+    assert(os::is_dir(bodies_dir_b), "pre-existing directory at bodies.json must remain a directory")
+    assert(res_b.stderr.contains(poses_file_b), "stderr must name already-written poses.json path, got '${res_b.stderr}'")
+    assert(res_b.stderr.contains(bodies_dir_b), "stderr must name failed bodies.json path, got '${res_b.stderr}'")
+    assert(res_b.stderr.contains("git"), "stderr must advise restoring from git, got '${res_b.stderr}'")
+    assert_no_partial_entries(&mut allocator, out_b)
+
+    cleanup_root(&mut allocator, root)
+}
+
+#alloc fn test_cli_check_shipped_parity_and_drift_failure() {
+    let mut arena     = #alloc mem::Arena.create(96 * mem::MB)
+    let mut allocator = mut arena.allocator()
+    let root = make_test_root(&mut allocator, "check-parity")
+
+    // Shipped content vs shipped content passes with explicit flags and with defaults.
+    let explicit_ok = main::CliResult.run(&mut allocator, ["check", "--base-content", "content", "--fitted-content", "content"])
+    assert(explicit_ok.code == 0, "check content vs content must exit 0, got ${explicit_ok.code} (stderr='${explicit_ok.stderr}')")
+    assert(explicit_ok.stdout.contains("fit-arms check: PASS"), "stdout must report PASS")
+    assert(explicit_ok.stderr == "", "passing check stderr must be empty, got '${explicit_ok.stderr}'")
+
+    let default_ok = main::CliResult.run(&mut allocator, ["check", "--rig", "spear"])
+    assert(default_ok.code == 0, "default check --rig spear must exit 0, got ${default_ok.code} (stderr='${default_ok.stderr}')")
+    assert(default_ok.stdout.contains("fit-arms check: PASS"), "default check stdout must report PASS")
+
+    // Perturbing spear guard arm yaw by +45 deg exceeds guard drift tolerance -> exit 1.
+    let tampered_root   = path::join(&mut allocator, root, "tampered")
+    let tampered_render = path::join(&mut allocator, tampered_root, "render")
+    os::make_dir_all(tampered_render) orelse err { panic("${err}") }
+    let orig_poses = os::read_text(&mut allocator, "content/render/poses.json") orelse err { panic("${err}") }
+    let bad_poses  = perturb_spear_guard_poses(&mut allocator, orig_poses)
+    write_text_file(path::join(&mut allocator, tampered_render, "poses.json"), bad_poses)
+
+    let drift_fail = main::CliResult.run(
+        &mut allocator,
+        ["check", "--base-content", "content", "--fitted-content", tampered_root, "--rig", "spear"],
+    )
+    assert(drift_fail.code == 1, "drifted poses must exit 1, got ${drift_fail.code} (stderr='${drift_fail.stderr}')")
+    assert(drift_fail.stdout.contains("fit-arms check: FAIL"), "drifted stdout must report FAIL")
+    assert(drift_fail.stderr.contains("fit-arms check: FAILED"), "drifted stderr must report FAILED")
+
+    // Relaxing guard tolerances via CLI flags accepts the same perturbed poses, proving flag propagation.
+    let relaxed_ok = main::CliResult.run(
+        &mut allocator,
+        [
+            "check",
+            "--base-content",
+            "content",
+            "--fitted-content",
+            tampered_root,
+            "--rig",
+            "spear",
+            "--max-guard-mm",
+            "1000",
+            "--max-flat-deg",
+            "180",
+        ],
+    )
+    assert(relaxed_ok.code == 0, "relaxed tolerances must pass drifted guard, got ${relaxed_ok.code} (stderr='${relaxed_ok.stderr}')")
+    assert(relaxed_ok.stdout.contains("fit-arms check: PASS"), "relaxed check stdout must report PASS")
+
+    cleanup_root(&mut allocator, root)
+}

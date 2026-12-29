@@ -1,0 +1,535 @@
+// Offline arm-fitting and drift-checking CLI (`fit-arms fit` / `fit-arms check`).
+// Pure Pomar over core/shapes, core/battle/melee, and core/save/disk with zero client/ deps.
+import "std/build"
+import "std/flag"
+import "std/math"
+import "std/os"
+import "std/path"
+import "std/utf8"
+import "../../core/battle/melee"
+import "../../core/content/reader"
+import "../../core/save/disk"
+import "../../core/shapes/bodies"
+import "../../core/shapes/poses"
+import "./check"
+import "./emit"
+import "./fitter"
+import "./spec"
+
+let TICK_HZ_MIN: int = 1
+let TICK_HZ_MAX: int = 1000
+// Margin below std/os's 4096-byte c_path buffer and core/save/disk's `.partial` suffix.
+let MAX_PATH_FLAG_LEN: int = 3900
+
+pub struct CliResult {
+    pub code:   int,
+    pub stdout: Str,
+    pub stderr: Str,
+}
+
+fn append_line(buf: *mut String, allocator: *mut mem::Allocator, text: Str) {
+    mut buf.push_str(mut allocator, text)
+    mut buf.push_str(mut allocator, "\n")
+}
+
+fn is_path_sep(b: u8) -> bool {
+    return b == c'/' or (build::WINDOWS and b == c'\\')
+}
+
+// Joins `basename` directly under `dir` without lexically collapsing `..`, matching
+// `os::make_dir_all(dir)` and `core/save/disk::Place.apart` syntactic parent handling.
+fn join_child(allocator: *mut mem::Allocator, dir: Str, basename: Str) -> Str {
+    let bytes = dir.as_bytes()
+    if bytes.len() == 0 {
+        return basename
+    }
+    if is_path_sep(bytes[bytes.len() - 1]) {
+        return fmt(mut allocator, "${dir}${basename}").as_str()
+    }
+    if build::WINDOWS and bytes.len() == 2 and bytes[1] == c':' {
+        return fmt(mut allocator, "${dir}${basename}").as_str()
+    }
+    return fmt(mut allocator, "${dir}${path::SEPARATOR}${basename}").as_str()
+}
+
+fn top_usage() -> Str {
+    return """Usage: fit-arms <command> [flags]
+
+Commands:
+  fit     Fit arm angles to body turns and optionally write poses.json / bodies.json
+  check   Verify fitted poses against base content within drift tolerances
+
+Run `fit-arms <command> --help` for subcommand flags."""
+}
+
+error LoadError {
+    why: Str,
+}
+
+#impl(core::fmt) fn format(err: LoadError, w: *mut string::Writer) {
+    write(mut w, "${err.why}")
+}
+
+struct LoadedFitInputs {
+    rules:            melee::Rules,
+    shapes:           bodies::Bodies,
+    poses_doc:        poses::Poses,
+    fit_spec:         spec::FitSpec,
+    base_bodies_text: Str,
+    base_poses_text:  Str,
+}
+
+fn validate_path_flag(
+    allocator: *mut mem::Allocator,
+    cmd_label: Str,
+    flag_name: Str,
+    value:     Str,
+    err_buf:   *mut String,
+) -> bool {
+    if value.as_bytes().contains(0) {
+        append_line(mut err_buf, mut allocator, fmt(mut allocator, "${cmd_label}: ${flag_name} must not contain NUL bytes"))
+        return false
+    }
+    if value.len() > MAX_PATH_FLAG_LEN {
+        append_line(
+            mut err_buf,
+            mut allocator,
+            fmt(mut allocator, "${cmd_label}: ${flag_name} length ${value.len()} exceeds limit ${MAX_PATH_FLAG_LEN}"),
+        )
+        return false
+    }
+    if not utf8::valid(value) {
+        append_line(mut err_buf, mut allocator, fmt(mut allocator, "${cmd_label}: ${flag_name} must be valid UTF-8"))
+        return false
+    }
+    return true
+}
+
+fn load_tick_hz(allocator: *mut mem::Allocator, battle_dir: Str) -> int | LoadError {
+    let tuning_path = join_child(mut allocator, battle_dir, "tuning.json")
+    if not os::exists(tuning_path) {
+        return 30
+    }
+    let text = os::read_text(mut allocator, tuning_path) orelse err {
+        return LoadError(why = fmt(mut allocator, "failed to read '${tuning_path}': ${err}"))
+    }
+    let mut root = reader::Reader.open(mut allocator, tuning_path, text) orelse err {
+        return LoadError(why = fmt(mut allocator, "invalid '${tuning_path}': ${err}"))
+    }
+    return mut root.integer("tick_hz", TICK_HZ_MIN, TICK_HZ_MAX) orelse err {
+        let why = err.why
+        return if why as reader::Why.{
+            OutOfRange => LoadError(why = fmt(mut allocator, "'${tuning_path}' field 'tick_hz' must be in ${TICK_HZ_MIN}..${TICK_HZ_MAX}: ${err}"))
+            else       => LoadError(why = fmt(mut allocator, "invalid '${tuning_path}': ${err}"))
+        }
+    }
+}
+
+fn LoadedFitInputs.load(allocator: *mut mem::Allocator, content_dir: Str, spec_path: Str) -> LoadedFitInputs | LoadError {
+    if not os::is_dir(content_dir) {
+        return LoadError(why = fmt(mut allocator, "content directory '${content_dir}' does not exist or is not a directory"))
+    }
+    let render_dir = join_child(mut allocator, content_dir, "render")
+    let battle_dir = join_child(mut allocator, content_dir, "battle")
+
+    let tick_hz    = load_tick_hz(mut allocator, battle_dir) orelse return
+    let melee_path = join_child(mut allocator, battle_dir, "melee.json")
+    let melee_text = os::read_text(mut allocator, melee_path) orelse err {
+        return LoadError(why = fmt(mut allocator, "failed to read '${melee_path}': ${err}"))
+    }
+    let rules = melee::Rules.parse(mut allocator, melee_text, tick_hz) orelse err {
+        return LoadError(why = fmt(mut allocator, "failed to parse '${melee_path}': ${err}"))
+    }
+
+    let bodies_path      = join_child(mut allocator, render_dir, "bodies.json")
+    let base_bodies_text = os::read_text(mut allocator, bodies_path) orelse err {
+        return LoadError(why = fmt(mut allocator, "failed to read '${bodies_path}': ${err}"))
+    }
+    let mut b_root = reader::Reader.open(mut allocator, bodies_path, base_bodies_text) orelse err {
+        return LoadError(why = fmt(mut allocator, "failed to parse '${bodies_path}': ${err}"))
+    }
+    let shapes = bodies::Bodies.read(mut allocator, &mut b_root, none, bodies::FACE_GROUPS_MOST, bodies::COAT_GROUPS_MOST) orelse err {
+        return LoadError(why = fmt(mut allocator, "failed to load '${bodies_path}': ${err}"))
+    }
+
+    let poses_path      = join_child(mut allocator, render_dir, "poses.json")
+    let base_poses_text = os::read_text(mut allocator, poses_path) orelse err {
+        return LoadError(why = fmt(mut allocator, "failed to read '${poses_path}': ${err}"))
+    }
+    let mut p_root = reader::Reader.open(mut allocator, poses_path, base_poses_text) orelse err {
+        return LoadError(why = fmt(mut allocator, "failed to parse '${poses_path}': ${err}"))
+    }
+    let poses_doc = poses::Poses.read(mut allocator, &mut p_root, &shapes, poses::Melee.of(&rules)) orelse err {
+        return LoadError(why = fmt(mut allocator, "failed to load '${poses_path}': ${err}"))
+    }
+
+    let fit_spec = spec::FitSpec.load(mut allocator, spec_path) orelse err {
+        return LoadError(why = fmt(mut allocator, "failed to load spec '${spec_path}': ${err}"))
+    }
+    return LoadedFitInputs(
+        rules            = rules,
+        shapes           = shapes,
+        poses_doc        = poses_doc,
+        fit_spec         = fit_spec,
+        base_bodies_text = base_bodies_text,
+        base_poses_text  = base_poses_text,
+    )
+}
+
+fn parse_flags_code(
+    flags:     *mut flag::FlagSet,
+    allocator: *mut mem::Allocator,
+    args:      []Str,
+    out_buf:   *mut String,
+    err_buf:   *mut String,
+) -> ?int {
+    mut flags.parse(mut allocator, args) orelse err {
+        let text = flags.usage(mut allocator).trim_suffix("\n")
+        if err as flag::HelpRequested {
+            if text.len() > 0 {
+                append_line(mut out_buf, mut allocator, text)
+            }
+            return some(0)
+        }
+        append_line(mut err_buf, mut allocator, fmt(mut allocator, "error: ${err}"))
+        if text.len() > 0 {
+            append_line(mut err_buf, mut allocator, text)
+        }
+        return some(2)
+    }
+    return none
+}
+
+error FlagExit {
+    code: int,
+}
+
+#impl(core::fmt) fn format(err: FlagExit, w: *mut string::Writer) {
+    write(mut w, "exit ${err.code}")
+}
+
+struct FitFlags {
+    content:      Str,
+    spec_path:    Str,
+    out_dir:      Str,
+    write_bodies: bool,
+}
+
+fn FitFlags.parse(
+    allocator: *mut mem::Allocator,
+    sub_args:  []Str,
+    out_buf:   *mut String,
+    err_buf:   *mut String,
+) -> FitFlags | FlagExit {
+    let raw = {
+        let mut flags = flag::FlagSet(mut allocator, "fit-arms fit")
+        let content_flag = mut flags.add_str(mut allocator, "content", "content", "base content directory containing render/ and battle/")
+        let spec_flag    = mut flags.add_str(mut allocator, "spec", "", "path to turn spec JSON file (required)")
+        let out_dir_flag = mut flags.add_str(mut allocator, "out-dir", "", "optional render output directory for poses.json (and bodies.json with --write-bodies)")
+        let bodies_flag  = mut flags.add_bool(mut allocator, "write-bodies", default = false, usage = "also write bodies.json into --out-dir (requires --out-dir)")
+        if let code = parse_flags_code(&mut flags, mut allocator, sub_args, mut out_buf, mut err_buf) {
+            return FlagExit(code = code)
+        }
+        struct(
+            positional   = flags.args(),
+            usage        = flags.usage(mut allocator).trim_suffix("\n"),
+            content      = content_flag.get(&flags),
+            spec_path    = spec_flag.get(&flags),
+            out_dir      = out_dir_flag.get(&flags),
+            write_bodies = bodies_flag.get(&flags),
+        )
+    }
+
+    if raw.positional.len() > 0 {
+        append_line(mut err_buf, mut allocator, fmt(mut allocator, "fit-arms fit: unexpected positional argument '${raw.positional[0]}'"))
+        append_line(mut err_buf, mut allocator, raw.usage)
+        return FlagExit(code = 2)
+    }
+    if raw.content == "" {
+        append_line(mut err_buf, mut allocator, "fit-arms fit: --content must not be empty")
+        append_line(mut err_buf, mut allocator, raw.usage)
+        return FlagExit(code = 2)
+    }
+    if raw.spec_path == "" {
+        append_line(mut err_buf, mut allocator, "fit-arms fit: --spec is required")
+        append_line(mut err_buf, mut allocator, raw.usage)
+        return FlagExit(code = 2)
+    }
+    if raw.write_bodies and raw.out_dir == "" {
+        append_line(mut err_buf, mut allocator, "fit-arms fit: --write-bodies requires --out-dir")
+        append_line(mut err_buf, mut allocator, raw.usage)
+        return FlagExit(code = 2)
+    }
+    if not validate_path_flag(mut allocator, "fit-arms fit", "--content", raw.content, mut err_buf) or
+        not validate_path_flag(mut allocator, "fit-arms fit", "--spec", raw.spec_path, mut err_buf) or
+        (raw.out_dir != "" and not validate_path_flag(mut allocator, "fit-arms fit", "--out-dir", raw.out_dir, mut err_buf)) {
+        return FlagExit(code = 2)
+    }
+    return FitFlags(content = raw.content, spec_path = raw.spec_path, out_dir = raw.out_dir, write_bodies = raw.write_bodies)
+}
+
+fn run_fit_with(
+    allocator: *mut mem::Allocator,
+    sub_args:  []Str,
+    out_buf:   *mut String,
+    err_buf:   *mut String,
+) -> int {
+    let parsed = FitFlags.parse(mut allocator, sub_args, mut out_buf, mut err_buf) orelse err {
+        return err.code
+    }
+    let inputs = LoadedFitInputs.load(mut allocator, parsed.content, parsed.spec_path) orelse err {
+        append_line(mut err_buf, mut allocator, fmt(mut allocator, "fit-arms fit: ${err}"))
+        return 1
+    }
+
+    let result = fitter::FitResult.fit_rig(mut allocator, &inputs.shapes, &inputs.poses_doc, &inputs.rules, &inputs.fit_spec) orelse err {
+        append_line(mut err_buf, mut allocator, fmt(mut allocator, "fit-arms fit: ${err}"))
+        return 1
+    }
+    mut out_buf.push_str(mut allocator, fitter::format_fit_summary(mut allocator, &result))
+
+    if parsed.out_dir == "" {
+        return 0
+    }
+
+    // Prepare and validate every output document completely in memory before touching disk.
+    let prepared = emit::PreparedOutputs.prepare_fit_outputs(
+        mut allocator,
+        inputs.base_poses_text,
+        inputs.base_bodies_text,
+        write_poses  = true,
+        write_bodies = parsed.write_bodies,
+        fit          = &result,
+        rules        = &inputs.rules,
+    ) orelse err {
+        append_line(mut err_buf, mut allocator, fmt(mut allocator, "fit-arms fit: ${err}"))
+        return 1
+    }
+    let poses_text = prepared.poses_json orelse {
+        append_line(mut err_buf, mut allocator, "fit-arms fit: internal error: prepare_fit_outputs produced no poses.json")
+        return 1
+    }
+    let bodies_text_opt: ?Str = if parsed.write_bodies {
+        let bodies_text = prepared.bodies_json orelse {
+            append_line(mut err_buf, mut allocator, "fit-arms fit: internal error: prepare_fit_outputs produced no bodies.json")
+            return 1
+        }
+        some(bodies_text)
+    } else {
+        none
+    }
+
+    os::make_dir_all(parsed.out_dir) orelse err {
+        append_line(mut err_buf, mut allocator, fmt(mut allocator, "fit-arms fit: failed to create output directory '${parsed.out_dir}': ${err}"))
+        return 1
+    }
+    if not os::is_dir(parsed.out_dir) {
+        append_line(mut err_buf, mut allocator, fmt(mut allocator, "fit-arms fit: output path '${parsed.out_dir}' is not a directory"))
+        return 1
+    }
+
+    let out_poses_path = join_child(mut allocator, parsed.out_dir, "poses.json")
+    let mut poses_place = disk::Place.apart(mut allocator, out_poses_path)
+    disk::write_lasting(&mut poses_place, poses_text.as_bytes(), mode = os::Mode.Default) orelse err {
+        append_line(mut err_buf, mut allocator, fmt(mut allocator, "fit-arms fit: failed to write '${out_poses_path}': ${err}"))
+        return 1
+    }
+
+    if let bodies_text = bodies_text_opt {
+        let out_bodies_path = join_child(mut allocator, parsed.out_dir, "bodies.json")
+        let mut bodies_place = disk::Place.apart(mut allocator, out_bodies_path)
+        disk::write_lasting(&mut bodies_place, bodies_text.as_bytes(), mode = os::Mode.Default) orelse err {
+            append_line(
+                mut err_buf,
+                mut allocator,
+                fmt(
+                    mut allocator,
+                    "fit-arms fit: wrote '${out_poses_path}', but failed to write '${out_bodies_path}': ${err}; restore '${out_poses_path}' from git to keep poses.json and bodies.json in sync",
+                ),
+            )
+            return 1
+        }
+    }
+    return 0
+}
+
+struct CheckFlags {
+    base_dir:   Str,
+    fitted_dir: Str,
+    spec_path:  Str,
+    cfg:        check::CheckConfig,
+}
+
+fn check_tolerances_valid(cfg: check::CheckConfig) -> bool {
+    return math::is_finite(cfg.max_strike_mm) and
+        cfg.max_strike_mm >= 0.0 and
+        math::is_finite(cfg.max_landing_mm) and
+        cfg.max_landing_mm >= 0.0 and
+        math::is_finite(cfg.max_overall_mm) and
+        cfg.max_overall_mm >= 0.0 and
+        math::is_finite(cfg.max_guard_mm) and
+        cfg.max_guard_mm >= 0.0 and
+        math::is_finite(cfg.max_flat_deg) and
+        cfg.max_flat_deg >= 0.0
+}
+
+fn CheckFlags.parse(
+    allocator: *mut mem::Allocator,
+    sub_args:  []Str,
+    out_buf:   *mut String,
+    err_buf:   *mut String,
+) -> CheckFlags | FlagExit {
+    let raw = {
+        let defaults = check::CheckConfig.default()
+        let mut flags = flag::FlagSet(mut allocator, "fit-arms check")
+        let base_flag       = mut flags.add_str(mut allocator, "base-content", "content", "base content directory containing render/ and battle/")
+        let fitted_flag     = mut flags.add_str(mut allocator, "fitted-content", "content", "fitted content directory containing render/ (and optional battle/)")
+        let spec_flag       = mut flags.add_str(mut allocator, "spec", "", "optional turn spec JSON file for body-turn / hand_back / rides matching")
+        let rig_flag        = mut flags.add_str(mut allocator, "rig", defaults.rig_filter, "optional rig id filter (empty checks all rigs)")
+        let strike_mm_flag  = mut flags.add_float(mut allocator, "max-strike-mm", defaults.max_strike_mm, "maximum allowed strike drift in mm")
+        let landing_mm_flag = mut flags.add_float(mut allocator, "max-landing-mm", defaults.max_landing_mm, "maximum allowed landing drift in mm")
+        let overall_mm_flag = mut flags.add_float(mut allocator, "max-overall-mm", defaults.max_overall_mm, "maximum allowed overall blow drift across raise/strike/follow/recover in mm")
+        let guard_mm_flag   = mut flags.add_float(mut allocator, "max-guard-mm", defaults.max_guard_mm, "maximum allowed guard drift in mm")
+        let flat_deg_flag   = mut flags.add_float(mut allocator, "max-flat-deg", defaults.max_flat_deg, "maximum allowed blade-flat / board-normal angle drift across all blow samples and guards in deg")
+        if let code = parse_flags_code(&mut flags, mut allocator, sub_args, mut out_buf, mut err_buf) {
+            return FlagExit(code = code)
+        }
+        struct(
+            positional = flags.args(),
+            usage      = flags.usage(mut allocator).trim_suffix("\n"),
+            base_dir   = base_flag.get(&flags),
+            fitted_dir = fitted_flag.get(&flags),
+            spec_path  = spec_flag.get(&flags),
+            cfg        = check::CheckConfig(
+                rig_filter     = rig_flag.get(&flags),
+                max_strike_mm  = strike_mm_flag.get(&flags),
+                max_landing_mm = landing_mm_flag.get(&flags),
+                max_overall_mm = overall_mm_flag.get(&flags),
+                max_guard_mm   = guard_mm_flag.get(&flags),
+                max_flat_deg   = flat_deg_flag.get(&flags),
+            ),
+        )
+    }
+
+    if raw.positional.len() > 0 {
+        append_line(mut err_buf, mut allocator, fmt(mut allocator, "fit-arms check: unexpected positional argument '${raw.positional[0]}'"))
+        append_line(mut err_buf, mut allocator, raw.usage)
+        return FlagExit(code = 2)
+    }
+    if raw.base_dir == "" or raw.fitted_dir == "" {
+        append_line(mut err_buf, mut allocator, "fit-arms check: --base-content and --fitted-content must not be empty")
+        append_line(mut err_buf, mut allocator, raw.usage)
+        return FlagExit(code = 2)
+    }
+    if not check_tolerances_valid(raw.cfg) {
+        append_line(mut err_buf, mut allocator, "fit-arms check: drift tolerances must be finite and non-negative")
+        append_line(mut err_buf, mut allocator, raw.usage)
+        return FlagExit(code = 2)
+    }
+    if not validate_path_flag(mut allocator, "fit-arms check", "--base-content", raw.base_dir, mut err_buf) or
+        not validate_path_flag(mut allocator, "fit-arms check", "--fitted-content", raw.fitted_dir, mut err_buf) or
+        (raw.spec_path != "" and not validate_path_flag(mut allocator, "fit-arms check", "--spec", raw.spec_path, mut err_buf)) {
+        return FlagExit(code = 2)
+    }
+    return CheckFlags(base_dir = raw.base_dir, fitted_dir = raw.fitted_dir, spec_path = raw.spec_path, cfg = raw.cfg)
+}
+
+fn run_check_with(
+    allocator: *mut mem::Allocator,
+    sub_args:  []Str,
+    out_buf:   *mut String,
+    err_buf:   *mut String,
+) -> int {
+    let parsed = CheckFlags.parse(mut allocator, sub_args, mut out_buf, mut err_buf) orelse err {
+        return err.code
+    }
+    let opt_spec = if parsed.spec_path != "" {
+        some(spec::FitSpec.load(mut allocator, parsed.spec_path) orelse err {
+            append_line(mut err_buf, mut allocator, fmt(mut allocator, "fit-arms check: failed to load spec '${parsed.spec_path}': ${err}"))
+            return 2
+        })
+    } else {
+        none
+    }
+
+    let report = check::CheckReport.check_dirs(mut allocator, parsed.base_dir, parsed.fitted_dir, opt_spec, parsed.cfg) orelse err {
+        append_line(mut err_buf, mut allocator, fmt(mut allocator, "fit-arms check: ${err}"))
+        return 2
+    }
+    mut out_buf.push_str(mut allocator, check::format_check_report(mut allocator, &report))
+
+    if report.ok {
+        return 0
+    }
+    append_line(mut err_buf, mut allocator, fmt(mut allocator, "fit-arms check: FAILED (${report.failures.len()} failure(s))"))
+    for fail in report.failures {
+        append_line(
+            mut err_buf,
+            mut allocator,
+            fmt(mut allocator, "  ${fail.rig_id} ${fail.item_kind} ${fail.item_name} [${fail.chain_name}]: ${fail.fail_reason}"),
+        )
+    }
+    return 1
+}
+
+pub fn CliResult.run(allocator: *mut mem::Allocator, args: []Str) -> CliResult {
+    let mut out_buf = String.with_cap(mut allocator, 512)
+    let mut err_buf = String.with_cap(mut allocator, 256)
+    if args.len() == 0 {
+        append_line(&mut err_buf, mut allocator, "fit-arms: missing subcommand")
+        append_line(&mut err_buf, mut allocator, top_usage())
+        return CliResult(code = 2, stdout = out_buf.as_str(), stderr = err_buf.as_str())
+    }
+
+    let cmd      = args[0]
+    let sub_args = args.slice(1, args.len())
+    let code     = if cmd == {
+        "-h", "--help" => {
+            append_line(&mut out_buf, mut allocator, top_usage())
+            0
+        }
+        "help" => {
+            if sub_args.len() == 0 {
+                append_line(&mut out_buf, mut allocator, top_usage())
+                0
+            } else if sub_args.len() > 1 {
+                append_line(&mut err_buf, mut allocator, fmt(mut allocator, "fit-arms help: unexpected extra argument '${sub_args[1]}'"))
+                append_line(&mut err_buf, mut allocator, top_usage())
+                2
+            } else if sub_args[0] == "fit" {
+                run_fit_with(mut allocator, ["--help"], &mut out_buf, &mut err_buf)
+            } else if sub_args[0] == "check" {
+                run_check_with(mut allocator, ["--help"], &mut out_buf, &mut err_buf)
+            } else {
+                append_line(&mut err_buf, mut allocator, fmt(mut allocator, "fit-arms: unknown help topic '${sub_args[0]}'"))
+                append_line(&mut err_buf, mut allocator, top_usage())
+                2
+            }
+        }
+        "fit"   => run_fit_with(mut allocator, sub_args, &mut out_buf, &mut err_buf)
+        "check" => run_check_with(mut allocator, sub_args, &mut out_buf, &mut err_buf)
+        else    => {
+            append_line(&mut err_buf, mut allocator, fmt(mut allocator, "fit-arms: unknown subcommand '${cmd}'"))
+            append_line(&mut err_buf, mut allocator, top_usage())
+            2
+        }
+    }
+    return CliResult(code = code, stdout = out_buf.as_str(), stderr = err_buf.as_str())
+}
+
+pub fn run_cli(allocator: *mut mem::Allocator, args: []Str) -> int {
+    let res = CliResult.run(mut allocator, args)
+    if res.stdout.len() > 0 {
+        print(res.stdout)
+    }
+    if res.stderr.len() > 0 {
+        eprintln(res.stderr.trim_suffix("\n"))
+    }
+    return res.code
+}
+
+#alloc fn main() {
+    let mut arena     = #alloc mem::Arena.create(256 * mem::MB, name = "fit-arms")
+    let mut allocator = mut arena.allocator()
+    os::exit(run_cli(&mut allocator, os::args()))
+}
