@@ -25,17 +25,31 @@ import "./wire"
 // The first byte of a fight datagram after its prefix, beside the other kinds handshake lists.
 pub let KIND_FIGHT = 6
 
+// Wire sentinel for `Verdict.victim == -1` on `Fate.Miss`.
+let NO_VICTIM_WIRE = 0xffffffff
+
 // What the host found of a blow.
 pub enum Fate { Hit, Blocked, Miss }
 
 fn Fate.of(code: int) -> ?Fate {
-    return if code < #enum_count(Fate) then some(Fate(code)) else none
+    return if code >= 0 and code < #enum_count(Fate) then some(Fate(code)) else none
+}
+
+// Whether `fate` is valid for a `Struck` notification (`Hit` or `Blocked`; `Miss` belongs to `Verdict` only).
+pub fn valid_struck_fate(fate: Fate) -> bool {
+    return fate == Fate.Hit or fate == Fate.Blocked
+}
+
+fn Fate.struck_of(code: int) -> ?Fate {
+    let fate = Fate.of(code) orelse return none
+    return if valid_struck_fate(fate) then some(fate) else none
 }
 
 // The host's word on a player's blow.
 pub struct Verdict {
-    pub id:   int,   // the blow's event
-    pub fate: Fate,
+    pub id:     int,   // the blow's event
+    pub fate:   Fate,
+    pub victim: int,   // struck agent index on Hit or Blocked, -1 on Miss
 }
 
 // What became of a blow at the avatar.
@@ -44,6 +58,7 @@ pub struct Struck {
     pub victim:   int,    // the agent struck
     pub land:     int,    // the tick it landed
     pub fate:     Fate,   // Hit or Blocked
+    pub aim:      int,    // blow aim index (0..melee::AIMS_MOST - 1)
 }
 
 pub struct Down {
@@ -67,14 +82,17 @@ pub fn encode_down(down: *Down, allocator: *mut mem::Allocator) -> Array[u8] {
     for verdict in down.verdicts.slice(0, verdicts) {
         wire::put_u16(&mut out, mut allocator, wire::low_u16(verdict.id))
         wire::put_u8(&mut out, mut allocator, int(verdict.fate))
+        wire::put_u32(&mut out, mut allocator, if verdict.victim < 0 then NO_VICTIM_WIRE else verdict.victim)
     }
     let struck = min(down.struck.len(), SAID_MOST)
     wire::put_u8(&mut out, mut allocator, struck)
     for blow in down.struck.slice(0, struck) {
+        assert(valid_struck_fate(blow.fate), "struck fate must be Hit or Blocked: ${int(blow.fate)}")
+        assert(blow.aim >= 0 and blow.aim < melee::AIMS_MOST, "struck aim out of wire range: ${blow.aim}")
         wire::put_u32(&mut out, mut allocator, blow.attacker)
         wire::put_u32(&mut out, mut allocator, blow.victim)
         wire::put_u32(&mut out, mut allocator, blow.land)
-        wire::put_u8(&mut out, mut allocator, int(blow.fate))
+        wire::put_u8(&mut out, mut allocator, ((blow.aim & 7) << 2) | (int(blow.fate) & 3))
     }
     return out
 }
@@ -91,9 +109,14 @@ pub fn Down.decode(allocator: *mut mem::Allocator, bytes: []u8) -> ?Down {
     let verdicts      = {
         let mut read = Array[Verdict].with_cap(mut allocator, verdict_count)
         for _ in 0..verdict_count {
-            let id   = wire::get_u16(&mut cursor)
-            let fate = Fate.of(wire::get_u8(&mut cursor)) orelse return none
-            mut read.push(mut allocator, Verdict(id = id, fate = fate))
+            let id         = wire::get_u16(&mut cursor)
+            let fate       = Fate.of(wire::get_u8(&mut cursor)) orelse return none
+            let raw_victim = wire::get_u32(&mut cursor)
+            let victim     = if raw_victim == NO_VICTIM_WIRE then -1 else raw_victim
+            if (fate == Fate.Miss) != (victim < 0) {
+                return none
+            }
+            mut read.push(mut allocator, Verdict(id = id, fate = fate, victim = victim))
         }
         read
     }
@@ -103,8 +126,13 @@ pub fn Down.decode(allocator: *mut mem::Allocator, bytes: []u8) -> ?Down {
         let attacker = wire::get_u32(&mut cursor)
         let victim   = wire::get_u32(&mut cursor)
         let land     = wire::get_u32(&mut cursor)
-        let fate     = Fate.of(wire::get_u8(&mut cursor)) orelse return none
-        mut struck.push(mut allocator, Struck(attacker = attacker, victim = victim, land = land, fate = fate))
+        let packed   = wire::get_u8(&mut cursor)
+        if (packed >> 5) != 0 {
+            return none
+        }
+        let fate = Fate.struck_of(packed & 3) orelse return none
+        let aim  = (packed >> 2) & 7
+        mut struck.push(mut allocator, Struck(attacker = attacker, victim = victim, land = land, fate = fate, aim = aim))
     }
     if cursor.failed {
         return none
@@ -148,6 +176,18 @@ struct Strike {
 struct Told {
     struck: Struck,
     tick:   int,
+}
+
+// A PvP blow outcome queued during `judge_blows` for delivery to the struck player's seat once `judge.seats[seat]`
+// is released.
+struct PvpNotice {
+    owner:  int,
+    struck: Struck,
+}
+
+struct BlowRuling {
+    fate:   Fate,
+    victim: int,
 }
 
 // A released blow's interval [release, land] on `agent` during which that body may not hold or raise a guard.
@@ -390,7 +430,7 @@ pub fn hear(judge: *mut Judge, w: *mut world::World, seat: int, avatar: int, sai
     set at.seen = clamp(said.seen, at.seen, w.tick)
     // the wire says the events' numbers in 16 bits: each is read as the one nearest those the host has taken
     let verdict_ack = wire::widen_u16(at.taken, said.verdict_ack)
-    mut at.verdicts.remove_where({ verdict => verdict.id <= verdict_ack })
+    let _ = mut at.verdicts.remove_where({ verdict => verdict.id <= verdict_ack })
     let aims = w.melee.aims.len()
     for event in said.events {
         let id = wire::widen_u16(at.taken + 1, event.id)
@@ -405,7 +445,7 @@ pub fn hear(judge: *mut Judge, w: *mut world::World, seat: int, avatar: int, sai
         // Fence off delayed events stamped before this seat took ownership of its current body.
         if stamp < at.owned_since {
             if event.kind == uplink::EventKind.Blow {
-                keep(&mut at.verdicts, Verdict(id = id, fate = Fate.Miss))
+                keep(&mut at.verdicts, Verdict(id = id, fate = Fate.Miss, victim = -1))
             }
             continue
         }
@@ -475,7 +515,7 @@ pub fn hear(judge: *mut Judge, w: *mut world::World, seat: int, avatar: int, sai
                 set at.press  = -1
                 if not ready {
                     set w.cocked[avatar] = 0
-                    keep(&mut at.verdicts, Verdict(id = id, fate = Fate.Miss))
+                    keep(&mut at.verdicts, Verdict(id = id, fate = Fate.Miss, victim = -1))
                     continue
                 }
                 let land            = max(press + w.melee.wind_up_ticks, stamp + w.melee.release_ticks)
@@ -627,8 +667,8 @@ pub fn judge(judge: *mut Judge, w: *mut world::World, local: ?int, faces: []int)
         let blows   = mut judge.judge_blows(mut w, seat, w.players[seat].agent)
         let strikes = mut judge.judge_strikes(mut w, seat, faces[seat])
         set landed  = landed or blows or strikes
-        mut judge.seats[seat].told.remove_where({ told => told.tick + judge.repeat_ticks < w.tick })
-        mut judge.seats[seat].swings.remove_where({ window => window.land < judge.history.oldest() })
+        let _ = mut judge.seats[seat].told.remove_where({ told => told.tick + judge.repeat_ticks < w.tick })
+        let _ = mut judge.seats[seat].swings.remove_where({ window => window.land < judge.history.oldest() })
         forget_guards(&mut judge.seats[seat], judge.history.oldest())
     }
     for seat in 0..judge.seats.len() {
@@ -644,34 +684,43 @@ pub fn judge(judge: *mut Judge, w: *mut world::World, local: ?int, faces: []int)
 // the nearest enemy in reach of where they say the avatar stood, where the enemies stood then, and the guard it held.
 // Says whether any blow landed on someone.
 fn judge_blows(judge: *mut Judge, w: *mut world::World, seat: int, avatar: int) -> bool {
-    let mut at     = &mut judge.seats[seat]
-    let mut landed = false
-    for pending in at.pending {
-        if pending.land > w.tick {
-            continue
-        }
-        set at.owes = true
-        let fate    = if pending.striker != avatar or w.health[avatar] <= 0.0 {
-            Fate.Miss
-        } else {
-            let stood_x = judge.history.x_at(pending.land, avatar)
-            let stood_y = judge.history.y_at(pending.land, avatar)
-            let hit_pos = if w.units[pending.entry].mounted and w.melee.mounted_swing_drive_share > 0.0 {
-                // Mounted riders keep riding during wind-up: `pending.(x, y)` is the client's release-time position.
-                // Project it forward by the authoritative displacement from release to land iff history retains both
-                // ticks and this seat continuously owned `avatar` across the blow.
-                let oldest   = judge.history.oldest()
-                let can_proj = pending.release >= at.owned_since and pending.release >= oldest and pending.land >= oldest and judge.history.owner_at(pending.release, avatar) == seat and judge.history.owner_at(pending.land, avatar) == seat
-                if can_proj {
-                    let rel_x       = judge.history.x_at(pending.release, avatar)
-                    let rel_y       = judge.history.y_at(pending.release, avatar)
-                    let rel_trusted = (pending.x - rel_x) * (pending.x - rel_x) + (pending.y - rel_y) * (pending.y - rel_y) <= judge.trust_m * judge.trust_m
-                    if rel_trusted {
-                        let cand_x       = clamp(pending.x + (stood_x - rel_x), 0.0, w.width)
-                        let cand_y       = clamp(pending.y + (stood_y - rel_y), 0.0, w.height)
-                        let land_trusted = (cand_x - stood_x) * (cand_x - stood_x) + (cand_y - stood_y) * (cand_y - stood_y) <= judge.trust_m * judge.trust_m
-                        if land_trusted {
-                            struct(x = cand_x, y = cand_y)
+    let mut pvp = [PENDING_MOST]PvpNotice(fill = PvpNotice(
+        owner  = -1,
+        struck = Struck(attacker = 0, victim = 0, land = 0, fate = Fate.Hit, aim = 0),
+    ))
+    let mut pvp_count = 0
+    let mut landed    = false
+    {
+        let mut at = &mut judge.seats[seat]
+        for pending in at.pending {
+            if pending.land > w.tick {
+                continue
+            }
+            set at.owes = true
+            let ruling  = if pending.striker != avatar or w.health[avatar] <= 0.0 {
+                BlowRuling(fate = Fate.Miss, victim = -1)
+            } else {
+                let stood_x = judge.history.x_at(pending.land, avatar)
+                let stood_y = judge.history.y_at(pending.land, avatar)
+                let hit_pos = if w.units[pending.entry].mounted and w.melee.mounted_swing_drive_share > 0.0 {
+                    // Mounted riders keep riding during wind-up: `pending.(x, y)` is the client's release-time position.
+                    // Project it forward by the authoritative displacement from release to land iff history retains both
+                    // ticks and this seat continuously owned `avatar` across the blow.
+                    let oldest   = judge.history.oldest()
+                    let can_proj = pending.release >= at.owned_since and pending.release >= oldest and pending.land >= oldest and judge.history.owner_at(pending.release, avatar) == seat and judge.history.owner_at(pending.land, avatar) == seat
+                    if can_proj {
+                        let rel_x       = judge.history.x_at(pending.release, avatar)
+                        let rel_y       = judge.history.y_at(pending.release, avatar)
+                        let rel_trusted = (pending.x - rel_x) * (pending.x - rel_x) + (pending.y - rel_y) * (pending.y - rel_y) <= judge.trust_m * judge.trust_m
+                        if rel_trusted {
+                            let cand_x       = clamp(pending.x + (stood_x - rel_x), 0.0, w.width)
+                            let cand_y       = clamp(pending.y + (stood_y - rel_y), 0.0, w.height)
+                            let land_trusted = (cand_x - stood_x) * (cand_x - stood_x) + (cand_y - stood_y) * (cand_y - stood_y) <= judge.trust_m * judge.trust_m
+                            if land_trusted {
+                                struct(x = cand_x, y = cand_y)
+                            } else {
+                                struct(x = stood_x, y = stood_y)
+                            }
                         } else {
                             struct(x = stood_x, y = stood_y)
                         }
@@ -679,65 +728,76 @@ fn judge_blows(judge: *mut Judge, w: *mut world::World, seat: int, avatar: int) 
                         struct(x = stood_x, y = stood_y)
                     }
                 } else {
-                    struct(x = stood_x, y = stood_y)
+                    let trusted = (pending.x - stood_x) * (pending.x - stood_x) + (pending.y - stood_y) * (pending.y - stood_y) <= judge.trust_m * judge.trust_m
+                    struct(x = if trusted then pending.x else stood_x, y = if trusted then pending.y else stood_y)
                 }
-            } else {
-                let trusted = (pending.x - stood_x) * (pending.x - stood_x) + (pending.y - stood_y) * (pending.y - stood_y) <= judge.trust_m * judge.trust_m
-                struct(x = if trusted then pending.x else stood_x, y = if trusted then pending.y else stood_y)
-            }
-            let x     = hit_pos.x
-            let y     = hit_pos.y
-            let reach = w.units[pending.entry].weapons[pending.weapon_slot].reach
-            // the way it faced is believed as far as the host has the avatar face then, and no farther
-            let was  = judge.history.face_at(pending.release, avatar)
-            let face = if melee::face_gap(pending.face, was) <= judge.trust_steps then pending.face else was
-            // a rider's arc goes no farther than its torso turns from the way its horse faced when the blow was released
-            let turned = if w.units[pending.entry].mounted {
-                melee::face_within(face, judge.history.heading_at(pending.release, avatar), w.melee.torso_steps)
-            } else {
-                face
-            }
-            let victim = rewind::nearest_enemy(&judge.history, w, pending.land, avatar, x, y, melee::face_x(turned), melee::face_y(turned), reach)
-            if victim < 0 {
-                Fate.Miss
-            } else {
-                set landed = true
-                let owner  = judge.history.owner_at(pending.land, victim)
-                let held   = if owner >= 0 {
-                    guard_at(&judge.seats[owner], victim, pending.land)
+                let x     = hit_pos.x
+                let y     = hit_pos.y
+                let reach = w.units[pending.entry].weapons[pending.weapon_slot].reach
+                // the way it faced is believed as far as the host has the avatar face then, and no farther
+                let was  = judge.history.face_at(pending.release, avatar)
+                let face = if melee::face_gap(pending.face, was) <= judge.trust_steps then pending.face else was
+                // a rider's arc goes no farther than its torso turns from the way its horse faced when the blow was released
+                let turned = if w.units[pending.entry].mounted {
+                    melee::face_within(face, judge.history.heading_at(pending.release, avatar), w.melee.torso_steps)
                 } else {
-                    judge.history.guard_at(pending.land, victim)
+                    face
                 }
-                let their_x = judge.history.x_at(pending.land, victim)
-                let their_y = judge.history.y_at(pending.land, victim)
-                // what it was armed as then says how wide its guard is and what it wears
-                let victim_entry = judge.history.entry_at(pending.land, victim)
-                let covered      = covers(w, victim_entry, x, y, their_x, their_y, judge.history.face_at(pending.land, victim), held)
-                let from_x       = x - their_x
-                let from_y       = y - their_y
-                let stood        = w.health[victim] > 0.0
-                let stopped      = sim::land(mut w, victim, pending.entry, pending.weapon_slot, victim_entry, pending.aim, covered, from_x, from_y)
-                sim::check_horse_at(mut w, victim, pending.entry, pending.weapon_slot, pending.aim, stopped, judge.history.vel_x_at(pending.land, victim), judge.history.vel_y_at(pending.land, victim), from_x, from_y)
-                if stopped {
-                    if owner < 0 {
-                        sim::on_block(mut w, victim, pending.land)
-                    }
-                    Fate.Blocked
+                let victim = rewind::nearest_enemy(&judge.history, w, pending.land, avatar, x, y, melee::face_x(turned), melee::face_y(turned), reach)
+                if victim < 0 {
+                    BlowRuling(fate = Fate.Miss, victim = -1)
                 } else {
-                    if stood and w.health[victim] <= 0.0 {
-                        world::clear_dead_combat(mut w, victim)
-                        world::cancel_ai_cocks_on(mut w, victim)
+                    set landed = true
+                    let owner  = judge.history.owner_at(pending.land, victim)
+                    let held   = if owner >= 0 {
+                        guard_at(&judge.seats[owner], victim, pending.land)
+                    } else {
+                        judge.history.guard_at(pending.land, victim)
                     }
-                    Fate.Hit
+                    let their_x = judge.history.x_at(pending.land, victim)
+                    let their_y = judge.history.y_at(pending.land, victim)
+                    // what it was armed as then says how wide its guard is and what it wears
+                    let victim_entry = judge.history.entry_at(pending.land, victim)
+                    let covered      = covers(w, victim_entry, x, y, their_x, their_y, judge.history.face_at(pending.land, victim), held)
+                    let from_x       = x - their_x
+                    let from_y       = y - their_y
+                    let stood        = w.health[victim] > 0.0
+                    let stopped      = sim::land(mut w, victim, pending.entry, pending.weapon_slot, victim_entry, pending.aim, covered, from_x, from_y)
+                    sim::check_horse_at(mut w, victim, pending.entry, pending.weapon_slot, pending.aim, stopped, judge.history.vel_x_at(pending.land, victim), judge.history.vel_y_at(pending.land, victim), from_x, from_y)
+                    let fate = if stopped {
+                        if owner < 0 {
+                            sim::on_block(mut w, victim, pending.land)
+                        }
+                        Fate.Blocked
+                    } else {
+                        if stood and w.health[victim] <= 0.0 {
+                            world::clear_dead_combat(mut w, victim)
+                            world::cancel_ai_cocks_on(mut w, victim)
+                        }
+                        Fate.Hit
+                    }
+                    if owner >= 0 and owner != seat {
+                        set pvp[pvp_count] = PvpNotice(
+                            owner  = owner,
+                            struck = Struck(attacker = pending.striker, victim = victim, land = pending.land, fate = fate, aim = pending.aim),
+                        )
+                        set pvp_count += 1
+                    }
+                    BlowRuling(fate = fate, victim = victim)
                 }
             }
+            if pending.striker == avatar {
+                set w.stopped[avatar] = ruling.fate == Fate.Blocked
+            }
+            keep(&mut at.verdicts, Verdict(id = pending.id, fate = ruling.fate, victim = ruling.victim))
         }
-        if pending.striker == avatar {
-            set w.stopped[avatar] = fate == Fate.Blocked
-        }
-        keep(&mut at.verdicts, Verdict(id = pending.id, fate = fate))
+        let _ = mut at.pending.remove_where({ pending => pending.land <= w.tick })
     }
-    mut at.pending.remove_where({ pending => pending.land <= w.tick })
+    for idx in 0..pvp_count {
+        let notice = pvp[idx]
+        keep(&mut judge.seats[notice.owner].told, Told(struck = notice.struck, tick = w.tick))
+        set judge.seats[notice.owner].owes = true
+    }
     return landed
 }
 
@@ -794,15 +854,17 @@ fn judge_strikes(judge: *mut Judge, w: *mut world::World, seat: int, newest: int
             if w.wind[strike.attacker] == 0 and w.cocked[strike.attacker] == 0 {
                 set w.stopped[strike.attacker] = stopped
             }
-            let struck = Struck(attacker = strike.attacker, victim = strike.victim, land = strike.land, fate = if stopped {
-                Fate.Blocked
-            } else {
-                Fate.Hit
-            })
+            let struck = Struck(
+                attacker = strike.attacker,
+                victim   = strike.victim,
+                land     = strike.land,
+                fate     = if stopped then Fate.Blocked else Fate.Hit,
+                aim      = strike.aim,
+            )
             keep(&mut at.told, Told(struck = struck, tick = w.tick))
         }
     }
-    mut at.strikes.remove_where({ strike => strike.land <= due })
+    let _ = mut at.strikes.remove_where({ strike => strike.land <= due })
     return landed
 }
 
@@ -899,6 +961,7 @@ pub fn put(judge: *Judge, sink: *mut bytes::Sink) {
         for verdict in at.verdicts {
             mut sink.put_i32(verdict.id)
             mut sink.put_i32(int(verdict.fate))
+            mut sink.put_i32(verdict.victim)
         }
         mut sink.put_i32(at.strikes.len())
         for strike in at.strikes {
@@ -912,10 +975,12 @@ pub fn put(judge: *Judge, sink: *mut bytes::Sink) {
         }
         mut sink.put_i32(at.told.len())
         for told in at.told {
+            assert(valid_struck_fate(told.struck.fate), "told blow fate must be Hit or Blocked: ${int(told.struck.fate)}")
             mut sink.put_i32(told.struck.attacker)
             mut sink.put_i32(told.struck.victim)
             mut sink.put_i32(told.struck.land)
             mut sink.put_i32(int(told.struck.fate))
+            mut sink.put_i32(told.struck.aim)
             mut sink.put_i32(told.tick)
         }
     }
@@ -1305,14 +1370,18 @@ pub fn get(
         mut at.verdicts.clear()
         let verdicts = mut source.get_i32_in(0, VERDICTS_MOST, "the verdicts owed") orelse return
         for _ in 0..verdicts {
-            let id   = mut source.get_i32_in(0, bytes::NUMBER_MOST, "a verdict's event")   orelse return
-            let fate = mut source.get_i32_in(0, #enum_count(Fate) - 1, "a verdict's fate") orelse return
-            let _ = mut at.verdicts.try_push(Verdict(id = id, fate = Fate(fate)))
+            let id     = mut source.get_i32_in(0, bytes::NUMBER_MOST, "a verdict's event")   orelse return
+            let fate   = mut source.get_i32_in(0, #enum_count(Fate) - 1, "a verdict's fate") orelse return
+            let victim = mut source.get_i32_in(-1, w.count - 1, "a verdict's victim")        orelse return
+            if (Fate(fate) == Fate.Miss) != (victim < 0) {
+                return bytes::Unusable(why = bytes::Why.Corrupt(what = "a verdict's fate disagrees with its victim"))
+            }
+            let _ = mut at.verdicts.try_push(Verdict(id = id, fate = Fate(fate), victim = victim))
         }
         for cancel_idx in 0..cancelled_pend_count {
             let cid = cancelled_pend_ids[cancel_idx]
             if not at.verdicts.contains_where({ verdict => verdict.id == cid }) {
-                keep(&mut at.verdicts, Verdict(id = cid, fate = Fate.Miss))
+                keep(&mut at.verdicts, Verdict(id = cid, fate = Fate.Miss, victim = -1))
                 set at.owes = true
             }
         }
@@ -1346,14 +1415,20 @@ pub fn get(
             let _ = mut at.strikes.try_push(Strike(attacker = attacker, victim = victim, attacker_entry = attacker_entry, attacker_slot = attacker_slot, victim_entry = victim_entry, aim = aim, land = land))
         }
         mut at.told.clear()
-        let told = mut source.get_i32_in(0, STRIKES_MOST, "the blows at the avatar told") orelse return
+        let told         = mut source.get_i32_in(0, STRIKES_MOST, "the blows at the avatar told") orelse return
+        let max_told_aim = if content_changed then melee::AIMS_MOST - 1 else aims - 1
         for _ in 0..told {
-            let attacker = mut source.get_i32_in(0, w.count - 1, "a told blow's attacker")       orelse return
-            let victim   = mut source.get_i32_in(0, w.count - 1, "a told blow's victim")         orelse return
-            let land     = mut source.get_i32_in(0, w.tick, "the tick a told blow landed at")    orelse return
-            let fate     = mut source.get_i32_in(0, #enum_count(Fate) - 1, "a told blow's fate") orelse return
-            let tick     = mut source.get_i32_in(0, w.tick + 1, "the tick a blow was told at")   orelse return
-            let _ = mut at.told.try_push(Told(struck = Struck(attacker = attacker, victim = victim, land = land, fate = Fate(fate)), tick = tick))
+            let attacker  = mut source.get_i32_in(0, w.count - 1, "a told blow's attacker")       orelse return
+            let victim    = mut source.get_i32_in(0, w.count - 1, "a told blow's victim")         orelse return
+            let land      = mut source.get_i32_in(0, w.tick, "the tick a told blow landed at")    orelse return
+            let fate_code = mut source.get_i32_in(0, #enum_count(Fate) - 1, "a told blow's fate") orelse return
+            let fate      = Fate.struck_of(fate_code)                                             orelse return bytes::Unusable(why = bytes::Why.Corrupt(what = "a told blow's fate must be Hit or Blocked"))
+            let aim       = mut source.get_i32_in(0, max_told_aim, "a told blow's aim")           orelse return
+            let tick      = mut source.get_i32_in(0, w.tick + 1, "the tick a blow was told at")   orelse return
+            if content_changed and aim >= aims {
+                continue
+            }
+            let _ = mut at.told.try_push(Told(struck = Struck(attacker = attacker, victim = victim, land = land, fate = fate, aim = aim), tick = tick))
         }
     }
 }

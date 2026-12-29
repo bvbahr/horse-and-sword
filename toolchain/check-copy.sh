@@ -1,11 +1,16 @@
 #!/usr/bin/env bash
 # check-copy.sh [<commit> [tests]]: runs the quick checks and the records check on a copy of what is staged, or of a
-# commit, and with `tests` the tests too. In a checkout, an edit that is not part of what is checked, often another
-# agent's, could hide a fault or be one. Run from the top of a checkout.
+# commit. With `tests` it runs the tests there too, unless they have passed on the same code, and records the pass. In
+# a checkout, whatever is not part of what is checked could hide a fault or be one: an edit, often another agent's, made
+# while the checks run, a file that git ignores, a tool that mise.local.toml pins. Run from the top of a checkout.
 set -euo pipefail
 shopt -s inherit_errexit
 # shellcheck source=toolchain/env.sh
 . "$(dirname "${BASH_SOURCE[0]}")/env.sh"
+# shellcheck source=toolchain/passed.sh
+. "$(dirname "${BASH_SOURCE[0]}")/passed.sh"
+# shellcheck source=toolchain/turn.sh
+. "$(dirname "${BASH_SOURCE[0]}")/turn.sh"
 
 # Each run has a folder of its own, since several agents work from one checkout at once.
 copies=$HAS_BUILD/copies
@@ -18,6 +23,8 @@ trap 'rm -rf "$run"' EXIT
 trap 'exit 1' HUP INT TERM
 
 if (($#)); then
+    code=$(code_of "$1")
+    name=$(git log -1 --format='%h (%s)' "$1")
     export GIT_INDEX_FILE=$run/index
     git read-tree "$1"
 fi
@@ -37,8 +44,19 @@ check() {
 check quick
 # `dp check --staged` would judge the records in the checkout, where other agents' unfinished ones lie.
 dp check --root .work
-if [[ ${2:-} == tests ]]; then
-    # A pass is recorded for the code without these (toolchain/passed.sh), so a test that reads them has to fail.
-    rm -rf .work docs
-    check tests
+[[ ${2:-} == tests ]] || exit 0
+
+if ! has_passed "$code"; then
+    take_turn
+    # The run waited for may have had the same code.
+    if ! has_passed "$code"; then
+        # A pass is recorded for the code without these (toolchain/passed.sh), so a test that reads them has to fail.
+        rm -rf .work docs
+        check tests 9>&-
+        record_pass "$code" "$1"
+        echo "check: $name passed, and may go to main"
+        exit 0
+    fi
 fi
+echo "check: $name is sound, and may go to main. The tests were not run, since they passed on the same code:"
+cat "$HAS_BUILD/passed/$code"
