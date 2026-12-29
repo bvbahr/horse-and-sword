@@ -9,19 +9,24 @@ spawning nested subreaper children.
 
 from __future__ import annotations
 
+from contextlib import ExitStack
 import ctypes
+import errno
 import os
 from pathlib import Path
 import signal
+import subprocess
 import sys
 import tempfile
 import textwrap
 import unittest
+from unittest import mock
 
 _REPO_ROOT = str(Path(__file__).resolve().parent.parent)
 if _REPO_ROOT not in sys.path:
     sys.path.insert(0, _REPO_ROOT)
 
+from dev import smoke_test_harness  # noqa: E402
 from dev.smoke_test_harness import (  # noqa: E402
     CliResult,
     FIND_XVFB_SNIPPET,
@@ -42,6 +47,49 @@ from dev.smoke_test_harness import (  # noqa: E402
 
 setUpModule = set_up_subreaper_module
 tearDownModule = tear_down_subreaper_module
+
+_SYS_PIDFD_OPEN = 434
+
+_PIDFD_SEND_SIGNAL_SNIPPET = """
+def pidfd_send_signal(fd, sig):
+    if hasattr(signal, "pidfd_send_signal"):
+        signal.pidfd_send_signal(fd, sig)
+        return
+    libc = ctypes.CDLL(None, use_errno=True)
+    if hasattr(libc, "pidfd_send_signal"):
+        libc.pidfd_send_signal.argtypes = [ctypes.c_int, ctypes.c_int, ctypes.c_void_p, ctypes.c_uint]
+        libc.pidfd_send_signal.restype = ctypes.c_int
+        ctypes.set_errno(0)
+        rc = libc.pidfd_send_signal(fd, sig, None, 0)
+    else:
+        libc.syscall.argtypes = [ctypes.c_long, ctypes.c_int, ctypes.c_int, ctypes.c_void_p, ctypes.c_uint]
+        libc.syscall.restype = ctypes.c_long
+        ctypes.set_errno(0)
+        rc = libc.syscall(424, fd, sig, None, 0)
+    if rc != 0:
+        err = ctypes.get_errno()
+        raise OSError(err, os.strerror(err), "pidfd_send_signal")
+"""
+
+
+def _pidfd_open(pid: int) -> int:
+    if hasattr(os, "pidfd_open"):
+        return os.pidfd_open(pid, 0)
+    libc = ctypes.CDLL(None, use_errno=True)
+    if hasattr(libc, "pidfd_open"):
+        libc.pidfd_open.argtypes = [ctypes.c_int, ctypes.c_uint]
+        libc.pidfd_open.restype = ctypes.c_int
+        ctypes.set_errno(0)
+        fd = int(libc.pidfd_open(pid, 0))
+    else:
+        libc.syscall.argtypes = [ctypes.c_long, ctypes.c_int, ctypes.c_uint]
+        libc.syscall.restype = ctypes.c_long
+        ctypes.set_errno(0)
+        fd = int(libc.syscall(_SYS_PIDFD_OPEN, pid, 0))
+    if fd < 0:
+        err = ctypes.get_errno()
+        raise OSError(err, os.strerror(err), "pidfd_open")
+    return fd
 
 
 @unittest.skipUnless(sys.platform == "linux", "smoke tests require Linux PR_SET_CHILD_SUBREAPER")
@@ -103,6 +151,119 @@ class SmokeTestHarnessTests(unittest.TestCase):
                         ready_timeout_s=2.0,
                     )
                 self.assertIn("exited with 7", str(exit_ctx.exception))
+                self._assert_echild()
+
+            with self.subTest(case="exited_after_ready_before_signal"):
+                ready_exit_f = os.path.join(td, "ready-then-exit")
+                ready_exit_code = WAIT_STOPPED_SNIPPET + textwrap.dedent("""
+                    import os, signal, subprocess, sys, time
+                    gc = subprocess.Popen(
+                        [sys.executable, "-B", "-c", "import time; time.sleep(60)"],
+                        stdin=subprocess.DEVNULL,
+                        stdout=subprocess.DEVNULL,
+                        stderr=subprocess.DEVNULL,
+                        start_new_session=True,
+                    )
+                    os.kill(gc.pid, signal.SIGSTOP)
+                    wait_until_stopped(gc.pid)
+                    tmp = sys.argv[1] + ".tmp"
+                    with open(tmp, "w", encoding="utf-8") as rf:
+                        rf.write(f"{gc.pid}\\n")
+                    os.replace(tmp, sys.argv[1])
+                    os._exit(0)
+                """)
+                real_popen = subprocess.Popen
+                real_path = smoke_test_harness.Path
+                seen_proc: list[subprocess.Popen[bytes]] = []
+
+                def _capture_popen(*args: object, **kwargs: object) -> subprocess.Popen[bytes]:
+                    proc = real_popen(*args, **kwargs)  # type: ignore[call-overload]
+                    seen_proc.append(proc)
+                    return proc
+
+                class _WaitExitOnReadyPath:
+                    def __init__(self, target: str) -> None:
+                        self._path = real_path(target)
+                        self._target = target
+
+                    def exists(self) -> bool:
+                        if not self._path.exists():
+                            return False
+                        if self._target == ready_exit_f and seen_proc and seen_proc[0].returncode is None:
+                            cpid = seen_proc[0].pid
+                            dl = smoke_test_harness.time.monotonic() + 5.0
+                            while smoke_test_harness.time.monotonic() < dl:
+                                with open(f"/proc/{cpid}/stat", "rb") as sf:
+                                    raw = sf.read()
+                                cols = raw[raw.rfind(b")") + 2 :].split() if b")" in raw else []
+                                if cols and cols[0] == b"Z":
+                                    break
+                                smoke_test_harness.time.sleep(0.005)
+                            else:
+                                raise AssertionError(f"pid {cpid} never entered state Z")
+                        return True
+
+                with (
+                    mock.patch.object(subprocess, "Popen", side_effect=_capture_popen),
+                    mock.patch.object(smoke_test_harness, "Path", _WaitExitOnReadyPath),
+                    self.assertRaises(AssertionError) as after_ready_ctx,
+                ):
+                    run_cli(
+                        [sys.executable, "-B", "-c", ready_exit_code, ready_exit_f],
+                        env=self._env(),
+                        timeout_s=5.0,
+                        signal_on_ready=(ready_exit_f, signal.SIGTERM),
+                        ready_timeout_s=5.0,
+                    )
+                gc_pid = int(Path(ready_exit_f).read_text(encoding="utf-8").strip())
+                self.assertIn("exited with 0 after ready_path", str(after_ready_ctx.exception))
+                self.assertIn(f"leaked_pids=[{gc_pid}]", str(after_ready_ctx.exception))
+                self._assert_echild()
+
+            with self.subTest(case="process_lookup_error_on_ready_signal"):
+                ready_esrch_f = os.path.join(td, "ready-esrch")
+                ready_esrch_code = WAIT_STOPPED_SNIPPET + textwrap.dedent("""
+                    import os, signal, subprocess, sys, time
+                    gc = subprocess.Popen(
+                        [sys.executable, "-B", "-c", "import time; time.sleep(60)"],
+                        stdin=subprocess.DEVNULL,
+                        stdout=subprocess.DEVNULL,
+                        stderr=subprocess.DEVNULL,
+                        start_new_session=True,
+                    )
+                    os.kill(gc.pid, signal.SIGSTOP)
+                    wait_until_stopped(gc.pid)
+                    tmp = sys.argv[1] + ".tmp"
+                    with open(tmp, "w", encoding="utf-8") as rf:
+                        rf.write(f"{gc.pid}\\n")
+                    os.replace(tmp, sys.argv[1])
+                    time.sleep(60)
+                """)
+                real_kill = smoke_test_harness.os.kill
+                raised_once = False
+
+                def _fail_term_once(pid: int, sig: int) -> None:
+                    nonlocal raised_once
+                    if sig == signal.SIGTERM and not raised_once:
+                        raised_once = True
+                        raise ProcessLookupError(errno.ESRCH, "No such process")
+                    real_kill(pid, sig)
+
+                with (
+                    mock.patch.object(smoke_test_harness.os, "kill", side_effect=_fail_term_once),
+                    self.assertRaises(AssertionError) as esrch_ctx,
+                ):
+                    run_cli(
+                        [sys.executable, "-B", "-c", ready_esrch_code, ready_esrch_f],
+                        env=self._env(),
+                        timeout_s=5.0,
+                        signal_on_ready=(ready_esrch_f, signal.SIGTERM),
+                        ready_timeout_s=5.0,
+                    )
+                gc_pid = int(Path(ready_esrch_f).read_text(encoding="utf-8").strip())
+                self.assertTrue(raised_once)
+                self.assertIn("disappeared after ready_path", str(esrch_ctx.exception))
+                self.assertIn(f"leaked_pids=[{gc_pid}]", str(esrch_ctx.exception))
                 self._assert_echild()
 
             with self.subTest(case="signal_on_ready_delivers_sigterm"):
@@ -177,9 +338,10 @@ class SmokeTestHarnessTests(unittest.TestCase):
         self.assertEqual(post_ctx.exception.signum, signal.SIGTERM)
 
     def test_sigterm_aborts_unittest_suite_in_process_and_drains_sigstop_grandchild(self) -> None:
-        child_code = WAIT_STOPPED_SNIPPET + textwrap.dedent("""
-            import os, signal, subprocess, sys, time
-            assert signal.getsignal(signal.SIGTERM) == signal.SIG_DFL, "child did not inherit SIGTERM=SIG_DFL"
+        child_code = WAIT_STOPPED_SNIPPET + _PIDFD_SEND_SIGNAL_SNIPPET + textwrap.dedent("""
+            import ctypes, os, signal, subprocess, sys, time
+            if signal.getsignal(signal.SIGTERM) != signal.SIG_DFL:
+                raise SystemExit("child did not inherit SIGTERM=SIG_DFL")
             gc = subprocess.Popen(
                 [sys.executable, "-B", "-c", "import time; time.sleep(60)"],
                 stdin=subprocess.DEVNULL,
@@ -193,7 +355,11 @@ class SmokeTestHarnessTests(unittest.TestCase):
             with open(tmp, "w", encoding="utf-8") as rf:
                 rf.write(f"{os.getpid()} {gc.pid}\\n")
             os.replace(tmp, sys.argv[1])
-            os.kill(os.getppid(), signal.SIGTERM)
+            worker_pidfd = int(sys.argv[2])
+            try:
+                pidfd_send_signal(worker_pidfd, signal.SIGTERM)
+            finally:
+                os.close(worker_pidfd)
             time.sleep(60)
         """)
 
@@ -201,6 +367,7 @@ class SmokeTestHarnessTests(unittest.TestCase):
             ready_f = os.path.join(td, "child-ready")
             second_ran = False
             inner_td_path: list[str] = []
+            opened_pidfd: list[int] = []
             unexpected_res: list[CliResult] = []
             env = self._env()
 
@@ -208,12 +375,18 @@ class SmokeTestHarnessTests(unittest.TestCase):
                 __module__ = "_inproc_sigterm_suite"
 
                 def test_stops_on_sigterm(self) -> None:
-                    with tempfile.TemporaryDirectory(prefix=TEMP_PREFIX) as inner_td:
+                    with ExitStack() as stack:
+                        inner_td = stack.enter_context(tempfile.TemporaryDirectory(prefix=TEMP_PREFIX))
                         inner_td_path.append(inner_td)
+                        with defer_termination():
+                            worker_pidfd = _pidfd_open(os.getpid())
+                            stack.callback(os.close, worker_pidfd)
+                            opened_pidfd.append(worker_pidfd)
                         res = run_cli(
-                            [sys.executable, "-B", "-c", child_code, ready_f],
+                            [sys.executable, "-B", "-c", child_code, ready_f, str(worker_pidfd)],
                             env=env,
                             timeout_s=15.0,
+                            pass_fds=(worker_pidfd,),
                         )
                         unexpected_res.append(res)
 
@@ -238,6 +411,10 @@ class SmokeTestHarnessTests(unittest.TestCase):
                     f"TestTerminated not raised; unexpected_res={unexpected_res!r}, "
                     f"errors={result.errors!r}, failures={result.failures!r}"
                 )
+            self.assertEqual(len(opened_pidfd), 1)
+            with self.assertRaises(OSError) as fd_ctx:
+                os.fstat(opened_pidfd[0])
+            self.assertEqual(fd_ctx.exception.errno, errno.EBADF)
             self.assertIsInstance(term_exc, KeyboardInterrupt)
             self.assertEqual(term_exc.signum, signal.SIGTERM)
             self.assertFalse(second_ran)

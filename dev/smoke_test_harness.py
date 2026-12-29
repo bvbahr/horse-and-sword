@@ -252,6 +252,7 @@ def run_cli(
     timeout_s: float = 20.0,
     signal_on_ready: tuple[str, int] | None = None,
     ready_timeout_s: float = 5.0,
+    pass_fds: Sequence[int] = (),
 ) -> CliResult:
     proc: subprocess.Popen[bytes] | None = None
     timed_out = False
@@ -271,6 +272,7 @@ def run_cli(
                     env=env,
                     cwd=run_cwd,
                     start_new_session=True,
+                    pass_fds=pass_fds,
                 )
             if signal_on_ready is not None:
                 ready_path, sig = signal_on_ready
@@ -281,9 +283,19 @@ def run_cli(
                         break
                     time.sleep(min(0.01, rem))
                 if Path(ready_path).exists():
-                    if proc.poll() is None:
-                        with suppress(ProcessLookupError):
+                    if proc.poll() is not None:
+                        ready_error = (
+                            f"process exited with {proc.returncode} after ready_path {ready_path!r} "
+                            f"appeared before signal {sig} could be delivered"
+                        )
+                    else:
+                        try:
                             os.kill(proc.pid, sig)
+                        except ProcessLookupError:
+                            ready_error = (
+                                f"process disappeared after ready_path {ready_path!r} "
+                                f"appeared before signal {sig} could be delivered"
+                            )
                 elif proc.poll() is None:
                     ready_error = f"ready_path {ready_path!r} did not appear within {ready_timeout_s}s"
                 else:
