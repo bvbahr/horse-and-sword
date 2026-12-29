@@ -1,0 +1,926 @@
+// Pure in-memory JSON emitters and core-reader validators for fitted poses.json and bodies.json.
+// Preserves exact unrounded input precision on untouched zero-turn poses, materializes detached
+// "like" rigs matching core parry inheritance, reclassifies torso/hips blocks symmetrically around
+// waist_y, and validates prepared outputs via core readers before any disk I/O.
+import "std/json"
+import "std/math"
+import "std/math32"
+import "std/vecmath"
+import "../../core/battle/melee"
+import "../../core/content/reader"
+import "../../core/shapes/bodies"
+import "../../core/shapes/poses"
+import "./fitter"
+import "./math3"
+
+pub error EmitError {
+    why: Str,
+}
+
+pub #impl(core::fmt) fn format(err: EmitError, w: *mut string::Writer) {
+    write(mut w, "fit_arms emit: ${err.why}")
+}
+
+pub struct PreparedOutputs {
+    pub poses_json:  ?Str,
+    pub bodies_json: ?Str,
+}
+
+fn to_finite_f32(value: f64) -> ?f32 {
+    if not math::is_finite(value) or abs(value) > math::MAX_F32 {
+        return none
+    }
+    return some(f32(value))
+}
+
+fn is_safe_fit_number(value: f64) -> bool {
+    return math::is_finite(value) and abs(value) <= 1e9
+}
+
+fn validate_turn_numbers(allocator: *mut mem::Allocator, context: Str, limb_id: Str, turn: math3::Turn64) -> Nothing | EmitError {
+    if not is_safe_fit_number(turn.pitch_deg) {
+        return EmitError(why = fmt(mut allocator, "${context}.${limb_id}.pitch_deg=${turn.pitch_deg} must be finite and within [-1e9, 1e9]"))
+    }
+    if not is_safe_fit_number(turn.roll_deg) {
+        return EmitError(why = fmt(mut allocator, "${context}.${limb_id}.roll_deg=${turn.roll_deg} must be finite and within [-1e9, 1e9]"))
+    }
+    if not is_safe_fit_number(turn.yaw_deg) {
+        return EmitError(why = fmt(mut allocator, "${context}.${limb_id}.yaw_deg=${turn.yaw_deg} must be finite and within [-1e9, 1e9]"))
+    }
+    if not is_safe_fit_number(turn.shift.x) or not is_safe_fit_number(turn.shift.y) or not is_safe_fit_number(turn.shift.z) {
+        return EmitError(why = fmt(mut allocator, "${context}.${limb_id}.shift must be finite and within [-1e9, 1e9]"))
+    }
+}
+
+fn validate_fit_result_numbers(allocator: *mut mem::Allocator, fit: *fitter::FitResult) -> Nothing | EmitError {
+    for limb in fit.limbs {
+        if not is_safe_fit_number(limb.joint.x) or not is_safe_fit_number(limb.joint.y) or not is_safe_fit_number(limb.joint.z) {
+            return EmitError(why = fmt(mut allocator, "rig '${fit.rig_id}' limb '${limb.id}' joint must be finite and within [-1e9, 1e9]"))
+        }
+    }
+    for blow in fit.blows {
+        for fpose in blow.poses {
+            for row in fpose.rows {
+                if not is_safe_fit_number(row.turn.pitch_deg) or
+                    not is_safe_fit_number(row.turn.roll_deg) or
+                    not is_safe_fit_number(row.turn.yaw_deg) or
+                    not is_safe_fit_number(row.turn.shift.x) or
+                    not is_safe_fit_number(row.turn.shift.y) or
+                    not is_safe_fit_number(row.turn.shift.z) {
+                    let ctx = fmt(mut allocator, "rig '${fit.rig_id}' blow '${blow.kind}'.${fpose.name}").as_str()
+                    validate_turn_numbers(mut allocator, ctx, row.limb, row.turn) orelse return
+                }
+            }
+        }
+    }
+    for guard in fit.guards {
+        for row in guard.pose {
+            if not is_safe_fit_number(row.turn.pitch_deg) or
+                not is_safe_fit_number(row.turn.roll_deg) or
+                not is_safe_fit_number(row.turn.yaw_deg) or
+                not is_safe_fit_number(row.turn.shift.x) or
+                not is_safe_fit_number(row.turn.shift.y) or
+                not is_safe_fit_number(row.turn.shift.z) {
+                let ctx = fmt(mut allocator, "rig '${fit.rig_id}' guard '${guard.aim}'").as_str()
+                validate_turn_numbers(mut allocator, ctx, row.limb, row.turn) orelse return
+            }
+        }
+    }
+}
+
+// Formats joint coordinates up to 4 decimals, trimming trailing zeros while keeping at least 1 fractional digit.
+fn fmt_joint_coord(allocator: *mut mem::Allocator, value: f64) -> Str {
+    let scaled = int(round(value * 10000.0))
+    if scaled == 0 {
+        return "0.0"
+    }
+    let neg    = scaled < 0
+    let mag    = if neg then -scaled else scaled
+    let whole  = mag / 10000
+    let frac   = mag % 10000
+    let digit1 = frac / 1000
+    let digit2 = (frac / 100) % 10
+    let digit3 = (frac / 10) % 10
+    let digit4 = frac % 10
+    let sign   = if neg then "-" else ""
+    if digit4 != 0 {
+        return fmt(mut allocator, "${sign}${whole}.${digit1}${digit2}${digit3}${digit4}").as_str()
+    }
+    if digit3 != 0 {
+        return fmt(mut allocator, "${sign}${whole}.${digit1}${digit2}${digit3}").as_str()
+    }
+    if digit2 != 0 {
+        return fmt(mut allocator, "${sign}${whole}.${digit1}${digit2}").as_str()
+    }
+    return fmt(mut allocator, "${sign}${whole}.${digit1}").as_str()
+}
+
+// Formats unrounded sub-tenth / sub-mm values up to 6 decimals, trimming trailing zeros while keeping >= 1 decimal.
+fn fmt_micro(allocator: *mut mem::Allocator, value: f64) -> Str {
+    let scaled = int(round(value * 1000000.0))
+    if scaled == 0 {
+        return "0.0"
+    }
+    let neg    = scaled < 0
+    let mag    = if neg then -scaled else scaled
+    let whole  = mag / 1000000
+    let frac   = mag % 1000000
+    let digit1 = frac / 100000
+    let digit2 = (frac / 10000) % 10
+    let digit3 = (frac / 1000) % 10
+    let digit4 = (frac / 100) % 10
+    let digit5 = (frac / 10) % 10
+    let digit6 = frac % 10
+    let sign   = if neg then "-" else ""
+    if digit6 != 0 {
+        return fmt(mut allocator, "${sign}${whole}.${digit1}${digit2}${digit3}${digit4}${digit5}${digit6}").as_str()
+    }
+    if digit5 != 0 {
+        return fmt(mut allocator, "${sign}${whole}.${digit1}${digit2}${digit3}${digit4}${digit5}").as_str()
+    }
+    if digit4 != 0 {
+        return fmt(mut allocator, "${sign}${whole}.${digit1}${digit2}${digit3}${digit4}").as_str()
+    }
+    if digit3 != 0 {
+        return fmt(mut allocator, "${sign}${whole}.${digit1}${digit2}${digit3}").as_str()
+    }
+    if digit2 != 0 {
+        return fmt(mut allocator, "${sign}${whole}.${digit1}${digit2}").as_str()
+    }
+    return fmt(mut allocator, "${sign}${whole}.${digit1}").as_str()
+}
+
+fn fmt_angle_preserving(allocator: *mut mem::Allocator, value: f64) -> Str {
+    if abs(value - math3::round_tenths(value)) <= 1e-6 {
+        return math3::fmt_tenths(mut allocator, value)
+    }
+    return fmt_micro(mut allocator, value)
+}
+
+fn fmt_shift_preserving(allocator: *mut mem::Allocator, value: f64) -> Str {
+    if abs(value - math3::round_thousandths(value)) <= 1e-7 {
+        return math3::fmt_thousandths(mut allocator, value)
+    }
+    return fmt_micro(mut allocator, value)
+}
+
+fn orig_row_as_turn64(row: *json::Value) -> ?math3::Turn64 {
+    let pitch_v = json::get(row, "pitch_deg") orelse return none
+    let roll_v  = json::get(row, "roll_deg")  orelse return none
+    let yaw_v   = json::get(row, "yaw_deg")   orelse return none
+    let shift_v = json::get(row, "shift_m")   orelse return none
+    let pitch   = json::as_f64(&pitch_v)      orelse return none
+    let roll    = json::as_f64(&roll_v)       orelse return none
+    let yaw     = json::as_f64(&yaw_v)        orelse return none
+    if json::kind(&shift_v) != json::Kind.Array or json::len(&shift_v) != 3 {
+        return none
+    }
+    let shift_x_v   = json::at(&shift_v, 0)    orelse return none
+    let shift_y_v   = json::at(&shift_v, 1)    orelse return none
+    let shift_z_v   = json::at(&shift_v, 2)    orelse return none
+    let shift_x     = json::as_f64(&shift_x_v) orelse return none
+    let shift_y     = json::as_f64(&shift_y_v) orelse return none
+    let shift_z     = json::as_f64(&shift_z_v) orelse return none
+    let pitch_f32   = to_finite_f32(pitch)     orelse return none
+    let roll_f32    = to_finite_f32(roll)      orelse return none
+    let yaw_f32     = to_finite_f32(yaw)       orelse return none
+    let shift_x_f32 = to_finite_f32(shift_x)   orelse return none
+    let shift_y_f32 = to_finite_f32(shift_y)   orelse return none
+    let shift_z_f32 = to_finite_f32(shift_z)   orelse return none
+    let degrees     = math32::PI / 180.0
+    let pose_turn   = poses::Turn(
+        pitch = degrees * pitch_f32,
+        roll  = degrees * roll_f32,
+        yaw   = degrees * yaw_f32,
+        shift = vecmath::Vec3(shift_x_f32, shift_y_f32, shift_z_f32),
+    )
+    return some(math3::Turn64.from_pose_turn(pose_turn))
+}
+
+fn turns_match_exact(a: math3::Turn64, b: math3::Turn64) -> bool {
+    return abs(a.pitch_deg - b.pitch_deg) <= 1e-9 and
+        abs(a.roll_deg - b.roll_deg) <= 1e-9 and
+        abs(a.yaw_deg - b.yaw_deg) <= 1e-9 and
+        abs(a.shift.x - b.shift.x) <= 1e-9 and
+        abs(a.shift.y - b.shift.y) <= 1e-9 and
+        abs(a.shift.z - b.shift.z) <= 1e-9
+}
+
+fn find_matching_orig_row(orig_pose_val: *json::Value, limb_id: Str, want: math3::Turn64) -> ?json::Value {
+    if json::kind(orig_pose_val) != json::Kind.Array {
+        return none
+    }
+    let mut matched: ?json::Value = none
+    let mut hits = 0
+    for idx in 0..json::len(orig_pose_val) {
+        let item = json::at(orig_pose_val, idx) orelse continue
+        let lid  = if let lval = json::get(&item, "limb") then (json::as_str(&lval) orelse "") else ""
+        if lid != limb_id then continue
+        set hits += 1
+        let orig_turn = orig_row_as_turn64(&item) orelse return none
+        if turns_match_exact(want, orig_turn) {
+            set matched = some(item)
+        }
+    }
+    if hits == 1 {
+        return matched
+    }
+    return none
+}
+
+fn pose_matches_orig(orig_pose_val: *json::Value, rows: []fitter::FittedLimbTurn, drop_hips: bool) -> bool {
+    if json::kind(orig_pose_val) != json::Kind.Array {
+        return false
+    }
+    let mut kept_count = 0
+    for idx in 0..json::len(orig_pose_val) {
+        let item = json::at(orig_pose_val, idx) orelse return false
+        let lid  = if let lval = json::get(&item, "limb") then (json::as_str(&lval) orelse "") else ""
+        if drop_hips and lid == "hips" then continue
+        set kept_count += 1
+    }
+    if kept_count != rows.len() {
+        return false
+    }
+    for row_idx, row in rows {
+        if drop_hips and row.limb == "hips" {
+            return false
+        }
+        for prev_idx in 0..row_idx {
+            if rows[prev_idx].limb == row.limb {
+                return false
+            }
+        }
+        if find_matching_orig_row(orig_pose_val, row.limb, row.turn) == none {
+            return false
+        }
+    }
+    return true
+}
+
+fn limbs_match_orig(orig_limbs_val: *json::Value, limbs: []fitter::FittedLimbDef) -> bool {
+    if json::kind(orig_limbs_val) != json::Kind.Array or json::len(orig_limbs_val) != limbs.len() {
+        return false
+    }
+    for idx, limb in limbs {
+        let item        = json::at(orig_limbs_val, idx) orelse return false
+        let id          = if let val = json::get(&item, "id") then (json::as_str(&val) orelse "") else ""
+        let parent_name = if let val = json::get(&item, "on") then (json::as_str(&val) orelse "") else ""
+        if id != limb.id or parent_name != limb.parent {
+            return false
+        }
+        let jval = json::get(&item, "joint_m") orelse return false
+        if json::kind(&jval) != json::Kind.Array or json::len(&jval) != 3 {
+            return false
+        }
+        let joint_x_v   = json::at(&jval, 0)       orelse return false
+        let joint_y_v   = json::at(&jval, 1)       orelse return false
+        let joint_z_v   = json::at(&jval, 2)       orelse return false
+        let joint_x     = json::as_f64(&joint_x_v) orelse return false
+        let joint_y     = json::as_f64(&joint_y_v) orelse return false
+        let joint_z     = json::as_f64(&joint_z_v) orelse return false
+        let joint_x_f32 = to_finite_f32(joint_x)   orelse return false
+        let joint_y_f32 = to_finite_f32(joint_y)   orelse return false
+        let joint_z_f32 = to_finite_f32(joint_z)   orelse return false
+        if not (abs(f64(joint_x_f32) - limb.joint.x) <= 1e-6) or
+            not (abs(f64(joint_y_f32) - limb.joint.y) <= 1e-6) or
+            not (abs(f64(joint_z_f32) - limb.joint.z) <= 1e-6) {
+            return false
+        }
+    }
+    return true
+}
+
+fn build_limbs_value(allocator: *mut mem::Allocator, limbs: []fitter::FittedLimbDef) -> json::Value {
+    let mut arr = json::Value.new_array(mut allocator)
+    for limb in limbs {
+        let mut obj = json::Value.new_object(mut allocator)
+        json::put(&mut obj, mut allocator, "id", json::Value.Text(limb.id))
+        let mut joint = json::Value.new_array(mut allocator)
+        json::append(&mut joint, mut allocator, json::Value.Num(fmt_joint_coord(mut allocator, limb.joint.x)))
+        json::append(&mut joint, mut allocator, json::Value.Num(fmt_joint_coord(mut allocator, limb.joint.y)))
+        json::append(&mut joint, mut allocator, json::Value.Num(fmt_joint_coord(mut allocator, limb.joint.z)))
+        json::put(&mut obj, mut allocator, "joint_m", joint)
+        if limb.parent != "" {
+            json::put(&mut obj, mut allocator, "on", json::Value.Text(limb.parent))
+        }
+        json::append(&mut arr, mut allocator, obj)
+    }
+    return arr
+}
+
+fn build_pose_value(
+    allocator:     *mut mem::Allocator,
+    orig_pose_val: *json::Value,
+    rows:          []fitter::FittedLimbTurn,
+    drop_hips:     bool,
+) -> json::Value {
+    if pose_matches_orig(orig_pose_val, rows, drop_hips) {
+        if drop_hips {
+            return filter_pose_without(mut allocator, orig_pose_val, ["hips"])
+        }
+        return *orig_pose_val
+    }
+    let mut arr = json::Value.new_array(mut allocator)
+    for row in rows {
+        if let exact_orig = find_matching_orig_row(orig_pose_val, row.limb, row.turn) {
+            json::append(&mut arr, mut allocator, exact_orig)
+            continue
+        }
+        let mut obj = json::Value.new_object(mut allocator)
+        json::put(&mut obj, mut allocator, "limb", json::Value.Text(row.limb))
+        json::put(&mut obj, mut allocator, "pitch_deg", json::Value.Num(fmt_angle_preserving(mut allocator, row.turn.pitch_deg)))
+        json::put(&mut obj, mut allocator, "roll_deg", json::Value.Num(fmt_angle_preserving(mut allocator, row.turn.roll_deg)))
+        json::put(&mut obj, mut allocator, "yaw_deg", json::Value.Num(fmt_angle_preserving(mut allocator, row.turn.yaw_deg)))
+        let mut shift = json::Value.new_array(mut allocator)
+        json::append(&mut shift, mut allocator, json::Value.Num(fmt_shift_preserving(mut allocator, row.turn.shift.x)))
+        json::append(&mut shift, mut allocator, json::Value.Num(fmt_shift_preserving(mut allocator, row.turn.shift.y)))
+        json::append(&mut shift, mut allocator, json::Value.Num(fmt_shift_preserving(mut allocator, row.turn.shift.z)))
+        json::put(&mut obj, mut allocator, "shift_m", shift)
+        json::append(&mut arr, mut allocator, obj)
+    }
+    return arr
+}
+
+fn filter_pose_without(allocator: *mut mem::Allocator, pose_val: *json::Value, dropped: []Str) -> json::Value {
+    let mut out = json::Value.new_array(mut allocator)
+    json::items(pose_val, { row =>
+        let limb_id = if let limb_val = json::get(&row, "limb") then (json::as_str(&limb_val) orelse "") else ""
+        if not dropped.contains(limb_id) {
+            json::append(&mut out, mut allocator, row)
+        }
+    })
+    return out
+}
+
+// Materializes a rig that inherited from `orig_parent` via `"like"` before `orig_parent` gains body limbs,
+// keeping non-turning rigs (such as standard bearers) identical and valid under poses::Poses.load.
+fn materialize_like_rig(allocator: *mut mem::Allocator, dep_rig: *json::Value, orig_parent: *json::Value) -> json::Value | EmitError {
+    if json::kind(dep_rig) != json::Kind.Object {
+        return EmitError(why = "dependent 'like' rig must be an object")
+    }
+    json::members(dep_rig, { key, _ =>
+        if key == {
+            "id", "bodies", "like", "without", "guards_with", "guards", "parry" => {}
+            else => return EmitError(why = fmt(mut allocator, "dependent 'like' rig has unknown key '${key}'"))
+        }
+    })
+    let without_val = json::get(dep_rig, "without") orelse return EmitError(why = "dependent 'like' rig is missing 'without'")
+    if json::kind(&without_val) != json::Kind.Array {
+        return EmitError(why = "dependent 'like' rig 'without' must be an array")
+    }
+    let without_len = json::len(&without_val)
+    if without_len == 0 {
+        return EmitError(why = "dependent 'like' rig 'without' must not be empty")
+    }
+    if without_len > poses::LIMBS_MOST {
+        return EmitError(
+            why = fmt(mut allocator, "dependent 'like' rig 'without' has ${without_len} entries, exceeding max ${poses::LIMBS_MOST}"),
+        )
+    }
+    let mut dropped = Array[Str].with_cap(mut allocator, without_len)
+    json::items(&without_val, { item =>
+        let id = json::as_str(&item) orelse return EmitError(why = "dependent 'like' rig 'without' entries must be strings")
+        mut dropped.push(mut allocator, id)
+    })
+    let dropped_slice = dropped.slice(0, dropped.len())
+
+    let mut out = json::Value.new_object(mut allocator)
+    if let id = json::get(dep_rig, "id") {
+        json::put(&mut out, mut allocator, "id", id)
+    }
+    if let bodies_val = json::get(dep_rig, "bodies") {
+        json::put(&mut out, mut allocator, "bodies", bodies_val)
+    }
+
+    // Limbs from original parent minus `without`; every entry in `without` must exist on `orig_parent`.
+    let orig_limbs = json::get(orig_parent, "limbs") orelse return EmitError(why = "parent rig missing 'limbs'")
+    if json::kind(&orig_limbs) != json::Kind.Array {
+        return EmitError(why = "parent rig 'limbs' must be an array")
+    }
+    let mut parent_limb_ids = Array[Str].with_cap(mut allocator, json::len(&orig_limbs))
+    let mut kept_limbs      = json::Value.new_array(mut allocator)
+    json::items(&orig_limbs, { limb =>
+        let id = if let limb_val = json::get(&limb, "id") then (json::as_str(&limb_val) orelse "") else ""
+        mut parent_limb_ids.push(mut allocator, id)
+        if not dropped_slice.contains(id) {
+            json::append(&mut kept_limbs, mut allocator, limb)
+        }
+    })
+    let parent_ids_slice = parent_limb_ids.slice(0, parent_limb_ids.len())
+    for drop_id in dropped_slice {
+        if not parent_ids_slice.contains(drop_id) {
+            return EmitError(why = fmt(mut allocator, "dependent 'like' rig 'without' lists unknown limb '${drop_id}'"))
+        }
+    }
+    json::put(&mut out, mut allocator, "limbs", kept_limbs)
+
+    let eff_weapon = if let strikes_val = json::get(orig_parent, "strikes_with") {
+        json::put(&mut out, mut allocator, "strikes_with", strikes_val)
+        json::as_str(&strikes_val) orelse ""
+    } else {
+        ""
+    }
+    let dep_replaces_gw = json::get(dep_rig, "guards_with") != none
+    let dep_has_guards  = json::get(dep_rig, "guards") != none
+    if dep_replaces_gw and not dep_has_guards {
+        return EmitError(why = "dependent 'like' rig specifies 'guards_with' without 'guards'")
+    }
+    let eff_guards_with = if let guards_val = json::get(dep_rig, "guards_with") {
+        json::put(&mut out, mut allocator, "guards_with", guards_val)
+        json::as_str(&guards_val) orelse ""
+    } else if let parent_gw = json::get(orig_parent, "guards_with") {
+        let gw_name = json::as_str(&parent_gw) orelse ""
+        if dropped_slice.contains(gw_name) {
+            return EmitError(why = fmt(mut allocator, "dependent 'like' rig drops parent 'guards_with' limb '${gw_name}' without replacing 'guards_with'"))
+        }
+        json::put(&mut out, mut allocator, "guards_with", parent_gw)
+        gw_name
+    } else {
+        ""
+    }
+
+    // Blows from original parent with dropped limbs stripped from every pose.
+    if let orig_blows = json::get(orig_parent, "blows") {
+        let mut new_blows = json::Value.new_array(mut allocator)
+        json::items(&orig_blows, { blow_item =>
+            let mut blow_obj = json::Value.new_object(mut allocator)
+            json::members(&blow_item, { key, val =>
+                if key == {
+                    "wind_up", "through", "strike", "follow" => json::put(&mut blow_obj, mut allocator, key, filter_pose_without(mut allocator, &val, dropped_slice))
+                    else => json::put(&mut blow_obj, mut allocator, key, val)
+                }
+            })
+            json::append(&mut new_blows, mut allocator, blow_obj)
+        })
+        json::put(&mut out, mut allocator, "blows", new_blows)
+    }
+
+    // Guards: keep dep's own guards if provided, otherwise inherit and filter original parent's guards.
+    let eff_guards: ?json::Value = if let dep_guards = json::get(dep_rig, "guards") {
+        json::put(&mut out, mut allocator, "guards", dep_guards)
+        some(dep_guards)
+    } else if let orig_guards = json::get(orig_parent, "guards") {
+        let mut new_guards = json::Value.new_array(mut allocator)
+        json::items(&orig_guards, { guard_item =>
+            if let with_val = json::get(&guard_item, "with") {
+                let with_name = json::as_str(&with_val) orelse ""
+                if dropped_slice.contains(with_name) {
+                    return EmitError(why = fmt(mut allocator, "dependent 'like' rig drops inherited guard limb '${with_name}'"))
+                }
+            }
+            let mut guard_obj = json::Value.new_object(mut allocator)
+            json::members(&guard_item, { key, val =>
+                if key == "pose" {
+                    json::put(&mut guard_obj, mut allocator, key, filter_pose_without(mut allocator, &val, dropped_slice))
+                } else {
+                    json::put(&mut guard_obj, mut allocator, key, val)
+                }
+            })
+            json::append(&mut new_guards, mut allocator, guard_obj)
+        })
+        json::put(&mut out, mut allocator, "guards", new_guards)
+        some(new_guards)
+    } else {
+        none
+    }
+
+    // Parry inheritance matching core/shapes/poses.pmr:298-317:
+    // weapon_guards holds iff eff_guards_with != "" and at least one effective guard guards with eff_weapon.
+    let mut weapon_guards = false
+    if eff_weapon != "" and eff_guards_with != "" {
+        if let g_arr = eff_guards {
+            json::items(&g_arr, { guard_item =>
+                let guard_limb = if let with_val = json::get(&guard_item, "with") {
+                    (json::as_str(&with_val) orelse "")
+                } else {
+                    eff_guards_with
+                }
+                if guard_limb == eff_weapon {
+                    set weapon_guards = true
+                }
+            })
+        }
+    }
+    if let dep_parry = json::get(dep_rig, "parry") {
+        json::put(&mut out, mut allocator, "parry", dep_parry)
+    } else if weapon_guards and not dep_replaces_gw {
+        if let parent_parry = json::get(orig_parent, "parry") {
+            let parry_limb = if let parry_limb_val = json::get(&parent_parry, "limb") {
+                (json::as_str(&parry_limb_val) orelse "")
+            } else {
+                ""
+            }
+            if dropped_slice.contains(parry_limb) {
+                return EmitError(why = fmt(mut allocator, "dependent 'like' rig drops inherited parry limb '${parry_limb}'"))
+            }
+            json::put(&mut out, mut allocator, "parry", parent_parry)
+        }
+    }
+
+    return out
+}
+
+pub fn emit_poses_json(allocator: *mut mem::Allocator, orig_poses_text: Str, fit: *fitter::FitResult) -> Str | EmitError {
+    validate_fit_result_numbers(mut allocator, fit) orelse return
+    let mut doc = json::Value.parse(mut allocator, orig_poses_text) orelse err {
+        return EmitError(why = fmt(mut allocator, "invalid poses.json at byte ${err.at}: ${err.why}"))
+    }
+    if json::kind(&doc) != json::Kind.Object {
+        return EmitError(why = "poses.json root must be an object")
+    }
+    let rigs_val = json::get(&doc, "rigs") orelse return EmitError(why = "poses.json missing 'rigs'")
+    if json::kind(&rigs_val) != json::Kind.Array {
+        return EmitError(why = "poses.json 'rigs' must be an array")
+    }
+
+    // Locate the target rig first and snapshot its original JSON before editing.
+    let target_idx = {
+        let mut found = -1
+        for idx in 0..json::len(&rigs_val) {
+            let rig = json::at(&rigs_val, idx) orelse continue
+            let id  = if let id_val = json::get(&rig, "id") then (json::as_str(&id_val) orelse "") else ""
+            if id == fit.rig_id {
+                set found = idx
+                break
+            }
+        }
+        found
+    }
+    if target_idx < 0 {
+        return EmitError(why = fmt(mut allocator, "rig '${fit.rig_id}' not found in poses.json"))
+    }
+    let orig_rig = json::at(&rigs_val, target_idx) orelse return EmitError(why = fmt(mut allocator, "rig '${fit.rig_id}' not found in poses.json"))
+    if json::get(&orig_rig, "like") != none {
+        return EmitError(why = fmt(mut allocator, "rig '${fit.rig_id}' uses 'like' inheritance and cannot be emitted directly"))
+    }
+
+    let drop_hips = fit.added_body_limbs and not fit.use_hips
+    let fit_limbs = fit.limbs.slice(0, fit.limbs.len())
+
+    // Rebuild the target rig preserving field order and all auxiliary fields.
+    let mut updated_rig = json::Value.new_object(mut allocator)
+    json::members(&orig_rig, { key, val =>
+        if key == {
+            "limbs" => {
+                if not fit.added_body_limbs and limbs_match_orig(&val, fit_limbs) {
+                    json::put(&mut updated_rig, mut allocator, "limbs", val)
+                } else {
+                    json::put(&mut updated_rig, mut allocator, "limbs", build_limbs_value(mut allocator, fit_limbs))
+                }
+            }
+            "blows" => {
+                if json::kind(&val) != json::Kind.Array {
+                    return EmitError(why = fmt(mut allocator, "rig '${fit.rig_id}' 'blows' must be an array"))
+                }
+                let mut new_blows = json::Value.new_array(mut allocator)
+                json::items(&val, { blow_item =>
+                    let kind = if let kind_val = json::get(&blow_item, "kind") {
+                        (json::as_str(&kind_val) orelse "")
+                    } else {
+                        ""
+                    }
+                    let mut blow_obj = json::Value.new_object(mut allocator)
+                    let mut matched: ?fitter::FittedBlow = none
+                    for fitted_blow in fit.blows {
+                        if fitted_blow.kind == kind {
+                            set matched = some(fitted_blow)
+                            break
+                        }
+                    }
+                    json::members(&blow_item, { bkey, bval =>
+                        if let matched_blow = matched {
+                            let mut replaced = false
+                            for fitted_pose in matched_blow.poses {
+                                if fitted_pose.name == bkey {
+                                    json::put(
+                                        &mut blow_obj,
+                                        mut allocator,
+                                        bkey,
+                                        build_pose_value(
+                                            mut allocator,
+                                            &bval,
+                                            fitted_pose.rows.slice(0, fitted_pose.rows.len()),
+                                            drop_hips,
+                                        ),
+                                    )
+                                    set replaced = true
+                                    break
+                                }
+                            }
+                            if not replaced {
+                                json::put(&mut blow_obj, mut allocator, bkey, bval)
+                            }
+                        } else {
+                            json::put(&mut blow_obj, mut allocator, bkey, bval)
+                        }
+                    })
+                    json::append(&mut new_blows, mut allocator, blow_obj)
+                })
+                json::put(&mut updated_rig, mut allocator, "blows", new_blows)
+            }
+            "guards" => {
+                if json::kind(&val) != json::Kind.Array {
+                    return EmitError(why = fmt(mut allocator, "rig '${fit.rig_id}' 'guards' must be an array"))
+                }
+                let mut new_guards = json::Value.new_array(mut allocator)
+                json::items(&val, { guard_item =>
+                    let aim = if let aim_val = json::get(&guard_item, "aim") {
+                        (json::as_str(&aim_val) orelse "")
+                    } else {
+                        ""
+                    }
+                    let mut guard_obj = json::Value.new_object(mut allocator)
+                    let mut matched: ?fitter::FittedGuard = none
+                    for fitted_guard in fit.guards {
+                        if fitted_guard.aim == aim {
+                            set matched = some(fitted_guard)
+                            break
+                        }
+                    }
+                    json::members(&guard_item, { gkey, gval =>
+                        if gkey == "pose" {
+                            if let matched_guard = matched {
+                                json::put(
+                                    &mut guard_obj,
+                                    mut allocator,
+                                    "pose",
+                                    build_pose_value(
+                                        mut allocator,
+                                        &gval,
+                                        matched_guard.pose.slice(0, matched_guard.pose.len()),
+                                        drop_hips,
+                                    ),
+                                )
+                            } else {
+                                json::put(&mut guard_obj, mut allocator, gkey, gval)
+                            }
+                        } else {
+                            json::put(&mut guard_obj, mut allocator, gkey, gval)
+                        }
+                    })
+                    json::append(&mut new_guards, mut allocator, guard_obj)
+                })
+                json::put(&mut updated_rig, mut allocator, "guards", new_guards)
+            }
+            else => json::put(&mut updated_rig, mut allocator, key, val)
+        }
+    })
+
+    // Rebuild the rigs array; reject forward `"like"` references and detach downstream `"like"` rigs when body limbs were added.
+    let mut new_rigs = json::Value.new_array(mut allocator)
+    for idx in 0..json::len(&rigs_val) {
+        let rig = json::at(&rigs_val, idx) orelse continue
+        if idx == target_idx {
+            json::append(&mut new_rigs, mut allocator, updated_rig)
+        } else if let like_val = json::get(&rig, "like") {
+            let like_id = json::as_str(&like_val) orelse ""
+            if like_id == fit.rig_id {
+                if idx < target_idx {
+                    let dep_id = if let id_val = json::get(&rig, "id") then (json::as_str(&id_val) orelse "") else ""
+                    return EmitError(
+                        why = fmt(mut allocator, "dependent 'like' rig '${dep_id}' references '${fit.rig_id}' before it is defined"),
+                    )
+                }
+                if fit.added_body_limbs {
+                    let detached = materialize_like_rig(mut allocator, &rig, &orig_rig) orelse return
+                    json::append(&mut new_rigs, mut allocator, detached)
+                } else {
+                    json::append(&mut new_rigs, mut allocator, rig)
+                }
+            } else {
+                json::append(&mut new_rigs, mut allocator, rig)
+            }
+        } else {
+            json::append(&mut new_rigs, mut allocator, rig)
+        }
+    }
+    json::put(&mut doc, mut allocator, "rigs", new_rigs)
+
+    let encoded = json::encode_indent(mut allocator, doc, 2)
+    return fmt(mut allocator, "${encoded}\n").as_str()
+}
+
+fn vec3_y_of(obj: *json::Value, key: Str) -> ?f64 {
+    let arr   = json::get(obj, key) orelse return none
+    let y_val = json::at(&arr, 1)   orelse return none
+    return json::as_f64(&y_val)
+}
+
+fn with_block_limb(allocator: *mut mem::Allocator, blk: *json::Value, target_limb: Str) -> json::Value {
+    let mut blk_obj  = json::Value.new_object(mut allocator)
+    let mut put_limb = false
+    json::members(blk, { bkey, bval =>
+        if bkey == "limb" {
+            json::put(&mut blk_obj, mut allocator, bkey, json::Value.Text(target_limb))
+            set put_limb = true
+        } else {
+            json::put(&mut blk_obj, mut allocator, bkey, bval)
+        }
+    })
+    if not put_limb {
+        json::put(&mut blk_obj, mut allocator, "limb", json::Value.Text(target_limb))
+    }
+    return blk_obj
+}
+
+pub fn emit_bodies_json(
+    allocator:        *mut mem::Allocator,
+    orig_bodies_text: Str,
+    body_ids:         []Str,
+    use_hips:         bool,
+    waist_y:          f64,
+) -> Str | EmitError {
+    let waist_y_f32 = to_finite_f32(waist_y) orelse {
+        return EmitError(why = fmt(mut allocator, "waist_y=${waist_y} must be finite and within f32 range"))
+    }
+    let mut doc = json::Value.parse(mut allocator, orig_bodies_text) orelse err {
+        return EmitError(why = fmt(mut allocator, "invalid bodies.json at byte ${err.at}: ${err.why}"))
+    }
+    if json::kind(&doc) != json::Kind.Object {
+        return EmitError(why = "bodies.json root must be an object")
+    }
+    let bodies_val = json::get(&doc, "bodies") orelse return EmitError(why = "bodies.json missing 'bodies'")
+    if json::kind(&bodies_val) != json::Kind.Array {
+        return EmitError(why = "bodies.json 'bodies' must be an array")
+    }
+
+    let mut seen_bodies = Array[Str].with_cap(mut allocator, body_ids.len())
+    let mut new_bodies  = json::Value.new_array(mut allocator)
+    json::items(&bodies_val, { body_item =>
+        let body_id = if let id_val = json::get(&body_item, "id") then (json::as_str(&id_val) orelse "") else ""
+        if not body_ids.contains(body_id) {
+            json::append(&mut new_bodies, mut allocator, body_item)
+        } else {
+            mut seen_bodies.push(mut allocator, body_id)
+            let mut updated_body = json::Value.new_object(mut allocator)
+            let mut saw_hips     = false
+            let mut saw_trunk    = false
+            json::members(&body_item, { key, val =>
+                if key == "forms" and json::kind(&val) == json::Kind.Array and json::len(&val) > 0 {
+                    let mut new_forms = json::Value.new_array(mut allocator)
+                    for form_idx in 0..json::len(&val) {
+                        let form = json::at(&val, form_idx) orelse continue
+                        if form_idx != 0 and use_hips {
+                            json::append(&mut new_forms, mut allocator, form)
+                            continue
+                        }
+                        let mut updated_form = json::Value.new_object(mut allocator)
+                        json::members(&form, { fkey, fval =>
+                            if fkey == "blocks" and json::kind(&fval) == json::Kind.Array {
+                                let mut new_blocks = json::Value.new_array(mut allocator)
+                                json::items(&fval, { blk =>
+                                    let cur_limb = if let limb_val = json::get(&blk, "limb") {
+                                        (json::as_str(&limb_val) orelse "")
+                                    } else {
+                                        ""
+                                    }
+                                    if form_idx != 0 {
+                                        if cur_limb == "hips" and not use_hips {
+                                            json::append(&mut new_blocks, mut allocator, with_block_limb(mut allocator, &blk, "trunk"))
+                                        } else {
+                                            json::append(&mut new_blocks, mut allocator, blk)
+                                        }
+                                        continue
+                                    }
+                                    let idle = if let idle_val = json::get(&blk, "idle") {
+                                        (json::as_str(&idle_val) orelse "")
+                                    } else {
+                                        ""
+                                    }
+                                    let pivot_y_f32 = if let raw_y = vec3_y_of(&blk, "pivot") {
+                                        to_finite_f32(raw_y)
+                                    } else {
+                                        none
+                                    }
+                                    let centre_y_f32 = if let raw_y = vec3_y_of(&blk, "centre") {
+                                        to_finite_f32(raw_y)
+                                    } else {
+                                        none
+                                    }
+                                    let is_skirt = if idle == "torso" {
+                                        if let pivot_y = pivot_y_f32 {
+                                            if let centre_y = centre_y_f32 {
+                                                centre_y < 0.0 and abs(f64(pivot_y) - f64(waist_y_f32)) < 0.02
+                                            } else {
+                                                false
+                                            }
+                                        } else {
+                                            false
+                                        }
+                                    } else {
+                                        false
+                                    }
+                                    let is_torso_limb = if cur_limb == {
+                                        "", "trunk", "hips" => true
+                                        else                => false
+                                    }
+                                    let is_candidate_torso = is_torso_limb and (idle == "torso" or idle == "cape")
+
+                                    if is_candidate_torso {
+                                        let assigned = if use_hips and is_skirt then "hips" else "trunk"
+                                        json::append(&mut new_blocks, mut allocator, with_block_limb(mut allocator, &blk, assigned))
+                                        if assigned == "hips" {
+                                            set saw_hips = true
+                                        } else {
+                                            set saw_trunk = true
+                                        }
+                                    } else if cur_limb == "hips" and not use_hips {
+                                        json::append(&mut new_blocks, mut allocator, with_block_limb(mut allocator, &blk, "trunk"))
+                                    } else {
+                                        json::append(&mut new_blocks, mut allocator, blk)
+                                    }
+                                })
+                                json::put(&mut updated_form, mut allocator, "blocks", new_blocks)
+                            } else {
+                                json::put(&mut updated_form, mut allocator, fkey, fval)
+                            }
+                        })
+                        json::append(&mut new_forms, mut allocator, updated_form)
+                    }
+                    json::put(&mut updated_body, mut allocator, "forms", new_forms)
+                } else {
+                    json::put(&mut updated_body, mut allocator, key, val)
+                }
+            })
+            if not saw_trunk {
+                return EmitError(why = fmt(mut allocator, "body '${body_id}' forms[0] has no 'trunk' block"))
+            }
+            if use_hips and not saw_hips {
+                return EmitError(why = fmt(mut allocator, "body '${body_id}' forms[0] has no 'hips' block matching waist_y=${waist_y}"))
+            }
+            json::append(&mut new_bodies, mut allocator, updated_body)
+        }
+    })
+    for req_id in body_ids {
+        if not seen_bodies.contains(req_id) {
+            return EmitError(why = fmt(mut allocator, "body '${req_id}' not found in bodies.json"))
+        }
+    }
+    json::put(&mut doc, mut allocator, "bodies", new_bodies)
+
+    let encoded = json::encode_indent(mut allocator, doc, 2)
+    return fmt(mut allocator, "${encoded}\n").as_str()
+}
+
+// Validates a (poses.json, bodies.json) text pair strictly through core/content/reader and core/shapes
+// before any bytes are written to disk.
+pub fn validate_prepared_pair(
+    allocator:   *mut mem::Allocator,
+    poses_text:  Str,
+    bodies_text: Str,
+    rules:       *melee::Rules,
+) -> Nothing | EmitError {
+    let mut b_root = reader::Reader.open(mut allocator, bodies::DOCUMENT, bodies_text) orelse err {
+        return EmitError(why = fmt(mut allocator, "prepared bodies.json failed Reader.open: ${err}"))
+    }
+    let shapes = bodies::Bodies.read(mut allocator, &mut b_root, none, bodies::FACE_GROUPS_MOST, bodies::COAT_GROUPS_MOST) orelse err {
+        return EmitError(why = fmt(mut allocator, "prepared bodies.json failed Bodies.read: ${err}"))
+    }
+    let mut p_root = reader::Reader.open(mut allocator, poses::DOCUMENT, poses_text) orelse err {
+        return EmitError(why = fmt(mut allocator, "prepared poses.json failed Reader.open: ${err}"))
+    }
+    let _ = poses::Poses.read(mut allocator, &mut p_root, &shapes, poses::Melee.of(rules)) orelse err {
+        return EmitError(why = fmt(mut allocator, "prepared poses.json failed Poses.read: ${err}"))
+    }
+}
+
+pub fn PreparedOutputs.prepare_fit_outputs(
+    allocator:        *mut mem::Allocator,
+    base_poses_text:  Str,
+    base_bodies_text: Str,
+    write_poses:      bool,
+    write_bodies:     bool,
+    fit:              *fitter::FitResult,
+    rules:            *melee::Rules,
+) -> PreparedOutputs | EmitError {
+    if not write_poses and not write_bodies {
+        return PreparedOutputs(poses_json = none, bodies_json = none)
+    }
+    let poses_json: ?Str = if write_poses {
+        let emitted = emit_poses_json(mut allocator, base_poses_text, fit) orelse return
+        some(emitted)
+    } else {
+        none
+    }
+    let bodies_json: ?Str = if write_bodies {
+        if fit.added_body_limbs {
+            let emitted = emit_bodies_json(
+                mut allocator,
+                base_bodies_text,
+                fit.body_ids.slice(0, fit.body_ids.len()),
+                fit.use_hips,
+                fit.waist_y,
+            ) orelse return
+            some(emitted)
+        } else {
+            some(base_bodies_text)
+        }
+    } else {
+        none
+    }
+    let check_poses_text  = poses_json  orelse base_poses_text
+    let check_bodies_text = bodies_json orelse base_bodies_text
+    validate_prepared_pair(mut allocator, check_poses_text, check_bodies_text, rules) orelse return
+    return PreparedOutputs(poses_json = poses_json, bodies_json = bodies_json)
+}
