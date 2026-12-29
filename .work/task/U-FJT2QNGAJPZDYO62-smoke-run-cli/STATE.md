@@ -17,7 +17,7 @@ Add the strictly CLI-only `run` subcommand (bounded parallel smoke orchestrator 
 ## Scope
 In:
 - `dev/smoke_run.py` (`run` subcommand): upfront validation (normalizing `ValueError`/`OverflowError`/`re.error`/`MemoryError` — including Python 3.13 digit-limit `ValueError` inside `_opt_re` — to exit `2` with zero disk writes), canonicalized `--run-dir` + unique derived filenames (`<slug>.log`, `<slug>.state`, `<slug>.server.log`), `O_NOFOLLOW`/`S_ISREG`/`st_nlink == 1` log open & read, ephemeral server `--port 0` readiness + post-client liveness, physical-core `LP_NUM_THREADS` capping, bounded parallel execution (`1..1024`), fail-fast sibling cancellation under neutral `CANCELLED` headers preserving exact triggering exit codes, full-log regex checks, and confirmed `ECHILD` subreaper drain.
-- `dev/smoke_run_test.py`: reuses the reviewed subreaper test supervisor from `U-AUGHHFAHSAW4XF5H` (additive timeout budget, zero raw `subprocess.run` on live-Xvfb CLI calls), wired into `mise-tasks/check/static` via `PYTHONDONTWRITEBYTECODE=1 python3 -B`.
+- `dev/smoke_run_test.py`: imports the reviewed shared `dev/smoke_test_supervisor.py` from `U-OKDBZKFTKYZFT6DW` (additive timeout budget, zero raw `subprocess.run` on live-Xvfb CLI calls), wired into `mise-tasks/check/static` via `PYTHONDONTWRITEBYTECODE=1 python3 -B`.
 Out: `xvfb` subcommand foundation (`U-AUGHHFAHSAW4XF5H`), wiring `dev/smoke-resume.sh` and `mise-tasks/smoke` (`U-5YEEU4OHUMOFNAMA`), public Python library API, any `.pmr`, `.c`, `.json`, or `.work/` edits.
 
 ## Context & constraints
