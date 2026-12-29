@@ -5282,3 +5282,181 @@ fn make_temp_test_dir(allocator: *mut mem::Allocator, tag: Str) -> Str {
     close_client(own cli1)
     close_server(own srv)
 }
+
+// Stage 6C R1 P1-2: Verify `host_battle_arena_report` distinguishes per-battle observed peaks from
+// cumulative arena HWMs and asserts all 4 host battle arenas reset to 0 bytes used across a live
+// battle (Battle 1) followed by a Preparing-aborted battle (Battle 2, where no battle server runs).
+#alloc fn test_stage6c_battle_arena_report_per_battle_vs_hwm_and_zero_reset() {
+    let mut arena        = #alloc mem::Arena.create(160 * mem::MB, name = "test-stage6c-arena-rep")
+    let mut allocator    = mut arena.allocator()
+    let mut frame_arena  = #alloc mem::Arena.create(8 * mem::MB, name = "test-stage6c-arena-frame")
+    let mut frame_alloc  = mut frame_arena.allocator()
+    let mut client_arena = #alloc mem::Arena.create(32 * mem::MB, name = "test-stage6c-arena-cli")
+    let mut client_alloc = mut client_arena.allocator()
+
+    let base_battle = battle_content::BaseContent.load(&mut allocator, "content/battle") orelse err {
+        panic("load base_battle: ${err}")
+    }
+    let battle_net = net_content::Net.load(&mut allocator, "content/net") orelse err {
+        panic("load battle_net: ${err}")
+    }
+    let spec_srv = load_vale_content(&mut allocator)
+    let spec_cli = load_vale_content(&mut allocator)
+    let digest   = spec_srv.digest
+    let pack_id  = spec_srv.pack_id
+
+    let mut world = cw::World.create(spec_srv, &mut allocator)
+    let p_idx     = world.player_party
+    let guard_tid = find_troop_id(&world, "household_guard")
+    let spear_tid = find_troop_id(&world, "spearman")
+    cw::set_party_single_troop_roster(&mut world, p_idx, guard_tid, 12, 0)
+    cw::set_party_single_troop_roster(&mut world, world.raider_ids[0], spear_tid, 4, 0)
+    cw::set_party_single_troop_roster(&mut world, world.raider_ids[1], spear_tid, 4, 0)
+
+    let stepper = serve::Stepper(allowed = thread::AtomicInt(0), done = thread::AtomicInt(0))
+    let own host = CampaignHost.create(mut world, &mut allocator, host_pause_allowed = true, ff_mult = 6.0)
+    load_battle_content(&mut host, "content/battle", "content/net") orelse err {
+        close_host(own host)
+        panic("load_battle_content: ${err}")
+    }
+    set host.battle_stepper = some(&stepper)
+    let own srv = CampaignServerNet.open(udp::LOOPBACK, 0, own host, &mut allocator) orelse err {
+        panic("server open: ${err.reason}")
+    }
+    let srv_peer = udp::Peer(address = udp::LOOPBACK, port = server_port(&srv))
+    let own cli0 = CampaignClientNet.open(srv_peer, 0, digest, pack_id, &mut allocator) orelse err {
+        close_server(own srv)
+        panic("cli0 open: ${err.reason}")
+    }
+
+    for _ in 0..60 {
+        mut frame_arena.free_all()
+        let _ = poll_client(&mut cli0, 0.02, &mut frame_alloc)
+        #alloc poll_and_step(&mut srv, 0.02, &mut frame_alloc)
+        if cli0.assigned_seat == 0 and cli0.has_snapshot {
+            break
+        }
+        os::sleep(0.002)
+    }
+    assert(cli0.assigned_seat == 0 and cli0.has_snapshot, "cli0 must connect")
+
+    let seq_before_bcast = server_snap_seq(&srv)
+    mut frame_arena.free_all()
+    broadcast_snapshot_now(&mut srv, &mut frame_alloc)
+    assert(server_snap_seq(&srv) > seq_before_bcast, "server_snap_seq must advance on broadcast_snapshot_now")
+
+    // ---- Battle 1: Full live battle -> Withdrew -> Idle ----
+    let enc1 = stage_live_encounter(&mut srv.host.world, 0)
+    let _ = send_command(&mut cli0, CommandKind.StartLiveBattle(encounter_id = enc1), &mut frame_alloc)
+    for _ in 0..80 {
+        mut frame_arena.free_all()
+        let _ = poll_client(&mut cli0, 0.02, &mut frame_alloc)
+        #alloc poll_and_step(&mut srv, 0.02, &mut frame_alloc)
+        if srv.host.battle_phase == BattlePhase.Preparing and cli0.has_battle_invite and cli0.invite_battle_gen == u64(1) {
+            break
+        }
+        os::sleep(0.002)
+    }
+    assert(srv.host.battle_phase == BattlePhase.Preparing, "Battle 1 must reach Preparing")
+    let _ = send_command(&mut cli0, CommandKind.BattleReady(battle_gen = u64(1), ok = true), &mut frame_alloc)
+    for _ in 0..80 {
+        mut frame_arena.free_all()
+        let _ = poll_client(&mut cli0, 0.02, &mut frame_alloc)
+        #alloc poll_and_step(&mut srv, 0.02, &mut frame_alloc)
+        if srv.host.battle_phase == BattlePhase.Running and srv.host.battle_port > 0 {
+            break
+        }
+        os::sleep(0.002)
+    }
+    assert(srv.host.battle_phase == BattlePhase.Running and srv.host.battle_port > 0, "Battle 1 must reach Running")
+
+    // Join real battle UDP server & step a few ticks so serve::serve exercises host_arena & host_scratch!
+    mut client_arena.free_all()
+    let prep_snap = decode_host_snapshot(cli0.latest_snapshot_bytes, spec_cli, &mut client_alloc, accept_edited = false) orelse err {
+        close_client(own cli0)
+        close_server(own srv)
+        panic("decode Battle 1 snapshot: ${err}")
+    }
+    let b1_digest = compute_client_battle_digest(&prep_snap.clock.battle.spec, &base_battle, &battle_net, &mut client_alloc)
+    let own bs_sock = udp::Socket.open(&mut allocator, udp::LOOPBACK, 0) orelse err {
+        close_client(own cli0)
+        close_server(own srv)
+        panic("bs_sock: ${err}")
+    }
+    let mut bcli = BattleClient.at(&mut bs_sock, udp::Peer(address = udp::LOOPBACK, port = srv.host.battle_port))
+    let mut bbuf = Array[u8].with_len(&mut allocator, 4096)
+    let join_res = battle_try_join(&mut bcli, &mut frame_alloc, mut bbuf.slice(0, bbuf.len()), b1_digest, cli0.invite_battle_key, 3.0)
+    assert(join_res.accepted != none, "Battle 1 UDP join must succeed")
+    step_battle_to(&stepper, 4)
+    battle_send_keepalive(&mut bcli, &mut frame_alloc, cli0.invite_battle_key)
+    step_battle_to(&stepper, 8)
+    udp::close(own bs_sock)
+
+    // Withdraw Battle 1 cleanly so result_arena populates and host reconciles to Idle!
+    let _ = send_command(&mut cli0, CommandKind.FinishBattle(battle_gen = u64(1), retreated = true), &mut frame_alloc)
+    let mut step_tick = 8
+    for _ in 0..120 {
+        set step_tick += 2
+        stepper.allowed.store(step_tick)
+        mut frame_arena.free_all()
+        let _ = poll_client(&mut cli0, 0.02, &mut frame_alloc)
+        #alloc poll_and_step(&mut srv, 0.02, &mut frame_alloc)
+        if srv.host.battle_phase == BattlePhase.Idle and srv.host.battle_reconciled_count == 1 {
+            break
+        }
+        os::sleep(0.003)
+    }
+    assert(srv.host.battle_phase == BattlePhase.Idle and srv.host.battle_reconciled_count == 1, "Battle 1 must reconcile to Idle")
+
+    let rep1 = host_battle_arena_report(&srv.host)
+    assert(rep1.this_battle_host_peak > 0 and rep1.this_battle_scratch_peak > 0 and rep1.this_battle_result_peak > 0 and rep1.this_battle_spec_peak > 0, "Battle 1 live server must record positive per-battle peaks across all 4 host arenas")
+    assert(rep1.current_used_host == 0 and rep1.current_used_scratch == 0 and rep1.current_used_result == 0 and rep1.current_used_spec == 0, "Battle 1 must reset all 4 host arenas to 0 bytes used")
+    assert(rep1.cum_hwm_host >= rep1.this_battle_host_peak and rep1.cum_hwm_scratch >= rep1.this_battle_scratch_peak and rep1.cum_hwm_result >= rep1.this_battle_result_peak and rep1.cum_hwm_spec >= rep1.this_battle_spec_peak, "Battle 1 cum_hwm must be >= this_battle peaks")
+
+    // Close aftermath before Battle 2.
+    let _ = send_command(&mut cli0, CommandKind.CloseAftermath(encounter_id = enc1), &mut frame_alloc)
+    for _ in 0..40 {
+        mut frame_arena.free_all()
+        let _ = poll_client(&mut cli0, 0.02, &mut frame_alloc)
+        #alloc poll_and_step(&mut srv, 0.02, &mut frame_alloc)
+        if not srv.host.world.aftermath.active {
+            break
+        }
+        os::sleep(0.002)
+    }
+    assert(not srv.host.world.aftermath.active, "CloseAftermath after Battle 1 must succeed")
+
+    // ---- Battle 2: Aborted during Preparing -> NO battle server spawns! ----
+    let enc2 = stage_live_encounter(&mut srv.host.world, 1)
+    let _ = send_command(&mut cli0, CommandKind.StartLiveBattle(encounter_id = enc2), &mut frame_alloc)
+    for _ in 0..80 {
+        mut frame_arena.free_all()
+        let _ = poll_client(&mut cli0, 0.02, &mut frame_alloc)
+        #alloc poll_and_step(&mut srv, 0.02, &mut frame_alloc)
+        if srv.host.battle_phase == BattlePhase.Preparing and srv.host.battle_gen == u64(2) {
+            break
+        }
+        os::sleep(0.002)
+    }
+    assert(srv.host.battle_phase == BattlePhase.Preparing and srv.host.battle_gen == u64(2), "Battle 2 must reach Preparing")
+    let _ = send_command(&mut cli0, CommandKind.BattleReady(battle_gen = u64(2), ok = false), &mut frame_alloc)
+    for _ in 0..80 {
+        mut frame_arena.free_all()
+        let _ = poll_client(&mut cli0, 0.02, &mut frame_alloc)
+        #alloc poll_and_step(&mut srv, 0.02, &mut frame_alloc)
+        if srv.host.battle_phase == BattlePhase.Idle and srv.host.battle_aborted_count == 1 {
+            break
+        }
+        os::sleep(0.002)
+    }
+    assert(srv.host.battle_phase == BattlePhase.Idle and srv.host.battle_aborted_count == 1, "Battle 2 must abort cleanly to Idle")
+
+    let rep2 = host_battle_arena_report(&srv.host)
+    assert(rep2.this_battle_host_peak == 0 and rep2.this_battle_scratch_peak == 0 and rep2.this_battle_result_peak == 0, "Battle 2 aborted-entry MUST report 0B per-battle host/scratch/result peaks (got host=${rep2.this_battle_host_peak} scratch=${rep2.this_battle_scratch_peak} result=${rep2.this_battle_result_peak})")
+    assert(rep2.this_battle_spec_peak > 0, "Battle 2 aborted-entry must report positive spec_arena per-battle peak")
+    assert(rep2.cum_hwm_host >= rep1.this_battle_host_peak and rep2.cum_hwm_scratch >= rep1.this_battle_scratch_peak and rep2.cum_hwm_result >= rep1.this_battle_result_peak and rep2.cum_hwm_spec > 0, "Battle 2 cum_hwm must preserve lifetime HWMs from Battle 1")
+    assert(rep2.current_used_host == 0 and rep2.current_used_scratch == 0 and rep2.current_used_result == 0 and rep2.current_used_spec == 0, "Battle 2 abort must reset all 4 host arenas to 0 bytes used")
+
+    close_client(own cli0)
+    close_server(own srv)
+}

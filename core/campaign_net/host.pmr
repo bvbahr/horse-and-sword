@@ -40,17 +40,38 @@ pub error BattleLoadError = battle_content::Refused | net_content::Refused
 // Stationary arena-backed battle runtime slot allocated once inside `host.allocator` so pointers passed to
 // `serve::serve` remain at fixed addresses even after `CampaignHost` moves into `CampaignServerNet`.
 struct BattleSlot {
-    host_arena:   mem::Arena,
-    host_scratch: mem::Arena,
-    result_arena: mem::Arena,
-    spec_arena:   mem::Arena,
-    stop:         thread::AtomicBool,
-    ended:        thread::AtomicBool,
-    result_slot:  ?serve::BattleResult,
-    bridge:       serve::LiveBridge,
-    net_copy:     net_content::Net,
-    built:        ?cw::BuiltBattle,
-    keys:         Array[u64],
+    host_arena:        mem::Arena,
+    host_scratch:      mem::Arena,
+    result_arena:      mem::Arena,
+    spec_arena:        mem::Arena,
+    this_host_peak:    int,
+    this_scratch_peak: int,
+    this_result_peak:  int,
+    this_spec_peak:    int,
+    stop:              thread::AtomicBool,
+    ended:             thread::AtomicBool,
+    result_slot:       ?serve::BattleResult,
+    bridge:            serve::LiveBridge,
+    net_copy:          net_content::Net,
+    built:             ?cw::BuiltBattle,
+    keys:              Array[u64],
+}
+
+// Per-battle observed peak usage, cumulative arena high-water marks (which Pomar arenas retain across
+// `free_all()`), and current live `.used` bytes for all four host battle arenas.
+pub struct BattleArenaReport {
+    pub this_battle_host_peak:    int,
+    pub this_battle_scratch_peak: int,
+    pub this_battle_result_peak:  int,
+    pub this_battle_spec_peak:    int,
+    pub cum_hwm_host:             int,
+    pub cum_hwm_scratch:          int,
+    pub cum_hwm_result:           int,
+    pub cum_hwm_spec:             int,
+    pub current_used_host:        int,
+    pub current_used_scratch:     int,
+    pub current_used_result:      int,
+    pub current_used_spec:        int,
 }
 
 struct PendingCommand {
@@ -315,6 +336,40 @@ pub fn host_battle_bridge(host: *mut CampaignHost) -> ?*mut serve::LiveBridge {
     return none
 }
 
+// Reports per-battle observed peaks, cumulative arena HWMs, and current `.used` bytes for all 4 host battle arenas.
+pub fn host_battle_arena_report(host: *CampaignHost) -> BattleArenaReport {
+    if let slot = host.battle_slot {
+        return BattleArenaReport(
+            this_battle_host_peak    = host.last_battle_host_peak,
+            this_battle_scratch_peak = host.last_battle_scratch_peak,
+            this_battle_result_peak  = host.last_battle_result_peak,
+            this_battle_spec_peak    = host.last_battle_spec_peak,
+            cum_hwm_host             = slot.host_arena.usage().peak,
+            cum_hwm_scratch          = slot.host_scratch.usage().peak,
+            cum_hwm_result           = slot.result_arena.usage().peak,
+            cum_hwm_spec             = slot.spec_arena.usage().peak,
+            current_used_host        = slot.host_arena.usage().used,
+            current_used_scratch     = slot.host_scratch.usage().used,
+            current_used_result      = slot.result_arena.usage().used,
+            current_used_spec        = slot.spec_arena.usage().used,
+        )
+    }
+    return BattleArenaReport(
+        this_battle_host_peak    = host.last_battle_host_peak,
+        this_battle_scratch_peak = host.last_battle_scratch_peak,
+        this_battle_result_peak  = host.last_battle_result_peak,
+        this_battle_spec_peak    = host.last_battle_spec_peak,
+        cum_hwm_host             = 0,
+        cum_hwm_scratch          = 0,
+        cum_hwm_result           = 0,
+        cum_hwm_spec             = 0,
+        current_used_host        = 0,
+        current_used_scratch     = 0,
+        current_used_result      = 0,
+        current_used_spec        = 0,
+    )
+}
+
 // Evicts queued commands for `seat_idx` whose originating `session_gen` differs from the seat's
 // current `seat_session_gen` so a departed session can never revive commands or collide with a
 // replacement session's sequence numbers or queue capacity.
@@ -492,10 +547,14 @@ fn map_bridge_verdict(verdict: serve::BattleResultVerdict) -> cw::BattleVerdict 
         return existing
     }
     let mut slot = #unsafe mem::alloc[BattleSlot](mut host.allocator, 1)
-    set slot.host_arena   = #alloc mem::Arena.create(128 * mem::MB, name = "campaign-battle-host")
-    set slot.host_scratch = #alloc mem::Arena.create(8 * mem::MB, name = "campaign-battle-scratch")
-    set slot.result_arena = #alloc mem::Arena.create(4 * mem::MB, name = "campaign-battle-result")
-    set slot.spec_arena   = #alloc mem::Arena.create(32 * mem::MB, name = "campaign-battle-spec")
+    set slot.host_arena        = #alloc mem::Arena.create(128 * mem::MB, name = "campaign-battle-host")
+    set slot.host_scratch      = #alloc mem::Arena.create(8 * mem::MB, name = "campaign-battle-scratch")
+    set slot.result_arena      = #alloc mem::Arena.create(4 * mem::MB, name = "campaign-battle-result")
+    set slot.spec_arena        = #alloc mem::Arena.create(32 * mem::MB, name = "campaign-battle-spec")
+    set slot.this_host_peak    = 0
+    set slot.this_scratch_peak = 0
+    set slot.this_result_peak  = 0
+    set slot.this_spec_peak    = 0
     slot.stop.store(false)
     slot.ended.store(false)
     set slot.result_slot = none
@@ -570,18 +629,31 @@ fn reset_battle_transient_fields(host: *mut CampaignHost) {
 
 fn record_and_free_battle_arenas(host: *mut CampaignHost) {
     let mut slot = host.battle_slot orelse return
-    let host_peak                     = slot.host_arena.usage().peak
-    let scratch_peak                  = slot.host_scratch.usage().peak
-    let result_peak                   = slot.result_arena.usage().peak
-    let spec_peak                     = slot.spec_arena.usage().peak
+    let live_host_used                = slot.host_arena.usage().used
+    let live_scratch_used             = max(slot.host_scratch.usage().used, slot.bridge.host_scratch_peak.load())
+    let live_result_used              = slot.result_arena.usage().used
+    let live_spec_used                = slot.spec_arena.usage().used
+    set slot.this_host_peak           = max(slot.this_host_peak, live_host_used)
+    set slot.this_scratch_peak        = max(slot.this_scratch_peak, live_scratch_used)
+    set slot.this_result_peak         = max(slot.this_result_peak, live_result_used)
+    set slot.this_spec_peak           = max(slot.this_spec_peak, live_spec_used)
+    let host_peak                     = slot.this_host_peak
+    let scratch_peak                  = slot.this_scratch_peak
+    let result_peak                   = slot.this_result_peak
+    let spec_peak                     = slot.this_spec_peak
+    let host_hwm                      = slot.host_arena.usage().peak
+    let scratch_hwm                   = slot.host_scratch.usage().peak
+    let result_hwm                    = slot.result_arena.usage().peak
+    let spec_hwm                      = slot.spec_arena.usage().peak
     set host.last_battle_host_peak    = host_peak
     set host.last_battle_scratch_peak = scratch_peak
     set host.last_battle_result_peak  = result_peak
     set host.last_battle_spec_peak    = spec_peak
-    eprintln("campaign-host: battle arenas peak host=${host_peak}B scratch=${scratch_peak}B result=${result_peak}B spec=${spec_peak}B")
+    eprintln("campaign-host: battle arenas this_battle(host=${host_peak}B scratch=${scratch_peak}B result=${result_peak}B spec=${spec_peak}B) cum_hwm(host=${host_hwm}B scratch=${scratch_hwm}B result=${result_hwm}B spec=${spec_hwm}B)")
     set slot.result_slot = none
     set slot.built       = none
     mut slot.keys.clear()
+    slot.bridge.host_scratch_peak.store(0)
     mut slot.host_arena.free_all()
     mut slot.host_scratch.free_all()
     mut slot.result_arena.free_all()
@@ -712,6 +784,11 @@ fn complete_reconcile_to_idle(host: *mut CampaignHost, frame_alloc: *mut mem::Al
     mut slot.host_scratch.free_all()
     mut slot.result_arena.free_all()
     mut slot.spec_arena.free_all()
+    set slot.this_host_peak    = 0
+    set slot.this_scratch_peak = 0
+    set slot.this_result_peak  = 0
+    set slot.this_spec_peak    = 0
+    slot.bridge.host_scratch_peak.store(0)
     set slot.result_slot = none
     set slot.built       = none
 
@@ -737,6 +814,7 @@ fn complete_reconcile_to_idle(host: *mut CampaignHost, frame_alloc: *mut mem::Al
         mut slot.spec_arena.free_all()
         return cw::ActionResult(ok = false, code = "battle_fit_invalid", detail = detail)
     }
+    set slot.this_spec_peak = max(slot.this_spec_peak, slot.spec_arena.usage().used)
 
     // Compute candidate active seat mask while still strictly in `BattlePhase.Idle`.
     let active_mask = {
@@ -841,7 +919,8 @@ fn complete_reconcile_to_idle(host: *mut CampaignHost, frame_alloc: *mut mem::Al
     set slot.bridge      = serve::LiveBridge.make(&mut slot.result_arena, &mut slot.result_slot)
 
     let mut chan_alloc = mut slot.spec_arena.allocator()
-    let ready_ch = thread::Channel[int].make(&mut chan_alloc, 1)
+    let ready_ch            = thread::Channel[int].make(&mut chan_alloc, 1)
+    set slot.this_spec_peak = max(slot.this_spec_peak, slot.spec_arena.usage().used)
 
     let own spawned = #alloc thread::spawn(serve::serve, serve::Job(
         arena            = &mut slot.host_arena,

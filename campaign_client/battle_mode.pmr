@@ -10,6 +10,7 @@ import "std/path" as paths
 import "std/time"
 import "vendor/gl"
 import "vendor/sdl3"
+import "vendor/stb/image_write"
 import "../client/atmosphere"
 import "../client/avatars"
 import "../client/banners"
@@ -824,7 +825,9 @@ pub own struct BattleController {
     pub entry_policy:            BattleEntryPolicy,
     pub last_host_incarnation:   u64,
     pub clock_sec:               f64,
+    pub this_battle_client_peak: int,
     pub last_battle_client_peak: int,
+    pub last_battle_client_hwm:  int,
     pub battles_entered:         int,
     pub smoke_battle_frames:     int,
     pub smoke_gl_errors:         int,
@@ -848,7 +851,9 @@ pub fn BattleController.create(
         entry_policy            = BattleEntryPolicy.fresh(),
         last_host_incarnation   = u64(0),
         clock_sec               = 0.0,
+        this_battle_client_peak = 0,
         last_battle_client_peak = 0,
+        last_battle_client_hwm  = 0,
         battles_entered         = 0,
         smoke_battle_frames     = 0,
         smoke_gl_errors         = 0,
@@ -864,6 +869,21 @@ pub fn controller_prep_step(ctrl: *BattleController) -> ?PrepStep {
         return some(job_ref.step)
     }
     return none
+}
+
+pub fn battle_client_used(ctrl: *BattleController) -> int {
+    return ctrl.battle_client_arena.usage().used
+}
+
+pub fn battle_client_hwm(ctrl: *BattleController) -> int {
+    return ctrl.battle_client_arena.usage().peak
+}
+
+fn sample_client_arena_used(ctrl: *mut BattleController) {
+    let used = ctrl.battle_client_arena.usage().used
+    if used > ctrl.this_battle_client_peak {
+        set ctrl.this_battle_client_peak = used
+    }
 }
 
 #alloc pub fn reset_gl_for_campaign(window: *sdl3::GlWindow, world_ren: *mut wrender::WorldRenderer) {
@@ -883,9 +903,13 @@ pub fn controller_prep_step(ctrl: *BattleController) -> ?PrepStep {
 }
 
 fn log_and_free_battle_arenas(ctrl: *mut BattleController) {
-    let peak = ctrl.battle_client_arena.usage().peak
-    set ctrl.last_battle_client_peak = peak
-    eprintln("campaign: battle_client_arena peak ${peak} B (${Fixed.from(f64(peak) / f64(mem::MB), 2)} MiB)")
+    sample_client_arena_used(mut ctrl)
+    let this_peak                    = ctrl.this_battle_client_peak
+    let cum_hwm                      = ctrl.battle_client_arena.usage().peak
+    set ctrl.last_battle_client_peak = this_peak
+    set ctrl.last_battle_client_hwm  = cum_hwm
+    set ctrl.this_battle_client_peak = 0
+    eprintln("campaign: battle_client_arena this_battle_peak=${this_peak} B cum_hwm=${cum_hwm} B (${Fixed.from(f64(this_peak) / f64(mem::MB), 2)} MiB)")
     mut ctrl.battle_client_arena.free_all()
     mut ctrl.feed_arena.free_all()
     mut ctrl.stage_scratch.free_all()
@@ -1038,13 +1062,15 @@ fn finalize_prep_job(job: own PrepJob) -> own PreparedBattle | PrepareError {
     }
     if need_new_job {
         #alloc cleanup_battle_preparation(mut ctrl, mut static_assets, window, mut world_ren)
+        set ctrl.this_battle_client_peak = 0
         let own fresh = PrepJob.begin(spec_src.battle_gen)
         if let old = mem::replace(&mut ctrl.prep_job, some(own fresh)) {
             close_prep_job(own old)
         }
     }
 
-    let mut b_alloc = mut ctrl.battle_client_arena.allocator()
+    let mut b_alloc    = mut ctrl.battle_client_arena.allocator()
+    let mut stage_done = false
     if let mut job = &mut ctrl.prep_job {
         if job.step as PrepStep.{
             BuildSpec, LoadPosesAndRig, LoadUnitsAndResults => {
@@ -1060,13 +1086,13 @@ fn finalize_prep_job(job: own PrepJob) -> own PreparedBattle | PrepareError {
                     assets,
                     spec_src,
                 ) orelse return
-                return false
+                set stage_done = false
             }
             OpenRenderer => {
                 set job.gl_touched = true
                 let _ = #alloc ensure_battle_renderer(mut setup_alloc, mut static_assets, assets, window) orelse return
-                set job.step = PrepStep.OpenCard
-                return false
+                set job.step   = PrepStep.OpenCard
+                set stage_done = false
             }
             OpenCard => {
                 set job.gl_touched = true
@@ -1074,8 +1100,8 @@ fn finalize_prep_job(job: own PrepJob) -> own PreparedBattle | PrepareError {
                 if let old_c = mem::replace(&mut job.controls_card, some(own controls_card)) {
                     card::close(own old_c)
                 }
-                set job.step = PrepStep.WarmUp
-                return false
+                set job.step   = PrepStep.WarmUp
+                set stage_done = false
             }
             WarmUp => {
                 if not static_assets.renderer_warmed {
@@ -1142,10 +1168,17 @@ fn finalize_prep_job(job: own PrepJob) -> own PreparedBattle | PrepareError {
                     eprintln("campaign: warmed up 3D battle renderer in ${int(warming.elapsed().secs() * 1000.0)} ms")
                     #alloc reset_gl_for_campaign(window, mut world_ren)
                 }
-                set job.step = PrepStep.Done
+                set job.step   = PrepStep.Done
+                set stage_done = true
             }
-            Done => {}
+            Done => {
+                set stage_done = true
+            }
         }
+    }
+    sample_client_arena_used(mut ctrl)
+    if not stage_done {
+        return false
     }
 
     let is_done = if let job_ref = &ctrl.prep_job then job_ref.step == PrepStep.Done else false
@@ -1159,6 +1192,126 @@ fn finalize_prep_job(job: own PrepJob) -> own PreparedBattle | PrepareError {
         }
     }
     return false
+}
+
+// Automation & pre-swap capture configuration for live 3D battles (Interactive leaves 100% of player play untouched).
+pub enum BattleAutoAction {
+    Interactive,
+    SmokeWithdraw,
+    AutoVictory,
+    AutoWithdraw,
+}
+
+pub struct BattleAutoConfig {
+    pub action:             BattleAutoAction,
+    pub fail_fast_on_error: bool,
+    pub mid_battle_shot:    Str,
+    pub mid_shot_frame:     int,
+    pub mid_shot_time_s:    f32,
+    pub victory_shot:       Str,
+    pub expected_shot_w:    int,
+    pub expected_shot_h:    int,
+    pub captured_mid:       bool,
+    pub captured_mid_w:     int,
+    pub captured_mid_h:     int,
+    pub captured_victory:   bool,
+    pub captured_victory_w: int,
+    pub captured_victory_h: int,
+    pub capture_failed:     bool,
+    pub capture_error:      cnet::FixedText,
+    pub unexpected_failure: bool,
+    pub failure_reason:     cnet::FixedText,
+    pub withdraw_at_frame:  int,
+    pub last_battle_frames: int,
+    pub last_gl_errors:     int,
+}
+
+pub fn BattleAutoConfig.interactive() -> BattleAutoConfig {
+    return BattleAutoConfig(
+        action             = BattleAutoAction.Interactive,
+        fail_fast_on_error = false,
+        mid_battle_shot    = "",
+        mid_shot_frame     = 0,
+        mid_shot_time_s    = 0.0,
+        victory_shot       = "",
+        expected_shot_w    = 0,
+        expected_shot_h    = 0,
+        captured_mid       = false,
+        captured_mid_w     = 0,
+        captured_mid_h     = 0,
+        captured_victory   = false,
+        captured_victory_w = 0,
+        captured_victory_h = 0,
+        capture_failed     = false,
+        capture_error      = cnet::FixedText.empty(),
+        unexpected_failure = false,
+        failure_reason     = cnet::FixedText.empty(),
+        withdraw_at_frame  = 0,
+        last_battle_frames = 0,
+        last_gl_errors     = 0,
+    )
+}
+
+pub fn should_abort_live_frame(cfg: *BattleAutoConfig) -> bool {
+    return cfg.capture_failed or (cfg.fail_fast_on_error and cfg.unexpected_failure)
+}
+
+pub fn record_capture_failure(cfg: *mut BattleAutoConfig, reason: Str) {
+    if not cfg.capture_failed {
+        set cfg.capture_failed = true
+        set cfg.capture_error  = cnet::FixedText.from_str(reason, 256)
+    }
+}
+
+pub fn record_unexpected_failure(cfg: *mut BattleAutoConfig, reason: Str) {
+    if not cfg.fail_fast_on_error {
+        return
+    }
+    if not cfg.unexpected_failure {
+        set cfg.unexpected_failure = true
+        set cfg.failure_reason     = cnet::FixedText.from_str(reason, 256)
+    }
+}
+
+pub fn auto_capture_error_str(cfg: *BattleAutoConfig, allocator: *mut mem::Allocator) -> Str {
+    return cnet::fixed_to_str(&cfg.capture_error, mut allocator)
+}
+
+pub fn auto_failure_reason_str(cfg: *BattleAutoConfig, allocator: *mut mem::Allocator) -> Str {
+    return cnet::fixed_to_str(&cfg.failure_reason, mut allocator)
+}
+
+pub fn BattleAutoConfig.smoke() -> BattleAutoConfig {
+    let mut cfg = BattleAutoConfig.interactive()
+    set cfg.action             = BattleAutoAction.SmokeWithdraw
+    set cfg.fail_fast_on_error = true
+    return cfg
+}
+
+fn build_auto_engage_script(spec: *cw::BattleSpec, allocator: *mut mem::Allocator) -> ?controls::Script {
+    let mut p_groups = 0
+    for grp in &spec.groups {
+        if grp.side == 0 {
+            set p_groups += 1
+        }
+    }
+    let issue_groups = clamp(p_groups, 1, 4)
+    let mut json_buf = Array[u8].with_cap(mut allocator, 512)
+    let head = "{\"auto\":[{\"for_s\":1.8,\"forward\":0.42,\"right\":0.0,\"turn_dps\":0.0,\"pitch_dps\":0.0,\"zoom_per_s\":0.14},{\"for_s\":180.0,\"forward\":0.0,\"right\":0.0,\"turn_dps\":0.0,\"pitch_dps\":0.0,\"zoom_per_s\":0.0}],\"auto_asks\":["
+    mut json_buf.extend(mut allocator, head.as_bytes())
+    for g_idx in 0..issue_groups {
+        let t_sel = 0.20 + (f64(g_idx) * 0.22)
+        let t_eng = t_sel + 0.08
+        let sep   = if g_idx > 0 then "," else ""
+        let piece = fmt(mut allocator, "${sep}{\"at_s\":${Fixed.from(t_sel, 2)},\"select\":${g_idx}},{\"at_s\":${Fixed.from(t_eng, 2)},\"engage\":[0.5,0.5]}")
+        mut json_buf.extend(mut allocator, piece.as_bytes())
+    }
+    let tail = "]}"
+    mut json_buf.extend(mut allocator, tail.as_bytes())
+    let json_text = Str.from_bytes(json_buf.slice(0, json_buf.len()))
+    let mut parsed = reader::Reader.open(mut allocator, "auto_engage", json_text) orelse return none
+    let script = controls::Script.read(mut allocator, &mut parsed, "auto")        orelse return none
+    return some(script)
 }
 
 struct LiveHookCtx {
@@ -1178,9 +1331,12 @@ struct LiveHookCtx {
     prev_c:               bool,
     withdraw_confirm:     bool,
     control_intent:       *mut LiveControlIntent,
-    smoke_mode:           bool,
-    smoke_frames:         int,
-    smoke_gl_errors:      int,
+    auto_cfg:             *mut BattleAutoConfig,
+    battle_client_arena:  *mem::Arena,
+    client_peak_out:      *mut int,
+    battle_frames:        int,
+    battle_elapsed_s:     f32,
+    gl_errors:            int,
 }
 
 // Pumps campaign heartbeats/snapshots during battle join and returns `false` as soon as the campaign
@@ -1225,6 +1381,13 @@ struct LiveHookCtx {
 }
 
 #alloc fn hook_on_frame(ctx: *mut LiveHookCtx, moment: stage::Moment, _served: *served::Served) -> bool {
+    let cli_used = ctx.battle_client_arena.usage().used
+    if cli_used > *ctx.client_peak_out {
+        set *ctx.client_peak_out = cli_used
+    }
+    if should_abort_live_frame(ctx.auto_cfg) {
+        return false
+    }
     let dt_s = clamp(f64(moment.frame_s), 0.001, 0.10)
     let _ = #alloc pump(mut ctx.pump, dt_s)
     if ctx.host_incarnation != u64(0) and ctx.pump.client.host_incarnation != u64(0) and ctx.pump.client.host_incarnation != ctx.host_incarnation {
@@ -1278,13 +1441,73 @@ struct LiveHookCtx {
         }
     }
 
-    if ctx.smoke_mode {
-        set ctx.smoke_frames += 1
-        if ctx.smoke_frames == {
-            20 => {
-                set ctx.withdraw_confirm = true
+    set ctx.battle_frames += 1
+    set ctx.battle_elapsed_s = moment.at_s
+
+    if ctx.auto_cfg.action as BattleAutoAction.{
+        Interactive   => {}
+        SmokeWithdraw => {
+            if ctx.battle_frames == {
+                20 => {
+                    set ctx.withdraw_confirm = true
+                }
+                40 => {
+                    set ctx.withdraw_confirm = false
+                    if battle.phase == cnet::BattlePhase.Decided {
+                        set ctx.control_intent.want_confirm = true
+                    } else {
+                        set ctx.control_intent.want_withdraw = true
+                    }
+                }
+                2, 30 => {
+                    let gl_check = render::gl_errors("smoke live battle frame")
+                    if let _ = gl_check {} else err {
+                        eprintln("campaign smoke: GL error during 3D battle: ${err}")
+                        set ctx.gl_errors += 1
+                    }
+                }
+                else => {}
             }
-            40 => {
+        }
+        AutoVictory => {
+            if ctx.battle_frames == 2 or ctx.battle_frames == 30 {
+                let gl_check = render::gl_errors("auto victory live battle frame")
+                if let _ = gl_check {} else err {
+                    eprintln("campaign battle: GL error during 3D battle: ${err}")
+                    set ctx.gl_errors += 1
+                    if ctx.auto_cfg.mid_battle_shot != "" or ctx.auto_cfg.victory_shot != "" {
+                        let mut err_scratch = mut ctx.pump.pump_scratch.allocator()
+                        let msg = fmt(&mut err_scratch, "GL error during live 3D battle frame ${ctx.battle_frames}: ${err}")
+                        record_capture_failure(mut ctx.auto_cfg, msg)
+                        mut ctx.pump.pump_scratch.free_all()
+                        return false
+                    }
+                }
+            }
+            if battle.phase == cnet::BattlePhase.Decided {
+                if ctx.auto_cfg.victory_shot != "" and battle.verdict_hint != cw::BattleVerdict.PlayerWon {
+                    eprintln("campaign capture: FAIL (expected PlayerWon verdict for victory banner capture)")
+                    record_capture_failure(mut ctx.auto_cfg, "expected PlayerWon verdict for victory banner capture")
+                    return false
+                }
+                let shot_done = ctx.auto_cfg.victory_shot == "" or ctx.auto_cfg.captured_victory
+                if shot_done {
+                    set ctx.control_intent.want_confirm = true
+                }
+            }
+        }
+        AutoWithdraw => {
+            let target_f = max(12, ctx.auto_cfg.withdraw_at_frame)
+            if ctx.battle_frames == 2 or ctx.battle_frames == max(10, target_f - 5) {
+                let gl_check = render::gl_errors("auto withdraw live battle frame")
+                if let _ = gl_check {} else err {
+                    eprintln("campaign battle: GL error during 3D battle: ${err}")
+                    set ctx.gl_errors += 1
+                }
+            }
+            if ctx.battle_frames == max(8, target_f / 2) {
+                set ctx.withdraw_confirm = true
+            } else if ctx.battle_frames >= target_f {
                 set ctx.withdraw_confirm = false
                 if battle.phase == cnet::BattlePhase.Decided {
                     set ctx.control_intent.want_confirm = true
@@ -1292,14 +1515,6 @@ struct LiveHookCtx {
                     set ctx.control_intent.want_withdraw = true
                 }
             }
-            2, 30 => {
-                let gl_check = render::gl_errors("smoke live battle frame")
-                if let _ = gl_check {} else err {
-                    eprintln("campaign smoke: GL error during 3D battle: ${err}")
-                    set ctx.smoke_gl_errors += 1
-                }
-            }
-            else => {}
         }
     }
 
@@ -1307,6 +1522,47 @@ struct LiveHookCtx {
     let _ = flush_live_control_intents(mut ctx.control_intent, mut ctx.pump.client, battle, ctx.active_seat, &mut scratch)
     mut ctx.pump.pump_scratch.free_all()
 
+    return true
+}
+
+#alloc fn capture_live_framebuffer_png(
+    ctx:     *mut LiveHookCtx,
+    label:   Str,
+    path:    Str,
+    cap_w:   int,
+    cap_h:   int,
+    scratch: *mut mem::Allocator,
+) -> bool {
+    if ctx.gl_errors > 0 {
+        let msg = fmt(mut scratch, "${label} capture rejected after ${ctx.gl_errors} prior live battle GL error(s)")
+        eprintln("campaign capture: ${msg}")
+        record_capture_failure(mut ctx.auto_cfg, msg)
+        return false
+    }
+    if let _ = render::gl_errors("pre-readback live battle capture") {} else err {
+        set ctx.gl_errors += 1
+        let msg = fmt(mut scratch, "GL error before ${label} framebuffer readback: ${err}")
+        eprintln("campaign capture: ${msg}")
+        record_capture_failure(mut ctx.auto_cfg, msg)
+        return false
+    }
+    ensure_parent_dir(path, mut scratch)
+    #unsafe gl::bind_framebuffer(gl::FRAMEBUFFER, 0)
+    let pixels = gl::read_rgb(mut scratch, cap_w, cap_h)
+    if let _ = render::gl_errors("live battle framebuffer readback") {} else err {
+        set ctx.gl_errors += 1
+        let msg = fmt(mut scratch, "GL error during ${label} framebuffer readback: ${err}")
+        eprintln("campaign capture: ${msg}")
+        record_capture_failure(mut ctx.auto_cfg, msg)
+        return false
+    }
+    if let _ = #alloc image_write::write_png(mut scratch, path, cap_w, cap_h, 3, pixels) {} else err {
+        let msg = fmt(mut scratch, "failed to write ${label} PNG '${path}': ${err}")
+        eprintln("campaign capture: ${msg}")
+        record_capture_failure(mut ctx.auto_cfg, msg)
+        return false
+    }
+    println("campaign capture saved: ${path} (${cap_w}x${cap_h}, battle_frame=${ctx.battle_frames}, at_s=${Fixed.from(f64(ctx.battle_elapsed_s), 2)}, gl_errors=0)")
     return true
 }
 
@@ -1334,6 +1590,42 @@ struct LiveHookCtx {
         #alloc draw::draw(mut ctx.campaign_ui_renderer, cmds.slice(0, cmds.len()), int(w), int(h), { _batch, _item =>
             {}
         })
+    }
+
+    // Optional pre-swap PNG captures (mid-battle 3D action shot and post-outcome VICTORY banner shot).
+    // Fail closed on wrong verdict, dimension mismatch, detected GL errors around readback, or PNG write error:
+    // success flags latch ONLY after GL readback check and PNG write succeed.
+    let cap_w = int(w)
+    let cap_h = int(h)
+    if cap_w > 0 and cap_h > 0 and not ctx.auto_cfg.capture_failed {
+        let want_mid = ctx.auto_cfg.mid_battle_shot != "" and not ctx.auto_cfg.captured_mid and snap.clock.battle.phase == cnet::BattlePhase.Running and ((ctx.auto_cfg.mid_shot_frame > 0 and ctx.battle_frames >= ctx.auto_cfg.mid_shot_frame) or (ctx.auto_cfg.mid_shot_time_s > 0.0 and ctx.battle_elapsed_s >= ctx.auto_cfg.mid_shot_time_s))
+        if want_mid {
+            if (ctx.auto_cfg.expected_shot_w > 0 and cap_w != ctx.auto_cfg.expected_shot_w) or (ctx.auto_cfg.expected_shot_h > 0 and cap_h != ctx.auto_cfg.expected_shot_h) {
+                let msg = fmt(&mut scratch, "mid-battle PNG dimension mismatch: expected ${ctx.auto_cfg.expected_shot_w}x${ctx.auto_cfg.expected_shot_h}, got ${cap_w}x${cap_h}")
+                eprintln("campaign capture: ${msg}")
+                record_capture_failure(mut ctx.auto_cfg, msg)
+            } else if #alloc capture_live_framebuffer_png(mut ctx, "mid-battle", ctx.auto_cfg.mid_battle_shot, cap_w, cap_h, &mut scratch) {
+                set ctx.auto_cfg.captured_mid   = true
+                set ctx.auto_cfg.captured_mid_w = cap_w
+                set ctx.auto_cfg.captured_mid_h = cap_h
+            }
+        }
+        let want_vic = ctx.auto_cfg.victory_shot != "" and not ctx.auto_cfg.captured_victory and not ctx.auto_cfg.capture_failed and snap.clock.battle.phase == cnet::BattlePhase.Decided
+        if want_vic {
+            if snap.clock.battle.verdict_hint != cw::BattleVerdict.PlayerWon {
+                let msg = "victory banner capture requires PlayerWon verdict"
+                eprintln("campaign capture: ${msg}")
+                record_capture_failure(mut ctx.auto_cfg, msg)
+            } else if (ctx.auto_cfg.expected_shot_w > 0 and cap_w != ctx.auto_cfg.expected_shot_w) or (ctx.auto_cfg.expected_shot_h > 0 and cap_h != ctx.auto_cfg.expected_shot_h) {
+                let msg = fmt(&mut scratch, "victory banner PNG dimension mismatch: expected ${ctx.auto_cfg.expected_shot_w}x${ctx.auto_cfg.expected_shot_h}, got ${cap_w}x${cap_h}")
+                eprintln("campaign capture: ${msg}")
+                record_capture_failure(mut ctx.auto_cfg, msg)
+            } else if #alloc capture_live_framebuffer_png(mut ctx, "victory banner", ctx.auto_cfg.victory_shot, cap_w, cap_h, &mut scratch) {
+                set ctx.auto_cfg.captured_victory   = true
+                set ctx.auto_cfg.captured_victory_w = cap_w
+                set ctx.auto_cfg.captured_victory_h = cap_h
+            }
+        }
     }
     mut ctx.pump.pump_scratch.free_all()
 }
@@ -1407,12 +1699,14 @@ fn handle_post_battle_reentry_state(ctrl: *mut BattleController, net_pump: *mut 
     battle_key:           u64,
     active_seat:          int,
     win_title:            Str,
-    smoke_mode:           bool,
+    auto_cfg:             *mut BattleAutoConfig,
 ) -> StepResult {
     let battle_gen = prep.battle_gen
+    let is_auto    = auto_cfg.action != BattleAutoAction.Interactive
     let mut b_alloc    = mut ctrl.battle_client_arena.allocator()
     let mut battle_ren = #alloc ensure_battle_renderer(mut setup_alloc, mut static_assets, assets, window) orelse err {
         eprintln("campaign: failed to prepare battle renderer: ${err}")
+        record_unexpected_failure(mut auto_cfg, "failed to prepare battle renderer")
         pal::set_toast(mut net_pump.ui_state, ok = false, text = "BATTLE_RENDERER_FAILED", ttl_s = 6.0)
         card::close(own prep.controls_card)
         sdl3::set_relative_mouse(mut window, false)
@@ -1442,9 +1736,12 @@ fn handle_post_battle_reentry_state(ctrl: *mut BattleController, net_pump: *mut 
         prev_c               = sdl3::down(window, static_assets.key_c),
         withdraw_confirm     = false,
         control_intent       = &mut ctrl.live_intent,
-        smoke_mode           = smoke_mode,
-        smoke_frames         = 0,
-        smoke_gl_errors      = 0,
+        auto_cfg             = auto_cfg,
+        battle_client_arena  = ctrl.battle_client_arena,
+        client_peak_out      = &mut ctrl.this_battle_client_peak,
+        battle_frames        = 0,
+        battle_elapsed_s     = 0.0,
+        gl_errors            = 0,
     )
     let mut hooks = play_battle::Hooks(
         ctx               = &mut hook_ctx,
@@ -1473,6 +1770,9 @@ fn handle_post_battle_reentry_state(ctrl: *mut BattleController, net_pump: *mut 
         hooks   = mut hooks,
     ) orelse err {
         eprintln("campaign: live 3D battle join ended at port ${battle_port}: ${err}")
+        if not window_closed_flag {
+            record_unexpected_failure(mut auto_cfg, "live 3D battle join interrupted")
+        }
         card::close(own prep.controls_card)
         let _ = mut battle_ren.drain(&mut b_alloc)
         sdl3::set_relative_mouse(mut window, false)
@@ -1485,6 +1785,7 @@ fn handle_post_battle_reentry_state(ctrl: *mut BattleController, net_pump: *mut 
     }
     eprintln("campaign: joined live 3D battle gen=${battle_gen} seat=${served_client.seat} on port ${battle_port} after ${int(joining.elapsed().secs() * 1000.0)} ms")
     set ctrl.battles_entered += 1
+    sample_client_arena_used(mut ctrl)
 
     let size          = sdl3::drawable_size(window)
     let hud_level_idx = static_assets.options_cfg.hud_level(static_assets.chosen)
@@ -1528,13 +1829,18 @@ fn handle_post_battle_reentry_state(ctrl: *mut BattleController, net_pump: *mut 
         keep           = &mut b_alloc,
         scratch        = ctrl.stage_scratch,
     )
+    let auto_script: ?controls::Script = if auto_cfg.action == BattleAutoAction.AutoVictory {
+        build_auto_engage_script(&prep.spec, &mut b_alloc)
+    } else {
+        none
+    }
     let mut driving = play_battle::Driving(
         camera      = &static_assets.battle_camera,
         chase       = static_assets.battle_camera.chase(0.0),
-        script      = none,
+        script      = auto_script,
         tuning      = static_assets.tuning,
-        played      = true,
-        looks       = not smoke_mode,
+        played      = auto_script == none,
+        looks       = not is_auto,
         captured    = false,
         cursor_down = static_assets.options_cfg.cursor_down,
         screened    = false,
@@ -1555,7 +1861,7 @@ fn handle_post_battle_reentry_state(ctrl: *mut BattleController, net_pump: *mut 
         mut ctrl.feed_arena,
         started,
         joining,
-        card_at_join = not smoke_mode,
+        card_at_join = not is_auto,
         take_over_s  = take_over_s,
         shapes       = &assets.shapes,
         painted      = painted,
@@ -1573,9 +1879,10 @@ fn handle_post_battle_reentry_state(ctrl: *mut BattleController, net_pump: *mut 
     }
     let window_closed = window_closed_flag or outcome_info.closed
     let still_active  = host_still_active_for_gen(net_pump, battle_gen)
-
-    set ctrl.smoke_battle_frames += hook_ctx.smoke_frames
-    set ctrl.smoke_gl_errors     += hook_ctx.smoke_gl_errors
+    let local_interr  = outcome_info.interrupted or (not window_closed and still_active)
+    if local_interr and not auto_cfg.capture_failed {
+        record_unexpected_failure(mut auto_cfg, "live 3D battle interrupted before host completion")
+    }
 
     // Guaranteed LIFO cleanup on EVERY exit path (normal return, abort, error, or window close).
     // Only send `Leave` when the host finished the battle or the player closed the window; on a
@@ -1586,9 +1893,25 @@ fn handle_post_battle_reentry_state(ctrl: *mut BattleController, net_pump: *mut 
     sdl3::set_relative_mouse(mut window, false)
     #alloc sdl3::set_title(window, &mut b_alloc, win_title)
     #alloc reset_gl_for_campaign(window, mut world_ren)
+    if is_auto and not window_closed {
+        if let _ = render::gl_errors("live 3D battle final check") {} else err {
+            eprintln("campaign battle: GL error finishing 3D battle: ${err}")
+            set hook_ctx.gl_errors += 1
+            if auto_cfg.mid_battle_shot != "" or auto_cfg.victory_shot != "" {
+                let mut err_scratch = mut net_pump.pump_scratch.allocator()
+                let msg = fmt(&mut err_scratch, "GL error finishing live 3D battle: ${err}")
+                record_capture_failure(mut auto_cfg, msg)
+                mut net_pump.pump_scratch.free_all()
+            }
+        }
+    }
+    set ctrl.smoke_battle_frames += hook_ctx.battle_frames
+    set ctrl.smoke_gl_errors     += hook_ctx.gl_errors
+    set auto_cfg.last_battle_frames = hook_ctx.battle_frames
+    set auto_cfg.last_gl_errors     = hook_ctx.gl_errors
     log_and_free_battle_arenas(mut ctrl)
 
-    handle_post_battle_reentry_state(mut ctrl, mut net_pump, battle_gen, window_closed = window_closed, local_interrupted = outcome_info.interrupted or (not window_closed and still_active))
+    handle_post_battle_reentry_state(mut ctrl, mut net_pump, battle_gen, window_closed = window_closed, local_interrupted = local_interr)
 
     return StepResult(entered_battle = true, window_closed = window_closed)
 }
@@ -1742,12 +2065,14 @@ struct HeadlessPrepOps {
     let need_new = if let job_ref = &ctrl.prep_job then job_ref.battle_gen != spec_src.battle_gen else true
     if need_new {
         let _ = cleanup_battle_preparation_headless(mut ctrl)
+        set ctrl.this_battle_client_peak = 0
         let own fresh = PrepJob.begin(spec_src.battle_gen)
         if let old = mem::replace(&mut ctrl.prep_job, some(own fresh)) {
             close_prep_job(own old)
         }
     }
     let mut b_alloc = mut ctrl.battle_client_arena.allocator()
+    let mut is_done = false
     if let mut job = &mut ctrl.prep_job {
         let _ = step_prep_cpu_stage(
             mut job,
@@ -1761,9 +2086,10 @@ struct HeadlessPrepOps {
             ops.assets,
             spec_src,
         ) orelse return
-        return job.step == PrepStep.OpenRenderer
+        set is_done = job.step == PrepStep.OpenRenderer
     }
-    return false
+    sample_client_arena_used(mut ctrl)
+    return is_done
 }
 
 // Headless production entry driving the exact same `step_battle_controller_pre_entry` state machine
@@ -1802,12 +2128,54 @@ struct HeadlessPrepOps {
     )
 }
 
+// Advances one cooperative CPU re-preparation step on bounded re-entry into an active battle generation
+// (mirroring the late-prepare branch of `step_battle_mode` without requiring an OpenGL window).
+#alloc pub fn step_headless_reentry_prep(
+    ctrl:          *mut BattleController,
+    net_pump:      *mut CampaignNetPump,
+    render_dir:    Str,
+    base_battle:   *battle_content::BaseContent,
+    battle_net:    *net_content::Net,
+    battle_idling: idle::Idle,
+    battle_atmo:   *atmosphere::Atmosphere,
+    marked:        *marks::Marks,
+    assets:        *wscene::RenderAssets,
+) -> bool | PrepareError {
+    let battle = if let snap = net_pump.current_snap {
+        snap.clock.battle
+    } else {
+        return false
+    }
+    if not can_enter_battle_gen(&ctrl.entry_policy, battle.phase, battle.battle_gen, ctrl.clock_sec) {
+        return false
+    }
+    if not battle.has_spec or battle.battle_port <= 0 or not net_pump.client.has_battle_invite or net_pump.client.invite_battle_gen != battle.battle_gen {
+        return false
+    }
+    if let job_ref = &ctrl.prep_job {
+        if job_ref.battle_gen == battle.battle_gen and job_ref.step == PrepStep.OpenRenderer {
+            return true
+        }
+    }
+    let mut ops = HeadlessPrepOps(
+        render_dir    = render_dir,
+        base_battle   = base_battle,
+        battle_net    = battle_net,
+        battle_idling = battle_idling,
+        battle_atmo   = battle_atmo,
+        marked        = marked,
+        assets        = assets,
+    )
+    return #alloc headless_pre_entry_step(&mut ops, mut ctrl, &battle.spec)
+}
+
 struct WindowPrepOps {
     setup_alloc:   *mut mem::Allocator,
     static_assets: *mut BattleStaticAssets,
     assets:        *wscene::RenderAssets,
     window:        *mut sdl3::GlWindow,
     world_ren:     *mut wrender::WorldRenderer,
+    auto_cfg:      *mut BattleAutoConfig,
 }
 
 #alloc fn window_pre_entry_cleanup(ops: *mut WindowPrepOps, ctrl: *mut BattleController) {
@@ -1819,7 +2187,10 @@ struct WindowPrepOps {
     ctrl:     *mut BattleController,
     spec_src: *cw::BattleSpec,
 ) -> bool | PrepareError {
-    return #alloc step_cooperative_prepare(mut ctrl, mut ops.setup_alloc, mut ops.static_assets, ops.assets, mut ops.window, mut ops.world_ren, spec_src)
+    return #alloc step_cooperative_prepare(mut ctrl, mut ops.setup_alloc, mut ops.static_assets, ops.assets, mut ops.window, mut ops.world_ren, spec_src) orelse err {
+        record_unexpected_failure(mut ops.auto_cfg, "cooperative battle preparation failed")
+        return err
+    }
 }
 
 struct HeadlessJoinPumpCtx {
@@ -1898,7 +2269,7 @@ struct HeadlessJoinPumpCtx {
     host_peer:            udp::Peer,
     active_seat:          int,
     win_title:            Str,
-    smoke_mode:           bool,
+    auto_cfg:             *mut BattleAutoConfig,
     dt_s:                 f64,
 ) -> StepResult {
     let mut ops = WindowPrepOps(
@@ -1907,6 +2278,7 @@ struct HeadlessJoinPumpCtx {
         assets        = assets,
         window        = window,
         world_ren     = world_ren,
+        auto_cfg      = auto_cfg,
     )
     let active_enterable = #alloc step_battle_controller_pre_entry(
         mut ctrl,
@@ -1944,6 +2316,7 @@ struct HeadlessJoinPumpCtx {
         }
         let done = #alloc step_cooperative_prepare(mut ctrl, mut setup_alloc, mut static_assets, assets, mut window, mut world_ren, &battle.spec) orelse err {
             eprintln("campaign: late battle prepare failed for gen=${battle.battle_gen}: ${err}")
+            record_unexpected_failure(mut auto_cfg, "late battle prepare failed")
             #alloc cleanup_battle_preparation(mut ctrl, mut static_assets, window, mut world_ren)
             record_unrecoverable_gen_failure(&mut ctrl.entry_policy, battle.battle_gen)
             pal::set_toast(mut net_pump.ui_state, ok = false, text = "BATTLE_PREPARE_FAILED", ttl_s = 6.0)
@@ -1970,8 +2343,39 @@ struct HeadlessJoinPumpCtx {
             battle_key,
             active_seat,
             win_title,
-            smoke_mode,
+            mut auto_cfg,
         )
     }
     return StepResult(entered_battle = false, window_closed = false)
+}
+
+pub fn battle_renderer_is_open(static_assets: *BattleStaticAssets) -> bool {
+    return static_assets.battle_renderer != none
+}
+
+// Synchronizes persistent 3D battle renderer (when already opened) to a new drawable size after window resize,
+// settling deferred FBO target reallocation and verifying both frame and target dimensions match `(w, h)`.
+#alloc pub fn fit_battle_renderer_if_open(static_assets: *mut BattleStaticAssets, w: int, h: int) -> bool {
+    if let mut ren = &mut static_assets.battle_renderer {
+        let target_w = max(1, w)
+        let target_h = max(1, h)
+        #alloc mut ren.fit(target_w, target_h) orelse err {
+            eprintln("campaign: battle_renderer.fit(${target_w}, ${target_h}) failed: ${err}")
+            return false
+        }
+        let t0 = ren.targets()
+        if t0.width != target_w or t0.height != target_h {
+            os::sleep(0.11)
+            #alloc mut ren.fit(target_w, target_h) orelse err {
+                eprintln("campaign: battle_renderer.fit(${target_w}, ${target_h}) settle failed: ${err}")
+                return false
+            }
+        }
+        let t1 = ren.targets()
+        if ren.width != target_w or ren.height != target_h or t1.width != target_w or t1.height != target_h {
+            eprintln("campaign: battle_renderer size mismatch after resize: expected ${target_w}x${target_h}, got frame=${ren.width}x${ren.height} targets=${t1.width}x${t1.height}")
+            return false
+        }
+    }
+    return true
 }
