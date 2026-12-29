@@ -6,34 +6,31 @@ owner:
 created: 2026-12-27
 success_criteria:
   - Foot soldier max speeds are tuned down by approximately 50% in content while mounted speeds stay unchanged (owner confirmed keep-50 on drive-calls/2026-12-28-foot-speed-and-halt-ease; cavalry speed and quick march deferred to fatigue)
-  - Formation/slot arrival smoothly reduces speed over a short content-configured distance (arrival_ease_m = 0.5 m per owner feedback on drive-calls/2026-12-28-foot-speed-and-halt-ease) so a halting company eases into its target position without overshooting and sliding back
+  - Formation/slot arrival smoothly reduces speed and turn rate over arrival_ease_m = 0.5 m without bang-bang wheel_deadzone_rad chatter or inner-wing velocity reversals, so a halting company eases into its target position without overshooting, sliding back, or walking stutter
+  - Save v28 sub-ULP formation residuals validate exact direction-specific representable spacing (`f32(f64(raw) + f64(sub)) == raw`, zero at `raw == 0.0`) on both axes so restored slow steps can never reverse direction
   - Effects on battle pace, steering/formation tests, net:hash, save:resume, and smoke are measured and reported
-  - Owner has seen before-and-after halt clips at arrival_ease_m = 0.5 m (including with steps-back-at-a-halt's 2 m backing rule) on a dert sheet and approved the shorter halt feel
-awaiting: owner
-awaiting_since: 2026-12-28
+  - Owner has seen fresh non-stuttering before-and-after halt clips at arrival_ease_m = 0.5 m on a dert sheet and approved the shorter halt feel
 ---
 
 # task/foot-speed-and-halt-ease
 
 ## Purpose
-Try lowering foot soldier speeds by ~50% and braking over the last 3 m so companies ease smoothly into their target position instead of overshooting and sliding back (owner feedback on drive-calls/2026-12-26e-steps-back, halt).
+Try lowering foot soldier speeds by ~50% and braking over the last 0.5 m (`arrival_ease_m = 0.5`) so companies ease smoothly into their target position without overshooting, sliding back, or walking stutter (owner feedback on drive-calls/2026-12-26e-steps-back, drive-calls/2026-12-28-foot-speed-and-halt-ease, and drive-calls/2026-12-28-halt-ease-05m).
 
 ## Scope
-In: tuning foot soldier speeds down by ~50% in content (`content/battle/units.json` and any related walk/march pacing in content), adding content-configured deceleration over the last 3 m into a formation/slot target position in `core/battle/sim.pmr` (and client prediction `core/net/predict.pmr` if affected), measuring battle/gate effects, and filming before/after halt clips (with `steps-back-at-a-halt`'s `gives_ground_m = 2.0`) for a dert sheet.
+In: tuning foot soldier speeds down by ~50% in content (`content/battle/units.json`), adding content-configured deceleration (`arrival_ease_m = 0.5 m`) and continuous smooth wheeling/eased arrival turning in `core/battle/drill.pmr` (eliminating bang-bang `wheel_deadzone_rad` chatter and inner-wing reversal during eased March arrival), Save v28 exact direction-specific compensated sub-ULP formation residuals in `core/save/battle.pmr`, measuring battle/gate/stutter effects, and filming fresh non-stuttering before/after halt clips for a dert sheet.
 Out: mounted cavalry speeds, combat strike timing/reaches, and merging before the owner judges the clips.
 
 ## Context & constraints
-- Requested by the owner on `drive-calls/2026-12-26e-steps-back` (2026-12-27, question `halt`): *"the soldiers are unnaturally eased back into the target position. let's try: 1) overall tuning down foot soldier speeds by approx 50% 2) let the soldiers decrease speed the last 3 meters and ease _into_ the target position"*.
-- Current foot `max_speed` in `content/battle/units.json`: `rabble`/`spearman` 3.2 m/s, `swordsman`/`household_guard`/`swordsman_bare` 3.6 m/s (so ~50% reduction is ~1.6 and ~1.8 m/s — also check gait/stride scaling in `content/render/` and idle settle thresholds so animations look natural at half speed!).
+- Requested by the owner on `drive-calls/2026-12-26e-steps-back` (2026-12-27, question `halt`), narrowed to `keep-50` + `arrival_ease_m = 0.5 m` on `drive-calls/2026-12-28-foot-speed-and-halt-ease` (2026-12-28), and refined after owner's defect comment on `drive-calls/2026-12-28-halt-ease-05m` (2026-12-28T23:31:34Z): *"why is the \"ease\" actually making the walking stutter?"*.
+- Current foot `max_speed` in `content/battle/units.json`: `rabble`/`spearman` 3.2 m/s, `swordsman`/`household_guard`/`swordsman_bare` 3.6 m/s (halved to 1.6 and 1.8 m/s).
 - Pairs with `U-P7FA2GQGFM5AUHLE` (`task/steps-back-at-a-halt`, branch `steps-back-at-a-halt` `94545df`, `gives_ground_m = 2.0`).
 
 ## Next
-Hold: Awaiting owner review of 0.5 m halt ease clips on drive-calls/2026-12-28-halt-ease-05m/halt-ease-05m.ask.json
-
-Published independently reviewed sheet: http://10.11.1.21:8765/_/s/atx6yr5hyx (`astra` endorsed `keep-05m` first; `dert check`: sound).
-Once owner answers: apply the single remaining `astra` Verification Pass 1 Medium on branch `foot-speed-and-halt-ease` (`dcf80257`, `core/save/battle.pmr:316-319` — direction-specific ULP residual validation via exact `f32(f64(raw) + f64(sub)) == raw` + malformed-save regressions for both axes) and re-review before merging alongside `task/steps-back-at-a-halt` (`94545df0`).
+Fixing the owner-reported ordered-March walking stutter (continuous wheel-deadzone ramp + eased `March` turn rate inside `rem < arrival_ease_m` in `core/battle/drill.pmr`) and the remaining `astra` Verification Pass 1 Medium (`core/save/battle.pmr:316-319` exact direction-specific `f32(f64(raw) + f64(sub)) == raw` validation + malformed-save regressions on both axes) on rebased branch `foot-speed-and-halt-ease`, then running fresh `astra` code review + re-filming non-stuttering 30.00 fps comparison clips for a replacement owner review sheet (old sheet `drive-calls/2026-12-28-halt-ease-05m/halt-ease-05m.ask.json` stays open until the replacement sheet is published).
 
 ## Evidence
+- Owner commented on `drive-calls/2026-12-28-halt-ease-05m/halt-ease-05m.ask.json` (2026-12-28T23:31:34Z, `choice: null`): *"why is the \"ease\" actually making the walking stutter?"*. Root-cause diagnosis on `ordered-halt-05m.webm`: (1) discontinuous bang-bang deadzone step at `core/battle/drill.pmr:893-896` snaps `raw_turn.omega` from `0` to full `turn_omega_cap` at `abs(wanted) > wheel_deadzone_rad`, causing a 3-tick `[wheel, wheel, straight]` chatter that drops inner-wing `slot_vx` by 95% (`+1.44 -> +0.075 m/s`, `3.0x–3.4x` foreground pixel-diff lurches every 3rd frame while outer wing stays smooth); (2) inside `rem < arrival_ease_m` on `March`, `base_speed` eases toward `0` while `raw_turn.omega` does not ease, so `combined_budget` accelerates `omega` right before stopping and reverses inner-wing `slot_vx` down to `-1.21 m/s`. Releasing hold to fix both + `astra`'s `core/save/battle.pmr:316-319` Medium and re-film clean clips.
 - Owner answered `drive-calls/2026-12-28-foot-speed-and-halt-ease/foot-speed-and-halt-ease.ask.json` (2026-12-28T14:18:42Z): accepted ~50% foot speeds (`keep-50`, revisiting infantry/cavalry speeds and quick march when fatigue lands) and requested trying a much shorter `arrival_ease_m = 0.5` m (`shorter-ease`).
 - Rebased `foot-speed-and-halt-ease` cleanly onto `main` (`171acf7a`) with Save v27→v28 (`2192ebfb`), tuned `arrival_ease_m = 0.5` m (`497c41e8`), and added compensated sub-ULP formation residuals `sub_x`/`sub_y` persisted & hashed in Save v28 plus tightened mounted heading resume assertions (`dcf80257`).
 - Fresh probe metrics on `dcf80257` (`gpc21:/opt/coding/share/horse-and-sword/drive-calls/2026-12-28-halt-ease-05m/evidence/probe-05m.log`, pre-declared bounds in `bounds.txt`): straight Hold stops in `21` ticks (`0.70 s`, `0.476 m`) for swordsmen and `24` ticks (`0.80 s`, `0.479 m`) for spearmen; ordered 200-man March overshoot `0.0000 m`, `0/200` `< -0.05 m/s`; all 11 sampled `army_refused_flank` Holds stop in `20–21` ticks with `0.000015–0.01173 m` max slot overshoot and `0` `< -0.05 m/s`; controlled 35°/80° foot wheeling Holds `0.01575 m` / `0.00003 m`, `0/200`; galloping 35° cavalry Hold `1.41 m` (`58/100`, down 32% from `main`'s `2.07 m`).
