@@ -151,7 +151,7 @@ Authoritative layout changes and `SAVE_VERSION = 4` ship **together in Stage P1*
      - Maintain `host_incarnation`, `session_token`, wrap-safe 32-bit sequence math, stale-packet rejection, and clean mirror reset on reconnect/incarnation change.
      - Retain exact authoritative host `state_digest` tests (60 Hz vs 15 Hz, save/resume) AND add canonical **`seat_projection_digest(world, seat)`** equality tests proving the client mirror matches `project_world_for_seat(host.world, seat)` under:
        - Continuous-dirty-state multi-fragment patch delivery with delayed/dropped/reordered fragments proving guaranteed forward progress without starvation or spurious baseline resets,
-       - Lost intermediate revision followed by coalesced cumulative patch (`40 -> 42` after dropping `40 -> 41`),
+       - Retransmission of a frozen in-flight patch (`40 -> 41`) under packet loss followed by next-patch catch-up (`41 -> 42`), AND separately pre-freeze coalescing (`40 -> 42` when multiple host revisions accumulate before freezing a patch),
        - Lost final dirty update / lost final tombstone,
        - Multi-fragment patch loss & reassembly,
        - Packet duplication & reordering,
