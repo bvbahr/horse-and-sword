@@ -10,8 +10,6 @@ success_criteria:
   - Save v28 sub-ULP formation residuals validate exact direction-specific representable spacing (`f32(f64(raw) + f64(sub)) == raw`, zero at `raw == 0.0`) on both axes so restored slow steps can never reverse direction
   - Effects on battle pace, steering/formation tests, net:hash, save:resume, and smoke are measured and reported
   - Owner has seen fresh non-stuttering before-and-after halt clips at arrival_ease_m = 0.5 m on a dert sheet and approved the shorter halt feel
-awaiting: owner
-awaiting_since: 2026-12-29
 ---
 
 # task/foot-speed-and-halt-ease
@@ -29,11 +27,10 @@ Out: mounted cavalry speeds, combat strike timing/reaches, and merging before th
 - Pairs with `U-P7FA2GQGFM5AUHLE` (`task/steps-back-at-a-halt`, branch `steps-back-at-a-halt` `94545df`, `gives_ground_m = 2.0`).
 
 ## Next
-Hold: Awaiting owner review of non-stuttering 0.5 m halt-ease clips on drive-calls/2026-12-29-halt-ease-05m-smooth/halt-ease-05m-smooth.ask.json
-
-Branch `foot-speed-and-halt-ease` (`b080c4f3`, pushed to `origin/foot-speed-and-halt-ease`, unmerged) is code-approved (`astra`, 0H/0M/0L) with all 7 gates passing and fresh non-stuttering 30.00 fps comparison clips published on `drive-calls/2026-12-29-halt-ease-05m-smooth/halt-ease-05m-smooth.ask.json` (http://10.11.1.21:8765/_/s/uovbogi5nh). Merge alongside `steps-back-at-a-halt` (`94545df0`) once the owner answers.
+Owner answered `drive-calls/2026-12-29-halt-ease-05m-smooth/halt-ease-05m-smooth.ask.json` (2026-12-29T16:44:26Z, `choice: null`): *"the \"ease\" is still stuttering. Let's redo this properly. Find out why it's stuttering"*. Run a full end-to-end forensic diagnosis across simulation (`drill.pmr`/`sim.pmr`), snapshot wire quantization and cadence (`snapshot.pmr`/`net.json`), client interpolation/gait/settle (`served.pmr`/`pose.pmr`/`idle.pmr`), and the rendered frames (`refused-flank-halt-05m.webm` and `ordered-halt-05m.webm` during the actual ease window `+2.0s..+3.0s`, which the prior `clip-smoothness.log` omitted because it only checked `cruise_rel=+1..+60`!) to prove every cause of the ease stutter before redoing the implementation cleanly.
 
 ## Evidence
+- Owner commented on `drive-calls/2026-12-29-halt-ease-05m-smooth/halt-ease-05m-smooth.ask.json` (2026-12-29T16:44:26Z, `choice: null`): *"the \"ease\" is still stuttering. Let's redo this properly. Find out why it's stuttering"*. Initial check of `clip-smoothness.log` revealed that the smoothness metric only evaluated `cruise_rel=+1..+60` and ignored the ease window (`rel=+60..+90`), where `refused-flank-halt-05m.webm` bottom (`b080c4f3`) shows pronounced ~3-frame sawtooth spikes (`18.58 -> 21.35 -> 17.67 -> 17.30 -> 18.38 -> 16.18 -> 13.90 -> 15.26 -> ... -> 8.72 -> 10.45 -> 6.19 -> 7.06`) and `ordered-halt-05m.webm` bottom shows spikes at `rel=+62, +65, +74`. Released hold to perform a full root-cause investigation and redo the ease cleanly.
 - Owner commented on `drive-calls/2026-12-28-halt-ease-05m/halt-ease-05m.ask.json` (2026-12-28T23:31:34Z, `choice: null`): *"why is the \"ease\" actually making the walking stutter?"*. Root-cause diagnosis on `ordered-halt-05m.webm`: (1) discontinuous bang-bang deadzone step at `core/battle/drill.pmr:893-896` snaps `raw_turn.omega` from `0` to full `turn_omega_cap` at `abs(wanted) > wheel_deadzone_rad`, causing a 3-tick `[wheel, wheel, straight]` chatter that drops inner-wing `slot_vx` by 95% (`+1.44 -> +0.075 m/s`, `3.0x–3.4x` foreground pixel-diff lurches every 3rd frame while outer wing stays smooth); (2) inside `rem < arrival_ease_m` on `March`, `base_speed` eases toward `0` while `raw_turn.omega` does not ease, so `combined_budget` accelerates `omega` right before stopping and reverses inner-wing `slot_vx` down to `-1.21 m/s`. Releasing hold to fix both + `astra`'s `core/save/battle.pmr:316-319` Medium and re-film clean clips.
 - Owner answered `drive-calls/2026-12-28-foot-speed-and-halt-ease/foot-speed-and-halt-ease.ask.json` (2026-12-28T14:18:42Z): accepted ~50% foot speeds (`keep-50`, revisiting infantry/cavalry speeds and quick march when fatigue lands) and requested trying a much shorter `arrival_ease_m = 0.5` m (`shorter-ease`).
 - Rebased `foot-speed-and-halt-ease` cleanly onto `main` (`171acf7a`) with Save v27→v28 (`2192ebfb`), tuned `arrival_ease_m = 0.5` m (`497c41e8`), and added compensated sub-ULP formation residuals `sub_x`/`sub_y` persisted & hashed in Save v28 plus tightened mounted heading resume assertions (`dcf80257`).
