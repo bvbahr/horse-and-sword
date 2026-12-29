@@ -16,4 +16,4 @@ The look is blocky rigid-part art from our own pipeline, which keeps big battles
    ```
 
    Every task stops and says so while it is unset.
-3. From the checkout: `mise install`, then `mise run build`; `mise run hooks` makes git run the checks before each commit. `mise run pack` makes the zip a player on the same system, Linux or Windows, unpacks and plays from. `mise tasks ls` lists the rest.
+3. From the checkout: `mise install`, then `mise run build`; `mise run hooks` makes git run the quick checks before each commit, and `mise run check` adds the tests. `mise run pack` makes the zip a player on the same system, Linux or Windows, unpacks and plays from. `mise tasks ls` lists the rest.
