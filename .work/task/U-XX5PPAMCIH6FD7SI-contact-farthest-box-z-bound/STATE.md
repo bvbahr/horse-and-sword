@@ -1,5 +1,5 @@
 ---
-phase: execute
+phase: finalize
 parent: U-YSXROH2DZUKYP4PQ
 owner:
   - BR; agy lead
@@ -29,15 +29,22 @@ Out:
 - Reference commit `d98853fc` on branch `contact-farthest-z-bound` is preserved read-only until this unit merges.
 
 ## Next
-Branch `contact-farthest-box-z-bound` off `main`, port the ~250-line audited box solver (`farthest_box_z_bound` + `NotABox`) and box tests from `d98853fc` (dropping all disc-bound code), verify all 8 gates, and send to `astra` review.
+Finalize and close `U-XX5PPAMCIH6FD7SI`, push `main`, remove `contact-farthest-box-z-bound` and `contact-farthest-z-bound` worktrees/branches, and dispatch sibling `U-GVAQZCA2ONG4AGXU` (`task/drawn-reach-validator-module`).
 
 ## Evidence
-<!-- Proof against success_criteria: test runs, commits, measurements. -->
+- **Commits:** `1477db9d` (purely additive `core/battle/contact.pmr` `339/0` lines + `core/battle/contact_test.pmr` `728/0` lines; zero deletions/changes in `meets`, `crosses`, `follow`, `touch`, `overlaps_start`, zero `content/` changes), merged `--no-ff` onto `main` at `ca4bd356`.
+- **Independent review (`astra`):** Round 1 (`horse-and-sword.contact-farthest-box-z-bound-review.01MAZQVX7HD067D714REKVFRG6.7.md`) returned `Verdict: APPROVE` (0 High, 0 Medium, 2 non-blocking Low fuzz-test nits recorded on `B-YODHD32NCDTSDU3A`).
+- **Post-merge verification on `ca4bd356`:**
+  - `pomar test core/battle/contact_test.pmr -v --deny-warnings`: `14 passed, 0 failed`; 2,400-trial soundness & tightness fuzz recorded 0 violations, shipped `max_gap = 1.5735626e-05 m` (`<= 1e-4 m` bound), general `max_gap = 0.00010967255 m` (`<= 1e-3 m` bound).
+  - Cross-OS `pomar check . --os {linux,macos,windows} --deny-warnings`: exit 0 (`321`/`321`/`318` modules).
+  - `pomar fmt --check .`, `./toolchain/check-line-starts.sh`, `reuse lint --quiet`, `dp check`: exit 0.
+  - `mise run check`: exit 0 (`203.46s`, all suites including `398` core, `274` client, `57` dev tests).
+  - `mise run check:traps`: exit 0 (`398 passed, 0 failed`).
+  - `mise run net:hash`: exit 0 (`21.16s`), 1t & 4t agree (`tick 3600: hash 0x556aa9448a79741c, ai 0x9b34fba64ea0ecc`, matching `main`).
+  - `mise run save:resume`: exit 0 (`29.55s`, 300/300 ticks identical across all 4 scenarios).
+  - `mise run smoke`: exit 0 (`306.64s`, `smoke-resume` passed).
 
 ## Harvest
-<!-- Candidates found along the way. Finalize promotes or drops every unchecked item:
-     - [ ] decision: …   → record decision
-     - [ ] learning: …   → record learning
-     - [ ] backlog: …    → record backlog
-     - [ ] process: …    → retrospective (change the process, or drop it)
--->
+- [x] learning: `L-E4S4C4LRUIFMNGTP` (Pomar `min`/`max` NaN swallowing and checked `f32(f64)` trap on finite values `> MAX_F32`)
+- [x] learning: `L-NJCR3ADE2KWHCG3O` (reuse `forms::into` on `d`-invariant axes to preserve FMA contraction parity with runtime `contact::meets`)
+- [x] backlog: noted `astra` Round 1's two Low box-fuzz test nits on `B-YODHD32NCDTSDU3A`
