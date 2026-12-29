@@ -1,5 +1,5 @@
 ---
-phase: execute
+phase: finalize
 parent: U-YSXROH2DZUKYP4PQ
 owner:
   - BR; agy lead
@@ -34,12 +34,15 @@ Out:
 - Measured drawn reaches on `main`'s crosshair-aimed poses (`core/battle/reach_test.pmr`): `arming_sword 1.5555..1.6331 m` (`1.55`), `ash_spear 2.5011..2.6351 m` (`2.50`), `hay_fork 2.4281..2.4808 m` (`2.40`), `cudgel 1.3215..1.3707 m` (`1.30`), `lance 2.7285..2.9130 m` (`2.72` satisfies both blows within the `0.20 m` window).
 
 ## Next
-Branch `weapon-lengths-enable` off `main`, implement load-time reach check wiring + `14baaf2d` riders-leaving + approved content values + updated/new tests, run all gates and `bench:trials`, send to independent `astra` review, then film before/after clips and publish the Step 7 owner review sheet on dert before merging.
+Owner approved `merge` (`merge-weapon-lengths: merge`, `army-center-breakthrough-counts: keep`) on `drive-calls/2026-12-29-weapon-lengths-enable/weapon-lengths-enable.ask.json`. Merged onto `main` (`104412eb`), all post-merge gates green; finalizing and closing unit.
 
 ## Evidence
 <!-- Proof against success_criteria: test runs, commits, measurements. -->
 - Branch weapon-lengths-enable (d341a8ea, pushed to origin/weapon-lengths-enable) passed all 8 local gates (cross-OS linux/macos/windows, mise run check, check:traps 410/410, net:hash 1t/4t exact match 0x96d4ee2f53ebfc43 / alive 3447, save:resume 4/4, smoke, bench:trials) and independent astra code review (0H/0M/0L, gpc21:/opt/coding/share/horse-and-sword/agent-herder/horse-and-sword.weapon-lengths-enable-review.01MB01G91C5YAF79ATWB04X5DE.7.md). Fresh deb19 Step 6 tick re-measurement on d341a8ea remains open and is explicitly disclosed on the sheet.
 - Step 7 owner review sheet published with 4 before/after clips, 8 stills, and raw baseline/branch logs (gpc21:/scratch/agent1/horse-and-sword/scratch/m2-drive/step7-baseline, including coop-riders-summary.txt: 309.00/400 -> 253.00/400) at drive-calls/2026-12-29-weapon-lengths-enable/weapon-lengths-enable.ask.json; independently endorsed by astra (0H/0M/0L, reviews/astra-review.md, covers 4c277bef5b655646).
+- Owner answered `drive-calls/2026-12-29-weapon-lengths-enable/weapon-lengths-enable.ask.json` (2026-12-29T16:49:53Z): `merge-weapon-lengths: merge`, `army-center-breakthrough-counts: keep`.
+- Merged `--no-ff` onto `main` at `104412eb` (reconciling `core/battle/content_test.pmr` turned `sword` chop matcher and `core/net/testdata/sideways/render/poses.json` turned+aimed sideways strikes with `body-turns-content` on `main`).
+- All post-merge gates passed on `main` `104412eb` (`gpc21:/scratch/agent1/horse-and-sword/scratch/m2-drive/post-merge-weapon-lengths.log`): cross-OS `pomar check . --os linux|macos|windows --deny-warnings`, `pomar fmt --check .`, `./toolchain/check-line-starts.sh`, `reuse lint --quiet`, `dp check` (`ok`), `mise run check` (`281.45 s`, `410/276/2/99/2/3/4` = 796 tests, 0 failed), `mise run check:traps` (`410/410`), `mise run net:hash` (`1t == 4t`, tick 3600 alive `3447`, hash `0x96d4ee2f53ebfc43`, ai `0xe1f7bb12d2d6883e`), `mise run save:resume` (`29.21 s`, 4/4 identical), and `mise run smoke` (`272.22 s`, `smoke-resume` PASS, `0` drops, `0` starved, `0` misses `> 0.25 m`).
 
 ## Harvest
 <!-- Candidates found along the way. Finalize promotes or drops every unchecked item:
