@@ -17,7 +17,9 @@ import io
 import json
 import os
 from pathlib import Path
+import re
 import shlex
+import shutil
 import signal
 import subprocess
 import sys
@@ -89,15 +91,24 @@ _IDEMPOTENT_TERM_MARKER_CODE = textwrap.dedent("""
 """)
 
 _TEST_SERVER_CODE = textwrap.dedent("""
-    import signal, socket, sys, time
+    import os, signal, socket, sys, time
     mode = sys.argv[1]
     if mode == "early-die":
         print("server: fatal init error", flush=True)
         raise SystemExit(3)
+    if mode == "early-die-23":
+        print("server: fatal init error 23", flush=True)
+        raise SystemExit(23)
     if mode == "never-ready":
         print("server: hanging before readiness", flush=True)
         while True:
             time.sleep(1)
+    pid_file = os.environ.get("TEST_SERVER_PID_FILE")
+    if pid_file:
+        tmp = pid_file + ".tmp"
+        with open(tmp, "w", encoding="ascii") as pf:
+            pf.write(f"{os.getpid()}\\n")
+        os.replace(tmp, pid_file)
     with socket.socket(socket.AF_INET, socket.SOCK_STREAM) as s:
         s.bind(("127.0.0.1", 0))
         s.listen(4)
@@ -118,6 +129,9 @@ _TEST_SERVER_CODE = textwrap.dedent("""
             if mode == "die-after-accept":
                 print("server: dying before client finishes", flush=True)
                 raise SystemExit(0)
+            if mode == "die23-after-accept":
+                print("server: dying 23 before client finishes", flush=True)
+                raise SystemExit(23)
     if mode != "silent-shutdown":
         print("server: clean shutdown", flush=True)
 """)
@@ -147,8 +161,28 @@ _TEST_CLIENT_CODE = XLIB_OPEN_SNIPPET + textwrap.dedent("""
     with socket.create_connection((host, int(port_s)), timeout=5.0) as c:
         if c.recv(64).decode("utf-8", "replace").strip() != "PONG":
             raise SystemExit("unexpected server reply")
+    wait_pid_file = os.environ.get("TEST_WAIT_SERVER_PID_FILE")
+    if wait_pid_file:
+        dl = time.monotonic() + 5.0
+        while not os.path.isfile(wait_pid_file) and time.monotonic() < dl:
+            time.sleep(0.01)
+        if os.path.isfile(wait_pid_file):
+            with open(wait_pid_file, encoding="ascii") as pf:
+                srv_pid = int(pf.read().strip())
+            while time.monotonic() < dl:
+                try:
+                    with open(f"/proc/{srv_pid}/stat", "rb") as sf:
+                        raw = sf.read()
+                    cols = raw[raw.rfind(b")") + 2 :].split() if b")" in raw else []
+                    if not cols or cols[0] in (b"Z", b"X", b"x"):
+                        break
+                except OSError:
+                    break
+                time.sleep(0.01)
     if delay_s > 0:
         time.sleep(delay_s)
+    if len(sys.argv) > 6:
+        print(f"client: literal={sys.argv[6]}", flush=True)
     print(f"client: connected to {port_s} ok", flush=True)
     if exit_rc != 0:
         raise SystemExit(exit_rc)
@@ -187,6 +221,7 @@ _STUB_SERVER_CODE = textwrap.dedent("""
     if rec_dir:
         rec = {
             "kind": "server",
+            "argv0": os.environ.get("STUB_ARGV0"),
             "argv": args,
             "port_arg": port_arg,
             "hosting": hosting,
@@ -194,12 +229,21 @@ _STUB_SERVER_CODE = textwrap.dedent("""
             "resume": resume_path,
             "xdg": os.environ.get("XDG_STATE_HOME"),
             "lp": os.environ.get("LP_NUM_THREADS"),
+            "mise_task_name": os.environ.get("MISE_TASK_NAME"),
+            "mise_task_file": os.environ.get("MISE_TASK_FILE"),
         }
         tmp = os.path.join(rec_dir, f"srv-{os.getpid()}-{uuid.uuid4().hex}.tmp")
         dst = tmp[:-4] + ".json"
         with open(tmp, "w", encoding="utf-8") as f:
             json.dump(rec, f)
         os.replace(tmp, dst)
+
+    is_join_server = hosting == "default" and save_path is None and resume_path is None
+    join_srv_mode = os.environ.get("STUB_JOIN_SERVER_MODE", "")
+    join_srv_pid_file = os.environ.get("STUB_JOIN_SERVER_PID_FILE")
+    if is_join_server and join_srv_mode == "early_exit23":
+        print("stub-server: join server early exit 23", file=sys.stderr, flush=True)
+        raise SystemExit(23)
 
     if os.environ.get("STUB_BAD_PORT") == "1":
         print("Horse & Sword server up: broken line without valid port", flush=True)
@@ -231,7 +275,7 @@ _STUB_SERVER_CODE = textwrap.dedent("""
             raise SystemExit(f"stub-server: missing resume dir {resume_dir!r}")
         tmp = early_ready + ".tmp"
         with open(tmp, "w", encoding="ascii") as ef:
-            ef.write(f"{os.getpid()} {resume_dir}\\n")
+            ef.write(f"{os.getpid()} {resume_dir} {time.monotonic():.6f}\\n")
         os.replace(tmp, early_ready)
         dl = time.monotonic() + 30.0
         while not stop and time.monotonic() < dl:
@@ -260,6 +304,11 @@ _STUB_SERVER_CODE = textwrap.dedent("""
                 with open(tmp, "w", encoding="ascii") as pf:
                     pf.write(f"{os.getpid()}\\n")
                 os.replace(tmp, pid_file)
+            if is_join_server and join_srv_pid_file:
+                tmp = join_srv_pid_file + ".tmp"
+                with open(tmp, "w", encoding="ascii") as pf:
+                    pf.write(f"{os.getpid()}\\n")
+                os.replace(tmp, join_srv_pid_file)
             if resume_path is not None:
                 print(f"host: resumed from {resume_path}", flush=True)
             print(f"Horse & Sword server up: {hosting} on 127.0.0.1:{port}, 1 seats", flush=True)
@@ -285,6 +334,10 @@ _STUB_SERVER_CODE = textwrap.dedent("""
                     if resume_path is None:
                         saved_key = client_key
                         conn.sendall(b"PONG\\n")
+                        if is_join_server and join_srv_mode == "exit23_after_accept":
+                            conns.append(conn)
+                            print("stub-server: join server exiting 23 after accept", file=sys.stderr, flush=True)
+                            raise SystemExit(23)
                     elif client_key == expected_key:
                         print("host: seat taken again by its key", flush=True)
                         conn.sendall(b"PONG\\n")
@@ -361,6 +414,7 @@ _STUB_CLIENT_CODE = XLIB_OPEN_SNIPPET + WAIT_STOPPED_SNIPPET + textwrap.dedent("
     if rec_dir:
         rec = {
             "kind": "client",
+            "argv0": os.environ.get("STUB_ARGV0"),
             "scenario": scenario,
             "argv": args,
             "join": join_addr,
@@ -372,6 +426,8 @@ _STUB_CLIENT_CODE = XLIB_OPEN_SNIPPET + WAIT_STOPPED_SNIPPET + textwrap.dedent("
             "display": disp,
             "xauth": xauth,
             "sock": sock_info,
+            "mise_task_name": os.environ.get("MISE_TASK_NAME"),
+            "mise_task_file": os.environ.get("MISE_TASK_FILE"),
         }
         tmp = os.path.join(rec_dir, f"cli-{os.getpid()}-{uuid.uuid4().hex}.tmp")
         dst = tmp[:-4] + ".json"
@@ -432,9 +488,40 @@ _STUB_CLIENT_CODE = XLIB_OPEN_SNIPPET + WAIT_STOPPED_SNIPPET + textwrap.dedent("
             time.sleep(60)
             raise SystemExit(0)
 
+        is_join_client = bool(key_file and os.path.basename(key_file) == "render_gate_join.key")
+        if is_join_client and os.environ.get("STUB_JOIN_CLIENT_WAIT_SERVER_EXIT") == "1" and conn is not None:
+            conn.settimeout(10.0)
+            try:
+                while conn.recv(64):
+                    pass
+            except ConnectionResetError:
+                pass
+            join_srv_pid_file = os.environ.get("STUB_JOIN_SERVER_PID_FILE")
+            if join_srv_pid_file:
+                dl = time.monotonic() + 5.0
+                while not os.path.isfile(join_srv_pid_file) and time.monotonic() < dl:
+                    time.sleep(0.01)
+                if os.path.isfile(join_srv_pid_file):
+                    with open(join_srv_pid_file, encoding="ascii") as pf:
+                        srv_pid = int(pf.read().strip())
+                    while time.monotonic() < dl:
+                        try:
+                            with open(f"/proc/{srv_pid}/stat", "rb") as sf:
+                                raw = sf.read()
+                            cols = raw[raw.rfind(b")") + 2 :].split() if b")" in raw else []
+                            if not cols or cols[0] in (b"Z", b"X", b"x"):
+                                break
+                        except OSError:
+                            break
+                        time.sleep(0.01)
+            raise SystemExit(0)
+
         fail_scen = os.environ.get("STUB_FAIL_SCENARIO", "")
         fail_mode = os.environ.get("STUB_FAIL_MODE", "")
-        if scenario == fail_scen:
+        fail_matches = bool(fail_scen) and (
+            is_join_client if fail_scen == "render_gate_join" else (scenario == fail_scen and not is_join_client)
+        )
+        if fail_matches:
             wait_file = os.environ.get("STUB_FAIL_WAIT_FILE")
             if wait_file:
                 dl = time.monotonic() + 15.0
@@ -519,6 +606,8 @@ class SmokeRunCliTests(unittest.TestCase):
         env = {k: v for k, v in os.environ.items() if not k.startswith("STUB_")}
         env.pop("DISPLAY", None)
         env.pop("XAUTHORITY", None)
+        env.pop("MISE_TASK_NAME", None)
+        env.pop("MISE_TASK_FILE", None)
         for key in drop:
             env.pop(key, None)
         env["PATH"] = f"{self._trap_bin}:{env.get('PATH', '')}"
@@ -577,6 +666,7 @@ class SmokeRunCliTests(unittest.TestCase):
                 res = self._run_smoke(flag, timeout_s=10.0)
                 self.assertEqual((res.returncode, res.timed_out, res.leaked_pids), (0, False, []), res)
                 self.assertIn("xvfb", res.stdout)
+                self.assertIn("exec", res.stdout)
                 self.assertIn("run", res.stdout)
                 self.assertIn("--run-dir", res.stdout)
                 self.assertIn("--jobs", res.stdout)
@@ -674,6 +764,26 @@ class SmokeRunCliTests(unittest.TestCase):
                 ("srv_only_re_on_cmd", json.dumps([{"name": "s1", "cmd": ["true"], "expect_server_regex": "ok"}])),
                 ("srv_only_null_on_cmd", json.dumps([{"name": "s2", "cmd": ["true"], "expect_server_regex": None}])),
                 ("srv_only_to_on_cmd", json.dumps([{"name": "s3", "cmd": ["true"], "server_start_timeout": 5}])),
+                ("srv_only_fc_on_cmd", json.dumps([{"name": "s4", "cmd": ["true"], "server_fail_exit_code": 1}])),
+                ("srv_only_fc_null_on_cmd", json.dumps([{"name": "s5", "cmd": ["true"], "server_fail_exit_code": None}])),
+                ("sfc_true", json.dumps([{"name": "sfc1", "server_cmd": ["true"], "client_cmd": ["true"], "server_fail_exit_code": True}])),
+                ("sfc_false", json.dumps([{"name": "sfc2", "server_cmd": ["true"], "client_cmd": ["true"], "server_fail_exit_code": False}])),
+                ("sfc_zero", json.dumps([{"name": "sfc3", "server_cmd": ["true"], "client_cmd": ["true"], "server_fail_exit_code": 0}])),
+                ("sfc_high", json.dumps([{"name": "sfc4", "server_cmd": ["true"], "client_cmd": ["true"], "server_fail_exit_code": 256}])),
+                ("sfc_float", json.dumps([{"name": "sfc5", "server_cmd": ["true"], "client_cmd": ["true"], "server_fail_exit_code": 1.5}])),
+                ("sfc_str", json.dumps([{"name": "sfc6", "server_cmd": ["true"], "client_cmd": ["true"], "server_fail_exit_code": "1"}])),
+                ("pt_index0", json.dumps([{"name": "pt0", "server_cmd": ["true"], "client_cmd": [{"port_template": "bin-{port}"}]}])),
+                ("pt_missing_ph", json.dumps([{"name": "pt1", "server_cmd": ["true"], "client_cmd": ["true", {"port_template": "127.0.0.1:8080"}]}])),
+                ("pt_empty", json.dumps([{"name": "pt2", "server_cmd": ["true"], "client_cmd": ["true", {"port_template": ""}]}])),
+                ("pt_int", json.dumps([{"name": "pt3", "server_cmd": ["true"], "client_cmd": ["true", {"port_template": 123}]}])),
+                ("pt_null", json.dumps([{"name": "pt4", "server_cmd": ["true"], "client_cmd": ["true", {"port_template": None}]}])),
+                ("pt_extra_key", json.dumps([{"name": "pt5", "server_cmd": ["true"], "client_cmd": ["true", {"port_template": "127.0.0.1:{port}", "extra": 1}]}])),
+                ("pt_unknown_key", json.dumps([{"name": "pt6", "server_cmd": ["true"], "client_cmd": ["true", {"other": "{port}"}]}])),
+                ("pt_empty_dict", json.dumps([{"name": "pt7", "server_cmd": ["true"], "client_cmd": ["true", {}]}])),
+                ("pt_nul", json.dumps([{"name": "pt8", "server_cmd": ["true"], "client_cmd": ["true", {"port_template": "127.0.0.1:{port}\u0000x"}]}])),
+                ("pt_in_cmd", json.dumps([{"name": "pt9", "cmd": ["echo", {"port_template": "127.0.0.1:{port}"}]}])),
+                ("pt_in_server_cmd", json.dumps([{"name": "pt10", "server_cmd": ["echo", {"port_template": "127.0.0.1:{port}"}], "client_cmd": ["true"]}])),
+                ("pt_non_str_arg", json.dumps([{"name": "pt11", "server_cmd": ["true"], "client_cmd": ["true", 123]}])),
                 ("empty_cmd", json.dumps([{"name": "ec", "cmd": []}])),
                 ("empty_argv0", json.dumps([{"name": "e0", "cmd": [""]}])),
                 ("nul_name", json.dumps([{"name": "nul\u0000name", "cmd": ["true"]}])),
@@ -740,6 +850,133 @@ class SmokeRunCliTests(unittest.TestCase):
                         self.assertNotIn("Traceback", res.stderr)
                     finally:
                         os.chmod(ro_dir, 0o700)
+
+    def test_exec_subcommand_validation_timeout_signals_and_subreaper(self) -> None:
+        with tempfile.TemporaryDirectory(prefix=TEMP_PREFIX) as td:
+            bad_exec = (
+                ["exec"],
+                ["exec", "--"],
+                ["exec", "true"],
+                ["exec", "--", ""],
+                ["exec", "--timeout"],
+                ["exec", "--timeout", "0", "--", "true"],
+                ["exec", "--timeout", "-1", "--", "true"],
+                ["exec", "--timeout", "abc", "--", "true"],
+                ["exec", "--timeout", "5", "--timeout=5", "--", "true"],
+                ["exec", "--unknown", "1", "--", "true"],
+                ["exec", "--dir", td, "--", "true"],
+            )
+            for args in bad_exec:
+                with self.subTest(bad_exec=args):
+                    res = self._run_smoke(*args, timeout_s=10.0)
+                    self.assertEqual((res.returncode, res.timed_out, res.leaked_pids), (2, False, []), res)
+                    self.assertTrue(res.stderr.strip(), res)
+
+            with self.subTest(case="exit_codes_and_streaming"):
+                r_ok = self._run_smoke(
+                    "exec",
+                    "--",
+                    sys.executable,
+                    "-B",
+                    "-c",
+                    "import sys; print('OUT:' + repr(sys.argv[1])); print('ERR:ok', file=sys.stderr)",
+                    "",
+                )
+                self.assertEqual((r_ok.returncode, r_ok.timed_out, r_ok.leaked_pids), (0, False, []), r_ok)
+                self.assertEqual(r_ok.stdout.strip(), "OUT:''")
+                self.assertEqual(r_ok.stderr.strip(), "ERR:ok")
+
+                r_42 = self._run_smoke("exec", "--", sys.executable, "-B", "-c", "raise SystemExit(42)")
+                self.assertEqual((r_42.returncode, r_42.timed_out, r_42.leaked_pids), (42, False, []), r_42)
+
+                r_127 = self._run_smoke("exec", "--", os.path.join(td, "no-such-binary"))
+                self.assertEqual((r_127.returncode, r_127.timed_out, r_127.leaked_pids), (127, False, []), r_127)
+                self.assertIn("smoke_run exec:", r_127.stderr)
+
+                non_exec = os.path.join(td, "non-exec")
+                Path(non_exec).write_text("#!/bin/sh\nexit 0\n", encoding="utf-8")
+                os.chmod(non_exec, 0o644)
+                r_126 = self._run_smoke("exec", "--", non_exec)
+                self.assertEqual((r_126.returncode, r_126.timed_out, r_126.leaked_pids), (126, False, []), r_126)
+                self.assertIn("smoke_run exec:", r_126.stderr)
+
+            with self.subTest(case="timeout_124"):
+                r_to = self._run_smoke(
+                    "exec", "--timeout", "0.5", "--", sys.executable, "-B", "-c", "import time; time.sleep(60)"
+                )
+                self.assertEqual((r_to.returncode, r_to.timed_out, r_to.leaked_pids), (124, False, []), r_to)
+                self.assertIn("timed out", r_to.stderr)
+
+            spawn_code = WAIT_STOPPED_SNIPPET + textwrap.dedent("""
+                import os, signal, subprocess, sys, time
+                det_ign_code, ign_ready, term_seen, ready_f, mode = sys.argv[1:6]
+                _pg_child = subprocess.Popen(
+                    [sys.executable, "-B", "-c", "import time; time.sleep(60)"],
+                    stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
+                )
+                devnull = dict(
+                    stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, start_new_session=True
+                )
+                _det_ign = subprocess.Popen([sys.executable, "-B", "-c", det_ign_code, ign_ready, term_seen], **devnull)
+                _det_stop = subprocess.Popen([sys.executable, "-B", "-c", "import time; time.sleep(60)"], **devnull)
+                dl = time.monotonic() + 10.0
+                while not os.path.isfile(ign_ready) and time.monotonic() < dl:
+                    time.sleep(0.01)
+                if not os.path.isfile(ign_ready):
+                    raise SystemExit("det_ign never armed SIGTERM handler")
+                os.kill(_det_stop.pid, signal.SIGSTOP)
+                wait_until_stopped(_det_stop.pid)
+                if mode == "exit7":
+                    os._exit(7)
+                tmp = ready_f + ".tmp"
+                with open(tmp, "w", encoding="ascii") as rf:
+                    rf.write(f"{os.getpid()} {_pg_child.pid} {_det_ign.pid} {_det_stop.pid}\\n")
+                os.replace(tmp, ready_f)
+                time.sleep(60)
+            """)
+            with self.subTest(case="sigterm_with_live_and_sigstop_detached_grandchildren"):
+                ign_ready = os.path.join(td, "exec-sig-ign-ready")
+                term_seen = os.path.join(td, "exec-sig-term-seen")
+                ready_f = os.path.join(td, "exec-sig-ready")
+                r_sig = self._run_smoke(
+                    "exec",
+                    "--",
+                    sys.executable,
+                    "-B",
+                    "-c",
+                    spawn_code,
+                    _IDEMPOTENT_TERM_MARKER_CODE,
+                    ign_ready,
+                    term_seen,
+                    ready_f,
+                    "wait",
+                    timeout_s=20.0,
+                    signal_on_ready=(ready_f, signal.SIGTERM),
+                    ready_timeout_s=10.0,
+                )
+                self.assertEqual((r_sig.returncode, r_sig.timed_out, r_sig.leaked_pids), (143, False, []), r_sig)
+                self.assertTrue(os.path.isfile(ign_ready) and os.path.isfile(term_seen))
+
+            with self.subTest(case="normal_exit_drains_lingering_and_detached_children"):
+                ign_ready = os.path.join(td, "exec-exit-ign-ready")
+                term_seen = os.path.join(td, "exec-exit-term-seen")
+                ready_f = os.path.join(td, "exec-exit-ready")
+                r_ex = self._run_smoke(
+                    "exec",
+                    "--",
+                    sys.executable,
+                    "-B",
+                    "-c",
+                    spawn_code,
+                    _IDEMPOTENT_TERM_MARKER_CODE,
+                    ign_ready,
+                    term_seen,
+                    ready_f,
+                    "exit7",
+                    timeout_s=20.0,
+                )
+                self.assertEqual((r_ex.returncode, r_ex.timed_out, r_ex.leaked_pids), (7, False, []), r_ex)
+                self.assertTrue(os.path.isfile(ign_ready) and os.path.isfile(term_seen))
 
     def test_log_and_state_path_safety_nofollow_hardlink_fifo(self) -> None:
         with tempfile.TemporaryDirectory(prefix=TEMP_PREFIX) as td:
@@ -1047,8 +1284,19 @@ class SmokeRunCliTests(unittest.TestCase):
                     "xvfb": True,
                     "screen": "320x240x24",
                     "server_cmd": [sys.executable, "-B", "-c", _TEST_SERVER_CODE, "normal"],
-                    "client_cmd": [sys.executable, "-B", "-c", _TEST_CLIENT_CODE, "127.0.0.1:{port}", "0", "0", "1", sock_json],
-                    "expect_regex": r"^client: connected to [0-9]+ ok$",
+                    "client_cmd": [
+                        sys.executable,
+                        "-B",
+                        "-c",
+                        _TEST_CLIENT_CODE,
+                        {"port_template": "127.0.0.1:{port}"},
+                        "0",
+                        "0",
+                        "1",
+                        sock_json,
+                        "literal-{port}",
+                    ],
+                    "expect_regex": r"^client: literal=literal-\{port\}\nclient: connected to [0-9]+ ok$",
                     "forbid_regex": r"ERROR",
                     "expect_server_regex": r"^server: clean shutdown$",
                 }],
@@ -1070,7 +1318,17 @@ class SmokeRunCliTests(unittest.TestCase):
                     [{
                         "name": "srv_nonx",
                         "server_cmd": [sys.executable, "-B", "-c", _TEST_SERVER_CODE, "normal"],
-                        "client_cmd": [sys.executable, "-B", "-c", _TEST_CLIENT_CODE, "127.0.0.1:{port}", "0", "0", "0", ""],
+                        "client_cmd": [
+                            sys.executable,
+                            "-B",
+                            "-c",
+                            _TEST_CLIENT_CODE,
+                            {"port_template": "127.0.0.1:{port}"},
+                            "0",
+                            "0",
+                            "0",
+                            "",
+                        ],
                         "expect_regex": r"^client: connected to [0-9]+ ok$",
                         "expect_server_regex": r"^server: clean shutdown$",
                     }],
@@ -1097,7 +1355,17 @@ class SmokeRunCliTests(unittest.TestCase):
                     "name": "srv_early",
                     "server_start_timeout": 15.0,
                     "server_cmd": [sys.executable, "-B", "-c", _TEST_SERVER_CODE, "early-die"],
-                    "client_cmd": [sys.executable, "-B", "-c", _TEST_CLIENT_CODE, "127.0.0.1:{port}", "0", "0", "0", ""],
+                    "client_cmd": [
+                        sys.executable,
+                        "-B",
+                        "-c",
+                        _TEST_CLIENT_CODE,
+                        {"port_template": "127.0.0.1:{port}"},
+                        "0",
+                        "0",
+                        "0",
+                        "",
+                    ],
                 }],
             )
             r_early = self._run_smoke("run", "--run-dir", os.path.join(td, "r2"), "--jobs", "1", "--manifest", m_early)
@@ -1112,7 +1380,17 @@ class SmokeRunCliTests(unittest.TestCase):
                 [{
                     "name": "srv_dead",
                     "server_cmd": [sys.executable, "-B", "-c", _TEST_SERVER_CODE, "die-after-accept"],
-                    "client_cmd": [sys.executable, "-B", "-c", _TEST_CLIENT_CODE, "127.0.0.1:{port}", "0.25", "0", "0", ""],
+                    "client_cmd": [
+                        sys.executable,
+                        "-B",
+                        "-c",
+                        _TEST_CLIENT_CODE,
+                        {"port_template": "127.0.0.1:{port}"},
+                        "0.25",
+                        "0",
+                        "0",
+                        "",
+                    ],
                 }],
             )
             r_dead = self._run_smoke("run", "--run-dir", os.path.join(td, "r3"), "--jobs", "1", "--manifest", m_dead)
@@ -1128,7 +1406,17 @@ class SmokeRunCliTests(unittest.TestCase):
                     "name": "srv_sto",
                     "server_start_timeout": 0.4,
                     "server_cmd": [sys.executable, "-B", "-c", _TEST_SERVER_CODE, "never-ready"],
-                    "client_cmd": [sys.executable, "-B", "-c", _TEST_CLIENT_CODE, "127.0.0.1:{port}", "0", "0", "0", ""],
+                    "client_cmd": [
+                        sys.executable,
+                        "-B",
+                        "-c",
+                        _TEST_CLIENT_CODE,
+                        {"port_template": "127.0.0.1:{port}"},
+                        "0",
+                        "0",
+                        "0",
+                        "",
+                    ],
                 }],
             )
             r_sto = self._run_smoke("run", "--run-dir", os.path.join(td, "r4"), "--jobs", "1", "--manifest", m_sto)
@@ -1147,7 +1435,17 @@ class SmokeRunCliTests(unittest.TestCase):
                     "timeout": 0.4,
                     "server_start_timeout": 15.0,
                     "server_cmd": [sys.executable, "-B", "-c", _TEST_SERVER_CODE, "never-ready"],
-                    "client_cmd": [sys.executable, "-B", "-c", _TEST_CLIENT_CODE, "127.0.0.1:{port}", "0", "0", "0", ""],
+                    "client_cmd": [
+                        sys.executable,
+                        "-B",
+                        "-c",
+                        _TEST_CLIENT_CODE,
+                        {"port_template": "127.0.0.1:{port}"},
+                        "0",
+                        "0",
+                        "0",
+                        "",
+                    ],
                 }],
             )
             r_pto = self._run_smoke("run", "--run-dir", os.path.join(td, "r5"), "--jobs", "1", "--manifest", m_pto)
@@ -1160,7 +1458,17 @@ class SmokeRunCliTests(unittest.TestCase):
                     part: dict[str, object] = {
                         "name": "cli_fail",
                         "server_cmd": [sys.executable, "-B", "-c", _TEST_SERVER_CODE, "normal"],
-                        "client_cmd": [sys.executable, "-B", "-c", _TEST_CLIENT_CODE, "127.0.0.1:{port}", "0", "23", "0", ""],
+                        "client_cmd": [
+                            sys.executable,
+                            "-B",
+                            "-c",
+                            _TEST_CLIENT_CODE,
+                            {"port_template": "127.0.0.1:{port}"},
+                            "0",
+                            "23",
+                            "0",
+                            "",
+                        ],
                     }
                     if fc is not None:
                         part["fail_exit_code"] = fc
@@ -1169,6 +1477,98 @@ class SmokeRunCliTests(unittest.TestCase):
                     self.assertEqual((r_cf.returncode, r_cf.timed_out, r_cf.leaked_pids), (expected_rc, False, []), r_cf)
                     self.assertIn("client exit code 23", r_cf.stderr)
 
+            # server_fail_exit_code=1 maps server failures to 1, preserves client exit codes and part.timeout (124),
+            # and defers to fail_exit_code when both are set.
+            srv_pid_f = os.path.join(td, "sfc-srv.pid")
+            sfc_cases: list[tuple[str, dict[str, object], int, str]] = [
+                (
+                    "client_exit_23_preserved",
+                    {
+                        "name": "sfc_cli23",
+                        "server_fail_exit_code": 1,
+                        "server_cmd": [sys.executable, "-B", "-c", _TEST_SERVER_CODE, "normal"],
+                        "client_cmd": [
+                            sys.executable, "-B", "-c", _TEST_CLIENT_CODE,
+                            {"port_template": "127.0.0.1:{port}"}, "0", "23", "0", "",
+                        ],
+                    },
+                    23,
+                    "client exit code 23",
+                ),
+                (
+                    "early_server_exit_23_mapped_to_1",
+                    {
+                        "name": "sfc_early23",
+                        "server_fail_exit_code": 1,
+                        "server_start_timeout": 15.0,
+                        "server_cmd": [sys.executable, "-B", "-c", _TEST_SERVER_CODE, "early-die-23"],
+                        "client_cmd": [
+                            sys.executable, "-B", "-c", _TEST_CLIENT_CODE,
+                            {"port_template": "127.0.0.1:{port}"}, "0", "0", "0", "",
+                        ],
+                    },
+                    1,
+                    "server exit 23",
+                ),
+                (
+                    "server_exit_23_after_accept_mapped_to_1",
+                    {
+                        "name": "sfc_dead23",
+                        "server_fail_exit_code": 1,
+                        "env": {"TEST_SERVER_PID_FILE": srv_pid_f, "TEST_WAIT_SERVER_PID_FILE": srv_pid_f},
+                        "server_cmd": [sys.executable, "-B", "-c", _TEST_SERVER_CODE, "die23-after-accept"],
+                        "client_cmd": [
+                            sys.executable, "-B", "-c", _TEST_CLIENT_CODE,
+                            {"port_template": "127.0.0.1:{port}"}, "0", "0", "0", "",
+                        ],
+                    },
+                    1,
+                    "server exited before client finished (exit 23)",
+                ),
+                (
+                    "part_timeout_during_server_startup_still_124",
+                    {
+                        "name": "sfc_pto",
+                        "server_fail_exit_code": 1,
+                        "timeout": 0.4,
+                        "server_start_timeout": 15.0,
+                        "server_cmd": [sys.executable, "-B", "-c", _TEST_SERVER_CODE, "never-ready"],
+                        "client_cmd": [
+                            sys.executable, "-B", "-c", _TEST_CLIENT_CODE,
+                            {"port_template": "127.0.0.1:{port}"}, "0", "0", "0", "",
+                        ],
+                    },
+                    124,
+                    "timed out",
+                ),
+                (
+                    "fail_exit_code_overrides_server_fail_exit_code",
+                    {
+                        "name": "sfc_override",
+                        "fail_exit_code": 9,
+                        "server_fail_exit_code": 1,
+                        "server_start_timeout": 15.0,
+                        "server_cmd": [sys.executable, "-B", "-c", _TEST_SERVER_CODE, "early-die-23"],
+                        "client_cmd": [
+                            sys.executable, "-B", "-c", _TEST_CLIENT_CODE,
+                            {"port_template": "127.0.0.1:{port}"}, "0", "0", "0", "",
+                        ],
+                    },
+                    9,
+                    "server exit 23",
+                ),
+            ]
+            for sfc_label, sfc_part, exp_rc, exp_err in sfc_cases:
+                with self.subTest(server_fail_exit_code_case=sfc_label):
+                    if os.path.exists(srv_pid_f):
+                        os.unlink(srv_pid_f)
+                    m_sfc = self._write_manifest(td, f"sfc-{sfc_label}.json", [sfc_part])
+                    r_sfc = self._run_smoke(
+                        "run", "--run-dir", os.path.join(td, f"r-sfc-{sfc_label}"), "--jobs", "1", "--manifest", m_sfc
+                    )
+                    self.assertEqual((r_sfc.returncode, r_sfc.timed_out, r_sfc.leaked_pids), (exp_rc, False, []), r_sfc)
+                    self.assertIn(exp_err, r_sfc.stderr)
+
             # expect_server_regex mismatch fails with server log dump.
             m_sre = self._write_manifest(
                 td,
@@ -1176,7 +1576,17 @@ class SmokeRunCliTests(unittest.TestCase):
                 [{
                     "name": "srv_sre",
                     "server_cmd": [sys.executable, "-B", "-c", _TEST_SERVER_CODE, "silent-shutdown"],
-                    "client_cmd": [sys.executable, "-B", "-c", _TEST_CLIENT_CODE, "127.0.0.1:{port}", "0", "0", "0", ""],
+                    "client_cmd": [
+                        sys.executable,
+                        "-B",
+                        "-c",
+                        _TEST_CLIENT_CODE,
+                        {"port_template": "127.0.0.1:{port}"},
+                        "0",
+                        "0",
+                        "0",
+                        "",
+                    ],
                     "expect_server_regex": r"^server: clean shutdown$",
                 }],
             )
@@ -1329,7 +1739,14 @@ class SmokeRunCliTests(unittest.TestCase):
                     {
                         "name": "srv_part",
                         "server_cmd": [sys.executable, "-B", "-c", _TEST_SERVER_CODE, "normal"],
-                        "client_cmd": [sys.executable, "-B", "-c", peer_client_code, "127.0.0.1:{port}", peer_ready],
+                        "client_cmd": [
+                            sys.executable,
+                            "-B",
+                            "-c",
+                            peer_client_code,
+                            {"port_template": "127.0.0.1:{port}"},
+                            peer_ready,
+                        ],
                     },
                 ]
                 mpath = self._write_manifest(td, "sig.json", manifest)
@@ -1435,6 +1852,12 @@ class SmokeRunCliTests(unittest.TestCase):
                     ("cmd", '[{"name":"s","cmd":["echo","' + esc + '"]}]'),
                     ("server_cmd", '[{"name":"s","server_cmd":["echo","' + esc + '"],"client_cmd":["true"]}]'),
                     ("client_cmd", '[{"name":"s","server_cmd":["true"],"client_cmd":["echo","' + esc + '"]}]'),
+                    (
+                        "port_template",
+                        '[{"name":"s","server_cmd":["true"],"client_cmd":["echo",{"port_template":"127.0.0.1:{port}'
+                        + esc
+                        + '"}]}]',
+                    ),
                     ("env_key", '[{"name":"s","cmd":["true"],"env":{"K' + esc + '":"1"}}]'),
                     ("env_val", '[{"name":"s","cmd":["true"],"env":{"K":"' + esc + '"}}]'),
                     ("cwd", '[{"name":"s","cmd":["true"],"cwd":"/tmp/' + esc + '"}]'),
@@ -1858,7 +2281,7 @@ class SmokeRunCliTests(unittest.TestCase):
             Path(py_path).write_text(code, encoding="utf-8")
             bin_path = os.path.join(has_out, name)
             Path(bin_path).write_text(
-                f"#!/bin/sh\nexec {shlex.quote(sys.executable)} -B {shlex.quote(py_path)} \"$@\"\n",
+                f'#!/bin/sh\nexec env STUB_ARGV0="$0" {shlex.quote(sys.executable)} -B {shlex.quote(py_path)} "$@"\n',
                 encoding="utf-8",
             )
             os.chmod(bin_path, 0o755)
@@ -2092,7 +2515,10 @@ class SmokeRunCliTests(unittest.TestCase):
 
             # 1) Full 10-part passing run: ephemeral --port 0, all 10 XDG_STATE_HOME dirs and 3 key_files
             # strictly inside a single $HAS_OUT/smoke-run.XXXXXX (including nested smoke-resume.YYYYYY),
-            # ambient SMOKE_RESUME_PARENT overridden, all X11 sockets cleaned up, zero leftovers.
+            # ambient SMOKE_RESUME_PARENT overridden, LP_NUM_THREADS capped, exact server/client argvs,
+            # all X11 sockets cleaned up, zero leftovers.
+            mod = _load_smoke_run_module()
+            expected_lp = str(max(1, mod._physical_core_count() // 4))  # type: ignore[attr-defined]
             res = run_cli(
                 [SMOKE_TASK, "--jobs", "4"],
                 env=self._env(
@@ -2100,6 +2526,7 @@ class SmokeRunCliTests(unittest.TestCase):
                         "HAS_BUILD": has_build,
                         "STUB_RECORD_DIR": rec_dir,
                         "SMOKE_RESUME_PARENT": ext_parent,
+                        "LP_NUM_THREADS": "999",
                     },
                     drop=("SMOKE_JOBS",),
                 ),
@@ -2117,6 +2544,7 @@ class SmokeRunCliTests(unittest.TestCase):
             self.assertEqual(len(srv_recs), 4, srv_recs)
             self.assertEqual(len(cli_recs), 11, cli_recs)
             self.assertTrue(all(r["port_arg"] == "0" for r in srv_recs), srv_recs)
+            self.assertEqual([r["lp"] for r in records], [expected_lp] * 15, records)
 
             canon_out = os.path.realpath(has_out)
             run_prefix = os.path.join(canon_out, "smoke-run.")
@@ -2185,28 +2613,154 @@ class SmokeRunCliTests(unittest.TestCase):
             self.assertEqual(len(resume_key_tokens), 1, resume_key_tokens)
             self.assertEqual(len(all_key_tokens), 3, all_key_tokens)
 
+            # Assert exact server hosting values (1 strike_apart, 3 default without --hosting) and exact server argvs.
+            self.assertEqual(sum(1 for r in srv_recs if r["hosting"] == "strike_apart"), 1, srv_recs)
+            self.assertEqual(
+                sum(
+                    1
+                    for r in srv_recs
+                    if r["hosting"] == "default" and isinstance(r["argv"], list) and "--hosting" not in r["argv"]
+                ),
+                3,
+                srv_recs,
+            )
+            expected_srv_argvs = {
+                ("--port", "0", "--hosting", "strike_apart"),
+                ("--port", "0"),
+                ("--port", "0", "--save", os.path.join(resume_root, "battle.save")),
+                (
+                    "--port",
+                    "0",
+                    "--resume",
+                    os.path.join(resume_root, "battle.save"),
+                    "--save",
+                    os.path.join(resume_root, "battle2.save"),
+                ),
+            }
+            actual_srv_argvs = {tuple(r["argv"]) for r in srv_recs if isinstance(r["argv"], list)}
+            self.assertEqual(actual_srv_argvs, expected_srv_argvs)
+
+            # Assert exact client argvs across all 11 client invocations, validating real numeric loopback ports.
+            join_re = re.compile(r"\A127\.0\.0\.1:([0-9]+)\Z")
+            normalized_cli_argvs: list[tuple[str, ...]] = []
+            for r in cli_recs:
+                argv = r["argv"]
+                self.assertIsInstance(argv, list, r)
+                if not isinstance(argv, list):
+                    self.fail(f"expected list argv: {r!r}")
+                norm = list(argv)
+                if "--join" in norm:
+                    jidx = norm.index("--join") + 1
+                    m = join_re.fullmatch(norm[jidx])
+                    self.assertIsNotNone(m, f"invalid --join value: {norm!r}")
+                    if m is not None:
+                        port_num = int(m.group(1))
+                        self.assertTrue(1 <= port_num <= 65535, norm)
+                    self.assertIn("--key-file", norm, norm)
+                    norm[jidx] = "127.0.0.1:<PORT>"
+                else:
+                    self.assertNotIn("--key-file", norm, norm)
+                normalized_cli_argvs.append(tuple(norm))
+            small = ("--width", "320", "--height", "180")
+            expected_cli_argvs = {
+                ("--scenario", "render_gate_look", "--bench", "--warmup", "0", *small),
+                ("--scenario", "render_gate_follow", "--frames", "60"),
+                ("--scenario", "render_gate_spectate", "--bench", "--warmup", "0", *small),
+                (
+                    "--scenario",
+                    "render_gate_strike",
+                    "--join",
+                    "127.0.0.1:<PORT>",
+                    "--key-file",
+                    os.path.join(run_root, "render_gate_strike.key"),
+                    "--bench",
+                    "--warmup",
+                    "0",
+                    "--frames",
+                    "600",
+                    *small,
+                ),
+                ("--scenario", "render_gate", "--frames", "60"),
+                (
+                    "--scenario",
+                    "render_gate",
+                    "--join",
+                    "127.0.0.1:<PORT>",
+                    "--key-file",
+                    os.path.join(run_root, "render_gate_join.key"),
+                    "--frames",
+                    "60",
+                ),
+                ("--scenario", "render_gate_melee", "--bench", "--warmup", "0", "--frames", "120", *small),
+                ("--scenario", "render_gate_command", "--bench", "--warmup", "0", "--frames", "60", *small),
+                ("--scenario", "render_bench", "--frames", "5"),
+                (
+                    "--scenario",
+                    "render_gate",
+                    "--join",
+                    "127.0.0.1:<PORT>",
+                    "--key-file",
+                    os.path.join(resume_root, "player.key"),
+                    "--frames",
+                    "100000",
+                ),
+                (
+                    "--scenario",
+                    "render_gate",
+                    "--join",
+                    "127.0.0.1:<PORT>",
+                    "--key-file",
+                    os.path.join(resume_root, "player.key"),
+                    "--frames",
+                    "60",
+                ),
+            }
+            self.assertEqual(len(normalized_cli_argvs), len(expected_cli_argvs))
+            self.assertEqual(set(normalized_cli_argvs), expected_cli_argvs)
+
             # 2) Exact exit codes: render_gate_melee and render_gate_strike always map failures to exit 1,
-            # while non-overridden parts preserve raw client exit codes (also exercises --jobs=N and SMOKE_JOBS).
+            # while non-overridden parts preserve raw client exit codes and render_gate_join maps server
+            # failures to exit 1 while preserving client exit codes (also exercises --jobs=N and SMOKE_JOBS).
+            join_srv_pid_f = os.path.join(td, "join-srv.pid")
             fail_cases = (
                 ("render_gate_melee", "exit42", 1, "exit code 42", ["--jobs=4"], {}),
                 ("render_gate_melee", "no_blows", 1, "expect_regex not matched", [], {"SMOKE_JOBS": "4"}),
                 ("render_gate_strike", "exit42", 1, "client exit code 42", ["--jobs", "4"], {"SMOKE_JOBS": "bad"}),
                 ("render_gate_strike", "no_ruled", 1, "expect_regex not matched", [], {}),
                 ("render_gate_follow", "exit23", 23, "exit code 23", ["--jobs", "4"], {}),
+                ("render_gate_join", "exit23", 23, "client exit code 23", ["--jobs", "4"], {}),
+                (
+                    "render_gate_join_srv_after_accept",
+                    "",
+                    1,
+                    "server exited before client finished (exit 23)",
+                    ["--jobs", "4"],
+                    {
+                        "STUB_JOIN_SERVER_MODE": "exit23_after_accept",
+                        "STUB_JOIN_CLIENT_WAIT_SERVER_EXIT": "1",
+                        "STUB_JOIN_SERVER_PID_FILE": join_srv_pid_f,
+                    },
+                ),
+                (
+                    "render_gate_join_srv_early",
+                    "",
+                    1,
+                    "server exited before reporting readiness (server exit 23)",
+                    ["--jobs", "4"],
+                    {"STUB_JOIN_SERVER_MODE": "early_exit23"},
+                ),
             )
             for scen, mode, expected_rc, expected_msg, cli_args, extra_env in fail_cases:
                 with self.subTest(fail_scenario=scen, fail_mode=mode):
+                    if os.path.exists(join_srv_pid_f):
+                        os.unlink(join_srv_pid_f)
+                    fail_env = {"HAS_BUILD": has_build, **extra_env}
+                    if mode:
+                        fail_env["STUB_FAIL_SCENARIO"] = scen
+                        fail_env["STUB_FAIL_MODE"] = mode
                     r_fail = run_cli(
                         [SMOKE_TASK, *cli_args],
-                        env=self._env(
-                            {
-                                "HAS_BUILD": has_build,
-                                "STUB_FAIL_SCENARIO": scen,
-                                "STUB_FAIL_MODE": mode,
-                                **extra_env,
-                            },
-                            drop=("SMOKE_JOBS",),
-                        ),
+                        env=self._env(fail_env, drop=("SMOKE_JOBS",)),
                         timeout_s=20.0,
                     )
                     self.assertEqual((r_fail.returncode, r_fail.timed_out, r_fail.leaked_pids), (expected_rc, False, []), r_fail)
@@ -2239,6 +2793,47 @@ class SmokeRunCliTests(unittest.TestCase):
                     sinfo = json.loads(Path(sock_json).read_text(encoding="utf-8"))
                     assert_socket_gone_or_replaced(sinfo["sock_path"], sinfo["sock_dev"], sinfo["sock_ino"])
 
+    def test_smoke_task_literal_port_in_has_build_path(self) -> None:
+        with tempfile.TemporaryDirectory(prefix=TEMP_PREFIX) as td:
+            has_build = os.path.join(td, "build-{port}-dir")
+            script_dir = os.path.join(td, "stubs-{port}")
+            has_out = self._install_stub_binaries(has_build, script_dir)
+            canon_out = os.path.realpath(has_out)
+            rec_dir = os.path.join(td, "records")
+            os.mkdir(rec_dir)
+
+            res = run_cli(
+                [SMOKE_TASK, "--jobs", "4"],
+                env=self._env({"HAS_BUILD": has_build, "STUB_RECORD_DIR": rec_dir}, drop=("SMOKE_JOBS",)),
+                timeout_s=30.0,
+            )
+            self.assertEqual((res.returncode, res.timed_out, res.leaked_pids), (0, False, []), res)
+            for name in ("render_gate_strike", "render_gate_join", "smoke-resume"):
+                self.assertIn(f"PASS {name}", res.stdout, res)
+            self.assertEqual(sorted(os.listdir(has_out)), ["client", "server"])
+
+            records = self._load_stub_records(rec_dir)
+            self.assertEqual(len(records), 15, records)
+            join_re = re.compile(r"\A127\.0\.0\.1:([0-9]+)\Z")
+            joined_seen = 0
+            for r in records:
+                argv0 = r.get("argv0")
+                self.assertEqual(argv0, os.path.join(canon_out, str(r["kind"])), r)
+                self.assertIn("{port}", str(argv0), r)
+                self.assertIn("{port}", str(r.get("xdg", "")), r)
+                if r["kind"] == "client" and r.get("join"):
+                    joined_seen += 1
+                    join_val = str(r["join"])
+                    self.assertNotIn("{port}", join_val, r)
+                    m = join_re.fullmatch(join_val)
+                    self.assertIsNotNone(m, r)
+                    if m is not None:
+                        self.assertTrue(1 <= int(m.group(1)) <= 65535, r)
+                    kf = str(r.get("key_file", ""))
+                    self.assertIn("{port}", kf, r)
+                    self.assertTrue(kf.startswith(canon_out + os.sep), r)
+            self.assertEqual(joined_seen, 4)
+
     def test_smoke_task_forced_cancellation_of_term_resistant_smoke_resume(self) -> None:
         with tempfile.TemporaryDirectory(prefix=TEMP_PREFIX) as td:
             has_build = os.path.join(td, "build")
@@ -2247,23 +2842,25 @@ class SmokeRunCliTests(unittest.TestCase):
             canon_out = os.path.realpath(has_out)
             run_prefix = os.path.join(canon_out, "smoke-run.")
 
-            def _assert_nested_resume_cleaned(ready_path: str) -> None:
-                parts = Path(ready_path).read_text(encoding="ascii").strip().split(None, 1)
-                self.assertEqual(len(parts), 2, parts)
-                resume_dir = parts[1]
+            def _assert_nested_resume_cleaned(ready_path: str) -> float:
+                line = Path(ready_path).read_text(encoding="ascii").strip()
+                pid_s, rest = line.split(None, 1)
+                resume_dir, ready_mono_s = rest.rsplit(None, 1)
+                self.assertTrue(pid_s.isdigit(), line)
+                ready_mono = float(ready_mono_s)
                 parent_run_dir = os.path.dirname(resume_dir)
                 self.assertTrue(os.path.basename(resume_dir).startswith("smoke-resume."), resume_dir)
                 self.assertTrue(parent_run_dir.startswith(run_prefix), resume_dir)
                 self.assertEqual(os.path.dirname(parent_run_dir), canon_out, resume_dir)
                 self.assertFalse(os.path.exists(resume_dir), f"leaked nested resume dir: {resume_dir}")
                 self.assertFalse(os.path.exists(parent_run_dir), f"leaked outer run dir: {parent_run_dir}")
+                return ready_mono
 
             # (a) SIGTERM to mise-tasks/smoke while smoke-resume's server1 ignores SIGTERM forces
             # dev/smoke_run.py to SIGKILL dev/smoke-resume.sh before its EXIT trap runs; subreaper
             # reaps server1 and outer cleanup removes $run_dir including nested smoke-resume.XXXXXX.
             with self.subTest(case="sigterm_to_smoke_task"):
                 early_ready = os.path.join(td, "term-resist-sigterm-ready")
-                t0 = time.monotonic()
                 r_term = run_cli(
                     [SMOKE_TASK, "--jobs", "4"],
                     env=self._env(
@@ -2278,17 +2875,20 @@ class SmokeRunCliTests(unittest.TestCase):
                     signal_on_ready=(early_ready, signal.SIGTERM),
                     ready_timeout_s=10.0,
                 )
-                elapsed = time.monotonic() - t0
+                t_done = time.monotonic()
                 self.assertEqual((r_term.returncode, r_term.timed_out, r_term.leaked_pids), (128 + signal.SIGTERM, False, []), r_term)
-                self.assertGreaterEqual(elapsed, 2.0, f"expected forced SIGKILL past _TERM_GRACE_S, took {elapsed:.2f}s")
                 self.assertEqual(sorted(os.listdir(has_out)), ["client", "server"])
-                _assert_nested_resume_cleaned(early_ready)
+                ready_mono = _assert_nested_resume_cleaned(early_ready)
+                self.assertGreaterEqual(
+                    t_done - ready_mono,
+                    2.0,
+                    f"expected forced SIGKILL past _TERM_GRACE_S after server1 ready, got {t_done - ready_mono:.2f}s",
+                )
 
             # (b) Fail-fast sibling exit 23 triggered once smoke-resume's server1 is running and ignoring
             # SIGTERM forces SIGKILL of dev/smoke-resume.sh; exit 23 preserved, zero leaks, zero leftovers.
             with self.subTest(case="fail_fast_sibling_exit_23"):
                 early_ready = os.path.join(td, "term-resist-failfast-ready")
-                t0 = time.monotonic()
                 r_ff = run_cli(
                     [SMOKE_TASK, "--jobs", "4"],
                     env=self._env(
@@ -2304,13 +2904,306 @@ class SmokeRunCliTests(unittest.TestCase):
                     ),
                     timeout_s=25.0,
                 )
-                elapsed = time.monotonic() - t0
+                t_done = time.monotonic()
                 self.assertEqual((r_ff.returncode, r_ff.timed_out, r_ff.leaked_pids), (23, False, []), r_ff)
-                self.assertGreaterEqual(elapsed, 2.0, f"expected forced SIGKILL past _TERM_GRACE_S, took {elapsed:.2f}s")
                 self.assertIn("exit code 23", r_ff.stderr)
                 self.assertIn("CANCELLED smoke-resume", r_ff.stderr)
                 self.assertEqual(sorted(os.listdir(has_out)), ["client", "server"])
-                _assert_nested_resume_cleaned(early_ready)
+                ready_mono = _assert_nested_resume_cleaned(early_ready)
+                self.assertGreaterEqual(
+                    t_done - ready_mono,
+                    2.0,
+                    f"expected forced SIGKILL past _TERM_GRACE_S after server1 ready, got {t_done - ready_mono:.2f}s",
+                )
+
+    def test_mise_run_smoke_pre_validation_builds_failure_and_sigterm(self) -> None:
+        mise_bin = shutil.which("mise")
+        if mise_bin is None:
+            self.fail("mise binary must be available in PATH")
+        expected_parts = (
+            "render_gate_look",
+            "render_gate_follow",
+            "render_gate_spectate",
+            "smoke-resume",
+            "render_gate_strike",
+            "render_gate",
+            "render_gate_join",
+            "render_gate_melee",
+            "render_gate_command",
+            "render_bench",
+        )
+        with tempfile.TemporaryDirectory(prefix=TEMP_PREFIX) as td:
+            co = os.path.join(td, "checkout")
+            for rel in ("mise-tasks/build", "toolchain", "dev"):
+                os.makedirs(os.path.join(co, rel), exist_ok=True)
+            Path(co, "mise.toml").write_text("", encoding="utf-8")
+            for src, dst, exe in (
+                (Path(SMOKE_TASK), Path(co, "mise-tasks", "smoke"), True),
+                (REPO_ROOT / "toolchain" / "env.sh", Path(co, "toolchain", "env.sh"), False),
+                (Path(SMOKE_RUN), Path(co, "dev", "smoke_run.py"), True),
+                (Path(SMOKE_RESUME), Path(co, "dev", "smoke-resume.sh"), True),
+            ):
+                dst.write_bytes(src.read_bytes())
+                if exe:
+                    os.chmod(dst, 0o755)
+
+            stub_dir = os.path.join(td, "stubs")
+            os.mkdir(stub_dir)
+            stub_paths: dict[str, str] = {}
+            for name, code in (("server", _STUB_SERVER_CODE), ("client", _STUB_CLIENT_CODE)):
+                p = os.path.join(stub_dir, f"stub_{name}.py")
+                Path(p).write_text(code, encoding="utf-8")
+                stub_paths[name] = p
+
+            normal_child_py = os.path.join(stub_dir, "build_normal_child.py")
+            Path(normal_child_py).write_text(
+                textwrap.dedent("""
+                    import os, sys, time
+                    tmp = sys.argv[1] + ".tmp"
+                    with open(tmp, "w", encoding="ascii") as rf:
+                        rf.write(f"{os.getpid()}\\n")
+                    os.replace(tmp, sys.argv[1])
+                    time.sleep(60)
+                """),
+                encoding="utf-8",
+            )
+            detached_child_py = os.path.join(stub_dir, "build_detached_child.py")
+            Path(detached_child_py).write_text(
+                WAIT_STOPPED_SNIPPET
+                + textwrap.dedent("""
+                    import os, signal, subprocess, sys, time
+                    det_ign_code, ign_ready, term_seen, ready_f = sys.argv[1:5]
+                    devnull = dict(
+                        stdin=subprocess.DEVNULL,
+                        stdout=subprocess.DEVNULL,
+                        stderr=subprocess.DEVNULL,
+                        start_new_session=True,
+                    )
+                    _det_ign = subprocess.Popen([sys.executable, "-B", "-c", det_ign_code, ign_ready, term_seen], **devnull)
+                    _det_stop = subprocess.Popen([sys.executable, "-B", "-c", "import time; time.sleep(60)"], **devnull)
+                    dl = time.monotonic() + 10.0
+                    while not os.path.isfile(ign_ready) and time.monotonic() < dl:
+                        time.sleep(0.01)
+                    if not os.path.isfile(ign_ready):
+                        raise SystemExit("det_ign never armed SIGTERM handler")
+                    os.kill(_det_stop.pid, signal.SIGSTOP)
+                    wait_until_stopped(_det_stop.pid)
+                    tmp = ready_f + ".tmp"
+                    with open(tmp, "w", encoding="ascii") as rf:
+                        rf.write(f"{os.getpid()} {_det_ign.pid} {_det_stop.pid}\\n")
+                    os.replace(tmp, ready_f)
+                    time.sleep(60)
+                """),
+                encoding="utf-8",
+            )
+            ign_code_file = os.path.join(stub_dir, "ign_code.py")
+            Path(ign_code_file).write_text(_IDEMPOTENT_TERM_MARKER_CODE, encoding="utf-8")
+
+            py_q = shlex.quote(sys.executable)
+            srv_stub_q = shlex.quote(stub_paths["server"])
+            cli_stub_q = shlex.quote(stub_paths["client"])
+            norm_child_q = shlex.quote(normal_child_py)
+            det_child_q = shlex.quote(detached_child_py)
+            ign_code_q = shlex.quote(ign_code_file)
+
+            build_server = Path(co, "mise-tasks", "build", "server")
+            build_server.write_text(
+                textwrap.dedent(f"""\
+                    #!/usr/bin/env bash
+                    set -euo pipefail
+                    if [[ -n ${{MISE_TASK_NAME+x}} || -n ${{MISE_TASK_FILE+x}} ]]; then
+                        echo "build/server: MISE_TASK_NAME/MISE_TASK_FILE must be unset" >&2
+                        exit 91
+                    fi
+                    . "$(dirname "${{BASH_SOURCE[0]}}")/../../toolchain/env.sh"
+                    printf 'server\\n' >> "$TEST_BUILD_LOG"
+                    if [[ -n ${{TEST_BUILD_SERVER_FAIL_RC:-}} ]]; then
+                        exit "$TEST_BUILD_SERVER_FAIL_RC"
+                    fi
+                    if [[ ${{TEST_BUILD_SERVER_MODE:-}} == normal_child ]]; then
+                        {py_q} -B {norm_child_q} "$TEST_BUILD_READY_FILE" &
+                        wait
+                        exit 0
+                    fi
+                    if [[ ${{TEST_BUILD_SERVER_MODE:-}} == detached_hard ]]; then
+                        {py_q} -B {det_child_q} "$(cat {ign_code_q})" "$TEST_BUILD_IGN_READY" "$TEST_BUILD_TERM_SEEN" "$TEST_BUILD_READY_FILE" &
+                        wait
+                        exit 0
+                    fi
+                    cat > "$HAS_OUT/server" <<'EOF'
+                    #!/bin/sh
+                    exec env STUB_ARGV0="$0" {py_q} -B {srv_stub_q} "$@"
+                    EOF
+                    chmod 0755 "$HAS_OUT/server"
+                """),
+                encoding="utf-8",
+            )
+            os.chmod(build_server, 0o755)
+
+            build_client = Path(co, "mise-tasks", "build", "client")
+            build_client.write_text(
+                textwrap.dedent(f"""\
+                    #!/usr/bin/env bash
+                    set -euo pipefail
+                    if [[ -n ${{MISE_TASK_NAME+x}} || -n ${{MISE_TASK_FILE+x}} ]]; then
+                        echo "build/client: MISE_TASK_NAME/MISE_TASK_FILE must be unset" >&2
+                        exit 91
+                    fi
+                    . "$(dirname "${{BASH_SOURCE[0]}}")/../../toolchain/env.sh"
+                    printf 'client\\n' >> "$TEST_BUILD_LOG"
+                    cat > "$HAS_OUT/client" <<'EOF'
+                    #!/bin/sh
+                    exec env STUB_ARGV0="$0" {py_q} -B {cli_stub_q} "$@"
+                    EOF
+                    chmod 0755 "$HAS_OUT/client"
+                """),
+                encoding="utf-8",
+            )
+            os.chmod(build_client, 0o755)
+
+            empty_toml = os.path.join(td, "empty.toml")
+            Path(empty_toml).write_text("", encoding="utf-8")
+            canon_td = os.path.realpath(td)
+            canon_co = os.path.realpath(co)
+            co_key = hashlib.sha256(canon_co.encode("utf-8")).hexdigest()[:12]
+
+            def _mise_env(extra: dict[str, str] | None = None, *, drop: tuple[str, ...] = ()) -> dict[str, str]:
+                env = {
+                    k: v
+                    for k, v in self._env(drop=drop).items()
+                    if not k.startswith("MISE_") and not k.startswith("__MISE_")
+                }
+                env.update({
+                    "MISE_GLOBAL_CONFIG_FILE": empty_toml,
+                    "MISE_SYSTEM_CONFIG_FILE": empty_toml,
+                    "MISE_CEILING_PATHS": canon_td,
+                    "MISE_CONFIG_DIR": os.path.join(td, "mise-config"),
+                    "MISE_CACHE_DIR": os.path.join(td, "mise-cache"),
+                    "MISE_STATE_DIR": os.path.join(td, "mise-state"),
+                    "MISE_DATA_DIR": os.path.join(td, "mise-data"),
+                    "MISE_TRUSTED_CONFIG_PATHS": canon_co,
+                    "MISE_YES": "1",
+                })
+                if extra:
+                    env.update(extra)
+                return env
+
+            # 1) Pre-validation: --help (0), --jobs=0 (2), --unknown (2), SMOKE_JOBS=bad (2), and newline HAS_BUILD (1)
+            # NEVER invoke build/server or build/client and leave HAS_BUILD untouched.
+            empty_build = os.path.join(td, "preval-build")
+            os.mkdir(empty_build)
+            nl_root = os.path.join(td, "preval-nl-root")
+            os.mkdir(nl_root)
+            existing_nl_build = os.path.join(nl_root, "existing\nbuild")
+            os.mkdir(existing_nl_build)
+            preval_cases: list[tuple[str, list[str], dict[str, str], int]] = [
+                ("help", ["run", "smoke", "--", "--help"], {"HAS_BUILD": empty_build}, 0),
+                ("jobs_zero", ["run", "smoke", "--", "--jobs=0"], {"HAS_BUILD": empty_build}, 2),
+                ("unknown_opt", ["run", "smoke", "--", "--unknown"], {"HAS_BUILD": empty_build}, 2),
+                ("bad_smoke_jobs_env", ["run", "smoke"], {"HAS_BUILD": empty_build, "SMOKE_JOBS": "bad"}, 2),
+                ("nl_nonexistent", ["run", "smoke"], {"HAS_BUILD": os.path.join(nl_root, "new\nbuild")}, 1),
+                ("nl_existing", ["run", "smoke"], {"HAS_BUILD": existing_nl_build}, 1),
+            ]
+            for label, mise_args, extra_env, exp_rc in preval_cases:
+                with self.subTest(pre_validation=label):
+                    build_log = os.path.join(td, f"build-log-pre-{label}")
+                    res = run_cli(
+                        [mise_bin, *mise_args],
+                        cwd=co,
+                        env=_mise_env({**extra_env, "TEST_BUILD_LOG": build_log}, drop=("SMOKE_JOBS",)),
+                        timeout_s=15.0,
+                    )
+                    self.assertEqual((res.returncode, res.timed_out, res.leaked_pids), (exp_rc, False, []), res)
+                    self.assertFalse(os.path.exists(build_log), f"build tasks ran during {label}")
+                    self.assertEqual(os.listdir(empty_build), [])
+                    self.assertEqual(sorted(os.listdir(nl_root)), ["existing\nbuild"])
+                    self.assertEqual(os.listdir(existing_nl_build), [])
+                    if label == "help":
+                        self.assertIn("usage:", res.stdout)
+
+            # 2) Valid `mise run smoke -- --jobs=4` runs build/server then build/client (both with MISE_TASK_* unset),
+            # runs all 10 parts to PASS, leaves only ["client", "server"] in $HAS_OUT, and leaks zero PIDs.
+            with self.subTest(case="valid_mise_run_smoke"):
+                valid_build = os.path.join(td, "valid-build")
+                os.mkdir(valid_build)
+                valid_out = os.path.join(valid_build, co_key)
+                build_log = os.path.join(td, "build-log-valid")
+                rec_dir = os.path.join(td, "mise-records")
+                os.mkdir(rec_dir)
+                res = run_cli(
+                    [mise_bin, "run", "smoke", "--", "--jobs=4"],
+                    cwd=co,
+                    env=_mise_env(
+                        {"HAS_BUILD": valid_build, "TEST_BUILD_LOG": build_log, "STUB_RECORD_DIR": rec_dir},
+                        drop=("SMOKE_JOBS",),
+                    ),
+                    timeout_s=30.0,
+                )
+                self.assertEqual((res.returncode, res.timed_out, res.leaked_pids), (0, False, []), res)
+                self.assertEqual(Path(build_log).read_text(encoding="utf-8").splitlines(), ["server", "client"])
+                for name in expected_parts:
+                    self.assertIn(f"PASS {name}", res.stdout, res)
+                self.assertEqual(sorted(os.listdir(valid_out)), ["client", "server"])
+                recs = self._load_stub_records(rec_dir)
+                self.assertEqual(len(recs), 15, recs)
+                self.assertTrue(all(r["mise_task_name"] is None and r["mise_task_file"] is None for r in recs), recs)
+
+            # 3) Build failure (build/server exiting 7) exits 7 without running build/client or smoke_run.py.
+            with self.subTest(case="build_server_failure_exits_7"):
+                fail_build = os.path.join(td, "fail-build")
+                os.mkdir(fail_build)
+                fail_out = os.path.join(fail_build, co_key)
+                build_log = os.path.join(td, "build-log-fail7")
+                res = run_cli(
+                    [mise_bin, "run", "smoke", "--", "--jobs=4"],
+                    cwd=co,
+                    env=_mise_env(
+                        {
+                            "HAS_BUILD": fail_build,
+                            "TEST_BUILD_LOG": build_log,
+                            "TEST_BUILD_SERVER_FAIL_RC": "7",
+                        },
+                        drop=("SMOKE_JOBS",),
+                    ),
+                    timeout_s=15.0,
+                )
+                self.assertEqual((res.returncode, res.timed_out, res.leaked_pids), (7, False, []), res)
+                self.assertEqual(Path(build_log).read_text(encoding="utf-8").splitlines(), ["server"])
+                self.assertEqual(os.listdir(fail_out), [])
+
+            # 4) SIGTERM during build/server with live children (normal Python child AND TERM-ignoring + SIGSTOP'd
+            # detached grandchildren) exits 143 with zero leaked PIDs and without running build/client.
+            for mode in ("normal_child", "detached_hard"):
+                with self.subTest(sigterm_during_build=mode):
+                    sig_build = os.path.join(td, f"sig-build-{mode}")
+                    os.mkdir(sig_build)
+                    sig_out = os.path.join(sig_build, co_key)
+                    build_log = os.path.join(td, f"build-log-sig-{mode}")
+                    ready_f = os.path.join(td, f"build-ready-{mode}")
+                    ign_ready = os.path.join(td, f"build-ign-ready-{mode}")
+                    term_seen = os.path.join(td, f"build-term-seen-{mode}")
+                    extra = {
+                        "HAS_BUILD": sig_build,
+                        "TEST_BUILD_LOG": build_log,
+                        "TEST_BUILD_SERVER_MODE": mode,
+                        "TEST_BUILD_READY_FILE": ready_f,
+                    }
+                    if mode == "detached_hard":
+                        extra["TEST_BUILD_IGN_READY"] = ign_ready
+                        extra["TEST_BUILD_TERM_SEEN"] = term_seen
+                    res = run_cli(
+                        [mise_bin, "run", "smoke", "--", "--jobs=4"],
+                        cwd=co,
+                        env=_mise_env(extra, drop=("SMOKE_JOBS",)),
+                        timeout_s=25.0,
+                        signal_on_ready=(ready_f, signal.SIGTERM),
+                        ready_timeout_s=10.0,
+                    )
+                    self.assertEqual((res.returncode, res.timed_out, res.leaked_pids), (143, False, []), res)
+                    self.assertEqual(Path(build_log).read_text(encoding="utf-8").splitlines(), ["server"])
+                    self.assertEqual(os.listdir(sig_out), [])
+                    if mode == "detached_hard":
+                        self.assertTrue(os.path.isfile(ign_ready) and os.path.isfile(term_seen))
 
     def test_smoke_task_newline_path_rejection(self) -> None:
         with tempfile.TemporaryDirectory(prefix=TEMP_PREFIX) as td:
