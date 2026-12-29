@@ -7,8 +7,10 @@ shopt -s inherit_errexit
 
 here=$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)
 failed=0
-# env.sh makes the folder it names, so the HAS_BUILD given to it is one under the real one (check:static has it).
-base=${HAS_BUILD:?run through mise run check:static}/env-test
+# env.sh makes the folder it names, so the HAS_BUILD given to it is one under the real one (check:tests has it). Every
+# checkout shares the real one, so each run has a folder of its own there.
+base=$(mktemp -d "${HAS_BUILD:?run through mise run check:tests}/env-test.XXXXXXXXXXXX")
+trap 'rm -rf "$base"' EXIT
 fail() {
     echo "env-test: $*" >&2
     failed=1
@@ -30,5 +32,4 @@ elif [[ $message != *"HAS_BUILD is not set"* ]]; then
 fi
 
 [[ -d $want ]] || fail "env.sh did not make $want"
-rm -rf "$base"
 exit "$failed"
