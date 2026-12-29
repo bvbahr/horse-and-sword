@@ -237,6 +237,13 @@ main() {
         fi
     fi
 
+    # Reject symlinked checkout or build roots whose physical paths contain newlines before env.sh creates $HAS_OUT.
+    resolve_physical_dir "$script_dir" || fail "could not resolve script directory without newlines: $script_dir"
+    resolve_physical_dir "$script_dir/.." || fail "could not resolve checkout directory without newlines: $script_dir/.."
+    if [[ -n ${HAS_BUILD:-} && -d $HAS_BUILD ]]; then
+        resolve_physical_dir "$HAS_BUILD" || fail "HAS_BUILD must not resolve to a path with newlines: $HAS_BUILD"
+    fi
+
     # Source toolchain/env.sh in a signal-shielded subshell while deferring parent exit so a process-group INT/TERM
     # cannot kill env.sh's pipeline subshell before it reaps sha256sum/cut; reject newlines inside before printing so
     # the line-delimited handoff is lossless.
@@ -267,6 +274,7 @@ main() {
     fi
     export HAS_BUILD HAS_OUT XDG_CACHE_HOME
 
+    resolve_physical_dir "$here" || fail "could not resolve checkout directory without newlines: $here"
     resolve_physical_dir "$HAS_OUT" || fail "could not resolve HAS_OUT directory: $HAS_OUT"
     canon_out=$resolved_dir
     if [[ $canon_out == / ]]; then
