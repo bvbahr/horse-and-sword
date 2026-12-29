@@ -1,5 +1,5 @@
 ---
-phase: execute
+phase: finalize
 parent: U-YSXROH2DZUKYP4PQ
 owner:
   - BR; agy lead
@@ -27,14 +27,17 @@ Out: discrete rest-state `trunk_yaw` jump detection / smoothing (`U-QXY6QBTMGTFN
 - `L-5REH3S6WUC66HPSC`, `D-T35VGH4NM46SFMPL`, `D-ENMXGY6ZVKDLQPSP`, `D-IXVTAKKSGLMVXCRF`.
 
 ## Next
-Dispatch coder (`neon-xhigh`) in worktree `/scratch/agent1/horse-and-sword/rig-lean-pose-and-wiring` (Slot 1) to deliver the narrowed pose-and-wiring subset cleanly off `main`.
+Finalize and close `U-J7OXDCCCCLESUOEM`.
 
 ## Evidence
-<!-- Proof against success_criteria: test runs, commits, measurements. -->
+- Commit `4cd4e866` (`17 files changed, 2797 insertions(+), 118 deletions(-)`, `0` files outside `client/`), merged `--no-ff` onto `main` at `c660f483`, independently reviewed by `astra` (`%240`, Round 1 `APPROVE`: `0 High, 0 Medium, 0 Low`, Criteria 1–4 PASS).
+- Criterion 1 (`client/{battle_view,poses,glide,pose,served,observer}.pmr`): mounted `trunk_yaw` plumbed (exact local player & observer, `0.0` remote default, zero wire change), `lean_share` + outer `R_y(trunk_yaw)` + non-finite yaw normalization + non-leaning fast path verified (`poses_test.pmr` `10/10`), atomic `Track.rig` resets and `<= 2*pose_shift_most` / `<= 3M` culling bounds verified (`glide_test.pmr` `9/9`, `pose_test.pmr` `32/32`).
+- Criterion 2 (combat landing exactness & smooth idle fades): `0.0` landing spin error, `0.0` stopped-glide sync diff, and `0.0 m / 0.0 deg` rendered landing error across all 12 first-observed and `Stop(at=1.0)` landing cases (`proofs.log`).
+- Criterion 3 (unit & geometric proofs across `76/76` passing tests in `client/{poses,glide,pose,served,observer}_test.pmr`, stamped `/scratch/agent1/horse-and-sword/scratch/U-J7OXDCCCCLESUOEM-narrow/proofs.log`): same-origin worst `0.004782 mm (<= 5.0 mm)`, pivot-relative full-lean worst `0.004272 mm (<= 5.0 mm)`, analytic `horse_standard` seat-lever `84.52377 mm` (`err 0.002705 mm <= 1.0 mm`), rearing+lean `world_rot_err <= 0.7731 deg (<= 1.0 deg)` with `0.0 mm` banner drift, death continuity `0.000733 mm (<= 5.0 mm)`, and rig-switch culling tolerance print aligned to `0.001 m`.
+- Criterion 4 (post-merge full gates on `c660f483` under `pomar 0.2.0`, log `/scratch/agent1/horse-and-sword/scratch/U-J7OXDCCCCLESUOEM-narrow/post-merge-gates.log`): cross-OS `pomar check --deny-warnings` (`linux`, `macos`, `windows`), `dp check` (`ok`), `reuse lint`, `mise run check` (`390.38s`), `mise run net:hash` (`20.73s`, bit-identical `0x34a5b8fbf1cdd8de` 1t==4t, matching pre-merge `PARITY=IDENTICAL`), and `mise run save:resume` (`33.70s`, 4/4 runs byte-identical) all PASS (`POST_MERGE_GATES=PASS`).
 
 ## Harvest
-- [ ] backlog: Mounted 2-DOF contact origin alignment for `slice/s-contact-hits` (`5m`) — `seat.z = -0.1 m` shifts rider waist pivot by `||(R_y(horse_heading) - R_y(face)) * (seat + lean.joint)||` (`84.5 mm` at `50°`, `~100 mm` at `60°`) relative to 1-DOF single-heading `forms.pmr`
-- [ ] learning: `stand_again` must restore `last.trunk_yaw = tracks[index].glide.trunk_yaw` because `served.pmr` and `observer.pmr` emit `0.0` for dead agents
-- [ ] learning: Keeping `off.turn.shift` frame-consistent via `rotate_y(safe_yaw - was_yaw)` only when `begun == none` plus unconditionally clamping `off.turn.shift` to `2 * pose_shift_most` and clearing trailing limb slots keeps `||drawn.shift|| <= 3M == shift_most` across rig switches
-- [ ] learning: `fight_poses::stopped_s(poses, fight)` returns `some(0.0)` at `wound == stop.at, struck_s == 0.0` (e.g. `Stop(at = 1.0)` on a landing frame); callers distinguishing early-stopped rebounds from exact landings must check `since_s > 0.0`
-- [ ] learning: Per-slot `Track` caches (`glide`, `posed_mps`, `stopped`) must record the active `rig` and reset atomically on rig changes across standing (`stop_blows`, `pose_standing`) and fallen (`stand_again`) paths so cross-rig reuse neither leaks shift bounds nor pops corpses
+- [x] backlog: Mounted 2-DOF contact origin alignment folded directly into `slice/s-contact-hits` (`U-52SSQNBTD6VKASUS`) Task 1 (`task/contact-2dof-and-bounds`, opening immediately next)
+- [x] learning: `L-KEFZSXVO7XHA4C24` — atomic `Track.rig` resets across standing/fallen paths and preserving live `glide.trunk_yaw` in `stand_again`
+- [x] learning: `L-IOH6YNNXQ5FSF6SQ` — frame-aligned `rotate_y` on continuation frames plus unconditional `2 * pose_shift_most` shift clamping and trailing limb slot clearing
+- [x] learning: `L-MPZPNUKGC24QEBN7` — `fight_poses::stopped_s` returns `some(0.0)` on exact `Stop(at=1.0)` landings (`since_s > 0.0` check required)
