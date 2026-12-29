@@ -178,3 +178,780 @@ fn shipped_poses(allocator: *mut mem::Allocator) -> struct { rules: melee::Rules
         }
     }
 }
+
+// Verifies glide behavior for a leaning rig: continuous trunk_yaw changes do not restart glide, fight transitions
+// blend smoothly across shortest yaw arc (including +/-PI wrap), and rest-state trunk_yaw ramps idling cleanly
+// down across 0.001 and back up to 1.0 when returning to 0.0.
+#alloc fn test_leans_trunk_yaw_tracking_rest_ramp_and_combat_transition() {
+    let mut arena     = #alloc mem::Arena.create(16 * mem::MB)
+    let mut allocator = mut arena.allocator()
+    let shipped   = shipped_poses(&mut allocator)
+    let held      = shipped.held
+    let lance_idx = held.rigs.index_of_where({ item => item.id == "lance" }) orelse panic("lance rig missing")
+    let trunk     = held.rigs[lance_idx].limbs.index_of_where({ item =>
+        item.id == "trunk"
+    }) orelse panic("lance trunk missing")
+    let deg: f32 = math32::PI / 180.0
+    let rig      = {
+        let mut copy = held.rigs[lance_idx]
+        set copy.leans = some(poses::Lean(limb = trunk, from_rad = 25.0 * deg, to_rad = 50.0 * deg))
+        copy
+    }
+
+    let frame_s: f32 = 1.0 / 60.0
+    let overarm      = shipped.rules.kinds.index_of("overarm") orelse panic("overarm missing")
+    let guarding     = battle_view::Fight(blow = -1, wound = 0.0, struck_s = 0.0, guard = 0, stop = none)
+    let striking     = battle_view::Fight(blow = overarm, wound = 0.8, struck_s = 0.0, guard = -1, stop = none)
+
+    // 1. Varying trunk_yaw frame-to-frame in combat never restarts glide and tracks spin_of immediately.
+    let mut glide = FRESH
+    let _ = mut glide.step(&held, &rig, striking, 0.0, close = true, trunk_yaw = 0.0)
+    for step_idx in 1..=10 {
+        let yaw    = f32(step_idx) * 0.1
+        let active = mut glide.step(&held, &rig, striking, f32(step_idx) * frame_s, close = true, trunk_yaw = yaw)
+        assert(not active, "trunk_yaw change alone must not restart glide at step ${step_idx}")
+        assert(near(glide.trunk_yaw, yaw), "glide.trunk_yaw must record latest trunk_yaw")
+        assert(same(glide.drawn(&held, &rig, trunk).spin, fight_poses::spin_of(&held, &rig, trunk, striking, trunk_yaw = yaw)), "drawn spin must track trunk_yaw immediately without lag")
+    }
+
+    // 2. Fight transition across +/-PI yaw wraparound takes the short arc rather than spinning 360 deg.
+    let mut wrap_glide = FRESH
+    let _ = mut wrap_glide.step(&held, &rig, guarding, 0.0, close = true, trunk_yaw = 3.10)
+    let wrap_active = mut wrap_glide.step(&held, &rig, striking, frame_s, close = true, trunk_yaw = -3.10)
+    assert(wrap_active, "guard -> blow transition must start a glide")
+    assert(abs(wrap_glide.limbs[trunk].turn.yaw) < 1.5, "trunk glide offset across +/-PI wrap must stay on short arc, got ${wrap_glide.limbs[trunk].turn.yaw}")
+
+    // 3. Rest-state trunk_yaw smoothly ramps idling down from 1.0 -> 0.0 over glide_s and back up 0.0 -> 1.0 over rest_s.
+    let mut rest_glide = FRESH
+    let _ = mut rest_glide.step(&held, &rig, battle_view::AT_REST, 0.0, close = true, trunk_yaw = 0.0)
+    assert(rest_glide.idles() == 1.0, "straight-ahead rest stays at full idle")
+
+    let mut prev_idle   = rest_glide.idles()
+    let mut time_s: f32 = 0.0
+    for step_idx in 1..=20 {
+        set time_s = f32(step_idx) * frame_s
+        let yaw    = min(f32(step_idx) * 0.04, 0.8)
+        let _ = mut rest_glide.step(&held, &rig, battle_view::AT_REST, time_s, close = true, trunk_yaw = yaw)
+        let now_idle = rest_glide.idles()
+        assert(now_idle <= prev_idle + 0.0001, "idling must monotonically decrease while turning at rest")
+        if step_idx == 1 {
+            assert(now_idle > 0.8 and now_idle < 1.0, "crossing 0.001 at close range must ramp idling smoothly, got ${now_idle}")
+        }
+        set prev_idle = now_idle
+    }
+    assert(rest_glide.idles() == 0.0, "after glide_s of turning at rest, idling reaches 0.0")
+
+    // Entering a blow from turned rest keeps idling at 0.0 and starts with zero trunk snap.
+    let before_spin = rest_glide.drawn(&held, &rig, trunk).spin
+    set time_s += frame_s
+    let _ = mut rest_glide.step(&held, &rig, battle_view::Fight(blow = overarm, wound = 0.0, struck_s = 0.0, guard = -1, stop = none), time_s, close = true, trunk_yaw = 0.8)
+    assert(rest_glide.idles() == 0.0, "blow begun from turned rest stays at 0.0 idle")
+    assert(same(rest_glide.drawn(&held, &rig, trunk).spin, before_spin), "blow begun from turned rest has zero trunk snap")
+
+    // Returning to rest at trunk_yaw = 0.0 smoothly ramps idling back from 0.0 to 1.0 over rest_s.
+    set prev_idle = rest_glide.idles()
+    let mut saw_mid = false
+    for _ in 0..60 {
+        set time_s += frame_s
+        let _ = mut rest_glide.step(&held, &rig, battle_view::AT_REST, time_s, close = true, trunk_yaw = 0.0)
+        let now_idle = rest_glide.idles()
+        assert(now_idle >= prev_idle - 0.0001, "idling must monotonically increase returning to straight rest")
+        if now_idle > 0.1 and now_idle < 0.9 {
+            set saw_mid = true
+        }
+        set prev_idle = now_idle
+    }
+    assert(saw_mid and rest_glide.idles() == 1.0, "returning trunk_yaw to 0.0 must ramp cleanly back to full idle 1.0")
+}
+
+fn spin_is_finite(spin: poses::Spin) -> bool {
+    let rows = (spin.r00 - spin.r00 == 0.0) and (spin.r01 - spin.r01 == 0.0) and (spin.r02 - spin.r02 == 0.0) and (spin.r10 - spin.r10 == 0.0) and (spin.r11 - spin.r11 == 0.0) and (spin.r12 - spin.r12 == 0.0) and (spin.r20 - spin.r20 == 0.0) and (spin.r21 - spin.r21 == 0.0) and (spin.r22 - spin.r22 == 0.0)
+    return rows and (spin.shift.x - spin.shift.x == 0.0) and (spin.shift.y - spin.shift.y == 0.0) and (spin.shift.z - spin.shift.z == 0.0)
+}
+
+fn spin_max_diff(a: poses::Spin, b: poses::Spin) -> f32 {
+    let mut worst = abs(a.r00 - b.r00)
+    set worst = max(worst, abs(a.r01 - b.r01))
+    set worst = max(worst, abs(a.r02 - b.r02))
+    set worst = max(worst, abs(a.r10 - b.r10))
+    set worst = max(worst, abs(a.r11 - b.r11))
+    set worst = max(worst, abs(a.r12 - b.r12))
+    set worst = max(worst, abs(a.r20 - b.r20))
+    set worst = max(worst, abs(a.r21 - b.r21))
+    set worst = max(worst, abs(a.r22 - b.r22))
+    set worst = max(worst, abs(a.shift.x - b.shift.x))
+    set worst = max(worst, abs(a.shift.y - b.shift.y))
+    set worst = max(worst, abs(a.shift.z - b.shift.z))
+    return worst
+}
+
+// H2 + L1: Adversarial opposing-guard + alternating-yaw + lean_share-pump sequences under long glide_s never push
+// ||off.turn.shift|| past 2*pose_shift_most or ||drawn.shift|| past shift_most = 3*pose_shift_most; ongoing glide
+// shifts rotate consistently with continuous trunk_yaw; non-finite trunk_yaw (NaN/+Inf/-Inf) normalizes to 0.0.
+#alloc fn test_leans_adversarial_interrupted_glide_shift_and_nonfinite_yaw() {
+    let mut arena     = #alloc mem::Arena.create(16 * mem::MB)
+    let mut allocator = mut arena.allocator()
+    let shipped   = shipped_poses(&mut allocator)
+    let lance_idx = shipped.held.rigs.index_of_where({ item => item.id == "lance" }) orelse panic("lance rig missing")
+    let trunk     = shipped.held.rigs[lance_idx].limbs.index_of_where({ item =>
+        item.id == "trunk"
+    }) orelse panic("lance trunk missing")
+    let deg: f32       = math32::PI / 180.0
+    let shift_mag: f32 = 0.5
+
+    // Clone lance rig with long glide_s (2.0 s) and two guards having opposing +/-0.5 m horizontal trunk shifts.
+    let held_adv = {
+        let mut copy = shipped.held
+        set copy.glide_s = 2.0
+        copy
+    }
+    let rig_adv = {
+        let mut copy     = shipped.held.rigs[lance_idx]
+        let mut g_copies = copy.guards.iter().into_array(&mut allocator)
+        set copy.leans = some(poses::Lean(limb = trunk, from_rad = 25.0 * deg, to_rad = 50.0 * deg))
+        let mut pose_a = g_copies[0].pose
+        set pose_a.moves[trunk] = true
+        set pose_a.turns[trunk] = poses::Turn(pitch = 0.0, roll = 0.0, yaw = 0.0, shift = vecmath::Vec3(shift_mag, 0.0, 0.0))
+        set pose_a.spins[trunk] = poses::Spin.of(pose_a.turns[trunk])
+        set g_copies[0].pose    = pose_a
+        let mut pose_b = g_copies[1].pose
+        set pose_b.moves[trunk] = true
+        set pose_b.turns[trunk] = poses::Turn(pitch = 0.0, roll = 0.0, yaw = 0.0, shift = vecmath::Vec3(-shift_mag, 0.0, 0.0))
+        set pose_b.spins[trunk] = poses::Spin.of(pose_b.turns[trunk])
+        set g_copies[1].pose    = pose_b
+        set copy.guards         = g_copies
+        copy
+    }
+    let pose_m     = rig_adv.pose_shift_most(trunk)
+    let off_bound  = 2.0 * pose_m
+    let draw_bound = rig_adv.shift_most(trunk)
+    assert(abs(pose_m - shift_mag) < 0.0001 and abs(draw_bound - (3.0 * shift_mag)) < 0.0001, "synthetic opposing-guard rig must have M=0.5 m and shift_most=1.5 m")
+
+    let guard_a      = battle_view::Fight(blow = -1, wound = 0.0, struck_s = 0.0, guard = 0, stop = none)
+    let guard_b      = battle_view::Fight(blow = -1, wound = 0.0, struck_s = 0.0, guard = 1, stop = none)
+    let frame_s: f32 = 1.0 / 60.0
+
+    // Frame-consistency check: an active glide shift rotates by R_y(delta_yaw) when trunk_yaw moves continuously.
+    {
+        let mut rot_glide = FRESH
+        let _ = mut rot_glide.step(&held_adv, &rig_adv, guard_a, 0.0, close = true, trunk_yaw = 60.0 * deg)
+        let _ = mut rot_glide.step(&held_adv, &rig_adv, guard_b, frame_s, close = true, trunk_yaw = 60.0 * deg)
+        let before_shift = rot_glide.limbs[trunk].turn.shift
+        assert(vecmath::length(before_shift) > 0.9, "A->B transition must create ~2M shift offset")
+        let delta_yaw: f32 = 0.1
+        let _ = mut rot_glide.step(&held_adv, &rig_adv, guard_b, 2.0 * frame_s, close = true, trunk_yaw = (60.0 * deg) + delta_yaw)
+        let after_shift = rot_glide.limbs[trunk].turn.shift
+        let want_shift  = rotate_y(before_shift, delta_yaw)
+        assert(vecmath::distance(after_shift, want_shift) < 0.0001, "ongoing glide shift must rotate cleanly into the new trunk_yaw frame")
+    }
+
+    let mut max_off_len: f32   = 0.0
+    let mut max_drawn_len: f32 = 0.0
+
+    // Sequence 1 (astra's exact counterexample): A->B at +60 deg, smooth yaw to -60 deg holding B, B->A at -60 deg, repeat 45x.
+    {
+        let mut adv_glide   = FRESH
+        let mut time_s: f32 = 0.0
+        let _ = mut adv_glide.step(&held_adv, &rig_adv, guard_a, time_s, close = true, trunk_yaw = 60.0 * deg)
+        for _ in 0..45 {
+            set time_s += frame_s
+            let _ = mut adv_glide.step(&held_adv, &rig_adv, guard_b, time_s, close = true, trunk_yaw = 60.0 * deg)
+            let off_l1        = vecmath::length(adv_glide.limbs[trunk].turn.shift)
+            let drawn_l1      = vecmath::length(adv_glide.drawn(&held_adv, &rig_adv, trunk).spin.shift)
+            set max_off_len   = max(max_off_len, off_l1)
+            set max_drawn_len = max(max_drawn_len, drawn_l1)
+            assert((off_l1 <= off_bound + 0.0001) and (drawn_l1 <= draw_bound + 0.0001), "Seq1 A->B exceeded shift bound: off=${off_l1}, drawn=${drawn_l1}")
+            // Smooth continuous yaw sweep +60 -> -60 deg in 0.1 rad steps (no glide reset).
+            for sweep in 1..=21 {
+                set time_s += frame_s
+                let yaw = (60.0 * deg) - (f32(sweep) * ((120.0 * deg) / 21.0))
+                let _ = mut adv_glide.step(&held_adv, &rig_adv, guard_b, time_s, close = true, trunk_yaw = yaw)
+                let off_ls        = vecmath::length(adv_glide.limbs[trunk].turn.shift)
+                let drawn_ls      = vecmath::length(adv_glide.drawn(&held_adv, &rig_adv, trunk).spin.shift)
+                set max_off_len   = max(max_off_len, off_ls)
+                set max_drawn_len = max(max_drawn_len, drawn_ls)
+                assert((off_ls <= off_bound + 0.0001) and (drawn_ls <= draw_bound + 0.0001), "Seq1 sweep exceeded shift bound: off=${off_ls}, drawn=${drawn_ls}")
+            }
+            set time_s += frame_s
+            let _ = mut adv_glide.step(&held_adv, &rig_adv, guard_a, time_s, close = true, trunk_yaw = -60.0 * deg)
+            let off_l2        = vecmath::length(adv_glide.limbs[trunk].turn.shift)
+            let drawn_l2      = vecmath::length(adv_glide.drawn(&held_adv, &rig_adv, trunk).spin.shift)
+            set max_off_len   = max(max_off_len, off_l2)
+            set max_drawn_len = max(max_drawn_len, drawn_l2)
+            assert((off_l2 <= off_bound + 0.0001) and (drawn_l2 <= draw_bound + 0.0001), "Seq1 B->A exceeded shift bound: off=${off_l2}, drawn=${drawn_l2}")
+            for sweep in 1..=21 {
+                set time_s += frame_s
+                let yaw = (-60.0 * deg) + (f32(sweep) * ((120.0 * deg) / 21.0))
+                let _ = mut adv_glide.step(&held_adv, &rig_adv, guard_a, time_s, close = true, trunk_yaw = yaw)
+                let off_ls        = vecmath::length(adv_glide.limbs[trunk].turn.shift)
+                let drawn_ls      = vecmath::length(adv_glide.drawn(&held_adv, &rig_adv, trunk).spin.shift)
+                set max_off_len   = max(max_off_len, off_ls)
+                set max_drawn_len = max(max_drawn_len, drawn_ls)
+                assert((off_ls <= off_bound + 0.0001) and (drawn_ls <= draw_bound + 0.0001), "Seq1 return sweep exceeded shift bound: off=${off_ls}, drawn=${drawn_ls}")
+            }
+        }
+    }
+
+    // Sequence 2 (abrupt yaw flips + opposing guard flips every frame) & Sequence 3 (lean_share pump 60 <-> 0 deg).
+    {
+        let mut flip_glide = FRESH
+        let mut pump_glide = FRESH
+        for step_idx in 0..120 {
+            let time_s = f32(step_idx) * frame_s
+            let flip_g = if (step_idx % 2) == 0 then guard_a    else guard_b
+            let flip_y = if (step_idx % 2) == 0 then 60.0 * deg else -60.0 * deg
+            let _ = mut flip_glide.step(&held_adv, &rig_adv, flip_g, time_s, close = true, trunk_yaw = flip_y)
+            let off_f         = vecmath::length(flip_glide.limbs[trunk].turn.shift)
+            let drawn_f       = vecmath::length(flip_glide.drawn(&held_adv, &rig_adv, trunk).spin.shift)
+            set max_off_len   = max(max_off_len, off_f)
+            set max_drawn_len = max(max_drawn_len, drawn_f)
+            assert((off_f <= off_bound + 0.0001) and (drawn_f <= draw_bound + 0.0001), "Seq2 abrupt flip exceeded shift bound: off=${off_f}, drawn=${drawn_f}")
+
+            let phase  = step_idx % 4
+            let pump_g = if phase == 0 or phase == 3 then guard_a    else guard_b
+            let pump_y = if phase == 0 or phase == 2 then 60.0 * deg else 0.0
+            let _ = mut pump_glide.step(&held_adv, &rig_adv, pump_g, time_s, close = true, trunk_yaw = pump_y)
+            let off_p         = vecmath::length(pump_glide.limbs[trunk].turn.shift)
+            let drawn_p       = vecmath::length(pump_glide.drawn(&held_adv, &rig_adv, trunk).spin.shift)
+            set max_off_len   = max(max_off_len, off_p)
+            set max_drawn_len = max(max_drawn_len, drawn_p)
+            assert((off_p <= off_bound + 0.0001) and (drawn_p <= draw_bound + 0.0001), "Seq3 share pump exceeded shift bound: off=${off_p}, drawn=${drawn_p}")
+        }
+    }
+    // Sequence 4: Direct clamp_shift truncation coverage — seed a ~2M residual via guard A -> B at +60 deg,
+    // smoothly drop lean_share to 0 at +20 deg (keeping ~0.93 m rotated residual while target shift becomes 0),
+    // then switch guard B (+20 deg) -> guard A (-160 deg) so unclamped `raw_off = (0 + off*left) - until` exceeds 2M = 1.0 m.
+    {
+        let mut clamp_g     = FRESH
+        let mut time_s: f32 = 0.0
+        let _ = mut clamp_g.step(&held_adv, &rig_adv, guard_a, time_s, close = true, trunk_yaw = 60.0 * deg)
+        set time_s += frame_s
+        let _ = mut clamp_g.step(&held_adv, &rig_adv, guard_b, time_s, close = true, trunk_yaw = 60.0 * deg)
+        // Smoothly sweep yaw +60 -> +20 deg (keeps the ~1.0 m residual rotated into the +20 deg frame).
+        for step in 1..=8 {
+            set time_s += frame_s
+            let yaw = (60.0 - (f32(step) * 5.0)) * deg
+            let _ = mut clamp_g.step(&held_adv, &rig_adv, guard_b, time_s, close = true, trunk_yaw = yaw)
+        }
+        // Now at yaw=+20 deg (target shift=0, rotated residual ~0.93 m along R_y(+20) * +x), switch to (guard_a, -160 deg)
+        // where target shift = R_y(-160) * (+0.5, 0, 0): raw_off = residual - target has length ~1.43 m > 2M = 1.0 m.
+        set time_s += frame_s
+        let _ = mut clamp_g.step(&held_adv, &rig_adv, guard_a, time_s, close = true, trunk_yaw = -160.0 * deg)
+        let clamped_off   = vecmath::length(clamp_g.limbs[trunk].turn.shift)
+        let clamped_drawn = vecmath::length(clamp_g.drawn(&held_adv, &rig_adv, trunk).spin.shift)
+        set max_off_len   = max(max_off_len, clamped_off)
+        set max_drawn_len = max(max_drawn_len, clamped_drawn)
+        assert(abs(clamped_off - off_bound) < 0.001, "Seq4 clamp truncation must cap raw_off > 2M right at 2M=${off_bound} m, got ${clamped_off} m")
+        assert(clamped_drawn <= draw_bound + 0.0001, "Seq4 clamped drawn shift exceeded 3M=${draw_bound} m, got ${clamped_drawn} m")
+    }
+    println("proof glide H2 adversarial shift: max_off=${max_off_len} m <= 2M=${off_bound} m, max_drawn=${max_drawn_len} m <= 3M=${draw_bound} m")
+
+    // L1: Non-finite trunk_yaw (NaN, +Inf, -Inf) through glide.step and glide.drawn stays finite and normalizes to 0.0.
+    let zero_f: f32 = 0.0
+    let one_f: f32  = 1.0
+    for bad_yaw in [zero_f / zero_f, one_f / zero_f, -one_f / zero_f] {
+        let mut rest_g = FRESH
+        let _ = mut rest_g.step(&held_adv, &rig_adv, battle_view::AT_REST, 0.0, close = true, trunk_yaw = bad_yaw)
+        assert(rest_g.trunk_yaw == 0.0 and rest_g.idles() == 1.0, "non-finite rest trunk_yaw must normalize to 0.0 with turning=false")
+        assert(spin_is_finite(rest_g.drawn(&held_adv, &rig_adv, trunk).spin), "non-finite rest drawn spin must be finite")
+
+        let mut combat_g = FRESH
+        let _ = mut combat_g.step(&held_adv, &rig_adv, guard_a, 0.0, close = true, trunk_yaw = 50.0 * deg)
+        let _ = mut combat_g.step(&held_adv, &rig_adv, guard_b, frame_s, close = true, trunk_yaw = bad_yaw)
+        assert(combat_g.trunk_yaw == 0.0, "non-finite combat trunk_yaw must normalize to 0.0")
+        assert(spin_is_finite(combat_g.drawn(&held_adv, &rig_adv, trunk).spin), "non-finite combat drawn spin must be finite")
+    }
+}
+
+// N1 regression: A continuing mounted blow advancing wound = 0.95 -> 1.0 with trunk_yaw jumping +50 -> -50 deg
+// (and -50 -> +50 deg) — directly, under an active prior glide, or with simultaneous guard change / landing stop —
+// must leave zero residual on the landing pose while keeping intermediate combat glide shifts <= 3M = shift_most.
+#alloc fn test_leans_combat_landing_yaw_jump_matches_exact_landing_pose() {
+    let mut arena     = #alloc mem::Arena.create(16 * mem::MB)
+    let mut allocator = mut arena.allocator()
+    let shipped   = shipped_poses(&mut allocator)
+    let held      = shipped.held
+    let lance_idx = held.rigs.index_of_where({ item => item.id == "lance" }) orelse panic("lance rig missing")
+    let trunk     = held.rigs[lance_idx].limbs.index_of_where({ item =>
+        item.id == "trunk"
+    }) orelse panic("lance trunk missing")
+    let overarm      = shipped.rules.kinds.index_of("overarm") orelse panic("overarm missing")
+    let deg: f32     = math32::PI / 180.0
+    let frame_s: f32 = 1.0 / 60.0
+
+    // Clone lance rig with leans [25, 50] deg and nonzero trunk shift on overarm & guards so both orientation and
+    // bounded-shift culling invariants are exercised during combat landing yaw jumps.
+    let rig = {
+        let mut copy     = held.rigs[lance_idx]
+        let mut b_copies = copy.blows.iter().into_array(&mut allocator)
+        if let mut blow = b_copies[overarm] {
+            set blow.wind_up.moves              = blow.wind_up.moves.iter().into_array(&mut allocator)
+            set blow.wind_up.turns              = blow.wind_up.turns.iter().into_array(&mut allocator)
+            set blow.wind_up.moves[trunk]       = true
+            set blow.wind_up.turns[trunk].pitch = 10.0 * deg
+            set blow.wind_up.turns[trunk].shift = vecmath::Vec3(-0.08, 0.02, -0.06)
+            set blow.strike.moves               = blow.strike.moves.iter().into_array(&mut allocator)
+            set blow.strike.turns               = blow.strike.turns.iter().into_array(&mut allocator)
+            set blow.strike.moves[trunk]        = true
+            set blow.strike.turns[trunk].pitch  = 25.0 * deg
+            set blow.strike.turns[trunk].shift  = vecmath::Vec3(0.12, -0.04, 0.14)
+            set b_copies[overarm]               = some(blow)
+        }
+        set copy.blows = b_copies
+        let mut g_copies = copy.guards.iter().into_array(&mut allocator)
+        set copy.leans = some(poses::Lean(limb = trunk, from_rad = 25.0 * deg, to_rad = 50.0 * deg))
+        for g_idx in [0, 1] {
+            set g_copies[g_idx].pose.moves = g_copies[g_idx].pose.moves.iter().into_array(&mut allocator)
+            set g_copies[g_idx].pose.turns = g_copies[g_idx].pose.turns.iter().into_array(&mut allocator)
+            set g_copies[g_idx].pose.spins = g_copies[g_idx].pose.spins.iter().into_array(&mut allocator)
+        }
+        set g_copies[0].pose.moves[trunk]       = true
+        set g_copies[0].pose.turns[trunk].shift = vecmath::Vec3(-0.15, 0.0, 0.0)
+        set g_copies[0].pose.spins[trunk]       = poses::Spin.of(g_copies[0].pose.turns[trunk])
+        set g_copies[1].pose.moves[trunk]       = true
+        set g_copies[1].pose.turns[trunk].shift = vecmath::Vec3(0.15, 0.0, 0.0)
+        set g_copies[1].pose.spins[trunk]       = poses::Spin.of(g_copies[1].pose.turns[trunk])
+        set copy.guards                         = g_copies
+        copy
+    }
+    let draw_bound = rig.shift_most(trunk)
+    let mut max_spin_err: f32  = 0.0
+    let mut max_mid_shift: f32 = 0.0
+
+    for dir_sign in [f32(1.0), f32(-1.0)] {
+        let from_yaw = dir_sign * 50.0 * deg
+        let to_yaw   = -from_yaw
+
+        // Case A: Direct continuing blow 0.95 -> 1.0 with +50 -> -50 (and -50 -> +50) yaw jump on landing frame.
+        {
+            let pre    = battle_view::Fight(blow = overarm, wound = 0.95, struck_s = 0.0, guard = -1, stop = none)
+            let landed = battle_view::Fight(blow = overarm, wound = 1.0, struck_s = 0.0, guard = -1, stop = none)
+            let mut g = FRESH
+            let _ = mut g.step(&held, &rig, pre, 0.0, close = true, trunk_yaw = from_yaw)
+            let active = mut g.step(&held, &rig, landed, frame_s, close = true, trunk_yaw = to_yaw)
+            assert(not active and g.limbs[trunk].left == 0.0, "N1 Case A: landing yaw jump must leave zero glide active")
+            for limb in 0..rig.limbs.len() {
+                let err          = spin_max_diff(g.drawn(&held, &rig, limb).spin, fight_poses::spin_of(&held, &rig, limb, landed, trunk_yaw = to_yaw))
+                set max_spin_err = max(max_spin_err, err)
+                assert(err < 0.0001, "N1 Case A limb ${limb} spin error ${err} exceeded 1e-4")
+            }
+        }
+
+        // Case B: Active prior glide (guard 0 -> overarm) + mid-strike yaw jump + landing yaw jump on 0.95 -> 1.0.
+        {
+            let guard0 = battle_view::Fight(blow = -1, wound = 0.0, struck_s = 0.0, guard = 0, stop = none)
+            let w85    = battle_view::Fight(blow = overarm, wound = 0.85, struck_s = 0.0, guard = -1, stop = none)
+            let w95    = battle_view::Fight(blow = overarm, wound = 0.95, struck_s = 0.0, guard = -1, stop = none)
+            let landed = battle_view::Fight(blow = overarm, wound = 1.0, struck_s = 0.0, guard = -1, stop = none)
+            let mut g = FRESH
+            let _ = mut g.step(&held, &rig, guard0, 0.0, close = true, trunk_yaw = from_yaw)
+            let active1 = mut g.step(&held, &rig, w85, frame_s, close = true, trunk_yaw = from_yaw)
+            assert(active1, "N1 Case B: guard -> blow must start an active glide")
+            set max_mid_shift = max(max_mid_shift, vecmath::length(g.drawn(&held, &rig, trunk).spin.shift))
+            let _ = mut g.step(&held, &rig, w95, 2.0 * frame_s, close = true, trunk_yaw = from_yaw * 0.7)
+            let mid_shift     = vecmath::length(g.drawn(&held, &rig, trunk).spin.shift)
+            set max_mid_shift = max(max_mid_shift, mid_shift)
+            assert(mid_shift <= draw_bound + 0.0001, "N1 Case B intermediate shift ${mid_shift} m > 3M=${draw_bound} m")
+            let active_land = mut g.step(&held, &rig, landed, 3.0 * frame_s, close = true, trunk_yaw = to_yaw)
+            assert(not active_land and g.limbs[trunk].left == 0.0, "N1 Case B: active glide must reach 0.0 at landing despite yaw jump")
+            for limb in 0..rig.limbs.len() {
+                let err          = spin_max_diff(g.drawn(&held, &rig, limb).spin, fight_poses::spin_of(&held, &rig, limb, landed, trunk_yaw = to_yaw))
+                set max_spin_err = max(max_spin_err, err)
+                assert(err < 0.0001, "N1 Case B limb ${limb} spin error ${err} exceeded 1e-4")
+            }
+        }
+
+        // Case C: Continuing blow 0.95 -> 1.0 with landing yaw jump AND simultaneous queued guard change (0 -> 1)
+        // AND landing stop (at = 1.0): lean-root and weapon limbs must still land in the exact landing pose.
+        for with_stop in [false, true] {
+            let pre    = battle_view::Fight(blow = overarm, wound = 0.95, struck_s = 0.0, guard = 0, stop = none)
+            let landed = battle_view::Fight(
+                blow     = overarm,
+                wound    = 1.0,
+                struck_s = 0.0,
+                guard    = 1,
+                stop     = if with_stop then some(battle_view::Stop(holder = 1, at = 1.0, held_s = none)) else none,
+            )
+            let mut g = FRESH
+            let _ = mut g.step(&held, &rig, pre, 0.0, close = true, trunk_yaw = from_yaw)
+            let _ = mut g.step(&held, &rig, landed, frame_s, close = true, trunk_yaw = to_yaw)
+            assert(g.limbs[trunk].left == 0.0, "N1 Case C (stop=${with_stop}): trunk must have 0.0 residual at landing")
+            assert(g.limbs[rig.weapon].left == 0.0, "N1 Case C (stop=${with_stop}): weapon must have 0.0 residual at landing")
+            for limb in [trunk, rig.weapon] {
+                let err          = spin_max_diff(g.drawn(&held, &rig, limb).spin, fight_poses::spin_of(&held, &rig, limb, landed, trunk_yaw = to_yaw))
+                set max_spin_err = max(max_spin_err, err)
+                assert(err < 0.0001, "N1 Case C (stop=${with_stop}) limb ${limb} spin error ${err} exceeded 1e-4")
+            }
+        }
+
+        // Case D: Arm-only blow (does not move trunk) with guard 0 -> 1 moving trunk + landing yaw jump on 0.95 -> 1.0:
+        // exercises `begun != none and is_lean and stopped_s == none` so trunk still clears to exact landing pose.
+        {
+            let rig_arm_only = {
+                let mut copy     = rig
+                let mut b_copies = copy.blows.iter().into_array(&mut allocator)
+                if let mut blow = b_copies[overarm] {
+                    set blow.wind_up.moves        = blow.wind_up.moves.iter().into_array(&mut allocator)
+                    set blow.strike.moves         = blow.strike.moves.iter().into_array(&mut allocator)
+                    set blow.wind_up.moves[trunk] = false
+                    set blow.strike.moves[trunk]  = false
+                    set blow.through              = none
+                    set blow.follow               = none
+                    set b_copies[overarm]         = some(blow)
+                }
+                set copy.blows = b_copies
+                copy
+            }
+            let pre    = battle_view::Fight(blow = overarm, wound = 0.95, struck_s = 0.0, guard = 0, stop = none)
+            let landed = battle_view::Fight(blow = overarm, wound = 1.0, struck_s = 0.0, guard = 1, stop = none)
+            let mut g = FRESH
+            let _ = mut g.step(&held, &rig_arm_only, pre, 0.0, close = true, trunk_yaw = from_yaw)
+            let _ = mut g.step(&held, &rig_arm_only, landed, frame_s, close = true, trunk_yaw = to_yaw)
+            assert(g.limbs[trunk].left == 0.0, "N1 Case D: arm-only blow landing with guard change must leave 0.0 trunk residual")
+            for limb in [trunk, rig_arm_only.weapon] {
+                let err          = spin_max_diff(g.drawn(&held, &rig_arm_only, limb).spin, fight_poses::spin_of(&held, &rig_arm_only, limb, landed, trunk_yaw = to_yaw))
+                set max_spin_err = max(max_spin_err, err)
+                assert(err < 0.0001, "N1 Case D limb ${limb} spin error ${err} exceeded 1e-4")
+            }
+        }
+
+        // Case E: Late stop (`stop.at = 0.85 < was.wound = 0.95`) arriving on 0.95 -> 1.0 must NOT snap trunk:
+        // trunk glides into springback in exact sync with weapon (`stopped_s(turned) != none` keeps `landing = 1.0`).
+        {
+            let pre          = battle_view::Fight(blow = overarm, wound = 0.95, struck_s = 0.0, guard = -1, stop = none)
+            let late_stopped = battle_view::Fight(
+                blow     = overarm,
+                wound    = 1.0,
+                struck_s = 0.0,
+                guard    = -1,
+                stop     = some(battle_view::Stop(holder = 1, at = 0.85, held_s = none)),
+            )
+            let mut g = FRESH
+            let _ = mut g.step(&held, &rig, pre, 0.0, close = true, trunk_yaw = from_yaw)
+            let active = mut g.step(&held, &rig, late_stopped, frame_s, close = true, trunk_yaw = from_yaw)
+            assert(active and g.limbs[trunk].left > 0.8, "N1 Case E: late stop must glide trunk smoothly instead of snapping (left=${g.limbs[trunk].left})")
+            assert(abs(g.limbs[trunk].left - g.limbs[rig.weapon].left) < 0.0001, "N1 Case E: trunk glide (${g.limbs[trunk].left}) must stay in sync with weapon glide (${g.limbs[rig.weapon].left})")
+            let mut time_s: f32 = frame_s
+            for step_idx in 2..=25 {
+                set time_s = f32(step_idx) * frame_s
+                let follow = battle_view::Fight(blow = overarm, wound = 1.0, struck_s = time_s - frame_s, guard = -1, stop = late_stopped.stop)
+                let _ = mut g.step(&held, &rig, follow, time_s, close = true, trunk_yaw = from_yaw)
+                assert(abs(g.limbs[trunk].left - g.limbs[rig.weapon].left) < 0.0001, "N1 Case E step ${step_idx}: trunk/weapon glide desync")
+            }
+            assert(g.limbs[trunk].left == 0.0 and g.limbs[rig.weapon].left == 0.0, "N1 Case E: late-stop glide must settle cleanly")
+        }
+    }
+    println("proof glide N1 combat-landing yaw-jump: max_spin_err=${max_spin_err} (< 1e-4), max_mid_shift=${max_mid_shift} m <= 3M=${draw_bound} m")
+}
+
+// High 1 regression: A first-observed unstopped blow already at wound = 1.0 (from an active guard-change trunk
+// glide with a yaw jump, with unchanged or simultaneously changed guard, or switching directly from another blow
+// mid-wind-up) must clear all limb residuals to 0.0 on the landing frame, while follow-through guard switches and
+// stopped blows (first-observed stop.at < 1.0 and late stops) continue gliding smoothly in sync between trunk and arms.
+#alloc fn test_leans_first_observed_landing_and_late_stop_sync() {
+    let mut arena     = #alloc mem::Arena.create(16 * mem::MB)
+    let mut allocator = mut arena.allocator()
+    let shipped   = shipped_poses(&mut allocator)
+    let held      = shipped.held
+    let lance_idx = held.rigs.index_of_where({ item => item.id == "lance" }) orelse panic("lance rig missing")
+    let trunk     = held.rigs[lance_idx].limbs.index_of_where({ item =>
+        item.id == "trunk"
+    }) orelse panic("lance trunk missing")
+    let overarm      = shipped.rules.kinds.index_of("overarm")  orelse panic("overarm missing")
+    let underarm     = shipped.rules.kinds.index_of("underarm") orelse panic("underarm missing")
+    let deg: f32     = math32::PI / 180.0
+    let frame_s: f32 = 1.0 / 60.0
+
+    let rig = {
+        let mut copy     = held.rigs[lance_idx]
+        let mut b_copies = copy.blows.iter().into_array(&mut allocator)
+        for blow_idx in [overarm, underarm] {
+            if let mut blow = b_copies[blow_idx] {
+                set blow.wind_up.moves              = blow.wind_up.moves.iter().into_array(&mut allocator)
+                set blow.wind_up.turns              = blow.wind_up.turns.iter().into_array(&mut allocator)
+                set blow.wind_up.moves[trunk]       = true
+                set blow.wind_up.turns[trunk].pitch = 10.0 * deg
+                set blow.wind_up.turns[trunk].shift = vecmath::Vec3(-0.08, 0.02, -0.06)
+                set blow.strike.moves               = blow.strike.moves.iter().into_array(&mut allocator)
+                set blow.strike.turns               = blow.strike.turns.iter().into_array(&mut allocator)
+                set blow.strike.moves[trunk]        = true
+                set blow.strike.turns[trunk].pitch  = 25.0 * deg
+                set blow.strike.turns[trunk].shift  = vecmath::Vec3(0.12, -0.04, 0.14)
+                set b_copies[blow_idx]              = some(blow)
+            }
+        }
+        set copy.blows = b_copies
+        let mut g_copies = copy.guards.iter().into_array(&mut allocator)
+        for guard_idx in [0, 1] {
+            set g_copies[guard_idx].pose.moves = g_copies[guard_idx].pose.moves.iter().into_array(&mut allocator)
+            set g_copies[guard_idx].pose.turns = g_copies[guard_idx].pose.turns.iter().into_array(&mut allocator)
+            set g_copies[guard_idx].pose.spins = g_copies[guard_idx].pose.spins.iter().into_array(&mut allocator)
+        }
+        set g_copies[0].pose.moves[trunk]       = true
+        set g_copies[0].pose.turns[trunk].shift = vecmath::Vec3(-0.15, 0.0, 0.0)
+        set g_copies[0].pose.spins[trunk]       = poses::Spin.of(g_copies[0].pose.turns[trunk])
+        set g_copies[1].pose.moves[trunk]       = true
+        set g_copies[1].pose.turns[trunk].shift = vecmath::Vec3(0.15, 0.0, 0.0)
+        set g_copies[1].pose.spins[trunk]       = poses::Spin.of(g_copies[1].pose.turns[trunk])
+        set copy.guards                         = g_copies
+        set copy.leans = some(poses::Lean(limb = trunk, from_rad = 25.0 * deg, to_rad = 50.0 * deg))
+        copy
+    }
+
+    let mut max_landing_err: f32 = 0.0
+    let mut max_sync_diff: f32   = 0.0
+
+    let guard_zero = battle_view::Fight(blow = -1, wound = 0.0, struck_s = 0.0, guard = 0, stop = none)
+
+    for dir_sign in [f32(1.0), f32(-1.0)] {
+        let start_yaw = dir_sign * 45.0 * deg
+        let flip_yaw  = -start_yaw
+
+        // 1 & 2: Active guard-change trunk glide (AT_REST -> guard 0) followed immediately by first-observed unstopped
+        // blow at wound = 1.0 with a yaw jump (unchanged guard = 0, dropped guard = -1, and switched guard = 1).
+        for land_guard in [0, -1, 1] {
+            let mut glide = FRESH
+            let _ = mut glide.step(&held, &rig, battle_view::AT_REST, 0.0, close = true, trunk_yaw = start_yaw)
+            let guard_active = mut glide.step(&held, &rig, guard_zero, frame_s, close = true, trunk_yaw = start_yaw)
+            assert(guard_active and glide.limbs[trunk].left > 0.8 and glide.limbs[rig.weapon].left > 0.8, "High 1 setup: rest -> guard 0 must leave active trunk & weapon glides")
+            let landed = battle_view::Fight(blow = overarm, wound = 1.0, struck_s = 0.0, guard = land_guard, stop = none)
+            let active = mut glide.step(&held, &rig, landed, 2.0 * frame_s, close = true, trunk_yaw = flip_yaw)
+            assert(not active and glide.idles() == 0.0, "High 1 (guard=${land_guard}): first-observed landing must clear glide and idle")
+            for limb in 0..rig.limbs.len() {
+                assert(glide.limbs[limb].left == 0.0, "High 1 (guard=${land_guard}): limb ${limb} retained residual ${glide.limbs[limb].left}")
+                let err             = spin_max_diff(glide.drawn(&held, &rig, limb).spin, fight_poses::spin_of(&held, &rig, limb, landed, trunk_yaw = flip_yaw))
+                set max_landing_err = max(max_landing_err, err)
+                assert(err < 0.0001, "High 1 (guard=${land_guard}): limb ${limb} landing spin err ${err} exceeded 1e-4")
+            }
+        }
+
+        // 3: Mid-wind-up blow A (underarm) switching directly to unstopped blow B (overarm) already at wound = 1.0.
+        for land_guard in [-1, 0] {
+            let mut glide = FRESH
+            let blow_a   = battle_view::Fight(blow = underarm, wound = 0.5, struck_s = 0.0, guard = -1, stop = none)
+            let landed_b = battle_view::Fight(blow = overarm, wound = 1.0, struck_s = 0.0, guard = land_guard, stop = none)
+            let _ = mut glide.step(&held, &rig, blow_a, 0.0, close = true, trunk_yaw = dir_sign * 50.0 * deg)
+            let active = mut glide.step(&held, &rig, landed_b, frame_s, close = true, trunk_yaw = -dir_sign * 50.0 * deg)
+            assert(not active and glide.idles() == 0.0, "High 1 blow-switch (guard=${land_guard}): first-observed landing must clear glide")
+            for limb in 0..rig.limbs.len() {
+                assert(glide.limbs[limb].left == 0.0, "High 1 blow-switch (guard=${land_guard}): limb ${limb} retained residual")
+                let err             = spin_max_diff(glide.drawn(&held, &rig, limb).spin, fight_poses::spin_of(&held, &rig, limb, landed_b, trunk_yaw = -dir_sign * 50.0 * deg))
+                set max_landing_err = max(max_landing_err, err)
+                assert(err < 0.0001, "High 1 blow-switch (guard=${land_guard}): limb ${limb} landing spin err ${err} exceeded 1e-4")
+            }
+        }
+
+        // 4: Follow-through / recovery guard switch after an earlier landing frame must still glide normally.
+        {
+            let mut glide = FRESH
+            let mid_recover = battle_view::Fight(blow = overarm, wound = 1.0, struck_s = held.recover_s * 0.5, guard = 0, stop = none)
+            let follow_chg  = battle_view::Fight(blow = overarm, wound = 1.0, struck_s = (held.recover_s * 0.5) + frame_s, guard = 1, stop = none)
+            let _ = mut glide.step(&held, &rig, mid_recover, 0.0, close = true, trunk_yaw = dir_sign * 50.0 * deg)
+            let active = mut glide.step(&held, &rig, follow_chg, frame_s, close = true, trunk_yaw = dir_sign * 50.0 * deg)
+            assert(active and glide.limbs[trunk].left > 0.8, "High 1 follow-through guard switch must glide smoothly, got left=${glide.limbs[trunk].left}")
+        }
+
+        // 5: First-observed stopped blow (stop.at = 0.85 < 1.0) from active guard-change glide must glide trunk & weapon in sync.
+        {
+            let mut glide = FRESH
+            let _ = mut glide.step(&held, &rig, battle_view::AT_REST, 0.0, close = true, trunk_yaw = start_yaw)
+            let guard_active = mut glide.step(&held, &rig, guard_zero, frame_s, close = true, trunk_yaw = start_yaw)
+            assert(guard_active and glide.limbs[trunk].left > 0.8, "High 1 Case 5 setup must have active trunk glide")
+            let first_stopped = battle_view::Fight(
+                blow     = overarm,
+                wound    = 1.0,
+                struck_s = 0.0,
+                guard    = -1,
+                stop     = some(battle_view::Stop(holder = 1, at = 0.85, held_s = none)),
+            )
+            let active = mut glide.step(&held, &rig, first_stopped, 2.0 * frame_s, close = true, trunk_yaw = flip_yaw)
+            let sync          = abs(glide.limbs[trunk].left - glide.limbs[rig.weapon].left)
+            set max_sync_diff = max(max_sync_diff, sync)
+            assert(active and glide.limbs[trunk].left > 0.8, "High 1 first-observed stopped blow must glide trunk smoothly, got left=${glide.limbs[trunk].left}")
+            assert(sync < 0.0001, "High 1 first-observed stopped blow trunk/weapon desync: ${sync}")
+        }
+
+        // 6: New wind-up blow from AT_REST already tagged with Stop(at = 1.0) must not start a spurious wind-up glide
+        // and must match an unstopped wind-up identically across all limbs.
+        {
+            let mut glide_tagged = FRESH
+            let mut glide_plain  = FRESH
+            let _ = mut glide_tagged.step(&held, &rig, battle_view::AT_REST, 0.0, close = true, trunk_yaw = start_yaw)
+            let _ = mut glide_plain.step(&held, &rig, battle_view::AT_REST, 0.0, close = true, trunk_yaw = start_yaw)
+            let windup_tagged = battle_view::Fight(
+                blow     = overarm,
+                wound    = 0.5,
+                struck_s = 0.0,
+                guard    = -1,
+                stop     = some(battle_view::Stop(holder = 1, at = 1.0, held_s = none)),
+            )
+            let windup_plain  = battle_view::Fight(blow = overarm, wound = 0.5, struck_s = 0.0, guard = -1, stop = none)
+            let active_tagged = mut glide_tagged.step(&held, &rig, windup_tagged, frame_s, close = true, trunk_yaw = start_yaw)
+            let active_plain  = mut glide_plain.step(&held, &rig, windup_plain, frame_s, close = true, trunk_yaw = start_yaw)
+            assert(not active_tagged and not glide_tagged.going and not active_plain, "High 1 tagged Stop(at=1.0) wind-up from rest must not start a spurious glide")
+            for limb in 0..rig.limbs.len() {
+                let diff = spin_max_diff(glide_tagged.drawn(&held, &rig, limb).spin, glide_plain.drawn(&held, &rig, limb).spin)
+                assert(diff < 0.0001, "High 1 tagged Stop(at=1.0) wind-up limb ${limb} diverged from plain wind-up by ${diff}")
+            }
+        }
+
+        // 7: First-observed blocked landing at wound = 1.0, struck_s = 0.0, Stop(at = 1.0) (both from plain AT_REST
+        // and from an active guard-change glide with a yaw jump) must clear all glides and match the exact landing pose.
+        for with_active_glide in [false, true] {
+            let mut glide = FRESH
+            let _ = mut glide.step(&held, &rig, battle_view::AT_REST, 0.0, close = true, trunk_yaw = start_yaw)
+            let land_yaw = if with_active_glide then flip_yaw      else start_yaw
+            let land_t   = if with_active_glide then 2.0 * frame_s else frame_s
+            if with_active_glide {
+                let guard_active = mut glide.step(&held, &rig, guard_zero, frame_s, close = true, trunk_yaw = start_yaw)
+                assert(guard_active and glide.limbs[trunk].left > 0.8, "High 1 Stop(at=1.0) setup must have active guard glide")
+            }
+            let blocked_land = battle_view::Fight(
+                blow     = overarm,
+                wound    = 1.0,
+                struck_s = 0.0,
+                guard    = -1,
+                stop     = some(battle_view::Stop(holder = 1, at = 1.0, held_s = none)),
+            )
+            let active = mut glide.step(&held, &rig, blocked_land, land_t, close = true, trunk_yaw = land_yaw)
+            assert(not active and glide.idles() == 0.0, "High 1 Stop(at=1.0) first-observed landing (active_glide=${with_active_glide}) must clear all glides")
+            for limb in 0..rig.limbs.len() {
+                assert(glide.limbs[limb].left == 0.0, "High 1 Stop(at=1.0) landing limb ${limb} retained residual ${glide.limbs[limb].left}")
+                let err             = spin_max_diff(glide.drawn(&held, &rig, limb).spin, fight_poses::spin_of(&held, &rig, limb, blocked_land, trunk_yaw = land_yaw))
+                set max_landing_err = max(max_landing_err, err)
+                assert(err < 0.0001, "High 1 Stop(at=1.0) landing limb ${limb} spin err ${err} exceeded 1e-4")
+            }
+        }
+    }
+    println("proof glide High 1 first-observed landing: max_spin_err=${max_landing_err} (< 1e-4), stopped_sync_diff=${max_sync_diff} (< 1e-4)")
+}
+
+fn make_single_limb_rig(allocator: *mut mem::Allocator, template: *poses::Rig, deg: f32, shift_cap: f32) -> poses::Rig {
+    let limbs = {
+        let mut list = Array[poses::Limb].with_cap(mut allocator, 1)
+        mut list.push(mut allocator, poses::Limb(id = "trunk", joint = vecmath::Vec3(0.0, 0.85, 0.0), parent = -1))
+        list
+    }
+    let blows = {
+        let mut list = Array[?poses::Blow].with_cap(mut allocator, template.blows.len())
+        for _ in 0..template.blows.len() {
+            mut list.push(mut allocator, none)
+        }
+        list
+    }
+    let still_flags = Array[bool].with_len(mut allocator, 1)
+    let guards      = {
+        let mut list = Array[poses::Guard].with_cap(mut allocator, template.guards.len())
+        for guard_idx in 0..template.guards.len() {
+            let mut moves = Array[bool].with_len(mut allocator, 1)
+            let mut turns = Array[poses::Turn].with_len(mut allocator, 1)
+            let mut spins = Array[poses::Spin].with_len(mut allocator, 1)
+            if shift_cap > 0.0 and guard_idx == 1 {
+                set moves[0] = true
+                set turns[0] = poses::Turn(pitch = 0.0, roll = 0.0, yaw = 0.0, shift = vecmath::Vec3(shift_cap, 0.0, 0.0))
+                set spins[0] = poses::Spin.of(turns[0])
+            } else {
+                set moves[0] = false
+                set turns[0] = poses::REST
+                set spins[0] = poses::STILL
+            }
+            mut list.push(mut allocator, poses::Guard(pose = poses::Pose(moves = moves, turns = turns, spins = spins), stills = still_flags, limb = -1))
+        }
+        list
+    }
+    return poses::Rig(
+        id     = "switch_target",
+        bodies = template.bodies,
+        limbs  = limbs,
+        blows  = blows,
+        guards = guards,
+        weapon = -1,
+        shield = -1,
+        parry  = none,
+        leans  = some(poses::Lean(limb = 0, from_rad = 25.0 * deg, to_rad = 50.0 * deg)),
+    )
+}
+
+// High 2 regression: Direct `glide::step` across a rig switch with unchanged yaw (`safe_yaw == was_yaw`) and
+// unchanged fight (`turns == false`) must unconditionally re-clamp active shifts to `<= 2 * new_pose_shift_most`
+// (including `0.0` for a zero-shift rig) and clear stale trailing limb offsets beyond `new_rig.limbs.len()`.
+#alloc fn test_leans_rig_switch_clamps_shifts_and_clears_trailing_limbs() {
+    let mut arena     = #alloc mem::Arena.create(16 * mem::MB)
+    let mut allocator = mut arena.allocator()
+    let shipped   = shipped_poses(&mut allocator)
+    let lance_idx = shipped.held.rigs.index_of_where({ item => item.id == "lance" }) orelse panic("lance rig missing")
+    let trunk     = shipped.held.rigs[lance_idx].limbs.index_of_where({ item =>
+        item.id == "trunk"
+    }) orelse panic("lance trunk missing")
+    let deg: f32     = math32::PI / 180.0
+    let frame_s: f32 = 1.0 / 60.0
+    let held_adv     = {
+        let mut copy = shipped.held
+        set copy.glide_s = 2.0
+        copy
+    }
+    // Source rig: 7 limbs, trunk ±0.5 m shifts and trailing limb 5 ±0.3 m shifts.
+    let trail_limb = 5
+    let rig_high   = {
+        let mut copy     = shipped.held.rigs[lance_idx]
+        let mut g_copies = copy.guards.iter().into_array(&mut allocator)
+        for guard_idx in [0, 1] {
+            set g_copies[guard_idx].pose.moves = g_copies[guard_idx].pose.moves.iter().into_array(&mut allocator)
+            set g_copies[guard_idx].pose.turns = g_copies[guard_idx].pose.turns.iter().into_array(&mut allocator)
+            set g_copies[guard_idx].pose.spins = g_copies[guard_idx].pose.spins.iter().into_array(&mut allocator)
+        }
+        set g_copies[0].pose.moves[trunk]      = true
+        set g_copies[0].pose.turns[trunk]      = poses::Turn(pitch = 0.0, roll = 0.0, yaw = 0.0, shift = vecmath::Vec3(0.5, 0.0, 0.0))
+        set g_copies[0].pose.spins[trunk]      = poses::Spin.of(g_copies[0].pose.turns[trunk])
+        set g_copies[0].pose.moves[trail_limb] = true
+        set g_copies[0].pose.turns[trail_limb] = poses::Turn(pitch = 0.0, roll = 0.0, yaw = 0.0, shift = vecmath::Vec3(0.3, 0.0, 0.0))
+        set g_copies[0].pose.spins[trail_limb] = poses::Spin.of(g_copies[0].pose.turns[trail_limb])
+        set g_copies[1].pose.moves[trunk]      = true
+        set g_copies[1].pose.turns[trunk]      = poses::Turn(pitch = 0.0, roll = 0.0, yaw = 0.0, shift = vecmath::Vec3(-0.5, 0.0, 0.0))
+        set g_copies[1].pose.spins[trunk]      = poses::Spin.of(g_copies[1].pose.turns[trunk])
+        set g_copies[1].pose.moves[trail_limb] = true
+        set g_copies[1].pose.turns[trail_limb] = poses::Turn(pitch = 0.0, roll = 0.0, yaw = 0.0, shift = vecmath::Vec3(-0.3, 0.0, 0.0))
+        set g_copies[1].pose.spins[trail_limb] = poses::Spin.of(g_copies[1].pose.turns[trail_limb])
+        set copy.guards                        = g_copies
+        set copy.leans = some(poses::Lean(limb = trunk, from_rad = 25.0 * deg, to_rad = 50.0 * deg))
+        copy
+    }
+    let rig_zero  = make_single_limb_rig(&mut allocator, &rig_high, deg, 0.0)
+    let rig_small = make_single_limb_rig(&mut allocator, &rig_high, deg, 0.1)
+    assert(rig_zero.pose_shift_most(0) == 0.0 and abs(rig_small.pose_shift_most(0) - 0.1) < 0.0001, "target rig shift caps must be 0.0 m and 0.1 m")
+
+    let guard_a = battle_view::Fight(blow = -1, wound = 0.0, struck_s = 0.0, guard = 0, stop = none)
+    let guard_b = battle_view::Fight(blow = -1, wound = 0.0, struck_s = 0.0, guard = 1, stop = none)
+
+    // Case A: rig_high (M=0.5) -> rig_zero (M=0.0) at identical yaw & fight (turns=false, safe_yaw==was_yaw).
+    let zero_off_len = {
+        let mut glide = FRESH
+        let _ = mut glide.step(&held_adv, &rig_high, guard_a, 0.0, close = true, trunk_yaw = 60.0 * deg)
+        let _ = mut glide.step(&held_adv, &rig_high, guard_b, frame_s, close = true, trunk_yaw = 60.0 * deg)
+        assert(vecmath::length(glide.limbs[trunk].turn.shift) > 0.9 and glide.limbs[trail_limb].left > 0.8, "High 2 setup must seed large shift and trailing limb glide")
+        let _ = mut glide.step(&held_adv, &rig_zero, guard_b, 2.0 * frame_s, close = true, trunk_yaw = 60.0 * deg)
+        let off_len   = vecmath::length(glide.limbs[0].turn.shift)
+        let drawn_len = vecmath::length(glide.drawn(&held_adv, &rig_zero, 0).spin.shift)
+        assert(off_len == 0.0 and drawn_len == 0.0, "High 2 zero-shift rig switch leaked shift: off=${off_len}, drawn=${drawn_len}")
+        for stale_idx in 1..poses::LIMBS_MOST {
+            assert(glide.limbs[stale_idx].left == 0.0 and vecmath::length(glide.limbs[stale_idx].turn.shift) == 0.0, "High 2 stale trailing limb ${stale_idx} not cleared")
+        }
+        off_len
+    }
+
+    // Case B: rig_high (M=0.5) -> rig_small (M=0.1, 2M=0.2, 3M=0.3) at identical yaw & fight.
+    let small_res = {
+        let mut glide = FRESH
+        let _ = mut glide.step(&held_adv, &rig_high, guard_a, 0.0, close = true, trunk_yaw = 60.0 * deg)
+        let _ = mut glide.step(&held_adv, &rig_high, guard_b, frame_s, close = true, trunk_yaw = 60.0 * deg)
+        let _ = mut glide.step(&held_adv, &rig_small, guard_b, 2.0 * frame_s, close = true, trunk_yaw = 60.0 * deg)
+        let off_len   = vecmath::length(glide.limbs[0].turn.shift)
+        let drawn_len = vecmath::length(glide.drawn(&held_adv, &rig_small, 0).spin.shift)
+        assert(off_len <= 0.2001 and drawn_len <= 0.3001, "High 2 small-shift rig switch exceeded cap: off=${off_len} (<= 0.2), drawn=${drawn_len} (<= 0.3)")
+        for stale_idx in 1..poses::LIMBS_MOST {
+            assert(glide.limbs[stale_idx].left == 0.0 and vecmath::length(glide.limbs[stale_idx].turn.shift) == 0.0, "High 2 small-shift trailing limb ${stale_idx} not cleared")
+        }
+        struct(off_len = off_len, drawn_len = drawn_len)
+    }
+    println("proof glide High 2 rig switch: zero_shift_off=${zero_off_len} m (== 0.0), small_off=${small_res.off_len} m <= 0.2 m, small_drawn=${small_res.drawn_len} m <= 0.3 m")
+}
