@@ -38,6 +38,22 @@ chmod +x "$base/pomar/bin/pomar"
 touch "$base/pomar/builds" "$base/pomar/std/core.pmr"
 export PATH=$base/pomar/bin:$PATH
 
+# stand_in <path>: a C compiler or a linker that knows no more than its version.
+stand_in() {
+    cat > "$1" << 'EOF'
+#!/usr/bin/env bash
+for argument; do
+    [[ $argument != --version ]] || cat "$0.version"
+done
+EOF
+    chmod +x "$1"
+    echo 1 > "$1.version"
+}
+mkdir "$base"/{host,tools}
+# The compiler that env.sh names, which a host that builds with another one lacks.
+command -v clang > /dev/null || stand_in "$base/host/clang"
+export PATH=$PATH:$base/host
+
 cp "$here"/toolchain/{env,passed,release}.sh "$base/checkout/toolchain"
 cp "$here/mise-tasks/build/client-release" "$base/checkout/mise-tasks/build"
 cd "$base/checkout"
@@ -179,15 +195,8 @@ builds "after two at once"
 echo "from elsewhere" > "$out/client-release"
 builds "another program in its place"
 
-# A C compiler and a linker that know no more than their version.
-mkdir "$base/tools"
-cat > "$base/tools/other-cc" << 'EOF'
-#!/usr/bin/env bash
-[[ $1 != --version ]] || cat "$0.version"
-EOF
-cp "$base/tools/other-cc" "$base/tools/ld"
-chmod +x "$base"/tools/{other-cc,ld}
-echo 1 | tee "$base/tools/other-cc.version" > "$base/tools/ld.version"
+stand_in "$base/tools/other-cc"
+stand_in "$base/tools/ld"
 # shellcheck disable=SC2031 # the subshell that asked env.sh for HAS_OUT got its CC, and is not meant
 export CC=$base/tools/other-cc
 builds "another C compiler"
