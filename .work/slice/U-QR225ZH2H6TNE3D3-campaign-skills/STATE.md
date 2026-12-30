@@ -28,7 +28,7 @@ Out: soldiers with names and practice of their own (the next slice: parts of the
 ## Context & constraints
 - The owner asked for it on 2026-12-30 and chose `stage7-balance-and-rpg` on the Stage 6 sheet the same day. It is the first of three steps: skills that follow the character and grow, soldiers known by name, residents with something at stake.
 - Work is on the branch `campaign-skills`, cut from `campaign-spike`, and goes back into `campaign-spike`, never to `main` (U-GROKONLCXAIQMLC6). It stands beside that slice and not under it, because a slice cannot hold a slice.
-- Agreed with the lead of U-KP5QYBLBPWI2HXXB: no code here before stage P2 is on `campaign-spike`; ask before editing `campaign_client/panels.pmr` or `core/campaign_net/{rows,view}.pmr`; ask before merging back.
+- Agreed with the lead of U-KP5QYBLBPWI2HXXB: no code here before stage P2 is on `campaign-spike`; ask before editing `campaign_client/panels.pmr` or `core/campaign_net/{rows,view}.pmr`; ask before merging back. That lead's yes of 2026-12-30: steps 1 and 2 go in as soon as P2 is on `campaign-spike`, before P4 changes `panels.pmr`; steps 5 and 6 ask again. The new row is told only when a skill changes, and the comment that says skills never change is corrected with it.
 - Claude subagents only, three at most (the owner, 2026-12-30).
 - Decisions it stands on: D-NI7THLLXTDZ7TRCR, D-UDVIVHE7ZSLQRODQ, D-7L52R77YM5E56AE5, D-4PMENRWYLJW5WRWO, D-KFSHJL3IKMMU7E5P, and the cornerstone D-JE37QJWEUEGQUURT, which is on `main` and reaches this branch with the next merge.
 
