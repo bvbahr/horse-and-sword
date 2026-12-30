@@ -45,7 +45,7 @@ Out:
 Stage P1. One simulation serves worlds of every size, with no wheel, no rounding and no switch at 64 parties, and origin/main is merged in (`52c66165`). The frame p99 budgets hold with room; the 100 ms day does not hold reliably on quiet deb38.
 1. Owner call: `ai_replan_minutes` 10 in place of 5, which took the slowest day from 96-99 to 84-88 ms with nearly the same trade and chases. No other cheap margin is known.
 2. In work: `campaign-split` (`sim.pmr` and `nav.pmr` into focused modules, moves only) and an independent review of the stage at the merge of `campaign-one-path`. One fix round and one verification after it.
-3. Worst frame (budget 4.0 ms): the first 06:00 morning planner, 3.2-3.9 ms in nearly every sweep, but 4.65 ms once before the one path and 4.85 ms once after it. Find out whether that is the host, or bring the planner down.
+3. Worst frame (budget 4.0 ms): the 06:00 minute, in which all 1,000 settlements plan their trade and about 1,400 carters get a route. It takes 3.2-3.9 ms in nearly every sweep, and took 4.65 and 4.85 ms once each. The work is the same in every run (same digest) and deb38 is a Hyper-V guest whose speed drifts by a tenth between hours, so the two outliers are the host; but the room is thin. After the split: let each settlement plan in a minute of its own between 06:00 and 07:00, if that stays as small as it looks (`run_morning_planner`, `populate_idle_carter_index`, `reprice_all_nodes`), and measure.
 4. Quiet deb38 evidence on the final code, then P2-P4.
 
 ## Evidence
