@@ -34,6 +34,7 @@ Out:
 ## Context & constraints
 - Worktree: `gpc21:/scratch/agent2/horse-and-sword/campaign-spike` (`campaign-spike` branch; agent1's copy at `gpc21:/scratch/agent1/horse-and-sword/campaign-spike` is retired); builds only under `$HAS_BUILD`.
 - Owner, 2026-12-30: subagents and reviewers are Claude only; measure on `agent1@deb38.lan`.
+- `campaign-spike` does not land on main, however green it is: "this spike is not merge ready for a _long_ while" (owner, on the Gate C v2 sheet; see the parent's `STATE.md`). main holds none of the campaign, so landing would bring all of it. Stages end on this branch, with main merged in.
 - Owner, 2026-12-30: the game is pre-pre-alpha, so no compatibility, balance or unchanged outcomes are owed. A speed-up may change what parties do; only real faults count against it.
 - Benchmark host for the simulation: `agent1@deb38.lan` (Intel Core i5-8500, 6 cores, a Hyper-V guest, Debian 13 / glibc 2.41), under `flock ~/scratch/horse-and-sword/campaign-perf/bench.lock` when quiet (`load1 <= 0.30`). It has no GPU, so the client's CPU and GPU frame criteria still name `deb19.lan`.
 - Benchmark host until P0, and for the client: `agent1@deb19.lan` (Intel Core i5-7500 @ 3.40 GHz, 4C/4T, `performance` governor, Intel HD Graphics 630, Debian 13 / glibc 2.41 matching `gpc21`), run under `flock /run/lock/campaign-bench-agent1.lock` when quiet (`load1 <= 0.30`, zero competing GPU jobs). Secondary GPU card host: `gpc21` (RTX 3080 Ti) for dedicated GPU frame time checks.
@@ -81,6 +82,8 @@ Stage P1. One simulation serves worlds of every size, split by subject, and orig
   - Findings 3, 4, 6 and 7 (`fec09474`): the path cache, the second A* and the four kept road states are gone, and rules that stood twice stand once; `core` lost about 1,500 lines. Digests at 1000/5000 are the same before and after, for 10 days (`15526104192569852186`) and 45 (`13516761207565403439`). On deb38, 7 pairs in turn: the mean day 81.5 ms against 83.4, slowest day 84.6-98.3 against 85.7-98.2, worst frame at most 0.84 ms. The minute in which the state of the roads changes costs 0.6 ms more than with the kept states, 2.84 ms at worst.
   - Finding 4 was a fault: caches rebuilt in a running world brought back paths over a ford since flooded. `test_a_closed_ford_stays_closed_when_the_caches_are_rebuilt` fails on the old code.
   - Found on the way (`be8587aa`): with more than 64 different tolls, a purse over 32,767 silver stopped the game. The new test stops on the old code at that cast.
+- **Reviewed code on quiet deb38 (`2026-12-30`, `5aafc5a2`, `campaign-spike/evidence/perf-p1-final-deb38.log`), 8 runs of ten days at 1000/5000:** slowest day 86.4-96.1 ms, seven of them under 90 (budget 100); frame p99 at most 0.13/0.16/0.57 ms at 1x/4x/12x (0.5/1.0/2.0); worst frame 0.82 ms (4.0); grid 61 ms (500); digest unchanged. Against `d87a68dc` in turn the mean day is the same, 84 ms, so the removals made it simpler and not faster.
+- **`mise run check` at `5aafc5a2`:** all but one test passed; `test_shipped_banners_fly_over_every_battle` in `client` ran over its 30 s with the host's load at 49, and passed when `client` ran alone (332 of 332). A green run on the last commit is still to come.
 
 ## Harvest
 <!-- Harvest candidates for decisions/learnings/backlog. -->
