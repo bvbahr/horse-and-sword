@@ -27,7 +27,7 @@ Out: `client/battle_view.pmr` and `client/observer.pmr` (land first in `U-SJPNU3
 
 
 ## Next
-Queued behind `U-SJPNU3FFZCIYED74` (`task/reaction-view-and-observer`): branch off `main` once `U-SJPNU3FFZCIYED74` lands and implement `client/served.pmr` + `client/served_test.pmr` with bounded landing-ordered bidirectional correlation tables.
+Implement `client/served.pmr` and `client/served_test.pmr` with bounded landing-ordered bidirectional correlation tables in worktree `/scratch/agent1/horse-and-sword/reaction-served-feeds`.
 
 ## Evidence
 <!-- Proof against success_criteria: test runs, commits, measurements. -->
