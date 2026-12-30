@@ -8,6 +8,12 @@ shopt -s inherit_errexit
 # Elsewhere every build is a fresh one.
 [[ $(uname -s) == Linux ]] || exit 0
 
+# The cases set what they need. A caller's compiler settings would keep every build from being skipped, and its GIT_DIR,
+# which git sets for what a rebase or an alias runs, would send the commits made here to the caller's repository.
+for name in $(compgen -e); do
+    [[ $name == @(PATH|HAS_BUILD) ]] || unset "$name"
+done
+
 here=$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)
 base=$(mktemp -d "${HAS_BUILD:?run through mise run check:tests}/release-test.XXXXXXXXXXXX")
 trap 'rm -rf "$base"' EXIT
@@ -93,6 +99,10 @@ builds "untracked code"
 rm client/other.pmr
 builds "untracked code gone"
 
+# Whoever runs a task from a hook, an alias or a rebase hands it GIT_DIR.
+git init --quiet "$base/elsewhere"
+GIT_DIR=$base/elsewhere/.git skips "started by another repository's git"
+
 echo "because" > docs/why.md
 skips "docs edited"
 commit "docs"
@@ -110,6 +120,8 @@ echo "third" > "$source"
 commit "third"
 breaks "failed build"
 builds "after a failed build"
+# A task that will not stamp gives its process to pomar, whose parent is then this test: the signal would end it.
+((failed == 0)) || exit 1
 for signal in TERM KILL; do
     rm "$out/client-release"
     meanwhile "kill -$signal \$PPID"
