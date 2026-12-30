@@ -34,6 +34,9 @@ Out: growth, practice and anything that comes back out of the battle, the row of
 
 ## Evidence
 <!-- Proof against success_criteria: test runs, commits, measurements. -->
+- Commits 700b1bbf, 191fb6ab, e484c5ab, 6dc05260, 1e4aa209, 59b35800, 3716598d. mise run check passed on 3716598d (core 713, client 359, campaign_client 33, dev 104 and the smaller suites; Python 5, 8, 24).
+- The coder broke the guarded code for each new test and saw it fail: the save's bound of men, the loader's check of the rank, the rank found by name, every assignment to one group, a taken-over soldier given the person, each refusal of the builder and of the wire one by one, the host counting from the first seat, a copy that shares its scores, a wire that halves them, the wrong skill read, nobody assigned, a client that ignores the person. Not seen failing by itself: that the digest changes with the score, since those breaks trip an earlier assertion.
+- Independent Claude review of 5a0d284a..3716598d: merge, five findings, all low. The empty evidence is mended here; the loader's own sum of a company's load and a comment on resolve_avatar go to the next step as tidying; the doubled checks in build_people stay, since they name the seat; the name of battle_mode_test.pmr stays.
 
 ## Harvest
 <!-- Candidates found along the way. Finalize promotes or drops every unchecked item:

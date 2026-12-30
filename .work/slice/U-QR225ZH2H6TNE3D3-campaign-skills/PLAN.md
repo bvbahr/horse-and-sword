@@ -1,14 +1,17 @@
 # Plan
 
-Stage P2 of U-KP5QYBLBPWI2HXXB is on `campaign-spike` (cd22d692) and merged in here. Step 1 is the same whatever the owner
-answers to `familiarity`; step 2 waits for that answer. Agreed with the lead of that unit: steps 1 and 2 go in now. Steps 5
-and 6 need that lead's yes to the order first. The files that are shared: step 1 (the
-skills table of Help in `campaign_client/panels.pmr` reads the cap, and `campaign_client/picture_test.pmr` sets a factor),
-step 2 (`core/campaign_net/{rows,view}.pmr`), step 5 if it is Scouting (the Sight tab in `panels.pmr`) and step 6.
+Stage P2 of U-KP5QYBLBPWI2HXXB is on `campaign-spike` (cd22d692) and merged in here. No step waits for the owner's answer to
+`familiarity`: the design is written for "later", and "now" would come as a step of its own that adds a weapon rank to people,
+the pack, the save, the row and `BattleSpec`. What the answers do decide is in step 5 (`first-skill`) and step 7 (`start`,
+`pace`); an answer other than "foes" to `practice` changes what step 4 counts.
+
+Agreed with the lead of U-KP5QYBLBPWI2HXXB: step 2 goes in now, steps 5 and 6 need that lead's yes to the order first. The
+files that are shared: `core/campaign_net/{rows,view}.pmr` in step 2, the Sight tab in `campaign_client/panels.pmr` in step 5
+if it is Scouting, and step 6.
 
 ## Steps
-One after another, one coder at a time: they meet in `encounter.pmr`, the save, the digest and `BattleResult`. Step 3 needs
-only step 1, so it goes before step 2 for as long as `familiarity` has no answer; "now" would add a rank to what it carries.
+One after another, one coder at a time: they meet in `encounter.pmr`, the save, the digest and `BattleResult`. Step 3 was
+done before step 2, since both need only step 1.
 - [x] 0. Design and plan reviewed by an independent Claude; the owner's sheet out and watched.
 - [x] 1. One list: `battle_skill` on a pack's skill, the battle's skill rules read with the pack and in the content digest, no
       cap, no factors; the highest Scouting kept; both packs, both help pages, the bench's made land, `world_create`, the save.
