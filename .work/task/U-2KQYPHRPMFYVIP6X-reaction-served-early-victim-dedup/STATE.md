@@ -5,34 +5,31 @@ owner:
   - BR; agy lead
 created: 2026-12-30
 success_criteria:
-  - client/served.pmr activates low-latency victim Hit/Blocked from fight::Verdict and 2-phase PendingStruck (selecting reaction winners before flash-eclipse pruning with last-write-wins equal-rank Struck coalescing) and correlates them bidirectionally against snapshot state.react using a sound judgement-window bound so handover crossing jumps, 3-identical-impact mod-3 generation wraps, interleaved multi-impact arrivals, overwritten early impacts, missing echoes, and pre-landing snapshots emit exact sequence counts with zero double-fires and zero swallowed hits
-  - client/served_test.pmr proves every criterion above including the handover post-fence jump + delayed judgement regression, the 3-identical-impact mod-3 gen wrap from non-zero generation regression, interleaved H1/N1 multi-impact regressions, and end-to-end loopback served::take() proofs; zero core/ or content/ edits; mise run check, cross-OS pomar check --deny-warnings, fmt, check-line-starts, reuse lint, dp check, bit-identical net:hash (0x34a5b8fbf1cdd8de), and save:resume all pass
+  - client/served.pmr activates low-latency victim Hit/Blocked from fight::Verdict and 2-phase PendingStruck (selecting reaction winners before flash-eclipse pruning with last-write-wins equal-rank Struck coalescing) and correlates them bidirectionally against snapshot state.react using exact host (judge_tick, react_gen) from U-POPJFRFRL3DPNOJ5 so handover crossing jumps, 3-identical-impact mod-3 generation wraps, rejected redraws, retransmitted multi-impact arrivals, interleaved AI/player impacts, lethal blows (react_gen == 0), missing echoes, and pre-landing snapshots emit exact sequence counts with zero double-fires and zero swallowed hits
+  - client/served_test.pmr proves every criterion above including the handover post-fence jump + delayed judgement regression, the 3-identical-impact mod-3 gen wrap from non-zero generation regression, rejected-redraw / constrained-flexible arrival-order / retransmitted multi-impact regressions, lethal react_gen == 0 non-arming regression, and end-to-end loopback served::take() proofs; zero core/ or content/ edits; mise run check, cross-OS pomar check --deny-warnings, fmt, check-line-starts, reuse lint --lines, dp check, bit-identical net:hash (0x34a5b8fbf1cdd8de), and save:resume all pass
 ---
 
 # task/reaction-served-early-victim-dedup
 
 ## Purpose
-Layer low-latency victim `Hit`/`Blocked` reaction activation (`fight::Verdict` and 2-phase `PendingStruck`) and a sound judgement-window bidirectional correlation table onto `client/served.pmr` on top of `U-3PC7TV7FEJ2TCYK6`.
+Layer low-latency victim `Hit`/`Blocked` reaction activation (`fight::Verdict` and 2-phase `PendingStruck`) and exact point-tick `(judge_tick, react_gen)` bidirectional correlation onto `client/served.pmr` once `U-POPJFRFRL3DPNOJ5` (`task/fight-down-judge-tick`) lands.
 
 ## Scope
 In: `client/served.pmr` and `client/served_test.pmr` only.
-Out: `core/` and `content/` (no wire or sim changes); authoritative snapshot `state.react` edge feed and attacker `Checked` (land first in `U-3PC7TV7FEJ2TCYK6`); Steps 3–5 pose kinematics, 1P kick, and flash retirement.
+Out: `core/` and `content/` (wire/save `judge_tick` + `react_gen` lives in prerequisite `U-POPJFRFRL3DPNOJ5`); authoritative snapshot `state.react` edge feed and attacker `Checked` (landed in `U-3PC7TV7FEJ2TCYK6`); Steps 3–5 pose kinematics, 1P kick, and flash retirement.
 
 ## Context & constraints
-- Split from `U-3PC7TV7FEJ2TCYK6` under `Reviews end` after `astra` Verification Pass 1 (`10859e91`) identified two remaining High defects in `early_reacts` correlation:
-  1. Handover crossing (`handover_fenced`) retired `early_reacts` with `land <= told_at`, discarding a post-handover delayed-judgement token (`land > handover_floor`, judged at `J > told_at`) when playback jumps directly past `land`.
-  2. Three identical impacts wrapping 2-bit `gen` (`1 -> 2 -> 3 -> 1`) across dropped snapshots leave `state_react == last_react`, bypassing generation-step matching and leaving stale tokens alive to swallow a genuine 4th impact.
-- `U-3PC7TV7FEJ2TCYK6` (`task/reaction-served-snapshot-and-checked`) landed on `main` at `2b325b83` (with monotonic `Motion.react_told_at`, `L-JZTBGW2GDRGKU3GN`); reference branch `reaction-served-feeds` (`10859e91`) is preserved read-only until this task lands.
-- Verified host judgement-window invariant from `core/net/fight.pmr` (`judge_blows`, `judge_strikes`, `down_for`, `hold_news`):
-  - Every `Verdict` (`judge_blows`) is judged at `J in [land, min(first_down_tick, land + rewind_ticks)]` (`rewind_ticks = (net.melee.rewind_ms * tick_hz + 999) / 1000`).
-  - Every `Struck` (`judge_blows` PvP or `judge_strikes` AI) is judged at `J in [land, min(first_down_tick, land + max(rewind_ticks, hold_ticks))]` (`hold_ticks = (net.melee.hold_ms * tick_hz + 999) / 1000`).
-  - `Down.tick` is `>= J` on first delivery and retransmissions only increase `Down.tick` (`hold_news` only extends retransmission TTL), so clamping `judge_hi = clamp(down.tick, land, land + slack)` yields a sound upper bound immune to retransmission inflation.
-  - Because `sim::land` writes `w.react` on tick `J`, any early token with `judge_hi <= told_at` is provably already reflected in or before snapshot `told_at` and must retire deterministically at `told_at` (even when `state_react == last_react` after a 3-impact gen wrap, or across a handover crossing), while straddling tokens (`judge_lo <= told_at < judge_hi`) survive when unmatched and carry forward.
-  - Conversely, every snapshot edge observed on advancing `(prev_react_told_at, told_at]` proves its host judgement tick `J` lay in `(prev_react_told_at, told_at]`, so reverse-direction `snap_hist` matching checks interval overlap (`snap.at >= judge_lo` and `snap.prev_at < judge_hi`).
+- Round 1 (`3115e58c`, preserved read-only on branch `reaction-served-early-victim-dedup` as test-scenario reference) attempted client-side `[judge_lo, judge_hi]` interval estimation without host judgement ticks. Independent `astra` review (`3H/0M/0L`) proved client-side interval estimation hits an information-theoretic indistinguishability on retransmitted straddling tokens over unchanged snapshots (H2), fails under host `hear()` rejected redraws (H1), and introduces arrival-order dependence in reverse `snap_hist` matching (H3).
+- Prerequisite `U-POPJFRFRL3DPNOJ5` (`task/fight-down-judge-tick`) puts exact `(judge_tick, react_gen)` on `fight::Verdict`, `fight::Struck`, and `fighter::Ruled`, eliminating all three failure modes cleanly:
+  - Lethal or non-latching blows carry `react_gen == 0` and never arm phantom forward tokens waiting for a nonexistent snapshot echo.
+  - Living-victim blows carry exact `judge_tick = J` and `react_gen in 1..3`, forming the exact 6-bit `react_byte = (react_gen << 4) | (blocked << 3) | (aim & 7)`.
+  - Zero straddling tokens: every forward token with `J <= told_at` retires unconditionally at `told_at`; every token with `J > told_at` survives untouched.
+  - Zero arrival-order dependence: reverse `snap_hist` checks exact `slot.prev_at < J <= slot.at` and `slot.react_byte == token.react_byte` (never matching future `J > react_told_at`).
+  - Exact mod-3 wrap + AI-interleave accounting over `(T_prev, told_at]`: count distinct `token.J` in `(T_prev, told_at]` (`d_early`); on unchanged `state_react == last_react`, emit once iff `d_early > 0 and (d_early % 3 != 0 or no token at max_J matches state_react)`; on changed `state_react != last_react`, emit once (and record `snap_hist`) unless `d_early > 0` covers the generation delta (`k_min == d_early`) and a token at `max_J` matches `state_react`.
 
 
 ## Next
-Create worktree `/scratch/agent1/horse-and-sword/reaction-served-early-victim-dedup` off `origin/main`, bind `U-2KQYPHRPMFYVIP6X`, implement the sound `[judge_lo, judge_hi]` bidirectional correlation table + low-latency victim `Verdict`/`Struck` activation in `client/{served,served_test}.pmr`, pass independent `astra` review, and land via `mise run land`.
+Wait for prerequisite `U-POPJFRFRL3DPNOJ5` (`task/fight-down-judge-tick`) to land on `origin/main`, then create fresh worktree off `origin/main`, implement the clean point-tick `(judge_tick, react_gen)` victim activation & correlation in `client/{served,served_test}.pmr`, pass independent `astra` review, land via `mise run land`, and delete reference branch `reaction-served-early-victim-dedup` (`3115e58c`).
 
 ## Evidence
 <!-- Proof against success_criteria: test runs, commits, measurements. -->
