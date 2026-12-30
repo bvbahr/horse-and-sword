@@ -5,7 +5,7 @@ read_if:
   - you are changing how a save, a live reload or a new weapon treats a blow being wound up
   - you are reading or writing World.spent
 refs:
-  - core/save/battle.pmr#refit_spent_blow
+  - core/battle/world.pmr#refit_spent_blow
   - core/battle/world.pmr#can_hold_spent
 ---
 
@@ -21,4 +21,4 @@ A restored blow that has struck lands within the edited strike and stays spent, 
 Clearing the mark alone looks harmless and is what a field out of range usually gets, but the new strike's sweep then begins on that blow and it strikes twice. With contact off, the blow lands by the lookup, which never asks `spent`, so calling it off is the only safe answer there.
 
 ## Consequences
-Whatever else can change the timing or the weapon under a blow owes it the same: the live reload and the arming of a new bearer do not do so yet. If a player's blow should ever use `spent`, the refusal in the save has to go with it.
+Whatever else can change the timing or the weapon under a blow owes it the same, as the live reload and the arming of a new bearer do. If a player's blow should ever use `spent`, the refusal in the save has to go with it.
