@@ -2,7 +2,7 @@
 phase: execute
 parent: U-YYHEYD4N4Z4PVPFX
 owner:
-  - BR; agent1's lead
+  - BR; agent2's lead
 created: 2026-12-26
 success_criteria:
   - A man who steps back into his place at a halt is drawn stepping back, not turning about
@@ -13,14 +13,16 @@ success_criteria:
 # task/steps-back-at-a-halt
 
 ## Purpose
-TODO: why this unit exists, in one or two sentences.
+A man on foot who steps back into his place, or gives ground, is drawn stepping back instead of turning about and round again.
 
 ## Scope
-In: TODO
-Out: TODO
+In: how the client draws a man's facing and legs, watched and played (`client/gait.pmr`, `client/observer.pmr`, `client/served.pmr`, `client/units.pmr`, `content/render/units.json`), their tests, and clips for the owner.
+Out: `core/`, where men stand and how fast they go.
 
 ## Context & constraints
-TODO: what is already true, what must stay true, resources available.
+- The owner said yes to 2 m of stepping back before a man turns about (`to-the-rear: two`).
+- What the owner wanted changed at the halt is on main since 2026-12-29 (`U-F6JCLFMVXRIZWWKT`): slower men, who ease into their place over the last 0.5 m. It may have cured the fault too, so that is measured first.
+- The old branch `origin/steps-back-at-a-halt` (`94545df0`) is some 670 commits behind and conflicts in six files: it is a model, not to be merged.
 
 ### Origin
 Promoted from backlog: B-5HYVYFPPBBFSAUWV A company that steps back into place at a halt turns about and round again
@@ -40,7 +42,7 @@ Seen on 2026-12-26 in army_refused_flank at 26 s, the owner's company of swords,
 
 
 ## Next
-Branch `steps-back-at-a-halt` (`94545df`, `gives_ground_m = 2.0`) is reviewed and within frame limits, and the owner approved `to-the-rear: two` (2 m). On `halt`, the owner answered `change`: soldiers unnaturally slide back into target position after overshooting, and asked to try ~50% lower foot speeds + braking over the last 3 m to ease into target position (`U-F6JCLFMVXRIZWWKT` `task/foot-speed-and-halt-ease`). Keep `steps-back-at-a-halt` unmerged until `U-F6JCLFMVXRIZWWKT` is built and filmed together with it for owner review.
+A coder on branch `steps-back-again`: measures on main whether men still turn about at a halt, then builds only what is still needed, and films it. Then one review, the gates, and the owner's sheet; then `origin/steps-back-at-a-halt` goes.
 
 ## Evidence
 <!-- Proof against success_criteria: test runs, commits, measurements. -->

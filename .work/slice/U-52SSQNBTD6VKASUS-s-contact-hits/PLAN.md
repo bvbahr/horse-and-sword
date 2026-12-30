@@ -4,15 +4,16 @@
 - [x] Task 2 (`U-YWKMMSPIF7OPNNX2`, `task/cramped-vertical-choice`): content-driven `cramped_ok` + `cramped.{side_m, front_m, back_m}` (default `0.0`), sound `is_cramped` helper, all 4 blow-pick sites + cocked-horizontal switch-on-cramped + `dev/fit_arms/check.pmr` parity (merged `ce18a69b`)
 - [x] Task 1 (`U-D6JK4RE7QGT5V6NY`, `task/contact-2dof-and-bounds`): 2-DOF mounted `Form.seat` + `stills`/`moveds` split, tight per-span `Span.far_m`, `overlaps_start` `-went` fix, `sooner` `who` tie-break, same-origin `client/pose_test.pmr` proofs, 0-mismatch brute-force proofs (merged `b2f2f3f4`)
 - [x] Task 3a (`U-ABGZPVLRYKNDBM25`, `task/strikes-and-runner`, merged `46cf04f8`): `contact_hits: false` flag, `World` contact state & lifecycle, `core/battle/strikes.pmr`, and race-free generation-checked `Phase.Stand` (with dynamic `max_went_m`) and `Phase.Strike` in `runner.pmr` / `core/net/session.pmr` / `bench/battle/main.pmr`
-- [ ] Task 3b (`U-LNAQXX26NWDSTRH3`, `task/contact-save-v31`): strict 1-byte bool codec (`core/bytes.pmr`), Save v31 (`landed` + `spent`, +2 B/agent = 131 B/agent exact), `SameContent` `can_hold_spent` validation, and no-rearming `EditedContent` reconciliation + post-restore sweep regression
-- [ ] Task 4 (`sim-contact-resolution`): `touch_lands` under all 4 `D-ENMXGY6ZVKDLQPSP` rules, `foresee_stops`, 1t==4t and Save v31 proofs
-- [ ] Task 5 (`player-rewind-contact`): `rewind::History` (`pose`, `active_slot`), tick-by-tick `fight::judge_blows` (`Pending.next_tick`), `fight::judge_strikes` (`Strike.strike_tick`), `snapshot.pmr:305` enemy-only `AT_YOU` guard
+- [x] Task 3b (`U-LNAQXX26NWDSTRH3`, `task/contact-save-v31`, merged `17c60a10`): strict 1-byte bool codec (`core/bytes.pmr`), Save v31 (`landed` + `spent`, +2 B/agent = 131 B/agent exact), `SameContent` `can_hold_spent` validation, and no-rearming `EditedContent` reconciliation + post-restore sweep regression
+- [x] Task 4 (`U-SMJ4P22EVVZE2PMN`, `task/sim-contact-resolution`): soldiers' blows land by contact under all 4 `D-ENMXGY6ZVKDLQPSP` rules, 1t==4t and save proofs (merged `59ba55fa`)
+- [ ] Rule for a blow that starts inside a comrade: with the rules as decided and the cramped choice on, 81 of 5000 die in the 20 s crush against 1194 today. The owner's call is on the shelf's `drive-calls/2026-12-30-contact-in-a-crush/` (figures.md beside it); its answer goes into `core/battle/strikes.pmr` before Task 5 judges players by the same rule
+- [ ] Task 5 (`player-rewind-contact`): `rewind::History` (`pose`, `active_slot`), tick-by-tick `fight::judge_blows` (`Pending.next_tick`), `fight::judge_strikes` (`Strike.strike_tick`), enemy-only `AT_YOU` guard in `core/net/snapshot.pmr` (`host.struck`); tests that `stopped` is set for a blow left to the host, and that a striker whose drawn weapon is not in slot 0 deals and tells of the right one
 - [ ] Task 6 (`client-non-guard-stops`): non-guard contact stops in `client/{stops, served, pose}.pmr`, preserving `client/parry.pmr` (after `5h` Task A and `5n` Step 2 land)
-- [ ] Task 7 (`contact-hits-enable-and-trials`): enable `contact_hits: true` + tuned `cramped` radii, run `bench:trials`, `deb19` `bench:gate`, `bench:net`, `net:hash`, and post an independently reviewed `dert` sheet under `drive-calls/` for owner approval before merge
+- [ ] Task 7 (`contact-hits-enable-and-trials`): count hits by touch in `bench/battle/{main,workload}.pmr` (they read `w.blow`), have `client/observer.pmr` run `strikes::stand` and `strikes::strike` and take its hits from the touch (nobody is hurt there until then, and two of its tests fail with the flag on), enable `contact_hits: true` + tuned `cramped` radii, run `bench:trials`, `deb19` `bench:gate`, `bench:net`, `net:hash`, and post an independently reviewed `dert` sheet under `drive-calls/` for owner approval before merge
 
 ## Children
 - `U-ABGZPVLRYKNDBM25` (`task/strikes-and-runner`) — closed, merged `46cf04f8`
-- `U-LNAQXX26NWDSTRH3` (`task/contact-save-v31`) — unblocked, ready next
+- `U-LNAQXX26NWDSTRH3` (`task/contact-save-v31`) — closed, merged `17c60a10`
 
 ## Verification
 - Criterion 1 (D-ENMXGY6ZVKDLQPSP physical contact & D-2YLXXFG42LOA5CWF horse stop): proven by Tasks 3, 4, 5 unit/integration tests and Task 7 `bench:trials`.

@@ -2,7 +2,7 @@
 phase: execute
 parent: U-YYHEYD4N4Z4PVPFX
 owner:
-  - BR; agy lead
+  - BR; agent2's lead
 created: 2026-12-29
 success_criteria:
   - A watcher tells a hit from a stopped blow and from a miss by the bodies alone, in first and third person
