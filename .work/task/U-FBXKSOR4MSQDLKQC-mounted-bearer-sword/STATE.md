@@ -30,7 +30,7 @@ Out: `core/battle/{sim,melee,strikes,world,runner,session}.pmr` (no combat rule 
 
 
 ## Next
-Prerequisites `U-PG3WL4UI22ZU2L7N` (`86251ace`) and `U-PZ6DURQNNM7BT3CU` (`02625bf7`) landed on `origin/main`. Merging `origin/main` into `/scratch/agent1/horse-and-sword/mounted-bearer-sword`, running Fix Round 1 resolving `astra` R1 Mediums 1–3 (LOD2 sword, `Rig.pin` off-arm/off-forearm wiring + rendered `<= 1.0 mm` attachment across 25 yaws & idle/partial/rearing, all-8-sprawl corpse proof), re-rendering owner review media, running `astra` Verification Pass 1 (`%260`), and publishing the `astra`-endorsed `dert` sheet under `drive-calls/`.
+Paused under `Reviews end` pending prerequisite `U-4VCJQUFGU45YZNRO` (`task/rig-pin-2dof-contact`). `astra` Verification Pass 1 (`%260`, closed) on `348630a0` verified M1 (LOD2 sword) RESOLVED, surfaced a High production gap in `core/battle/{forms,contact}.pmr` (2-DOF mounted `Rig.pin` limbs solved at `trunk_yaw = 0` in rider space diverge ~45 cm from horse-space rendered arm at `50°` yaw, forcing `pose_test.pmr:2721-2730` to skip pinned blocks), and kept M2 (add penetration checks on idle/partial-idle/rearing, not only attachment) and M3 (tighten corpse blade `min_y` ground-contact upper bound against floating blades) open. Branch `mounted-bearer-sword` (`348630a0`) and rendered `media-fix1/` are preserved intact; once `U-4VCJQUFGU45YZNRO` lands on `origin/main`, merge `origin/main`, remove the `pose_test.pmr` pinned-limb skip, add M2/M3 test tightening, re-review, and publish the `astra`-endorsed owner visual `dert` sheet under `drive-calls/`.
 
 ## Evidence
 <!-- Proof against success_criteria: test runs, commits, measurements. -->
