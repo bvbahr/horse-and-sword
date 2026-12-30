@@ -29,7 +29,7 @@ Out: `core/` and `content/` (wire/save `judge_tick` + `react_gen` lives in prere
 
 
 ## Next
-Wait for prerequisite `U-POPJFRFRL3DPNOJ5` (`task/fight-down-judge-tick`) to land on `origin/main`, then create fresh worktree off `origin/main`, implement the clean point-tick `(judge_tick, react_gen)` victim activation & correlation in `client/{served,served_test}.pmr`, pass independent `astra` review, land via `mise run land`, and delete reference branch `reaction-served-early-victim-dedup` (`3115e58c`).
+Prerequisite `U-POPJFRFRL3DPNOJ5` landed on `origin/main` (`840b4171`). Create fresh worktree `/scratch/agent1/horse-and-sword/reaction-served-early-victim-dedup` off `origin/main` (branch `reaction-served-early-victim-dedup-v2`), implement point-tick `(judge_tick, react_gen)` victim activation & correlation in `client/{served,served_test}.pmr`, pass independent `astra` review, land via `mise run land`, and delete reference branch `reaction-served-early-victim-dedup` (`3115e58c`).
 
 ## Evidence
 <!-- Proof against success_criteria: test runs, commits, measurements. -->
