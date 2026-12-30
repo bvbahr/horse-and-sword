@@ -29,11 +29,13 @@ Out: `core/` and `content/battle/`; the mounted bearer's poses (`U-FBXKSOR4MSQDL
 
 
 ## Next
-`reaction-1p-tune-and-film` (`cc426912`, pushed) is under independent review. Then main is merged in, the gates run on the merged code, and a reviewed sheet goes to the owner: do hit, blocked and miss read from the bodies alone, which kick (0, 2 degrees, or pitch 2, roll 3 and 180 ms), and may the result flashes go in first and in third person.
+The gates run on `f293fc8e`, the reviewed code with main merged in and two tests added. The owner's sheet is written, `drive-calls/2026-12-30-hits-on-bodies/` on the shelf, and gets its own review before the owner is given the link. The branch lands after the owner's answers, since its numbers are look and feel; Step 5 (`task/reaction-flashes-gate`) then applies the kick and the answers about the flashes.
 
 ## Evidence
 <!-- Proof against success_criteria: test runs, commits, measurements. -->
-- `cc426912`, from main `6ae6e0cf` (2026-12-30, the coder's figures, under review; clips, sheets of frames and logs in `gpc21:/scratch/agent2/horse-and-sword/U-HCAH2C5FOJRTMMII-coder1/`): the kick (`client/kick.pmr`) ships at 0 and turns only the drawn picture; the reaction logs of a real fight are the same to the byte with the kick at 0, 2 degrees and pitch 2, roll 3, 180 ms, in a 2 against 2 and among a thousand. 21 breakages, each caught by a test. `showing_s: 0` switches the result marks and the crosshair signs off from content. 45 clips. All gates pass on that commit; the code merged with main is not tested yet.
+- `cc426912`, from main `6ae6e0cf` (2026-12-30, the coder's figures, under review; clips, sheets of frames and logs in `gpc21:/scratch/agent2/horse-and-sword/U-HCAH2C5FOJRTMMII-coder1/`): the kick (`client/kick.pmr`) ships at 0 and turns only the drawn picture; the reaction logs of a real fight are the same to the byte with the kick at 0, 2 degrees and pitch 2, roll 3, 180 ms, in a 2 against 2 and among a thousand. 21 breakages, each caught by a test. `showing_s: 0` switches the result marks and the crosshair signs off from content. 45 clips. All gates pass on that commit.
+- Independent review of `cc426912` (2026-12-30): approved, nothing at medium or above. The aim is untouched, and at 0 nothing changes. Two gaps in the tests are closed in `baeaa1a0`: a picture hit many times comes to rest, and the camera is jolted the way the one it is seen from was hit. The six breakages of those places are each caught.
+- What the review found on film: hit, blocked and miss read from the bodies in first person and from near in third person, but not at the shipped camera distance nor in a press; without a kick a hit on oneself is not plain.
 
 ## Harvest
 <!-- Candidates found along the way. Finalize promotes or drops every unchecked item:
@@ -43,8 +45,9 @@ Out: `core/` and `content/battle/`; the mounted bearer's poses (`U-FBXKSOR4MSQDL
      - [ ] process: …    → retrospective (change the process, or drop it)
 -->
 - [ ] decision: the kick belongs to the drawn picture and never to the aim
-- [ ] backlog: a reaction that cuts another short drops the body to rest in one frame, about 16 degrees; with the longer times 29 % of the reactions in a press do so, against 22 % before. The cure is to start from where the body stands, as the kick does (the review says whether it belongs in this change)
+- [ ] backlog: a reaction that cuts another short drops the body to rest in one frame, about 16 degrees; with the longer times 29 % of the reactions in a press do so, against 23 % before, though the big cuts are as many as they were (407 against 401 of 3,022 reactions). It is older than this change, so it is a task of its own. The cure is to start from where the body stands, as the kick does
 - [ ] backlog: `attacker_checked` has one set of angles for all four blows, so a checked left or right blow reads weakly
 - [ ] backlog: a chop stopped by a high guard is drawn through the guard into the chest before the reaction starts
 - [ ] backlog: the player's own raised shield goes nearly black and covers much of the first-person picture
 - [ ] backlog: the marker over the avatar stays with `--hud off`
+- [ ] backlog: Step 5 has tests to change along with the numbers: a kick other than 0, 0 and 140 ms fails `reactions_test`, and `showing_s: 0` fails `results_test`, seven tests in `served_test`, and for the crosshair one in `crosshair_test`
