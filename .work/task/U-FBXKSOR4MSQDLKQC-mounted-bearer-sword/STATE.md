@@ -33,11 +33,11 @@ Out: who may hit whom and when a blow lands (`contact_hits` stays off, slice `U-
 
 
 ## Next
-The coder draws the four guards anew. The question on `drive-calls/2026-12-30-mounted-bearer-blocks/` is withdrawn: a side guard that goes out to a slash drives the sword up to 28.5 cm into the horse (28.8 cm before the tune), which has to go whichever blocks the owner meant.
-Then: review of `09e59960..` as a whole, merge main in, gates, the last clips, a reviewed sheet for the owner, hold. The sheet also asks which flank he should favour (he takes the nearer one, so about 70 % of his hits have the man on the standard's side).
-`U-HFDSPLPG6NMRSGQY` (the rider's turn on the wire) lands before this does.
+The independent review of `09e59960..c2af3d7c` runs. Open whatever it says: main's body reactions, merged in since, turn arm, weapon and waist without looking at horse or pole, so a block, a hit or a stopped blow can drive the sword or the pole through horse or rider. That is mended in the one fix round.
+Then: verification of the fixes, main merged in, gates, clips taken again where the fix shows, a reviewed sheet for the owner under `drive-calls/`, hold; nothing goes to main before the owner's answer. The sheet also asks which flank he should favour (he takes the nearer one, so about 70 % of his hits have the man on the standard's side), and shows that the left and the low guard slope alike.
 
 ## Evidence
+- Guards at `c2af3d7c` (pushed, main `1d79a4a9` in it; the coder's figures, under review; pictures and clips in `gpc21:/scratch/agent2/horse-and-sword/U-FBXKSOR4MSQDLKQC-coder2/media/`): the four guards go out to the man's side and stay at least 0.29 cm clear of horse, pole, arm and body at 25 yaws and 18 places of the man; parry 72/75 against the slash from the right and 73/75 from the left, at 1.1, 1.2 and 1.5 m (at the 0.8, 1.0 and 1.3 m of the other rigs the slash from the right gives 59/75); client against forms 0.0029 mm; swept contact 1.58 %; all gates pass. Not met: with a reaction on top, the sword goes up to 10.9 cm into the horse after a block at 50 to 60 degrees and up to 25.6 cm after a hit, and the pole up to 13.1 cm into the rider. A slash that cannot be met costs up to 0.97 ms in a frame.
 - Tune at `897bc5da` (pushed; logs and pictures in `gpc21:/scratch/agent2/horse-and-sword/U-FBXKSOR4MSQDLKQC-coder2/`), not reviewed yet: median hit at 1.220 m, stands at 1.220 m with the foe 49.2 degrees to the side; blows reach 1.504 to 1.565 m and meet the trunk at 1.20 and 1.35 m and a rider at 1.40 m; 5,800 poses of blows and held guards clear; parry 75/75 on both slashes; client against forms 0.0029 mm; swept contact at most 2.04 %; weapon in motion 2.81 cm; corpses 8/8; all gates pass. Not met: the side guards while they stop a slash.
 - Before the tune, for the first sheet:
 - Branch `mounted-bearer-sword` at commit `bf873b18` (pushed to `origin/mounted-bearer-sword`, merged `origin/main` `d6577793`, 19 changed files, zero production `.pmr` changes outside tests/fixtures).
@@ -57,4 +57,5 @@ Then: review of `09e59960..` as a whole, merge main in, gates, the last clips, a
 - [ ] decision: a mounted sword stands side-on to its foe at an angle the content sets (`mounted_flank_deg`) and has its own reach (`mounted_reach`)
 - [ ] learning: check guards while they move to meet a blow, not only when held; the side view hid the sword in the horse, the front and top views showed it
 - [ ] backlog: riders' capes sink up to 20 cm into the horse's rump, on every rider
-- [ ] backlog: see whether the bearer on foot drives his sword through himself as he meets a slash, as he has the same turning limits
+- [ ] backlog: the bearer on foot drives his left guard's fist up to 23.5 cm through his own trunk at 13 of 27 places of the foe (`swordsman_bare` 25.9 cm at 12 of 27); try `keeps_clear` on both
+- [ ] backlog: a slash that a guard cannot meet is searched for anew every frame (up to 0.97 ms)
