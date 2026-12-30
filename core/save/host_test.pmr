@@ -17,6 +17,7 @@ import "../battle/world"
 import "../bytes"
 import "../net/content" as net_content
 import "../net/fight"
+import "../net/fight_code"
 import "../net/predict"
 import "../net/room"
 import "../net/seating"
@@ -4270,15 +4271,17 @@ fn patched_i32(allocator: *mut mem::Allocator, data: []u8, at: int, val: int) ->
 // both `SameContent` and `EditedContent`, fails closed with `Corrupt` on out-of-range/mismatched `Verdict.victim`,
 // invalid `Struck` fate (`Fate.Miss`, `-1`, `3`), and out-of-range `Struck.aim`, and drops told blows with
 // `aim >= aims` while retaining valid ones when `battle.melee.aims` shrinks under `EditedContent`.
-fn tick_host_step(hosted: *mut room::Room, local: ?room::Local, wind_agent: int, attacker: int, victim: int, blow_aim: int) {
+fn tick_host_step(hosted: *mut room::Room, local: ?room::Local, wind_agent: int, attacker: int, victim: int, blow_aim: int, blow_count: int = 1) {
     mut hosted.advance_by(local, { mut w =>
         set w.tick += 1
         if wind_agent >= 0 and w.wind[wind_agent] > 0 {
             set w.wind[wind_agent] -= 1
         }
         if blow_aim >= 0 {
-            set w.at_avatars[0]    = world::Blow(attacker = attacker, victim = victim, swing = blow_aim, tick = w.tick, weapon_slot = 0)
-            set w.at_avatars_count = 1
+            for idx in 0..blow_count {
+                set w.at_avatars[idx] = world::Blow(attacker = attacker, victim = victim, swing = blow_aim, tick = w.tick, weapon_slot = 0)
+            }
+            set w.at_avatars_count = blow_count
         }
     })
     if blow_aim >= 0 {
@@ -4929,4 +4932,199 @@ fn tick_host_step(hosted: *mut room::Room, local: ?room::Local, wind_agent: int,
         let msg_edit = host_refusal_with_digest(&mut allocator, &fixture, bad.slice(0, bad.len()), fixture.digest ^ 1, header::Under.EditedContent)
         assert(msg_edit.contains("value no battle writes"), "EditedContent refuses ${bad_case.label} with Corrupt (got: ${msg_edit})")
     }
+}
+
+// Save v30 round-trips 53 (and up to 64) pending unjudged strikes cleanly alongside 52 told blows under both
+// `SameContent` and `EditedContent` (with full authoritative damage resolution after restore), while failing closed
+// with `Corrupt` on 65 pending strikes or 53 told blows.
+#alloc fn test_save_v30_pending_strikes_capacity_64_and_told_cap_52() {
+    let mut arena     = #alloc mem::Arena.create(512 * mem::MB)
+    let mut allocator = mut arena.allocator()
+    let fixture = Fixture.load_coop(&mut allocator)
+
+    let setup = {
+        let mut played = Pair.open(&mut allocator, &fixture, seated = true)
+        let avatar = played.room.avatar(0)
+        let foe    = played.room.w.side.index_of_where({ side =>
+            side != played.room.w.side[avatar]
+        }) orelse panic("no enemy in coop")
+        let foe_entry  = int(played.room.w.kind[foe])
+        let av_entry   = int(played.room.w.kind[avatar])
+        let foe_weapon = world::weapon_of(&played.room.w, foe)
+        let hit_aim    = played.room.w.melee.struck_at(foe_weapon, 0)
+        let hit_dmg    = melee::taken(&played.room.w.melee, played.room.w.units[foe_entry].weapons[0].damage, played.room.w.units[av_entry].armour)
+        assert(hit_dmg > 0.0 and fight_code::STRIKES_MOST == 52, "positive hit damage and told cap 52")
+
+        // Isolate avatar and foe clear of the main formations with plenty of health to survive 52 + 64 hits.
+        let start_hp: f32                = 10000.0
+        set played.room.w.x[avatar]      = 40.0
+        set played.room.w.y[avatar]      = 50.0
+        set played.room.w.face_x[avatar] = 1.0
+        set played.room.w.face_y[avatar] = 0.0
+        set played.room.w.health[avatar] = start_hp
+        set played.room.w.x[foe]         = 40.8
+        set played.room.w.y[foe]         = 50.0
+        set played.room.w.face_x[foe]    = -1.0
+        set played.room.w.face_y[foe]    = 0.0
+        set played.room.w.health[foe]    = 500.0
+
+        // Tick 1 (local seat 0): land and resolve 52 blows immediately so `at.told` fills to `STRIKES_MOST == 52` and `seen == 1`.
+        let local0 = some(room::Local(seat = 0, steer = predict::Steer(x = 0, y = 0, face = 0)))
+        tick_host_step(&mut played.room, local0, -1, foe, avatar, hit_aim, blow_count = fight_code::STRIKES_MOST)
+        assert(played.room.w.tick == 1 and fight::in_flight(&played.room.judge) == 0, "tick 1 resolved all 52 immediate blows")
+        let hp_after_told = played.room.w.health[avatar]
+
+        // Tick 2 (remote: `local = none`, `seen == 1`): queue 53 pending strikes (`land = 2 > due = 1`).
+        tick_host_step(&mut played.room, none, -1, foe, avatar, hit_aim, blow_count = 53)
+        assert(played.room.w.tick == 2 and fight::in_flight(&played.room.judge) == 53 and played.room.w.health[avatar] == hp_after_told, "53 pending strikes held unjudged at tick 2")
+        let saved53 = encode(&mut allocator, &played.room, &played.seats, fixture.digest)
+
+        // Tick 3 (still `seen == 1`, `1 + repeat_ticks >= 3`): queue 11 more pending strikes to reach full capacity 64.
+        tick_host_step(&mut played.room, none, -1, foe, avatar, hit_aim, blow_count = 11)
+        assert(played.room.w.tick == 3 and fight::in_flight(&played.room.judge) == 64, "64 pending strikes held unjudged at tick 3")
+        let saved64 = encode(&mut allocator, &played.room, &played.seats, fixture.digest)
+
+        struct(
+            played        = played,
+            avatar        = avatar,
+            foe           = foe,
+            foe_entry     = foe_entry,
+            av_entry      = av_entry,
+            hit_aim       = hit_aim,
+            hit_dmg       = hit_dmg,
+            hp_after_told = hp_after_told,
+            saved53       = saved53,
+            saved64       = saved64,
+        )
+    }
+    let played        = setup.played
+    let avatar        = setup.avatar
+    let foe           = setup.foe
+    let foe_entry     = setup.foe_entry
+    let av_entry      = setup.av_entry
+    let hit_aim       = setup.hit_aim
+    let hit_dmg       = setup.hit_dmg
+    let hp_after_told = setup.hp_after_told
+    let saved53_slice = setup.saved53.slice(0, setup.saved53.len())
+    let saved64       = setup.saved64
+    let saved64_slice = saved64.slice(0, saved64.len())
+
+    for under in [header::Under.SameContent, header::Under.EditedContent] {
+        let digest = if under == header::Under.SameContent then fixture.digest else fixture.digest ^ 1
+        let mut res = Pair.open(&mut allocator, &fixture, seated = true)
+        restore(&mut allocator, &mut res.room, &mut res.seats, saved53_slice, digest, under) orelse err {
+            panic("Save v30 restore with 53 pending strikes (${under}) refused: ${err}")
+        }
+        assert(fight::in_flight(&res.room.judge) == 53, "restored 53 pending strikes (${under})")
+        let down = mut res.room.judge.down_for(0, res.room.w.tick, &mut allocator) orelse panic("restored judge owes 52 told blows")
+        assert(down.struck.len() == fight_code::STRIKES_MOST, "restored 52 told blows (${under})")
+        if under == header::Under.SameContent {
+            let seen_2 = uplink::Fight(seen = 2, verdict_ack = 0, events = Array[uplink::Event].with_cap(&mut allocator, 0))
+            fight::hear(&mut res.room.judge, &mut res.room.w, 0, avatar, &seen_2)
+            tick_host_step(&mut res.room, none, -1, -1, -1, -1)
+            let mut want_hp53 = hp_after_told
+            for _ in 0..53 {
+                set want_hp53 -= hit_dmg
+            }
+            assert(fight::in_flight(&res.room.judge) == 0 and res.room.w.health[avatar] == want_hp53, "restored 53 pending strikes all resolved with exact 53-hit damage")
+        }
+    }
+
+    for under in [header::Under.SameContent, header::Under.EditedContent] {
+        let digest = if under == header::Under.SameContent then fixture.digest else fixture.digest ^ 1
+        let mut res = Pair.open(&mut allocator, &fixture, seated = true)
+        restore(&mut allocator, &mut res.room, &mut res.seats, saved64_slice, digest, under) orelse err {
+            panic("Save v30 restore with 64 pending strikes (${under}) refused: ${err}")
+        }
+        assert(fight::in_flight(&res.room.judge) == 64, "restored 64 pending strikes (${under})")
+        let down = mut res.room.judge.down_for(0, res.room.w.tick, &mut allocator) orelse panic("restored 64-strike judge owes 52 told blows")
+        assert(down.struck.len() == fight_code::STRIKES_MOST, "restored 52 told blows alongside 64 pending strikes (${under})")
+        if under == header::Under.SameContent {
+            let seen_3 = uplink::Fight(seen = 3, verdict_ack = 0, events = Array[uplink::Event].with_cap(&mut allocator, 0))
+            fight::hear(&mut res.room.judge, &mut res.room.w, 0, avatar, &seen_3)
+            tick_host_step(&mut res.room, none, -1, -1, -1, -1)
+            let mut want_hp64 = hp_after_told
+            for _ in 0..64 {
+                set want_hp64 -= hit_dmg
+            }
+            assert(fight::in_flight(&res.room.judge) == 0 and res.room.w.health[avatar] == want_hp64, "restored 64 pending strikes all resolved with exact 64-hit damage")
+        }
+    }
+
+    // Locate seat 0's unique 64-strike block and adjacent 52-told count inside `fight::put` of `saved64`.
+    let fight_len = {
+        let mut sink = bytes::Sink.with_cap(&mut allocator, 1 << 20)
+        fight::put(&played.room.judge, &mut sink)
+        sink.bytes.len()
+    }
+    let seating_len = {
+        let mut sink = bytes::Sink.with_cap(&mut allocator, 1024)
+        seating::put(&played.seats, &mut sink)
+        sink.bytes.len()
+    }
+    let fight_start  = saved64.len() - seating_len - fight_len
+    let fight_end    = saved64.len() - seating_len
+    let want_strikes = {
+        let mut sink = bytes::Sink.with_cap(&mut allocator, 4 + 64 * 28 + 4)
+        mut sink.put_i32(64)
+        for idx in 0..64 {
+            mut sink.put_i32(foe)
+            mut sink.put_i32(avatar)
+            mut sink.put_i32(foe_entry)
+            mut sink.put_i32(0)
+            mut sink.put_i32(av_entry)
+            mut sink.put_i32(hit_aim)
+            mut sink.put_i32(if idx < 53 then 2 else 3)
+        }
+        mut sink.put_i32(fight_code::STRIKES_MOST)
+        sink.bytes
+    }
+    let strikes_pos = {
+        let mut matches = 0
+        let mut found   = -1
+        for pos in fight_start..(fight_end - want_strikes.len() + 1) {
+            if saved64.slice(pos, pos + want_strikes.len()).equal(want_strikes.slice(0, want_strikes.len())) {
+                set matches += 1
+                set found = pos
+            }
+        }
+        assert(matches == 1 and found >= fight_start, "located unique 64-strikes + 52-told header block (matches=${matches})")
+        found
+    }
+    let told_pos = strikes_pos + 4 + 64 * 28
+
+    // 65 pending strikes (with 65 full 28-byte strike payloads) must be refused fail-closed with `Corrupt`.
+    let bad_strikes65 = {
+        let mut out = Array[u8].with_cap(&mut allocator, saved64.len() + 28)
+        mut out.extend(&mut allocator, saved64_slice.slice(0, strikes_pos))
+        let mut hdr = bytes::Sink.with_cap(&mut allocator, 8)
+        mut hdr.put_i32(65)
+        mut out.extend(&mut allocator, hdr.bytes)
+        mut out.extend(&mut allocator, saved64_slice.slice(strikes_pos + 4, told_pos))
+        // Duplicate the last 28-byte strike so all 65 entries are present and well-formed.
+        mut out.extend(&mut allocator, saved64_slice.slice(told_pos - 28, told_pos))
+        mut out.extend(&mut allocator, saved64_slice.slice(told_pos, saved64.len()))
+        out
+    }
+    let msg_s65_same = host_refusal(&mut allocator, &fixture, bad_strikes65.slice(0, bad_strikes65.len()), header::Under.SameContent)
+    assert(msg_s65_same.contains("value no battle writes") and msg_s65_same.contains("the blows at the avatar waiting"), "SameContent refuses 65 pending strikes with Corrupt (got: ${msg_s65_same})")
+    let msg_s65_edit = host_refusal_with_digest(&mut allocator, &fixture, bad_strikes65.slice(0, bad_strikes65.len()), fixture.digest ^ 1, header::Under.EditedContent)
+    assert(msg_s65_edit.contains("value no battle writes") and msg_s65_edit.contains("the blows at the avatar waiting"), "EditedContent refuses 65 pending strikes with Corrupt (got: ${msg_s65_edit})")
+
+    // 53 told blows (with 53 full 32-byte told payloads) must be refused fail-closed with `Corrupt`.
+    let bad_told53 = {
+        let mut out = Array[u8].with_cap(&mut allocator, saved64.len() + 32)
+        mut out.extend(&mut allocator, saved64_slice.slice(0, told_pos))
+        let mut hdr = bytes::Sink.with_cap(&mut allocator, 8)
+        mut hdr.put_i32(fight_code::STRIKES_MOST + 1)
+        mut out.extend(&mut allocator, hdr.bytes)
+        // Duplicate the first 32-byte told entry so all 53 entries are present and well-formed.
+        mut out.extend(&mut allocator, saved64_slice.slice(told_pos + 4, told_pos + 36))
+        mut out.extend(&mut allocator, saved64_slice.slice(told_pos + 4, saved64.len()))
+        out
+    }
+    let msg_t53_same = host_refusal(&mut allocator, &fixture, bad_told53.slice(0, bad_told53.len()), header::Under.SameContent)
+    assert(msg_t53_same.contains("value no battle writes") and msg_t53_same.contains("the blows at the avatar told"), "SameContent refuses 53 told blows with Corrupt (got: ${msg_t53_same})")
+    let msg_t53_edit = host_refusal_with_digest(&mut allocator, &fixture, bad_told53.slice(0, bad_told53.len()), fixture.digest ^ 1, header::Under.EditedContent)
+    assert(msg_t53_edit.contains("value no battle writes") and msg_t53_edit.contains("the blows at the avatar told"), "EditedContent refuses 53 told blows with Corrupt (got: ${msg_t53_edit})")
 }
