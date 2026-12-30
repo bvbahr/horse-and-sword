@@ -42,12 +42,11 @@ Out:
 - `stage6-battle-loop.ask.json` remains open on the dert shelf awaiting owner answers.
 
 ## Next
-Stage P1. Both wheels and the 2^-28 rounding are gone, and origin/main is merged in (`52c66165`). The frame p99 budgets hold with room; the 100 ms day does not hold reliably: the first measured day takes 96-107 ms on quiet deb38, later ones about 82.
-1. Owner call: `ai_replan_minutes` 10 in place of 5, which takes the slowest day to 84-88 ms with nearly the same trade and chases. No other cheap margin is known.
-2. In work in its own worktree: `campaign-one-path` (no switch at 64 parties, one position function, what that leaves dead or double). Merge it here after review.
-3. Split `sim.pmr` and `nav.pmr` into focused modules.
-4. Worst frame (budget 4.0 ms): the first 06:00 morning planner, 3.2-3.8 ms in 14 of 15 sweeps on deb38 and 4.65 ms in one. Repeat it before the review.
-5. Quiet deb38 evidence on the final code, independent review, then P2-P4.
+Stage P1. One simulation serves worlds of every size, with no wheel, no rounding and no switch at 64 parties, and origin/main is merged in (`52c66165`). The frame p99 budgets hold with room; the 100 ms day does not hold reliably on quiet deb38.
+1. Owner call: `ai_replan_minutes` 10 in place of 5, which took the slowest day from 96-99 to 84-88 ms with nearly the same trade and chases. No other cheap margin is known.
+2. In work: `campaign-split` (`sim.pmr` and `nav.pmr` into focused modules, moves only) and an independent review of the stage at the merge of `campaign-one-path`. One fix round and one verification after it.
+3. Worst frame (budget 4.0 ms): the first 06:00 morning planner, 3.2-3.9 ms in nearly every sweep, but 4.65 ms once before the one path and 4.85 ms once after it. Find out whether that is the host, or bring the planner down.
+4. Quiet deb38 evidence on the final code, then P2-P4.
 
 ## Evidence
 - **Stage P0 exploratory & Round-2 contended runs (`2026-12-29`):**
@@ -73,6 +72,7 @@ Stage P1. Both wheels and the 2^-28 rounding are gone, and origin/main is merged
   - Fault check of P1: `campaign-spike/evidence/p1-fault-check.md`.
 - **Stage P1 with main merged in (`2026-12-30`, `7dcb8928`, Pomar 0.2.0):** `core/campaign_world` 3/3, `core/campaign_save` 5/5, `core/campaign_net` 33/33; on `f20668a9`, before the budget and snapshot commits, also `mise run check`, `gate-a` 99/99 and the live-battle smoke. Day times by day and by lookout interval: `campaign-spike/evidence/perf-p1-young-world-deb38.md`.
 - **Stage P1 scale tests (`2026-12-30`, `ab555ef7`):** `core/campaign_world/p1_scale_test.pmr` and two reload tests in `core/campaign_save`; about 30 deliberate breaks tried, all but four caught, and those four judged harmless by reading. `mise run check` passed on a second run (the first hit the 30 s limit of a client banner test under load). `campaign_world` 20, `campaign_save` 7, `campaign_net` 33, `gate-a` no failures. At 1000/5000 a reloaded world gave the same digest for 1499 minutes. Faults fixed: cached route replayed backwards, overflow in the route cache's hash (a panic), loads rounded to f32 against road limits, a caught raider keeping its road, a raider with no way home keeping its path. On deb38 the slowest day is 97.3 and 100.5 ms, against 99.7 and 97.3 ms without the fixes.
+- **One simulation for every size (`2026-12-30`, `cae83a75`):** `core/campaign_world` without tests of scale went from 22,093 to 16,297 lines. `mise run check` passed; `campaign_world` 20, `campaign_save` 8, `campaign_net` 33, `campaign_client` 25, `gate-a` no failures on both packs. At 1000/5000 a world whose derived state is rebuilt before every minute gives the same digest as one that is not, for 1600 minutes, and for 4400 minutes when rebuilt every 7th. On deb38, alternating with the build before it: slowest day 90.5-103.1 ms in 8 runs (over 100 in 2), against 98.3-109.0 in 6 (over 100 in 4); in a slower hour of the host 100.1 and 99.8 against 126.4 and 107.0. Frame p99 0.13/0.16/0.41 ms. Sim digest `5390224808579777981`. Gate A check 7k now stops the raider before placing it, since it used to pass only by the minute it started at.
 
 ## Harvest
 <!-- Harvest candidates for decisions/learnings/backlog. -->
