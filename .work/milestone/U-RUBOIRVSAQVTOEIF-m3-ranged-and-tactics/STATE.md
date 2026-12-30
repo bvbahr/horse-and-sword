@@ -23,7 +23,7 @@ Out: mounted archers (deferred; design keeps the door open); crosshair height fo
 
 ## Context & constraints
 - Owner answers recorded on drive-calls/2026-12-27a-archers/archers.answers.jsonl (2026-12-27): `what-is-m3=ranged-first`, `when=design-now`, `first-cut=bows`, `unless-contact=arrows-touch`, `player-bows=in-cut`, `quiver=limited`, `friendly-fire=hits-anyone-careful`, `ordered-into-melee=order-overrides`, `mounted-archers=later`, plus comments suggesting long bow and steppe recurve bow and integrating archery and throwing skills.
-- Only `s-ranged-design` ran beside M2; `drive-calls/2026-12-26b-contact` has since adopted shared contact hits (`touch=yes`, `inside=counts`, `clash=any`, `comrades=stop`), and `s-two-weapons` → `s-arrows-fly` wait until M2's open sim slices (including contact hits) merge to `main`, followed by re-running the volley probe on merged M2 `main` before starting `s-arrows-fly`.
+- Only `s-ranged-design` ran beside M2; `drive-calls/2026-12-26b-contact` has since adopted shared contact hits (`touch=yes`, `inside=counts`, `clash=any`, `comrades=stop`), and `s-two-weapons` → `s-arrows-fly` wait until M2's open sim slices (including contact hits) merge to `main`, followed by re-running the volley probe on merged M2 `main` before missiles are wired into the sim; the owner let the parts of `s-arrows-fly` that touch no M2 file start on 2026-12-30.
 - Reference hosts and budgets (D-BL4EQ7G7ZG3F3M3I, D-BVLTGV3LTDOXIAG7): 8 ms p99 sim at 5,000 on deb19; 3 Mbit/s a player and no late ticks; 1t == 4t determinism; save version bumped and old saves refused with a reason on every slice adding saved state.
 - `contact-hits-cost` (U-6RWQAFCZM22UHHNQ, branch `contact-hits-cost` at `8846739`) brought the 5,000-man crush with contact hits to 6.78 ms p99 on 1 thread on deb19 (3.80 ms on 2, 2.48 ms on 4); the grid half is already on `main` (`81a8c88`, 3.53 ms on 1 thread without contact hits).
 
@@ -39,7 +39,7 @@ Needs M1's netcode for aiming and hit judging (D-FGZVB444O5T66XOK) to carry proj
 
 
 ## Next
-Wait for M2's remaining open sim slices (notably `s-contact-shapes` / `core/battle/forms.pmr`) to merge to `main`, re-run the volley probe on merged M2 `main`, then open `slice/s-arrows-fly` (general ballistic flight + `of_entry_slot`).
+<!-- A unit with open children keeps none: its present is its children. -->
 
 ## Evidence
 - `slice/s-ranged-design` (`U-34N6SVUZGX2S3BCQ`) closed with `astra` Round-4 `APPROVE`, strictly quiet `deb19.lan` 5,000-agent volley+melee probe passing all pre-stated bounds (adopted `26b-contact` Branch A served 8 seats 1t/2t/4t `5.869 / 3.596 / 2.762 ms <= 8.0 ms`, peak upload `2.545 Mbit/s <= 3.0 Mbit/s`, `0` brute-force oracle mismatches across `12,693` checks, `1t==2t==4t` digest parity), and 5 structural decisions recorded: `D-FVIQ5YUNTRIAS6VZ`, `D-RPXTEBYEFLLWUSEA`, `D-5EHJMYBNWY2UI3IH`, `D-46LZ2D2GMD4OVZTW`, `D-YMCWSZVFTLXPM4DD`.

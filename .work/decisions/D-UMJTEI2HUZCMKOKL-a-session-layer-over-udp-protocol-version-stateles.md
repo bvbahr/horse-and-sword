@@ -23,7 +23,7 @@ Put a thin session layer between the UDP sockets and the netcode's messages, and
 - s-ai-side (slice 7): the silence timeout that frees a seat, and leave;
 - s-battle-save (slice 8): keeps the player key in the save, so a resumed battle re-seats players by it.
 
-A stray or old client is refused by name, not misread. The anti-flood cookie and a budget for incoming datagrams waited for internet play and came with D-ZL3OJD4D4VSXN474; encryption waits for it still (B-BPFNBZF53ICSICUA, B-665L75EVPCBA3PMO).
+A stray or old client is refused by name, not misread. The anti-flood cookie and a budget for incoming datagrams waited for internet play and came with D-ZL3OJD4D4VSXN474; there the traffic is signed and not encrypted (D-LJ5O5VU4TKOGTEES).
 
 ## Why
 - Address and port alone let anyone who can forge or guess them speak for a player, and a NAT that moves a client to a new port turns it into a new player and leaves a seat that is never freed.
@@ -38,8 +38,8 @@ A stray or old client is refused by name, not misread. The anti-flood cookie and
 - A lasting player identity, handed out at join and kept in the save, because a reconnecting client comes from a new port and a restarted host has no session state. A key that lasts one session would not do.
 - A content digest at join, because a version alone misses mod and content mismatches (B-SC6LYDIAIAVD5UTK).
 - A frozen prefix: the protocol id, version and refusal layout never change, so a client of another version can still be told why it was refused.
-- The address-change rule: a join with a valid player key moves the seat to the address it came from (reconnects, NAT rebinding), once that address has shown that it hears the host (D-ZL3OJD4D4VSXN474). Whoever can read the traffic can so take a seat. Whether that is acceptable beyond friends on a LAN is decided with encryption, at internet play.
+- The address-change rule: a join with a valid player key moves the seat to the address it came from (reconnects, NAT rebinding), once that address has shown that it hears the host (D-ZL3OJD4D4VSXN474). Whoever can read the traffic can so take a seat. Beyond a LAN the host's code is to stop that (D-LJ5O5VU4TKOGTEES).
 - Only client-to-host datagrams need the key, since the client already checks the host's source.
 - A leave message can be lost, so the timeout is the real mechanism and leave only speeds it up.
-- Leaving out encryption means a player on the same path can read or alter traffic. That is accepted for co-op among friends on a LAN, and has to be revisited before internet play, any hosting service or matchmaking.
+- Leaving out encryption means a player on the same path can read or alter traffic. That is accepted for co-op among friends on a LAN. Over the internet they may still read it, but no longer alter it (D-LJ5O5VU4TKOGTEES); any hosting service or matchmaking has to look at it again.
 - The seat a client gets no longer depends on the order datagrams arrive in. Which seat a player takes moves to the join, where the roster at join (B-TOCQUX5LCQ72PTCX) also belongs.
