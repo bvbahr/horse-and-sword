@@ -12,6 +12,8 @@ success_criteria:
   - client/pose_test.pmr passes horse_standard weapon parry >= 70/75 on both slashes, client-vs-forms <= 5.0 mm same-origin agreement, <= 2.5% swept contact disagreement, <= 5.0 cm weapon-in-motion gap, LOD1 and LOD2 weapon-presence assertions, all-8-fall/sprawl corpse outward/ground-height/clearance proof, and shoulder/elbow/hand-to-pole attachment <= 1.0 mm across all blows and guards while retaining the fixed saddle pole
   - All affected fixtures and test suites (client/{poses,pose}_test.pmr, core/battle/{forms,reach,contact}_test.pmr, core/shapes/units_test.pmr, core/net/testdata/sideways/render/poses.json, dev/fit_arms/ fixtures and tests) are updated; mise run check, cross-OS pomar check --deny-warnings, fmt, check-line-starts, reuse lint, dp check, and mise run save:resume all pass
   - 'Owner visual gate: rendered review clips and stills (a real fight closing on a man on foot, the four blows from the side, the body close up at rest, leaning and rearing, guards and parries, LODs and corpses) are published on an independently reviewed dert sheet under drive-calls/ and approved by the owner before merging to main'
+awaiting: owner
+awaiting_since: 2026-12-30
 ---
 
 # task/mounted-bearer-sword
@@ -33,8 +35,9 @@ Out: who may hit whom and when a blow lands (`contact_hits` stays off, slice `U-
 
 
 ## Next
-The fix round passed its one verification. The sheet for the owner, `drive-calls/2026-12-30-mounted-bearer-again/` on the shelf, is in review; then the owner gets the link and the unit is held. Nothing goes to main before the owner's answer.
-The criterion "no blow or guard passes through horse, pole or body at any yaw or moment" is not met, in 0.7 % of the frames in which he holds a guard, so the sheet asks the owner whether he may go in with that or is mended first. The mend, in one task: other turns for the right, low and left guards in `content/render/poses.json` where the pose blends between upright and leaning (chest at 25 to 50 degrees), with the guards' test sweeping every half degree; and in `client/glide.pmr` and `client/pose.pmr`, end a guard's glide at once where the drawn place is not clear of the chest as it now is.
+Hold: the owner's answers on the sheet drive-calls/2026-12-30-mounted-bearer-again/mounted-bearer-again.ask.json (dert shelf): distance, side, blocks, how a hit and a block show, and whether he may go in with the rare fault
+
+The fix round passed its one verification, and the sheet, reviewed, is with the owner. Nothing goes to main before the answer. The one criterion not met, a sword that never goes into horse, pole or body, is asked about there and is being mended in `U-3YBTGW5EPMWV2GNU` whatever the answer.
 
 ## Evidence
 - Verification of `c2af3d7c..e14ab072` (independent, 2026-12-30): approved; twelve rules broken one at a time, each caught by a test; an unmet slash costs 2.9 to 5.3 ms on deb38, from 13.9 to 25.4; parry 72/75 and 73/75; the other 76 kinds drawn as before, but for the right guard of three foot bearers in the very first frame. In 27 battles of three minutes (23,347 frames with a guard up) something was inside horse, pole or body in 0.73 % of the frames, 101 times, 15 of them deeper than 5 cm: a still guard at a few chest angles 0.37 % (at most 5.2 cm), a guard raised or changed while the chest swings 0.33 % (17.0 cm), a guard out at a blow or on its way back 0.03 % (12.9 cm); all older than the round. Scripts and logs in `gpc21:/scratch/agent2/horse-and-sword/U-FBXKSOR4MSQDLKQC-review3/`.
