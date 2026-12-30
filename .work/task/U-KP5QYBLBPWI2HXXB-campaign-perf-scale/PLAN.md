@@ -21,6 +21,6 @@ Every stage must pass before moving to the next:
    - `pomar test campaign_client --deny-warnings`
    - **Gate A:** `$HAS_OUT/bench-campaign-world gate-a content/campaign/vale content/campaign/vale_alt`
    - **Gate B:** `pomar test core/campaign_net --deny-warnings` (the host's digest, and the proofs of Stage P2 in `DESIGN.md`)
-   - **Gate C:** `mise run smoke:campaign-client` / `$HAS_OUT/campaign --smoke-live-battle --content content/campaign/vale` (and release binary `$HAS_OUT/campaign-release --smoke-live-battle --content content/campaign/vale`) + `--stress-live-battles` (5-battle resize stress) + visual screenshot inspection after P3/P4.
+   - **Gate C:** `mise run run:campaign-smoke` (debug, on a virtual display; also after every merge of main) and `$HAS_OUT/campaign_client-release --smoke-live-battle` on a GPU (`SDL_VIDEO_DRIVER=offscreen` where there is no display) + `--stress-live-battles` (5-battle resize stress) + visual screenshot inspection after P3/P4.
 3. **Zero forbidden M2 edits across full stage commit range:** `git diff --name-only <base_commit>..HEAD` verified clean against forbidden paths (`content/battle/*.json`, `core/battle/{contact,melee,sim,ai}.pmr`, `client/{pose,idle,banners}.pmr`, `client/ui/{layout,draw}.pmr`).
 4. **Independent review:** a fresh Claude subagent that did not write the stage gives `APPROVE` on the plan and every implementation stage (owner, 2026-12-30; `astra` reviewed P0). Archived to dert shelf `campaign-spike/reviews/`.
