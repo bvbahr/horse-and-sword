@@ -34,7 +34,7 @@ Out: soldiers with names and practice of their own (the next slice: parts of the
 
 
 ## Next
-Step 1 starts when stage P2 of U-KP5QYBLBPWI2HXXB is on campaign-spike and merged in here, and the owner has answered the question `familiarity` on gpc21:/opt/coding/share/horse-and-sword/drive-calls/2026-12-30-campaign-skills/campaign-skills.ask.json. Steps 5 and 7 wait on its other questions.
+<!-- Open children carry the present. -->
 
 ## Evidence
 <!-- Proof against success_criteria: test runs, commits, measurements. -->

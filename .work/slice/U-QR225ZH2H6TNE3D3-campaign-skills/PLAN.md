@@ -1,7 +1,8 @@
 # Plan
 
-No code before stage P2 of U-KP5QYBLBPWI2HXXB is on `campaign-spike` and merged in here (agreed with its lead, 2026-12-30),
-nor before the owner has answered `familiarity` on the sheet. These need that lead's yes to the order first: step 1 (the
+Stage P2 of U-KP5QYBLBPWI2HXXB is on `campaign-spike` (cd22d692) and merged in here. Step 1 is the same whatever the owner
+answers to `familiarity`; step 2 waits for that answer. Agreed with the lead of that unit: steps 1 and 2 go in now. Steps 5
+and 6 need that lead's yes to the order first. The files that are shared: step 1 (the
 skills table of Help in `campaign_client/panels.pmr` reads the cap, and `campaign_client/picture_test.pmr` sets a factor),
 step 2 (`core/campaign_net/{rows,view}.pmr`), step 5 if it is Scouting (the Sight tab in `panels.pmr`) and step 6.
 

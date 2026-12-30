@@ -96,8 +96,8 @@ which leaves them out today. The save version goes up, and older saves are refus
 
 ## Risks & open questions
 - Open, on the owner's sheet: familiarity now or later, what a character can do on the first day, the first campaign skill,
-  what counts as practice, how fast it goes, and how strong a veteran should feel. An answer of "now" on familiarity changes
-  steps 1 to 5, so step 1 does not start before that question is answered.
+  what counts as practice, how fast it goes, and how strong a veteran should feel. An answer of "now" on familiarity adds ranks
+  to people, to the content, to saves and to steps 2 to 6, as a step of its own after step 1. Step 1 is the same either way.
 - The pace of attack is today the only thing the battle's skill changes, and the owner found the difference too small
   (B-QEGKELOFXAKGIQC2). No setting of it lets a veteran beat two ordinary soldiers, and a character who starts at 15 loses
   every single fight against one (evidence, fights of the computer against itself). A wider setting is a change of `content/battle/skills.json`, made on main and not on this branch.
