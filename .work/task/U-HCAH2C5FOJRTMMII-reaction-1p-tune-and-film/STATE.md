@@ -29,10 +29,11 @@ Out: `core/` and `content/battle/`; the mounted bearer's poses (`U-FBXKSOR4MSQDL
 
 
 ## Next
-A coder works on branch `reaction-1p-tune-and-film`; then one review, the gates, and the owner's sheet.
+`reaction-1p-tune-and-film` (`cc426912`, pushed) is under independent review. Then main is merged in, the gates run on the merged code, and a reviewed sheet goes to the owner: do hit, blocked and miss read from the bodies alone, which kick (0, 2 degrees, or pitch 2, roll 3 and 180 ms), and may the result flashes go in first and in third person.
 
 ## Evidence
 <!-- Proof against success_criteria: test runs, commits, measurements. -->
+- `cc426912`, from main `6ae6e0cf` (2026-12-30, the coder's figures, under review; clips, sheets of frames and logs in `gpc21:/scratch/agent2/horse-and-sword/U-HCAH2C5FOJRTMMII-coder1/`): the kick (`client/kick.pmr`) ships at 0 and turns only the drawn picture; the reaction logs of a real fight are the same to the byte with the kick at 0, 2 degrees and pitch 2, roll 3, 180 ms, in a 2 against 2 and among a thousand. 21 breakages, each caught by a test. `showing_s: 0` switches the result marks and the crosshair signs off from content. 45 clips. All gates pass on that commit; the code merged with main is not tested yet.
 
 ## Harvest
 <!-- Candidates found along the way. Finalize promotes or drops every unchecked item:
@@ -41,3 +42,9 @@ A coder works on branch `reaction-1p-tune-and-film`; then one review, the gates,
      - [ ] backlog: …    → record backlog
      - [ ] process: …    → retrospective (change the process, or drop it)
 -->
+- [ ] decision: the kick belongs to the drawn picture and never to the aim
+- [ ] backlog: a reaction that cuts another short drops the body to rest in one frame, about 16 degrees; with the longer times 29 % of the reactions in a press do so, against 22 % before. The cure is to start from where the body stands, as the kick does (the review says whether it belongs in this change)
+- [ ] backlog: `attacker_checked` has one set of angles for all four blows, so a checked left or right blow reads weakly
+- [ ] backlog: a chop stopped by a high guard is drawn through the guard into the chest before the reaction starts
+- [ ] backlog: the player's own raised shield goes nearly black and covers much of the first-person picture
+- [ ] backlog: the marker over the avatar stays with `--hud off`
