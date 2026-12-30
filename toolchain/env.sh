@@ -44,8 +44,8 @@ case $(uname -s) in
     # Windows executables are named with an extension; the tasks run under Git Bash there.
     MINGW* | MSYS* | CYGWIN*) EXE=.exe ;;
     # pomar builds through CC, else through the host's cc: gcc on most of Linux, clang on macOS. Two compilers make two
-    # programs, and hosts are to play and measure the same one, so Linux is told clang, which gives the shorter battle
-    # tick, and a host that lacks it stops here instead of going on with another.
+    # programs, and hosts are to play and measure the same one, so Linux is told clang, whose frames and battle ticks
+    # are the shorter, and a host that lacks it stops here instead of going on with another.
     Linux)
         if [[ -z ${CC:-} ]]; then
             if ! command -v clang > /dev/null; then
