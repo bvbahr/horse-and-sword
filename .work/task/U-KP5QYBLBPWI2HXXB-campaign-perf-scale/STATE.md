@@ -44,7 +44,7 @@ Out:
 ## Next
 Stage P1. One simulation serves worlds of every size, split by subject, and origin/main is merged in (`52c66165`). All its budgets held in 8 of 8 runs on quiet deb38; the slowest day, 86-98 ms against 100, has little room.
 1. Owner call, no longer needed for the budget: `ai_replan_minutes` 10 in place of 5 took about a tenth off the slowest day on an earlier build, with nearly the same trade and chases.
-2. In work: the fix round after the independent review (`campaign-spike/reviews/perf-p1-review-r1.md` on the shelf: CHANGES, three medium findings, none high). Done: the save's checksum comes first, tests of armed legs, enquiries without a limit, these documents. In work by a subagent on `campaign-p1-leaner`: removal of the path cache, the second A* and the four slots of road states, and of doubled code. Then one verification.
+2. In work: the one verification after the independent review (`campaign-spike/reviews/perf-p1-review-r1.md` on the shelf: CHANGES, three medium findings, none high). The fix round is over and all three are dealt with. The verification also reads the mornings in turns and the split by subject, which the first round had not seen.
 3. Quiet deb38 evidence on the final code, then P2-P4.
 
 ## Evidence
@@ -78,6 +78,9 @@ Stage P1. One simulation serves worlds of every size, split by subject, and orig
   - Finding 1, a damaged save could stop the game (`87699f4c`): the new test, run on the old decoder, stops at the very cast that the review named.
   - Finding 2, no test of what ends a leg (`b3321f00`): each of the review's five breaks now fails one of the four new tests.
   - Finding 5, an enquiry told at most 64 facts (`fe43760c`): the new test fails on the old code with 64 of 100.
+  - Findings 3, 4, 6 and 7 (`fec09474`): the path cache, the second A* and the four kept road states are gone, and rules that stood twice stand once; `core` lost about 1,500 lines. Digests at 1000/5000 are the same before and after, for 10 days (`15526104192569852186`) and 45 (`13516761207565403439`). On deb38, 7 pairs in turn: the mean day 81.5 ms against 83.4, slowest day 84.6-98.3 against 85.7-98.2, worst frame at most 0.84 ms. The minute in which the state of the roads changes costs 0.6 ms more than with the kept states, 2.84 ms at worst.
+  - Finding 4 was a fault: caches rebuilt in a running world brought back paths over a ford since flooded. `test_a_closed_ford_stays_closed_when_the_caches_are_rebuilt` fails on the old code.
+  - Found on the way (`be8587aa`): with more than 64 different tolls, a purse over 32,767 silver stopped the game. The new test stops on the old code at that cast.
 
 ## Harvest
 <!-- Harvest candidates for decisions/learnings/backlog. -->
@@ -90,4 +93,5 @@ Stage P1. One simulation serves worlds of every size, split by subject, and orig
 - [ ] backlog: `max_trade_hops` is accepted up to 8, but `find_cheapest_supplier` looks only 2 hops out
 - [ ] backlog: a path search that hits its cap of 16,384 cells returns `Partial`, which `nav_plan_party_path` drops, and planning again from there can end in `Blocked` although a way exists. It never happened in ten days at 1000/5000, but an order of the player's across the 200 km map (55,696 cells) could meet it. Raising the cap to the number of cells would do away with the status altogether
 - [ ] backlog (owner): the curve that makes large parties slower, `(200 / (200 + men))^0.4` in `core/campaign_world/party_speed.pmr`, was taken from Bannerlord by an earlier worker, and the tiers of reading a track follow its style. The rule is never to copy another game's content: replace the curve by one of our own, in content
+- [ ] backlog: small things from the review of Stage P1: a way by road of more than 256 roads cannot be walked; `tb_str` may cut a character of several bytes in two; tests named after stages (`gate_b4`, `stage6a`, `v3`) rather than what they test; loading builds the derived state up to three times; `rebuild_holding_caches` repeats the growth of `ensure_lot_hash_capacity`. The next candidates to take out are the kept routes and the landmarks of the roads, which save about 6 ms of 86 between them
 - [ ] backlog: tolls weigh 0.25 a coin over land (`nav_cell_cost_slow`) and 0.15 on roads (`edge_cost_for_party`); night hours, the 0.45 of carriage in `find_cheapest_supplier` and the price curve in `reprice_node` are numbers in code that belong in content
