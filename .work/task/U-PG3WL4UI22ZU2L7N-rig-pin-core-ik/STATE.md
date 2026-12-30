@@ -1,5 +1,5 @@
 ---
-phase: execute
+phase: finalize
 parent: U-YSXROH2DZUKYP4PQ
 owner:
   - BR; agy lead
@@ -25,15 +25,11 @@ Out: `client/pose.pmr` and `client/pose_test.pmr` (split into sibling `U-PZ6DURQ
 - Zero shipped content uses `"pin"` in this task, so `net:hash` stays bit-identical (`0x34a5b8fbf1cdd8de`).
 
 ## Next
-Create worktree `/scratch/agent1/horse-and-sword/rig-pin-core-ik` off `origin/main`, bind `U-PG3WL4UI22ZU2L7N`, implement the clean core/forms/fit_arms slice with the `f64` Householder bisector transport + continuity proof, pass independent `astra` review, and land via `mise run land` to unblock `U-PZ6DURQNNM7BT3CU`.
 
 ## Evidence
-<!-- Proof against success_criteria: test runs, commits, measurements. -->
+- Merged to `origin/main` as `86251ace` (`06dc671c` Round 1 + `88e5bb73` Fix Round 1 + `541ca6db` merge with `origin/main`), passing independent `astra` Verification Pass 1 (`APPROVE`, `0H/0M/0L`).
+- Targeted `--release --deny-warnings` proofs (`proofs-fix1.log`): `poses_test` 7/7, `forms_test` 12/12, `emit_test` 22/22, `check_test` 33/33, `dev/` 104/104, `glide_test` 11/11; `small_span_astra_jump_mm = 2.0e-5 mm < 1.0 mm`, `small_span_max_jump_mm = 0.00566 mm < 1.0 mm`, `astra_57_56_mm = 0.00706 mm < 1.0 mm`, `ortho/det = 1.19e-7 <= 1e-5`, max attachment `2.13e-6 m <= 1e-5 m`.
+- Full pre-land gates (`gates-fix1.log` + merged `541ca6db`): `mise run check`, cross-OS `pomar check --deny-warnings` (`linux`/`macos`/`windows`), `fmt`, `check-line-starts`, `reuse lint --lines`, `dp check`, bit-identical `net:hash` (`0x34a5b8fbf1cdd8de` on 1t and 4t), and `save:resume` (`4/4` matching all 300 ticks & save bytes).
 
 ## Harvest
-<!-- Candidates found along the way. Finalize promotes or drops every unchecked item:
-     - [ ] decision: …   → record decision
-     - [ ] learning: …   → record learning
-     - [ ] backlog: …    → record backlog
-     - [ ] process: …    → retrospective (change the process, or drop it)
--->
+- [x] learning: `L-NKZOABAAAPP4UWWG` — avoid finite-width cutoffs in analytical 2-bone IK transport (`|u + v| > 1e-12` Householder bisector) and span projection (`max_span > 1e-300` scaling + cancellation-free factored Heron/Law-of-Cosines projection).

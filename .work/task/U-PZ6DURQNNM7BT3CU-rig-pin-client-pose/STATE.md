@@ -24,7 +24,7 @@ Out: `core/`, `dev/`, `content/`, and `client/{battle_view,served,observer}.pmr`
 
 
 ## Next
-Wait for `U-PG3WL4UI22ZU2L7N` (`task/rig-pin-core-ik`) to land on `origin/main`, then branch `/scratch/agent1/horse-and-sword/rig-pin-client-pose` off `origin/main`, land `client/{pose,pose_test}.pmr` via `astra` review + `mise run land`, and unblock `U-FBXKSOR4MSQDLKQC` Fix Round 1.
+Prerequisite `U-PG3WL4UI22ZU2L7N` landed on `origin/main` (`86251ace`). Create worktree `/scratch/agent1/horse-and-sword/rig-pin-client-pose` off `origin/main`, bind `U-PZ6DURQNNM7BT3CU`, port and verify `client/{pose,pose_test}.pmr` from `rig-limb-pin` (`5431ed60`), pass independent `astra` review, land via `mise run land`, delete reference branch `rig-limb-pin` (`5431ed60`), and unblock `U-FBXKSOR4MSQDLKQC` Fix Round 1.
 
 ## Evidence
 <!-- Proof against success_criteria: test runs, commits, measurements. -->
