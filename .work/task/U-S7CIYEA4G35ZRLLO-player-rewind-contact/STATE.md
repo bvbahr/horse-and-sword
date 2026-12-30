@@ -29,7 +29,7 @@ Out: how a stop without a guard is drawn (Task 6 of the slice), switching `conta
 
 
 ## Next
-A coder starts as soon as one of the three slots is free.
+A coder works on it in `player-rewind-contact` (from `ccb2deb7`). Then review, the gates on the merged code, and landing with `contact_hits` still off.
 
 ## Evidence
 <!-- Proof against success_criteria: test runs, commits, measurements. -->
