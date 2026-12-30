@@ -2,6 +2,8 @@ commit often ; commit coherently ; commit as you go
 adhere to the project's rules and pillars (PILLARS.md)
 do not take short cuts for code that will be merged
 
+The game is pre-pre-alpha: no compatibility (saves, wire formats), balance or unchanged outcomes are owed to anybody. Take the simpler or faster design, and do not hold a change to an old digest.
+
 Work here runs through dev-proc: run `dp status` before changing anything.
 
 Everything runs through `mise` tasks (`mise tasks ls`), so the pinned pomar is the one used, and on Linux clang with the flags it needs, where a `pomar build` by hand takes the host's `cc`; `mise run hooks` once per clone to make git run the quick checks at each commit. A worktree runs the hooks of its own branch, so merge main into an old branch before anything else: without `pre-push` it can push untested code to main. The hooks run no tests, and a push to main is refused until the tests have passed on the merged code: commit, merge main into the branch, `mise run check`, then `mise run land <branch>`. A fresh Linux host needs the packages in `toolchain/apt-packages.txt` first. `.githooks` already runs dp's checks, so `dp hooks install` is not needed.

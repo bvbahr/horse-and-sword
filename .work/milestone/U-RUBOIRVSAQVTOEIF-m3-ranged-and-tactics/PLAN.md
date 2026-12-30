@@ -17,7 +17,7 @@ Owner set M3's opening scope on drive-calls/2026-12-27a-archers (`what-is-m3=ran
 | 9+ | Follow-on M3 slices | Javelins + `throwing` skill on the same ballistic & two-weapon foundation; charge (B-3G3MYWJ3FFC35SHS); orders menu by category (B-IHOIMSWUL2YMJO5P); guard countermeasures (B-MZWO5AMUL756IGVU); M3 playtest | 8 (or ordered with owner after archer playtest) |
 
 ## Children
-- `U-34N6SVUZGX2S3BCQ` `slice/s-ranged-design` (active)
+- `U-7JYCORBLMYU3K643` `slice/s-arrows-fly`
 
 ## Verification
 Criterion 1 by slices 0–7; criterion 2 by follow-on M3 slices; criterion 3 by slice 7 and final M3 gates; criterion 4 by slice 8 and M3 playtest.
