@@ -12,6 +12,9 @@ Found by the reviews of the campaign's new link (U-KP5QYBLBPWI2HXXB). None of th
 - `send_patch` asserts that a patch is at most about 9.4 MB: the host of a very long campaign would stop.
 - The numbers of occurrences, accounts, rights and debts run over all of the world, so gaps in them tell a changed client how much happens unseen.
 - A party out of sight keeps its men, stacks and load in the mirror, and an empty report keeps the old prices. Nobody reads them while the party is not alive.
+- On Linux the clock stands still while the machine sleeps, so after waking a client takes up to 15 s to notice that its host has given it up (`core/campaign_net/client.pmr`, `stood_still`).
+- When the host gives a session up just as the stick moves, the order under way is dropped and `last_steer_dir` does not know: the company marches on until the stick moves again.
+- With three or more players at a new host, a newcomer who is first at seat 0 can push a returning player into another's seat.
 
 ## Done-when
 - A lost seat, a delay for others and a stop of the host can no longer be caused in these ways, each with a test

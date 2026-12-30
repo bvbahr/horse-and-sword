@@ -13,6 +13,7 @@ Found by breaking the code on purpose in the reviews of U-KP5QYBLBPWI2HXXB.
 - After a frame longer than 0.1 s the camera that follows needs a moment to catch up with the map of another's host.
 - `picture_test.pmr` covers 1920x1080 only.
 - `mise run run:campaign-smoke` is not part of `mise run check`, and no test opens a window, so a client that does not start goes unseen until somebody runs it.
+- An answer that comes while there is trouble with the link is shown for one frame only (`campaign_client/battle_mode.pmr`, `pump`).
 
 ## Done-when
 - Each break named here makes a test fail, and fields that only tests read are gone
