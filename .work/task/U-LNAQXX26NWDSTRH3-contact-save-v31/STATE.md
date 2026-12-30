@@ -1,5 +1,5 @@
 ---
-phase: execute
+phase: finalize
 parent: U-52SSQNBTD6VKASUS
 owner:
   - BR; agent2's lead
@@ -25,10 +25,12 @@ Out: `core/battle/{strikes,runner,sim,world,melee}.pmr` (landed first in prerequ
 - Follows `D-ENMXGY6ZVKDLQPSP` (Rule 4 single contact per blow), `L-C2GBSAM7VDN2D43G`, `L-WOHG5J7H6X2YY4HE`, `L-PH7W7YTRVO6ZH7UF`.
 
 ## Next
-Unblocked (`U-ABGZPVLRYKNDBM25` landed at `46cf04f8`); read-only Save v31 reference branch is pushed at `origin/strikes-and-world-state` (`c59807c5`) so any host can extract cleanly. Also fold in `astra` Low finding from `U-ABGZPVLRYKNDBM25` (`core/battle/world_test.pmr:451-464` seed nonzero `landed`/`spent` before calling `begin_swap`) and fix `core/save/battle.pmr:853-857` `EditedContent` timing-shrink reconciliation so a `spent` blow never re-arms (with post-restore sweep regression). Delete local/remote reference branch `strikes-and-world-state` once this task lands, then advance `5m` (`U-52SSQNBTD6VKASUS`) to Task 4 (`sim-contact-resolution`).
+Delivered; close.
 
 ## Evidence
 <!-- Proof against success_criteria: test runs, commits, measurements. -->
+- Landed as 17c60a10 (db4043f0, dd56ba43, ed30989e). 131 bytes a soldier, summed apart from the writer (test_a_save_holds_the_contact_and_the_recovery_of_a_blow_in_two_bytes_a_soldier); 12 impossible states refused; the clamped and the called-off blow strike nobody again, and both tests fail on the reference's code; a battle restored at each of 25 ticks equals the one never saved, contact on and off. The core/net tests needed no change.
+- Every gate passed on ed30989e and on c75185ed with main in it; net:hash 0x34a5b8fbf1cdd8de; save:resume 4 of 4. An independent Claude review approved it: five lows, no path to a second strike in 51 saves of real battles with 1722 spent blows under five edits.
 
 ## Harvest
 <!-- Candidates found along the way. Finalize promotes or drops every unchecked item:
@@ -37,3 +39,6 @@ Unblocked (`U-ABGZPVLRYKNDBM25` landed at `46cf04f8`); read-only Save v31 refere
      - [ ] backlog: …    → record backlog
      - [ ] process: …    → retrospective (change the process, or drop it)
 -->
+- [x] decision: D-LNJPTNUS33QTGKEP, with `spent` for soldiers only in it
+- [x] learning: L-SFYNECDBUBP6POPY
+- [x] backlog: the test gaps of the review; the same fault in `world::retune` and `world::arm` goes into the slice's Task 4
