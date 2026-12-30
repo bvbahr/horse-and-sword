@@ -1,5 +1,5 @@
 ---
-phase: execute
+phase: finalize
 parent: U-YSXROH2DZUKYP4PQ
 owner:
   - BR; agy lead
@@ -26,15 +26,13 @@ Out: `content/`, `client/pose.pmr`, `core/battle/{sim,melee,strikes,world,runner
 - Zero `content/` edits; `net:hash` stays bit-identical (`0x34a5b8fbf1cdd8de`).
 
 ## Next
-Create fresh worktree `/scratch/agent1/horse-and-sword/rig-pin-2dof-contact` off `origin/main`, implement 2-DOF mounted `Rig.pin` resolution in `core/battle/{forms,contact}.pmr` + exhaustive parity/broad-phase tests, pass independent `astra` review, and land via `mise run land` to unblock `U-FBXKSOR4MSQDLKQC`.
+Finalizing and closing after landing `rig-pin-2dof-contact` on `origin/main` as `be2d0df3`.
 
 ## Evidence
-<!-- Proof against success_criteria: test runs, commits, measurements. -->
+- Landed on `origin/main` via `mise run land rig-pin-2dof-contact` at `be2d0df3` (branch commits `c9e47bc2` R1, `5d85b5a0` Fix Round 1, merged with `origin/main` at `f54c1d60`). Zero `content/` edits.
+- Independent `astra` (`openai-codex/gpt-6.3-astra`) Verification Pass 1 (`%291`, closed) returned `VERDICT: APPROVE` (`0H/0M/0L`; Round 1 High on `rig.leans == none` `pin_rotates_yaw` gating RESOLVED).
+- Stamped pre-land verification on `f54c1d60`: `mise run check` PASS (`check: f54c1d60 passed, and may go to main`, 891/891 Pomar tests + 37/37 Python tests), path-first cross-OS `pomar check . --os linux/macos/windows --deny-warnings` PASS, `pomar fmt --check .` PASS, `toolchain/check-line-starts.sh` PASS, `reuse lint --lines` PASS, `dp check` PASS; stamped `gates-fix1.log` confirmed bit-identical `net:hash` (`0x34a5b8fbf1cdd8de`) and `save:resume` (4/4 PASS).
+- Measured 1-to-1 full-lean parity (`proofs-fix1.log`, 76/76 PASS): `client/pose_test.pmr` Fixture 1 (no `leans`, `0°/+50°/-50°`) max error `0.002146 mm` (pin `0.001354 mm`), Fixture 2 (`leans` + `pin`, `0°/+50°/-50°`) max error `<= 0.001922 mm` across ALL blocks with zero skipped blocks; `forms_test.pmr` 235-pose × 5,137-yaw sweeps for both no-`leans` and with-`leans` rigs (0 bound violations); `contact_test.pmr` 800 rotating + 200 non-rotating trials (0 fast-vs-exact mismatches, 0 bound violations).
 
 ## Harvest
-<!-- Candidates found along the way. Finalize promotes or drops every unchecked item:
-     - [ ] decision: …   → record decision
-     - [ ] learning: …   → record learning
-     - [ ] backlog: …    → record backlog
-     - [ ] process: …    → retrospective (change the process, or drop it)
--->
+- [x] learning: Mounted `Rig.pin` 2-DOF contact `pin_rotates_yaw` mirrors `apply_lean` gating, `sqrt(2)` XZ reach bounds, and `stills -> moveds -> pins` tie-break parity (`L-UJFFQI3NRMDSAH6M`).
