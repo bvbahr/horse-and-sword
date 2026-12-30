@@ -42,11 +42,11 @@ Out:
 - `stage6-battle-loop.ask.json` remains open on the dert shelf awaiting owner answers.
 
 ## Next
-Stage P1. Both wheels and the 2^-28 rounding are gone (`69440d12`..`9c096aca`), and every budget holds on quiet deb38, the day one narrowly:
-1. In work, each in its own worktree: `campaign-p1-tests` (`p1_scale_test.pmr`, the route cache keyed by direction, the route a caught raider keeps, save-and-reload tests) and `campaign-merge-main` (origin/main, with the two reworked battle content loaders joined). Merge both here after review.
-2. Make one movement path serve every world size, so that Vale and Gate A exercise the code the big map runs. Today the fast path starts above 64 parties, and the two differ in the last bits, so a reloaded world does too.
-3. Tidy: the speed maths is in three places and the grid-cell limit in four (`sim.pmr`), the carter AI has three passes (`nav.pmr`), and about ten functions have no caller. Then split `sim.pmr` and `nav.pmr` into focused modules.
-4. Worst frame (budget 4.0 ms): the first 06:00 morning planner, 3.4-3.8 ms in eight of nine sweeps on deb38 and 4.65 ms in one. Repeat it before the review.
+Stage P1. Both wheels and the 2^-28 rounding are gone, and origin/main is merged in (`52c66165`). The frame p99 budgets hold with room; the 100 ms day does not hold reliably: the first measured day takes 96-107 ms on quiet deb38, later ones about 82.
+1. Owner call: `ai_replan_minutes` 10 in place of 5, which takes the slowest day to 84-88 ms with nearly the same trade and chases. No other cheap margin is known.
+2. In work in its own worktree: `campaign-one-path` (no switch at 64 parties, one position function, what that leaves dead or double). Merge it here after review.
+3. Split `sim.pmr` and `nav.pmr` into focused modules.
+4. Worst frame (budget 4.0 ms): the first 06:00 morning planner, 3.2-3.8 ms in 14 of 15 sweeps on deb38 and 4.65 ms in one. Repeat it before the review.
 5. Quiet deb38 evidence on the final code, independent review, then P2-P4.
 
 ## Evidence
@@ -71,6 +71,8 @@ Stage P1. Both wheels and the 2^-28 rounding are gone (`69440d12`..`9c096aca`), 
   - The time is spread evenly over the moving parties and the carters' turns; no single hot spot is left to take out.
   - Suites and `mise run check` green at `9c096aca`; `gate-a` identical to before the removal.
   - Fault check of P1: `campaign-spike/evidence/p1-fault-check.md`.
+- **Stage P1 with main merged in (`2026-12-30`, `7dcb8928`, Pomar 0.2.0):** `core/campaign_world` 3/3, `core/campaign_save` 5/5, `core/campaign_net` 33/33; on `f20668a9`, before the budget and snapshot commits, also `mise run check`, `gate-a` 99/99 and the live-battle smoke. Day times by day and by lookout interval: `campaign-spike/evidence/perf-p1-young-world-deb38.md`.
+- **Stage P1 scale tests (`2026-12-30`, `ab555ef7`):** `core/campaign_world/p1_scale_test.pmr` and two reload tests in `core/campaign_save`; about 30 deliberate breaks tried, all but four caught, and those four judged harmless by reading. `mise run check` passed on a second run (the first hit the 30 s limit of a client banner test under load). `campaign_world` 20, `campaign_save` 7, `campaign_net` 33, `gate-a` no failures. At 1000/5000 a reloaded world gave the same digest for 1499 minutes. Faults fixed: cached route replayed backwards, overflow in the route cache's hash (a panic), loads rounded to f32 against road limits, a caught raider keeping its road, a raider with no way home keeping its path. On deb38 the slowest day is 97.3 and 100.5 ms, against 99.7 and 97.3 ms without the fixes.
 
 ## Harvest
 <!-- Harvest candidates for decisions/learnings/backlog. -->
@@ -79,3 +81,6 @@ Stage P1. Both wheels and the 2^-28 rounding are gone (`69440d12`..`9c096aca`), 
 - [ ] decision: the campaign steps every marching party each minute, with no timing wheel (owner agreed, 2026-12-30): the wheel saved about 22 ms of a simulated day and nothing visible in a frame, and every reader of a position had to know of it; worth another look for skipping many days at once or far more than 5,000 parties
 - [ ] decision: the day budget is 100 ms, not 25 (owner, 2026-12-30): the frame budgets cover what a player sees, and the day only matters for skipping whole days
 - [ ] backlog: a loaded carter can be pinned at a settlement for days by a raider nearby; it needs a rule for giving up (unload, release the buyer's reserved silver) (`p1-fault-check.md`, fault 3)
+- [ ] backlog: an office holder passes their own toll free in `find_best_edge_between_ctx`, but the route searches in `core/graph.pmr` refuse a holder who cannot pay it
+- [ ] backlog: `max_trade_hops` is accepted up to 8, but `find_cheapest_supplier` looks only 2 hops out
+- [ ] backlog: a path search that hits its cap of 16,384 cells returns `Partial`, which `nav_plan_party_path` drops, and planning again from there can end in `Blocked` although a way exists. It never happened in ten days at 1000/5000, but an order of the player's across the 200 km map (55,696 cells) could meet it. Raising the cap to the number of cells would do away with the status altogether
