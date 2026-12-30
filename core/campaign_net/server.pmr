@@ -1,0 +1,531 @@
+// The host's end of the campaign's link. It gives out the seats, runs the host, and tells each seat what has changed for it.
+import "std/time"
+import "../campaign_world" as cw
+import "../net/udp"
+
+// A seat is told what has changed this often, or at once where it waits for an answer.
+let PATCH_EVERY_S: f64 = 0.1
+
+// The most datagrams taken in one step, so that a flood of them does not hold up the game.
+let SERVER_TAKES_MOST = 256
+
+// A client counts its Hellos up from a random number. One that is behind by no more than this was overtaken on the way.
+let HELLO_LATE_MOST = 4096
+
+// Who has a seat, and what they have been told.
+struct SeatSession {
+    assigned:     bool,
+    confirmed:    bool,   // the client has shown that it has its token
+    peer:         udp::Peer,
+    token:        u64,
+    hello_nonce:  u32,    // of the Hello that the feed began with
+    feed:         u64,
+    silence_s:    f64,    // how long nothing has been heard of it
+    next_patch_s: f64,
+    view:         SeatView,
+    sender:       PatchSender,
+}
+
+fn SeatSession.create(allocator: *mut mem::Allocator) -> SeatSession {
+    return SeatSession(
+        assigned     = false,
+        confirmed    = false,
+        peer         = udp::Peer(address = 0, port = 0),
+        token        = 0,
+        hello_nonce  = 0,
+        feed         = 0,
+        silence_s    = 0.0,
+        next_patch_s = 0.0,
+        view         = SeatView.create(mut allocator),
+        sender       = PatchSender.create(mut allocator),
+    )
+}
+
+pub own struct CampaignServerNet {
+    pub socket:       own udp::Socket,
+    pub host:         own CampaignHost,
+    sessions:         Array[SeatSession],   // one for each of the world's seats
+    feeds:            u64,                  // how many have begun; each has the count for its number
+    sampler:          MotionSampler,
+    stepped_s:        f64,                  // how long the game has gone on in all
+    last_run_s:       f64,
+    last_battle_step: int,                  // `battle_transition_seq` as the seats were last hurried for it
+    pub timeout_s:    f64,
+    rx_buf:           Array[u8],
+    pub telemetry:    NetTelemetry,
+    pub last_sim_ms:  f64,                  // what the last run took: the host's step,
+    pub last_view_ms: f64,                  // finding out what has changed for a seat,
+    pub last_net_ms:  f64,                  // and all the rest
+    pub allocator:    *mut mem::Allocator,
+}
+
+pub fn CampaignServerNet.open(
+    bind_address: u32,
+    port:         int,
+    host:         own CampaignHost,
+    allocator:    *mut mem::Allocator,
+) -> own CampaignServerNet | udp::SocketFailed {
+    let own socket = udp::Socket.open(mut allocator, bind_address, port) orelse err {
+        close_host(own host)
+        return err
+    }
+    set host.battle_bind_address = bind_address
+    let mut sessions = Array[SeatSession].with_cap(mut allocator, host.world.seats.len())
+    for _idx in 0..host.world.seats.len() {
+        mut sessions.push(mut allocator, SeatSession.create(mut allocator))
+    }
+    let battle_step = host.battle_transition_seq
+    return CampaignServerNet(
+        socket           = own socket,
+        host             = own host,
+        sessions         = sessions,
+        feeds            = 0,
+        sampler          = MotionSampler.create(),
+        stepped_s        = 0.0,
+        last_run_s       = 0.0,
+        last_battle_step = battle_step,
+        timeout_s        = SILENCE_MOST_S,
+        rx_buf           = Array[u8].with_len(mut allocator, MAX_DATAGRAM_BYTES),
+        telemetry        = NetTelemetry.empty(),
+        last_sim_ms      = 0.0,
+        last_view_ms     = 0.0,
+        last_net_ms      = 0.0,
+        allocator        = allocator,
+    )
+}
+
+pub fn close_server(server: own CampaignServerNet) {
+    close_host(own server.host)
+    udp::close(own server.socket)
+}
+
+pub fn server_port(server: *CampaignServerNet) -> int {
+    return server.socket.port
+}
+
+// How long nothing has been heard of who has the seat with this index, or -1 if nobody has it.
+pub fn server_peer_idle_sec(server: *CampaignServerNet, seat_idx: int) -> f64 {
+    if seat_idx < 0 or seat_idx >= server.sessions.len() or not server.sessions[seat_idx].assigned {
+        return -1.0
+    }
+    return server.sessions[seat_idx].silence_s
+}
+
+// Takes what the clients sent, lets the game go on by `dt_s`, and sends what the seats are to know. `now_s` is real time.
+pub #alloc fn poll_and_step(server: *mut CampaignServerNet, now_s: f64, dt_s: f64, frame_alloc: *mut mem::Allocator) {
+    let began               = time::Instant.now()
+    set server.last_view_ms = 0.0
+    let waited              = waited_s(server.last_run_s, now_s)
+    set server.last_run_s   = now_s
+    for mut session in &mut server.sessions {
+        set session.silence_s += waited
+    }
+    take_from_clients(mut server, now_s, mut frame_alloc)
+    for idx in 0..server.sessions.len() {
+        // Somebody who has gone must not hold up what all have to agree to.
+        if server.sessions[idx].assigned and server.sessions[idx].silence_s >= server.timeout_s {
+            end_session(mut server, idx)
+        }
+    }
+
+    let sim_began          = time::Instant.now()
+    let receipts           = #alloc step_host(&mut server.host, dt_s, mut frame_alloc)
+    set server.last_sim_ms = ms_since(sim_began)
+    set server.stepped_s += max(0.0, dt_s)
+    pin_participant_session_tokens(mut server)
+
+    send_receipts(mut server, now_s, receipts, mut frame_alloc)
+    if server.last_battle_step != server.host.battle_transition_seq {
+        set server.last_battle_step = server.host.battle_transition_seq
+        for mut session in &mut server.sessions {
+            set session.next_patch_s = now_s
+        }
+    }
+    send_motion(mut server, now_s, mut frame_alloc)
+    let next = longest_waiting(server, now_s)
+    if next >= 0 {
+        let _changed = tell_seat(mut server, next, now_s, mut frame_alloc)
+    }
+    send_parts(mut server, now_s, mut frame_alloc)
+    set server.last_net_ms = ms_since(began) - server.last_sim_ms - server.last_view_ms
+}
+
+// Tells all seats at once what has changed and where everybody is, while the game stands still: for loading and for
+// captures. To be called until it is true, which is once everybody who has a seat holds all there is to tell.
+pub fn tell_all_now(server: *mut CampaignServerNet, now_s: f64, frame_alloc: *mut mem::Allocator) -> bool {
+    set server.last_run_s = now_s
+    take_from_clients(mut server, now_s, mut frame_alloc)
+    // The next sample is due only after time has gone by.
+    set server.stepped_s += SAMPLE_EVERY_S
+    send_motion(mut server, now_s, mut frame_alloc)
+    let mut all_told = true
+    for idx in 0..server.sessions.len() {
+        let session = &server.sessions[idx]
+        if not session.assigned {
+            continue
+        }
+        if not session.confirmed or patch_on_its_way(&session.sender) or tell_seat(mut server, idx, now_s, mut frame_alloc) {
+            set all_told = false
+        }
+    }
+    send_parts(mut server, now_s, mut frame_alloc)
+    return all_told
+}
+
+// ---- What comes in ----
+
+fn take_from_clients(server: *mut CampaignServerNet, now_s: f64, frame_alloc: *mut mem::Allocator) {
+    for _taken in 0..SERVER_TAKES_MOST {
+        let step = udp::receive(&mut server.socket, mut frame_alloc, &mut server.rx_buf) orelse break
+        let came = if step as udp::Step.{
+            Got     => step.value
+            Skipped => continue
+            Empty   => break
+        }
+        record_rx(&mut server.telemetry, came.count)
+        take_from_client(mut server, came.from, server.rx_buf.slice(0, came.count), now_s, mut frame_alloc)
+    }
+}
+
+fn take_from_client(server: *mut CampaignServerNet, from: udp::Peer, datagram: []u8, now_s: f64, frame_alloc: *mut mem::Allocator) {
+    if datagram_kind(datagram) == int(DatagramKind.PatchAck) {
+        let ack = decode_patch_ack(datagram, mut frame_alloc) orelse _ { return }
+        let idx = hear_seat(mut server, from, ack.session_token, ack.seat)
+        if idx >= 0 {
+            let _laid_down = take_ack(&mut server.sessions[idx].sender, &ack)
+        }
+        return
+    }
+    let packet = decode_packet(datagram, mut frame_alloc) orelse _ { return }
+    if packet as Packet.{
+        C2S_Hello => {
+            let content = &server.host.world.content
+            if packet.content_digest != content.digest or packet.pack_id != content.pack_id {
+                refuse(mut server, from, fmt(mut frame_alloc, "content mismatch (host runs '${content.pack_id}')"), packet.hello_nonce, mut frame_alloc)
+                return
+            }
+            take_hello(mut server, from, packet.preferred_seat, packet.session_token, packet.hello_nonce, now_s, mut frame_alloc)
+        }
+        C2S_Command => {
+            if hear_seat(mut server, from, packet.session_token, packet.envelope.seat) >= 0 {
+                submit(&mut server.host, packet.envelope)
+            }
+        }
+        C2S_Heartbeat => {
+            let _idx = hear_seat(mut server, from, packet.session_token, packet.seat)
+        }
+        C2S_Leave => {
+            let idx = find_seat_of(server, packet.session_token, packet.seat)
+            if idx >= 0 {
+                end_session(mut server, idx)
+            }
+        }
+        S2C_Welcome, S2C_Reject, S2C_Ack => {}
+    }
+}
+
+// The index of the seat that a message with this token speaks for, or -1 if it does not have that seat.
+fn find_seat_of(server: *CampaignServerNet, token: u64, seat: int) -> int {
+    let idx = find_token_seat(server, token)
+    return if idx >= 0 and server.host.world.seats[idx].seat == seat then idx else -1
+}
+
+// The same, and takes note that the seat was heard. Its client then has its token, and from now on it is part of the
+// campaign. It may have got another address on the way, which counts from here on.
+fn hear_seat(server: *mut CampaignServerNet, from: udp::Peer, token: u64, seat: int) -> int {
+    let idx = find_seat_of(server, token, seat)
+    if idx < 0 {
+        return -1
+    }
+    let mut session = &mut server.sessions[idx]
+    set session.peer      = from
+    set session.silence_s = 0.0
+    set session.confirmed = true
+    if not server.host.connected[idx] {
+        connect_seat(&mut server.host, idx)
+    }
+    return idx
+}
+
+fn end_session(server: *mut CampaignServerNet, idx: int) {
+    let mut session = &mut server.sessions[idx]
+    set session.assigned  = false
+    set session.confirmed = false
+    set session.token     = 0
+    if server.host.connected[idx] {
+        disconnect_seat(&mut server.host, idx)
+    }
+}
+
+// ---- Who gets which seat ----
+
+error Refused { why: Str }
+
+fn refuse(server: *mut CampaignServerNet, peer: udp::Peer, why: Str, hello_nonce: u32, frame_alloc: *mut mem::Allocator) {
+    let reject = Packet.S2C_Reject(reason = why, hello_nonce = hello_nonce)
+    send_packet(&server.socket, &mut server.telemetry, peer, &reject, mut frame_alloc)
+}
+
+fn take_hello(
+    server:         *mut CampaignServerNet,
+    from:           udp::Peer,
+    preferred_seat: int,
+    token:          u64,
+    hello_nonce:    u32,
+    now_s:          f64,
+    frame_alloc:    *mut mem::Allocator,
+) {
+    let idx = find_seat_for(server, from, preferred_seat, token) orelse refused {
+        refuse(mut server, from, refused.why, hello_nonce, mut frame_alloc)
+        return
+    }
+    let mut session = &mut server.sessions[idx]
+    let goes_on  = session.assigned   // else the seat was free
+    let is_again = goes_on and hello_nonce == session.hello_nonce
+    if goes_on and not is_again {
+        let behind = (int(session.hello_nonce) - int(hello_nonce)) & 0xffff_ffff
+        if behind <= HELLO_LATE_MOST {
+            return
+        }
+    }
+    let has_token = token != 0 and (token == session.token or token == pinned_token(&server.host, idx))
+    if not goes_on {
+        set session.token     = if has_token then token else fresh_session_token(server)
+        set session.confirmed = false
+    }
+    set session.assigned  = true
+    set session.peer      = from
+    set session.silence_s = 0.0
+    // What the one before in this seat had ordered and was not carried out yet is thrown away now, and by `connect_seat` too:
+    // the orders of this one count on from the last that was.
+    if has_token {
+        set session.confirmed = true
+        if not is_again or not server.host.connected[idx] {
+            connect_seat(&mut server.host, idx)
+        }
+    } else if not is_again {
+        discard_stale_pending_for_seat(&mut server.host, idx)
+    }
+    if not is_again {
+        set server.feeds += 1
+        set session.hello_nonce  = hello_nonce
+        set session.feed         = server.feeds
+        set session.next_patch_s = now_s
+        open_feed(&mut session.sender, server.host.host_incarnation, session.feed)
+        begin_anew(&mut session.view)
+    }
+    let welcome = Packet.S2C_Welcome(
+        seat             = server.host.world.seats[idx].seat,
+        session_token    = session.token,
+        last_applied_seq = server.host.last_applied_seq[idx],
+        host_incarnation = server.host.host_incarnation,
+        feed             = session.feed,
+        hello_nonce      = hello_nonce,
+    )
+    send_packet(&server.socket, &mut server.telemetry, from, &welcome, mut frame_alloc, again = is_again)
+}
+
+// The index of the seat for who says Hello: the one they have, or a free one.
+fn find_seat_for(server: *CampaignServerNet, from: udp::Peer, preferred_seat: int, token: u64) -> int | Refused {
+    let by_token = find_token_seat(server, token)
+    if by_token >= 0 {
+        return by_token
+    }
+    let by_pin = find_pinned_seat(&server.host, token)
+    if by_pin >= 0 and not server.sessions[by_pin].assigned {
+        return by_pin
+    }
+    let by_peer = find_peer_seat(server, from)
+    if by_peer >= 0 {
+        // The address alone is good enough only for one that may not have got its token yet.
+        if server.sessions[by_peer].confirmed or is_kept_for_another(&server.host, by_peer, token) {
+            return Refused(why = "seat requires matching session token")
+        }
+        return by_peer
+    }
+    let preferred = if preferred_seat >= 0 then cw::seat_index(&server.host.world, preferred_seat) else -1
+    if preferred >= 0 and is_free_for(server, preferred, token) {
+        return preferred
+    }
+    for idx in 0..server.sessions.len() {
+        if is_free_for(server, idx, token) {
+            return idx
+        }
+    }
+    return Refused(why = "all campaign seats are currently occupied")
+}
+
+fn is_free_for(server: *CampaignServerNet, idx: int, token: u64) -> bool {
+    return not server.sessions[idx].assigned and not is_kept_for_another(&server.host, idx, token)
+}
+
+fn find_peer_seat(server: *CampaignServerNet, peer: udp::Peer) -> int {
+    for idx, session in &server.sessions {
+        if session.assigned and udp::same(session.peer, peer) {
+            return idx
+        }
+    }
+    return -1
+}
+
+fn find_token_seat(server: *CampaignServerNet, token: u64) -> int {
+    if token == 0 {
+        return -1
+    }
+    for idx, session in &server.sessions {
+        if session.assigned and session.token == token {
+            return idx
+        }
+    }
+    return -1
+}
+
+fn fresh_session_token(server: *CampaignServerNet) -> u64 {
+    loop {
+        let token = drawn_number()
+        if find_token_seat(server, token) < 0 {
+            return token
+        }
+    }
+}
+
+// ---- The places in a battle, which are kept for those who had them when it began ----
+
+fn battle_seat_for_campaign_slot(host: *CampaignHost, seat_idx: int) -> int {
+    for battle_seat, participant in host.battle_participant_seats {
+        if participant == seat_idx {
+            return battle_seat
+        }
+    }
+    return -1
+}
+
+// The token that the seat's place in the battle that is on belongs to, or 0.
+fn pinned_token(host: *CampaignHost, seat_idx: int) -> u64 {
+    if host.battle_phase == BattlePhase.Idle {
+        return 0
+    }
+    let battle_seat = battle_seat_for_campaign_slot(host, seat_idx)
+    return if battle_seat >= 0 and battle_seat < host.battle_participant_tokens.len() {
+        host.battle_participant_tokens[battle_seat]
+    } else {
+        0
+    }
+}
+
+fn find_pinned_seat(host: *CampaignHost, token: u64) -> int {
+    if token != 0 {
+        for idx in 0..host.world.seats.len() {
+            if pinned_token(host, idx) == token {
+                return idx
+            }
+        }
+    }
+    return -1
+}
+
+fn is_kept_for_another(host: *CampaignHost, seat_idx: int, token: u64) -> bool {
+    let pinned = pinned_token(host, seat_idx)
+    return pinned != 0 and pinned != token
+}
+
+// While a battle is on, gives each place in it to the session that has its seat first, so that one who falls out is known
+// on coming back.
+fn pin_participant_session_tokens(server: *mut CampaignServerNet) {
+    if server.host.battle_phase == BattlePhase.Idle {
+        return
+    }
+    for battle_seat in 0..min(server.host.battle_participant_seats.len(), server.host.battle_participant_tokens.len()) {
+        let idx = server.host.battle_participant_seats[battle_seat]
+        if idx < 0 or idx >= server.sessions.len() or server.host.battle_participant_tokens[battle_seat] != 0 {
+            continue
+        }
+        if server.sessions[idx].assigned and server.sessions[idx].confirmed {
+            set server.host.battle_participant_tokens[battle_seat] = server.sessions[idx].token
+        }
+    }
+}
+
+fn invitation_for(server: *CampaignServerNet, idx: int) -> Invitation {
+    let host   = &server.host
+    let pinned = pinned_token(host, idx)
+    let place  = battle_seat_for_campaign_slot(host, idx)
+    if pinned == 0 or pinned != server.sessions[idx].token or place >= host.battle_keys.len() {
+        return Invitation.absent()
+    }
+    return Invitation(battle_gen = host.battle_gen, battle_seat = place, battle_key = host.battle_keys[place])
+}
+
+// ---- What goes out ----
+
+fn send_receipts(server: *mut CampaignServerNet, now_s: f64, receipts: []CommandReceipt, frame_alloc: *mut mem::Allocator) {
+    for receipt in receipts {
+        let idx = cw::seat_index(&server.host.world, receipt.seat)
+        if idx < 0 or not server.sessions[idx].confirmed {
+            continue
+        }
+        let ack = Packet.S2C_Ack(host_incarnation = server.host.host_incarnation, receipt = receipt)
+        send_packet(&server.socket, &mut server.telemetry, server.sessions[idx].peer, &ack, mut frame_alloc)
+        set server.sessions[idx].next_patch_s = now_s
+    }
+}
+
+// Sends every seat where the parties in sight are, once a sample is due. All seats share the company, so they see the same.
+fn send_motion(server: *mut CampaignServerNet, now_s: f64, frame_alloc: *mut mem::Allocator) {
+    let moment = next_moment(&mut server.sampler, &server.host, server.stepped_s) orelse return
+    let world  = &server.host.world
+    let mut in_sight = parties_in_sight(world, mut frame_alloc)
+    mut in_sight.push(mut frame_alloc, world.player_party)
+    for mut session in &mut server.sessions {
+        if not session.confirmed {
+            continue
+        }
+        for part in 0..motion_parts(in_sight.len()) {
+            let datagram = encode_motion(&server.host, &moment, session.feed, in_sight, part, mut frame_alloc)
+            send_datagram(&server.socket, &mut server.telemetry, session.peer, datagram, Carried.Motion, mut frame_alloc)
+            count_sent(&mut session.sender, now_s, datagram.len())
+        }
+    }
+}
+
+// Of the seats that are due and have nothing on its way, the one that has waited longest, or -1. Only one is told in each
+// step, so that no step has the work of all of them.
+fn longest_waiting(server: *CampaignServerNet, now_s: f64) -> int {
+    let mut longest = -1
+    for idx, session in &server.sessions {
+        if not session.confirmed or session.next_patch_s > now_s or patch_on_its_way(&session.sender) {
+            continue
+        }
+        if longest < 0 or session.next_patch_s < server.sessions[longest].next_patch_s {
+            set longest = idx
+        }
+    }
+    return longest
+}
+
+// Sets a patch with all that has changed for a seat on its way. False if nothing has.
+fn tell_seat(server: *mut CampaignServerNet, idx: int, now_s: f64, frame_alloc: *mut mem::Allocator) -> bool {
+    let began  = time::Instant.now()
+    let invite = invitation_for(server, idx)
+    let clock  = clock_snapshot(&server.host, mut frame_alloc)
+    let mut session = &mut server.sessions[idx]
+    set session.next_patch_s = now_s + PATCH_EVERY_S
+    let scene                = host_scene(&mut session.view, &server.host.world, &clock, invite, idx, mut frame_alloc)
+    let made                 = make_patch(&mut session.view, &scene, mut frame_alloc)
+    set server.last_view_ms += ms_since(began)
+    let patch = made orelse return false
+    send_patch(&mut session.sender, patch)
+    return true
+}
+
+fn send_parts(server: *mut CampaignServerNet, now_s: f64, frame_alloc: *mut mem::Allocator) {
+    for mut session in &mut server.sessions {
+        if not session.confirmed {
+            continue
+        }
+        loop {
+            let part = next_part(&mut session.sender, now_s, mut frame_alloc) orelse break
+            send_datagram(&server.socket, &mut server.telemetry, session.peer, part.datagram, Carried.Patch, mut frame_alloc, again = part.again)
+        }
+    }
+}

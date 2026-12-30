@@ -89,28 +89,14 @@ pub fn save_host_world(host: *cnet::CampaignHost, path: Str, scratch: *mut mem::
     return true
 }
 
-// Pure P0-2 invite retirement predicate: retains any buffered invite whose `invite_gen > snap_gen`
-// (even when the decoded snapshot is still `Idle(gen=N-1)`), and retires only when `snap_gen > invite_gen`
-// or (`snap_gen == invite_gen` and `snap_phase` is `Idle`, `Reconciling`, or `Aborted`).
-pub fn should_retire_battle_invite(invite_gen: u64, snap_phase: cnet::BattlePhase, snap_gen: u64) -> bool {
-    return cnet::should_retire_battle_invite(invite_gen, snap_phase, snap_gen)
-}
-
-pub fn reconcile_buffered_invite(client: *mut cnet::CampaignClientNet, snap_phase: cnet::BattlePhase, snap_gen: u64) -> bool {
-    return cnet::reconcile_buffered_invite(mut client, snap_phase, snap_gen)
-}
-
 // Single authoritative campaign network + loopback-host pump called during campaign ticks,
 // cooperative preparation, `Served.join_pumped`, `BattleLoop.join_pumped`, active 3D battle frames,
 // `Decided`, `Withdrawing`, and `Reconciling`.
 pub struct CampaignNetPump {
     pub local_server:       ?*mut cnet::CampaignServerNet,
     pub client:             *mut cnet::CampaignClientNet,
-    pub content:            cw::CampaignContent,
-    pub snap_arena_a:       *mut mem::Arena,
-    pub snap_arena_b:       *mut mem::Arena,
-    pub active_slot:        *mut int,
-    pub current_snap:       *mut ?cnet::DecodedSnapshot,
+    pub now_s:              f64,   // the time that both ends of the link go by
+    last_pass:              time::Instant,
     pub err_arena:          *mut mem::Arena,
     pub pump_scratch:       *mut mem::Arena,
     pub ui_state:           *mut pal::CampaignUiState,
@@ -119,14 +105,54 @@ pub struct CampaignNetPump {
     pub post_save_retry_cd: f64,
 }
 
+pub fn CampaignNetPump.create(
+    local_server: ?*mut cnet::CampaignServerNet,
+    client:       *mut cnet::CampaignClientNet,
+    err_arena:    *mut mem::Arena,
+    pump_scratch: *mut mem::Arena,
+    ui_state:     *mut pal::CampaignUiState,
+    save_path:        Str  = "",
+    freeze_host_step: bool = false,
+) -> CampaignNetPump {
+    return CampaignNetPump(
+        local_server       = local_server,
+        client             = client,
+        now_s              = 0.0,
+        last_pass          = time::Instant.now(),
+        err_arena          = err_arena,
+        pump_scratch       = pump_scratch,
+        ui_state           = ui_state,
+        save_path          = save_path,
+        freeze_host_step   = freeze_host_step,
+        post_save_retry_cd = 0.0,
+    )
+}
+
+// What there is to draw and to decide by, if anything.
+pub fn told(net: *CampaignNetPump) -> ?*cnet::Mirror {
+    return cnet::mirror_to_show(net.client)
+}
+
+// Lets the link's time go by, and returns how much: all that really went by, and at least as much as the game goes on, so
+// that a game run faster than it is watched hears of its host as often as any other.
+fn pass_time(net: *mut CampaignNetPump, dt_s: f64) -> f64 {
+    let waited_s      = max(net.last_pass.elapsed().secs(), dt_s)
+    set net.last_pass = time::Instant.now()
+    set net.now_s += waited_s
+    return waited_s
+}
+
+// `dt_s` is how far the client's own host goes on, and the map with it. True when the mirror has changed.
 #alloc pub fn pump(net: *mut CampaignNetPump, dt_s: f64) -> bool {
     let mut scratch = mut net.pump_scratch.allocator()
+    let waited_s = pass_time(mut net, dt_s)
     if net.post_save_retry_cd > 0.0 {
         set net.post_save_retry_cd = max(0.0, net.post_save_retry_cd - max(0.0, dt_s))
     }
-    if let mut srv = net.local_server {
+    // Another's host does not wait for a slow frame, so its map goes on by all the time that went by.
+    let played_s = if let mut srv = net.local_server {
         let step_dt = if net.freeze_host_step then 0.0 else dt_s
-        #alloc cnet::poll_and_step(mut srv, step_dt, &mut scratch)
+        #alloc cnet::poll_and_step(mut srv, net.now_s, step_dt, &mut scratch)
         // Post-battle autosave is strictly gated on `BattlePhase.Idle`; `needs_post_battle_save` is cleared
         // ONLY inside `flush_post_battle_save_if_idle` once the atomic write confirms success.
         if net.save_path != "" and srv.host.needs_post_battle_save and srv.host.battle_phase == cnet::BattlePhase.Idle and net.post_save_retry_cd <= 0.0 {
@@ -135,16 +161,15 @@ pub struct CampaignNetPump {
             }
         }
         mut net.err_arena.free_all()
+        dt_s
+    } else {
+        waited_s
     }
-    let prev_epoch = net.client.host_incarnation_epoch
-    let got_snap   = cnet::poll_client(mut net.client, dt_s, &mut scratch)
+    let prev_epoch  = net.client.host_incarnation_epoch
+    let has_changed = cnet::poll_client(mut net.client, net.now_s, &mut scratch)
+    cnet::play_motion(mut net.client, played_s)
     if net.client.host_incarnation_epoch != prev_epoch {
         set net.ui_state.last_ack_seq_seen = 0
-        if not got_snap {
-            set *net.current_snap = none
-            mut net.snap_arena_a.free_all()
-            mut net.snap_arena_b.free_all()
-        }
     }
     if net.client.server_timed_out and not net.ui_state.was_timed_out {
         set net.ui_state.was_timed_out = true
@@ -160,32 +185,6 @@ pub struct CampaignNetPump {
     } else if not net.client.rejected and net.ui_state.was_rejected {
         set net.ui_state.was_rejected = false
     }
-    if got_snap {
-        let cur_slot  = *net.active_slot
-        let next_slot = 1 - cur_slot
-        let mut next_alloc = if next_slot == 0 {
-            mut net.snap_arena_a.free_all()
-            mut net.snap_arena_a.allocator()
-        } else {
-            mut net.snap_arena_b.free_all()
-            mut net.snap_arena_b.allocator()
-        }
-        if let mut decoded = cnet::decode_host_snapshot(
-            net.client.latest_snapshot_bytes.slice(0, net.client.latest_snapshot_bytes.len()),
-            net.content,
-            &mut next_alloc,
-            accept_edited = false,
-        ) {
-            set *net.current_snap         = some(decoded)
-            set net.ui_state.snap_age_sec = 0.0
-            if cur_slot == 0 {
-                mut net.snap_arena_a.free_all()
-            } else {
-                mut net.snap_arena_b.free_all()
-            }
-            set *net.active_slot = next_slot
-        }
-    }
     if let ack = cnet::client_last_ack(net.client, &mut scratch) {
         if ack.seq > net.ui_state.last_ack_seq_seen {
             set net.ui_state.last_ack_seq_seen = ack.seq
@@ -193,7 +192,45 @@ pub struct CampaignNetPump {
         }
     }
     mut net.pump_scratch.free_all()
-    return got_snap
+    return has_changed
+}
+
+// Tells and shows all that the client's own host holds now, while the game stands still: after loading, and after a scene
+// was set up in its world. False if there is no such host, or if it takes longer than `most_s`.
+#alloc pub fn catch_up(net: *mut CampaignNetPump, most_s: f64 = 5.0) -> bool {
+    let mut srv = net.local_server orelse return false
+    let last_s = net.now_s + most_s
+    loop {
+        let mut scratch = mut net.pump_scratch.allocator()
+        let _ = pass_time(mut net, 0.0)
+        let all_told = cnet::tell_all_now(mut srv, net.now_s, &mut scratch)
+        let _ = cnet::poll_client(mut net.client, net.now_s, &mut scratch)
+        mut net.pump_scratch.free_all()
+        if all_told and net.client.is_told {
+            cnet::skip_motion(mut net.client)
+            return told(net) != none
+        }
+        if net.now_s >= last_s or net.client.rejected {
+            return false
+        }
+        os::sleep(0.002)
+    }
+}
+
+// Waits until the host, the client's own or another's, has let it in and told it all there is to show.
+#alloc pub fn join(net: *mut CampaignNetPump, most_s: f64) -> bool {
+    if net.local_server != none {
+        return #alloc catch_up(mut net, most_s = most_s)
+    }
+    let last_s = net.now_s + most_s
+    while told(net) == none {
+        if net.now_s >= last_s or net.client.rejected {
+            return false
+        }
+        let _ = #alloc pump(mut net, 0.0)
+        os::sleep(0.005)
+    }
+    return true
 }
 
 // ---- P1-6: Retry-Safe Control Command Submission (`BattleReady` & `FinishBattle`) ----
@@ -237,8 +274,8 @@ pub fn queue_ready_intent(state: *mut ReadyCommandState, battle_gen: u64, ok: bo
 pub fn flush_ready_intent(
     state:           *mut ReadyCommandState,
     client:          *mut cnet::CampaignClientNet,
-    snap_phase:      cnet::BattlePhase,
-    snap_gen:        u64,
+    told_phase:      cnet::BattlePhase,
+    told_gen:        u64,
     active_seat:     int,
     ready_seat_mask: u32,
     scratch:         *mut mem::Allocator,
@@ -246,13 +283,13 @@ pub fn flush_ready_intent(
     if state.pending_gen == u64(0) {
         return false
     }
-    if snap_phase != cnet::BattlePhase.Preparing or snap_gen != state.pending_gen {
+    if told_phase != cnet::BattlePhase.Preparing or told_gen != state.pending_gen {
         set state.pending_gen = u64(0)
         set state.sent_seq    = -1
         return false
     }
     if state.pending_ok and (ready_seat_mask & panels::seat_bit_u32(active_seat)) != u32(0) {
-        set state.sent_gen    = snap_gen
+        set state.sent_gen    = told_gen
         set state.sent_ok     = true
         set state.pending_gen = u64(0)
         return false
@@ -310,16 +347,16 @@ pub fn ensure_live_intent_for_gen(intent: *mut LiveControlIntent, battle_gen: u6
     }
 }
 
-pub fn reconcile_live_control_intent(intent: *mut LiveControlIntent, snap_phase: cnet::BattlePhase, snap_gen: u64) {
-    if intent.battle_gen == u64(0) or snap_gen == u64(0) {
+pub fn reconcile_live_control_intent(intent: *mut LiveControlIntent, told_phase: cnet::BattlePhase, told_gen: u64) {
+    if intent.battle_gen == u64(0) or told_gen == u64(0) {
         return
     }
-    if snap_gen > intent.battle_gen {
+    if told_gen > intent.battle_gen {
         set *intent = LiveControlIntent.for_gen(u64(0))
         return
     }
-    if snap_gen == intent.battle_gen {
-        let terminal = if snap_phase as cnet::BattlePhase.{
+    if told_gen == intent.battle_gen {
+        let terminal = if told_phase as cnet::BattlePhase.{
             Idle, Reconciling, Aborted               => true
             Preparing, Running, Decided, Withdrawing => false
         }
@@ -440,22 +477,22 @@ pub fn BattleEntryPolicy.fresh() -> BattleEntryPolicy {
     )
 }
 
-pub fn observe_authoritative_snapshot(policy: *mut BattleEntryPolicy, phase: cnet::BattlePhase, snap_gen: u64) {
-    if snap_gen == u64(0) {
+pub fn observe_battle(policy: *mut BattleEntryPolicy, phase: cnet::BattlePhase, told_gen: u64) {
+    if told_gen == u64(0) {
         return
     }
-    if snap_gen > u64(1) and ((snap_gen - u64(1)) > policy.authoritatively_finished_gen) {
-        set policy.authoritatively_finished_gen = snap_gen - u64(1)
+    if told_gen > u64(1) and ((told_gen - u64(1)) > policy.authoritatively_finished_gen) {
+        set policy.authoritatively_finished_gen = told_gen - u64(1)
     }
     let terminal_phase = if phase as cnet::BattlePhase.{
         Idle, Reconciling, Aborted               => true
         Preparing, Running, Decided, Withdrawing => false
     }
     if terminal_phase {
-        if snap_gen > policy.authoritatively_finished_gen {
-            set policy.authoritatively_finished_gen = snap_gen
+        if told_gen > policy.authoritatively_finished_gen {
+            set policy.authoritatively_finished_gen = told_gen
         }
-        if policy.failed_gen <= snap_gen {
+        if policy.failed_gen <= told_gen {
             set policy.failed_gen       = u64(0)
             set policy.reentry_attempts = 0
             set policy.next_reentry_sec = 0.0
@@ -488,8 +525,8 @@ pub fn record_unrecoverable_gen_failure(policy: *mut BattleEntryPolicy, battle_g
     }
 }
 
-pub fn can_enter_battle_gen(policy: *BattleEntryPolicy, phase: cnet::BattlePhase, snap_gen: u64, now_sec: f64) -> bool {
-    if snap_gen == u64(0) or snap_gen <= policy.authoritatively_finished_gen {
+pub fn can_enter_battle_gen(policy: *BattleEntryPolicy, phase: cnet::BattlePhase, told_gen: u64, now_sec: f64) -> bool {
+    if told_gen == u64(0) or told_gen <= policy.authoritatively_finished_gen {
         return false
     }
     let enterable_phase = if phase as cnet::BattlePhase.{
@@ -499,7 +536,7 @@ pub fn can_enter_battle_gen(policy: *BattleEntryPolicy, phase: cnet::BattlePhase
     if not enterable_phase {
         return false
     }
-    if policy.failed_gen == snap_gen {
+    if policy.failed_gen == told_gen {
         if policy.reentry_attempts >= MAX_REENTRY_ATTEMPTS {
             return false
         }
@@ -1339,7 +1376,7 @@ struct LiveHookCtx {
     gl_errors:            int,
 }
 
-// Pumps campaign heartbeats/snapshots during battle join and returns `false` as soon as the campaign
+// Pumps the campaign during battle join and returns `false` as soon as the campaign
 // host changes incarnation, leaves `battle_gen`, or transitions to a terminal phase (`Idle`, `Aborted`, `Reconciling`).
 #alloc pub fn pump_battle_join_keepalive(net_pump: *mut CampaignNetPump, battle_gen: u64, dt_s: f64) -> bool {
     let prev_inc = net_pump.client.host_incarnation
@@ -1347,11 +1384,11 @@ struct LiveHookCtx {
     if prev_inc != u64(0) and net_pump.client.host_incarnation != u64(0) and net_pump.client.host_incarnation != prev_inc {
         return false
     }
-    if let snap = net_pump.current_snap {
-        if snap.clock.battle.battle_gen != battle_gen {
+    if let mirror = told(net_pump) {
+        if mirror.clock.battle.battle_gen != battle_gen {
             return false
         }
-        let ended = if snap.clock.battle.phase as cnet::BattlePhase.{
+        let ended = if mirror.clock.battle.phase as cnet::BattlePhase.{
             Idle, Aborted, Reconciling               => true
             Preparing, Running, Decided, Withdrawing => false
         }
@@ -1363,7 +1400,7 @@ struct LiveHookCtx {
 }
 
 // Invoked continuously during BOTH `Served.join_pumped` (`Hello`/`Cookie`/`Accept`) AND
-// `BattleLoop.join_pumped` (first snapshot wait): keeps campaign heartbeats/snapshots flowing,
+// `BattleLoop.join_pumped` (first snapshot wait): keeps the campaign going,
 // polls OS window-close events, and aborts immediately when host leaves the active battle gen.
 #alloc fn hook_pump(ctx: *mut LiveHookCtx, dt_s: f64) -> bool {
     let mut ignored_scroll: f32 = 0.0
@@ -1394,12 +1431,8 @@ struct LiveHookCtx {
         return false
     }
 
-    let snap = if let cur_snap = ctx.pump.current_snap {
-        cur_snap
-    } else {
-        return true
-    }
-    let battle = &snap.clock.battle
+    let mirror = told(ctx.pump) orelse return true
+    let battle = &mirror.clock.battle
     let ended  = if battle.phase as cnet::BattlePhase.{
         Idle, Aborted, Reconciling               => true
         Preparing, Running, Decided, Withdrawing => false
@@ -1567,18 +1600,14 @@ struct LiveHookCtx {
 }
 
 #alloc fn hook_overlay(ctx: *mut LiveHookCtx, w: f32, h: f32) {
-    let snap = if let cur_snap = ctx.pump.current_snap {
-        cur_snap
-    } else {
-        return
-    }
+    let mirror = told(ctx.pump) orelse return
     let scale  = ctx.campaign_ui_renderer.atlas.scale
     let view_w = w / scale
     let view_h = h / scale
     let mut scratch = mut ctx.pump.pump_scratch.allocator()
     let cmds = panels::build_live_battle_overlay(
         mut ctx.overlay_layout,
-        &snap.clock.battle,
+        &mirror.clock.battle,
         ctx.active_seat,
         ctx.withdraw_confirm,
         view_w,
@@ -1598,7 +1627,7 @@ struct LiveHookCtx {
     let cap_w = int(w)
     let cap_h = int(h)
     if cap_w > 0 and cap_h > 0 and not ctx.auto_cfg.capture_failed {
-        let want_mid = ctx.auto_cfg.mid_battle_shot != "" and not ctx.auto_cfg.captured_mid and snap.clock.battle.phase == cnet::BattlePhase.Running and ((ctx.auto_cfg.mid_shot_frame > 0 and ctx.battle_frames >= ctx.auto_cfg.mid_shot_frame) or (ctx.auto_cfg.mid_shot_time_s > 0.0 and ctx.battle_elapsed_s >= ctx.auto_cfg.mid_shot_time_s))
+        let want_mid = ctx.auto_cfg.mid_battle_shot != "" and not ctx.auto_cfg.captured_mid and mirror.clock.battle.phase == cnet::BattlePhase.Running and ((ctx.auto_cfg.mid_shot_frame > 0 and ctx.battle_frames >= ctx.auto_cfg.mid_shot_frame) or (ctx.auto_cfg.mid_shot_time_s > 0.0 and ctx.battle_elapsed_s >= ctx.auto_cfg.mid_shot_time_s))
         if want_mid {
             if (ctx.auto_cfg.expected_shot_w > 0 and cap_w != ctx.auto_cfg.expected_shot_w) or (ctx.auto_cfg.expected_shot_h > 0 and cap_h != ctx.auto_cfg.expected_shot_h) {
                 let msg = fmt(&mut scratch, "mid-battle PNG dimension mismatch: expected ${ctx.auto_cfg.expected_shot_w}x${ctx.auto_cfg.expected_shot_h}, got ${cap_w}x${cap_h}")
@@ -1610,9 +1639,9 @@ struct LiveHookCtx {
                 set ctx.auto_cfg.captured_mid_h = cap_h
             }
         }
-        let want_vic = ctx.auto_cfg.victory_shot != "" and not ctx.auto_cfg.captured_victory and not ctx.auto_cfg.capture_failed and snap.clock.battle.phase == cnet::BattlePhase.Decided
+        let want_vic = ctx.auto_cfg.victory_shot != "" and not ctx.auto_cfg.captured_victory and not ctx.auto_cfg.capture_failed and mirror.clock.battle.phase == cnet::BattlePhase.Decided
         if want_vic {
-            if snap.clock.battle.verdict_hint != cw::BattleVerdict.PlayerWon {
+            if mirror.clock.battle.verdict_hint != cw::BattleVerdict.PlayerWon {
                 let msg = "victory banner capture requires PlayerWon verdict"
                 eprintln("campaign capture: ${msg}")
                 record_capture_failure(mut ctx.auto_cfg, msg)
@@ -1648,24 +1677,19 @@ fn clone_choices(allocator: *mut mem::Allocator, src: choices::Choices) -> choic
 }
 
 fn host_still_active_for_gen(net_pump: *CampaignNetPump, battle_gen: u64) -> bool {
-    let snap = if let cur = net_pump.current_snap {
-        cur
-    } else {
+    let mirror = told(net_pump) orelse return false
+    if mirror.clock.battle.battle_gen != battle_gen {
         return false
     }
-    if snap.clock.battle.battle_gen != battle_gen {
-        return false
-    }
-    return if snap.clock.battle.phase as cnet::BattlePhase.{
+    return if mirror.clock.battle.phase as cnet::BattlePhase.{
         Preparing, Running, Decided, Withdrawing => true
         Idle, Reconciling, Aborted               => false
     }
 }
 
 fn handle_post_battle_reentry_state(ctrl: *mut BattleController, net_pump: *mut CampaignNetPump, battle_gen: u64, window_closed: bool, local_interrupted: bool) {
-    if let snap = net_pump.current_snap {
-        observe_authoritative_snapshot(&mut ctrl.entry_policy, snap.clock.battle.phase, snap.clock.battle.battle_gen)
-        let _ = reconcile_buffered_invite(mut net_pump.client, snap.clock.battle.phase, snap.clock.battle.battle_gen)
+    if let mirror = told(net_pump) {
+        observe_battle(&mut ctrl.entry_policy, mirror.clock.battle.phase, mirror.clock.battle.battle_gen)
     }
     if window_closed {
         record_unrecoverable_gen_failure(&mut ctrl.entry_policy, battle_gen)
@@ -1942,25 +1966,15 @@ fn handle_post_battle_reentry_state(ctrl: *mut BattleController, net_pump: *mut 
             set ctrl.ready_cmd    = ReadyCommandState.idle()
             set ctrl.live_intent  = LiveControlIntent.for_gen(u64(0))
             set net_pump.ui_state.last_ack_seq_seen = 0
-            if not net_pump.client.has_snapshot {
-                set *net_pump.current_snap = none
-                mut net_pump.snap_arena_a.free_all()
-                mut net_pump.snap_arena_b.free_all()
-            }
         }
         set ctrl.last_host_incarnation = cur_inc
     }
 
-    let battle = if let snap = net_pump.current_snap {
-        snap.clock.battle
-    } else {
-        return false
-    }
+    let mirror = told(net_pump) orelse return false
+    let battle = mirror.clock.battle
 
-    // Reconcile buffered private invite, authoritative generation status, and live control intents BEFORE any phase gate.
-    // Never retires a newer-gen ACKed invite (`invite_gen > battle.battle_gen`) on a stale `Idle` snapshot.
-    let _ = reconcile_buffered_invite(mut net_pump.client, battle.phase, battle.battle_gen)
-    observe_authoritative_snapshot(&mut ctrl.entry_policy, battle.phase, battle.battle_gen)
+    // What is known of the battle's generation and what the player wants of it come before any phase gate.
+    observe_battle(&mut ctrl.entry_policy, battle.phase, battle.battle_gen)
     reconcile_live_control_intent(&mut ctrl.live_intent, battle.phase, battle.battle_gen)
 
     let terminal_phase = if battle.phase as cnet::BattlePhase.{
@@ -2009,7 +2023,7 @@ fn handle_post_battle_reentry_state(ctrl: *mut BattleController, net_pump: *mut 
         if battle.battle_gen <= ctrl.entry_policy.authoritatively_finished_gen {
             return false
         }
-        if not battle.has_spec or not net_pump.client.has_battle_invite or net_pump.client.invite_battle_gen != battle.battle_gen {
+        if not battle.has_spec or mirror.invite.battle_gen != battle.battle_gen {
             return false
         }
 
@@ -2141,15 +2155,12 @@ struct HeadlessPrepOps {
     marked:        *marks::Marks,
     assets:        *wscene::RenderAssets,
 ) -> bool | PrepareError {
-    let battle = if let snap = net_pump.current_snap {
-        snap.clock.battle
-    } else {
-        return false
-    }
+    let mirror = told(net_pump) orelse return false
+    let battle = mirror.clock.battle
     if not can_enter_battle_gen(&ctrl.entry_policy, battle.phase, battle.battle_gen, ctrl.clock_sec) {
         return false
     }
-    if not battle.has_spec or battle.battle_port <= 0 or not net_pump.client.has_battle_invite or net_pump.client.invite_battle_gen != battle.battle_gen {
+    if not battle.has_spec or battle.battle_port <= 0 or mirror.invite.battle_gen != battle.battle_gen {
         return false
     }
     if let job_ref = &ctrl.prep_job {
@@ -2293,20 +2304,17 @@ struct HeadlessJoinPumpCtx {
         return StepResult(entered_battle = false, window_closed = false)
     }
 
-    let battle = if let snap = net_pump.current_snap {
-        snap.clock.battle
-    } else {
-        return StepResult(entered_battle = false, window_closed = false)
-    }
+    let mirror = told(net_pump) orelse return StepResult(entered_battle = false, window_closed = false)
+    let battle = mirror.clock.battle
 
     // Active participant entering or re-entering Running / Decided / Withdrawing:
     if not can_enter_battle_gen(&ctrl.entry_policy, battle.phase, battle.battle_gen, ctrl.clock_sec) {
         return StepResult(entered_battle = false, window_closed = false)
     }
-    if battle.battle_port <= 0 or not net_pump.client.has_battle_invite or net_pump.client.invite_battle_gen != battle.battle_gen {
+    if battle.battle_port <= 0 or mirror.invite.battle_gen != battle.battle_gen {
         return StepResult(entered_battle = false, window_closed = false)
     }
-    let battle_key = net_pump.client.invite_battle_key
+    let battle_key = mirror.invite.battle_key
 
     // Ensure we have a matching `PreparedBattle` (prepared during `Preparing`, or cooperatively rebuilt on re-entry/late join).
     let needs_prepare = if let prep_ref = &ctrl.prepared then prep_ref.battle_gen != battle.battle_gen else true

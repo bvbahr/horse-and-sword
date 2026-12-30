@@ -1,0 +1,389 @@
+// A client's end of the campaign's link. It asks for a seat, sends the player's commands in their order, and lays down what
+// the host tells of the world in its mirror.
+import "std/math"
+import "std/time"
+import "../campaign_world" as cw
+import "../net/udp"
+
+let HEARTBEAT_EVERY_S: f64  = 0.5
+let COMMAND_RESEND_S: f64   = 0.15
+let HELLO_RESEND_S: f64     = 0.25
+let CLIENT_TAKES_MOST       = 256
+pub let MAX_CLIENT_INFLIGHT = 64
+
+struct InflightCommand {
+    stored:      StoredEnvelope,
+    last_sent_s: f64,   // negative infinity if it has not gone yet
+}
+
+pub own struct CampaignClientNet {
+    pub socket:                 own udp::Socket,
+    pub server:                 udp::Peer,
+    pub preferred_seat:         int,
+    pub assigned_seat:          int,    // -1 while it asks for one
+    pub session_token:          u64,
+    pub host_incarnation:       u64,
+    pub host_incarnation_epoch: u64,    // how often the host turned out to be another one
+    pub mirror:                 Mirror,
+    pub playback:               MotionPlayback,
+    pub is_told:                bool,   // the mirror holds what the host told in this session
+    holds_world:                bool,   // the mirror holds all that a host has told, if only in the last session
+    holds_places:               bool,   // and knows where the company is
+    pub part_came_s:            f64,    // when the host last sent something new of what it tells
+    pub rejected:               bool,
+    rejected_reason:            FixedText,
+    pub server_timed_out:       bool,
+    pub server_timeout_s:       f64,
+    receiver:                   PatchReceiver,
+    hello_nonce:                u32,
+    next_seq:                   int,
+    inflight:                   Array[InflightCommand],
+    last_receipt:               StoredReceipt,
+    next_hello_s:               f64,
+    next_heartbeat_s:           f64,
+    silence_s:                  f64,
+    last_run_s:                 f64,
+    rx_buf:                     Array[u8],
+    pub telemetry:              NetTelemetry,
+    pub last_net_ms:            f64,
+    pub last_lay_ms:            f64,    // laying down a patch, or 0 if none came
+    pub allocator:              *mut mem::Allocator,
+}
+
+// `content` must be the host's. The allocator must have the room that `Mirror.create` asks for.
+pub #alloc fn CampaignClientNet.open(
+    server:         udp::Peer,
+    preferred_seat: int,
+    content:        cw::CampaignContent,
+    allocator:      *mut mem::Allocator,
+    scratch:        *mut mem::Allocator,
+    session_token: u64 = u64(0),
+) -> own CampaignClientNet | udp::SocketFailed {
+    let bind_address = if udp::loopback(server.address) then udp::LOOPBACK else u32(0)
+    let own socket   = udp::Socket.open(mut allocator, bind_address, 0) orelse return
+    let mut mirror   = #alloc Mirror.create(content, 0, mut allocator, mut scratch)
+    let mut playback = MotionPlayback.create(&mirror.world, mut allocator)
+    return CampaignClientNet(
+        socket                 = own socket,
+        server                 = server,
+        preferred_seat         = preferred_seat,
+        assigned_seat          = -1,
+        session_token          = session_token,
+        host_incarnation       = 0,
+        host_incarnation_epoch = 0,
+        mirror                 = mirror,
+        playback               = playback,
+        is_told                = false,
+        holds_world            = false,
+        holds_places           = false,
+        part_came_s            = 0.0,
+        rejected               = false,
+        rejected_reason        = FixedText.empty(),
+        server_timed_out       = false,
+        server_timeout_s       = SILENCE_MOST_S,
+        receiver               = PatchReceiver.create(mut allocator),
+        hello_nonce            = u32(drawn_number() >> 32),
+        next_seq               = 1,
+        inflight               = Array[InflightCommand].with_cap(mut allocator, MAX_CLIENT_INFLIGHT),
+        last_receipt           = StoredReceipt.empty(),
+        next_hello_s           = math::NEG_INF,
+        next_heartbeat_s       = math::NEG_INF,
+        silence_s              = 0.0,
+        last_run_s             = 0.0,
+        rx_buf                 = Array[u8].with_len(mut allocator, MAX_DATAGRAM_BYTES),
+        telemetry              = NetTelemetry.empty(),
+        last_net_ms            = 0.0,
+        last_lay_ms            = 0.0,
+        allocator              = allocator,
+    )
+}
+
+pub fn close_client(client: own CampaignClientNet) {
+    udp::close(own client.socket)
+}
+
+// Gives up the seat. The host hears it if the datagram gets through, and else from the silence.
+pub fn disconnect_client(client: *mut CampaignClientNet, frame_alloc: *mut mem::Allocator) {
+    if client.assigned_seat >= 0 {
+        let leave = Packet.C2S_Leave(seat = client.assigned_seat, session_token = client.session_token)
+        send_to_host(mut client, &leave, mut frame_alloc)
+    }
+}
+
+// What there is to show, if anything. While the link is down that is still what was told last, but not once another host
+// or another seat has taken its place.
+pub fn mirror_to_show(client: *CampaignClientNet) -> ?*Mirror {
+    return if client.holds_world and client.holds_places then some(&client.mirror) else none
+}
+
+pub fn client_has_inflight_seq(client: *CampaignClientNet, seq: int) -> bool {
+    for command in &client.inflight {
+        if command.stored.seq == seq {
+            return true
+        }
+    }
+    return false
+}
+
+pub fn client_inflight_len(client: *CampaignClientNet) -> int {
+    return client.inflight.len()
+}
+
+pub fn client_last_ack(client: *CampaignClientNet, allocator: *mut mem::Allocator) -> ?CommandReceipt {
+    return if client.last_receipt.valid then some(restore_receipt(&client.last_receipt, mut allocator)) else none
+}
+
+pub fn client_last_ack_ok(client: *CampaignClientNet, seq: int) -> bool {
+    return client.last_receipt.valid and client.last_receipt.seq == seq and client.last_receipt.ok
+}
+
+pub fn client_rejected_reason(client: *CampaignClientNet, allocator: *mut mem::Allocator) -> Str {
+    return fixed_to_str(&client.rejected_reason, mut allocator)
+}
+
+// Takes on a command and gives back its number, or -1 if there is no seat to command from or too much is under way.
+pub fn send_command(client: *mut CampaignClientNet, kind: CommandKind, frame_alloc: *mut mem::Allocator) -> int {
+    if client.assigned_seat < 0 or client.inflight.len() >= MAX_CLIENT_INFLIGHT {
+        return -1
+    }
+    let seq = client.next_seq
+    set client.next_seq += 1
+    mut client.inflight.push(mut client.allocator, InflightCommand(
+        stored      = store_envelope(&CommandEnvelope(seat = client.assigned_seat, seq = seq, kind = kind)),
+        last_sent_s = math::NEG_INF,
+    ))
+    send_first_command(mut client, client.last_run_s, mut frame_alloc)
+    return seq
+}
+
+// Takes what the host sent, and sends what is due. True when the mirror has changed. `now_s` is real time.
+pub fn poll_client(client: *mut CampaignClientNet, now_s: f64, frame_alloc: *mut mem::Allocator) -> bool {
+    let began              = time::Instant.now()
+    set client.last_lay_ms = 0.0
+    set client.silence_s += waited_s(client.last_run_s, now_s)
+    set client.last_run_s = now_s
+    take_from_host(mut client, now_s, mut frame_alloc)
+    if client.assigned_seat >= 0 and client.silence_s >= client.server_timeout_s {
+        set client.server_timed_out = true
+        ask_anew(mut client)
+    }
+    let has_changed = lay_down_next(mut client, mut frame_alloc)
+
+    if client.assigned_seat < 0 {
+        send_hello(mut client, now_s, mut frame_alloc)
+    } else {
+        send_first_command(mut client, now_s, mut frame_alloc)
+        if client.next_heartbeat_s <= now_s {
+            set client.next_heartbeat_s = now_s + HEARTBEAT_EVERY_S
+            let heartbeat = Packet.C2S_Heartbeat(seat = client.assigned_seat, session_token = client.session_token)
+            send_to_host(mut client, &heartbeat, mut frame_alloc)
+        }
+        loop {
+            let ack = next_ack(&mut client.receiver, client.assigned_seat, client.session_token, mut frame_alloc) orelse break
+            send_datagram(&client.socket, &mut client.telemetry, client.server, ack, Carried.Patch, mut frame_alloc)
+        }
+    }
+    set client.last_net_ms = ms_since(began) - client.last_lay_ms
+    return has_changed
+}
+
+// Moves the parties and the clock of the mirror on by a frame that took `dt_s`. Nothing else moves them, and a party that
+// `playback` does not show yet is not to be drawn, since its place is not known.
+pub fn play_motion(client: *mut CampaignClientNet, dt_s: f64) {
+    play(&mut client.playback, dt_s)
+    place_parties(mut client)
+}
+
+// Shows everybody where they are by the newest that has come.
+pub fn skip_motion(client: *mut CampaignClientNet) {
+    skip_to_newest(&mut client.playback)
+    place_parties(mut client)
+}
+
+fn place_parties(client: *mut CampaignClientNet) {
+    if lay_motion(&mut client.mirror.world, &client.playback) {
+        set client.holds_places = true
+    }
+}
+
+// Puts the clock and the parties that `playback` shows into a mirror's world. True if the company is among them.
+pub fn lay_motion(world: *mut cw::World, playback: *MotionPlayback) -> bool {
+    for party_id in playback.shown {
+        let party = &playback.parties[party_id]
+        let mut pose = &mut world.party_pose[party_id]
+        set pose.x_km             = party.x_km
+        set pose.y_km             = party.y_km
+        set pose.prev_x_km        = party.x_km
+        set pose.prev_y_km        = party.y_km
+        set pose.heading_rad      = party.heading_rad
+        set pose.prev_heading_rad = party.heading_rad
+    }
+    if let clock = playback.clock {
+        cw::set_clock(mut world, clock.minute, int(clock.minute_part * f64(day_subticks(world))))
+    }
+    return playback.shown.contains(world.player_party)
+}
+
+// ---- What comes in ----
+
+fn take_from_host(client: *mut CampaignClientNet, now_s: f64, frame_alloc: *mut mem::Allocator) {
+    for _taken in 0..CLIENT_TAKES_MOST {
+        let step = udp::receive(&mut client.socket, mut frame_alloc, &mut client.rx_buf) orelse break
+        let came = if step as udp::Step.{
+            Got     => step.value
+            Skipped => continue
+            Empty   => break
+        }
+        record_rx(&mut client.telemetry, came.count)
+        if udp::same(came.from, client.server) and take_datagram(mut client, client.rx_buf.slice(0, came.count), now_s, mut frame_alloc) {
+            set client.silence_s = 0.0
+        }
+    }
+}
+
+// True if the datagram is from the host of this session, or lets one begin.
+fn take_datagram(client: *mut CampaignClientNet, datagram: []u8, now_s: f64, frame_alloc: *mut mem::Allocator) -> bool {
+    let kind = datagram_kind(datagram)
+    if kind == int(DatagramKind.PatchPart) {
+        let part = decode_patch_part(datagram, mut frame_alloc) orelse return false
+        if client.assigned_seat < 0 or not is_of_feed(client, part.host_incarnation, part.feed) {
+            return false
+        }
+        if take_part(&mut client.receiver, &part) {
+            set client.part_came_s = now_s
+        }
+        return true
+    }
+    if kind == int(DatagramKind.Motion) {
+        let motion = decode_motion(datagram, &client.mirror.world, mut frame_alloc) orelse return false
+        if client.assigned_seat < 0 or not is_of_feed(client, motion.host_incarnation, motion.feed) {
+            return false
+        }
+        let _in_time = take_motion(&mut client.playback, &motion)
+        return true
+    }
+    let packet = decode_packet(datagram, mut frame_alloc) orelse return false
+    if packet as Packet.{
+        S2C_Welcome => {
+            let seat_idx = cw::seat_index(&client.mirror.world, packet.seat)
+            if client.assigned_seat >= 0 or packet.hello_nonce != client.hello_nonce or seat_idx < 0 {
+                return false
+            }
+            let is_new_host = client.host_incarnation != 0 and client.host_incarnation != packet.host_incarnation
+            if is_new_host {
+                set client.host_incarnation_epoch += 1
+            }
+            if is_new_host or seat_idx != client.mirror.seat {
+                // What was ordered from another seat, or of another host, is not for this one.
+                mut client.inflight.clear()
+                set client.last_receipt = StoredReceipt.empty()
+                set client.next_seq     = 1
+                set client.holds_world  = false
+                set client.holds_places = false
+            }
+            if seat_idx != client.mirror.seat {
+                turn_to_seat(&mut client.mirror, seat_idx, mut frame_alloc)
+            }
+            set client.next_seq         = max(client.next_seq, packet.last_applied_seq + 1)
+            set client.assigned_seat    = packet.seat
+            set client.session_token    = packet.session_token
+            set client.host_incarnation = packet.host_incarnation
+            set client.rejected         = false
+            set client.server_timed_out = false
+            set client.part_came_s      = now_s
+            set client.next_heartbeat_s = now_s   // the host tells nothing until it hears that this came
+            follow_feed(&mut client.receiver, packet.host_incarnation, packet.feed)
+            follow_motion(&mut client.playback, packet.host_incarnation, packet.feed)
+            return true
+        }
+        S2C_Reject => {
+            if client.assigned_seat >= 0 or packet.hello_nonce != client.hello_nonce {
+                return false
+            }
+            set client.rejected        = true
+            set client.rejected_reason = FixedText.from_str(packet.reason, RECEIPT_DETAIL_MAX)
+            return true
+        }
+        S2C_Ack => {
+            if client.assigned_seat < 0 or packet.host_incarnation != client.host_incarnation or packet.receipt.seat != client.assigned_seat {
+                return false
+            }
+            set client.last_receipt = store_receipt(&packet.receipt)
+            while client.inflight.len() > 0 and client.inflight[0].stored.seq <= packet.receipt.seq {
+                let _done = mut client.inflight.remove_at(0)
+            }
+            return true
+        }
+        C2S_Hello, C2S_Command, C2S_Heartbeat, C2S_Leave => return false
+    }
+}
+
+fn is_of_feed(client: *CampaignClientNet, host_incarnation: u64, feed: u64) -> bool {
+    return host_incarnation == client.host_incarnation and feed == client.receiver.feed
+}
+
+fn lay_down_next(client: *mut CampaignClientNet, frame_alloc: *mut mem::Allocator) -> bool {
+    let patch = take_patch(&mut client.receiver) orelse return false
+    let began = time::Instant.now()
+    lay_patch(&mut client.mirror, patch, mut frame_alloc) orelse err {
+        set client.holds_world = false
+        if client.mirror.is_out_of_room and client.is_told {
+            // The texts of a long session have filled their room. Told from nothing, only those that count now come again.
+            ask_anew(mut client)
+        } else {
+            // The bytes are as the host sent them, so one of the two is wrong, and to begin anew would only hide it.
+            disconnect_client(mut client, mut frame_alloc)
+            ask_anew(mut client)
+            set client.rejected        = true
+            set client.rejected_reason = FixedText.from_str(fmt(mut frame_alloc, "what the host tells cannot be read: ${err}"), RECEIPT_DETAIL_MAX)
+        }
+        return false
+    }
+    patch_laid_down(&mut client.receiver)
+    set client.is_told     = true
+    set client.holds_world = true
+    set client.last_lay_ms = ms_since(began)
+    return true
+}
+
+// Goes back to asking for a seat, with the token of the last one.
+fn ask_anew(client: *mut CampaignClientNet) {
+    set client.assigned_seat = -1
+    set client.is_told       = false
+    set client.next_hello_s  = math::NEG_INF
+    set client.hello_nonce   = u32((int(client.hello_nonce) + 1) & 0xffff_ffff)
+}
+
+// ---- What goes out ----
+
+fn send_to_host(client: *mut CampaignClientNet, packet: *Packet, frame_alloc: *mut mem::Allocator, again: bool = false) {
+    send_packet(&client.socket, &mut client.telemetry, client.server, packet, mut frame_alloc, again = again)
+}
+
+fn send_hello(client: *mut CampaignClientNet, now_s: f64, frame_alloc: *mut mem::Allocator) {
+    if client.rejected or client.next_hello_s > now_s {
+        return
+    }
+    let again               = client.next_hello_s != math::NEG_INF
+    set client.next_hello_s = now_s + HELLO_RESEND_S
+    let content             = &client.mirror.world.content
+    let hello               = Packet.C2S_Hello(
+        preferred_seat = client.preferred_seat,
+        session_token  = client.session_token,
+        content_digest = content.digest,
+        pack_id        = content.pack_id,
+        hello_nonce    = client.hello_nonce,
+    )
+    send_to_host(mut client, &hello, mut frame_alloc, again = again)
+}
+
+// Only the first command that has no answer yet is under way, so that none can overtake another.
+fn send_first_command(client: *mut CampaignClientNet, now_s: f64, frame_alloc: *mut mem::Allocator) {
+    if client.assigned_seat < 0 or client.inflight.is_empty() or (now_s < client.inflight[0].last_sent_s + COMMAND_RESEND_S) {
+        return
+    }
+    let again   = client.inflight[0].last_sent_s != math::NEG_INF
+    set client.inflight[0].last_sent_s = now_s
+    let command = Packet.C2S_Command(session_token = client.session_token, envelope = restore_envelope(&client.inflight[0].stored, mut frame_alloc))
+    send_to_host(mut client, &command, mut frame_alloc, again = again)
+}
