@@ -8,6 +8,8 @@ success_criteria:
   - A man who steps back into his place at a halt is drawn stepping back, not turning about
   - A company sent the other way still turns and marches
   - The owner has seen a company halt and step back into place, and is content with it
+awaiting: owner
+awaiting_since: 2026-12-30
 ---
 
 # task/steps-back-at-a-halt
@@ -43,13 +45,19 @@ Seen on 2026-12-26 in army_refused_flank at 26 s, the owner's company of swords,
 
 
 ## Next
-The branch (`steps-back-again`, `7aa1b010`) is verified and passes all gates, but it is not to land before the owner has answered a sheet of one question, `drive-calls/2026-12-30-company-wheels/` on the dert shelf (under review): what the men do on the wing that goes back when a company wheels.
-- By the rules too (recommended): the branch is dropped, and a small task in `core/battle/sim.pmr` turns them, beside what `formation.shifting` does already.
+Hold: The owner answers the sheet drive-calls/2026-12-30-company-wheels: what the men do on the side that swings back when a company wheels
+
+The branch (`steps-back-again`, `7aa1b010`) is verified and passes all gates, but it is not to land before the owner has answered a sheet of one question, `drive-calls/2026-12-30-company-wheels/` on the dert shelf (reviewed, given to the owner on 2026-12-30): what the men do on the wing that goes back when a company wheels.
+- By the rules too (recommended): the branch is dropped, and a small task in `core/battle/sim.pmr` turns them, beside what `formation.shifting` does already. Only in a company under an order to march that has not finished its wheel: one that wheels to face a foe follows a foe that moves, and its men would turn to and fro. It needs the angle left, kept for each company, one content value and tests; the reviewer's list of what would make it large is in the sheet's `review.md`.
 - As now: the branch is dropped and this unit closes, since main meets the first criterion.
 - Only drawn: the branch lands as it is.
 In each case `origin/steps-back-at-a-halt` goes.
 
 ## Evidence
+- What is left for the branch to do (2026-12-30, the lead). Since `c9fbb074` (2026-12-29) main draws a man on foot as the rules have him face, which with the slower feet and the 0.5 m ease cured the halt; the owner approved that halt on `2026-12-29-foot-speed-net-ease` (`approve-05m`). A step backwards looks like one forwards with today's bodies (the reviewer: no difference in all 36 walking bodies on foot). So the branch adds one thing that can be seen: men drawn from behind who face front by the rules, in 0 man-frames on main and 166,479 on the branch when a company is sent 40 m to the rear. On main 93 stretches of that march go back more than 4 m; the farthest is 38.7 m, the longest 32.8 s.
+- Verification of the fix round, `22d91fc1` (2026-12-30): approved. All four findings mended; the "171 against 11" was a fault of the probe. The longest way back is 6.1 m, not 4.4. Low: no test has the man in question in another company than the first, so six breakages pass. Logs in `gpc21:/scratch/agent2/horse-and-sword/U-P7FA2GQGFM5AUHLE-review1/round2/`.
+- Gates on `7aa1b010` (main merged in, records only; 2026-12-30): all pass, the smoke on deb19 (ten parts); `gpc21:/scratch/agent2/horse-and-sword/U-P7FA2GQGFM5AUHLE-lead/gates/`.
+- The company in the clip `wheel-both-ways.mp4` is ordered to engage and to march back in turn (2026-12-30, the lead's probe): a fault of the commander, U-SY7MA7DRQS3ACERA.
 - Fix round `664f470e..22d91fc1` (2026-12-30, the coder's figures, being verified; clips and logs in `gpc21:/scratch/agent2/horse-and-sword/U-P7FA2GQGFM5AUHLE-coder1/`): in the opening of `army_refused_flank` nobody of the standing company turns about, watched, played and at 100 ms (186, 185 and 170 before). Longest way back 31.5 m on main, now 4.4; turned and back within 1 s 104 on main, now 146; no turn faster than 720 degrees a second (4,900 before). A company sent 40 m to the rear: 38.7 m back on main, 2.1 now. 47 breakages each fail a test. The wire carries which companies stand, 3 bytes a snapshot in that battle, VERSION 29. Frame on rob1 as main's; placing the soldiers +0.10 ms at the median. All gates pass.
 - Review of `664f470e` (2026-12-30): changes needed; scripts and logs in `gpc21:/scratch/agent2/horse-and-sword/U-P7FA2GQGFM5AUHLE-review1/`. High: in the opening of `army_refused_flank` company 8, which stands, steps 0.5 to 6 m into its places, and 186 of its 240 men are drawn turned about and back within 3 s (main: nobody). Of the 174 short turns, 103 are the rules' own as on main, 52 come from the turned state alone, 17 from both. With men of a standing company held to their front it is 0 of 240, and a company sent 40 m to the rear still turns. Medium: a company that wheels on the spot shows the backs of about half its men, who turn back whenever the wheel reverses; seven of twelve breakages pass the tests. Low: the turn peaks at 2520 degrees a second against the rules' 360 to 450.
 - `664f470e` against main `1d79a4a9` (2026-12-30, the coder's figures, under review; clips and logs in `gpc21:/scratch/agent2/horse-and-sword/U-P7FA2GQGFM5AUHLE-coder1/`): on main nobody turns about at a halt any more, but nearly every man who goes backwards has legs that walk forward, for up to 38.7 m in a wheel. On the branch such man-frames go from 284,738 to 3,907 in `army_refused_flank` watched and from 272,916 to 3,771 played, and nobody goes back more than 3.2 m before he is drawn turned about. A company sent 40 m to the rear goes back 2.0 m and then marches. Men who turn about and back within a second: 104 to 174 watched, 66 to 120 played, mostly a company that wheels to and fro. Placing the soldiers +0.15 ms at the median, +0.20 ms at p99 on rob1. All gates pass.
@@ -65,4 +73,4 @@ In each case `origin/steps-back-at-a-halt` goes.
 - [ ] backlog: a slower turn about, with a step
 - [ ] backlog: a walk that lifts a foot; until then a step backwards cannot be told from one forwards, since every leg only swings
 - [ ] backlog, if the branch lands: a man of the second company in the two tests of a company that stands, with the first doing the opposite
-- [ ] backlog: the half of a wheeling company that falls back could face the way it goes in `core/`; company 6 of `army_refused_flank` wheels to and fro
+- [ ] backlog: the half of a wheeling company that falls back could face the way it goes in `core/`
