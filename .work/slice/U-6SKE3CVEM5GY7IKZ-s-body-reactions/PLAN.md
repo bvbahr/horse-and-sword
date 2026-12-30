@@ -9,7 +9,7 @@
 - [x] Step 2b-iii-b — `task/reaction-correlator` (`U-MH3GTHCKXZS7C66M`, merged `f96436ff`): pure, zero-I/O snapshot-interval correlation and visible-track state machine (`client/react_corr.pmr` + `client/react_corr_test.pmr`) on top of `client/react_tables.pmr` (`SnapReact` refutable reverse, forward-covered, baseline-covered, and floor-fenced bindings, `fence_snap_hist` handover & stale-reset fencing, visible `react_tick` + same-frame `Blocked` provenance, and exhaustive 24×5 interleaving & mod-3 wrap suites).
 - [x] Step 2b-iii-c — `task/reaction-served-early-wiring` (`U-6RB2WN5N4HL76TDF`, merged `1227db26`): thin integration of `client/react_corr.pmr` into `client/served.pmr` (`fight::Verdict` & 2-phase `PendingStruck`, `ReactBuffers.make()`, alive-to-dead transition pruning, handover/stale hooks) + end-to-end loopback `Served.join()` UDP tests in `client/served_test.pmr`.
 - [x] Step 3 — `task/reaction-schema-and-pose` (`U-J6HJXFI5URRIX3N6`, merged `151894ec`): standalone `content/render/reactions.json` + `client/reactions.pmr`, post-layer waist/neck/shield/weapon kinematics in `client/pose.pmr` (all 24 humanoid bodies, `trunk_yaw`, `Rig.pin` IK after waist reaction, bearer banner damping, `stand_again` death continuity), exhaustive `reach_of` culling proof, 1P `clear_m` clearance tests, and 5,000-agent `bench:render` verification.
-- [ ] Step 4 — `task/reaction-1p-tune-and-film` (after Step 2b-iii-c and Step 3): pure-visual `first_person_kick` comparison variant (`0°` default, zero aim mutation), tuning pass, and filmed 1P/3P (gore OFF & ON) comparison clips on an independently reviewed `dert` sheet for owner sign-off.
+- [ ] Step 4 — `task/reaction-1p-tune-and-film` (`U-HCAH2C5FOJRTMMII`, active): pure-visual `first_person_kick` comparison variant (`0°` default, zero aim mutation), tuning pass, and filmed 1P/3P (gore OFF & ON) comparison clips on an independently reviewed `dert` sheet for owner sign-off.
 - [ ] Step 5 — `task/reaction-flashes-gate` (owner-gated on Step 4 sheet): apply owner tuning & 1P kick choice, retire owner-approved flash surface(s) (`client/results.pmr` and/or 1P crosshair hit/blocked strokes), and record decision amending `D-F5DKX2I3LIIYXQX3` if flashes retire before sound.
 
 ## Children
@@ -21,7 +21,7 @@
 - `U-MH3GTHCKXZS7C66M` `task/reaction-correlator` (closed, merged `f96436ff`)
 - `U-6RB2WN5N4HL76TDF` `task/reaction-served-early-wiring` (closed, merged `1227db26`)
 - `U-J6HJXFI5URRIX3N6` `task/reaction-schema-and-pose` (closed, merged `151894ec`)
-- `task/reaction-1p-tune-and-film`
+- `U-HCAH2C5FOJRTMMII` `task/reaction-1p-tune-and-film` (active)
 - `task/reaction-flashes-gate`
 
 ## Verification
