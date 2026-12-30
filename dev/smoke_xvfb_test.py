@@ -595,14 +595,21 @@ class SmokeXvfbCliTests(unittest.TestCase):
                 while True:
                     time.sleep(1)
             """)
-            res = self._run_smoke(
-                "xvfb", "--dir", xvfb_parent, "--timeout", "1.2", "--",
-                sys.executable, "-B", "-c", to_code, sock_f, term_f,
-            )
-            self.assertEqual((res.returncode, res.timed_out, res.leaked_pids), (124, False, []), res)
-            self.assertIn("timed out", res.stderr)
-            self.assertEqual(leaked_xvfb_dirs(xvfb_parent), [])
-            self.assertTrue(os.path.isfile(sock_f) and os.path.isfile(term_f))
+            # The limit covers the display's start and the command's too, which a busy host makes long: a command that
+            # was stopped before it was ready says nothing about how it is stopped, so it gets a longer one.
+            for limit_s in (1.2, 5.0, 25.0):
+                res = self._run_smoke(
+                    "xvfb", "--dir", xvfb_parent, "--timeout", str(limit_s), "--",
+                    sys.executable, "-B", "-c", to_code, sock_f, term_f,
+                    timeout_s=limit_s + 20.0,
+                )
+                self.assertEqual((res.returncode, res.timed_out, res.leaked_pids), (124, False, []), res)
+                self.assertIn("timed out", res.stderr)
+                self.assertEqual(leaked_xvfb_dirs(xvfb_parent), [])
+                if os.path.isfile(sock_f):
+                    break
+            self.assertTrue(os.path.isfile(sock_f), "the command was never ready before its limit")
+            self.assertTrue(os.path.isfile(term_f), "the command was stopped without a SIGTERM it could see")
             sinfo = json.loads(Path(sock_f).read_text(encoding="utf-8"))
             assert_socket_gone_or_replaced(sinfo["sock_path"], sinfo["sock_dev"], sinfo["sock_ino"])
 
