@@ -1,5 +1,5 @@
 ---
-phase: execute
+phase: finalize
 parent: U-6SKE3CVEM5GY7IKZ
 owner:
   - BR; agent2's lead
@@ -32,6 +32,7 @@ Out: `core/` and `content/battle/`; the mounted bearer's poses (`U-FBXKSOR4MSQDL
 Lands as it is, with main merged in. What the owner chose about the jolt, the signs and the camera is Step 5 of the slice.
 
 ## Evidence
+- Landed on main as `a2955947` (2026-12-31); `mise run check` on `98566f08`, the branch with main merged in, says it may go to main.
 - The owner on drive-calls/2026-12-30-hits-on-bodies (2026-12-31): `bodies-read: keep`; `kick: stronger` (2 degrees up or down, 3 of tilt, 0.18 s); `first-person-signs: until-sound`; `third-person-marks: closer-camera` (the marks go and the camera moves in, as in the first two parts of `third-person-signs.mp4`).
 <!-- Proof against success_criteria: test runs, commits, measurements. -->
 - `cc426912`, from main `6ae6e0cf` (2026-12-30, the coder's figures, under review; clips, sheets of frames and logs in `gpc21:/scratch/agent2/horse-and-sword/U-HCAH2C5FOJRTMMII-coder1/`): the kick (`client/kick.pmr`) ships at 0 and turns only the drawn picture; the reaction logs of a real fight are the same to the byte with the kick at 0, 2 degrees and pitch 2, roll 3, 180 ms, in a 2 against 2 and among a thousand. 21 breakages, each caught by a test. `showing_s: 0` switches the result marks and the crosshair signs off from content. 45 clips. All gates pass on that commit.
@@ -46,10 +47,10 @@ Lands as it is, with main merged in. What the owner chose about the jolt, the si
      - [ ] backlog: …    → record backlog
      - [ ] process: …    → retrospective (change the process, or drop it)
 -->
-- [ ] decision: the kick belongs to the drawn picture and never to the aim
-- [ ] backlog: a reaction that cuts another short drops the body to rest in one frame, about 16 degrees; with the longer times 29 % of the reactions in a press do so, against 23 % before, though the big cuts are as many as they were (407 against 401 of 3,022 reactions). It is older than this change, so it is a task of its own. The cure is to start from where the body stands, as the kick does
-- [ ] backlog: `attacker_checked` has one set of angles for all four blows, so a checked left or right blow reads weakly
-- [ ] backlog: a chop stopped by a high guard is drawn through the guard into the chest before the reaction starts
-- [ ] backlog: the player's own raised shield goes nearly black and covers much of the first-person picture
-- [ ] backlog: the marker over the avatar stays with `--hud off`
-- [ ] backlog: Step 5 has tests to change along with the numbers: a kick other than 0, 0 and 140 ms fails `reactions_test`, and `showing_s: 0` fails `results_test`, seven tests in `served_test`, and for the crosshair one in `crosshair_test`
+- [x] D-R6THV443PIAGBKH4: decision: the kick belongs to the drawn picture and never to the aim
+- [x] B-62254HR2KX2H67IT: backlog: a reaction that cuts another short drops the body to rest in one frame, about 16 degrees; with the longer times 29 % of the reactions in a press do so, against 23 % before, though the big cuts are as many as they were (407 against 401 of 3,022 reactions). It is older than this change, so it is a task of its own. The cure is to start from where the body stands, as the kick does
+- [x] B-62254HR2KX2H67IT: backlog: `attacker_checked` has one set of angles for all four blows, so a checked left or right blow reads weakly
+- [x] with the contact slice U-52SSQNBTD6VKASUS: backlog: a chop stopped by a high guard is drawn through the guard into the chest before the reaction starts
+- [x] B-WEPCU5L22UP5WIXD: backlog: the player's own raised shield goes nearly black and covers much of the first-person picture
+- [x] B-WEPCU5L22UP5WIXD: backlog: the marker over the avatar stays with `--hud off`
+- [x] goes into the unit of Step 5: backlog: Step 5 has tests to change along with the numbers: a kick other than 0, 0 and 140 ms fails `reactions_test`, and `showing_s: 0` fails `results_test`, seven tests in `served_test`, and for the crosshair one in `crosshair_test`
