@@ -24,7 +24,7 @@ TODO: what is already true, what must stay true, resources available.
 
 
 ## Next
-Wait for the creature models from the branch creatures, fight them in the headless trials, then put the owner's choice on a dert sheet.
+The owner leans (2026-12-30) towards a separate game for the creatures, not a mod of this one: battles like Total War with the feel of Heroes of Might and Magic 3 and 4, where Horse and Sword is a mount and blade type of game. Not settled. Until the owner says: finish the models on the branch creatures as a study of what the block bodies can do, fight them in the headless trials, and put no creature work in this game's backlog.
 
 ## Evidence
 <!-- Proof against success_criteria: test runs, commits, measurements. -->
