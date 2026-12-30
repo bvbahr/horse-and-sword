@@ -67,4 +67,9 @@ case $(uname -s) in
         fi
         export CC
         ;;
+    # Its cc is a clang, and pomar has it optimise across the files too. Apple's linker has no --as-needed.
+    Darwin)
+        default_cc="cc -fno-strict-aliasing"
+        export CC=${CC:-$default_cc}
+        ;;
 esac
