@@ -2,7 +2,7 @@
 
 ## Steps
 - [x] Task 2 (`U-YWKMMSPIF7OPNNX2`, `task/cramped-vertical-choice`): content-driven `cramped_ok` + `cramped.{side_m, front_m, back_m}` (default `0.0`), sound `is_cramped` helper, all 4 blow-pick sites + cocked-horizontal switch-on-cramped + `dev/fit_arms/check.pmr` parity (merged `ce18a69b`)
-- [ ] Task 1 (`U-D6JK4RE7QGT5V6NY`, `task/contact-2dof-and-bounds`): 2-DOF mounted `Form.seat` + `stills`/`moveds` split, tight per-span `Span.far_m`, `overlaps_start` `-went` fix, `sooner` `who` tie-break, same-origin `client/pose_test.pmr` proofs, 0-mismatch brute-force proofs
+- [x] Task 1 (`U-D6JK4RE7QGT5V6NY`, `task/contact-2dof-and-bounds`): 2-DOF mounted `Form.seat` + `stills`/`moveds` split, tight per-span `Span.far_m`, `overlaps_start` `-went` fix, `sooner` `who` tie-break, same-origin `client/pose_test.pmr` proofs, 0-mismatch brute-force proofs (merged `b2f2f3f4`)
 - [ ] Task 3 (`strikes-and-world-state`): `core/battle/strikes.pmr`, `World` scratch + Save v30 (`landed`, `spent`), `Phase.Stand` (with dynamic `max_went_m`) and `Phase.Strike` in `runner.pmr` / `session.pmr`
 - [ ] Task 4 (`sim-contact-resolution`): `contact_hits: false` flag, `touch_lands` under all 4 `D-ENMXGY6ZVKDLQPSP` rules, `foresee_stops`, 1t==4t and Save v30 proofs
 - [ ] Task 5 (`player-rewind-contact`): `rewind::History` (`pose`, `active_slot`), tick-by-tick `fight::judge_blows` (`Pending.next_tick`), `fight::judge_strikes` (`Strike.strike_tick`), `snapshot.pmr:305` enemy-only `AT_YOU` guard
@@ -10,7 +10,7 @@
 - [ ] Task 7 (`contact-hits-enable-and-trials`): enable `contact_hits: true` + tuned `cramped` radii, run `bench:trials`, `deb19` `bench:gate`, `bench:net`, `net:hash`, and post an independently reviewed `dert` sheet under `drive-calls/` for owner approval before merge
 
 ## Children
-- `U-D6JK4RE7QGT5V6NY` `task/contact-2dof-and-bounds` [execute]
+(none open)
 
 ## Verification
 - Criterion 1 (D-ENMXGY6ZVKDLQPSP physical contact & D-2YLXXFG42LOA5CWF horse stop): proven by Tasks 3, 4, 5 unit/integration tests and Task 7 `bench:trials`.
