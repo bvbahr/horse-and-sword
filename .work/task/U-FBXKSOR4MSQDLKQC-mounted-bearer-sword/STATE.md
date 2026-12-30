@@ -30,7 +30,7 @@ Out: `core/battle/{sim,melee,strikes,world,runner,session}.pmr` (no combat rule 
 
 
 ## Next
-Wait for prerequisites `U-PG3WL4UI22ZU2L7N` (`task/rig-pin-core-ik`) and `U-PZ6DURQNNM7BT3CU` (`task/rig-pin-client-pose`) to land on `main`, then merge `origin/main` into `/scratch/agent1/horse-and-sword/mounted-bearer-sword`, run Fix Round 1 resolving `astra` R1 Mediums 1–3, re-render review clips, run `astra` Verification Pass 1 (`%260`), and publish the `astra`-endorsed `dert` sheet under `drive-calls/`.
+Prerequisites `U-PG3WL4UI22ZU2L7N` (`86251ace`) and `U-PZ6DURQNNM7BT3CU` (`02625bf7`) landed on `origin/main`. Merging `origin/main` into `/scratch/agent1/horse-and-sword/mounted-bearer-sword`, running Fix Round 1 resolving `astra` R1 Mediums 1–3 (LOD2 sword, `Rig.pin` off-arm/off-forearm wiring + rendered `<= 1.0 mm` attachment across 25 yaws & idle/partial/rearing, all-8-sprawl corpse proof), re-rendering owner review media, running `astra` Verification Pass 1 (`%260`), and publishing the `astra`-endorsed `dert` sheet under `drive-calls/`.
 
 ## Evidence
 <!-- Proof against success_criteria: test runs, commits, measurements. -->

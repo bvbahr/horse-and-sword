@@ -1,5 +1,5 @@
 ---
-phase: execute
+phase: finalize
 parent: U-YSXROH2DZUKYP4PQ
 owner:
   - BR; agy lead
@@ -24,15 +24,11 @@ Out: `core/`, `dev/`, `content/`, and `client/{battle_view,served,observer}.pmr`
 
 
 ## Next
-Prerequisite `U-PG3WL4UI22ZU2L7N` landed on `origin/main` (`86251ace`). Create worktree `/scratch/agent1/horse-and-sword/rig-pin-client-pose` off `origin/main`, bind `U-PZ6DURQNNM7BT3CU`, port and verify `client/{pose,pose_test}.pmr` from `rig-limb-pin` (`5431ed60`), pass independent `astra` review, land via `mise run land`, delete reference branch `rig-limb-pin` (`5431ed60`), and unblock `U-FBXKSOR4MSQDLKQC` Fix Round 1.
 
 ## Evidence
-<!-- Proof against success_criteria: test runs, commits, measurements. -->
+- Merged to `origin/main` as `02625bf7` (`768e8da4` Round 1 + `3f2c69a3` Fix Round 1 + `ac331a20` merge with `origin/main`), passing independent `astra` Verification Pass 1 (`APPROVE`, `0H/0M/0L`).
+- Targeted `--release --deny-warnings` proofs (`proofs-fix1.log`): `client/pose_test.pmr` 35/35, `client/glide_test.pmr` 11/11, `core/shapes/poses_test.pmr` 7/7, `core/battle/forms_test.pmr` 12/12; Fixture 1 same-origin worst `0.002146 mm <= 0.1 mm`, Fixture 2 sweep/rearing/death/glide/gait+swing/H1 shield+untagged attachments `<= 0.000983 mm <= 0.1 mm`; `100 km` wide-field rotation parity `0.0 deg <= 1e-4 deg` across mounted active, full idle, partial idle, rearing+partial idle, unmounted footman, and sub-ULP (`< 7.8125 mm`) parent displacements (counterfactual pre-fix drift `0.813–1.701 deg > 0.1 deg`).
+- Full pre-land gates (`gates-fix1.log` + merged `ac331a20`): `mise run check`, cross-OS `pomar check --deny-warnings` (`linux`/`macos`/`windows`), `fmt`, `check-line-starts`, `reuse lint --lines`, `dp check`, bit-identical `net:hash` (`0x34a5b8fbf1cdd8de` on 1t and 4t), and `save:resume` (`4/4` matching 300/300 ticks and save bytes).
 
 ## Harvest
-<!-- Candidates found along the way. Finalize promotes or drops every unchecked item:
-     - [ ] decision: …   → record decision
-     - [ ] learning: …   → record learning
-     - [ ] backlog: …    → record backlog
-     - [ ] process: …    → retrospective (change the process, or drop it)
--->
+- [x] learning: `L-2HJFWTKKJ7S5XTJE` — keep `pose_standing` frames anchor-local (`anchor = Vec3(agent.x, ground_y, agent.z)`) through idle, saddle carry, blending, and post-idle IK, adding `anchor` once in `place`/`place_moved` to preserve `0.0 deg` 100 km rotation parity.
