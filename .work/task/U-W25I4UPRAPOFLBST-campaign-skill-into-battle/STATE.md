@@ -1,5 +1,5 @@
 ---
-phase: execute
+phase: finalize
 parent: U-QR225ZH2H6TNE3D3
 owner:
   - claude (agent2)
@@ -39,6 +39,7 @@ Out: growth, practice and anything that comes back out of the battle, the row of
 - Independent Claude review of 5a0d284a..3716598d: merge, five findings, all low. The empty evidence is mended here; the loader's own sum of a company's load and a comment on resolve_avatar go to the next step as tidying; the doubled checks in build_people stay, since they name the seat; the name of battle_mode_test.pmr stays.
 - The coder's first smoke run beside the check timed out after 60 s before a battle was asked for; the next four passed in 16 to 21 s. Looked into: 49 runs beside a full check all passed, the slowest in 60 to 76 s; a run at the lowest priority on one processor timed out too, but later, with the battle asked for. So a slow host is likely and not proven. A timeout now prints how far the game came (3cad08bc).
 - The check of 3cad08bc failed on three tests that passed their limit of 30 s, that of the merge 27c9d9a4 on two others and on a smoke tool's test that gives a process 1.2 s; no result was wrong, and each passes alone (3 to 16 s). Notes on B-UXWYHGG72VPYYI2K and B-6VX7SUBR4IPCL473.
+- On the merged tree 4de3eb94, with campaign-spike 5f9a9a0c in it: mise run check passed as a whole (core 713, client 360, campaign client 45, dev 104 and the smaller suites; Python all OK), and mise run run:campaign-smoke passed on 27c9d9a4, the same game code.
 
 ## Harvest
 <!-- Candidates found along the way. Finalize promotes or drops every unchecked item:

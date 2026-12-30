@@ -20,7 +20,7 @@ done before step 2, since both need only step 1.
       company's seats. Nothing in play calls it yet; the tests do. When a score rises the highest Scouting is raised with a
       `max`, never by a scan. A save refuses a score above 1,000, so a test shows that 10,000 battles at the fastest rate a
       pack may set stay below that.
-- [ ] 3. Tidying from the review of step 1, then into the battle: the connected players' people from `core/campaign_net/host.pmr` into `BattleSpec` and over its wire,
+- [x] 3. Tidying from the review of step 1, then into the battle: the connected players' people from `core/campaign_net/host.pmr` into `BattleSpec` and over its wire,
       fixture and assignments in `BuiltBattle.build`.
 - [ ] 4. Out of the battle: the tally in `core/net/fight.pmr`, `BattleResult`, credit in `apply_combat_outcome`.
 - [ ] 5. The campaign skill the owner picks: its moment of work, its credit, its effect past 100 and for a second player.
