@@ -1,5 +1,5 @@
 # shellcheck shell=bash disable=SC2034 # the variables are used by the scripts that source this
-# Sourced by the tasks (mise-tasks/), the dev scripts and the pre-commit hook: where a checkout's build output goes.
+# Sourced by the tasks (mise-tasks/), the dev scripts and what the hooks run: where a checkout's build output goes.
 #
 # Every build and cache goes under HAS_BUILD, which the host sets in its user mise config (~/.config/mise/config.toml)
 # and CI in its workflow; the repo names no host path, so there is no default. Checkouts share HAS_BUILD, so each keeps
