@@ -1,5 +1,5 @@
 ---
-phase: execute
+phase: finalize
 parent: U-7JYCORBLMYU3K643
 owner:
   - BR; agent2's lead
@@ -25,16 +25,14 @@ Out: anything that launches a missile, the contact test (`U-DNY5B57CVQO7XUZZ`), 
 
 
 ## Next
-<!-- The cursor of the unit being worked: what is about to happen, and for a held unit the reason first.
-     Rewrite it freely. A unit with open children keeps none: its present is its children. -->
+Nothing: landed on main as `f959e151`.
 
 ## Evidence
-<!-- Proof against success_criteria: test runs, commits, measurements. -->
+- Commits `540f00c2` and `ab218873`, on main by the merge `f959e151`.
+- Content: `core/battle/missiles_test.pmr` holds twelve bad documents, each refused by its key, and the drag check at more than one tick rate. `test_a_bow_that_cannot_launch_its_missile_is_refused` in `content_test.pmr` holds the unknown missile on a bow and on a quiver, a launch too fast to tell and one that drag would turn round, and that the digest changes with `missiles.json`. Looking at the first kind or the first slot instead of the bow's own, or at all of the shooter's speed, fails it.
+- Flight: `core/battle/ballistics_test.pmr` holds a 90-tick path to the bit (digest `540668539721194739`, the same from an f32 emulation in Python, in debug and in release), where a leg ends, and that a launch from past any of the four edges starts within the field and flies. Review found that one from over a far edge ended on its first tick; `ab218873` mends it.
+- `mise run net:hash` on `aa49e388`: `0x34a5b8fbf1cdd8de` at tick 3600, 1 thread and 4 agree. `mise run check` on `aa49e388` passed.
+- The numbers in `missiles.json` are provisional; their balance is the owner's.
 
 ## Harvest
-<!-- Candidates found along the way. Finalize promotes or drops every unchecked item:
-     - [ ] decision: …   → record decision
-     - [ ] learning: …   → record learning
-     - [ ] backlog: …    → record backlog
-     - [ ] process: …    → retrospective (change the process, or drop it)
--->
+- [x] backlog: a build that fuses multiply-adds would fly missiles on another path: noted on `B-TJ72U3ET2U6JFYFC`

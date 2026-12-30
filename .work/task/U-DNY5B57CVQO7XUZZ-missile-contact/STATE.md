@@ -1,5 +1,5 @@
 ---
-phase: execute
+phase: finalize
 parent: U-7JYCORBLMYU3K643
 owner:
   - BR; agent2's lead
@@ -26,16 +26,16 @@ Out: the walk of the grid that finds the fighters near a missile, damage, and an
 
 
 ## Next
-<!-- The cursor of the unit being worked: what is about to happen, and for a held unit the reason first.
-     Rewrite it freely. A unit with open children keeps none: its present is its children. -->
+Nothing: landed on main as `f959e151`.
 
 ## Evidence
-<!-- Proof against success_criteria: test runs, commits, measurements. -->
+- Commits `8f0e2816` and `aa49e388`, on main by the merge `f959e151`.
+- `core/battle/missile_contact_test.pmr`: 20,000 random trials of two fighters agree with an uncut scan in reverse order to the bit, half of them just clipping a rim, with more than 200 each of shields, horses, pinned arms, fighters afoot, misses and starts inside. 3,000 trials agree with the solids as melee places them in the world. A shield at rest covers its side, and a table of ties holds their order.
+- Sixteen ways of breaking the module each fail that test, six of them bounds made 3 to 5 % too small; a seventeenth, the order of a shield in a tie, failed the table of ties at `8f0e2816`, and that table has not changed since. (The message of `8f0e2816` says twelve ways where eleven had been tried.)
+- An independent review searched 600,000 more trials aimed at rims and corners and found no hit lost to a bound.
+- No shipped rider has a pinned arm yet, so the test gives one a stand-in. `mounted-bearer-sword` will ship one, which the trials then meet by themselves.
+- `mise run check` on `aa49e388` passed.
 
 ## Harvest
-<!-- Candidates found along the way. Finalize promotes or drops every unchecked item:
-     - [ ] decision: …   → record decision
-     - [ ] learning: …   → record learning
-     - [ ] backlog: …    → record backlog
-     - [ ] process: …    → retrospective (change the process, or drop it)
--->
+- [x] learning: trials must clip the rim that a bound guards: recorded
+- [x] backlog: the walk of the grid needs the height of the tallest shape: kept in the slice's context

@@ -26,6 +26,8 @@ Out: the wire and the look of arrows (s-arrows-seen), bows and archer troops in 
 - On 2026-12-30 the owner asked for the flight, the kinds and the contact test now, ahead of the milestone's wait for M2's sim slices, because they touch none of the files that the open M2 tasks change. They add nothing to a tick until something shoots.
 - The rest of the slice still waits: `slice/s-contact-hits` closes, then the volley probe is run again on that main, and only then are missiles wired into the world, the runner and the save.
 - The probe never hit a horse, so mounted targets have no evidence from it.
+- The flight, the kinds and the contact test are on main since `f959e151` (`core/battle/{ballistics,missiles,missile_contact}.pmr`), and nothing calls them yet.
+- `missile_contact` bounds a fighter to the sides only. The walk of the grid is to pass over fighters that a missile flies above, for which `forms` must first tell the height of its tallest shape.
 
 
 ## Next
@@ -34,6 +36,7 @@ Out: the wire and the look of arrows (s-arrows-seen), bows and archer troops in 
 
 ## Evidence
 <!-- Proof against success_criteria: test runs, commits, measurements. -->
+- The first three criteria hold on main at f959e151 but for the end of a flight at its longest time, which the pool will count; the proof is in the closed tasks U-QKDKX5MEW6SBPU4E and U-DNY5B57CVQO7XUZZ (dp dig).
 
 ## Harvest
 <!-- Candidates found along the way. Finalize promotes or drops every unchecked item:
