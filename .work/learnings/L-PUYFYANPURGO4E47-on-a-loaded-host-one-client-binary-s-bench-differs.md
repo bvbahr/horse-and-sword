@@ -14,3 +14,5 @@ Posing p50 of one binary differed from its own by up to 15% on gpc21 under load 
 
 ## Why it matters
 Interleaved runs compared by rank still told two builds apart for posing. For a pass, a scaffolded build that showed it in every other frame of one run resolved 0.05 ms, as both halves then share the clock.
+
+Two ways of drawing shown in turn have to share their buffers. Two renderers that were the same but had buffers of their own differed by 0.3 ms.

@@ -25,7 +25,7 @@ Out: landing any of them; another art direction than gritty_lowfi; creatures, wh
 
 
 ## Next
-Give the owner the sheet graphics-cost on the shelf (faster frames, the glow at dusk, the trial branches) once its review is in, then put the picks in the backlog and close.
+The owner has the sheet about the five speed changes, the glow and the trial branches (graphics-cost on the shelf, reviewed, with the report beside it). On the answers: put the picks in the backlog, delete or keep the branches gfx-look and gfx-cost as told, tick the last two harvest items, close.
 
 ## Evidence
 - Looks: nine prototypes on branch gfx-look (07d56aac), worn with `--looks`, off by default. The lead looked through all twelve before-and-after pairs, and measured the card again on gpc21 with the card idle, 5,000 soldiers, both orders: the five cheap looks (noise, horizon, light, foliage, ground) +0.138 and -0.134 ms, where the worker had 0.13; all nine +0.77 and -0.62 ms, where the worker had 0.95 to 1.19 while others used the card.
@@ -41,11 +41,11 @@ Give the owner the sheet graphics-cost on the shelf (faster frames, the glow at 
      - [ ] backlog: …    → record backlog
      - [ ] process: …    → retrospective (change the process, or drop it)
 -->
-- [ ] learning: shade goes black in the battle's picture because no sRGB encode follows the filmic curve and the contrast then pivots at 0.5 (client/shaders.pmr, the post pass)
-- [ ] learning: a paired bench of two renderers must share their buffers: two identical renderers with buffers of their own differed by 0.3 ms
+- [x] learning: shade goes black in the battle's picture because no sRGB encode follows the filmic curve and the contrast then pivots at 0.5 (client/shaders.pmr, the post pass) → L-2JTKV7BB6C7NXSGC
+- [x] learning: a paired bench of two renderers must share their buffers: two identical renderers with buffers of their own differed by 0.3 ms → L-PUYFYANPURGO4E47
 - [ ] backlog: `hash21` in two of the shaders repeats every 10 cells (127.1 and 311.7 times a whole number), so the grain and the ground's noise tile; mending it moves the green and brown areas (owner's call, on the sheet)
 - [ ] backlog: the five changes that make a frame faster (the owner's call, on the sheet): bodies posed on several threads; nearest men first; blocks from a buffer texture, three faces each; no outline target for a style without ink (the post pass returns before it reads it when style_mode is 0); the sky last, at exactly the far plane
-- [ ] learning: a buffer mapped with GL_STREAM_DRAW cost the RTX 3080 Ti 3 ms at 145,000 blocks, and GL_STATIC_DRAW with the same mapping cost nothing (client/render.pmr, the upload)
-- [ ] learning: `render_gate` keeps the camera far from the men and hides the card's worst case; judge what the card pays on `render_gate_crush`, where the men's surfaces are most of a weak card's frame
-- [ ] learning: compare ways of drawing within one frame, since a card changes its clocks between runs; SDL_HINT_EGL_DEVICE=1 picks rob1's Intel chip
-- [ ] learning: a `Part` copied by value for each block was 12 % of the posing on rob1 and 34 % on deb19 (client/pose.pmr)
+- [x] learning: a buffer mapped with GL_STREAM_DRAW cost the RTX 3080 Ti 3 ms at 145,000 blocks, and GL_STATIC_DRAW with the same mapping cost nothing (client/render.pmr, the upload) → L-4JVKHUTOUMHGEHVO
+- [x] learning: `render_gate` keeps the camera far from the men and hides the card's worst case; judge what the card pays on `render_gate_crush`, where the men's surfaces are most of a weak card's frame → L-OS6TUBTUWLVXXMLE
+- [x] learning: compare ways of drawing within one frame, since a card changes its clocks between runs; SDL_HINT_EGL_DEVICE=1 picks rob1's Intel chip → L-PUYFYANPURGO4E47 and L-IQDG4DGGZLUJTBTG
+- [x] learning: a `Part` copied by value for each block was 12 % of the posing on rob1 and 34 % on deb19 (client/pose.pmr) → L-TPOO3MB7AGAEEG2A
