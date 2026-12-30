@@ -1,5 +1,5 @@
 ---
-phase: execute
+phase: finalize
 parent: U-6SKE3CVEM5GY7IKZ
 owner:
   - BR; agent2's lead
@@ -26,10 +26,12 @@ Out: `client/{pose,reactions}.pmr` and everything else the branch `reaction-sche
 - A camera path in a watched battle may still loop; the battle's clock may not follow it.
 
 ## Next
-A coder builds it on `battle-clock-runs-on`; then one review, gates, land, and main goes into `reaction-schema-and-pose`.
+Delivered; close.
 
 ## Evidence
 <!-- Proof against success_criteria: test runs, commits, measurements. -->
+- Landed as f49a0b5d. Every body's clock is stage::Now.run_s: test_the_bodies_of_a_watched_battle_outlast_its_scene, test_a_battle_that_starts_over_forgets_its_bodies, test_a_staged_army_starts_over_with_its_scene (client/run_clock_test.pmr) and a kill at 0 s (client/stub_test.pmr); the first and the third fail on the old clock. Watched runs of every feed under xvfb: the clock never went back, and the observer started over twice, on R and on N.
+- All gates and the ten runs of mise run smoke passed on fe66b7ef; the 31 shots of idle_halt, observe_1v1 and gore are as on main but for one pixel by 1/255 in three. Independent Claude review: one medium (no test from a restart to the forgetting), mended in 3dff67bf..75102ed8 and verified with 24 deliberate breaks.
 
 ## Harvest
 <!-- Candidates found along the way. Finalize promotes or drops every unchecked item:
@@ -38,3 +40,6 @@ A coder builds it on `battle-clock-runs-on`; then one review, gates, land, and m
      - [ ] backlog: …    → record backlog
      - [ ] process: …    → retrospective (change the process, or drop it)
 -->
+- [x] decision: D-3DAICTGVXJP2EDJD
+- [x] learning: L-OY2KE3IWU7Z2M4W6
+- [x] backlog: B-O5HWMMXXPPPED42L, and B-3Z6FXG2NH7BMWX57 for the settling after a minimised window
