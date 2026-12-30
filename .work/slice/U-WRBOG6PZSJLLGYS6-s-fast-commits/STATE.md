@@ -30,12 +30,17 @@ Out: what the tests cover and how long each takes, GitHub's workflows beyond the
 ## Next
 <!-- The cursor of the unit being worked: what is about to happen, and for a held unit the reason first.
      Rewrite it freely. A unit with open children keeps none: its present is its children. -->
-Delete `pre-commit-docs-fastpath`, then run the tests once per version of the code (PLAN.md, third step).
+Settle what the review of the skipped release builds finds, land them, close.
 
 ## Evidence
 <!-- Proof against success_criteria: test runs, commits, measurements. -->
 - Commit time: 2.4, 2.5 and 2.3 s for a one-file commit on gpc21, each at a load of 10.0 (2026-12-29); the hook before took 264 s.
 - An independent review found that the records check read the checkout and not what is staged, so one agent's unfinished record blocked another's commit; the hook now checks the records in its own copy, and the three cases it was shown with behave.
+- Merge commits at a load of about 45 took 6.7 and 7.6 s (2026-12-30).
+- The gate, tried through the real `pre-push` hook on a scratch clone and a bare origin (2026-12-30): unchecked code is refused as a direct commit, by fast-forward and by merge; a docs-only commit and code with a recorded pass are accepted. The pass was written by `record_pass`, the function a passed run calls.
+- The gate in use: `mise run land` took two branches to GitHub on 2026-12-30, in 4.6 and 4.8 s (`8c7e2dcd`, `038890aa`).
+- A second review found four ways to earn a pass that a commit's own files did not deserve; the tests now run on a copy of the commit, and all four are refused.
+- GitHub's linux workflow passed on `038890aa` with every suite (run 52641726223). The three runs before it were cancelled by newer pushes, not failed.
 
 ## Harvest
 <!-- Candidates found along the way. Finalize promotes or drops every unchecked item:
