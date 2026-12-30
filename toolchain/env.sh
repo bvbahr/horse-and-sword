@@ -1,5 +1,6 @@
 # shellcheck shell=bash disable=SC2034 # the variables are used by the scripts that source this
-# Sourced by the tasks (mise-tasks/), the dev scripts and what the hooks run: where a checkout's build output goes.
+# Sourced by the tasks (mise-tasks/), the dev scripts and what the hooks run: where a checkout's build output goes, and
+# the C compiler that makes it.
 #
 # Every build and cache goes under HAS_BUILD, which the host sets in its user mise config (~/.config/mise/config.toml)
 # and CI in its workflow; the repo names no host path, so there is no default. Checkouts share HAS_BUILD, so each keeps
@@ -38,8 +39,22 @@ export HAS_BUILD HAS_OUT XDG_CACHE_HOME
 # make it first, on Windows (where pomar keeps no cache there) nothing did.
 mkdir -p "$HAS_OUT"
 
-# Windows executables are named with an extension; the tasks run under Git Bash there.
+EXE=
 case $(uname -s) in
+    # Windows executables are named with an extension; the tasks run under Git Bash there.
     MINGW* | MSYS* | CYGWIN*) EXE=.exe ;;
-    *) EXE= ;;
+    # pomar builds through CC, else through the host's cc: gcc on most of Linux, clang on macOS. Two compilers make two
+    # programs, and hosts are to play and measure the same one, so Linux is told clang, which gives the shorter battle
+    # tick, and a host that lacks it stops here instead of going on with another.
+    Linux)
+        if [[ -z ${CC:-} ]]; then
+            if ! command -v clang > /dev/null; then
+                echo "clang is not installed, and the game is built with it: sudo apt-get install clang" >&2
+                echo "(toolchain/apt-packages.txt names all that a Linux host needs). CC=<compiler> builds with another." >&2
+                exit 1
+            fi
+            CC=clang
+        fi
+        export CC
+        ;;
 esac

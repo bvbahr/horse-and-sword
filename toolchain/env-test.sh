@@ -1,6 +1,7 @@
 #!/usr/bin/env bash
 # Holds toolchain/env.sh to its promises: a checkout's folder keeps the name mise gave it before the tasks moved out of
-# mise.toml, HAS_OUT is never taken from the environment, and a run without HAS_BUILD stops and says what to set.
+# mise.toml, HAS_OUT is never taken from the environment, a run without HAS_BUILD stops and says what to set, and Linux
+# builds with clang unless CC says otherwise, never with whatever else a host without clang has.
 # shellcheck disable=SC2016 # the scripts given to bash -c expand their own variables
 set -euo pipefail
 shopt -s inherit_errexit
@@ -32,4 +33,25 @@ elif [[ $message != *"HAS_BUILD is not set"* ]]; then
 fi
 
 [[ -d $want ]] || fail "env.sh did not make $want"
+
+if [[ $(uname -s) == Linux ]]; then
+    # compiler [<setting for env>...]: the CC that a program started by a task sees
+    compiler() {
+        env "$@" HAS_BUILD="$base" bash -c '. "$1/toolchain/env.sh"; env | sed -n "s/^CC=//p"' _ "$here" 2>&1
+    }
+    got=$(compiler -u CC) && [[ $got == clang ]] || fail "without CC, a build is told: $got"
+    got=$(compiler CC="gcc -g") && [[ $got == "gcc -g" ]] || fail "with CC set to gcc -g, a build is told: $got"
+
+    # A host with everything env.sh calls, and another compiler, but no clang.
+    mkdir "$base/bin"
+    for tool in bash cut dirname env mkdir sed sha256sum uname; do
+        ln -s "$(command -v "$tool")" "$base/bin/$tool"
+    done
+    ln -s "$base/bin/env" "$base/bin/cc"
+    if got=$(compiler -u CC PATH="$base/bin"); then
+        fail "a host without clang went on, with: $got"
+    elif [[ $got != *"install clang"* ]]; then
+        fail "a host without clang said: $got"
+    fi
+fi
 exit "$failed"

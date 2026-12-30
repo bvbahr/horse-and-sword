@@ -7,11 +7,12 @@ python=python3
 # a distribution's build does not load without every one of them. Leaves the source in $sdl_src.
 prepare_sdl() {
     # Kept between packs, and built again when the source or how it is built changes. What would otherwise be built in
-    # only on a host that happens to have it is switched off by name.
+    # only on a host that happens to have it is switched off by name. cmake takes the compiler from CC, as pomar does, so
+    # a host needs one compiler for all of the package.
     local flags=(-DCMAKE_BUILD_TYPE=Release -DSDL_SHARED=ON -DSDL_STATIC=OFF -DSDL_TEST_LIBRARY=OFF
         -DSDL_SNDIO=OFF -DSDL_JACK=OFF -DSDL_LIBURING=OFF -DSDL_HIDAPI_LIBUSB=OFF)
     local sdl
-    sdl=$HAS_OUT/sdl/$(printf '%s\n' "$sdl_source_sha256" "${flags[@]}" | sha256sum | cut -c1-12)
+    sdl=$HAS_OUT/sdl/$(printf '%s\n' "$sdl_source_sha256" "$CC" "${flags[@]}" | sha256sum | cut -c1-12)
     if [[ ! -d $sdl ]]; then
         local archive work=$sdl.partial config support
         archive=$(sdl_fetch "SDL3-$sdl_version.tar.gz" "$sdl_source_sha256")
