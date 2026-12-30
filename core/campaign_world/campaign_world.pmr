@@ -23,10 +23,6 @@ pub let NAV_NOLIM_WATER: u8        = u8(255)
 pub let NAV_NOLIM_SLOW: u8         = u8(254)
 pub let NAV_PATH_CACHE_SLOTS       = 1024        // 512 2-way set-associative exact NavGrid A* path cache entries
 pub let NAV_PATH_CACHE_SLAB        = 65536       // compressed corner cell + g_cost slab capacity (wraps via epoch)
-pub let FAST_FLAG_FREE_ROAM: u32   = u32(0x40000000)
-pub let FAST_FLAG_PRE_POLY: u32    = u32(0x10000000)
-pub let FAST_FLAG_SEG_LAST: u32    = u32(0x08000000)
-pub let FAST_FLAG_SEG_MASK: u32    = u32(0x1803FFFF)
 pub let NAV_CLOSED_BIT: u32        = u32(0x80000000)
 pub let NAV_STAMP_MASK: u32        = u32(0x07FFFFFF)
 pub let NAV_STAMP_CLOSED_MASK: u32 = u32(0x87FFFFFF)
@@ -676,32 +672,19 @@ pub struct NavPlanner {
     pub path_cache_epoch:     int,
 }
 
-// 64-byte (1 exact cache line, 320 KiB L2-resident) parametric linear position record per party.
-// `party_xy_at` touches ONLY this single cache line for BOTH GraphRoute and Free-Roam wheeled parties.
-pub struct PartyFastXY {
-    pub base_min:     i32,   // -1 => not on wheel; >= 0 => motion_clock_min of base state
-    pub flags:        u32,   // bit 31=FAST_FLAG_POSE_LAZY, bit 30=FAST_FLAG_FREE_ROAM, bits 0..29=graph(eid<<2|portals<<1|fwd)
-    pub lim_wake_min: i32,   // exact campaign minute when next limit/cell exit occurs (saves float div on gtrk/frc pops)
-    pub inv_trk:      f32,   // 1.0 / track_km (0.0 if track_km <= 1e-12)
-    pub base_d:       f64,   // GraphRoute: base_leg_done; Free-Roam: unused
-    pub step_d:       f64,   // GraphRoute: quantized leg_done/min; Free-Roam: quantized q_move/min
-    pub x0:           f64,   // GraphRoute: seg_x0; Free-Roam: base_x_km (or ChaseParty target_x_km)
-    pub y0:           f64,   // GraphRoute: seg_y0; Free-Roam: base_y_km (or ChaseParty target_y_km)
-    pub step_x:       f64,   // GraphRoute: slope_x; Free-Roam: quantized dx/min
-    pub step_y:       f64,   // GraphRoute: slope_y; Free-Roam: quantized dy/min
-}
-
-// 64-byte (1 exact cache line) timing-wheel metadata & limit record per party (absorbs `hard_limit`).
-pub struct PartyFastSeg {
-    pub slot_idx:     i32,   // -1 => not on wheel; >= 0 => (slot << 20) | pos_in_bucket
-    pub seg_idx:      i32,   // GraphRoute: polyline segment idx; Free-Roam: chase_tid (-1 if non-chase)
-    pub base_spd_day: f64,   // 0.0 => slow path; > 0.0 => GraphRoute; < 0.0 => Free-Roam
-    pub limit_done:   f64,   // GraphRoute: min(hard_limit, cell_exit); Free-Roam: rem cell_lim
-    pub hard_limit:   f64,   // GraphRoute: min(leg_cost, seg_end, nav_lim); Free-Roam: rem nav/voronoi/goal dist
-    pub moved_km:     f64,   // GraphRoute: quantized km/min; Free-Roam: dir_x
-    pub base_trk_acc: f64,   // wheeled: track_dist_accum at base_min
-    pub heading_rad:  f64,   // wheeled: constant heading_rad along segment
-    pub aux_f64:      f64,   // GraphRoute: edge_total_len / leg_cost; Free-Roam: dir_y
+// The straight piece of way a party is on, so that `step_movement_fast` can move it with a few multiplications. On a road
+// both limits are values of `leg_done`; off it they are the km still to go.
+pub struct PartyFastLeg {
+    pub base_spd_day: f64,   // km/day before weather and night: > 0.0 on a road, < 0.0 off it, 0.0 when no leg is armed
+    pub cell_limit:   f64,   // where the party leaves its PartySpatialGrid cell, or hard_limit if that comes first
+    pub hard_limit:   f64,   // where the straight piece ends
+    pub x0:           f64,   // road: where `leg_done` 0.0 lies on the segment's line; off it: the point the way was planned to
+    pub y0:           f64,
+    pub dir_x:        f64,   // road: map km per km of `leg_done`; off it: unit direction
+    pub dir_y:        f64,
+    pub len_ratio:    f64,   // road: km along the polyline per km of `leg_done`
+    pub seg_idx:      i32,   // road: segment in EdgePolyCache, or -1 where it touches a crossing portal, which changes the speed
+    pub chase_tid:    i32,   // off it: the chased party, or -1
 }
 
 pub struct SpeedBreakdown {
@@ -1151,15 +1134,16 @@ pub struct RaiderSnap {
 
 // 64-byte exact 1-cache-line precomputed directional polyline segment (zero runtime divisions/offsets).
 pub struct EdgePolyDirSeg {
-    pub x0:          f64,   // seg_x0 = seg_ax + seg_dx * offset
-    pub y0:          f64,   // seg_y0 = seg_ay + seg_dy * offset
-    pub slope_x:     f64,   // slope_x = seg_dx * scale
-    pub slope_y:     f64,   // slope_y = seg_dy * scale
-    pub end_done:    f64,   // min(edge_length_km - 1e-7, seg_end_done)
-    pub heading_rad: f64,   // fwd_rad or rev_rad
-    pub bound_cum:   f64,   // fwd: cum_len[s]; rev: prev_cum[s] (exact bit-for-bit segment walk bound)
-    pub single_cell: i32,   // >= 0 when segment lies strictly inside one PartySpatialGrid cell; -1 otherwise
-    pub valid_len:   i32,   // bit 0: valid seg, bit 1: last seg in dir, bit 2: touches CrossingPortal NavCell
+    pub x0:          f64,    // seg_x0 = seg_ax + seg_dx * offset
+    pub y0:          f64,    // seg_y0 = seg_ay + seg_dy * offset
+    pub slope_x:     f64,    // slope_x = seg_dx * scale
+    pub slope_y:     f64,    // slope_y = seg_dy * scale
+    pub end_done:    f64,    // min(edge_length_km - 1e-7, seg_end_done)
+    pub heading_rad: f64,    // fwd_rad or rev_rad
+    pub bound_cum:   f64,    // fwd: cum_len[s]; rev: prev_cum[s] (exact bit-for-bit segment walk bound)
+    pub single_cell: i32,    // >= 0 when segment lies strictly inside one PartySpatialGrid cell; -1 otherwise
+    pub is_valid:    bool,   // false when the segment has no length
+    pub has_portal:  bool,   // touches a CrossingPortal NavCell
 }
 
 // 64-byte packed polyline segment (1 cache line instead of 8 separate arrays).
@@ -1327,9 +1311,7 @@ pub struct World {
     pub party_obs_r_mult:              Array[f32],                  // derived O(1) L1-resident (0.65 + scout/100) * posture.detect_mult
     pub party_vis_factor:              Array[f32],                  // derived O(1) L1-resident (size_mult / stealth_div)
     pub party_power_cache:             Array[f64],                  // derived O(1) cache of party_power_score
-    pub party_fast_xy:                 Array[PartyFastXY],
-    pub party_fast_seg:                Array[PartyFastSeg],
-    pub party_fast_leg_cost:           Array[f64],
+    pub party_fast_leg:                Array[PartyFastLeg],
     pub party_pose:                    Array[PartyPose],
     pub party_kind_u8:                 Array[u8],
     pub party_men_u16:                 Array[u16],
