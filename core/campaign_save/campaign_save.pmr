@@ -8,9 +8,40 @@ import "../campaign_world" as cw
 import "../save/disk"
 
 pub let SAVE_MAGIC: Str   = "HSCW"
-pub let SAVE_VERSION: int = 3
+pub let SAVE_VERSION: int = 4
 
-let LIST_CAP_MOST: int = 100000
+let LIST_CAP_MOST: int = 500000
+
+fn save_mix_u64(key_in: u64) -> u64 {
+    let mut mixed = key_in ^ (key_in >> u64(30))
+    set mixed = wrapping_mul(mixed, 0xbf58476d1ce4e5b9)
+    set mixed = mixed ^ (mixed >> u64(27))
+    set mixed = wrapping_mul(mixed, 0x94d049bb133111eb)
+    return mixed ^ (mixed >> u64(31))
+}
+
+fn save_next_pow2(val: int) -> int {
+    let mut cap = 64
+    while cap < val {
+        set cap *= 2
+    }
+    return cap
+}
+
+fn save_pack_lot_key(
+    owner_kind:     cw::OwnerKind,
+    owner_id:       int,
+    custodian_kind: cw::CustodianKind,
+    custodian_id:   int,
+    good_id:        int,
+) -> u64 {
+    let own_bits  = u64(int(owner_kind) & 7)
+    let cust_bits = u64(int(custodian_kind) & 3)
+    let good_bits = u64(good_id & 63)
+    let own_id    = u64((owner_id + 1) & 0x03ffffff)
+    let cust_id   = u64((custodian_id + 1) & 0x03ffffff)
+    return (own_bits << u64(60)) | (cust_bits << u64(58)) | (good_bits << u64(52)) | (own_id << u64(26)) | cust_id
+}
 
 pub error SaveError = bytes::Unusable | os::FsError | disk::WriteError
 
@@ -327,7 +358,8 @@ pub fn encode_world(world: *cw::World, allocator: *mut mem::Allocator) -> Array[
     }
 
     // Parties
-    for party in &world.parties {
+    for p_idx, party in &world.parties {
+        let pose = cw::party_pose_at(world, p_idx)
         mut sink.put_i32(party.leader_person)
         mut sink.put_i32(party.home_node)
         mut sink.put_i32(int(party.kind))
@@ -346,11 +378,12 @@ pub fn encode_world(world: *cw::World, allocator: *mut mem::Allocator) -> Array[
         mut sink.put_i32(party.posture)
         mut sink.put_i32(party.node)
         mut sink.put_i32(party.at_settlement)
-        put_f64_bits(&mut sink, party.x_km)
-        put_f64_bits(&mut sink, party.y_km)
-        put_f64_bits(&mut sink, party.prev_x_km)
-        put_f64_bits(&mut sink, party.prev_y_km)
-        put_f64_bits(&mut sink, party.heading_rad)
+        put_f64_bits(&mut sink, pose.x_km)
+        put_f64_bits(&mut sink, pose.y_km)
+        put_f64_bits(&mut sink, pose.prev_x_km)
+        put_f64_bits(&mut sink, pose.prev_y_km)
+        put_f64_bits(&mut sink, pose.heading_rad)
+        put_f64_bits(&mut sink, pose.prev_heading_rad)
         mut sink.put_i32(int(party.move_order))
         put_f64_bits(&mut sink, party.target_x_km)
         put_f64_bits(&mut sink, party.target_y_km)
@@ -373,13 +406,13 @@ pub fn encode_world(world: *cw::World, allocator: *mut mem::Allocator) -> Array[
         mut sink.put_i32(party.leg_edge)
         mut sink.put_i32(party.leg_origin)
         mut sink.put_i32(party.leg_target)
-        put_f64_bits(&mut sink, party.leg_done)
+        put_f64_bits(&mut sink, pose.leg_done)
         put_f64_bits(&mut sink, party.leg_cost)
         mut sink.put_flag(party.reversing)
         mut sink.put_flag(party.allow_clandestine)
         mut sink.put_i32(party.active_crossing_edge)
         mut sink.put_i32(party.crossing_paid_edge)
-        put_f64_bits(&mut sink, party.track_dist_accum)
+        put_f64_bits(&mut sink, pose.track_dist_accum)
         mut sink.put_i64(party.disorganized_until_min)
         mut sink.put_i64(party.ai_replan_at_min)
         put_f64_bits(&mut sink, party.arrived_at_min)
@@ -515,12 +548,22 @@ pub fn encode_world(world: *cw::World, allocator: *mut mem::Allocator) -> Array[
         mut sink.put_flag(pin.active)
     }
 
-    // Ground tracks ring buffer
+    // Ground tracks ring buffer (sparse active slots for compact snapshots and saves)
     mut sink.put_i32(world.track_write_idx)
     mut sink.put_i32(world.tracks.len())
-    for trk in &world.tracks {
-        mut sink.put_flag(trk.active)
+    let active_tracks = {
+        let mut cnt = 0
+        for trk in &world.tracks {
+            if trk.active {
+                set cnt += 1
+            }
+        }
+        cnt
+    }
+    mut sink.put_i32(active_tracks)
+    for slot_idx, trk in &world.tracks {
         if trk.active {
+            mut sink.put_i32(slot_idx)
             put_f64_bits(&mut sink, trk.x_km)
             put_f64_bits(&mut sink, trk.y_km)
             put_f64_bits(&mut sink, trk.heading_rad)
@@ -575,7 +618,7 @@ pub fn encode_world(world: *cw::World, allocator: *mut mem::Allocator) -> Array[
     for entry in &world.chronicle {
         mut sink.put_i64(entry.at_min)
         mut sink.put_i32(entry.seat)
-        mut sink.put_text(entry.text)
+        mut sink.put_text(cw::chronicle_text(entry))
     }
 
     // Trailing integrity digests: semantic state_digest + full byte-stream FNV-1a checksum
@@ -786,30 +829,31 @@ fn decode_parties_and_holdings(src: *mut bytes::Source, world: *mut cw::World, a
         if abs(load_cap - (authored_base_cap + sum_carry)) > 1.0e-6 {
             return bytes::Unusable(why = bytes::Why.Corrupt(what = "party load_capacity_kg disagrees with base + troop carry_kg"))
         }
-        let posture   = mut src.get_i32_in(0, post_count - 1, "party.posture")        orelse return
-        let cur_n     = mut src.get_i32_in(0, node_count - 1, "party.node")           orelse return
-        let at_settle = mut src.get_i32_in(-1, node_count - 1, "party.at_settlement") orelse return
-        let x_km      = get_f64_bits(mut src, mut allocator, "party.x_km")            orelse return
-        let y_km      = get_f64_bits(mut src, mut allocator, "party.y_km")            orelse return
-        let prev_x_km = get_f64_bits(mut src, mut allocator, "party.prev_x_km")       orelse return
-        let prev_y_km = get_f64_bits(mut src, mut allocator, "party.prev_y_km")       orelse return
-        let heading   = get_f64_bits(mut src, mut allocator, "party.heading_rad")     orelse return
-        let ord_raw   = mut src.get_i32("party.move_order")                           orelse return
-        let move_ord  = decode_move_order_kind(ord_raw, mut allocator)                orelse return
-        let tgt_x     = get_f64_bits(mut src, mut allocator, "party.target_x_km")     orelse return
-        let tgt_y     = get_f64_bits(mut src, mut allocator, "party.target_y_km")     orelse return
-        let tgt_pt    = mut src.get_i32_in(-1, party_count - 1, "party.target_party") orelse return
-        let tgt_set   = mut src.get_i32_in(-1, node_count - 1, "party.target_settle") orelse return
-        let steer_dx  = get_f64_bits(mut src, mut allocator, "party.steer_dx")        orelse return
-        let steer_dy  = get_f64_bits(mut src, mut allocator, "party.steer_dy")        orelse return
+        let posture      = mut src.get_i32_in(0, post_count - 1, "party.posture")         orelse return
+        let cur_n        = mut src.get_i32_in(0, node_count - 1, "party.node")            orelse return
+        let at_settle    = mut src.get_i32_in(-1, node_count - 1, "party.at_settlement")  orelse return
+        let x_km         = get_f64_bits(mut src, mut allocator, "party.x_km")             orelse return
+        let y_km         = get_f64_bits(mut src, mut allocator, "party.y_km")             orelse return
+        let prev_x_km    = get_f64_bits(mut src, mut allocator, "party.prev_x_km")        orelse return
+        let prev_y_km    = get_f64_bits(mut src, mut allocator, "party.prev_y_km")        orelse return
+        let heading      = get_f64_bits(mut src, mut allocator, "party.heading_rad")      orelse return
+        let prev_heading = get_f64_bits(mut src, mut allocator, "party.prev_heading_rad") orelse return
+        let ord_raw      = mut src.get_i32("party.move_order")                            orelse return
+        let move_ord     = decode_move_order_kind(ord_raw, mut allocator)                 orelse return
+        let tgt_x        = get_f64_bits(mut src, mut allocator, "party.target_x_km")      orelse return
+        let tgt_y        = get_f64_bits(mut src, mut allocator, "party.target_y_km")      orelse return
+        let tgt_pt       = mut src.get_i32_in(-1, party_count - 1, "party.target_party")  orelse return
+        let tgt_set      = mut src.get_i32_in(-1, node_count - 1, "party.target_settle")  orelse return
+        let steer_dx     = get_f64_bits(mut src, mut allocator, "party.steer_dx")         orelse return
+        let steer_dy     = get_f64_bits(mut src, mut allocator, "party.steer_dy")         orelse return
         if ((steer_dx * steer_dx) + (steer_dy * steer_dy)) > 1.15 {
             return bytes::Unusable(why = bytes::Why.Corrupt(what = "party.steer vector magnitude invalid"))
         }
         let ord_seat   = mut src.get_i32_in(-1, 7, "party.order_seat")                orelse return
-        let route_len  = mut src.get_i32_in(0, 64, "party.route_len")                 orelse return
+        let route_len  = mut src.get_i32_in(0, cw::MAX_ROUTE_HOPS, "party.route_len") orelse return
         let route_next = mut src.get_i32_in(0, max(route_len, 0), "party.route_next") orelse return
         let route      = {
-            let mut hops = Array[int].with_len(mut allocator, 64)
+            let mut hops = Array[int].with_len(mut allocator, cw::MAX_ROUTE_HOPS)
             for r_idx in 0..route_len {
                 let hop         = mut src.get_i32_in(0, node_count - 1, "party.route") orelse return
                 set hops[r_idx] = hop
@@ -879,24 +923,29 @@ fn decode_parties_and_holdings(src: *mut bytes::Source, world: *mut cw::World, a
         let trade_silver = mut src.get_i32_in(0, 100000000, "party.trade_agreed_silver") orelse return
         let carrying     = mut src.get_flag("party.carrying_trade")                      orelse return
 
-        set world.parties[p_idx].leader_person          = leader
-        set world.parties[p_idx].home_node              = home_n
-        set world.parties[p_idx].kind                   = kind
-        set world.parties[p_idx].men                    = men
-        set world.parties[p_idx].wounded                = wounded
-        set world.parties[p_idx].stacks                 = stacks
-        set world.parties[p_idx].speed_km_per_day       = speed
-        set world.parties[p_idx].base_load_capacity_kg  = base_load_cap
-        set world.parties[p_idx].load_capacity_kg       = load_cap
-        set world.parties[p_idx].cart_class_kg          = cart_kg
-        set world.parties[p_idx].posture                = posture
-        set world.parties[p_idx].node                   = cur_n
-        set world.parties[p_idx].at_settlement          = at_settle
-        set world.parties[p_idx].x_km                   = x_km
-        set world.parties[p_idx].y_km                   = y_km
-        set world.parties[p_idx].prev_x_km              = prev_x_km
-        set world.parties[p_idx].prev_y_km              = prev_y_km
-        set world.parties[p_idx].heading_rad            = heading
+        set world.parties[p_idx].leader_person         = leader
+        set world.parties[p_idx].home_node             = home_n
+        set world.parties[p_idx].kind                  = kind
+        set world.parties[p_idx].men                   = men
+        set world.parties[p_idx].wounded               = wounded
+        set world.parties[p_idx].stacks                = stacks
+        set world.parties[p_idx].speed_km_per_day      = speed
+        set world.parties[p_idx].base_load_capacity_kg = base_load_cap
+        set world.parties[p_idx].load_capacity_kg      = load_cap
+        set world.parties[p_idx].cart_class_kg         = cart_kg
+        set world.parties[p_idx].posture               = posture
+        set world.parties[p_idx].node                  = cur_n
+        set world.parties[p_idx].at_settlement         = at_settle
+        set world.party_pose[p_idx]                    = cw::PartyPose(
+            x_km             = x_km,
+            y_km             = y_km,
+            prev_x_km        = prev_x_km,
+            prev_y_km        = prev_y_km,
+            heading_rad      = heading,
+            prev_heading_rad = prev_heading,
+            leg_done         = leg_done,
+            track_dist_accum = trk_accum,
+        )
         set world.parties[p_idx].move_order             = move_ord
         set world.parties[p_idx].target_x_km            = tgt_x
         set world.parties[p_idx].target_y_km            = tgt_y
@@ -915,13 +964,11 @@ fn decode_parties_and_holdings(src: *mut bytes::Source, world: *mut cw::World, a
         set world.parties[p_idx].leg_edge               = leg_edge
         set world.parties[p_idx].leg_origin             = leg_origin
         set world.parties[p_idx].leg_target             = leg_target
-        set world.parties[p_idx].leg_done               = leg_done
         set world.parties[p_idx].leg_cost               = leg_cost
         set world.parties[p_idx].reversing              = reversing
         set world.parties[p_idx].allow_clandestine      = allow_cland
         set world.parties[p_idx].active_crossing_edge   = act_cross
         set world.parties[p_idx].crossing_paid_edge     = paid_cross
-        set world.parties[p_idx].track_dist_accum       = trk_accum
         set world.parties[p_idx].disorganized_until_min = disorg_until
         set world.parties[p_idx].ai_replan_at_min       = ai_replan
         set world.parties[p_idx].arrived_at_min         = arrived_at
@@ -941,7 +988,14 @@ fn decode_parties_and_holdings(src: *mut bytes::Source, world: *mut cw::World, a
 
     let hold_len = mut src.get_i32_in(0, LIST_CAP_MOST, "holdings.len") orelse return
     let mut holdings = Array[cw::HoldingLot].with_cap(mut allocator, hold_len)
-    for _lot_idx in 0..hold_len {
+    let lot_cap  = save_next_pow2((hold_len * 2) + 16)
+    let lot_mask = lot_cap - 1
+    let mut seen_lot_keys = Array[u64].with_len(mut allocator, lot_cap)
+    let mut seen_lot_vals = Array[int].with_len(mut allocator, lot_cap)
+    for mut slot_val in &mut seen_lot_vals {
+        set *slot_val = -1
+    }
+    for lot_idx in 0..hold_len {
         let ok_raw = mut src.get_i32("holding.owner_kind")    orelse return
         let okind  = decode_owner_kind(ok_raw, mut allocator) orelse return
         let oid    = if okind == cw::OwnerKind.Aftermath {
@@ -976,10 +1030,22 @@ fn decode_parties_and_holdings(src: *mut bytes::Source, world: *mut cw::World, a
         if okind == cw::OwnerKind.Aftermath and (qty <= 0 or res_q != 0) {
             return bytes::Unusable(why = bytes::Why.Corrupt(what = "Aftermath holding lot must have qty > 0 and reserved_qty == 0"))
         }
-        for prev_lot in &holdings {
-            if prev_lot.owner_kind == okind and prev_lot.owner_id == oid and prev_lot.custodian_kind == ckind and prev_lot.custodian_id == cid and prev_lot.good_id == gid {
-                return bytes::Unusable(why = bytes::Why.Corrupt(what = "duplicate holding lot key"))
+        let lkey = save_pack_lot_key(okind, oid, ckind, cid, gid)
+        let mut slot = int(save_mix_u64(lkey) & u64(lot_mask))
+        for _probe in 0..lot_cap {
+            let cur = seen_lot_vals[slot]
+            if cur < 0 {
+                set seen_lot_keys[slot] = lkey
+                set seen_lot_vals[slot] = lot_idx
+                break
             }
+            if seen_lot_keys[slot] == lkey {
+                let prev_lot = &holdings[cur]
+                if prev_lot.owner_kind == okind and prev_lot.owner_id == oid and prev_lot.custodian_kind == ckind and prev_lot.custodian_id == cid and prev_lot.good_id == gid {
+                    return bytes::Unusable(why = bytes::Why.Corrupt(what = "duplicate holding lot key"))
+                }
+            }
+            set slot = (slot + 1) & lot_mask
         }
         mut holdings.push(mut allocator, cw::HoldingLot(
             owner_kind     = okind,
@@ -1226,68 +1292,82 @@ fn decode_social_and_journal(src: *mut bytes::Source, world: *mut cw::World, all
     }
     set world.pins = pins
 
-    // Ground tracks ring buffer
+    // Ground tracks ring buffer (sparse active slots; reuse pre-allocated `world.tracks` in place)
     let trk_write = mut src.get_i32_in(0, cw::MAX_TRACKS - 1, "tracks.write_idx") orelse return
     let trk_len   = mut src.get_i32_in(0, cw::MAX_TRACKS, "tracks.len")           orelse return
     if trk_len != cw::MAX_TRACKS {
         return bytes::Unusable(why = bytes::Why.Corrupt(what = "tracks.len must equal MAX_TRACKS"))
     }
-    let mut tracks = Array[cw::MapTrack].with_cap(mut allocator, trk_len)
-    for _trk_idx in 0..trk_len {
-        let act = mut src.get_flag("track.active") orelse return
-        if act {
-            let trk_x = get_f64_bits(mut src, mut allocator, "track.x_km")        orelse return
-            let trk_y = get_f64_bits(mut src, mut allocator, "track.y_km")        orelse return
-            let trk_h = get_f64_bits(mut src, mut allocator, "track.heading_rad") orelse return
-            let cmin  = mut src.get_i64("track.created_min")                      orelse return
-            let emin  = mut src.get_i64("track.expires_min")                      orelse return
-            let tpid  = mut src.get_i32_in(0, party_count - 1, "track.party_id")  orelse return
-            let tkraw = mut src.get_i32("track.party_kind")                       orelse return
-            let tkind = decode_party_kind(tkraw, mut allocator)                   orelse return
-            let tmen  = mut src.get_i32_in(0, 100000, "track.men")                orelse return
-            let tspd  = get_f64_bits(mut src, mut allocator, "track.speed")       orelse return
-            mut tracks.push(mut allocator, cw::MapTrack(
-                x_km         = trk_x,
-                y_km         = trk_y,
-                heading_rad  = trk_h,
-                created_min  = cmin,
-                expires_min  = emin,
-                party_id     = tpid,
-                party_kind   = tkind,
-                men          = tmen,
-                speed_km_day = tspd,
-                active       = true,
-            ))
-        } else {
-            mut tracks.push(mut allocator, cw::MapTrack(
-                x_km         = 0.0,
-                y_km         = 0.0,
-                heading_rad  = 0.0,
-                created_min  = 0,
-                expires_min  = 0,
-                party_id     = -1,
-                party_kind   = cw::PartyKind.Carter,
-                men          = 0,
-                speed_km_day = 0.0,
-                active       = false,
-            ))
-        }
+    let active_cnt = mut src.get_i32_in(0, trk_len, "tracks.active_count") orelse return
+    let empty_trk  = cw::MapTrack(
+        x_km         = 0.0,
+        y_km         = 0.0,
+        heading_rad  = 0.0,
+        created_min  = 0,
+        expires_min  = 0,
+        party_id     = -1,
+        party_kind   = cw::PartyKind.Carter,
+        men          = 0,
+        speed_km_day = 0.0,
+        active       = false,
+    )
+    for mut trk_slot in &mut world.tracks {
+        set *trk_slot = empty_trk
     }
-    set world.tracks          = tracks
+    let mut prev_slot = -1
+    for _active_idx in 0..active_cnt {
+        let slot_idx = mut src.get_i32_in(0, trk_len - 1, "track.slot_idx") orelse return
+        if slot_idx <= prev_slot {
+            return bytes::Unusable(why = bytes::Why.Corrupt(what = "sparse track slots must be strictly ascending"))
+        }
+        set prev_slot              = slot_idx
+        let trk_x                  = get_f64_bits(mut src, mut allocator, "track.x_km")        orelse return
+        let trk_y                  = get_f64_bits(mut src, mut allocator, "track.y_km")        orelse return
+        let trk_h                  = get_f64_bits(mut src, mut allocator, "track.heading_rad") orelse return
+        let cmin                   = mut src.get_i64("track.created_min")                      orelse return
+        let emin                   = mut src.get_i64("track.expires_min")                      orelse return
+        let tpid                   = mut src.get_i32_in(0, party_count - 1, "track.party_id")  orelse return
+        let tkraw                  = mut src.get_i32("track.party_kind")                       orelse return
+        let tkind                  = decode_party_kind(tkraw, mut allocator)                   orelse return
+        let tmen                   = mut src.get_i32_in(0, 100000, "track.men")                orelse return
+        let tspd                   = get_f64_bits(mut src, mut allocator, "track.speed")       orelse return
+        set world.tracks[slot_idx] = cw::MapTrack(
+            x_km         = trk_x,
+            y_km         = trk_y,
+            heading_rad  = trk_h,
+            created_min  = cmin,
+            expires_min  = emin,
+            party_id     = tpid,
+            party_kind   = tkind,
+            men          = tmen,
+            speed_km_day = tspd,
+            active       = true,
+        )
+    }
     set world.track_write_idx = trk_write
 
-    // Encounters
+    // Encounters (O(1) open-addressed encounter ID dedup)
     let enc_len = mut src.get_i32_in(0, LIST_CAP_MOST, "encounters.len") orelse return
     let mut encs = Array[cw::EncounterRecord].with_cap(mut allocator, enc_len)
+    let enc_cap  = save_next_pow2((enc_len * 2) + 16)
+    let enc_mask = enc_cap - 1
+    let mut seen_eid = Array[int].with_len(mut allocator, enc_cap)
     for _enc_idx in 0..enc_len {
         let eid = mut src.get_i32_in(1, bytes::NUMBER_MOST, "enc.id") orelse return
         if eid >= world.next_enc_id {
             return bytes::Unusable(why = bytes::Why.Corrupt(what = "enc.id must be less than world.next_enc_id"))
         }
-        for prev_enc in &encs {
-            if prev_enc.id == eid {
+        let mut eslot = int(save_mix_u64(u64(eid)) & u64(enc_mask))
+        for _probe in 0..enc_cap {
+            let cur_eid = seen_eid[eslot]
+            if cur_eid == 0 {
+                set seen_eid[eslot] = eid
+                break
+            }
+            if cur_eid == eid {
                 return bytes::Unusable(why = bytes::Why.Corrupt(what = "duplicate encounter id"))
             }
+            set eslot = (eslot + 1) & enc_mask
         }
         let at_m = mut src.get_i64("enc.at_min") orelse return
         let p_pt = mut src.get_i32_in(0, party_count - 1, "enc.player_party") orelse return
@@ -1401,10 +1481,13 @@ fn decode_social_and_journal(src: *mut bytes::Source, world: *mut cw::World, all
     let chr_len = mut src.get_i32_in(0, LIST_CAP_MOST, "chronicle.len") orelse return
     let mut chrs = Array[cw::ChronicleEntry].with_cap(mut allocator, chr_len)
     for _chr_idx in 0..chr_len {
-        let at_m = mut src.get_i64("chronicle.at_min")                      orelse return
-        let seat = mut src.get_i32_in(-1, 7, "chronicle.seat")              orelse return
-        let text = get_cloned_text(mut src, mut allocator, "chronicle.txt") orelse return
-        mut chrs.push(mut allocator, cw::ChronicleEntry(at_min = at_m, seat = seat, text = text))
+        let at_m      = mut src.get_i64("chronicle.at_min")         orelse return
+        let seat      = mut src.get_i32_in(-1, 7, "chronicle.seat") orelse return
+        let text_view = mut src.get_text("chronicle.txt")           orelse return
+        if text_view.len() > cw::CHRONICLE_TEXT_MAX {
+            return bytes::Unusable(why = bytes::Why.Corrupt(what = "chronicle text exceeds CHRONICLE_TEXT_MAX"))
+        }
+        mut chrs.push(mut allocator, cw::ChronicleEntry.from_str(at_m, seat, text_view))
     }
     set world.chronicle = chrs
 }
@@ -1548,7 +1631,7 @@ pub fn decode_world(
             }
         }
     }
-    cw::rebuild_holding_caches(&mut world)
+    cw::rebuild_derived_caches(&mut world)
 
     let expected_digest      = mut src.get_u64("save.state_digest")    orelse return
     let expected_stream_hash = mut src.get_u64("save.stream_checksum") orelse return
