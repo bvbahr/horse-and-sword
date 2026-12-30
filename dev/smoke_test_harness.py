@@ -31,6 +31,7 @@ __all__ = [
     "TEMP_PREFIX",
     "TestTerminated",
     "WAIT_STOPPED_SNIPPET",
+    "X11_SOCKET_SNIPPET",
     "XLIB_OPEN_SNIPPET",
     "assert_socket_gone_or_replaced",
     "create_trap_ps_dir",
@@ -379,6 +380,18 @@ def wait_until_stopped(pid, timeout_s=5.0):
             pass
         time.sleep(0.01)
     raise AssertionError(f"pid {pid} never entered state T")
+"""
+
+# An Xvfb that ends can take the socket file of one that has just started on the same display number with it. Clients
+# still reach that one, by its abstract socket, so a missing file is no fault: there is only none left to clean up.
+X11_SOCKET_SNIPPET = """
+def x11_socket(disp):
+    path = f"/tmp/.X11-unix/X{disp.lstrip(':')}"
+    try:
+        st = os.lstat(path)
+    except FileNotFoundError:
+        return {"sock_path": path, "sock_dev": 0, "sock_ino": 0}
+    return {"sock_path": path, "sock_dev": st.st_dev, "sock_ino": st.st_ino}
 """
 
 XLIB_OPEN_SNIPPET = """

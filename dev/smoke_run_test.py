@@ -40,6 +40,7 @@ from dev.smoke_test_harness import (  # noqa: E402
     REPO_ROOT,
     TEMP_PREFIX,
     WAIT_STOPPED_SNIPPET,
+    X11_SOCKET_SNIPPET,
     XLIB_OPEN_SNIPPET,
     assert_socket_gone_or_replaced,
     create_trap_ps_dir,
@@ -137,7 +138,7 @@ _TEST_SERVER_CODE = textwrap.dedent("""
         print("server: clean shutdown", flush=True)
 """)
 
-_TEST_CLIENT_CODE = XLIB_OPEN_SNIPPET + textwrap.dedent("""
+_TEST_CLIENT_CODE = XLIB_OPEN_SNIPPET + X11_SOCKET_SNIPPET + textwrap.dedent("""
     import ctypes, json, os, socket, sys, time
     host, port_s = sys.argv[1].split(":")
     delay_s = float(sys.argv[2])
@@ -153,11 +154,9 @@ _TEST_CLIENT_CODE = XLIB_OPEN_SNIPPET + textwrap.dedent("""
         dpy = x11.XOpenDisplay(None)
         if not dpy:
             raise SystemExit("client failed to open Xvfb display")
-        sock_path = f"/tmp/.X11-unix/X{disp.lstrip(':')}"
-        sst = os.lstat(sock_path)
         if sock_out:
             with open(sock_out, "w", encoding="utf-8") as sf:
-                json.dump({"sock_path": sock_path, "sock_dev": sst.st_dev, "sock_ino": sst.st_ino}, sf)
+                json.dump(x11_socket(disp), sf)
         x11.XCloseDisplay(dpy)
     with socket.create_connection((host, int(port_s)), timeout=5.0) as c:
         if c.recv(64).decode("utf-8", "replace").strip() != "PONG":
@@ -365,7 +364,7 @@ _STUB_SERVER_CODE = textwrap.dedent("""
     raise SystemExit(0)
 """)
 
-_STUB_CLIENT_CODE = XLIB_OPEN_SNIPPET + WAIT_STOPPED_SNIPPET + textwrap.dedent("""
+_STUB_CLIENT_CODE = XLIB_OPEN_SNIPPET + X11_SOCKET_SNIPPET + WAIT_STOPPED_SNIPPET + textwrap.dedent("""
     import ctypes, json, os, socket, sys, time, uuid
 
     args = sys.argv[1:]
@@ -386,9 +385,7 @@ _STUB_CLIENT_CODE = XLIB_OPEN_SNIPPET + WAIT_STOPPED_SNIPPET + textwrap.dedent("
     dpy = x11.XOpenDisplay(None)
     if not dpy:
         raise SystemExit("stub-client: XOpenDisplay failed")
-    sock_path = f"/tmp/.X11-unix/X{disp.lstrip(':')}"
-    sst = os.lstat(sock_path)
-    sock_info = {"sock_path": sock_path, "sock_dev": sst.st_dev, "sock_ino": sst.st_ino}
+    sock_info = x11_socket(disp)
     x11.XCloseDisplay(dpy)
 
     key_token = None
@@ -1170,17 +1167,14 @@ class SmokeRunCliTests(unittest.TestCase):
                     "cwd": os.getcwd(),
                 }))
             """)
-            xvfb_part_code = XLIB_OPEN_SNIPPET + textwrap.dedent("""
+            xvfb_part_code = XLIB_OPEN_SNIPPET + X11_SOCKET_SNIPPET + textwrap.dedent("""
                 import ctypes, json, os, sys
                 x11 = load_xlib()
                 dpy = x11.XOpenDisplay(None)
                 if not dpy:
                     raise SystemExit("XOpenDisplay failed")
-                disp = os.environ["DISPLAY"]
-                sock = f"/tmp/.X11-unix/X{disp.lstrip(':')}"
-                sst = os.lstat(sock)
                 with open(sys.argv[1], "w", encoding="utf-8") as sf:
-                    json.dump({"sock_path": sock, "sock_dev": sst.st_dev, "sock_ino": sst.st_ino}, sf)
+                    json.dump(x11_socket(os.environ["DISPLAY"]), sf)
                 x11.XCloseDisplay(dpy)
                 print("XVFB_PART_OK")
             """)
@@ -1597,14 +1591,11 @@ class SmokeRunCliTests(unittest.TestCase):
             self.assertIn("--- FAIL srv_sre server log ---", r_sre.stderr)
 
     def test_fail_fast_sibling_cancellation_exit_codes_and_sigstop(self) -> None:
-        sib_code = WAIT_STOPPED_SNIPPET + textwrap.dedent("""
+        sib_code = X11_SOCKET_SNIPPET + WAIT_STOPPED_SNIPPET + textwrap.dedent("""
             import json, os, signal, subprocess, sys, time
             print("SIBLING_PARTIAL_DIAGNOSTIC_LINE", flush=True)
-            disp = os.environ["DISPLAY"]
-            sock = f"/tmp/.X11-unix/X{disp.lstrip(':')}"
-            sst = os.lstat(sock)
             with open(sys.argv[2], "w", encoding="utf-8") as sf:
-                json.dump({"sock_path": sock, "sock_dev": sst.st_dev, "sock_ino": sst.st_ino}, sf)
+                json.dump(x11_socket(os.environ["DISPLAY"]), sf)
             _gc = subprocess.Popen(
                 [sys.executable, "-B", "-c", "import time; time.sleep(60)"],
                 stdin=subprocess.DEVNULL,
@@ -1670,14 +1661,11 @@ class SmokeRunCliTests(unittest.TestCase):
                 assert_socket_gone_or_replaced(sinfo["sock_path"], sinfo["sock_dev"], sinfo["sock_ino"])
 
     def test_sigint_and_sigterm_during_parallel_run_with_sigstop_and_xvfb(self) -> None:
-        xvfb_part_code = WAIT_STOPPED_SNIPPET + textwrap.dedent("""
+        xvfb_part_code = X11_SOCKET_SNIPPET + WAIT_STOPPED_SNIPPET + textwrap.dedent("""
             import json, os, signal, subprocess, sys, time
             det_ign_code, ign_ready, term_seen, peer_ready, ready_f, sock_f = sys.argv[1:7]
-            disp = os.environ["DISPLAY"]
-            sock = f"/tmp/.X11-unix/X{disp.lstrip(':')}"
-            sst = os.lstat(sock)
             with open(sock_f, "w", encoding="utf-8") as sf:
-                json.dump({"sock_path": sock, "sock_dev": sst.st_dev, "sock_ino": sst.st_ino}, sf)
+                json.dump(x11_socket(os.environ["DISPLAY"]), sf)
             devnull = dict(
                 stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, start_new_session=True
             )
@@ -1966,13 +1954,10 @@ class SmokeRunCliTests(unittest.TestCase):
             run_dir = os.path.join(td, "run")
             ready_file = os.path.join(td, "sib-ready")
             sock_file = os.path.join(td, "sib-sock.json")
-            sib_code = textwrap.dedent("""
+            sib_code = X11_SOCKET_SNIPPET + textwrap.dedent("""
                 import json, os, sys, time
-                disp = os.environ["DISPLAY"]
-                sock = f"/tmp/.X11-unix/X{disp.lstrip(':')}"
-                sst = os.lstat(sock)
                 with open(sys.argv[2], "w", encoding="utf-8") as sf:
-                    json.dump({"sock_path": sock, "sock_dev": sst.st_dev, "sock_ino": sst.st_ino}, sf)
+                    json.dump(x11_socket(os.environ["DISPLAY"]), sf)
                 tmp = sys.argv[1] + ".tmp"
                 with open(tmp, "w", encoding="ascii") as rf:
                     rf.write(str(os.getpid()))
