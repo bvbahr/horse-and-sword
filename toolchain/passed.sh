@@ -1,7 +1,8 @@
 # shellcheck shell=bash disable=SC2154 # env.sh sets here
-# Sourced after toolchain/env.sh by what records that the tests passed on a version of the code and by what asks. They must mean the same by
-# "the code", so it is said here only. The records lie in HAS_BUILD, which a user's checkouts share: the tests need to
-# pass once for each version, wherever it is checked out.
+# Sourced after toolchain/env.sh by what records that the tests passed on a version of the code, by what asks, and by
+# toolchain/release.sh, which knows a program by the code it was built from. They must mean the same by "the code", so
+# it is said here only. The records lie in HAS_BUILD, which a user's checkouts share: the tests need to pass once for
+# each version, wherever it is checked out.
 
 # code_of <commit or tree>: the fingerprint of its code, which is all that git tracks but the records and the docs.
 # No test reads those (toolchain/check-copy.sh holds them to it), and they change far more often than the code.
@@ -9,6 +10,16 @@ code_of() {
     local listing
     listing=$(git ls-tree --full-tree "$1" | grep -vE $'\t(\\.work|docs)$') || return
     git hash-object --stdin <<< "$listing"
+}
+
+# uncommitted <pathspec...>: what is not as HEAD has it. An untracked file counts, or a forgotten `git add` would pass.
+uncommitted() {
+    git --no-optional-locks status --porcelain --untracked-files=all -- "$@"
+}
+
+# uncommitted_code: the same of the code alone. Run from the top of a checkout.
+uncommitted_code() {
+    uncommitted . ':(exclude).work' ':(exclude)docs'
 }
 
 # has_passed <code>

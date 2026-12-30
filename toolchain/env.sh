@@ -1,5 +1,5 @@
 # shellcheck shell=bash disable=SC2034 # the variables are used by the scripts that source this
-# Sourced by the tasks (mise-tasks/), the dev scripts and the pre-commit hook: where a checkout's build output goes.
+# Sourced by the tasks (mise-tasks/), the dev scripts and what the hooks run: where a checkout's build output goes.
 #
 # Every build and cache goes under HAS_BUILD, which the host sets in its user mise config (~/.config/mise/config.toml)
 # and CI in its workflow; the repo names no host path, so there is no default. Checkouts share HAS_BUILD, so each keeps
@@ -8,6 +8,11 @@
 # another checkout, or a task started by another checkout's, never writes into that checkout's folder.
 
 here=$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)
+
+# Whoever sources this means the checkout it lies in. Git tells what it runs, as a hook, an alias or a rebase's --exec,
+# to work in the caller's repository instead, wherever that goes on to, and a commit made for a test would land there.
+# shellcheck disable=SC2046 # one name a line, and none where there is no git
+unset $(git rev-parse --local-env-vars 2> /dev/null)
 
 if [[ -z ${HAS_BUILD:-} ]]; then
     echo "HAS_BUILD is not set: set it in your user mise config, ~/.config/mise/config.toml:" >&2

@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
-# check-for-main.sh <commit> <tip of the remote's main, or zeros>: whether the commit may go to main. Called by every way there,
-# `mise run land` and the pre-push hook, so that none of them asks for less. It runs no tests, since whoever pushes
-# would wait minutes for them: it looks their result up. Run from the top of a checkout.
+# check-for-main.sh <commit> <tip of the remote's main, or zeros>: whether the commit may go to main. Called by every
+# way there, `mise run land` and the pre-push hook, so that none of them asks for less. It runs no tests, since whoever
+# pushes would wait minutes for them: it looks their result up. Run from the top of a checkout.
 set -euo pipefail
 shopt -s inherit_errexit
 # shellcheck source=toolchain/env.sh
@@ -10,8 +10,8 @@ shopt -s inherit_errexit
 . "$(dirname "${BASH_SOURCE[0]}")/passed.sh"
 
 code=$(code_of "$1")
-# Code that is on main already was let in once and is tested by GitHub, though perhaps never by this host. The tip can be
-# a commit that this clone has not fetched.
+# Code that is on main already was let in once and is tested by GitHub, though perhaps never by this host. The tip can
+# be a commit that this clone has not fetched.
 on_main=$(code_of "$2" 2> /dev/null) || on_main=
 if [[ $code != "$on_main" ]] && ! has_passed "$code"; then
     cat >&2 << EOF
