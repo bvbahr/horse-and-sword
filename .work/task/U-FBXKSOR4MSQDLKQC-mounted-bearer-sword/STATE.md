@@ -9,8 +9,6 @@ success_criteria:
   - core/battle/reach.pmr#check_weapon_reaches passes all 67 shipped blow paths with all 4 horse_standard sword blows in [1.55, 1.75] m; client/pose_test.pmr passes horse_standard weapon parry >= 70/75 on both slashes, client-vs-forms <= 5.0 mm same-origin agreement, <= 2.5% swept contact disagreement, <= 5.0 cm weapon-in-motion gap, LOD1 and LOD2 weapon-presence assertions, explicit all-8-fall/sprawl corpse outward/ground-height/clearance proof, and an explicit 25-yaw (-60..+60 deg, step 5 deg) zero-penetration clearance and rendered shoulder/elbow/hand-to-pole attachment (<= 1.0 mm) proof across all 4 blows and 4 guards while retaining the fixed saddle pole
   - All affected fixtures and test suites (client/{poses,pose}_test.pmr, core/battle/{forms,reach,contact}_test.pmr, core/shapes/units_test.pmr, core/net/testdata/sideways/render/poses.json, dev/fit_arms/ fixtures and tests) are updated; mise run check, cross-OS pomar check --deny-warnings, fmt, check-line-starts, reuse lint, dp check, and mise run save:resume all pass
   - 'Owner visual gate: rendered review clips and stills (mounted bearer sword blows at side arcs -60/-45/+45/+60 deg, dead-ahead 0 deg, rearing, guards/parries, and corpse) are published on an independently reviewed dert sheet under drive-calls/ and approved by the owner before merging to main'
-awaiting: owner
-awaiting_since: 2026-12-30
 ---
 
 # task/mounted-bearer-sword
@@ -32,9 +30,15 @@ Out: `core/battle/{sim,melee,strikes,world,runner,session}.pmr` (no combat rule 
 
 
 ## Next
-Hold: Awaiting owner visual approval on drive-calls/2026-12-30-mounted-bearer-sword/mounted-bearer-sword.ask.json
+Owner answered visual review sheet `2026-12-30-mounted-bearer-sword/mounted-bearer-sword.ask.json` with **`tune`** (`2026-12-30T10:43:40Z`, sheet marked applied `190fd8c`, hold released):
+1. "a mounted sword wielder needs to get closer to the target in order to hit the target"
+2. "also, the blocks look wonky"
 
-Branch `mounted-bearer-sword` (`bf873b18`, pushed to `origin/mounted-bearer-sword`) passed all automated gates and independent `astra` code review (`APPROVE: 0H/0M/0L`). Owner visual review sheet published at `gpc21:/opt/coding/share/horse-and-sword/drive-calls/2026-12-30-mounted-bearer-sword/mounted-bearer-sword.ask.json` (`astra` endorsed, `04fbe07c4f6a0411`). On owner approval, merge `origin/main` if moved, re-run `mise run check`, land via `mise run land mounted-bearer-sword`, harvest records, and close `U-FBXKSOR4MSQDLKQC`.
+Hold / handoff checkpoint (2026-12-30): Full quantitative tune investigation & engineering spec is complete and archived on the `dert` shelf at `m2-drive-handoff/U-FBXKSOR4MSQDLKQC-tune-plan-REPORT.md` (branch `origin/mounted-bearer-sword` pushed cleanly at `bf873b18`).
+- **Part 1 (Option A1):** Optional `mounted_reach` on weapon items (`arming_sword.mounted_reach = 1.40` in `items.json`, foot `1.55` unchanged), `leashed_fight_point` using `unit.radius + target_radius` (`1.19 m` horse-vs-foot standoff), optional `mounted_flank_deg: 50.0` in `melee.json` on `sword`/`club` (`0.0` on `lance`), and optional `strike_dip` on `rig.leans` (`arm +18°` scaled by `lean_share`) so flank cuts hit footman `Trunk` at `y = 1.34–1.55 m` (`drawn_reach 1.51–1.59 m`) instead of skimming helmets at `1.67–1.89 m` behind a nose-first horse head.
+- **Part 2 (block fixes):** Parent & size `rider_standard` mail skirt (`blk[5]`, `limb: trunk`), replace oversized X-crossed shoulder mantles (`blks[8..9]`) with `rider`'s neat plates, lower pinned left grip to `y = 1.20 m` with natural `elbow0 = [0.46, 1.13, -0.12]` and nudged pole (`<= -0.34 cm` SAT clearance across 1,500 poses, `-1.18 cm` rearing), re-pivot right `forearm`/`weapon` to remove the `8.2 cm` elbow overhang & `2.0 cm` fist step, relax `guard:low` wrist pitch `+115° -> +82°`, and sync `corpses.json`, `idle.json`, and LOD1/LOD2 (`5.15 m` pole & `2.9 x 1.9` banner preserved).
+
+Next lead step: update `STATE.md` Scope/Criteria for Option A1 (note `AGENTS.md` pre-pre-alpha rule `8cbf8c5d`), merge `origin/main` into `mounted-bearer-sword`, dispatch coder implementing `m2-drive-handoff/U-FBXKSOR4MSQDLKQC-tune-plan-REPORT.md` (with its Section 3 disproving bounds), pass `astra` review + full gates, re-film updated clips/stills per Section 4, and publish a refreshed `astra`-endorsed `dert` sheet for owner approval before merging to `main`.
 
 ## Evidence
 - Branch `mounted-bearer-sword` at commit `bf873b18` (pushed to `origin/mounted-bearer-sword`, merged `origin/main` `d6577793`, 19 changed files, zero production `.pmr` changes outside tests/fixtures).

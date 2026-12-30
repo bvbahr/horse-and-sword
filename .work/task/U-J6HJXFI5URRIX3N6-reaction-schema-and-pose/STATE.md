@@ -33,18 +33,34 @@ Out:
 - Must follow `L-2HJFWTKKJ7S5XTJE` (anchor-local transforms through idle, blending, and IK for 0.0 deg 100 km parity), `L-Q6YLI5KWYQJF77DR` (outlined cold reaction builders so `pose_standing` stack & plain-part hot loop stay compact), `L-5REH3S6WUC66HPSC` (1-branch fast-path bypass when inactive), `D-T35VGH4NM46SFMPL` (exact `reach_of` upper bound covering `fought`, `idled`, `pin_idled`, `bearer_*` `waist_joint`, and `shift_most`), and `D-HOOPSH2WKQNBULBC` (shield/limb attachment).
 - `Rig.pin` 2-bone IK (`poses::solve_pin`) must run AFTER `waist_spin` so pinned off-arms stay locked to their fixed grip even while the rider's torso flinches.
 - Must work cleanly both with `idle::Idle.load(...)` and with `idle::Idle.off(...)` / `--idle-mode off` (fallback waist/neck joints when `body.idle_ref == None`).
-- Reference design doc: `/scratch/agent1/horse-and-sword/scratch/s-body-reactions-plan/REPORT.md` (§2–§3, §5.2 Task 2).
+- Reference design doc: pushed on `dert` shelf at `m2-drive-handoff/s-body-reactions-plan-REPORT.md` (original copy `gpc21:/scratch/agent1/horse-and-sword/scratch/s-body-reactions-plan/REPORT.md`, §2–§3, §5.2 Task 2).
 
 ## Next
-Create worktree `/scratch/agent1/horse-and-sword/reaction-schema-and-pose` off `origin/main`, dispatch Slot 1 coder (`neon-xhigh`), run independent `astra` review, verify `bench:render` + all gates, and land via `mise run land`.
+Hold / handoff checkpoint (2026-12-30): Fix Round 1 is committed and pushed at `origin/reaction-schema-and-pose` (`32da1f4a`, strict 7-file scope, clean tree), resolving all 9 findings (`3 High, 5 Medium, 1 Low`) from `astra`'s Round 1 review (`7d7d4864`). Full R1 review, Fix Round 1 summary, and stamped proof/gate/bench logs are pushed on the `dert` shelf under `m2-drive-handoff/` (`U-J6HJXFI5URRIX3N6-*`).
+
+Next lead step:
+1. Run Verification Pass 1 (`astra`, read-only) on `origin/reaction-schema-and-pose` (`32da1f4a`, comparing delta `7d7d4864..32da1f4a` against `m2-drive-handoff/U-J6HJXFI5URRIX3N6-astra-r1-review.md` and the stamped `*-fix1.*` logs).
+2. On `APPROVE`: merge `origin/main` into `reaction-schema-and-pose`, run `mise run check` + cross-OS/fmt/line-starts/reuse/dp checks, land via `mise run land reaction-schema-and-pose`, harvest `## Harvest` items below, finalize & close `U-J6HJXFI5URRIX3N6`, remove the worktree/branch, and open `5n` Step 4 (`task/reaction-1p-tune-and-film` + owner `dert` sheet; see `m2-drive-handoff/s-body-reactions-plan-REPORT.md`).
 
 ## Evidence
-<!-- Proof against success_criteria: test runs, commits, measurements. -->
+- Branch `origin/reaction-schema-and-pose` at `32da1f4a` (`1055d6c6..32da1f4a`, 6 commits, strict 7-file scope: `content/render/reactions.json`, `client/{reactions,reactions_test,pose,pose_test,main,main_test}.pmr`, `+4153 / -64`, zero edits in `core/`, `dev/fit_arms/`, `.work/`, or other `content/render/*.json`).
+- Targeted verbose proofs (`m2-drive-handoff/U-J6HJXFI5URRIX3N6-proofs-fix1.log`, `53 passed, 0 failed, 0 warnings`):
+  - Replay/reset & backward seek (`High 1`): `battle1 == battle2_seq1 = 344.81 mm`, `rewind_forget_err = 0.0 m`, `rewind_direct_err = 0.0 m`.
+  - Pinned arm lock & zero-spin cross-agent isolation (`High 2`): `worst_pin_err = 0.00037 mm <= 0.1 mm` during `238.4 mm` torso flinch, `cross_agent_bleed = 0.0 m` under `Idle.off` across all-zero config, expiring tail, and `off_arm`-only pin.
+  - Death continuity (`Medium 1`): `stand_again = 0.0 m` for both rigged (`swordsman`, `horse`) and unrigged humanoids (`farmer`, `torchbearer` under `Idle.load` and `Idle.off`) with zero `track.react` mutation.
+  - Two-handed branching-carrier detection & rigid grip (`Medium 2`): `poses::carries_branch` matches `both_hands` only among shipped rigs (`balanced_1h = false`, `halberd = true`), `max_grip_drift = 0.00037 mm <= 1.0 mm`, `min_shaft_recoil = 280.6 mm`, `block/checked_head = 2.2e-6 deg < 1.0 deg`.
+  - Shield grip & calm braced head (`Medium 3`): `off_arm_shift_m` keeps `grip_sep = 0.00035 mm <= 1.0 mm`, `neck_sep = 0.00037 mm`, world `head = 2.7e-7 deg < 1.0 deg`, `shield = 513.7 mm`.
+  - 1P clearance across all 22 fighting kinds with eyes (`Medium 4`): `eye_min = [shield 97.40 mm, weapon 95.72 mm]`, `held_min = [shield 108.82 mm, weapon 134.37 mm]` (above dynamic lens + `bob_m` bound `43.30 mm + bob_m`), `0` weapon/shield blocks hidden.
+  - Exhaustive culling sweep (`Medium 5`): `19,152` cases (`fight=2400`, `idle=528`, `blend=528`, `yaw=288`, `turning=24`, `unrig=72`), onset peaks `w == 1.0`, independent guard aims, extreme `±60° / ±0.15 m` moddable config, `worst_over = -0.0191 m <= +1e-4 m`, tight reach deltas (`foot <= +0.045 m`, `mounted <= +0.038 m`, `bearer 0.0 m`, `nonhuman 0.0 m`).
+  - Non-finite timing guard (`Low 1`): `+inf`/`NaN`/zero/overflow inputs fail closed returning `0.0` / `NO_EVAL`.
+- Repo gates (`m2-drive-handoff/U-J6HJXFI5URRIX3N6-gates-fix1.log`): `mise run check`, cross-OS `pomar check . --os {linux,macos,windows} --deny-warnings --time`, `pomar fmt . --check`, `toolchain/check-line-starts.sh`, `reuse lint --lines`, `dp check` all PASS.
+- 5,000-agent performance (`m2-drive-handoff/U-J6HJXFI5URRIX3N6-bench-fix1.log` & `U-J6HJXFI5URRIX3N6-bench-gate-fix1.jsonl`, `High 3`):
+  - Quiet `rob1.lan` `bench:gate --compare` (`32da1f4a` vs `1055d6c6`, `load1 0.11–0.64`): `render-tiered` `pose p99` `+0.04 ms` (`3.71` vs `3.67 ms`), `render-gate` (`reactions: on`) `+0.05 ms` within spread (`4.42` vs `4.37 ms`), `render-gate-crush` (`reactions: on`, dense Tier-0) `-0.88 ms` within spread (`9.30` vs `10.18 ms`) — all `<= +0.15 ms`.
+  - Official combined `mise run bench:gate` (`rob1` CPU + `gpc21` RTX 3080 Ti): `render-tiered` `within` `2.67 / 4.08 ms`, `render-gate` `4.85 / 7.22 ms`, `render-gate-crush` `within` `8.86 / 13.57 ms` (all p99 `<= 16.67 ms`).
+  - Low-contention `gpc21` `render_bench --detail full` paired A/B (`load 5.56–12.12`): Round 1 Fix1 `frame 7.52 / 11.83 ms`, `pose p99 +0.06 ms`; Round 2 Fix1 `frame 8.42 / 12.16 ms`, `pose p99 -0.33 ms` (both `<= 16.67 ms` and `<= +0.15 ms`).
 
 ## Harvest
-<!-- Candidates found along the way. Finalize promotes or drops every unchecked item:
-     - [ ] decision: …   → record decision
-     - [ ] learning: …   → record learning
-     - [ ] backlog: …    → record backlog
-     - [ ] process: …    → retrospective (change the process, or drop it)
--->
+- [ ] learning: Keep large inactive structs off `pose_standing`'s stack (`L-Q6YLI5KWYQJF77DR` extension) — per-frame `Limbs` scratch storage and outlined cold helpers eliminate the 352-byte zero-struct copy on inactive Tier-1/2 agents.
+- [ ] learning: Two-handed rig detection should use `poses::carries` + `poses::carries_branch` on `parry.limb` (matching `dev/fit_arms/spec.pmr#is_two_handed_parry_rig`) rather than scanning blow `off_arm` motion, and route two-handed weapon/check recoil through the branching carrier to preserve 0.0 mm hand-to-haft grip.
+- [ ] learning: Right-arm weapon recoil under `poses::Spin.of` (`+x` left, `+z` forward) must rotate outward (`-yaw`) so long shafts clear the 1P camera eye (`>= 95.7 mm`) instead of swinging across the centerline.
+- [ ] learning: `render_bench.json` is a fightless `Army` feed (`reactions: off`); performance verification of battle reactions requires reaction-enabled `render_gate` / `render_gate_crush` (`reactions: on`) and quiet-CPU `mise run bench:gate --compare` on `rob1.lan` when `gpc21` has concurrent build load.

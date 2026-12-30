@@ -13,3 +13,4 @@ pomar compiles the program's C in GCC's default GNU mode, which fuses multiply-a
 
 ## Notes
 - 2026-12-30: toolchain/env.sh now names the C compiler with its flags for Linux and macOS, so -ffp-contract=off can go there without pomar. On x86-64 it would change nothing, as pomar asks for no FMA.
+- 2026-12-30: core/battle/ballistics.pmr depends on this too. A client flies a missile along the host's path from its launch alone, so a build that fuses would show arrows on another path.
