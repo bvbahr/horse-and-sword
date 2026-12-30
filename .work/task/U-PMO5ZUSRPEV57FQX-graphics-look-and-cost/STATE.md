@@ -25,10 +25,13 @@ Out: landing any of them; another art direction than gritty_lowfi; creatures, wh
 
 
 ## Next
-Wait for the frame-cost report (branch gfx-cost) and check its figures; the looks are in, checked, and picked by the owner (D-IAW2EATKRWUNNWPJ; built in U-6IGK7TKXZMWI73SH). Then a dert sheet for the ways to cut a frame's time, which also asks about the glow at dusk, the one look left open.
+The owner has the sheet about the five speed changes, the glow and the trial branches (graphics-cost on the shelf, reviewed, with the report beside it). On the answers: put the picks in the backlog, delete or keep the branches gfx-look and gfx-cost as told, tick the last two harvest items, close.
 
 ## Evidence
 - Looks: nine prototypes on branch gfx-look (07d56aac), worn with `--looks`, off by default. The lead looked through all twelve before-and-after pairs, and measured the card again on gpc21 with the card idle, 5,000 soldiers, both orders: the five cheap looks (noise, horizon, light, foliage, ground) +0.138 and -0.134 ms, where the worker had 0.13; all nine +0.77 and -0.62 ms, where the worker had 0.95 to 1.19 while others used the card.
+- Where a frame's time goes, and ways to cut it: branch gfx-cost (ad2eb927), prototypes behind environment variables. The lead worked the main figures out again from the raw rows, with the same result. A crush of 5,000 at 1920x1080, p50 / p99 in ms, main to all five changes: RTX 3080 Ti 3.4 / 7.7 to 1.6 / 3.0, Radeon of rob1 86 / 176 to 42 / 104, Intel HD 530 of rob1 about 79 / 230 to 35 / 109; rob1's processor 8.8 / 13.9 to 4.9 / 7.0 with four threads. The frame limits are met without them.
+- The picture stays: threads and no outline target change no pixel, all five together at most 0.038 % of the pixels of a still.
+- Not covered: Windows and macOS, an Iris Xe, tests of the threads, `mise run check` of the prototype.
 - The grass shimmers under a slow camera and hides lying blood; ambient shading shows no difference to the eye. The ground's relief shows square texels close to the eye.
 
 ## Harvest
@@ -38,8 +41,12 @@ Wait for the frame-cost report (branch gfx-cost) and check its figures; the look
      - [ ] backlog: …    → record backlog
      - [ ] process: …    → retrospective (change the process, or drop it)
 -->
-- [ ] learning: shade goes black in the battle's picture because no sRGB encode follows the filmic curve and the contrast then pivots at 0.5 (client/shaders.pmr, the post pass)
-- [ ] learning: a paired bench of two renderers must share their buffers: two identical renderers with buffers of their own differed by 0.3 ms
+- [x] learning: shade goes black in the battle's picture because no sRGB encode follows the filmic curve and the contrast then pivots at 0.5 (client/shaders.pmr, the post pass) → L-2JTKV7BB6C7NXSGC
+- [x] learning: a paired bench of two renderers must share their buffers: two identical renderers with buffers of their own differed by 0.3 ms → L-PUYFYANPURGO4E47
 - [ ] backlog: `hash21` in two of the shaders repeats every 10 cells (127.1 and 311.7 times a whole number), so the grain and the ground's noise tile; mending it moves the green and brown areas (owner's call, on the sheet)
-- [ ] backlog: `gritty_lowfi` resolves a G-buffer each frame that it never reads (worker's reading, not yet checked)
-- [ ] backlog: draw the sky last, so that what hides it is not painted twice (not measured)
+- [ ] backlog: the five changes that make a frame faster (the owner's call, on the sheet): bodies posed on several threads; nearest men first; blocks from a buffer texture, three faces each; no outline target for a style without ink (the post pass returns before it reads it when style_mode is 0); the sky last, at exactly the far plane
+- [x] learning: a buffer mapped with GL_STREAM_DRAW cost the RTX 3080 Ti 3 ms at 145,000 blocks, and GL_STATIC_DRAW with the same mapping cost nothing (client/render.pmr, the upload) → L-4JVKHUTOUMHGEHVO
+- [x] learning: `render_gate` keeps the camera far from the men and hides the card's worst case; judge what the card pays on `render_gate_crush`, where the men's surfaces are most of a weak card's frame → L-OS6TUBTUWLVXXMLE
+- [x] learning: compare ways of drawing within one frame, since a card changes its clocks between runs; SDL_HINT_EGL_DEVICE=1 picks rob1's Intel chip → L-PUYFYANPURGO4E47 and L-IQDG4DGGZLUJTBTG
+- [x] learning: a `Part` copied by value for each block was 12 % of the posing on rob1 and 34 % on deb19 (client/pose.pmr) → L-TPOO3MB7AGAEEG2A
+- [ ] backlog: a block shader for each family of surfaces, lamps listed per block, noise from a picture and compared shadow taps: the campaign measured 19 to a little over 5 ms for a million shaded pixels on deb19's Intel HD 630, on houses and trees (campaign-spike/evidence/p3-blocks-probe-deb19.log on the shelf). The same log has the blocks at 130 to 32 ms over roofs, and 44 to 14 near a town, by drawing their depth first in a small program of its own; the families save 21 to 25 % after that, and two of them nearly all that six do. For soldiers our own split alone gave 14.7 to 13.1 ms on rob1's HD 530 and nothing on the other cards (gfx-cost, 385b3049), so measure the rest on soldiers before building it

@@ -13,3 +13,4 @@ created: 2026-12-22
 
 ## Notes
 - From t-blood: also tune the ring sizes for the Iris Xe in the crush.
+- 2026-12-30, measured in render_gate_crush at 1920x1080 (branch gfx-cost): blood that lies takes 5 ms at the median, 15 ms where most men lie dead and the camera is among them, and 35 ms at most, on rob1's Radeon and Intel HD 530 alike; 0.2 and 1.0 ms on the RTX 3080 Ti. So it is the pixels it covers near by that cost, not only the far rings.

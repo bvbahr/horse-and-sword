@@ -10,6 +10,8 @@ success_criteria:
   - The angles and times in content/render/reactions.json are tuned so that hit, blocked and miss read from the bodies alone at fighting distance with gore off, inside the bounds the pose tests hold
   - Clips of first and third person, on foot and mounted, gore off and on, without the result flashes and with the kick at 0 and 2 degrees are on a reviewed dert sheet, and the owner has judged them
   - mise run check, pomar check for linux, macos and windows, fmt, line starts, reuse, dp check and smoke pass
+awaiting: owner
+awaiting_since: 2026-12-30
 ---
 
 # task/reaction-1p-tune-and-film
@@ -29,7 +31,9 @@ Out: `core/` and `content/battle/`; the mounted bearer's poses (`U-FBXKSOR4MSQDL
 
 
 ## Next
-All gates pass on `f293fc8e`, the reviewed code with main merged in and two tests added. The owner's sheet is written, `drive-calls/2026-12-30-hits-on-bodies/` on the shelf, and gets its own review before the owner is given the link. The branch lands after the owner's answers, since its numbers are look and feel; Step 5 (`task/reaction-flashes-gate`) then applies the kick and the answers about the flashes.
+Hold: the owner's answers on the sheet drive-calls/2026-12-30-hits-on-bodies/hits-on-bodies.ask.json (dert shelf): the movements, the jolt, the crosshair signs, the third-person marks
+
+All gates pass on `f293fc8e`, the reviewed code with main merged in and two tests added. The sheet was reviewed twice and is with the owner. The branch lands after the owner's answers, since its numbers are look and feel; Step 5 (`task/reaction-flashes-gate`) then applies the kick and the answers about the flashes.
 
 ## Evidence
 <!-- Proof against success_criteria: test runs, commits, measurements. -->
