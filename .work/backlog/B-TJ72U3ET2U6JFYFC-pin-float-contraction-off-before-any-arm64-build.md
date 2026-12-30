@@ -12,4 +12,4 @@ pomar compiles the program's C in GCC's default GNU mode, which fuses multiply-a
 - an arm64 build's sim hash matches x86-64
 
 ## Notes
-TODO
+- 2026-12-30: toolchain/env.sh now names the C compiler with its flags for Linux and macOS, so -ffp-contract=off can go there without pomar. On x86-64 it would change nothing, as pomar asks for no FMA.

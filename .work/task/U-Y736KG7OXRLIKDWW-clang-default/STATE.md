@@ -17,7 +17,7 @@ Linux builds the game with clang, whose battle ticks and frames are shorter than
 
 ## Scope
 In: the C compiler of every Linux build through the tasks and dev scripts, the package list, and the player's package.
-Out: macOS, whose cc is clang, and Windows, which builds with Microsoft's compiler. The gates on deb19 and rob1 with both compilers, which the owner did not wait for (backlog).
+Out: macOS beyond the one flag its clang needs, and Windows, which builds with Microsoft's compiler. The gates on deb19 and rob1 with both compilers, which the owner did not wait for (backlog).
 
 ## Context & constraints
 From B-MC2Y4ZLOB2TFQC4Q. The first figure was a side finding of the xc trial on deb38: about 13 % off the crush's median tick, there without link-time optimisation, because the trial's wrapper took that option out.
@@ -26,17 +26,18 @@ From B-MC2Y4ZLOB2TFQC4Q. The first figure was a side finding of the xc trial on 
 Settle what the independent review finds, land, watch GitHub's run, close.
 
 ## Evidence
-All on gpc21, gcc 14.2.0 against clang 19.1.7, 2026-12-30, at `768b7fce` where no other commit is named.
-- Equal with both compilers: the digests of five sim checkpoints, a co-op battle at 1 and 4 threads, the net hash over 3,600 ticks, and the client's screenshots bit for bit.
-- `check`, `check:traps`, `smoke`, `save:resume`, `net:hash` and `net:udp` pass with clang. In the workflow's Debian container with the new package list and no gcc, `check:static`, `check:traps`, `smoke` and `net:udp` pass (at `9a556e0c`), and so does `pack`.
-- Client's frame (`render_bench`, median of 7 runs, load 2 to 14): p50 1.36 ms against gcc's 2.18 tiered, 6.64 against 9.04 at full detail. p99 2.38 against 3.53 and 10.58 against 12.75, where the ranges of the runs overlap.
-- Crush (median of 7, load 14 to 29): p50 2.34 ms against 2.68 at one thread, 0.89 against 0.97 at four, where the ranges overlap a little.
-- Release builds from an empty cache, processor time (median of 3): client 82 s against 100, server 36 against 47, core's tests with their run 197 against 315. Wall time favoured clang too, but the load fell during the runs.
-- Nothing measured got slower.
+All on gpc21, gcc 14.2.0 against clang 19.1.7 with the default's flags, 2026-12-30, at `7ba7516f` where no other commit is named.
+- An independent review found that clang without `-fno-strict-aliasing` can return a stale value where gcc does not; reproduced, and `toolchain/aliasing_test.pmr` fails without the flag (L-444L2RPD7JH4X62J).
+- Equal with both compilers: the digests of five sim checkpoints, a co-op battle at 1 and 4 threads, the net hash over 3,600 ticks, the last saves of the save/resume cases, and three of the client's screenshots.
+- `check:traps`, `smoke` and `pack` pass. In the workflow's Debian container with the new package list and no gcc, `check:static`, `check:traps`, `smoke` and `net:udp` passed before the flags came in (at `9a556e0c`).
+- Client's frame (`render_bench`, median of 7 runs in turn): p50 1.35 ms against gcc's 2.21 tiered, 6.67 against 9.01 at full detail; p99 2.46 against 3.60 and 10.81 against 12.75.
+- Crush, two series of 7: p50 2.41 and 2.41 ms against 2.74 and 2.69 at one thread, 0.92 and 0.89 against 0.98 and 0.97 at four. Its p99 flipped between two levels for every compiler, so it says nothing.
+- The aliasing flag costs 0 to 3 % of these medians, less than the runs differ.
+- Processor time of a release build of the client from an empty cache (median of 3): 82 s against 102.
 
 ## Harvest
-- [ ] decision: Linux builds with clang, and a host without it stops
-- [ ] learning: clang keeps every library it is given, where Debian's gcc drops the unused ones
-- [ ] learning: L-NMHVAKTBAQPTOWIM says that gcc stays
-- [ ] backlog: both gates with each compiler on deb19 and rob1
-- [ ] backlog: the compiler's version in the bench records
+- [ ] decision: Linux builds with clang and the flags pomar's C needs
+- [x] learning: clang can miscompile pomar's C without a digest showing it (L-444L2RPD7JH4X62J)
+- [x] learning: L-NMHVAKTBAQPTOWIM said that gcc stays; corrected
+- [x] backlog: both gates with each compiler on deb19 and rob1 (B-44HPV7GLEJQLLRVF)
+- [x] backlog: the compiler's version in the bench records (B-GQ5YQQ3M6X5EQBAK)
