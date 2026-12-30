@@ -33,10 +33,11 @@ All on gpc21, gcc 14.2.0 against clang 19.1.7 with the default's flags, 2026-12-
 - Client's frame (`render_bench`, median of 7 runs in turn): p50 1.35 ms against gcc's 2.21 tiered, 6.67 against 9.01 at full detail; p99 2.46 against 3.60 and 10.81 against 12.75.
 - Crush, two series of 7: p50 2.41 and 2.41 ms against 2.74 and 2.69 at one thread, 0.92 and 0.89 against 0.98 and 0.97 at four. Its p99 flipped between two levels for every compiler, so it says nothing.
 - The aliasing flag costs 0 to 3 % of these medians, less than the runs differ.
+- The review's second round found that a cast of NaN could give a number not equal to itself; `-fno-strict-float-cast-overflow` settles it (`957fcf32`). `toolchain/compiler-test.sh` holds both flags to a test that must fail without them. Medians of 7 runs in turn without and with that flag: frame 1.29 and 1.31 ms tiered, 6.52 and 6.59 at full detail; crush 2.33 and 2.33 at one thread, 0.87 and 0.89 at four; one digest in all 28 crush runs.
 - Processor time of a release build of the client from an empty cache (median of 3): 82 s against 102.
 
 ## Harvest
-- [ ] decision: Linux builds with clang and the flags pomar's C needs
+- [x] decision: Linux builds with clang and the flags pomar's C needs (D-YQD4DYWOYACKOALJ)
 - [x] learning: clang can miscompile pomar's C without a digest showing it (L-444L2RPD7JH4X62J)
 - [x] learning: L-NMHVAKTBAQPTOWIM said that gcc stays; corrected
 - [x] backlog: both gates with each compiler on deb19 and rob1 (B-44HPV7GLEJQLLRVF)
