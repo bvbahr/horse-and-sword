@@ -5,6 +5,8 @@
 # while the checks run, a file that git ignores, a tool that mise.local.toml pins. Run from the top of a checkout.
 set -euo pipefail
 shopt -s inherit_errexit
+# For `git commit <file>` or `-a`, what is staged is in an index that git names to the hook, and env.sh drops the name.
+staged_index=${GIT_INDEX_FILE:-}
 # shellcheck source=toolchain/env.sh
 . "$(dirname "${BASH_SOURCE[0]}")/env.sh"
 # shellcheck source=toolchain/passed.sh
@@ -27,6 +29,8 @@ if (($#)); then
     name=$(git log -1 --format='%h (%s)' "$1")
     export GIT_INDEX_FILE=$run/index
     git read-tree "$1"
+elif [[ -n $staged_index ]]; then
+    export GIT_INDEX_FILE=$staged_index
 fi
 git checkout-index --all --prefix="$run/tree/"
 unset GIT_INDEX_FILE

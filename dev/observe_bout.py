@@ -931,6 +931,9 @@ def binary_needs_build(bin_path: Path, source_dirs: list[Path], force_rebuild: b
 def ensure_binary(bin_path: Path, build_task: str, source_dirs: list[Path], force_rebuild: bool) -> int:
     if not binary_needs_build(bin_path, source_dirs, force_rebuild):
         return 0
+    if force_rebuild:
+        # build:client-release skips the build while it finds nothing changed and the program there.
+        bin_path.unlink(missing_ok=True)
     print(f"observe: building {build_task}...", flush=True)
     return subprocess.call(["mise", "run", build_task], cwd=str(REPO_ROOT))
 
