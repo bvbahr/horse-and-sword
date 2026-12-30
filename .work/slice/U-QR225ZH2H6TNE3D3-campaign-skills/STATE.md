@@ -34,11 +34,11 @@ Out: soldiers with names and practice of their own (the next slice: parts of the
 
 
 ## Next
-<!-- The cursor of the unit being worked: what is about to happen, and for a held unit the reason first.
-     Rewrite it freely. A unit with open children keeps none: its present is its children. -->
+The plan is with an independent Claude reviewer; take its findings into DESIGN.md and PLAN.md, then pass to execute. Step 1 starts when stage P2 of U-KP5QYBLBPWI2HXXB is on campaign-spike and merged in here. The owner's five choices (starting scores, first campaign skill, what counts as practice, pace, strength of a veteran) are asked on gpc21:/opt/coding/share/horse-and-sword/drive-calls/2026-12-30-campaign-skills/campaign-skills.ask.json; steps 4 and 6 wait on them.
 
 ## Evidence
 <!-- Proof against success_criteria: test runs, commits, measurements. -->
+- 2026-12-30, main at 9a2a67ab, run:observe with 20 bouts each, veteran (90, sword master) against novice (15, untried), wins 1v1 and 1v2: today's pace 19 and 0, wide 20 and 0, slow_at_zero 2.2 / min 0.25 / half 20: 20 and 10, 2.8 / 0.2 / 12: 20 and 19. Logs in bouts/ beside the sheet.
 
 ## Harvest
 <!-- Candidates found along the way. Finalize promotes or drops every unchecked item:
