@@ -1,0 +1,659 @@
+// Holds the frames of the map against the same frames with nothing left out.
+//
+// Making everything anew for each look would take most of the time. So what stands still is gathered once, in heaps that a
+// look can pass over at a time, and only what moves is made in full each time.
+import "std/rand"
+import "std/vecmath"
+import "../client/sight"
+import "../core/campaign_net" as cnet
+import "../core/campaign_world" as cw
+import "./shown"
+import "./stage"
+
+let FEW_PLACES         = 12
+let WIDE_AROUND_M: f32 = 900.0    // about what the camera looks at: where the parties of a frame stand
+let PARTIES_ABOUT      = 12
+let TRACKS_ABOUT       = 12
+let LAMP_LOOKS         = 240
+let HEAP_M: f32        = 70.0     // how far a block of a heap lies from the first of it at most
+let TREES_SEEN_M: f32  = 2400.0   // from the eye: a tree that is nearer has to be there
+let ALWAYS_SEEN_M: f32 = 1000000.0
+let ENDS_OF_THE_WAY    = 2        // few, for each metre of the way has marks that ask for their height
+let STRIP_KM           = 42.0     // how deep a land is that is as wide as any
+
+struct Scene {
+    stage:   stage::Stage,
+    diorama: StaticDiorama,
+    clock:   cnet::HostClockSnapshot,
+    seen:    Array[seen::PartySeen],
+    tracks:  Array[cnet::TrackSeen],
+}
+
+fn Scene.on(mut stage: stage::Stage, allocator: *mut mem::Allocator, scratch: *mut mem::Allocator) -> Scene {
+    let mut diorama = StaticDiorama.build(&stage.content, &stage.terrain, &stage.shapes, stage.painted, &stage.heraldry, &mut stage.rig, mut allocator, mut scratch)
+    // room for all the trees there are, so that a frame with nothing left out has them all
+    set diorama.woods = woods::Woods.empty(&stage.terrain, &diorama.kinds, &stage.rig, mut allocator, mut scratch, kept_most = 100000)
+    return Scene(
+        stage   = stage,
+        diorama = diorama,
+        clock   = cnet::HostClockSnapshot(
+            effective_speed    = 1.0,
+            ff_mult            = 1.0,
+            ff_active          = false,
+            paused             = false,
+            host_pause_allowed = true,
+            connected_mask     = 1,
+            ff_consent_mask    = 0,
+            negotiating_mask   = 0,
+            battle             = cnet::BattleSessionView.idle(mut allocator),
+        ),
+        seen   = Array[seen::PartySeen].with_cap(mut allocator, 128),
+        tracks = Array[cnet::TrackSeen].with_cap(mut allocator, 128),
+    )
+}
+
+// Leaves nothing in the scene but what moves, for tests that ask about nothing else: the trees and all other still blocks
+// take most of the time. It gets the woods of a land that has no room for them, and its buildings blocks without a size.
+fn take_away_what_stands_still(scene: *mut Scene, allocator: *mut mem::Allocator, scratch: *mut mem::Allocator) {
+    let tiny = land::Land.build(cw::CampaignContent.bare(0.1, 0.1, 1.0, mut allocator), mut allocator)
+    set scene.diorama.woods           = woods::Woods.empty(&tiny, &scene.diorama.kinds, &scene.stage.rig, mut allocator, mut scratch)
+    set scene.diorama.standing.blocks = Array[pose::Instance].with_len(mut allocator, scene.diorama.standing.blocks.len())
+}
+
+fn frame(scene: *mut Scene, view: *frame_plan::View, allocator: *mut mem::Allocator) -> frame_plan::Contents {
+    return scene.frame_of(&mut scene.diorama, view, mut allocator)
+}
+
+fn frame_of(scene: *Scene, diorama: *mut StaticDiorama, view: *frame_plan::View, allocator: *mut mem::Allocator) -> frame_plan::Contents {
+    let sight = seen::Seen(world = &scene.stage.world, clock = &scene.clock, parties = scene.seen, tracks = scene.tracks)
+    return synthesize_frame(mut diorama, &scene.stage.rig, &sight, &scene.stage.terrain, &scene.stage.ui_state, view, mut allocator)
+}
+
+// The same view with nothing behind it, beside it or too small.
+fn with_all(view: *frame_plan::View) -> frame_plan::View {
+    let mut all = *view
+    set all.sight    = sight::Sight.of(vecmath::Vec3(0.0, 0.0, -100000.0), vecmath::AXIS_Z, vecmath::AXIS_X, vecmath::AXIS_Y, none, 0.0)
+    set all.px_at_1m = 1.0e9
+    return all
+}
+
+// A place about what the camera looks at, along each side of the land.
+fn near_camera(scene: *Scene, dice: *mut rand::Rng) -> cw::MapPoint {
+    let camera  = &scene.stage.ui_state.camera
+    let content = &scene.stage.world.content
+    let wide_km = f64(WIDE_AROUND_M / land::WORLD_METRES_PER_KM)
+    return cw::MapPoint(
+        x_km = clamp(camera.center_x_km + mut dice.float_range(-wide_km, wide_km), 0.0, content.width_km),
+        y_km = clamp(camera.center_y_km + mut dice.float_range(-wide_km, wide_km), 0.0, content.height_km),
+    )
+}
+
+// Puts the company and at most `parties_most` other parties somewhere near what the camera looks at, among floods.
+fn set_out(scene: *mut Scene, dice: *mut rand::Rng, minute: int, parties_most: int, allocator: *mut mem::Allocator) {
+    let mut world = &mut scene.stage.world
+    set world.minute_of_day = minute
+    set world.water_level   = mut dice.float_range(0.0, 1.0)
+    for mut edge in &mut world.edges {
+        set edge.flooded = mut dice.float_range(0.0, 1.0) < 0.3
+    }
+    // from all over the list, so that many want the same place among the posed
+    let apart = max(1, world.parties.len() / (parties_most + 1))
+    mut scene.seen.clear()
+    for party_id in 0..world.parties.len() {
+        let is_company = party_id == world.player_party
+        let is_seen    = (party_id % apart == 0) and (scene.seen.len() < parties_most)
+        if not world.parties[party_id].alive or not (is_company or is_seen) {
+            continue
+        }
+        let at = scene.near_camera(mut dice)
+        set world.parties[party_id].at_settlement = -1
+        let mut pose = &mut world.party_pose[party_id]
+        set pose.x_km        = at.x_km
+        set pose.y_km        = at.y_km
+        set pose.heading_rad = mut dice.float_range(-3.0, 3.0)
+        if not is_company {
+            mut scene.seen.push(mut allocator, seen::PartySeen(party_id = party_id, marches = party_id % 2 == 0))
+        }
+    }
+}
+
+// Puts tracks and the company's way there too, and the pointer on something, for the marks that tell of them.
+fn leave_marks(scene: *mut Scene, dice: *mut rand::Rng, allocator: *mut mem::Allocator) {
+    let mut world   = &mut scene.stage.world
+    let mut company = &mut world.parties[world.player_party]
+    set company.move_order    = cw::MoveOrderKind.MovePoint
+    set company.waypoint_next = 0
+    set company.waypoint_len  = ENDS_OF_THE_WAY
+    for nth in 0..ENDS_OF_THE_WAY {
+        let at = scene.near_camera(mut dice)
+        set company.waypoints_x[nth] = at.x_km
+        set company.waypoints_y[nth] = at.y_km
+    }
+    mut scene.tracks.clear()
+    for slot in 0..min(TRACKS_ABOUT, world.tracks.len()) {
+        let at = scene.near_camera(mut dice)
+        let mut track = &mut world.tracks[slot]
+        set track.x_km        = at.x_km
+        set track.y_km        = at.y_km
+        set track.heading_rad = mut dice.float_range(-3.0, 3.0)
+        set track.expires_min = 1000
+        mut scene.tracks.push(mut allocator, cnet::TrackSeen(slot = slot, tier = 2))
+    }
+    set scene.stage.ui_state.hovered_node     = int(mut dice.float_range(0.0, f64(world.content.nodes.len()) - 0.01))
+    set scene.stage.ui_state.hovered_bar_pill = pal::BarPill.Sight
+}
+
+// One of the six sides of what a matrix brings into the picture, by how deep a point lies within it.
+struct Side {
+    inward: vecmath::Vec3,
+    at_0:   f32,
+}
+
+fn depths(matrix: *vecmath::Mat4, at: vecmath::Vec3) -> [6]f32 {
+    let there = matrix.transform(vecmath::Vec4.from_xyz(at, 1.0))
+    return [there.w + there.x, there.w - there.x, there.w + there.y, there.w - there.y, there.w + there.z, there.w - there.z]
+}
+
+let FAR_M: f32 = 1000.0   // steps of one metre would drown in the rounding
+
+fn sides_of(matrix: *vecmath::Mat4) -> [6]Side {
+    let at_0 = depths(matrix, vecmath::Vec3(0.0, 0.0, 0.0))
+    let at_x = depths(matrix, vecmath::AXIS_X * FAR_M)
+    let at_y = depths(matrix, vecmath::AXIS_Y * FAR_M)
+    let at_z = depths(matrix, vecmath::AXIS_Z * FAR_M)
+    let mut them = [6]Side(fill = Side(inward = vecmath::AXIS_Y, at_0 = 0.0))
+    for nth in 0..6 {
+        let inward    = vecmath::Vec3(at_x[nth] - at_0[nth], at_y[nth] - at_0[nth], at_z[nth] - at_0[nth])
+        let long      = vecmath::length(inward)
+        set them[nth] = Side(inward = inward * (1.0 / long), at_0 = at_0[nth] * FAR_M / long)
+    }
+    return them
+}
+
+// Whether any of the line between two points, drawn `thick_m` to each side, may lie within all six. For a line without
+// thickness it is no guess.
+fn is_crossed(sides: *[6]Side, from: vecmath::Vec3, to: vecmath::Vec3, thick_m: f32) -> bool {
+    let mut enters: f32 = 0.0
+    let mut leaves: f32 = 1.0
+    for side in &*sides {
+        let here  = vecmath::dot(side.inward, from) + side.at_0 + thick_m
+        let there = vecmath::dot(side.inward, to) + side.at_0 + thick_m
+        if here < 0.0 and there < 0.0 {
+            return false
+        }
+        if here < 0.0 {
+            set enters = max(enters, here / (here - there))
+        } else if there < 0.0 {
+            set leaves = min(leaves, here / (here - there))
+        }
+    }
+    return enters <= leaves
+}
+
+enum Seeing { Nothing, Shadow, Itself }
+
+// What is drawn, by the matrices that draw it.
+struct Drawn {
+    camera:   [6]Side,
+    sun:      [6]Side,
+    lowest_y: f32,
+    is_shade: bool,
+    toward:   vecmath::Vec3,   // the sun, as far as brings one a metre up
+}
+
+fn Drawn.by(view: *frame_plan::View, terrain: *land::Land) -> Drawn {
+    return Drawn(
+        camera   = sides_of(&view.camera.view_proj),
+        sun      = sides_of(&view.sun_box.view_proj),
+        lowest_y = terrain.lowest_y,
+        is_shade = view.shadow_strength > 0.0,
+        toward   = view.light.shadow_dir * (1.0 / view.light.shadow_dir.y),
+    )
+}
+
+// Whether any thing that lies wholly within `radius` of `at`, or its shadow, may come into the picture.
+fn may_come_in(drawn: *Drawn, at: vecmath::Vec3, radius: f32) -> bool {
+    if not drawn.is_shade {
+        return is_crossed(&drawn.camera, at, at, radius)
+    }
+    // the shadow of a thing that lies higher goes further
+    let thick_m = radius * (1.0 + vecmath::length(drawn.toward))
+    return is_crossed(&drawn.camera, at, at - (drawn.toward * (at.y - drawn.lowest_y)), thick_m)
+}
+
+fn is_too_small(size_m: f32, away_m: f32, view: *frame_plan::View) -> bool {
+    return size_m * view.px_at_1m < 1.5 * away_m
+}
+
+// What of a block comes into the picture: one of its corners, or the shadow of one that is in the map of the sun, wherever
+// between the corner and the lowest ground it falls on something.
+fn seen_of(block: *pose::Instance, view: *frame_plan::View, drawn: *Drawn) -> Seeing {
+    let ball = shown::Ball.of(block)
+    if is_too_small(ball.radius * 2.0, ball.away_m(view), view) or not drawn.may_come_in(ball.at, ball.radius) {
+        return Seeing.Nothing
+    }
+    let is_shade = drawn.is_shade and block.meta != pose::MARK_META
+    let mut seeing = Seeing.Nothing
+    for corner in 0..8 {
+        let sides = vecmath::Vec3(f32(corner % 2) - 0.5, f32((corner / 2) % 2) - 0.5, f32(corner / 4) - 0.5)
+        let mut at = [3]f32[0.0, 0.0, 0.0]
+        for row in 0..3 {
+            set at[row] = block.rows[(row * 4) + 3] + (block.rows[row * 4] * sides.x) + (block.rows[(row * 4) + 1] * sides.y) + (block.rows[(row * 4) + 2] * sides.z)
+        }
+        let part = vecmath::Vec3(at[0], at[1], at[2])
+        if is_crossed(&drawn.camera, part, part, 0.0) {
+            return Seeing.Itself
+        }
+        if is_shade and is_crossed(&drawn.sun, part, part, 0.0) and is_crossed(&drawn.camera, part, part - (drawn.toward * (part.y - drawn.lowest_y)), 0.0) {
+            set seeing = Seeing.Shadow
+        }
+    }
+    return seeing
+}
+
+// Blocks that lie close together and stay there.
+struct Heap {
+    middle:    vecmath::Vec3,
+    reach_m:   f32,
+    largest_m: f32,
+    seen_to_m: f32,   // from the eye: one that lies further away need not be there
+    blocks:    []pose::Instance,
+}
+
+fn place_of(block: *pose::Instance) -> vecmath::Vec3 {
+    return vecmath::Vec3(block.rows[3], block.rows[7], block.rows[11])
+}
+
+fn Heap.of(blocks: []pose::Instance, seen_to_m: f32) -> Heap {
+    let mut middle = vecmath::ZERO3
+    for block in &blocks {
+        set middle = middle + (place_of(block) * (1.0 / f32(blocks.len())))
+    }
+    let mut reach_m: f32   = 0.0
+    let mut largest_m: f32 = 0.0
+    for block in &blocks {
+        let size_m    = shown::diagonal_m(block)
+        set reach_m   = max(reach_m, vecmath::distance(place_of(block), middle) + (size_m * 0.5))
+        set largest_m = max(largest_m, size_m)
+    }
+    return Heap(middle = middle, reach_m = reach_m, largest_m = largest_m, seen_to_m = seen_to_m, blocks = blocks)
+}
+
+// Everything there is, whatever the view.
+struct Whole {
+    heaps:  Array[Heap],
+    still:  int,             // blocks in them
+    moving: StaticDiorama,   // the same land with nothing on it that stands still
+}
+
+fn Whole.of(scene: *mut Scene, allocator: *mut mem::Allocator, scratch: *mut mem::Allocator) -> Whole {
+    let terrain = &scene.stage.terrain
+    let trees   = {
+        let mut all = with_all(&scene.stage.view(12.0))
+        let middle = vecmath::Vec3(terrain.world_w_m * 0.5, 0.0, terrain.world_h_m * 0.5)
+        assert(vecmath::length(middle) < TREES_SEEN_M - 100.0, "the land has trees that no one place sees all of")
+        set all.camera.eye = middle
+        let mut list = shown::Shown.with_cap(1024, mut allocator)
+        mut scene.diorama.woods.show(&all, terrain, &scene.diorama.kinds, scene.diorama.palettes.side_folk, &scene.stage.rig, &mut list, mut allocator)
+        mut list.gather(mut allocator)
+    }
+    let built = scene.diorama.standing.blocks
+    let heaps = {
+        let mut heaps = Array[Heap].with_cap(mut allocator, 1024)
+        pile_up(&mut heaps, trees, TREES_SEEN_M, mut allocator)
+        pile_up(&mut heaps, built, ALWAYS_SEEN_M, mut allocator)
+        heaps
+    }
+
+    let still = trees.len() + built.len()
+    // It shares the places of folk and parties with the scene, since a figure looks as its place has it.
+    let mut moving = *scene
+    mut moving.take_away_what_stands_still(mut allocator, mut scratch)
+    return Whole(heaps = heaps, still = still, moving = moving.diorama)
+}
+
+fn pile_up(heaps: *mut Array[Heap], blocks: []pose::Instance, seen_to_m: f32, allocator: *mut mem::Allocator) {
+    let mut first = 0
+    for next in 1..(blocks.len() + 1) {
+        if next == blocks.len() or vecmath::distance(place_of(&blocks[next]), place_of(&blocks[first])) > HEAP_M {
+            mut heaps.push(mut allocator, Heap.of(blocks.slice(first, next), seen_to_m))
+            set first = next
+        }
+    }
+}
+
+struct Missing {
+    block:  pose::Instance,
+    seeing: Seeing,
+}
+
+// One of `blocks` that comes into the picture and is not `there`.
+fn missing_of(blocks: []pose::Instance, seen_to_m: f32, there: *Map[pose::Instance, bool], view: *frame_plan::View, drawn: *Drawn) -> ?Missing {
+    for block in &blocks {
+        if there.has(*block) or vecmath::distance(place_of(block), view.camera.eye) > seen_to_m {
+            continue
+        }
+        let seeing = seen_of(block, view, drawn)
+        if seeing != Seeing.Nothing {
+            return some(Missing(block = *block, seeing = seeing))
+        }
+    }
+    return none
+}
+
+fn missing_in(whole: *Whole, moving: []pose::Instance, there: *Map[pose::Instance, bool], view: *frame_plan::View, drawn: *Drawn) -> ?Missing {
+    for heap in &whole.heaps {
+        let away_m = max(0.0, vecmath::distance(heap.middle, view.camera.eye) - heap.reach_m)
+        if away_m > heap.seen_to_m or is_too_small(heap.largest_m, away_m, view) or not drawn.may_come_in(heap.middle, heap.reach_m) {
+            continue
+        }
+        if let one = missing_of(heap.blocks, heap.seen_to_m, there, view, drawn) {
+            return some(one)
+        }
+    }
+    return missing_of(moving, ALWAYS_SEEN_M, there, view, drawn)
+}
+
+// Looks at the land from `looks` places, at most one `part` of all blocks being shown on the average.
+fn check_nothing_is_missing(scene: *mut Scene, looks: int, part: int, seed: u64, keeping: *mut mem::Allocator, scratch: *mut mem::Arena) {
+    let mut whole = {
+        let mut alloc = mut scratch.allocator()
+        Whole.of(mut scene, mut keeping, &mut alloc)
+    }
+    let mut dice      = rand::Rng(seed)
+    let mut all       = 0
+    let mut shown     = 0
+    let mut faulty    = 0
+    let mut first_one = ""
+    for look in 0..looks {
+        mut scratch.free_all()
+        let mut alloc = mut scratch.allocator()
+        let hour = stage::between(&mut dice, 0.0, 24.0)
+        mut scene.stage.look_somewhere(&mut dice)
+        mut scene.set_out(&mut dice, int(hour * 60.0), PARTIES_ABOUT, mut keeping)
+        mut scene.leave_marks(&mut dice, mut keeping)
+        let view   = scene.stage.view(hour, time_s = stage::between(&mut dice, 0.0, 100.0))
+        let frame  = mut scene.frame(&view, &mut alloc)
+        let moving = scene.frame_of(&mut whole.moving, &with_all(&view), &mut alloc)
+        let mut there = Map[pose::Instance, bool].with_cap(&mut alloc, frame.blocks.len())
+        for block in frame.blocks {
+            set there[block] = true
+        }
+        let drawn = Drawn.by(&view, &scene.stage.terrain)
+        if let one = missing_in(&whole, moving.blocks, &there, &view, &drawn) {
+            if faulty == 0 {
+                set first_one = fmt(mut keeping, "look ${look}: a block at ${place_of(&one.block)}, ${shown::diagonal_m(&one.block)} m large, is missing from ${view.camera.eye}: ${one.seeing}")
+            }
+            set faulty += 1
+        }
+        set all   += whole.still + moving.blocks.len()
+        set shown += frame.blocks.len()
+    }
+    println("${shown} of ${all} blocks were shown")
+    assert(faulty == 0, "something is missing in ${faulty} of ${looks} looks. ${first_one}")
+    assert(shown * part < all, "hardly anything was left out")
+}
+
+#alloc fn test_nothing_that_shows_is_missing_in_the_vale() {
+    let mut arena   = #alloc mem::Arena.create(1024 * mem::MB, name = "scene_test")
+    let mut scratch = #alloc mem::Arena.create(256 * mem::MB, name = "scene_test_scratch")
+    let mut alloc   = mut arena.allocator()
+    let mut scr     = mut scratch.allocator()
+    let mut ground  = stage::Stage.vale(&mut alloc, &mut scr)
+    let mut scene   = Scene.on(mut ground, &mut alloc, &mut scr)
+    mut scene.check_nothing_is_missing(400, 2, 5, &mut alloc, &mut scratch)
+}
+
+#alloc fn test_nothing_that_shows_is_missing_on_a_wide_land() {
+    let mut arena   = #alloc mem::Arena.create(2048 * mem::MB, name = "scene_test")
+    let mut scratch = #alloc mem::Arena.create(1024 * mem::MB, name = "scene_test_scratch")
+    let mut alloc   = mut arena.allocator()
+    let mut scr     = mut scratch.allocator()
+    let mut ground  = stage::Stage.wide(&mut alloc, &mut scr, deep_km = STRIP_KM)
+    let mut scene   = Scene.on(mut ground, &mut alloc, &mut scr)
+    mut scene.check_nothing_is_missing(150, 4, 6, &mut alloc, &mut scratch)
+}
+
+// A crossing's ferry, and the bars across it, are left out when the ball of its stand does not show. Whatever reached out of
+// the ball would be missing only where the picture ends just there, and looks at the land hardly ever do that.
+fn check_crossings_keep_within_their_balls(scene: *mut Scene, scratch: *mut mem::Arena) {
+    for mut edge in &mut scene.stage.world.edges {
+        set edge.closed = true
+    }
+    let props  = scene.diorama.crossing_props
+    let stands = scene.diorama.standing.stands
+    let towns  = scene.stage.terrain.settlements.len()
+    let mut all = with_all(&scene.stage.view(12.0))
+    set all.show_covert = true
+    assert(props.len() > 0 and (stands.len() == towns + props.len()), "the land has ${props.len()} crossings and ${stands.len()} stands")
+    for look in 0..20 {
+        set scene.stage.world.water_level = f64(look % 5) * 0.25
+        set all.time_s = f32(look) * 1.7
+        for nth, prop in &props {
+            mut scratch.free_all()
+            let mut alloc = mut scratch.allocator()
+            let ball = stands[towns + nth].ball
+            let mut list = shown::Shown.with_cap(4, &mut alloc)
+            crossings::show_moving_parts(props, [standing::InView(stand = towns + nth, away_m = 1.0)], &scene.stage.world, &scene.stage.terrain, &all, &mut list, &mut alloc)
+            for block in mut list.gather(&mut alloc) {
+                let past_m = shown::Ball.of(&block).reach_from(ball.at) - ball.radius
+                assert(past_m < 0.001, "crossing ${nth}, a ${prop.kind}, has a block that reaches ${past_m} m out of its ball")
+            }
+        }
+    }
+}
+
+#alloc fn test_what_a_crossing_puts_there_keeps_within_its_ball() {
+    let mut arena       = #alloc mem::Arena.create(1024 * mem::MB, name = "crossings_test")
+    let mut scratch     = #alloc mem::Arena.create(256 * mem::MB, name = "crossings_test_scratch")
+    let mut alloc       = mut arena.allocator()
+    let mut scr         = mut scratch.allocator()
+    let mut vale        = stage::Stage.vale(&mut alloc, &mut scr)
+    let mut in_the_vale = Scene.on(mut vale, &mut alloc, &mut scr)
+    mut in_the_vale.check_crossings_keep_within_their_balls(&mut scratch)
+    let mut wide      = stage::Stage.wide(&mut alloc, &mut scr, deep_km = STRIP_KM)
+    let mut out_there = Scene.on(mut wide, &mut alloc, &mut scr)
+    mut out_there.check_crossings_keep_within_their_balls(&mut scratch)
+}
+
+// Flies over the land, now and then somewhere else, and has the lights of each frame chosen twice: among the lamps that it
+// gave out, and among all that there are.
+#alloc fn test_the_same_lamps_are_lit_as_if_all_were_given_out() {
+    let mut arena   = #alloc mem::Arena.create(1024 * mem::MB, name = "lamps_test")
+    let mut scratch = #alloc mem::Arena.create(256 * mem::MB, name = "lamps_test_scratch")
+    let mut alloc   = mut arena.allocator()
+    let mut scr     = mut scratch.allocator()
+    let mut ground  = stage::Stage.wide(&mut alloc, &mut scr, deep_km = STRIP_KM)
+    let mut scene   = Scene.on(mut ground, &mut alloc, &mut scr)
+    mut scene.take_away_what_stands_still(&mut alloc, &mut scr)
+    // the lights reach further on the map than in a battle
+    let assets = RenderAssets.load("content/render", &mut alloc) orelse err {
+        panic("the figures cannot be read: ${err}")
+    }
+    set scene.stage.atmo = assets.atmo
+    let all_standing     = scene.diorama.standing.lamps
+    let standing_ids     = {
+        let mut ids = Map[u64, bool].with_cap(&mut alloc, all_standing.len())
+        for lamp in all_standing {
+            assert(not ids.has(lamp.id), "two lamps are one to the light")
+            set ids[lamp.id] = true
+        }
+        ids
+    }
+    let mut dice      = rand::Rng(7)
+    let mut given     = atmosphere::LightSelector.fresh()
+    let mut chosen    = atmosphere::LightSelector.fresh()
+    let mut lit       = 0
+    let mut fewer     = 0
+    let mut faulty    = 0
+    let mut first_one = ""
+    for look in 0..LAMP_LOOKS {
+        mut scratch.free_all()
+        let mut frame_alloc = mut scratch.allocator()
+        if look % 8 == 0 {
+            mut scene.stage.look_somewhere(&mut dice)
+            mut scene.set_out(&mut dice, int(mut dice.float_range(0.0, 1439.0)), PARTIES_ABOUT, &mut alloc)
+        } else {
+            set scene.stage.ui_state.camera.center_x_km += 0.6
+            set scene.stage.ui_state.camera.yaw_rad     += 0.15
+        }
+        let view  = scene.stage.view(f32(scene.stage.world.minute_of_day) / 60.0, time_s = f32(look) * 0.1)
+        let frame = mut scene.frame(&view, &mut frame_alloc)
+        let whole = {
+            // the lamps alone, without the many blocks
+            let mut all = with_all(&view)
+            set all.px_at_1m = 0.0
+            mut scene.frame(&all, &mut frame_alloc)
+        }
+        let lamps = {
+            let mut lamps = Array[atmosphere::RawEmitter].with_cap(&mut frame_alloc, all_standing.len() + 256)
+            mut lamps.extend(&mut frame_alloc, all_standing)
+            for lamp in whole.lamps {
+                if not standing_ids.has(lamp.id) {
+                    mut lamps.push(&mut frame_alloc, lamp)
+                }
+            }
+            lamps
+        }
+        let eye    = view.camera.eye
+        let target = view.camera.target
+        let gain   = view.light.local_light_gain
+        let one    = atmosphere::select_lights(&mut given, &scene.stage.atmo, frame.lamps, eye, target, gain, 1.0, view.time_s)
+        let other  = atmosphere::select_lights(&mut chosen, &scene.stage.atmo, lamps, eye, target, gain, 1.0, view.time_s)
+        let mut is_same = one.count == other.count and one.eligible == other.eligible
+        for nth in 0..(min(one.count, other.count) * 4) {
+            set is_same = is_same and one.pos[nth] == other.pos[nth] and one.col[nth] == other.col[nth]
+        }
+        if not is_same {
+            if faulty == 0 {
+                set first_one = fmt(&mut alloc, "look ${look}: of ${one.eligible} lamps that may be lit are ${one.count}, and not of ${other.eligible} these ${other.count}")
+            }
+            set faulty += 1
+            set given = chosen   // so that the next look says something of its own
+        }
+        set lit   += one.count
+        set fewer += lamps.len() - frame.lamps.len()
+    }
+    println("${lit} lamps were lit in ${LAMP_LOOKS} frames, ${fewer} were not given out")
+    assert(faulty == 0, "other lamps are lit in ${faulty} of ${LAMP_LOOKS} looks. ${first_one}")
+    assert((lit > LAMP_LOOKS * 5) and (fewer > LAMP_LOOKS * 50), "too few lamps say anything")
+}
+
+// Whoever moves looks the same from frame to frame, whoever else comes and goes.
+#alloc fn test_a_party_stays_as_it_is_when_others_come_and_go() {
+    let mut arena   = #alloc mem::Arena.create(1024 * mem::MB, name = "parties_test")
+    let mut scratch = #alloc mem::Arena.create(256 * mem::MB, name = "parties_test_scratch")
+    let mut alloc   = mut arena.allocator()
+    let mut scr     = mut scratch.allocator()
+    let mut ground  = stage::Stage.wide(&mut alloc, &mut scr)
+    let mut scene   = Scene.on(mut ground, &mut alloc, &mut scr)
+    mut scene.take_away_what_stands_still(&mut alloc, &mut scr)
+    let mut dice = rand::Rng(8)
+    mut scene.stage.look_somewhere(&mut dice)
+    set scene.stage.ui_state.camera.zoom_dist_m = 700.0
+    mut scene.set_out(&mut dice, 1200, parties::MOST_SHOWN - 1, &mut alloc)
+    let mut everybody = Array[seen::PartySeen].with_cap(&mut alloc, scene.seen.len())
+    mut everybody.extend(&mut alloc, scene.seen)
+    let view = with_all(&scene.stage.view(20.0, time_s = 3.0))
+
+    mut scene.seen.clear()
+    let nobody = {
+        let mut there = Map[pose::Instance, bool].with_cap(&mut alloc, 1024)
+        for block in (mut scene.frame(&view, &mut alloc)).blocks {
+            mut there.put(&mut alloc, block, true)
+        }
+        there
+    }
+    for look in 0..20 {
+        mut scratch.free_all()
+        let mut frame_alloc = mut scratch.allocator()
+        let one = everybody[int(mut dice.float_range(0.0, f64(everybody.len()) - 0.01))]
+        mut scene.seen.clear()
+        mut scene.seen.push(&mut alloc, one)
+        let alone = mut scene.frame(&view, &mut frame_alloc)
+        for others in 0..4 {
+            mut scene.seen.clear()
+            for other in everybody {
+                if other.party_id == one.party_id or (mut dice.float_range(0.0, 1.0) < 0.3 * f64(others)) {
+                    mut scene.seen.push(&mut alloc, other)
+                }
+            }
+            let company = mut scene.frame(&view, &mut frame_alloc)
+            let mut there = Map[pose::Instance, bool].with_cap(&mut frame_alloc, company.blocks.len())
+            for block in company.blocks {
+                set there[block] = true
+            }
+            let mut its = 0
+            for block in alone.blocks {
+                if not nobody.has(block) {
+                    set its += 1
+                    assert(there.has(block), "look ${look}: party ${one.party_id} looks otherwise among ${scene.seen.len()} others")
+                }
+            }
+            assert(its > 20, "party ${one.party_id} has only ${its} blocks")
+        }
+    }
+}
+
+// The camera wanders with the time stopped: what stands or moves in a settlement that stays in view is the same.
+#alloc fn test_the_folk_of_a_settlement_stay_as_they_are_when_others_come_and_go() {
+    let mut arena   = #alloc mem::Arena.create(1024 * mem::MB, name = "folk_test")
+    let mut scratch = #alloc mem::Arena.create(256 * mem::MB, name = "folk_test_scratch")
+    let mut alloc   = mut arena.allocator()
+    let mut scr     = mut scratch.allocator()
+    let mut ground  = stage::Stage.wide(&mut alloc, &mut scr)
+    let mut scene   = Scene.on(mut ground, &mut alloc, &mut scr)
+    // no trees and nobody on the way, who may come into view and go by themselves
+    mut scene.take_away_what_stands_still(&mut alloc, &mut scr)
+    set scene.stage.world.parties[scene.stage.world.player_party].alive = false
+    // hardly more places than there are settlements in view, so that many want the same one
+    set scene.diorama.standing.folk = places::Places.free(FEW_PLACES, scene.diorama.standing.folk.figures, &mut alloc)
+    let mut dice         = rand::Rng(9)
+    let mut held         = 0
+    let mut most_in_view = 0
+    let mut last         = Array[pose::Instance].with_cap(&mut alloc, 65536)
+    let mut was          = Array[bool].with_len(&mut alloc, scene.stage.terrain.settlements.len())
+    for look in 0..300 {
+        mut scratch.free_all()
+        let mut frame_alloc = mut scratch.allocator()
+        let mut camera      = &mut scene.stage.ui_state.camera
+        if look % 60 == 0 {
+            mut scene.stage.look_somewhere(&mut dice)
+            set camera.zoom_dist_m = 500.0
+            mut was.fill(false)
+        }
+        set camera.center_x_km += mut dice.float_range(-4.0, 5.0)
+        set camera.yaw_rad     += 0.2
+        let view = {
+            let mut view = scene.stage.view(12.0, time_s = 3.0)
+            set view.px_at_1m = 1.0e9
+            view
+        }
+        let frame = mut scene.frame(&view, &mut frame_alloc)
+        let mut there = Map[pose::Instance, bool].with_cap(&mut frame_alloc, frame.blocks.len())
+        for block in frame.blocks {
+            set there[block] = true
+        }
+        let in_view = scene.diorama.standing.stands.count_where({ stand =>
+            stand.ball.may_show(&view) and stand.ball.away_m(&view) <= 800.0
+        })
+        set most_in_view = max(most_in_view, in_view)
+        for nth in 0..was.len() {
+            let ball  = scene.diorama.standing.stands[nth].ball
+            let shows = in_view <= FEW_PLACES and ball.may_show(&view) and ball.away_m(&view) < 799.0
+            if was[nth] and shows {
+                set held += 1
+                for block in last {
+                    if shown::Ball.of(&block).reach_from(ball.at) < ball.radius {
+                        assert(there.has(block), "look ${look}: something in settlement ${nth} is not as it was")
+                    }
+                }
+            }
+            set was[nth] = shows
+        }
+        mut last.clear()
+        mut last.extend(&mut alloc, frame.blocks)
+    }
+    println("${held} times a settlement stayed in view, of ${most_in_view} at most")
+    assert(held > 1000, "too few settlements stayed in view")
+}
