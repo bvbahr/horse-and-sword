@@ -41,7 +41,7 @@ Out:
 - Pomar thread rule (`L-YIIHWFQG5A7WSGL2`): spawned threads cannot call `#alloc` (cannot spawn `serve::serve` or allocate OS arenas); loopback host stays cleanly structured without violating `#alloc` rules while keeping tick+delta cost sub-millisecond.
 - Authoritative host invariant (`D-Y2CTB5SOQUWWXMAL`, `PILLARS.md`): single-player loopback uses the exact same host-authoritative UDP protocol as co-op; content holds values, code holds mechanisms; save/net format versions bump cleanly and fail loudly on mismatch.
 - The campaign draws its blocks with the battle's shader (`client/shaders.pmr`), which U-6IGK7TKXZMWI73SH is changing on main (light, noise, trees, haze). When that comes in with a merge of main, measure the campaign on `deb19.lan` anew and look at its pictures.
-- Another session works beside this unit on branch `campaign-skills`, cut from `campaign-spike`. It puts no code there until P2 is on `campaign-spike`, asks before it merges back, and says so before it starts on `panels.pmr`, `rows.pmr` or `view.pmr`; tell it when P2 is merged.
+- Another session works beside this unit on branch `campaign-skills` (U-QR225ZH2H6TNE3D3), cut from `campaign-spike`. It is at work in `core/campaign_net/{rows,view,mirror}.pmr`, and asks before it merges back and before its steps 5 and 6 (the campaign skill, and what the player sees of it). There `load_content` takes the battle's folder too, which it mends in this unit's tests when it merges, and `NET_VERSION` and `SAVE_VERSION` are 5: tell it before raising either here. It measures on `deb38.lan` under the same lock.
 
 ## Next
 Stages P1 and P2 are over, each reviewed and with a green `mise run check`.
