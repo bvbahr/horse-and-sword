@@ -1,0 +1,269 @@
+// What a seat is told, on the host's side: which rows it may have now, and a patch with those that are not as it was told
+// them last.
+import "std/hash"
+import "../bytes"
+import "../campaign_world" as cw
+
+// A row's kind and number in one, so that rows in the order of their keys are in the order in which they are laid down.
+let ROW_KIND_SHIFT  = 32
+let ROW_NUMBER_MASK = 0xffff_ffff
+let ROW_KEY_MOST    = (#enum_count(RowKind) << ROW_KIND_SHIFT) - 1
+
+fn row_key(kind: RowKind, number: int) -> int {
+    return (int(kind) << ROW_KIND_SHIFT) | number
+}
+
+// The newest lines of the chronicle that a seat is told.
+let CHRONICLE_LINES_TOLD = 50
+
+let ROW_HASH_SEED = u64(0)
+
+// A row as the seat was told it.
+struct RowTold {
+    key:  int,
+    hash: u64,   // of its bytes
+}
+
+// What one seat has been told, given that it lays down every patch made for it.
+pub struct SeatView {
+    allocator:   *mut mem::Allocator,
+    told:        Array[RowTold],   // by their keys
+    spare:       Array[RowTold],   // the room for the next such list
+    is_told_any: bool,
+}
+
+pub fn SeatView.create(allocator: *mut mem::Allocator) -> SeatView {
+    return SeatView(
+        allocator   = allocator,
+        told        = Array[RowTold].with_cap(mut allocator, 1024),
+        spare       = Array[RowTold].with_cap(mut allocator, 1024),
+        is_told_any = false,
+    )
+}
+
+// Forgets what the seat was told, so that the next patch begins from nothing.
+pub fn begin_anew(view: *mut SeatView) {
+    mut view.told.clear()
+    set view.is_told_any = false
+}
+
+// The host's world as a seat sees it. `clock` must stay as long as the scene is used.
+pub fn host_scene(world: *cw::World, clock: *HostClockSnapshot, invite: Invitation, seat: int, allocator: *mut mem::Allocator) -> Scene {
+    return Scene.of(world, clock, invite, seat, tracks_seen(world, mut allocator), mut allocator)
+}
+
+fn tracks_seen(world: *cw::World, allocator: *mut mem::Allocator) -> Array[TrackSeen] {
+    let mut seen = Array[TrackSeen].with_cap(mut allocator, 64)
+    if world.parties[world.player_party].alive {
+        let mut slots = Array[int].with_cap(mut allocator, 64)
+        let mut tiers = Array[int].with_cap(mut allocator, 64)
+        cw::collect_visible_tracks(world, world.player_party, &mut slots, &mut tiers, mut allocator)
+        for idx, slot in slots {
+            mut seen.push(mut allocator, TrackSeen(slot = slot, tier = tiers[idx]))
+        }
+    }
+    return seen
+}
+
+// A patch with all that has changed for the seat since the last one, or none if nothing has. The patch lies in
+// `allocator`, which also holds what is needed to make it.
+//
+// It has a flag, whether the mirror is to forget everything first, and then the rows by their keys: how far the key is
+// from the one before, how many bytes the row has, and the bytes. A row without any is one that is no longer told.
+pub fn make_patch(view: *mut SeatView, scene: *Scene, allocator: *mut mem::Allocator) -> ?Array[u8] {
+    let is_first = not view.is_told_any
+    let mut patch = bytes::Sink.with_cap(mut allocator, 4096)
+    mut patch.put_flag(is_first)
+    let has_changes      = put_changes(&mut patch, mut view, scene, mut allocator)
+    set view.is_told_any = true
+    return if has_changes or is_first then some(patch.bytes) else none
+}
+
+// Writes the rows that are not as the seat was told them, and takes them as told. Returns whether there were any.
+fn put_changes(patch: *mut bytes::Sink, view: *mut SeatView, scene: *Scene, allocator: *mut mem::Allocator) -> bool {
+    let mut row     = bytes::Sink.with_cap(mut allocator, 4096)
+    let mut last    = -1   // the key of the last row in the patch
+    let mut old_idx = 0
+    mut view.spare.clear()
+    for key in list_rows(scene, mut allocator) {
+        mut row.bytes.clear()
+        put_row(&mut row, scene, RowKind(key >> ROW_KIND_SHIFT), key & ROW_NUMBER_MASK)
+        if row.bytes.is_empty() {
+            continue
+        }
+        let row_hash = hash::wyhash(row.bytes, ROW_HASH_SEED)
+        while old_idx < view.told.len() and view.told[old_idx].key < key {
+            put_patch_row(mut patch, &mut last, view.told[old_idx].key, [])
+            set old_idx += 1
+        }
+        let is_told = old_idx < view.told.len() and view.told[old_idx].key == key
+        if not is_told or view.told[old_idx].hash != row_hash {
+            put_patch_row(mut patch, &mut last, key, row.bytes)
+        }
+        if is_told {
+            set old_idx += 1
+        }
+        mut view.spare.push(mut view.allocator, RowTold(key = key, hash = row_hash))
+    }
+    while old_idx < view.told.len() {
+        put_patch_row(mut patch, &mut last, view.told[old_idx].key, [])
+        set old_idx += 1
+    }
+    let told       = view.spare
+    set view.spare = view.told
+    set view.told  = told
+    return last >= 0
+}
+
+fn put_patch_row(patch: *mut bytes::Sink, last: *mut int, key: int, row: []u8) {
+    mut patch.put_short(key - *last)
+    mut patch.put_short(row.len())
+    mut patch.put_u8s(row)
+    set *last = key
+}
+
+// The keys of the rows that a seat may have now, in their order. Some of them may turn out to have nothing to tell.
+fn list_rows(scene: *Scene, allocator: *mut mem::Allocator) -> Array[int] {
+    let world = scene.world
+    let mut keys = Array[int].with_cap(mut allocator, 1024)
+    for kind in [RowKind.Session, RowKind.Sky, RowKind.Counters, RowKind.Battle, RowKind.BattleSpec, RowKind.Invitation, RowKind.Road] {
+        push_all_of(&mut keys, scene, kind, mut allocator)
+    }
+    if scene.place >= 0 {
+        mut keys.push(mut allocator, row_key(RowKind.Place, scene.place))
+    }
+    push_all_of(&mut keys, scene, RowKind.Report, mut allocator)
+    push_sorted(&mut keys, RowKind.Party, parties_told(scene, mut allocator), mut allocator)
+    push_sorted(&mut keys, RowKind.Person, people_told(scene, mut allocator), mut allocator)
+    for kind in [RowKind.Favour, RowKind.Office, RowKind.Offer] {
+        push_all_of(&mut keys, scene, kind, mut allocator)
+    }
+    push_first(&mut keys, scene, RowKind.Right, world.rights.len(), mut allocator)
+    push_first(&mut keys, scene, RowKind.Obligation, world.obligations.len(), mut allocator)
+    for idx, bits in scene.known {
+        if bits != u8(0) and idx < LONG_LIST_MOST {
+            mut keys.push(mut allocator, row_key(RowKind.Occurrence, idx))
+        }
+    }
+    push_sorted(&mut keys, RowKind.Account, accounts_told(scene, mut allocator), mut allocator)
+    push_first(&mut keys, scene, RowKind.Pin, world.pins.len(), mut allocator)
+    push_sorted(&mut keys, RowKind.Chronicle, lines_told(scene, mut allocator), mut allocator)
+    mut keys.extend_as(mut allocator, scene.tracks, { track => row_key(RowKind.Track, track.slot) })
+    push_all_of(&mut keys, scene, RowKind.Encounter, mut allocator)
+    push_all_of(&mut keys, scene, RowKind.Aftermath, mut allocator)
+    return keys
+}
+
+fn push_all_of(keys: *mut Array[int], scene: *Scene, kind: RowKind, allocator: *mut mem::Allocator) {
+    push_first(mut keys, scene, kind, row_numbers(scene.world, kind), mut allocator)
+}
+
+fn push_first(keys: *mut Array[int], scene: *Scene, kind: RowKind, count: int, allocator: *mut mem::Allocator) {
+    for number in 0..min(count, row_numbers(scene.world, kind)) {
+        mut keys.push(mut allocator, row_key(kind, number))
+    }
+}
+
+// Lists each of the numbers once, whatever order they come in.
+fn push_sorted(keys: *mut Array[int], kind: RowKind, numbers: Array[int], allocator: *mut mem::Allocator) {
+    let mut sorted = numbers
+    mut sorted.sort()
+    let mut last = -1
+    for number in sorted {
+        if number != last {
+            mut keys.push(mut allocator, row_key(kind, number))
+            set last = number
+        }
+    }
+}
+
+// The company, whom it sees, who is in the same place, and whom it has met.
+fn parties_told(scene: *Scene, allocator: *mut mem::Allocator) -> Array[int] {
+    let world   = scene.world
+    let company = world.player_party
+    let mut told = Array[int].with_cap(mut allocator, 64)
+    mut told.push(mut allocator, company)
+    if scene.foe >= 0 {
+        mut told.push(mut allocator, scene.foe)
+    }
+    if not world.parties[company].alive {
+        return told
+    }
+    let from  = &world.party_pose[company]
+    let reach = cw::sight_reach_km(world, company, cw::light_reach_km(world))
+    for sheet in [cw::GridSheet.Raiders, cw::GridSheet.Wardens, cw::GridSheet.Others] {
+        let mut near = world.party_grid.parties_near(sheet, from.x_km, from.y_km, reach)
+        let mut walk = mut near.next()
+        while walk >= 0 {
+            if cw::can_party_see_party(world, company, walk) {
+                mut told.push(mut allocator, walk)
+            }
+            set walk = mut near.next()
+        }
+    }
+    if scene.place >= 0 {
+        // A party in a place is found by its leader.
+        let mut resident = world.resident_head[scene.place]
+        while resident >= 0 {
+            let party_id = world.people[resident].party_id
+            if party_id >= 0 {
+                mut told.push(mut allocator, party_id)
+            }
+            set resident = world.resident_next[resident]
+        }
+    }
+    return told
+}
+
+// The company's people, and who lives where it is.
+fn people_told(scene: *Scene, allocator: *mut mem::Allocator) -> Array[int] {
+    let world = scene.world
+    let mut told = Array[int].with_cap(mut allocator, 64)
+    mut told.push(mut allocator, world.parties[world.player_party].leader_person)
+    for seat in &world.seats {
+        mut told.push(mut allocator, seat.person_id)
+    }
+    if scene.place >= 0 {
+        let mut resident = world.resident_head[scene.place]
+        while resident >= 0 {
+            mut told.push(mut allocator, resident)
+            set resident = world.resident_next[resident]
+        }
+    }
+    return told
+}
+
+fn accounts_told(scene: *Scene, allocator: *mut mem::Allocator) -> Array[int] {
+    let mut told = Array[int].with_cap(mut allocator, 256)
+    push_accounts_of(&mut told, scene.world, scene.person, mut allocator)
+    if scene.facts.len() > 0 {
+        for officer in scene.officers {
+            push_accounts_of(&mut told, scene.world, officer, mut allocator)
+        }
+    }
+    return told
+}
+
+fn push_accounts_of(told: *mut Array[int], world: *cw::World, person_id: int, allocator: *mut mem::Allocator) {
+    let mut walk = world.person_account_head[person_id]
+    while walk >= 0 {
+        if walk < LONG_LIST_MOST {
+            mut told.push(mut allocator, walk)
+        }
+        set walk = world.person_account_next[walk]
+    }
+}
+
+fn lines_told(scene: *Scene, allocator: *mut mem::Allocator) -> Array[int] {
+    let lines = &scene.world.chronicle
+    let seat  = scene.world.seats[scene.seat].seat
+    let mut told = Array[int].with_cap(mut allocator, CHRONICLE_LINES_TOLD)
+    let mut walk = lines.len() - 1
+    while walk >= 0 and told.len() < CHRONICLE_LINES_TOLD {
+        if lines[walk].seat < 0 or lines[walk].seat == seat {
+            mut told.push(mut allocator, lines[walk].number)
+        }
+        set walk -= 1
+    }
+    return told
+}
