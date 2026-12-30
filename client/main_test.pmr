@@ -1,6 +1,7 @@
 // A client that ends because its host fell silent must not say that its player leaves: the host would give their seat up,
 // key and all, and a player whose link failed them would find it gone when they start again. Hosted bench and
-// screenshot runs must step the local host deterministically across fast, slow, and PNG-stalled frames.
+// screenshot runs must step the local host deterministically across fast, slow, and PNG-stalled frames. A player who
+// comes late to a battle must not be told of old blows as if they had just come.
 import "std/os"
 import "std/time"
 import "../core/content/reader"
@@ -221,6 +222,26 @@ fn drive_joined_headless(
     return struct(frames_drawn = drawn, shots_taken = shots.count, avatar_inputs_f2 = avatar_inputs_f2)
 }
 
+// Joins the host at `peer` as the player whose key is `key`, or as a new one if it is 0.
+fn join(fixture: *HeadlessFixture, alloc: *mut mem::Allocator, peer: udp::Peer, key: u64, mode: stage::Mode) -> own served::Served | StartError {
+    let battle = &fixture.battle
+    let net    = &fixture.net
+    return served::Served.join(
+        mut alloc,
+        peer,
+        net_content::agreed_digest(net, &battle.content),
+        key,
+        &battle.content,
+        net,
+        battle.sides.slice(0, battle.sides.len()),
+        battle.banners.slice(0, battle.banners.len()),
+        &fixture.drawn,
+        &fixture.dressed,
+        (mode as stage::Mode.Bench) or (mode as stage::Mode.Play),
+        mode as stage::Mode.Play,
+    )
+}
+
 fn DriveStats.drive_headless(
     alloc:         *mut mem::Allocator,
     fixture:       *HeadlessFixture,
@@ -235,22 +256,7 @@ fn DriveStats.drive_headless(
     shot_pause_s:  f64,
 ) -> DriveStats | StartError {
     let joining = time::Instant.now()
-    let battle  = &fixture.battle
-    let net     = &fixture.net
-    let own client = served::Served.join(
-        mut alloc,
-        peer,
-        net_content::agreed_digest(net, &battle.content),
-        0,
-        &battle.content,
-        net,
-        battle.sides.slice(0, battle.sides.len()),
-        battle.banners.slice(0, battle.banners.len()),
-        &fixture.drawn,
-        &fixture.dressed,
-        (mode as stage::Mode.Bench) or (mode as stage::Mode.Play),
-        mode as stage::Mode.Play,
-    ) orelse return
+    let own client = fixture.join(mut alloc, peer, 0, mode) orelse return
     let outcome       = drive_joined_headless(mut alloc, fixture, &mut client, mode, frames, mut driving, mut feed_arena, started, joining, steps, frame_pause_s, shot_pause_s)
     let orders        = client.command.tally()
     let fought        = client.fought
@@ -441,4 +447,84 @@ fn assert_full_skills_takeover_match(label: Str, a: *HeadlessResult, b: *Headles
     let bench_fast = #alloc run_hosted_headless(&fixture, stage::Mode.Bench, 0, "", 0.0, 0.0)
     assert_full_skills_takeover_match("shots_fast vs bench_fast", &shots_fast, &bench_fast)
     assert(shots_fast.shots_taken == 7, "expected 7 shots over 34.0 s at 5.0 s, got ${shots_fast.shots_taken}")
+}
+
+// That something new struck an agent, as a player was told `tick` ticks into the battle.
+struct News {
+    tick:  int,
+    agent: int,
+}
+
+// Watches ticks `from` to `until` of the battle hosted at `peer` as the player whose key is `key`, or a new one for 0, adds
+// what their views tell to `news`, and gives their key.
+fn watch_ticks(fixture: *HeadlessFixture, alloc: *mut mem::Allocator, frame_arena: *mut mem::Arena, peer: udp::Peer, key: u64, steps: ?*mut stepped::Steps, from: int, until: int, news: *mut Array[News]) -> u64 | StartError {
+    let own client = fixture.join(mut alloc, peer, key, stage::Mode.Bench) orelse return
+    let mut views  = Array[battle_view::AgentView].with_len(mut alloc, client.agents())
+    let mut told   = Array[u16].with_len(mut alloc, client.agents())
+    for tick in from..until {
+        if let mut paced = steps {
+            mut paced.join_tick()
+            set client.scene_s = some(paced.local_s(0.0))
+        }
+        let mut scratch = mut frame_arena.allocator()
+        let intake = mut client.take(mut alloc, &mut scratch, f32(1.0 / 30.0), mut views.slice(0, views.len())) orelse err {
+            panic("the client's socket failed: ${err}")
+        }
+        mut frame_arena.free_all()
+        for view in views.slice(0, intake.agents) {
+            if view.react.seq != 0 and view.react.seq != told[view.agent] {
+                set told[view.agent] = view.react.seq
+                mut news.push(mut alloc, News(tick = tick, agent = view.agent))
+            }
+        }
+    }
+    let kept = client.key
+    served::close(own client, mut alloc, leaves = false)
+    return kept
+}
+
+// What the views of a player tell of the first `ticks` ticks of the battle, whose client is started again after `again_at`
+// of them and comes back to the battle as it goes on.
+#alloc fn news_of(fixture: *HeadlessFixture, alloc: *mut mem::Allocator, again_at: int, ticks: int) -> Array[News] {
+    let mut frame_arena = #alloc mem::Arena.create(8 * mem::MB, name = "headless feed")
+    let mut news        = Array[News].with_cap(mut alloc, 256)
+    let _ = #alloc HostedOutcome.host_battle(mut alloc, stage::Mode.Bench, 0, &fixture.battle, &fixture.net, 64, 16, { peer, steps =>
+        let key = watch_ticks(fixture, mut alloc, &mut frame_arena, peer, 0, steps, 0, again_at, &mut news) orelse err {
+            panic("the first client: ${err}")
+        }
+        let _ = watch_ticks(fixture, mut alloc, &mut frame_arena, peer, key, steps, again_at, ticks, &mut news) orelse err {
+            panic("the client that came back: ${err}")
+        }
+    }) orelse err { panic("host_battle: ${err}") }
+    return news
+}
+
+fn has(all: []News, one: News) -> bool {
+    for other in all {
+        if other.tick == one.tick and other.agent == one.agent then return true
+    }
+    return false
+}
+
+// A client that comes late is sent at once what last struck each agent, however long ago. No body may react to it: what a
+// player is told once they are back is what one who never went away is told in the same tick.
+#alloc fn test_a_player_who_comes_late_is_told_of_no_blow_from_before() {
+    let mut arena = #alloc mem::Arena.create(128 * mem::MB, name = "fixture")
+    let mut alloc = mut arena.allocator()
+    let fixture  = HeadlessFixture.load(&mut alloc)
+    let again_at = 300
+    let ticks    = 400
+    let stayed   = #alloc news_of(&fixture, &mut alloc, ticks, ticks)
+    let left     = #alloc news_of(&fixture, &mut alloc, again_at, ticks)
+    let mut before = 0
+    let mut after  = 0
+    for one in left {
+        if one.tick < again_at {
+            set before += 1
+        } else {
+            set after += 1
+            assert(stayed.slice(0, stayed.len()).has(one), "the player who came back at tick ${again_at} is told in tick ${one.tick} of a blow to agent ${one.agent} that came at another time")
+        }
+    }
+    assert(before > 0 and after > 0, "agents must be struck before the player comes back and after: ${before} and ${after} blows")
 }
