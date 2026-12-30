@@ -4324,6 +4324,75 @@ fn snap_react_step(served: *mut Served, agent: int, tick: int, react_byte: u8, a
     udp::close(own served.socket)
 }
 
+// A client that took nothing in for a while is told in one frame of all that struck the agents meanwhile, and not when. No
+// body reacts to what may have struck it longer ago than `FRESH_S`, and each does to what strikes it once states come as
+// they should again.
+#alloc fn test_no_body_reacts_after_a_stall_to_what_struck_it_long_before() {
+    let mut arena       = #alloc mem::Arena.create(256 * mem::MB)
+    let mut frame_arena = #alloc mem::Arena.create(4 * mem::MB)
+    let mut allocator   = mut arena.allocator()
+    let battle = battle_content::Content.load(&mut allocator, "content/battle", "spar_bearers") orelse err {
+        panic("spar_bearers load failed: ${err}")
+    }
+    let net     = net_content::Net.load(&mut allocator, "content/net") orelse err { panic("net.json: ${err}") }
+    let dressed = load_test_avatars(&mut allocator)
+    let tick_s  = 1.0 / f64(battle.tuning.tick_hz)
+    let fresh   = react_corr::FRESH_S / tick_s
+
+    for stall in [12, 25, 45, 65] {
+        let mut w         = world::World.spawn(&mut allocator, &battle)
+        let mut host      = snapshot::Host.make(&mut allocator, &w, &net, 1)
+        let own host_sock = udp::Socket.open(&mut allocator, udp::LOOPBACK, 0) orelse err {
+            panic("host socket failed: ${err}")
+        }
+        let own served = Served.for_loopback_test(&mut allocator, &battle, &net, dressed, host_sock.port, 0, w.x[0], w.y[0], 0)
+        let client_peer = udp::Peer(address = udp::LOOPBACK, port = served.socket.port)
+        let mut views = Array[battle_view::AgentView].with_len(&mut allocator, w.count)
+        let mut told  = Array[u16].with_len(&mut allocator, w.count)
+        // the client takes in every tick up to `from` and then none before `until`; the agents are struck in turn from then
+        // to a few ticks after
+        let from  = 110
+        let until = from + stall
+        let mut struck_at = Array[int].with_cap(&mut allocator, w.count)
+        for agent in 0..w.count {
+            mut struck_at.push(&mut allocator, from + 1 + (((stall + 6) * agent) / (w.count - 1)))
+        }
+        for tick in 100..(until + 15) {
+            for agent in 1..w.count {
+                if tick == struck_at[agent] {
+                    set w.react[agent] = pack_react_byte(gen = 1, blocked = false, aim = 2)
+                }
+            }
+            // two ticks of three, as a host sends them, until the client has been silent for a second and is out of reach
+            if (tick % 3 != 2) and ((tick <= from + battle.tuning.tick_hz) or (tick > until)) {
+                send_loopback_snapshot(&host_sock, &mut host, &mut w, client_peer, &mut allocator, tick, 0, 1, alive = true)
+            }
+            if tick > from and tick < until {
+                continue
+            }
+            let taken = step_loopback_take(&mut served, &mut host, &mut host_sock, &mut allocator, &mut frame_arena, f64(tick) * tick_s, f32(tick_s), mut views.slice(0, views.len()))
+            for view in views.slice(0, taken.agents) {
+                if view.react.seq != told[view.agent] {
+                    set told[view.agent] = view.react.seq
+                    let late             = served.seen - f64(struck_at[view.agent])
+                    assert(late >= 0.0 and late <= fresh, "after a stall of ${stall} ticks agent ${view.agent} reacts ${late} ticks after it was struck")
+                }
+            }
+        }
+        // the first state after the stall comes at most two ticks after it, and what it tells may have come at any time in it
+        let mut since = 0
+        for agent in 1..w.count {
+            if struck_at[agent] > until + 2 {
+                set since += 1
+                assert(told[agent] == 1, "after a stall of ${stall} ticks, to tick ${until}, agent ${agent} does not react to what struck it in tick ${struck_at[agent]}")
+            }
+        }
+        assert(since > 0, "a stall of ${stall} ticks: no agent is struck after it")
+        close(own served, &mut allocator, leaves = false)
+        udp::close(own host_sock)
+    }
+}
+
 // Verifies snapshot `state.react` edge-triggering on fresh join (pre-existing non-zero `w.react`), stale jump past
 // `NEWS_S`, reordered backward tick jump (preserving monotonic `told_at` and `last_react` with zero ghost replay
 // on return to the high-water tick or same-byte advance), seat handover (`told_at < handover_tick`,
@@ -4675,14 +4744,18 @@ fn snap_react_step(served: *mut Served, agent: int, tick: int, react_byte: u8, a
     mut served.detect_checked(some(0), mut atk_v.slice(0, 1))
     assert(served.react_corr.track(0).react_seq == 3 and atk_v[0].react.seq == 3, "detect_checked must not double-fire after Verdict.Blocked")
 
-    // 4) Stale Verdict.Blocked past `NEWS_S` is dropped with 0 reactions for BOTH attacker and victim.
-    let news_ticks = int(net_content::NEWS_S * served.tick_hz)
-    feed_ruled_verdict(&mut served, &mut allocator, fighter::Ruled(id = 4, attacker = 0, victim = victim, fate = fight::Fate.Blocked, aim = 0, land = land3 + 20, judge_tick = land3 + 20, react_gen = 1))
-    set served.react_frame += 1
-    set served.seen = f64(land3 + 20 + news_ticks + 5)
-    mut served.activate_verdict_victim()
-    activate_verdict_checked_only(&mut served)
-    assert(served.react_corr.track(0).react_seq == 3 and served.react_corr.track(victim).react_seq == 3 and served.pending_verdict_checked.len() == 0 and served.pending_verdict_victim.len() == 0, "stale Verdict.Blocked past NEWS_S must be dropped without advancing seq")
+    // 4) Verdict.Blocked a tick past `FRESH_S`, or past `NEWS_S`, is dropped with 0 reactions for BOTH attacker and victim.
+    let fresh_ticks = int(react_corr::FRESH_S * served.tick_hz)
+    let news_ticks  = int(net_content::NEWS_S * served.tick_hz)
+    for at, late in [fresh_ticks + 1, news_ticks + 5] {
+        let land = land3 + (20 * (at + 1))
+        feed_ruled_verdict(&mut served, &mut allocator, fighter::Ruled(id = 4 + at, attacker = 0, victim = victim, fate = fight::Fate.Blocked, aim = 0, land = land, judge_tick = land, react_gen = 1))
+        set served.react_frame += 1
+        set served.seen = f64(land + late)
+        mut served.activate_verdict_victim()
+        activate_verdict_checked_only(&mut served)
+        assert(served.react_corr.track(0).react_seq == 3 and served.react_corr.track(victim).react_seq == 3 and served.pending_verdict_checked.len() == 0 and served.pending_verdict_victim.len() == 0, "Verdict.Blocked of ${late} ticks ago must be dropped without advancing seq")
+    }
 
     // 5) Bounded preallocated queues evict oldest when full (never exceeding caps or reallocating).
     for offset in 0..(PENDING_VERDICT_CHECKED_MOST + 4) {
@@ -4750,14 +4823,13 @@ fn snap_react_step(served: *mut Served, agent: int, tick: int, react_byte: u8, a
     mut served.detect_checked(none, mut views.slice(0, 1))
     assert(served.react_corr.track(spear_agent).react_seq == 1 and views[0].react.seq == 1, "same stopped blow must not double-fire Checked on following frames")
 
-    // 5) Stale stopped blow older than `NEWS_S` must NOT emit Checked.
-    let news_ticks = net_content::NEWS_S * served.tick_hz
+    // 5) Stopped blow a tick older than `FRESH_S` must NOT emit Checked.
     set served.react_frame += 1
     set served.motion[spear_agent].lands = 60.0
-    set served.seen    = 60.0 + news_ticks + 5.0
+    set served.seen    = 60.0 + (react_corr::FRESH_S * served.tick_hz) + 1.0
     set views[0].fight = battle_view::Fight(blow = spear_blow, wound = 1.0, struck_s = 1.0, guard = -1, stop = some(battle_view::Stop(holder = -1, at = 1.0, held_s = none)))
     mut served.detect_checked(none, mut views.slice(0, 1))
-    assert(served.react_corr.track(spear_agent).react_seq == 1, "stale stopped blow past NEWS_S must not emit Checked")
+    assert(served.react_corr.track(spear_agent).react_seq == 1, "stopped blow past FRESH_S must not emit Checked")
 
     // 6) Same-frame priority Order A (`Hit`/`Blocked` then `Checked`) + zero delayed `Checked` leak on frame+1.
     let no_u: ?snapshot::Held = none
