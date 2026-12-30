@@ -10,8 +10,6 @@ success_criteria:
   - The angles and times in content/render/reactions.json are tuned so that hit, blocked and miss read from the bodies alone at fighting distance with gore off, inside the bounds the pose tests hold
   - Clips of first and third person, on foot and mounted, gore off and on, without the result flashes and with the kick at 0 and 2 degrees are on a reviewed dert sheet, and the owner has judged them
   - mise run check, pomar check for linux, macos and windows, fmt, line starts, reuse, dp check and smoke pass
-awaiting: owner
-awaiting_since: 2026-12-30
 ---
 
 # task/reaction-1p-tune-and-film
@@ -31,11 +29,10 @@ Out: `core/` and `content/battle/`; the mounted bearer's poses (`U-FBXKSOR4MSQDL
 
 
 ## Next
-Hold: the owner's answers on the sheet drive-calls/2026-12-30-hits-on-bodies/hits-on-bodies.ask.json (dert shelf): the movements, the jolt, the crosshair signs, the third-person marks
-
-All gates pass on `f293fc8e`, the reviewed code with main merged in and two tests added. The sheet was reviewed twice and is with the owner. The branch lands after the owner's answers, since its numbers are look and feel; Step 5 (`task/reaction-flashes-gate`) then applies the kick and the answers about the flashes.
+Lands as it is, with main merged in. What the owner chose about the jolt, the signs and the camera is Step 5 of the slice.
 
 ## Evidence
+- The owner on drive-calls/2026-12-30-hits-on-bodies (2026-12-31): `bodies-read: keep`; `kick: stronger` (2 degrees up or down, 3 of tilt, 0.18 s); `first-person-signs: until-sound`; `third-person-marks: closer-camera` (the marks go and the camera moves in, as in the first two parts of `third-person-signs.mp4`).
 <!-- Proof against success_criteria: test runs, commits, measurements. -->
 - `cc426912`, from main `6ae6e0cf` (2026-12-30, the coder's figures, under review; clips, sheets of frames and logs in `gpc21:/scratch/agent2/horse-and-sword/U-HCAH2C5FOJRTMMII-coder1/`): the kick (`client/kick.pmr`) ships at 0 and turns only the drawn picture; the reaction logs of a real fight are the same to the byte with the kick at 0, 2 degrees and pitch 2, roll 3, 180 ms, in a 2 against 2 and among a thousand. 21 breakages, each caught by a test. `showing_s: 0` switches the result marks and the crosshair signs off from content. 45 clips. All gates pass on that commit.
 - Independent review of `cc426912` (2026-12-30): approved, nothing at medium or above. The aim is untouched, and at 0 nothing changes. Two gaps in the tests are closed in `baeaa1a0`: a picture hit many times comes to rest, and the camera is jolted the way the one it is seen from was hit. The six breakages of those places are each caught.
