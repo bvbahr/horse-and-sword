@@ -4,7 +4,6 @@ owner:
   - BR; claude lead
 created: 2026-12-30
 success_criteria:
-  - The sim gate and the frame gate have run with both compilers on their own machines, with equal hashes, and gcc or clang is chosen from that.
   - With CC unset, every mise task and dev script on Linux that builds through pomar uses clang; a CC that is set still wins
   - With gcc and with clang, the battle digests and the net hash are equal, and mise run check and check:traps pass with clang
   - A host without clang gets told what to install, and toolchain/apt-packages.txt names it, so GitHub's linux workflow passes with clang
@@ -14,41 +13,30 @@ success_criteria:
 # task/clang-default
 
 ## Purpose
-TODO: why this unit exists, in one or two sentences.
+Linux builds the game with clang, whose battle ticks and frames are shorter than gcc's. The owner decided it on 2026-12-30.
 
 ## Scope
-In: TODO
-Out: TODO
+In: the C compiler of every Linux build through the tasks and dev scripts, the package list, and the player's package.
+Out: macOS, whose cc is clang, and Windows, which builds with Microsoft's compiler. The gates on deb19 and rob1 with both compilers, which the owner did not wait for (backlog).
 
 ## Context & constraints
-TODO: what is already true, what must stay true, resources available.
-
-### Origin
-Promoted from backlog: B-MC2Y4ZLOB2TFQC4Q See whether release builds should use clang, which made the battle tick about 13 % shorter than gcc
-
-### Why
-A shorter tick is room for more soldiers and smaller servers, and this one would cost no change to the game's code. pomar takes the compiler as an option (`--cc`).
-
-### Done-when
-- The sim gate and the frame gate have run with both compilers on their own machines, with equal hashes, and gcc or clang is chosen from that.
-
-### Notes
-On deb38 (i5-8500, idle), at main `0f24574d` with pomar 0.2.0, crush, 300 ticks, three alternating runs each: Debian's clang 19.1.7 without link-time optimisation gives p50 3.42 to 3.44 ms at one thread and 1.29 to 1.33 at four, where gcc 14.2.0 with it gives 3.94 to 4.00 and 1.47 to 1.50. Digests are equal, and so is the net hash over 3,600 ticks. The build took 5.9 s against 9.1 s, one build each. On the shelf, xc-trial/report.md has the rest.
-
-Open: the gate machines (deb19, rob1), the client's frame, clang with link-time optimisation (needs lld), and what it asks of CI and a new host. The older trial with zig's clang 22 looked at build time only, and there the client took longer (15.3 s against 8.9 s).
-
+From B-MC2Y4ZLOB2TFQC4Q. The first figure was a side finding of the xc trial on deb38: about 13 % off the crush's median tick, there without link-time optimisation, because the trial's wrapper took that option out.
 
 ## Next
-<!-- The cursor of the unit being worked: what is about to happen, and for a held unit the reason first.
-     Rewrite it freely. A unit with open children keeps none: its present is its children. -->
+Settle what the independent review finds, land, watch GitHub's run, close.
 
 ## Evidence
-<!-- Proof against success_criteria: test runs, commits, measurements. -->
+All on gpc21, gcc 14.2.0 against clang 19.1.7, 2026-12-30, at `768b7fce` where no other commit is named.
+- Equal with both compilers: the digests of five sim checkpoints, a co-op battle at 1 and 4 threads, the net hash over 3,600 ticks, and the client's screenshots bit for bit.
+- `check`, `check:traps`, `smoke`, `save:resume`, `net:hash` and `net:udp` pass with clang. In the workflow's Debian container with the new package list and no gcc, `check:static`, `check:traps`, `smoke` and `net:udp` pass (at `9a556e0c`), and so does `pack`.
+- Client's frame (`render_bench`, median of 7 runs, load 2 to 14): p50 1.36 ms against gcc's 2.18 tiered, 6.64 against 9.04 at full detail. p99 2.38 against 3.53 and 10.58 against 12.75, where the ranges of the runs overlap.
+- Crush (median of 7, load 14 to 29): p50 2.34 ms against 2.68 at one thread, 0.89 against 0.97 at four, where the ranges overlap a little.
+- Release builds from an empty cache, processor time (median of 3): client 82 s against 100, server 36 against 47, core's tests with their run 197 against 315. Wall time favoured clang too, but the load fell during the runs.
+- Nothing measured got slower.
 
 ## Harvest
-<!-- Candidates found along the way. Finalize promotes or drops every unchecked item:
-     - [ ] decision: …   → record decision
-     - [ ] learning: …   → record learning
-     - [ ] backlog: …    → record backlog
-     - [ ] process: …    → retrospective (change the process, or drop it)
--->
+- [ ] decision: Linux builds with clang, and a host without it stops
+- [ ] learning: clang keeps every library it is given, where Debian's gcc drops the unused ones
+- [ ] learning: L-NMHVAKTBAQPTOWIM says that gcc stays
+- [ ] backlog: both gates with each compiler on deb19 and rob1
+- [ ] backlog: the compiler's version in the bench records
