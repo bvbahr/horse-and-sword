@@ -7,7 +7,7 @@ owner:
 created: 2026-12-29
 success_criteria:
   - 'Tiny Vale (1x and 6x FF, 1920x1080): 0 frozen motion frames during active march (excluding legitimate stops/pauses), visual step jitter ratio <= 1.5x, deb19.lan CPU frame p99 <= 4.0 ms (max <= 8.0 ms), deb19.lan Intel HD 630 inclusive GPU frame p99 <= 16.67 ms (60 Hz target, complete samples, same gritty_lowfi look; or escalate via dert if preset trade-off needed), gpc21 inclusive GPU frame p99 <= 2.0 ms'
-  - 'Big Map Simulation (200x200 km, 1,000 settlements, ~2,500 curved roads, rivers/flood, 5,000 parties incl. active raiders/wardens/fleeing/player, deb38.lan quiet load1 <= 0.30 --release): 24h-crossing frame p99 <= 0.5 ms (1x), <= 1.0 ms (4x), <= 2.0 ms (12x) with max <= 4.0 ms, day p99 <= 25.0 ms (10+ samples), 0 B/day steady-state arena leak, build_nav_grid <= 500 ms'
+  - 'Big Map Simulation (200x200 km, 1,000 settlements, ~2,500 curved roads, rivers/flood, 5,000 parties incl. active raiders/wardens/fleeing/player, deb38.lan quiet load1 <= 0.30 --release): 24h-crossing frame p99 <= 0.5 ms (1x), <= 1.0 ms (4x), <= 2.0 ms (12x) with max <= 4.0 ms, day p99 <= 100.0 ms (10+ samples), 0 B/day steady-state arena leak, build_nav_grid <= 500 ms'
   - 'Replication & Smoothness (NET_VERSION = 4, 20 Hz quantized motion + reliable atomic cumulative state-rev deltas + per-seat filtered baseline into persistent client mirror, zero per-tick World.create/NavGrid rebuilds): <= 1.5 Mbit/s mean / <= 3.0 Mbit/s peak per seat (measured at raw UDP socket boundary as IPv6+UDP wire bytes payload+48B/dgram incl. ACKs/retries), max UDP payload <= 1232 B, host encode p99 <= 1.0 ms, client apply p99 <= 0.5 ms at 5,000 parties, Gate B host digest + per-seat projection digest & battle-switch transitions intact with zero private-data leakage'
   - 'Big Map 3D Client & UI (1,000 settlements, 5,000 parties, 1920x1080): deb19.lan CPU frame p99 <= 8.0 ms (max <= 12.0 ms), gpc21 inclusive GPU frame p99 <= 4.0 ms, startup total_usable_ms <= 1500 ms (through first GPU completion; first_gpu_done_ms tracked as diagnostic), frame_arena peak <= 16 MiB, Reference/Ledger/Settlement/Help modals smooth across every large section (section-specific row validation) with zero client/ui/ edits'
   - 'Independent review (a fresh Claude subagent; astra until P0) APPROVE on plan and every implementation stage, full mise run check + campaign_client tests + Gate A/B/C + live-battle smoke (debug & release) green with zero forbidden M2 file edits across full stage commit range'
@@ -42,14 +42,12 @@ Out:
 - `stage6-battle-loop.ask.json` remains open on the dert shelf awaiting owner answers.
 
 ## Next
-Stage P1, from the unreviewed checkpoint `30fd5914` (base `136a1616`):
-1. Remove the motion wheel (with its deferred poses) and the carter sleep wheel from `sim.pmr` / `nav.pmr`, because no frame budget needs them and they are most of the added code. Keep the raider snap grid. Matching the no-wheel digest (`sim_digest=8727667556435103455`) is a cheap check on the refactoring, not a requirement.
-2. Drop `quant_f64`, which rounds each movement step to a 2^-28 grid only so that the wheel could jump several minutes and land on the same bits (12 % of the no-wheel build's time on deb38). Then make one movement path serve every world size, so that Vale and Gate A exercise the code the big map runs (today the fast path starts above 64 parties).
-3. Fix any real faults the P0-to-P1 comparison has turned up (stuck parties, lost goods); different outcomes alone need no explanation.
-4. Worst frame (budget 4.0 ms): it is the first 06:00 morning planner, 3.4 ms on deb38 and about 2.1 ms on later days; no other frame passes 0.6 ms. Measure again once the wheel's leg arming is gone from `start_party_leg`.
-5. Write `core/campaign_world/p1_scale_test.pmr`: full-graph routing parity, spatial/track/node grid brute-force parity, `NavGrid` A* `Arrived|Partial|Blocked` and supercover DDA, exact holdings cargo, `StrIdTable` duplicate rejection.
-6. Split `sim.pmr` and `nav.pmr` into focused modules.
-7. Owner call: the 25 ms day budget (no variant meets it; the frame p99 budgets all hold). Then quiet deb38 evidence, independent review, and P2-P4.
+Stage P1. Both wheels and the 2^-28 rounding are gone (`69440d12`..`9c096aca`), and every budget holds on quiet deb38, the day one narrowly:
+1. In work, each in its own worktree: `campaign-p1-tests` (`p1_scale_test.pmr`, the route cache keyed by direction, the route a caught raider keeps, save-and-reload tests) and `campaign-merge-main` (origin/main, with the two reworked battle content loaders joined). Merge both here after review.
+2. Make one movement path serve every world size, so that Vale and Gate A exercise the code the big map runs. Today the fast path starts above 64 parties, and the two differ in the last bits, so a reloaded world does too.
+3. Tidy: the speed maths is in three places and the grid-cell limit in four (`sim.pmr`), the carter AI has three passes (`nav.pmr`), and about ten functions have no caller. Then split `sim.pmr` and `nav.pmr` into focused modules.
+4. Worst frame (budget 4.0 ms): the first 06:00 morning planner, 3.4-3.8 ms in eight of nine sweeps on deb38 and 4.65 ms in one. Repeat it before the review.
+5. Quiet deb38 evidence on the final code, independent review, then P2-P4.
 
 ## Evidence
 - **Stage P0 exploratory & Round-2 contended runs (`2026-12-29`):**
@@ -68,9 +66,16 @@ Stage P1, from the unreviewed checkpoint `30fd5914` (base `136a1616`):
   - Day p50 / p99: P0 2024.7 / 2995.9 ms; `30fd5914` 50.0 / 58.3 and 51.3 / 57.4 ms; no motion wheel 74.5 / 90.7; neither wheel 72.3 / 98.4; neither wheel and no raider snaps 127.8 / 148.4. Budget 25 ms: not met by any.
   - Frame p99 at 1x / 4x / 12x: at most 0.185 / 0.209 / 0.504 ms in every P1 variant (budget 0.5 / 1.0 / 2.0). Worst frame 3.8 to 4.4 ms in every P1 variant (budget 4.0).
   - The motion wheel changes game outcomes. Against the slow path, the no-wheel build has the same activity counters, and differences only in the last digits; the wheel build departs in decisions from minute 492 (a party docked where the slow path has it chasing) and differs in 427 parties by minute 1920. The carter sleep wheel changes nothing, and saves nothing measurable once the motion wheel is gone.
+- **Stage P1 without the wheels (`2026-12-30`, quiet deb38, `campaign-spike/evidence/perf-p1-nowheel-deb38.log`):**
+  - `stress-big 1000 5000 10` at `9c096aca`, two runs: day p99 `97.3 / 95.2 ms` (budget 100), frame p99 at most `0.113 / 0.161 / 0.360 ms`, worst frame `3.43-4.65 ms` (budget 4.0; one sweep of six over), `build_nav_grid=67 ms`, `arena_growth=0`, `sim_digest=9545385864310339162`. With the raider snapshot refresh on top: day p99 `95.1 ms`, worst frame `3.43-3.67 ms`, same digest.
+  - The time is spread evenly over the moving parties and the carters' turns; no single hot spot is left to take out.
+  - Suites and `mise run check` green at `9c096aca`; `gate-a` identical to before the removal.
+  - Fault check of P1: `campaign-spike/evidence/p1-fault-check.md`.
 
 ## Harvest
 <!-- Harvest candidates for decisions/learnings/backlog. -->
 - [ ] process: cap delegated perf-optimization loops with explicit diff-size, iteration, and noisy-host stop rules so monolithic files do not bloat before quiet-host profiling
 - [ ] learning: a digest recorded from the optimised path proves only that it repeats itself; parity needs the digest of the plain path on the same world size
 - [ ] decision: the campaign steps every marching party each minute, with no timing wheel (owner agreed, 2026-12-30): the wheel saved about 22 ms of a simulated day and nothing visible in a frame, and every reader of a position had to know of it; worth another look for skipping many days at once or far more than 5,000 parties
+- [ ] decision: the day budget is 100 ms, not 25 (owner, 2026-12-30): the frame budgets cover what a player sees, and the day only matters for skipping whole days
+- [ ] backlog: a loaded carter can be pinned at a settlement for days by a raider nearby; it needs a rule for giving up (unload, release the buyer's reserved silver) (`p1-fault-check.md`, fault 3)
