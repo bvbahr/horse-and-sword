@@ -44,7 +44,7 @@ Out:
 
 ## Next
 Stage P1 is over: reviewed (APPROVE, `campaign-spike/reviews/perf-p1-review-r2.md` on the shelf) and `mise run check` green on `41e708f6`.
-1. Stage P2 by `PLAN.md`: P2.1 (the view and the mirror) is written and proved but for *same picture*, and its cost at 1000/5000 is being measured; then the switch, P2.4, and the cost, P2.5.
+1. Stage P2 by `PLAN.md`: the client plays over the new link and the old one is gone. Open are the proof of *same picture* (P2.1, branch `campaign-p2-picture`) and, for P2.5, the independent review of the whole stage and `mise run check` with main merged in.
 2. Stages P3 and P4, by `PLAN.md`.
 
 The slowest day, 86-96 ms against 100, has little room. Should it need more, `ai_replan_minutes` 10 in place of 5 took about a tenth off on an earlier build, with nearly the same trade and chases; that is the owner's call.
@@ -107,3 +107,9 @@ The slowest day, 86-96 ms against 100, has little room. Should it need more, `ai
 - [ ] backlog: tolls weigh 0.25 a coin over land (`nav_cell_cost_slow`) and 0.15 on roads (`edge_cost_for_party`); night hours, the 0.45 of carriage in `find_cheapest_supplier` and the price curve in `reprice_node` are numbers in code that belong in content
 - [ ] backlog: the carrier waits 0.1 s before it sends a part again, whatever the way is like: at a round trip of 250 ms 41% of the parts were repeats, at 700 ms 67%, and 1.3 MB took 10 s and 18.6 s against 6.2 s at 40 ms. Tying the first wait to the measured round trip would mend it; it matters for play over the internet (`B-665L75EVPCBA3PMO`)
 - [ ] backlog: two samples of motion lost in a row, on an uneven link, can make the company stand for a frame: the 0.15 s that the client plays behind covers one. And over open land a party is taken into a place from up to 0.65 km out within a minute, which at 1x can show as a dash
+- **Stage P2, the new link (`2026-12-30`, `36f31c6a`):**
+  - Cost on quiet deb38, 1000/5000, eight seats, 45,200 accounts, 12x (`campaign-spike/evidence/perf-p2-link-deb38.log`): telling a seat p99 `0.533 ms` on the march and `0.398 ms` in the officer's place (budget 1.0), laying a patch p99 `0.006 / 0.009 ms` (0.5), `118.8 kbit/s` for the busiest seat (1500), `2487 kbit/s` in its worst second, joining included (3000), largest datagram `1200 B` (1232), nothing grows. All eight seats at once were told everything after 1.3 s. Vale at 1x and 6x: far below all of these.
+  - Motion, the same runs: 1768 to 1770 strides judged in each, none frozen, at most `1.017` times as fast as on the host (budget 1.5).
+  - Deliberate breaks, one line at a time: 45 of 45 in the rows, the view and the mirror were caught by the tests (`d7e23021`), and 37 of 37 in the link (`campaign-spike/evidence/p2-link-breaks.log`).
+  - Suites: `core/campaign_net` 124, `campaign_client` 25, `core/campaign_world` 36, `core/campaign_save` 9, `client` 338. The live-battle smoke passes in the debug build (software renderer) and the optimised one (RTX 3080 Ti), and five battles in a row in the optimised one.
+  - The client had not started since main was merged in `bb3f5024`: main's `5c1127af` took a uniform out of the shared block shader. No test opens a window, so `mise run run:campaign-smoke` is to be run after each merge of main.
