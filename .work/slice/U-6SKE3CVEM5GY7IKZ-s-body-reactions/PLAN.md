@@ -3,15 +3,17 @@
 ## Steps
 - [x] Step 1 — `task/reaction-wire-and-sim` (`U-EKUJPCSVRLTIAPEZ`, merged `9d03ca3f`): transient 6-bit sticky-latched `world.react` in `sim::land`, 6-bit snapshot codec (protocol v26), `fight::Down` `Verdict.victim` + 0-byte packed `Struck.aim` + PvP `Struck` + `fight::put`/`get` persistence (Save v29), bit-identical `net:hash`, and `bench:net` verification.
 - [x] Step 2a — `task/reaction-view-and-observer` (`U-SJPNU3FFZCIYED74`, merged `60aacea2`): `battle_view::Reaction` contract (`ReactKind`, `Reaction`, wrapping `u16` `seq`, `Hit > Blocked > Checked` rank) across `AgentView`, mechanical call sites, and `client/observer.pmr` direct in-process feeds with `begin_frame()`-scoped frame priority.
-- [ ] Step 2b — `task/reaction-served-feeds` (`U-3PC7TV7FEJ2TCYK6`, active): `client/served.pmr` low-latency `Verdict`/`Struck` activation (`L-WVA6SLHCGAFXVGKN`, pre-eclipse priority), bounded landing-ordered bidirectional `Verdict`/`Struck`-vs-snapshot correlation tables, strictly monotonic `checked_land` watermarks, and end-to-end `served::take()` proofs.
-- [ ] Step 3 — `task/reaction-schema-and-pose` (after Step 2b): standalone `content/render/reactions.json` + `client/reactions.pmr`, post-layer waist/neck/shield/weapon kinematics in `client/pose.pmr` (all 24 humanoid bodies, `trunk_yaw`, bearer banner damping, `stand_again` death continuity), exhaustive `reach_of` culling proof, 1P `clear_m` clearance tests, and 5,000-agent `bench:render` verification.
-- [ ] Step 4 — `task/reaction-1p-tune-and-film` (after Step 3): pure-visual `first_person_kick` comparison variant (`0°` default, zero aim mutation), tuning pass, and filmed 1P/3P (gore OFF & ON) comparison clips on an independently reviewed `dert` sheet for owner sign-off.
+- [ ] Step 2b-i — `task/reaction-served-snapshot-and-checked` (`U-3PC7TV7FEJ2TCYK6`, active): `client/served.pmr` authoritative snapshot `state.react` edge feed, universal attacker `Checked` (`Verdict.Blocked` + post-`show_stops` `detect_checked` + strictly monotonic `checked_land` watermarks), fresh join/stale/handover/death silence, and end-to-end loopback `served::take()` proofs.
+- [ ] Step 2b-ii — `task/reaction-served-early-victim-dedup` (`U-2KQYPHRPMFYVIP6X`, after Step 2b-i): `client/served.pmr` low-latency victim `Verdict`/`Struck` activation (`L-WVA6SLHCGAFXVGKN`, pre-eclipse priority, last-write-wins equal-rank `Struck` coalescing) and sound judgement-window bidirectional correlation against snapshot `state.react` (closing handover crossing jump and mod-3 full-cycle gen-wrap defects).
+- [ ] Step 3 — `task/reaction-schema-and-pose` (after Step 2b-i): standalone `content/render/reactions.json` + `client/reactions.pmr`, post-layer waist/neck/shield/weapon kinematics in `client/pose.pmr` (all 24 humanoid bodies, `trunk_yaw`, bearer banner damping, `stand_again` death continuity), exhaustive `reach_of` culling proof, 1P `clear_m` clearance tests, and 5,000-agent `bench:render` verification.
+- [ ] Step 4 — `task/reaction-1p-tune-and-film` (after Step 2b-ii and Step 3): pure-visual `first_person_kick` comparison variant (`0°` default, zero aim mutation), tuning pass, and filmed 1P/3P (gore OFF & ON) comparison clips on an independently reviewed `dert` sheet for owner sign-off.
 - [ ] Step 5 — `task/reaction-flashes-gate` (owner-gated on Step 4 sheet): apply owner tuning & 1P kick choice, retire owner-approved flash surface(s) (`client/results.pmr` and/or 1P crosshair hit/blocked strokes), and record decision amending `D-F5DKX2I3LIIYXQX3` if flashes retire before sound.
 
 ## Children
 - `U-EKUJPCSVRLTIAPEZ` `task/reaction-wire-and-sim` (closed, merged `9d03ca3f`)
 - `U-SJPNU3FFZCIYED74` `task/reaction-view-and-observer` (closed, merged `60aacea2`)
-- `U-3PC7TV7FEJ2TCYK6` `task/reaction-served-feeds` (active)
+- `U-3PC7TV7FEJ2TCYK6` `task/reaction-served-snapshot-and-checked` (active)
+- `U-2KQYPHRPMFYVIP6X` `task/reaction-served-early-victim-dedup` (ready after Step 2b-i)
 - `task/reaction-schema-and-pose`
 - `task/reaction-1p-tune-and-film`
 - `task/reaction-flashes-gate`
