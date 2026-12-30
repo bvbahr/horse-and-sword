@@ -24,8 +24,8 @@ Out: `core/` and `content/` (wire/save `judge_tick` + `react_gen` lives in prere
   - Lethal or non-latching blows carry `react_gen == 0` and never arm phantom forward tokens waiting for a nonexistent snapshot echo.
   - Living-victim blows carry exact `judge_tick = J` and `react_gen in 1..3`, forming the exact 6-bit `react_byte = (react_gen << 4) | (blocked << 3) | (aim & 7)`.
   - Zero straddling tokens: every forward token with `J <= told_at` retires unconditionally at `told_at`; every token with `J > told_at` survives untouched.
-  - Zero arrival-order dependence: reverse `snap_hist` checks exact `slot.prev_at < J <= slot.at` and `slot.react_byte == token.react_byte` (never matching future `J > react_told_at`).
-  - Exact mod-3 wrap + AI-interleave accounting over `(T_prev, told_at]`: count distinct `token.J` in `(T_prev, told_at]` (`d_early`); on unchanged `state_react == last_react`, emit once iff `d_early > 0 and (d_early % 3 != 0 or no token at max_J matches state_react)`; on changed `state_react != last_react`, emit once (and record `snap_hist`) unless `d_early > 0` covers the generation delta (`k_min == d_early`) and a token at `max_J` matches `state_react`.
+  - Zero arrival-order dependence: reverse `snap_hist` stores each emitting snapshot's `(prev_at, at, react_byte, bound_tick)` (never advancing a contiguous eviction floor over unconfirmed gaps) and matches late notices by exact `(gen, blocked, aim)` (plus same-tick `Hit > Blocked` dominance), while a preallocated live-window `settled_hits` table retains exact per-tick `Hit` dominance across the full accepted notice window.
+  - Exact snapshot coverage over `(T_prev, told_at]`: when `retired.count == 0`, suppress iff `state_react == last_react`; when `retired.count > 0`, suppress iff `early_matches_state(retired.max_j, state_react)` (never replaying an already-emitted latest token when an earlier unseen AI impact was overwritten in the 1-byte snapshot field, while preserving unmatched earlier ticks for delayed wire notices and detecting any later or same-tick-upgraded unseen impact via mismatch against `max_j`).
 
 
 ## Next
