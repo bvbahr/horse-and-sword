@@ -9,8 +9,6 @@ success_criteria:
   - core/battle/reach.pmr#check_weapon_reaches passes all 67 shipped blow paths with all 4 horse_standard sword blows in [1.55, 1.75] m; client/pose_test.pmr passes horse_standard weapon parry >= 70/75 on both slashes, client-vs-forms <= 5.0 mm same-origin agreement, <= 2.5% swept contact disagreement, <= 5.0 cm weapon-in-motion gap, LOD1 and LOD2 weapon-presence assertions, explicit all-8-fall/sprawl corpse outward/ground-height/clearance proof, and an explicit 25-yaw (-60..+60 deg, step 5 deg) zero-penetration clearance and rendered shoulder/elbow/hand-to-pole attachment (<= 1.0 mm) proof across all 4 blows and 4 guards while retaining the fixed saddle pole
   - All affected fixtures and test suites (client/{poses,pose}_test.pmr, core/battle/{forms,reach,contact}_test.pmr, core/shapes/units_test.pmr, core/net/testdata/sideways/render/poses.json, dev/fit_arms/ fixtures and tests) are updated; mise run check, cross-OS pomar check --deny-warnings, fmt, check-line-starts, reuse lint, dp check, and mise run save:resume all pass
   - 'Owner visual gate: rendered review clips and stills (mounted bearer sword blows at side arcs -60/-45/+45/+60 deg, dead-ahead 0 deg, rearing, guards/parries, and corpse) are published on an independently reviewed dert sheet under drive-calls/ and approved by the owner before merging to main'
-awaiting: owner
-awaiting_since: 2026-12-30
 ---
 
 # task/mounted-bearer-sword
@@ -32,9 +30,11 @@ Out: `core/battle/{sim,melee,strikes,world,runner,session}.pmr` (no combat rule 
 
 
 ## Next
-Hold: Awaiting owner visual approval on drive-calls/2026-12-30-mounted-bearer-sword/mounted-bearer-sword.ask.json
+Owner answered visual review sheet `2026-12-30-mounted-bearer-sword/mounted-bearer-sword.ask.json` with **`tune`** (`2026-12-30T10:43:40Z`, sheet marked applied `190fd8c`, hold released):
+1. "a mounted sword wielder needs to get closer to the target in order to hit the target"
+2. "also, the blocks look wonky"
 
-Branch `mounted-bearer-sword` (`bf873b18`, pushed to `origin/mounted-bearer-sword`) passed all automated gates and independent `astra` code review (`APPROVE: 0H/0M/0L`). Owner visual review sheet published at `gpc21:/opt/coding/share/horse-and-sword/drive-calls/2026-12-30-mounted-bearer-sword/mounted-bearer-sword.ask.json` (`astra` endorsed, `04fbe07c4f6a0411`). On owner approval, merge `origin/main` if moved, re-run `mise run check`, land via `mise run land mounted-bearer-sword`, harvest records, and close `U-FBXKSOR4MSQDLKQC`.
+Diagnose both issues on `mounted-bearer-sword` (`bf873b18`): (a) mounted sword engagement distance / reach vs horse body/neck standoff and side-arc strike positioning; (b) `rider_standard` block geometry & limb attachment (`trunk` / belt / skirt / cape / `off_arm` / `off_forearm` / right arm guard poses). Fix cleanly, re-pass `astra` code review + gates, re-film updated stills/clips, and publish a refreshed owner visual sheet for sign-off before merging to `main`.
 
 ## Evidence
 - Branch `mounted-bearer-sword` at commit `bf873b18` (pushed to `origin/mounted-bearer-sword`, merged `origin/main` `d6577793`, 19 changed files, zero production `.pmr` changes outside tests/fixtures).
