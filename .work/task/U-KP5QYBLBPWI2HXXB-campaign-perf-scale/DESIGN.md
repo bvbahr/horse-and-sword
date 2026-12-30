@@ -224,7 +224,7 @@ What stays in each frame's shader: two fetches, the grass and pebbles of the las
 
 **What it should come to**
 
-- *Intel card, Vale's opening view:* shadow 0.5, blocks 4.5, ground 4 to 5.2 (a lamp over the whole picture costs 0.2), sky 0.7, water 0.4, resolve and post 2.6, UI 0.3: 13 to 14.3 ms. Painting a square costs it about 0.5 ms more. The near view is not in the probe; it is measured as soon as the painted ground is there.
+- *Intel card, Vale's opening view:* shadow 0.5, blocks 4.5, ground 4 to 5.2 (a lamp over the whole picture costs 0.2), sky 0.7, water 0.4, resolve and post 2.6, UI 0.3: 13 to 14.3 ms. Painting a square costs it about 0.5 ms more. This holds for the opening view alone. Near a settlement and low over the ground blocks fill the picture, and there they take 45 and 136 ms today (p99, `perf-p3-before-deb19.log`); what is left of that with their depth first is being measured.
 - *Start on the big map:* about 1.1 s of the 1.5 allowed (pack 0.16, cells and lattice 0.16, renderer 0.44, host 0.14, the rest 0.2), put together from measured parts.
 - *Processor in Vale:* 2.9 ms p99 today, of 4.0. Making squares adds up to 1.7 ms to a frame, and posing can save 0.7 at most, so a fast flight is tight. The 1 ms for squares and trees is a number that can be turned; 0.5 is tried first if a flight goes over.
 
