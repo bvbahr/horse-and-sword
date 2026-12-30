@@ -44,7 +44,7 @@ Out: soldiers with names and practice of their own (the next slice: parts of the
 
 ## Harvest
 - [ ] decision: practice belongs to the body that struck or was struck, not to whom the player steers at that moment
-- [ ] decision: the battle's skill rules are read with the campaign pack and are part of its content digest
+- [x] decision: the battle's skill rules are read with the campaign pack and are part of its content digest (D-2TXK4K2EY54BKE2O)
 - [ ] learning: what is kept from a skill must be renewed by the function that raises it, since loading a save renews it anyway and hides the difference
 - [ ] learning: a value that starts to change in play needs its row to the client in the same step
 - [ ] backlog: a player chooses which group of the company they lead into battle, and so their weapon (weapon familiarity waits on it)
