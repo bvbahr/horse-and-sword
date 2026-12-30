@@ -6,9 +6,9 @@ owner:
   - claude (agent2)
 created: 2026-12-30
 success_criteria:
-  - In a live campaign battle each player's avatar strikes at the pace their own skill and weapon familiarity give, the same on the host and on every client, and a soldier that player takes over does not get it
+  - In a live campaign battle each player's avatar strikes at the pace their own skill gives (and their weapon familiarity, if the owner wants it now), the same on the host and on every client, and a soldier that player takes over does not get it
   - After a live battle the skill of a player who met foes has risen, that of one who met none has not, blows struck from a taken-over soldier's body are credited to nobody's character, and a campaign saved and resumed grows exactly as one that was never interrupted
-  - The campaign skill the owner picks grows from attempts at its own work, failed ones included, and its growth changes something the player can see on the map
+  - The campaign skill the owner picks grows from attempts at its own work, failed ones included, and its growth changes something each player can see on the map, or in what their company can do
   - Skills go past 100 with ever smaller steps and are clamped nowhere, and Salt Reach (vale_alt) grows its own differently named skills with no code edit
   - The player sees after a battle and on a skills page what grew, by how much and from what, and sees no figures of people outside their company that the campaign does not already show
   - stress-big 1000 5000 10 and bench-net --verify stay within the budgets of U-KP5QYBLBPWI2HXXB on deb38.lan, and no file in content/battle or core/battle/{contact,melee,sim,ai}.pmr changes on this branch
@@ -22,7 +22,7 @@ success_criteria:
 A player's character brings their own skills into a campaign battle, and gets better at what they do, in battle and on the road.
 
 ## Scope
-In: one skill list for the campaign and its battles; the character's skill and weapon familiarity in a live campaign battle; practice from battle and from one campaign skill of the owner's choice; what grew and why, shown after a battle and on a skills page; both packs.
+In: one skill list for the campaign and its battles; the character's skill in a live campaign battle, with weapon familiarity if the owner wants it now; practice from battle and from one campaign skill of the owner's choice; what grew and why, shown after a battle and on a skills page; both packs.
 Out: soldiers with names and practice of their own (the next slice: parts of the branch `soldier-record`), what residents want and what favour buys (the one after), teaching and self-study, a new effect of skill in battle beside the pace of attack, `content/battle` values (B-QEGKELOFXAKGIQC2, on main).
 
 ## Context & constraints
@@ -34,13 +34,19 @@ Out: soldiers with names and practice of their own (the next slice: parts of the
 
 
 ## Next
-The plan is with an independent Claude reviewer; take its findings into DESIGN.md and PLAN.md, then pass to execute. Step 1 starts when stage P2 of U-KP5QYBLBPWI2HXXB is on campaign-spike and merged in here. The owner's five choices (starting scores, first campaign skill, what counts as practice, pace, strength of a veteran) are asked on gpc21:/opt/coding/share/horse-and-sword/drive-calls/2026-12-30-campaign-skills/campaign-skills.ask.json; steps 4 and 6 wait on them.
+The review's findings are in DESIGN.md and PLAN.md; the same reviewer verifies them, then this passes to execute. Step 1 starts when stage P2 of U-KP5QYBLBPWI2HXXB is on campaign-spike and merged in here, and the owner has answered the question `familiarity` on gpc21:/opt/coding/share/horse-and-sword/drive-calls/2026-12-30-campaign-skills/campaign-skills.ask.json. Steps 5 and 7 wait on its other questions.
 
 ## Evidence
 <!-- Proof against success_criteria: test runs, commits, measurements. -->
-- 2026-12-30, main at 9a2a67ab, run:observe with 20 bouts each, veteran (90, sword master) against novice (15, untried), wins 1v1 and 1v2: today's pace 19 and 0, wide 20 and 0, slow_at_zero 2.2 / min 0.25 / half 20: 20 and 10, 2.8 / 0.2 / 12: 20 and 19. Logs in bouts/ beside the sheet.
+- 2026-12-30, main at 9a2a67ab, run:observe with 20 bouts each, veteran (90, sword master) against novice (15, untried), wins 1v1 and 1v2: today's pace 19 and 0, wide 20 and 0, slow_at_zero 2.2 / min 0.25 / half 20: 20 and 10, 2.8 / 0.2 / 12: 20 and 19. Logs in bouts/unfamiliar/ beside the sheet. The same with familiarity left out (15/master for the novice), main at 33481439: 19 and 0, 20 and 0, 20 and 2, 20 and 19; logs in bouts/score-alone/.
 
 ## Harvest
+- [ ] decision: practice belongs to the body that struck or was struck, not to whom the player steers at that moment
+- [ ] decision: the battle's skill rules are read with the campaign pack and are part of its content digest
+- [ ] learning: what is kept from a skill must be renewed by the function that raises it, since loading a save renews it anyway and hides the difference
+- [ ] learning: a value that starts to change in play needs its row to the client in the same step
+- [ ] backlog: a player chooses which group of the company they lead into battle, and so their weapon (weapon familiarity waits on it)
+- [ ] backlog: a parley always succeeds from 45 Persuasion up (`core/campaign_world/encounter.pmr`), so the skill stops mattering there
 <!-- Candidates found along the way. Finalize promotes or drops every unchecked item:
      - [ ] decision: …   → record decision
      - [ ] learning: …   → record learning

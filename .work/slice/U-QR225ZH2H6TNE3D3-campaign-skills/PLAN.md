@@ -1,32 +1,40 @@
 # Plan
 
-No code before stage P2 of U-KP5QYBLBPWI2HXXB is on `campaign-spike` and merged in here (agreed with its lead, 2026-12-30).
-Steps 1 to 3 wait on nobody else; 4 needs the sheet; 5 needs an order agreed with that lead for `panels.pmr`, `rows.pmr` and
-`view.pmr`.
+No code before stage P2 of U-KP5QYBLBPWI2HXXB is on `campaign-spike` and merged in here (agreed with its lead, 2026-12-30),
+nor before the owner has answered `familiarity` on the sheet. Step 2 changes `core/campaign_net/{rows,view}.pmr` and step 6
+`campaign_client/panels.pmr`, so each needs that lead's yes to the order first.
 
 ## Steps
+One after another, one coder at a time: they meet in `encounter.pmr`, the save, the digest and `BattleResult`.
 - [ ] 0. Design and plan reviewed by an independent Claude; the owner's sheet out and watched.
-- [ ] 1. One list: `battle_skill` on a pack's skill, ranks for people, no cap, no factors; loader, digest, save, bench worlds,
-      help page, both packs. Outcomes change only where a cap or a factor did something.
-- [ ] 2. Into the battle: people in `BattleSpec` and on its wire, fixture and assignments in `BuiltBattle.build`, the enemy's
-      leader too. Proof: a two-player live battle in which host and both clients work out the same attack pace for each body.
-- [ ] 3. Out of the battle: the room's count for each seat, `BattleResult.practice`, the one function that raises a score, rank
-      steps, the aftermath's record of it, saved and digested. Proof: tests for one who fought, one who stood by, one who fell
-      and fought on as a soldier, and saved against uninterrupted.
-- [ ] 4. The campaign skill the owner picks: its moment of work, credit for both companies' leaders, its effect past 100.
-- [ ] 5. What the player sees: the row for a person's skills and who may know it, the aftermath lines, the skills page, Help.
-- [ ] 6. Starting values and pace from the owner's answers, in both packs; the table of scores after so many fights.
-- [ ] 7. Budgets on deb38.lan; merge `campaign-spike` in, tests, its lead's yes, merge; the owner's playtest sheet.
+- [ ] 1. One list: `battle_skill` on a pack's skill, the battle's skill rules read with the pack and in the content digest, no
+      cap, no factors; the highest Scouting kept; both packs, both help pages, the bench's made land, `world_create`, the save.
+      Outcomes change only where a cap or a factor did something.
+- [ ] 2. The function that raises a score, its cause, what it renews, the state digest, the save, and the row that tells a
+      company's seats. Nothing in play calls it yet; the tests do.
+- [ ] 3. Into the battle: the connected players' people from `core/campaign_net/host.pmr` into `BattleSpec` and over its wire,
+      fixture and assignments in `BuiltBattle.build`.
+- [ ] 4. Out of the battle: the tally in `core/net/fight.pmr`, `BattleResult`, credit in `apply_combat_outcome`.
+- [ ] 5. The campaign skill the owner picks: its moment of work, its credit, its effect past 100 and for a second player.
+- [ ] 6. What the player sees: the aftermath lines, the skills page, Help.
+- [ ] 7. Starting values and pace from the owner's answers, in both packs; the table of scores after so many fights.
+- [ ] 8. Budgets on deb38.lan; merge `campaign-spike` in, tests, its lead's yes, merge; the owner's playtest sheet.
 
 ## Children
-Steps 1 to 3 are one line of work through the same files, so one coder at a time. Step 4 can run beside 3 once 1 is in, and 5
-beside 4. Each becomes a task under this slice when it starts, with its own reviewer.
+Each step from 1 to 6 becomes a task under this slice when it starts, with a coder and a reviewer who is not that coder.
 
 ## Verification
-- Pace of attack: a live two-player test in `core/campaign_net`, comparing `resolve_skill` on the host with the clients'.
-- Credit: tests on the room's count and on `apply_combat_outcome`, with a digest of saved and resumed against uninterrupted.
-- Growth without a clamp: a property test that every step is above nought and smaller than the one before, up to 300.
-- Packs: the same tests run on `vale_alt`.
-- What a seat may know: `core/campaign_net/view_test.pmr` and `campaign_client/picture_test.pmr`.
-- Budgets: `stress-big 1000 5000 10` and `bench-net --verify` on deb38.lan.
+- Step 1: a pack whose skills name a battle skill twice, never, or wrongly is refused; a witness with Scouting above 100 is
+  found at the distance they see.
+- Step 2: a property test that every step is above nought and smaller than the one before, up to 300; two worlds with the same
+  growth, one of them saved and loaded in between, have the same digest after several days; the picture test with growth in
+  its random play; the view test that no seat outside the company gets the row.
+- Step 3: a spec is sent through its wire form and built on both sides, and the world's time between blows is compared with
+  what the client's resolver says (as `client/served_test.pmr` does); with only seat 1 connected, seat 1's person is the one
+  in the battle; a taken-over soldier is neutral.
+- Step 4: `room_test.pmr` for one who fought, one who stood by, one who fell and fought on as a soldier, a blow judged after
+  the soldier was let go, a crash and rejoin, and a player who leaves with the guard up; `serve_test.pmr` for the result, and
+  tests on `apply_combat_outcome` for the credit.
+- Packs: steps 1, 2 and 5 also on `vale_alt`, which has one player, so what needs two is tested on `vale`.
+- Budgets: `stress-big 1000 5000 10` and `bench-net --verify` on deb38.lan, after steps 2 and 5 and at the end.
 - Files left alone: `git diff --name-only` of the branch's own commits.
