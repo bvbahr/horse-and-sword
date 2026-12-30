@@ -21,3 +21,5 @@ Found by breaking the code on purpose in the reviews of U-KP5QYBLBPWI2HXXB.
 
 ## Notes
 TODO
+- Escape pressed while a game played alone stands still for 15 s or more in a battle may quit it: the client takes its own host for lost.
+- A battle that lost its host says "Escape: close the game", but the first Escape leads back to the campaign map and only the second closes the game.
