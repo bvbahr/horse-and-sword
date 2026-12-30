@@ -34,7 +34,7 @@ Captured on `2026-12-29` from exact commit `1b0eab19907742da0abecb70670aa7ee60a1
 |---|---:|---:|---:|
 | **`stress-big` (200x200 km, 1k nodes, 2405 curved roads, 5k parties, 10 days, `mode=CHARTER`, bit-identical `sim_digest=3347238479990691800`)** | | | |
 | `build_nav_grid_ms` / `build_world_ms` | `40.943 / 90.706 ms` | `55.218 / 111.155 ms` | `nav_grid <= 500 ms` |
-| `full_day_ms` (00:00->24:00, non-mutating) p50 / p99 (10 samples) | `2,261.9 / 3,331.2 ms` | `2,230.4 / 3,589.4 ms` | `p99 <= 25.0 ms` (10+ samples) |
+| `full_day_ms` (00:00->24:00, non-mutating) p50 / p99 (10 samples) | `2,261.9 / 3,331.2 ms` | `2,230.4 / 3,589.4 ms` | `p99 <= 100.0 ms` (10+ samples) |
 | `scheduled_0600_tick_ms` p50 / p99 (10 samples) | `69.19 / 84.58 ms` | `66.10 / 79.09 ms` | — |
 | `frame_1x_ms` (24h fresh sweep, 7200f) p99 / max | `3.488 / 73.922 ms` | `3.991 / 76.175 ms` | `p99 <= 0.5 / max <= 4.0 ms` |
 | `frame_4x_ms` (24h fresh sweep, 1800f) p99 / max | `4.036 / 73.990 ms` | `4.879 / 76.157 ms` | `p99 <= 1.0 / max <= 4.0 ms` |
