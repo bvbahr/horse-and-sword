@@ -4,7 +4,7 @@ do not take short cuts for code that will be merged
 
 Work here runs through dev-proc: run `dp status` before changing anything.
 
-Everything runs through `mise` tasks (`mise tasks ls`), so the pinned compiler is the one used; `mise run hooks` once per clone to make git run the quick checks at each commit. A worktree runs the hooks of its own branch, so merge main into an old branch before anything else: without `pre-push` it can push untested code to main. The hooks run no tests, and a push to main is refused until the tests have passed on the merged code: commit, merge main into the branch, `mise run check`, then `mise run land <branch>`. A fresh Linux host needs the packages in `toolchain/apt-packages.txt` first. `.githooks` already runs dp's checks, so `dp hooks install` is not needed.
+Everything runs through `mise` tasks (`mise tasks ls`), so the pinned pomar is the one used, and on Linux clang with the flags it needs, where a `pomar build` by hand takes the host's `cc`; `mise run hooks` once per clone to make git run the quick checks at each commit. A worktree runs the hooks of its own branch, so merge main into an old branch before anything else: without `pre-push` it can push untested code to main. The hooks run no tests, and a push to main is refused until the tests have passed on the merged code: commit, merge main into the branch, `mise run check`, then `mise run land <branch>`. A fresh Linux host needs the packages in `toolchain/apt-packages.txt` first. `.githooks` already runs dp's checks, so `dp hooks install` is not needed.
 
 Build output and caches go under `$HAS_BUILD`, never into any other directory.
 
