@@ -18,11 +18,11 @@ Equip the mounted standard bearer (horse_standard / rider_standard) with a one-h
 
 ## Scope
 In: `content/battle/units.json`, `content/render/{bodies,poses,corpses,idle}.json`, `client/{poses,pose}_test.pmr`, `core/battle/{forms,reach,contact}_test.pmr`, `core/shapes/units_test.pmr`, `core/net/testdata/sideways/render/poses.json`, `dev/fit_arms/` fixtures/tests, plus owner review media rendered into scratch/drive-calls.
-Out: `core/battle/{sim,melee,strikes,world,runner,session}.pmr` (no combat rule changes), `client/{battle_view,served,observer}.pmr` (Slot 1), `Rig.pin` 2-bone IK mechanism (lands first in prerequisite `U-PG3WL4UI22ZU2L7N` `task/rig-limb-pin`), remote mounted `trunk_yaw` wire replication (separate follow-up if owner wants Option 3), merging to `main` prior to owner visual approval on a `drive-calls/` `dert` sheet.
+Out: `core/battle/{sim,melee,strikes,world,runner,session}.pmr` (no combat rule changes), `client/{battle_view,served,observer}.pmr` (Slot 1), `Rig.pin` 2-bone IK mechanism (lands first in prerequisites `U-PG3WL4UI22ZU2L7N` `task/rig-pin-core-ik` and `U-PZ6DURQNNM7BT3CU` `task/rig-pin-client-pose`), remote mounted `trunk_yaw` wire replication (separate follow-up if owner wants Option 3), merging to `main` prior to owner visual approval on a `drive-calls/` `dert` sheet.
 
 ## Context & constraints
 - Step 8 Task B of `slice/s-weapon-lengths` (`U-YSXROH2DZUKYP4PQ`); Task A (`leans` schema, `trunk_yaw` view/pose/glide/served/observer plumbing, `forms.pmr` head-on-trunk fix) and `U-D6JK4RE7QGT5V6NY` (2-DOF mounted contact frames & same-origin `pose_test.pmr` proofs) are both live on `main`.
-- `astra` Round 1 (`%260`, idle for Verification Pass 1) returned `CHANGES_REQUESTED` (`0H/3M/0L`) on `bfbb6bec`: (M1) LOD2 dropped the lance without adding a simplified sword; (M2) unparented `off_arm`/`off_forearm` detached up to 50.0 cm from the rotated/leaned `trunk` left shoulder while keeping the pole fixed; (M3) corpse test checked only blade Y-axis tilt instead of all 8 fall/sprawl outward/ground-height/clearance bounds. Prerequisite `U-PG3WL4UI22ZU2L7N` (`task/rig-limb-pin`) adds declarative 2-bone IK pinning on `main` first so Fix Round 1 stays strictly within content/fixtures/tests/media.
+- `astra` Round 1 (`%260`, idle for Verification Pass 1) returned `CHANGES_REQUESTED` (`0H/3M/0L`) on `bfbb6bec`: (M1) LOD2 dropped the lance without adding a simplified sword; (M2) unparented `off_arm`/`off_forearm` detached up to 50.0 cm from the rotated/leaned `trunk` left shoulder while keeping the pole fixed; (M3) corpse test checked only blade Y-axis tilt instead of all 8 fall/sprawl outward/ground-height/clearance bounds. Prerequisites `U-PG3WL4UI22ZU2L7N` (`task/rig-pin-core-ik`) and `U-PZ6DURQNNM7BT3CU` (`task/rig-pin-client-pose`) land declarative 2-bone IK pinning on `main` first so Fix Round 1 stays strictly within content/fixtures/tests/media.
 - Verified geometry & rig design: `/scratch/agent1/horse-and-sword/scratch/mounted-bearer-sword-plan/REPORT.md` and `candidate_rig.json` (do NOT apply stale Dec-25 `rider-sword.patch`).
 - `rider_standard` LOD1/LOD2 MUST preserve `main`'s `5.15 m` pole and `2.9 x 1.9` banner cloth dimensions (`L-VXVBWVJJ3QIYXZGQ`).
 - `core/net/testdata/sideways/render/bodies.json` symlinks live `content/render/bodies.json`, so `sideways/render/poses.json` must stay synchronized with `rider_standard`'s `trunk`/`off_arm`/`off_forearm` limb tags and `pin`.
@@ -30,7 +30,7 @@ Out: `core/battle/{sim,melee,strikes,world,runner,session}.pmr` (no combat rule 
 
 
 ## Next
-Wait for prerequisite `U-PG3WL4UI22ZU2L7N` (`task/rig-limb-pin`) to land on `main`, then merge `origin/main` into `/scratch/agent1/horse-and-sword/mounted-bearer-sword`, run Fix Round 1 resolving `astra` R1 Mediums 1–3, re-render review clips, run `astra` Verification Pass 1 (`%260`), and publish the `astra`-endorsed `dert` sheet under `drive-calls/`.
+Wait for prerequisites `U-PG3WL4UI22ZU2L7N` (`task/rig-pin-core-ik`) and `U-PZ6DURQNNM7BT3CU` (`task/rig-pin-client-pose`) to land on `main`, then merge `origin/main` into `/scratch/agent1/horse-and-sword/mounted-bearer-sword`, run Fix Round 1 resolving `astra` R1 Mediums 1–3, re-render review clips, run `astra` Verification Pass 1 (`%260`), and publish the `astra`-endorsed `dert` sheet under `drive-calls/`.
 
 ## Evidence
 <!-- Proof against success_criteria: test runs, commits, measurements. -->
