@@ -72,27 +72,15 @@ pub fn push_chronicle(world: *mut World, seat: int, text: Str) {
     push_chronicle_buf(mut world, seat, &buf)
 }
 
-// Counts a party among the movers, and among those that flee or chase by its order. To be called when its order changes.
+// Counts a party among the movers. To be called when it sets out.
 pub fn mark_party_mover(world: *mut World, party_id: int) {
-    clear_party_mover(mut world, party_id)
     let word_idx = party_id >> 6
-    let mask     = u64(1) << u64(party_id & 63)
-    let order    = world.parties[party_id].move_order
-    set world.active_mover_bits[word_idx] = world.active_mover_bits[word_idx] | mask
-    if order == MoveOrderKind.ChaseParty {
-        set world.chasing_bits[word_idx] = world.chasing_bits[word_idx] | mask
-    } else if order == MoveOrderKind.FleeParty {
-        set world.fleeing_bits[word_idx] = world.fleeing_bits[word_idx] | mask
-    }
+    set world.active_mover_bits[word_idx] = world.active_mover_bits[word_idx] | (u64(1) << u64(party_id & 63))
 }
 
 pub fn clear_party_mover(world: *mut World, party_id: int) {
-    let word_idx                          = party_id >> 6
-    let others                            = ~(u64(1) << u64(party_id & 63))
-    set world.active_mover_bits[word_idx] = world.active_mover_bits[word_idx] & others
-    set world.chasing_bits[word_idx]      = world.chasing_bits[word_idx] & others
-    set world.fleeing_bits[word_idx]      = world.fleeing_bits[word_idx] & others
-    set world.rw_safe_until[party_id]     = i32(0)
+    let word_idx = party_id >> 6
+    set world.active_mover_bits[word_idx] = world.active_mover_bits[word_idx] & ~(u64(1) << u64(party_id & 63))
 }
 
 pub fn mark_party_prev_sync(world: *mut World, party_id: int) {
@@ -588,8 +576,6 @@ pub fn rebuild_movers_and_sched(world: *mut World) {
     for idx in 0..world.active_mover_bits.len() {
         set world.active_mover_bits[idx] = u64(0)
         set world.prev_sync_bits[idx]    = u64(0)
-        set world.fleeing_bits[idx]      = u64(0)
-        set world.chasing_bits[idx]      = u64(0)
     }
     mut world.prev_sync_ids.clear()
     for pid in 0..world.parties.len() {
@@ -626,7 +612,9 @@ pub fn rebuild_derived_caches(world: *mut World) {
     rebuild_open_obligations(mut world)
     rebuild_residents_index(mut world)
     rebuild_accounts_index(mut world)
-    rebuild_party_ai_caches(mut world)
+    for party_id in 0..world.parties.len() {
+        refresh_party_caches(mut world, party_id)
+    }
     set world.edge_closure_gen       = 1
     set world.nav_planner.comp_gen   = -1
     set world.route_state_slot       = -1
@@ -643,37 +631,6 @@ pub fn rebuild_derived_caches(world: *mut World) {
     party_grid_rebuild(mut world)
     rebuild_track_spatial_grid(mut world)
     rebuild_movers_and_sched(mut world)
-}
-
-struct PhaseBuckets {
-    first: Array[int],
-    ids:   Array[int],
-}
-
-fn build_phase_buckets(src_ids: []int, cadence: int, allocator: *mut mem::Allocator) -> PhaseBuckets {
-    let cad   = max(1, cadence)
-    let first = {
-        let mut counts = Array[int].with_len(mut allocator, cad + 1)
-        for pid in src_ids {
-            set counts[(pid % cad) + 1] += 1
-        }
-        for bucket in 0..cad {
-            set counts[bucket + 1] += counts[bucket]
-        }
-        counts
-    }
-    let mut ids    = Array[int].with_len(mut allocator, src_ids.len())
-    let mut cursor = Array[int].with_len(mut allocator, cad)
-    for bucket in 0..cad {
-        set cursor[bucket] = first[bucket]
-    }
-    for pid in src_ids {
-        let bucket         = pid % cad
-        let slot           = cursor[bucket]
-        set ids[slot]      = pid
-        set cursor[bucket] = slot + 1
-    }
-    return PhaseBuckets(first = first, ids = ids)
 }
 
 fn next_pow2(val: int) -> int {
@@ -717,7 +674,6 @@ pub fn World.create(spec: CampaignContent, allocator: *mut mem::Allocator) -> Wo
     let party_grid  = PartySpatialGrid.create(&spec, spec.parties.len(), mut allocator)
     let edge_poly   = build_edge_poly_cache(&spec, &nav, mut allocator)
     let track_grid  = TrackSpatialGrid.create(&spec, MAX_TRACKS, mut allocator)
-    let max_sight   = compute_max_possible_sight_km(&spec)
     let ai_cadence  = max(1, spec.movement_config.ai_replan_minutes)
     let good_count  = spec.goods.len()
     let troop_count = spec.troops.len()
@@ -794,15 +750,6 @@ pub fn World.create(spec: CampaignContent, allocator: *mut mem::Allocator) -> Wo
         }
         out
     }
-    let warden_ids = {
-        let mut out = Array[int].with_cap(mut allocator, 16)
-        for idx, pt_spec in spec.parties {
-            if pt_spec.kind == PartyKind.Warden {
-                mut out.push(mut allocator, idx)
-            }
-        }
-        out
-    }
     let carter_merchant_ids = {
         let mut out = Array[int].with_cap(mut allocator, 32)
         for idx, pt_spec in spec.parties {
@@ -857,65 +804,6 @@ pub fn World.create(spec: CampaignContent, allocator: *mut mem::Allocator) -> Wo
         out
     }
 
-    let raider_buckets     = build_phase_buckets(raider_ids, ai_cadence, mut allocator)
-    let warden_buckets     = build_phase_buckets(warden_ids, ai_cadence, mut allocator)
-    let carter_buckets     = build_phase_buckets(carter_merchant_ids, ai_cadence, mut allocator)
-    let raider_slot_of_pid = {
-        let mut arr = Array[i32].with_len(mut allocator, spec.parties.len())
-        for mut slot in &mut arr {
-            set *slot = i32(-1)
-        }
-        for r_slot in 0..raider_buckets.ids.len() {
-            set arr[raider_buckets.ids[r_slot]] = i32(r_slot)
-        }
-        arr
-    }
-    let raider_snaps = {
-        let mut arr = Array[RaiderSnap].with_cap(mut allocator, raider_buckets.ids.len())
-        for _r_idx in 0..raider_buckets.ids.len() {
-            let _ok = mut arr.try_push(RaiderSnap(x_km = 0.0, y_km = 0.0, power_hi = f32(0.0), vis_factor = f32(0.0), pid = i32(-1), wait_until = i32(0)))
-        }
-        arr
-    }
-    let raider_cell_head = {
-        let mut arr = Array[i16].with_len(mut allocator, party_grid.cols * party_grid.rows)
-        for mut slot in &mut arr {
-            set *slot = i16(-1)
-        }
-        arr
-    }
-    let raider_cell_prev = {
-        let mut arr = Array[i16].with_len(mut allocator, raider_buckets.ids.len())
-        for mut slot in &mut arr {
-            set *slot = i16(-1)
-        }
-        arr
-    }
-    let raider_cell_next = {
-        let mut arr = Array[i16].with_len(mut allocator, raider_buckets.ids.len())
-        for mut slot in &mut arr {
-            set *slot = i16(-1)
-        }
-        arr
-    }
-    let rs_min_km  = max(3.80, (spec.encounter_config.base_detect_km * 1.45 * max(1.0, spec.encounter_config.woodland_detect_mult)) + 0.40)
-    let rs_cell_km = max(rs_min_km, max(spec.width_km, spec.height_km) / 64.0)
-    let rs_cols    = min(64, max(1, fast_ceil_nonneg(spec.width_km / rs_cell_km)))
-    let rs_rows    = min(64, max(1, fast_ceil_nonneg(spec.height_km / rs_cell_km)))
-    let rs_head    = {
-        let mut arr = Array[i16].with_len(mut allocator, rs_cols * rs_rows)
-        for mut slot in &mut arr {
-            set *slot = i16(-1)
-        }
-        arr
-    }
-    let rs_next = {
-        let mut arr = Array[i16].with_len(mut allocator, raider_buckets.ids.len())
-        for mut slot in &mut arr {
-            set *slot = i16(-1)
-        }
-        arr
-    }
     let has_parallel_node = {
         let mut arr = Array[bool].with_len(mut allocator, spec.nodes.len())
         for u_id in 0..spec.nodes.len() {
@@ -935,16 +823,6 @@ pub fn World.create(spec: CampaignContent, allocator: *mut mem::Allocator) -> Wo
                 }
             }
             set arr[u_id] = has_dup
-        }
-        arr
-    }
-    let carter_slot_of_pid = {
-        let mut arr = Array[i32].with_len(mut allocator, spec.parties.len())
-        for mut slot in &mut arr {
-            set *slot = i32(-1)
-        }
-        for c_slot in 0..carter_buckets.ids.len() {
-            set arr[carter_buckets.ids[c_slot]] = i32(c_slot)
         }
         arr
     }
@@ -1106,13 +984,6 @@ pub fn World.create(spec: CampaignContent, allocator: *mut mem::Allocator) -> Wo
         }
         arr
     }
-    let party_men_u16 = {
-        let mut arr = Array[u16].with_cap(mut allocator, spec.parties.len())
-        for pt_spec in &spec.parties {
-            mut arr.push(mut allocator, u16(clamp(pt_spec.men, 0, 65535)))
-        }
-        arr
-    }
     let player_party = found_player_party
 
     let seats = {
@@ -1220,27 +1091,16 @@ pub fn World.create(spec: CampaignContent, allocator: *mut mem::Allocator) -> Wo
         party_custody_good_qty = Array[int].with_len(mut allocator, spec.parties.len() * good_count),
         party_cargo_kg         = Array[f64].with_len(mut allocator, spec.parties.len()),
         party_base_no_terr     = Array[f64].with_len(mut allocator, spec.parties.len()),
-        max_possible_sight_km  = max_sight,
-        max_raider_vis_factor  = 1.45,
-        max_warden_vis_factor  = 1.45,
-        max_carter_obs_mult    = 1.65,
-        max_raider_obs_mult    = 1.65,
-        max_warden_obs_mult    = 1.65,
-        max_raider_spd_day     = 60.0,
-        max_warden_spd_day     = 60.0,
-        max_player_spd_day     = 60.0,
-        max_surf_speed_mult    = 1.25,
-        party_scout_cache      = Array[f64].with_len(mut allocator, spec.parties.len()),
-        party_obs_r_mult       = Array[f32].with_len(mut allocator, spec.parties.len()),
-        party_vis_factor       = Array[f32].with_len(mut allocator, spec.parties.len()),
+        most_seen_mult         = 0.0,
+        most_sight_mult        = 0.0,
+        party_sight_mult       = Array[f64].with_len(mut allocator, spec.parties.len()),
+        party_seen_mult        = Array[f64].with_len(mut allocator, spec.parties.len()),
+        party_men              = Array[i32].with_len(mut allocator, spec.parties.len()),
         party_power_cache      = Array[f64].with_len(mut allocator, spec.parties.len()),
         party_fast_leg         = Array[PartyFastLeg].with_len(mut allocator, spec.parties.len()),
         party_pose             = party_pose,
         party_kind_u8          = party_kind_u8,
-        party_men_u16          = party_men_u16,
         party_wait_until       = Array[i32].with_len(mut allocator, spec.parties.len()),
-        fleeing_bits           = Array[u64].with_len(mut allocator, mover_words),
-        chasing_bits           = Array[u64].with_len(mut allocator, mover_words),
         edge_route_cache       = {
             let mut arr = Array[graph::FastEdge].with_cap(mut allocator, spec.edges.len())
             for _edge in 0..spec.edges.len() {
@@ -1331,55 +1191,21 @@ pub fn World.create(spec: CampaignContent, allocator: *mut mem::Allocator) -> Wo
         prev_sync_bits          = Array[u64].with_len(mut allocator, mover_words),
         prev_sync_ids           = Array[i32].with_cap(mut allocator, spec.parties.len()),
         ai_cadence              = ai_cadence,
-        raider_phase_first      = raider_buckets.first,
-        raider_phase_ids        = raider_buckets.ids,
-        warden_phase_first      = warden_buckets.first,
-        warden_phase_ids        = warden_buckets.ids,
-        carter_phase_first      = carter_buckets.first,
-        raider_slot_of_pid      = raider_slot_of_pid,
-        raider_snaps            = raider_snaps,
-        raider_snap_min         = -1,
-        raider_snap_r_max_day   = 0.0,
-        raider_cell_head        = raider_cell_head,
-        raider_cell_prev        = raider_cell_prev,
-        raider_cell_next        = raider_cell_next,
-        rs_cols                 = rs_cols,
-        rs_rows                 = rs_rows,
-        rs_cell_km              = rs_cell_km,
-        rs_inv_cell_km          = 1.0 / rs_cell_km,
-        rs_head                 = rs_head,
-        rs_next                 = rs_next,
-        rs_row_mask             = Array[u64].with_len(mut allocator, rs_rows),
-        rs_col_mask             = Array[u64].with_len(mut allocator, rs_cols),
-        rs_near1_mask           = Array[u64].with_len(mut allocator, rs_rows),
-        rs_near2_mask           = Array[u64].with_len(mut allocator, rs_rows),
-        rs_near3_mask           = Array[u64].with_len(mut allocator, rs_rows),
-        rs_near4_mask           = Array[u64].with_len(mut allocator, rs_rows),
-        carter_ai_slots         = {
-            let mut arr = Array[CarterAiSlot].with_cap(mut allocator, carter_buckets.ids.len())
-            for cid in carter_buckets.ids {
-                let _ok = mut arr.try_push(CarterAiSlot(pid = i32(cid), obs_r_mult = f32(1.0), pow_thresh = 0.0))
-            }
-            arr
-        },
-        carter_slot_of_pid  = carter_slot_of_pid,
-        rw_safe_until       = Array[i32].with_len(mut allocator, spec.parties.len()),
-        sched_heap_pid      = Array[int].with_len(mut allocator, max(1, spec.parties.len())),
-        sched_heap_due      = Array[int].with_len(mut allocator, max(1, spec.parties.len())),
-        sched_heap_pos      = Array[int].with_len(mut allocator, spec.parties.len()),
-        sched_heap_len      = 0,
-        action_text_slab    = Array[u8].with_len(mut allocator, 8 * CHRONICLE_TEXT_MAX),
-        action_text_cursor  = 0,
-        event_text_slab     = Array[u8].with_len(mut allocator, EVENT_TEXT_SLAB_BYTES),
-        event_text_used     = 0,
-        idle_carter_at      = Array[int].with_len(mut allocator, spec.nodes.len()),
-        idle_carter_next    = Array[int].with_len(mut allocator, spec.parties.len()),
-        size_speed_lut      = size_speed_lut,
-        raider_ids          = raider_ids,
-        warden_ids          = warden_ids,
-        carter_merchant_ids = carter_merchant_ids,
-        scheduled_party_ids = scheduled_party_ids,
-        counters            = WorldCounters(
+        sched_heap_pid          = Array[int].with_len(mut allocator, max(1, spec.parties.len())),
+        sched_heap_due          = Array[int].with_len(mut allocator, max(1, spec.parties.len())),
+        sched_heap_pos          = Array[int].with_len(mut allocator, spec.parties.len()),
+        sched_heap_len          = 0,
+        action_text_slab        = Array[u8].with_len(mut allocator, 8 * CHRONICLE_TEXT_MAX),
+        action_text_cursor      = 0,
+        event_text_slab         = Array[u8].with_len(mut allocator, EVENT_TEXT_SLAB_BYTES),
+        event_text_used         = 0,
+        idle_carter_at          = Array[int].with_len(mut allocator, spec.nodes.len()),
+        idle_carter_next        = Array[int].with_len(mut allocator, spec.parties.len()),
+        size_speed_lut          = size_speed_lut,
+        raider_ids              = raider_ids,
+        carter_merchant_ids     = carter_merchant_ids,
+        scheduled_party_ids     = scheduled_party_ids,
+        counters                = WorldCounters(
             days_run                   = 0,
             transfers                  = 0,
             reserves                   = 0,
@@ -1544,17 +1370,11 @@ pub fn refresh_weather_and_rules(world: *mut World) {
             set chosen = idx
         }
     }
-    let prev_vis            = world.visibility
-    let prev_speed          = world.weather_speed
     set world.weather_index = chosen
     let stage               = &world.content.weather_schedule[chosen]
     set world.water_level   = if world.water_override >= 0.0 then world.water_override else stage.water_level
     set world.visibility    = stage.visibility
     set world.weather_speed = stage.speed_mult
-    if world.visibility > prev_vis or world.weather_speed > prev_speed {
-        reset_ai_skips(mut world)
-    }
-
     for e_idx, edge_spec in world.content.edges {
         let crossing                   = &world.content.crossing_kinds[edge_spec.crossing_kind]
         let flooded = crossing.weather_closes_at >= 0.0 and world.water_level >= crossing.weather_closes_at
@@ -1667,7 +1487,8 @@ fn leader_has_rights(world: *World, party_id: int) -> bool {
 }
 
 pub fn party_is_traveling(party: *PartyState) -> bool {
-    return party.route_len > party.route_next or party.reversing or party.waypoint_len > party.waypoint_next or party.move_order == MoveOrderKind.SteerDir
+    let has_way = party.route_len > party.route_next or party.reversing or party.waypoint_len > party.waypoint_next
+    return (has_way and party.move_order != MoveOrderKind.Idle) or party.move_order == MoveOrderKind.SteerDir
 }
 
 // The road that a party takes from one place to the next, or -1.
@@ -2860,7 +2681,7 @@ pub fn reprice_node(world: *mut World, node_id: int) {
         let ratio    = clamp(stock / target, 0.15, 2.5)
         let mult     = clamp((1.45 - (ratio * 0.45)) * bias, 0.55, 2.6)
         let mid      = max(2.0, f64(good.base_price) * mult)
-        set world.nodes[node_id].bid_price[g_idx] = max(1, fast_floor_nonneg(mid * 0.92))
+        set world.nodes[node_id].bid_price[g_idx] = max(1, int(mid * 0.92))
         set world.nodes[node_id].ask_price[g_idx] = max(2, fast_ceil_nonneg(mid * 1.08))
     }
 }
@@ -3201,7 +3022,7 @@ pub fn run_morning_planner(world: *mut World) {
 
             if local_yield > 0.001 and free_workers > 0.0 {
                 let workers_needed = min(free_workers, f64(fast_ceil_nonneg(deficit / local_yield)))
-                let produced       = fast_floor_nonneg(workers_needed * local_yield)
+                let produced       = int(workers_needed * local_yield)
                 if produced > 0 {
                     add_stock(mut world, OwnerKind.Settlement, n_idx, CustodianKind.Settlement, n_idx, g_idx, produced)
                     set world.counters.domestic_produced[g_idx]           += produced
@@ -3215,7 +3036,7 @@ pub fn run_morning_planner(world: *mut World) {
 
         let best_yield = world.content.nodes[n_idx].resource_yields[best_export_good]
         if free_workers > 0.0 and best_yield > 0.001 {
-            let produced = fast_floor_nonneg(free_workers * best_yield)
+            let produced = int(free_workers * best_yield)
             if produced > 0 {
                 add_stock(mut world, OwnerKind.Settlement, n_idx, CustodianKind.Settlement, n_idx, best_export_good, produced)
                 set world.counters.domestic_produced[best_export_good]           += produced
@@ -3518,7 +3339,7 @@ pub fn step_schedules_and_deadlines(world: *mut World) {
             let avail    = settlement_free_stock(world, cur_node, stop.cargo_good)
             let cap_left = world.parties[p_idx].load_capacity_kg - party_cargo_weight_kg(world, p_idx)
             let unit_wt  = world.content.goods[stop.cargo_good].weight_kg
-            let max_fit  = if unit_wt > 0.0 then fast_floor_nonneg(max(0.0, cap_left) / unit_wt) else 0
+            let max_fit  = if unit_wt > 0.0 then int(max(0.0, cap_left) / unit_wt) else 0
             let take     = min(stop.cargo_qty, min(avail, max_fit))
             if take > 0 {
                 if transfer_stock_atomic(
@@ -3821,10 +3642,10 @@ pub fn record_occurrence(
     let ng_cols  = world.node_grid.cols
     let ng_rows  = world.node_grid.rows
     let inv_ng   = world.node_grid.inv_bucket
-    let ng_min_c = clamp(fast_floor_nonneg(((ev_pos.x_km - max_r) - world.node_grid.min_x_km) * inv_ng), 0, ng_cols - 1)
-    let ng_max_c = clamp(fast_floor_nonneg(((ev_pos.x_km + max_r) - world.node_grid.min_x_km) * inv_ng), 0, ng_cols - 1)
-    let ng_min_r = clamp(fast_floor_nonneg(((ev_pos.y_km - max_r) - world.node_grid.min_y_km) * inv_ng), 0, ng_rows - 1)
-    let ng_max_r = clamp(fast_floor_nonneg(((ev_pos.y_km + max_r) - world.node_grid.min_y_km) * inv_ng), 0, ng_rows - 1)
+    let ng_min_c = clamp(int(((ev_pos.x_km - max_r) - world.node_grid.min_x_km) * inv_ng), 0, ng_cols - 1)
+    let ng_max_c = clamp(int(((ev_pos.x_km + max_r) - world.node_grid.min_x_km) * inv_ng), 0, ng_cols - 1)
+    let ng_min_r = clamp(int(((ev_pos.y_km - max_r) - world.node_grid.min_y_km) * inv_ng), 0, ng_rows - 1)
+    let ng_max_r = clamp(int(((ev_pos.y_km + max_r) - world.node_grid.min_y_km) * inv_ng), 0, ng_rows - 1)
     let max_r2   = max_r * max_r
     for row in ng_min_r..(ng_max_r + 1) {
         let row_base = row * ng_cols
@@ -3848,38 +3669,28 @@ pub fn record_occurrence(
         }
     }
 
-    let pg_cols  = world.party_grid.cols
-    let pg_rows  = world.party_grid.rows
-    let pg_cell  = world.party_grid.cell_km
-    let inv_pg   = 1.0 / pg_cell
-    let pg_min_c = clamp(fast_floor_nonneg((ev_pos.x_km - max_r) * inv_pg), 0, pg_cols - 1)
-    let pg_max_c = clamp(fast_floor_nonneg((ev_pos.x_km + max_r) * inv_pg), 0, pg_cols - 1)
-    let pg_min_r = clamp(fast_floor_nonneg((ev_pos.y_km - max_r) * inv_pg), 0, pg_rows - 1)
-    let pg_max_r = clamp(fast_floor_nonneg((ev_pos.y_km + max_r) * inv_pg), 0, pg_rows - 1)
-    for row in pg_min_r..(pg_max_r + 1) {
-        let row_base = row * pg_cols
-        for col in pg_min_c..(pg_max_c + 1) {
-            let mut pid = int(world.party_grid.outdoor_head[row_base + col])
-            while pid >= 0 {
-                let p_pose = &world.party_pose[pid]
-                let pdx    = p_pose.x_km - ev_pos.x_km
-                let pdy    = p_pose.y_km - ev_pos.y_km
-                if ((pdx * pdx) + (pdy * pdy)) <= max_r2 {
-                    let lead = world.parties[pid].leader_person
-                    if lead != actor_person and lead != counterparty and lead != advocate_person {
-                        let _ = mut world.party_grid.spatial_scratch.try_push(lead)
-                    }
-                    if pid == world.player_party {
-                        for seat in &world.seats {
-                            let seat_p = seat.person_id
-                            if seat_p != lead and seat_p != actor_person and seat_p != counterparty and seat_p != advocate_person {
-                                let _ = mut world.party_grid.spatial_scratch.try_push(seat_p)
-                            }
+    for sheet in [GridSheet.Raiders, GridSheet.Wardens, GridSheet.Others] {
+        let mut near = world.party_grid.parties_near(sheet, ev_pos.x_km, ev_pos.y_km, max_r)
+        let mut pid  = mut near.next()
+        while pid >= 0 {
+            let p_pose = &world.party_pose[pid]
+            let pdx    = p_pose.x_km - ev_pos.x_km
+            let pdy    = p_pose.y_km - ev_pos.y_km
+            if ((pdx * pdx) + (pdy * pdy)) <= max_r2 {
+                let lead = world.parties[pid].leader_person
+                if lead != actor_person and lead != counterparty and lead != advocate_person {
+                    let _ = mut world.party_grid.spatial_scratch.try_push(lead)
+                }
+                if pid == world.player_party {
+                    for seat in &world.seats {
+                        let seat_p = seat.person_id
+                        if seat_p != lead and seat_p != actor_person and seat_p != counterparty and seat_p != advocate_person {
+                            let _ = mut world.party_grid.spatial_scratch.try_push(seat_p)
                         }
                     }
                 }
-                set pid = int(world.party_grid.outdoor_next[pid])
             }
+            set pid = mut near.next()
         }
     }
 
