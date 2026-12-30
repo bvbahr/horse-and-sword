@@ -83,3 +83,4 @@ Stage P1. Both wheels and the 2^-28 rounding are gone, and origin/main is merged
 - [ ] backlog: a loaded carter can be pinned at a settlement for days by a raider nearby; it needs a rule for giving up (unload, release the buyer's reserved silver) (`p1-fault-check.md`, fault 3)
 - [ ] backlog: an office holder passes their own toll free in `find_best_edge_between_ctx`, but the route searches in `core/graph.pmr` refuse a holder who cannot pay it
 - [ ] backlog: `max_trade_hops` is accepted up to 8, but `find_cheapest_supplier` looks only 2 hops out
+- [ ] backlog: a path search that hits its cap of 16,384 cells returns `Partial`, which `nav_plan_party_path` drops, and planning again from there can end in `Blocked` although a way exists. It never happened in ten days at 1000/5000, but an order of the player's across the 200 km map (55,696 cells) could meet it. Raising the cap to the number of cells would do away with the status altogether
