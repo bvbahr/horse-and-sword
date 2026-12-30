@@ -44,7 +44,7 @@ Seen on 2026-12-26 in army_refused_flank at 26 s, the owner's company of swords,
 
 ## Next
 The branch (`steps-back-again`, `7aa1b010`) is verified and passes all gates, but it is not to land before the owner has answered a sheet of one question, `drive-calls/2026-12-30-company-wheels/` on the dert shelf (under review): what the men do on the wing that goes back when a company wheels.
-- By the rules too (recommended): the branch is dropped, and a small task in `core/battle/sim.pmr` turns them, beside what `formation.shifting` does already.
+- By the rules too (recommended): the branch is dropped, and a small task in `core/battle/sim.pmr` turns them, beside what `formation.shifting` does already. Only in a company under an order to march that has not finished its wheel: one that wheels to face a foe follows a foe that moves, and its men would turn to and fro. It needs the angle left, kept for each company, one content value and tests; the reviewer's list of what would make it large is in the sheet's `review.md`.
 - As now: the branch is dropped and this unit closes, since main meets the first criterion.
 - Only drawn: the branch lands as it is.
 In each case `origin/steps-back-at-a-halt` goes.
