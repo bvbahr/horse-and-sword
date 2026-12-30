@@ -9,9 +9,10 @@ shopt -s inherit_errexit
 [[ $(uname -s) == Linux ]] || exit 0
 
 # The cases set what they need. A caller's compiler settings would keep every build from being skipped, and its GIT_DIR,
-# which git sets for what a rebase or an alias runs, would send the commits made here to the caller's repository.
+# which git sets for what a rebase or an alias runs, would send the commits made here to the caller's repository. USER
+# stays: where clang is a mise shim, it reads the user's mise config, which fails without the variables that it names.
 for name in $(compgen -e); do
-    [[ $name == @(PATH|HAS_BUILD) ]] || unset "$name"
+    [[ $name == @(PATH|HAS_BUILD|USER) ]] || unset "$name"
 done
 
 here=$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)
