@@ -1,0 +1,605 @@
+// The ground on the graphics card: a picture for each square that `squares` chose, painted by the card once, and the pass
+// that draws the squares with it in every frame.
+//
+// A picture is worth the trouble because the noise that makes a moor out of a flat colour is the dearest thing about the
+// ground, and it never changes. What does change is put on in the frame: light, shadow, rain, the water's edge.
+//
+// A picture reaches four texels over the square's edge, so that neighbours show the same along it, also in the smaller
+// copies that are used from afar.
+import "std/vecmath"
+import "vendor/gl"
+import "../client/atmosphere"
+import "../client/style"
+import "./land"
+import "./noise"
+import "./squares"
+import "./world_shaders" as wsh
+
+pub let ACROSS: int = 256   // texels along the side of a square
+pub let BORDER: int = 4     // and beyond it on each side
+pub let SIDE: int   = ACROSS + (2 * BORDER)
+pub let HALVINGS    = 3     // smaller copies: the border is half a texel wide in the last
+let CORNER_BYTES    = 16
+let CORNERS: int    = squares::CORNERS_IN_MESH
+
+pub error CannotPaint { status: u32 }
+pub error NoUniform   { name: Str }
+pub error GroundError = gl::ShaderFailed | CannotPaint | NoUniform
+
+struct WaysUniforms { picture: i32, widest_painted: i32 }
+
+struct PaintUniforms { picture: i32, corners_at: i32, fine: i32 }
+
+struct FrameUniforms {
+    view_proj:         i32,
+    light_view_proj:   i32,
+    square:            i32,
+    eye:               i32,
+    sun_towards:       i32,
+    sun_colour:        i32,
+    sky_horizon:       i32,
+    ambient_above:     i32,
+    shadow_tint:       i32,
+    fog_colour:        i32,
+    fog_range:         i32,
+    fog_density:       i32,
+    shadow_strength:   i32,
+    key_visibility:    i32,
+    wetness:           i32,
+    water_y:           i32,
+    show_covert:       i32,
+    point_light_count: i32,
+    point_light_pos:   i32,
+    point_light_col:   i32,
+}
+
+pub struct Ground {
+    ways_program:  u32,
+    ways:          WaysUniforms,
+    paint_program: u32,
+    paint:         PaintUniforms,
+    program:       u32,
+    frame:         FrameUniforms,
+    buffers:       [4]u32,                   // corners, indices, things, places
+    vaos:          [2]u32,                   // the corners', and one without anything
+    textures:      [7]u32,                   // see `Texture`
+    targets:       [4]u32,                   // see `Target`
+    first_place:   Array[int],               // of each cell of the land, row by row, and where the last one ends
+    cells_across:  int,
+    cells_down:    int,
+    painted:       [squares::SLOTS]int,      // the number of the square whose picture lies in each slot
+    corners:       Array[squares::Corner],   // room for one square on its way to the card
+    heights:       Array[f32],
+}
+
+enum Texture { Things, Places, Ways, Covers, Heights, Painted, Relief }
+
+enum Target { Ways, Paint, HalveFrom, HalveTo }
+
+// What the pass needs to know of the frame.
+pub struct Lighting {
+    pub view_proj:       vecmath::Mat4,
+    pub light_view_proj: vecmath::Mat4,
+    pub eye:             vecmath::Vec3,
+    pub shadow_strength: f32,
+    pub water_y:         f32,
+    pub show_covert:     bool,
+}
+
+// ---- Opening and closing
+
+#alloc pub fn Ground.open(allocator: *mut mem::Allocator, preset: *style::Style, atmo: *atmosphere::Atmosphere, terrain: *land::Land) -> Ground | GroundError {
+    let mut ground = Ground(
+        ways_program  = 0,
+        ways          = WaysUniforms(picture = -1, widest_painted = -1),
+        paint_program = 0,
+        paint         = PaintUniforms(picture = -1, corners_at = -1, fine = -1),
+        program       = 0,
+        frame         = NO_UNIFORMS,
+        buffers       = [0, 0, 0, 0],
+        vaos          = [0, 0],
+        textures      = [0, 0, 0, 0, 0, 0, 0],
+        targets       = [0, 0, 0, 0],
+        first_place   = Array[int].with_len(mut allocator, (terrain.cols * terrain.rows) + 1),
+        cells_across  = terrain.cols,
+        cells_down    = terrain.rows,
+        painted       = [squares::SLOTS]int(fill = 0),
+        corners       = Array[squares::Corner].with_len(mut allocator, CORNERS),
+        heights       = Array[f32].with_len(mut allocator, squares::FLOATS_IN_RELIEF),
+    )
+    #alloc mut ground.make(mut allocator, preset, atmo, terrain) orelse err {
+        ground.delete()
+        return err
+    }
+    return ground
+}
+
+#alloc fn make(self: *mut Ground, allocator: *mut mem::Allocator, preset: *style::Style, atmo: *atmosphere::Atmosphere, terrain: *land::Land) -> Nothing | GroundError {
+    set self.ways_program  = #alloc gl::program(mut allocator, wsh::WAYS_VERT, noise::shader_text(mut allocator, wsh::WAYS_FRAG))   orelse return
+    set self.paint_program = #alloc gl::program(mut allocator, wsh::PAINT_VERT, noise::shader_text(mut allocator, wsh::PAINT_FRAG)) orelse return
+    set self.program       = #alloc gl::program(mut allocator, wsh::CAMPAIGN_GROUND_VERT, noise::shader_text(mut allocator, wsh::CAMPAIGN_GROUND_FRAG)) orelse return
+    set self.ways          = WaysUniforms(
+        picture        = uniform(mut allocator, self.ways_program, "picture") orelse return,
+        widest_painted = uniform(mut allocator, self.ways_program, "widest_painted") orelse return,
+    )
+    set self.paint = PaintUniforms(
+        picture    = uniform(mut allocator, self.paint_program, "picture") orelse return,
+        corners_at = uniform(mut allocator, self.paint_program, "corners_at") orelse return,
+        fine       = uniform(mut allocator, self.paint_program, "fine") orelse return,
+    )
+    set self.frame = FrameUniforms.lookup(mut allocator, self.program) orelse return
+
+    #unsafe gl::use_program(self.ways_program)
+    #unsafe gl::uniform1i(uniform(mut allocator, self.ways_program, "things") orelse return, 0)
+    #unsafe gl::uniform1i(uniform(mut allocator, self.ways_program, "places") orelse return, 1)
+    #unsafe gl::uniform3f(uniform(mut allocator, self.ways_program, "cells") orelse return, -land::EDGE_M, -land::EDGE_M, land::CELL_M)
+    #unsafe gl::uniform1i(uniform(mut allocator, self.ways_program, "cells_across") orelse return, #cast(i32, terrain.cols))
+
+    #unsafe gl::use_program(self.paint_program)
+    #unsafe gl::uniform1i(uniform(mut allocator, self.paint_program, "ways") orelse return, 0)
+    #unsafe gl::uniform1i(uniform(mut allocator, self.paint_program, "covers") orelse return, 1)
+    #unsafe gl::uniform1i(uniform(mut allocator, self.paint_program, "corners") orelse return, 2)
+    #unsafe gl::uniform2f(uniform(mut allocator, self.paint_program, "world_extent") orelse return, terrain.world_w_m, terrain.world_h_m)
+    #unsafe gl::uniform3f(uniform(mut allocator, self.paint_program, "ground_a") orelse return, preset.ground_a.x, preset.ground_a.y, preset.ground_a.z)
+    #unsafe gl::uniform3f(uniform(mut allocator, self.paint_program, "ground_b") orelse return, preset.ground_b.x, preset.ground_b.y, preset.ground_b.z)
+    #unsafe gl::uniform3f(uniform(mut allocator, self.paint_program, "ground_dirt") orelse return, preset.ground_dirt.x, preset.ground_dirt.y, preset.ground_dirt.z)
+
+    #unsafe gl::use_program(self.program)
+    #unsafe gl::uniform1i(uniform(mut allocator, self.program, "shadow_map") orelse return, 0)
+    #unsafe gl::uniform1i(uniform(mut allocator, self.program, "painted") orelse return, 1)
+    #unsafe gl::uniform1i(uniform(mut allocator, self.program, "relief") orelse return, 2)
+    #unsafe gl::uniform4f(
+        uniform(mut allocator, self.program, "light_params") orelse return,
+        atmo.lights.core_soften_m2,
+        atmo.lights.diffuse_wrap,
+        atmo.lights.ground_grazing_floor,
+        atmo.lights.max_total_radiance,
+    )
+
+    #alloc #unsafe gl::gen_buffers(4, &mut self.buffers[0])
+    #alloc #unsafe gl::gen_vertex_arrays(2, &mut self.vaos[0])
+    #alloc #unsafe gl::gen_textures(7, &mut self.textures[0])
+    #alloc #unsafe gl::gen_framebuffers(4, &mut self.targets[0])
+    #alloc mut self.make_mesh(mut allocator)
+    #alloc mut self.list_things(mut allocator, terrain)
+    return #alloc self.make_pictures()
+}
+
+pub fn delete(self: *Ground) {
+    for program in [3]u32[self.ways_program, self.paint_program, self.program] {
+        if program != 0 {
+            #unsafe gl::delete_program(program)
+        }
+    }
+    #unsafe gl::delete_buffers(4, &self.buffers[0])
+    #unsafe gl::delete_vertex_arrays(2, &self.vaos[0])
+    #unsafe gl::delete_textures(7, &self.textures[0])
+    #unsafe gl::delete_framebuffers(4, &self.targets[0])
+}
+
+fn texture(self: *Ground, which: Texture) -> u32 {
+    return self.textures[int(which)]
+}
+
+fn target(self: *Ground, which: Target) -> u32 {
+    return self.targets[int(which)]
+}
+
+fn uniform(allocator: *mut mem::Allocator, program: u32, name: Str) -> i32 | NoUniform {
+    let at = gl::uniform(mut allocator, program, name)
+    if at < 0 {
+        return NoUniform(name = name)
+    }
+    return at
+}
+
+let NO_UNIFORMS = FrameUniforms(
+    view_proj         = -1,
+    light_view_proj   = -1,
+    square            = -1,
+    eye               = -1,
+    sun_towards       = -1,
+    sun_colour        = -1,
+    sky_horizon       = -1,
+    ambient_above     = -1,
+    shadow_tint       = -1,
+    fog_colour        = -1,
+    fog_range         = -1,
+    fog_density       = -1,
+    shadow_strength   = -1,
+    key_visibility    = -1,
+    wetness           = -1,
+    water_y           = -1,
+    show_covert       = -1,
+    point_light_count = -1,
+    point_light_pos   = -1,
+    point_light_col   = -1,
+)
+
+fn FrameUniforms.lookup(allocator: *mut mem::Allocator, program: u32) -> FrameUniforms | NoUniform {
+    return FrameUniforms(
+        view_proj         = uniform(mut allocator, program, "view_proj") orelse return,
+        light_view_proj   = uniform(mut allocator, program, "light_view_proj") orelse return,
+        square            = uniform(mut allocator, program, "square") orelse return,
+        eye               = uniform(mut allocator, program, "eye") orelse return,
+        sun_towards       = uniform(mut allocator, program, "sun_towards") orelse return,
+        sun_colour        = uniform(mut allocator, program, "sun_colour") orelse return,
+        sky_horizon       = uniform(mut allocator, program, "sky_horizon") orelse return,
+        ambient_above     = uniform(mut allocator, program, "ambient_above") orelse return,
+        shadow_tint       = uniform(mut allocator, program, "shadow_tint") orelse return,
+        fog_colour        = uniform(mut allocator, program, "fog_colour") orelse return,
+        fog_range         = uniform(mut allocator, program, "fog_range") orelse return,
+        fog_density       = uniform(mut allocator, program, "fog_density") orelse return,
+        shadow_strength   = uniform(mut allocator, program, "shadow_strength") orelse return,
+        key_visibility    = uniform(mut allocator, program, "key_visibility") orelse return,
+        wetness           = uniform(mut allocator, program, "wetness") orelse return,
+        water_y           = uniform(mut allocator, program, "water_y") orelse return,
+        show_covert       = uniform(mut allocator, program, "show_covert") orelse return,
+        point_light_count = uniform(mut allocator, program, "point_light_count") orelse return,
+        point_light_pos   = uniform(mut allocator, program, "point_light_pos[0]") orelse return,
+        point_light_col   = uniform(mut allocator, program, "point_light_col[0]") orelse return,
+    )
+}
+
+// One buffer holds the corners of all slots, and one set of indices serves them all.
+#alloc fn make_mesh(self: *mut Ground, allocator: *mut mem::Allocator) {
+    assert(#sizeof(squares::Corner) == CORNER_BYTES, "the card reads corners of ${CORNER_BYTES} bytes")
+    let indices = {
+        let mut order = Array[u16].with_len(mut allocator, squares::INDICES)
+        squares::write_indices(&mut order)
+        order
+    }
+    #unsafe gl::bind_vertex_array(self.vaos[0])
+    #unsafe gl::bind_buffer(gl::ARRAY_BUFFER, self.buffers[0])
+    #alloc #unsafe gl::buffer_data(gl::ARRAY_BUFFER, squares::SLOTS * CORNERS * CORNER_BYTES, none, gl::DYNAMIC_DRAW)
+    gl::attrib_f32(0, 3, CORNER_BYTES, 0)
+    #unsafe gl::vertex_attrib_pointer(1, 2, gl::SHORT, 1, CORNER_BYTES, #cast(*u8, 12))
+    #unsafe gl::enable_vertex_attrib_array(1)
+    #unsafe gl::bind_buffer(gl::ELEMENT_ARRAY_BUFFER, self.buffers[1])
+    #alloc #unsafe gl::buffer_data(gl::ELEMENT_ARRAY_BUFFER, indices.byte_size(), indices.as_bytes(), gl::STATIC_DRAW)
+    #unsafe gl::bind_vertex_array(0)
+}
+
+// Eight numbers for each, as `WAYS_VERT` reads them.
+fn things_of(allocator: *mut mem::Allocator, terrain: *land::Land) -> Array[f32] {
+    let mut things = Array[f32].with_cap(mut allocator, (terrain.roads.len() + terrain.rivers.len() + terrain.discs.len() + terrain.settlements.len()) * 8)
+    for road in &terrain.roads {
+        let way = &road.stretch
+        mut things.extend(mut allocator, [
+            way.from_x, way.from_z, way.upto_x, way.upto_z, way.half_w, road.paving, if road.covert {
+                1.0
+            } else {
+                0.0
+            },
+            0.0,
+        ])
+    }
+    for river in &terrain.rivers {
+        mut things.extend(mut allocator, [river.from_x, river.from_z, river.upto_x, river.upto_z, river.half_w, 0.0, 2.0, 0.0])
+    }
+    for disc in &terrain.discs {
+        let kind: f32 = if disc.cover == {
+            land::Cover.Field  => 3.0
+            land::Cover.Wood   => 4.0
+            land::Cover.Upland => 5.0
+        }
+        mut things.extend(mut allocator, [disc.x_m, disc.z_m, disc.x_m, disc.z_m, disc.drawn_radius(), 0.0, kind, 0.0])
+    }
+    for place in &terrain.settlements {
+        mut things.extend(mut allocator, [place.x_m, place.z_m, place.x_m, place.z_m, place.terrace_r, 0.0, 6.0, 0.0])
+    }
+    return things
+}
+
+fn add_places(places: *mut Array[i32], allocator: *mut mem::Allocator, kept: *land::Cells, first: int, cell: int) {
+    for which in kept.in_cell(cell) {
+        mut places.push(mut allocator, #cast(i32, first + which))
+        mut places.push(mut allocator, #cast(i32, cell))
+    }
+}
+
+// Everything that lies on the ground, once, and which of it reaches each cell. The kinds are counted as in `WAYS`.
+#alloc fn list_things(self: *mut Ground, allocator: *mut mem::Allocator, terrain: *land::Land) {
+    let first_river = terrain.roads.len()
+    let first_disc  = first_river + terrain.rivers.len()
+    let first_yard  = first_disc + terrain.discs.len()
+    let things      = things_of(mut allocator, terrain)
+    let places      = {
+        let mut listed = Array[i32].with_cap(mut allocator, 4096)
+        for cell in 0..(terrain.cols * terrain.rows) {
+            set self.first_place[cell] = listed.len() / 2
+            add_places(&mut listed, mut allocator, &terrain.road_cells,    0,           cell)
+            add_places(&mut listed, mut allocator, &terrain.river_cells,   first_river, cell)
+            add_places(&mut listed, mut allocator, &terrain.disc_cells,    first_disc,  cell)
+            add_places(&mut listed, mut allocator, &terrain.terrace_cells, first_yard,  cell)
+        }
+        set self.first_place[terrain.cols * terrain.rows] = listed.len() / 2
+        listed
+    }
+
+    #unsafe gl::bind_buffer(gl::TEXTURE_BUFFER, self.buffers[2])
+    #alloc #unsafe gl::buffer_data(gl::TEXTURE_BUFFER, things.byte_size(), things.as_bytes(), gl::STATIC_DRAW)
+    #unsafe gl::bind_buffer(gl::TEXTURE_BUFFER, self.buffers[3])
+    #alloc #unsafe gl::buffer_data(gl::TEXTURE_BUFFER, places.byte_size(), places.as_bytes(), gl::STATIC_DRAW)
+    #unsafe gl::bind_buffer(gl::TEXTURE_BUFFER, 0)
+    #unsafe gl::bind_texture(gl::TEXTURE_BUFFER, self.texture(Texture.Things))
+    #unsafe gl::tex_buffer(gl::TEXTURE_BUFFER, gl::RGBA32F, self.buffers[2])
+    #unsafe gl::bind_texture(gl::TEXTURE_BUFFER, self.texture(Texture.Places))
+    #unsafe gl::tex_buffer(gl::TEXTURE_BUFFER, gl::RG32I, self.buffers[3])
+    #unsafe gl::bind_texture(gl::TEXTURE_BUFFER, 0)
+}
+
+#alloc fn make_pictures(self: *Ground) -> Nothing | CannotPaint {
+    for which in [2]Texture[Texture.Ways, Texture.Covers] {
+        #unsafe gl::bind_texture(gl::TEXTURE_2D, self.texture(which))
+        #alloc #unsafe gl::tex_image_2d(gl::TEXTURE_2D, 0, gl::RGBA8, i32(SIDE), i32(SIDE), 0, gl::RGBA, gl::UNSIGNED_BYTE, none)
+        smooth(gl::TEXTURE_2D, gl::NEAREST)
+    }
+    #unsafe gl::bind_texture(gl::TEXTURE_2D, self.texture(Texture.Heights))
+    #alloc #unsafe gl::tex_image_2d(gl::TEXTURE_2D, 0, gl::RGBA32F, i32(squares::RELIEF_SIDE), i32(squares::RELIEF_SIDE), 0, gl::RGBA, gl::FLOAT, none)
+    smooth(gl::TEXTURE_2D, gl::LINEAR)
+    #unsafe gl::bind_texture(gl::TEXTURE_2D, 0)
+    for which in [2]Texture[Texture.Painted, Texture.Relief] {
+        #unsafe gl::bind_texture(gl::TEXTURE_2D_ARRAY, self.texture(which))
+        for level in 0..(HALVINGS + 1) {
+            let side = #cast(i32, SIDE >> level)
+            #alloc #unsafe gl::tex_image_3d(gl::TEXTURE_2D_ARRAY, #cast(i32, level), gl::RGBA8, side, side, i32(squares::SLOTS), 0, gl::RGBA, gl::UNSIGNED_BYTE, none)
+        }
+        smooth(gl::TEXTURE_2D_ARRAY, gl::LINEAR)
+        #unsafe gl::tex_parameter(gl::TEXTURE_2D_ARRAY, gl::TEXTURE_MIN_FILTER, gl::LINEAR_MIPMAP_LINEAR)
+        #unsafe gl::tex_parameter(gl::TEXTURE_2D_ARRAY, gl::TEXTURE_MAX_LEVEL, HALVINGS)
+    }
+    #unsafe gl::bind_texture(gl::TEXTURE_2D_ARRAY, 0)
+
+    let both = [2]u32[gl::COLOR_ATTACHMENT0, gl::COLOR_ATTACHMENT1]
+    #unsafe gl::bind_framebuffer(gl::FRAMEBUFFER, self.target(Target.Ways))
+    #unsafe gl::framebuffer_texture_2d(gl::FRAMEBUFFER, both[0], gl::TEXTURE_2D, self.texture(Texture.Ways), 0)
+    #unsafe gl::framebuffer_texture_2d(gl::FRAMEBUFFER, both[1], gl::TEXTURE_2D, self.texture(Texture.Covers), 0)
+    #unsafe gl::draw_buffers(2, &both[0])
+    let ways_status = #unsafe gl::check_framebuffer_status(gl::FRAMEBUFFER)
+    #unsafe gl::bind_framebuffer(gl::FRAMEBUFFER, self.target(Target.Paint))
+    #unsafe gl::framebuffer_texture_layer(gl::FRAMEBUFFER, both[0], self.texture(Texture.Painted), 0, 0)
+    #unsafe gl::framebuffer_texture_layer(gl::FRAMEBUFFER, both[1], self.texture(Texture.Relief), 0, 0)
+    #unsafe gl::draw_buffers(2, &both[0])
+    let paint_status = #unsafe gl::check_framebuffer_status(gl::FRAMEBUFFER)
+    #unsafe gl::bind_framebuffer(gl::FRAMEBUFFER, 0)
+    for status in [2]u32[ways_status, paint_status] {
+        if status != gl::FRAMEBUFFER_COMPLETE {
+            return CannotPaint(status = status)
+        }
+    }
+}
+
+fn smooth(kind: u32, filter: i32) {
+    #unsafe gl::tex_parameter(kind, gl::TEXTURE_MIN_FILTER, filter)
+    #unsafe gl::tex_parameter(kind, gl::TEXTURE_MAG_FILTER, filter)
+    #unsafe gl::tex_parameter(kind, gl::TEXTURE_WRAP_S,     gl::CLAMP_TO_EDGE)
+    #unsafe gl::tex_parameter(kind, gl::TEXTURE_WRAP_T,     gl::CLAMP_TO_EDGE)
+}
+
+// ---- Painting
+
+// Where the picture of a square lies: its north-western corner, its side and its texel, in metres.
+pub struct Extent { pub x_m: f32, pub z_m: f32, pub side_m: f32, pub texel_m: f32 }
+
+pub fn Extent.of(place: squares::Place) -> Extent {
+    let texel = place.cell_m * f32(land::CORNERS_IN_SQUARE) / f32(ACROSS)
+    let over  = texel * f32(BORDER)
+    return Extent(x_m = place.x_m - over, z_m = place.z_m - over, side_m = texel * f32(SIDE), texel_m = texel)
+}
+
+// Brings every square to the card that is not there yet: its corners, and its picture. It leaves the card with another
+// target and viewport, and otherwise as a pass of solid things needs it.
+pub fn bring(self: *mut Ground, chosen: *squares::Squares) {
+    let mut has_begun = false
+    for idx in 0..chosen.in_use() {
+        let place = chosen.place_of(idx)
+        if self.painted[idx] == place.number {
+            continue
+        }
+        if not has_begun {
+            set has_begun = true
+            self.begin_painting()
+        }
+        chosen.write_corners(idx, &mut self.corners)
+        #unsafe gl::bind_buffer(gl::ARRAY_BUFFER, self.buffers[0])
+        #unsafe gl::buffer_sub_data(gl::ARRAY_BUFFER, idx * CORNERS * CORNER_BYTES, self.corners.byte_size(), self.corners.as_bytes())
+        chosen.write_relief(idx, &mut self.heights)
+        self.paint_ways(place)
+        self.paint_square(idx, place)
+        self.halve(idx)
+        set self.painted[idx] = place.number
+    }
+    if has_begun {
+        end_painting()
+    }
+}
+
+fn begin_painting(self: *Ground) {
+    #unsafe gl::viewport(0, 0, i32(SIDE), i32(SIDE))
+    #unsafe gl::disable(gl::DEPTH_TEST)
+    #unsafe gl::disable(gl::CULL_FACE)
+    #unsafe gl::bind_vertex_array(self.vaos[1])
+}
+
+fn end_painting() {
+    #unsafe gl::bind_vertex_array(0)
+    #unsafe gl::enable(gl::DEPTH_TEST)
+    #unsafe gl::enable(gl::CULL_FACE)
+}
+
+// Roads, rivers, fields and yards into the two masks. The things of neighbouring cells lie one after the other, so each
+// row of cells is one call.
+fn paint_ways(self: *Ground, place: squares::Place) {
+    let picture = Extent.of(place)
+    #unsafe gl::bind_framebuffer(gl::FRAMEBUFFER, self.target(Target.Ways))
+    #unsafe gl::clear_color(0.0, 0.0, 0.0, 0.0)
+    #unsafe gl::clear(gl::COLOR_BUFFER_BIT)
+    #unsafe gl::use_program(self.ways_program)
+    #unsafe gl::uniform4f(self.ways.picture, picture.x_m, picture.z_m, picture.side_m, picture.texel_m)
+    #unsafe gl::uniform1f(self.ways.widest_painted, land::widest_painted(place.cell_m))
+    #unsafe gl::active_texture(gl::TEXTURE0)
+    #unsafe gl::bind_texture(gl::TEXTURE_BUFFER, self.texture(Texture.Things))
+    #unsafe gl::active_texture(gl::TEXTURE1)
+    #unsafe gl::bind_texture(gl::TEXTURE_BUFFER, self.texture(Texture.Places))
+    #unsafe gl::enable(gl::BLEND)
+    #unsafe gl::blend_equation(gl::MAX)
+    #unsafe gl::blend_func(gl::ONE, gl::ONE)
+
+    let over      = picture.texel_m * 2.0   // the most by which a way that is too thin is drawn wider
+    let first_col = max(0, cell_along(picture.x_m - over))
+    let last_col  = min(self.cells_across - 1, cell_along(picture.x_m + picture.side_m + over))
+    let first_row = max(0, cell_along(picture.z_m - over))
+    let last_row  = min(self.cells_down - 1, cell_along(picture.z_m + picture.side_m + over))
+    for row in first_row..(last_row + 1) {
+        let first = self.first_place[(row * self.cells_across) + first_col]
+        let count = self.first_place[(row * self.cells_across) + last_col + 1] - first
+        if count > 0 {
+            gl::draw(gl::TRIANGLES, first * 6, count * 6)
+        }
+    }
+    #unsafe gl::blend_equation(gl::FUNC_ADD)
+    #unsafe gl::disable(gl::BLEND)
+}
+
+fn cell_along(at_m: f32) -> int {
+    return int(floor((at_m + land::EDGE_M) / land::CELL_M))
+}
+
+fn paint_square(self: *Ground, idx: int, place: squares::Place) {
+    let picture = Extent.of(place)
+    #unsafe gl::bind_framebuffer(gl::FRAMEBUFFER, self.target(Target.Paint))
+    #unsafe gl::framebuffer_texture_layer(gl::FRAMEBUFFER, gl::COLOR_ATTACHMENT0, self.texture(Texture.Painted), 0, #cast(i32, idx))
+    #unsafe gl::framebuffer_texture_layer(gl::FRAMEBUFFER, gl::COLOR_ATTACHMENT1, self.texture(Texture.Relief), 0, #cast(i32, idx))
+    #unsafe gl::use_program(self.paint_program)
+    #unsafe gl::uniform4f(self.paint.picture, picture.x_m, picture.z_m, picture.side_m, picture.texel_m)
+    // Its corners are the middles of the texels of `Heights`, and one row lies outside of the square.
+    let reach = 1.0 / (place.cell_m * f32(squares::RELIEF_SIDE))
+    #unsafe gl::uniform4f(self.paint.corners_at, place.x_m - (place.cell_m * 1.5), place.z_m - (place.cell_m * 1.5), reach, reach)
+    #unsafe gl::uniform1f(self.paint.fine, if place.level == 0 then 1.0 else 0.0)
+    #unsafe gl::active_texture(gl::TEXTURE0)
+    #unsafe gl::bind_texture(gl::TEXTURE_2D, self.texture(Texture.Ways))
+    #unsafe gl::active_texture(gl::TEXTURE1)
+    #unsafe gl::bind_texture(gl::TEXTURE_2D, self.texture(Texture.Covers))
+    #unsafe gl::active_texture(gl::TEXTURE2)
+    #unsafe gl::bind_texture(gl::TEXTURE_2D, self.texture(Texture.Heights))
+    #unsafe gl::tex_sub_image_2d(gl::TEXTURE_2D, 0, 0, 0, i32(squares::RELIEF_SIDE), i32(squares::RELIEF_SIDE), gl::RGBA, gl::FLOAT, #cast(*u8, self.heights.ptr()))
+    gl::draw(gl::TRIANGLES, 0, 3)
+}
+
+fn halve(self: *Ground, idx: int) {
+    #unsafe gl::bind_framebuffer(gl::READ_FRAMEBUFFER, self.target(Target.HalveFrom))
+    #unsafe gl::bind_framebuffer(gl::DRAW_FRAMEBUFFER, self.target(Target.HalveTo))
+    for which in [2]Texture[Texture.Painted, Texture.Relief] {
+        for level in 0..HALVINGS {
+            let from = #cast(i32, SIDE >> level)
+            #unsafe gl::framebuffer_texture_layer(gl::READ_FRAMEBUFFER, gl::COLOR_ATTACHMENT0, self.texture(which), #cast(i32, level), #cast(i32, idx))
+            #unsafe gl::framebuffer_texture_layer(gl::DRAW_FRAMEBUFFER, gl::COLOR_ATTACHMENT0, self.texture(which), #cast(i32, level + 1), #cast(i32, idx))
+            #unsafe gl::blit_framebuffer(0, 0, from, from, 0, 0, from / 2, from / 2, gl::COLOR_BUFFER_BIT, #cast(u32, gl::LINEAR))
+        }
+    }
+}
+
+// ---- For the check of the card
+
+// Paints the masks of any square, chosen or not, and reads them, four bytes a texel.
+pub fn read_masks(self: *Ground, place: squares::Place, mut ways: []mut u8, mut covers: []mut u8) {
+    self.begin_painting()
+    self.paint_ways(place)
+    #unsafe gl::bind_framebuffer(gl::READ_FRAMEBUFFER, self.target(Target.Ways))
+    #unsafe gl::read_buffer(gl::COLOR_ATTACHMENT0)
+    read_bytes(0, 0, SIDE, SIDE, mut ways)
+    #unsafe gl::read_buffer(gl::COLOR_ATTACHMENT1)
+    read_bytes(0, 0, SIDE, SIDE, mut covers)
+    end_painting()
+    #unsafe gl::bind_framebuffer(gl::FRAMEBUFFER, 0)
+}
+
+// Reads a part of one of the two pictures of the square in a slot, or of one of their smaller copies.
+pub fn read_picture(self: *Ground, idx: int, is_relief: bool, halving: int, x: int, y: int, wide: int, high: int, mut bytes: []mut u8) {
+    let which = if is_relief then Texture.Relief else Texture.Painted
+    #unsafe gl::bind_framebuffer(gl::READ_FRAMEBUFFER, self.target(Target.HalveFrom))
+    #unsafe gl::framebuffer_texture_layer(gl::READ_FRAMEBUFFER, gl::COLOR_ATTACHMENT0, self.texture(which), #cast(i32, halving), #cast(i32, idx))
+    read_bytes(x, y, wide, high, mut bytes)
+    #unsafe gl::bind_framebuffer(gl::READ_FRAMEBUFFER, 0)
+}
+
+fn read_bytes(x: int, y: int, wide: int, high: int, mut bytes: []mut u8) {
+    assert(bytes.len() >= (wide * high * 4), "no room for ${wide} times ${high} texels")
+    #unsafe gl::read_pixels(#cast(i32, x), #cast(i32, y), #cast(i32, wide), #cast(i32, high), gl::RGBA, gl::UNSIGNED_BYTE, mut #cast(*mut u8, bytes.ptr()))
+}
+
+// ---- Drawing
+
+// Draws the chosen squares into the target at hand, the shadow map being on the first texture unit. Every square is told
+// only of the lamps that reach it.
+pub fn draw(self: *Ground, chosen: *squares::Squares, lighting: *Lighting, light: *atmosphere::FrameAtmosphere, lamps: *atmosphere::PointLightUpload) {
+    #unsafe gl::active_texture(gl::TEXTURE1)
+    #unsafe gl::bind_texture(gl::TEXTURE_2D_ARRAY, self.texture(Texture.Painted))
+    #unsafe gl::active_texture(gl::TEXTURE2)
+    #unsafe gl::bind_texture(gl::TEXTURE_2D_ARRAY, self.texture(Texture.Relief))
+    #unsafe gl::use_program(self.program)
+    #unsafe gl::uniform_matrix4fv(self.frame.view_proj, 1, 0, &lighting.view_proj.elements[0])
+    #unsafe gl::uniform_matrix4fv(self.frame.light_view_proj, 1, 0, &lighting.light_view_proj.elements[0])
+    #unsafe gl::uniform3f(self.frame.eye,           lighting.eye.x,        lighting.eye.y,        lighting.eye.z)
+    #unsafe gl::uniform3f(self.frame.sun_towards,   light.key_dir.x,       light.key_dir.y,       light.key_dir.z)
+    #unsafe gl::uniform3f(self.frame.sun_colour,    light.key_colour.x,    light.key_colour.y,    light.key_colour.z)
+    #unsafe gl::uniform3f(self.frame.sky_horizon,   light.sky_horizon.x,   light.sky_horizon.y,   light.sky_horizon.z)
+    #unsafe gl::uniform3f(self.frame.ambient_above, light.ambient_above.x, light.ambient_above.y, light.ambient_above.z)
+    #unsafe gl::uniform3f(self.frame.shadow_tint,   light.shadow_tint.x,   light.shadow_tint.y,   light.shadow_tint.z)
+    #unsafe gl::uniform3f(self.frame.fog_colour,    light.fog_colour.x,    light.fog_colour.y,    light.fog_colour.z)
+    #unsafe gl::uniform2f(self.frame.fog_range, light.fog_start_m, light.fog_end_m)
+    #unsafe gl::uniform1f(self.frame.fog_density,     light.fog_density)
+    #unsafe gl::uniform1f(self.frame.shadow_strength, lighting.shadow_strength)
+    #unsafe gl::uniform1f(self.frame.key_visibility,  light.key_visibility)
+    #unsafe gl::uniform1f(self.frame.wetness,         light.wetness)
+    #unsafe gl::uniform1f(self.frame.water_y,         lighting.water_y)
+    #unsafe gl::uniform1f(self.frame.show_covert,     if lighting.show_covert then 1.0 else 0.0)
+    #unsafe gl::bind_vertex_array(self.vaos[0])
+    for piece in &chosen.pieces {
+        let picture = Extent.of(chosen.place_of(piece.slot))
+        #unsafe gl::uniform4f(self.frame.square, picture.x_m, picture.z_m, 1.0 / picture.side_m, f32(piece.slot))
+        self.tell_lamps(chosen.room_of(piece), lamps)
+        draw_quarters(piece)
+    }
+    #unsafe gl::bind_vertex_array(0)
+}
+
+fn tell_lamps(self: *Ground, room: squares::Box, lamps: *atmosphere::PointLightUpload) {
+    let mut places  = [atmosphere::LIGHT_FLOATS]f32(fill = 0.0)
+    let mut colours = [atmosphere::LIGHT_FLOATS]f32(fill = 0.0)
+    let mut count   = 0
+    for lamp in 0..lamps.count {
+        let away = squares::distance_to(room, vecmath::Vec3(lamps.pos[lamp * 4], lamps.pos[(lamp * 4) + 1], lamps.pos[(lamp * 4) + 2]))
+        if (away * away * lamps.pos[(lamp * 4) + 3]) < 1.0 {
+            for part in 0..4 {
+                set places[(count * 4) + part]  = lamps.pos[(lamp * 4) + part]
+                set colours[(count * 4) + part] = lamps.col[(lamp * 4) + part]
+            }
+            set count += 1
+        }
+    }
+    #unsafe gl::uniform1i(self.frame.point_light_count, #cast(i32, count))
+    if count > 0 {
+        #unsafe gl::uniform4fv(self.frame.point_light_pos, #cast(i32, count), &places[0])
+        #unsafe gl::uniform4fv(self.frame.point_light_col, #cast(i32, count), &colours[0])
+    }
+}
+
+// Quarters that follow each other are one call.
+fn draw_quarters(piece: *squares::Piece) {
+    let mut quarter = 0
+    while quarter < 4 {
+        let first = squares::Range.of_quarter(quarter, piece.is_thin)
+        let mut count = 0
+        while quarter < 4 and (piece.quarters & (u32(1) << u32(quarter))) != 0 {
+            set count   += first.count
+            set quarter += 1
+        }
+        if count > 0 {
+            #unsafe gl::draw_elements_base_vertex(gl::TRIANGLES, #cast(i32, count), gl::UNSIGNED_SHORT, #cast(*u8, first.first * 2), #cast(i32, piece.slot * CORNERS))
+        } else {
+            set quarter += 1
+        }
+    }
+}
