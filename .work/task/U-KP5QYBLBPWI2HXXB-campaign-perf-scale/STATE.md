@@ -3,14 +3,14 @@ phase: execute
 parent: U-GROKONLCXAIQMLC6
 owner:
   - BR
-  - agy
+  - claude (agent2)
 created: 2026-12-29
 success_criteria:
   - 'Tiny Vale (1x and 6x FF, 1920x1080): 0 frozen motion frames during active march (excluding legitimate stops/pauses), visual step jitter ratio <= 1.5x, deb19.lan CPU frame p99 <= 4.0 ms (max <= 8.0 ms), deb19.lan Intel HD 630 inclusive GPU frame p99 <= 16.67 ms (60 Hz target, complete samples, same gritty_lowfi look; or escalate via dert if preset trade-off needed), gpc21 inclusive GPU frame p99 <= 2.0 ms'
-  - 'Big Map Simulation (200x200 km, 1,000 settlements, ~2,500 curved roads, rivers/flood, 5,000 parties incl. active raiders/wardens/fleeing/player, deb19.lan quiet load1 <= 0.30 --release): 24h-crossing frame p99 <= 0.5 ms (1x), <= 1.0 ms (4x), <= 2.0 ms (12x) with max <= 4.0 ms, day p99 <= 25.0 ms (10+ samples), 0 B/day steady-state arena leak, build_nav_grid <= 500 ms'
+  - 'Big Map Simulation (200x200 km, 1,000 settlements, ~2,500 curved roads, rivers/flood, 5,000 parties incl. active raiders/wardens/fleeing/player, deb38.lan quiet load1 <= 0.30 --release): 24h-crossing frame p99 <= 0.5 ms (1x), <= 1.0 ms (4x), <= 2.0 ms (12x) with max <= 4.0 ms, day p99 <= 25.0 ms (10+ samples), 0 B/day steady-state arena leak, build_nav_grid <= 500 ms'
   - 'Replication & Smoothness (NET_VERSION = 4, 20 Hz quantized motion + reliable atomic cumulative state-rev deltas + per-seat filtered baseline into persistent client mirror, zero per-tick World.create/NavGrid rebuilds): <= 1.5 Mbit/s mean / <= 3.0 Mbit/s peak per seat (measured at raw UDP socket boundary as IPv6+UDP wire bytes payload+48B/dgram incl. ACKs/retries), max UDP payload <= 1232 B, host encode p99 <= 1.0 ms, client apply p99 <= 0.5 ms at 5,000 parties, Gate B host digest + per-seat projection digest & battle-switch transitions intact with zero private-data leakage'
   - 'Big Map 3D Client & UI (1,000 settlements, 5,000 parties, 1920x1080): deb19.lan CPU frame p99 <= 8.0 ms (max <= 12.0 ms), gpc21 inclusive GPU frame p99 <= 4.0 ms, startup total_usable_ms <= 1500 ms (through first GPU completion; first_gpu_done_ms tracked as diagnostic), frame_arena peak <= 16 MiB, Reference/Ledger/Settlement/Help modals smooth across every large section (section-specific row validation) with zero client/ui/ edits'
-  - 'Independent astra (reviewer role) APPROVE on plan and every implementation stage, full mise run check + campaign_client tests + Gate A/B/C + live-battle smoke (debug & release) green with zero forbidden M2 file edits across full stage commit range'
+  - 'Independent review (a fresh Claude subagent; astra until P0) APPROVE on plan and every implementation stage, full mise run check + campaign_client tests + Gate A/B/C + live-battle smoke (debug & release) green with zero forbidden M2 file edits across full stage commit range'
 ---
 
 # task/campaign-perf-scale
@@ -32,18 +32,23 @@ Out:
 - Modifying `/home/agent1/devel/horse-and-sword` (`main`).
 
 ## Context & constraints
-- Worktree: `gpc21:/scratch/agent1/horse-and-sword/campaign-spike` (`campaign-spike` branch); builds strictly under `$HAS_BUILD=/scratch/agent1/horse-and-sword/build`.
-- Primary benchmark host: `agent1@deb19.lan` (Intel Core i5-7500 @ 3.40 GHz, 4C/4T, `performance` governor, Intel HD Graphics 630, Debian 13 / glibc 2.41 matching `gpc21`), run under `flock /run/lock/campaign-bench-agent1.lock` when quiet (`load1 <= 0.30`, zero competing GPU jobs). Secondary GPU card host: `gpc21` (RTX 3080 Ti) for dedicated GPU frame time checks.
+- Worktree: `gpc21:/scratch/agent2/horse-and-sword/campaign-spike` (`campaign-spike` branch; agent1's copy at `gpc21:/scratch/agent1/horse-and-sword/campaign-spike` is retired); builds only under `$HAS_BUILD`.
+- Owner, 2026-12-30: subagents and reviewers are Claude only; measure on `agent1@deb38.lan`.
+- Benchmark host for the simulation: `agent1@deb38.lan` (Intel Core i5-8500, 6 cores, a Hyper-V guest, Debian 13 / glibc 2.41), under `flock ~/scratch/horse-and-sword/campaign-perf/bench.lock` when quiet (`load1 <= 0.30`). It has no GPU, so the client's CPU and GPU frame criteria still name `deb19.lan`.
+- Benchmark host until P0, and for the client: `agent1@deb19.lan` (Intel Core i5-7500 @ 3.40 GHz, 4C/4T, `performance` governor, Intel HD Graphics 630, Debian 13 / glibc 2.41 matching `gpc21`), run under `flock /run/lock/campaign-bench-agent1.lock` when quiet (`load1 <= 0.30`, zero competing GPU jobs). Secondary GPU card host: `gpc21` (RTX 3080 Ti) for dedicated GPU frame time checks.
 - Pomar thread rule (`L-YIIHWFQG5A7WSGL2`): spawned threads cannot call `#alloc` (cannot spawn `serve::serve` or allocate OS arenas); loopback host stays cleanly structured without violating `#alloc` rules while keeping tick+delta cost sub-millisecond.
 - Authoritative host invariant (`D-Y2CTB5SOQUWWXMAL`, `PILLARS.md`): single-player loopback uses the exact same host-authoritative UDP protocol as co-op; content holds values, code holds mechanisms; save/net format versions bump cleanly and fail loudly on mismatch.
 - `stage6-battle-loop.ask.json` remains open on the dert shelf awaiting owner answers.
 
 ## Next
-Continue Stage P1 from the WIP checkpoint on `campaign-spike` (base `136a1616`, Stage P1 implementation checkpoint committed after `pomar fmt` & `mise run check` PASS, **not yet reviewed or complete**):
-1. Measure the current checkpoint quietly on `agent1@deb19.lan` (`--release`, `load1 <= 0.30` under `flock /run/lock/campaign-bench-agent1.lock`) via `stress-big content/campaign/vale 1000 5000 10 --verify` and profile per-phase costs (`ai`, `move`, `sched`, `morning`, `tracks`) to separate real CPU time from `gpc21` host contention (`loadavg 4.8–18.8`).
-2. Audit and simplify/modularize the Stage P1 diff (`+18.9k / -4.0k` across 20 files; `core/campaign_world/nav.pmr` ~8.8k lines, `core/campaign_world/sim.pmr` ~9.3k lines): keep the clean high-value wins (`StrIdTable`, Save v4 + sparse tracks + O(1) dedup, dynamic hostile bitset, `lot_hash` + `party_custody_good_qty`, `EdgePolyCache`, AABB `build_nav_grid`, `NodeSpatialGrid`/`PartySpatialGrid`/`TrackSpatialGrid`, `FixedText` chronicle + indexed tables, `graph.pmr` routing, bounded `NavGrid` A* + supercover DDA), and decide whether the duplicated motion-wheel / deferred-pose / Carter-sleep-wheel layers are needed on quiet `deb19.lan` or should be simplified/split into focused sibling modules while preserving ground-truth digest parity (`sim_digest=6430006982180834598`, `post_track_digest=13429273871712053634`).
-3. Write `core/campaign_world/p1_scale_test.pmr` (SPDX headers) covering full-graph routing parity, spatial/track/node grid brute-force parity, `NavGrid` A* `Arrived|Partial|Blocked` + supercover DDA, bit-exact holdings cargo, `StrIdTable` duplicate rejection, and large-world (`>64` parties) differential parity.
-4. Clear all Stage P1 quiet `deb19.lan` targets (`full_day p99 <= 25.0 ms`, `f1x/f4x/f12x <= 0.5/1.0/2.0 ms`, `max <= 4.0 ms`, `arena_growth == 0 B/day`, `tracks_evicted_unexpired == 0`), archive `campaign-spike/evidence/perf-p1-deb19.log` to the dert shelf, obtain independent `astra` (`agent-herder --role reviewer`) `APPROVE`, check off Stage P1 in `PLAN.md`, and proceed to Stages P2–P4. See handoff brief on dert shelf (`campaign-spike/handoff-stage-p1.md`).
+Stage P1, from the unreviewed checkpoint `30fd5914` (base `136a1616`):
+1. Remove the motion wheel (with its deferred poses) and the carter sleep wheel from `sim.pmr` / `nav.pmr`. Keep the raider snap grid. The result must reproduce the no-wheel digests exactly: `sim_digest=8727667556435103455`, `post_track_digest=9411056971594128040` (`stress-big content/campaign/vale 1000 5000 10`). The digests in the handoff came from the wheel itself and are not a reference.
+2. Make one movement path serve every world size, so that Vale and Gate A exercise the code the big map runs (today the fast path starts above 64 parties), and explain the remaining last-digit differences from the slow path.
+3. Explain why P1's activity differs from P0's (replans 154,377 against 110,960; carters 13,994 against 15,307): intended rule changes, or a fault.
+4. Find what makes the worst frame about 4 ms in every variant (budget 4.0 ms).
+5. Write `core/campaign_world/p1_scale_test.pmr`: full-graph routing parity, spatial/track/node grid brute-force parity, `NavGrid` A* `Arrived|Partial|Blocked` and supercover DDA, exact holdings cargo, `StrIdTable` duplicate rejection, and parity on a world of more than 64 parties.
+6. Split `sim.pmr` and `nav.pmr` into focused modules.
+7. Owner call: the 25 ms day budget (no variant meets it; the frame p99 budgets all hold). Then quiet deb38 evidence, independent review, and P2-P4.
 
 ## Evidence
 - **Stage P0 exploratory & Round-2 contended runs (`2026-12-29`):**
@@ -58,7 +63,12 @@ Continue Stage P1 from the WIP checkpoint on `campaign-spike` (base `136a1616`, 
 - **Stage P1 WIP handoff checkpoint (`2026-12-30`, pre-review, `deb19.lan` quiet run & `p1_scale_test.pmr` pending):**
   - Tests & gates green: `core/campaign_world` 3/3, `core/campaign_save` 5/5 (incl. `test_stage_p1_save_v4_prev_heading_sparse_tracks_and_derived_caches`), `core/campaign_net` 33/33 (incl. `test_stage_p1_unbounded_hostile_sighting_over_64_parties`), `campaign_client` 25/25, `gate-a` Vale/Vale_alt PASS (0 failures), `bench-net` Vale 1x PASS (`initial_encoded_snap_bytes=12827`, `decode_failures=0`, `tx_failed=0`), `mise run check` PASS, zero forbidden M2 files touched.
   - Contended `gpc21` `stress-big 1000 5000 10 --verify` (`loadavg 4.80`, NOT quiet `deb19.lan`): `build_nav_grid=42.833 ms`, `full_day p50=38.413 / p99=43.745 ms` (OVER `<=25.0 ms`), `scheduled_0600 p50=2.030 / p99=3.307 ms`, `f1x/f4x/f12x p99=0.307/0.396/0.853 ms` (max `8.75/10.24/8.87 ms` under contention), `arena_growth=0 B/day`, `tracks_evicted_unexpired=0` (`peak=53649`), `track_query p99=0.000 ms`, `activity_valid=YES`, bit-exact digests `sim_digest=6430006982180834598` / `post_track_digest=13429273871712053634`.
+- **Stage P1 ablation on quiet `deb38.lan` (`2026-12-30`, `load_start=0.12`, shelf `campaign-spike/evidence/perf-p1-ablation-deb38.log`), 10 days, 1,000 settlements, 5,000 parties:**
+  - Day p50 / p99: P0 2024.7 / 2995.9 ms; `30fd5914` 50.0 / 58.3 and 51.3 / 57.4 ms; no motion wheel 74.5 / 90.7; neither wheel 72.3 / 98.4; neither wheel and no raider snaps 127.8 / 148.4. Budget 25 ms: not met by any.
+  - Frame p99 at 1x / 4x / 12x: at most 0.185 / 0.209 / 0.504 ms in every P1 variant (budget 0.5 / 1.0 / 2.0). Worst frame 3.8 to 4.4 ms in every P1 variant (budget 4.0).
+  - The motion wheel changes game outcomes. Against the slow path, the no-wheel build has the same activity counters, and differences only in the last digits; the wheel build departs in decisions from minute 492 (a party docked where the slow path has it chasing) and differs in 427 parties by minute 1920. The carter sleep wheel changes nothing, and saves nothing measurable once the motion wheel is gone.
 
 ## Harvest
 <!-- Harvest candidates for decisions/learnings/backlog. -->
 - [ ] process: cap delegated perf-optimization loops with explicit diff-size, iteration, and noisy-host stop rules so monolithic files do not bloat before quiet-host profiling
+- [ ] learning: a digest recorded from the optimised path proves only that it repeats itself; parity needs the digest of the plain path on the same world size
