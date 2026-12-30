@@ -606,7 +606,7 @@ class SmokeXvfbCliTests(unittest.TestCase):
                     sys.executable, "-B", "-c", to_code, sock_f, term_f,
                     timeout_s=limit_s + 20.0,
                 )
-                self.assertGreaterEqual(time.monotonic() - start_s, limit_s)
+                self.assertGreaterEqual(time.monotonic() - start_s, limit_s, res)
                 self.assertEqual((res.returncode, res.timed_out, res.leaked_pids), (124, False, []), res)
                 self.assertIn("timed out", res.stderr)
                 self.assertEqual(leaked_xvfb_dirs(xvfb_parent), [])
@@ -633,7 +633,7 @@ class SmokeXvfbCliTests(unittest.TestCase):
                     env=self._env({"FAKE_XVFB_PID_FILE": pid_f}, extra_bin=fake_bin),
                     timeout_s=limit_s + 20.0,
                 )
-                self.assertGreaterEqual(time.monotonic() - start_s, limit_s)
+                self.assertGreaterEqual(time.monotonic() - start_s, limit_s, res)
                 self.assertEqual((res.returncode, res.timed_out, res.leaked_pids), (124, False, []), res)
                 self.assertIn("timed out", res.stderr)
                 self.assertEqual(leaked_xvfb_dirs(xvfb_parent), [])
