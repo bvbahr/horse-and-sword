@@ -42,11 +42,11 @@ Out:
 - `stage6-battle-loop.ask.json` remains open on the dert shelf awaiting owner answers.
 
 ## Next
-Stage P1. Both wheels and the 2^-28 rounding are gone (`69440d12`..`9c096aca`), and every budget holds on quiet deb38, the day one narrowly:
-1. In work, each in its own worktree: `campaign-p1-tests` (`p1_scale_test.pmr`, the route cache keyed by direction, the route a caught raider keeps, save-and-reload tests) and `campaign-merge-main` (origin/main, with the two reworked battle content loaders joined). Merge both here after review.
-2. Make one movement path serve every world size, so that Vale and Gate A exercise the code the big map runs. Today the fast path starts above 64 parties, and the two differ in the last bits, so a reloaded world does too.
-3. Tidy: the speed maths is in three places and the grid-cell limit in four (`sim.pmr`), the carter AI has three passes (`nav.pmr`), and about ten functions have no caller. Then split `sim.pmr` and `nav.pmr` into focused modules.
-4. Worst frame (budget 4.0 ms): the first 06:00 morning planner, 3.4-3.8 ms in eight of nine sweeps on deb38 and 4.65 ms in one. Repeat it before the review.
+Stage P1. Both wheels and the 2^-28 rounding are gone, and origin/main is merged in (`52c66165`). The frame p99 budgets hold with room; the 100 ms day does not hold reliably: the first measured day takes 96-107 ms on quiet deb38, later ones about 82.
+1. Owner call: `ai_replan_minutes` 10 in place of 5, which takes the slowest day to 84-88 ms with nearly the same trade and chases. No other cheap margin is known.
+2. In work, each in its own worktree: `campaign-p1-tests` (`p1_scale_test.pmr`, the route cache keyed by direction, the route a caught raider keeps, save-and-reload tests) and `campaign-one-path` (no switch at 64 parties, one position function, what that leaves dead or double). Merge both here after review.
+3. Split `sim.pmr` and `nav.pmr` into focused modules.
+4. Worst frame (budget 4.0 ms): the first 06:00 morning planner, 3.2-3.8 ms in 14 of 15 sweeps on deb38 and 4.65 ms in one. Repeat it before the review.
 5. Quiet deb38 evidence on the final code, independent review, then P2-P4.
 
 ## Evidence
@@ -71,6 +71,7 @@ Stage P1. Both wheels and the 2^-28 rounding are gone (`69440d12`..`9c096aca`), 
   - The time is spread evenly over the moving parties and the carters' turns; no single hot spot is left to take out.
   - Suites and `mise run check` green at `9c096aca`; `gate-a` identical to before the removal.
   - Fault check of P1: `campaign-spike/evidence/p1-fault-check.md`.
+- **Stage P1 with main merged in (`2026-12-30`, `7dcb8928`, Pomar 0.2.0):** `core/campaign_world` 3/3, `core/campaign_save` 5/5, `core/campaign_net` 33/33; on `f20668a9`, before the budget and snapshot commits, also `mise run check`, `gate-a` 99/99 and the live-battle smoke. Day times by day and by lookout interval: `campaign-spike/evidence/perf-p1-young-world-deb38.md`.
 
 ## Harvest
 <!-- Harvest candidates for decisions/learnings/backlog. -->
