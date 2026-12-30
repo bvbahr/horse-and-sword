@@ -25,7 +25,7 @@ Out: `core/battle/{strikes,runner,sim,world,melee}.pmr` (landed first in prerequ
 - Follows `D-ENMXGY6ZVKDLQPSP` (Rule 4 single contact per blow), `L-C2GBSAM7VDN2D43G`, `L-WOHG5J7H6X2YY4HE`, `L-PH7W7YTRVO6ZH7UF`.
 
 ## Next
-Unblocked (`U-ABGZPVLRYKNDBM25` landed at `46cf04f8`). Also fold in `astra` Low finding from `U-ABGZPVLRYKNDBM25` (`core/battle/world_test.pmr:451-464` seed nonzero `landed`/`spent` before calling `begin_swap`). Launch on Slot 2 once higher-priority `5h` `U-FBXKSOR4MSQDLKQC` (`mounted-bearer-sword` owner tune) or Slot 1 frees up, and delete read-only reference branch `strikes-and-world-state` (`c59807c5`) once this task lands.
+Unblocked (`U-ABGZPVLRYKNDBM25` landed at `46cf04f8`); read-only Save v31 reference branch is pushed at `origin/strikes-and-world-state` (`c59807c5`) so any host can extract cleanly. Also fold in `astra` Low finding from `U-ABGZPVLRYKNDBM25` (`core/battle/world_test.pmr:451-464` seed nonzero `landed`/`spent` before calling `begin_swap`) and fix `core/save/battle.pmr:853-857` `EditedContent` timing-shrink reconciliation so a `spent` blow never re-arms (with post-restore sweep regression). Delete local/remote reference branch `strikes-and-world-state` once this task lands, then advance `5m` (`U-52SSQNBTD6VKASUS`) to Task 4 (`sim-contact-resolution`).
 
 ## Evidence
 <!-- Proof against success_criteria: test runs, commits, measurements. -->
