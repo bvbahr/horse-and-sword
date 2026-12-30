@@ -1,0 +1,753 @@
+// Preallocated, zero-post-init-allocation, bounded per-victim reaction correlation tables. Stores forward early-victim
+// tokens (`early_reacts`), live-window settled tick state (`settled_ticks`), and ambiguous pre-bind `Blocked` holds
+// (`pending_blocked`) alongside exact per-victim active counters so inactive and dead victims clear, prune, and retire
+// in O(1) with zero global table scans.
+import "std/math"
+import "../core/net/agent_code"
+import "../core/net/content" as net_content
+
+// Preallocated cap for forward early-victim correlation tokens (`judge_tick > told_at`).
+pub let EARLY_REACTS_MOST = 256
+
+// Preallocated cap for ambiguous pre-bind `Blocked` notices held against unbound `Hit` snapshots.
+pub let PENDING_BLOCKED_MOST = 256
+
+// Capacity of the live-window `settled_ticks` table at `tick_hz`, sized to hold bursts across `4 * NEWS_S` without
+// advancing any contiguous eviction floor over unconfirmed gaps.
+pub fn settled_ticks_cap(tick_hz: int) -> int {
+    return max(512, 4 * int(ceil(net_content::NEWS_S * f64(max(tick_hz, 1)))))
+}
+
+// Per-victim active entry counts across all three bounded correlation tables, maintained exact by construction so
+// inactive and dead victims skip table scans in O(1).
+pub struct VictimCounts {
+    pub early_count:           u32,
+    pub settled_count:         u32,
+    pub pending_blocked_count: u32,
+}
+
+pub let ZERO_COUNTS = VictimCounts(early_count = 0, settled_count = 0, pending_blocked_count = 0)
+
+// An ambiguous pre-bind reverse-path `Blocked` notice sharing `gen` with an unbound `Hit` snapshot at `slot_at`, held
+// until bind or any strictly later tick in `(prev_at, slot_at]` disambiguates same-tick upgrade from mod-3 wrap.
+pub struct PendingBlocked {
+    pub victim:     int,
+    pub slot_at:    int,
+    pub judge_tick: int,
+    pub gen:        u8,
+    pub aim:        int,
+}
+
+// Summary of forward tokens retired for one victim across `(prev_told_at, told_at]`.
+pub struct RetiredReacts {
+    pub count:          int,
+    pub max_j:          int,
+    pub max_j_gen:      u8,
+    pub max_j_is_hit:   bool,
+    pub max_j_aim_mask: u8,
+}
+
+pub let EMPTY_RETIRED = RetiredReacts(count = 0, max_j = 0, max_j_gen = 0, max_j_is_hit = false, max_j_aim_mask = 0)
+
+// A forward early-victim correlation token (`judge_tick > told_at`), unique per `(victim, judge_tick)`.
+struct EarlyReact {
+    victim:     int,
+    judge_tick: int,
+    gen:        u8,
+    is_hit:     bool,
+    aim_mask:   u8,
+}
+
+// Per-`(victim, judge_tick)` live-window settled reaction state enforcing same-tick `Hit > Blocked` dominance and
+// exact `(victim, judge_tick, is_hit, aim)` retransmission idempotence without advancing a contiguous eviction floor.
+struct SettledTick {
+    victim:           int,
+    judge_tick:       int,
+    seen_at:          f64,
+    has_hit:          bool,
+    hit_aim_mask:     u8,
+    blocked_aim_mask: u8,
+}
+
+// Preallocated bounded correlation tables owning per-victim active counters and all three fixed-capacity buffers so
+// every insertion, retirement, pruning pass, age-expiry pass, and cross-victim eviction preserves counter parity with
+// zero post-init heap allocation.
+pub struct ReactTables {
+    counts:          Array[VictimCounts],
+    early_reacts:    Array[EarlyReact],
+    settled_ticks:   Array[SettledTick],
+    pending_blocked: Array[PendingBlocked],
+    news_ticks:      f64,
+    global_scans:    u64,
+}
+
+// Preallocates per-victim counters for `agent_count` agents and all bounded correlation tables for `tick_hz`.
+pub fn ReactTables.make(allocator: *mut mem::Allocator, agent_count: int, tick_hz: int) -> ReactTables {
+    let count = max(agent_count, 0)
+    let mut counts = Array[VictimCounts].with_cap(mut allocator, count)
+    for _ in 0..count {
+        mut counts.push(mut allocator, ZERO_COUNTS)
+    }
+    return ReactTables(
+        counts          = counts,
+        early_reacts    = Array[EarlyReact].with_cap(mut allocator, EARLY_REACTS_MOST),
+        settled_ticks   = Array[SettledTick].with_cap(mut allocator, settled_ticks_cap(tick_hz)),
+        pending_blocked = Array[PendingBlocked].with_cap(mut allocator, PENDING_BLOCKED_MOST),
+        news_ticks      = net_content::NEWS_S * f64(max(tick_hz, 1)),
+        global_scans    = 0,
+    )
+}
+
+// Configured agent count, live-window news span in battle ticks, table occupancy/capacities, per-victim active counts,
+// and diagnostic count of mutating/pruning/evicting scans over global correlation tables (for O(1) no-op proofs).
+pub fn agent_count        (tables: *ReactTables) -> int { return tables.counts.len() }
+pub fn news_ticks         (tables: *ReactTables) -> f64 { return tables.news_ticks }
+pub fn early_len          (tables: *ReactTables) -> int { return tables.early_reacts.len() }
+pub fn settled_len        (tables: *ReactTables) -> int { return tables.settled_ticks.len() }
+pub fn pending_blocked_len(tables: *ReactTables) -> int { return tables.pending_blocked.len() }
+pub fn early_cap          (tables: *ReactTables) -> int { return tables.early_reacts.cap() }
+pub fn settled_cap        (tables: *ReactTables) -> int { return tables.settled_ticks.cap() }
+pub fn pending_blocked_cap(tables: *ReactTables) -> int { return tables.pending_blocked.cap() }
+pub fn global_scan_count  (tables: *ReactTables) -> u64 { return tables.global_scans }
+
+pub fn victim_counts(tables: *ReactTables, victim: int) -> VictimCounts {
+    if not valid_victim(tables, victim) {
+        return ZERO_COUNTS
+    }
+    return tables.counts[victim]
+}
+
+pub fn victim_early_count(tables: *ReactTables, victim: int) -> u32 {
+    if not valid_victim(tables, victim) {
+        return 0
+    }
+    return tables.counts[victim].early_count
+}
+
+pub fn victim_settled_count(tables: *ReactTables, victim: int) -> u32 {
+    if not valid_victim(tables, victim) {
+        return 0
+    }
+    return tables.counts[victim].settled_count
+}
+
+pub fn victim_pending_blocked_count(tables: *ReactTables, victim: int) -> u32 {
+    if not valid_victim(tables, victim) {
+        return 0
+    }
+    return tables.counts[victim].pending_blocked_count
+}
+
+// Resets the diagnostic global-table scan counter (for O(1) no-op proofs).
+pub fn reset_global_scan_count(tables: *mut ReactTables) {
+    set tables.global_scans = 0
+}
+
+// Whether a forward early-victim token `(gen, is_hit, aim_mask)` exactly covers a non-zero valid 6-bit `state_react`.
+pub fn early_matches_state(gen: u8, is_hit: bool, aim_mask: u8, state_react: u8) -> bool {
+    if state_react == 0 or not agent_code::valid_react(int(state_react)) {
+        return false
+    }
+    let cur_gen       = (int(state_react) >> agent_code::REACT_GEN) & 3
+    let state_blocked = (int(state_react) & agent_code::REACT_BLOCKED) != 0
+    let state_aim     = int(state_react) & agent_code::REACT_AIM
+    return (int(gen) == cur_gen) and (is_hit == not state_blocked) and ((int(aim_mask) & (1 << state_aim)) != 0)
+}
+
+// Coalesces one forward notice into `early_reacts` uniquely per `(victim, judge_tick)` with same-tick `Hit > Blocked`
+// dominance, exact `(is_hit, aim)` retransmission suppression, and equal-rank `aim_mask` union. Returns true iff the
+// notice is newly effective and should emit, skipping the scan in O(1) when `victim`'s `early_count == 0`.
+pub fn record_forward(
+    tables:     *mut ReactTables,
+    victim:     int,
+    judge_tick: int,
+    gen:        u8,
+    blocked:    bool,
+    aim:        int,
+) -> bool {
+    if not valid_victim(tables, victim) or judge_tick <= 0 or not valid_gen(gen) or not valid_aim(aim) {
+        return false
+    }
+    let aim_bit = u8(1 << aim)
+
+    if tables.counts[victim].early_count > 0 {
+        set tables.global_scans += 1
+        for mut entry in &mut tables.early_reacts {
+            if entry.victim == victim and entry.judge_tick == judge_tick {
+                if entry.is_hit and blocked {
+                    return false
+                }
+                if (entry.is_hit == not blocked) and ((entry.aim_mask & aim_bit) != 0) {
+                    return false
+                }
+                if not entry.is_hit and not blocked {
+                    set entry.is_hit   = true
+                    set entry.gen      = gen
+                    set entry.aim_mask = aim_bit
+                } else {
+                    set entry.gen      = gen
+                    set entry.aim_mask = entry.aim_mask | aim_bit
+                }
+                return true
+            }
+        }
+    }
+
+    if tables.early_reacts.cap() == 0 {
+        return false
+    }
+    if tables.early_reacts.len() >= tables.early_reacts.cap() {
+        set tables.global_scans += 1
+        let mut oldest = 0
+        for idx in 1..tables.early_reacts.len() {
+            if tables.early_reacts[idx].judge_tick < tables.early_reacts[oldest].judge_tick {
+                set oldest = idx
+            }
+        }
+        remove_early_react_at(mut tables, oldest)
+    }
+    if mut tables.early_reacts.try_push(EarlyReact(
+        victim     = victim,
+        judge_tick = judge_tick,
+        gen        = gen,
+        is_hit     = not blocked,
+        aim_mask   = aim_bit,
+    )) {
+        set tables.counts[victim].early_count += 1
+        return true
+    }
+    return false
+}
+
+// Retires every forward token for `victim` with `judge_tick <= told_at` (zero straddling tokens), optionally recording
+// each retired token into `settled_ticks`, and summarizes entries strictly in `(prev_told_at, told_at]`. O(1) with
+// zero scan when `victim` is invalid, `told_at <= 0`, or `early_count == 0`.
+pub fn retire_early_up_to(
+    tables:         *mut ReactTables,
+    victim:         int,
+    prev_told_at:   int,
+    told_at:        int,
+    seen:           f64,
+    record_settled: bool,
+) -> RetiredReacts {
+    if not valid_victim(tables, victim) or told_at <= 0 or tables.counts[victim].early_count == 0 {
+        return EMPTY_RETIRED
+    }
+    set tables.global_scans += 1
+    let mut count              = 0
+    let mut max_j              = 0
+    let mut max_j_gen: u8      = 0
+    let mut max_j_is_hit       = false
+    let mut max_j_aim_mask: u8 = 0
+    let mut write              = 0
+    for read in 0..tables.early_reacts.len() {
+        let entry = tables.early_reacts[read]
+        if entry.victim == victim and entry.judge_tick <= told_at {
+            set tables.counts[victim].early_count -= 1
+            if record_settled {
+                record_settled_tick(mut tables, seen, victim, entry.judge_tick, is_hit = entry.is_hit, aim_mask = entry.aim_mask)
+            }
+            if entry.judge_tick > prev_told_at {
+                set count += 1
+                if entry.judge_tick > max_j {
+                    set max_j          = entry.judge_tick
+                    set max_j_gen      = entry.gen
+                    set max_j_is_hit   = entry.is_hit
+                    set max_j_aim_mask = entry.aim_mask
+                }
+            }
+        } else {
+            if write != read {
+                set tables.early_reacts[write] = entry
+            }
+            set write += 1
+        }
+    }
+    while tables.early_reacts.len() > write {
+        let _ = mut tables.early_reacts.pop()
+    }
+    return RetiredReacts(
+        count          = count,
+        max_j          = max_j,
+        max_j_gen      = max_j_gen,
+        max_j_is_hit   = max_j_is_hit,
+        max_j_aim_mask = max_j_aim_mask,
+    )
+}
+
+// Prunes forward tokens for `victim` with `judge_tick <= max_tick` in O(1) with zero scan when `early_count == 0`.
+pub fn prune_early_up_to(tables: *mut ReactTables, victim: int, max_tick: int) {
+    if not valid_victim(tables, victim) or max_tick <= 0 or tables.counts[victim].early_count == 0 {
+        return
+    }
+    set tables.global_scans += 1
+    let mut write = 0
+    for read in 0..tables.early_reacts.len() {
+        let entry = tables.early_reacts[read]
+        if entry.victim == victim and entry.judge_tick <= max_tick {
+            set tables.counts[victim].early_count -= 1
+        } else {
+            if write != read {
+                set tables.early_reacts[write] = entry
+            }
+            set write += 1
+        }
+    }
+    while tables.early_reacts.len() > write {
+        let _ = mut tables.early_reacts.pop()
+    }
+}
+
+// Whether `(victim, judge_tick)` already has a settled living `Hit` in the live-window table (O(1) zero-scan when
+// `settled_count == 0`).
+pub fn has_settled_hit(tables: *ReactTables, victim: int, judge_tick: int) -> bool {
+    if not valid_victim(tables, victim) or judge_tick <= 0 {
+        return false
+    }
+    let idx = find_settled_tick(tables, victim, judge_tick)
+    return idx >= 0 and tables.settled_ticks[idx].has_hit
+}
+
+// Whether `(victim, judge_tick, blocked, aim)` is already settled (exact duplicate retransmission) or dominated by a
+// same-tick settled `Hit` (O(1) zero-scan when `settled_count == 0`).
+pub fn is_settled_duplicate_or_dominated(tables: *ReactTables, victim: int, judge_tick: int, blocked: bool, aim: int) -> bool {
+    if not valid_victim(tables, victim) or judge_tick <= 0 or not valid_aim(aim) {
+        return false
+    }
+    let idx = find_settled_tick(tables, victim, judge_tick)
+    if idx < 0 {
+        return false
+    }
+    let entry   = tables.settled_ticks[idx]
+    let aim_bit = u8(1 << aim)
+    if blocked {
+        return entry.has_hit or ((entry.blocked_aim_mask & aim_bit) != 0)
+    }
+    return (entry.hit_aim_mask & aim_bit) != 0
+}
+
+// Merges `(victim, judge_tick, is_hit, aim_mask)` into the preallocated live-window `settled_ticks` table without
+// heap allocation. When full, first prunes entries strictly older than `4 * news_ticks` (`seen - entry.seen_at`), then
+// evicts only the single oldest entry by `judge_tick`, decrementing the owning victim's `settled_count` on every drop.
+pub fn record_settled_tick(
+    tables:     *mut ReactTables,
+    seen:       f64,
+    victim:     int,
+    judge_tick: int,
+    is_hit:     bool,
+    aim_mask:   u8,
+) {
+    if not valid_victim(tables, victim) or judge_tick <= 0 or aim_mask == 0 or tables.settled_ticks.cap() == 0 {
+        return
+    }
+    let finite_seen = math::is_finite(seen)
+    if tables.counts[victim].settled_count > 0 {
+        set tables.global_scans += 1
+        for mut entry in &mut tables.settled_ticks {
+            if entry.victim == victim and entry.judge_tick == judge_tick {
+                if finite_seen and seen > entry.seen_at {
+                    set entry.seen_at = seen
+                }
+                if is_hit {
+                    set entry.has_hit      = true
+                    set entry.hit_aim_mask = entry.hit_aim_mask | aim_mask
+                } else {
+                    set entry.blocked_aim_mask = entry.blocked_aim_mask | aim_mask
+                }
+                return
+            }
+        }
+    }
+    if tables.settled_ticks.len() >= tables.settled_ticks.cap() and finite_seen {
+        let expire_ticks = 4.0 * tables.news_ticks
+        set tables.global_scans += 1
+        let mut write = 0
+        for read in 0..tables.settled_ticks.len() {
+            let entry = tables.settled_ticks[read]
+            if (seen - entry.seen_at) > expire_ticks {
+                set tables.counts[entry.victim].settled_count -= 1
+            } else {
+                if write != read {
+                    set tables.settled_ticks[write] = entry
+                }
+                set write += 1
+            }
+        }
+        while tables.settled_ticks.len() > write {
+            let _ = mut tables.settled_ticks.pop()
+        }
+    }
+    if tables.settled_ticks.len() >= tables.settled_ticks.cap() {
+        set tables.global_scans += 1
+        let mut oldest = 0
+        for idx in 1..tables.settled_ticks.len() {
+            if tables.settled_ticks[idx].judge_tick < tables.settled_ticks[oldest].judge_tick {
+                set oldest = idx
+            }
+        }
+        remove_settled_tick_at(mut tables, oldest)
+    }
+    let hit_mask     = if is_hit then aim_mask else u8(0)
+    let blocked_mask = if is_hit then u8(0)    else aim_mask
+    if mut tables.settled_ticks.try_push(SettledTick(
+        victim           = victim,
+        judge_tick       = judge_tick,
+        seen_at          = if finite_seen then seen else 0.0,
+        has_hit          = is_hit,
+        hit_aim_mask     = hit_mask,
+        blocked_aim_mask = blocked_mask,
+    )) {
+        set tables.counts[victim].settled_count += 1
+    }
+}
+
+// Prunes settled entries for `victim` with `judge_tick <= max_tick` in O(1) with zero scan when `settled_count == 0`.
+pub fn prune_settled_up_to(tables: *mut ReactTables, victim: int, max_tick: int) {
+    if not valid_victim(tables, victim) or max_tick <= 0 or tables.counts[victim].settled_count == 0 {
+        return
+    }
+    set tables.global_scans += 1
+    let mut write = 0
+    for read in 0..tables.settled_ticks.len() {
+        let entry = tables.settled_ticks[read]
+        if entry.victim == victim and entry.judge_tick <= max_tick {
+            set tables.counts[victim].settled_count -= 1
+        } else {
+            if write != read {
+                set tables.settled_ticks[write] = entry
+            }
+            set write += 1
+        }
+    }
+    while tables.settled_ticks.len() > write {
+        let _ = mut tables.settled_ticks.pop()
+    }
+}
+
+// Holds an ambiguous pre-bind `Blocked` notice tied to unbound `Hit` snapshot `slot_at`, deduplicating identical
+// `(victim, slot_at, judge_tick, aim)` retransmits and maintaining exact per-victim counts across optional age-expiry
+// pruning (`seen > 0.0` and `seen - slot_at > 4 * news_ticks`) and oldest-`judge_tick` cap eviction. Returns true iff
+// a new entry was inserted.
+pub fn hold_pending_blocked(
+    tables:     *mut ReactTables,
+    victim:     int,
+    slot_at:    int,
+    judge_tick: int,
+    gen:        u8,
+    aim:        int,
+    seen: f64 = 0.0,
+) -> bool {
+    if not valid_victim(tables, victim) or slot_at <= 0 or judge_tick <= 0 or not valid_gen(gen) or not valid_aim(aim) or tables.pending_blocked.cap() == 0 {
+        return false
+    }
+    if tables.counts[victim].pending_blocked_count > 0 {
+        set tables.global_scans += 1
+        for entry in &tables.pending_blocked {
+            if entry.victim == victim and entry.slot_at == slot_at and entry.judge_tick == judge_tick and entry.aim == aim {
+                return false
+            }
+        }
+    }
+    if tables.pending_blocked.len() >= tables.pending_blocked.cap() {
+        if math::is_finite(seen) and seen > 0.0 {
+            let expire_ticks = 4.0 * tables.news_ticks
+            set tables.global_scans += 1
+            let mut write = 0
+            for read in 0..tables.pending_blocked.len() {
+                let entry = tables.pending_blocked[read]
+                if (seen - f64(entry.slot_at)) > expire_ticks {
+                    set tables.counts[entry.victim].pending_blocked_count -= 1
+                } else {
+                    if write != read {
+                        set tables.pending_blocked[write] = entry
+                    }
+                    set write += 1
+                }
+            }
+            while tables.pending_blocked.len() > write {
+                let _ = mut tables.pending_blocked.pop()
+            }
+        }
+        if tables.pending_blocked.len() >= tables.pending_blocked.cap() {
+            set tables.global_scans += 1
+            let mut oldest = 0
+            for idx in 1..tables.pending_blocked.len() {
+                if tables.pending_blocked[idx].judge_tick < tables.pending_blocked[oldest].judge_tick {
+                    set oldest = idx
+                }
+            }
+            remove_pending_blocked_at(mut tables, oldest)
+        }
+    }
+    if mut tables.pending_blocked.try_push(PendingBlocked(
+        victim     = victim,
+        slot_at    = slot_at,
+        judge_tick = judge_tick,
+        gen        = gen,
+        aim        = aim,
+    )) {
+        set tables.counts[victim].pending_blocked_count += 1
+        return true
+    }
+    return false
+}
+
+// Pops and returns the earliest held `PendingBlocked` entry (ascending `judge_tick`, FIFO tie-break) for
+// `(victim, slot_at)` with `judge_tick < before_tick`, or `none`. O(1) zero-scan when `pending_blocked_count == 0`.
+pub fn pop_pending_blocked_before(
+    tables:      *mut ReactTables,
+    victim:      int,
+    slot_at:     int,
+    before_tick: int,
+) -> ?PendingBlocked {
+    if not valid_victim(tables, victim) or slot_at <= 0 or before_tick <= 0 or tables.counts[victim].pending_blocked_count == 0 {
+        return none
+    }
+    set tables.global_scans += 1
+    let mut best_idx = -1
+    for idx in 0..tables.pending_blocked.len() {
+        let entry = tables.pending_blocked[idx]
+        if entry.victim == victim and entry.slot_at == slot_at and entry.judge_tick < before_tick {
+            if best_idx < 0 or entry.judge_tick < tables.pending_blocked[best_idx].judge_tick {
+                set best_idx = idx
+            }
+        }
+    }
+    if best_idx < 0 {
+        return none
+    }
+    let entry = tables.pending_blocked[best_idx]
+    remove_pending_blocked_at(mut tables, best_idx)
+    return some(entry)
+}
+
+// Pops and returns the earliest held `PendingBlocked` entry (ascending `judge_tick`, FIFO tie-break) for
+// `(victim, slot_at)` with `judge_tick != exclude_tick`, or `none`. O(1) zero-scan when `pending_blocked_count == 0`.
+pub fn pop_pending_blocked_not_tick(
+    tables:       *mut ReactTables,
+    victim:       int,
+    slot_at:      int,
+    exclude_tick: int,
+) -> ?PendingBlocked {
+    if not valid_victim(tables, victim) or slot_at <= 0 or tables.counts[victim].pending_blocked_count == 0 {
+        return none
+    }
+    set tables.global_scans += 1
+    let mut best_idx = -1
+    for idx in 0..tables.pending_blocked.len() {
+        let entry = tables.pending_blocked[idx]
+        if entry.victim == victim and entry.slot_at == slot_at and entry.judge_tick != exclude_tick {
+            if best_idx < 0 or entry.judge_tick < tables.pending_blocked[best_idx].judge_tick {
+                set best_idx = idx
+            }
+        }
+    }
+    if best_idx < 0 {
+        return none
+    }
+    let entry = tables.pending_blocked[best_idx]
+    remove_pending_blocked_at(mut tables, best_idx)
+    return some(entry)
+}
+
+// Discards all held `pending_blocked` entries for `(victim, judge_tick)` across slots (O(1) zero-scan when
+// `pending_blocked_count == 0`).
+pub fn discard_pending_blocked_at_tick(tables: *mut ReactTables, victim: int, judge_tick: int) {
+    if not valid_victim(tables, victim) or judge_tick <= 0 or tables.counts[victim].pending_blocked_count == 0 {
+        return
+    }
+    set tables.global_scans += 1
+    let mut write = 0
+    for read in 0..tables.pending_blocked.len() {
+        let entry = tables.pending_blocked[read]
+        if entry.victim == victim and entry.judge_tick == judge_tick {
+            set tables.counts[victim].pending_blocked_count -= 1
+        } else {
+            if write != read {
+                set tables.pending_blocked[write] = entry
+            }
+            set write += 1
+        }
+    }
+    while tables.pending_blocked.len() > write {
+        let _ = mut tables.pending_blocked.pop()
+    }
+}
+
+// Prunes all held `pending_blocked` entries tied to `(victim, slot_at)` (O(1) zero-scan when
+// `pending_blocked_count == 0`).
+pub fn prune_pending_blocked_for_slot(tables: *mut ReactTables, victim: int, slot_at: int) {
+    if not valid_victim(tables, victim) or slot_at <= 0 or tables.counts[victim].pending_blocked_count == 0 {
+        return
+    }
+    set tables.global_scans += 1
+    let mut write = 0
+    for read in 0..tables.pending_blocked.len() {
+        let entry = tables.pending_blocked[read]
+        if entry.victim == victim and entry.slot_at == slot_at {
+            set tables.counts[victim].pending_blocked_count -= 1
+        } else {
+            if write != read {
+                set tables.pending_blocked[write] = entry
+            }
+            set write += 1
+        }
+    }
+    while tables.pending_blocked.len() > write {
+        let _ = mut tables.pending_blocked.pop()
+    }
+}
+
+// Clears all held `pending_blocked` entries for `victim` (O(1) zero-scan when `pending_blocked_count == 0`).
+pub fn clear_victim_pending_blocked(tables: *mut ReactTables, victim: int) {
+    if not valid_victim(tables, victim) or tables.counts[victim].pending_blocked_count == 0 {
+        return
+    }
+    set tables.global_scans += 1
+    let mut write = 0
+    for read in 0..tables.pending_blocked.len() {
+        let entry = tables.pending_blocked[read]
+        if entry.victim == victim {
+            set tables.counts[victim].pending_blocked_count -= 1
+        } else {
+            if write != read {
+                set tables.pending_blocked[write] = entry
+            }
+            set write += 1
+        }
+    }
+    while tables.pending_blocked.len() > write {
+        let _ = mut tables.pending_blocked.pop()
+    }
+}
+
+// Prunes held `pending_blocked` entries for `victim` with `judge_tick <= max_tick` (O(1) zero-scan when
+// `pending_blocked_count == 0`).
+pub fn prune_pending_blocked_up_to(tables: *mut ReactTables, victim: int, max_tick: int) {
+    if not valid_victim(tables, victim) or max_tick <= 0 or tables.counts[victim].pending_blocked_count == 0 {
+        return
+    }
+    set tables.global_scans += 1
+    let mut write = 0
+    for read in 0..tables.pending_blocked.len() {
+        let entry = tables.pending_blocked[read]
+        if entry.victim == victim and entry.judge_tick <= max_tick {
+            set tables.counts[victim].pending_blocked_count -= 1
+        } else {
+            if write != read {
+                set tables.pending_blocked[write] = entry
+            }
+            set write += 1
+        }
+    }
+    while tables.pending_blocked.len() > write {
+        let _ = mut tables.pending_blocked.pop()
+    }
+}
+
+// Prunes active entries for `victim` with `judge_tick <= max_tick` across all three tables while skipping every table
+// where `victim`'s active count is 0.
+pub fn prune_victim_up_to(tables: *mut ReactTables, victim: int, max_tick: int) {
+    if not valid_victim(tables, victim) or max_tick <= 0 {
+        return
+    }
+    let active = tables.counts[victim].early_count | tables.counts[victim].settled_count | tables.counts[victim].pending_blocked_count
+    if active == 0 {
+        return
+    }
+    prune_early_up_to(mut tables, victim, max_tick)
+    prune_settled_up_to(mut tables, victim, max_tick)
+    prune_pending_blocked_up_to(mut tables, victim, max_tick)
+}
+
+// Removes all active correlation entries belonging to `victim` across all three tables, returning in O(1) with zero
+// global scans when `(early_count | settled_count | pending_blocked_count) == 0`.
+pub fn clear_victim(tables: *mut ReactTables, victim: int) {
+    if not valid_victim(tables, victim) {
+        return
+    }
+    let active = tables.counts[victim].early_count | tables.counts[victim].settled_count | tables.counts[victim].pending_blocked_count
+    if active == 0 {
+        return
+    }
+    if tables.counts[victim].early_count > 0 {
+        set tables.global_scans += 1
+        let mut write = 0
+        for read in 0..tables.early_reacts.len() {
+            let entry = tables.early_reacts[read]
+            if entry.victim == victim {
+                set tables.counts[victim].early_count -= 1
+            } else {
+                if write != read {
+                    set tables.early_reacts[write] = entry
+                }
+                set write += 1
+            }
+        }
+        while tables.early_reacts.len() > write {
+            let _ = mut tables.early_reacts.pop()
+        }
+    }
+    if tables.counts[victim].settled_count > 0 {
+        set tables.global_scans += 1
+        let mut write = 0
+        for read in 0..tables.settled_ticks.len() {
+            let entry = tables.settled_ticks[read]
+            if entry.victim == victim {
+                set tables.counts[victim].settled_count -= 1
+            } else {
+                if write != read {
+                    set tables.settled_ticks[write] = entry
+                }
+                set write += 1
+            }
+        }
+        while tables.settled_ticks.len() > write {
+            let _ = mut tables.settled_ticks.pop()
+        }
+    }
+    clear_victim_pending_blocked(mut tables, victim)
+}
+
+fn valid_victim(tables: *ReactTables, victim: int) -> bool {
+    return victim >= 0 and victim < tables.counts.len()
+}
+
+fn valid_aim(aim: int) -> bool {
+    return aim >= 0 and aim <= agent_code::REACT_AIM
+}
+
+fn valid_gen(gen: u8) -> bool {
+    return gen >= 1 and gen <= 3
+}
+
+// Index of `(victim, judge_tick)` in `settled_ticks`, or `-1` (O(1) zero-scan when `settled_count == 0`).
+fn find_settled_tick(tables: *ReactTables, victim: int, judge_tick: int) -> int {
+    if tables.counts[victim].settled_count == 0 {
+        return -1
+    }
+    for idx in 0..tables.settled_ticks.len() {
+        if tables.settled_ticks[idx].victim == victim and tables.settled_ticks[idx].judge_tick == judge_tick {
+            return idx
+        }
+    }
+    return -1
+}
+
+fn remove_early_react_at(tables: *mut ReactTables, idx: int) {
+    let victim = tables.early_reacts[idx].victim
+    set tables.counts[victim].early_count -= 1
+    let _ = mut tables.early_reacts.remove_at(idx)
+}
+
+fn remove_settled_tick_at(tables: *mut ReactTables, idx: int) {
+    let victim = tables.settled_ticks[idx].victim
+    set tables.counts[victim].settled_count -= 1
+    let _ = mut tables.settled_ticks.remove_at(idx)
+}
+
+fn remove_pending_blocked_at(tables: *mut ReactTables, idx: int) {
+    let victim = tables.pending_blocked[idx].victim
+    set tables.counts[victim].pending_blocked_count -= 1
+    let _ = mut tables.pending_blocked.remove_at(idx)
+}

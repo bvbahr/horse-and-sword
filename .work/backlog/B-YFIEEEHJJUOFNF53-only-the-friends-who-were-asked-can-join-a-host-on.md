@@ -1,6 +1,5 @@
 ---
 created: 2026-12-26
-needs: owner
 ---
 
 # B-YFIEEEHJJUOFNF53 Only the friends who were asked can join a host on the internet
@@ -23,3 +22,5 @@ Whoever finds a host that listens on the internet can join it. In the review of 
 - Asked on drive-calls/2026-12-26h-with-friends, question join-code, together with encryption. The tools that forge, flood and race joins are in gpc21:/scratch/agent1/horse-and-sword/scratch/a-join-proves-its-address/tools.
 - held: the owner's answer on drive-calls/2026-12-26h-with-friends, question join-code
 - The code could also name the file a player's key is kept in, which today goes by the host's address and is lost with it (B-J2UIWAQLN46BHHPU).
+- The owner chose the code, without encryption (2026-12-28, join-code): D-LJ5O5VU4TKOGTEES. Friends paste the line into the game's own screen (B-GXOPPJMY5OJFB2AY).
+- To settle here too: whether the content digest a join carries must resist forgery (D-BJRFY5OY2O774ZOM), now that only who has the code can join.

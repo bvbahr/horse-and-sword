@@ -1,0 +1,22 @@
+# Plan
+
+## Steps
+- [x] Task 2 (`U-YWKMMSPIF7OPNNX2`, `task/cramped-vertical-choice`): content-driven `cramped_ok` + `cramped.{side_m, front_m, back_m}` (default `0.0`), sound `is_cramped` helper, all 4 blow-pick sites + cocked-horizontal switch-on-cramped + `dev/fit_arms/check.pmr` parity (merged `ce18a69b`)
+- [x] Task 1 (`U-D6JK4RE7QGT5V6NY`, `task/contact-2dof-and-bounds`): 2-DOF mounted `Form.seat` + `stills`/`moveds` split, tight per-span `Span.far_m`, `overlaps_start` `-went` fix, `sooner` `who` tie-break, same-origin `client/pose_test.pmr` proofs, 0-mismatch brute-force proofs (merged `b2f2f3f4`)
+- [x] Task 3a (`U-ABGZPVLRYKNDBM25`, `task/strikes-and-runner`, merged `46cf04f8`): `contact_hits: false` flag, `World` contact state & lifecycle, `core/battle/strikes.pmr`, and race-free generation-checked `Phase.Stand` (with dynamic `max_went_m`) and `Phase.Strike` in `runner.pmr` / `core/net/session.pmr` / `bench/battle/main.pmr`
+- [ ] Task 3b (`U-LNAQXX26NWDSTRH3`, `task/contact-save-v31`): strict 1-byte bool codec (`core/bytes.pmr`), Save v31 (`landed` + `spent`, +2 B/agent = 131 B/agent exact), `SameContent` `can_hold_spent` validation, and no-rearming `EditedContent` reconciliation + post-restore sweep regression
+- [ ] Task 4 (`sim-contact-resolution`): `touch_lands` under all 4 `D-ENMXGY6ZVKDLQPSP` rules, `foresee_stops`, 1t==4t and Save v31 proofs
+- [ ] Task 5 (`player-rewind-contact`): `rewind::History` (`pose`, `active_slot`), tick-by-tick `fight::judge_blows` (`Pending.next_tick`), `fight::judge_strikes` (`Strike.strike_tick`), `snapshot.pmr:305` enemy-only `AT_YOU` guard
+- [ ] Task 6 (`client-non-guard-stops`): non-guard contact stops in `client/{stops, served, pose}.pmr`, preserving `client/parry.pmr` (after `5h` Task A and `5n` Step 2 land)
+- [ ] Task 7 (`contact-hits-enable-and-trials`): enable `contact_hits: true` + tuned `cramped` radii, run `bench:trials`, `deb19` `bench:gate`, `bench:net`, `net:hash`, and post an independently reviewed `dert` sheet under `drive-calls/` for owner approval before merge
+
+## Children
+- `U-ABGZPVLRYKNDBM25` (`task/strikes-and-runner`) — closed, merged `46cf04f8`
+- `U-LNAQXX26NWDSTRH3` (`task/contact-save-v31`) — unblocked, ready next
+
+## Verification
+- Criterion 1 (D-ENMXGY6ZVKDLQPSP physical contact & D-2YLXXFG42LOA5CWF horse stop): proven by Tasks 3, 4, 5 unit/integration tests and Task 7 `bench:trials`.
+- Criterion 2 (cramped vertical choice): proven by Task 2 (`U-YWKMMSPIF7OPNNX2`) unit/sim proofs and `net:hash` neutral parity.
+- Criterion 3 (2-DOF bounds, dynamic `max_went_m`, determinism): proven by Tasks 1, 3, 4 brute-force 0-mismatch tests and 1t==4t digest proofs.
+- Criterion 4 (player rewind, avatar re-evaluation, Save v30, non-guard client stops, Protocol v26): proven by Tasks 5 & 6 tests and `mise run save:resume`.
+- Criterion 5 (`deb19` `<= 8.0 ms` p99, `bench:net <= 3.0 Mbit/s`, `mise run check`, owner approval): proven by Task 7 measurements and owner `dert` sheet sign-off.

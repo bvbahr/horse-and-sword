@@ -5,7 +5,6 @@ read_if:
   - you write a new module in pomar
 refs:
   - core/bytes.pmr
-  - pomarlang:src/check/calls.c#check_ptr_arg
 ---
 
 # L-RHUDYI4JCJ4XKOUH Friction (language): the lint and the checker cost a compile round on new modules
