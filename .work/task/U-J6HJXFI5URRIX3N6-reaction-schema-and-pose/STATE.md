@@ -8,6 +8,7 @@ success_criteria:
   - Standalone content/render/reactions.json and client/reactions.pmr load and strictly validate moddable reaction parameters against melee.aims with zero changes to poses.json, bodies.json, core/battle/forms.pmr, or dev/fit_arms
   - client/pose.pmr applies a Tier-0 post-layer kinematic reaction system (fixed 16-byte Track.react, 1-branch inactive fast path, outlined cold math, anchor-local transforms, Rig.pin solved after waist reaction, all humanoid bodies including head limb=-1, bearer_* banner damping, both_hands, mounted trunk_yaw leans, Idle.off fallback, and stand_again frozen-reaction death continuity) and wires reactions.json load in client/main.pmr and client/main_test.pmr
   - client/reactions_test.pmr and client/pose_test.pmr prove strict schema rejection, exhaustive reach_of 8-corner culling soundness across all kinds x reactions x aims x phases x fight/idle/blend x trunk_yaw, directional Hit/Blocked/Checked visual grammar (including strike_least==none blows), shield/banner attachment and stationary lower body, 1P clear_m+bob_m (0.0733m) near-plane clearance across all 4 guard aims, death continuity zero-snap, and 100 km anchor-local parity
+  - A reaction is drawn only near the moment it happened - one that is old when a body is first drawn, or drawn again after frames that were not (a minimised window, a late join, a battle past its scene's length), is not played, and a test of each fails when it is
   - mise run check, cross-OS pomar check --deny-warnings --time, pomar fmt --check, check-line-starts, reuse lint --lines, dp check, and 5,000-agent bench:render (pose p99 delta <= +0.15 ms, frame p99 <= 16.67 ms) all pass
 ---
 
@@ -36,12 +37,10 @@ Out:
 - Reference design doc: pushed on `dert` shelf at `m2-drive-handoff/s-body-reactions-plan-REPORT.md` (original copy `gpc21:/scratch/agent1/horse-and-sword/scratch/s-body-reactions-plan/REPORT.md`, §2–§3, §5.2 Task 2).
 
 ## Next
-Re-scoped 2026-12-30 after the verification of the fix round (shelf, `m2-drive-handoff/U-J6HJXFI5URRIX3N6-astra-verify1.md`: 7 of 9 findings resolved, 2 at medium still open). Main is merged in and every gate passes at `4d9b2b97`.
-1. The clock of a watched battle wraps and replays old reactions. The fault is in `client/stage.pmr` on main, outside this unit's files: `U-L57OCJLLB6FQK22P` mends it and lands first. Then main comes in here, with a test in `client/pose_test.pmr` or `client/main_test.pmr` that a battle past its scene's length replays no reaction.
-2. The full detail with reactions on was never measured on the reference hosts: the lead measures `render-gate-full` against main and judged.
-Then gates, land, harvest, close, and `5n` Step 4 (`task/reaction-1p-tune-and-film`).
+`reactions-only-when-new` is in its one review (`1379aeb2..23d0137e`); main and the row of the full-detail frame are in it. Then gates on the merged code, `mise run land reactions-only-when-new`, harvest, close, and `5n` Step 4 (`task/reaction-1p-tune-and-film`).
 
 ## Evidence
+- Old reactions are not played (`23d0137e` on `reactions-only-when-new`, in review): a frame that is not drawn takes in the agents and counts their reactions as over (`pose::miss_reactions`); eight kinds of breakage each fail a test; a late join was told of no old blow in `skills_takeover` and `crush_1k`; all gates and smoke pass. After a stall of up to 1 s (`NEWS_S`) the served feed still tells of those blows as news.
 - Branch `origin/reaction-schema-and-pose` at `32da1f4a` (`1055d6c6..32da1f4a`, 6 commits, strict 7-file scope: `content/render/reactions.json`, `client/{reactions,reactions_test,pose,pose_test,main,main_test}.pmr`, `+4153 / -64`, zero edits in `core/`, `dev/fit_arms/`, `.work/`, or other `content/render/*.json`).
 - Targeted verbose proofs (`m2-drive-handoff/U-J6HJXFI5URRIX3N6-proofs-fix1.log`, `53 passed, 0 failed, 0 warnings`):
   - Replay/reset & backward seek (`High 1`): `battle1 == battle2_seq1 = 344.81 mm`, `rewind_forget_err = 0.0 m`, `rewind_direct_err = 0.0 m`.
@@ -57,6 +56,7 @@ Then gates, land, harvest, close, and `5n` Step 4 (`task/reaction-1p-tune-and-fi
   - Quiet `rob1.lan` `bench:gate --compare` (`32da1f4a` vs `1055d6c6`, `load1 0.11–0.64`): `render-tiered` `pose p99` `+0.04 ms` (`3.71` vs `3.67 ms`), `render-gate` (`reactions: on`) `+0.05 ms` within spread (`4.42` vs `4.37 ms`), `render-gate-crush` (`reactions: on`, dense Tier-0) `-0.88 ms` within spread (`9.30` vs `10.18 ms`) — all `<= +0.15 ms`.
   - Official combined `mise run bench:gate` (`rob1` CPU + `gpc21` RTX 3080 Ti): `render-tiered` `within` `2.67 / 4.08 ms`, `render-gate` `4.85 / 7.22 ms`, `render-gate-crush` `within` `8.86 / 13.57 ms` (all p99 `<= 16.67 ms`).
   - Low-contention `gpc21` `render_bench --detail full` paired A/B (`load 5.56–12.12`): Round 1 Fix1 `frame 7.52 / 11.83 ms`, `pose p99 +0.06 ms`; Round 2 Fix1 `frame 8.42 / 12.16 ms`, `pose p99 -0.33 ms` (both `<= 16.67 ms` and `<= +0.15 ms`).
+- Full detail on rob1 (`render-gate-full`, `4d9b2b97` against main at `c0e5803a`, two runs each): the processor's frame p99 17.58 against 17.62 ms, spread between runs of one build 0.81 ms; pose p99 13.57 against 14.11 ms, spread 1.65 ms. The reactions cost nothing that can be told from the noise. The bound of 16.67 ms set beforehand for the judged frame p99 is missed, at 18.69 ms (p50 13.37), and it is not theirs: main alone measures 17.62 ms. The game draws this scene in tiers, whose gates have limits; at full detail it only reports.
 
 ## Harvest
 - [ ] learning: Keep large inactive structs off `pose_standing`'s stack (`L-Q6YLI5KWYQJF77DR` extension) — per-frame `Limbs` scratch storage and outlined cold helpers eliminate the 352-byte zero-struct copy on inactive Tier-1/2 agents.

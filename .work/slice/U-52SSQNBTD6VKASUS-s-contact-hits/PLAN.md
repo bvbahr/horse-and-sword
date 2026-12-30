@@ -6,9 +6,10 @@
 - [x] Task 3a (`U-ABGZPVLRYKNDBM25`, `task/strikes-and-runner`, merged `46cf04f8`): `contact_hits: false` flag, `World` contact state & lifecycle, `core/battle/strikes.pmr`, and race-free generation-checked `Phase.Stand` (with dynamic `max_went_m`) and `Phase.Strike` in `runner.pmr` / `core/net/session.pmr` / `bench/battle/main.pmr`
 - [x] Task 3b (`U-LNAQXX26NWDSTRH3`, `task/contact-save-v31`, merged `17c60a10`): strict 1-byte bool codec (`core/bytes.pmr`), Save v31 (`landed` + `spent`, +2 B/agent = 131 B/agent exact), `SameContent` `can_hold_spent` validation, and no-rearming `EditedContent` reconciliation + post-restore sweep regression
 - [ ] Task 4 (`U-SMJ4P22EVVZE2PMN`, `task/sim-contact-resolution`): `touch_lands` under all 4 `D-ENMXGY6ZVKDLQPSP` rules, `foresee_stops`, 1t==4t and Save v31 proofs
+- [ ] Rule for a blow that starts inside a comrade: with the rules as decided and the cramped choice on, 81 of 5000 die in the 20 s crush against 1194 today. The owner's call is on the shelf's `drive-calls/2026-12-30-contact-in-a-crush/` (figures.md beside it); its answer goes into `core/battle/strikes.pmr` before Task 5 judges players by the same rule
 - [ ] Task 5 (`player-rewind-contact`): `rewind::History` (`pose`, `active_slot`), tick-by-tick `fight::judge_blows` (`Pending.next_tick`), `fight::judge_strikes` (`Strike.strike_tick`), `snapshot.pmr:305` enemy-only `AT_YOU` guard
 - [ ] Task 6 (`client-non-guard-stops`): non-guard contact stops in `client/{stops, served, pose}.pmr`, preserving `client/parry.pmr` (after `5h` Task A and `5n` Step 2 land)
-- [ ] Task 7 (`contact-hits-enable-and-trials`): enable `contact_hits: true` + tuned `cramped` radii, run `bench:trials`, `deb19` `bench:gate`, `bench:net`, `net:hash`, and post an independently reviewed `dert` sheet under `drive-calls/` for owner approval before merge
+- [ ] Task 7 (`contact-hits-enable-and-trials`): count hits by touch in `bench/battle/main.pmr` (it reads `w.blow`), have `client/observer.pmr` run `strikes::stand` and `strikes::strike`, enable `contact_hits: true` + tuned `cramped` radii, run `bench:trials`, `deb19` `bench:gate`, `bench:net`, `net:hash`, and post an independently reviewed `dert` sheet under `drive-calls/` for owner approval before merge
 
 ## Children
 - `U-ABGZPVLRYKNDBM25` (`task/strikes-and-runner`) — closed, merged `46cf04f8`
