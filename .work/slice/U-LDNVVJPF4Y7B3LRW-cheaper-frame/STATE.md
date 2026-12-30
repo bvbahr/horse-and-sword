@@ -24,7 +24,7 @@ Out: the shadows, the grass and the glow; a block shader in parts (B-QK2QSKFZ2LS
 - The figures and what each change gives stand in graphics-cost/report.md on the shelf, the trial's code in gfx-cost.patch beside it: to be read, not merged.
 - D-BL4EQ7G7ZG3F3M3I and D-BVLTGV3LTDOXIAG7 set the limits and the hosts. rob1 is measured under its lock (L-LMYAORUVHO3EOSPP), and its two chips as L-IQDG4DGGZLUJTBTG says.
 - L-4JVKHUTOUMHGEHVO: the memory that the threads write to decides what the card pays. L-PUYFYANPURGO4E47: compare two ways within one frame.
-- The campaign waits to build its lamp list on the new BLOCK_VERT (U-KP5QYBLBPWI2HXXB): tell its session before the buffer texture is begun, and when it has landed.
+- The campaign draws through the same block program on its own branch (U-KP5QYBLBPWI2HXXB) and waits for nothing here: its lamp list works with either way of handing over a block. Tell its session when the buffer texture has landed, since it moves its own drawing over then.
 - Threads were tried on Linux only; Windows and macOS have to be thought of.
 
 ## Next
