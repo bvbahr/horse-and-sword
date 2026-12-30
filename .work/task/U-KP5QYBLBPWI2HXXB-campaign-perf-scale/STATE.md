@@ -45,7 +45,7 @@ Out:
 
 ## Next
 Stages P1 and P2 are over, each reviewed and with a green `mise run check`.
-1. Stage P3 by `PLAN.md`: the design is reviewed (APPROVE, `campaign-spike/reviews/perf-p3-design-review-r2.md` on the shelf). P3.1 is merged. P3.2 (branch `campaign-p3-squares`) and P3.3 (`campaign-p3-blocks`) are being built side by side. Then P3.4, the blocks' programs, by whoever made the probe (its patch: `gpc21:/scratch/agent2/horse-and-sword/U-KP5QYBLBPWI2HXXB-land/probe.patch`), with the new pattern unless the owner says otherwise on `drive-calls/campaign-block-pattern` (sent 2026-12-30, watched). Then P3.5, whose shots go to the owner on a dert sheet.
+1. Stage P3 by `PLAN.md`: the design is reviewed (APPROVE, `campaign-spike/reviews/perf-p3-design-review-r2.md` on the shelf). P3.1 is merged. P3.2 (branch `campaign-p3-squares`) and P3.3 (`campaign-p3-blocks`) are being built side by side. Then P3.4, the blocks' programs, by whoever made the probe (its patch: `gpc21:/scratch/agent2/horse-and-sword/U-KP5QYBLBPWI2HXXB-land/probe.patch`), with the new pattern and about as many cracks in the plaster as today (the owner, 2026-12-31, `drive-calls/campaign-block-pattern`). Then P3.5, whose shots go to the owner on a dert sheet.
 2. Stage P4, by `PLAN.md`.
 
 The slowest day, 86-96 ms against 100, has little room. Should it need more, `ai_replan_minutes` 10 in place of 5 took about a tenth off on an earlier build, with nearly the same trade and chases; that is the owner's call.
