@@ -1,5 +1,5 @@
 ---
-phase: execute
+phase: finalize
 parent: U-6SKE3CVEM5GY7IKZ
 owner:
   - BR; agy lead
@@ -24,15 +24,14 @@ Out: `core/`, `content/`, `client/react_corr.pmr` (snapshot-interval correlation
 - Preallocated bounded tables only (zero post-init heap allocation on hot correlation paths; `early_reacts` cap `EARLY_REACTS_MOST = 256`, `pending_blocked` cap `PENDING_BLOCKED_MOST = 256`, `settled_ticks` cap `settled_ticks_cap(tick_hz)`).
 
 ## Next
-Create fresh worktree `/scratch/agent1/horse-and-sword/reaction-corr-tables` off `origin/main` (branch `reaction-corr-tables`), implement `client/react_tables.pmr` + exhaustive `client/react_tables_test.pmr`, pass independent `astra` review, and land via `mise run land` before running `U-MH3GTHCKXZS7C66M`.
+Finalized and merged onto `main` (`55632c68`); closing unit.
 
 ## Evidence
-<!-- Proof against success_criteria: test runs, commits, measurements. -->
+- Commit `e95f002f` merged onto `origin/main` as `55632c68` (`client/react_tables.pmr` 753 lines + `client/react_tables_test.pmr` 790 lines; zero edits to `core/`, `content/`, `client/served.pmr`, or `client/react_corr.pmr`).
+- Independent `astra` Round 1 review (`%286`, `openai-codex/gpt-6.3-astra`): `VERDICT: APPROVE` (`0 High`, `0 Medium`, `2 Low` test-strength nits harvested to `B-3V5RTYB2P57CWHWZ`).
+- Targeted tests (`--deny-warnings`): `client/react_tables_test.pmr` `6/6` (256-byte `early_matches_state`, forward coalescing/dominance/eviction, retirement under saturation, >4 live-window `settled_ticks` without eviction floors, `pending_blocked` ascending-tick FIFO & age expiry, 22,000 inactive calls with `0` global scans), `client/served_test.pmr` `29/29`.
+- Full gates on clean `e95f002f`: `mise run check` PASS (`461` core, `310` client, `2` server, `104` dev, smoke `24/24`), cross-OS `pomar check . --deny-warnings --os {linux,macos,windows}` PASS, `pomar fmt --check`, `toolchain/check-line-starts.sh`, `reuse lint --lines`, `dp check` (`ok (1 root)`), `mise run net:hash` bit-identical 1t/4t (`0x34a5b8fbf1cdd8de`), `mise run save:resume` `4/4` PASS.
 
 ## Harvest
-<!-- Candidates found along the way. Finalize promotes or drops every unchecked item:
-     - [ ] decision: …   → record decision
-     - [ ] learning: …   → record learning
-     - [ ] backlog: …    → record backlog
-     - [ ] process: …    → retrospective (change the process, or drop it)
--->
+- [x] learning: `L-FQOMN7HYUGOKRLS5` (private per-victim active counters on bounded correlation tables guarantee O(1) inactive no-ops)
+- [x] backlog: `B-3V5RTYB2P57CWHWZ` (grouped `astra` Round 1 Low test nits in `client/react_tables_test.pmr`)

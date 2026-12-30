@@ -24,7 +24,7 @@ Out: `core/`, `content/`, `client/react_tables.pmr` (landed first in prerequisit
 - Must track `react_tick` (the originating tick of visible `track.react`, `0` for attacker `Checked` or cleared state) and clear visible reaction/rank on stale-gap / handover resets ONLY when `react_tick <= boundary` so genuinely post-gap forward reactions (`react_tick > told_at`, e.g. T100 latch → J201 forward Hit on frame 6 → stale-gap Snap200 on frame 6 → Snap201) preserve visibility and same-frame rank while stale pre-boundary reactions (`react_tick <= told_at`) clear as before.
 
 ## Next
-Queued behind `U-2KQYPHRPMFYVIP6X` (`task/reaction-corr-tables`). Once `U-2KQYPHRPMFYVIP6X` lands on `origin/main`, create worktree `/scratch/agent1/horse-and-sword/reaction-correlator-sm` off `origin/main`, implement `client/react_corr.pmr` + `client/react_corr_test.pmr` on `client/react_tables.pmr` with `react_tick` visible provenance, pass independent `astra` review, land via `mise run land`, and delete reference branch `reaction-correlator` (`2df73c26`).
+Unblocked (`U-2KQYPHRPMFYVIP6X` landed at `55632c68`). Create worktree `/scratch/agent1/horse-and-sword/reaction-correlator-sm` off `origin/main`, implement `client/react_corr.pmr` + `client/react_corr_test.pmr` on `client/react_tables.pmr` with `react_tick` visible provenance, pass independent `astra` review, land via `mise run land`, and delete reference branch `reaction-correlator` (`2df73c26`).
 
 ## Evidence
 <!-- Proof against success_criteria: test runs, commits, measurements. -->
