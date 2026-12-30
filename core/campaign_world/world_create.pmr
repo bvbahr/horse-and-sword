@@ -1,0 +1,641 @@
+// The making of a world from a pack's content, with room for all that it will come to hold.
+import "../graph"
+
+fn next_pow2(val: int) -> int {
+    let mut cap = 64
+    while cap < val {
+        set cap *= 2
+    }
+    return cap
+}
+
+fn build_graph_from_content(spec: *CampaignContent, allocator: *mut mem::Allocator) -> graph::Graph {
+    let node_x: Array[f64]                = spec.nodes.iter().map_into_array(mut allocator, { node => node.x_km })
+    let node_y: Array[f64]                = spec.nodes.iter().map_into_array(mut allocator, { node => node.y_km })
+    let links: Array[graph::AuthoredLink] = spec.edges.iter().map_into_array(mut allocator, { edge =>
+        graph::AuthoredLink(
+            a         = edge.from_node,
+            b         = edge.to_node,
+            length_km = edge.length_km,
+            cost      = edge.length_km * spec.surfaces[edge.surface].base_cost_per_km,
+        )
+    })
+    return graph::Graph.from_authored(node_x, node_y, links, mut allocator)
+}
+
+// Creates a live simulation world from validated content.
+pub fn World.create(spec: CampaignContent, allocator: *mut mem::Allocator) -> World {
+    let map         = build_graph_from_content(&spec, mut allocator)
+    let planner     = graph::Planner.for_graph(&map, mut allocator)
+    let nav         = build_nav_grid(&spec, mut allocator)
+    let nav_planner = NavPlanner.create(nav.cols * nav.rows, mut allocator)
+    let party_grid  = PartySpatialGrid.create(&spec, spec.parties.len(), mut allocator)
+    let edge_poly   = build_edge_poly_cache(&spec, &nav, mut allocator)
+    let track_grid  = TrackSpatialGrid.create(&spec, MAX_TRACKS, mut allocator)
+    let ai_cadence  = max(1, spec.movement_config.ai_replan_minutes)
+    let good_count  = spec.goods.len()
+    let troop_count = spec.troops.len()
+
+    let nodes = {
+        let mut out = Array[NodeState].with_cap(mut allocator, spec.nodes.len())
+        for node_spec in spec.nodes {
+            let mut bid_price = Array[int].with_len(mut allocator, good_count)
+            let mut ask_price = Array[int].with_len(mut allocator, good_count)
+            let lab_dom  = Array[f64].with_len(mut allocator, good_count)
+            let prod_day = Array[int].with_len(mut allocator, good_count)
+            let buy_day  = Array[int].with_len(mut allocator, good_count)
+            let sell_day = Array[int].with_len(mut allocator, good_count)
+            let mut partner = Array[int].with_len(mut allocator, good_count)
+            let tot_prod = Array[int].with_len(mut allocator, good_count)
+            let tot_buy  = Array[int].with_len(mut allocator, good_count)
+            let tot_sell = Array[int].with_len(mut allocator, good_count)
+            let mut r_pool = Array[int].with_len(mut allocator, troop_count)
+            for pool_spec in &node_spec.recruit_pools {
+                if pool_spec.troop_id >= 0 and pool_spec.troop_id < troop_count {
+                    set r_pool[pool_spec.troop_id] = pool_spec.initial
+                }
+            }
+            for g_idx in 0..good_count {
+                let base             = spec.goods[g_idx].base_price
+                set bid_price[g_idx] = max(1, (base * 9) / 10)
+                set ask_price[g_idx] = max(2, (base * 11) / 10)
+                set partner[g_idx]   = -1
+            }
+            mut out.push(mut allocator, NodeState(
+                bid_price               = bid_price,
+                ask_price               = ask_price,
+                silver                  = node_spec.initial_silver,
+                reserved_silver         = 0,
+                labour_domestic         = lab_dom,
+                labour_trade            = 0.0,
+                domestic_produced_today = prod_day,
+                bought_today            = buy_day,
+                sold_today              = sell_day,
+                trade_partner_today     = partner,
+                total_domestic_produced = tot_prod,
+                total_bought            = tot_buy,
+                total_sold              = tot_sell,
+                price_bias              = 1.0,
+                recruit_pool            = r_pool,
+            ))
+        }
+        out
+    }
+
+    let edges: Array[EdgeState] = spec.edges.iter().map_into_array(mut allocator, { edge_spec =>
+        EdgeState(
+            closed             = edge_spec.initial_closed,
+            flooded            = false,
+            toll_silver        = edge_spec.toll_silver,
+            controlling_office = edge_spec.controlling_office,
+            max_cart_load_kg   = edge_spec.max_cart_load_kg,
+        )
+    })
+
+    let size_speed_lut = {
+        let mut lut = Array[f64].with_len(mut allocator, 256)
+        for men_i in 0..256 {
+            set lut[men_i] = pow(200.0 / (200.0 + f64(men_i)), 0.4)
+        }
+        lut
+    }
+    let raider_ids = {
+        let mut out = Array[int].with_cap(mut allocator, 16)
+        for idx, pt_spec in spec.parties {
+            if pt_spec.kind == PartyKind.Raider {
+                mut out.push(mut allocator, idx)
+            }
+        }
+        out
+    }
+    let carter_merchant_ids = {
+        let mut out = Array[int].with_cap(mut allocator, 32)
+        for idx, pt_spec in spec.parties {
+            if pt_spec.kind == PartyKind.Carter or pt_spec.kind == PartyKind.Merchant {
+                mut out.push(mut allocator, idx)
+            }
+        }
+        out
+    }
+    let scheduled_party_ids = {
+        let mut out = Array[int].with_cap(mut allocator, 32)
+        for idx, pt_spec in spec.parties {
+            if pt_spec.kind != PartyKind.PlayerCompany and pt_spec.schedule.len() > 0 {
+                mut out.push(mut allocator, idx)
+            }
+        }
+        out
+    }
+
+    let offers = {
+        let mut out = Array[OfferState].with_cap(mut allocator, spec.offers.len())
+        for idx in 0..spec.offers.len() {
+            mut out.push(mut allocator, OfferState(
+                spec_index    = idx,
+                active        = true,
+                accepted_by   = -1,
+                fallback_used = false,
+                completed     = false,
+                expired       = false,
+                obligation_id = -1,
+            ))
+        }
+        out
+    }
+
+    let tracks = {
+        let mut out = Array[MapTrack].with_cap(mut allocator, MAX_TRACKS)
+        for _t_idx in 0..MAX_TRACKS {
+            mut out.push(mut allocator, MapTrack(
+                x_km         = 0.0,
+                y_km         = 0.0,
+                heading_rad  = 0.0,
+                created_min  = 0,
+                expires_min  = 0,
+                party_id     = -1,
+                party_kind   = PartyKind.Carter,
+                men          = 0,
+                speed_km_day = 0.0,
+                active       = false,
+            ))
+        }
+        out
+    }
+
+    let holdings_cap   = max(256, (spec.nodes.len() * good_count) + (spec.parties.len() * good_count) + 512)
+    let lot_hash_cap   = next_pow2((holdings_cap * 2) + 16)
+    let rights_cap     = max(256, (spec.offices.len() * 2) + 512)
+    let right_hash_cap = next_pow2((rights_cap * 2) + 16)
+    let obligs_cap     = max(256, (spec.offers.len() * 2) + 512)
+    let occurs_cap     = max(256, spec.initial_facts.len() + 1024)
+    let accts_cap      = max(512, (spec.people.len() * 2) + 2048)
+    let mover_words    = max(1, (spec.parties.len() + 63) / 64)
+
+    let offices: Array[OfficeState] = spec.offices.iter().map_into_array(mut allocator, { o_spec =>
+        OfficeState(
+            holder_person       = o_spec.holder_person,
+            controlled_edge     = o_spec.controlled_edge,
+            contested_by_person = o_spec.contested_by_person,
+            concession_fee      = o_spec.concession_fee,
+            support_holder      = 2,
+            support_rival       = 1,
+        )
+    })
+
+    let mut people = Array[PersonState].with_cap(mut allocator, spec.people.len())
+    for p_spec in spec.people {
+        let mut broad   = Array[f64].with_cap(mut allocator, p_spec.broad_skills.len())
+        let mut factors = Array[f64].with_cap(mut allocator, p_spec.skill_factors.len())
+        mut broad.extend(mut allocator, p_spec.broad_skills)
+        mut factors.extend(mut allocator, p_spec.skill_factors)
+        let mut favours = Array[FavourEntry].with_cap(mut allocator, p_spec.favours.len() + 4)
+        mut favours.extend_as(mut allocator, p_spec.favours, { fav =>
+            FavourEntry(toward_person = fav.toward_person, value = fav.value)
+        })
+        mut people.push(mut allocator, PersonState(
+            id              = p_spec.id,
+            name            = p_spec.name,
+            appearance_seed = p_spec.appearance_seed,
+            home_node       = p_spec.home_node,
+            household_id    = p_spec.household_id,
+            node            = p_spec.home_node,
+            party_id        = -1,
+            broad_skills    = broad,
+            skill_factors   = factors,
+            purse_silver    = p_spec.purse_silver,
+            reserved_silver = 0,
+            reliability     = p_spec.reliability,
+            favours         = favours,
+            caution         = p_spec.caution,
+            greed           = p_spec.greed,
+            is_player       = p_spec.is_player,
+            seat            = p_spec.seat,
+        ))
+    }
+
+    let mut found_player_party = 0
+    let parties = {
+        let mut out = Array[PartyState].with_cap(mut allocator, spec.parties.len())
+        for idx, pt_spec in spec.parties {
+            if pt_spec.kind == PartyKind.PlayerCompany {
+                set found_player_party = idx
+            }
+            set people[pt_spec.leader_person].party_id = idx
+            set people[pt_spec.leader_person].node     = pt_spec.start_node
+            let start_x                                = map.x[pt_spec.start_node]
+            let start_y                                = map.y[pt_spec.start_node]
+            let stacks                                 = {
+                let mut stack_arr = Array[TroopStack].with_cap(mut allocator, troop_count)
+                for t_idx in 0..troop_count {
+                    mut stack_arr.push(mut allocator, TroopStack(troop_id = t_idx, fit = 0, wounded = 0))
+                }
+                for entry in &pt_spec.initial_troops {
+                    if entry.troop_id >= 0 and entry.troop_id < troop_count {
+                        set stack_arr[entry.troop_id].fit += entry.qty
+                    }
+                }
+                stack_arr
+            }
+            mut out.push(mut allocator, PartyState(
+                leg_cost               = 0.0,
+                id                     = pt_spec.id,
+                name                   = pt_spec.name,
+                leader_person          = pt_spec.leader_person,
+                home_node              = pt_spec.home_node,
+                kind                   = pt_spec.kind,
+                men                    = pt_spec.men,
+                wounded                = 0,
+                stacks                 = stacks,
+                speed_km_per_day       = pt_spec.speed_km_per_day,
+                base_load_capacity_kg  = pt_spec.load_capacity_kg,
+                load_capacity_kg       = pt_spec.load_capacity_kg,
+                mounted_speed_mult     = 1.0,
+                cart_class_kg          = pt_spec.cart_class_kg,
+                posture                = pt_spec.posture,
+                node                   = pt_spec.start_node,
+                at_settlement          = pt_spec.start_node,
+                move_order             = MoveOrderKind.Idle,
+                target_x_km            = start_x,
+                target_y_km            = start_y,
+                target_party           = -1,
+                target_settlement      = -1,
+                steer_dx               = 0.0,
+                steer_dy               = 0.0,
+                order_seat             = -1,
+                route                  = Array[int].with_len(mut allocator, MAX_ROUTE_HOPS),
+                route_len              = 0,
+                route_next             = 0,
+                waypoints_x            = Array[f64].with_len(mut allocator, MAX_WAYPOINTS),
+                waypoints_y            = Array[f64].with_len(mut allocator, MAX_WAYPOINTS),
+                waypoint_len           = 0,
+                waypoint_next          = 0,
+                leg_edge               = -1,
+                leg_origin             = pt_spec.start_node,
+                leg_target             = pt_spec.start_node,
+                reversing              = false,
+                allow_clandestine      = false,
+                active_crossing_edge   = -1,
+                crossing_paid_edge     = -1,
+                disorganized_until_min = 0,
+                ai_replan_at_min       = 0,
+                arrived_at_min         = f64((spec.start_day - 1) * MINUTES_PER_DAY + spec.start_minute),
+                active_offer           = -1,
+                active_schedule_idx    = 0,
+                schedule_cycle         = 0,
+                wait_until_min         = 0,
+                respawn_at_min         = 0,
+                alive                  = true,
+                trade_good             = -1,
+                trade_dest             = -1,
+                trade_origin_node      = -1,
+                trade_agreed_silver    = 0,
+                carrying_trade         = false,
+            ))
+        }
+        out
+    }
+    let party_pose = {
+        let mut arr = Array[PartyPose].with_cap(mut allocator, spec.parties.len())
+        for pt_spec in &spec.parties {
+            let init_x = map.x[pt_spec.start_node]
+            let init_y = map.y[pt_spec.start_node]
+            mut arr.push(mut allocator, PartyPose(
+                x_km             = init_x,
+                y_km             = init_y,
+                prev_x_km        = init_x,
+                prev_y_km        = init_y,
+                heading_rad      = 0.0,
+                prev_heading_rad = 0.0,
+                leg_done         = 0.0,
+                track_dist_accum = 0.0,
+            ))
+        }
+        arr
+    }
+    let party_kind_u8 = {
+        let mut arr = Array[u8].with_cap(mut allocator, spec.parties.len())
+        for pt_spec in &spec.parties {
+            mut arr.push(mut allocator, u8(int(pt_spec.kind)))
+        }
+        arr
+    }
+    let player_party = found_player_party
+
+    let seats = {
+        let mut out = Array[SeatState].with_cap(mut allocator, 8)
+        for p_idx, person in people {
+            if person.is_player and person.seat >= 0 {
+                set people[p_idx].party_id = player_party
+                set people[p_idx].node     = parties[player_party].node
+                let mut heard_list = Array[LastHeardEntry].with_cap(mut allocator, spec.nodes.len())
+                for n_idx in 0..spec.nodes.len() {
+                    mut heard_list.push(mut allocator, LastHeardEntry(
+                        node             = n_idx,
+                        heard_at_min     = -1,
+                        source_person    = -1,
+                        ask_prices       = Array[int].with_len(mut allocator, good_count),
+                        stocks           = Array[int].with_len(mut allocator, good_count),
+                        crossing_flooded = false,
+                        has_heard        = false,
+                    ))
+                }
+                mut out.push(mut allocator, SeatState(
+                    seat           = person.seat,
+                    person_id      = p_idx,
+                    purpose_preset = 0,
+                    purpose_locked = false,
+                    last_heard     = heard_list,
+                ))
+            }
+        }
+        out
+    }
+
+    let start_total = (spec.start_day - 1) * MINUTES_PER_DAY + spec.start_minute
+    let mut world = World(
+        content                       = spec,
+        graph                         = map,
+        planner                       = planner,
+        nav                           = nav,
+        nav_planner                   = nav_planner,
+        node_grid                     = build_node_spatial_grid(&spec, mut allocator),
+        edge_poly                     = edge_poly,
+        party_grid                    = party_grid,
+        track_grid                    = track_grid,
+        allocator                     = allocator,
+        err_allocator                 = allocator,
+        day                           = spec.start_day,
+        minute_of_day                 = spec.start_minute,
+        total_minutes                 = start_total,
+        clock_accum_subticks          = 0,
+        weather_index                 = 0,
+        water_level                   = spec.weather_schedule[0].water_level,
+        visibility                    = spec.weather_schedule[0].visibility,
+        weather_speed                 = spec.weather_schedule[0].speed_mult,
+        water_override                = -1.0,
+        disable_carters               = false,
+        nodes                         = nodes,
+        edges                         = edges,
+        people                        = people,
+        offices                       = offices,
+        parties                       = parties,
+        holdings                      = Array[HoldingLot].with_cap(mut allocator, holdings_cap),
+        offers                        = offers,
+        rights                        = Array[RightRecord].with_cap(mut allocator, rights_cap),
+        obligations                   = Array[ObligationRecord].with_cap(mut allocator, obligs_cap),
+        occurrences                   = Array[OccurrenceRecord].with_cap(mut allocator, occurs_cap),
+        accounts                      = Array[AccountRecord].with_cap(mut allocator, accts_cap),
+        seats                         = seats,
+        pins                          = Array[PinRecord].with_cap(mut allocator, 64),
+        tracks                        = tracks,
+        track_write_idx               = 0,
+        diag_tracks_stamped           = 0,
+        diag_tracks_evicted_unexpired = 0,
+        diag_min_evict_age_min        = -1,
+        active_encounter              = -1,
+        aftermath                     = PendingAftermath(
+            active                = false,
+            encounter_id          = -1,
+            opponent_party_id     = -1,
+            verdict               = BattleVerdict.Undecided,
+            silver_plundered      = 0,
+            player_fit_before     = Array[int].with_len(mut allocator, troop_count),
+            player_fit_after      = Array[int].with_len(mut allocator, troop_count),
+            player_wounded_gained = Array[int].with_len(mut allocator, troop_count),
+            player_dead           = Array[int].with_len(mut allocator, troop_count),
+            enemy_fit_before      = Array[int].with_len(mut allocator, troop_count),
+            enemy_fit_after       = Array[int].with_len(mut allocator, troop_count),
+            enemy_dead            = Array[int].with_len(mut allocator, troop_count),
+        ),
+        encounters             = Array[EncounterRecord].with_cap(mut allocator, 512),
+        chronicle              = Array[ChronicleEntry].with_cap(mut allocator, CHRONICLE_CAP),
+        player_party           = player_party,
+        next_right_id          = 1,
+        next_oblig_id          = 1,
+        next_occur_id          = 1,
+        next_pin_id            = 1,
+        next_enc_id            = 1,
+        rng_state              = u64(spec.seed) ^ 0x9e3779b97f4a7c15,
+        extra                  = Array[int].with_len(mut allocator, #enum_count(RuleExtra)),
+        settlement_lot_idx     = Array[int].with_len(mut allocator, spec.nodes.len() * good_count),
+        party_lot_idx          = Array[int].with_len(mut allocator, spec.parties.len() * good_count),
+        lot_hash_keys          = Array[u64].with_len(mut allocator, lot_hash_cap),
+        lot_hash_vals          = Array[int].with_len(mut allocator, lot_hash_cap),
+        lot_hash_mask          = lot_hash_cap - 1,
+        lot_hash_count         = 0,
+        party_custody_good_qty = Array[int].with_len(mut allocator, spec.parties.len() * good_count),
+        party_cargo_kg         = Array[f64].with_len(mut allocator, spec.parties.len()),
+        party_base_no_terr     = Array[f64].with_len(mut allocator, spec.parties.len()),
+        most_seen_mult         = 0.0,
+        most_sight_mult        = 0.0,
+        party_sight_mult       = Array[f64].with_len(mut allocator, spec.parties.len()),
+        party_seen_mult        = Array[f64].with_len(mut allocator, spec.parties.len()),
+        party_men              = Array[i32].with_len(mut allocator, spec.parties.len()),
+        party_power_cache      = Array[f64].with_len(mut allocator, spec.parties.len()),
+        party_fast_leg         = Array[PartyFastLeg].with_len(mut allocator, spec.parties.len()),
+        party_pose             = party_pose,
+        party_kind_u8          = party_kind_u8,
+        party_wait_until       = Array[i32].with_len(mut allocator, spec.parties.len()),
+        edge_route_cache       = {
+            let mut arr = Array[graph::FastEdge].with_cap(mut allocator, spec.edges.len())
+            for _edge in 0..spec.edges.len() {
+                mut arr.push(mut allocator, graph::FastEdge(base_cost = -1.0, max_load = 0.0, toll_silver = i32(0), flags = u32(0)))
+            }
+            arr
+        },
+        adj_edge_route_cache = {
+            let mut arr = Array[graph::FastAdjEdge].with_cap(mut allocator, map.destination.len())
+            for _road in 0..map.destination.len() {
+                mut arr.push(mut allocator, graph::FastAdjEdge(base_cost = -1.0, max_load = 0.0, dest = i32(0), toll_silver = i32(0), flags = u32(0)))
+            }
+            arr
+        },
+        edge_load_tiers             = Array[f64].with_cap(mut allocator, 64),
+        edge_toll_tiers             = Array[int].with_cap(mut allocator, 64),
+        min_edge_cost_per_euclid_km = max(0.0, spec.min_cost_per_km),
+        cur_track_ttl_min           = max(30, spec.movement_config.track_ttl_min),
+        edge_closure_gen            = 1,
+        max_edge_toll               = 0,
+        route_scratch               = Array[int].with_len(mut allocator, MAX_ROUTE_HOPS),
+        route_cache                 = {
+            let mut arr = Array[RouteCacheEntry].with_cap(mut allocator, ROUTE_CACHE_SLOTS)
+            for _slot in 0..ROUTE_CACHE_SLOTS {
+                mut arr.push(mut allocator, RouteCacheEntry(
+                    gen         = i32(0),
+                    slab_off    = i32(0),
+                    origin      = u16(0),
+                    target      = u16(0),
+                    toll_tier   = i16(-1),
+                    load_tier   = i16(-1),
+                    hop_count   = i16(0),
+                    allow_cland = false,
+                    pad         = u8(0),
+                ))
+            }
+            arr
+        },
+        route_cache_slab       = Array[u16].with_len(mut allocator, ROUTE_CACHE_HOPS),
+        route_cache_slab_len   = 0,
+        route_cache_epoch      = 1,
+        route_state_id         = 1,
+        route_state_slot       = -1,
+        route_state_next_id    = 1,
+        route_state_count      = 0,
+        route_state_next_evict = 0,
+        route_state_ids        = [4]int(fill = 0),
+        route_state_hashes     = [4]u64(fill = u64(0)),
+        route_state_snaps      = {
+            let mut outer = Array[Array[graph::FastEdge]].with_cap(mut allocator, 4)
+            for _snap_i in 0..4 {
+                let mut inner = Array[graph::FastEdge].with_cap(mut allocator, spec.edges.len())
+                for _e_i in 0..spec.edges.len() {
+                    mut inner.push(mut allocator, graph::FastEdge(base_cost = -1.0, max_load = 0.0, toll_silver = i32(0), flags = u32(0)))
+                }
+                mut outer.push(mut allocator, inner)
+            }
+            outer
+        },
+        route_state_alt = {
+            let alt_elems = spec.nodes.len() * graph::ALT_LANDMARKS
+            let mut outer = Array[Array[f32]].with_cap(mut allocator, 4)
+            for _alt_i in 0..4 {
+                mut outer.push(mut allocator, Array[f32].with_len(mut allocator, alt_elems))
+            }
+            outer
+        },
+        person_has_active_right = Array[bool].with_len(mut allocator, spec.people.len()),
+        right_hash_keys         = Array[u64].with_len(mut allocator, right_hash_cap),
+        right_hash_exp          = Array[int].with_len(mut allocator, right_hash_cap),
+        right_hash_mask         = right_hash_cap - 1,
+        active_right_indices    = Array[int].with_cap(mut allocator, rights_cap),
+        next_right_expiry_min   = TIME_INF,
+        active_offer_indices    = Array[int].with_cap(mut allocator, max(16, spec.offers.len())),
+        next_offer_deadline_min = TIME_INF,
+        open_obligation_indices = Array[int].with_cap(mut allocator, obligs_cap),
+        next_oblig_deadline_min = TIME_INF,
+        open_obl_by_target_head = Array[int].with_len(mut allocator, spec.nodes.len()),
+        open_obl_by_target_next = Array[int].with_cap(mut allocator, obligs_cap),
+        resident_head           = Array[int].with_len(mut allocator, spec.nodes.len()),
+        resident_prev           = Array[int].with_len(mut allocator, spec.people.len()),
+        resident_next           = Array[int].with_len(mut allocator, spec.people.len()),
+        resident_node           = Array[int].with_len(mut allocator, spec.people.len()),
+        person_account_head     = Array[int].with_len(mut allocator, spec.people.len()),
+        person_account_next     = Array[int].with_cap(mut allocator, accts_cap),
+        active_mover_bits       = Array[u64].with_len(mut allocator, mover_words),
+        prev_sync_bits          = Array[u64].with_len(mut allocator, mover_words),
+        prev_sync_ids           = Array[i32].with_cap(mut allocator, spec.parties.len()),
+        ai_cadence              = ai_cadence,
+        sched_heap_pid          = Array[int].with_len(mut allocator, max(1, spec.parties.len())),
+        sched_heap_due          = Array[int].with_len(mut allocator, max(1, spec.parties.len())),
+        sched_heap_pos          = Array[int].with_len(mut allocator, spec.parties.len()),
+        sched_heap_len          = 0,
+        action_text_slab        = Array[u8].with_len(mut allocator, 8 * CHRONICLE_TEXT_MAX),
+        action_text_cursor      = 0,
+        event_text_slab         = Array[u8].with_len(mut allocator, EVENT_TEXT_SLAB_BYTES),
+        event_text_used         = 0,
+        idle_carter_at          = Array[int].with_len(mut allocator, spec.nodes.len()),
+        idle_carter_next        = Array[int].with_len(mut allocator, spec.parties.len()),
+        size_speed_lut          = size_speed_lut,
+        raider_ids              = raider_ids,
+        carter_merchant_ids     = carter_merchant_ids,
+        scheduled_party_ids     = scheduled_party_ids,
+        counters                = WorldCounters(
+            days_run                   = 0,
+            transfers                  = 0,
+            reserves                   = 0,
+            planner_runs               = 0,
+            carters_dispatched         = 0,
+            mid_leg_reversals          = 0,
+            player_reversals           = 0,
+            offers_fallback            = 0,
+            breaches                   = 0,
+            occurrences                = 0,
+            reports_shared             = 0,
+            encounters_derived         = 0,
+            rule_evaluations           = 0,
+            rule_faults                = 0,
+            domestic_produced          = Array[int].with_len(mut allocator, good_count),
+            external_goods_replenished = Array[int].with_len(mut allocator, good_count),
+            salvage_goods_created      = Array[int].with_len(mut allocator, good_count),
+            respawn_goods_created      = Array[int].with_len(mut allocator, good_count),
+            goods_consumed             = Array[int].with_len(mut allocator, good_count),
+            salvage_goods_discarded    = Array[int].with_len(mut allocator, good_count),
+            respawn_silver_created     = 0,
+        ),
+    )
+
+    for p_idx in 0..world.parties.len() {
+        recompute_party_roster_stats(&mut world, p_idx)
+    }
+
+    rebuild_holding_caches(&mut world)
+    rebuild_accounts_index(&mut world)
+    for n_idx, node_spec in spec.nodes {
+        for g_idx, qty in node_spec.initial_stocks {
+            if qty > 0 {
+                add_stock(&mut world, OwnerKind.Settlement, n_idx, CustodianKind.Settlement, n_idx, g_idx, qty)
+            }
+        }
+    }
+    for p_idx, pt_spec in spec.parties {
+        for g_idx, qty in pt_spec.initial_cargo {
+            if qty > 0 {
+                let owner_kind = if pt_spec.kind == PartyKind.PlayerCompany then OwnerKind.Person else OwnerKind.Party
+                let owner_id   = if pt_spec.kind == PartyKind.PlayerCompany then pt_spec.leader_person else p_idx
+                add_stock(&mut world, owner_kind, owner_id, CustodianKind.Party, p_idx, g_idx, qty)
+            }
+        }
+    }
+
+    for fact in spec.initial_facts {
+        let occ_id  = world.next_occur_id
+        let occ_idx = world.occurrences.len()
+        set world.next_occur_id += 1
+        mut world.occurrences.push(mut world.allocator, OccurrenceRecord(
+            id                   = occ_id,
+            at_min               = start_total,
+            node                 = fact.node,
+            edge                 = -1,
+            actor_person         = fact.actor_person,
+            advocate_person      = fact.advocate_person,
+            public_act           = fact.public_act,
+            private_terms        = fact.private_terms,
+            fact_tag             = fact.fact_tag,
+            subject_id           = fact.node,
+            covert               = fact.covert,
+            resolved_consequence = false,
+        ))
+        for knower in fact.known_by {
+            let is_actor = knower == fact.actor_person or knower == fact.advocate_person
+            let _added   = grant_or_upgrade_account(
+                &mut world,
+                knower,
+                occ_id,
+                occ_idx,
+                if is_actor then KnowledgeSource.DirectWitness else KnowledgeSource.Reported,
+                if is_actor then knower else fact.actor_person,
+                knows_private = is_actor,
+            )
+        }
+        for suspecter in fact.suspected_by {
+            let _added = grant_or_upgrade_account(
+                &mut world,
+                suspecter,
+                occ_id,
+                occ_idx,
+                KnowledgeSource.Suspicion,
+                -1,
+                knows_private = false,
+            )
+        }
+    }
+
+    rebuild_derived_caches(&mut world)
+    refresh_weather_and_rules(&mut world)
+    prebuild_weather_route_states(&mut world)
+    reprice_all_nodes(&mut world)
+    for seat_idx in 0..world.seats.len() {
+        record_direct_observation(&mut world, seat_idx, world.parties[world.player_party].node)
+    }
+    return world
+}
