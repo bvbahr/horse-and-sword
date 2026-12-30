@@ -37,8 +37,9 @@ using the plain score.
     step = work * rate * (half / (half + score))^2
 
 `rate`, `half` and what each kind of work is worth are values of the pack. The steps shrink for ever and never reach nought,
-so 100 is only a place where they have become small; nothing on the way refuses a high score except the battle's own loader,
-at 1000, which this rule does not reach in play. Everybody learns at the same rate, and no random number is drawn. The
+so 100 is only a place where they have become small. A score may start at 1,000 at most, and a save, a row and a battle
+refuse one above `SCORE_MOST`, 5,000. Play cannot get there, because the loader bounds `rate` and `half` and the code bounds
+the work that one battle may count (`growth.pmr`). Everybody learns at the same rate, and no random number is drawn. The
 function also keeps the last cause, and renews what is kept from a skill: the caches of the party the person leads or rides
 with (`encounter.pmr#refresh_party_caches`) and the highest Scouting. Loading a save renews those anyway, so growth that did
 not would make a resumed campaign differ from one that never stopped.

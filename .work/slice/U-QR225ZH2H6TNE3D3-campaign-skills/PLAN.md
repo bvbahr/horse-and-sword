@@ -18,11 +18,12 @@ done before step 2, since both need only step 1.
       Outcomes change only where a cap or a factor did something.
 - [ ] 2. The function that raises a score, its cause, what it renews, the state digest, the save, and the row that tells a
       company's seats. Nothing in play calls it yet; the tests do. When a score rises the highest Scouting is raised with a
-      `max`, never by a scan. A save refuses a score above 1,000, so a test shows that 10,000 battles at the fastest rate a
-      pack may set stay below that.
+      `max`, never by a scan. A save refuses a score above `SCORE_MOST`, so a test shows that 10,000 battles of the most
+      work that one may count, at the fastest pace a pack may set, stay below that.
 - [x] 3. Tidying from the review of step 1, then into the battle: the connected players' people from `core/campaign_net/host.pmr` into `BattleSpec` and over its wire,
       fixture and assignments in `BuiltBattle.build`.
-- [ ] 4. Out of the battle: the tally in `core/net/fight.pmr`, `BattleResult`, credit in `apply_combat_outcome`.
+- [ ] 4. Out of the battle: the tally in `core/net/fight.pmr`, `BattleResult`, credit in `apply_combat_outcome`. The work of
+      one battle never goes over `GROWTH_WORK_MOST`, however many foes were met.
 - [ ] 5. The campaign skill the owner picks: its moment of work, its credit, its effect past 100 and for a second player.
 - [ ] 6. What the player sees: the aftermath lines, the skills page, Help.
 - [ ] 7. Starting values and pace from the owner's answers, in both packs; the table of scores after so many fights.
