@@ -1,5 +1,5 @@
 ---
-phase: execute
+phase: finalize
 parent: U-QR225ZH2H6TNE3D3
 owner:
   - claude (agent2)
@@ -33,6 +33,8 @@ Out: growth, the row to the client, `BattleSpec`, weapon familiarity (ranks), st
 
 ## Evidence
 <!-- Proof against success_criteria: test runs, commits, measurements. -->
+- Commits c7630c9f, 5c26cb51, 0e8eb944, 4bfd12d8, ca1aaa61. On ca1aaa61: mise run check exit 0 (1,216 pomar tests and the three Python suites), mise run run:campaign-smoke PASS (41 battle frames, aftermath shown, 0 GL errors).
+- Independent Claude review of 83c2a0ba..ca1aaa61: merge, nine findings, all low. It recomputed all 120 authored scores (each is the old score times the old multiplier) and followed most_scouting through every way a world is made. The findings are taken into steps 2 and 3 of the slice's plan and one backlog item.
 
 ## Harvest
 <!-- Candidates found along the way. Finalize promotes or drops every unchecked item:
@@ -41,3 +43,6 @@ Out: growth, the row to the client, `BattleSpec`, weapon familiarity (ranks), st
      - [ ] backlog: …    → record backlog
      - [ ] process: …    → retrospective (change the process, or drop it)
 -->
+- [x] decision: how a pack's skills and the battle's are tied together (D-2TXK4K2EY54BKE2O)
+- [x] backlog: companies larger than a battle can hold (B-VKIASH6IN5WYL5BK)
+- [x] learning: a new test can pass for the wrong reason, here because the witness was listed in a nearer town; dropped as a record, since the briefs of the next steps ask for each new test to be seen failing

@@ -7,14 +7,17 @@ skills table of Help in `campaign_client/panels.pmr` reads the cap, and `campaig
 step 2 (`core/campaign_net/{rows,view}.pmr`), step 5 if it is Scouting (the Sight tab in `panels.pmr`) and step 6.
 
 ## Steps
-One after another, one coder at a time: they meet in `encounter.pmr`, the save, the digest and `BattleResult`.
+One after another, one coder at a time: they meet in `encounter.pmr`, the save, the digest and `BattleResult`. Step 3 needs
+only step 1, so it goes before step 2 for as long as `familiarity` has no answer; "now" would add a rank to what it carries.
 - [x] 0. Design and plan reviewed by an independent Claude; the owner's sheet out and watched.
-- [ ] 1. One list: `battle_skill` on a pack's skill, the battle's skill rules read with the pack and in the content digest, no
+- [x] 1. One list: `battle_skill` on a pack's skill, the battle's skill rules read with the pack and in the content digest, no
       cap, no factors; the highest Scouting kept; both packs, both help pages, the bench's made land, `world_create`, the save.
       Outcomes change only where a cap or a factor did something.
 - [ ] 2. The function that raises a score, its cause, what it renews, the state digest, the save, and the row that tells a
-      company's seats. Nothing in play calls it yet; the tests do.
-- [ ] 3. Into the battle: the connected players' people from `core/campaign_net/host.pmr` into `BattleSpec` and over its wire,
+      company's seats. Nothing in play calls it yet; the tests do. When a score rises the highest Scouting is raised with a
+      `max`, never by a scan. A save refuses a score above 1,000, so a test shows that 10,000 battles at the fastest rate a
+      pack may set stay below that.
+- [ ] 3. Tidying from the review of step 1, then into the battle: the connected players' people from `core/campaign_net/host.pmr` into `BattleSpec` and over its wire,
       fixture and assignments in `BuiltBattle.build`.
 - [ ] 4. Out of the battle: the tally in `core/net/fight.pmr`, `BattleResult`, credit in `apply_combat_outcome`.
 - [ ] 5. The campaign skill the owner picks: its moment of work, its credit, its effect past 100 and for a second player.
