@@ -45,20 +45,25 @@ export HAS_BUILD HAS_OUT XDG_CACHE_HOME
 mkdir -p "$HAS_OUT"
 
 EXE=
+# What CC is unless the host says otherwise. Without one pomar takes the host's cc.
+default_cc=
 case $(uname -s) in
     # Windows executables are named with an extension; the tasks run under Git Bash there.
     MINGW* | MSYS* | CYGWIN*) EXE=.exe ;;
-    # pomar builds through CC, else through the host's cc: gcc on most of Linux, clang on macOS. Two compilers make two
-    # programs, and hosts are to play and measure the same one, so Linux is told clang, whose frames and battle ticks
-    # are the shorter, and a host that lacks it stops here instead of going on with another.
+    # The host's cc is gcc on most of Linux and clang on macOS. Two compilers make two programs, and hosts are to play
+    # and measure the same one, so Linux is told clang, whose frames and battle ticks are the shorter.
+    # -fno-strict-aliasing: pomar numbers its structs anew in each C file, and a release build is optimised across the
+    # files. clang then takes one struct for two, and misses what is written to it through another pointer
+    # (toolchain/aliasing_test.pmr).
+    # --as-needed: pomar links libGL, though SDL is what opens it, and only once the game asks for a window. Debian's
+    # gcc leaves out a library that nothing calls; clang has to be told, or the client would not start without libGL.
     Linux)
+        default_cc="clang -fno-strict-aliasing -Wl,--as-needed"
         if [[ -z ${CC:-} ]]; then
-            if ! command -v clang > /dev/null; then
-                echo "clang is not installed, and the game is built with it: sudo apt-get install clang" >&2
-                echo "(toolchain/apt-packages.txt names all that a Linux host needs). CC=<compiler> builds with another." >&2
-                exit 1
-            fi
-            CC=clang
+            CC=$default_cc
+            # No reason to stop: a commit of docs needs no compiler, and pomar stops where it does, never taking another.
+            command -v clang > /dev/null ||
+                echo "clang is not installed, and the game is built with it: sudo apt-get install clang, or set CC" >&2
         fi
         export CC
         ;;
