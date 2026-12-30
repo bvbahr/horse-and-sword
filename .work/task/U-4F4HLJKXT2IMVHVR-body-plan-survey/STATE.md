@@ -1,5 +1,5 @@
 ---
-phase: execute
+phase: finalize
 parent: U-JM45EQVSSFFE54JJ
 owner:
   - BR; agent2 roster research
@@ -27,6 +27,7 @@ TODO: what is already true, what must stay true, resources available.
 
 ## Evidence
 <!-- Proof against success_criteria: test runs, commits, measurements. -->
+- Shelf 0f149d1: http://10.11.1.21:8766/_/s/y6244vb5dd and http://10.11.1.21:8766/_/s/zmjdmaaly2. Checked exact equality of 215 unique game/name keys; 17 proposed families and 14 travel cycles. Owner choice applied. No game changes.
 
 ## Harvest
 <!-- Candidates found along the way. Finalize promotes or drops every unchecked item:
