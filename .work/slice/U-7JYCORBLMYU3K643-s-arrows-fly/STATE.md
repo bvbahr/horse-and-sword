@@ -31,8 +31,7 @@ Out: the wire and the look of arrows (s-arrows-seen), bows and archer troops in 
 
 
 ## Next
-<!-- The cursor of the unit being worked: what is about to happen, and for a held unit the reason first.
-     Rewrite it freely. A unit with open children keeps none: its present is its children. -->
+Waits for slice/s-contact-hits to close. Then run the volley probe again on that main, and open the task that wires missiles into the world, the runner and the save, with a fixture-only shooter.
 
 ## Evidence
 <!-- Proof against success_criteria: test runs, commits, measurements. -->
