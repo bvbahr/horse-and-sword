@@ -37,9 +37,10 @@ Out:
 - Reference design doc: pushed on `dert` shelf at `m2-drive-handoff/s-body-reactions-plan-REPORT.md` (original copy `gpc21:/scratch/agent1/horse-and-sword/scratch/s-body-reactions-plan/REPORT.md`, §2–§3, §5.2 Task 2).
 
 ## Next
-On `reactions-only-when-new` (the reactions at `4d9b2b97` with main and the battle clock in): a coder mends the last fault, old reactions replayed after a minimised window and at a late join, has the clock's tests run with reactions on, and drops `pose::forget_forms`. Then one review of that change alone, gates, put the row of `U-J6HJXFI5URRIX3N6-verify1/gate-row.jsonl` (scratch) into `bench/results/gate.jsonl`, land that branch, harvest, close, and `5n` Step 4 (`task/reaction-1p-tune-and-film`).
+`reactions-only-when-new` is in its one review (`1379aeb2..23d0137e`); main and the row of the full-detail frame are in it. Then gates on the merged code, `mise run land reactions-only-when-new`, harvest, close, and `5n` Step 4 (`task/reaction-1p-tune-and-film`).
 
 ## Evidence
+- Old reactions are not played (`23d0137e` on `reactions-only-when-new`, in review): a frame that is not drawn takes in the agents and counts their reactions as over (`pose::miss_reactions`); eight kinds of breakage each fail a test; a late join was told of no old blow in `skills_takeover` and `crush_1k`; all gates and smoke pass. After a stall of up to 1 s (`NEWS_S`) the served feed still tells of those blows as news.
 - Branch `origin/reaction-schema-and-pose` at `32da1f4a` (`1055d6c6..32da1f4a`, 6 commits, strict 7-file scope: `content/render/reactions.json`, `client/{reactions,reactions_test,pose,pose_test,main,main_test}.pmr`, `+4153 / -64`, zero edits in `core/`, `dev/fit_arms/`, `.work/`, or other `content/render/*.json`).
 - Targeted verbose proofs (`m2-drive-handoff/U-J6HJXFI5URRIX3N6-proofs-fix1.log`, `53 passed, 0 failed, 0 warnings`):
   - Replay/reset & backward seek (`High 1`): `battle1 == battle2_seq1 = 344.81 mm`, `rewind_forget_err = 0.0 m`, `rewind_direct_err = 0.0 m`.
