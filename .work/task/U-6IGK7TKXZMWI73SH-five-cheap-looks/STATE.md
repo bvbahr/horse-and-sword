@@ -26,11 +26,14 @@ Out: shadows (B-RSSEXPENBJ2NKHO4), grass (B-FHHE2WEZWOELOG7N), glow, ambient sha
 
 
 ## Next
-<!-- The cursor of the unit being worked: what is about to happen, and for a held unit the reason first.
-     Rewrite it freely. A unit with open children keeps none: its present is its children. -->
+The branch cheap-looks (55e2778e) waits for its second review and for `mise run check`. Both clean: `mise run land cheap-looks`, harvest, close, delete the worktree and the old client in scratch, give the owner the pictures.
 
 ## Evidence
 <!-- Proof against success_criteria: test runs, commits, measurements. -->
+- - The five looks show in gritty_lowfi by themselves, with their values in content (the style files, atmosphere.json, sides.json) and no trial flag: branch cheap-looks, 7fa89cc8 to 17414166. 21 pairs of pictures, two faults mended and two films stand on the shelf in cheap-looks/.
+- - Cost on gpc21's RTX, gfx_bench_5k at 1920x1080, old and new client in turn: 1.955 to 2.063 ms at p50, so 0.11 ms more where 0.2 was allowed.
+- - The lead looked through the pairs of dawn, evening, dusk, midnight and all eight styles: none is worse to read. Men and horses are lighter in the dark, by 3.3 levels of 255 at dusk and 1.2 at midnight, since a style's fill is one value for all hours.
+- - In motion the ground is about as steady as before: with the camera's movement taken out, 1.54 levels from frame to frame against 1.50 at 2 to 4 m in a walk, 1.74 against 1.53 at 4 to 8 m in a gallop, and less than before further out.
 
 ## Harvest
 <!-- Candidates found along the way. Finalize promotes or drops every unchecked item:
@@ -39,3 +42,5 @@ Out: shadows (B-RSSEXPENBJ2NKHO4), grass (B-FHHE2WEZWOELOG7N), glow, ambient sha
      - [ ] backlog: …    → record backlog
      - [ ] process: …    → retrospective (change the process, or drop it)
 -->
+- [ ] learning: a ground pattern has to fade by how much ground a pixel covers, not by distance alone, or it shimmers from above and when galloping
+- [ ] learning: the edge of anything drawn as squares far off has to be blended over a pixel, or it jumps whole pixels in a slow turn
