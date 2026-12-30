@@ -29,15 +29,16 @@ Out: how a stop without a guard is drawn (Task 6 of the slice), switching `conta
 
 
 ## Next
-A coder starts as soon as one of the three slots is free.
+Built on `player-rewind-contact` (`ccb2deb7..ba4bf81b`), under review. Then at most one fix round, main merged in, the gates (a whole `mise run check` first of all, which has not passed yet), `bench:gate -- sim` on its own host, and landing with `contact_hits` still off.
 
 ## Evidence
-<!-- Proof against success_criteria: test runs, commits, measurements. -->
+- `ba4bf81b` (2026-12-30, the coder's figures, under review; logs in `gpc21:/scratch/agent2/horse-and-sword/U-S7CIYEA4G35ZRLLO-coder1/`): criteria 1 to 5 each held by tests in `core/net/contact_blows_test.pmr`, first touch also by brute force in the crush fuzz of `core/net/fight_test.pmr`, and a soak of 60 seeds of 1,500 ticks broke no rule. Some 60 breakages tried; the one real fault they showed (a player who leaves a body and comes back still landed its blow) is mended.
+- The host's tick on deb38, 5,040 men and 8 players, median p50 / p99 in ms, switch on: 2.69 / 3.34 before, 2.56 / 3.13 after; switch off 2.52 / 3.15 and 2.49 / 3.15. The paced run was over its 8 ms there before the change as well, so the budget is not proven until `bench:gate` runs on its own host.
+- Gates on `ba4bf81b`: all pass but two. `mise run check` failed three times on tests out of time at 30 s on the loaded host: once a save test in `core`, else tests of the untouched `client` and one of `dev/smoke_xvfb_test.py`; `core` passed whole twice. The smoke passed with one job at a time only.
 
 ## Harvest
-<!-- Candidates found along the way. Finalize promotes or drops every unchecked item:
-     - [ ] decision: …   → record decision
-     - [ ] learning: …   → record learning
-     - [ ] backlog: …    → record backlog
-     - [ ] process: …    → retrospective (change the process, or drop it)
--->
+- [ ] decision: amend D-LNJPTNUS33QTGKEP: a player's avatar carries `spent` too when a host judges
+- [ ] learning: on foot the trust in a player's stated place counts per tick, so at a high delay the first ticks of a strike may use the host's place
+- [ ] backlog: `w.react` is not in the save, so the numbers of reactions start anew after a resume (true before this task)
+- [ ] backlog: three client tests write to fixed paths under `/tmp` and fail when another user owns them
+- [ ] owner, with Task 7: within about 1.6 m every thrust starts inside the foe and is blocked at once; and a player hears nothing of a soldier's blow that starts inside them
