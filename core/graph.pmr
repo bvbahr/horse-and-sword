@@ -42,15 +42,6 @@ pub struct FastEdge {
     pub flags:       u32,   // bit 0 = clandestine, bit 1 = requires_pass
 }
 
-// 32-byte CSR-ordered adjacency edge for sequential cache-line ALT traversal (zero g_dest/g_eid/edges[eid] indirection).
-pub struct FastAdjEdge {
-    pub base_cost:   f64,
-    pub max_load:    f64,
-    pub dest:        i32,
-    pub toll_silver: i32,
-    pub flags:       u32,
-}
-
 struct Road { a: int, b: int, length: f64, cost: f64 }
 
 pub fn Graph.generate(params: MapParams, allocator: *mut mem::Allocator) -> Graph {
@@ -448,28 +439,63 @@ pub fn route_to_best(
     return trace(planner, from, best, mut route)
 }
 
-// Party-aware A* with dynamic edge costs: `edge_cost(edge_id)` returns < 0.0 for impassable edges (flooded,
-// over cart load limit, or lacking passage). `min_cost_per_km` scales Euclidean distance so the heuristic stays
-// admissible even on fast roads or mounted travel.
-pub fn route_to_dynamic(
-    planner:         *mut Planner,
-    graph:           *Graph,
-    from:            int,
-    target:          int,
-    min_cost_per_km: f64,
-    mut route:       []mut int,
-    edge_cost:       #block(edge: int) -> f64,
+// What a search for a party goes by to tell how much a node is still from the target at least: how far each landmark is
+// from the target, or, where it has no landmarks to go by, the straight line and the least that a km can cost.
+pub struct Guide {
+    cost_per_km: f64,
+    landmarks:   []f32,
+    goal:        [ALT_LANDMARKS]f32,
+}
+
+pub fn Guide.by_distance(cost_per_km: f64) -> Guide {
+    return Guide(cost_per_km = cost_per_km, landmarks = [], goal = [ALT_LANDMARKS]f32(fill = f32(-1.0)))
+}
+
+// `landmarks` is the table of `build_alt_landmarks`. A landmark tells something only if there is a way from it to both
+// ends, and then there is one to every node between.
+pub fn Guide.by_landmarks(landmarks: []f32, from: int, target: int) -> Guide {
+    let mut goal = [ALT_LANDMARKS]f32(fill = f32(-1.0))
+    for lm_k in 0..ALT_LANDMARKS {
+        if landmarks[(from * ALT_LANDMARKS) + lm_k] >= f32(0.0) {
+            set goal[lm_k] = landmarks[(target * ALT_LANDMARKS) + lm_k]
+        }
+    }
+    return Guide(cost_per_km = 0.0, landmarks = landmarks, goal = goal)
+}
+
+// By how much a node and the target differ in how far they are from a landmark, so much at least is it from one to the
+// other. The factor makes up for the rounding of the table.
+fn estimate(guide: *Guide, graph: *Graph, node: int, target: int) -> f64 {
+    if guide.landmarks.len() == 0 {
+        return distance_between(graph, node, target) * guide.cost_per_km
+    }
+    let base = node * ALT_LANDMARKS
+    let mut most = f32(0.0)
+    for lm_k in 0..ALT_LANDMARKS {
+        if guide.goal[lm_k] >= f32(0.0) {
+            set most = max(most, abs(guide.landmarks[base + lm_k] - guide.goal[lm_k]))
+        }
+    }
+    return f64(most) * 0.9999
+}
+
+// The cheapest route from one node to another for a party (A*). `road_cost` tells what a road costs it, by the road's place
+// in the rows of the graph, below 0 when it cannot take the road. Writes the route like `route_to`.
+pub fn route_for_party(
+    planner:   *mut Planner,
+    graph:     *Graph,
+    guide:     *Guide,
+    from:      int,
+    target:    int,
+    mut route: []mut int,
+    road_cost: #block(road: int) -> f64,
 ) -> int {
     if from == target {
         return 0
     }
-    let scale  = max(min_cost_per_km, 0.0)
-    let tgt_x  = graph.x[target]
-    let tgt_y  = graph.y[target]
     let search = begin(mut planner, from)
     while planner.heap.len > 0 {
-        let entry = pop(&mut planner.heap)
-        let node  = int(entry.node)
+        let node = int(pop(&mut planner.heap).node)
         if planner.nodes[node].closed == search {
             continue
         }
@@ -485,7 +511,7 @@ pub fn route_to_dynamic(
             if nb_node.closed == search {
                 continue
             }
-            let cost = edge_cost(graph.edge_id[road])
+            let cost = road_cost(road)
             if cost < 0.0 {
                 continue
             }
@@ -496,91 +522,29 @@ pub fn route_to_dynamic(
             set nb_node.stamp    = search
             set nb_node.cost     = candidate
             set nb_node.previous = i32(node)
-            let estimate         = distance(graph.x[neighbour] - tgt_x, graph.y[neighbour] - tgt_y) * scale
-            push(&mut planner.heap, Entry(priority = candidate + estimate, node = i32(neighbour), pad = i32(0)))
+            let priority         = candidate + estimate(guide, graph, neighbour, target)
+            push(&mut planner.heap, Entry(priority = priority, node = i32(neighbour), pad = i32(0)))
         }
     }
     return 0
 }
 
-// Zero-indirect-call exact A* over pre-evaluated `FastEdge` array (exact parity with `route_to_dynamic`
-// for parties without active passage rights; avoids per-edge closure dispatch overhead).
-pub fn route_to_fast_edges(
-    planner:            *mut Planner,
-    graph:              *Graph,
-    edges:              []FastEdge,
-    from:               int,
-    target:             int,
-    min_cost_per_km:    f64,
-    allow_clandestine:  bool,
-    load_need:          f64,
-    leader_free_silver: int,
-    mut route:          []mut int,
-) -> int {
-    if from == target {
-        return 0
+// What a road costs a party, or -1.0 when it cannot take it. A toll of one silver weighs as much as 0.15 of cost, and has to
+// be paid at once. Neither who passes by right nor who goes by a hidden road pays it.
+pub fn cost_for_party(road: *FastEdge, load_kg: f64, silver: int, allow_clandestine: bool, by_right: bool) -> f64 {
+    let is_hidden = (road.flags & u32(1)) != u32(0)
+    if road.base_cost < 0.0 or load_kg > road.max_load or (is_hidden and not allow_clandestine) {
+        return -1.0
     }
-    let scale   = max(min_cost_per_km, 0.0)
-    let graph_x = graph.x.slice(0, graph.x.len())
-    let graph_y = graph.y.slice(0, graph.y.len())
-    let g_first = graph.first.slice(0, graph.first.len())
-    let g_dest  = graph.destination.slice(0, graph.destination.len())
-    let g_eid   = graph.edge_id.slice(0, graph.edge_id.len())
-    let tgt_x   = graph_x[target]
-    let tgt_y   = graph_y[target]
-    let search  = begin(mut planner, from)
-    let mut nods = mut planner.nodes.slice(0, planner.nodes.len())
-    while planner.heap.len > 0 {
-        let entry = pop(&mut planner.heap)
-        let node  = int(entry.node)
-        if nods[node].closed == search {
-            continue
-        }
-        set nods[node].closed = search
-        set planner.settled += 1
-        if node == target {
-            return trace(planner, from, target, mut route)
-        }
-        let cur_cost = nods[node].cost
-        for road in g_first[node]..g_first[node + 1] {
-            let neighbour = g_dest[road]
-            let mut nb_node = &mut nods[neighbour]
-            if nb_node.closed == search {
-                continue
-            }
-            let erc = &edges[g_eid[road]]
-            if erc.base_cost < 0.0 or load_need > erc.max_load {
-                continue
-            }
-            let is_cland = (erc.flags & u32(1)) != u32(0)
-            if is_cland and not allow_clandestine {
-                continue
-            }
-            let req_pass = (erc.flags & u32(2)) != u32(0)
-            let toll     = int(erc.toll_silver)
-            let cost     = if not is_cland and (req_pass or toll > 0) {
-                if req_pass and toll == 0 {
-                    continue
-                }
-                if toll > 0 and leader_free_silver < toll {
-                    continue
-                }
-                if toll > 0 then (erc.base_cost + (f64(toll) * 0.15)) else erc.base_cost
-            } else {
-                erc.base_cost
-            }
-            let candidate = cur_cost + cost
-            if nb_node.stamp == search and nb_node.cost <= candidate {
-                continue
-            }
-            set nb_node.stamp    = search
-            set nb_node.cost     = candidate
-            set nb_node.previous = i32(node)
-            let estimate         = distance(graph_x[neighbour] - tgt_x, graph_y[neighbour] - tgt_y) * scale
-            push(&mut planner.heap, Entry(priority = candidate + estimate, node = i32(neighbour), pad = i32(0)))
-        }
+    let needs_pass = (road.flags & u32(2)) != u32(0)
+    let toll       = int(road.toll_silver)
+    if is_hidden or by_right or (toll == 0 and not needs_pass) {
+        return road.base_cost
     }
-    return 0
+    if toll == 0 or silver < toll {
+        return -1.0
+    }
+    return road.base_cost + (f64(toll) * 0.15)
 }
 
 pub let ALT_LANDMARKS = 8
@@ -683,347 +647,4 @@ pub fn build_alt_landmarks(
         }
         set cur_lm = next_lm
     }
-}
-
-// Zero-indirect-call exact A* over `FastAdjEdge` using node-major 8-landmark L1d-resident `f32` ALT
-// (1 single 32-byte aligned load per relaxed edge, zero 4 KiB set aliasing, zero scoring pass, 100% admissible).
-pub fn route_to_fast_edges_alt(
-    planner:            *mut Planner,
-    graph:              *Graph,
-    adj_edges:          []FastAdjEdge,
-    alt_dists:          []f32,
-    from:               int,
-    target:             int,
-    load_need:          f64,
-    leader_free_silver: int,
-    mut route:          []mut int,
-) -> int {
-    if from == target {
-        return 0
-    }
-    let g_first = graph.first.slice(0, graph.first.len())
-    let f_base  = from * ALT_LANDMARKS
-    let t_base  = target * ALT_LANDMARKS
-    let tgt_0   = alt_dists[t_base]
-    let tgt_1   = alt_dists[t_base + 1]
-    let tgt_2   = alt_dists[t_base + 2]
-    let tgt_3   = alt_dists[t_base + 3]
-    let tgt_4   = alt_dists[t_base + 4]
-    let tgt_5   = alt_dists[t_base + 5]
-    let tgt_6   = alt_dists[t_base + 6]
-    let tgt_7   = alt_dists[t_base + 7]
-    // In an undirected graph, any landmark finite at both `from` and `target` is finite at every node reachable from `from`.
-    let all_alt    = (alt_dists[f_base] >= f32(0.0)) and (tgt_0 >= f32(0.0)) and (alt_dists[f_base + 1] >= f32(0.0)) and (tgt_1 >= f32(0.0)) and (alt_dists[f_base + 2] >= f32(0.0)) and (tgt_2 >= f32(0.0)) and (alt_dists[f_base + 3] >= f32(0.0)) and (tgt_3 >= f32(0.0)) and (alt_dists[f_base + 4] >= f32(0.0)) and (tgt_4 >= f32(0.0)) and (alt_dists[f_base + 5] >= f32(0.0)) and (tgt_5 >= f32(0.0)) and (alt_dists[f_base + 6] >= f32(0.0)) and (tgt_6 >= f32(0.0)) and (alt_dists[f_base + 7] >= f32(0.0)) and (tgt_7 >= f32(0.0))
-    let valid_mask = if all_alt {
-        u32(255)
-    } else {
-        let mut mask = u32(0)
-        for lm_k in 0..ALT_LANDMARKS {
-            if alt_dists[f_base + lm_k] >= f32(0.0) and alt_dists[t_base + lm_k] >= f32(0.0) {
-                set mask = mask | (u32(1) << u32(lm_k))
-            }
-        }
-        mask
-    }
-    let eps_mul = 0.9999
-
-    // O(deg) exact 1-hop optimality certification: if a direct edge `from -> target` strictly beats
-    // every other outgoing neighbor's admissible `cost(from, nb) + alt_h(nb, target) * eps_mul`,
-    // A* would unconditionally pop `target` immediately after `from` with zero extra expansions.
-    let f_road_lo = g_first[from]
-    let f_road_hi = g_first[from + 1]
-    let mut best_direct    = 1.0e30
-    let mut min_other_edge = 1.0e30
-    for road in f_road_lo..f_road_hi {
-        let erc = &adj_edges[road]
-        if erc.base_cost < 0.0 or load_need > erc.max_load or ((erc.flags & u32(1)) != u32(0)) {
-            continue
-        }
-        let req_pass = (erc.flags & u32(2)) != u32(0)
-        let toll     = int(erc.toll_silver)
-        let cost     = if req_pass or toll > 0 {
-            if req_pass and toll == 0 {
-                continue
-            }
-            if toll > 0 and leader_free_silver < toll {
-                continue
-            }
-            if toll > 0 then (erc.base_cost + (f64(toll) * 0.15)) else erc.base_cost
-        } else {
-            erc.base_cost
-        }
-        let nbr = int(erc.dest)
-        if nbr == target {
-            if cost < best_direct {
-                set best_direct = cost
-            }
-        } else if cost < min_other_edge {
-            set min_other_edge = cost
-        }
-    }
-    if best_direct < 1.0e29 {
-        let mut direct_opt = best_direct < min_other_edge
-        if (not direct_opt) and all_alt {
-            let mut all_gt = true
-            let thresh = best_direct + 1.0e-9
-            for road in f_road_lo..f_road_hi {
-                let erc = &adj_edges[road]
-                if erc.base_cost < 0.0 or load_need > erc.max_load or ((erc.flags & u32(1)) != u32(0)) {
-                    continue
-                }
-                let nbr = int(erc.dest)
-                if nbr == target {
-                    continue
-                }
-                let req_pass = (erc.flags & u32(2)) != u32(0)
-                let toll     = int(erc.toll_silver)
-                let cost     = if req_pass or toll > 0 {
-                    if req_pass and toll == 0 {
-                        continue
-                    }
-                    if toll > 0 and leader_free_silver < toll {
-                        continue
-                    }
-                    if toll > 0 then (erc.base_cost + (f64(toll) * 0.15)) else erc.base_cost
-                } else {
-                    erc.base_cost
-                }
-                if cost <= thresh {
-                    let nb_b = nbr * ALT_LANDMARKS
-                    let d_0  = alt_dists[nb_b] - tgt_0
-                    let a_0  = if d_0 < f32(0.0) then -d_0 else d_0
-                    let d_1  = alt_dists[nb_b + 1] - tgt_1
-                    let a_1  = if d_1 < f32(0.0) then -d_1 else d_1
-                    let m_01 = if a_1 > a_0      then a_1  else a_0
-                    let d_2  = alt_dists[nb_b + 2] - tgt_2
-                    let a_2  = if d_2 < f32(0.0) then -d_2 else d_2
-                    let d_3  = alt_dists[nb_b + 3] - tgt_3
-                    let a_3  = if d_3 < f32(0.0) then -d_3 else d_3
-                    let m_23 = if a_3 > a_2      then a_3  else a_2
-                    let m_03 = if m_23 > m_01    then m_23 else m_01
-                    let d_4  = alt_dists[nb_b + 4] - tgt_4
-                    let a_4  = if d_4 < f32(0.0) then -d_4 else d_4
-                    let d_5  = alt_dists[nb_b + 5] - tgt_5
-                    let a_5  = if d_5 < f32(0.0) then -d_5 else d_5
-                    let m_45 = if a_5 > a_4      then a_5  else a_4
-                    let d_6  = alt_dists[nb_b + 6] - tgt_6
-                    let a_6  = if d_6 < f32(0.0) then -d_6 else d_6
-                    let d_7  = alt_dists[nb_b + 7] - tgt_7
-                    let a_7  = if d_7 < f32(0.0) then -d_7 else d_7
-                    let m_67 = if a_7 > a_6      then a_7  else a_6
-                    let m_47 = if m_67 > m_45    then m_67 else m_45
-                    let h_nb = if m_47 > m_03    then m_47 else m_03
-                    if (cost + (f64(h_nb) * eps_mul)) <= thresh {
-                        set all_gt = false
-                        break
-                    }
-                }
-            }
-            set direct_opt = all_gt
-        }
-        if direct_opt and route.len() > 0 {
-            set planner.settled += 2
-            set route[0] = target
-            return 1
-        }
-    }
-    if planner.search >= u32(2000000000) {
-        for mut gnode in &mut planner.nodes {
-            set gnode.stamp  = u32(0)
-            set gnode.closed = u32(0)
-        }
-        set planner.search = u32(1)
-    } else {
-        set planner.search = planner.search + u32(1)
-    }
-    let search = planner.search
-    let mut nods = mut planner.nodes.slice(0, planner.nodes.len())
-    let heap_cap = planner.heap.items.len()
-    let mut heap_sl = mut planner.heap.items.slice(0, heap_cap)
-    set nods[from] = GraphNode(cost = 0.0, previous = i32(-1), stamp = search, closed = u32(0))
-    set heap_sl[0] = Entry(priority = 0.0, node = i32(from), pad = i32(0))
-    let mut heap_len  = 1
-    let mut settled_n = 0
-    while heap_len > 0 {
-        let node = int(heap_sl[0].node)
-        set heap_len -= 1
-        if heap_len > 0 {
-            let last_ent = heap_sl[heap_len]
-            let mut par_i = 0
-            loop {
-                let base_i = (par_i << 2) + 1
-                if base_i >= heap_len {
-                    break
-                }
-                let mut best_i = base_i
-                let mut best_p = heap_sl[base_i].priority
-                let end_i = min(base_i + 4, heap_len)
-                for cand_i in (base_i + 1)..end_i {
-                    let cand_p = heap_sl[cand_i].priority
-                    if cand_p < best_p {
-                        set best_p = cand_p
-                        set best_i = cand_i
-                    }
-                }
-                if last_ent.priority <= best_p {
-                    break
-                }
-                set heap_sl[par_i] = heap_sl[best_i]
-                set par_i          = best_i
-            }
-            set heap_sl[par_i] = last_ent
-        }
-        if nods[node].closed == search {
-            continue
-        }
-        set nods[node].closed = search
-        set settled_n += 1
-        if node == target {
-            set planner.settled += settled_n
-            set planner.heap.len = heap_len
-            return trace(planner, from, target, mut route)
-        }
-        let cur_cost = nods[node].cost
-        for road in g_first[node]..g_first[node + 1] {
-            let erc = &adj_edges[road]
-            if erc.base_cost < 0.0 or load_need > erc.max_load or ((erc.flags & u32(1)) != u32(0)) {
-                continue
-            }
-            let neighbour = int(erc.dest)
-            let mut nb_node = &mut nods[neighbour]
-            if nb_node.closed == search {
-                continue
-            }
-            let req_pass = (erc.flags & u32(2)) != u32(0)
-            let toll     = int(erc.toll_silver)
-            let cost     = if req_pass or toll > 0 {
-                if req_pass and toll == 0 {
-                    continue
-                }
-                if toll > 0 and leader_free_silver < toll {
-                    continue
-                }
-                if toll > 0 then (erc.base_cost + (f64(toll) * 0.15)) else erc.base_cost
-            } else {
-                erc.base_cost
-            }
-            let candidate = cur_cost + cost
-            if nb_node.stamp == search and nb_node.cost <= candidate {
-                continue
-            }
-            set nb_node.stamp    = search
-            set nb_node.cost     = candidate
-            set nb_node.previous = i32(node)
-            let est_f32          = if all_alt {
-                let nb_b = neighbour * ALT_LANDMARKS
-                let d_0  = alt_dists[nb_b] - tgt_0
-                let a_0  = if d_0 < f32(0.0) then -d_0 else d_0
-                let d_1  = alt_dists[nb_b + 1] - tgt_1
-                let a_1  = if d_1 < f32(0.0) then -d_1 else d_1
-                let m_01 = if a_1 > a_0      then a_1  else a_0
-                let d_2  = alt_dists[nb_b + 2] - tgt_2
-                let a_2  = if d_2 < f32(0.0) then -d_2 else d_2
-                let d_3  = alt_dists[nb_b + 3] - tgt_3
-                let a_3  = if d_3 < f32(0.0) then -d_3 else d_3
-                let m_23 = if a_3 > a_2      then a_3  else a_2
-                let m_03 = if m_23 > m_01    then m_23 else m_01
-                let d_4  = alt_dists[nb_b + 4] - tgt_4
-                let a_4  = if d_4 < f32(0.0) then -d_4 else d_4
-                let d_5  = alt_dists[nb_b + 5] - tgt_5
-                let a_5  = if d_5 < f32(0.0) then -d_5 else d_5
-                let m_45 = if a_5 > a_4      then a_5  else a_4
-                let d_6  = alt_dists[nb_b + 6] - tgt_6
-                let a_6  = if d_6 < f32(0.0) then -d_6 else d_6
-                let d_7  = alt_dists[nb_b + 7] - tgt_7
-                let a_7  = if d_7 < f32(0.0) then -d_7 else d_7
-                let m_67 = if a_7 > a_6      then a_7  else a_6
-                let m_47 = if m_67 > m_45    then m_67 else m_45
-                if m_47 > m_03 then m_47 else m_03
-            } else if valid_mask != u32(0) {
-                let nb_b = neighbour * ALT_LANDMARKS
-                let mut best = f32(0.0)
-                for lm_k in 0..ALT_LANDMARKS {
-                    if (valid_mask & (u32(1) << u32(lm_k))) != u32(0) {
-                        let d_k = alt_dists[nb_b + lm_k] - alt_dists[t_base + lm_k]
-                        let a_k = if d_k < f32(0.0) then -d_k else d_k
-                        if a_k > best {
-                            set best = a_k
-                        }
-                    }
-                }
-                best
-            } else {
-                f32(0.0)
-            }
-            if heap_len < heap_cap {
-                let push_ent = Entry(priority = candidate + (f64(est_f32) * eps_mul), node = i32(neighbour), pad = i32(0))
-                let mut ch_i = heap_len
-                set heap_len = ch_i + 1
-                while ch_i > 0 {
-                    let par_i = (ch_i - 1) >> 2
-                    if heap_sl[par_i].priority <= push_ent.priority {
-                        break
-                    }
-                    set heap_sl[ch_i] = heap_sl[par_i]
-                    set ch_i          = par_i
-                }
-                set heap_sl[ch_i] = push_ent
-            }
-        }
-    }
-    set planner.settled += settled_n
-    set planner.heap.len = 0
-    return 0
-}
-
-// Total dynamic cost of the cheapest route from `from` to `target`, or -1.0 when unreachable.
-pub fn shortest_cost_dynamic(
-    planner:         *mut Planner,
-    graph:           *Graph,
-    from:            int,
-    target:          int,
-    min_cost_per_km: f64,
-    edge_cost:       #block(edge: int) -> f64,
-) -> f64 {
-    if from == target {
-        return 0.0
-    }
-    let scale  = max(min_cost_per_km, 0.0)
-    let tgt_x  = graph.x[target]
-    let tgt_y  = graph.y[target]
-    let search = begin(mut planner, from)
-    while planner.heap.len > 0 {
-        let entry = pop(&mut planner.heap)
-        let node  = int(entry.node)
-        if planner.nodes[node].closed == search {
-            continue
-        }
-        set planner.nodes[node].closed = search
-        set planner.settled += 1
-        if node == target {
-            return planner.nodes[node].cost
-        }
-        let cur_cost = planner.nodes[node].cost
-        for road in graph.first[node]..graph.first[node + 1] {
-            let neighbour = graph.destination[road]
-            let mut nb_node = &mut planner.nodes[neighbour]
-            if nb_node.closed == search {
-                continue
-            }
-            let cost = edge_cost(graph.edge_id[road])
-            if cost < 0.0 {
-                continue
-            }
-            let candidate = cur_cost + cost
-            if nb_node.stamp == search and nb_node.cost <= candidate {
-                continue
-            }
-            set nb_node.stamp    = search
-            set nb_node.cost     = candidate
-            set nb_node.previous = i32(node)
-            let estimate         = distance(graph.x[neighbour] - tgt_x, graph.y[neighbour] - tgt_y) * scale
-            push(&mut planner.heap, Entry(priority = candidate + estimate, node = i32(neighbour), pad = i32(0)))
-        }
-    }
-    return -1.0
 }
