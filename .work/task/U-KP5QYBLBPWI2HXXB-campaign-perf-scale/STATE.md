@@ -40,7 +40,7 @@ Out:
 - Benchmark host until P0, and for the client: `agent1@deb19.lan` (Intel Core i5-7500 @ 3.40 GHz, 4C/4T, `performance` governor, Intel HD Graphics 630, Debian 13 / glibc 2.41 matching `gpc21`), run under `flock /run/lock/campaign-bench-agent1.lock` when quiet (`load1 <= 0.30`, zero competing GPU jobs). Secondary GPU card host: `gpc21` (RTX 3080 Ti) for dedicated GPU frame time checks.
 - Pomar thread rule (`L-YIIHWFQG5A7WSGL2`): spawned threads cannot call `#alloc` (cannot spawn `serve::serve` or allocate OS arenas); loopback host stays cleanly structured without violating `#alloc` rules while keeping tick+delta cost sub-millisecond.
 - Authoritative host invariant (`D-Y2CTB5SOQUWWXMAL`, `PILLARS.md`): single-player loopback uses the exact same host-authoritative UDP protocol as co-op; content holds values, code holds mechanisms; save/net format versions bump cleanly and fail loudly on mismatch.
-- `stage6-battle-loop.ask.json` remains open on the dert shelf awaiting owner answers.
+- Another session works beside this unit on branch `campaign-skills`, cut from `campaign-spike`. It puts no code there until P2 is on `campaign-spike`, asks before it merges back, and says so before it starts on `panels.pmr`, `rows.pmr` or `view.pmr`; tell it when P2 is merged.
 
 ## Next
 Stage P1 is over: reviewed (APPROVE, `campaign-spike/reviews/perf-p1-review-r2.md` on the shelf) and `mise run check` green on `41e708f6`.
