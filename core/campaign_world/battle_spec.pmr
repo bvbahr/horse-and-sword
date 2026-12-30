@@ -24,10 +24,13 @@ fn spec_err(reason: Str) -> BattleSpecError {
     return BattleSpecError(reason = reason)
 }
 
-// Which formation and member index one battle seat spawns into on the battlefield.
+// Which formation and member index one battle seat spawns into on the battlefield, and who that body is: the character of
+// the seat's player, or nobody, who fights as the others of their troop do.
 pub struct BattleSeatSpec {
     pub formation: int,
     pub member:    int,
+    pub person:    int,          // index into `World.people`, or -1 for nobody
+    pub scores:    Array[f32],   // the person's in each skill of the battle's `skills.json`, in its order; none for nobody
 }
 
 // One deployed formation on the live 3D battlefield derived from a campaign `TroopStack`.
@@ -103,7 +106,14 @@ pub fn BattleSpec.empty(allocator: *mut mem::Allocator) -> BattleSpec {
 
 // Deep-copies `spec` into `allocator` so that it outlives what it was made in.
 pub fn clone_battle_spec(spec: *BattleSpec, allocator: *mut mem::Allocator) -> BattleSpec {
-    let seats: Array[BattleSeatSpec]   = spec.seat_assignments.iter().into_array(mut allocator)
+    let seats: Array[BattleSeatSpec] = spec.seat_assignments.iter().map_into_array(mut allocator, { assign =>
+        BattleSeatSpec(
+            formation = assign.formation,
+            member    = assign.member,
+            person    = assign.person,
+            scores    = assign.scores.iter().into_array(mut allocator),
+        )
+    })
     let groups: Array[BattleGroupSpec] = spec.groups.iter().map_into_array(mut allocator, { grp =>
         BattleGroupSpec(
             id                = clone_battle_str(mut allocator, grp.id),
@@ -413,15 +423,41 @@ fn collect_party_drafts(
     return struct(drafts = drafts, total_fit = total_fit)
 }
 
+// How many skills the battle has, as the pack tells it: the loader sees to it that one skill of the pack, and no second,
+// stands for each of the battle's.
+pub fn count_battle_skills(content: *CampaignContent) -> int {
+    return content.skills.count_where({ skill => skill.battle_skill != "" })
+}
+
+// What `person` can do in each skill of the battle's `skills.json`, in its order; nothing for nobody (-1).
+fn battle_scores(world: *World, base: *battle_content::BaseContent, person: int, allocator: *mut mem::Allocator) -> Array[f32] | BattleSpecError {
+    let mut scores = Array[f32].with_cap(mut allocator, base.skills.skills.len())
+    if person == -1 {
+        return scores
+    }
+    if person < 0 or person >= world.people.len() {
+        return spec_err(fmt(mut allocator, "person ${person} is not one of the world's ${world.people.len()}"))
+    }
+    for wanted in base.skills.skills {
+        let skill = world.content.skills.index_of_where({ known => known.battle_skill == wanted }) orelse {
+            return spec_err(fmt(mut allocator, "no skill of pack '${world.content.pack_id}' stands for the battle's '${wanted}'"))
+        }
+        mut scores.push(mut allocator, f32(skill_score(world, person, skill)))
+    }
+    return scores
+}
+
 // Synthesizes an authoritative, deterministic `BattleSpec` directly from a pending campaign encounter.
 // Only fit troops (`stack.fit > 0`) deploy; pre-battle `wounded` remain safely in campaign reserve.
+// `people` are the characters of the connected players, in the order of their battle seats, with -1 for a player who has
+// none. The last of them get no seat if the company has fewer fit men than that.
 pub fn build_campaign_battle_spec(
-    world:           *World,
-    base:            *battle_content::BaseContent,
-    encounter_id:    int,
-    battle_gen:      u64,
-    connected_seats: int,
-    allocator:       *mut mem::Allocator,
+    world:        *World,
+    base:         *battle_content::BaseContent,
+    encounter_id: int,
+    battle_gen:   u64,
+    people:       []int,
+    allocator:    *mut mem::Allocator,
 ) -> BattleSpec | BattleSpecError {
     if world.active_encounter < 0 or world.active_encounter >= world.encounters.len() {
         return spec_err("no active encounter")
@@ -477,8 +513,10 @@ pub fn build_campaign_battle_spec(
         return spec_err("opponent company has no fit soldiers to deploy")
     }
 
-    let wanted_seats = clamp(connected_seats, 1, battle_content::SEATS_MOST)
-    let battle_seats = min(wanted_seats, total_player_fit)
+    if people.len() < 1 or people.len() > battle_content::SEATS_MOST {
+        return spec_err(fmt(mut allocator, "a battle is for 1 to ${battle_content::SEATS_MOST} players, not ${people.len()}"))
+    }
+    let battle_seats = min(people.len(), total_player_fit)
 
     // Deterministically split largest side-0 stack (lowest index tie-break) until every battle seat owns a unique formation.
     while side0_drafts.len() < battle_seats {
@@ -505,7 +543,9 @@ pub fn build_campaign_battle_spec(
         let mut out = Array[BattleSeatSpec].with_cap(mut allocator, battle_seats)
         for seat_idx in 0..battle_seats {
             set side0_drafts[seat_idx].seat = seat_idx
-            mut out.push(mut allocator, BattleSeatSpec(formation = seat_idx, member = 0))
+            let person = people[seat_idx]
+            let scores = battle_scores(world, base, person, mut allocator) orelse return
+            mut out.push(mut allocator, BattleSeatSpec(formation = seat_idx, member = 0, person = person, scores = scores))
         }
         out
     }
@@ -755,6 +795,54 @@ fn resolve_spec_groups(
     return groups
 }
 
+// The characters of the players, each as the body that their seat starts in. Everybody else stays out of it and fights as
+// their troop does. The campaign does not keep how familiar people are with their weapons, so everybody counts as familiar.
+fn build_people(spec: *BattleSpec, base: *battle_content::BaseContent, allocator: *mut mem::Allocator) -> battle_skills::Fixture | BattleSpecError {
+    let familiar = battle_skills::familiar_rank(&base.skills) orelse return spec_err("the battle's skills.json has no rank with a factor of 1.0")
+    let mut people      = Array[battle_skills::Person].with_cap(mut allocator, spec.seat_assignments.len())
+    let mut assignments = Array[battle_skills::Assignment].with_cap(mut allocator, spec.seat_assignments.len())
+    for seat_idx, assign in &spec.seat_assignments {
+        if assign.person < -1 {
+            return spec_err(fmt(mut allocator, "seat ${seat_idx} person ${assign.person} is neither somebody nor -1 for nobody"))
+        }
+        let wanted = if assign.person == -1 then 0 else base.skills.skills.len()
+        if assign.scores.len() != wanted {
+            return spec_err(fmt(mut allocator, "seat ${seat_idx} person ${assign.person} has a number of scores of ${assign.scores.len()}, not ${wanted}"))
+        }
+        if assign.person == -1 {
+            continue
+        }
+        for score_idx, score in assign.scores {
+            // Not a number is refused too, as it is not within anything.
+            if not (score >= 0.0 and score <= battle_skills::SCORE_MOST) {
+                return spec_err(fmt(mut allocator, "seat ${seat_idx} score ${score} in '${base.skills.skills[score_idx]}' is not within 0 to ${battle_skills::SCORE_MOST}"))
+            }
+        }
+        for prev in 0..seat_idx {
+            if spec.seat_assignments[prev].person == assign.person {
+                return spec_err(fmt(mut allocator, "seats ${prev} and ${seat_idx} are both person ${assign.person}"))
+            }
+        }
+        let ranks = {
+            let mut out = Array[int].with_len(mut allocator, base.skills.proficiencies.len())
+            for mut slot in &mut out {
+                set *slot = familiar
+            }
+            out
+        }
+        mut assignments.push(mut allocator, battle_skills::Assignment(group = assign.formation, member = assign.member, person = people.len()))
+        mut people.push(mut allocator, battle_skills::Person(
+            id               = fmt(mut allocator, "person_${assign.person}"),
+            broad            = assign.scores.iter().into_array(mut allocator),
+            proficiency_rank = ranks,
+        ))
+    }
+    if people.len() == 0 {
+        return battle_skills::Fixture.empty(mut allocator)
+    }
+    return battle_skills::Fixture(name = "campaign", people = people, assignments = assignments)
+}
+
 // Validates `spec` against all `Seat.read`, `Hosting.load`, `BaseContent.build_battle`, and `net_content::fit`
 // invariants, returning the built battle `Content`, `Seat` table, and agreed host/client content digest.
 //
@@ -803,6 +891,7 @@ pub fn BuiltBattle.build(
 
     let seats  = validate_and_build_seats(spec, mut allocator)  orelse return
     let groups = resolve_spec_groups(spec, base, mut allocator) orelse return
+    let people = build_people(spec, base, mut allocator)        orelse return
 
     let side_ids = {
         let mut out = Array[Str].with_cap(mut allocator, 2)
@@ -827,7 +916,7 @@ pub fn BuiltBattle.build(
         side_ids   = side_ids,
         personas   = personas,
         groups     = groups,
-        skills     = battle_skills::Fixture.empty(mut allocator),
+        skills     = people,
     )
 
     let content = base.build_battle(mut allocator, scenario) orelse err {
