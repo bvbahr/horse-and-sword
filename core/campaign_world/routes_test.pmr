@@ -1,0 +1,335 @@
+// SPDX-FileCopyrightText: Björn Roberg
+// SPDX-License-Identifier: EUPL-1.2
+//
+// Routes over the roads, held against a plain search over every road, and rights of passage.
+import "std/rand"
+
+// Puts a party back in a town with no orders.
+fn stand_in(world: *mut World, party_id: int, town: int) {
+    let mut party = &mut world.parties[party_id]
+    set party.node                      = town
+    set party.at_settlement             = town
+    set party.move_order                = MoveOrderKind.Idle
+    set party.target_settlement         = -1
+    set party.route_len                 = 0
+    set party.route_next                = 0
+    set party.waypoint_len              = 0
+    set party.waypoint_next             = 0
+    set party.leg_edge                  = -1
+    set party.reversing                 = false
+    set world.party_pose[party_id].x_km = world.content.nodes[town].x_km
+    set world.party_pose[party_id].y_km = world.content.nodes[town].y_km
+    party_grid_sync(mut world, party_id)
+}
+
+// The towns a party would pass, `dest` included, if it set out from `from`. Empty when it cannot get there.
+fn ask_route(world: *mut World, party_id: int, from: int, dest: int, allow_clandestine: bool, allocator: *mut mem::Allocator) -> Array[int] {
+    stand_in(mut world, party_id, from)
+    let hops = route_party_to(mut world, party_id, dest, allow_clandestine)
+    let mut towns = Array[int].with_cap(mut allocator, hops)
+    mut towns.extend(mut allocator, world.parties[party_id].route.slice(0, hops))
+    return towns
+}
+
+// Whether `back` passes the same towns between `from` and `to` as `out` does, the other way round.
+fn is_same_road_back(out: []int, back: []int, from: int) -> bool {
+    if out.len() != back.len() {
+        return false
+    }
+    for hop in 0..(out.len() - 1) {
+        if back[hop] != out[out.len() - 2 - hop] {
+            return false
+        }
+    }
+    return back[back.len() - 1] == from
+}
+
+// Of roads that cost the same, a party takes the same one whatever was asked before: a save keeps no answers, so a
+// world that remembered which way was asked first would part from its own save.
+#alloc fn test_tied_routes_do_not_depend_on_which_way_was_asked_first() {
+    let mut arena     = #alloc mem::Arena.create(128 * mem::MB, name = "test-route-ties")
+    let mut allocator = mut arena.allocator()
+    let side = 6
+    let land = CampaignContent.trading(side, 70, 0, &mut allocator)
+    let mut out_first  = World.create(land, &mut allocator)
+    let mut back_first = World.create(land, &mut allocator)
+
+    let mut differ = 0
+    for from in 0..(side * side) {
+        for dest in (from + 1)..(side * side) {
+            let out_1  = ask_route(&mut out_first, 1, from, dest, allow_clandestine = false, allocator = &mut allocator)
+            let back_1 = ask_route(&mut out_first, 1, dest, from, allow_clandestine = false, allocator = &mut allocator)
+            let back_2 = ask_route(&mut back_first, 1, dest, from, allow_clandestine = false, allocator = &mut allocator)
+            let out_2 = ask_route(&mut back_first, 1, from, dest, allow_clandestine = false, allocator = &mut allocator)
+            assert(out_1.equal(out_2), "from ${from} to ${dest}: the road out must not depend on whether the road back was asked first")
+            assert(back_1.equal(back_2), "from ${dest} to ${from}: the road back must not depend on whether the road out was asked first")
+            if not is_same_road_back(out_1, back_1, from) {
+                set differ += 1
+            }
+        }
+    }
+    assert(differ > 0, "some pair must take another road back than out, or this test cannot fail")
+}
+
+// What a party's cart weighs with all it carries, summed over every lot in the world.
+fn plain_load_kg(world: *World, party_id: int) -> f64 {
+    let mut load_kg = world.parties[party_id].cart_class_kg
+    for lot in world.holdings {
+        if lot.custodian_kind == CustodianKind.Party and lot.custodian_id == party_id {
+            set load_kg += f64(lot.qty) * world.content.goods[lot.good_id].weight_kg
+        }
+    }
+    return load_kg
+}
+
+// Whether any right in the world lets a person use a road now.
+fn has_plain_passage(world: *World, person_id: int, edge_id: int) -> bool {
+    return world.rights.contains_where({ right =>
+        right.active and right.holder_person == person_id and right.scope == RightScope.EdgePassage and right.target_id == edge_id and right.expires_at_min >= world.total_minutes
+    })
+}
+
+// What a road costs a party by the rules alone, or none when it may not take it. A coin of toll weighs as much as 0.15
+// of the cost of a kilometre of road.
+fn plain_road_cost(world: *World, party_id: int, edge_id: int, load_kg: f64, allow_clandestine: bool) -> ?f64 {
+    let road    = &world.content.edges[edge_id]
+    let surface = &world.content.surfaces[road.surface]
+    let leader  = world.parties[party_id].leader_person
+    let toll    = world.edges[edge_id].toll_silver
+    let floods  = world.content.crossing_kinds[road.crossing_kind].weather_closes_at
+    if road.initial_closed or (floods >= 0.0 and world.water_level >= floods) {
+        return none
+    }
+    if load_kg > road.max_cart_load_kg or load_kg > surface.max_cart_load_kg {
+        return none
+    }
+    let cost = road.length_km * surface.base_cost_per_km
+    if road.clandestine {
+        return if allow_clandestine then cost else none
+    }
+    if has_plain_passage(world, leader, edge_id) {
+        return cost
+    }
+    if toll == 0 {
+        return if world.content.crossing_kinds[road.crossing_kind].requires_pass then none else cost
+    }
+    return if world.people[leader].purse_silver < toll then none else cost + (0.15 * f64(toll))
+}
+
+let NO_WAY: f64 = 1.0e18
+
+// The cost of the cheapest way from a town to every other, or `NO_WAY`, found by trying each road until none helps.
+fn plain_distances(world: *World, from: int, road_costs: []?f64, allocator: *mut mem::Allocator) -> Array[f64] {
+    let mut best = Array[f64].with_len(mut allocator, world.nodes.len())
+    mut best.fill(NO_WAY)
+    set best[from] = 0.0
+    let mut improved = true
+    while improved {
+        set improved = false
+        for edge_id, road in world.content.edges {
+            let cost = road_costs[edge_id] orelse continue
+            if (best[road.from_node] + cost) < best[road.to_node] {
+                set best[road.to_node] = best[road.from_node] + cost
+                set improved           = true
+            }
+            if (best[road.to_node] + cost) < best[road.from_node] {
+                set best[road.from_node] = best[road.to_node] + cost
+                set improved             = true
+            }
+        }
+    }
+    return best
+}
+
+// The cost of the cheapest road that joins two towns directly, or `NO_WAY`.
+fn plain_leg_cost(world: *World, from: int, dest: int, road_costs: []?f64) -> f64 {
+    let mut best = NO_WAY
+    for edge_id, road in world.content.edges {
+        if (road.from_node == from and road.to_node == dest) or (road.from_node == dest and road.to_node == from) {
+            set best = min(best, road_costs[edge_id] orelse NO_WAY)
+        }
+    }
+    return best
+}
+
+// Forty towns strewn over a land, joined by roads of every kind: some with tolls, gates, fords and limits, some closed or
+// secret, and some beside another road between the same towns. Lengths are whole kilometres, so that ways often tie. The
+// water starts high.
+fn CampaignContent.strewn(carters: int, rng: *mut rand::Rng, allocator: *mut mem::Allocator) -> CampaignContent {
+    let mut land = CampaignContent.bare(40.0, 40.0, 1.0, mut allocator)
+    set land.weather_schedule[0].water_level = 1.0
+    for _town in 0..40 {
+        let _index = add_town(&mut land, rand::float_range(mut rng, 1.0, 39.0), rand::float_range(mut rng, 1.0, 39.0), mut allocator)
+    }
+    for index in 0..120 {
+        // The first roads join each town to one before it, so that only closed roads and limits can cut a town off.
+        let from  = if index + 1 < 40             then index + 1                 else rand::intn(mut rng, 40)
+        let other = if index + 1 < 40             then rand::intn(mut rng, from) else rand::intn(mut rng, 40)
+        let dest  = if other == from              then (from + 1) % 40           else other
+        let twins = if rand::chance(mut rng, 0.2) then 2                         else 1
+        for _twin in 0..twins {
+            let east_km   = land.nodes[from].x_km - land.nodes[dest].x_km
+            let south_km  = land.nodes[from].y_km - land.nodes[dest].y_km
+            let length_km = ceil(sqrt((east_km * east_km) + (south_km * south_km)) * rand::float_range(mut rng, 1.0, 1.5))
+            let road      = add_road(&mut land, from, dest, length_km, mut allocator)
+            if rand::chance(mut rng, 0.35) {
+                set land.edges[road].surface = int(MadeSurface.Track)
+            }
+            if rand::chance(mut rng, 0.25) {
+                set land.edges[road].max_cart_load_kg = rand::pick(mut rng, [150.0, 300.0, 600.0])
+            }
+            if rand::chance(mut rng, 0.3) {
+                set land.edges[road].toll_silver = rand::pick(mut rng, [5, 20, 60])
+            }
+            if rand::chance(mut rng, 0.2) {
+                set land.edges[road].crossing_kind = int(rand::pick(mut rng, [MadeCrossing.Gate, MadeCrossing.Ford]))
+            }
+            set land.edges[road].initial_closed = rand::chance(mut rng, 0.06)
+            set land.edges[road].clandestine    = rand::chance(mut rng, 0.08)
+        }
+    }
+    add_company_and_carters(&mut land, carters, mut allocator)
+    return land
+}
+
+struct RouteTally {
+    asked:      int,
+    cut_off:    int,
+    roundabout: int,   // ways of three legs or more that cost less than an open road straight there
+}
+
+// Asks for the way between every pair of towns twice, once from the search and once from what was kept, and holds the
+// answer against the cheapest there is.
+#alloc fn check_routes(world: *mut World, party_id: int, allow_clandestine: bool, tally: *mut RouteTally) {
+    let mut arena     = #alloc mem::Arena.create(16 * mem::MB, name = "test-check-routes")
+    let mut allocator = mut arena.allocator()
+    let load_kg    = plain_load_kg(world, party_id)
+    let road_costs = {
+        let mut costs = Array[?f64].with_cap(&mut allocator, world.edges.len())
+        for edge_id in 0..world.edges.len() {
+            mut costs.push(&mut allocator, plain_road_cost(world, party_id, edge_id, load_kg, allow_clandestine))
+        }
+        costs
+    }
+    for from in 0..world.nodes.len() {
+        let best = plain_distances(world, from, road_costs, &mut allocator)
+        for dest in 0..world.nodes.len() {
+            if dest == from {
+                continue
+            }
+            let route = ask_route(mut world, party_id, from, dest, allow_clandestine, &mut allocator)
+            let again = ask_route(mut world, party_id, from, dest, allow_clandestine, &mut allocator)
+            assert(route.equal(again), "from ${from} to ${dest}: the way must be the same when asked for again")
+            set tally.asked += 1
+            if best[dest] == NO_WAY {
+                assert(route.len() == 0, "from ${from} to ${dest}: there is no way that party ${party_id} may take")
+                set tally.cut_off += 1
+                continue
+            }
+            assert(route.len() > 0 and route[route.len() - 1] == dest, "from ${from} to ${dest}: the way must be found and end there")
+            let mut cost = 0.0
+            let mut town = from
+            for next in route {
+                let leg_cost = plain_leg_cost(world, town, next, road_costs)
+                let taken    = find_best_edge_between(world, party_id, town, next, allow_clandestine)
+                assert(taken >= 0 and (road_costs[taken] orelse NO_WAY) == leg_cost, "from ${town} to ${next}: the party must take the cheapest road that joins them")
+                set cost += leg_cost
+                set town = next
+            }
+            assert(abs(cost - best[dest]) < 1.0e-9, "from ${from} to ${dest}: the way must cost ${best[dest]}, not ${cost}")
+            if route.len() >= 3 and plain_leg_cost(world, from, dest, road_costs) < NO_WAY {
+                set tally.roundabout += 1
+            }
+        }
+    }
+}
+
+// Lets a person use a road until a minute of the campaign.
+fn grant_passage(world: *mut World, person_id: int, edge_id: int, expires_at_min: int) {
+    mut world.rights.push(mut world.allocator, RightRecord(
+        id                = world.rights.len(),
+        holder_person     = person_id,
+        granted_by_office = -1,
+        scope             = RightScope.EdgePassage,
+        target_id         = edge_id,
+        expires_at_min    = expires_at_min,
+        active            = true,
+        revoked_reason    = "",
+    ))
+    rebuild_rights_index(mut world)
+}
+
+struct Haul { cart_kg: f64, purse: int }
+
+// Checks every way that a carter may take across a strewn land with carts and purses of many sizes, in high water and
+// low, and with rights of passage.
+#alloc fn check_routes_with(carters: int) {
+    let carter = 1
+    let mut tally     = RouteTally(asked = 0, cut_off = 0, roundabout = 0)
+    let mut arena     = #alloc mem::Arena.create(128 * mem::MB, name = "test-routes")
+    let mut allocator = mut arena.allocator()
+    let mut rng       = rand::Rng(u64(0x5eed + carters))
+    let mut world     = World.create(CampaignContent.strewn(carters, &mut rng, &mut allocator), &mut allocator)
+    let leader = world.parties[carter].leader_person
+    // Carts at a road's limit and purses at a toll, on both sides of each.
+    for haul in [Haul(cart_kg = 100.0, purse = 1000), Haul(cart_kg = 150.0, purse = 60), Haul(cart_kg = 150.0, purse = 19), Haul(cart_kg = 150.000001, purse = 59), Haul(cart_kg = 400.0, purse = 20), Haul(cart_kg = 601.0, purse = 4)] {
+        set world.parties[carter].cart_class_kg = haul.cart_kg
+        set world.people[leader].purse_silver   = haul.purse
+        #alloc check_routes(&mut world, carter, allow_clandestine = false, tally = &mut tally)
+    }
+    set world.parties[carter].cart_class_kg = 100.0
+    set world.people[leader].purse_silver   = 20
+    add_stock(&mut world, OwnerKind.Party, carter, CustodianKind.Party, carter, 0, 60)
+    #alloc check_routes(&mut world, carter, allow_clandestine = true, tally = &mut tally)
+
+    // Low water opens the fords, and high water shuts them again.
+    for water in [0.0, 1.0] {
+        set world.water_override = water
+        refresh_weather_and_rules(&mut world)
+        #alloc check_routes(&mut world, carter, allow_clandestine = false, tally = &mut tally)
+    }
+
+    for _right in 0..30 {
+        grant_passage(&mut world, leader, rand::intn(&mut rng, world.edges.len()), world.total_minutes + rand::range(&mut rng, -100, 100))
+    }
+    #alloc check_routes(&mut world, carter, allow_clandestine = false, tally = &mut tally)
+    assert(tally.cut_off > 0 and tally.roundabout > 0, "some towns must be cut off and some long ways be the cheaper ones, or this test shows little")
+}
+
+// How many parties there are must not change the ways that they take.
+#alloc fn test_routes_in_a_small_world_are_the_cheapest_there_are() {
+    #alloc check_routes_with(3)
+}
+
+#alloc fn test_routes_in_a_large_world_are_the_cheapest_there_are() {
+    #alloc check_routes_with(70)
+}
+
+// Overlapping rights to one road let a person through until the last of them ends, whichever was given first.
+#alloc fn test_passage_lasts_as_long_as_the_longest_right() {
+    let mut arena     = #alloc mem::Arena.create(128 * mem::MB, name = "test-passage")
+    let mut allocator = mut arena.allocator()
+    let land = {
+        let mut made = CampaignContent.bare(20.0, 20.0, 1.0, &mut allocator)
+        let near = add_town(&mut made, 5.0, 10.0, &mut allocator)
+        let far  = add_town(&mut made, 15.0, 10.0, &mut allocator)
+        let road = add_road(&mut made, near, far, 10.0, &mut allocator)
+        set made.edges[road].crossing_kind = int(MadeCrossing.Gate)
+        add_company_and_carters(&mut made, 2, &mut allocator)
+        made
+    }
+    let mut world = World.create(land, &mut allocator)
+    let start = world.total_minutes
+    let first = [40, 15]
+    let later = [15, 40]
+    for index, leader in [1, 2] {
+        grant_passage(&mut world, leader, 0, start + first[index])
+        grant_passage(&mut world, leader, 0, start + later[index])
+    }
+    for minute in 0..60 {
+        for leader in [1, 2] {
+            assert(party_has_edge_passage(&world, leader, 0) == (minute <= 40), "leader ${leader} must pass for 40 minutes and no longer, not at ${minute}")
+        }
+        let _step = advance_minutes(&mut world, 1)
+    }
+}
