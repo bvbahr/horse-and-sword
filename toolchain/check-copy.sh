@@ -56,7 +56,13 @@ if ! has_passed "$code"; then
     if ! has_passed "$code"; then
         # A pass is recorded for the code without these (toolchain/passed.sh), so a test that reads them has to fail.
         rm -rf .work docs
+        # The copy's own env.sh is to name the compiler, as it will for whoever builds this code, unless the host did.
+        [[ ${CC:-} != "$default_cc" ]] || unset CC
         check tests 9>&-
+        if [[ -n ${CC:-} ]]; then
+            echo "check: $name passed when built with CC=$CC. That is no pass for main, where the default compiler builds"
+            exit 0
+        fi
         record_pass "$code" "$1"
         echo "check: $name passed, and may go to main"
         exit 0
