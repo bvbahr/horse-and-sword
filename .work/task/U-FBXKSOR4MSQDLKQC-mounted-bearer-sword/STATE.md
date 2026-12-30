@@ -30,7 +30,7 @@ Out: `core/battle/{sim,melee,strikes,world,runner,session}.pmr` (no combat rule 
 
 
 ## Next
-Prerequisites `U-PG3WL4UI22ZU2L7N` (`86251ace`) and `U-PZ6DURQNNM7BT3CU` (`02625bf7`) landed on `origin/main`. Merging `origin/main` into `/scratch/agent1/horse-and-sword/mounted-bearer-sword`, running Fix Round 1 resolving `astra` R1 Mediums 1–3 (LOD2 sword, `Rig.pin` off-arm/off-forearm wiring + rendered `<= 1.0 mm` attachment across 25 yaws & idle/partial/rearing, all-8-sprawl corpse proof), re-rendering owner review media, running `astra` Verification Pass 1 (`%260`), and publishing the `astra`-endorsed `dert` sheet under `drive-calls/`.
+Unblocked: prerequisite `U-4VCJQUFGU45YZNRO` (`task/rig-pin-2dof-contact`) landed on `origin/main` as `be2d0df3`. Merge `origin/main` into `/scratch/agent1/horse-and-sword/mounted-bearer-sword`, remove the `client/pose_test.pmr` pinned-limb skip so all 44/44 blocks pass full-lean `<= 5.0 mm` same-origin parity via `table.pin_pose_at`, check if `core/save/host_test.pmr`'s 768 MB bump can be reverted cleanly, tighten M2 (add `obb_penetration <= 0.0` checks across full idle, partial-idle blend, and rearing) and M3 (tighten corpse blade and off-arm `min_y <= 0.05 m` ground-contact bounds across Parts A/B/C), run fresh `astra` code review, and on `APPROVE` publish the `astra`-endorsed owner visual `dert` sheet under `drive-calls/` before merging.
 
 ## Evidence
 <!-- Proof against success_criteria: test runs, commits, measurements. -->
