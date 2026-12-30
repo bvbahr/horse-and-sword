@@ -99,6 +99,36 @@ builds "untracked code"
 rm client/other.pmr
 builds "untracked code gone"
 
+# What git keeps quiet about builds each time, since a stamp for it could not say what it is.
+echo "ignored.pmr" >> .git/info/exclude
+echo "other" > client/ignored.pmr
+builds "ignored code"
+builds "ignored code, built again"
+rm client/ignored.pmr
+builds "ignored code gone"
+for flag in assume-unchanged skip-worktree; do
+    git update-index "--$flag" "$source"
+    echo "$flag" > "$source"
+    builds "edited, and marked $flag"
+    builds "edited, and marked $flag, built again"
+    git update-index "--no-$flag" "$source"
+    git checkout --quiet "$source"
+    builds "no longer marked $flag"
+done
+
+# As a copy of the source, without its repository, in a folder that another repository ignores.
+mv .git "$base/own.git"
+echo "/checkout" > "$base/.gitignore"
+git -C "$base" init --quiet
+git -C "$base" add .gitignore
+git -C "$base" commit --quiet --message "around it"
+builds "in another repository"
+echo "edited" > "$source"
+builds "edited in another repository"
+rm -rf "$base/.git"
+mv "$base/own.git" .git
+git checkout --quiet "$source"
+builds "in its own repository again"
 # Whoever runs a task from a hook, an alias or a rebase hands it GIT_DIR.
 git init --quiet "$base/elsewhere"
 GIT_DIR=$base/elsewhere/.git skips "started by another repository's git"
@@ -149,26 +179,51 @@ builds "after two at once"
 echo "from elsewhere" > "$out/client-release"
 builds "another program in its place"
 
-cat > "$base/other-cc" << 'EOF'
+# A C compiler and a linker that know no more than their version.
+mkdir "$base/tools"
+cat > "$base/tools/other-cc" << 'EOF'
 #!/usr/bin/env bash
-[[ $1 != --version ]] || exec cat "${0%/*}/version"
-exec cc "$@"
+[[ $1 != --version ]] || cat "$0.version"
 EOF
-chmod +x "$base/other-cc"
-echo 1 > "$base/version"
-CC=$base/other-cc builds "another C compiler"
-CC=$base/other-cc skips "the same C compiler"
-echo 2 > "$base/version"
-CC=$base/other-cc builds "a new version of the C compiler"
+cp "$base/tools/other-cc" "$base/tools/ld"
+chmod +x "$base"/tools/{other-cc,ld}
+echo 1 | tee "$base/tools/other-cc.version" > "$base/tools/ld.version"
+export CC=$base/tools/other-cc
+builds "another C compiler"
+skips "the same C compiler"
+echo 2 > "$CC.version"
+builds "a new version of the C compiler"
+echo "# exec cc -O1" >> "$CC"
+builds "other flags in the C compiler's wrapper"
+unset CC
 builds "the first C compiler"
+export PATH=$base/tools:$PATH
+builds "another linker"
+skips "the same linker"
+echo 2 > "$base/tools/ld.version"
+builds "a new version of the linker"
+
 POMAR_NO_FAST_LD=1 builds "a setting of pomar's"
-builds "without the setting"
+builds "without pomar's setting"
+LIBRARY_PATH=$base builds "a setting of the C compiler's"
+builds "without the C compiler's setting"
+
 echo "changed" > "$base/pomar/std/core.pmr"
 builds "another pomar"
 skips "the same pomar"
+mv "$base/pomar/std" "$base/std"
+ln -s "$base/std" "$base/pomar/std"
+skips "the same library, linked"
+echo "changed again" > "$base/std/core.pmr"
+builds "an edit to the linked library"
 
 shopt -s nullglob
 # The build ended by KILL could not clean up after itself.
 left=("$out"/client-release.*/)
 ((${#left[@]} == 1)) || fail "the builds left ${left[*]}"
+touch --date "2 days ago" "${left[@]}"
+rm "$out/client-release"
+builds "with an old folder there"
+left=("$out"/client-release.*/)
+((${#left[@]} == 0)) || fail "a build let the old ${left[*]} be"
 exit "$failed"
