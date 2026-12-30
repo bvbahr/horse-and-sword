@@ -1,0 +1,509 @@
+// SPDX-FileCopyrightText: Björn Roberg
+// SPDX-License-Identifier: EUPL-1.2
+//
+// Motion from a host to clients over a link that delays, shuffles and loses datagrams. What a client shows of a march is
+// held, frame by frame, against the way that the party went on the host.
+import "std/math"
+import "std/rand"
+import "../campaign_world" as cw
+import "../net/content" as net_content
+import "../net/link"
+
+// The host steps at a rate that fits its clock, so that no time is lost to rounding.
+let HOST_HZ = 120
+
+// How fast the company goes on this road, at a speed of 1.
+let COMPANY_KM_PER_S = 0.25
+
+// The most that a step may be faster than it was on the host, or than the median of a steady march.
+let JERK_MOST = 1.5
+
+let MILL        = 3
+let BEND        = 4
+let COVERT_FORD = 6
+
+struct Spot {
+    x_km: f64,
+    y_km: f64,
+}
+
+// The host as it was after a step: where the company is to be shown, what the time is, and how fast that goes.
+struct HostStep {
+    spot:    Spot,
+    minutes: f64,
+    speed:   f64,
+}
+
+fn gap_km(from: Spot, dest: Spot) -> f64 {
+    let dx = dest.x_km - from.x_km
+    let dy = dest.y_km - from.y_km
+    return sqrt((dx * dx) + (dy * dy))
+}
+
+// A client that draws frames, and what is seen of the company on it.
+struct Viewer {
+    playback: MotionPlayback,
+    frame_s:  f64,
+    jitter:   f64,          // the share by which a frame may be shorter or longer
+    stall_s:  f64,          // how much longer the next frame takes
+    last_s:   f64,
+    next_s:   f64,
+    seen:     ShownParty,   // the company in the last frame
+    paces:    Array[f64],   // how fast it went in each frame, in km/s
+    worst:    f64,          // the most that a pace was above the fastest on the host at that time
+    stood:    int,          // the frames in which it stood though it marched on the host all that time
+    leapt_km: f64,          // its longest step
+}
+
+struct Stage {
+    allocator:   *mut mem::Allocator,
+    frame_arena: mem::Arena,
+    rng:         rand::Rng,
+    now_ms:      int,
+    way:         Array[HostStep],
+    sampler:     MotionSampler,
+    in_sight:    Array[int],
+    lose:        int,   // so many of the next samples get lost
+    link:        link::Link,
+    arrived:     Array[link::Datagram],
+    viewers:     Array[Viewer],
+    orders:      int,
+}
+
+let FEED = u64(7)
+
+#alloc fn Stage.open(host: *CampaignHost, conditions: net_content::Link, allocator: *mut mem::Allocator) -> Stage {
+    let mut viewers = Array[Viewer].with_cap(mut allocator, 3)
+    for fps in [60.0, 120.0, 144.0] {
+        let mut playback = MotionPlayback.create(&host.world, mut allocator)
+        follow_motion(&mut playback, host.host_incarnation, FEED)
+        mut viewers.push(mut allocator, Viewer(
+            playback = playback,
+            frame_s  = 1.0 / fps,
+            jitter   = 0.0,
+            stall_s  = 0.0,
+            last_s   = 0.0,
+            next_s   = 1.0 / fps,
+            seen     = ShownParty(shown = false, marches = false, x_km = 0.0, y_km = 0.0, heading_rad = 0.0),
+            paces    = Array[f64].with_cap(mut allocator, 4096),
+            worst    = 0.0,
+            stood    = 0,
+            leapt_km = 0.0,
+        ))
+    }
+    let mut in_sight = Array[int].with_cap(mut allocator, 1)
+    mut in_sight.push(mut allocator, host.world.player_party)
+    let mut way = Array[HostStep].with_cap(mut allocator, 60 * HOST_HZ)
+    mut way.push(mut allocator, HostStep.now(host))
+    return Stage(
+        allocator   = allocator,
+        frame_arena = #alloc mem::Arena.create(2 * mem::MB, name = "test-motion-frame"),
+        rng         = rand::Rng(u64(5)),
+        now_ms      = 0,
+        way         = way,
+        sampler     = MotionSampler.create(),
+        in_sight    = in_sight,
+        lose        = 0,
+        link        = link::Link.make(mut allocator, &conditions, 48, endpoints = 4),
+        arrived     = Array[link::Datagram].with_cap(mut allocator, 16),
+        viewers     = viewers,
+        orders      = 0,
+    )
+}
+
+// A link so uneven that a sample often overtakes the one before.
+fn uneven_link(loss_percent: f32) -> net_content::Link {
+    return net_content::Link(rtt_ms = 80, jitter_ms = 30, loss_percent = loss_percent, seed = 11)
+}
+
+// The Vale with nobody about to disturb the company, which is on the road to Bend with no more than so much of it to go.
+fn quiet_vale(to_go_km: f64, allocator: *mut mem::Allocator) -> cw::World {
+    let mut world = cw::World.create(load_vale_content(mut allocator), mut allocator)
+    for party_id in 0..world.parties.len() {
+        if party_id != world.player_party {
+            set world.parties[party_id].alive = false
+        }
+    }
+    cw::rebuild_derived_caches(&mut world)
+    let company = world.player_party
+    let left    = cw::travel_company_to(&mut world, 0, BEND, allow_clandestine = false)
+    assert(left.ok, "the company must set off, not ${left.detail}")
+    while world.parties[company].leg_cost - world.party_pose[company].leg_done > to_go_km {
+        assert(cw::advance_minutes(&mut world, 1) == 1, "nothing may stop the clock")
+    }
+    return world
+}
+
+fn CampaignHost.at_speed(mut world: cw::World, speed: f64, allocator: *mut mem::Allocator) -> own CampaignHost {
+    let own host = CampaignHost.create(mut world, mut allocator, host_pause_allowed = true, ff_mult = speed)
+    connect_seat(&mut host, 0)
+    return own host
+}
+
+fn order(stage: *mut Stage, host: *mut CampaignHost, kind: CommandKind) {
+    set stage.orders += 1
+    submit(mut host, CommandEnvelope(seat = 0, seq = stage.orders, kind = kind))
+}
+
+// Worked out by itself and not by what is under test.
+fn HostStep.now(host: *CampaignHost) -> HostStep {
+    let pose = &host.world.party_pose[host.world.player_party]
+    let gone = f64(host.world.clock_accum_subticks) / (host.world.content.day_seconds * 3600.0)
+    return HostStep(
+        spot    = Spot(x_km = pose.prev_x_km + (gone * (pose.x_km - pose.prev_x_km)), y_km = pose.prev_y_km + (gone * (pose.y_km - pose.prev_y_km))),
+        minutes = f64(host.world.total_minutes) + gone,
+        speed   = effective_speed(host),
+    )
+}
+
+// Runs the host, the link and the clients on.
+#alloc fn run(stage: *mut Stage, host: *mut CampaignHost, seconds: f64) {
+    let end_ms = stage.now_ms + int(round(seconds * 1000.0))
+    while stage.now_ms < end_ms {
+        set stage.now_ms += 1
+        mut stage.frame_arena.free_all()
+        while stage.way.len() * 1000 <= stage.now_ms * HOST_HZ {
+            #alloc step_and_send(mut stage, mut host)
+        }
+        let mut frame_alloc = mut stage.frame_arena.allocator()
+        mut stage.link.take_due(stage.now_ms, &mut stage.arrived, mut stage.allocator)
+        for datagram in &stage.arrived {
+            let motion = decode_motion(datagram.bytes, &host.world, &mut frame_alloc) orelse err {
+                panic("a datagram of the host was refused: ${err}")
+            }
+            let _new = take_motion(&mut stage.viewers[datagram.receiver - 1].playback, &motion)
+        }
+        mut stage.arrived.clear()
+        for index in 0..stage.viewers.len() {
+            while stage.viewers[index].next_s * 1000.0 <= f64(stage.now_ms) {
+                draw(mut stage, index, host.world.player_party)
+            }
+        }
+    }
+}
+
+#alloc fn step_and_send(stage: *mut Stage, host: *mut CampaignHost) {
+    let mut frame_alloc = mut stage.frame_arena.allocator()
+    for receipt in #alloc step_host(mut host, 1.0 / f64(HOST_HZ), &mut frame_alloc) {
+        assert(receipt.ok, "an order was refused: ${receipt.code}")
+    }
+    let host_s = f64(stage.way.len()) / f64(HOST_HZ)
+    mut stage.way.push(mut stage.allocator, HostStep.now(host))
+    if let moment = next_moment(&mut stage.sampler, host, host_s) {
+        if stage.lose > 0 {
+            set stage.lose -= 1
+            return
+        }
+        for part in 0..motion_parts(stage.in_sight.len()) {
+            for index in 0..stage.viewers.len() {
+                let bytes = encode_motion(host, &moment, FEED, stage.in_sight, part, mut stage.allocator)
+                assert(bytes.len() <= MOTION_DATAGRAM_BYTES, "a datagram of ${bytes.len()} bytes")
+                mut stage.link.send(mut stage.allocator, stage.now_ms, 0, index + 1, bytes)
+            }
+        }
+    }
+}
+
+// Draws a frame, and holds the step that the company takes in it against the way that it went on the host between the
+// two samples around it.
+fn draw(stage: *mut Stage, index: int, company: int) {
+    let mut viewer = &mut stage.viewers[index]
+    let dt_s   = viewer.next_s - viewer.last_s
+    let from_s = sample_before(&viewer.playback)
+    play(&mut viewer.playback, dt_s)
+    let now           = viewer.playback.parties[company]
+    let last          = viewer.seen
+    set viewer.seen   = now
+    set viewer.last_s = viewer.next_s
+    let spread        = 1.0 + (viewer.jitter * rand::float_range(&mut stage.rng, -1.0, 1.0))
+    set viewer.next_s += (viewer.frame_s * spread) + viewer.stall_s
+    set viewer.stall_s = 0.0
+    if not last.shown or not now.shown {
+        return
+    }
+
+    let step_km = Spot(x_km = last.x_km, y_km = last.y_km).gap_km(Spot(x_km = now.x_km, y_km = now.y_km))
+    let pace    = step_km / dt_s
+    let first   = int(round(from_s * f64(HOST_HZ)))
+    // Once the samples have run out, it is held against how the host goes on.
+    let end = max(first + 1, int(round(sample_after(&viewer.playback) * f64(HOST_HZ))))
+    let mut slowest = math::INF
+    let mut fastest = 0.0
+    for step in first..end {
+        let there   = stage.way[step].spot.gap_km(stage.way[step + 1].spot) * f64(HOST_HZ)
+        set slowest = min(slowest, there)
+        set fastest = max(fastest, there)
+    }
+    if let clock = viewer.playback.clock {
+        let minutes = f64(clock.minute) + clock.minute_part
+        assert((minutes >= stage.way[first].minutes - 1.0e-5) and (minutes <= stage.way[end].minutes + 1.0e-5), "the clock says ${minutes}, and on the host it went from ${stage.way[first].minutes} to ${stage.way[end].minutes}")
+        let speed = stage.way[int(round(sample_before(&viewer.playback) * f64(HOST_HZ)))].speed
+        assert(clock.speed == speed, "the clock is said to go at ${clock.speed}, and went at ${speed}")
+    }
+    assert(fastest > 0.0 or step_km == 0.0, "the company went ${step_km} km while it stood on the host")
+    if fastest > 0.0 {
+        set viewer.worst = max(viewer.worst, pace / fastest)
+    }
+    if step_km == 0.0 and slowest > 0.0 {
+        set viewer.stood += 1
+    }
+    set viewer.leapt_km = max(viewer.leapt_km, step_km)
+    mut viewer.paces.push(mut stage.allocator, pace)
+}
+
+fn sample_before(playback: *MotionPlayback) -> f64 {
+    let mut at_s = 0.0
+    for sample in &playback.samples {
+        if sample.moment.host_s <= playback.playback_s {
+            set at_s = sample.moment.host_s
+        }
+    }
+    return at_s
+}
+
+fn sample_after(playback: *MotionPlayback) -> f64 {
+    for sample in &playback.samples {
+        if sample.moment.host_s >= playback.playback_s {
+            return sample.moment.host_s
+        }
+    }
+    return 0.0
+}
+
+fn forget_paces(stage: *mut Stage) {
+    for mut viewer in &mut stage.viewers {
+        mut viewer.paces.clear()
+        set viewer.worst    = 0.0
+        set viewer.stood    = 0
+        set viewer.leapt_km = 0.0
+    }
+}
+
+fn check_true_to_host(stage: *Stage, scene: Str) {
+    for viewer in &stage.viewers {
+        println("MOTION ${scene} fps=${int(round(1.0 / viewer.frame_s))} frames=${viewer.paces.len()} worst=${viewer.worst} stood=${viewer.stood}")
+        assert(viewer.paces.len() > 0, "${scene}: nothing was shown")
+        assert(viewer.worst <= JERK_MOST, "${scene}: a step ${viewer.worst} times as fast as the company ever went there")
+        assert(viewer.stood == 0, "${scene}: the company stood in ${viewer.stood} frames of its march")
+    }
+}
+
+// The measure of the unit's first criterion.
+fn check_steady(stage: *mut Stage, scene: Str) {
+    for mut viewer in &mut stage.viewers {
+        mut viewer.paces.sort()
+        let median = viewer.paces[viewer.paces.len() / 2]
+        let first  = viewer.paces[0]
+        let last   = viewer.paces[viewer.paces.len() - 1]
+        println("STEADY ${scene} fps=${int(round(1.0 / viewer.frame_s))} frames=${viewer.paces.len()} min/median=${first / median} max/median=${last / median}")
+        assert(first > 0.0, "${scene}: the company stood in a frame of a steady march")
+        assert(last <= JERK_MOST * median, "${scene}: a step ${last / median} times the median")
+    }
+}
+
+fn set_speed(stage: *mut Stage, host: *mut CampaignHost, fast: bool) {
+    order(mut stage, mut host, CommandKind.SetClockConsent(want_ff = fast))
+}
+
+// A host at each of the speeds of the game with the company on the road to Bend, and clients that have shown it for a
+// while. It has `to_go_s` of real time left before it comes there.
+#alloc fn check_on_the_road(scene: Str, loss_percent: f32 = 0.0, to_go_s: f64 = math::INF, act: #block(stage: *mut Stage, host: *mut CampaignHost)) {
+    let lead_s = 0.5
+    for speed in [1.0, 4.0, 6.0, 12.0] {
+        let mut arena     = #alloc mem::Arena.create(64 * mem::MB, name = "test-motion")
+        let mut allocator = mut arena.allocator()
+        let own host      = CampaignHost.at_speed(quiet_vale(COMPANY_KM_PER_S * speed * (lead_s + to_go_s), &mut allocator), speed, &mut allocator)
+        let mut stage     = #alloc Stage.open(&host, uneven_link(loss_percent), &mut allocator)
+        set_speed(&mut stage, &mut host, speed > 1.0)
+        #alloc run(&mut stage, &mut host, lead_s)
+        assert(effective_speed(&host) == speed, "the host must run at ${speed}")
+        forget_paces(&mut stage)
+        act(&mut stage, &mut host)
+        check_true_to_host(&stage, fmt(&mut allocator, "${scene} at ${speed}x"))
+        close_host(own host)
+    }
+}
+
+// How far the company has come by what a client shows, from where it stands on the host.
+fn gap_to_host_km(stage: *Stage, viewer: *Viewer) -> f64 {
+    return Spot(x_km = viewer.seen.x_km, y_km = viewer.seen.y_km).gap_km(stage.way[stage.way.len() - 1].spot)
+}
+
+fn check_at_rest(stage: *Stage) {
+    for viewer in &stage.viewers {
+        let gap_km = gap_to_host_km(stage, viewer)
+        assert(viewer.seen.shown and not viewer.seen.marches and gap_km < 1.0e-5, "the company must stand where it is on the host, not ${gap_km} km off")
+    }
+}
+
+#alloc fn test_a_steady_march_is_smooth() {
+    #alloc check_on_the_road("a steady march", { mut stage, mut host =>
+        #alloc run(mut stage, mut host, 1.8)
+        check_steady(mut stage, fmt(mut stage.allocator, "at ${effective_speed(host)}x"))
+    })
+}
+
+// Each speed gives way to 1x and comes back; 1x gives way to 2x.
+#alloc fn test_a_change_of_speed_is_smooth() {
+    #alloc check_on_the_road("a change of speed", { mut stage, mut host =>
+        for _change in 0..2 {
+            let before = effective_speed(host)
+            set_speed(mut stage, mut host, not is_ff_active(host))
+            #alloc run(mut stage, mut host, 0.6)
+            assert(effective_speed(host) != before, "the speed must change")
+        }
+    })
+}
+
+#alloc fn test_a_pause_stops_the_company_and_it_goes_on_from_there() {
+    #alloc check_on_the_road("a pause", { mut stage, mut host =>
+        order(mut stage, mut host, CommandKind.SetPause(paused = true))
+        #alloc run(mut stage, mut host, 0.8)
+        check_at_rest(stage)
+        order(mut stage, mut host, CommandKind.SetPause(paused = false))
+        #alloc run(mut stage, mut host, 0.8)
+        assert(stage.viewers[0].seen.marches, "the company must march again")
+    })
+}
+
+#alloc fn test_a_company_stopped_by_order_comes_to_rest_where_it_is_on_the_host() {
+    #alloc check_on_the_road("a stop by order", { mut stage, mut host =>
+        order(mut stage, mut host, CommandKind.StopParty)
+        #alloc run(mut stage, mut host, 0.8)
+        check_at_rest(stage)
+    })
+}
+
+#alloc fn test_a_company_that_turns_about_is_shown_as_it_went() {
+    #alloc check_on_the_road("a turn about", { mut stage, mut host =>
+        let heading = stage.viewers[0].seen.heading_rad
+        let is_fast = is_ff_active(host)
+        order(mut stage, mut host, CommandKind.MoveToPoint(x_km = 7.5, y_km = 15.0, allow_clandestine = false, want_ff = is_fast))
+        #alloc run(mut stage, mut host, 0.4)
+        for viewer in &stage.viewers {
+            let turned = abs(math::wrap_angle(viewer.seen.heading_rad - heading))
+            assert(viewer.seen.marches and turned > 2.0, "the company must be on its way back, and has turned by ${turned}")
+        }
+    })
+}
+
+#alloc fn test_a_lost_datagram_is_not_seen() {
+    #alloc check_on_the_road("a sample lost", { mut stage, mut host =>
+        set stage.lose = 1
+        #alloc run(mut stage, mut host, 1.0)
+        assert(stage.lose == 0, "the sample must have been lost")
+        check_steady(mut stage, fmt(mut stage.allocator, "with one lost at ${effective_speed(host)}x"))
+    })
+}
+
+// With so many lost that the client has none left, the company stands, and goes on from there as it went on the host.
+#alloc fn test_a_company_stands_when_the_samples_run_out() {
+    #alloc check_on_the_road("six samples lost in a row", { mut stage, mut host =>
+        set stage.lose = 6
+        #alloc run(mut stage, mut host, 1.0)
+        for mut viewer in &mut stage.viewers {
+            assert(viewer.stood > 0 and viewer.seen.marches, "the company must have stood, and marched again")
+            set viewer.stood = 0
+        }
+    })
+}
+
+#alloc fn test_a_march_is_smooth_over_a_link_that_loses_one_in_twenty() {
+    #alloc check_on_the_road("a link that loses 5 %", loss_percent = 5.0, { mut stage, mut host =>
+        #alloc run(mut stage, mut host, 1.8)
+        for client in 1..4 {
+            assert(stage.link.datagrams_lost(0, client) > 0, "the link must lose some")
+        }
+        check_steady(mut stage, fmt(mut stage.allocator, "with 5 % lost at ${effective_speed(host)}x"))
+    })
+}
+
+#alloc fn test_a_company_that_comes_into_a_town_by_road_is_shown_all_the_way() {
+    #alloc check_on_the_road("an arrival by road", to_go_s = 0.4, { mut stage, mut host =>
+        #alloc run(mut stage, mut host, 1.0)
+        check_in_bend(stage, host)
+    })
+}
+
+#alloc fn test_a_company_that_comes_into_a_town_over_land_is_shown_all_the_way() {
+    #alloc check_on_the_road("an arrival over land", to_go_s = 0.8, { mut stage, mut host =>
+        order(mut stage, mut host, CommandKind.EnterSettlement(node_id = BEND, allow_clandestine = false, want_ff = is_ff_active(host)))
+        #alloc run(mut stage, mut host, 1.6)
+        check_in_bend(stage, host)
+    })
+}
+
+fn check_in_bend(stage: *Stage, host: *CampaignHost) {
+    assert(host.world.parties[host.world.player_party].at_settlement == BEND, "the company must have come to Bend")
+    check_at_rest(stage)
+}
+
+#alloc fn test_an_encounter_stops_the_company_and_it_goes_on_from_there() {
+    #alloc check_on_the_road("an encounter", { mut stage, mut host =>
+        let mut world = &mut host.world
+        let company                              = world.player_party
+        let raider                               = world.raider_ids[0]
+        set world.parties[raider].alive          = true
+        set world.parties[raider].at_settlement  = -1
+        set world.parties[raider].wait_until_min = 0
+        set world.party_pose[raider].x_km        = world.party_pose[company].x_km + 0.02
+        set world.party_pose[raider].y_km        = world.party_pose[company].y_km
+        cw::rebuild_derived_caches(mut world)
+        #alloc run(mut stage, mut host, 0.8)
+        assert(world.active_encounter >= 0, "the company must have met the raiders")
+        check_at_rest(stage)
+
+        order(mut stage, mut host, CommandKind.ResolveEncounter(choice = cw::EncounterChoice.Fight))
+        #alloc run(mut stage, mut host, 0.1)
+        order(mut stage, mut host, CommandKind.CloseAftermath(encounter_id = world.encounters[0].id))
+        set world.parties[raider].alive = false
+        cw::rebuild_derived_caches(mut world)
+        order(mut stage, mut host, CommandKind.MoveToPoint(x_km = 7.5, y_km = 15.0, allow_clandestine = false, want_ff = true))
+        #alloc run(mut stage, mut host, 0.6)
+        assert(stage.viewers[0].seen.marches, "the company must march again")
+    })
+}
+
+// Frames that take now longer and now shorter, and one that hangs.
+#alloc fn test_uneven_frames_and_a_stall_make_no_leap() {
+    #alloc check_on_the_road("uneven frames and a stall", { mut stage, mut host =>
+        for mut viewer in &mut stage.viewers {
+            set viewer.jitter = 0.5
+        }
+        #alloc run(mut stage, mut host, 0.5)
+        for mut viewer in &mut stage.viewers {
+            set viewer.stall_s = 0.3
+        }
+        #alloc run(mut stage, mut host, 1.0)
+        for viewer in &stage.viewers {
+            let behind_s = (f64(stage.now_ms) / 1000.0) - viewer.playback.playback_s
+            assert(behind_s < 0.3, "the client is still ${behind_s} s behind the host")
+        }
+    })
+}
+
+// The company is put over the river from one minute to the next, and may never be seen on the water.
+#alloc fn test_a_leap_on_the_host_is_shown_as_one() {
+    let mut arena     = #alloc mem::Arena.create(64 * mem::MB, name = "test-motion-leap")
+    let mut allocator = mut arena.allocator()
+    let mut world     = quiet_vale(0.1, &mut allocator)
+    let _minutes = cw::advance_minutes(&mut world, 10)
+    let own host  = CampaignHost.at_speed(mut world, 12.0, &mut allocator)
+    let mut stage = #alloc Stage.open(&host, uneven_link(0.0), &mut allocator)
+    #alloc run(&mut stage, &mut host, 0.5)
+    check_in_bend(&stage, &host)
+    forget_paces(&mut stage)
+    order(&mut stage, &mut host, CommandKind.CovertCross(edge_id = COVERT_FORD))
+    #alloc run(&mut stage, &mut host, 0.5)
+    assert(host.world.parties[host.world.player_party].at_settlement == MILL, "the company must be over the river")
+    check_at_rest(&stage)
+    let across_km = Spot.of_node(&host.world, BEND).gap_km(Spot.of_node(&host.world, MILL))
+    for viewer in &stage.viewers {
+        assert(viewer.leapt_km > across_km - 1.0e-5, "the company went over in steps, the longest of ${viewer.leapt_km} km out of ${across_km}")
+    }
+    close_host(own host)
+}
+
+fn Spot.of_node(world: *cw::World, node: int) -> Spot {
+    return Spot(x_km = world.graph.x[node], y_km = world.graph.y[node])
+}
