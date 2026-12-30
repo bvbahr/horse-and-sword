@@ -8,7 +8,7 @@ The owner approved this on 2026-12-29 (dert sheet drive-calls/2026-12-29-fast-co
 - [x] Tests once per version of the code: `mise run check` records a fingerprint of git's tree without `.work/` and `docs/` in `HAS_BUILD` when everything passes on a copy of the commit, and skips the tests of a fingerprint it holds. The suites run side by side here, with a longer limit per test, and in sequence with today's limits on GitHub.
 - [x] Two full checks at once are measured, to decide whether they must queue. They do: side by side they end no sooner, and tests go over their time limits.
 - [x] The gate on main: `mise run land <branch>` refuses a merge result whose tests have not passed, makes the merge commit away from the shared checkout, moves main forward to it and pushes that commit. `pre-push` runs the quick checks on a commit pushed to main and refuses a fingerprint that is neither recorded nor GitHub's own; it runs no tests.
-- [ ] `client-release` and `server-release` skip a build whose stamp matches (fingerprint, pomar, C compiler, SDL package, build settings) and whose program exists. The stamp goes before each build and comes back only after a clean success; extra arguments always build and leave none. Whatever measures always builds.
+- [x] `client-release` and `server-release` skip a build whose stamp matches (fingerprint, pomar, C compiler, SDL package, build settings) and whose program exists. The stamp goes before each build and comes back only after a clean success; extra arguments always build and leave none. Whatever measures always builds.
 - [x] D-7DO6DI24HRMFYMX5 replaces the decision to run the tests in the hook, and `AGENTS.md`, `README.md` and the comments that say otherwise follow.
 
 ## Children

@@ -1,5 +1,5 @@
 ---
-phase: execute
+phase: finalize
 parent: U-JM45EQVSSFFE54JJ
 owner:
   - BR; claude lead
@@ -30,7 +30,7 @@ Out: what the tests cover and how long each takes, GitHub's workflows beyond the
 ## Next
 <!-- The cursor of the unit being worked: what is about to happen, and for a held unit the reason first.
      Rewrite it freely. A unit with open children keeps none: its present is its children. -->
-Settle what the review of the skipped release builds finds, land them, close.
+Nothing: all is on main when this is closed.
 
 ## Evidence
 <!-- Proof against success_criteria: test runs, commits, measurements. -->
@@ -41,6 +41,8 @@ Settle what the review of the skipped release builds finds, land them, close.
 - The gate in use: `mise run land` took two branches to GitHub on 2026-12-30, in 4.6 and 4.8 s (`8c7e2dcd`, `038890aa`).
 - A second review found four ways to earn a pass that a commit's own files did not deserve; the tests now run on a copy of the commit, and all four are refused.
 - GitHub's linux workflow passed on `038890aa` with every suite (run 52641726223). The three runs before it were cancelled by newer pushes, not failed.
+- Release builds, with the real compiler in a scratch clone (2026-12-30): build, edit, build, undo, build made each program afresh, and with nothing changed the build was skipped, in 0.05 to 0.2 s where the client takes 10 to 11 s and the server 5 to 10 s. `toolchain/release-test.sh` holds these cases.
+- A third review, by one who did not write it, found that the new test could commit to the real repository when a rebase in a linked worktree ran it, a skip for source that git hides from its status, and two smaller faults. All four were run again after the fixes and behave.
 
 ## Harvest
 <!-- Candidates found along the way. Finalize promotes or drops every unchecked item:
