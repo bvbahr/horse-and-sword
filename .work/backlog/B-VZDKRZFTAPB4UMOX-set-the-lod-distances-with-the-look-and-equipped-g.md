@@ -13,3 +13,4 @@ The M0 margins (full detail everywhere costs at most about 0.6 ms over tiered on
 
 ## Notes
 - client/tier_hold_test.pmr says the shipped hold and edges (5, 75, 200 m) in its text: a change of distances changes that test with it. No test fails when a man who falls is held to the far form of his standing body.
+- The margins of M0 are gone: on 2026-12-30 every agent at full detail took 17.6 ms at p99 on rob1's processor (render-gate-full, main at c0e5803a), over the 16.67 ms of 60 fps. Raising the distances costs frame time that has to be measured first.
