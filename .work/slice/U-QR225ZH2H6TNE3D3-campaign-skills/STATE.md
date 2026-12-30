@@ -1,0 +1,49 @@
+---
+phase: initialize
+parent: U-JM45EQVSSFFE54JJ
+owner:
+  - BR
+  - claude (agent2)
+created: 2026-12-30
+success_criteria:
+  - In a live campaign battle each player's avatar strikes at the pace their own skill and weapon familiarity give, the same on the host and on every client, and a soldier that player takes over does not get it
+  - After a live battle the skill of a player who met foes has risen, that of one who met none has not, blows struck from a taken-over soldier's body are credited to nobody's character, and a campaign saved and resumed grows exactly as one that was never interrupted
+  - The campaign skill the owner picks grows from attempts at its own work, failed ones included, and its growth changes something the player can see on the map
+  - Skills go past 100 with ever smaller steps and are clamped nowhere, and Salt Reach (vale_alt) grows its own differently named skills with no code edit
+  - The player sees after a battle and on a skills page what grew, by how much and from what, and sees no figures of people outside their company that the campaign does not already show
+  - stress-big 1000 5000 10 and bench-net --verify stay within the budgets of U-KP5QYBLBPWI2HXXB on deb38.lan, and no file in content/battle or core/battle/{contact,melee,sim,ai}.pmr changes on this branch
+  - An independent Claude review of the plan and of each stage leaves nothing at medium or above, with mise run check and the campaign_client tests passed on the merged code
+  - The owner has played it and says whether getting better is felt, and at the right pace
+---
+
+# slice/campaign-skills
+
+## Purpose
+A player's character brings their own skills into a campaign battle, and gets better at what they do, in battle and on the road.
+
+## Scope
+In: one skill list for the campaign and its battles; the character's skill and weapon familiarity in a live campaign battle; practice from battle and from one campaign skill of the owner's choice; what grew and why, shown after a battle and on a skills page; both packs.
+Out: soldiers with names and practice of their own (the next slice: parts of the branch `soldier-record`), what residents want and what favour buys (the one after), teaching and self-study, a new effect of skill in battle beside the pace of attack, `content/battle` values (B-QEGKELOFXAKGIQC2, on main).
+
+## Context & constraints
+- The owner asked for it on 2026-12-30 and chose `stage7-balance-and-rpg` on the Stage 6 sheet the same day. It is the first of three steps: skills that follow the character and grow, soldiers known by name, residents with something at stake.
+- Work is on the branch `campaign-skills`, cut from `campaign-spike`, and goes back into `campaign-spike`, never to `main` (U-GROKONLCXAIQMLC6). It stands beside that slice and not under it, because a slice cannot hold a slice.
+- Agreed with the lead of U-KP5QYBLBPWI2HXXB: no code here before stage P2 is on `campaign-spike`; ask before editing `campaign_client/panels.pmr` or `core/campaign_net/{rows,view}.pmr`; ask before merging back.
+- Claude subagents only, three at most (the owner, 2026-12-30).
+- Decisions it stands on: D-NI7THLLXTDZ7TRCR, D-UDVIVHE7ZSLQRODQ, D-7L52R77YM5E56AE5, D-4PMENRWYLJW5WRWO, D-KFSHJL3IKMMU7E5P, and the cornerstone D-JE37QJWEUEGQUURT, which is on `main` and reaches this branch with the next merge.
+
+
+## Next
+<!-- The cursor of the unit being worked: what is about to happen, and for a held unit the reason first.
+     Rewrite it freely. A unit with open children keeps none: its present is its children. -->
+
+## Evidence
+<!-- Proof against success_criteria: test runs, commits, measurements. -->
+
+## Harvest
+<!-- Candidates found along the way. Finalize promotes or drops every unchecked item:
+     - [ ] decision: …   → record decision
+     - [ ] learning: …   → record learning
+     - [ ] backlog: …    → record backlog
+     - [ ] process: …    → retrospective (change the process, or drop it)
+-->
