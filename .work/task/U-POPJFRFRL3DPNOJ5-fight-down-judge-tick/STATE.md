@@ -1,5 +1,5 @@
 ---
-phase: execute
+phase: finalize
 parent: U-6SKE3CVEM5GY7IKZ
 owner:
   - BR; agy lead
@@ -30,15 +30,11 @@ Out: `client/served.pmr` early victim reaction correlation logic (lives in `U-2K
 
 
 ## Next
-Create worktree `/scratch/agent1/horse-and-sword/fight-down-judge-tick` off `origin/main`, bind `U-POPJFRFRL3DPNOJ5`, launch Slot 1 coder (`neon-xhigh`), pass independent `astra` review, and land via `mise run land` before running simplified point-tick `U-2KQYPHRPMFYVIP6X`.
 
 ## Evidence
-<!-- Proof against success_criteria: test runs, commits, measurements. -->
+- Merged to `origin/main` as `840b4171` (`9eeae3c8` Round 1 + `478c717f` Fix Round 1 + `82e60496` merge with `origin/main`), passing independent `astra` Verification Pass 1 (`APPROVE`, `0H/0M/0L`).
+- Targeted `--deny-warnings` proofs (`proofs-fix1.log`): `177 passed, 0 failed` across `fight_test` (9/9), `fighter_test` (8/8), `content_test` (7/7), `room_test` (72/72), `battle_test` (22/22), `host_test` (30/30), and `served_test` (29/29).
+- Full pre-land gates (`gates-fix1.log` + merged `82e60496`): `mise run check` (`875/875` + `37/37`), cross-OS `pomar check --deny-warnings` (`linux`/`macos`/`windows`), `fmt`, `check-line-starts`, `reuse lint --lines`, `dp check`, bit-identical `net:hash` (`0x34a5b8fbf1cdd8de` on 1t and 4t), `save:resume` (`4/4` matching all 300 ticks & save bytes), and `bench:net` (`0.470 Mbit/s <= 3.0 Mbit/s`, `0` late).
 
 ## Harvest
-<!-- Candidates found along the way. Finalize promotes or drops every unchecked item:
-     - [ ] decision: …   → record decision
-     - [ ] learning: …   → record learning
-     - [ ] backlog: …    → record backlog
-     - [ ] process: …    → retrospective (change the process, or drop it)
--->
+- [x] learning: `L-BK7SLUTTTXLURGPG` — keep authoritative combat queues (`PENDING_STRIKES_MOST = 64`) separate from wire datagram caps (`TOLD_MOST = 52`) and enforce wire caps fail-closed in `encode_down`/`Down.decode`.
