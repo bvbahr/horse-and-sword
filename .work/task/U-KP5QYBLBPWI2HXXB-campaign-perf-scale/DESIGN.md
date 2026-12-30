@@ -151,42 +151,80 @@ One patch per seat is on its way at a time, and it does not change while it is. 
 - *Smoothness:* each step shown is held against the way the party really went on the host between the two samples around it: at most 1.5 times as fast as the fastest it went there, and never nothing if it marched all that time; at 60, 120 and 144 frames a second, at 1x, 4x, 6x and 12x, over changes of speed, stops, arrivals, encounters and a lost datagram. On steady marches the measure is the one in `STATE.md`.
 - *Cost:* `bench-net` at 1000/5000 on deb38 with eight seats that have heard of all places and hold 5000 accounts, against the budgets in `STATE.md`, resends included, and in the second half of a phase neither side may take more than 16 KB of new room. `bench-view` measures the making and the laying down alone.
 
-### Stage P3 — 3D Terrain, Static Chunk VBOs, M2-Safe Per-Actor Tiered Posing & Profiled GPU Optimization (`campaign_client/world_{geom,scene,render,shaders}.pmr`)
+### Stage P3 — The land in squares, blocks only where they are seen, and a frame the Intel card can draw
 
-1. **Conservative `WorldTerrain` Acceleration & Camera-Relative Scene-Bounds Depth (`world_geom.pmr`):**
-   - Spatially grid road segments, terrain features (expanded by `radius_km` + riverbank margin, preserving original overlap/tie order and inserting long segments into every crossed tile!), and nodes during `WorldTerrain.build`.
-   - Spatial bridge grid so `walk_surface_y` is O(1).
-   - **Conservative camera-relative `near_m` / `far_m` with ONE consistent scene ceiling (ZERO clipping at both zoom extremes & all map corners!):**
-     - Define ONE consistent upper scene ceiling `scene_top_y = terrain.max_y_m + MAX_SCENE_OBJECT_HEIGHT_M` (e.g. `60.0 m`, conservatively bounding the tallest transformed settlement keeps, banners, and lifted actors).
-     - Project all 8 corners of the world + scenic-rim + scene-ceiling AABB `[-SCENIC_APRON_M, world_w_m + SCENIC_APRON_M] × [terrain.min_y_m - 10, scene_top_y] × [-SCENIC_APRON_M, world_h_m + SCENIC_APRON_M]` onto the camera forward axis `dot(corner - eye, forward)`.
-     - Set `far_m = max(600.0, max_corner_depth * 1.05, dot(target - eye, forward) + 200.0)`: strictly encloses the camera target, every map corner, every hill/tower, and the scenic rim at BOTH `CAM_MIN_DIST_M = 44 m` AND `max_cam_dist_m = 7920 m` (200x200 km) / `792 m` (Vale)!
-     - Set `near_m`: when `eye.y > scene_top_y` and all 4 frustum corner rays + bottom-center ray point downward (`ray.y < -0.05`), compute exact minimum forward depth `min_plane_z = min_ray((eye.y - scene_top_y) * dot(ray, forward) / (-ray.y))` to the SAME `y = scene_top_y` ceiling plane, and set `near_m = clamp(min_plane_z * 0.75, 2.0, min(cam.zoom_dist_m * 0.25, far_m * 0.01))`; otherwise `near_m = 2.0`.
-     - Verify by unit test across Vale and 200x200 km at min zoom, max zoom, min/max pitch, and all 4 map corners: `near_m > 0`, `near_m < target_depth < far_m`, no visible corner clipped, and crisp 24-bit depth ratio (`~100` at max zoom)!
-   - Coarse-to-fine adaptive `raycast_ground_km` (ray-AABB + conservative step bound + binary refinement), validated differentially against the brute-force reference at grazing angles and narrow ridges!
-   - Spatially chunked indexed terrain tiles (frustum-culled per frame) + scaled road/biome data texture (`1024`–`2048` for big maps). Compute `CamFrame` once per frame.
+Rewritten on 2026-12-30 from measurements; `campaign_client/` and its shaders only. Not to be edited: `client/{pose,idle,banners}.pmr`, `client/ui/{layout,draw}.pmr`. `panels.pmr`, `core/campaign_net/{rows,view}.pmr` belong to P4 and to `campaign-skills`.
 
-2. **M2-Safe Per-Actor Tiered Posing, Transformed Bounds Culling & Static Chunk VBOs (`world_scene.pmr`, `world_render.pmr`):**
-   - **Zero edits to forbidden `client/pose.pmr`!**
-   - **Transformed final-space culling (fixing flat-space pose mismatch):**
-     - Compute every dynamic actor's **final lifted & scaled campaign-world bounding sphere** `(world_x, ground_y + center_y * scale, world_z, radius * scale)` FIRST in `world_scene.pmr`.
-     - Test that final bounding sphere against **BOTH** the camera frustum (main visibility) **AND** the directional sun shadow frustum (shadow-caster visibility).
-     - Pass **`frame = none`** to `pose::pose` (so `pose::pose` NEVER applies an unadjusted flat-space frustum cull that could discard a lifted/scaled actor!), while computing the virtual LOD eye from **actor-relative scaled eye offset** (`actor_flat_pos + (cam_eye - actor_lifted_pos) / PARTY_SCALE`) so `Detail.Tiered` evaluates the true angular size from the actor's lifted position!
-   - **Kill `pad_party_slots` cleanly with full surface-preserving identity re-stamping:**
-     - Pose each visible/shadow-casting dynamic actor **one at a time** (1-element slice `[actor.view]`) via `pose::pose(rig, single_view, none, scaled_eye, pose::Detail.Tiered, &flat, time_s + stable_phase_s, ..., frame = none)`:
-       - Consumes the EXACT `posed.blocks` and `posed.emitters` returned for that actor (exact accounting for `Detail.Tiered`, mixed tiers, and reordered batches!).
-       - Because `index == 0` for every single-actor call, an actor's pose NEVER shifts when unrelated parties enter/leave view!
-       - Inside the existing per-block transform loop (`world_scene.pmr:580-615`), compute `stable_hash = faces::mix_agent_hash(actor.view.agent)` and re-stamp `inst.colour` (top tint byte) and `inst.meta` strictly following `client/pose.pmr:1007-1054` (`Marks.of` + `BodyMarks`): preserving the original `surface` code (`bits 0..4`), `stain` bits (`bits 5..7`), `seed_byte` (`bits 8..15`), `Surface.Standard` `banner_byte`/`sign` intact, `side_byte` fallback whenever a body's `face_pool`/`coat_pool` is empty, per-body pool selection for `Face`/`Hair`/`Horse`, window seeds on buildings, `part_id` offset (`bits 24..31`), and `emit.id`.
-     - Beyond far zoom/distance, emit ultra-compact 2–4 block heraldic pennants/markers instead of full riders.
-     - Prove via automated unit + visual tests that an unchanged party's exact `pose::Instance` blocks (including banner, face, horse coat, stain, tint, and transform) do not change when unrelated parties enter/leave view!
-   - **Spatial Static Chunks (`STATIC_DRAW` VBO):** bake static landscape props AND static settlement buildings (2-tier close/far static chunks; window glow & wind sway are GPU-animated!) ONCE at load into a 2D chunk grid inside ONE shared `STATIC_DRAW` instance VBO. Each frame, frustum-cull chunks for main pass AND cull against the **shadow orthographic frustum** (so off-screen shadow casters still cast visible shadows into view!) — zero static CPU copy, zero static re-posing, zero static PCIe upload per frame!
+**What is wrong today**
 
-3. **Data-Driven GPU & Intel HD 630 Optimization (`world_render.pmr`, `world_shaders.pmr`):**
-   - **Profile first (P0 inclusive `GL_TIMESTAMP` + 7-pass breakdown):** directly target the measured Intel HD 630 (`ground`, `blocks`, `resolve_post`, `sky`) and RTX 3080 Ti (`water`, `ground`) bottlenecks:
-   - Draw sky **LAST** at far depth (`z = 1.0`, `GL_LEQUAL`, depth write off) after opaque terrain + blocks so early-Z rejects ~85–90% of sky pixels (100% visually identical!).
-   - Skip `gbuf` MRT attachment write, `glColorMaski(1, ...)`, and second MSAA `glBlitFramebuffer` when `preset.outline_strength <= 0.001` (verifying `POST_FRAG` gbuf reads and FBO completeness in both paths, AND isolating its exact effect on RTX `gpu_water_ms` by A/B measurement!).
-   - Gate emitter brightness with `frame_atmo.local_light_gain` / dusk threshold so `selected_lights == 0` during bright midday hours, AND spatially cull emitters to camera bounds before `atmosphere::select_lights`.
-   - Test & validate `CAMPAIGN_GROUND_FRAG` cuts independently on Intel HD 630 (distance-gated high-frequency noise octaves, rotated 4-tap / hardware `sampler2DShadow` PCF, tightened visible-frustum shadow coverage) — keeping the exact `gritty_lowfi` aesthetic intact (any MSAA/shadow quality trade-off requires owner sign-off via dert!).
-   - Warm up shaders in `WorldRenderer.open`, add 100 ms debounced resize, `gl::flush()`, and minimized-window sleep.
+- *The big map cannot be shown.* On 1,000 settlements and 5,000 parties the client starts for minutes (every texel and every height asks every road piece, feature and settlement), then stops in its first frame: `campaign_frame is full` (24 MB for party slots counted by party index). Had it drawn, a texel of the one 512² picture of all roads would be 9.6 m, and 560 trees would stand on 4.8 km.
+- *Vale at 1080p takes 46 ms on the Intel HD 630; 16.67 are allowed.* A throwaway client with switches says where they go (`gpu_*_ms` p50, 40 frames, deb19 with nobody else on its GPU; base runs before, between and after agree within 2 %):
+
+| drawn with | ground | blocks | sky | resolve, post | frame |
+|---|---|---|---|---|---|
+| as it is | 28.6 | 9.3 | 2.6 | 4.5 | 46.3 |
+| half as many cells each way in the ground's mesh | 19.9 | 9.4 | 2.6 | 3.9 | 36.9 |
+| the still half of the ground's colour from a picture | 13.7 | 9.3 | 2.6 | 4.5 | 31.4 |
+| no lamps (24 are lit at the bench's hour, by day too) | 18.1 | 7.6 | 2.6 | 4.5 | 33.9 |
+| blocks' depth first | 28.7 | 5.4 | 2.6 | 4.5 | 42.5 |
+| no second colour target | 28.4 | 7.4 | 2.5 | 3.0 | 42.5 |
+| sky last | 28.7 | 9.4 | 1.1 | 4.4 | 45.0 |
+| all of these but the lamps | 8.5 | 4.5 | 0.7 | 2.6 | 17.6 |
+| all of these | 3.6 | 3.6 | 0.7 | 2.6 | 11.6 |
+
+  Not worth having: `R11G11B10F` colour (slower), 2x or no MSAA (about 2.5 ms, and it shows), one shadow tap instead of nine (about 1 ms).
+
+**1. The land as a function of the place (`campaign_client/land.pmr`, new; takes the heights and masks out of `world_geom.pmr`)**
+
+- `Land.build` puts road pieces, river pieces, the discs of features, terraces, shallow fords and bridges into cells of 48 m, each into every cell that it can have a say in. The height that all settlements together give the land (a mean over all of them, smooth over 50 m and more) is worked out once on a lattice of 24 m and read off smoothly. No table of heights and no texture of the whole map is left.
+- `height_exact(land, x, z, cell_m)` has today's formulas. For a coarse mesh a river's bed is at least 0.75 cells wide on either side, so that no river falls between two corners of the mesh.
+- `height_at` is what everybody stands on: between the corners of a lattice of 3 m over the whole land. A corner comes out of the square that holds it, or is worked out; the answer is the same either way, so nothing jumps when a square is made.
+- Road, bank and biome weights at a point, for placing things. Bridges, terraces, portals and the ground of a standoff are asked through the cells.
+- The mouse's ray is followed only between the land's highest and lowest height, in steps that grow with the distance, then halved.
+
+**2. Squares (`campaign_client/squares.pmr`, new: which squares, their slots and their meshes)**
+
+- The finest square is 96 m: 33 × 33 corners, 3 m apart, and a picture of 256² texels, 0.375 m each (a texel of today's roads in Vale is 1.125 m). Each level is twice as large with as many corners and texels. A square is drawn as four of the next level while the eye is nearer than 2.5 of its sides, so a texel is at most about 2.5 pixels at 1080p where the level changes; the smallest things that the still ground shows are 2.3 m.
+- A finest square nearer than 160 m is drawn with all its corners, every other square with every second one (a second list of indices, the same corners). Skirts close the cracks, between levels and between the two lists.
+- Counted for 4,000 random cameras on each map: 18 squares in Vale and 23 on the big map in the usual view, 50 and 65 in the 99th percentile; 17,000 triangles in the usual view and 38,000 to 44,000 in the 99th. Today it is 100,000 always.
+- 160 slots, the one unseen for longest given up first. A view with all the larger squares above it needs at most 80 in Vale and 120 on the big map. The coarsest squares cover all the land, are made at the start and stay. A square is only split once those of its quarters that are in view are ready, so there is never a hole nor anything drawn twice.
+- What is in view is made before the first frame; after that, in each frame, as many squares as are begun within 1 ms, at least one, the coarsest first, then the nearest. A square costs the processor 35 × 35 heights, one row more on each side for the slopes.
+- A river's water is one ribbon for the whole map, as today. Over coarse squares it is drawn a little nearer to the eye, so that a bank cut off by a large cell does not cover it.
+
+**3. A square's picture, painted once by the GPU**
+
+1. The road and river pieces that reach it, as quads, the greater value kept (`MAX` blending): road, paving, bank, covert way. A way is never thinner than 1.5 texels, so that it can be read from any height.
+2. The discs of features and settlements likewise: arable, woodland, highland, yard.
+3. The square's own mesh seen from straight above, with the still half of today's ground shader, into two RGBA8 layers: the root of the colour and how much is bare soil; the bump, the ruts and the covert way. What today fades with distance fades with the square's level.
+4. Three halvings of both. The picture reaches four texels over the edge on each side, so that neighbours agree when they are halved too.
+
+What stays in each frame's shader: two fetches, the grass and pebbles of the last 130 m, wetness and puddles, the water's edge, the light on covert ways, sun, shadow, lamps, fog. Each square is told only of the lamps that reach it, at most eight.
+
+**4. Blocks only where they are seen (`world_scene.pmr`)**
+
+- *Trees and boulders* stand on today's grid of 15.5 m with today's rules and seeds, over all the land, neither stretched nor cut at 560. They are placed and posed once for each group of 4 × 4 cells that comes near and kept while there is room. Nearer than 800 m all their blocks are drawn, up to 2,400 m only the few large ones, further away none.
+- *Settlements:* an actor whose blocks are the same at two different times is still; its blocks are made once and kept, the largest first, and a far settlement draws only those that are larger than 1.5 pixels. Folk, fires and flags are posed each frame, nearer than 500 m only.
+- *Parties:* 96 places of six, kept for as long as a party is in view (its index modulo 96, or the next free one), so its faces and horses stay the same when others come and go. Free places are filled with dummies outside the `frame` that `pose::pose` is given, which cost next to nothing. If there are more parties than places, the nearest have them; the others are shown by their plaques.
+- Groups, settlements and parties are held against the view, and against the sun's box if they can cast a shadow into it. What is left goes into the one stream buffer, the nearest first.
+
+**5. The frame (`world_render.pmr`)**
+
+- Shadow map; the depth of the blocks (the same program with its colours off); the blocks; the ground; the sky at the far end of the depth, so only where nothing stands; water; resolve and post. The second colour target exists only for a look that draws outlines. 4x MSAA and nine shadow taps stay.
+- The near and far planes come from the camera: `near` is 0.8 of the way down to the highest thing on the land, at least 2 m and at most a quarter of the distance to what is looked at; `far` is just behind the furthest corner in view. Shadows fade out between 800 and 1,400 m, where their map covers only the middle of the view; Vale's camera ends at 792 m.
+- A resize waits until the window has kept its size for 0.1 s, and a minimised window draws nothing.
+
+**What it should come to** on the Intel card in Vale: shadow 0.5, blocks 4.5, ground 4 to 6 (the probe's 3.6 without lamps, and those lamps that do reach a square), sky 0.7, water 0.4, resolve and post 2.6, UI 0.3: 13 to 15 ms.
+
+**Proofs**
+
+- *Heights and weights* against the plain sums over everything, which live on in the test: 10,000 places each in both packs and in the big one. Heights within 5 cm (the 24 m lattice), weights equal.
+- *Squares:* for some thousand cameras, the chosen ones cover what is seen exactly once; skirts reach lower than any gap; the camera thrown across the whole big map and through all zooms never finds a hole or needs a slot too many.
+- *Blocks:* nothing that a view without culling shows is missing, shadows from outside the view included. A party's blocks stay the same to the bit when others come and go.
+- *Rivers and roads* can be seen from every height: from straight above, along each of the big map's rivers, the water is never covered.
+- *Look:* Vale from near, middle and far, at noon, at dusk with lamps, in rain and in flood, before and after, on a dert sheet. The owner judges it.
+- *Cost:* criteria 1 and 4 in `STATE.md`, on deb19 and gpc21.
+
+**Order of work:** the steps P3.1 to P3.4 in `PLAN.md`.
 
 ---
 
@@ -203,8 +241,11 @@ Zero edits to forbidden `client/ui/{layout,draw}.pmr`!
    **A party's course sent once and played on by the client:** Rejected. It saves little of what is a small datagram, and the client would have to know all that turns or slows a party.
 3. **Sending a carter by the one or two roads over which its seller was found:** Rejected. The seller is chosen by what the goods cost on arrival, and a way over three or more roads can be cheaper for the party that goes there.
 4. **A timing wheel that moves parties only when something about them changes:** Built, then removed (owner, 2026-12-30). It saved about 22 ms of a simulated day and nothing visible in a frame, every reader of a position had to know of it, and it made other decisions than the plain steps.
-5. **Editing protected `client/pose.pmr` or `client/ui/layout.pmr`:** Rejected (forbidden M2 files). Transformed bounds culling + per-actor `pose::pose(..., frame = none)` + full `Instance` re-stamping in `world_scene.pmr` and pre-layout pagination in `panels.pmr` solve both cleanly inside campaign-owned files.
+5. **One mesh and one larger texture for the whole land:** Rejected. At 200 km even 4096² gives 1.2 m a texel, everything has to be made at the start, and the Intel card pays for triangles that are smaller than a pixel.
+6. **Working out a square's roads and fields on the processor and sending them up:** Rejected. It takes some milliseconds a square where the GPU takes a few tenths, and would call for a thread.
+7. **Editing protected `client/pose.pmr` or `client/ui/layout.pmr`:** Rejected (files of M2). The stage does without.
 
 ## Risks & open questions
-- **Intel HD 630 1080p headroom at 4x MSAA:** Once the quiet inclusive GPU breakdown is captured in P0, if 1080p 4x MSAA + 2048 shadows on Intel HD 630 still exceeds `16.67 ms` even after skipping G-buffer MRT, drawing sky last, zero midday point lights, and lossless shader tightening, we will surface a concise options sheet on dert (never silently lowering quality preset without owner sign-off!).
-- **5,000-party pack export parity:** Until Stage P1 lifts loader caps, `export-big-pack` clamps to pre-P1 limits and is explicitly classified as a pre-P1 workload; immediately after Stage P1, `export-big-pack` exports a genuine 1,000-settlement / 5,000-party pack with a real production-loader content digest for Stage P3/P4 client benchmarks.
+- **Intel HD 630 at 1080p with 4x MSAA:** the probe's sum leaves 2 to 4 ms of room. If the real thing needs more than 16.67 ms, the choices go to the owner on a dert sheet; the look is never lowered silently.
+- **Memory of the pictures:** 160 slots are 112 MB, on the Intel card out of the machine's own memory. The big map needs up to 120 of them at once; Vale could do with 100.
+- **The price of a height:** 1,225 of them a square must stay well under a millisecond, or a fast flight over the big map shows coarse land for too long. Measured first, in step P3.1; a thread only if it has to be.
