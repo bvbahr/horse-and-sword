@@ -64,12 +64,14 @@ fn FeedRun.create(rtt_ms: int, jitter_ms: int, loss_percent: f32, sizes: []int, 
     return run
 }
 
-fn fill_feed_patch(patch: *mut Array[u8], size: int, seed: int, allocator: *mut mem::Allocator) {
+// Any bytes, the same for the same seed.
+fn feed_bytes(size: int, seed: int, allocator: *mut mem::Allocator) -> Array[u8] {
     let mut rng = rand::Rng(u64(seed))
-    mut patch.clear()
-    for _ in 0..size {
-        mut patch.push(mut allocator, u8(rand::next_u64(&mut rng) >> 56))
+    let mut out = Array[u8].with_len(mut allocator, size)
+    for mut byte in &mut out {
+        set *byte = u8(rand::next_u64(&mut rng) >> 56)
     }
+    return out
 }
 
 // Other bytes than those that were sent: some changed, some cut off, or some too many.
@@ -110,7 +112,7 @@ fn feed_host_step(run: *mut FeedRun) {
     let now_s = f64(run.now_ms) / 1000.0
     if not patch_on_its_way(&run.sender) and run.made < run.sizes.len() {
         set run.made += 1
-        fill_feed_patch(&mut run.patch, run.sizes[run.made - 1], run.made, mut run.allocator)
+        set run.patch = feed_bytes(run.sizes[run.made - 1], run.made, mut run.allocator)
         send_patch(&mut run.sender, run.patch)
     }
     loop {
@@ -204,6 +206,57 @@ fn feed_sizes(small: int, allocator: *mut mem::Allocator) -> Array[int] {
     return sizes
 }
 
+fn reads_as_part(datagram: []u8, allocator: *mut mem::Allocator) -> bool {
+    let _part = decode_patch_part(datagram, mut allocator) orelse _ { return false }
+    return true
+}
+
+fn reads_as_ack(datagram: []u8, allocator: *mut mem::Allocator) -> bool {
+    let _ack = decode_patch_ack(datagram, mut allocator) orelse _ { return false }
+    return true
+}
+
+#alloc fn test_feed_reads_back_what_it_wrote_and_refuses_the_rest() {
+    let mut arena     = #alloc mem::Arena.create(4 * mem::MB, name = "test-feed-datagrams")
+    let mut allocator = mut arena.allocator()
+    let payload  = feed_bytes(PART_BYTES, 1, &mut allocator)
+    let part     = PatchPart(host_incarnation = FEED_HOST_RUN, feed = FEED_NUMBER, patch = 7, part = 2, parts = 4, payload = payload)
+    let datagram = encode_patch_part(&part, &mut allocator)
+    assert(datagram.len() == PART_DATAGRAM_BYTES, "a full part makes ${datagram.len()} bytes")
+    let got = decode_patch_part(datagram, &mut allocator) orelse err { panic("a part cannot be read: ${err}") }
+    assert(got.host_incarnation == FEED_HOST_RUN and got.feed == FEED_NUMBER, "the feed is ${got.feed}")
+    assert(got.patch == 7 and got.part == 2 and got.parts == 4 and got.payload.equal(payload), "part ${got.part} of ${got.parts}")
+
+    let ack  = PatchAck(seat = 3, session_token = FEED_TOKEN, feed = FEED_NUMBER, patch = 7, first_missing = 2, have = u64(1) << 63)
+    let word = encode_patch_ack(&ack, &mut allocator)
+    let back = decode_patch_ack(word, &mut allocator) orelse err { panic("an acknowledgement cannot be read: ${err}") }
+    assert(back.seat == 3 and back.session_token == FEED_TOKEN and back.feed == FEED_NUMBER, "seat ${back.seat}")
+    assert(back.patch == 7 and back.first_missing == 2 and back.have == ack.have, "first missing ${back.first_missing}")
+
+    // Neither is taken for the other, nor when bytes lack or are too many.
+    assert(not reads_as_part(word, &mut allocator), "an acknowledgement was read as a part")
+    assert(not reads_as_ack(datagram, &mut allocator), "a part was read as an acknowledgement")
+    for len in 0..word.len() {
+        assert(not reads_as_ack(word.slice(0, len), &mut allocator), "${len} bytes of an acknowledgement were read")
+    }
+    for len in 0..datagram.len() {
+        assert(not reads_as_part(datagram.slice(0, len), &mut allocator), "${len} bytes of a part were read")
+    }
+    for wrong in 0..7 {
+        let mut bent = part
+        if wrong == {
+            0    => set bent.patch = 0
+            1    => set bent.part = -1
+            2    => set bent.part = 4
+            3    => set bent.parts = PATCH_PARTS_MOST + 1
+            4    => set bent.feed = 0
+            5    => set bent.host_incarnation = 0
+            else => set bent.payload = feed_bytes(PART_BYTES + 1, 1, &mut allocator)
+        }
+        assert(not reads_as_part(encode_patch_part(&bent, &mut allocator), &mut allocator), "wrong part ${wrong} was read")
+    }
+}
+
 #alloc fn test_feed_brings_every_patch_over_a_bad_link() {
     for index, loss in [1, 5, 30] {
         let mut arena     = #alloc mem::Arena.create(256 * mem::MB, name = "test-feed")
@@ -214,5 +267,425 @@ fn feed_sizes(small: int, allocator: *mut mem::Allocator) -> Array[int] {
         feed_run_to_end(&mut run, 200000)
         assert(net_link::datagrams_lost(&run.link, FEED_HOST, FEED_CLIENT) > 0, "the link lost nothing")
         println("loss ${loss}%: ${run.now_ms} ms, ${run.parts_sent} parts, ${run.repeats} again")
+    }
+}
+
+#alloc fn test_feed_goes_on_soon_after_the_link_was_cut() {
+    // Each time at another point, within a patch or between two, so that now parts are lost and now the last word.
+    for index in 0..24 {
+        let mut arena     = #alloc mem::Arena.create(64 * mem::MB, name = "test-feed-cut")
+        let mut allocator = mut arena.allocator()
+        let mut sizes     = Array[int].with_cap(&mut allocator, 200)
+        for at in 0..200 {
+            mut sizes.push(&mut allocator, if at == 0 then 100000 else 2000)
+        }
+        let mut run = FeedRun.create(60, 20, 0.0, sizes, 60 + index, &mut allocator)
+        while run.now_ms < 100 + (index * 37) {
+            feed_step(&mut run)
+        }
+        set run.cut = true
+        for _ in 0..5000 {
+            feed_step(&mut run)
+        }
+        let heard_ms = run.heard_ms
+        set run.cut  = false
+        for _ in 0..1300 {
+            feed_step(&mut run)
+        }
+        assert(heard_ms < run.now_ms - 6000, "a part got through a link that was cut")
+        assert(run.heard_ms > run.now_ms - 1300, "nothing new came in 1.3 s after the link was back")
+        feed_run_to_end(&mut run, 60000)
+    }
+}
+
+// The most bytes in any second, both its ends included.
+fn most_feed_bytes_in_a_second(run: *FeedRun) -> int {
+    let mut most   = 0
+    let mut second = 0
+    for at in 0..run.host_bytes.len() {
+        set second += run.host_bytes[at]
+        if at > 1000 {
+            set second -= run.host_bytes[at - 1001]
+        }
+        set most = max(most, second)
+    }
+    return most
+}
+
+#alloc fn test_feed_keeps_to_the_limit_in_every_second() {
+    for rtt_ms in [40, 250, 700] {
+        let mut arena     = #alloc mem::Arena.create(256 * mem::MB, name = "test-feed-limit")
+        let mut allocator = mut arena.allocator()
+        let mut run       = FeedRun.create(rtt_ms, 20, 5.0, [1024 * 1024, 300, 200000, 5000, 40000], 80, &mut allocator)
+        set run.motion_bytes = 1200
+        feed_run_to_end(&mut run, 60000)
+        let most = most_feed_bytes_in_a_second(&run)
+        assert(most <= SEAT_BYTES_PER_S, "${most} bytes in a second at a round trip of ${rtt_ms} ms")
+        // Else the test would hold for a feed that hardly sends.
+        assert(most > SEAT_BYTES_PER_S * 9 / 10, "only ${most} bytes in the busiest second at a round trip of ${rtt_ms} ms")
+        println("rtt ${rtt_ms}: ${run.now_ms} ms, most ${most}, ${run.parts_sent} parts, ${run.repeats} again")
+    }
+}
+
+#alloc fn test_feed_waits_for_motion_and_motion_for_nothing() {
+    let mut arena     = #alloc mem::Arena.create(64 * mem::MB, name = "test-feed-motion")
+    let mut allocator = mut arena.allocator()
+    let mut run       = FeedRun.create(40, 0, 0.0, [200000], 81, &mut allocator)
+    set run.motion_bytes = SEAT_BYTES_PER_S / 20
+    for _ in 0..1000 {
+        feed_step(&mut run)
+    }
+    let sent = run.parts_sent
+    for _ in 0..2000 {
+        feed_step(&mut run)
+    }
+    assert(run.parts_sent == sent, "${run.parts_sent - sent} parts went while motion took all there is")
+    set run.motion_bytes = 400
+    feed_run_to_end(&mut run, 6000)
+}
+
+#alloc fn test_feed_outlives_bent_datagrams() {
+    for seed in 90..95 {
+        let mut arena     = #alloc mem::Arena.create(64 * mem::MB, name = "test-feed-bent")
+        let mut allocator = mut arena.allocator()
+        let mut rng       = rand::Rng(u64(seed))
+        let mut sizes     = Array[int].with_cap(&mut allocator, 300)
+        // Small ones, since with every tenth part bent a large one never comes whole.
+        for _ in 0..300 {
+            mut sizes.push(&mut allocator, rand::intn(&mut rng, 6000))
+        }
+        let mut run = FeedRun.create(60, 30, 5.0, sizes, seed, &mut allocator)
+        set run.doubled = 0.1
+        set run.bent    = 0.1
+        feed_run_to_end(&mut run, 200000)
+    }
+}
+
+// Both ends side by side, with nothing between them but what a test does to a datagram.
+struct FeedPair {
+    sender:    PatchSender,
+    receiver:  PatchReceiver,
+    now_s:     f64,
+    allocator: *mut mem::Allocator,   // for the datagrams
+}
+
+fn FeedPair.create(allocator: *mut mem::Allocator, datagrams: *mut mem::Allocator) -> FeedPair {
+    let mut pair = FeedPair(
+        sender    = PatchSender.create(mut allocator),
+        receiver  = PatchReceiver.create(mut allocator),
+        now_s     = 0.0,
+        allocator = datagrams,
+    )
+    open_feed(&mut pair.sender, FEED_HOST_RUN, FEED_NUMBER)
+    follow_feed(&mut pair.receiver, FEED_HOST_RUN, FEED_NUMBER)
+    return pair
+}
+
+// The parts that go now.
+fn parts_now(pair: *mut FeedPair) -> Array[PatchPart] {
+    let mut parts = Array[PatchPart].with_cap(mut pair.allocator, 64)
+    loop {
+        let out  = next_part(&mut pair.sender, pair.now_s, mut pair.allocator) orelse break
+        let part = decode_patch_part(out.datagram, mut pair.allocator) orelse err {
+            panic("the client cannot read a part: ${err}")
+        }
+        mut parts.push(mut pair.allocator, part)
+    }
+    return parts
+}
+
+// What the client says now.
+fn ack_now(pair: *mut FeedPair) -> ?PatchAck {
+    let datagram = next_ack(&mut pair.receiver, FEED_SEAT, FEED_TOKEN, mut pair.allocator) orelse return
+    let ack      = decode_patch_ack(datagram, mut pair.allocator) orelse err {
+        panic("the host cannot read an acknowledgement: ${err}")
+    }
+    assert(ack.seat == FEED_SEAT and ack.session_token == FEED_TOKEN, "an acknowledgement of another seat")
+    return ack
+}
+
+// Goes on in steps of 0.1 s until the client has the patch and the host knows it.
+fn finish_patch(pair: *mut FeedPair, patch: []u8) {
+    let mut laid = 0
+    for _ in 0..200 {
+        for part in parts_now(mut pair) {
+            let _new = take_part(&mut pair.receiver, &part)
+        }
+        if let got = take_patch(&mut pair.receiver) {
+            assert(got.equal(patch), "a patch of ${patch.len()} bytes came with other bytes")
+            set laid += 1
+            patch_laid_down(&mut pair.receiver)
+        }
+        loop {
+            let ack = ack_now(mut pair) orelse break
+            if take_ack(&mut pair.sender, &ack) {
+                assert(laid == 1, "the host counts a patch as laid down that was handed out ${laid} times")
+                return
+            }
+        }
+        set pair.now_s += 0.1
+    }
+    panic("a patch of ${patch.len()} bytes did not arrive in 20 s")
+}
+
+#alloc fn test_feed_goes_on_when_the_last_word_is_lost() {
+    let mut arena     = #alloc mem::Arena.create(16 * mem::MB, name = "test-feed-word")
+    let mut allocator = mut arena.allocator()
+    let mut pair      = FeedPair.create(&mut allocator, &mut allocator)
+    for number, size in [10, 3 * PART_BYTES] {
+        let patch = feed_bytes(size, number, &mut allocator)
+        send_patch(&mut pair.sender, patch)
+        let parts = parts_now(&mut pair)
+        for part in parts {
+            assert(take_part(&mut pair.receiver, &part), "a new part was not taken")
+        }
+
+        let whole = ack_now(&mut pair) orelse panic("the client says nothing of the parts")
+        assert((whole.first_missing == parts.len() - 1) and whole.have == 1, "all is here but not laid down: ${whole.first_missing}, ${whole.have}")
+        assert(not take_ack(&mut pair.sender, &whole) and patch_on_its_way(&pair.sender), "the host takes a patch for laid down that is not")
+
+        assert(take_patch(&mut pair.receiver) != none, "the patch is not handed out")
+        assert(ack_now(&mut pair) == none, "the client speaks before the patch is laid down")
+        patch_laid_down(&mut pair.receiver)
+        assert(ack_now(&mut pair) != none and ack_now(&mut pair) == none, "the client says once that the patch is laid down")
+
+        // That word is lost.
+        set pair.now_s += 0.09
+        assert(parts_now(&mut pair).len() == 0, "a part went again too soon")
+        set pair.now_s += 0.02
+        let again = parts_now(&mut pair)
+        assert(again.len() == 1 and (again[0].part == parts.len() - 1), "the host repeats ${again.len()} parts")
+        assert(not take_part(&mut pair.receiver, &again[0]), "a part of a patch laid down is taken for a new one")
+        assert(take_patch(&mut pair.receiver) == none, "a patch was handed out twice")
+        let laid = ack_now(&mut pair) orelse panic("the client does not say it again")
+        assert((laid.patch == number + 1) and laid.first_missing == parts.len(), "patch ${laid.patch}, first missing ${laid.first_missing}")
+        assert(take_ack(&mut pair.sender, &laid) and not patch_on_its_way(&pair.sender), "the host does not take it for laid down")
+    }
+}
+
+// The part with one bit of its payload turned.
+fn bent_part(part: *PatchPart, allocator: *mut mem::Allocator) -> PatchPart {
+    let mut payload = clone(mut allocator, part.payload)
+    set payload[payload.len() / 2] = payload[payload.len() / 2] ^ 4
+    let mut bent = *part
+    set bent.payload = payload
+    return bent
+}
+
+#alloc fn test_feed_brings_a_patch_again_when_a_byte_was_bent() {
+    // One part, a few, and more than are on their way at once; the word that all are wanted again gets through or not.
+    for case in 0..6 {
+        let mut arena     = #alloc mem::Arena.create(16 * mem::MB, name = "test-feed-byte")
+        let mut allocator = mut arena.allocator()
+        let mut pair      = FeedPair.create(&mut allocator, &mut allocator)
+        let patch = feed_bytes([10, 3 * PART_BYTES, 80 * PART_BYTES][case % 3], case, &mut allocator)
+        send_patch(&mut pair.sender, patch)
+        let mut asked = false
+        while not asked {
+            assert(pair.now_s < 10.0, "the client never noticed the bent byte")
+            for part in parts_now(&mut pair) {
+                let comes = if part.part == part.parts - 1 then bent_part(&part, &mut allocator) else part
+                let _new  = take_part(&mut pair.receiver, &comes)
+            }
+            assert(take_patch(&mut pair.receiver) == none, "a patch with a bent byte was handed out")
+            let ack   = ack_now(&mut pair) orelse continue
+            set asked = pair.receiver.first_missing == 0 and pair.receiver.have == 0
+            if not asked or case < 3 {
+                assert(not take_ack(&mut pair.sender, &ack), "the host takes a bent patch for laid down")
+            }
+            set pair.now_s += 0.1
+        }
+        finish_patch(&mut pair, patch)
+    }
+}
+
+#alloc fn test_feed_gets_over_a_first_part_with_a_bent_count() {
+    // Of one full part and of four. Of the first the client then says that one part has come, which is all there are.
+    for size in [PART_BYTES - PATCH_HASH_BYTES, 3 * PART_BYTES] {
+        let mut arena     = #alloc mem::Arena.create(16 * mem::MB, name = "test-feed-count")
+        let mut allocator = mut arena.allocator()
+        let mut pair      = FeedPair.create(&mut allocator, &mut allocator)
+        let patch = feed_bytes(size, 5, &mut allocator)
+        send_patch(&mut pair.sender, patch)
+        let mut bent = parts_now(&mut pair)[0]
+        set bent.parts = 6
+        let _new       = take_part(&mut pair.receiver, &bent)
+        finish_patch(&mut pair, patch)
+    }
+}
+
+// All that the feed goes by on each side, to see that something changed nothing.
+fn receiver_state(receiver: *PatchReceiver, allocator: *mut mem::Allocator) -> String {
+    let stream = patch_hash(receiver.stream, 0)
+    return fmt(mut allocator, "${receiver.host_incarnation} ${receiver.feed} ${receiver.laid} ${receiver.parts} ${receiver.first_missing} ${receiver.have} ${receiver.handed_out} ${stream}")
+}
+
+fn sender_state(sender: *PatchSender, allocator: *mut mem::Allocator) -> String {
+    let mut waits_s = 0.0
+    for sent in sender.sent {
+        set waits_s += sent.wait_s
+    }
+    return fmt(mut allocator, "${sender.feed} ${sender.patch} ${sender.parts} ${sender.first_missing} ${sender.have} ${waits_s}")
+}
+
+#alloc fn test_feed_heeds_no_datagram_of_another_patch_or_feed() {
+    let mut arena     = #alloc mem::Arena.create(16 * mem::MB, name = "test-feed-strange")
+    let mut allocator = mut arena.allocator()
+    let mut pair      = FeedPair.create(&mut allocator, &mut allocator)
+    let patch = feed_bytes(PART_BYTES, 1, &mut allocator)
+    send_patch(&mut pair.sender, patch)
+    let first = parts_now(&mut pair)
+    finish_patch(&mut pair, patch)
+
+    // The second patch, of 5 parts, of which the client gets three.
+    let patch = feed_bytes(4 * PART_BYTES, 2, &mut allocator)
+    send_patch(&mut pair.sender, patch)
+    let parts = parts_now(&mut pair)
+    assert(parts.len() == 5, "${parts.len()} parts")
+    for index in [0, 1, 3] {
+        assert(take_part(&mut pair.receiver, &parts[index]), "a new part was not taken")
+    }
+    let ack = ack_now(&mut pair) orelse panic("the client says nothing")
+    assert(ack.patch == 2 and ack.first_missing == 2 and ack.have == 2, "patch ${ack.patch}: ${ack.first_missing}, ${ack.have}")
+    assert(not take_ack(&mut pair.sender, &ack), "the patch is not laid down")
+
+    let here  = receiver_state(&pair.receiver, &mut allocator)
+    let there = sender_state(&pair.sender, &mut allocator)
+    for wrong in 0..9 {
+        let mut part = parts[2]
+        if wrong == {
+            0    => set part.feed += 1
+            1    => set part.host_incarnation += 1
+            2    => set part.patch = 1
+            3    => set part.patch = 3
+            4    => set part.patch = bytes::NUMBER_MOST
+            5    => set part.parts = 6
+            6    => set part.parts = 4
+            7    => set part.parts = PATCH_PARTS_MOST
+            else => set part = first[0]
+        }
+        assert(not take_part(&mut pair.receiver, &part), "wrong part ${wrong} was taken")
+        assert(receiver_state(&pair.receiver, &mut allocator) == here, "wrong part ${wrong} changed something")
+        let said = ack_now(&mut pair)
+        if wrong < 8 {
+            assert(said == none, "wrong part ${wrong} was answered")
+        } else if let laid = said {
+            assert(laid.patch == 1 and laid.first_missing == 2, "the host is not told again that patch 1 is laid down")
+        } else {
+            panic("a part of a patch laid down was not answered")
+        }
+    }
+    for wrong in 0..7 {
+        let mut word = ack
+        if wrong == {
+            0    => set word.feed += 1
+            1    => set word.patch = 1
+            2    => set word.patch = 3
+            3    => set word.first_missing = 6
+            4    => set word.have = 8
+            5    => set word.have = u64(1) << 63
+            else => {
+                set word.patch         = 1
+                set word.first_missing = 5
+                set word.have          = 0
+            }
+        }
+        assert(not take_ack(&mut pair.sender, &word), "wrong acknowledgement ${wrong} ended the patch")
+        assert(sender_state(&pair.sender, &mut allocator) == there, "wrong acknowledgement ${wrong} changed something")
+    }
+
+    // The same feed told once more changes nothing; a new one begins at patch 1, and what is late of the old is nothing to it.
+    follow_feed(&mut pair.receiver, FEED_HOST_RUN, FEED_NUMBER)
+    assert(receiver_state(&pair.receiver, &mut allocator) == here, "the same feed began anew")
+    open_feed(&mut pair.sender, FEED_HOST_RUN, FEED_NUMBER + 1)
+    follow_feed(&mut pair.receiver, FEED_HOST_RUN, FEED_NUMBER + 1)
+    let patch = feed_bytes(4 * PART_BYTES, 3, &mut allocator)
+    send_patch(&mut pair.sender, patch)
+    let clean = receiver_state(&pair.receiver, &mut allocator)
+    for part in parts {
+        assert(not take_part(&mut pair.receiver, &part), "a part of the old feed was taken")
+    }
+    assert(not take_part(&mut pair.receiver, &first[0]) and ack_now(&mut pair) == none, "a part of the old feed was answered")
+    assert(receiver_state(&pair.receiver, &mut allocator) == clean, "a part of the old feed changed something")
+    let mut late = ack
+    set late.patch         = 1
+    set late.first_missing = 5
+    set late.have          = 0
+    assert(not take_ack(&mut pair.sender, &late), "an acknowledgement of the old feed ended a patch of the new")
+    finish_patch(&mut pair, patch)
+}
+
+#alloc fn test_feed_takes_any_bytes() {
+    let mut arena       = #alloc mem::Arena.create(16 * mem::MB, name = "test-feed-bytes")
+    let mut allocator   = mut arena.allocator()
+    let mut frame_arena = #alloc mem::Arena.create(16 * mem::MB, name = "test-feed-bytes-frame")
+    let mut frame       = mut frame_arena.allocator()
+    let mut pair        = FeedPair.create(&mut allocator, &mut frame)
+    let patch = feed_bytes(70 * PART_BYTES, 1, &mut allocator)
+    send_patch(&mut pair.sender, patch)
+    let mut rng        = rand::Rng(12)
+    let mut read       = 0
+    let mut most_parts = 0
+    for _ in 0..20000 {
+        mut frame_arena.free_all()
+        // Nothing but chance, or numbers of the right feed with chance in the rest.
+        let noise = feed_bytes(rand::intn(&mut rng, 1300), rand::intn(&mut rng, 1000000), &mut frame)
+        let part  = PatchPart(
+            host_incarnation = FEED_HOST_RUN,
+            feed             = FEED_NUMBER,
+            patch            = rand::range(&mut rng, -1, 4),
+            part             = rand::intn(&mut rng, if rand::chance(&mut rng, 0.5) then 80 else 10000),
+            parts            = if rand::chance(&mut rng, 0.5) then 80 else rand::range(&mut rng, -1, 10000),
+            payload = if rand::chance(&mut rng, 0.5) then noise else noise.slice(0, min(noise.len(), PART_BYTES)),
+        )
+        let ack = PatchAck(
+            seat          = rand::range(&mut rng, -1, 10),
+            session_token = rand::next_u64(&mut rng),
+            feed          = FEED_NUMBER,
+            patch         = rand::range(&mut rng, 0, 3),
+            first_missing = rand::range(&mut rng, -2, 70),
+            have          = rand::next_u64(&mut rng) >> rand::intn(&mut rng, 64),
+        )
+        for datagram in [noise, encode_patch_part(&part, &mut frame), encode_patch_ack(&ack, &mut frame)] {
+            if let got = decode_patch_part(datagram, &mut frame) {
+                set read += 1
+                // No more room is taken than for the parts that can be on their way.
+                set most_parts = max(most_parts, pair.receiver.first_missing + PARTS_AHEAD)
+                let _new       = take_part(&mut pair.receiver, &got)
+            }
+            if let got = decode_patch_ack(datagram, &mut frame) {
+                set read += 1
+                assert(not take_ack(&mut pair.sender, &got), "chance laid a patch down")
+            }
+        }
+        let _parts = parts_now(&mut pair)
+        assert(take_patch(&mut pair.receiver) == none, "chance made a patch")
+        assert(pair.receiver.stream.len() <= most_parts * PART_BYTES, "the client holds ${pair.receiver.stream.len()} bytes")
+        set pair.now_s += 0.01
+    }
+    assert(read > 5000, "only ${read} datagrams could be read")
+}
+
+#alloc fn test_feed_uses_its_memory_again() {
+    let mut arena       = #alloc mem::Arena.create(16 * mem::MB, name = "test-feed-memory")
+    let mut allocator   = mut arena.allocator()
+    let mut frame_arena = #alloc mem::Arena.create(16 * mem::MB, name = "test-feed-memory-frame")
+    let mut frame       = mut frame_arena.allocator()
+    let mut pair        = FeedPair.create(&mut allocator, &mut frame)
+    let mut used        = 0
+    for number in 0..60 {
+        mut frame_arena.free_all()
+        // The largest comes first, and once more in a feed of its own.
+        let patch = feed_bytes(if number % 30 == 0 then 400000 else number * 3000, number, &mut frame)
+        if number == 30 {
+            open_feed(&mut pair.sender, FEED_HOST_RUN, FEED_NUMBER + 1)
+            follow_feed(&mut pair.receiver, FEED_HOST_RUN, FEED_NUMBER + 1)
+        }
+        send_patch(&mut pair.sender, patch)
+        finish_patch(&mut pair, patch)
+        if number == 0 {
+            set used = arena.usage().used
+        }
+        assert(arena.usage().used == used, "patch ${number} took ${arena.usage().used - used} bytes more")
     }
 }
