@@ -1,5 +1,5 @@
 ---
-phase: execute
+phase: finalize
 parent: U-52SSQNBTD6VKASUS
 owner:
   - BR; agent2's lead
@@ -34,7 +34,10 @@ Out: a player's own blows, the rewind and what the host judges at an avatar (Tas
 Built on `sim-contact-resolution` (`4b12095e`), all gates passed there; one independent review is running. Then merge main in, gates, land. It lands with the flag off whatever the owner answers on `drive-calls/2026-12-30-contact-in-a-crush/`, which is about a rule and goes into a task of its own.
 
 ## Evidence
-<!-- Proof against success_criteria: test runs, commits, measurements. -->
+- Landed as `59ba55fa` (tested as `93189209`); every gate passes there: check, pomar for the three systems, fmt, line starts, reuse, dp, net:hash (1 and 4 threads agree).
+- Rules, criteria 1 to 3: `core/battle/contact_blows_test.pmr` (12 tests), `world_test.pmr`, `core/net/{room,session}_test.pmr` and the save's tests. The coder's 34 breakages are caught, and 21 of the reviewer's 28; of the rest three change nothing, two are the untested slot, one waits for Task 5 and one is older than this.
+- The independent review approved. Its audit followed about 104,000 blows in 11 battles, six of them disturbed by take-overs, swaps, reloads and resumes: none landed twice or got lost, and health matched the touches to the bit.
+- 1 and 4 threads and battles resumed every 40 ticks agree at every tick in four scenarios; with the flag off 67 checkpoints of digest, arrays and save bytes are those of `4d04ca27`.
 
 ## Harvest
 <!-- Candidates found along the way. Finalize promotes or drops every unchecked item:
@@ -43,7 +46,7 @@ Built on `sim-contact-resolution` (`4b12095e`), all gates passed there; one inde
      - [ ] backlog: …    → record backlog
      - [ ] process: …    → retrospective (change the process, or drop it)
 -->
-- [ ] decision: nothing foresees the stop of a soldier's blow by contact; a cocked blow let go is never shorter than its strike; every touch of one tick lands
-- [ ] learning: in a dense press what a blow starts inside decides nearly all of them, so count what blows meet before judging balance
-- [ ] decision: point the ref of D-LNJPTNUS33QTGKEP at core/battle/world.pmr#refit_spent_blow
-- [ ] backlog: a reload that changes the strike under a blow that has not struck yet can start its sweep late, so a start inside counts as a hit
+- [x] decision: nothing foresees the stop of a soldier's blow by contact; a cocked blow let go is never shorter than its strike; every touch of one tick lands
+- [x] learning: in a dense press what a blow starts inside decides nearly all of them, so count what blows meet before judging balance
+- [x] decision: point the ref of D-LNJPTNUS33QTGKEP at core/battle/world.pmr#refit_spent_blow
+- [x] backlog: a reload that changes the strike under a blow that has not struck yet can start its sweep late, so a start inside counts as a hit
