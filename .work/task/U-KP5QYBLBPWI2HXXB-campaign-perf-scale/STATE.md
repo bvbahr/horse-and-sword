@@ -44,7 +44,7 @@ Out:
 
 ## Next
 Stage P1 is over: reviewed (APPROVE, `campaign-spike/reviews/perf-p1-review-r2.md` on the shelf) and `mise run check` green on `41e708f6`.
-1. Stage P2 by `PLAN.md`: first the review of its plan, then P2.1.
+1. Stage P2 by `PLAN.md`: P2.1 (the view and the mirror) is being written, and P2.3 (motion) on `campaign-p2-motion`; then the switch, P2.4, and the cost, P2.5.
 2. Stages P3 and P4, by `PLAN.md`.
 
 The slowest day, 86-96 ms against 100, has little room. Should it need more, `ai_replan_minutes` 10 in place of 5 took about a tenth off on an earlier build, with nearly the same trade and chases; that is the owner's call.
@@ -87,6 +87,8 @@ The slowest day, 86-96 ms against 100, has little room. Should it need more, `ai
 - **`mise run check` at `5aafc5a2`:** all but one test passed; `test_shipped_banners_fly_over_every_battle` in `client` ran over its 30 s with the host's load at 49, and passed when `client` ran alone (332 of 332). The whole check then passed on `41e708f6`, the stage's last commit.
 - **Independent review of the stage, round 2 (`2026-12-30`, on `5aafc5a2`, shelf `campaign-spike/reviews/perf-p1-review-r2.md`):** APPROVE; all eight findings of round 1 closed, two new low ones. 40,000 damaged saves were all refused; 387 reloads over a week of the big world, 185 of them around the mornings, never parted from the world that ran on; the 641 definitions moved by the split are identical. The low findings are fixed: two tests for safeguards that had none (each fails when its safeguard is taken out), and the help texts, which still named one hour for all mornings.
 
+- Stage P2.2, the carrier (`5dcf184d`, `feed.pmr`): over a made link of 60 ms with jitter and a tenth of the datagrams doubled, 161 patches of 0 B to 1 MB all arrive once, in order and byte for byte at 1, 5 and 30% loss; a new part comes within 1.3 s of the end of a 5 s outage; the busiest second has 310,080 B against the limit of 312,500; bent, late, foreign and random datagrams alter nothing. 27 deliberate breaks, each caught by a test. `core/campaign_net` 47 passed, `core/campaign_world` 34, `campaign_client` 25.
+
 ## Harvest
 <!-- Harvest candidates for decisions/learnings/backlog. -->
 - [ ] process: cap delegated perf-optimization loops with explicit diff-size, iteration, and noisy-host stop rules so monolithic files do not bloat before quiet-host profiling
@@ -101,3 +103,4 @@ The slowest day, 86-96 ms against 100, has little room. Should it need more, `ai
 - [ ] backlog (owner): the curve that makes large parties slower, `(200 / (200 + men))^0.4` in `core/campaign_world/party_speed.pmr`, was taken from Bannerlord by an earlier worker, and the tiers of reading a track follow its style. The rule is never to copy another game's content: replace the curve by one of our own, in content
 - [ ] backlog: small things from the review of Stage P1: a way by road of more than 256 roads cannot be walked; `tb_str` may cut a character of several bytes in two; tests named after stages (`gate_b4`, `stage6a`, `v3`) rather than what they test; loading builds the derived state up to three times; `rebuild_holding_caches` repeats the growth of `ensure_lot_hash_capacity`. The next candidates to take out are the kept routes and the landmarks of the roads, which save about 6 ms of 86 between them
 - [ ] backlog: tolls weigh 0.25 a coin over land (`nav_cell_cost_slow`) and 0.15 on roads (`edge_cost_for_party`); night hours, the 0.45 of carriage in `find_cheapest_supplier` and the price curve in `reprice_node` are numbers in code that belong in content
+- [ ] backlog: the carrier waits 0.1 s before it sends a part again, whatever the way is like: at a round trip of 250 ms 41% of the parts were repeats, at 700 ms 67%, and 1.3 MB took 10 s and 18.6 s against 6.2 s at 40 ms. Tying the first wait to the measured round trip would mend it; it matters for play over the internet (`B-665L75EVPCBA3PMO`)
