@@ -16,18 +16,20 @@ success_criteria:
 Find what would most improve the battle's picture and what would most cut its cost, inside the chosen gritty_lowfi direction, and show it so that the owner can pick what gets built.
 
 ## Scope
-In: TODO
-Out: TODO
+In: prototypes of single looks on the battle's picture, and of ways to cut a frame's time, on spike branches, each measured
+Out: landing any of them; another art direction than gritty_lowfi; creatures, which went to fantastic-battle (D-ZW4UHEFQ37SNLZU4)
 
 ## Context & constraints
-TODO: what is already true, what must stay true, resources available.
+- The look is the owner's call; nothing of the spikes merges before the pick, and a pick is built anew to the project's rules, not merged from the spike.
+- The card is measured on gpc21, the processor on rob1 under its lock (L-LMYAORUVHO3EOSPP). The weakest target, an Iris Xe laptop, can only be estimated here.
 
 
 ## Next
-Wait for the look prototypes (branch gfx-look) and the frame-cost report (branch gfx-cost), check the pictures and the figures, then put the owner's choice on a dert sheet.
+Wait for the frame-cost report (branch gfx-cost) and check its figures; the looks are in and checked. Then put both on one dert sheet for the owner, with the before-and-after pictures and the three walking clips.
 
 ## Evidence
-<!-- Proof against success_criteria: test runs, commits, measurements. -->
+- Looks: nine prototypes on branch gfx-look (07d56aac), worn with `--looks`, off by default. The lead looked through all twelve before-and-after pairs, and measured the card again on gpc21 with the card idle, 5,000 soldiers, both orders: the five cheap looks (noise, horizon, light, foliage, ground) +0.138 and -0.134 ms, where the worker had 0.13; all nine +0.77 and -0.62 ms, where the worker had 0.95 to 1.19 while others used the card.
+- The grass shimmers under a slow camera and hides lying blood; ambient shading shows no difference to the eye. The ground's relief shows square texels close to the eye.
 
 ## Harvest
 <!-- Candidates found along the way. Finalize promotes or drops every unchecked item:
@@ -36,3 +38,8 @@ Wait for the look prototypes (branch gfx-look) and the frame-cost report (branch
      - [ ] backlog: …    → record backlog
      - [ ] process: …    → retrospective (change the process, or drop it)
 -->
+- [ ] learning: shade goes black in the battle's picture because no sRGB encode follows the filmic curve and the contrast then pivots at 0.5 (client/shaders.pmr, the post pass)
+- [ ] learning: a paired bench of two renderers must share their buffers: two identical renderers with buffers of their own differed by 0.3 ms
+- [ ] backlog: `hash21` in two of the shaders repeats every 10 cells (127.1 and 311.7 times a whole number), so the grain and the ground's noise tile; mending it moves the green and brown areas (owner's call, on the sheet)
+- [ ] backlog: `gritty_lowfi` resolves a G-buffer each frame that it never reads (worker's reading, not yet checked)
+- [ ] backlog: draw the sky last, so that what hides it is not painted twice (not measured)
