@@ -12,6 +12,8 @@ success_criteria:
   - client/pose_test.pmr passes horse_standard weapon parry >= 70/75 on both slashes, client-vs-forms <= 5.0 mm same-origin agreement, <= 2.5% swept contact disagreement, <= 5.0 cm weapon-in-motion gap, LOD1 and LOD2 weapon-presence assertions, all-8-fall/sprawl corpse outward/ground-height/clearance proof, and shoulder/elbow/hand-to-pole attachment <= 1.0 mm across all blows and guards while retaining the fixed saddle pole
   - All affected fixtures and test suites (client/{poses,pose}_test.pmr, core/battle/{forms,reach,contact}_test.pmr, core/shapes/units_test.pmr, core/net/testdata/sideways/render/poses.json, dev/fit_arms/ fixtures and tests) are updated; mise run check, cross-OS pomar check --deny-warnings, fmt, check-line-starts, reuse lint, dp check, and mise run save:resume all pass
   - 'Owner visual gate: rendered review clips and stills (a real fight closing on a man on foot, the four blows from the side, the body close up at rest, leaning and rearing, guards and parries, LODs and corpses) are published on an independently reviewed dert sheet under drive-calls/ and approved by the owner before merging to main'
+awaiting: owner
+awaiting_since: 2026-12-30
 ---
 
 # task/mounted-bearer-sword
@@ -33,15 +35,13 @@ Out: who may hit whom and when a blow lands (`contact_hits` stays off, slice `U-
 
 
 ## Next
-The one fix round is done (`e14ab072`, pushed) and waits for its one verification, which also weighs two faults older than the round: a still guard enters the horse at a few chest angles between those tested, and the sword can enter it while the chest turns under a guard. Both are against the criterion "at any yaw".
-Then: main merged in, gates, a reviewed sheet for the owner under `drive-calls/`, hold; nothing goes to main before the owner's answer. The sheet asks or says:
-- which flank he should favour: riding in head-on, his agent number's parity decides (`glancing_pass_face` in `core/battle/sim.pmr`), so one bearer has nearly all his foes on the sword's side and another on the standard's; either side is one line
-- the left and the low guard slope alike and differ by the height of the fist
-- a chop or a thrust is drawn going on past the guard that stops it, as for every man
-- a hit on him and a block by him show in the head alone: a hit throws it back by 17 to 20 degrees, a block by about 5, which does not show at playing distance
-- the pole hides his face in guards on the standard's side; the four blows look much the same as they land
+Hold: the owner's answers on the sheet drive-calls/2026-12-30-mounted-bearer-again/mounted-bearer-again.ask.json (dert shelf): distance, side, blocks, how a hit and a block show, and whether he may go in with the rare fault
+
+The fix round passed its one verification, and the sheet, reviewed, is with the owner. Nothing goes to main before the answer. The one criterion not met, a sword that never goes into horse, pole or body, is asked about there and is being mended in `U-3YBTGW5EPMWV2GNU` whatever the answer.
 
 ## Evidence
+- Verification of `c2af3d7c..e14ab072` (independent, 2026-12-30): approved; twelve rules broken one at a time, each caught by a test; an unmet slash costs 2.9 to 5.3 ms on deb38, from 13.9 to 25.4; parry 72/75 and 73/75; the other 76 kinds drawn as before, but for the right guard of three foot bearers in the very first frame. In 27 battles of three minutes (23,347 frames with a guard up) something was inside horse, pole or body in 0.73 % of the frames, 101 times, 15 of them deeper than 5 cm: a still guard at a few chest angles 0.37 % (at most 5.2 cm), a guard raised or changed while the chest swings 0.33 % (17.0 cm), a guard out at a blow or on its way back 0.03 % (12.9 cm); all older than the round. Scripts and logs in `gpc21:/scratch/agent2/horse-and-sword/U-FBXKSOR4MSQDLKQC-review3/`.
+- Gates on `aa7503a0` (`e14ab072` with main merged in): `mise run check`, pomar for three systems, fmt, line starts, reuse, `dp check`, `net:hash` and `save:resume` pass; smoke failed at load 97, where one frame took 25 s to draw, and is run again.
 - Fix round `c2af3d7c..e14ab072` (2026-12-30, the coder's figures, not verified yet; clips in `gpc21:/scratch/agent2/horse-and-sword/U-FBXKSOR4MSQDLKQC-coder2/media/`): a hit, a block or a stopped blow turns only his head, and sword, arm and pole stay at least 0.35 cm clear, at three times the angles too; an unmet slash costs 2.8 to 5.3 ms in all, from 13.7 to 25.2, its dearest frame still up to 0.94 ms; parry 72/75 and 73/75 as before; tests for the standard's part of the clearance, the way back of a guard and the melee clock, each seen to fail without its rule. All gates pass. Not met, by a sweep of every half degree: the right guard goes up to 5.2 cm into the horse with the chest at 31.5 to 34.5 degrees, the low one 1.6 cm at -25.5 to -32.5, the left one 0.4 cm at -33.5; with the chest turning at up to 120 degrees/s, about a quarter of random trials go in, up to 20 cm.
 - Review of `09e59960..c2af3d7c` (independent, 2026-12-30): changes needed, for the reactions and three gaps in the tests; holds: lancers identical over 3,600 ticks of a coop battle, 1 thread as 4, men on foot land blows from 1.04 m at the least, guards without reactions clear in 784 cases. Probes in `gpc21:/scratch/agent2/horse-and-sword/U-FBXKSOR4MSQDLKQC-review2/`.
 - Guards at `c2af3d7c` (pushed, main `1d79a4a9` in it; the coder's figures, under review; pictures and clips in `gpc21:/scratch/agent2/horse-and-sword/U-FBXKSOR4MSQDLKQC-coder2/media/`): the four guards go out to the man's side and stay at least 0.29 cm clear of horse, pole, arm and body at 25 yaws and 18 places of the man; parry 72/75 against the slash from the right and 73/75 from the left, at 1.1, 1.2 and 1.5 m (at the 0.8, 1.0 and 1.3 m of the other rigs the slash from the right gives 59/75); client against forms 0.0029 mm; swept contact 1.58 %; all gates pass. Not met: with a reaction on top, the sword goes up to 10.9 cm into the horse after a block at 50 to 60 degrees and up to 25.6 cm after a hit, and the pole up to 13.1 cm into the rider. A slash that cannot be met costs up to 0.97 ms in a frame.
@@ -64,5 +64,6 @@ Then: main merged in, gates, a reviewed sheet for the owner under `drive-calls/`
 - [ ] decision: a mounted sword stands side-on to its foe at an angle the content sets (`mounted_flank_deg`) and has its own reach (`mounted_reach`)
 - [ ] learning: check guards while they move to meet a blow, not only when held; the side view hid the sword in the horse, the front and top views showed it
 - [ ] backlog: a mounted bearer never stands still against one man on foot (he wants 1.19 m, the man backs off to 1.32 m: 18 m of drift in 40 s), and chases a foe who backs away at 1.8 m/s for up to 36 s with 7 hits in 121 swings; against another mounted bearer his left guard, chest at -50 degrees, meets 13 of 28 slashes
+- [ ] backlog: the mounted bearer's own blow goes into horse, pole or body in about 0.1 % of its frames, up to 20.1 cm
 - [ ] backlog: riders' capes sink up to 20 cm into the horse's rump, on every rider
 - [ ] backlog: the bearer on foot drives his left guard's fist up to 23.5 cm through his own trunk at 13 of 27 places of the foe (`swordsman_bare` 25.9 cm at 12 of 27); try `keeps_clear` on both
