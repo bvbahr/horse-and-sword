@@ -1,5 +1,5 @@
 ---
-phase: execute
+phase: finalize
 parent: U-YSXROH2DZUKYP4PQ
 owner:
   - BR; agy lead
@@ -27,15 +27,16 @@ Out: `trunk_yaw` plumbing, `apply_lean`, `Track.rig` resets, and combat-landing 
 
 
 ## Next
-Fix Round 1 (`rig-lean-rest-yaw-glide-fix1`) in `/scratch/agent1/horse-and-sword/rig-lean-rest-yaw-glide` addressing `astra` findings (HIGH #1 reversal on 80 ms hitch, MEDIUM #2 moving->discrete wrap on 80 ms hitch) via bounded-speed threshold, then `astra` Verification Pass 1.
+Closed after landing `51caa07f` on `origin/main`.
 
 ## Evidence
-<!-- Proof against success_criteria: test runs, commits, measurements. -->
+- Merged `--no-ff` onto `origin/main` as `51caa07f` (commits `c61e18ae` + Fix Round 1 `d9e10809`; strictly `client/glide.pmr`, `client/glide_test.pmr`, `client/pose_test.pmr`; 0 `content/` or `core/` edits).
+- Independent `astra` (`openai-codex/gpt-6.3-astra`) Verification Pass 1 (`horse-and-sword.rig-lean-rest-yaw-glide-review.01MB252K44DDD8SMCW8D34VM95.11.md`): **APPROVE** on `d9e10809` (0 HIGH, 0 MEDIUM, 0 LOW; both Round 1 findings verified resolved).
+- Unit proofs (`client/glide_test.pmr` 11/11, `/scratch/agent1/horse-and-sword/scratch/U-QXY6QBTMGTFNAXWR-fix1/proofs.log`): steady 80 ms `±170->∓170` wrap `init=20.000011 deg`, `first=7.999995 deg (< 10)`, `end=0.0 deg`; moving (`±180 deg/s` both dirs) -> 80 ms wrap `first=7.999995 deg (< 10)`, `end=0.0 deg`; 150 ms wrap `first=15.000013 deg (< 16)`, `rem=4.9999986 deg (> 4)`, `end=0.0 deg`; `+45<->-45`/`+45->0`/`0->+45` `first_frac=0.08333324 (< 0.25)`, `end=0.0 deg`; 588 continuous `180 deg/s` frames across 20/30/60 FPS `steady_lag=3.42e-6 deg`, `hitch_lag=0.0 deg`, `rev_on_hitch_lag=0.0 deg`, `reversal_lag=0.0 deg`, `start_hitch_lag=1.71e-6 deg` (all `<= 0.001 deg`); `landing_err=0.0`; shift bounds `rapid_off=0.22 m <= 0.6 m`, `rapid_drawn=0.202 m <= 0.9 m`.
+- Integration proofs (`client/pose_test.pmr` 33/33): `80ms_wrap_first=8.000014 deg`, `mov80ms_wrap_first=8.000014 deg`, `150ms_wrap_first=15.000015 deg`, `sweep_lag=0.0 deg`, `rev_on_hitch_lag=0.0 deg`, `start_hitch_lag=0.0 deg`, `land_pos=0.0 m`, `land_rot=0.0 deg`, `worst_extent=4.107 m <= kind_reach 7.695 m`.
+- Gates (`/scratch/agent1/horse-and-sword/scratch/U-QXY6QBTMGTFNAXWR-fix1/gates.log`): `check:quick` (fmt, check-line-starts, reuse, shellcheck), `dp check`, cross-OS `pomar check client --os {linux,macos,windows} --deny-warnings`, `mise run check`, `mise run net:hash` (`0x34a5b8fbf1cdd8de` 1t==4t), and `mise run save:resume` (1t & 4t 300/300 ticks + byte-identical saves) all PASS.
 
 ## Harvest
-<!-- Candidates found along the way. Finalize promotes or drops every unchecked item:
-     - [ ] decision: …   → record decision
-     - [ ] learning: …   → record learning
-     - [ ] backlog: …    → record backlog
-     - [ ] process: …    → retrospective (change the process, or drop it)
--->
+- [x] learning: `L-VTZZHMR4JHH2DM6V` bounded-speed rest-yaw jump threshold handles both hitch reversals and moving wraps (`client/glide.pmr#step`)
+- [x] learning: `L-F7TD6KI2O33CKIFH` set `turned = fight` on rest `yaw_jumped` so recovered stopped blows never synthesize mid-strike poses (`client/glide.pmr#step`)
+- [x] learning: `L-2ZRIAHC32VVH4EXV` close-range `Rig.pose` blends upright `carried` via `glide.idles()` on `0 -> non-zero trunk_yaw` even with `Idle.off` (`client/pose.pmr#pose_standing`)
