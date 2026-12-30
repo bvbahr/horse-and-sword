@@ -40,9 +40,12 @@ export GIT_CEILING_DIRECTORIES=$run
 
 # mise and toolchain/env.sh each keep something for every path they run in, and this path never comes back, so both
 # are pointed into the run's folder. HAS_BUILD is set inside mise, where the user config can no longer replace it.
-check() {
+in_copy() {
     MISE_STATE_DIR=$run/mise MISE_TRUSTED_CONFIG_PATHS=$run/tree \
-        mise x -- env HAS_BUILD="$run/build" "mise-tasks/check/$1"
+        mise x -- env HAS_BUILD="$run/build" "$@"
+}
+check() {
+    in_copy "mise-tasks/check/$1"
 }
 
 check quick
@@ -56,7 +59,16 @@ if ! has_passed "$code"; then
     if ! has_passed "$code"; then
         # A pass is recorded for the code without these (toolchain/passed.sh), so a test that reads them has to fail.
         rm -rf .work docs
+        # The copy's own env.sh is to name the compiler, as it will for whoever builds this code, unless the host did.
+        [[ ${CC:-} != "$default_cc" ]] || unset CC
         check tests 9>&-
+        # Asked of mise, whose user config may set a CC that is not in this script's environment.
+        # shellcheck disable=SC2016 # the inner shell expands it
+        host_cc=$(in_copy bash -c 'printf %s "${CC:-}"')
+        if [[ -n $host_cc ]]; then
+            echo "check: $name passed when built with CC=$host_cc. That is no pass for main, where the default compiler builds"
+            exit 0
+        fi
         record_pass "$code" "$1"
         echo "check: $name passed, and may go to main"
         exit 0
