@@ -1,5 +1,5 @@
 ---
-phase: execute
+phase: finalize
 parent: U-6SKE3CVEM5GY7IKZ
 owner:
   - BR; agy lead
@@ -24,15 +24,13 @@ Out: `core/`, `content/`, `client/react_tables.pmr` (landed first in prerequisit
 - Must track `react_tick` (the originating tick of visible `track.react`, `0` for attacker `Checked` or cleared state) and clear visible reaction/rank on stale-gap / handover resets ONLY when `react_tick <= boundary` so genuinely post-gap forward reactions (`react_tick > told_at`, e.g. T100 latch → J201 forward Hit on frame 6 → stale-gap Snap200 on frame 6 → Snap201) preserve visibility and same-frame rank while stale pre-boundary reactions (`react_tick <= told_at`) clear as before.
 
 ## Next
-Unblocked (`U-2KQYPHRPMFYVIP6X` landed at `55632c68`). Create worktree `/scratch/agent1/horse-and-sword/reaction-correlator-sm` off `origin/main`, implement `client/react_corr.pmr` + `client/react_corr_test.pmr` on `client/react_tables.pmr` with `react_tick` visible provenance, pass independent `astra` review, land via `mise run land`, and delete reference branch `reaction-correlator` (`2df73c26`).
+Finalizing and closing `U-MH3GTHCKXZS7C66M` (`f96436ff` landed on `origin/main`); sibling `U-6RB2WN5N4HL76TDF` (`task/reaction-served-early-wiring`) is now unblocked.
 
 ## Evidence
-<!-- Proof against success_criteria: test runs, commits, measurements. -->
+- Landed on `origin/main` at `f96436ff` (`Merge reaction-correlator-sm`; commits `29e62d20` + `ea3220dd` + `5c9ddb68`), strict 2-file boundary (`client/react_corr.pmr` 896 lines + `client/react_corr_test.pmr` 2,640 lines, zero edits to `client/react_tables.pmr`, `core/`, `content/`, or `client/served.pmr`).
+- Independent `astra` (`openai-codex/gpt-6.3-astra`) Verification Pass 1 returned **`VERDICT: APPROVE`** (`0 High, 0 Medium, 0 Low`; all 3 Round 1 findings resolved cleanly).
+- Stamped proofs & merged gates on `ea3220dd` / `5c9ddb68`: `client/react_corr_test.pmr` **11/11 PASS**, `client/react_tables_test.pmr` **6/6 PASS**, `client/served_test.pmr` **29/29 PASS**; `mise run check` **899/899 PASS**, path-first cross-OS `pomar check . --os {linux,macos,windows} --deny-warnings` PASS, `pomar fmt --check .` PASS, `toolchain/check-line-starts.sh` PASS, `reuse lint --lines` PASS, `dp check` PASS, `mise run net:hash` bit-identical `0x34a5b8fbf1cdd8de`, `mise run save:resume` **4/4 PASS**.
 
 ## Harvest
-<!-- Candidates found along the way. Finalize promotes or drops every unchecked item:
-     - [ ] decision: …   → record decision
-     - [ ] learning: …   → record learning
-     - [ ] backlog: …    → record backlog
-     - [ ] process: …    → retrospective (change the process, or drop it)
--->
+- [x] learning: Refutable reaction slots and visible tick provenance across wraps and fences → `L-3YZ7GD4FZZXXEIFM`
+- [x] learning: Pomar 0.2.0 check and test require target path before flags → `L-PH7W7YTRVO6ZH7UF`
