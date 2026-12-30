@@ -1,0 +1,431 @@
+// What the campaign's link costs with every seat taken. The host and its clients speak over real sockets on the loopback,
+// but by a clock of the bench, so it is through as soon as the machine can be.
+import "std/math"
+import "std/os"
+import "std/time"
+import "../../core/campaign_net" as cnet
+import "../../core/campaign_world" as cw
+import "../../core/net/udp"
+import "./land"
+import "./report"
+import "./view"
+
+let STEP_S: f64     = 1.0 / 60.0
+let STEPS_OF_SECOND = 60
+let HEADERS_BYTES   = 48   // of IPv6 and UDP, for each datagram
+let JOIN_STEPS_MOST = 20 * 60
+
+// The budgets of one seat, for all that goes both ways, and of what is seen of the march.
+let MEAN_BUDGET_KBIT = 1500.0
+let PEAK_BUDGET_KBIT = 3000.0
+let DATAGRAM_MOST    = 1232
+let STRIDE_BUDGET    = 1.5
+
+// What is shown is a little behind the host, so it is held against what the company rode there in this many steps.
+let STRIDES_KEPT = 30
+
+pub struct NetOptions {
+    pub pack:    Str,
+    pub nodes:   int,   // 0 for the pack as it is
+    pub parties: int,
+    pub seats:   int,
+    pub speed:   int,
+    pub seconds: int,   // on the march, and as many again in the place of an officer
+    pub verify:  bool,
+}
+
+// The bytes of one seat, both ways, with their headers.
+struct SeatWire {
+    counts: [STEPS_OF_SECOND]int,   // in all, after each of the last steps
+    steps:  int,
+    total:  int,
+    began:  int,                    // the total at the begin of the phase
+    peak:   int,                    // the most in any second
+}
+
+fn SeatWire.from_nothing() -> SeatWire {
+    return SeatWire(counts = [STEPS_OF_SECOND]int(fill = 0), steps = 0, total = 0, began = 0, peak = 0)
+}
+
+fn count_wire(wire: *mut SeatWire, client: *cnet::CampaignClientNet) {
+    let sent              = &client.telemetry
+    set wire.total        = sent.rx_bytes + sent.tx_bytes + (HEADERS_BYTES * (sent.rx_datagrams + sent.tx_datagrams))
+    let slot              = wire.steps % STEPS_OF_SECOND
+    set wire.peak         = max(wire.peak, wire.total - wire.counts[slot])
+    set wire.counts[slot] = wire.total
+    set wire.steps += 1
+}
+
+struct NetTimes {
+    step_ms:      Array[f64],   // a whole step of the host
+    sim_ms:       Array[f64],
+    view_ms:      Array[f64],   // of the steps in which a seat was told
+    send_ms:      Array[f64],
+    poll_ms:      Array[f64],   // a whole step of a client
+    lay_ms:       Array[f64],   // of the steps in which a patch came
+    host_scratch: int,          // the most bytes that a step of the host took for itself
+    seat_scratch: int,          // and one of a client
+}
+
+fn NetTimes.create(steps: int, seats: int, allocator: *mut mem::Allocator) -> NetTimes {
+    return NetTimes(
+        step_ms      = Array[f64].with_cap(mut allocator, steps),
+        sim_ms       = Array[f64].with_cap(mut allocator, steps),
+        view_ms      = Array[f64].with_cap(mut allocator, steps),
+        send_ms      = Array[f64].with_cap(mut allocator, steps),
+        poll_ms      = Array[f64].with_cap(mut allocator, steps * seats),
+        lay_ms       = Array[f64].with_cap(mut allocator, steps * seats),
+        host_scratch = 0,
+        seat_scratch = 0,
+    )
+}
+
+// How the first client saw the company ride, beside how it rode on the host.
+struct Strides {
+    host_at:  cw::MapPoint,
+    shown_at: cw::MapPoint,
+    ridden:   [STRIDES_KEPT]f64,   // metres on the host in each of the last steps
+    steps:    int,
+    judged:   int,
+    frozen:   int,
+    worst:    f64,                 // how many times as fast as it went there
+}
+
+fn Strides.create() -> Strides {
+    let nowhere = cw::MapPoint(x_km = 0.0, y_km = 0.0)
+    return Strides(
+        host_at  = nowhere,
+        shown_at = nowhere,
+        ridden   = [STRIDES_KEPT]f64(fill = 0.0),
+        steps    = 0,
+        judged   = 0,
+        frozen   = 0,
+        worst    = 0.0,
+    )
+}
+
+fn metres_between(from: cw::MapPoint, dest: cw::MapPoint) -> f64 {
+    let delta_x = dest.x_km - from.x_km
+    let delta_y = dest.y_km - from.y_km
+    return sqrt((delta_x * delta_x) + (delta_y * delta_y)) * 1000.0
+}
+
+// Where the company is on its way through the minute.
+fn company_at(world: *cw::World) -> cw::MapPoint {
+    let pose  = &world.party_pose[world.player_party]
+    let share = clamp(f64(world.clock_accum_subticks) / max(1.0, world.content.day_seconds * f64(cw::CLOCK_SUBTICKS_PER_SEC)), 0.0, 1.0)
+    return cw::MapPoint(x_km = math::lerp(pose.prev_x_km, pose.x_km, share), y_km = math::lerp(pose.prev_y_km, pose.y_km, share))
+}
+
+fn judge_stride(strides: *mut Strides, host: *cw::World, mirror: *cw::World) {
+    let now_at          = company_at(host)
+    set strides.ridden[strides.steps % STRIDES_KEPT] = metres_between(strides.host_at, now_at)
+    set strides.host_at = now_at
+    set strides.steps += 1
+    let pose             = &mirror.party_pose[mirror.player_party]
+    let seen_at          = cw::MapPoint(x_km = pose.x_km, y_km = pose.y_km)
+    let shown            = metres_between(strides.shown_at, seen_at)
+    set strides.shown_at = seen_at
+    let mut slowest = math::INF
+    let mut fastest = 0.0
+    for stride in strides.ridden {
+        set slowest = min(slowest, stride)
+        set fastest = max(fastest, stride)
+    }
+    // Only where it rode all the time is it plain what should be seen.
+    if strides.steps <= STRIDES_KEPT or slowest < 1.0e-4 {
+        return
+    }
+    set strides.judged += 1
+    set strides.frozen += int(shown < 1.0e-4)
+    set strides.worst = max(strides.worst, shown / fastest)
+}
+
+own struct NetPlay {
+    server:  own cnet::CampaignServerNet,
+    clients: Array[own cnet::CampaignClientNet],
+    wires:   Array[SeatWire],
+    strides: Strides,
+    speed:   int,
+    steps:   int,
+    goals:   int,                   // where the company is sent next
+    room:    *mem::Arena,           // of the clients
+    room_at: *mut mem::Allocator,   // the same; the clients keep it
+    frame:   *mut mem::Arena,
+}
+
+#alloc fn add_client(play: *mut NetPlay, content: cw::CampaignContent, seat: int) {
+    let mut frame = mut play.frame.allocator()
+    let host = udp::Peer(address = udp::LOOPBACK, port = cnet::server_port(&play.server))
+    let own client = #alloc cnet::CampaignClientNet.open(host, seat, content, mut play.room_at, &mut frame) orelse err {
+        eprintln("bench-net: client ${seat} has no socket: ${err}")
+        os::exit(1)
+    }
+    mut play.clients.push(mut play.room_at, own client)
+    mut play.wires.push(mut play.room_at, SeatWire.from_nothing())
+}
+
+// One step of a sixtieth of a second for the host and then for every client.
+#alloc fn run_step(play: *mut NetPlay, times: ?*mut NetTimes, spare: *mut mem::Allocator) {
+    mut play.frame.free_all()
+    let mut frame = mut play.frame.allocator()
+    set play.steps += 1
+    let now_s = f64(play.steps) * STEP_S
+    let began = time::Instant.now()
+    #alloc cnet::poll_and_step(&mut play.server, now_s, STEP_S, &mut frame)
+    if let mut kept = times {
+        mut kept.step_ms.push(mut spare, report::ms_since(began))
+        mut kept.sim_ms.push(mut spare, play.server.last_sim_ms)
+        mut kept.send_ms.push(mut spare, play.server.last_net_ms)
+        if play.server.last_view_ms > 0.0 {
+            mut kept.view_ms.push(mut spare, play.server.last_view_ms)
+        }
+        set kept.host_scratch = max(kept.host_scratch, play.frame.usage().used)
+    }
+    for idx, mut client in &mut play.clients {
+        let turn         = time::Instant.now()
+        let used         = play.frame.usage().used
+        let _has_changed = cnet::poll_client(mut client, now_s, &mut frame)
+        cnet::play_motion(mut client, STEP_S)
+        if let mut kept = times {
+            mut kept.poll_ms.push(mut spare, report::ms_since(turn))
+            if client.last_lay_ms > 0.0 {
+                mut kept.lay_ms.push(mut spare, client.last_lay_ms)
+            }
+            set kept.seat_scratch = max(kept.seat_scratch, play.frame.usage().used - used)
+        }
+        count_wire(&mut play.wires[idx], client)
+        // All have to agree to the speed, and an encounter ends that.
+        let is_agreed = play.speed == 1 or ((client.mirror.clock.ff_consent_mask >> client.mirror.seat) & 1) == 1
+        if client.is_told and not is_agreed and cnet::client_inflight_len(client) == 0 {
+            let _seq = cnet::send_command(mut client, cnet::CommandKind.SetClockConsent(want_ff = true), &mut frame)
+        }
+    }
+}
+
+// Runs until every client is told all it may know, and gives back how many seconds that took.
+#alloc fn run_until_told(play: *mut NetPlay, spare: *mut mem::Allocator) -> f64 {
+    for step in 0..JOIN_STEPS_MOST {
+        let mut all_told = true
+        for client in &play.clients {
+            set all_told = all_told and client.is_told
+        }
+        if all_told {
+            return f64(step) * STEP_S
+        }
+        #alloc run_step(mut play, none, mut spare)
+    }
+    eprintln("bench-net: not every client was told the world within ${f64(JOIN_STEPS_MOST) * STEP_S} s")
+    os::exit(1)
+    return 0.0
+}
+
+// True if telling a seat and laying that down keep to their budgets.
+fn report_times(times: *mut NetTimes) -> bool {
+    let _step = report::report_metric("  host, the whole step", &mut times.step_ms)
+    let _sim  = report::report_metric("  host, the simulation", &mut times.sim_ms)
+    let _send = report::report_metric("  host, sending and taking", &mut times.send_ms)
+    let view  = report::report_metric("  host, telling a seat", &mut times.view_ms)
+    let _poll = report::report_metric("  client, the whole step", &mut times.poll_ms)
+    let lay   = report::report_metric("  client, laying a patch", &mut times.lay_ms)
+    println("    scratch taken in a step: the host ", times.host_scratch, " bytes, a client ", times.seat_scratch)
+    return times.view_ms.len() > 0 and view <= view::MAKE_BUDGET_MS and lay <= view::LAY_BUDGET_MS
+}
+
+fn worst_of(wires: []SeatWire, measure: #block(wire: *SeatWire) -> f64) -> f64 {
+    let mut worst = 0.0
+    for wire in &wires {
+        set worst = max(worst, measure(wire))
+    }
+    return worst
+}
+
+// The company marches, or lies in the place of an officer who knows as much as the seats do.
+enum Phase { March, Office }
+
+struct PhaseResult {
+    is_within: bool,
+    host_grew: int,   // bytes of the link's room in the second half
+    seat_grew: int,   // of all the clients'
+}
+
+#alloc fn run_steps(play: *mut NetPlay, phase: Phase, steps: int, times: *mut NetTimes, spare: *mut mem::Allocator) {
+    let mut world = &mut play.server.host.world
+    for _ in 0..steps {
+        if phase == Phase.March {
+            let _met = land::resolve_any_encounter_direct(mut world)
+            land::ensure_player_marching_direct(mut world, &mut play.goals)
+        }
+        #alloc run_step(mut play, some(times), mut spare)
+        if phase == Phase.March {
+            judge_stride(&mut play.strides, world, &play.clients[0].mirror.world)
+        }
+    }
+}
+
+#alloc fn run_phase(play: *mut NetPlay, phase: Phase, steps: int, link_room: *mem::Arena, spare: *mut mem::Allocator) -> PhaseResult {
+    let mut times = NetTimes.create(steps, play.clients.len(), mut spare)
+    let start_min = play.server.host.world.total_minutes
+    if phase == Phase.Office {
+        land::dock_with_first_officer(&mut play.server.host.world)
+    }
+    for mut wire in &mut play.wires {
+        set wire.began = wire.total
+    }
+    cnet::reset_telemetry(&mut play.server.telemetry)
+    #alloc run_steps(mut play, phase, steps / 2, &mut times, mut spare)
+    let host_half = link_room.usage().used
+    let seat_half = play.room.usage().used
+    #alloc run_steps(mut play, phase, steps - (steps / 2), &mut times, mut spare)
+
+    println(if phase == Phase.Office then "  in the officer's place:" else "  on the march:")
+    println("    minutes gone: ", play.server.host.world.total_minutes - start_min)
+    let is_quick = report_times(&mut times)
+    let span_s   = f64(steps) * STEP_S
+    let mean     = worst_of(play.wires, { wire => f64(wire.total - wire.began) * 8.0 / 1000.0 / span_s })
+    let sent     = &play.server.telemetry
+    let seats    = f64(play.clients.len())
+    println("    wire of the busiest seat: ", Fixed.from(mean, 1), " kbit/s, both ways and with headers")
+    println(
+        "    what the host sent to each seat, without headers, in kbit/s: patches ",
+        Fixed.from(f64(sent.tx_patch_bytes) * 8.0 / 1000.0 / span_s / seats, 1),
+        ", motion ",
+        Fixed.from(f64(sent.tx_motion_bytes) * 8.0 / 1000.0 / span_s / seats, 1),
+        ", the rest ",
+        Fixed.from(f64(sent.tx_ctrl_bytes) * 8.0 / 1000.0 / span_s / seats, 1),
+        "; of these sent again ",
+        Fixed.from(f64(sent.tx_retry_bytes) * 8.0 / 1000.0 / span_s / seats, 1),
+    )
+    println("    largest datagram: ", sent.tx_max_datagram_bytes, " bytes; not sent: ", sent.tx_failed_datagrams)
+    let is_clean = sent.tx_max_datagram_bytes <= DATAGRAM_MOST and sent.tx_failed_datagrams == 0
+    return PhaseResult(
+        is_within = is_clean and is_quick and mean <= MEAN_BUDGET_KBIT,
+        host_grew = link_room.usage().used - host_half,
+        seat_grew = play.room.usage().used - seat_half,
+    )
+}
+
+fn matters_known(world: *cw::World, person: int) -> int {
+    let mut count = 0
+    for account in &world.accounts {
+        set count += int(account.owner_person == person)
+    }
+    return count
+}
+
+fn places_heard_of(world: *cw::World, seat: int) -> int {
+    let mut count = 0
+    for heard in &world.seats[seat].last_heard {
+        set count += int(heard.has_heard)
+    }
+    return count
+}
+
+// Whether a client knows of as many matters and places as its seat does on the host.
+fn knows_as_much(host: *cw::World, client: *cnet::CampaignClientNet) -> bool {
+    let mirror  = &client.mirror
+    let person  = host.seats[mirror.seat].person_id
+    let matters = matters_known(host, person) - matters_known(&mirror.world, person)
+    let places  = places_heard_of(host, mirror.seat) - places_heard_of(&mirror.world, mirror.seat)
+    if matters != 0 or places != 0 {
+        println("    seat ", mirror.seat, " lacks ", matters, " matters and ", places, " places")
+    }
+    return matters == 0 and places == 0
+}
+
+pub #alloc fn run_bench_net(options: *NetOptions, bench_alloc: *mut mem::Allocator) {
+    println("=== Campaign Link Benchmark ===")
+    println("  loadavg: ", report::load_average(mut bench_alloc))
+    let mut world_arena = #alloc mem::Arena.create(4096 * mem::MB, name = "bench-net-world")
+    let mut world_alloc = mut world_arena.allocator()
+    let mut link_arena  = #alloc mem::Arena.create(1024 * mem::MB, name = "bench-net-link")
+    let mut link_alloc  = mut link_arena.allocator()
+    let mut room        = #alloc mem::Arena.create(16384 * mem::MB, name = "bench-net-clients")
+    let mut room_alloc  = mut room.allocator()
+    let mut frame_arena = #alloc mem::Arena.create(1024 * mem::MB, name = "bench-net-frame")
+    let mut frame_alloc = mut frame_arena.allocator()
+
+    let base    = land::load_or_die(options.pack, &mut world_alloc)
+    let content = land::with_seats(if options.nodes > 0 {
+        land::build_stress_big_content(base, options.nodes, options.parties, &mut world_alloc)
+    } else {
+        base
+    }, options.seats, &mut world_alloc)
+    let mut world = cw::World.create(content, &mut world_alloc)
+    set world.err_allocator = &mut frame_alloc
+    let goals               = {
+        let mut next = 0
+        if options.nodes > 0 {
+            land::seed_stress_big_live_state(&mut world, &mut next)
+        }
+        next
+    }
+    land::seed_long_campaign(&mut world)
+    let seats = world.seats.len()
+    let own host   = cnet::CampaignHost.create(mut world, &mut world_alloc, host_pause_allowed = true, ff_mult = max(2.0, f64(options.speed)))
+    let own server = cnet::CampaignServerNet.open(udp::LOOPBACK, 0, own host, &mut link_alloc) orelse err {
+        eprintln("bench-net: the host has no socket: ${err}")
+        os::exit(1)
+    }
+    let own play = NetPlay(
+        server  = own server,
+        clients = Array[own cnet::CampaignClientNet].with_cap(&mut room_alloc, seats + 1),
+        wires   = Array[SeatWire].with_cap(&mut room_alloc, seats + 1),
+        strides = Strides.create(),
+        speed   = options.speed,
+        steps   = 0,
+        goals   = goals,
+        room    = &room,
+        room_at = &mut room_alloc,
+        frame   = &mut frame_arena,
+    )
+    for seat in 0..seats {
+        #alloc add_client(&mut play, content, seat)
+    }
+    let land_now = &play.server.host.world
+    println("  world: ", land_now.nodes.len(), " settlements, ", land_now.parties.len(), " parties, ", seats, " seats, ", land_now.accounts.len(), " accounts, ", options.speed, "x")
+
+    let join_s = #alloc run_until_told(&mut play, mut bench_alloc)
+    println("  all seats at once were told everything after ", Fixed.from(join_s, 2), " s")
+    let steps = options.seconds * STEPS_OF_SECOND
+    let march = #alloc run_phase(&mut play, Phase.March, steps, &link_arena, mut bench_alloc)
+    let mut is_within = march.is_within
+    println("    grew in the second half: the host's link ", march.host_grew, " bytes, the clients ", march.seat_grew)
+    println("    strides judged: ", play.strides.judged, ", frozen: ", play.strides.frozen, ", fastest against the host's: ", Fixed.from(play.strides.worst, 3))
+    let is_smooth = (play.strides.judged > steps / 4) and play.strides.frozen == 0 and play.strides.worst <= STRIDE_BUDGET
+    if play.server.host.world.offices.len() > 0 {
+        let docked    = #alloc run_phase(&mut play, Phase.Office, steps, &link_arena, mut bench_alloc)
+        set is_within = is_within and docked.is_within
+        println("    grew in the second half: the host's link ", docked.host_grew, " bytes, the clients ", docked.seat_grew)
+    }
+
+    // One leaves and comes back as somebody who knows nothing.
+    cnet::disconnect_client(&mut play.clients[0], &mut frame_alloc)
+    let own gone = mut play.clients.remove_at(0)
+    cnet::close_client(own gone)
+    let _wire = mut play.wires.remove_at(0)
+    #alloc run_step(&mut play, none, mut bench_alloc)
+    #alloc add_client(&mut play, content, 0)
+    let again_s = #alloc run_until_told(&mut play, mut bench_alloc)
+    println("  who left and came back was told everything after ", Fixed.from(again_s, 2), " s")
+    let mut all_know = true
+    for client in &play.clients {
+        set all_know = knows_as_much(&play.server.host.world, client) and all_know
+    }
+    let peak = worst_of(play.wires, { wire => f64(wire.peak) * 8.0 / 1000.0 })
+    println("  most in a second for any seat, joining included: ", Fixed.from(peak, 1), " kbit/s")
+
+    set is_within = is_within and is_smooth and all_know and peak <= PEAK_BUDGET_KBIT
+    println("  budgets, telling ", Fixed.from(view::MAKE_BUDGET_MS, 1), " ms and laying ", Fixed.from(view::LAY_BUDGET_MS, 1), " ms at p99, ", int(MEAN_BUDGET_KBIT), " kbit/s for a seat and ", int(PEAK_BUDGET_KBIT), " in any second, ", DATAGRAM_MOST, " bytes in a datagram, strides ", Fixed.from(STRIDE_BUDGET, 1), ": ", if is_within {
+        "PASS"
+    } else {
+        "FAIL"
+    })
+    for client in consume(own play.clients) {
+        cnet::close_client(own client)
+    }
+    cnet::close_server(own play.server)
+    if options.verify and not is_within {
+        os::exit(1)
+    }
+}

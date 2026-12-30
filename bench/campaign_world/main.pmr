@@ -5,19 +5,18 @@
 //   bench-campaign-world gate-a <vale_dir> <alt_dir> [battle_fixture_out.json]
 //   bench-campaign-world stress <vale_dir> [nodes] [parties] [days]
 //   bench-campaign-world stress-big [--verify] [--pack <dir>] [--nodes N] [--parties N] [--days N] [<base_pack>] [nodes=1000] [parties=5000] [days=10]
-//   bench-campaign-world bench-net [--verify] [--pack <dir>] [--nodes N] [--parties N] [--speed N] [--seconds N] [<base_pack>] [nodes=0] [parties=0] [speed=1] [seconds=5]
+//   bench-campaign-world bench-net [--verify] [--pack <dir>] [--nodes N] [--parties N] [--seats N] [--speed N] [--seconds N]
 //   bench-campaign-world bench-view [--verify] [--pack <dir>] [--nodes N] [--parties N] [--seconds N]
 //   bench-campaign-world export-big-pack <base_pack> <out_dir> [nodes=1000] [parties=1500]
-import "std/math"
 import "std/os"
 import "std/path" as paths
 import "std/time"
-import "../../core/campaign_net" as cnet
 import "../../core/campaign_save" as csave
 import "../../core/campaign_world" as cw
 import "../../core/net/udp"
 import "../../core/save/disk"
 import "./land"
+import "./net"
 import "./report"
 import "./view"
 
@@ -35,7 +34,7 @@ fn usage() {
     eprintln("  bench-campaign-world gate-a <vale_dir> <alt_dir> [fixture_out.json]")
     eprintln("  bench-campaign-world stress <vale_dir> [nodes] [parties] [days]")
     eprintln("  bench-campaign-world stress-big [--verify] [--pack <dir>] [--nodes N] [--parties N] [--days N] [<base_pack>] [nodes=1000] [parties=5000] [days=10]")
-    eprintln("  bench-campaign-world bench-net [--verify] [--pack <dir>] [--nodes N] [--parties N] [--speed N] [--seconds N] [<base_pack>] [nodes=0] [parties=0] [speed=1] [seconds=5]")
+    eprintln("  bench-campaign-world bench-net [--verify] [--pack <dir>] [--nodes N] [--parties N] [--seats N] [--speed N] [--seconds N]")
     eprintln("  bench-campaign-world bench-view [--verify] [--pack <dir>] [--nodes N] [--parties N] [--seconds N]")
     eprintln("  bench-campaign-world export-big-pack <base_pack> <out_dir> [nodes=1000] [parties=1500]")
     os::exit(2)
@@ -2200,18 +2199,6 @@ let STRESS_CHARTER_MIN_NODES: int       = 1000
 let STRESS_CHARTER_MIN_PARTIES: int     = 5000
 let STRESS_CHARTER_MIN_DAYS: int        = 10
 
-let NET_BUDGET_WIRE_MEAN_KBPS: f64     = 1500.0
-let NET_BUDGET_WIRE_PEAK_KBPS: f64     = 3000.0
-let NET_BUDGET_MAX_DATAGRAM_BYTES: int = 1232
-let NET_BUDGET_ENCODE_P99_MS: f64      = 1.0
-let NET_BUDGET_DECODE_P99_MS: f64      = 0.5
-let NET_BUDGET_JITTER_RATIO: f64       = 1.5
-let NET_MIN_SPEED_RATIO: f64           = 0.90
-let NET_MAX_SPEED_RATIO: f64           = 1.15
-let NET_CHARTER_MIN_SECONDS: int       = 5
-let IPV4_UDP_HDR_BYTES: int            = 28
-let IPV6_UDP_HDR_BYTES: int            = 48
-
 struct FrameSweepResult {
     samples:             Array[f64],
     start_digest:        u64,
@@ -3092,801 +3079,6 @@ fn advance_minutes_observed(
     }
 }
 
-// Mirrors Vale's current `prev_x -> x` interpolation formula matching `campaign_client/map_view.pmr::party_visual_pos`
-// (will switch to the shared P2 interpolation module in Stage P2).
-fn eval_party_visual_pos(
-    world:        *cw::World,
-    clock:        *cnet::HostClockSnapshot,
-    snap_age_sec: f64,
-    party_idx:    int,
-) -> cw::MapPoint {
-    let party = &world.parties[party_idx]
-    let pose  = &world.party_pose[party_idx]
-    if world.active_encounter >= 0 or world.aftermath.active or not cw::party_is_traveling(party) {
-        return cw::MapPoint(x_km = pose.x_km, y_km = pose.y_km)
-    }
-    let dx = pose.x_km - pose.prev_x_km
-    let dy = pose.y_km - pose.prev_y_km
-    if ((dx * dx) + (dy * dy)) > 1.0 {
-        return cw::MapPoint(x_km = pose.x_km, y_km = pose.y_km)
-    }
-    let day_sub  = max(1.0, world.content.day_seconds * f64(cw::CLOCK_SUBTICKS_PER_SEC))
-    let eff_spd  = max(0.0, clock.effective_speed)
-    let add_sub  = max(0.0, snap_age_sec) * eff_spd * f64(cw::CLOCK_SUBTICKS_PER_SEC * cw::MINUTES_PER_DAY)
-    let pred_sub = clamp(f64(world.clock_accum_subticks) + add_sub, 0.0, day_sub)
-    let frac     = clamp(pred_sub / day_sub, 0.0, 1.0)
-    return cw::MapPoint(
-        x_km = math::lerp(pose.prev_x_km, pose.x_km, frac),
-        y_km = math::lerp(pose.prev_y_km, pose.y_km, frac),
-    )
-}
-
-#alloc fn run_bench_net(
-    base_pack:   Str,
-    node_count:  int,
-    party_count: int,
-    speed:       int,
-    seconds:     int,
-    verify:      bool,
-    bench_alloc: *mut mem::Allocator,
-) {
-    println("=== Campaign Net Loopback Benchmark ===")
-    println("  loadavg: ", report::load_average(mut bench_alloc))
-
-    let mut host_arena    = #alloc mem::Arena.create(1024 * mem::MB, name = "bench-net-host")
-    let mut host_alloc    = mut host_arena.allocator()
-    let mut client_arena  = #alloc mem::Arena.create(256 * mem::MB, name = "bench-net-client")
-    let mut client_alloc  = mut client_arena.allocator()
-    let mut err_arena     = #alloc mem::Arena.create(4 * mem::MB, name = "bench-net-err")
-    let mut err_alloc     = mut err_arena.allocator()
-    let mut snap_arena_a  = #alloc mem::Arena.create(128 * mem::MB, name = "bench-net-snap-a")
-    let mut snap_arena_b  = #alloc mem::Arena.create(128 * mem::MB, name = "bench-net-snap-b")
-    let mut scratch_arena = #alloc mem::Arena.create(64 * mem::MB, name = "bench-net-scratch")
-
-    let use_big  = node_count > 0
-    let p_target = if party_count > 0 then party_count else 5000
-
-    let host_content = if use_big {
-        let base_h = land::load_or_die(base_pack, &mut host_alloc)
-        land::build_stress_big_content(base_h, node_count, p_target, &mut host_alloc)
-    } else {
-        land::load_or_die(base_pack, &mut host_alloc)
-    }
-    let client_content = if use_big {
-        let base_c = land::load_or_die(base_pack, &mut client_alloc)
-        land::build_stress_big_content(base_c, node_count, p_target, &mut client_alloc)
-    } else {
-        land::load_or_die(base_pack, &mut client_alloc)
-    }
-
-    let mut world = cw::World.create(host_content, &mut host_alloc)
-    set world.err_allocator = &mut err_alloc
-    if use_big {
-        let mut init_toggle = 0
-        land::seed_stress_big_live_state(&mut world, &mut init_toggle)
-    }
-    let ff_mult = if speed > 1 then clamp(f64(speed), 2.0, 12.0) else 6.0
-    let want_ff = speed > 1
-    let own host = cnet::CampaignHost.create(mut world, &mut host_alloc, host_pause_allowed = true, ff_mult = ff_mult)
-    let own srv  = cnet::CampaignServerNet.open(udp::LOOPBACK, 0, own host, &mut host_alloc) orelse err {
-        eprintln("bench-net: failed to open loopback CampaignServerNet: ", err)
-        os::exit(1)
-        return
-    }
-    let srv_port = cnet::server_port(&srv)
-
-    let raw_init_snap_bytes = {
-        let mut s_alloc = mut scratch_arena.allocator()
-        let raw       = cnet::encode_host_snapshot(&srv.host, &mut s_alloc)
-        let snap_size = raw.len()
-        mut scratch_arena.free_all()
-        snap_size
-    }
-    let exceeds_wire_cap = raw_init_snap_bytes > cnet::MAX_SNAPSHOT_BYTES
-
-    let own client = cnet::CampaignClientNet.open(
-        udp::Peer(address = udp::LOOPBACK, port = srv_port),
-        preferred_seat = 0,
-        content_digest = client_content.digest,
-        pack_id        = client_content.pack_id,
-        allocator      = &mut client_alloc,
-    ) orelse err {
-        eprintln("bench-net: failed to open loopback CampaignClientNet: ", err)
-        cnet::close_server(own srv)
-        os::exit(1)
-        return
-    }
-
-    let is_charter_duration = seconds >= NET_CHARTER_MIN_SECONDS
-    println(
-        "  config: pack=",
-        client_content.pack_id,
-        " nodes=",
-        client_content.nodes.len(),
-        " edges=",
-        client_content.edges.len(),
-        " parties=",
-        client_content.parties.len(),
-        " speed=",
-        speed,
-        "x seconds=",
-        seconds,
-    )
-    if is_charter_duration {
-        println("  mode=CHARTER (duration=", seconds, "s >= ", NET_CHARTER_MIN_SECONDS, "s)")
-    } else {
-        println("  mode=EXPLORATORY (below charter ", NET_CHARTER_MIN_SECONDS, "s; seconds=", seconds, ")")
-    }
-    println(
-        "  initial_encoded_snap_bytes=",
-        raw_init_snap_bytes,
-        " (MAX_SNAPSHOT_BYTES=",
-        cnet::MAX_SNAPSHOT_BYTES,
-        if exceeds_wire_cap then ", EXCEEDED" else ", OK",
-        ")",
-    )
-
-    // Handshake: wait for welcome + initial snapshot (or welcome alone if snapshot exceeds MAX_SNAPSHOT_BYTES),
-    // then issue initial diagonal MoveToPoint and pump until ACKed & bootstrap traffic settles.
-    let mut active_slot: int  = 0
-    let mut current_snap: ?cnet::DecodedSnapshot = none
-    let mut snap_age_sec: f64 = 0.0
-    let init_decode_peak = {
-        let mut peak = 0
-        for _attempt in 0..120 {
-            let mut s_alloc = mut scratch_arena.allocator()
-            #alloc cnet::poll_and_step(&mut srv, 0.0, &mut s_alloc)
-            let got = cnet::poll_client(&mut client, 0.016, &mut s_alloc)
-            if got {
-                let snap_len = client.latest_snapshot_bytes.len()
-                let mut n_aloc = mut snap_arena_a.allocator()
-                if let mut dec = cnet::decode_host_snapshot(
-                    client.latest_snapshot_bytes.slice(0, snap_len),
-                    client_content,
-                    &mut n_aloc,
-                    accept_edited = false,
-                ) {
-                    set peak         = max(peak, snap_arena_a.usage().used)
-                    set current_snap = some(dec)
-                    set active_slot  = 0
-                    set snap_age_sec = 0.0
-                }
-            }
-            mut scratch_arena.free_all()
-            mut err_arena.free_all()
-            if client.assigned_seat >= 0 and (current_snap != none or exceeds_wire_cap) {
-                break
-            }
-            os::sleep(0.002)
-        }
-
-        if client.assigned_seat >= 0 {
-            let mut s_alloc = mut scratch_arena.allocator()
-            let start_node = client_content.parties[0].start_node
-            let start_x    = client_content.nodes[start_node].x_km
-            let start_y    = client_content.nodes[start_node].y_km
-            let mut best_n = 0
-            let mut best_d = -1.0
-            for idx, node in &client_content.nodes {
-                let delta_x = node.x_km - start_x
-                let delta_y = node.y_km - start_y
-                let dist_sq = (delta_x * delta_x) + (delta_y * delta_y)
-                if dist_sq > best_d {
-                    set best_d = dist_sq
-                    set best_n = idx
-                }
-            }
-            let dst = &client_content.nodes[best_n]
-            let _ = cnet::send_command(
-                &mut client,
-                cnet::CommandKind.MoveToPoint(
-                    x_km              = dst.x_km,
-                    y_km              = dst.y_km,
-                    allow_clandestine = false,
-                    want_ff           = want_ff,
-                ),
-                &mut s_alloc,
-            )
-            mut scratch_arena.free_all()
-
-            let mut got_post_move_snap = false
-            for _settle in 0..120 {
-                let mut st_alloc = mut scratch_arena.allocator()
-                #alloc cnet::poll_and_step(&mut srv, 0.0, &mut st_alloc)
-                let got = cnet::poll_client(&mut client, 0.016, &mut st_alloc)
-                if got {
-                    let snap_len  = client.latest_snapshot_bytes.len()
-                    let cur_slot  = active_slot
-                    let next_slot = 1 - cur_slot
-                    let mut n_aloc = if next_slot == 0 {
-                        mut snap_arena_a.free_all()
-                        mut snap_arena_a.allocator()
-                    } else {
-                        mut snap_arena_b.free_all()
-                        mut snap_arena_b.allocator()
-                    }
-                    if let mut dec = cnet::decode_host_snapshot(
-                        client.latest_snapshot_bytes.slice(0, snap_len),
-                        client_content,
-                        &mut n_aloc,
-                        accept_edited = false,
-                    ) {
-                        let used_now = if next_slot == 0 then snap_arena_a.usage().used else snap_arena_b.usage().used
-                        set peak         = max(peak, used_now)
-                        set current_snap = some(dec)
-                        set snap_age_sec = 0.0
-                        if cur_slot == 0 {
-                            mut snap_arena_a.free_all()
-                        } else {
-                            mut snap_arena_b.free_all()
-                        }
-                        set active_slot        = next_slot
-                        set got_post_move_snap = true
-                    }
-                }
-                mut scratch_arena.free_all()
-                mut err_arena.free_all()
-                if cnet::client_inflight_len(&client) == 0 and (got_post_move_snap or exceeds_wire_cap) {
-                    break
-                }
-                os::sleep(0.001)
-            }
-            // Final receive-only drain so client's C2S_SnapAck reaches host before startup telemetry snapshot
-            // without triggering any unsolicited host broadcast.
-            let mut drain_alloc = mut scratch_arena.allocator()
-            let _ = cnet::drain_server_rx_only(&mut srv, &mut drain_alloc)
-            mut scratch_arena.free_all()
-            mut err_arena.free_all()
-        }
-        peak
-    }
-
-    if client.assigned_seat < 0 {
-        eprintln("bench-net: handshake failed (assigned_seat < 0)")
-        cnet::close_client(own client)
-        cnet::close_server(own srv)
-        os::exit(1)
-        return
-    }
-
-    let startup_tx_failed = srv.telemetry.tx_failed_datagrams + client.telemetry.tx_failed_datagrams
-    println(
-        "  startup_net: host_tx_dgrams=",
-        srv.telemetry.tx_datagrams,
-        " host_tx_bytes=",
-        srv.telemetry.tx_bytes,
-        " client_rx_dgrams=",
-        client.telemetry.rx_datagrams,
-        " client_rx_bytes=",
-        client.telemetry.rx_bytes,
-        " client_tx_dgrams=",
-        client.telemetry.tx_datagrams,
-        " client_tx_bytes=",
-        client.telemetry.tx_bytes,
-        " host_rx_dgrams=",
-        srv.telemetry.rx_datagrams,
-        " host_rx_bytes=",
-        srv.telemetry.rx_bytes,
-        " tx_failed=",
-        startup_tx_failed,
-    )
-
-    // Reset wire telemetry cleanly on BOTH host and client right before steady-state measurement loop.
-    cnet::reset_telemetry(&mut srv.telemetry)
-    cnet::reset_telemetry(&mut client.telemetry)
-    let start_sim_min  = srv.host.world.total_minutes
-    let start_subticks = srv.host.world.clock_accum_subticks
-
-    let total_frames = max(1, seconds) * 60
-    let fixed_dt     = 1.0 / 60.0
-    let mut host_sim_ms    = Array[f64].with_cap(mut bench_alloc, total_frames)
-    let mut host_encode_ms = Array[f64].with_cap(mut bench_alloc, total_frames)
-    let mut host_net_ms    = Array[f64].with_cap(mut bench_alloc, total_frames)
-    let mut host_step_ms   = Array[f64].with_cap(mut bench_alloc, total_frames)
-    let mut cli_poll_ms    = Array[f64].with_cap(mut bench_alloc, total_frames)
-    let mut cli_decode_ms  = Array[f64].with_cap(mut bench_alloc, total_frames)
-    let mut step_m_list    = Array[f64].with_cap(mut bench_alloc, total_frames)
-
-    let stats = {
-        let loop_res = {
-            let mut payload_per_f     = Array[int].with_len(mut bench_alloc, total_frames)
-            let mut dgrams_per_f      = Array[int].with_len(mut bench_alloc, total_frames)
-            let mut prev_tx_bytes     = 0
-            let mut prev_tx_dgrams    = 0
-            let mut decode_arena_peak = init_decode_peak
-            let mut snaps_received    = 0
-            let mut decode_failures   = 0
-            let mut snap_bytes_total  = 0
-            let mut snap_bytes_max    = 0
-            let mut moving_frames     = 0
-            let mut frozen_frames     = 0
-            let mut ff_reasserts      = 0
-            let mut have_prev_vpos    = false
-            let mut prev_vx           = 0.0
-            let mut prev_vy           = 0.0
-            let mut last_enc_sent     = -1
-            let mut last_enc_wait     = 0
-            let mut last_aft_sent     = -1
-            let mut move_cooldown     = 0
-            let mut ff_cooldown       = 0
-
-            for f_idx in 0..total_frames {
-                let mut s_alloc = mut scratch_arena.allocator()
-                let can_issue = (f_idx + 1) < total_frames
-                set snap_age_sec += fixed_dt
-
-                let t_host = time::Instant.now()
-                #alloc cnet::poll_and_step(&mut srv, fixed_dt, &mut s_alloc)
-                mut host_step_ms.push(mut bench_alloc, f64(t_host.elapsed().nanos()) / 1.0e6)
-                mut host_sim_ms.push(mut bench_alloc, srv.last_sim_ms)
-                mut host_net_ms.push(mut bench_alloc, srv.last_net_ms)
-                if srv.last_did_encode {
-                    mut host_encode_ms.push(mut bench_alloc, srv.last_encode_ms)
-                }
-                mut err_arena.free_all()
-
-                let t_poll   = time::Instant.now()
-                let got_snap = cnet::poll_client(&mut client, fixed_dt, &mut s_alloc)
-                mut cli_poll_ms.push(mut bench_alloc, f64(t_poll.elapsed().nanos()) / 1.0e6)
-
-                if got_snap {
-                    let snap_len  = client.latest_snapshot_bytes.len()
-                    let cur_slot  = active_slot
-                    let next_slot = 1 - cur_slot
-                    let mut n_aloc = if next_slot == 0 {
-                        mut snap_arena_a.free_all()
-                        mut snap_arena_a.allocator()
-                    } else {
-                        mut snap_arena_b.free_all()
-                        mut snap_arena_b.allocator()
-                    }
-                    let t_dec = time::Instant.now()
-                    if let mut dec = cnet::decode_host_snapshot(
-                        client.latest_snapshot_bytes.slice(0, snap_len),
-                        client_content,
-                        &mut n_aloc,
-                        accept_edited = false,
-                    ) {
-                        mut cli_decode_ms.push(mut bench_alloc, f64(t_dec.elapsed().nanos()) / 1.0e6)
-                        let used_now = if next_slot == 0 {
-                            snap_arena_a.usage().used
-                        } else {
-                            snap_arena_b.usage().used
-                        }
-                        if used_now > decode_arena_peak {
-                            set decode_arena_peak = used_now
-                        }
-                        set current_snap = some(dec)
-                        set snap_age_sec = 0.0
-                        if cur_slot == 0 {
-                            mut snap_arena_a.free_all()
-                        } else {
-                            mut snap_arena_b.free_all()
-                        }
-                        set active_slot = next_slot
-
-                        set snaps_received   += 1
-                        set snap_bytes_total += snap_len
-                        if snap_len > snap_bytes_max {
-                            set snap_bytes_max = snap_len
-                        }
-                    } else {
-                        mut cli_decode_ms.push(mut bench_alloc, f64(t_dec.elapsed().nanos()) / 1.0e6)
-                        set decode_failures += 1
-                    }
-                }
-
-                if move_cooldown > 0 {
-                    set move_cooldown -= 1
-                }
-                if ff_cooldown > 0 {
-                    set ff_cooldown -= 1
-                }
-                if let snap = &current_snap {
-                    let p_idx = snap.world.player_party
-                    if snap.world.active_encounter >= 0 {
-                        set have_prev_vpos = false
-                        let eid            = snap.world.encounters[snap.world.active_encounter].id
-                        if can_issue and eid != last_enc_sent and cnet::client_inflight_len(&client) == 0 {
-                            let _ = cnet::send_command(&mut client, cnet::CommandKind.ResolveEncounter(choice = cw::EncounterChoice.Evade), &mut s_alloc)
-                            set last_enc_sent = eid
-                            set last_enc_wait = 0
-                        } else if can_issue and eid == last_enc_sent {
-                            set last_enc_wait += 1
-                            if last_enc_wait == 12 and cnet::client_inflight_len(&client) == 0 {
-                                let _ = cnet::send_command(&mut client, cnet::CommandKind.ResolveEncounter(choice = cw::EncounterChoice.Fight), &mut s_alloc)
-                            }
-                        }
-                    } else if snap.world.aftermath.active {
-                        set have_prev_vpos = false
-                        let aid            = snap.world.aftermath.encounter_id
-                        if can_issue and aid != last_aft_sent and cnet::client_inflight_len(&client) == 0 {
-                            let _ = cnet::send_command(&mut client, cnet::CommandKind.CloseAftermath(encounter_id = aid), &mut s_alloc)
-                            set last_aft_sent = aid
-                        }
-                    } else if cw::party_is_traveling(&snap.world.parties[p_idx]) {
-                        if can_issue and want_ff and not snap.clock.ff_active and ff_cooldown == 0 and cnet::client_inflight_len(&client) == 0 {
-                            let _ = cnet::send_command(&mut client, cnet::CommandKind.SetClockConsent(want_ff = true), &mut s_alloc)
-                            set ff_reasserts += 1
-                            set ff_cooldown = 6
-                        }
-                        let vpos = eval_party_visual_pos(&snap.world, &snap.clock, snap_age_sec, p_idx)
-                        if have_prev_vpos {
-                            let delta_x = vpos.x_km - prev_vx
-                            let delta_y = vpos.y_km - prev_vy
-                            let step_m  = sqrt((delta_x * delta_x) + (delta_y * delta_y)) * 1000.0
-                            mut step_m_list.push(mut bench_alloc, step_m)
-                            set moving_frames += 1
-                            if step_m < 1.0e-4 {
-                                set frozen_frames += 1
-                            }
-                        }
-                        set prev_vx        = vpos.x_km
-                        set prev_vy        = vpos.y_km
-                        set have_prev_vpos = true
-                    } else {
-                        set have_prev_vpos = false
-                        if can_issue and move_cooldown == 0 and cnet::client_inflight_len(&client) == 0 {
-                            let far = land::pick_farthest_node(&snap.world, snap.world.party_pose[p_idx].x_km, snap.world.party_pose[p_idx].y_km)
-                            let dst = &snap.world.content.nodes[far]
-                            let _ = cnet::send_command(
-                                &mut client,
-                                cnet::CommandKind.MoveToPoint(
-                                    x_km              = dst.x_km,
-                                    y_km              = dst.y_km,
-                                    allow_clandestine = false,
-                                    want_ff           = want_ff,
-                                ),
-                                &mut s_alloc,
-                            )
-                            set move_cooldown = 15
-                        }
-                    }
-                }
-
-                let cur_tx_bytes         = srv.telemetry.tx_bytes + client.telemetry.tx_bytes
-                let cur_tx_dgrams        = srv.telemetry.tx_datagrams + client.telemetry.tx_datagrams
-                set payload_per_f[f_idx] = cur_tx_bytes - prev_tx_bytes
-                set dgrams_per_f[f_idx]  = cur_tx_dgrams - prev_tx_dgrams
-                set prev_tx_bytes        = cur_tx_bytes
-                set prev_tx_dgrams       = cur_tx_dgrams
-
-                mut scratch_arena.free_all()
-            }
-            struct(
-                payload_per_f     = payload_per_f,
-                dgrams_per_f      = dgrams_per_f,
-                decode_arena_peak = decode_arena_peak,
-                snaps_received    = snaps_received,
-                decode_failures   = decode_failures,
-                snap_bytes_total  = snap_bytes_total,
-                snap_bytes_max    = snap_bytes_max,
-                moving_frames     = moving_frames,
-                frozen_frames     = frozen_frames,
-                ff_reasserts      = ff_reasserts,
-            )
-        }
-
-        // Receive-only final drain so final-frame client C2S_SnapAck / C2S_Heartbeat reaches host
-        // without transmitting any packets outside the recorded per-second peak windows.
-        if client.telemetry.tx_datagrams > srv.telemetry.rx_datagrams {
-            let mut end_alloc = mut scratch_arena.allocator()
-            let _ = cnet::drain_server_rx_only(&mut srv, &mut end_alloc)
-            mut scratch_arena.free_all()
-            mut err_arena.free_all()
-        }
-
-        let win_peaks = {
-            let mut win_payload      = 0
-            let mut win_ipv4         = 0
-            let mut win_ipv6         = 0
-            let mut win_peak_payload = 0
-            let mut win_peak_ipv4    = 0
-            let mut win_peak_ipv6    = 0
-            for idx in 0..total_frames {
-                let p_b  = loop_res.payload_per_f[idx]
-                let dg_n = loop_res.dgrams_per_f[idx]
-                set win_payload += p_b
-                set win_ipv4    += p_b + (dg_n * IPV4_UDP_HDR_BYTES)
-                set win_ipv6    += p_b + (dg_n * IPV6_UDP_HDR_BYTES)
-                if idx >= 60 {
-                    let old_p  = loop_res.payload_per_f[idx - 60]
-                    let old_dg = loop_res.dgrams_per_f[idx - 60]
-                    set win_payload -= old_p
-                    set win_ipv4    -= old_p + (old_dg * IPV4_UDP_HDR_BYTES)
-                    set win_ipv6    -= old_p + (old_dg * IPV6_UDP_HDR_BYTES)
-                }
-                if win_payload > win_peak_payload {
-                    set win_peak_payload = win_payload
-                }
-                if win_ipv4 > win_peak_ipv4 {
-                    set win_peak_ipv4 = win_ipv4
-                }
-                if win_ipv6 > win_peak_ipv6 {
-                    set win_peak_ipv6 = win_ipv6
-                }
-            }
-            struct(payload = win_peak_payload, ipv4 = win_peak_ipv4, ipv6 = win_peak_ipv6)
-        }
-        struct(
-            decode_arena_peak = loop_res.decode_arena_peak,
-            snaps_received    = loop_res.snaps_received,
-            decode_failures   = loop_res.decode_failures,
-            snap_bytes_total  = loop_res.snap_bytes_total,
-            snap_bytes_max    = loop_res.snap_bytes_max,
-            win_peak_payload  = win_peaks.payload,
-            win_peak_ipv4     = win_peaks.ipv4,
-            win_peak_ipv6     = win_peaks.ipv6,
-            moving_frames     = loop_res.moving_frames,
-            frozen_frames     = loop_res.frozen_frames,
-            ff_reasserts      = loop_res.ff_reasserts,
-        )
-    }
-
-    let day_sub          = max(1.0, srv.host.world.content.day_seconds * f64(cw::CLOCK_SUBTICKS_PER_SEC))
-    let start_min_f      = f64(start_sim_min) + (f64(start_subticks) / day_sub)
-    let end_min_f        = f64(srv.host.world.total_minutes) + (f64(srv.host.world.clock_accum_subticks) / day_sub)
-    let actual_sim_min   = max(0.0, end_min_f - start_min_f)
-    let nominal_speed    = if want_ff then ff_mult else 1.0
-    let expected_sim_min = (f64(total_frames) * fixed_dt * nominal_speed * f64(cw::MINUTES_PER_DAY)) / max(1.0, srv.host.world.content.day_seconds)
-    let speed_ratio      = if expected_sim_min > 1.0e-6 then (actual_sim_min / expected_sim_min) else 0.0
-
-    let _h_sim_st  = report::report_metric_stats("host_sim_ms", &mut host_sim_ms)
-    let h_enc_st   = report::report_metric_stats("host_encode_ms", &mut host_encode_ms)
-    let _h_net_st  = report::report_metric_stats("host_net_ms", &mut host_net_ms)
-    let _h_step_st = report::report_metric_stats("host_step_ms", &mut host_step_ms)
-    let _c_poll_st = report::report_metric_stats("client_poll_ms", &mut cli_poll_ms)
-    let c_dec_st   = report::report_metric_stats("client_decode_ms", &mut cli_decode_ms)
-
-    let tx_attempted       = srv.telemetry.tx_attempted_datagrams + client.telemetry.tx_attempted_datagrams
-    let tx_ok              = srv.telemetry.tx_datagrams + client.telemetry.tx_datagrams
-    let tx_failed          = srv.telemetry.tx_failed_datagrams + client.telemetry.tx_failed_datagrams
-    let payload_bytes      = srv.telemetry.tx_bytes + client.telemetry.tx_bytes
-    let tx_snap_bytes      = srv.telemetry.tx_snap_bytes + client.telemetry.tx_snap_bytes
-    let tx_ctrl_bytes      = srv.telemetry.tx_ctrl_bytes + client.telemetry.tx_ctrl_bytes
-    let tx_retry_bytes     = srv.telemetry.tx_retry_bytes + client.telemetry.tx_retry_bytes
-    let rx_datagrams       = srv.telemetry.rx_datagrams + client.telemetry.rx_datagrams
-    let rx_bytes           = srv.telemetry.rx_bytes + client.telemetry.rx_bytes
-    let wire_ipv4_bytes    = payload_bytes + (tx_ok * IPV4_UDP_HDR_BYTES)
-    let wire_ipv6_bytes    = payload_bytes + (tx_ok * IPV6_UDP_HDR_BYTES)
-    let max_datagram_bytes = max(
-        max(srv.telemetry.tx_max_datagram_bytes, client.telemetry.tx_max_datagram_bytes),
-        max(srv.telemetry.rx_max_datagram_bytes, client.telemetry.rx_max_datagram_bytes),
-    )
-    let dur_s               = f64(max(1, seconds))
-    let payload_mean_kbps   = (f64(payload_bytes) * 8.0 / 1000.0) / dur_s
-    let payload_peak_kbps   = (f64(stats.win_peak_payload) * 8.0) / 1000.0
-    let wire_ipv4_mean_kbps = (f64(wire_ipv4_bytes) * 8.0 / 1000.0) / dur_s
-    let wire_ipv4_peak_kbps = (f64(stats.win_peak_ipv4) * 8.0) / 1000.0
-    let wire_ipv6_mean_kbps = (f64(wire_ipv6_bytes) * 8.0 / 1000.0) / dur_s
-    let wire_ipv6_peak_kbps = (f64(stats.win_peak_ipv6) * 8.0) / 1000.0
-
-    println(
-        "  wire_udp: tx_attempted=",
-        tx_attempted,
-        " tx_ok=",
-        tx_ok,
-        " tx_failed=",
-        tx_failed,
-        " payload_bytes=",
-        payload_bytes,
-        " (snap=",
-        tx_snap_bytes,
-        " ctrl=",
-        tx_ctrl_bytes,
-        " retry=",
-        tx_retry_bytes,
-        ") rx_datagrams=",
-        rx_datagrams,
-        " rx_bytes=",
-        rx_bytes,
-        " max_datagram_bytes=",
-        max_datagram_bytes,
-    )
-    println(
-        "  wire_symmetry: host_tx=",
-        srv.telemetry.tx_datagrams,
-        "/",
-        srv.telemetry.tx_bytes,
-        "B client_rx=",
-        client.telemetry.rx_datagrams,
-        "/",
-        client.telemetry.rx_bytes,
-        "B client_tx=",
-        client.telemetry.tx_datagrams,
-        "/",
-        client.telemetry.tx_bytes,
-        "B host_rx=",
-        srv.telemetry.rx_datagrams,
-        "/",
-        srv.telemetry.rx_bytes,
-        "B",
-    )
-    println(
-        "  wire_rates_kbps: payload=",
-        Fixed.from(payload_mean_kbps, 2),
-        "/",
-        Fixed.from(payload_peak_kbps, 2),
-        " wire_ipv4=",
-        Fixed.from(wire_ipv4_mean_kbps, 2),
-        "/",
-        Fixed.from(wire_ipv4_peak_kbps, 2),
-        " wire_ipv6=",
-        Fixed.from(wire_ipv6_mean_kbps, 2),
-        "/",
-        Fixed.from(wire_ipv6_peak_kbps, 2),
-        " (wire_ipv4_bytes=",
-        wire_ipv4_bytes,
-        " wire_ipv6_bytes=",
-        wire_ipv6_bytes,
-        ")",
-    )
-
-    if stats.snaps_received == 0 {
-        if exceeds_wire_cap {
-            println("  snapshots: snaps_received=0 decode_failures=", stats.decode_failures, " (EXCEEDED MAX_SNAPSHOT_BYTES)")
-        } else {
-            println("  snapshots: snaps_received=0 decode_failures=", stats.decode_failures, " (INVALID)")
-        }
-    } else {
-        let snap_mean = f64(stats.snap_bytes_total) / f64(stats.snaps_received)
-        println(
-            "  snapshots: snaps_received=",
-            stats.snaps_received,
-            " decode_failures=",
-            stats.decode_failures,
-            " snap_bytes_mean=",
-            Fixed.from(snap_mean, 1),
-            " snap_bytes_max=",
-            stats.snap_bytes_max,
-        )
-    }
-    let speed_valid = speed_ratio >= NET_MIN_SPEED_RATIO and speed_ratio <= NET_MAX_SPEED_RATIO
-    println(
-        "  sim_progress: actual_sim_min=",
-        Fixed.from(actual_sim_min, 2),
-        " expected_sim_min=",
-        Fixed.from(expected_sim_min, 2),
-        " speed_ratio=",
-        Fixed.from(speed_ratio, 3),
-        " ff_reasserts=",
-        stats.ff_reasserts,
-        " (",
-        if speed_valid then "OK" else "OUT_OF_RANGE",
-        ")",
-    )
-    println(
-        "  decode_arena_peak_bytes=",
-        stats.decode_arena_peak,
-        if stats.decode_arena_peak > (32 * mem::MB) then " (EXCEEDS 32 MiB CLIENT ARENA)" else " (within 32 MiB)",
-    )
-
-    let total_intervals      = max(1, total_frames - 1)
-    let min_moving_intervals = total_intervals / 2
-    let min_snaps            = max(10, seconds * 2)
-    let snaps_sustained      = stats.snaps_received >= min_snaps
-    let motion_sustained     = stats.moving_frames >= min_moving_intervals
-
-    let motion_eval = if stats.moving_frames == 0 or stats.snaps_received == 0 or step_m_list.len() == 0 {
-        println(
-            "  motion: INVALID (no_snaps_or_no_motion) moving_intervals=",
-            stats.moving_frames,
-            "/",
-            total_intervals,
-            " (min=",
-            min_moving_intervals,
-            ") snaps_received=",
-            stats.snaps_received,
-        )
-        struct(valid = false, pass = false)
-    } else {
-        mut step_m_list.sort()
-        let p50_m = report::percentile(step_m_list, 50.0)
-        let p99_m = report::percentile(step_m_list, 99.0)
-        let max_m = step_m_list[step_m_list.len() - 1]
-        if p50_m <= 1.0e-9 {
-            println(
-                "  motion: moving_intervals=",
-                stats.moving_frames,
-                "/",
-                total_intervals,
-                " (min=",
-                min_moving_intervals,
-                ") frozen_frames=",
-                stats.frozen_frames,
-                " step_p50_m=0.000 step_p99_m=",
-                Fixed.from(p99_m, 3),
-                " step_max_m=",
-                Fixed.from(max_m, 3),
-                " jitter_ratio=INF (INVALID)",
-            )
-            struct(valid = false, pass = false)
-        } else {
-            let jitter = max_m / p50_m
-            let m_pass = stats.frozen_frames == 0 and jitter <= NET_BUDGET_JITTER_RATIO
-            println(
-                "  motion: moving_intervals=",
-                stats.moving_frames,
-                "/",
-                total_intervals,
-                " (min=",
-                min_moving_intervals,
-                ") frozen_frames=",
-                stats.frozen_frames,
-                " step_p50_m=",
-                Fixed.from(p50_m, 3),
-                " step_p99_m=",
-                Fixed.from(p99_m, 3),
-                " step_max_m=",
-                Fixed.from(max_m, 3),
-                " jitter_ratio=",
-                Fixed.from(jitter, 3),
-                " (",
-                label_charter_threshold(is_charter_duration, motion_sustained, m_pass),
-                ")",
-            )
-            struct(valid = motion_sustained, pass = m_pass)
-        }
-    }
-
-    let tx_clean      = startup_tx_failed == 0 and tx_failed == 0 and tx_attempted == tx_ok and tx_ok > 0
-    let conn_valid    = (not exceeds_wire_cap) and tx_clean and snaps_sustained and stats.decode_failures == 0 and h_enc_st.count > 0 and c_dec_st.count > 0
-    let wire_pass     = wire_ipv6_mean_kbps <= NET_BUDGET_WIRE_MEAN_KBPS and wire_ipv6_peak_kbps <= NET_BUDGET_WIRE_PEAK_KBPS and max_datagram_bytes <= NET_BUDGET_MAX_DATAGRAM_BYTES
-    let enc_pass      = h_enc_st.count > 0 and h_enc_st.p99 <= NET_BUDGET_ENCODE_P99_MS
-    let dec_pass      = c_dec_st.count > 0 and c_dec_st.p99 <= NET_BUDGET_DECODE_P99_MS
-    let all_valid     = conn_valid and speed_valid and motion_eval.valid
-    let bounds_ok     = wire_pass and enc_pass and dec_pass and motion_eval.pass
-    let charter_pass  = is_charter_duration and all_valid and bounds_ok
-    let verdict_label = label_charter_threshold(is_charter_duration, all_valid, bounds_ok)
-
-    println(
-        "  summary: wire_ipv6=",
-        Fixed.from(wire_ipv6_mean_kbps, 2),
-        "/",
-        Fixed.from(wire_ipv6_peak_kbps, 2),
-        "kbps max_dgram=",
-        max_datagram_bytes,
-        "B (",
-        label_charter_threshold(is_charter_duration, conn_valid, wire_pass),
-        ") enc_p99=",
-        Fixed.from(h_enc_st.p99, 3),
-        "ms (",
-        label_charter_threshold(is_charter_duration, h_enc_st.count > 0, enc_pass),
-        ") dec_p99=",
-        Fixed.from(c_dec_st.p99, 3),
-        "ms (",
-        label_charter_threshold(is_charter_duration, c_dec_st.count > 0, dec_pass),
-        ") speed_ratio=",
-        Fixed.from(speed_ratio, 3),
-        " (",
-        label_charter_threshold(is_charter_duration, speed_valid, speed_valid),
-        ") motion=",
-        label_charter_threshold(is_charter_duration, motion_eval.valid, motion_eval.pass),
-        " snaps=",
-        stats.snaps_received,
-        "/",
-        min_snaps,
-        " verdict=",
-        verdict_label,
-    )
-
-    let mut clean_alloc = mut scratch_arena.allocator()
-    cnet::disconnect_client(&mut client, &mut clean_alloc)
-    cnet::close_client(own client)
-    cnet::close_server(own srv)
-
-    if verify {
-        if not is_charter_duration {
-            eprintln("bench-net --verify: INVALID: exploratory duration (< ", NET_CHARTER_MIN_SECONDS, "s) does not satisfy charter (got ", seconds, "s)")
-            os::exit(1)
-        }
-        if not charter_pass {
-            eprintln("bench-net --verify: FAILED (verdict=", verdict_label, " startup_tx_failed=", startup_tx_failed, " tx_failed=", tx_failed, " snaps=", stats.snaps_received, "/", min_snaps, ")")
-            os::exit(1)
-        }
-    }
-}
-
 fn terrain_kind_json(t: cw::TerrainKind) -> Str {
     return if t == {
         cw::TerrainKind.Arable    => "arable"
@@ -4368,6 +3560,8 @@ struct ParsedSubcmdArgs {
     parties:     int,
     has_days:    bool,
     days:        int,
+    has_seats:   bool,
+    seats:       int,
     has_speed:   bool,
     speed:       int,
     has_seconds: bool,
@@ -4384,6 +3578,8 @@ fn parse_verify_args(args: []Str, start_idx: int, allocator: *mut mem::Allocator
     let mut parties     = 0
     let mut has_days    = false
     let mut days        = 0
+    let mut has_seats   = false
+    let mut seats       = 0
     let mut has_speed   = false
     let mut speed       = 0
     let mut has_seconds = false
@@ -4408,6 +3604,10 @@ fn parse_verify_args(args: []Str, start_idx: int, allocator: *mut mem::Allocator
         } else if arg == "--days" and (idx + 1 < args.len()) {
             set has_days = true
             set days     = parse_pos_int(args[idx + 1], 10)
+            set idx += 2
+        } else if arg == "--seats" and (idx + 1 < args.len()) {
+            set has_seats = true
+            set seats     = parse_pos_int(args[idx + 1], 8)
             set idx += 2
         } else if arg == "--speed" and (idx + 1 < args.len()) {
             set has_speed = true
@@ -4435,6 +3635,8 @@ fn parse_verify_args(args: []Str, start_idx: int, allocator: *mut mem::Allocator
         parties     = parties,
         has_days    = has_days,
         days        = days,
+        has_seats   = has_seats,
+        seats       = seats,
         has_speed   = has_speed,
         speed       = speed,
         has_seconds = has_seconds,
@@ -4506,49 +3708,21 @@ fn parse_verify_args(args: []Str, start_idx: int, allocator: *mut mem::Allocator
             #alloc run_stress_big(pack_dir, nodes, parties, days, parsed.verify, &mut allocator)
         }
         "bench-net" => {
-            let parsed    = parse_verify_args(args, 1, &mut allocator)
-            let has_p_arg = parsed.pos.len() > 0 and not is_ascii_uint(parsed.pos[0])
-            let pack_dir  = if parsed.pack != "" {
-                parsed.pack
-            } else if has_p_arg {
-                parsed.pos[0]
-            } else {
-                "content/campaign/vale"
-            }
-            let off   = if has_p_arg then 1 else 0
-            let nodes = if parsed.has_nodes {
-                parsed.nodes
-            } else if parsed.pos.len() > (off + 0) {
-                parse_nonneg_int(parsed.pos[off + 0], 0)
-            } else {
-                0
-            }
-            let parties = if parsed.has_parties {
-                parsed.parties
-            } else if parsed.pos.len() > (off + 1) {
-                parse_nonneg_int(parsed.pos[off + 1], 0)
-            } else {
-                0
-            }
-            let speed = if parsed.has_speed {
-                parsed.speed
-            } else if parsed.pos.len() > (off + 2) {
-                parse_pos_int(parsed.pos[off + 2], 1)
-            } else {
-                1
-            }
-            let seconds = if parsed.has_seconds {
-                parsed.seconds
-            } else if parsed.pos.len() > (off + 3) {
-                parse_pos_int(parsed.pos[off + 3], 5)
-            } else {
-                5
-            }
-            if nodes > 0 and nodes < 2 {
-                eprintln("bench-net: synthetic nodes must be 0 or >= 2 (got ", nodes, ")")
+            let parsed  = parse_verify_args(args, 1, &mut allocator)
+            let options = net::NetOptions(
+                pack    = if parsed.pack != "" then parsed.pack else "content/campaign/vale",
+                nodes   = if parsed.has_nodes then parsed.nodes else 1000,
+                parties = if parsed.has_parties then parsed.parties else 5000,
+                seats   = if parsed.has_seats then parsed.seats else 8,
+                speed   = if parsed.has_speed then parsed.speed else 12,
+                seconds = if parsed.has_seconds then parsed.seconds else 30,
+                verify  = parsed.verify,
+            )
+            if options.nodes == 1 or options.parties < 2 or options.seats > 32 or options.speed > 12 {
+                eprintln("bench-net: nodes must be 0 (the pack as it is) or at least 2, parties at least 2, seats at most 32 and speed at most 12")
                 os::exit(2)
             }
-            #alloc run_bench_net(pack_dir, nodes, parties, speed, seconds, parsed.verify, &mut allocator)
+            #alloc net::run_bench_net(&options, &mut allocator)
         }
         "bench-view" => {
             let parsed  = parse_verify_args(args, 1, &mut allocator)

@@ -1,0 +1,1031 @@
+// The two ends of the link with true sockets, and between them a made road for each client that delays, loses, doubles and
+// reorders what is sent. The time is made as well, so nothing here waits for a clock.
+import "std/math"
+import "std/rand"
+import "../campaign_world" as cw
+import "../net/content" as net_content
+import "../net/link" as net_link
+import "../net/udp"
+
+// Both ends run every 16 ms.
+let LINK_STEP_MS     = 16
+let LINK_STEP_S: f64 = 0.016
+
+// With nothing on its way for so long, each seat had its turn to be told, and the last motion has been played back.
+let REST_S: f64 = 0.5
+
+// The host's number on the made link. Client i has the number i + 1.
+let LINK_HOST = 0
+
+let LINK_CLIENTS_MOST = 10
+
+// The way of one client to the host and back. The client takes `front` for the host, and the host takes one of `backs` for
+// the client.
+own struct Road {
+    front:          own udp::Socket,
+    backs:          Array[own udp::Socket],
+    back:           int,
+    client:         udp::Peer,
+    is_cut_to_host: bool,
+    is_cut_back:    bool,
+}
+
+own struct LinkPlay {
+    clients:    Array[own CampaignClientNet],
+    is_away:    [LINK_CLIENTS_MOST]bool,   // its process is gone
+    roads:      Array[own Road],
+    link:       net_link::Link,
+    doubled:    f64,                       // the share of datagrams that come twice
+    now_ms:     int,
+    rng:        rand::Rng,
+    pack:       Str,
+    changes:    [LINK_CLIENTS_MOST]int,    // how often its mirror changed
+    last_patch: [LINK_CLIENTS_MOST]int,
+    on_way_s:   [LINK_CLIENTS_MOST]f64,    // for how long the host has waited for the answer to a patch
+    slowest_s:  f64,                       // the longest that it waited for any
+    only_tells: bool,                      // the host does not step but only tells, as while a game loads
+    all_told:   bool,                      // and has nothing more to tell
+    keeps:      bool,                      // the datagrams that set out are kept
+    kept:       [2]Array[Array[u8]],       // to the host, and back
+    allocator:  *mut mem::Allocator,
+    frame:      *mut mem::Arena,
+}
+
+fn LinkPlay.create(pack: Str, conditions: net_content::Link, doubled: f64, allocator: *mut mem::Allocator, frame: *mut mem::Arena) -> own LinkPlay {
+    return LinkPlay(
+        clients    = Array[own CampaignClientNet].with_cap(mut allocator, LINK_CLIENTS_MOST),
+        is_away    = [LINK_CLIENTS_MOST]bool(fill = false),
+        roads      = Array[own Road].with_cap(mut allocator, LINK_CLIENTS_MOST),
+        link       = net_link::Link.make(mut allocator, &conditions, NET_HEADER_BYTES, LINK_CLIENTS_MOST + 1),
+        doubled    = doubled,
+        now_ms     = 0,
+        rng        = rand::Rng(u64(conditions.seed)),
+        pack       = pack,
+        changes    = [LINK_CLIENTS_MOST]int(fill = 0),
+        last_patch = [LINK_CLIENTS_MOST]int(fill = 0),
+        on_way_s   = [LINK_CLIENTS_MOST]f64(fill = 0.0),
+        slowest_s  = 0.0,
+        only_tells = false,
+        all_told   = false,
+        keeps      = false,
+        kept       = [Array[Array[u8]].with_cap(mut allocator, 64), Array[Array[u8]].with_cap(mut allocator, 64)],
+        allocator  = allocator,
+        frame      = frame,
+    )
+}
+
+fn a_good_road() -> net_content::Link {
+    return net_content::Link(rtt_ms = 20, jitter_ms = 0, loss_percent = 0.0, seed = 3)
+}
+
+fn a_bad_road(seed: int) -> net_content::Link {
+    return net_content::Link(rtt_ms = 90, jitter_ms = 40, loss_percent = 15.0, seed = seed)
+}
+
+fn close_play(play: own LinkPlay) {
+    for client in consume(own play.clients) {
+        close_client(own client)
+    }
+    for road in consume(own play.roads) {
+        udp::close(own road.front)
+        for back in consume(own road.backs) {
+            udp::close(own back)
+        }
+    }
+}
+
+fn open_socket(allocator: *mut mem::Allocator) -> own udp::Socket {
+    return udp::Socket.open(mut allocator, udp::LOOPBACK, 0) orelse err {
+        panic("no socket: ${err}")
+    }
+}
+
+fn link_now_s(play: *LinkPlay) -> f64 {
+    return f64(play.now_ms) / 1000.0
+}
+
+// Opens a host with a world of the pack in which so many have a seat.
+#alloc fn open_link_host(pack: Str, seats: int, allocator: *mut mem::Allocator) -> own CampaignServerNet {
+    let mut world = cw::World.create(load_pack_with_seats(pack, seats, mut allocator), mut allocator)
+    let own host  = CampaignHost.create(mut world, mut allocator, host_pause_allowed = true, ff_mult = 6.0)
+    return CampaignServerNet.open(udp::LOOPBACK, 0, own host, mut allocator) orelse err {
+        panic("the host has no socket: ${err}")
+    }
+}
+
+// The packs have a seat or two, so others of its people are given one.
+fn load_pack_with_seats(pack: Str, seats: int, allocator: *mut mem::Allocator) -> cw::CampaignContent {
+    let mut content = load_pack(pack, mut allocator)
+    let mut taken   = 0
+    for person in &content.people {
+        set taken += int(person.is_player and person.seat >= 0)
+    }
+    for mut person in &mut content.people {
+        if taken < seats and not person.is_player {
+            set person.is_player = true
+            set person.seat      = taken
+            set taken += 1
+        }
+    }
+    return content
+}
+
+// Adds a client with a road of its own and gives back its number.
+#alloc fn add_client(play: *mut LinkPlay, server: *CampaignServerNet, preferred_seat: int, token: u64) -> int {
+    let idx = play.clients.len()
+    let own road = Road(
+        front          = open_socket(mut play.allocator),
+        backs          = Array[own udp::Socket].with_cap(mut play.allocator, 2),
+        back           = 0,
+        client         = udp::Peer(address = 0, port = 0),
+        is_cut_to_host = false,
+        is_cut_back    = false,
+    )
+    for _ in 0..2 {
+        mut road.backs.push(mut play.allocator, open_socket(mut play.allocator))
+    }
+    let mut frame = mut play.frame.allocator()
+    let content = load_pack_with_seats(play.pack, server.sessions.len(), mut play.allocator)
+    let host    = udp::Peer(address = udp::LOOPBACK, port = road.front.port)
+    let own client = #alloc CampaignClientNet.open(host, preferred_seat, content, mut play.allocator, &mut frame, session_token = token) orelse err {
+        panic("client ${idx} has no socket: ${err}")
+    }
+    mut play.roads.push(mut play.allocator, own road)
+    mut play.clients.push(mut play.allocator, own client)
+    return idx
+}
+
+// Puts what has come to a socket on the road.
+fn load_road(play: *mut LinkPlay, socket: *mut udp::Socket, from: int, to: int, is_cut: bool, sender: *mut udp::Peer, frame: *mut mem::Allocator) {
+    let mut buf = Array[u8].with_len(mut frame, MAX_DATAGRAM_BYTES)
+    loop {
+        let step = udp::receive(mut socket, mut frame, &mut buf) orelse break
+        let came = if step as udp::Step.{
+            Got     => step.value
+            Skipped => continue
+            Empty   => break
+        }
+        set *sender = came.from
+        if play.keeps {
+            mut play.kept[int(from == LINK_HOST)].push(mut play.allocator, clone(mut play.allocator, buf.slice(0, came.count)))
+        }
+        if is_cut {
+            continue
+        }
+        for _ in 0..(if rand::chance(&mut play.rng, play.doubled) then 2 else 1) {
+            net_link::send(&mut play.link, mut play.allocator, play.now_ms, from, to, clone(mut play.allocator, buf.slice(0, came.count)))
+        }
+    }
+}
+
+// Both ends run once: what has arrived by now is handed to them, and what they send sets out. The game goes on by `dt_s`.
+#alloc fn run_link(play: *mut LinkPlay, server: *mut CampaignServerNet, dt_s: f64) {
+    mut play.frame.free_all()
+    let mut frame   = mut play.frame.allocator()
+    let mut arrived = Array[net_link::Datagram].with_cap(&mut frame, 256)
+    for _ in 0..LINK_STEP_MS {
+        set play.now_ms += 1
+        net_link::take_due(&mut play.link, play.now_ms, &mut arrived, &mut frame)
+    }
+    let host = udp::Peer(address = udp::LOOPBACK, port = server_port(server))
+    for datagram in &arrived {
+        if datagram.receiver == LINK_HOST {
+            let road = &play.roads[datagram.sender - 1]
+            udp::send(&road.backs[road.back], &mut frame, host, datagram.bytes) orelse err {
+                panic("the road is broken: ${err}")
+            }
+        } else {
+            let road = &play.roads[datagram.receiver - 1]
+            if not play.is_away[datagram.receiver - 1] {
+                udp::send(&road.front, &mut frame, road.client, datagram.bytes) orelse err {
+                    panic("the road is broken: ${err}")
+                }
+            }
+        }
+    }
+    let now_s = link_now_s(play)
+    if play.only_tells {
+        set play.all_told = tell_all_now(mut server, now_s, &mut frame)
+    } else {
+        #alloc poll_and_step(mut server, now_s, dt_s, &mut frame)
+    }
+    for idx, session in &server.sessions {
+        set play.on_way_s[idx] = if patch_on_its_way(&session.sender) and session.sender.patch == play.last_patch[idx] {
+            play.on_way_s[idx] + LINK_STEP_S
+        } else {
+            0.0
+        }
+        set play.last_patch[idx] = session.sender.patch
+        set play.slowest_s       = max(play.slowest_s, play.on_way_s[idx])
+    }
+    for idx in 0..play.clients.len() {
+        let mut road = &mut play.roads[idx]
+        for side in 0..road.backs.len() {
+            let mut sender = udp::Peer(address = 0, port = 0)
+            load_road(mut play, &mut road.backs[side], LINK_HOST, idx + 1, road.is_cut_back or side != road.back, &mut sender, &mut frame)
+        }
+        if not play.is_away[idx] {
+            let mut client = &mut play.clients[idx]
+            if poll_client(mut client, now_s, &mut frame) {
+                set play.changes[idx] += 1
+            }
+            play_motion(mut client, LINK_STEP_S)
+        }
+        load_road(mut play, &mut road.front, idx + 1, LINK_HOST, road.is_cut_to_host, &mut road.client, &mut frame)
+    }
+}
+
+// Goes on until all that take part are seated and told.
+#alloc fn run_until_told(play: *mut LinkPlay, server: *mut CampaignServerNet, most_s: f64) {
+    let began_s = link_now_s(play)
+    loop {
+        #alloc run_link(mut play, mut server, LINK_STEP_S)
+        let mut all_told = true
+        for idx, client in &play.clients {
+            if not play.is_away[idx] and not client.rejected and not client.is_told {
+                set all_told = false
+            }
+        }
+        if all_told {
+            return
+        }
+        assert(link_now_s(play) - began_s < most_s, "not all were told in ${most_s} s")
+    }
+}
+
+// Lets the game stand still until nothing is on its way any more, and gives back how long that took.
+#alloc fn settle(play: *mut LinkPlay, server: *mut CampaignServerNet) -> f64 {
+    let began_s = link_now_s(play)
+    let mut quiet_since_s = began_s
+    loop {
+        #alloc run_link(mut play, mut server, 0.0)
+        let mut is_quiet = true
+        for session in &server.sessions {
+            if session.assigned and (not session.confirmed or patch_on_its_way(&session.sender)) {
+                set is_quiet = false
+            }
+        }
+        for idx, client in &play.clients {
+            if not play.is_away[idx] and not client.rejected and (not client.is_told or client_inflight_len(client) > 0) {
+                set is_quiet = false
+            }
+        }
+        let now_s = link_now_s(play)
+        if not is_quiet {
+            set quiet_since_s = now_s
+        }
+        if now_s - quiet_since_s > REST_S {
+            break
+        }
+        assert(now_s - began_s < 20.0, "the link does not come to rest")
+    }
+    // And until all are shown where they stand, which nobody is told while no time goes by.
+    set play.only_tells = true
+    for _ in 0..int(REST_S / LINK_STEP_S) {
+        #alloc run_link(mut play, mut server, 0.0)
+    }
+    set play.only_tells = false
+    return quiet_since_s - began_s
+}
+
+// Holds the mirrors of all that take part against the host's world, once the link has come to rest.
+fn assert_all_same(play: *mut LinkPlay, server: *CampaignServerNet, seen: *mut [#enum_count(RowKind)]int) {
+    let mut frame = mut play.frame.allocator()
+    let world = &server.host.world
+    for idx in 0..play.clients.len() {
+        if play.is_away[idx] or play.clients[idx].rejected {
+            continue
+        }
+        let mut mirror = &mut play.clients[idx].mirror
+        let seat = mirror.seat
+        let mut view = SeatView.create(&mut frame)
+        let clock = clock_snapshot(&server.host, &mut frame)
+        let scene = host_scene(&mut view, world, &clock, invitation_for(server, seat), seat, &mut frame)
+        assert_same_view(&scene, mut mirror, mut seen, &mut frame)
+    }
+    for idx, client in &play.clients {
+        if not play.is_away[idx] and not client.rejected {
+            assert_same_places(world, client, &mut frame)
+        }
+    }
+}
+
+fn assert_same_places(world: *cw::World, client: *CampaignClientNet, frame: *mut mem::Allocator) {
+    let seat = client.mirror.seat
+    assert(client.mirror.world.total_minutes == world.total_minutes, "seat ${seat} has the minute ${client.mirror.world.total_minutes}, the host ${world.total_minutes}")
+    let mut in_sight = parties_in_sight(world, mut frame)
+    mut in_sight.push(mut frame, world.player_party)
+    mut in_sight.sort()
+    let mut shown = client.playback.shown.iter().into_array(mut frame)
+    mut shown.sort()
+    assert(shown.equal(in_sight), "seat ${seat} shows the parties ${shown}, and the company sees ${in_sight}")
+    let gone = f64(world.clock_accum_subticks) / f64(day_subticks(world))
+    for party_id in shown {
+        let there = &world.party_pose[party_id]
+        let here  = &client.mirror.world.party_pose[party_id]
+        let off_x = math::lerp(there.prev_x_km, there.x_km, gone) - here.x_km
+        let off_y = math::lerp(there.prev_y_km, there.y_km, gone) - here.y_km
+        assert((off_x * off_x) + (off_y * off_y) < 1.0e-6, "seat ${seat} shows party ${party_id} off its place by ${off_x} and ${off_y} km")
+    }
+}
+
+// The players command at random and the world goes on, by so much in each step.
+#alloc fn play_link(play: *mut LinkPlay, server: *mut CampaignServerNet, steps: int, dt_s: f64) {
+    set server.host.paused = false
+    for step in 0..steps {
+        if step % 12 == 0 {
+            for idx in 0..play.clients.len() {
+                if play.is_away[idx] or play.clients[idx].assigned_seat < 0 {
+                    continue
+                }
+                let mut frame  = mut play.frame.allocator()
+                let mut client = &mut play.clients[idx]
+                let kind = random_command(&server.host.world, &mut play.rng, client.mirror.seat)
+                let _seq = send_command(mut client, kind, &mut frame)
+            }
+        }
+        #alloc run_link(mut play, mut server, dt_s)
+    }
+}
+
+// A patch and its answer fail to come through in three of ten tries here, and each new try waits longer than the last, so
+// now and then one takes seconds.
+#alloc fn test_transport_brings_the_world_over_a_bad_road() {
+    let mut arena       = #alloc mem::Arena.create(8192 * mem::MB, name = "test-link")
+    let mut allocator   = mut arena.allocator()
+    let mut frame_arena = #alloc mem::Arena.create(256 * mem::MB, name = "test-link-frame")
+    let own server      = #alloc open_link_host("vale", 2, &mut allocator)
+    let own play        = LinkPlay.create("vale", a_bad_road(41), 0.1, &mut allocator, &mut frame_arena)
+    for seat in 0..2 {
+        let _idx = #alloc add_client(&mut play, &server, seat, 0)
+    }
+    #alloc run_until_told(&mut play, &mut server, 5.0)
+    let mut seen      = [#enum_count(RowKind)]int(fill = 0)
+    let mut longest_s = 0.0
+    for round in 0..60 {
+        #alloc play_link(&mut play, &mut server, 250, 0.1)
+        stir_the_world(&mut server.host.world, round)
+        set longest_s = max(longest_s, #alloc settle(&mut play, &mut server))
+        assert_all_same(&mut play, &server, &mut seen)
+    }
+    for idx in 0..2 {
+        assert(server.sessions[idx].feed <= 2, "seat ${idx} had to begin anew")
+        assert(play.changes[idx] > 600, "client ${idx} was told only ${play.changes[idx]} times in four minutes")
+    }
+    assert(play.slowest_s < 5.0 and longest_s < 5.0, "one patch took ${play.slowest_s} s, and once all were right only after ${longest_s} s")
+    assert(seen[int(RowKind.Party)] > 100 and seen[int(RowKind.Account)] > 400, "little was told: ${seen}")
+    let lost = net_link::datagrams_lost(&play.link, LINK_HOST, 1)
+    assert(lost > 500, "only ${lost} datagrams were lost")
+    close_play(own play)
+    close_server(own server)
+}
+
+// The host and some clients on a road, all of them told.
+#alloc fn open_link_play(server: *mut CampaignServerNet, clients: int, conditions: net_content::Link, allocator: *mut mem::Allocator, frame: *mut mem::Arena) -> own LinkPlay {
+    let own play = LinkPlay.create("vale", conditions, 0.0, mut allocator, mut frame)
+    for seat in 0..clients {
+        let _idx = #alloc add_client(&mut play, server, seat % MAX_SEATS, 0)
+    }
+    #alloc run_until_told(&mut play, mut server, 5.0)
+    return own play
+}
+
+#alloc fn assert_settles_alike(play: *mut LinkPlay, server: *mut CampaignServerNet, most_s: f64) {
+    let mut seen = [#enum_count(RowKind)]int(fill = 0)
+    let took_s = #alloc settle(mut play, mut server)
+    assert(took_s < most_s, "it took ${took_s} s until all was told")
+    assert_all_same(mut play, server, &mut seen)
+}
+
+#alloc fn test_transport_goes_on_after_the_road_was_cut() {
+    let mut arena       = #alloc mem::Arena.create(8192 * mem::MB, name = "test-cut")
+    let mut allocator   = mut arena.allocator()
+    let mut frame_arena = #alloc mem::Arena.create(256 * mem::MB, name = "test-cut-frame")
+    let own server      = #alloc open_link_host("vale", 2, &mut allocator)
+    let own play        = #alloc open_link_play(&mut server, 2, a_good_road(), &mut allocator, &mut frame_arena)
+    let feeds = server.feeds
+    for turn in 0..12 {
+        #alloc play_link(&mut play, &mut server, 100, 0.1)
+        // Cut on the step in which a patch sets out or is laid down, so that the patch itself or the word that it came is lost.
+        let laid = play.changes[0]
+        loop {
+            let is_time = if (turn % 2) == 0 {
+                patch_on_its_way(&server.sessions[0].sender)
+            } else {
+                play.changes[0] > laid
+            }
+            if is_time {
+                break
+            }
+            stir_the_world(&mut server.host.world, turn)
+            #alloc run_link(&mut play, &mut server, 0.1)
+        }
+        let others                       = play.changes[1]
+        set play.roads[0].is_cut_to_host = (turn % 3) != 0
+        set play.roads[0].is_cut_back    = (turn % 3) != 1
+        #alloc play_link(&mut play, &mut server, 250, 0.1)
+        stir_the_world(&mut server.host.world, turn + 1)
+        #alloc play_link(&mut play, &mut server, 50, 0.1)
+        assert(play.changes[1] > others, "the other seat is told nothing while the road of one is cut")
+        set play.roads[0].is_cut_to_host = false
+        set play.roads[0].is_cut_back    = false
+        #alloc assert_settles_alike(&mut play, &mut server, 4.0)
+    }
+    assert(server.feeds == feeds, "a seat had to begin anew")
+    close_play(own play)
+    close_server(own server)
+}
+
+// Says Hello for a client once more, as a datagram does that comes twice or late.
+fn say_hello_for(play: *mut LinkPlay, server: *CampaignServerNet, idx: int, token: u64, nonce: u32) {
+    let mut frame = mut play.frame.allocator()
+    let content = &server.host.world.content
+    let hello   = Packet.C2S_Hello(preferred_seat = idx, session_token = token, content_digest = content.digest, pack_id = content.pack_id, hello_nonce = nonce)
+    let host    = udp::Peer(address = udp::LOOPBACK, port = server_port(server))
+    let road    = &play.roads[idx]
+    udp::send(&road.backs[road.back], &mut frame, host, encode_packet(&hello, &mut frame)) orelse err {
+        panic("no Hello can be sent: ${err}")
+    }
+}
+
+#alloc fn test_transport_takes_a_hello_twice_and_late() {
+    let mut arena       = #alloc mem::Arena.create(8192 * mem::MB, name = "test-hello")
+    let mut allocator   = mut arena.allocator()
+    let mut frame_arena = #alloc mem::Arena.create(256 * mem::MB, name = "test-hello-frame")
+    let own server      = #alloc open_link_host("vale", 2, &mut allocator)
+    let own play        = LinkPlay.create("vale", a_good_road(), 1.0, &mut allocator, &mut frame_arena)
+    let first = #alloc add_client(&mut play, &server, 0, 0)
+    // The answers are lost at first, so that it says Hello again and again.
+    set play.roads[first].is_cut_back = true
+    for _ in 0..100 {
+        #alloc run_link(&mut play, &mut server, LINK_STEP_S)
+    }
+    assert(server.feeds == 1, "Hellos of one client began ${server.feeds} feeds")
+    assert(not server.sessions[0].confirmed and not server.host.connected[0], "a client that has not heard the host yet takes part")
+    set play.roads[first].is_cut_back = false
+    #alloc run_until_told(&mut play, &mut server, 2.0)
+    assert(server.feeds == 1 and server.host.connected[0], "the client was not taken in with its first feed")
+    let _second = #alloc add_client(&mut play, &server, 1, 0)
+    #alloc run_until_told(&mut play, &mut server, 2.0)
+    #alloc play_link(&mut play, &mut server, 200, 0.1)
+
+    let token = play.clients[first].session_token
+    let nonce = play.clients[first].hello_nonce
+    for turn, said in [
+        struct(token = u64(0), behind = 0),
+        struct(token = token, behind = 0),
+        struct(token = token, behind = 1),
+        struct(token = token, behind = HELLO_LATE_MOST),
+        struct(token = u64(0), behind = 1),
+        struct(token = token + 1, behind = 0),
+    ] {
+        say_hello_for(&mut play, &server, first, said.token, u32((int(nonce) - said.behind) & 0xffff_ffff))
+        #alloc play_link(&mut play, &mut server, 60, 0.1)
+        #alloc assert_settles_alike(&mut play, &mut server, 1.0)
+        assert(server.feeds == 2, "Hello ${turn} began a feed")
+        assert(play.clients[first].is_told and not play.clients[first].rejected, "Hello ${turn} put the client out")
+    }
+    close_play(own play)
+    close_server(own server)
+}
+
+#alloc fn test_transport_seats_eight_at_once() {
+    let mut arena       = #alloc mem::Arena.create(16384 * mem::MB, name = "test-eight")
+    let mut allocator   = mut arena.allocator()
+    let mut frame_arena = #alloc mem::Arena.create(256 * mem::MB, name = "test-eight-frame")
+    let own server      = #alloc open_link_host("vale", MAX_SEATS, &mut allocator)
+    let uneven = net_content::Link(rtt_ms = 60, jitter_ms = 20, loss_percent = 3.0, seed = 8)
+    let own play  = #alloc open_link_play(&mut server, MAX_SEATS + 1, uneven, &mut allocator, &mut frame_arena)
+    let mut seats = 0
+    for client in &play.clients {
+        if client.rejected {
+            assert(client_rejected_reason(client, &mut allocator) == "all campaign seats are currently occupied", "refused for another reason")
+        } else {
+            set seats = seats | (1 << client.assigned_seat)
+        }
+    }
+    assert(seats == (1 << MAX_SEATS) - 1, "the seats taken are ${seats}")
+    for round in 0..8 {
+        #alloc play_link(&mut play, &mut server, 250, 0.1)
+        stir_the_world(&mut server.host.world, round)
+        #alloc assert_settles_alike(&mut play, &mut server, 3.0)
+    }
+    let mut fewest = play.changes[0] + play.changes[1]
+    let mut most   = 0
+    for idx, client in &play.clients {
+        if not client.rejected {
+            set fewest = min(fewest, play.changes[idx])
+            set most   = max(most, play.changes[idx])
+        }
+    }
+    assert(fewest * 3 > most * 2, "one seat was told ${fewest} times and another ${most}")
+    assert(server.telemetry.tx_max_datagram_bytes <= 1232, "a datagram has ${server.telemetry.tx_max_datagram_bytes} bytes")
+    close_play(own play)
+    close_server(own server)
+}
+
+// Orders something that is always carried out, and sees it done.
+#alloc fn assert_is_heard(play: *mut LinkPlay, server: *mut CampaignServerNet, idx: int) {
+    let mut frame = mut play.frame.allocator()
+    let wants = not server.host.ff_consent[play.clients[idx].mirror.seat]
+    let seq   = send_command(&mut play.clients[idx], CommandKind.SetClockConsent(want_ff = wants), &mut frame)
+    assert(seq > 0, "client ${idx} cannot send a command")
+    #alloc assert_settles_alike(mut play, mut server, 2.0)
+    assert(client_last_ack_ok(&play.clients[idx], seq), "command ${seq} of client ${idx} was not carried out")
+    assert(server.host.last_applied_seq[play.clients[idx].mirror.seat] == seq, "the host has another count of commands than client ${idx}")
+}
+
+#alloc fn test_transport_takes_back_who_was_gone() {
+    let mut arena       = #alloc mem::Arena.create(16384 * mem::MB, name = "test-back")
+    let mut allocator   = mut arena.allocator()
+    let mut frame_arena = #alloc mem::Arena.create(256 * mem::MB, name = "test-back-frame")
+    let own server      = #alloc open_link_host("vale", 2, &mut allocator)
+    let own play        = #alloc open_link_play(&mut server, 2, a_good_road(), &mut allocator, &mut frame_arena)
+    #alloc play_link(&mut play, &mut server, 400, 0.1)
+    #alloc assert_is_heard(&mut play, &mut server, 0)
+
+    // On another address, as when the network changes: nothing begins anew.
+    let feeds              = server.feeds
+    set play.roads[0].back = 1
+    #alloc play_link(&mut play, &mut server, 100, 0.1)
+    #alloc assert_is_heard(&mut play, &mut server, 0)
+    assert(server.sessions[0].peer.port == play.roads[0].backs[1].port, "the host did not follow the client to its new address")
+    assert(server.feeds == feeds, "a new address began a feed")
+
+    // The process has gone, and a new one comes from another address with the token while the seat is still kept for it.
+    let token           = play.clients[0].session_token
+    set play.is_away[0] = true
+    #alloc play_link(&mut play, &mut server, 600, 0.1)
+    // The numbers of the accounts may go to other people from now on, which no view goes on from.
+    cw::forget_accounts(&mut server.host.world)
+    begin_anew(&mut server.sessions[1].view)
+    stir_the_world(&mut server.host.world, 1)
+    let again   = #alloc add_client(&mut play, &server, 1, token)
+    let applied = server.host.last_applied_seq[0]
+    let mut frame = mut frame_arena.allocator()
+    // An order of the old process comes in just before the new one is known, whose own orders begin with the same number.
+    let left_over = Packet.C2S_Command(session_token = token, envelope = CommandEnvelope(seat = 0, seq = applied + 20, kind = CommandKind.WaitHere))
+    let hello     = Packet.C2S_Hello(
+        preferred_seat = 0,
+        session_token  = token,
+        content_digest = server.host.world.content.digest,
+        pack_id        = server.host.world.content.pack_id,
+        hello_nonce    = play.clients[again].hello_nonce,
+    )
+    let there = server.sessions[0].peer
+    take_from_client(&mut server, there, encode_packet(&left_over, &mut frame), link_now_s(&play), &mut frame)
+    take_from_client(&mut server, there, encode_packet(&hello, &mut frame), link_now_s(&play), &mut frame)
+    #alloc run_until_told(&mut play, &mut server, 2.0)
+    assert(server.host.last_applied_seq[0] == applied, "an order of the old process was carried out for the new one")
+    assert(play.clients[again].assigned_seat == 0 and play.clients[again].session_token == token, "the seat was not given back")
+    #alloc assert_is_heard(&mut play, &mut server, again)
+
+    // Gone for longer than the host waits: the seat is anybody's, and who had it gets none while others have them all.
+    set play.is_away[again] = true
+    set server.timeout_s    = 2.0
+    #alloc play_link(&mut play, &mut server, 200, 0.1)
+    assert(not server.sessions[0].assigned and not server.host.connected[0], "the seat is still kept after ${server.timeout_s} s")
+    let other = #alloc add_client(&mut play, &server, 0, 0)
+    #alloc run_until_told(&mut play, &mut server, 2.0)
+    assert(play.clients[other].assigned_seat == 0 and play.clients[other].session_token != token, "another client did not get the free seat")
+    #alloc assert_is_heard(&mut play, &mut server, other)
+    let late = #alloc add_client(&mut play, &server, 0, token)
+    #alloc run_until_told(&mut play, &mut server, 2.0)
+    assert(play.clients[late].rejected and play.clients[other].is_told, "the seat was taken from who has it")
+
+    // Who takes leave makes room at once.
+    set frame = mut frame_arena.allocator()
+    disconnect_client(&mut play.clients[other], &mut frame)
+    set play.is_away[other] = true
+    for _ in 0..3 {
+        #alloc run_link(&mut play, &mut server, LINK_STEP_S)
+    }
+    assert(not server.sessions[0].assigned, "the seat is kept for one who took leave")
+    close_play(own play)
+    close_server(own server)
+}
+
+#alloc fn test_transport_finds_a_host_that_began_anew() {
+    let mut arena       = #alloc mem::Arena.create(16384 * mem::MB, name = "test-host")
+    let mut allocator   = mut arena.allocator()
+    let mut frame_arena = #alloc mem::Arena.create(256 * mem::MB, name = "test-host-frame")
+    let own before      = #alloc open_link_host("vale", 2, &mut allocator)
+    let own play        = #alloc open_link_play(&mut before, 2, a_good_road(), &mut allocator, &mut frame_arena)
+    #alloc play_link(&mut play, &mut before, 800, 0.1)
+    #alloc assert_is_heard(&mut play, &mut before, 0)
+    assert(play.clients[0].mirror.world.accounts.len() > 0, "nothing was learned that the next host could not know of")
+    let seat = play.clients[0].assigned_seat
+    close_server(own before)
+
+    // The next host has the world as it was at the beginning. An order given while there is none is not for it.
+    let own after = #alloc open_link_host("vale", 2, &mut allocator)
+    for mut client in &mut play.clients {
+        set client.server_timeout_s = 2.0
+    }
+    let mut frame = mut frame_arena.allocator()
+    let lost = send_command(&mut play.clients[0], CommandKind.WaitHere, &mut frame)
+    assert(lost > 0 and client_has_inflight_seq(&play.clients[0], lost), "the order was not taken on")
+    for _ in 0..150 {
+        #alloc run_link(&mut play, &mut after, LINK_STEP_S)
+    }
+    #alloc run_until_told(&mut play, &mut after, 2.0)
+    for idx, client in &play.clients {
+        assert(client.host_incarnation_epoch == 1, "client ${idx} has seen ${client.host_incarnation_epoch} other hosts")
+        assert(client_inflight_len(client) == 0, "client ${idx} still orders what was meant for the old host")
+    }
+    assert(play.clients[0].assigned_seat == seat, "the client lost its seat to the new host")
+    assert(after.host.last_applied_seq[0] == 0, "the new host carried out an order that was meant for the old one")
+    #alloc assert_is_heard(&mut play, &mut after, 0)
+    #alloc play_link(&mut play, &mut after, 200, 0.1)
+    #alloc assert_settles_alike(&mut play, &mut after, 2.0)
+    close_play(own play)
+    close_server(own after)
+}
+
+// What was told last is shown while the road is cut, and while the same host tells everything anew. Once there is another
+// host, nothing is shown until that one has told what there is and where everybody stands.
+#alloc fn test_transport_shows_what_was_told_last_but_never_of_a_host_that_is_gone() {
+    let mut arena       = #alloc mem::Arena.create(16384 * mem::MB, name = "test-shown")
+    let mut allocator   = mut arena.allocator()
+    let mut frame_arena = #alloc mem::Arena.create(256 * mem::MB, name = "test-shown-frame")
+    let own before      = #alloc open_link_host("vale", 1, &mut allocator)
+    let own play        = LinkPlay.create("vale", a_good_road(), 0.0, &mut allocator, &mut frame_arena)
+    let _first = #alloc add_client(&mut play, &before, 0, 0)
+    set play.clients[0].server_timeout_s = 1.0
+    assert(mirror_to_show(&play.clients[0]) == none, "something is shown before anything is told")
+    #alloc run_until_told(&mut play, &mut before, 2.0)
+    #alloc play_link(&mut play, &mut before, 200, 0.1)
+    #alloc assert_settles_alike(&mut play, &mut before, 2.0)
+    let company = before.host.world.player_party
+    let stood   = play.clients[0].mirror.world.party_pose[company]
+
+    let feeds                        = before.feeds
+    set play.roads[0].is_cut_to_host = true
+    set play.roads[0].is_cut_back    = true
+    for _ in 0..int(1.5 / LINK_STEP_S) {
+        #alloc run_link(&mut play, &mut before, 0.0)
+        assert(mirror_to_show(&play.clients[0]) != none, "a cut road took away what was told")
+    }
+    assert(play.clients[0].server_timed_out, "the client still waits for its host")
+    set play.roads[0].is_cut_to_host = false
+    set play.roads[0].is_cut_back    = false
+    let mut steps = 0
+    while not play.clients[0].is_told {
+        #alloc run_link(&mut play, &mut before, 0.0)
+        assert(mirror_to_show(&play.clients[0]) != none, "nothing is shown while the same host tells it again")
+        let stands = &play.clients[0].mirror.world.party_pose[company]
+        assert(stands.x_km == stood.x_km and stands.y_km == stood.y_km, "the company was moved while the game stood still")
+        set steps += 1
+        assert(steps < 600, "the client did not come back")
+    }
+    assert(before.feeds > feeds, "it was not told anew")
+    close_server(own before)
+
+    let own after = #alloc open_link_host("vale", 1, &mut allocator)
+    set steps = 0
+    while play.clients[0].host_incarnation_epoch == 0 {
+        #alloc run_link(&mut play, &mut after, 0.0)
+        set steps += 1
+        assert(steps < 600, "the client did not find the next host")
+    }
+    assert(mirror_to_show(&play.clients[0]) == none, "the world of the old host is shown as that of the new one")
+    while mirror_to_show(&play.clients[0]) == none {
+        #alloc run_link(&mut play, &mut after, LINK_STEP_S)
+        set steps += 1
+        assert(steps < 1200, "the next host is not shown")
+    }
+    let client = &play.clients[0]
+    assert(client.is_told and client.playback.parties[company].shown, "the next host is shown before it has told all")
+    close_play(own play)
+    close_server(own after)
+}
+
+// A patch that cannot be read is a fault of one of the two ends, so the client leaves and says why. If its texts have only
+// run out of room, it is told anew instead.
+#alloc fn test_transport_leaves_a_host_that_cannot_be_understood() {
+    let mut arena       = #alloc mem::Arena.create(8192 * mem::MB, name = "test-unread")
+    let mut allocator   = mut arena.allocator()
+    let mut frame_arena = #alloc mem::Arena.create(256 * mem::MB, name = "test-unread-frame")
+    let own server      = #alloc open_link_host("vale", 1, &mut allocator)
+    let own play        = LinkPlay.create("vale", a_good_road(), 0.0, &mut allocator, &mut frame_arena)
+    let _first = #alloc add_client(&mut play, &server, 0, 0)
+    #alloc run_until_told(&mut play, &mut server, 2.0)
+    for is_full in [true, false] {
+        #alloc assert_settles_alike(&mut play, &mut server, 2.0)
+        let feeds = server.feeds
+        let mut nonsense = Array[u8].with_cap(&mut allocator, 3)
+        mut nonsense.extend(&mut allocator, [u8(7), u8(255), u8(255)])
+        send_patch(&mut server.sessions[0].sender, nonsense)
+        set play.clients[0].mirror.is_out_of_room = is_full
+        let mut steps = 0
+        while play.clients[0].is_told {
+            #alloc run_link(&mut play, &mut server, 0.0)
+            set steps += 1
+            assert(steps < 600, "the patch was not refused")
+        }
+        assert(mirror_to_show(&play.clients[0]) == none, "a world that was only told in part is shown")
+        if is_full {
+            assert(not play.clients[0].rejected, "a client out of room gave up")
+            #alloc run_until_told(&mut play, &mut server, 2.0)
+            assert((server.feeds == feeds + 1) and mirror_to_show(&play.clients[0]) != none, "it was not told anew")
+            continue
+        }
+        let mut frame = mut frame_arena.allocator()
+        let why = client_rejected_reason(&play.clients[0], &mut frame)
+        assert(play.clients[0].rejected and why.starts_with("what the host tells cannot be read"), "the player is not told why: ${why}")
+        for _ in 0..20 {
+            #alloc run_link(&mut play, &mut server, 0.0)
+        }
+        assert(not server.sessions[0].assigned, "the seat is kept for one who left")
+    }
+    close_play(own play)
+    close_server(own server)
+}
+
+// As while a game loads: the host does not step, and only tells until everybody holds all there is to tell.
+#alloc fn test_transport_tells_all_while_the_game_stands_still() {
+    let mut arena       = #alloc mem::Arena.create(8192 * mem::MB, name = "test-still")
+    let mut allocator   = mut arena.allocator()
+    let mut frame_arena = #alloc mem::Arena.create(256 * mem::MB, name = "test-still-frame")
+    let own server      = #alloc open_link_host("vale", 2, &mut allocator)
+    let own play        = #alloc open_link_play(&mut server, 2, a_bad_road(5), &mut allocator, &mut frame_arena)
+    let mut seen        = [#enum_count(RowKind)]int(fill = 0)
+    for round in 0..20 {
+        #alloc play_link(&mut play, &mut server, 60, 0.1)
+        let _took_s = #alloc settle(&mut play, &mut server)
+        let minute  = server.host.world.total_minutes
+        stir_the_world(&mut server.host.world, round)
+        set play.only_tells = true
+        let mut steps = 0
+        loop {
+            #alloc run_link(&mut play, &mut server, 0.0)
+            set steps += 1
+            if play.all_told {
+                break
+            }
+            assert(steps < 600, "after ${steps} steps not all is told")
+        }
+        set play.only_tells = false
+        assert(server.host.world.total_minutes == minute, "the game went on")
+        assert_all_same(&mut play, &server, &mut seen)
+    }
+    close_play(own play)
+    close_server(own server)
+}
+
+// All that an end of the link goes by, to see that something changed nothing.
+fn server_state(server: *CampaignServerNet, allocator: *mut mem::Allocator) -> String {
+    let mut out = fmt(mut allocator, "${server.feeds} ${server.host.pending.len()}")
+    for idx, session in &server.sessions {
+        let sender = sender_state(&session.sender, mut allocator)
+        let host   = &server.host
+        set out    = fmt(mut allocator, "${out}; ${session.assigned} ${session.confirmed} ${session.peer} ${session.token} ${session.hello_nonce} ${session.silence_s} ${session.next_patch_s} ${sender} ${host.connected[idx]} ${host.last_applied_seq[idx]} ${host.seat_session_gen[idx]}")
+    }
+    return out
+}
+
+fn client_state(client: *CampaignClientNet, allocator: *mut mem::Allocator) -> String {
+    let receiver = receiver_state(&client.receiver, mut allocator)
+    let newest   = if let sample = client.playback.samples.last() then sample.moment.seq else 0
+    return fmt(
+        mut allocator,
+        "${client.assigned_seat} ${client.session_token} ${client.host_incarnation} ${client.host_incarnation_epoch} ${client.hello_nonce} ${client.next_seq} ${client.inflight.len()} ${client.last_receipt.seq} ${client.is_told} ${client.rejected} ${client.silence_s} ${client.part_came_s} ${receiver} ${newest} ${client.playback.samples.len()}",
+    )
+}
+
+fn encode_readable(packet: *Packet, allocator: *mut mem::Allocator) -> Array[u8] {
+    let datagram = encode_packet(packet, mut allocator)
+    let _read    = decode_packet(datagram, mut allocator) orelse err {
+        panic("a message of the test cannot be read: ${err}")
+    }
+    return datagram
+}
+
+// Datagrams in which all is right but who sends them, or for which session they are.
+#alloc fn test_transport_heeds_no_stranger() {
+    let mut arena       = #alloc mem::Arena.create(8192 * mem::MB, name = "test-stranger")
+    let mut allocator   = mut arena.allocator()
+    let mut frame_arena = #alloc mem::Arena.create(256 * mem::MB, name = "test-stranger-frame")
+    let own server      = #alloc open_link_host("vale", 2, &mut allocator)
+    let own play        = #alloc open_link_play(&mut server, 2, a_good_road(), &mut allocator, &mut frame_arena)
+    #alloc play_link(&mut play, &mut server, 200, 0.1)
+    #alloc assert_settles_alike(&mut play, &mut server, 1.0)
+    stir_the_world(&mut server.host.world, 1)
+    #alloc play_link(&mut play, &mut server, 1, 0.1)
+    while not patch_on_its_way(&server.sessions[0].sender) {
+        #alloc run_link(&mut play, &mut server, 0.1)
+    }
+
+    let mut frame = mut frame_arena.allocator()
+    let now_s       = link_now_s(&play)
+    let stranger    = udp::Peer(address = udp::LOOPBACK, port = 9)
+    let token       = server.sessions[0].token
+    let feed        = server.sessions[0].feed
+    let incarnation = server.host.host_incarnation
+    let content     = &server.host.world.content
+    let patch       = server.sessions[0].sender.patch
+    let order       = CommandEnvelope(seat = 0, seq = play.clients[0].next_seq, kind = CommandKind.WaitHere)
+    let beside      = CommandEnvelope(seat = 1, seq = 1000, kind = CommandKind.WaitHere)
+    let receipt     = CommandReceipt(seat = 0, seq = 1000, ok = true, code = "waiting", detail = "", applied_at_min = 1)
+    let theirs      = CommandReceipt(seat = 1, seq = 1000, ok = true, code = "waiting", detail = "", applied_at_min = 1)
+    let nonce       = play.clients[0].hello_nonce
+    let welcome     = struct(seat = 0, token = token, applied = 7)
+
+    let to_host = [
+        Packet.C2S_Command(session_token = token + 1, envelope = order),
+        Packet.C2S_Command(session_token = token, envelope = beside),
+        Packet.C2S_Heartbeat(seat = 0, session_token = token + 1),
+        Packet.C2S_Heartbeat(seat = 1, session_token = token),
+        Packet.C2S_Leave(seat = 0, session_token = token + 1),
+        Packet.C2S_Leave(seat = 1, session_token = token),
+        Packet.C2S_Hello(preferred_seat = 0, session_token = 0, content_digest = content.digest, pack_id = content.pack_id, hello_nonce = 5),
+        Packet.C2S_Hello(preferred_seat = 0, session_token = token + 1, content_digest = content.digest, pack_id = content.pack_id, hello_nonce = nonce),
+        Packet.C2S_Hello(preferred_seat = 0, session_token = token, content_digest = content.digest + 1, pack_id = content.pack_id, hello_nonce = nonce + 1),
+        Packet.C2S_Hello(preferred_seat = 0, session_token = token, content_digest = content.digest, pack_id = "another", hello_nonce = nonce + 1),
+        Packet.S2C_Welcome(seat = 0, session_token = token, last_applied_seq = 0, host_incarnation = incarnation, feed = feed, hello_nonce = nonce),
+        Packet.S2C_Reject(reason = "no", hello_nonce = nonce),
+        Packet.S2C_Ack(host_incarnation = incarnation, receipt = receipt),
+    ]
+    let host_before = server_state(&server, &mut frame)
+    // Another program at the player's address does not get the seat, nor its token.
+    let at_home = Packet.C2S_Hello(preferred_seat = 0, session_token = 0, content_digest = content.digest, pack_id = content.pack_id, hello_nonce = nonce + 1)
+    take_from_client(&mut server, server.sessions[0].peer, encode_readable(&at_home, &mut frame), now_s, &mut frame)
+    assert(server_state(&server, &mut frame) == host_before, "a Hello without a token was let into a seat for its address")
+    for turn, packet in to_host {
+        take_from_client(&mut server, stranger, encode_readable(&packet, &mut frame), now_s, &mut frame)
+        assert(server_state(&server, &mut frame) == host_before, "message ${turn} of a stranger changed something for the host")
+    }
+    for turn, said in [struct(seat = 1, token = token), struct(seat = 0, token = token + 1), struct(seat = 0, token = u64(0))] {
+        let sender = &server.sessions[0].sender
+        let ack    = PatchAck(seat = said.seat, session_token = said.token, feed = feed, patch = patch, first_missing = sender.parts, have = patch_hash(sender.stream, 0))
+        take_from_client(&mut server, stranger, encode_patch_ack(&ack, &mut frame), now_s, &mut frame)
+        assert(server_state(&server, &mut frame) == host_before, "acknowledgement ${turn} of a stranger changed something for the host")
+    }
+
+    let to_client = [
+        Packet.S2C_Welcome(seat = welcome.seat, session_token = welcome.token, last_applied_seq = welcome.applied, host_incarnation = incarnation, feed = feed + 1, hello_nonce = nonce),
+        Packet.S2C_Welcome(seat = welcome.seat, session_token = welcome.token, last_applied_seq = welcome.applied, host_incarnation = incarnation + 1, feed = feed + 1, hello_nonce = nonce + 1),
+        Packet.S2C_Reject(reason = "no", hello_nonce = nonce),
+        Packet.S2C_Ack(host_incarnation = incarnation + 1, receipt = receipt),
+        Packet.S2C_Ack(host_incarnation = incarnation, receipt = theirs),
+        Packet.C2S_Heartbeat(seat = 0, session_token = token),
+        Packet.C2S_Leave(seat = 0, session_token = token),
+        Packet.C2S_Command(session_token = token, envelope = order),
+    ]
+    let mut client = &mut play.clients[0]
+    let client_before = client_state(client, &mut frame)
+    for turn, packet in to_client {
+        assert(not take_datagram(mut client, encode_readable(&packet, &mut frame), now_s, &mut frame), "message ${turn} of a stranger counts as heard from the host")
+        assert(client_state(client, &mut frame) == client_before, "message ${turn} of a stranger changed something for the client")
+    }
+    let payload = Array[u8].with_len(&mut frame, 2 * PATCH_HASH_BYTES)
+    for said in [struct(host = incarnation + 1, feed = feed), struct(host = incarnation, feed = feed + 1), struct(host = incarnation, feed = feed)] {
+        let part     = PatchPart(host_incarnation = said.host, feed = said.feed, patch = client.receiver.laid + 9, part = 0, parts = 1, payload = payload)
+        let is_heard = take_datagram(mut client, encode_patch_part(&part, &mut frame), now_s, &mut frame)
+        assert(is_heard == (said.host == incarnation and said.feed == feed), "a part of feed ${said.feed} of host ${said.host} counts as heard from the host: ${is_heard}")
+        assert(client_state(client, &mut frame) == client_before, "a part of feed ${said.feed} of host ${said.host} changed something for the client")
+    }
+    let moment = MotionMoment(seq = 1000000, host_s = server.stepped_s + 0.01, minute = server.host.world.total_minutes, subtick = 0, speed = 1.0)
+    let motion = encode_motion(&server.host, &moment, feed + 1, [server.host.world.player_party], 0, &mut frame)
+    assert(not take_datagram(mut client, motion, now_s, &mut frame), "motion of another feed counts as heard from the host")
+    assert(client_state(client, &mut frame) == client_before, "motion of another feed changed something for the client")
+
+    // What is right to the last bit still is not from the host if it comes from elsewhere.
+    let elsewhere = encode_motion(&server.host, &moment, feed, [server.host.world.player_party], 0, &mut frame)
+    let own other = open_socket(&mut allocator)
+    udp::send(&other, &mut frame, udp::Peer(address = udp::LOOPBACK, port = client.socket.port), elsewhere) orelse err {
+        panic("nothing can be sent: ${err}")
+    }
+    take_from_host(mut client, now_s, &mut frame)
+    assert(client_state(client, &mut frame) == client_before, "what came from another address changed something for the client")
+    assert(take_datagram(mut client, elsewhere, now_s, &mut frame), "the motion that was sent would not have been taken from the host either")
+    udp::close(own other)
+
+    // An answer to what it asked before is not one to what it asks now.
+    ask_anew(mut client)
+    let asking = client_state(client, &mut frame)
+    for turn, packet in [
+        Packet.S2C_Welcome(seat = 0, session_token = token, last_applied_seq = 7, host_incarnation = incarnation, feed = feed, hello_nonce = nonce),
+        Packet.S2C_Reject(reason = "no", hello_nonce = nonce),
+    ] {
+        assert(not take_datagram(mut client, encode_readable(&packet, &mut frame), now_s, &mut frame), "late answer ${turn} counts as heard from the host")
+        assert(client_state(client, &mut frame) == asking, "late answer ${turn} changed something for the client")
+    }
+    close_play(own play)
+    close_server(own server)
+}
+
+// Whatever comes in, neither end fails, and a client that asks for a seat afterwards is told everything rightly.
+#alloc fn test_transport_takes_any_bytes() {
+    let mut arena       = #alloc mem::Arena.create(8192 * mem::MB, name = "test-bytes")
+    let mut allocator   = mut arena.allocator()
+    let mut frame_arena = #alloc mem::Arena.create(256 * mem::MB, name = "test-bytes-frame")
+    let own server      = #alloc open_link_host("vale", 2, &mut allocator)
+    let own play        = LinkPlay.create("vale", a_good_road(), 0.0, &mut allocator, &mut frame_arena)
+    set play.keeps = true
+    for seat in 0..2 {
+        let _idx = #alloc add_client(&mut play, &server, seat, 0)
+    }
+    #alloc play_link(&mut play, &mut server, 400, 0.1)
+    set play.keeps = false
+    let mut kinds = [2]int(fill = 0)
+    for way in 0..2 {
+        for datagram in &play.kept[way] {
+            set kinds[way] = kinds[way] | (1 << datagram_kind(datagram))
+        }
+    }
+    let from_host = (1 << int(DatagramKind.Welcome)) | (1 << int(DatagramKind.Ack)) | (1 << int(DatagramKind.PatchPart)) | (1 << int(DatagramKind.Motion))
+    let to_host   = (1 << int(DatagramKind.Hello)) | (1 << int(DatagramKind.Command)) | (1 << int(DatagramKind.Heartbeat)) | (1 << int(DatagramKind.PatchAck))
+    assert(kinds[0] == to_host and kinds[1] == from_host, "the kinds of datagrams that were kept are ${kinds}")
+
+    for round in 0..60 {
+        for _ in 0..400 {
+            let mut frame = mut frame_arena.allocator()
+            let way      = mut play.rng.intn(2)
+            let true_one = play.kept[way][mut play.rng.intn(play.kept[way].len())]
+            let bent     = if (mut play.rng.intn(10)) == 0 {
+                let mut noise = Array[u8].with_len(&mut frame, mut play.rng.intn(200))
+                for mut byte in &mut noise {
+                    set *byte = u8(mut play.rng.intn(256))
+                }
+                noise
+            } else {
+                bend_datagram(&mut play.rng, true_one, &mut frame)
+            }
+            // To the end it was meant for, and now and then to the other.
+            let idx = mut play.rng.intn(2)
+            if (way == 0) != ((mut play.rng.intn(10)) == 0) {
+                take_from_client(&mut server, server.sessions[idx].peer, bent, link_now_s(&play), &mut frame)
+            } else {
+                let _is_heard = take_datagram(&mut play.clients[idx], bent, link_now_s(&play), &mut frame)
+            }
+        }
+        #alloc run_link(&mut play, &mut server, 0.1)
+        if round % 6 == 5 {
+            // Bytes may be bent into a leave, or into a command of a far later number, which only who has the token can send.
+            for idx in 0..2 {
+                set play.clients[idx].rejected = false
+                ask_anew(&mut play.clients[idx])
+            }
+            #alloc run_until_told(&mut play, &mut server, 3.0)
+            #alloc assert_settles_alike(&mut play, &mut server, 3.0)
+        }
+    }
+    close_play(own play)
+    close_server(own server)
+}
+
+// After a long campaign a seat knows thousands of things and has heard of every place. It can still join, and join again.
+#alloc fn test_transport_seats_who_knows_a_great_deal() {
+    let mut arena       = #alloc mem::Arena.create(8192 * mem::MB, name = "test-long")
+    let mut allocator   = mut arena.allocator()
+    let mut frame_arena = #alloc mem::Arena.create(256 * mem::MB, name = "test-long-frame")
+    let own server      = #alloc open_link_host("vale", 2, &mut allocator)
+    let mut world       = &mut server.host.world
+    for matter in 0..5000 {
+        let occ_id  = 100000 + matter
+        let occ_idx = world.occurrences.len()
+        mut world.occurrences.push(mut world.allocator, cw::OccurrenceRecord(
+            id                   = occ_id,
+            at_min               = matter % world.total_minutes,
+            node                 = matter % world.nodes.len(),
+            edge                 = matter % world.edges.len(),
+            actor_person         = matter % world.people.len(),
+            advocate_person      = -1,
+            public_act           = "Toll Dispute",
+            private_terms        = "Private Toll Terms",
+            fact_tag             = fmt(mut world.allocator, "a_long_told_fact_${matter}"),
+            subject_id           = matter % world.edges.len(),
+            covert               = false,
+            resolved_consequence = false,
+        ))
+        for seat in &world.seats {
+            let _is_new = cw::grant_or_upgrade_account(mut world, seat.person_id, occ_id, occ_idx, cw::KnowledgeSource.Reported, seat.person_id, knows_private = matter % 3 == 0)
+        }
+    }
+    for mut seat in &mut world.seats {
+        for mut heard in &mut seat.last_heard {
+            set heard.has_heard    = true
+            set heard.heard_at_min = world.total_minutes
+        }
+    }
+    let uneven = net_content::Link(rtt_ms = 60, jitter_ms = 20, loss_percent = 3.0, seed = 12)
+    let own play = #alloc open_link_play(&mut server, 2, uneven, &mut allocator, &mut frame_arena)
+    let took_s = link_now_s(&play)
+    let bytes  = server.telemetry.tx_patch_bytes
+    assert(bytes > 300000, "so much knowledge took only ${bytes} bytes")
+    assert(took_s < 4.0, "it took ${took_s} s until both were told")
+    #alloc assert_settles_alike(&mut play, &mut server, 2.0)
+    #alloc play_link(&mut play, &mut server, 250, 0.1)
+    let since = server.telemetry.tx_patch_bytes - bytes
+    assert(since < 60000, "${since} more bytes were sent for what is new in 4 s")
+
+    set play.is_away[0] = true
+    #alloc play_link(&mut play, &mut server, 250, 0.1)
+    let again = #alloc add_client(&mut play, &server, 0, play.clients[0].session_token)
+    #alloc run_until_told(&mut play, &mut server, 3.0)
+    assert(play.clients[again].assigned_seat == 0, "the seat was not given back")
+    #alloc assert_settles_alike(&mut play, &mut server, 2.0)
+    close_play(own play)
+    close_server(own server)
+}
