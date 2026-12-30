@@ -8,6 +8,7 @@ success_criteria:
   - Standalone content/render/reactions.json and client/reactions.pmr load and strictly validate moddable reaction parameters against melee.aims with zero changes to poses.json, bodies.json, core/battle/forms.pmr, or dev/fit_arms
   - client/pose.pmr applies a Tier-0 post-layer kinematic reaction system (fixed 16-byte Track.react, 1-branch inactive fast path, outlined cold math, anchor-local transforms, Rig.pin solved after waist reaction, all humanoid bodies including head limb=-1, bearer_* banner damping, both_hands, mounted trunk_yaw leans, Idle.off fallback, and stand_again frozen-reaction death continuity) and wires reactions.json load in client/main.pmr and client/main_test.pmr
   - client/reactions_test.pmr and client/pose_test.pmr prove strict schema rejection, exhaustive reach_of 8-corner culling soundness across all kinds x reactions x aims x phases x fight/idle/blend x trunk_yaw, directional Hit/Blocked/Checked visual grammar (including strike_least==none blows), shield/banner attachment and stationary lower body, 1P clear_m+bob_m (0.0733m) near-plane clearance across all 4 guard aims, death continuity zero-snap, and 100 km anchor-local parity
+  - A reaction is drawn only near the moment it happened - one that is old when a body is first drawn, or drawn again after frames that were not (a minimised window, a late join, a battle past its scene's length), is not played, and a test of each fails when it is
   - mise run check, cross-OS pomar check --deny-warnings --time, pomar fmt --check, check-line-starts, reuse lint --lines, dp check, and 5,000-agent bench:render (pose p99 delta <= +0.15 ms, frame p99 <= 16.67 ms) all pass
 ---
 
@@ -38,7 +39,9 @@ Out:
 ## Next
 Re-scoped 2026-12-30 after the verification of the fix round (shelf, `m2-drive-handoff/U-J6HJXFI5URRIX3N6-astra-verify1.md`: 7 of 9 findings resolved, 2 at medium still open). Main is merged in and every gate passes at `4d9b2b97`.
 1. The clock of a watched battle wraps and replays old reactions. The fault is in `client/stage.pmr` on main, outside this unit's files: `U-L57OCJLLB6FQK22P` mends it and lands first. Then main comes in here, with a test in `client/pose_test.pmr` or `client/main_test.pmr` that a battle past its scene's length replays no reaction.
-2. The full detail with reactions on was never measured on the reference hosts: the lead measures `render-gate-full` against main and judged.
+2. Old reactions replay after the window was minimised: `stage::show` poses no one then, and `step_react` starts any number it has not seen, however old. Proved on the tree merged with the battle clock (11 of 100 paused frames after showing again drawn differently, none with reactions off); a late joiner should see the same, by reading only. Found by the review of `U-L57OCJLLB6FQK22P`.
+3. With the clock in: `Played.load` in `client/run_clock_test.pmr` has to pass the reactions, or it does not cover the fault it was written for; `pose::forget_forms` loses its last caller, so it and its proof in `client/pose_test.pmr` go.
+4. The full detail with reactions on was never measured on the reference hosts: the lead measures `render-gate-full` against main and judged.
 Then gates, land, harvest, close, and `5n` Step 4 (`task/reaction-1p-tune-and-film`).
 
 ## Evidence
