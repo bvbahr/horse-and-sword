@@ -936,7 +936,6 @@ pub fn take(
         set served.seen = mut served.view.now_s(served.local_s()) * served.tick_hz
         mut served.activate_struck()
         mut served.activate_verdict_victim()
-        mut served.activate_verdict_checked()
     }
     let acks = mut served.states.take_acks(mut frame)
     let asks = mut served.rejoin.asks(served.listening.silent_s)
@@ -961,6 +960,7 @@ pub fn take(
     set served.mine      = none
     let placed           = mut served.place(seen_at, predicted, mut out)
     mut served.show_stops(placed.mine_at, mut out.slice(0, placed.count))
+    mut served.activate_verdict_checked(placed.mine_at, mut out.slice(0, placed.count))
     mut served.detect_checked(placed.mine_at, mut out.slice(0, placed.count))
     mut served.list_blows(mut keep)
     mut served.feel(placed.count == served.roster.len(), seen_at, placed.stale_ticks, f64(frame_s), served.avatar.moved_m)
@@ -1392,7 +1392,9 @@ fn seat_players(served: *mut Served, named: header_code::Players, handover_tick:
 // Takes in that a host answered a join: one that knows the player by their key is the host they were with, so its news is
 // believed from the tick it says it is at. When the host ran ahead past `NEWS_S`, fences reaction correlation,
 // monotonic `checked_land`, and queued pre-rejoin verdicts across the stale gap immediately so pre-rejoin notices
-// cannot bleed before the first post-rejoin snapshot arrives.
+// cannot bleed before the first post-rejoin snapshot arrives, and anchors placed standing tracks at `accept.tick - 1`
+// below `silent_floor` so the first post-rejoin snapshot enters floor-fenced latching (silencing pre-rejoin wounds
+// without wiping fresh post-rejoin reactions whose `accept.tick < judge_tick <= told_at`).
 fn answered(served: *mut Served, accept: *handshake::Accept) {
     if accept.key != served.key or accept.seat != served.seat {
         return
@@ -1406,6 +1408,17 @@ fn answered(served: *mut Served, accept: *handshake::Accept) {
         let cutoff_f = f64(cutoff)
         for agent in 0..served.roster.len() {
             mut served.react_corr.on_stale_reset(agent, cutoff)
+            let track = served.react_corr.track(agent)
+            if track.placed and track.standing and cutoff > 1 and (track.told_at < cutoff - 1) {
+                let _ = mut served.react_corr.on_snapshot(
+                    agent,
+                    cutoff - 1,
+                    u8(0),
+                    standing = true,
+                    seen     = f64(cutoff - 1),
+                    frame    = -1,
+                )
+            }
             if agent < served.motion.len() and cutoff_f > served.motion[agent].checked_land {
                 set served.motion[agent].checked_land = cutoff_f
             }
@@ -1525,10 +1538,25 @@ fn heed(served: *mut Served, keep: *mut mem::Allocator, news: fighter::News) {
     }
 }
 
+// Whether `entry` carries a valid living-victim reaction notice `(judge_tick, react_gen, aim)`.
+fn has_valid_react(entry: PendingStruck, aim_count: int) -> bool {
+    return entry.judge_tick > 0 and entry.react_gen >= 1 and entry.react_gen <= 3 and entry.aim >= 0 and entry.aim < aim_count
+}
+
+// Effective freshness tick for bounded eviction: entries with a pending valid reaction are ordered by their reaction
+// freshness clock `max(land, judge_tick)` so delayed judgements are not evicted ahead of older entries.
+fn struck_fresh_tick(entry: PendingStruck, aim_count: int) -> int {
+    return if not entry.react_done and entry.has_valid_react(aim_count) {
+        max(entry.land, entry.judge_tick)
+    } else {
+        entry.land
+    }
+}
+
 // Appends an unactivated incoming-hit entry to the preallocated bounded `struck` buffer without heap allocation.
 // Coalesces unactivated entries sharing `(victim, land, judge_tick)` with `Hit` dominating `Blocked` and
 // last-write-wins `aim`/`react_gen` on equal fate (matching `sim::record_react`), keeping distinct `judge_tick`s
-// separate; when full, evicts the oldest non-current-avatar entry first, falling back to the lowest-`land`
+// separate; when full, evicts the oldest non-current-avatar entry first, falling back to the lowest freshness-clock
 // current-avatar entry.
 fn push_struck(served: *mut Served, entry: PendingStruck) {
     for mut existing in &mut served.struck {
@@ -1545,13 +1573,17 @@ fn push_struck(served: *mut Served, entry: PendingStruck) {
         }
     }
     if served.struck.len() >= STRUCK_KEPT {
-        let evict = served.struck.index_of_where({ existing =>
+        let aim_count = served.rules.aims.len()
+        let evict     = served.struck.index_of_where({ existing =>
             existing.victim != served.avatar.agent
         }) orelse {
-            let mut oldest = 0
+            let mut oldest      = 0
+            let mut oldest_tick = served.struck[0].struck_fresh_tick(aim_count)
             for idx, existing in served.struck {
-                if existing.land < served.struck[oldest].land {
-                    set oldest = idx
+                let fresh_tick = existing.struck_fresh_tick(aim_count)
+                if fresh_tick < oldest_tick or (fresh_tick == oldest_tick and existing.land < served.struck[oldest].land) {
+                    set oldest      = idx
+                    set oldest_tick = fresh_tick
                 }
             }
             oldest
@@ -1587,10 +1619,13 @@ fn prune_struck_on_embody(served: *mut Served, prev_agent: int, new_agent: int, 
     }
 }
 
-// Phase 2 of the incoming-hit flash lifecycle: runs in `take()` strictly after `view.now_s()` updates `served.seen`,
-// dropping unactivated wounds older than `NEWS_S` against the fresh view clock, holding activation until `first_word`
-// establishes authoritative `(avatar.agent, owned_since)`, fencing pre-ownership entries, activating entries for the
-// current avatar, and pruning eclipsed or long-expired activated entries without truncating moddable `showing_s`.
+// Phase 2 of the incoming-hit lifecycle: runs in `take()` strictly after `view.now_s()` updates `served.seen`,
+// separating HUD flash expiry (`seen - land > NEWS_S`) from delayed-judgement reaction expiry
+// (`seen - max(land, judge_tick) > NEWS_S`). Holds activation until `first_word` establishes authoritative
+// `(avatar.agent, owned_since)`, fences pre-ownership entries, activates HUD flashes only while flash-fresh,
+// activates victim reactions for all current-avatar entries while reaction-fresh (even after flash expiry), prunes
+// flash-expired entries once their reaction finishes, and prunes eclipsed or long-expired activated flashes without
+// truncating moddable `showing_s`.
 fn activate_struck(served: *mut Served) {
     let seen       = served.seen
     let news_ticks = net_content::NEWS_S * served.tick_hz
@@ -1598,11 +1633,16 @@ fn activate_struck(served: *mut Served) {
     let agent      = served.avatar.agent
     let word_tick  = served.word_tick
     let owned      = served.owned_since
+    let aim_count  = served.rules.aims.len()
 
     let _ = mut served.struck.remove_where({ entry =>
-        (word_tick > 0 and entry.victim == agent and entry.land < owned) or
-            (not entry.activated and (seen - f64(entry.land) > news_ticks)) or
-            (entry.activated and (seen - entry.from > keep_ticks))
+        let pre_owned           = word_tick > 0 and entry.victim == agent and entry.land < owned
+        let react_pending_fresh = not entry.react_done and
+            entry.has_valid_react(aim_count) and
+            (seen - f64(max(entry.land, entry.judge_tick)) <= news_ticks)
+        let unactivated_stale = not entry.activated and (seen - f64(entry.land) > news_ticks) and not react_pending_fresh
+        let activated_expired = entry.activated and (seen - entry.from > keep_ticks) and not react_pending_fresh
+        pre_owned or unactivated_stale or activated_expired
     })
 
     // Hold activation until `first_word` establishes the authoritative `(agent, owned_since)`: on a multi-datagram
@@ -1612,21 +1652,22 @@ fn activate_struck(served: *mut Served) {
     }
 
     for mut entry in &mut served.struck {
-        if not entry.activated and entry.victim == agent {
+        if not entry.activated and entry.victim == agent and (seen - f64(entry.land) <= news_ticks) {
             set entry.activated = true
             set entry.from      = max(f64(entry.land), seen)
         }
     }
 
-    // Activate low-latency victim reactions before flash-eclipse pruning so higher-rank same-frame `Hit` beats
-    // newer-`land` `Blocked` and every surviving `(judge_tick, react_gen)` arms correlation before eclipse drops it.
+    // Activate low-latency victim reactions before flash-eclipse pruning (including flash-expired entries whose
+    // delayed judgement is still reaction-fresh) so higher-rank same-frame `Hit` beats newer-`land` `Blocked` and
+    // every surviving `(judge_tick, react_gen)` arms correlation before eclipse or post-reaction pruning drops it.
     for mut entry in &mut served.struck {
-        if entry.activated and entry.victim == agent and not entry.react_done {
+        if entry.victim == agent and not entry.react_done {
             if seen - f64(max(entry.land, entry.judge_tick)) > news_ticks {
                 set entry.react_done = true
             } else if seen >= f64(min(entry.land, entry.judge_tick)) {
                 set entry.react_done = true
-                if entry.judge_tick > 0 and entry.react_gen >= 1 and entry.react_gen <= 3 and entry.aim >= 0 and entry.aim < served.rules.aims.len() {
+                if entry.has_valid_react(aim_count) {
                     let _ = mut served.react_corr.on_notice(
                         entry.victim,
                         entry.aim,
@@ -1640,6 +1681,11 @@ fn activate_struck(served: *mut Served) {
             }
         }
     }
+
+    // Prune flash-expired entries as soon as their reaction finishes so they never linger in the bounded ring.
+    let _ = mut served.struck.remove_where({ entry =>
+        not entry.activated and entry.react_done and (seen - f64(entry.land) > news_ticks)
+    })
 
     let mut keep_idx = 0
     while keep_idx < served.struck.len() {
@@ -1739,11 +1785,13 @@ fn push_verdict_checked(served: *mut Served, entry: PendingVerdictChecked) {
     let _ = mut served.pending_verdict_checked.try_push(entry)
 }
 
-// Phase 2 of `Verdict.Blocked` attacker-`Checked` activation: runs in `take()` strictly after `view.now_s()` updates
-// `served.seen`, gated on `word_tick > 0`. Drops entries older than `NEWS_S`, holds future-landing entries until
-// `seen >= land`, and advances strictly monotonic `checked_land` so delayed reordered verdicts and `detect_checked`
-// never double-fire or regress the watermark.
-fn activate_verdict_checked(served: *mut Served) {
+// Phase 2 of `Verdict.Blocked` attacker-`Checked` activation: runs in `take()` strictly after `place()` and
+// `show_stops()` (right before `detect_checked()`), gated on `word_tick > 0`. Running post-`place()` ensures
+// `on_snapshot()` has already handled any implicit stale gap (whose `clear_visible_react_up_to(..., told_at)`
+// would otherwise wipe an earlier `origin_tick = 0` `Checked`), established newly placed attackers, and marked
+// fallen attackers dead, while preserving same-frame `Hit > Blocked > Checked` precedence, keeping monotonic
+// `checked_land` ahead of reordered verdicts and `detect_checked()`, and refreshing `views` and `served.mine`.
+fn activate_verdict_checked(served: *mut Served, mine_at: ?int, mut views: []mut battle_view::AgentView) {
     if served.word_tick == 0 {
         return
     }
@@ -1771,9 +1819,24 @@ fn activate_verdict_checked(served: *mut Served) {
                 // Advance monotonic `checked_land` on landing even if outranked by same-frame Hit/Blocked,
                 // so delayed earlier verdicts never regress it and `detect_checked` never replays this blow.
                 set served.motion[entry.attacker].checked_land = land
-                let _ = mut served.react_corr.emit_checked(entry.attacker, entry.aim, served.react_frame)
+                if mut served.react_corr.emit_checked(entry.attacker, entry.aim, served.react_frame) {
+                    let react = served.react_corr.reaction(entry.attacker)
+                    if let at = mine_at and at >= 0 and at < views.len() and views[at].agent == entry.attacker {
+                        set views[at].react = react
+                    } else {
+                        for mut view in &mut views {
+                            if view.agent == entry.attacker {
+                                set view.react = react
+                                break
+                            }
+                        }
+                    }
+                }
             }
         }
+    }
+    if let at = mine_at and at >= 0 and at < views.len() {
+        set served.mine = some(views[at])
     }
 }
 
