@@ -40,10 +40,12 @@ prepare_sdl() {
 }
 
 # The programs look for their libraries in their own folder first. Of the linkers, only GNU ld takes that run path from
-# the environment, so pomar is kept from picking a faster one.
+# the environment, so pomar is kept from picking a faster one. pomar links libGL, though SDL is what opens it, and only
+# once the game asks for a window. Debian's gcc leaves out a library that nothing calls; clang has to be told, or the
+# client would not even start where that library is missing.
 prepare_link() {
     # shellcheck disable=SC2016 # $ORIGIN is the loader's word, not the shell's
-    export LD_RUN_PATH='$ORIGIN' POMAR_NO_FAST_LD=1
+    export LD_RUN_PATH='$ORIGIN' POMAR_NO_FAST_LD=1 CC="$CC -Wl,--as-needed"
 }
 
 check_programs() {
