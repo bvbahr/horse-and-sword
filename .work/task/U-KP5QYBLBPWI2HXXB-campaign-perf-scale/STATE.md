@@ -34,6 +34,7 @@ Out:
 ## Context & constraints
 - Worktree: `gpc21:/scratch/agent2/horse-and-sword/campaign-spike` (`campaign-spike` branch; agent1's copy at `gpc21:/scratch/agent1/horse-and-sword/campaign-spike` is retired); builds only under `$HAS_BUILD`.
 - Owner, 2026-12-30: subagents and reviewers are Claude only; measure on `agent1@deb38.lan`.
+- Owner, 2026-12-30: the game is pre-pre-alpha, so no compatibility, balance or unchanged outcomes are owed. A speed-up may change what parties do; only real faults count against it.
 - Benchmark host for the simulation: `agent1@deb38.lan` (Intel Core i5-8500, 6 cores, a Hyper-V guest, Debian 13 / glibc 2.41), under `flock ~/scratch/horse-and-sword/campaign-perf/bench.lock` when quiet (`load1 <= 0.30`). It has no GPU, so the client's CPU and GPU frame criteria still name `deb19.lan`.
 - Benchmark host until P0, and for the client: `agent1@deb19.lan` (Intel Core i5-7500 @ 3.40 GHz, 4C/4T, `performance` governor, Intel HD Graphics 630, Debian 13 / glibc 2.41 matching `gpc21`), run under `flock /run/lock/campaign-bench-agent1.lock` when quiet (`load1 <= 0.30`, zero competing GPU jobs). Secondary GPU card host: `gpc21` (RTX 3080 Ti) for dedicated GPU frame time checks.
 - Pomar thread rule (`L-YIIHWFQG5A7WSGL2`): spawned threads cannot call `#alloc` (cannot spawn `serve::serve` or allocate OS arenas); loopback host stays cleanly structured without violating `#alloc` rules while keeping tick+delta cost sub-millisecond.
@@ -42,11 +43,11 @@ Out:
 
 ## Next
 Stage P1, from the unreviewed checkpoint `30fd5914` (base `136a1616`):
-1. Remove the motion wheel (with its deferred poses) and the carter sleep wheel from `sim.pmr` / `nav.pmr`. Keep the raider snap grid. The result must reproduce the no-wheel digests exactly: `sim_digest=8727667556435103455`, `post_track_digest=9411056971594128040` (`stress-big content/campaign/vale 1000 5000 10`). The digests in the handoff came from the wheel itself and are not a reference.
-2. Drop `quant_f64`, which rounds each movement step to a 2^-28 grid only so that the wheel could jump several minutes and land on the same bits (12 % of the no-wheel build's time on deb38). This changes the digest, so it is its own commit, checked against the slow path. Then make one movement path serve every world size, so that Vale and Gate A exercise the code the big map runs (today the fast path starts above 64 parties), and explain any last-digit differences that remain from the slow path.
-3. Explain why P1's activity differs from P0's (replans 154,377 against 110,960; carters 13,994 against 15,307): intended rule changes, or a fault.
+1. Remove the motion wheel (with its deferred poses) and the carter sleep wheel from `sim.pmr` / `nav.pmr`, because no frame budget needs them and they are most of the added code. Keep the raider snap grid. Matching the no-wheel digest (`sim_digest=8727667556435103455`) is a cheap check on the refactoring, not a requirement.
+2. Drop `quant_f64`, which rounds each movement step to a 2^-28 grid only so that the wheel could jump several minutes and land on the same bits (12 % of the no-wheel build's time on deb38). Then make one movement path serve every world size, so that Vale and Gate A exercise the code the big map runs (today the fast path starts above 64 parties).
+3. Fix any real faults the P0-to-P1 comparison has turned up (stuck parties, lost goods); different outcomes alone need no explanation.
 4. Worst frame (budget 4.0 ms): it is the first 06:00 morning planner, 3.4 ms on deb38 and about 2.1 ms on later days; no other frame passes 0.6 ms. Measure again once the wheel's leg arming is gone from `start_party_leg`.
-5. Write `core/campaign_world/p1_scale_test.pmr`: full-graph routing parity, spatial/track/node grid brute-force parity, `NavGrid` A* `Arrived|Partial|Blocked` and supercover DDA, exact holdings cargo, `StrIdTable` duplicate rejection, and parity on a world of more than 64 parties.
+5. Write `core/campaign_world/p1_scale_test.pmr`: full-graph routing parity, spatial/track/node grid brute-force parity, `NavGrid` A* `Arrived|Partial|Blocked` and supercover DDA, exact holdings cargo, `StrIdTable` duplicate rejection.
 6. Split `sim.pmr` and `nav.pmr` into focused modules.
 7. Owner call: the 25 ms day budget (no variant meets it; the frame p99 budgets all hold). Then quiet deb38 evidence, independent review, and P2-P4.
 
