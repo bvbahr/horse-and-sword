@@ -1,0 +1,218 @@
+// The feed, by hand and over a made link that loses, doubles and reorders datagrams, on a virtual clock and from seeds.
+import "std/rand"
+import "../net/content" as net_content
+import "../net/link" as net_link
+
+let FEED_HOST          = 0
+let FEED_CLIENT        = 1
+let FEED_SEAT          = 3
+let FEED_TOKEN: u64    = 0x5eedf00d5eedf00d
+let FEED_HOST_RUN: u64 = 0x1234567890abcdef
+let FEED_NUMBER: u64   = 77
+
+// A host and a client with a link between them. The host sends a patch of each size in turn, the next as soon as it
+// hears that the last is laid down, and motion twenty times a second.
+struct FeedRun {
+    link:         net_link::Link,
+    rng:          rand::Rng,
+    sender:       PatchSender,
+    receiver:     PatchReceiver,
+    sizes:        []int,
+    doubled:      f64,          // share of datagrams that the link carries twice
+    bent:         f64,          // share of datagrams that arrive with other bytes
+    motion_bytes: int,
+    cut:          bool,         // nothing gets through
+    now_ms:       int,
+    patch:        Array[u8],    // the one on its way
+    made:         int,
+    laid:         int,
+    done:         int,          // how many the host knows to be laid down
+    host_bytes:   Array[int],   // what the host sent in each millisecond, headers and motion included
+    parts_sent:   int,
+    repeats:      int,
+    heard_ms:     int,          // when the client last got a part it was missing
+    inbox:        Array[net_link::Datagram],
+    allocator:    *mut mem::Allocator,
+}
+
+fn FeedRun.create(rtt_ms: int, jitter_ms: int, loss_percent: f32, sizes: []int, seed: int, allocator: *mut mem::Allocator) -> FeedRun {
+    let conditions = net_content::Link(rtt_ms = rtt_ms, jitter_ms = jitter_ms, loss_percent = loss_percent, seed = seed)
+    let mut run = FeedRun(
+        link         = net_link::Link.make(mut allocator, &conditions, NET_HEADER_BYTES, 2),
+        rng          = rand::Rng(u64(seed) + 1000),
+        sender       = PatchSender.create(mut allocator),
+        receiver     = PatchReceiver.create(mut allocator),
+        sizes        = sizes,
+        doubled      = 0.0,
+        bent         = 0.0,
+        motion_bytes = 0,
+        cut          = false,
+        now_ms       = 0,
+        patch        = Array[u8].with_cap(mut allocator, 0),
+        made         = 0,
+        laid         = 0,
+        done         = 0,
+        host_bytes   = Array[int].with_cap(mut allocator, 0),
+        parts_sent   = 0,
+        repeats      = 0,
+        heard_ms     = 0,
+        inbox        = Array[net_link::Datagram].with_cap(mut allocator, 64),
+        allocator    = allocator,
+    )
+    open_feed(&mut run.sender, FEED_HOST_RUN, FEED_NUMBER)
+    follow_feed(&mut run.receiver, FEED_HOST_RUN, FEED_NUMBER)
+    return run
+}
+
+fn fill_feed_patch(patch: *mut Array[u8], size: int, seed: int, allocator: *mut mem::Allocator) {
+    let mut rng = rand::Rng(u64(seed))
+    mut patch.clear()
+    for _ in 0..size {
+        mut patch.push(mut allocator, u8(rand::next_u64(&mut rng) >> 56))
+    }
+}
+
+// Other bytes than those that were sent: some changed, some cut off, or some too many.
+fn bend_datagram(rng: *mut rand::Rng, datagram: []u8, allocator: *mut mem::Allocator) -> Array[u8] {
+    let mut out = clone(mut allocator, datagram)
+    let how = rand::intn(mut rng, 8)
+    if how == 0 {
+        mut out.truncate(rand::intn(mut rng, out.len()))
+    } else if how == 1 {
+        mut out.push(mut allocator, u8(rand::intn(mut rng, 256)))
+    } else {
+        for _ in 0..rand::range(mut rng, 1, 4) {
+            // Half of them among the numbers in front, where there is most to go wrong.
+            let end     = if rand::chance(mut rng, 0.5) then min(out.len(), PART_HEADER_BYTES) else out.len()
+            let at      = rand::intn(mut rng, end)
+            set out[at] = out[at] ^ u8(1 << rand::intn(mut rng, 8))
+        }
+    }
+    return out
+}
+
+fn feed_send(run: *mut FeedRun, from: int, to: int, datagram: Array[u8]) {
+    if run.cut {
+        return
+    }
+    let copies = if rand::chance(&mut run.rng, run.doubled) then 2 else 1
+    for _ in 0..copies {
+        let arrives = if rand::chance(&mut run.rng, run.bent) {
+            bend_datagram(&mut run.rng, datagram, mut run.allocator)
+        } else {
+            datagram
+        }
+        net_link::send(&mut run.link, mut run.allocator, run.now_ms, from, to, arrives)
+    }
+}
+
+fn feed_host_step(run: *mut FeedRun) {
+    let now_s = f64(run.now_ms) / 1000.0
+    if not patch_on_its_way(&run.sender) and run.made < run.sizes.len() {
+        set run.made += 1
+        fill_feed_patch(&mut run.patch, run.sizes[run.made - 1], run.made, mut run.allocator)
+        send_patch(&mut run.sender, run.patch)
+    }
+    loop {
+        let out = next_part(&mut run.sender, now_s, mut run.allocator) orelse break
+        assert(out.datagram.len() <= PART_DATAGRAM_BYTES, "a datagram of ${out.datagram.len()} bytes")
+        set run.parts_sent             += 1
+        set run.repeats                += if out.again then 1 else 0
+        set run.host_bytes[run.now_ms] += out.datagram.len() + NET_HEADER_BYTES
+        feed_send(mut run, FEED_HOST, FEED_CLIENT, out.datagram)
+    }
+}
+
+fn feed_client_step(run: *mut FeedRun) {
+    if let patch = take_patch(&mut run.receiver) {
+        set run.laid += 1
+        assert(run.laid == run.made, "patch ${run.laid} was handed out while the host sent ${run.made}")
+        assert(patch.equal(run.patch), "patch ${run.laid} came with other bytes")
+        assert(take_patch(&mut run.receiver) == none, "patch ${run.laid} was handed out twice")
+        patch_laid_down(&mut run.receiver)
+    }
+    loop {
+        let datagram = next_ack(&mut run.receiver, FEED_SEAT, FEED_TOKEN, mut run.allocator) orelse break
+        feed_send(mut run, FEED_CLIENT, FEED_HOST, datagram)
+    }
+}
+
+// One millisecond of both ends, which each step every 16.
+fn feed_step(run: *mut FeedRun) {
+    mut run.host_bytes.push(mut run.allocator, 0)
+    mut run.inbox.clear()
+    net_link::take_due(&mut run.link, run.now_ms, &mut run.inbox, mut run.allocator)
+    for datagram in run.inbox {
+        if run.cut {
+            continue
+        }
+        if datagram.receiver == FEED_CLIENT {
+            let part = decode_patch_part(datagram.bytes, mut run.allocator) orelse _ { continue }
+            if take_part(&mut run.receiver, &part) {
+                set run.heard_ms = run.now_ms
+            }
+        } else {
+            let ack = decode_patch_ack(datagram.bytes, mut run.allocator) orelse _ { continue }
+            if ack.seat == FEED_SEAT and ack.session_token == FEED_TOKEN and take_ack(&mut run.sender, &ack) {
+                set run.done += 1
+            }
+        }
+    }
+    if run.now_ms % 16 == 0 {
+        feed_host_step(mut run)
+    }
+    if run.now_ms % 16 == 7 {
+        feed_client_step(mut run)
+    }
+    // Last, so that it comes on top of what the parts have used up.
+    if run.motion_bytes > 0 and (run.now_ms % 50 == 0) {
+        count_sent(&mut run.sender, f64(run.now_ms) / 1000.0, run.motion_bytes)
+        set run.host_bytes[run.now_ms] += run.motion_bytes + NET_HEADER_BYTES
+    }
+    set run.now_ms += 1
+}
+
+fn feed_run_to_end(run: *mut FeedRun, most_ms: int) {
+    while run.done < run.sizes.len() {
+        assert(run.now_ms < most_ms, "after ${run.now_ms} ms ${run.laid} of ${run.sizes.len()} patches are laid down")
+        feed_step(mut run)
+    }
+    assert(run.laid == run.sizes.len(), "the host counts ${run.done} patches and the client ${run.laid}")
+}
+
+// Sizes at each edge of a part and of the window, a large one between small ones, and many as a game makes them.
+fn feed_sizes(small: int, allocator: *mut mem::Allocator) -> Array[int] {
+    let mut sizes = Array[int].with_cap(mut allocator, 256)
+    let edges = [
+        0,
+        1,
+        PART_BYTES - PATCH_HASH_BYTES,
+        PART_BYTES - PATCH_HASH_BYTES + 1,
+        PART_BYTES,
+        (2 * PART_BYTES) - PATCH_HASH_BYTES,
+        (PARTS_AHEAD * PART_BYTES) - PATCH_HASH_BYTES,
+        PARTS_AHEAD * PART_BYTES,
+        (PARTS_AHEAD + 1) * PART_BYTES,
+        1024 * 1024,
+        0,
+    ]
+    mut sizes.extend(mut allocator, edges)
+    let mut rng = rand::Rng(9)
+    for _ in 0..small {
+        mut sizes.push(mut allocator, rand::intn(&mut rng, if rand::chance(&mut rng, 0.1) then 40000 else 3000))
+    }
+    return sizes
+}
+
+#alloc fn test_feed_brings_every_patch_over_a_bad_link() {
+    for index, loss in [1, 5, 30] {
+        let mut arena     = #alloc mem::Arena.create(256 * mem::MB, name = "test-feed")
+        let mut allocator = mut arena.allocator()
+        let sizes = feed_sizes(150, &mut allocator)
+        let mut run = FeedRun.create(60, 30, f32(loss), sizes, 40 + index, &mut allocator)
+        set run.doubled = 0.1
+        feed_run_to_end(&mut run, 200000)
+        assert(net_link::datagrams_lost(&run.link, FEED_HOST, FEED_CLIENT) > 0, "the link lost nothing")
+        println("loss ${loss}%: ${run.now_ms} ms, ${run.parts_sent} parts, ${run.repeats} again")
+    }
+}
