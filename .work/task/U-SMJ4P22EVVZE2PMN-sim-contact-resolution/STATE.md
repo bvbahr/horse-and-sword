@@ -31,7 +31,7 @@ Out: a player's own blows, the rewind and what the host judges at an avatar (Tas
 - The mounted sword (`U-FBXKSOR4MSQDLKQC`) also changes `core/battle`; whichever lands second merges.
 
 ## Next
-A coder builds it on `sim-contact-resolution`; then one review, gates, land.
+Built on `sim-contact-resolution` (`4b12095e`), all gates passed there; one independent review is running. Then merge main in, gates, land. It lands with the flag off whatever the owner answers on `drive-calls/2026-12-30-contact-in-a-crush/`, which is about a rule and goes into a task of its own.
 
 ## Evidence
 <!-- Proof against success_criteria: test runs, commits, measurements. -->
@@ -43,3 +43,7 @@ A coder builds it on `sim-contact-resolution`; then one review, gates, land.
      - [ ] backlog: …    → record backlog
      - [ ] process: …    → retrospective (change the process, or drop it)
 -->
+- [ ] decision: nothing foresees the stop of a soldier's blow by contact; a cocked blow let go is never shorter than its strike; every touch of one tick lands
+- [ ] learning: in a dense press what a blow starts inside decides nearly all of them, so count what blows meet before judging balance
+- [ ] decision: point the ref of D-LNJPTNUS33QTGKEP at core/battle/world.pmr#refit_spent_blow
+- [ ] backlog: a reload that changes the strike under a blow that has not struck yet can start its sweep late, so a start inside counts as a hit

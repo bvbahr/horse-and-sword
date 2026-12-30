@@ -37,12 +37,7 @@ Out:
 - Reference design doc: pushed on `dert` shelf at `m2-drive-handoff/s-body-reactions-plan-REPORT.md` (original copy `gpc21:/scratch/agent1/horse-and-sword/scratch/s-body-reactions-plan/REPORT.md`, §2–§3, §5.2 Task 2).
 
 ## Next
-Re-scoped 2026-12-30 after the verification of the fix round (shelf, `m2-drive-handoff/U-J6HJXFI5URRIX3N6-astra-verify1.md`: 7 of 9 findings resolved, 2 at medium still open). Main is merged in and every gate passes at `4d9b2b97`.
-1. The clock of a watched battle wraps and replays old reactions. The fault is in `client/stage.pmr` on main, outside this unit's files: `U-L57OCJLLB6FQK22P` mends it and lands first. Then main comes in here, with a test in `client/pose_test.pmr` or `client/main_test.pmr` that a battle past its scene's length replays no reaction.
-2. Old reactions replay after the window was minimised: `stage::show` poses no one then, and `step_react` starts any number it has not seen, however old. Proved on the tree merged with the battle clock (11 of 100 paused frames after showing again drawn differently, none with reactions off); a late joiner should see the same, by reading only. Found by the review of `U-L57OCJLLB6FQK22P`.
-3. With the clock in: `Played.load` in `client/run_clock_test.pmr` has to pass the reactions, or it does not cover the fault it was written for; `pose::forget_forms` loses its last caller, so it and its proof in `client/pose_test.pmr` go.
-4. The full detail with reactions on was never measured on the reference hosts: the lead measures `render-gate-full` against main and judged.
-Then gates, land, harvest, close, and `5n` Step 4 (`task/reaction-1p-tune-and-film`).
+On `reactions-only-when-new` (the reactions at `4d9b2b97` with main and the battle clock in): a coder mends the last fault, old reactions replayed after a minimised window and at a late join, has the clock's tests run with reactions on, and drops `pose::forget_forms`. Then one review of that change alone, gates, put the row of `U-J6HJXFI5URRIX3N6-verify1/gate-row.jsonl` (scratch) into `bench/results/gate.jsonl`, land that branch, harvest, close, and `5n` Step 4 (`task/reaction-1p-tune-and-film`).
 
 ## Evidence
 - Branch `origin/reaction-schema-and-pose` at `32da1f4a` (`1055d6c6..32da1f4a`, 6 commits, strict 7-file scope: `content/render/reactions.json`, `client/{reactions,reactions_test,pose,pose_test,main,main_test}.pmr`, `+4153 / -64`, zero edits in `core/`, `dev/fit_arms/`, `.work/`, or other `content/render/*.json`).
@@ -60,6 +55,7 @@ Then gates, land, harvest, close, and `5n` Step 4 (`task/reaction-1p-tune-and-fi
   - Quiet `rob1.lan` `bench:gate --compare` (`32da1f4a` vs `1055d6c6`, `load1 0.11–0.64`): `render-tiered` `pose p99` `+0.04 ms` (`3.71` vs `3.67 ms`), `render-gate` (`reactions: on`) `+0.05 ms` within spread (`4.42` vs `4.37 ms`), `render-gate-crush` (`reactions: on`, dense Tier-0) `-0.88 ms` within spread (`9.30` vs `10.18 ms`) — all `<= +0.15 ms`.
   - Official combined `mise run bench:gate` (`rob1` CPU + `gpc21` RTX 3080 Ti): `render-tiered` `within` `2.67 / 4.08 ms`, `render-gate` `4.85 / 7.22 ms`, `render-gate-crush` `within` `8.86 / 13.57 ms` (all p99 `<= 16.67 ms`).
   - Low-contention `gpc21` `render_bench --detail full` paired A/B (`load 5.56–12.12`): Round 1 Fix1 `frame 7.52 / 11.83 ms`, `pose p99 +0.06 ms`; Round 2 Fix1 `frame 8.42 / 12.16 ms`, `pose p99 -0.33 ms` (both `<= 16.67 ms` and `<= +0.15 ms`).
+- Full detail on rob1 (`render-gate-full`, `4d9b2b97` against main at `c0e5803a`, two runs each): the processor's frame p99 17.58 against 17.62 ms, spread between runs of one build 0.81 ms; pose p99 13.57 against 14.11 ms, spread 1.65 ms. The reactions cost nothing that can be told from the noise. The bound of 16.67 ms set beforehand for the judged frame p99 is missed, at 18.69 ms (p50 13.37), and it is not theirs: main alone measures 17.62 ms. The game draws this scene in tiers, whose gates have limits; at full detail it only reports.
 
 ## Harvest
 - [ ] learning: Keep large inactive structs off `pose_standing`'s stack (`L-Q6YLI5KWYQJF77DR` extension) — per-frame `Limbs` scratch storage and outlined cold helpers eliminate the 352-byte zero-struct copy on inactive Tier-1/2 agents.
