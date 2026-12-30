@@ -2,6 +2,7 @@
 // Reuses the battle renderer's `gritty_lowfi` sky dome, directional PCF shadow map, rigid-block PBR/bevel/window/flame
 // shader, and MSAA HDR + ACES filmic post-process pipeline verbatim, paired with pack-driven 3D campaign terrain and
 // dynamic flood-responsive river water.
+import "std/time"
 import "std/vecmath"
 import "vendor/gl"
 import "../client/atmosphere"
@@ -28,6 +29,8 @@ let FLOATS_PER_CORNER    = 6
 pub let BENCH_GPU_LAG    = 4
 pub let BENCH_GPU_PASSES = 7
 let BENCH_GPU_QUERIES    = 28
+let SETTLED_S            = 0.1     // how long a window has kept its size when the targets follow it
+let INK_FROM: f32        = 0.001   // of outlines: as the last shader has it
 
 enum GpuPass {
     Shadow,
@@ -57,6 +60,8 @@ pub error GlFailed       { during: Str, code: u32 }
 pub error MissingUniform { shader: Str, name: Str }
 pub error WorldRenderError = gr::GroundError | TargetFailed | GlFailed | MissingUniform
 
+// `gbuf` holds slope, distance and part of what is seen, from which the last pass draws outlines. In a look without
+// them it is 0: to fill and to resolve it would cost a slow card a seventh of the frame.
 struct SceneTarget {
     framebuffer: u32,
     colour:      u32,
@@ -192,6 +197,10 @@ pub own struct WorldRenderer {
     pub last_selected_lights: int,
     pub width:                int,
     pub height:               int,
+    has_outlines:             bool,
+    asked_width:              int,   // the window's size at the last frame, and since when it has had it
+    asked_height:             int,
+    asked_since:              time::Instant,
     light_selector:           atmosphere::LightSelector,
     bench_gpu_timing:         bool,
     gpu_queries:              [28]u32,
@@ -302,6 +311,7 @@ pub own struct WorldRenderer {
 
     let safe_w        = max(1, width)
     let safe_h        = max(1, height)
+    let has_outlines  = assets.preset.outline_strength > INK_FROM
     let empty_shadow  = ShadowTarget(framebuffer = 0, depth_tex = 0)
     let empty_scene   = SceneTarget(framebuffer = 0, colour = 0, gbuf = 0, depth = 0)
     let empty_resolve = ResolvedTarget(framebuffer = 0, colour_tex = 0, gbuf_tex = 0)
@@ -328,7 +338,7 @@ pub own struct WorldRenderer {
         )
         return err
     }
-    let drawn = #alloc SceneTarget.make(assets.seen.msaa_samples, safe_w, safe_h) orelse err {
+    let drawn = #alloc SceneTarget.make(assets.seen.msaa_samples, safe_w, safe_h, has_outlines) orelse err {
         ground.delete()
         delete_open_gl(
             shadow_program,
@@ -351,7 +361,7 @@ pub own struct WorldRenderer {
         )
         return err
     }
-    let resolved = #alloc ResolvedTarget.make(safe_w, safe_h) orelse err {
+    let resolved = #alloc ResolvedTarget.make(safe_w, safe_h, has_outlines) orelse err {
         ground.delete()
         delete_open_gl(
             shadow_program,
@@ -434,6 +444,10 @@ pub own struct WorldRenderer {
         last_selected_lights = 0,
         width                = safe_w,
         height               = safe_h,
+        has_outlines         = has_outlines,
+        asked_width          = safe_w,
+        asked_height         = safe_h,
+        asked_since          = time::Instant.now(),
         light_selector       = atmosphere::LightSelector.fresh(),
         bench_gpu_timing     = false,
         gpu_queries          = [28]u32(fill = u32(0)),
@@ -623,8 +637,8 @@ pub fn drain_bench_gpu_ms(r: *mut WorldRenderer, allocator: *mut mem::Allocator)
     if safe_w == r.width and safe_h == r.height {
         return
     }
-    if let next_drawn = #alloc SceneTarget.make(r.msaa_samples, safe_w, safe_h) {
-        if let next_resolved = #alloc ResolvedTarget.make(safe_w, safe_h) {
+    if let next_drawn = #alloc SceneTarget.make(r.msaa_samples, safe_w, safe_h, r.has_outlines) {
+        if let next_resolved = #alloc ResolvedTarget.make(safe_w, safe_h, r.has_outlines) {
             r.drawn.delete()
             r.resolved.delete()
             set r.drawn    = next_drawn
@@ -637,7 +651,21 @@ pub fn drain_bench_gpu_ms(r: *mut WorldRenderer, allocator: *mut mem::Allocator)
     }
 }
 
-// Renders the complete 3D miniature campaign world onto framebuffer 0 (before 2D HUD / plaque overlay pass).
+// Follows the window once it has kept its size for a while. A window that is pulled by its corner has another size in
+// every frame, and targets of 100 MB and more are slow to make; until then the picture is stretched a little.
+#alloc fn follow_window(r: *mut WorldRenderer, width: int, height: int) {
+    if width != r.asked_width or height != r.asked_height {
+        set r.asked_width  = width
+        set r.asked_height = height
+        set r.asked_since  = time::Instant.now()
+    } else if r.asked_since.elapsed().secs() >= SETTLED_S {
+        #alloc ensure_size(mut r, width, height)
+    }
+}
+
+// Draws the world into the window's own framebuffer, before the panels and plaques are laid over it. What hides much
+// comes first: the blocks, then the ground, of which one sees what the blocks leave, and the sky at the very end, where
+// nothing stands.
 #alloc pub fn draw(
     r:        *mut WorldRenderer,
     assets:   *wscene::RenderAssets,
@@ -657,7 +685,7 @@ pub fn drain_bench_gpu_ms(r: *mut WorldRenderer, allocator: *mut mem::Allocator)
         }
     }
 
-    #alloc ensure_size(mut r, width, height)
+    #alloc follow_window(mut r, width, height)
 
     // Upload this frame's posed diorama + party + marker blocks (stream orphan).
     #unsafe gl::bind_buffer(gl::ARRAY_BUFFER, r.blocks)
@@ -701,62 +729,15 @@ pub fn drain_bench_gpu_ms(r: *mut WorldRenderer, allocator: *mut mem::Allocator)
         bench_end_pass(mut r, int(GpuPass.Shadow))
     }
 
-    // Pass 2 (GPU pass 1: sky): main MSAA HDR + G-buffer clear + procedural sky dome behind horizon.
-    bench_begin_pass(mut r, int(GpuPass.Sky))
+    // The targets, and the blocks: settlements, forests, bridges, ferries, parties and markers.
+    bench_begin_pass(mut r, int(GpuPass.Blocks))
     #unsafe gl::bind_framebuffer(gl::FRAMEBUFFER, r.drawn.framebuffer)
     #unsafe gl::viewport(0, 0, #cast(i32, r.width), #cast(i32, r.height))
     #unsafe gl::clear_color(frame_atmo.sky_zenith.x, frame_atmo.sky_zenith.y, frame_atmo.sky_zenith.z, 0.0)
     #unsafe gl::clear(gl::COLOR_BUFFER_BIT | gl::DEPTH_BUFFER_BIT)
-
-    #unsafe gl::disable(gl::DEPTH_TEST)
-    #unsafe gl::depth_mask(0)
-    #unsafe gl::use_program(r.sky_program)
-    #unsafe gl::uniform3f(r.sky_uniforms.cam_forward, cam_frame.forward.x, cam_frame.forward.y, cam_frame.forward.z)
-    #unsafe gl::uniform3f(r.sky_uniforms.cam_right,   cam_frame.right.x,   cam_frame.right.y,   cam_frame.right.z)
-    #unsafe gl::uniform3f(r.sky_uniforms.cam_up,      cam_frame.up_axis.x, cam_frame.up_axis.y, cam_frame.up_axis.z)
-    #unsafe gl::uniform1f(r.sky_uniforms.time_s, time_s)
-    #unsafe gl::uniform3f(r.sky_uniforms.solar_dir, frame_atmo.solar_dir.x, frame_atmo.solar_dir.y, frame_atmo.solar_dir.z)
-    #unsafe gl::uniform3f(r.sky_uniforms.lunar_dir, frame_atmo.lunar_dir.x, frame_atmo.lunar_dir.y, frame_atmo.lunar_dir.z)
-    #unsafe gl::uniform1f(r.sky_uniforms.solar_visibility, frame_atmo.solar_visibility)
-    #unsafe gl::uniform1f(r.sky_uniforms.lunar_visibility, frame_atmo.lunar_visibility)
-    #unsafe gl::uniform3f(r.sky_uniforms.sky_zenith, frame_atmo.sky_zenith.x, frame_atmo.sky_zenith.y, frame_atmo.sky_zenith.z)
-    #unsafe gl::uniform3f(r.sky_uniforms.sky_horizon, frame_atmo.sky_horizon.x, frame_atmo.sky_horizon.y, frame_atmo.sky_horizon.z)
-    #unsafe gl::uniform3f(r.sky_uniforms.sun_halo, frame_atmo.sun_halo.x, frame_atmo.sun_halo.y, frame_atmo.sun_halo.z)
-    #unsafe gl::uniform3f(r.sky_uniforms.moon_colour, frame_atmo.moon_colour.x, frame_atmo.moon_colour.y, frame_atmo.moon_colour.z)
-    #unsafe gl::uniform3f(r.sky_uniforms.twilight_colour, frame_atmo.twilight_colour.x, frame_atmo.twilight_colour.y, frame_atmo.twilight_colour.z)
-    #unsafe gl::uniform1f(r.sky_uniforms.twilight_strength, frame_atmo.twilight_strength)
-    #unsafe gl::uniform3f(r.sky_uniforms.cloud_colour, frame_atmo.cloud_colour.x, frame_atmo.cloud_colour.y, frame_atmo.cloud_colour.z)
-    #unsafe gl::uniform3f(r.sky_uniforms.hill_colour, frame_atmo.hill_colour.x, frame_atmo.hill_colour.y, frame_atmo.hill_colour.z)
-    #unsafe gl::uniform1f(r.sky_uniforms.cloud_cover, frame_atmo.cloud_cover)
-    #unsafe gl::uniform1f(r.sky_uniforms.star_intensity, frame_atmo.star_intensity)
-    #unsafe gl::bind_vertex_array(r.empty_vao)
-    #unsafe gl::draw_arrays(gl::TRIANGLES, 0, 3)
-    #unsafe gl::depth_mask(1)
-    #unsafe gl::enable(gl::DEPTH_TEST)
-    bench_end_pass(mut r, int(GpuPass.Sky))
-
-    // GPU pass 2 (ground): the squares, after those are painted that are new.
-    bench_begin_pass(mut r, int(GpuPass.Ground))
-    mut r.ground.bring(&r.squares)
-    #unsafe gl::bind_framebuffer(gl::FRAMEBUFFER, r.drawn.framebuffer)
-    #unsafe gl::viewport(0, 0, #cast(i32, r.width), #cast(i32, r.height))
-    // The shadow map stays on unit 0 for the ground, the blocks and the water.
-    #unsafe gl::active_texture(gl::TEXTURE0)
-    #unsafe gl::bind_texture(gl::TEXTURE_2D, r.shadow_target.depth_tex)
-    let lighting = gr::Lighting(
-        view_proj       = cam_frame.view_proj,
-        light_view_proj = *light_vp,
-        eye             = cam_frame.eye,
-        shadow_strength = shadow_strength,
-        water_y         = water_y,
-        show_covert     = view.show_covert,
-    )
-    r.ground.draw(&r.squares, &lighting, frame_atmo, &lights)
-    bench_end_pass(mut r, int(GpuPass.Ground))
-
-    // 2c (GPU pass 3: blocks): instanced rigid blocks (settlements, forests, bridges, ferries, animated parties, 3D markers).
     if count > 0 {
-        bench_begin_pass(mut r, int(GpuPass.Blocks))
+        #unsafe gl::active_texture(gl::TEXTURE0)
+        #unsafe gl::bind_texture(gl::TEXTURE_2D, r.shadow_target.depth_tex)
         #unsafe gl::active_texture(gl::TEXTURE1)
         #unsafe gl::bind_texture(gl::TEXTURE_2D, r.face_atlas)
         #unsafe gl::active_texture(gl::TEXTURE2)
@@ -792,8 +773,58 @@ pub fn drain_bench_gpu_ms(r: *mut WorldRenderer, allocator: *mut mem::Allocator)
         }
         #unsafe gl::bind_vertex_array(r.blocks_vao)
         #unsafe gl::draw_arrays_instanced(gl::TRIANGLES, 0, #cast(i32, CUBE_VERTICES), #cast(i32, count))
-        bench_end_pass(mut r, int(GpuPass.Blocks))
     }
+    bench_end_pass(mut r, int(GpuPass.Blocks))
+
+    // The squares of the ground, after those are painted that are new.
+    bench_begin_pass(mut r, int(GpuPass.Ground))
+    mut r.ground.bring(&r.squares)
+    #unsafe gl::bind_framebuffer(gl::FRAMEBUFFER, r.drawn.framebuffer)
+    #unsafe gl::viewport(0, 0, #cast(i32, r.width), #cast(i32, r.height))
+    // The shadow map stays on unit 0 for the ground and the water.
+    #unsafe gl::active_texture(gl::TEXTURE0)
+    #unsafe gl::bind_texture(gl::TEXTURE_2D, r.shadow_target.depth_tex)
+    let lighting = gr::Lighting(
+        view_proj       = cam_frame.view_proj,
+        light_view_proj = *light_vp,
+        eye             = cam_frame.eye,
+        shadow_strength = shadow_strength,
+        water_y         = water_y,
+        show_covert     = view.show_covert,
+    )
+    r.ground.draw(&r.squares, &lighting, frame_atmo, &lights)
+    bench_end_pass(mut r, int(GpuPass.Ground))
+
+    // The sky, at the far end of the depth: only where nothing stands.
+    bench_begin_pass(mut r, int(GpuPass.Sky))
+    #unsafe gl::depth_range(1.0, 1.0)
+    #unsafe gl::depth_func(gl::LEQUAL)
+    #unsafe gl::depth_mask(0)
+    #unsafe gl::use_program(r.sky_program)
+    #unsafe gl::uniform3f(r.sky_uniforms.cam_forward, cam_frame.forward.x, cam_frame.forward.y, cam_frame.forward.z)
+    #unsafe gl::uniform3f(r.sky_uniforms.cam_right,   cam_frame.right.x,   cam_frame.right.y,   cam_frame.right.z)
+    #unsafe gl::uniform3f(r.sky_uniforms.cam_up,      cam_frame.up_axis.x, cam_frame.up_axis.y, cam_frame.up_axis.z)
+    #unsafe gl::uniform1f(r.sky_uniforms.time_s, time_s)
+    #unsafe gl::uniform3f(r.sky_uniforms.solar_dir, frame_atmo.solar_dir.x, frame_atmo.solar_dir.y, frame_atmo.solar_dir.z)
+    #unsafe gl::uniform3f(r.sky_uniforms.lunar_dir, frame_atmo.lunar_dir.x, frame_atmo.lunar_dir.y, frame_atmo.lunar_dir.z)
+    #unsafe gl::uniform1f(r.sky_uniforms.solar_visibility, frame_atmo.solar_visibility)
+    #unsafe gl::uniform1f(r.sky_uniforms.lunar_visibility, frame_atmo.lunar_visibility)
+    #unsafe gl::uniform3f(r.sky_uniforms.sky_zenith, frame_atmo.sky_zenith.x, frame_atmo.sky_zenith.y, frame_atmo.sky_zenith.z)
+    #unsafe gl::uniform3f(r.sky_uniforms.sky_horizon, frame_atmo.sky_horizon.x, frame_atmo.sky_horizon.y, frame_atmo.sky_horizon.z)
+    #unsafe gl::uniform3f(r.sky_uniforms.sun_halo, frame_atmo.sun_halo.x, frame_atmo.sun_halo.y, frame_atmo.sun_halo.z)
+    #unsafe gl::uniform3f(r.sky_uniforms.moon_colour, frame_atmo.moon_colour.x, frame_atmo.moon_colour.y, frame_atmo.moon_colour.z)
+    #unsafe gl::uniform3f(r.sky_uniforms.twilight_colour, frame_atmo.twilight_colour.x, frame_atmo.twilight_colour.y, frame_atmo.twilight_colour.z)
+    #unsafe gl::uniform1f(r.sky_uniforms.twilight_strength, frame_atmo.twilight_strength)
+    #unsafe gl::uniform3f(r.sky_uniforms.cloud_colour, frame_atmo.cloud_colour.x, frame_atmo.cloud_colour.y, frame_atmo.cloud_colour.z)
+    #unsafe gl::uniform3f(r.sky_uniforms.hill_colour, frame_atmo.hill_colour.x, frame_atmo.hill_colour.y, frame_atmo.hill_colour.z)
+    #unsafe gl::uniform1f(r.sky_uniforms.cloud_cover, frame_atmo.cloud_cover)
+    #unsafe gl::uniform1f(r.sky_uniforms.star_intensity, frame_atmo.star_intensity)
+    #unsafe gl::bind_vertex_array(r.empty_vao)
+    #unsafe gl::draw_arrays(gl::TRIANGLES, 0, 3)
+    #unsafe gl::depth_mask(1)
+    #unsafe gl::depth_func(gl::LESS)
+    #unsafe gl::depth_range(0.0, 1.0)
+    bench_end_pass(mut r, int(GpuPass.Sky))
 
     // 2d (GPU pass 4: water): dynamic 3D river water pass (blends over riverbed & submerged ford stones while leaving bridge decks crisp above;
     // attenuates destination alpha by (1 - water_alpha) so `0.0` stays `0.0` and any submerged marker's `scene.a` is
@@ -840,7 +871,7 @@ pub fn drain_bench_gpu_ms(r: *mut WorldRenderer, allocator: *mut mem::Allocator)
     resolve(r)
 
     #unsafe gl::bind_framebuffer(gl::FRAMEBUFFER, 0)
-    #unsafe gl::viewport(0, 0, #cast(i32, r.width), #cast(i32, r.height))
+    #unsafe gl::viewport(0, 0, #cast(i32, width), #cast(i32, height))
     #unsafe gl::disable(gl::DEPTH_TEST)
     #unsafe gl::depth_mask(0)
     #unsafe gl::use_program(r.post_program)
@@ -856,7 +887,7 @@ pub fn drain_bench_gpu_ms(r: *mut WorldRenderer, allocator: *mut mem::Allocator)
     #unsafe gl::active_texture(gl::TEXTURE0)
     #unsafe gl::bind_texture(gl::TEXTURE_2D, r.resolved.colour_tex)
     #unsafe gl::active_texture(gl::TEXTURE1)
-    #unsafe gl::bind_texture(gl::TEXTURE_2D, r.resolved.gbuf_tex)
+    #unsafe gl::bind_texture(gl::TEXTURE_2D, if r.has_outlines then r.resolved.gbuf_tex else r.resolved.colour_tex)
     #unsafe gl::bind_vertex_array(r.empty_vao)
     #unsafe gl::draw_arrays(gl::TRIANGLES, 0, 3)
     #unsafe gl::depth_mask(1)
@@ -1276,7 +1307,7 @@ fn delete(target: *ShadowTarget) {
     #unsafe gl::delete_textures(1, &target.depth_tex)
 }
 
-#alloc fn SceneTarget.make(samples: int, width: int, height: int) -> SceneTarget | TargetFailed {
+#alloc fn SceneTarget.make(samples: int, width: int, height: int, has_outlines: bool) -> SceneTarget | TargetFailed {
     let fbo = {
         let mut id: u32 = 0
         #alloc #unsafe gl::gen_framebuffers(1, &mut id)
@@ -1284,10 +1315,14 @@ fn delete(target: *ShadowTarget) {
     }
     #unsafe gl::bind_framebuffer(gl::FRAMEBUFFER, fbo)
     let colour = #alloc attach_msaa(gl::COLOR_ATTACHMENT0, gl::RGBA16F, samples, width, height)
-    let gbuf   = #alloc attach_msaa(gl::COLOR_ATTACHMENT1, gl::RGBA16F, samples, width, height)
-    let depth  = #alloc attach_msaa(gl::DEPTH_ATTACHMENT, gl::DEPTH_COMPONENT24, samples, width, height)
-    let bufs   = [2]u32[gl::COLOR_ATTACHMENT0, gl::COLOR_ATTACHMENT1]
-    #unsafe gl::draw_buffers(2, &bufs[0])
+    let gbuf   = if has_outlines {
+        #alloc attach_msaa(gl::COLOR_ATTACHMENT1, gl::RGBA16F, samples, width, height)
+    } else {
+        u32(0)
+    }
+    let depth = #alloc attach_msaa(gl::DEPTH_ATTACHMENT, gl::DEPTH_COMPONENT24, samples, width, height)
+    let bufs  = [2]u32[gl::COLOR_ATTACHMENT0, gl::COLOR_ATTACHMENT1]
+    #unsafe gl::draw_buffers(if has_outlines then 2 else 1, &bufs[0])
     let status = #unsafe gl::check_framebuffer_status(gl::FRAMEBUFFER)
     #unsafe gl::bind_framebuffer(gl::FRAMEBUFFER, 0)
     let target = SceneTarget(framebuffer = fbo, colour = colour, gbuf = gbuf, depth = depth)
@@ -1316,7 +1351,7 @@ fn delete(target: *SceneTarget) {
     #unsafe gl::delete_renderbuffers(3, &rbs[0])
 }
 
-#alloc fn ResolvedTarget.make(width: int, height: int) -> ResolvedTarget | TargetFailed {
+#alloc fn ResolvedTarget.make(width: int, height: int, has_outlines: bool) -> ResolvedTarget | TargetFailed {
     let fbo = {
         let mut id: u32 = 0
         #alloc #unsafe gl::gen_framebuffers(1, &mut id)
@@ -1324,8 +1359,12 @@ fn delete(target: *SceneTarget) {
     }
     #unsafe gl::bind_framebuffer(gl::FRAMEBUFFER, fbo)
     let colour_tex = #alloc attach_tex(gl::COLOR_ATTACHMENT0, gl::RGBA16F, width, height, gl::LINEAR)
-    let gbuf_tex   = #alloc attach_tex(gl::COLOR_ATTACHMENT1, gl::RGBA16F, width, height, gl::NEAREST)
-    let status     = #unsafe gl::check_framebuffer_status(gl::FRAMEBUFFER)
+    let gbuf_tex   = if has_outlines {
+        #alloc attach_tex(gl::COLOR_ATTACHMENT1, gl::RGBA16F, width, height, gl::NEAREST)
+    } else {
+        u32(0)
+    }
+    let status = #unsafe gl::check_framebuffer_status(gl::FRAMEBUFFER)
     #unsafe gl::bind_framebuffer(gl::FRAMEBUFFER, 0)
     let target = ResolvedTarget(framebuffer = fbo, colour_tex = colour_tex, gbuf_tex = gbuf_tex)
     if status != gl::FRAMEBUFFER_COMPLETE {
@@ -1364,9 +1403,11 @@ fn resolve(r: *WorldRenderer) {
     #unsafe gl::read_buffer(gl::COLOR_ATTACHMENT0)
     #unsafe gl::draw_buffer(gl::COLOR_ATTACHMENT0)
     #unsafe gl::blit_framebuffer(0, 0, w, h, 0, 0, w, h, gl::COLOR_BUFFER_BIT, #cast(u32, gl::NEAREST))
-    #unsafe gl::read_buffer(gl::COLOR_ATTACHMENT1)
-    #unsafe gl::draw_buffer(gl::COLOR_ATTACHMENT1)
-    #unsafe gl::blit_framebuffer(0, 0, w, h, 0, 0, w, h, gl::COLOR_BUFFER_BIT, #cast(u32, gl::NEAREST))
+    if r.has_outlines {
+        #unsafe gl::read_buffer(gl::COLOR_ATTACHMENT1)
+        #unsafe gl::draw_buffer(gl::COLOR_ATTACHMENT1)
+        #unsafe gl::blit_framebuffer(0, 0, w, h, 0, 0, w, h, gl::COLOR_BUFFER_BIT, #cast(u32, gl::NEAREST))
+    }
 }
 
 #alloc fn make_blocks_vao(cube: u32, instances: u32) -> u32 {
