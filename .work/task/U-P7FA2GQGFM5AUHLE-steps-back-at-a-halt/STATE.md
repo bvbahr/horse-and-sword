@@ -43,11 +43,11 @@ Seen on 2026-12-26 in army_refused_flank at 26 s, the owner's company of swords,
 
 
 ## Next
-The fix round is done (`22d91fc1`, pushed) and is in its one verification. Then the gates on the code merged with main, and a reviewed sheet for the owner, who sees and is asked:
-- a company sent to the rear turns after 2 m and marches, where main walks its men backwards for up to 38 m;
-- a company that wheels on the spot: half of its men show their backs, or all step backwards for up to 34 m. The second also makes a company sent to the rear walk backwards while it wheels round, so it goes against the second criterion. It is one line in `world::stands` and two tests;
-- a halt looks as on main, where nobody turns about any more. A step backwards cannot be told from one forwards with today's bodies, whose legs only swing and lift no foot: shall the walk get a lifted foot? If not, `gait::walked` goes.
-Then it lands and `origin/steps-back-at-a-halt` goes.
+The branch (`steps-back-again`, `7aa1b010`) is verified and passes all gates, but it is not to land before the owner has answered a sheet of one question, `drive-calls/2026-12-30-company-wheels/` on the dert shelf (under review): what the men do on the wing that goes back when a company wheels.
+- By the rules too (recommended): the branch is dropped, and a small task in `core/battle/sim.pmr` turns them, beside what `formation.shifting` does already.
+- As now: the branch is dropped and this unit closes, since main meets the first criterion.
+- Only drawn: the branch lands as it is.
+In each case `origin/steps-back-at-a-halt` goes.
 
 ## Evidence
 - Fix round `664f470e..22d91fc1` (2026-12-30, the coder's figures, being verified; clips and logs in `gpc21:/scratch/agent2/horse-and-sword/U-P7FA2GQGFM5AUHLE-coder1/`): in the opening of `army_refused_flank` nobody of the standing company turns about, watched, played and at 100 ms (186, 185 and 170 before). Longest way back 31.5 m on main, now 4.4; turned and back within 1 s 104 on main, now 146; no turn faster than 720 degrees a second (4,900 before). A company sent 40 m to the rear: 38.7 m back on main, 2.1 now. 47 breakages each fail a test. The wire carries which companies stand, 3 bytes a snapshot in that battle, VERSION 29. Frame on rob1 as main's; placing the soldiers +0.10 ms at the median. All gates pass.
@@ -63,4 +63,6 @@ Then it lands and `origin/steps-back-at-a-halt` goes.
 - [ ] decision: values of drawing alone live in a document of their own (`gait.json`), as the rules read `units.json` and take it into their digest
 - [ ] backlog: at walking speeds under 0.7 m/s the feet cover less than half the ground, as the swing shrinks with the speed and the stride does not: men slide in a fight, and sideways
 - [ ] backlog: a slower turn about, with a step
+- [ ] backlog: a walk that lifts a foot; until then a step backwards cannot be told from one forwards, since every leg only swings
+- [ ] backlog, if the branch lands: a man of the second company in the two tests of a company that stands, with the first doing the opposite
 - [ ] backlog: the half of a wheeling company that falls back could face the way it goes in `core/`; company 6 of `army_refused_flank` wheels to and fro
