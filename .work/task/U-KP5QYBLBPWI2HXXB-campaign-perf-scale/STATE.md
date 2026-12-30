@@ -43,7 +43,10 @@ Out:
 - `stage6-battle-loop.ask.json` remains open on the dert shelf awaiting owner answers.
 
 ## Next
-Stage P1 is reviewed: APPROVE in the second round (`campaign-spike/reviews/perf-p1-review-r2.md` on the shelf). It is over when `mise run check` is green on its last commit. Then Stage P2, the wire, by `PLAN.md`; its first step is to hold the plan against what P1 left and cut it into pieces that can each be tested.
+Stage P1 is over: reviewed (APPROVE, `campaign-spike/reviews/perf-p1-review-r2.md` on the shelf) and `mise run check` green on `41e708f6`.
+1. Stage P2, the wire. Its design is from before P1 and before the word that nothing is owed, and it is heavy: change stamps at every place that alters the state, tombstones, a ring of events, four channels. Look first at a plainer one, in which the host keeps what each seat last confirmed and sends the records that differ from it. A survey of what the client reads from the world is under way for that. Then rewrite P2 in `DESIGN.md` and `PLAN.md`, in pieces that can each be tested, and have the plan reviewed before any code.
+2. Stages P3 and P4, by `PLAN.md`.
+
 The slowest day, 86-96 ms against 100, has little room. Should it need more, `ai_replan_minutes` 10 in place of 5 took about a tenth off on an earlier build, with nearly the same trade and chases; that is the owner's call.
 
 ## Evidence
@@ -81,7 +84,7 @@ The slowest day, 86-96 ms against 100, has little room. Should it need more, `ai
   - Finding 4 was a fault: caches rebuilt in a running world brought back paths over a ford since flooded. `test_a_closed_ford_stays_closed_when_the_caches_are_rebuilt` fails on the old code.
   - Found on the way (`be8587aa`): with more than 64 different tolls, a purse over 32,767 silver stopped the game. The new test stops on the old code at that cast.
 - **Reviewed code on quiet deb38 (`2026-12-30`, `5aafc5a2`, `campaign-spike/evidence/perf-p1-final-deb38.log`), 8 runs of ten days at 1000/5000:** slowest day 86.4-96.1 ms, seven of them under 90 (budget 100); frame p99 at most 0.13/0.16/0.57 ms at 1x/4x/12x (0.5/1.0/2.0); worst frame 0.82 ms (4.0); grid 61 ms (500); digest unchanged. Against `d87a68dc` in turn the mean day is the same, 84 ms, so the removals made it simpler and not faster.
-- **`mise run check` at `5aafc5a2`:** all but one test passed; `test_shipped_banners_fly_over_every_battle` in `client` ran over its 30 s with the host's load at 49, and passed when `client` ran alone (332 of 332). A green run on the last commit is still to come.
+- **`mise run check` at `5aafc5a2`:** all but one test passed; `test_shipped_banners_fly_over_every_battle` in `client` ran over its 30 s with the host's load at 49, and passed when `client` ran alone (332 of 332). The whole check then passed on `41e708f6`, the stage's last commit.
 - **Independent review of the stage, round 2 (`2026-12-30`, on `5aafc5a2`, shelf `campaign-spike/reviews/perf-p1-review-r2.md`):** APPROVE; all eight findings of round 1 closed, two new low ones. 40,000 damaged saves were all refused; 387 reloads over a week of the big world, 185 of them around the mornings, never parted from the world that ran on; the 641 definitions moved by the split are identical. The low findings are fixed: two tests for safeguards that had none (each fails when its safeguard is taken out), and the help texts, which still named one hour for all mornings.
 
 ## Harvest
