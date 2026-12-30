@@ -176,36 +176,45 @@ Rewritten on 2026-12-30 from measurements; `campaign_client/` and its shaders on
 
 **1. The land as a function of the place (`campaign_client/land.pmr`, new; takes the heights and masks out of `world_geom.pmr`)**
 
-- `Land.build` puts road pieces, river pieces, the discs of features, terraces, shallow fords and bridges into cells of 48 m, each into every cell that it can have a say in. The height that all settlements together give the land (a mean over all of them, smooth over 50 m and more) is worked out once on a lattice of 24 m and read off smoothly. No table of heights and no texture of the whole map is left.
-- `height_exact(land, x, z, cell_m)` has today's formulas. For a coarse mesh a river's bed is at least 0.75 cells wide on either side, so that no river falls between two corners of the mesh.
-- `height_at` is what everybody stands on: between the corners of a lattice of 3 m over the whole land. A corner comes out of the square that holds it, or is worked out; the answer is the same either way, so nothing jumps when a square is made.
+- `Land.build` puts road pieces, river pieces, the discs of features, terraces, shallow fords and bridges into cells of 48 m, each into every cell that it can have a say in, in the order of the map, since overlapping terraces depend on it. The height that all settlements together give the land (a mean over all of them) is worked out once on a lattice of 24 m and read off with a cubic. No table of heights and no texture of the whole map is left.
+- `height_exact(land, x, z, cell_m)` has today's formulas. A river's bed is carved only where the cell is narrower than 1.7 of the river's half width; further out the ground simply covers the water, and the river is painted on it (part 3).
+- *One noise for both sides.* Today the processor and the shader each have a `hash21` of their own, and the shader's falls apart far from the origin: at 2,400 m, 60 % of the pebbles equal their neighbour. Both get the same noise over whole numbers (`uvec2`), so that a painted bank lies where the height has it, and a wood where its trees stand. The shapes of the hills change a little by it.
+- `height_at` is what everybody stands on: between the corners of a lattice of 3 m over the whole land. A corner comes out of the square that holds it, or is worked out; the answer is the same either way, so nothing jumps when a square is made. The heights of settlements, portals and bridges are worked out once, since the map asks for all of them in every frame.
 - Road, bank and biome weights at a point, for placing things. Bridges, terraces, portals and the ground of a standoff are asked through the cells.
 - The mouse's ray is followed only between the land's highest and lowest height, in steps that grow with the distance, then halved.
 
 **2. Squares (`campaign_client/squares.pmr`, new: which squares, their slots and their meshes)**
 
-- The finest square is 96 m: 33 × 33 corners, 3 m apart, and a picture of 256² texels, 0.375 m each (a texel of today's roads in Vale is 1.125 m). Each level is twice as large with as many corners and texels. A square is drawn as four of the next level while the eye is nearer than 2.5 of its sides, so a texel is at most about 2.5 pixels at 1080p where the level changes; the smallest things that the still ground shows are 2.3 m.
-- A finest square nearer than 160 m is drawn with all its corners, every other square with every second one (a second list of indices, the same corners). Skirts close the cracks, between levels and between the two lists.
-- Counted for 4,000 random cameras on each map: 18 squares in Vale and 23 on the big map in the usual view, 50 and 65 in the 99th percentile; 17,000 triangles in the usual view and 38,000 to 44,000 in the 99th. Today it is 100,000 always.
-- 160 slots, the one unseen for longest given up first. A view with all the larger squares above it needs at most 80 in Vale and 120 on the big map. The coarsest squares cover all the land, are made at the start and stay. A square is only split once those of its quarters that are in view are ready, so there is never a hole nor anything drawn twice.
-- What is in view is made before the first frame; after that, in each frame, as many squares as are begun within 1 ms, at least one, the coarsest first, then the nearest. A square costs the processor 35 × 35 heights, one row more on each side for the slopes.
-- A river's water is one ribbon for the whole map, as today. Over coarse squares it is drawn a little nearer to the eye, so that a bank cut off by a large cell does not cover it.
+- The finest square is 96 m: 33 × 33 corners, 3 m apart, and a picture of 256² texels, 0.375 m each (a texel of today's roads in Vale is 1.125 m). Each level is twice as large with as many corners and texels.
+- A square is drawn as four of the next level once the eye is nearer than 2.5 of its sides, and stays so until the eye is further than 2.75. A texel is then at most about 2.5 pixels at 1080p where the level changes; the smallest things that the still ground shows are 2.3 m.
+- *A quarter that is not ready yet is drawn out of the larger square*, whose list of indices is laid out by quarters for this, each with skirts of its own. So there is never a hole, nothing is drawn twice, and what was already fine stays fine.
+- All squares are drawn with all their corners, only the finest ones further than 160 m with every second one. The cells are then 3 m up to 160 m, 6 m up to 480 and again up to 960 m, and grow from there with the distance. That is the mesh that the probe measured. With coarser cells the drawn ground would part from `height_at` by 3 m at 480 m, and parties would float.
+- Counted for random cameras: 18 squares in Vale and 23 on the big map in the usual view; 19,000 and 37,000 triangles in the usual view, 74,000 and 129,000 in the 99th percentile. Today it is 100,000 always.
+- Squares are made for a view a tenth wider than what is seen. There are 160 slots, the one unseen for longest given up first. A 16:9 window needs at most 137 with the larger squares above it, a 32:9 one up to 186: if no slot is free, the larger square is drawn. The coarsest squares cover all the land, are made at the start and stay.
+- What is in view is made before the first frame; after that, in each frame, as many squares as are begun within 1 ms, at least one, the coarsest first, then the nearest. A square costs the processor 35 × 35 heights, one row more on each side for the slopes: 0.1 to 0.5 ms on deb38, 0.7 at worst.
+- A river's water is one ribbon for the whole map, as today, at its true height.
 
 **3. A square's picture, painted once by the GPU**
 
-1. The road and river pieces that reach it, as quads, the greater value kept (`MAX` blending): road, paving, bank, covert way. A way is never thinner than 1.5 texels, so that it can be read from any height.
+1. The road and river pieces that reach it, as quads, the greater value kept (`MAX` blending): road, paving, bank, covert way, and the river itself where its bed is not carved. All pieces lie in one buffer that never changes, in the order of the cells, so a square draws one range for each row of cells and nothing is gathered. A way is never thinner than one texel, and is the fainter the more it had to be widened, or the far view of the big map would be a quarter road.
 2. The discs of features and settlements likewise: arable, woodland, highland, yard.
-3. The square's own mesh seen from straight above, with the still half of today's ground shader, into two RGBA8 layers: the root of the colour and how much is bare soil; the bump, the ruts and the covert way. What today fades with distance fades with the square's level.
-4. Three halvings of both. The picture reaches four texels over the edge on each side, so that neighbours agree when they are halved too.
+3. The square's own mesh seen from straight above, with the still half of today's ground shader, into two RGBA8 layers: the root of the colour and how much is bare soil; the bump, the ruts and the covert way. What today fades with distance (45 to 320 m) fades with the square's level; the fade over the hills (80 to 760 m) stays in the frame's shader.
+4. Three halvings of both. The picture reaches four texels over the edge on each side (264² in all), so that neighbours agree when they are halved too.
 
-What stays in each frame's shader: two fetches, the grass and pebbles of the last 130 m, wetness and puddles, the water's edge, the light on covert ways, sun, shadow, lamps, fog. Each square is told only of the lamps that reach it, at most eight.
+Simplified by this, and for the owner to judge on the sheet: road, yard and scree get wet alike; the wet bank loses its own fine noise; covert ways and banks are darkened by wetness like the rest; scree follows the slope between corners, so it can change a little with the level.
+
+What stays in each frame's shader: two fetches, the grass and pebbles of the last 130 m, wetness and puddles, the water's edge, the light on covert ways, sun, shadow, lamps, fog. Each square is told only of the lamps that reach it, all of them.
 
 **4. Blocks only where they are seen (`world_scene.pmr`)**
 
-- *Trees and boulders* stand on today's grid of 15.5 m with today's rules and seeds, over all the land, neither stretched nor cut at 560. They are placed and posed once for each group of 4 × 4 cells that comes near and kept while there is room. Nearer than 800 m all their blocks are drawn, up to 2,400 m only the few large ones, further away none.
-- *Settlements:* an actor whose blocks are the same at two different times is still; its blocks are made once and kept, the largest first, and a far settlement draws only those that are larger than 1.5 pixels. Folk, fires and flags are posed each frame, nearer than 500 m only.
-- *Parties:* 96 places of six, kept for as long as a party is in view (its index modulo 96, or the next free one), so its faces and horses stay the same when others come and go. Free places are filled with dummies outside the `frame` that `pose::pose` is given, which cost next to nothing. If there are more parties than places, the nearest have them; the others are shown by their plaques.
-- Groups, settlements and parties are held against the view, and against the sun's box if they can cast a shadow into it. What is left goes into the one stream buffer, the nearest first.
+- *Trees and boulders* stand on today's grid of 15.5 m with today's rules and seeds, over all the land, neither stretched nor cut at 560. They are placed and posed once for each group of 4 × 4 cells that comes near, within the same 1 ms as the squares and after them, the nearest first; until then a group is not drawn. The store holds 1,024 groups (752 were counted in view at most), the one unseen for longest goes first. Nearer than 800 m all their blocks are drawn, up to 2,400 m only the few large ones, further away none.
+- *Settlements:* an actor whose blocks are the same at two different times is still. The still blocks of all settlements are made once at the start, as today in one batch, the largest first within each settlement (35 ms and 22 MB for 1,000). A far settlement draws only those that are larger than 1.5 pixels.
+- *Lamps* are given out in each frame by every settlement within 960 m, the distance at which they have faded out today, whether or not the blocks of the lamp are still, and with the ids that they have today. Vale's opening view stands 426 to 578 m from its settlements.
+- *Folk and flags* are posed in each frame up to 800 m.
+- *Places:* `pose::pose` takes faces, coats and tints from the index in the batch, so whoever moves has a place of their own in it for as long as they are in view: 96 places of six for parties, 64 of twelve for a settlement's folk, both by their number modulo the places, or the next free one. Free places are filled with dummies of a kind without lamps, which stand at the one far-off spot that the `frame` given to `pose` does not show; the walk over the blocks skips them. The `frame` is made up for this: the real view would drop scaled and raised figures wrongly. With more owners than places the nearest have them, and one in place is only pushed out by one that is a tenth nearer; the other parties are shown by their plaques.
+- *Crossings:* standing bridges belong to the still blocks. Ford stones, ferries, skiffs and flood bars are worked out in each frame, as today, for the crossings in view.
+- *Markers:* rings, chevrons and the way's dashes as today, but a dash is held against the view before anybody asks for its height; a way over the big map has 800.
+- Groups, settlements, crossings and places are held against the view with their scaled reach at their real height, and against the sun's box if they can cast a shadow into it. What is left goes into the one stream buffer, the nearest first.
 
 **5. The frame (`world_render.pmr`)**
 
@@ -213,16 +222,22 @@ What stays in each frame's shader: two fetches, the grass and pebbles of the las
 - The near and far planes come from the camera: `near` is 0.8 of the way down to the highest thing on the land, at least 2 m and at most a quarter of the distance to what is looked at; `far` is just behind the furthest corner in view. Shadows fade out between 800 and 1,400 m, where their map covers only the middle of the view; Vale's camera ends at 792 m.
 - A resize waits until the window has kept its size for 0.1 s, and a minimised window draws nothing.
 
-**What it should come to** on the Intel card in Vale: shadow 0.5, blocks 4.5, ground 4 to 6 (the probe's 3.6 without lamps, and those lamps that do reach a square), sky 0.7, water 0.4, resolve and post 2.6, UI 0.3: 13 to 15 ms.
+**What it should come to**
+
+- *Intel card, Vale's opening view:* shadow 0.5, blocks 4.5, ground 4 to 5.2 (a lamp over the whole picture costs 0.2), sky 0.7, water 0.4, resolve and post 2.6, UI 0.3: 13 to 14.3 ms. Painting a square costs it about 0.5 ms more. The near view is not in the probe; it is measured as soon as the painted ground is there.
+- *Start on the big map:* about 1.1 s of the 1.5 allowed (pack 0.16, cells and lattice 0.16, renderer 0.44, host 0.14, the rest 0.2), put together from measured parts.
+- *Processor in Vale:* 2.9 ms p99 today, of 4.0. Making squares adds up to 1.7 ms to a frame, so the savings in posing have to pay for it.
 
 **Proofs**
 
-- *Heights and weights* against the plain sums over everything, which live on in the test: 10,000 places each in both packs and in the big one. Heights within 5 cm (the 24 m lattice), weights equal.
-- *Squares:* for some thousand cameras, the chosen ones cover what is seen exactly once; skirts reach lower than any gap; the camera thrown across the whole big map and through all zooms never finds a hole or needs a slot too many.
-- *Blocks:* nothing that a view without culling shows is missing, shadows from outside the view included. A party's blocks stay the same to the bit when others come and go.
-- *Rivers and roads* can be seen from every height: from straight above, along each of the big map's rivers, the water is never covered.
-- *Look:* Vale from near, middle and far, at noon, at dusk with lamps, in rain and in flood, before and after, on a dert sheet. The owner judges it.
-- *Cost:* criteria 1 and 4 in `STATE.md`, on deb19 and gpc21.
+- *Heights and weights* against the plain sums over everything, which live on in the test: 10,000 places each in both packs and in the big one. Heights within 7 cm (the 24 m lattice), weights equal.
+- *One noise:* the processor's and the shader's, at some thousand places up to 5,000 m from the origin.
+- *Standing on the ground:* on roads, in settlements and in the open, the drawn ground and `height_at` are less than 2 pixels apart at the distance from which a cell size is drawn.
+- *Squares:* for some thousand cameras, also at 21:9 and 32:9, the chosen ones cover what is seen exactly once; skirts reach lower than any gap; the camera thrown across the whole big map and through all zooms finds no hole, and panning turns nothing back to coarse that was fine.
+- *Blocks:* nothing that a view without culling shows is missing, shadows from outside the view included, and the lamps chosen are the same. The blocks of a party and of a settlement's folk stay the same to the bit when others come and go.
+- *Rivers* can be seen from every height: along each of the big map's rivers the water, or the river painted on the ground, is never covered.
+- *Look:* Vale from near, middle and far, at noon, at dusk with lamps, in rain and in flood, before and after, and the big map from far away, on a dert sheet. The owner judges it.
+- *Cost:* criteria 1 and 4 in `STATE.md`, on deb19 and gpc21, in four views: the overview, near (60 m), low over the ground, and a flight across the map with a zoom from near to far.
 
 **Order of work:** the steps P3.1 to P3.4 in `PLAN.md`.
 
@@ -247,5 +262,5 @@ Zero edits to forbidden `client/ui/{layout,draw}.pmr`!
 
 ## Risks & open questions
 - **Intel HD 630 at 1080p with 4x MSAA:** the probe's sum leaves 2 to 4 ms of room. If the real thing needs more than 16.67 ms, the choices go to the owner on a dert sheet; the look is never lowered silently.
-- **Memory of the pictures:** 160 slots are 112 MB, on the Intel card out of the machine's own memory. The big map needs up to 120 of them at once; Vale could do with 100.
-- **The price of a height:** 1,225 of them a square must stay well under a millisecond, or a fast flight over the big map shows coarse land for too long. Measured first, in step P3.1; a thread only if it has to be.
+- **Memory of the pictures:** 160 slots are 119 MB, on the Intel card out of the machine's own memory. Fewer would do for Vale (80), at the price of more painting.
+- **The near view on the Intel card:** grass, pebbles and puddles then fill the whole picture, and the probe did not look at it. If it is too dear, the finest squares take the grass into their picture.
