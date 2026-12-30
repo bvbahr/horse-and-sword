@@ -78,7 +78,7 @@ build_release() {
 
     rm -f "$stamp"
     # A killed build leaves its folder behind. One a day old has no build any more. Another task may be clearing it too.
-    find "$HAS_OUT" -mindepth 1 -maxdepth 1 -type d -name "$name.*" -mtime +0 -exec rm -rf {} + 2> /dev/null || true
+    find "$HAS_OUT" -mindepth 1 -maxdepth 1 -type d -name "$name.????????????" -mtime +0 -exec rm -rf {} + 2> /dev/null || true
     # Built in a folder of its own, the program is this run's even when another run builds the same one meanwhile.
     new=$(mktemp -d "$HAS_OUT/$name.XXXXXXXXXXXX")
     trap 'rm -rf "$new"' EXIT
