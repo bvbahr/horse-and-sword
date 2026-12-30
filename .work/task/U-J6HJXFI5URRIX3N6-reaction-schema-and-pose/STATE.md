@@ -36,11 +36,10 @@ Out:
 - Reference design doc: pushed on `dert` shelf at `m2-drive-handoff/s-body-reactions-plan-REPORT.md` (original copy `gpc21:/scratch/agent1/horse-and-sword/scratch/s-body-reactions-plan/REPORT.md`, §2–§3, §5.2 Task 2).
 
 ## Next
-Hold / handoff checkpoint (2026-12-30): Fix Round 1 is committed and pushed at `origin/reaction-schema-and-pose` (`32da1f4a`, strict 7-file scope, clean tree), resolving all 9 findings (`3 High, 5 Medium, 1 Low`) from `astra`'s Round 1 review (`7d7d4864`). Full R1 review, Fix Round 1 summary, and stamped proof/gate/bench logs are pushed on the `dert` shelf under `m2-drive-handoff/` (`U-J6HJXFI5URRIX3N6-*`).
-
-Next lead step:
-1. Run Verification Pass 1 (`astra`, read-only) on `origin/reaction-schema-and-pose` (`32da1f4a`, comparing delta `7d7d4864..32da1f4a` against `m2-drive-handoff/U-J6HJXFI5URRIX3N6-astra-r1-review.md` and the stamped `*-fix1.*` logs).
-2. On `APPROVE`: merge `origin/main` into `reaction-schema-and-pose`, run `mise run check` + cross-OS/fmt/line-starts/reuse/dp checks, land via `mise run land reaction-schema-and-pose`, harvest `## Harvest` items below, finalize & close `U-J6HJXFI5URRIX3N6`, remove the worktree/branch, and open `5n` Step 4 (`task/reaction-1p-tune-and-film` + owner `dert` sheet; see `m2-drive-handoff/s-body-reactions-plan-REPORT.md`).
+Re-scoped 2026-12-30 after the verification of the fix round (shelf, `m2-drive-handoff/U-J6HJXFI5URRIX3N6-astra-verify1.md`: 7 of 9 findings resolved, 2 at medium still open). Main is merged in and every gate passes at `4d9b2b97`.
+1. The clock of a watched battle wraps and replays old reactions. The fault is in `client/stage.pmr` on main, outside this unit's files: `U-L57OCJLLB6FQK22P` mends it and lands first. Then main comes in here, with a test in `client/pose_test.pmr` or `client/main_test.pmr` that a battle past its scene's length replays no reaction.
+2. The full detail with reactions on was never measured on the reference hosts: the lead measures `render-gate-full` against main and judged.
+Then gates, land, harvest, close, and `5n` Step 4 (`task/reaction-1p-tune-and-film`).
 
 ## Evidence
 - Branch `origin/reaction-schema-and-pose` at `32da1f4a` (`1055d6c6..32da1f4a`, 6 commits, strict 7-file scope: `content/render/reactions.json`, `client/{reactions,reactions_test,pose,pose_test,main,main_test}.pmr`, `+4153 / -64`, zero edits in `core/`, `dev/fit_arms/`, `.work/`, or other `content/render/*.json`).
