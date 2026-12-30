@@ -5,9 +5,10 @@
 - [x] Step 2a — `task/reaction-view-and-observer` (`U-SJPNU3FFZCIYED74`, merged `60aacea2`): `battle_view::Reaction` contract (`ReactKind`, `Reaction`, wrapping `u16` `seq`, `Hit > Blocked > Checked` rank) across `AgentView`, mechanical call sites, and `client/observer.pmr` direct in-process feeds with `begin_frame()`-scoped frame priority.
 - [x] Step 2b-i — `task/reaction-served-snapshot-and-checked` (`U-3PC7TV7FEJ2TCYK6`, merged `2b325b83`): `client/served.pmr` authoritative snapshot `state.react` edge feed (gated on monotonic `react_told_at`), universal attacker `Checked` (`Verdict.Blocked` + post-`show_stops` `detect_checked` + strictly monotonic `checked_land` watermarks), fresh join/stale/handover/death silence, and end-to-end loopback `served::take()` proofs.
 - [x] Step 2b-ii — `task/fight-down-judge-tick` (`U-POPJFRFRL3DPNOJ5`, merged `840b4171`): carry exact host `judge_tick` (`u32`) and 2-bit `react_gen` (0 extra bytes packed in existing `fate`/`packed` bytes) on `fight::Verdict` & `fight::Struck`, `fighter::Ruled`, Protocol v27, and Save v30 (`VERDICTS_MOST = 24`, `STRIKES_MOST = 52`, `PENDING_STRIKES_MOST = 64`, `DOWN_FRAMED_WORST_BYTES = 1163 <= 1200`), removing client-side judgement-window guessing.
-- [ ] Step 2b-iii — `task/reaction-served-early-victim-dedup` (`U-2KQYPHRPMFYVIP6X`, active): `client/served.pmr` low-latency victim `Verdict`/`Struck` activation (`L-WVA6SLHCGAFXVGKN`, pre-eclipse priority, last-write-wins equal-rank `Struck` coalescing) and exact point-tick `(judge_tick, react_gen)` bidirectional correlation against snapshot `state.react` (zero straddling ambiguity, zero arrival-order dependence, zero redraw drift, exact mod-3 wrap + handover handling).
+- [ ] Step 2b-iii-a — `task/reaction-correlator` (`U-2KQYPHRPMFYVIP6X`, active): pure, zero-I/O, preallocated reaction correlation state machine (`client/react_corr.pmr` + `client/react_corr_test.pmr`) handling forward early-victim retirement, exact `early_matches_state(retired.max_j, state_react)` coverage, order-independent reverse matching including mixed-fate mod-3 wraps (pre-bind deferred `Blocked` release on bind or strictly later tick), live-window `settled_hits`, handover/silent-floor fencing, and O(1) dead-victim no-op cleanup.
+- [ ] Step 2b-iii-b — `task/reaction-served-early-wiring` (`U-6RB2WN5N4HL76TDF`, queued after 2b-iii-a): thin integration of `client/react_corr.pmr` into `client/served.pmr` (`fight::Verdict` & 2-phase `PendingStruck`, `ReactBuffers.make()`, alive-to-dead transition pruning, handover/stale hooks) + end-to-end loopback `Served.join()` UDP tests in `client/served_test.pmr`.
 - [ ] Step 3 — `task/reaction-schema-and-pose` (after Step 2b-i): standalone `content/render/reactions.json` + `client/reactions.pmr`, post-layer waist/neck/shield/weapon kinematics in `client/pose.pmr` (all 24 humanoid bodies, `trunk_yaw`, bearer banner damping, `stand_again` death continuity), exhaustive `reach_of` culling proof, 1P `clear_m` clearance tests, and 5,000-agent `bench:render` verification.
-- [ ] Step 4 — `task/reaction-1p-tune-and-film` (after Step 2b-iii and Step 3): pure-visual `first_person_kick` comparison variant (`0°` default, zero aim mutation), tuning pass, and filmed 1P/3P (gore OFF & ON) comparison clips on an independently reviewed `dert` sheet for owner sign-off.
+- [ ] Step 4 — `task/reaction-1p-tune-and-film` (after Step 2b-iii-b and Step 3): pure-visual `first_person_kick` comparison variant (`0°` default, zero aim mutation), tuning pass, and filmed 1P/3P (gore OFF & ON) comparison clips on an independently reviewed `dert` sheet for owner sign-off.
 - [ ] Step 5 — `task/reaction-flashes-gate` (owner-gated on Step 4 sheet): apply owner tuning & 1P kick choice, retire owner-approved flash surface(s) (`client/results.pmr` and/or 1P crosshair hit/blocked strokes), and record decision amending `D-F5DKX2I3LIIYXQX3` if flashes retire before sound.
 
 ## Children
@@ -15,7 +16,8 @@
 - `U-SJPNU3FFZCIYED74` `task/reaction-view-and-observer` (closed, merged `60aacea2`)
 - `U-3PC7TV7FEJ2TCYK6` `task/reaction-served-snapshot-and-checked` (closed, merged `2b325b83`)
 - `U-POPJFRFRL3DPNOJ5` `task/fight-down-judge-tick` (closed, merged `840b4171`)
-- `U-2KQYPHRPMFYVIP6X` `task/reaction-served-early-victim-dedup` (active)
+- `U-2KQYPHRPMFYVIP6X` `task/reaction-correlator` (active)
+- `U-6RB2WN5N4HL76TDF` `task/reaction-served-early-wiring` (queued after `U-2KQYPHRPMFYVIP6X`)
 - `task/reaction-schema-and-pose`
 - `task/reaction-1p-tune-and-film`
 - `task/reaction-flashes-gate`
