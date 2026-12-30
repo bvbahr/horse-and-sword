@@ -1,0 +1,476 @@
+// Carries one patch after another from the host to a client over datagrams that may be lost, doubled or overtaken. A
+// patch is bytes to it and nothing more. It opens no socket and reads no clock: whoever does tells it the time and what
+// came in, and sends what it gives out.
+//
+// The host cuts a patch into parts and repeats each until the client says that it has it. What the client said last is
+// what counts, even where it says less than before: so it can ask for a whole patch again, and a word that was
+// overtaken on the way does no harm, since every part that comes in is answered with how things stand.
+import "std/bin"
+import "std/hash"
+import "std/math"
+import "../bytes"
+
+// The most bytes a datagram with a part holds, and how many of them say which part it is.
+pub let PART_DATAGRAM_BYTES = 1200
+let PART_HEADER_BYTES       = 40
+let PART_BYTES              = PART_DATAGRAM_BYTES - PART_HEADER_BYTES
+
+// A patch ends in a hash of its bytes.
+let PATCH_HASH_BYTES = 8
+
+// The most parts a client takes, 9 MB: at the limit below that is over half a minute, more than anybody waits.
+let PATCH_PARTS_MOST = 8192
+
+// The most bytes a patch has.
+pub let PATCH_BYTES_MOST = (PATCH_PARTS_MOST * PART_BYTES) - PATCH_HASH_BYTES
+
+// How many parts are on their way at once: as many as an acknowledgement has bits for.
+let PARTS_AHEAD = 64
+
+// A part goes again after the first wait, then after twice as long each time up to the longest.
+let RESEND_FIRST_S: f64   = 0.1
+let RESEND_LONGEST_S: f64 = 1.0
+
+// What may go to a seat, 2.5 Mbit/s, and what the network adds to each datagram (IPv6 and UDP), which counts too.
+pub let SEAT_BYTES_PER_S = 312500
+pub let NET_HEADER_BYTES = 48
+
+// A host sends in steps, so parts may run ahead of their rate by this long.
+let PARTS_BURST_S: f64 = 0.1
+
+// Motion never waits: this much of it may go right after parts have used up all they may.
+let MOTION_ROOM_BYTES = 2500
+
+// The rate of the parts: with the burst and the room for motion it keeps to the limit in every second, wherever that
+// second begins.
+let PARTS_BYTES_PER_S = f64(SEAT_BYTES_PER_S - MOTION_ROOM_BYTES) / (1.0 + PARTS_BURST_S)
+
+// A part that comes with another count of parts than the first one is dropped, but it may be the first that was bent.
+// After so many in a row, with none that fits between them, the client starts the patch over.
+let PART_MISFITS_MOST = 4
+
+// The kinds of these datagrams, after those of `Packet`.
+let KIND_PATCH_PART = 13
+let KIND_PATCH_ACK  = 14
+
+pub struct PatchPart {
+    pub host_incarnation: u64,
+    pub feed:             u64,
+    pub patch:            int,
+    pub part:             int,
+    pub parts:            int,
+    pub payload:          []u8,   // lies in the datagram it was read from
+}
+
+pub struct PatchAck {
+    pub seat:          int,
+    pub session_token: u64,
+    pub feed:          u64,
+    pub patch:         int,
+    pub first_missing: int,   // all parts before it have come; the count of parts once the patch is laid down
+    pub have:          u64,   // bit i: part first_missing + i has come; the hash of the patch once it is laid down
+}
+
+pub fn encode_patch_part(part: *PatchPart, allocator: *mut mem::Allocator) -> Array[u8] {
+    let mut sink = bytes::Sink.with_cap(mut allocator, PART_HEADER_BYTES + part.payload.len())
+    mut sink.tag(NET_MAGIC)
+    mut sink.put_i32(NET_VERSION)
+    mut sink.put_i32(KIND_PATCH_PART)
+    mut sink.put_u64(part.host_incarnation)
+    mut sink.put_u64(part.feed)
+    mut sink.put_i32(part.patch)
+    mut sink.put_i32(part.part)
+    mut sink.put_i32(part.parts)
+    mut sink.put_u8s(part.payload)
+    return sink.bytes
+}
+
+pub fn encode_patch_ack(ack: *PatchAck, allocator: *mut mem::Allocator) -> Array[u8] {
+    let mut sink = bytes::Sink.with_cap(mut allocator, 48)
+    mut sink.tag(NET_MAGIC)
+    mut sink.put_i32(NET_VERSION)
+    mut sink.put_i32(KIND_PATCH_ACK)
+    mut sink.put_i32(ack.seat)
+    mut sink.put_u64(ack.session_token)
+    mut sink.put_u64(ack.feed)
+    mut sink.put_i32(ack.patch)
+    mut sink.put_i32(ack.first_missing)
+    mut sink.put_u64(ack.have)
+    return sink.bytes
+}
+
+// Reads what every datagram begins with, which must say that it is of `kind`.
+fn open_patch_datagram(data: []u8, kind: int, allocator: *mut mem::Allocator) -> bytes::Source | bytes::Unusable {
+    let mut src = bytes::Source.over(mut allocator, data)
+    mut src.expect_tag(NET_MAGIC)                orelse return
+    let version = mut src.get_i32("net.version") orelse return
+    if version != NET_VERSION {
+        return bytes::Unusable(why = bytes::Why.OtherVersion(found = version, wanted = NET_VERSION))
+    }
+    let _kind = mut src.get_i32_in(kind, kind, "net.kind") orelse return
+    return src
+}
+
+// Reads a part, and refuses one that no host cuts.
+pub fn decode_patch_part(data: []u8, allocator: *mut mem::Allocator) -> PatchPart | bytes::Unusable {
+    let mut src = open_patch_datagram(data, KIND_PATCH_PART, mut allocator)        orelse return
+    let incarnation = mut src.get_u64("part.host_incarnation")                     orelse return
+    let feed        = mut src.get_u64("part.feed")                                 orelse return
+    let patch       = mut src.get_i32_in(1, bytes::NUMBER_MOST, "part.patch")      orelse return
+    let part        = mut src.get_i32_in(0, PATCH_PARTS_MOST - 1, "part.part")     orelse return
+    let parts       = mut src.get_i32_in(part + 1, PATCH_PARTS_MOST, "part.parts") orelse return
+    if incarnation == 0 or feed == 0 {
+        return bytes::Unusable(why = bytes::Why.Corrupt(what = "part.host_incarnation and part.feed must be non-zero"))
+    }
+    let payload = data.slice(PART_HEADER_BYTES, data.len())
+    let least   = if part == parts - 1 then 1 else PART_BYTES
+    if payload.len() < least or payload.len() > PART_BYTES {
+        return bytes::Unusable(why = bytes::Why.Corrupt(what = "part.payload has the wrong length"))
+    }
+    return PatchPart(host_incarnation = incarnation, feed = feed, patch = patch, part = part, parts = parts, payload = payload)
+}
+
+pub fn decode_patch_ack(data: []u8, allocator: *mut mem::Allocator) -> PatchAck | bytes::Unusable {
+    let mut src = open_patch_datagram(data, KIND_PATCH_ACK, mut allocator)           orelse return
+    let seat    = mut src.get_i32_in(0, MAX_SEATS - 1, "patch_ack.seat")             orelse return
+    let token   = mut src.get_u64("patch_ack.session_token")                         orelse return
+    let feed    = mut src.get_u64("patch_ack.feed")                                  orelse return
+    let patch   = mut src.get_i32_in(1, bytes::NUMBER_MOST, "patch_ack.patch")       orelse return
+    let missing = mut src.get_i32_in(0, PATCH_PARTS_MOST, "patch_ack.first_missing") orelse return
+    let have    = mut src.get_u64("patch_ack.have")                                  orelse return
+    mut src.finish()                                                                 orelse return
+    return PatchAck(seat = seat, session_token = token, feed = feed, patch = patch, first_missing = missing, have = have)
+}
+
+// When a part last went, and how long after that it goes again; the wait is 0 for one that has not gone yet.
+struct PartSent {
+    sent_s: f64,
+    wait_s: f64,
+}
+
+// The host's end of the feed of one seat.
+pub struct PatchSender {
+    host_incarnation: u64,
+    feed:             u64,
+    patch:            int,               // the patch on its way, else the last one laid down
+    parts:            int,               // of the patch on its way; 0 when there is none
+    stream:           Array[u8],         // that patch and its hash
+    sent:             Array[PartSent],   // for each of its parts
+    first_missing:    int,               // as the client said last
+    have:             u64,
+    clear_s:          f64,               // when all that has gone to the seat would be through at the rate of the parts
+    allocator:        *mut mem::Allocator,
+}
+
+pub fn PatchSender.create(allocator: *mut mem::Allocator) -> PatchSender {
+    return PatchSender(
+        host_incarnation = 0,
+        feed             = 0,
+        patch            = 0,
+        parts            = 0,
+        stream           = Array[u8].with_cap(mut allocator, 0),
+        sent             = Array[PartSent].with_cap(mut allocator, 0),
+        first_missing    = 0,
+        have             = 0,
+        clear_s          = 0.0,
+        allocator        = allocator,
+    )
+}
+
+// Begins a new feed, whose first patch is number 1, and gives up the patch on its way. What went to the seat in the
+// last second still counts against its limit.
+pub fn open_feed(sender: *mut PatchSender, host_incarnation: u64, feed: u64) {
+    assert(host_incarnation != 0 and feed != 0, "a feed and its host have numbers other than 0")
+    set sender.host_incarnation = host_incarnation
+    set sender.feed             = feed
+    set sender.patch            = 0
+    set sender.parts            = 0
+}
+
+pub fn patch_on_its_way(sender: *PatchSender) -> bool {
+    return sender.parts > 0
+}
+
+// Takes a copy of the next patch and sets it on its way. The one before must have been laid down.
+pub fn send_patch(sender: *mut PatchSender, patch: []u8) {
+    assert(sender.feed != 0, "a patch without a feed")
+    assert(not patch_on_its_way(sender), "patch ${sender.patch} is still on its way")
+    assert(patch.len() <= PATCH_BYTES_MOST, "a patch of ${patch.len()} bytes, more than a client takes")
+    set sender.patch += 1
+    mut sender.stream.clear()
+    mut sender.stream.extend(mut sender.allocator, patch)
+    bin::append_u64le(&mut sender.stream, mut sender.allocator, patch_hash(patch, sender.patch))
+    set sender.parts         = (sender.stream.len() + PART_BYTES - 1) / PART_BYTES
+    set sender.first_missing = 0
+    set sender.have          = 0
+    mut sender.sent.clear()
+    for _ in 0..sender.parts {
+        mut sender.sent.push(mut sender.allocator, PartSent(sent_s = math::NEG_INF, wait_s = 0.0))
+    }
+}
+
+// The number is hashed too, so that a patch is never taken for another.
+fn patch_hash(patch: []u8, number: int) -> u64 {
+    return hash::wyhash(patch, u64(number))
+}
+
+pub struct PartOut {
+    pub datagram: Array[u8],
+    pub again:    bool,   // it has gone before
+}
+
+// Of the parts that may go now, the one that is due longest. One that never went is due since ever, so on a long way,
+// where the answer takes longer than the first wait, repeats do not hold up what is new.
+fn due_part(sender: *PatchSender, now_s: f64) -> ?int {
+    let mut due: ?int = none
+    let mut due_s     = math::INF
+    for ahead in 0..min(PARTS_AHEAD, sender.parts - sender.first_missing) {
+        // The first goes even when it has come. That is so only of the last part, when the client has them all but has
+        // not said that the patch is laid down, and the repeat makes it say so again.
+        if ahead > 0 and ((sender.have >> ahead) & 1) == 1 {
+            continue
+        }
+        let part   = sender.first_missing + ahead
+        let next_s = sender.sent[part].sent_s + sender.sent[part].wait_s
+        if next_s <= now_s and next_s < due_s {
+            set due   = part
+            set due_s = next_s
+        }
+    }
+    return due
+}
+
+// The next datagram to send now; call it until there is none.
+pub fn next_part(sender: *mut PatchSender, now_s: f64, frame_alloc: *mut mem::Allocator) -> ?PartOut {
+    let part    = due_part(sender, now_s) orelse return
+    let start   = part * PART_BYTES
+    let payload = sender.stream.slice(start, min(start + PART_BYTES, sender.stream.len()))
+    let clear_s = clear_after(sender, now_s, PART_HEADER_BYTES + payload.len())
+    if clear_s > now_s + PARTS_BURST_S {
+        return none
+    }
+    set sender.clear_s    = clear_s
+    let wait_s            = sender.sent[part].wait_s
+    let again             = wait_s > 0.0
+    set sender.sent[part] = PartSent(sent_s = now_s, wait_s = if again {
+        min(2.0 * wait_s, RESEND_LONGEST_S)
+    } else {
+        RESEND_FIRST_S
+    })
+    let datagram = encode_patch_part(&PatchPart(
+        host_incarnation = sender.host_incarnation,
+        feed             = sender.feed,
+        patch            = sender.patch,
+        part             = part,
+        parts            = sender.parts,
+        payload          = payload,
+    ), mut frame_alloc)
+    return PartOut(datagram = datagram, again = again)
+}
+
+// Counts a datagram of `size` bytes that others sent to the seat, such as motion, against its limit.
+pub fn count_sent(sender: *mut PatchSender, now_s: f64, size: int) {
+    set sender.clear_s = clear_after(sender, now_s, size)
+}
+
+fn clear_after(sender: *PatchSender, now_s: f64, size: int) -> f64 {
+    return max(sender.clear_s, now_s) + (f64(size + NET_HEADER_BYTES) / PARTS_BYTES_PER_S)
+}
+
+// Takes what the client says, whose seat and token have been checked. True when it says that the patch on its way is
+// laid down, and the next can be sent.
+pub fn take_ack(sender: *mut PatchSender, ack: *PatchAck) -> bool {
+    let missing = sender.parts - ack.first_missing
+    if not patch_on_its_way(sender) or ack.feed != sender.feed or ack.patch != sender.patch or missing < 0 {
+        return false
+    }
+    if missing == 0 {
+        // The hash shows that the client speaks of this patch. To take a bent word for this one would end the feed: the
+        // host would go on, and the client wait for a patch that nobody sends any more.
+        if ack.have != bin::u64le(sender.stream, sender.stream.len() - PATCH_HASH_BYTES) {
+            return false
+        }
+        set sender.parts = 0
+        return true
+    }
+    // No client has parts that there are not.
+    if missing < PARTS_AHEAD and (ack.have >> missing) != 0 {
+        return false
+    }
+    let news                 = ack.first_missing > sender.first_missing or (ack.first_missing == sender.first_missing and (ack.have & ~sender.have) != 0)
+    set sender.first_missing = ack.first_missing
+    set sender.have          = ack.have
+    if news {
+        for part in ack.first_missing..min(ack.first_missing + PARTS_AHEAD, sender.parts) {
+            set sender.sent[part].wait_s = min(sender.sent[part].wait_s, RESEND_FIRST_S)
+        }
+    }
+    return false
+}
+
+// The client's end of its feed. The patch it gathers is always the one after the last it laid down.
+pub struct PatchReceiver {
+    host_incarnation: u64,
+    feed:             u64,         // 0 before the first
+    laid:             int,         // the last patch laid down; 0 before the first
+    laid_parts:       int,         // how many parts it had
+    laid_hash:        u64,         // and its hash
+    parts:            int,         // of the patch being gathered, as its first part said; 0 before one has come
+    misfits:          int,         // how many in a row said another count
+    first_missing:    int,
+    have:             u64,         // bit i: part first_missing + i has come
+    stream:           Array[u8],   // the parts, each in its place
+    stream_bytes:     int,         // where the last part ends, once it has come
+    handed_out:       bool,        // the patch is whole and the caller has it
+    say_laid:         bool,        // the host is to hear that the last patch is laid down
+    say_gathered:     bool,        // and what has come of the next
+    allocator:        *mut mem::Allocator,
+}
+
+pub fn PatchReceiver.create(allocator: *mut mem::Allocator) -> PatchReceiver {
+    return PatchReceiver(
+        host_incarnation = 0,
+        feed             = 0,
+        laid             = 0,
+        laid_parts       = 0,
+        laid_hash        = 0,
+        parts            = 0,
+        misfits          = 0,
+        first_missing    = 0,
+        have             = 0,
+        stream           = Array[u8].with_cap(mut allocator, 0),
+        stream_bytes     = 0,
+        handed_out       = false,
+        say_laid         = false,
+        say_gathered     = false,
+        allocator        = allocator,
+    )
+}
+
+// Listens to this feed from its first patch on, and to no other. The feed it listens to already goes on as it is, since
+// a Welcome may come twice.
+pub fn follow_feed(receiver: *mut PatchReceiver, host_incarnation: u64, feed: u64) {
+    if receiver.host_incarnation == host_incarnation and receiver.feed == feed {
+        return
+    }
+    set receiver.host_incarnation = host_incarnation
+    set receiver.feed             = feed
+    set receiver.laid             = 0
+    set receiver.laid_parts       = 0
+    set receiver.laid_hash        = 0
+    set receiver.say_laid         = false
+    set receiver.say_gathered     = false
+    drop_parts(mut receiver)
+}
+
+fn drop_parts(receiver: *mut PatchReceiver) {
+    set receiver.parts         = 0
+    set receiver.misfits       = 0
+    set receiver.first_missing = 0
+    set receiver.have          = 0
+    set receiver.handed_out    = false
+}
+
+// Takes a part that came in. True when it was missing, which shows that the feed goes on.
+pub fn take_part(receiver: *mut PatchReceiver, part: *PatchPart) -> bool {
+    if part.host_incarnation != receiver.host_incarnation or part.feed != receiver.feed {
+        return false
+    }
+    if part.patch == receiver.laid and part.parts == receiver.laid_parts {
+        set receiver.say_laid = true
+    }
+    if part.patch != receiver.laid + 1 {
+        return false
+    }
+    if receiver.parts > 0 and part.parts != receiver.parts {
+        set receiver.misfits += 1
+        if patch_is_whole(receiver) or receiver.misfits < PART_MISFITS_MOST {
+            return false
+        }
+        drop_parts(mut receiver)
+    }
+    set receiver.parts        = part.parts
+    set receiver.misfits      = 0
+    set receiver.say_gathered = true
+
+    // A part further ahead comes only if the host has not heard yet that all parts are wanted again.
+    let ahead = part.part - receiver.first_missing
+    if ahead < 0 or ahead >= PARTS_AHEAD or ((receiver.have >> ahead) & 1) == 1 {
+        return false
+    }
+    let start = part.part * PART_BYTES
+    let end   = start + part.payload.len()
+    if receiver.stream.len() < end {
+        mut receiver.stream.resize(mut receiver.allocator, end)
+    }
+    for index, byte in part.payload {
+        set receiver.stream[start + index] = byte
+    }
+    if part.part == part.parts - 1 {
+        set receiver.stream_bytes = end
+    }
+    set receiver.have = receiver.have | (u64(1) << ahead)
+    while (receiver.have & 1) == 1 {
+        set receiver.first_missing += 1
+        set receiver.have = receiver.have >> 1
+    }
+    if patch_is_whole(receiver) and not hash_is_right(receiver) {
+        drop_parts(mut receiver)
+    }
+    return true
+}
+
+fn patch_is_whole(receiver: *PatchReceiver) -> bool {
+    return receiver.parts > 0 and receiver.first_missing == receiver.parts
+}
+
+fn hash_is_right(receiver: *PatchReceiver) -> bool {
+    let size = receiver.stream_bytes - PATCH_HASH_BYTES
+    return size >= 0 and patch_hash(receiver.stream.slice(0, size), receiver.laid + 1) == bin::u64le(receiver.stream, size)
+}
+
+// Hands out the next patch once it is whole, and only once. It stays where it is until `patch_laid_down`, which the
+// caller owes for it.
+pub fn take_patch(receiver: *mut PatchReceiver) -> ?[]u8 {
+    if receiver.handed_out or not patch_is_whole(receiver) {
+        return none
+    }
+    set receiver.handed_out = true
+    return some(receiver.stream.slice(0, receiver.stream_bytes - PATCH_HASH_BYTES))
+}
+
+// The caller has laid down the patch that `take_patch` gave it.
+pub fn patch_laid_down(receiver: *mut PatchReceiver) {
+    assert(receiver.handed_out, "no patch was handed out")
+    set receiver.laid += 1
+    set receiver.laid_parts   = receiver.parts
+    set receiver.laid_hash    = bin::u64le(receiver.stream, receiver.stream_bytes - PATCH_HASH_BYTES)
+    set receiver.say_laid     = true
+    set receiver.say_gathered = false
+    drop_parts(mut receiver)
+}
+
+// The next acknowledgement to send; call it until there is none, once all that came in has been taken.
+pub fn next_ack(receiver: *mut PatchReceiver, seat: int, session_token: u64, frame_alloc: *mut mem::Allocator) -> ?Array[u8] {
+    let mut ack = PatchAck(
+        seat          = seat,
+        session_token = session_token,
+        feed          = receiver.feed,
+        patch         = receiver.laid,
+        first_missing = receiver.laid_parts,
+        have          = receiver.laid_hash,
+    )
+    if receiver.say_laid {
+        set receiver.say_laid = false
+    } else if receiver.say_gathered {
+        set receiver.say_gathered = false
+        set ack.patch             = receiver.laid + 1
+        // Only a patch that is laid down has no part missing: of one that is whole, the last is named and said to be here.
+        let whole             = patch_is_whole(receiver)
+        set ack.first_missing = if whole then receiver.parts - 1 else receiver.first_missing
+        set ack.have          = if whole then 1 else receiver.have
+    } else {
+        return none
+    }
+    return encode_patch_ack(&ack, mut frame_alloc)
+}
