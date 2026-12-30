@@ -73,3 +73,4 @@ Stage P1, from the unreviewed checkpoint `30fd5914` (base `136a1616`):
 <!-- Harvest candidates for decisions/learnings/backlog. -->
 - [ ] process: cap delegated perf-optimization loops with explicit diff-size, iteration, and noisy-host stop rules so monolithic files do not bloat before quiet-host profiling
 - [ ] learning: a digest recorded from the optimised path proves only that it repeats itself; parity needs the digest of the plain path on the same world size
+- [ ] decision: the campaign steps every marching party each minute, with no timing wheel (owner agreed, 2026-12-30): the wheel saved about 22 ms of a simulated day and nothing visible in a frame, and every reader of a position had to know of it; worth another look for skipping many days at once or far more than 5,000 parties
