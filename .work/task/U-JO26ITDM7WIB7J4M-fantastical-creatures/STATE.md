@@ -1,5 +1,5 @@
 ---
-phase: execute
+phase: finalize
 parent: U-JM45EQVSSFFE54JJ
 owner:
   - BR; agent2's lead
@@ -37,6 +37,6 @@ The owner leans (2026-12-30) towards a separate game for the creatures, not a mo
      - [ ] backlog: …    → record backlog
      - [ ] process: …    → retrospective (change the process, or drop it)
 -->
-- [ ] learning: a body of 0.9 m radius or more is refused by the content check, because every weapon down to the cudgel (1.3 m) must reach from centre to centre; blows drawn for a man pass over a man when the body is twice the size, and the check says so
-- [ ] backlog: reckon a weapon's reach to the edge of the body it hits, so that a body wider than 0.85 m can be in a battle
-- [ ] backlog: a reach per blow of a weapon, blows no guard stops, weight in pushing, and body parts of a four-legged fighter without a rider (each small; group by the owner's choice)
+- [x] learning: a body of 0.9 m radius or more is refused by the content check, because every weapon down to the cudgel (1.3 m) must reach from centre to centre; blows drawn for a man pass over a man when the body is twice the size, and the check says so (moved to fantastic-battle, where this task goes on)
+- [x] backlog: reckon a weapon's reach to the edge of the body it hits, so that a body wider than 0.85 m can be in a battle (moved to fantastic-battle, where this task goes on)
+- [x] backlog: a reach per blow of a weapon, blows no guard stops, weight in pushing, and body parts of a four-legged fighter without a rider (each small; group by the owner's choice) (moved to fantastic-battle, where this task goes on)
