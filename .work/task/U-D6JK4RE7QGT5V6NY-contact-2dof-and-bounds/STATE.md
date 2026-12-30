@@ -1,5 +1,5 @@
 ---
-phase: execute
+phase: finalize
 parent: U-52SSQNBTD6VKASUS
 owner:
   - BR; agy lead
@@ -28,15 +28,13 @@ Out: `core/battle/{strikes,world,runner,session,sim}.pmr` (Tasks 3–4); `core/n
 
 
 ## Next
-Implement 2-DOF mounted contact frames, tight per-span bounds, `overlaps_start` `-went` fix, `sooner` `who` tie-break, and same-origin proofs in worktree `/scratch/agent1/horse-and-sword/contact-2dof-and-bounds`.
+
 
 ## Evidence
-<!-- Proof against success_criteria: test runs, commits, measurements. -->
+- Implemented 2-DOF mounted `Form.seat` + `stills`/`moveds` split, tight per-span `Span.far_m` / `Forms.span_far_m` bounds, `Stand` separate-seat wide-field subtraction (`seen_by` / `seen_horse_by`), `overlaps_start` start-of-tick `-went` offsets, deterministic `sooner` `who < best.who` tie-break, `reach.pmr` `Stand.aligned` rounding parity, `bake_bytes_needed` `Array[Form]` accounting, and same-origin `client/pose_test.pmr` proofs across commits `16408216` + `af457e12`, merged `--no-ff` into `main` at `b2f2f3f4`.
+- Independent `astra` review (`horse-and-sword.contact-2dof-and-bounds-review`): Round 1 returned `CHANGES_REQUESTED` (1H/2M/1L); Fix Round 1 (`af457e12`) resolved all 4 findings; Verification Pass 1 returned **`APPROVE` (0H/0M/0L)**.
+- Proofs & gates on merged code (`6080a158` → `b2f2f3f4`): `forms_test` 11/11, `contact_test` 17/17 (including wide-field `±100,000 m` 2,000-trial 2-DOF fuzz with 0 violations and 0 brute-force mismatches, `steps_against` unequal-step seeded-best assertions), `reach_test` 9/9, `pose_test` 32/32 (true same-origin `<= 5.0 mm` without `pivot_relative_origin` / `84.5 mm` workaround), `mise run check` PASS, cross-OS `linux/macos/windows` `--deny-warnings` PASS, bit-identical `mise run net:hash` (`0x34a5b8fbf1cdd8de` 1t==4t), `mise run save:resume` 4/4 PASS, zero `content/` edits.
 
 ## Harvest
-<!-- Candidates found along the way. Finalize promotes or drops every unchecked item:
-     - [ ] decision: …   → record decision
-     - [ ] learning: …   → record learning
-     - [ ] backlog: …    → record backlog
-     - [ ] process: …    → retrospective (change the process, or drop it)
--->
+- [x] learning: Keep `Stand` seat offsets separate from agent origins so wide-field contact frames subtract origins first (`L-S6J4ZZFS5XLTAQFI`)
+- [x] learning: Reach query `Stand` frames must match `farthest_box_z_bound` rounding order and `bake_bytes_needed` must include `Form` array bytes (`L-3CQYTIGH7DLIUSIV`)
