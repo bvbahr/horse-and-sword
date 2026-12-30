@@ -2,7 +2,7 @@
 phase: execute
 parent: U-52SSQNBTD6VKASUS
 owner:
-  - BR; agy lead
+  - BR; agent2's lead
 created: 2026-12-30
 success_criteria:
   - core/bytes.pmr adds strict 1-byte bool codecs (put_bools/get_bools rejecting bytes outside 0..1 under both SameContent and EditedContent) and core/save/header.pmr bumps Save VERSION 30 -> 31

@@ -2,7 +2,7 @@
 phase: execute
 parent: U-YYHEYD4N4Z4PVPFX
 owner:
-  - BR; agy lead
+  - BR; agent2's lead
 created: 2026-12-29
 success_criteria:
   - Blows are decided by what the drawn weapon physically touches under D-ENMXGY6ZVKDLQPSP (shields raised or at rest block, any weapon in the way blocks, comrades stop blows with zero damage and no comrade on_block/react/AT_YOU, starts-inside at strike tick 0 when==0.0 blocks immediately, and unblocked head-on spear stops a horse per D-2YLXXFG42LOA5CWF)

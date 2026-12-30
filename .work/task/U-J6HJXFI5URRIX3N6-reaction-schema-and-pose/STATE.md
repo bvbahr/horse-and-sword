@@ -2,7 +2,7 @@
 phase: execute
 parent: U-6SKE3CVEM5GY7IKZ
 owner:
-  - BR; agy lead
+  - BR; agent2's lead
 created: 2026-12-30
 success_criteria:
   - Standalone content/render/reactions.json and client/reactions.pmr load and strictly validate moddable reaction parameters against melee.aims with zero changes to poses.json, bodies.json, core/battle/forms.pmr, or dev/fit_arms
