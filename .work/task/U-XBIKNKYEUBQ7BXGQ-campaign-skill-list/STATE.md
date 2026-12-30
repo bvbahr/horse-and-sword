@@ -9,7 +9,7 @@ success_criteria:
   - A pack skill may name the battle skill it stands for; the loader reads the battle's skill rules with the pack and refuses a name they do not have, and a battle skill that no skill or more than one names, each with a message that says what to fix; Melee (vale) and Blades (vale_alt) name one_handed
   - The battle's skill rules are part of the content digest, so a save or a client with other rules is refused
   - 'A witness with Scouting above 100 is found at the distance they see: the search is bounded by the highest Scouting anyone has, kept in the world, set when it is made or loaded and never found by a scan of all people in a tick'
-  - A company cannot recruit past the size its leader's Command allows, by troop or by bundle, with a test for each, and the loader no longer needs a largest Command
+  - The loader no longer needs a largest Command, and recruiting that would take a company's load capacity past MAX_LOAD_CAPACITY_KG is refused, by troop and by bundle, with a test for each and one that a company of any Command stays within the limits the world relies on
   - mise run check and mise run run:campaign-smoke pass on the committed code, and no file in content/battle or core/battle/{contact,melee,sim,ai}.pmr changes
 ---
 

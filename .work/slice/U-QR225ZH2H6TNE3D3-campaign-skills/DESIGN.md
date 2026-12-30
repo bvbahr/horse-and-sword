@@ -20,8 +20,10 @@ nothing without them.
 the bench's made land), and so does `skill_factors`, a fixed multiplier for each person and skill, which is a talent by
 another name (D-UDVIVHE7ZSLQRODQ); its values are multiplied into the authored scores. Two places use the cap as the largest
 there can be. The search for witnesses (`chronicle.pmr`) gets the highest Scouting anyone has, kept as a value of the world
-set when a world is made or loaded and renewed when a score rises, never by a scan of all people. The check of a company's
-size at loading (`load.pmr`) becomes one at recruiting, in `recruit_troop` and `recruit_company_bundle`.
+set when a world is made or loaded and renewed when a score rises, never by a scan of all people. The loader
+(`load.pmr`) works out from the cap of Command the most a company could ever carry and refuses a pack that goes past the
+limit; that becomes a check at recruiting, in `recruit_troop` and `recruit_company_bundle`, which refuse a company larger
+than its leader's Command allows already.
 
 **Weapon familiarity** (the second half of D-NI7THLLXTDZ7TRCR) is the owner's choice (sheet, question `familiarity`). The
 design is written for "later": every fighter counts as familiar with what they hold, so 50 means as fast as an ordinary
