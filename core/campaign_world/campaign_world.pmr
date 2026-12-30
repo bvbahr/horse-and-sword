@@ -12,6 +12,9 @@ pub let CMD_TEXT_MAX_BYTES         = 120         // cap on player-authored label
 pub let MAX_NAV_CELLS              = 262144      // fail-closed NavGrid cell budget across all content packs (up to 512x512)
 pub let MAX_WAYPOINTS              = 64          // fixed waypoint buffer per party for continuous 2D paths
 pub let MAX_ROUTE_HOPS             = 256         // fixed graph-route hop buffer per party
+pub let ROUTE_CACHE_SLOTS          = 32768       // road routes kept, in 4-way sets
+pub let ROUTE_CACHE_HOPS           = 262144      // hops of the kept road routes, wraps via epoch
+pub let EVENT_TEXT_SLAB_BYTES      = 262144      // texts of occurrences and encounters
 pub let MAX_NAV_EXPANSIONS         = 16384       // deterministic NavGrid A* expansion cap (Arrived / Partial / Blocked)
 pub let MAX_TRACKS                 = 65536       // bounded deterministic ring buffer for ground tracks
 pub let MAX_LOAD_CAPACITY_KG       = 1000000.0   // shared fail-closed load capacity ceiling across loader and Save v4
@@ -673,7 +676,7 @@ pub struct NavPlanner {
 // The straight piece of way a party is on, so that `step_movement_fast` can move it with a few multiplications. On a road
 // both limits are values of `leg_done`; off it they are the km still to go.
 pub struct PartyFastLeg {
-    pub base_spd_day: f64,   // km/day before weather and night: > 0.0 on a road, < 0.0 off it, 0.0 when no leg is armed
+    pub base_spd_day: f64,   // `party_pace_km_day`, or 0.0 when no leg is armed
     pub cell_limit:   f64,   // where the party leaves its PartySpatialGrid cell, or hard_limit if that comes first
     pub hard_limit:   f64,   // where the straight piece ends
     pub x0:           f64,   // road: where `leg_done` 0.0 lies on the segment's line; off it: the point the way was planned to
@@ -681,7 +684,7 @@ pub struct PartyFastLeg {
     pub dir_x:        f64,   // road: map km per km of `leg_done`; off it: unit direction
     pub dir_y:        f64,
     pub len_ratio:    f64,   // road: km along the polyline per km of `leg_done`
-    pub seg_idx:      i32,   // road: segment in EdgePolyCache, or -1 where it touches a crossing portal, which changes the speed
+    pub on_road:      bool,
     pub chase_tid:    i32,   // off it: the chased party, or -1
 }
 
@@ -1103,16 +1106,6 @@ pub struct RouteCacheEntry {
     pub pad:         u8,
 }
 
-// A track to stamp once every party has moved. `flush_deferred_tracks` goes by ascending `party_id`, so that a run repeats.
-pub struct TrackDueItem {
-    pub party_id:     i32,
-    pub pad:          i32,
-    pub x_km:         f64,
-    pub y_km:         f64,
-    pub heading_rad:  f64,
-    pub speed_km_day: f64,
-}
-
 // What the carter AI reads of each carter, in the order it visits them.
 pub struct CarterAiSlot {
     pub pid:        i32,
@@ -1130,49 +1123,27 @@ pub struct RaiderSnap {
     pub wait_until: i32,
 }
 
-// 64-byte exact 1-cache-line precomputed directional polyline segment (zero runtime divisions/offsets).
-pub struct EdgePolyDirSeg {
-    pub x0:          f64,    // seg_x0 = seg_ax + seg_dx * offset
-    pub y0:          f64,    // seg_y0 = seg_ay + seg_dy * offset
-    pub slope_x:     f64,    // slope_x = seg_dx * scale
-    pub slope_y:     f64,    // slope_y = seg_dy * scale
-    pub end_done:    f64,    // min(edge_length_km - 1e-7, seg_end_done)
-    pub heading_rad: f64,    // fwd_rad or rev_rad
-    pub bound_cum:   f64,    // fwd: cum_len[s]; rev: prev_cum[s] (exact bit-for-bit segment walk bound)
-    pub single_cell: i32,    // >= 0 when segment lies strictly inside one PartySpatialGrid cell; -1 otherwise
-    pub is_valid:    bool,   // false when the segment has no length
-    pub has_portal:  bool,   // touches a CrossingPortal NavCell
-}
-
-// 64-byte packed polyline segment (1 cache line instead of 8 separate arrays).
+// A straight piece of a road in one direction of travel. `leg_done` km into the road a party stands at
+// `x0 + leg_done * slope_x`, `y0 + leg_done * slope_y`.
 pub struct EdgePolySeg {
-    pub seg_ax:  f64,
-    pub seg_ay:  f64,
-    pub seg_dx:  f64,
-    pub seg_dy:  f64,
-    pub cum_len: f64,   // cumulative arc-length at end of segment
-    pub inv_len: f64,
-    pub fwd_rad: f64,
-    pub rev_rad: f64,
+    pub x0:          f64,
+    pub y0:          f64,
+    pub slope_x:     f64,
+    pub slope_y:     f64,
+    pub end_done:    f64,    // the `leg_done` at which the next segment begins
+    pub heading_rad: f64,
+    pub is_crossing: bool,   // runs through the cells of a crossing portal, where parties are slower
 }
 
-// 40-byte packed per-edge polyline metadata.
 pub struct EdgePolyMeta {
-    pub seg_start:      i32,
-    pub seg_end:        i32,
-    pub total_len:      f64,
-    pub inv_total_len:  f64,
-    pub edge_length_km: f64,
-    pub len_ratio:      f64,
+    pub seg_start: i32,   // the segments of the way from `from_node`; as many for the way back follow them
+    pub seg_count: i32,
+    pub len_ratio: f64,   // km along the polyline per km of `leg_done`
 }
 
-// Precomputed road polyline arc-lengths, directional linear parameters, and segment tangents built once in `World.create`.
-// Enables O(log W_seg) curved-road sampling and O(1) single-cache-line segment advance with zero `sqrt`/`atan2`/div per tick.
 pub struct EdgePolyCache {
-    pub meta:     Array[EdgePolyMeta],
-    pub segs:     Array[EdgePolySeg],
-    pub segs_fwd: Array[EdgePolyDirSeg],
-    pub segs_rev: Array[EdgePolyDirSeg],
+    pub meta: Array[EdgePolyMeta],
+    pub segs: Array[EdgePolySeg],
 }
 
 // Intrusive doubly-linked 2D spatial grids over outdoor alive parties (O(1) cell update, zero steady-state alloc).
@@ -1315,13 +1286,6 @@ pub struct World {
     pub party_wait_until:              Array[i32],
     pub fleeing_bits:                  Array[u64],
     pub chasing_bits:                  Array[u64],                  // bitset of parties in MoveOrderKind.ChaseParty (avoids PartyState load in R/W AI)
-    pub track_due_scratch:             Array[TrackDueItem],
-    pub track_due_len:                 int,
-    pub track_due_bits:                Array[u64],                  // 632B L1 bitset of parties with pending deferred tracks (zero-sort ascending)
-    pub track_due_hi:                  [2]u64,                      // 128-bit 2-word summary mask over track_due_bits (O(1) empty-word skip)
-    pub track_due_pos:                 Array[i32],                  // first scratch index per party (fast single-track-per-party path)
-    pub track_due_has_dup:             bool,
-    pub slow_mover_bits:               Array[u64],
     pub edge_route_cache:              Array[graph::FastEdge],
     pub adj_edge_route_cache:          Array[graph::FastAdjEdge],   // CSR-ordered sequential adjacency edges for ALT
     pub has_parallel_node:             Array[bool],                 // false for nodes whose incident edges have distinct endpoints
@@ -1330,7 +1294,6 @@ pub struct World {
     pub min_edge_cost_per_euclid_km:   f64,
     pub cur_track_ttl_min:             int,
     pub edge_closure_gen:              int,
-    pub fast_graph_edge_gen:           int,
     pub max_edge_toll:                 int,
     pub route_scratch:                 Array[int],                  // reusable MAX_ROUTE_HOPS buffer (zero stack memset)
     pub route_cache:                   Array[RouteCacheEntry],
@@ -1352,13 +1315,10 @@ pub struct World {
     pub right_hash_mask:               int,
     pub active_right_indices:          Array[int],
     pub next_right_expiry_min:         int,
-    pub rights_indexed_len:            int,
     pub active_offer_indices:          Array[int],
     pub next_offer_deadline_min:       int,
-    pub offers_indexed_len:            int,
     pub open_obligation_indices:       Array[int],
     pub next_oblig_deadline_min:       int,
-    pub obligs_indexed_len:            int,
     pub open_obl_by_target_head:       Array[int],                  // per-target-node open haul obligation linked list
     pub open_obl_by_target_next:       Array[int],
     pub resident_head:                 Array[int],                  // per-node intrusive doubly-linked resident person index
@@ -1367,7 +1327,6 @@ pub struct World {
     pub resident_node:                 Array[int],
     pub person_account_head:           Array[int],                  // per-person account linked list
     pub person_account_next:           Array[int],
-    pub accounts_indexed_len:          int,
     pub active_mover_bits:             Array[u64],                  // bitset of active traveling parties for O(1) AI idle check
     pub prev_sync_bits:                Array[u64],                  // parties needing one-tick prev_x/prev_y/prev_heading snap
     pub prev_sync_ids:                 Array[i32],
@@ -1399,7 +1358,6 @@ pub struct World {
     pub rs_near3_mask:                 Array[u64],
     pub rs_near4_mask:                 Array[u64],
     pub rw_safe_until:                 Array[i32],                  // parties.len() * 4 B: exact isotropic safe-until minute for Raider/Warden AI skip
-    pub next_sched_due_min:            int,
     pub sched_heap_pid:                Array[int],                  // indexed binary min-heap of docked scheduled parties
     pub sched_heap_due:                Array[int],
     pub sched_heap_pos:                Array[int],                  // parties.len(); heap index or -1
