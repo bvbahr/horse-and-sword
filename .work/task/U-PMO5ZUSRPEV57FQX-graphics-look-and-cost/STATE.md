@@ -25,7 +25,7 @@ Out: landing any of them; another art direction than gritty_lowfi; creatures, wh
 
 
 ## Next
-Wait for the frame-cost report (branch gfx-cost) and check its figures; the looks are in and checked. Then put both on one dert sheet for the owner, with the before-and-after pictures and the three walking clips.
+Wait for the frame-cost report (branch gfx-cost) and check its figures; the looks are in, checked, and picked by the owner (D-IAW2EATKRWUNNWPJ; built in U-6IGK7TKXZMWI73SH). Then a dert sheet for the ways to cut a frame's time, which also asks about the glow at dusk, the one look left open.
 
 ## Evidence
 - Looks: nine prototypes on branch gfx-look (07d56aac), worn with `--looks`, off by default. The lead looked through all twelve before-and-after pairs, and measured the card again on gpc21 with the card idle, 5,000 soldiers, both orders: the five cheap looks (noise, horizon, light, foliage, ground) +0.138 and -0.134 ms, where the worker had 0.13; all nine +0.77 and -0.62 ms, where the worker had 0.95 to 1.19 while others used the card.
