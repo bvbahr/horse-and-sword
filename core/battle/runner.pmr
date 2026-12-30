@@ -1,32 +1,59 @@
-// Runs ticks of a world, with the steer phase spread over worker threads. Workers need no job system: the phase
-// is one loop over agents whose iterations write only their own entries, the world's arrays are laid out once
-// at setup, and a worker allocates nothing, so pomar's rule that a worker cannot make an arena costs it nothing.
-// Workers are woken at the start of each steer phase and the caller waits for the last piece to be steered, not
-// for the workers, so a worker that wakes late costs the tick nothing. That is all the scheduling there is, and
-// which thread steers which agent cannot change the outcome.
+// Runs ticks of a world, spreading per-agent parallel phases (`Steer`, and when `contact_hits` is enabled `Stand` and
+// `Strike`) over worker threads. Workers need no job system: each parallel phase writes only its own agent slice, the
+// world's arrays are laid out once at setup, and a worker allocates nothing.
+//
+// Multi-phase dispatch uses generation-checked conditional CAS claims (`D-RPXTEBYEFLLWUSEA`): each claim atomically
+// packs `(generation, phase_kind, next_agent)`, so a late worker from an earlier phase or generation can never execute
+// the wrong phase or touch `pending` for a finished phase. In `Phase.Stand`, each chunk folds its worker-local max
+// displacement into `max_went_bits` before `pending.done()`, so `w.max_went_m` is bit-identical across 1t and 4t.
 import "std/thread"
 import "./sim"
+import "./strikes"
 import "./world"
 
 // Agents a thread takes at a time. Big enough that taking a piece is rare next to steering it, small enough that
 // the pieces of a tick spread evenly when the fighting is in a few of them.
 let CHUNK = 64
 
+enum WorkKind {
+    Idle,
+    Steer,
+    Stand,
+    Strike,
+}
+
+let NEXT_MASK  = 0x0fffffff
+let KIND_SHIFT = 28
+let KIND_MASK  = 0x7
+let GEN_SHIFT  = 31
+let GEN_MOST   = 0x3fffffff
+
+fn pack_claim(gen: int, kind: WorkKind, next: int) -> int {
+    return (gen << GEN_SHIFT) | (int(kind) << KIND_SHIFT) | (next & NEXT_MASK)
+}
+
 pub enum Phase {
     March,
     Grid,
     Steer,
+    Stand,
+    Strike,
     Resolve,
 }
 
 // What the caller and the workers share. The caller keeps it where it is until the runner is stopped.
 pub struct Shared {
-    next_agent: thread::AtomicInt,   // the first agent of the next piece
-    pending:    thread::WaitGroup,   // pieces not yet steered this tick
+    claim:         thread::AtomicInt,   // packed (gen << 31) | (kind << 28) | next_agent; 0 when idle
+    max_went_bits: thread::AtomicInt,   // IEEE-754 u32 bits of max finite non-negative f32 went_m in Phase.Stand
+    pending:       thread::WaitGroup,   // pieces not yet finished in the active phase
 }
 
 pub fn Shared() -> Shared {
-    return Shared.with_fields(next_agent = thread::AtomicInt(0), pending = thread::WaitGroup())
+    return Shared.with_fields(
+        claim         = thread::AtomicInt(0),
+        max_went_bits = thread::AtomicInt(0),
+        pending       = thread::WaitGroup(),
+    )
 }
 
 struct Worker {
@@ -40,9 +67,10 @@ pub own struct Runner {
     shared:  *Shared,
     wakes:   Array[thread::Channel[int]],
     threads: Array[own thread::Thread[int]],
+    gen:     int,
 }
 
-// Starts `workers` threads that help the caller's own thread steer.
+// Starts `workers` threads that help the caller's own thread run parallel phases.
 pub #alloc fn Runner.start(allocator: *mut mem::Allocator, workers: int, w: *mut world::World, shared: *Shared) -> own Runner {
     let mut wakes   = Array[thread::Channel[int]].with_cap(mut allocator, workers)
     let own threads = Array[own thread::Thread[int]].with_cap(mut allocator, workers)
@@ -51,7 +79,7 @@ pub #alloc fn Runner.start(allocator: *mut mem::Allocator, workers: int, w: *mut
         mut wakes.push(mut allocator, wake)
         mut threads.push(mut allocator, own #alloc thread::spawn(work, Worker(world = w, shared = shared, wake = wake)))
     }
-    return Runner(world = w, shared = shared, wakes = wakes, threads = own threads)
+    return Runner(world = w, shared = shared, wakes = wakes, threads = own threads, gen = 0)
 }
 
 // Ends the workers.
@@ -65,26 +93,90 @@ pub fn stop(runner: own Runner) {
 }
 
 fn work(mut worker: Worker) -> int {
-    let mut steered = 0
+    let mut handled = 0
     for _ in worker.wake {
-        set steered += steer_pieces(mut worker.world, worker.shared)
+        set handled += work_pieces(mut worker.world, worker.shared)
     }
-    return steered
+    return handled
 }
 
-// Takes pieces until there are none, and says how many agents it steered.
-fn steer_pieces(w: *mut world::World, shared: *Shared) -> int {
-    let mut steered = 0
+// Order-preserving lock-free max on finite non-negative f32 bit patterns (sign bit always 0).
+fn update_max_f32(slot: *thread::AtomicInt, val: f32) {
+    if not (val > 0.0) {
+        return
+    }
+    let bits = int(#bitcast(u32, val))
     loop {
-        let first = shared.next_agent.add(CHUNK)
+        let cur = slot.load()
+        if bits <= cur {
+            return
+        }
+        if slot.compare_exchange(cur, bits) {
+            return
+        }
+    }
+}
+
+// Claims pieces via generation-checked CAS until the active phase has none left, and returns how many agents it ran.
+// When `only_gen > 0`, stops if the claim has moved past that generation.
+fn work_pieces(w: *mut world::World, shared: *Shared, only_gen: int = 0) -> int {
+    let mut handled = 0
+    loop {
+        let state = shared.claim.load()
+        let kind  = WorkKind((state >> KIND_SHIFT) & KIND_MASK)
+        if kind == WorkKind.Idle {
+            return handled
+        }
+        let gen = state >> GEN_SHIFT
+        if only_gen > 0 and gen != only_gen {
+            return handled
+        }
+        let first = state & NEXT_MASK
         if first >= w.count {
-            return steered
+            return handled
         }
         let last = min(first + CHUNK, w.count)
-        sim::steer(mut w, first, last)
-        set steered += last - first
+        let next = pack_claim(gen, kind, last)
+        if not shared.claim.compare_exchange(state, next) {
+            continue
+        }
+        if kind == {
+            WorkKind.Steer => sim::steer(mut w, first, last)
+            WorkKind.Stand => {
+                let local_max = strikes::stand(mut w, first, last)
+                update_max_f32(&shared.max_went_bits, local_max)
+            }
+            WorkKind.Strike => strikes::strike(mut w, first, last)
+            WorkKind.Idle   => {}
+        }
+        set handled += last - first
         shared.pending.done()
     }
+}
+
+fn dispatch(runner: *mut Runner, kind: WorkKind) {
+    let mut w = runner.world
+    if kind == WorkKind.Stand {
+        runner.shared.max_went_bits.store(0)
+    }
+    let chunks = (w.count + CHUNK - 1) / CHUNK
+    if chunks <= 0 {
+        return
+    }
+    set runner.gen = if runner.gen >= GEN_MOST then 1 else runner.gen + 1
+    let gen        = runner.gen
+    // Count pieces before publishing the generation claim so a waking worker can never finish an uncounted piece.
+    runner.shared.pending.add(chunks)
+    runner.shared.claim.store(pack_claim(gen, kind, 0))
+    for wake in runner.wakes {
+        // A worker that has not yet answered the last wake will read the published generation claim when it does.
+        if wake.len() == 0 {
+            wake.send(1)
+        }
+    }
+    let _ = work_pieces(mut w, runner.shared, only_gen = gen)
+    runner.shared.pending.wait()
+    runner.shared.claim.store(0)
 }
 
 // Runs one tick. `probe` is called as each phase completes, for whoever times phases.
@@ -96,18 +188,19 @@ pub fn tick(runner: *mut Runner, probe: #block(phase: Phase)) {
     probe(Phase.March)
     sim::build_grid(mut w)
     probe(Phase.Grid)
-    // The pieces are counted before they can be taken, or a late worker could finish one that was never counted.
-    runner.shared.pending.add((w.count + CHUNK - 1) / CHUNK)
-    runner.shared.next_agent.store(0)
-    for wake in runner.wakes {
-        // A worker that has not yet answered the last wake will help with this tick when it does.
-        if wake.len() == 0 {
-            wake.send(1)
-        }
-    }
-    let _ = steer_pieces(mut w, runner.shared)
-    runner.shared.pending.wait()
+    dispatch(mut runner, WorkKind.Steer)
     probe(Phase.Steer)
+    if w.melee.contact_hits {
+        dispatch(mut runner, WorkKind.Stand)
+        set w.max_went_m = #bitcast(f32, u32(runner.shared.max_went_bits.load()))
+        probe(Phase.Stand)
+        dispatch(mut runner, WorkKind.Strike)
+        probe(Phase.Strike)
+    } else {
+        set w.max_went_m = 0.0
+        probe(Phase.Stand)
+        probe(Phase.Strike)
+    }
     sim::resolve(mut w)
     probe(Phase.Resolve)
 }

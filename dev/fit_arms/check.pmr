@@ -1,0 +1,2573 @@
+// Drift checker comparing base and fitted content directly over core/shapes and core/battle/melee.
+// Evaluates full hierarchical FK across all 40 blow samples and all guard poses with zero client/ deps.
+import "std/build"
+import "std/json"
+import "std/math"
+import "std/os"
+import "std/path"
+import "../../core/battle/melee"
+import "../../core/content/reader"
+import "../../core/shapes/bodies"
+import "../../core/shapes/poses"
+import "./fk"
+import "./math3"
+import "./spec"
+
+pub error CheckError {
+    why: Str,
+}
+
+pub #impl(core::fmt) fn format(err: CheckError, w: *mut string::Writer) {
+    write(mut w, "fit_arms check: ${err.why}")
+}
+
+pub struct CheckConfig {
+    pub rig_filter:     Str,
+    pub max_strike_mm:  f64,
+    pub max_landing_mm: f64,
+    pub max_overall_mm: f64,
+    pub max_guard_mm:   f64,
+    // Evaluated across all 40 blow samples (raise, strike, follow, recover) and all guards.
+    pub max_flat_deg: f64,
+}
+
+pub fn CheckConfig.default() -> CheckConfig {
+    return CheckConfig(
+        rig_filter     = "",
+        max_strike_mm  = 25.0,
+        max_landing_mm = 25.0,
+        max_overall_mm = 70.0,
+        max_guard_mm   = 5.0,
+        max_flat_deg   = 15.0,
+    )
+}
+
+pub struct DriftEntry {
+    pub rig_id:      Str,
+    pub item_kind:   Str,
+    pub item_name:   Str,
+    pub chain_name:  Str,
+    pub strike_mm:   f64,
+    pub landing_mm:  f64,
+    pub guard_mm:    f64,
+    pub overall_mm:  f64,
+    pub flat_deg:    f64,
+    pub passed:      bool,
+    pub fail_reason: Str,
+}
+
+pub struct CheckReport {
+    pub ok:       bool,
+    pub entries:  Array[DriftEntry],
+    pub failures: Array[DriftEntry],
+}
+
+pub struct ContentTexts {
+    pub bodies_json: Str,
+    pub poses_json:  Str,
+    pub melee_json:  Str,
+    pub tuning_json: ?Str,
+}
+
+pub struct FittedContentTexts {
+    pub bodies_json: ?Str,
+    pub poses_json:  Str,
+    pub melee_json:  ?Str,
+    pub tuning_json: ?Str,
+}
+
+let TURN_ANG_TOL_DEG: f64  = 0.15
+let TURN_SHIFT_TOL_M: f64  = 0.001
+let PARRY_ANG_TOL_DEG: f64 = 0.001
+let PARRY_SHIFT_TOL_M: f64 = 0.0001
+let TICK_HZ_MIN: int       = 1
+let TICK_HZ_MAX: int       = 1000
+
+struct ExtraLimbPair {
+    id:       Str,
+    base_idx: int,
+    fit_idx:  int,
+}
+
+struct SecondaryBodyPair {
+    body_id:    Str,
+    base_geom:  fk::RigGeom,
+    fit_geom:   fk::RigGeom,
+    base_sh_m0: math3::Vec3,
+    fit_sh_m0:  math3::Vec3,
+    base_sh_m1: math3::Vec3,
+    fit_sh_m1:  math3::Vec3,
+    base_sh_m2: math3::Vec3,
+    fit_sh_m2:  math3::Vec3,
+}
+
+struct BlowChainAcc {
+    w_strike_mm:  f64,
+    w_landing_mm: f64,
+    w_overall_mm: f64,
+    w_flat_deg:   f64,
+    s_strike_mm:  f64,
+    s_landing_mm: f64,
+    s_overall_mm: f64,
+    s_flat_deg:   f64,
+}
+
+struct TurnCheckAcc {
+    reason:       String,
+    max_ang_deg:  f64,
+    max_shift_mm: f64,
+}
+
+fn limb_name_or_none(rig: *poses::Rig, idx: int) -> Str {
+    if idx < 0 or idx >= rig.limbs.len() {
+        return "<none>"
+    }
+    return rig.limbs[idx].id
+}
+
+fn find_rig_body_slot(rig: *poses::Rig, shapes: *bodies::Bodies, body_id: Str) -> int {
+    for slot, body_idx in rig.bodies {
+        if body_idx >= 0 and body_idx < shapes.bodies.len() and shapes.bodies[body_idx].id == body_id {
+            return slot
+        }
+    }
+    return -1
+}
+
+fn spec_has_nonzero_turn(fit_spec: *spec::FitSpec, rig: *poses::Rig, rules: *melee::Rules) -> bool {
+    for kind_idx, kind in rules.kinds {
+        let blow = &rig.blows[kind_idx] orelse continue
+        if blow.through != none and abs(spec::through_lead_for(fit_spec, kind)) > 0.0 {
+            return true
+        }
+        if spec::turn_mag(spec::blow_turn_for(fit_spec, kind, "wind_up")) > 0.0 {
+            return true
+        }
+        if blow.through != none and spec::turn_mag(spec::blow_turn_for(fit_spec, kind, "through")) > 0.0 {
+            return true
+        }
+        if spec::turn_mag(spec::blow_turn_for(fit_spec, kind, "strike")) > 0.0 {
+            return true
+        }
+        if blow.follow != none and spec::turn_mag(spec::blow_turn_for(fit_spec, kind, "follow")) > 0.0 {
+            return true
+        }
+    }
+    for aim in rules.aims {
+        if spec::turn_mag(spec::guard_turn_for(fit_spec, aim)) > 0.0 {
+            return true
+        }
+    }
+    return false
+}
+
+struct AuthoredHorseStop {
+    stand_ms:  int,
+    front_deg: f64,
+}
+
+struct AuthoredMeleeFields {
+    release_ms:          int,
+    cock_hold_ms:        int,
+    shield_guard_deg:    f64,
+    bare_guard_deg:      f64,
+    torso_turn_deg:      f64,
+    mounted_pivot_deg_s: f64,
+    horse_stop:          ?AuthoredHorseStop,
+}
+
+fn to_finite_f32(value: f64) -> ?f32 {
+    if not math::is_finite(value) or abs(value) > math::MAX_F32 {
+        return none
+    }
+    return some(f32(value))
+}
+
+fn f64_same_as_core_f32(base_val: f64, fit_val: f64) -> bool {
+    let base_f32 = to_finite_f32(base_val) orelse return false
+    let fit_f32  = to_finite_f32(fit_val)  orelse return false
+    return fit_f32 == base_f32
+}
+
+fn require_json_int(allocator: *mut mem::Allocator, obj: *json::Value, key: Str, label: Str) -> int | CheckError {
+    let field = json::get(obj, key) orelse {
+        return CheckError(why = fmt(mut allocator, "'${label}' is missing required integer '${key}'"))
+    }
+    return json::as_int(&field) orelse {
+        return CheckError(why = fmt(mut allocator, "'${label}' field '${key}' must be an integer"))
+    }
+}
+
+fn require_json_f64(allocator: *mut mem::Allocator, obj: *json::Value, key: Str, label: Str) -> f64 | CheckError {
+    let field = json::get(obj, key) orelse {
+        return CheckError(why = fmt(mut allocator, "'${label}' is missing required number '${key}'"))
+    }
+    let raw = json::as_f64(&field) orelse {
+        return CheckError(why = fmt(mut allocator, "'${label}' field '${key}' must be a number"))
+    }
+    if to_finite_f32(raw) == none {
+        return CheckError(why = fmt(mut allocator, "'${label}' field '${key}' must be finite and within f32 range, got ${raw}"))
+    }
+    return raw
+}
+
+fn AuthoredMeleeFields.parse(allocator: *mut mem::Allocator, text: Str, label: Str) -> AuthoredMeleeFields | CheckError {
+    let val = json::Value.parse(mut allocator, text) orelse err {
+        return CheckError(why = fmt(mut allocator, "invalid JSON in '${label}' at byte ${err.at}: ${err.why}"))
+    }
+    if json::kind(&val) != json::Kind.Object {
+        return CheckError(why = fmt(mut allocator, "'${label}' root must be a JSON object"))
+    }
+    let release_ms                     = require_json_int(mut allocator, &val, "release_ms", label)       orelse return
+    let cock_hold_ms                   = require_json_int(mut allocator, &val, "cock_hold_ms", label)     orelse return
+    let shield_guard_deg               = require_json_f64(mut allocator, &val, "shield_guard_deg", label) orelse return
+    let bare_guard_deg                 = require_json_f64(mut allocator, &val, "bare_guard_deg", label)   orelse return
+    let torso_turn_deg                 = require_json_f64(mut allocator, &val, "torso_turn_deg", label)   orelse return
+    let mounted_pivot_deg_s = require_json_f64(mut allocator, &val, "mounted_pivot_deg_s", label)         orelse return
+    let horse_stop: ?AuthoredHorseStop = if let hs_val = json::get(&val, "horse_stop") {
+        if json::kind(&hs_val) != json::Kind.Object {
+            return CheckError(why = fmt(mut allocator, "'${label}' field 'horse_stop' must be a JSON object"))
+        }
+        let hs_label  = fmt(mut allocator, "${label} horse_stop")
+        let stand_ms  = require_json_int(mut allocator, &hs_val, "stand_ms", hs_label)  orelse return
+        let front_deg = require_json_f64(mut allocator, &hs_val, "front_deg", hs_label) orelse return
+        some(AuthoredHorseStop(stand_ms = stand_ms, front_deg = front_deg))
+    } else {
+        none
+    }
+    return AuthoredMeleeFields(
+        release_ms          = release_ms,
+        cock_hold_ms        = cock_hold_ms,
+        shield_guard_deg    = shield_guard_deg,
+        bare_guard_deg      = bare_guard_deg,
+        torso_turn_deg      = torso_turn_deg,
+        mounted_pivot_deg_s = mounted_pivot_deg_s,
+        horse_stop          = horse_stop,
+    )
+}
+
+fn parse_tick_hz_json(allocator: *mut mem::Allocator, text: Str, label: Str) -> int | CheckError {
+    let mut root = reader::Reader.open(mut allocator, label, text) orelse err {
+        return CheckError(why = fmt(mut allocator, "invalid '${label}': ${err}"))
+    }
+    return mut root.integer("tick_hz", TICK_HZ_MIN, TICK_HZ_MAX) orelse err {
+        let why = err.why
+        return if why as reader::Why.{
+            OutOfRange => CheckError(why = fmt(mut allocator, "'${label}' field 'tick_hz' must be in ${TICK_HZ_MIN}..${TICK_HZ_MAX}: ${err}"))
+            else       => CheckError(why = fmt(mut allocator, "invalid '${label}': ${err}"))
+        }
+    }
+}
+
+// Rig-wide waist height narrowed to core f32 precision, matching emit.pmr's waist_y_f32.
+fn rig_waist_y(base_rig: *poses::Rig, base_geom: *fk::RigGeom) -> f64 {
+    let waist_f32 = if base_geom.hips_idx >= 0 {
+        base_rig.limbs[base_geom.hips_idx].joint.y
+    } else {
+        to_finite_f32(base_geom.trunk_joint.y) orelse f32(0.84)
+    }
+    return f64(waist_f32)
+}
+
+fn append_reason(allocator: *mut mem::Allocator, buf: *mut String, part: Str) {
+    if buf.len() > 0 {
+        mut buf.push_str(mut allocator, "; ")
+    }
+    mut buf.push_str(mut allocator, part)
+}
+
+fn in_chain(chain: [3]int, idx: int) -> bool {
+    return chain[0] == idx or chain[1] == idx or chain[2] == idx
+}
+
+fn turn_max_ang(turn: math3::Turn64) -> f64 {
+    return max(abs(turn.pitch_deg), max(abs(turn.roll_deg), abs(turn.yaw_deg)))
+}
+
+fn turn_max_shift(turn: math3::Turn64) -> f64 {
+    return max(abs(turn.shift.x), max(abs(turn.shift.y), abs(turn.shift.z)))
+}
+
+fn compare_turns_with_tol(
+    allocator:    *mut mem::Allocator,
+    acc:          *mut TurnCheckAcc,
+    label:        Str,
+    actual:       math3::Turn64,
+    expected:     math3::Turn64,
+    ang_tol_deg:  f64,
+    shift_tol_m:  f64,
+    ang_decimals: int,
+) {
+    let dp       = abs(actual.pitch_deg - expected.pitch_deg)
+    let dr       = abs(actual.roll_deg - expected.roll_deg)
+    let dy       = abs(actual.yaw_deg - expected.yaw_deg)
+    let dx       = abs(actual.shift.x - expected.shift.x)
+    let dy_s     = abs(actual.shift.y - expected.shift.y)
+    let dz       = abs(actual.shift.z - expected.shift.z)
+    let ang_err  = max(dp, max(dr, dy))
+    let sh_err_m = max(dx, max(dy_s, dz))
+    if ang_err > acc.max_ang_deg {
+        set acc.max_ang_deg = ang_err
+    }
+    if (sh_err_m * 1000.0) > acc.max_shift_mm {
+        set acc.max_shift_mm = sh_err_m * 1000.0
+    }
+    if dp > ang_tol_deg {
+        append_reason(
+            mut allocator,
+            &mut acc.reason,
+            fmt(mut allocator, "${label} pitch ${Fixed.from(actual.pitch_deg, ang_decimals)} deg != expected ${Fixed.from(expected.pitch_deg, ang_decimals)} deg"),
+        )
+    }
+    if dr > ang_tol_deg {
+        append_reason(
+            mut allocator,
+            &mut acc.reason,
+            fmt(mut allocator, "${label} roll ${Fixed.from(actual.roll_deg, ang_decimals)} deg != expected ${Fixed.from(expected.roll_deg, ang_decimals)} deg"),
+        )
+    }
+    if dy > ang_tol_deg {
+        append_reason(
+            mut allocator,
+            &mut acc.reason,
+            fmt(mut allocator, "${label} yaw ${Fixed.from(actual.yaw_deg, ang_decimals)} deg != expected ${Fixed.from(expected.yaw_deg, ang_decimals)} deg"),
+        )
+    }
+    if sh_err_m > shift_tol_m {
+        append_reason(
+            mut allocator,
+            &mut acc.reason,
+            fmt(mut allocator, "${label} shift diff ${Fixed.from(sh_err_m * 1000.0, 2)} mm > ${Fixed.from(shift_tol_m * 1000.0, 2)} mm"),
+        )
+    }
+}
+
+fn compare_turns(
+    allocator: *mut mem::Allocator,
+    acc:       *mut TurnCheckAcc,
+    label:     Str,
+    actual:    math3::Turn64,
+    expected:  math3::Turn64,
+) {
+    compare_turns_with_tol(mut allocator, mut acc, label, actual, expected, TURN_ANG_TOL_DEG, TURN_SHIFT_TOL_M, 1)
+}
+
+fn effective_blow_limb_turn(blow: *poses::Blow, limb_idx: int, pose_name: Str) -> math3::Turn64 {
+    let wind_turn = if blow.wind_up.moves[limb_idx] {
+        math3::Turn64.from_pose_turn(blow.wind_up.turns[limb_idx])
+    } else {
+        math3::REST64
+    }
+    let strike_turn = if blow.strike.moves[limb_idx] {
+        math3::Turn64.from_pose_turn(blow.strike.turns[limb_idx])
+    } else {
+        math3::REST64
+    }
+    return if pose_name == {
+        "wind_up" => wind_turn
+        "strike"  => strike_turn
+        "through" => {
+            if let through = &blow.through {
+                if through.pose.moves[limb_idx] {
+                    math3::Turn64.from_pose_turn(through.pose.turns[limb_idx])
+                } else {
+                    math3::turn_blend(wind_turn, strike_turn, f64(through.share))
+                }
+            } else {
+                strike_turn
+            }
+        }
+        "follow" => {
+            if let follow = &blow.follow {
+                if follow.pose.moves[limb_idx] {
+                    math3::Turn64.from_pose_turn(follow.pose.turns[limb_idx])
+                } else {
+                    strike_turn
+                }
+            } else {
+                strike_turn
+            }
+        }
+        else => strike_turn
+    }
+}
+
+fn guard_limb_turn(guard: *poses::Guard, limb_idx: int) -> math3::Turn64 {
+    return if guard.pose.moves[limb_idx] {
+        math3::Turn64.from_pose_turn(guard.pose.turns[limb_idx])
+    } else {
+        math3::REST64
+    }
+}
+
+fn check_body_pose(
+    allocator:  *mut mem::Allocator,
+    acc:        *mut TurnCheckAcc,
+    pose_label: Str,
+    fit_spec:   *spec::FitSpec,
+    turn_mag:   f64,
+    expected:   spec::RoundedBody,
+    base_geom:  *fk::RigGeom,
+    fit_geom:   *fk::RigGeom,
+    base_hips:  math3::Turn64,
+    base_trunk: math3::Turn64,
+    fit_hips:   math3::Turn64,
+    fit_trunk:  math3::Turn64,
+) {
+    let hips_label  = fmt(mut allocator, "${pose_label} hips")
+    let trunk_label = fmt(mut allocator, "${pose_label} trunk")
+    if turn_mag > 0.0 {
+        if fit_spec.use_hips {
+            if fit_geom.hips_idx < 0 {
+                let ang_err = turn_max_ang(expected.hips)
+                let sh_mm   = turn_max_shift(expected.hips) * 1000.0
+                if ang_err > acc.max_ang_deg {
+                    set acc.max_ang_deg = ang_err
+                }
+                if sh_mm > acc.max_shift_mm {
+                    set acc.max_shift_mm = sh_mm
+                }
+                append_reason(
+                    mut allocator,
+                    &mut acc.reason,
+                    fmt(mut allocator, "${pose_label} missing 'hips' limb (expected yaw ${Fixed.from(expected.hips.yaw_deg, 1)} deg)"),
+                )
+            } else {
+                compare_turns(mut allocator, mut acc, hips_label, fit_hips, expected.hips)
+            }
+        } else if fit_geom.hips_idx >= 0 {
+            compare_turns(mut allocator, mut acc, hips_label, fit_hips, math3::REST64)
+        }
+
+        if fit_geom.trunk_idx < 0 {
+            let ang_err = turn_max_ang(expected.trunk)
+            let sh_mm   = turn_max_shift(expected.trunk) * 1000.0
+            if ang_err > acc.max_ang_deg {
+                set acc.max_ang_deg = ang_err
+            }
+            if sh_mm > acc.max_shift_mm {
+                set acc.max_shift_mm = sh_mm
+            }
+            append_reason(
+                mut allocator,
+                &mut acc.reason,
+                fmt(
+                    mut allocator,
+                    "${pose_label} missing 'trunk' limb (expected pitch ${Fixed.from(expected.trunk.pitch_deg, 1)}, roll ${Fixed.from(expected.trunk.roll_deg, 1)}, yaw ${Fixed.from(expected.trunk.yaw_deg, 1)} deg)",
+                ),
+            )
+        } else {
+            compare_turns(mut allocator, mut acc, trunk_label, fit_trunk, expected.trunk)
+        }
+        return
+    }
+
+    if base_geom.hips_idx < 0 {
+        if fit_geom.hips_idx >= 0 {
+            compare_turns(mut allocator, mut acc, hips_label, fit_hips, math3::REST64)
+        }
+    } else if fit_geom.hips_idx >= 0 {
+        compare_turns(mut allocator, mut acc, hips_label, fit_hips, base_hips)
+    } else {
+        compare_turns(mut allocator, mut acc, hips_label, math3::REST64, base_hips)
+    }
+
+    if base_geom.trunk_idx < 0 {
+        if fit_geom.trunk_idx >= 0 {
+            compare_turns(mut allocator, mut acc, trunk_label, fit_trunk, math3::REST64)
+        }
+    } else if fit_geom.trunk_idx >= 0 {
+        compare_turns(mut allocator, mut acc, trunk_label, fit_trunk, base_trunk)
+    } else {
+        compare_turns(mut allocator, mut acc, trunk_label, math3::REST64, base_trunk)
+    }
+}
+
+fn DriftEntry.for_blow(
+    allocator:  *mut mem::Allocator,
+    rig_id:     Str,
+    kind:       Str,
+    chain_name: Str,
+    strike_mm:  f64,
+    landing_mm: f64,
+    overall_mm: f64,
+    flat_deg:   f64,
+    cfg:        CheckConfig,
+) -> DriftEntry {
+    let mut reason = String.with_cap(mut allocator, 0)
+    if strike_mm > cfg.max_strike_mm {
+        append_reason(mut allocator, &mut reason, fmt(mut allocator, "strike ${Fixed.from(strike_mm, 2)} mm > limit ${Fixed.from(cfg.max_strike_mm, 2)} mm"))
+    }
+    if landing_mm > cfg.max_landing_mm {
+        append_reason(mut allocator, &mut reason, fmt(mut allocator, "landing ${Fixed.from(landing_mm, 2)} mm > limit ${Fixed.from(cfg.max_landing_mm, 2)} mm"))
+    }
+    if overall_mm > cfg.max_overall_mm {
+        append_reason(mut allocator, &mut reason, fmt(mut allocator, "overall ${Fixed.from(overall_mm, 2)} mm > limit ${Fixed.from(cfg.max_overall_mm, 2)} mm"))
+    }
+    if flat_deg > cfg.max_flat_deg {
+        append_reason(mut allocator, &mut reason, fmt(mut allocator, "flat ${Fixed.from(flat_deg, 2)} deg > limit ${Fixed.from(cfg.max_flat_deg, 2)} deg"))
+    }
+    let passed = reason.len() == 0
+    return DriftEntry(
+        rig_id      = rig_id,
+        item_kind   = "blow",
+        item_name   = kind,
+        chain_name  = chain_name,
+        strike_mm   = strike_mm,
+        landing_mm  = landing_mm,
+        guard_mm    = 0.0,
+        overall_mm  = overall_mm,
+        flat_deg    = flat_deg,
+        passed      = passed,
+        fail_reason = reason.as_str(),
+    )
+}
+
+fn DriftEntry.for_guard(
+    allocator:  *mut mem::Allocator,
+    rig_id:     Str,
+    aim:        Str,
+    chain_name: Str,
+    guard_mm:   f64,
+    flat_deg:   f64,
+    cfg:        CheckConfig,
+) -> DriftEntry {
+    let mut reason = String.with_cap(mut allocator, 0)
+    if guard_mm > cfg.max_guard_mm {
+        append_reason(mut allocator, &mut reason, fmt(mut allocator, "guard ${Fixed.from(guard_mm, 2)} mm > limit ${Fixed.from(cfg.max_guard_mm, 2)} mm"))
+    }
+    if flat_deg > cfg.max_flat_deg {
+        append_reason(mut allocator, &mut reason, fmt(mut allocator, "flat ${Fixed.from(flat_deg, 2)} deg > limit ${Fixed.from(cfg.max_flat_deg, 2)} deg"))
+    }
+    let passed = reason.len() == 0
+    return DriftEntry(
+        rig_id      = rig_id,
+        item_kind   = "guard",
+        item_name   = aim,
+        chain_name  = chain_name,
+        strike_mm   = 0.0,
+        landing_mm  = 0.0,
+        guard_mm    = guard_mm,
+        overall_mm  = guard_mm,
+        flat_deg    = flat_deg,
+        passed      = passed,
+        fail_reason = reason.as_str(),
+    )
+}
+
+fn full_guard_turns(allocator: *mut mem::Allocator, rig: *poses::Rig, guard: *poses::Guard) -> Array[math3::Turn64] {
+    let mut out = Array[math3::Turn64].with_cap(mut allocator, rig.limbs.len())
+    for i in 0..rig.limbs.len() {
+        let turn = if guard.pose.moves[i] then math3::Turn64.from_pose_turn(guard.pose.turns[i]) else math3::REST64
+        mut out.push(mut allocator, turn)
+    }
+    return out
+}
+
+fn record_entry(allocator: *mut mem::Allocator, entries: *mut Array[DriftEntry], failures: *mut Array[DriftEntry], entry: DriftEntry) {
+    mut entries.push(mut allocator, entry)
+    if not entry.passed {
+        mut failures.push(mut allocator, entry)
+    }
+}
+
+fn f64_exact_eq(left: f64, right: f64) -> bool {
+    return left == right and #bitcast(u64, left) == #bitcast(u64, right)
+}
+
+fn vec3_exact_eq(left: math3::Vec3, right: math3::Vec3) -> bool {
+    return f64_exact_eq(left.x, right.x) and
+        f64_exact_eq(left.y, right.y) and
+        f64_exact_eq(left.z, right.z)
+}
+
+fn chain3_exact_eq(left: [3]int, right: [3]int) -> bool {
+    return left[0] == right[0] and left[1] == right[1] and left[2] == right[2]
+}
+
+fn fk_landmarks_exact_eq(left: *fk::RigGeom, right: *fk::RigGeom) -> bool {
+    if not chain3_exact_eq(left.weapon_chain, right.weapon_chain) or
+        not vec3_exact_eq(left.fist, right.fist) or
+        not vec3_exact_eq(left.blade_tip, right.blade_tip) or
+        not vec3_exact_eq(left.blade_axis, right.blade_axis) or
+        not vec3_exact_eq(left.blade_flat, right.blade_flat) or
+        left.has_shield != right.has_shield {
+        return false
+    }
+    if left.has_shield {
+        return chain3_exact_eq(left.shield_chain, right.shield_chain) and
+            vec3_exact_eq(left.board_c, right.board_c) and
+            vec3_exact_eq(left.board_n, right.board_n) and
+            vec3_exact_eq(left.board_u, right.board_u) and
+            vec3_exact_eq(left.board_v, right.board_v) and
+            f64_exact_eq(left.board_radius, right.board_radius)
+    }
+    return true
+}
+
+fn extract_fitted_body_geom(
+    allocator:  *mut mem::Allocator,
+    fit_rig:    *poses::Rig,
+    fit_shapes: *bodies::Bodies,
+    fit_slot:   int,
+    rig_id:     Str,
+    body_id:    Str,
+    entries:    *mut Array[DriftEntry],
+    failures:   *mut Array[DriftEntry],
+) -> ?fk::RigGeom {
+    let extracted = fk::RigGeom.extract_for_body(fit_rig, fit_shapes, fit_slot) orelse err {
+        record_entry(mut allocator, mut entries, mut failures, DriftEntry(
+            rig_id      = rig_id,
+            item_kind   = "body",
+            item_name   = body_id,
+            chain_name  = "geometry",
+            strike_mm   = 0.0,
+            landing_mm  = 0.0,
+            guard_mm    = 0.0,
+            overall_mm  = 0.0,
+            flat_deg    = 0.0,
+            passed      = false,
+            fail_reason = fmt(mut allocator, "${err}"),
+        ))
+        return none
+    }
+    return some(extracted)
+}
+
+fn check_global_pose_param(
+    allocator: *mut mem::Allocator,
+    name:      Str,
+    base_val:  f32,
+    fit_val:   f32,
+) -> Nothing | CheckError {
+    if fit_val != base_val {
+        return CheckError(why = fmt(mut allocator, "${name} differs between base (${base_val}) and fitted (${fit_val}) poses"))
+    }
+}
+
+fn check_global_poses_parity(allocator: *mut mem::Allocator, base_poses: *poses::Poses, fit_poses: *poses::Poses) -> Nothing | CheckError {
+    check_global_pose_param(mut allocator, "strike_share", base_poses.strike_share, fit_poses.strike_share)    orelse return
+    check_global_pose_param(mut allocator, "recover_s", base_poses.recover_s, fit_poses.recover_s) orelse return
+    check_global_pose_param(mut allocator, "glide_s", base_poses.glide_s, fit_poses.glide_s) orelse return
+    check_global_pose_param(mut allocator, "rest_s", base_poses.rest_s, fit_poses.rest_s) orelse return
+    check_global_pose_param(mut allocator, "rest_within_m", base_poses.rest_within_m, fit_poses.rest_within_m) orelse return
+    check_global_pose_param(mut allocator, "spring_share", base_poses.spring_share, fit_poses.spring_share)    orelse return
+    check_global_pose_param(mut allocator, "spring_s", base_poses.spring_s, fit_poses.spring_s) orelse return
+    check_global_pose_param(mut allocator, "parry_s", base_poses.parry_s, fit_poses.parry_s) orelse return
+    check_global_pose_param(mut allocator, "parry_clear_m", base_poses.parry_clear_m, fit_poses.parry_clear_m) orelse return
+    check_global_pose_param(mut allocator, "parry_short_m", base_poses.parry_short_m, fit_poses.parry_short_m) orelse return
+    check_global_pose_param(mut allocator, "wind_up_s", base_poses.wind_up_s, fit_poses.wind_up_s) orelse return
+}
+
+fn validate_check_config(cfg: CheckConfig) -> Nothing | CheckError {
+    if not math::is_finite(cfg.max_strike_mm) or
+        cfg.max_strike_mm < 0.0 or
+        not math::is_finite(cfg.max_landing_mm) or
+        cfg.max_landing_mm < 0.0 or
+        not math::is_finite(cfg.max_overall_mm) or
+        cfg.max_overall_mm < 0.0 or
+        not math::is_finite(cfg.max_guard_mm) or
+        cfg.max_guard_mm < 0.0 or
+        not math::is_finite(cfg.max_flat_deg) or
+        cfg.max_flat_deg < 0.0 {
+        return CheckError(why = "check tolerances must be finite and non-negative")
+    }
+}
+
+pub fn CheckReport.check_rigs_with_specs(
+    allocator:   *mut mem::Allocator,
+    base_shapes: *bodies::Bodies,
+    base_poses:  *poses::Poses,
+    base_rules:  *melee::Rules,
+    fit_shapes:  *bodies::Bodies,
+    fit_poses:   *poses::Poses,
+    specs:       []spec::FitSpec,
+    cfg:         CheckConfig,
+) -> CheckReport | CheckError {
+    validate_check_config(cfg) orelse return
+
+    check_global_poses_parity(mut allocator, base_poses, fit_poses) orelse return
+
+    for spec_idx, fit_spec in specs {
+        for prev_idx in 0..spec_idx {
+            if specs[prev_idx].rig == fit_spec.rig {
+                return CheckError(why = fmt(mut allocator, "duplicate spec for rig '${fit_spec.rig}'"))
+            }
+        }
+        if cfg.rig_filter != "" and cfg.rig_filter != fit_spec.rig {
+            return CheckError(why = fmt(mut allocator, "conflicting --spec rig '${fit_spec.rig}' and --rig filter '${cfg.rig_filter}'"))
+        }
+        let spec_b_idx = base_poses.rigs.index_of_where({ rig => rig.id == fit_spec.rig }) orelse {
+            return CheckError(why = fmt(mut allocator, "spec rig '${fit_spec.rig}' not found in base poses"))
+        }
+        if fit_poses.rigs.index_of_where({ rig => rig.id == fit_spec.rig }) == none {
+            return CheckError(why = fmt(mut allocator, "spec rig '${fit_spec.rig}' not found in fitted poses"))
+        }
+        spec::validate_for_rig(mut allocator, &fit_spec, &base_poses.rigs[spec_b_idx], base_rules) orelse err {
+            return CheckError(why = fmt(mut allocator, "${err}"))
+        }
+    }
+
+    let mut entries  = Array[DriftEntry].with_cap(mut allocator, 32)
+    let mut failures = Array[DriftEntry].with_cap(mut allocator, 8)
+
+    // Build list of (base_idx, fit_idx) rig pairs to inspect.
+    // When unfiltered (`rig_filter == ""`), require baseline and fitted rig ID sets to match.
+    let mut base_indices = Array[int].with_cap(mut allocator, base_poses.rigs.len())
+    let mut fit_indices  = Array[int].with_cap(mut allocator, base_poses.rigs.len())
+    if cfg.rig_filter != "" {
+        let b_idx = base_poses.rigs.index_of_where({ rig => rig.id == cfg.rig_filter }) orelse {
+            return CheckError(why = fmt(mut allocator, "rig '${cfg.rig_filter}' not found in base poses"))
+        }
+        let f_idx = fit_poses.rigs.index_of_where({ rig => rig.id == cfg.rig_filter }) orelse {
+            return CheckError(why = fmt(mut allocator, "rig '${cfg.rig_filter}' not found in fitted poses"))
+        }
+        mut base_indices.push(mut allocator, b_idx)
+        mut fit_indices.push(mut allocator, f_idx)
+    } else {
+        for b_idx, base_rig in base_poses.rigs {
+            if let f_idx = fit_poses.rigs.index_of_where({ rig => rig.id == base_rig.id }) {
+                mut base_indices.push(mut allocator, b_idx)
+                mut fit_indices.push(mut allocator, f_idx)
+            } else {
+                record_entry(mut allocator, &mut entries, &mut failures, DriftEntry(
+                    rig_id      = base_rig.id,
+                    item_kind   = "rig",
+                    item_name   = base_rig.id,
+                    chain_name  = "rigs",
+                    strike_mm   = 0.0,
+                    landing_mm  = 0.0,
+                    guard_mm    = 0.0,
+                    overall_mm  = 0.0,
+                    flat_deg    = 0.0,
+                    passed      = false,
+                    fail_reason = fmt(mut allocator, "base rig '${base_rig.id}' missing from fitted poses"),
+                ))
+            }
+        }
+        for fit_rig in fit_poses.rigs {
+            if base_poses.rigs.index_of_where({ rig => rig.id == fit_rig.id }) == none {
+                record_entry(mut allocator, &mut entries, &mut failures, DriftEntry(
+                    rig_id      = fit_rig.id,
+                    item_kind   = "rig",
+                    item_name   = fit_rig.id,
+                    chain_name  = "rigs",
+                    strike_mm   = 0.0,
+                    landing_mm  = 0.0,
+                    guard_mm    = 0.0,
+                    overall_mm  = 0.0,
+                    flat_deg    = 0.0,
+                    passed      = false,
+                    fail_reason = fmt(mut allocator, "unexpected rig '${fit_rig.id}' in fitted poses"),
+                ))
+            }
+        }
+        if base_indices.len() == 0 and failures.len() == 0 {
+            return CheckError(why = "base and fitted poses contain no rigs")
+        }
+    }
+
+    for pair_idx in 0..base_indices.len() {
+        let base_rig = &base_poses.rigs[base_indices[pair_idx]]
+        let fit_rig  = &fit_poses.rigs[fit_indices[pair_idx]]
+
+        let base_geom = fk::RigGeom.extract(base_rig, base_shapes) orelse err {
+            return CheckError(why = fmt(mut allocator, "base ${err}"))
+        }
+        let fit_geom = fk::RigGeom.extract(fit_rig, fit_shapes) orelse err {
+            return CheckError(why = fmt(mut allocator, "fitted ${err}"))
+        }
+        if base_geom.has_shield != fit_geom.has_shield {
+            return CheckError(why = fmt(mut allocator, "rig '${base_rig.id}' shield presence differs between base and fitted poses"))
+        }
+        if base_rig.guards.len() != fit_rig.guards.len() or base_rig.guards.len() != base_rules.aims.len() {
+            return CheckError(why = fmt(mut allocator, "rig '${base_rig.id}' guard count mismatch between base and fitted poses"))
+        }
+        if base_rig.blows.len() != base_rules.kinds.len() or fit_rig.blows.len() != base_rules.kinds.len() {
+            return CheckError(why = fmt(mut allocator, "rig '${base_rig.id}' blow count mismatch (${base_rig.blows.len()}/${fit_rig.blows.len()} vs ${base_rules.kinds.len()} melee kinds)"))
+        }
+
+        let rig_spec: ?spec::FitSpec = {
+            let mut matched: ?spec::FitSpec = none
+            for fit_spec in specs {
+                if fit_spec.rig == base_rig.id {
+                    set matched = some(fit_spec)
+                    break
+                }
+            }
+            matched
+        }
+
+        let body_tag_expect = if let fit_spec = rig_spec {
+            let spec_nonzero = spec_has_nonzero_turn(&fit_spec, base_rig, base_rules)
+            struct(expect_tagged = spec_nonzero, expect_use_hips = if spec_nonzero then fit_spec.use_hips else false)
+        } else if fit_geom.trunk_idx >= 0 and (base_geom.trunk_idx < 0 or (fit_geom.hips_idx >= 0) != (base_geom.hips_idx >= 0)) {
+            struct(expect_tagged = true, expect_use_hips = fit_geom.hips_idx >= 0)
+        } else {
+            struct(expect_tagged = false, expect_use_hips = false)
+        }
+        let expect_tagged   = body_tag_expect.expect_tagged
+        let expect_use_hips = body_tag_expect.expect_use_hips
+
+        // Verify rig-level weapon (`strikes_with`) and default guarding (`guards_with`) limb parity.
+        let base_weapon_name = limb_name_or_none(base_rig, base_rig.weapon)
+        let fit_weapon_name  = limb_name_or_none(fit_rig, fit_rig.weapon)
+        if fit_weapon_name != base_weapon_name {
+            record_entry(mut allocator, &mut entries, &mut failures, DriftEntry(
+                rig_id      = base_rig.id,
+                item_kind   = "rig",
+                item_name   = base_rig.id,
+                chain_name  = "strikes_with",
+                strike_mm   = 0.0,
+                landing_mm  = 0.0,
+                guard_mm    = 0.0,
+                overall_mm  = 0.0,
+                flat_deg    = 0.0,
+                passed      = false,
+                fail_reason = fmt(mut allocator, "strikes_with limb '${fit_weapon_name}' != base '${base_weapon_name}'"),
+            ))
+        }
+        let base_default_guard = limb_name_or_none(base_rig, base_rig.shield)
+        let fit_default_guard  = limb_name_or_none(fit_rig, fit_rig.shield)
+        if fit_default_guard != base_default_guard {
+            record_entry(mut allocator, &mut entries, &mut failures, DriftEntry(
+                rig_id      = base_rig.id,
+                item_kind   = "rig",
+                item_name   = base_rig.id,
+                chain_name  = "guards_with",
+                strike_mm   = 0.0,
+                landing_mm  = 0.0,
+                guard_mm    = 0.0,
+                overall_mm  = 0.0,
+                flat_deg    = 0.0,
+                passed      = false,
+                fail_reason = fmt(mut allocator, "default guards_with limb '${fit_default_guard}' != base '${base_default_guard}'"),
+            ))
+        }
+
+        let extra_limbs = {
+            let mut pairs = Array[ExtraLimbPair].with_cap(mut allocator, base_rig.limbs.len())
+            for b_idx, b_limb in base_rig.limbs {
+                if b_limb.id == "hips" or b_limb.id == "trunk" then continue
+                if in_chain(base_geom.weapon_chain, b_idx) then continue
+                if base_geom.has_shield and in_chain(base_geom.shield_chain, b_idx) then continue
+                if let f_idx = fit_rig.limbs.index_of_where({ limb => limb.id == b_limb.id }) {
+                    if in_chain(fit_geom.weapon_chain, f_idx) or (fit_geom.has_shield and in_chain(fit_geom.shield_chain, f_idx)) {
+                        let chain_kind = if in_chain(fit_geom.weapon_chain, f_idx) then "weapon" else "shield"
+                        record_entry(mut allocator, &mut entries, &mut failures, DriftEntry(
+                            rig_id      = base_rig.id,
+                            item_kind   = "rig",
+                            item_name   = base_rig.id,
+                            chain_name  = b_limb.id,
+                            strike_mm   = 0.0,
+                            landing_mm  = 0.0,
+                            guard_mm    = 0.0,
+                            overall_mm  = 0.0,
+                            flat_deg    = 0.0,
+                            passed      = false,
+                            fail_reason = fmt(mut allocator, "expected non-chain limb '${b_limb.id}' is unexpectedly part of fitted ${chain_kind} chain"),
+                        ))
+                        continue
+                    }
+                    mut pairs.push(mut allocator, ExtraLimbPair(id = b_limb.id, base_idx = b_idx, fit_idx = f_idx))
+                } else {
+                    record_entry(mut allocator, &mut entries, &mut failures, DriftEntry(
+                        rig_id      = base_rig.id,
+                        item_kind   = "rig",
+                        item_name   = base_rig.id,
+                        chain_name  = b_limb.id,
+                        strike_mm   = 0.0,
+                        landing_mm  = 0.0,
+                        guard_mm    = 0.0,
+                        overall_mm  = 0.0,
+                        flat_deg    = 0.0,
+                        passed      = false,
+                        fail_reason = fmt(mut allocator, "expected non-chain limb '${b_limb.id}' missing in fitted rig"),
+                    ))
+                }
+            }
+            pairs
+        }
+
+        // Verify expected parent and joint position for every retained non-chain limb (matching fitter.pmr:1377-1385).
+        for pair in extra_limbs {
+            let base_limb    = base_rig.limbs[pair.base_idx]
+            let fit_limb     = fit_rig.limbs[pair.fit_idx]
+            let base_parent  = if base_limb.parent >= 0 then base_rig.limbs[base_limb.parent].id else ""
+            let fit_parent   = if fit_limb.parent  >= 0 then fit_rig.limbs[fit_limb.parent].id   else ""
+            let is_body_root = if base_parent == {
+                "", "hips", "trunk" => true
+                else                => false
+            }
+            let expected_parent = if is_body_root and expect_tagged then "trunk" else base_parent
+            let parent_ok = fit_parent == expected_parent and (expected_parent != "trunk" or fit_geom.trunk_idx >= 0)
+            let joint_diff_m    = math3::vdist(math3::Vec3.from32(fit_limb.joint), math3::Vec3.from32(base_limb.joint))
+            let mut ex_geom_reason = String.with_cap(mut allocator, 0)
+            if not parent_ok {
+                let shown_exp = if expected_parent == "" then "<root>" else expected_parent
+                let shown_fit = if fit_parent      == "" then "<root>" else fit_parent
+                append_reason(
+                    mut allocator,
+                    &mut ex_geom_reason,
+                    fmt(mut allocator, "non-chain limb '${pair.id}' parent '${shown_fit}' != expected '${shown_exp}'"),
+                )
+            }
+            if joint_diff_m > 1e-4 {
+                append_reason(
+                    mut allocator,
+                    &mut ex_geom_reason,
+                    fmt(mut allocator, "non-chain limb '${pair.id}' joint shift ${Fixed.from(joint_diff_m * 1000.0, 2)} mm > 0.10 mm"),
+                )
+            }
+            if ex_geom_reason.len() > 0 {
+                record_entry(mut allocator, &mut entries, &mut failures, DriftEntry(
+                    rig_id      = base_rig.id,
+                    item_kind   = "rig",
+                    item_name   = base_rig.id,
+                    chain_name  = pair.id,
+                    strike_mm   = 0.0,
+                    landing_mm  = 0.0,
+                    guard_mm    = 0.0,
+                    overall_mm  = joint_diff_m * 1000.0,
+                    flat_deg    = 0.0,
+                    passed      = false,
+                    fail_reason = ex_geom_reason.as_str(),
+                ))
+            }
+        }
+
+        // Reject unexpected added non-chain limbs (other than 'hips' / 'trunk').
+        for f_idx, f_limb in fit_rig.limbs {
+            if f_limb.id == "hips" or f_limb.id == "trunk" then continue
+            if in_chain(fit_geom.weapon_chain, f_idx) then continue
+            if fit_geom.has_shield and in_chain(fit_geom.shield_chain, f_idx) then continue
+            if base_rig.limbs.index_of_where({ limb => limb.id == f_limb.id }) == none {
+                record_entry(mut allocator, &mut entries, &mut failures, DriftEntry(
+                    rig_id      = base_rig.id,
+                    item_kind   = "rig",
+                    item_name   = base_rig.id,
+                    chain_name  = f_limb.id,
+                    strike_mm   = 0.0,
+                    landing_mm  = 0.0,
+                    guard_mm    = 0.0,
+                    overall_mm  = 0.0,
+                    flat_deg    = 0.0,
+                    passed      = false,
+                    fail_reason = fmt(mut allocator, "unexpected non-chain limb '${f_limb.id}' added in fitted rig"),
+                ))
+            }
+        }
+
+        // Verify rig-level parry parity (presence, canonical limb name, and max turn limits).
+        if let base_parry = base_rig.parry {
+            if let fit_parry = fit_rig.parry {
+                let mut parry_acc = TurnCheckAcc(reason = String.with_cap(mut allocator, 0), max_ang_deg = 0.0, max_shift_mm = 0.0)
+                let base_name = limb_name_or_none(base_rig, base_parry.limb)
+                let fit_name  = limb_name_or_none(fit_rig, fit_parry.limb)
+                if fit_name != base_name {
+                    append_reason(mut allocator, &mut parry_acc.reason, fmt(mut allocator, "parry limb '${fit_name}' != base '${base_name}'"))
+                }
+                compare_turns_with_tol(
+                    mut allocator,
+                    &mut parry_acc,
+                    "parry most",
+                    math3::Turn64.from_pose_turn(fit_parry.most),
+                    math3::Turn64.from_pose_turn(base_parry.most),
+                    PARRY_ANG_TOL_DEG,
+                    PARRY_SHIFT_TOL_M,
+                    3,
+                )
+                record_entry(mut allocator, &mut entries, &mut failures, DriftEntry(
+                    rig_id      = base_rig.id,
+                    item_kind   = "rig",
+                    item_name   = base_rig.id,
+                    chain_name  = "parry",
+                    strike_mm   = 0.0,
+                    landing_mm  = 0.0,
+                    guard_mm    = 0.0,
+                    overall_mm  = parry_acc.max_shift_mm,
+                    flat_deg    = parry_acc.max_ang_deg,
+                    passed      = parry_acc.reason.len() == 0,
+                    fail_reason = parry_acc.reason.as_str(),
+                ))
+            } else {
+                record_entry(mut allocator, &mut entries, &mut failures, DriftEntry(
+                    rig_id      = base_rig.id,
+                    item_kind   = "rig",
+                    item_name   = base_rig.id,
+                    chain_name  = "parry",
+                    strike_mm   = 0.0,
+                    landing_mm  = 0.0,
+                    guard_mm    = 0.0,
+                    overall_mm  = 0.0,
+                    flat_deg    = 0.0,
+                    passed      = false,
+                    fail_reason = "parry present in base rig but missing in fitted rig",
+                ))
+            }
+        } else if fit_rig.parry != none {
+            record_entry(mut allocator, &mut entries, &mut failures, DriftEntry(
+                rig_id      = base_rig.id,
+                item_kind   = "rig",
+                item_name   = base_rig.id,
+                chain_name  = "parry",
+                strike_mm   = 0.0,
+                landing_mm  = 0.0,
+                guard_mm    = 0.0,
+                overall_mm  = 0.0,
+                flat_deg    = 0.0,
+                passed      = false,
+                fail_reason = "parry present in fitted rig but absent in base rig",
+            ))
+        }
+
+        // Verify rig-level leans parity (presence, canonical limb name, and ramp angles).
+        if let base_leans = base_rig.leans {
+            if let fit_leans = fit_rig.leans {
+                let mut leans_reason = String.with_cap(mut allocator, 0)
+                let base_name = limb_name_or_none(base_rig, base_leans.limb)
+                let fit_name  = limb_name_or_none(fit_rig, fit_leans.limb)
+                if fit_name != base_name {
+                    append_reason(mut allocator, &mut leans_reason, fmt(mut allocator, "leans limb '${fit_name}' != base '${base_name}'"))
+                }
+                let deg_per_rad = 180.0 / math::PI
+                let from_diff   = abs(f64(fit_leans.from_rad) - f64(base_leans.from_rad)) * deg_per_rad
+                let to_diff     = abs(f64(fit_leans.to_rad) - f64(base_leans.to_rad)) * deg_per_rad
+                if not (from_diff <= PARRY_ANG_TOL_DEG) {
+                    append_reason(mut allocator, &mut leans_reason, fmt(mut allocator, "leans from_deg drift ${Fixed.from(from_diff, 3)} deg > ${Fixed.from(PARRY_ANG_TOL_DEG, 3)} deg"))
+                }
+                if not (to_diff <= PARRY_ANG_TOL_DEG) {
+                    append_reason(mut allocator, &mut leans_reason, fmt(mut allocator, "leans to_deg drift ${Fixed.from(to_diff, 3)} deg > ${Fixed.from(PARRY_ANG_TOL_DEG, 3)} deg"))
+                }
+                record_entry(mut allocator, &mut entries, &mut failures, DriftEntry(
+                    rig_id      = base_rig.id,
+                    item_kind   = "rig",
+                    item_name   = base_rig.id,
+                    chain_name  = "leans",
+                    strike_mm   = 0.0,
+                    landing_mm  = 0.0,
+                    guard_mm    = 0.0,
+                    overall_mm  = 0.0,
+                    flat_deg    = max(from_diff, to_diff),
+                    passed      = leans_reason.len() == 0,
+                    fail_reason = leans_reason.as_str(),
+                ))
+            } else {
+                record_entry(mut allocator, &mut entries, &mut failures, DriftEntry(
+                    rig_id      = base_rig.id,
+                    item_kind   = "rig",
+                    item_name   = base_rig.id,
+                    chain_name  = "leans",
+                    strike_mm   = 0.0,
+                    landing_mm  = 0.0,
+                    guard_mm    = 0.0,
+                    overall_mm  = 0.0,
+                    flat_deg    = 0.0,
+                    passed      = false,
+                    fail_reason = "leans present in base rig but missing in fitted rig",
+                ))
+            }
+        } else if fit_rig.leans != none {
+            record_entry(mut allocator, &mut entries, &mut failures, DriftEntry(
+                rig_id      = base_rig.id,
+                item_kind   = "rig",
+                item_name   = base_rig.id,
+                chain_name  = "leans",
+                strike_mm   = 0.0,
+                landing_mm  = 0.0,
+                guard_mm    = 0.0,
+                overall_mm  = 0.0,
+                flat_deg    = 0.0,
+                passed      = false,
+                fail_reason = "leans present in fitted rig but absent in base rig",
+            ))
+        }
+
+        // Verify rig-level pin parity (presence, canonical upper/lower limb names, and hand_m coordinates).
+        if let base_pin = base_rig.pin {
+            if let fit_pin = fit_rig.pin {
+                let mut pin_reason = String.with_cap(mut allocator, 0)
+                let base_upper = limb_name_or_none(base_rig, base_pin.upper)
+                let fit_upper  = limb_name_or_none(fit_rig, fit_pin.upper)
+                if fit_upper != base_upper {
+                    append_reason(mut allocator, &mut pin_reason, fmt(mut allocator, "pin upper '${fit_upper}' != base '${base_upper}'"))
+                }
+                let base_lower = limb_name_or_none(base_rig, base_pin.lower)
+                let fit_lower  = limb_name_or_none(fit_rig, fit_pin.lower)
+                if fit_lower != base_lower {
+                    append_reason(mut allocator, &mut pin_reason, fmt(mut allocator, "pin lower '${fit_lower}' != base '${base_lower}'"))
+                }
+                let err_x    = abs(f64(fit_pin.hand.x) - f64(base_pin.hand.x))
+                let err_y    = abs(f64(fit_pin.hand.y) - f64(base_pin.hand.y))
+                let err_z    = abs(f64(fit_pin.hand.z) - f64(base_pin.hand.z))
+                let hand_err = max(err_x, max(err_y, err_z))
+                if not (err_x <= PARRY_SHIFT_TOL_M) {
+                    append_reason(mut allocator, &mut pin_reason, fmt(mut allocator, "pin hand_m.x drift ${Fixed.from(err_x * 1000.0, 3)} mm > ${Fixed.from(PARRY_SHIFT_TOL_M * 1000.0, 3)} mm"))
+                }
+                if not (err_y <= PARRY_SHIFT_TOL_M) {
+                    append_reason(mut allocator, &mut pin_reason, fmt(mut allocator, "pin hand_m.y drift ${Fixed.from(err_y * 1000.0, 3)} mm > ${Fixed.from(PARRY_SHIFT_TOL_M * 1000.0, 3)} mm"))
+                }
+                if not (err_z <= PARRY_SHIFT_TOL_M) {
+                    append_reason(mut allocator, &mut pin_reason, fmt(mut allocator, "pin hand_m.z drift ${Fixed.from(err_z * 1000.0, 3)} mm > ${Fixed.from(PARRY_SHIFT_TOL_M * 1000.0, 3)} mm"))
+                }
+                record_entry(mut allocator, &mut entries, &mut failures, DriftEntry(
+                    rig_id      = base_rig.id,
+                    item_kind   = "rig",
+                    item_name   = base_rig.id,
+                    chain_name  = "pin",
+                    strike_mm   = 0.0,
+                    landing_mm  = 0.0,
+                    guard_mm    = 0.0,
+                    overall_mm  = hand_err * 1000.0,
+                    flat_deg    = 0.0,
+                    passed      = pin_reason.len() == 0,
+                    fail_reason = pin_reason.as_str(),
+                ))
+            } else {
+                record_entry(mut allocator, &mut entries, &mut failures, DriftEntry(
+                    rig_id      = base_rig.id,
+                    item_kind   = "rig",
+                    item_name   = base_rig.id,
+                    chain_name  = "pin",
+                    strike_mm   = 0.0,
+                    landing_mm  = 0.0,
+                    guard_mm    = 0.0,
+                    overall_mm  = 0.0,
+                    flat_deg    = 0.0,
+                    passed      = false,
+                    fail_reason = "pin present in base rig but missing in fitted rig",
+                ))
+            }
+        } else if fit_rig.pin != none {
+            record_entry(mut allocator, &mut entries, &mut failures, DriftEntry(
+                rig_id      = base_rig.id,
+                item_kind   = "rig",
+                item_name   = base_rig.id,
+                chain_name  = "pin",
+                strike_mm   = 0.0,
+                landing_mm  = 0.0,
+                guard_mm    = 0.0,
+                overall_mm  = 0.0,
+                flat_deg    = 0.0,
+                passed      = false,
+                fail_reason = "pin present in fitted rig but absent in base rig",
+            ))
+        }
+
+        // Verify body ID set parity, per-body landmark geometry, and torso/skirt limb tagging across ALL bodies.
+        for base_body_idx in &base_rig.bodies {
+            let body_id = base_shapes.bodies[*base_body_idx].id
+            if find_rig_body_slot(fit_rig, fit_shapes, body_id) < 0 {
+                record_entry(mut allocator, &mut entries, &mut failures, DriftEntry(
+                    rig_id      = base_rig.id,
+                    item_kind   = "body",
+                    item_name   = body_id,
+                    chain_name  = "rig_bodies",
+                    strike_mm   = 0.0,
+                    landing_mm  = 0.0,
+                    guard_mm    = 0.0,
+                    overall_mm  = 0.0,
+                    flat_deg    = 0.0,
+                    passed      = false,
+                    fail_reason = fmt(mut allocator, "base body '${body_id}' missing from fitted rig '${base_rig.id}'"),
+                ))
+            }
+        }
+        for fit_body_idx in &fit_rig.bodies {
+            let body_id = fit_shapes.bodies[*fit_body_idx].id
+            if find_rig_body_slot(base_rig, base_shapes, body_id) < 0 {
+                record_entry(mut allocator, &mut entries, &mut failures, DriftEntry(
+                    rig_id      = base_rig.id,
+                    item_kind   = "body",
+                    item_name   = body_id,
+                    chain_name  = "rig_bodies",
+                    strike_mm   = 0.0,
+                    landing_mm  = 0.0,
+                    guard_mm    = 0.0,
+                    overall_mm  = 0.0,
+                    flat_deg    = 0.0,
+                    passed      = false,
+                    fail_reason = fmt(mut allocator, "unexpected body '${body_id}' in fitted rig '${base_rig.id}'"),
+                ))
+            }
+        }
+
+        let rig_waist        = rig_waist_y(base_rig, &base_geom)
+        let secondary_bodies = {
+            let mut extra_bodies = Array[SecondaryBodyPair].with_cap(mut allocator, base_rig.bodies.len())
+            for b_slot in 0..base_rig.bodies.len() {
+                let base_body = &base_shapes.bodies[base_rig.bodies[b_slot]]
+                let body_id   = base_body.id
+                let fit_slot  = find_rig_body_slot(fit_rig, fit_shapes, body_id)
+                if fit_slot < 0 then continue
+                let fit_body = &fit_shapes.bodies[fit_rig.bodies[fit_slot]]
+
+                let b_geom = fk::RigGeom.extract_for_body(base_rig, base_shapes, b_slot) orelse err {
+                    return CheckError(why = fmt(mut allocator, "base body '${body_id}' ${err}"))
+                }
+                let f_geom_opt = extract_fitted_body_geom(mut allocator, fit_rig, fit_shapes, fit_slot, base_rig.id, body_id, &mut entries, &mut failures)
+                if let f_geom = f_geom_opt {
+                    let mut geom_reason = String.with_cap(mut allocator, 0)
+                    let mut max_mm      = 0.0
+                    let mut max_deg     = 0.0
+
+                    let tip_mm   = math3::vdist(f_geom.blade_tip, b_geom.blade_tip) * 1000.0
+                    let axis_deg = math3::angle_between_deg(f_geom.blade_axis, b_geom.blade_axis)
+                    let flat_deg = math3::angle_between_deg(f_geom.blade_flat, b_geom.blade_flat)
+                    set max_mm   = max(max_mm, tip_mm)
+                    set max_deg  = max(max_deg, max(axis_deg, flat_deg))
+                    if tip_mm > 0.1 {
+                        append_reason(mut allocator, &mut geom_reason, fmt(mut allocator, "blade_tip shift ${Fixed.from(tip_mm, 2)} mm > 0.10 mm"))
+                    }
+                    if axis_deg > 0.1 {
+                        append_reason(mut allocator, &mut geom_reason, fmt(mut allocator, "blade_axis angle ${Fixed.from(axis_deg, 2)} deg > 0.10 deg"))
+                    }
+                    if flat_deg > 0.1 {
+                        append_reason(mut allocator, &mut geom_reason, fmt(mut allocator, "blade_flat angle ${Fixed.from(flat_deg, 2)} deg > 0.10 deg"))
+                    }
+                    if b_geom.has_shield != f_geom.has_shield {
+                        append_reason(mut allocator, &mut geom_reason, "shield presence differs between base and fitted body")
+                    } else if b_geom.has_shield {
+                        let bc_mm   = math3::vdist(f_geom.board_c, b_geom.board_c) * 1000.0
+                        let bn_deg  = math3::angle_between_deg(f_geom.board_n, b_geom.board_n)
+                        let bu_deg  = math3::angle_between_deg(f_geom.board_u, b_geom.board_u)
+                        let br_mm   = abs(f_geom.board_radius - b_geom.board_radius) * 1000.0
+                        set max_mm  = max(max_mm, max(bc_mm, br_mm))
+                        set max_deg = max(max_deg, max(bn_deg, bu_deg))
+                        if bc_mm > 0.1 {
+                            append_reason(mut allocator, &mut geom_reason, fmt(mut allocator, "board_c shift ${Fixed.from(bc_mm, 2)} mm > 0.10 mm"))
+                        }
+                        if bn_deg > 0.1 {
+                            append_reason(mut allocator, &mut geom_reason, fmt(mut allocator, "board_n angle ${Fixed.from(bn_deg, 2)} deg > 0.10 deg"))
+                        }
+                        if bu_deg > 0.1 {
+                            append_reason(mut allocator, &mut geom_reason, fmt(mut allocator, "board_u angle ${Fixed.from(bu_deg, 2)} deg > 0.10 deg"))
+                        }
+                        if br_mm > 0.1 {
+                            append_reason(mut allocator, &mut geom_reason, fmt(mut allocator, "board_radius diff ${Fixed.from(br_mm, 2)} mm > 0.10 mm"))
+                        }
+                    }
+                    if geom_reason.len() > 0 {
+                        record_entry(mut allocator, &mut entries, &mut failures, DriftEntry(
+                            rig_id      = base_rig.id,
+                            item_kind   = "body",
+                            item_name   = body_id,
+                            chain_name  = "geometry",
+                            strike_mm   = 0.0,
+                            landing_mm  = 0.0,
+                            guard_mm    = 0.0,
+                            overall_mm  = max_mm,
+                            flat_deg    = max_deg,
+                            passed      = false,
+                            fail_reason = geom_reason.as_str(),
+                        ))
+                    } else if b_slot > 0 or fit_slot != 0 {
+                        if not (fk_landmarks_exact_eq(&b_geom, &base_geom) and fk_landmarks_exact_eq(&f_geom, &fit_geom)) {
+                            let b_sh_m0 = if b_geom.has_shield {
+                                math3::Vec3.from32(base_rig.limbs[b_geom.shield_chain[2]].joint)
+                            } else {
+                                math3::ZERO
+                            }
+                            let f_sh_m0 = if f_geom.has_shield {
+                                math3::Vec3.from32(fit_rig.limbs[f_geom.shield_chain[2]].joint)
+                            } else {
+                                math3::ZERO
+                            }
+                            mut extra_bodies.push(mut allocator, SecondaryBodyPair(
+                                body_id    = body_id,
+                                base_geom  = b_geom,
+                                fit_geom   = f_geom,
+                                base_sh_m0 = b_sh_m0,
+                                fit_sh_m0  = f_sh_m0,
+                                base_sh_m1 = math3::vadd(b_geom.board_c, math3::vscale(b_geom.board_u, 0.3)),
+                                fit_sh_m1  = math3::vadd(f_geom.board_c, math3::vscale(f_geom.board_u, 0.3)),
+                                base_sh_m2 = math3::vadd(b_geom.board_c, math3::vscale(b_geom.board_v, 0.3)),
+                                fit_sh_m2  = math3::vadd(f_geom.board_c, math3::vscale(f_geom.board_v, 0.3)),
+                            ))
+                        }
+                    }
+                }
+
+                // Torso/skirt/cape limb attachment parity on forms[0] and ALL distant forms[1..].
+                let mut limb_reason = String.with_cap(mut allocator, 0)
+                if base_body.forms.len() == 0 or fit_body.forms.len() == 0 {
+                    append_reason(mut allocator, &mut limb_reason, "body missing forms[0]")
+                } else {
+                    if base_body.forms.len() != fit_body.forms.len() {
+                        append_reason(
+                            mut allocator,
+                            &mut limb_reason,
+                            fmt(mut allocator, "form count ${fit_body.forms.len()} != base ${base_body.forms.len()}"),
+                        )
+                    }
+                    let common_forms = min(base_body.forms.len(), fit_body.forms.len())
+                    for form_idx in 0..common_forms {
+                        let base_blocks = &base_body.forms[form_idx].blocks
+                        let fit_blocks  = &fit_body.forms[form_idx].blocks
+                        if base_blocks.len() != fit_blocks.len() {
+                            append_reason(
+                                mut allocator,
+                                &mut limb_reason,
+                                fmt(mut allocator, "forms[${form_idx}] block count ${fit_blocks.len()} != base ${base_blocks.len()}"),
+                            )
+                            continue
+                        }
+                        if form_idx == 0 {
+                            let mut saw_trunk = false
+                            let mut saw_hips  = false
+                            for blk_idx in 0..base_blocks.len() {
+                                let base_blk = base_blocks[blk_idx]
+                                let fit_blk  = fit_blocks[blk_idx]
+                                if expect_tagged {
+                                    let is_torso_limb = if base_blk.limb == {
+                                        "", "trunk", "hips" => true
+                                        else                => false
+                                    }
+                                    let is_cand = is_torso_limb and (base_blk.idle == bodies::IdlePart.Torso or base_blk.idle == bodies::IdlePart.Cape)
+                                    if is_cand {
+                                        let is_skirt = base_blk.idle == bodies::IdlePart.Torso and
+                                            base_blk.centre.y < 0.0 and
+                                            abs(f64(base_blk.pivot.y) - rig_waist) < 0.02
+                                        let want_limb = if is_skirt {
+                                            (if expect_use_hips then "hips" else "")
+                                        } else {
+                                            "trunk"
+                                        }
+                                        if fit_blk.limb != want_limb {
+                                            append_reason(
+                                                mut allocator,
+                                                &mut limb_reason,
+                                                fmt(mut allocator, "forms[0].blocks[${blk_idx}] limb '${fit_blk.limb}' != expected '${want_limb}'"),
+                                            )
+                                        } else if want_limb == "hips" {
+                                            set saw_hips = true
+                                        } else if want_limb == "trunk" {
+                                            set saw_trunk = true
+                                        }
+                                        if base_blk.idle == bodies::IdlePart.Cape and want_limb != "" {
+                                            let want_lies_as = if base_blk.lies_as != "" {
+                                                base_blk.lies_as
+                                            } else {
+                                                "cape"
+                                            }
+                                            if fit_blk.lies_as != want_lies_as {
+                                                append_reason(
+                                                    mut allocator,
+                                                    &mut limb_reason,
+                                                    fmt(mut allocator, "forms[0].blocks[${blk_idx}] cape lies_as '${fit_blk.lies_as}' != expected '${want_lies_as}'"),
+                                                )
+                                            }
+                                        } else if fit_blk.lies_as != base_blk.lies_as {
+                                            append_reason(
+                                                mut allocator,
+                                                &mut limb_reason,
+                                                fmt(mut allocator, "forms[0].blocks[${blk_idx}] lies_as '${fit_blk.lies_as}' != base '${base_blk.lies_as}'"),
+                                            )
+                                        }
+                                    } else {
+                                        let want_limb = if base_blk.limb == "hips" and not expect_use_hips {
+                                            "trunk"
+                                        } else {
+                                            base_blk.limb
+                                        }
+                                        if fit_blk.limb != want_limb {
+                                            append_reason(
+                                                mut allocator,
+                                                &mut limb_reason,
+                                                fmt(mut allocator, "forms[0].blocks[${blk_idx}] limb '${fit_blk.limb}' != expected '${want_limb}'"),
+                                            )
+                                        }
+                                        if fit_blk.lies_as != base_blk.lies_as {
+                                            append_reason(
+                                                mut allocator,
+                                                &mut limb_reason,
+                                                fmt(mut allocator, "forms[0].blocks[${blk_idx}] lies_as '${fit_blk.lies_as}' != base '${base_blk.lies_as}'"),
+                                            )
+                                        }
+                                    }
+                                } else {
+                                    if fit_blk.limb != base_blk.limb {
+                                        append_reason(
+                                            mut allocator,
+                                            &mut limb_reason,
+                                            fmt(mut allocator, "forms[0].blocks[${blk_idx}] limb '${fit_blk.limb}' != base '${base_blk.limb}'"),
+                                        )
+                                    }
+                                    if fit_blk.lies_as != base_blk.lies_as {
+                                        append_reason(
+                                            mut allocator,
+                                            &mut limb_reason,
+                                            fmt(mut allocator, "forms[0].blocks[${blk_idx}] lies_as '${fit_blk.lies_as}' != base '${base_blk.lies_as}'"),
+                                        )
+                                    }
+                                }
+                            }
+                            if expect_tagged {
+                                if not saw_trunk {
+                                    append_reason(mut allocator, &mut limb_reason, "forms[0] has no 'trunk' block")
+                                }
+                                if expect_use_hips and not saw_hips {
+                                    append_reason(mut allocator, &mut limb_reason, "forms[0] has no 'hips' block")
+                                }
+                            }
+                        } else {
+                            for blk_idx in 0..base_blocks.len() {
+                                let base_blk  = base_blocks[blk_idx]
+                                let fit_blk   = fit_blocks[blk_idx]
+                                let want_limb = if expect_tagged and not expect_use_hips and base_blk.limb == "hips" {
+                                    "trunk"
+                                } else {
+                                    base_blk.limb
+                                }
+                                if fit_blk.limb != want_limb {
+                                    append_reason(
+                                        mut allocator,
+                                        &mut limb_reason,
+                                        fmt(mut allocator, "forms[${form_idx}].blocks[${blk_idx}] limb '${fit_blk.limb}' != expected '${want_limb}'"),
+                                    )
+                                }
+                                if fit_blk.lies_as != base_blk.lies_as {
+                                    append_reason(
+                                        mut allocator,
+                                        &mut limb_reason,
+                                        fmt(mut allocator, "forms[${form_idx}].blocks[${blk_idx}] lies_as '${fit_blk.lies_as}' != base '${base_blk.lies_as}'"),
+                                    )
+                                }
+                            }
+                        }
+                    }
+                }
+                if limb_reason.len() > 0 {
+                    record_entry(mut allocator, &mut entries, &mut failures, DriftEntry(
+                        rig_id      = base_rig.id,
+                        item_kind   = "body",
+                        item_name   = body_id,
+                        chain_name  = "limbs",
+                        strike_mm   = 0.0,
+                        landing_mm  = 0.0,
+                        guard_mm    = 0.0,
+                        overall_mm  = 0.0,
+                        flat_deg    = 0.0,
+                        passed      = false,
+                        fail_reason = limb_reason.as_str(),
+                    ))
+                }
+            }
+            extra_bodies
+        }
+
+        let base_limbs = base_rig.limbs.slice(0, base_rig.limbs.len())
+        let fit_limbs  = fit_rig.limbs.slice(0, fit_rig.limbs.len())
+        let shoulder   = math3::Vec3.from32(base_rig.limbs[base_geom.weapon_chain[0]].joint)
+
+        let base_sh_m0 = if base_geom.has_shield {
+            math3::Vec3.from32(base_rig.limbs[base_geom.shield_chain[2]].joint)
+        } else {
+            math3::ZERO
+        }
+        let fit_sh_m0 = if fit_geom.has_shield {
+            math3::Vec3.from32(fit_rig.limbs[fit_geom.shield_chain[2]].joint)
+        } else {
+            math3::ZERO
+        }
+        let base_sh_m1 = math3::vadd(base_geom.board_c, math3::vscale(base_geom.board_u, 0.3))
+        let fit_sh_m1  = math3::vadd(fit_geom.board_c, math3::vscale(fit_geom.board_u, 0.3))
+        let base_sh_m2 = math3::vadd(base_geom.board_c, math3::vscale(base_geom.board_v, 0.3))
+        let fit_sh_m2  = math3::vadd(fit_geom.board_c, math3::vscale(fit_geom.board_v, 0.3))
+
+        // Evaluate all blows struck by this rig across all 40 grid samples.
+        for kind_idx, kind in base_rules.kinds {
+            let base_opt = &base_rig.blows[kind_idx]
+            let fit_opt  = &fit_rig.blows[kind_idx]
+            if *base_opt == none and *fit_opt == none then continue
+            let base_blow = base_opt orelse {
+                return CheckError(why = fmt(mut allocator, "rig '${base_rig.id}' blow '${kind}' present in fitted poses but missing in base"))
+            }
+            let fit_blow = fit_opt orelse {
+                return CheckError(why = fmt(mut allocator, "rig '${base_rig.id}' blow '${kind}' missing in fitted poses"))
+            }
+
+            let base_grid = fk::BlowGrid.build(mut allocator, base_poses, base_blow)
+            if (base_blow.through != none) != (fit_blow.through != none) or
+                (base_blow.follow != none) != (fit_blow.follow != none) {
+                return CheckError(why = fmt(mut allocator, "rig '${base_rig.id}' blow '${kind}' pose structure differs between base and fitted poses"))
+            }
+            if let base_th = &base_blow.through {
+                if let fit_th = &fit_blow.through {
+                    if fit_th.share != base_th.share or fit_th.bend != base_th.bend {
+                        return CheckError(why = fmt(
+                            mut allocator,
+                            "rig '${base_rig.id}' blow '${kind}' through timing differs between base (share=${base_th.share}, bend=${base_th.bend}) and fitted (share=${fit_th.share}, bend=${fit_th.bend}) poses",
+                        ))
+                    }
+                }
+            }
+            if let base_fo = &base_blow.follow {
+                if let fit_fo = &fit_blow.follow {
+                    if fit_fo.until_s != base_fo.until_s {
+                        return CheckError(why = fmt(
+                            mut allocator,
+                            "rig '${base_rig.id}' blow '${kind}' follow timing differs between base (until_s=${base_fo.until_s}) and fitted (until_s=${fit_fo.until_s}) poses",
+                        ))
+                    }
+                }
+            }
+
+            let sl_reason: ?Str = if let base_sl = base_blow.strike_least {
+                if let fit_sl = fit_blow.strike_least {
+                    if fit_sl != base_sl {
+                        some(fmt(mut allocator, "strike_least ${fit_sl} != base ${base_sl}").as_str())
+                    } else {
+                        none
+                    }
+                } else {
+                    some(fmt(mut allocator, "strike_least missing in fitted blow (expected ${base_sl})").as_str())
+                }
+            } else if let fit_sl = fit_blow.strike_least {
+                some(fmt(mut allocator, "strike_least ${fit_sl} present in fitted blow (expected none)").as_str())
+            } else {
+                none
+            }
+            if let reason = sl_reason {
+                record_entry(mut allocator, &mut entries, &mut failures, DriftEntry(
+                    rig_id      = base_rig.id,
+                    item_kind   = "blow",
+                    item_name   = kind,
+                    chain_name  = "strike_least",
+                    strike_mm   = 0.0,
+                    landing_mm  = 0.0,
+                    guard_mm    = 0.0,
+                    overall_mm  = 0.0,
+                    flat_deg    = 0.0,
+                    passed      = false,
+                    fail_reason = reason,
+                ))
+            }
+
+            // When a spec applies to this rig, derive expected body turns, wind-up hand_back, and
+            // sample-wise shield ride yaw strictly from the spec (never from fit_poses), and validate
+            // actual fitted hips/trunk turns at every key pose against those expected turns.
+            let blow_targets = if let fit_spec = rig_spec {
+                let lead    = if base_blow.through != none then spec::through_lead_for(&fit_spec, kind) else 0.0
+                let planned = {
+                    let mut bodies       = Array[spec::RoundedBody].with_cap(mut allocator, base_grid.pose_count)
+                    let mut max_pose_mag = 0.0
+                    for pose_idx in 0..base_grid.pose_count {
+                        let pname        = base_grid.pose_names[pose_idx]
+                        let ang          = spec::blow_turn_for(&fit_spec, kind, pname)
+                        set max_pose_mag = max(max_pose_mag, spec::turn_mag(ang))
+                        let plead        = if pname == "through" then lead else 0.0
+                        mut bodies.push(mut allocator, spec::rounded_body_turn(&fit_spec, ang, plead))
+                    }
+                    struct(bodies = bodies, turn_mag = max_pose_mag + abs(lead))
+                }
+
+                let wu_back_val = if base_grid.pose_count > 0 and base_grid.pose_names[0] == "wind_up" {
+                    let wu_yaw    = planned.bodies[0].total_yaw
+                    let rot_sh    = math3::mvec(math3::Mat3.rot_y_deg(wu_yaw), shoulder)
+                    let hand_back = spec::hand_back_for(&fit_spec, kind)
+                    math3::Vec3(x = 0.0, y = 0.0, z = (rot_sh.z - shoulder.z) * hand_back)
+                } else {
+                    math3::ZERO
+                }
+
+                let sample_yaw_arr = {
+                    let mut yaws = Array[f64].with_len(mut allocator, base_grid.sample_count)
+                    for sample in 0..base_grid.sample_count {
+                        let mut hips_s  = math3::REST64
+                        let mut trunk_s = math3::REST64
+                        let row_off = sample * base_grid.pose_count
+                        for pose_idx in 0..base_grid.pose_count {
+                            let weight = base_grid.pose_weights[row_off + pose_idx]
+                            if weight == 0.0 then continue
+                            set hips_s  = math3::turn_add(hips_s, math3::turn_scale(planned.bodies[pose_idx].hips, weight))
+                            set trunk_s = math3::turn_add(trunk_s, math3::turn_scale(planned.bodies[pose_idx].trunk, weight))
+                        }
+                        set yaws[sample] = hips_s.yaw_deg + trunk_s.yaw_deg
+                    }
+                    yaws
+                }
+
+                let mut body_acc = TurnCheckAcc(reason = String.with_cap(mut allocator, 0), max_ang_deg = 0.0, max_shift_mm = 0.0)
+                for pose_idx in 0..base_grid.pose_count {
+                    let pname     = base_grid.pose_names[pose_idx]
+                    let base_hips = if base_geom.hips_idx >= 0 {
+                        effective_blow_limb_turn(base_blow, base_geom.hips_idx, pname)
+                    } else {
+                        math3::REST64
+                    }
+                    let base_trunk = if base_geom.trunk_idx >= 0 {
+                        effective_blow_limb_turn(base_blow, base_geom.trunk_idx, pname)
+                    } else {
+                        math3::REST64
+                    }
+                    let fit_hips = if fit_geom.hips_idx >= 0 {
+                        effective_blow_limb_turn(fit_blow, fit_geom.hips_idx, pname)
+                    } else {
+                        math3::REST64
+                    }
+                    let fit_trunk = if fit_geom.trunk_idx >= 0 {
+                        effective_blow_limb_turn(fit_blow, fit_geom.trunk_idx, pname)
+                    } else {
+                        math3::REST64
+                    }
+                    check_body_pose(
+                        mut allocator,
+                        &mut body_acc,
+                        pname,
+                        &fit_spec,
+                        planned.turn_mag,
+                        planned.bodies[pose_idx],
+                        &base_geom,
+                        &fit_geom,
+                        base_hips,
+                        base_trunk,
+                        fit_hips,
+                        fit_trunk,
+                    )
+                }
+                let body_entry = DriftEntry(
+                    rig_id      = base_rig.id,
+                    item_kind   = "blow",
+                    item_name   = kind,
+                    chain_name  = "body",
+                    strike_mm   = 0.0,
+                    landing_mm  = 0.0,
+                    guard_mm    = 0.0,
+                    overall_mm  = body_acc.max_shift_mm,
+                    flat_deg    = body_acc.max_ang_deg,
+                    passed      = body_acc.reason.len() == 0,
+                    fail_reason = body_acc.reason.as_str(),
+                )
+                record_entry(mut allocator, &mut entries, &mut failures, body_entry)
+                struct(wu_back = wu_back_val, sample_yaw = sample_yaw_arr)
+            } else {
+                struct(wu_back = math3::ZERO, sample_yaw = Array[f64].with_len(mut allocator, base_grid.sample_count))
+            }
+            let wu_back    = blow_targets.wu_back
+            let sample_yaw = blow_targets.sample_yaw
+
+            let mut w_strike_mm  = 0.0
+            let mut w_landing_mm = 0.0
+            let mut w_overall_mm = 0.0
+            let mut w_flat_deg   = 0.0
+
+            let mut s_strike_mm  = 0.0
+            let mut s_landing_mm = 0.0
+            let mut s_overall_mm = 0.0
+            let mut s_flat_deg   = 0.0
+
+            let mut sec_accs = Array[BlowChainAcc].with_cap(mut allocator, secondary_bodies.len())
+            for _ in 0..secondary_bodies.len() {
+                mut sec_accs.push(mut allocator, BlowChainAcc(
+                    w_strike_mm  = 0.0,
+                    w_landing_mm = 0.0,
+                    w_overall_mm = 0.0,
+                    w_flat_deg   = 0.0,
+                    s_strike_mm  = 0.0,
+                    s_landing_mm = 0.0,
+                    s_overall_mm = 0.0,
+                    s_flat_deg   = 0.0,
+                ))
+            }
+
+            for sample in 0..base_grid.sample_count {
+                let base_t = fk::eval_blow_turns(mut allocator, base_poses, base_rig, base_blow, base_grid.times_s[sample], none)
+                let base_f = fk::eval_frames(mut allocator, base_limbs, base_t.slice(0, base_t.len()))
+                let fit_t  = fk::eval_blow_turns(mut allocator, fit_poses, fit_rig, fit_blow, base_grid.times_s[sample], none)
+                let fit_f  = fk::eval_frames(mut allocator, fit_limbs, fit_t.slice(0, fit_t.len()))
+
+                let wu_weight = base_grid.pose_weights[sample * base_grid.pose_count]
+                let back_s    = math3::vscale(wu_back, wu_weight)
+
+                let base_w = base_f[base_geom.weapon_chain[2]]
+                let fit_w  = fit_f[fit_geom.weapon_chain[2]]
+                let goal_w = math3::Frame(r = base_w.r, base = math3::vadd(base_w.base, back_s))
+
+                let e_fist = math3::vdist(math3::apply(fit_w, fit_geom.fist), math3::apply(goal_w, base_geom.fist)) * 1000.0
+                let e_tip  = math3::vdist(math3::apply(fit_w, fit_geom.blade_tip), math3::apply(goal_w, base_geom.blade_tip)) * 1000.0
+                let w_err  = max(e_fist, e_tip)
+
+                let w_ang        = math3::angle_between_deg(math3::mvec(fit_w.r, fit_geom.blade_flat), math3::mvec(goal_w.r, base_geom.blade_flat))
+                set w_flat_deg   = max(w_flat_deg, w_ang)
+                set w_overall_mm = max(w_overall_mm, w_err)
+                if base_grid.is_strike[sample] {
+                    set w_strike_mm = max(w_strike_mm, w_err)
+                }
+                if sample == base_grid.landing_sample {
+                    set w_landing_mm = w_err
+                }
+
+                let y_mat = if let fit_spec = rig_spec {
+                    let body_yaw = sample_yaw[sample]
+                    let ride_yaw = (min(body_yaw, 0.0) * fit_spec.rides) + (max(body_yaw, 0.0) * fit_spec.rides_left)
+                    math3::Mat3.rot_y_deg(ride_yaw)
+                } else {
+                    math3::EYE
+                }
+
+                if base_geom.has_shield {
+                    let base_s  = base_f[base_geom.shield_chain[2]]
+                    let fit_s   = fit_f[fit_geom.shield_chain[2]]
+                    let goal_sh = math3::Frame(r = math3::mmul(y_mat, base_s.r), base = math3::mvec(y_mat, base_s.base))
+
+                    let err0  = math3::vdist(math3::apply(fit_s, fit_sh_m0), math3::apply(goal_sh, base_sh_m0)) * 1000.0
+                    let err1  = math3::vdist(math3::apply(fit_s, fit_sh_m1), math3::apply(goal_sh, base_sh_m1)) * 1000.0
+                    let err2  = math3::vdist(math3::apply(fit_s, fit_sh_m2), math3::apply(goal_sh, base_sh_m2)) * 1000.0
+                    let s_err = max(err0, max(err1, err2))
+                    let s_ang = math3::angle_between_deg(math3::mvec(fit_s.r, fit_geom.board_n), math3::mvec(goal_sh.r, base_geom.board_n))
+
+                    set s_flat_deg   = max(s_flat_deg, s_ang)
+                    set s_overall_mm = max(s_overall_mm, s_err)
+                    if base_grid.is_strike[sample] {
+                        set s_strike_mm = max(s_strike_mm, s_err)
+                    }
+                    if sample == base_grid.landing_sample {
+                        set s_landing_mm = s_err
+                    }
+                }
+
+                for sec_idx, sec in secondary_bodies {
+                    let sb_w     = base_f[sec.base_geom.weapon_chain[2]]
+                    let sf_w     = fit_f[sec.fit_geom.weapon_chain[2]]
+                    let s_goal_w = math3::Frame(r = sb_w.r, base = math3::vadd(sb_w.base, back_s))
+                    let se_fist  = math3::vdist(math3::apply(sf_w, sec.fit_geom.fist), math3::apply(s_goal_w, sec.base_geom.fist)) * 1000.0
+                    let se_tip   = math3::vdist(math3::apply(sf_w, sec.fit_geom.blade_tip), math3::apply(s_goal_w, sec.base_geom.blade_tip)) * 1000.0
+                    let sw_err   = max(se_fist, se_tip)
+                    let sw_ang   = math3::angle_between_deg(math3::mvec(sf_w.r, sec.fit_geom.blade_flat), math3::mvec(s_goal_w.r, sec.base_geom.blade_flat))
+
+                    set sec_accs[sec_idx].w_flat_deg   = max(sec_accs[sec_idx].w_flat_deg, sw_ang)
+                    set sec_accs[sec_idx].w_overall_mm = max(sec_accs[sec_idx].w_overall_mm, sw_err)
+                    if base_grid.is_strike[sample] {
+                        set sec_accs[sec_idx].w_strike_mm = max(sec_accs[sec_idx].w_strike_mm, sw_err)
+                    }
+                    if sample == base_grid.landing_sample {
+                        set sec_accs[sec_idx].w_landing_mm = sw_err
+                    }
+
+                    if sec.base_geom.has_shield and sec.fit_geom.has_shield {
+                        let sb_s      = base_f[sec.base_geom.shield_chain[2]]
+                        let sf_s      = fit_f[sec.fit_geom.shield_chain[2]]
+                        let s_goal_sh = math3::Frame(r = math3::mmul(y_mat, sb_s.r), base = math3::mvec(y_mat, sb_s.base))
+                        let serr0     = math3::vdist(math3::apply(sf_s, sec.fit_sh_m0), math3::apply(s_goal_sh, sec.base_sh_m0)) * 1000.0
+                        let serr1     = math3::vdist(math3::apply(sf_s, sec.fit_sh_m1), math3::apply(s_goal_sh, sec.base_sh_m1)) * 1000.0
+                        let serr2     = math3::vdist(math3::apply(sf_s, sec.fit_sh_m2), math3::apply(s_goal_sh, sec.base_sh_m2)) * 1000.0
+                        let ss_err    = max(serr0, max(serr1, serr2))
+                        let ss_ang    = math3::angle_between_deg(math3::mvec(sf_s.r, sec.fit_geom.board_n), math3::mvec(s_goal_sh.r, sec.base_geom.board_n))
+
+                        set sec_accs[sec_idx].s_flat_deg   = max(sec_accs[sec_idx].s_flat_deg, ss_ang)
+                        set sec_accs[sec_idx].s_overall_mm = max(sec_accs[sec_idx].s_overall_mm, ss_err)
+                        if base_grid.is_strike[sample] {
+                            set sec_accs[sec_idx].s_strike_mm = max(sec_accs[sec_idx].s_strike_mm, ss_err)
+                        }
+                        if sample == base_grid.landing_sample {
+                            set sec_accs[sec_idx].s_landing_mm = ss_err
+                        }
+                    }
+                }
+            }
+
+            let w_entry = DriftEntry.for_blow(mut allocator, base_rig.id, kind, "weapon", w_strike_mm, w_landing_mm, w_overall_mm, w_flat_deg, cfg)
+            record_entry(mut allocator, &mut entries, &mut failures, w_entry)
+            if base_geom.has_shield {
+                let s_entry = DriftEntry.for_blow(mut allocator, base_rig.id, kind, "shield", s_strike_mm, s_landing_mm, s_overall_mm, s_flat_deg, cfg)
+                record_entry(mut allocator, &mut entries, &mut failures, s_entry)
+            }
+            for sec_idx, sec in secondary_bodies {
+                let acc   = sec_accs[sec_idx]
+                let sec_w = DriftEntry.for_blow(
+                    mut allocator,
+                    base_rig.id,
+                    kind,
+                    fmt(mut allocator, "weapon:${sec.body_id}"),
+                    acc.w_strike_mm,
+                    acc.w_landing_mm,
+                    acc.w_overall_mm,
+                    acc.w_flat_deg,
+                    cfg,
+                )
+                if not sec_w.passed {
+                    record_entry(mut allocator, &mut entries, &mut failures, sec_w)
+                }
+                if sec.base_geom.has_shield and sec.fit_geom.has_shield {
+                    let sec_s = DriftEntry.for_blow(
+                        mut allocator,
+                        base_rig.id,
+                        kind,
+                        fmt(mut allocator, "shield:${sec.body_id}"),
+                        acc.s_strike_mm,
+                        acc.s_landing_mm,
+                        acc.s_overall_mm,
+                        acc.s_flat_deg,
+                        cfg,
+                    )
+                    if not sec_s.passed {
+                        record_entry(mut allocator, &mut entries, &mut failures, sec_s)
+                    }
+                }
+            }
+
+            for pair in extra_limbs {
+                let mut ex_acc = TurnCheckAcc(reason = String.with_cap(mut allocator, 0), max_ang_deg = 0.0, max_shift_mm = 0.0)
+                for pose_idx in 0..base_grid.pose_count {
+                    let pname     = base_grid.pose_names[pose_idx]
+                    let base_turn = effective_blow_limb_turn(base_blow, pair.base_idx, pname)
+                    let fit_turn  = effective_blow_limb_turn(fit_blow, pair.fit_idx, pname)
+                    compare_turns(mut allocator, &mut ex_acc, fmt(mut allocator, "${pname} ${pair.id}"), fit_turn, base_turn)
+                }
+                if ex_acc.reason.len() > 0 {
+                    let ex_entry = DriftEntry(
+                        rig_id      = base_rig.id,
+                        item_kind   = "blow",
+                        item_name   = kind,
+                        chain_name  = pair.id,
+                        strike_mm   = 0.0,
+                        landing_mm  = 0.0,
+                        guard_mm    = 0.0,
+                        overall_mm  = ex_acc.max_shift_mm,
+                        flat_deg    = ex_acc.max_ang_deg,
+                        passed      = false,
+                        fail_reason = ex_acc.reason.as_str(),
+                    )
+                    record_entry(mut allocator, &mut entries, &mut failures, ex_entry)
+                }
+            }
+        }
+
+        // Evaluate all guards (zero ride, zero hand_back).
+        for aim_idx, aim in base_rules.aims {
+            let base_guard  = &base_rig.guards[aim_idx]
+            let fit_guard   = &fit_rig.guards[aim_idx]
+            let base_g_limb = limb_name_or_none(base_rig, base_guard.limb)
+            let fit_g_limb  = limb_name_or_none(fit_rig, fit_guard.limb)
+            if fit_g_limb != base_g_limb {
+                record_entry(mut allocator, &mut entries, &mut failures, DriftEntry(
+                    rig_id      = base_rig.id,
+                    item_kind   = "guard",
+                    item_name   = aim,
+                    chain_name  = "guard_limb",
+                    strike_mm   = 0.0,
+                    landing_mm  = 0.0,
+                    guard_mm    = 0.0,
+                    overall_mm  = 0.0,
+                    flat_deg    = 0.0,
+                    passed      = false,
+                    fail_reason = fmt(mut allocator, "guard limb '${fit_g_limb}' != base '${base_g_limb}'"),
+                ))
+            }
+            let base_t = full_guard_turns(mut allocator, base_rig, base_guard)
+            let base_f = fk::eval_frames(mut allocator, base_limbs, base_t.slice(0, base_t.len()))
+            let fit_t  = full_guard_turns(mut allocator, fit_rig, fit_guard)
+            let fit_f  = fk::eval_frames(mut allocator, fit_limbs, fit_t.slice(0, fit_t.len()))
+
+            if let fit_spec = rig_spec {
+                let guard_ang      = spec::guard_turn_for(&fit_spec, aim)
+                let guard_turn_mag = spec::turn_mag(guard_ang)
+                let expected_body  = spec::rounded_body_turn(&fit_spec, guard_ang, 0.0)
+                let base_hips      = if base_geom.hips_idx >= 0 {
+                    guard_limb_turn(base_guard, base_geom.hips_idx)
+                } else {
+                    math3::REST64
+                }
+                let base_trunk = if base_geom.trunk_idx >= 0 {
+                    guard_limb_turn(base_guard, base_geom.trunk_idx)
+                } else {
+                    math3::REST64
+                }
+                let fit_hips = if fit_geom.hips_idx >= 0 {
+                    guard_limb_turn(fit_guard, fit_geom.hips_idx)
+                } else {
+                    math3::REST64
+                }
+                let fit_trunk = if fit_geom.trunk_idx >= 0 {
+                    guard_limb_turn(fit_guard, fit_geom.trunk_idx)
+                } else {
+                    math3::REST64
+                }
+                let mut body_acc = TurnCheckAcc(reason = String.with_cap(mut allocator, 0), max_ang_deg = 0.0, max_shift_mm = 0.0)
+                check_body_pose(
+                    mut allocator,
+                    &mut body_acc,
+                    "pose",
+                    &fit_spec,
+                    guard_turn_mag,
+                    expected_body,
+                    &base_geom,
+                    &fit_geom,
+                    base_hips,
+                    base_trunk,
+                    fit_hips,
+                    fit_trunk,
+                )
+                let body_entry = DriftEntry(
+                    rig_id      = base_rig.id,
+                    item_kind   = "guard",
+                    item_name   = aim,
+                    chain_name  = "body",
+                    strike_mm   = 0.0,
+                    landing_mm  = 0.0,
+                    guard_mm    = body_acc.max_shift_mm,
+                    overall_mm  = body_acc.max_shift_mm,
+                    flat_deg    = body_acc.max_ang_deg,
+                    passed      = body_acc.reason.len() == 0,
+                    fail_reason = body_acc.reason.as_str(),
+                )
+                record_entry(mut allocator, &mut entries, &mut failures, body_entry)
+            }
+
+            let base_w = base_f[base_geom.weapon_chain[2]]
+            let fit_w  = fit_f[fit_geom.weapon_chain[2]]
+            let e_fist = math3::vdist(math3::apply(fit_w, fit_geom.fist), math3::apply(base_w, base_geom.fist)) * 1000.0
+            let e_tip  = math3::vdist(math3::apply(fit_w, fit_geom.blade_tip), math3::apply(base_w, base_geom.blade_tip)) * 1000.0
+            let w_err  = max(e_fist, e_tip)
+            let w_ang  = math3::angle_between_deg(math3::mvec(fit_w.r, fit_geom.blade_flat), math3::mvec(base_w.r, base_geom.blade_flat))
+            let w_ent  = DriftEntry.for_guard(mut allocator, base_rig.id, aim, "weapon", w_err, w_ang, cfg)
+            record_entry(mut allocator, &mut entries, &mut failures, w_ent)
+
+            if base_geom.has_shield {
+                let base_s = base_f[base_geom.shield_chain[2]]
+                let fit_s  = fit_f[fit_geom.shield_chain[2]]
+                let err0   = math3::vdist(math3::apply(fit_s, fit_sh_m0), math3::apply(base_s, base_sh_m0)) * 1000.0
+                let err1   = math3::vdist(math3::apply(fit_s, fit_sh_m1), math3::apply(base_s, base_sh_m1)) * 1000.0
+                let err2   = math3::vdist(math3::apply(fit_s, fit_sh_m2), math3::apply(base_s, base_sh_m2)) * 1000.0
+                let s_err  = max(err0, max(err1, err2))
+                let s_ang  = math3::angle_between_deg(math3::mvec(fit_s.r, fit_geom.board_n), math3::mvec(base_s.r, base_geom.board_n))
+                let s_ent  = DriftEntry.for_guard(mut allocator, base_rig.id, aim, "shield", s_err, s_ang, cfg)
+                record_entry(mut allocator, &mut entries, &mut failures, s_ent)
+            }
+
+            for sec in secondary_bodies {
+                let sb_w   = base_f[sec.base_geom.weapon_chain[2]]
+                let sf_w   = fit_f[sec.fit_geom.weapon_chain[2]]
+                let se_f   = math3::vdist(math3::apply(sf_w, sec.fit_geom.fist), math3::apply(sb_w, sec.base_geom.fist)) * 1000.0
+                let se_t   = math3::vdist(math3::apply(sf_w, sec.fit_geom.blade_tip), math3::apply(sb_w, sec.base_geom.blade_tip)) * 1000.0
+                let sw_err = max(se_f, se_t)
+                let sw_ang = math3::angle_between_deg(math3::mvec(sf_w.r, sec.fit_geom.blade_flat), math3::mvec(sb_w.r, sec.base_geom.blade_flat))
+                let sw_ent = DriftEntry.for_guard(mut allocator, base_rig.id, aim, fmt(mut allocator, "weapon:${sec.body_id}"), sw_err, sw_ang, cfg)
+                if not sw_ent.passed {
+                    record_entry(mut allocator, &mut entries, &mut failures, sw_ent)
+                }
+                if sec.base_geom.has_shield and sec.fit_geom.has_shield {
+                    let sb_s   = base_f[sec.base_geom.shield_chain[2]]
+                    let sf_s   = fit_f[sec.fit_geom.shield_chain[2]]
+                    let serr0  = math3::vdist(math3::apply(sf_s, sec.fit_sh_m0), math3::apply(sb_s, sec.base_sh_m0)) * 1000.0
+                    let serr1  = math3::vdist(math3::apply(sf_s, sec.fit_sh_m1), math3::apply(sb_s, sec.base_sh_m1)) * 1000.0
+                    let serr2  = math3::vdist(math3::apply(sf_s, sec.fit_sh_m2), math3::apply(sb_s, sec.base_sh_m2)) * 1000.0
+                    let ss_err = max(serr0, max(serr1, serr2))
+                    let ss_ang = math3::angle_between_deg(math3::mvec(sf_s.r, sec.fit_geom.board_n), math3::mvec(sb_s.r, sec.base_geom.board_n))
+                    let ss_ent = DriftEntry.for_guard(mut allocator, base_rig.id, aim, fmt(mut allocator, "shield:${sec.body_id}"), ss_err, ss_ang, cfg)
+                    if not ss_ent.passed {
+                        record_entry(mut allocator, &mut entries, &mut failures, ss_ent)
+                    }
+                }
+            }
+
+            for pair in extra_limbs {
+                let mut ex_acc = TurnCheckAcc(reason = String.with_cap(mut allocator, 0), max_ang_deg = 0.0, max_shift_mm = 0.0)
+                let base_turn = guard_limb_turn(base_guard, pair.base_idx)
+                let fit_turn  = guard_limb_turn(fit_guard, pair.fit_idx)
+                compare_turns(mut allocator, &mut ex_acc, fmt(mut allocator, "pose ${pair.id}"), fit_turn, base_turn)
+                if ex_acc.reason.len() > 0 {
+                    let ex_entry = DriftEntry(
+                        rig_id      = base_rig.id,
+                        item_kind   = "guard",
+                        item_name   = aim,
+                        chain_name  = pair.id,
+                        strike_mm   = 0.0,
+                        landing_mm  = 0.0,
+                        guard_mm    = ex_acc.max_shift_mm,
+                        overall_mm  = ex_acc.max_shift_mm,
+                        flat_deg    = ex_acc.max_ang_deg,
+                        passed      = false,
+                        fail_reason = ex_acc.reason.as_str(),
+                    )
+                    record_entry(mut allocator, &mut entries, &mut failures, ex_entry)
+                }
+            }
+        }
+    }
+
+    return CheckReport(ok = failures.len() == 0, entries = entries, failures = failures)
+}
+
+pub fn CheckReport.check_rigs(
+    allocator:   *mut mem::Allocator,
+    base_shapes: *bodies::Bodies,
+    base_poses:  *poses::Poses,
+    base_rules:  *melee::Rules,
+    fit_shapes:  *bodies::Bodies,
+    fit_poses:   *poses::Poses,
+    opt_spec:    ?spec::FitSpec,
+    cfg:         CheckConfig,
+) -> CheckReport | CheckError {
+    if let fit_spec = opt_spec {
+        let one = [fit_spec]
+        return CheckReport.check_rigs_with_specs(mut allocator, base_shapes, base_poses, base_rules, fit_shapes, fit_poses, one, cfg) orelse return
+    }
+    let empty: []spec::FitSpec = []
+    return CheckReport.check_rigs_with_specs(mut allocator, base_shapes, base_poses, base_rules, fit_shapes, fit_poses, empty, cfg) orelse return
+}
+
+fn record_melee_drift(
+    allocator:   *mut mem::Allocator,
+    entries:     *mut Array[DriftEntry],
+    failures:    *mut Array[DriftEntry],
+    item_name:   Str,
+    chain_name:  Str,
+    fail_reason: Str,
+) {
+    record_entry(mut allocator, mut entries, mut failures, DriftEntry(
+        rig_id      = "battle",
+        item_kind   = "melee",
+        item_name   = item_name,
+        chain_name  = chain_name,
+        strike_mm   = 0.0,
+        landing_mm  = 0.0,
+        guard_mm    = 0.0,
+        overall_mm  = 0.0,
+        flat_deg    = 0.0,
+        passed      = false,
+        fail_reason = fail_reason,
+    ))
+}
+
+fn check_melee_f64_field(
+    allocator:  *mut mem::Allocator,
+    entries:    *mut Array[DriftEntry],
+    failures:   *mut Array[DriftEntry],
+    item_name:  Str,
+    field_name: Str,
+    base_val:   f64,
+    fit_val:    f64,
+) {
+    if not f64_same_as_core_f32(base_val, fit_val) {
+        record_melee_drift(
+            mut allocator,
+            mut entries,
+            mut failures,
+            item_name,
+            field_name,
+            fmt(mut allocator, "fitted melee ${field_name} (${fit_val}) differs from base (${base_val})"),
+        )
+    }
+}
+
+fn check_melee_f32_field(
+    allocator:  *mut mem::Allocator,
+    entries:    *mut Array[DriftEntry],
+    failures:   *mut Array[DriftEntry],
+    item_name:  Str,
+    field_name: Str,
+    base_val:   f32,
+    fit_val:    f32,
+) {
+    if fit_val != base_val {
+        record_melee_drift(
+            mut allocator,
+            mut entries,
+            mut failures,
+            item_name,
+            field_name,
+            fmt(mut allocator, "fitted melee ${field_name} (${fit_val}) differs from base (${base_val})"),
+        )
+    }
+}
+
+fn check_melee_rules_parity(
+    allocator:   *mut mem::Allocator,
+    base_rules:  *melee::Rules,
+    base_fields: *AuthoredMeleeFields,
+    fit_rules:   *melee::Rules,
+    fit_fields:  *AuthoredMeleeFields,
+    entries:     *mut Array[DriftEntry],
+    failures:    *mut Array[DriftEntry],
+) -> Nothing | CheckError {
+    if fit_rules.kinds.len() != base_rules.kinds.len() {
+        return CheckError(why = fmt(mut allocator, "fitted melee kinds count (${fit_rules.kinds.len()}) differs from base (${base_rules.kinds.len()})"))
+    }
+    for i in 0..base_rules.kinds.len() {
+        if fit_rules.kinds[i] != base_rules.kinds[i] {
+            return CheckError(why = fmt(mut allocator, "fitted melee kind[${i}] '${fit_rules.kinds[i]}' differs from base '${base_rules.kinds[i]}'"))
+        }
+    }
+    if fit_rules.aims.len() != base_rules.aims.len() {
+        return CheckError(why = fmt(mut allocator, "fitted melee aims count (${fit_rules.aims.len()}) differs from base (${base_rules.aims.len()})"))
+    }
+    for i in 0..base_rules.aims.len() {
+        if fit_rules.aims[i] != base_rules.aims[i] {
+            return CheckError(why = fmt(mut allocator, "fitted melee aim[${i}] '${fit_rules.aims[i]}' differs from base '${base_rules.aims[i]}'"))
+        }
+    }
+
+    if fit_rules.wind_up_ms != base_rules.wind_up_ms or
+        fit_rules.wind_up_ticks != base_rules.wind_up_ticks or
+        fit_rules.wind_up_s != base_rules.wind_up_s {
+        record_melee_drift(
+            mut allocator,
+            mut entries,
+            mut failures,
+            "timing",
+            "wind_up_ms",
+            fmt(
+                mut allocator,
+                "fitted melee wind_up_ms (${fit_rules.wind_up_ms}, wind_up_ticks=${fit_rules.wind_up_ticks}, wind_up_s=${fit_rules.wind_up_s}) differs from base (${base_rules.wind_up_ms}, wind_up_ticks=${base_rules.wind_up_ticks}, wind_up_s=${base_rules.wind_up_s})",
+            ),
+        )
+    }
+    if fit_fields.release_ms != base_fields.release_ms or fit_rules.release_ticks != base_rules.release_ticks {
+        record_melee_drift(
+            mut allocator,
+            mut entries,
+            mut failures,
+            "timing",
+            "release_ms",
+            fmt(
+                mut allocator,
+                "fitted melee release_ms (${fit_fields.release_ms}, release_ticks=${fit_rules.release_ticks}) differs from base (${base_fields.release_ms}, release_ticks=${base_rules.release_ticks})",
+            ),
+        )
+    }
+    if fit_fields.cock_hold_ms != base_fields.cock_hold_ms or fit_rules.hold_ticks != base_rules.hold_ticks {
+        record_melee_drift(
+            mut allocator,
+            mut entries,
+            mut failures,
+            "timing",
+            "cock_hold_ms",
+            fmt(
+                mut allocator,
+                "fitted melee cock_hold_ms (${fit_fields.cock_hold_ms}, hold_ticks=${fit_rules.hold_ticks}) differs from base (${base_fields.cock_hold_ms}, hold_ticks=${base_rules.hold_ticks})",
+            ),
+        )
+    }
+    if fit_rules.change_grace_ms != base_rules.change_grace_ms or fit_rules.change_grace_ticks != base_rules.change_grace_ticks {
+        record_melee_drift(
+            mut allocator,
+            mut entries,
+            mut failures,
+            "timing",
+            "change_grace_ms",
+            fmt(
+                mut allocator,
+                "fitted melee change_grace_ms (${fit_rules.change_grace_ms}, change_grace_ticks=${fit_rules.change_grace_ticks}) differs from base (${base_rules.change_grace_ms}, change_grace_ticks=${base_rules.change_grace_ticks})",
+            ),
+        )
+    }
+    if not f64_same_as_core_f32(base_fields.mounted_pivot_deg_s, fit_fields.mounted_pivot_deg_s) or
+        fit_rules.mounted_pivot_substeps != base_rules.mounted_pivot_substeps {
+        record_melee_drift(
+            mut allocator,
+            mut entries,
+            mut failures,
+            "timing",
+            "mounted_pivot_deg_s",
+            fmt(
+                mut allocator,
+                "fitted melee mounted_pivot_deg_s (${fit_fields.mounted_pivot_deg_s}, mounted_pivot_substeps=${fit_rules.mounted_pivot_substeps}) differs from base (${base_fields.mounted_pivot_deg_s}, mounted_pivot_substeps=${base_rules.mounted_pivot_substeps})",
+            ),
+        )
+    }
+
+    if let base_hs = base_rules.horse_stop {
+        let base_stand_ms = if let b_auth = base_fields.horse_stop then b_auth.stand_ms else -1
+        if let fit_hs = fit_rules.horse_stop {
+            let fit_stand_ms = if let f_auth = fit_fields.horse_stop then f_auth.stand_ms else -1
+            if fit_stand_ms != base_stand_ms or fit_hs.stand_ticks != base_hs.stand_ticks {
+                record_melee_drift(
+                    mut allocator,
+                    mut entries,
+                    mut failures,
+                    "timing",
+                    "horse_stop.stand_ms",
+                    fmt(
+                        mut allocator,
+                        "fitted melee horse_stop.stand_ms (${fit_stand_ms}, stand_ticks=${fit_hs.stand_ticks}) differs from base (${base_stand_ms}, stand_ticks=${base_hs.stand_ticks})",
+                    ),
+                )
+            }
+            if fit_hs.kinds != base_hs.kinds {
+                record_melee_drift(
+                    mut allocator,
+                    mut entries,
+                    mut failures,
+                    "horse_stop",
+                    "horse_stop.kinds",
+                    fmt(mut allocator, "fitted melee horse_stop.kinds (${fit_hs.kinds}) differs from base (${base_hs.kinds})"),
+                )
+            }
+            if let b_auth = base_fields.horse_stop {
+                if let f_auth = fit_fields.horse_stop {
+                    check_melee_f64_field(mut allocator, mut entries, mut failures, "horse_stop", "horse_stop.front_deg", b_auth.front_deg, f_auth.front_deg)
+                }
+            }
+            check_melee_f32_field(mut allocator, mut entries, mut failures, "horse_stop", "horse_stop.front_cos", base_hs.front_cos, fit_hs.front_cos)
+            check_melee_f32_field(mut allocator, mut entries, mut failures, "horse_stop", "horse_stop.min_speed_mps", base_hs.min_speed_mps, fit_hs.min_speed_mps)
+            if fit_hs.through_guard != base_hs.through_guard {
+                record_melee_drift(
+                    mut allocator,
+                    mut entries,
+                    mut failures,
+                    "horse_stop",
+                    "horse_stop.through_guard",
+                    fmt(mut allocator, "fitted melee horse_stop.through_guard (${fit_hs.through_guard}) differs from base (${base_hs.through_guard})"),
+                )
+            }
+        } else {
+            record_melee_drift(
+                mut allocator,
+                mut entries,
+                mut failures,
+                "timing",
+                "horse_stop",
+                fmt(mut allocator, "fitted melee horse_stop missing (present in base with stand_ms=${base_stand_ms}, stand_ticks=${base_hs.stand_ticks})"),
+            )
+        }
+    } else if let fit_hs = fit_rules.horse_stop {
+        let fit_stand_ms = if let f_auth = fit_fields.horse_stop then f_auth.stand_ms else -1
+        record_melee_drift(
+            mut allocator,
+            mut entries,
+            mut failures,
+            "timing",
+            "horse_stop",
+            fmt(mut allocator, "fitted melee horse_stop present (stand_ms=${fit_stand_ms}, stand_ticks=${fit_hs.stand_ticks}) but absent in base"),
+        )
+    }
+
+    for i in 0..base_rules.flicks.len() {
+        if fit_rules.flicks[i] != base_rules.flicks[i] {
+            record_melee_drift(
+                mut allocator,
+                mut entries,
+                mut failures,
+                "rules",
+                "flicks",
+                fmt(mut allocator, "fitted melee flick for aim '${base_rules.aims[i]}' differs from base"),
+            )
+        }
+    }
+    for i in 0..base_rules.cramped_ok.len() {
+        if fit_rules.cramped_ok[i] != base_rules.cramped_ok[i] {
+            record_melee_drift(
+                mut allocator,
+                mut entries,
+                mut failures,
+                "rules",
+                "cramped_ok",
+                fmt(mut allocator, "fitted melee cramped_ok for aim '${base_rules.aims[i]}' (${fit_rules.cramped_ok[i]}) differs from base (${base_rules.cramped_ok[i]})"),
+            )
+        }
+    }
+    for i in 0..base_rules.stopped_by.len() {
+        if fit_rules.stopped_by[i] != base_rules.stopped_by[i] {
+            record_melee_drift(
+                mut allocator,
+                mut entries,
+                mut failures,
+                "rules",
+                "stopped_by",
+                fmt(mut allocator, "fitted melee stopped_by for kind '${base_rules.kinds[i]}' (${fit_rules.stopped_by[i]}) differs from base (${base_rules.stopped_by[i]})"),
+            )
+        }
+    }
+    if fit_rules.weapons.len() != base_rules.weapons.len() {
+        record_melee_drift(
+            mut allocator,
+            mut entries,
+            mut failures,
+            "rules",
+            "weapons",
+            fmt(mut allocator, "fitted melee weapons count (${fit_rules.weapons.len()}) differs from base (${base_rules.weapons.len()})"),
+        )
+    } else {
+        for i in 0..base_rules.weapons.len() {
+            let base_weapon = &base_rules.weapons[i]
+            let fit_weapon  = &fit_rules.weapons[i]
+            let mut same = base_weapon.id == fit_weapon.id and base_weapon.offered == fit_weapon.offered and base_weapon.offers.len() == fit_weapon.offers.len()
+            if same {
+                for aim_i in 0..base_weapon.offers.len() {
+                    if base_weapon.offers[aim_i] != fit_weapon.offers[aim_i] {
+                        set same = false
+                        break
+                    }
+                }
+            }
+            if not same {
+                record_melee_drift(
+                    mut allocator,
+                    mut entries,
+                    mut failures,
+                    "rules",
+                    "weapons",
+                    fmt(mut allocator, "fitted melee weapon[${i}] '${fit_weapon.id}' differs from base '${base_weapon.id}'"),
+                )
+            }
+        }
+    }
+    check_melee_f32_field(mut allocator, mut entries, mut failures, "rules", "stance_share", base_rules.stance_share, fit_rules.stance_share)
+    check_melee_f32_field(mut allocator, mut entries, mut failures, "rules", "mounted_swing_drive_share", base_rules.mounted_swing_drive_share, fit_rules.mounted_swing_drive_share)
+    if not f64_same_as_core_f32(base_fields.torso_turn_deg, fit_fields.torso_turn_deg) or
+        fit_rules.torso_steps != base_rules.torso_steps {
+        record_melee_drift(
+            mut allocator,
+            mut entries,
+            mut failures,
+            "rules",
+            "torso_turn_deg",
+            fmt(
+                mut allocator,
+                "fitted melee torso_turn_deg (${fit_fields.torso_turn_deg}, torso_steps=${fit_rules.torso_steps}) differs from base (${base_fields.torso_turn_deg}, torso_steps=${base_rules.torso_steps})",
+            ),
+        )
+    }
+    check_melee_f32_field(mut allocator, mut entries, mut failures, "rules", "body_turns_mps", base_rules.body_turns_mps, fit_rules.body_turns_mps)
+    check_melee_f32_field(mut allocator, mut entries, mut failures, "rules", "coasts_above_mps", base_rules.coasts_above_mps, fit_rules.coasts_above_mps)
+    check_melee_f32_field(mut allocator, mut entries, mut failures, "rules", "arc_deg", base_rules.arc_deg, fit_rules.arc_deg)
+    check_melee_f32_field(mut allocator, mut entries, mut failures, "rules", "arc_cos", base_rules.arc_cos, fit_rules.arc_cos)
+    check_melee_f64_field(mut allocator, mut entries, mut failures, "rules", "shield_guard_deg", base_fields.shield_guard_deg, fit_fields.shield_guard_deg)
+    check_melee_f32_field(mut allocator, mut entries, mut failures, "rules", "shield_guard_cos", base_rules.shield_guard_cos, fit_rules.shield_guard_cos)
+    check_melee_f64_field(mut allocator, mut entries, mut failures, "rules", "bare_guard_deg", base_fields.bare_guard_deg, fit_fields.bare_guard_deg)
+    check_melee_f32_field(mut allocator, mut entries, mut failures, "rules", "bare_guard_cos", base_rules.bare_guard_cos, fit_rules.bare_guard_cos)
+    check_melee_f32_field(mut allocator, mut entries, mut failures, "rules", "armour_passes", base_rules.armour_passes, fit_rules.armour_passes)
+    check_melee_f32_field(mut allocator, mut entries, mut failures, "cramped", "cramped.side_m", base_rules.cramped.side_m, fit_rules.cramped.side_m)
+    check_melee_f32_field(mut allocator, mut entries, mut failures, "cramped", "cramped.front_m", base_rules.cramped.front_m, fit_rules.cramped.front_m)
+    check_melee_f32_field(mut allocator, mut entries, mut failures, "cramped", "cramped.back_m", base_rules.cramped.back_m, fit_rules.cramped.back_m)
+}
+
+fn read_bodies_in_memory(allocator: *mut mem::Allocator, text: Str, label: Str) -> bodies::Bodies | CheckError {
+    let mut root = reader::Reader.open(mut allocator, bodies::DOCUMENT, text) orelse err {
+        return CheckError(why = fmt(mut allocator, "${label} load failed: ${err}"))
+    }
+    return bodies::Bodies.read(mut allocator, &mut root, none, bodies::FACE_GROUPS_MOST, bodies::COAT_GROUPS_MOST) orelse err {
+        return CheckError(why = fmt(mut allocator, "${label} load failed: ${err}"))
+    }
+}
+
+fn read_poses_in_memory(
+    allocator: *mut mem::Allocator,
+    text:      Str,
+    shapes:    *bodies::Bodies,
+    rules:     *melee::Rules,
+    label:     Str,
+) -> poses::Poses | CheckError {
+    let mut root = reader::Reader.open(mut allocator, poses::DOCUMENT, text) orelse err {
+        return CheckError(why = fmt(mut allocator, "${label} load failed: ${err}"))
+    }
+    return poses::Poses.read(mut allocator, &mut root, shapes, poses::Melee.of(rules)) orelse err {
+        return CheckError(why = fmt(mut allocator, "${label} load failed: ${err}"))
+    }
+}
+
+pub fn CheckReport.check_texts_with_specs(
+    allocator: *mut mem::Allocator,
+    base:      ContentTexts,
+    fitted:    FittedContentTexts,
+    specs:     []spec::FitSpec,
+    cfg:       CheckConfig,
+) -> CheckReport | CheckError {
+    validate_check_config(cfg) orelse return
+
+    let base_hz = if let tuning_text = base.tuning_json {
+        parse_tick_hz_json(mut allocator, tuning_text, "base battle/tuning.json") orelse return
+    } else {
+        30
+    }
+    let has_fit_tuning = fitted.tuning_json != none
+    let fit_hz         = if let tuning_text = fitted.tuning_json {
+        parse_tick_hz_json(mut allocator, tuning_text, "fitted battle/tuning.json") orelse return
+    } else {
+        base_hz
+    }
+
+    let base_shapes = read_bodies_in_memory(mut allocator, base.bodies_json, "base bodies") orelse return
+    let base_rules  = melee::Rules.parse(mut allocator, base.melee_json, base_hz) orelse err {
+        return CheckError(why = fmt(mut allocator, "base melee load failed: ${err}"))
+    }
+    let base_poses = read_poses_in_memory(mut allocator, base.poses_json, &base_shapes, &base_rules, "base poses") orelse return
+
+    let fit_shapes = if let bodies_text = fitted.bodies_json {
+        read_bodies_in_memory(mut allocator, bodies_text, "fitted bodies") orelse return
+    } else {
+        base_shapes
+    }
+
+    let melee_checked = {
+        let mut entries  = Array[DriftEntry].with_cap(mut allocator, 8)
+        let mut failures = Array[DriftEntry].with_cap(mut allocator, 8)
+        if has_fit_tuning and fit_hz != base_hz {
+            record_melee_drift(
+                mut allocator,
+                &mut entries,
+                &mut failures,
+                "timing",
+                "tick_hz",
+                fmt(mut allocator, "fitted battle tick_hz (${fit_hz}) differs from base (${base_hz})"),
+            )
+        }
+        let rules = if let fit_melee_text = fitted.melee_json {
+            let loaded_rules = melee::Rules.parse(mut allocator, fit_melee_text, fit_hz) orelse err {
+                return CheckError(why = fmt(mut allocator, "fitted melee load failed: ${err}"))
+            }
+            let base_fields = AuthoredMeleeFields.parse(mut allocator, base.melee_json, "base battle/melee.json")  orelse return
+            let fit_fields  = AuthoredMeleeFields.parse(mut allocator, fit_melee_text, "fitted battle/melee.json") orelse return
+            check_melee_rules_parity(mut allocator, &base_rules, &base_fields, &loaded_rules, &fit_fields, &mut entries, &mut failures) orelse return
+            loaded_rules
+        } else {
+            base_rules
+        }
+        struct(rules = rules, entries = entries, failures = failures)
+    }
+
+    let fit_poses = read_poses_in_memory(mut allocator, fitted.poses_json, &fit_shapes, &melee_checked.rules, "fitted poses") orelse return
+
+    let timeline_diverged = fit_hz != base_hz or melee_checked.rules.wind_up_s != base_rules.wind_up_s
+    if timeline_diverged {
+        return CheckReport(ok = false, entries = melee_checked.entries, failures = melee_checked.failures)
+    }
+
+    let rig_report = CheckReport.check_rigs_with_specs(mut allocator, &base_shapes, &base_poses, &base_rules, &fit_shapes, &fit_poses, specs, cfg) orelse return
+    if melee_checked.entries.len() == 0 {
+        return rig_report
+    }
+
+    let combined_entries = {
+        let mut merged = Array[DriftEntry].with_cap(mut allocator, melee_checked.entries.len() + rig_report.entries.len())
+        mut merged.extend(mut allocator, melee_checked.entries)
+        mut merged.extend(mut allocator, rig_report.entries)
+        merged
+    }
+    let combined_failures = {
+        let mut merged = Array[DriftEntry].with_cap(mut allocator, melee_checked.failures.len() + rig_report.failures.len())
+        mut merged.extend(mut allocator, melee_checked.failures)
+        mut merged.extend(mut allocator, rig_report.failures)
+        merged
+    }
+    return CheckReport(ok = combined_failures.len() == 0, entries = combined_entries, failures = combined_failures)
+}
+
+pub fn CheckReport.check_texts(
+    allocator: *mut mem::Allocator,
+    base:      ContentTexts,
+    fitted:    FittedContentTexts,
+    opt_spec:  ?spec::FitSpec,
+    cfg:       CheckConfig,
+) -> CheckReport | CheckError {
+    if let fit_spec = opt_spec {
+        let one = [fit_spec]
+        return CheckReport.check_texts_with_specs(mut allocator, base, fitted, one, cfg) orelse return
+    }
+    let empty: []spec::FitSpec = []
+    return CheckReport.check_texts_with_specs(mut allocator, base, fitted, empty, cfg) orelse return
+}
+
+fn read_required_file(allocator: *mut mem::Allocator, file_path: Str) -> Str | CheckError {
+    return os::read_text(mut allocator, file_path) orelse err {
+        return CheckError(why = fmt(mut allocator, "failed to read '${file_path}': ${err}"))
+    }
+}
+
+fn read_optional_file(allocator: *mut mem::Allocator, file_path: Str) -> ?Str | CheckError {
+    if not os::exists(file_path) {
+        return none
+    }
+    let text = read_required_file(mut allocator, file_path) orelse return
+    return some(text)
+}
+
+fn is_path_sep(b: u8) -> bool {
+    return b == c'/' or (build::WINDOWS and b == c'\\')
+}
+
+// Joins `basename` directly under `dir` without lexically collapsing `..`, matching
+// OS path traversal, `os::make_dir_all(dir)`, and `core/save/disk::Place.apart`.
+pub fn join_child(allocator: *mut mem::Allocator, dir: Str, basename: Str) -> Str {
+    let bytes = dir.as_bytes()
+    if bytes.len() == 0 {
+        return basename
+    }
+    if is_path_sep(bytes[bytes.len() - 1]) {
+        return fmt(mut allocator, "${dir}${basename}").as_str()
+    }
+    if build::WINDOWS and bytes.len() == 2 and bytes[1] == c':' {
+        return fmt(mut allocator, "${dir}${basename}").as_str()
+    }
+    return fmt(mut allocator, "${dir}${path::SEPARATOR}${basename}").as_str()
+}
+
+pub fn CheckReport.check_dirs_with_specs(
+    allocator:          *mut mem::Allocator,
+    base_content_dir:   Str,
+    fitted_content_dir: Str,
+    specs:              []spec::FitSpec,
+    cfg:                CheckConfig,
+) -> CheckReport | CheckError {
+    let base_render = join_child(mut allocator, base_content_dir, "render")
+    let base_battle = join_child(mut allocator, base_content_dir, "battle")
+    let fit_render  = join_child(mut allocator, fitted_content_dir, "render")
+    let fit_battle  = join_child(mut allocator, fitted_content_dir, "battle")
+
+    let base = ContentTexts(
+        bodies_json = read_required_file(mut allocator, join_child(mut allocator, base_render, "bodies.json")) orelse return,
+        poses_json  = read_required_file(mut allocator, join_child(mut allocator, base_render, "poses.json")) orelse return,
+        melee_json  = read_required_file(mut allocator, join_child(mut allocator, base_battle, "melee.json")) orelse return,
+        tuning_json = read_optional_file(mut allocator, join_child(mut allocator, base_battle, "tuning.json")) orelse return,
+    )
+    let fitted = FittedContentTexts(
+        bodies_json = read_optional_file(mut allocator, join_child(mut allocator, fit_render, "bodies.json")) orelse return,
+        poses_json  = read_required_file(mut allocator, join_child(mut allocator, fit_render, "poses.json")) orelse return,
+        melee_json  = read_optional_file(mut allocator, join_child(mut allocator, fit_battle, "melee.json")) orelse return,
+        tuning_json = read_optional_file(mut allocator, join_child(mut allocator, fit_battle, "tuning.json")) orelse return,
+    )
+    return CheckReport.check_texts_with_specs(mut allocator, base, fitted, specs, cfg) orelse return
+}
+
+pub fn CheckReport.check_dirs(
+    allocator:          *mut mem::Allocator,
+    base_content_dir:   Str,
+    fitted_content_dir: Str,
+    opt_spec:           ?spec::FitSpec,
+    cfg:                CheckConfig,
+) -> CheckReport | CheckError {
+    if let fit_spec = opt_spec {
+        let one = [fit_spec]
+        return CheckReport.check_dirs_with_specs(mut allocator, base_content_dir, fitted_content_dir, one, cfg) orelse return
+    }
+    let empty: []spec::FitSpec = []
+    return CheckReport.check_dirs_with_specs(mut allocator, base_content_dir, fitted_content_dir, empty, cfg) orelse return
+}
+
+pub fn format_check_report(allocator: *mut mem::Allocator, report: *CheckReport) -> Str {
+    let mut out = String.with_cap(mut allocator, 1024)
+    let status = if report.ok then "PASS" else "FAIL"
+    mut out.push_str(mut allocator, fmt(
+        mut allocator,
+        "fit-arms check: ${status} (${report.entries.len()} checks, ${report.failures.len()} failures)\n",
+    ))
+    for entry in report.entries {
+        let tag  = if entry.passed then "PASS" else "FAIL"
+        let line = if entry.item_kind == {
+            "blow" => fmt(
+                mut allocator,
+                "  [${tag}] ${entry.rig_id} blow ${entry.item_name} [${entry.chain_name}]: strike ${Fixed.from(entry.strike_mm, 2)} mm, landing ${Fixed.from(entry.landing_mm, 2)} mm, overall ${Fixed.from(entry.overall_mm, 2)} mm, flat ${Fixed.from(entry.flat_deg, 2)} deg",
+            )
+            "guard" => fmt(
+                mut allocator,
+                "  [${tag}] ${entry.rig_id} guard ${entry.item_name} [${entry.chain_name}]: guard ${Fixed.from(entry.guard_mm, 2)} mm, flat ${Fixed.from(entry.flat_deg, 2)} deg",
+            )
+            "melee" => fmt(
+                mut allocator,
+                "  [${tag}] ${entry.rig_id} melee ${entry.item_name} [${entry.chain_name}]",
+            )
+            else => fmt(
+                mut allocator,
+                "  [${tag}] ${entry.rig_id} ${entry.item_kind} ${entry.item_name} [${entry.chain_name}]: shift ${Fixed.from(entry.overall_mm, 2)} mm, angle ${Fixed.from(entry.flat_deg, 2)} deg",
+            )
+        }
+        mut out.push_str(mut allocator, line)
+        if not entry.passed {
+            mut out.push_str(mut allocator, fmt(mut allocator, " -- ${entry.fail_reason}"))
+        }
+        mut out.push_str(mut allocator, "\n")
+    }
+    return out.as_str()
+}
