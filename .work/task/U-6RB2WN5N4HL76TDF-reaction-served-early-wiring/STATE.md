@@ -24,7 +24,7 @@ Out: `core/`, `content/`, `client/react_tables.pmr`, `client/react_corr.pmr` (la
 - Must call `react_corr` death cleanup ONLY on alive-to-dead transitions (`was_standing and not now_standing`, never scanning dead corpses every frame).
 
 ## Next
-Queued behind `U-MH3GTHCKXZS7C66M` (`task/reaction-correlator`). Once `U-MH3GTHCKXZS7C66M` lands on `origin/main`, create worktree `/scratch/agent1/horse-and-sword/reaction-served-early-wiring`, wire `client/react_corr.pmr` into `client/served.pmr` + `client/served_test.pmr`, pass independent `astra` review, land via `mise run land`, and delete both old reference branches.
+Unblocked (`U-MH3GTHCKXZS7C66M` landed at `f96436ff`). Create worktree `/scratch/agent1/horse-and-sword/reaction-served-early-wiring` off `origin/main`, wire `client/react_corr.pmr` into `client/served.pmr` + `client/served_test.pmr`, pass independent `astra` review, land via `mise run land`, and delete both old reference branches.
 
 ## Evidence
 <!-- Proof against success_criteria: test runs, commits, measurements. -->
