@@ -48,7 +48,7 @@ Stages P1 and P2 are over, each reviewed and with a green `mise run check`.
 1. Stage P3 by `PLAN.md`: the design is reviewed (APPROVE, `campaign-spike/reviews/perf-p3-design-review-r2.md` on the shelf). P3.1 is merged. P3.2 (branch `campaign-p3-squares`) and P3.3 (`campaign-p3-blocks`) are being built side by side. Then P3.4, the blocks' programs, by whoever made the probe (its patch: `gpc21:/scratch/agent2/horse-and-sword/U-KP5QYBLBPWI2HXXB-land/probe.patch`), with the new pattern and about as many cracks in the plaster as today (the owner, 2026-12-31, `drive-calls/campaign-block-pattern`). Then P3.5, whose shots go to the owner on a dert sheet.
 2. Stage P4, by `PLAN.md`.
 
-The slowest day, 86-96 ms against 100, has little room. Should it need more, `ai_replan_minutes` 10 in place of 5 took about a tenth off on an earlier build, with nearly the same trade and chases; that is the owner's call.
+The slowest day no longer keeps its budget of 100 ms in every run. On quiet deb38 session has-run-2-2 (`U-QR225ZH2H6TNE3D3`) measured `5f9a9a0c` in eight runs of `stress-big 1000 5000 10`, in turn with its own branch (2026-12-31): median day 83.2 ms, slowest day 94.1 in the middle run and 102.7 in the worst, one run of eight over; with growing skills one more of eight, 94.5 in the middle. Before, at `5aafc5a2`, eight runs gave 86-96. `ai_replan_minutes` 10 in place of 5 took about a tenth off on an earlier build, with nearly the same trade and chases; that is the owner's call. The day is to be measured anew before the unit ends.
 
 ## Evidence
 - **Stage P0 exploratory & Round-2 contended runs (`2026-12-29`):**
