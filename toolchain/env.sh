@@ -55,10 +55,12 @@ case $(uname -s) in
     # -fno-strict-aliasing: pomar numbers its structs anew in each C file, and a release build is optimised across the
     # files. clang then takes one struct for two, and misses what is written to it through another pointer
     # (toolchain/aliasing_test.pmr).
+    # -fno-strict-float-cast-overflow: pomar promises some number for the #cast of a float that no integer can hold, and
+    # C promises nothing (toolchain/float_cast_test.pmr).
     # --as-needed: pomar links libGL, though SDL is what opens it, and only once the game asks for a window. Debian's
     # gcc leaves out a library that nothing calls; clang has to be told, or the client would not start without libGL.
     Linux)
-        default_cc="clang -fno-strict-aliasing -Wl,--as-needed"
+        default_cc="clang -fno-strict-aliasing -fno-strict-float-cast-overflow -Wl,--as-needed"
         if [[ -z ${CC:-} ]]; then
             CC=$default_cc
             # No reason to stop: a commit of docs needs no compiler, and pomar stops where it does, never taking another.
@@ -69,7 +71,7 @@ case $(uname -s) in
         ;;
     # Its cc is a clang, and pomar has it optimise across the files too. Apple's linker has no --as-needed.
     Darwin)
-        default_cc="cc -fno-strict-aliasing"
+        default_cc="cc -fno-strict-aliasing -fno-strict-float-cast-overflow"
         export CC=${CC:-$default_cc}
         ;;
 esac
