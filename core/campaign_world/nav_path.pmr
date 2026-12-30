@@ -1,0 +1,901 @@
+// The path of a party over open land, as a few straight legs from where it stands to its goal, or towards it. Paths that
+// were found are kept for whoever asks for the same.
+
+pub fn NavPlanner.create(cell_count: int, allocator: *mut mem::Allocator) -> NavPlanner {
+    let cap      = max(1, cell_count)
+    let heap_cap = min(max(cap * 4, 4096), MAX_NAV_EXPANSIONS * 8)
+    let nodes    = {
+        let mut arr = Array[NavNode].with_cap(mut allocator, cap)
+        for _idx in 0..cap {
+            mut arr.push(mut allocator, NavNode(g_cost = f32(0.0), stamp_dir_closed = u32(0)))
+        }
+        arr
+    }
+    let heap = {
+        let mut arr = Array[NavHeapItem].with_cap(mut allocator, heap_cap)
+        for _h_i in 0..heap_cap {
+            mut arr.push(mut allocator, NavHeapItem(cell = i32(0), f_score = f32(0.0)))
+        }
+        arr
+    }
+    let pc_entries = {
+        let mut arr = Array[NavPathCacheEntry].with_cap(mut allocator, NAV_PATH_CACHE_SLOTS)
+        for _pc_i in 0..NAV_PATH_CACHE_SLOTS {
+            mut arr.push(
+                mut allocator,
+                NavPathCacheEntry(
+                    start_c   = i32(-1),
+                    goal_c    = i32(-1),
+                    gen_key   = i64(0),
+                    epoch     = i32(0),
+                    slab_off  = i32(0),
+                    chain_len = i32(0),
+                ),
+            )
+        }
+        arr
+    }
+    return NavPlanner(
+        nodes                = nodes,
+        heap                 = heap,
+        path_rev             = Array[int].with_len(mut allocator, cap),
+        path_chain           = Array[int].with_len(mut allocator, cap),
+        open_comp            = Array[i32].with_len(mut allocator, cap),
+        comp_queue           = Array[i32].with_len(mut allocator, cap),
+        comp_gen             = -1,
+        cur_stamp            = u32(0),
+        path_cache_entries   = pc_entries,
+        path_cache_slab_c    = Array[i32].with_len(mut allocator, NAV_PATH_CACHE_SLAB),
+        path_cache_slab_g    = Array[f32].with_len(mut allocator, NAV_PATH_CACHE_SLAB),
+        path_cache_slab_used = 0,
+        path_cache_epoch     = 1,
+    )
+}
+
+// Finds nearest passable cell within `max_radius_km` when a party starts or clicks inside a river/blocked portal.
+fn snap_to_passable_cell(world: *World, ctx: *NavCostCtx, target_x: f64, target_y: f64, max_radius_km: f64, require_escape_los: bool) -> int {
+    let base = nav_cell_at(&world.nav, target_x, target_y)
+    if base >= 0 and nav_cell_cost_fast(world, ctx, base) >= 0.0 {
+        return base
+    }
+    let base_portal_eid = if base >= 0 and int(world.nav.cell_kind[base]) == int(NavCellKind.CrossingPortal) {
+        world.nav.cell_edge[base]
+    } else {
+        -1
+    }
+    let base_portal_side = if base_portal_eid >= 0 {
+        portal_centerline_side(&world.content, base_portal_eid, target_x, target_y)
+    } else {
+        0
+    }
+    let cols     = world.nav.cols
+    let rows     = world.nav.rows
+    let base_col = base % cols
+    let base_row = base / cols
+    let use_rad  = if require_escape_los and base_portal_eid >= 0 {
+        max(max_radius_km, world.content.movement_config.crossing_portal_radius_km + 1.5)
+    } else {
+        max_radius_km
+    }
+    let rad_c = max(1, int(ceil(use_rad / world.nav.cell_km)))
+    let mut best_cell = -1
+    let mut best_d2   = 1.0e18
+    for row_off in (-rad_c)..(rad_c + 1) {
+        let row = base_row + row_off
+        if row < 0 or row >= rows {
+            continue
+        }
+        for col_off in (-rad_c)..(rad_c + 1) {
+            let col = base_col + col_off
+            if col < 0 or col >= cols {
+                continue
+            }
+            let cand = (row * cols) + col
+            if nav_cell_cost_fast(world, ctx, cand) < 0.0 {
+                continue
+            }
+            let cx = nav_cell_center_x(&world.nav, cand)
+            let cy = nav_cell_center_y(&world.nav, cand)
+            if base_portal_eid >= 0 and portal_centerline_side(&world.content, base_portal_eid, cx, cy) != base_portal_side {
+                continue
+            }
+            let dx      = cx - target_x
+            let dy      = cy - target_y
+            let dist_sq = (dx * dx) + (dy * dy)
+            if dist_sq < best_d2 {
+                if not require_escape_los or nav_escape_segment_clear(world, ctx, target_x, target_y, cx, cy, base_portal_eid) {
+                    set best_d2   = dist_sq
+                    set best_cell = cand
+                }
+            }
+        }
+    }
+    return best_cell
+}
+
+fn fill_nav_components(
+    cols:      int,
+    rows:      int,
+    n_cells:   int,
+    mut comp:  []mut i32,
+    mut queue: []mut i32,
+) {
+    let mut cur_id: i32 = i32(0)
+    let mut seed_r      = 0
+    let mut seed_c      = 0
+    for seed in 0..n_cells {
+        if comp[seed] == i32(0) {
+            set cur_id     = cur_id + i32(1)
+            set comp[seed] = cur_id
+            set queue[0]   = i32((seed_r << 16) | seed_c)
+            let mut q_head = 0
+            let mut q_tail = 1
+            while q_head < q_tail {
+                let packed = int(queue[q_head])
+                set q_head += 1
+                let row = packed >> 16
+                let col = packed & 65535
+                let cur = (row * cols) + col
+                if (col + 1) < cols {
+                    let nb_idx = cur + 1
+                    if comp[nb_idx] == i32(0) {
+                        set comp[nb_idx]  = cur_id
+                        set queue[q_tail] = i32((row << 16) | (col + 1))
+                        set q_tail += 1
+                    }
+                }
+                if col > 0 {
+                    let nb_idx = cur - 1
+                    if comp[nb_idx] == i32(0) {
+                        set comp[nb_idx]  = cur_id
+                        set queue[q_tail] = i32((row << 16) | (col - 1))
+                        set q_tail += 1
+                    }
+                }
+                if (row + 1) < rows {
+                    let nb_idx = cur + cols
+                    if comp[nb_idx] == i32(0) {
+                        set comp[nb_idx]  = cur_id
+                        set queue[q_tail] = i32(((row + 1) << 16) | col)
+                        set q_tail += 1
+                    }
+                }
+                if row > 0 {
+                    let nb_idx = cur - cols
+                    if comp[nb_idx] == i32(0) {
+                        set comp[nb_idx]  = cur_id
+                        set queue[q_tail] = i32(((row - 1) << 16) | col)
+                        set q_tail += 1
+                    }
+                }
+            }
+        }
+        set seed_c += 1
+        if seed_c == cols {
+            set seed_c = 0
+            set seed_r += 1
+        }
+    }
+}
+
+// Lazily builds exact 4-connected non-clandestine NavGrid components (`open_comp`) whenever `edge_closure_gen`
+// changes. Under strict diagonal corner clearance, 8-connected == 4-connected reachability, and `open_comp` is an
+// exact superset (zero false negatives: `comp[a] != comp[b]` => provably Blocked).
+fn ensure_nav_open_comp(world: *mut World) {
+    let n_cells = world.nav.cols * world.nav.rows
+    if n_cells <= 0 or world.nav_planner.open_comp.len() < n_cells {
+        return
+    }
+    if world.nav_planner.comp_gen == world.edge_closure_gen {
+        return
+    }
+    let cols      = world.nav.cols
+    let rows      = world.nav.rows
+    let water_u8  = u8(int(NavCellKind.Water))
+    let portal_u8 = u8(int(NavCellKind.CrossingPortal))
+    let kind_sl   = world.nav.cell_kind.slice(0, n_cells)
+    let cedge_sl  = world.nav.cell_edge.slice(0, n_cells)
+    let edges_len = world.edges.len()
+    let mut comp  = mut world.nav_planner.open_comp.slice(0, n_cells)
+    let mut queue = mut world.nav_planner.comp_queue.slice(0, n_cells)
+    for idx in 0..n_cells {
+        let k_u8 = kind_sl[idx]
+        if k_u8 == water_u8 {
+            set comp[idx] = i32(-1)
+        } else if k_u8 == portal_u8 {
+            let eid = cedge_sl[idx]
+            if eid >= 0 and eid < edges_len and (not world.edges[eid].closed) and (not world.edges[eid].flooded) and (not world.content.edges[eid].clandestine) {
+                set comp[idx] = i32(0)
+            } else {
+                set comp[idx] = i32(-1)
+            }
+        } else {
+            set comp[idx] = i32(0)
+        }
+    }
+    fill_nav_components(cols, rows, n_cells, mut comp, mut queue)
+    set world.nav_planner.comp_gen = world.edge_closure_gen
+}
+
+fn nav_string_pull(
+    world:    *mut World,
+    ctx:      *NavCostCtx,
+    party_id: int,
+    start_c:  int,
+    start_x:  f64,
+    start_y:  f64,
+    end_pt_x: f64,
+    end_pt_y: f64,
+    rlen:     int,
+) -> int {
+    let cell_km  = world.nav.cell_km
+    let min_c    = world.nav.min_cell_cost
+    let actual_c = nav_cell_at(&world.nav, start_x, start_y)
+    let mut count  = 0
+    let mut anchor = 0
+    let mut from_x = start_x
+    let mut from_y = start_y
+    if actual_c != start_c {
+        let scx    = nav_cell_center_x(&world.nav, start_c)
+        let scy    = nav_cell_center_y(&world.nav, start_c)
+        set world.parties[party_id].waypoints_x[0] = scx
+        set world.parties[party_id].waypoints_y[0] = scy
+        set count  = 1
+        set from_x = scx
+        set from_y = scy
+    }
+
+    while (anchor < (rlen - 1)) and count < MAX_WAYPOINTS {
+        let anc_cell = world.nav_planner.path_chain[anchor]
+        let anc_g    = f64(world.nav_planner.nodes[anc_cell].g_cost)
+        let anc_kc   = max(nav_cell_cost_fast(world, ctx, anc_cell), min_c)
+        let max_look = min(rlen - 1, anchor + 36)
+        let best_far = if max_look <= (anchor + 1) {
+            -1
+        } else {
+            let far_cell   = world.nav_planner.path_chain[max_look]
+            let far_x      = if max_look == (rlen - 1) then end_pt_x else nav_cell_center_x(&world.nav, far_cell)
+            let far_y      = if max_look == (rlen - 1) then end_pt_y else nav_cell_center_y(&world.nav, far_cell)
+            let far_chain  = max(0.0, f64(world.nav_planner.nodes[far_cell].g_cost) - anc_g)
+            let far_budget = (far_chain * 1.05) + (cell_km * 0.5 * anc_kc)
+            if nav_segment_dda_fast(world, ctx, from_x, from_y, far_x, far_y, check_cost_portal = true, max_chord_cost = far_budget) {
+                max_look
+            } else {
+                let mut lo_ok   = anchor + 1
+                let mut hi_fail = max_look
+                let mut step    = 2
+                while (anchor + step) < max_look {
+                    let p_idx      = anchor + step
+                    let pcell      = world.nav_planner.path_chain[p_idx]
+                    let cand_x     = if p_idx == (rlen - 1) then end_pt_x else nav_cell_center_x(&world.nav, pcell)
+                    let cand_y     = if p_idx == (rlen - 1) then end_pt_y else nav_cell_center_y(&world.nav, pcell)
+                    let chain_cost = max(0.0, f64(world.nav_planner.nodes[pcell].g_cost) - anc_g)
+                    let max_budget = (chain_cost * 1.05) + (cell_km * 0.5 * anc_kc)
+                    if nav_segment_dda_fast(world, ctx, from_x, from_y, cand_x, cand_y, check_cost_portal = true, max_chord_cost = max_budget) {
+                        set lo_ok = p_idx
+                        set step  = step << 1
+                    } else {
+                        set hi_fail = p_idx
+                        break
+                    }
+                }
+                while (lo_ok + 1) < hi_fail {
+                    let mid        = lo_ok + ((hi_fail - lo_ok) >> 1)
+                    let pcell      = world.nav_planner.path_chain[mid]
+                    let cand_x     = if mid == (rlen - 1) then end_pt_x else nav_cell_center_x(&world.nav, pcell)
+                    let cand_y     = if mid == (rlen - 1) then end_pt_y else nav_cell_center_y(&world.nav, pcell)
+                    let chain_cost = max(0.0, f64(world.nav_planner.nodes[pcell].g_cost) - anc_g)
+                    let max_budget = (chain_cost * 1.05) + (cell_km * 0.5 * anc_kc)
+                    if nav_segment_dda_fast(world, ctx, from_x, from_y, cand_x, cand_y, check_cost_portal = true, max_chord_cost = max_budget) {
+                        set lo_ok = mid
+                    } else {
+                        set hi_fail = mid
+                    }
+                }
+                if lo_ok > (anchor + 1) then lo_ok else -1
+            }
+        }
+        if best_far > (anchor + 1) {
+            let target_cell = world.nav_planner.path_chain[best_far]
+            let wp_x        = if best_far == (rlen - 1) then end_pt_x else nav_cell_center_x(&world.nav, target_cell)
+            let wp_y        = if best_far == (rlen - 1) then end_pt_y else nav_cell_center_y(&world.nav, target_cell)
+            set world.parties[party_id].waypoints_x[count] = wp_x
+            set world.parties[party_id].waypoints_y[count] = wp_y
+            set count += 1
+            set from_x = wp_x
+            set from_y = wp_y
+            set anchor = best_far
+            continue
+        }
+
+        let next_idx  = anchor + 1
+        let next_cell = world.nav_planner.path_chain[next_idx]
+        let next_x    = if next_idx == (rlen - 1) then end_pt_x else nav_cell_center_x(&world.nav, next_cell)
+        let next_y    = if next_idx == (rlen - 1) then end_pt_y else nav_cell_center_y(&world.nav, next_cell)
+        if not nav_segment_dda_fast(world, ctx, from_x, from_y, next_x, next_y, check_cost_portal = false, max_chord_cost = 1.0e18) {
+            let anc_cx = nav_cell_center_x(&world.nav, anc_cell)
+            let anc_cy = nav_cell_center_y(&world.nav, anc_cell)
+            if (abs(from_x - anc_cx) > 1.0e-4 or abs(from_y - anc_cy) > 1.0e-4) and count < MAX_WAYPOINTS {
+                set world.parties[party_id].waypoints_x[count] = anc_cx
+                set world.parties[party_id].waypoints_y[count] = anc_cy
+                set count += 1
+                set from_x = anc_cx
+                set from_y = anc_cy
+                continue
+            }
+            if next_idx == (rlen - 1) {
+                let gcx = nav_cell_center_x(&world.nav, next_cell)
+                let gcy = nav_cell_center_y(&world.nav, next_cell)
+                set world.parties[party_id].waypoints_x[count] = gcx
+                set world.parties[party_id].waypoints_y[count] = gcy
+                set count += 1
+                set from_x = gcx
+                set from_y = gcy
+                if count < MAX_WAYPOINTS and (abs(end_pt_x - gcx) > 1.0e-4 or abs(end_pt_y - gcy) > 1.0e-4) {
+                    set world.parties[party_id].waypoints_x[count] = end_pt_x
+                    set world.parties[party_id].waypoints_y[count] = end_pt_y
+                    set count += 1
+                    set from_x = end_pt_x
+                    set from_y = end_pt_y
+                }
+                set anchor = next_idx
+                continue
+            }
+        }
+        set world.parties[party_id].waypoints_x[count] = next_x
+        set world.parties[party_id].waypoints_y[count] = next_y
+        set count += 1
+        set from_x = next_x
+        set from_y = next_y
+        set anchor = next_idx
+    }
+    return count
+}
+
+// Plans a continuous 2D path for `party_id` with a deterministic node-expansion cap (`max_expansions`).
+// Returns explicit `Arrived` / `Partial` / `Blocked` status and writes up to `MAX_WAYPOINTS` verified waypoints.
+pub fn nav_plan_party_path_capped(
+    world:             *mut World,
+    party_id:          int,
+    goal_x:            f64,
+    goal_y:            f64,
+    allow_clandestine: bool,
+    max_expansions:    int,
+) -> NavPathResult {
+    return nav_plan_party_path_capped_inner(mut world, party_id, goal_x, goal_y, allow_clandestine, max_expansions)
+}
+
+fn nav_plan_party_path_capped_inner(
+    world:             *mut World,
+    party_id:          int,
+    goal_x:            f64,
+    goal_y:            f64,
+    allow_clandestine: bool,
+    max_expansions:    int,
+) -> NavPathResult {
+    let clamped_x   = clamp(goal_x, 0.05, world.nav.width_km - 0.05)
+    let clamped_y   = clamp(goal_y, 0.05, world.nav.height_km - 0.05)
+    let start_x     = world.party_pose[party_id].x_km
+    let start_y     = world.party_pose[party_id].y_km
+    let ctx         = make_nav_cost_ctx(world, party_id, allow_clandestine)
+    let cols        = world.nav.cols
+    let rows        = world.nav.rows
+    let n_cells     = cols * rows
+    let inv_ckm     = 1.0 / world.nav.cell_km
+    let load_need   = ctx.load_need
+    let nolim_idx_p = world.nav.cell_cost_nolim_idx.slice(0, n_cells)
+    let fcells_p    = world.nav.fast_cells.slice(0, n_cells)
+    let actual_c0   = if cols > 0 and rows > 0 {
+        (clamp(int(start_y * inv_ckm), 0, rows - 1) * cols) + clamp(int(start_x * inv_ckm), 0, cols - 1)
+    } else {
+        -1
+    }
+    let start_fast_ok = if actual_c0 < 0 {
+        false
+    } else if ctx.use_nolim {
+        nolim_idx_p[actual_c0] < NAV_NOLIM_SLOW
+    } else {
+        fcells_p[actual_c0].cost >= f32(0.0) and load_need <= fcells_p[actual_c0].max_load
+    }
+    let start_c = if start_fast_ok {
+        actual_c0
+    } else {
+        snap_to_passable_cell(world, &ctx, start_x, start_y, 1.5, require_escape_los = true)
+    }
+    let goal_c0 = if cols > 0 and rows > 0 {
+        (clamp(int(clamped_y * inv_ckm), 0, rows - 1) * cols) + clamp(int(clamped_x * inv_ckm), 0, cols - 1)
+    } else {
+        -1
+    }
+    let goal_fast_ok = if goal_c0 < 0 {
+        false
+    } else if ctx.use_nolim {
+        nolim_idx_p[goal_c0] < NAV_NOLIM_SLOW
+    } else {
+        fcells_p[goal_c0].cost >= f32(0.0) and load_need <= fcells_p[goal_c0].max_load
+    }
+    let goal_c = if goal_fast_ok {
+        goal_c0
+    } else {
+        snap_to_passable_cell(world, &ctx, clamped_x, clamped_y, 2.0, require_escape_los = false)
+    }
+    if start_c < 0 or goal_c < 0 {
+        return NavPathResult(status = NavPathStatus.Blocked, waypoints = 0)
+    }
+    let exact_goal_ok = goal_c0 == goal_c
+    let final_x       = if exact_goal_ok then clamped_x else nav_cell_center_x(&world.nav, goal_c)
+    let final_y       = if exact_goal_ok then clamped_y else nav_cell_center_y(&world.nav, goal_c)
+
+    if start_c == goal_c {
+        let dx = final_x - start_x
+        let dy = final_y - start_y
+        if ((dx * dx) + (dy * dy)) < 0.0004 {
+            return NavPathResult(status = NavPathStatus.Arrived, waypoints = 0)
+        }
+        set world.parties[party_id].target_x_km   = final_x
+        set world.parties[party_id].target_y_km   = final_y
+        set world.parties[party_id].waypoint_next = 0
+        if actual_c0 != start_c and not nav_segment_dda_fast(world, &ctx, start_x, start_y, final_x, final_y, check_cost_portal = false, max_chord_cost = 1.0e18) {
+            set world.parties[party_id].waypoints_x[0] = nav_cell_center_x(&world.nav, start_c)
+            set world.parties[party_id].waypoints_y[0] = nav_cell_center_y(&world.nav, start_c)
+            set world.parties[party_id].waypoints_x[1] = final_x
+            set world.parties[party_id].waypoints_y[1] = final_y
+            set world.parties[party_id].waypoint_len   = 2
+            return NavPathResult(status = NavPathStatus.Arrived, waypoints = 2)
+        }
+        set world.parties[party_id].waypoints_x[0] = final_x
+        set world.parties[party_id].waypoints_y[0] = final_y
+        set world.parties[party_id].waypoint_len   = 1
+        return NavPathResult(status = NavPathStatus.Arrived, waypoints = 1)
+    }
+
+    let s_row    = start_c / cols
+    let s_col    = start_c - (s_row * cols)
+    let goal_row = goal_c / cols
+    let goal_col = goal_c - (goal_row * cols)
+
+    let r_lo       = min(s_row, goal_row)
+    let r_hi       = max(s_row, goal_row)
+    let c_lo       = min(s_col, goal_col)
+    let c_hi       = max(s_col, goal_col)
+    let box_span   = max(r_hi - r_lo, c_hi - c_lo)
+    let cell_km    = world.nav.cell_km
+    let min_c      = world.nav.min_cell_cost
+    let min_c_cell = cell_km * min_c
+    let exp_cap    = max(1, max_expansions)
+    let s_dcol     = abs(s_col - goal_col)
+    let s_drow     = abs(s_row - goal_row)
+    let card_f32   = f32(min_c_cell)
+    let diag_f32   = f32((SQRT_2 - 1.0) * min_c_cell)
+
+    // Single-pass exact DDA chord cost + early-exit ALT certification (eliminates redundant 2nd DDA walk
+    // and cuts 24 random `alt_dist` loads down to 0–4 on ~95% of carter flee / straight-line plans).
+    let start_not_portal = if ctx.use_nolim and nolim_idx_p[start_c] < NAV_NOLIM_SLOW {
+        true
+    } else {
+        int(world.nav.cell_kind[start_c]) != int(NavCellKind.CrossingPortal)
+    }
+    let straight_km = if actual_c0 == start_c and start_not_portal {
+        let ddx = final_x - start_x
+        let ddy = final_y - start_y
+        sqrt((ddx * ddx) + (ddy * ddy))
+    } else {
+        0.0
+    }
+    let base_los_b = straight_km * (min_c + 1.0e-7)
+    let chord_cost = if straight_km > 0.02 {
+        nav_segment_dda_cost(world, &ctx, start_x, start_y, final_x, final_y)
+    } else {
+        -1.0
+    }
+    if chord_cost >= 0.0 and chord_cost <= base_los_b {
+        set world.parties[party_id].target_x_km    = final_x
+        set world.parties[party_id].target_y_km    = final_y
+        set world.parties[party_id].waypoints_x[0] = final_x
+        set world.parties[party_id].waypoints_y[0] = final_y
+        set world.parties[party_id].waypoint_len   = 1
+        set world.parties[party_id].waypoint_next  = 0
+        return NavPathResult(status = NavPathStatus.Arrived, waypoints = 1)
+    }
+
+    let alt_scale = world.nav.alt_inv_scale
+    let alt_sl    = if world.nav.alt_dist.len() >= (n_cells * NAV_ALT_LANDMARKS) {
+        world.nav.alt_dist.slice(0, n_cells * NAV_ALT_LANDMARKS)
+    } else {
+        world.nav.alt_dist.slice(0, 0)
+    }
+    let s_oct        = (f32(max(s_dcol, s_drow)) * card_f32) + (f32(min(s_dcol, s_drow)) * diag_f32)
+    let can_los_cert = (chord_cost >= 0.0) and (alt_sl.len() > 0) and (exp_cap >= ((r_hi - r_lo) + (c_hi - c_lo) + 16))
+
+    // Exact 2-way `(start_c, goal_c, edge_closure_gen, silver_bucket)` compressed-chain cache key.
+    // When `not can_los_cert` (blocked chord), probe BEFORE the 12-landmark scoring loop to skip 24 random L3 loads.
+    let pc_key = if ctx.use_nolim and (not allow_clandestine) and (ctx.crossing_paid_edge < 0) and (not ctx.is_player_party) and (exp_cap == MAX_NAV_EXPANSIONS) and (world.edge_load_tiers.len() > 0) and (ctx.load_need <= world.edge_load_tiers[0]) and (ctx.leader_person >= 0) and (ctx.leader_person < world.person_has_active_right.len()) and (not world.person_has_active_right[ctx.leader_person]) {
+        let s_bucket = if world.max_edge_toll <= 0 {
+            1
+        } else {
+            let lead_s = free_silver(&world.people[ctx.leader_person])
+            if lead_s >= world.max_edge_toll {
+                2
+            } else if lead_s == 0 {
+                0
+            } else {
+                -1
+            }
+        }
+        if s_bucket >= 0 then ((i64(world.edge_closure_gen) << i64(2)) | i64(s_bucket)) else i64(-1)
+    } else {
+        i64(-1)
+    }
+    let pc_bkt = if pc_key >= i64(0) {
+        let h_val = wrapping_mul(u64(start_c) ^ wrapping_mul(u64(goal_c), u64(0x517cc1b727220a95)), u64(0x2545f4914f6cdd1d))
+        int((h_val >> u64(32)) & u64(511)) << 1
+    } else {
+        -1
+    }
+    if (not can_los_cert) and pc_bkt >= 0 {
+        let cur_ep   = i32(world.nav_planner.path_cache_epoch)
+        let ent0     = world.nav_planner.path_cache_entries[pc_bkt]
+        let ent1     = world.nav_planner.path_cache_entries[pc_bkt + 1]
+        let hit_slot = if ent0.epoch == cur_ep and ent0.start_c == i32(start_c) and ent0.goal_c == i32(goal_c) and ent0.gen_key == pc_key {
+            0
+        } else if ent1.epoch == cur_ep and ent1.start_c == i32(start_c) and ent1.goal_c == i32(goal_c) and ent1.gen_key == pc_key {
+            1
+        } else {
+            -1
+        }
+        if hit_slot >= 0 {
+            let ent = if hit_slot == 0 then ent0 else ent1
+            if hit_slot == 1 {
+                set world.nav_planner.path_cache_entries[pc_bkt + 1] = ent0
+                set world.nav_planner.path_cache_entries[pc_bkt]     = ent1
+            }
+            let rlen   = int(ent.chain_len)
+            let s_off  = int(ent.slab_off)
+            let slab_c = world.nav_planner.path_cache_slab_c.slice(s_off, s_off + rlen)
+            let slab_g = world.nav_planner.path_cache_slab_g.slice(s_off, s_off + rlen)
+            let mut ch_s = mut world.nav_planner.path_chain.slice(0, rlen)
+            let mut nd_s = mut world.nav_planner.nodes.slice(0, n_cells)
+            for c_i in 0..rlen {
+                let c_id              = int(slab_c[c_i])
+                set ch_s[c_i]         = c_id
+                set nd_s[c_id].g_cost = slab_g[c_i]
+            }
+            let out_len = nav_string_pull(mut world, &ctx, party_id, start_c, start_x, start_y, final_x, final_y, rlen)
+            set world.parties[party_id].target_x_km   = final_x
+            set world.parties[party_id].target_y_km   = final_y
+            set world.parties[party_id].waypoint_len  = out_len
+            set world.parties[party_id].waypoint_next = 0
+            return NavPathResult(status = NavPathStatus.Arrived, waypoints = out_len)
+        }
+    }
+
+    let los_req_q = if can_los_cert {
+        let start_kc = max(nav_cell_cost_fast(world, &ctx, start_c), min_c)
+        let alt_mult = if box_span <= 36 then 1.05 else 1.02
+        let alt_add  = if box_span <= 36 then (cell_km * 0.5 * start_kc) else 0.0
+        let last_off = (NAV_ALT_LANDMARKS - 1) * n_cells
+        if (alt_sl[start_c] != NAV_ALT_UNREACH) and (alt_sl[goal_c] != NAV_ALT_UNREACH) and (alt_sl[last_off + start_c] != NAV_ALT_UNREACH) and (alt_sl[last_off + goal_c] != NAV_ALT_UNREACH) {
+            if chord_cost <= ((f64(s_oct) * alt_mult) + alt_add) {
+                set world.parties[party_id].target_x_km    = final_x
+                set world.parties[party_id].target_y_km    = final_y
+                set world.parties[party_id].waypoints_x[0] = final_x
+                set world.parties[party_id].waypoints_y[0] = final_y
+                set world.parties[party_id].waypoint_len   = 1
+                set world.parties[party_id].waypoint_next  = 0
+                return NavPathResult(status = NavPathStatus.Arrived, waypoints = 1)
+            }
+            if alt_scale > f32(0.0) {
+                let need_h = (chord_cost - alt_add) / alt_mult
+                int(max(0.0, need_h / f64(alt_scale))) + 2
+            } else {
+                2000000000
+            }
+        } else {
+            2000000000
+        }
+    } else {
+        2000000000
+    }
+
+    // Score up to 12 quantized landmarks at `(start_c, goal_c)`, early-exiting immediately if any landmark certifies
+    // straight-line LOS (`chord_cost <= alt_b`); otherwise pick the top-3 active landmarks for L1-resident A*.
+    let alt_sel = {
+        let mut lm_arr   = [3]int(fill = 0)
+        let mut gq_arr   = [3]int(fill = -1)
+        let mut best_all = 0
+        let mut all_ok   = alt_sl.len() > 0
+        let mut los_cert = false
+        if all_ok {
+            let mut diffs  = [12]int(fill = 0)
+            let mut adiffs = [12]int(fill = -1)
+            let mut g_qs   = [12]int(fill = -1)
+            let mut lm0    = -1
+            let mut ad0    = -1
+            for lm_i in 0..NAV_ALT_LANDMARKS {
+                let lm_off = lm_i * n_cells
+                let sq_v   = alt_sl[lm_off + start_c]
+                let gq_v   = alt_sl[lm_off + goal_c]
+                if sq_v != NAV_ALT_UNREACH and gq_v != NAV_ALT_UNREACH {
+                    let diff_q = int(sq_v) - int(gq_v)
+                    let abs_q  = abs(diff_q)
+                    if abs_q >= los_req_q {
+                        set los_cert = true
+                        set best_all = abs_q
+                        break
+                    }
+                    set diffs[lm_i]  = diff_q
+                    set adiffs[lm_i] = abs_q
+                    set g_qs[lm_i]   = int(gq_v)
+                    if abs_q > ad0 {
+                        set ad0 = abs_q
+                        set lm0 = lm_i
+                    }
+                } else {
+                    set all_ok = false
+                }
+            }
+            if (not los_cert) and lm0 >= 0 {
+                set best_all  = ad0
+                set lm_arr[0] = lm0
+                set gq_arr[0] = g_qs[lm0]
+                let sgn0      = diffs[lm0]
+                let mut lm1 = -1
+                let mut ad1 = -1
+                for lm_i in 0..NAV_ALT_LANDMARKS {
+                    if lm_i != lm0 and adiffs[lm_i] >= 0 {
+                        let opp = (sgn0 > 0 and diffs[lm_i] < 0) or (sgn0 < 0 and diffs[lm_i] > 0)
+                        if opp and adiffs[lm_i] > ad1 {
+                            set ad1 = adiffs[lm_i]
+                            set lm1 = lm_i
+                        }
+                    }
+                }
+                if lm1 < 0 {
+                    for lm_i in 0..NAV_ALT_LANDMARKS {
+                        if lm_i != lm0 and adiffs[lm_i] > ad1 {
+                            set ad1 = adiffs[lm_i]
+                            set lm1 = lm_i
+                        }
+                    }
+                }
+                if lm1 >= 0 {
+                    set lm_arr[1] = lm1
+                    set gq_arr[1] = g_qs[lm1]
+                } else {
+                    set lm_arr[1] = lm0
+                    set gq_arr[1] = g_qs[lm0]
+                }
+                let mut lm2 = -1
+                let mut ad2 = -1
+                for lm_i in 0..NAV_ALT_LANDMARKS {
+                    if lm_i != lm0 and lm_i != lm1 and adiffs[lm_i] > ad2 {
+                        set ad2 = adiffs[lm_i]
+                        set lm2 = lm_i
+                    }
+                }
+                if lm2 >= 0 {
+                    set lm_arr[2] = lm2
+                    set gq_arr[2] = g_qs[lm2]
+                } else {
+                    set lm_arr[2] = lm_arr[1]
+                    set gq_arr[2] = gq_arr[1]
+                }
+            } else if not los_cert {
+                set all_ok = false
+            }
+        }
+        struct(act_lm = lm_arr, act_gq = gq_arr, best_q = best_all, fast_alt = all_ok, los_cert = los_cert)
+    }
+    if alt_sel.los_cert {
+        set world.parties[party_id].target_x_km    = final_x
+        set world.parties[party_id].target_y_km    = final_y
+        set world.parties[party_id].waypoints_x[0] = final_x
+        set world.parties[party_id].waypoints_y[0] = final_y
+        set world.parties[party_id].waypoint_len   = 1
+        set world.parties[party_id].waypoint_next  = 0
+        return NavPathResult(status = NavPathStatus.Arrived, waypoints = 1)
+    }
+    let act_lm     = alt_sel.act_lm
+    let act_gq     = alt_sel.act_gq
+    let fast_alt   = alt_sel.fast_alt
+    let start_alt  = if alt_sel.best_q > 1     then (f32(alt_sel.best_q - 1) * alt_scale) else f32(0.0)
+    let start_h    = if start_alt      > s_oct then start_alt else s_oct
+    let has_detour = start_h > (s_oct * f32(1.04))
+    let use_a_alt  = fast_alt and (box_span >= 8 or has_detour)
+    let alt_span   = if (not use_a_alt) and (fast_alt or not has_detour) then 0 else box_span
+
+    // Exact fallback check when `los_req_q` rounding missed by 1 ulp on `chord_cost <= alt_b`.
+    if can_los_cert and fast_alt {
+        let start_kc = max(nav_cell_cost_fast(world, &ctx, start_c), min_c)
+        let alt_b    = if box_span <= 36 {
+            (f64(start_h) * 1.05) + (cell_km * 0.5 * start_kc)
+        } else {
+            f64(start_h) * 1.02
+        }
+        if chord_cost <= alt_b {
+            set world.parties[party_id].target_x_km    = final_x
+            set world.parties[party_id].target_y_km    = final_y
+            set world.parties[party_id].waypoints_x[0] = final_x
+            set world.parties[party_id].waypoints_y[0] = final_y
+            set world.parties[party_id].waypoint_len   = 1
+            set world.parties[party_id].waypoint_next  = 0
+            return NavPathResult(status = NavPathStatus.Arrived, waypoints = 1)
+        }
+    }
+
+    // When `can_los_cert` was true but LOS did not certify, probe the exact path cache now.
+    if can_los_cert and pc_bkt >= 0 {
+        let cur_ep   = i32(world.nav_planner.path_cache_epoch)
+        let ent0     = world.nav_planner.path_cache_entries[pc_bkt]
+        let ent1     = world.nav_planner.path_cache_entries[pc_bkt + 1]
+        let hit_slot = if ent0.epoch == cur_ep and ent0.start_c == i32(start_c) and ent0.goal_c == i32(goal_c) and ent0.gen_key == pc_key {
+            0
+        } else if ent1.epoch == cur_ep and ent1.start_c == i32(start_c) and ent1.goal_c == i32(goal_c) and ent1.gen_key == pc_key {
+            1
+        } else {
+            -1
+        }
+        if hit_slot >= 0 {
+            let ent = if hit_slot == 0 then ent0 else ent1
+            if hit_slot == 1 {
+                set world.nav_planner.path_cache_entries[pc_bkt + 1] = ent0
+                set world.nav_planner.path_cache_entries[pc_bkt]     = ent1
+            }
+            let rlen   = int(ent.chain_len)
+            let s_off  = int(ent.slab_off)
+            let slab_c = world.nav_planner.path_cache_slab_c.slice(s_off, s_off + rlen)
+            let slab_g = world.nav_planner.path_cache_slab_g.slice(s_off, s_off + rlen)
+            let mut ch_s = mut world.nav_planner.path_chain.slice(0, rlen)
+            let mut nd_s = mut world.nav_planner.nodes.slice(0, n_cells)
+            for c_i in 0..rlen {
+                let c_id              = int(slab_c[c_i])
+                set ch_s[c_i]         = c_id
+                set nd_s[c_id].g_cost = slab_g[c_i]
+            }
+            let out_len = nav_string_pull(mut world, &ctx, party_id, start_c, start_x, start_y, final_x, final_y, rlen)
+            set world.parties[party_id].target_x_km   = final_x
+            set world.parties[party_id].target_y_km   = final_y
+            set world.parties[party_id].waypoint_len  = out_len
+            set world.parties[party_id].waypoint_next = 0
+            return NavPathResult(status = NavPathStatus.Arrived, waypoints = out_len)
+        }
+    }
+
+    if not allow_clandestine and world.nav_planner.open_comp.len() >= n_cells {
+        ensure_nav_open_comp(mut world)
+        let comp_s = world.nav_planner.open_comp[start_c]
+        let comp_g = world.nav_planner.open_comp[goal_c]
+        if comp_s > i32(0) and comp_g > i32(0) and comp_s != comp_g {
+            return NavPathResult(status = NavPathStatus.Blocked, waypoints = 0)
+        }
+    }
+
+    let start_d2_cells = (s_dcol * s_dcol) + (s_drow * s_drow)
+    let search_res     = nav_astar_search(
+        mut world,
+        &ctx,
+        start_c,
+        goal_c,
+        goal_col,
+        goal_row,
+        start_h,
+        start_d2_cells,
+        exp_cap,
+        alt_span,
+        use_a_alt,
+        act_lm,
+        act_gq,
+        card_f32,
+        diag_f32,
+    )
+    let found      = search_res.reached
+    let is_partial = (not found) and search_res.expansions >= exp_cap and search_res.best_cell != start_c and search_res.best_d2_cells < start_d2_cells
+    if not found and not is_partial {
+        return NavPathResult(status = NavPathStatus.Blocked, waypoints = 0)
+    }
+    let end_cell = if found then goal_c  else search_res.best_cell
+    let end_pt_x = if found then final_x else nav_cell_center_x(&world.nav, end_cell)
+    let end_pt_y = if found then final_y else nav_cell_center_y(&world.nav, end_cell)
+
+    // Reconstruct reversed cell chain into NavPlanner scratch via packed 4-bit parent direction.
+    let back_off: [8]int = [1, -1, cols, -cols, cols + 1, cols - 1, (-cols) + 1, (-cols) - 1]
+    let max_chain        = world.nav_planner.path_rev.len()
+    let raw_len          = {
+        let mut count = 0
+        let mut walk  = end_cell
+        while walk >= 0 and count < max_chain {
+            set world.nav_planner.path_rev[count] = walk
+            set count += 1
+            if walk == start_c {
+                break
+            }
+            let p_dir = int((world.nav_planner.nodes[walk].stamp_dir_closed >> NAV_DIR_SHIFT) & u32(15))
+            if p_dir >= 8 {
+                break
+            }
+            set walk = walk - back_off[p_dir]
+        }
+        count
+    }
+    if raw_len <= 1 or world.nav_planner.path_rev[raw_len - 1] != start_c {
+        return NavPathResult(status = NavPathStatus.Blocked, waypoints = 0)
+    }
+
+    // Compress strictly collinear uniform-terrain/road interior cells into corner vertices before supercover DDA
+    // string-pulling (never skips a turn, road/terrain transition, or crossing portal; cuts redundant DDA checks ~10x).
+    let rlen = {
+        let mut clen = 0
+        set world.nav_planner.path_chain[0] = world.nav_planner.path_rev[raw_len - 1]
+        set clen = 1
+        for idx in 1..(raw_len - 1) {
+            let prev_c = world.nav_planner.path_rev[raw_len - idx]
+            let cur_c  = world.nav_planner.path_rev[raw_len - 1 - idx]
+            let next_c = world.nav_planner.path_rev[raw_len - 2 - idx]
+            let keep   = ((cur_c - prev_c) != (next_c - cur_c)) or (world.nav.cell_kind[cur_c] != world.nav.cell_kind[prev_c]) or (world.nav.cell_kind[cur_c] != world.nav.cell_kind[next_c]) or (world.nav.cell_edge[cur_c] != world.nav.cell_edge[prev_c]) or (world.nav.cell_edge[cur_c] != world.nav.cell_edge[next_c]) or (world.nav.cell_terrain[cur_c] != world.nav.cell_terrain[prev_c])
+            if keep {
+                set world.nav_planner.path_chain[clen] = cur_c
+                set clen += 1
+            }
+        }
+        set world.nav_planner.path_chain[clen] = world.nav_planner.path_rev[0]
+        clen + 1
+    }
+
+    if found and pc_bkt >= 0 and rlen > 1 and rlen <= 256 {
+        if (world.nav_planner.path_cache_slab_used + rlen) > NAV_PATH_CACHE_SLAB {
+            set world.nav_planner.path_cache_slab_used = 0
+            set world.nav_planner.path_cache_epoch += 1
+        }
+        let s_off = world.nav_planner.path_cache_slab_used
+        set world.nav_planner.path_cache_slab_used = s_off + rlen
+        for c_i in 0..rlen {
+            let c_id = world.nav_planner.path_chain[c_i]
+            set world.nav_planner.path_cache_slab_c[s_off + c_i] = i32(c_id)
+            set world.nav_planner.path_cache_slab_g[s_off + c_i] = world.nav_planner.nodes[c_id].g_cost
+        }
+        let prev0                                            = world.nav_planner.path_cache_entries[pc_bkt]
+        set world.nav_planner.path_cache_entries[pc_bkt + 1] = prev0
+        set world.nav_planner.path_cache_entries[pc_bkt]     = NavPathCacheEntry(
+            start_c   = i32(start_c),
+            goal_c    = i32(goal_c),
+            gen_key   = pc_key,
+            epoch     = i32(world.nav_planner.path_cache_epoch),
+            slab_off  = i32(s_off),
+            chain_len = i32(rlen),
+        )
+    }
+
+    // Deterministic supercover-verified monotone DDA string-pulling with exact chord-cost budget.
+    let out_len = nav_string_pull(mut world, &ctx, party_id, start_c, start_x, start_y, end_pt_x, end_pt_y, rlen)
+
+    set world.parties[party_id].target_x_km   = final_x
+    set world.parties[party_id].target_y_km   = final_y
+    set world.parties[party_id].waypoint_len  = out_len
+    set world.parties[party_id].waypoint_next = 0
+    return NavPathResult(
+        status    = if found then NavPathStatus.Arrived else NavPathStatus.Partial,
+        waypoints = out_len,
+    )
+}
+
+pub fn nav_plan_party_path_ex(
+    world:             *mut World,
+    party_id:          int,
+    goal_x:            f64,
+    goal_y:            f64,
+    allow_clandestine: bool,
+) -> NavPathResult {
+    return nav_plan_party_path_capped(mut world, party_id, goal_x, goal_y, allow_clandestine, MAX_NAV_EXPANSIONS)
+}
+
+// Plans a continuous 2D path for `party_id` from its current `(x_km, y_km)` to `(goal_x, goal_y)`, writing up to
+// `MAX_WAYPOINTS` string-pulled waypoints into `party.waypoints_x/y`. Returns number of waypoints (0 if unreachable).
+pub fn nav_plan_party_path(
+    world:             *mut World,
+    party_id:          int,
+    goal_x:            f64,
+    goal_y:            f64,
+    allow_clandestine: bool,
+) -> int {
+    return nav_plan_party_path_ex(mut world, party_id, goal_x, goal_y, allow_clandestine).waypoints
+}
