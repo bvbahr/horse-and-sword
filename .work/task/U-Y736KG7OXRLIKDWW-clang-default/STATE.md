@@ -1,5 +1,5 @@
 ---
-phase: execute
+phase: finalize
 owner:
   - BR; claude lead
 created: 2026-12-30
@@ -35,6 +35,7 @@ All on gpc21, gcc 14.2.0 against clang 19.1.7 with the default's flags, 2026-12-
 - The aliasing flag costs 0 to 3 % of these medians, less than the runs differ.
 - The review's second round found that a cast of NaN could give a number not equal to itself; `-fno-strict-float-cast-overflow` settles it (`957fcf32`). `toolchain/compiler-test.sh` holds both flags to a test that must fail without them. Medians of 7 runs in turn without and with that flag: frame 1.29 and 1.31 ms tiered, 6.52 and 6.59 at full detail; crush 2.33 and 2.33 at one thread, 0.87 and 0.89 at four; one digest in all 28 crush runs.
 - Processor time of a release build of the client from an empty cache (median of 3): 82 s against 102.
+- Landed as eb4755e6 after a full check on 9aaef9e7; GitHub's linux run 52666819982 passed on it, in a container without gcc from the package list.
 
 ## Harvest
 - [x] decision: Linux builds with clang and the flags pomar's C needs (D-YQD4DYWOYACKOALJ)
