@@ -1,5 +1,5 @@
 ---
-phase: execute
+phase: finalize
 parent: U-6SKE3CVEM5GY7IKZ
 owner:
   - BR; agent2's lead
@@ -37,10 +37,14 @@ Out:
 - Reference design doc: pushed on `dert` shelf at `m2-drive-handoff/s-body-reactions-plan-REPORT.md` (original copy `gpc21:/scratch/agent1/horse-and-sword/scratch/s-body-reactions-plan/REPORT.md`, §2–§3, §5.2 Task 2).
 
 ## Next
-`reactions-only-when-new` is in its one review (`1379aeb2..23d0137e`); main and the row of the full-detail frame are in it. Then gates on the merged code, `mise run land reactions-only-when-new`, harvest, close, and `5n` Step 4 (`task/reaction-1p-tune-and-film`).
+On main as `151894ec`. Close, then `5n` Step 4 (`task/reaction-1p-tune-and-film`).
 
 ## Evidence
-- Old reactions are not played (`23d0137e` on `reactions-only-when-new`, in review): a frame that is not drawn takes in the agents and counts their reactions as over (`pose::miss_reactions`); eight kinds of breakage each fail a test; a late join was told of no old blow in `skills_takeover` and `crush_1k`; all gates and smoke pass. After a stall of up to 1 s (`NEWS_S`) the served feed still tells of those blows as news.
+- Old reactions are not played (`19f9ce37..e8f0fdac` after the review, on main as `151894ec`):
+  - A body reacts only within 0.3 s of its blow, counted as the oldest it can be, and not to what came while it was not drawn. After stalls of 400 to 2,900 ms nothing older plays; in the first frame after a late join 0 bodies react, where 37 to 242 did; an honest link loses none, at 1,000 and 5,000 men and up to 10 % loss.
+  - The reviewer ran it beside the matching without the limit: 4,000 random battles, 934,456 calls, the same hits, blocks and tables after each, no blow shown twice and no fresh one lost.
+  - Tests fail when a stall, a join or an undrawn frame plays an old blow. Two lines that hand the join's agents to the stage have none, as they need a window (backlog).
+  - All gates, net:hash and smoke pass on the merged code `5b09fb81`; the review found nothing above low.
 - Branch `origin/reaction-schema-and-pose` at `32da1f4a` (`1055d6c6..32da1f4a`, 6 commits, strict 7-file scope: `content/render/reactions.json`, `client/{reactions,reactions_test,pose,pose_test,main,main_test}.pmr`, `+4153 / -64`, zero edits in `core/`, `dev/fit_arms/`, `.work/`, or other `content/render/*.json`).
 - Targeted verbose proofs (`m2-drive-handoff/U-J6HJXFI5URRIX3N6-proofs-fix1.log`, `53 passed, 0 failed, 0 warnings`):
   - Replay/reset & backward seek (`High 1`): `battle1 == battle2_seq1 = 344.81 mm`, `rewind_forget_err = 0.0 m`, `rewind_direct_err = 0.0 m`.
@@ -59,7 +63,9 @@ Out:
 - Full detail on rob1 (`render-gate-full`, `4d9b2b97` against main at `c0e5803a`, two runs each): the processor's frame p99 17.58 against 17.62 ms, spread between runs of one build 0.81 ms; pose p99 13.57 against 14.11 ms, spread 1.65 ms. The reactions cost nothing that can be told from the noise. The bound of 16.67 ms set beforehand for the judged frame p99 is missed, at 18.69 ms (p50 13.37), and it is not theirs: main alone measures 17.62 ms. The game draws this scene in tiers, whose gates have limits; at full detail it only reports.
 
 ## Harvest
-- [ ] learning: Keep large inactive structs off `pose_standing`'s stack (`L-Q6YLI5KWYQJF77DR` extension) — per-frame `Limbs` scratch storage and outlined cold helpers eliminate the 352-byte zero-struct copy on inactive Tier-1/2 agents.
-- [ ] learning: Two-handed rig detection should use `poses::carries` + `poses::carries_branch` on `parry.limb` (matching `dev/fit_arms/spec.pmr#is_two_handed_parry_rig`) rather than scanning blow `off_arm` motion, and route two-handed weapon/check recoil through the branching carrier to preserve 0.0 mm hand-to-haft grip.
-- [ ] learning: Right-arm weapon recoil under `poses::Spin.of` (`+x` left, `+z` forward) must rotate outward (`-yaw`) so long shafts clear the 1P camera eye (`>= 95.7 mm`) instead of swinging across the centerline.
-- [ ] learning: `render_bench.json` is a fightless `Army` feed (`reactions: off`); performance verification of battle reactions requires reaction-enabled `render_gate` / `render_gate_crush` (`reactions: on`) and quiet-CPU `mise run bench:gate --compare` on `rob1.lan` when `gpc21` has concurrent build load.
+- [x] learning: Keep large inactive structs off `pose_standing`'s stack (`L-Q6YLI5KWYQJF77DR` extension) — per-frame `Limbs` scratch storage and outlined cold helpers eliminate the 352-byte zero-struct copy on inactive Tier-1/2 agents.
+- [x] learning: Two-handed rig detection should use `poses::carries` + `poses::carries_branch` on `parry.limb` (matching `dev/fit_arms/spec.pmr#is_two_handed_parry_rig`) rather than scanning blow `off_arm` motion, and route two-handed weapon/check recoil through the branching carrier to preserve 0.0 mm hand-to-haft grip.
+- [x] learning: Right-arm weapon recoil under `poses::Spin.of` (`+x` left, `+z` forward) must rotate outward (`-yaw`) so long shafts clear the 1P camera eye (`>= 95.7 mm`) instead of swinging across the centerline.
+- [x] learning: `render_bench.json` is a fightless `Army` feed (`reactions: off`); performance verification of battle reactions requires reaction-enabled `render_gate` / `render_gate_crush` (`reactions: on`) and quiet-CPU `mise run bench:gate --compare` on `rob1.lan` when `gpc21` has concurrent build load.
+- [x] decision: a body reacts only to a blow that is fresh and that it was drawn to show
+- [x] backlog: small rests of when bodies react
