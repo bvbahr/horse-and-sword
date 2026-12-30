@@ -20,8 +20,8 @@ nothing without them.
 the bench's made land), and so does `skill_factors`, a fixed multiplier for each person and skill, which is a talent by
 another name (D-UDVIVHE7ZSLQRODQ); its values are multiplied into the authored scores. Two places use the cap as the largest
 there can be. The search for witnesses (`chronicle.pmr`) gets the highest Scouting anyone has, kept as a value of the world
-and renewed when a score rises and when a world is loaded, never by a scan of all people. The check of a company's size at
-loading (`load.pmr`) becomes one at recruiting.
+set when a world is made or loaded and renewed when a score rises, never by a scan of all people. The check of a company's
+size at loading (`load.pmr`) becomes one at recruiting, in `recruit_troop` and `recruit_company_bundle`.
 
 **Weapon familiarity** (the second half of D-NI7THLLXTDZ7TRCR) is the owner's choice (sheet, question `familiarity`). The
 design is written for "later": every fighter counts as familiar with what they hold, so 50 means as fast as an ordinary
@@ -47,7 +47,7 @@ that changes them. It goes only to the seats of that company. Reference goes on 
 people outside it.
 
 **Into the battle.** The host puts battle seat b to the b-th connected player, so the builder is given those players' people
-and not a count. `BattleSpec` carries for each battle seat the person's index and their battle scores, and
+and not a count; a seat may have nobody, and is then neutral. `BattleSpec` carries for each battle seat the person's index and their battle scores, and
 `BuiltBattle.build` makes the fixture and one assignment for each seat out of it: the first man of the seat's group, the body
 the player starts in. Everybody else stays neutral, the leader of the other side too, until soldiers get names: that leader
 learns nothing yet and has no body of their own in the battle. Host and clients build the battle from the same spec, so the
@@ -67,10 +67,12 @@ dropped. Fights the campaign works out by itself teach no melee: nobody in them 
 **The first campaign skill** is the owner's choice (sheet). Each needs a moment at which its work is done, once, with an
 outcome that can fail:
 - Scouting: the company runs into raiders or wardens, and one side has seen the other first
-  (`EncounterRecord.player_detected_first`). It decides how far the company sees. Today only the leader's score counts, which
-  would leave a second player's without effect, so the company sees with the eyes of its best scout, and each player's
-  character learns.
-- Persuasion: a parley, by whoever talks. Today it always succeeds from 45 up, which has to become a chance first.
+  (`EncounterRecord.player_detected_first`). It decides how far the company sees. Today only the leader's score counts (in
+  `encounter.pmr#refresh_party_caches`, `tracks.pmr#track_eye` and the client's Sight tab), so the company comes to see with
+  the eyes of its best scout. Every character who travels with the company learns, whether their player is connected or not,
+  since it is the character who keeps watch (D-7L52R77YM5E56AE5). They learn at the same meetings by the same rule, so a
+  lower score never overtakes a higher one: a second player's Scouting only matters if both start low, which the sheet says.
+- Persuasion: a parley, by whoever talks. Below 45 it is a chance already; the jump to certainty at 45 has to go first.
 - Trade: nothing reads it. It needs an effect on prices first.
 - Command: a battle in which the player gave orders. It decides how many men the leader can lead; a second player's has no
   effect.
@@ -97,6 +99,7 @@ which leaves them out today. The save version goes up, and older saves are refus
   what counts as practice, how fast it goes, and how strong a veteran should feel. An answer of "now" on familiarity changes
   steps 1 to 5, so step 1 does not start before that question is answered.
 - The pace of attack is today the only thing the battle's skill changes, and the owner found the difference too small
-  (B-QEGKELOFXAKGIQC2). A wider setting is a change of `content/battle/skills.json`, made on main and not on this branch.
+  (B-QEGKELOFXAKGIQC2). No setting of it lets a veteran beat two ordinary soldiers, and a character who starts at 15 loses
+  every single fight against one (evidence, fights of the computer against itself). A wider setting is a change of `content/battle/skills.json`, made on main and not on this branch.
 - A company's largest size follows Command. The starting company is 12, and 15 in Command allows 20.
 - The step size is given in content, so its proof is a table of scores after so many fights, kept in the evidence.

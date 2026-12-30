@@ -1,12 +1,13 @@
 # Plan
 
 No code before stage P2 of U-KP5QYBLBPWI2HXXB is on `campaign-spike` and merged in here (agreed with its lead, 2026-12-30),
-nor before the owner has answered `familiarity` on the sheet. Step 2 changes `core/campaign_net/{rows,view}.pmr` and step 6
-`campaign_client/panels.pmr`, so each needs that lead's yes to the order first.
+nor before the owner has answered `familiarity` on the sheet. These need that lead's yes to the order first: step 1 (the
+skills table of Help in `campaign_client/panels.pmr` reads the cap, and `campaign_client/picture_test.pmr` sets a factor),
+step 2 (`core/campaign_net/{rows,view}.pmr`), step 5 if it is Scouting (the Sight tab in `panels.pmr`) and step 6.
 
 ## Steps
 One after another, one coder at a time: they meet in `encounter.pmr`, the save, the digest and `BattleResult`.
-- [ ] 0. Design and plan reviewed by an independent Claude; the owner's sheet out and watched.
+- [x] 0. Design and plan reviewed by an independent Claude; the owner's sheet out and watched.
 - [ ] 1. One list: `battle_skill` on a pack's skill, the battle's skill rules read with the pack and in the content digest, no
       cap, no factors; the highest Scouting kept; both packs, both help pages, the bench's made land, `world_create`, the save.
       Outcomes change only where a cap or a factor did something.
@@ -28,13 +29,14 @@ Each step from 1 to 6 becomes a task under this slice when it starts, with a cod
   found at the distance they see.
 - Step 2: a property test that every step is above nought and smaller than the one before, up to 300; two worlds with the same
   growth, one of them saved and loaded in between, have the same digest after several days; the picture test with growth in
-  its random play; the view test that no seat outside the company gets the row.
+  its random play; the view test that no seat outside the company gets the row, with one player's character taken out of the
+  company first, since every player starts in it.
 - Step 3: a spec is sent through its wire form and built on both sides, and the world's time between blows is compared with
   what the client's resolver says (as `client/served_test.pmr` does); with only seat 1 connected, seat 1's person is the one
   in the battle; a taken-over soldier is neutral.
 - Step 4: `room_test.pmr` for one who fought, one who stood by, one who fell and fought on as a soldier, a blow judged after
   the soldier was let go, a crash and rejoin, and a player who leaves with the guard up; `serve_test.pmr` for the result, and
   tests on `apply_combat_outcome` for the credit.
-- Packs: steps 1, 2 and 5 also on `vale_alt`, which has one player, so what needs two is tested on `vale`.
+- Packs: steps 1 to 5 also on `vale_alt`, which has one player, so what needs two is tested on `vale`.
 - Budgets: `stress-big 1000 5000 10` and `bench-net --verify` on deb38.lan, after steps 2 and 5 and at the end.
 - Files left alone: `git diff --name-only` of the branch's own commits.

@@ -1,5 +1,5 @@
 ---
-phase: initialize
+phase: execute
 parent: U-JM45EQVSSFFE54JJ
 owner:
   - BR
@@ -34,11 +34,13 @@ Out: soldiers with names and practice of their own (the next slice: parts of the
 
 
 ## Next
-The review's findings are in DESIGN.md and PLAN.md; the same reviewer verifies them, then this passes to execute. Step 1 starts when stage P2 of U-KP5QYBLBPWI2HXXB is on campaign-spike and merged in here, and the owner has answered the question `familiarity` on gpc21:/opt/coding/share/horse-and-sword/drive-calls/2026-12-30-campaign-skills/campaign-skills.ask.json. Steps 5 and 7 wait on its other questions.
+Step 1 starts when stage P2 of U-KP5QYBLBPWI2HXXB is on campaign-spike and merged in here, and the owner has answered the question `familiarity` on gpc21:/opt/coding/share/horse-and-sword/drive-calls/2026-12-30-campaign-skills/campaign-skills.ask.json. Steps 5 and 7 wait on its other questions.
 
 ## Evidence
 <!-- Proof against success_criteria: test runs, commits, measurements. -->
 - 2026-12-30, main at 9a2a67ab, run:observe with 20 bouts each, veteran (90, sword master) against novice (15, untried), wins 1v1 and 1v2: today's pace 19 and 0, wide 20 and 0, slow_at_zero 2.2 / min 0.25 / half 20: 20 and 10, 2.8 / 0.2 / 12: 20 and 19. Logs in bouts/unfamiliar/ beside the sheet. The same with familiarity left out (15/master for the novice), main at 33481439: 19 and 0, 20 and 0, 20 and 2, 20 and 19; logs in bouts/score-alone/.
+- 2026-12-30, main at 33481439, the same tool, everybody a swordsman, against ordinary soldiers (neutral, 50), 20 fights at each of the four settings (today, wide, strong, stronger): 90 against one won all, with 25, 36, 46 and 60 of 120 health left; 90 and 120 against two won none; 15 against one won none; 25 won 4, 0, 0, 0; 35 won 7, 2, 2, 0; 45 won 7, 6, 7, 4; 70 won 19, 18, 20, 20. Logs in bouts/against-soldiers/.
+- Plan review, 2026-12-30: an independent Claude reviewer, two rounds, 20 findings. 18 closed on verification; the one left open (a second player's Scouting) and three gaps (`panels.pmr` in step 1, Salt Reach in steps 3 and 4, the view test) are taken into design and plan after it and checked by the reviewers of those steps. Report in reviews/ beside the sheet.
 
 ## Harvest
 - [ ] decision: practice belongs to the body that struck or was struck, not to whom the player steers at that moment
