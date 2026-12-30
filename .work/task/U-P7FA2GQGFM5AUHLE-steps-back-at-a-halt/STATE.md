@@ -1,5 +1,5 @@
 ---
-phase: execute
+phase: finalize
 parent: U-YYHEYD4N4Z4PVPFX
 owner:
   - BR; agent2's lead
@@ -8,8 +8,6 @@ success_criteria:
   - A man who steps back into his place at a halt is drawn stepping back, not turning about
   - A company sent the other way still turns and marches
   - The owner has seen a company halt and step back into place, and is content with it
-awaiting: owner
-awaiting_since: 2026-12-30
 ---
 
 # task/steps-back-at-a-halt
@@ -45,13 +43,7 @@ Seen on 2026-12-26 in army_refused_flank at 26 s, the owner's company of swords,
 
 
 ## Next
-Hold: The owner answers the sheet drive-calls/2026-12-30-company-wheels: what the men do on the side that swings back when a company wheels
-
-The branch (`steps-back-again`, `7aa1b010`) is verified and passes all gates, but it is not to land before the owner has answered a sheet of one question, `drive-calls/2026-12-30-company-wheels/` on the dert shelf (reviewed, given to the owner on 2026-12-30): what the men do on the wing that goes back when a company wheels.
-- By the rules too (recommended): the branch is dropped, and a small task in `core/battle/sim.pmr` turns them, beside what `formation.shifting` does already. Only in a company under an order to march that has not finished its wheel: one that wheels to face a foe follows a foe that moves, and its men would turn to and fro. It needs the angle left, kept for each company, one content value and tests; the reviewer's list of what would make it large is in the sheet's `review.md`.
-- As now: the branch is dropped and this unit closes, since main meets the first criterion.
-- Only drawn: the branch lands as it is.
-In each case `origin/steps-back-at-a-halt` goes.
+Closed as a scrap of the branch: the halt it was for is cured on main and approved, and the owner wants the men of a wheeling company turned by the rules (U-MOWI6OAVKYFXLPUU), not in the picture alone (D-QYWGDPD263KP7BJ4).
 
 ## Evidence
 - What is left for the branch to do (2026-12-30, the lead). Since `c9fbb074` (2026-12-29) main draws a man on foot as the rules have him face, which with the slower feet and the 0.5 m ease cured the halt; the owner approved that halt on `2026-12-29-foot-speed-net-ease` (`approve-05m`). A step backwards looks like one forwards with today's bodies (the reviewer: no difference in all 36 walking bodies on foot). So the branch adds one thing that can be seen: men drawn from behind who face front by the rules, in 0 man-frames on main and 166,479 on the branch when a company is sent 40 m to the rear. On main 93 stretches of that march go back more than 4 m; the farthest is 38.7 m, the longest 32.8 s.
@@ -68,9 +60,8 @@ In each case `origin/steps-back-at-a-halt` goes.
 - The owner on drive-calls/2026-12-26e-steps-back (2026-12-27): `to-the-rear: two` (keep `gives_ground_m = 2.0`), `halt: change` — "the soldiers are unnaturally eased back into the target position. let's try: 1) overall tuning down foot soldier speeds by approx 50% 2) let the soldiers decrease speed the last 3 meters and ease _into_ the target position". Opened `U-F6JCLFMVXRIZWWKT` (`task/foot-speed-and-halt-ease`) to address the underlying overshoot and foot speed before re-filming the halt.
 
 ## Harvest
-- [ ] decision: values of drawing alone live in a document of their own (`gait.json`), as the rules read `units.json` and take it into their digest
-- [ ] backlog: at walking speeds under 0.7 m/s the feet cover less than half the ground, as the swing shrinks with the speed and the stride does not: men slide in a fight, and sideways
-- [ ] backlog: a slower turn about, with a step
-- [ ] backlog: a walk that lifts a foot; until then a step backwards cannot be told from one forwards, since every leg only swings
-- [ ] backlog, if the branch lands: a man of the second company in the two tests of a company that stands, with the first doing the opposite
-- [ ] backlog: the half of a wheeling company that falls back could face the way it goes in `core/`
+- [x] decision: a man on foot is drawn as the rules have him face: D-QYWGDPD263KP7BJ4
+- [x] backlog: feet that slide, a lifted foot, a step in the turn: B-3O7JT6FMEA5XVGV7
+- [x] the turn of a wheeling company in the rules, and the test with a second company: U-MOWI6OAVKYFXLPUU
+- [x] the commander's to and fro: U-SY7MA7DRQS3ACERA
+- [x] dropped with the branch: values of drawing alone in `gait.json`
