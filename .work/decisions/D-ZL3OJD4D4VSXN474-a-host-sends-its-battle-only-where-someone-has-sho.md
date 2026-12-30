@@ -30,6 +30,6 @@ The host reads so many datagrams in one turn and no more, and that many are neve
 
 ## Consequences
 - A join takes a round trip longer, on every link and in single player.
-- Whoever can read the traffic between a player and the host can still take the seat (B-BPFNBZF53ICSICUA), and a stranger with an address of their own can still take a free one, or one whose player has fallen silent (B-YFIEEEHJJUOFNF53).
+- Whoever can read the traffic between a player and the host can still take the seat, and a stranger with an address of their own can still take a free one, or one whose player has fallen silent, until the host's code is built (D-LJ5O5VU4TKOGTEES, B-YFIEEEHJJUOFNF53).
 - Two clients that hold one key take the seat from each other several times a second, and the host sends about three times what it sends to one.
 - A client that goes on with a key the host no longer knows gets no answer, and tells its player so as for any silent host.
