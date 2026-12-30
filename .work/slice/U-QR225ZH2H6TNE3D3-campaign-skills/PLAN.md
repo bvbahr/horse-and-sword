@@ -47,5 +47,7 @@ Each step from 1 to 6 becomes a task under this slice when it starts, with a cod
   tests on `apply_combat_outcome` for the credit.
 - Packs: steps 1 to 5 also on `vale_alt`, which has one player, so what needs two is tested on `vale`.
 - Budgets: `stress-big 1000 5000 10` and `bench-net --verify` on deb38.lan, after steps 2 and 5 and at the end. The
-  logs of the runs go to the shelf, under `campaign-spike/evidence/`, before a worker tidies up; those of step 2 were lost.
+  logs of the runs go to the shelf, under `campaign-spike/evidence/`, before a worker tidies up; those of step 2 were lost. The slowest
+  day is judged by the middle of about twenty runs of each build in turns, as `deb38-day.sh` in the campaign-perf folder of
+  deb38.lan does it, not by how many go over 100 ms: that host gives 3 or 4 of 20 with no change at all.
 - Files left alone: `git diff --name-only` of the branch's own commits.
