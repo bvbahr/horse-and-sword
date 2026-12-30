@@ -86,71 +86,57 @@ This describes what was built. The first plan of the stage asked for outcomes id
 
 ---
 
-### Stage P2 — Wire Replication (`NET_VERSION = 4`), Persistent Client Mirror & Smooth Motion (`core/campaign_net/`, `campaign_server/`, `campaign_client/{battle_mode,map_view,main}.pmr`, `mise-tasks/`)
+### Stage P2 — Each seat is told what changed for it (`core/campaign_net/`, `campaign_client/`, `campaign_server/`, `bench/campaign_world/`)
 
-1. **Per-Seat Filtered Baseline & Reliable Convergence Protocol (`NET_VERSION = 4`, `HOST_SNAP_VERSION = 4`):**
-   - **Authoritative host invariant:** host keeps the full authoritative `cw::World` (exact `state_digest` invariant preserved for sim, save/resume, and 60 Hz vs 15 Hz step-size invariance).
-   - **Per-seat privacy projection (`project_world_for_seat(host.world, seat)`):**
-     - NEVER serializes hidden parties outside the seat's visibility (`can_party_see_party` + player party + active encounter opponent), other seats' `last_heard` / `pins` / private offers / private battle keys, or covert `private_terms` on occurrences unless that seat's person holds an account with `knows_private_terms == true`!
-   - **Cross-Channel Ordering & Epoch Invariants (gating ALL 4 channels):**
-     1. **`baseline_epoch: u32`** is carried on every message across Channels 1–4. Any packet whose `baseline_epoch != client.baseline_epoch` (except a newer `baseline_epoch` opening a fresh baseline sync) is immediately discarded.
-     2. **Per-seat per-party `aoi_gen: u16`** increments every time a party enters or re-enters a seat's AoI (recorded in Channel 1 baseline and Channel 2 AoI-enter upserts, and echoed in every Channel 3 `S2C_MotionFrame` sample). Client applies a motion sample ONLY iff the party is currently active in the client mirror AND `sample.aoi_gen == mirror_party.aoi_gen`. Thus a delayed pre-exit motion sample (`aoi_gen = k`) can NEVER resurrect a tombstoned party or overwrite a newly entered incarnation (`aoi_gen = k + 1`), and motion arriving before reliable AoI entry is safely dropped.
-     3. **`required_state_rev: u32`** is carried on Channel 4 `S2C_BattleTransition`. Client buffers a valid transition for its current `baseline_epoch` and commits the mode transition ONLY once `client.applied_rev >= required_state_rev`, sending `C2S_TransitionAck` strictly post-commit. A `baseline_epoch` resync discards older-epoch buffered transitions and the server re-emits the active battle phase bound to the new `baseline_epoch` once baseline sync completes.
-   - **Channel 1 — One-Time / Resync Filtered Baseline (`S2C_BaselineChunk`):**
-     - Tagged with `baseline_epoch: u32`, `baseline_rev: u32`, `baseline_event_id: u32`, `total_chunks: u16`, `chunk_index: u16`, `chunk_payload <= 1100 B` (total UDP payload strictly `<= 1200 B`).
-     - Client sends selective missing-chunk NACK/ACK (`C2S_BaselineAck { baseline_epoch, contiguous_chunk, missing_bitmap }`) so a single lost chunk never restarts a multi-chunk baseline!
-     - Once all chunks arrive and pass CRC/length validation, client atomically installs the baseline into its **single persistent client mirror `World`** (constructing `NavGrid`, `Graph`, `NodeSpatialGrid` **EXACTLY ONCE per session** — never rebuilt per tick!), sets `client.baseline_epoch = baseline_epoch`, `client.applied_rev = baseline_rev`, `client.applied_event_id = baseline_event_id`, clears stale motion buffers & partial delta reassembly, and sends `C2S_StateAck { baseline_epoch, applied_rev, applied_event_id }`!
-   - **Channel 2 — Reliable One-In-Flight Immutable Atomic Cumulative State Patches (`S2C_StateDelta`):**
-     - **Single consistent revision & fragmented-progress model (One Immutable In-Flight Patch Per Seat):**
-       - Server maintains each seat's `acked_rev`, `acked_event_id`, replicated AoI map `(party_id -> aoi_gen)`, per-entity `dirty_rev` timestamps, a bounded ring of append-only events/chronicles/receipts tagged with monotonic `event_id`, AND **at most ONE active immutable in-flight patch** per seat.
-       - When a seat has no active in-flight patch and `seat.acked_rev < host.current_rev`, server freezes ONE **immutable cumulative patch** spanning `base_rev = seat.acked_rev` to `target_rev = host.current_rev`, carrying:
-         - Full-replacement state (never relative `+=` diffs!) for every visible entity/settlement/edge/track/encounter/aftermath/seat-private record with `dirty_rev > base_rev` (including explicit AoI enter with new `aoi_gen` and explicit tombstones for every party/track/encounter that left AoI, docked, died, or disappeared since `base_rev`), AND
-         - Every seat-visible append-only chronicle/receipt/occurrence event with `event_id > seat.acked_event_id`.
-       - **Immutable fragment identity & starvation-free retransmission:** patches exceeding `1100 B` split into `(frag_idx: u8, frag_count: u8)` datagrams (each UDP payload `<= 1200 B`, capped at `MAX_DELTA_FRAGS = 64`), where EVERY fragment carries the full immutable patch identity **`(baseline_epoch, base_rev, target_rev, frag_count, payload_crc32)`**. While this patch is in flight, newer host mutations advance `host.current_rev` and mark `dirty_rev`, but **NEVER mutate or supersede the in-flight patch**! Server retransmits ONLY missing fragments of the frozen in-flight patch (driven by selective missing-fragment bitmap in `C2S_StateFragNack` or periodic retransmit) until the client ACKs `applied_rev >= target_rev`. If a newly frozen patch would exceed `MAX_DELTA_FRAGS`, `seat.acked_event_id` falls behind the bounded event ring, or in-flight retries exceed `MAX_INFLIGHT_RETRIES`, server cleanly bumps `baseline_epoch` and starts a fresh Channel 1 filtered baseline sync!
-       - **Conflict-free convergence & post-apply ACK:** client keys its fixed-capacity fragment reassembly buffer by the full immutable identity `(baseline_epoch, base_rev, target_rev, frag_count, payload_crc32)` — preventing any collision when base/encoding changes and preventing continuous host mutations from discarding an in-progress fragmented assembly! Once all `0..frag_count-1` fragments arrive and match `payload_crc32`, client checks `pkt.baseline_epoch == client.baseline_epoch` AND `pkt.base_rev <= client.applied_rev` AND `pkt.target_rev > client.applied_rev`:
-         - If `pkt.base_rev > client.applied_rev` (a gap): client rejects the patch and re-emits `C2S_StateAck { applied_rev }`.
-         - If `pkt.target_rev <= client.applied_rev` (duplicate/late older patch): client drops it and re-emits `C2S_StateAck { applied_rev }`.
-         - If `pkt.base_rev <= client.applied_rev < pkt.target_rev`: because every entity op is an idempotent full-state replacement covering ALL changes in `(base_rev, target_rev]` and append-only events skip `event_id <= client.applied_event_id`, client applies ALL fragments **atomically in one pass**, advances `client.applied_rev = pkt.target_rev` and `client.applied_event_id`, and **ONLY THEN** sends `C2S_StateAck { baseline_epoch, applied_rev, applied_event_id }` (fixing `transport.pmr:1191`!), immediately unlocking the server to freeze and send the next coalesced patch `(target_rev -> latest_current_rev)`!
-       - **Memory ownership:** mirror strings/variable records live in fixed-capacity `FixedText` or dedicated mirror ring buffers (zero per-tick arena growth, zero dangling slices on record replacement!).
-   - **Channel 3 — Replaceable 20 Hz Quantized Motion Frames (`S2C_MotionFrame`):**
-     - Unreliable, replaceable UDP datagrams (`<= 1200 B` payload each, max `SNAPSHOT_BURST_MOST` datagrams per tick) carrying `baseline_epoch`, `motion_seq`, `host_real_s`, `host_sim_min_f64`, `sim_speed_mult`, `world_motion_epoch`, and quantized party transforms (`party_id: u16`, `aoi_gen: u16`, `tier: u8`, `motion_epoch: u8`, `x_q24: u32`, `y_q24: u32`, `heading_q12: u16`, `flags: u8` -> ~17 B/party, ~64 parties per 1,100 B packet!).
-     - **AoI + Near/Far Tiering:** server queries `PartySpatialGrid` for parties visible to the seat; near parties (closest/player/encounter) update every 20 Hz tick (`50 ms`), while large visible sets apply round-robin far-tier pacing (`10 Hz` / `5 Hz`), keeping per-seat IPv6+UDP wire rate `<= 1.5 Mbit/s` mean / `<= 3.0 Mbit/s` peak and UDP payload `<= 1232 B`.
-     - Dropping a motion packet NEVER drops authoritative state (state lives strictly on Channel 2!).
-   - **Channel 4 — Reliable Generation-Bound Battle Transitions (`S2C_BattleTransition` + `S2C_BattleInvite`):**
-     - Replaces `host.pmr:846`'s full-world snapshot preflight with a dedicated, generation-bound `S2C_BattleTransition` (carries `host_incarnation`, `baseline_epoch`, `battle_gen`, `required_state_rev`, `phase`, masks, `verdict_hint`, and chunked reliable `BattleSpec` when `has_spec`, preflighted against a generous `MAX_BATTLE_SPEC_BYTES` budget — NOT constrained by full-world size!).
-     - Preserves Stage 6B guarantees verbatim: Idle pre-battle checkpoint BEFORE entering `Preparing`, rollback on preflight/checkpoint failure, private directed `S2C_BattleInvite` with `C2S_InviteAck`, and `C2S_TransitionAck` sent ONLY AFTER client mirror commits the transition once `applied_rev >= required_state_rev`!
-   - **Lifecycle, Session & Gate B Invariants:**
-     - Maintain `host_incarnation`, `session_token`, wrap-safe 32-bit sequence math, stale-packet rejection, and clean mirror reset on reconnect/incarnation change.
-     - Retain exact authoritative host `state_digest` tests (60 Hz vs 15 Hz, save/resume) AND add canonical **`seat_projection_digest(world, seat)`** equality tests proving the client mirror matches `project_world_for_seat(host.world, seat)` under:
-       - Continuous-dirty-state multi-fragment patch delivery with delayed/dropped/reordered fragments proving guaranteed forward progress without starvation or spurious baseline resets,
-       - Retransmission of a frozen in-flight patch (`40 -> 41`) under packet loss followed by next-patch catch-up (`41 -> 42`), AND separately pre-freeze coalescing (`40 -> 42` when multiple host revisions accumulate before freezing a patch),
-       - Lost final dirty update / lost final tombstone,
-       - Multi-fragment patch loss & reassembly,
-       - Packet duplication & reordering,
-       - Delayed pre-exit motion arriving after tombstone or after AoI re-entry (`aoi_gen` guard) & motion arriving before AoI entry,
-       - Battle transition delivery racing baseline resync (`baseline_epoch` + `required_state_rev` guard),
-       - Reconnect at every `BattlePhase`,
-       - Two seats with distinct private data (plus raw wire-byte inspection proving zero private-data leakage!).
-   - **Standalone `campaign-server` pacing & release play task:**
-     - Fix `campaign-server` IEEE-754 broadcast drift (exact integer 3-tick @ 60 Hz = `50.000 ms` = 20 Hz) and adopt `core/net/pace::Pacer`.
-     - Keep `CampaignServerNet` in-process for solo loopback (respecting `L-YIIHWFQG5A7WSGL2`), using the exact same UDP protocol as co-op (`D-Y2CTB5SOQUWWXMAL`).
-     - Add `mise-tasks/build/campaign-release` writing to a **distinct release binary path** (`$HAS_OUT/campaign-release`) separate from debug (`$HAS_OUT/campaign`) so task caching never confuses debug/release binaries, wire `mise-tasks/run/campaign` to run the release binary, and run `--smoke-live-battle` on BOTH debug and release!
+Today the host sends every seat the whole world about ten times a second, private matters and all, and the client makes a new `World` of each. In the big world that is more than the wire takes.
 
-2. **Monotonic Continuous Motion Time Model, Shared Presentation Module & Smooth Damped Camera (`host.pmr`, `core/campaign_net/motion.pmr`, `map_view.pmr`, `main.pmr`):**
-   - **Step-size-independent 20 Hz host sampling:**
-     - Keep authoritative discrete 1-minute sim intact (`CLOCK_SUBTICKS_PER_SEC = 3600`).
-     - Advance host time along an exact integer subtick timeline (`50 ms = 180 subticks`). Whenever a host step (whether 60 Hz or 15 Hz!) crosses one or more 180-subtick boundaries, advance the simulation up to each exact boundary and sample `lerp(prev_pos, cur_pos, boundary_phase)` and `lerp_angle(prev_heading, heading, boundary_phase)` AT THAT EXACT BOUNDARY (not retroactively from the end of a coarse 15 Hz or 12x step!).
-     - At 1x (`120 s/day`), each 50 ms boundary advances `0.600 min` uniformly; at 6x, `3.600 min` uniformly; at 12x, `7.200 min` uniformly — **zero beat frequency**!
-   - **Explicit discontinuity handling (`motion_epoch`):**
-     - Increment a party's `motion_epoch` (or world `world_motion_epoch`) on ANY discontinuity: pause/resume, FF speed change, arrival/stop, encounter open/close, battle enter/exit, dock/undock, teleport/respawn, or baseline resync/reconnect.
-   - **Shared Client Presentation Module (used by BOTH `campaign_client` and `bench-net`):**
-     - Place `ClientPartySmooth` (6-sample ring buffer per party, zero per-tick allocations) and `eval_party_visual_state` in a shared campaign-owned module so standalone `bench-net` and rendered `campaign_client` execute the exact same interpolation/playout algorithm and can never silently diverge!
-     - Client tracks a smooth monotonic `render_host_s` trailing `latest_host_real_s` by `90 ms` (~1.8× nominal 50 ms near-tier interval), adapting cleanly per tier for far-tier parties, freezing cleanly during pause/encounter/aftermath, and reseeding immediately whenever `motion_epoch` or `aoi_gen` changes (eliminating overshoot across stops, docks, or teleports!).
-     - Under packet loss, extrapolate along last velocity for at most `100 ms` then hold smoothly (and gently blend over `100 ms` upon next sample receipt). Interpolate `heading_rad` via shortest-arc angle lerp.
-     - Smooth exponential-damped `follow_party` camera (`alpha = 1 - exp(-k * dt_s)`, `k ~= 16.0`), updating camera input BEFORE hover hit-testing (zero 1-frame lag!).
-     - Verify actual displayed party & camera displacement at 60/120/144 Hz and variable frame intervals across 1x/4x/6x/12x, speed transitions, stops, and packet loss!
+**What was measured first** (`41e708f6`, 1000 settlements, 5000 parties, ten days): the company sees 2 parties on average and 8 at most, and any of 100 other parties as observers 21 at most; tracks 11-15 on average, 76 at most. All seats share one company, so they see the same, and only a little is private to each. The client never writes to its world and runs no simulation on it.
 
----
+So a seat's share of even the big world is small, and the host can simply work it out anew and compare. The design before this one (stamps at each place that alters the state, tombstones, a ring of events, epochs, generations of visibility, near and far tiers, four channels) answered a load that is not there.
+
+**1. The view (`view.pmr`).** What a seat may know is a set of rows. A row has a kind, a number and its bytes:
+
+| Kind | Which rows a seat has |
+|---|---|
+| session, sky, counters | one each: speeds, pause and consent, weather and water, the counts the client shows |
+| battle, battle spec, invitation | the live battle as `BattleSessionView` has it; the invitation, with its key, only for the seat it is for |
+| road | those that are flooded or closed, or whose toll or load limit is not the pack's |
+| place | only the one the company is in: prices, silver, recruits |
+| report | the seat's own last-heard reports |
+| party | the company and those it sees; stacks only of the company and of the other side in an encounter; route and waypoints only of the company |
+| person | where those are who are in the company, at its place or lead a party in sight; the purse only of the seat's own person; favours towards the company's people |
+| office, offer, right, obligation, account, occurrence, pin, chronicle line | what the client shows the seat today: offers of the place it is in, rights and debts of the company's people, its own pins and accounts, and what the residents at its place know of a matter the seat knows too; private terms only where its person knows them |
+| lot | the company's, those at its place and those of a pending aftermath |
+| track | those the company sees, each with only what it reads from it |
+| encounter, aftermath | the open one |
+
+`put_row` writes one row from a world for a seat. A row with nothing to tell is empty, and an empty row is not sent, so the same rule serves for a party out of sight, a road that is open and a place not heard of. What never changes (names, homes, skills, the map) both sides have from the pack.
+
+**2. The feed (host, one per seat).** It holds a sorted list per kind of the rows told: number and hash. A patch is made by walking the rows there are now beside those told: a row whose hash differs goes in, a row that is no longer there goes in empty. The first patch of a session is the same walk against an empty list, so there is no separate baseline. A patch covers all that changed since the last one, whatever happened in between.
+
+One patch per seat is on its way at a time, and it does not change while it is. The next is made once the client has *laid down* the last one, at most ten a second, or at once after a command or a step of a battle. A seat that has not yet shown it hears the host (`token_confirmed`) gets none.
+
+**3. The mirror (client).** One `World` for the session, made from the pack, in which nothing is known: no other party is alive, no place heard of. `lay_patch` writes the rows into it, and an empty row puts back what is there when nothing is known. The derived state the client's rule calls need (lot, right and account indexes, party caches) is brought up to date for the rows that came. No `World.create` and no nav grid after the first. What a party's caches owe to hidden things (cargo, stacks) is sent as the result. Texts of rows have room set aside, so nothing grows. The mirror also lists the tracks seen with how much is read of each, so the client no longer searches for them, and a party is drawn if the mirror has it alive.
+
+**4. The wire (`NET_VERSION = 4`).**
+- `S2C_PatchPart { feed, patch, part, parts, payload }`, at most 1200 B with its header. `feed` is a number new for each session, so that nothing from an older one is taken in.
+- `C2S_PatchAck { feed, patch, first_missing, have: u64 }`. The host sends the missing parts among the 64 from `first_missing`, each again after 0.1 s. `first_missing == parts` says the patch is laid down.
+- The patch ends in a hash of its bytes. A patch that does not read ends the session by name: that is a fault, and starting over would hide it.
+- `S2C_Motion { feed, seq, host_s, minute, subtick, speed, parties: [id, x, y, heading] }`, twenty a second, not repeated. With 21 parties it is under 400 B, so all parties in sight go in each. It carries the clock too, and shows that the host lives, so `S2C_Keepalive` goes.
+- `S2C_SnapChunk`, `C2S_SnapAck`, `S2C_BattleInvite` and `C2S_InviteAck` go, with pinned snapshots, their supersession, the retries of invitations, the size check before a battle and `encode_host_snapshot`. The step of a battle and the invitation are rows, so they come in order and together with the world they belong to. What stays as it is: hello, welcome, refusal and leave, commands and their answers, and the save before a battle.
+
+**5. Motion (`motion.pmr`, used by the client and `bench-net`).** A sample is the interpolated place of a party at the moment the host took it, stamped with the host's clock of real time. The client plays them back 0.1 s behind the newest, between two samples of the same party, and writes place, heading and clock into the mirror, so all drawing reads `party_pose` and nothing else interpolates. One lost datagram leaves the way between its neighbours; after more the party stands until the next. A leap longer than a party can walk is shown as a leap. The playback clock runs with the frame time and is drawn gently towards its mark, and jumps only when it is over half a second off. The camera that follows the company eases towards it by time and not by frame, before the mouse is looked up.
+
+**6. Around it.** `campaign-server` waits on `core/net/pace` in place of its 4 ms sleep. The release build gets a path of its own (`build:campaign-release`), and `run:campaign` starts that one.
+
+**How it is proved**
+- *Same view:* after every patch the rows of the mirror are the rows of the host for that seat, byte for byte (`put_row` over both), over days of play with orders, trades, encounters and floods, in both packs and in made lands, with two seats that know different things.
+- *Nothing private:* altering what a seat may not know (a hidden party's place and load, another's pins, reports and purse, private terms, a battle key) alters not one row of its view.
+- *A bad link:* with datagrams lost, doubled and out of order, patches still get through while the state changes without pause, and the mirror is right soon after the last change.
+- *Battles:* a client that joins again at each phase of a battle goes on; the Stage 6 tests of what a player lives through stay, and those of the old mechanism go with it.
+- *Untrusted bytes:* no datagram or patch, whatever its bytes, makes either side panic.
+- *Smoothness:* at 60, 120 and 144 frames a second, at 1x, 4x, 6x and 12x, over changes of speed, stops and loss, no party on the march stands still for a frame and no step is over 1.5 times the median.
+- *Cost:* `bench-net` at 1000/5000 on deb38 against the budgets in `STATE.md`, and nothing grows on either side over a long session.
 
 ### Stage P3 — 3D Terrain, Static Chunk VBOs, M2-Safe Per-Actor Tiered Posing & Profiled GPU Optimization (`campaign_client/world_{geom,scene,render,shaders}.pmr`)
 
@@ -199,7 +185,9 @@ Zero edits to forbidden `client/ui/{layout,draw}.pmr`!
 
 ## Alternatives considered
 1. **Running loopback `CampaignServerNet` on a background thread:** Rejected (`L-YIIHWFQG5A7WSGL2`: Pomar spawned threads cannot call `#alloc`). Keeping loopback in-process with `< 0.05 ms` (Vale) / `< 1.0 ms` (5k) delta encode/apply preserves identical solo/co-op UDP architecture (`D-Y2CTB5SOQUWWXMAL`) and clean battle switching.
-2. **Compressed full-world snapshots:** Rejected; still megabytes per tick and forces full decode. Separated filtered baseline + reliable atomic cumulative state patches + 20 Hz quantized motion mirrors battle's proven architecture (`D-HIF5COZLUTITDA4D`).
+2. **Compressed full-world snapshots:** Rejected; still megabytes each time, all of it decoded, and private matters reach every seat.
+   **Stamps of change at each place that alters the state, with tombstones, a ring of events, epochs and four channels** (the design of Stage P2 until 2026-12-30): Rejected before it was built. It saves working out a view that costs little, and one forgotten stamp is a client that is wrong without anybody seeing it.
+   **A party's course sent once and played on by the client:** Rejected. It saves little of what is a small datagram, and the client would have to know all that turns or slows a party.
 3. **Sending a carter by the one or two roads over which its seller was found:** Rejected. The seller is chosen by what the goods cost on arrival, and a way over three or more roads can be cheaper for the party that goes there.
 4. **A timing wheel that moves parties only when something about them changes:** Built, then removed (owner, 2026-12-30). It saved about 22 ms of a simulated day and nothing visible in a frame, every reader of a position had to know of it, and it made other decisions than the plain steps.
 5. **Editing protected `client/pose.pmr` or `client/ui/layout.pmr`:** Rejected (forbidden M2 files). Transformed bounds culling + per-actor `pose::pose(..., frame = none)` + full `Instance` re-stamping in `world_scene.pmr` and pre-layout pagination in `panels.pmr` solve both cleanly inside campaign-owned files.
