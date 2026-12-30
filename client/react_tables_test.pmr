@@ -1,0 +1,790 @@
+// Exhaustive unit proofs for `client/react_tables.pmr`: exact `early_matches_state` coverage over all 256 byte values,
+// `record_forward` coalescing/dominance/upgrade/validation, `retire_early_up_to` and `prune_early_up_to` range and
+// metadata invariants, live-window `settled_ticks` without eviction floors (dominance, multi-aim idempotence, `seen_at`
+// refresh, `4 * news_ticks` age-expiry vs hard cap eviction), `pending_blocked` dedup/ascending-tick FIFO pops/slot and
+// tick pruning/age-expiry/cap overflow, and O(1) zero-scan no-op + cross-victim counter parity proofs.
+
+fn pack_react(gen: u8, blocked: bool, aim: int) -> u8 {
+    let blocked_bit = if blocked then 1 else 0
+    return u8(((int(gen) & 3) << agent_code::REACT_GEN) | (blocked_bit << 3) | (aim & agent_code::REACT_AIM))
+}
+
+// Exhaustively verifies that every victim's `early_count`, `settled_count`, and `pending_blocked_count` exactly match
+// physical table occupancy and that no table ever grew past its preallocated capacity.
+fn assert_counter_parity(tables: *ReactTables, expected_settled_cap: int, label: Str) {
+    assert(tables.early_cap() == EARLY_REACTS_MOST, "${label}: early_reacts cap must stay fixed at ${EARLY_REACTS_MOST}")
+    assert(tables.settled_cap() == expected_settled_cap, "${label}: settled_ticks cap must stay fixed at ${expected_settled_cap}")
+    assert(tables.pending_blocked_cap() == PENDING_BLOCKED_MOST, "${label}: pending_blocked cap must stay fixed at ${PENDING_BLOCKED_MOST}")
+    assert(tables.early_len() <= tables.early_cap(), "${label}: early_reacts len exceeds cap")
+    assert(tables.settled_len() <= tables.settled_cap(), "${label}: settled_ticks len exceeds cap")
+    assert(tables.pending_blocked_len() <= tables.pending_blocked_cap(), "${label}: pending_blocked len exceeds cap")
+
+    let mut total_early: u32   = 0
+    let mut total_settled: u32 = 0
+    let mut total_pending: u32 = 0
+    for victim in 0..tables.agent_count() {
+        let actual_early = {
+            let mut sum: u32 = 0
+            for entry in &tables.early_reacts {
+                if entry.victim == victim {
+                    set sum += 1
+                }
+            }
+            sum
+        }
+        let actual_settled = {
+            let mut sum: u32 = 0
+            for entry in &tables.settled_ticks {
+                if entry.victim == victim {
+                    set sum += 1
+                }
+            }
+            sum
+        }
+        let actual_pending = {
+            let mut sum: u32 = 0
+            for entry in &tables.pending_blocked {
+                if entry.victim == victim {
+                    set sum += 1
+                }
+            }
+            sum
+        }
+        let counts = tables.victim_counts(victim)
+        assert(counts.early_count == actual_early, "${label}: victim ${victim} early_count=${counts.early_count} != actual ${actual_early}")
+        assert(counts.settled_count == actual_settled, "${label}: victim ${victim} settled_count=${counts.settled_count} != actual ${actual_settled}")
+        assert(counts.pending_blocked_count == actual_pending, "${label}: victim ${victim} pending_blocked_count=${counts.pending_blocked_count} != actual ${actual_pending}")
+        assert(tables.victim_early_count(victim) == actual_early, "${label}: victim_early_count accessor mismatch")
+        assert(tables.victim_settled_count(victim) == actual_settled, "${label}: victim_settled_count accessor mismatch")
+        assert(tables.victim_pending_blocked_count(victim) == actual_pending, "${label}: victim_pending_blocked_count accessor mismatch")
+        set total_early   += counts.early_count
+        set total_settled += counts.settled_count
+        set total_pending += counts.pending_blocked_count
+    }
+    assert(int(total_early) == tables.early_len(), "${label}: total early_count=${total_early} != len=${tables.early_len()}")
+    assert(int(total_settled) == tables.settled_len(), "${label}: total settled_count=${total_settled} != len=${tables.settled_len()}")
+    assert(int(total_pending) == tables.pending_blocked_len(), "${label}: total pending_blocked_count=${total_pending} != len=${tables.pending_blocked_len()}")
+}
+
+// 1) Exact `early_matches_state` Coverage, `settled_ticks_cap`, and `ReactTables.make` Bounds:
+// Disproving bound: `early_matches_state` accepting `0`, `gen == 0` malformed wire bytes, reserved upper bits
+// (`>= 0x40`), wrong `gen`, wrong `is_hit`/`blocked`, or non-overlapping `aim_mask`; rejecting any valid single-bit or
+// multi-bit match across all 256 byte values; or `settled_ticks_cap`/`make` mishandling boundary `agent_count`/`tick_hz`.
+#alloc fn test_early_matches_state_and_table_initialization() {
+    let mut arena     = #alloc mem::Arena.create(4 * mem::MB)
+    let mut allocator = mut arena.allocator()
+
+    // Exhaustive check across all 256 raw byte values.
+    for raw in 0..256 {
+        let byte = u8(raw)
+        if raw == 0 or not agent_code::valid_react(raw) {
+            for gen in 0..5 {
+                assert(not early_matches_state(u8(gen), is_hit = true, aim_mask = u8(0xFF), state_react = byte), "invalid/zero byte ${raw} must not match Hit (gen=${gen})")
+                assert(not early_matches_state(u8(gen), is_hit = false, aim_mask = u8(0xFF), state_react = byte), "invalid/zero byte ${raw} must not match Blocked (gen=${gen})")
+            }
+        } else {
+            let cur_gen   = u8((raw >> agent_code::REACT_GEN) & 3)
+            let is_hit    = (raw & agent_code::REACT_BLOCKED) == 0
+            let aim       = raw & agent_code::REACT_AIM
+            let bit       = u8(1 << aim)
+            let alt_bit   = u8(1 << ((aim + 3) & agent_code::REACT_AIM))
+            let compl     = u8(0xFF ^ int(bit))
+            let other_gen = u8((int(cur_gen) % 3) + 1)
+
+            assert(early_matches_state(cur_gen, is_hit = is_hit, aim_mask = bit, state_react = byte), "exact single-bit match failed for byte=${raw}")
+            assert(early_matches_state(cur_gen, is_hit = is_hit, aim_mask = bit | alt_bit, state_react = byte), "multi-bit match failed for byte=${raw}")
+            assert(not early_matches_state(cur_gen, is_hit = is_hit, aim_mask = u8(0), state_react = byte), "zero aim_mask must fail for byte=${raw}")
+            assert(not early_matches_state(cur_gen, is_hit = is_hit, aim_mask = compl, state_react = byte), "disjoint aim_mask must fail for byte=${raw}")
+            assert(not early_matches_state(cur_gen, is_hit = not is_hit, aim_mask = u8(0xFF), state_react = byte), "wrong hit/blocked kind must fail for byte=${raw}")
+            assert(not early_matches_state(other_gen, is_hit = is_hit, aim_mask = u8(0xFF), state_react = byte), "wrong valid gen must fail for byte=${raw}")
+            assert(not early_matches_state(u8(0), is_hit = is_hit, aim_mask = u8(0xFF), state_react = byte), "gen=0 must fail for byte=${raw}")
+            assert(not early_matches_state(u8(4), is_hit = is_hit, aim_mask = u8(0xFF), state_react = byte), "gen=4 must fail for byte=${raw}")
+        }
+    }
+
+    // `settled_ticks_cap` sizing across low, nominal, and high tick rates.
+    assert(settled_ticks_cap(-10) == 512, "negative tick_hz clamps to floor 512")
+    assert(settled_ticks_cap(0) == 512, "zero tick_hz clamps to floor 512")
+    assert(settled_ticks_cap(30) == 512, "30 Hz uses 512 floor")
+    assert(settled_ticks_cap(128) == 512, "128 Hz equals 512")
+    assert(settled_ticks_cap(200) == 800, "200 Hz scales to 4 * NEWS_S * 200 = 800")
+
+    // `ReactTables.make` defensive `agent_count <= 0` and out-of-range diagnostic accessors.
+    let empty_tables = ReactTables.make(&mut allocator, -4, 0)
+    assert(empty_tables.agent_count() == 0, "negative agent_count clamps to 0")
+    assert(empty_tables.news_ticks() == net_content::NEWS_S, "non-positive tick_hz clamps news_ticks to NEWS_S * 1")
+    assert(empty_tables.early_cap() == EARLY_REACTS_MOST and empty_tables.settled_cap() == 512 and empty_tables.pending_blocked_cap() == PENDING_BLOCKED_MOST, "empty tables still preallocate fixed capacities")
+    assert(empty_tables.victim_early_count(0) == 0 and empty_tables.victim_settled_count(-1) == 0 and empty_tables.victim_pending_blocked_count(5) == 0, "out-of-range counts return 0")
+    let zero_c = empty_tables.victim_counts(0)
+    assert(zero_c.early_count == 0 and zero_c.settled_count == 0 and zero_c.pending_blocked_count == 0, "out-of-range victim_counts returns ZERO_COUNTS")
+    assert_counter_parity(&empty_tables, 512, "1-empty")
+}
+
+// 2) `record_forward` Coalescing, Same-Tick `Hit > Blocked` Dominance, Upgrade & Validation:
+// Disproving bound: duplicate `(is_hit, aim)` returning `true`; `Blocked` not suppressed by existing same-tick `Hit`;
+// `Blocked -> Hit` upgrade failing to replace old blocked-only `aim_mask`; distinct same-rank aims failing to coalesce;
+// invalid inputs inserting or scanning; or coalescing/upgrading at full cap evicting another entry.
+#alloc fn test_record_forward_coalescing_dominance_and_validation() {
+    let mut arena     = #alloc mem::Arena.create(8 * mem::MB)
+    let mut allocator = mut arena.allocator()
+    let cap30 = settled_ticks_cap(30)
+    let mut tables = ReactTables.make(&mut allocator, 4, 30)
+
+    // Invalid inputs rejected with 0 entries and 0 scans.
+    assert(not mut tables.record_forward(-1, 101, 1, blocked = false, aim = 0), "negative victim rejected")
+    assert(not mut tables.record_forward(4, 101, 1, blocked = false, aim = 0), "out-of-range victim rejected")
+    assert(not mut tables.record_forward(0, 0, 1, blocked = false, aim = 0), "zero tick rejected")
+    assert(not mut tables.record_forward(0, -5, 1, blocked = false, aim = 0), "negative tick rejected")
+    assert(not mut tables.record_forward(0, 101, 0, blocked = false, aim = 0), "gen=0 rejected")
+    assert(not mut tables.record_forward(0, 101, 4, blocked = false, aim = 0), "gen=4 rejected")
+    assert(not mut tables.record_forward(0, 101, 1, blocked = false, aim = -1), "negative aim rejected")
+    assert(not mut tables.record_forward(0, 101, 1, blocked = false, aim = 8), "aim=8 rejected")
+    assert(tables.early_len() == 0 and tables.global_scan_count() == 0, "invalid inputs must neither insert nor scan")
+
+    // Blocked insert (0 scans since early_count == 0), dup reject, distinct-aim coalesce with updated `gen`, dup reject.
+    assert(mut tables.record_forward(0, 105, 1, blocked = true, aim = 1), "initial Blocked inserts")
+    assert(tables.global_scan_count() == 0, "first forward entry for victim skips scan")
+    assert(tables.early_len() == 1 and tables.victim_early_count(0) == 1, "one early entry stored")
+    assert(not mut tables.record_forward(0, 105, 1, blocked = true, aim = 1), "duplicate Blocked aim=1 rejected")
+    assert(mut tables.record_forward(0, 105, 2, blocked = true, aim = 3), "distinct Blocked aim=3 coalesces and updates gen")
+    assert(tables.early_len() == 1 and tables.victim_early_count(0) == 1 and tables.early_reacts[0].gen == 2, "coalescing keeps single slot and updates gen to 2")
+    assert(not mut tables.record_forward(0, 105, 2, blocked = true, aim = 3), "duplicate Blocked aim=3 rejected")
+
+    // Blocked -> Hit upgrade replaces blocked aim_mask with Hit aim_mask, then Hit dominates Blocked and coalesces aims
+    // while updating `gen` on equal-rank coalesce.
+    assert(mut tables.record_forward(0, 105, 2, blocked = false, aim = 5), "Blocked -> Hit upgrade returns true")
+    assert(tables.early_len() == 1 and tables.victim_early_count(0) == 1, "upgrade mutates in place")
+    assert(not mut tables.record_forward(0, 105, 2, blocked = true, aim = 0), "Blocked aim=0 dominated by same-tick Hit")
+    assert(not mut tables.record_forward(0, 105, 2, blocked = true, aim = 5), "Blocked aim=5 dominated by same-tick Hit")
+    assert(not mut tables.record_forward(0, 105, 2, blocked = false, aim = 5), "duplicate Hit aim=5 rejected")
+    assert(mut tables.record_forward(0, 105, 3, blocked = false, aim = 7), "distinct Hit aim=7 coalesces and updates gen to 3")
+    assert(not mut tables.record_forward(0, 105, 3, blocked = false, aim = 7), "duplicate Hit aim=7 rejected")
+    // Verify old blocked-only aims (1, 3) were cleared on upgrade while Hit aims (5, 7) and updated gen=3 are present.
+    let retired = mut tables.retire_early_up_to(0, 100, 105, 105.0, record_settled = false)
+    assert(retired.count == 1 and retired.max_j == 105 and retired.max_j_gen == 3 and retired.max_j_is_hit, "upgraded token metadata exact")
+    assert(retired.max_j_aim_mask == u8((1 << 5) | (1 << 7)), "upgrade cleared blocked aims and retained Hit aims {5, 7}")
+    assert(early_matches_state(retired.max_j_gen, retired.max_j_is_hit, retired.max_j_aim_mask, pack_react(3, blocked = false, aim = 5)), "covers Hit aim=5")
+    assert(early_matches_state(retired.max_j_gen, retired.max_j_is_hit, retired.max_j_aim_mask, pack_react(3, blocked = false, aim = 7)), "covers Hit aim=7")
+    assert(not early_matches_state(retired.max_j_gen, retired.max_j_is_hit, retired.max_j_aim_mask, pack_react(3, blocked = false, aim = 1)), "old blocked aim=1 not leaked into Hit mask")
+    assert(not early_matches_state(retired.max_j_gen, retired.max_j_is_hit, retired.max_j_aim_mask, pack_react(3, blocked = true, aim = 1)), "old blocked kind not matched after Hit upgrade")
+    assert_counter_parity(&tables, cap30, "2-upgrade")
+
+    // Seed an out-of-order high tick (9999) FIRST plus tied minimum tick=200 (victim 0 then victim 1), then fill to
+    // exact cap: in-place ops at cap must not evict, and overflow must keep tick=9999 while evicting min tick=200 in
+    // FIFO tie-break order (victim 0 before victim 1).
+    assert(mut tables.record_forward(3, 9999, 1, blocked = false, aim = 1), "seed out-of-order high tick 9999 first")
+    assert(mut tables.record_forward(0, 200, 1, blocked = true, aim = 0), "seed first tied min tick=200 on v0")
+    assert(mut tables.record_forward(1, 200, 2, blocked = true, aim = 0), "seed second tied min tick=200 on v1")
+    for tick in 201..(201 + EARLY_REACTS_MOST - 3) {
+        assert(mut tables.record_forward(1, tick, u8(((tick % 3) + 1)), blocked = false, aim = 0), "fill cap tick=${tick}")
+    }
+    assert(tables.early_len() == EARLY_REACTS_MOST, "table filled to cap")
+    assert(not mut tables.record_forward(0, 200, 1, blocked = true, aim = 0), "dup at cap rejected")
+    assert(mut tables.record_forward(0, 200, 2, blocked = true, aim = 2), "coalesce at cap succeeds without eviction")
+    assert(mut tables.record_forward(0, 200, 3, blocked = false, aim = 4), "upgrade at cap succeeds without eviction")
+    assert(tables.early_len() == EARLY_REACTS_MOST and tables.victim_early_count(0) == 1 and tables.victim_early_count(3) == 1, "in-place ops at cap evict nothing")
+
+    // Overflow twice: first evicts victim 0's tick=200 (FIFO tie-break), second evicts victim 1's tick=200; tick=9999 survives!
+    assert(mut tables.record_forward(2, 500, 1, blocked = false, aim = 1), "first overflow evicts v0 min tick=200")
+    assert(tables.early_len() == EARLY_REACTS_MOST and tables.victim_early_count(0) == 0 and tables.victim_early_count(1) == u32(EARLY_REACTS_MOST - 2) and tables.victim_early_count(2) == 1 and tables.victim_early_count(3) == 1, "first overflow evicted v0 tick=200 while keeping v1 tick=200 and v3 tick=9999")
+    assert(mut tables.record_forward(2, 501, 2, blocked = false, aim = 2), "second overflow evicts v1 min tick=200")
+    assert(tables.early_len() == EARLY_REACTS_MOST and tables.victim_early_count(1) == u32(EARLY_REACTS_MOST - 3) and tables.victim_early_count(2) == 2 and tables.victim_early_count(3) == 1, "second overflow evicted v1 tick=200 while preserving out-of-order v3 tick=9999")
+    assert(tables.early_reacts[0].victim == 3 and tables.early_reacts[0].judge_tick == 9999, "out-of-order high tick 9999 remained at index 0")
+    assert_counter_parity(&tables, cap30, "2-full-cap")
+}
+
+// 3) `retire_early_up_to` & `prune_early_up_to`:
+// Disproving bound: straddling tokens `<= told_at` remaining after retirement; tokens `> told_at` retired early;
+// tokens `<= prev_told_at` counted in `RetiredReacts`; out-of-order insertion picking wrong `max_j`; `record_settled`
+// flag misbehaving; or scanning when `early_count == 0`.
+#alloc fn test_retire_and_prune_early_up_to() {
+    let mut arena     = #alloc mem::Arena.create(8 * mem::MB)
+    let mut allocator = mut arena.allocator()
+    let cap30 = settled_ticks_cap(30)
+    let mut tables = ReactTables.make(&mut allocator, 4, 30)
+
+    // Seed victim 0 out of tick order plus victim 1 as bystander.
+    assert(mut tables.record_forward(0, 105, 3, blocked = false, aim = 1), "seed v0 J=105 aim=1")
+    assert(mut tables.record_forward(0, 105, 3, blocked = false, aim = 4), "seed v0 J=105 aim=4")
+    assert(mut tables.record_forward(0, 95, 1, blocked = false, aim = 2), "seed v0 J=95 <= prev_told_at")
+    assert(mut tables.record_forward(0, 102, 2, blocked = true, aim = 0), "seed v0 J=102 Blocked")
+    assert(mut tables.record_forward(0, 108, 1, blocked = false, aim = 7), "seed v0 J=108 > told_at")
+    assert(mut tables.record_forward(1, 103, 2, blocked = false, aim = 3), "seed v1 bystander J=103")
+    assert(tables.victim_early_count(0) == 4 and tables.victim_early_count(1) == 1, "seeded counts exact")
+
+    // Retire victim 0 across (100, 106] with `record_settled = true`.
+    let retired = mut tables.retire_early_up_to(0, prev_told_at = 100, told_at = 106, seen = 106.0, record_settled = true)
+    assert(retired.count == 2, "only J=102 and J=105 lie in (100, 106] (got ${retired.count})")
+    assert(retired.max_j == 105 and retired.max_j_gen == 3 and retired.max_j_is_hit, "max_j picks J=105 despite out-of-order insertion")
+    assert(retired.max_j_aim_mask == u8((1 << 1) | (1 << 4)), "max_j_aim_mask preserves coalesced aims {1, 4}")
+    assert(tables.victim_early_count(0) == 1 and tables.victim_early_count(1) == 1, "J=95/102/105 retired, J=108 and v1 J=103 kept")
+    assert(tables.victim_settled_count(0) == 3, "all 3 retired tokens recorded into settled_ticks")
+    assert(tables.has_settled_hit(0, 95) and tables.has_settled_hit(0, 105) and not tables.has_settled_hit(0, 102), "settled hit flags exact")
+    assert(tables.is_settled_duplicate_or_dominated(0, 105, blocked = false, aim = 1) and tables.is_settled_duplicate_or_dominated(0, 105, blocked = false, aim = 4), "settled Hit aims {1, 4} idempotent")
+    assert(not tables.is_settled_duplicate_or_dominated(0, 105, blocked = false, aim = 2), "distinct Hit aim=2 on J=105 allowed")
+    assert(tables.is_settled_duplicate_or_dominated(0, 105, blocked = true, aim = 0), "Blocked on settled Hit J=105 dominated")
+    assert(tables.is_settled_duplicate_or_dominated(0, 102, blocked = true, aim = 0) and not tables.is_settled_duplicate_or_dominated(0, 102, blocked = true, aim = 3), "settled Blocked aim=0 idempotent while aim=3 allowed")
+    assert_counter_parity(&tables, cap30, "3-retire-settled")
+
+    // Retire with `record_settled = false`: returns summary without writing `settled_ticks`.
+    assert(mut tables.record_forward(2, 101, 1, blocked = false, aim = 0), "seed v2 J=101")
+    assert(mut tables.record_forward(2, 104, 2, blocked = true, aim = 6), "seed v2 J=104")
+    let silent_ret = mut tables.retire_early_up_to(2, prev_told_at = 100, told_at = 104, seen = 104.0, record_settled = false)
+    assert(silent_ret.count == 2 and silent_ret.max_j == 104 and silent_ret.max_j_gen == 2 and not silent_ret.max_j_is_hit and silent_ret.max_j_aim_mask == u8(1 << 6), "record_settled=false still summarizes accurately")
+    assert(tables.victim_early_count(2) == 0 and tables.victim_settled_count(2) == 0, "record_settled=false writes zero settled entries")
+
+    // `told_at <= 0` when victim has active early tokens must return EMPTY_RETIRED with 0 scans and leave tokens intact.
+    assert(mut tables.record_forward(2, 90, 1, blocked = false, aim = 0), "seed v2 old token J=90")
+    mut tables.reset_global_scan_count()
+    let non_pos_ret = mut tables.retire_early_up_to(2, prev_told_at = 0, told_at = 0, seen = 100.0, record_settled = true)
+    assert(non_pos_ret.count == 0 and non_pos_ret.max_j == 0 and tables.global_scan_count() == 0 and tables.victim_early_count(2) == 1, "told_at<=0 skips scan and preserves active tokens")
+
+    // Tokens all <= prev_told_at (including `prev_told_at >= told_at`) retire completely while returning EMPTY_RETIRED.
+    let pre_only = mut tables.retire_early_up_to(2, prev_told_at = 110, told_at = 110, seen = 110.0, record_settled = false)
+    assert(pre_only.count == 0 and pre_only.max_j == 0 and tables.victim_early_count(2) == 0, "pre-prev tokens retire cleanly with EMPTY_RETIRED")
+
+    // O(1) zero-scan when victim has `early_count == 0`.
+    mut tables.reset_global_scan_count()
+    let noop = mut tables.retire_early_up_to(2, 100, 200, 200.0, record_settled = true)
+    assert(noop.count == 0 and noop.max_j == 0 and tables.global_scan_count() == 0, "retire on early_count==0 performs 0 scans")
+
+    // Retiring into an already-saturated `settled_ticks` buffer (merging one existing tick + evicting for a new tick)
+    // preserves exact counter parity across both `early_reacts` and `settled_ticks`.
+    let mut t_sat = ReactTables.make(&mut allocator, 4, 30)
+    for step in 0..cap30 {
+        mut t_sat.record_settled_tick(500.0, step % 4, 100 + step, is_hit = false, aim_mask = u8(1 << 0))
+    }
+    assert(t_sat.settled_len() == cap30, "saturated settled_ticks for retirement test")
+    // J=100 already exists as Blocked(aim=0) on v0; J=900 is brand new on v0.
+    assert(mut t_sat.record_forward(0, 100, 2, blocked = false, aim = 3), "v0 early J=100 upgrades existing settled tick")
+    assert(mut t_sat.record_forward(0, 900, 3, blocked = false, aim = 5), "v0 early J=900 triggers cap eviction on retire")
+    let sat_ret = mut t_sat.retire_early_up_to(0, prev_told_at = 50, told_at = 900, seen = 505.0, record_settled = true)
+    assert(sat_ret.count == 2 and sat_ret.max_j == 900 and sat_ret.max_j_aim_mask == u8(1 << 5), "retirement summary under settled saturation exact")
+    assert(t_sat.early_len() == 0 and t_sat.settled_len() == cap30, "retired tokens merged/evicted cleanly at cap")
+    assert(t_sat.has_settled_hit(0, 900) and t_sat.is_settled_duplicate_or_dominated(0, 900, blocked = false, aim = 5), "new retired tick J=900 present in settled_ticks")
+    assert_counter_parity(&t_sat, cap30, "3-retire-saturated")
+
+    // `prune_early_up_to` drops <= max_tick, keeps > max_tick and other victims, and skips when early_count == 0.
+    assert(mut tables.record_forward(0, 112, 2, blocked = false, aim = 2), "seed v0 J=112")
+    mut tables.prune_early_up_to(0, 108)
+    assert(tables.victim_early_count(0) == 1 and tables.victim_early_count(1) == 1, "prune_early_up_to drops J=108, preserves J=112 and v1 J=103")
+    mut tables.reset_global_scan_count()
+    mut tables.prune_early_up_to(3, 200)
+    assert(tables.global_scan_count() == 0, "prune_early_up_to on early_count==0 performs 0 scans")
+    assert_counter_parity(&tables, cap30, "3-prune")
+}
+
+// 4) Live-Window `settled_ticks`: >4 Entries Without Eviction Floors, Dominance, Multi-Aim Idempotence, Age Expiry &
+// Hard Cap Eviction:
+// Disproving bound: retaining <= 4 ticks or advancing a contiguous eviction floor; failing `Hit > Blocked` dominance
+// or distinct-aim separation; regressing `seen_at`; dropping live entries within `4 * news_ticks` during age-pruning;
+// or breaking counter parity on hard cap overflow.
+#alloc fn test_settled_ticks_live_window_dominance_expiry_and_overflow() {
+    let mut arena     = #alloc mem::Arena.create(16 * mem::MB)
+    let mut allocator = mut arena.allocator()
+    let cap30 = settled_ticks_cap(30)
+    let mut tables = ReactTables.make(&mut allocator, 16, 30)
+
+    // 4a) >4 live-window entries (24 entries across 4 victims, 6 per victim) with skipped earlier ticks (101..109).
+    for victim in 0..4 {
+        for offset in 0..6 {
+            let tick = 110 + (victim * 10) + offset
+            mut tables.record_settled_tick(150.0, victim, tick, is_hit = (offset % 2 == 0), aim_mask = u8(1 << (offset & 7)))
+        }
+    }
+    assert(tables.settled_len() == 24, "all 24 live-window settled ticks retained (got ${tables.settled_len()})")
+    for victim in 0..4 {
+        // Skipped earlier ticks remain unrecorded (no contiguous eviction floor!).
+        for early_tick in 101..110 {
+            assert(not tables.has_settled_hit(victim, early_tick), "no eviction floor over unrecorded tick ${early_tick}")
+            assert(not tables.is_settled_duplicate_or_dominated(victim, early_tick, blocked = false, aim = 0), "unrecorded Hit not falsely marked dup")
+            assert(not tables.is_settled_duplicate_or_dominated(victim, early_tick, blocked = true, aim = 0), "unrecorded Blocked not falsely marked dup")
+        }
+        // All 6 recorded ticks per victim remain exact.
+        for offset in 0..6 {
+            let tick   = 110 + (victim * 10) + offset
+            let is_hit = offset % 2 == 0
+            assert(tables.has_settled_hit(victim, tick) == is_hit, "has_settled_hit mismatch at v=${victim} tick=${tick}")
+            assert(tables.is_settled_duplicate_or_dominated(victim, tick, blocked = not is_hit, aim = offset & 7), "exact settled aim must report dup")
+            assert(not tables.is_settled_duplicate_or_dominated(victim, tick, blocked = not is_hit, aim = (offset + 1) & 7), "distinct same-kind aim must not report dup")
+        }
+    }
+    assert_counter_parity(&tables, cap30, "4a-live-window")
+
+    // 4b) Same-tick Blocked -> multi-aim Blocked -> Hit upgrade -> multi-aim Hit + `seen_at` monotonic refresh + invalid guards.
+    let before_len = tables.settled_len()
+    mut tables.record_settled_tick(200.0, 5, 300, is_hit = false, aim_mask = u8(1 << 1))
+    assert((tables.settled_len() == before_len + 1) and not tables.has_settled_hit(5, 300), "Blocked settled inserted")
+    assert(tables.is_settled_duplicate_or_dominated(5, 300, blocked = true, aim = 1), "Blocked aim=1 dup")
+    assert(not tables.is_settled_duplicate_or_dominated(5, 300, blocked = true, aim = 2), "Blocked aim=2 distinct")
+    assert(not tables.is_settled_duplicate_or_dominated(5, 300, blocked = false, aim = 1), "Hit not blocked by settled Blocked")
+
+    // Merge second Blocked aim without allocating a new slot; verify `seen_at` refreshes forward and never regresses.
+    mut tables.record_settled_tick(240.0, 5, 300, is_hit = false, aim_mask = u8(1 << 2))
+    mut tables.record_settled_tick(180.0, 5, 300, is_hit = false, aim_mask = u8(1 << 2))
+    assert(tables.settled_len() == before_len + 1, "same-tick merge uses 0 extra slots")
+    let idx300 = find_settled_tick(&tables, 5, 300)
+    assert(idx300 >= 0 and tables.settled_ticks[idx300].seen_at == 240.0, "seen_at takes max(old, new) and never regresses")
+
+    // Upgrade to Hit aim=4: now ALL Blocked aims 0..7 are dominated, while Hit aim=5 stays distinct until settled.
+    mut tables.record_settled_tick(245.0, 5, 300, is_hit = true, aim_mask = u8(1 << 4))
+    assert((tables.settled_len() == before_len + 1) and tables.has_settled_hit(5, 300), "Hit upgrade mutates in place")
+    for aim in 0..8 {
+        assert(tables.is_settled_duplicate_or_dominated(5, 300, blocked = true, aim = aim), "settled Hit dominates Blocked aim=${aim}")
+    }
+    assert(tables.is_settled_duplicate_or_dominated(5, 300, blocked = false, aim = 4), "Hit aim=4 dup")
+    assert(not tables.is_settled_duplicate_or_dominated(5, 300, blocked = false, aim = 5), "Hit aim=5 still distinct")
+    mut tables.record_settled_tick(246.0, 5, 300, is_hit = true, aim_mask = u8(1 << 5))
+    assert(tables.is_settled_duplicate_or_dominated(5, 300, blocked = false, aim = 5), "Hit aim=5 now dup")
+    assert(not tables.is_settled_duplicate_or_dominated(5, 300, blocked = false, aim = 6), "Hit aim=6 still distinct")
+
+    // Reverse merge order (`Hit` followed by `Blocked` on same tick): `has_hit` and `hit_aim_mask` remain intact while
+    // `seen_at` still refreshes forward.
+    mut tables.record_settled_tick(260.0, 5, 300, is_hit = false, aim_mask = u8(1 << 7))
+    assert(tables.has_settled_hit(5, 300) and tables.settled_ticks[idx300].seen_at == 260.0, "Hit -> Blocked merge preserves has_hit and refreshes seen_at")
+    assert(tables.is_settled_duplicate_or_dominated(5, 300, blocked = false, aim = 4) and not tables.is_settled_duplicate_or_dominated(5, 300, blocked = false, aim = 7), "Hit -> Blocked merge does not leak Blocked aim into hit_aim_mask")
+
+    // Non-finite `seen` (`NaN` / `+Inf`) does not poison `seen_at` or wipe live entries.
+    let zero_f = 0.0
+    let nan_f  = zero_f / zero_f
+    let inf_f  = 1.0 / zero_f
+    mut tables.record_settled_tick(nan_f, 5, 300, is_hit = true, aim_mask = u8(1 << 4))
+    assert(tables.settled_ticks[idx300].seen_at == 260.0, "NaN seen does not poison existing seen_at")
+    mut tables.record_settled_tick(nan_f, 6, 305, is_hit = true, aim_mask = u8(1 << 0))
+    let idx305 = find_settled_tick(&tables, 6, 305)
+    assert(idx305 >= 0 and tables.settled_ticks[idx305].seen_at == 0.0, "NaN seen on insert normalizes seen_at to 0.0")
+    mut tables.record_settled_tick(inf_f, 6, 305, is_hit = true, aim_mask = u8(1 << 0))
+    assert(tables.settled_ticks[idx305].seen_at == 0.0, "+Inf seen does not poison seen_at")
+
+    // Invalid inputs safely ignored.
+    mut tables.record_settled_tick(250.0, -1, 300, is_hit = true, aim_mask = u8(1))
+    mut tables.record_settled_tick(250.0, 16, 300, is_hit = true, aim_mask = u8(1))
+    mut tables.record_settled_tick(250.0,  5,   0, is_hit = true, aim_mask = u8(1))
+    mut tables.record_settled_tick(250.0,  5, 301, is_hit = true, aim_mask = u8(0))
+    assert(not tables.is_settled_duplicate_or_dominated(5, 300, blocked = true, aim = -1), "negative aim guarded")
+    assert(not tables.is_settled_duplicate_or_dominated(5, 300, blocked = true, aim = 8), "aim=8 guarded")
+    assert(not tables.has_settled_hit(-1, 300) and not tables.has_settled_hit(16, 300) and not tables.has_settled_hit(5, 0), "invalid queries return false")
+    assert_counter_parity(&tables, cap30, "4b-dominance")
+
+    // 4c) Age-expiry (`seen - seen_at > 4 * news_ticks = 120.0` at 30 Hz) frees expired entries BEFORE evicting live
+    // entries, while exact-boundary `== 120.0` stays live and falls back to single oldest-`judge_tick` eviction.
+    let mut t_exp = ReactTables.make(&mut allocator, 8, 30)
+    for idx in 0..256 {
+        mut t_exp.record_settled_tick(100.0, idx % 8, 100 + idx, is_hit = true, aim_mask = u8(1))
+    }
+    for idx in 0..256 {
+        mut t_exp.record_settled_tick(200.0, idx % 8, 400 + idx, is_hit = true, aim_mask = u8(1))
+    }
+    assert(t_exp.settled_len() == 512, "4c: filled to exact cap 512")
+
+    // Merging into existing entry at cap must NOT evict anything; tick 100 refreshes `seen_at` to 205.0 while ticks
+    // 101..355 remain at `seen_at = 100.0`.
+    mut t_exp.record_settled_tick(205.0, 0, 100, is_hit = true, aim_mask = u8(1 << 2))
+    assert(t_exp.settled_len() == 512 and t_exp.has_settled_hit(0, 100), "4c: merge at cap preserves all 512 entries")
+    // Insert at `seen = 220.0`: `220.0 - 100.0 == 120.0` (NOT strictly > 120.0) -> 0 age-pruned, single oldest tick=100 evicted!
+    mut t_exp.record_settled_tick(220.0, 0, 700, is_hit = true, aim_mask = u8(1))
+    assert(t_exp.settled_len() == 512 and not t_exp.has_settled_hit(0, 100) and t_exp.has_settled_hit(1, 101) and t_exp.has_settled_hit(0, 700), "4c: exact boundary 4*news_ticks retains live entries and evicts only single oldest tick=100")
+    assert_counter_parity(&t_exp, cap30, "4c-boundary")
+
+    // Now insert at `seen = 221.0`: all 255 entries with `seen_at = 100.0` (ticks 101..355) expire (`121.0 > 120.0`),
+    // while ALL 256 `seen_at = 200.0` entries + tick 700 (`seen_at = 220.0`) + new tick 701 survive (258 total)!
+    mut t_exp.record_settled_tick(221.0, 1, 701, is_hit = true, aim_mask = u8(1))
+    assert(t_exp.settled_len() == 258, "4c: age-prune drops all 255 expired entries while keeping all 257 live entries + 1 new = 258 (got ${t_exp.settled_len()})")
+    assert(not t_exp.has_settled_hit(1, 101) and not t_exp.has_settled_hit(7, 355), "4c: expired ticks 101..355 pruned")
+    assert(t_exp.has_settled_hit(0, 400) and t_exp.has_settled_hit(7, 655) and t_exp.has_settled_hit(0, 700) and t_exp.has_settled_hit(1, 701), "4c: every live entry preserved")
+    assert_counter_parity(&t_exp, cap30, "4c-age-prune")
+
+    // 4d) Hard cap overflow with out-of-order ticks + `prune_settled_up_to`.
+    let mut t_ovf = ReactTables.make(&mut allocator, 8, 30)
+    // Insert a high tick FIRST (out of order) to verify oldest-`judge_tick` eviction keeps newer ticks!
+    mut t_ovf.record_settled_tick(500.0, 0, 9999, is_hit = true, aim_mask = u8(1))
+    for step in 0..640 {
+        mut t_ovf.record_settled_tick(500.0, step % 8, 100 + step, is_hit = true, aim_mask = u8(1))
+    }
+    assert(t_ovf.settled_len() == cap30, "4d: hard overflow stays capped at ${cap30}")
+    assert(t_ovf.has_settled_hit(0, 9999), "4d: newest out-of-order tick 9999 survived cap overflow")
+    assert(not t_ovf.has_settled_hit(0, 100), "4d: oldest tick 100 evicted")
+    assert_counter_parity(&t_ovf, cap30, "4d-overflow")
+
+    let v1_before = t_ovf.victim_settled_count(1)
+    mut t_ovf.prune_settled_up_to(0, 500)
+    assert(t_ovf.victim_settled_count(1) == v1_before, "4d: prune_settled_up_to leaves bystander victim 1 untouched")
+    assert(t_ovf.has_settled_hit(0, 9999), "4d: prune_settled_up_to preserves > max_tick")
+    assert_counter_parity(&t_ovf, cap30, "4d-prune")
+
+    // 4e) High `tick_hz = 200` scaling above the 512 floor (`cap = 800`, `4 * news_ticks = 800.0`): verify full 800-
+    // entry capacity, exact boundary `800.0` retention, and `801.0` partial expiry.
+    let cap200 = settled_ticks_cap(200)
+    assert(cap200 == 800, "4e: 200 Hz cap is 800")
+    let mut t_hi = ReactTables.make(&mut allocator, 8, 200)
+    for idx in 0..400 {
+        mut t_hi.record_settled_tick(100.0, idx % 8, 100 + idx, is_hit = true, aim_mask = u8(1))
+    }
+    for idx in 0..400 {
+        mut t_hi.record_settled_tick(500.0, idx % 8, 600 + idx, is_hit = true, aim_mask = u8(1))
+    }
+    assert(t_hi.settled_len() == 800, "4e: 200 Hz table fills to 800 without early eviction")
+    mut t_hi.record_settled_tick(900.0, 0, 2000, is_hit = true, aim_mask = u8(1))
+    assert(t_hi.settled_len() == 800 and not t_hi.has_settled_hit(0, 100) and t_hi.has_settled_hit(1, 101), "4e: exact 800.0 boundary retains live entries and evicts only single oldest tick=100")
+    mut t_hi.record_settled_tick(901.0, 1, 2001, is_hit = true, aim_mask = u8(1))
+    assert(t_hi.settled_len() == 402 and not t_hi.has_settled_hit(1, 101) and t_hi.has_settled_hit(0, 600) and t_hi.has_settled_hit(0, 2000) and t_hi.has_settled_hit(1, 2001), "4e: 801.0 expires all 399 stale entries while preserving all 401 live + 1 new = 402")
+    assert_counter_parity(&t_hi, cap200, "4e-high-hz")
+}
+
+// 5) `pending_blocked` Hold, Dedup, Ascending-Tick FIFO Pop, Discard, Slot/Tick Prune, Age-Expiry & Cap Overflow:
+// Disproving bound: failing to dedup identical `(victim, slot_at, judge_tick, aim)`; merging distinct aims; popping
+// out of deterministic ascending-`judge_tick` + FIFO order; disturbing excluded ticks, other slots, or other victims;
+// or breaking counter parity on cap overflow or `seen` age-expiry.
+#alloc fn test_pending_blocked_lifecycle_and_overflow() {
+    let mut arena     = #alloc mem::Arena.create(8 * mem::MB)
+    let mut allocator = mut arena.allocator()
+    let cap30 = settled_ticks_cap(30)
+    let mut tables = ReactTables.make(&mut allocator, 16, 30)
+
+    // Validation guards (0 scans on inactive victim).
+    assert(not mut tables.hold_pending_blocked(-1, 110, 105, 2, 0), "negative victim rejected")
+    assert(not mut tables.hold_pending_blocked(16, 110, 105, 2, 0), "out-of-range victim rejected")
+    assert(not mut tables.hold_pending_blocked(0, 0, 105, 2, 0), "zero slot_at rejected")
+    assert(not mut tables.hold_pending_blocked(0, 110, 0, 2, 0), "zero judge_tick rejected")
+    assert(not mut tables.hold_pending_blocked(0, 110, 105, 0, 0), "gen=0 rejected")
+    assert(not mut tables.hold_pending_blocked(0, 110, 105, 4, 0), "gen=4 rejected")
+    assert(not mut tables.hold_pending_blocked(0, 110, 105, 2, -1), "negative aim rejected")
+    assert(not mut tables.hold_pending_blocked(0, 110, 105, 2, 8), "aim=8 rejected")
+    assert(tables.pending_blocked_len() == 0 and tables.global_scan_count() == 0, "invalid holds neither insert nor scan")
+
+    // Dedup on identical `(victim, slot_at, judge_tick, aim)` (regardless of `gen`), distinct aims & slots both held.
+    assert(mut tables.hold_pending_blocked(0, 110, 105, 2, 1), "initial hold succeeds")
+    assert(tables.global_scan_count() == 0, "first hold for victim skips scan")
+    assert(not mut tables.hold_pending_blocked(0, 110, 105, 2, 1), "exact duplicate rejected")
+    assert(not mut tables.hold_pending_blocked(0, 110, 105, 3, 1), "same (victim, slot_at, judge_tick, aim) with different gen deduplicates and preserves original gen")
+    assert(tables.pending_blocked[0].gen == 2, "original gen=2 preserved on dedup")
+    assert(mut tables.hold_pending_blocked(0, 110, 105, 2, 3), "distinct aim on same tick held")
+    assert(mut tables.hold_pending_blocked(0, 114, 105, 2, 1), "distinct slot on same tick held")
+    assert(tables.pending_blocked_len() == 3 and tables.victim_pending_blocked_count(0) == 3, "3 distinct pending entries held")
+
+    // `pop_pending_blocked_before`: ascending `judge_tick` order with FIFO tie-break on equal ticks, verifying all 5 fields.
+    assert(mut tables.hold_pending_blocked(0, 120, 115, 3, 2), "slot 120 tick 115")
+    assert(mut tables.hold_pending_blocked(0, 120, 112, 1, 4), "slot 120 tick 112 aim=4 (first)")
+    assert(mut tables.hold_pending_blocked(0, 120, 112, 2, 1), "slot 120 tick 112 aim=1 (second)")
+    assert(mut tables.hold_pending_blocked(0, 120, 118, 2, 0), "slot 120 tick 118 (>= cutoff)")
+    assert(mut tables.hold_pending_blocked(1, 120, 110, 2, 5), "bystander victim 1 on same slot_at=120")
+
+    let p1 = mut tables.pop_pending_blocked_before(0, 120, 116) orelse panic("expected p1")
+    let p2 = mut tables.pop_pending_blocked_before(0, 120, 116) orelse panic("expected p2")
+    let p3 = mut tables.pop_pending_blocked_before(0, 120, 116) orelse panic("expected p3")
+    let p4 = mut tables.pop_pending_blocked_before(0, 120, 116)
+    assert(p1.victim == 0 and p1.slot_at == 120 and p1.judge_tick == 112 and p1.gen == 1 and p1.aim == 4, "p1 must carry exact fields for earliest tick=112 FIFO first")
+    assert(p2.victim == 0 and p2.slot_at == 120 and p2.judge_tick == 112 and p2.gen == 2 and p2.aim == 1, "p2 must carry exact fields for tick=112 FIFO second")
+    assert(p3.victim == 0 and p3.slot_at == 120 and p3.judge_tick == 115 and p3.gen == 3 and p3.aim == 2, "p3 must carry exact fields for tick=115")
+    assert(p4 == none, "tick=118 and victim 1 must not be popped by before_tick=116")
+    assert(tables.victim_pending_blocked_count(1) == 1, "bystander victim 1 untouched")
+    assert_counter_parity(&tables, cap30, "5-pop-before")
+
+    // `pop_pending_blocked_not_tick` + `discard_pending_blocked_at_tick`.
+    assert(mut tables.hold_pending_blocked(0, 130, 128, 3, 0), "slot 130 exclude tick=128 aim=0")
+    assert(mut tables.hold_pending_blocked(0, 130, 125, 1, 3), "slot 130 tick=125 aim=3 (first)")
+    assert(mut tables.hold_pending_blocked(0, 130, 128, 3, 2), "slot 130 exclude tick=128 aim=2")
+    assert(mut tables.hold_pending_blocked(0, 130, 125, 2, 1), "slot 130 tick=125 aim=1 (second)")
+    assert(mut tables.hold_pending_blocked(0, 130, 129, 3, 4), "slot 130 tick=129 aim=4")
+    assert(mut tables.hold_pending_blocked(0, 134, 128, 3, 5), "slot 134 same tick=128 aim=5")
+
+    let not_first  = mut tables.pop_pending_blocked_not_tick(0, 130, 128) orelse panic("expected not_first")
+    let not_second = mut tables.pop_pending_blocked_not_tick(0, 130, 128) orelse panic("expected not_second")
+    let not_third  = mut tables.pop_pending_blocked_not_tick(0, 130, 128) orelse panic("expected not_third")
+    let not_done   = mut tables.pop_pending_blocked_not_tick(0, 130, 128)
+    assert(not_first.victim == 0 and not_first.slot_at == 130 and not_first.judge_tick == 125 and not_first.gen == 1 and not_first.aim == 3, "not_first must carry exact fields for tick=125 FIFO first")
+    assert(not_second.victim == 0 and not_second.slot_at == 130 and not_second.judge_tick == 125 and not_second.gen == 2 and not_second.aim == 1, "not_second must carry exact fields for tick=125 FIFO second")
+    assert(not_third.victim == 0 and not_third.slot_at == 130 and not_third.judge_tick == 129 and not_third.gen == 3 and not_third.aim == 4, "not_third must carry exact fields for tick=129")
+    assert(not_done == none, "tick=128 entries left untouched by pop_pending_blocked_not_tick")
+
+    // `exclude_tick <= 0` in `pop_pending_blocked_not_tick` excludes nothing (pops earliest for victim/slot).
+    assert(mut tables.hold_pending_blocked(2, 140, 135, 1, 2), "v2 slot 140 tick=135")
+    let pop_all = mut tables.pop_pending_blocked_not_tick(2, 140, 0) orelse panic("expected pop_all")
+    assert(pop_all.victim == 2 and pop_all.slot_at == 140 and pop_all.judge_tick == 135 and pop_all.gen == 1 and pop_all.aim == 2, "exclude_tick=0 pops matching slot entry")
+    assert(mut tables.pop_pending_blocked_not_tick(2, 140, 0) == none, "slot 140 drained")
+
+    let before_discard = tables.victim_pending_blocked_count(0)
+    mut tables.discard_pending_blocked_at_tick(0, 128)
+    assert(tables.victim_pending_blocked_count(0) == before_discard - 3, "discard_pending_blocked_at_tick removed all 3 tick=128 entries across slots 130 and 134")
+
+    // `prune_pending_blocked_for_slot`, `prune_pending_blocked_up_to`, `clear_victim_pending_blocked`.
+    mut tables.prune_pending_blocked_for_slot(0, 110)
+    assert(tables.victim_pending_blocked_count(0) == 2, "pruned 2 entries on slot 110; slot 114 (tick 105) and slot 120 (tick 118) remain")
+    mut tables.prune_pending_blocked_up_to(0, 110)
+    assert(tables.victim_pending_blocked_count(0) == 1, "pruned tick 105 <= 110; tick 118 remains")
+    mut tables.clear_victim_pending_blocked(0)
+    assert(tables.victim_pending_blocked_count(0) == 0 and tables.victim_pending_blocked_count(1) == 1, "clear_victim_pending_blocked drains victim 0 while preserving victim 1")
+    assert_counter_parity(&tables, cap30, "5-prunes")
+
+    // Out-of-order cap overflow + tied min-`judge_tick` FIFO tie-break + duplicate at cap!
+    let mut t_ovf = ReactTables.make(&mut allocator, 16, 30)
+    assert(mut t_ovf.hold_pending_blocked(15, 9999, 9998, 3, 7), "seed out-of-order high tick 9998 first")
+    assert(mut t_ovf.hold_pending_blocked(0, 200, 199, 2, 1), "seed first tied min tick=199 on v0")
+    assert(mut t_ovf.hold_pending_blocked(1, 200, 199, 2, 1), "seed second tied min tick=199 on v1")
+    for step in 3..PENDING_BLOCKED_MOST {
+        let victim  = step % 15
+        let slot_at = 201 + (step / 15)
+        assert(mut t_ovf.hold_pending_blocked(victim, slot_at, slot_at - 1, 2, step % 8), "fill pending cap step=${step}")
+    }
+    assert(t_ovf.pending_blocked_len() == PENDING_BLOCKED_MOST, "filled pending_blocked to exact cap 256")
+    assert(not mut t_ovf.hold_pending_blocked(0, 200, 199, 2, 1), "dup at full cap rejected without eviction")
+    assert(t_ovf.pending_blocked_len() == PENDING_BLOCKED_MOST and t_ovf.pending_blocked[0].judge_tick == 9998, "in-place dup at cap evicts nothing")
+
+    // Overflow once: evicts v0's tick=199 (FIFO tie-break over v1's tick=199), preserving out-of-order v15 tick=9998!
+    let v0_before = t_ovf.victim_pending_blocked_count(0)
+    let v1_before = t_ovf.victim_pending_blocked_count(1)
+    assert(mut t_ovf.hold_pending_blocked(2, 500, 499, 1, 0), "first overflow evicts v0 tied min tick=199")
+    assert((t_ovf.victim_pending_blocked_count(0) == v0_before - 1) and t_ovf.victim_pending_blocked_count(1) == v1_before and t_ovf.victim_pending_blocked_count(15) == 1, "FIFO tie-break evicted v0 before v1 while preserving high tick 9998")
+    assert(t_ovf.pending_blocked[0].victim == 15 and t_ovf.pending_blocked[0].judge_tick == 9998, "out-of-order high tick 9998 stayed at index 0")
+
+    // Overflow 80 more entries checking exact counter parity at every step.
+    for step in 0..80 {
+        let victim  = step % 15
+        let slot_at = 501 + step
+        assert(mut t_ovf.hold_pending_blocked(victim, slot_at, slot_at - 1, 2, step % 8), "overflow pending step=${step}")
+        assert_counter_parity(&t_ovf, cap30, "5-ovf-step")
+    }
+    assert(t_ovf.pending_blocked_len() == PENDING_BLOCKED_MOST and t_ovf.victim_pending_blocked_count(15) == 1, "pending_blocked stays capped at 256 and high tick 9998 survives")
+
+    // Two-cohort `seen` age-expiry on `pending_blocked`: exact boundary `seen - slot_at == 120.0` prunes 0 (single
+    // oldest eviction), `seen - slot_at == 121.0` prunes ONLY Cohort A while keeping ALL Cohort B live entries in FIFO
+    // order, and `+Inf` seen does not wipe live entries.
+    let mut t_age = ReactTables.make(&mut allocator, 8, 30)
+    for idx in 0..128 {
+        assert(mut t_age.hold_pending_blocked(idx % 8, 100, 100 + idx, 1, idx % 8), "cohort A slot_at=100 idx=${idx}")
+    }
+    for idx in 0..128 {
+        assert(mut t_age.hold_pending_blocked(idx % 8, 200, 400 + idx, 2, idx % 8), "cohort B slot_at=200 idx=${idx}")
+    }
+    assert(t_age.pending_blocked_len() == PENDING_BLOCKED_MOST, "two cohorts filled pending_blocked to exact cap 256")
+    // `+Inf` seen skips age-prune and only evicts single oldest (tick=100).
+    let zero_p = 0.0
+    let inf_p  = 1.0 / zero_p
+    assert(mut t_age.hold_pending_blocked(0, 210, 700, 3, 0, seen = inf_p), "+Inf seen falls back to single oldest eviction")
+    assert(t_age.pending_blocked_len() == PENDING_BLOCKED_MOST, "+Inf seen does not wipe live pending_blocked")
+    // Exact boundary `seen = 220.0` (`220.0 - 100.0 == 120.0`, NOT `> 120.0`): 0 age-pruned, single oldest tick=101 evicted!
+    assert(mut t_age.hold_pending_blocked(1, 210, 701, 3, 1, seen = 220.0), "exact boundary 120.0 retains all live entries")
+    assert(t_age.pending_blocked_len() == PENDING_BLOCKED_MOST and t_age.pending_blocked[0].judge_tick == 102, "exact boundary 120.0 evicted only tick=101")
+    // `seen = 221.0` (`221.0 - 100.0 == 121.0 > 120.0`, while Cohort B `221.0 - 200.0 == 21.0 <= 120.0`):
+    // ALL 126 remaining Cohort A entries expire while ALL 128 Cohort B + ticks 700, 701 + new tick 702 survive (131 total)!
+    assert(mut t_age.hold_pending_blocked(2, 210, 702, 3, 2, seen = 221.0), "221.0 partially expires Cohort A only")
+    assert(t_age.pending_blocked_len() == 131, "partial age-prune kept 128 Cohort B + 3 live slot-210 entries = 131 (got ${t_age.pending_blocked_len()})")
+    assert(t_age.pending_blocked[0].slot_at == 200 and t_age.pending_blocked[0].judge_tick == 400, "Cohort B FIFO order preserved after partial age-prune")
+    assert(t_age.pending_blocked[127].slot_at == 200 and t_age.pending_blocked[127].judge_tick == 527, "end of Cohort B intact")
+    assert_counter_parity(&t_age, cap30, "5-age-prune")
+}
+
+// 6) O(1) Dead/Inactive Zero-Scan Proof, Selective Bulk Cleanup & Cross-Victim Cap Overflow Parity:
+// Disproving bound: ANY global table scan (`global_scan_count > 0`) across 1,000 iterations of all 11 instrumented
+// mutating/pop/prune/retire operations on inactive or already-cleared victims while all 3 global tables are saturated
+// past cap; ANY missing `global_scans` instrumentation on active victims; read-only `find_settled_tick` failing to
+// short-circuit on `settled_count == 0`; ANY unnecessary scan on zero-count tables during `clear_victim` /
+// `prune_victim_up_to`; or ANY counter parity drift.
+#alloc fn test_o1_inactive_zero_scan_and_cross_victim_overflow_parity() {
+    let mut arena     = #alloc mem::Arena.create(16 * mem::MB)
+    let mut allocator = mut arena.allocator()
+    let cap30   = settled_ticks_cap(30)
+    let victims = 18
+    let mut tables = ReactTables.make(&mut allocator, victims, 30)
+
+    // Saturate ALL THREE global tables past their caps across active victims 0 and 2..15 (leaving victim 1 to be
+    // cleared and victim 16..17 permanently inactive), verifying counter parity throughout overflow!
+    for step in 0..(EARLY_REACTS_MOST + 100) {
+        let victim = if (step % 15) == 0 then 0 else (step % 15) + 1   // skips victim 1 and 16..17
+        assert(mut tables.record_forward(victim, 100 + step, u8((step % 3) + 1), blocked = (step % 2 == 0), aim = step % 8), "saturate early step=${step}")
+        if step >= EARLY_REACTS_MOST - 2 {
+            assert_counter_parity(&tables, cap30, "6-early-ovf")
+        }
+    }
+    for step in 0..(cap30 + 100) {
+        let victim = if (step % 15) == 0 then 0 else (step % 15) + 1
+        mut tables.record_settled_tick(1000.0, victim, 100 + step, is_hit = (step % 2 == 0), aim_mask = u8(1 << (step % 8)))
+        if step >= cap30 - 2 {
+            assert_counter_parity(&tables, cap30, "6-settled-ovf")
+        }
+    }
+    for step in 0..(PENDING_BLOCKED_MOST + 100) {
+        let victim = if (step % 15) == 0 then 0 else (step % 15) + 1
+        assert(mut tables.hold_pending_blocked(victim, 300 + step, 299 + step, u8((step % 3) + 1), step % 8), "saturate pending step=${step}")
+        if step >= PENDING_BLOCKED_MOST - 2 {
+            assert_counter_parity(&tables, cap30, "6-pending-ovf")
+        }
+    }
+    assert(tables.early_len() == EARLY_REACTS_MOST and tables.settled_len() == cap30 and tables.pending_blocked_len() == PENDING_BLOCKED_MOST, "all 3 tables saturated to exact caps")
+    assert(tables.victim_early_count(1) == 0 and tables.victim_settled_count(1) == 0 and tables.victim_pending_blocked_count(1) == 0, "victim 1 starts inactive")
+
+    // Seed victim 1 in all 3 tables (evicting 1 oldest entry from each saturated table), then clear victim 1 ONCE.
+    assert(mut tables.record_forward(1, 9000, 2, blocked = false, aim = 1), "seed v1 early")
+    mut tables.record_settled_tick(1000.0, 1, 9001, is_hit = true, aim_mask = u8(1))
+    assert(mut tables.hold_pending_blocked(1, 9010, 9005, 2, 1), "seed v1 pending")
+    assert(tables.victim_early_count(1) == 1 and tables.victim_settled_count(1) == 1 and tables.victim_pending_blocked_count(1) == 1, "victim 1 active in all 3 tables")
+    assert_counter_parity(&tables, cap30, "6-v1-seeded")
+
+    mut tables.clear_victim(1)
+    assert(tables.victim_early_count(1) == 0 and tables.victim_settled_count(1) == 0 and tables.victim_pending_blocked_count(1) == 0, "clear_victim drained victim 1 to 0 across all 3 tables")
+    assert((tables.early_len() == EARLY_REACTS_MOST - 1) and (tables.settled_len() == cap30 - 1) and (tables.pending_blocked_len() == PENDING_BLOCKED_MOST - 1), "clear_victim left all other victims untouched")
+    assert_counter_parity(&tables, cap30, "6-v1-cleared")
+
+    // Hammer ALL 11 instrumented mutating/pop/prune/retire ops 1,000 times each (22,000 calls) on BOTH already-cleared
+    // victim 1 AND never-active victim 16: MUST perform ZERO global scans! Also verify read-only queries return false.
+    mut tables.reset_global_scan_count()
+    for iter in 0..1000 {
+        for inactive in [2]int[1, 16] {
+            mut tables.clear_victim(inactive)
+            mut tables.prune_victim_up_to(inactive, 9999)
+            mut tables.prune_early_up_to(inactive, 9999)
+            mut tables.prune_settled_up_to(inactive, 9999)
+            mut tables.prune_pending_blocked_up_to(inactive, 9999)
+            mut tables.prune_pending_blocked_for_slot(inactive, 9010)
+            mut tables.discard_pending_blocked_at_tick(inactive, 9005)
+            mut tables.clear_victim_pending_blocked(inactive)
+            let ret = mut tables.retire_early_up_to(inactive, 100, 9999, 9999.0, record_settled = true)
+            assert(ret.count == 0 and ret.max_j == 0, "iter=${iter}: inactive retire must return EMPTY_RETIRED")
+            assert(mut tables.pop_pending_blocked_before(inactive, 9010, 9999) == none, "iter=${iter}: inactive pop_before must be none")
+            assert(mut tables.pop_pending_blocked_not_tick(inactive, 9010, 9005) == none, "iter=${iter}: inactive pop_not_tick must be none")
+            assert(not tables.has_settled_hit(inactive, 9001), "iter=${iter}: inactive has_settled_hit must be false")
+            assert(not tables.is_settled_duplicate_or_dominated(inactive, 9001, blocked = true, aim = 0), "iter=${iter}: inactive blocked check must be false")
+            assert(not tables.is_settled_duplicate_or_dominated(inactive, 9001, blocked = false, aim = 0), "iter=${iter}: inactive hit check must be false")
+        }
+    }
+    assert(tables.global_scan_count() == 0, "22,000 instrumented calls on inactive/cleared victims MUST perform 0 global scans (got ${tables.global_scan_count()})")
+
+    // Falsifiable white-box proof that read-only `find_settled_tick` (`has_settled_hit` and
+    // `is_settled_duplicate_or_dominated`) short-circuits on `settled_count == 0` without scanning `settled_ticks`.
+    {
+        let mut t_short = ReactTables.make(&mut allocator, 2, 30)
+        assert(mut t_short.settled_ticks.try_push(SettledTick(
+            victim           = 0,
+            judge_tick       = 42,
+            seen_at          = 42.0,
+            has_hit          = true,
+            hit_aim_mask     = u8(1 << 0),
+            blocked_aim_mask = u8(0),
+        )), "synthetic settled push")
+        assert(t_short.victim_settled_count(0) == 0, "counter deliberately 0 for short-circuit proof")
+        assert(not t_short.has_settled_hit(0, 42), "has_settled_hit must short-circuit on settled_count==0 without scanning")
+        assert(not t_short.is_settled_duplicate_or_dominated(0, 42, blocked = false, aim = 0), "is_settled_duplicate_or_dominated must short-circuit on settled_count==0 without scanning")
+    }
+
+    // Falsifiability proof for `global_scans` instrumentation: EVERY instrumented op MUST increment `global_scan_count`
+    // when run on an active victim, AND defensive out-of-range/non-positive guards MUST perform 0 scans!
+    {
+        let mut t_inst = ReactTables.make(&mut allocator, 2, 30)
+        // Active early ops: record_forward (2nd entry), prune_early_up_to, retire_early_up_to.
+        assert(mut t_inst.record_forward(0, 100, 1, blocked = false, aim = 0), "seed active early")
+        mut t_inst.reset_global_scan_count()
+        assert(mut t_inst.record_forward(0, 101, 2, blocked = false, aim = 1), "active record_forward scans")
+        assert(t_inst.global_scan_count() == 1, "active record_forward incremented global_scans")
+        mut t_inst.reset_global_scan_count()
+        mut t_inst.prune_early_up_to(0, 100)
+        assert(t_inst.global_scan_count() == 1, "active prune_early_up_to incremented global_scans")
+        mut t_inst.reset_global_scan_count()
+        let _ = mut t_inst.retire_early_up_to(0, 90, 101, 101.0, record_settled = false)
+        assert(t_inst.global_scan_count() == 1, "active retire_early_up_to incremented global_scans")
+
+        // Active settled ops: record_settled_tick (2nd entry), prune_settled_up_to.
+        mut t_inst.record_settled_tick(100.0, 0, 100, is_hit = true, aim_mask = u8(1))
+        mut t_inst.reset_global_scan_count()
+        mut t_inst.record_settled_tick(101.0, 0, 101, is_hit = true, aim_mask = u8(1))
+        assert(t_inst.global_scan_count() == 1, "active record_settled_tick incremented global_scans")
+        mut t_inst.reset_global_scan_count()
+        mut t_inst.prune_settled_up_to(0, 101)
+        assert(t_inst.global_scan_count() == 1, "active prune_settled_up_to incremented global_scans")
+
+        // Active pending_blocked ops: hold (2nd), pop_before, pop_not_tick, discard_at_tick, prune_for_slot,
+        // prune_up_to, clear_victim_pending_blocked.
+        assert(mut t_inst.hold_pending_blocked(0, 200, 150, 1, 0), "seed pending 1")
+        mut t_inst.reset_global_scan_count()
+        assert(mut t_inst.hold_pending_blocked(0, 200, 151, 1, 1), "active hold scans")
+        assert(t_inst.global_scan_count() == 1, "active hold_pending_blocked incremented global_scans")
+        assert(mut t_inst.hold_pending_blocked(0, 200, 152, 1, 2), "seed pending 3")
+        assert(mut t_inst.hold_pending_blocked(0, 200, 153, 1, 3), "seed pending 4")
+        assert(mut t_inst.hold_pending_blocked(0, 204, 154, 1, 4), "seed pending 5")
+        assert(mut t_inst.hold_pending_blocked(0, 208, 155, 1, 5), "seed pending 6")
+
+        mut t_inst.reset_global_scan_count()
+        assert(mut t_inst.pop_pending_blocked_before(0, 200, 151) != none, "pop_before active")
+        assert(t_inst.global_scan_count() == 1, "active pop_pending_blocked_before incremented global_scans")
+        mut t_inst.reset_global_scan_count()
+        assert(mut t_inst.pop_pending_blocked_not_tick(0, 200, 152) != none, "pop_not_tick active")
+        assert(t_inst.global_scan_count() == 1, "active pop_pending_blocked_not_tick incremented global_scans")
+        mut t_inst.reset_global_scan_count()
+        mut t_inst.discard_pending_blocked_at_tick(0, 152)
+        assert(t_inst.global_scan_count() == 1, "active discard_pending_blocked_at_tick incremented global_scans")
+        mut t_inst.reset_global_scan_count()
+        mut t_inst.prune_pending_blocked_for_slot(0, 200)
+        assert(t_inst.global_scan_count() == 1, "active prune_pending_blocked_for_slot incremented global_scans")
+        mut t_inst.reset_global_scan_count()
+        mut t_inst.prune_pending_blocked_up_to(0, 154)
+        assert(t_inst.global_scan_count() == 1, "active prune_pending_blocked_up_to incremented global_scans")
+        mut t_inst.reset_global_scan_count()
+        mut t_inst.clear_victim_pending_blocked(0)
+        assert(t_inst.global_scan_count() == 1, "active clear_victim_pending_blocked incremented global_scans")
+
+        // Defensive guards on active victim (non-positive ticks/slots and out-of-range victims) perform 0 scans.
+        assert(mut t_inst.record_forward(0, 300, 1, blocked = false, aim = 0), "seed guard early")
+        mut t_inst.record_settled_tick(300.0, 0, 300, is_hit = true, aim_mask = u8(1))
+        assert(mut t_inst.hold_pending_blocked(0, 310, 300, 1, 0), "seed guard pending")
+        mut t_inst.reset_global_scan_count()
+        mut t_inst.prune_early_up_to(0, 0)
+        mut t_inst.prune_settled_up_to(0, -1)
+        mut t_inst.prune_pending_blocked_up_to(0, 0)
+        mut t_inst.prune_pending_blocked_for_slot(0, 0)
+        mut t_inst.discard_pending_blocked_at_tick(0, 0)
+        mut t_inst.prune_victim_up_to(0, 0)
+        assert(mut t_inst.pop_pending_blocked_before(0, 0, 310) == none, "slot_at<=0 returns none")
+        assert(mut t_inst.pop_pending_blocked_before(0, 310, 0) == none, "before_tick<=0 returns none")
+        assert(mut t_inst.pop_pending_blocked_not_tick(0, 0, 300) == none, "slot_at<=0 returns none")
+        for bad_v in [2]int[-1, 2] {
+            mut t_inst.clear_victim(bad_v)
+            mut t_inst.prune_victim_up_to(bad_v, 500)
+            mut t_inst.prune_early_up_to(bad_v, 500)
+            mut t_inst.prune_settled_up_to(bad_v, 500)
+            mut t_inst.prune_pending_blocked_up_to(bad_v, 500)
+            mut t_inst.prune_pending_blocked_for_slot(bad_v, 310)
+            mut t_inst.discard_pending_blocked_at_tick(bad_v, 300)
+            mut t_inst.clear_victim_pending_blocked(bad_v)
+            let bad_ret = mut t_inst.retire_early_up_to(bad_v, 0, 500, 500.0, record_settled = true)
+            assert(bad_ret.count == 0 and bad_ret.max_j == 0, "bad victim retire returns EMPTY_RETIRED")
+            assert(mut t_inst.pop_pending_blocked_before(bad_v, 310, 500) == none, "bad victim pop_before returns none")
+            assert(mut t_inst.pop_pending_blocked_not_tick(bad_v, 310, 300) == none, "bad victim pop_not_tick returns none")
+        }
+        assert(t_inst.global_scan_count() == 0 and t_inst.victim_early_count(0) == 1 and t_inst.victim_settled_count(0) == 1 and t_inst.victim_pending_blocked_count(0) == 1, "defensive guards performed 0 scans and left active victim untouched")
+        assert_counter_parity(&t_inst, cap30, "6-inst-guards")
+    }
+
+    // Selective scan proof: `prune_victim_up_to` and `clear_victim` scan ONLY the non-zero table(s) across all 3 tables.
+    assert(mut tables.record_forward(17, 9100, 1, blocked = false, aim = 0), "seed v17 early only")
+    mut tables.reset_global_scan_count()
+    mut tables.prune_victim_up_to(17, 9100)
+    assert(tables.global_scan_count() == 1 and tables.victim_early_count(17) == 0, "prune_victim_up_to scanned only early_reacts (got ${tables.global_scan_count()})")
+
+    mut tables.record_settled_tick(1000.0, 17, 9200, is_hit = true, aim_mask = u8(1))
+    mut tables.reset_global_scan_count()
+    mut tables.clear_victim(17)
+    assert(tables.global_scan_count() == 1 and tables.victim_settled_count(17) == 0, "clear_victim scanned only settled_ticks (got ${tables.global_scan_count()})")
+
+    assert(mut tables.hold_pending_blocked(17, 9310, 9300, 1, 0), "seed v17 pending only")
+    mut tables.reset_global_scan_count()
+    mut tables.clear_victim(17)
+    assert(tables.global_scan_count() == 1 and tables.victim_pending_blocked_count(17) == 0, "clear_victim scanned only pending_blocked (got ${tables.global_scan_count()})")
+
+    // Bulk `prune_victim_up_to` across all 3 tables simultaneously for one victim preserves entries > max_tick.
+    assert(mut tables.record_forward(1, 500, 1, blocked = false, aim = 0), "v1 early <= 600")
+    assert(mut tables.record_forward(1, 700, 2, blocked = false, aim = 1), "v1 early > 600")
+    mut tables.record_settled_tick(1000.0, 1, 500, is_hit = true, aim_mask = u8(1))
+    mut tables.record_settled_tick(1000.0, 1, 700, is_hit = true, aim_mask = u8(1))
+    assert(mut tables.hold_pending_blocked(1, 750, 500, 1, 0), "v1 pending <= 600")
+    assert(mut tables.hold_pending_blocked(1, 750, 700, 2, 1), "v1 pending > 600")
+    mut tables.prune_victim_up_to(1, 600)
+    assert(tables.victim_early_count(1) == 1 and tables.victim_settled_count(1) == 1 and tables.victim_pending_blocked_count(1) == 1, "prune_victim_up_to dropped <= 600 and kept > 600 across all 3 tables")
+    assert(not tables.has_settled_hit(1, 500) and tables.has_settled_hit(1, 700), "settled <= 600 pruned, > 600 preserved")
+    assert_counter_parity(&tables, cap30, "6-prune-all-3")
+
+    // Drain every victim and verify all 3 global tables reach exact 0 with exact counter parity.
+    for victim in 0..victims {
+        mut tables.clear_victim(victim)
+    }
+    assert(tables.early_len() == 0 and tables.settled_len() == 0 and tables.pending_blocked_len() == 0, "clearing every victim empties all 3 tables")
+    assert_counter_parity(&tables, cap30, "6-final-drain")
+}
