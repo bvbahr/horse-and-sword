@@ -1,0 +1,162 @@
+#!/usr/bin/env bash
+# Holds toolchain/release.sh to its promise: a build is skipped only while the program there is what it would make. The
+# builds are of a small repository made here, by a pomar that copies its source and then does what the case has it do.
+# shellcheck disable=SC2016 # the lines given to `meanwhile` expand their own variables
+set -euo pipefail
+shopt -s inherit_errexit
+
+# Elsewhere every build is a fresh one.
+[[ $(uname -s) == Linux ]] || exit 0
+
+here=$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)
+base=$(mktemp -d "${HAS_BUILD:?run through mise run check:tests}/release-test.XXXXXXXXXXXX")
+trap 'rm -rf "$base"' EXIT
+export HAS_BUILD=$base/build
+# Git goes by nobody's settings here.
+export GIT_CONFIG_GLOBAL=/dev/null GIT_CONFIG_SYSTEM=/dev/null
+export GIT_AUTHOR_NAME=test GIT_AUTHOR_EMAIL=test GIT_COMMITTER_NAME=test GIT_COMMITTER_EMAIL=test
+
+mkdir -p "$base"/pomar/{bin,std,rt,vendor} "$base"/checkout/{toolchain,mise-tasks/build,client,docs}
+cat > "$base/pomar/bin/pomar" << 'EOF'
+#!/usr/bin/env bash
+# build <folder> --release -o <program> [<argument>...]
+pomar=${0%/bin/pomar}
+echo "$*" >> "$pomar/builds"
+cp "$2/main.pmr" "$5"
+if [[ -f $pomar/meanwhile ]]; then
+    mv "$pomar/meanwhile" "$pomar/now"
+    . "$pomar/now"
+fi
+EOF
+chmod +x "$base/pomar/bin/pomar"
+touch "$base/pomar/builds" "$base/pomar/std/core.pmr"
+export PATH=$base/pomar/bin:$PATH
+
+cp "$here"/toolchain/{env,passed,release}.sh "$base/checkout/toolchain"
+cp "$here/mise-tasks/build/client-release" "$base/checkout/mise-tasks/build"
+cd "$base/checkout"
+source=client/main.pmr
+echo "first" > "$source"
+echo "why" > docs/why.md
+git init --quiet
+commit() {
+    git add --all
+    git commit --quiet --message "$1"
+}
+commit "first"
+out=$(. toolchain/env.sh && echo "$HAS_OUT")
+
+failed=0
+fail() {
+    echo "release-test: $*" >&2
+    failed=1
+}
+
+# meanwhile <line>: what the next build does when it has read the source.
+meanwhile() {
+    echo "$1" > "$base/pomar/meanwhile"
+}
+
+# run <case> <builds expected> [<argument for the task>...]: runs the task, which has to leave the source's program.
+run() {
+    local before after status=0
+    before=$(wc -l < "$base/pomar/builds")
+    mise-tasks/build/client-release "${@:3}" > "$base/said" 2>&1 || status=$?
+    after=$(wc -l < "$base/pomar/builds")
+    ((status == 0)) || fail "$1: exit $status, saying: $(< "$base/said")"
+    ((after - before == $2)) || fail "$1: $((after - before)) builds and not $2"
+    cmp -s "$source" "$out/client-release" || fail "$1: the program is not this code's"
+}
+builds() { run "$1" 1 "${@:2}"; }
+skips() { run "$1" 0; }
+
+# breaks <case>: runs the task, which has to fail and leave no stamp.
+breaks() {
+    # In braces, or bash's word on a killed task would go to the test's own output.
+    ! { mise-tasks/build/client-release; } > "$base/said" 2>&1 || fail "$1: the task passed"
+    [[ ! -e $out/client-release.stamp ]] || fail "$1: a stamp was left"
+}
+
+builds "first build"
+skips "nothing changed"
+[[ $(wc -l < "$base/said") == 1 ]] || fail "a skipped build says: $(< "$base/said")"
+
+echo "edited" > "$source"
+builds "edited"
+builds "edited, built again"
+git checkout --quiet "$source"
+builds "edit undone"
+skips "edit undone, built again"
+
+echo "other" > client/other.pmr
+builds "untracked code"
+rm client/other.pmr
+builds "untracked code gone"
+
+echo "because" > docs/why.md
+skips "docs edited"
+commit "docs"
+skips "docs committed"
+echo "second" > "$source"
+commit "second"
+builds "code committed"
+
+builds "extra argument" --unchecked
+[[ $(tail -n 1 "$base/pomar/builds") == *" --unchecked" ]] || fail "the argument did not reach pomar"
+builds "after an extra argument"
+
+meanwhile 'exit 1'
+echo "third" > "$source"
+commit "third"
+breaks "failed build"
+builds "after a failed build"
+for signal in TERM KILL; do
+    rm "$out/client-release"
+    meanwhile "kill -$signal \$PPID"
+    breaks "build ended by $signal"
+    builds "after a build ended by $signal"
+done
+
+meanwhile 'echo "edited" > client/main.pmr; git checkout --quiet client/main.pmr'
+rm "$out/client-release"
+builds "edited and undone during the build"
+builds "after an edit undone during the build"
+rm "$out/client-release"
+meanwhile 'git reset --quiet --soft HEAD~1'
+builds "another commit checked out during the build"
+git reset --quiet --soft ORIG_HEAD
+builds "back on the first commit"
+
+# The second build starts and ends within the first, whose older program then replaces its own.
+rm "$out/client-release"
+meanwhile 'echo "fourth" > client/main.pmr; git commit --quiet -am "fourth"; mise-tasks/build/client-release'
+mise-tasks/build/client-release > "$base/said" 2>&1 || fail "two at once: $(< "$base/said")"
+[[ $(< "$out/client-release") == "third" ]] || fail "two at once: the first build did not end last"
+builds "after two at once"
+
+echo "from elsewhere" > "$out/client-release"
+builds "another program in its place"
+
+cat > "$base/other-cc" << 'EOF'
+#!/usr/bin/env bash
+[[ $1 != --version ]] || exec cat "${0%/*}/version"
+exec cc "$@"
+EOF
+chmod +x "$base/other-cc"
+echo 1 > "$base/version"
+CC=$base/other-cc builds "another C compiler"
+CC=$base/other-cc skips "the same C compiler"
+echo 2 > "$base/version"
+CC=$base/other-cc builds "a new version of the C compiler"
+builds "the first C compiler"
+POMAR_NO_FAST_LD=1 builds "a setting of pomar's"
+builds "without the setting"
+echo "changed" > "$base/pomar/std/core.pmr"
+builds "another pomar"
+skips "the same pomar"
+
+shopt -s nullglob
+# The build ended by KILL could not clean up after itself.
+left=("$out"/client-release.*/)
+((${#left[@]} == 1)) || fail "the builds left ${left[*]}"
+exit "$failed"
