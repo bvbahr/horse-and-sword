@@ -36,7 +36,7 @@ Out:
 - Follows settled owner decision `D-ENMXGY6ZVKDLQPSP` (Dec 27), overriding Dec 26 `DESIGN.md` draft (`past`/`leave` eliminated completely).
 - Respects `D-FGZVB444O5T66XOK`, `D-2SOAG5C5F64A75TA`, `D-2YLXXFG42LOA5CWF`, `D-IXVTAKKSGLMVXCRF`, `D-Y2CTB5SOQUWWXMAL`, `L-SAG26UYNULBIZRSI`, `L-LNF2X3KW4YE4BRXH`, `L-ZPB5TZC75DOF45ZE`, `L-UIQMKCKPG6YEG36L`, `L-PYHS3RO4WOLFFFI2`, and `L-YIIHWFQG5A7WSGL2`.
 - Tasks 1–6 keep `contact_hits: false` and `cramped.side_m: 0.0` so `net:hash` and `bench:trials` stay bit-identical until Task 7.
-- Architecture and measurement plan: the shelf's `m2-drive-handoff/s-contact-hits-plan-REPORT.md`. It speaks of Save v30; the contact state is in v31.
+- Architecture and measurement plan: the shelf's `m2-drive-handoff/s-contact-hits-plan-REPORT.md`. It speaks of Save v30; the contact state is in v31. It speaks of protocol v26; other work has moved it to 28 since, and contact needs no change of the wire.
 
 
 ## Next
