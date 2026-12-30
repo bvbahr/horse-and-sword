@@ -1,5 +1,5 @@
 ---
-phase: execute
+phase: finalize
 parent: U-6SKE3CVEM5GY7IKZ
 owner:
   - BR; agy lead
@@ -26,15 +26,12 @@ Out: low-latency victim `Verdict`/`Struck` early activation and bidirectional ea
 
 
 ## Next
-Extract snapshot `state.react` edge feeding, universal attacker `Checked`, monotonic `checked_land`, and loopback `served::take()` tests into worktree `/scratch/agent1/horse-and-sword/reaction-served-snapshot-and-checked`, run independent `astra` review, and land via `mise run land`.
+Finalize and close after landing `2b325b83` on `origin/main`.
 
 ## Evidence
-<!-- Proof against success_criteria: test runs, commits, measurements. -->
+- Landed on `origin/main` as `2b325b83` (commits `88b3ee6d` Round 1, `d2d26b96` Fix Round 1, merged with `origin/main` `53f06dba` at `12272a8e`), strictly modifying `client/served.pmr` and `client/served_test.pmr` (zero `core/` or `content/` edits; zero `early_reacts`/`snap_hist`/early-victim code).
+- Independent `astra` (`openai-codex/gpt-6.3-astra`) review: Round 1 (`0H/1M/1L`) resolved in `d2d26b96` (monotonic `Motion.react_told_at` high-water tick + isolated loopback `activate_verdict_checked()` proof); Verification Pass 1 returned `APPROVE` (`0H/0M/0L`, both findings RESOLVED, 0 new findings).
+- Verified gates on clean Fix Round 1 HEAD (`d2d26b96`) and post-merge clang-default HEAD (`12272a8e`): `served_test` 29/29, `mise run check` 868+37 passed (0 failed), cross-OS `pomar check --deny-warnings` (`linux`/`macos`/`windows`), `fmt`, `check-line-starts`, `reuse lint --lines`, `dp check` (`ok`), bit-identical `net:hash` 1t==4t `0x34a5b8fbf1cdd8de`, and `save:resume` 4/4 passed.
 
 ## Harvest
-<!-- Candidates found along the way. Finalize promotes or drops every unchecked item:
-     - [ ] decision: …   → record decision
-     - [ ] learning: …   → record learning
-     - [ ] backlog: …    → record backlog
-     - [ ] process: …    → retrospective (change the process, or drop it)
--->
+- [x] learning: `L-JZTBGW2GDRGKU3GN` — gate snapshot edge detectors on a monotonic high-water tick (`Motion.react_told_at`) rather than frame `told_at` so reordered after-only-to-interpolated snapshots never regress latched state or ghost-replay edges.
