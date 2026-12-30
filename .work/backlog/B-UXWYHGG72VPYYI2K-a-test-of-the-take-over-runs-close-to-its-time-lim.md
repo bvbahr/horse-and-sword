@@ -12,4 +12,4 @@ created: 2026-12-26
 
 ## Notes
 Seen at loads of 45 to 90 on gpc21 (2026-12-26). L-B63T7K7IOOB47TIX: a battle made shorter loses what it proved by accident, so look at what it holds before cutting it.
-- 2026-12-30, a second such test: `test_shipped_banners_fly_over_every_battle` (client/banners_test.pmr) passed its 30 s limit in a full `mise run check` at a load of some 100, and failed it, though its file takes 7 to 11 s alone. It loads the whole battle content again for each of the 28 scenarios, so it grows with each new one; loading once and changing only the scenario would cure it.
+- 2026-12-30, a second such test: `test_shipped_banners_fly_over_every_battle` (client/banners_test.pmr) went over its 30 s limit in a full `mise run check` at a load of some 100, and failed it, though its file takes 7 to 11 s alone. It loads the whole battle content again for each of the 28 scenarios, so it grows with each new one; loading once and changing only the scenario would cure it.
