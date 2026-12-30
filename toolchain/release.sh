@@ -7,14 +7,22 @@
 . "$here/toolchain/passed.sh"
 
 # made_from: all that goes into a program, but for the command line, which is code too. It fails where that cannot be
-# told: with uncommitted code, outside Linux, whose tools it asks, and with a setting that names files or changes how
-# pomar works.
+# told: with uncommitted code, or where git would not say that there is some, outside Linux, whose tools it asks, and
+# with a setting that names files or changes how pomar works.
 made_from() {
     # The compiler answers in the language of whoever asks.
     local -x LC_ALL=C
-    local uncommitted code name pomar files cc file
+    local uncommitted hidden code name pomar files cc file
     [[ $(uname -s) == Linux ]] || return
     uncommitted=$(uncommitted_code) && [[ -z $uncommitted ]] || return
+    # Git keeps quiet about an ignored file, which pomar compiles like any other in the folder. In a copy that has no
+    # repository of its own, and lies in one that ignores it, that is every file. Where a name starts with a dot pomar
+    # does not look, and there lie agents' worktrees.
+    hidden=$(git ls-files --others --ignored --exclude-standard -- '*.pmr' '*.[ch]' | sed '/^\./d; /\/\./d') &&
+        [[ -z $hidden ]] || return
+    # Nor does git tell of an edit to a file marked assume-unchanged or skip-worktree. Those have another letter here
+    # than H.
+    hidden=$(git ls-files -v | sed '/^H /d') && [[ -z $hidden ]] || return
     code=$(code_of HEAD) || return
     echo "code $code"
 
@@ -27,12 +35,14 @@ made_from() {
     # Its version would not tell a pomar that somebody is working on, nor an edit to the library that it compiles in.
     pomar=$(realpath "$(command -v pomar)") || return
     pomar=${pomar%/bin/*}
-    files=$(find "$pomar"/{bin,std,rt,vendor} -type f -printf '%p %s %T@\n' | sort | sha256sum) || return
+    files=$(find -L "$pomar"/{bin,std,rt,vendor} -type f -printf '%p %s %T@\n' | sort | sha256sum) || return
     echo "pomar $pomar $files"
 
     # pomar takes the C compiler from CC, which can hold arguments, and the first of these linkers that the host has.
     read -ra cc <<< "${CC:-cc}"
     echo "cc ${cc[*]}"
+    # A wrapper script answers with the version of what it calls, whatever flags it adds.
+    file=$(command -v "${cc[0]}") && sha256sum "$file" || return
     "${cc[@]}" --version || return
     for name in mold ld.lld ld; do
         if file=$(command -v "$name"); then
@@ -67,6 +77,8 @@ build_release() {
     fi
 
     rm -f "$stamp"
+    # A killed build leaves its folder behind. One a day old has no build any more. Another task may be clearing it too.
+    find "$HAS_OUT" -mindepth 1 -maxdepth 1 -type d -name "$name.????????????" -mtime +0 -exec rm -rf {} + 2> /dev/null || true
     # Built in a folder of its own, the program is this run's even when another run builds the same one meanwhile.
     new=$(mktemp -d "$HAS_OUT/$name.XXXXXXXXXXXX")
     trap 'rm -rf "$new"' EXIT
