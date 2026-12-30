@@ -27,7 +27,7 @@ Out: `trunk_yaw` plumbing, `apply_lean`, `Track.rig` resets, and combat-landing 
 
 
 ## Next
-Starts immediately after `U-J7OXDCCCCLESUOEM` (`task/rig-lean-pose-and-wiring`) merges onto `main`.
+Implement velocity-predicted discrete rest-state `trunk_yaw` jump smoothing and regressions in worktree `/scratch/agent1/horse-and-sword/rig-lean-rest-yaw-glide`.
 
 ## Evidence
 <!-- Proof against success_criteria: test runs, commits, measurements. -->
