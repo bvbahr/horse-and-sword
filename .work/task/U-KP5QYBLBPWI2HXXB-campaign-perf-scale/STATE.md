@@ -43,9 +43,9 @@ Out:
 ## Next
 Stage P1, from the unreviewed checkpoint `30fd5914` (base `136a1616`):
 1. Remove the motion wheel (with its deferred poses) and the carter sleep wheel from `sim.pmr` / `nav.pmr`. Keep the raider snap grid. The result must reproduce the no-wheel digests exactly: `sim_digest=8727667556435103455`, `post_track_digest=9411056971594128040` (`stress-big content/campaign/vale 1000 5000 10`). The digests in the handoff came from the wheel itself and are not a reference.
-2. Make one movement path serve every world size, so that Vale and Gate A exercise the code the big map runs (today the fast path starts above 64 parties), and explain the remaining last-digit differences from the slow path.
+2. Drop `quant_f64`, which rounds each movement step to a 2^-28 grid only so that the wheel could jump several minutes and land on the same bits (12 % of the no-wheel build's time on deb38). This changes the digest, so it is its own commit, checked against the slow path. Then make one movement path serve every world size, so that Vale and Gate A exercise the code the big map runs (today the fast path starts above 64 parties), and explain any last-digit differences that remain from the slow path.
 3. Explain why P1's activity differs from P0's (replans 154,377 against 110,960; carters 13,994 against 15,307): intended rule changes, or a fault.
-4. Find what makes the worst frame about 4 ms in every variant (budget 4.0 ms).
+4. Worst frame (budget 4.0 ms): it is the first 06:00 morning planner, 3.4 ms on deb38 and about 2.1 ms on later days; no other frame passes 0.6 ms. Measure again once the wheel's leg arming is gone from `start_party_leg`.
 5. Write `core/campaign_world/p1_scale_test.pmr`: full-graph routing parity, spatial/track/node grid brute-force parity, `NavGrid` A* `Arrived|Partial|Blocked` and supercover DDA, exact holdings cargo, `StrIdTable` duplicate rejection, and parity on a world of more than 64 parties.
 6. Split `sim.pmr` and `nav.pmr` into focused modules.
 7. Owner call: the 25 ms day budget (no variant meets it; the frame p99 budgets all hold). Then quiet deb38 evidence, independent review, and P2-P4.
