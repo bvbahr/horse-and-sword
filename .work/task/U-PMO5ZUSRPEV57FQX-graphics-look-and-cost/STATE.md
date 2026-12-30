@@ -24,8 +24,7 @@ TODO: what is already true, what must stay true, resources available.
 
 
 ## Next
-<!-- The cursor of the unit being worked: what is about to happen, and for a held unit the reason first.
-     Rewrite it freely. A unit with open children keeps none: its present is its children. -->
+Wait for the look prototypes (branch gfx-look) and the frame-cost report (branch gfx-cost), check the pictures and the figures, then put the owner's choice on a dert sheet.
 
 ## Evidence
 <!-- Proof against success_criteria: test runs, commits, measurements. -->

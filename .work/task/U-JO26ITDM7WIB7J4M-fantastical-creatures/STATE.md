@@ -24,11 +24,11 @@ TODO: what is already true, what must stay true, resources available.
 
 
 ## Next
-<!-- The cursor of the unit being worked: what is about to happen, and for a held unit the reason first.
-     Rewrite it freely. A unit with open children keeps none: its present is its children. -->
+Wait for the creature models from the branch creatures, fight them in the headless trials, then put the owner's choice on a dert sheet.
 
 ## Evidence
 <!-- Proof against success_criteria: test runs, commits, measurements. -->
+- The battle takes a creature from content alone, tried on a throwaway copy with the headless trials (2026-12-30): a foot fighter twice a retainer's size, 900 health and 40 damage, chop only, loads, strikes by its drawn weapon and 100 of them equal 748 retainers (742..752, 2 seeds, both sides).
 
 ## Harvest
 <!-- Candidates found along the way. Finalize promotes or drops every unchecked item:
@@ -37,3 +37,6 @@ TODO: what is already true, what must stay true, resources available.
      - [ ] backlog: …    → record backlog
      - [ ] process: …    → retrospective (change the process, or drop it)
 -->
+- [ ] - [ ] learning: a body of 0.9 m radius or more is refused by the content check, because every weapon down to the cudgel (1.3 m) must reach from centre to centre; blows drawn for a man pass over a man when the body is twice the size, and the check says so
+- [ ] - [ ] backlog: reckon a weapon's reach to the edge of the body it hits, so that a body wider than 0.85 m can be in a battle
+- [ ] - [ ] backlog: a reach per blow of a weapon, blows no guard stops, weight in pushing, and body parts of a four-legged fighter without a rider (each small; group by the owner's choice)
