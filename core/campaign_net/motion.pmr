@@ -1,0 +1,525 @@
+// How the parties move on a client's map. Twenty times a second the host takes a sample of where those in sight are and
+// sends it once. The client plays the samples back a little behind the newest, so that it has one on each side of the
+// moment it shows, and a lost one leaves only a longer way between its neighbours. It opens no socket and reads no
+// clock: whoever does tells it the time and what came in, and sends what it gives out.
+import "std/math"
+import "../bytes"
+import "../campaign_world" as cw
+
+let SAMPLE_EVERY_S = 0.05
+
+// The most bytes a datagram with motion holds, how many of them say what it is a sample of, and how many a party takes.
+pub let MOTION_DATAGRAM_BYTES = 1200
+let MOTION_HEADER_BYTES       = 60
+let MOTION_PARTY_BYTES        = 14
+let MOTION_PARTIES            = (MOTION_DATAGRAM_BYTES - MOTION_HEADER_BYTES) / MOTION_PARTY_BYTES
+
+// The most datagrams that make up a sample: as many as there are bits for those that have come.
+let MOTION_PARTS_MOST = 64
+
+// The kind of these datagrams, after those of `Packet` and of the patches.
+let KIND_MOTION = 15
+
+// How far outside its entry radius a place still takes in a party whose path ends there, as movement.pmr has it.
+let GATE_REACH_KM = 0.15
+
+// How far behind the newest sample the client plays, which bridges a lost sample and an uneven link.
+let PLAYBACK_DELAY_S = 0.15
+
+// The playback clock goes faster or slower by this share for each second that it is off, and by no more than the most,
+// which nobody sees. Further off than the jump, it is set anew.
+let CLOCK_PULL_PER_S = 1.0
+let CLOCK_PULL_MOST  = 0.1
+let CLOCK_JUMP_S     = 0.5
+
+// The most samples kept, over a second and a half of them: more than lie between the clock and the newest.
+let SAMPLES_MOST = 32
+
+// The longest that a host is taken to have run, thirty years.
+let HOST_S_MOST = 1.0e9
+
+// The fastest that a host lets the game go.
+let SPEED_MOST = 12.0
+
+// How many steps a turn is cut into on the wire.
+let HEADING_STEPS = 65536
+
+// When a sample was taken, by the clock of the host and by that of the game.
+pub struct MotionMoment {
+    pub seq:     int,
+    pub host_s:  f64,
+    pub minute:  int,
+    pub subtick: int,   // how much of the minute has gone, out of `day_subticks`
+    pub speed:   f64,
+}
+
+pub struct PartyPlace {
+    pub party_id:    int,
+    pub x_km:        f64,
+    pub y_km:        f64,
+    pub heading_rad: f64,
+}
+
+// A datagram: a sample, or a part of one that names more parties than one datagram holds.
+pub struct Motion {
+    pub host_incarnation: u64,
+    pub feed:             u64,
+    pub moment:           MotionMoment,
+    pub part:             int,
+    pub parts:            int,
+    pub places:           Array[PartyPlace],
+}
+
+// A minute of the game goes by in so many subticks at a speed of 1.
+fn day_subticks(world: *cw::World) -> int {
+    return max(1, int(round(world.content.day_seconds * f64(cw::CLOCK_SUBTICKS_PER_SEC))))
+}
+
+// The host's end: when the next sample is due.
+pub struct MotionSampler {
+    seq:   int,
+    due_s: f64,
+}
+
+pub fn MotionSampler.create() -> MotionSampler {
+    return MotionSampler(seq = 0, due_s = math::NEG_INF)
+}
+
+// The moment of the next sample, once it is due. Ask after each step of the host. `now_s` is the time that the world was
+// stepped by in all, not that of the wall: a sample stamped late or early would show as a jerk.
+pub fn next_moment(sampler: *mut MotionSampler, host: *CampaignHost, now_s: f64) -> ?MotionMoment {
+    // A step that ends on the moment itself may lie a rounding before it.
+    if now_s < sampler.due_s - 1.0e-6 {
+        return none
+    }
+    // Counted from when this one was due, since a host whose steps do not fit the interval is always a little late.
+    set sampler.due_s += SAMPLE_EVERY_S
+    if sampler.due_s <= now_s {
+        set sampler.due_s = now_s + SAMPLE_EVERY_S
+    }
+    set sampler.seq += 1
+    return MotionMoment(
+        seq     = sampler.seq,
+        host_s  = now_s,
+        minute  = host.world.total_minutes,
+        subtick = host.world.clock_accum_subticks,
+        speed   = effective_speed(host),
+    )
+}
+
+// How many datagrams a sample of so many parties takes. One without a party takes one too, for the clock.
+pub fn motion_parts(parties: int) -> int {
+    return max(1, (parties + MOTION_PARTIES - 1) / MOTION_PARTIES)
+}
+
+// Encodes one part of the sample of `moment` for a client that has the parties `in_sight`, before the host steps on.
+pub fn encode_motion(host: *CampaignHost, moment: *MotionMoment, feed: u64, in_sight: []int, part: int, allocator: *mut mem::Allocator) -> Array[u8] {
+    let parts = motion_parts(in_sight.len())
+    assert(parts <= MOTION_PARTS_MOST, "${in_sight.len()} parties in sight, more than a sample holds")
+    let named = in_sight.slice(part * MOTION_PARTIES, min((part + 1) * MOTION_PARTIES, in_sight.len()))
+    let mut sink = bytes::Sink.with_cap(mut allocator, MOTION_HEADER_BYTES + (named.len() * MOTION_PARTY_BYTES))
+    mut sink.tag(NET_MAGIC)
+    mut sink.put_i32(NET_VERSION)
+    mut sink.put_i32(KIND_MOTION)
+    mut sink.put_u64(host.host_incarnation)
+    mut sink.put_u64(feed)
+    mut sink.put_i32(moment.seq)
+    mut sink.put_i32(part)
+    mut sink.put_i32(parts)
+    put_f64_bits(&mut sink, moment.host_s)
+    mut sink.put_i32(moment.minute)
+    mut sink.put_i32(moment.subtick)
+    mut sink.put_f32(f32(moment.speed))
+    let gone = f64(moment.subtick) / f64(day_subticks(&host.world))
+    for party_id in named {
+        let pose    = &host.world.party_pose[party_id]
+        let heading = turned_towards(pose.prev_heading_rad, pose.heading_rad, gone)
+        mut sink.put_i32(party_id)
+        mut sink.put_f32(f32(math::lerp(pose.prev_x_km, pose.x_km, gone)))
+        mut sink.put_f32(f32(math::lerp(pose.prev_y_km, pose.y_km, gone)))
+        mut sink.put_u16s([u16(int(round((heading / math::TAU) * f64(HEADING_STEPS))) & (HEADING_STEPS - 1))])
+    }
+    return sink.bytes
+}
+
+// The heading that is `along` of the way from one to another, turning the shorter way round.
+fn turned_towards(from_rad: f64, to_rad: f64, along: f64) -> f64 {
+    return math::wrap_angle(from_rad + (math::wrap_angle(to_rad - from_rad) * along))
+}
+
+// Reads a datagram, and refuses one that no host of this world sends.
+pub fn decode_motion(data: []u8, world: *cw::World, allocator: *mut mem::Allocator) -> Motion | bytes::Unusable {
+    let mut src = bytes::Source.over(mut allocator, data)
+    mut src.expect_tag(NET_MAGIC)                orelse return
+    let version = mut src.get_i32("net.version") orelse return
+    if version != NET_VERSION {
+        return bytes::Unusable(why = bytes::Why.OtherVersion(found = version, wanted = NET_VERSION))
+    }
+    let _kind       = mut src.get_i32_in(KIND_MOTION, KIND_MOTION, "net.kind")         orelse return
+    let incarnation = mut src.get_u64("motion.host_incarnation")                       orelse return
+    let feed        = mut src.get_u64("motion.feed")                                   orelse return
+    let seq         = mut src.get_i32_in(1, bytes::NUMBER_MOST, "motion.seq")          orelse return
+    let part        = mut src.get_i32_in(0, MOTION_PARTS_MOST - 1, "motion.part")      orelse return
+    let parts       = mut src.get_i32_in(part + 1, MOTION_PARTS_MOST, "motion.parts")  orelse return
+    let host_s      = get_f64_bits(&mut src, mut allocator, "motion.host_s")           orelse return
+    let minute      = mut src.get_i32_in(0, bytes::NUMBER_MOST, "motion.minute")       orelse return
+    let subtick     = mut src.get_i32_in(0, day_subticks(world) - 1, "motion.subtick") orelse return
+    let speed       = mut src.get_f32("motion.speed")                                  orelse return
+    let size        = data.len() - MOTION_HEADER_BYTES
+    let count       = size / MOTION_PARTY_BYTES
+    if incarnation == 0 or feed == 0 {
+        return bytes::Unusable(why = bytes::Why.Corrupt(what = "motion.host_incarnation and motion.feed must be non-zero"))
+    }
+    if host_s < 0.0 or host_s > HOST_S_MOST {
+        return bytes::Unusable(why = bytes::Why.Corrupt(what = "motion.host_s is no time that a host has run"))
+    }
+    if speed < 0.0 or speed > SPEED_MOST {
+        return bytes::Unusable(why = bytes::Why.Corrupt(what = "motion.speed is no speed of the game"))
+    }
+    if count > MOTION_PARTIES or (size % MOTION_PARTY_BYTES != 0) {
+        return bytes::Unusable(why = bytes::Why.Corrupt(what = "motion.places has the wrong length"))
+    }
+    let mut places  = Array[PartyPlace].with_cap(mut allocator, count)
+    let mut heading = Array[u16].with_len(mut allocator, 1)
+    for _ in 0..count {
+        let party_id = mut src.get_i32_in(0, world.parties.len() - 1, "motion.party_id") orelse return
+        let x_km     = mut src.get_f32("motion.x_km")                                    orelse return
+        let y_km     = mut src.get_f32("motion.y_km")                                    orelse return
+        mut src.get_u16s(&mut heading, 0, HEADING_STEPS - 1, "motion.heading")           orelse return
+        mut places.push(mut allocator, PartyPlace(
+            party_id    = party_id,
+            x_km        = clamp(f64(x_km), 0.0, world.content.width_km),
+            y_km        = clamp(f64(y_km), 0.0, world.content.height_km),
+            heading_rad = math::wrap_angle((f64(heading[0]) / f64(HEADING_STEPS)) * math::TAU),
+        ))
+    }
+    mut src.finish() orelse return
+    return Motion(
+        host_incarnation = incarnation,
+        feed             = feed,
+        moment = MotionMoment(seq = seq, host_s = host_s, minute = minute, subtick = subtick, speed = f64(speed)),
+        part             = part,
+        parts            = parts,
+        places           = places,
+    )
+}
+
+// A sample as far as it has come in.
+struct MotionSample {
+    moment: MotionMoment,
+    parts:  int,
+    come:   u64,   // bit i: part i has come
+    places: Array[PartyPlace],
+}
+
+// Where the samples of a frame name a party.
+struct PartyNamed {
+    behind_frame: int,   // the last frame that found it at or before the moment shown
+    ahead_frame:  int,   // and after that moment: there it is `place` of `sample`
+    sample:       int,
+    place:        int,
+}
+
+// How a party is shown in this frame.
+pub struct ShownParty {
+    pub shown:       bool,
+    pub marches:     bool,
+    pub x_km:        f64,
+    pub y_km:        f64,
+    pub heading_rad: f64,
+}
+
+// The game's clock at the moment that is shown.
+pub struct ShownClock {
+    pub minute:      int,
+    pub minute_part: f64,   // how much of the minute has gone, from 0 to 1
+    pub speed:       f64,
+}
+
+// The client's end.
+pub struct MotionPlayback {
+    pub parties:      Array[ShownParty],          // by id
+    pub shown:        Array[int],                 // the ids of those that are shown
+    pub clock:        ?ShownClock,                // none before the first sample of a feed is reached
+    host_incarnation: u64,
+    feed:             u64,                        // 0 before the first
+    samples:          Array[MotionSample],        // of this feed, in the order of the host
+    spare:            Array[Array[PartyPlace]],   // the places of samples that were dropped, to be filled again
+    is_running:       bool,                       // the playback clock has been set for this feed
+    playback_s:       f64,                        // the moment shown, on the host's clock
+    looked_at:        int,                        // the newest sample that a frame has been made from
+    frame:            int,
+    named:            Array[PartyNamed],          // by id
+    day_sub:          int,
+    walk_km:          f64,                        // the furthest a party walks in a minute
+    gate_km:          f64,                        // the furthest from a place that one is taken in, at the end of its march
+    allocator:        *mut mem::Allocator,
+}
+
+pub fn MotionPlayback.create(world: *cw::World, allocator: *mut mem::Allocator) -> MotionPlayback {
+    let count = world.parties.len()
+    return MotionPlayback(
+        parties          = Array[ShownParty].with_len(mut allocator, count),
+        shown            = Array[int].with_cap(mut allocator, 32),
+        clock            = none,
+        host_incarnation = 0,
+        feed             = 0,
+        samples          = Array[MotionSample].with_cap(mut allocator, SAMPLES_MOST),
+        spare            = Array[Array[PartyPlace]].with_cap(mut allocator, SAMPLES_MOST),
+        is_running       = false,
+        playback_s       = 0.0,
+        looked_at        = 0,
+        frame            = 0,
+        named            = Array[PartyNamed].with_len(mut allocator, count),
+        day_sub          = day_subticks(world),
+        walk_km          = furthest_walk_km(world),
+        gate_km          = world.content.movement_config.entry_radius_km + GATE_REACH_KM,
+        allocator        = allocator,
+    )
+}
+
+// No party walks further in a minute than the fastest would with every man mounted, on the best ground there is, in the
+// best posture and weather. The slowest that `party_speed_on_ground` lets one go is 2 km a day.
+fn furthest_walk_km(world: *cw::World) -> f64 {
+    let content = &world.content
+    let config  = &content.movement_config
+    let pace    = largest(content.parties, { party =>
+        party.speed_km_per_day
+    }) * (1.0 + content.combat_config.mounted_speed_bonus_max)
+    let ground = max(largest(content.surfaces, { surface =>
+        surface.speed_factor
+    }), largest(content.terrain_offroad, { terrain => terrain.offroad_speed_factor }))
+    let posture = largest(content.postures, { posture => posture.speed_mult })
+    let weather = largest(content.weather_schedule, { stage => stage.speed_mult })
+    let others  = max(1.0, config.crossing_speed_mult) * max(1.0, config.night_speed_mult) * max(1.0, config.disorganized_speed_mult)
+    let bends   = max(1.0, largest(world.edge_poly.meta, { road => road.len_ratio }))
+    return (max(2.0, pace * ground * posture * weather * others) * bends) / f64(cw::MINUTES_PER_DAY)
+}
+
+fn largest[T](items: []T, measure: #block(item: T) -> f64) -> f64 {
+    let mut most = 0.0
+    for item in items {
+        set most = max(most, measure(item))
+    }
+    return most
+}
+
+// Plays this feed from its first sample on, and no other. The feed it plays already goes on as it is, since a Welcome may
+// come twice.
+pub fn follow_motion(playback: *mut MotionPlayback, host_incarnation: u64, feed: u64) {
+    if playback.host_incarnation == host_incarnation and playback.feed == feed {
+        return
+    }
+    set playback.host_incarnation = host_incarnation
+    set playback.feed             = feed
+    set playback.clock            = none
+    set playback.is_running       = false
+    set playback.looked_at        = 0
+    while playback.samples.len() > 0 {
+        retire_oldest(mut playback)
+    }
+}
+
+fn retire_oldest(playback: *mut MotionPlayback) {
+    let oldest = mut playback.samples.remove_at(0)
+    mut playback.spare.push(mut playback.allocator, oldest.places)
+}
+
+// Takes a datagram that came in. False when it is not of the feed that is played, or comes too late to be of use. Take
+// all that have come before each `play`.
+pub fn take_motion(playback: *mut MotionPlayback, motion: *Motion) -> bool {
+    if motion.host_incarnation != playback.host_incarnation or motion.feed != playback.feed {
+        return false
+    }
+    // A sample that a frame was made from may not change any more, nor may one come in before it: parties are shown on
+    // the way that was known then, and on another they could be further back.
+    if motion.moment.seq <= playback.looked_at {
+        return false
+    }
+    let kept = playback.samples.len()
+    let at   = first_sample_from(playback, motion.moment.seq)
+    if at < kept and playback.samples[at].moment.seq == motion.moment.seq {
+        return take_part_of(mut playback, at, motion)
+    }
+    // Samples lie in the order of time as well, so that there is time between any two.
+    if at > 0 and playback.samples[at - 1].moment.host_s >= motion.moment.host_s {
+        return false
+    }
+    if at < kept and playback.samples[at].moment.host_s <= motion.moment.host_s {
+        return false
+    }
+    if kept < SAMPLES_MOST {
+        put_sample(mut playback, at, motion)
+        return take_part_of(mut playback, at, motion)
+    }
+    if at == 0 {
+        return false
+    }
+    retire_oldest(mut playback)
+    put_sample(mut playback, at - 1, motion)
+    return take_part_of(mut playback, at - 1, motion)
+}
+
+// The first sample that has this number or a later one.
+fn first_sample_from(playback: *MotionPlayback, seq: int) -> int {
+    let mut at = playback.samples.len()
+    while at > 0 and playback.samples[at - 1].moment.seq >= seq {
+        set at -= 1
+    }
+    return at
+}
+
+// Puts in a sample of which nothing has come yet.
+fn put_sample(playback: *mut MotionPlayback, at: int, motion: *Motion) {
+    let mut places = mut playback.spare.pop() orelse Array[PartyPlace].with_cap(mut playback.allocator, motion.places.len())
+    mut places.clear()
+    mut playback.samples.insert_at(mut playback.allocator, at, MotionSample(moment = motion.moment, parts = motion.parts, come = 0, places = places))
+}
+
+fn take_part_of(playback: *mut MotionPlayback, at: int, motion: *Motion) -> bool {
+    let mut sample = &mut playback.samples[at]
+    let bit = u64(1) << motion.part
+    if sample.parts != motion.parts or sample.moment.host_s != motion.moment.host_s or (sample.come & bit) != 0 {
+        return false
+    }
+    set sample.come = sample.come | bit
+    mut sample.places.extend(mut playback.allocator, motion.places)
+    return true
+}
+
+// Whether every party that is not named in a sample was out of sight then.
+fn is_whole(sample: *MotionSample) -> bool {
+    return sample.come == ((~u64(0)) >> (MOTION_PARTS_MOST - sample.parts))
+}
+
+// Makes the next frame, `dt_s` of real time after the last one: that is how long the frame truly took, with nothing cut
+// off, or the map would fall behind.
+pub fn play(playback: *mut MotionPlayback, dt_s: f64) {
+    for party_id in playback.shown {
+        set playback.parties[party_id].shown   = false
+        set playback.parties[party_id].marches = false
+    }
+    mut playback.shown.clear()
+    set playback.frame += 1
+    if playback.samples.is_empty() {
+        return
+    }
+    run_playback_clock(mut playback, dt_s)
+
+    let mut ahead = playback.samples.len()
+    while ahead > 0 and playback.samples[ahead - 1].moment.host_s > playback.playback_s {
+        set ahead -= 1
+    }
+    if ahead == 0 {
+        return
+    }
+    let behind         = ahead - 1
+    set playback.clock = clock_between(playback, behind)
+
+    // Where each party goes next: to its place in the next sample that names it. A sample that has lost a part does not
+    // say that a party has left, so the search goes on to one that is whole.
+    let mut is_told = false
+    while ahead < playback.samples.len() and not is_told {
+        let sample = &playback.samples[ahead]
+        for index, place in &sample.places {
+            let mut named = &mut playback.named[place.party_id]
+            if named.ahead_frame != playback.frame {
+                set named.ahead_frame = playback.frame
+                set named.sample      = ahead
+                set named.place       = index
+            }
+        }
+        set is_told = is_whole(sample)
+        set ahead += 1
+    }
+    set playback.looked_at = playback.samples[ahead - 1].moment.seq
+
+    // And where it comes from, searched for backwards in the same way.
+    let mut from = behind
+    while from >= 0 {
+        let sample = &playback.samples[from]
+        for place in &sample.places {
+            let mut named = &mut playback.named[place.party_id]
+            if named.behind_frame == playback.frame {
+                continue
+            }
+            set named.behind_frame = playback.frame
+            if named.ahead_frame == playback.frame {
+                let next = &playback.samples[named.sample]
+                show(mut playback, place.party_id, between(playback, &sample.moment, place, &next.moment, &next.places[named.place]))
+            } else if not is_told {
+                show(mut playback, place.party_id, standing(place))
+            }
+        }
+        if is_whole(sample) {
+            break
+        }
+        set from -= 1
+    }
+}
+
+fn show(playback: *mut MotionPlayback, party_id: int, party: ShownParty) {
+    set playback.parties[party_id] = party
+    mut playback.shown.push(mut playback.allocator, party_id)
+}
+
+// Runs the playback clock on by a frame and draws it to its mark. It never goes back, and never past the newest sample.
+fn run_playback_clock(playback: *mut MotionPlayback, dt_s: f64) {
+    let newest_s = playback.samples[playback.samples.len() - 1].moment.host_s
+    let mark_s   = newest_s - PLAYBACK_DELAY_S
+    let next_s   = playback.playback_s + max(0.0, dt_s)
+    let off_s    = mark_s - next_s
+    if not playback.is_running or off_s > CLOCK_JUMP_S {
+        set playback.is_running = true
+        set playback.playback_s = mark_s
+        return
+    }
+    let pull                = clamp(off_s * CLOCK_PULL_PER_S, -CLOCK_PULL_MOST, CLOCK_PULL_MOST)
+    set playback.playback_s = max(playback.playback_s, min(newest_s, next_s + (max(0.0, dt_s) * pull)))
+}
+
+// How far the moment shown lies on the way from one sample to a later one.
+fn share_between(playback: *MotionPlayback, last: *MotionMoment, next: *MotionMoment) -> f64 {
+    return clamp((playback.playback_s - last.host_s) / (next.host_s - last.host_s), 0.0, 1.0)
+}
+
+fn clock_between(playback: *MotionPlayback, behind: int) -> ShownClock {
+    let last     = &playback.samples[behind].moment
+    let subticks = if behind + 1 < playback.samples.len() {
+        let next = &playback.samples[behind + 1].moment
+        let left = ((next.minute - last.minute) * playback.day_sub) + (next.subtick - last.subtick)
+        (last.minute * playback.day_sub) + last.subtick + int(f64(left) * share_between(playback, last, next))
+    } else {
+        (last.minute * playback.day_sub) + last.subtick
+    }
+    return ShownClock(
+        minute      = subticks / playback.day_sub,
+        minute_part = f64(subticks % playback.day_sub) / f64(playback.day_sub),
+        speed       = last.speed,
+    )
+}
+
+fn standing(place: *PartyPlace) -> ShownParty {
+    return ShownParty(shown = true, marches = false, x_km = place.x_km, y_km = place.y_km, heading_rad = place.heading_rad)
+}
+
+fn between(playback: *MotionPlayback, last: *MotionMoment, from: *PartyPlace, next: *MotionMoment, dest: *PartyPlace) -> ShownParty {
+    let dx      = dest.x_km - from.x_km
+    let dy      = dest.y_km - from.y_km
+    let minutes = max(0.0, f64(((next.minute - last.minute) * playback.day_sub) + (next.subtick - last.subtick)) / f64(playback.day_sub))
+    // Whoever goes further than a march takes it was put there, so it stands until then. A march ends in one minute from
+    // the gates to the middle of the place, however far that is.
+    let furthest = (playback.walk_km * minutes) + (playback.gate_km * min(minutes, 1.0))
+    let moved2   = (dx * dx) + (dy * dy)
+    if moved2 > furthest * furthest {
+        return standing(from)
+    }
+    let along = share_between(playback, last, next)
+    return ShownParty(
+        shown       = true,
+        marches     = moved2 > 0.0,
+        x_km        = from.x_km + (dx * along),
+        y_km        = from.y_km + (dy * along),
+        heading_rad = turned_towards(from.heading_rad, dest.heading_rad, along),
+    )
+}
