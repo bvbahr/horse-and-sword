@@ -25,7 +25,7 @@ Out: `core/battle/{strikes,runner,sim,world,melee}.pmr` (landed first in prerequ
 - Follows `D-ENMXGY6ZVKDLQPSP` (Rule 4 single contact per blow), `L-C2GBSAM7VDN2D43G`, `L-WOHG5J7H6X2YY4HE`, `L-PH7W7YTRVO6ZH7UF`.
 
 ## Next
-Blocked on prerequisite `U-ABGZPVLRYKNDBM25` (`task/strikes-and-runner`); launch immediately in Slot 2 once `U-ABGZPVLRYKNDBM25` lands on `main`, and delete read-only reference branch `strikes-and-world-state` (`c59807c5`) once this task lands.
+Unblocked (`U-ABGZPVLRYKNDBM25` landed at `46cf04f8`). Also fold in `astra` Low finding from `U-ABGZPVLRYKNDBM25` (`core/battle/world_test.pmr:451-464` seed nonzero `landed`/`spent` before calling `begin_swap`). Launch on Slot 2 once higher-priority `5h` `U-FBXKSOR4MSQDLKQC` (`mounted-bearer-sword` owner tune) or Slot 1 frees up, and delete read-only reference branch `strikes-and-world-state` (`c59807c5`) once this task lands.
 
 ## Evidence
 <!-- Proof against success_criteria: test runs, commits, measurements. -->

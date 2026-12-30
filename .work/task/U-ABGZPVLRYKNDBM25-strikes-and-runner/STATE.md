@@ -1,5 +1,5 @@
 ---
-phase: execute
+phase: finalize
 parent: U-52SSQNBTD6VKASUS
 owner:
   - BR; agy lead
@@ -27,15 +27,20 @@ Out: `core/bytes.pmr`, `core/save/{header,battle,battle_test}.pmr`, Save v31 per
 - Follows `D-ENMXGY6ZVKDLQPSP`, `D-RPXTEBYEFLLWUSEA`, `L-SAG26UYNULBIZRSI`, `L-S6J4ZZFS5XLTAQFI`, `L-UJFFQI3NRMDSAH6M`, `L-BFHCXQZ3IBDTTAUN`, `L-5AXQQ7XJNBCBYZL5`, `L-PH7W7YTRVO6ZH7UF`.
 
 ## Next
-Create worktree `/scratch/agent1/horse-and-sword/strikes-and-runner` off `origin/main`, extract clean runtime-only Task 3a from read-only reference `c59807c5`, verify all gates (`mise run check`, `net:hash`, `save:resume` 4/4, cross-OS `--time`), pass fresh `astra` review, and land via `mise run land`.
+Ready to close: landed on `origin/main` as `46cf04f8` after independent `astra` Round 1 `APPROVE` (`0H/0M/1L`) and full stamped gates.
 
 ## Evidence
-<!-- Proof against success_criteria: test runs, commits, measurements. -->
+- **Landed commit:** `46cf04f8` on `origin/main` (commits `9bff0b99`, `7f5f817a`; strict 14-file runtime-only scope, Save `VERSION = 30` unchanged).
+- **Independent review (`astra`, `openai-codex/gpt-6.3-astra`, `%304`):** **`VERDICT: APPROVE` (`0 High, 0 Medium, 1 Low`)** — 1 Low (`core/battle/world_test.pmr:451-464` seed nonzero `landed`/`spent` before `begin_swap`) deferred into sibling `U-LNAQXX26NWDSTRH3`.
+- **Tests & proofs (`U-ABGZPVLRYKNDBM25-split/{proofs,gates}-r1.log`):**
+  - `core/battle/strikes_test.pmr`: `3 passed, 0 failed` (0-mismatch vs $O(N^2)$ brute force across `>= 15 m/s` cavalry, dense 76-agent crush, controlled dynamic `Rig.pin` solid winning-contact proof at ±55° yaw, unrigged archers, and 50,000 m wide fields).
+  - `core/net/session_test.pmr`: `2 passed, 0 failed` (1t == 4t == `session::step` bit-identity over 80 ticks of `crush_1k` with `contact_hits = true` + 4t generation stress).
+  - `core/battle/melee_test.pmr`: `11/11`, `core/battle/world_test.pmr`: `7/7`, `core/save/battle_test.pmr`: `22/22`, `core/save/host_test.pmr`: `30/30`.
+  - `mise run check`: **PASS** (`919` Pomar tests + 2 toolchain + 37 Python tests, 0 failed).
+  - `mise run net:hash`: **PASS** (`0x34a5b8fbf1cdd8de`, `1 thread(s) and 4 agree`).
+  - `mise run save:resume`: **PASS (4/4)** (300/300 identical ticks, byte-identical end saves).
+  - Cross-OS `pomar check . --os {linux,macos,windows} --deny-warnings --time`: `337 / 337 / 334` modules, 0 warnings; `fmt`, `check-line-starts`, `reuse lint --lines`, `dp check` all PASS (`ok (1 root)`).
 
 ## Harvest
-<!-- Candidates found along the way. Finalize promotes or drops every unchecked item:
-     - [ ] decision: …   → record decision
-     - [ ] learning: …   → record learning
-     - [ ] backlog: …    → record backlog
-     - [ ] process: …    → retrospective (change the process, or drop it)
--->
+- [x] learning: `max(forms.widest_m, forms.farthest_m)` broadphase bound under `clash = true` and downstream companion-test placement for cross-layer runner/session tests (`L-PGKD3KJSU2NSV746`).
+- [x] backlog: Fold `astra` Low finding (`core/battle/world_test.pmr:451-464` seed nonzero `landed`/`spent` before `begin_swap`) into sibling `U-LNAQXX26NWDSTRH3` (`task/contact-save-v31`).
