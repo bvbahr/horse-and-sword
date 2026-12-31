@@ -1,0 +1,40 @@
+---
+phase: execute
+parent: U-JM45EQVSSFFE54JJ
+owner:
+  - BR; agent2's lead
+created: 2026-12-31
+success_criteria:
+  - Bodies are posed on several threads, and one thread gives the same picture to the pixel
+  - The nearest men are drawn first, blocks come from a buffer texture with three faces each, a style without ink has no outline target, and the sky is drawn last; the stills of every style match those of main but for at most 0.1 % of the pixels
+  - render_gate_crush is measured before and after on the RTX 3080 Ti, on rob1's Radeon and Intel chips and on rob1's processor, and its median frame on each card is at most 60 % of main's
+  - The limits of D-BL4EQ7G7ZG3F3M3I hold, and the owner has a command that shows the gain on turd1
+---
+
+# slice/cheaper-frame
+
+## Purpose
+Make a crowded frame cost about half, so that a weak laptop has room for the shadows that come next (D-6MTCAUUJ7V3IRS4A).
+
+## Scope
+In: the five speed changes that were tried and measured in U-PMO5ZUSRPEV57FQX, built anew to the project's rules with tests
+Order, one task each, reviewed and landed one by one: (1) the sky last and no outline target without ink; (2) blocks from a buffer texture, three faces each; (3) posing on several threads, then nearest first, which needs its placing step.
+Out: the shadows, the grass and the glow; a block shader in parts (B-QK2QSKFZ2LS5FMKJ); what lying blood costs (B-FPU4Q7PRY24WBRDJ)
+
+## Context & constraints
+- The figures and what each change gives stand in graphics-cost/report.md on the shelf, the trial's code in gfx-cost.patch beside it: to be read, not merged.
+- D-BL4EQ7G7ZG3F3M3I and D-BVLTGV3LTDOXIAG7 set the limits and the hosts. rob1 is measured under its lock (L-LMYAORUVHO3EOSPP), and its two chips as L-IQDG4DGGZLUJTBTG says.
+- L-4JVKHUTOUMHGEHVO: the memory that the threads write to decides what the card pays. L-PUYFYANPURGO4E47: compare two ways within one frame.
+- The campaign draws through the same block program on its own branch (U-KP5QYBLBPWI2HXXB) and waits for nothing here: its lamp list works with either way of handing over a block. Tell its session when the buffer texture has landed, since it moves its own drawing over then.
+- Threads were tried on Linux only; Windows and macOS have to be thought of.
+
+## Evidence
+<!-- Proof against success_criteria: test runs, commits, measurements. -->
+
+## Harvest
+<!-- Candidates found along the way. Finalize promotes or drops every unchecked item:
+     - [ ] decision: …   → record decision
+     - [ ] learning: …   → record learning
+     - [ ] backlog: …    → record backlog
+     - [ ] process: …    → retrospective (change the process, or drop it)
+-->

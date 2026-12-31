@@ -21,8 +21,8 @@
 - `U-MH3GTHCKXZS7C66M` `task/reaction-correlator` (closed, merged `f96436ff`)
 - `U-6RB2WN5N4HL76TDF` `task/reaction-served-early-wiring` (closed, merged `1227db26`)
 - `U-J6HJXFI5URRIX3N6` `task/reaction-schema-and-pose` (closed, merged `151894ec`)
-- `U-HCAH2C5FOJRTMMII` `task/reaction-1p-tune-and-film` (active)
-- `task/reaction-flashes-gate`
+- `U-HCAH2C5FOJRTMMII` `task/reaction-1p-tune-and-film` (closed, merged `a2955947`)
+- `U-FCZFIEJBEGJVIQZO` `task/reaction-flashes-gate` (active)
 
 ## Verification
 - Criterion 1 (Hit vs Blocked vs Miss readable in 1P and 3P by bodies alone, gore OFF & ON): Steps 1–4 unit/kinematic proofs + owner sign-off on Step 4 filmed clips.
