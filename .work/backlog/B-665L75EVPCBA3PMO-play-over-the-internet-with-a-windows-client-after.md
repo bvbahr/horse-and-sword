@@ -19,3 +19,4 @@ Related to B-G44T4S34LIATDSAX (a Windows cross-build from Linux), which would ea
 - A Windows host saves however Windows ends it, and a zip to unpack and play is packed for both systems. What a player reads when they cannot get in is U-5PVN43U2HC7HESMF, the window on Windows and Wayland U-IAHDIR6G2A4NV6GU, and how a release goes out B-JC2NYBOWIDDRQ5PO.
 - The traffic is not encrypted (D-LJ5O5VU4TKOGTEES).
 - Friends start and join from a screen in the game (the owner, 2026-12-28, drive-calls/2026-12-26h-with-friends, how-to-join): "keep it super simple". So the first evening waits for B-GXOPPJMY5OJFB2AY and B-YFIEEEHJJUOFNF53.
+- On a friend's laptop look at what no trial here could show of the window: a second display, 4K, a card maker's own driver, GNOME and KDE (U-IAHDIR6G2A4NV6GU).

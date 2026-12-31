@@ -29,7 +29,7 @@ Out: full screen and a choice of display, which are the owner's; the black conso
   - A remake of the targets that fails ends the battle.
 
 ## Next
-Tried on both and mended, on the branch a-window-on-any-desktop at `db923320`. Left: the independent review, its mends, main merged in, `mise run check`, one Windows run of the merged branch, and landing.
+Tried on both, mended, reviewed and harvested. Left: GitHub's Windows run on the branch, and landing.
 
 ## Evidence
 Pictures and logs: gpc21:/scratch/agent1/horse-and-sword/scratch/U-IAHDIR6G2A4NV6GU-coder, until the unit closes. The bounds were written before the trials (`bounds.txt`).
@@ -41,7 +41,8 @@ Pictures and logs: gpc21:/scratch/agent1/horse-and-sword/scratch/U-IAHDIR6G2A4NV
 - **Mended:** Windows with only OpenGL 1.1 ended without a word (`5efe33c7`); 4K started at 175 % and not 200 between tall bars (`7af5f2a4`); a scaled Wayland desktop showed a blurred picture, a given size too large, and a title bar off the screen (`6d5395e4`); a given size larger than the display had its title bar above it (`aa702b81`); the box of a failed start lay under the console (`db923320`).
 - **The five doubts:** the frame off the screen, the primary display only, the 175 % and the enlarged size were true, the last on Wayland only, and are mended. A remake of the targets that fails does end the battle by the code (`client/render.pmr`, `client/stage.pmr`); it was not brought about and is not mended.
 - **Not tried:** on Windows a second display, 4K and a card maker's own driver; GNOME and KDE.
-- `mise run check` and `mise run smoke` (10 of 10) pass at `db923320`. GitHub's Windows runs on the trial branch: 52965385927 before any mend, 52971087868, 52972930432, 52974065270 and 52978120078 after.
+- **The review** by GPT 6.3 astra (gpc21:/opt/coding/share/horse-and-sword/window/reviews/code-review-r1.md, eight findings, one turned down): Wayland is asked for only where a display enlarges, with a second try as SDL chooses. In the container: X11 at scale 1, Wayland and sharp at 150 % and 200 %, X11 where Wayland's EGL is broken; the look for an enlarged display takes 3 ms at the median and 62 at most, where 100 were allowed. The check of those mends (code-review-r2.md) found two more points, mended in `e93bc403`: with `SDL_VIDEO_WAYLAND_SCALE_TO_DISPLAY=1` at 150 % the client before drew 1280x654 pixels blown up to 1920x981, the one after draws 1920x981.
+- `mise run check` passes at `e93bc403`, `mise run smoke` (10 of 10) at `bee3c8ac`, both with main merged in. GitHub's Windows runs on the trial branch: 52965385927 before any mend, 52971087868, 52972930432, 52974065270 and 52978120078 after.
 
 ## Harvest
 <!-- Candidates found along the way. Finalize promotes or drops every unchecked item:
@@ -50,11 +51,10 @@ Pictures and logs: gpc21:/scratch/agent1/horse-and-sword/scratch/U-IAHDIR6G2A4NV
      - [ ] backlog: …    → record backlog
      - [ ] process: …    → retrospective (change the process, or drop it)
 -->
-- [ ] decision: a played run asks for Wayland before X11 where libdecor can draw its frame, since a scaled desktop blurs an X11 window; SDL would take X11 there for the pacing of frames, which was not measured
-- [ ] learning: what a script must know to try the window on Windows: the runner tells of a pointer only once the mouse has moved, Windows calls the pointer shown while SDL hides it with a blank one, and the game holds the mouse, so the options must be open before a click on the title bar
-- [ ] backlog: a card short of memory ends the battle when the window changes size, since a failed remake of the render targets is not survived
-- [ ] backlog: on Windows the picture stands still while the window is dragged, and after 3 s the AI has the player's man
-- [ ] backlog: try the window on a friend's laptop: a second display, 4K, a card maker's driver, GNOME and KDE (for the first evening, B-665L75EVPCBA3PMO)
-- [ ] backlog: small things: one row or column short at 150 % on Wayland, the last pixel of a checkbox at 200 %, a blurred picture on a scaled Wayland desktop without libdecor
-- [ ] backlog: to B-2FNZ2PLRVUS2VZDR: the console also takes the keyboard from the box of a failed start, and the game once opened behind it
-- [ ] backlog: to B-OKKAZNC6PQCZLVJI: on 1366x768, 1280x720 and 1280x800 text and bars take 1.4 to 1.5 times the share they were drawn for
+- [x] decision: where the game asks for Wayland, D-ECSWOY6QXTXT5367
+- [x] learning: how SDL picks a video driver and what it forgets, L-4W2R4AMDVIB7KL3A
+- [x] learning: what a script must know to try the window on Windows, L-QBJBT22UKJITZSYJ
+- [x] backlog: a card short of memory ends the battle when the window changes size, B-342EFNECVYKE43CI
+- [x] backlog: a window dragged on Windows loses the player's man after 3 s, B-SKXSQ67TUCK532TN
+- [x] backlog: small things, B-AFV4ZAFMIY4Q52MJ
+- [x] backlog: notes to B-665L75EVPCBA3PMO (a friend's laptop), B-2FNZ2PLRVUS2VZDR (the console and the box) and B-OKKAZNC6PQCZLVJI (small laptops)
