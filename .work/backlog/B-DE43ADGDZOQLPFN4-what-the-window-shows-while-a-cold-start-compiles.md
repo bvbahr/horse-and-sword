@@ -15,3 +15,4 @@ A cold start leaves the window blank and its events unread while shaders compile
 ## Notes
 The look is the owner's call. From U-WVQFQIJCMKDBFEQX.
 - held: what a cold start shows is the owner's look call
+- Asked on gpc21:/opt/coding/share/horse-and-sword/drive-calls/2026-12-31-long-lists/long-lists.ask.json (first-start), for the battle and the campaign alike.
