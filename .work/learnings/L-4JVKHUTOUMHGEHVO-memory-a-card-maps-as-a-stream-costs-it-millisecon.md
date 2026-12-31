@@ -4,7 +4,7 @@ read_if:
   - you change how the blocks of the bodies reach the graphics card
   - several threads are to write straight into a buffer of the card
 refs:
-  - client/render.pmr
+  - client/block_store.pmr#Store
 ---
 
 # L-4JVKHUTOUMHGEHVO Memory a card maps as a stream costs it milliseconds for each block it reads there, and the same mapping as static memory costs nothing
