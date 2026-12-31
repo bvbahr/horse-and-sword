@@ -27,7 +27,7 @@ Out: which side he rides by a man on, which is `U-44E6I6ZN3MVDYKWH` since the re
 
 
 ## Next
-Reviewed, with nothing left at medium or above. Before it lands: the gates, and the owner's word on two criteria that are not met to the letter (the sheet): how deep the forearm's mail may lie in his coat, and the cost of an unmet slash; and on the blade that jumps where a glide would go through him.
+Reviewed and through every gate (`490d9054`). Before it lands: the owner's word on drive-calls/2026-12-31-guard-and-crowd (`guard-jump`), which also covers the two criteria that are not met to the letter, how deep the mail may lie in his coat and the cost of an unmet slash.
 
 ## Evidence
 - `mounted-guards` (the guards of `74db5082` on main), as its author and an independent reviewer measured them, with the same figures, 2026-12-31. In the 27 recorded battles nothing of sword, arm or hand is inside horse, pole or body in any of 23,896 frames with a guard up (177 before, 17.0 cm at worst). Of 4,032 guards taken in still poses up to 0.55 s after his own blow, 206 have something inside (1,295 before), 17.5 cm at worst (19.0 before), all of them within 0.28 s of the blow; none of the 55 such guards in the battles has.
@@ -35,6 +35,7 @@ Reviewed, with nothing left at medium or above. Before it lands: the gates, and 
 - Not met to the letter: the forearm's mail is deeper than 2 cm in his own coat in 39 frames, 2.47 cm at worst (11.4 before); the criterion says 0.5.
 - Not met to the letter: an unmet slash costs 5.40 to 5.59 ms in all on deb38, where the criterion says 5.3 and main takes 5.51 to 5.65 on the same host. A met one costs 2.54 to 2.62 (main 2.09 to 2.17), and the dearest frame in which a guard is taken 0.43 ms (main 0.009); 20 bearers who all take a guard in one frame cost 0.57 to 1.25 ms.
 - A hurried guard jumps in one frame: 67 frames in the 27 battles (101 before the fix round), the sword's point by 9 cm in the middle case and 83 at most.
+- `490d9054` (2026-12-31): `mise run check` "passed, and may go to main"; pomar check for linux, macos and windows, fmt, line starts, reuse, dp check, `net:hash`, `save:resume` and the smoke on deb19 all exit 0.
 
 ## Harvest
 - [ ] backlog: A guard the mounted bearer takes within 0.28 s of his own blow can go up to 17.5 cm through his neck or body in a still pose, as on main; the worst is a chop into the low guard. No battle showed it. A test there asks only that a third of the slashes is met (`client/pose_test.pmr`), and no test notices that `stands.share` is not put back when a hurry is undone.
