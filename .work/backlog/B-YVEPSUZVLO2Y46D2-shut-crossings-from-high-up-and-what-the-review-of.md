@@ -18,4 +18,4 @@ The fresh review of P4 (`campaign-spike/reviews/perf-p4-review.md` on the shelf)
 - The rest is done or dropped with a reason.
 
 ## Notes
-TODO
+- From the second look at the mends (perf-p4-review-r2.md): no test has the plate that is shown for one party in front of the body of another, so nothing holds which of the two a press meets.
