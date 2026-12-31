@@ -26,10 +26,12 @@ Out: the shadows, the grass and the glow; a block shader in parts (B-QK2QSKFZ2LS
 - D-BL4EQ7G7ZG3F3M3I and D-BVLTGV3LTDOXIAG7 set the limits and the hosts. rob1 is measured under its lock (L-LMYAORUVHO3EOSPP), and its two chips as L-IQDG4DGGZLUJTBTG says.
 - L-4JVKHUTOUMHGEHVO: the memory that the threads write to decides what the card pays. L-PUYFYANPURGO4E47: compare two ways within one frame.
 - The campaign draws through the same block program on its own branch (U-KP5QYBLBPWI2HXXB) and waits for nothing here: its lamp list works with either way of handing over a block. Tell its session when the buffer texture has landed, since it moves its own drawing over then.
+- The campaign's own renderer draws with SKY_VERT and POST_FRAG too, so a change to either is told to its session before it lands. It splits the block shader in client/shaders.pmr (P3.4, branch campaign-p3-programs) while the buffer texture changes how BLOCK_VERT gets its block: its session said on 2026-12-31 not to wait: that branch lands much later, and it carries its switches over when it merges main.
 - Threads were tried on Linux only; Windows and macOS have to be thought of.
 
 ## Evidence
 <!-- Proof against success_criteria: test runs, commits, measurements. -->
+- (1) is on main as 818b4819 (U-2AP5SMR5YWB65SOS): median card time on rob1, old to new, render_gate Radeon 39.2 to 31.2 ms and HD 530 24.4 to 21.6, crush (its first 2400 frames) 106.5 to 96.8 and 104 to 86; on the 3080 Ti 1 % at 3840x2160. The slice's aim of 60 % counts from main at f58f7d35, before (1).
 
 ## Harvest
 <!-- Candidates found along the way. Finalize promotes or drops every unchecked item:

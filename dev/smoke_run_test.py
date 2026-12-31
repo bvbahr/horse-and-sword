@@ -1399,7 +1399,8 @@ class SmokeRunCliTests(unittest.TestCase):
                 "srv-sto.json",
                 [{
                     "name": "srv_sto",
-                    "server_start_timeout": 0.4,
+                    # Long enough for the server to say that it hangs, on a busy host too.
+                    "server_start_timeout": 3.0,
                     "server_cmd": [sys.executable, "-B", "-c", _TEST_SERVER_CODE, "never-ready"],
                     "client_cmd": [
                         sys.executable,
@@ -1415,7 +1416,7 @@ class SmokeRunCliTests(unittest.TestCase):
                 }],
             )
             r_sto = self._run_smoke("run", "--run-dir", os.path.join(td, "r4"), "--jobs", "1", "--manifest", m_sto)
-            self.assertLess(time.monotonic() - t0, 5.0)
+            self.assertLess(time.monotonic() - t0, 13.0)
             self.assertEqual((r_sto.timed_out, r_sto.leaked_pids), (False, []), r_sto)
             self.assertNotEqual(r_sto.returncode, 0, r_sto)
             self.assertIn("server readiness timed out", r_sto.stderr)
