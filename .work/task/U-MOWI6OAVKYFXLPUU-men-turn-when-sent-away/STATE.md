@@ -30,10 +30,15 @@ Out: companies that wheel to face a foe; making men look round for a near foe wh
 
 
 ## Next
-A coder builds it on `men-turn-when-sent-away`. Then a review, the gates and a clip for the owner before it lands.
+The review's findings are mended (`251c9ef4`, main merged in); the reviewer verifies the mends, and only those, while every gate runs. Then a sheet with clips for the owner, and it lands on their word.
 
 ## Evidence
-<!-- Proof against success_criteria: test runs, commits, measurements. -->
+By the coder on `5039f6bc` (probes, logs and films in `gpc21:/scratch/agent2/horse-and-sword/U-MOWI6OAVKYFXLPUU-coder1/`):
+- Longest walk straight back on a march with no foe near, main and now; every company arrives when it does on main: 40 m to the rear 30.17 and 0.48 m; the same, then the old front 33.73 and 0.51; 30 m to the side 11.41 and 2.08; 60 degrees aslant 5.02 and 1.98; an order replaced half way 18.86 and 2.07; `army_refused_flank` 30.10 and 2.14.
+- 294 marches a company (0.5 to 45 m, 7 bearings, 6 facings), turns of more than 90 degrees and back within a second, main and now: 75 men 25 wide 202 and 93, 75 men 10 wide 184 and 140, 240 men 817 and 398; no single march has more than on main. Longest walk back 62.58 and 2.56 m, 22.63 and under 2.2, 62.59 and 3.63.
+- What stays over the 2 m of the content and a tenth: on marches that go mostly sideways men whose place moves slower than 0.35 m/s keep their front, as on main, and at most 14 walk 2.3 to 3.6 m back; with about half a turn left at the goal 9 or 10 of 240 walk about 2.25 m.
+- The front to a foe near by: with a foe's company within 26 m nobody turns about in the wheel at the goal, and the dead of 14 seeds are main's to the man in five staged cases (4 m march and foe at 10 m: 212 and 215, left and right). A company sent away with a foe close by pays for its turned backs, as the owner was told: 2196 dead against 2032 over eight cases at 20 s, measured before the mends.
+- Ten shipped battles end in main's exact state; one thread and four agree; a step costs 3.136 ms in the crush (main 3.117), 0.640 in the battle (0.632), 0.665 during the wheel (0.655), on deb38.
 
 ## Harvest
 <!-- Candidates found along the way. Finalize promotes or drops every unchecked item:
@@ -42,3 +47,6 @@ A coder builds it on `men-turn-when-sent-away`. Then a review, the gates and a c
      - [ ] backlog: …    → record backlog
      - [ ] process: …    → retrospective (change the process, or drop it)
 -->
+- [ ] decision: how far back a man's place will go is foretold by playing the company's march ahead by the rule it marches by, once a company, with nothing kept for each man
+- [ ] learning: two worlds made from one `Content` share its drills, so a test that changes a drill for one changes both
+- [ ] backlog: men who keep their front on a march that goes mostly sideways walk up to 3.6 m back; a small spread in when the men of a company turn; men in a wheel who face a foe that walks far back
