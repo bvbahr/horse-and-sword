@@ -166,21 +166,22 @@ int64_t pmr_udp_open(uint32_t address, int64_t port) {
 	return (int64_t)s;
 }
 
-// The address this machine speaks to `far` from, through `near`: 0, or -1 when it has no way there. A datagram socket
-// that is connected only chooses its route, sending nothing, and is then asked for its own name.
-int64_t pmr_udp_route_from(uint32_t far, uint32_t *near) {
+// The address this machine speaks to `remote_address` from, through `local_address`: 0, or -1 when it has no way there.
+// A datagram socket that is connected only chooses its route, sending nothing, and is then asked for its own name.
+// Windows' headers define `far` and `near` away, so no name here may be either.
+int64_t pmr_udp_route_from(uint32_t remote_address, uint32_t *local_address) {
 	if (!start_winsock()) return -1;
 	sock_t s = socket(AF_INET, SOCK_DGRAM, 0);
 	if (s == (sock_t)-1) return -1;
 	struct sockaddr_in end;
 	memset(&end, 0, sizeof end);
 	end.sin_family = AF_INET;
-	end.sin_addr.s_addr = htonl(far);
+	end.sin_addr.s_addr = htonl(remote_address);
 	end.sin_port = htons(9);
 	socklen_t length = sizeof end;
 	int64_t found = -1;
 	if (connect(s, (struct sockaddr *)&end, sizeof end) == 0 && getsockname(s, (struct sockaddr *)&end, &length) == 0) {
-		*near = ntohl(end.sin_addr.s_addr);
+		*local_address = ntohl(end.sin_addr.s_addr);
 		found = 0;
 	}
 	close_sock(s);
