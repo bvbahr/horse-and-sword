@@ -43,15 +43,19 @@ The trial is `shadows` in graphics/gfx-look.patch on the shelf: it draws the cas
 
 
 ## Next
-A coder builds it on branch far-shadows; then an independent review, the measurements, landing.
+It lands once the Windows build of the branch is through. Three small things are asked of the owner on the shelf, drive-calls/2026-12-31-far-shadows/, and hold nothing up: whatever they choose is new work.
 
 ## Evidence
-<!-- Proof against success_criteria: test runs, commits, measurements. -->
+- Reach and streaks: a test holds that a map covers the ground at least 95 m past what the camera looks at; stills before and after, in eight styles, by day, evening and midnight, looked at by the coder, the reviewer and the lead.
+- Weak card: `--near-shadows` draws one map. A frame of 5,000 soldiers at 1920x1080, old / three maps / one map: Intel HD 530 49.1 / 53.7 / 48.2 ms, rob1's Radeon 56.4 / 68.5 / 55.3 (from the build before the last change of code; the two agree to 0.06 ms on the Intel chip).
+- Added time: 0.36 ms on the RTX 3080 Ti at 3840x2160, four runs a client (0.32 to 0.68), 0.41 in a round at higher load. The processor's part on rob1 went from 6.2 / 7.9 to 6.5 / 8.2 ms, one run a client.
+- Standing still: a test creeps and turns the eye and sees the maps come off their whole texels. No seam found in stills. Motion was judged from stills 1/30 s apart, not live.
+- Tests seen to fail: fifteen rules broken one at a time by the coder. An independent review broke eighteen, of which the tests saw ten; each guard added for the rest was broken once and seen to fail.
+- Frame limits: within on all three scenes at 50128f7e, 2.1, 5.4 and 5.9 ms at the median against 16.67 (bench/results/gate.jsonl).
+- Other styles: five gain the same. `ink_banner` gains too, but its hard steps turn a spear's shadow into dots, which is asked of the owner. `baseline` has no shadows and is the same to the pixel.
+- Not checked: the owner's laptop with Iris Xe, and how far the shadows of the fallen reach, which nothing in the shipped content shows.
+- `mise run check` passed on d69da400, with main merged in.
 
 ## Harvest
-<!-- Candidates found along the way. Finalize promotes or drops every unchecked item:
-     - [ ] decision: …   → record decision
-     - [ ] learning: …   → record learning
-     - [ ] backlog: …    → record backlog
-     - [ ] process: …    → retrospective (change the process, or drop it)
--->
+- [x] decision: three maps of fixed reach, one for a weak card (D-SZWSNGP5GNYKEKV5)
+- [x] learning: a late loop of texture reads costs an Intel chip dear (L-WTTW4IKQVTC65CD2)
