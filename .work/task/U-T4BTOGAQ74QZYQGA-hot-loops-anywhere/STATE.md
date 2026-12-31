@@ -1,5 +1,5 @@
 ---
-phase: execute
+phase: finalize
 parent: U-JM45EQVSSFFE54JJ
 owner:
   - BR; agent1's lead
@@ -32,10 +32,24 @@ In 4 to 5 runs each on deb38.lan the flag was quicker than even the lucky place:
 On main `7fece2bd` (deb38.lan, 1 thread, medians of 5), with `-falign-functions=64` and this flag, the crush goes from 3.37 to 3.04 ms a tick and co-op from 1.32 to 1.20, the digests the same. `-falign-functions=64` alone makes every build equally slow (2.23 against 2.01 ms with both, on `60b21c75`), so this flag is the one that wins.
 
 ## Next
-A sonnet subagent measures the flag with and without the other beside it, and puts in the simpler of what wins. Then an independent review, and landing.
+Nothing: the measurement says why not, and both criteria are met.
 
 ## Evidence
 <!-- Proof against success_criteria: test runs, commits, measurements. -->
+A tick at p50 / p99, ms; one commit built as main builds it, with the flag, and with `-falign-functions=64` beside it:
+
+| | main | flag | both |
+|---|---|---|---|
+| deb38.lan, crush, 1 thread | 3.38 / 3.94 | 3.03 / 3.51 | 3.01 / 3.49 |
+| deb38.lan, crush, 4 threads | 1.34 / 1.55 | 1.21 / 1.44 | 1.20 / 1.36 |
+| deb38.lan, co-op, 1 thread | 1.33 / 2.02 | 1.19 / 1.84 | 1.21 / 1.83 |
+| gpc21, crush, 1 thread | 2.40 / 3.29 | 2.40 / 3.20 | 2.43 / 3.05 |
+| gpc21, co-op, 1 thread | 0.81 / 1.42 | **0.85** / 1.85 | 0.84 / 1.79 |
+
+- **The bound that broke:** co-op on gpc21, slower by 2.9 % or more in nine rounds of ten, about 4 % at the median, where 1 % was allowed. Seven of the rounds ran at a load of 3 to 4. A confirmation with a control was planned and never ran, since the machine did not get quiet.
+- **The client's processor time on rob1.lan**, main to flag: tiered 2.00 to 1.98, crush 5.64 to 5.56, follow 5.13 to 5.18 ms (0.97 %, where main against itself gives 0.9 %).
+- The digests are the same; the client grows by 1.3 % and the server by 1.8 %; a build takes as long.
+- The flag and its test are in `01ffee18`, taken back by `6c2eeee7`.
 
 ## Harvest
 <!-- Candidates found along the way. Finalize promotes or drops every unchecked item:
@@ -44,3 +58,5 @@ A sonnet subagent measures the flag with and without the other beside it, and pu
      - [ ] backlog: …    → record backlog
      - [ ] process: …    → retrospective (change the process, or drop it)
 -->
+- [x] decision: Linux builds do not use the flag
+- [x] backlog: bench:gate --compare builds both checkouts with one compiler
