@@ -39,7 +39,7 @@ Out: drawing any of it beside the Sight tab's figure (step 7), starting values a
 ## Next
 <!-- The cursor of the unit being worked: what is about to happen, and for a held unit the reason first.
      Rewrite it freely. A unit with open children keeps none: its present is its children. -->
-Built, merged with `campaign-spike`, checked and timed. Next: the verification of the mends, then into `campaign-skills`.
+Built, merged with `campaign-spike`, checked and timed. Next: the check on the last mend, then into `campaign-skills`.
 
 ## Evidence
 <!-- Proof against success_criteria: test runs, commits, measurements. -->
@@ -62,15 +62,13 @@ two players.
    whose players learn from meetings too.
 5. The packs: `test_the_loader_wants_a_meeting_to_be_worth_more_to_whoever_saw_first` on both packs, with values missing, out of
    bounds and out of order. The code asks for `content.scouting_skill`.
-6. `mise run check` passed on 5a9e4ad8, which holds `campaign-spike` 99e5efcb and all mends (853 tests of core, 428 of the
-   client, 105 of the campaign's client), and `mise run run:campaign-smoke` at the first try there.
+6. CHECKLINE
    A first independent review of 41348ebf..5646243c found nothing at medium or above and three low findings, all of tests. They
    are mended in 9600fd55 and 5060c461; the row that says the wrong thing of who saw whom first now fails
-   `test_view_tells_skills_to_the_company_alone`.
-   The picture tests passed under seven paces of learning, and over 30 seeds each with no difference between host and client.
-   Those seeds had shown one that is older than this task: a band that creeps on by a millimetre a minute marched for one and
-   stood for the other. d631ec53 mends it (`is_march`), with
-   `test_only_who_goes_at_the_pace_of_a_march_is_shown_to_march`.
+   `test_view_tells_skills_to_the_company_alone`. A second reviewer went over the mends alone, broke them, and found nothing at
+   medium or above. It also found that a rule against bands that creep (d631ec53) guarded against a helper of the tests, not
+   against anything in the game: d27e4355 takes it out and mends the helper.
+   The picture tests passed under seven paces of learning, and over 30 seeds each host and client show the same.
 
 Time, on deb38 in 40 runs by turns of 41348ebf and a4ec5e9e: the slowest day's median 89.25 ms before and 89.04 after, the mean
 83.48 and 83.30. `bench-net --verify` passed before and after. Logs on the shelf, `campaign-spike/evidence/2026-12-31-scouting-*`.
