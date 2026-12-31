@@ -1,5 +1,5 @@
 ---
-phase: execute
+phase: finalize
 parent: U-QR225ZH2H6TNE3D3
 owner:
   - BR
@@ -39,7 +39,7 @@ Out: drawing any of it beside the Sight tab's figure (step 7), starting values a
 ## Next
 <!-- The cursor of the unit being worked: what is about to happen, and for a held unit the reason first.
      Rewrite it freely. A unit with open children keeps none: its present is its children. -->
-Built, merged with `campaign-spike`, checked and timed. Next: the check on the last mend, then into `campaign-skills`.
+Done. Next: into `campaign-skills`.
 
 ## Evidence
 <!-- Proof against success_criteria: test runs, commits, measurements. -->
@@ -62,7 +62,8 @@ two players.
    whose players learn from meetings too.
 5. The packs: `test_the_loader_wants_a_meeting_to_be_worth_more_to_whoever_saw_first` on both packs, with values missing, out of
    bounds and out of order. The code asks for `content.scouting_skill`.
-6. CHECKLINE
+6. `mise run check` passed on f2690652, which holds `campaign-spike` 99e5efcb and all mends (852 tests of core, 428 of the
+   client, 105 of the campaign's client), and `mise run run:campaign-smoke` at the first try there.
    A first independent review of 41348ebf..5646243c found nothing at medium or above and three low findings, all of tests. They
    are mended in 9600fd55 and 5060c461; the row that says the wrong thing of who saw whom first now fails
    `test_view_tells_skills_to_the_company_alone`. A second reviewer went over the mends alone, broke them, and found nothing at
