@@ -1,5 +1,5 @@
 ---
-phase: initialize
+phase: execute
 parent: U-QR225ZH2H6TNE3D3
 owner:
   - BR
@@ -25,7 +25,7 @@ In: step 5 of the slice's `PLAN.md`, as "Weapon familiarity", "What a battle tau
 Out: drawing any of it (step 7), Scouting (step 6), the right height of the bars (step 8 measures; until then 2, 12 and 40 for novice, skilled and expert in both packs), a bar for Master (B-AXG5GSTEM4Y3IPCO), any change to the battle's ranks or factors.
 
 ## Context & constraints
-- Starts from the merge of task U-VMRZYO23NCG5Q5SS. There `BattleResult.tallies` is already for each person and weapon; `blows_by_skill` in `core/campaign_world/battle_spec.pmr` sums weapons into skills, and the kind of a weapon is `base.skills.weapons[weapon].proficiency`. Two weapons of one kind add up, as two of one skill do.
+- Starts from the merge of practice from blows (80f99b0f). There `BattleResult.tallies` is already for each person and weapon; `blows_by_skill` in `core/campaign_world/battle_spec.pmr` sums weapons into skills, and the kind of a weapon is `base.skills.weapons[weapon].proficiency`. Two weapons of one kind add up, as two of one skill do.
 - `credit_blows` in `growth.pmr` and `aftermath.learned` are what to extend. The bound of that list is seats times battle skills today and has to grow by seats times kinds of weapon.
 - The work of a battle is held to `GROWTH_WORK_MOST` for a skill; the same bound holds for each kind of weapon.
 - The practice of a person who never fought costs nothing: thousands of people have none.
@@ -40,7 +40,7 @@ Out: drawing any of it (step 7), Scouting (step 6), the right height of the bars
 ## Next
 <!-- The cursor of the unit being worked: what is about to happen, and for a held unit the reason first.
      Rewrite it freely. A unit with open children keeps none: its present is its children. -->
-Waits for the merge of U-VMRZYO23NCG5Q5SS into `campaign-skills`; then a coder starts on a branch of its own.
+A Claude coder builds it on branch `campaign-skills-familiarity`; then an independent review.
 
 ## Evidence
 <!-- Proof against success_criteria: test runs, commits, measurements. -->

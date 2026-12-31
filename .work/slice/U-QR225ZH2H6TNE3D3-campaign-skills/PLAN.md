@@ -19,7 +19,7 @@ done before step 2, since both need only step 1.
       work that one may count, at the fastest pace a pack may set, stay below that.
 - [x] 3. Tidying from the review of step 1, then into the battle: the connected players' people from `core/campaign_net/host.pmr` into `BattleSpec` and over its wire,
       fixture and assignments in `BuiltBattle.build`.
-- [ ] 4. Out of the battle: the tally by person and weapon in `core/net/fight.pmr` and its save, `BattleResult`, `foe_work` and
+- [x] 4. Out of the battle: the tally by person and weapon in `core/net/fight.pmr` and its save, `BattleResult`, `foe_work` and
       `stopped_part` in both packs, credit in `apply_combat_outcome`. The cause of a battle says blows landed, blows stopped
       and foes felled, in place of foes met, with bounds of their own. What was learnt is kept with the aftermath, in its
       digest, save and row, so that step 7 only has to draw it.
