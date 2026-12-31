@@ -24,19 +24,27 @@ pub fn scroll_area(section: pal::Section) -> layout::Id
 ```
 
 - A list that has its area to itself scrolls to 0, as now (`own_scroll` stays as it is).
-- A list that shares its area scrolls up until its field (section 4) is at the top of the view, and only if the field was above it. So a page turned from above moves nothing, as now. The parts of the ledger, five of the town's lists and the help page's lines and table are of this kind, and `own_scroll` gives them no area today; a second function, `shared_scroll`, names it. `scroll_area` is the one or the other.
+- A list that shares its area scrolls until its field (section 4) is at the top of the view, and only if the field was out of view. So a page turned from above, with the field in view, moves nothing, as now. The parts of the ledger, five of the town's lists and the help page's lines and table are of this kind, and `own_scroll` gives them no area today; a second function, `shared_scroll`, names it. `scroll_area` is the one or the other.
 - A short last page needs nothing: the layout holds the scroll within the content.
 
-**A second press.** After a turn from below the view jumps, and another row lies under the mouse. Who wants to go three pages on presses three times quickly, and in the ledger and among the bargains the second press would land on `Pay` or `Accept`, which are as wide as the list. Neither can be taken back. So after a turned page a press at the same place does nothing, until the mouse has moved off (12 units, what the map takes for a double click) or the wheel has turned. A button that is still under the mouse can be pressed again, so that where nothing jumps, quick presses turn page after page.
+**A second press.** After a turn from below the view jumps, and another row lies under the mouse. Who wants to go three pages on presses three times quickly, and in the ledger and among the bargains the second press would land on `Pay` or `Accept`, which are as wide as the list. Neither can be taken back. So for 0.30 s after a turned page a press within 12 units of the place is for the button that turned it, or for nobody. That is what the map takes for a double click.
 
 ```
-// palette.pmr: the press that last turned a page
-pub struct TurnPress { pub button: layout::Id, pub x: f32, pub y: f32 }      // CampaignUiState.last_turn: ?TurnPress
-// panels.pmr: the mouse as this frame is to take it
-fn held_back(ui_state: *mut pal::CampaignUiState, layout_st: *layout::State, pointer: layout::Pointer) -> layout::Pointer
+// palette.pmr: the page that was turned just now, and where
+pub struct TurnWait { pub section: Section, pub button: layout::Id, pub x: f32, pub y: f32, pub left_s: f32 }
+// in CampaignUiState: turn_wait: ?TurnWait, press_held_back: bool
+
+// panels.pmr: the mouse as the panels and the map are to take it
+pub fn let_through(ui_state: *mut pal::CampaignUiState, layout_st: *layout::State, pointer: layout::Pointer, dt_s: f32) -> layout::Pointer
 ```
 
-`BuiltFrame.build` gives the panels this pointer and hands it back as `BuiltFrame.pointer`. `main.pmr` asks that one whether the map was pressed, since a panel that has become shorter leaves the map under the mouse. Held back means `down` and `pressed` are false; hovering and the wheel work on. A press that began at the place and then slid off it counts as begun there.
+`main.pmr` calls it where it makes the pointer, so everything after it takes the same one. Held back means that `down` and `pressed` are false; hovering and the wheel work on.
+
+- It is decided once, when the press begins, and holds until the button is up. So a held-back press that slides onto a button does not press it.
+- A press that is held back starts the time anew. So a row of quick presses is covered to its end.
+- A press goes through when the button that turned the page still lies under the mouse and in view. So where nothing jumps, quick presses turn page after page. The layout may also move the view by itself, when a short page makes the content shorter; asking where the button is covers that too.
+- The wait ends early when the window loses the focus, when the list is no longer built, and when it begins anew (section 5). A press that is being held back stays so until the button is up all the same, or the rest of it would count as a new one.
+- `X` in the field turns no page and starts no wait. Nothing that can be pressed comes to lie under it.
 
 ### 2. Where the text comes from
 SDL's text-input events. They hold what the player's layout, dead keys and input method make of the keys, which no table of ours could. The editing keys come from the key-down events in the same queue, so both are taken in the order they were struck.
@@ -51,35 +59,61 @@ SDL's text-input events. They hold what the player's layout, dead keys and input
 
 The caret stays at the end. Moving it, selecting and the clipboard are more code than a search of a few letters is worth, and SDL's text events hold none of them.
 
-```
-// campaign_client/typing.pmr
-// Gives the keys to the field that is typed in, and tells of which list the text changed.
-pub #alloc fn take(window: *sdl3::GlWindow, ui_state: *mut pal::CampaignUiState) -> ?pal::Section
-pub #alloc fn take_keys(ui_state: *mut pal::CampaignUiState) -> ?pal::Section      // without the window, for the tests
-```
-
-`take` first starts or stops SDL's text input so that it follows `typing_in`, then takes what is in the queue from `EVENT_KEY_DOWN` to `EVENT_TEXT_INPUT`.
+SDL makes text only while its text input is on, and that is off until a field has been pressed. So a letter that comes in with the press itself has a key-down and no text. It is taken from the key: SDL's keycode is what the player's layout has on that key, and a printable ASCII one is added as it is. That goes for this one round of the loop only.
 
 ### 3. Who has the keyboard
-`main.pmr` calls `typing::take` right before `scroll::poll`. What is taken from the queue there never reaches `sdl3::pressed`, so the block of the keys needs no change for J, C, N, H, F1, Space, 1, 2, 3, Z, F, Home and Escape, nor for a key that somebody adds later.
+It is settled in the queue, before the game reads a key. Each round of the loop in `main.pmr` does this, in this order:
 
-- **Keys between the take and the poll.** `sdl3::poll` asks the system for events again, and drops letters. A key that arrives in between would be lost to the text and could stop the clock. So while typing goes on, `take_keys` puts SDL's own mark for the end of a poll (`EVENT_POLL_SENTINEL`) at the end of the queue. The poll stops there, and what comes later waits for the next take. Tried against SDL 3.2.10: it does, also with another pump in between.
-- **When the typing ends** in the middle of the queue, by Enter or Escape, the rest is left alone and is read as keys again. So Escape twice within a frame clears the text and closes the panel, as it does slowly.
-- **Keys that are held** (`sdl3::down`) do not go through the queue. They steer and turn the camera in one place in `main.pmr`, which already asks whether a panel is open. It asks for the typing as well, and its other branch stops a company that was being steered. Alt and Shift stay as they are: they change what the map shows and move nothing.
+1. `scroll::take` asks the system for events, once, and takes the wheel's.
+2. `typing::take` goes through the presses, keys and letters that are waiting, in their order, and puts SDL's own mark for the end of a poll (`EVENT_POLL_SENTINEL`) behind all that is left.
+3. `sdl3::poll` takes what is left, up to the mark. With a mark waiting, SDL does not ask the system again.
 
-Typing begins with a press on the field and with nothing else. It ends by a press anywhere else, which does there what it always does, by Enter, by Escape, and when the field is no longer there. That last is not a rule of its own: `BuiltFrame.build` starts each frame with nobody typing, and only a field that is built can say that it is typed in. So a closed panel, another tab, an encounter, an aftermath and a battle all end it.
+```
+// campaign_client/typing.pmr
+// Gives the keys to the field that is typed in, and leaves the others for the poll.
+pub fn take(window: *sdl3::GlWindow, ui_state: *mut pal::CampaignUiState, layout_st: *mut layout::State, width: int, height: int, scale: f32, scratch: *mut mem::Allocator)
+// The same without the window, for the tests: UI units for each unit of the window, and whether SDL made text of the keys.
+pub fn take_keys(ui_state: *mut pal::CampaignUiState, layout_st: *mut layout::State, units_x: f32, units_y: f32, makes_text: bool, scratch: *mut mem::Allocator)
+// Nobody types: there is no panel to type in.
+pub fn stop(window: *sdl3::GlWindow, ui_state: *mut pal::CampaignUiState)
+
+// panels.pmr: the list whose field lies at a place, as the last frame drew it
+pub fn field_at(layout_st: *layout::State, x: f32, y: f32) -> ?pal::Section
+
+// palette.pmr: whether keys that are held move the company and the camera
+pub fn keys_steer(self: *CampaignUiState, is_fighting: bool) -> bool
+```
+
+| In the queue | Somebody types | Nobody types |
+|---|---|---|
+| a press of the left button | the field at its place is typed in from here on, or none; the press stays in the queue | the same |
+| a key that goes down | goes to the field | stays in the queue |
+| a letter | goes to the field | dropped, as the poll does |
+| a press of another button | stays in the queue | the same |
+| anything else from `EVENT_KEY_DOWN` to `EVENT_MOUSE_BUTTON_DOWN` | dropped, as the poll does | the same |
+
+So a letter struck before a press goes to the old field, one struck after it to the new one, and after a press elsewhere the keys are the game's again, all within one round. What the field takes never reaches `sdl3::pressed`. The block of the keys needs no change for J, C, N, H, F1, Space, 1, 2, 3, Z, F, Home and Escape, nor for a key that somebody adds later.
+
+- **What stays in the queue** is taken out and put back, since SDL gives events by kind and not by place. The poll does not go by their order.
+- **When the typing ends** in the middle of the queue, by Enter or Escape, the keys after it stay. So Escape twice within a round clears the text and closes the panel, as it does slowly.
+- **The field that is seen** is what a press means: `field_at` asks for the boxes of the last frame, of the field and of the area that it scrolls in, which cuts it off. Nothing else can lie over a field: of the town's panel, a panel in the middle, an encounter and an aftermath only one is built at a time.
+- **Keys that are held** (`sdl3::down`) do not go through the queue. They steer and pan and turn the camera in one place in `main.pmr`, which already asks whether a panel is open. It asks `keys_steer` instead, which asks for the typing as well, and its other branch stops a company that was being steered. The typing was settled earlier in the same round, so a key that is held does nothing from the press on. Alt and Shift stay as they are: they change what the map shows and move nothing.
+- **Why the mark.** Without it the poll asks the system again, and drops letters: one that arrives in between would be lost to the text, and its key could stop the clock. The wheel's take would do the same if it came after the mark, and more: the state of the mouse would then be newer than its events, and a button would be down a round before it was pressed. With one question to the system in each round, state and events are of one moment, and what comes later waits whole for the next. So the mark is put also when nobody types.
+- **When the mark cannot be put**, with 65,535 events in the queue or no memory left, the poll asks the system once more, as it does today. A key of those microseconds is then the game's. Nothing hangs, so there is no branch for it.
+
+Typing begins with a press on the field and with nothing else. It ends by a press anywhere else, which does there what it always does, by Enter, by Escape, when its list begins anew (section 5), and when the field is no longer there. That last is not a rule of its own: `BuiltFrame.build` starts each frame with nobody typing, and only the field that is typed in, when it is built, says so again. So a closed panel, another tab, an encounter, an aftermath and a battle all end it.
 
 | State | How it looks | Goes to |
 |---|---|---|
 | No field: at most `ROWS_A_PAGE` things and no text | as before | Idle, when there are more things |
 | Idle, no text | iron border, `Search` in dim ink | Typed in, by a press on it. No field, when the things become few |
-| Idle, with text | iron border, the text, `X`, `n of m` | Typed in, by a press on it. `X`: typed in, no text |
+| Idle, with text | iron border, the text, `X`, `n of m` | Typed in, by a press on it; on `X` too, which also clears the text. Without its text, when the list begins anew |
 | Typed in | gold border, the text with a caret, `X` and `n of m` once there is a text | Idle, by a press elsewhere, Enter or Escape. Gone with its panel |
 
 Three cases that this does not cover by itself:
-- **A battle that starts while the window is minimised**, or no world to show: no panel is built then. So before the take, `main.pmr` ends the typing if there is no mirror to show or `battle_mode_active`. A battle takes several rounds of the loop to get ready, so SDL's text input is off before it reads its keys.
+- **No panel is built**: a battle that starts while the window is minimised, or no world to show. The boxes of the last frame then tell of fields that are gone. So `main.pmr` calls `stop` instead of `take` when there is no mirror to show or `battle_mode_active`. A battle takes several rounds of the loop to get ready, so SDL's text input is off before it reads its keys.
 - **The window loses the focus**: the typing goes on when it is back. SDL stops and starts its text input itself.
-- **Runs without a player** (`--frames`, the smoke run): the pointer is nowhere, so nobody types.
+- **Runs without a player** (`--frames`, the smoke run) call neither, as they read no keys.
 
 ### 4. Which lists, and what is matched
 **Every list has a field while it holds more than `ROWS_A_PAGE` things, has a text, or is typed in.** So a list of one page looks as before, and the search never takes the field away by making the list short.
@@ -135,11 +169,19 @@ long_list(mut ui, mut lists, mut scratch, pal::Section.LedgerPins, pins.len(), {
 ```
 pub searches:  [#enum_count(Section)]search::Text
 pub typing_in: ?Section
-// A list that is to tell of something else begins anew: at its first page, and with nothing left out.
+// A list that is to tell of something else begins anew: at its first page, with nothing left out, and nobody types in it.
 pub fn begin_list(self: *mut CampaignUiState, section: Section)
+// The fight that is open now, before it or after it, or -1.
+pub fn meet(self: *mut CampaignUiState, encounter_id: int)
 ```
 
-The ledger shows five lists at once and the recruiting tab three, so one text for a panel would empty the lists that the player does not mean. A text is kept when the panel closes, like the page: `Focus` closes the panel to show a town on the map, and who comes back wants the next match. The field and `n of m` say that rows are left out. `begin_list` is called where only the page was reset until now: `come_to` for the lists of a town, and another help topic for its lines and its table.
+The ledger shows five lists at once and the recruiting tab three, so one text for a panel would empty the lists that the player does not mean. A text is kept when the panel closes, like the page: `Focus` closes the panel to show a town on the map, and who comes back wants the next match. The field and `n of m` say that rows are left out.
+
+A list begins anew when it tells of something else, since a text for the one would hide the rows of the other:
+
+- the lists of a town, when the company comes to another (`come_to`);
+- the lines and the table of the help, with another topic;
+- the lists of a fight (the troops of both sides, the casualties, the spoils), when the fight is another one. `meet` takes the place of the lines in `main.pmr` that notice a new encounter. It is given the number of the active encounter, or else that of the aftermath: so a fight and its own aftermath are one, and an aftermath that comes without an encounter is a new one.
 
 A changed text opens the list at its first page (`open_at`). When rows come and go, the page is held within what is left, as now.
 
@@ -174,20 +216,25 @@ The dearest text is one letter that few names have. The bound was set before the
 A cache would have to notice every change of the world that changes a list, and would save a twentieth of the frame.
 
 ## Alternatives considered
-- **Letters from the keys themselves.** Wrong on every layout but one, and no dead keys.
+- **Letters from the keys alone.** Keycodes follow the layout, but not dead keys, the signs behind Shift and AltGr, or an input method. They serve where SDL has no text: for a letter that comes in with the press.
+- **SDL's text input on as long as a field is shown.** Every letter would have its text, but an input method would also get the keys that are meant for the game.
+- **The field takes the keyboard where it is built,** as a button takes a press. That is after the game has read the keys of the round, so `j` right behind the press opens the ledger. To silence the game for that round would lose the letter instead.
 - **Every key asks whether the player types.** A question at each place that reads one, forgotten at the next.
 - **Whether the player types as an argument of `sdl3::poll`,** or a poll of our own. The binding ships with the compiler, and the battle uses it.
+- **No mark, and the game's keys silent while typing.** The poll drops the letters that arrive between the take and its own question to the system.
 - **A field in `client/ui/widgets.pmr`.** Those widgets have a focus that keys move about, which the campaign's panels have not, and nothing in the battle or the menus takes text. When something there does, `search::Text` and `typing.pmr` can move.
 - **The search inside `long_list`, by a second block or a function value.** The language allows one block, and a function value cannot reach what the caller holds.
 - **A field on every list, always.** A list of three rows needs none, and the owner's lists of one page would look different.
 - **Matching all that a row shows.** `Stead 12` would then find everybody whose home it is, which is of use, but `12` would find skills, tolls and prices too, and all of it would have to be written out for every row and not only for those on the page. See the questions.
 - **A turn from below leaves the view at the end of the page,** so that the button stays under the mouse and needs no guard. Then who reads has to scroll up after each turn, which is what the owner wants to be rid of.
+- **Presses held back until the mouse moves.** Who has read for a minute and presses where the mouse lies means it.
 - **Only the four buttons below, without the words.** Another function, to tell less.
 - **Clearing all texts when a panel closes.** Loses the search at each `Focus`.
 
 ## Risks & open questions
-- **`EVENT_POLL_SENTINEL` is SDL's own.** It is public, but its use here is not written down there. `typing_test.pmr` holds it to what is needed, so an SDL that behaves otherwise fails a test.
-- **A key that is held when the typing ends counts again as held.** Who ends the typing with W down marches. That is one frame's difference to pressing it then.
+- **`EVENT_POLL_SENTINEL` is SDL's own.** It is public, but its use here is not written down there. Tried against SDL 3.2.10: events that are put back and a mark behind them come out of one poll, and what is queued after the mark comes out of the next. `typing_test.pmr` holds it to that, so an SDL that behaves otherwise fails a test.
+- **A letter that comes in with the press is the plain one of its key.** Shift and dead keys do not count for it. The search does not go by case, and the next round has SDL's text.
+- **A key that is held when the typing ends counts again as held.** Who ends the typing with W down pans. That is one frame's difference to pressing it then.
 - **An input method's unfinished text is not shown in the field.** Its own window shows it. No name can hold such letters today.
 - **The other branch.** `campaign-skills-screens` adds two lists. See PLAN, "When the two branches meet".
 - For the owner, each with what is built unless they say otherwise:
