@@ -1,5 +1,5 @@
 ---
-phase: execute
+phase: finalize
 parent: U-QR225ZH2H6TNE3D3
 owner:
   - BR
@@ -41,15 +41,20 @@ Out: values and pace (step 8), the Sight tab (B-L7F6VEV3W2DQJ4VJ), gear, any cha
 - Decisions: D-KFSHJL3IKMMU7E5P, D-O6FWF2GJDJIBYTJA, D-7L52R77YM5E56AE5, D-276EKLXEQU6ORKZO. Learnings: L-GO3UXRSTZW5XNQAK for the picture test.
 
 ## Next
-A coder builds it on branch `campaign-skills-screens`.
+Close, and merge into `campaign-skills`.
 
 ## Evidence
-<!-- Proof against success_criteria: test runs, commits, measurements. -->
+On the code of 452e128c, which holds `campaign-skills` with Scouting as it was closed:
+- **`mise run check`** passed: core 853 tests, client 428, campaign client 124 and the smaller suites, none failed. **`run:campaign-smoke`** passed at the first try (41 battle frames, aftermath reached, no fault of the graphics library).
+- **Ledger, aftermath, help:** the eight tests of `campaign_client/skills_test.pmr` read all that is written there, for both seats and in three windows; the picture test wants every new kind of line in both packs, compares host and client, and has a skill without a last cause. Pictures of both packs: `campaign-spike/evidence/2026-12-31-skills-screens/` on the shelf; their scores and lessons are staged.
+- **Names:** the loader's tests refuse a rank or kind left out, named twice or unknown, an empty name, and a first rank that is not the battle's default at 0.
+- **Smallest window:** at 800x600 casualties, lessons, spoils and all buttons are in reach, with the longest lists. The help page is not: every page with a table runs over the edge there, as before (B-H6TR6TXVP733YSEK).
+- **Frame on deb19** at 1920x1080, three rounds, both packs and the big map (`bench-panels-deb19.log` beside the pictures; measured before the mends of the review, which add no work to a frame): the processor's frame has at most 2.19 ms at the 99th percentile and 5.8 ms at the longest, against 8.0 and 12.0. The Intel card's whole frame with the ledger open is 17.3 ms in the vale at the 99th percentile, the same as before this task (`bench-before-after-deb19.log`), and up to 18.2 ms in `vale_alt`; the 16.67 ms of U-KP5QYBLBPWI2HXXB are for the map without a panel, where it has 12.3 to 13.4 ms.
+- **Picture test over 40 seeds and pack**, old code beside new: 9 and 8 of 80 fail, always for one of the three older lines of B-RFGNTMTUHU6K52BL; host and client never differ.
+- **Independent review** (a Claude that wrote none of it) of 36a163e6..7ad6f1e7: nothing at medium or above. Mended of its low findings, in 452e128c: the ledger showed a player whose own character is elsewhere the pack's scores of the others as if they were today's; the help did not say that a party met within the last day teaches nothing; three breaks that no test noticed, each tried again and noticed now. Left as they are: a bar below 0.05, which reads as 0.0, and two ranks of equal worth, of which no pack has any.
 
 ## Harvest
-<!-- Candidates found along the way. Finalize promotes or drops every unchecked item:
-     - [ ] decision: …   → record decision
-     - [ ] learning: …   → record learning
-     - [ ] backlog: …    → record backlog
-     - [ ] process: …    → retrospective (change the process, or drop it)
--->
+- [x] decision: each pack names ranks and kinds of weapon, and begins with the rank everybody has: D-MZX5EBYH72HODUCS
+- [x] learning: a line of text more moves the course of the picture test, and what fails is compared before and after: L-GO3UXRSTZW5XNQAK
+- [x] backlog: help tables and the map's bar in a window of 800 pixels: B-H6TR6TXVP733YSEK
+- [x] a gain too small for one decimal, for step 8: noted in the slice's `PLAN.md`

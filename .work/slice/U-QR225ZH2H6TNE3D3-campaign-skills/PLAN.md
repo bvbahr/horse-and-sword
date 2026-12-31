@@ -28,15 +28,13 @@ done before step 2, since both need only step 1.
       goes, and D-O6FWF2GJDJIBYTJA takes the place of the decision before it.
 - [x] 6. Scouting: its moment of work, once a day for each party met, its credit, its cause in the save, the digest and the row,
       and the company sees with the best eyes in it.
-- [ ] 7. What the player sees: the aftermath lines, the skills page with scores and ranks, Help. The picture test covers a
-      missing last cause from here on. Built on the pages that stage P4 of U-KP5QYBLBPWI2HXXB brings to `panels.pmr`, which goes
-      first (agreed with its lead, 2026-12-31); in `build_ledger_body`, `build_aftermath_modal` and `build_help_body`.
-      Ranks and kinds of weapon have ids and no names to show yet, in `content/battle/skills.json` and in the packs. The next
-      rank is the first entry of `weapon_ranks` above the practice. Help says nothing of ranks yet.
+- [x] 7. What the player sees: "Skills" in the ledger, "Lessons" after a battle, a help page with the ranks. Each pack names ranks
+      and kinds of weapon in its own words (D-MZX5EBYH72HODUCS).
 - [ ] 8. Starting values of 10 to 15 in both packs, and the pace: measure how much of the foes' health one seat takes in a
       campaign battle, with the seat played by the net bench's bot, which strikes whenever it can and guards against what it sees
       (`bench/net/melee_run.pmr`), beside what an ordinary soldier in the same place takes, set `foe_work` by it, and keep the table of scores and ranks after so many battles. Show that a company
-      which starts so can get through its first days.
+      which starts so can get through its first days. The screens show a score with one decimal, so a gain below 0.05 reads
+      "48.0 to 48.0" after a battle: see at which scores the chosen pace comes to that.
 - [ ] 9. Budgets on deb38.lan; merge `campaign-spike` in, tests, its lead's yes, merge; the owner's playtest sheet, which asks
       among other things whether the factor should slide between ranks and whether guarding should teach. It also tells the owner
       that a band from which the company withdrew can be met again after four hours, with its standing men whole, and teaches
