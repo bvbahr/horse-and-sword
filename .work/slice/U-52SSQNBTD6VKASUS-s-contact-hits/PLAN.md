@@ -9,7 +9,9 @@
 - [x] Rule for a blow that starts inside a comrade: it is blocked, as decided and as `core/battle/strikes.pmr` on main has it (the owner, 2026-12-30, on the shelf's `drive-calls/2026-12-30-contact-in-a-crush/`, knowing that 81 of 5000 then die in the 20 s crush against 1194 today). No code change
 - [x] Task 5 (`U-S7CIYEA4G35ZRLLO`, `task/player-rewind-contact`, merged `f428c486`): `rewind::History` (`pose`, `active_slot`), tick-by-tick `fight::judge_blows` (`Pending.next_tick`), `fight::judge_strikes` (`Strike.strike_tick`), enemy-only `AT_YOU` guard in `core/net/snapshot.pmr` (`host.struck`); tests that `stopped` is set for a blow left to the host, and that a striker whose drawn weapon is not in slot 0 deals and tells of the right one
 - [ ] Task 6 (`U-2NEBK3IGDBHIVDC3`, `client-non-guard-stops`): non-guard contact stops in `client/{stops, served, pose}.pmr`, preserving `client/parry.pmr` (after `5h` Task A and `5n` Step 2 land)
-- [ ] Task 7 (`contact-hits-enable-and-trials`): first make the cramped choice keep to the rule's "thrusts that fit the space": in the crush 21,546 of 22,966 thrusts start inside a comrade, who stands where the drawn-back hand goes, and are blocked, while 3,909 of 19,040 overheads hit, so a soldier with a comrade there should not pick the thrust (measure what that does to the crush and the battle); then count hits by touch in `bench/battle/{main,workload}.pmr` (they read `w.blow`), have `client/observer.pmr` run `strikes::stand` and `strikes::strike` and take its hits from the touch (nobody is hurt there until then, and two of its tests fail with the flag on), enable `contact_hits: true` + tuned `cramped` radii, run `bench:trials`, `deb19` `bench:gate`, `bench:net`, `net:hash`, and post an independently reviewed `dert` sheet under `drive-calls/` for owner approval before merge
+- [ ] Task 7a (`U-KITSXOCYJXDH3JOO`, `thrusts-that-fit`): make the cramped choice keep to the rule's "thrusts that fit the space": in the crush 21,546 of 22,966 thrusts start inside a comrade, who stands where the drawn-back hand goes, and are blocked, while 3,909 of 19,040 overheads hit; measured in the crush and the battle
+- [ ] Task 7b (`U-AVSPG63QZWPSWJMM`, `contact-seen-and-counted`): the mend and the tests below; hits counted by touch in `bench/battle/{main,workload}.pmr` (they read `w.blow`); `client/observer.pmr` runs `strikes::stand` and `strikes::strike` and takes its hits from the touch (nobody is hurt there until then, and two of its tests fail with the flag on)
+- [ ] Task 7c (`contact-hits-enable-and-trials`), after both: enable `contact_hits: true` + tuned `cramped` radii, run `bench:trials`, `deb19` `bench:gate`, `bench:net`, `net:hash`, and post an independently reviewed `dert` sheet under `drive-calls/` for owner approval before merge
 
 ### Known before Task 7
 Found while Task 5 was built and reviewed, each to be weighed or shown to the owner before `contact_hits` goes on:
@@ -17,12 +19,17 @@ Found while Task 5 was built and reviewed, each to be weighed or shown to the ow
 - Blades that pass through the player on their screen with nothing told, since the battle never had them touch: 9 beside 44 told at 100 ms, 24 beside 38 at 200 ms, all in the player's favour.
 - A player who lies about their place within the allowed 1 m hurts with 26 of 76 staged sword blows, against 10 honest ones. Main has the same limits.
 - A blow the player parried on their own screen can go on in the battle to somebody behind them: at most 0, 1, 5 and 1 blows at 1, 3, 5 and 6 ticks of delay, beside 83 to 104 told.
+- To mend first, found by the review of Task 6 (contact on only): the player's screen meets one who fell on the move where they were last told to stand, one or two ticks back, since a snapshot sends the fallen there (`rest_x` in `core/net/snapshot.pmr`). A rider at a gallop is 0.25 to 0.5 m off, and 5 of 504 staged blows end otherwise than the host rules. The mend is in `next_near` and `drawn_by` of `client/served.pmr`: carry the fallen on by their last motion, and leave out a later state in which they are dead; all 504 agree then. Diff: `gpc21:/scratch/agent2/horse-and-sword/U-2NEBK3IGDBHIVDC3-review1/mend-fallen.diff`.
+- Tests to add with it, since these breakages go unseen: the fallen placed a tick back; a fallen rider's horse facing east; others only carried on by their speed and never placed between two states; no limit on carrying on past the last state (one scene with a rider who falls while changing speed shows the most of them); the avatar's halt and speed taken from the state and not from the prediction; a ruling of "not stopped" that moves a stop which stays drawn (`client/stops.pmr`).
+- Seen in Task 6's films, for the owner's sheet: a blow begun inside a comrade looks like one given up, and is the most common stop in a crush; outside first person a stop has no sign; a sleeve fills the view after a flick of 90 degrees, an arm at 170; the blade jumps when a ruling of "not stopped" comes in the frame of the landing.
 
 ## Children
 - `U-ABGZPVLRYKNDBM25` (`task/strikes-and-runner`) — closed, merged `46cf04f8`
 - `U-LNAQXX26NWDSTRH3` (`task/contact-save-v31`) — closed, merged `17c60a10`
 - `U-S7CIYEA4G35ZRLLO` (`task/player-rewind-contact`) — closed, merged `f428c486`
 - `U-2NEBK3IGDBHIVDC3` (`task/client-non-guard-stops`) — active
+- `U-KITSXOCYJXDH3JOO` (`task/thrusts-that-fit`) — active
+- `U-AVSPG63QZWPSWJMM` (`task/contact-seen-and-counted`) — active
 
 ## Verification
 - Criterion 1 (D-ENMXGY6ZVKDLQPSP physical contact & D-2YLXXFG42LOA5CWF horse stop): proven by Tasks 3, 4, 5 unit/integration tests and Task 7 `bench:trials`.
