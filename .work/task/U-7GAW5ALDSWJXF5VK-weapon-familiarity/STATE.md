@@ -1,5 +1,5 @@
 ---
-phase: execute
+phase: finalize
 parent: U-QR225ZH2H6TNE3D3
 owner:
   - BR
@@ -40,7 +40,7 @@ Out: drawing any of it (step 7), Scouting (step 6), the right height of the bars
 ## Next
 <!-- The cursor of the unit being worked: what is about to happen, and for a held unit the reason first.
      Rewrite it freely. A unit with open children keeps none: its present is its children. -->
-Built on branch `campaign-skills-familiarity`. Next is an independent review, then the merge into `campaign-skills`.
+All criteria are met; it closes with the merge into `campaign-skills`.
 
 ## Evidence
 <!-- Proof against success_criteria: test runs, commits, measurements. -->
@@ -53,7 +53,7 @@ Built on branch `campaign-skills-familiarity`. Next is an independent review, th
 - The old way is gone (6): `git grep familiar_rank` finds it in records alone, and D-O6FWF2GJDJIBYTJA takes the place of D-M76JQUHIF7LXDLQJ.
 - The runs (7): `mise run check` passed on d1b57d9f, and `mise run run:campaign-smoke` on the same code passed at its first try, on gpc21 at a load of 39 (41 battle frames, aftermath, no GL errors).
 - Review of 4682b979..2fe42aee by an independent Claude: nothing at medium or above, one low finding and nits. The reviewer broke the code in 27 places; tests caught 26, and the one that got away (the length of the practice in the digest) costs nothing they could find. The low finding was that three tests stopped for bars which the loader takes; mended with the cheap nits in 3bb83316, and those tests pass with bars of 0.4, 12, 40 and of 70, 150, 400 in both packs.
-- On the merged code, with `campaign-spike` at dbb4807f in it: `mise run check` passed on 41348ebf (core 824, client 399, campaign client among the rest), and the campaign smoke passed at its first try (41 battle frames, aftermath, no GL errors).
+- On the merged code, with `campaign-spike` at dbb4807f in it: `mise run check` passed on 41348ebf and again on 51f5bc18 (core 824, client 399, campaign client among the rest), and the campaign smoke passed at its first try (41 battle frames, aftermath, no GL errors).
 - Blows by contact, which came with that merge, are practice too: `test_a_players_blow_counts_where_it_reaches_a_foe` in `core/net/contact_blows_test.pmr`, seen to fail on four breaks of the code.
 - Second review, of that merge and the mends, by the same reviewer: nothing at medium or above. Its low finding was that two tests also go by `foe_work` and by how far apart the bars are, which step 8 will move; mended, and both pass with `foe_work` at 0.1 and at 60 and with bars close together or far apart, in both packs. What it saw with contact switched on is B-MA7PDVIRPIGQOWNV. The rest are nits that cost nothing.
 
