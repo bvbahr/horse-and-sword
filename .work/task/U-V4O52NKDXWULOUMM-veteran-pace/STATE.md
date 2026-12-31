@@ -1,0 +1,51 @@
+---
+phase: execute
+parent: U-JM45EQVSSFFE54JJ
+owner:
+  - BR
+  - claude (agent2)
+created: 2026-12-31
+success_criteria:
+  - 'content/battle/skills.json holds the setting the owner chose on 2026-12-31: slow_at_zero 2.2, min_multiplier 0.25, half_gain_above_neutral 20'
+  - run:observe shows a veteran striking about every 0.7 s and a beginner about every 2.6 s, and can still show the pace of before beside it
+  - mise run check passes on the code merged with main
+---
+
+# task/veteran-pace
+
+## Purpose
+A veteran should feel unfair to meet: the owner found the difference between a veteran and a beginner too small, and chose a stronger one.
+
+## Scope
+In: the three values of the pace in `content/battle/skills.json`; the pace of before as a preset of `run:observe`, in place of "wide", which is now the weaker of the two.
+Out: any other effect of skill in battle (harder blows, a quicker guard), which the owner may still want as a step of its own.
+
+## Context & constraints
+- The owner's answer of 2026-12-31 to the question `veteran` on gpc21:/opt/coding/share/horse-and-sword/drive-calls/2026-12-30-campaign-skills/campaign-skills.ask.json: "strong".
+- Only fighters with a skill of their own are touched. Everybody else is neutral at 50, where the pace is the weapon's own at every setting.
+
+### Origin
+Promoted from backlog: B-QEGKELOFXAKGIQC2 Tune Model C novice-vs-veteran attack-cadence spread wider
+
+### Why
+In the initial blind playtest (society/skills-cadence-bout.answers.jsonl), BR found the baseline novice-vs-veteran cadence difference (56t vs 34t on swordsman) noticeable but too subtle and noted that a veteran vs novice should feel decisive ("unfair"). The baseline shipped in U-2HTHZVYAUZKES26M is accepted as good enough to merge alongside the M vs N observer fixture; a dedicated tuning pass should use mise run run:observe and --cadence A/B curves to settle shipped content/battle/skills.json values.
+
+### Notes
+Baseline content/battle/skills.json ships neutral_applied=50.0, slow_at_zero=1.40, min_multiplier=0.50, half_gain_above_neutral=60.0. Ephemeral --cadence wide preset in dev/observe_bout.py tests slow_at_zero=1.85, min_multiplier=0.35, half_gain_above_neutral=35.0.
+- 2026-12-30: asked again on gpc21:/opt/coding/share/horse-and-sword/drive-calls/2026-12-30-campaign-skills/campaign-skills.ask.json (question veteran), with bouts at four settings.
+- 2026-12-30, 20 fights each at four settings of the pace: 90 beats one ordinary soldier (50) every time and two never, and so does 120, so pace alone will not make a veteran win against two; harder blows or a quicker guard would have to. Logs in bouts/against-soldiers/ beside the sheet.
+
+
+## Next
+Read the pace off `run:observe`, then the check, a review and landing.
+
+## Evidence
+<!-- Proof against success_criteria: test runs, commits, measurements. -->
+
+## Harvest
+<!-- Candidates found along the way. Finalize promotes or drops every unchecked item:
+     - [ ] decision: …   → record decision
+     - [ ] learning: …   → record learning
+     - [ ] backlog: …    → record backlog
+     - [ ] process: …    → retrospective (change the process, or drop it)
+-->
