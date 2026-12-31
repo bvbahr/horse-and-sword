@@ -28,10 +28,25 @@ Out: turning `contact_hits` or `cramped.side_m` on for good; the rule that a blo
 - The figures so far, one run each, are on the shelf's `drive-calls/2026-12-30-contact-in-a-crush/` (`figures.md`, and the patch that counts).
 
 ## Next
-With a coder.
+Reviewed on `bad1b5fb`: no fault in the game code. The coder adds the test that is missing (no test holds the tighter search for weapons held out). Then that alone is looked at again, every gate and the sim gate on deb19 run on the last commit, and it lands with `contact_hits` off.
 
 ## Evidence
-<!-- Proof against success_criteria: test runs, commits, measurements. -->
+By the coder on `a35b5f5a`, before main's new riding was merged in (programs and figures in `gpc21:/scratch/agent2/horse-and-sword/U-KITSXOCYJXDH3JOO-coder1/`), contact on, box 1.15 / 1.10 / 0.65 m, means of 8 re-seeded battles, before and after:
+- Crush of 20 s: dead 77 and 155; blows that start inside anybody but the foe struck at 70.6 and 48.8 %; hits 9.1 and 13.3 %. Battle of 2 minutes: dead 258 and 399; 55.2 and 33.3 %; hits 16.0 and 23.1 %.
+- The gain comes from overheads in place of thrusts: thrusts are 0.4 % of the blows in the crush now, 5 % on foot and 20 % of riders' in the battle. Of those still begun 17 to 47 % start inside somebody who moved during the wind-up.
+- Tried and dropped: asking about the overhead too (same dead, three times the searching); carrying people on foot on by their speed (45 % of their thrusts inside comrades, not 21); carrying no horse on (44 %, not 26); other radii (no difference); no box (143 and 334 dead).
+- Waiting 5 ticks where nothing fits: 155 and 426 dead, 9.1 and 19.6 % wasted, but the crush begins 23,539 blows in place of 41,839 and people stand and wait. The owner's call, on the sheet of Task 7c.
+- Tick on deb38: crush 5.906 to 6.033 ms at one thread, 2.188 to 2.191 at four; battle 2.109 to 2.151 and 1.185 to 1.189.
+- Contact off: main's digests in crush, bench and coop, main's net:hash. 25 breakages, each caught by a test.
+
+By a reviewer who did not write it, on `bad1b5fb` with main's new riding in it (scripts and figures in `gpc21:/scratch/agent2/horse-and-sword/U-KITSXOCYJXDH3JOO-review1/`):
+- The search misses nobody: the same touches as a search of everybody within 20 m over seven scenarios, about 1.2 million strike ticks, and the question about room likewise.
+- What the question calls starting inside is what the ruling calls it, every time. Wrong forecasts of where people will stand: 6.7 % on foot, 19.9 % for riders in a charge, 22.7 % for other riders (33.5 % for riders if no horse is carried on).
+- 6 seeds, main and branch: crush dead 76 and 154, starts inside 70.5 and 48.9 %, hits 9.1 and 13.3 %; battle dead 260 and 401, 55.1 and 33.4 %, 16.1 and 23.2 %; riders 65.5 and 57.2 % inside. Neither side is better off (76 and 78, 202 and 200 dead).
+- Contact on, 1, 3 and 4 threads give the same digests, and four saves play on the same. Contact off, 28 scenarios have main's digests.
+- Tick on deb38, contact on: crush +3.5 % at one thread (5.883 to 6.089 ms) and +2.2 % at four, battle unchanged. Contact off: no cost to be seen.
+- Every subset of the sword's, spear's and lance's aims still strikes, and only with an aim on offer.
+- Every gate passed on `bad1b5fb` but one test of the smoke runner, which gave a stub server 0.3 s to start on this host at a load of 110; mended in `5cc324b7`.
 
 ## Harvest
 <!-- Candidates found along the way. Finalize promotes or drops every unchecked item:
@@ -40,3 +55,6 @@ With a coder.
      - [ ] backlog: …    → record backlog
      - [ ] process: …    → retrospective (change the process, or drop it)
 -->
+- [ ] decision: whether a blow fits is asked in the strike phase, once everybody has moved, and the overhead is the last resort that is not asked about
+- [ ] learning: carrying people on foot on by one tick's movement makes the forecast of where they stand worse, for horses it helps
+- [ ] backlog: half the riders' overheads still start inside a comrade; one in five overheads on foot in the battle starts inside the very foe struck at; feints in a crowd become late overheads; the judge of players' blows in `core/net/fight.pmr` still uses the wider search

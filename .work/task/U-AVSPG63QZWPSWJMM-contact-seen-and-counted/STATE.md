@@ -26,10 +26,16 @@ Out: turning `contact_hits` on; new signs on the screen; how soldiers pick their
 - Branch `contact-seen-and-counted` from `client-non-guard-stops` (`727090d9`), which is sound and lands first, in `gpc21:/scratch/agent2/horse-and-sword/contact-seen-and-counted`.
 
 ## Next
-With a coder.
+Built (`c61de0f1`); main merged in as `e3885b68`. Every gate and the frame gate pass on it. A fresh reviewer looks at it. Then one fix round if needed, and it lands with `contact_hits` off.
 
 ## Evidence
-<!-- Proof against success_criteria: test runs, commits, measurements. -->
+By the coder on `c61de0f1` (scripts, logs and films in `gpc21:/scratch/agent2/horse-and-sword/U-AVSPG63QZWPSWJMM-coder1/`):
+- The review's 504 staged blows at riders who fall all end as the host rules (500 before). Each breakage the slice's PLAN lists as unseen fails a test, 18 in all with the coder's own.
+- `sim::resolve` writes what came of each soldier's blow in `w.came`, neither saved nor hashed; the watching view, the trials and `--workload` read it, and hits are held against the health lost and the dead by a test. The readout and the bench agree in every bucket of a filmed crush.
+- Contact off: `render_gate_melee` 150 and `observe_2v2 --observe` 250 frames byte for byte the same, 207 lines of bench figures the same, main's net:hash at one thread and four.
+- Contact on, filmed crush of 11 s, 72 a side: of 810 blows begun 481 start inside somebody, 112 are stopped by a comrade, 95 hit. The same duel takes a median of 55 s, off 21 s (40 trials each; the better one wins all).
+- Not covered: one who falls in a tick no snapshot tells stands a tick longer on the player's screen (103 of 864 blows where every fall is staged so); a horse halted in one tick whose rider falls in the next (26 blows of a wider sweep).
+- On `e3885b68`, with main merged in: all 13 gates pass, and the frame gate is within its limits (3.34 / 5.50, 5.64 / 8.91 and 5.74 / 9.24 ms at p50 / p99 in the tiered, follow and crush scenes; limits 16.67 / 33.30).
 
 ## Harvest
 <!-- Candidates found along the way. Finalize promotes or drops every unchecked item:
@@ -38,3 +44,6 @@ With a coder.
      - [ ] backlog: …    → record backlog
      - [ ] process: …    → retrospective (change the process, or drop it)
 -->
+- [ ] decision: what came of a blow is told once, by `sim::resolve` in `w.came`, for whoever counts or shows it
+- [ ] learning: `swing_started` is cleared for those who fall, so swings are counted before `resolve`
+- [ ] backlog: the tick of a fall on the wire; a scene for the bench with a blow of the rear rank
