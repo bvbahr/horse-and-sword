@@ -26,6 +26,7 @@ Out: the shadows, the grass and the glow; a block shader in parts (B-QK2QSKFZ2LS
 - D-BL4EQ7G7ZG3F3M3I and D-BVLTGV3LTDOXIAG7 set the limits and the hosts. rob1 is measured under its lock (L-LMYAORUVHO3EOSPP), and its two chips as L-IQDG4DGGZLUJTBTG says.
 - L-4JVKHUTOUMHGEHVO: the memory that the threads write to decides what the card pays. L-PUYFYANPURGO4E47: compare two ways within one frame.
 - The campaign draws through the same block program on its own branch (U-KP5QYBLBPWI2HXXB) and waits for nothing here: its lamp list works with either way of handing over a block. Tell its session when the buffer texture has landed, since it moves its own drawing over then.
+- The campaign's own renderer draws with SKY_VERT and POST_FRAG too, so a change to either is told to its session before it lands. It splits the block shader in client/shaders.pmr (P3.4, branch campaign-p3-programs) while the buffer texture changes how BLOCK_VERT gets its block: agree on the order with it before starting (2).
 - Threads were tried on Linux only; Windows and macOS have to be thought of.
 
 ## Evidence
