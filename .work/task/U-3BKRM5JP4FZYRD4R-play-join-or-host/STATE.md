@@ -34,10 +34,10 @@ Out: what the code is and how a host is opened to the internet (U-OEMJQUXPKDAA5J
 - Design by an opus subagent, code by a sonnet subagent, both at effort xhigh; reviews by GPT 6.3 astra through pi (the owner, 2026-12-31).
 
 ## Next
-The design and the plan are settled, after GPT 6.3 astra's review and its check of the mends (gpc21:/opt/coding/share/horse-and-sword/play-join-or-host/reviews/). PLAN's step 1, the window by itself, is being built by a sonnet subagent; its pictures go on a sheet for the owner, with the two questions at the end of DESIGN.md. Steps 2 to 7 wait for U-OEMJQUXPKDAA5JMN on main.
+The design and the plan are settled, after GPT 6.3 astra's review and its check of the mends (gpc21:/opt/coding/share/horse-and-sword/play-join-or-host/reviews/). PLAN's step 1, the window by itself, is built and reviewed on this branch. The owner is asked about its look and words, and how the host finds the address outside, on gpc21:/opt/coding/share/horse-and-sword/drive-calls/2026-12-31-start-screen/start-screen.ask.json (`start-screen`, `outside-address`). Steps 2 to 7 wait for U-OEMJQUXPKDAA5JMN on main, not for the answers: only the words and the way to the address hang on those.
 
 ## Evidence
-<!-- Proof against success_criteria: test runs, commits, measurements. -->
+- Step 1: `mise run check` passed on `2ff73eb8` (2026-12-31), with main `c75e3fad` merged in. GPT 6.3 astra found three medium and three low faults, all mended; its reviews lie beside the sheet, in `reviews/`.
 
 ## Harvest
 <!-- Candidates found along the way. Finalize promotes or drops every unchecked item:
@@ -52,6 +52,7 @@ The design and the plan are settled, after GPT 6.3 astra's review and its check 
 - [ ] learning: pomar gives an arena back only when the process ends, and a process may have 1024
 - [ ] learning: on X11 a copied text is gone once the program it was copied in closes
 - [ ] learning: the options screen's foot has room for one more button, not two
+- [ ] learning: the client expands `stage::show_with` seven times, and an eighth fails `--deny-warnings`
 - [ ] backlog: ask a public service for the address outside, if the owner wants it
 - [ ] backlog: save a battle hosted from the screen
 - [ ] backlog: tell friends that the host has ended the battle

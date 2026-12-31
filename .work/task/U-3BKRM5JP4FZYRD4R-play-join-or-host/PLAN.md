@@ -20,7 +20,7 @@ A test that needs a window opens SDL's offscreen one, as `client/render_linux_te
 
 **`client/ui/start.pmr`**, new, after the pattern of `client/ui/notice.pmr`: a `build` that is pure and a `frame` that draws it.
 - `Start { page: First | Hosting, over_battle: bool, says: ?Str, reason: Str, home: ?Str, outside: ?Str, ... }`, the lines as plain text.
-- `frame` gives what was pressed: `Nothing, Alone, Join, Host, Options, Quit, CopyHome, CopyOutside, Paste, Back, Begin, End`. It does nothing itself: the clipboard, the network and the host are the caller's.
+- `frame` gives what was pressed: `Nothing, Alone, Join, Host, Options, Quit, CopyHome, CopyOutside, PasteHome, PasteOutside, Back, Begin, End`. It does nothing itself: the clipboard, the network and the host are the caller's, and so is `mistaken`, the row whose pasted text was no address. A page is changed only by `open`, which begins the focus anew: "End the battle" stands where "Begin" was.
 - Only `window`, `paragraph`, `choice`, `foot` and `button` of `client/ui/widgets.pmr`.
 
 **`client/ui/cut.pmr`**, new: a text with each run of blanks and line ends made one blank, cut to a length, and each word longer than 24 parted, as the design has it. `Start` puts `says` (320) and `reason` (100) through it.
@@ -32,7 +32,7 @@ A test that needs a window opens SDL's offscreen one, as `client/render_linux_te
 | each button of each page is reached and pressed by keys alone, and by a click where it is drawn, and gives its own answer | two rows share an id; a button is not given to the focus |
 | "Friends outside" is there only with an address; without one at home the row has its text and Paste, and the router's sentence no address; over a battle the foot has "End the battle" and "Back to the battle" | a line is drawn without an address in it |
 | each page in each of its states, with the longest line (`255.255.255.255:7777/` and a code), stands whole at 800 by 600, 1280 by 720, 1366 by 768, 1600 by 860, 1920 by 1080 and 3840 by 2160, at every interface size the options screen is held at there. The tallest is a paste that was no address, over a battle, with none at home and one for outside | a text gets a line longer |
-| the first page the same, with an explanation of 4096 characters that ends in a path, and with one that has 40 line ends in a row. With 4096 of the font's widest letter as explanation and as reason it is held only that they are cut and parted | nothing is cut, a word is not parted, or a line end is kept |
+| the first page the same, with an explanation that has a long path of numbered folders near its start and such a path as reason, and with one that has 40 line ends in a row. With 4096 of the font's widest letter as explanation and as reason it is held only that they are cut and parted | nothing is cut, a word is not parted, or a line end is kept |
 | `cut`: 320 and 321 characters, a word of 24 and of 25, an empty text, blanks at the cut, line ends and tabs in the middle | the end is off by one; what was cut is not marked by `...` |
 | every text of `prompt.json`'s `cannot_join` and of `client/failure.pmr#words` that has no path in it is within 320, with the longest host's name | a shipped text is cut |
 
