@@ -8,6 +8,7 @@
 // holds the host's content takes a seat (core/net/seating), and the host answers with the seat, the player's lasting key
 // and who is in the battle. Every later datagram of the player carries the key, which is how the host knows them. They are
 // heard only from the address their last join came from: one whose address changed joins again, and goes on from there.
+// Whatever is said either way is sealed (core/net/seal), and nothing is heard twice.
 // The battle's clock starts when the first player joins. A tick that starts late is counted and still played, so the host
 // shows when it cannot keep its rate; only the time a host stood still altogether is left out of its battle (core/net/beat).
 //
@@ -37,9 +38,11 @@ import "./beat"
 import "./content"
 import "./cookie"
 import "./handshake"
+import "./invite"
 import "./pace"
 import "./roster"
 import "./room"
+import "./seal"
 import "./seating"
 import "./udp"
 import "./uplink"
@@ -48,9 +51,6 @@ import "./uplink"
 // this long at most, against the 33 ms of a tick at 30 Hz, and a tick starts within about this long of when it is due:
 // the pace module's wait keeps to it on every system, where Windows' own Sleep would wake 15.6 ms on.
 let POLL_S = 0.001
-
-// The most bytes a datagram to the host may hold; a command is far smaller.
-let RECEIVE_BYTES = 2048
 
 // How long the sends to one player, or to all who are none, go without a failure before the next begins a new run of
 // failures, which is said again.
@@ -162,11 +162,12 @@ fn per_seat(allocator: *mut mem::Allocator, seats: int, measure: bool) -> Array[
 }
 
 // What a run holds: the battle served, who sits in each seat, and what the run has cost.
-struct Run {
+pub struct Run {
     room:            room::Room,
     roster:          roster::Roster,
     seating:         seating::Seating,
     cookies:         cookie::Cookies,
+    code:            invite::Code,            // what every datagram is sealed with
     run:             u64,                     // the number this run of the host drew, which every cookie says
     capturing:       u64,                     // the captures since the last snapshot
     report:          Report,
@@ -183,7 +184,7 @@ struct Run {
 }
 
 // The battle of `job`, new or as its save left it.
-fn Run.open(allocator: *mut mem::Allocator, job: *mut Job) -> Run | header::LoadError {
+pub fn Run.open(allocator: *mut mem::Allocator, job: *mut Job) -> Run | header::LoadError {
     let mut room = room::Room.open(mut allocator, job.battle, job.net, job.seats, seated = false)
     // the roster says how the battle begins, so it is read before a save changes the formations' headings
     let roster = roster::Roster.of(mut allocator, &room.w)
@@ -223,6 +224,7 @@ fn Run.open(allocator: *mut mem::Allocator, job: *mut Job) -> Run | header::Load
         seating = seating,
         // a client goes on asking for as long as a cookie is good, and is handed a new one if its own no longer is
         cookies         = cookie::Cookies.open(time::Duration.from_ms(job.net.session.join_give_up_ms)),
+        code            = invite::NO_CODE,
         run             = cookie::drawn_nonzero(),
         capturing       = 0,
         report          = report,
@@ -320,10 +322,24 @@ fn reply(running: *mut Run, socket: *udp::Socket, scratch: *mut mem::Allocator, 
     return posted == Posted.Sent
 }
 
-// Hands `to` the cookie that has `asker` seated there once a join says it back.
-fn challenge(running: *mut Run, socket: *udp::Socket, scratch: *mut mem::Allocator, to: udp::Peer, heard: int, asker: u64) -> Nothing | udp::SocketFailed {
+// What this host and the client's run `asker` seal to each other under run `run` of the host.
+fn ends_of(running: *Run, run: u64, asker: u64) -> seal::Ends {
+    return seal::Ends(code = running.code, run = run, asker = asker)
+}
+
+// Seals `bytes` as the next datagram to the player of `seat`.
+fn seal_to(running: *mut Run, seat: int, bytes: *mut Array[u8], allocator: *mut mem::Allocator) {
+    let counter = seating::next_counter(&mut running.seating, seat)
+    let ends    = ends_of(running, running.run, running.seating.places[seat].asker)
+    seal::close(&ends, seal::Way.Down, counter, mut bytes, mut allocator)
+}
+
+// Hands `to` the cookie that has `asker` seated there once a join says it back, in answer to their join `answers`. It is
+// sealed under run 0: the client has not heard this run before it reads it.
+fn challenge(running: *mut Run, socket: *udp::Socket, scratch: *mut mem::Allocator, to: udp::Peer, heard: int, asker: u64, answers: u64) -> Nothing | udp::SocketFailed {
     let cookie = running.cookies.made(to, asker, time::Instant.now())
-    let bytes  = handshake::encode_cookie(mut scratch, handshake::VERSION, handshake::Challenge(run = running.run, cookie = cookie))
+    let mut bytes = handshake::encode_cookie(mut scratch, handshake::VERSION, handshake::Challenge(run = running.run, cookie = cookie))
+    seal::close(&ends_of(running, 0, asker), seal::Way.Down, answers, &mut bytes, mut scratch)
     let _ = reply(mut running, socket, mut scratch, to, heard, bytes.slice(0, bytes.len())) orelse return
 }
 
@@ -402,7 +418,8 @@ fn save_last(job: *mut Job, running: *mut Run, writer: *mut save_writer::Writer)
 
 fn play(socket: *mut udp::Socket, pacer: *pace::Pacer, job: *mut Job, running: *mut Run) -> Nothing | udp::SocketFailed {
     let mut allocator = mut job.arena.allocator()
-    let mut buf       = Array[u8].with_len(&mut allocator, RECEIVE_BYTES)
+    // a longer datagram is none of ours, and is skipped unread
+    let mut buf = Array[u8].with_len(&mut allocator, content::DATAGRAM_BYTES_MOST)
     let tick_s = 1.0 / f64(running.room.w.tuning.tick_hz)
     let began  = time::Instant.now()        // the beat's seconds are counted from here
     let mut beat                   = beat::Beat.open(0.0, tick_s, f64(job.net.session.make_up_most_ms) / 1000.0)
@@ -527,8 +544,7 @@ fn tick(running: *mut Run, socket: *udp::Socket, scratch: *mut mem::Allocator, v
     }
 }
 
-// Takes in the datagrams waiting, hear_most of them at most: a join, which the host answers, or a command or a leave from a
-// player it knows by their key. What is not one of ours, or holds no key the host gave, is let go unanswered.
+// Takes in the datagrams waiting, hear_most of them at most.
 //
 // The system keeps the oldest datagrams when its buffer is full, and hear_most is no less than the inputs the host keeps of
 // all its players, so a host that stood still has all it can take its players through that time by before it does. Only a
@@ -539,7 +555,6 @@ fn hear(
     running: *mut Run,
     job:     *mut Job,
 ) -> Nothing | udp::SocketFailed {
-    let version = handshake::VERSION
     let mut scratch = mut job.scratch.allocator()
     for _ in 0..job.net.session.hear_most {
         mut job.scratch.free_all()
@@ -549,43 +564,72 @@ fn hear(
             Skipped => continue
             Empty   => return
         }
-        let datagram = buf.slice(0, taken.count)
-        let said     = handshake::read_version(datagram) orelse continue
-        if said != version {
-            let _ = refuse(mut running, socket, &mut scratch, taken.from, taken.count, handshake::Reason.Version) orelse return
-            continue
-        }
-        let upstream = handshake::Upstream.read(datagram) orelse continue
-        if let join = handshake::Join.decode(upstream.body) {
-            answer(socket, &mut scratch, mut running, job, taken.from, taken.count, upstream.key, join) orelse return
-            continue
-        }
-        let seat = seating::seat_of(&running.seating, upstream.key) orelse continue
-        // the last thing a client says, which nobody would repeat: taken from anywhere
-        if handshake::is_leave(upstream.body) {
-            seating::leave(&mut running.seating, seat)
-            set running.outcome_pending[seat] = false
-            mut running.room.free_seat(seat)
-            eprintln("host: seat ${seat} left, the AI commands it")
-            continue
-        }
-        // from elsewhere than where the player sits it may be anyone's copy, and an order for a seat that is the AI's would
-        // be taken for given: unread, the client says it again, after it has joined
-        if not seating::sits_at(&running.seating, seat, taken.from) {
-            continue
-        }
-        let command = uplink::Command.decode(&mut scratch, upstream.body) orelse continue
-        seating::hear(&mut running.seating, seat, time::Instant.now())
-        let mut ignored = Array[room::Taken].with_cap(&mut scratch, 2)
-        mut running.room.admit(seat, &command, &mut scratch, job.net, &mut ignored)
+        take_in(mut running, socket, &mut scratch, job, taken.from, buf.slice(0, taken.count)) orelse return
     }
 }
 
-// Answers a join of `heard` bytes: a cookie to say back first, and then a refusal, or the seat with the player's key and
-// the roster, as who sits where says (core/net/seating). A client that joins again, because the answer was lost or because
-// it has not heard the host, is answered again and loses nothing, from whichever address; a new run of the client begins the
-// seat anew, and orders its formations from then on. One the answer cannot be sent to is as one never heard: they take no
-// seat, which another may hold a key to, and ask again.
+// Takes in one datagram from `from`: a join, which the host answers, or a command or a leave from a player it knows by
+// their key. What is not one of ours, or holds no key the host gave, is let go unanswered. Each is asked first for what
+// costs least to find wrong: its prefix, whom it speaks for and from where, its counter, and only then its seal, which
+// hashes it whole. The counter is marked only behind a whole seal, or a forger could shut the player's own out.
+pub fn take_in(
+    running:  *mut Run,
+    socket:   *udp::Socket,
+    scratch:  *mut mem::Allocator,
+    job:      *Job,
+    from:     udp::Peer,
+    datagram: []u8,
+) -> Nothing | udp::SocketFailed {
+    let said = handshake::read_version(datagram) orelse { return }
+    if said != handshake::VERSION {
+        let _ = refuse(mut running, socket, mut scratch, from, datagram.len(), handshake::Reason.Version) orelse return
+        return
+    }
+    let upstream = handshake::Upstream.read(seal::body(datagram)) orelse { return }
+    let counter  = seal::counter(datagram) orelse { return }
+    if int(upstream.body[0]) == handshake::KIND_JOIN {
+        let join = handshake::Join.decode(upstream.body) orelse { return }
+        // a join is sealed under run 0, since its client may not have heard this run yet
+        if not seal::whole(&ends_of(running, 0, join.asker), seal::Way.Up, datagram) {
+            let reason = if running.code == invite::NO_CODE then handshake::Reason.NoCode else handshake::Reason.Code
+            let _ = refuse(mut running, socket, mut scratch, from, datagram.len(), reason) orelse return
+            return
+        }
+        return answer(socket, mut scratch, mut running, job, from, datagram.len(), upstream.key, join, counter)
+    }
+    let seat = seating::seat_of(&running.seating, upstream.key) orelse { return }
+    // the last thing a client says, which nobody would repeat: taken from anywhere
+    let leaves = handshake::is_leave(upstream.body)
+    // from elsewhere than where the player sits it may be anyone's copy, and an order for a seat that is the AI's would
+    // be taken for given: unread, the client says it again, after it has joined
+    if not leaves and not seating::sits_at(&running.seating, seat, from) {
+        return
+    }
+    if not seal::fresh(&running.seating.places[seat].window, counter) {
+        return
+    }
+    if not seal::whole(&ends_of(running, running.run, running.seating.places[seat].asker), seal::Way.Up, datagram) {
+        return
+    }
+    seal::mark(&mut running.seating.places[seat].window, counter)
+    if leaves {
+        seating::leave(&mut running.seating, seat)
+        set running.outcome_pending[seat] = false
+        mut running.room.free_seat(seat)
+        eprintln("host: seat ${seat} left, the AI commands it")
+        return
+    }
+    let command = uplink::Command.decode(mut scratch, upstream.body) orelse { return }
+    seating::hear(&mut running.seating, seat, time::Instant.now())
+    let mut ignored = Array[room::Taken].with_cap(mut scratch, 2)
+    mut running.room.admit(seat, &command, mut scratch, job.net, &mut ignored)
+}
+
+// Answers a join of `heard` bytes, the `counter`th its client has said: a cookie to say back first, and then a refusal,
+// or the seat with the player's key and the roster, as who sits where says (core/net/seating). A client that joins again,
+// because the answer was lost or because it has not heard the host, is answered again and loses nothing, from whichever
+// address; a new run of the client begins the seat anew, and orders its formations from then on. One the answer cannot be
+// sent to is as one never heard: they take no seat, which another may hold a key to, and ask again.
 //
 // A join that seats somebody anew or is refused is answered only once: it needs a cookie made after every cookie answered
 // for good (core/net/cookie), so no copy of a join seats anybody a second time.
@@ -598,29 +642,41 @@ fn answer(
     heard:   int,
     key:     u64,
     join:    handshake::Join,
+    counter: u64,
 ) -> Nothing | udp::SocketFailed {
     if not running.cookies.good(join.cookie, from, join.asker, time::Instant.now()) {
-        return challenge(mut running, socket, mut scratch, from, heard, join.asker)
+        return challenge(mut running, socket, mut scratch, from, heard, join.asker, counter)
     }
     let known = seating::seat_of(&running.seating, key) != none
     let offer = seating::offer(&running.seating, key, join.asker, join.goes_on)
-    // one who sits and goes on may say their join again
-    let sits = if let offered = offer then not offered.fresh else false
-    if not sits and not running.cookies.unspent(join.cookie) {
-        return challenge(mut running, socket, mut scratch, from, heard, join.asker)
+    // the seat the asker goes on sitting in, if this run of the host has seated them
+    let sits: ?int = if let offered = offer {
+        if offered.fresh then none else some(offered.seat)
+    } else {
+        none
+    }
+    // one who goes on sitting may say their join again, but a join no newer than what has been heard of them is a copy,
+    // which moves nothing; whoever begins to sit, or sits nowhere, needs a cookie made after every cookie answered for good
+    let stale = if let seat = sits {
+        counter <= running.seating.places[seat].window.newest
+    } else {
+        not running.cookies.unspent(join.cookie)
+    }
+    if stale {
+        return challenge(mut running, socket, mut scratch, from, heard, join.asker, counter)
     }
     if join.digest != job.digest {
-        return turn_away(mut running, socket, mut scratch, from, heard, handshake::Reason.Content, join.cookie)
+        return turn_away(mut running, socket, mut scratch, from, heard, handshake::Reason.Content, join, counter)
     }
     let offered = offer orelse err {
         let reason = if err as seating::NoSeat.{
             Full  => handshake::Reason.Full
             Taken => handshake::Reason.Taken
         }
-        return turn_away(mut running, socket, mut scratch, from, heard, reason, join.cookie)
+        return turn_away(mut running, socket, mut scratch, from, heard, reason, join, counter)
     }
     let agent = running.room.avatar(offered.seat)
-    let bytes = handshake::encode_accept(mut scratch, handshake::VERSION, &handshake::Accept(
+    let mut bytes = handshake::encode_accept(mut scratch, handshake::VERSION, &handshake::Accept(
         seat   = offered.seat,
         key    = offered.key,
         tick   = running.room.w.tick,
@@ -630,12 +686,14 @@ fn answer(
         holds  = running.room.holds_soldier(offered.seat),
         roster = running.roster,
     ))
+    let ends = ends_of(running, running.run, join.asker)
+    seal::close(&ends, seal::Way.Down, seating::answer_counter(&running.seating, offered), &mut bytes, mut scratch)
     let posted = post(mut running, socket, mut scratch, from, bytes.slice(0, bytes.len())) orelse return
     if posted != Posted.Sent {
         return
     }
     mut running.cookies.spend(join.cookie)
-    if seating::sit(&mut running.seating, offered, from, time::Instant.now()) == {
+    if seating::sit(&mut running.seating, offered, from, time::Instant.now(), counter) == {
         seating::Sat.Anew => {
             mut running.room.restart_seat(offered.seat, join.flies)
             mut running.room.take_seat(offered.seat)
@@ -676,16 +734,19 @@ fn describe(allocator: *mut mem::Allocator, ended: outcome::Outcome) -> Str {
     return fmt(mut allocator, "side ${1 - ended.winner} beaten at tick ${ended.tick}: side ${ended.winner} wins")
 }
 
+// Refuses, unsigned, what shares nothing to sign with: a datagram of another version, or a join without this host's code.
 fn refuse(running: *mut Run, socket: *udp::Socket, scratch: *mut mem::Allocator, to: udp::Peer, heard: int, reason: handshake::Reason) -> bool | udp::SocketFailed {
     let bytes = handshake::encode_refusal(mut scratch, handshake::VERSION, reason)
     return reply(mut running, socket, mut scratch, to, heard, bytes.slice(0, bytes.len()))
 }
 
-// Refuses a join that showed its cookie, which is spent by it.
-fn turn_away(running: *mut Run, socket: *udp::Socket, scratch: *mut mem::Allocator, to: udp::Peer, heard: int, reason: handshake::Reason, said: cookie::Cookie) -> Nothing | udp::SocketFailed {
-    let told = refuse(mut running, socket, mut scratch, to, heard, reason) orelse return
+// Refuses a join that showed its cookie, which is spent by it: `answers` is the join's counter.
+fn turn_away(running: *mut Run, socket: *udp::Socket, scratch: *mut mem::Allocator, to: udp::Peer, heard: int, reason: handshake::Reason, join: handshake::Join, answers: u64) -> Nothing | udp::SocketFailed {
+    let mut bytes = handshake::encode_refusal(mut scratch, handshake::VERSION, reason)
+    seal::close(&ends_of(running, running.run, join.asker), seal::Way.Down, answers, &mut bytes, mut scratch)
+    let told = reply(mut running, socket, mut scratch, to, heard, bytes.slice(0, bytes.len())) orelse return
     if told {
-        mut running.cookies.spend(said)
+        mut running.cookies.spend(join.cookie)
     }
 }
 
@@ -700,8 +761,8 @@ fn send_all(socket: *udp::Socket, scratch: *mut mem::Allocator, captured: *room:
 }
 
 // Updates per-seat pending outcome flags (closing any wave whose remaining pending seats left, and starting a new
-// periodic wave when outcome_due) and returns the encoded Outcome datagram when any seat still owes one.
-fn prepare_outcome(scratch: *mut mem::Allocator, captured: *room::Captured, running: *mut Run, version: int) -> ?Array[u8] {
+// periodic wave when outcome_due) and returns the outcome when any seat is still owed it.
+fn prepare_outcome(captured: *room::Captured, running: *mut Run) -> ?outcome::Outcome {
     for seat in 0..running.outcome_pending.len() {
         if running.seating.places[seat].peer == none {
             set running.outcome_pending[seat] = false
@@ -723,7 +784,7 @@ fn prepare_outcome(scratch: *mut mem::Allocator, captured: *room::Captured, runn
     if not has_pending_outcome(running) {
         return none
     }
-    return some(handshake::encode_outcome(mut scratch, version, decided))
+    return some(decided)
 }
 
 fn max_snapshot_rounds(captured: *room::Captured) -> int {
@@ -774,10 +835,10 @@ fn send_all_by(
     }
     let start = running.snapshot_turn % count
     set running.snapshot_turn += 1
-    let ended = prepare_outcome(mut scratch, captured, mut running, version)
+    let ended = prepare_outcome(captured, mut running)
     let mut stopped     = false
     let mut budget_used = 0
-    if let bytes = ended {
+    if let told = ended {
         for offset in 0..count {
             let idx  = (start + offset) % count
             let seat = captured.snapshots[idx].seat
@@ -792,6 +853,8 @@ fn send_all_by(
                 set stopped = true
                 break
             }
+            let mut bytes = handshake::encode_outcome(mut scratch, version, told)
+            seal_to(mut running, seat, &mut bytes, mut scratch)
             let posted = post_by(mut running, mut scratch, peer, bytes.slice(0, bytes.len()), deliver) orelse return
             if posted == Posted.NoRoom {
                 set stopped = true
@@ -801,7 +864,7 @@ fn send_all_by(
             if posted == Posted.Sent {
                 set budget_used              += 1
                 set running.report.datagrams += 1
-                set running.report.bytes     += bytes.len() - handshake::PREFIX_BYTES
+                set running.report.bytes     += bytes.len() - handshake::PREFIX_BYTES - seal::BYTES
             }
         }
         if running.outcome_wave and not has_pending_outcome(running) {
@@ -835,7 +898,11 @@ fn send_all_by(
             }
             let bytes        = &snapshot.datagrams[round]
             let transmitting = time::Instant.now()
-            let framed       = handshake::frame_news(mut scratch, version, bytes.slice(0, bytes.len()))
+            let framed       = {
+                let mut news = handshake::frame_news(mut scratch, version, bytes.slice(0, bytes.len()))
+                seal_to(mut running, snapshot.seat, &mut news, mut scratch)
+                news
+            }
             let posted = post_by(mut running, mut scratch, peer, framed.slice(0, framed.len()), deliver) orelse return
             set tx_ns[idx] += #cast(u64, transmitting.elapsed().nanos())
             if posted == Posted.NoRoom {
@@ -868,7 +935,11 @@ fn send_all_by(
 fn tell_fights(socket: *udp::Socket, scratch: *mut mem::Allocator, stepped: *room::Stepped, running: *mut Run, version: int) -> Nothing | udp::SocketFailed {
     for fight in &stepped.fights {
         let peer   = running.seating.places[fight.seat].peer orelse continue
-        let framed = handshake::frame_news(mut scratch, version, fight.bytes.slice(0, fight.bytes.len()))
+        let framed = {
+            let mut news = handshake::frame_news(mut scratch, version, fight.bytes.slice(0, fight.bytes.len()))
+            seal_to(mut running, fight.seat, &mut news, mut scratch)
+            news
+        }
         let posted = post(mut running, socket, mut scratch, peer, framed.slice(0, framed.len())) orelse return
         if posted == Posted.Sent {
             set running.report.seat_fights[fight.seat]     += 1

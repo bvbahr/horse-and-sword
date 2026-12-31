@@ -13,7 +13,9 @@ import "../core/content/reader"
 import "../core/net/content" as net_content
 import "../core/net/handshake"
 import "../core/net/header_code"
+import "../core/net/invite"
 import "../core/net/room"
+import "../core/net/seal"
 import "../core/net/seating"
 import "../core/net/serve"
 import "../core/net/udp"
@@ -234,7 +236,7 @@ fn HeadlessFixture.load(allocator: *mut mem::Allocator, name: Str = "skills_take
         }
         set drawn += 1
     }
-    battle_loop.finish(client, driving, steps) orelse return
+    battle_loop.finish(client, driving, steps, mut alloc) orelse return
     return struct(frames_drawn = drawn, shots_taken = shots.count, avatar_inputs_f2 = avatar_inputs_f2)
 }
 
@@ -725,13 +727,16 @@ enum Loses {
     News: f64,
     // all of the host's from its accept on, while each join is answered as a host of another version would
     Host,
-    // all of the battle's news for this long after the host's first accept, behind which comes word that the battle is
-    // full, as the refusal of a join said earlier would that was late
+    // all of the battle's news for this long after the host's first accept, behind which comes a refusal of the join it
+    // answers, as the host would have signed one it had no place for: the battle is full
     Full: f64,
     // every accept of the run of the host that was seen first
     FirstRun,
     // all of the host's while this is set
     Cut: *thread::AtomicBool,
+    // nothing, and before the host's answer to each datagram the client says until the accept, a refusal comes that
+    // nobody signed, as anyone who knows the host's address can send
+    Forged,
 }
 
 struct Relay {
@@ -764,6 +769,8 @@ fn carry(mut relay: Relay) -> Carried {
     let mut full_due                 = false
     let mut first_run: ?u64          = none
     let mut run: ?u64                = none   // as the host's newest cookie says
+    let mut asker: ?u64              = none   // of the newest join said before an accept
+    let mut joined: u64              = 0      // that join's counter
     let mut buf                      = [2048]u8(fill = 0)
     let loses = relay.loses
     while not relay.stop.load() {
@@ -777,7 +784,21 @@ fn carry(mut relay: Relay) -> Carried {
                 let refusal = handshake::encode_refusal(&mut alloc, handshake::VERSION + 1, handshake::Reason.Version)
                 udp::send(relay.front, &mut alloc, said.value.from, refusal.slice(0, refusal.len())) orelse return carried
             } else {
-                udp::send(relay.back, &mut alloc, relay.host, buf.slice(0, said.value.count)) orelse return carried
+                let bytes = buf.slice(0, said.value.count)
+                if accepted == none {
+                    if let upstream = handshake::Upstream.read(seal::body(bytes)) {
+                        if int(upstream.body[0]) == handshake::KIND_JOIN {
+                            let join   = handshake::Join.decode(upstream.body) orelse panic("the client said a join no host reads")
+                            set asker  = some(join.asker)
+                            set joined = seal::counter(bytes) orelse panic("the client said a join with no counter")
+                        }
+                    }
+                }
+                if (loses as Loses.Forged) and accepted == none {
+                    let forged = handshake::encode_refusal(&mut alloc, handshake::VERSION, handshake::Reason.Code)
+                    udp::send(relay.front, &mut alloc, said.value.from, forged.slice(0, forged.len())) orelse return carried
+                }
+                udp::send(relay.back, &mut alloc, relay.host, bytes) orelse return carried
             }
         }
         let told = udp::receive(mut relay.back, &mut alloc, mut buf.slice(0, buf.len())) orelse return carried
@@ -785,7 +806,9 @@ fn carry(mut relay: Relay) -> Carried {
             set idle  = false
             let bytes = buf.slice(0, told.value.count)
             let mut lost = (loses as Loses.Host) and accepted != none
-            if let heard = handshake::Downstream.read(&mut alloc, bytes, handshake::VERSION) {
+            // less the seal, which all the host says ends in but a refusal it cannot sign
+            let unsealed = if bytes.len() == handshake::REFUSAL_BYTES then bytes else seal::body(bytes)
+            if let heard = handshake::Downstream.read(&mut alloc, unsealed, handshake::VERSION) {
                 if heard as handshake::Downstream.{
                     Accepted => {
                         if accepted == none {
@@ -828,8 +851,11 @@ fn carry(mut relay: Relay) -> Carried {
             if let peer = client and not lost {
                 udp::send(relay.front, &mut alloc, peer, bytes) orelse return carried
                 if full_due {
-                    set full_due = false
-                    let full     = handshake::encode_refusal(&mut alloc, handshake::VERSION, handshake::Reason.Full)
+                    set full_due  = false
+                    let heard_run = run orelse panic("the host accepted a client it gave no cookie")
+                    let ends      = seal::Ends(code = invite::NO_CODE, run = heard_run, asker = asker orelse panic("the client was accepted and said no join"))
+                    let mut full = handshake::encode_refusal(&mut alloc, handshake::VERSION, handshake::Reason.Full)
+                    seal::close(&ends, seal::Way.Down, joined, &mut full, &mut alloc)
                     udp::send(relay.front, &mut alloc, peer, full.slice(0, full.len())) orelse return carried
                 }
             }
@@ -1047,6 +1073,16 @@ fn unplayed(fixture: *HeadlessFixture) -> Driving {
     }
 }
 
+#alloc fn test_a_refusal_nobody_signed_does_not_keep_a_player_from_the_battle() {
+    let mut arena = #alloc mem::Arena.create(256 * mem::MB, name = "fixture")
+    let mut alloc = mut arena.allocator()
+    let fixture = HeadlessFixture.load(&mut alloc)
+    let joined  = #alloc join_through(&fixture, &mut alloc, Loses.Forged)
+    if let failed = joined.failed {
+        panic("the battle did not begin: ${failed}")
+    }
+}
+
 // A join answered out of turn: the host had no place when one was said, took the player in at the next, and its word of
 // the first comes last.
 #alloc fn test_a_late_word_that_the_battle_is_full_does_not_end_the_wait_of_a_player_taken_in() {
@@ -1083,8 +1119,9 @@ struct HostPlace {
 }
 
 // Hosts a new battle, or the one the save `resume` holds, saving with `writer` if there is one, on `port`, or any if it
-// is 0. The port it listens on is the next that `ready` gives.
-#alloc fn start_host(place: *mut HostPlace, fixture: *HeadlessFixture, resume: ?Str, mut writer: ?*mut save_writer::Writer, port: int) -> own thread::Thread[serve::Report | serve::Failed] {
+// is 0. The port it listens on is the next that `ready` gives. With `other_content` it holds another content than the
+// fixture's clients.
+#alloc fn start_host(place: *mut HostPlace, fixture: *HeadlessFixture, resume: ?Str, mut writer: ?*mut save_writer::Writer, port: int, other_content: bool = false) -> own thread::Thread[serve::Report | serve::Failed] {
     place.stop.store(false)
     place.ended.store(false)
     mut place.arena.free_all()
@@ -1098,7 +1135,11 @@ struct HostPlace {
         scratch = &mut place.scratch,
         battle  = &fixture.battle.content,
         net     = &fixture.net,
-        digest  = net_content::agreed_digest(&fixture.net, &fixture.battle.content),
+        digest  = net_content::agreed_digest(&fixture.net, &fixture.battle.content) ^ u64(if other_content {
+            1
+        } else {
+            0
+        }),
         seats   = place.seats.slice(0, 1),
         resume  = resume,
         under   = header::Under.SameContent,
@@ -1309,6 +1350,47 @@ let NOTHING_ASKED = """{ "script": [{ "for_s": 60.0, "forward": 0.0, "right": 0.
     // the halt is the last order, given to the host that started again
     assert(saved_battle(&mut alloc, &fixture, second_save).w.formations[ordered].held, "the host has not carried out the first order given to it")
     os::remove_all(&mut alloc, folder) orelse err { panic("${err}") }
+}
+
+// A player's host is stopped and another is started where it was, with other content: the client in the battle asks that
+// one anew, and is told why it is turned away.
+#alloc fn test_a_client_in_the_battle_is_told_why_a_host_of_other_content_turns_it_away() {
+    let mut arena      = #alloc mem::Arena.create(256 * mem::MB, name = "fixture")
+    let mut kept_arena = #alloc mem::Arena.create(64 * mem::MB, name = "kept")
+    let mut held_arena = #alloc mem::Arena.create(320 * mem::MB, name = "battle")
+    let mut words      = #alloc mem::Arena.create(1 * mem::MB, name = "headless join")
+    let mut feed_arena = #alloc mem::Arena.create(8 * mem::MB, name = "headless feed")
+    let mut alloc      = mut arena.allocator()
+    let mut keep       = mut kept_arena.allocator()
+    let fixture = HeadlessFixture.load(&mut alloc)
+    let mut place = #alloc HostPlace.make(&mut alloc, &fixture, 64, 16)
+    let own host  = #alloc start_host(&mut place, &fixture, none, none, 0)
+    let port = thread::recv(place.ready) orelse panic("the host said no port")
+    let mut shown = 0
+    if let _ = #alloc beginnings(&mut keep, &mut held_arena, &mut words, udp::Peer(address = udp::LOOPBACK, port = port), 0, "", &fixture.battle, &fixture.net, &fixture.drawn, &fixture.dressed, stage::Mode.Play, none, none, field::Wanted.Answer, { mut client, joining, _ =>
+        let mut lasting = mut held_arena.allocator()
+        let mut driving = unplayed(&fixture)
+        let since  = time::Instant.now()
+        let joined = #alloc join_battle(&mut lasting, mut client, &mut driving, &fixture.rig, &mut feed_arena, since, joining, 0, none) orelse err {
+            panic("the join: ${err}")
+        }
+        let mut battle_loop = joined orelse panic("a headless join was closed")
+        let mut out         = Array[battle_view::AgentView].with_len(&mut lasting, client.agents())
+        set shown += 1
+        end_host(&place, own host)
+        set host = own #alloc start_host(&mut place, &fixture, none, none, port, other_content = true)
+        assert(thread::recv(place.ready) == some(port), "the host started again does not listen where it did")
+        #alloc play_on(&fixture, &mut lasting, mut client, &mut driving, &mut battle_loop, &mut feed_arena, mut out.slice(0, out.len()), since, NOTHING_ASKED, 0.0, -1, -1)
+    }) {
+        panic("a host of other content took the player in")
+    } else err {
+        if err as failure::StartError.{
+            JoinRefused => assert(err.refusal.reason == some(handshake::Reason.Content), "refused for another reason: ${err.why}")
+            else        => panic("the refusal is told as another failure: ${err}")
+        }
+    }
+    assert(shown == 1, "${shown} beginnings")
+    end_host(&place, own host)
 }
 
 #alloc fn test_a_client_begins_anew_with_a_host_gone_back_to_an_older_save() {
