@@ -51,6 +51,7 @@ Built on branch `campaign-skills-familiarity`. Next is an independent review, th
 - What is kept and told (4): digest and save `test_what_people_learned_comes_back_from_a_save` (both packs, run on alike afterwards), `test_another_growth_is_another_digest`, `test_a_save_with_practice_that_cannot_be_is_refused`; the row `test_view_tells_skills_to_the_company_alone`, `test_a_mirror_takes_no_practice_that_cannot_be`, `test_view_patch_holds_nothing_private`; the aftermath `test_what_a_battle_was_practice_with_comes_back_with_its_aftermath`, `test_a_save_with_a_battles_practice_that_cannot_be_is_refused`, `test_view_tells_what_a_battle_was_practice_with_to_the_company_alone`, `test_a_mirror_takes_no_battles_practice_that_cannot_be`, `test_the_aftermath_tells_of_its_own_battle_alone`.
 - The packs (5): `test_the_loader_wants_ranks_that_practice_leads_up_to`, on both packs.
 - The old way is gone (6): `git grep familiar_rank` finds it in records alone, and D-O6FWF2GJDJIBYTJA takes the place of D-M76JQUHIF7LXDLQJ.
+- The runs (7): `mise run check` passed on d1b57d9f, and `mise run run:campaign-smoke` on the same code passed at its first try, on gpc21 at a load of 39 (41 battle frames, aftermath, no GL errors). Still open: both on the merged code, and the independent review.
 
 ## Harvest
 <!-- Candidates found along the way. Finalize promotes or drops every unchecked item:
