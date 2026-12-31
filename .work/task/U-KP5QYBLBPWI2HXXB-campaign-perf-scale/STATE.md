@@ -10,7 +10,9 @@ success_criteria:
   - 'Big Map Simulation (200x200 km, 1,000 settlements, ~2,500 curved roads, rivers/flood, 5,000 parties incl. active raiders/wardens/fleeing/player, deb38.lan quiet load1 <= 0.30 --release): 24h-crossing frame p99 <= 0.5 ms (1x), <= 1.0 ms (4x), <= 2.0 ms (12x) with max <= 4.0 ms, day p99 <= 100.0 ms (10+ samples), 0 B/day steady-state arena leak, build_nav_grid <= 500 ms'
   - 'Replication & Smoothness (NET_VERSION = 4, 20 Hz quantized motion + reliable atomic cumulative state-rev deltas + per-seat filtered baseline into persistent client mirror, zero per-tick World.create/NavGrid rebuilds): <= 1.5 Mbit/s mean / <= 3.0 Mbit/s peak per seat (measured at raw UDP socket boundary as IPv6+UDP wire bytes payload+48B/dgram incl. ACKs/retries), max UDP payload <= 1232 B, host encode p99 <= 1.0 ms, client apply p99 <= 0.5 ms at 5,000 parties, Gate B host digest + per-seat projection digest & battle-switch transitions intact with zero private-data leakage'
   - 'Big Map 3D Client & UI (1,000 settlements, 5,000 parties, 1920x1080): deb19.lan CPU frame p99 <= 8.0 ms (max <= 12.0 ms), gpc21 inclusive GPU frame p99 <= 4.0 ms, startup total_usable_ms <= 1500 ms (through first GPU completion; first_gpu_done_ms tracked as diagnostic), frame_arena peak <= 16 MiB, Reference/Ledger/Settlement/Help modals smooth across every large section (section-specific row validation) with zero client/ui/ edits'
-  - 'Independent review (a fresh Claude subagent; astra until P0) APPROVE on plan and every implementation stage, full mise run check + campaign_client tests + Gate A/B/C + live-battle smoke (debug & release) green with zero forbidden M2 file edits across full stage commit range'
+  - Independent review (a fresh Claude subagent; astra until P0) APPROVE on plan and every implementation stage, full mise run check + campaign_client tests + Gate A/B/C + live-battle smoke (debug & release) green with zero forbidden M2 file edits across full stage commit range
+awaiting: owner
+awaiting_since: 2026-12-31
 ---
 
 # task/campaign-perf-scale
@@ -44,10 +46,12 @@ Out:
 - Another session works beside this unit on branch `campaign-skills` (U-QR225ZH2H6TNE3D3), cut from `campaign-spike`. It is at work in `core/campaign_net/{rows,view,mirror}.pmr`, and asks before it merges back and before its steps 5 and 6 (the campaign skill, and what the player sees of it). There `load_content` takes the battle's folder too, which it mends in this unit's tests when it merges, and `NET_VERSION` and `SAVE_VERSION` are 6: tell it before raising either here. It measures on `deb38.lan` under the same lock.
 
 ## Next
+Hold: The owner holds the drive (2026-12-31): start nothing here until they lift it. The seven answers on the sheet campaign-map-look are theirs too.
+
 All code of every stage is merged and reviewed, and measured in its last form at `99e5efcb`; before and after are in `campaign-spike/perf-report.md` on the shelf. Left:
 1. The round on gpc21's card, ready in the lead's scratch folder (`gpc21-wait.sh` waits for a calm host and then measures every view twice) but not armed while the owner holds the drive: under loads of 66 to 116 two views of the big map have not been within their limit of 4.0 ms in any round: the flight (5.3 at best, of which the card's own passes take 1.6) and the closest one (4.2 in the one round that has it).
 2. What the owner says to the shots, with them since 2026-12-31: `drive-calls/campaign-map-look/campaign-map-look.ask.json` on the shelf, seven questions on P3 and P4; the work goes on with the first answer of each. `how-often-parties-think` would give the slowest day a tenth more room.
-3. An independent review of the whole, then finalize.
+3. Finalize. The independent review of the whole ends in APPROVE for the code and the records (`campaign-spike/reviews/perf-final-review.md` on the shelf). It does not call criteria 1 and 4 met: gpc21's card is not proven, and the big map starts in more than 1.5 s with the camera low or closest (up to 1.53 s) and at the very first start (11.2 s). Whether that will do is the owner's call.
 
 ## Evidence
 - **Stage P0 exploratory & Round-2 contended runs (`2026-12-29`):**
