@@ -14,4 +14,6 @@ The first battle compiles too, in the thread that draws. By the code (`step_batt
 - No notice shows a word meant for the program
 
 ## Notes
+The second start still takes 4.3 to 4.7 s and adds some 400 to 550 KiB to the driver's cache, however long the first one ran; only the third is fast (`campaign-spike/evidence/perf-p5-cold2-deb19.log` on the shelf). Why is not known.
+
 Either compile before joining, or keep the link going meanwhile. Seen in the code and in the campaign's runs, not yet with two players.
