@@ -1,5 +1,5 @@
 ---
-phase: execute
+phase: finalize
 parent: U-52SSQNBTD6VKASUS
 owner:
   - BR; agent2's lead
@@ -28,7 +28,7 @@ Out: switching `contact_hits` on, and counting hits in `client/observer.pmr` (Ta
 - Built on `player-rewind-contact`, which has `reaction-flashes-gate` in it.
 
 ## Next
-Sound to land: the reviewer has verified the mends, and every gate passes on `727090d9`. The frame gate runs. Once the rider's side (`U-44E6I6ZN3MVDYKWH`) is on main, main is merged in with the bench records of both, `mise run check` runs once more, and it lands with `contact_hits` off.
+Done: on main as `9b9ac6e6`, off with `contact_hits`.
 
 ## Evidence
 By the coder (films, logs and tools in `gpc21:/scratch/agent2/horse-and-sword/U-2NEBK3IGDBHIVDC3-coder1/`):
@@ -39,6 +39,8 @@ By the coder (films, logs and tools in `gpc21:/scratch/agent2/horse-and-sword/U-
 - Review: one high (a new blow inherited the stop of the one before, so off was not off, up to 2.48 m), two medium (what the client reads of others hardly tested, 19 of 30 breakages unseen; a ruling lost when it came before the landing), and lows, all mended. The new tests play the same scenes to the client and to the real judge, and found one fault more: one felled in the tick of the strike was met as if facing east.
 - Verified by the reviewer on `727090d9`: with contact off 1,200 random runs of five blows are drawn bit for bit as on main, all 29 breakages of the review's list that still apply are caught, views are placed bit for bit as before in 839,076 comparisons. Left for Task 7, contact on only: where one who falls on the move is met (the slice's PLAN.md).
 - Gates on `727090d9` (`gpc21:/scratch/agent2/horse-and-sword/U-2NEBK3IGDBHIVDC3-lead/gates-727090d9/`): mise run check, pomar check for linux, macos and windows, fmt, line starts, reuse, dp check, net:hash, save:resume, and the smoke on deb19.
+- Frame gate on `727090d9`, all within (limits 16.67 and 33.30 ms at p50 and p99): 2.82 / 4.12, following 8.30 / 12.76, crush 9.50 / 14.42.
+- On the merged code `dd227597`: mise run check, pomar check for the three hosts, net:hash and save:resume pass.
 
 ## Harvest
 <!-- Candidates found along the way. Finalize promotes or drops every unchecked item:
@@ -47,6 +49,6 @@ By the coder (films, logs and tools in `gpc21:/scratch/agent2/horse-and-sword/U-
      - [ ] backlog: …    → record backlog
      - [ ] process: …    → retrospective (change the process, or drop it)
 -->
-- [ ] decision: a stop that may lie in either of two ticks is drawn at the end of the first tick of the strike
-- [ ] learning: a fresh clone needs `mise trust` before any task of it runs
-- [ ] learning: the states a client gets do not say which way the fallen face, so whatever asks how one stood in the tick they fell takes it from the state before
+- [x] decision: a stop that may lie in either of two ticks is drawn at the end of the first tick of the strike
+- [x] learning: a fresh clone needs `mise trust` before any task of it runs (dropped: mise says so itself)
+- [x] learning: the states a client gets do not say which way the fallen face, so whatever asks how one stood in the tick they fell takes it from the state before
