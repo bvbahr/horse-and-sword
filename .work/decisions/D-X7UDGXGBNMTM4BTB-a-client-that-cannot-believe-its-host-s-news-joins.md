@@ -8,7 +8,7 @@ read_if:
   - you change what the host does with an avatar whose player sends nothing
 refs:
   - core/net/uplink.pmr#take
-  - client/rejoin.pmr#asks
+  - client/served.pmr#join_again
   - client/silence.pmr#listen
   - client/served.pmr#unanswered
   - core/net/snapshot.pmr#vouch

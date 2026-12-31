@@ -17,6 +17,7 @@ import "../core/battle/staging"
 import "../core/battle/world"
 import "../core/net/agent_code"
 import "../core/net/content" as net_content
+import "../core/net/cookie"
 import "../core/net/fight"
 import "../core/net/fight_code"
 import "../core/net/fighter"
@@ -56,7 +57,7 @@ import "./own_strike"
 import "./pose"
 import "./reach"
 import "./react_corr"
-import "./rejoin"
+import "./retry"
 import "./set_on"
 import "./sides"
 import "./silence"
@@ -105,8 +106,9 @@ import "./view_clock"
     let own asking = Asking.start(&mut allocator, udp::Peer(address = udp::LOOPBACK, port = host.port), 0, 0, &net) orelse err {
         panic("no socket on the loopback: ${err}")
     }
-    let mut buf   = Array[u8].with_len(&mut allocator, 256)
-    let mut joins = 0
+    let mut buf        = Array[u8].with_len(&mut allocator, 256)
+    let mut joins      = 0
+    let mut asker: u64 = 0
     for _ in 0..30 {
         mut asking.step(&mut allocator, &mut scratch) orelse err { panic("a cookie ended the wait: ${err}") }
         loop {
@@ -120,11 +122,13 @@ import "./view_clock"
             }
             let upstream = handshake::Upstream.read(buf.slice(0, heard.count)) orelse panic("the client says what is no datagram of ours")
             let join = handshake::Join.decode(upstream.body) orelse panic("the client says another thing than its join")
-            assert(join.cookie == u64(joins), "join ${joins} says cookie ${join.cookie} back")
+            assert(join.cookie.mac == u64(joins), "join ${joins} says cookie ${join.cookie.mac} back")
+            assert(join.asker != 0 and (joins == 0 or join.asker == asker), "join ${joins} is of another run of the client")
+            set asker = join.asker
             set joins += 1
-            let cookie = handshake::encode_cookie(&mut allocator, handshake::VERSION, u64(joins))
+            let handed = handshake::encode_cookie(&mut allocator, handshake::VERSION, cookie::Cookie(made_at = u64(joins), mac = u64(joins)))
             for _ in 0..3 {
-                udp::send(&host, &mut allocator, heard.from, cookie.slice(0, cookie.len())) orelse err {
+                udp::send(&host, &mut allocator, heard.from, handed.slice(0, handed.len())) orelse err {
                     panic("${err}")
                 }
             }
@@ -134,6 +138,280 @@ import "./view_clock"
     give_up(own asking)
     udp::close(own host)
     assert(joins == 2, "a client that was handed cookies without end said its join ${joins} times")
+}
+
+// Reads what a seated client has said to the host, the joins of which go into `joins`, and returns how many other
+// datagrams there were.
+fn hear_client(host_sock: *mut udp::Socket, allocator: *mut mem::Allocator, joins: *mut Array[handshake::Join]) -> int {
+    let mut buf    = Array[u8].with_len(mut allocator, RECEIVE_BYTES)
+    let mut others = 0
+    loop {
+        let step = udp::receive(mut host_sock, mut allocator, mut buf.slice(0, buf.len())) orelse err {
+            panic("host socket failed: ${err}")
+        }
+        let got = if step as udp::Step.{
+            Got     => step.value
+            Skipped => continue
+            Empty   => return others
+        }
+        let upstream = handshake::Upstream.read(buf.slice(0, got.count)) orelse panic("the client says what is no datagram of ours")
+        if let join = handshake::Join.decode(upstream.body) {
+            mut joins.push(mut allocator, join)
+        } else {
+            set others += 1
+        }
+    }
+}
+
+// Has the client take in what has come as of `local_s` of its own clock.
+fn take_at(served: *mut Served, keep: *mut mem::Allocator, frames: *mut mem::Arena, local_s: f64, mut views: []mut battle_view::AgentView) {
+    mut frames.free_all()
+    let mut frame = mut frames.allocator()
+    set served.scene_s = some(local_s)
+    let _ = mut served.take(mut keep, &mut frame, f32(0.01), mut views) orelse err {
+        panic("served.take failed: ${err}")
+    }
+}
+
+fn cookie_to(host_sock: *udp::Socket, to: udp::Peer, allocator: *mut mem::Allocator, mac: u64) {
+    let handed = handshake::encode_cookie(mut allocator, handshake::VERSION, cookie::Cookie(made_at = mac, mac = mac))
+    udp::send(host_sock, mut allocator, to, handed.slice(0, handed.len())) orelse err { panic("${err}") }
+}
+
+fn refusal_to(host_sock: *udp::Socket, to: udp::Peer, allocator: *mut mem::Allocator, reason: handshake::Reason) {
+    let said = handshake::encode_refusal(mut allocator, handshake::VERSION, reason)
+    udp::send(host_sock, mut allocator, to, said.slice(0, said.len())) orelse err { panic("${err}") }
+}
+
+// Against a client that joins only when it doubts the news, or as often through an hour of silence as through a second.
+#alloc fn test_a_seated_client_joins_through_every_silence_often_at_first_and_seldom_once_long() {
+    let mut arena       = #alloc mem::Arena.create(128 * mem::MB)
+    let mut frame_arena = #alloc mem::Arena.create(4 * mem::MB)
+    let mut allocator   = mut arena.allocator()
+    let battle = battle_content::Content.load(&mut allocator, "content/battle", "skills_takeover") orelse err {
+        panic("battle content failed to load: ${err}")
+    }
+    let net = net_content::Net.load(&mut allocator, "content/net") orelse err { panic("net.json: ${err}") }
+    let mut w         = world::World.spawn(&mut allocator, &battle)
+    let mut host      = snapshot::Host.make(&mut allocator, &w, &net, 1)
+    let own host_sock = udp::Socket.open(&mut allocator, udp::LOOPBACK, 0) orelse err {
+        panic("host socket failed: ${err}")
+    }
+    let own served = Served.for_loopback_test(&mut allocator, &battle, &net, load_test_avatars(&mut allocator), host_sock.port, 0, w.x[0], w.y[0], 0)
+    let client_peer = udp::Peer(address = udp::LOOPBACK, port = served.socket.port)
+    let mut views = Array[battle_view::AgentView].with_len(&mut allocator, w.count)
+
+    send_loopback_snapshot(&host_sock, &mut host, &mut w, client_peer, &mut allocator, 100, 0, 0, alive = true)
+    let asked = {
+        let mut joins = Array[handshake::Join].with_cap(&mut allocator, 64)
+        let mut at_s  = Array[f64].with_cap(&mut allocator, 64)
+        for step in 0..1000 {
+            let local_s = f64(step) * 0.01
+            take_at(&mut served, &mut allocator, &mut frame_arena, local_s, mut views.slice(0, views.len()))
+            let before = joins.len()
+            let _ = hear_client(&mut host_sock, &mut allocator, &mut joins)
+            for _ in before..joins.len() {
+                mut at_s.push(&mut allocator, local_s)
+            }
+        }
+        struct(joins = joins, at_s = at_s)
+    }
+    assert(served.newest == 100, "the client did not hear its host")
+    let early = asked.at_s.count_where({ at => at < 0.24 })
+    let often = asked.at_s.count_where({ at => at < 5.0 })
+    let long  = asked.at_s.count_where({ at => at >= 6.0 })
+    assert(early == 0, "a client that heard its host a moment ago said ${early} joins")
+    assert(often >= 17 and often <= 20, "${often} joins in the first 5 s of silence")
+    assert(long >= 3 and long <= 5, "${long} joins from 6 to 10 s of silence")
+    for join in asked.joins {
+        assert(join.goes_on and join.asker == 7, "a join of a seated client does not go on, or is of another run")
+    }
+    udp::close(own host_sock)
+    udp::close(own served.socket)
+}
+
+// Against a client that says every cookie back, which a stranger could keep handing it.
+#alloc fn test_a_seated_client_says_a_cookie_back_only_while_its_own_join_waits() {
+    let mut arena       = #alloc mem::Arena.create(128 * mem::MB)
+    let mut frame_arena = #alloc mem::Arena.create(4 * mem::MB)
+    let mut allocator   = mut arena.allocator()
+    let battle = battle_content::Content.load(&mut allocator, "content/battle", "skills_takeover") orelse err {
+        panic("battle content failed to load: ${err}")
+    }
+    let net = net_content::Net.load(&mut allocator, "content/net") orelse err { panic("net.json: ${err}") }
+    let mut w         = world::World.spawn(&mut allocator, &battle)
+    let mut host      = snapshot::Host.make(&mut allocator, &w, &net, 1)
+    let own host_sock = udp::Socket.open(&mut allocator, udp::LOOPBACK, 0) orelse err {
+        panic("host socket failed: ${err}")
+    }
+    let own served = Served.for_loopback_test(&mut allocator, &battle, &net, load_test_avatars(&mut allocator), host_sock.port, 0, w.x[0], w.y[0], 0)
+    let client_peer = udp::Peer(address = udp::LOOPBACK, port = served.socket.port)
+    let mut views = Array[battle_view::AgentView].with_len(&mut allocator, w.count)
+    let mut joins = Array[handshake::Join].with_cap(&mut allocator, 64)
+
+    send_loopback_snapshot(&host_sock, &mut host, &mut w, client_peer, &mut allocator, 100, 0, 0, alive = true)
+    take_at(&mut served, &mut allocator, &mut frame_arena, 0.0, mut views.slice(0, views.len()))
+    cookie_to(&host_sock, client_peer, &mut allocator, 1)
+    take_at(&mut served, &mut allocator, &mut frame_arena, 0.01, mut views.slice(0, views.len()))
+    let _ = hear_client(&mut host_sock, &mut allocator, &mut joins)
+    assert(joins.len() == 0, "a client that hears its host answered a cookie with ${joins.len()} joins")
+
+    take_at(&mut served, &mut allocator, &mut frame_arena, 0.3, mut views.slice(0, views.len()))
+    let _ = hear_client(&mut host_sock, &mut allocator, &mut joins)
+    assert(joins.len() == 1 and joins[0].cookie.mac == 1, "a silent host is not asked with the newest cookie")
+    for _ in 0..3 {
+        cookie_to(&host_sock, client_peer, &mut allocator, 2)
+    }
+    take_at(&mut served, &mut allocator, &mut frame_arena, 0.31, mut views.slice(0, views.len()))
+    let _ = hear_client(&mut host_sock, &mut allocator, &mut joins)
+    assert(joins.len() == 2 and joins[1].cookie.mac == 2, "three cookies after a join had ${joins.len() - 1} joins back")
+
+    take_at(&mut served, &mut allocator, &mut frame_arena, 0.6, mut views.slice(0, views.len()))
+    // a player who says nothing is out of the host's reach, and is sent to only now and then
+    send_loopback_snapshot(&host_sock, &mut host, &mut w, client_peer, &mut allocator, 110, 0, 0, alive = true)
+    cookie_to(&host_sock, client_peer, &mut allocator, 3)
+    take_at(&mut served, &mut allocator, &mut frame_arena, 0.61, mut views.slice(0, views.len()))
+    let _ = hear_client(&mut host_sock, &mut allocator, &mut joins)
+    assert(joins.len() == 3, "a client that hears its host again answered a cookie")
+    udp::close(own host_sock)
+    udp::close(own served.socket)
+}
+
+// A machine that slept wakes to news from further on than the silence it counted allows, which it cannot believe: only
+// the host that knows its key can say the news is its own, and it says so in answer to a join.
+#alloc fn test_a_client_whose_host_ran_on_past_its_silence_joins_and_then_believes_it() {
+    let mut arena       = #alloc mem::Arena.create(128 * mem::MB)
+    let mut frame_arena = #alloc mem::Arena.create(4 * mem::MB)
+    let mut allocator   = mut arena.allocator()
+    let battle = battle_content::Content.load(&mut allocator, "content/battle", "skills_takeover") orelse err {
+        panic("battle content failed to load: ${err}")
+    }
+    let net = net_content::Net.load(&mut allocator, "content/net") orelse err { panic("net.json: ${err}") }
+    let mut w         = world::World.spawn(&mut allocator, &battle)
+    let mut host      = snapshot::Host.make(&mut allocator, &w, &net, 1)
+    let own host_sock = udp::Socket.open(&mut allocator, udp::LOOPBACK, 0) orelse err {
+        panic("host socket failed: ${err}")
+    }
+    let own served = Served.for_loopback_test(&mut allocator, &battle, &net, load_test_avatars(&mut allocator), host_sock.port, 0, w.x[0], w.y[0], 0)
+    let client_peer = udp::Peer(address = udp::LOOPBACK, port = served.socket.port)
+    let mut views = Array[battle_view::AgentView].with_len(&mut allocator, w.count)
+    let mut joins = Array[handshake::Join].with_cap(&mut allocator, 64)
+
+    send_loopback_snapshot(&host_sock, &mut host, &mut w, client_peer, &mut allocator, 100, 0, 0, alive = true)
+    take_at(&mut served, &mut allocator, &mut frame_arena, 0.0, mut views.slice(0, views.len()))
+    send_loopback_snapshot(&host_sock, &mut host, &mut w, client_peer, &mut allocator, 1100, 0, 0, alive = true)
+    take_at(&mut served, &mut allocator, &mut frame_arena, 0.3, mut views.slice(0, views.len()))
+    assert(served.newest == 100, "news a thousand ticks on is believed out of nothing")
+    let _ = hear_client(&mut host_sock, &mut allocator, &mut joins)
+    assert(joins.len() == 1, "a client that cannot believe its host's news asked ${joins.len()} times")
+
+    send_loopback_accept(&host_sock, &w, client_peer, &mut allocator, 1100, 0)
+    take_at(&mut served, &mut allocator, &mut frame_arena, 0.31, mut views.slice(0, views.len()))
+    send_loopback_snapshot(&host_sock, &mut host, &mut w, client_peer, &mut allocator, 1110, 0, 0, alive = true)
+    take_at(&mut served, &mut allocator, &mut frame_arena, 0.32, mut views.slice(0, views.len()))
+    assert(served.newest == 1110, "a host that answered the join is not believed, the client stands at tick ${served.newest}")
+    udp::close(own host_sock)
+    udp::close(own served.socket)
+}
+
+// Against a client that goes on saying joins and commands to a host that said the place is another's, or a leave, which
+// would give up the seat of whoever has it now.
+#alloc fn test_a_client_told_that_its_place_is_anothers_says_nothing_more() {
+    let mut arena       = #alloc mem::Arena.create(128 * mem::MB)
+    let mut frame_arena = #alloc mem::Arena.create(4 * mem::MB)
+    let mut allocator   = mut arena.allocator()
+    let battle = battle_content::Content.load(&mut allocator, "content/battle", "skills_takeover") orelse err {
+        panic("battle content failed to load: ${err}")
+    }
+    let net = net_content::Net.load(&mut allocator, "content/net") orelse err { panic("net.json: ${err}") }
+    let mut w         = world::World.spawn(&mut allocator, &battle)
+    let mut host      = snapshot::Host.make(&mut allocator, &w, &net, 1)
+    let own host_sock = udp::Socket.open(&mut allocator, udp::LOOPBACK, 0) orelse err {
+        panic("host socket failed: ${err}")
+    }
+    let own served = Served.for_loopback_test(&mut allocator, &battle, &net, load_test_avatars(&mut allocator), host_sock.port, 0, w.x[0], w.y[0], 0)
+    let client_peer = udp::Peer(address = udp::LOOPBACK, port = served.socket.port)
+    let mut views = Array[battle_view::AgentView].with_len(&mut allocator, w.count)
+    let mut joins = Array[handshake::Join].with_cap(&mut allocator, 64)
+
+    send_loopback_snapshot(&host_sock, &mut host, &mut w, client_peer, &mut allocator, 100, 0, 0, alive = true)
+    mut served.choose(watching = true)
+    take_at(&mut served, &mut allocator, &mut frame_arena, 0.0, mut views.slice(0, views.len()))
+    assert(hear_client(&mut host_sock, &mut allocator, &mut joins) > 0 and served.refusal() == none, "a client that changed its stance says no command")
+
+    refusal_to(&host_sock, client_peer, &mut allocator, handshake::Reason.Taken)
+    take_at(&mut served, &mut allocator, &mut frame_arena, 0.01, mut views.slice(0, views.len()))
+    let told = served.refusal() orelse panic("a client mid-battle does not take in that its place is another's")
+    assert(told.reason == some(handshake::Reason.Taken), "the refusal is read as another")
+    refusal_to(&host_sock, client_peer, &mut allocator, handshake::Reason.Content)
+    mut served.choose(watching = false)
+    let _ = hear_client(&mut host_sock, &mut allocator, &mut joins)
+    let joined_before = joins.len()
+    let mut said = 0
+    for step in 2..600 {
+        take_at(&mut served, &mut allocator, &mut frame_arena, f64(step) * 0.01, mut views.slice(0, views.len()))
+        set said += hear_client(&mut host_sock, &mut allocator, &mut joins)
+    }
+    let kept = served.refusal() orelse panic("the host's last word was forgotten")
+    assert(kept.reason == some(handshake::Reason.Taken), "a later refusal took the place of the last word")
+    assert(said == 0 and joins.len() == joined_before, "after its place was another's the client said ${said} commands and ${joins.len() - joined_before} joins")
+    close(own served, &mut allocator, leaves = true)
+    assert(hear_client(&mut host_sock, &mut allocator, &mut joins) == 0 and joins.len() == joined_before, "a client whose place is another's said it leaves")
+    udp::close(own host_sock)
+}
+
+// Against a client that says an order only once: the host takes nothing from an address its seat is not at, so an order
+// said before a join has moved the seat there would never be carried out.
+#alloc fn test_an_order_is_said_again_until_the_host_has_taken_it() {
+    let mut arena       = #alloc mem::Arena.create(128 * mem::MB)
+    let mut frame_arena = #alloc mem::Arena.create(4 * mem::MB)
+    let mut allocator   = mut arena.allocator()
+    let battle = battle_content::Content.load(&mut allocator, "content/battle", "skills_takeover") orelse err {
+        panic("battle content failed to load: ${err}")
+    }
+    let net = net_content::Net.load(&mut allocator, "content/net") orelse err { panic("net.json: ${err}") }
+    let mut w         = world::World.spawn(&mut allocator, &battle)
+    let mut host      = snapshot::Host.make(&mut allocator, &w, &net, 1)
+    let own host_sock = udp::Socket.open(&mut allocator, udp::LOOPBACK, 0) orelse err {
+        panic("host socket failed: ${err}")
+    }
+    let own served = Served.for_loopback_test(&mut allocator, &battle, &net, load_test_avatars(&mut allocator), host_sock.port, 0, w.x[0], w.y[0], 0)
+    let client_peer = udp::Peer(address = udp::LOOPBACK, port = served.socket.port)
+    let mut views = Array[battle_view::AgentView].with_len(&mut allocator, w.count)
+
+    send_loopback_snapshot(&host_sock, &mut host, &mut w, client_peer, &mut allocator, 100, 0, 0, alive = true)
+    take_at(&mut served, &mut allocator, &mut frame_arena, 0.0, mut views.slice(0, views.len()))
+    mut served.command.select(0)
+    mut served.command.give_reshape(&mut allocator, 1)
+    take_at(&mut served, &mut allocator, &mut frame_arena, 0.01, mut views.slice(0, views.len()))
+    let first = orders_heard(&mut host_sock, &mut allocator)
+    assert(first > 0, "an order given was not said")
+    // a snapshot that has taken no order, which the client confirms in a command of its own
+    send_loopback_snapshot(&host_sock, &mut host, &mut w, client_peer, &mut allocator, 110, 0, 0, alive = true)
+    take_at(&mut served, &mut allocator, &mut frame_arena, 0.3, mut views.slice(0, views.len()))
+    assert(orders_heard(&mut host_sock, &mut allocator) > 0, "an order the host has not taken was said only once")
+    udp::close(own host_sock)
+    udp::close(own served.socket)
+}
+
+// How many orders the commands the client has said since the last call hold.
+fn orders_heard(host_sock: *mut udp::Socket, allocator: *mut mem::Allocator) -> int {
+    let mut buf    = Array[u8].with_len(mut allocator, RECEIVE_BYTES)
+    let mut orders = 0
+    loop {
+        let step = udp::receive(mut host_sock, mut allocator, mut buf.slice(0, buf.len())) orelse err {
+            panic("host socket failed: ${err}")
+        }
+        let got = if step as udp::Step.{
+            Got     => step.value
+            Skipped => continue
+            Empty   => return orders
+        }
+        let upstream = handshake::Upstream.read(buf.slice(0, got.count)) orelse panic("the client says what is no datagram of ours")
+        if let command = uplink::Command.decode(mut allocator, upstream.body) {
+            set orders += command.orders.len()
+        }
+    }
 }
 
 fn test_visual_heading_handoff_is_wrap_safe_and_hysteretic() {
@@ -457,8 +735,11 @@ fn Served.for_test_with(allocator: *mut mem::Allocator, battle: *battle_content:
         listening       = silence::Silence.start(0.0, f64(net.snapshot.listen_most_ms) / 1000.0),
         silence_s       = f64(net.snapshot.silence_ms) / 1000.0,
         digest          = 0,
-        rejoin          = rejoin::Rejoin.make(f64(net.session.join_retry_ms) / 1000.0),
-        cookie          = none,
+        asker           = 7,
+        cookie          = cookie::NO_COOKIE,
+        retry           = retry::Retry.of(net),
+        due_s           = f64(net.session.join_retry_ms) / 1000.0,
+        answers_cookie  = false,
         refused         = none,
         foreign_noted   = false,
         newest          = 0,
@@ -8415,7 +8696,7 @@ fn host_finds(w: *mut world::World, judge: *mut fight::Judge, allocator: *mut me
         holds  = sim_room.holds_soldier(0),
         roster = named,
     ))
-    let cookie  = handshake::encode_cookie(&mut alloc, handshake::VERSION, 5)
+    let handed  = handshake::encode_cookie(&mut alloc, handshake::VERSION, cookie::Cookie(made_at = 5, mac = 5))
     let ended   = handshake::encode_outcome(&mut alloc, handshake::VERSION, outcome::Outcome(winner = 0, tick = 1))
     let refused = handshake::encode_refusal(&mut alloc, handshake::VERSION, handshake::Reason.Content)
 
@@ -8442,7 +8723,7 @@ fn host_finds(w: *mut world::World, judge: *mut fight::Judge, allocator: *mut me
         let down   = fight::Down(tick = round + 1, event_ack = 0, verdicts = Array[fight::Verdict].with_cap(&mut scratch, 0), struck = Array[fight::Struck].from(&mut scratch, struck.slice(0, 1)))
         let news   = fight::encode_down(&down, &mut scratch)
         let fought = handshake::frame_news(&mut scratch, handshake::VERSION, news.slice(0, news.len()))
-        for datagram in [accept.slice(0, accept.len()), fought.slice(0, fought.len()), cookie.slice(0, cookie.len()), ended.slice(0, ended.len()), refused.slice(0, refused.len())] {
+        for datagram in [accept.slice(0, accept.len()), fought.slice(0, fought.len()), handed.slice(0, handed.len()), ended.slice(0, ended.len()), refused.slice(0, refused.len())] {
             udp::send(&host, &mut scratch, client, datagram) orelse err { panic("${err}") }
         }
         os::sleep(0.001)
