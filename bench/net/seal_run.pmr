@@ -1,0 +1,240 @@
+// What the seal costs a host at its dearest (core/net/seal): the datagrams of a second of eight players closed and found
+// whole, and a turn's worth of what a stranger who has read a player's key can have hashed (core/net/serve#take_in).
+import "std/os"
+import "std/thread"
+import "std/time"
+import "../../core/net/content"
+import "../../core/net/cookie"
+import "../../core/net/fight_code"
+import "../../core/net/handshake"
+import "../../core/net/invite"
+import "../../core/net/probe"
+import "../../core/net/seal"
+import "../../core/net/serve"
+import "../../core/net/udp"
+import "../../core/net/uplink"
+import "../../core/net/uplink_code"
+import "../../core/save/header"
+
+// What a host of eight players says and hears in its dearest second, and how much of it the seals may take.
+let PLAYERS   = 8
+let SNAPSHOTS = 2500
+let FIGHTS    = 240
+let COMMANDS  = 480
+let SECOND_MS = 10.0
+
+// How long one turn of the host's loop may spend on datagrams a stranger sends it.
+let TURN_MS = 3.3
+
+let ROUNDS = 200
+
+pub #alloc fn run(allocator: *mut mem::Allocator, net: *content::Net, scenario: *content::Scenario) {
+    second(mut allocator, net)
+    #alloc turns(mut allocator, net, scenario)
+}
+
+// `count` bytes that are not all alike, with room for a seal behind them.
+fn filler(allocator: *mut mem::Allocator, count: int) -> Array[u8] {
+    let mut bytes = Array[u8].with_cap(mut allocator, count + seal::BYTES)
+    for at in 0..count {
+        mut bytes.push(mut allocator, u8(at % 251))
+    }
+    return bytes
+}
+
+fn ends_of_players(allocator: *mut mem::Allocator, run: u64) -> Array[seal::Ends] {
+    let mut ends = Array[seal::Ends].with_cap(mut allocator, PLAYERS)
+    for _ in 0..PLAYERS {
+        mut ends.push(mut allocator, seal::Ends(code = invite::NO_CODE, run = run, asker = cookie::drawn_nonzero()))
+    }
+    return ends
+}
+
+fn report(what: Str, took: probe::Series, allocator: *mut mem::Allocator, bound_ms: f64) {
+    let median = f64(took.percentile(mut allocator, 500))
+    let worst  = f64(took.most())
+    println("${what}: median ${Fixed.from(median, 3)} ms, worst of ${took.count()} ${Fixed.from(worst, 3)} ms against ${Fixed.from(bound_ms, 1)} ms: ${if worst <= bound_ms then "within" else "OVER"}")
+}
+
+fn ms_since(started: time::Instant) -> f32 {
+    return f32((time::Instant.now() - started).nanos()) / 1000000.0
+}
+
+fn second(allocator: *mut mem::Allocator, net: *content::Net) {
+    let ends          = ends_of_players(mut allocator, cookie::drawn_nonzero())
+    let command_bytes = uplink_code::worst_command_bytes(net.avatar.input_redundancy)
+    let fight_bytes   = fight_code::DOWN_FRAMED_WORST_BYTES
+    let mut said = Array[Array[u8]].with_cap(mut allocator, SNAPSHOTS + FIGHTS)
+    for at in 0..(SNAPSHOTS + FIGHTS) {
+        let bytes = if at < SNAPSHOTS then net.wire.datagram_bytes else fight_bytes
+        mut said.push(mut allocator, filler(mut allocator, bytes - seal::BYTES))
+    }
+    let mut heard = Array[Array[u8]].with_cap(mut allocator, COMMANDS)
+    for at in 0..COMMANDS {
+        let mut command = filler(mut allocator, command_bytes - seal::BYTES)
+        seal::close(&ends[at % PLAYERS], seal::Way.Up, u64(at / PLAYERS + 1), &mut command, mut allocator)
+        mut heard.push(mut allocator, command)
+    }
+
+    let mut took = probe::Series.make(mut allocator)
+    for _ in 0..ROUNDS {
+        for at in 0..said.len() {
+            let bytes = if at < SNAPSHOTS then net.wire.datagram_bytes else fight_bytes
+            mut said[at].truncate(bytes - seal::BYTES)
+        }
+        let mut windows = [PLAYERS]seal::Window(fill = seal::Window.open())
+        let mut whole   = 0
+        let started = time::Instant.now()
+        for at in 0..said.len() {
+            seal::close(&ends[at % PLAYERS], seal::Way.Down, u64(at / PLAYERS + 1), &mut said[at], mut allocator)
+        }
+        for at in 0..heard.len() {
+            let player   = at % PLAYERS
+            let datagram = heard[at].slice(0, heard[at].len())
+            let counter  = seal::counter(datagram) orelse panic("a command shorter than its seal")
+            if seal::fresh(&windows[player], counter) and seal::whole(&ends[player], seal::Way.Up, datagram) {
+                seal::mark(&mut windows[player], counter)
+                set whole += 1
+            }
+        }
+        mut took.add(mut allocator, ms_since(started))
+        assert(whole == COMMANDS, "${whole} of ${COMMANDS} commands were whole")
+    }
+    let what = fmt(mut allocator, "the dearest second of ${PLAYERS} players (${SNAPSHOTS} snapshots of ${net.wire.datagram_bytes} B and ${FIGHTS} fights of ${fight_bytes} B closed, ${COMMANDS} commands of ${command_bytes} B found whole)")
+    report(what, took, mut allocator, SECOND_MS)
+}
+
+// One turn's worth of datagrams of one kind and length.
+struct Turn {
+    what:  Str,
+    kind:  int,
+    bytes: int,
+}
+
+// A player the host has seated: where they sit, the key it handed them, and the asker of their client.
+struct Seated {
+    peer:  udp::Peer,
+    key:   u64,
+    asker: u64,
+}
+
+// Joins `running` as a new client does, saying the join and then saying it again with the cookie handed back.
+fn seat(running: *mut serve::Run, host: *udp::Socket, job: *serve::Job, allocator: *mut mem::Allocator) -> Seated {
+    let own socket = udp::Socket.open(mut allocator, udp::LOOPBACK, 0) orelse err { panic("no socket: ${err}") }
+    let peer = udp::Peer(address = udp::LOOPBACK, port = socket.port)
+    let ends = seal::Ends(code = invite::NO_CODE, run = 0, asker = cookie::drawn_nonzero())
+    let mut buf      = Array[u8].with_len(mut allocator, content::DATAGRAM_BYTES_MOST)
+    let mut handed   = cookie::NO_COOKIE
+    let mut key: u64 = 0
+    for counter in 1..3 {
+        let mut join = handshake::encode_join(mut allocator, handshake::VERSION, 0, handshake::Join(
+            digest  = job.digest,
+            flies   = false,
+            goes_on = false,
+            asker   = ends.asker,
+            cookie  = handed,
+        ))
+        seal::close(&ends, seal::Way.Up, u64(counter), &mut join, mut allocator)
+        serve::take_in(mut running, host, mut allocator, job, peer, join.slice(0, join.len())) orelse err {
+            panic("the host failed: ${err}")
+        }
+        let mut count = 0
+        while count == 0 {
+            let step = udp::receive(&mut socket, mut allocator, mut buf.slice(0, buf.len())) orelse err {
+                panic("the client failed: ${err}")
+            }
+            if step as udp::Step.{
+                Got   => { set count = step.value.count }
+                Empty => os::sleep(0.001)
+                else  => {}
+            }
+        }
+        let read = handshake::Downstream.read(mut allocator, seal::body(buf.slice(0, count)), handshake::VERSION) orelse panic("the host's answer is not one")
+        if read as handshake::Downstream.{
+            Cookie   => { set handed = read.value.cookie }
+            Accepted => { set key = read.value.key }
+            else     => panic("the host turned a join away")
+        }
+    }
+    assert(key != 0, "the host did not seat a client that said its cookie back")
+    udp::close(own socket)
+    return Seated(peer = peer, key = key, asker = ends.asker)
+}
+
+// `count` datagrams of `bytes` bytes, each under a seated player's address and key, newer than all they have said, of the
+// kind `kind`, and with a tag that is not theirs.
+fn forged(allocator: *mut mem::Allocator, players: []Seated, kind: int, bytes: int, count: int) -> Array[Array[u8]] {
+    let body_bytes = bytes - handshake::PREFIX_BYTES - handshake::KEY_BYTES - seal::BYTES
+    let mut said = Array[Array[u8]].with_cap(mut allocator, count)
+    for at in 0..count {
+        let player = players[at % players.len()]
+        let mut body = filler(mut allocator, body_bytes)
+        set body[0] = u8(kind)
+        let mut datagram = handshake::frame_command(mut allocator, handshake::VERSION, player.key, body.slice(0, body.len()))
+        let ends = seal::Ends(code = invite::NO_CODE, run = 0, asker = player.asker)
+        seal::close(&ends, seal::Way.Up, u64(1000 + at), &mut datagram, mut allocator)
+        let last           = datagram.len() - 1
+        set datagram[last] = datagram[last] ^ 1
+        assert(datagram.len() == bytes, "a forged datagram of ${datagram.len()} bytes, not of ${bytes}")
+        mut said.push(mut allocator, datagram)
+    }
+    return said
+}
+
+#alloc fn turns(allocator: *mut mem::Allocator, net: *content::Net, scenario: *content::Scenario) {
+    let mut host_arena   = #alloc mem::Arena.create(512 * mem::MB, name = "seal-host")
+    let mut host_scratch = #alloc mem::Arena.create(mem::MB, name = "seal-turn")
+    let mut host_alloc   = mut host_arena.allocator()
+    let unset = thread::AtomicBool(false)
+    let mut job = serve::Job(
+        arena   = &mut host_arena,
+        scratch = &mut host_scratch,
+        battle  = &scenario.battle,
+        net     = net,
+        digest  = content::agreed_digest(net, &scenario.battle),
+        seats   = scenario.seats.slice(0, scenario.seats.len()),
+        resume  = none,
+        under   = header::Under.SameContent,
+        keep    = none,
+        measure = false,
+        address = udp::LOOPBACK,
+        port    = 0,
+        asks    = none,
+        ready   = thread::Channel[serve::Ready].make(mut allocator, 1),
+        stop    = &unset,
+        ended   = &unset,
+        stepper = none,
+    )
+    let mut running = serve::Run.open(&mut host_alloc, &mut job) orelse err { panic("the host does not open: ${err}") }
+    let own host    = udp::Socket.open(mut allocator, udp::LOOPBACK, 0) orelse err { panic("no socket: ${err}") }
+    let mut players = Array[Seated].with_cap(mut allocator, PLAYERS)
+    for _ in 0..PLAYERS {
+        mut players.push(mut allocator, seat(&mut running, &host, &job, mut allocator))
+    }
+
+    // the longest a player says is the most the host hashes of anything; what is longer it must drop for its length alone
+    let longest = uplink_code::worst_command_bytes(net.avatar.input_redundancy)
+    let heard   = net.session.hear_most
+    for turn in [
+        Turn(what = "the dearest turn of forged commands", kind = uplink::KIND_COMMAND, bytes = longest),
+        Turn(what = "a turn of forged commands longer than any", kind = uplink::KIND_COMMAND, bytes = content::DATAGRAM_BYTES_MOST),
+        Turn(what = "a turn of joins of that length", kind = handshake::KIND_JOIN, bytes = content::DATAGRAM_BYTES_MOST),
+    ] {
+        let said = forged(mut allocator, players.slice(0, players.len()), turn.kind, turn.bytes, heard)
+        let mut took    = probe::Series.make(mut allocator)
+        let mut scratch = mut job.scratch.allocator()
+        for _ in 0..ROUNDS {
+            let started = time::Instant.now()
+            for at in 0..said.len() {
+                mut job.scratch.free_all()
+                serve::take_in(&mut running, &host, &mut scratch, &job, players[at % PLAYERS].peer, said[at].slice(0, said[at].len())) orelse err {
+                    panic("the host failed: ${err}")
+                }
+            }
+            mut took.add(mut allocator, ms_since(started))
+        }
+        let line = fmt(mut allocator, "${turn.what} (${heard} datagrams of ${turn.bytes} B)")
+        report(line, took, mut allocator, TURN_MS)
+    }
+    udp::close(own host)
+}
