@@ -18,6 +18,7 @@ import "../core/game"
 import "../core/content/locate"
 import "../core/content/reader"
 import "../core/net/content" as net_content
+import "../core/net/cookie"
 import "../core/net/handshake"
 import "../core/net/invite"
 import "../core/net/serve"
@@ -732,7 +733,7 @@ fn paces_host(mode: stage::Mode, joined: bool) -> bool {
         }
         let remote = udp::Peer(address = address, port = written.port)
         let own keys = player_key::Keys.open(options.key_file)
-        let outcome = #alloc watch(mut on_stage, remote, some(&mut keys), &joined, battle, &net, &drawn, dressed, mut driving, marked, &mut feed_arena, shapes, painted, none, watched, field::Wanted.Answer)
+        let outcome = #alloc watch(mut on_stage, remote, some(&mut keys), &joined, battle, &net, &drawn, dressed, mut driving, marked, &mut feed_arena, shapes, painted, none, watched, field::Wanted.Answer, code = asked.code orelse invite::NO_CODE)
         player_key::close(own keys)
         let answered = outcome  orelse return
         let seen     = answered orelse return Shown.nothing(mut on_stage.keep)
@@ -740,9 +741,12 @@ fn paces_host(mode: stage::Mode, joined: bool) -> bool {
     }
 
     let mut answered: ?(?Watched | failure::StartError) = none
-    let mut window = some(Window(on_stage = on_stage, watched = watched, words = &mut feed_arena))
-    let outcome = #alloc HostedOutcome.host_battle(mut on_stage.keep, on_stage.mode, on_stage.warmup, battle, &net, HOST_MB, HOST_SCRATCH_MB, mut window, { peer, steps =>
-        set answered = some(#alloc watch(mut on_stage, peer, none, options, battle, &net, &drawn, dressed, mut driving, marked, &mut feed_arena, shapes, painted, steps, watched, field::Wanted.OwnHost))
+    let mut window      = some(Window(on_stage = on_stage, watched = watched, words = &mut feed_arena))
+    let mut host_memory = #alloc HostMemory.create(HOST_MB, HOST_SCRATCH_MB)
+    // drawn here and told to both, so that the host knows its own player
+    let asker   = cookie::drawn_nonzero()
+    let outcome = #alloc HostedOutcome.host_battle(mut on_stage.keep, on_stage.mode, on_stage.warmup, battle, &net, Serving.alone(&mut host_memory, first_asker = asker), mut window, { peer, steps =>
+        set answered = some(#alloc watch(mut on_stage, peer, none, options, battle, &net, &drawn, dressed, mut driving, marked, &mut feed_arena, shapes, painted, steps, watched, field::Wanted.OwnHost, asker = asker))
     }) orelse return
     if not outcome.came then return Shown.nothing(mut on_stage.keep)
     let taken = (answered orelse panic("client: the host listened on no port and reported no failure")) orelse return
@@ -782,48 +786,77 @@ struct Window {
     })
 }
 
-// Runs the local host thread for `battle`, invokes `drive` once the host socket is bound, and always stops and joins
-// the host before returning so the host arenas outlive it. The host starts up while a `window` draws the wait for it; a
-// headless run has none. `drive` must not early-return out of its caller.
+// The two arenas a host of this program's own runs in. They are made once in a run, as a process may have 1024 and none
+// is given back.
+struct HostMemory {
+    held:    mem::Arena,   // the battle and the host's state
+    scratch: mem::Arena,   // what one datagram heard, or one turn of the host's loop, takes
+}
+
+#alloc fn HostMemory.create(held_mb: int, scratch_mb: int) -> HostMemory {
+    let mut held    = #alloc mem::Arena.create(held_mb * mem::MB, name = "host")
+    let mut scratch = #alloc mem::Arena.create(scratch_mb * mem::MB, name = "host tick")
+    return HostMemory(held = held, scratch = scratch)
+}
+
+// Where and to whom a host of this program's own listens, and the memory it runs in.
+struct Serving {
+    memory:      *mut HostMemory,
+    address:     u32,
+    port:        int,            // 0 for any that is free
+    code:        invite::Code,   // what it asks its players for, invite::NO_CODE for none
+    first_asker: ?u64,           // the number this program's player asks under, whom the host seats before it answers anyone else
+}
+
+// A host for this program's player alone.
+fn Serving.alone(memory: *mut HostMemory, first_asker: ?u64 = none) -> Serving {
+    return Serving(memory = memory, address = udp::LOOPBACK, port = 0, code = invite::NO_CODE, first_asker = first_asker)
+}
+
+// Runs the local host thread for `battle` on the terms of `serving`, invokes `drive` once the host socket is bound, and
+// always stops and joins the host before returning. The host's memory is emptied of the battle before only now, so what
+// that one reported could be read until here. The host starts up while a `window` draws the wait for it; a headless run
+// has none. `drive` must not early-return out of its caller.
 #alloc fn HostedOutcome.host_battle(
-    allocator:  *mut mem::Allocator,
-    mode:       stage::Mode,
-    warmup:     int,
-    battle:     *scenario::Battle,
-    net:        *net_content::Net,
-    host_mb:    int,
-    scratch_mb: int,
-    mut window: ?Window,
-    drive:      #block(peer: udp::Peer, steps: ?*mut stepped::Steps),
+    allocator:   *mut mem::Allocator,
+    mode:        stage::Mode,
+    warmup:      int,
+    battle:      *scenario::Battle,
+    net:         *net_content::Net,
+    mut serving: Serving,
+    mut window:  ?Window,
+    drive:       #block(peer: udp::Peer, steps: ?*mut stepped::Steps),
 ) -> HostedOutcome | failure::StartError {
-    let mut host_arena   = #alloc mem::Arena.create(host_mb * mem::MB, name = "host")
-    let mut host_scratch = #alloc mem::Arena.create(scratch_mb * mem::MB, name = "host tick")
-    let stop  = thread::AtomicBool(false)
-    let ended = thread::AtomicBool(false)
-    let ready = thread::Channel[serve::Ready].make(mut allocator, 1)
-    let taken = battle.seat orelse panic("client: hosted battle has no seat")
-    let seats = [1]net_content::Seat[taken]
+    mut serving.memory.held.free_all(release = true)
+    mut serving.memory.scratch.free_all(release = true)
+    let asks: ?serve::Asks = if serving.code == invite::NO_CODE then none else serve::Asks.Given(code = serving.code)
+    let stop               = thread::AtomicBool(false)
+    let ended              = thread::AtomicBool(false)
+    let ready              = thread::Channel[serve::Ready].make(mut allocator, 1)
+    let taken              = battle.seat orelse panic("client: hosted battle has no seat")
+    let seats              = [1]net_content::Seat[taken]
     // a bench or screenshot run shows the same frames of the same battle wherever it runs, so its own host goes by them
     let stepped_run = paces_host(mode, joined = false)
     let stepper     = serve::Stepper(allowed = thread::AtomicInt(0), done = thread::AtomicInt(0))
     let own host = #alloc thread::spawn(serve::serve, serve::Job(
-        arena   = &mut host_arena,
-        scratch = &mut host_scratch,
-        battle  = &battle.content,
-        net     = net,
-        digest  = net_content::agreed_digest(net, &battle.content),
-        seats   = seats.slice(0, 1),
-        resume  = none,
-        under   = header::Under.SameContent,
-        keep    = none,
-        measure = mode as stage::Mode.Bench,
-        address = udp::LOOPBACK,
-        port    = 0,
-        asks    = none,
-        ready   = ready,
-        stop    = &stop,
-        ended   = &ended,
-        stepper = if stepped_run then some(&stepper) else none,
+        arena       = &mut serving.memory.held,
+        scratch     = &mut serving.memory.scratch,
+        battle      = &battle.content,
+        net         = net,
+        digest      = net_content::agreed_digest(net, &battle.content),
+        seats       = seats.slice(0, 1),
+        resume      = none,
+        under       = header::Under.SameContent,
+        keep        = none,
+        measure     = mode as stage::Mode.Bench,
+        address     = serving.address,
+        port        = serving.port,
+        asks        = asks,
+        first_asker = serving.first_asker,
+        ready       = ready,
+        stop        = &stop,
+        ended       = &ended,
+        stepper     = if stepped_run then some(&stepper) else none,
     ))
     // the port the host listens on, or -1 if it cannot, once it has said
     let mut port: ?int = none
@@ -837,7 +870,9 @@ struct Window {
     }
     let mut steps = stepped::Steps.make(&stepper, &ended, battle.content.tuning.tick_hz, warmup)
     if let listening = port and listening >= 0 {
-        drive(udp::Peer(address = udp::LOOPBACK, port = listening), if stepped_run {
+        // a host that listens on every address is reached over the loopback like one that listens only there
+        let reached = if serving.address == 0 then udp::LOOPBACK else serving.address
+        drive(udp::Peer(address = reached, port = listening), if stepped_run {
             some(&mut steps)
         } else {
             none
@@ -915,7 +950,8 @@ fn no_frames(keep: *mut mem::Allocator) -> bench::Tally {
 // is begun anew (served::begun_anew), asks the host anew and shows what follows. Each beginning's memory is `held`, emptied as the next begins,
 // and `keep` has what outlives it. `code` is the one the player was sent, invite::NO_CODE for none. `keys` has the player's
 // lasting key in the host's battle, and the one the host hands out is kept there; with none the player is somebody new and
-// no key is kept. None if the player closed the window before a host took them in, else the client of the last battle shown.
+// no key is kept. The client asks under `asker`, or a number it draws. None if the player closed the window before a host
+// took them in, else the client of the last battle shown.
 #alloc fn beginnings(
     keep:     *mut mem::Allocator,
     held:     *mut mem::Arena,
@@ -932,10 +968,11 @@ fn no_frames(keep: *mut mem::Allocator) -> bench::Tally {
     watched:  ?field::Field,
     wanted:   field::Wanted,
     driving:  *mut Driving,
-    show:     #block(client: *mut served::Served, joining: time::Instant, again: bool),
+    asker: ?u64 = none,
+    show: #block(client: *mut served::Served, joining: time::Instant, again: bool),
 ) -> ?own served::Served | failure::StartError {
     let first: ?u64 = if keys == none then some(0) else none
-    let own asking = served::Asking.start(mut keep, host, net_content::agreed_digest(net, &battle.content), first, net, code = code) orelse return
+    let own asking = served::Asking.start(mut keep, host, net_content::agreed_digest(net, &battle.content), first, net, code = code, asker = asker) orelse return
     let mut again  = false
     loop {
         let joining = time::Instant.now()
@@ -986,14 +1023,12 @@ fn no_frames(keep: *mut mem::Allocator) -> bench::Tally {
 // path, and those a host that starts again goes on to. `steps` paces a host that goes by the frames drawn. A run someone
 // watches shows them the `watched` field until there is a battle, whose host is the one that is `wanted`; none if the
 // player closed the window before the host took them in.
-#alloc fn watch(on_stage: *mut stage::Stage, host: udp::Peer, keys: ?*mut player_key::Keys, options: *Options, battle: *scenario::Battle, net: *net_content::Net, drawn: *units::Units, dressed: *avatars::Avatars, driving: *mut Driving, marked: *marks::Marks, feed_arena: *mut mem::Arena, shapes: *bodies::Bodies, painted: []sides::Side, steps: ?*mut stepped::Steps, watched: ?field::Field, wanted: field::Wanted) -> ?Watched | failure::StartError {
+#alloc fn watch(on_stage: *mut stage::Stage, host: udp::Peer, keys: ?*mut player_key::Keys, options: *Options, battle: *scenario::Battle, net: *net_content::Net, drawn: *units::Units, dressed: *avatars::Avatars, driving: *mut Driving, marked: *marks::Marks, feed_arena: *mut mem::Arena, shapes: *bodies::Bodies, painted: []sides::Side, steps: ?*mut stepped::Steps, watched: ?field::Field, wanted: field::Wanted, code: invite::Code = invite::NO_CODE, asker: ?u64 = none) -> ?Watched | failure::StartError {
     let card_at_join = options.card or (on_stage.mode as stage::Mode.Play)
     let take_over_s  = f32(battle.content.tuning.take_over_ticks) / f32(battle.content.tuning.tick_hz)
     // of the last battle shown, whose memory the report is read from
     let mut ended: ?(bench::Tally | failure::StartError) = none
-    // a host of the player's own asks for no code
-    let code = if let asked = options.join then asked.code orelse invite::NO_CODE else invite::NO_CODE
-    let own seated = #alloc beginnings(mut on_stage.keep, mut on_stage.battle, mut feed_arena, host, code, keys, battle, net, drawn, dressed, on_stage.mode, some(on_stage), watched, wanted, mut driving, { mut client, joining, again =>
+    let own seated = #alloc beginnings(mut on_stage.keep, mut on_stage.battle, mut feed_arena, host, code, keys, battle, net, drawn, dressed, on_stage.mode, some(on_stage), watched, wanted, mut driving, asker = asker, { mut client, joining, again =>
         set ended = some(#alloc show_served(mut on_stage, mut client, mut driving, marked, mut feed_arena, options.started, joining, card_at_join and not again, take_over_s, shapes, painted, steps, watched, wanted))
     }) orelse return
     let own client = own seated orelse return none
