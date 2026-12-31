@@ -29,7 +29,8 @@ done before step 2, since both need only step 1.
 - [ ] 6. Scouting: its moment of work, once a day for each party met, its credit, its cause in the save, the digest and the row,
       and the company sees with the best eyes in it.
 - [ ] 7. What the player sees: the aftermath lines, the skills page with scores and ranks, Help. The picture test covers a
-      missing last cause from here on.
+      missing last cause from here on. Built on the pages that stage P4 of U-KP5QYBLBPWI2HXXB brings to `panels.pmr`, which goes
+      first (agreed with its lead, 2026-12-31); in `build_ledger_body`, `build_aftermath_modal` and `build_help_body`.
 - [ ] 8. Starting values of 10 to 15 in both packs, and the pace: measure how much of the foes' health one seat takes in a
       campaign battle, with the seat played by the net bench's bot, which strikes whenever it can and guards against what it sees
       (`bench/net/melee_run.pmr`), beside what an ordinary soldier in the same place takes, set `foe_work` by it, and keep the table of scores and ranks after so many battles. Show that a company

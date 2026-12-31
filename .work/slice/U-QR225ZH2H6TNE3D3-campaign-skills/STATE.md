@@ -49,15 +49,16 @@ Out: soldiers with names and practice of their own (the next slice: parts of the
 - 2026-12-30, main at 33481439, the same tool, everybody a swordsman, against ordinary soldiers (neutral, 50), 20 fights at each of the four settings (today, wide, strong, stronger): 90 against one won all, with 25, 36, 46 and 60 of 120 health left; 90 and 120 against two won none; 15 against one won none; 25 won 4, 0, 0, 0; 35 won 7, 2, 2, 0; 45 won 7, 6, 7, 4; 70 won 19, 18, 20, 20. Logs in bouts/against-soldiers/.
 - Plan review, 2026-12-30: an independent Claude reviewer, two rounds, 20 findings. 18 closed on verification; the one left open (a second player's Scouting) and three gaps (`panels.pmr` in step 1, Salt Reach in steps 3 and 4, the view test) are taken into design and plan after it and checked by the reviewers of those steps. Report in reviews/ beside the sheet.
 - Review of the plan as reworked for the owner's answers, 2026-12-31: another independent Claude, four findings at medium (no limit for stopped blows, nothing that keeps what a battle taught, no bounds for counts and practice, Scouting paid again after four hours), eight below, all worked into design and plan. The same reviewer verified the fixes: all closed, five new low ones, worked in too. Report in reviews/ beside the sheet.
+- 2026-12-31, campaign-spike merged in (53548766): core 725 passed, campaign client 63 passed, run by hand; the whole check follows with step 4.
 
 ## Harvest
-- [ ] backlog: Master with a weapon asks for a deed that is truly difficult besides practice (D-4PMENRWYLJW5WRWO); say what counts as one, then give both packs a bar for it
-- [ ] decision: practice belongs to the person whose body struck the blow, not to the player's seat, and a foe can teach only so much
+- [x] backlog: Master with a weapon asks for a deed that is truly difficult besides practice (D-4PMENRWYLJW5WRWO); say what counts as one, then give both packs a bar for it (B-AXG5GSTEM4Y3IPCO)
+- [x] decision: practice belongs to the person whose body struck the blow, not to the player's seat, and a foe can teach only so much (D-64BPC5EP6OYG72SU)
 - [x] decision: the battle's skill rules are read with the campaign pack and are part of its content digest (D-2TXK4K2EY54BKE2O)
-- [ ] learning: what is kept from a skill must be renewed by the function that raises it, since loading a save renews it anyway and hides the difference
-- [ ] learning: a value that starts to change in play needs its row to the client in the same step
+- [x] learning: what is kept from a skill must be renewed by the function that raises it, since loading a save renews it anyway and hides the difference (L-O4NIMUVQSWNII557)
+- [x] learning: a value that starts to change in play needs its row to the client in the same step (L-XQ2XDE6N5A66XB37)
 - [x] backlog: a player chooses their own weapon (the owner wants gear of the player's own choice: B-SEXVNBOZKB3L3MEG, a slice of its own)
-- [ ] backlog: a parley always succeeds from 45 Persuasion up (`core/campaign_world/encounter.pmr`), so the skill stops mattering there
+- [x] backlog: a parley always succeeds from 45 Persuasion up (`core/campaign_world/encounter.pmr`), so the skill stops mattering there (B-YDR73MSJPUO26LXE)
 <!-- Candidates found along the way. Finalize promotes or drops every unchecked item:
      - [ ] decision: …   → record decision
      - [ ] learning: …   → record learning
