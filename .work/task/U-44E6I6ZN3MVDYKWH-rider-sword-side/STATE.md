@@ -33,10 +33,16 @@ Out: how he is drawn (`U-3YBTGW5EPMWV2GNU`); how lancers ride; his blows through
 
 
 ## Next
-With its coder: the save, the lead by the closing speed, why two sword riders miss each other more than on main, and the tests. Then a review by someone fresh, the gates and landing.
+Built and under review by someone fresh, with every gate running on `ee186e54` (main merged in). Then it lands.
 
 ## Evidence
-<!-- Proof against success_criteria: test runs, commits, measurements. -->
+By the coder, on `92c43d53` (scripts and outputs in `gpc21:/scratch/agent2/horse-and-sword/U-44E6I6ZN3MVDYKWH-coder1/`):
+- Sword's side, others as before: tests; with lances only, two battles of 5,400 ticks and one of 1,800 have main's digests.
+- Saves: the side is read from the line he charges along, which was saved already, so there is no field for it. A test saves on every tick of a charge, 67 and 43 saves, and plays each on for up to 60 ticks; in `coop`, `tactical_flank` and `army_asymmetric` 540 saves, 151 with a sword rider in mid-charge, none unlike.
+- Blows home per bout of 60 s, main and now: lancer 3.48 and 3.49; sword rider 8.38 and 7.22 (864 bouts each, standard error 0.05 to 0.08); on foot straight on at 1.2 / 1.6 / 2.0 m/s 11.32 / 10.63 / 8.49 and 11.23 / 10.90 / 8.83; on foot toward the sword hand 10.14 / 5.80 / 0.31 and 12.03 / 10.48 / 6.30.
+- Why fewer on sword riders: on main half of the pairs aim for the same side of the field, ride into one another and both hit. Now they pass at about 1 m; where a blow goes is fixed as the swing starts, so the foe is 65 to 73 degrees aside as it falls, and its arc reaches 60.
+- A man on foot toward the sword hand is reached in 100 / 90 / 73 % of rides (main 70 / 50 / 43).
+- 16 breakages, each caught by a test; the crush and `tactical_flank` take as long as on main (deb38, clang).
 
 ## Harvest
 <!-- Candidates found along the way. Finalize promotes or drops every unchecked item:
@@ -45,3 +51,6 @@ With its coder: the save, the lead by the closing speed, why two sword riders mi
      - [ ] backlog: …    → record backlog
      - [ ] process: …    → retrospective (change the process, or drop it)
 -->
+- [ ] decision: the side of a charge is read from the line he charges along, on every tick; nothing is kept or saved for it
+- [ ] learning: a program built by hand outside the `mise` tasks is built with gcc, since `CC` is empty there, and showed a branch 5 % slower that clang shows as fast as main
+- [ ] backlog: aim the blow of a charge at where the foe will be as it falls. In 288 bouts it gave 8.79 blows home on sword riders and 5.79 on lancers (main 8.38 and 3.48), so it makes him much stronger against lancers; untested on men on foot and by eye. Needs the owner (balance)
