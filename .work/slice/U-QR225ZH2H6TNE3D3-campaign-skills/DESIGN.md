@@ -62,43 +62,65 @@ learns nothing yet and has no body of their own in the battle. Host and clients 
 digest they compare covers it. A player who takes over a soldier fights with that soldier's skill, because the assignment is
 of the body.
 
-**Out of the battle.** What counts is every blow of the player's that meets a foe or a foe's guard, and a better blow counts
-for more (the owner). The host judges those blows in `core/net/fight.pmr#judge_blows` and tallies them there for each battle
-seat, by weapon: blows that landed, blows that a guard stopped, foes felled, and two sums that say how good they were.
-- A blow that lands is worth the share it took of the health that foe has when whole, and never more than what was left. So
-  felling one foe alone comes to 1, whether in three great blows or thirty small ones, and striking faster at the same foe
-  earns nothing more. This is why the option's danger, that it pays for swinging as fast as one can, does not arise.
-- A blow that a guard stops is worth a part of the share it would have taken (the pack's `stopped_part`).
-- A blow at the air, or at one who had already fallen, is worth nothing. A blow of the foe's that the player stops counts
-  nothing either: the owner chose blows. The playtest sheet asks whether guarding should teach.
+**Out of the battle.** What counts is every blow of a character's that meets a foe or a foe's guard, and a better blow counts
+for more (the owner). The host judges the players' blows in `core/net/fight.pmr#judge_blows`, and tallies them there for the
+person whose body struck (`w.person`), by weapon: blows that landed, blows that a guard stopped, foes felled, and two sums
+that say how good they were. A body that is nobody in particular tallies nothing, so a soldier whom a player took over
+teaches no one, and `judge_blows` already makes a blow a miss when its striker is no longer the player's body.
+- A blow that lands adds the share it took of the health that foe has when whole, and never more than what was left. Health
+  does not come back in a battle, so felling one foe alone adds 1, whether in three great blows or thirty small ones, and
+  striking faster at the same foe earns nothing more.
+- A blow that a guard stops adds the share it would have taken to a sum of its own, and there one foe adds at most 1 for each
+  person. The judge keeps for that how much each foe has already added. Without the limit, swinging at a raised guard as fast
+  as one can would pay best of all. With it a foe is worth at most `1 + stopped_part`, however long the fight.
+- A blow at the air, or at one who had already fallen, adds nothing. A blow of the foe's that the player stops counts nothing
+  either: the owner chose blows. The playtest sheet asks whether guarding should teach.
+- Missiles do no harm in a battle yet, so they teach nothing. Lances strike by the same path as swords.
 
 Today two blows of one weapon on the same foe differ only in whether a guard stops them. When the battle learns to tell a
 clean blow from a poor one, by where it lands or how it is timed, that shows in the health it takes, and so in what it
 teaches, with no change here.
 
-The battle only reports these facts. What they are worth is the pack's: `foe_work`, the work in one foe's whole health, and
-`stopped_part`. The work of one battle is capped at `GROWTH_WORK_MOST` where it is reckoned. A tally by weapon becomes work
-for the skill that `skills.json` maps the weapon to and practice for its kind; one battle raises each skill once, with the
-sum.
+The battle only reports these facts, and `serve::BattleResult.capture` is handed them. What they are worth is the pack's:
 
-What counts is the body that struck, not whom the player steers at that moment: a blow is judged up to 200 ms after it was
-struck, and only the body the seat started in is the character. The tally is not part of the record that a rejoining client
-clears (`fight.pmr#restart`); it goes into the judge's save, so that a battle resumed goes on with it.
-`serve::BattleResult.capture` is handed it, and the campaign credits it by the person's index. Nothing in the battle's own
-step changes, so the files the battle work holds are left alone. A battle that is called off teaches nothing, since its
-result is dropped. Fights the campaign works out by itself teach no melee: nobody in them did the work.
+    work = min(GROWTH_WORK_MOST, foe_work * (landed + stopped_part * stopped))
+
+`foe_work` is above 0 and at most `GROWTH_WORK_MOST`, `stopped_part` from 0 to 1. A battle raises each skill once, with the
+work of all weapons that `skills.json` maps to it, and a skill with no work is left as it is. The counts stop at `BLOWS_MOST`
+(100,000), in the tally itself, and the save and the row take the same bound: today both hold counts to `MAX_PARTY_MEN`,
+which blows can pass. Who fell is held to the blows that landed.
+
+The tally is not part of the record that a rejoining client clears (`fight.pmr#restart`). It goes into the judge's save like
+everything else the judge knows; the campaign does not save a battle while it runs, so nothing in play needs that yet.
+Nothing in the battle's own step changes, so the files the battle work holds are left alone. A battle that the company
+withdraws from teaches what was done until then. One that is called off teaches nothing, since its result is dropped. Fights
+the campaign works out by itself teach no melee: nobody in them did the work.
+
+**What a battle taught is kept with its aftermath.** `PendingAftermath` gets a list of what was learnt: the person, the
+skill, the score before and after, and the counts it came from; with familiarity also the person, the kind of weapon, and
+the practice before and after. `clear_aftermath_state` empties it with the rest, and it goes the way of the rest: digest,
+save, and the aftermath row, which leaves out who no longer rides with the company, as the skills row does. The last cause of
+a score cannot serve here: it names no battle, so one who learnt nothing would be shown the gain of the battle before.
+
+**Practice is bounded** as scores are (D-276EKLXEQU6ORKZO): it stops at `PRACTICE_MOST`, 1,000 units, and a pack's bars
+lie above 0, rise, and end at that at the latest. Nothing is lost there, since past the highest bar more practice changes
+nothing.
 
 **Scouting** is the first campaign skill (the owner). It is practised when the company meets raiders or wardens
 (`encounter.pmr`, where the `EncounterRecord` is made): every character who travels with the company learns, more if the
 company saw the others first (`player_detected_first`). The pack says how much for each. It counts whether their player is
 connected or not, since it is the character who keeps watch (D-7L52R77YM5E56AE5).
+- The same party teaches once in 24 hours. It can be met again after four, and to evade or to talk costs next to nothing, so
+  without this one could sit beside a band of raiders and learn. `world.encounters` keeps every meeting with its minute,
+  so the newest ones, back to a day ago, say whether it was met.
 - The company sees as far as the best of the characters who travel with it. Today only the leader's score counts, in
   `refresh_party_caches`, `tracks.pmr#track_eye` and the client's Sight tab; all three ask one function.
 - Both start low, so the one who scouts better can be either. They learn at the same meetings by the same rule, so the
   difference between them only shrinks.
+- It is a second kind of cause, so the save, the digest and the skills row learn to tell it from a battle.
 
 **What the player sees.** Growth is told where the work was done: a line for each skill in the aftermath ("Melee 23 to
-26: 14 blows landed, 5 stopped, 2 foes felled", "Spear: untried to novice"), and on the skills page the scores, the rank with
+26: 14 blows landed, 5 stopped, 2 foes felled", "Spear: untried to novice"), from the list kept there, and on the skills page the scores, the rank with
 each kind of weapon and how far the next one is, and the last thing that raised each. No story text in the live screens;
 Help says how skills grow.
 
@@ -109,6 +131,8 @@ which leaves them out today. The save version goes up, and older saves are refus
 - Keep two lists and copy melee into the battle at its door. Rejected: two names for one thing, and a pack could let them
   drift apart.
 - Each foe one crossed weapons with, once, which was recommended. The owner chose every blow, weighted by how good it was.
+- One limit of 1 a foe for blows landed and stopped together. It would need the pack's `stopped_part` inside the battle, or take
+  from a clean kill what the guard had already earned. Two sums keep the pack out of the battle.
 - The same worth for every blow that lands. Rejected: it pays for speed, and a veteran would learn faster than a beginner
   from the same foe.
 - Keep the rank itself, and raise it. Rejected: two facts that can disagree. The practice says it all, and the player can be

@@ -19,17 +19,20 @@ done before step 2, since both need only step 1.
       work that one may count, at the fastest pace a pack may set, stay below that.
 - [x] 3. Tidying from the review of step 1, then into the battle: the connected players' people from `core/campaign_net/host.pmr` into `BattleSpec` and over its wire,
       fixture and assignments in `BuiltBattle.build`.
-- [ ] 4. Out of the battle: the tally by weapon in `core/net/fight.pmr` and its save, `BattleResult`, `foe_work` and
+- [ ] 4. Out of the battle: the tally by person and weapon in `core/net/fight.pmr` and its save, `BattleResult`, `foe_work` and
       `stopped_part` in both packs, credit in `apply_combat_outcome`. The cause of a battle says blows landed, blows stopped
-      and foes felled, in place of foes met. The work of one battle never goes over `GROWTH_WORK_MOST`.
+      and foes felled, in place of foes met, with bounds of their own. What was learnt is kept with the aftermath, in its
+      digest, save and row, so that step 7 only has to draw it.
 - [ ] 5. Familiarity: practice for each kind of weapon on a person, the bars in both packs, the rank, the digest, the save, the
-      row to the company's seats, the ranks in `BattleSpec` and over its wire. `familiar_rank` goes, and a new decision takes
+      row to the company's seats, what was practised in the aftermath, the ranks in `BattleSpec` and over its wire. `familiar_rank` goes, and a new decision takes
       the place of D-M76JQUHIF7LXDLQJ.
-- [ ] 6. Scouting: its moment of work, its credit, and the company sees with the best eyes in it.
+- [ ] 6. Scouting: its moment of work, once a day for each party met, its credit, its cause in the save, the digest and the row,
+      and the company sees with the best eyes in it.
 - [ ] 7. What the player sees: the aftermath lines, the skills page with scores and ranks, Help. The picture test covers a
       missing last cause from here on.
 - [ ] 8. Starting values of 10 to 15 in both packs, and the pace: measure how much of the foes' health one seat takes in a
-      campaign battle, set `foe_work` by it, and keep the table of scores and ranks after so many battles. Show that a company
+      campaign battle, with the seat played by the net bench's bot, which strikes whenever it can and guards against what it sees
+      (`bench/net/melee_run.pmr`), beside what an ordinary soldier in the same place takes, set `foe_work` by it, and keep the table of scores and ranks after so many battles. Show that a company
       which starts so can get through its first days.
 - [ ] 9. Budgets on deb38.lan; merge `campaign-spike` in, tests, its lead's yes, merge; the owner's playtest sheet, which asks
       among other things whether the factor should slide between ranks and whether guarding should teach.
@@ -47,14 +50,19 @@ Each step from 1 to 8 becomes a task under this slice when it starts, with a cod
 - Step 3: a spec is sent through its wire form and built on both sides, and the world's time between blows is compared with
   what the client's resolver says (as `client/served_test.pmr` does); with only seat 1 connected, seat 1's person is the one
   in the battle; a taken-over soldier is neutral.
-- Step 4: `room_test.pmr` for one who fought, one who stood by, one who fell and fought on as a soldier, a blow judged after
-  the soldier was let go, a blow at one who had already fallen, a crash and rejoin, a player who leaves in mid-swing, and a
-  room saved and resumed; a foe felled alone sums to 1 with a quick weapon and with a slow one; `serve_test.pmr` for the
-  result, and tests on `apply_combat_outcome` for the credit and its cap.
+- Step 4: `room_test.pmr` for one who fought, one who stood by, one who fell and fought on as a soldier, a blow at
+  one who had already fallen, a crash and rejoin, a player who leaves in mid-swing, and a room saved and resumed; a foe felled
+  alone sums to 1 with a quick weapon and with a slow one; a hundred blows at one raised guard sum to 1 and no more;
+  `serve_test.pmr` for the result, also after a withdrawal; tests on `apply_combat_outcome` for the credit and its cap, for a
+  battle without work, which changes nothing and does not stop the game, and for a second battle in which somebody learnt
+  nothing: the aftermath does not show them the gain of the first. The most blows there can be go through save and row.
 - Step 5: a person who only ever used the spear is untried with the sword; the world's time between blows for a seat follows
-  its rank, on the host and in the client's resolver; a pack whose bars name no rank, fall, or come out of order is refused;
+  its rank, on the host and in the client's resolver; a pack whose bars name no rank, fall, come out of order or pass `PRACTICE_MOST` is refused; practice stops there, and
+  the save and the row take it;
   the row reaches no seat outside the company.
-- Step 6: a meeting seen first teaches more than one seen second, a character who is not with the company learns nothing, and
+- Step 6: a meeting seen first teaches more than one seen second, a character who is not with the company learns nothing (the
+  test takes them out by hand, since nobody can leave in play), the same party met twice in a day teaches once and again on the
+  next, and
   a second player with the better score widens what the company sees, also after a save and a resume.
 - Packs: steps 1 to 6 also on `vale_alt`, which has one player, so what needs two is tested on `vale`.
 - Budgets: `stress-big 1000 5000 10` and `bench-net --verify` on deb38.lan, after step 6 and at the end. The
