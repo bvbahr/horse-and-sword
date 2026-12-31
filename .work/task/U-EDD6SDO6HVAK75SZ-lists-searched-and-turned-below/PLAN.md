@@ -14,7 +14,7 @@ The check builds with `--deny-warnings`: an unused function or parameter fails, 
   - `test_a_list_of_about_a_page` also asks for the lower set: none up to 25, both at 26.
 
 - [x] **2. A second press** (`palette.pmr`, `panels.pmr`, `main.pmr`, `lists_test.pmr`)
-  - `TurnWait`, `CampaignUiState.turn_wait`, `press_held_back`, `now_s`, `let_through`. `PageTurn` gets the id of the button; `build` starts the wait for a turned page, at the pointer and at `ui_state.now_s`, and ends it when `lists.rows` of its list is 0. The rule of `let_through`, in this order:
+  - `TurnWait`, `CampaignUiState.turn_wait`, `press_held_back`, `now_s`, `let_through`. `PageTurn` gets the id of the button; `build` starts the wait for a turned page, at the pointer and at `ui_state.now_s`. The rule of `let_through`, in this order:
     1. `now_s` is noted in `ui_state`. The wait is over when `now_s - since_s` is more than 0.30, or with `pointer.cancel`;
     2. on `pointer.pressed`: `press_held_back` is whether there is a wait, the place is within its 12 units, and its button is not under the pointer. If held back, `since_s` is `now_s`;
     3. if `press_held_back`: the pointer with `down` and `pressed` false, else as it is;
@@ -28,13 +28,13 @@ The check builds with `--deny-warnings`: an unused function or parameter fails, 
   - `test_quick_presses_turn_page_after_page`: 100 towns, the upper `>` pressed three times without moving the mouse: page 3. Catches a guard that is too strict.
   - `test_a_press_that_is_held_back_stays_so`: down at the place, held for 0.5 s, moved with the button down onto another `Pay` and then onto the upper `>`, up there: no action, no page. The next press counts. Then the same with `cancel` in one of the frames. Catches a slide that becomes a press of its own.
   - `test_a_click_within_a_frame_is_held_back`: `pressed` and not `down` at the place: no action. One 20 units to the side right after it counts.
-  - `test_the_wait_ends_with_its_list`: turned, then in the next frame another panel, or `cancel`: `turn_wait` is none, and a press at the same place gets through.
+  - `test_the_wait_lasts_though_its_list_has_gone` and `test_a_cancel_ends_the_wait` (changed after the review: the wait first ended with its list, and a press then met what came in its place).
 
 - [x] **3. The search in every list** (`search.pmr`, `search_test.pmr`, `palette.pmr`, `panels.pmr`, `main.pmr`, `lists_test.pmr`, `picture_test.pmr`)
   - `search.pmr` as in DESIGN, section 4. `palette.pmr` imports it, so it must not import `palette.pmr`.
-  - `CampaignUiState.searches`, `typing_in`, `begin_list`, `meet`. `begin_list` sets page 0 and no text, and makes `typing_in` and `turn_wait` none where they name that list. `come_to` calls it for `OF_THE_TOWN`, `SetHelpTopic` in `main.pmr` for the lines and the table, `meet` for a new `OF_A_FIGHT`: `FightOurs`, `FightTheirs`, `FightCasualties`, `FightSpoils`.
+  - `CampaignUiState.searches`, `typing_in`, `begin_list`, `meet`. `begin_list` sets page 0 and no text, and makes `typing_in` none where it names that list. `come_to` calls it for `OF_THE_TOWN`, `SetHelpTopic` in `main.pmr` for the lines and the table, `meet` for a new `OF_A_FIGHT`: `FightOurs`, `FightTheirs`, `FightCasualties`, `FightSpoils`.
   - `meet` takes over `last_encounter_id` and `fixture_exported` from `main.pmr`, which calls it beside `come_to` with the id of the active encounter, else `aftermath.encounter_id` while `aftermath.active`, else -1.
-  - `Lists` gets `searches`, `totals` (-1 until searched), `found`, `cleared` (the list whose `X` was pressed, if any), and `typed_in`, none at the start of each frame. A field that is built and is `ui_state.typing_in` sets `typed_in`. `build` writes `searches` and `typed_in` back as it does `pages`, and empties the text of `cleared` and opens it at page 0. `X` does not go through `turned`, so it starts no wait.
+  - `Lists` gets `searches`, `totals` (-1 until searched), `found`, `cleared` (the list whose `X` was pressed, if any), and `typed_in`, none at the start of each frame. A field that is built and is `ui_state.typing_in` sets `typed_in`. `build` writes `searches` and `typed_in` back as it does `pages`, and empties the text of `cleared` and opens it at page 0. `X` does not go through `turned`, and starts the wait by itself.
   - The field: built by `open_page`, over the line of the pages, by an ordinary function. `long_list` and `search` are written out at each of their 24 calls, so keep both short.
     - It takes no press but that on `X`: who types is settled by `typing::take` in step 4. Until then the tests set `typing_in`.
     - Text and `X` in the box with the id `search_field(section)`: width `grow_max(360)`, fixed height. The text in a box that clips sideways and has no id, or the layout keeps a scroll for it.
@@ -57,7 +57,7 @@ The check builds with `--deny-warnings`: an unused function or parameter fails, 
     - `test_a_button_in_a_searched_list_means_its_own_row`: `Focus` in the second row of a searched reference, `Pay` in a searched ledger, a searched help topic: the action names the thing that is shown. Catches an index of the row used as a thing.
     - `test_a_search_finds_nothing_that_is_not_shown`: an account that is suspected, one of an event that was not told, one with private terms: the public act, the event and the terms find nothing; what the row says does. A 51st event is not found.
     - `test_a_field_stays_while_it_is_used`: 26 debts, a text, debts paid down to 10: the field is there. Text cleared but typed in: there. Typing ended: gone, and no buttons.
-    - `test_x_clears_and_turns_nothing`: `X` on page 1 of a searched list: no text, page 0, `turn_wait` none, and a second press at the same place right away gets through.
+    - `test_x_clears_and_opens_the_first_page`: `X` on page 1 of a searched list: no text, page 0. `test_a_second_press_after_x_does_not_pay` (after the review).
     - `test_typing_ends_with_its_panel`: panel closed, another tab, an encounter, an aftermath, a battle: `typing_in` is none after one frame and the text is kept.
     - `test_the_lists_of_a_town_begin_anew_with_the_town` also holds the texts to what it holds the pages to. And with the same tab open before and after, the typing ends.
     - `test_the_lists_of_a_fight_begin_anew_with_the_fight`: page and text of the four lists, and typing in one of them. The same number again, and the fight's own aftermath: kept. Another number with the same panel open; an aftermath with no encounter before it; none: page 0, no text, nobody types. Catches a search for one enemy's troops that hides another's.

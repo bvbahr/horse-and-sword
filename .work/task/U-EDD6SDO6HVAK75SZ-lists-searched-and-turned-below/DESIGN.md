@@ -30,7 +30,7 @@ pub fn scroll_area(section: pal::Section) -> layout::Id
 **A second press.** After a turn from below the view jumps, and another row lies under the mouse. Who wants to go three pages on presses three times quickly, and in the ledger and among the bargains the second press would land on `Pay` or `Accept`, which are as wide as the list. Neither can be taken back. So for 0.30 s after a turned page a press within 12 units of the place is for the button that turned it, or for nobody. That is what the map takes for a double click, by the same clock.
 
 ```
-// palette.pmr: the page that was turned just now, where and when
+// palette.pmr: the list that was turned or cleared just now, where and when
 pub struct TurnWait { pub section: Section, pub button: layout::Id, pub x: f32, pub y: f32, pub since_s: f64 }
 // in CampaignUiState: turn_wait: ?TurnWait, press_held_back: bool, now_s: f64
 
@@ -43,8 +43,8 @@ pub fn let_through(ui_state: *mut pal::CampaignUiState, layout_st: *layout::Stat
 - It is decided once, when the press begins, by where the mouse is in that frame, as for everything else that is pressed. It holds until the button is up. So a held-back press that slides onto a button does not press it.
 - A press that is held back starts the time anew. So a row of quick presses is covered to its end.
 - A press goes through when the button that turned the page still lies under the mouse and in view. So where nothing jumps, quick presses turn page after page. The layout may also move the view by itself, when a short page makes the content shorter; asking where the button is covers that too.
-- The wait ends early when the window loses the focus, when the list is no longer built, and when it begins anew (section 5). A press that is being held back stays so until the button is up all the same, or the rest of it would count as a new one.
-- `X` in the field turns no page and starts no wait. Nothing that can be pressed comes to lie under it.
+- The wait ends early only when the window loses the focus. It outlives its list: what takes the list's place may have a button at the same spot. A press that is being held back stays so until the button is up all the same, or the rest of it would count as a new one.
+- `X` in the field starts the same wait. The list comes back whole, and in a shared area another list's button may come to lie under the mouse.
 - Who types is settled before the wait is asked (section 3), so a press that is held back can still begin or end the typing. Neither costs the player anything.
 
 ### 2. Where the text comes from
@@ -94,7 +94,7 @@ The press is only looked at and stays for the poll. Which came first within a ro
 What is taken or dropped never reaches `sdl3::pressed`. So the block of the keys needs no change for J, C, N, H, F1, Space, 1, 2, 3, Z, F, Home and Escape, nor for a key that somebody adds later.
 
 - **The field that is pressed** is the one that is seen under the mouse: `field_at` asks for the boxes of the last frame, of the field and of the area that it scrolls in, which cuts it off. The mouse is where the layout takes it in the same round (`input::ui_mouse`), so the two cannot differ. Nothing else can lie over a field: of the town's panel, a panel in the middle, an encounter and an aftermath only one is built at a time.
-- **Keys that are held** (`sdl3::down`) do not go through the queue. They steer and pan and turn the camera in one place in `main.pmr`, which already asks whether a panel is open. It asks `keys_steer` instead, which asks for the typing as well, and its other branch stops a company that was being steered. The typing was settled earlier in the same round, so a key that is held does nothing from the press on. Alt and Shift stay as they are: they change what the map shows and move nothing.
+- **Keys that are held** (`sdl3::down`) do not go through the queue. They steer and pan and turn the camera in one place in `main.pmr`, which already asks whether a panel is open. It asks `keys_steer` instead, which asks for the typing as well, and its other branch stops a company that was being steered. The typing was settled earlier in the same round, so a key that is held does nothing from the press on. Typing that ends within a round, by Enter or by news of the host, still had that round's keys, and `field_had_keys` keeps them from steering in it. Alt and Shift stay as they are: they change what the map shows and move nothing.
 - **Why the mark, also when nobody types.** Without it the poll asks the system again. A key that arrives in between would be the game's while somebody types, and its letter lost; and a press on a field would be seen by the poll and not by the take, which alone begins the typing. When the mark cannot be put, with 65,535 events in the queue or no memory left, the poll does that for once, as it does today. Nothing hangs, so there is no branch for it.
 
 Typing begins with a press on the field and with nothing else. It ends by a press anywhere else, which does there what it always does, by Enter, by Escape, when its list begins anew (section 5), and when the field is no longer there. That last is not a rule of its own: `BuiltFrame.build` starts each frame with nobody typing, and only the field that is typed in, when it is built, says so again. So a closed panel, another tab, an encounter, an aftermath and a battle all end it.
@@ -179,7 +179,8 @@ A list begins anew when it tells of something else, since a text for the one wou
 
 - the lists of a town, when the company comes to another (`come_to`);
 - the lines and the table of the help, with another topic;
-- the lists of a fight (the troops of both sides, the casualties, the spoils), when the fight is another one. `meet` takes the place of the lines in `main.pmr` that notice a new encounter. It is given the number of the active encounter, or else that of the aftermath: so a fight and its own aftermath are one, and an aftermath that comes without an encounter is a new one.
+- the lists of a fight (the troops of both sides, the casualties, the spoils), when the fight is another one. `meet` takes the place of the lines in `main.pmr` that notice a new encounter. It is given the number of the active encounter, or else that of the aftermath: so a fight and its own aftermath are one, and an aftermath that comes without an encounter is a new one;
+- all of them, the people's kept matches too, when the client's host or its seat is another (`tell_of`): the new world may have the same numbers for its towns and fights, and as many people.
 
 A changed text opens the list at its first page (`open_at`). When rows come and go, the page is held within what is left, as now.
 
