@@ -2102,6 +2102,36 @@ fn send_loopback_snapshot(
     }
 }
 
+// The snapshot of `tick` from a host that needs two datagrams for one, each framed: the lead one, which carries the
+// `AvatarState` of `avatar_agent`, and the other. The tick before counts as confirmed, so both blocks go whole.
+fn split_loopback_snapshot(
+    host:         *mut snapshot::Host,
+    w:            *mut world::World,
+    allocator:    *mut mem::Allocator,
+    tick:         int,
+    avatar_agent: int,
+    owned_since:  int,
+) -> struct { lead: Array[u8], other: Array[u8] } {
+    set w.tick = tick - 1
+    mut host.capture(w)
+    mut host.acknowledge(0, [uplink::Ack(tick = tick - 1, first_block = 0, blocks = 0)].slice(0, 1))
+    set w.tick = tick
+    mut host.capture(w)
+    let mut players = header_code::NO_PLAYERS
+    header_code::hold(&mut players, 0, avatar_agent)
+    let mut datagrams = Array[Array[u8]].with_cap(mut allocator, 4)
+    mut host.send(mut allocator, w, 0, avatar_agent, owned_since, none, players, 0, 0, &mut datagrams)
+    assert(datagrams.len() == 2, "multi-datagram snapshot split into lead + non-lead (${datagrams.len()})")
+    let lead  = &datagrams[0]
+    let other = &datagrams[1]
+    assert(header_code::read(lead.slice(0, lead.len())).header.avatar != none, "datagram 0 carries Lead AvatarState")
+    assert(header_code::read(other.slice(0, other.len())).header.avatar == none, "datagram 1 is non-lead without AvatarState")
+    return struct(
+        lead  = handshake::frame_news(mut allocator, handshake::VERSION, lead.slice(0, lead.len())),
+        other = handshake::frame_news(mut allocator, handshake::VERSION, other.slice(0, other.len())),
+    )
+}
+
 fn send_loopback_down(
     host_sock:   *udp::Socket,
     client_peer: udp::Peer,
@@ -2336,19 +2366,21 @@ fn foe_land_count(served: *Served, attacker: int) -> int {
         udp::close(own host_sock)
     }
 
+    // blocks of three agents in datagrams that hold one each, so that a snapshot goes out as two
+    let multi_net = {
+        let mut cfg = net
+        set cfg.snapshot.block_agents = 3
+        set cfg.wire.datagram_bytes   = 80
+        cfg
+    }
+
     // 4. Real multi-datagram pre-`first_word` hold through loopback UDP `Served.take()`:
     //    `snapshot::Host.send` splits a 2-block snapshot into a lead datagram (carrying `AvatarState` + block 0)
     //    and a non-lead datagram (carrying block 1 containing avatar agent 3, with `avatar = none`). Delivering
-    //    the non-lead datagram + `Down` first advances `served.newest == 52 > 0` and populates `served.mine`, while
+    //    the non-lead datagram and then `Down` first advances `served.newest == 52 > 0` and populates `served.mine`, while
     //    `word_tick == 0` holds both blows, so none from before the player had the soldier is reacted to. Delivering the
     //    lead datagram then runs `first_word`, pruning `land = 45 < 50` and activating `land = 50 == 50`.
     {
-        let multi_net = {
-            let mut cfg = net
-            set cfg.snapshot.block_agents = 3
-            set cfg.wire.datagram_bytes   = 80
-            cfg
-        }
         let mut w         = world::World.spawn(&mut allocator, &battle)
         let mut host      = snapshot::Host.make(&mut allocator, &w, &multi_net, 1)
         let own host_sock = udp::Socket.open(&mut allocator, udp::LOOPBACK, 0) orelse err {
@@ -2359,43 +2391,23 @@ fn foe_land_count(served: *Served, attacker: int) -> int {
         let client_peer = udp::Peer(address = udp::LOOPBACK, port = served.socket.port)
         let mut views = Array[battle_view::AgentView].with_len(&mut allocator, w.count)
 
-        let players = {
-            let mut held = header_code::NO_PLAYERS
-            header_code::hold(&mut held, 0, 3)
-            held
-        }
-        let mut datagrams = Array[Array[u8]].with_cap(&mut allocator, 4)
+        let split = split_loopback_snapshot(&mut host, &mut w, &mut allocator, 52, 3, 50)
 
-        // Capture tick 51 and mark client in-reach (with zero block baselines) so tick 52 emits both blocks as keyframes.
-        set w.tick = 51
-        mut host.capture(&w)
-        mut host.acknowledge(0, [uplink::Ack(tick = 51, first_block = 0, blocks = 0)].slice(0, 1))
-        set w.tick = 52
-        mut host.capture(&w)
-        mut host.send(&mut allocator, &w, 0, 3, 50, none, players, 0, 0, &mut datagrams)
-        assert(datagrams.len() == 2, "multi-datagram snapshot split into lead + non-lead (${datagrams.len()})")
-        let lead_dgram     = &datagrams[0]
-        let non_lead_dgram = &datagrams[1]
-        assert(header_code::read(lead_dgram.slice(0, lead_dgram.len())).header.avatar != none, "datagram 0 carries Lead AvatarState")
-        assert(header_code::read(non_lead_dgram.slice(0, non_lead_dgram.len())).header.avatar == none, "datagram 1 is non-lead without AvatarState")
-
-        // Deliver `Down` + non-lead datagram ONLY through real loopback UDP `Served.take()`.
+        // Deliver the non-lead datagram and `Down` ONLY through real loopback UDP `Served.take()`.
         let pre_snap = [
             fight::Struck(attacker = 0, victim = 3, land = 45, judge_tick = 53, fate = fight::Fate.Hit, aim = 0, react_gen = 1),
             fight::Struck(attacker = 1, victim = 3, land = 50, judge_tick = 53, fate = fight::Fate.Blocked, aim = 0, react_gen = 1),
         ]
-        send_loopback_down(&host_sock, client_peer, &mut allocator, 53, pre_snap.slice(0, 2))
-        let framed_non_lead = handshake::frame_news(&mut allocator, handshake::VERSION, non_lead_dgram.slice(0, non_lead_dgram.len()))
-        udp::send(&host_sock, &mut allocator, client_peer, framed_non_lead.slice(0, framed_non_lead.len())) orelse err {
+        udp::send(&host_sock, &mut allocator, client_peer, split.other.slice(0, split.other.len())) orelse err {
             panic("non-lead snapshot send failed: ${err}")
         }
+        send_loopback_down(&host_sock, client_peer, &mut allocator, 53, pre_snap.slice(0, 2))
         let _ = step_loopback_take(&mut served, &mut host, &mut host_sock, &mut allocator, &mut frame_arena, 52.0 / f64(tick_hz), f32(1.0 / 60.0), mut views.slice(0, views.len()))
         assert(served.newest == 52 and served.word_tick == 0 and served.mine != none, "multi-datagram pre-first_word: non-lead datagram advanced newest=52 and populated mine while word_tick remained 0")
         assert(served.struck.len() == 2 and served.reactions(3) == 0, "multi-datagram pre-first_word: activate_struck holds both blows while word_tick == 0")
 
         // Now deliver the lead datagram through loopback UDP `Served.take()`.
-        let framed_lead = handshake::frame_news(&mut allocator, handshake::VERSION, lead_dgram.slice(0, lead_dgram.len()))
-        udp::send(&host_sock, &mut allocator, client_peer, framed_lead.slice(0, framed_lead.len())) orelse err {
+        udp::send(&host_sock, &mut allocator, client_peer, split.lead.slice(0, split.lead.len())) orelse err {
             panic("lead snapshot send failed: ${err}")
         }
         let _ = step_loopback_take(&mut served, &mut host, &mut host_sock, &mut allocator, &mut frame_arena, 52.5 / f64(tick_hz), f32(0.5 / f64(tick_hz)), mut views.slice(0, views.len()))
@@ -2411,11 +2423,11 @@ fn foe_land_count(served: *Served, attacker: int) -> int {
     //     new agent then reacts to its own.
     {
         let mut w         = world::World.spawn(&mut allocator, &battle)
-        let mut host      = snapshot::Host.make(&mut allocator, &w, &net, 1)
+        let mut host      = snapshot::Host.make(&mut allocator, &w, &multi_net, 1)
         let own host_sock = udp::Socket.open(&mut allocator, udp::LOOPBACK, 0) orelse err {
             panic("host socket failed: ${err}")
         }
-        let own served = Served.for_loopback_test(&mut allocator, &battle, &net, dressed, host_sock.port, 0, w.x[0], w.y[0], 0)
+        let own served = Served.for_loopback_test(&mut allocator, &battle, &multi_net, dressed, host_sock.port, 0, w.x[0], w.y[0], 0)
         let client_peer = udp::Peer(address = udp::LOOPBACK, port = served.socket.port)
         let mut views = Array[battle_view::AgentView].with_len(&mut allocator, w.count)
 
@@ -2425,8 +2437,15 @@ fn foe_land_count(served: *Served, attacker: int) -> int {
             fight::Struck(attacker = 4, victim = 1, land = 49, judge_tick = 54, fate = fight::Fate.Hit, aim = 0, react_gen = 1),
             fight::Struck(attacker = 5, victim = 1, land = 54, judge_tick = 54, fate = fight::Fate.Blocked, aim = 0, react_gen = 1),
         ]
+        // the news of the blows lies between the two datagrams of the snapshot, before the one with the player's word
+        let split = split_loopback_snapshot(&mut host, &mut w, &mut allocator, 52, 1, 50)
+        udp::send(&host_sock, &mut allocator, client_peer, split.other.slice(0, split.other.len())) orelse err {
+            panic("non-lead snapshot send failed: ${err}")
+        }
         send_loopback_down(&host_sock, client_peer, &mut allocator, 55, pre_snap.slice(0, 4))
-        send_loopback_snapshot(&host_sock, &mut host, &mut w, client_peer, &mut allocator, 52, 1, 50, alive = true)
+        udp::send(&host_sock, &mut allocator, client_peer, split.lead.slice(0, split.lead.len())) orelse err {
+            panic("lead snapshot send failed: ${err}")
+        }
         let _ = step_loopback_take(&mut served, &mut host, &mut host_sock, &mut allocator, &mut frame_arena, 52.0 / f64(tick_hz), f32(1.0 / 60.0), mut views.slice(0, views.len()))
         assert(served.avatar.agent == 1 and served.owned_since == 50 and served.word_tick == 52, "first_word agent change embodied agent 1")
         assert(served.struck.len() == 2, "first_word agent change dropped old-agent <= 52 and new-agent < 50, kept future old-agent 55 and new-agent 54")
@@ -8396,14 +8415,9 @@ fn host_finds(w: *mut world::World, judge: *mut fight::Judge, allocator: *mut me
         holds  = sim_room.holds_soldier(0),
         roster = named,
     ))
-    let struck  = [fight::Struck(attacker = enemy, victim = avatar, land = 1, judge_tick = 1, fate = fight::Fate.Hit, aim = 0, react_gen = 1)]
-    let down    = fight::Down(tick = 1, event_ack = 0, verdicts = Array[fight::Verdict].with_cap(&mut alloc, 0), struck = Array[fight::Struck].from(&mut alloc, struck.slice(0, 1)))
-    let news    = fight::encode_down(&down, &mut alloc)
-    let fought  = handshake::frame_news(&mut alloc, handshake::VERSION, news.slice(0, news.len()))
     let cookie  = handshake::encode_cookie(&mut alloc, handshake::VERSION, 5)
     let ended   = handshake::encode_outcome(&mut alloc, handshake::VERSION, outcome::Outcome(winner = 0, tick = 1))
-    let refused = handshake::encode_refusal(&mut alloc, handshake::VERSION, handshake::Reason.Full)
-    let said    = [accept.slice(0, accept.len()), fought.slice(0, fought.len()), cookie.slice(0, cookie.len()), ended.slice(0, ended.len()), refused.slice(0, refused.len())]
+    let refused = handshake::encode_refusal(&mut alloc, handshake::VERSION, handshake::Reason.Content)
 
     let own host = udp::Socket.open(&mut alloc, udp::LOOPBACK, 0) orelse err { panic("no socket for the host: ${err}") }
     let own asking = Asking.start(&mut alloc, udp::Peer(address = udp::LOOPBACK, port = host.port), net_content::agreed_digest(&net, &hosting.battle), 0, &net) orelse err {
@@ -8423,7 +8437,12 @@ fn host_finds(w: *mut world::World, judge: *mut fight::Judge, allocator: *mut me
     let mut early = 0
     for round in 0..200 {
         let mut scratch = mut frame.allocator()
-        for datagram in said {
+        // a blow of its own each round, so that no round's news is known from the ones before
+        let struck = [fight::Struck(attacker = enemy, victim = avatar, land = round + 1, judge_tick = round + 1, fate = fight::Fate.Hit, aim = 0, react_gen = 1)]
+        let down   = fight::Down(tick = round + 1, event_ack = 0, verdicts = Array[fight::Verdict].with_cap(&mut scratch, 0), struck = Array[fight::Struck].from(&mut scratch, struck.slice(0, 1)))
+        let news   = fight::encode_down(&down, &mut scratch)
+        let fought = handshake::frame_news(&mut scratch, handshake::VERSION, news.slice(0, news.len()))
+        for datagram in [accept.slice(0, accept.len()), fought.slice(0, fought.len()), cookie.slice(0, cookie.len()), ended.slice(0, ended.len()), refused.slice(0, refused.len())] {
             udp::send(&host, &mut scratch, client, datagram) orelse err { panic("${err}") }
         }
         os::sleep(0.001)
@@ -8436,9 +8455,10 @@ fn host_finds(w: *mut world::World, judge: *mut fight::Judge, allocator: *mut me
             set early = mem::usage(&arena).used
         }
     }
-    assert(served.outcome != none and served.refused != none and (served.fought.struck_hit + served.fought.struck_stood == 1), "what the host said was not heard")
+    assert(served.outcome != none and served.refused != none, "what the host said was not heard")
     let kept = mem::usage(&arena).used
     assert(kept == early, "the client keeps ${kept - early} bytes more after hearing the host 189 more times")
+    assert(served.fought.struck_hit + served.fought.struck_stood == 0, "news of a fight was taken in before the first snapshot")
     close(own served, &mut alloc, leaves = false)
     udp::close(own host)
 }
