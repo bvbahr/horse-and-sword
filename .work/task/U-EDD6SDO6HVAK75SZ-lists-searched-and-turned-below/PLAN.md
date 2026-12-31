@@ -101,7 +101,7 @@ The check builds with `--deny-warnings`: an unused function or parameter fails, 
   - `BuiltFrame` hands back `totals` and `found` beside `rows`. With a search, `--verify` also fails unless in every measured frame the list had more than `ROWS_A_PAGE` things, exactly `n` were found, and `typing_in` is that list.
   - The line `config:` names text and number.
 
-- [ ] **6. Proof**: the runs under Verification, on the code as it goes to review. Then an independent review, then the owner's sheet.
+- [x] **6. Proof**: the runs under Verification, on the code as it goes to review. Then an independent review, then the owner's sheet.
 
 ## When the two branches meet
 `origin/campaign-skills-screens` (at 452e128c) will conflict where both changed the same lines: the casualties, which it moves into a function of their own, the end of `own_scroll`, and the bench's panels in `main.pmr`. Its own callers of `long_list` compile as they are, and stop at the assert in `open_page` until they search. Whoever merges second does this:

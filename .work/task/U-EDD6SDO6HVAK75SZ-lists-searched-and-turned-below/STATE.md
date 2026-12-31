@@ -13,6 +13,8 @@ success_criteria:
   - With the big map (1,000 settlements, 5,000 parties) every panel, searched and not, keeps the frame of 8.0 ms at the 99th percentile and 12.0 ms at most on deb19.lan
   - mise run check and run:campaign-smoke pass on the merged code, and an independent review leaves nothing at medium or above
   - The owner has seen the lists with buttons below and the search, and says whether they will do
+awaiting: owner
+awaiting_since: 2026-12-31
 ---
 
 # task/lists-searched-and-turned-below
@@ -34,12 +36,13 @@ Out: a search over the map itself, a new order of rows, searching the battle's o
 - Decisions: D-I4IFUNWAMROAIRUS, D-QSGDXO4AX5X5LWRB.
 
 ## Next
-Built and reviewed once. Left:
-1. The one round of mends from the review (gpc21:/opt/coding/share/horse-and-sword/campaign-spike/reviews/lists-code-review-r1.md), then a check of those mends alone, both checks on the merged code, and the merge into `campaign-spike`.
-2. The owner's answers on gpc21:/opt/coding/share/horse-and-sword/drive-calls/2026-12-31-long-lists/long-lists.ask.json: whether the lists will do, what a search looks at, whether it stays when a panel closes, and whether 9 ms at p99 will do while a panel is open.
+Hold: The owner's answers on drive-calls/2026-12-31-long-lists (lists-look, search-in, search-kept, panel-frame)
+
+Built, reviewed and merged into `campaign-spike`, where what the answers ask for is built too. The sheet is gpc21:/opt/coding/share/horse-and-sword/drive-calls/2026-12-31-long-lists/long-lists.ask.json: whether the lists will do, what a search looks at, whether it stays when a panel closes, and whether 9 ms at p99 will do while a panel is open. Then the harvest, and the coder's folder gpc21:/scratch/agent1/horse-and-sword/scratch/U-EDD6SDO6HVAK75SZ-coder goes.
 
 ## Evidence
-- At `443ce3c6`: `mise run check` and `mise run run:campaign-smoke` pass (gl_errors 0).
+- At `5ae2a950`, whose code is that of the merge: `mise run check` and `mise run run:campaign-smoke` pass (gl_errors 0).
+- The review by GPT 6.3 astra asked for six mends and, after them, for nothing more: gpc21:/opt/coding/share/horse-and-sword/campaign-spike/reviews/lists-code-review-r1.md and -r2.md. Its seventh point, more than eight presses in one round of the loop, was turned down.
 - The frame on deb19 with the big map, 28 runs of 300 frames: at most 11.78 ms, so the 12.0 hold; more than 8.0 ms at p99 in 13 runs, up to 8.86, nine of them with the ledger. The code before the change does the same (ledger 8.12 to 9.24 before, 8.13 to 8.98 after), so the criterion was not met before either and is the owner's call. Log: `campaign-spike/evidence/perf-p5-lists-search-deb19.log` on the shelf.
 
 ## Harvest
