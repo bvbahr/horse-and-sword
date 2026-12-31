@@ -1,17 +1,42 @@
 ---
-created: 2026-12-21
+phase: execute
+parent: U-JM45EQVSSFFE54JJ
+owner:
+  - BR; agent1's lead
+created: 2026-12-31
+success_criteria:
+  - A pushed tag v* runs a workflow that packs on Windows and in the pinned Debian 13 container, and attaches both zips to a GitHub release
+  - 'Each zip is smoke-run as unpacked: Windows under Mesa''s llvmpipe, Linux in a clean container with no SDL3 installed'
 ---
 
-# B-JC2NYBOWIDDRQ5PO Download-and-run releases: a GitHub workflow makes Windows and Linux zips from a tag
+# task/zips-from-a-tag
 
-## Why
+## Purpose
+Friends who are asked to a battle can download the game, unpack it and play, and the owner can try exactly those files before anybody else gets them.
+
+## Scope
+In: a workflow of its own for tags; what it shares with the other workflows kept in one place; Linux's trial of the zip as unpacked; the draft release with both zips and the words a friend reads there.
+Out: the page at horse-and-sword.surge.sh and what lies there, which is outward and the owner's to put up; signing; macOS; the player text, which U-OEMJQUXPKDAA5JMN is rewriting.
+
+## Context & constraints
+- The release is made as a draft and nothing in the workflow publishes one: the owner's answer (2026-12-28). A draft is seen only by who can write to the repo, while the tag is public.
+- The zips keep the same names in every release, so that a page can link to the newest one's for good.
+- Nothing is attached unless both zips have been played from as unpacked. Only the job that makes the release may write to the repo.
+- The Linux trial runs on the oldest system the player text names that is at hand, since the C library is what a newer one would hide.
+- Actions and images are locked by digest, as in the other workflows. The Windows workflow stays on its weekly and on-demand runs (D-SI2UIL3H3IARI4KM).
+- Tried for real with a trial tag on this branch, which is removed again with its draft.
+
+### Origin
+Promoted from backlog: B-JC2NYBOWIDDRQ5PO Download-and-run releases: a GitHub workflow makes Windows and Linux zips from a tag
+
+### Why
 A player who wants to play solo should download one zip, unpack it and run one program. The client already hosts its own battle on a thread when started without --join (D-Y2CTB5SOQUWWXMAL), so the missing parts are the starting point and the packaging. The owner wants it, not urgently (2026-12-21).
 
-## Done-when
+### Done-when
 - A pushed tag v* runs a workflow that packs on Windows and in the pinned Debian 13 container, and attaches both zips to a GitHub release
 - Each zip is smoke-run as unpacked: Windows under Mesa's llvmpipe, Linux in a clean container with no SDL3 installed
 
-## Notes
+### Notes
 Read L-PYKJ4F7LKGPFOMAQ (SDL3 pinned in two places) and L-WGJOKQOQQFJ2IAEV (release C may fuse multiply-adds) first.
 - The start without flags, content beside the program and both zips are done (U-RIJTR3U3S4TTBSZX, U-RV5PV75KN2XF4EZN): `mise run pack` makes the one of the system it runs on, and the Windows workflow plays from its own as unpacked. What is left is the tag, the release, and Linux's trial in a clean container.
 - Whether a release waits as a draft or goes out by itself is asked on drive-calls/2026-12-26h-with-friends (publishing). The repo is public, so a published release is a public download.
@@ -21,3 +46,20 @@ Read L-PYKJ4F7LKGPFOMAQ (SDL3 pinned in two places) and L-WGJOKQOQQFJ2IAEV (rele
 - A release must be packed from a pushed commit, since the player text names the commit as the source the licence promises.
 - Left from the Linux zip: a double click was not tried in a real file manager, nor Wayland or sound; Arch's hostname may not know -I, which the player text uses; the client's bytes hold the builder's home folder, so two hosts do not pack the same bytes.
 - The owner chose "you" (2026-12-28, publishing): the zips wait as a draft until they have tried them. They wrote with it: "we'll put it up on surge at horse-and-sword.surge.sh", so friends download from there. Still to find out: whether surge takes files of the zips' size, and whether the zips lie there or the page links to GitHub's.
+
+
+## Next
+<!-- The cursor of the unit being worked: what is about to happen, and for a held unit the reason first.
+     Rewrite it freely. A unit with open children keeps none: its present is its children. -->
+A coder builds the workflow and Linux's trial in this worktree. Then a review, a trial tag pushed by the lead, and main merged in once U-OEMJQUXPKDAA5JMN is there, since it changes what the server prints and the player text says.
+
+## Evidence
+<!-- Proof against success_criteria: test runs, commits, measurements. -->
+
+## Harvest
+<!-- Candidates found along the way. Finalize promotes or drops every unchecked item:
+     - [ ] decision: …   → record decision
+     - [ ] learning: …   → record learning
+     - [ ] backlog: …    → record backlog
+     - [ ] process: …    → retrospective (change the process, or drop it)
+-->
