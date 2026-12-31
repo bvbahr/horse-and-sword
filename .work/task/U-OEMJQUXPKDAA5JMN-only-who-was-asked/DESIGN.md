@@ -216,15 +216,16 @@ It need not resist forgery (it settles what D-BJRFY5OY2O774ZOM left open). It on
 
 **Whether it holds** is measured on the quiet one of the hosts the pillars mean (deb19, D-BVLTGV3LTDOXIAG7), by a bench that has the finished code do just these two things: the dearest second there can be, and the dearest turn. A battle that is played shows neither, since hardly a second of it is full. A client has an eighth of the first to do.
 
-Measured so on `b72a1c5d` (2026-12-31, five runs of 200 rounds, each begun at a load of 0.30 or less):
+Measured so on `a9b5f881` (2026-12-31, five runs of 200 rounds, each begun at a load of 0.30 or less):
 
 | | Allowed | Median | Worst of each run |
 |---|---|---|---|
-| Eight players, one second at the full budget: 3220 datagrams, 3.7 MB, each signed or checked | 10 ms | 7.7 ms | 8.4 to 8.6 ms |
-| A turn of 1024 forged datagrams of 1232 bytes that reach the hash | 3.3 ms | 2.7 ms | 2.8 to 3.0 ms, and once **3.6 ms** |
-| A turn of 1024 forged joins | 3.3 ms | 0.07 ms | 0.10 to 0.13 ms |
+| Eight players, one second at the full budget: 3220 datagrams, 3.7 MB, each signed or checked | 10 ms | 7.6 ms | 8.0 to 8.5 ms |
+| A turn of 1024 forged datagrams of 895 bytes, the longest that reach the hash | 3.3 ms | 2.0 ms | 2.1 ms |
+| The same of 1232 bytes, which do not | 3.3 ms | 0.07 ms | 0.13 to 0.14 ms |
+| A turn of 1024 forged joins | 3.3 ms | 0.07 ms | 0.10 to 0.16 ms |
 
-So the second is within, and the turn is not: hence the host hashes nothing longer than the longest command, 895 bytes, which no player's datagram exceeds and which takes a quarter off the dearest turn. To be measured again.
+Both are within. The turn is so only because the host hashes nothing longer than the longest command, 895 bytes, which no player's datagram exceeds: while it hashed all that came, 1232 bytes took 2.7 ms, and 3.6 ms in the worst round of one run.
 
 16 bytes a datagram: at most 52 kB/s for all eight players together, 1.4 % of the budget. A forged join costs what a join costs today, one short hash and one short answer; a forged command costs a table look-up, or one hash if it comes under the player's own address with their key and a new counter. To hold that, the host takes in no datagram longer than 1232 bytes (`core/net/content.pmr#DATAGRAM_BYTES_MOST`; 2048 today), and no join that is not as long as a join: `Join.decode` lets bytes after it pass today, and a stranger's join of 1232 bytes would be hashed whole.
 

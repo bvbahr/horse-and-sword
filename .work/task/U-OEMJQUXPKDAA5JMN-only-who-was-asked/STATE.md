@@ -45,7 +45,7 @@ PLAN's steps 1 to 4 are built and reviewed (gpc21:/opt/coding/share/horse-and-sw
 <!-- Proof against success_criteria: test runs, commits, measurements. -->
 - Steps 1 to 4, `8ec5423a` to `b72a1c5d`, main `7fece2bd` merged in: `mise run check` passes, `net:hash` is the same as before the seal at 1 and 4 threads, no datagram over 1200 bytes. Each new test was seen to fail with the fault it is there for.
 - A player whose seat went to another is told: `test_a_client_told_that_its_place_is_anothers_says_nothing_more`, `test_of_two_clients_with_one_key_the_older_one_is_told_that_its_place_is_taken`.
-- The seal's cost on deb19, five runs at a load of 0.30 or less: the dearest second 7.7 ms, at worst 8.6 of 10; a turn of forged commands 2.7 ms, at worst 3.6 of 3.3, so not within; a turn of forged joins 0.07 ms.
+- The seal's cost on deb19 (`a9b5f881`), five runs at a load of 0.30 or less, all within: the dearest second 7.6 ms, at worst 8.5 of 10; a turn of forged commands 2.0 ms, at worst 2.1 of 3.3; a turn of forged joins 0.07 ms, at worst 0.16.
 - What the seal adds on the wire, one run each beside another worker's load: 1.6 % with eight players, 2.5 % with five, against the plan's 2 %. Step 10 measures it.
 
 ## Harvest
