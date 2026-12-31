@@ -6,7 +6,7 @@ The check builds with `--deny-warnings`: an unused function or parameter fails, 
 
 ## Steps
 
-- [ ] **1. The buttons below** (`panels.pmr`, `lists_test.pmr`)
+- [x] **1. The buttons below** (`panels.pmr`, `lists_test.pmr`)
   - Take the line of the pages out of `open_page` into a function of its own with `is_below`, and have `long_list` call it again after the rows when there is more than a page. `turn_button` gets `is_below = false`; give the lower set another name for `Id.indexed`, since an id may stand only once in a frame.
   - `shared_scroll`, `scroll_area`, `open_at` as in DESIGN, section 1. `BuiltFrame.build` calls `open_at` for `lists.turned`, after `end_frame`, when `box_of` holds this frame's boxes. The head of a list is its line of pages in this step, and its field from step 3 on: give it the id `search_field(section)` now. The comment on `own_scroll` is no longer true: it gives the reason for both kinds of area from now on.
   - `test_a_page_is_turned_from_below_as_from_above`: 60 towns, the list of goals of `test_a_long_list_is_built_a_page_at_a_time` pressed on the lower set, the area scrolled to its end before each press (`set_scroll` with a value far too large). Same pages and rows as from above; the lower set lies under the last row and the upper over the first, on the short last page too. The scroll is 0 after each goal that leads to another page. The third and the sixth goal press a button that is disabled: they leave page and scroll as they are. Catches a set that is wired to other goals, and a view that stays at the end.
