@@ -1,5 +1,5 @@
 ---
-phase: execute
+phase: finalize
 parent: U-LDNVVJPF4Y7B3LRW
 owner:
   - BR; agent2's lead
@@ -27,7 +27,7 @@ Out: every other speed change of the slice, and any change of the look
 
 
 ## Next
-Built on branch sky-last, reviewed twice by another and approved; `mise run check` waits its turn on bbe6f07a. Then landing, a line to the campaign's session (it has to set the new uniform `inked`), and closing.
+Built on branch sky-last, reviewed twice by another and approved, `mise run check` passed on bbe6f07a, landed as 818b4819; the campaign's session knows. Nothing is left.
 
 ## Evidence
 <!-- Proof against success_criteria: test runs, commits, measurements. -->
@@ -44,6 +44,6 @@ Built on branch sky-last, reviewed twice by another and approved; `mise run chec
      - [ ] backlog: …    → record backlog
      - [ ] process: …    → retrospective (change the process, or drop it)
 -->
-- [ ] learning: a query of samples written (GL_SAMPLES_PASSED) around a whole frame shows exactly what is painted over, and makes the order of passes testable without a picture
-- [ ] learning: on gpc21's card a frame at 1920x1080 cannot decide a small change on a loaded host, because the clock drops; draw at 3840x2160 and record the clock (extends L-BM6U7JG3HRE555LW or L-PUYFYANPURGO4E47)
-- [ ] learning: on Mesa's software driver a drawing test spends its time compiling shaders, and GALLIVM_PERF=nopt set inside the test nearly halves it; each test is a process of its own, so nothing leaks
+- [x] learning (L-P6QIGUPLTMG2LEIO): a query of samples written (GL_SAMPLES_PASSED) around a whole frame shows exactly what is painted over, and makes the order of passes testable without a picture
+- [x] learning (into L-BM6U7JG3HRE555LW): on gpc21's card a frame at 1920x1080 cannot decide a small change on a loaded host, because the clock drops; draw at 3840x2160 and record the clock (extends L-BM6U7JG3HRE555LW or L-PUYFYANPURGO4E47)
+- [x] learning (L-XCLXZZMEDDJ4JBTE): on Mesa's software driver a drawing test spends its time compiling shaders, and GALLIVM_PERF=nopt set inside the test nearly halves it; each test is a process of its own, so nothing leaks
