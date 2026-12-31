@@ -4,6 +4,7 @@
 // comes late to a battle must not be told of old blows as if they had just come. What jolts the picture must not move
 // what the player aims at, what the host is told of it, or whom a blow meets.
 import "std/os"
+import "std/path" as paths
 import "std/thread"
 import "std/time"
 import "std/vecmath"
@@ -12,8 +13,13 @@ import "../core/content/reader"
 import "../core/net/content" as net_content
 import "../core/net/handshake"
 import "../core/net/header_code"
+import "../core/net/room"
+import "../core/net/seating"
 import "../core/net/serve"
 import "../core/net/udp"
+import "../core/save/header"
+import "../core/save/host" as host_save
+import "../core/save/writer" as save_writer
 import "./atmosphere"
 import "./avatars"
 import "./banners"
@@ -238,7 +244,7 @@ fn HeadlessFixture.load(allocator: *mut mem::Allocator, name: Str = "skills_take
     let net    = &fixture.net
     let mut words  = #alloc mem::Arena.create(1 * mem::MB, name = "headless join")
     let own asking = served::Asking.start(mut alloc, peer, net_content::agreed_digest(net, &battle.content), key, net) orelse return
-    let answer = #alloc ask(mut alloc, &mut asking, f64(net.session.join_give_up_ms) / 1000.0, &mut words) orelse err {
+    let answer = #alloc ask(mut alloc, mut alloc, &mut asking, f64(net.session.join_give_up_ms) / 1000.0, &mut words) orelse err {
         served::give_up(own asking)
         return err
     }
@@ -274,7 +280,7 @@ fn HeadlessFixture.load(allocator: *mut mem::Allocator, name: Str = "skills_take
             panic("no socket to join from: ${err}")
         }
         let began  = time::Instant.now()
-        let answer = #alloc ask(&mut alloc, &mut asking, give_up_s, &mut words)
+        let answer = #alloc ask(&mut alloc, &mut alloc, &mut asking, give_up_s, &mut words)
         let took   = began.elapsed().secs()
         served::give_up(own asking)
         if let _ = answer {
@@ -722,6 +728,10 @@ enum Loses {
     // all of the battle's news for this long after the host's first accept, behind which comes word that the battle is
     // full, as the refusal of a join said earlier would that was late
     Full: f64,
+    // every accept of the run of the host that was seen first
+    FirstRun,
+    // all of the host's while this is set
+    Cut: *thread::AtomicBool,
 }
 
 struct Relay {
@@ -752,6 +762,8 @@ fn carry(mut relay: Relay) -> Carried {
     let mut news_at                  = time::Instant.now()
     let mut dark                     = true
     let mut full_due                 = false
+    let mut first_run: ?u64          = none
+    let mut run: ?u64                = none   // as the host's newest cookie says
     let mut buf                      = [2048]u8(fill = 0)
     let loses = relay.loses
     while not relay.stop.load() {
@@ -786,6 +798,13 @@ fn carry(mut relay: Relay) -> Carried {
                         if heard.value.seat != seat or heard.value.key != key {
                             set carried.others += 1
                         }
+                        set lost = lost or ((loses as Loses.FirstRun) and run == first_run)
+                    }
+                    Cookie => {
+                        set run = some(heard.value.run)
+                        if first_run == none {
+                            set first_run = run
+                        }
                     }
                     News => {
                         set news_at = time::Instant.now()
@@ -802,6 +821,9 @@ fn carry(mut relay: Relay) -> Carried {
                     }
                     else => {}
                 }
+            }
+            if loses as Loses.Cut {
+                set lost = lost or loses.value.load()
             }
             if let peer = client and not lost {
                 udp::send(relay.front, &mut alloc, peer, bytes) orelse return carried
@@ -1035,4 +1057,391 @@ fn unplayed(fixture: *HeadlessFixture) -> Driving {
     if let failed = joined.failed {
         panic("the battle did not begin: ${failed}")
     }
+}
+
+// A host of a fixture's battle on a thread of its own, which a test ends and starts again on the port the first took, as
+// a player's own host is.
+struct HostPlace {
+    arena:   mem::Arena,
+    scratch: mem::Arena,
+    seats:   [1]net_content::Seat,
+    stop:    thread::AtomicBool,
+    ended:   thread::AtomicBool,
+    ready:   thread::Channel[int],
+}
+
+#alloc fn HostPlace.make(alloc: *mut mem::Allocator, fixture: *HeadlessFixture, host_mb: int, scratch_mb: int) -> HostPlace {
+    let taken = fixture.battle.seat orelse panic("the battle has no seat")
+    return HostPlace(
+        arena   = #alloc mem::Arena.create(host_mb * mem::MB, name = "host"),
+        scratch = #alloc mem::Arena.create(scratch_mb * mem::MB, name = "host tick"),
+        seats   = [taken],
+        stop    = thread::AtomicBool(false),
+        ended   = thread::AtomicBool(false),
+        ready   = thread::Channel[int].make(mut alloc, 1),
+    )
+}
+
+// Hosts a new battle, or the one the save `resume` holds, saving with `writer` if there is one, on `port`, or any if it
+// is 0. The port it listens on is the next that `ready` gives.
+#alloc fn start_host(place: *mut HostPlace, fixture: *HeadlessFixture, resume: ?Str, mut writer: ?*mut save_writer::Writer, port: int) -> own thread::Thread[serve::Report | serve::Failed] {
+    place.stop.store(false)
+    place.ended.store(false)
+    mut place.arena.free_all()
+    mut place.scratch.free_all()
+    let mut keep: ?serve::Keep = none
+    if let mut saving = writer {
+        set keep = some(serve::Keep(writer = saving, every = time::Duration.from_ms(100)))
+    }
+    return own #alloc thread::spawn(serve::serve, serve::Job(
+        arena   = &mut place.arena,
+        scratch = &mut place.scratch,
+        battle  = &fixture.battle.content,
+        net     = &fixture.net,
+        digest  = net_content::agreed_digest(&fixture.net, &fixture.battle.content),
+        seats   = place.seats.slice(0, 1),
+        resume  = resume,
+        under   = header::Under.SameContent,
+        keep    = keep,
+        measure = false,
+        address = udp::LOOPBACK,
+        port    = port,
+        ready   = place.ready,
+        stop    = &place.stop,
+        ended   = &place.ended,
+        stepper = none,
+    ))
+}
+
+// Ends the host, which saves on its way out if it saves at all.
+fn end_host(place: *HostPlace, host: own thread::Thread[serve::Report | serve::Failed]) {
+    place.stop.store(true)
+    let _ = thread::join(own host) orelse err { panic("the host: ${err}") }
+}
+
+// The battle as the save at `path` holds it.
+fn saved_battle(alloc: *mut mem::Allocator, fixture: *HeadlessFixture, path: Str) -> room::Room {
+    let taken = fixture.battle.seat orelse panic("the battle has no seat")
+    let seats = [1]net_content::Seat[taken]
+    let mut battle = room::Room.open(mut alloc, &fixture.battle.content, &fixture.net, seats.slice(0, 1), seated = false)
+    let mut places = seating::Seating.open(mut alloc, battle.seats())
+    host_save::read(mut alloc, path, &mut battle, &mut places, net_content::agreed_digest(&fixture.net, &fixture.battle.content), header::Under.SameContent) orelse err {
+        panic("the save: ${err}")
+    }
+    return battle
+}
+
+// An empty folder for the test `name` to save in.
+fn save_folder(alloc: *mut mem::Allocator, name: Str) -> Str {
+    let root   = os::getenv(mut alloc, "HAS_OUT") orelse os::temp_dir(mut alloc)
+    let folder = paths::join(mut alloc, root, name)
+    os::remove_all(mut alloc, folder) orelse err { panic("what a run before left must go: ${err}") }
+    os::make_dir_all(folder)          orelse err { panic("${err}") }
+    return folder
+}
+
+// What the player asks in turn of a host that starts again, each from when it is begun: the one formation chosen, a blow
+// struck and the formation marched; another blow and march; and, of the host started again, a blow and a halt.
+let CHOSEN_STRUCK_MARCHED = """
+{
+  "script": [{ "for_s": 60.0, "forward": 0.0, "right": 0.0, "turn_dps": 0.0, "pitch_dps": 0.0, "zoom_per_s": 0.0 }],
+  "script_asks": [{ "at_s": 0.1, "select": 0 }, { "at_s": 0.15, "strike": "high" }, { "at_s": 0.6, "march": [0.5, 0.55] }]
+}
+"""
+
+let STRUCK_MARCHED = """
+{
+  "script": [{ "for_s": 60.0, "forward": 0.0, "right": 0.0, "turn_dps": 0.0, "pitch_dps": 0.0, "zoom_per_s": 0.0 }],
+  "script_asks": [{ "at_s": 1.0, "strike": "high" }, { "at_s": 1.2, "march": [0.45, 0.55] }]
+}
+"""
+
+let CHOSEN_STRUCK_HALTED = """
+{
+  "script": [{ "for_s": 60.0, "forward": 0.0, "right": 0.0, "turn_dps": 0.0, "pitch_dps": 0.0, "zoom_per_s": 0.0 }],
+  "script_asks": [{ "at_s": 0.1, "select": 0 }, { "at_s": 0.15, "strike": "high" }, { "at_s": 0.6, "hold": true }]
+}
+"""
+
+let NOTHING_ASKED = """{ "script": [{ "for_s": 60.0, "forward": 0.0, "right": 0.0, "turn_dps": 0.0, "pitch_dps": 0.0, "zoom_per_s": 0.0 }] }"""
+
+// Plays frames of the battle that `client` shows, asking what `asks` says from now on, until the host has taken the
+// `orders` and `blows` given in it so far and `least_s` have passed, or until the client takes its host for one that has
+// started again. A count below none is never reached.
+#alloc fn play_on(
+    fixture:     *HeadlessFixture,
+    alloc:       *mut mem::Allocator,
+    client:      *mut served::Served,
+    driving:     *mut Driving,
+    battle_loop: *mut BattleLoop,
+    feed_arena:  *mut mem::Arena,
+    mut out:     []mut battle_view::AgentView,
+    since:       time::Instant,
+    asks:        Str,
+    least_s:     f64,
+    orders:      int,
+    blows:       int,
+) {
+    let mut root   = reader::Reader.open(mut alloc, "asks", asks)          orelse err { panic("${err}") }
+    let mut script = controls::Script.read(mut alloc, &mut root, "script") orelse err { panic("${err}") }
+    mut script.aim(fixture.battle.content.melee.aims.slice(0, fixture.battle.content.melee.aims.len())) orelse err {
+        panic("${err}")
+    }
+    let begun = time::Instant.now()
+    let mut last = begun
+    while not client.begun_anew() {
+        let told   = client.command.tally()
+        let judged = client.fought.hit + client.fought.blocked + client.fought.missed
+        let taken  = told.given == orders and told.waiting == 0 and client.fought.blows == blows and judged == blows and not client.fighter.owes()
+        if taken and begun.elapsed().secs() >= least_s then break
+        assert(begun.elapsed().secs() < 6.0, "after 6 s the client has not taken its host for one started again, and was to give ${orders} orders and strike ${blows} blows: ${told.given} orders are given, ${told.waiting} wait and ${told.not_given} were not given, ${client.fought.blows} blows are struck and ${judged} judged")
+        let frame_start = time::Instant.now()
+        let frame_s     = f32((frame_start - last).secs())
+        set last        = frame_start
+        let asked       = mut script.at(f32(begun.elapsed().secs()), frame_s)
+        let now         = stage::Now.at(since.elapsed().secs(), 600.0, stage::Mode.Play)
+        let frame       = mut battle_loop.step(mut alloc, mut client, mut driving, &fixture.rig, &fixture.marked, mut feed_arena, fixture.camera.lens, 1.7, now, frame_s, asked, screen_open = false, ui_owns_mouse = false, focus_lost = false, out = mut out, steps = none) orelse err {
+            panic("a frame: ${err}")
+        }
+        let _ = frame.fed(client, driving, marks = 0, standard = none, showing_s = 0.0, card = false, prompt = none, forces = NO_FORCES)
+        os::sleep(0.005)
+    }
+}
+
+// A player's host that started again is a new beginning for its client, wherever its save leaves the battle: back at an
+// earlier tick than the client has seen, or `newer` than anything it has heard. The client has its seat and key back and
+// shows the battle as it now stands, without waiting for a tick it had seen, and the host takes what it says from its
+// first word on.
+#alloc fn begins_anew_with_its_restarted_host(name: Str, newer: bool) {
+    let mut arena      = #alloc mem::Arena.create(256 * mem::MB, name = "fixture")
+    let mut kept_arena = #alloc mem::Arena.create(64 * mem::MB, name = "kept")
+    let mut held_arena = #alloc mem::Arena.create(320 * mem::MB, name = "battle")
+    let mut words      = #alloc mem::Arena.create(1 * mem::MB, name = "headless join")
+    let mut feed_arena = #alloc mem::Arena.create(8 * mem::MB, name = "headless feed")
+    let mut alloc      = mut arena.allocator()
+    let mut keep       = mut kept_arena.allocator()
+    let fixture     = HeadlessFixture.load(&mut alloc, name = "spar")
+    let folder      = save_folder(&mut alloc, name)
+    let first_save  = paths::join(&mut alloc, folder, "first.save")
+    let older_save  = paths::join(&mut alloc, folder, "older.save")
+    let second_save = paths::join(&mut alloc, folder, "second.save")
+    let own first_writer = #alloc save_writer::Writer.start(&mut alloc, first_save, 16 * mem::MB) orelse err {
+        panic("${err}")
+    }
+    let own second_writer = #alloc save_writer::Writer.start(&mut alloc, second_save, 16 * mem::MB) orelse err {
+        panic("${err}")
+    }
+    let mut place = #alloc HostPlace.make(&mut alloc, &fixture, 64, 16)
+    let own host  = #alloc start_host(&mut place, &fixture, none, some(&mut first_writer), 0)
+    let port = thread::recv(place.ready) orelse panic("the host said no port")
+    // the client finds the host behind a relay, which can cut off all that the host sends
+    let mut relay_arena = #alloc mem::Arena.create(1 * mem::MB, name = "relay")
+    let own front       = udp::Socket.open(&mut alloc, udp::LOOPBACK, 0) orelse err { panic("relay: ${err}") }
+    let own back        = udp::Socket.open(&mut alloc, udp::LOOPBACK, 0) orelse err { panic("relay: ${err}") }
+    let stop = thread::AtomicBool(false)
+    let cut  = thread::AtomicBool(false)
+    let own relay            = #alloc thread::spawn(carry, Relay(arena = &mut relay_arena, front = &mut front, back = &mut back, host = udp::Peer(address = udp::LOOPBACK, port = port), loses = Loses.Cut(&cut), stop = &stop))
+    let mut old_shown_s: f32 = 0.0
+    let mut old_seat         = -1
+    let mut old_key: u64     = 0
+    let mut shown            = 0
+    let own seated           = #alloc beginnings(&mut keep, &mut held_arena, &mut words, udp::Peer(address = udp::LOOPBACK, port = front.port), 0, "", &fixture.battle, &fixture.net, &fixture.drawn, &fixture.dressed, stage::Mode.Play, none, none, field::Wanted.Answer, { mut client, joining, again =>
+        let mut lasting = mut held_arena.allocator()
+        let mut driving = unplayed(&fixture)
+        let since  = time::Instant.now()
+        let joined = #alloc join_battle(&mut lasting, mut client, &mut driving, &fixture.rig, &mut feed_arena, since, joining, 0, none) orelse err {
+            panic("the join: ${err}")
+        }
+        let mut battle_loop = joined orelse panic("a headless join was closed")
+        let mut out         = Array[battle_view::AgentView].with_len(&mut lasting, client.agents())
+        set shown += 1
+        if not again {
+            #alloc play_on(&fixture, &mut lasting, mut client, &mut driving, &mut battle_loop, &mut feed_arena, mut out.slice(0, out.len()), since, CHOSEN_STRUCK_MARCHED, 0.0, 1, 1)
+            // two of the host's saves hold what it has taken by now
+            #alloc play_on(&fixture, &mut lasting, mut client, &mut driving, &mut battle_loop, &mut feed_arena, mut out.slice(0, out.len()), since, NOTHING_ASKED, 0.3, 1, 1)
+            let older = os::read_file(&mut lasting, first_save)     orelse err { panic("${err}") }
+            os::write_file(older_save, older.slice(0, older.len())) orelse err { panic("${err}") }
+            #alloc play_on(&fixture, &mut lasting, mut client, &mut driving, &mut battle_loop, &mut feed_arena, mut out.slice(0, out.len()), since, STRUCK_MARCHED, 2.0, 2, 2)
+            set old_shown_s = client.battle_s() orelse panic("nothing is shown")
+            set old_seat    = client.seat
+            set old_key     = client.key
+            cut.store(true)
+            if newer {
+                os::sleep(1.0)
+            }
+            end_host(&place, own host)
+            set host = own #alloc start_host(&mut place, &fixture, some(if newer {
+                first_save
+            } else {
+                older_save
+            }), some(&mut second_writer), port)
+            assert(thread::recv(place.ready) == some(port), "the host started again does not listen where it did")
+            cut.store(false)
+            #alloc play_on(&fixture, &mut lasting, mut client, &mut driving, &mut battle_loop, &mut feed_arena, mut out.slice(0, out.len()), since, NOTHING_ASKED, 0.0, -1, -1)
+        } else {
+            assert(client.seat == old_seat and client.key == old_key, "the client came back to seat ${client.seat} from seat ${old_seat}, with its key: ${client.key == old_key}")
+            #alloc play_on(&fixture, &mut lasting, mut client, &mut driving, &mut battle_loop, &mut feed_arena, mut out.slice(0, out.len()), since, CHOSEN_STRUCK_HALTED, 0.0, 1, 1)
+            let shown_s = client.battle_s() orelse panic("nothing is shown")
+            assert(newer or shown_s < old_shown_s, "the host has come to ${shown_s} s before what the client said was taken, past the ${old_shown_s} s it showed before")
+        }
+    }) orelse err { panic("the client: ${err}") }
+    let before_s = old_shown_s   // of the battle as the host that ended had it
+    let own client = own seated orelse panic("a headless join was closed")
+    assert(shown == 2, "${shown} beginnings")
+    let ordered = client.command.formations[0]
+    served::close(own client, &mut alloc, leaves = false)
+    end_host(&place, own host)
+    stop.store(true)
+    let carried = thread::join(own relay)
+    udp::close(own front)
+    udp::close(own back)
+    save_writer::stop(own first_writer)
+    save_writer::stop(own second_writer)
+    assert(not carried.failed, "the relay's sockets failed")
+    assert(carried.others == 0, "${carried.others} of the hosts' accepts gave another seat or key than the first")
+    if newer {
+        let tick    = saved_battle(&mut alloc, &fixture, first_save).w.tick
+        let saved_s = f32(tick) / f32(fixture.battle.content.tuning.tick_hz)
+        assert(saved_s > before_s + 0.5, "the save is of ${saved_s} s, not newer than the client's last news, of ${before_s} s")
+    } else {
+        assert(saved_battle(&mut alloc, &fixture, older_save).w.formations[ordered].ordered, "the older save does not have the formation marching")
+    }
+    // the halt is the last order, given to the host that started again
+    assert(saved_battle(&mut alloc, &fixture, second_save).w.formations[ordered].held, "the host has not carried out the first order given to it")
+    os::remove_all(&mut alloc, folder) orelse err { panic("${err}") }
+}
+
+#alloc fn test_a_client_begins_anew_with_a_host_gone_back_to_an_older_save() {
+    #alloc begins_anew_with_its_restarted_host("main_test-older-save", newer = false)
+}
+
+#alloc fn test_a_client_begins_anew_with_a_host_gone_back_to_a_save_newer_than_its_last_news() {
+    #alloc begins_anew_with_its_restarted_host("main_test-newer-save", newer = true)
+}
+
+// The host's accept is lost, and the host started again from a save made after it: the player gets the seat and the key
+// that the save holds for them.
+#alloc fn test_a_player_whose_accept_was_lost_gets_the_same_seat_and_key_from_a_host_started_again() {
+    let mut arena       = #alloc mem::Arena.create(256 * mem::MB, name = "fixture")
+    let mut words       = #alloc mem::Arena.create(1 * mem::MB, name = "headless join")
+    let mut step_arena  = #alloc mem::Arena.create(4 * mem::MB, name = "headless feed")
+    let mut relay_arena = #alloc mem::Arena.create(1 * mem::MB, name = "relay")
+    let mut alloc       = mut arena.allocator()
+    let fixture     = HeadlessFixture.load(&mut alloc, name = "spar")
+    let folder      = save_folder(&mut alloc, "main_test-lost-accept")
+    let first_save  = paths::join(&mut alloc, folder, "first.save")
+    let second_save = paths::join(&mut alloc, folder, "second.save")
+    let own first_writer = #alloc save_writer::Writer.start(&mut alloc, first_save, 16 * mem::MB) orelse err {
+        panic("${err}")
+    }
+    let own second_writer = #alloc save_writer::Writer.start(&mut alloc, second_save, 16 * mem::MB) orelse err {
+        panic("${err}")
+    }
+    let mut place = #alloc HostPlace.make(&mut alloc, &fixture, 64, 16)
+    let own host  = #alloc start_host(&mut place, &fixture, none, some(&mut first_writer), 0)
+    let port = thread::recv(place.ready) orelse panic("the host said no port")
+    let own front = udp::Socket.open(&mut alloc, udp::LOOPBACK, 0) orelse err { panic("relay: ${err}") }
+    let own back  = udp::Socket.open(&mut alloc, udp::LOOPBACK, 0) orelse err { panic("relay: ${err}") }
+    let stop = thread::AtomicBool(false)
+    let own relay  = #alloc thread::spawn(carry, Relay(arena = &mut relay_arena, front = &mut front, back = &mut back, host = udp::Peer(address = udp::LOOPBACK, port = port), loses = Loses.FirstRun, stop = &stop))
+    let own asking = served::Asking.start(&mut alloc, udp::Peer(address = udp::LOOPBACK, port = front.port), net_content::agreed_digest(&fixture.net, &fixture.battle.content), 0, &fixture.net) orelse err {
+        panic("no socket to join from: ${err}")
+    }
+    // long enough for several joins, each of which the host answers with an accept
+    let began = time::Instant.now()
+    while began.elapsed().secs() < 1.0 {
+        let mut scratch = mut step_arena.allocator()
+        mut asking.step(&mut alloc, &mut alloc, &mut scratch) orelse err { panic("${err}") }
+        mut step_arena.free_all()
+        os::sleep(0.005)
+    }
+    assert(asking.took_in == none, "an accept of the first host's came through")
+    end_host(&place, own host)
+    set host = own #alloc start_host(&mut place, &fixture, some(first_save), some(&mut second_writer), port)
+    assert(thread::recv(place.ready) == some(port), "the host started again does not listen where it did")
+    let answer = #alloc ask(&mut alloc, &mut alloc, &mut asking, 5.0, &mut words) orelse err {
+        panic("the host started again: ${err}")
+    }
+    assert(answer != none, "a headless join was closed")
+    served::give_up(own asking)
+    end_host(&place, own host)
+    stop.store(true)
+    let carried = thread::join(own relay)
+    udp::close(own front)
+    udp::close(own back)
+    save_writer::stop(own first_writer)
+    save_writer::stop(own second_writer)
+    assert(not carried.failed, "the relay's sockets failed")
+    assert(carried.accepts >= 2 and carried.others == 0, "of ${carried.accepts} accepts ${carried.others} gave another seat or key than the first")
+    os::remove_all(&mut alloc, folder) orelse err { panic("${err}") }
+}
+
+// Each beginning makes the client's battle anew: after twenty, neither the memory a beginning is shown from nor what
+// outlives it may hold more than after two. The battle is the largest a client has a seat in, whose snapshots alone take
+// more than 4 MB of a beginning, so the 1 MB that one beginning may differ by hides none that is kept.
+#alloc fn test_twenty_beginnings_hold_no_more_memory_than_two() {
+    let mut arena      = #alloc mem::Arena.create(768 * mem::MB, name = "fixture")
+    let mut kept_arena = #alloc mem::Arena.create(64 * mem::MB, name = "kept")
+    let mut held_arena = #alloc mem::Arena.create(320 * mem::MB, name = "battle")
+    let mut words      = #alloc mem::Arena.create(1 * mem::MB, name = "headless join")
+    let mut feed_arena = #alloc mem::Arena.create(32 * mem::MB, name = "headless feed")
+    let mut alloc      = mut arena.allocator()
+    let mut keep       = mut kept_arena.allocator()
+    let fixture = {
+        let mut loaded = HeadlessFixture.load(&mut alloc, name = "render_gate_crush")
+        // nineteen silences, each ended by a join, are the longest part of this: a quarter of a second each as the game is
+        set loaded.net.session.join_retry_ms = 30
+        loaded
+    }
+    let bloody = blood::Look.load(&mut alloc, "content/render") orelse err { panic("${err}") }
+    let ground = terrain::Terrain.flat()
+    // each host goes on from the save of the one before it, and saves where that one did not
+    let folder = save_folder(&mut alloc, "main_test-beginnings")
+    let saves  = [paths::join(&mut alloc, folder, "one.save"), paths::join(&mut alloc, folder, "other.save")]
+    let own one   = #alloc save_writer::Writer.start(&mut alloc, saves[0], 16 * mem::MB) orelse err { panic("${err}") }
+    let own other = #alloc save_writer::Writer.start(&mut alloc, saves[1], 16 * mem::MB) orelse err { panic("${err}") }
+    let mut place = #alloc HostPlace.make(&mut alloc, &fixture, 256, 64)
+    let own host  = #alloc start_host(&mut place, &fixture, none, some(&mut one), 0)
+    let port            = thread::recv(place.ready) orelse panic("the host said no port")
+    let beginnings_most = 20
+    let mut shown  = 0
+    let mut kept   = [2]int(fill = 0)
+    let mut held   = [2]int(fill = 0)
+    let own seated = #alloc beginnings(&mut keep, &mut held_arena, &mut words, udp::Peer(address = udp::LOOPBACK, port = port), 0, "", &fixture.battle, &fixture.net, &fixture.drawn, &fixture.dressed, stage::Mode.Play, none, none, field::Wanted.Answer, { mut client, joining, again =>
+        let mut lasting = mut held_arena.allocator()
+        let mut driving = unplayed(&fixture)
+        let since  = time::Instant.now()
+        let joined = #alloc join_battle(&mut lasting, mut client, &mut driving, &fixture.rig, &mut feed_arena, since, joining, 0, none) orelse err {
+            panic("the join: ${err}")
+        }
+        let mut battle_loop = joined orelse panic("a headless join was closed")
+        let mut out         = Array[battle_view::AgentView].with_len(&mut lasting, client.agents())
+        let _ = stage::Bodies.make(&mut lasting, &fixture.rig, &bloody, pose::Detail.Full, &ground, client.agents(), far_shadows = true)
+        set shown += 1
+        assert(again == (shown > 1), "beginning ${shown} is said to be one again: ${again}")
+        if shown == 2 or shown == beginnings_most {
+            let at       = if shown == 2 then 0 else 1
+            set kept[at] = mem::usage(&kept_arena).used
+            set held[at] = mem::usage(&held_arena).used
+        }
+        if shown < beginnings_most {
+            end_host(&place, own host)
+            set host = own #alloc start_host(&mut place, &fixture, some(saves[(shown - 1) % 2]), if shown % 2 == 1 {
+                some(&mut other)
+            } else {
+                some(&mut one)
+            }, port)
+            assert(thread::recv(place.ready) == some(port), "the host started again does not listen where it did")
+            #alloc play_on(&fixture, &mut lasting, mut client, &mut driving, &mut battle_loop, &mut feed_arena, mut out.slice(0, out.len()), since, NOTHING_ASKED, 0.0, -1, -1)
+        }
+    }) orelse err { panic("the client: ${err}") }
+    assert(shown == beginnings_most, "${shown} beginnings")
+    assert(kept[1] <= kept[0], "what outlives a beginning held ${kept[0]} bytes after two of them and ${kept[1]} after ${beginnings_most}")
+    assert(held[1] <= held[0] + 1 * mem::MB, "the battle's memory held ${held[0]} bytes after two beginnings and ${held[1]} after ${beginnings_most}")
+    let own client = own seated orelse panic("a headless join was closed")
+    served::close(own client, &mut alloc, leaves = false)
+    end_host(&place, own host)
+    save_writer::stop(own one)
+    save_writer::stop(own other)
+    os::remove_all(&mut alloc, folder) orelse err { panic("${err}") }
 }

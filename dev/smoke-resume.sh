@@ -6,6 +6,9 @@
 # The first server is also held still for a while, which only a real process can be: its tests hold the arithmetic,
 # and this that the host still asks it.
 #
+# A client that is still running when its server is started again where it was begins anew with it. Its tests hold what
+# it keeps and says; this that a second beginning is drawn on a real renderer, and that its figures can still be read.
+#
 # Run it through mise (`mise run smoke`), which builds the server and the client. It needs nothing but
 # bash and what the smoke already uses, so CI runs it as it is.
 set -euo pipefail
@@ -258,6 +261,7 @@ print_build_paths() {
 
 main() {
     local script_dir canon_out canon_parent parent_dir server client smoke_run server1 port1 client1 server2 port2
+    local server3 port3 client3 server4
 
     trap 'on_signal 130' INT
     trap 'on_signal 143' TERM
@@ -395,7 +399,37 @@ main() {
     await "$server2"
     ((code == 0)) || fail_with_log "$run/server2.log" "the second server ended with code $code:"
     expect "$run/server2.log" "host: saved tick"
-    echo "smoke-resume: the saved battle went on, and its player got their seat back by their key"
+
+    # The client draws a number of frames, far more than it has drawn when its server is ended and started again.
+    start "$run/server3.log" "$server" --hosting strike_apart --port 0 --save "$run/strike.save"
+    server3=$started
+    expect "$run/server3.log" "server up"
+    port_of "$run/server3.log"
+    port3=$parsed_port
+    start "$run/client3.log" env PYTHONDONTWRITEBYTECODE=1 python3 -B "$smoke_run" xvfb --dir "$run" -- \
+        "$client" --scenario render_gate_strike --join "127.0.0.1:$port3" --key-file "$run/strike.key" \
+        --bench --warmup 0 --frames 300 --width 320 --height 180
+    client3=$started
+    expect "$run/client3.log" "first snapshot"
+    kill -TERM "$server3"
+    await "$server3"
+    ((code == 0)) || fail_with_log "$run/server3.log" "the third server ended with code $code:"
+    start "$run/server4.log" "$server" --hosting strike_apart --port "$port3" --resume "$run/strike.save" \
+        --save "$run/strike2.save"
+    server4=$started
+    expect "$run/server4.log" "server up"
+    await "$client3"
+    ((code == 0)) || fail_with_log "$run/client3.log" "the client whose server was started again failed:"
+    expect "$run/client3.log" "the host has started again"
+    capture grep -cF -- "client: first snapshot" "$run/client3.log"
+    [[ ${captured[0]} == 2 ]] || fail_with_log "$run/client3.log" "the client did not begin twice:"
+    # printed once the run is over, from what the second beginning measured
+    expect "$run/client3.log" "battle-render bench:"
+    expect "$run/client3.log" "every frame: "
+    kill -TERM "$server4"
+    await "$server4"
+    ((code == 0)) || fail_with_log "$run/server4.log" "the fourth server ended with code $code:"
+    echo "smoke-resume: the saved battle went on, its player got their seat back by their key, and a client that stayed began anew with it"
 }
 
 main "$@"
