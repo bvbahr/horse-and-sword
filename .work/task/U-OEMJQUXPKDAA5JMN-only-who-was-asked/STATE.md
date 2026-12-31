@@ -39,7 +39,7 @@ Out: encryption (the owner, D-LJ5O5VU4TKOGTEES); the screen the line is pasted i
 - Design by an opus subagent, code by a sonnet subagent, both at effort xhigh; reviews by GPT 6.3 astra through pi (the owner, 2026-12-31).
 
 ## Next
-PLAN's steps 1 to 4 are built (`b72a1c5d`). The review of the sealed wire (gpc21:/opt/coding/share/horse-and-sword/only-who-was-asked/reviews/wire-review-r1.md) found two faults of high weight, both of a player who is given a second seat before they ever heard of their first, and five of medium; the mends stand at the end of PLAN's step 4. Then one check of the mends alone, the seal's cost on deb19 again, and steps 5 to 10. How long a silent player's seat is kept is asked on gpc21:/opt/coding/share/horse-and-sword/drive-calls/2026-12-31-start-screen/start-screen.ask.json (`seat-kept`); five minutes until it is answered.
+PLAN's steps 1 to 4 are built and reviewed (gpc21:/opt/coding/share/horse-and-sword/only-who-was-asked/reviews/, wire-review-r1.md and -r2.md). All that the first review found of high or medium weight is mended; two of the mends had a fault of medium weight each, and are made simpler instead of mended again: only an accept and a snapshot answer a join, and a notice that is there stays. The coder builds these and then steps 5 to 10; the last review looks at both. How long a silent player's seat is kept is asked on gpc21:/opt/coding/share/horse-and-sword/drive-calls/2026-12-31-start-screen/start-screen.ask.json (`seat-kept`); five minutes until it is answered.
 
 ## Evidence
 <!-- Proof against success_criteria: test runs, commits, measurements. -->
