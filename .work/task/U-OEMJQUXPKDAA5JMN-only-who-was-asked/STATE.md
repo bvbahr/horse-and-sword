@@ -39,14 +39,19 @@ Out: encryption (the owner, D-LJ5O5VU4TKOGTEES); the screen the line is pasted i
 - Design by an opus subagent, code by a sonnet subagent, both at effort xhigh; reviews by GPT 6.3 astra through pi (the owner, 2026-12-31).
 
 ## Next
-PLAN's steps 1 to 4 are built and reviewed (gpc21:/opt/coding/share/horse-and-sword/only-who-was-asked/reviews/, wire-review-r1.md and -r2.md). All that the first review found of high or medium weight is mended; two of the mends had a fault of medium weight each, and are made simpler instead of mended again: only an accept and a snapshot answer a join, and a notice that is there stays. The coder builds these and then steps 5 to 10; the last review looks at both. How long a silent player's seat is kept is asked on gpc21:/opt/coding/share/horse-and-sword/drive-calls/2026-12-31-start-screen/start-screen.ask.json (`seat-kept`); five minutes until it is answered.
+All of PLAN's steps are built. The last review looks at steps 5 to 10 and at the two mends that were made simpler after the review of the wire (gpc21:/opt/coding/share/horse-and-sword/only-who-was-asked/reviews/, wire-review-r2.md). Then one round of mends, GitHub's Windows run, landing and the harvest. How long a silent player's seat is kept is asked on gpc21:/opt/coding/share/horse-and-sword/drive-calls/2026-12-31-start-screen/start-screen.ask.json (`seat-kept`); five minutes until it is answered.
 
 ## Evidence
 <!-- Proof against success_criteria: test runs, commits, measurements. -->
 - Steps 1 to 4, `8ec5423a` to `b72a1c5d`, main `7fece2bd` merged in: `mise run check` passes, `net:hash` is the same as before the seal at 1 and 4 threads, no datagram over 1200 bytes. Each new test was seen to fail with the fault it is there for.
 - A player whose seat went to another is told: `test_a_client_told_that_its_place_is_anothers_says_nothing_more`, `test_of_two_clients_with_one_key_the_older_one_is_told_that_its_place_is_taken`.
 - The seal's cost on deb19 (`a9b5f881`), five runs at a load of 0.30 or less, all within: the dearest second 7.6 ms, at worst 8.5 of 10; a turn of forged commands 2.0 ms, at worst 2.1 of 3.3; a turn of forged joins 0.07 ms, at worst 0.16.
-- What the seal adds on the wire, one run each beside another worker's load: 1.6 % with eight players, 2.5 % with five, against the plan's 2 %. Step 10 measures it.
+- What the seal adds on the wire, five runs each by turns with main: 1.8 % with eight players, 2.6 % with five, against the plan's 2 %. **With five it does not hold:** a datagram is then about 690 bytes long and the plan reckoned with full ones. The criterion speaks of eight, and five load the host's line less.
+- A stranger who reads, repeats, alters and relays all the traffic of an evening, and forges and leaves for others: no seat, order or run changed, and no player without news for more than 13 ms longer than without the stranger. An address that has not proved itself gets at most 0.85 of what it sent.
+- Floods up to 50,000 datagrams a second: no tick late, no seat lapsed. **One bound does not hold:** with false seals under a player's own address a command went unheard for 301 to 308 ms in three runs of five, where 250 was wanted. Unhashed ones of the same length do the same (242 to 367), and so does main (200 to 399): the host's receive buffer fills.
+- A join takes as long as main's (70.6 against 70.5 ms, and 271.1 against 270.7 at 100 ms round trip); after a change of port the news is back within 542 ms, where 620 are allowed; back from a save within 398 ms, and after 8 s away within 192; the older of two windows is told after 460 ms.
+- All of this on gpc21 over the loopback, at a load of 7 to 36. The bounds, tools and outputs: gpc21:/scratch/agent1/horse-and-sword/scratch/only-who-was-asked/.
+- `0ee743f0`, main merged in: `mise run check`, `save:resume`, `net:hash` (unchanged), `net:udp` and `smoke` pass. `check:traps`: the test of a save's parity over threads goes over its 10 s beside other work and passes alone (B-FUBQH7QL2ALPE5BL).
 
 ## Harvest
 <!-- Candidates found along the way. Finalize promotes or drops every unchecked item:
@@ -65,5 +70,7 @@ PLAN's steps 1 to 4 are built and reviewed (gpc21:/opt/coding/share/horse-and-sw
 - [ ] process: a step that changes a smoke script runs `dev/smoke_run_test.py` too
 - [ ] learning: whoever answers unproven traffic with a cookie lets a third party relay it (RFC 9000 §9.3.3)
 - [ ] backlog: a command to renew a battle's code; key files of battles long over are never cleared; the code is in the shell's history and the process list of a friend who types the line, until B-GXOPPJMY5OJFB2AY
+- [ ] backlog: a larger receive buffer for the host, so that a flood pushes out fewer commands
+- [ ] learning: `pomar check` passes a file that lacks an import which a test file beside it has; only a build shows it
 - [ ] backlog: a player who sat down after the last save reads that their place is gone when the host crashed and went on from it
 - [ ] records that still name the two consumed backlog ids: D-LJ5O5VU4TKOGTEES, D-ZL3OJD4D4VSXN474, D-BJRFY5OY2O774ZOM, B-665L75EVPCBA3PMO, B-GXOPPJMY5OJFB2AY and the state of U-5PVN43U2HC7HESMF
