@@ -34,6 +34,7 @@ Out: the shadows, the grass and the glow; a block shader in parts (B-QK2QSKFZ2LS
 - (1) is on main as 818b4819 (U-2AP5SMR5YWB65SOS): median card time on rob1, old to new, render_gate Radeon 39.2 to 31.2 ms and HD 530 24.4 to 21.6, crush (its first 2400 frames) 106.5 to 96.8 and 104 to 86; on the 3080 Ti 1 % at 3840x2160. The slice's aim of 60 % counts from main at f58f7d35, before (1).
 - (2) is on main as 6f6e6247 (U-O2AYODRULFMUHH22): crush Radeon 96.8 to 77.1 ms and HD 530 85.4 to 76.7, which is 72 % and 74 % of what the aim counts from; in full detail 92.3 to 52.7 and 50.5 to 32.4. The campaign's session has been told.
 - (3) is on main as a865e5df (U-4VV65E773666WW5K): crush, from f58f7d35 to all three changes, Radeon 106.7 to 56.5 ms (53 %), HD 530 104.0 to 49.0 (47 %), 3080 Ti at 3840x2160 7.2 to 4.0 (55 %). One thread and several give the same picture but for two pixels that the card itself varies. The campaign's session has been told.
+- Limits: `mise run bench:gate -- frame` on 6bfa21c2 is within on all three scenes: tiered 1.8 / 3.1 ms at p50 / p99, follow 5.1 / 7.9, crush 5.4 / 7.8, against 16.67 / 33.3 (branch gate-after-pose-crew keeps the rows, and lands with the shadows). The crush was 9.5 / 14.4 on 727090d9 that morning, before (3).
 
 ## Harvest
 <!-- Candidates found along the way. Finalize promotes or drops every unchecked item:
