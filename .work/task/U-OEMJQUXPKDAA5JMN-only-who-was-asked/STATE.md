@@ -1,5 +1,5 @@
 ---
-phase: execute
+phase: finalize
 parent: U-JM45EQVSSFFE54JJ
 owner:
   - BR; agent1's lead
@@ -39,7 +39,7 @@ Out: encryption (the owner, D-LJ5O5VU4TKOGTEES); the screen the line is pasted i
 - Design by an opus subagent, code by a sonnet subagent, both at effort xhigh; reviews by GPT 6.3 astra through pi (the owner, 2026-12-31).
 
 ## Next
-All of PLAN's steps are built and reviewed (gpc21:/opt/coding/share/horse-and-sword/only-who-was-asked/reviews/, last-review-r1.md): what the review of the wire left open is closed; one new finding of high weight and four of medium are being mended. Then one check of the mends, GitHub's Windows run and landing. The harvest is done but for what the mends bring. How long a silent player's seat is kept is asked on gpc21:/opt/coding/share/horse-and-sword/drive-calls/2026-12-31-start-screen/start-screen.ask.json (`seat-kept`); five minutes until it is answered.
+Landing. How long a silent player's seat is kept is the owner's to say (B-G3PEQKOIY42HTHXI); five minutes until then.
 
 ## Evidence
 <!-- Proof against success_criteria: test runs, commits, measurements. -->
@@ -50,8 +50,11 @@ All of PLAN's steps are built and reviewed (gpc21:/opt/coding/share/horse-and-sw
 - A stranger who reads, repeats, alters and relays all the traffic of an evening, and forges and leaves for others: no seat, order or run changed, and no player without news for more than 13 ms longer than without the stranger. An address that has not proved itself gets at most 0.85 of what it sent.
 - Floods up to 50,000 datagrams a second: no tick late, no seat lapsed. **One bound does not hold:** with false seals under a player's own address a command went unheard for 301 to 308 ms in three of the four runs kept, where 250 was wanted. Unhashed ones of the same length do the same (242 to 367), and so does main (200 to 399), while the socket drops what it has no room for. The review agrees to leave it to the backlog; a quiet host was not tried.
 - A join takes as long as main's (70.6 against 70.5 ms, and 271.1 against 270.7 at 100 ms round trip); after a change of port the news is back within 542 ms, where 620 are allowed; back from a save within 398 ms, and after 8 s away within 192; the older of two windows is told after 460 ms.
-- All of this on gpc21 over the loopback, at a load of 7 to 36. The bounds, tools and outputs: gpc21:/scratch/agent1/horse-and-sword/scratch/only-who-was-asked/.
+- All of this on gpc21 over the loopback, at a load of 7 to 36. The bounds, tools and outputs: gpc21:/opt/coding/share/horse-and-sword/only-who-was-asked/trials/.
 - `0ee743f0`, main merged in: `mise run check`, `save:resume`, `net:hash` (unchanged), `net:udp` and `smoke` pass. `check:traps`: the test of a save's parity over threads goes over its 10 s beside other work and passes alone (B-FUBQH7QL2ALPE5BL). GitHub's Windows run of it passes too: https://github.com/bvbahr/horse-and-sword/actions/runs/53042222812
+- `5016db88`, with main `f432efdc` merged in and the last mends: `mise run check` passes and `smoke` passes 11 of 11, two at a time. At a load of about 45 the smoke run of all at once failed twice, the second time with frames of 5 to 7 s and a host that seemed silent for it.
+- A server's line with a value left out used to begin a new battle over the old one's save, code and all; it is refused now before a file is opened, and the test looks at the files' bytes. No error of either program repeats a pasted code, and no name with a code in it is looked up.
+- GPT 6.3 astra's last look at it: land, nothing left at medium or above (gpc21:/opt/coding/share/horse-and-sword/only-who-was-asked/reviews/last-mends-r2.md). GitHub's Windows run of `5016db88` passes: https://github.com/bvbahr/horse-and-sword/actions/runs/53050478490
 
 ## Harvest
 <!-- Candidates found along the way. Finalize promotes or drops every unchecked item:
@@ -70,5 +73,7 @@ All of PLAN's steps are built and reviewed (gpc21:/opt/coding/share/horse-and-sw
 - [x] backlog: a new code by a command, and files of old battles: B-GHZY7NLQ2EOGQTRZ
 - [x] backlog: a flood pushes out fewer commands: B-RIQC5JGWKUTLBBE3
 - [x] backlog: edges of a host that goes on from a save: B-GVLLJULPPAY4LAQI
+- [x] backlog: how long a silent player's place is kept: B-G3PEQKOIY42HTHXI
+- [x] backlog: small edges of the words a joining player and a host read: B-LAQMUM6LCKQFCZBS
 - [x] process: the smoke scripts' own tests: dropped, `mise run check` runs them
 - [x] records that named the two consumed backlog ids
