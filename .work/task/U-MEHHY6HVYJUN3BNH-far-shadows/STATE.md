@@ -1,5 +1,5 @@
 ---
-phase: execute
+phase: finalize
 parent: U-JM45EQVSSFFE54JJ
 owner:
   - BR; agent2's lead
@@ -43,7 +43,7 @@ The trial is `shadows` in graphics/gfx-look.patch on the shelf: it draws the cas
 
 
 ## Next
-It lands once the Windows build of the branch is through. Three small things are asked of the owner on the shelf, drive-calls/2026-12-31-far-shadows/, and hold nothing up: whatever they choose is new work.
+Done; it lands with the closing of this task. Three small things are asked of the owner on the shelf, drive-calls/2026-12-31-far-shadows/, and hold nothing up: whatever they choose is new work.
 
 ## Evidence
 - Reach and streaks: a test holds that a map covers the ground at least 95 m past what the camera looks at; stills before and after, in eight styles, by day, evening and midnight, looked at by the coder, the reviewer and the lead.
@@ -54,7 +54,7 @@ It lands once the Windows build of the branch is through. Three small things are
 - Frame limits: within on all three scenes at 50128f7e, 2.1, 5.4 and 5.9 ms at the median against 16.67 (bench/results/gate.jsonl).
 - Other styles: five gain the same. `ink_banner` gains too, but its hard steps turn a spear's shadow into dots, which is asked of the owner. `baseline` has no shadows and is the same to the pixel.
 - Not checked: the owner's laptop with Iris Xe, and how far the shadows of the fallen reach, which nothing in the shipped content shows.
-- `mise run check` passed on d69da400, with main merged in.
+- `mise run check` passed on d69da400, with main merged in, and so did the Windows build of the same code (GitHub run 52980071361).
 
 ## Harvest
 - [x] decision: three maps of fixed reach, one for a weak card (D-SZWSNGP5GNYKEKV5)
