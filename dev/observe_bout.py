@@ -26,10 +26,11 @@ BASE_CONTENT = REPO_ROOT / "content"
 
 CADENCE_PRESETS: dict[str, dict[str, float]] = {
     "current": {},
-    "wide": {
-        "slow_at_zero": 1.85,
-        "min_multiplier": 0.35,
-        "half_gain_above_neutral": 35.0,
+    # What was shipped before the owner asked for a stronger difference, to compare with.
+    "gentle": {
+        "slow_at_zero": 1.40,
+        "min_multiplier": 0.50,
+        "half_gain_above_neutral": 60.0,
     },
 }
 
@@ -868,7 +869,7 @@ def print_listing(cat: Catalog) -> None:
         by_slot.setdefault(item["slot"], []).append(item["id"])
     for slot, ids in by_slot.items():
         print(f"  {slot:<8} {', '.join(ids)}")
-    print("\nCadence presets (--cadence): current, wide (or --slow-at-zero / --min-mult / --half-gain)")
+    print("\nCadence presets (--cadence): current, gentle (or --slow-at-zero / --min-mult / --half-gain)")
     print("Observer keys: WASD/Space/C fly, Mouse look, Left Alt cursor, P pause, -/= speed, R replay, N next seed, T recenter")
 
 
@@ -894,7 +895,7 @@ def parse_cli(argv: list[str]) -> tuple[argparse.Namespace, list[str]]:
     parser.add_argument("--unkillable", action="store_true", help="Keep fighters alive indefinitely to watch continuous cadence")
     parser.add_argument("--drill", default=None, help="Override formation drill profile (default: brawl for foot, cavalry_wing for mounted)")
     parser.add_argument("--formation", default=None, help="Override formation shape (default: block for foot, wing for mounted)")
-    parser.add_argument("--cadence", default=None, choices=sorted(CADENCE_PRESETS.keys()), help="Ephemeral Model C cadence curve preset (current or wide)")
+    parser.add_argument("--cadence", default=None, choices=sorted(CADENCE_PRESETS.keys()), help="Ephemeral Model C cadence curve preset (current or gentle)")
     parser.add_argument("--slow-at-zero", type=float, default=None, help="Override skills.json cadence.slow_at_zero in ephemeral overlay")
     parser.add_argument("--min-mult", type=float, default=None, help="Override skills.json cadence.min_multiplier in ephemeral overlay")
     parser.add_argument("--half-gain", type=float, default=None, help="Override skills.json cadence.half_gain_above_neutral in ephemeral overlay")
