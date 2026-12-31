@@ -1,5 +1,5 @@
 ---
-phase: execute
+phase: finalize
 owner:
   - BR; agent2's lead
 created: 2026-12-30
@@ -37,9 +37,10 @@ Whoever watches a battle sees a whole company swing to and fro on one spot. In `
 
 
 ## Next
-Cured on `commander-keeps-his-order` and read by the lead, with nothing at medium or above. The gates run on it with main merged in; then it lands, and what is under Harvest goes to the records.
+On main as `8c0aef23`.
 
 ## Evidence
+- Landed as `8c0aef23` (2026-12-31), with the mounted sword. All gates pass on `dd4b0602`, which has main merged in: `mise run check`, pomar for three systems, fmt, line starts, reuse, `dp check`, `net:hash`, `save:resume` and smoke.
 - The cause: an advancing company kept its foe only while the nearest foe was within `engage_m` of it as it stood, and turning towards him took it out of that, so carrying out the order ended the order. It now keeps him for as long as he is within `engage_release_m` of it at one of the headings it can turn to, and the clock of a march that gets nowhere runs at the share of its pace that a wheeling company walks at.
 - `army_refused_flank`: no company swings to and fro on its own seed or on three others (2 stretches with 5 turns back before). Over the 22 battles with a commander: 22 stretches with 30 turns back before, 14 with 18 after. Of the 14 left, 3 follow a real change in the battle, 4 are reserves that change their mind every few seconds, and 7 are holding companies that the drill turns to one foe and the commander to another. No battle has another winner.
 - Tests hold it: 14 of 15 rules broken on purpose were caught.
@@ -47,9 +48,9 @@ Cured on `commander-keeps-his-order` and read by the lead, with nothing at mediu
 - The lead put the share of pace into one function that drill and commander both use (`content::DrillProfile.wheeling_pace`); six battles are the same to the byte with it as without.
 
 ## Harvest
-- [ ] decision: what ends an order may not be something that carrying the order out changes (extends D-RBO3HAGVEEIUFIWW)
-- [ ] backlog: a company in reserve changes its foe every few seconds
-- [ ] backlog: drill and commander turn a holding company to different foes
+- [x] D-BAJ73I22QFXZ6AM7, decision: what ends an order may not be something that carrying the order out changes (extends D-RBO3HAGVEEIUFIWW)
+- [x] B-TDMX7YQ63HUDK2NF, backlog: a company in reserve changes its foe every few seconds
+- [x] B-CHTVRGTUZGA4P4ZE, backlog: drill and commander turn a holding company to different foes
 <!-- Candidates found along the way. Finalize promotes or drops every unchecked item:
      - [ ] decision: …   → record decision
      - [ ] learning: …   → record learning

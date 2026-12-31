@@ -1,5 +1,5 @@
 ---
-phase: execute
+phase: finalize
 parent: U-YSXROH2DZUKYP4PQ
 owner:
   - BR; agent2's lead
@@ -33,9 +33,10 @@ Out: who may hit whom and when a blow lands (`contact_hits` stays off, slice `U-
 
 
 ## Next
-Lands with main and the hits on bodies merged in, once the gates pass on that. After it, on `mounted-guard-clear`: the guards that go into the horse, and the side he passes on.
+On main as `8c0aef23`. The guards that go into the horse and the side he passes on go on in U-3YBTGW5EPMWV2GNU.
 
 ## Evidence
+- Landed as `8c0aef23` (2026-12-31). All gates pass on `dd4b0602`, which has main merged in: `mise run check` (core 519, client 386, dev 105 tests), pomar for three systems, fmt, line starts, reuse, `dp check`, `net:hash`, `save:resume`, and smoke on deb19 (ten of ten parts). Earlier runs of the check failed on the time limit per test alone, at loads above 100; the slowest test now plays in a battle of two men a company, and a local check ends a test only after three minutes. A first smoke failed because deb19 was measuring for somebody else at the time; it now waits its turn there. Logs in `gpc21:/scratch/agent2/horse-and-sword/U-FBXKSOR4MSQDLKQC-lead/gates-dd4b0602/`.
 - The owner on drive-calls/2026-12-30-mounted-bearer-again (2026-12-31): `closing: good`, `blocks: good`, `hit-or-block: good`, `into-the-game: now` (and mend the fault right after), `side: sword-side` (when he rides straight at a man, so that the man is on the sword's side). The criterion that no guard ever goes into horse, pole or body is not met here, by the owner's leave, and goes on in U-3YBTGW5EPMWV2GNU.
 - Verification of `c2af3d7c..e14ab072` (independent, 2026-12-30): approved; twelve rules broken one at a time, each caught by a test; an unmet slash costs 2.9 to 5.3 ms on deb38, from 13.9 to 25.4; parry 72/75 and 73/75; the other 76 kinds drawn as before, but for the right guard of three foot bearers in the very first frame. In 27 battles of three minutes (23,347 frames with a guard up) something was inside horse, pole or body in 0.73 % of the frames, 101 times, 15 of them deeper than 5 cm: a still guard at a few chest angles 0.37 % (at most 5.2 cm), a guard raised or changed while the chest swings 0.33 % (17.0 cm), a guard out at a blow or on its way back 0.03 % (12.9 cm); all older than the round. Scripts and logs in `gpc21:/scratch/agent2/horse-and-sword/U-FBXKSOR4MSQDLKQC-review3/`.
 - Gates on `aa7503a0` (`e14ab072` with main merged in): `mise run check`, pomar for three systems, fmt, line starts, reuse, `dp check`, `net:hash` and `save:resume` pass. Smoke failed twice on gpc21 at a load of about 100, in `render_gate_follow` (`HostSilent`; one frame took 25 and 52 s to draw, and the host stood still); on deb19, idle, the same two programs pass all ten parts in 3 min 56 s (`gpc21:/scratch/agent2/horse-and-sword/U-FBXKSOR4MSQDLKQC-lead/smoke-deb19.sh`, `gates/smoke-deb19.log` beside it).
@@ -56,11 +57,11 @@ Lands with main and the hits on bodies merged in, once the gates pass on that. A
 - Owner visual review `dert` sheet (`astra` `VERDICT: ENDORSE`, `covers: 04fbe07c4f6a0411`): `gpc21:/opt/coding/share/horse-and-sword/drive-calls/2026-12-30-mounted-bearer-sword/mounted-bearer-sword.ask.json`.
 
 ## Harvest
-- [ ] learning: Pinned off-arm `elbow0` outward/rearward placement and `Rx(tilt)*Rz(roll)` block authoring rule; expanding a mounted rig from 2 blows (235 poses) to 4 blows (465 poses) with 12 `trunk` blocks raises shipped `forms.solids` to `81,673` and tips `test_save_v30`'s 34-room arena over `512 MB` (`core/save/host_test.pmr`).
-- [ ] backlog: Scope `core/save/host_test.pmr#host_refusal_with_digest` corrupt-case loop iterations to a per-call scratch arena so 30 calls in `test_save_v30` do not accumulate ~15 MB each in the caller's test arena.
-- [ ] decision: a mounted sword stands side-on to its foe at an angle the content sets (`mounted_flank_deg`) and has its own reach (`mounted_reach`)
-- [ ] learning: check guards while they move to meet a blow, not only when held; the side view hid the sword in the horse, the front and top views showed it
-- [ ] backlog: a mounted bearer never stands still against one man on foot (he wants 1.19 m, the man backs off to 1.32 m: 18 m of drift in 40 s), and chases a foe who backs away at 1.8 m/s for up to 36 s with 7 hits in 121 swings; against another mounted bearer his left guard, chest at -50 degrees, meets 13 of 28 slashes
-- [ ] backlog: the mounted bearer's own blow goes into horse, pole or body in about 0.1 % of its frames, up to 20.1 cm
-- [ ] backlog: riders' capes sink up to 20 cm into the horse's rump, on every rider
-- [ ] backlog: the bearer on foot drives his left guard's fist up to 23.5 cm through his own trunk at 13 of 27 places of the foe (`swordsman_bare` 25.9 cm at 12 of 27); try `keeps_clear` on both
+- [x] L-LVIQHE6364L7EQEF, learning: Pinned off-arm `elbow0` outward/rearward placement and `Rx(tilt)*Rz(roll)` block authoring rule; expanding a mounted rig from 2 blows (235 poses) to 4 blows (465 poses) with 12 `trunk` blocks raises shipped `forms.solids` to `81,673` and tips `test_save_v30`'s 34-room arena over `512 MB` (`core/save/host_test.pmr`).
+- [x] B-EU2XSLGY7W6ZGSJS, backlog: Scope `core/save/host_test.pmr#host_refusal_with_digest` corrupt-case loop iterations to a per-call scratch arena so 30 calls in `test_save_v30` do not accumulate ~15 MB each in the caller's test arena.
+- [x] D-KMYB2S65CFDX3CLW, decision: a mounted sword stands side-on to its foe at an angle the content sets (`mounted_flank_deg`) and has its own reach (`mounted_reach`)
+- [x] L-YVMJI6RCJAV5KA3V, learning: check guards while they move to meet a blow, not only when held; the side view hid the sword in the horse, the front and top views showed it
+- [x] B-CU74C563EUYIKYZE, backlog: a mounted bearer never stands still against one man on foot (he wants 1.19 m, the man backs off to 1.32 m: 18 m of drift in 40 s), and chases a foe who backs away at 1.8 m/s for up to 36 s with 7 hits in 121 swings; against another mounted bearer his left guard, chest at -50 degrees, meets 13 of 28 slashes
+- [x] B-6YYQYAJUYNFN4I66, backlog: the mounted bearer's own blow goes into horse, pole or body in about 0.1 % of its frames, up to 20.1 cm
+- [x] B-F3QWWTTSOEIA3HKK, backlog: riders' capes sink up to 20 cm into the horse's rump, on every rider
+- [x] B-4IHA6LQ4KO5ALFUR, backlog: the bearer on foot drives his left guard's fist up to 23.5 cm through his own trunk at 13 of 27 places of the foe (`swordsman_bare` 25.9 cm at 12 of 27); try `keeps_clear` on both
