@@ -59,12 +59,8 @@ case $(uname -s) in
     # C promises nothing (toolchain/float_cast_test.pmr).
     # --as-needed: pomar links libGL, though SDL is what opens it, and only once the game asks for a window. Debian's
     # gcc leaves out a library that nothing calls; clang has to be told, or the client would not start without libGL.
-    # -mbranches-within-32B-boundaries: Intel's Skylake family, which both gate hosts are of, keeps a jump that crosses
-    # or ends on a 32-byte line out of its cache of decoded instructions, so a battle's tick is up to a tenth dearer or
-    # not by where the linker put a hot loop. The flag is x86's, and clang refuses it for another processor.
     Linux)
         default_cc="clang -fno-strict-aliasing -fno-strict-float-cast-overflow -Wl,--as-needed"
-        [[ $(uname -m) != x86_64 ]] || default_cc+=" -mbranches-within-32B-boundaries"
         if [[ -z ${CC:-} ]]; then
             CC=$default_cc
             # No reason to stop: a commit of docs needs no compiler, and pomar stops where it does, never taking another.

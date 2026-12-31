@@ -2,7 +2,6 @@
 # Holds toolchain/env.sh to its promises: a checkout's folder keeps the name mise gave it before the tasks moved out of
 # mise.toml, HAS_OUT is never taken from the environment, a run without HAS_BUILD stops and says what to set, and Linux
 # builds with clang unless CC says otherwise, also where clang is missing, which is said once and stops nothing here.
-# Only an x86-64 host is told the flag that another processor's clang refuses.
 # shellcheck disable=SC2016 # the scripts given to bash -c expand their own variables
 set -euo pipefail
 shopt -s inherit_errexit
@@ -59,15 +58,5 @@ if [[ $(uname -s) == Linux ]]; then
         fail "a host without clang is told: $got"
     # What a task starts sources env.sh again.
     got=$(compiler CC="$default" "$without") && [[ $got == "$default" ]] || fail "the missing clang is told again: $got"
-
-    # The flag against the 32-byte lines is x86's. A uname that says what MACHINE does stands for another processor.
-    mkdir "$base/machine"
-    printf '#!%s\nif [[ $1 == -s ]]; then echo Linux; else echo "$MACHINE"; fi\n' "$base/bin/bash" > "$base/machine/uname"
-    chmod +x "$base/machine/uname"
-    machine=PATH=$base/machine:$base/clang:$base/bin
-    flag=-mbranches-within-32B-boundaries
-    got=$(compiler -u CC MACHINE=x86_64 "$machine") && [[ $got == "clang "*" $flag" ]] || fail "an x86-64 host is told: $got"
-    got=$(compiler -u CC MACHINE=aarch64 "$machine") && [[ $got == "clang "* && $got != *"$flag"* ]] ||
-        fail "a host of another processor is told: $got"
 fi
 exit "$failed"
