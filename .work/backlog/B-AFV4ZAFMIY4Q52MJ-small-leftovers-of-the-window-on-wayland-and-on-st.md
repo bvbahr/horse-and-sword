@@ -17,4 +17,4 @@ Small things that trying the window on Windows and Wayland left, none of which k
 - Each is mended, or dropped because nobody met it by the first evenings over the internet
 
 ## Notes
-TODO
+- The tools the window was tried with, and what their container held: gpc21:/opt/coding/share/horse-and-sword/window/trial-tools/README.md
