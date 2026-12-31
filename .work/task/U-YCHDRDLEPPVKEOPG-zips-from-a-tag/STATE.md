@@ -1,5 +1,5 @@
 ---
-phase: execute
+phase: finalize
 parent: U-JM45EQVSSFFE54JJ
 owner:
   - BR; agent1's lead
@@ -51,10 +51,15 @@ Read L-PYKJ4F7LKGPFOMAQ (SDL3 pinned in two places) and L-WGJOKQOQQFJ2IAEV (rele
 ## Next
 <!-- The cursor of the unit being worked: what is about to happen, and for a held unit the reason first.
      Rewrite it freely. A unit with open children keeps none: its present is its children. -->
-A coder builds the workflow and Linux's trial in this worktree. Then a review, a trial tag pushed by the lead, and main merged in once U-OEMJQUXPKDAA5JMN is there, since it changes what the server prints and the player text says.
+Landing, once U-OEMJQUXPKDAA5JMN is on main.
 
 ## Evidence
 <!-- Proof against success_criteria: test runs, commits, measurements. -->
+- The trial tag `v0-trial` on `78fa5057`: both zips packed, each played from as unpacked, alone and against its own server, and put in a draft release (https://github.com/bvbahr/horse-and-sword/actions/runs/53049773838). The tag moved to `46282c05`: the draft got the new zips and kept the words it had been given (https://github.com/bvbahr/horse-and-sword/actions/runs/53050418745). Tag and draft are removed; removing a tag starts no run.
+- The Linux trial fails as it should on a zip without `libSDL3.so.0`, on a client or a server that may not be started, on a player text that names no clean commit, and on a system with an SDL3 of its own.
+- The release script with a stand-in for `gh`: it makes a draft, fills the one that is there, and changes nothing where the release is published, the tag has moved or is gone.
+- With U-OEMJQUXPKDAA5JMN merged in (`0c5117f7`): `mise run check` passes, and the Linux zip packed from it plays in a clean Ubuntu 24.04. The Windows workflow, whose setup is a shared action now, passed on `78fa5057` (https://github.com/bvbahr/horse-and-sword/actions/runs/53049772865).
+- GPT 6.3 astra reviewed it twice (gpc21:/opt/coding/share/horse-and-sword/zips-from-a-tag/reviews/). It would not land it for two things that were judged small: a release published in the second in which a run fills its draft (said in D-2QHPM7QSSPAJSAIP), and tags with `#` or `%` in them, for which the release script stops.
 
 ## Harvest
 <!-- Candidates found along the way. Finalize promotes or drops every unchecked item:
@@ -63,3 +68,7 @@ A coder builds the workflow and Linux's trial in this worktree. Then a review, a
      - [ ] backlog: …    → record backlog
      - [ ] process: …    → retrospective (change the process, or drop it)
 -->
+- [x] decision: a release waits as a draft and holds the very zips that were played from: D-2QHPM7QSSPAJSAIP
+- [x] learning: `xvfb-run` as a container's first process: L-XW4QOTROH2VN5BZP
+- [x] backlog: lint the workflows and actions: B-GALVD2MFVPCBNIXA
+- [x] backlog: the page friends download from: B-E4E4JWWF4W4WIPO2
