@@ -1,10 +1,12 @@
 // What a client says to the host, and how the host keeps it. One packet says everything a client has for the host
 // each time, and repeats what is not yet known to have arrived (recent inputs, orders until the host acknowledges
 // them), so a lost packet costs the next one a few bytes and the player nothing.
+import "../battle/content" as battle_content
 import "../battle/melee"
 import "../bytes"
 import "./content"
 import "./predict"
+import "./uplink_code"
 import "./wire"
 
 pub let KIND_COMMAND = 1
@@ -14,10 +16,13 @@ pub let KIND_COMMAND = 1
 // they are sent, or before all their repeats are, and their blocks are then deltas from an older tick for a while. 64
 // keep them to 448 bytes of a command, however long a frame stalls; the steers and orders it repeats come on top, and
 // the whole stays inside one datagram.
-pub let ACKS_MOST = 64
+pub let ACKS_MOST = uplink_code::ACKS_MOST
 
 // The most blocks one confirmation covers: its count is a byte on the wire.
-pub let ACK_BLOCKS_MOST = 255
+pub let ACK_BLOCKS_MOST = uplink_code::ACK_BLOCKS_MOST
+
+// The most unacknowledged orders one command repeats.
+pub let ORDERS_PER_COMMAND_MOST = uplink_code::ORDERS_PER_COMMAND_MOST
 
 // The kinds of order on the wire, as session::decode_order reads them: int(kind) is the number sent. A kind is only
 // ever added at the end.
@@ -98,20 +103,21 @@ pub struct Ack {
     pub blocks:      int,
 }
 
-// What an event says: a guard raised or lowered, a blow drawn back and held (cocked), a blow let go, which swings, or the
-// way a blow is held changed.
-// int(kind) is the number sent, and a kind is only ever added at the end.
-pub enum EventKind { Guard, Cock, Blow, Way }
+// What an event says: a guard raised or lowered, a blow drawn back and held (cocked), a blow let go, which swings, the
+// way a blow is held changed, or a weapon slot swap initiated.
+// int(kind) is the 4-bit opcode sent in the high nibble of the event tag byte, and a kind is only ever added at the end.
+pub enum EventKind { Guard, Cock, Blow, Way, Swap }
 
-// A guard the avatar raised or lowered, a blow it drew back, turned or let go, as its player saw the battle then:
-// `stamp` is the tick of the host's battle the player's screen showed. A blow let go says where the avatar stood on that
-// screen, in steps, which the host believes within a bound (D-FGZVB444O5T66XOK), and the way it faced. How long it had
-// been drawn back is the host's to know, from when it took the blow drawn back.
+// A guard the avatar raised or lowered, a blow it drew back, turned or let go, or a weapon swap, as its player saw the
+// battle then: `stamp` is the tick of the host's battle the player's screen showed. A blow let go says where the avatar
+// stood on that screen, in steps, which the host believes within a bound (D-FGZVB444O5T66XOK), and the way it faced.
+// How long it had been drawn back is the host's to know, from when it took the blow drawn back. For `Swap`, `aim` holds
+// the requested `target_slot` (`0..WEAPON_SLOTS_MOST-1`).
 pub struct Event {
     pub id:      int,   // from 1, counting this player's events
     pub kind:    EventKind,
-    pub aim:     int,   // of the blow, or of the guard; -1 for a guard lowered. A cocked blow's is the aim it is drawn back at, a turned one's the aim it turns to, a blow's the aim it is let go at
-    pub stamp:   int,   // when the guard changed, or the blow was drawn back, turned or let go
+    pub aim:     int,   // melee aim (-1 for lowered guard), or target_slot (0..3) for Swap
+    pub stamp:   int,   // when the guard changed, the blow was drawn back, turned or let go, or the swap started
     pub face:    int,   // a blow's: the way the avatar faced, as melee::face_of counts, which its front arc is taken from; 0 for any other
     pub x_steps: int,   // a blow's; 0 for any other
     pub y_steps: int,
@@ -123,7 +129,7 @@ fn EventKind.of(code: int) -> ?EventKind {
 
 // The most events one command repeats: a player strikes and turns their guard a few times in a round trip, and a
 // host gone silent for longer is waited on with the oldest first.
-pub let EVENTS_MOST = 16
+pub let EVENTS_MOST = uplink_code::EVENTS_MOST
 
 // What a player says of the fight: the tick their screen shows, which tells the host the guard they held up to it,
 // the events the host has not yet acknowledged, and the newest verdict on their blows they have.
@@ -163,6 +169,7 @@ pub fn Fight.quiet(allocator: *mut mem::Allocator) -> Fight {
 }
 
 pub fn encode(command: *Command, allocator: *mut mem::Allocator) -> Array[u8] {
+    assert(command.orders.len() <= ORDERS_PER_COMMAND_MOST, "a command of ${command.orders.len()} orders")
     assert(command.acks.len() <= ACKS_MOST, "a command of ${command.acks.len()} confirmations")
     assert(command.fight.events.len() <= EVENTS_MOST, "a command of ${command.fight.events.len()} events")
     let mut out = Array[u8].with_cap(mut allocator, 64)
@@ -190,7 +197,14 @@ pub fn encode(command: *Command, allocator: *mut mem::Allocator) -> Array[u8] {
     wire::put_u8(&mut out, mut allocator, command.fight.events.len())
     for event in command.fight.events {
         wire::put_u16(&mut out, mut allocator, wire::low_u16(event.id))
-        wire::put_u8(&mut out, mut allocator, (int(event.kind) << 6) | (event.aim + 1))
+        let payload = if event.kind == EventKind.Swap {
+            assert(event.aim >= 0 and event.aim < battle_content::WEAPON_SLOTS_MOST, "swap target slot ${event.aim} out of range")
+            event.aim
+        } else {
+            assert(event.aim >= -1 and event.aim < melee::AIMS_MOST, "event aim ${event.aim} out of range")
+            event.aim + 1
+        }
+        wire::put_u8(&mut out, mut allocator, (int(event.kind) << 4) | payload)
         wire::put_u32(&mut out, mut allocator, event.stamp)
         if event.kind == EventKind.Blow {
             wire::put_u8(&mut out, mut allocator, event.face)
@@ -222,7 +236,10 @@ pub fn Command.decode(allocator: *mut mem::Allocator, datagram: []u8) -> ?Comman
         read
     }
     let order_count = wire::get_u8(&mut cursor)
-    let orders      = {
+    if order_count > ORDERS_PER_COMMAND_MOST {
+        return none
+    }
+    let orders = {
         let mut read = Array[Order].with_cap(mut allocator, order_count)
         for _ in 0..order_count {
             mut read.push(mut allocator, get_order(&mut cursor))
@@ -230,7 +247,10 @@ pub fn Command.decode(allocator: *mut mem::Allocator, datagram: []u8) -> ?Comman
         read
     }
     let ack_count = wire::get_u8(&mut cursor)
-    let acks      = {
+    if ack_count > ACKS_MOST {
+        return none
+    }
+    let acks = {
         let mut read = Array[Ack].with_cap(mut allocator, ack_count)
         for _ in 0..ack_count {
             let tick        = wire::get_u32(&mut cursor)
@@ -244,26 +264,41 @@ pub fn Command.decode(allocator: *mut mem::Allocator, datagram: []u8) -> ?Comman
     let seen        = wire::get_u32(&mut cursor)
     let verdict_ack = wire::get_u16(&mut cursor)
     let event_count = wire::get_u8(&mut cursor)
-    let events      = {
+    if event_count > EVENTS_MOST {
+        return none
+    }
+    let events = {
         let mut read = Array[Event].with_cap(mut allocator, event_count)
         for _ in 0..event_count {
             let id      = wire::get_u16(&mut cursor)
             let said    = wire::get_u8(&mut cursor)
             let stamp   = wire::get_u32(&mut cursor)
-            let code    = said >> 6
+            let code    = said >> 4
+            let payload = said & 0x0f
             let kind    = EventKind.of(code) orelse return none
+            let aim     = if kind == EventKind.Swap {
+                if payload >= battle_content::WEAPON_SLOTS_MOST {
+                    return none
+                }
+                payload
+            } else {
+                if payload > melee::AIMS_MOST {
+                    return none
+                }
+                payload - 1
+            }
             let blow    = kind == EventKind.Blow
             let face    = if blow then wire::get_u8(&mut cursor)  else 0
             let x_steps = if blow then wire::get_u16(&mut cursor) else 0
             let y_steps = if blow then wire::get_u16(&mut cursor) else 0
-            mut read.push(mut allocator, Event(id = id, kind = kind, aim = (said & 0x3f) - 1, stamp = stamp, face = face, x_steps = x_steps, y_steps = y_steps))
+            mut read.push(mut allocator, Event(id = id, kind = kind, aim = aim, stamp = stamp, face = face, x_steps = x_steps, y_steps = y_steps))
         }
         read
     }
     let watching = wire::get_u8(&mut cursor)
     let stance   = wire::get_u32(&mut cursor)
     // the host keeps `newest` and the stance's number, and its save holds neither past NUMBER_MOST
-    if cursor.failed or steer_count > newest or newest > bytes::NUMBER_MOST or event_count > EVENTS_MOST or watching > 1 or stance > bytes::NUMBER_MOST {
+    if cursor.failed or steer_count > newest or newest > bytes::NUMBER_MOST or watching > 1 or stance > bytes::NUMBER_MOST {
         return none
     }
     return Command(newest = newest, steers = steers, orders = orders, acks = acks, turn_ack = turn_ack, fight = Fight(seen = seen, verdict_ack = verdict_ack, events = events), stance = Stance(number = stance, watching = watching == 1))

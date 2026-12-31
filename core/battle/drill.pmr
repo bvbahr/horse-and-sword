@@ -108,15 +108,33 @@ fn snapshot_and_aggregate(w: *mut world::World) {
         let columns     = max(w.formations[index].columns, 1)
         let front_ranks = if profile.active_ranks > 0 then profile.active_ranks else profile.contact_ranks
         let tol2        = profile.cohesion_tol_m * profile.cohesion_tol_m
-        // During an active lateral shift, measure directional cohesion lag along the travel vector instead of facing
-        // so sideways obstructions halt anchor advance cleanly.
+        // During an active lateral shift, Hold braking, or arrived March braking, measure directional cohesion lag along
+        // the travel vector instead of facing so obstructions halt anchor advance cleanly.
         let lag_dir = {
-            if w.formations[index].ordered and w.formations[index].march_mode == world::MarchMode.Lateral {
+            if w.formations[index].ordered {
                 let gdx       = w.formations[index].goal_x - origin_x
                 let gdy       = w.formations[index].goal_y - origin_y
                 let goal_dist = sqrt(gdx * gdx + gdy * gdy)
-                if goal_dist > 0.0001 {
+                if goal_dist <= w.tuning.arrival_distance {
+                    let vel_x = w.formations[index].vel_x
+                    let vel_y = w.formations[index].vel_y
+                    let spd   = sqrt(vel_x * vel_x + vel_y * vel_y)
+                    if spd > 0.0001 {
+                        struct(x = vel_x / spd, y = vel_y / spd)
+                    } else {
+                        struct(x = dir_x, y = dir_y)
+                    }
+                } else if w.formations[index].march_mode == world::MarchMode.Lateral and goal_dist > 0.0001 {
                     struct(x = gdx / goal_dist, y = gdy / goal_dist)
+                } else {
+                    struct(x = dir_x, y = dir_y)
+                }
+            } else if w.formations[index].held {
+                let vel_x = w.formations[index].vel_x
+                let vel_y = w.formations[index].vel_y
+                let spd   = sqrt(vel_x * vel_x + vel_y * vel_y)
+                if spd > 0.0001 {
+                    struct(x = vel_x / spd, y = vel_y / spd)
                 } else {
                     struct(x = dir_x, y = dir_y)
                 }
@@ -232,7 +250,9 @@ fn snapshot_and_aggregate(w: *mut world::World) {
                 set soldiers_pace = if soldiers_pace <= 0.0 then unit.max_speed else min(soldiers_pace, unit.max_speed)
                 set soldiers_radius = max(soldiers_radius, unit.radius)
 
-                let contact_reach = unit.reach + profile.rear_defense_margin_m
+                let active_ws     = &unit.weapons[int(w.active_slot[agent])]
+                let base_reach    = if active_ws.is_ranged then unit.max_melee_reach() else active_ws.reach
+                let contact_reach = base_reach + profile.rear_defense_margin_m
                 let contact_r2    = contact_reach * contact_reach
                 let target        = w.target[agent]
                 let threat        = w.threat_attacker[agent]
@@ -530,11 +550,101 @@ fn nearest_brawl_enemy(w: *world::World, self_index: int) -> int {
     return best
 }
 
+// Remaining forward distance along unit vector `(ux, uy)` from `(px, py)` that stays strictly inside the
+// `arrival_distance` disk around `(gx, gy)`, so an already-arrived `March` brakes cleanly without exiting its
+// arrival disk and reversing back.
+fn arrived_coast_room(px: f32, py: f32, gx: f32, gy: f32, ux: f32, uy: f32, arrival_distance: f32) -> f32 {
+    if arrival_distance <= 0.0 {
+        return 0.0
+    }
+    let dx      = px - gx
+    let dy      = py - gy
+    let dist2   = dx * dx + dy * dy
+    let margin  = min(0.05, 0.1 * arrival_distance)
+    let r_bound = max(arrival_distance - margin, 0.0)
+    let dot     = dx * ux + dy * uy
+    if dist2 <= r_bound * r_bound {
+        let disc = max(dot * dot + (r_bound * r_bound - dist2), 0.0)
+        return max(-dot + sqrt(disc), 0.0)
+    }
+    // Already in the outer margin `(r_bound, arrival_distance]`: allow braking only while heading strictly inward
+    // toward `(gx, gy)` (distance strictly decreasing until closest approach `-dot`); otherwise stop immediately.
+    if dot < 0.0 {
+        return -dot
+    }
+    return 0.0
+}
+
+// Next braking speed for an already-arrived `March` with `avail_m` forward room left inside its arrival disk.
+// Guaranteed strictly monotonic down to 0.0 in finite ticks (at least `base_dv` per tick) and never steps past `avail_m`.
+fn arrived_brake_speed(old_spd: f32, march_ref: f32, ease_m: f32, avail_m: f32, dt: f32) -> f32 {
+    if avail_m <= 0.001 or old_spd <= 0.0001 {
+        return 0.0
+    }
+    let base_dv  = (march_ref * march_ref) / (2.0 * ease_m) * dt
+    let room_dv  = (old_spd * old_spd) / (2.0 * avail_m) * dt
+    let brake_dv = max(base_dv, room_dv)
+    return min(max(old_spd - brake_dv, 0.0), avail_m / dt)
+}
+
+// Clamps a computed f32 sub-ULP residual `rem` so it always satisfies `world::valid_sub_coord(coord, result)`.
+// In the rare odd-mantissa midpoint case where `f32(total) == coord` yet `f32(total - f64(coord))` rounds away from
+// zero onto exact `+/-half_ulp` (which ties away from odd `coord`), stepping 1 f32 ULP toward zero via IEEE-754
+// sign-magnitude decrement restores the exact representable invariant.
+fn clamp_sub_coord(coord: f32, rem: f32) -> f32 {
+    if coord == 0.0 or rem == 0.0 {
+        return 0.0
+    }
+    if world::valid_sub_coord(coord, rem) {
+        return rem
+    }
+    let nudged = #bitcast(f32, #bitcast(u32, rem) - u32(1))
+    if nudged == 0.0 or not world::valid_sub_coord(coord, nudged) {
+        return 0.0
+    }
+    return nudged
+}
+
+// Integrates formation position from `(px + sub_x, py + sub_y)` in f64 at velocity `(vx, vy)` inside
+// `[0, width] x [0, height]`, preserving the sub-ULP fractional remainder `(sub_x, sub_y)` across ticks so
+// arbitrarily slow valid speeds (such as `march_pace = 0.05` or partial cohesion scaling on large fields up to
+// 100000 m) make exact progress without violating speed caps or stalling on f32 position quantization. Preserves
+// exact intended velocity unless an axis actually clips against the field boundary.
+fn step_position_and_vel(px: f32, py: f32, sub_x: f32, sub_y: f32, vx: f32, vy: f32, dt: f32, width: f32, height: f32, keep_sub_when_paused: bool) -> struct { x: f32, y: f32, sub_x: f32, sub_y: f32, vel_x: f32, vel_y: f32 } {
+    if vx == 0.0 and vy == 0.0 {
+        let kept_sub_x = if keep_sub_when_paused and sub_x != 0.0 then clamp_sub_coord(px, sub_x) else f32(0.0)
+        let kept_sub_y = if keep_sub_when_paused and sub_y != 0.0 then clamp_sub_coord(py, sub_y) else f32(0.0)
+        return struct(x = px, y = py, sub_x = kept_sub_x, sub_y = kept_sub_y, vel_x = 0.0, vel_y = 0.0)
+    }
+    let total_x    = if vx == 0.0 then f64(px) else f64(px) + f64(sub_x) + f64(vx) * f64(dt)
+    let total_y    = if vy == 0.0 then f64(py) else f64(py) + f64(sub_y) + f64(vy) * f64(dt)
+    let raw_x      = f32(total_x)
+    let raw_y      = f32(total_y)
+    let next_x     = clamp(raw_x, 0.0, width)
+    let next_y     = clamp(raw_y, 0.0, height)
+    let clip_x     = (vx != 0.0) and ((raw_x < 0.0) or (raw_x > width) or (total_x < 0.0) or (total_x > f64(width)) or (px <= 0.0 and vx < 0.0) or (px >= width and vx > 0.0))
+    let clip_y     = (vy != 0.0) and ((raw_y < 0.0) or (raw_y > height) or (total_y < 0.0) or (total_y > f64(height)) or (py <= 0.0 and vy < 0.0) or (py >= height and vy > 0.0))
+    let rem_x      = f32(total_x - f64(next_x))
+    let rem_y      = f32(total_y - f64(next_y))
+    let next_sub_x = if clip_x or vx == 0.0 or rem_x == 0.0 then f32(0.0) else clamp_sub_coord(next_x, rem_x)
+    let next_sub_y = if clip_y or vy == 0.0 or rem_y == 0.0 then f32(0.0) else clamp_sub_coord(next_y, rem_y)
+    return struct(
+        x     = next_x,
+        y     = next_y,
+        sub_x = next_sub_x,
+        sub_y = next_sub_y,
+        vel_x = if clip_x then 0.0 else vx,
+        vel_y = if clip_y then 0.0 else vy,
+    )
+}
+
 // Pass 2 & 3 for one formation. Reads enemy geometry strictly from `w.formation_snaps`.
 fn step_formation(w: *mut world::World, index: int) {
     let alive = w.formations[index].alive
     if alive == 0 {
         let mut form = &mut w.formations[index]
+        set form.sub_x            = 0.0
+        set form.sub_y            = 0.0
         set form.vel_x            = 0.0
         set form.vel_y            = 0.0
         set form.omega            = 0.0
@@ -778,6 +888,11 @@ fn step_formation(w: *mut world::World, index: int) {
     let wheel_capacity = snap.pace * profile.wheel_speed_reserve
     let max_omega      = min(w.tuning.turn_rate, wheel_capacity / radius)
     let turn_omega_cap = if soft_hinge then max_omega * profile.wrap_wheel_scale else max_omega
+    let ease_m         = w.tuning.arrival_ease_m
+    // Continuous C^0 deadzone ramp band derived from the profile's wheeling angle span: rises smoothly from 0 at
+    // `wheel_deadzone_rad` so small bearing crossings never trigger bang-bang chatter, while preserving 100% of
+    // `turn_omega_cap` on real wheeling turns (`~15..90 deg`).
+    let wheel_ramp_rad = max((profile.wheel_slow_angle_rad - profile.wheel_deadzone_rad) * 0.2, 0.05)
     let raw_turn       = {
         let mut wanted: f32 = 0.0
         let mut omega: f32  = 0.0
@@ -785,15 +900,24 @@ fn step_formation(w: *mut world::World, index: int) {
             if has_target_facing {
                 set wanted = math32::wrap_angle(target_facing - old_heading)
                 if abs(wanted) > profile.wheel_deadzone_rad {
-                    let step_angle = clamp(wanted, -max_omega * w.dt, max_omega * w.dt)
+                    let arc_rem = (abs(wanted) - profile.wheel_deadzone_rad) * radius
+                    let om_cap  = if ease_m > 0.0 and arc_rem < ease_m {
+                        max(max_omega * sqrt(arc_rem / ease_m), min(max_omega, 0.016 / radius))
+                    } else {
+                        max_omega
+                    }
+                    let step_angle = clamp(wanted, -om_cap * w.dt, om_cap * w.dt)
                     set omega      = step_angle / w.dt
                 }
             }
         } else if turn_target.has {
             set wanted = math32::wrap_angle(trig::arctan2(turn_target.y - snap.box.y, turn_target.x - snap.box.x) - old_heading)
-            if abs(wanted) > profile.wheel_deadzone_rad {
-                let step_angle = clamp(wanted, -turn_omega_cap * w.dt, turn_omega_cap * w.dt)
-                set omega      = step_angle / w.dt
+            let excess = abs(wanted) - profile.wheel_deadzone_rad
+            if excess > 0.0 {
+                let ramp       = clamp(excess / wheel_ramp_rad, 0.0, 1.0)
+                let om_cap     = turn_omega_cap * ramp
+                let step_angle = min(om_cap * w.dt, excess)
+                set omega      = if wanted > 0.0 then step_angle / w.dt else -step_angle / w.dt
             }
         }
         struct(wanted = wanted, omega = omega)
@@ -801,27 +925,67 @@ fn step_formation(w: *mut world::World, index: int) {
 
     // 5. Translation speed + joint angular/linear slot-budget allocation: lateral shifts translate directly along
     //    the travel vector without bearing slowdown; wheeling turns share `combined_budget` proportionally between
-    //    turning and forward closing so wide formations never stall while correcting a 10-45 degree offset.
-    let close_up    = (posture == world::Posture.Engaged) and not lost_contact and (focus >= 0) and (cohesion_lag <= profile.press_lag_limit_m) and (snap.front_lead > snap.body_radius)
-    let hinge_press = soft_hinge and (cohesion_lag <= profile.press_lag_limit_m) and (geometry::body_clearance(snap.box.x, snap.box.y, &w.formation_snaps[eff_wrap_enemy].box) > profile.contact_clear_m)
-    let base_speed  = if posture == {
-        world::Posture.Hold  => 0.0
+    //    turning and forward closing so wide formations never stall while correcting a 10-45 degree offset. Over the
+    //    last `arrival_ease_m` metres (and when halting from motion on `Hold`), formations decelerate smoothly at
+    //    constant braking rate `v_march^2 / (2 * arrival_ease_m)` so soldiers ease into their target without
+    //    overshooting and sliding back.
+    let old_vx           = w.formations[index].vel_x
+    let old_vy           = w.formations[index].vel_y
+    let old_omega        = w.formations[index].omega
+    let old_spd          = sqrt(old_vx * old_vx + old_vy * old_vy)
+    let old_tip          = abs(old_omega) * radius
+    let old_peak         = old_spd + old_tip
+    let march_ref        = snap.pace * w.tuning.march_pace
+    let brake_dv         = if ease_m > 0.0 then (march_ref * march_ref) / (2.0 * ease_m) * w.dt else 0.0
+    let coasting_hold    = (posture == world::Posture.Hold) and (ease_m > 0.0) and (old_peak > 0.0001) and (any_contact == 0) and (not in_clash)
+    let coasting_arrived = (posture == world::Posture.March) and arrived and (ease_m > 0.0) and (old_peak > 0.0001) and (any_contact == 0) and (not in_clash)
+    let coasting_stop    = coasting_hold or coasting_arrived
+    let coast_dir_x      = if coasting_stop and old_spd > 0.0001  then old_vx / old_spd else 0.0
+    let coast_dir_y      = if coasting_stop and old_spd > 0.0001  then old_vy / old_spd else 0.0
+    let hold_ratio       = if coasting_hold and old_peak > 0.0001 then max(old_peak - brake_dv, 0.0) / old_peak else 0.0
+    let close_up         = (posture == world::Posture.Engaged) and not lost_contact and (focus >= 0) and (cohesion_lag <= profile.press_lag_limit_m) and (snap.front_lead > snap.body_radius + 0.001)
+    let hinge_press      = soft_hinge and (cohesion_lag <= profile.press_lag_limit_m) and (geometry::body_clearance(snap.box.x, snap.box.y, &w.formation_snaps[eff_wrap_enemy].box) > profile.contact_clear_m)
+    let base_speed       = if posture == {
+        world::Posture.Hold => if coasting_hold {
+            if old_tip <= 0.0001 {
+                max(old_spd - brake_dv, 0.0)
+            } else {
+                old_spd * hold_ratio
+            }
+        } else {
+            0.0
+        }
         world::Posture.March => if not arrived {
             let march_max = if is_lateral {
-                snap.pace * w.tuning.march_pace * profile.lateral_pace
+                march_ref * profile.lateral_pace
             } else {
-                snap.pace * w.tuning.march_pace
+                march_ref
             }
-            min(march_max, dist_goal / w.dt)
+            let rem   = max(dist_goal - w.tuning.arrival_distance, 0.0)
+            let eased = if ease_m > 0.0 and rem < ease_m {
+                max(march_max * sqrt(rem / ease_m), min(march_max, 0.016))
+            } else {
+                march_max
+            }
+            min(eased, dist_goal / w.dt)
+        } else if coasting_arrived and old_spd > 0.0001 {
+            let avail_m = arrived_coast_room(snap.box.x, snap.box.y, goal_x, goal_y, coast_dir_x, coast_dir_y, w.tuning.arrival_distance)
+            arrived_brake_speed(old_spd, march_ref, ease_m, avail_m, w.dt)
         } else {
             0.0
         }
         world::Posture.Advance => if focus < 0 {
             0.0
-        } else if focus_body <= profile.contact_clear_m {
-            snap.pace * profile.press_pace
         } else {
-            snap.pace * w.tuning.march_pace
+            let press_speed = snap.pace * profile.press_pace
+            let rem         = max(focus_body - profile.contact_clear_m, 0.0)
+            if rem <= 0.0 {
+                press_speed
+            } else if ease_m > 0.0 and rem < ease_m and march_ref > press_speed {
+                press_speed + (march_ref - press_speed) * sqrt(rem / ease_m)
+            } else {
+                march_ref
+            }
         }
         world::Posture.Engaged => if close_up {
             min(snap.pace * profile.press_pace, (snap.front_lead - snap.body_radius) / w.dt)
@@ -833,23 +997,32 @@ fn step_formation(w: *mut world::World, index: int) {
             0.0
         }
     }
-    let angle_factor = if is_lateral or (not turn_target.has) or (abs(raw_turn.wanted) <= profile.wheel_deadzone_rad) {
+    let angle_factor = if is_lateral or coasting_stop or (not turn_target.has) {
         1.0
-    } else if abs(raw_turn.wanted) >= profile.wheel_slow_angle_rad {
-        0.0
     } else {
-        let span = max(profile.wheel_slow_angle_rad - profile.wheel_deadzone_rad, 0.001)
-        clamp((profile.wheel_slow_angle_rad - abs(raw_turn.wanted)) / span, 0.0, 1.0)
+        profile.wheeling_pace(raw_turn.wanted)
     }
     let lag_scale = if profile.cohesion_stop_lag_m <= profile.cohesion_tol_m {
         if cohesion_lag >= profile.cohesion_stop_lag_m then 0.0 else 1.0
     } else {
         clamp(1.0 - max(cohesion_lag - profile.cohesion_tol_m, 0.0) / (profile.cohesion_stop_lag_m - profile.cohesion_tol_m), 0.0, 1.0)
     }
-    let scatter_scale   = clamp(1.0 - max(scatter - profile.cohesion_slow_scatter, 0.0) / (profile.cohesion_stop_scatter - profile.cohesion_slow_scatter), 0.0, 1.0)
-    let raw_coh_scale   = if close_up then lag_scale else min(lag_scale, scatter_scale)
-    let intend_x        = if is_lateral and dist_goal > 0.0001 then goal_dx / dist_goal else snap.box.dir_x
-    let intend_y        = if is_lateral and dist_goal > 0.0001 then goal_dy / dist_goal else snap.box.dir_y
+    let scatter_scale = clamp(1.0 - max(scatter - profile.cohesion_slow_scatter, 0.0) / (profile.cohesion_stop_scatter - profile.cohesion_slow_scatter), 0.0, 1.0)
+    let raw_coh_scale = if close_up then lag_scale else min(lag_scale, scatter_scale)
+    let intend_x      = if coasting_stop {
+        coast_dir_x
+    } else if is_lateral and dist_goal > 0.0001 {
+        goal_dx / dist_goal
+    } else {
+        snap.box.dir_x
+    }
+    let intend_y = if coasting_stop {
+        coast_dir_y
+    } else if is_lateral and dist_goal > 0.0001 {
+        goal_dy / dist_goal
+    } else {
+        snap.box.dir_y
+    }
     let recovering_edge = ((snap.edge_clip_mask & u8(1)) != u8(0) and intend_x > 0.1) or
         ((snap.edge_clip_mask & u8(2)) != u8(0) and intend_x < -0.1) or
         ((snap.edge_clip_mask & u8(4)) != u8(0) and intend_y > 0.1) or
@@ -857,25 +1030,91 @@ fn step_formation(w: *mut world::World, index: int) {
     let cohesion_scale  = if recovering_edge then max(raw_coh_scale, 0.5) else raw_coh_scale
     let combined_budget = snap.pace * max(w.tuning.march_pace, profile.wheel_speed_reserve)
     let desired_speed   = base_speed * angle_factor * cohesion_scale
-    let raw_tip         = abs(raw_turn.omega) * radius
-    let demand          = desired_speed + raw_tip
-    let motion          = if demand > combined_budget and demand > 0.0001 {
-        let scale = combined_budget / demand
-        struct(speed = desired_speed * scale, omega = raw_turn.omega * scale)
+    // On an active non-lateral March, preserve full turn authority while forward travel is blocked by bearing error
+    // (`angle_factor == 0`) and on sharp far-field tactical wheels, while blending smoothly into
+    // `|omega| * radius <= desired_speed` for gentle forward wheels (`angle_factor >= 0.74`) and non-pivot arrivals
+    // (`rem <= arrival_ease_m`, `angle_factor >= 0.25`) so neither near-arrival pivots stall nor walking inner wings
+    // backstep.
+    let eff_raw_omega = if posture == world::Posture.March and (not arrived) and (not is_lateral) and turn_target.has and angle_factor > 0.0 {
+        let rem              = max(dist_goal - w.tuning.arrival_distance, 0.0)
+        let arrival_blend    = if ease_m > 0.0 then clamp((2.0 * ease_m - rem) / ease_m, 0.0, 1.0) else 0.0
+        let arrive_non_pivot = clamp(angle_factor / 0.25, 0.0, 1.0)
+        let cruise_non_pivot = clamp((angle_factor - 0.54) / 0.2, 0.0, 1.0)
+        let non_pivot_blend  = max(cruise_non_pivot, arrival_blend * arrive_non_pivot)
+        let max_tip          = turn_omega_cap * radius * (1.0 - non_pivot_blend) + desired_speed * non_pivot_blend
+        let max_om           = max_tip / radius
+        clamp(raw_turn.omega, -max_om, max_om)
     } else {
-        struct(speed = desired_speed, omega = raw_turn.omega)
+        raw_turn.omega
     }
-    let heading = math32::wrap_angle(old_heading + motion.omega * w.dt)
-    let dir_x   = trig::cosine(heading)
-    let dir_y   = trig::sine(heading)
-    let speed   = motion.speed
-    let move_x  = if is_lateral and dist_goal > 0.0001 then goal_dx / dist_goal else dir_x
-    let move_y  = if is_lateral and dist_goal > 0.0001 then goal_dy / dist_goal else dir_y
-
-    let next_x = clamp(snap.box.x + move_x * speed * w.dt, 0.0, w.width)
-    let next_y = clamp(snap.box.y + move_y * speed * w.dt, 0.0, w.height)
-    let vel_x  = (next_x - snap.box.x) / w.dt
-    let vel_y  = (next_y - snap.box.y) / w.dt
+    let raw_tip = abs(eff_raw_omega) * radius
+    let demand  = desired_speed + raw_tip
+    let motion  = if coasting_stop {
+        // Keep linear and angular braking proportionally coupled so wheeling formations ease both anchor travel
+        // and wingtip rotation to zero together without snapping or reversing the inner wing.
+        let linear      = min(desired_speed, combined_budget)
+        let rem_tip     = max(combined_budget - linear, 0.0)
+        let brake_omega = if old_tip <= 0.0001 {
+            0.0
+        } else if coasting_hold {
+            old_omega * hold_ratio * cohesion_scale
+        } else {
+            let tip_ratio = max(old_tip - brake_dv, 0.0) / old_tip
+            let lin_ratio = if old_spd > 0.0001 and base_speed > 0.0 then base_speed / old_spd else tip_ratio
+            old_omega * min(tip_ratio, lin_ratio) * cohesion_scale
+        }
+        let want_omega = if raw_turn.omega == 0.0 {
+            brake_omega
+        } else if ((old_omega * raw_turn.omega) < 0.0) and (abs(brake_omega) > 0.0001) {
+            // Brake opposite pre-existing spin to zero before reversing wheel direction.
+            brake_omega
+        } else {
+            let target_om = raw_turn.omega
+            if (abs(brake_omega) > abs(target_om)) and ((brake_omega * target_om) >= 0.0) {
+                brake_omega
+            } else {
+                target_om
+            }
+        }
+        let want_tip = abs(want_omega) * radius
+        let omega    = if want_tip > rem_tip and want_tip > 0.0001 {
+            want_omega * (rem_tip / want_tip)
+        } else {
+            want_omega
+        }
+        struct(speed = linear, omega = clamp(omega, -w.tuning.turn_rate, w.tuning.turn_rate))
+    } else if demand > combined_budget and demand > 0.0001 {
+        let scale = combined_budget / demand
+        struct(speed = desired_speed * scale, omega = eff_raw_omega * scale)
+    } else {
+        struct(speed = desired_speed, omega = eff_raw_omega)
+    }
+    let dtheta   = motion.omega * w.dt
+    let heading  = math32::wrap_angle(old_heading + dtheta)
+    let dir_x    = trig::cosine(heading)
+    let dir_y    = trig::sine(heading)
+    let move_dir = if coasting_stop {
+        if coasting_hold and abs(dtheta) > 0.000001 and old_spd > 0.0001 {
+            let cos_d = trig::cosine(dtheta)
+            let sin_d = trig::sine(dtheta)
+            struct(x = coast_dir_x * cos_d - coast_dir_y * sin_d, y = coast_dir_x * sin_d + coast_dir_y * cos_d)
+        } else {
+            struct(x = coast_dir_x, y = coast_dir_y)
+        }
+    } else if is_lateral and dist_goal > 0.0001 {
+        struct(x = goal_dx / dist_goal, y = goal_dy / dist_goal)
+    } else {
+        struct(x = dir_x, y = dir_y)
+    }
+    let move_x   = move_dir.x
+    let move_y   = move_dir.y
+    let speed    = motion.speed
+    let keep_sub = (posture == world::Posture.March) and (not arrived)
+    let stepped  = step_position_and_vel(snap.box.x, snap.box.y, w.formations[index].sub_x, w.formations[index].sub_y, move_x * speed, move_y * speed, w.dt, w.width, w.height, keep_sub_when_paused = keep_sub)
+    let next_x   = stepped.x
+    let next_y   = stepped.y
+    let vel_x    = stepped.vel_x
+    let vel_y    = stepped.vel_y
 
     // 6. Commit formation state and derived Formation -> Soldier directive (including wrap & withdrawal).
     let wrap_leash = if (profile.wrap_min_contacts <= 0) or (posture == world::Posture.March) {
@@ -898,6 +1137,8 @@ fn step_formation(w: *mut world::World, index: int) {
     let mut form = &mut w.formations[index]
     set form.x                = next_x
     set form.y                = next_y
+    set form.sub_x            = stepped.sub_x
+    set form.sub_y            = stepped.sub_y
     set form.heading          = heading
     set form.dir_x            = dir_x
     set form.dir_y            = dir_y
@@ -964,9 +1205,30 @@ fn step_brawl(w: *mut world::World, index: int, profile: *content::DrillProfile)
     set form.wrap_contact_y   = snap.box.y
     set form.wrap_leash_m     = 0.0
     set form.withdrawing      = ordered
+    let ease_m                = w.tuning.arrival_ease_m
+    let pace                  = snap.pace * w.tuning.march_pace
+    let old_vx                = form.vel_x
+    let old_vy                = form.vel_y
+    let old_spd               = sqrt(old_vx * old_vx + old_vy * old_vy)
     if held or (not ordered and nearest < 0) {
-        set form.vel_x   = 0.0
-        set form.vel_y   = 0.0
+        if held and ease_m > 0.0 and old_spd > 0.0001 {
+            let brake_dv   = (pace * pace) / (2.0 * ease_m) * w.dt
+            let new_spd    = min(max(old_spd - brake_dv, 0.0), pace)
+            let dir_vx     = old_vx / old_spd
+            let dir_vy     = old_vy / old_spd
+            let stepped    = step_position_and_vel(snap.box.x, snap.box.y, form.sub_x, form.sub_y, dir_vx * new_spd, dir_vy * new_spd, w.dt, w.width, w.height, keep_sub_when_paused = false)
+            set form.x     = stepped.x
+            set form.y     = stepped.y
+            set form.sub_x = stepped.sub_x
+            set form.sub_y = stepped.sub_y
+            set form.vel_x = stepped.vel_x
+            set form.vel_y = stepped.vel_y
+        } else {
+            set form.sub_x = 0.0
+            set form.sub_y = 0.0
+            set form.vel_x = 0.0
+            set form.vel_y = 0.0
+        }
         set form.posture = if held then world::Posture.Hold else world::Posture.Advance
         return
     }
@@ -977,13 +1239,42 @@ fn step_brawl(w: *mut world::World, index: int, profile: *content::DrillProfile)
     set form.heading = math32::wrap_angle(form.heading + clamp(wanted, -turn, turn))
     set form.dir_x   = trig::cosine(form.heading)
     set form.dir_y   = trig::sine(form.heading)
-    let pace         = snap.pace * w.tuning.march_pace
     let halt         = if ordered then w.tuning.arrival_distance else w.tuning.halt_distance
-    let marching     = sqrt(to_x * to_x + to_y * to_y) > halt
-    set form.vel_x   = if marching then form.dir_x * pace else 0.0
-    set form.vel_y   = if marching then form.dir_y * pace else 0.0
-    set form.x       = clamp(snap.box.x + form.vel_x * w.dt, 0.0, w.width)
-    set form.y       = clamp(snap.box.y + form.vel_y * w.dt, 0.0, w.height)
+    let dist         = sqrt(to_x * to_x + to_y * to_y)
+    let rem          = max(dist - halt, 0.0)
+    let marching     = rem > 0.0
+    if marching {
+        let eased = if ease_m > 0.0 and rem < ease_m {
+            max(pace * sqrt(rem / ease_m), min(pace, 0.016))
+        } else {
+            pace
+        }
+        let eff_pace   = min(eased, dist / w.dt)
+        let stepped    = step_position_and_vel(snap.box.x, snap.box.y, form.sub_x, form.sub_y, form.dir_x * eff_pace, form.dir_y * eff_pace, w.dt, w.width, w.height, keep_sub_when_paused = ordered)
+        set form.x     = stepped.x
+        set form.y     = stepped.y
+        set form.sub_x = stepped.sub_x
+        set form.sub_y = stepped.sub_y
+        set form.vel_x = stepped.vel_x
+        set form.vel_y = stepped.vel_y
+    } else if ordered and ease_m > 0.0 and old_spd > 0.0001 {
+        let dir_vx     = old_vx / old_spd
+        let dir_vy     = old_vy / old_spd
+        let avail_m    = arrived_coast_room(snap.box.x, snap.box.y, goal_x, goal_y, dir_vx, dir_vy, w.tuning.arrival_distance)
+        let new_spd    = min(arrived_brake_speed(old_spd, pace, ease_m, avail_m, w.dt), pace)
+        let stepped    = step_position_and_vel(snap.box.x, snap.box.y, form.sub_x, form.sub_y, dir_vx * new_spd, dir_vy * new_spd, w.dt, w.width, w.height, keep_sub_when_paused = false)
+        set form.x     = stepped.x
+        set form.y     = stepped.y
+        set form.sub_x = stepped.sub_x
+        set form.sub_y = stepped.sub_y
+        set form.vel_x = stepped.vel_x
+        set form.vel_y = stepped.vel_y
+    } else {
+        set form.sub_x = 0.0
+        set form.sub_y = 0.0
+        set form.vel_x = 0.0
+        set form.vel_y = 0.0
+    }
     set form.posture = if ordered {
         world::Posture.March
     } else if marching {
@@ -1003,7 +1294,11 @@ fn is_active_duelist(w: *world::World, agent: int) -> bool {
     if target < 0 or w.health[target] <= 0.0 {
         return false
     }
-    let reach = w.units[int(w.kind[agent])].reach + 2.0
+    let weapon_slot = world::active_weapon_slot(w, agent)
+    if weapon_slot.is_ranged {
+        return false
+    }
+    let reach = weapon_slot.reach + 2.0
     let dx    = w.x[target] - w.x[agent]
     let dy    = w.y[target] - w.y[agent]
     return (dx * dx + dy * dy) <= (reach * reach)
@@ -1274,10 +1569,12 @@ fn contract_formation_duel_preserving(w: *mut world::World, index: int, profile:
             struct(sum = sum_acr, count = ai_live)
         }
         if rec.count > 0 {
-            let mean_across           = rec.sum / f32(rec.count)
-            let shift                 = clamp(mean_across, -profile.recenter_max_m, profile.recenter_max_m)
-            set w.formations[index].x = clamp(old_x - dir_y * shift, 0.0, w.width)
-            set w.formations[index].y = clamp(old_y + dir_x * shift, 0.0, w.height)
+            let mean_across               = rec.sum / f32(rec.count)
+            let shift                     = clamp(mean_across, -profile.recenter_max_m, profile.recenter_max_m)
+            set w.formations[index].x     = clamp(old_x - dir_y * shift, 0.0, w.width)
+            set w.formations[index].y     = clamp(old_y + dir_x * shift, 0.0, w.height)
+            set w.formations[index].sub_x = 0.0
+            set w.formations[index].sub_y = 0.0
         }
     }
 

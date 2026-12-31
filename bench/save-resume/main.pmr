@@ -22,6 +22,7 @@ import "../../core/net/session"
 import "../../core/net/uplink"
 import "../../core/net/predict"
 import "../../core/net/wire"
+import "../../core/save/disk"
 import "../../core/save/header"
 import "../../core/save/host"
 
@@ -43,10 +44,10 @@ fn Options.read(allocator: *mut mem::Allocator) -> Options {
     let content_dir    = mut flags.add_str(mut allocator, "content", "content", "the folder of the base content")
     let hosting        = mut flags.add_str(mut allocator, "hosting", "coop", "the hosting to play")
     let run_dir = mut flags.add_str(mut allocator, "run-dir", "", "the folder the save is written to and read from")
-    let save_at        = mut flags.add_int(mut allocator, "save-at", 2415, "the tick to save the battle at")
+    let save_at        = mut flags.add_int(mut allocator, "save-at", DEFAULT_SAVE_AT, "the tick to save the battle at")
     let after          = mut flags.add_int(mut allocator, "after", 300, "ticks to play on after the save, in both runs")
     let threads        = mut flags.add_int(mut allocator, "threads", 1, "threads steering, the caller's own included")
-    let fell_at        = mut flags.add_int(mut allocator, "fell-at", 2380, "the tick the avatars of seat 3 and of the watching seat fall at, so seat 3's take-over is under way at the save and the other seat watches from it, and the soldier of the seat that gives one up after the save is taken just before; 0 for none")
+    let fell_at        = mut flags.add_int(mut allocator, "fell-at", -1, "the tick the avatars of seat 3 and of the watching seat fall at, so seat 3's take-over is under way at the save and the other seat watches from it, and the soldier of the seat that gives one up after the save is taken just before; -1 for save-at - 35 (or none if too early or too few seats), 0 for none")
     let bearer_falls   = mut flags.add_bool(mut allocator, "bearer-falls", default = false, usage = "before the save, strike down the first bearer who winds up a blow his comrades' weapon does not strike")
     let variety_margin = mut flags.add_float(mut allocator, "variety-margin", 0.0, "override adaptive personas' opening_variety_margin (0 keeps content)")
     let every          = mut flags.add_int(mut allocator, "every", 50, "print the digests of both runs every this many ticks after the save")
@@ -65,13 +66,17 @@ fn Options.read(allocator: *mut mem::Allocator) -> Options {
     )
 }
 
-pub error Failed = net_content::Refused | header::LoadError | os::FsError | Mismatch
+pub error Failed = net_content::Refused | header::LoadError | disk::WriteError | os::FsError | Mismatch
 
 pub error Mismatch { what: Str }
 
 pub #impl(core::fmt) fn format(err: Mismatch, w: *mut string::Writer) {
     mut w.put_str(err.what)
 }
+
+// Default save tick and how many ticks before the save seat 3 and the watching seat fall when `--fell-at` is omitted.
+let DEFAULT_SAVE_AT  = 2415
+let FELL_BEFORE_SAVE = 35
 
 // The first order is given early, a reshape + lateral FormMarch run before the save, and a withdrawal March runs after
 // the save so the save catches mid-shift, reshaped, compacted, and wrapping formations in flight.
@@ -89,6 +94,62 @@ let GIVING_SEAT = 6
 // How many ticks before the other avatars fall the giving seat's soldier is taken, and how many after the save it is given up.
 let TAKEN_BEFORE_FELL = 20
 let GIVEN_AFTER_SAVE  = 50
+
+// Validates the CLI options that do not depend on loaded content, so incompatible flags fail fast.
+fn validate_options(allocator: *mut mem::Allocator, options: *Options) -> Nothing | Mismatch {
+    if options.run_dir.len() == 0 {
+        return Mismatch(what = "--run-dir is required")
+    }
+    if options.threads < 1 {
+        return Mismatch(what = fmt(mut allocator, "--threads must be at least 1, got ${options.threads}"))
+    }
+    if options.save_at < 1 {
+        return Mismatch(what = fmt(mut allocator, "--save-at must be at least 1, got ${options.save_at}"))
+    }
+    if options.after < 1 {
+        return Mismatch(what = fmt(mut allocator, "--after must be at least 1, got ${options.after}"))
+    }
+    if options.every < 0 {
+        return Mismatch(what = fmt(mut allocator, "--every must be at least 0, got ${options.every}"))
+    }
+    if options.fell_at < -1 {
+        return Mismatch(what = fmt(mut allocator, "--fell-at must be >= 0 (or -1 for save-at - ${FELL_BEFORE_SAVE}), got ${options.fell_at}"))
+    }
+    if options.fell_at > 0 and options.fell_at > options.save_at {
+        return Mismatch(what = fmt(mut allocator, "--fell-at ${options.fell_at} must be at most --save-at ${options.save_at} so the falls happen before the save; pass --fell-at 0 for none"))
+    }
+}
+
+// Resolves `--fell-at` against the hosting's seat count and take-over delay: -1 derives `save_at - FELL_BEFORE_SAVE`
+// (falling back to 0 when the hosting has too few seats or `save_at` is too early for the giving seat to fall at tick
+// >= 1), 0 disables falls, and any explicit positive value is checked up front so incompatible flags never panic late.
+fn resolve_fell_at(allocator: *mut mem::Allocator, save_at: int, requested: int, seats: int, take_over_ticks: int, hosting: Str) -> int | Mismatch {
+    if requested < -1 {
+        return Mismatch(what = fmt(mut allocator, "--fell-at must be >= 0 (or -1 for save-at - ${FELL_BEFORE_SAVE}), got ${requested}"))
+    }
+    if requested == 0 {
+        return 0
+    }
+    let min_fell_at = 1 + take_over_ticks + TAKEN_BEFORE_FELL
+    if requested == -1 {
+        let derived = save_at - FELL_BEFORE_SAVE
+        if seats <= GIVING_SEAT or derived < min_fell_at {
+            return 0
+        }
+        return derived
+    }
+    if seats <= GIVING_SEAT {
+        return Mismatch(what = fmt(mut allocator, "--fell-at ${requested} needs at least ${GIVING_SEAT + 1} seats, but hosting ${hosting} has ${seats}; pass --fell-at 0 for none"))
+    }
+    if requested > save_at {
+        return Mismatch(what = fmt(mut allocator, "--fell-at ${requested} must be at most --save-at ${save_at} so the falls happen before the save; pass --fell-at 0 for none"))
+    }
+    if requested < min_fell_at {
+        let giving_fell = requested - take_over_ticks - TAKEN_BEFORE_FELL
+        return Mismatch(what = fmt(mut allocator, "--fell-at ${requested} is too early: the giving seat would fall at tick ${giving_fell} (< 1); need at least ${min_fell_at}, or pass --fell-at 0 for none"))
+    }
+    return requested
+}
 
 // Where a seat's formation is sent, which the content fixes.
 struct Goal {
@@ -251,17 +312,22 @@ fn Played.open(allocator: *mut mem::Allocator, net: *net_content::Net, hosting: 
 fn play_tick(played: *mut Played, own_runner: *mut runner::Runner, bots: *Bots, allocator: *mut mem::Allocator, net: *net_content::Net, options: *Options) {
     let tick    = played.host.w.tick + 1
     let fell_at = options.fell_at
+    // The bots look for their foes in the grid, which still holds who fell in the last tick and is not in a save.
+    sim::build_grid(&mut played.host.w)
     for seat in 0..played.host.seats() {
         let said = command(bots, mut allocator, &played.host, seat, tick)
         let mut taken = Array[room::Taken].with_cap(mut allocator, 2)
         mut played.host.admit(seat, &said, mut allocator, net, &mut taken)
     }
-    if tick == fell_at {
-        set played.host.w.health[played.host.avatar(3)]             = 0.0
-        set played.host.w.health[played.host.avatar(WATCHING_SEAT)] = 0.0
+    if fell_at > 0 and tick == fell_at {
+        let seat3    = played.host.avatar(3)
+        let watching = played.host.avatar(WATCHING_SEAT)
+        strike_down(&mut played.host.w, seat3)
+        strike_down(&mut played.host.w, watching)
     }
     if fell_at > 0 and (tick == fell_at - played.host.w.tuning.take_over_ticks - TAKEN_BEFORE_FELL) {
-        set played.host.w.health[played.host.avatar(GIVING_SEAT)] = 0.0
+        let giving = played.host.avatar(GIVING_SEAT)
+        strike_down(&mut played.host.w, giving)
     }
     if options.bearer_falls and tick < options.save_at {
         strike_a_bearer_down(&mut played.host.w)
@@ -307,8 +373,9 @@ fn state_digest(host: *room::Room) -> u64 {
 // Whether `agent` is a bearer whose latest blow, wound up yet or not, is one his comrades' weapon does not strike. A save
 // must bring him back as what he is, though once he falls another has the standard.
 fn strikes_as_a_bearer(w: *world::World, agent: int) -> bool {
-    let drawn = w.troops[w.formations[w.formation[agent]].troop].entry_of(agent)
-    return world::is_bearer(w, agent) and not w.melee.offers(w.units[drawn].weapon, w.swing[agent])
+    let drawn       = w.troops[w.formations[w.formation[agent]].troop].entry_of(agent)
+    let weapon_slot = &w.units[drawn].weapons[0]
+    return world::is_bearer(w, agent) and (weapon_slot.is_ranged or not w.melee.offers(weapon_slot.weapon, w.swing[agent]))
 }
 
 // How many fell with such a blow as their last.
@@ -320,6 +387,14 @@ fn bearers_struck_down(w: *world::World) -> int {
     return total
 }
 
+// Strikes `agent` down cleanly as a combat kill does, clearing dead combat state and any AI cocks targeting them so
+// saves taken before another death runs `sim::resolve`'s sweep stay valid.
+fn strike_down(w: *mut world::World, agent: int) {
+    set w.health[agent] = 0.0
+    world::clear_dead_combat(mut w, agent)
+    world::cancel_ai_cocks_on(mut w, agent)
+}
+
 // Strikes down the first bearer who winds up such a blow, as the host's judge would, unless one has fallen so.
 fn strike_a_bearer_down(w: *mut world::World) {
     if bearers_struck_down(w) > 0 {
@@ -327,9 +402,7 @@ fn strike_a_bearer_down(w: *mut world::World) {
     }
     for agent in 0..w.count {
         if w.wind[agent] > 0 and strikes_as_a_bearer(w, agent) {
-            set w.health[agent] = 0.0
-            world::clear_dead_combat(mut w, agent)
-            world::cancel_ai_cocks_on(mut w, agent)
+            strike_down(mut w, agent)
             return
         }
     }
@@ -386,17 +459,18 @@ fn describe(allocator: *mut mem::Allocator, host: *room::Room) -> Str {
     let mut arena      = #alloc mem::Arena.create(3 * mem::GB, name = "save-resume")
     let mut allocator  = mut arena.allocator()
     let mut tick_arena = #alloc mem::Arena.create(64 * mem::MB, name = "tick")
-    let options = Options.read(&mut allocator)
-    os::make_dir_all(options.run_dir) orelse return
+    let parsed = Options.read(&mut allocator)
+    validate_options(&mut allocator, &parsed) orelse return
+    os::make_dir_all(parsed.run_dir)          orelse return
 
-    let net     = net_content::Net.load(&mut allocator, fmt(&mut allocator, "${options.content_dir}/net")) orelse return
+    let net     = net_content::Net.load(&mut allocator, fmt(&mut allocator, "${parsed.content_dir}/net")) orelse return
     let hosting = {
-        let mut loaded = net_content::Hosting.load(&mut allocator, fmt(&mut allocator, "${options.content_dir}/net"), fmt(&mut allocator, "${options.content_dir}/battle"), options.hosting) orelse return
-        if options.variety_margin > 0.0 {
+        let mut loaded = net_content::Hosting.load(&mut allocator, fmt(&mut allocator, "${parsed.content_dir}/net"), fmt(&mut allocator, "${parsed.content_dir}/battle"), parsed.hosting) orelse return
+        if parsed.variety_margin > 0.0 {
             for mut entry in &mut loaded.battle.scenario.personas {
                 if let mut persona = *entry {
                     if persona.adaptive {
-                        set persona.opening_variety_margin = options.variety_margin
+                        set persona.opening_variety_margin = parsed.variety_margin
                         set *entry = some(persona)
                     }
                 }
@@ -405,6 +479,20 @@ fn describe(allocator: *mut mem::Allocator, host: *room::Room) -> Str {
         loaded
     }
     net_content::fit(&mut allocator, &net, &hosting.battle) orelse return
+    let resolved_fell_at = resolve_fell_at(&mut allocator, parsed.save_at, parsed.fell_at, hosting.seats.len(), hosting.battle.tuning.take_over_ticks, parsed.hosting) orelse return
+    if parsed.fell_at == -1 and resolved_fell_at == 0 {
+        let min_save_at = 1 + hosting.battle.tuning.take_over_ticks + TAKEN_BEFORE_FELL + FELL_BEFORE_SAVE
+        if hosting.seats.len() <= GIVING_SEAT {
+            println("save-resume: skipping avatar falls (hosting ${parsed.hosting} has ${hosting.seats.len()} seat(s), needs ${GIVING_SEAT + 1})")
+        } else {
+            println("save-resume: skipping avatar falls (--save-at ${parsed.save_at} is below ${min_save_at})")
+        }
+    }
+    let options = {
+        let mut settled = parsed
+        set settled.fell_at = resolved_fell_at
+        settled
+    }
     let digest = net_content::agreed_digest(&net, &hosting.battle)
     let total  = options.save_at + options.after
     let path   = fmt(&mut allocator, "${options.run_dir}/room-${options.threads}.save")
@@ -441,7 +529,7 @@ fn describe(allocator: *mut mem::Allocator, host: *room::Room) -> Str {
         if mine == whole_digest {
             set agree += 1
         }
-        if ((tick - options.save_at) % options.every == 0) or (mine != whole_digest) {
+        if (options.every > 0 and ((tick - options.save_at) % options.every == 0)) or (mine != whole_digest) {
             println("  tick ${tick}: uninterrupted ${Hex.from(#cast(int, whole_digest))}, resumed ${Hex.from(#cast(int, mine))}${if mine == whole_digest then "" else "  PART"}")
         }
         if mine != whole_digest {

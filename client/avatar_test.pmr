@@ -10,10 +10,14 @@ import "../core/net/fixture" as net_fixture
 import "../core/net/header_code"
 import "../core/net/predict"
 import "./avatar"
+import "./bodies"
 import "./camera"
 import "./camera_path"
 import "./controls"
+import "./faces"
 import "./follow"
+import "./idle"
+import "./look"
 
 // Where a footman looking along +z has its eyes.
 let EYES = vecmath::Vec3(0.0, 1.65, 0.15)
@@ -257,7 +261,7 @@ fn covers(rules: *melee::Rules, way: f32, foe: avatar::Foe) -> bool {
     assert(mag_fdiag <= predict::STEER_FULL and mag_fdiag >= 125.0, "mounted share=1.0 diagonal steer stays <= 127 (got ${mag_fdiag})")
 
     // 4. Handover from mounted -> foot switches to foot stance_share cap cleanly.
-    mut hero.embody(header_code::AvatarState(agent = 1, x = 20.0, y = 20.0, vel_x = 0.0, vel_y = 0.0, alive = true, soldier_in_s = none, heading = 0, heading_frac = 0), battle.units[foot], hero.last_input())
+    mut hero.embody(header_code::AvatarState(agent = 1, owned_since = 0, x = 20.0, y = 20.0, vel_x = 0.0, vel_y = 0.0, alive = true, soldier_in_s = none, heading = 0, heading_frac = 0, halted_ticks = 0, ammo_left = 0, slot_flags = 0), battle.units[foot], hero.last_input())
     let st_foot = avatar::Stance(aiming = true, winding = false, mounted = false, share = 0.8, mounted_swing_share = 1.0, torso = battle.melee.torso_steps, horse = 0)
     set tick_idx += 1
     set clock_s = f64(tick_idx) * step_s + 0.001
@@ -265,4 +269,197 @@ fn covers(rules: *melee::Rules, way: f32, foe: avatar::Foe) -> bool {
     let said_foot = hero.said(&mut allocator)
     let last_foot = said_foot.steers[said_foot.steers.len() - 1]
     assert(abs(f32(int(last_foot.y)) - round(0.8 * predict::STEER_FULL)) <= 1.0, "post-handover foot aiming caps at stance_share 0.8")
+}
+
+// A spear-stopped player horse rears cleanly through landing even while full forward drive is held continuously, on
+// both loopback (0 ms RTT) and 100 ms RTT (3 ticks snapshot delay), and settles back to 0 once it rides on. Embodying
+// an unmounted foot soldier from a halted horse clears the stand so the foot soldier moves immediately.
+#alloc fn test_spear_stopped_player_horse_rears_cleanly_with_drive_key_held() {
+    let mut arena     = #alloc mem::Arena.create(64 * mem::MB)
+    let mut allocator = mut arena.allocator()
+    let battle = battle_content::Content.load(&mut allocator, "content/battle", "coop") orelse err {
+        panic("coop refused: ${err}")
+    }
+    let net    = net_fixture::shipped_net(&mut allocator)
+    let seen   = look::Look.load(&mut allocator, "content/render")   orelse err { panic("look load failed: ${err}") }
+    let atlas  = faces::Faces.load(&mut allocator, "content/render") orelse err { panic("faces load failed: ${err}") }
+    let shapes = bodies::load(&mut allocator, "content/render", &seen, &atlas) orelse err {
+        panic("bodies load failed: ${err}")
+    }
+    let idle_cfg = idle::Idle.load(&mut allocator, "content/render", &shapes) orelse err {
+        panic("idle load failed: ${err}")
+    }
+
+    let stop       = battle.melee.horse_stop orelse panic("shipped battle has no horse_stop")
+    let horse_idx  = battle.units.index_of_where({ unit => unit.mounted })     orelse panic("no mounted unit")
+    let foot_idx   = battle.units.index_of_where({ unit => not unit.mounted }) orelse panic("no foot unit")
+    let horse_unit = battle.units[horse_idx]
+    let foot_unit  = battle.units[foot_idx]
+    let horse_turn = melee::HorseTurn.of(&battle.melee)
+    let tick_hz    = battle.tuning.tick_hz
+    let dt         = 1.0 / f32(tick_hz)
+    let frame_hz   = 60
+    let frame_s    = 1.0 / f32(frame_hz)
+    let width      = battle.scenario.width
+    let height     = battle.scenario.height
+    let full_fwd   = {
+        let mut ask = controls::STILL
+        set ask.forward = 1.0
+        ask
+    }
+    let riding = avatar::Stance(
+        aiming              = false,
+        winding             = false,
+        mounted             = true,
+        share               = battle.melee.stance_share,
+        mounted_swing_share = battle.melee.mounted_swing_drive_share,
+        torso               = battle.melee.torso_steps,
+        horse               = 64,
+    )
+    let no_sight: ?avatar::Sight = none
+    let stop_tick                = 24
+    let post_resume_ticks        = tick_hz + 6
+
+    for delay_ticks in [0, 3] {
+        let start_motion = sim::Motion(x = 50.0, y = 50.0, vel_x = 0.0, vel_y = 0.0)
+        let start_head   = melee::HorseHeading(heading = 64, frac = 0)
+        let pred         = predict::Predictor.make(&mut allocator, horse_unit, net.avatar, horse_turn, dt, width, height, start_motion, start_head, 64)
+        let measured     = {
+            let mut hero        = avatar::Avatar.make(0, 0.0, pred, tick_hz, 8, 7, fallen = false)
+            let mut track       = idle::FRESH_TRACK
+            let mut host_motion = start_motion
+            let mut host_head   = start_head
+            let mut host_halted = 0
+            let total_ticks = stop_tick + stop.stand_ticks + delay_ticks + post_resume_ticks
+            let mut queue = Array[struct { deliver_tick: int, tick: int, applied: int, word: header_code::AvatarState }].with_cap(&mut allocator, total_ticks + 4)
+
+            let mut prev_tick            = 0
+            let mut next_deliver         = 0
+            let mut pre_stop_speed: f32  = 0.0
+            let mut stop_arrived         = false
+            let mut arrival_speed: f32   = -1.0
+            let mut max_stand_speed: f32 = 0.0
+            let mut peak_rears: f32      = 0.0
+            let mut max_rear_u: f32      = 0.0
+            let mut final_rears: f32     = -1.0
+            let mut final_speed: f32     = 0.0
+
+            let total_frames = (total_ticks * frame_hz) / tick_hz
+            for frame in 0..total_frames {
+                let local_s = f64(frame) * f64(frame_s)
+                mut hero.steer(full_fwd, 0.0, riding, no_sight, local_s)
+                let cur_tick = hero.last_input()
+                while prev_tick < cur_tick {
+                    set prev_tick += 1
+                    let said        = hero.said(&mut allocator)
+                    let steer       = said.steers[said.steers.len() - 1]
+                    let h_now       = host_halted > 0
+                    set host_head   = host_head.step(host_motion.vel_x, host_motion.vel_y, steer.face, horse_turn, ridden = (not h_now) and ((steer.x != 0) or (steer.y != 0)))
+                    set host_motion = host_motion.step(
+                        if h_now then 0.0 else predict::drive_x(steer) * horse_unit.max_speed,
+                        if h_now then 0.0 else predict::drive_y(steer) * horse_unit.max_speed,
+                        &horse_unit,
+                        dt,
+                        width,
+                        height,
+                    )
+                    if h_now {
+                        set host_halted -= 1
+                    }
+                    if prev_tick == stop_tick {
+                        let speed_before = sqrt(host_motion.vel_x * host_motion.vel_x + host_motion.vel_y * host_motion.vel_y)
+                        assert(speed_before >= 5.0, "delay=${delay_ticks}: horse galloped to ${speed_before} m/s before stop")
+                        set host_motion.vel_x = 0.0
+                        set host_motion.vel_y = 0.0
+                        set host_halted       = stop.stand_ticks
+                    }
+                    let word = header_code::AvatarState(
+                        agent        = 0,
+                        owned_since  = 0,
+                        x            = host_motion.x,
+                        y            = host_motion.y,
+                        vel_x        = host_motion.vel_x,
+                        vel_y        = host_motion.vel_y,
+                        alive        = true,
+                        soldier_in_s = none,
+                        heading      = host_head.heading,
+                        heading_frac = host_head.frac,
+                        halted_ticks = host_halted,
+                        ammo_left    = 0,
+                        slot_flags   = 0,
+                    )
+                    mut queue.push(&mut allocator, struct(deliver_tick = prev_tick + delay_ticks, tick = prev_tick, applied = prev_tick, word = word))
+                }
+                while next_deliver < queue.len() and queue[next_deliver].deliver_tick <= cur_tick {
+                    let entry = queue[next_deliver]
+                    let _ = mut hero.hear(entry.word, entry.applied, entry.tick)
+                    if entry.tick == stop_tick {
+                        set stop_arrived = true
+                    }
+                    set next_deliver += 1
+                }
+                let shown = mut hero.shown(frame_s) orelse panic("alive avatar not shown")
+                let speed = sqrt(shown.vel_x * shown.vel_x + shown.vel_y * shown.vel_y)
+                if cur_tick < stop_tick + delay_ticks {
+                    set pre_stop_speed = max(pre_stop_speed, speed)
+                }
+                if stop_arrived and arrival_speed < 0.0 {
+                    set arrival_speed = speed
+                }
+                // While remaining stand ticks > 1 (before the final halted tick begins interpolating into resume), speed is 0.
+                if stop_arrived and (cur_tick >= stop_tick + delay_ticks) and (cur_tick < stop_tick + stop.stand_ticks) {
+                    set max_stand_speed = max(max_stand_speed, speed)
+                }
+                let settle      = idle::step_track_horse(&idle_cfg, &mut track, 42, shown.x, shown.y, speed, f32(local_s), f32(local_s), halted = hero.halted(), active_tier = true)
+                set peak_rears  = max(peak_rears, settle.rears)
+                set max_rear_u  = max(max_rear_u, settle.rear_u)
+                set final_rears = settle.rears
+                set final_speed = speed
+            }
+            struct(
+                pre_stop_speed  = pre_stop_speed,
+                stop_arrived    = stop_arrived,
+                arrival_speed   = arrival_speed,
+                max_stand_speed = max_stand_speed,
+                peak_rears      = peak_rears,
+                max_rear_u      = max_rear_u,
+                final_rears     = final_rears,
+                final_speed     = final_speed,
+            )
+        }
+        assert(measured.pre_stop_speed >= 5.0, "delay=${delay_ticks}: pre-stop gallop reached ${measured.pre_stop_speed} m/s")
+        assert(measured.stop_arrived and measured.arrival_speed == 0.0, "delay=${delay_ticks}: speed dropped to 0.0 on stop arrival (got ${measured.arrival_speed})")
+        assert(measured.max_stand_speed == 0.0, "delay=${delay_ticks}: speed stayed 0.0 during stand (max ${measured.max_stand_speed})")
+        assert(measured.peak_rears >= 0.99, "delay=${delay_ticks}: horse rear peaked at ${measured.peak_rears} (need >= 0.99)")
+        assert(measured.max_rear_u >= 0.88, "delay=${delay_ticks}: horse rear reached landing rear_u=${measured.max_rear_u} (need >= 0.88)")
+        assert(measured.final_speed > idle_cfg.horse_settle.move_speed_mps and measured.final_rears == 0.0, "delay=${delay_ticks}: horse resumed riding (${measured.final_speed} m/s) and rear settled to ${measured.final_rears}")
+    }
+
+    // Embodying an unmounted foot soldier from a halted mounted avatar clears halted_ticks so foot accelerates immediately.
+    let halted_pred = predict::Predictor.make(
+        &mut allocator,
+        horse_unit,
+        net.avatar,
+        horse_turn,
+        dt,
+        width,
+        height,
+        sim::Motion(x = 30.0, y = 30.0, vel_x = 0.0, vel_y = 0.0),
+        melee::HorseHeading(heading = 64, frac = 0),
+        64,
+        start_halted = stop.stand_ticks,
+    )
+    let mut swapped = avatar::Avatar.make(0, 0.0, halted_pred, tick_hz, 8, 7, fallen = false)
+    mut swapped.steer(full_fwd, 0.0, riding, no_sight, 0.0)
+    let still_halted = mut swapped.shown(frame_s) orelse panic("halted horse not shown")
+    assert(still_halted.vel_x == 0.0 and still_halted.vel_y == 0.0, "halted horse stands before embody")
+    mut swapped.embody(
+        header_code::AvatarState(agent = 1, owned_since = 0, x = 35.0, y = 35.0, vel_x = 0.0, vel_y = 0.0, alive = true, soldier_in_s = none, heading = 0, heading_frac = 0, halted_ticks = 0, ammo_left = 0, slot_flags = 0),
+        foot_unit,
+        swapped.last_input(),
+    )
+    let foot_stance = avatar::Stance(aiming = false, winding = false, mounted = false, share = battle.melee.stance_share, mounted_swing_share = 1.0, torso = battle.melee.torso_steps, horse = 0)
+    mut swapped.steer(full_fwd, 0.0, foot_stance, no_sight, f64(dt))
+    let moved_foot = mut swapped.shown(frame_s) orelse panic("embodied foot soldier not shown")
+    assert(moved_foot.vel_y > 0.0, "embodied foot soldier accelerates immediately without inheriting mounted stand (vel_y=${moved_foot.vel_y})")
 }

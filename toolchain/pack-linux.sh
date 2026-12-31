@@ -7,11 +7,15 @@ python=python3
 # a distribution's build does not load without every one of them. Leaves the source in $sdl_src.
 prepare_sdl() {
     # Kept between packs, and built again when the source or how it is built changes. What would otherwise be built in
-    # only on a host that happens to have it is switched off by name.
+    # only on a host that happens to have it is switched off by name. cmake takes the compiler from CC, as pomar does, so
+    # a host needs one compiler for all of the package. It is not given CC's flags for the linker: clang warns of them
+    # where it only compiles, and some of SDL's checks take a warning for a feature that is missing.
     local flags=(-DCMAKE_BUILD_TYPE=Release -DSDL_SHARED=ON -DSDL_STATIC=OFF -DSDL_TEST_LIBRARY=OFF
         -DSDL_SNDIO=OFF -DSDL_JACK=OFF -DSDL_LIBURING=OFF -DSDL_HIDAPI_LIBUSB=OFF)
-    local sdl
-    sdl=$HAS_OUT/sdl/$(printf '%s\n' "$sdl_source_sha256" "${flags[@]}" | sha256sum | cut -c1-12)
+    local sdl cc
+    # shellcheck disable=SC2001 # the shell's own patterns do not end at a space
+    cc=$(sed 's/ -Wl,[^ ]*//g' <<< "$CC")
+    sdl=$HAS_OUT/sdl/$(printf '%s\n' "$sdl_source_sha256" "$cc" "${flags[@]}" | sha256sum | cut -c1-12)
     if [[ ! -d $sdl ]]; then
         local archive work=$sdl.partial config support
         archive=$(sdl_fetch "SDL3-$sdl_version.tar.gz" "$sdl_source_sha256")
@@ -19,7 +23,7 @@ prepare_sdl() {
         mkdir -p "$work/src"
         tar -xzf "$archive" -C "$work/src" --strip-components=1
         # the source's folder is kept out of the library, so that where it was built does not show in it
-        cmake -S "$work/src" -B "$work/build" "${flags[@]}" -DCMAKE_C_FLAGS="-ffile-prefix-map=$work=sdl" > "$work/configure.log" ||
+        CC=$cc cmake -S "$work/src" -B "$work/build" "${flags[@]}" -DCMAKE_C_FLAGS="-ffile-prefix-map=$work=sdl" > "$work/configure.log" ||
             fail "SDL does not configure; see $work/configure.log"
         # A header the host lacks leaves its support out of SDL without a word, and the game then has no window or no
         # sound; libdecor gives a window its frame on Wayland. Such a build is not kept.

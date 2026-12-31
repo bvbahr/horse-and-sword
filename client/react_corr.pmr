@@ -1,0 +1,917 @@
+// Pure, zero-I/O, bounded-memory reaction correlation state machine for replicated combat victims. Correlates
+// low-latency `(judge_tick, react_gen)` victim notices bidirectionally against authoritative 6-bit snapshot
+// `state.react` emissions without arrival-order dependence, post-init heap allocation, or dead-victim scans. Table
+// storage, bounded eviction, and exact per-victim active counters are delegated to `./react_tables`.
+import "../core/net/agent_code"
+import "./battle_view"
+import "./react_tables"
+
+// Per-victim ring size of tracked snapshot reaction intervals `(prev_at, at]`. 32 slots spans > 1 s (`NEWS_S`) even
+// at 30 Hz without live-window eviction.
+pub let SNAP_HIST_MOST = 32
+
+// How long ago a body may have been struck and still react to it, in seconds: about as long as a reaction lasts. The states
+// of a body come at most 0.1 s apart, and 0.27 s with two of them lost in a row, so a link that loses some costs no
+// reaction, and what a client missed in a stall is older.
+pub let FRESH_S = 0.3
+
+// Preallocated cap for forward early-victim correlation tokens (`judge_tick > track.told_at`).
+pub let EARLY_REACTS_MOST = react_tables::EARLY_REACTS_MOST
+
+// Preallocated cap for ambiguous pre-bind `Blocked` notices held against unbound `Hit` snapshots.
+pub let PENDING_BLOCKED_MOST = react_tables::PENDING_BLOCKED_MOST
+
+// Capacity of the live-window `settled_ticks` table at `tick_hz`.
+pub fn settled_ticks_cap(tick_hz: int) -> int {
+    return react_tables::settled_ticks_cap(tick_hz)
+}
+
+// One snapshot's reaction interval `(prev_at, at]` and exact wire byte `react_byte`. When `emitted_snap` is true, the
+// snapshot emitted `react_byte` and `bound_tick` records a suppressed reverse notice matching it; when `emitted_snap`
+// is false, prior coverage (forward token, unchanged baseline `prev_told_at`, or floor/handover `fence_tick`) at
+// `bound_tick` suppressed the snapshot itself, so any strictly later notice in `(prev_at, at]` refutes `bound_tick`,
+// reveals the snapshot's own `react_byte`, and opens the slot for reverse matching. `max_seen_tick` records the
+// highest tick observed in `(prev_at, at]` so strictly earlier ticks cannot bind or stay held once a later tick
+// overwrote `w.react`.
+pub struct SnapReact {
+    pub prev_at:       int,
+    pub at:            int,
+    pub bound_tick:    int,
+    pub max_seen_tick: int,
+    pub bound_aim:     int,
+    pub react_byte:    u8,
+    pub bound_is_hit:  bool,
+    pub emitted_snap:  bool,
+}
+
+pub let NO_SNAP_REACT = SnapReact(
+    prev_at       = 0,
+    at            = 0,
+    bound_tick    = 0,
+    max_seen_tick = 0,
+    bound_aim     = -1,
+    react_byte    = 0,
+    bound_is_hit  = false,
+    emitted_snap  = false,
+)
+
+// Per-victim reaction track holding visible playback state (including provenance `react_tick`), snapshot playback
+// progress, fence floors, and bounded `snap_hist` interval ring. Active table entry counts are owned privately by
+// `react_tables::ReactTables`.
+pub struct ReactTrack {
+    pub react:            battle_view::Reaction,
+    pub react_seq:        u16,
+    pub react_frame:      int,
+    pub react_frame_rank: u8,
+    pub react_tick:       int,
+    pub placed:           bool,
+    pub standing:         bool,
+    pub told_at:          int,
+    pub last_react:       u8,
+    pub silent_floor:     int,
+    pub handover_tick:    int,
+    pub snap_hist:        [SNAP_HIST_MOST]SnapReact,
+    pub snap_hist_len:    u8,
+    pub snap_hist_next:   u8,
+    frame_blocked_aim:    int,
+    frame_blocked_tick:   int,
+}
+
+// Initial unplaced reaction track.
+fn ReactTrack.empty() -> ReactTrack {
+    return ReactTrack(
+        react              = battle_view::NO_REACTION,
+        react_seq          = 0,
+        react_frame        = -1,
+        react_frame_rank   = 0,
+        react_tick         = 0,
+        placed             = false,
+        standing           = true,
+        told_at            = 0,
+        last_react         = 0,
+        silent_floor       = 0,
+        handover_tick      = 0,
+        snap_hist          = [SNAP_HIST_MOST]SnapReact(fill = NO_SNAP_REACT),
+        snap_hist_len      = 0,
+        snap_hist_next     = 0,
+        frame_blocked_aim  = -1,
+        frame_blocked_tick = 0,
+    )
+}
+
+// Reactions correlated by a single `on_notice` or `on_snapshot` call, before same-frame rank filtering (`hits` and
+// `blocked`) and whether the victim's visible `track.react` updated on `frame` (`shown`).
+pub struct ReactOutcome {
+    pub hits:    int,
+    pub blocked: int,
+    pub shown:   bool,
+}
+
+pub let NO_OUTCOME = ReactOutcome(hits = 0, blocked = 0, shown = false)
+
+// Preallocated victim reaction correlator owning per-victim tracks and delegating all bounded correlation table
+// storage and per-victim active counters to `react_tables::ReactTables`.
+pub struct ReactCorrelator {
+    tracks:      Array[ReactTrack],
+    tables:      react_tables::ReactTables,
+    news_ticks:  f64,
+    fresh_ticks: f64,
+    aim_count:   int,
+}
+
+// Preallocates per-victim tracks for `agent_count` agents and all bounded correlation tables for `tick_hz`.
+pub fn ReactCorrelator.make(
+    allocator:   *mut mem::Allocator,
+    agent_count: int,
+    tick_hz:     int,
+    aim_count: int = agent_code::REACT_AIM + 1,
+) -> ReactCorrelator {
+    let count = max(agent_count, 0)
+    let mut tracks = Array[ReactTrack].with_cap(mut allocator, count)
+    for _ in 0..count {
+        mut tracks.push(mut allocator, ReactTrack.empty())
+    }
+    let tables     = react_tables::ReactTables.make(mut allocator, count, tick_hz)
+    let news_ticks = tables.news_ticks()
+    return ReactCorrelator(
+        tracks      = tracks,
+        tables      = tables,
+        news_ticks  = news_ticks,
+        fresh_ticks = FRESH_S * f64(max(tick_hz, 1)),
+        aim_count   = clamp(aim_count, 0, agent_code::REACT_AIM + 1),
+    )
+}
+
+// Latest visible reaction for `victim`, or `NO_REACTION` when out of range or fallen.
+pub fn reaction(corr: *ReactCorrelator, victim: int) -> battle_view::Reaction {
+    if victim < 0 or victim >= corr.tracks.len() or not corr.tracks[victim].standing {
+        return battle_view::NO_REACTION
+    }
+    return corr.tracks[victim].react
+}
+
+// Read-only view of `victim`'s per-agent correlation track.
+pub fn track(corr: *ReactCorrelator, victim: int) -> *ReactTrack {
+    return &corr.tracks[victim]
+}
+
+// Configured agent count, active table occupancy and fixed capacities, per-victim active counts, and diagnostic count
+// of mutating/pruning/evicting scans over global correlation tables (for O(1) dead and inactive victim no-op proofs).
+pub fn agent_count        (corr: *ReactCorrelator) -> int { return corr.tracks.len() }
+pub fn early_len          (corr: *ReactCorrelator) -> int { return corr.tables.early_len() }
+pub fn settled_len        (corr: *ReactCorrelator) -> int { return corr.tables.settled_len() }
+pub fn pending_blocked_len(corr: *ReactCorrelator) -> int { return corr.tables.pending_blocked_len() }
+pub fn early_cap          (corr: *ReactCorrelator) -> int { return corr.tables.early_cap() }
+pub fn settled_cap        (corr: *ReactCorrelator) -> int { return corr.tables.settled_cap() }
+pub fn pending_blocked_cap(corr: *ReactCorrelator) -> int { return corr.tables.pending_blocked_cap() }
+pub fn victim_counts(corr: *ReactCorrelator, victim: int) -> react_tables::VictimCounts {
+    return corr.tables.victim_counts(victim)
+}
+pub fn victim_early_count(corr: *ReactCorrelator, victim: int) -> u32 { return corr.tables.victim_early_count(victim) }
+pub fn victim_settled_count(corr: *ReactCorrelator, victim: int) -> u32 {
+    return corr.tables.victim_settled_count(victim)
+}
+pub fn victim_pending_blocked_count(corr: *ReactCorrelator, victim: int) -> u32 {
+    return corr.tables.victim_pending_blocked_count(victim)
+}
+pub fn global_scan_count(corr: *ReactCorrelator) -> u64 { return corr.tables.global_scan_count() }
+
+// Resets the diagnostic global-table scan counter (for O(1) no-op proofs).
+pub fn reset_global_scan_count(corr: *mut ReactCorrelator) {
+    mut corr.tables.reset_global_scan_count()
+}
+
+// Whether a forward early-victim token `(gen, is_hit, aim_mask)` exactly covers a non-zero valid 6-bit `state_react`.
+pub fn early_matches_state(gen: u8, is_hit: bool, aim_mask: u8, state_react: u8) -> bool {
+    return react_tables::early_matches_state(gen, is_hit, aim_mask, state_react)
+}
+
+// Emits attacker `Checked` on `victim` at `aim` on `frame`, whose blow was stopped `age_ticks` ago, subject to same-frame
+// `Hit > Blocked > Checked` precedence, unless that is too long ago to react to.
+pub fn emit_checked(corr: *mut ReactCorrelator, victim: int, aim: int, age_ticks: f64, frame: int) -> bool {
+    if victim < 0 or victim >= corr.tracks.len() or aim < 0 or aim >= corr.aim_count or age_ticks > corr.fresh_ticks {
+        return false
+    }
+    let mut tr = &mut corr.tracks[victim]
+    if not tr.placed or not tr.standing {
+        return false
+    }
+    return emit_react(mut tr, frame, battle_view::ReactKind.Checked, aim, origin_tick = 0)
+}
+
+// Marks `victim` fallen at `at_tick`, clearing visible reaction and snapshot history and freeing active correlation
+// entries in O(1) with zero global table scans when `victim` has no active entries.
+pub fn on_death(corr: *mut ReactCorrelator, victim: int, at_tick: int = 0) {
+    if victim < 0 or victim >= corr.tracks.len() {
+        return
+    }
+    clear_dead_victim(mut corr, victim, at_tick)
+}
+
+// Fences `victim` across a seat-ownership handover at `handover_tick`, clearing visible reaction and same-frame rank
+// only when its provenance `react_tick <= fence`, pruning pre-handover entries (`judge_tick <= fence`), and discarding
+// or clearing pre-fence `snap_hist` bindings while preserving post-handover state (`> fence`).
+pub fn on_handover(corr: *mut ReactCorrelator, victim: int, handover_tick: int) {
+    if victim < 0 or victim >= corr.tracks.len() {
+        return
+    }
+    if handover_tick > corr.tracks[victim].silent_floor {
+        set corr.tracks[victim].silent_floor = handover_tick
+    }
+    if handover_tick > corr.tracks[victim].handover_tick {
+        set corr.tracks[victim].handover_tick = handover_tick
+    }
+    let fence = corr.tracks[victim].silent_floor
+    clear_visible_react_up_to(&mut corr.tracks[victim], fence)
+    mut corr.tables.prune_victim_up_to(victim, fence)
+    fence_snap_hist(mut corr, victim, fence)
+}
+
+// Raises `victim`'s silent floor across a stale gap, clearing visible reaction only when `react_tick <= boundary`,
+// pruning pre-floor entries (`judge_tick <= boundary`), and fencing `snap_hist` (discarding slots with `at <= boundary`
+// and their held `pending_blocked` entries, clamping surviving `prev_at >= boundary`, and clearing pre-floor reverse
+// bindings) while preserving any post-floor visible reaction, forward tokens, and snapshot correlation state
+// (`> boundary`).
+pub fn on_stale_reset(corr: *mut ReactCorrelator, victim: int, silent_floor: int) {
+    if victim < 0 or victim >= corr.tracks.len() {
+        return
+    }
+    if silent_floor > corr.tracks[victim].silent_floor {
+        set corr.tracks[victim].silent_floor = silent_floor
+    }
+    let boundary = corr.tracks[victim].silent_floor
+    clear_visible_react_up_to(&mut corr.tracks[victim], boundary)
+    mut corr.tables.prune_victim_up_to(victim, boundary)
+    fence_snap_hist(mut corr, victim, boundary)
+}
+
+// Resets `victim`'s placement state so the next snapshot silently latches while preserving monotonic `react_seq`,
+// `told_at`, and `silent_floor`.
+pub fn on_placement_reset(corr: *mut ReactCorrelator, victim: int) {
+    if victim < 0 or victim >= corr.tracks.len() {
+        return
+    }
+    set corr.tracks[victim].placed   = false
+    set corr.tracks[victim].standing = true
+    clear_visible_react(&mut corr.tracks[victim])
+    set corr.tracks[victim].last_react     = 0
+    set corr.tracks[victim].handover_tick  = 0
+    set corr.tracks[victim].snap_hist_len  = 0
+    set corr.tracks[victim].snap_hist_next = 0
+    mut corr.tables.clear_victim(victim)
+}
+
+// Correlates one low-latency living-victim notice `(judge_tick, react_gen, blocked, aim)` against authoritative
+// snapshot playback on `frame` without heap allocation.
+pub fn on_notice(
+    corr:       *mut ReactCorrelator,
+    victim:     int,
+    aim:        int,
+    blocked:    bool,
+    judge_tick: int,
+    react_gen:  u8,
+    seen:       f64,
+    frame:      int,
+) -> ReactOutcome {
+    if victim < 0 or victim >= corr.tracks.len() or aim < 0 or aim >= corr.aim_count or judge_tick <= 0 or react_gen < 1 or react_gen > 3 {
+        return NO_OUTCOME
+    }
+    if not corr.tracks[victim].placed or not corr.tracks[victim].standing {
+        return NO_OUTCOME
+    }
+    if judge_tick <= corr.tracks[victim].silent_floor or (corr.tracks[victim].handover_tick > 0 and judge_tick <= corr.tracks[victim].handover_tick) {
+        return NO_OUTCOME
+    }
+
+    if judge_tick <= corr.tracks[victim].told_at {
+        return process_reverse_notice(mut corr, victim, aim, blocked, judge_tick, react_gen, seen, frame)
+    }
+    return process_forward_notice(mut corr, victim, aim, blocked, judge_tick, react_gen, seen, frame)
+}
+
+// Advances `victim` through one authoritative snapshot `(told_at, state_react, standing)` on `frame`, placing
+// `victim` on its first snapshot (use `on_placement_reset` to unplace). Guards strictly monotonic `told_at`, clears
+// dead victims in O(1) with zero global scans when inactive, retires forward tokens with `judge_tick <= told_at`,
+// checks exact `early_matches_state(retired.max_j, state_react)` coverage, and records refutable `SnapReact` slots for
+// emitted, forward-covered, baseline-covered, and floor-fenced intervals.
+pub fn on_snapshot(
+    corr:        *mut ReactCorrelator,
+    victim:      int,
+    told_at:     int,
+    state_react: u8,
+    standing:    bool,
+    seen:        f64,
+    frame:       int,
+) -> ReactOutcome {
+    let mut out = NO_OUTCOME
+    if victim < 0 or victim >= corr.tracks.len() or told_at <= 0 {
+        return out
+    }
+    let prev_told_at  = corr.tracks[victim].told_at
+    let prev_placed   = corr.tracks[victim].placed
+    let prev_standing = corr.tracks[victim].standing
+    if told_at < prev_told_at {
+        return out
+    }
+    let clean_react = if agent_code::valid_react(int(state_react)) then state_react else u8(0)
+
+    if not standing {
+        set corr.tracks[victim].placed   = true
+        set corr.tracks[victim].standing = false
+        clear_visible_react(&mut corr.tracks[victim])
+        set corr.tracks[victim].handover_tick  = 0
+        set corr.tracks[victim].snap_hist_len  = 0
+        set corr.tracks[victim].snap_hist_next = 0
+        if told_at > corr.tracks[victim].silent_floor {
+            set corr.tracks[victim].silent_floor = told_at
+        }
+        if told_at > prev_told_at {
+            set corr.tracks[victim].told_at    = told_at
+            set corr.tracks[victim].last_react = clean_react
+        }
+        mut corr.tables.clear_victim(victim)
+        return out
+    }
+
+    if corr.tracks[victim].handover_tick > 0 and told_at >= corr.tracks[victim].handover_tick {
+        set corr.tracks[victim].handover_tick = 0
+    }
+    let fence_tick   = corr.tracks[victim].silent_floor
+    let floor_fenced = (fence_tick > 0) and (prev_told_at < fence_tick)
+
+    if told_at == prev_told_at {
+        if not prev_placed or not prev_standing {
+            set corr.tracks[victim].placed     = true
+            set corr.tracks[victim].standing   = true
+            set corr.tracks[victim].last_react = clean_react
+            if told_at > corr.tracks[victim].silent_floor {
+                set corr.tracks[victim].silent_floor = told_at
+            }
+        }
+        return out
+    }
+
+    set corr.tracks[victim].placed   = true
+    set corr.tracks[victim].standing = true
+    set corr.tracks[victim].told_at  = told_at
+
+    let stale_gap          = prev_placed and prev_standing and (prev_told_at > 0) and (f64(told_at - prev_told_at) > corr.news_ticks)
+    let react_news         = prev_placed and prev_standing and (prev_told_at > 0) and not stale_gap
+    let silent_latch       = (not react_news) or (told_at <= corr.tracks[victim].silent_floor)
+    let implicit_stale_gap = stale_gap and (told_at > corr.tracks[victim].silent_floor)
+    let retired            = mut corr.tables.retire_early_up_to(victim, prev_told_at, told_at, seen, record_settled = not silent_latch)
+
+    if silent_latch {
+        if implicit_stale_gap {
+            clear_visible_react_up_to(&mut corr.tracks[victim], told_at)
+        }
+        set corr.tracks[victim].last_react     = clean_react
+        set corr.tracks[victim].snap_hist_len  = 0
+        set corr.tracks[victim].snap_hist_next = 0
+        if told_at > corr.tracks[victim].silent_floor {
+            set corr.tracks[victim].silent_floor = told_at
+        }
+        mut corr.tables.prune_settled_up_to(victim, told_at)
+        mut corr.tables.clear_victim_pending_blocked(victim)
+        return out
+    }
+
+    if floor_fenced {
+        set corr.tracks[victim].last_react = clean_react
+        if told_at > fence_tick and clean_react != 0 {
+            let aim = int(clean_react) & agent_code::REACT_AIM
+            if aim >= 0 and aim < corr.aim_count {
+                if retired.count > 0 {
+                    if not early_matches_state(retired.max_j_gen, retired.max_j_is_hit, retired.max_j_aim_mask, clean_react) {
+                        let blocked   = (int(clean_react) & agent_code::REACT_BLOCKED) != 0
+                        let snap_prev = max(max(prev_told_at, fence_tick), retired.max_j - 1)
+                        emit_snapshot_reaction(mut corr, victim, blocked, aim, seen, frame, since = snap_prev + 1, origin_tick = told_at, out = &mut out)
+                        push_snap_hist(mut corr, victim, snap_prev, told_at, clean_react, emitted_snap = true)
+                    } else if retired.max_j < told_at {
+                        // Only ticks strictly in `(retired.max_j, told_at]` can refute forward coverage.
+                        let snap_prev = max(prev_told_at, fence_tick)
+                        push_snap_hist(
+                            mut corr,
+                            victim,
+                            snap_prev,
+                            told_at,
+                            clean_react,
+                            emitted_snap  = false,
+                            bound_tick    = retired.max_j,
+                            max_seen_tick = retired.max_j,
+                            bound_is_hit  = retired.max_j_is_hit,
+                            bound_aim     = aim,
+                        )
+                    }
+                } else {
+                    // Retain a refutable floor-fenced slot so any delayed post-fence notice in `(fence_tick, told_at]`
+                    // proves post-fence activity and reveals the snapshot.
+                    push_snap_hist(
+                        mut corr,
+                        victim,
+                        fence_tick,
+                        told_at,
+                        clean_react,
+                        emitted_snap  = false,
+                        bound_tick    = fence_tick,
+                        max_seen_tick = fence_tick,
+                        bound_is_hit  = (int(clean_react) & agent_code::REACT_BLOCKED) == 0,
+                        bound_aim     = aim,
+                    )
+                }
+            }
+        }
+        return out
+    }
+
+    if clean_react == 0 {
+        set corr.tracks[victim].last_react = 0
+        return out
+    }
+
+    let prev_byte = corr.tracks[victim].last_react
+    set corr.tracks[victim].last_react = clean_react
+    let covered   = if retired.count == 0 {
+        clean_react == prev_byte
+    } else {
+        early_matches_state(retired.max_j_gen, retired.max_j_is_hit, retired.max_j_aim_mask, clean_react)
+    }
+    if not covered {
+        let blocked = (int(clean_react) & agent_code::REACT_BLOCKED) != 0
+        let aim     = int(clean_react) & agent_code::REACT_AIM
+        if aim >= 0 and aim < corr.aim_count {
+            let snap_prev = if retired.count > 0 then retired.max_j - 1 else prev_told_at
+            emit_snapshot_reaction(mut corr, victim, blocked, aim, seen, frame, since = snap_prev + 1, origin_tick = told_at, out = &mut out)
+            push_snap_hist(mut corr, victim, snap_prev, told_at, clean_react, emitted_snap = true)
+        }
+    } else if retired.count > 0 and retired.max_j < told_at {
+        // Retain a refutable forward-covered slot so any later tick in `(retired.max_j, told_at]` reveals the snapshot.
+        let aim = int(clean_react) & agent_code::REACT_AIM
+        if aim >= 0 and aim < corr.aim_count {
+            push_snap_hist(
+                mut corr,
+                victim,
+                prev_told_at,
+                told_at,
+                clean_react,
+                emitted_snap  = false,
+                bound_tick    = retired.max_j,
+                max_seen_tick = retired.max_j,
+                bound_is_hit  = retired.max_j_is_hit,
+                bound_aim     = aim,
+            )
+        }
+    } else if retired.count == 0 and (told_at - prev_told_at >= 3) {
+        // Retain a refutable baseline-covered slot only when `told_at - prev_told_at >= 3` (wrapping mod-3 `gen` back
+        // to `prev_byte` requires >= 3 distinct impact ticks) so any delayed notice in `(prev_told_at, told_at]`
+        // refutes unchanged-byte coverage without flooding `snap_hist` on quiet 1- or 2-tick snapshots.
+        let aim = int(clean_react) & agent_code::REACT_AIM
+        if aim >= 0 and aim < corr.aim_count {
+            push_snap_hist(
+                mut corr,
+                victim,
+                prev_told_at,
+                told_at,
+                clean_react,
+                emitted_snap  = false,
+                bound_tick    = prev_told_at,
+                max_seen_tick = prev_told_at,
+                bound_is_hit  = (int(clean_react) & agent_code::REACT_BLOCKED) == 0,
+                bound_aim     = aim,
+            )
+        }
+    }
+    return out
+}
+
+// Forward path (`judge_tick > track.told_at`): coalesces uniquely per `(victim, judge_tick)` with `Hit` dominating
+// `Blocked`, exact `(is_hit, aim)` retransmission suppression, and equal-rank `aim_mask` union, recording the token
+// before same-frame rank filtering so retirement against the upcoming snapshot always stays accurate.
+fn process_forward_notice(
+    corr:       *mut ReactCorrelator,
+    victim:     int,
+    aim:        int,
+    blocked:    bool,
+    judge_tick: int,
+    react_gen:  u8,
+    seen:       f64,
+    frame:      int,
+) -> ReactOutcome {
+    let mut out = NO_OUTCOME
+    if not mut corr.tables.record_forward(victim, judge_tick, react_gen, blocked, aim) {
+        return out
+    }
+    let kind = if blocked then battle_view::ReactKind.Blocked else battle_view::ReactKind.Hit
+    record_outcome_emit(mut corr, victim, blocked, kind, aim, seen, frame, since = judge_tick, origin_tick = judge_tick, out = &mut out)
+    return out
+}
+
+// Reverse path (`judge_tick <= track.told_at`): enforces live-window `Hit > Blocked` dominance and exact retransmit
+// idempotence, advances per-slot `max_seen_tick` to refute earlier speculative bindings (replaying suppressed reverse
+// notices or revealing unemitted refutable snapshots — forward-covered, baseline-covered, or floor-fenced — subject to
+// fence checks) and release proven-earlier held `Blocked` notices in ascending tick order, binds exact matches once at
+// `max_seen_tick`, and holds ambiguous pre-bind `Blocked` notices against unbound `Hit` snapshots so mixed-fate mod-3
+// wraps stay order-independent.
+fn process_reverse_notice(
+    corr:       *mut ReactCorrelator,
+    victim:     int,
+    aim:        int,
+    blocked:    bool,
+    judge_tick: int,
+    react_gen:  u8,
+    seen:       f64,
+    frame:      int,
+) -> ReactOutcome {
+    let mut out = NO_OUTCOME
+    if corr.tables.is_settled_duplicate_or_dominated(victim, judge_tick, blocked, aim) {
+        return out
+    }
+
+    let aim_bit  = u8(1 << (aim & agent_code::REACT_AIM))
+    let slot_idx = find_snap_slot(&corr.tracks[victim], judge_tick)
+    if slot_idx >= 0 {
+        let slot_at      = corr.tracks[victim].snap_hist[slot_idx].at
+        let react_byte   = corr.tracks[victim].snap_hist[slot_idx].react_byte
+        let snap_gen     = u8((int(react_byte) >> agent_code::REACT_GEN) & 3)
+        let snap_blocked = (int(react_byte) & agent_code::REACT_BLOCKED) != 0
+        let snap_aim     = int(react_byte) & agent_code::REACT_AIM
+        let exact        = (react_gen == snap_gen) and (blocked == snap_blocked) and (aim == snap_aim)
+
+        // Step A: Any strictly later tick in `(prev_at, at]` proves earlier ticks were overwritten on the host
+        // before `slot_at`: refute any earlier speculative binding (replaying the suppressed reverse notice when
+        // `emitted_snap`, or revealing the suppressed snapshot when `not emitted_snap` — forward-covered,
+        // baseline-covered, or floor-fenced) and release proven-earlier held `Blocked` notices in ascending tick order.
+        if judge_tick > corr.tracks[victim].snap_hist[slot_idx].max_seen_tick {
+            let prev_bound = corr.tracks[victim].snap_hist[slot_idx].bound_tick
+            set corr.tracks[victim].snap_hist[slot_idx].max_seen_tick = judge_tick
+            if prev_bound > 0 {
+                let prev_is_hit = corr.tracks[victim].snap_hist[slot_idx].bound_is_hit
+                let prev_aim = corr.tracks[victim].snap_hist[slot_idx].bound_aim
+                set corr.tracks[victim].snap_hist[slot_idx].bound_tick   = 0
+                set corr.tracks[victim].snap_hist[slot_idx].bound_is_hit = false
+                set corr.tracks[victim].snap_hist[slot_idx].bound_aim    = -1
+                if corr.tracks[victim].snap_hist[slot_idx].emitted_snap {
+                    let prev_blocked = not prev_is_hit
+                    if tick_passes_fence(&corr.tracks[victim], prev_bound) and not (prev_blocked and corr.tables.has_settled_hit(victim, prev_bound)) {
+                        let prev_kind = if prev_blocked {
+                            battle_view::ReactKind.Blocked
+                        } else {
+                            battle_view::ReactKind.Hit
+                        }
+                        let prev_aim_bit = u8(1 << (prev_aim & agent_code::REACT_AIM))
+                        mut corr.tables.record_settled_tick(seen, victim, prev_bound, is_hit = prev_is_hit, aim_mask = prev_aim_bit)
+                        record_outcome_emit(mut corr, victim, prev_blocked, prev_kind, prev_aim, seen, frame, since = prev_bound, origin_tick = prev_bound, out = &mut out)
+                    }
+                } else {
+                    set corr.tracks[victim].snap_hist[slot_idx].emitted_snap = true
+                    if tick_passes_fence(&corr.tracks[victim], slot_at) {
+                        let snap_kind = if snap_blocked {
+                            battle_view::ReactKind.Blocked
+                        } else {
+                            battle_view::ReactKind.Hit
+                        }
+                        record_outcome_emit(mut corr, victim, snap_blocked, snap_kind, snap_aim, seen, frame, since = judge_tick, origin_tick = slot_at, out = &mut out)
+                    }
+                }
+            }
+            release_pending_blocked_before(mut corr, victim, slot_at, judge_tick, seen, frame, &mut out)
+        }
+
+        // Step B: Speculatively bind an exact match at `max_seen_tick`, unbind if a same-tick `Hit` refutes a
+        // `Blocked` slot binding (revealing an unemitted refutable `Blocked` snapshot once — forward-covered,
+        // baseline-covered, or floor-fenced), or hold ambiguous pre-bind `Blocked` against an unbound `Hit` slot.
+        let bound_tick    = corr.tracks[victim].snap_hist[slot_idx].bound_tick
+        let max_seen_tick = corr.tracks[victim].snap_hist[slot_idx].max_seen_tick
+        if bound_tick == judge_tick {
+            if exact or (blocked and not snap_blocked) {
+                return out
+            }
+            if (not blocked) and snap_blocked {
+                set corr.tracks[victim].snap_hist[slot_idx].bound_tick   = 0
+                set corr.tracks[victim].snap_hist[slot_idx].bound_is_hit = false
+                set corr.tracks[victim].snap_hist[slot_idx].bound_aim    = -1
+                if not corr.tracks[victim].snap_hist[slot_idx].emitted_snap {
+                    set corr.tracks[victim].snap_hist[slot_idx].emitted_snap = true
+                    if tick_passes_fence(&corr.tracks[victim], slot_at) {
+                        record_outcome_emit(
+                            mut corr,
+                            victim,
+                            blocked     = true,
+                            kind        = battle_view::ReactKind.Blocked,
+                            aim         = snap_aim,
+                            seen        = seen,
+                            frame       = frame,
+                            since       = judge_tick,
+                            origin_tick = slot_at,
+                            out         = &mut out,
+                        )
+                    }
+                }
+            }
+        } else if bound_tick == 0 {
+            if exact and judge_tick == max_seen_tick {
+                set corr.tracks[victim].snap_hist[slot_idx].bound_tick   = judge_tick
+                set corr.tracks[victim].snap_hist[slot_idx].bound_is_hit = not blocked
+                set corr.tracks[victim].snap_hist[slot_idx].bound_aim    = aim
+                mut corr.tables.record_settled_tick(seen, victim, judge_tick, is_hit = not blocked, aim_mask = aim_bit)
+                if not snap_blocked {
+                    resolve_pending_blocked_on_bind(mut corr, victim, slot_at, judge_tick, seen, frame, &mut out)
+                }
+                return out
+            }
+            if (not snap_blocked) and blocked and (react_gen == snap_gen) and (max_seen_tick <= judge_tick) {
+                let _ = mut corr.tables.hold_pending_blocked(victim, slot_at, judge_tick, react_gen, aim, seen = seen)
+                return out
+            }
+        }
+    }
+
+    // Step C: Unsuppressed reverse notice settles its `(is_hit, aim)` bit and emits directly; a `Hit` also discards
+    // any same-tick held `Blocked` notice.
+    let kind = if blocked then battle_view::ReactKind.Blocked else battle_view::ReactKind.Hit
+    mut corr.tables.record_settled_tick(seen, victim, judge_tick, is_hit = not blocked, aim_mask = aim_bit)
+    if not blocked {
+        mut corr.tables.discard_pending_blocked_at_tick(victim, judge_tick)
+    }
+    record_outcome_emit(mut corr, victim, blocked, kind, aim, seen, frame, since = judge_tick, origin_tick = judge_tick, out = &mut out)
+    return out
+}
+
+// Releases every held `pending_blocked` entry for `(victim, slot_at)` with `judge_tick < cutoff_tick` in ascending
+// `judge_tick` order, settling and emitting each unless fenced, dominated by a same-tick `Hit`, or already settled.
+fn release_pending_blocked_before(
+    corr:        *mut ReactCorrelator,
+    victim:      int,
+    slot_at:     int,
+    cutoff_tick: int,
+    seen:        f64,
+    frame:       int,
+    out:         *mut ReactOutcome,
+) {
+    loop {
+        let entry = mut corr.tables.pop_pending_blocked_before(victim, slot_at, cutoff_tick) orelse {
+            break
+        }
+        if tick_passes_fence(&corr.tracks[victim], entry.judge_tick) and not corr.tables.is_settled_duplicate_or_dominated(victim, entry.judge_tick, blocked = true, aim = entry.aim) {
+            let aim_bit = u8(1 << (entry.aim & agent_code::REACT_AIM))
+            mut corr.tables.record_settled_tick(seen, victim, entry.judge_tick, is_hit = false, aim_mask = aim_bit)
+            record_outcome_emit(
+                mut corr,
+                victim,
+                blocked     = true,
+                kind        = battle_view::ReactKind.Blocked,
+                aim         = entry.aim,
+                seen        = seen,
+                frame       = frame,
+                since       = entry.judge_tick,
+                origin_tick = entry.judge_tick,
+                out         = mut out,
+            )
+        }
+    }
+}
+
+// Resolves all held `pending_blocked` entries tied to `(victim, slot_at)` once a `Hit` slot binds to `bound_tick`:
+// discards entries sharing `bound_tick` (dominated by same-tick `Hit`) and settles/releases every distinct-tick entry
+// in ascending `judge_tick` order (subject to fence and duplicate/dominance checks).
+fn resolve_pending_blocked_on_bind(
+    corr:       *mut ReactCorrelator,
+    victim:     int,
+    slot_at:    int,
+    bound_tick: int,
+    seen:       f64,
+    frame:      int,
+    out:        *mut ReactOutcome,
+) {
+    mut corr.tables.discard_pending_blocked_at_tick(victim, bound_tick)
+    loop {
+        let entry = mut corr.tables.pop_pending_blocked_not_tick(victim, slot_at, bound_tick) orelse {
+            break
+        }
+        if tick_passes_fence(&corr.tracks[victim], entry.judge_tick) and not corr.tables.is_settled_duplicate_or_dominated(victim, entry.judge_tick, blocked = true, aim = entry.aim) {
+            let aim_bit = u8(1 << (entry.aim & agent_code::REACT_AIM))
+            mut corr.tables.record_settled_tick(seen, victim, entry.judge_tick, is_hit = false, aim_mask = aim_bit)
+            record_outcome_emit(
+                mut corr,
+                victim,
+                blocked     = true,
+                kind        = battle_view::ReactKind.Blocked,
+                aim         = entry.aim,
+                seen        = seen,
+                frame       = frame,
+                since       = entry.judge_tick,
+                origin_tick = entry.judge_tick,
+                out         = mut out,
+            )
+        }
+    }
+}
+
+// Whether `tick` is strictly past `tr`'s silent floor and any active handover fence.
+fn tick_passes_fence(tr: *ReactTrack, tick: int) -> bool {
+    return tick > tr.silent_floor and not (tr.handover_tick > 0 and tick <= tr.handover_tick)
+}
+
+// Clears visible reaction, provenance tick, same-frame rank, and same-frame `Blocked` backup so post-reset reactions
+// on the same frame are never suppressed by stale pre-reset state.
+fn clear_visible_react(tr: *mut ReactTrack) {
+    set tr.react              = battle_view::NO_REACTION
+    set tr.react_frame        = -1
+    set tr.react_frame_rank   = 0
+    set tr.react_tick         = 0
+    set tr.frame_blocked_aim  = -1
+    set tr.frame_blocked_tick = 0
+}
+
+// Clears visible reaction only when its provenance `react_tick <= boundary`, promoting any surviving same-frame
+// post-boundary `Blocked` backup (`frame_blocked_tick > boundary`) before falling back to a full clear.
+fn clear_visible_react_up_to(tr: *mut ReactTrack, boundary: int) {
+    if tr.frame_blocked_tick <= boundary {
+        set tr.frame_blocked_aim  = -1
+        set tr.frame_blocked_tick = 0
+    }
+    if tr.react_tick <= boundary {
+        if tr.frame_blocked_tick > boundary {
+            let seq                 = battle_view::next_react_seq(tr.react_seq)
+            set tr.react_seq        = seq
+            set tr.react            = battle_view::Reaction(kind = battle_view::ReactKind.Blocked, aim = tr.frame_blocked_aim, seq = seq)
+            set tr.react_frame_rank = battle_view::react_rank(battle_view::ReactKind.Blocked)
+            set tr.react_tick       = tr.frame_blocked_tick
+        } else {
+            clear_visible_react(mut tr)
+        }
+    }
+}
+
+// Emits `kind` at `aim` with provenance `origin_tick` onto `tr` on `frame` if its precedence meets or exceeds any
+// reaction already emitted on `frame` (`Hit` > `Blocked` > `Checked`). Records the newest same-frame `Blocked`
+// provenance so a post-boundary `Blocked` outranked by a pre-boundary `Hit` can be promoted on boundary clearing, and
+// rejects strictly older same-frame equal-rank emissions so stale provenance cannot overwrite newer visible reactions.
+// Returns true when `tr.react` updated.
+fn emit_react(tr: *mut ReactTrack, frame: int, kind: battle_view::ReactKind, aim: int, origin_tick: int) -> bool {
+    let rank = battle_view::react_rank(kind)
+    if rank == 0 {
+        return false
+    }
+    let same_frame = tr.react_frame == frame
+    if not same_frame {
+        set tr.frame_blocked_aim  = -1
+        set tr.frame_blocked_tick = 0
+    }
+    if kind == battle_view::ReactKind.Blocked and origin_tick > 0 and origin_tick >= tr.frame_blocked_tick {
+        set tr.frame_blocked_aim  = aim
+        set tr.frame_blocked_tick = origin_tick
+    }
+    let cur_rank = if same_frame then tr.react_frame_rank else u8(0)
+    if rank < cur_rank {
+        return false
+    }
+    if same_frame and rank == cur_rank and origin_tick < tr.react_tick {
+        return false
+    }
+    let seq                 = battle_view::next_react_seq(tr.react_seq)
+    set tr.react_seq        = seq
+    set tr.react            = battle_view::Reaction(kind = kind, aim = aim, seq = seq)
+    set tr.react_frame      = frame
+    set tr.react_frame_rank = rank
+    set tr.react_tick       = origin_tick
+    return true
+}
+
+// Counts one reaction with provenance `origin_tick`, and shows it on `frame` unless at `seen` it is too long ago to react to:
+// `since` is the earliest tick at which it can have happened. An old one is told apart from those after it all the same.
+fn record_outcome_emit(
+    corr:        *mut ReactCorrelator,
+    victim:      int,
+    blocked:     bool,
+    kind:        battle_view::ReactKind,
+    aim:         int,
+    seen:        f64,
+    frame:       int,
+    since:       int,
+    origin_tick: int,
+    out:         *mut ReactOutcome,
+) {
+    if blocked {
+        set out.blocked += 1
+    } else {
+        set out.hits += 1
+    }
+    if (seen - f64(since) <= corr.fresh_ticks) and emit_react(&mut corr.tracks[victim], frame, kind, aim, origin_tick) {
+        set out.shown = true
+    }
+}
+
+fn emit_snapshot_reaction(
+    corr:        *mut ReactCorrelator,
+    victim:      int,
+    blocked:     bool,
+    aim:         int,
+    seen:        f64,
+    frame:       int,
+    since:       int,
+    origin_tick: int,
+    out:         *mut ReactOutcome,
+) {
+    let kind = if blocked then battle_view::ReactKind.Blocked else battle_view::ReactKind.Hit
+    record_outcome_emit(mut corr, victim, blocked, kind, aim, seen, frame, since, origin_tick, mut out)
+}
+
+// Finds the unique tracked snapshot slot covering `(prev_at, at]` containing `judge_tick`, or `-1`.
+fn find_snap_slot(tr: *ReactTrack, judge_tick: int) -> int {
+    let count = int(tr.snap_hist_len)
+    for idx in 0..count {
+        let slot = tr.snap_hist[idx]
+        if slot.prev_at < judge_tick and judge_tick <= slot.at {
+            return idx
+        }
+    }
+    return -1
+}
+
+// Pushes one snapshot slot onto `victim`'s fixed ring, pruning any held `pending_blocked` entries tied to an
+// overwritten slot so counters never drift.
+fn push_snap_hist(
+    corr:       *mut ReactCorrelator,
+    victim:     int,
+    prev_at:    int,
+    at:         int,
+    react_byte: u8,
+    emitted_snap:  bool = true,
+    bound_tick:    int  = 0,
+    max_seen_tick: int  = 0,
+    bound_is_hit:  bool = false,
+    bound_aim:     int  = -1,
+) {
+    let idx = int(corr.tracks[victim].snap_hist_next)
+    if int(corr.tracks[victim].snap_hist_len) == SNAP_HIST_MOST {
+        let evicted_at = corr.tracks[victim].snap_hist[idx].at
+        mut corr.tables.prune_pending_blocked_for_slot(victim, evicted_at)
+    } else {
+        set corr.tracks[victim].snap_hist_len = u8(int(corr.tracks[victim].snap_hist_len) + 1)
+    }
+    set corr.tracks[victim].snap_hist[idx] = SnapReact(
+        prev_at       = prev_at,
+        at            = at,
+        bound_tick    = bound_tick,
+        max_seen_tick = max_seen_tick,
+        bound_aim     = bound_aim,
+        react_byte    = react_byte,
+        bound_is_hit  = bound_is_hit,
+        emitted_snap  = emitted_snap,
+    )
+    set corr.tracks[victim].snap_hist_next = u8((idx + 1) % SNAP_HIST_MOST)
+}
+
+// Discards `snap_hist` slots with `at <= fence` (pruning any tied `pending_blocked` entries) and sanitizes surviving
+// post-fence slots (`at > fence`): clamps `prev_at >= fence` and clears pre-fence reverse bindings on emitted slots so
+// a pre-fence notice can never replay on later refutation, while keeping unemitted refutable slots (forward-covered,
+// baseline-covered, and floor-fenced) armed for post-fence reveals.
+fn fence_snap_hist(corr: *mut ReactCorrelator, victim: int, fence: int) {
+    let len = int(corr.tracks[victim].snap_hist_len)
+    if len == 0 {
+        return
+    }
+    let next  = int(corr.tracks[victim].snap_hist_next)
+    let start = if len == SNAP_HIST_MOST then next else 0
+    let mut kept  = [SNAP_HIST_MOST]SnapReact(fill = NO_SNAP_REACT)
+    let mut write = 0
+    for offset in 0..len {
+        let slot = corr.tracks[victim].snap_hist[(start + offset) % SNAP_HIST_MOST]
+        if slot.at <= fence {
+            mut corr.tables.prune_pending_blocked_for_slot(victim, slot.at)
+        } else {
+            let mut updated = slot
+            if updated.prev_at < fence {
+                set updated.prev_at = fence
+            }
+            if updated.emitted_snap and updated.bound_tick > 0 and updated.bound_tick <= fence {
+                set updated.bound_tick   = 0
+                set updated.bound_is_hit = false
+                set updated.bound_aim    = -1
+            }
+            set kept[write] = updated
+            set write += 1
+        }
+    }
+    set corr.tracks[victim].snap_hist      = kept
+    set corr.tracks[victim].snap_hist_len  = u8(write)
+    set corr.tracks[victim].snap_hist_next = u8(write % SNAP_HIST_MOST)
+}
+
+// Clears `victim` on death in O(1) when inactive, scanning only non-zero global tables when active.
+fn clear_dead_victim(corr: *mut ReactCorrelator, victim: int, at_tick: int) {
+    set corr.tracks[victim].standing = false
+    clear_visible_react(&mut corr.tracks[victim])
+    set corr.tracks[victim].handover_tick  = 0
+    set corr.tracks[victim].snap_hist_len  = 0
+    set corr.tracks[victim].snap_hist_next = 0
+    set corr.tracks[victim].last_react     = 0
+    if at_tick > corr.tracks[victim].silent_floor {
+        set corr.tracks[victim].silent_floor = at_tick
+    }
+    if at_tick > corr.tracks[victim].told_at {
+        set corr.tracks[victim].told_at = at_tick
+    }
+    mut corr.tables.clear_victim(victim)
+}

@@ -1,11 +1,856 @@
 // A client that ends because its host fell silent must not say that its player leaves: the host would give their seat up,
-// key and all, and a player whose link failed them would find it gone when they start again.
+// key and all, and a player whose link failed them would find it gone when they start again. Hosted bench and
+// screenshot runs must step the local host deterministically across fast, slow, and PNG-stalled frames. A player who
+// comes late to a battle must not be told of old blows as if they had just come. What jolts the picture must not move
+// what the player aims at, what the host is told of it, or whom a blow meets.
+import "std/os"
+import "std/thread"
+import "std/time"
+import "std/vecmath"
+import "../core/content/digest"
+import "../core/content/reader"
+import "../core/net/content" as net_content
+import "../core/net/handshake"
+import "../core/net/header_code"
+import "../core/net/serve"
+import "../core/net/udp"
+import "./atmosphere"
+import "./avatars"
+import "./banners"
+import "./battle_view"
 import "./bench"
+import "./blood"
+import "./camera"
+import "./controls"
+import "./corpses"
+import "./display"
+import "./faces"
 import "./failure"
+import "./idle"
+import "./look"
+import "./marks"
+import "./pick"
+import "./pose"
+import "./reactions"
+import "./scenario"
+import "./served"
+import "./sides"
+import "./stage"
+import "./stepped"
+import "./terrain"
+
+struct HeadlessFixture {
+    battle:   scenario::Battle,
+    camera:   camera::Camera,
+    script:   ?controls::Script,
+    length_s: f32,
+    tuning:   controls::Tuning,
+    marked:   marks::Marks,
+    rig:      pose::Rig,
+    dressed:  avatars::Avatars,
+    drawn:    units::Units,
+    net:      net_content::Net,
+}
+
+struct HeadlessResult {
+    host:             serve::Report,
+    held:             int,
+    joined:           int,
+    frames_drawn:     int,
+    shots_taken:      int,
+    orders_given:     int,
+    orders_acked:     int,
+    orders_not_given: int,
+    blows:            int,
+    blows_hit:        int,
+    blows_blocked:    int,
+    blows_missed:     int,
+    struck_at:        int,
+    avatar_inputs_f2: int,
+    avatar_inputs:    int,
+    outcome_winner:   ?int,
+    outcome_tick:     ?int,
+}
+
+struct DriveStats {
+    frames_drawn:     int,
+    shots_taken:      int,
+    orders_given:     int,
+    orders_acked:     int,
+    orders_not_given: int,
+    blows:            int,
+    blows_hit:        int,
+    blows_blocked:    int,
+    blows_missed:     int,
+    struck_at:        int,
+    avatar_inputs_f2: int,
+    avatar_inputs:    int,
+}
+
+let STEERED_SCRIPT_JSON = """
+{
+  "script": [
+    { "for_s": 2.0, "forward": 1.0, "right": 0.0, "turn_dps": 15.0, "pitch_dps": 0.0, "zoom_per_s": 0.0 }
+  ],
+  "script_asks": [
+    { "at_s": 0.1, "select": 0 },
+    { "at_s": 0.15, "strike": "high" },
+    { "at_s": 0.2, "march": [0.5, 0.55] }
+  ]
+}
+"""
+
+let NO_FORCES = hud::ForceSample(own_standing = 0, enemy_standing = 0, own_power = 0.0, enemy_power = 0.0, own_field = vecmath::ZERO3, enemy_field = vecmath::ZERO3)
+
+fn HeadlessFixture.load(allocator: *mut mem::Allocator, name: Str = "skills_takeover") -> HeadlessFixture {
+    let content_dir = "content"
+    let render_dir  = "content/render"
+    let seen        = look::Look.load(mut allocator, render_dir)               orelse err { panic("look: ${err}") }
+    let atlas       = faces::Faces.load(mut allocator, render_dir)             orelse err { panic("faces: ${err}") }
+    let shapes = client_bodies::load(mut allocator, render_dir, &seen, &atlas) orelse err { panic("bodies: ${err}") }
+    let painted     = sides::load(mut allocator, render_dir, &shapes)          orelse err { panic("sides: ${err}") }
+    let flags       = banners::Banners.load(mut allocator, render_dir)         orelse err { panic("banners: ${err}") }
+    let scene       = scenario::Scenario.load(mut allocator, content_dir, name, &shapes, painted, &flags) orelse err {
+        panic("scenario: ${err}")
+    }
+    let battle = {
+        let feed = scene.feed
+        if feed as scenario::Feed.Battle {
+            feed.value
+        } else {
+            panic("${name} must be a battle scenario")
+        }
+    }
+    let tuning = controls::Tuning.load(mut allocator, render_dir) orelse err { panic("controls: ${err}") }
+    let marked = marks::Marks.load(mut allocator, render_dir)     orelse err { panic("marks: ${err}") }
+    let fights = poses::Poses.load(mut allocator, render_dir, &shapes, poses::Melee.of(&battle.content.melee)) orelse err {
+        panic("poses: ${err}")
+    }
+    let fallen = corpses::Corpses.load(mut allocator, render_dir, &shapes, battle.content.melee.kinds) orelse err {
+        panic("corpses: ${err}")
+    }
+    let idling = idle::Idle.load(mut allocator, render_dir, &shapes) orelse err { panic("idle: ${err}") }
+    let reacts = reactions::Reactions.load(mut allocator, render_dir, battle.content.melee.aims.slice(0, battle.content.melee.aims.len())) orelse err {
+        panic("reactions: ${err}")
+    }
+    let atmo = atmosphere::Atmosphere.load(mut allocator, render_dir, &shapes) orelse err {
+        panic("atmosphere: ${err}")
+    }
+    let dressing = {
+        let mut built = pose::Rig.build(mut allocator, &shapes, &seen, painted, &atlas, fights, idling, some(&atmo), some(fallen), reactions = reacts)
+        let dressed = avatars::Avatars.load(mut allocator, render_dir, &shapes, painted, &marked, &mut built) orelse err {
+            panic("avatars: ${err}")
+        }
+        struct(rig = built, dressed = dressed)
+    }
+    let drawn = client_units::load(mut allocator, render_dir, &shapes, &battle.content, &dressing.rig.fights, dressing.rig.lying_of()) orelse err {
+        panic("units: ${err}")
+    }
+    let net = net_content::Net.load(mut allocator, "content/net") orelse err { panic("net: ${err}") }
+    net_content::fit(mut allocator, &net, &battle.content)        orelse err { panic("net fit: ${err}") }
+    let script = {
+        let mut loaded = scene.script
+        let aims = battle.content.melee.aims.slice(0, battle.content.melee.aims.len())
+        if let mut aimed = &mut loaded {
+            mut aimed.aim(aims) orelse err { panic("aim scenario script: ${err}") }
+        }
+        loaded
+    }
+    return HeadlessFixture(
+        battle   = battle,
+        camera   = scene.camera,
+        script   = script,
+        length_s = scene.length_s,
+        tuning   = tuning,
+        marked   = marked,
+        rig      = dressing.rig,
+        dressed  = dressing.dressed,
+        drawn    = drawn,
+        net      = net,
+    )
+}
+
+#alloc fn drive_joined_headless(
+    alloc:         *mut mem::Allocator,
+    fixture:       *HeadlessFixture,
+    client:        *mut served::Served,
+    mode:          stage::Mode,
+    frames:        int,
+    driving:       *mut Driving,
+    feed_arena:    *mut mem::Arena,
+    started:       time::Instant,
+    joining:       time::Instant,
+    steps:         ?*mut stepped::Steps,
+    frame_pause_s: f64,
+    shot_pause_s:  f64,
+) -> struct { frames_drawn: int, shots_taken: int, avatar_inputs_f2: int } | failure::StartError {
+    let joined = #alloc join_battle(mut alloc, mut client, mut driving, &fixture.rig, mut feed_arena, started, joining, frames, steps) orelse return
+    let mut battle_loop = joined orelse panic("a headless join was closed")
+    let mut out         = Array[battle_view::AgentView].with_len(mut alloc, client.agents())
+    let pace     = if steps == none then stage::Pace.Real else stage::Pace.Fixed
+    let fixed    = stage::is_fixed(pace, mode)
+    let length_s = if let script = &driving.script then script.duration_s() else fixture.length_s
+    let total    = stage::fixed_steps(length_s)
+    let mut shots = stage::ShotSchedule.start(if mode as stage::Mode.Shots then mode.every_s else 0.0)
+    let aspect       = f32(display::WIDTH) / f32(display::HEIGHT)
+    let loop_started = time::Instant.now()
+    let mut last_start: ?time::Instant = none
+    let mut drawn                      = 0
+    let mut avatar_inputs_f2           = 0
+    while (frames == 0) or (drawn < frames) {
+        if fixed and drawn == total then break
+        let elapsed_s = f32(loop_started.elapsed().secs())
+        if not fixed and elapsed_s > length_s then break
+        let now         = stage::Now.at(f64(if fixed then stage::fixed_at_s(drawn) else elapsed_s), length_s, mode)
+        let frame_start = time::Instant.now()
+        let frame_s     = if fixed then stage::STEP_S else f32((frame_start - (last_start orelse frame_start)).secs())
+        set last_start  = frame_start
+        let asked       = if let mut script = &mut driving.script {
+            mut script.at(now.scene_s, frame_s)
+        } else {
+            controls::STILL
+        }
+        let frame = mut battle_loop.step(mut alloc, mut client, mut driving, &fixture.rig, &fixture.marked, mut feed_arena, fixture.camera.lens, aspect, now, frame_s, asked, screen_open = false, ui_owns_mouse = false, focus_lost = false, out = mut out.slice(0, out.len()), steps = steps) orelse return
+        let given = frame.fed(client, driving, marks = 0, standard = none, showing_s = 0.0, card = false, prompt = none, forces = NO_FORCES)
+        assert(not given.starts_over, "a served battle is said to start over at frame ${drawn}, which has its bodies jump")
+        if drawn == 2 {
+            set avatar_inputs_f2 = client.avatar.last_input()
+        }
+        if mode as stage::Mode.Shots {
+            if let _ = mut shots.take(now.scene_s) {
+                if shot_pause_s > 0.0 {
+                    os::sleep(shot_pause_s)
+                }
+            }
+        }
+        if frame_pause_s > 0.0 {
+            os::sleep(frame_pause_s)
+        }
+        set drawn += 1
+    }
+    battle_loop.finish(client, driving, steps) orelse return
+    return struct(frames_drawn = drawn, shots_taken = shots.count, avatar_inputs_f2 = avatar_inputs_f2)
+}
+
+// Joins the host at `peer` as the player whose key is `key`, or as a new one if it is 0.
+fn join(fixture: *HeadlessFixture, alloc: *mut mem::Allocator, peer: udp::Peer, key: u64, mode: stage::Mode) -> own served::Served | failure::StartError {
+    let battle = &fixture.battle
+    let net    = &fixture.net
+    let own asking = served::Asking.start(mut alloc, peer, net_content::agreed_digest(net, &battle.content), key, net) orelse return
+    while asking.took_in == none and asking.refused == none and (asking.waited_s() < f64(net.session.join_give_up_ms) / 1000.0) {
+        mut asking.step(mut alloc, mut alloc) orelse err {
+            served::give_up(own asking)
+            return err
+        }
+        os::sleep(0.001)
+    }
+    let accepted = asking.took_in orelse {
+        let failed = asking.failure(mut alloc)
+        served::give_up(own asking)
+        return failed
+    }
+    return served::Served.join(
+        mut alloc,
+        own asking,
+        accepted,
+        &battle.content,
+        net,
+        battle.sides.slice(0, battle.sides.len()),
+        battle.banners.slice(0, battle.banners.len()),
+        &fixture.drawn,
+        &fixture.dressed,
+        (mode as stage::Mode.Bench) or (mode as stage::Mode.Play),
+        mode as stage::Mode.Play,
+    )
+}
+
+#alloc fn DriveStats.drive_headless(
+    alloc:         *mut mem::Allocator,
+    fixture:       *HeadlessFixture,
+    peer:          udp::Peer,
+    mode:          stage::Mode,
+    frames:        int,
+    driving:       *mut Driving,
+    feed_arena:    *mut mem::Arena,
+    started:       time::Instant,
+    steps:         ?*mut stepped::Steps,
+    frame_pause_s: f64,
+    shot_pause_s:  f64,
+) -> DriveStats | failure::StartError {
+    let joining = time::Instant.now()
+    let own client = fixture.join(mut alloc, peer, 0, mode) orelse return
+    let outcome       = #alloc drive_joined_headless(mut alloc, fixture, &mut client, mode, frames, mut driving, mut feed_arena, started, joining, steps, frame_pause_s, shot_pause_s)
+    let orders        = client.command.tally()
+    let fought        = client.fought
+    let avatar_inputs = client.avatar.last_input()
+    let leaves        = if let _ = outcome then true else false
+    served::close(own client, mut alloc, leaves = leaves)
+    let ran = outcome orelse return
+    return DriveStats(
+        frames_drawn     = ran.frames_drawn,
+        shots_taken      = ran.shots_taken,
+        orders_given     = orders.given,
+        orders_acked     = orders.given - orders.waiting,
+        orders_not_given = orders.not_given,
+        blows            = fought.blows,
+        blows_hit        = fought.hit,
+        blows_blocked    = fought.blocked,
+        blows_missed     = fought.missed,
+        struck_at        = fought.struck_hit + fought.struck_stood,
+        avatar_inputs_f2 = ran.avatar_inputs_f2,
+        avatar_inputs    = avatar_inputs,
+    )
+}
+
+#alloc fn run_hosted_headless(
+    fixture:       *HeadlessFixture,
+    mode:          stage::Mode,
+    frames:        int,
+    script_json:   Str,
+    frame_pause_s: f64,
+    shot_pause_s:  f64,
+) -> HeadlessResult {
+    let mut run_arena  = #alloc mem::Arena.create(32 * mem::MB, name = "headless run")
+    let mut alloc      = mut run_arena.allocator()
+    let mut feed_arena = #alloc mem::Arena.create(8 * mem::MB, name = "headless feed")
+    let aims = fixture.battle.content.melee.aims.slice(0, fixture.battle.content.melee.aims.len())
+    let script: ?controls::Script = if script_json == "" {
+        fixture.script
+    } else {
+        let mut root = reader::Reader.open(&mut alloc, "test_script", script_json) orelse err {
+            panic("script open: ${err}")
+        }
+        let mut parsed = controls::Script.read(&mut alloc, &mut root, "script") orelse err {
+            panic("script read: ${err}")
+        }
+        root.finish()        orelse err { panic("script finish: ${err}") }
+        mut parsed.aim(aims) orelse err { panic("script aim: ${err}") }
+        some(parsed)
+    }
+    let played = mode as stage::Mode.Play
+    let mut driving = Driving(
+        camera      = &fixture.camera,
+        chase       = fixture.camera.chase(0.0),
+        script      = script,
+        tuning      = fixture.tuning,
+        played      = played,
+        looks       = played and fixture.camera.follows(),
+        captured    = false,
+        cursor_down = 0.5,
+        screened    = false,
+        taken       = controls::NONE_TAKEN,
+        melee       = some(fixture.battle.content.melee),
+        pick        = pick::Pick.fresh(),
+        ways        = pick::FRESH,
+    )
+    let started = time::Instant.now()
+    let mut driven: ?(DriveStats | failure::StartError) = none
+    let outcome = #alloc HostedOutcome.host_battle(&mut alloc, mode, 0, &fixture.battle, &fixture.net, 64, 16, none, { peer, steps =>
+        set driven = some(#alloc DriveStats.drive_headless(&mut alloc, fixture, peer, mode, frames, &mut driving, &mut feed_arena, started, steps, frame_pause_s, shot_pause_s))
+    }) orelse err { panic("host_battle: ${err}") }
+    let stats = (driven orelse panic("host listened on no port and reported no failure")) orelse err {
+        panic("drive_headless: ${err}")
+    }
+    let winner: ?int = if let ended = outcome.host.outcome then some(ended.winner) else none
+    let tick: ?int   = if let ended = outcome.host.outcome then some(ended.tick)   else none
+    return HeadlessResult(
+        host             = outcome.host,
+        held             = outcome.held,
+        joined           = outcome.joined,
+        frames_drawn     = stats.frames_drawn,
+        shots_taken      = stats.shots_taken,
+        orders_given     = stats.orders_given,
+        orders_acked     = stats.orders_acked,
+        orders_not_given = stats.orders_not_given,
+        blows            = stats.blows,
+        blows_hit        = stats.blows_hit,
+        blows_blocked    = stats.blows_blocked,
+        blows_missed     = stats.blows_missed,
+        struck_at        = stats.struck_at,
+        avatar_inputs_f2 = stats.avatar_inputs_f2,
+        avatar_inputs    = stats.avatar_inputs,
+        outcome_winner   = winner,
+        outcome_tick     = tick,
+    )
+}
+
+fn assert_steered_42_match(label: Str, a: *HeadlessResult, b: *HeadlessResult) {
+    assert(a.frames_drawn == 42 and b.frames_drawn == 42, "${label}: expected 42 drawn frames (${a.frames_drawn} vs ${b.frames_drawn})")
+    assert(a.host.ticks == a.joined + 21, "${label}: run A ticks ${a.host.ticks} != joined(${a.joined}) + 21")
+    assert(b.host.ticks == b.joined + 21, "${label}: run B ticks ${b.host.ticks} != joined(${b.joined}) + 21")
+    assert(a.host.ticks == b.host.ticks, "${label}: host ticks differ (${a.host.ticks} vs ${b.host.ticks})")
+    assert(a.host.agents > 0 and a.host.alive == b.host.alive and a.host.agents == b.host.agents, "${label}: alive/agents differ (${a.host.alive}/${a.host.agents} vs ${b.host.alive}/${b.host.agents})")
+    assert(a.orders_given == 1 and b.orders_given == 1, "${label}: expected 1 order given (${a.orders_given} vs ${b.orders_given})")
+    assert(a.orders_acked == 1 and b.orders_acked == 1, "${label}: expected 1 order acked (${a.orders_acked} vs ${b.orders_acked})")
+    assert(a.orders_not_given == 0 and b.orders_not_given == 0, "${label}: expected 0 orders refused (${a.orders_not_given} vs ${b.orders_not_given})")
+    assert(a.blows == 1 and b.blows == 1, "${label}: expected 1 blow (${a.blows} vs ${b.blows})")
+    assert(a.blows_hit + a.blows_blocked + a.blows_missed == 1, "${label}: run A blow verdict missing")
+    assert(b.blows_hit + b.blows_blocked + b.blows_missed == 1, "${label}: run B blow verdict missing")
+    assert(a.blows_hit == b.blows_hit and a.blows_blocked == b.blows_blocked and a.blows_missed == b.blows_missed, "${label}: blow verdicts differ")
+    assert(a.avatar_inputs_f2 == 2 and b.avatar_inputs_f2 == 2, "${label}: frame 2 avatar inputs must be 2 (${a.avatar_inputs_f2} vs ${b.avatar_inputs_f2})")
+    assert(a.avatar_inputs == 21 and a.avatar_inputs == b.avatar_inputs, "${label}: expected 21 total avatar inputs (${a.avatar_inputs} vs ${b.avatar_inputs})")
+}
 
 #alloc fn test_only_a_player_who_quit_leaves_their_seat() {
     let mut arena     = #alloc mem::Arena.create(1 * mem::MB)
     let mut allocator = mut arena.allocator()
     assert(quit(bench::Tally.make(&mut allocator, 1, 0, recording = false, keeps_rows = false)), "a player who quit keeps their seat")
     assert(not quit(failure::HostSilent(waited_s = 5.0)), "a player whose host fell silent is said to leave")
+}
+
+fn test_paces_host_only_for_own_bench_and_shots() {
+    let shots = stage::Mode.Shots(dir = "shots", every_s = 1.0)
+    assert(paces_host(stage::Mode.Bench, joined = false), "own host bench should pace its host")
+    assert(paces_host(shots, joined = false), "own host shots should pace its host")
+    assert(not paces_host(stage::Mode.Play, joined = false), "own host play follows real time")
+    assert(not paces_host(stage::Mode.Bench, joined = true), "joined bench follows remote host clock")
+    assert(not paces_host(shots, joined = true), "joined shots follow remote host clock")
+    assert(not paces_host(stage::Mode.Play, joined = true), "joined play follows remote host clock")
+}
+
+#alloc fn test_hosted_shots_repeatability_across_fast_and_15_fps_frames() {
+    let mut arena = #alloc mem::Arena.create(64 * mem::MB, name = "fixture")
+    let mut alloc = mut arena.allocator()
+    let fixture    = HeadlessFixture.load(&mut alloc)
+    let shots_mode = stage::Mode.Shots(dir = "unused", every_s = 0.25)
+    let shots_fast = #alloc run_hosted_headless(&fixture, shots_mode, 42, STEERED_SCRIPT_JSON, 0.0, 0.0)
+    let shots_slow = #alloc run_hosted_headless(&fixture, shots_mode, 42, STEERED_SCRIPT_JSON, 0.0667, 0.040)
+    let bench_fast = #alloc run_hosted_headless(&fixture, stage::Mode.Bench, 42, STEERED_SCRIPT_JSON, 0.0, 0.0)
+    assert_steered_42_match("shots_fast vs shots_slow", &shots_fast, &shots_slow)
+    assert_steered_42_match("shots_fast vs bench_fast", &shots_fast, &bench_fast)
+    assert(shots_fast.shots_taken == 3 and shots_slow.shots_taken == 3, "expected 3 shots over 42 frames at 0.25 s (${shots_fast.shots_taken} vs ${shots_slow.shots_taken})")
+}
+
+#alloc fn test_hosted_bench_repeatability_across_fast_and_15_fps_frames() {
+    let mut arena = #alloc mem::Arena.create(64 * mem::MB, name = "fixture")
+    let mut alloc = mut arena.allocator()
+    let fixture    = HeadlessFixture.load(&mut alloc)
+    let bench_fast = #alloc run_hosted_headless(&fixture, stage::Mode.Bench, 42, STEERED_SCRIPT_JSON, 0.0, 0.0)
+    let bench_slow = #alloc run_hosted_headless(&fixture, stage::Mode.Bench, 42, STEERED_SCRIPT_JSON, 0.0667, 0.0)
+    assert_steered_42_match("bench_fast vs bench_slow", &bench_fast, &bench_slow)
+}
+
+fn assert_full_skills_takeover_match(label: Str, a: *HeadlessResult, b: *HeadlessResult) {
+    assert(a.frames_drawn == 2041 and b.frames_drawn == 2041, "${label}: expected 2041 drawn frames (${a.frames_drawn} vs ${b.frames_drawn})")
+    assert(a.host.ticks == a.joined + 1020, "${label}: run A ticks ${a.host.ticks} != joined(${a.joined}) + 1020")
+    assert(b.host.ticks == b.joined + 1020, "${label}: run B ticks ${b.host.ticks} != joined(${b.joined}) + 1020")
+    assert(a.host.ticks == b.host.ticks, "${label}: host ticks differ (${a.host.ticks} vs ${b.host.ticks})")
+    assert(a.outcome_winner != none and a.outcome_winner == b.outcome_winner, "${label}: outcome winner differs (${a.outcome_winner} vs ${b.outcome_winner})")
+    assert(a.outcome_tick != none and a.outcome_tick == b.outcome_tick, "${label}: outcome tick differs (${a.outcome_tick} vs ${b.outcome_tick})")
+    assert(a.host.agents > 0 and a.host.alive < a.host.agents and a.host.alive == b.host.alive and a.host.agents == b.host.agents, "${label}: alive/agents differ (${a.host.alive}/${a.host.agents} vs ${b.host.alive}/${b.host.agents})")
+    assert(a.orders_given == b.orders_given and a.orders_acked == b.orders_acked, "${label}: orders differ (${a.orders_acked}/${a.orders_given} vs ${b.orders_acked}/${b.orders_given})")
+    assert(a.orders_not_given == 0 and b.orders_not_given == 0, "${label}: expected 0 orders refused (${a.orders_not_given} vs ${b.orders_not_given})")
+    assert(a.blows > 0 and a.blows == b.blows, "${label}: blows differ (${a.blows} vs ${b.blows})")
+    assert(a.blows_hit + a.blows_blocked + a.blows_missed == a.blows, "${label}: run A blow verdicts incomplete")
+    assert(b.blows_hit + b.blows_blocked + b.blows_missed == b.blows, "${label}: run B blow verdicts incomplete")
+    assert(a.blows_hit == b.blows_hit and a.blows_blocked == b.blows_blocked and a.blows_missed == b.blows_missed, "${label}: blow verdicts differ")
+    assert(a.struck_at > 0 and a.struck_at == b.struck_at, "${label}: blows struck at avatar differ (${a.struck_at} vs ${b.struck_at})")
+    assert(a.avatar_inputs_f2 == 2 and b.avatar_inputs_f2 == 2, "${label}: frame 2 avatar inputs must be 2 (${a.avatar_inputs_f2} vs ${b.avatar_inputs_f2})")
+    assert(a.avatar_inputs == 1021 and a.avatar_inputs == b.avatar_inputs, "${label}: expected 1021 avatar inputs (${a.avatar_inputs} vs ${b.avatar_inputs})")
+}
+
+#alloc fn test_hosted_shots_full_steered_battle_matches_with_png_stalls() {
+    let mut arena = #alloc mem::Arena.create(64 * mem::MB, name = "fixture")
+    let mut alloc = mut arena.allocator()
+    let fixture       = HeadlessFixture.load(&mut alloc)
+    let shots_mode    = stage::Mode.Shots(dir = "unused", every_s = 5.0)
+    let shots_fast    = #alloc run_hosted_headless(&fixture, shots_mode, 0, "", 0.0, 0.0)
+    let shots_stalled = #alloc run_hosted_headless(&fixture, shots_mode, 0, "", 0.0, 0.080)
+    assert_full_skills_takeover_match("shots_fast vs shots_stalled", &shots_fast, &shots_stalled)
+    assert(shots_fast.shots_taken == 7 and shots_stalled.shots_taken == 7, "expected 7 shots over 34.0 s at 5.0 s (${shots_fast.shots_taken} vs ${shots_stalled.shots_taken})")
+}
+
+#alloc fn test_hosted_shots_and_bench_full_steered_battle_match() {
+    let mut arena = #alloc mem::Arena.create(64 * mem::MB, name = "fixture")
+    let mut alloc = mut arena.allocator()
+    let fixture    = HeadlessFixture.load(&mut alloc)
+    let shots_mode = stage::Mode.Shots(dir = "unused", every_s = 5.0)
+    let shots_fast = #alloc run_hosted_headless(&fixture, shots_mode, 0, "", 0.0, 0.0)
+    let bench_fast = #alloc run_hosted_headless(&fixture, stage::Mode.Bench, 0, "", 0.0, 0.0)
+    assert_full_skills_takeover_match("shots_fast vs bench_fast", &shots_fast, &bench_fast)
+    assert(shots_fast.shots_taken == 7, "expected 7 shots over 34.0 s at 5.0 s, got ${shots_fast.shots_taken}")
+}
+
+// Meets a foe who strikes at once, and looks about while the two of them strike each other.
+let LOOKING_ABOUT_JSON = """
+{
+  "script": [
+    { "for_s": 3.0, "forward": 1.0, "right": 0.0, "turn_dps": 0.0, "pitch_dps": 4.0, "zoom_per_s": 0.0 },
+    { "for_s": 4.0, "forward": 0.0, "right": 0.2, "turn_dps": 6.0, "pitch_dps": -3.0, "zoom_per_s": 0.0 },
+    { "for_s": 4.0, "forward": 0.2, "right": -0.2, "turn_dps": -7.0, "pitch_dps": 2.0, "zoom_per_s": 0.0 }
+  ],
+  "script_asks": [
+    { "at_s": 0.1, "switch_view": true },
+    { "at_s": 4.0, "strike": "high" },
+    { "at_s": 6.0, "strike": "right" },
+    { "at_s": 8.0, "strike": "left" }
+  ]
+}
+"""
+
+// What a player aimed at in every frame of a battle, all they told the host of it and what came of it, as a number a
+// frame, and how the pictures they saw differ from where they looked.
+struct Aimed {
+    frames: Array[u64],
+    turned: int,
+    struck: int,
+    blows:  int,
+}
+
+fn add_floats(hashed: *mut digest::Digest, values: []f32) {
+    for value in values {
+        mut hashed.add_digest(u64(#bitcast(u32, value)))
+    }
+}
+
+// Fights the battle at `peer` in first person as `driving` says, with every frame drawn as the stage draws it, and with a
+// kick of `kick_rad` whichever way it goes.
+#alloc fn aim_through(fixture: *HeadlessFixture, alloc: *mut mem::Allocator, feed_arena: *mut mem::Arena, peer: udp::Peer, driving: *mut Driving, steps: ?*mut stepped::Steps, kick_rad: f32) -> Aimed {
+    let mode   = stage::Mode.Bench
+    let ground = terrain::Terrain.flat()
+    let bloody = blood::Look.load(mut alloc, "content/render") orelse err { panic("${err}") }
+    let rig    = {
+        let mut kicking = fixture.rig
+        set kicking.reactions.hit.first_person_kick.pitch_rad = kick_rad
+        set kicking.reactions.hit.first_person_kick.roll_rad  = kick_rad
+        kicking
+    }
+    let own client = fixture.join(mut alloc, peer, 0, mode) orelse err { panic("the client: ${err}") }
+    let started = time::Instant.now()
+    let joined  = #alloc join_battle(mut alloc, &mut client, mut driving, &rig, mut feed_arena, started, started, 0, steps) orelse err {
+        panic("the join: ${err}")
+    }
+    let mut battle_loop = joined orelse panic("a headless join was closed")
+    let mut out         = Array[battle_view::AgentView].with_len(mut alloc, client.agents())
+    let mut room        = Array[pose::Instance].with_len(mut alloc, client.blocks_most(&rig))
+    let mut bodies      = stage::Bodies.make(mut alloc, &rig, &bloody, pose::Detail.Full, &ground, client.agents())
+    let length_s = (driving.script orelse panic("nobody steers")).duration_s()
+    let total    = stage::fixed_steps(length_s)
+    let mut frames = Array[u64].with_cap(mut alloc, total)
+    let mut turned = 0
+    for drawn in 0..total {
+        let now   = stage::Now.at(f64(stage::fixed_at_s(drawn)), length_s, mode)
+        let asked = if let mut script = &mut driving.script {
+            (mut script.at(now.scene_s, stage::STEP_S))
+        } else {
+            controls::STILL
+        }
+        let frame = mut battle_loop.step(mut alloc, &mut client, mut driving, &rig, &fixture.marked, mut feed_arena, fixture.camera.lens, 1.7, now, stage::STEP_S, asked, screen_open = false, ui_owns_mouse = false, focus_lost = false, out = mut out.slice(0, out.len()), steps = steps) orelse err {
+            panic("frame ${drawn}: ${err}")
+        }
+        let given = frame.fed(&client, driving, marks = 0, standard = none, showing_s = 0.0, card = false, prompt = none, forces = NO_FORCES)
+        let shown = out.slice(0, given.agents)
+        mut bodies.take_in(&given, shown, given.view.eye, now, violence = false, drawn = true)
+        let camera                = mut bodies.seen_by(given.view, shown, given.inside, now, jolts = true, lens = fixture.camera.lens, near_m = 0.04, aspect = 1.8)
+        let inside: ?pose::Inside = if let one = given.inside {
+            some(pose::Inside(agent = one, clear_m = 0.04))
+        } else {
+            none
+        }
+        let _ = mut bodies.place(shown, now, none, inside, given.view.eye, violence = false, frame = none, placed = mut room.slice(0, room.len()), emitters = [])
+        if camera.target != given.view.target or camera.right.y != 0.0 {
+            set turned += 1
+        }
+        let seen = battle_loop.seen orelse panic("an order points into no view")
+        let mut hashed = digest::Digest.start()
+        mut hashed.add_floats([given.view.eye.x, given.view.eye.y, given.view.eye.z, given.view.target.x, given.view.target.y, given.view.target.z])
+        mut hashed.add_floats([seen.eye.x, seen.eye.y, seen.eye.z, seen.target.x, seen.target.y, seen.target.z, battle_loop.told_yaw])
+        for agent in shown {
+            mut hashed.add_floats([agent.x, agent.z, agent.heading, agent.trunk_yaw])
+        }
+        let told = client.avatar.said(mut alloc)
+        for steer in told.steers {
+            mut hashed.add_floats([f32(steer.x), f32(steer.y), f32(steer.face)])
+        }
+        for count in [told.newest, client.avatar.face, client.fought.blows, client.fought.hit, client.fought.blocked, client.fought.missed, client.fought.struck_hit, client.fought.struck_stood] {
+            mut hashed.add_digest(u64(count))
+        }
+        mut frames.push(mut alloc, hashed.value())
+    }
+    let fought = client.fought
+    served::close(own client, mut alloc, leaves = true)
+    return Aimed(frames = frames, turned = turned, struck = fought.struck_hit, blows = fought.blows)
+}
+
+#alloc fn aimed_with(fixture: *HeadlessFixture, alloc: *mut mem::Allocator, kick_rad: f32) -> Aimed {
+    let mut feed_arena = #alloc mem::Arena.create(8 * mem::MB, name = "headless feed")
+    let mut root = reader::Reader.open(mut alloc, "test_script", LOOKING_ABOUT_JSON) orelse err { panic("${err}") }
+    let mut script     = controls::Script.read(mut alloc, &mut root, "script")       orelse err { panic("${err}") }
+    mut script.aim(fixture.battle.content.melee.aims.slice(0, fixture.battle.content.melee.aims.len())) orelse err {
+        panic("${err}")
+    }
+    let mut driving = Driving(
+        camera      = &fixture.camera,
+        chase       = fixture.camera.chase(0.0),
+        script      = some(script),
+        tuning      = fixture.tuning,
+        played      = false,
+        looks       = false,
+        captured    = false,
+        cursor_down = 0.5,
+        screened    = false,
+        taken       = controls::NONE_TAKEN,
+        melee       = some(fixture.battle.content.melee),
+        pick        = pick::Pick.fresh(),
+        ways        = pick::FRESH,
+    )
+    let mut aimed: ?Aimed = none
+    let _ = #alloc HostedOutcome.host_battle(mut alloc, stage::Mode.Bench, 0, &fixture.battle, &fixture.net, 64, 16, none, { peer, steps =>
+        set aimed = some(#alloc aim_through(fixture, mut alloc, &mut feed_arena, peer, &mut driving, steps, kick_rad))
+    }) orelse err { panic("host_battle: ${err}") }
+    return aimed orelse panic("the host listened on no port")
+}
+
+#alloc fn test_what_the_player_aims_at_is_the_same_to_the_bit_with_the_picture_jolted() {
+    let mut arena = #alloc mem::Arena.create(256 * mem::MB, name = "fixture")
+    let mut alloc = mut arena.allocator()
+    let fixture = HeadlessFixture.load(&mut alloc, name = "spar")
+    let still   = #alloc aimed_with(&fixture, &mut alloc, 0.0)
+    let kicked  = #alloc aimed_with(&fixture, &mut alloc, 0.139)
+    assert(still.turned == 0, "${still.turned} pictures look elsewhere than the player does, without a kick")
+    assert(kicked.struck >= 2 and kicked.turned >= 10 and kicked.blows >= 2, "a player hit ${kicked.struck} times who struck ${kicked.blows} times saw only ${kicked.turned} pictures jolted")
+    assert(kicked.frames.len() == still.frames.len(), "the two fights have as many frames")
+    for at, frame in kicked.frames {
+        assert(frame == still.frames[at], "in frame ${at} the player aims, stands or strikes otherwise with the picture jolted")
+    }
+}
+
+// Has a new player watch the first `ticks` ticks of the battle hosted at `peer`, and gives the key they come back with.
+fn watch_ticks(fixture: *HeadlessFixture, alloc: *mut mem::Allocator, feed_arena: *mut mem::Arena, peer: udp::Peer, steps: ?*mut stepped::Steps, ticks: int) -> u64 | failure::StartError {
+    let own client = fixture.join(mut alloc, peer, 0, stage::Mode.Bench) orelse return
+    let mut views  = Array[battle_view::AgentView].with_len(mut alloc, client.agents())
+    for _ in 0..ticks {
+        if let mut paced = steps {
+            mut paced.join_tick()
+            set client.scene_s = some(paced.local_s(0.0))
+        }
+        let mut scratch = mut feed_arena.allocator()
+        let _ = mut client.take(mut alloc, &mut scratch, f32(1.0 / 30.0), mut views.slice(0, views.len())) orelse err {
+            panic("the client's socket failed: ${err}")
+        }
+        mut feed_arena.free_all()
+    }
+    let kept = client.key
+    served::close(own client, mut alloc, leaves = false)
+    return kept
+}
+
+// Joins the battle hosted at `peer`, and says of whom of its agents after `ticks` ticks the body `body` is drawn.
+fn drawn_of(fixture: *HeadlessFixture, alloc: *mut mem::Allocator, feed_arena: *mut mem::Arena, peer: udp::Peer, steps: ?*mut stepped::Steps, ticks: int, body: int) -> struct { avatar: int, agents: Array[int] } {
+    let own client = fixture.join(mut alloc, peer, 0, stage::Mode.Bench) orelse err { panic("the client: ${err}") }
+    let mut views  = Array[battle_view::AgentView].with_len(mut alloc, client.agents())
+    let mut agents = Array[int].with_cap(mut alloc, client.agents())
+    for tick in 0..ticks {
+        if let mut paced = steps {
+            mut paced.join_tick()
+            set client.scene_s = some(paced.local_s(0.0))
+        }
+        let mut scratch = mut feed_arena.allocator()
+        let taken = mut client.take(mut alloc, &mut scratch, f32(1.0 / 30.0), mut views.slice(0, views.len())) orelse err {
+            panic("the client's socket failed: ${err}")
+        }
+        if tick == ticks - 1 {
+            for view in views.slice(0, taken.agents) {
+                if view.kind == body {
+                    mut agents.push(mut alloc, view.agent)
+                }
+            }
+        }
+        mut feed_arena.free_all()
+    }
+    let avatar = client.avatar.agent
+    served::close(own client, mut alloc, leaves = true)
+    return struct(avatar = avatar, agents = agents)
+}
+
+// Who joins a battle in which their avatar has a kit of their own sees it on the avatar and on nobody else.
+#alloc fn test_who_joins_sees_the_own_kit_of_their_avatar() {
+    let mut arena      = #alloc mem::Arena.create(256 * mem::MB, name = "fixture")
+    let mut feed_arena = #alloc mem::Arena.create(8 * mem::MB, name = "headless feed")
+    let mut alloc      = mut arena.allocator()
+    let fixture = HeadlessFixture.load(&mut alloc, name = "own_kit")
+    let swords  = fixture.battle.content.troops.index_of_where({ troop =>
+        troop.id == "swordsman"
+    }) orelse panic("there are no swordsmen")
+    let sword = fixture.drawn.dress[swords].standing[0].kind_for(0)
+    let _ = #alloc HostedOutcome.host_battle(&mut alloc, stage::Mode.Bench, 0, &fixture.battle, &fixture.net, 64, 16, none, { peer, steps =>
+        let seen = drawn_of(&fixture, &mut alloc, &mut feed_arena, peer, steps, 60, sword)
+        assert(seen.agents.len() == 1 and seen.agents[0] == seen.avatar, "${seen.agents.len()} agents are drawn with a sword and a shield, the avatar being ${seen.avatar}")
+    }) orelse err { panic("host_battle: ${err}") }
+}
+
+// Carries datagrams between a client and its host, and loses all of each snapshot but its first datagram until the host's
+// tick `until`: a client that joins through it has some agents placed long before the others.
+struct Relay {
+    arena: *mut mem::Arena,
+    front: *mut udp::Socket,   // where the client finds the host
+    back:  *mut udp::Socket,   // where the host finds the client
+    host:  udp::Peer,
+    until: int,
+    stop:  *thread::AtomicBool,
+}
+
+fn carry(mut relay: Relay) -> bool {
+    let mut client: ?udp::Peer = none
+    let mut buf                = [2048]u8(fill = 0)
+    while not relay.stop.load() {
+        let mut alloc = mut relay.arena.allocator()
+        let mut idle  = true
+        let said = udp::receive(mut relay.front, &mut alloc, mut buf.slice(0, buf.len())) orelse return false
+        if said as udp::Step.Got {
+            set idle   = false
+            set client = some(said.value.from)
+            udp::send(relay.back, &mut alloc, relay.host, buf.slice(0, said.value.count)) orelse return false
+        }
+        let told = udp::receive(mut relay.back, &mut alloc, mut buf.slice(0, buf.len())) orelse return false
+        if told as udp::Step.Got {
+            set idle  = false
+            let bytes = buf.slice(0, told.value.count)
+            if let peer = client and not is_held(&mut alloc, bytes, relay.until) {
+                udp::send(relay.front, &mut alloc, peer, bytes) orelse return false
+            }
+        }
+        mut relay.arena.free_all()
+        if idle {
+            os::sleep(0.00005)
+        }
+    }
+    return true
+}
+
+fn is_held(alloc: *mut mem::Allocator, bytes: []u8, until: int) -> bool {
+    let heard = handshake::Downstream.read(mut alloc, bytes, handshake::VERSION) orelse return false
+    if heard as handshake::Downstream.News {
+        let read = header_code::read(heard.value)
+        return read.sound and read.header.avatar == none and read.header.tick < until
+    }
+    return false
+}
+
+// The blocks `bodies` draw of `views` in a frame at `now`, seen from `eye`, written into `room`.
+fn drawn_as(bodies: *mut stage::Bodies, given: *stage::Fed, views: []battle_view::AgentView, now: stage::Now, eye: vecmath::Vec3, room: *mut Array[pose::Instance]) -> []pose::Instance {
+    mut bodies.take_in(given, views, eye, now, violence = false, drawn = true)
+    let posed = mut bodies.place(views, now, none, none, eye, violence = false, frame = none, placed = mut room.slice(0, room.len()), emitters = [])
+    return room.slice(0, posed.blocks)
+}
+
+// How many of the blocks of `one` lie otherwise in `other`.
+fn moved(one: []pose::Instance, other: []pose::Instance) -> int {
+    assert(one.len() == other.len(), "a body has as many blocks whether it reacts or not: ${one.len()} and ${other.len()}")
+    let mut count = 0
+    for at, block in one {
+        let mut differs = false
+        for n, value in block.rows {
+            set differs = differs or value != other[at].rows[n]
+        }
+        if differs {
+            set count += 1
+        }
+    }
+    return count
+}
+
+// Joins the battle at `peer` as the player whose key is `key`, and draws its first frame and one a moment later, in which
+// a reaction begun in the first shows, with the same agents in both. What struck a body while the join waited for the
+// others must not show; only what came with the first frame itself may.
+#alloc fn draw_first_frames(fixture: *HeadlessFixture, alloc: *mut mem::Allocator, feed_arena: *mut mem::Arena, peer: udp::Peer, key: u64, steps: ?*mut stepped::Steps, held_ticks: int) {
+    let mode = stage::Mode.Bench
+    let own client  = fixture.join(mut alloc, peer, key, mode) orelse err { panic("the late client: ${err}") }
+    let mut driving = Driving(
+        camera      = &fixture.camera,
+        chase       = fixture.camera.chase(0.0),
+        script      = none,
+        tuning      = fixture.tuning,
+        played      = false,
+        looks       = false,
+        captured    = false,
+        cursor_down = 0.5,
+        screened    = false,
+        taken       = controls::NONE_TAKEN,
+        melee       = some(fixture.battle.content.melee),
+        pick        = pick::Pick.fresh(),
+        ways        = pick::FRESH,
+    )
+    let started = time::Instant.now()
+    let before  = if let paced = steps then paced.joined else 0
+    let joined  = #alloc join_battle(mut alloc, &mut client, &mut driving, &fixture.rig, mut feed_arena, started, started, 0, steps) orelse err {
+        panic("the late client's join: ${err}")
+    }
+    let mut battle_loop = joined orelse panic("a headless join was closed")
+    let waited_ticks = (if let paced = steps then paced.joined else 0) - before
+    assert(waited_ticks >= held_ticks, "the join was over after ${waited_ticks} ticks, though some agents were held back for ${held_ticks}")
+    let mut out = Array[battle_view::AgentView].with_len(mut alloc, client.agents())
+    let first = stage::Now.at(0.0, 60.0, mode)
+    let next  = stage::Now.at(0.1, 60.0, mode)
+    let frame = mut battle_loop.step(mut alloc, &mut client, &mut driving, &fixture.rig, &fixture.marked, mut feed_arena, fixture.camera.lens, 1.7, first, stage::STEP_S, controls::STILL, screen_open = false, ui_owns_mouse = false, focus_lost = false, out = mut out.slice(0, out.len()), steps = steps) orelse err {
+        panic("the late client's first frame: ${err}")
+    }
+    let given  = frame.fed(&client, &driving, marks = 0, standard = none, showing_s = 0.0, card = false, prompt = none, forces = NO_FORCES)
+    let views  = out.slice(0, frame.agents)
+    let waited = battle_loop.waited.slice(0, battle_loop.waited.len())
+    let struck = views.count_where({ view =>
+        view.react.seq != 0 and view.react.seq == waited[view.agent].react.seq
+    })
+    // the same frame without what came with it
+    let mut old = views.iter().into_array(mut alloc)
+    for mut view in &mut old {
+        set view.react = waited[view.agent].react
+    }
+    assert(struck > 0, "no body was struck in the ${waited_ticks} ticks that the join waited")
+    let bloody      = blood::Look.load(mut alloc, "content/render") orelse err { panic("${err}") }
+    let ground      = terrain::Terrain.flat()
+    let unmoved_rig = {
+        let mut rig = fixture.rig
+        set rig.reactions = reactions::OFF
+        rig
+    }
+    let blocks = client.blocks_most(&fixture.rig)
+    let mut room = Array[pose::Instance].with_len(mut alloc, blocks)
+    let mut base = Array[pose::Instance].with_len(mut alloc, blocks)
+    // the same again with one of them struck by a new blow as the frame came
+    let mut anew = old.iter().into_array(mut alloc)
+    let one = anew.iter().position({ view => view.react.seq != 0 }) orelse panic("no body was struck in the wait")
+    set anew[one].react.seq = battle_view::next_react_seq(anew[one].react.seq)
+    for case in [
+        struct(views = old.slice(0, old.len()), told = true, reacts = false),
+        struct(views = old.slice(0, old.len()), told = false, reacts = true),
+        struct(views = anew.slice(0, anew.len()), told = true, reacts = true),
+    ] {
+        let mut bodies  = stage::Bodies.make(mut alloc, &fixture.rig, &bloody, pose::Detail.Full, &ground, client.agents())
+        let mut unmoved = stage::Bodies.make(mut alloc, &unmoved_rig, &bloody, pose::Detail.Full, &ground, client.agents())
+        if case.told {
+            mut bodies.miss(waited)
+        }
+        let _ = drawn_as(&mut bodies, &given, case.views, first, frame.view.eye, &mut room)
+        let _ = drawn_as(&mut unmoved, &given, case.views, first, frame.view.eye, &mut base)
+        let count = moved(drawn_as(&mut bodies, &given, case.views, next, frame.view.eye, &mut room), drawn_as(&mut unmoved, &given, case.views, next, frame.view.eye, &mut base))
+        assert((count > 0) == case.reacts, "${count} blocks of the bodies move with a reaction, told of the wait: ${case.told}, ${struck} of them struck in it")
+    }
+    served::close(own client, mut alloc, leaves = false)
+}
+
+// A join waits until every agent is placed, and the ones placed first fight on meanwhile. The first frame that is drawn
+// must not have their bodies react to what struck them before it.
+#alloc fn test_a_player_who_joins_late_sees_no_body_react_to_what_struck_it_before() {
+    let mut arena = #alloc mem::Arena.create(768 * mem::MB, name = "fixture")
+    let mut alloc = mut arena.allocator()
+    let fixture = HeadlessFixture.load(&mut alloc, name = "render_gate_melee")
+    let mut feed_arena  = #alloc mem::Arena.create(32 * mem::MB, name = "headless feed")
+    let mut relay_arena = #alloc mem::Arena.create(1 * mem::MB, name = "relay")
+    let again_at   = 130
+    let held_ticks = 30
+    let _ = #alloc HostedOutcome.host_battle(&mut alloc, stage::Mode.Bench, 0, &fixture.battle, &fixture.net, 256, 64, none, { peer, steps =>
+        let key = watch_ticks(&fixture, &mut alloc, &mut feed_arena, peer, steps, again_at) orelse err {
+            panic("the client before it went away: ${err}")
+        }
+        let own front = udp::Socket.open(&mut alloc, udp::LOOPBACK, 0) orelse err { panic("relay: ${err}") }
+        let own back  = udp::Socket.open(&mut alloc, udp::LOOPBACK, 0) orelse err { panic("relay: ${err}") }
+        let stop = thread::AtomicBool(false)
+        let own relay = #alloc thread::spawn(carry, Relay(arena = &mut relay_arena, front = &mut front, back = &mut back, host = peer, until = again_at + held_ticks, stop = &stop))
+        #alloc draw_first_frames(&fixture, &mut alloc, &mut feed_arena, udp::Peer(address = udp::LOOPBACK, port = front.port), key, steps, held_ticks)
+        stop.store(true)
+        assert(thread::join(own relay), "the relay's sockets failed")
+        udp::close(own front)
+        udp::close(own back)
+    }) orelse err { panic("host_battle: ${err}") }
 }

@@ -4,16 +4,20 @@
 // holds per block only what the loop needs, and an agent's limbs are turned once for all of their blocks.
 import "std/math32"
 import "std/vecmath"
+import "../core/crew"
+import "../core/shapes/bodies"
+import "../core/shapes/poses"
 import "./atmosphere"
 import "./battle_view"
-import "./bodies"
+import "./bodies" as client_bodies
 import "./corpses"
 import "./faces"
 import "./glide"
 import "./idle"
 import "./look"
 import "./parry"
-import "./poses"
+import "./poses" as fight_poses
+import "./reactions"
 import "./sides"
 import "./sight"
 import "./terrain"
@@ -23,11 +27,15 @@ import "./terrain"
 // surface class (byte 0), agent seed (byte 1), side index, or face tile index for Face/Hair surfaces, or horse coat
 // index for Horse surfaces, or banner index for the Standard surface (byte 2), and part index (byte 3), plus the terrain
 // height under the agent so shaders get height-above-ground without recomputing the heightfield per vertex.
-// Metadata word for synthetic UI marker blocks (selection frames, order flags, avatar marks, fight results):
+// Metadata word for synthetic UI marker blocks (selection frames, order flags, avatar marks):
 // surface 17 (the unlit marker path in client/shaders.pmr, which also writes the coverage by which the post-process
 // pass keeps a marker's content colour) and part id 255, which no agent's block takes, so a marker never shares a
 // soldier's id.
 pub let MARK_META: u32 = 0xFF000011
+// Added to it, for a marker that is held at one place on the screen, before everything else: as it is, and with the arms
+// of the banner that its third byte says instead of its colour.
+pub let HELD: u32      = 1 << STAIN_SHIFT
+pub let HELD_ARMS: u32 = 2 << STAIN_SHIFT
 // The part ids an agent's blocks take, 0 to 254: 255 is the markers'.
 let AGENT_PART_IDS: u32 = 255
 
@@ -36,6 +44,7 @@ pub struct Instance {
     pub colour:   u32,
     pub meta:     u32,
     pub ground_y: f32,
+    pub spare:    u32,   // fills the last of the four texels that the shaders read a block from
 }
 
 // Whether agents take the form of their distance's tier, or all the nearest form: how a bench measures what the
@@ -57,6 +66,8 @@ pub struct Posed {
     pub agents_per_tier: [look::TIERS_MOST]int,
     pub blocks_per_tier: [look::TIERS_MOST]int,
 }
+
+let NONE_POSED = Posed(blocks = 0, unseen = 0, emitters = 0, agents_per_tier = [look::TIERS_MOST]int(fill = 0), blocks_per_tier = [look::TIERS_MOST]int(fill = 0))
 
 // The blocks of a frame as they are drawn: all of them cast a shadow, and the camera sees the first `seen`.
 pub struct Scene {
@@ -93,25 +104,203 @@ struct EmitterBinding {
 
 // Sparse binding from one architectural window block to its stable Tier-0 pane slot so window occupancy
 // and flicker stay invariant across LOD tier crossings, translations, rotations, and motion without bloating
-// `Part` or 60-byte `Instance`.
+// `Part` or 64-byte `Instance`.
 struct WindowBinding {
     part_index: int,
     slot:       u8,
 }
 
+// Precomputed per-body reaction metadata resolved once in `Rig.build` so hot posing needs no string lookups
+// and works identically whether `idle::Idle` is loaded or off.
+struct ReactBody {
+    human:        bool,
+    mounted:      bool,
+    bearer_rig:   bool,
+    two_handed:   bool,
+    has_leans:    bool,
+    keeps_clear:  bool,
+    hips_limb:    i8,
+    trunk_limb:   i8,
+    head_limb:    i8,
+    waist_limb:   i8,
+    arm_limb:     i8,
+    off_arm_limb: i8,
+    weapon_limb:  i8,
+    shield_limb:  i8,
+    waist_joint:  vecmath::Vec3,
+    neck_joint:   vecmath::Vec3,
+    shield_joint: vecmath::Vec3,
+    arm_joint:    vecmath::Vec3,
+    weapon_joint: vecmath::Vec3,
+}
+
+let FOOT_WAIST_JOINT     = vecmath::Vec3(0.0, 0.84, 0.0)
+let FOOT_NECK_JOINT      = vecmath::Vec3(0.0, 1.50, 0.0)
+let FOOT_SHIELD_JOINT    = vecmath::Vec3(0.32, 1.44, 0.0)
+let FOOT_ARM_JOINT       = vecmath::Vec3(-0.32, 1.44, 0.0)
+let FOOT_WEAPON_JOINT    = vecmath::Vec3(-0.34, 1.11, 0.36)
+let MOUNTED_WAIST_JOINT  = vecmath::Vec3(0.0, 0.85, 0.0)
+let MOUNTED_NECK_JOINT   = vecmath::Vec3(0.0, 1.51, 0.0)
+let MOUNTED_SHIELD_JOINT = vecmath::Vec3(0.32, 1.45, 0.0)
+let MOUNTED_ARM_JOINT    = vecmath::Vec3(-0.32, 1.45, 0.0)
+let MOUNTED_WEAPON_JOINT = vecmath::Vec3(-0.36, 1.12, 0.28)
+
+fn is_human_idle_part(part: bodies::IdlePart) -> bool {
+    return if part == {
+        bodies::IdlePart.Torso  => true
+        bodies::IdlePart.Cape   => true
+        bodies::IdlePart.LegL   => true
+        bodies::IdlePart.LegR   => true
+        bodies::IdlePart.SeatL  => true
+        bodies::IdlePart.SeatR  => true
+        bodies::IdlePart.Arm    => true
+        bodies::IdlePart.Shield => true
+        bodies::IdlePart.Weapon => true
+        else                    => false
+    }
+}
+
+fn is_upper_idle_part(part: bodies::IdlePart) -> bool {
+    return if part == {
+        bodies::IdlePart.Torso  => true
+        bodies::IdlePart.Cape   => true
+        bodies::IdlePart.Head   => true
+        bodies::IdlePart.Shield => true
+        bodies::IdlePart.Arm    => true
+        bodies::IdlePart.Weapon => true
+        else                    => false
+    }
+}
+
+fn limb_named(fought: *poses::Rig, name: Str) -> i8 {
+    let idx = fought.limbs.index_of_where({ limb => limb.id == name }) orelse return -1
+    return i8(idx)
+}
+
+// Whether `fought` parries through a branching carrier above its weapon arm chain (e.g. a two-handed
+// shaft parrying through trunk or hips), matching dev/fit_arms/spec.pmr#is_two_handed_parry_rig.
+fn is_two_handed_rig(fought: *poses::Rig) -> bool {
+    let parry = fought.parry orelse return false
+    let limbs = fought.limbs.slice(0, fought.limbs.len())
+    if parry.limb < 0 or parry.limb >= limbs.len() or fought.weapon < 0 or fought.weapon >= limbs.len() {
+        return false
+    }
+    return poses::carries(limbs, parry.limb, fought.weapon) and poses::carries_branch(limbs, parry.limb, fought.weapon)
+}
+
+fn ReactBody.resolve(fights: *poses::Poses, idling: *idle::Idle, rig: int, idle_ref: idle::ProfileRef, parts: []Part, after_horse: bool) -> ReactBody {
+    let mut has_human_part = false
+    let mut has_seat_part  = false
+    for part in parts {
+        if is_human_idle_part(part.idle) {
+            set has_human_part = true
+        }
+        if (part.idle == bodies::IdlePart.SeatL) or (part.idle == bodies::IdlePart.SeatR) {
+            set has_seat_part = true
+        }
+    }
+    let human            = (idle_ref as idle::ProfileRef.Human) or (rig >= 0) or has_human_part
+    let mounted          = human and (after_horse or has_seat_part)
+    let hips_limb: i8    = if rig >= 0 then limb_named(&fights.rigs[rig], "hips")    else -1
+    let trunk_limb: i8   = if rig >= 0 then limb_named(&fights.rigs[rig], "trunk")   else -1
+    let head_limb: i8    = if rig >= 0 then limb_named(&fights.rigs[rig], "head")    else -1
+    let arm_limb: i8     = if rig >= 0 then limb_named(&fights.rigs[rig], "arm")     else -1
+    let off_arm_limb: i8 = if rig >= 0 then limb_named(&fights.rigs[rig], "off_arm") else -1
+    let weapon_limb: i8  = if rig >= 0 then limb_named(&fights.rigs[rig], "weapon")  else -1
+    let shield_limb: i8  = if rig >= 0 then limb_named(&fights.rigs[rig], "shield")  else -1
+    let has_leans        = (rig >= 0) and (fights.rigs[rig].leans != none)
+    let keeps_clear      = if rig >= 0 {
+        if let parry = fights.rigs[rig].parry then parry.keeps_clear else false
+    } else {
+        false
+    }
+    let bearer_rig     = (rig >= 0) and (trunk_limb < 0) and (hips_limb < 0)
+    let two_handed     = (rig >= 0) and is_two_handed_rig(&fights.rigs[rig])
+    let waist_limb: i8 = if two_handed {
+        if let parry = fights.rigs[rig].parry then i8(parry.limb) else trunk_limb
+    } else {
+        trunk_limb
+    }
+    let mut waist_joint  = if mounted then MOUNTED_WAIST_JOINT  else FOOT_WAIST_JOINT
+    let mut neck_joint   = if mounted then MOUNTED_NECK_JOINT   else FOOT_NECK_JOINT
+    let mut shield_joint = if mounted then MOUNTED_SHIELD_JOINT else FOOT_SHIELD_JOINT
+    let mut arm_joint    = if mounted then MOUNTED_ARM_JOINT    else FOOT_ARM_JOINT
+    let mut weapon_joint = if mounted then MOUNTED_WEAPON_JOINT else FOOT_WEAPON_JOINT
+    if idle_ref as idle::ProfileRef.Human {
+        let prof         = &idling.profiles[idle_ref.index]
+        set waist_joint  = prof.waist_joint
+        set neck_joint   = prof.neck_joint
+        set shield_joint = prof.shield_joint
+        set arm_joint    = prof.arm_joint
+        set weapon_joint = prof.weapon_joint
+    } else if rig >= 0 {
+        let fought = &fights.rigs[rig]
+        if waist_limb >= 0 {
+            set waist_joint = fought.limbs[int(waist_limb)].joint
+        } else if hips_limb >= 0 {
+            set waist_joint = fought.limbs[int(hips_limb)].joint
+        }
+        if off_arm_limb >= 0 {
+            set shield_joint = fought.limbs[int(off_arm_limb)].joint
+        }
+        if arm_limb >= 0 {
+            set arm_joint = fought.limbs[int(arm_limb)].joint
+        }
+        if weapon_limb >= 0 {
+            set weapon_joint = fought.limbs[int(weapon_limb)].joint
+        }
+    }
+    return ReactBody(
+        human        = human,
+        mounted      = mounted,
+        bearer_rig   = bearer_rig,
+        two_handed   = two_handed,
+        has_leans    = has_leans,
+        keeps_clear  = keeps_clear,
+        hips_limb    = hips_limb,
+        trunk_limb   = trunk_limb,
+        head_limb    = head_limb,
+        waist_limb   = waist_limb,
+        arm_limb     = arm_limb,
+        off_arm_limb = off_arm_limb,
+        weapon_limb  = weapon_limb,
+        shield_limb  = shield_limb,
+        waist_joint  = waist_joint,
+        neck_joint   = neck_joint,
+        shield_joint = shield_joint,
+        arm_joint    = arm_joint,
+        weapon_joint = weapon_joint,
+    )
+}
+
+fn react_idle_chain(react_body: *ReactBody, part: bodies::IdlePart) -> Chain {
+    let waist = react_body.waist_joint
+    return if part as bodies::IdlePart.{
+        Torso  => chain_of([waist])
+        Cape   => chain_of([waist])
+        Head   => chain_of([react_body.neck_joint, waist])
+        Shield => if react_body.bearer_rig then chain_of([waist]) else chain_of([react_body.shield_joint, waist])
+        Arm    => chain_of([react_body.arm_joint, waist])
+        Weapon => chain_of([react_body.weapon_joint, react_body.arm_joint, waist])
+        else   => NO_CHAIN
+    }
+}
+
 // A body carried by a kind, at one tier: where it rides, its gait, its resolved face/coat pools, and the blocks of its form.
 struct Carried {
-    offset:        vecmath::Vec3,
-    radians_per_m: f32,                // gait phase per metre walked; 0 for a body carried still
-    gait_per_mps:  f32,                // the fraction of full gait one m/s gives
-    bob_m:         f32,
-    face_pool:     Array[u8],
-    coat_pool:     Array[u8],
-    rig:           int,                // which of the poses' rigs moves it, -1 for none
-    idle_ref:      idle::ProfileRef,   // which of idle::Idle's profiles moves it at rest
-    parts:         Array[Part],
-    emitters:      Array[EmitterBinding],
-    windows:       Array[WindowBinding],
+    offset:          vecmath::Vec3,
+    radians_per_m:   f32,                // gait phase per metre walked; 0 for a body carried still
+    gait_per_mps:    f32,                // the fraction of full gait one m/s gives
+    bob_m:           f32,
+    face_pool:       Array[u8],
+    coat_pool:       Array[u8],
+    rig:             int,                // which of the poses' rigs moves it, -1 for none
+    idle_ref:        idle::ProfileRef,   // which of idle::Idle's profiles moves it at rest
+    pin_parent_idle: bodies::IdlePart,   // idle group of the pin's parent limb, None when unpinned or untagged
+    react:           ReactBody,
+    parts:           Array[Part],
+    emitters:        Array[EmitterBinding],
+    windows:         Array[WindowBinding],
 }
 
 // What an agent of a kind sees from, as it holds its head at rest.
@@ -131,6 +320,8 @@ pub struct Rig {
     kind_blocks:       Array[int],              // maximum block count across all tiers per kind
     kind_emitters:     Array[int],              // maximum light emitter count across all tiers per kind
     kind_is_horse:     Array[bool],             // whether a kind carries an equine idle body
+    kind_is_human:     Array[bool],             // whether a kind carries a humanoid body in its nearest form
+    kind_has_shield:   Array[bool],             // whether a kind carries a shield limb in its nearest form
     kind_rig:          Array[int],              // which of the poses' rigs moves a body of the kind, -1 for none
     kind_eyes:         Array[?Eyes],            // none for a kind without a face
     kind_reach:        Array[f32],              // m from where an agent of the kind stands, within which all it is drawn with lies
@@ -141,6 +332,7 @@ pub struct Rig {
     laid:              Array[Array[Laid]],      // by kind, then mount: its corpse in the nearest form; empty for a kind that never falls
     pub fights:        poses::Poses,            // how the bodies' limbs move in a fight
     pub idling:        idle::Idle,
+    pub reactions:     reactions::Reactions,    // how humanoid bodies react to non-fatal combat events
     pub most_blocks:   int,                     // the most blocks one agent takes, at its fullest tier
     pub most_emitters: int,                     // the most light emitters one agent carries across all tiers
 }
@@ -175,16 +367,16 @@ fn along(point: vecmath::Vec3, chain: *Chain) -> f32 {
 // that the vertex shaders add to it (client/shaders.pmr).
 fn stirred_most(code: u32, height: f32, idling: *idle::Idle, atmo: ?*atmosphere::Atmosphere) -> f32 {
     let env = &idling.environment
-    if code == bodies::surface_code(bodies::Surface.Standard) {
+    if code == client_bodies::surface_code(bodies::Surface.Standard) {
         return 0.086 * env.standard_flutter * env.scale
     }
-    if code == bodies::surface_code(bodies::Surface.Banner) {
+    if code == client_bodies::surface_code(bodies::Surface.Banner) {
         return 0.126 * env.banner_flutter * env.scale
     }
-    if code == bodies::surface_code(bodies::Surface.Foliage) {
+    if code == client_bodies::surface_code(bodies::Surface.Foliage) {
         return (env.foliage_sway_m + (1.25 * env.foliage_rustle_m)) * env.scale
     }
-    if code == bodies::surface_code(bodies::Surface.Flame) {
+    if code == client_bodies::surface_code(bodies::Surface.Flame) {
         let swayed = if let lit = atmo {
             (lit.flame.wind_lean_m * env.scale) + (2.35 * lit.flame.flicker_amp_m)
         } else {
@@ -202,30 +394,109 @@ struct Under {
 }
 
 // How far from where its agent stands a block of `forms`, the bodies of a kind in each tier, may be drawn: along the
-// joints that the fights or the idling turn it about (`along`), and as far again as they, the gait and the wind move it.
-fn reach_of(forms: []Array[Carried], fights: *poses::Poses, idling: *idle::Idle, atmo: ?*atmosphere::Atmosphere) -> f32 {
+// joints that the fights, idling, or reactions turn it about (`along`), and as far again as they, the gait and the wind move it.
+fn reach_of(forms: []Array[Carried], fights: *poses::Poses, idling: *idle::Idle, atmo: ?*atmosphere::Atmosphere, reacts: *reactions::Reactions) -> f32 {
     let mut furthest: f32 = 0.0
     for tier, bodies in forms {
         let mut under: ?Under = none
         for body in bodies {
-            let idle_shift = idle::shift_most(idling, body.idle_ref)
+            let idle_shift    = idle::shift_most(idling, body.idle_ref)
+            let react_here    = (tier == 0) and reacts.enabled and body.react.human
+            let upper_react_m = if react_here {
+                reactions::shift_most_upper(reacts, mounted = body.react.mounted)
+            } else {
+                0.0
+            }
+            let shield_react_m = if react_here {
+                reactions::shift_most_shield(reacts, mounted = body.react.mounted)
+            } else {
+                0.0
+            }
+            let banner_react_m = if react_here {
+                reactions::shift_most_banner(reacts, mounted = body.react.mounted)
+            } else {
+                0.0
+            }
             let mut local: f32 = 0.0
+            let body_pin: ?poses::Pin = if body.rig >= 0 then fights.rigs[body.rig].pin else none
             for part in body.parts {
                 let mut fought            = NO_CHAIN
                 let mut fought_shift: f32 = 0.0
                 let mut limb              = part.limb
+                let mut has_off_arm_chain = false
+                let mut has_waist_limb    = false
                 while limb >= 0 {
                     let rig = &fights.rigs[body.rig]
+                    if (limb == int(body.react.off_arm_limb)) or (limb == int(body.react.shield_limb)) {
+                        set has_off_arm_chain = true
+                    }
+                    if limb == int(body.react.waist_limb) {
+                        set has_waist_limb = true
+                    }
                     link(&mut fought, rig.limbs[limb].joint)
-                    set fought_shift += poses::shift_most(fights, rig, limb)
+                    set fought_shift += rig.shift_most(limb)
                     set limb = rig.limbs[limb].parent
                 }
-                let idled = idle_chain(idling, body.idle_ref, part.idle, tier)
-                let posed = max(along(part.pivot, &fought) + fought_shift, along(part.pivot, &idled) + (if idled.count > 0 {
-                    idle_shift
+                if react_here and (part.limb >= 0) and (has_waist_limb or (part.limb != int(body.react.hips_limb))) {
+                    if body.react.bearer_rig {
+                        link(&mut fought, body.react.waist_joint)
+                    }
+                    if (body.react.shield_limb >= 0) and has_off_arm_chain {
+                        set fought_shift += shield_react_m
+                    } else if has_waist_limb or body.react.bearer_rig {
+                        set fought_shift += upper_react_m
+                    }
+                }
+                let posed = if let pin = body_pin and (part.limb == pin.upper or part.limb == pin.lower) {
+                    let rig = &fights.rigs[body.rig]
+                    let mut pin_idled = NO_CHAIN
+                    if part.limb == pin.lower {
+                        link(&mut pin_idled, rig.limbs[pin.lower].joint)
+                    }
+                    link(&mut pin_idled, rig.limbs[pin.upper].joint)
+                    let mut parent_idle_chain   = idle_chain(idling, body.idle_ref, body.pin_parent_idle, tier)
+                    let mut pin_idle_shift: f32 = if parent_idle_chain.count > 0 then idle_shift else 0.0
+                    if react_here and is_upper_idle_part(body.pin_parent_idle) {
+                        if parent_idle_chain.count == 0 {
+                            set parent_idle_chain = react_idle_chain(&body.react, body.pin_parent_idle)
+                        }
+                        set pin_idle_shift += if body.pin_parent_idle == bodies::IdlePart.Shield {
+                            if body.react.bearer_rig {
+                                banner_react_m
+                            } else if body.react.shield_limb >= 0 {
+                                shield_react_m
+                            } else {
+                                upper_react_m
+                            }
+                        } else {
+                            upper_react_m
+                        }
+                    }
+                    for idx in 0..parent_idle_chain.count {
+                        link(&mut pin_idled, parent_idle_chain.joints[idx])
+                    }
+                    max(along(part.pivot, &fought) + fought_shift, along(part.pivot, &pin_idled) + pin_idle_shift)
                 } else {
-                    0.0
-                }))
+                    let mut idled            = idle_chain(idling, body.idle_ref, part.idle, tier)
+                    let mut idled_shift: f32 = if idled.count > 0 then idle_shift else 0.0
+                    if react_here and is_upper_idle_part(part.idle) {
+                        if idled.count == 0 {
+                            set idled = react_idle_chain(&body.react, part.idle)
+                        }
+                        set idled_shift += if part.idle == bodies::IdlePart.Shield {
+                            if body.react.bearer_rig {
+                                banner_react_m
+                            } else if body.react.shield_limb >= 0 {
+                                shield_react_m
+                            } else {
+                                upper_react_m
+                            }
+                        } else {
+                            upper_react_m
+                        }
+                    }
+                    max(along(part.pivot, &fought) + fought_shift, along(part.pivot, &idled) + idled_shift)
+                }
                 let block = vecmath::length(part.centre) + (vecmath::length(part.size) * 0.5) + stirred_most(part.surface, part.size.y, idling, atmo)
                 set local = max(local, posed + block)
             }
@@ -323,12 +594,12 @@ fn flung_by(lying: *corpses::Corpses, reach: f32) -> f32 {
 
 // Whether nothing of `agent`, which stands or lies over ground at `ground_y`, can show in the frame `frame`. A body
 // that carries a light is always drawn, as what it lights may show.
-fn unshown(rig: *Rig, frame: ?sight::Sight, agent: battle_view::AgentView, ground_y: f32) -> bool {
+fn unshown(rig: *Rig, frame: ?sight::Sight, agent: battle_view::AgentView, kind: int, ground_y: f32) -> bool {
     let view = frame orelse return false
-    if rig.kind_emitters[agent.kind] > 0 {
+    if rig.kind_emitters[kind] > 0 {
         return false
     }
-    let reach = if agent.fell == none then rig.kind_reach[agent.kind] else rig.kind_fallen_reach[agent.kind]
+    let reach = if agent.fell == none then rig.kind_reach[kind] else rig.kind_fallen_reach[kind]
     return not view.may_show(vecmath::Vec3(agent.x, ground_y, agent.z), reach)
 }
 
@@ -402,9 +673,9 @@ fn mixed(from: *Moved, to: *Moved, share: f32) -> Moved {
     )
 }
 
-// The rig of `shapes` as `seen` tiers them and `painted` colours them, whose limbs move as `fights` and `idling` say, and
-// whose agents lie as `fallen` says once they fall.
-pub fn Rig.build(allocator: *mut mem::Allocator, shapes: *bodies::Bodies, seen: *look::Look, painted: []sides::Side, atlas: *faces::Faces, fights: poses::Poses, idling: idle::Idle, atmo: ?*atmosphere::Atmosphere, fallen: ?corpses::Corpses) -> Rig {
+// The rig of `shapes` as `seen` tiers them and `painted` colours them, whose limbs move as `fights`, `idling`, and
+// `reactions` say, and whose agents lie as `fallen` says once they fall.
+pub fn Rig.build(allocator: *mut mem::Allocator, shapes: *bodies::Bodies, seen: *look::Look, painted: []sides::Side, atlas: *faces::Faces, fights: poses::Poses, idling: idle::Idle, atmo: ?*atmosphere::Atmosphere, fallen: ?corpses::Corpses, reactions: reactions::Reactions = reactions::OFF) -> Rig {
     let tiers    = seen.tiers.len()
     let palettes = {
         let mut palettes = Array[u32].with_cap(mut allocator, painted.len() * shapes.colours.len())
@@ -421,6 +692,8 @@ pub fn Rig.build(allocator: *mut mem::Allocator, shapes: *bodies::Bodies, seen: 
     let mut kind_blocks       = Array[int].with_cap(mut allocator, shapes.kinds.len())
     let mut kind_emitters     = Array[int].with_cap(mut allocator, shapes.kinds.len())
     let mut kind_is_horse     = Array[bool].with_cap(mut allocator, shapes.kinds.len())
+    let mut kind_is_human     = Array[bool].with_cap(mut allocator, shapes.kinds.len())
+    let mut kind_has_shield   = Array[bool].with_cap(mut allocator, shapes.kinds.len())
     let mut kind_rig          = Array[int].with_cap(mut allocator, shapes.kinds.len())
     let mut kind_eyes         = Array[?Eyes].with_cap(mut allocator, shapes.kinds.len())
     let mut kind_reach        = Array[f32].with_cap(mut allocator, shapes.kinds.len())
@@ -435,6 +708,7 @@ pub fn Rig.build(allocator: *mut mem::Allocator, shapes: *bodies::Bodies, seen: 
             let mut bodies_carried = Array[Carried].with_cap(mut allocator, kind.mounts.len())
             let mut blocks         = 0
             let mut tier_emitters  = 0
+            let mut saw_horse      = false
             for mount in kind.mounts {
                 let body      = shapes.bodies[mount.body]
                 let form      = body.forms[tier]
@@ -555,20 +829,53 @@ pub fn Rig.build(allocator: *mut mem::Allocator, shapes: *bodies::Bodies, seen: 
                     Horse => set has_horse = true
                     else  => {}
                 }
+                let pin_parent_idle = if rig >= 0 {
+                    if let pin = fights.rigs[rig].pin {
+                        let parent_limb = fights.rigs[rig].limbs[pin.upper].parent
+                        let mut best         = bodies::IdlePart.None
+                        let mut best_depth   = 0
+                        let mut first_tagged = bodies::IdlePart.None
+                        for part in parts {
+                            if part.limb == parent_limb and part.idle != bodies::IdlePart.None {
+                                if first_tagged == bodies::IdlePart.None {
+                                    set first_tagged = part.idle
+                                }
+                                let depth = idle_chain(&idling, idle_ref, part.idle, tier).count
+                                if depth > 0 and (best_depth == 0 or depth < best_depth) {
+                                    set best       = part.idle
+                                    set best_depth = depth
+                                }
+                            }
+                        }
+                        if best_depth > 0 then best else first_tagged
+                    } else {
+                        bodies::IdlePart.None
+                    }
+                } else {
+                    bodies::IdlePart.None
+                }
+                let react_body = ReactBody.resolve(&fights, &idling, rig, idle_ref, parts.slice(0, parts.len()), saw_horse)
+                if (idle_ref as idle::ProfileRef.Horse) or parts.contains_where({ part =>
+                    part.idle == bodies::IdlePart.Barrel
+                }) {
+                    set saw_horse = true
+                }
                 set blocks        += parts.len()
                 set tier_emitters += emitters.len()
                 mut bodies_carried.push(mut allocator, Carried(
-                    offset        = mount.offset,
-                    radians_per_m = if mount.walks then math32::TAU / body.stride_m else 0.0,
-                    gait_per_mps  = 1.0 / body.full_gait_mps,
-                    bob_m         = if mount.walks then body.bob_m else 0.0,
-                    face_pool     = face_pool,
-                    coat_pool     = coat_pool,
-                    rig           = rig,
-                    idle_ref      = idle_ref,
-                    parts         = parts,
-                    emitters      = emitters,
-                    windows       = windows,
+                    offset          = mount.offset,
+                    radians_per_m   = if mount.walks then math32::TAU / body.stride_m else 0.0,
+                    gait_per_mps    = 1.0 / body.full_gait_mps,
+                    bob_m           = if mount.walks then body.bob_m else 0.0,
+                    face_pool       = face_pool,
+                    coat_pool       = coat_pool,
+                    rig             = rig,
+                    idle_ref        = idle_ref,
+                    pin_parent_idle = pin_parent_idle,
+                    react           = react_body,
+                    parts           = parts,
+                    emitters        = emitters,
+                    windows         = windows,
                 ))
             }
             mut carried.push(mut allocator, bodies_carried)
@@ -581,6 +888,8 @@ pub fn Rig.build(allocator: *mut mem::Allocator, shapes: *bodies::Bodies, seen: 
         mut kind_emitters.push(mut allocator, kind_most_emitters)
         let forms = carried.slice(carried.len() - tiers, carried.len())
         let nearest: Array[Carried] = carried[carried.len() - tiers]
+        mut kind_is_human.push(mut allocator, nearest.contains_where({ body => body.react.human }))
+        mut kind_has_shield.push(mut allocator, nearest.contains_where({ body => body.react.shield_limb >= 0 }))
         mut kind_eyes.push(mut allocator, if let face = shapes.face_of(index) {
             some(Eyes.make(mut allocator, nearest.slice(0, nearest.len()), face))
         } else {
@@ -591,7 +900,7 @@ pub fn Rig.build(allocator: *mut mem::Allocator, shapes: *bodies::Bodies, seen: 
         } else {
             Array[Laid].with_cap(mut allocator, 0)
         }
-        let standing = reach_of(forms, &fights, &idling, atmo)
+        let standing = reach_of(forms, &fights, &idling, atmo, &reactions)
         mut kind_reach.push(mut allocator, standing)
         mut kind_fallen_reach.push(mut allocator, if let lying = &fallen {
             let lain = max(standing, lain_reach(corpse.slice(0, corpse.len()), lying, &idling, atmo))
@@ -623,6 +932,8 @@ pub fn Rig.build(allocator: *mut mem::Allocator, shapes: *bodies::Bodies, seen: 
         kind_blocks       = kind_blocks,
         kind_emitters     = kind_emitters,
         kind_is_horse     = kind_is_horse,
+        kind_is_human     = kind_is_human,
+        kind_has_shield   = kind_has_shield,
         kind_rig          = kind_rig,
         kind_eyes         = kind_eyes,
         kind_reach        = kind_reach,
@@ -633,6 +944,7 @@ pub fn Rig.build(allocator: *mut mem::Allocator, shapes: *bodies::Bodies, seen: 
         laid              = laid,
         fights            = fights,
         idling            = idling,
+        reactions         = reactions,
         most_blocks       = most,
         most_emitters     = most_emitters,
     )
@@ -649,6 +961,15 @@ pub fn add_palette(rig: *mut Rig, allocator: *mut mem::Allocator, palette: []u32
 }
 
 let IDLE_FRAMES_MOST = 22
+
+// Where the limbs and stirring parts of the man being posed go.
+struct Limbs {
+    moved:      [poses::LIMBS_MOST]Moved,
+    gait:       [poses::LIMBS_MOST]f32,   // how much of the walk's swing each takes
+    idle:       [IDLE_FRAMES_MOST]Moved,
+    react:      [IDLE_FRAMES_MOST]Moved,
+    react_eval: reactions::Eval,
+}
 
 fn idle_bit(part: bodies::IdlePart) -> u32 {
     return u32(1) << u32(int(part))
@@ -981,7 +1302,7 @@ fn apply_cloth_idle(
 }
 
 // Where in an instance's metadata its stain begins; the shaders read the surface code from the bits below.
-let STAIN_SHIFT = 5
+pub let STAIN_SHIFT = 5
 
 // What the metadata and tint of an agent's blocks say of it.
 struct Marks {
@@ -1035,18 +1356,18 @@ fn body(marks: *Marks, body: *Carried, hash: u64) -> BodyMarks {
 // The code of `surface`, which must leave free the bits of its byte that carry the stain.
 // panics: it does not, so the shaders would take it for another
 fn shaded_code(surface: bodies::Surface) -> u32 {
-    let code = bodies::surface_code(surface)
+    let code = client_bodies::surface_code(surface)
     assert(code < (1 << STAIN_SHIFT), "surface code ${code} runs into the bits of the stain")
     return code
 }
 
 // The metadata word of the agent's block numbered `part_id`, of the surface class `surface`.
 fn meta(marks: BodyMarks, surface: u32, part_id: u32) -> u32 {
-    let slot = if surface == bodies::surface_code(bodies::Surface.Face) or surface == bodies::surface_code(bodies::Surface.Hair) {
+    let slot = if surface == client_bodies::surface_code(bodies::Surface.Face) or surface == client_bodies::surface_code(bodies::Surface.Hair) {
         marks.face
-    } else if surface == bodies::surface_code(bodies::Surface.Horse) {
+    } else if surface == client_bodies::surface_code(bodies::Surface.Horse) {
         marks.coat
-    } else if surface == bodies::surface_code(bodies::Surface.Standard) {
+    } else if surface == client_bodies::surface_code(bodies::Surface.Standard) {
         marks.standard
     } else {
         marks.side
@@ -1061,6 +1382,7 @@ struct Laid {
     build:   int,             // which of the corpses' builds
     offset:  vecmath::Vec3,   // where its kind carries it
     parts:   Array[Part],     // its blocks as it stands, but for those its build loses
+    kept:    Array[int],      // per block, which of the standing body's it is
     part_of: Array[int],      // per block, the part of the build it is of, -1 for the body
     falls:   Array[int],      // per fall of the build, which of `sprawls` is its first
     sprawls: Array[Sprawled],
@@ -1123,7 +1445,7 @@ fn lay_kind(allocator: *mut mem::Allocator, lying: *corpses::Corpses, shapes: *b
                 mut sprawls.push(mut allocator, Sprawled.lay(mut allocator, build, &fall, &sprawl, parts, part_of))
             }
         }
-        mut laid.push(mut allocator, Laid(build = index, offset = mount.offset, parts = parts, part_of = part_of, falls = falls, sprawls = sprawls, cuts = cuts))
+        mut laid.push(mut allocator, Laid(build = index, offset = mount.offset, parts = parts, kept = kept, part_of = part_of, falls = falls, sprawls = sprawls, cuts = cuts))
     }
     return laid
 }
@@ -1131,7 +1453,7 @@ fn lay_kind(allocator: *mut mem::Allocator, lying: *corpses::Corpses, shapes: *b
 fn Sprawled.lay(allocator: *mut mem::Allocator, build: *corpses::Build, fall: *corpses::Fall, sprawl: *corpses::Sprawl, parts: []Part, part_of: []int) -> Sprawled {
     let body   = move_joint(&UNMOVED, vecmath::Vec3(0.0, 0.0, 0.0), poses::Spin.of(fall.turn))
     let lies   = Strewn.lay(mut allocator, build, &body, sprawl, parts, part_of)
-    let frames = lies.frames(build, &body, 1.0)
+    let frames = lies.frames(build, &body, 1.0, none)
     let blocks = place_lying(mut allocator, &body, &frames, parts, part_of)
     let stumps: Array[[corpses::WOUND_BLOCKS]Instance] = build.cuts.iter().map_into_array(mut allocator, { cut =>
         place_wound(&body, cut.stump)
@@ -1171,8 +1493,9 @@ fn Strewn.lay(allocator: *mut mem::Allocator, build: *corpses::Build, body: *Mov
     return Strewn(turns = turns, lifts = lifts)
 }
 
-// The frames of the parts `share` of the way from how the body holds them to how they lie, by part.
-fn frames(lies: *Strewn, build: *corpses::Build, body: *Moved, share: f32) -> [corpses::PARTS_MOST]Moved {
+// The frames of the parts `share` of the way from how the body holds them to how they lie, by part, off that as far as what
+// is left of how the agent `stood` has them.
+fn frames(lies: *Strewn, build: *corpses::Build, body: *Moved, share: f32, stood: ?*Stood) -> [corpses::PARTS_MOST]Moved {
     let mut frames = [corpses::PARTS_MOST]Moved(fill = UNMOVED)
     for part in 0..build.parts.len() {
         set frames[part] = part_frame(build, part, body, &frames, if share < 1.0 {
@@ -1181,6 +1504,16 @@ fn frames(lies: *Strewn, build: *corpses::Build, body: *Moved, share: f32) -> [c
             lies.turns[part]
         })
         set frames[part].base.y += lies.lifts[part] * share
+    }
+    let last  = stood orelse return frames
+    let lying = frames
+    for part, held in build.parts {
+        // it turns back as it was off the body, for off its hand a spear held overarm would whirl round on the way, and its
+        // joint goes with what carries it, which would else come off it
+        set frames[part] = move_joint(&lying[part], held.joint, last.fading(part, held))
+        if held.parent >= 0 {
+            set frames[part].base = frames[part].base + saddle_carry(&frames[held.parent], held.joint).base - saddle_carry(&lying[held.parent], held.joint).base
+        }
     }
     return frames
 }
@@ -1237,7 +1570,7 @@ fn Severed.lay(allocator: *mut mem::Allocator, build: *corpses::Build, cut: *cor
     let taken: Array[bool] = part_of.iter().map_into_array(mut allocator, { other => carries(build, cut.part, other) })
     let body               = over_origin(joint, 0.0, poses::STILL)
     let lies               = Strewn.lay(mut allocator, build, &body, &cut.rests, parts, part_of)
-    let frames             = lies.frames(build, &body, 1.0)
+    let frames             = lies.frames(build, &body, 1.0, none)
     let blocks             = place_lying(mut allocator, &body, &frames, parts, part_of)
     return Severed(cut = cut.cut, part = cut.part, taken = taken, lies = lies, blocks = blocks, end = place_wound(&frames[cut.part], cut.end))
 }
@@ -1264,14 +1597,14 @@ fn over_origin(joint: vecmath::Vec3, height: f32, spin: poses::Spin) -> Moved {
     return move_joint(&raised, joint, spin)
 }
 
-fn place_at_rest(frame: *Moved, part: Part) -> Instance {
+fn place_at_rest(frame: *Moved, part: *Part) -> Instance {
     return place_moved(frame, part.rest_cos, part.rest_sin, part, 0, 0, 0.0)
 }
 
 // The blocks of a body, each in the frame of its part, one of `frames`, or in the body's own.
 fn place_lying(allocator: *mut mem::Allocator, body: *Moved, frames: *[corpses::PARTS_MOST]Moved, parts: []Part, part_of: []int) -> Array[Instance] {
     let mut blocks = Array[Instance].with_cap(mut allocator, parts.len())
-    for index, block in parts {
+    for index, block in &parts {
         let part = part_of[index]
         mut blocks.push(mut allocator, place_at_rest(if part < 0 then body else &frames[part], block))
     }
@@ -1294,6 +1627,7 @@ fn place_slab(frame: *Moved, slab: corpses::Slab) -> Instance {
         colour   = 0,
         meta     = 0,
         ground_y = 0.0,
+        spare    = 0,
     )
 }
 
@@ -1305,7 +1639,7 @@ fn bottom_of(block: Instance) -> f32 {
 // How high the lowest of the blocks `counts` picks by their index is, moved by `frame`: NOTHING_LOW when it picks none.
 fn lowest_of(frame: *Moved, parts: []Part, counts: #block(index: int) -> bool) -> f32 {
     let mut lowest = NOTHING_LOW
-    for index, block in parts {
+    for index, block in &parts {
         if counts(index) {
             set lowest = min(lowest, bottom_of(place_at_rest(frame, block)))
         }
@@ -1327,15 +1661,17 @@ struct Bed {
     slope_z: f32,
 }
 
-fn Bed.at(ground: *terrain::Terrain, x: f32, z: f32, y: f32, facing: f32) -> Bed {
+// `lies` is how far what is on it lies rather than stands, which slopes it only that much.
+fn Bed.at(ground: *terrain::Terrain, x: f32, z: f32, facing: f32, lies: f32) -> Bed {
+    let y = terrain::height_at(ground, x, z)
     return Bed(
         cos     = cos(facing),
         sin     = sin(facing),
         x       = x,
         y       = y,
         z       = z,
-        slope_x = terrain::height_at(ground, x + 1.0, z) - y,
-        slope_z = terrain::height_at(ground, x, z + 1.0) - y,
+        slope_x = (terrain::height_at(ground, x + 1.0, z) - y) * lies,
+        slope_z = (terrain::height_at(ground, x, z + 1.0) - y) * lies,
     )
 }
 
@@ -1363,6 +1699,7 @@ fn settled(bed: Bed, block: Instance, colour: u32, meta: u32) -> Instance {
         colour   = colour,
         meta     = meta,
         ground_y = ground_y,
+        spare    = 0,
     )
 }
 
@@ -1400,7 +1737,7 @@ fn went_down(rig: *Rig, lying: *corpses::Corpses, agent: battle_view::AgentView,
 }
 
 // How the body `laid`, numbered `nth` of the fallen `agent`'s, goes down, and the ground it is over `share` of the way.
-fn lain(went: *Went, lying: *corpses::Corpses, laid: *Laid, nth: int, agent: battle_view::AgentView, share: f32, ground: *terrain::Terrain) -> struct { down: Down, bed: Bed } {
+fn lain(went: *Went, lying: *corpses::Corpses, laid: *Laid, nth: int, agent: battle_view::AgentView, share: f32, lies: f32, ground: *terrain::Terrain) -> struct { down: Down, bed: Bed } {
     // whoever rode lies clear of the mount, beyond the side it went down on
     let down   = if nth == 0 then went.first else Down.of(&lying.builds[laid.build], agent.heading, went.first.top)
     let head_c = cos(agent.heading)
@@ -1410,7 +1747,7 @@ fn lain(went: *Went, lying: *corpses::Corpses, laid: *Laid, nth: int, agent: bat
     let x = agent.x + (((head_c * laid.offset.x) + (head_s * laid.offset.z)) * kept) + (sin(went.first.top) * thrown)
     let z = agent.z + (((head_c * laid.offset.z) - (head_s * laid.offset.x)) * kept) + (cos(went.first.top) * thrown)
     let facing = agent.heading + (corpses::wrapped(down.facing - agent.heading) * share)
-    return struct(down = down, bed = Bed.at(ground, x, z, terrain::height_at(ground, x, z), facing))
+    return struct(down = down, bed = Bed.at(ground, x, z, facing, lies))
 }
 
 // The sprawl of the fall numbered `fall` that an agent's lot has its body lie in.
@@ -1428,7 +1765,7 @@ pub fn lies_at(rig: *Rig, agent: battle_view::AgentView, fell: battle_view::Fell
     let bodies = &rig.laid[agent.kind]
     let nth    = bodies.len() - 1
     let laid   = &bodies[nth]
-    let lain   = went.lain(lying, laid, nth, agent, 1.0, ground)
+    let lain   = went.lain(lying, laid, nth, agent, 1.0, 1.0, ground)
     let sprawl = laid.sprawl_of(&lying.builds[laid.build], lain.down.fall, lot)
     let mut x: f32     = 0.0
     let mut z: f32     = 0.0
@@ -1468,9 +1805,99 @@ fn far_corpse(rig: *Rig, agent: battle_view::AgentView, fell: battle_view::Fell)
     return drawn
 }
 
-// Places the corpse of the fallen `agent` in the nearest form into `out` from `start`, and says how many blocks it took: its
-// own body, or its mount and it thrown clear, lying where they fell once they have toppled, and what the blow severed.
-fn lay_corpse(rig: *Rig, agent: battle_view::AgentView, fell: battle_view::Fell, hash: u64, stain: u8, ground: *terrain::Terrain, violence: bool, mut out: []mut Instance, start: int) -> int {
+// How a fallen was drawn as it died, which it falls from. The matrices are of the body being laid, against how it stood.
+struct Stood {
+    left:   f32,                                  // how much of that still shows, 1 as it dies
+    placed: [STOOD_MOST]Instance,                 // its blocks, body by body
+    blocks: [bodies::BLOCKS_MOST]vecmath::Mat4,   // those that body keeps
+    held:   [HELD_MOST]vecmath::Mat4,             // what moved the body from its rest, then each part of its build
+    undone: [HELD_MOST]vecmath::Mat4,             // what moves them back
+}
+
+let STOOD_MOST = bodies::MOUNTS_MOST * bodies::BLOCKS_MOST
+let HELD_MOST  = corpses::PARTS_MOST + 1
+
+// Takes up the body `laid` of `build`, whose blocks were placed from `first` as it stood at `at` and faced `heading`.
+fn take_up(stood: *mut Stood, laid: *Laid, build: *corpses::Build, first: int, at: vecmath::Vec3, heading: f32) {
+    let back = vecmath::Mat4.rotation_y(-heading) * vecmath::Mat4.translation(vecmath::Vec3(-at.x, -at.y, -at.z))
+    for index, from in laid.kept {
+        set stood.blocks[index] = back * matrix_of(stood.placed[first + from])
+    }
+    // the body itself is what the parts are held against
+    set stood.held[0]   = vecmath::Mat4.identity()
+    set stood.undone[0] = vecmath::Mat4.identity()
+    for part, held in build.parts {
+        // a part moves as its first block does, and one that has none as what carries it
+        set stood.held[part + 1] = if let block = laid.part_of.index_of(part) {
+            stood.blocks[block] * undo(matrix_of(place_at_rest(&UNMOVED, &laid.parts[block])))
+        } else {
+            stood.held[held.parent + 1]
+        }
+        set stood.undone[part + 1] = undo(stood.held[part + 1])
+    }
+}
+
+fn matrix_of(block: Instance) -> vecmath::Mat4 {
+    let r = block.rows
+    return vecmath::Mat4(elements = [r[0], r[4], r[8], 0.0, r[1], r[5], r[9], 0.0, r[2], r[6], r[10], 0.0, r[3], r[7], r[11], 1.0])
+}
+
+// What undoes `moved`, which only turns, stretches and shifts: the inverse of any matrix would take most of a fall's time.
+fn undo(moved: vecmath::Mat4) -> vecmath::Mat4 {
+    let m    = moved.elements
+    let a    = vecmath::Vec3(m[0], m[1], m[2])
+    let b    = vecmath::Vec3(m[4], m[5], m[6])
+    let c    = vecmath::Vec3(m[8], m[9], m[10])
+    let at   = vecmath::Vec3(m[12], m[13], m[14])
+    let size = vecmath::dot(a, vecmath::cross(b, c))
+    let x    = vecmath::cross(b, c) / size
+    let y    = vecmath::cross(c, a) / size
+    let z    = vecmath::cross(a, b) / size
+    return vecmath::Mat4(elements = [x.x, y.x, z.x, 0.0, x.y, y.y, z.y, 0.0, x.z, y.z, z.z, 0.0, -vecmath::dot(x, at), -vecmath::dot(y, at), -vecmath::dot(z, at), 1.0])
+}
+
+// How far off the body the part `part` still is, and its joint off where what carries it has that. It is turned as a whole,
+// for an arm on its way down from over the head would shrink to nothing if its matrix were blended.
+fn fading(stood: *Stood, part: int, held: corpses::Part) -> poses::Spin {
+    let off     = stood.held[part + 1]
+    let turn    = vecmath::normalize(vecmath::Quat.from_mat4(off))
+    let stretch = blended(vecmath::Mat4.identity(), vecmath::Mat4.from_quat(vecmath::conjugate(turn)) * off, stood.left)
+    let mut spin = spin_of(vecmath::Mat4.from_quat(vecmath::slerp(vecmath::Quat.identity(), turn, stood.left)) * stretch)
+    set spin.shift = (vecmath::transform_point(off, held.joint) - vecmath::transform_point(stood.held[held.parent + 1], held.joint)) * stood.left
+    return spin
+}
+
+fn blended(from: vecmath::Mat4, to: vecmath::Mat4, share: f32) -> vecmath::Mat4 {
+    let mut between = from
+    for at, end in to.elements {
+        set between.elements[at] += (end - from.elements[at]) * share
+    }
+    return between
+}
+
+fn spin_of(matrix: vecmath::Mat4) -> poses::Spin {
+    let m = matrix.elements
+    return poses::Spin(r00 = m[0], r01 = m[4], r02 = m[8], r10 = m[1], r11 = m[5], r12 = m[9], r20 = m[2], r21 = m[6], r22 = m[10], shift = vecmath::Vec3(m[12], m[13], m[14]))
+}
+
+// The block numbered `index` of a falling body in the `frame` of its part, or of the body, off that as a stride, a breath or
+// a saddle had it when `stood`.
+fn place_falling(laid: *Laid, index: int, frame: *Moved, stood: ?*Stood) -> Instance {
+    let last  = stood orelse return place_at_rest(frame, &laid.parts[index])
+    let still = blended(matrix_of(place_at_rest(&UNMOVED, &laid.parts[index])), last.undone[laid.part_of[index] + 1] * last.blocks[index], last.left)
+    let m     = move_joint(frame, vecmath::Vec3(0.0, 0.0, 0.0), spin_of(still))
+    return Instance(rows = [m.m00, m.m01, m.m02, m.base.x, m.m10, m.m11, m.m12, m.base.y, m.m20, m.m21, m.m22, m.base.z], colour = 0, meta = 0, ground_y = 0.0, spare = 0)
+}
+
+// Which of what may be cut from the body `laid` is `severed`, if that is of this one.
+fn cut_at(laid: *Laid, severed: ?int) -> ?int {
+    let gone = severed orelse return none
+    return laid.cuts.index_of_where({ cut => cut.cut == gone })
+}
+
+// Places the corpse of the fallen `agent` in the nearest form into `out`, its own alone, and says how many blocks it took: its
+// body, or its mount and it thrown clear, lying where they fell once they have toppled, and what the blow severed.
+fn lay_corpse(rig: *Rig, agent: battle_view::AgentView, fell: battle_view::Fell, hash: u64, stain: u8, ground: *terrain::Terrain, violence: bool, stood: *mut Stood, mut out: []mut Instance) -> int {
     let lying   = rig.lying_of()
     let lot     = corpses::lot_of(agent.agent)
     let went    = rig.went_down(lying, agent, fell, lot)
@@ -1479,38 +1906,45 @@ fn lay_corpse(rig: *Rig, agent: battle_view::AgentView, fell: battle_view::Fell,
     let share   = square(min(fell.since_s / lying.topple_s, 1.0))
     let marks   = Marks.of(agent, hash, stain)
     let palette = agent.paint * rig.colours
+    let lies    = 1.0 - stood.left
+    let last    = if stood.left > 0.0 then some(stood) else none
     let mut part_id: u32 = 1
-    let mut next         = start
+    let mut next         = 0
+    let mut stood_at     = 0
     for nth, laid in rig.laid[agent.kind] {
         let build  = &lying.builds[laid.build]
         let body   = &rig.carried[agent.kind * rig.tiers][nth]
         let head_c = cos(agent.heading)
         let head_s = sin(agent.heading)
-        let lain   = went.lain(lying, laid, nth, agent, share, ground)
+        let lain   = went.lain(lying, laid, nth, agent, share, lies, ground)
         let down   = lain.down
         let bed    = lain.bed
         let kept   = 1.0 - share
+        let stands = if last == none then bed else went.lain(lying, laid, nth, agent, 0.0, 0.0, ground).bed
+        if last != none {
+            mut stood.take_up(laid, build, stood_at, vecmath::Vec3(stands.x, stands.y + laid.offset.y, stands.z), agent.heading)
+        }
         let look   = marks.body(body, hash)
         let fall   = &build.falls[down.fall]
         let sprawl = laid.sprawl_of(build, down.fall, lot)
-        let cut    = if let gone = severed then laid.cuts.index_of_where({ cut => cut.cut == gone }) else none
+        let cut    = laid.cut_at(severed)
         let first  = next
         let mut moving = UNMOVED
         if share < 1.0 {
             set moving = move_joint(&UNMOVED, vecmath::Vec3(0.0, 0.0, 0.0), poses::Spin.of(poses::blend(poses::REST, fall.turn, share)))
             set moving.base.y += laid.offset.y * kept
-            let frames = sprawl.lies.frames(build, &moving, share)
-            for index, block in laid.parts {
+            let frames = sprawl.lies.frames(build, &moving, share, last)
+            for index, block in &laid.parts {
                 let part      = laid.part_of[index]
-                set out[next] = settled(bed, place_at_rest(if part < 0 {
+                set out[next] = settled(bed, laid.place_falling(index, if part < 0 {
                     &moving
                 } else {
                     &frames[part]
-                }, block), rig.palettes[palette + block.colour] | marks.tint, look.meta(block.surface, part_id + u32(index)))
+                }, last), rig.palettes[palette + block.colour] | marks.tint, look.meta(block.surface, part_id + u32(index)))
                 set next += 1
             }
         } else {
-            for index, block in laid.parts {
+            for index, block in &laid.parts {
                 set out[next] = settled(bed, sprawl.blocks[index], rig.palettes[palette + block.colour] | marks.tint, look.meta(block.surface, part_id + u32(index)))
                 set next += 1
             }
@@ -1520,30 +1954,31 @@ fn lay_corpse(rig: *Rig, agent: battle_view::AgentView, fell: battle_view::Fell,
             let gone  = &laid.cuts[index]
             let shown = &build.cuts[index]
             let stump = if share < 1.0 then place_wound(&moving, shown.stump) else sprawl.stumps[index]
-            let stood = laid.offset + build.parts[gone.part].joint
-            let from  = vecmath::Vec3(agent.x + (head_c * stood.x) + (head_s * stood.z), stood.y, agent.z + (head_c * stood.z) - (head_s * stood.x))
-            let flown = Flown.of(lying, gone.lies.lifts[gone.part], from, fell, went.away, lot, agent.heading, ground)
+            let joint = laid.offset + build.parts[gone.part].joint
+            let from  = vecmath::Vec3(agent.x + (head_c * joint.x) + (head_s * joint.z), joint.y, agent.z + (head_c * joint.z) - (head_s * joint.x))
+            let flown = Flown.of(lying, gone.lies.lifts[gone.part], from, fell, went.away, lot, agent.heading, lies, ground)
             let mut over = flown.bed
-            let end = if flown.share < 1.0 {
+            set over.y += (stands.y - over.y) * stood.left
+            let end = if flown.share < 1.0 or stood.left > 0.0 {
                 // turning in the air, and never through the ground
                 let spin   = poses::Spin.of(poses::Turn(pitch = math32::TAU * lying.flight.turns * flown.share, roll = 0.0, yaw = 0.0, shift = vecmath::Vec3(0.0, 0.0, 0.0)))
                 let raised = gone.lies.lifts[gone.part] * flown.share
                 let spun   = over_origin(build.parts[gone.part].joint, flown.height_m - raised, spin)
-                let frames = gone.lies.frames(build, &spun, flown.share)
+                let frames = gone.lies.frames(build, &spun, flown.share, last)
                 let sunk   = {
                     let mut lowest: f32 = 0.0
-                    for at, block in laid.parts {
-                        if gone.taken[at] {
-                            set lowest = min(lowest, bottom_of(place_at_rest(&frames[laid.part_of[at]], block)))
+                    for at, taken in gone.taken {
+                        if taken {
+                            set lowest = min(lowest, bottom_of(laid.place_falling(at, &frames[laid.part_of[at]], last)))
                         }
                     }
                     lowest
                 }
                 set over.y -= sunk * (1.0 - flown.share)
-                for at, block in laid.parts {
-                    if gone.taken[at] {
+                for at, taken in gone.taken {
+                    if taken {
                         let was             = out[first + at]
-                        set out[first + at] = settled(over, place_at_rest(&frames[laid.part_of[at]], block), was.colour, was.meta)
+                        set out[first + at] = settled(over, laid.place_falling(at, &frames[laid.part_of[at]], last), was.colour, was.meta)
                     }
                 }
                 place_wound(&frames[gone.part], shown.end)
@@ -1566,8 +2001,9 @@ fn lay_corpse(rig: *Rig, agent: battle_view::AgentView, fell: battle_view::Fell,
             set next    += corpses::CUT_BLOCKS
             set part_id += u32(corpses::CUT_BLOCKS)
         }
+        set stood_at += body.parts.len()
     }
-    return next - start
+    return next
 }
 
 // Where what was cut off is, as its joint goes: a throw from where the body stood to where it lies.
@@ -1579,7 +2015,7 @@ struct Flown {
 
 // The flight of a part whose joint stood at `from` over the agent's ground and lies `rests_m` over the ground, thrown the way
 // `away` as the agent's lot says.
-fn Flown.of(lying: *corpses::Corpses, rests_m: f32, from: vecmath::Vec3, fell: battle_view::Fell, away: f32, lot: u64, heading: f32, ground: *terrain::Terrain) -> Flown {
+fn Flown.of(lying: *corpses::Corpses, rests_m: f32, from: vecmath::Vec3, fell: battle_view::Fell, away: f32, lot: u64, heading: f32, lies: f32, ground: *terrain::Terrain) -> Flown {
     let flight = lying.flight
     let speed  = corpses::within(flight.speed_mps, corpses::drawn(lot, corpses::Draw.Speed))
     let rise   = corpses::within(flight.rise_mps, corpses::drawn(lot, corpses::Draw.Rise))
@@ -1594,7 +2030,7 @@ fn Flown.of(lying: *corpses::Corpses, rests_m: f32, from: vecmath::Vec3, fell: b
     return Flown(
         share    = share,
         height_m = from.y + (rise * flies) - (0.5 * flight.fall_mps2 * square(flies)),
-        bed      = Bed.at(ground, x, z, terrain::height_at(ground, x, z), heading + (corpses::wrapped(facing - heading) * share)),
+        bed      = Bed.at(ground, x, z, heading + (corpses::wrapped(facing - heading) * share), lies),
     )
 }
 
@@ -1602,15 +2038,41 @@ fn square(value: f32) -> f32 {
     return value * value
 }
 
-// What posing keeps of an agent from frame to frame: how it settles once it halts, and how its limbs get to their poses.
+// Fixed-size per-agent combat reaction playback state (12 bytes, zero heap allocation), indexed by stable roster ID
+// `agent.agent` just like `settle` and `held`.
+struct ReactTrack {
+    kind:       reactions::Kind,
+    aim:        u8,
+    last_seq:   u16,
+    started_s:  f32,
+    duration_s: f32,
+}
+
+let NO_REACT_TRACK = ReactTrack(
+    kind       = reactions::Kind.None,
+    aim        = 0,
+    last_seq   = 0,
+    started_s  = 0.0,
+    duration_s = 0.0,
+)
+
+// What posing keeps of an agent from frame to frame: how it settles once it halts, how its limbs get to their poses,
+// and what combat reaction it is currently playing.
 // `stopped` is only for within a frame: how the agent is drawn whose blow a guard stops, until the agent is placed.
-// `held` belongs to the agent whose number, not whose place among the views, is the track's place, as views close up
-// when some are missing: the form it was last drawn in, none once it is culled.
+// Tracks go by the agents' numbers in the battle, not by their places among a frame's views, which close up while blocks of
+// a battle being joined are still to come: whoever is posed with tracks has one for every number an agent may have, or none
+// at all. `settle` keeps halt/rear continuity, `held` holds the form it was last drawn in, and `react` tracks edge-triggered
+// reactions.
 pub struct Track {
-    settle:  idle::Track,
-    glide:   glide::Glide,
-    stopped: ?battle_view::Fight,
-    held:    ?Form,
+    settle:    idle::Track,
+    glide:     glide::Glide,
+    rig:       int,    // which poses rig last stepped `glide`, -1 for none
+    posed_mps: ?f32,   // how fast it went in the last frame it stood in, none if it was not in its nearest form there
+    stopped:   ?battle_view::Fight,
+    holder:    int,    // the agent whose guard stopped its blow as `stopped` was last found, -1 when that was not known
+    held:      ?Form,
+    react:     ReactTrack,
+    view:      int,    // which of the frame's views the agent is, so that no two threads place one agent
 }
 
 struct Form {
@@ -1618,19 +2080,37 @@ struct Form {
     fallen: bool,
 }
 
-pub let FRESH_TRACK = Track(settle = idle::FRESH_TRACK, glide = glide::FRESH, stopped = none, held = none)
+pub let FRESH_TRACK = Track(settle = idle::FRESH_TRACK, glide = glide::FRESH, rig = -1, posed_mps = none, stopped = none, holder = -1, held = none, react = NO_REACT_TRACK, view = -1)
 
-// Has every agent take the form of its distance alone when next drawn, as those of a battle that starts over do.
-pub fn forget_forms(mut tracks: []mut Track) {
-    for mut track in &mut tracks {
-        set track.held = none
+fn reset_track_rig(track: *mut Track, rigged: int) {
+    set track.glide     = glide::FRESH
+    set track.rig       = rigged
+    set track.posed_mps = none
+    set track.stopped   = none
+}
+
+// Takes in what struck `agents` in a frame in which they are not drawn: a reaction shows what struck a body as it struck,
+// so one that nobody saw then is not played once the body is drawn again. One under way runs out by the clock meanwhile.
+pub fn miss_reactions(agents: []battle_view::AgentView, mut tracks: []mut Track) {
+    for agent in agents {
+        if agent.react.seq != 0 {
+            set tracks[agent.agent].react.last_seq = agent.react.seq
+        }
     }
 }
 
-fn hold(mut tracks: []mut Track, agent: battle_view::AgentView, form: ?Form) {
-    if agent.agent < tracks.len() {
-        set tracks[agent.agent].held = form
+// How a body gives way to a hit: the way the hit came, and when it was first drawn.
+pub struct Flinch {
+    pub aim:       int,
+    pub started_s: f32,
+}
+
+// The hit that `agent` was last drawn giving way to, unless its body has answered another blow since.
+pub fn flinch(tracks: []Track, agent: int) -> ?Flinch {
+    if tracks[agent].react.kind != reactions::Kind.Hit {
+        return none
     }
+    return some(Flinch(aim = int(tracks[agent].react.aim), started_s = tracks[agent].react.started_s))
 }
 
 // The eyes of a kind whose nearest form is `forms`, a body a mount, with its face at `face`.
@@ -1647,7 +2127,7 @@ fn Eyes.make(allocator: *mut mem::Allocator, forms: []Carried, face: bodies::Fac
         })
     }
     let seeing = &forms[face.mount]
-    let block  = place_at_rest(&UNMOVED, seeing.parts[face.block])
+    let block  = place_at_rest(&UNMOVED, &seeing.parts[face.block])
     return Eyes(
         head    = seeing.offset + middle_of(block),
         front   = vecmath::Vec3(block.rows[2], block.rows[6], block.rows[10]) * 0.5,
@@ -1680,15 +2160,16 @@ fn turned(at: vecmath::Vec3, heading: f32) -> vecmath::Vec3 {
     return vecmath::Vec3((c * at.x) + (s * at.z), at.y, (c * at.z) - (s * at.x))
 }
 
-// Moves what an agent with the eyes `eyes` at `eye` does not see of itself, its head and any block nearer than `clear_m`,
-// behind all others of the first `placed` blocks of `out`, where its own lie from `first`, and says how many blocks it is.
-fn set_apart(eyes: *Eyes, eye: vecmath::Vec3, clear_m: f32, mut out: []mut Instance, first: int, placed: int) -> int {
+// Moves what an agent with the eyes `eyes` does not see of itself — its head, any block nearer `held_clear_m` to the
+// face-tracked `held` point, or nearer `eye_clear_m` to the actual stationary camera `eye` — behind all others of the
+// first `placed` blocks of `out`, where its own lie from `first`, and says how many blocks it is.
+fn set_apart(eyes: *Eyes, held: vecmath::Vec3, held_clear_m: f32, eye: vecmath::Vec3, eye_clear_m: f32, mut out: []mut Instance, first: int, placed: int) -> int {
     let mut last = placed
     let mut at   = first + eyes.of_head.len()
     // backward, so that what comes in place of a block is one already looked at
     while at > first {
         set at -= 1
-        if eyes.of_head[at - first] or distance_to(out[at], eye) < clear_m {
+        if eyes.of_head[at - first] or (distance_to(out[at], held) < held_clear_m) or (distance_to(out[at], eye) < eye_clear_m) {
             set last -= 1
             let block     = out[at]
             set out[at]   = out[last]
@@ -1725,221 +2206,979 @@ fn distance_to(block: Instance, point: vecmath::Vec3) -> f32 {
     return sqrt(off_sq)
 }
 
+// What a thread places one agent after another with: to clear it for each shows in a frame's time.
+struct Hands {
+    limbs: Limbs,
+    stood: Stood,
+}
+
+// What is settled of an agent before any is placed: the form it takes and which of the frame's blocks and emitters are its.
+struct Due {
+    tier:        int,
+    shown:       bool,
+    ground_y:    f32,
+    ring:        int,   // how far from the eye it is, in whole metres
+    first_block: int,
+    blocks:      int,   // none for one that is not shown
+    first_light: int,
+    lights:      int,
+}
+
+// A frame whose agents are being placed: what pose is given of it, and what is settled of it before any is placed.
+pub struct Placing {
+    rig:      *Rig,
+    agents:   []battle_view::AgentView,
+    seeing:   int,         // which of them the camera sees from, -1 for none
+    eye:      vecmath::Vec3,
+    ground:   *terrain::Terrain,
+    at_s:     f32,
+    battle_s: f32,
+    violence: bool,
+    stains:   []u8,
+    tracks:   []mut Track,
+    out:      []mut Instance,
+    lights:   []mut atmosphere::RawEmitter,
+    hands:    []mut Hands,
+    dues:     []mut Due,
+    order:    []mut int,   // the agents, those of the nearest ring first
+    posed:    Posed,
+}
+
+// Who place the agents of a frame, and what they keep for it from frame to frame.
+pub struct Placers {
+    crew:  ?*mut crew::Crew[Placing],   // none: the thread that has them posed does it alone
+    dues:  []mut Due,                   // as many as a frame may have agents
+    order: []mut int,                   // as many
+    hands: []mut Hands,                 // one for each thread
+}
+
+// How many threads place a frame's agents on a machine of `cores` cores: a core each, but for the two that the thread of a
+// battle's host and the driver's take.
+pub fn threads_on(cores: int) -> int {
+    return clamp(cores - 2, 1, THREADS_MOST)
+}
+
+// Each thread more saves less of a frame than the one before it, and keeps a core from all else that runs.
+pub let THREADS_MOST = 6
+
+// The threads that place agents: the caller's and `helpers` more.
+pub #alloc fn start_crew(allocator: *mut mem::Allocator, helpers: int) -> own crew::Crew[Placing] {
+    return own #alloc crew::Crew.start(mut allocator, helpers, place_piece)
+}
+
+// Has `crew`, or with none the thread that has them posed alone, place frames of up to `agents` agents.
+pub fn Placers.make(allocator: *mut mem::Allocator, crew: ?*mut crew::Crew[Placing], agents: int) -> Placers {
+    // zeros will do, for nothing is read of them that the same frame, or the same agent, has not set
+    let mut dues  = Array[Due].with_len(mut allocator, agents)
+    let mut order = Array[int].with_len(mut allocator, agents)
+    let mut hands = Array[Hands].with_len(mut allocator, if let all = crew then all.count() else 1)
+    return Placers(crew = crew, dues = mut dues.slice(0, dues.len()), order = mut order.slice(0, order.len()), hands = mut hands.slice(0, hands.len()))
+}
+
+// How many agents a thread takes at a time: few, so that nobody waits long for the last that another took, but not one by
+// one, for every taking has the threads wait for each other a little.
+let PIECE = 16
+
+// The rings of a metre about the eye that the agents are drawn by; who is farther than all of them is in the last.
+let RINGS = 1024
+
 // Places the blocks of every agent but those that cannot show in `frame`, if one is given, into `out` from its start, and
 // says how many agents and blocks it placed in each tier. `inside` is given when `eye` is an agent's own.
 // `tracks` (optional, may be empty) is what it keeps of each agent for the frames drawn at `at_s`; without it every
 // agent is posed as if the frame were its first.
 // `out_emitters` (optional, may be empty) receives world-space positions and LOD-invariant IDs for light-emitting blocks.
-// `stains` (optional, may be empty) gives per agent how bloody its blocks are, 0 to blood::STAIN_LEVELS.
+// `stains` (optional, may be empty) gives by the agents' numbers how bloody their blocks are, 0 to blood::STAIN_LEVELS.
 // `violence` is whether a killing blow is seen to sever what it does; without it every corpse is whole.
-// panics: an agent fell of a kind the rig's corpses do not name, or out holds fewer blocks than the agents' fullest-tier total, or non-empty out_emitters overflows
-pub fn pose(rig: *Rig, agents: []battle_view::AgentView, inside: ?Inside, eye: vecmath::Vec3, detail: Detail, ground: *terrain::Terrain, at_s: f32, stains: []u8, mut tracks: []mut Track, mut out: []mut Instance, mut out_emitters: []mut atmosphere::RawEmitter, violence: bool, frame: ?sight::Sight) -> Posed {
-    let mut posed = Posed(
-        blocks          = 0,
-        unseen          = 0,
-        emitters        = 0,
-        agents_per_tier = [look::TIERS_MOST]int(fill = 0),
-        blocks_per_tier = [look::TIERS_MOST]int(fill = 0),
+// `battle_s` is the battle's own time where that does not go by the clock of `at_s`.
+// It comes out the same however many threads place the agents: which blocks are whose is settled before any is placed, and
+// a thread writes only those and the track of the agent it places.
+// panics: an agent fell of a kind the rig's corpses do not name, two of `agents` are the same one with a track, or out or a
+// non-empty out_emitters holds less than the frame has
+pub fn pose(placers: *mut Placers, rig: *Rig, agents: []battle_view::AgentView, inside: ?Inside, eye: vecmath::Vec3, detail: Detail, ground: *terrain::Terrain, at_s: f32, stains: []u8, mut tracks: []mut Track, mut out: []mut Instance, mut out_emitters: []mut atmosphere::RawEmitter, violence: bool, frame: ?sight::Sight, battle_s: ?f32 = none) -> Posed {
+    let mut placing = Placing(
+        rig      = rig,
+        agents   = agents,
+        seeing   = if let one = inside then one.agent else -1,
+        eye      = eye,
+        ground   = ground,
+        at_s     = at_s,
+        battle_s = battle_s orelse at_s,
+        violence = violence,
+        stains   = stains,
+        tracks   = tracks,
+        out      = out,
+        lights   = out_emitters,
+        hands    = placers.hands,
+        dues     = placers.dues,
+        order    = mut placers.order.slice(0, agents.len()),
+        posed    = NONE_POSED,
     )
-    let idle_enabled  = (rig.idling.mode != idle::Mode.Off) and (rig.idling.scale > 0.0001)
-    let cloth_enabled = rig.idling.environment.scale > 0.0001
-    let mut moved       = [poses::LIMBS_MOST]Moved(fill = UNMOVED)
-    let mut limb_gait   = [poses::LIMBS_MOST]f32(fill = 0.0)   // how much of the walk's swing each limb takes
-    let mut idle_frames = [IDLE_FRAMES_MOST]Moved(fill = UNMOVED)
-    let seeing = if let one = inside then one.agent else -1
-    let mut first_own = -1                                     // where the blocks of the one `seeing` start, if it stands
-    rig.stop_blows(agents, eye, detail, ground, at_s, mut tracks)
-    for index, seen in agents {
-        let ground_y = terrain::height_at(ground, seen.x, seen.z)
-        let tier     = if index == seeing then 0 else rig.drawn_tier(seen, ground_y, eye, detail, tracks)
-        let hash     = faces::mix_agent_hash(index)
-        let stain    = if index < stains.len() then stains[index] else 0
-        if tier == 0 {
-            if let fell = seen.fell {
-                if rig.unshown(frame, seen, ground_y) {
-                    hold(mut tracks, seen, none)
-                    continue
+    mut placing.line_up(detail, frame)
+    let pieces = (agents.len() + PIECE - 1) / PIECE
+    if let mut crew = placers.crew {
+        mut crew.run(&mut placing, pieces)
+    } else {
+        for piece in 0..pieces {
+            place_piece(&mut placing, piece, 0)
+        }
+    }
+    if let one = inside {
+        mut placing.set_apart_own(one.clear_m)
+    }
+    return placing.posed
+}
+
+// Settles what each agent takes, and with it what the frame has of them in all.
+fn line_up(placing: *mut Placing, detail: Detail, frame: ?sight::Sight) {
+    let rig = placing.rig
+    rig.stop_blows(placing.agents, placing.eye, detail, placing.ground, placing.at_s, mut placing.tracks)
+    let mut posed = NONE_POSED
+    for index, agent in placing.agents {
+        let ground_y = terrain::height_at(placing.ground, agent.x, agent.z)
+        let tier     = if index == placing.seeing {
+            0
+        } else {
+            rig.drawn_tier(agent, ground_y, placing.eye, detail, placing.tracks)
+        }
+        let kind = if agent.fell != none and tier > 0 {
+            rig.lying_of().far_of(agent.kind) orelse agent.kind
+        } else {
+            agent.kind
+        }
+        let shown  = not rig.unshown(frame, agent, kind, ground_y)
+        let blocks = if shown then rig.blocks_due(agent, kind, tier, placing.violence) else 0
+        let lights = if shown and placing.lights.len() > 0 and (agent.fell == none or tier > 0) {
+            rig.lights_due(kind, tier)
+        } else {
+            0
+        }
+        // a distance that is not a number is less than none, so it too goes to the last ring
+        let away_m              = sqrt(distance_sq(agent, ground_y, placing.eye))
+        let ring                = if away_m < f32(RINGS - 1) then int(away_m) else RINGS - 1
+        set placing.dues[index] = Due(
+            tier        = tier,
+            shown       = shown,
+            ground_y    = ground_y,
+            ring        = ring,
+            first_block = 0,
+            blocks      = blocks,
+            first_light = posed.emitters,
+            lights      = lights,
+        )
+        set posed.blocks   += blocks
+        set posed.emitters += lights
+        if shown {
+            set posed.agents_per_tier[tier] += 1
+            set posed.blocks_per_tier[tier] += blocks
+        }
+        if placing.tracks.len() > 0 {
+            set placing.tracks[agent.agent].view = index
+            // one that is not shown starts from its distance alone when it is next seen
+            set placing.tracks[agent.agent].held = if shown {
+                some(Form(tier = u8(tier), fallen = agent.fell != none))
+            } else {
+                none
+            }
+        }
+    }
+    set placing.posed = posed
+    mut placing.nearest_first()
+}
+
+// Has the nearest agents take the first of the frame's blocks, so that on the card they hide what is behind them before
+// that is shaded. Rings do for that, and are counted in less time than the agents could be sorted.
+fn nearest_first(placing: *mut Placing) {
+    // how many agents each ring has, and then where in the order its next one goes
+    let mut next = [RINGS]int(fill = 0)
+    for index in 0..placing.agents.len() {
+        set next[placing.dues[index].ring] += 1
+    }
+    let mut nearer = 0
+    for ring, many in next {
+        set next[ring] = nearer
+        set nearer += many
+    }
+    for index in 0..placing.agents.len() {
+        let ring = placing.dues[index].ring
+        set placing.order[next[ring]] = index
+        set next[ring] += 1
+    }
+    let mut blocks = 0
+    for index in placing.order {
+        set placing.dues[index].first_block = blocks
+        set blocks += placing.dues[index].blocks
+    }
+}
+
+// Sets the blocks apart that the agent whose eyes the camera sees from does not see of itself, `clear_m` from them.
+fn set_apart_own(placing: *mut Placing, clear_m: f32) {
+    let agent = placing.agents[placing.seeing]
+    let due   = placing.dues[placing.seeing]
+    if agent.fell != none or due.blocks == 0 {
+        return
+    }
+    // measured from the head as the walk lifts it, or an arm held near the eyes would come and go with every step
+    let eyes                 = placing.rig.eyes_in(agent.kind)
+    let still                = vecmath::Vec3(agent.x, due.ground_y, agent.z) + turned(eyes.head, agent.heading)
+    let held                 = placing.eye + (middle_of(placing.out[due.first_block + eyes.face]) - still)
+    set placing.posed.unseen = eyes.set_apart(held, clear_m + eyes.bob_m, placing.eye, clear_m, mut placing.out, due.first_block, placing.posed.blocks)
+}
+
+// The blocks `agent` takes in the tier `tier`, where it is drawn as one of `kind`.
+fn blocks_due(rig: *Rig, agent: battle_view::AgentView, kind: int, tier: int, violence: bool) -> int {
+    let mut blocks = 0
+    if tier == 0 {
+        if let fell = agent.fell {
+            let severed = if violence then rig.lying_of().severed(agent.agent, fell.blow) else none
+            for laid in &rig.laid[kind] {
+                set blocks += laid.parts.len()
+                if laid.cut_at(severed) != none {
+                    set blocks += corpses::CUT_BLOCKS
                 }
-                let placed = rig.lay_corpse(seen, fell, hash, stain, ground, violence, mut out, posed.blocks)
-                set posed.blocks             += placed
-                set posed.agents_per_tier[0] += 1
-                set posed.blocks_per_tier[0] += placed
-                hold(mut tracks, seen, some(Form(tier = u8(tier), fallen = true)))
+            }
+            return blocks
+        }
+    }
+    for body in &rig.carried[(kind * rig.tiers) + tier] {
+        set blocks += body.parts.len()
+    }
+    return blocks
+}
+
+// What shines of one of `kind` that is drawn in the tier `tier`, but for a corpse in the nearest, of which nothing does.
+fn lights_due(rig: *Rig, kind: int, tier: int) -> int {
+    let mut lights = 0
+    for body in &rig.carried[(kind * rig.tiers) + tier] {
+        set lights += body.emitters.len()
+    }
+    return lights
+}
+
+// Places the agents of the piece `piece` with the hands of the thread numbered `nth`.
+fn place_piece(placing: *mut Placing, piece: int, nth: int) {
+    let mut hands = &mut placing.hands[nth]
+    for at in piece * PIECE..min((piece + 1) * PIECE, placing.order.len()) {
+        mut placing.place_agent(placing.order[at], mut hands)
+    }
+}
+
+fn place_agent(placing: *mut Placing, index: int, hands: *mut Hands) {
+    let rig          = placing.rig
+    let seen         = placing.agents[index]
+    let due          = placing.dues[index]
+    let hash         = faces::mix_agent_hash(seen.agent)
+    let stain        = if seen.agent < placing.stains.len() then placing.stains[seen.agent] else 0
+    let first_person = index == placing.seeing
+    if placing.tracks.len() > 0 and placing.tracks[seen.agent].view != index {
+        panic("pose: the views ${index} and ${placing.tracks[seen.agent].view} are both of the agent ${seen.agent}")
+    }
+    let mut out    = mut placing.out.slice(due.first_block, due.first_block + due.blocks)
+    let mut lights = mut placing.lights.slice(due.first_light, due.first_light + due.lights)
+    let taken = if let fell = seen.fell and due.tier == 0 {
+        if not due.shown {
+            return
+        }
+        rig.stand_again(placing.agents, index, seen, fell, due.ground_y, hash, placing.eye, placing.ground, mut placing.tracks, &mut hands.limbs, &mut hands.stood, first_person = first_person)
+        Taken(blocks = rig.lay_corpse(seen, fell, hash, stain, placing.ground, placing.violence, &mut hands.stood, mut out), lights = 0)
+    } else {
+        let agent = if let fell = seen.fell then rig.far_corpse(seen, fell) else seen
+        rig.pose_standing(placing.agents, index, agent, due.tier, due.ground_y, hash, stain, placing.eye, placing.ground, placing.at_s, placing.battle_s, mut placing.tracks, mut out, mut lights, &mut hands.limbs, shown = due.shown, first_person = first_person)
+    }
+    if taken.blocks != due.blocks or taken.lights != due.lights {
+        panic("pose: the view ${index} took ${taken.blocks} blocks and ${taken.lights} lights where ${due.blocks} and ${due.lights} were due")
+    }
+}
+
+// What an agent took of the frame's blocks and lights as it was placed.
+struct Taken {
+    blocks: int,
+    lights: int,
+}
+
+// Has `stood` hold how the fallen `agent`, numbered `index`, was drawn as it died, for as long as that shows in its fall: of
+// one that was not posed by then, nothing. It is placed anew from its track, which stays as it was left, for more kept of
+// each of the dead would only ever grow.
+fn stand_again(rig: *Rig, agents: []battle_view::AgentView, index: int, agent: battle_view::AgentView, fell: battle_view::Fell, ground_y: f32, hash: u64, eye: vecmath::Vec3, ground: *terrain::Terrain, mut tracks: []mut Track, limbs: *mut Limbs, stood: *mut Stood, first_person: bool = false) {
+    let gone       = fell.since_s / rig.lying_of().fade_s
+    set stood.left = 0.0
+    if gone >= 1.0 or tracks.len() == 0 {
+        return
+    }
+    let rigged = rig.kind_rig[agent.kind]
+    if tracks[agent.agent].rig != rigged {
+        reset_track_rig(&mut tracks[agent.agent], rigged)
+        return
+    }
+    let mut last = agent
+    set last.fell      = none
+    set last.react     = battle_view::NO_REACTION
+    set last.fight     = tracks[agent.agent].glide.fight
+    set last.trunk_yaw = poses::finite_yaw(tracks[agent.agent].glide.trunk_yaw)
+    set last.speed_mps = tracks[agent.agent].posed_mps orelse return
+    set last.halted    = tracks[agent.agent].settle.was_halted
+    let last_battle    = if tracks[agent.agent].settle.last_battle_s >= 0.0 {
+        tracks[agent.agent].settle.last_battle_s
+    } else {
+        tracks[agent.agent].glide.at_s
+    }
+    let _ = rig.pose_standing(agents, index, last, 0, ground_y, hash, 0, eye, ground, tracks[agent.agent].glide.at_s, last_battle, mut tracks, &mut stood.placed, [], mut limbs, shown = true, frozen_react = true, first_person = first_person)
+    // most of it at once, as the fall itself is slow at first: both fast together would whirl a weapon round
+    set stood.left = square(1.0 - gone)
+}
+
+// Latches a newly-observed reaction edge (`incoming.seq != 0` and `!= track.last_seq`) before culling across all tiers
+// so moving from Tier 1 or off-screen into Tier 0 never replays a stale reaction.
+fn step_react(rig: *Rig, track: *mut ReactTrack, incoming: battle_view::Reaction, kind: int, tier: int, at_s: f32) {
+    if (incoming.seq == 0) or (incoming.seq == track.last_seq) {
+        return
+    }
+    set track.last_seq = incoming.seq
+    if (tier != 0) or (not rig.reactions.enabled) or (not math32::is_finite(at_s)) {
+        set track.kind       = reactions::Kind.None
+        set track.duration_s = 0.0
+        return
+    }
+    let resolved = if incoming.kind == {
+        battle_view::ReactKind.Hit => if (incoming.aim >= 0) and (incoming.aim < rig.reactions.hit.aim_count) {
+            reactions::Kind.Hit
+        } else {
+            reactions::Kind.None
+        }
+        battle_view::ReactKind.Blocked => if rig.kind_has_shield[kind] {
+            reactions::Kind.BlockShield
+        } else {
+            reactions::Kind.BlockWeapon
+        }
+        battle_view::ReactKind.Checked => reactions::Kind.Checked
+        battle_view::ReactKind.None    => reactions::Kind.None
+    }
+    let duration_s = reactions::duration_of(&rig.reactions, resolved)
+    if (resolved == reactions::Kind.None) or not (duration_s > 0.0) {
+        set track.kind       = reactions::Kind.None
+        set track.duration_s = 0.0
+        return
+    }
+    set track.kind       = resolved
+    set track.aim        = if resolved == reactions::Kind.Hit then u8(incoming.aim) else 0
+    set track.started_s  = at_s
+    set track.duration_s = duration_s
+}
+
+// Rotates a body-local spin (`R, shift`) into the `yaw`-rotated torso frame (`R_y(yaw) * R * R_y(-yaw)`, `R_y(yaw) * shift`)
+// so non-limb head/torso reactions align with mounted `trunk_yaw` while staying exact identity at `w == 0`.
+fn conjugate_yaw(spin: poses::Spin, yaw: f32) -> poses::Spin {
+    let yaw_c = cos(yaw)
+    let yaw_s = sin(yaw)
+    let a00   = (yaw_c * spin.r00) + (yaw_s * spin.r20)
+    let a01   = (yaw_c * spin.r01) + (yaw_s * spin.r21)
+    let a02   = (yaw_c * spin.r02) + (yaw_s * spin.r22)
+    let a10   = spin.r10
+    let a11   = spin.r11
+    let a12   = spin.r12
+    let a20   = (yaw_c * spin.r20) - (yaw_s * spin.r00)
+    let a21   = (yaw_c * spin.r21) - (yaw_s * spin.r01)
+    let a22   = (yaw_c * spin.r22) - (yaw_s * spin.r02)
+    return poses::Spin(
+        r00   = (a00 * yaw_c) + (a02 * yaw_s),
+        r01   = a01,
+        r02   = (a02 * yaw_c) - (a00 * yaw_s),
+        r10   = (a10 * yaw_c) + (a12 * yaw_s),
+        r11   = a11,
+        r12   = (a12 * yaw_c) - (a10 * yaw_s),
+        r20   = (a20 * yaw_c) + (a22 * yaw_s),
+        r21   = a21,
+        r22   = (a22 * yaw_c) - (a20 * yaw_s),
+        shift = vecmath::Vec3(
+            (yaw_c * spin.shift.x) + (yaw_s * spin.shift.z),
+            spin.shift.y,
+            (yaw_c * spin.shift.z) - (yaw_s * spin.shift.x),
+        ),
+    )
+}
+
+fn limb_react_pre(react_body: *ReactBody, limb: int, react: *reactions::Eval) -> ?poses::Spin {
+    if (limb == int(react_body.arm_limb)) and react.arm_moves {
+        return some(react.arm_spin)
+    }
+    if (limb == int(react_body.off_arm_limb)) and react.off_arm_moves {
+        return some(react.off_arm_spin)
+    }
+    return none
+}
+
+fn limb_react_post(react_body: *ReactBody, limb: int, react: *reactions::Eval) -> ?poses::Spin {
+    if (limb == int(react_body.waist_limb)) and react.waist_moves {
+        return some(react.waist_spin)
+    }
+    if (limb == int(react_body.head_limb)) and react.head_moves {
+        return some(react.head_spin)
+    }
+    if (limb == int(react_body.weapon_limb)) and react.weapon_moves {
+        return some(react.weapon_spin)
+    }
+    if (limb == int(react_body.shield_limb)) and react.shield_moves {
+        return some(react.shield_spin)
+    }
+    return none
+}
+
+fn apply_limb_react(parent: *Moved, held: poses::Limb, drawn_spin: poses::Spin, react_body: *ReactBody, limb: int, react: *reactions::Eval) -> Moved {
+    let posed = if let pre = limb_react_pre(react_body, limb, react) {
+        let turned = move_joint(parent, held.joint, pre)
+        move(&turned, held, drawn_spin)
+    } else {
+        move(parent, held, drawn_spin)
+    }
+    return if let post = limb_react_post(react_body, limb, react) {
+        move_joint(&posed, held.joint, post)
+    } else {
+        posed
+    }
+}
+
+// Evaluates the active reaction into `limbs.react_eval` only when a Tier-0 humanoid is actually reacting,
+// keeping the 352-byte `reactions::Eval` struct completely off `pose_standing`'s hot stack frame.
+fn prepare_body_react(rig: *Rig, react_body: *ReactBody, kind: reactions::Kind, aim: int, elapsed_s: f32, first_person: bool, limbs: *mut Limbs) -> bool {
+    set limbs.react_eval = reactions::evaluate(&rig.reactions, kind, aim, elapsed_s, mounted = react_body.mounted, two_handed = react_body.two_handed, first_person = first_person)
+    // a guard that keeps clear goes only by ways that were looked at, and a turn on top of its pose is none of them: any of the
+    // waist, an arm or the weapon could drive what the man holds into him, his mount or what else he holds
+    if react_body.keeps_clear {
+        set limbs.react_eval = reactions::head_back(&limbs.react_eval)
+    }
+    return limbs.react_eval.active
+}
+
+// Outlined fight-limb posing with reaction spins layered hierarchically so non-reacting agents keep the hot loop untouched.
+fn pose_fight_limbs_react(
+    rig:        *Rig,
+    fought:     *poses::Rig,
+    react_body: *ReactBody,
+    upright:    *Moved,
+    fight:      battle_view::Fight,
+    safe_yaw:   f32,
+    gliding:    bool,
+    gait:       f32,
+    tracks:     []Track,
+    agent:      int,
+    built:      *mut [poses::LIMBS_MOST]Moved,
+    limbs:      *mut Limbs,
+) {
+    let react = limbs.react_eval
+    if let pin = fought.pin {
+        let root_local = if react_body.bearer_rig and react.waist_moves {
+            move_joint(&UNMOVED, react_body.waist_joint, react.waist_spin)
+        } else {
+            UNMOVED
+        }
+        for limb, held in fought.limbs {
+            if limb == pin.upper or limb == pin.lower {
+                set limbs.gait[limb] = 0.0
                 continue
             }
-        }
-        let agent       = if let fell = seen.fell then rig.far_corpse(seen, fell) else seen
-        let marks       = Marks.of(agent, hash, stain)
-        let palette     = agent.paint * rig.colours
-        let heading_cos = cos(agent.heading)
-        let heading_sin = sin(agent.heading)
-        let first       = posed.blocks
-        let rigged      = rig.kind_rig[agent.kind]
-        let near        = tier == 0 and rigged >= 0
-        let fight       = if not near {
-            battle_view::whole(agent.fight)
-        } else if index >= tracks.len() {
-            rig.stopping(agents, index, none, tracks, ground).fight
-        } else if let stopped = tracks[index].stopped {
-            set tracks[index].stopped = none
-            stopped
-        } else {
-            tracks[index].glide.paced(&rig.fights, agent.fight, at_s)
-        }
-        let close = near and (distance_sq(agent, ground_y, eye) < (rig.fights.rest_within_m * rig.fights.rest_within_m))
-        let gliding  = near and index < tracks.len() and (mut tracks[index].glide.step(&rig.fights, &rig.fights.rigs[rigged], fight, at_s, close))
-        let fighting = gliding or rig.fights.moving(fight)
-        // how much of its idle pose it is drawn in, the rest being its fight's
-        let share: f32 = if near and index < tracks.len() {
-            tracks[index].glide.idles()
-        } else if fighting {
-            0.0
-        } else {
-            1.0
-        }
-        let settle = if idle_enabled and (index < tracks.len()) {
-            if rig.kind_is_horse[agent.kind] {
-                idle::step_track_horse(&rig.idling, &mut tracks[index].settle, hash, agent.x, agent.z, agent.speed_mps, at_s, tier <= rig.idling.max_tier)
+            let drawn = if gliding {
+                tracks[agent].glide.drawn(&rig.fights, fought, limb)
             } else {
-                idle::step_track(&rig.idling, &mut tracks[index].settle, hash, agent.x, agent.z, agent.speed_mps, at_s, tier <= rig.idling.max_tier)
+                glide::Drawn(spin = fight_poses::spin_of(&rig.fights, fought, limb, fight, trunk_yaw = safe_yaw), swing = fight_poses::swing_left(&rig.fights, fought, limb, fight))
+            }
+            let parent            = if held.parent < 0 then &root_local else &built[held.parent]
+            let local_frame       = apply_limb_react(parent, held, drawn.spin, react_body, limb, &react)
+            let local_spin        = moved_to_spin(&local_frame)
+            set built[limb]       = local_frame
+            set limbs.moved[limb] = compose_moved(upright, &local_spin)
+            set limbs.gait[limb]  = gait * drawn.swing
+        }
+    } else {
+        let root_world = if react_body.bearer_rig and react.waist_moves {
+            move_joint(upright, react_body.waist_joint, react.waist_spin)
+        } else {
+            *upright
+        }
+        for limb, held in fought.limbs {
+            let drawn = if gliding {
+                tracks[agent].glide.drawn(&rig.fights, fought, limb)
+            } else {
+                glide::Drawn(spin = fight_poses::spin_of(&rig.fights, fought, limb, fight, trunk_yaw = safe_yaw), swing = fight_poses::swing_left(&rig.fights, fought, limb, fight))
+            }
+            let parent            = if held.parent < 0 then &root_world else &limbs.moved[held.parent]
+            set limbs.moved[limb] = apply_limb_react(parent, held, drawn.spin, react_body, limb, &react)
+            set limbs.gait[limb]  = gait * drawn.swing
+        }
+    }
+}
+
+// Outlined upper-body reaction composer over idle frames (or `base` when idle is off / fighting). Leaves lower body
+// (`LegL`, `LegR`, `SeatL`, `SeatR`) completely untouched and damps standard-bearer banner poles by `bearer_banner_scale`.
+fn apply_human_react_idle(
+    react_body: *ReactBody,
+    base:       *Moved,
+    react:      *reactions::Eval,
+    yaw:        f32,
+    frames:     *mut [IDLE_FRAMES_MOST]Moved,
+    in_mask:    u32,
+) -> u32 {
+    let mut mask = in_mask
+    let yawed      = abs(yaw) > 0.001
+    let waist_spin = if yawed and react.waist_moves then conjugate_yaw(react.waist_spin, yaw) else react.waist_spin
+    let has_torso  = (in_mask & idle_bit(bodies::IdlePart.Torso)) != 0
+    let old_torso  = if has_torso then frames[int(bodies::IdlePart.Torso)] else *base
+    let new_torso  = if react.waist_moves {
+        move_joint(&old_torso, react_body.waist_joint, waist_spin)
+    } else {
+        old_torso
+    }
+    if react.waist_moves {
+        set frames[int(bodies::IdlePart.Torso)] = new_torso
+        set frames[int(bodies::IdlePart.Cape)]  = new_torso
+        set mask = mask | idle_bit(bodies::IdlePart.Torso) | idle_bit(bodies::IdlePart.Cape)
+    }
+    if react.waist_moves or react.head_moves {
+        let has_head    = (in_mask & idle_bit(bodies::IdlePart.Head)) != 0
+        let head_parent = if react.head_moves {
+            let spin = if yawed then conjugate_yaw(react.head_spin, yaw) else react.head_spin
+            move_joint(&new_torso, react_body.neck_joint, spin)
+        } else {
+            new_torso
+        }
+        set frames[int(bodies::IdlePart.Head)] = if has_head {
+            let head_local = inverse_compose_moved(&old_torso, &frames[int(bodies::IdlePart.Head)])
+            compose_moved(&head_parent, &head_local)
+        } else {
+            head_parent
+        }
+        set mask = mask | idle_bit(bodies::IdlePart.Head)
+    }
+    if react_body.bearer_rig {
+        if react.banner_moves {
+            let banner_spin  = if yawed then conjugate_yaw(react.banner_spin, yaw) else react.banner_spin
+            let banner_torso = move_joint(&old_torso, react_body.waist_joint, banner_spin)
+            let has_shield   = (in_mask & idle_bit(bodies::IdlePart.Shield)) != 0
+            set frames[int(bodies::IdlePart.Shield)] = if has_shield {
+                let shield_local = inverse_compose_moved(&old_torso, &frames[int(bodies::IdlePart.Shield)])
+                compose_moved(&banner_torso, &shield_local)
+            } else {
+                banner_torso
+            }
+            set mask = mask | idle_bit(bodies::IdlePart.Shield)
+        }
+    } else if react.waist_moves or react.off_arm_moves or react.shield_moves {
+        let has_shield = (in_mask & idle_bit(bodies::IdlePart.Shield)) != 0
+        let mut shield_frame = if has_shield {
+            let shield_local = inverse_compose_moved(&old_torso, &frames[int(bodies::IdlePart.Shield)])
+            compose_moved(&new_torso, &shield_local)
+        } else {
+            new_torso
+        }
+        if react.off_arm_moves {
+            let spin         = if yawed then conjugate_yaw(react.off_arm_spin, yaw) else react.off_arm_spin
+            set shield_frame = move_joint(&shield_frame, react_body.shield_joint, spin)
+        }
+        if react.shield_moves {
+            let spin         = if yawed then conjugate_yaw(react.shield_spin, yaw) else react.shield_spin
+            set shield_frame = move_joint(&shield_frame, react_body.shield_joint, spin)
+        }
+        set frames[int(bodies::IdlePart.Shield)] = shield_frame
+        set mask = mask | idle_bit(bodies::IdlePart.Shield)
+    }
+    let has_arm   = (in_mask & idle_bit(bodies::IdlePart.Arm)) != 0
+    let old_arm   = if has_arm then frames[int(bodies::IdlePart.Arm)] else old_torso
+    let arm_moved = react.waist_moves or react.arm_moves
+    let new_arm   = if arm_moved {
+        let arm_base = if has_arm {
+            let arm_local = inverse_compose_moved(&old_torso, &old_arm)
+            compose_moved(&new_torso, &arm_local)
+        } else {
+            new_torso
+        }
+        let posed_arm = if react.arm_moves {
+            let spin = if yawed then conjugate_yaw(react.arm_spin, yaw) else react.arm_spin
+            move_joint(&arm_base, react_body.arm_joint, spin)
+        } else {
+            arm_base
+        }
+        set frames[int(bodies::IdlePart.Arm)] = posed_arm
+        set mask = mask | idle_bit(bodies::IdlePart.Arm)
+        posed_arm
+    } else {
+        old_arm
+    }
+    if arm_moved or react.weapon_moves {
+        let has_weapon  = (in_mask & idle_bit(bodies::IdlePart.Weapon)) != 0
+        let weapon_base = if has_weapon {
+            let weapon_local = inverse_compose_moved(&old_arm, &frames[int(bodies::IdlePart.Weapon)])
+            compose_moved(&new_arm, &weapon_local)
+        } else {
+            new_arm
+        }
+        set frames[int(bodies::IdlePart.Weapon)] = if react.weapon_moves {
+            let spin = if yawed then conjugate_yaw(react.weapon_spin, yaw) else react.weapon_spin
+            move_joint(&weapon_base, react_body.weapon_joint, spin)
+        } else {
+            weapon_base
+        }
+        set mask = mask | idle_bit(bodies::IdlePart.Weapon)
+    }
+    return mask
+}
+
+struct ReactMasks {
+    idle:  u32,
+    fight: u32,
+}
+
+fn apply_body_react_idle(react_body: *ReactBody, upright: *Moved, carried: *Moved, idled: f32, fight_yaw: f32, limbs: *mut Limbs, in_idle_mask: u32) -> ReactMasks {
+    let react = limbs.react_eval
+    if idled > 0.0 and idled < 1.0 {
+        let idle_m  = apply_human_react_idle(react_body, carried, &react, 0.0, &mut limbs.idle, in_idle_mask)
+        let fight_m = apply_human_react_idle(react_body, upright, &react, fight_yaw, &mut limbs.react, 0)
+        return ReactMasks(idle = idle_m, fight = fight_m)
+    }
+    let idle_yaw = if idled <= 0.0 then fight_yaw else 0.0
+    let idle_m   = apply_human_react_idle(react_body, carried, &react, idle_yaw, &mut limbs.idle, in_idle_mask)
+    return ReactMasks(idle = idle_m, fight = 0)
+}
+
+// Places the agent numbered `index` into `out` and what shines of it into `out_emitters`, both its own alone, drawn as
+// `agent` says in the form of the tier `tier` and not as a corpse, and says how many of each it took. One that is not `shown`
+// is not placed, but its track goes on.
+fn pose_standing(rig: *Rig, agents: []battle_view::AgentView, index: int, agent: battle_view::AgentView, tier: int, ground_y: f32, hash: u64, stain: u8, eye: vecmath::Vec3, ground: *terrain::Terrain, at_s: f32, battle_s: f32, mut tracks: []mut Track, mut out: []mut Instance, mut out_emitters: []mut atmosphere::RawEmitter, limbs: *mut Limbs, shown: bool, frozen_react: bool = false, first_person: bool = false) -> Taken {
+    let idle_enabled  = (rig.idling.mode != idle::Mode.Off) and (rig.idling.scale > 0.0001)
+    let cloth_enabled = rig.idling.environment.scale > 0.0001
+    let marks         = Marks.of(agent, hash, stain)
+    let palette       = agent.paint * rig.colours
+    let heading_cos   = cos(agent.heading)
+    let heading_sin   = sin(agent.heading)
+    let rigged        = rig.kind_rig[agent.kind]
+    let near          = tier == 0 and rigged >= 0
+    if tracks.len() > 0 and tracks[agent.agent].rig != rigged {
+        reset_track_rig(&mut tracks[agent.agent], rigged)
+    }
+    let fight = if not near {
+        battle_view::whole(agent.fight)
+    } else if tracks.len() == 0 {
+        rig.stopping(agents, index, none, tracks, ground).fight
+    } else if let stopped = tracks[agent.agent].stopped {
+        set tracks[agent.agent].stopped = none
+        stopped
+    } else {
+        tracks[agent.agent].glide.paced(&rig.fights, agent.fight, at_s)
+    }
+    let safe_yaw = poses::finite_yaw(agent.trunk_yaw)
+    let close    = near and (distance_sq(agent, ground_y, eye) < (rig.fights.rest_within_m * rig.fights.rest_within_m))
+    let turning  = near and rig.fights.rigs[rigged].leans != none and abs(safe_yaw) > 0.001
+    let gliding  = near and tracks.len() > 0 and (mut tracks[agent.agent].glide.step(&rig.fights, &rig.fights.rigs[rigged], fight, at_s, close, trunk_yaw = safe_yaw))
+    let fighting = gliding or fight_poses::moving(&rig.fights, fight) or turning
+    // how much of its idle pose it is drawn in, the rest being its fight's
+    let share: f32 = if near and tracks.len() > 0 {
+        tracks[agent.agent].glide.idles()
+    } else if fighting {
+        0.0
+    } else {
+        1.0
+    }
+    if tracks.len() > 0 and not frozen_react {
+        if near {
+            set tracks[agent.agent].posed_mps = some(agent.speed_mps)
+        } else if (tier == 0) and rig.kind_is_human[agent.kind] {
+            set tracks[agent.agent].posed_mps  = some(agent.speed_mps)
+            set tracks[agent.agent].glide.at_s = at_s
+        } else {
+            set tracks[agent.agent].posed_mps = none
+        }
+    }
+    let settle = if idle_enabled and (tracks.len() > 0) {
+        if rig.kind_is_horse[agent.kind] {
+            idle::step_track_horse(&rig.idling, &mut tracks[agent.agent].settle, hash, agent.x, agent.z, agent.speed_mps, at_s, battle_s, agent.halted, tier <= rig.idling.max_tier)
+        } else {
+            idle::step_track(&rig.idling, &mut tracks[agent.agent].settle, hash, agent.x, agent.z, agent.speed_mps, at_s, tier <= rig.idling.max_tier)
+        }
+    } else {
+        idle::NO_SETTLE_STATE
+    }
+    let has_react_track = rig.reactions.enabled and (tracks.len() > 0)
+    if has_react_track and not frozen_react {
+        if (tracks[agent.agent].react.kind != reactions::Kind.None) and not (at_s >= tracks[agent.agent].react.started_s) {
+            set tracks[agent.agent].react.kind       = reactions::Kind.None
+            set tracks[agent.agent].react.duration_s = 0.0
+        }
+        if (agent.react.seq != 0) and (agent.react.seq != tracks[agent.agent].react.last_seq) {
+            rig.step_react(&mut tracks[agent.agent].react, agent.react, agent.kind, tier, at_s)
+        }
+    }
+    // only once its fight, settling, and reaction latches are stepped, which go on from frame to frame whether it is looked at or not
+    if not shown {
+        return Taken(blocks = 0, lights = 0)
+    }
+    let mut next               = 0
+    let mut lit                = 0
+    let mut react_active       = false
+    let mut react_elapsed: f32 = 0.0
+    let mut react_kind         = reactions::Kind.None
+    let mut react_aim          = 0
+    if has_react_track and (tier == 0) {
+        if tracks[agent.agent].react.kind != reactions::Kind.None {
+            let state   = tracks[agent.agent].react
+            let elapsed = at_s - state.started_s
+            if (elapsed > 0.0) and (elapsed < state.duration_s) {
+                set react_active  = true
+                set react_elapsed = elapsed
+                set react_kind    = state.kind
+                set react_aim     = int(state.aim)
+            }
+        }
+    }
+    let mut part_id: u32 = 1
+    let mut saddle       = NO_SADDLE
+    // Keep all body, idle, saddle, and IK frames relative to a shared agent origin so wide-field coordinates never
+    // quantize small local displacements before solving or blending.
+    let anchor = vecmath::Vec3(agent.x, ground_y, agent.z)
+    for mount_idx, body in &rig.carried[(agent.kind * rig.tiers) + tier] {
+        let body_start  = next
+        let phase       = agent.travelled_m * body.radians_per_m
+        let gait        = min(max(agent.speed_mps, settle.stride_mps) * body.gait_per_mps, 1.0)
+        let phase_s     = sin(phase)
+        let phase_c     = cos(phase)
+        let rest_origin = vecmath::Vec3(
+            (heading_cos * body.offset.x) + (heading_sin * body.offset.z),
+            body.offset.y,
+            -(heading_sin * body.offset.x) + (heading_cos * body.offset.z),
+        )
+        let origin = vecmath::Vec3(
+            rest_origin.x,
+            rest_origin.y + (body.bob_m * gait * abs(phase_s)),
+            rest_origin.z,
+        )
+        let moves = fighting and body.rig >= 0 and share < 1.0
+        // a horse that was stopped rears whatever its rider does, and carries him
+        let seated_by   = if saddle.active then max(share, settle.rears) else 0.0
+        let uses_saddle = seated_by > 0.0
+        let idle_ref    = body.idle_ref
+        // `idled` is how much of the body is placed as it idles, the rest as its fight has it: all of cloth that no
+        // fight turns, for it hangs from whatever carries it in a fight as out of one
+        let idled: f32 = if not moves and (idle_ref as idle::ProfileRef.Cloth) {
+            1.0
+        } else if idle_ref as idle::ProfileRef.Horse {
+            max(share, settle.rears)
+        } else {
+            share
+        }
+        let idles = idled > 0.0 and if idle_ref as idle::ProfileRef.{
+            Human => idle_enabled and (tier <= rig.idling.max_tier)
+            Horse => idle_enabled and (tier <= rig.idling.max_tier)
+            Cloth => cloth_enabled and (tier == 0)
+            None  => false
+        }
+        let pinned_limbs = if body.rig >= 0 {
+            if let pin = rig.fights.rigs[body.rig].pin {
+                struct(upper = pin.upper, lower = pin.lower)
+            } else {
+                struct(upper = -1, lower = -1)
             }
         } else {
-            idle::NO_SETTLE_STATE
+            struct(upper = -1, lower = -1)
         }
-        // only once its fight and settling are stepped, which go on from frame to frame whether it is looked at or not
-        // one culled starts from its distance alone when it is next seen
-        if rig.unshown(frame, agent, ground_y) {
-            hold(mut tracks, seen, none)
-            continue
+        let pin_upper         = pinned_limbs.upper
+        let pin_lower         = pinned_limbs.lower
+        let body_react_active = if react_active and body.react.human {
+            rig.prepare_body_react(&body.react, react_kind, react_aim, react_elapsed, first_person, mut limbs)
+        } else {
+            false
         }
-        let mut part_id: u32 = 1
-        let mut saddle       = NO_SADDLE
-        for mount_idx, body in rig.carried[(agent.kind * rig.tiers) + tier] {
-            let body_start  = posed.blocks
-            let phase       = agent.travelled_m * body.radians_per_m
-            let gait        = min(agent.speed_mps * body.gait_per_mps, 1.0)
-            let phase_s     = sin(phase)
-            let phase_c     = cos(phase)
-            let rest_origin = vecmath::Vec3(
-                agent.x + (heading_cos * body.offset.x) + (heading_sin * body.offset.z),
-                ground_y + body.offset.y,
-                agent.z - (heading_sin * body.offset.x) + (heading_cos * body.offset.z),
-            )
-            let origin = vecmath::Vec3(
-                rest_origin.x,
-                rest_origin.y + (body.bob_m * gait * abs(phase_s)),
-                rest_origin.z,
-            )
-            let moves       = fighting and body.rig >= 0 and share < 1.0
-            let uses_saddle = saddle.active and share > 0.0
-            let idle_ref    = body.idle_ref
-            // `idled` is how much of the body is placed as it idles, the rest as its fight has it: all of cloth that no
-            // fight turns, for it hangs from whatever carries it in a fight as out of one
-            let idled: f32 = if not moves and (idle_ref as idle::ProfileRef.Cloth) then 1.0 else share
-            let idles      = idled > 0.0 and if idle_ref as idle::ProfileRef.{
-                Human => idle_enabled and (tier <= rig.idling.max_tier)
-                Horse => idle_enabled and (tier <= rig.idling.max_tier)
-                Cloth => cloth_enabled and (tier == 0)
-                None  => false
+        let mut idle_mask: u32        = 0
+        let mut react_fight_mask: u32 = 0
+        let mut carried               = UNMOVED
+        let mut upright               = UNMOVED
+        let mut has_frame_motion      = false
+        if moves or uses_saddle or idles or body_react_active {
+            set upright = Moved(m00 = heading_cos, m01 = 0.0, m02 = heading_sin, m10 = 0.0, m11 = 1.0, m12 = 0.0, m20 = -heading_sin, m21 = 0.0, m22 = heading_cos, base = origin)
+            set carried = if uses_saddle {
+                let seated = saddle_carry(&saddle.frame, body.offset)
+                // what hangs from a saddle only part of the way there is placed on a frame part of the way there
+                if idled > seated_by then mixed(&upright, &seated, seated_by) else seated
+            } else {
+                upright
             }
-            let mut idle_mask: u32 = 0
-            let mut carried        = UNMOVED
-            let mut upright        = UNMOVED
-            if moves or uses_saddle or idles {
-                set upright = Moved(m00 = heading_cos, m01 = 0.0, m02 = heading_sin, m10 = 0.0, m11 = 1.0, m12 = 0.0, m20 = -heading_sin, m21 = 0.0, m22 = heading_cos, base = origin)
-                set carried = if uses_saddle {
-                    let seated = saddle_carry(&saddle.frame, body.offset)
-                    // what hangs from a saddle only part of the way there is placed on a frame part of the way there
-                    if idled > share then mixed(&upright, &seated, share) else seated
-                } else {
-                    upright
+            if moves and uses_saddle and settle.rears > 0.0 {
+                if idle_ref as idle::ProfileRef.Human {
+                    // lean the mounted stance forward about the waist so any fight trunk turn rides on the pitched frame without double-pitching
+                    let on_horse = mixed(&upright, &carried, settle.rears)
+                    let leans    = poses::Turn(pitch = saddle.counter_pitch, roll = 0.0, yaw = 0.0, shift = vecmath::Vec3(0.0, 0.0, 0.0))
+                    set upright  = move_joint(&on_horse, rig.idling.profiles[idle_ref.index].waist_joint, poses::Spin.of(leans))
+                    if idled <= 0.0 {
+                        set carried = upright
+                    }
                 }
+            }
+            let local = {
+                let mut built = [poses::LIMBS_MOST]Moved(fill = UNMOVED)
                 if moves {
                     let fought = &rig.fights.rigs[body.rig]
-                    for limb, held in fought.limbs {
-                        let drawn = if gliding {
-                            tracks[index].glide.drawn(&rig.fights, fought, limb)
-                        } else {
-                            glide::Drawn(spin = rig.fights.spin_of(fought, limb, fight), swing = rig.fights.swing_left(fought, limb, fight))
+                    if body_react_active {
+                        rig.pose_fight_limbs_react(fought, &body.react, &upright, fight, safe_yaw, gliding, gait, tracks, agent.agent, &mut built, mut limbs)
+                    } else if let pin = fought.pin {
+                        for limb, held in fought.limbs {
+                            if limb == pin.upper or limb == pin.lower {
+                                set limbs.gait[limb] = 0.0
+                                continue
+                            }
+                            let drawn = if gliding {
+                                tracks[agent.agent].glide.drawn(&rig.fights, fought, limb)
+                            } else {
+                                glide::Drawn(spin = fight_poses::spin_of(&rig.fights, fought, limb, fight, trunk_yaw = safe_yaw), swing = fight_poses::swing_left(&rig.fights, fought, limb, fight))
+                            }
+                            let local_frame = move(if held.parent < 0 {
+                                &UNMOVED
+                            } else {
+                                &built[held.parent]
+                            }, held, drawn.spin)
+                            let local_spin        = moved_to_spin(&local_frame)
+                            set built[limb]       = local_frame
+                            set limbs.moved[limb] = compose_moved(&upright, &local_spin)
+                            set limbs.gait[limb]  = gait * drawn.swing
                         }
-                        set moved[limb] = move(if held.parent < 0 {
-                            &upright
-                        } else {
-                            &moved[held.parent]
-                        }, held, drawn.spin)
-                        set limb_gait[limb] = gait * drawn.swing
+                    } else {
+                        for limb, held in fought.limbs {
+                            let drawn = if gliding {
+                                tracks[agent.agent].glide.drawn(&rig.fights, fought, limb)
+                            } else {
+                                glide::Drawn(spin = fight_poses::spin_of(&rig.fights, fought, limb, fight, trunk_yaw = safe_yaw), swing = fight_poses::swing_left(&rig.fights, fought, limb, fight))
+                            }
+                            set limbs.moved[limb] = move(if held.parent < 0 {
+                                &upright
+                            } else {
+                                &limbs.moved[held.parent]
+                            }, held, drawn.spin)
+                            set limbs.gait[limb] = gait * drawn.swing
+                        }
                     }
                 }
-                if idle_ref as idle::ProfileRef.{
-                    Human => {
-                        if idles {
-                            set idle_mask = apply_human_idle(
-                                rig,
-                                idle_ref.index,
-                                &carried,
-                                hash,
-                                agent.x,
-                                agent.z,
-                                if uses_saddle then saddle.gait else gait,
-                                tier,
-                                at_s,
-                                settle,
-                                if uses_saddle then saddle.counter_pitch else 0.0,
-                                if uses_saddle then saddle.halt_pitch else 0.0,
-                                &mut idle_frames,
-                            )
-                        }
+                built
+            }
+            if idle_ref as idle::ProfileRef.{
+                Human => {
+                    if idles {
+                        set idle_mask = apply_human_idle(
+                            rig,
+                            idle_ref.index,
+                            &carried,
+                            hash,
+                            agent.x,
+                            agent.z,
+                            if uses_saddle then saddle.gait else gait,
+                            tier,
+                            at_s,
+                            settle,
+                            if uses_saddle then saddle.counter_pitch else 0.0,
+                            if uses_saddle then saddle.halt_pitch else 0.0,
+                            &mut limbs.idle,
+                        )
                     }
-                    Horse => {
-                        if idles {
-                            set idle_mask = apply_horse_idle(
-                                rig,
-                                idle_ref.index,
-                                &carried,
-                                rest_origin,
-                                heading_cos,
-                                heading_sin,
-                                hash,
-                                agent.x,
-                                agent.z,
-                                gait,
-                                tier,
-                                at_s,
-                                settle,
-                                &mut idle_frames,
-                                &mut saddle,
-                            )
-                        }
+                }
+                Horse => {
+                    if idles {
+                        set idle_mask = apply_horse_idle(
+                            rig,
+                            idle_ref.index,
+                            &carried,
+                            rest_origin,
+                            heading_cos,
+                            heading_sin,
+                            hash,
+                            agent.x,
+                            agent.z,
+                            gait,
+                            tier,
+                            at_s,
+                            settle,
+                            &mut limbs.idle,
+                            &mut saddle,
+                        )
                     }
-                    Cloth => {
-                        if idles {
-                            set idle_mask = apply_cloth_idle(
-                                rig,
-                                idle_ref.index,
-                                &carried,
-                                hash,
-                                agent.x,
-                                agent.z,
-                                tier,
-                                at_s,
-                                &mut idle_frames,
-                            )
-                        }
+                }
+                Cloth => {
+                    if idles {
+                        set idle_mask = apply_cloth_idle(
+                            rig,
+                            idle_ref.index,
+                            &carried,
+                            hash,
+                            agent.x,
+                            agent.z,
+                            tier,
+                            at_s,
+                            &mut limbs.idle,
+                        )
                     }
-                    None => {}
+                }
+                None => {}
+            }
+            if body_react_active {
+                let fight_yaw        = if body.react.has_leans and moves then safe_yaw else 0.0
+                let masks            = apply_body_react_idle(&body.react, &upright, &carried, idled, fight_yaw, mut limbs, idle_mask)
+                set idle_mask        = masks.idle
+                set react_fight_mask = masks.fight
+            }
+            set has_frame_motion = moves or (idle_mask != 0) or uses_saddle or (react_fight_mask != 0)
+            if body.rig >= 0 {
+                if let pin = rig.fights.rigs[body.rig].pin and has_frame_motion {
+                    let fought      = &rig.fights.rigs[body.rig]
+                    let parent_limb = fought.limbs[pin.upper].parent
+                    let fast_local  = moves and idled <= 0.0 and (not uses_saddle or (idle_ref as idle::ProfileRef.Human))
+                    let grip_frame  = if idled > 0.0 and idled < 1.0 {
+                        if uses_saddle then mixed(&upright, &carried, idled) else upright
+                    } else if uses_saddle {
+                        carried
+                    } else {
+                        upright
+                    }
+                    let parent_local = if fast_local {
+                        moved_to_spin(&local[parent_limb])
+                    } else {
+                        let parent_idle = if (body.pin_parent_idle != bodies::IdlePart.None) and ((idle_mask & idle_bit(body.pin_parent_idle)) != 0) {
+                            limbs.idle[int(body.pin_parent_idle)]
+                        } else {
+                            carried
+                        }
+                        let parent_frame = if idled > 0.0 and idled < 1.0 {
+                            let fight_parent = if moves {
+                                &limbs.moved[parent_limb]
+                            } else if (body.pin_parent_idle != bodies::IdlePart.None) and ((react_fight_mask & idle_bit(body.pin_parent_idle)) != 0) {
+                                &limbs.react[int(body.pin_parent_idle)]
+                            } else {
+                                &upright
+                            }
+                            mixed(fight_parent, &parent_idle, idled)
+                        } else if moves {
+                            limbs.moved[parent_limb]
+                        } else {
+                            parent_idle
+                        }
+                        inverse_compose_moved(&grip_frame, &parent_frame)
+                    }
+                    let solved                 = poses::solve_pin(fought, &pin, &parent_local)
+                    set limbs.moved[pin.upper] = compose_moved(&grip_frame, &solved.upper)
+                    set limbs.moved[pin.lower] = compose_moved(&grip_frame, &solved.lower)
+                    set limbs.gait[pin.upper]  = 0.0
+                    set limbs.gait[pin.lower]  = 0.0
                 }
             }
+        }
 
-            let look = marks.body(&body, hash)
-            if idled > 0.0 and idled < 1.0 and (moves or idle_mask != 0 or uses_saddle) {
-                // at a share of 0 or 1 this places as the two ways below do, which stand apart from it only for their cost
-                // blocks lie limb by limb, so the frame one is placed in mostly serves the next
-                let mut frame = UNMOVED
-                let mut made  = -1
-                for part in body.parts {
+        let look = marks.body(body, hash)
+        if idled > 0.0 and idled < 1.0 and has_frame_motion {
+            // at a share of 0 or 1 this places as the two ways below do, which stand apart from it only for their cost
+            // blocks lie limb by limb, so the frame one is placed in mostly serves the next
+            let mut frame = UNMOVED
+            let mut made  = -1
+            for part in &body.parts {
+                let pinned = part.limb >= 0 and (part.limb == pin_upper or part.limb == pin_lower)
+                let colour = rig.palettes[palette + part.colour] | marks.tint
+                let meta   = look.meta(part.surface, part_id)
+                if pinned {
+                    set out[next] = place_moved(&limbs.moved[part.limb], part.rest_cos, part.rest_sin, part, colour, meta, ground_y, anchor = anchor)
+                } else {
                     let fought    = moves and part.limb >= 0
                     let part_gait = if fought {
-                        limb_gait[part.limb] + ((gait - limb_gait[part.limb]) * idled)
+                        limbs.gait[part.limb] + ((gait - limbs.gait[part.limb]) * idled)
                     } else {
                         gait
                     }
@@ -1949,160 +3188,200 @@ pub fn pose(rig: *Rig, agents: []battle_view::AgentView, inside: ?Inside, eye: v
                     } else {
                         struct(c = cos(swung), s = sin(swung))
                     }
-                    let idx               = int(part.idle)
-                    let stirs = part.idle != bodies::IdlePart.None and (idle_mask & (u32(1) << u32(idx))) != 0
-                    let colour            = rig.palettes[palette + part.colour] | marks.tint
-                    let meta              = look.meta(part.surface, part_id)
-                    set out[posed.blocks] = if fought or stirs or uses_saddle {
-                        let limb = if fought then part.limb + 1 else 0
-                        let pair = (limb * (IDLE_FRAMES_MOST + 1)) + if stirs then idx + 1 else 0
+                    let idx          = int(part.idle)
+                    let stirs        = part.idle != bodies::IdlePart.None and (idle_mask & (u32(1) << u32(idx))) != 0
+                    let fought_react = (not fought) and (react_fight_mask != 0) and (part.idle != bodies::IdlePart.None) and ((react_fight_mask & (u32(1) << u32(idx))) != 0)
+                    set out[next]    = if fought or fought_react or stirs or uses_saddle {
+                        let from_key = if fought {
+                            part.limb + 1
+                        } else if fought_react {
+                            poses::LIMBS_MOST + 1 + idx
+                        } else {
+                            0
+                        }
+                        let pair = (from_key * (IDLE_FRAMES_MOST + 1)) + if stirs then idx + 1 else 0
                         if pair != made {
                             set frame = mixed(
-                                if fought then &moved[part.limb] else &upright,
-                                if stirs then &idle_frames[idx] else &carried,
+                                if fought {
+                                    &limbs.moved[part.limb]
+                                } else if fought_react {
+                                    &limbs.react[idx]
+                                } else {
+                                    &upright
+                                },
+                                if stirs then &limbs.idle[idx] else &carried,
                                 idled,
                             )
                             set made = pair
                         }
-                        place_moved(&frame, turn.c, turn.s, part, colour, meta, ground_y)
+                        place_moved(&frame, turn.c, turn.s, part, colour, meta, ground_y, anchor = anchor)
                     } else {
-                        place(origin, heading_cos, heading_sin, turn.c, turn.s, part, colour, meta, ground_y)
+                        place(origin, heading_cos, heading_sin, turn.c, turn.s, part, colour, meta, ground_y, anchor = anchor)
                     }
-                    set posed.blocks += 1
-                    set part_id      += 1
                 }
-            } else if (not moves) and (idle_mask == 0) and (not uses_saddle) {
-                for part in body.parts {
-                    let turn = if part.swing == 0.0 {
-                        struct(c = part.rest_cos, s = part.rest_sin)
-                    } else {
-                        let swung = part.tilt + (part.swing * gait * ((phase_s * part.swing_cos) + (phase_c * part.swing_sin)))
-                        struct(c = cos(swung), s = sin(swung))
-                    }
-                    let colour            = rig.palettes[palette + part.colour] | marks.tint
-                    let meta              = look.meta(part.surface, part_id)
-                    set out[posed.blocks] = place(origin, heading_cos, heading_sin, turn.c, turn.s, part, colour, meta, ground_y)
-                    set posed.blocks += 1
-                    set part_id      += 1
+                set next    += 1
+                set part_id += 1
+            }
+        } else if not has_frame_motion {
+            for part in &body.parts {
+                let pinned = part.limb >= 0 and (part.limb == pin_upper or part.limb == pin_lower)
+                let turn   = if pinned or part.swing == 0.0 {
+                    struct(c = part.rest_cos, s = part.rest_sin)
+                } else {
+                    let swung = part.tilt + (part.swing * gait * ((phase_s * part.swing_cos) + (phase_c * part.swing_sin)))
+                    struct(c = cos(swung), s = sin(swung))
                 }
-            } else {
-                for part in body.parts {
-                    let part_gait = if moves and part.limb >= 0 then limb_gait[part.limb] else gait
+                let colour    = rig.palettes[palette + part.colour] | marks.tint
+                let meta      = look.meta(part.surface, part_id)
+                set out[next] = place(origin, heading_cos, heading_sin, turn.c, turn.s, part, colour, meta, ground_y, anchor = anchor)
+                set next    += 1
+                set part_id += 1
+            }
+        } else {
+            for part in &body.parts {
+                let pinned = part.limb >= 0 and (part.limb == pin_upper or part.limb == pin_lower)
+                let colour = rig.palettes[palette + part.colour] | marks.tint
+                let meta   = look.meta(part.surface, part_id)
+                if pinned {
+                    set out[next] = place_moved(&limbs.moved[part.limb], part.rest_cos, part.rest_sin, part, colour, meta, ground_y, anchor = anchor)
+                } else {
+                    let part_gait = if moves and part.limb >= 0 then limbs.gait[part.limb] else gait
                     let turn      = if part.swing * part_gait == 0.0 {
                         struct(c = part.rest_cos, s = part.rest_sin)
                     } else {
                         let swung = part.tilt + (part.swing * part_gait * ((phase_s * part.swing_cos) + (phase_c * part.swing_sin)))
                         struct(c = cos(swung), s = sin(swung))
                     }
-                    let colour            = rig.palettes[palette + part.colour] | marks.tint
-                    let meta              = look.meta(part.surface, part_id)
-                    set out[posed.blocks] = if moves and part.limb >= 0 {
-                        place_moved(&moved[part.limb], turn.c, turn.s, part, colour, meta, ground_y)
+                    set out[next] = if moves and part.limb >= 0 {
+                        place_moved(&limbs.moved[part.limb], turn.c, turn.s, part, colour, meta, ground_y, anchor = anchor)
                     } else if (idle_mask != 0) and (part.idle != bodies::IdlePart.None) {
                         let idx = int(part.idle)
                         if (idle_mask & (u32(1) << u32(idx))) != 0 {
-                            place_moved(&idle_frames[idx], turn.c, turn.s, part, colour, meta, ground_y)
+                            place_moved(&limbs.idle[idx], turn.c, turn.s, part, colour, meta, ground_y, anchor = anchor)
                         } else if uses_saddle {
-                            place_moved(&carried, turn.c, turn.s, part, colour, meta, ground_y)
+                            place_moved(&carried, turn.c, turn.s, part, colour, meta, ground_y, anchor = anchor)
                         } else {
-                            place(origin, heading_cos, heading_sin, turn.c, turn.s, part, colour, meta, ground_y)
+                            place(origin, heading_cos, heading_sin, turn.c, turn.s, part, colour, meta, ground_y, anchor = anchor)
                         }
                     } else if uses_saddle {
-                        place_moved(&carried, turn.c, turn.s, part, colour, meta, ground_y)
+                        place_moved(&carried, turn.c, turn.s, part, colour, meta, ground_y, anchor = anchor)
                     } else {
-                        place(origin, heading_cos, heading_sin, turn.c, turn.s, part, colour, meta, ground_y)
+                        place(origin, heading_cos, heading_sin, turn.c, turn.s, part, colour, meta, ground_y, anchor = anchor)
                     }
-                    set posed.blocks += 1
-                    set part_id      += 1
                 }
-            }
-            if body.windows.len() > 0 {
-                tag_body_windows(body.windows, mut out, body_start, hash, mount_idx)
-            }
-            if (out_emitters.len() > 0) and (body.emitters.len() > 0) {
-                set posed.emitters = collect_body_emitters(
-                    body.emitters,
-                    out,
-                    body_start,
-                    hash,
-                    mount_idx,
-                    mut out_emitters,
-                    posed.emitters,
-                )
+                set next    += 1
+                set part_id += 1
             }
         }
-        set posed.agents_per_tier[tier] += 1
-        set posed.blocks_per_tier[tier] += posed.blocks - first
-        hold(mut tracks, seen, some(Form(tier = u8(tier), fallen = seen.fell != none)))
-        if index == seeing {
-            set first_own = first
+        if body.windows.len() > 0 {
+            tag_body_windows(body.windows, mut out, body_start, hash, mount_idx)
+        }
+        if (out_emitters.len() > 0) and (body.emitters.len() > 0) {
+            set lit = collect_body_emitters(
+                body.emitters,
+                out,
+                body_start,
+                hash,
+                mount_idx,
+                mut out_emitters,
+                lit,
+            )
         }
     }
-    if let one = inside and first_own >= 0 {
-        // measured from the head as the walk lifts it, or an arm held near the eyes would come and go with every step
-        let agent        = agents[seeing]
-        let eyes         = rig.eyes_in(agent.kind)
-        let still        = vecmath::Vec3(agent.x, terrain::height_at(ground, agent.x, agent.z), agent.z) + turned(eyes.head, agent.heading)
-        let held         = eye + (middle_of(out[first_own + eyes.face]) - still)
-        set posed.unseen = eyes.set_apart(held, one.clear_m + eyes.bob_m, mut out, first_own, posed.blocks)
-    }
-    return posed
+    return Taken(blocks = next, lights = lit)
 }
 
 // Has the blows that a guard stops stop where they are to be drawn stopping at `at_s`, and the guards held with a weapon go
 // out to them, before any agent is placed: a guard is then where the blow meets it whether the holder comes before the
 // striker in `agents` or after. An agent without a track sends no guard out, so its blow can wait until it is placed.
 fn stop_blows(rig: *Rig, agents: []battle_view::AgentView, eye: vecmath::Vec3, detail: Detail, ground: *terrain::Terrain, at_s: f32, mut tracks: []mut Track) {
-    for index in 0..min(agents.len(), tracks.len()) {
-        let agent = agents[index]
+    if tracks.len() == 0 {
+        return
+    }
+    for agent in agents {
+        if agent.fell == none {
+            let rigged = rig.kind_rig[agent.kind]
+            if tracks[agent.agent].rig != rigged {
+                reset_track_rig(&mut tracks[agent.agent], rigged)
+            }
+        }
+    }
+    for index, agent in agents {
         // what is cheap to rule out goes first, for this is asked of every agent in every frame
-        if (agent.fight.stop == none and not tracks[index].glide.was_stopped()) or agent.fell != none {
+        if (agent.fight.stop == none and not tracks[agent.agent].glide.was_stopped()) or agent.fell != none {
             continue
         }
         if rig.kind_rig[agent.kind] < 0 or rig.drawn_tier(agent, terrain::height_at(ground, agent.x, agent.z), eye, detail, tracks) > 0 {
             continue
         }
-        let stopped = rig.stopping(agents, index, tracks[index].glide.before(&rig.fights, at_s), tracks, ground)
-        let fight   = tracks[index].glide.paced(&rig.fights, stopped.fight, at_s)
+        let place   = if let stop = agent.fight.stop then stop.holder else -1
+        let holder  = if place >= 0 then agents[place].agent          else -1
+        let still   = holder == tracks[agent.agent].holder
+        let was     = tracks[agent.agent].drawn_last(&rig.fights, at_s, if still then place else -1)
+        set tracks[agent.agent].holder = holder
+        let stopped = rig.stopping(agents, index, was, tracks, ground)
+        let fight   = tracks[agent.agent].glide.paced(&rig.fights, stopped.fight, at_s)
         if let sent = stopped.sends {
-            mut tracks[sent.holder].glide.go_out(index, sent.meeting.turn, sent.meeting.share_at(fight.wound), at_s)
+            mut tracks[agents[sent.holder].agent].glide.go_out(agent.agent, sent.meeting.turn, sent.meeting.share_at(fight.wound), at_s)
         }
-        set tracks[index].stopped = some(fight)
+        set tracks[agent.agent].stopped = some(fight)
     }
 }
 
+// How the agent of `track` was drawn fighting last, if it was, with the place `holder` for the one whose guard stopped its
+// blow: the place that one had then may be another's among the views of this frame.
+fn drawn_last(track: *Track, poses: *poses::Poses, at_s: f32, holder: int) -> ?battle_view::Fight {
+    let mut was  = track.glide.before(poses, at_s) orelse return none
+    let mut stop = was.stop orelse return some(was)
+    set stop.holder = holder
+    set was.stop    = some(stop)
+    return some(was)
+}
+
 // How the agent of `agents[index]` is drawn fighting, in its nearest form: a blow that a guard stops, and that the poses have
-// stop there, stops where its weapon is drawn meeting what guards, and any other is whole. `was` is how it was drawn last, if
-// it was, and `tracks` says how far off their guards the others are drawn. A guard held with a weapon goes out to the blow.
+// stop there, stops where its weapon is drawn meeting what guards, and any other is whole. One that is told to stop at a
+// moment of its strike stops there, whatever does it. `was` is how it was drawn last, if it was, and `tracks` says how far off
+// their guards the others are drawn. A guard held with a weapon goes out to the blow.
 fn stopping(rig: *Rig, agents: []battle_view::AgentView, index: int, was: ?battle_view::Fight, tracks: []Track, ground: *terrain::Terrain) -> Stopping {
     let striker = &agents[index]
     let mut fight = striker.fight
     let body   = rig.fighting_body(striker.kind) orelse return unmet(battle_view::whole(fight))
     let fought = &rig.fights.rigs[body.rig]
-    let least  = fought.least_struck(fight, by_weapon = false) orelse return unmet(battle_view::whole(fight))
+    let told   = parry::told_at(was, fight)
+    let least  = fight_poses::least_struck(fought, fight) orelse if told != none or stops_short(was, fight) {
+        f32(0.0)
+    } else {
+        return unmet(battle_view::whole(fight))
+    }
     if let kept = parry::kept(&rig.fights, was, fight) {
         set fight.stop = some(kept)
         return unmet(fight)
     }
     let stop = fight.stop orelse return unmet(fight)
     // a blow lands that nothing is in the way of
-    let mut at: f32      = 1.0
+    let mut at           = told orelse 1.0
     let mut sends: ?Sent = none
     if let guards = rig.guarding_rig(agents, stop.holder) {
-        if guards.shield == guards.weapon {
-            let sooner = fought.least_struck(fight, by_weapon = true) orelse least
-            if let meeting = rig.met_by_weapon(agents, index, was, tracks, sooner, stop.holder, ground) {
+        if guards.guards_by(agents[stop.holder].fight.guard) == guards.weapon {
+            if let meeting = rig.met_by_weapon(agents, index, was, tracks, least, stop.holder, ground) {
                 set at = meeting.at
-                if may_go_out(tracks, stop.holder, index) {
+                if may_go_out(tracks, agents[stop.holder].agent, striker.agent) {
                     set sends = some(Sent(holder = stop.holder, meeting = meeting))
                 }
             }
-        } else {
+        } else if told == none {
             set at = rig.met_at_shield(striker, was, least, &agents[stop.holder], ground)
         }
     }
     set fight.stop = some(battle_view::Stop(holder = stop.holder, at = at, held_s = none))
     return Stopping(fight = fight, sends = sends)
+}
+
+// Whether `was`, the fight as it was drawn last, has the blow of `now`, and no earlier one, stopped before it lands.
+fn stops_short(was: ?battle_view::Fight, now: battle_view::Fight) -> bool {
+    let drawn = was        orelse return false
+    let stop  = drawn.stop orelse return false
+    return stop.at < 1.0 and glide::same_blow(drawn, now)
 }
 
 // How an agent is drawn fighting whose blow a guard may stop.
@@ -2133,7 +3412,7 @@ fn guarding_rig(rig: *Rig, agents: []battle_view::AgentView, holder: int) -> ?*p
 
 // Whether the guard of the agent `holder` is drawn from frame to frame and not on its way to another's blow than `striker`'s.
 fn may_go_out(tracks: []Track, holder: int, striker: int) -> bool {
-    return holder < tracks.len() and striker < tracks.len() and tracks[holder].glide.free_for(striker, &tracks[striker].glide)
+    return tracks.len() > 0 and tracks[holder].glide.free_for(striker, &tracks[striker].glide)
 }
 
 // How far wound up the blow of `striker` meets the shield of `holder` in its guard, 1 for one that does not yet.
@@ -2145,9 +3424,9 @@ fn met_at_shield(rig: *Rig, striker: *battle_view::AgentView, was: ?battle_view:
     let guard  = rig.shield_of(holder, ground)
     let fight  = striker.fight
     // the furthest the weapon can move per share of the wind-up as it strikes
-    let fastest = fought.strike_path(fought.weapon, body.held_within(fought.weapon, fought.limbs[fought.weapon].joint), fight) / rig.fights.strike_share
+    let fastest = fight_poses::strike_pace(fought, fought.weapon, body.held_within(fought.weapon, fought.limbs[fought.weapon].joint), fight) / rig.fights.strike_share
     return parry::met_at(&rig.fights, least, was, fight, { wound =>
-        let weapon = rig.fights.limb_frame(fought, fought.weapon, &stands, struck_to(fight, wound))
+        let weapon = rig.fights.limb_frame(fought, fought.weapon, &stands, struck_to(fight, wound), trunk_yaw = striker.trunk_yaw)
         let gap    = body.shafts_of(fought.weapon, &weapon).gap_to(&guard)
         // a millimetre short, for what rounding adds; a weapon that does not move is where it is for the whole strike
         if let off = gap {
@@ -2161,32 +3440,105 @@ fn met_at_shield(rig: *Rig, striker: *battle_view::AgentView, was: ?battle_view:
 // How the weapon that `agents[holder]` guards with meets the blow of `agents[index]`, none if it cannot.
 // panics: either is of a kind that does not fight
 fn met_by_weapon(rig: *Rig, agents: []battle_view::AgentView, index: int, was: ?battle_view::Fight, tracks: []Track, least: f32, holder: int, ground: *terrain::Terrain) -> ?parry::Meeting {
-    let striker  = &agents[index]
-    let guarding = &agents[holder]
-    let body     = rig.fighting_body(striker.kind)  orelse panic("pose: a striker of a kind that does not fight")
-    let held     = rig.fighting_body(guarding.kind) orelse panic("pose: a holder of a kind that does not fight")
-    let fought   = &rig.fights.rigs[body.rig]
-    let guards   = &rig.fights.rigs[held.rig]
-    let limb     = guards.parry_limb()
-    let turn     = rig.fights.turn_of(guards, limb, guarding.fight)
-    let joint    = guards.limbs[limb].joint
-    let hangs_at = joint + turn.shift
-    let carries  = rig.fights.limb_frame(guards, limb, &UNMOVED, guarding.fight)
-    let weapon   = rig.fights.limb_frame(guards, guards.weapon, &UNMOVED, guarding.fight)
-    let guard    = parry::Guard(
-        held   = turn,
-        out    = if holder < tracks.len() then tracks[holder].glide.out_by() else poses::REST,
-        heads  = if holder < tracks.len() then tracks[holder].glide.heads_for(index) else poses::REST,
-        most   = guards.parry orelse poses::REST,
-        free   = may_go_out(tracks, holder, index),
-        shafts = held.shafts_of(guards.weapon, &seen_from(&carries, joint, &weapon)),
-        middle = vecmath::Vec3(0.0, 0.0, 0.0) - hangs_at,
+    let striker   = &agents[index]
+    let guarding  = &agents[holder]
+    let body      = rig.fighting_body(striker.kind)  orelse panic("pose: a striker of a kind that does not fight")
+    let held      = rig.fighting_body(guarding.kind) orelse panic("pose: a holder of a kind that does not fight")
+    let fought    = &rig.fights.rigs[body.rig]
+    let guards    = &rig.fights.rigs[held.rig]
+    let parry     = guards.parry orelse return none
+    let limb      = parry.limb
+    let turn      = fight_poses::turn_of(&rig.fights, guards, limb, guarding.fight, trunk_yaw = guarding.trunk_yaw)
+    let joint     = guards.limbs[limb].joint
+    let hangs_at  = joint + turn.shift
+    let carries   = rig.fights.limb_frame(guards, limb, &UNMOVED, guarding.fight, trunk_yaw = guarding.trunk_yaw)
+    let weapon = rig.fights.limb_frame(guards, guards.weapon, &UNMOVED, guarding.fight, trunk_yaw = guarding.trunk_yaw)
+    let parent    = guards.limbs[limb].parent
+    let standing  = standing_frame(guarding, held, ground)
+    let body_seen = if parent >= 0 {
+        let parent_body = rig.fights.limb_frame(guards, parent, &UNMOVED, guarding.fight, trunk_yaw = guarding.trunk_yaw)
+        some(seen_from(&parent_body, hangs_at, &UNMOVED))
+    } else {
+        none
+    }
+    let middle = if let seen = body_seen {
+        seen.base
+    } else {
+        vecmath::Vec3(0.0, 0.0, 0.0) - hangs_at
+    }
+    let upright = if let seen = body_seen {
+        vecmath::normalize(vecmath::Vec3(seen.m01, seen.m11, seen.m21))
+    } else {
+        parry::UPRIGHT
+    }
+    let stands = if parent >= 0 {
+        let parent_world = rig.fights.limb_frame(guards, parent, &standing, guarding.fight, trunk_yaw = guarding.trunk_yaw)
+        seen_from(&parent_world, hangs_at, &standing_frame(striker, body, ground))
+    } else {
+        seen_from(&standing, hangs_at, &standing_frame(striker, body, ground))
+    }
+    let about = if parry.keeps_clear {
+        some(rig.about_guard(guarding, held, limb, hangs_at, &carries, ground))
+    } else {
+        none
+    }
+    let guard = parry::Guard(
+        held    = turn,
+        out     = if tracks.len() > 0 then tracks[guarding.agent].glide.out_by() else poses::REST,
+        heads   = if tracks.len() > 0 then tracks[guarding.agent].glide.heads_for(striker.agent) else poses::REST,
+        most    = parry.most,
+        free    = may_go_out(tracks, guarding.agent, striker.agent),
+        shafts  = held.shafts_of(guards.weapon, &seen_from(&carries, joint, &weapon)),
+        middle  = middle,
+        upright = upright,
+        about   = if let blocks = &about then some(blocks) else none,
     )
-    let stands = seen_from(&standing_frame(guarding, held, ground), hangs_at, &standing_frame(striker, body, ground))
-    let fight  = striker.fight
+    let fight = striker.fight
     return guard.met_by(&rig.fights, least, was, fight, { wound =>
-        body.shafts_of(fought.weapon, &rig.fights.limb_frame(fought, fought.weapon, &stands, struck_to(fight, wound)))
+        body.shafts_of(fought.weapon, &rig.fights.limb_frame(fought, fought.weapon, &stands, struck_to(fight, wound), trunk_yaw = striker.trunk_yaw))
     })
+}
+
+// What the guard of `agent` could go through on its way to a blow, the parry limb `limb` of its body `held` hanging at
+// `hangs_at` in the frame `carries`. The horse is taken to stand still, for its legs and tail are out of reach.
+fn about_guard(rig: *Rig, agent: *battle_view::AgentView, held: *Carried, limb: int, hangs_at: vecmath::Vec3, carries: *Moved, ground: *terrain::Terrain) -> parry::About {
+    let guards  = &rig.fights.rigs[held.rig]
+    let joint   = guards.limbs[limb].joint
+    let stands  = standing_frame(agent, held, ground)
+    let parent  = guards.limbs[limb].parent
+    let carrier = if parent >= 0 {
+        rig.fights.limb_frame(guards, parent, &stands, agent.fight, trunk_yaw = agent.trunk_yaw)
+    } else {
+        stands
+    }
+    let mut about = parry::About(arm = parry::Shafts.empty(), solids = [parry::SOLIDS_MOST]parry::Solid(fill = parry::NO_SOLID), count = 0)
+    for body in &rig.carried[agent.kind * rig.tiers] {
+        let rests = seen_from(&carrier, hangs_at, &standing_frame(agent, body, ground))
+        let mut frames = [poses::LIMBS_MOST]Moved(fill = UNMOVED)
+        let mut swings = [poses::LIMBS_MOST]bool(fill = false)
+        if body.rig >= 0 {
+            for index in 0..guards.limbs.len() {
+                set swings[index] = poses::carries(guards.limbs, limb, index)
+                set frames[index] = if swings[index] {
+                    seen_from(carries, joint, &rig.fights.limb_frame(guards, index, &UNMOVED, agent.fight, trunk_yaw = agent.trunk_yaw))
+                } else {
+                    rig.fights.limb_frame(guards, index, &rests, agent.fight, trunk_yaw = agent.trunk_yaw)
+                }
+            }
+        }
+        for part in &body.parts {
+            let moves = if body.rig >= 0 then part.limb else -1
+            let rows  = place_at_rest(if moves >= 0 then &frames[moves] else &rests, part).rows
+            if moves < 0 or not swings[moves] {
+                set about.solids[about.count] = parry::Solid.of(rows)
+                set about.count += 1
+            } else if moves != limb {
+                // the limb itself hangs from the man, and so is always at him
+                mut about.arm.add(parry::Shaft.of(rows))
+            }
+        }
+    }
+    return about
 }
 
 // The blow of `fight` as it is wound up to `wound` if nothing stops it.
@@ -2206,10 +3558,11 @@ fn shield_of(rig: *Rig, holder: *battle_view::AgentView, ground: *terrain::Terra
     let body   = rig.fighting_body(holder.kind) orelse panic("pose: a holder of a kind that does not fight")
     let fought = &rig.fights.rigs[body.rig]
     let stands = standing_frame(holder, body, ground)
-    let frame  = rig.fights.limb_frame(fought, fought.shield, &stands, holder.fight)
+    let limb   = fought.guards_by(holder.fight.guard)
+    let frame  = rig.fights.limb_frame(fought, limb, &stands, holder.fight, trunk_yaw = holder.trunk_yaw)
     let mut shield = Shield(boards = [bodies::BLOCKS_MOST]parry::Board(fill = parry::NO_BOARD), made_of = 0)
-    for part in body.parts {
-        if part.limb == fought.shield {
+    for part in &body.parts {
+        if part.limb == limb {
             set shield.boards[shield.made_of] = parry::Board.of(place_at_rest(&frame, part).rows, place_at_rest(&UNMOVED, part).rows)
             set shield.made_of += 1
         }
@@ -2220,7 +3573,7 @@ fn shield_of(rig: *Rig, holder: *battle_view::AgentView, ground: *terrain::Terra
 // The blocks of the limb `limb` of `body` in the frame `weapon`.
 fn shafts_of(body: *Carried, limb: int, weapon: *Moved) -> parry::Shafts {
     let mut shafts = parry::Shafts.empty()
-    for part in body.parts {
+    for part in &body.parts {
         if part.limb == limb {
             mut shafts.add(parry::Shaft.of(place_at_rest(weapon, part).rows))
         }
@@ -2245,7 +3598,7 @@ fn gap_to(blades: *parry::Shafts, shield: *Shield) -> ?f32 {
 // How far from `joint` any point of the blocks of the limb `limb` of `body` lies.
 fn held_within(body: *Carried, limb: int, joint: vecmath::Vec3) -> f32 {
     let mut furthest: f32 = 0.0
-    for part in body.parts {
+    for part in &body.parts {
         if part.limb == limb {
             set furthest = max(furthest, vecmath::distance(part.pivot, joint) + vecmath::length(part.centre) + (vecmath::length(part.size) * 0.5))
         }
@@ -2277,14 +3630,154 @@ fn standing_frame(agent: *battle_view::AgentView, body: *Carried, ground: *terra
 }
 
 // The frame of the limb `limb` of `fought` at a moment of `fight`, on a body in the frame `stands`.
-fn limb_frame(fights: *poses::Poses, fought: *poses::Rig, limb: int, stands: *Moved, fight: battle_view::Fight) -> Moved {
+fn limb_frame(fights: *poses::Poses, fought: *poses::Rig, limb: int, stands: *Moved, fight: battle_view::Fight, trunk_yaw: f32 = 0.0) -> Moved {
+    if let pin = fought.pin and (limb == pin.upper or limb == pin.lower) {
+        let parent_local = moved_to_spin(&limb_frame(fights, fought, fought.limbs[pin.upper].parent, &UNMOVED, fight, trunk_yaw = trunk_yaw))
+        let solved       = poses::solve_pin(fought, &pin, &parent_local)
+        return compose_moved(stands, if limb == pin.upper then &solved.upper else &solved.lower)
+    }
     let held = fought.limbs[limb]
-    let spin = fights.spin_of(fought, limb, fight)
+    let spin = fight_poses::spin_of(fights, fought, limb, fight, trunk_yaw = trunk_yaw)
     if held.parent < 0 {
         return move(stands, held, spin)
     }
-    let carrier = limb_frame(fights, fought, held.parent, stands, fight)
+    let carrier = limb_frame(fights, fought, held.parent, stands, fight, trunk_yaw = trunk_yaw)
     return move(&carrier, held, spin)
+}
+
+fn moved_to_spin(frame: *Moved) -> poses::Spin {
+    return poses::Spin(
+        r00   = frame.m00,
+        r01   = frame.m01,
+        r02   = frame.m02,
+        r10   = frame.m10,
+        r11   = frame.m11,
+        r12   = frame.m12,
+        r20   = frame.m20,
+        r21   = frame.m21,
+        r22   = frame.m22,
+        shift = frame.base,
+    )
+}
+
+// Composes a body-local rigid transform `spin` (`p0 -> R * p0 + shift`) under world frame `by`.
+fn compose_moved(by: *Moved, spin: *poses::Spin) -> Moved {
+    return Moved(
+        m00  = (by.m00 * spin.r00) + (by.m01 * spin.r10) + (by.m02 * spin.r20),
+        m01  = (by.m00 * spin.r01) + (by.m01 * spin.r11) + (by.m02 * spin.r21),
+        m02  = (by.m00 * spin.r02) + (by.m01 * spin.r12) + (by.m02 * spin.r22),
+        m10  = (by.m10 * spin.r00) + (by.m11 * spin.r10) + (by.m12 * spin.r20),
+        m11  = (by.m10 * spin.r01) + (by.m11 * spin.r11) + (by.m12 * spin.r21),
+        m12  = (by.m10 * spin.r02) + (by.m11 * spin.r12) + (by.m12 * spin.r22),
+        m20  = (by.m20 * spin.r00) + (by.m21 * spin.r10) + (by.m22 * spin.r20),
+        m21  = (by.m20 * spin.r01) + (by.m21 * spin.r11) + (by.m22 * spin.r21),
+        m22  = (by.m20 * spin.r02) + (by.m21 * spin.r12) + (by.m22 * spin.r22),
+        base = vecmath::Vec3(
+            by.base.x + (by.m00 * spin.shift.x) + (by.m01 * spin.shift.y) + (by.m02 * spin.shift.z),
+            by.base.y + (by.m10 * spin.shift.x) + (by.m11 * spin.shift.y) + (by.m12 * spin.shift.z),
+            by.base.z + (by.m20 * spin.shift.x) + (by.m21 * spin.shift.y) + (by.m22 * spin.shift.z),
+        ),
+    )
+}
+
+fn fits_f32(val: f64) -> bool {
+    return ((val - val) == 0.0) and (abs(val) <= f64(math32::MAX_F32))
+}
+
+// Recovers body-local transform `spin` such that `compose_moved(grip, &spin) == target`, using exact f64 3x3 cofactor
+// inversion so non-orthonormal `mixed(...)` rearing/glide frames introduce zero shoulder gap, falling back to `G^T`.
+fn inverse_compose_moved(grip: *Moved, target: *Moved) -> poses::Spin {
+    let g00 = f64(grip.m00)
+    let g01 = f64(grip.m01)
+    let g02 = f64(grip.m02)
+    let g10 = f64(grip.m10)
+    let g11 = f64(grip.m11)
+    let g12 = f64(grip.m12)
+    let g20 = f64(grip.m20)
+    let g21 = f64(grip.m21)
+    let g22 = f64(grip.m22)
+
+    let c00 = (g11 * g22) - (g12 * g21)
+    let c01 = (g12 * g20) - (g10 * g22)
+    let c02 = (g10 * g21) - (g11 * g20)
+    let c10 = (g02 * g21) - (g01 * g22)
+    let c11 = (g00 * g22) - (g02 * g20)
+    let c12 = (g01 * g20) - (g00 * g21)
+    let c20 = (g01 * g12) - (g02 * g11)
+    let c21 = (g02 * g10) - (g00 * g12)
+    let c22 = (g00 * g11) - (g01 * g10)
+    let det = (g00 * c00) + (g01 * c01) + (g02 * c02)
+
+    let inv = if ((det - det) == 0.0) and (abs(det) > 0.000001) {
+        let inv_det = 1.0 / det
+        struct(
+            i00 = c00 * inv_det,
+            i01 = c10 * inv_det,
+            i02 = c20 * inv_det,
+            i10 = c01 * inv_det,
+            i11 = c11 * inv_det,
+            i12 = c21 * inv_det,
+            i20 = c02 * inv_det,
+            i21 = c12 * inv_det,
+            i22 = c22 * inv_det,
+        )
+    } else {
+        struct(
+            i00 = g00,
+            i01 = g10,
+            i02 = g20,
+            i10 = g01,
+            i11 = g11,
+            i12 = g21,
+            i20 = g02,
+            i21 = g12,
+            i22 = g22,
+        )
+    }
+
+    let t00 = f64(target.m00)
+    let t01 = f64(target.m01)
+    let t02 = f64(target.m02)
+    let t10 = f64(target.m10)
+    let t11 = f64(target.m11)
+    let t12 = f64(target.m12)
+    let t20 = f64(target.m20)
+    let t21 = f64(target.m21)
+    let t22 = f64(target.m22)
+
+    let delta_x = f64(target.base.x) - f64(grip.base.x)
+    let delta_y = f64(target.base.y) - f64(grip.base.y)
+    let delta_z = f64(target.base.z) - f64(grip.base.z)
+
+    let r00     = (inv.i00 * t00) + (inv.i01 * t10) + (inv.i02 * t20)
+    let r01     = (inv.i00 * t01) + (inv.i01 * t11) + (inv.i02 * t21)
+    let r02     = (inv.i00 * t02) + (inv.i01 * t12) + (inv.i02 * t22)
+    let r10     = (inv.i10 * t00) + (inv.i11 * t10) + (inv.i12 * t20)
+    let r11     = (inv.i10 * t01) + (inv.i11 * t11) + (inv.i12 * t21)
+    let r12     = (inv.i10 * t02) + (inv.i11 * t12) + (inv.i12 * t22)
+    let r20     = (inv.i20 * t00) + (inv.i21 * t10) + (inv.i22 * t20)
+    let r21     = (inv.i20 * t01) + (inv.i21 * t11) + (inv.i22 * t21)
+    let r22     = (inv.i20 * t02) + (inv.i21 * t12) + (inv.i22 * t22)
+    let shift_x = (inv.i00 * delta_x) + (inv.i01 * delta_y) + (inv.i02 * delta_z)
+    let shift_y = (inv.i10 * delta_x) + (inv.i11 * delta_y) + (inv.i12 * delta_z)
+    let shift_z = (inv.i20 * delta_x) + (inv.i21 * delta_y) + (inv.i22 * delta_z)
+
+    if not (fits_f32(r00) and fits_f32(r01) and fits_f32(r02) and fits_f32(r10) and fits_f32(r11) and fits_f32(r12) and fits_f32(r20) and fits_f32(r21) and fits_f32(r22) and fits_f32(shift_x) and fits_f32(shift_y) and fits_f32(shift_z)) {
+        return poses::STILL
+    }
+
+    return poses::Spin(
+        r00   = f32(r00),
+        r01   = f32(r01),
+        r02   = f32(r02),
+        r10   = f32(r10),
+        r11   = f32(r11),
+        r12   = f32(r12),
+        r20   = f32(r20),
+        r21   = f32(r21),
+        r22   = f32(r22),
+        shift = vecmath::Vec3(f32(shift_x), f32(shift_y), f32(shift_z)),
+    )
 }
 
 // The frame `other` as seen in the frame `frame` from the point `from` of it.
@@ -2309,7 +3802,7 @@ fn seen_from(frame: *Moved, from: vecmath::Vec3, other: *Moved) -> Moved {
 }
 
 // Outlined sparse window tagging: packs an LOD- and motion-invariant per-pane seed into meta byte 2 (unused by
-// Window / WindowHearth shaders) without touching `Part`, 60-byte `Instance`, or the hot placement loops.
+// Window / WindowHearth shaders) without touching `Part`, 64-byte `Instance`, or the hot placement loops.
 fn tag_body_windows(
     bindings:   []WindowBinding,
     mut placed: []mut Instance,
@@ -2376,7 +3869,7 @@ fn drawn_tier(rig: *Rig, agent: battle_view::AgentView, ground_y: f32, eye: vecm
     }
     let away_sq = distance_sq(agent, ground_y, eye)
     let tier    = tier_within(rig.until_sq.slice(0, rig.tiers), away_sq)
-    if agent.agent < tracks.len() {
+    if tracks.len() > 0 {
         // only a farther tier than the distance's is held to, so the second reckoning is for the few bodies in one
         if let held = tracks[agent.agent].held and int(held.tier) > tier and held.fallen == (agent.fell != none) {
             return min(int(held.tier), tier_within(rig.back_sq.slice(0, rig.tiers), away_sq))
@@ -2385,11 +3878,13 @@ fn drawn_tier(rig: *Rig, agent: battle_view::AgentView, ground_y: f32, eye: vecm
     return tier
 }
 
-// The block `part` of a body at `origin`, turned to the heading (its cosine and sine), swung by the turn
-// about the body's sideways axis (its cosine and sine), and rolled about its local forward axis when non-zero.
-// The matrix is yaw * pitch * roll * scale, and the block's place is the origin plus the yawed pivot plus the
-// yawed, pitched, rolled centre.
-fn place(origin: vecmath::Vec3, hc: f32, hs: f32, tc: f32, ts: f32, part: Part, colour: u32, meta: u32, ground_y: f32) -> Instance {
+let ZERO_ANCHOR = vecmath::Vec3(0.0, 0.0, 0.0)
+
+// The block `part` of a body at `origin` relative to `anchor`, turned to the heading (its cosine and sine), swung by
+// the turn about the body's sideways axis (its cosine and sine), and rolled about its local forward axis when non-zero.
+// The matrix is yaw * pitch * roll * scale, and the block's place adds `anchor` last so wide-field coordinates only
+// round once after all local offsets combine.
+fn place(origin: vecmath::Vec3, hc: f32, hs: f32, tc: f32, ts: f32, part: *Part, colour: u32, meta: u32, ground_y: f32, anchor: vecmath::Vec3 = ZERO_ANCHOR) -> Instance {
     // yaw * pitch, row by row
     let p00    = hc
     let p01    = hs * ts
@@ -2403,18 +3898,19 @@ fn place(origin: vecmath::Vec3, hc: f32, hs: f32, tc: f32, ts: f32, part: Part, 
     let centre = part.centre
     let size   = part.size
     if part.roll_sin == 0.0 and part.roll_cos > 0.0 {
-        let x = origin.x + (hc * pivot.x) + (hs * pivot.z) + (p00 * centre.x) + (p01 * centre.y) + (p02 * centre.z)
-        let y = origin.y + pivot.y + (p11 * centre.y) + (p12 * centre.z)
-        let z = origin.z - (hs * pivot.x) + (hc * pivot.z) + (p20 * centre.x) + (p21 * centre.y) + (p22 * centre.z)
+        let local_x = origin.x + (hc * pivot.x) + (hs * pivot.z) + (p00 * centre.x) + (p01 * centre.y) + (p02 * centre.z)
+        let local_y = origin.y + pivot.y + (p11 * centre.y) + (p12 * centre.z)
+        let local_z = origin.z - (hs * pivot.x) + (hc * pivot.z) + (p20 * centre.x) + (p21 * centre.y) + (p22 * centre.z)
         return Instance(
             rows = [
-                p00 * size.x, p01 * size.y, p02 * size.z, x,
-                0.0, p11 * size.y, p12 * size.z, y,
-                p20 * size.x, p21 * size.y, p22 * size.z, z,
+                p00 * size.x, p01 * size.y, p02 * size.z, anchor.x + local_x,
+                0.0, p11 * size.y, p12 * size.z, anchor.y + local_y,
+                p20 * size.x, p21 * size.y, p22 * size.z, anchor.z + local_z,
             ],
             colour   = colour,
             meta     = meta,
             ground_y = ground_y,
+            spare    = 0,
         )
     }
     let roll_cos = part.roll_cos
@@ -2428,18 +3924,19 @@ fn place(origin: vecmath::Vec3, hc: f32, hs: f32, tc: f32, ts: f32, part: Part, 
     let m20      = (p20 * roll_cos) + (p21 * roll_sin)
     let m21      = (p21 * roll_cos) - (p20 * roll_sin)
     let m22      = p22
-    let x        = origin.x + (hc * pivot.x) + (hs * pivot.z) + (m00 * centre.x) + (m01 * centre.y) + (m02 * centre.z)
-    let y        = origin.y + pivot.y + (m10 * centre.x) + (m11 * centre.y) + (m12 * centre.z)
-    let z        = origin.z - (hs * pivot.x) + (hc * pivot.z) + (m20 * centre.x) + (m21 * centre.y) + (m22 * centre.z)
+    let local_x  = origin.x + (hc * pivot.x) + (hs * pivot.z) + (m00 * centre.x) + (m01 * centre.y) + (m02 * centre.z)
+    let local_y  = origin.y + pivot.y + (m10 * centre.x) + (m11 * centre.y) + (m12 * centre.z)
+    let local_z  = origin.z - (hs * pivot.x) + (hc * pivot.z) + (m20 * centre.x) + (m21 * centre.y) + (m22 * centre.z)
     return Instance(
         rows = [
-            m00 * size.x, m01 * size.y, m02 * size.z, x,
-            m10 * size.x, m11 * size.y, m12 * size.z, y,
-            m20 * size.x, m21 * size.y, m22 * size.z, z,
+            m00 * size.x, m01 * size.y, m02 * size.z, anchor.x + local_x,
+            m10 * size.x, m11 * size.y, m12 * size.z, anchor.y + local_y,
+            m20 * size.x, m21 * size.y, m22 * size.z, anchor.z + local_z,
         ],
         colour   = colour,
         meta     = meta,
         ground_y = ground_y,
+        spare    = 0,
     )
 }
 
@@ -2508,10 +4005,10 @@ fn move_joint(by: *Moved, joint: vecmath::Vec3, spin: poses::Spin) -> Moved {
     )
 }
 
-// The block `part` of a limb `moved`, swung by the turn about the body's sideways axis (its cosine and sine), and
-// rolled about its local forward axis when non-zero: the limb's matrix times the swing's (and roll's), and the
-// block's place is the limb's base plus the turned pivot plus the turned, swung, rolled centre.
-fn place_moved(moved: *Moved, tc: f32, ts: f32, part: Part, colour: u32, meta: u32, ground_y: f32) -> Instance {
+// The block `part` of a limb `moved` relative to `anchor`, swung by the turn about the body's sideways axis (its
+// cosine and sine), and rolled about its local forward axis when non-zero: the limb's matrix times the swing's (and
+// roll's), adding `anchor` last so wide-field coordinates only round once after all local offsets combine.
+fn place_moved(moved: *Moved, tc: f32, ts: f32, part: *Part, colour: u32, meta: u32, ground_y: f32, anchor: vecmath::Vec3 = ZERO_ANCHOR) -> Instance {
     let a01    = (moved.m01 * tc) + (moved.m02 * ts)
     let a11    = (moved.m11 * tc) + (moved.m12 * ts)
     let a21    = (moved.m21 * tc) + (moved.m22 * ts)
@@ -2522,18 +4019,19 @@ fn place_moved(moved: *Moved, tc: f32, ts: f32, part: Part, colour: u32, meta: u
     let centre = part.centre
     let size   = part.size
     if part.roll_sin == 0.0 and part.roll_cos > 0.0 {
-        let x = moved.base.x + (moved.m00 * pivot.x) + (moved.m01 * pivot.y) + (moved.m02 * pivot.z) + (moved.m00 * centre.x) + (a01 * centre.y) + (a02 * centre.z)
-        let y = moved.base.y + (moved.m10 * pivot.x) + (moved.m11 * pivot.y) + (moved.m12 * pivot.z) + (moved.m10 * centre.x) + (a11 * centre.y) + (a12 * centre.z)
-        let z = moved.base.z + (moved.m20 * pivot.x) + (moved.m21 * pivot.y) + (moved.m22 * pivot.z) + (moved.m20 * centre.x) + (a21 * centre.y) + (a22 * centre.z)
+        let local_x = moved.base.x + (moved.m00 * pivot.x) + (moved.m01 * pivot.y) + (moved.m02 * pivot.z) + (moved.m00 * centre.x) + (a01 * centre.y) + (a02 * centre.z)
+        let local_y = moved.base.y + (moved.m10 * pivot.x) + (moved.m11 * pivot.y) + (moved.m12 * pivot.z) + (moved.m10 * centre.x) + (a11 * centre.y) + (a12 * centre.z)
+        let local_z = moved.base.z + (moved.m20 * pivot.x) + (moved.m21 * pivot.y) + (moved.m22 * pivot.z) + (moved.m20 * centre.x) + (a21 * centre.y) + (a22 * centre.z)
         return Instance(
             rows = [
-                moved.m00 * size.x, a01 * size.y, a02 * size.z, x,
-                moved.m10 * size.x, a11 * size.y, a12 * size.z, y,
-                moved.m20 * size.x, a21 * size.y, a22 * size.z, z,
+                moved.m00 * size.x, a01 * size.y, a02 * size.z, anchor.x + local_x,
+                moved.m10 * size.x, a11 * size.y, a12 * size.z, anchor.y + local_y,
+                moved.m20 * size.x, a21 * size.y, a22 * size.z, anchor.z + local_z,
             ],
             colour   = colour,
             meta     = meta,
             ground_y = ground_y,
+            spare    = 0,
         )
     }
     let roll_cos = part.roll_cos
@@ -2544,18 +4042,19 @@ fn place_moved(moved: *Moved, tc: f32, ts: f32, part: Part, colour: u32, meta: u
     let r11      = (a11 * roll_cos) - (moved.m10 * roll_sin)
     let r20      = (moved.m20 * roll_cos) + (a21 * roll_sin)
     let r21      = (a21 * roll_cos) - (moved.m20 * roll_sin)
-    let x        = moved.base.x + (moved.m00 * pivot.x) + (moved.m01 * pivot.y) + (moved.m02 * pivot.z) + (r00 * centre.x) + (r01 * centre.y) + (a02 * centre.z)
-    let y        = moved.base.y + (moved.m10 * pivot.x) + (moved.m11 * pivot.y) + (moved.m12 * pivot.z) + (r10 * centre.x) + (r11 * centre.y) + (a12 * centre.z)
-    let z        = moved.base.z + (moved.m20 * pivot.x) + (moved.m21 * pivot.y) + (moved.m22 * pivot.z) + (r20 * centre.x) + (r21 * centre.y) + (a22 * centre.z)
+    let local_x  = moved.base.x + (moved.m00 * pivot.x) + (moved.m01 * pivot.y) + (moved.m02 * pivot.z) + (r00 * centre.x) + (r01 * centre.y) + (a02 * centre.z)
+    let local_y  = moved.base.y + (moved.m10 * pivot.x) + (moved.m11 * pivot.y) + (moved.m12 * pivot.z) + (r10 * centre.x) + (r11 * centre.y) + (a12 * centre.z)
+    let local_z  = moved.base.z + (moved.m20 * pivot.x) + (moved.m21 * pivot.y) + (moved.m22 * pivot.z) + (r20 * centre.x) + (r21 * centre.y) + (a22 * centre.z)
     return Instance(
         rows = [
-            r00 * size.x, r01 * size.y, a02 * size.z, x,
-            r10 * size.x, r11 * size.y, a12 * size.z, y,
-            r20 * size.x, r21 * size.y, a22 * size.z, z,
+            r00 * size.x, r01 * size.y, a02 * size.z, anchor.x + local_x,
+            r10 * size.x, r11 * size.y, a12 * size.z, anchor.y + local_y,
+            r20 * size.x, r21 * size.y, a22 * size.z, anchor.z + local_z,
         ],
         colour   = colour,
         meta     = meta,
         ground_y = ground_y,
+        spare    = 0,
     )
 }
 

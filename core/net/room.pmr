@@ -142,16 +142,24 @@ pub fn catch_up(room: *mut Room, allocator: *mut mem::Allocator, tuning: content
         if w.health[agent] <= 0.0 {
             continue
         }
+        let unit   = w.units[int(w.kind[agent])]
+        let halted = if unit.mounted and w.charge_phase[agent] == u8(int(world::ChargePhase.Halted)) {
+            int(w.charge_timer[agent])
+        } else {
+            0
+        }
         let from  = sim::Motion(x = w.x[agent], y = w.y[agent], vel_x = w.vel_x[agent], vel_y = w.vel_y[agent])
         let faced = melee::HorseHeading(heading = int(w.heading[agent]), frac = int(w.heading_frac[agent]))
         let gone  = {
-            let mut ahead = predict::Predictor.make(mut allocator, w.units[int(w.kind[agent])], tuning, melee::HorseTurn.of(&w.melee), w.dt, w.width, w.height, from, faced, 1)
+            let mut ahead = predict::Predictor.make(mut allocator, unit, tuning, melee::HorseTurn.of(&w.melee), w.dt, w.width, w.height, from, faced, 1, start_halted = halted)
             for _ in 0..room.inputs[seat].made_in(ticks) {
                 if let steer = mut room.inputs[seat].take_next() {
                     let _ = mut ahead.press(steer)
+                } else if ahead.halted_ticks() > 0 {
+                    mut ahead.step_halted()
                 }
             }
-            struct(motion = ahead.shown(), heading = ahead.heading())
+            struct(motion = ahead.shown(), heading = ahead.heading(), halted = ahead.halted_ticks())
         }
         set w.x[agent]            = gone.motion.x
         set w.y[agent]            = gone.motion.y
@@ -159,6 +167,16 @@ pub fn catch_up(room: *mut Room, allocator: *mut mem::Allocator, tuning: content
         set w.vel_y[agent]        = gone.motion.vel_y
         set w.heading[agent]      = u8(gone.heading.heading)
         set w.heading_frac[agent] = u8(gone.heading.frac)
+        if halted > 0 {
+            if gone.halted > 0 {
+                set w.charge_timer[agent] = u16(gone.halted)
+            } else {
+                set w.charge_phase[agent] = u8(int(world::ChargePhase.Ride))
+                set w.charge_timer[agent] = 0
+                set w.charge_dir[agent]   = 0
+                set w.charge_stuck[agent] = 0
+            }
+        }
     }
 }
 
@@ -217,6 +235,13 @@ pub fn advance(room: *mut Room, local: ?Local) {
 // Runs a tick as `advance` does, with the sim's phases run by `step` on the room's world: a host that spreads the steer
 // phase over threads (core/battle/runner) runs them its way.
 pub fn advance_by(room: *mut Room, local: ?Local, step: #block(w: *mut world::World)) {
+    let before = steer_seats(mut room, local)
+    step(&mut room.w)
+    judge_step(mut room, local, before)
+}
+
+// The AI's turn, and what every seat's player has their avatar do in the tick that comes. Gives each seat's agent.
+fn steer_seats(room: *mut Room, local: ?Local) -> [header_code::SEATS_MOST]int {
     session::command(&mut room.commander, &mut room.w)
     for seat in 0..room.inputs.len() {
         let steer = if let mine = local and mine.seat == seat then mine.steer else mut room.inputs[seat].take()
@@ -232,7 +257,11 @@ pub fn advance_by(room: *mut Room, local: ?Local, step: #block(w: *mut world::Wo
     for seat in 0..room.inputs.len() {
         set before[seat] = room.w.players[seat].agent
     }
-    step(&mut room.w)
+    return before
+}
+
+// Judges the tick that was just stepped, in which each seat had the agent that `before` says until then.
+fn judge_step(room: *mut Room, local: ?Local, before: [header_code::SEATS_MOST]int) {
     for seat in 0..room.inputs.len() {
         if room.w.players[seat].agent != before[seat] {
             mut room.judge.on_embody(seat, before[seat], room.w.players[seat].agent, room.w.tick)
@@ -262,11 +291,19 @@ pub struct Fight {
     pub bytes: Array[u8],
 }
 
-// The snapshot one seat is sent after a tick: its datagrams, and what building them cost.
+// The snapshot one seat is sent after a tick: its datagrams, which blocks each carries, and what building them cost.
 pub struct Snapshot {
     pub seat:      int,
+    pub tick:      int,
     pub datagrams: Array[Array[u8]],
+    pub blocks:    Array[int],
+    pub offsets:   Array[int],
     pub encode_ns: u64,
+}
+
+// The blocks carried by datagram `index` of `snapshot`, ascending as encoded on the wire.
+pub fn blocks_of(snapshot: *Snapshot, index: int) -> []int {
+    return snapshot.blocks.slice(snapshot.offsets[index], snapshot.offsets[index + 1])
 }
 
 // What the battle's step has to send: the fight, which is timing-sensitive, and what the step cost in nanoseconds.
@@ -292,17 +329,29 @@ pub fn advance_and_tell(room: *mut Room, local: ?Local, seats: []int, allocator:
     return Stepped(sim_ns = sim_ns, fights = fights_for(mut room, seats, mut allocator))
 }
 
-// The second half: the tick's state is captured for the snapshots, and a snapshot is built for each of `seats` when one is due.
-pub fn capture_and_snapshot(room: *mut Room, seats: []int, allocator: *mut mem::Allocator) -> Captured {
+// The second half for a transport that can refuse or defer sends: captures the tick and stages each seat's snapshot
+// without advancing `sent_at`, so the caller commits what goes out (`host.note_sent`) and defers the rest
+// (`host.note_deferred`).
+pub fn capture_and_stage(room: *mut Room, seats: []int, allocator: *mut mem::Allocator) -> Captured {
     let began      = time::Instant.now()
     let due        = mut room.capture()
     let capture_ns = #cast(u64, began.elapsed().nanos())
     let snapshots  = if due {
-        snapshots_for(mut room, seats, mut allocator)
+        stage_snapshots_for(mut room, seats, mut allocator)
     } else {
         Array[Snapshot].with_cap(mut allocator, 0)
     }
     return Captured(capture_ns = capture_ns, due = due, snapshots = snapshots)
+}
+
+// The second half: the tick's state is captured for the snapshots, and a snapshot is built and marked sent for each
+// of `seats` when one is due.
+pub fn capture_and_snapshot(room: *mut Room, seats: []int, allocator: *mut mem::Allocator) -> Captured {
+    let captured = mut room.capture_and_stage(seats, mut allocator)
+    for snapshot in &captured.snapshots {
+        mut room.host.note_sent(snapshot.seat, snapshot.tick, snapshot.blocks.slice(0, snapshot.blocks.len()))
+    }
+    return captured
 }
 
 fn fights_for(room: *mut Room, seats: []int, allocator: *mut mem::Allocator) -> Array[Fight] {
@@ -320,14 +369,20 @@ fn fights_for(room: *mut Room, seats: []int, allocator: *mut mem::Allocator) -> 
     return fights
 }
 
-fn snapshots_for(room: *mut Room, seats: []int, allocator: *mut mem::Allocator) -> Array[Snapshot] {
+fn stage_snapshots_for(room: *mut Room, seats: []int, allocator: *mut mem::Allocator) -> Array[Snapshot] {
     let mut snapshots = Array[Snapshot].with_cap(mut allocator, seats.len())
     let players = room.players()
     for seat in seats {
         let encoding = time::Instant.now()
-        let mut datagrams = Array[Array[u8]].with_cap(mut allocator, 16)
-        mut room.snapshot_for(seat, players, mut allocator, &mut datagrams)
-        mut snapshots.push(mut allocator, Snapshot(seat = seat, datagrams = datagrams, encode_ns = #cast(u64, encoding.elapsed().nanos())))
+        let batch    = mut room.stage_snapshot_for(seat, players, mut allocator)
+        mut snapshots.push(mut allocator, Snapshot(
+            seat      = seat,
+            tick      = batch.tick,
+            datagrams = batch.datagrams,
+            blocks    = batch.blocks,
+            offsets   = batch.offsets,
+            encode_ns = #cast(u64, encoding.elapsed().nanos()),
+        ))
     }
     return snapshots
 }
@@ -338,11 +393,18 @@ pub fn capture(room: *mut Room) -> bool {
     return room.host.is_due(room.w.tick)
 }
 
+// Encodes the snapshot the player of `seat` is due, telling them `players`, without advancing `sent_at`.
+pub fn stage_snapshot_for(room: *mut Room, seat: int, players: header_code::Players, allocator: *mut mem::Allocator) -> snapshot::Batch {
+    let soldier_in_s = room.soldier_in_s(seat)
+    let inputs       = &room.inputs[seat]
+    return mut room.host.encode(mut allocator, &room.w, seat, room.avatar(seat), room.judge.owned_since(seat), soldier_in_s, players, inputs.last_order, inputs.applied)
+}
+
 // Appends to `out` the datagrams of the snapshot the player of `seat` is due, which tells them `players`.
 pub fn snapshot_for(room: *mut Room, seat: int, players: header_code::Players, allocator: *mut mem::Allocator, out: *mut Array[Array[u8]]) {
     let soldier_in_s = room.soldier_in_s(seat)
     let inputs       = &room.inputs[seat]
-    mut room.host.send(mut allocator, &room.w, seat, room.avatar(seat), soldier_in_s, players, inputs.last_order, inputs.applied, mut out)
+    mut room.host.send(mut allocator, &room.w, seat, room.avatar(seat), room.judge.owned_since(seat), soldier_in_s, players, inputs.last_order, inputs.applied, mut out)
 }
 
 // The whole seconds, rounded up, before the player of `seat`, whose avatar is down, is given a soldier if they ask, by
@@ -387,7 +449,16 @@ pub fn put(room: *Room, sink: *mut bytes::Sink) {
 // Puts what `put` wrote into `room`, whose world has been restored from the same save. `content_changed` is true
 // only when the save's content digest actually differed from the live content digest (not merely when the operator
 // permitted edited content).
-pub fn get(room: *mut Room, source: *mut bytes::Source, content_changed: bool, cancelled_cock: ?[]bool = none) -> Nothing | bytes::Unusable {
+pub fn get(
+    room:            *mut Room,
+    source:          *mut bytes::Source,
+    content_changed: bool,
+    cancelled_cock:    ?[]bool = none,
+    cancelled_guard:   ?[]bool = none,
+    saved_slots:       ?[]battle_content::SlotLayout = none,
+    saved_active_slot: ?[]u8   = none,
+    saved_wind:        ?[]int  = none,
+) -> Nothing | bytes::Unusable {
     ai::get(&mut room.commander, mut source, &room.w, edited = content_changed) orelse return
     let decided        = mut source.get_flag("whether the battle is decided")   orelse return
     let winner         = mut source.get_i32_in(outcome::DRAW, 1, "the winner")  orelse return
@@ -395,10 +466,20 @@ pub fn get(room: *mut Room, source: *mut bytes::Source, content_changed: bool, c
     set room.w.outcome = if decided then some(outcome::Outcome(winner = winner, tick = at)) else none
     set room.start[0]  = mut source.get_i32_in(0, room.w.count, "the agents a side began with") orelse return
     set room.start[1]  = mut source.get_i32_in(0, room.w.count, "the agents a side began with") orelse return
-    mut source.get_i32_in(room.inputs.len(), room.inputs.len(), "the seat count")               orelse return
+    let _ = mut source.get_i32_in(room.inputs.len(), room.inputs.len(), "the seat count")       orelse return
     for mut inputs in &mut room.inputs {
         uplink::get(mut inputs, mut source) orelse return
     }
-    fight::get(&mut room.judge, mut source, &mut room.w, content_changed, cancelled_cock = cancelled_cock) orelse return
+    fight::get(
+        &mut room.judge,
+        mut source,
+        &mut room.w,
+        content_changed,
+        cancelled_cock    = cancelled_cock,
+        cancelled_guard   = cancelled_guard,
+        saved_slots       = saved_slots,
+        saved_active_slot = saved_active_slot,
+        saved_wind        = saved_wind,
+    ) orelse return
     snapshot::seat_the_dead(&mut room.host, &room.w)
 }

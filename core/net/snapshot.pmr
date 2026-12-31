@@ -30,7 +30,9 @@ pub struct History {
     swing:        Array[u8],
     guard:        Array[u8],   // the aim plus one, 0 for none
     face:         Array[u8],   // facing in steps of a turn: full for avatars, 32-bucket quantised for live AI (horse heading when mounted); for slain dead, killing blow direction
-    stance:       Array[u8],   // agent_code::DRAWN_BACK, for the dead KILL_KNOWN, and BEARS, or 0 for none of them
+    stance:       Array[u8],   // agent_code::DRAWN_BACK (or KILL_KNOWN for the dead), BEARS, and RIDES, or 0 for none of them
+    react:        Array[u8],   // 6-bit combat reaction ((gen << 4) | (blocked << 3) | (aim & 7), gen in 1..3), or 0 for none
+    riding:       Array[u8],   // how a living rider sits (agent_code::RIDING_BITS), 0 for all others
     tick_of:      Array[int],
 }
 
@@ -51,6 +53,8 @@ fn History.make(allocator: *mut mem::Allocator, agents: int, block_agents: int, 
         guard        = Array[u8].with_len(mut allocator, agents * depth),
         face         = Array[u8].with_len(mut allocator, agents * depth),
         stance       = Array[u8].with_len(mut allocator, agents * depth),
+        react        = Array[u8].with_len(mut allocator, agents * depth),
+        riding       = Array[u8].with_len(mut allocator, agents * depth),
         tick_of      = Array[int].with_len(mut allocator, blocks * depth),
     )
 }
@@ -79,7 +83,9 @@ struct Quant {
     swing:  int,   // the aim of that blow, or of the last, with agent_code::STOPPED if a guard stops it and, for the one client, AT_YOU; a dead agent's killing blow kind
     guard:  int,   // the aim of the guard it holds plus one, 0 for none
     face:   int,   // facing in steps of a turn (horse body heading when mounted, combat/formation facing on foot); for slain dead, killing blow direction
-    stance: int,   // a blow drawn back and held or a killing blow known, and a standard carried (agent_code), 0 for none
+    stance: int,   // DRAWN_BACK (or KILL_KNOWN for the dead), BEARS, and RIDES (agent_code), 0 for none
+    react:  int,   // 6-bit combat reaction ((gen << 4) | (blocked << 3) | (aim & 7), gen in 1..3), or 0 for none
+    riding: int,   // with RIDES in `stance`, the rider's turn from the way its horse faces and HALTED (agent_code); 0 without, and then not sent
 }
 
 fn read_quant(history: *History, tick: int, agent: int) -> Quant {
@@ -95,6 +101,8 @@ fn read_quant(history: *History, tick: int, agent: int) -> Quant {
         guard  = int(history.guard[at]),
         face   = int(history.face[at]),
         stance = int(history.stance[at]),
+        react  = int(history.react[at]),
+        riding = int(history.riding[at]),
     )
 }
 
@@ -110,6 +118,8 @@ fn write_quant(history: *mut History, tick: int, agent: int, state: Quant) {
     set history.guard[at]  = u8(state.guard)
     set history.face[at]   = u8(state.face)
     set history.stance[at] = u8(state.stance)
+    set history.react[at]  = u8(state.react)
+    set history.riding[at] = u8(state.riding)
 }
 
 // The wind-up an agent that went on winding up for `ticks` ticks from `wind` would have left. Like `carried`, the
@@ -126,11 +136,12 @@ fn carried(place: int, vel: int, ticks: int, wire: *content::Wire, tick_hz: int)
 
 // What the host keeps of each client.
 struct Book {
-    acked:     Array[int],   // per block, the newest tick of it the client has confirmed, 0 for none
-    sent_at:   Array[int],   // per block, the tick it was last sent, 0 for never
-    snapshots: int,          // how many it has been due, which paces its far blocks: counted for the host as a whole, every player would see the same few far blocks and never the rest
-    confirmed: int,          // the newest tick it has confirmed anything of, 0 for none
-    reached:   int,          // the tick the host was at when that confirmation came, or when it began to wait for the first, and one more for each tick excused since
+    acked:       Array[int],   // per block, the newest tick of it the client has confirmed, 0 for none
+    sent_at:     Array[int],   // per block, the tick it was last sent, 0 for never
+    deferred_at: Array[int],   // per block, the oldest tick at which a refused or burst-capped datagram left it unsent, 0 for none
+    snapshots:   int,          // how many it has been due, which paces its far blocks: counted for the host as a whole, every player would see the same few far blocks and never the rest
+    confirmed:   int,          // the newest tick it has confirmed anything of, 0 for none
+    reached:     int,          // the tick the host was at when that confirmation came, or when it began to wait for the first, and one more for each tick excused since
 }
 
 pub struct Host {
@@ -149,21 +160,27 @@ pub struct Host {
 pub fn Host.make(allocator: *mut mem::Allocator, w: *world::World, net: *content::Net, players: int) -> Host {
     assert(w.melee.wind_up_ticks <= agent_code::WIND_MOST and w.melee.aims.len() <= agent_code::STOPPED, "a wind-up or an aim is bigger than a snapshot can say")
     assert(w.melee.kinds.len() <= agent_code::AIM_MOST + 1, "a blow kind is bigger than a snapshot can say")
+    assert(w.tuning.swap_ticks <= agent_code::WIND_MOST, "swap_ticks is bigger than a snapshot can say")
     let history = History.make(mut allocator, w.count, net.snapshot.block_agents, net.snapshot.history)
     let mut full = Array[f32].with_cap(mut allocator, w.units.len())
     for unit in w.units {
         assert(unit.max_speed * f32(net.wire.velocity_steps_per_mps) < 127.0, "unit ${unit.id} is faster than a velocity step count can say")
+        for slot in 0..int(unit.weapon_count) {
+            let weapon_slot = &unit.weapons[slot]
+            assert(not weapon_slot.is_ranged or weapon_slot.draw_ticks <= agent_code::WIND_MOST, "unit ${unit.id} slot ${slot} draw_ticks is bigger than a snapshot can say")
+        }
         mut full.push(mut allocator, unit.health)
     }
     assert(max(w.width, w.height) * f32(net.wire.position_steps_per_m) < 65535.0, "the field is bigger than a position step count can say")
     let mut books = Array[Book].with_cap(mut allocator, players)
     for _ in 0..players {
         mut books.push(mut allocator, Book(
-            acked     = Array[int].with_len(mut allocator, history.blocks),
-            sent_at   = Array[int].with_len(mut allocator, history.blocks),
-            snapshots = 0,
-            confirmed = 0,
-            reached   = 0,
+            acked       = Array[int].with_len(mut allocator, history.blocks),
+            sent_at     = Array[int].with_len(mut allocator, history.blocks),
+            deferred_at = Array[int].with_len(mut allocator, history.blocks),
+            snapshots   = 0,
+            confirmed   = 0,
+            reached     = 0,
         ))
     }
     return Host(
@@ -207,6 +224,19 @@ pub fn quantize_face(code: int) -> int {
     return (((wrapped + 4) / 8) * 8) % melee::FACE_STEPS
 }
 
+// How the living rider `agent` sits, as agent_code::RIDING_BITS tells it: how far it is turned from the way its horse
+// faces, and whether the horse stands stopped. A turn that wavers over the edge between two steps would have the rider
+// twitch from one to the other, so the step told last stays until the turn is more than one of FACE_STEPS past its edge.
+fn riding_of(host: *Host, w: *world::World, agent: int) -> int {
+    let turn    = melee::face_of(w.face_x[agent], w.face_y[agent]) - int(w.heading[agent])
+    let nearest = quantize_face(turn)
+    let last    = read_quant(&host.history, host.tick, agent)
+    let told    = if (last.stance & agent_code::RIDES) != 0 then agent_code::turn_of(last.riding) else nearest
+    let shown   = if abs(turned(turn - told)) <= (agent_code::TURN_STEP / 2) + 1 then told        else nearest
+    let halted  = w.charge_phase[agent] == u8(int(world::ChargePhase.Halted))
+    return agent_code::turn_code(shown) + (if halted then agent_code::HALTED else 0)
+}
+
 // Quantises the world as it is after its latest tick into the history.
 pub fn capture(host: *mut Host, w: *world::World) {
     let wire = &host.wire
@@ -221,9 +251,14 @@ pub fn capture(host: *mut Host, w: *world::World) {
         } else {
             0
         }
-        let slain   = not alive and w.kill_blow[agent] >= 0
-        let mounted = w.units[int(w.kind[agent])].mounted
-        let face    = if slain {
+        let slain       = not alive and w.kill_blow[agent] >= 0
+        let unit        = &w.units[int(w.kind[agent])]
+        let mounted     = unit.mounted
+        let slot        = int(w.active_slot[agent])
+        let weapon_slot = &unit.weapons[slot]
+        let swapping    = alive and w.swap_ticks[agent] > 0
+        let drawing     = alive and not swapping and weapon_slot.is_ranged and w.draw_ticks[agent] > 0
+        let face        = if slain {
             w.kill_from[agent]
         } else if not alive {
             0
@@ -235,6 +270,44 @@ pub fn capture(host: *mut Host, w: *world::World) {
         } else {
             quantize_face(melee::face_of(w.face_x[agent], w.face_y[agent]))
         }
+        let wind = if not alive {
+            0
+        } else if swapping {
+            int(w.swap_ticks[agent])
+        } else if weapon_slot.is_ranged {
+            min(int(w.draw_ticks[agent]), agent_code::WIND_MOST)
+        } else {
+            w.wind[agent]
+        }
+        let swing = if not alive {
+            if slain then w.kill_blow[agent] else 0
+        } else if swapping {
+            0
+        } else if weapon_slot.is_ranged {
+            if drawing then int(w.draw_pitch[agent]) & 15 else 0
+        } else {
+            w.swing[agent] + (if w.stopped[agent] then agent_code::STOPPED else 0)
+        }
+        let guard  = if alive and not swapping then w.guard[agent] + 1 else 0
+        let stance = (if slain {
+            agent_code::KILL_KNOWN
+        } else if alive and not swapping and ((not weapon_slot.is_ranged and w.cocked[agent] > 0) or drawing) {
+            agent_code::DRAWN_BACK
+        } else {
+            0
+        }) + (if world::is_bearer(w, agent) {
+            agent_code::BEARS
+        } else {
+            0
+        }) + (if alive and mounted {
+            agent_code::RIDES
+        } else {
+            0
+        }) + ((slot & 3) << agent_code::SLOT_SHIFT) + (if swapping {
+            agent_code::SWAPPING
+        } else {
+            0
+        })
         write_quant(&mut host.history, w.tick, agent, Quant(
             x     = int(host.rest_x[agent]),
             y     = int(host.rest_y[agent]),
@@ -242,26 +315,18 @@ pub fn capture(host: *mut Host, w: *world::World) {
             vel_y = if alive then clamp(wire::to_steps(w.vel_y[agent], wire.velocity_steps_per_mps), -127, 127) else 0,
             // no step is the fallen's, so the last of a standing agent's health still says one
             health = if alive then max(steps, 1) else 0,
-            wind   = if alive then w.wind[agent] else 0,
-            swing  = if alive {
-                w.swing[agent] + (if w.stopped[agent] then agent_code::STOPPED else 0)
-            } else if slain {
-                w.kill_blow[agent]
-            } else {
-                0
-            },
-            guard  = if alive then w.guard[agent] + 1 else 0,
+            wind   = wind,
+            swing  = swing,
+            guard  = guard,
             face   = face,
-            stance = (if slain {
-                agent_code::KILL_KNOWN
-            } else if alive and w.cocked[agent] > 0 {
-                agent_code::DRAWN_BACK
-            } else {
-                0
-            }) + (if world::is_bearer(w, agent) then agent_code::BEARS else 0),
+            stance = stance,
+            react  = if alive then int(w.react[agent]) else 0,
+            riding = if alive and mounted then riding_of(host, w, agent) else 0,
         ))
-        set host.struck[((w.tick % host.history.depth) * w.count) + agent] = if alive and w.victim[agent] >= 0 {
-            u8(w.player[w.victim[agent]] + 1)
+        // a comrade's blow that is stopped on a player does not strike them
+        let foe = if alive and not swapping and not weapon_slot.is_ranged then w.victim[agent] else -1
+        set host.struck[((w.tick % host.history.depth) * w.count) + agent] = if foe >= 0 and (w.side[foe] != w.side[agent]) {
+            u8(w.player[foe] + 1)
         } else {
             0
         }
@@ -295,11 +360,34 @@ pub fn acknowledge(host: *mut Host, player: int, acks: []uplink::Ack) {
 pub fn forget(host: *mut Host, player: int) {
     let mut book = &mut host.books[player]
     for block in 0..book.acked.len() {
-        set book.acked[block]   = 0
-        set book.sent_at[block] = 0
+        set book.acked[block]       = 0
+        set book.sent_at[block]     = 0
+        set book.deferred_at[block] = 0
     }
     set book.confirmed = 0
     set book.reached   = host.tick
+}
+
+// Records that the blocks carried by a datagram were handed to the transport at `tick`, so they wait for their next
+// turn or until a later tick is confirmed without them.
+pub fn note_sent(host: *mut Host, player: int, tick: int, blocks: []int) {
+    let mut book = &mut host.books[player]
+    for block in blocks {
+        set book.sent_at[block]     = max(book.sent_at[block], tick)
+        set book.deferred_at[block] = 0
+    }
+}
+
+// Records that the blocks carried by a datagram were refused for want of room or deferred by a burst cap: `sent_at`
+// stays unadvanced and each block keeps its oldest deferral tick so earlier deferred blocks drain before newer ones.
+pub fn note_deferred(host: *mut Host, player: int, blocks: []int) {
+    let since = max(host.tick, 1)
+    let mut book = &mut host.books[player]
+    for block in blocks {
+        if book.deferred_at[block] == 0 {
+            set book.deferred_at[block] = since
+        }
+    }
 }
 
 // The tick to be captured next counts toward no player's silence. For a tick that makes one up (core/net/beat): the host
@@ -334,11 +422,32 @@ fn far_ticks(host: *Host) -> int {
     return (host.cfg.far_every * host.tick_hz + host.cfg.rate_hz - 1) / host.cfg.rate_hz
 }
 
+// The slowest pace at which an out-of-reach player is probed: at least 200 ms so tighter far-block pacing
+// (`far_every = 2`) never doubles dead-peer probes into the host's shared socket send buffer.
+fn silence_probe_ticks(host: *Host) -> int {
+    return max(far_ticks(host), (host.tick_hz + 4) / 5)
+}
+
 // The share of a player's silence, one in so many, that the host waits before it tries them again: at every snapshot for
 // about a second, then less and less often, down to a far block's pace. A short cut ends in the middle of a fight, where
 // each snapshot waited for is felt; but what is sent in vain can stay for seconds in the socket all players share, and
 // one of them may not take half of it.
 let TRY_SHARE = 16
+
+// Whether `block` holds any living agent within `near_radius_m` of `avatar`.
+fn has_living_near(host: *Host, w: *world::World, avatar: int, block: int) -> bool {
+    let reach = host.cfg.near_radius_m * host.cfg.near_radius_m
+    for agent in first_agent(&host.history, block)..last_agent(&host.history, block) {
+        if w.health[agent] > 0.0 {
+            let dx = w.x[agent] - w.x[avatar]
+            let dy = w.y[agent] - w.y[avatar]
+            if dx * dx + dy * dy <= reach {
+                return true
+            }
+        }
+    }
+    return false
+}
 
 // The blocks `player` is sent at this snapshot, ascending. One out of reach is sent the avatar's own block alone: they
 // confirm it as soon as they can be reached again, and what they are owed goes at once.
@@ -348,7 +457,7 @@ fn due_blocks(host: *Host, allocator: *mut mem::Allocator, w: *world::World, pla
     if not host.in_reach(player) {
         let avatars = avatar / host.history.block_agents
         let silence = w.tick - book.reached
-        if w.tick - book.sent_at[avatars] >= min(silence / TRY_SHARE, far_ticks(host)) {
+        if book.deferred_at[avatars] > 0 or (w.tick - book.sent_at[avatars] >= min(silence / TRY_SHARE, silence_probe_ticks(host))) {
             mut due.push(mut allocator, avatars)
         }
         return due
@@ -361,11 +470,15 @@ fn due_blocks(host: *Host, allocator: *mut mem::Allocator, w: *world::World, pla
     return due
 }
 
-// Whether a client in reach is sent `block` at this snapshot: always when it is near the player's avatar, and now and
-// then when not, or at once when it has waited longer than that, as after a time out of reach. A block it holds no baseline
-// of goes whole, and is on its way until something later is confirmed without it: to send it again before that would send
-// the whole battle several times over. The avatar's own goes each time, for the player's own state goes with it.
+// Whether a client in reach is sent `block` at this snapshot: always when it was deferred from an earlier snapshot,
+// always when it is near the player's avatar, and now and then when not, or at once when it has waited longer than
+// that, as after a time out of reach. A block it holds no baseline of goes whole, and is on its way until something
+// later is confirmed without it: to send it again before that would send the whole battle several times over. The
+// avatar's own goes each time, for the player's own state goes with it.
 fn is_due_block(host: *Host, book: *Book, w: *world::World, avatar: int, block: int) -> bool {
+    if book.deferred_at[block] > 0 {
+        return true
+    }
     if baseline(host, book, w.tick, block) == 0 {
         let avatars = avatar / host.history.block_agents
         return block == avatars or book.sent_at[block] < book.confirmed
@@ -374,17 +487,7 @@ fn is_due_block(host: *Host, book: *Book, w: *world::World, avatar: int, block: 
     if its_turn or (w.tick - book.sent_at[block] > far_ticks(host)) {
         return true
     }
-    let reach = host.cfg.near_radius_m * host.cfg.near_radius_m
-    for agent in first_agent(&host.history, block)..last_agent(&host.history, block) {
-        if w.health[agent] > 0.0 {
-            let dx = w.x[agent] - w.x[avatar]
-            let dy = w.y[agent] - w.y[avatar]
-            if dx * dx + dy * dy <= reach {
-                return true
-            }
-        }
-    }
-    return false
+    return has_living_near(host, w, avatar, block)
 }
 
 // What the first datagram of a snapshot tells beyond its agents.
@@ -434,7 +537,8 @@ fn encode_block(host: *Host, open: *mut Open, allocator: *mut mem::Allocator, pl
     agent_code::put_tag(&mut open.writer, mut allocator, open.last, tag)
     set open.last = some(tag)
     for agent in first_agent(history, block)..last_agent(history, block) {
-        let now = host.told(player, tick, agent)
+        let now   = host.told(player, tick, agent)
+        let rides = (now.stance & agent_code::RIDES) != 0
         if base == 0 {
             mut open.writer.put(mut allocator, u64(now.x), agent_code::POSITION_BITS)
             mut open.writer.put(mut allocator, u64(now.y), agent_code::POSITION_BITS)
@@ -444,12 +548,16 @@ fn encode_block(host: *Host, open: *mut Open, allocator: *mut mem::Allocator, pl
             mut open.writer.put(mut allocator, u64(now.wind), agent_code::WIND_BITS)
             mut open.writer.put(mut allocator, u64(now.swing), agent_code::SWING_BITS)
             mut open.writer.put(mut allocator, u64(now.guard), agent_code::AIM_BITS)
-            // only an agent that faces somewhere but east, or has a stance, says it
-            let stanced = now.face != 0 or now.stance != 0
+            // only an agent that faces somewhere but east, or has a stance or reaction, says it
+            let stanced = now.face != 0 or now.stance != 0 or now.react != 0
             mut open.writer.put(mut allocator, if stanced then 1 else 0, 1)
             if stanced {
                 mut open.writer.put(mut allocator, u64(now.face), agent_code::FACE_BITS)
                 mut open.writer.put(mut allocator, u64(now.stance), agent_code::STANCE_BITS)
+                mut open.writer.put(mut allocator, u64(now.react), agent_code::REACT_BITS)
+            }
+            if rides {
+                mut open.writer.put(mut allocator, u64(now.riding), agent_code::RIDING_BITS)
             }
             continue
         }
@@ -465,7 +573,9 @@ fn encode_block(host: *Host, open: *mut Open, allocator: *mut mem::Allocator, pl
         let dguard = now.guard - before.guard
         let dface  = turned(now.face - before.face)
         let dstand = now.stance - before.stance
-        let fought = dwind != 0 or dswing != 0 or dguard != 0 or dface != 0 or dstand != 0
+        let dreact = now.react - before.react
+        let dride  = now.riding - before.riding
+        let fought = dwind != 0 or dswing != 0 or dguard != 0 or dface != 0 or dstand != 0 or dreact != 0 or dride != 0
         if miss_x == 0 and miss_y == 0 and dvx == 0 and dvy == 0 and dhp == 0 and not fought {
             mut open.writer.put(mut allocator, 0, 1)
             continue
@@ -477,8 +587,12 @@ fn encode_block(host: *Host, open: *mut Open, allocator: *mut mem::Allocator, pl
         }
         mut open.writer.put(mut allocator, if fought then 1 else 0, 1)
         if fought {
-            for part in [dwind, dswing, dguard, dface, dstand] {
+            for part in [dwind, dswing, dguard, dface, dstand, dreact] {
                 mut open.writer.put_signed(mut allocator, part)
+            }
+            // who does not ride has nothing to say of it, not even that nothing changed
+            if rides {
+                mut open.writer.put_signed(mut allocator, dride)
             }
         }
     }
@@ -486,45 +600,188 @@ fn encode_block(host: *Host, open: *mut Open, allocator: *mut mem::Allocator, pl
     set open.count += 1
 }
 
-fn finish(open: *mut Open, allocator: *mut mem::Allocator, out: *mut Array[Array[u8]]) {
-    mut open.writer.patch(open.count_at, open.count)
-    mut out.push(mut allocator, open.writer.bytes())
+// The encoded datagrams of one player's snapshot and which blocks each carries, so a host sending over a shared
+// socket can commit what went out (`note_sent`) and defer what hit want of room or a burst cap (`note_deferred`).
+pub struct Batch {
+    pub tick:      int,
+    pub datagrams: Array[Array[u8]],
+    pub blocks:    Array[int],
+    pub offsets:   Array[int],
 }
 
-// Builds the datagrams that tell `player` the state of tick `w.tick`. `avatar` is the agent the player steers; its
-// state goes in full in the first datagram, with `players`, who holds which seat, and `soldier_in_s`, which is said
-// only of a fallen avatar (header_code::AvatarState), and every datagram says the number of the last input and order
-// the host has taken from the player. Each datagram is filled up to what wire.datagram_bytes leaves after the
-// session's prefix.
-pub fn send(host: *mut Host, allocator: *mut mem::Allocator, w: *world::World, player: int, avatar: int, soldier_in_s: ?int, players: header_code::Players, order_ack: int, input_ack: int, out: *mut Array[Array[u8]]) {
-    let tick   = w.tick
-    let budget = host.wire.datagram_bytes - handshake::PREFIX_BYTES
-    let book   = &host.books[player]
-    let state  = header_code::AvatarState(
-        agent        = avatar,
-        x            = w.x[avatar],
-        y            = w.y[avatar],
-        vel_x        = w.vel_x[avatar],
-        vel_y        = w.vel_y[avatar],
-        alive        = w.health[avatar] > 0.0,
-        soldier_in_s = soldier_in_s,
-        heading      = int(w.heading[avatar]),
-        heading_frac = int(w.heading_frac[avatar]),
-    )
-    let mut open: ?Open  = none
-    let mut lead_pending = true
-    let due = due_blocks(host, mut allocator, w, player, avatar)
+// The blocks carried by datagram `index` of `batch`, ascending as encoded on the wire.
+pub fn blocks_of(batch: *Batch, index: int) -> []int {
+    return batch.blocks.slice(batch.offsets[index], batch.offsets[index + 1])
+}
+
+fn finish(open: *mut Open, allocator: *mut mem::Allocator, out: *mut Array[Array[u8]], offsets: *mut Array[int]) {
+    mut open.writer.patch(open.count_at, open.count)
+    mut out.push(mut allocator, open.writer.bytes())
+    let prev = offsets[offsets.len() - 1]
+    mut offsets.push(mut allocator, prev + open.count)
+}
+
+// Appends `far` blocks to `ordered`, emitting those above `after` first so they can pack onto the preceding run
+// without a wrap, then any at or below `after`.
+fn append_far(ordered: *mut Array[int], allocator: *mut mem::Allocator, far: []int, after: int) {
+    for block in far {
+        if block > after {
+            mut ordered.push(mut allocator, block)
+        }
+    }
+    for block in far {
+        if block <= after {
+            mut ordered.push(mut allocator, block)
+        }
+    }
+}
+
+fn same_order(first: []int, second: []int) -> bool {
+    for idx in 0..first.len() {
+        if first[idx] != second[idx] {
+            return false
+        }
+    }
+    return true
+}
+
+fn append_tier(ordered: *mut Array[int], allocator: *mut mem::Allocator, near: []int, far: []int) {
+    if near.len() > 0 {
+        mut ordered.extend(mut allocator, near)
+        append_far(mut ordered, mut allocator, far, near[near.len() - 1])
+    } else {
+        mut ordered.extend(mut allocator, far)
+    }
+}
+
+fn oldest_deferred(book: *Book, due: []int) -> int {
+    let mut oldest = 0
+    for block in due {
+        let since = book.deferred_at[block]
+        if since > 0 and (oldest == 0 or since < oldest) {
+            set oldest = since
+        }
+    }
+    return oldest
+}
+
+// Reorders multi-datagram due blocks by oldest deferral wave first (oldest deferred near -> oldest deferred far ->
+// newer deferred near -> newer deferred far -> fresh near -> fresh far), preventing both fresh dirty near blocks
+// and newer deferred near blocks from ping-pong starving earlier deferred far blocks under sustained tight NoRoom.
+// Returns none when `due` is already in this order.
+fn prioritize_due(host: *Host, allocator: *mut mem::Allocator, player: int, w: *world::World, avatar: int, due: []int) -> ?Array[int] {
+    let book    = &host.books[player]
+    let avatars = avatar / host.history.block_agents
+    let oldest  = oldest_deferred(book, due)
+    let groups  = {
+        let mut old_near   = Array[int].with_cap(mut allocator, due.len())
+        let mut old_far    = Array[int].with_cap(mut allocator, due.len())
+        let mut new_near   = Array[int].with_cap(mut allocator, due.len())
+        let mut new_far    = Array[int].with_cap(mut allocator, due.len())
+        let mut fresh_near = Array[int].with_cap(mut allocator, due.len())
+        let mut fresh_far  = Array[int].with_cap(mut allocator, due.len())
+        for block in due {
+            let near  = block == avatars or has_living_near(host, w, avatar, block)
+            let since = book.deferred_at[block]
+            if since > 0 and since == oldest {
+                if near {
+                    mut old_near.push(mut allocator, block)
+                } else {
+                    mut old_far.push(mut allocator, block)
+                }
+            } else if since > 0 {
+                if near {
+                    mut new_near.push(mut allocator, block)
+                } else {
+                    mut new_far.push(mut allocator, block)
+                }
+            } else if near {
+                mut fresh_near.push(mut allocator, block)
+            } else {
+                mut fresh_far.push(mut allocator, block)
+            }
+        }
+        struct(
+            old_near   = old_near,
+            old_far    = old_far,
+            new_near   = new_near,
+            new_far    = new_far,
+            fresh_near = fresh_near,
+            fresh_far  = fresh_far,
+        )
+    }
+    let ordered = {
+        let mut out = Array[int].with_cap(mut allocator, due.len())
+        append_tier(&mut out, mut allocator, groups.old_near.slice(0, groups.old_near.len()), groups.old_far.slice(0, groups.old_far.len()))
+        append_tier(&mut out, mut allocator, groups.new_near.slice(0, groups.new_near.len()), groups.new_far.slice(0, groups.new_far.len()))
+        append_tier(&mut out, mut allocator, groups.fresh_near.slice(0, groups.fresh_near.len()), groups.fresh_far.slice(0, groups.fresh_far.len()))
+        out
+    }
+    if same_order(due, ordered.slice(0, ordered.len())) {
+        return none
+    }
+    return some(ordered)
+}
+
+// Attempts to fit all of `due` into one datagram so steady-state snapshots never split across a near/far wrap.
+fn try_single_datagram(
+    host:      *Host,
+    allocator: *mut mem::Allocator,
+    player:    int,
+    tick:      int,
+    order_ack: int,
+    input_ack: int,
+    lead:      Lead,
+    due:       []int,
+    budget:    int,
+) -> ?Array[u8] {
+    if due.len() == 0 or due.len() > BLOCKS_MOST {
+        return none
+    }
+    let book = &host.books[player]
+    let mut open = begin(host, mut allocator, tick, order_ack, input_ack, some(lead))
     for block in due {
         let base = baseline(host, book, tick, block)
+        encode_block(host, &mut open, mut allocator, player, tick, block, base)
+        if bits::byte_count(&open.writer) > budget {
+            return none
+        }
+    }
+    mut open.writer.patch(open.count_at, open.count)
+    return some(open.writer.bytes())
+}
+
+// Packs `blocks` into datagrams whose blocks are strictly ascending within each datagram, starting a fresh datagram
+// whenever the block index wraps so `agent_code::put_tag`'s ascending-block invariant always holds.
+fn pack_blocks(
+    host:      *Host,
+    allocator: *mut mem::Allocator,
+    player:    int,
+    tick:      int,
+    order_ack: int,
+    input_ack: int,
+    lead:      Lead,
+    blocks:    Array[int],
+    budget:    int,
+) -> Batch {
+    let book = &host.books[player]
+    let mut datagrams = Array[Array[u8]].with_cap(mut allocator, 16)
+    let mut offsets   = Array[int].with_cap(mut allocator, 17)
+    mut offsets.push(mut allocator, 0)
+    let mut open: ?Open  = none
+    let mut lead_pending = true
+    for block in blocks {
+        let base = baseline(host, book, tick, block)
         if let mut current = &mut open {
-            if current.count >= BLOCKS_MOST {
-                finish(mut current, mut allocator, mut out)
+            let wraps = if let before = current.last then block <= before.block else false
+            if current.count >= BLOCKS_MOST or wraps {
+                finish(mut current, mut allocator, &mut datagrams, &mut offsets)
                 set open = none
             }
         }
         if open == none {
             set open = begin(host, mut allocator, tick, order_ack, input_ack, if lead_pending {
-                some(Lead(avatar = state, players = players))
+                some(lead)
             } else {
                 none
             })
@@ -537,7 +794,7 @@ pub fn send(host: *mut Host, allocator: *mut mem::Allocator, w: *world::World, p
                 // It does not fit: it starts the next datagram instead.
                 mut current.writer.rewind(mark)
                 set current.count -= 1
-                finish(mut current, mut allocator, mut out)
+                finish(mut current, mut allocator, &mut datagrams, &mut offsets)
                 let mut next = begin(host, mut allocator, tick, order_ack, input_ack, none)
                 encode_block(host, &mut next, mut allocator, player, tick, block, base)
                 set open = next
@@ -545,13 +802,77 @@ pub fn send(host: *mut Host, allocator: *mut mem::Allocator, w: *world::World, p
         }
     }
     if let mut current = &mut open {
-        finish(mut current, mut allocator, mut out)
+        finish(mut current, mut allocator, &mut datagrams, &mut offsets)
     }
-    let mut kept = &mut host.books[player]
-    set kept.snapshots += 1
-    for block in due {
-        set kept.sent_at[block] = tick
+    return Batch(tick = tick, datagrams = datagrams, blocks = blocks, offsets = offsets)
+}
+
+// Builds the datagrams that tell `player` the state of tick `w.tick` alongside the blocks each datagram carries,
+// without advancing `sent_at`: the caller commits what goes out via `note_sent` and defers the rest via `note_deferred`.
+pub fn encode(host: *mut Host, allocator: *mut mem::Allocator, w: *world::World, player: int, avatar: int, owned_since: int, soldier_in_s: ?int, players: header_code::Players, order_ack: int, input_ack: int) -> Batch {
+    let tick   = w.tick
+    let budget = host.wire.datagram_bytes - handshake::PREFIX_BYTES
+    let alive  = w.health[avatar] > 0.0
+    let halted = if alive and w.units[int(w.kind[avatar])].mounted and w.charge_phase[avatar] == u8(int(world::ChargePhase.Halted)) {
+        int(w.charge_timer[avatar])
+    } else {
+        0
     }
+    let slot       = int(w.active_slot[avatar])
+    let ammo_left  = int(world::hud_ammo_left(w, avatar, slot))
+    let slot_flags = (slot & header_code::AVATAR_SLOT_MASK) | (if alive and w.swap_ticks[avatar] > 0 {
+        header_code::AVATAR_SWAPPING
+    } else if alive and w.draw_ticks[avatar] > 0 {
+        header_code::AVATAR_DRAWING
+    } else {
+        0
+    })
+    let lead = Lead(
+        avatar = header_code::AvatarState(
+            agent        = avatar,
+            owned_since  = owned_since,
+            x            = w.x[avatar],
+            y            = w.y[avatar],
+            vel_x        = w.vel_x[avatar],
+            vel_y        = w.vel_y[avatar],
+            alive        = alive,
+            soldier_in_s = soldier_in_s,
+            heading      = int(w.heading[avatar]),
+            heading_frac = int(w.heading_frac[avatar]),
+            halted_ticks = halted,
+            ammo_left    = ammo_left,
+            slot_flags   = slot_flags,
+        ),
+        players = players,
+    )
+    let due   = due_blocks(host, mut allocator, w, player, avatar)
+    let batch = if let prioritized = prioritize_due(host, mut allocator, player, w, avatar, due.slice(0, due.len())) {
+        if let single = try_single_datagram(host, mut allocator, player, tick, order_ack, input_ack, lead, due.slice(0, due.len()), budget) {
+            let mut datagrams = Array[Array[u8]].with_cap(mut allocator, 1)
+            mut datagrams.push(mut allocator, single)
+            let mut offsets = Array[int].with_cap(mut allocator, 2)
+            mut offsets.push(mut allocator, 0)
+            mut offsets.push(mut allocator, due.len())
+            Batch(tick = tick, datagrams = datagrams, blocks = due, offsets = offsets)
+        } else {
+            pack_blocks(host, mut allocator, player, tick, order_ack, input_ack, lead, prioritized, budget)
+        }
+    } else {
+        pack_blocks(host, mut allocator, player, tick, order_ack, input_ack, lead, due, budget)
+    }
+    set host.books[player].snapshots += 1
+    return batch
+}
+
+// Builds the datagrams that tell `player` the state of tick `w.tick` and marks all of their blocks sent. `avatar` is
+// the agent the player steers; its state goes in full in the first datagram, with `players`, who holds which seat, and
+// `soldier_in_s`, which is said only of a fallen avatar (header_code::AvatarState), and every datagram says the number
+// of the last input and order the host has taken from the player. Each datagram is filled up to what wire.datagram_bytes
+// leaves after the session's prefix.
+pub fn send(host: *mut Host, allocator: *mut mem::Allocator, w: *world::World, player: int, avatar: int, owned_since: int, soldier_in_s: ?int, players: header_code::Players, order_ack: int, input_ack: int, out: *mut Array[Array[u8]]) {
+    let batch = mut host.encode(mut allocator, w, player, avatar, owned_since, soldier_in_s, players, order_ack, input_ack)
+    mut out.extend(mut allocator, batch.datagrams)
+    mut host.note_sent(player, batch.tick, batch.blocks.slice(0, batch.blocks.len()))
 }
 
 // What a client learns from one snapshot datagram.
@@ -571,17 +892,18 @@ struct Owed {
 }
 
 pub struct Client {
-    wire:      content::Wire,
-    tick_hz:   int,
-    history:   History,
-    owed:      Array[Owed],
-    repeats:   int,
-    newest:    int,            // the newest tick a datagram has brought, 0 before the first
-    vouched:   int,            // the newest tick the host is known to have got to by other means, 0 for none
-    reach:     int,            // how many ticks past the later of the two a snapshot may lie and still be taken in
-    pub ahead: bool,           // whether the datagram last read was dropped for lying beyond the reach, for the client to ask the host whether it is its own
-    staged:    Array[Quant],   // a datagram's agents as read, written into history only once all of it has read
-    carried:   Array[int],     // the blocks the datagram last read carries
+    wire:         content::Wire,
+    tick_hz:      int,
+    history:      History,
+    ranged_masks: Array[u8],      // per agent bitmask of ranged weapon slots (bit s set iff slot s is ranged)
+    owed:         Array[Owed],
+    repeats:      int,
+    newest:       int,            // the newest tick a datagram has brought, 0 before the first
+    vouched:      int,            // the newest tick the host is known to have got to by other means, 0 for none
+    reach:        int,            // how many ticks past the later of the two a snapshot may lie and still be taken in
+    pub ahead:    bool,           // whether the datagram last read was dropped for lying beyond the reach, for the client to ask the host whether it is its own
+    staged:       Array[Quant],   // a datagram's agents as read, written into history only once all of it has read
+    carried:      Array[int],     // the blocks the datagram last read carries
     // Datagrams dropped for naming a baseline the client no longer holds.
     pub unusable: int,
 }
@@ -589,19 +911,26 @@ pub struct Client {
 // A client of a battle of `agents` agents ticked at `tick_hz`, which the host serves with `net`'s settings.
 pub fn Client.make(allocator: *mut mem::Allocator, net: *content::Net, agents: int, tick_hz: int) -> Client {
     return Client(
-        wire     = net.wire,
-        tick_hz  = tick_hz,
-        history  = History.make(mut allocator, agents, net.snapshot.block_agents, net.snapshot.history),
-        owed     = Array[Owed].with_cap(mut allocator, 64),
-        repeats  = net.avatar.input_redundancy,
-        newest   = 0,
-        vouched  = 0,
-        reach    = max(1, (net.snapshot.silence_ms * tick_hz) / 1000),
-        ahead    = false,
-        staged   = Array[Quant].with_len(mut allocator, agents),
-        carried  = Array[int].with_len(mut allocator, (agents + net.snapshot.block_agents - 1) / net.snapshot.block_agents),
-        unusable = 0,
+        wire         = net.wire,
+        tick_hz      = tick_hz,
+        history      = History.make(mut allocator, agents, net.snapshot.block_agents, net.snapshot.history),
+        ranged_masks = Array[u8].with_len(mut allocator, agents),
+        owed         = Array[Owed].with_cap(mut allocator, 64),
+        repeats      = net.avatar.input_redundancy,
+        newest       = 0,
+        vouched      = 0,
+        reach        = max(1, (net.snapshot.silence_ms * tick_hz) / 1000),
+        ahead        = false,
+        staged       = Array[Quant].with_len(mut allocator, agents),
+        carried      = Array[int].with_len(mut allocator, (agents + net.snapshot.block_agents - 1) / net.snapshot.block_agents),
+        unusable     = 0,
     )
+}
+
+// Sets the per-slot ranged bitmask for `agent` (bit `s` set iff the kit `agent` fights with has a ranged weapon in slot `s`).
+// Bearers are always 1h melee, so `held` ignores this mask whenever `BEARS` is set in `stance`.
+pub fn set_ranged_mask(client: *mut Client, agent: int, mask: u8) {
+    set client.ranged_masks[agent] = mask
 }
 
 // Reads a datagram, applies it, and owes the host a confirmation of it. None if it is not a snapshot, is damaged, is
@@ -696,29 +1025,47 @@ fn read_absolute(reader: *mut bits::BitReader) -> Quant {
         guard  = int(mut reader.get(agent_code::AIM_BITS)),
         face   = 0,
         stance = 0,
+        react  = 0,
+        riding = 0,
     )
     if mut reader.get(1) == 1 {
         set quant.face   = int(mut reader.get(agent_code::FACE_BITS))
         set quant.stance = int(mut reader.get(agent_code::STANCE_BITS))
+        let react        = int(mut reader.get(agent_code::REACT_BITS))
+        if not agent_code::valid_react(react) {
+            set reader.failed = true
+        }
+        set quant.react = react
+        if (quant.stance & agent_code::RIDES) != 0 {
+            set quant.riding = int(mut reader.get(agent_code::RIDING_BITS))
+        }
     }
     return quant
 }
 
 fn read_delta(reader: *mut bits::BitReader, history: *History, base: int, tick: int, agent: int, wire: *content::Wire, tick_hz: int) -> Quant {
-    let before  = read_quant(history, base, agent)
-    let ticks   = tick - base
-    let changed = mut reader.get(1) == 1
-    let miss_x  = if changed then mut reader.get_signed() else 0
-    let miss_y  = if changed then mut reader.get_signed() else 0
-    let dvx     = if changed then mut reader.get_signed() else 0
-    let dvy     = if changed then mut reader.get_signed() else 0
-    let dhp     = if changed then mut reader.get_signed() else 0
-    let fought  = changed and mut reader.get(1) == 1
-    let dwind   = if fought then mut reader.get_signed() else 0
-    let dswing  = if fought then mut reader.get_signed() else 0
-    let dguard  = if fought then mut reader.get_signed() else 0
-    let dface   = if fought then mut reader.get_signed() else 0
-    let dstand  = if fought then mut reader.get_signed() else 0
+    let before    = read_quant(history, base, agent)
+    let ticks     = tick - base
+    let changed   = mut reader.get(1) == 1
+    let miss_x    = if changed then mut reader.get_signed() else 0
+    let miss_y    = if changed then mut reader.get_signed() else 0
+    let dvx       = if changed then mut reader.get_signed() else 0
+    let dvy       = if changed then mut reader.get_signed() else 0
+    let dhp       = if changed then mut reader.get_signed() else 0
+    let fought    = changed and mut reader.get(1) == 1
+    let dwind     = if fought then mut reader.get_signed() else 0
+    let dswing    = if fought then mut reader.get_signed() else 0
+    let dguard    = if fought then mut reader.get_signed() else 0
+    let dface     = if fought then mut reader.get_signed() else 0
+    let dstand    = if fought then mut reader.get_signed() else 0
+    let dreact    = if fought then mut reader.get_signed() else 0
+    let stance    = clamp(before.stance + dstand, 0, agent_code::STANCE_MOST)
+    let rides     = (stance & agent_code::RIDES) != 0
+    let dride     = if fought and rides then mut reader.get_signed() else 0
+    let raw_react = before.react + dreact
+    if not agent_code::valid_react(raw_react) {
+        set reader.failed = true
+    }
     return Quant(
         x      = clamp(carried(before.x, before.vel_x, ticks, wire, tick_hz) + miss_x, 0, 65535),
         y      = clamp(carried(before.y, before.vel_y, ticks, wire, tick_hz) + miss_y, 0, 65535),
@@ -729,7 +1076,9 @@ fn read_delta(reader: *mut bits::BitReader, history: *History, base: int, tick: 
         swing  = clamp(before.swing + dswing, 0, agent_code::SWING_MOST),
         guard  = clamp(before.guard + dguard, 0, agent_code::AIM_MOST),
         face   = (((before.face + dface) % 256) + 256) % 256,
-        stance = clamp(before.stance + dstand, 0, agent_code::STANCE_MOST),
+        stance = stance,
+        react  = clamp(raw_react, 0, agent_code::REACT_MOST),
+        riding = if rides then clamp(before.riding + dride, 0, agent_code::RIDING_MOST) else 0,
     )
 }
 
@@ -741,27 +1090,39 @@ pub struct Kill {
 }
 
 // One agent as a client holds it as of a tick: in metres and metres a second on the field, its health as a share
-// of its full health, 0 for the dead, and its melee as the world has it. The dead fight no more, so theirs is at rest.
+// of its full health, 0 for the dead, and its melee/ranged/swap state as the world has it. The dead fight no more, so
+// theirs is at rest while retaining their final active weapon slot and bearer bit.
 pub struct Held {
-    pub x:       f32,
-    pub y:       f32,
-    pub vel_x:   f32,
-    pub vel_y:   f32,
-    pub health:  f32,
-    pub wind:    int,     // ticks until the blow it winds up lands, 0 for none
-    pub swing:   int,     // the aim of that blow, or of the last
-    pub stopped: bool,    // whether a guard stopped that blow, or while it winds up, would if it landed then
-    pub at_you:  bool,    // whether that blow falls on the avatar of the client's own player
-    pub guard:   int,     // the aim of the guard it holds, -1 for none
-    pub face:    int,     // facing as melee::face_of counts (horse body heading when mounted; 0 is East, never missing)
-    pub cocked:  bool,    // whether it holds a blow drawn back
-    pub bears:   bool,    // whether it carries its formation's standard, or fell with it
-    pub kill:    ?Kill,   // the blow that killed it; none while it lives, and when no blow is known
+    pub x:        f32,
+    pub y:        f32,
+    pub vel_x:    f32,
+    pub vel_y:    f32,
+    pub health:   f32,
+    pub wind:     int,     // melee: ticks until blow lands; swapping: remaining swap ticks; ranged: draw ticks; 0 for none
+    pub swing:    int,     // melee: the aim of that blow, or of the last; 0 when dead, swapping, or ranged
+    pub stopped:  bool,    // melee: whether a guard stopped that blow, or while it winds up, would if it landed then
+    pub at_you:   bool,    // melee: whether that blow falls on the avatar of the client's own player
+    pub guard:    int,     // the aim of the guard it holds, -1 for none
+    pub face:     int,     // facing as melee::face_of counts (horse body heading when mounted; 0 is East, never missing)
+    pub cocked:   bool,    // whether it holds a melee blow drawn back or a ranged weapon drawn
+    pub bears:    bool,    // whether it carries its formation's standard, or fell with it
+    pub turn:     int,     // a living rider's turn from the way its horse faces, in melee::FACE_STEPS from -128 to 120 and the way `face` counts, 0 on foot
+    pub halted:   bool,    // whether a mounted agent stands spear-stopped
+    pub slot:     int,     // active weapon slot index (0..3)
+    pub swapping: bool,    // whether a living agent is mid-weapon-swap
+    pub pitch:    int,     // quantized ranged draw pitch bucket (0..15) while ranged slot is active, 0 otherwise
+    pub react:    int,     // 6-bit combat reaction ((gen << 4) | (blocked << 3) | (aim & 7), gen in 1..3), or 0 for none
+    pub kill:     ?Kill,   // the blow that killed it; none while it lives, and when no blow is known
 }
 
 // How many blocks the agents are sent in.
 pub fn blocks(client: *Client) -> int {
     return client.history.blocks
+}
+
+// The block that `agent` is of.
+pub fn block_of(client: *Client, agent: int) -> int {
+    return agent / client.history.block_agents
 }
 
 // The agents of `block`: from `first` up to but not including `last`.
@@ -781,24 +1142,35 @@ pub fn holds_block(client: *Client, tick: int, block: int) -> bool {
 
 // What the client holds of `agent` as of `tick`, which must be a tick its block is held at.
 pub fn held(client: *Client, tick: int, agent: int) -> Held {
-    let state = read_quant(&client.history, tick, agent)
-    let wire  = &client.wire
-    let dead  = state.health == 0
+    let state    = read_quant(&client.history, tick, agent)
+    let wire     = &client.wire
+    let dead     = state.health == 0
+    let bears    = (state.stance & agent_code::BEARS) != 0
+    let slot     = (state.stance & agent_code::SLOT_MASK) >> agent_code::SLOT_SHIFT
+    let swapping = not dead and (state.stance & agent_code::SWAPPING) != 0
+    let rides    = not dead and (state.stance & agent_code::RIDES) != 0
+    let ranged   = not dead and not swapping and not bears and ((int(client.ranged_masks[agent]) & (1 << slot)) != 0)
     return Held(
-        x       = wire::from_steps(state.x, wire.position_steps_per_m),
-        y       = wire::from_steps(state.y, wire.position_steps_per_m),
-        vel_x   = wire::from_steps(state.vel_x, wire.velocity_steps_per_mps),
-        vel_y   = wire::from_steps(state.vel_y, wire.velocity_steps_per_mps),
-        health  = f32(state.health) / f32(wire.health_steps),
-        wind    = state.wind,
-        swing   = if dead then 0 else state.swing % agent_code::STOPPED,
-        stopped = not dead and (state.swing & agent_code::STOPPED) != 0,
-        at_you  = not dead and state.swing >= agent_code::AT_YOU,
-        guard   = state.guard - 1,
-        face    = if dead then 0 else state.face,
-        cocked  = not dead and (state.stance & agent_code::DRAWN_BACK) != 0,
-        bears   = (state.stance & agent_code::BEARS) != 0,
-        kill    = if dead and (state.stance & agent_code::KILL_KNOWN) != 0 {
+        x        = wire::from_steps(state.x, wire.position_steps_per_m),
+        y        = wire::from_steps(state.y, wire.position_steps_per_m),
+        vel_x    = wire::from_steps(state.vel_x, wire.velocity_steps_per_mps),
+        vel_y    = wire::from_steps(state.vel_y, wire.velocity_steps_per_mps),
+        health   = f32(state.health) / f32(wire.health_steps),
+        wind     = if dead then 0 else state.wind,
+        swing    = if dead or swapping or ranged then 0 else state.swing % agent_code::STOPPED,
+        stopped  = not dead and not swapping and not ranged and (state.swing & agent_code::STOPPED) != 0,
+        at_you   = not dead and not swapping and not ranged and state.swing >= agent_code::AT_YOU,
+        guard    = if dead or swapping then -1 else state.guard - 1,
+        face     = if dead then 0 else state.face,
+        cocked   = not dead and not swapping and (state.stance & agent_code::DRAWN_BACK) != 0,
+        bears    = bears,
+        turn     = if rides then agent_code::turn_of(state.riding) else 0,
+        halted   = rides and (state.riding & agent_code::HALTED) != 0,
+        slot     = slot,
+        swapping = swapping,
+        pitch    = if ranged then state.swing & 15 else 0,
+        react    = if dead then 0 else state.react,
+        kill     = if dead and (state.stance & agent_code::KILL_KNOWN) != 0 {
             some(Kill(blow = state.swing, from = state.face))
         } else {
             none
@@ -812,7 +1184,7 @@ pub fn held(client: *Client, tick: int, agent: int) -> Held {
 // since moved past is let go: the host could no longer delta against it.
 pub fn take_acks(client: *mut Client, allocator: *mut mem::Allocator) -> Array[uplink::Ack] {
     let oldest = client.newest - client.history.depth
-    mut client.owed.remove_where({ debt => debt.ack.tick <= oldest })
+    let _ = mut client.owed.remove_where({ debt => debt.ack.tick <= oldest })
     let taking = min(client.owed.len(), uplink::ACKS_MOST)
     let mut acks = Array[uplink::Ack].with_cap(mut allocator, taking)
     for index in (client.owed.len() - taking)..client.owed.len() {
@@ -820,7 +1192,7 @@ pub fn take_acks(client: *mut Client, allocator: *mut mem::Allocator) -> Array[u
         mut acks.push(mut allocator, debt.ack)
         set debt.times -= 1
     }
-    mut client.owed.remove_where({ debt => debt.times <= 0 })
+    let _ = mut client.owed.remove_where({ debt => debt.times <= 0 })
     return acks
 }
 
@@ -842,5 +1214,5 @@ fn same_as_host(client: *Client, host: *Host, player: int, tick: int, agent: int
     let mine        = read_quant(&client.history, tick, agent)
     let theirs      = host.told(player, tick, agent)
     let same_motion = mine.x == theirs.x and mine.y == theirs.y and mine.vel_x == theirs.vel_x and mine.vel_y == theirs.vel_y and mine.health == theirs.health
-    return same_motion and mine.wind == theirs.wind and mine.swing == theirs.swing and mine.guard == theirs.guard and mine.face == theirs.face and mine.stance == theirs.stance
+    return same_motion and mine.wind == theirs.wind and mine.swing == theirs.swing and mine.guard == theirs.guard and mine.face == theirs.face and mine.stance == theirs.stance and mine.react == theirs.react and mine.riding == theirs.riding
 }

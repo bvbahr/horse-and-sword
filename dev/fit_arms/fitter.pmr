@@ -1,0 +1,1869 @@
+// Core offline arm-fitting engine using Levenberg-Marquardt least squares and deterministic multi-start.
+// Fits weapon and shield arm chains across full blow timelines and guard poses against turning trunk/hips
+// while proving exact zero-turn identity directly through the solver. Zero client/ dependencies.
+import "std/math"
+import "std/rand"
+import "../../core/battle/melee"
+import "../../core/shapes/bodies"
+import "../../core/shapes/poses"
+import "./fk"
+import "./lm"
+import "./math3"
+import "./spec"
+
+pub error FitError {
+    why: Str,
+}
+
+pub #impl(core::fmt) fn format(err: FitError, w: *mut string::Writer) {
+    write(mut w, "fit_arms: ${err.why}")
+}
+
+pub struct FittedLimbDef {
+    pub id:     Str,
+    pub joint:  math3::Vec3,
+    pub parent: Str,
+}
+
+pub struct FittedLimbTurn {
+    pub limb: Str,
+    pub turn: math3::Turn64,
+}
+
+pub struct FittedPose {
+    pub name: Str,
+    pub rows: Array[FittedLimbTurn],
+}
+
+pub struct ChainMetrics {
+    pub chain_name:     Str,
+    pub strike_max_cm:  f64,
+    pub landing_cm:     f64,
+    pub overall_max_cm: f64,
+    pub flat_max_deg:   f64,
+    pub chest_pen_mm:   f64,
+    pub shield_pen_mm:  f64,
+    pub cost:           f64,
+}
+
+pub struct FittedBlow {
+    pub kind:   Str,
+    pub poses:  Array[FittedPose],
+    pub weapon: ChainMetrics,
+    pub shield: ?ChainMetrics,
+}
+
+pub struct FittedGuard {
+    pub aim:    Str,
+    pub pose:   Array[FittedLimbTurn],
+    pub weapon: ChainMetrics,
+    pub shield: ?ChainMetrics,
+}
+
+pub struct FitResult {
+    pub rig_id:           Str,
+    pub body_ids:         Array[Str],
+    pub use_hips:         bool,
+    pub added_body_limbs: bool,
+    pub trunk_joint:      math3::Vec3,
+    pub waist_y:          f64,
+    pub limbs:            Array[FittedLimbDef],
+    pub blows:            Array[FittedBlow],
+    pub guards:           Array[FittedGuard],
+}
+
+enum ChainKind {
+    Weapon,
+    Shield,
+}
+
+struct ChainFitOut {
+    poses:   Array[[3]math3::Turn64],
+    metrics: ChainMetrics,
+}
+
+struct ChainTargets {
+    want_p0:       Array[math3::Vec3],
+    want_p1:       Array[math3::Vec3],
+    want_p2:       Array[math3::Vec3],
+    want_flat:     Array[math3::Vec3],
+    want_normal:   Array[math3::Vec3],
+    bend_hi:       Array[f64],
+    bend_lo:       Array[f64],
+    raw_elbow_y:   Array[f64],
+    raw_shift_cap: Array[[3]f64],
+}
+
+pub fn validate_fitted_turn(allocator: *mut mem::Allocator, label: Str, turn: math3::Turn64) -> Nothing | FitError {
+    let ang_lim   = math3::POSE_ANGLE_LIMIT_DEG
+    let shift_lim = math3::POSE_SHIFT_LIMIT_M
+    if not math::is_finite(turn.pitch_deg) or abs(turn.pitch_deg) > ang_lim {
+        return FitError(why = fmt(mut allocator, "${label}: pitch_deg ${turn.pitch_deg} outside [-${ang_lim}, ${ang_lim}]"))
+    }
+    if not math::is_finite(turn.roll_deg) or abs(turn.roll_deg) > ang_lim {
+        return FitError(why = fmt(mut allocator, "${label}: roll_deg ${turn.roll_deg} outside [-${ang_lim}, ${ang_lim}]"))
+    }
+    if not math::is_finite(turn.yaw_deg) or abs(turn.yaw_deg) > ang_lim {
+        return FitError(why = fmt(mut allocator, "${label}: yaw_deg ${turn.yaw_deg} outside [-${ang_lim}, ${ang_lim}]"))
+    }
+    if not math::is_finite(turn.shift.x) or abs(turn.shift.x) > shift_lim {
+        return FitError(why = fmt(mut allocator, "${label}: shift_m.x ${turn.shift.x} outside [-${shift_lim}, ${shift_lim}]"))
+    }
+    if not math::is_finite(turn.shift.y) or abs(turn.shift.y) > shift_lim {
+        return FitError(why = fmt(mut allocator, "${label}: shift_m.y ${turn.shift.y} outside [-${shift_lim}, ${shift_lim}]"))
+    }
+    if not math::is_finite(turn.shift.z) or abs(turn.shift.z) > shift_lim {
+        return FitError(why = fmt(mut allocator, "${label}: shift_m.z ${turn.shift.z} outside [-${shift_lim}, ${shift_lim}]"))
+    }
+}
+
+fn validate_pose_rows(allocator: *mut mem::Allocator, rig_id: Str, pose_label: Str, rows: []FittedLimbTurn) -> Nothing | FitError {
+    for row in rows {
+        let label = fmt(mut allocator, "rig '${rig_id}' ${pose_label} limb '${row.limb}'")
+        validate_fitted_turn(mut allocator, label, row.turn) orelse return
+        if row.limb == "hips" and abs(row.turn.yaw_deg) > spec::HIPS_MOST_LIMIT_DEG {
+            return FitError(why = fmt(mut allocator, "${label}: yaw_deg ${row.turn.yaw_deg} exceeds hip limit ${spec::HIPS_MOST_LIMIT_DEG}"))
+        }
+    }
+}
+
+fn validate_input_pose_turns(
+    allocator:  *mut mem::Allocator,
+    rig:        *poses::Rig,
+    pose_label: Str,
+    pose:       *poses::Pose,
+) -> Nothing | FitError {
+    for i, limb in rig.limbs {
+        if not pose.moves[i] then continue
+        let label = fmt(mut allocator, "rig '${rig.id}' ${pose_label} limb '${limb.id}'")
+        validate_fitted_turn(mut allocator, label, math3::Turn64.from_pose_turn(pose.turns[i])) orelse return
+    }
+}
+
+fn validate_input_rig_turns(
+    allocator:   *mut mem::Allocator,
+    rig:         *poses::Rig,
+    melee_rules: *melee::Rules,
+) -> Nothing | FitError {
+    for kind_idx, kind in melee_rules.kinds {
+        if kind_idx >= rig.blows.len() then continue
+        let blow = &rig.blows[kind_idx] orelse continue
+        validate_input_pose_turns(mut allocator, rig, fmt(mut allocator, "blow '${kind}' pose 'wind_up'"), &blow.wind_up) orelse return
+        if let through = &blow.through {
+            validate_input_pose_turns(mut allocator, rig, fmt(mut allocator, "blow '${kind}' pose 'through'"), &through.pose) orelse return
+        }
+        validate_input_pose_turns(mut allocator, rig, fmt(mut allocator, "blow '${kind}' pose 'strike'"), &blow.strike) orelse return
+        if let follow = &blow.follow {
+            validate_input_pose_turns(mut allocator, rig, fmt(mut allocator, "blow '${kind}' pose 'follow'"), &follow.pose) orelse return
+        }
+    }
+    for aim_idx, aim in melee_rules.aims {
+        if aim_idx >= rig.guards.len() then continue
+        validate_input_pose_turns(mut allocator, rig, fmt(mut allocator, "guard '${aim}'"), &rig.guards[aim_idx].pose) orelse return
+    }
+    // a fit writes one turn for a limb, and would lose the other
+    if let limb = poses::other_upright(rig.blows, rig.guards, rig.limbs) {
+        return FitError(why = fmt(mut allocator, "rig '${rig.id}' turns limb '${rig.limbs[limb].id}' otherwise while its rider sits upright, which a fit does not"))
+    }
+}
+
+fn validate_chain_root_parent(
+    allocator:  *mut mem::Allocator,
+    rig:        *poses::Rig,
+    chain_name: Str,
+    chain:      [3]int,
+) -> Nothing | FitError {
+    let orig_limbs = rig.limbs.slice(0, rig.limbs.len())
+    for j in 0..3 {
+        let limb_id = orig_limbs[chain[j]].id
+        if limb_id == "hips" or limb_id == "trunk" {
+            return FitError(why = fmt(mut allocator, "rig '${rig.id}' chain '${chain_name}': body limb '${limb_id}' cannot be part of arm chain"))
+        }
+    }
+    let root_limb  = orig_limbs[chain[0]]
+    let parent_idx = root_limb.parent
+    if parent_idx < 0 {
+        return
+    }
+    if parent_idx >= orig_limbs.len() {
+        return FitError(why = fmt(mut allocator, "rig '${rig.id}' chain '${chain_name}' upper-arm limb '${root_limb.id}': invalid parent index ${parent_idx}"))
+    }
+    let parent_id = orig_limbs[parent_idx].id
+    if parent_id != "trunk" and parent_id != "hips" {
+        return FitError(why = fmt(mut allocator, "rig '${rig.id}' chain '${chain_name}' upper-arm limb '${root_limb.id}': unsupported parent '${parent_id}' (expected root, 'trunk', or 'hips')"))
+    }
+}
+
+fn round_turn64(turn: math3::Turn64) -> math3::Turn64 {
+    return math3::Turn64(
+        pitch_deg = math3::round_tenths(turn.pitch_deg),
+        roll_deg  = math3::round_tenths(turn.roll_deg),
+        yaw_deg   = math3::round_tenths(turn.yaw_deg),
+        shift     = math3::Vec3(
+            x = math3::round_thousandths(turn.shift.x),
+            y = math3::round_thousandths(turn.shift.y),
+            z = math3::round_thousandths(turn.shift.z),
+        ),
+    )
+}
+
+fn pack_chain(allocator: *mut mem::Allocator, poses_in: [][3]math3::Turn64) -> Array[f64] {
+    let pose_count = poses_in.len()
+    let mut out = Array[f64].with_len(mut allocator, pose_count * 11)
+    for pose_idx in 0..pose_count {
+        let base           = pose_idx * 11
+        let upper          = poses_in[pose_idx][0]
+        let forearm        = poses_in[pose_idx][1]
+        let held           = poses_in[pose_idx][2]
+        set out[base + 0]  = upper.pitch_deg / 60.0
+        set out[base + 1]  = upper.roll_deg / 60.0
+        set out[base + 2]  = upper.yaw_deg / 60.0
+        set out[base + 3]  = upper.shift.x * 10.0
+        set out[base + 4]  = upper.shift.y * 10.0
+        set out[base + 5]  = upper.shift.z * 10.0
+        set out[base + 6]  = forearm.pitch_deg / 60.0
+        set out[base + 7]  = forearm.roll_deg / 60.0
+        set out[base + 8]  = held.pitch_deg / 60.0
+        set out[base + 9]  = held.roll_deg / 60.0
+        set out[base + 10] = held.yaw_deg / 60.0
+    }
+    return out
+}
+
+// Preserves raw forearm yaw/shift and held shift so unpack(pack(raw), raw) == raw across all shipped rigs.
+fn unpack_chain(params: []f64, raw: [][3]math3::Turn64, out: *mut Array[[3]math3::Turn64]) {
+    let pose_count = raw.len()
+    for pose_idx in 0..pose_count {
+        let base          = pose_idx * 11
+        let raw_mid       = raw[pose_idx][1]
+        let raw_end       = raw[pose_idx][2]
+        set out[pose_idx] = [
+            math3::Turn64(
+                pitch_deg = params[base + 0] * 60.0,
+                roll_deg  = params[base + 1] * 60.0,
+                yaw_deg   = params[base + 2] * 60.0,
+                shift     = math3::Vec3(x = params[base + 3] / 10.0, y = params[base + 4] / 10.0, z = params[base + 5] / 10.0),
+            ),
+            math3::Turn64(
+                pitch_deg = params[base + 6] * 60.0,
+                roll_deg  = params[base + 7] * 60.0,
+                yaw_deg   = raw_mid.yaw_deg,
+                shift     = raw_mid.shift,
+            ),
+            math3::Turn64(
+                pitch_deg = params[base + 8] * 60.0,
+                roll_deg  = params[base + 9] * 60.0,
+                yaw_deg   = params[base + 10] * 60.0,
+                shift     = raw_end.shift,
+            ),
+        ]
+    }
+}
+
+fn interpolate_chain(pose_weights: []f64, sample_idx: int, pose_count: int, key_poses: [][3]math3::Turn64) -> [3]math3::Turn64 {
+    let mut acc = [3]math3::Turn64(fill = math3::REST64)
+    let row_off = sample_idx * pose_count
+    for pose_idx in 0..pose_count {
+        let weight = pose_weights[row_off + pose_idx]
+        if weight == 0.0 then continue
+        for j in 0..3 {
+            set acc[j] = math3::turn_add(acc[j], math3::turn_scale(key_poses[pose_idx][j], weight))
+        }
+    }
+    return acc
+}
+
+fn shield_board_pen(frame0: math3::Frame, frame2: math3::Frame, joints: [3]math3::Vec3, geom: *fk::RigGeom, pt_idx: int) -> f64 {
+    let probe = if pt_idx == {
+        0    => joints[1]
+        1    => math3::vlerp(joints[0], joints[1], 0.65)
+        else => math3::vlerp(joints[0], joints[1], 0.30)
+    }
+    let local = math3::vsub(math3::inv_apply(frame2, math3::apply(frame0, probe)), geom.board_c)
+    let depth = math3::vdot(local, geom.board_n)
+    let rad   = math3::vlen(math3::vsub(local, math3::vscale(geom.board_n, depth)))
+    return max(min(depth + 0.12, (geom.board_radius + 0.06) - rad), 0.0)
+}
+
+fn forearm_chest_pt(joints: [3]math3::Vec3, pt_idx: int) -> math3::Vec3 {
+    return if pt_idx == {
+        0    => joints[1]
+        1    => math3::vlerp(joints[1], joints[2], 0.5)
+        else => math3::vlerp(joints[1], joints[2], 0.75)
+    }
+}
+
+fn upper_chest_pt(joints: [3]math3::Vec3, pt_idx: int) -> math3::Vec3 {
+    let frac = if pt_idx == {
+        0    => 0.25
+        1    => 0.50
+        else => 0.75
+    }
+    return math3::vlerp(joints[0], joints[1], frac)
+}
+
+fn ChainTargets.build(
+    allocator:    *mut mem::Allocator,
+    geom:         *fk::RigGeom,
+    joints:       [3]math3::Vec3,
+    mark0:        math3::Vec3,
+    mark1:        math3::Vec3,
+    mark2:        math3::Vec3,
+    pose_count:   int,
+    sample_count: int,
+    pose_weights: []f64,
+    raw:          [][3]math3::Turn64,
+    base_f1:      []math3::Frame,
+    goal_f2:      []math3::Frame,
+) -> ChainTargets {
+    let mut want_p0       = Array[math3::Vec3].with_cap(mut allocator, sample_count)
+    let mut want_p1       = Array[math3::Vec3].with_cap(mut allocator, sample_count)
+    let mut want_p2       = Array[math3::Vec3].with_cap(mut allocator, sample_count)
+    let mut want_flat     = Array[math3::Vec3].with_cap(mut allocator, sample_count)
+    let mut want_normal   = Array[math3::Vec3].with_cap(mut allocator, sample_count)
+    let mut bend_hi       = Array[f64].with_cap(mut allocator, sample_count)
+    let mut bend_lo       = Array[f64].with_cap(mut allocator, sample_count)
+    let mut raw_elbow_y   = Array[f64].with_cap(mut allocator, sample_count)
+    let mut raw_shift_cap = Array[[3]f64].with_cap(mut allocator, pose_count)
+
+    for sample in 0..sample_count {
+        let goal = goal_f2[sample]
+        mut want_p0.push(mut allocator, math3::apply(goal, mark0))
+        mut want_p1.push(mut allocator, math3::apply(goal, mark1))
+        mut want_p2.push(mut allocator, math3::apply(goal, mark2))
+        mut want_flat.push(mut allocator, math3::mvec(goal.r, geom.blade_flat))
+        mut want_normal.push(mut allocator, math3::mvec(goal.r, geom.board_n))
+
+        let arm_raw  = interpolate_chain(pose_weights, sample, pose_count, raw)
+        let raw_bend = arm_raw[1].pitch_deg
+        mut bend_hi.push(mut allocator, max(56.0, raw_bend))
+        mut bend_lo.push(mut allocator, min(-72.0, raw_bend))
+        mut raw_elbow_y.push(mut allocator, math3::apply(base_f1[sample], joints[1]).y)
+    }
+
+    for pose_idx in 0..pose_count {
+        let shift = raw[pose_idx][0].shift
+        mut raw_shift_cap.push(mut allocator, [
+            max(0.6, abs(shift.x * 10.0)),
+            max(0.6, abs(shift.y * 10.0)),
+            max(0.6, abs(shift.z * 10.0)),
+        ])
+    }
+
+    return ChainTargets(
+        want_p0       = want_p0,
+        want_p1       = want_p1,
+        want_p2       = want_p2,
+        want_flat     = want_flat,
+        want_normal   = want_normal,
+        bend_hi       = bend_hi,
+        bend_lo       = bend_lo,
+        raw_elbow_y   = raw_elbow_y,
+        raw_shift_cap = raw_shift_cap,
+    )
+}
+
+fn find_pose_index(names: []Str, target: Str) -> int {
+    for idx, name in names {
+        if name == target {
+            return idx
+        }
+    }
+    return -1
+}
+
+struct GuardEval {
+    pos_err_m:  f64,
+    flat_deg:   f64,
+    shield_pen: f64,
+}
+
+fn GuardEval.eval(
+    is_weapon:  bool,
+    body_frame: math3::Frame,
+    joints:     [3]math3::Vec3,
+    geom:       *fk::RigGeom,
+    mark0:      math3::Vec3,
+    mark1:      math3::Vec3,
+    mark2:      math3::Vec3,
+    targets:    *ChainTargets,
+    arm_pose:   [3]math3::Turn64,
+) -> GuardEval {
+    let chain_fr = fk::eval_chain_on_body(body_frame, joints, arm_pose)
+    let err0     = math3::vdist(math3::apply(chain_fr[2], mark0), targets.want_p0[0])
+    let err1     = math3::vdist(math3::apply(chain_fr[2], mark1), targets.want_p1[0])
+    let pos_err  = if is_weapon {
+        max(err0, err1)
+    } else {
+        let err2 = math3::vdist(math3::apply(chain_fr[2], mark2), targets.want_p2[0])
+        max(err0, max(err1, err2))
+    }
+    let flat_deg = if is_weapon {
+        math3::angle_between_deg(math3::mvec(chain_fr[2].r, geom.blade_flat), targets.want_flat[0])
+    } else {
+        math3::angle_between_deg(math3::mvec(chain_fr[2].r, geom.board_n), targets.want_normal[0])
+    }
+    let shield_pen = if is_weapon {
+        0.0
+    } else {
+        let mut pen = 0.0
+        for pt_idx in 0..3 {
+            set pen = max(pen, shield_board_pen(chain_fr[0], chain_fr[2], joints, geom, pt_idx))
+        }
+        pen
+    }
+    return GuardEval(pos_err_m = pos_err, flat_deg = flat_deg, shield_pen = shield_pen)
+}
+
+fn polish_rounded_guard(
+    is_weapon:  bool,
+    body_frame: math3::Frame,
+    joints:     [3]math3::Vec3,
+    geom:       *fk::RigGeom,
+    mark0:      math3::Vec3,
+    mark1:      math3::Vec3,
+    mark2:      math3::Vec3,
+    targets:    *ChainTargets,
+    init_pose:  [3]math3::Turn64,
+) -> [3]math3::Turn64 {
+    let init_eval     = GuardEval.eval(is_weapon, body_frame, joints, geom, mark0, mark1, mark2, targets, init_pose)
+    let init_flat_cap = max(init_eval.flat_deg + 0.05, 0.5)
+    let mut cur_pose = init_pose
+    let mut cur_eval = init_eval
+
+    for _ in 0..4 {
+        let mut improved = false
+        for axis in 0..3 {
+            let mut best_pose    = cur_pose
+            let mut best_eval    = cur_eval
+            let mut found_better = false
+            let flat_cap = min(max(cur_eval.flat_deg + 0.05, 0.5), init_flat_cap)
+            let pen_cap  = min(cur_eval.shield_pen, init_eval.shield_pen) + 1e-9
+
+            for step_deg in [-0.1, 0.1] {
+                let mut cand_pose = cur_pose
+                let cur_ang = if axis == {
+                    0    => cand_pose[2].pitch_deg
+                    1    => cand_pose[2].roll_deg
+                    else => cand_pose[2].yaw_deg
+                }
+                let next_ang = math3::round_tenths(cur_ang + step_deg)
+                if abs(next_ang) > math3::POSE_ANGLE_LIMIT_DEG then continue
+                if axis == {
+                    0    => set cand_pose[2].pitch_deg = next_ang
+                    1    => set cand_pose[2].roll_deg = next_ang
+                    else => set cand_pose[2].yaw_deg = next_ang
+                }
+                let cand_eval = GuardEval.eval(is_weapon, body_frame, joints, geom, mark0, mark1, mark2, targets, cand_pose)
+                let improves  = if found_better {
+                    cand_eval.pos_err_m < best_eval.pos_err_m
+                } else {
+                    cand_eval.pos_err_m < (cur_eval.pos_err_m - 1e-7)
+                }
+                if improves and cand_eval.flat_deg <= flat_cap and (is_weapon or cand_eval.shield_pen <= pen_cap) {
+                    set best_pose    = cand_pose
+                    set best_eval    = cand_eval
+                    set found_better = true
+                }
+            }
+            if found_better {
+                set cur_pose = best_pose
+                set cur_eval = best_eval
+                set improved = true
+            }
+        }
+        if not improved then break
+    }
+    return cur_pose
+}
+
+// Smooth C1 soft-Linf barrier on strike-window mark excursion so pure L2 cannot trade an
+// isolated strike endpoint outlier against shoulder-shift cost, without Jacobian kinks at
+// the threshold or quadratic blowup at perturbed multi-start initializations.
+fn strike_excursion_barrier(err_m: f64, alpha: f64) -> f64 {
+    let thresh = 0.012
+    let band   = 0.006
+    let excess = err_m - thresh
+    if excess <= 0.0 {
+        return 0.0
+    }
+    let smooth = if excess < band {
+        (0.5 * excess * excess) / band
+    } else {
+        excess - (0.5 * band)
+    }
+    return smooth * 180.0 * alpha
+}
+
+fn eval_sample_residuals(
+    sample:           int,
+    start_idx:        int,
+    is_weapon:        bool,
+    is_strike_sample: bool,
+    alpha:            f64,
+    joints:           [3]math3::Vec3,
+    geom:             *fk::RigGeom,
+    chest_lo:         math3::Vec3,
+    chest_hi:         math3::Vec3,
+    mark0:            math3::Vec3,
+    mark1:            math3::Vec3,
+    mark2:            math3::Vec3,
+    targets:          *ChainTargets,
+    pose_count:       int,
+    pose_weights:     []f64,
+    sample_weights:   []f64,
+    body_frames:      []math3::Frame,
+    key_poses:        [][3]math3::Turn64,
+    mut out:          []mut f64,
+) {
+    let mut idx = start_idx
+    let arm_s    = interpolate_chain(pose_weights, sample, pose_count, key_poses)
+    let chain_fr = fk::eval_chain_on_body(body_frames[sample], joints, arm_s)
+    let sample_w = sample_weights[sample]
+
+    let vec0 = math3::vsub(math3::apply(chain_fr[2], mark0), targets.want_p0[sample])
+    let vec1 = math3::vsub(math3::apply(chain_fr[2], mark1), targets.want_p1[sample])
+    let vec2 = if is_weapon then math3::ZERO else math3::vsub(math3::apply(chain_fr[2], mark2), targets.want_p2[sample])
+
+    // Mark 0 (fist or shield joint), scale 60.
+    let diff0        = math3::vscale(vec0, sample_w * 60.0)
+    set out[idx + 0] = diff0.x
+    set out[idx + 1] = diff0.y
+    set out[idx + 2] = diff0.z
+    set idx += 3
+
+    // Mark 1 (blade tip or shield board +u), scale 40.
+    let diff1        = math3::vscale(vec1, sample_w * 40.0)
+    set out[idx + 0] = diff1.x
+    set out[idx + 1] = diff1.y
+    set out[idx + 2] = diff1.z
+    set idx += 3
+
+    // Mark 2: blade flat direction (scale 6) for weapon, shield board +v (scale 40) for shield.
+    if is_weapon {
+        let diff_flat    = math3::vscale(math3::vsub(math3::mvec(chain_fr[2].r, geom.blade_flat), targets.want_flat[sample]), sample_w * 6.0)
+        set out[idx + 0] = diff_flat.x
+        set out[idx + 1] = diff_flat.y
+        set out[idx + 2] = diff_flat.z
+        set idx += 3
+    } else {
+        let diff2        = math3::vscale(vec2, sample_w * 40.0)
+        set out[idx + 0] = diff2.x
+        set out[idx + 1] = diff2.y
+        set out[idx + 2] = diff2.z
+        set idx += 3
+    }
+
+    // Forearm chest clearance in turned trunk frame (3 points, margin 0.085, weight 50 * alpha).
+    for pt_idx in 0..3 {
+        let local_pt = math3::inv_apply(body_frames[sample], math3::apply(chain_fr[1], forearm_chest_pt(joints, pt_idx)))
+        set out[idx] = fk::box_penetration(local_pt, chest_lo, chest_hi, 0.085) * 50.0 * alpha
+        set idx += 1
+    }
+
+    // Upper arm chest clearance in turned trunk frame (3 points, margin 0.06, weight 90 * alpha).
+    for pt_idx in 0..3 {
+        let local_pt = math3::inv_apply(body_frames[sample], math3::apply(chain_fr[0], upper_chest_pt(joints, pt_idx)))
+        set out[idx] = fk::box_penetration(local_pt, chest_lo, chest_hi, 0.06) * 90.0 * alpha
+        set idx += 1
+    }
+
+    // Shield board clearance (shield only, 3 points on upper arm, weight 45 * alpha).
+    if not is_weapon {
+        for pt_idx in 0..3 {
+            set out[idx] = shield_board_pen(chain_fr[0], chain_fr[2], joints, geom, pt_idx) * 45.0 * alpha
+            set idx += 1
+        }
+    }
+
+    // Elbow hinge bounds (weight 0.3 * alpha).
+    let bend         = arm_s[1].pitch_deg
+    set out[idx + 0] = max(bend - targets.bend_hi[sample], 0.0) * 0.3 * alpha
+    set out[idx + 1] = max(targets.bend_lo[sample] - bend, 0.0) * 0.3 * alpha
+    set idx += 2
+
+    // Elbow lift cap (always active, naturally 0 at zero turn).
+    let elbow_y  = math3::apply(chain_fr[1], joints[1]).y
+    set out[idx] = max(elbow_y - (targets.raw_elbow_y[sample] + 0.02), 0.0) * 45.0
+    set idx += 1
+
+    // Strike-window mark excursion barrier; zero outside strike window so reused buffers stay clean.
+    if is_strike_sample {
+        set out[idx + 0] = strike_excursion_barrier(math3::vlen(vec0), alpha)
+        set out[idx + 1] = strike_excursion_barrier(math3::vlen(vec1), alpha)
+        if not is_weapon {
+            set out[idx + 2] = strike_excursion_barrier(math3::vlen(vec2), alpha)
+        }
+    } else {
+        set out[idx + 0] = 0.0
+        set out[idx + 1] = 0.0
+        if not is_weapon {
+            set out[idx + 2] = 0.0
+        }
+    }
+}
+
+fn eval_pose_reg_residuals(
+    pose_idx:  int,
+    start_idx: int,
+    alpha:     f64,
+    params:    []f64,
+    targets:   *ChainTargets,
+    mut out:   []mut f64,
+) {
+    let mut idx = start_idx
+    let base = pose_idx * 11
+    let cap  = targets.raw_shift_cap[pose_idx]
+    for k in 0..3 {
+        let shift_val    = params[base + 3 + k]
+        set out[idx + 0] = shift_val * 0.22 * alpha
+        set out[idx + 1] = max(abs(shift_val) - cap[k], 0.0) * 6.0 * alpha
+        set idx += 2
+    }
+    set out[idx] = params[base + 7] * 0.10 * alpha
+    set idx += 1
+    for k in 0..3 {
+        set out[idx] = params[base + 8 + k] * 0.05 * alpha
+        set idx += 1
+    }
+    for k in 0..3 {
+        set out[idx] = params[base + k] * 0.02 * alpha
+        set idx += 1
+    }
+}
+
+fn ChainFitOut.fit_chain(
+    allocator:      *mut mem::Allocator,
+    kind:           ChainKind,
+    chain_name:     Str,
+    joints:         [3]math3::Vec3,
+    geom:           *fk::RigGeom,
+    chest_lo:       math3::Vec3,
+    chest_hi:       math3::Vec3,
+    pose_count:     int,
+    sample_count:   int,
+    landing_sample: int,
+    pose_names:     []Str,
+    raw_moved:      [][3]bool,
+    through_share:  f64,
+    pose_weights:   []f64,
+    sample_weights: []f64,
+    is_strike:      []bool,
+    body_frames:    []math3::Frame,
+    pose_total_yaw: []f64,
+    raw:            [][3]math3::Turn64,
+    base_f1:        []math3::Frame,
+    goal_f2:        []math3::Frame,
+    turn_mag_deg:   f64,
+    ride_right:     f64,
+    starts:         int,
+) -> ChainFitOut | FitError {
+    let is_weapon = kind == ChainKind.Weapon
+    let alpha     = clamp(turn_mag_deg / 1.0, 0.0, 1.0)
+
+    // Precompute mark points and target world positions/directions per sample.
+    let mark0   = if is_weapon then geom.fist      else joints[2]
+    let mark1   = if is_weapon then geom.blade_tip else math3::vadd(geom.board_c, math3::vscale(geom.board_u, 0.3))
+    let mark2   = math3::vadd(geom.board_c, math3::vscale(geom.board_v, 0.3))
+    let targets = ChainTargets.build(
+        mut allocator,
+        geom,
+        joints,
+        mark0,
+        mark1,
+        mark2,
+        pose_count,
+        sample_count,
+        pose_weights,
+        raw,
+        base_f1,
+        goal_f2,
+    )
+
+    let per_sample  = if is_weapon then 20 else 24
+    let resid_count = (sample_count * per_sample) + (pose_count * 13)
+    let mut scratch = Array[[3]math3::Turn64].with_len(mut allocator, pose_count)
+
+    // Deterministic start 0 counter-rotates upper yaw and pulls shoulder shift toward neutral as alpha grows.
+    let start0 = {
+        let mut init = Array[[3]math3::Turn64].with_cap(mut allocator, pose_count)
+        let shift_keep = 1.0 - (0.7 * alpha)
+        for pose_idx in 0..pose_count {
+            let mut row = raw[pose_idx]
+            let yaw_p    = pose_total_yaw[pose_idx]
+            let yaw_coef = if is_weapon {
+                1.0
+            } else {
+                1.0 - (if yaw_p < 0.0 then ride_right else 0.0)
+            }
+            set row[0].yaw_deg = row[0].yaw_deg - (yaw_p * yaw_coef)
+            set row[0].shift   = math3::vscale(row[0].shift, shift_keep)
+            mut init.push(mut allocator, row)
+        }
+        init
+    }
+
+    let lm_cfg      = lm::LmConfig.default()
+    let eff_starts  = max(starts, 1)
+    let best_search = {
+        let mut chosen   = lm::LmResult(x = Array[f64].with_cap(mut allocator, 0), cost = 0.0, iters = 0, evals = 0, converged = false)
+        let mut has_best = false
+        let reg_base = sample_count * per_sample
+        let mut cached_params = Array[f64].with_len(mut allocator, pose_count * 11)
+        let mut cached_out    = Array[f64].with_len(mut allocator, resid_count)
+
+        for start_idx in 0..eff_starts {
+            let mut init_poses = Array[[3]math3::Turn64].with_cap(mut allocator, pose_count)
+            for pose_idx in 0..pose_count {
+                mut init_poses.push(mut allocator, start0[pose_idx])
+            }
+            if start_idx > 0 {
+                let mut rng = rand::Rng(u64(start_idx))
+                for pose_idx in 0..pose_count {
+                    set init_poses[pose_idx][0].pitch_deg += 14.0 * mut rng.normal()
+                    set init_poses[pose_idx][0].roll_deg  += 14.0 * mut rng.normal()
+                    set init_poses[pose_idx][0].yaw_deg   += 14.0 * mut rng.normal()
+                    set init_poses[pose_idx][1].pitch_deg += 14.0 * mut rng.normal()
+                    set init_poses[pose_idx][1].roll_deg  += 14.0 * 0.3 * mut rng.normal()
+                    set init_poses[pose_idx][2].pitch_deg += 14.0 * mut rng.normal()
+                    set init_poses[pose_idx][2].roll_deg  += 14.0 * mut rng.normal()
+                    set init_poses[pose_idx][2].yaw_deg   += 14.0 * mut rng.normal()
+                }
+            }
+            let x0 = pack_chain(mut allocator, init_poses.slice(0, pose_count))
+            let mut has_cache = false
+
+            let cand = lm::LmResult.solve(mut allocator, x0.slice(0, x0.len()), resid_count, lm_cfg, { params, mut out =>
+                let mut changed_count = 0
+                let mut changed_pose  = -1
+                if has_cache and pose_count > 1 {
+                    for pose_idx in 0..pose_count {
+                        let base = pose_idx * 11
+                        for k in 0..11 {
+                            if params[base + k] != cached_params[base + k] {
+                                set changed_count += 1
+                                set changed_pose = pose_idx
+                                break
+                            }
+                        }
+                        if changed_count > 1 then break
+                    }
+                }
+
+                if has_cache and pose_count > 1 and changed_count == 1 {
+                    for i in 0..resid_count {
+                        set out[i] = cached_out[i]
+                    }
+                    unpack_chain(params, raw, &mut scratch)
+                    for sample in 0..sample_count {
+                        if pose_weights[(sample * pose_count) + changed_pose] == 0.0 then continue
+                        eval_sample_residuals(
+                            sample,
+                            sample * per_sample,
+                            is_weapon,
+                            is_strike[sample],
+                            alpha,
+                            joints,
+                            geom,
+                            chest_lo,
+                            chest_hi,
+                            mark0,
+                            mark1,
+                            mark2,
+                            &targets,
+                            pose_count,
+                            pose_weights,
+                            sample_weights,
+                            body_frames,
+                            scratch.slice(0, pose_count),
+                            mut out,
+                        )
+                    }
+                    eval_pose_reg_residuals(changed_pose, reg_base + (changed_pose * 13), alpha, params, &targets, mut out)
+                } else {
+                    unpack_chain(params, raw, &mut scratch)
+                    for sample in 0..sample_count {
+                        eval_sample_residuals(
+                            sample,
+                            sample * per_sample,
+                            is_weapon,
+                            is_strike[sample],
+                            alpha,
+                            joints,
+                            geom,
+                            chest_lo,
+                            chest_hi,
+                            mark0,
+                            mark1,
+                            mark2,
+                            &targets,
+                            pose_count,
+                            pose_weights,
+                            sample_weights,
+                            body_frames,
+                            scratch.slice(0, pose_count),
+                            mut out,
+                        )
+                    }
+                    for pose_idx in 0..pose_count {
+                        eval_pose_reg_residuals(pose_idx, reg_base + (pose_idx * 13), alpha, params, &targets, mut out)
+                    }
+                    for i in 0..(pose_count * 11) {
+                        set cached_params[i] = params[i]
+                    }
+                    for i in 0..resid_count {
+                        set cached_out[i] = out[i]
+                    }
+                    set has_cache = true
+                }
+            })
+
+            let accept = math::is_finite(cand.cost) and
+                (not has_best or
+                    (cand.cost < (chosen.cost * 0.97)) or
+                    (cand.converged and not chosen.converged and cand.cost <= chosen.cost))
+            if accept {
+                set chosen   = cand
+                set has_best = true
+            }
+            if start_idx == 0 and has_best and (chosen.cost <= 1e-18 or (chosen.converged and chosen.cost <= 0.05)) {
+                break
+            }
+        }
+        struct(chosen = chosen, has_best = has_best)
+    }
+    if not best_search.has_best or not math::is_finite(best_search.chosen.cost) {
+        return FitError(why = fmt(mut allocator, "chain '${chain_name}': optimizer failed to find a finite solution"))
+    }
+    let best = best_search.chosen
+
+    // At zero turn, preserve exact unrounded raw poses (mirroring runtime unmoved through/follow
+    // reconstruction) so sub-tenth/sub-mm shipped turns pass through without quantization loss.
+    // For genuinely turned poses, unpack and round to emitted precision before computing metrics.
+    unpack_chain(best.x.slice(0, best.x.len()), raw, &mut scratch)
+    let rounded = {
+        let mut out = Array[[3]math3::Turn64].with_cap(mut allocator, pose_count)
+        if turn_mag_deg == 0.0 {
+            for pose_idx in 0..pose_count {
+                mut out.push(mut allocator, raw[pose_idx])
+            }
+            let wind_idx   = find_pose_index(pose_names, "wind_up")
+            let strike_idx = find_pose_index(pose_names, "strike")
+            for pose_idx, pname in pose_names {
+                if pname == "through" and wind_idx >= 0 and strike_idx >= 0 {
+                    for j in 0..3 {
+                        if not raw_moved[pose_idx][j] {
+                            set out[pose_idx][j] = math3::turn_blend(out[wind_idx][j], out[strike_idx][j], through_share)
+                        }
+                    }
+                } else if pname == "follow" and strike_idx >= 0 {
+                    for j in 0..3 {
+                        if not raw_moved[pose_idx][j] {
+                            set out[pose_idx][j] = out[strike_idx][j]
+                        }
+                    }
+                }
+            }
+        } else {
+            for pose_idx in 0..pose_count {
+                mut out.push(mut allocator, [
+                    round_turn64(scratch[pose_idx][0]),
+                    round_turn64(scratch[pose_idx][1]),
+                    round_turn64(scratch[pose_idx][2]),
+                ])
+            }
+            if pose_count == 1 and sample_count == 1 and turn_mag_deg > 0.0 {
+                set out[0] = polish_rounded_guard(
+                    is_weapon,
+                    body_frames[0],
+                    joints,
+                    geom,
+                    mark0,
+                    mark1,
+                    mark2,
+                    &targets,
+                    out[0],
+                )
+            }
+        }
+        out
+    }
+
+    // Evaluate metrics on the rounded poses across all samples.
+    let mut strike_max_cm  = 0.0
+    let mut landing_cm     = 0.0
+    let mut overall_max_cm = 0.0
+    let mut flat_max_deg   = 0.0
+    let mut chest_pen_mm   = 0.0
+    let mut shield_pen_mm  = 0.0
+
+    for sample in 0..sample_count {
+        let arm_s    = interpolate_chain(pose_weights, sample, pose_count, rounded.slice(0, pose_count))
+        let chain_fr = fk::eval_chain_on_body(body_frames[sample], joints, arm_s)
+
+        let err_cm = if is_weapon {
+            let err0 = math3::vdist(math3::apply(chain_fr[2], mark0), targets.want_p0[sample])
+            let err1 = math3::vdist(math3::apply(chain_fr[2], mark1), targets.want_p1[sample])
+            max(err0, err1) * 100.0
+        } else {
+            let err0 = math3::vdist(math3::apply(chain_fr[2], mark0), targets.want_p0[sample])
+            let err1 = math3::vdist(math3::apply(chain_fr[2], mark1), targets.want_p1[sample])
+            let err2 = math3::vdist(math3::apply(chain_fr[2], mark2), targets.want_p2[sample])
+            max(err0, max(err1, err2)) * 100.0
+        }
+        set overall_max_cm = max(overall_max_cm, err_cm)
+        if is_strike[sample] {
+            set strike_max_cm = max(strike_max_cm, err_cm)
+            let dir_err       = if is_weapon {
+                math3::angle_between_deg(math3::mvec(chain_fr[2].r, geom.blade_flat), targets.want_flat[sample])
+            } else {
+                math3::angle_between_deg(math3::mvec(chain_fr[2].r, geom.board_n), targets.want_normal[sample])
+            }
+            set flat_max_deg = max(flat_max_deg, dir_err)
+        }
+        if sample == landing_sample {
+            set landing_cm = err_cm
+        }
+
+        for pt_idx in 0..3 {
+            let fore_pt      = math3::inv_apply(body_frames[sample], math3::apply(chain_fr[1], forearm_chest_pt(joints, pt_idx)))
+            set chest_pen_mm = max(chest_pen_mm, fk::box_penetration(fore_pt, chest_lo, chest_hi, 0.085) * 1000.0)
+            let upper_pt     = math3::inv_apply(body_frames[sample], math3::apply(chain_fr[0], upper_chest_pt(joints, pt_idx)))
+            set chest_pen_mm = max(chest_pen_mm, fk::box_penetration(upper_pt, chest_lo, chest_hi, 0.06) * 1000.0)
+        }
+        if not is_weapon {
+            for pt_idx in 0..3 {
+                set shield_pen_mm = max(shield_pen_mm, shield_board_pen(chain_fr[0], chain_fr[2], joints, geom, pt_idx) * 1000.0)
+            }
+        }
+    }
+
+    return ChainFitOut(
+        poses   = rounded,
+        metrics = ChainMetrics(
+            chain_name     = chain_name,
+            strike_max_cm  = strike_max_cm,
+            landing_cm     = landing_cm,
+            overall_max_cm = overall_max_cm,
+            flat_max_deg   = flat_max_deg,
+            chest_pen_mm   = chest_pen_mm,
+            shield_pen_mm  = shield_pen_mm,
+            cost           = best.cost,
+        ),
+    )
+}
+
+fn chain_slot(chain: [3]int, limb_idx: int) -> int {
+    for j in 0..3 {
+        if chain[j] == limb_idx {
+            return j
+        }
+    }
+    return -1
+}
+
+fn build_emitted_rows(
+    allocator:        *mut mem::Allocator,
+    rig:              *poses::Rig,
+    geom:             *fk::RigGeom,
+    base_pose:        *poses::Pose,
+    use_hips:         bool,
+    added_body_limbs: bool,
+    turn_mag_deg:     f64,
+    body_turn:        spec::RoundedBody,
+    weapon_turns:     [3]math3::Turn64,
+    shield_turns:     [3]math3::Turn64,
+) -> Array[FittedLimbTurn] {
+    let mut rows = Array[FittedLimbTurn].with_cap(mut allocator, rig.limbs.len() + 2)
+    if turn_mag_deg == 0.0 {
+        for orig_idx, limb in rig.limbs {
+            if not base_pose.moves[orig_idx] then continue
+            if added_body_limbs and not use_hips and limb.id == "hips" then continue
+            let w_slot = chain_slot(geom.weapon_chain, orig_idx)
+            let turn   = if w_slot >= 0 {
+                weapon_turns[w_slot]
+            } else if geom.has_shield and chain_slot(geom.shield_chain, orig_idx) >= 0 {
+                shield_turns[chain_slot(geom.shield_chain, orig_idx)]
+            } else {
+                math3::Turn64.from_pose_turn(base_pose.turns[orig_idx])
+            }
+            mut rows.push(mut allocator, FittedLimbTurn(limb = limb.id, turn = turn))
+        }
+        return rows
+    }
+
+    if use_hips {
+        mut rows.push(mut allocator, FittedLimbTurn(limb = "hips", turn = body_turn.hips))
+    }
+    mut rows.push(mut allocator, FittedLimbTurn(limb = "trunk", turn = body_turn.trunk))
+
+    for j in 0..3 {
+        mut rows.push(mut allocator, FittedLimbTurn(limb = rig.limbs[geom.weapon_chain[j]].id, turn = weapon_turns[j]))
+    }
+    if geom.has_shield {
+        for j in 0..3 {
+            mut rows.push(mut allocator, FittedLimbTurn(limb = rig.limbs[geom.shield_chain[j]].id, turn = shield_turns[j]))
+        }
+    }
+    for orig_idx, limb in rig.limbs {
+        if not base_pose.moves[orig_idx] then continue
+        if limb.id == "hips" or limb.id == "trunk" then continue
+        if chain_slot(geom.weapon_chain, orig_idx) >= 0 then continue
+        if geom.has_shield and chain_slot(geom.shield_chain, orig_idx) >= 0 then continue
+        mut rows.push(mut allocator, FittedLimbTurn(limb = limb.id, turn = round_turn64(math3::Turn64.from_pose_turn(base_pose.turns[orig_idx]))))
+    }
+    return rows
+}
+
+fn blow_base_pose(blow: *poses::Blow, pose_name: Str) -> *poses::Pose {
+    return if pose_name == {
+        "wind_up" => &blow.wind_up
+        "through" => if let through = &blow.through then &through.pose else &blow.strike
+        "follow"  => if let follow = &blow.follow then &follow.pose else &blow.strike
+        else      => &blow.strike
+    }
+}
+
+fn pose_moved_for_chain(allocator: *mut mem::Allocator, blow: *poses::Blow, grid: *fk::BlowGrid, chain: [3]int) -> Array[[3]bool] {
+    let mut out = Array[[3]bool].with_cap(mut allocator, grid.pose_count)
+    for pose_name in grid.pose_names {
+        let base_pose = blow_base_pose(blow, pose_name)
+        mut out.push(mut allocator, [base_pose.moves[chain[0]], base_pose.moves[chain[1]], base_pose.moves[chain[2]]])
+    }
+    return out
+}
+
+fn pose_moves_hips_nonzero(pose: *poses::Pose, hips_idx: int) -> bool {
+    if hips_idx < 0 or hips_idx >= pose.moves.len() or not pose.moves[hips_idx] {
+        return false
+    }
+    let turn = pose.turns[hips_idx]
+    return turn.pitch != 0.0 or
+        turn.roll != 0.0 or
+        turn.yaw != 0.0 or
+        turn.shift.x != 0.0 or
+        turn.shift.y != 0.0 or
+        turn.shift.z != 0.0
+}
+
+fn blow_moves_hips_nonzero(blow: *poses::Blow, hips_idx: int) -> bool {
+    if pose_moves_hips_nonzero(&blow.wind_up, hips_idx) or pose_moves_hips_nonzero(&blow.strike, hips_idx) {
+        return true
+    }
+    if let through = &blow.through {
+        if pose_moves_hips_nonzero(&through.pose, hips_idx) {
+            return true
+        }
+    }
+    if let follow = &blow.follow {
+        if pose_moves_hips_nonzero(&follow.pose, hips_idx) {
+            return true
+        }
+    }
+    return false
+}
+
+struct OutHierarchy {
+    limbs:         []FittedLimbDef,
+    parent_idx:    Array[int],
+    orig_idx:      Array[int],
+    weapon_parent: int,
+    shield_parent: int,
+}
+
+fn OutHierarchy.build(
+    allocator:  *mut mem::Allocator,
+    out_limbs:  []FittedLimbDef,
+    orig_limbs: []poses::Limb,
+    geom:       *fk::RigGeom,
+) -> OutHierarchy {
+    let tables = {
+        let mut parent_idx = Array[int].with_cap(mut allocator, out_limbs.len())
+        let mut orig_idx   = Array[int].with_cap(mut allocator, out_limbs.len())
+        for idx, def in out_limbs {
+            let p_idx = if def.parent == "" {
+                -1
+            } else {
+                let mut found = -1
+                for prev_idx in 0..idx {
+                    if out_limbs[prev_idx].id == def.parent {
+                        set found = prev_idx
+                        break
+                    }
+                }
+                assert(found >= 0, "fit_arms: output limb '${def.id}' parent '${def.parent}' must precede it")
+                found
+            }
+            mut parent_idx.push(mut allocator, p_idx)
+            let o_idx = orig_limbs.index_of_where({ limb => limb.id == def.id }) orelse -1
+            mut orig_idx.push(mut allocator, o_idx)
+        }
+        struct(parent_idx = parent_idx, orig_idx = orig_idx)
+    }
+
+    let weapon_parent = {
+        let weapon_upper_id = orig_limbs[geom.weapon_chain[0]].id
+        let mut found = -1
+        for idx, def in out_limbs {
+            if def.id == weapon_upper_id {
+                set found = tables.parent_idx[idx]
+                break
+            }
+        }
+        found
+    }
+
+    let shield_parent = if geom.has_shield {
+        let shield_upper_id = orig_limbs[geom.shield_chain[0]].id
+        let mut found = -1
+        for idx, def in out_limbs {
+            if def.id == shield_upper_id {
+                set found = tables.parent_idx[idx]
+                break
+            }
+        }
+        found
+    } else {
+        -1
+    }
+
+    return OutHierarchy(
+        limbs         = out_limbs,
+        parent_idx    = tables.parent_idx,
+        orig_idx      = tables.orig_idx,
+        weapon_parent = weapon_parent,
+        shield_parent = shield_parent,
+    )
+}
+
+fn eval_out_frames(allocator: *mut mem::Allocator, hier: *OutHierarchy, orig_turns: []math3::Turn64) -> Array[math3::Frame] {
+    let mut out = Array[math3::Frame].with_cap(mut allocator, hier.limbs.len())
+    for i, limb in hier.limbs {
+        let p_idx = hier.parent_idx[i]
+        assert(p_idx < i, "fit_arms: output limb parent must precede child")
+        let parent = if p_idx < 0 then math3::FRAME_EYE else out[p_idx]
+        let o_idx  = hier.orig_idx[i]
+        let turn   = if o_idx >= 0 then orig_turns[o_idx] else math3::REST64
+        let rot    = math3::Mat3.spin_deg(turn.pitch_deg, turn.roll_deg, turn.yaw_deg)
+        mut out.push(mut allocator, math3::step_frame(parent, limb.joint, rot, turn.shift))
+    }
+    return out
+}
+
+fn scalar_differs(x: f64, y: f64) -> bool {
+    let diff = abs(x - y)
+    return not math::is_finite(diff) or diff > 1e-6
+}
+
+fn frames_differ(a: math3::Frame, b: math3::Frame) -> bool {
+    let dist = math3::vdist(a.base, b.base)
+    if not math::is_finite(dist) or dist > 1e-6 {
+        return true
+    }
+    return scalar_differs(a.r.r00, b.r.r00) or
+        scalar_differs(a.r.r01, b.r.r01) or
+        scalar_differs(a.r.r02, b.r.r02) or
+        scalar_differs(a.r.r10, b.r.r10) or
+        scalar_differs(a.r.r11, b.r.r11) or
+        scalar_differs(a.r.r12, b.r.r12) or
+        scalar_differs(a.r.r20, b.r.r20) or
+        scalar_differs(a.r.r21, b.r.r21) or
+        scalar_differs(a.r.r22, b.r.r22)
+}
+
+fn pose_turns_all(allocator: *mut mem::Allocator, limb_count: int, pose: *poses::Pose) -> Array[math3::Turn64] {
+    let mut out = Array[math3::Turn64].with_cap(mut allocator, limb_count)
+    for i in 0..limb_count {
+        let turn = if pose.moves[i] {
+            math3::Turn64.from_pose_turn(pose.turns[i])
+        } else {
+            math3::REST64
+        }
+        mut out.push(mut allocator, turn)
+    }
+    return out
+}
+
+struct UnturnedParentFrames {
+    orig_f:     Array[math3::Frame],
+    out_w_body: math3::Frame,
+    out_s_body: math3::Frame,
+}
+
+fn UnturnedParentFrames.check(
+    allocator:  *mut mem::Allocator,
+    rig_id:     Str,
+    context:    Str,
+    orig_limbs: []poses::Limb,
+    out_hier:   *OutHierarchy,
+    geom:       *fk::RigGeom,
+    orig_turns: []math3::Turn64,
+) -> UnturnedParentFrames | FitError {
+    let orig_f     = fk::eval_frames(mut allocator, orig_limbs, orig_turns)
+    let out_f      = eval_out_frames(mut allocator, out_hier, orig_turns)
+    let w_parent   = orig_limbs[geom.weapon_chain[0]].parent
+    let orig_w     = if w_parent               >= 0 then orig_f[w_parent]              else math3::FRAME_EYE
+    let out_w_body = if out_hier.weapon_parent >= 0 then out_f[out_hier.weapon_parent] else math3::FRAME_EYE
+    if frames_differ(orig_w, out_w_body) {
+        return FitError(why = fmt(mut allocator, "rig '${rig_id}' ${context} chain 'weapon': incompatible body joint or hierarchy override alters unturned parent frame"))
+    }
+    let out_s_body = if geom.has_shield {
+        let s_parent = orig_limbs[geom.shield_chain[0]].parent
+        let orig_s   = if s_parent               >= 0 then orig_f[s_parent]              else math3::FRAME_EYE
+        let out_s    = if out_hier.shield_parent >= 0 then out_f[out_hier.shield_parent] else math3::FRAME_EYE
+        if frames_differ(orig_s, out_s) {
+            return FitError(why = fmt(mut allocator, "rig '${rig_id}' ${context} chain 'shield': incompatible body joint or hierarchy override alters unturned parent frame"))
+        }
+        out_s
+    } else {
+        math3::FRAME_EYE
+    }
+    for i, limb in out_hier.limbs {
+        if limb.id == "hips" or limb.id == "trunk" then continue
+        let o_idx = out_hier.orig_idx[i]
+        if o_idx < 0 then continue
+        let orig_p        = orig_limbs[o_idx].parent
+        let out_p         = out_hier.parent_idx[i]
+        let orig_parent_f = if orig_p >= 0 then orig_f[orig_p] else math3::FRAME_EYE
+        let out_parent_f  = if out_p  >= 0 then out_f[out_p]   else math3::FRAME_EYE
+        if frames_differ(orig_parent_f, out_parent_f) {
+            return FitError(why = fmt(mut allocator, "rig '${rig_id}' ${context} limb '${limb.id}': incompatible body joint or hierarchy override alters unturned parent frame"))
+        }
+    }
+    return UnturnedParentFrames(orig_f = orig_f, out_w_body = out_w_body, out_s_body = out_s_body)
+}
+
+fn check_unturned_blow_key_poses(
+    allocator:  *mut mem::Allocator,
+    rig_id:     Str,
+    kind:       Str,
+    orig_limbs: []poses::Limb,
+    out_hier:   *OutHierarchy,
+    geom:       *fk::RigGeom,
+    blow:       *poses::Blow,
+) -> Nothing | FitError {
+    let limb_count = orig_limbs.len()
+    let wu_t       = pose_turns_all(mut allocator, limb_count, &blow.wind_up)
+    let st_t       = pose_turns_all(mut allocator, limb_count, &blow.strike)
+    let _ = UnturnedParentFrames.check(mut allocator, rig_id, fmt(mut allocator, "blow '${kind}' pose 'wind_up'"), orig_limbs, out_hier, geom, wu_t.slice(0, limb_count)) orelse return
+    if let through = &blow.through {
+        let share = f64(through.share)
+        let mut th_turns = Array[math3::Turn64].with_cap(mut allocator, limb_count)
+        for i in 0..limb_count {
+            let turn = if through.pose.moves[i] {
+                math3::Turn64.from_pose_turn(through.pose.turns[i])
+            } else {
+                math3::turn_blend(wu_t[i], st_t[i], share)
+            }
+            mut th_turns.push(mut allocator, turn)
+        }
+        let _ = UnturnedParentFrames.check(mut allocator, rig_id, fmt(mut allocator, "blow '${kind}' pose 'through'"), orig_limbs, out_hier, geom, th_turns.slice(0, limb_count)) orelse return
+    }
+    let _ = UnturnedParentFrames.check(mut allocator, rig_id, fmt(mut allocator, "blow '${kind}' pose 'strike'"), orig_limbs, out_hier, geom, st_t.slice(0, limb_count)) orelse return
+    if let follow = &blow.follow {
+        let mut fo_turns = Array[math3::Turn64].with_cap(mut allocator, limb_count)
+        for i in 0..limb_count {
+            let turn = if follow.pose.moves[i] {
+                math3::Turn64.from_pose_turn(follow.pose.turns[i])
+            } else {
+                st_t[i]
+            }
+            mut fo_turns.push(mut allocator, turn)
+        }
+        let _ = UnturnedParentFrames.check(mut allocator, rig_id, fmt(mut allocator, "blow '${kind}' pose 'follow'"), orig_limbs, out_hier, geom, fo_turns.slice(0, limb_count)) orelse return
+    }
+}
+
+pub fn FitResult.fit_rig(
+    allocator:   *mut mem::Allocator,
+    shapes:      *bodies::Bodies,
+    poses_doc:   *poses::Poses,
+    melee_rules: *melee::Rules,
+    fit_spec:    *spec::FitSpec,
+) -> FitResult | FitError {
+    return FitResult.fit_rig_with_starts(mut allocator, shapes, poses_doc, melee_rules, fit_spec, starts = 4)
+}
+
+pub fn FitResult.fit_rig_with_starts(
+    allocator:   *mut mem::Allocator,
+    shapes:      *bodies::Bodies,
+    poses_doc:   *poses::Poses,
+    melee_rules: *melee::Rules,
+    fit_spec:    *spec::FitSpec,
+    starts:      int,
+) -> FitResult | FitError {
+    let eff_starts = max(starts, 1)
+    let rig_idx    = poses_doc.rigs.index_of_where({ rig => rig.id == fit_spec.rig }) orelse {
+        return FitError(why = fmt(mut allocator, "rig '${fit_spec.rig}' not found in poses.json"))
+    }
+    let rig = &poses_doc.rigs[rig_idx]
+    spec::validate_for_rig(mut allocator, fit_spec, rig, melee_rules) orelse err {
+        return FitError(why = fmt(mut allocator, "${err}"))
+    }
+    let geom = fk::RigGeom.extract(rig, shapes) orelse err {
+        return FitError(why = fmt(mut allocator, "${err}"))
+    }
+    validate_input_rig_turns(mut allocator, rig, melee_rules) orelse return
+    validate_chain_root_parent(mut allocator, rig, "weapon", geom.weapon_chain) orelse return
+    if geom.has_shield {
+        validate_chain_root_parent(mut allocator, rig, "shield", geom.shield_chain) orelse return
+        for j in 0..3 {
+            if chain_slot(geom.weapon_chain, geom.shield_chain[j]) >= 0 {
+                let limb_id = rig.limbs[geom.shield_chain[j]].id
+                return FitError(why = fmt(mut allocator, "rig '${rig.id}': weapon and shield chains share limb '${limb_id}'"))
+            }
+        }
+    }
+
+    let waist_y = if geom.hips_idx >= 0 {
+        f64(rig.limbs[geom.hips_idx].joint.y)
+    } else {
+        geom.trunk_joint.y
+    }
+    let trunk_joint = fit_spec.trunk_joint_override orelse geom.trunk_joint
+    let hips_joint  = fit_spec.hips_joint_override orelse (if geom.hips_idx >= 0 {
+        math3::Vec3.from32(rig.limbs[geom.hips_idx].joint)
+    } else {
+        trunk_joint
+    })
+    let chest_lo = fit_spec.chest_lo_override orelse geom.chest_lo
+    let chest_hi = fit_spec.chest_hi_override orelse geom.chest_hi
+    if chest_lo.x > chest_hi.x or chest_lo.y > chest_hi.y or chest_lo.z > chest_hi.z {
+        return FitError(why = fmt(mut allocator, "rig '${rig.id}': resolved chest_lo (${chest_lo.x}, ${chest_lo.y}, ${chest_lo.z}) exceeds chest_hi (${chest_hi.x}, ${chest_hi.y}, ${chest_hi.z})"))
+    }
+
+    let body_ids: Array[Str] = rig.bodies.iter().map_into_array(mut allocator, { body_idx =>
+        shapes.bodies[body_idx].id
+    })
+
+    // Check whether any blow or guard requests a non-zero body turn.
+    let any_nonzero_turn = {
+        let mut found = false
+        for kind_idx, kind in melee_rules.kinds {
+            let blow = &rig.blows[kind_idx] orelse continue
+            let grid = fk::BlowGrid.build(mut allocator, poses_doc, blow)
+            let lead = if blow.through != none then spec::through_lead_for(fit_spec, kind) else 0.0
+            if abs(lead) > 0.0 {
+                set found = true
+            }
+            for pose_name in grid.pose_names {
+                if spec::turn_mag(spec::blow_turn_for(fit_spec, kind, pose_name)) > 0.0 {
+                    set found = true
+                }
+            }
+        }
+        for aim in melee_rules.aims {
+            if spec::turn_mag(spec::guard_turn_for(fit_spec, aim)) > 0.0 {
+                set found = true
+            }
+        }
+        found
+    }
+
+    // Construct output limb hierarchy.
+    let added_body_limbs = any_nonzero_turn
+    let out_limbs        = {
+        let mut built = Array[FittedLimbDef].with_cap(mut allocator, rig.limbs.len() + 2)
+        if not added_body_limbs {
+            for limb in rig.limbs {
+                let parent_name = if limb.parent >= 0 then rig.limbs[limb.parent].id else ""
+                mut built.push(mut allocator, FittedLimbDef(id = limb.id, joint = math3::Vec3.from32(limb.joint), parent = parent_name))
+            }
+        } else {
+            if fit_spec.use_hips {
+                mut built.push(mut allocator, FittedLimbDef(id = "hips", joint = hips_joint, parent = ""))
+            }
+            mut built.push(mut allocator, FittedLimbDef(id = "trunk", joint = trunk_joint, parent = if fit_spec.use_hips {
+                "hips"
+            } else {
+                ""
+            }))
+            for limb in rig.limbs {
+                if limb.id == "hips" or limb.id == "trunk" then continue
+                let parent_name = if limb.parent < 0 {
+                    "trunk"
+                } else {
+                    let p_id = rig.limbs[limb.parent].id
+                    if p_id == "hips" or p_id == "trunk" then "trunk" else p_id
+                }
+                mut built.push(mut allocator, FittedLimbDef(id = limb.id, joint = math3::Vec3.from32(limb.joint), parent = parent_name))
+            }
+        }
+        built
+    }
+    if out_limbs.len() > poses::LIMBS_MOST {
+        return FitError(why = fmt(mut allocator, "rig '${rig.id}' requires ${out_limbs.len()} limbs, exceeding LIMBS_MOST (${poses::LIMBS_MOST})"))
+    }
+
+    let weapon_joints = [
+        math3::Vec3.from32(rig.limbs[geom.weapon_chain[0]].joint),
+        math3::Vec3.from32(rig.limbs[geom.weapon_chain[1]].joint),
+        math3::Vec3.from32(rig.limbs[geom.weapon_chain[2]].joint),
+    ]
+    let shield_joints = if geom.has_shield {
+        [
+            math3::Vec3.from32(rig.limbs[geom.shield_chain[0]].joint),
+            math3::Vec3.from32(rig.limbs[geom.shield_chain[1]].joint),
+            math3::Vec3.from32(rig.limbs[geom.shield_chain[2]].joint),
+        ]
+    } else {
+        [3]math3::Vec3(fill = math3::ZERO)
+    }
+    let has_base_body = geom.hips_idx >= 0 or geom.trunk_idx >= 0
+    let orig_limbs    = rig.limbs.slice(0, rig.limbs.len())
+    let out_hier      = OutHierarchy.build(mut allocator, out_limbs.slice(0, out_limbs.len()), orig_limbs, &geom)
+
+    // Fit every blow struck by the rig.
+    let fitted_blows = {
+        let mut results = Array[FittedBlow].with_cap(mut allocator, melee_rules.kinds.len())
+        for kind_idx, kind in melee_rules.kinds {
+            let blow         = &rig.blows[kind_idx] orelse continue
+            let grid         = fk::BlowGrid.build(mut allocator, poses_doc, blow)
+            let pcnt         = grid.pose_count
+            let scnt         = grid.sample_count
+            let pose_weights = grid.pose_weights.slice(0, grid.pose_weights.len())
+            let sample_w     = grid.weights.slice(0, scnt)
+            let stk          = grid.is_strike.slice(0, scnt)
+            let lead         = if blow.through != none then spec::through_lead_for(fit_spec, kind) else 0.0
+
+            let blow_body = {
+                let mut pose_body      = Array[spec::RoundedBody].with_cap(mut allocator, pcnt)
+                let mut pose_total_yaw = Array[f64].with_cap(mut allocator, pcnt)
+                let mut max_pose_mag   = 0.0
+                for pose_idx in 0..pcnt {
+                    let pname        = grid.pose_names[pose_idx]
+                    let ang          = spec::blow_turn_for(fit_spec, kind, pname)
+                    set max_pose_mag = max(max_pose_mag, spec::turn_mag(ang))
+                    let plead        = if pname == "through" then lead else 0.0
+                    let rbody        = spec::rounded_body_turn(fit_spec, ang, plead)
+                    mut pose_body.push(mut allocator, rbody)
+                    mut pose_total_yaw.push(mut allocator, rbody.total_yaw)
+                }
+                let mut body_frames = Array[math3::Frame].with_cap(mut allocator, scnt)
+                let mut sample_yaw  = Array[f64].with_cap(mut allocator, scnt)
+                for sample in 0..scnt {
+                    let mut hips_s  = math3::REST64
+                    let mut trunk_s = math3::REST64
+                    let row_off = sample * pcnt
+                    for pose_idx in 0..pcnt {
+                        let weight = pose_weights[row_off + pose_idx]
+                        if weight == 0.0 then continue
+                        set hips_s  = math3::turn_add(hips_s, math3::turn_scale(pose_body[pose_idx].hips, weight))
+                        set trunk_s = math3::turn_add(trunk_s, math3::turn_scale(pose_body[pose_idx].trunk, weight))
+                    }
+                    mut body_frames.push(mut allocator, fk::eval_body_frame(fit_spec.use_hips, hips_joint, trunk_joint, hips_s, trunk_s))
+                    mut sample_yaw.push(mut allocator, hips_s.yaw_deg + trunk_s.yaw_deg)
+                }
+                struct(
+                    pose_body      = pose_body,
+                    pose_total_yaw = pose_total_yaw,
+                    turn_mag_deg   = max_pose_mag + abs(lead),
+                    body_frames    = body_frames,
+                    sample_yaw     = sample_yaw,
+                )
+            }
+            if added_body_limbs and blow_body.turn_mag_deg == 0.0 {
+                if not fit_spec.use_hips and geom.hips_idx >= 0 and blow_moves_hips_nonzero(blow, geom.hips_idx) {
+                    return FitError(why = fmt(mut allocator, "rig '${rig.id}' blow '${kind}': refitting with use_hips=false would drop moved 'hips' turn on an unturned blow"))
+                }
+                check_unturned_blow_key_poses(mut allocator, rig.id, kind, orig_limbs, &out_hier, &geom, blow) orelse return
+            }
+
+            // Weapon chain: wind-up fist pulls back in Z with the turning shoulder.
+            let pose_names    = grid.pose_names.slice(0, pcnt)
+            let through_share = if let through = blow.through then f64(through.share) else 0.0
+            let raw_w         = fk::pose_turns_for_chain(mut allocator, blow, &grid, geom.weapon_chain)
+            let raw_w_moved   = pose_moved_for_chain(mut allocator, blow, &grid, geom.weapon_chain)
+            let hand_back     = spec::hand_back_for(fit_spec, kind)
+            let wu_back       = if pcnt > 0 and grid.pose_names[0] == "wind_up" {
+                let rot_sh = math3::mvec(math3::Mat3.rot_y_deg(blow_body.pose_total_yaw[0]), weapon_joints[0])
+                math3::Vec3(x = 0.0, y = 0.0, z = (rot_sh.z - weapon_joints[0].z) * hand_back)
+            } else {
+                math3::ZERO
+            }
+            let w_parent = orig_limbs[geom.weapon_chain[0]].parent
+            let mut w_body_frames = Array[math3::Frame].with_cap(mut allocator, scnt)
+            let mut base_w_f1     = Array[math3::Frame].with_cap(mut allocator, scnt)
+            let mut goal_w_f2     = Array[math3::Frame].with_cap(mut allocator, scnt)
+            let mut s_body_frames = Array[math3::Frame].with_cap(mut allocator, if geom.has_shield then scnt else 0)
+            let mut base_s_f1     = Array[math3::Frame].with_cap(mut allocator, if geom.has_shield then scnt else 0)
+            let mut goal_s_f2     = Array[math3::Frame].with_cap(mut allocator, if geom.has_shield then scnt else 0)
+
+            if added_body_limbs and blow_body.turn_mag_deg == 0.0 {
+                for sample in 0..scnt {
+                    let base_t  = fk::eval_blow_turns(mut allocator, poses_doc, rig, blow, grid.times_s[sample], none)
+                    let checked = UnturnedParentFrames.check(
+                        mut allocator,
+                        rig.id,
+                        fmt(mut allocator, "blow '${kind}' sample ${sample}"),
+                        orig_limbs,
+                        &out_hier,
+                        &geom,
+                        base_t.slice(0, base_t.len()),
+                    ) orelse return
+                    let back_s = math3::vscale(wu_back, pose_weights[sample * pcnt])
+                    let w_f2   = checked.orig_f[geom.weapon_chain[2]]
+                    mut w_body_frames.push(mut allocator, checked.out_w_body)
+                    mut base_w_f1.push(mut allocator, checked.orig_f[geom.weapon_chain[1]])
+                    mut goal_w_f2.push(mut allocator, math3::Frame(r = w_f2.r, base = math3::vadd(w_f2.base, back_s)))
+                    if geom.has_shield {
+                        let yaw_s    = blow_body.sample_yaw[sample]
+                        let ride_yaw = (min(yaw_s, 0.0) * fit_spec.rides) + (max(yaw_s, 0.0) * fit_spec.rides_left)
+                        let y_mat    = math3::Mat3.rot_y_deg(ride_yaw)
+                        let s_f2     = checked.orig_f[geom.shield_chain[2]]
+                        mut s_body_frames.push(mut allocator, checked.out_s_body)
+                        mut base_s_f1.push(mut allocator, checked.orig_f[geom.shield_chain[1]])
+                        mut goal_s_f2.push(mut allocator, math3::Frame(r = math3::mmul(y_mat, s_f2.r), base = math3::mvec(y_mat, s_f2.base)))
+                    }
+                }
+            } else {
+                for sample in 0..scnt {
+                    let f_pair = if has_base_body {
+                        let base_t = fk::eval_blow_turns(mut allocator, poses_doc, rig, blow, grid.times_s[sample], none)
+                        let base_f = fk::eval_frames(mut allocator, orig_limbs, base_t.slice(0, base_t.len()))
+                        let b_fr   = if blow_body.turn_mag_deg == 0.0 {
+                            if w_parent >= 0 then base_f[w_parent] else math3::FRAME_EYE
+                        } else {
+                            blow_body.body_frames[sample]
+                        }
+                        struct(body = b_fr, f1 = base_f[geom.weapon_chain[1]], f2 = base_f[geom.weapon_chain[2]])
+                    } else {
+                        let arm_s    = interpolate_chain(pose_weights, sample, pcnt, raw_w.slice(0, pcnt))
+                        let chain_fr = fk::eval_chain_on_body(math3::FRAME_EYE, weapon_joints, arm_s)
+                        struct(body = blow_body.body_frames[sample], f1 = chain_fr[1], f2 = chain_fr[2])
+                    }
+                    let back_s = math3::vscale(wu_back, pose_weights[sample * pcnt])
+                    mut w_body_frames.push(mut allocator, f_pair.body)
+                    mut base_w_f1.push(mut allocator, f_pair.f1)
+                    mut goal_w_f2.push(mut allocator, math3::Frame(r = f_pair.f2.r, base = math3::vadd(f_pair.f2.base, back_s)))
+                }
+            }
+            let fitted_w = ChainFitOut.fit_chain(
+                mut allocator,
+                ChainKind.Weapon,
+                "weapon",
+                weapon_joints,
+                &geom,
+                chest_lo,
+                chest_hi,
+                pcnt,
+                scnt,
+                grid.landing_sample,
+                pose_names,
+                raw_w_moved.slice(0, pcnt),
+                through_share,
+                pose_weights,
+                sample_w,
+                stk,
+                w_body_frames.slice(0, scnt),
+                blow_body.pose_total_yaw.slice(0, pcnt),
+                raw_w.slice(0, pcnt),
+                base_w_f1.slice(0, scnt),
+                goal_w_f2.slice(0, scnt),
+                blow_body.turn_mag_deg,
+                0.0,
+                eff_starts,
+            ) orelse return
+
+            // Shield chain (if present): rides partially with body yaw during blows.
+            let mut shield_poses = Array[[3]math3::Turn64].with_cap(mut allocator, pcnt)
+            let mut shield_metrics: ?ChainMetrics = none
+            if geom.has_shield {
+                let s_parent    = orig_limbs[geom.shield_chain[0]].parent
+                let raw_s       = fk::pose_turns_for_chain(mut allocator, blow, &grid, geom.shield_chain)
+                let raw_s_moved = pose_moved_for_chain(mut allocator, blow, &grid, geom.shield_chain)
+                if not (added_body_limbs and blow_body.turn_mag_deg == 0.0) {
+                    for sample in 0..scnt {
+                        let f_pair = if has_base_body {
+                            let base_t = fk::eval_blow_turns(mut allocator, poses_doc, rig, blow, grid.times_s[sample], none)
+                            let base_f = fk::eval_frames(mut allocator, orig_limbs, base_t.slice(0, base_t.len()))
+                            let b_fr   = if blow_body.turn_mag_deg == 0.0 {
+                                if s_parent >= 0 then base_f[s_parent] else math3::FRAME_EYE
+                            } else {
+                                blow_body.body_frames[sample]
+                            }
+                            struct(body = b_fr, f1 = base_f[geom.shield_chain[1]], f2 = base_f[geom.shield_chain[2]])
+                        } else {
+                            let arm_s    = interpolate_chain(pose_weights, sample, pcnt, raw_s.slice(0, pcnt))
+                            let chain_fr = fk::eval_chain_on_body(math3::FRAME_EYE, shield_joints, arm_s)
+                            struct(body = blow_body.body_frames[sample], f1 = chain_fr[1], f2 = chain_fr[2])
+                        }
+                        let yaw_s    = blow_body.sample_yaw[sample]
+                        let ride_yaw = (min(yaw_s, 0.0) * fit_spec.rides) + (max(yaw_s, 0.0) * fit_spec.rides_left)
+                        let y_mat    = math3::Mat3.rot_y_deg(ride_yaw)
+                        mut s_body_frames.push(mut allocator, f_pair.body)
+                        mut base_s_f1.push(mut allocator, f_pair.f1)
+                        mut goal_s_f2.push(mut allocator, math3::Frame(r = math3::mmul(y_mat, f_pair.f2.r), base = math3::mvec(y_mat, f_pair.f2.base)))
+                    }
+                }
+                let fitted_s = ChainFitOut.fit_chain(
+                    mut allocator,
+                    ChainKind.Shield,
+                    "shield",
+                    shield_joints,
+                    &geom,
+                    chest_lo,
+                    chest_hi,
+                    pcnt,
+                    scnt,
+                    grid.landing_sample,
+                    pose_names,
+                    raw_s_moved.slice(0, pcnt),
+                    through_share,
+                    pose_weights,
+                    sample_w,
+                    stk,
+                    s_body_frames.slice(0, scnt),
+                    blow_body.pose_total_yaw.slice(0, pcnt),
+                    raw_s.slice(0, pcnt),
+                    base_s_f1.slice(0, scnt),
+                    goal_s_f2.slice(0, scnt),
+                    blow_body.turn_mag_deg,
+                    fit_spec.rides,
+                    eff_starts,
+                ) orelse return
+                set shield_poses   = fitted_s.poses
+                set shield_metrics = some(fitted_s.metrics)
+            } else {
+                for _ in 0..pcnt {
+                    mut shield_poses.push(mut allocator, [3]math3::Turn64(fill = math3::REST64))
+                }
+            }
+
+            let mut out_poses = Array[FittedPose].with_cap(mut allocator, pcnt)
+            for pose_idx in 0..pcnt {
+                let pname     = grid.pose_names[pose_idx]
+                let base_pose = blow_base_pose(blow, pname)
+                let rows      = build_emitted_rows(
+                    mut allocator,
+                    rig,
+                    &geom,
+                    base_pose,
+                    fit_spec.use_hips,
+                    added_body_limbs,
+                    blow_body.turn_mag_deg,
+                    blow_body.pose_body[pose_idx],
+                    fitted_w.poses[pose_idx],
+                    shield_poses[pose_idx],
+                )
+                validate_pose_rows(mut allocator, rig.id, fmt(mut allocator, "blow '${kind}' pose '${pname}'"), rows.slice(0, rows.len())) orelse return
+                mut out_poses.push(mut allocator, FittedPose(name = pname, rows = rows))
+            }
+            mut results.push(mut allocator, FittedBlow(kind = kind, poses = out_poses, weapon = fitted_w.metrics, shield = shield_metrics))
+        }
+        results
+    }
+
+    // Fit every guard aim.
+    let guard_names = ["guard"]
+    let guard_moved = [[3]bool(fill = true)]
+    let guard_pw    = [1.0]
+    let guard_sw    = [3.0]
+    let guard_stk   = [true]
+    let mut fitted_guards = Array[FittedGuard].with_cap(mut allocator, melee_rules.aims.len())
+    for aim_idx, aim in melee_rules.aims {
+        let guard        = &rig.guards[aim_idx]
+        let ang          = spec::guard_turn_for(fit_spec, aim)
+        let turn_mag_deg = spec::turn_mag(ang)
+        if added_body_limbs and not fit_spec.use_hips and geom.hips_idx >= 0 and turn_mag_deg == 0.0 and pose_moves_hips_nonzero(&guard.pose, geom.hips_idx) {
+            return FitError(why = fmt(mut allocator, "rig '${rig.id}' guard '${aim}': refitting with use_hips=false would drop moved 'hips' turn on an unturned guard"))
+        }
+        let rbody   = spec::rounded_body_turn(fit_spec, ang, 0.0)
+        let body_f  = [fk::eval_body_frame(fit_spec.use_hips, hips_joint, trunk_joint, rbody.hips, rbody.trunk)]
+        let yaw_arr = [rbody.total_yaw]
+
+        let w_parent  = orig_limbs[geom.weapon_chain[0]].parent
+        let raw_w_arr = [fk::guard_turns_for_chain(guard, geom.weapon_chain)]
+        let raw_s_arr = if geom.has_shield {
+            [fk::guard_turns_for_chain(guard, geom.shield_chain)]
+        } else {
+            [[3]math3::Turn64(fill = math3::REST64)]
+        }
+        let guard_frames = if added_body_limbs and turn_mag_deg == 0.0 {
+            let g_turns = pose_turns_all(mut allocator, orig_limbs.len(), &guard.pose)
+            let checked = UnturnedParentFrames.check(
+                mut allocator,
+                rig.id,
+                fmt(mut allocator, "guard '${aim}'"),
+                orig_limbs,
+                &out_hier,
+                &geom,
+                g_turns.slice(0, g_turns.len()),
+            ) orelse return
+            let s_f1 = if geom.has_shield then checked.orig_f[geom.shield_chain[1]] else math3::FRAME_EYE
+            let s_f2 = if geom.has_shield then checked.orig_f[geom.shield_chain[2]] else math3::FRAME_EYE
+            struct(
+                w_body = checked.out_w_body,
+                w_f1   = checked.orig_f[geom.weapon_chain[1]],
+                w_f2   = checked.orig_f[geom.weapon_chain[2]],
+                s_body = checked.out_s_body,
+                s_f1   = s_f1,
+                s_f2   = s_f2,
+            )
+        } else if has_base_body {
+            let g_turns = pose_turns_all(mut allocator, orig_limbs.len(), &guard.pose)
+            let base_f  = fk::eval_frames(mut allocator, orig_limbs, g_turns.slice(0, g_turns.len()))
+            let w_body  = if turn_mag_deg == 0.0 {
+                if w_parent >= 0 then base_f[w_parent] else math3::FRAME_EYE
+            } else {
+                body_f[0]
+            }
+            let s_body = if geom.has_shield {
+                if turn_mag_deg == 0.0 {
+                    let s_parent = orig_limbs[geom.shield_chain[0]].parent
+                    if s_parent >= 0 then base_f[s_parent] else math3::FRAME_EYE
+                } else {
+                    body_f[0]
+                }
+            } else {
+                math3::FRAME_EYE
+            }
+            let s_f1 = if geom.has_shield then base_f[geom.shield_chain[1]] else math3::FRAME_EYE
+            let s_f2 = if geom.has_shield then base_f[geom.shield_chain[2]] else math3::FRAME_EYE
+            struct(
+                w_body = w_body,
+                w_f1   = base_f[geom.weapon_chain[1]],
+                w_f2   = base_f[geom.weapon_chain[2]],
+                s_body = s_body,
+                s_f1   = s_f1,
+                s_f2   = s_f2,
+            )
+        } else {
+            let w_fr = fk::eval_chain_on_body(math3::FRAME_EYE, weapon_joints, raw_w_arr[0])
+            let s_fr = if geom.has_shield {
+                fk::eval_chain_on_body(math3::FRAME_EYE, shield_joints, raw_s_arr[0])
+            } else {
+                [3]math3::Frame(fill = math3::FRAME_EYE)
+            }
+            struct(
+                w_body = body_f[0],
+                w_f1   = w_fr[1],
+                w_f2   = w_fr[2],
+                s_body = body_f[0],
+                s_f1   = s_fr[1],
+                s_f2   = s_fr[2],
+            )
+        }
+        let fitted_w = ChainFitOut.fit_chain(
+            mut allocator,
+            ChainKind.Weapon,
+            "weapon",
+            weapon_joints,
+            &geom,
+            chest_lo,
+            chest_hi,
+            1,
+            1,
+            0,
+            guard_names,
+            guard_moved,
+            0.0,
+            guard_pw,
+            guard_sw,
+            guard_stk,
+            [guard_frames.w_body],
+            yaw_arr,
+            raw_w_arr,
+            [guard_frames.w_f1],
+            [guard_frames.w_f2],
+            turn_mag_deg,
+            0.0,
+            eff_starts,
+        ) orelse return
+
+        let mut shield_pose = [3]math3::Turn64(fill = math3::REST64)
+        let mut shield_metrics: ?ChainMetrics = none
+        if geom.has_shield {
+            let fitted_s = ChainFitOut.fit_chain(
+                mut allocator,
+                ChainKind.Shield,
+                "shield",
+                shield_joints,
+                &geom,
+                chest_lo,
+                chest_hi,
+                1,
+                1,
+                0,
+                guard_names,
+                guard_moved,
+                0.0,
+                guard_pw,
+                guard_sw,
+                guard_stk,
+                [guard_frames.s_body],
+                yaw_arr,
+                raw_s_arr,
+                [guard_frames.s_f1],
+                [guard_frames.s_f2],
+                turn_mag_deg,
+                0.0,
+                eff_starts,
+            ) orelse return
+            set shield_pose    = fitted_s.poses[0]
+            set shield_metrics = some(fitted_s.metrics)
+        }
+
+        let rows = build_emitted_rows(
+            mut allocator,
+            rig,
+            &geom,
+            &guard.pose,
+            fit_spec.use_hips,
+            added_body_limbs,
+            turn_mag_deg,
+            rbody,
+            fitted_w.poses[0],
+            shield_pose,
+        )
+        validate_pose_rows(mut allocator, rig.id, fmt(mut allocator, "guard '${aim}'"), rows.slice(0, rows.len())) orelse return
+        mut fitted_guards.push(mut allocator, FittedGuard(aim = aim, pose = rows, weapon = fitted_w.metrics, shield = shield_metrics))
+    }
+
+    return FitResult(
+        rig_id           = rig.id,
+        body_ids         = body_ids,
+        use_hips         = fit_spec.use_hips,
+        added_body_limbs = added_body_limbs,
+        trunk_joint      = trunk_joint,
+        waist_y          = waist_y,
+        limbs            = out_limbs,
+        blows            = fitted_blows,
+        guards           = fitted_guards,
+    )
+}
+
+pub fn format_fit_summary(allocator: *mut mem::Allocator, result: *FitResult) -> Str {
+    let mut out = String.with_cap(mut allocator, 1024)
+    mut out.push_str(mut allocator, fmt(
+        mut allocator,
+        "fit-arms: rig '${result.rig_id}' (limbs=${result.limbs.len()}, use_hips=${result.use_hips}, added_body_limbs=${result.added_body_limbs})\n",
+    ))
+    for blow in result.blows {
+        let weapon = blow.weapon
+        mut out.push_str(mut allocator, fmt(
+            mut allocator,
+            "  blow ${blow.kind} [weapon]: strike ${Fixed.from(weapon.strike_max_cm, 2)} cm, landing ${Fixed.from(weapon.landing_cm, 2)} cm, overall ${Fixed.from(weapon.overall_max_cm, 2)} cm, flat ${Fixed.from(weapon.flat_max_deg, 1)} deg, chest ${Fixed.from(weapon.chest_pen_mm, 1)} mm, cost ${Fixed.from(weapon.cost, 2)}\n",
+        ))
+        if let shield = blow.shield {
+            mut out.push_str(mut allocator, fmt(
+                mut allocator,
+                "  blow ${blow.kind} [shield]: strike ${Fixed.from(shield.strike_max_cm, 2)} cm, landing ${Fixed.from(shield.landing_cm, 2)} cm, overall ${Fixed.from(shield.overall_max_cm, 2)} cm, flat ${Fixed.from(shield.flat_max_deg, 1)} deg, chest ${Fixed.from(shield.chest_pen_mm, 1)} mm, shield ${Fixed.from(shield.shield_pen_mm, 1)} mm, cost ${Fixed.from(shield.cost, 2)}\n",
+            ))
+        }
+    }
+    for guard in result.guards {
+        let weapon = guard.weapon
+        mut out.push_str(mut allocator, fmt(
+            mut allocator,
+            "  guard ${guard.aim} [weapon]: guard ${Fixed.from(weapon.overall_max_cm, 2)} cm, flat ${Fixed.from(weapon.flat_max_deg, 1)} deg, chest ${Fixed.from(weapon.chest_pen_mm, 1)} mm, cost ${Fixed.from(weapon.cost, 2)}\n",
+        ))
+        if let shield = guard.shield {
+            mut out.push_str(mut allocator, fmt(
+                mut allocator,
+                "  guard ${guard.aim} [shield]: guard ${Fixed.from(shield.overall_max_cm, 2)} cm, flat ${Fixed.from(shield.flat_max_deg, 1)} deg, chest ${Fixed.from(shield.chest_pen_mm, 1)} mm, shield ${Fixed.from(shield.shield_pen_mm, 1)} mm, cost ${Fixed.from(shield.cost, 2)}\n",
+            ))
+        }
+    }
+    return out.as_str()
+}

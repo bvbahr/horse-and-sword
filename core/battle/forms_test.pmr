@@ -1,0 +1,2752 @@
+// Verifies deterministic shape baking from core/shapes/{bodies,poses,units}, Forms.load hashing into Digest,
+// multi-weapon SlotForms & ranged-only kinds, through-pose interpolation parity, shieldless rigs, weapon-to-rig
+// validation, reach/pose queries, BAKE_BYTES_MOST pre-allocation protection, and fail-closed refusal of malformed docs.
+import "std/math32"
+import "std/os"
+import "std/path"
+import "../content/digest"
+import "../shapes/poses" as shape_poses
+import "../shapes/units" as shape_units
+import "./fixture"
+import "./melee"
+
+// Replaces the first occurrence of `needle` in `text` with `replacement`, panicking if `needle` is absent.
+fn replace_once(allocator: *mut mem::Allocator, text: Str, needle: Str, replacement: Str) -> Str {
+    let parts = text.split_once(needle) orelse panic("expected '${needle}' in document")
+    return fmt(mut allocator, "${parts.before}${replacement}${parts.after}")
+}
+
+fn weapon_index(rules: *melee::Rules, id: Str) -> int {
+    return rules.weapons.index_of_where({ weapon => weapon.id == id }) orelse panic("melee weapon '${id}' missing")
+}
+
+struct ShippedRoster {
+    troops: Array[shape_units::TroopRef],
+    units:  Array[shape_units::Carried],
+}
+
+// Mirrors the 6 troops and 22 unit entries of shipped content/battle/units.json (10 sets, 6 captains, 6 bearers).
+fn ShippedRoster.load(allocator: *mut mem::Allocator, rules: *melee::Rules) -> ShippedRoster {
+    let sword = weapon_index(rules, "sword")
+    let spear = weapon_index(rules, "spear")
+    let lance = weapon_index(rules, "lance")
+    let club  = weapon_index(rules, "club")
+
+    let units = [
+        // standing sets (0..10)
+        shape_units::Carried.single(shield = false, weapon = spear),   // 0: rabble fork
+        shape_units::Carried.single(shield = false, weapon = spear),   // 1: rabble spear
+        shape_units::Carried.single(shield = false, weapon = spear),   // 2: rabble hat
+        shape_units::Carried.single(shield = true,  weapon = spear),   // 3: spearman hood
+        shape_units::Carried.single(shield = true,  weapon = spear),   // 4: spearman cap
+        shape_units::Carried.single(shield = true,  weapon = spear),   // 5: spearman cloak
+        shape_units::Carried.single(shield = true,  weapon = sword),   // 6: swordsman mail
+        shape_units::Carried.single(shield = true,  weapon = sword),   // 7: household_guard long_mail
+        shape_units::Carried.single(shield = true,  weapon = lance),   // 8: horseman mail
+        shape_units::Carried.single(shield = false, weapon = sword),   // 9: swordsman_bare mail
+        // captains (10..16)
+        shape_units::Carried.single(shield = false, weapon = spear),   // 10: rabble captain
+        shape_units::Carried.single(shield = true,  weapon = spear),   // 11: spearman captain
+        shape_units::Carried.single(shield = true,  weapon = sword),   // 12: swordsman captain
+        shape_units::Carried.single(shield = true,  weapon = sword),   // 13: household_guard captain
+        shape_units::Carried.single(shield = true,  weapon = lance),   // 14: horseman captain
+        shape_units::Carried.single(shield = false, weapon = sword),   // 15: swordsman_bare captain
+        // bearers (16..22)
+        shape_units::Carried.single(shield = false, weapon = club),    // 16: rabble bearer
+        shape_units::Carried.single(shield = false, weapon = sword),   // 17: spearman bearer
+        shape_units::Carried.single(shield = false, weapon = sword),   // 18: swordsman bearer
+        shape_units::Carried.single(shield = false, weapon = sword),   // 19: household_guard bearer
+        shape_units::Carried.single(shield = false, weapon = sword),   // 20: horseman bearer
+        shape_units::Carried.single(shield = false, weapon = sword),   // 21: swordsman_bare bearer
+    ].iter().into_array(mut allocator)
+
+    let rabble_sets   = ["fork", "spear", "hat"].iter().into_array(mut allocator)
+    let spearman_sets = ["hood", "cap", "cloak"].iter().into_array(mut allocator)
+    let mail_sets     = ["mail"].iter().into_array(mut allocator)
+    let long_sets     = ["long_mail"].iter().into_array(mut allocator)
+
+    let troops = [
+        shape_units::TroopRef(id = "rabble", first = 0, sets = rabble_sets.slice(0, 3), captain = 10, bearer = some(16)),
+        shape_units::TroopRef(id = "spearman", first = 3, sets = spearman_sets.slice(0, 3), captain = 11, bearer = some(17)),
+        shape_units::TroopRef(id = "swordsman", first = 6, sets = mail_sets.slice(0, 1), captain = 12, bearer = some(18)),
+        shape_units::TroopRef(id = "household_guard", first = 7, sets = long_sets.slice(0, 1), captain = 13, bearer = some(19)),
+        shape_units::TroopRef(id = "horseman", first = 8, sets = mail_sets.slice(0, 1), captain = 14, bearer = some(20)),
+        shape_units::TroopRef(id = "swordsman_bare", first = 9, sets = mail_sets.slice(0, 1), captain = 15, bearer = some(21)),
+    ].iter().into_array(mut allocator)
+
+    return ShippedRoster(troops = troops, units = units)
+}
+
+fn mix_u64(hash: u64, val: u64) -> u64 {
+    return wrapping_mul(hash ^ val, 0x100000001b3)
+}
+
+fn mix_f32(hash: u64, val: f32) -> u64 {
+    let bits = if val == 0.0 then u32(0) else #bitcast(u32, val)
+    return mix_u64(hash, u64(bits))
+}
+
+fn mix_vec3(hash: u64, vec: vecmath::Vec3) -> u64 {
+    return mix_f32(mix_f32(mix_f32(hash, vec.x), vec.y), vec.z)
+}
+
+fn mix_shaft(hash: u64, shaft: *Shaft) -> u64 {
+    let h1 = mix_vec3(mix_vec3(hash, shaft.butt), shaft.tip)
+    return mix_vec3(mix_f32(mix_f32(h1, shaft.thick), shaft.thin), shaft.flat)
+}
+
+fn baked_forms_hash(forms: *Forms) -> u64 {
+    let mut hash: u64 = 0xcbf29ce484222325
+    set hash = mix_f32(mix_f32(hash, forms.widest_m), forms.farthest_m)
+    set hash = mix_u64(hash, u64(forms.forms.len()))
+    for form in &forms.forms {
+        set hash = mix_u64(hash, if form.mounted then 1 else 0)
+        set hash = mix_vec3(hash, form.seat)
+        set hash = mix_f32(mix_f32(hash, form.still_core_m), form.still_arm_m)
+        set hash = mix_u64(mix_u64(mix_u64(hash, u64(form.pin_first)), u64(form.pins)), u64(form.pin_parent_first))
+        set hash = mix_f32(mix_f32(mix_vec3(hash, form.pin_pivot), form.pin_core_m), form.pin_arm_m)
+        set hash = mix_f32(mix_f32(hash, form.core_m), form.far_m)
+    }
+    set hash = mix_u64(hash, u64(forms.pin_blocks.len()))
+    for blk in &forms.pin_blocks {
+        set hash = mix_u64(mix_u64(mix_u64(hash, u64(int(blk.part))), u64(blk.limb + 1)), if blk.disc then 1 else 0)
+        set hash = mix_f32(mix_f32(mix_f32(hash, blk.frame.m00), blk.frame.m01), blk.frame.m02)
+        set hash = mix_f32(mix_f32(mix_f32(hash, blk.frame.m10), blk.frame.m11), blk.frame.m12)
+        set hash = mix_f32(mix_f32(mix_f32(hash, blk.frame.m20), blk.frame.m21), blk.frame.m22)
+        set hash = mix_vec3(mix_vec3(mix_vec3(hash, blk.frame.pos), blk.half), blk.seat)
+    }
+    set hash = mix_u64(hash, u64(forms.pin_parents.len()))
+    for parent_frame in &forms.pin_parents {
+        set hash = mix_f32(mix_f32(mix_f32(hash, parent_frame.m00), parent_frame.m01), parent_frame.m02)
+        set hash = mix_f32(mix_f32(mix_f32(hash, parent_frame.m10), parent_frame.m11), parent_frame.m12)
+        set hash = mix_f32(mix_f32(mix_f32(hash, parent_frame.m20), parent_frame.m21), parent_frame.m22)
+        set hash = mix_vec3(hash, parent_frame.pos)
+    }
+    for form_blocks in &forms.blocks {
+        set hash = mix_u64(hash, u64(form_blocks.len()))
+        for blk in form_blocks {
+            set hash = mix_u64(mix_u64(hash, u64(int(blk.part))), u64(blk.limb + 1))
+            set hash = mix_vec3(mix_vec3(hash, blk.half), blk.seat)
+        }
+    }
+    set hash = mix_u64(hash, u64(forms.solids.len()))
+    for solid in &forms.solids {
+        set hash = mix_f32(mix_f32(mix_f32(hash, solid.frame.m00), solid.frame.m01), solid.frame.m02)
+        set hash = mix_f32(mix_f32(mix_f32(hash, solid.frame.m10), solid.frame.m11), solid.frame.m12)
+        set hash = mix_f32(mix_f32(mix_f32(hash, solid.frame.m20), solid.frame.m21), solid.frame.m22)
+        set hash = mix_vec3(mix_vec3(hash, solid.frame.pos), solid.half)
+        set hash = mix_u64(mix_u64(mix_f32(hash, solid.round), u64(int(solid.part))), if solid.disc then 1 else 0)
+    }
+    set hash = mix_u64(hash, u64(forms.shafts.len()))
+    for shaft in &forms.shafts {
+        set hash = mix_shaft(hash, shaft)
+    }
+    set hash = mix_u64(hash, u64(forms.spans.len()))
+    for span in &forms.spans {
+        set hash = mix_u64(mix_u64(hash, u64(span.first)), u64(span.steps))
+        set hash = mix_f32(mix_f32(mix_f32(mix_shaft(hash, &span.mid), span.wander), span.stride), span.far_m)
+    }
+    set hash = mix_u64(hash, u64(forms.edges.len()))
+    for edge in &forms.edges {
+        set hash = mix_shaft(hash, edge)
+    }
+    return hash
+}
+
+// Shipped render shape documents dress every soldier outfit, captain and bearer deterministically with identical
+// digest, table sizes, bounds, baked coordinates, reach queries, through-pose interpolation, and pose_of/moment round-trips.
+#alloc fn test_shipped_forms_bake_deterministically_and_query_cleanly() {
+    let mut arena_a = #alloc mem::Arena.create(64 * mem::MB)
+    let mut alloc_a = mut arena_a.allocator()
+    let loaded_a = {
+        let mut hash_a = digest::Digest.start()
+        let rules_a = melee::Rules.load(&mut alloc_a, "content/battle", 30, &mut hash_a) orelse err {
+            panic("melee load A failed: ${err}")
+        }
+        let roster_a = ShippedRoster.load(&mut alloc_a, &rules_a)
+        let forms    = Forms.load(&mut alloc_a, "content/render", &rules_a, 30, roster_a.troops.slice(0, roster_a.troops.len()), roster_a.units.slice(0, roster_a.units.len()), &mut hash_a) orelse err {
+            panic("forms load A failed: ${err}")
+        }
+        struct(forms = forms, digest = hash_a.value(), unit_count = roster_a.units.len())
+    }
+    let forms_a = &loaded_a.forms
+
+    let mut arena_b = #alloc mem::Arena.create(64 * mem::MB)
+    let mut alloc_b = mut arena_b.allocator()
+    let loaded_b = {
+        let mut hash_b = digest::Digest.start()
+        let rules_b = melee::Rules.load(&mut alloc_b, "content/battle", 30, &mut hash_b) orelse err {
+            panic("melee load B failed: ${err}")
+        }
+        let roster_b = ShippedRoster.load(&mut alloc_b, &rules_b)
+        let forms    = Forms.load(&mut alloc_b, "content/render", &rules_b, 30, roster_b.troops.slice(0, roster_b.troops.len()), roster_b.units.slice(0, roster_b.units.len()), &mut hash_b) orelse err {
+            panic("forms load B failed: ${err}")
+        }
+        struct(forms = forms, digest = hash_b.value())
+    }
+    let forms_b = &loaded_b.forms
+
+    assert(loaded_a.digest == loaded_b.digest, "Forms.load digest must be deterministic across loads")
+    let baked_a = baked_forms_hash(forms_a)
+    let baked_b = baked_forms_hash(forms_b)
+    assert(baked_a == baked_b, "baked Forms table hash must be deterministic across loads")
+    println("proof shipped forms digest: content=${Hex.from(#cast(int, loaded_a.digest))}, baked=${Hex.from(#cast(int, baked_a))}, forms=${forms_a.forms.len()}, solids=${forms_a.solids.len()}, shafts=${forms_a.shafts.len()}, spans=${forms_a.spans.len()}, edges=${forms_a.edges.len()}")
+    assert(forms_a.of_entry.len() == loaded_a.unit_count, "every unit entry must map to a baked SlotForms")
+    assert(forms_a.forms.len() == forms_b.forms.len() and forms_a.solids.len() == forms_b.solids.len() and forms_a.shafts.len() == forms_b.shafts.len() and forms_a.spans.len() == forms_b.spans.len() and forms_a.edges.len() == forms_b.edges.len(), "baked table sizes must match across loads")
+    assert(forms_a.widest_m == forms_b.widest_m and forms_a.farthest_m == forms_b.farthest_m, "baked overall bounds must match bit-for-bit")
+    assert(forms_a.reach_target == forms_b.reach_target and forms_a.reach_target == forms_a.form_of(6) and forms_a.forms[forms_a.reach_target].body == "swordsman", "shipped reach_target must deterministically reuse the swordsman melee form")
+    assert(forms_a.widest_m > 0.5 and forms_a.farthest_m > 1.0, "shipped widest_m (${forms_a.widest_m}) and farthest_m (${forms_a.farthest_m}) must be positive")
+    for index in 0..forms_a.solids.len() {
+        assert(forms_a.solids[index].frame.pos.x == forms_b.solids[index].frame.pos.x and forms_a.solids[index].frame.pos.y == forms_b.solids[index].frame.pos.y and forms_a.solids[index].frame.pos.z == forms_b.solids[index].frame.pos.z, "baked solid ${index} differs across loads")
+    }
+    for entry in 0..loaded_a.unit_count {
+        assert(forms_a.slot_count(entry) == 1, "shipped entry ${entry} must have 1 weapon slot")
+        let form_idx = forms_a.form_of(entry)
+        assert(form_idx >= 0 and form_idx < forms_a.forms.len(), "entry ${entry} form index out of range")
+        let form = &forms_a.forms[form_idx]
+        assert(form.core_m > 0.2 and form.far_m > 0.3, "form ${form.body} bounds too small: core=${form.core_m}, far=${form.far_m}")
+        assert(forms_a.entry_reach_m(entry) == form.far_m, "entry_reach_m must equal form.far_m")
+        assert(forms_a.pose_count(form_idx) > 0, "form ${form.body} must have baked poses")
+        let stance = &forms_a.stances[form.rig]
+        assert(stance.kinds.len() > 0, "form ${form.body} stance must have blows")
+        for slot in 0..stance.kinds.len() {
+            let reach = forms_a.blow_reach_m(form_idx, slot)
+            assert(reach > 0.3 and reach < 10.0, "blow_reach_m(${form.body}, ${slot}) out of sane range: ${reach}")
+        }
+    }
+
+    // Verify `through` pose interpolation in turn_of matches core/shapes/poses::on_strike identically (e.g. sword from_left).
+    let sword_rig_idx = forms_a.rigs.index_of_where({ rig => rig.id == "sword" }) orelse panic("sword rig missing")
+    let sword_rig     = &forms_a.rigs[sword_rig_idx]
+    let sword_stance  = &forms_a.stances[sword_rig_idx]
+    let through_slot  = {
+        let mut found = -1
+        for slot, kind in sword_stance.kinds {
+            if let blow = sword_rig.blows[kind] and blow.through != none {
+                set found = slot
+                break
+            }
+        }
+        assert(found >= 0, "shipped sword rig must have a blow with through pose")
+        found
+    }
+    let through_blow      = sword_rig.blows[sword_stance.kinds[through_slot]] orelse panic("missing through blow")
+    let through_part: f32 = 0.45
+    let through_wound     = forms_a.timing.raised + (through_part * forms_a.timing.strike_share)
+    for limb in 0..sword_rig.limbs.len() {
+        let got      = turn_of(sword_rig, sword_stance, &forms_a.timing, limb, Fight(guard = -1, blow = through_slot, wound = through_wound, struck_s = 0.0))
+        let expected = shape_poses::on_strike(&through_blow, limb, shape_poses::REST, (through_wound - forms_a.timing.raised) / forms_a.timing.strike_share)
+        assert(got == expected, "turn_of must match shape_poses::on_strike on through blow for limb ${limb}")
+    }
+
+    // pose_of and moment round-trip across rest, held guard, landing, cocked, and recovery
+    let form0     = 0
+    let rig0      = forms_a.forms[form0].rig
+    let kind0     = forms_a.stances[rig0].kinds[0]
+    let rest_pose = forms_a.pose_of(form0, &Doing(guard = -1, kind = -1, wind = 0, lands = false, cocked = 0, landed = 0))
+    assert(rest_pose == 0, "rest pose must be 0, got ${rest_pose}")
+    let rest_m = forms_a.moment(rig0, rest_pose)
+    assert(rest_m.guard == -1 and rest_m.blow == -1, "rest moment mismatch")
+
+    let guard_pose = forms_a.pose_of(form0, &Doing(guard = 1, kind = -1, wind = 0, lands = false, cocked = 0, landed = 0))
+    let guard_m    = forms_a.moment(rig0, guard_pose)
+    assert(guard_m.guard == 1 and guard_m.blow == -1, "guard moment mismatch")
+
+    let land_pose = forms_a.pose_of(form0, &Doing(guard = -1, kind = kind0, wind = 0, lands = true, cocked = 0, landed = 0))
+    let land_m    = forms_a.moment(rig0, land_pose)
+    assert(land_m.blow == 0 and land_m.wound == 1.0 and land_m.struck_s == 0.0, "landing moment mismatch")
+
+    let cock_pose = forms_a.pose_of(form0, &Doing(guard = 0, kind = kind0, wind = 0, lands = false, cocked = forms_a.timing.wind_up, landed = 0))
+    let cock_m    = forms_a.moment(rig0, cock_pose)
+    assert(cock_m.guard == 0 and cock_m.blow == 0 and cock_m.wound == forms_a.timing.raised and cock_m.struck_s == 0.0, "cocked moment mismatch")
+
+    let rec_pose = forms_a.pose_of(form0, &Doing(guard = -1, kind = kind0, wind = 0, lands = false, cocked = 0, landed = 1))
+    let rec_m    = forms_a.moment(rig0, rec_pose)
+    assert(rec_m.blow == 0 and rec_m.wound == 1.0 and rec_m.struck_s > 0.0, "recovery moment mismatch")
+
+    // Verify shipped mounted bearer (`horse_standard`, entry 20) carries dynamic 2-DOF rotating Rig.pin contact solids.
+    let shipped_hs_idx = forms_a.form_of(20)
+    let shipped_hs     = &forms_a.forms[shipped_hs_idx]
+    assert(shipped_hs.body == "horse_standard", "entry 20 must map to horse_standard, got ${shipped_hs.body}")
+    assert(
+        shipped_hs.mounted and shipped_hs.pins == 3 and shipped_hs.pin_rotates_yaw,
+        "shipped horse_standard must have mounted=true, pins=3, pin_rotates_yaw=true (got mounted=${shipped_hs.mounted}, pins=${shipped_hs.pins}, pin_rotates_yaw=${shipped_hs.pin_rotates_yaw})",
+    )
+    assert(forms_a.pin_blocks.len() == 3 and forms_a.pin_parents.len() == forms_a.pose_count(shipped_hs_idx), "shipped pin_blocks/pin_parents counts mismatch")
+
+    println("forms shipped: ${forms_a.forms.len()} forms, ${forms_a.solids.len()} solids, ${forms_a.shafts.len()} shafts, ${forms_a.spans.len()} spans, ${forms_a.edges.len()} edges, horse_standard(mounted=${shipped_hs.mounted}, pins=${shipped_hs.pins}, pin_rotates_yaw=${shipped_hs.pin_rotates_yaw}, pin_core_m=${shipped_hs.pin_core_m} m)")
+}
+
+// Malformed poses.json, bodies.json and units.json (including weapon-to-rig blow mismatch) are refused without fallback.
+#alloc fn test_forms_load_refuses_malformed_render_documents() {
+    let mut arena     = #alloc mem::Arena.create(256 * mem::MB)
+    let mut allocator = mut arena.allocator()
+    let mut init_hash = digest::Digest.start()
+    let rules = melee::Rules.load(&mut allocator, "content/battle", 30, &mut init_hash) orelse err {
+        panic("melee load failed: ${err}")
+    }
+    let roster  = ShippedRoster.load(&mut allocator, &rules)
+    let shipped = Forms.load(&mut allocator, "content/render", &rules, 30, roster.troops.slice(0, roster.troops.len()), roster.units.slice(0, roster.units.len()), &mut init_hash) orelse err {
+        panic("shipped forms load failed: ${err}")
+    }
+
+    let poses_src  = os::read_text(&mut allocator, "content/render/poses.json")  orelse panic("read poses.json failed")
+    let bodies_src = os::read_text(&mut allocator, "content/render/bodies.json") orelse panic("read bodies.json failed")
+    let units_src  = os::read_text(&mut allocator, "content/render/units.json")  orelse panic("read units.json failed")
+
+    let without_weapon_poses = {
+        let cut = poses_src.split_once("      \"id\": \"bearer_horse_sword\",") orelse panic("expected bearer_horse_sword rig in poses.json")
+        fmt(&mut allocator, "${cut.before}      \"id\": \"bearer_horse_sword\",\n      \"bodies\": [\"rider_standard\"],\n      \"like\": \"bearer_sword\",\n      \"without\": [\"weapon\"]\n    }\n  ]\n}\n")
+    }
+
+    for bad in [
+        struct(
+            name     = "forms-bad-strikes-with",
+            doc      = "poses.json",
+            text     = replace_once(&mut allocator, poses_src, "\"strikes_with\": \"weapon\"", "\"strikes_with\": \"phantom\""),
+            expected = "strikes_with must name a limb of the rig",
+        ),
+        struct(
+            name     = "forms-bad-follow-ms",
+            doc      = "poses.json",
+            text     = replace_once(&mut allocator, poses_src, "\"follow_ms\": 130.0", "\"follow_ms\": 300.0"),
+            expected = "follow_ms must be less than recover_ms",
+        ),
+        struct(
+            name     = "forms-bad-without-weapon",
+            doc      = "poses.json",
+            text     = without_weapon_poses,
+            expected = "without must not name what the rig strikes with",
+        ),
+        struct(
+            name     = "forms-bad-guard-aim",
+            doc      = "poses.json",
+            text     = replace_once(&mut allocator, poses_src, "\"aim\": \"high\"", "\"aim\": \"bogus\""),
+            expected = "aim must name an aim of the battle's melee",
+        ),
+        struct(
+            name     = "forms-bad-body-limb",
+            doc      = "bodies.json",
+            text = replace_once(&mut allocator, bodies_src, "\"limb\": \"off_arm\"", "\"limb\": \"nonexistent_limb\""),
+            expected = "name bodies whose blocks name only the rig's limbs",
+        ),
+        struct(
+            name     = "forms-dup-body-id",
+            doc      = "bodies.json",
+            text     = replace_once(&mut allocator, bodies_src, "\"id\": \"spearman_hood\"", "\"id\": \"spearman\""),
+            expected = "id must not name a body named before",
+        ),
+        struct(
+            name     = "forms-missing-unit-dress",
+            doc      = "units.json",
+            text     = replace_once(&mut allocator, units_src, "\"set\": \"mail\", \"body\": \"swordsman\"", "\"set\": \"other\", \"body\": \"swordsman\""),
+            expected = "has no set other",
+        ),
+        struct(
+            name     = "forms-unknown-body-kind",
+            doc      = "units.json",
+            text     = replace_once(&mut allocator, units_src, "\"body\": \"swordsman\"", "\"body\": \"ghost_body\""),
+            expected = "name one of the kinds of the bodies",
+        ),
+        struct(
+            name     = "forms-weapon-blow-missing-from-rig",
+            doc      = "units.json",
+            text     = replace_once(&mut allocator, units_src, "\"set\": \"mail\", \"body\": \"swordsman\"", "\"set\": \"mail\", \"body\": \"spearman\""),
+            expected = "be drawn as bodies that strike the blows of its weapons, but rig spear strikes no chop",
+        ),
+        struct(
+            name     = "forms-dup-rig-ownership",
+            doc      = "poses.json",
+            text     = replace_once(&mut allocator, poses_src, "\"bodies\": [\"spearman\",", "\"bodies\": [\"swordsman\", \"spearman\","),
+            expected = "name bodies no other rig moves",
+        ),
+        struct(
+            name     = "forms-unknown-rig-body",
+            doc      = "poses.json",
+            text     = replace_once(&mut allocator, poses_src, "\"bodies\": [\"swordsman\",", "\"bodies\": [\"phantom_body\", \"swordsman\","),
+            expected = "name bodies of bodies.json",
+        ),
+        struct(
+            name     = "forms-unrigged-body-names-limb",
+            doc      = "bodies.json",
+            text     = replace_once(&mut allocator, bodies_src, "{ \"colour\": \"rags\", \"surface\": \"burlap\", \"size\": [0.168, 0.64, 0.195], \"pivot\": [0.10, 0.84, 0.0], \"centre\": [0.0, -0.32, 0.0], \"tilt_deg\": 0.0, \"swing_deg\": 20.0, \"swing_phase_deg\": 180.0 }", "{ \"colour\": \"rags\", \"surface\": \"burlap\", \"size\": [0.168, 0.64, 0.195], \"pivot\": [0.10, 0.84, 0.0], \"centre\": [0.0, -0.32, 0.0], \"tilt_deg\": 0.0, \"swing_deg\": 20.0, \"swing_phase_deg\": 180.0, \"limb\": \"arm\" }"),
+            expected = "move body beggar, whose blocks name limbs",
+        ),
+        struct(
+            name     = "forms-kind-two-rigged-mounts",
+            doc      = "bodies.json",
+            text     = replace_once(&mut allocator, bodies_src, "{ \"body\": \"swordsman_bare\", \"offset\": [0.0, 0.0, 0.0], \"walks\": true }", "{ \"body\": \"swordsman_bare\", \"offset\": [0.0, 0.0, 0.0], \"walks\": true }, { \"body\": \"swordsman\", \"offset\": [0.0, 0.0, 0.0], \"walks\": false }"),
+            expected = "move one body at most of a kind, as an agent has the limbs of one, and not two of swordsman_bare",
+        ),
+        struct(
+            name     = "forms-unknown-key-poses",
+            doc      = "poses.json",
+            text     = replace_once(&mut allocator, poses_src, "\"strike_share\": 0.4,", "\"strike_share\": 0.4, \"typo_key\": 1.0,"),
+            expected = "is not a key this document has",
+        ),
+        struct(
+            name     = "forms-unknown-key-unreferenced-body",
+            doc      = "bodies.json",
+            text     = replace_once(&mut allocator, bodies_src, "\"id\": \"beggar\",", "\"id\": \"beggar\", \"extra_bogus\": 1,"),
+            expected = "is not a key this document has",
+        ),
+        struct(
+            name     = "forms-unknown-key-secondary-lod",
+            doc      = "bodies.json",
+            text     = replace_once(&mut allocator, bodies_src, "{ \"colour\": \"broadcloth\", \"surface\": \"cloth\", \"size\": [0.52, 1.5, 0.3],", "{ \"colour\": \"broadcloth\", \"surface\": \"cloth\", \"extra_lod_key\": 1, \"size\": [0.52, 1.5, 0.3],"),
+            expected = "is not a key this document has",
+        ),
+        struct(
+            name     = "forms-unknown-key-units",
+            doc      = "units.json",
+            text     = replace_once(&mut allocator, units_src, "\"turn_above_mps\":", "\"bogus_unit_key\": 1, \"turn_above_mps\":"),
+            expected = "is not a key this document has",
+        ),
+        struct(
+            name     = "forms-orphan-follow-ms",
+            doc      = "poses.json",
+            text     = replace_once(&mut allocator, poses_src, "\"kind\": \"chop\",", "\"kind\": \"chop\", \"follow_ms\": 90.0,"),
+            expected = "is not a key this document has",
+        ),
+        struct(
+            name     = "forms-orphan-without",
+            doc      = "poses.json",
+            text     = replace_once(&mut allocator, poses_src, "\"id\": \"sword\",", "\"id\": \"sword\", \"without\": [\"shield\"],"),
+            expected = "is not a key this document has",
+        ),
+        struct(
+            name     = "forms-orphan-parry-on-shield-rig",
+            doc      = "poses.json",
+            text     = replace_once(&mut allocator, poses_src, "\"guards_with\": \"shield\",", "\"guards_with\": \"shield\", \"parry\": { \"limb\": \"weapon\", \"pitch_deg\": 10.0, \"roll_deg\": 10.0, \"yaw_deg\": 10.0 },"),
+            expected = "is not a key this document has",
+        ),
+        struct(
+            name = "forms-zero-weapon-blocks",
+            doc  = "bodies.json",
+            text = replace_once(
+                &mut allocator,
+                bodies_src,
+                "            { \"colour\": \"iron\", \"surface\": \"metal\", \"size\": [0.05, 0.045, 0.15], \"pivot\": [-0.32, 1.44, 0.0], \"centre\": [-0.02, 0.011, 0.48], \"tilt_deg\": 32.0, \"swing_deg\": 12.0, \"swing_phase_deg\": 180.0, \"limb\": \"weapon\", \"idle\": \"weapon\" },\n            { \"colour\": \"brass\", \"surface\": \"metal\", \"size\": [0.052, 0.055, 0.1], \"pivot\": [-0.32, 1.44, 0.0], \"centre\": [-0.02, -0.189, 0.48], \"tilt_deg\": 32.0, \"swing_deg\": 12.0, \"swing_phase_deg\": 180.0, \"limb\": \"weapon\", \"idle\": \"weapon\" },\n            { \"colour\": \"steel\", \"surface\": \"metal\", \"size\": [0.024, 0.8, 0.078], \"pivot\": [-0.32, 1.44, 0.0], \"centre\": [-0.02, 0.431, 0.48], \"tilt_deg\": 32.0, \"swing_deg\": 12.0, \"swing_phase_deg\": 180.0, \"limb\": \"weapon\", \"idle\": \"weapon\" }",
+                "            { \"colour\": \"steel\", \"surface\": \"banner\", \"size\": [0.024, 0.8, 0.078], \"pivot\": [-0.32, 1.44, 0.0], \"centre\": [-0.02, 0.431, 0.48], \"tilt_deg\": 32.0, \"swing_deg\": 12.0, \"swing_phase_deg\": 180.0, \"limb\": \"weapon\", \"idle\": \"weapon\" }",
+            ),
+            expected = "give swordsman at least one weapon block",
+        ),
+        struct(
+            name = "forms-weapon-below-hand-only",
+            doc  = "bodies.json",
+            text = replace_once(
+                &mut allocator,
+                bodies_src,
+                "            { \"colour\": \"iron\", \"surface\": \"metal\", \"size\": [0.05, 0.045, 0.15], \"pivot\": [-0.32, 1.44, 0.0], \"centre\": [-0.02, 0.011, 0.48], \"tilt_deg\": 32.0, \"swing_deg\": 12.0, \"swing_phase_deg\": 180.0, \"limb\": \"weapon\", \"idle\": \"weapon\" },\n            { \"colour\": \"brass\", \"surface\": \"metal\", \"size\": [0.052, 0.055, 0.1], \"pivot\": [-0.32, 1.44, 0.0], \"centre\": [-0.02, -0.189, 0.48], \"tilt_deg\": 32.0, \"swing_deg\": 12.0, \"swing_phase_deg\": 180.0, \"limb\": \"weapon\", \"idle\": \"weapon\" },\n            { \"colour\": \"steel\", \"surface\": \"metal\", \"size\": [0.024, 0.8, 0.078], \"pivot\": [-0.32, 1.44, 0.0], \"centre\": [-0.02, 0.431, 0.48], \"tilt_deg\": 32.0, \"swing_deg\": 12.0, \"swing_phase_deg\": 180.0, \"limb\": \"weapon\", \"idle\": \"weapon\" }",
+                "            { \"colour\": \"brass\", \"surface\": \"metal\", \"size\": [0.052, 0.055, 0.1], \"pivot\": [-0.32, 1.44, 0.0], \"centre\": [-0.02, -0.189, 0.48], \"tilt_deg\": 32.0, \"swing_deg\": 12.0, \"swing_phase_deg\": 180.0, \"limb\": \"weapon\", \"idle\": \"weapon\" }",
+            ),
+            expected = "give swordsman at least one striking weapon edge beyond the hand",
+        ),
+        struct(
+            name = "forms-excess-weapon-shafts",
+            doc  = "bodies.json",
+            text = replace_once(
+                &mut allocator,
+                bodies_src,
+                "            { \"colour\": \"steel\", \"surface\": \"metal\", \"size\": [0.024, 0.8, 0.078], \"pivot\": [-0.32, 1.44, 0.0], \"centre\": [-0.02, 0.431, 0.48], \"tilt_deg\": 32.0, \"swing_deg\": 12.0, \"swing_phase_deg\": 180.0, \"limb\": \"weapon\", \"idle\": \"weapon\" }",
+                "            { \"colour\": \"steel\", \"surface\": \"metal\", \"size\": [0.024, 0.8, 0.078], \"pivot\": [-0.32, 1.44, 0.0], \"centre\": [-0.02, 0.431, 0.48], \"tilt_deg\": 32.0, \"swing_deg\": 12.0, \"swing_phase_deg\": 180.0, \"limb\": \"weapon\", \"idle\": \"weapon\" },\n            { \"colour\": \"steel\", \"surface\": \"metal\", \"size\": [0.02, 0.4, 0.02], \"pivot\": [-0.32, 1.44, 0.0], \"centre\": [0.12, 0.431, 0.48], \"tilt_deg\": 32.0, \"swing_deg\": 12.0, \"swing_phase_deg\": 180.0, \"limb\": \"weapon\", \"idle\": \"weapon\" },\n            { \"colour\": \"steel\", \"surface\": \"metal\", \"size\": [0.02, 0.4, 0.02], \"pivot\": [-0.32, 1.44, 0.0], \"centre\": [0.22, 0.431, 0.48], \"tilt_deg\": 32.0, \"swing_deg\": 12.0, \"swing_phase_deg\": 180.0, \"limb\": \"weapon\", \"idle\": \"weapon\" },\n            { \"colour\": \"steel\", \"surface\": \"metal\", \"size\": [0.02, 0.4, 0.02], \"pivot\": [-0.32, 1.44, 0.0], \"centre\": [0.32, 0.431, 0.48], \"tilt_deg\": 32.0, \"swing_deg\": 12.0, \"swing_phase_deg\": 180.0, \"limb\": \"weapon\", \"idle\": \"weapon\" },\n            { \"colour\": \"steel\", \"surface\": \"metal\", \"size\": [0.02, 0.4, 0.02], \"pivot\": [-0.32, 1.44, 0.0], \"centre\": [0.42, 0.431, 0.48], \"tilt_deg\": 32.0, \"swing_deg\": 12.0, \"swing_phase_deg\": 180.0, \"limb\": \"weapon\", \"idle\": \"weapon\" },\n            { \"colour\": \"steel\", \"surface\": \"metal\", \"size\": [0.02, 0.4, 0.02], \"pivot\": [-0.32, 1.44, 0.0], \"centre\": [0.52, 0.431, 0.48], \"tilt_deg\": 32.0, \"swing_deg\": 12.0, \"swing_phase_deg\": 180.0, \"limb\": \"weapon\", \"idle\": \"weapon\" },\n            { \"colour\": \"steel\", \"surface\": \"metal\", \"size\": [0.02, 0.4, 0.02], \"pivot\": [-0.32, 1.44, 0.0], \"centre\": [0.62, 0.431, 0.48], \"tilt_deg\": 32.0, \"swing_deg\": 12.0, \"swing_phase_deg\": 180.0, \"limb\": \"weapon\", \"idle\": \"weapon\" },\n            { \"colour\": \"steel\", \"surface\": \"metal\", \"size\": [0.02, 0.4, 0.02], \"pivot\": [-0.32, 1.44, 0.0], \"centre\": [0.72, 0.431, 0.48], \"tilt_deg\": 32.0, \"swing_deg\": 12.0, \"swing_phase_deg\": 180.0, \"limb\": \"weapon\", \"idle\": \"weapon\" }",
+            ),
+            expected = "give swordsman at most 8 weapon shafts",
+        ),
+        struct(
+            name     = "forms-melee-unrigged-kind",
+            doc      = "units.json",
+            text     = replace_once(&mut allocator, units_src, "\"body\": \"swordsman_bare\"", "\"body\": \"beggar\""),
+            expected = "dress every melee unit as a rigged kind (beggar mounts no body named by poses.json)",
+        ),
+    ] {
+        let battle_dir = fixture::with_render_document(&mut allocator, bad.name, bad.doc, bad.text)
+        let render_dir = path::join(&mut allocator, path::dir(&mut allocator, battle_dir), "render")
+        let mut hashed = digest::Digest.start()
+        let mut said   = ""
+        let _ = Forms.load(&mut allocator, render_dir, &rules, 30, roster.troops.slice(0, roster.troops.len()), roster.units.slice(0, roster.units.len()), &mut hashed) orelse err {
+            set said = fmt(&mut allocator, "${err}")
+            shipped
+        }
+        fixture::remove(&mut allocator, battle_dir)
+        assert(said.contains(bad.expected), "${bad.name}: expected '${bad.expected}', got '${said}'")
+    }
+    println("forms malformed checks: 23 fail-closed refusal cases verified")
+}
+
+// A valid shieldless rig omitting `guards_with` loads cleanly through Forms.load with `guards_bare == false`,
+// while a melee rig omitting `strikes_with` fails closed cleanly instead of panicking.
+#alloc fn test_forms_load_accepts_shieldless_rig_without_guards_with_and_refuses_weaponless_melee_rig() {
+    let mut arena     = #alloc mem::Arena.create(64 * mem::MB)
+    let mut allocator = mut arena.allocator()
+    let mut init_hash = digest::Digest.start()
+    let rules = melee::Rules.load(&mut allocator, "content/battle", 30, &mut init_hash) orelse err {
+        panic("melee load failed: ${err}")
+    }
+    let sword  = weapon_index(&rules, "sword")
+    let sets   = ["mail"].iter().into_array(&mut allocator)
+    let troops = [
+        shape_units::TroopRef(id = "bare_duelist", first = 0, sets = sets.slice(0, 1), captain = 1, bearer = none),
+    ].iter().into_array(&mut allocator)
+    let units = [
+        shape_units::Carried.single(shield = false, weapon = sword),
+        shape_units::Carried.single(shield = false, weapon = sword),
+    ].iter().into_array(&mut allocator)
+
+    let poses_src = os::read_text(&mut allocator, "content/render/poses.json") orelse panic("read poses.json failed")
+    // Strip `guards_with` and `parry` from `bare_sword` so it is a valid shieldless rig omitting `guards_with`.
+    let bare_no_guard_poses = {
+        let without_gw = replace_once(&mut allocator, poses_src, "      \"id\": \"bare_sword\",\n      \"bodies\": [\"swordsman_bare\", \"swordsman_bare_captain\"],\n      \"limbs\": [\n        { \"id\": \"hips\", \"joint_m\": [0.0, 0.84, 0.0] },\n        { \"id\": \"trunk\", \"joint_m\": [0.0, 0.84, 0.0], \"on\": \"hips\" },\n        { \"id\": \"arm\", \"joint_m\": [-0.32, 1.44, 0.0], \"on\": \"trunk\" },\n        { \"id\": \"forearm\", \"joint_m\": [-0.32, 1.166, 0.096], \"on\": \"arm\" },\n        { \"id\": \"weapon\", \"joint_m\": [-0.34, 1.11, 0.36], \"on\": \"forearm\" },\n        { \"id\": \"off_arm\", \"joint_m\": [0.32, 1.44, 0.0], \"on\": \"trunk\" },\n        { \"id\": \"off_forearm\", \"joint_m\": [0.32, 1.153, 0.04], \"on\": \"off_arm\" }\n      ],\n      \"strikes_with\": \"weapon\",\n      \"guards_with\": \"weapon\",", "      \"id\": \"bare_sword\",\n      \"bodies\": [\"swordsman_bare\", \"swordsman_bare_captain\"],\n      \"limbs\": [\n        { \"id\": \"hips\", \"joint_m\": [0.0, 0.84, 0.0] },\n        { \"id\": \"trunk\", \"joint_m\": [0.0, 0.84, 0.0], \"on\": \"hips\" },\n        { \"id\": \"arm\", \"joint_m\": [-0.32, 1.44, 0.0], \"on\": \"trunk\" },\n        { \"id\": \"forearm\", \"joint_m\": [-0.32, 1.166, 0.096], \"on\": \"arm\" },\n        { \"id\": \"weapon\", \"joint_m\": [-0.34, 1.11, 0.36], \"on\": \"forearm\" },\n        { \"id\": \"off_arm\", \"joint_m\": [0.32, 1.44, 0.0], \"on\": \"trunk\" },\n        { \"id\": \"off_forearm\", \"joint_m\": [0.32, 1.153, 0.04], \"on\": \"off_arm\" }\n      ],\n      \"strikes_with\": \"weapon\",")
+        replace_once(&mut allocator, without_gw, "      ],\n      \"parry\": { \"limb\": \"arm\", \"pitch_deg\": 40.0, \"roll_deg\": 45.0, \"yaw_deg\": 75.0 }\n    },\n    {\n      \"id\": \"bearer_sword\",", "      ]\n    },\n    {\n      \"id\": \"bearer_sword\",")
+    }
+    let render_units = """
+{
+  "turn_above_mps": 0.3,
+  "units": [
+    { "unit": "bare_duelist", "standing": [{ "set": "mail", "body": "swordsman_bare" }], "avatar": "swordsman_bare_captain" }
+  ]
+}
+"""
+    let battle_dir = fixture::with_render_document(&mut allocator, "forms-shieldless-ok", "poses.json", bare_no_guard_poses)
+    let render_dir = path::join(&mut allocator, path::dir(&mut allocator, battle_dir), "render")
+    os::write_file(path::join(&mut allocator, render_dir, "units.json"), render_units.as_bytes()) orelse panic("write units.json failed")
+
+    let mut hash_ok = digest::Digest.start()
+    let baked = Forms.load(&mut allocator, render_dir, &rules, 30, troops.slice(0, troops.len()), units.slice(0, units.len()), &mut hash_ok) orelse err {
+        fixture::remove(&mut allocator, battle_dir)
+        panic("valid shieldless rig omitting guards_with must load cleanly, got: ${err}")
+    }
+    fixture::remove(&mut allocator, battle_dir)
+    let form = &baked.forms[baked.form_of(0)]
+    assert(baked.rigs[form.rig].shield == -1, "shieldless rig must have shield == -1")
+    assert(not form.guards_bare, "shieldless rig must have guards_bare == false")
+    assert(form.edges > 0 and form.shafts > 0 and baked.pose_count(baked.form_of(0)) > 0, "shieldless rig must bake poses, shafts and edges")
+
+    // Also verify a minimal rig omitting BOTH guards_with and strikes_with (and strike_least) fails closed for melee.
+    let weaponless_bodies = """
+{
+  "bodies": [
+    {
+      "id": "stub_melee",
+      "stride_m": 1.4,
+      "full_gait_mps": 1.5,
+      "bob_m": 0.02,
+      "face_groups": ["warrior"],
+      "idle_profile": "human",
+      "forms": [
+        {
+          "blocks": [
+            { "colour": "skin",  "surface": "face",  "size": [0.3, 0.3, 0.3], "pivot": [0.0, 1.5, 0.0], "centre": [0.0, 0.15, 0.0], "tilt_deg": 0.0, "swing_deg": 0.0, "swing_phase_deg": 0.0, "idle": "head" },
+            { "colour": "cloth", "surface": "cloth", "size": [0.5, 0.7, 0.3], "pivot": [0.0, 0.8, 0.0], "centre": [0.0, 0.35, 0.0], "tilt_deg": 0.0, "swing_deg": 0.0, "swing_phase_deg": 0.0, "idle": "torso" },
+            { "colour": "metal", "surface": "metal", "size": [0.04, 0.8, 0.06], "pivot": [-0.3, 1.1, 0.3], "centre": [0.0, 0.4, 0.0], "tilt_deg": 0.0, "swing_deg": 0.0, "swing_phase_deg": 0.0, "limb": "arm", "idle": "weapon" }
+          ]
+        }
+      ]
+    }
+  ],
+  "kinds": [
+    { "id": "stub_melee", "mounts": [{ "body": "stub_melee", "offset": [0.0, 0.0, 0.0], "walks": true }] }
+  ]
+}
+"""
+    let weaponless_poses = """
+{
+  "strike_share": 0.4,
+  "recover_ms": 300,
+  "glide_ms": 100,
+  "rest_ms": 200,
+  "rest_within_m": 40.0,
+  "spring_share": 0.2,
+  "spring_ms": 100,
+  "parry_ms": 100,
+  "parry_clear_m": 0.1,
+  "parry_short_m": 0.1,
+  "rigs": [
+    {
+      "id": "no_weapon_rig",
+      "bodies": ["stub_melee"],
+      "limbs": [ { "id": "arm", "joint_m": [-0.3, 1.1, 0.3] } ],
+      "blows": [
+        { "kind": "chop", "wind_up": [{ "limb": "arm", "pitch_deg": -20.0, "roll_deg": 0.0, "yaw_deg": 0.0, "shift_m": [0.0, 0.0, 0.0] }], "strike": [{ "limb": "arm", "pitch_deg": 20.0, "roll_deg": 0.0, "yaw_deg": 0.0, "shift_m": [0.0, 0.0, 0.0] }] }
+      ],
+      "guards": [
+        { "aim": "high",  "pose": [] },
+        { "aim": "low",   "pose": [] },
+        { "aim": "left",  "pose": [] },
+        { "aim": "right", "pose": [] }
+      ]
+    }
+  ]
+}
+"""
+    let weaponless_units = """
+{
+  "turn_above_mps": 0.3,
+  "reach_target": "stub_melee",
+  "units": [
+    { "unit": "bare_duelist", "standing": [{ "set": "mail", "body": "stub_melee" }], "avatar": "stub_melee" }
+  ]
+}
+"""
+    let axe        = weapon_index(&rules, "axe")
+    let axe_units  = [shape_units::Carried.single(shield = false, weapon = axe), shape_units::Carried.single(shield = false, weapon = axe)].iter().into_array(&mut allocator)
+    let bad_dir    = fixture::with_render_document(&mut allocator, "forms-weaponless-melee", "bodies.json", weaponless_bodies)
+    let bad_render = path::join(&mut allocator, path::dir(&mut allocator, bad_dir), "render")
+    os::write_file(path::join(&mut allocator, bad_render, "poses.json"), weaponless_poses.as_bytes()) orelse panic("write poses.json failed")
+    os::write_file(path::join(&mut allocator, bad_render, "units.json"), weaponless_units.as_bytes()) orelse panic("write units.json failed")
+    let mut bad_hash = digest::Digest.start()
+    let mut bad_err  = ""
+    let _ = Forms.load(&mut allocator, bad_render, &rules, 30, troops.slice(0, troops.len()), axe_units.slice(0, axe_units.len()), &mut bad_hash) orelse err {
+        set bad_err = fmt(&mut allocator, "${err}")
+        baked
+    }
+    fixture::remove(&mut allocator, bad_dir)
+    assert(bad_err.contains("a strikes_with limb for melee kind stub_melee"), "melee kind with rig omitting strikes_with must fail closed, got '${bad_err}'")
+}
+
+// Multi-weapon SlotBodies support: a 3-slot unit carrying ranged (slot 0, unrigged static archer body), sword (slot 1),
+// and spear (slot 2) bakes distinct per-slot forms, leaves ranged slots with 0 melee sweeps while preserving static body
+// solids hittable by contact::touch, and maps form_of(entry, slot) & entry_reach_m(entry, slot) accurately per slot.
+#alloc fn test_forms_load_supports_multi_weapon_slot_bodies_and_ranged_only_kinds() {
+    let mut arena     = #alloc mem::Arena.create(64 * mem::MB)
+    let mut allocator = mut arena.allocator()
+    let mut init_hash = digest::Digest.start()
+    let rules = melee::Rules.load(&mut allocator, "content/battle", 30, &mut init_hash) orelse err {
+        panic("melee load failed: ${err}")
+    }
+    let sword = weapon_index(&rules, "sword")
+    let spear = weapon_index(&rules, "spear")
+
+    let mut weapons = [WEAPON_SLOTS_MOST]shape_units::WeaponRef(fill = shape_units::WeaponRef(is_ranged = false, weapon = -1))
+    set weapons[0] = shape_units::WeaponRef.ranged()
+    set weapons[1] = shape_units::WeaponRef.melee(sword)
+    set weapons[2] = shape_units::WeaponRef.melee(spear)
+    let multi      = shape_units::Carried(shield = false, weapon_count = 3, weapons = weapons)
+
+    let sets   = ["skirmish"].iter().into_array(&mut allocator)
+    let troops = [
+        shape_units::TroopRef(id = "skirmisher", first = 0, sets = sets.slice(0, 1), captain = 1, bearer = some(2)),
+    ].iter().into_array(&mut allocator)
+    let units = [
+        multi,                                                         // 0: standing skirmisher (3 slots)
+        multi,                                                         // 1: captain skirmisher (3 slots)
+        shape_units::Carried.single(shield = false, weapon = sword),   // 2: bearer (1 melee slot)
+    ].iter().into_array(&mut allocator)
+
+    // Add a static unrigged ranged body (`static_archer`) with contact body blocks (head/torso/legs) to bodies.json.
+    let bodies_src = os::read_text(&mut allocator, "content/render/bodies.json") orelse panic("read bodies.json failed")
+    let archer_body = """
+    {
+      "id": "static_archer",
+      "stride_m": 1.4,
+      "full_gait_mps": 1.5,
+      "bob_m": 0.02,
+      "face_groups": ["warrior"],
+      "idle_profile": "human",
+      "forms": [
+        {
+          "blocks": [
+            { "colour": "skin",  "surface": "face",  "size": [0.30, 0.30, 0.30], "pivot": [0.0, 1.50, 0.0], "centre": [0.0, 0.15, 0.0], "tilt_deg": 0.0, "swing_deg": 0.0, "swing_phase_deg": 0.0, "idle": "head" },
+            { "colour": "cloth", "surface": "cloth", "size": [0.48, 0.66, 0.28], "pivot": [0.0, 0.84, 0.0], "centre": [0.0, 0.33, 0.0], "tilt_deg": 0.0, "swing_deg": 0.0, "swing_phase_deg": 0.0, "idle": "torso" },
+            { "colour": "cloth", "surface": "cloth", "size": [0.18, 0.80, 0.20], "pivot": [0.11, 0.84, 0.0], "centre": [0.0, -0.40, 0.0], "tilt_deg": 0.0, "swing_deg": 0.0, "swing_phase_deg": 0.0, "idle": "leg_l" },
+            { "colour": "cloth", "surface": "cloth", "size": [0.18, 0.80, 0.20], "pivot": [-0.11, 0.84, 0.0], "centre": [0.0, -0.40, 0.0], "tilt_deg": 0.0, "swing_deg": 0.0, "swing_phase_deg": 0.0, "idle": "leg_r" }
+          ]
+        },
+        {
+          "blocks": [
+            { "colour": "cloth", "surface": "cloth", "size": [0.48, 1.50, 0.28], "pivot": [0.0, 0.0, 0.0], "centre": [0.0, 0.75, 0.0], "tilt_deg": 0.0, "swing_deg": 0.0, "swing_phase_deg": 0.0 }
+          ]
+        },
+        {
+          "blocks": [
+            { "colour": "cloth", "surface": "cloth", "size": [0.48, 1.80, 0.28], "pivot": [0.0, 0.0, 0.0], "centre": [0.0, 0.90, 0.0], "tilt_deg": 0.0, "swing_deg": 0.0, "swing_phase_deg": 0.0 }
+          ]
+        }
+      ]
+    },
+"""
+    let bodies_plus = replace_once(&mut allocator, bodies_src, "  \"bodies\": [\n", fmt(&mut allocator, "  \"bodies\": [\n${archer_body}"))
+    let bodies_both = replace_once(&mut allocator, bodies_plus, "  \"kinds\": [\n", "  \"kinds\": [\n    { \"id\": \"static_archer\", \"mounts\": [{ \"body\": \"static_archer\", \"offset\": [0.0, 0.0, 0.0], \"walks\": true }] },\n")
+
+    let render_units = """
+{
+  "turn_above_mps": 0.3,
+  "units": [
+    {
+      "unit": "skirmisher",
+      "standing": [
+        { "set": "skirmish", "bodies": ["static_archer", "swordsman_bare", "spearman"] }
+      ],
+      "bearer": "standard_bearer",
+      "avatar_bodies": ["static_archer", "swordsman_bare_captain", "spearman_captain"]
+    }
+  ]
+}
+"""
+    let battle_dir = fixture::with_render_document(&mut allocator, "forms-multi-slot", "bodies.json", bodies_both)
+    let render_dir = path::join(&mut allocator, path::dir(&mut allocator, battle_dir), "render")
+    os::write_file(path::join(&mut allocator, render_dir, "units.json"), render_units.as_bytes()) orelse panic("write units.json failed")
+
+    let mut hashed = digest::Digest.start()
+    let table = Forms.load(&mut allocator, render_dir, &rules, 30, troops.slice(0, troops.len()), units.slice(0, units.len()), &mut hashed) orelse err {
+        fixture::remove(&mut allocator, battle_dir)
+        panic("multi-weapon SlotBodies load failed: ${err}")
+    }
+    fixture::remove(&mut allocator, battle_dir)
+
+    assert(table.slot_count(0) == 3 and table.slot_count(1) == 3 and table.slot_count(2) == 1, "slot counts must match carried weapon_count")
+    let f_ranged = table.form_of(0, slot = 0)
+    let f_sword  = table.form_of(0, slot = 1)
+    let f_spear  = table.form_of(0, slot = 2)
+    assert(f_ranged != f_sword and f_sword != f_spear and f_ranged != f_spear, "each weapon slot must resolve its distinct baked form")
+    assert(table.form_of(0, slot = 99) == f_spear, "out-of-range slot must clamp to last slot")
+
+    let ranged_form = &table.forms[f_ranged]
+    assert(ranged_form.body == "static_archer", "slot 0 must map to static_archer")
+    assert(ranged_form.rig == -1, "unrigged ranged-only form must have rig == -1")
+    assert(table.pose_count(f_ranged) == 1, "unrigged ranged-only form must have 1 rest pose")
+    assert(ranged_form.stills >= 3 and ranged_form.moveds == 0, "unrigged ranged-only form must have static body solids")
+    assert(ranged_form.edges == 0 and ranged_form.shafts == 0, "ranged-only form must bake zero melee edges and shafts")
+    assert(ranged_form.core_m > 0.2 and ranged_form.far_m == 0.0, "ranged-only form must have body core_m and 0 weapon far_m")
+    assert(table.entry_reach_m(0, slot = 0) == 0.0, "ranged slot reach must be 0")
+    assert(table.entry_reach_m(0, slot = 2) > table.entry_reach_m(0, slot = 1), "spear slot must outreach sword slot")
+    assert(table.pose_of(f_ranged, &Doing(guard = 1, kind = 0, wind = 3, lands = false, cocked = 0, landed = 0)) == 0, "unrigged pose_of must always return 0")
+    assert(table.blow_reach_m(f_ranged, 0) == 0.0, "ranged-only form blow_reach_m must be 0")
+}
+
+// Legitimate timing variation within BAKE_BYTES_MOST loads cleanly, while extreme recover_ms fails closed
+// with reader::Invalid before allocation rather than panicking with arena OOM.
+#alloc fn test_forms_load_enforces_baked_table_byte_budget() {
+    let mut arena     = #alloc mem::Arena.create(32 * mem::MB)
+    let mut allocator = mut arena.allocator()
+    let mut init_hash = digest::Digest.start()
+    let rules = melee::Rules.load(&mut allocator, "content/battle", 30, &mut init_hash) orelse err {
+        panic("melee load failed: ${err}")
+    }
+    let roster    = ShippedRoster.load(&mut allocator, &rules)
+    let poses_src = os::read_text(&mut allocator, "content/render/poses.json") orelse panic("read poses.json failed")
+
+    // 1. Legitimate increase within budget (recover_ms: 900 ms) loads cleanly inside a 32 MB arena.
+    let dir_ok    = fixture::with_render_document(&mut allocator, "forms-budget-ok", "poses.json", replace_once(&mut allocator, poses_src, "\"recover_ms\": 300,", "\"recover_ms\": 900,"))
+    let render_ok = path::join(&mut allocator, path::dir(&mut allocator, dir_ok), "render")
+    let mut hash_ok = digest::Digest.start()
+    let baked_ok = Forms.load(&mut allocator, render_ok, &rules, 30, roster.troops.slice(0, roster.troops.len()), roster.units.slice(0, roster.units.len()), &mut hash_ok) orelse err {
+        fixture::remove(&mut allocator, dir_ok)
+        panic("legitimate recover_ms=900 must load cleanly, got: ${err}")
+    }
+    fixture::remove(&mut allocator, dir_ok)
+    assert(baked_ok.timing.recover == 27 and baked_ok.solids.len() > 60000, "recover_ms=900 must bake 27 recovery ticks, got recover=${baked_ok.timing.recover} solids=${baked_ok.solids.len()}")
+
+    // 2. Extreme timing (recover_ms: 5000 ms) is refused cleanly before allocation inside a tight 16 MB arena.
+    let mut tight_arena = #alloc mem::Arena.create(16 * mem::MB)
+    let mut tight_alloc = mut tight_arena.allocator()
+    let dir_big    = fixture::with_render_document(&mut tight_alloc, "forms-budget-big", "poses.json", replace_once(&mut tight_alloc, poses_src, "\"recover_ms\": 300,", "\"recover_ms\": 5000,"))
+    let render_big = path::join(&mut tight_alloc, path::dir(&mut tight_alloc, dir_big), "render")
+    let mut hash_big = digest::Digest.start()
+    let mut said_big = ""
+    let _ = Forms.load(&mut tight_alloc, render_big, &rules, 30, roster.troops.slice(0, roster.troops.len()), roster.units.slice(0, roster.units.len()), &mut hash_big) orelse err {
+        set said_big = fmt(&mut tight_alloc, "${err}")
+        baked_ok
+    }
+    fixture::remove(&mut tight_alloc, dir_big)
+    assert(said_big.contains("keep baked contact tables within"), "extreme recover_ms=5000 must fail closed before allocation, got '${said_big}'")
+    println("forms byte budget: recover_ms=900 ok (${baked_ok.solids.len()} solids), recover_ms=5000 refused cleanly: ${said_big}")
+}
+
+// Renamed shield limbs (declared via `guards_with` or per-guard `with`, without literal name `"shield"`) are
+// classified as Part.Shield (not Part.Arm), and small shields whose half-extents are below BOARD_LEAST_M (0.2 m,
+// such as a 35 cm buckler with half-extent 0.175 m) preserve their oriented boxes as Part.Shield collision solids.
+#alloc fn test_forms_load_classifies_renamed_shield_limb_and_preserves_small_buckler_solids() {
+    let mut arena     = #alloc mem::Arena.create(64 * mem::MB)
+    let mut allocator = mut arena.allocator()
+    let mut init_hash = digest::Digest.start()
+    let rules = melee::Rules.load(&mut allocator, "content/battle", 30, &mut init_hash) orelse err {
+        panic("melee load failed: ${err}")
+    }
+    let axe = weapon_index(&rules, "axe")
+
+    let custom_bodies = """
+{
+  "bodies": [
+    {
+      "id": "buckler_body",
+      "stride_m": 1.4,
+      "full_gait_mps": 1.5,
+      "bob_m": 0.02,
+      "face_groups": ["warrior"],
+      "idle_profile": "human",
+      "forms": [
+        {
+          "blocks": [
+            { "colour": "skin",  "surface": "face",  "size": [0.30, 0.30, 0.30], "pivot": [0.0, 1.50, 0.0],  "centre": [0.0, 0.15, 0.0], "tilt_deg": 0.0,  "swing_deg": 0.0, "swing_phase_deg": 0.0, "idle": "head" },
+            { "colour": "cloth", "surface": "cloth", "size": [0.48, 0.66, 0.28], "pivot": [0.0, 0.84, 0.0],  "centre": [0.0, 0.33, 0.0], "tilt_deg": 0.0,  "swing_deg": 0.0, "swing_phase_deg": 0.0, "idle": "torso" },
+            { "colour": "wood",  "surface": "wood",  "size": [0.145, 0.35, 0.025], "pivot": [0.30, 1.12, 0.30], "centre": [0.0, 0.0, 0.0], "tilt_deg": 0.0, "roll_deg": 0.0,   "swing_deg": 0.0, "swing_phase_deg": 0.0, "limb": "buckler", "idle": "shield" },
+            { "colour": "wood",  "surface": "wood",  "size": [0.145, 0.35, 0.025], "pivot": [0.30, 1.12, 0.30], "centre": [0.0, 0.0, 0.0], "tilt_deg": 0.0, "roll_deg": 45.0,  "swing_deg": 0.0, "swing_phase_deg": 0.0, "limb": "buckler", "idle": "shield" },
+            { "colour": "wood",  "surface": "wood",  "size": [0.145, 0.35, 0.025], "pivot": [0.30, 1.12, 0.30], "centre": [0.0, 0.0, 0.0], "tilt_deg": 0.0, "roll_deg": -45.0, "swing_deg": 0.0, "swing_phase_deg": 0.0, "limb": "buckler", "idle": "shield" },
+            { "colour": "wood",  "surface": "wood",  "size": [0.145, 0.35, 0.025], "pivot": [0.30, 1.12, 0.30], "centre": [0.0, 0.0, 0.0], "tilt_deg": 0.0, "roll_deg": 90.0,  "swing_deg": 0.0, "swing_phase_deg": 0.0, "limb": "buckler", "idle": "shield" },
+            { "colour": "metal", "surface": "metal", "size": [0.04, 0.80, 0.06], "pivot": [-0.30, 1.10, 0.30], "centre": [0.0, 0.40, 0.0], "tilt_deg": 0.0,  "swing_deg": 0.0, "swing_phase_deg": 0.0, "limb": "weapon",  "idle": "weapon" }
+          ]
+        }
+      ]
+    },
+    {
+      "id": "targe_body",
+      "stride_m": 1.4,
+      "full_gait_mps": 1.5,
+      "bob_m": 0.02,
+      "face_groups": ["warrior"],
+      "idle_profile": "human",
+      "forms": [
+        {
+          "blocks": [
+            { "colour": "skin",  "surface": "face",  "size": [0.30, 0.30, 0.30], "pivot": [0.0, 1.50, 0.0],  "centre": [0.0, 0.15, 0.0], "tilt_deg": 0.0, "swing_deg": 0.0, "swing_phase_deg": 0.0, "idle": "head" },
+            { "colour": "cloth", "surface": "cloth", "size": [0.48, 0.66, 0.28], "pivot": [0.0, 0.84, 0.0],  "centre": [0.0, 0.33, 0.0], "tilt_deg": 0.0, "swing_deg": 0.0, "swing_phase_deg": 0.0, "idle": "torso" },
+            { "colour": "wood",  "surface": "wood",  "size": [0.35, 0.35, 0.04], "pivot": [0.30, 1.12, 0.30], "centre": [0.0, 0.0, 0.0],  "tilt_deg": 0.0, "swing_deg": 0.0, "swing_phase_deg": 0.0, "limb": "targe",  "idle": "shield" },
+            { "colour": "metal", "surface": "metal", "size": [0.04, 0.80, 0.06], "pivot": [-0.30, 1.10, 0.30], "centre": [0.0, 0.40, 0.0], "tilt_deg": 0.0, "swing_deg": 0.0, "swing_phase_deg": 0.0, "limb": "weapon", "idle": "weapon" }
+          ]
+        }
+      ]
+    }
+  ],
+  "kinds": [
+    { "id": "buckler_kind", "mounts": [{ "body": "buckler_body", "offset": [0.0, 0.0, 0.0], "walks": true }] },
+    { "id": "targe_kind",   "mounts": [{ "body": "targe_body",   "offset": [0.0, 0.0, 0.0], "walks": true }] }
+  ]
+}
+"""
+    let custom_poses = """
+{
+  "strike_share": 0.4,
+  "recover_ms": 300,
+  "glide_ms": 100,
+  "rest_ms": 200,
+  "rest_within_m": 40.0,
+  "spring_share": 0.2,
+  "spring_ms": 100,
+  "parry_ms": 100,
+  "parry_clear_m": 0.1,
+  "parry_short_m": 0.1,
+  "rigs": [
+    {
+      "id": "buckler_rig",
+      "bodies": ["buckler_body"],
+      "limbs": [
+        { "id": "weapon",  "joint_m": [-0.30, 1.10, 0.30] },
+        { "id": "buckler", "joint_m": [0.30, 1.12, 0.30] }
+      ],
+      "strikes_with": "weapon",
+      "guards_with": "buckler",
+      "blows": [
+        { "kind": "chop", "wind_up": [{ "limb": "weapon", "pitch_deg": -20.0, "roll_deg": 0.0, "yaw_deg": 0.0, "shift_m": [0.0, 0.0, 0.0] }], "strike": [{ "limb": "weapon", "pitch_deg": 20.0, "roll_deg": 0.0, "yaw_deg": 0.0, "shift_m": [0.0, 0.0, 0.0] }] }
+      ],
+      "guards": [
+        { "aim": "high",  "pose": [] },
+        { "aim": "low",   "pose": [] },
+        { "aim": "left",  "pose": [] },
+        { "aim": "right", "pose": [] }
+      ]
+    },
+    {
+      "id": "targe_rig",
+      "bodies": ["targe_body"],
+      "limbs": [
+        { "id": "weapon", "joint_m": [-0.30, 1.10, 0.30] },
+        { "id": "targe",  "joint_m": [0.30, 1.12, 0.30] }
+      ],
+      "strikes_with": "weapon",
+      "guards_with": "weapon",
+      "blows": [
+        { "kind": "chop", "wind_up": [{ "limb": "weapon", "pitch_deg": -20.0, "roll_deg": 0.0, "yaw_deg": 0.0, "shift_m": [0.0, 0.0, 0.0] }], "strike": [{ "limb": "weapon", "pitch_deg": 20.0, "roll_deg": 0.0, "yaw_deg": 0.0, "shift_m": [0.0, 0.0, 0.0] }] }
+      ],
+      "guards": [
+        { "aim": "high",  "pose": [] },
+        { "aim": "low",   "pose": [] },
+        { "aim": "left",  "with": "targe", "pose": [] },
+        { "aim": "right", "pose": [] }
+      ],
+      "parry": { "limb": "weapon", "pitch_deg": 20.0, "roll_deg": 20.0, "yaw_deg": 20.0 }
+    }
+  ]
+}
+"""
+    let custom_units = """
+{
+  "turn_above_mps": 0.3,
+  "reach_target": "buckler_kind",
+  "units": [
+    { "unit": "buckler_troop", "standing": [{ "set": "a", "body": "buckler_kind" }], "avatar": "targe_kind" }
+  ]
+}
+"""
+    let sets   = ["a"].iter().into_array(&mut allocator)
+    let troops = [
+        shape_units::TroopRef(id = "buckler_troop", first = 0, sets = sets.slice(0, 1), captain = 1, bearer = none),
+    ].iter().into_array(&mut allocator)
+    let units = [
+        shape_units::Carried.single(shield = true, weapon = axe),
+        shape_units::Carried.single(shield = true, weapon = axe),
+    ].iter().into_array(&mut allocator)
+
+    let battle_dir = fixture::with_render_document(&mut allocator, "forms-buckler-targe", "bodies.json", custom_bodies)
+    let render_dir = path::join(&mut allocator, path::dir(&mut allocator, battle_dir), "render")
+    os::write_file(path::join(&mut allocator, render_dir, "poses.json"), custom_poses.as_bytes()) orelse panic("write poses failed")
+    os::write_file(path::join(&mut allocator, render_dir, "units.json"), custom_units.as_bytes()) orelse panic("write units failed")
+    let mut hashed = digest::Digest.start()
+    let table = Forms.load(&mut allocator, render_dir, &rules, 30, troops.slice(0, troops.len()), units.slice(0, units.len()), &mut hashed) orelse err {
+        fixture::remove(&mut allocator, battle_dir)
+        panic("renamed shield limb + small buckler load failed: ${err}")
+    }
+    fixture::remove(&mut allocator, battle_dir)
+
+    // 1. 4-board 35 cm buckler on limb "buckler" (`guards_with: "buckler"`): all 4 blocks classified as Part.Shield
+    //    (0 as Part.Arm) and preserved as 4 oriented-box Part.Shield solids (disc == false, half.y == 0.175 m).
+    let f_buckler      = table.form_of(0)
+    let buckler_blocks = &table.blocks[f_buckler]
+    assert(buckler_blocks.count_where({ block =>
+        block.part == Part.Shield
+    }) == 4, "all 4 buckler boards must be Part.Shield")
+    assert(buckler_blocks.count_where({ block =>
+        block.part == Part.Arm
+    }) == 0, "buckler boards must not be misclassified as Part.Arm")
+    let buckler_form = &table.forms[f_buckler]
+    let mut buckler_solids = 0
+    for nth in 0..buckler_form.stills + buckler_form.moveds {
+        let solid = table.solid_at(buckler_form, 0, nth)
+        if solid.part == Part.Shield {
+            assert(not solid.disc, "small buckler board below 0.2 m must bake as oriented box")
+            assert(abs(solid.half.y - 0.175) < 0.0001, "small buckler solid half-extent must be 0.175 m, got ${solid.half.y}")
+            set buckler_solids += 1
+        }
+    }
+    assert(buckler_solids == 4, "4-board 35 cm buckler must keep all 4 oriented Part.Shield solids, got ${buckler_solids}")
+
+    // 2. Single-box 35 cm targe on limb "targe" (per-guard `with: "targe"` alongside `guards_with: "weapon"`):
+    //    classified as Part.Shield and preserved as 1 oriented-box Part.Shield solid.
+    let f_targe      = table.form_of(1)
+    let targe_blocks = &table.blocks[f_targe]
+    assert(targe_blocks.count_where({ block =>
+        block.part == Part.Shield
+    }) == 1, "per-guard targe limb must be Part.Shield")
+    assert(targe_blocks.count_where({ block =>
+        block.part == Part.Arm
+    }) == 0, "targe must not be misclassified as Part.Arm")
+    let targe_form = &table.forms[f_targe]
+    let mut targe_solids = 0
+    for nth in 0..targe_form.stills + targe_form.moveds {
+        let solid = table.solid_at(targe_form, 0, nth)
+        if solid.part == Part.Shield {
+            assert(not solid.disc, "35 cm targe must bake as oriented box")
+            assert(abs(solid.half.x - 0.175) < 0.0001 and abs(solid.half.y - 0.175) < 0.0001, "targe solid half-extents must be 0.175 m")
+            set targe_solids += 1
+        }
+    }
+    assert(targe_solids == 1, "35 cm targe must produce 1 Part.Shield OBB solid, got ${targe_solids}")
+}
+
+// When a ranged weapon slot and a melee weapon slot share the exact same body kind, Forms.load caches them under
+// distinct `(kind, is_melee)` keys so the ranged slot exposes zero striking edges/sweeps while the melee slot keeps
+// its full striking sweeps.
+#alloc fn test_forms_load_separates_ranged_and_melee_forms_for_shared_body_kind() {
+    let mut arena     = #alloc mem::Arena.create(64 * mem::MB)
+    let mut allocator = mut arena.allocator()
+    let mut init_hash = digest::Digest.start()
+    let rules = melee::Rules.load(&mut allocator, "content/battle", 30, &mut init_hash) orelse err {
+        panic("melee load failed: ${err}")
+    }
+    let sword = weapon_index(&rules, "sword")
+
+    let mut weapons = [WEAPON_SLOTS_MOST]shape_units::WeaponRef(fill = shape_units::WeaponRef(is_ranged = false, weapon = -1))
+    set weapons[0]     = shape_units::WeaponRef.ranged()
+    set weapons[1]     = shape_units::WeaponRef.melee(sword)
+    let shared_carried = shape_units::Carried(shield = false, weapon_count = 2, weapons = weapons)
+
+    let sets   = ["a"].iter().into_array(&mut allocator)
+    let troops = [
+        shape_units::TroopRef(id = "shared_kind_unit", first = 0, sets = sets.slice(0, 1), captain = 1, bearer = none),
+    ].iter().into_array(&mut allocator)
+    let units = [shared_carried, shared_carried].iter().into_array(&mut allocator)
+
+    let render_units = """
+{
+  "turn_above_mps": 0.3,
+  "units": [
+    {
+      "unit": "shared_kind_unit",
+      "standing": [
+        { "set": "a", "bodies": ["swordsman_bare", "swordsman_bare"] }
+      ],
+      "avatar_bodies": ["swordsman_bare", "swordsman_bare"]
+    }
+  ]
+}
+"""
+    let battle_dir = fixture::with_render_document(&mut allocator, "forms-shared-ranged-melee", "units.json", render_units)
+    let render_dir = path::join(&mut allocator, path::dir(&mut allocator, battle_dir), "render")
+    let mut hashed = digest::Digest.start()
+    let table = Forms.load(&mut allocator, render_dir, &rules, 30, troops.slice(0, troops.len()), units.slice(0, units.len()), &mut hashed) orelse err {
+        fixture::remove(&mut allocator, battle_dir)
+        panic("shared ranged+melee kind Forms.load failed: ${err}")
+    }
+    fixture::remove(&mut allocator, battle_dir)
+
+    let f_ranged = table.form_of(0, slot = 0)
+    let f_melee  = table.form_of(0, slot = 1)
+    assert(f_ranged != f_melee, "ranged and melee slots sharing a body kind must bake distinct forms")
+    assert(table.form_of(1, slot = 0) == f_ranged and table.form_of(1, slot = 1) == f_melee, "second entry reusing the same (kind, is_melee) pairs must hit the cache")
+
+    let ranged_form = &table.forms[f_ranged]
+    let melee_form  = &table.forms[f_melee]
+    assert(ranged_form.body == "swordsman_bare" and melee_form.body == "swordsman_bare", "both forms must reference swordsman_bare")
+    assert(ranged_form.edges == 0, "ranged slot form must expose 0 striking edges, got ${ranged_form.edges}")
+    assert(table.blow_reach_m(f_ranged, 0) == 0.0, "ranged slot form must have 0.0 blow_reach_m")
+    assert(melee_form.edges > 0, "melee slot form must retain striking edges")
+    assert(table.blow_reach_m(f_melee, 0) > 0.5, "melee slot form must retain full blow reach")
+    assert((ranged_form.stills + ranged_form.moveds > 0) and (melee_form.stills + melee_form.moveds > 0), "both forms must preserve body solids")
+}
+
+// Verifies Forms.load reach_target resolution: reusing an already-baked form, baking a validation-only form without
+// altering widest_m/farthest_m when the target kind is not worn by any troop, defaulting to "swordsman" when omitted,
+// and failing closed when the fallback "swordsman" kind is missing, mounted, or carries a standard.
+#alloc fn test_forms_load_reach_target_reuse_validation_only_bounds_and_refusals() {
+    let mut arena     = #alloc mem::Arena.create(128 * mem::MB)
+    let mut allocator = mut arena.allocator()
+    let mut init_hash = digest::Digest.start()
+    let rules = melee::Rules.load(&mut allocator, "content/battle", 30, &mut init_hash) orelse err {
+        panic("melee load failed: ${err}")
+    }
+    let spear  = weapon_index(&rules, "spear")
+    let sets   = ["hood"].iter().into_array(&mut allocator)
+    let troops = [
+        shape_units::TroopRef(id = "spearman", first = 0, sets = sets.slice(0, 1), captain = 1, bearer = none),
+    ].iter().into_array(&mut allocator)
+    let units = [
+        shape_units::Carried.single(shield = true, weapon = spear),
+        shape_units::Carried.single(shield = true, weapon = spear),
+    ].iter().into_array(&mut allocator)
+
+    // 1. Explicit reach_target reusing the already-baked spearman form establishes baseline troop bounds.
+    let reused_units = """
+{
+  "turn_above_mps": 0.3,
+  "reach_target": "spearman",
+  "units": [
+    { "unit": "spearman", "standing": [{ "set": "hood", "body": "spearman" }], "avatar": "spearman_captain" }
+  ]
+}
+"""
+    let dir_reused    = fixture::with_render_document(&mut allocator, "forms-rt-reuse", "units.json", reused_units)
+    let render_reused = path::join(&mut allocator, path::dir(&mut allocator, dir_reused), "render")
+    let mut hash_reused = digest::Digest.start()
+    let base = Forms.load(&mut allocator, render_reused, &rules, 30, troops.slice(0, troops.len()), units.slice(0, units.len()), &mut hash_reused) orelse err {
+        fixture::remove(&mut allocator, dir_reused)
+        panic("reused reach_target Forms.load failed: ${err}")
+    }
+    fixture::remove(&mut allocator, dir_reused)
+    assert(base.reach_target == base.form_of(0) and base.forms[base.reach_target].body == "spearman", "reach_target must reuse existing spearman melee form")
+
+    // 2. Omitting reach_target on a spearman-only roster falls back to baking "swordsman" validation-only
+    //    (used_for_melee = false -> 0 edges) without changing widest_m or farthest_m.
+    let fallback_units = """
+{
+  "turn_above_mps": 0.3,
+  "units": [
+    { "unit": "spearman", "standing": [{ "set": "hood", "body": "spearman" }], "avatar": "spearman_captain" }
+  ]
+}
+"""
+    let dir_fb    = fixture::with_render_document(&mut allocator, "forms-rt-fallback", "units.json", fallback_units)
+    let render_fb = path::join(&mut allocator, path::dir(&mut allocator, dir_fb), "render")
+    let mut hash_fb = digest::Digest.start()
+    let fallback = Forms.load(&mut allocator, render_fb, &rules, 30, troops.slice(0, troops.len()), units.slice(0, units.len()), &mut hash_fb) orelse err {
+        fixture::remove(&mut allocator, dir_fb)
+        panic("fallback swordsman Forms.load failed: ${err}")
+    }
+    fixture::remove(&mut allocator, dir_fb)
+    assert(fallback.forms[fallback.reach_target].body == "swordsman", "omitted reach_target must fall back to swordsman")
+    assert(fallback.forms[fallback.reach_target].edges == 0, "validation-only reach_target must bake with used_for_melee = false (0 edges)")
+    assert(fallback.widest_m == base.widest_m and fallback.farthest_m == base.farthest_m, "validation-only reach_target must not alter widest_m or farthest_m")
+
+    // 3. Even an oversized validation-only reach_target body must not alter widest_m or farthest_m.
+    let bodies_src = os::read_text(&mut allocator, "content/render/bodies.json") orelse panic("read bodies.json failed")
+    let wide_body  = """
+    {
+      "id": "wide_target",
+      "stride_m": 1.4,
+      "full_gait_mps": 1.5,
+      "bob_m": 0.02,
+      "face_groups": ["warrior"],
+      "idle_profile": "human",
+      "forms": [
+        {
+          "blocks": [
+            { "colour": "skin",  "surface": "face",  "size": [0.30, 0.30, 0.30], "pivot": [0.0, 1.50, 0.0], "centre": [0.0, 0.15, 0.0], "tilt_deg": 0.0, "swing_deg": 0.0, "swing_phase_deg": 0.0, "idle": "head" },
+            { "colour": "cloth", "surface": "cloth", "size": [4.00, 0.66, 4.00], "pivot": [0.0, 0.84, 0.0], "centre": [0.0, 0.33, 0.0], "tilt_deg": 0.0, "swing_deg": 0.0, "swing_phase_deg": 0.0, "idle": "torso" }
+          ]
+        },
+        {
+          "blocks": [
+            { "colour": "cloth", "surface": "cloth", "size": [4.00, 1.50, 4.00], "pivot": [0.0, 0.0, 0.0], "centre": [0.0, 0.75, 0.0], "tilt_deg": 0.0, "swing_deg": 0.0, "swing_phase_deg": 0.0 }
+          ]
+        },
+        {
+          "blocks": [
+            { "colour": "cloth", "surface": "cloth", "size": [4.00, 1.80, 4.00], "pivot": [0.0, 0.0, 0.0], "centre": [0.0, 0.90, 0.0], "tilt_deg": 0.0, "swing_deg": 0.0, "swing_phase_deg": 0.0 }
+          ]
+        }
+      ]
+    },
+"""
+    let bodies_wide = replace_once(
+        &mut allocator,
+        replace_once(&mut allocator, bodies_src, "  \"bodies\": [\n", fmt(&mut allocator, "  \"bodies\": [\n${wide_body}")),
+        "  \"kinds\": [\n",
+        "  \"kinds\": [\n    { \"id\": \"wide_target\", \"mounts\": [{ \"body\": \"wide_target\", \"offset\": [0.0, 0.0, 0.0], \"walks\": true }] },\n",
+    )
+    let wide_units = """
+{
+  "turn_above_mps": 0.3,
+  "reach_target": "wide_target",
+  "units": [
+    { "unit": "spearman", "standing": [{ "set": "hood", "body": "spearman" }], "avatar": "spearman_captain" }
+  ]
+}
+"""
+    let dir_wide    = fixture::with_render_document(&mut allocator, "forms-rt-wide", "bodies.json", bodies_wide)
+    let render_wide = path::join(&mut allocator, path::dir(&mut allocator, dir_wide), "render")
+    os::write_file(path::join(&mut allocator, render_wide, "units.json"), wide_units.as_bytes()) orelse panic("write wide units failed")
+    let mut hash_wide = digest::Digest.start()
+    let wide = Forms.load(&mut allocator, render_wide, &rules, 30, troops.slice(0, troops.len()), units.slice(0, units.len()), &mut hash_wide) orelse err {
+        fixture::remove(&mut allocator, dir_wide)
+        panic("wide validation-only reach_target failed: ${err}")
+    }
+    fixture::remove(&mut allocator, dir_wide)
+    assert(wide.forms[wide.reach_target].core_m > 2.0, "wide_target itself must have large core_m > 2.0")
+    assert(wide.widest_m == base.widest_m and wide.farthest_m == base.farthest_m, "oversized validation-only reach_target must leave widest_m and farthest_m unchanged")
+
+    // 4. Fallback "swordsman" missing, mounted, or standard-bearing fails closed naming "reach_target".
+    let sw_kind_needle = "    {\n      \"id\": \"swordsman\",\n      \"mounts\": [\n        { \"body\": \"swordsman\", \"offset\": [0.0, 0.0, 0.0], \"walks\": true }\n      ]\n    },"
+    for bad in [
+        struct(
+            name = "forms-rt-missing",
+            text = replace_once(&mut allocator, bodies_src, sw_kind_needle, "    {\n      \"id\": \"swordsman_other\",\n      \"mounts\": [\n        { \"body\": \"swordsman\", \"offset\": [0.0, 0.0, 0.0], \"walks\": true }\n      ]\n    },"),
+            says = "name a standing foot body kind in units.json for drawn-reach validation",
+        ),
+        struct(
+            name = "forms-rt-mounted",
+            text = replace_once(&mut allocator, bodies_src, sw_kind_needle, "    {\n      \"id\": \"swordsman\",\n      \"mounts\": [\n        { \"body\": \"horse\", \"offset\": [0.0, 0.0, 0.0], \"walks\": true },\n        { \"body\": \"swordsman\", \"offset\": [0.0, 0.6, -0.1], \"walks\": false }\n      ]\n    },"),
+            says = "name an unmounted standing foot kind",
+        ),
+        struct(
+            name = "forms-rt-standard",
+            text = replace_once(&mut allocator, bodies_src, sw_kind_needle, "    {\n      \"id\": \"swordsman\",\n      \"mounts\": [\n        { \"body\": \"standard_bearer\", \"offset\": [0.0, 0.0, 0.0], \"walks\": true }\n      ]\n    },"),
+            says = "name a kind that carries no standard",
+        ),
+    ] {
+        let dir_bad    = fixture::with_render_document(&mut allocator, bad.name, "bodies.json", bad.text)
+        let render_bad = path::join(&mut allocator, path::dir(&mut allocator, dir_bad), "render")
+        os::write_file(path::join(&mut allocator, render_bad, "units.json"), fallback_units.as_bytes()) orelse panic("write fallback units failed")
+        let mut hash_bad = digest::Digest.start()
+        let mut said_bad = ""
+        let _ = Forms.load(&mut allocator, render_bad, &rules, 30, troops.slice(0, troops.len()), units.slice(0, units.len()), &mut hash_bad) orelse err {
+            set said_bad = fmt(&mut allocator, "${err}")
+            base
+        }
+        fixture::remove(&mut allocator, dir_bad)
+        assert(said_bad.contains("reach_target") and said_bad.contains(bad.says), "${bad.name}: expected 'reach_target' and '${bad.says}', got '${said_bad}'")
+    }
+
+    // 5. Reusing an already-baked non-melee (ranged) form via kind_form[target_kind * 2] when no melee form of that
+    //    kind exists, and enforcing BAKE_BYTES_MOST specifically on a validation-only reach_target before allocation.
+    let ranged_only = shape_units::Carried(
+        shield       = false,
+        weapon_count = 1,
+        weapons      = [WEAPON_SLOTS_MOST]shape_units::WeaponRef(fill = shape_units::WeaponRef.ranged()),
+    )
+    let ranged_units      = [ranged_only, ranged_only].iter().into_array(&mut allocator)
+    let reused_ranged_doc = """
+{
+  "turn_above_mps": 0.3,
+  "reach_target": "swordsman",
+  "units": [
+    { "unit": "spearman", "standing": [{ "set": "hood", "body": "swordsman" }], "avatar": "swordsman" }
+  ]
+}
+"""
+    let dir_ranged    = fixture::with_render_document(&mut allocator, "forms-rt-ranged-reuse", "units.json", reused_ranged_doc)
+    let render_ranged = path::join(&mut allocator, path::dir(&mut allocator, dir_ranged), "render")
+    let mut hash_ranged = digest::Digest.start()
+    let reused_ranged = Forms.load(&mut allocator, render_ranged, &rules, 30, troops.slice(0, troops.len()), ranged_units.slice(0, ranged_units.len()), &mut hash_ranged) orelse err {
+        fixture::remove(&mut allocator, dir_ranged)
+        panic("ranged reach_target reuse failed: ${err}")
+    }
+    fixture::remove(&mut allocator, dir_ranged)
+    assert(reused_ranged.forms.len() == 1 and reused_ranged.reach_target == reused_ranged.form_of(0), "reach_target must reuse already-baked non-melee form without baking a duplicate")
+    assert(reused_ranged.forms[reused_ranged.reach_target].edges == 0, "reused non-melee form keeps 0 striking edges")
+
+    // Unrigged ranged troop (`wide_target`, 1 pose) fits trivially in BAKE_BYTES_MOST during the troop loop, so
+    // exceeding BAKE_BYTES_MOST here proves pre-allocation budget enforcement on the validation-only reach_target path.
+    let mut tight_arena = #alloc mem::Arena.create(16 * mem::MB)
+    let mut tight_alloc = mut tight_arena.allocator()
+    let poses_src = os::read_text(&mut tight_alloc, "content/render/poses.json") orelse panic("read poses.json failed")
+    let unrigged_units = """
+{
+  "turn_above_mps": 0.3,
+  "units": [
+    { "unit": "spearman", "standing": [{ "set": "hood", "body": "wide_target" }], "avatar": "wide_target" }
+  ]
+}
+"""
+    let dir_budget    = fixture::with_render_document(&mut tight_alloc, "forms-rt-budget", "poses.json", replace_once(&mut tight_alloc, poses_src, "\"recover_ms\": 300,", "\"recover_ms\": 5000,"))
+    let render_budget = path::join(&mut tight_alloc, path::dir(&mut tight_alloc, dir_budget), "render")
+    os::write_file(path::join(&mut tight_alloc, render_budget, "bodies.json"), bodies_wide.as_bytes())   orelse panic("write bodies_wide failed")
+    os::write_file(path::join(&mut tight_alloc, render_budget, "units.json"), unrigged_units.as_bytes()) orelse panic("write unrigged units failed")
+    let mut hash_budget = digest::Digest.start()
+    let mut said_budget = ""
+    let _ = Forms.load(&mut tight_alloc, render_budget, &rules, 240, troops.slice(0, troops.len()), ranged_units.slice(0, ranged_units.len()), &mut hash_budget) orelse err {
+        set said_budget = fmt(&mut tight_alloc, "${err}")
+        reused_ranged
+    }
+    fixture::remove(&mut tight_alloc, dir_budget)
+    assert(said_budget.contains("keep baked contact tables within"), "validation-only reach_target exceeding BAKE_BYTES_MOST must fail closed before allocation, got '${said_budget}'")
+}
+
+// A block with IdlePart.Head carried by the `trunk` limb must bake as Part.Head (never Part.Trunk), while
+// IdlePart.Torso on `trunk` stays Part.Trunk, and a mounted `leans` rig bakes deterministically at full lean.
+#alloc fn test_part_of_head_on_trunk_and_leans_full_lean_baking() {
+    let mut arena     = #alloc mem::Arena.create(128 * mem::MB)
+    let mut allocator = mut arena.allocator()
+    let mut init_hash = digest::Digest.start()
+    let rules = melee::Rules.load(&mut allocator, "content/battle", 30, &mut init_hash) orelse err {
+        panic("melee load failed: ${err}")
+    }
+    let bodies_src = os::read_text(&mut allocator, "content/render/bodies.json") orelse panic("read bodies.json failed")
+    let poses_src  = os::read_text(&mut allocator, "content/render/poses.json")  orelse panic("read poses.json failed")
+
+    // Tag rider's first head block with `"limb": "trunk"` AND add `"leans"` to `lance` (mounted `rider`/`rider_captain`).
+    let bodies_mod = {
+        let split_rider = bodies_src.split_once("\"id\": \"rider\",")        orelse panic("rider body missing")
+        let split_head  = split_rider.after.split_once("\"idle\": \"head\"") orelse panic("rider head block missing")
+        fmt(&mut allocator, "${split_rider.before}\"id\": \"rider\",${split_head.before}\"limb\": \"trunk\", \"idle\": \"head\", \"lies_as\": \"head\"${split_head.after}")
+    }
+    let poses_mod = replace_once(
+        &mut allocator,
+        poses_src,
+        "\"id\": \"lance\",",
+        "\"id\": \"lance\",\n      \"leans\": { \"limb\": \"trunk\", \"from_deg\": 25.0, \"to_deg\": 50.0 },",
+    )
+
+    let roster = ShippedRoster.load(&mut allocator, &rules)
+    let dir    = fixture::with_render_document(&mut allocator, "forms-head-on-trunk", "bodies.json", bodies_mod)
+    let rdir   = path::join(&mut allocator, path::dir(&mut allocator, dir), "render")
+    os::write_file(path::join(&mut allocator, rdir, "poses.json"), poses_mod.as_bytes()) orelse panic("write poses_mod failed")
+
+    let mut hash_a = digest::Digest.start()
+    let forms_a = Forms.load(&mut allocator, rdir, &rules, 30, roster.troops.slice(0, roster.troops.len()), roster.units.slice(0, roster.units.len()), &mut hash_a) orelse err {
+        fixture::remove(&mut allocator, dir)
+        panic("forms load with head-on-trunk + leans failed: ${err}")
+    }
+    let baked_a = baked_forms_hash(&forms_a)
+
+    // Reloading the identical fixture must yield bit-identical content digest and baked tables.
+    let reload_b = {
+        let mut arena_b = #alloc mem::Arena.create(64 * mem::MB)
+        let mut alloc_b = mut arena_b.allocator()
+        let mut hash_b  = digest::Digest.start()
+        let forms_b = Forms.load(&mut alloc_b, rdir, &rules, 30, roster.troops.slice(0, roster.troops.len()), roster.units.slice(0, roster.units.len()), &mut hash_b) orelse err {
+            fixture::remove(&mut allocator, dir)
+            panic("second forms load with head-on-trunk + leans failed: ${err}")
+        }
+        struct(digest = hash_b.value(), baked = baked_forms_hash(&forms_b))
+    }
+    assert(hash_a.value() == reload_b.digest, "forms content digest with leans must be deterministic across loads")
+    assert(baked_a == reload_b.baked, "baked Forms tables with leans must be deterministic across loads")
+
+    // Loading the same bodies_mod without `"leans"` must bake bit-identically (full authored lean, share == 1.0).
+    os::write_file(path::join(&mut allocator, rdir, "poses.json"), poses_src.as_bytes()) orelse {
+        fixture::remove(&mut allocator, dir)
+        panic("write poses_src failed")
+    }
+    let baked_no_lean = {
+        let mut arena_nl = #alloc mem::Arena.create(64 * mem::MB)
+        let mut alloc_nl = mut arena_nl.allocator()
+        let mut hash_nl  = digest::Digest.start()
+        let forms_nl = Forms.load(&mut alloc_nl, rdir, &rules, 30, roster.troops.slice(0, roster.troops.len()), roster.units.slice(0, roster.units.len()), &mut hash_nl) orelse err {
+            fixture::remove(&mut allocator, dir)
+            panic("forms load without leans failed: ${err}")
+        }
+        let nl_form = &forms_nl.forms[forms_nl.form_of(8)]
+        assert(forms_nl.rigs[nl_form.rig].leans == none, "unmodified lance rig must load without leans")
+        baked_forms_hash(&forms_nl)
+    }
+    fixture::remove(&mut allocator, dir)
+    assert(baked_a == baked_no_lean, "mounted leans rig must bake bit-identically at full authored lean")
+
+    let horse_form_idx = forms_a.form_of(8)
+    let horse_form     = &forms_a.forms[horse_form_idx]
+    let lance_rig      = &forms_a.rigs[horse_form.rig]
+    let trunk_idx      = lance_rig.limbs.index_of_where({ limb =>
+        limb.id == "trunk"
+    }) orelse panic("lance trunk limb missing")
+    assert(lance_rig.leans != none, "lance rig must load with leans")
+
+    let mut head_on_trunk  = 0
+    let mut trunk_on_trunk = 0
+    for block in &forms_a.blocks[horse_form_idx] {
+        if block.limb == trunk_idx {
+            if block.part == Part.Head {
+                set head_on_trunk += 1
+            } else if block.part == Part.Trunk {
+                set trunk_on_trunk += 1
+            }
+        }
+    }
+    assert(head_on_trunk >= 1, "head block carried by trunk must bake as Part.Head, got ${head_on_trunk}")
+    assert(trunk_on_trunk >= 1, "torso blocks carried by trunk must remain Part.Trunk, got ${trunk_on_trunk}")
+
+    // Direct unit check on part_of for Head, Torso, Arm, and None on trunk limb.
+    let rigs_slice = forms_a.rigs.slice(0, forms_a.rigs.len())
+    assert(part_of(rigs_slice, horse_form.rig, trunk_idx, shape_bodies::IdlePart.Head) == some(Part.Head), "part_of(trunk, Head) must return Part.Head")
+    assert(part_of(rigs_slice, horse_form.rig, trunk_idx, shape_bodies::IdlePart.Torso) == some(Part.Trunk), "part_of(trunk, Torso) must return Part.Trunk")
+    assert(part_of(rigs_slice, horse_form.rig, trunk_idx, shape_bodies::IdlePart.Arm) == some(Part.Trunk), "part_of(trunk, Arm) must return Part.Trunk")
+    assert(part_of(rigs_slice, horse_form.rig, trunk_idx, shape_bodies::IdlePart.None) == some(Part.Trunk), "part_of(trunk, None) must return Part.Trunk")
+}
+
+// Verifies 2-DOF mounted split (`Form.mounted`, `Form.seat`, `still_core_m`, `still_arm_m`, limb-separated `block.seat`),
+// agent-origin bound soundness (`core_m`, `far_m`, `widest_m`, `farthest_m`, `blow_reach_m`), `Span.far_m` & `span_far_m`
+// soundness across every shipped form/blow/tick/step + interpolated midpoints under L-SAG26UYNULBIZRSI, BAKE_BYTES_MOST
+// headroom (<= 16 MiB), and clean baking of a synthetic mounted unrigged kind.
+#alloc fn test_mounted_2dof_split_span_far_m_and_agent_bounds() {
+    let mut arena     = #alloc mem::Arena.create(128 * mem::MB)
+    let mut allocator = mut arena.allocator()
+    let mut hashed    = digest::Digest.start()
+    let rules = melee::Rules.load(&mut allocator, "content/battle", 30, &mut hashed) orelse err {
+        panic("melee load failed: ${err}")
+    }
+    let roster = ShippedRoster.load(&mut allocator, &rules)
+    let table  = Forms.load(&mut allocator, "content/render", &rules, 30, roster.troops.slice(0, roster.troops.len()), roster.units.slice(0, roster.units.len()), &mut hashed) orelse err {
+        panic("forms load failed: ${err}")
+    }
+
+    let bake_bytes = bake_bytes_needed(i64(table.forms.len()), i64(table.solids.len()), i64(table.fars.len()), i64(table.shafts.len()), i64(table.spans.len()), i64(table.pin_blocks.len()), i64(table.pin_parents.len()))
+    assert(table.forms.cap() == table.forms.len(), "forms cap (${table.forms.cap()}) must match len (${table.forms.len()})")
+    assert(table.solids.cap() == table.solids.len(), "solids cap (${table.solids.cap()}) must match len (${table.solids.len()})")
+    assert(table.balls.cap() == table.solids.len(), "balls cap (${table.balls.cap()}) must match solids len (${table.solids.len()})")
+    assert(table.pin_blocks.cap() == table.pin_blocks.len(), "pin_blocks cap (${table.pin_blocks.cap()}) must match len (${table.pin_blocks.len()})")
+    assert(table.pin_parents.cap() == table.pin_parents.len(), "pin_parents cap (${table.pin_parents.cap()}) must match len (${table.pin_parents.len()})")
+    assert(table.shafts.cap() == table.shafts.len(), "shafts cap (${table.shafts.cap()}) must match len (${table.shafts.len()})")
+    assert(table.fars.cap() == table.fars.len(), "fars cap (${table.fars.cap()}) must match len (${table.fars.len()})")
+    assert(table.cores.cap() == table.fars.len(), "cores cap (${table.cores.cap()}) must match fars len (${table.fars.len()})")
+    assert(table.arms.cap() == table.fars.len(), "arms cap (${table.arms.cap()}) must match fars len (${table.fars.len()})")
+    assert(table.spans.cap() == table.spans.len(), "spans cap (${table.spans.cap()}) must match len (${table.spans.len()})")
+    assert(table.edges.cap() == table.spans.len() * (STEPS_MOST + 1), "edges cap (${table.edges.cap()}) must match spans*(STEPS_MOST+1) (${table.spans.len() * (STEPS_MOST + 1)})")
+    assert(table.edges.len() <= table.edges.cap(), "edges len (${table.edges.len()}) exceeded cap (${table.edges.cap()})")
+    let allocated_bytes = (i64(table.forms.cap()) * i64(#sizeof(Form))) + (i64(table.solids.cap()) * i64(#sizeof(Solid))) + (i64(table.balls.cap()) * i64(#sizeof(Ball))) + (i64(table.pin_blocks.cap()) * i64(#sizeof(Block))) + (i64(table.pin_parents.cap()) * i64(#sizeof(Frame))) + (i64(table.shafts.cap()) * i64(#sizeof(Shaft))) + (i64(table.fars.cap() + table.cores.cap() + table.arms.cap()) * i64(#sizeof(f32))) + (i64(table.spans.cap()) * i64(#sizeof(Span))) + (i64(table.edges.cap()) * i64(#sizeof(Shaft)))
+    assert(allocated_bytes == bake_bytes, "independent allocated baked-table bytes (${allocated_bytes}) must match bake_bytes_needed (${bake_bytes})")
+    assert(allocated_bytes <= BAKE_BYTES_MOST, "shipped baked contact tables (${allocated_bytes} bytes) must fit within BAKE_BYTES_MOST (${BAKE_BYTES_MOST})")
+
+    let mut mounted_count     = 0
+    let mut foot_count        = 0
+    let mut spans_checked     = 0
+    let mut edge_samples      = 0
+    let mut underestimates    = 0
+    let mut worst_margin: f32 = 100.0
+    for form_idx, form in &table.forms {
+        let is_horse_kind = form.body.starts_with("horse")
+        assert(form.mounted == is_horse_kind, "form ${form.body}: expected mounted=${is_horse_kind}, got ${form.mounted}")
+        let seat_r = level(form.seat.x, form.seat.z)
+        if form.mounted {
+            set mounted_count += 1
+            assert(abs(form.seat.x) < 0.000001 and form.seat.y == 0.0 and abs(form.seat.z + 0.1) < 0.000001, "mounted ${form.body} seat expected (0,0,-0.1), got (${form.seat.x}, ${form.seat.y}, ${form.seat.z})")
+            assert(form.stills > 0 and form.moveds > 0, "mounted ${form.body} must have both horse/unparented stills and rider moveds")
+            assert(form.still_core_m > 0.5, "mounted ${form.body} still_core_m must cover horse, got ${form.still_core_m}")
+            let mut saw_unparented_rider = false
+            let mut saw_parented_rider   = false
+            for blk in &table.blocks[form_idx] {
+                if blk.limb >= 0 {
+                    set saw_parented_rider = true
+                    assert(blk.seat.x == 0.0 and blk.seat.z == 0.0 and blk.seat.y > 0.0, "mounted ${form.body} limb>=0 block must keep only vertical seat.y, got (${blk.seat.x}, ${blk.seat.y}, ${blk.seat.z})")
+                } else if blk.part != Part.Horse {
+                    set saw_unparented_rider = true
+                    assert(abs(blk.seat.z + 0.1) < 0.000001 and blk.seat.y > 0.0, "mounted ${form.body} unparented rider block must keep full mount.offset, got (${blk.seat.x}, ${blk.seat.y}, ${blk.seat.z})")
+                } else {
+                    assert(blk.seat.x == 0.0 and blk.seat.y == 0.0 and blk.seat.z == 0.0, "mounted ${form.body} horse block must have zero seat")
+                }
+            }
+            assert(saw_unparented_rider and saw_parented_rider, "mounted ${form.body} must exercise both unparented and parented rider blocks")
+        } else {
+            set foot_count += 1
+            assert(form.seat.x == 0.0 and form.seat.y == 0.0 and form.seat.z == 0.0, "foot ${form.body} seat must be zero")
+        }
+
+        // Verify agent-origin core_m, far_m, still_core_m, still_arm_m, widest_m, and farthest_m bounds.
+        let exact_still = {
+            let mut reach: f32 = 0.0
+            let mut core: f32  = 0.0
+            let mut arm: f32   = 0.0
+            for nth in 0..form.stills {
+                let solid = table.solid_at(form, 0, nth)
+                set reach = max(reach, reach_of(solid))
+                if solid.part == Part.Weapon {
+                    set arm = max(arm, ball_reach(solid))
+                } else {
+                    set core = max(core, ball_reach(solid))
+                }
+            }
+            struct(reach = reach, core = core, arm = arm)
+        }
+        assert(form.still_core_m == exact_still.core and form.still_arm_m == exact_still.arm, "${form.body}: still ball reaches mismatch")
+        let poses        = table.pose_count(form_idx)
+        let moved_bounds = {
+            let mut moved_reach: f32  = 0.0
+            let mut max_pose_far: f32 = 0.0
+            for pose in 0..poses {
+                let mut pose_core: f32 = if form.mounted then 0.0 else exact_still.core
+                let mut pose_arm: f32  = if form.mounted then 0.0 else exact_still.arm
+                for nth in form.stills..form.stills + form.moveds {
+                    let solid       = table.solid_at(form, pose, nth)
+                    set moved_reach = max(moved_reach, reach_of(solid))
+                    if solid.part == Part.Weapon {
+                        set pose_arm = max(pose_arm, ball_reach(solid))
+                    } else {
+                        set pose_core = max(pose_core, ball_reach(solid))
+                    }
+                }
+                assert(table.cores[form.far_first + pose] == pose_core, "${form.body} pose ${pose}: cores mismatch")
+                assert(table.arms[form.far_first + pose] == pose_arm, "${form.body} pose ${pose}: arms mismatch")
+                set max_pose_far = max(max_pose_far, table.fars[form.far_first + pose])
+            }
+            struct(moved_reach = moved_reach, max_pose_far = max_pose_far)
+        }
+        let expected_core = max(exact_still.reach, if form.moveds > 0 then moved_bounds.moved_reach + seat_r else 0.0)
+        let expected_far  = if form.shafts > 0 then moved_bounds.max_pose_far + seat_r else 0.0
+        assert(form.core_m >= expected_core, "${form.body}: core_m=${form.core_m} < expected ${expected_core}")
+        assert(form.far_m >= expected_far, "${form.body}: far_m=${form.far_m} < expected ${expected_far}")
+        assert(table.widest_m >= form.core_m and table.farthest_m >= form.far_m, "${form.body}: table widest/farthest must dominate form bounds")
+
+        // Verify Span.far_m and Forms.span_far_m across every blow slot, strike tick, piece, step, and midpoint.
+        let stance = &table.stances[form.rig]
+        for slot in 0..stance.kinds.len() {
+            let blow_reach = table.blow_reach_m(form_idx, slot)
+            assert(form.far_m >= blow_reach, "${form.body} slot ${slot}: form.far_m=${form.far_m} < blow_reach_m=${blow_reach}")
+            assert(table.farthest_m >= blow_reach, "${form.body} slot ${slot}: farthest_m=${table.farthest_m} < blow_reach_m=${blow_reach}")
+            for tick in 0..table.timing.strike {
+                let tick_far = table.span_far_m(form, slot, tick)
+                assert(tick_far > 0.0, "${form.body} slot ${slot} tick ${tick}: span_far_m must be positive")
+                assert(blow_reach >= tick_far, "${form.body} slot ${slot} tick ${tick}: blow_reach_m=${blow_reach} < span_far_m=${tick_far}")
+                assert(form.far_m >= tick_far, "${form.body} slot ${slot} tick ${tick}: form.far_m=${form.far_m} < span_far_m=${tick_far}")
+                assert(table.farthest_m >= tick_far, "${form.body} slot ${slot} tick ${tick}: farthest_m=${table.farthest_m} < span_far_m=${tick_far}")
+                for piece in 0..form.edges {
+                    let span = table.span_at(form, slot, tick, piece)
+                    set spans_checked += 1
+                    for step in 0..=span.steps {
+                        let edge    = table.edges[span.first + step]
+                        let samples = if step < span.steps {
+                            let next = table.edges[span.first + step + 1]
+                            [edge, between(&edge, &next, 0.5)]
+                        } else {
+                            [edge, edge]
+                        }
+                        let sample_count = if step < span.steps then 2 else 1
+                        for s_idx in 0..sample_count {
+                            let sample   = &samples[s_idx]
+                            let edge_rad = (SQRT_3 * sample.thin) + (broad(sample) - sample.thin) + BOUND_EPS_M
+                            let exact_r  = max(level(sample.butt.x, sample.butt.z), level(sample.tip.x, sample.tip.z)) + edge_rad
+                            set edge_samples += 1
+                            if span.far_m < exact_r {
+                                set underestimates += 1
+                            }
+                            set worst_margin = min(worst_margin, span.far_m - exact_r)
+                            // Check agent-origin worst-case orientation across 8 relative horse/rider yaw angles.
+                            for ang_idx in 0..8 {
+                                let angle   = f32(ang_idx) * (3.14159265 / 4.0)
+                                let cos_ang = trig::cosine(angle)
+                                let sin_ang = trig::sine(angle)
+                                let butt_x  = form.seat.x + (cos_ang * sample.butt.x) + (sin_ang * sample.butt.z)
+                                let butt_z  = form.seat.z - (sin_ang * sample.butt.x) + (cos_ang * sample.butt.z)
+                                let tip_x   = form.seat.x + (cos_ang * sample.tip.x) + (sin_ang * sample.tip.z)
+                                let tip_z   = form.seat.z - (sin_ang * sample.tip.x) + (cos_ang * sample.tip.z)
+                                let agent_r = max(level(butt_x, butt_z), level(tip_x, tip_z)) + edge_rad
+                                if tick_far < agent_r {
+                                    set underestimates += 1
+                                }
+                                set worst_margin = min(worst_margin, tick_far - agent_r)
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+    assert(mounted_count == 3 and foot_count >= 6, "expected 3 shipped mounted kinds and >= 6 foot kinds, got mounted=${mounted_count} foot=${foot_count}")
+    assert(underestimates == 0, "Span.far_m / Forms.span_far_m had ${underestimates} underestimates")
+    println("proof forms 2-DOF & Span.far_m: ${mounted_count} mounted, ${foot_count} foot, ${spans_checked} spans, ${edge_samples} edge/midpoint samples, underestimates=${underestimates}, min_margin=${worst_margin * 1000.0} mm, allocated_bytes=${allocated_bytes} (forms=${table.forms.cap()}*${#sizeof(Form)}) / ${BAKE_BYTES_MOST}")
+
+    // Synthetic mounted unrigged kind (2 mounts: horse + unrigged body, ranged slot): bakes cleanly with stills only.
+    let bodies_src = os::read_text(&mut allocator, "content/render/bodies.json") orelse panic("read bodies.json failed")
+    let static_rider_body = """
+    {
+      "id": "static_mounted_archer",
+      "stride_m": 1.3,
+      "full_gait_mps": 1.8,
+      "bob_m": 0.0,
+      "face_groups": [],
+      "idle_profile": "human",
+      "forms": [
+        {
+          "blocks": [
+            { "colour": "cloth", "surface": "cloth", "size": [0.46, 0.64, 0.28], "pivot": [0.0, 0.85, 0.0], "centre": [0.0, 0.32, 0.0], "tilt_deg": 0.0, "swing_deg": 0.0, "swing_phase_deg": 0.0, "idle": "torso" },
+            { "colour": "skin",  "surface": "cloth", "size": [0.28, 0.28, 0.28], "pivot": [0.0, 1.50, 0.0], "centre": [0.0, 0.14, 0.0], "tilt_deg": 0.0, "swing_deg": 0.0, "swing_phase_deg": 0.0, "idle": "head" }
+          ]
+        },
+        {
+          "blocks": [
+            { "colour": "cloth", "surface": "cloth", "size": [0.46, 0.64, 0.28], "pivot": [0.0, 0.85, 0.0], "centre": [0.0, 0.32, 0.0], "tilt_deg": 0.0, "swing_deg": 0.0, "swing_phase_deg": 0.0, "idle": "torso" },
+            { "colour": "skin",  "surface": "cloth", "size": [0.28, 0.28, 0.28], "pivot": [0.0, 1.50, 0.0], "centre": [0.0, 0.14, 0.0], "tilt_deg": 0.0, "swing_deg": 0.0, "swing_phase_deg": 0.0, "idle": "head" }
+          ]
+        },
+        {
+          "blocks": [
+            { "colour": "cloth", "surface": "cloth", "size": [0.46, 0.64, 0.28], "pivot": [0.0, 0.85, 0.0], "centre": [0.0, 0.32, 0.0], "tilt_deg": 0.0, "swing_deg": 0.0, "swing_phase_deg": 0.0, "idle": "torso" },
+            { "colour": "skin",  "surface": "cloth", "size": [0.28, 0.28, 0.28], "pivot": [0.0, 1.50, 0.0], "centre": [0.0, 0.14, 0.0], "tilt_deg": 0.0, "swing_deg": 0.0, "swing_phase_deg": 0.0, "idle": "head" }
+          ]
+        }
+      ]
+    },
+    {
+      "id": "swordsman","""
+    let mounted_unrigged_kind = """
+    {
+      "id": "horse_unrigged",
+      "mounts": [
+        { "body": "horse", "offset": [0.0, 0.0, 0.0], "walks": true },
+        { "body": "static_mounted_archer", "offset": [0.0, 0.6, -0.1], "walks": false }
+      ]
+    },
+    {
+      "id": "swordsman","""
+    let bodies_mod1 = replace_once(&mut allocator, bodies_src, "    {\n      \"id\": \"swordsman\",", static_rider_body)
+    let bodies_mod2 = replace_once(&mut allocator, bodies_mod1, "    {\n      \"id\": \"swordsman\",\n      \"mounts\":", replace_once(&mut allocator, mounted_unrigged_kind, "      \"id\": \"swordsman\",", "      \"id\": \"swordsman\",\n      \"mounts\":"))
+    let synth_units = """
+{
+  "turn_above_mps": 0.3,
+  "reach_target": "swordsman",
+  "units": [
+    { "unit": "horseman", "standing": [{ "set": "mail", "body": "horse_unrigged" }], "avatar": "horse_unrigged" }
+  ]
+}
+"""
+    let ranged_only = shape_units::Carried(
+        shield       = false,
+        weapon_count = 1,
+        weapons      = [WEAPON_SLOTS_MOST]shape_units::WeaponRef(fill = shape_units::WeaponRef.ranged()),
+    )
+    let synth_sets    = ["mail"].iter().into_array(&mut allocator)
+    let synth_troops  = [shape_units::TroopRef(id = "horseman", first = 0, sets = synth_sets.slice(0, 1), captain = 1, bearer = none)].iter().into_array(&mut allocator)
+    let synth_carried = [ranged_only, ranged_only].iter().into_array(&mut allocator)
+    let dir_u = fixture::with_render_document(&mut allocator, "forms-mounted-unrigged", "bodies.json", bodies_mod2)
+    let rdir_u        = path::join(&mut allocator, path::dir(&mut allocator, dir_u), "render")
+    os::write_file(path::join(&mut allocator, rdir_u, "units.json"), synth_units.as_bytes()) orelse panic("write synth units failed")
+    let mut hash_u = digest::Digest.start()
+    let forms_u = Forms.load(&mut allocator, rdir_u, &rules, 30, synth_troops.slice(0, 1), synth_carried.slice(0, 2), &mut hash_u) orelse err {
+        fixture::remove(&mut allocator, dir_u)
+        panic("mounted unrigged load failed: ${err}")
+    }
+    fixture::remove(&mut allocator, dir_u)
+    let u_idx  = forms_u.form_of(0)
+    let u_form = &forms_u.forms[u_idx]
+    assert(u_form.mounted and u_form.rig == -1 and u_form.stills > 0 and u_form.moveds == 0 and u_form.shafts == 0 and u_form.edges == 0, "mounted unrigged kind must bake all solids as stills with rig=-1")
+    assert(u_form.seat.x == 0.0 and u_form.seat.y == 0.0 and u_form.seat.z == 0.0, "mounted unrigged kind must have zero seat")
+    assert(u_form.still_core_m > 0.5 and u_form.core_m > 0.5 and u_form.far_m == 0.0, "mounted unrigged kind must bound stills and keep 0 far_m")
+    assert(forms_u.span_far_m(u_form, 0, 0) == 0.0 and forms_u.blow_reach_m(u_idx, 0) == 0.0, "mounted unrigged kind must have 0 span_far_m and 0 blow_reach_m")
+}
+
+// Regression for M2: verifies that BAKE_BYTES_MOST includes `total_forms * #sizeof(Form)` on BOTH incremental checks
+// (the `troops_staged` loop AND the validation-only `reach_target` branch) using a near-limit fixture where non-Form
+// bytes stay <= BAKE_BYTES_MOST yet adding `2 * #sizeof(Form)` tips total bytes strictly over BAKE_BYTES_MOST, plus a
+// positive control 1 recover tick below the boundary verifying actual array capacities match the budget.
+#alloc fn test_bake_budget_counts_form_array_near_limit() {
+    let mut arena     = #alloc mem::Arena.create(64 * mem::MB)
+    let mut allocator = mut arena.allocator()
+    let mut init_hash = digest::Digest.start()
+    let rules = melee::Rules.load(&mut allocator, "content/battle", 30, &mut init_hash) orelse err {
+        panic("melee load failed: ${err}")
+    }
+
+    let form_sz       = i64(#sizeof(Form))
+    let solid_ball_sz = i64(#sizeof(Solid) + #sizeof(Ball))
+    let pose_f32_sz   = i64(3 * #sizeof(f32))
+    let pose_bytes    = solid_ball_sz + pose_f32_sz   // 1 moved solid + 3 pose f32s, 0 shafts, 0 spans
+    let step_bytes    = 5 * pose_bytes                // 1 blow, 4 guards => 5 poses per recover tick
+    let extra_stills  = int((form_sz / solid_ball_sz) + 2)
+    let rt_non_form   = (i64(extra_stills) * solid_ball_sz) + pose_f32_sz
+    assert(rt_non_form > form_sz and ((2 * form_sz) > solid_ball_sz), "near-limit budget arithmetic requires rt_non_form > form_sz and 2*form_sz > solid_ball_sz")
+
+    let wind_up         = i64(rules.wind_up_ticks)
+    let max_pose_budget = BAKE_BYTES_MOST - rt_non_form - solid_ball_sz
+    let max_ticks_total = max_pose_budget / step_bytes
+    let recover         = int(max_ticks_total - 1 - wind_up)
+    let pose_n          = 5 * (1 + wind_up + i64(recover))
+    let base_non_form   = (pose_n * pose_bytes) + solid_ball_sz + rt_non_form
+    let rem             = BAKE_BYTES_MOST - base_non_form
+    let filler_stills   = 1 + int(rem / solid_ball_sz)
+    let non_form_0      = (pose_n * pose_bytes) + (i64(filler_stills) * solid_ball_sz)
+    let non_form_total  = non_form_0 + rt_non_form
+    let total_with_form = non_form_total + (2 * form_sz)
+    assert(non_form_total <= BAKE_BYTES_MOST, "fixture non_form_total (${non_form_total}) must stay <= BAKE_BYTES_MOST (${BAKE_BYTES_MOST})")
+    assert(total_with_form > BAKE_BYTES_MOST, "fixture total_with_form (${total_with_form}) must exceed BAKE_BYTES_MOST (${BAKE_BYTES_MOST})")
+    assert((non_form_0 + form_sz) <= BAKE_BYTES_MOST, "form 0 alone (${non_form_0 + form_sz}) must fit within BAKE_BYTES_MOST so validation-only reach_target tips the budget")
+
+    // Build synthetic bodies.json with `filler` (1 moved + filler_stills separated stills) and `extra` (extra_stills stills).
+    let filler_blocks = {
+        let mut buf = String.with_cap(&mut allocator, 2048)
+        mut buf.push_str(&mut allocator, "{ \"colour\": \"skin\", \"surface\": \"face\", \"size\": [0.4, 0.4, 0.4], \"pivot\": [0.0, 1.6, 0.0], \"centre\": [0.0, 0.0, 0.0], \"tilt_deg\": 0.0, \"swing_deg\": 0.0, \"swing_phase_deg\": 0.0, \"limb\": \"trunk\", \"idle\": \"head\" }")
+        for idx in 0..filler_stills {
+            let pos_x = f32(idx) * 2.0
+            mut buf.push_str(&mut allocator, fmt(&mut allocator, ",\n            { \"colour\": \"cloth\", \"surface\": \"cloth\", \"size\": [0.4, 0.4, 0.4], \"pivot\": [${pos_x}, 1.0, 0.0], \"centre\": [0.0, 0.0, 0.0], \"tilt_deg\": 0.0, \"swing_deg\": 0.0, \"swing_phase_deg\": 0.0, \"idle\": \"torso\" }"))
+        }
+        buf.as_str()
+    }
+    let extra_blocks = {
+        let mut buf = String.with_cap(&mut allocator, 1024)
+        for idx in 0..extra_stills {
+            let pos_x = f32(idx) * 2.0
+            let sep   = if idx == 0 then "" else ",\n            "
+            mut buf.push_str(&mut allocator, fmt(&mut allocator, "${sep}{ \"colour\": \"cloth\", \"surface\": \"cloth\", \"size\": [0.4, 0.4, 0.4], \"pivot\": [${pos_x}, 1.0, 0.0], \"centre\": [0.0, 0.0, 0.0], \"tilt_deg\": 0.0, \"swing_deg\": 0.0, \"swing_phase_deg\": 0.0, \"idle\": \"torso\" }"))
+        }
+        buf.as_str()
+    }
+    let bodies_head = """
+{
+  "bodies": [
+    {
+      "id": "filler",
+      "stride_m": 1.4,
+      "full_gait_mps": 1.5,
+      "bob_m": 0.0,
+      "face_groups": ["warrior"],
+      "idle_profile": "human",
+      "forms": [
+        {
+          "blocks": [
+"""
+    let bodies_mid = """
+          ]
+        }
+      ]
+    },
+    {
+      "id": "extra",
+      "stride_m": 1.4,
+      "full_gait_mps": 1.5,
+      "bob_m": 0.0,
+      "face_groups": [],
+      "idle_profile": "human",
+      "forms": [
+        {
+          "blocks": [
+"""
+    let bodies_tail = """
+          ]
+        }
+      ]
+    }
+  ],
+  "kinds": [
+    { "id": "filler", "mounts": [{ "body": "filler", "offset": [0.0, 0.0, 0.0], "walks": true }] },
+    { "id": "extra",  "mounts": [{ "body": "extra",  "offset": [0.0, 0.0, 0.0], "walks": true }] }
+  ]
+}
+"""
+    let bodies_doc = {
+        let mut doc = String.with_cap(&mut allocator, 4096)
+        mut doc.push_str(&mut allocator, bodies_head)
+        mut doc.push_str(&mut allocator, filler_blocks)
+        mut doc.push_str(&mut allocator, "\n")
+        mut doc.push_str(&mut allocator, bodies_mid)
+        mut doc.push_str(&mut allocator, extra_blocks)
+        mut doc.push_str(&mut allocator, "\n")
+        mut doc.push_str(&mut allocator, bodies_tail)
+        doc.as_str()
+    }
+    let poses_doc = """
+{
+  "strike_share": 0.4,
+  "recover_ms": 1000,
+  "glide_ms": 100,
+  "rest_ms": 200,
+  "rest_within_m": 40.0,
+  "spring_share": 0.2,
+  "spring_ms": 100,
+  "parry_ms": 100,
+  "parry_clear_m": 0.1,
+  "parry_short_m": 0.1,
+  "rigs": [
+    {
+      "id": "filler_rig",
+      "bodies": ["filler"],
+      "limbs": [
+        { "id": "trunk", "joint_m": [0.0, 1.0, 0.0] }
+      ],
+      "blows": [
+        {
+          "kind": "chop",
+          "wind_up": [],
+          "strike":  []
+        }
+      ],
+      "guards": [
+        { "aim": "high",  "pose": [] },
+        { "aim": "low",   "pose": [] },
+        { "aim": "left",  "pose": [] },
+        { "aim": "right", "pose": [] }
+      ]
+    }
+  ]
+}
+"""
+    let units_troop_loop = """
+{
+  "turn_above_mps": 0.3,
+  "reach_target": "extra",
+  "units": [
+    { "unit": "near_troop", "standing": [{ "set": "s", "body": "filler" }], "avatar": "extra" }
+  ]
+}
+"""
+    let units_reach_target_only = """
+{
+  "turn_above_mps": 0.3,
+  "reach_target": "extra",
+  "units": [
+    { "unit": "near_troop", "standing": [{ "set": "s", "body": "filler" }], "avatar": "filler" }
+  ]
+}
+"""
+    let ranged_only = shape_units::Carried(
+        shield       = false,
+        weapon_count = 1,
+        weapons      = [WEAPON_SLOTS_MOST]shape_units::WeaponRef(fill = shape_units::WeaponRef.ranged()),
+    )
+    let sets    = ["s"].iter().into_array(&mut allocator)
+    let troops  = [shape_units::TroopRef(id = "near_troop", first = 0, sets = sets.slice(0, 1), captain = 1, bearer = none)].iter().into_array(&mut allocator)
+    let carried = [ranged_only, ranged_only].iter().into_array(&mut allocator)
+
+    let battle_dir = fixture::with_render_document(&mut allocator, "forms-m2-near-limit", "bodies.json", bodies_doc)
+    let render_dir = path::join(&mut allocator, path::dir(&mut allocator, battle_dir), "render")
+    os::write_file(path::join(&mut allocator, render_dir, "poses.json"), poses_doc.as_bytes()) orelse {
+        fixture::remove(&mut allocator, battle_dir)
+        panic("write near-limit poses failed")
+    }
+    let expected_needed = fmt(&mut allocator, "needed ${total_with_form} bytes")
+
+    // 1. Positive control 1 recover tick below the boundary (validation-only reach_target): loads cleanly and exact
+    //    capacities match the independent byte count <= BAKE_BYTES_MOST.
+    os::write_file(path::join(&mut allocator, render_dir, "units.json"), units_reach_target_only.as_bytes()) orelse {
+        fixture::remove(&mut allocator, battle_dir)
+        panic("write near-limit rt units failed")
+    }
+    let mut hash_ok = digest::Digest.start()
+    let near_ok = Forms.load(&mut allocator, render_dir, &rules, recover - 1, troops.slice(0, 1), carried.slice(0, 2), &mut hash_ok) orelse err {
+        fixture::remove(&mut allocator, battle_dir)
+        panic("near-limit positive control (recover-1) failed: ${err}")
+    }
+    let expected_ok = (non_form_total - step_bytes) + (2 * form_sz)
+    assert(near_ok.forms.cap() == 2 and near_ok.forms.len() == 2, "positive control expected 2 forms, got cap=${near_ok.forms.cap()} len=${near_ok.forms.len()}")
+    assert(near_ok.solids.cap() == near_ok.solids.len() and near_ok.balls.cap() == near_ok.solids.len(), "positive control solids/balls cap mismatch")
+    assert(near_ok.fars.cap() == near_ok.fars.len() and near_ok.cores.cap() == near_ok.fars.len() and near_ok.arms.cap() == near_ok.fars.len(), "positive control pose caps mismatch")
+    assert(near_ok.shafts.cap() == 0 and near_ok.spans.cap() == 0 and near_ok.edges.cap() == 0, "positive control expected 0 shafts/spans/edges")
+    let alloc_ok = (i64(near_ok.forms.cap()) * form_sz) + (i64(near_ok.solids.cap()) * i64(#sizeof(Solid))) + (i64(near_ok.balls.cap()) * i64(#sizeof(Ball))) + (i64(near_ok.fars.cap() + near_ok.cores.cap() + near_ok.arms.cap()) * i64(#sizeof(f32)))
+    assert(alloc_ok == expected_ok and alloc_ok <= BAKE_BYTES_MOST, "positive control allocated_bytes=${alloc_ok} expected=${expected_ok} limit=${BAKE_BYTES_MOST}")
+
+    // 2. Near-limit rejection on the validation-only reach_target branch in a tight 16 MB arena (fails before allocating).
+    let said_rt = {
+        let mut tight_arena = #alloc mem::Arena.create(16 * mem::MB)
+        let mut tight_alloc = mut tight_arena.allocator()
+        let mut h_rt        = digest::Digest.start()
+        let mut msg         = ""
+        let _ = Forms.load(&mut tight_alloc, render_dir, &rules, recover, troops.slice(0, 1), carried.slice(0, 2), &mut h_rt) orelse err {
+            set msg = fmt(&mut allocator, "${err}")
+            near_ok
+        }
+        msg
+    }
+    assert(said_rt.contains("keep baked contact tables within") and said_rt.contains(expected_needed), "validation-only reach_target near-limit must reject with '${expected_needed}', got '${said_rt}'")
+
+    // 3. Near-limit rejection in the troops_staged loop in a tight 16 MB arena (fails before allocating).
+    os::write_file(path::join(&mut allocator, render_dir, "units.json"), units_troop_loop.as_bytes()) orelse {
+        fixture::remove(&mut allocator, battle_dir)
+        panic("write near-limit troop units failed")
+    }
+    let said_troop = {
+        let mut tight_arena = #alloc mem::Arena.create(16 * mem::MB)
+        let mut tight_alloc = mut tight_arena.allocator()
+        let mut h_tr        = digest::Digest.start()
+        let mut msg         = ""
+        let _ = Forms.load(&mut tight_alloc, render_dir, &rules, recover, troops.slice(0, 1), carried.slice(0, 2), &mut h_tr) orelse err {
+            set msg = fmt(&mut allocator, "${err}")
+            near_ok
+        }
+        msg
+    }
+    fixture::remove(&mut allocator, battle_dir)
+    assert(said_troop.contains("keep baked contact tables within") and said_troop.contains(expected_needed), "troops_staged near-limit must reject with '${expected_needed}', got '${said_troop}'")
+
+    println("proof M2 near-limit Form budget: sizeof(Form)=${form_sz}, non_form=${non_form_total} <= ${BAKE_BYTES_MOST}, with_2_forms=${total_with_form} > ${BAKE_BYTES_MOST} (troop_loop=rejected, reach_target=rejected), positive_ctrl=${alloc_ok} <= ${BAKE_BYTES_MOST}: PASS")
+}
+
+fn frame_orthonorm_err(frame: *Frame) -> f32 {
+    let col0  = vecmath::Vec3(frame.m00, frame.m10, frame.m20)
+    let col1  = vecmath::Vec3(frame.m01, frame.m11, frame.m21)
+    let col2  = vecmath::Vec3(frame.m02, frame.m12, frame.m22)
+    let diag0 = abs(vecmath::dot(col0, col0) - 1.0)
+    let diag1 = abs(vecmath::dot(col1, col1) - 1.0)
+    let diag2 = abs(vecmath::dot(col2, col2) - 1.0)
+    let off01 = abs(vecmath::dot(col0, col1))
+    let off02 = abs(vecmath::dot(col0, col2))
+    let off12 = abs(vecmath::dot(col1, col2))
+    return max(max(diag0, max(diag1, diag2)), max(off01, max(off02, off12)))
+}
+
+fn frame_det(frame: *Frame) -> f32 {
+    let col0 = vecmath::Vec3(frame.m00, frame.m10, frame.m20)
+    let col1 = vecmath::Vec3(frame.m01, frame.m11, frame.m21)
+    let col2 = vecmath::Vec3(frame.m02, frame.m12, frame.m22)
+    return vecmath::dot(col0, vecmath::cross(col1, col2))
+}
+
+fn frame_rot_diff(left: *Frame, right: *Frame) -> f32 {
+    let row0 = max(abs(left.m00 - right.m00), max(abs(left.m01 - right.m01), abs(left.m02 - right.m02)))
+    let row1 = max(abs(left.m10 - right.m10), max(abs(left.m11 - right.m11), abs(left.m12 - right.m12)))
+    let row2 = max(abs(left.m20 - right.m20), max(abs(left.m21 - right.m21), abs(left.m22 - right.m22)))
+    return max(row0, max(row1, row2))
+}
+
+// Verifies deterministic baking of a pinned 2-bone IK chain (`bearer_horse_sword` on `rider_standard` / `horse_standard`):
+// bit-identical content digest & baked tables across loads, rest-pose identity matching the unpinned fixture within 1e-5,
+// orthonormal right-handed IK frames with <= 1e-5 m joint/hand attachment across every baked blow & guard pose, and
+// form/table bound dominance over every posed solid and shaft.
+#alloc fn test_pin_baking_determinism_rest_identity_and_ik_bounds() {
+    let mut arena     = #alloc mem::Arena.create(128 * mem::MB)
+    let mut allocator = mut arena.allocator()
+    let mut init_hash = digest::Digest.start()
+    let rules = melee::Rules.load(&mut allocator, "content/battle", 30, &mut init_hash) orelse err {
+        panic("melee load failed: ${err}")
+    }
+    let roster    = ShippedRoster.load(&mut allocator, &rules)
+    let poses_src = os::read_text(&mut allocator, "content/render/poses.json") orelse panic("read poses.json failed")
+
+    // The shipped `rider_standard` and `bearer_horse_sword`, whose blows and guards all turn the trunk and so move the pinned
+    // off-arm chain, paired with an identical unpinned twin for rest-pose identity comparison.
+    let poses_pinned   = fixture::without_leans(&mut allocator, poses_src)
+    let poses_unpinned = replace_once(
+        &mut allocator,
+        poses_pinned,
+        "      \"pin\": { \"upper\": \"off_arm\", \"lower\": \"off_forearm\", \"hand_m\": [0.5046, 1.2, 0.1492] },\n",
+        "",
+    )
+
+    let battle_dir = fixture::with_render_document(&mut allocator, "forms-pin-baking", "poses.json", poses_pinned)
+    let render_dir = path::join(&mut allocator, path::dir(&mut allocator, battle_dir), "render")
+
+    // 1. Load pinned fixture twice into separate arenas -> bit-identical digest and baked_forms_hash.
+    let mut arena_one = #alloc mem::Arena.create(64 * mem::MB)
+    let mut alloc_one = mut arena_one.allocator()
+    let mut hash_one  = digest::Digest.start()
+    let table_one = Forms.load(&mut alloc_one, render_dir, &rules, 30, roster.troops.slice(0, roster.troops.len()), roster.units.slice(0, roster.units.len()), &mut hash_one) orelse err {
+        fixture::remove(&mut allocator, battle_dir)
+        panic("first pinned Forms.load failed: ${err}")
+    }
+    let digest_one = hash_one.value()
+    let baked_one  = baked_forms_hash(&table_one)
+
+    let reload_two = {
+        let mut arena_two = #alloc mem::Arena.create(64 * mem::MB)
+        let mut alloc_two = mut arena_two.allocator()
+        let mut hash_two  = digest::Digest.start()
+        let table_two = Forms.load(&mut alloc_two, render_dir, &rules, 30, roster.troops.slice(0, roster.troops.len()), roster.units.slice(0, roster.units.len()), &mut hash_two) orelse err {
+            fixture::remove(&mut allocator, battle_dir)
+            panic("second pinned Forms.load failed: ${err}")
+        }
+        struct(digest = hash_two.value(), baked = baked_forms_hash(&table_two))
+    }
+    // 2. Load the identical fixture without "pin" for rest-pose identity comparison, and a leans+pin variant,
+    //    then remove the temp fixture before running assertions so no assertion failure can leak temporary files.
+    os::write_file(path::join(&mut allocator, render_dir, "poses.json"), poses_unpinned.as_bytes()) orelse {
+        fixture::remove(&mut allocator, battle_dir)
+        panic("write poses_unpinned failed")
+    }
+    let mut arena_plain = #alloc mem::Arena.create(64 * mem::MB)
+    let mut alloc_plain = mut arena_plain.allocator()
+    let mut hash_plain  = digest::Digest.start()
+    let table_plain = Forms.load(&mut alloc_plain, render_dir, &rules, 30, roster.troops.slice(0, roster.troops.len()), roster.units.slice(0, roster.units.len()), &mut hash_plain) orelse err {
+        fixture::remove(&mut allocator, battle_dir)
+        panic("unpinned Forms.load failed: ${err}")
+    }
+    os::write_file(path::join(&mut allocator, render_dir, "poses.json"), poses_src.as_bytes()) orelse {
+        fixture::remove(&mut allocator, battle_dir)
+        panic("write poses_src failed")
+    }
+    let mut arena_lean = #alloc mem::Arena.create(64 * mem::MB)
+    let mut alloc_lean = mut arena_lean.allocator()
+    let mut hash_lean  = digest::Digest.start()
+    let table_lean = Forms.load(&mut alloc_lean, render_dir, &rules, 30, roster.troops.slice(0, roster.troops.len()), roster.units.slice(0, roster.units.len()), &mut hash_lean) orelse err {
+        fixture::remove(&mut allocator, battle_dir)
+        panic("leans+pin Forms.load failed: ${err}")
+    }
+    fixture::remove(&mut allocator, battle_dir)
+
+    assert(digest_one == reload_two.digest, "pinned Forms.load digest must be bit-identical across loads")
+    assert(baked_one == reload_two.baked, "pinned baked_forms_hash must be bit-identical across loads")
+
+    // Entry 20 in ShippedRoster is horseman bearer (`horse_standard`, rigged by `bearer_horse_sword`).
+    let bound: f32      = 0.00001
+    let bearer_form_idx = table_one.form_of(20)
+    let plain_form_idx  = table_plain.form_of(20)
+    let bearer_form     = &table_one.forms[bearer_form_idx]
+    let plain_form      = &table_plain.forms[plain_form_idx]
+    assert(bearer_form.body == "horse_standard" and plain_form.body == "horse_standard", "entry 20 must map to horse_standard")
+    let pinned_rig    = &table_one.rigs[bearer_form.rig]
+    let plain_rig     = &table_plain.rigs[plain_form.rig]
+    let pinned_stance = &table_one.stances[bearer_form.rig]
+    let pin           = pinned_rig.pin orelse panic("pinned bearer_horse_sword must carry pin")
+    assert(pinned_rig.leans == none, "unleaned bearer_horse_sword must carry no leans")
+    assert(plain_rig.pin == none, "unpinned bearer_horse_sword must carry no pin")
+    assert(pinned_rig.id == "bearer_horse_sword", "expected bearer_horse_sword rig, got ${pinned_rig.id}")
+
+    // 3. Mounted pin separation & bake_bytes_needed accounting: pinned limbs move out of baked moveds into pin_blocks,
+    //    with one baked pin_parent per pose and exact bake_bytes_needed capacity accounting.
+    let pose_total = table_one.pose_count(bearer_form_idx)
+    assert(bearer_form.mounted and bearer_form.pins == 3, "mounted pinned horse_standard must have 3 pin blocks, got mounted=${bearer_form.mounted} pins=${bearer_form.pins}")
+    assert(not bearer_form.pin_rotates_yaw, "no-leans pinned horse_standard must set pin_rotates_yaw=false")
+    assert(plain_form.mounted and plain_form.pins == 0, "unpinned horse_standard must have 0 pin blocks, got pins=${plain_form.pins}")
+    assert(bearer_form.stills == plain_form.stills, "mounted pinned horse_standard stills (${bearer_form.stills}) must match unpinned (${plain_form.stills})")
+    assert(bearer_form.moveds + bearer_form.pins == plain_form.moveds, "mounted pinned moveds (${bearer_form.moveds}) + pins (${bearer_form.pins}) must equal unpinned moveds (${plain_form.moveds})")
+    assert(table_one.pin_blocks.len() == 3 and table_one.pin_blocks.cap() == 3, "pin_blocks len/cap must both be 3, got len=${table_one.pin_blocks.len()} cap=${table_one.pin_blocks.cap()}")
+    assert(table_one.pin_parents.len() == pose_total and table_one.pin_parents.cap() == pose_total, "pin_parents len/cap must both be ${pose_total}, got len=${table_one.pin_parents.len()} cap=${table_one.pin_parents.cap()}")
+    assert(bearer_form.pin_pivot.x == 0.0 and bearer_form.pin_pivot.y == 0.0 and bearer_form.pin_pivot.z == 0.0, "unleaned rig pin_pivot must be zero")
+    let pin_bake_bytes = bake_bytes_needed(
+        i64(table_one.forms.len()),
+        i64(table_one.solids.len()),
+        i64(table_one.fars.len()),
+        i64(table_one.shafts.len()),
+        i64(table_one.spans.len()),
+        i64(table_one.pin_blocks.len()),
+        i64(table_one.pin_parents.len()),
+    )
+    let pin_alloc_bytes = (i64(table_one.forms.cap()) * i64(#sizeof(Form))) + (i64(table_one.solids.cap()) * i64(#sizeof(Solid))) + (i64(table_one.balls.cap()) * i64(#sizeof(Ball))) + (i64(table_one.pin_blocks.cap()) * i64(#sizeof(Block))) + (i64(table_one.pin_parents.cap()) * i64(#sizeof(Frame))) + (i64(table_one.shafts.cap()) * i64(#sizeof(Shaft))) + (i64(table_one.fars.cap() + table_one.cores.cap() + table_one.arms.cap()) * i64(#sizeof(f32))) + (i64(table_one.spans.cap()) * i64(#sizeof(Span))) + (i64(table_one.edges.cap()) * i64(#sizeof(Shaft)))
+    assert(pin_alloc_bytes == pin_bake_bytes and pin_alloc_bytes <= BAKE_BYTES_MOST, "pinned bake_bytes_needed (${pin_bake_bytes}) must match allocated bytes (${pin_alloc_bytes}) <= ${BAKE_BYTES_MOST}")
+
+    // Rest pose (pose 0): aligned pin_pose_at matches UPRIGHT <= 1e-6, pin_solids_at matches unpinned rest solids
+    // shifted into horse frame (+seat) <= 1e-6, and all stills + non-pinned moveds match unpinned <= 1e-5.
+    let tight_bound: f32 = 0.000001
+    let upright_ref      = UPRIGHT
+    let rest_frames      = frames_of(pinned_rig, pinned_stance, &table_one.timing, table_one.moment(bearer_form.rig, 0))
+    let rest_rot_err     = max(frame_rot_diff(&rest_frames[pin.upper], &upright_ref), frame_rot_diff(&rest_frames[pin.lower], &upright_ref))
+    let rest_pos_err     = max(vecmath::length(rest_frames[pin.upper].pos), vecmath::length(rest_frames[pin.lower].pos))
+    assert(rest_rot_err <= tight_bound and rest_pos_err <= tight_bound, "rest pose pin frames must match UPRIGHT <= 1e-6 (rot=${rest_rot_err}, pos=${rest_pos_err})")
+
+    let rest_pin_pose  = table_one.pin_pose_at(bearer_form, 0, 0.0, 1.0, 0.0, 1.0) orelse panic("rest pin_pose_at returned none")
+    let rest_pin_upper = spin_to_frame(&rest_pin_pose.upper)
+    let rest_pin_lower = spin_to_frame(&rest_pin_pose.lower)
+    assert(frame_rot_diff(&rest_pin_upper, &upright_ref) <= tight_bound and frame_rot_diff(&rest_pin_lower, &upright_ref) <= tight_bound, "rest pin_pose_at rotation drifted from UPRIGHT")
+    assert(vecmath::length(rest_pin_upper.pos) <= tight_bound and vecmath::length(rest_pin_lower.pos) <= tight_bound, "rest pin_pose_at translation drifted from zero")
+
+    let mut rest_pin_buf = [PIN_SOLIDS_MOST]Solid(fill = EMPTY_SOLID)
+    let rest_pin_cnt = table_one.pin_solids_at(bearer_form, 0, 0.0, 1.0, 0.0, 1.0, mut rest_pin_buf.slice(0, PIN_SOLIDS_MOST))
+    assert(rest_pin_cnt == 3, "rest pin_solids_at must write 3 solids, got ${rest_pin_cnt}")
+    assert(table_plain.pin_solids_at(plain_form, 0, 0.0, 1.0, 0.0, 1.0, mut rest_pin_buf.slice(0, PIN_SOLIDS_MOST)) == 0, "unpinned form pin_solids_at must return 0")
+
+    // Degenerate (0, 0) and NaN facing inputs must fall back cleanly to aligned (1, 0) without NaN.
+    let mut deg_buf = [PIN_SOLIDS_MOST]Solid(fill = EMPTY_SOLID)
+    let nan_f32 = f32(0.0) / f32(0.0)
+    assert(table_one.pin_solids_at(bearer_form, 0, 0.0, 0.0, 0.0, 1.0, mut deg_buf.slice(0, PIN_SOLIDS_MOST)) == 3, "zero facing fallback must return 3 solids")
+    for idx in 0..3 {
+        assert(vecmath::distance(deg_buf[idx].frame.pos, rest_pin_buf[idx].frame.pos) <= tight_bound, "zero facing fallback drifted from aligned rest")
+    }
+    assert(table_one.pin_solids_at(bearer_form, 0, nan_f32, 1.0, 0.0, 1.0, mut deg_buf.slice(0, PIN_SOLIDS_MOST)) == 3, "NaN facing fallback must return 3 solids")
+    for idx in 0..3 {
+        assert(vecmath::distance(deg_buf[idx].frame.pos, rest_pin_buf[idx].frame.pos) <= tight_bound, "NaN facing fallback drifted from aligned rest")
+    }
+
+    let total_solids     = bearer_form.stills + bearer_form.moveds
+    let plain_total      = plain_form.stills + plain_form.moveds
+    let worst_rest_solid = {
+        let mut worst: f32 = 0.0
+        for still_idx in 0..bearer_form.stills {
+            let pin_solid   = table_one.solid_at(bearer_form, 0, still_idx)
+            let plain_solid = table_plain.solid_at(plain_form, 0, still_idx)
+            assert(pin_solid.part == plain_solid.part and pin_solid.disc == plain_solid.disc, "rest still ${still_idx} metadata mismatch")
+            let diff  = max(vecmath::distance(pin_solid.frame.pos, plain_solid.frame.pos), max(frame_rot_diff(&pin_solid.frame, &plain_solid.frame), vecmath::distance(pin_solid.half, plain_solid.half)))
+            set worst = max(worst, diff)
+            assert(diff <= bound, "rest still ${still_idx} drifted from unpinned fixture (${diff})")
+        }
+        // Match every non-pinned moved solid and every horse-frame pin solid (minus form.seat) 1-to-1 against plain moveds.
+        let mut plain_used = Array[bool].with_len(&mut allocator, plain_form.moveds)
+        for moved_off in 0..bearer_form.moveds {
+            let moved_solid = table_one.solid_at(bearer_form, 0, bearer_form.stills + moved_off)
+            let mut matched_idx = -1
+            for plain_off in 0..plain_form.moveds {
+                if plain_used[plain_off] {
+                    continue
+                }
+                let plain_solid = table_plain.solid_at(plain_form, 0, plain_form.stills + plain_off)
+                if moved_solid.part != plain_solid.part or moved_solid.disc != plain_solid.disc {
+                    continue
+                }
+                let diff = max(vecmath::distance(moved_solid.frame.pos, plain_solid.frame.pos), max(frame_rot_diff(&moved_solid.frame, &plain_solid.frame), vecmath::distance(moved_solid.half, plain_solid.half)))
+                if diff <= bound {
+                    set matched_idx = plain_off
+                    set worst       = max(worst, diff)
+                    break
+                }
+            }
+            assert(matched_idx >= 0, "rest non-pinned moved solid ${moved_off} had no unpinned match")
+            set plain_used[matched_idx] = true
+        }
+        for pin_idx in 0..rest_pin_cnt {
+            let pin_solid = &rest_pin_buf[pin_idx]
+            let mut matched_idx = -1
+            for plain_off in 0..plain_form.moveds {
+                if plain_used[plain_off] {
+                    continue
+                }
+                let plain_solid = table_plain.solid_at(plain_form, 0, plain_form.stills + plain_off)
+                if pin_solid.part != plain_solid.part or pin_solid.disc != plain_solid.disc {
+                    continue
+                }
+                let expected_pos = plain_solid.frame.pos + bearer_form.seat
+                let diff         = max(vecmath::distance(pin_solid.frame.pos, expected_pos), max(frame_rot_diff(&pin_solid.frame, &plain_solid.frame), vecmath::distance(pin_solid.half, plain_solid.half)))
+                if diff <= tight_bound {
+                    set matched_idx = plain_off
+                    set worst       = max(worst, diff)
+                    break
+                }
+            }
+            assert(matched_idx >= 0, "rest pin_solids_at solid ${pin_idx} did not match any remaining unpinned solid within 1e-6")
+            set plain_used[matched_idx] = true
+        }
+        for plain_off in 0..plain_form.moveds {
+            assert(plain_used[plain_off], "unpinned rest moved solid ${plain_off} was unmatched")
+        }
+        worst
+    }
+    assert(plain_total == total_solids + rest_pin_cnt, "plain total solids mismatch")
+
+    // 4. Every baked pose of no-leans horse_standard x live 2-DOF yaw sweep (0..359 deg dense on rest/guard/strike
+    //    poses, 13 key yaws on all other poses): `pin_rotates_yaw == false` leaves pin_pose_at and pin_solids_at
+    //    strictly invariant (0.0 drift) from yaw=0 with unrotated shoulder attachment and analytical bound dominance.
+    let shoulder0   = pinned_rig.limbs[pin.upper].joint
+    let elbow0      = pinned_rig.limbs[pin.lower].joint
+    let parent_limb = pinned_rig.limbs[pin.upper].parent
+    let reach_min   = abs(pin.upper_len - pin.lower_len)
+    let reach_max   = pin.upper_len + pin.lower_len
+    let seat_radius = level(bearer_form.seat.x, bearer_form.seat.z)
+    let deg: f32    = math32::PI / 180.0
+    let key_yaws    = [13]int[-180, -135, -90, -60, -50, -30, 0, 30, 50, 60, 90, 135, 180]
+    assert(bearer_form.pin_core_m > 0.5 and bearer_form.pin_core_m < 1.5, "horse_standard pin_core_m (${bearer_form.pin_core_m}) must stay tight in (0.5, 1.5) m")
+    assert(bearer_form.pin_arm_m == 0.0, "horse_standard has no weapon pin blocks, expected pin_arm_m == 0, got ${bearer_form.pin_arm_m}")
+
+    let pose_stats = {
+        let mut worst_ortho: f32        = 0.0
+        let mut worst_det: f32          = 0.0
+        let mut worst_shoulder_err: f32 = 0.0
+        let mut worst_elbow_err: f32    = 0.0
+        let mut worst_hand_err: f32     = 0.0
+        let mut worst_yaw_drift: f32    = 0.0
+        let mut max_guard_shift: f32    = 0.0
+        let mut reachable_cases         = 0
+        let mut yaw_cases_checked       = 0
+        let mut min_ball_margin: f32    = 100.0
+        let mut min_core_margin: f32    = 100.0
+        let mut solids0                 = [PIN_SOLIDS_MOST]Solid(fill = EMPTY_SOLID)
+        let mut pin_buf                 = [PIN_SOLIDS_MOST]Solid(fill = EMPTY_SOLID)
+
+        for still_idx in 0..bearer_form.stills {
+            let still_solid = table_one.solid_at(bearer_form, 0, still_idx)
+            let still_reach = reach_of(still_solid)
+            assert(bearer_form.core_m >= still_reach, "form.core_m (${bearer_form.core_m}) must dominate still solid ${still_idx} (${still_reach})")
+        }
+
+        for pose_idx in 0..pose_total {
+            let fight        = table_one.moment(bearer_form.rig, pose_idx)
+            let frames       = frames_of(pinned_rig, pinned_stance, &table_one.timing, fight)
+            let parent_frame = &frames[parent_limb]
+            let dense_pose   = (pose_idx == 0) or (pose_idx % pinned_stance.stride == 0) or (pose_idx == table_one.timing.wind_up)
+            let yaw_count    = if dense_pose then 360 else key_yaws.len()
+            let horse_hdg    = 0.42 + (f32(pose_idx) * 0.03)
+            let horse_x      = trig::sine(horse_hdg)
+            let horse_y      = trig::cosine(horse_hdg)
+            let solved0      = table_one.pin_pose_at(bearer_form, pose_idx, horse_x, horse_y, horse_x, horse_y) orelse panic("aligned pin_pose_at returned none")
+            let upper0       = spin_to_frame(&solved0.upper)
+            let lower0       = spin_to_frame(&solved0.lower)
+            let written0     = table_one.pin_solids_at(bearer_form, pose_idx, horse_x, horse_y, horse_x, horse_y, mut solids0.slice(0, PIN_SOLIDS_MOST))
+            assert(written0 == 3, "aligned pin_solids_at expected 3 solids, got ${written0}")
+
+            for yaw_idx in 0..yaw_count {
+                let yaw_deg   = if dense_pose then yaw_idx - 180 else key_yaws[yaw_idx]
+                let yaw_rad   = f32(yaw_deg) * deg
+                let rider_hdg = horse_hdg + yaw_rad
+                let rider_x   = trig::sine(rider_hdg)
+                let rider_y   = trig::cosine(rider_hdg)
+                let solved    = table_one.pin_pose_at(bearer_form, pose_idx, horse_x, horse_y, rider_x, rider_y) orelse panic("pin_pose_at returned none")
+                let upper_fr  = spin_to_frame(&solved.upper)
+                let lower_fr  = spin_to_frame(&solved.lower)
+                set yaw_cases_checked += 1
+
+                let pose_drift = max(
+                    max(frame_rot_diff(&upper_fr, &upper0), vecmath::distance(upper_fr.pos, upper0.pos)),
+                    max(frame_rot_diff(&lower_fr, &lower0), vecmath::distance(lower_fr.pos, lower0.pos)),
+                )
+                set worst_yaw_drift = max(worst_yaw_drift, pose_drift)
+                assert(pose_drift == 0.0, "no-leans pose ${pose_idx} yaw=${yaw_deg} pin_pose_at drifted from yaw=0 (${pose_drift})")
+
+                let ortho_err   = max(frame_orthonorm_err(&upper_fr), frame_orthonorm_err(&lower_fr))
+                let det_err     = max(abs(frame_det(&upper_fr) - 1.0), abs(frame_det(&lower_fr) - 1.0))
+                set worst_ortho = max(worst_ortho, ortho_err)
+                set worst_det   = max(worst_det, det_err)
+                assert(ortho_err <= bound and det_err <= bound, "no-leans pose ${pose_idx} yaw=${yaw_deg} IK lost orthonormality (ortho=${ortho_err}, det=${det_err})")
+
+                // Shoulder stays strictly unrotated in horse-aligned rider space when rig.leans == none.
+                let sh_unrot   = parent_frame.pos + out_of(parent_frame, shoulder0)
+                let upper_sh   = upper_fr.pos + out_of(&upper_fr, shoulder0)
+                let upper_el   = upper_fr.pos + out_of(&upper_fr, elbow0)
+                let lower_el   = lower_fr.pos + out_of(&lower_fr, elbow0)
+                let lower_hand = lower_fr.pos + out_of(&lower_fr, pin.hand)
+
+                let sh_err             = vecmath::distance(upper_sh, sh_unrot)
+                let el_err             = vecmath::distance(upper_el, lower_el)
+                set worst_shoulder_err = max(worst_shoulder_err, sh_err)
+                set worst_elbow_err    = max(worst_elbow_err, el_err)
+                assert(sh_err <= bound, "no-leans pose ${pose_idx} yaw=${yaw_deg} shoulder attachment error ${sh_err} exceeded 1e-5")
+                assert(el_err <= bound, "no-leans pose ${pose_idx} yaw=${yaw_deg} elbow attachment error ${el_err} exceeded 1e-5")
+
+                let sh_shift = vecmath::distance(sh_unrot, shoulder0)
+                if fight.guard >= 0 and fight.blow < 0 and yaw_deg == 0 {
+                    set max_guard_shift = max(max_guard_shift, sh_shift)
+                }
+
+                let span_dist = vecmath::distance(sh_unrot, pin.hand)
+                if span_dist >= reach_min and span_dist <= reach_max {
+                    set reachable_cases += 1
+                    let hn_err         = vecmath::distance(lower_hand, pin.hand)
+                    set worst_hand_err = max(worst_hand_err, hn_err)
+                    assert(hn_err <= bound, "no-leans pose ${pose_idx} yaw=${yaw_deg} hand attachment error ${hn_err} exceeded 1e-5")
+                }
+
+                let written = table_one.pin_solids_at(bearer_form, pose_idx, horse_x, horse_y, rider_x, rider_y, mut pin_buf.slice(0, PIN_SOLIDS_MOST))
+                assert(written == 3, "pin_solids_at expected 3 solids, got ${written}")
+                for idx in 0..written {
+                    let solid           = &pin_buf[idx]
+                    let ref_solid       = &solids0[idx]
+                    let solid_drift     = max(frame_rot_diff(&solid.frame, &ref_solid.frame), vecmath::distance(solid.frame.pos, ref_solid.frame.pos))
+                    set worst_yaw_drift = max(worst_yaw_drift, solid_drift)
+                    assert(solid_drift == 0.0, "no-leans pose ${pose_idx} yaw=${yaw_deg} pin solid ${idx} drifted from yaw=0 (${solid_drift})")
+
+                    let ball_r          = ball_reach(solid)
+                    let reach_r         = reach_of(solid)
+                    let b_mg            = bearer_form.pin_core_m - ball_r
+                    let c_mg            = bearer_form.core_m - reach_r
+                    set min_ball_margin = min(min_ball_margin, b_mg)
+                    set min_core_margin = min(min_core_margin, c_mg)
+                    assert(b_mg >= 0.0, "no-leans pose ${pose_idx} yaw=${yaw_deg} pin solid ${idx}: pin_core_m (${bearer_form.pin_core_m}) < ball_reach (${ball_r})")
+                    assert(c_mg >= 0.0, "no-leans pose ${pose_idx} yaw=${yaw_deg} pin solid ${idx}: form.core_m (${bearer_form.core_m}) < reach_of (${reach_r})")
+                }
+            }
+
+            // Verify form.core_m / table.widest_m dominate every posed non-pinned solid, and form.far_m / table.farthest_m dominate every shaft.
+            for moved_idx in bearer_form.stills..total_solids {
+                let moved_solid = table_one.solid_at(bearer_form, pose_idx, moved_idx)
+                let posed_reach = reach_of(moved_solid) + seat_radius
+                assert(bearer_form.core_m >= posed_reach, "pose ${pose_idx} solid ${moved_idx}: form.core_m (${bearer_form.core_m}) < ${posed_reach}")
+            }
+            for shaft_idx in 0..bearer_form.shafts {
+                let shaft_item  = table_one.shaft_at(bearer_form, pose_idx, shaft_idx)
+                let shaft_reach = max(level(shaft_item.butt.x, shaft_item.butt.z), level(shaft_item.tip.x, shaft_item.tip.z)) + broad(shaft_item) + seat_radius
+                assert(bearer_form.far_m >= shaft_reach, "pose ${pose_idx} shaft ${shaft_idx}: form.far_m (${bearer_form.far_m}) < ${shaft_reach}")
+            }
+        }
+        struct(
+            ortho       = worst_ortho,
+            det         = worst_det,
+            shoulder    = worst_shoulder_err,
+            elbow       = worst_elbow_err,
+            hand        = worst_hand_err,
+            yaw_drift   = worst_yaw_drift,
+            guard_sh    = max_guard_shift,
+            reachable   = reachable_cases,
+            yaw_cases   = yaw_cases_checked,
+            ball_margin = min_ball_margin,
+            core_margin = min_core_margin,
+        )
+    }
+
+    assert(pose_stats.yaw_drift == 0.0, "no-leans pin must have exact 0.0 yaw drift (got ${pose_stats.yaw_drift})")
+    assert(pose_stats.guard_sh > 0.02, "pinned guard poses must move trunk shoulder (got ${pose_stats.guard_sh} m)")
+    assert(pose_stats.reachable > 0, "pinned baking test must verify reachable poses")
+    assert(table_one.widest_m >= bearer_form.core_m and table_one.farthest_m >= bearer_form.far_m, "table widest_m/farthest_m must dominate pinned form bounds")
+    for slot_idx in 0..pinned_stance.kinds.len() {
+        let blow_far = table_one.blow_reach_m(bearer_form_idx, slot_idx)
+        assert(bearer_form.far_m >= blow_far and table_one.farthest_m >= blow_far, "form/table far bounds must dominate pinned blow_reach_m")
+    }
+
+    println("proof forms no-leans pin (unrotated): poses=${pose_total}, yaw_cases=${pose_stats.yaw_cases}, reachable=${pose_stats.reachable}, yaw_drift=${pose_stats.yaw_drift}, pin_core_m=${bearer_form.pin_core_m} m (min_ball_margin=${pose_stats.ball_margin * 1000.0} mm, min_core_margin=${pose_stats.core_margin * 1000.0} mm), rest_solid_diff=${worst_rest_solid}, ortho=${pose_stats.ortho}, det=${pose_stats.det}, shoulder=${pose_stats.shoulder}, elbow=${pose_stats.elbow}, hand=${pose_stats.hand}")
+
+    // 5. Every baked pose of leans+pin horse_standard (`table_lean`) x live 2-DOF trunk_yaw sweep (0..359 deg dense
+    //    on rest/guard/strike poses, 13 key yaws on all other poses): `pin_rotates_yaw == true` rotates the parent
+    //    around `pin_pivot == (lean.limb.joint.x, 0, lean.limb.joint.z)` with <= 1e-5 IK error and sound bounds.
+    let lean_form_idx = table_lean.form_of(20)
+    let lean_form     = &table_lean.forms[lean_form_idx]
+    assert(lean_form.body == "horse_standard", "leans+pin entry 20 must map to horse_standard")
+    let lean_rig    = &table_lean.rigs[lean_form.rig]
+    let lean_stance = &table_lean.stances[lean_form.rig]
+    assert(lean_rig.leans != none, "leans+pin bearer_horse_sword must carry leans")
+    let lean_cfg   = lean_rig.leans orelse panic("leans+pin bearer_horse_sword must carry leans")
+    let lean_pin   = lean_rig.pin   orelse panic("leans+pin bearer_horse_sword must carry pin")
+    let lean_joint = lean_rig.limbs[lean_cfg.limb].joint
+    let lean_poses = table_lean.pose_count(lean_form_idx)
+    assert(lean_form.mounted and lean_form.pin_rotates_yaw and lean_form.pins == 3, "leans+pin horse_standard must have mounted=true, pin_rotates_yaw=true, pins=3, got mounted=${lean_form.mounted} rotates=${lean_form.pin_rotates_yaw} pins=${lean_form.pins}")
+    assert(abs(lean_form.pin_pivot.x - lean_joint.x) <= tight_bound and lean_form.pin_pivot.y == 0.0 and abs(lean_form.pin_pivot.z - lean_joint.z) <= tight_bound, "leans+pin pin_pivot must match lean joint (${lean_joint.x}, 0.0, ${lean_joint.z}), got (${lean_form.pin_pivot.x}, ${lean_form.pin_pivot.y}, ${lean_form.pin_pivot.z})")
+    assert(lean_form.pin_core_m > 0.5 and lean_form.pin_core_m < 1.5, "leans+pin horse_standard pin_core_m (${lean_form.pin_core_m}) must stay tight in (0.5, 1.5) m")
+    assert(lean_form.pin_arm_m == 0.0, "leans+pin horse_standard has no weapon pin blocks, expected pin_arm_m == 0, got ${lean_form.pin_arm_m}")
+
+    // Degenerate (0, 0) and NaN facing inputs on a rotating leans+pin form must fall back cleanly to aligned (1, 0).
+    let mut lean_rest_buf = [PIN_SOLIDS_MOST]Solid(fill = EMPTY_SOLID)
+    assert(table_lean.pin_solids_at(lean_form, 0, 0.0, 1.0, 0.0, 1.0, mut lean_rest_buf.slice(0, PIN_SOLIDS_MOST)) == 3, "leans+pin rest pin_solids_at must write 3 solids")
+    assert(table_lean.pin_solids_at(lean_form, 0, 0.0, 0.0, 0.0, 1.0, mut deg_buf.slice(0, PIN_SOLIDS_MOST)) == 3, "leans+pin zero facing fallback must return 3 solids")
+    for idx in 0..3 {
+        assert(vecmath::distance(deg_buf[idx].frame.pos, lean_rest_buf[idx].frame.pos) <= tight_bound, "leans+pin zero facing fallback drifted from aligned rest")
+    }
+    assert(table_lean.pin_solids_at(lean_form, 0, nan_f32, 1.0, 0.0, 1.0, mut deg_buf.slice(0, PIN_SOLIDS_MOST)) == 3, "leans+pin NaN facing fallback must return 3 solids")
+    for idx in 0..3 {
+        assert(vecmath::distance(deg_buf[idx].frame.pos, lean_rest_buf[idx].frame.pos) <= tight_bound, "leans+pin NaN facing fallback drifted from aligned rest")
+    }
+
+    let lean_shoulder0   = lean_rig.limbs[lean_pin.upper].joint
+    let lean_elbow0      = lean_rig.limbs[lean_pin.lower].joint
+    let lean_parent_limb = lean_rig.limbs[lean_pin.upper].parent
+    let lean_reach_min   = abs(lean_pin.upper_len - lean_pin.lower_len)
+    let lean_reach_max   = lean_pin.upper_len + lean_pin.lower_len
+    let lean_seat_radius = level(lean_form.seat.x, lean_form.seat.z)
+    let lean_total       = lean_form.stills + lean_form.moveds
+
+    let lean_stats = {
+        let mut worst_ortho: f32        = 0.0
+        let mut worst_det: f32          = 0.0
+        let mut worst_shoulder_err: f32 = 0.0
+        let mut worst_elbow_err: f32    = 0.0
+        let mut worst_hand_err: f32     = 0.0
+        let mut max_shoulder_shift: f32 = 0.0
+        let mut max_guard_shift: f32    = 0.0
+        let mut reachable_cases         = 0
+        let mut yaw_cases_checked       = 0
+        let mut min_ball_margin: f32    = 100.0
+        let mut min_core_margin: f32    = 100.0
+        let mut pin_buf                 = [PIN_SOLIDS_MOST]Solid(fill = EMPTY_SOLID)
+
+        for still_idx in 0..lean_form.stills {
+            let still_solid = table_lean.solid_at(lean_form, 0, still_idx)
+            let still_reach = reach_of(still_solid)
+            assert(lean_form.core_m >= still_reach, "leans+pin form.core_m (${lean_form.core_m}) must dominate still solid ${still_idx} (${still_reach})")
+        }
+
+        for pose_idx in 0..lean_poses {
+            let fight        = table_lean.moment(lean_form.rig, pose_idx)
+            let frames       = frames_of(lean_rig, lean_stance, &table_lean.timing, fight)
+            let parent_frame = &frames[lean_parent_limb]
+            let dense_pose   = (pose_idx == 0) or (pose_idx % lean_stance.stride == 0) or (pose_idx == table_lean.timing.wind_up)
+            let yaw_count    = if dense_pose then 360 else key_yaws.len()
+            let horse_hdg    = 0.42 + (f32(pose_idx) * 0.03)
+            let horse_x      = trig::sine(horse_hdg)
+            let horse_y      = trig::cosine(horse_hdg)
+
+            for yaw_idx in 0..yaw_count {
+                let yaw_deg   = if dense_pose then yaw_idx - 180 else key_yaws[yaw_idx]
+                let yaw_rad   = f32(yaw_deg) * deg
+                let rider_hdg = horse_hdg + yaw_rad
+                let rider_x   = trig::sine(rider_hdg)
+                let rider_y   = trig::cosine(rider_hdg)
+                let solved    = table_lean.pin_pose_at(lean_form, pose_idx, horse_x, horse_y, rider_x, rider_y) orelse panic("leans+pin pin_pose_at returned none")
+                let upper_fr  = spin_to_frame(&solved.upper)
+                let lower_fr  = spin_to_frame(&solved.lower)
+                set yaw_cases_checked += 1
+
+                let ortho_err   = max(frame_orthonorm_err(&upper_fr), frame_orthonorm_err(&lower_fr))
+                let det_err     = max(abs(frame_det(&upper_fr) - 1.0), abs(frame_det(&lower_fr) - 1.0))
+                set worst_ortho = max(worst_ortho, ortho_err)
+                set worst_det   = max(worst_det, det_err)
+                assert(ortho_err <= bound and det_err <= bound, "leans+pin pose ${pose_idx} yaw=${yaw_deg} IK lost orthonormality (ortho=${ortho_err}, det=${det_err})")
+
+                // Independently compute expected rotated parent shoulder about lean_form.pin_pivot by R_y(yaw_rad).
+                let yaw_cos      = trig::cosine(yaw_rad)
+                let yaw_sin      = trig::sine(yaw_rad)
+                let sh_unrot     = parent_frame.pos + out_of(parent_frame, lean_shoulder0)
+                let sh_dx        = sh_unrot.x - lean_form.pin_pivot.x
+                let sh_dz        = sh_unrot.z - lean_form.pin_pivot.z
+                let shoulder_now = vecmath::Vec3(
+                    lean_form.pin_pivot.x + (yaw_cos * sh_dx) + (yaw_sin * sh_dz),
+                    sh_unrot.y,
+                    lean_form.pin_pivot.z - (yaw_sin * sh_dx) + (yaw_cos * sh_dz),
+                )
+                let upper_sh   = upper_fr.pos + out_of(&upper_fr, lean_shoulder0)
+                let upper_el   = upper_fr.pos + out_of(&upper_fr, lean_elbow0)
+                let lower_el   = lower_fr.pos + out_of(&lower_fr, lean_elbow0)
+                let lower_hand = lower_fr.pos + out_of(&lower_fr, lean_pin.hand)
+
+                let sh_err             = vecmath::distance(upper_sh, shoulder_now)
+                let el_err             = vecmath::distance(upper_el, lower_el)
+                set worst_shoulder_err = max(worst_shoulder_err, sh_err)
+                set worst_elbow_err    = max(worst_elbow_err, el_err)
+                assert(sh_err <= bound, "leans+pin pose ${pose_idx} yaw=${yaw_deg} shoulder attachment error ${sh_err} exceeded 1e-5")
+                assert(el_err <= bound, "leans+pin pose ${pose_idx} yaw=${yaw_deg} elbow attachment error ${el_err} exceeded 1e-5")
+
+                let sh_shift           = vecmath::distance(shoulder_now, lean_shoulder0)
+                set max_shoulder_shift = max(max_shoulder_shift, sh_shift)
+                if fight.guard >= 0 and fight.blow < 0 and yaw_deg == 0 {
+                    set max_guard_shift = max(max_guard_shift, sh_shift)
+                }
+
+                let span_dist = vecmath::distance(shoulder_now, lean_pin.hand)
+                if span_dist >= lean_reach_min and span_dist <= lean_reach_max {
+                    set reachable_cases += 1
+                    let hn_err         = vecmath::distance(lower_hand, lean_pin.hand)
+                    set worst_hand_err = max(worst_hand_err, hn_err)
+                    assert(hn_err <= bound, "leans+pin pose ${pose_idx} yaw=${yaw_deg} hand attachment error ${hn_err} exceeded 1e-5")
+                }
+
+                let written = table_lean.pin_solids_at(lean_form, pose_idx, horse_x, horse_y, rider_x, rider_y, mut pin_buf.slice(0, PIN_SOLIDS_MOST))
+                assert(written == 3, "leans+pin pin_solids_at expected 3 solids, got ${written}")
+                for idx in 0..written {
+                    let solid           = &pin_buf[idx]
+                    let ball_r          = ball_reach(solid)
+                    let reach_r         = reach_of(solid)
+                    let b_mg            = lean_form.pin_core_m - ball_r
+                    let c_mg            = lean_form.core_m - reach_r
+                    set min_ball_margin = min(min_ball_margin, b_mg)
+                    set min_core_margin = min(min_core_margin, c_mg)
+                    assert(b_mg >= 0.0, "leans+pin pose ${pose_idx} yaw=${yaw_deg} pin solid ${idx}: pin_core_m (${lean_form.pin_core_m}) < ball_reach (${ball_r})")
+                    assert(c_mg >= 0.0, "leans+pin pose ${pose_idx} yaw=${yaw_deg} pin solid ${idx}: form.core_m (${lean_form.core_m}) < reach_of (${reach_r})")
+                }
+            }
+
+            // Verify form.core_m / table.widest_m dominate every posed non-pinned solid, and form.far_m / table.farthest_m dominate every shaft.
+            for moved_idx in lean_form.stills..lean_total {
+                let moved_solid = table_lean.solid_at(lean_form, pose_idx, moved_idx)
+                let posed_reach = reach_of(moved_solid) + lean_seat_radius
+                assert(lean_form.core_m >= posed_reach, "leans+pin pose ${pose_idx} solid ${moved_idx}: form.core_m (${lean_form.core_m}) < ${posed_reach}")
+            }
+            for shaft_idx in 0..lean_form.shafts {
+                let shaft_item  = table_lean.shaft_at(lean_form, pose_idx, shaft_idx)
+                let shaft_reach = max(level(shaft_item.butt.x, shaft_item.butt.z), level(shaft_item.tip.x, shaft_item.tip.z)) + broad(shaft_item) + lean_seat_radius
+                assert(lean_form.far_m >= shaft_reach, "leans+pin pose ${pose_idx} shaft ${shaft_idx}: form.far_m (${lean_form.far_m}) < ${shaft_reach}")
+            }
+        }
+        struct(
+            ortho       = worst_ortho,
+            det         = worst_det,
+            shoulder    = worst_shoulder_err,
+            elbow       = worst_elbow_err,
+            hand        = worst_hand_err,
+            sh_shift    = max_shoulder_shift,
+            guard_sh    = max_guard_shift,
+            reachable   = reachable_cases,
+            yaw_cases   = yaw_cases_checked,
+            ball_margin = min_ball_margin,
+            core_margin = min_core_margin,
+        )
+    }
+
+    assert(lean_stats.sh_shift > 0.40, "leans+pin 2-DOF yaw sweep must displace shoulder substantially (got ${lean_stats.sh_shift} m)")
+    assert(lean_stats.guard_sh > 0.02, "leans+pin guard poses must move trunk shoulder (got ${lean_stats.guard_sh} m)")
+    assert(lean_stats.reachable > 0, "leans+pin baking test must verify reachable poses")
+    assert(table_lean.widest_m >= lean_form.core_m and table_lean.farthest_m >= lean_form.far_m, "leans+pin table widest_m/farthest_m must dominate pinned form bounds")
+    for slot_idx in 0..lean_stance.kinds.len() {
+        let blow_far = table_lean.blow_reach_m(lean_form_idx, slot_idx)
+        assert(lean_form.far_m >= blow_far and table_lean.farthest_m >= blow_far, "leans+pin form/table far bounds must dominate pinned blow_reach_m")
+    }
+
+    println("proof forms leans+pin 2-DOF (rotating): poses=${lean_poses}, yaw_cases=${lean_stats.yaw_cases}, reachable=${lean_stats.reachable}, sh_shift=${lean_stats.sh_shift} m, pin_core_m=${lean_form.pin_core_m} m (min_ball_margin=${lean_stats.ball_margin * 1000.0} mm, min_core_margin=${lean_stats.core_margin * 1000.0} mm), ortho=${lean_stats.ortho}, det=${lean_stats.det}, shoulder=${lean_stats.shoulder}, elbow=${lean_stats.elbow}, hand=${lean_stats.hand}")
+}
+
+// Verifies:
+//   (1) Unmounted foot rigs with `Rig.pin` keep `form.pins == 0` (pinned limbs stay baked in `moveds`).
+//   (2) Mounted `Rig.pin` with nonzero `leans` pivot `(x, z)` matches an independent outer-yaw rotation
+//       around `lean.limb.joint.(x, z)` across full 0..359 deg for BOTH direct children (`trunk -> off_arm`) AND
+//       grandchildren (`trunk -> chest -> off_arm`), and `pin_core_m`/`core_m` dominate all 360 deg.
+#alloc fn test_pin_unmounted_stays_baked_and_nonzero_pivot_grandchild() {
+    let mut arena     = #alloc mem::Arena.create(64 * mem::MB)
+    let mut allocator = mut arena.allocator()
+    let mut init_hash = digest::Digest.start()
+    let rules = melee::Rules.load(&mut allocator, "content/battle", 30, &mut init_hash) orelse err {
+        panic("melee load failed: ${err}")
+    }
+    let bodies_doc = """
+{
+  "bodies": [
+    {
+      "id": "horse_base",
+      "stride_m": 2.4,
+      "full_gait_mps": 6.0,
+      "bob_m": 0.0,
+      "face_groups": [],
+      "coat_groups": ["warhorse"],
+      "idle_profile": "horse",
+      "forms": [
+        {
+          "blocks": [
+            { "colour": "horse", "surface": "horse", "size": [0.6, 0.7, 1.5], "pivot": [0.0, 1.0, 0.0], "centre": [0.0, 0.0, 0.0], "tilt_deg": 0.0, "swing_deg": 0.0, "swing_phase_deg": 0.0, "idle": "barrel" }
+          ]
+        }
+      ]
+    },
+    {
+      "id": "foot_pin_body",
+      "stride_m": 1.4,
+      "full_gait_mps": 1.5,
+      "bob_m": 0.0,
+      "face_groups": [],
+      "idle_profile": "human",
+      "forms": [
+        {
+          "blocks": [
+            { "colour": "mail", "surface": "mail", "size": [0.45, 0.6, 0.25], "pivot": [0.0, 1.1, 0.0], "centre": [0.0, 0.0, 0.0], "tilt_deg": 0.0, "swing_deg": 0.0, "swing_phase_deg": 0.0, "limb": "trunk", "idle": "torso" },
+            { "colour": "mail", "surface": "mail", "size": [0.16, 0.34, 0.16], "pivot": [0.30, 1.40, 0.0], "centre": [0.0, -0.15, 0.0], "tilt_deg": 0.0, "swing_deg": 0.0, "swing_phase_deg": 0.0, "limb": "off_arm", "idle": "shield" },
+            { "colour": "skin", "surface": "skin", "size": [0.14, 0.28, 0.14], "pivot": [0.30, 1.10, -0.08], "centre": [0.0, -0.10, 0.08], "tilt_deg": 0.0, "swing_deg": 0.0, "swing_phase_deg": 0.0, "limb": "off_forearm", "idle": "shield" }
+          ]
+        }
+      ]
+    },
+    {
+      "id": "rider_pivot_direct",
+      "stride_m": 1.4,
+      "full_gait_mps": 1.5,
+      "bob_m": 0.0,
+      "face_groups": [],
+      "idle_profile": "human",
+      "forms": [
+        {
+          "blocks": [
+            { "colour": "mail", "surface": "mail", "size": [0.45, 0.6, 0.25], "pivot": [0.08, 1.1, -0.06], "centre": [0.0, 0.0, 0.0], "tilt_deg": 0.0, "swing_deg": 0.0, "swing_phase_deg": 0.0, "limb": "trunk", "idle": "torso" },
+            { "colour": "mail", "surface": "mail", "size": [0.16, 0.34, 0.16], "pivot": [0.38, 1.40, -0.06], "centre": [0.0, -0.15, 0.0], "tilt_deg": 0.0, "swing_deg": 0.0, "swing_phase_deg": 0.0, "limb": "off_arm", "idle": "shield" },
+            { "colour": "skin", "surface": "skin", "size": [0.14, 0.28, 0.14], "pivot": [0.38, 1.10, -0.14], "centre": [0.0, -0.10, 0.08], "tilt_deg": 0.0, "swing_deg": 0.0, "swing_phase_deg": 0.0, "limb": "off_forearm", "idle": "shield" }
+          ]
+        }
+      ]
+    },
+    {
+      "id": "rider_pivot_grand",
+      "stride_m": 1.4,
+      "full_gait_mps": 1.5,
+      "bob_m": 0.0,
+      "face_groups": [],
+      "idle_profile": "human",
+      "forms": [
+        {
+          "blocks": [
+            { "colour": "mail", "surface": "mail", "size": [0.42, 0.30, 0.24], "pivot": [0.08, 0.95, -0.06], "centre": [0.0, 0.0, 0.0], "tilt_deg": 0.0, "swing_deg": 0.0, "swing_phase_deg": 0.0, "limb": "trunk", "idle": "torso" },
+            { "colour": "mail", "surface": "mail", "size": [0.45, 0.34, 0.25], "pivot": [0.08, 1.25, -0.04], "centre": [0.0, 0.0, 0.0], "tilt_deg": 0.0, "swing_deg": 0.0, "swing_phase_deg": 0.0, "limb": "chest", "idle": "torso" },
+            { "colour": "mail", "surface": "mail", "size": [0.16, 0.34, 0.16], "pivot": [0.38, 1.40, -0.06], "centre": [0.0, -0.15, 0.0], "tilt_deg": 0.0, "swing_deg": 0.0, "swing_phase_deg": 0.0, "limb": "off_arm", "idle": "shield" },
+            { "colour": "skin", "surface": "skin", "size": [0.14, 0.28, 0.14], "pivot": [0.38, 1.10, -0.14], "centre": [0.0, -0.10, 0.08], "tilt_deg": 0.0, "swing_deg": 0.0, "swing_phase_deg": 0.0, "limb": "off_forearm", "idle": "shield" }
+          ]
+        }
+      ]
+    },
+    {
+      "id": "rider_pivot_sibling",
+      "stride_m": 1.4,
+      "full_gait_mps": 1.5,
+      "bob_m": 0.0,
+      "face_groups": [],
+      "idle_profile": "human",
+      "forms": [
+        {
+          "blocks": [
+            { "colour": "mail", "surface": "mail", "size": [0.45, 0.50, 0.25], "pivot": [0.0, 1.15, 0.0], "centre": [0.0, 0.0, 0.0], "tilt_deg": 0.0, "swing_deg": 0.0, "swing_phase_deg": 0.0, "limb": "trunk", "idle": "torso" },
+            { "colour": "mail", "surface": "mail", "size": [0.48, 0.25, 0.26], "pivot": [0.0, 0.85, 0.0], "centre": [0.0, 0.0, 0.0], "tilt_deg": 0.0, "swing_deg": 0.0, "swing_phase_deg": 0.0, "limb": "hips", "idle": "torso" },
+            { "colour": "mail", "surface": "mail", "size": [0.16, 0.34, 0.16], "pivot": [0.32, 1.45, 0.0], "centre": [0.0, -0.15, 0.0], "tilt_deg": 0.0, "swing_deg": 0.0, "swing_phase_deg": 0.0, "limb": "off_arm", "idle": "shield" },
+            { "colour": "skin", "surface": "skin", "size": [0.14, 0.28, 0.14], "pivot": [0.325, 1.18, -0.092], "centre": [0.0, -0.10, 0.08], "tilt_deg": 0.0, "swing_deg": 0.0, "swing_phase_deg": 0.0, "limb": "off_forearm", "idle": "shield" }
+          ]
+        }
+      ]
+    }
+  ],
+  "kinds": [
+    { "id": "foot_pinned",   "mounts": [{ "body": "foot_pin_body",       "offset": [0.0, 0.0, 0.0],  "walks": true }] },
+    { "id": "horse_direct",  "mounts": [{ "body": "horse_base", "offset": [0.0, 0.0, 0.0], "walks": true }, { "body": "rider_pivot_direct",  "offset": [0.04, 0.85, -0.12], "walks": false }] },
+    { "id": "horse_grand",   "mounts": [{ "body": "horse_base", "offset": [0.0, 0.0, 0.0], "walks": true }, { "body": "rider_pivot_grand",   "offset": [0.04, 0.85, -0.12], "walks": false }] },
+    { "id": "horse_sibling", "mounts": [{ "body": "horse_base", "offset": [0.0, 0.0, 0.0], "walks": true }, { "body": "rider_pivot_sibling", "offset": [0.04, 0.85, -0.12], "walks": false }] }
+  ]
+}
+"""
+    let poses_doc = """
+{
+  "strike_share": 0.4,
+  "recover_ms": 200,
+  "glide_ms": 100,
+  "rest_ms": 200,
+  "rest_within_m": 40.0,
+  "spring_share": 0.2,
+  "spring_ms": 100,
+  "parry_ms": 100,
+  "parry_clear_m": 0.1,
+  "parry_short_m": 0.1,
+  "rigs": [
+    {
+      "id": "foot_pin_rig",
+      "bodies": ["foot_pin_body"],
+      "limbs": [
+        { "id": "trunk", "joint_m": [0.0, 0.85, 0.0] },
+        { "id": "off_arm", "joint_m": [0.30, 1.40, 0.0], "on": "trunk" },
+        { "id": "off_forearm", "joint_m": [0.30, 1.10, -0.08], "on": "off_arm" }
+      ],
+      "blows": [
+        {
+          "kind": "chop",
+          "wind_up": [{ "limb": "trunk", "pitch_deg": -8.0, "roll_deg": 5.0, "yaw_deg": -20.0, "shift_m": [0.02, 0.01, -0.02] }],
+          "strike":  [{ "limb": "trunk", "pitch_deg": 10.0, "roll_deg": -4.0, "yaw_deg": 18.0, "shift_m": [-0.01, 0.0, 0.02] }]
+        }
+      ],
+      "guards": [
+        { "aim": "high",  "pose": [] },
+        { "aim": "low",   "pose": [] },
+        { "aim": "left",  "pose": [] },
+        { "aim": "right", "pose": [] }
+      ],
+      "pin": { "upper": "off_arm", "lower": "off_forearm", "hand_m": [0.46, 1.10, 0.12] }
+    },
+    {
+      "id": "direct_pivot_rig",
+      "bodies": ["rider_pivot_direct"],
+      "limbs": [
+        { "id": "trunk", "joint_m": [0.08, 0.85, -0.06] },
+        { "id": "off_arm", "joint_m": [0.38, 1.40, -0.06], "on": "trunk" },
+        { "id": "off_forearm", "joint_m": [0.38, 1.10, -0.14], "on": "off_arm" }
+      ],
+      "leans": { "limb": "trunk", "from_deg": 25.0, "to_deg": 50.0 },
+      "blows": [
+        {
+          "kind": "chop",
+          "wind_up": [{ "limb": "trunk", "pitch_deg": -10.0, "roll_deg": 7.0, "yaw_deg": -22.0, "shift_m": [0.03, 0.02, -0.02] }],
+          "strike":  [{ "limb": "trunk", "pitch_deg": 12.0, "roll_deg": -6.0, "yaw_deg": 19.0, "shift_m": [-0.02, -0.01, 0.03] }]
+        }
+      ],
+      "guards": [
+        { "aim": "high",  "pose": [] },
+        { "aim": "low",   "pose": [] },
+        { "aim": "left",  "pose": [] },
+        { "aim": "right", "pose": [] }
+      ],
+      "pin": { "upper": "off_arm", "lower": "off_forearm", "hand_m": [0.54, 1.10, 0.06] }
+    },
+    {
+      "id": "grand_pivot_rig",
+      "bodies": ["rider_pivot_grand"],
+      "limbs": [
+        { "id": "trunk", "joint_m": [0.08, 0.85, -0.06] },
+        { "id": "chest", "joint_m": [0.08, 1.15, -0.04], "on": "trunk" },
+        { "id": "off_arm", "joint_m": [0.38, 1.40, -0.06], "on": "chest" },
+        { "id": "off_forearm", "joint_m": [0.38, 1.10, -0.14], "on": "off_arm" }
+      ],
+      "leans": { "limb": "trunk", "from_deg": 25.0, "to_deg": 50.0 },
+      "blows": [
+        {
+          "kind": "chop",
+          "wind_up": [
+            { "limb": "trunk", "pitch_deg": -8.0, "roll_deg": 6.0, "yaw_deg": -15.0, "shift_m": [0.02, 0.01, -0.02] },
+            { "limb": "chest", "pitch_deg": 6.0, "roll_deg": -5.0, "yaw_deg": 12.0, "shift_m": [-0.01, 0.02, 0.01] }
+          ],
+          "strike": [
+            { "limb": "trunk", "pitch_deg": 10.0, "roll_deg": -5.0, "yaw_deg": 16.0, "shift_m": [-0.02, 0.0, 0.02] },
+            { "limb": "chest", "pitch_deg": -5.0, "roll_deg": 4.0, "yaw_deg": -10.0, "shift_m": [0.01, -0.01, 0.02] }
+          ]
+        }
+      ],
+      "guards": [
+        { "aim": "high",  "pose": [] },
+        { "aim": "low",   "pose": [] },
+        { "aim": "left",  "pose": [] },
+        { "aim": "right", "pose": [] }
+      ],
+      "pin": { "upper": "off_arm", "lower": "off_forearm", "hand_m": [0.54, 1.10, 0.06] }
+    },
+    {
+      "id": "sibling_root_rig",
+      "bodies": ["rider_pivot_sibling"],
+      "limbs": [
+        { "id": "trunk", "joint_m": [0.0, 0.85, 0.0] },
+        { "id": "hips", "joint_m": [0.0, 0.85, 0.0] },
+        { "id": "off_arm", "joint_m": [0.32, 1.45, 0.0], "on": "hips" },
+        { "id": "off_forearm", "joint_m": [0.325, 1.18, -0.092], "on": "off_arm" }
+      ],
+      "leans": { "limb": "trunk", "from_deg": 25.0, "to_deg": 50.0 },
+      "blows": [
+        {
+          "kind": "chop",
+          "wind_up": [{ "limb": "trunk", "pitch_deg": -10.0, "roll_deg": 5.0, "yaw_deg": -20.0, "shift_m": [0.0, 0.0, 0.0] }],
+          "strike":  [{ "limb": "trunk", "pitch_deg": 10.0, "roll_deg": -5.0, "yaw_deg": 20.0, "shift_m": [0.0, 0.0, 0.0] }]
+        }
+      ],
+      "guards": [
+        { "aim": "high",  "pose": [] },
+        { "aim": "low",   "pose": [] },
+        { "aim": "left",  "pose": [] },
+        { "aim": "right", "pose": [] }
+      ],
+      "pin": { "upper": "off_arm", "lower": "off_forearm", "hand_m": [0.514, 1.18, 0.108] }
+    }
+  ]
+}
+"""
+    let units_doc = """
+{
+  "turn_above_mps": 0.3,
+  "reach_target": "foot_pinned",
+  "units": [
+    {
+      "unit": "pin_test",
+      "standing": [
+        { "set": "foot",    "body": "foot_pinned" },
+        { "set": "direct",  "body": "horse_direct" },
+        { "set": "grand",   "body": "horse_grand" },
+        { "set": "sibling", "body": "horse_sibling" }
+      ],
+      "avatar": "foot_pinned"
+    }
+  ]
+}
+"""
+    let ranged_only = shape_units::Carried(
+        shield       = false,
+        weapon_count = 1,
+        weapons      = [WEAPON_SLOTS_MOST]shape_units::WeaponRef(fill = shape_units::WeaponRef.ranged()),
+    )
+    let sets    = ["foot", "direct", "grand", "sibling"].iter().into_array(&mut allocator)
+    let troops  = [shape_units::TroopRef(id = "pin_test", first = 0, sets = sets.slice(0, 4), captain = 4, bearer = none)].iter().into_array(&mut allocator)
+    let carried = [ranged_only, ranged_only, ranged_only, ranged_only, ranged_only].iter().into_array(&mut allocator)
+
+    let battle_dir = fixture::with_render_document(&mut allocator, "forms-pin-pivot", "bodies.json", bodies_doc)
+    let render_dir = path::join(&mut allocator, path::dir(&mut allocator, battle_dir), "render")
+    os::write_file(path::join(&mut allocator, render_dir, "poses.json"), poses_doc.as_bytes()) orelse {
+        fixture::remove(&mut allocator, battle_dir)
+        panic("write pivot poses failed")
+    }
+    os::write_file(path::join(&mut allocator, render_dir, "units.json"), units_doc.as_bytes()) orelse {
+        fixture::remove(&mut allocator, battle_dir)
+        panic("write pivot units failed")
+    }
+    let mut hash = digest::Digest.start()
+    let table = Forms.load(&mut allocator, render_dir, &rules, 30, troops.slice(0, 1), carried.slice(0, 5), &mut hash) orelse err {
+        fixture::remove(&mut allocator, battle_dir)
+        panic("pivot Forms.load failed: ${err}")
+    }
+    fixture::remove(&mut allocator, battle_dir)
+
+    // 1. Unmounted foot pinned rig keeps pins == 0 and bakes all 3 blocks in moveds.
+    let foot_idx  = table.form_of(0)
+    let foot_form = &table.forms[foot_idx]
+    assert(not foot_form.mounted and foot_form.pins == 0 and foot_form.moveds == 3, "unmounted foot pinned rig must keep pins=0 and moveds=3, got mounted=${foot_form.mounted} pins=${foot_form.pins} moveds=${foot_form.moveds}")
+    assert(foot_form.pin_core_m == 0.0 and foot_form.pin_arm_m == 0.0, "unmounted pinned rig must have zero pin_core_m/pin_arm_m")
+    let mut dummy_buf = [PIN_SOLIDS_MOST]Solid(fill = EMPTY_SOLID)
+    assert(table.pin_solids_at(foot_form, 0, 0.0, 1.0, 0.0, 1.0, mut dummy_buf.slice(0, PIN_SOLIDS_MOST)) == 0, "unmounted pin_solids_at must return 0")
+
+    // 2. Mounted direct (`trunk -> off_arm`) & grandchild (`trunk -> chest -> off_arm`) with nonzero lean pivot (0.08, 0, -0.06).
+    let deg: f32    = math32::PI / 180.0
+    let bound: f32  = 0.00001
+    let pivot_stats = {
+        let mut worst_pivot_err: f32 = 0.0
+        let mut min_ball_margin: f32 = 100.0
+        let mut min_core_margin: f32 = 100.0
+        for entry in [1, 2] {
+            let f_idx           = table.form_of(entry)
+            let form            = &table.forms[f_idx]
+            let rig             = &table.rigs[form.rig]
+            let stance          = &table.stances[form.rig]
+            let pin             = rig.pin orelse panic("mounted pivot form missing pin")
+            let expected_moveds = if entry == 2 then 2 else 1
+            assert(form.mounted and form.pin_rotates_yaw and form.pins == 2 and form.stills == 1 and form.moveds == expected_moveds, "mounted pivot form ${form.body} unexpected split: stills=${form.stills} moveds=${form.moveds} pins=${form.pins}")
+            assert(abs(form.pin_pivot.x - 0.08) < 1.0e-6 and form.pin_pivot.y == 0.0 and abs(form.pin_pivot.z + 0.06) < 1.0e-6, "mounted pivot form ${form.body} expected pin_pivot=(0.08,0,-0.06), got (${form.pin_pivot.x},${form.pin_pivot.y},${form.pin_pivot.z})")
+
+            // Compare pin_pose_at against an independent composition of the lean on trunk followed by child chain across 0..359 deg.
+            let strike_pose = table.timing.wind_up
+            let moment      = table.moment(form.rig, strike_pose)
+            let trunk_turn  = turn_of(rig, stance, &table.timing, 0, moment)
+            let chest_turn  = if entry == 2 then turn_of(rig, stance, &table.timing, 1, moment) else shape_poses::REST
+            let mut pin_buf = [PIN_SOLIDS_MOST]Solid(fill = EMPTY_SOLID)
+            let horse_hdg: f32 = 0.31
+            let horse_x        = trig::sine(horse_hdg)
+            let horse_y        = trig::cosine(horse_hdg)
+            let trunk_joint    = rig.limbs[0].joint
+            for deg_i in 0..360 {
+                let yaw       = f32(deg_i - 180) * deg
+                let rider_hdg = horse_hdg + yaw
+                let rider_x   = trig::sine(rider_hdg)
+                let rider_y   = trig::cosine(rider_hdg)
+                let got       = table.pin_pose_at(form, strike_pose, horse_x, horse_y, rider_x, rider_y) orelse panic("pivot pin_pose_at returned none")
+
+                // Independent reference: outer R_y(yaw) adds yaw to trunk_turn.yaw and rotates trunk_turn.shift around trunk.joint!
+                let yaw_cos      = trig::cosine(yaw)
+                let yaw_sin      = trig::sine(yaw)
+                let leaned_trunk = shape_poses::Turn(
+                    pitch = trunk_turn.pitch,
+                    roll  = trunk_turn.roll,
+                    yaw   = trunk_turn.yaw + yaw,
+                    shift = vecmath::Vec3(
+                        (yaw_cos * trunk_turn.shift.x) + (yaw_sin * trunk_turn.shift.z),
+                        trunk_turn.shift.y,
+                        (-yaw_sin * trunk_turn.shift.x) + (yaw_cos * trunk_turn.shift.z),
+                    ),
+                )
+                let trunk_fr   = turned(&UPRIGHT, trunk_joint, leaned_trunk)
+                let parent_ref = if entry == 2 then turned(&trunk_fr, rig.limbs[1].joint, chest_turn) else trunk_fr
+                let expected   = shape_poses::solve_pin(rig, &pin, &frame_to_spin(&parent_ref))
+                let got_u      = spin_to_frame(&got.upper)
+                let got_l      = spin_to_frame(&got.lower)
+                let exp_u      = spin_to_frame(&expected.upper)
+                let exp_l      = spin_to_frame(&expected.lower)
+                let err        = max(
+                    max(frame_rot_diff(&got_u, &exp_u), vecmath::distance(got_u.pos, exp_u.pos)),
+                    max(frame_rot_diff(&got_l, &exp_l), vecmath::distance(got_l.pos, exp_l.pos)),
+                )
+                set worst_pivot_err = max(worst_pivot_err, err)
+                assert(err <= bound, "entry ${entry} yaw=${deg_i - 180} nonzero-pivot pin_pose_at drifted from the reference (${err})")
+
+                let written = table.pin_solids_at(form, strike_pose, horse_x, horse_y, rider_x, rider_y, mut pin_buf.slice(0, PIN_SOLIDS_MOST))
+                assert(written == 2, "entry ${entry} pin_solids_at expected 2, got ${written}")
+                for idx in 0..written {
+                    let solid           = &pin_buf[idx]
+                    set min_ball_margin = min(min_ball_margin, form.pin_core_m - ball_reach(solid))
+                    set min_core_margin = min(min_core_margin, form.core_m - reach_of(solid))
+                    assert(ball_reach(solid) <= form.pin_core_m, "entry ${entry} yaw=${deg_i - 180} pin_core_m violated")
+                    assert(reach_of(solid) <= form.core_m, "entry ${entry} yaw=${deg_i - 180} form.core_m violated")
+                }
+            }
+        }
+        struct(worst_err = worst_pivot_err, min_ball_margin = min_ball_margin, min_core_margin = min_core_margin)
+    }
+
+    // 3. Multi-root `leans` mounted rig where `pin.upper` hangs off a sibling root (`hips`, NOT under `lean.limb == trunk`):
+    //    `pin_rotates_yaw` must be false so `pin_pose_at` and `pin_solids_at` stay invariant across ±50 deg & 360 deg yaw,
+    //    matching client/pose.pmr where non-lean-descendant roots receive zero `trunk_yaw`.
+    let sib_idx  = table.form_of(3)
+    let sib_form = &table.forms[sib_idx]
+    assert(sib_form.mounted and not sib_form.pin_rotates_yaw and sib_form.pins == 2, "sibling-root leans pin must set pin_rotates_yaw=false, got mounted=${sib_form.mounted} rotates=${sib_form.pin_rotates_yaw} pins=${sib_form.pins}")
+    let sib_pose0 = table.pin_pose_at(sib_form, 0, 0.0, 1.0, 0.0, 1.0) orelse panic("sibling rest pin_pose_at none")
+    let mut sib_buf0 = [PIN_SOLIDS_MOST]Solid(fill = EMPTY_SOLID)
+    assert(table.pin_solids_at(sib_form, 0, 0.0, 1.0, 0.0, 1.0, mut sib_buf0.slice(0, PIN_SOLIDS_MOST)) == 2, "sibling rest pin_solids_at expected 2")
+    let mut sib_buf = [PIN_SOLIDS_MOST]Solid(fill = EMPTY_SOLID)
+    for deg_i in 0..360 {
+        let yaw     = f32(deg_i - 180) * deg
+        let rider_x = trig::sine(yaw)
+        let rider_y = trig::cosine(yaw)
+        let pose_y  = table.pin_pose_at(sib_form, 0, 0.0, 1.0, rider_x, rider_y) orelse panic("sibling yaw pin_pose_at none")
+        let rest_up = spin_to_frame(&sib_pose0.upper)
+        let rest_lo = spin_to_frame(&sib_pose0.lower)
+        let yaw_up  = spin_to_frame(&pose_y.upper)
+        let yaw_lo  = spin_to_frame(&pose_y.lower)
+        assert(frame_rot_diff(&rest_up, &yaw_up) == 0.0 and vecmath::distance(rest_up.pos, yaw_up.pos) == 0.0 and frame_rot_diff(&rest_lo, &yaw_lo) == 0.0 and vecmath::distance(rest_lo.pos, yaw_lo.pos) == 0.0, "sibling-root pin_pose_at drifted at yaw=${deg_i - 180}")
+        assert(table.pin_solids_at(sib_form, 0, 0.0, 1.0, rider_x, rider_y, mut sib_buf.slice(0, PIN_SOLIDS_MOST)) == 2, "sibling yaw pin_solids_at expected 2")
+        for idx in 0..2 {
+            assert(ball_reach(&sib_buf[idx]) <= sib_form.pin_core_m and reach_of(&sib_buf[idx]) <= sib_form.core_m, "sibling-root analytical pin_bounds violated")
+        }
+    }
+    println("proof forms unmounted-pin + nonzero-pivot direct/grandchild + sibling-root (3x360 deg): worst_err=${pivot_stats.worst_err}, min_ball_margin=${pivot_stats.min_ball_margin * 1000.0} mm, min_core_margin=${pivot_stats.min_core_margin * 1000.0} mm: PASS")
+}

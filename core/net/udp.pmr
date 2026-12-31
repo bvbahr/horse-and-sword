@@ -53,19 +53,51 @@ pub error NoRoom { op: Str, reason: Str }
 
 pub error SendFailed = SocketFailed | Unreached | NoRoom
 
-// How many failures and datagrams too long one `receive` gets past, so that no run of them holds its caller up.
-let PASSED_MOST = 64
+// Return codes from c_receive (core/net/c/udp.c) when no datagram was returned; any other negative code (-3) is an
+// unknown receive failure tracked through FailureWindow.
+let RECEIVE_FAILED   = -1
+let RECEIVE_EMPTY    = -2
+let RECEIVE_TOO_LONG = -4
 
 // How long a socket may give nothing but failures of an unknown kind before it is taken for dead, in seconds, and the most
 // that the time between two receives counts for it: a machine that slept did not try its socket meanwhile.
 let FAILING_MOST_S = 5.0
 let FAILING_STEP_S = 0.1
 
+// Pure failure-window state for consecutive unknown receive failures (-3), kept independent of wall-clock calls so
+// tests can verify exact timestamps and sleep clamping directly.
+struct FailureWindow {
+    failing_s: f64,
+    failed_at: ?f64,
+}
+
+fn FailureWindow.clear() -> FailureWindow {
+    return FailureWindow(failing_s = 0.0, failed_at = none)
+}
+
+fn clear(window: *mut FailureWindow) {
+    set window.failing_s = 0.0
+    set window.failed_at = none
+}
+
+// Advances the streak at monotonic time `now_s`. The first failure opens the window at 0.0 rather than charging a
+// step from socket open; later steps clamp to `FAILING_STEP_S` so a sleep does not look like continuous failure.
+fn fail(window: *mut FailureWindow, now_s: f64) -> bool {
+    if let prev = window.failed_at {
+        let step = min(max(now_s - prev, 0.0), FAILING_STEP_S)
+        set window.failing_s += step
+    } else {
+        set window.failing_s = 0.0
+    }
+    set window.failed_at = some(now_s)
+    return window.failing_s >= FAILING_MOST_S
+}
+
 pub own struct Socket {
     pub handle: int,             // the system's
     pub port:   int,             // the port it is bound to
-    failing_s:  f64,             // how long it has given nothing but failures
-    failed_at:  time::Instant,   // when a receive last did
+    opened:     time::Instant,   // monotonic origin for failure-window timestamps
+    failures:   FailureWindow,   // how long receive has given nothing but unknown failures
 }
 
 // Where a datagram came from.
@@ -208,7 +240,7 @@ pub fn Socket.open(allocator: *mut mem::Allocator, address: u32, port: int) -> o
             else     => NoSocket(reason = why)
         }
     }
-    return Socket(handle = handle, port = #unsafe c_port(handle), failing_s = 0.0, failed_at = time::Instant.now())
+    return Socket(handle = handle, port = #unsafe c_port(handle), opened = time::Instant.now(), failures = FailureWindow.clear())
 }
 
 // Sends `data` as one datagram to `peer`.
@@ -231,35 +263,43 @@ pub struct Received {
     pub count: int,   // bytes of the datagram, written at the start of the buffer
 }
 
-// Takes the next datagram that has arrived into `buf`, or none when none has. A datagram longer than `buf` is dropped. None
-// is also said after a long run of those and of failures, behind which the next call may find more.
-pub fn receive(socket: *mut Socket, allocator: *mut mem::Allocator, mut buf: []mut u8) -> ?Received | SocketFailed {
-    for _ in 0..PASSED_MOST {
-        let mut address: u32 = 0
-        let mut port         = 0
-        let count = #unsafe c_receive(socket.handle, &mut buf[0], buf.len(), &mut address, &mut port)
-        if count >= 0 {
-            set socket.failing_s = 0.0
-            return Received(from = Peer(address = address, port = port), count = count)
+// One non-blocking step of `receive`: a datagram, nothing waiting, or a dropped oversized datagram / transient
+// unknown receive failure that callers count against their own turn budget because more datagrams may sit behind it.
+pub enum Step {
+    Got: Received,
+    Empty,
+    Skipped,
+}
+
+// Takes one non-blocking step on `socket` into `buf`. Oversized datagrams are dropped and clear any unknown-failure
+// streak because they prove the socket is alive; callers budget `Step.Skipped` themselves so a run of skipped reads
+// neither hides valid datagrams behind it nor spins a turn indefinitely. Continuous unknown receive failures end the
+// socket with `SocketFailed` once they last `FAILING_MOST_S`.
+pub fn receive(socket: *mut Socket, allocator: *mut mem::Allocator, mut buf: []mut u8) -> Step | SocketFailed {
+    let mut address: u32 = 0
+    let mut port         = 0
+    let count = #unsafe c_receive(socket.handle, &mut buf[0], buf.len(), &mut address, &mut port)
+    if count >= 0 {
+        mut socket.failures.clear()
+        return Step.Got(Received(from = Peer(address = address, port = port), count = count))
+    }
+    if count == {
+        RECEIVE_FAILED => return SocketFailed(op = "receive", reason = reason(mut allocator))
+        RECEIVE_EMPTY  => {
+            mut socket.failures.clear()
+            return Step.Empty
         }
-        if count == -1 {
-            return SocketFailed(op = "receive", reason = reason(mut allocator))
+        RECEIVE_TOO_LONG => {
+            mut socket.failures.clear()
+            return Step.Skipped
         }
-        if count == -3 {
-            continue
-        }
-        set socket.failing_s = 0.0
-        if count == -2 {
-            return none
+        else => {
+            if mut socket.failures.fail(socket.opened.elapsed().secs()) {
+                return SocketFailed(op = "receive", reason = reason(mut allocator))
+            }
+            return Step.Skipped
         }
     }
-    let now = time::Instant.now()
-    set socket.failing_s += min((now - socket.failed_at).secs(), FAILING_STEP_S)
-    set socket.failed_at = now
-    if socket.failing_s >= FAILING_MOST_S {
-        return SocketFailed(op = "receive", reason = reason(mut allocator))
-    }
-    return none
 }
 
 pub fn close(socket: own Socket) {
