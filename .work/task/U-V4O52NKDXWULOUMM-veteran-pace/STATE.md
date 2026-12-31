@@ -1,5 +1,5 @@
 ---
-phase: execute
+phase: finalize
 parent: U-JM45EQVSSFFE54JJ
 owner:
   - BR
@@ -37,15 +37,18 @@ Before this task content/battle/skills.json shipped neutral_applied=50.0, slow_a
 
 
 ## Next
-Read the pace off `run:observe`, then the check, a review and landing.
+The check on the code merged with main, then landing.
 
 ## Evidence
 <!-- Proof against success_criteria: test runs, commits, measurements. -->
 - 0a82d22c, gpc21, run:observe --west swordsman:90/master --east swordsman:15/master --trials 20: the veteran strikes every 0.78 s and the beginner every 2.65 s, measured between blows (0.70 and 2.57 by the rule); the veteran won 20 of 20 with 73.6 of 120 health left.
 - Review by an independent Claude, 2026-12-31: values, preset and help right; one high finding, that tests in six files (and sim_test.pmr, found while mending) still expected the old pace. They now take the pace from the content, and client/skill_readout_test.pmr alone states it in figures: 21 ticks for a veteran, 85 for a beginner, 47 for a veteran with an unfamiliar weapon, 17 at 135, 42 for everybody else. The changed tests pass by themselves.
 - Verification of the fixes, 2026-12-31, the same reviewer: the high finding is closed and nothing at medium or above is left. Two low ones mended after it: the figures in mise-tasks/run/skills-bout, and a comparison in room_test.pmr that also held without the skill.
+- 7d0ad159, gpc21, 2026-12-31: `mise run check` passed. Main has moved since, so it runs again on the merged code, without which landing is refused.
 
 ## Harvest
+- [x] decision: the owner's choice of pace and why (D-SO6Z7JJDMIXHH22R)
+- [x] learning: a changed value breaks tests that never name it (L-7EN7X5ETLRYHPKZM)
 <!-- Candidates found along the way. Finalize promotes or drops every unchecked item:
      - [ ] decision: …   → record decision
      - [ ] learning: …   → record learning
