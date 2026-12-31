@@ -67,7 +67,7 @@ The check builds with `--deny-warnings`: an unused function or parameter fails, 
     - `some_text` keeps a stack of clips, as `client/ui/draw.pmr` does: `ScissorEnd` brings back the one before, not the whole view. The field is the first clip within another, and without this the test would press buttons that nobody sees.
     - The dice give each list a text now and then, short enough to match something. The test draws a panel from the host's world and from what a seat was told and wants one picture, so it catches a search that goes by what the seat was not told. Want pictures of both, a searched list with rows and one without, as the test does for its other cases.
 
-- [ ] **4. The keys** (`typing.pmr`, `typing_test.pmr`, `palette.pmr`, `panels.pmr`, `main.pmr`, `lists_test.pmr`)
+- [x] **4. The keys** (`typing.pmr`, `typing_test.pmr`, `palette.pmr`, `panels.pmr`, `main.pmr`, `lists_test.pmr`)
   - `typing.pmr`, `field_at` and `keys_steer` as in DESIGN, sections 2 and 3. `typing.pmr` imports `panels.pmr`, never the other way round.
     - The press: `peep_events` with `PEEKEVENT` over `EVENT_MOUSE_BUTTON_DOWN` alone, into a small fixed array. It leaves the events in the queue.
     - What is dropped: `flush_events(EVENT_KEY_DOWN, EVENT_TEXT_INPUT)`. What is typed: the same range, one event at a time with `GETEVENT`. The poll reads neither of the two other kinds in that range.
