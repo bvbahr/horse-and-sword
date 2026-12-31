@@ -39,7 +39,7 @@ Out: encryption (the owner, D-LJ5O5VU4TKOGTEES); the screen the line is pasted i
 - Design by an opus subagent, code by a sonnet subagent, both at effort xhigh; reviews by GPT 6.3 astra through pi (the owner, 2026-12-31).
 
 ## Next
-All of PLAN's steps are built and reviewed (gpc21:/opt/coding/share/horse-and-sword/only-who-was-asked/reviews/, last-review-r1.md): what the review of the wire left open is closed; one new finding of high weight and four of medium are being mended. Then one check of the mends, GitHub's Windows run, landing and the harvest. How long a silent player's seat is kept is asked on gpc21:/opt/coding/share/horse-and-sword/drive-calls/2026-12-31-start-screen/start-screen.ask.json (`seat-kept`); five minutes until it is answered.
+All of PLAN's steps are built and reviewed (gpc21:/opt/coding/share/horse-and-sword/only-who-was-asked/reviews/, last-review-r1.md): what the review of the wire left open is closed; one new finding of high weight and four of medium are being mended. Then one check of the mends, GitHub's Windows run and landing. The harvest is done but for what the mends bring. How long a silent player's seat is kept is asked on gpc21:/opt/coding/share/horse-and-sword/drive-calls/2026-12-31-start-screen/start-screen.ask.json (`seat-kept`); five minutes until it is answered.
 
 ## Evidence
 <!-- Proof against success_criteria: test runs, commits, measurements. -->
@@ -51,7 +51,7 @@ All of PLAN's steps are built and reviewed (gpc21:/opt/coding/share/horse-and-sw
 - Floods up to 50,000 datagrams a second: no tick late, no seat lapsed. **One bound does not hold:** with false seals under a player's own address a command went unheard for 301 to 308 ms in three of the four runs kept, where 250 was wanted. Unhashed ones of the same length do the same (242 to 367), and so does main (200 to 399), while the socket drops what it has no room for. The review agrees to leave it to the backlog; a quiet host was not tried.
 - A join takes as long as main's (70.6 against 70.5 ms, and 271.1 against 270.7 at 100 ms round trip); after a change of port the news is back within 542 ms, where 620 are allowed; back from a save within 398 ms, and after 8 s away within 192; the older of two windows is told after 460 ms.
 - All of this on gpc21 over the loopback, at a load of 7 to 36. The bounds, tools and outputs: gpc21:/scratch/agent1/horse-and-sword/scratch/only-who-was-asked/.
-- `0ee743f0`, main merged in: `mise run check`, `save:resume`, `net:hash` (unchanged), `net:udp` and `smoke` pass. `check:traps`: the test of a save's parity over threads goes over its 10 s beside other work and passes alone (B-FUBQH7QL2ALPE5BL).
+- `0ee743f0`, main merged in: `mise run check`, `save:resume`, `net:hash` (unchanged), `net:udp` and `smoke` pass. `check:traps`: the test of a save's parity over threads goes over its 10 s beside other work and passes alone (B-FUBQH7QL2ALPE5BL). GitHub's Windows run of it passes too: https://github.com/bvbahr/horse-and-sword/actions/runs/53042222812
 
 ## Harvest
 <!-- Candidates found along the way. Finalize promotes or drops every unchecked item:
@@ -60,18 +60,15 @@ All of PLAN's steps are built and reviewed (gpc21:/opt/coding/share/horse-and-sw
      - [ ] backlog: …    → record backlog
      - [ ] process: …    → retrospective (change the process, or drop it)
 -->
-- [ ] decision: every datagram is sealed under the battle's code, one run of the host and one run of the client; a host answers only joins, and a cookie seats once (changes D-ZL3OJD4D4VSXN474 and D-UMJTEI2HUZCMKOKL)
-- [ ] decision: a host that started again and its players begin anew together; a client joins through every silence, and an unsigned refusal is only a hint (changes D-X7UDGXGBNMTM4BTB)
-- [ ] decision: a code is asked for only by a host opened to the internet, and one that is not hears its home alone
-- [ ] decision: the join's content digest need not resist forgery (settles D-BJRFY5OY2O774ZOM)
-- [ ] learning: pomar's `std/hash` has SipHash-2-4 over bytes; std's flag library repeats an unknown flag's name in its error, so a value pasted without its blank is shown
-- [ ] learning: pomar's standard output is buffered into a pipe or a file until an `eprintln` empties it (bears on L-GDSGKC43TNDNTCXZ)
-- [ ] learning: pomar: a `return` inside a block that goes through nested inline functions can skip the use of an `own` value in the middle one, and the compiler says nothing (try it by itself before it is recorded)
-- [ ] process: a step that changes a smoke script runs `dev/smoke_run_test.py` too
-- [ ] learning: whoever answers unproven traffic with a cookie lets a third party relay it (RFC 9000 §9.3.3)
-- [ ] backlog: a command to renew a battle's code; key files of battles long over are never cleared; the code is in the shell's history and the process list of a friend who types the line, until B-GXOPPJMY5OJFB2AY
-- [ ] backlog: a larger receive buffer for the host, so that a flood pushes out fewer commands
-- [ ] backlog: a code's file that somebody restored with looser rights is used as it is; the wait of a kept seat runs on while the host stands still, and no test says that it is meant
-- [ ] learning: `pomar check` passes a file that lacks an import which a test file beside it has; only a build shows it
-- [ ] backlog: a player who sat down after the last save reads that their place is gone when the host crashed and went on from it
-- [ ] records that still name the two consumed backlog ids: D-LJ5O5VU4TKOGTEES, D-ZL3OJD4D4VSXN474, D-BJRFY5OY2O774ZOM, B-665L75EVPCBA3PMO, B-GXOPPJMY5OJFB2AY and the state of U-5PVN43U2HC7HESMF
+- [x] decision: every datagram is sealed, a host answers only joins: D-U6XZWKBLOCO4CUXZ; D-ZL3OJD4D4VSXN474 and D-UMJTEI2HUZCMKOKL brought up to it
+- [x] decision: a host that started again and its players begin anew together: D-VIJVYGYC4EQGGEWJ; D-X7UDGXGBNMTM4BTB brought up to it
+- [x] decision: who asks for a code, and who hears whom: D-QWUTR7SHZFE2VKVS
+- [x] decision: the join's content digest need not resist forgery: in D-BJRFY5OY2O774ZOM
+- [x] learning: when a line on standard output comes out: in L-GDSGKC43TNDNTCXZ
+- [x] learning: a `return` in a block skips what the function that runs it holds: tried by itself, in L-NVI7BF6VVCABPI4V
+- [x] learning: `pomar check` passes a file whose missing import only its test has: L-ASNNGEZVBD4NMFJV
+- [x] backlog: a new code by a command, and files of old battles: B-GHZY7NLQ2EOGQTRZ
+- [x] backlog: a flood pushes out fewer commands: B-RIQC5JGWKUTLBBE3
+- [x] backlog: edges of a host that goes on from a save: B-GVLLJULPPAY4LAQI
+- [x] process: the smoke scripts' own tests: dropped, `mise run check` runs them
+- [x] records that named the two consumed backlog ids
