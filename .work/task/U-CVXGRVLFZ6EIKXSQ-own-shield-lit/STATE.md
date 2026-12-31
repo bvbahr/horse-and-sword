@@ -37,7 +37,7 @@ Seen while filming hits in first person: the player's own raised shield goes nea
 ## Next
 <!-- The cursor of the unit being worked: what is about to happen, and for a held unit the reason first.
      Rewrite it freely. A unit with open children keeps none: its present is its children. -->
-The mends of the marks after their review, a check of those mends, and landing. Then a sheet for the owner with pictures: whether the shade on the own shield is light enough, blood on it, and the selected company's sign at "off".
+The owner's answers on the shelf's `drive-calls/2026-12-31-own-shield/own-shield.ask.json`: `shield-shade`, `blood-colour`, `sign-at-off`. Whatever they want changed is built in a worktree of its own from main, with pictures before it lands; the two redder colours tried are in the Evidence.
 
 ## Evidence
 <!-- Proof against success_criteria: test runs, commits, measurements. -->
@@ -52,6 +52,9 @@ The shield (measured on 08dba0bd at 1280x720 under llvmpipe, as the mean brightn
 The marks:
 - 2fc17f08 hides them at the level "off", by a value of each level in `content/render/hud.json`. `mise run check` and `mise run smoke` passed on it. By flag, on the options screen and by the key they go and come back.
 - astra's review (shelf, `drive-calls/2026-12-31-own-shield/reviews/marks-off-r1.md`): one medium, the key leaves marks and bar apart for one frame; two low, tests that would pass for the wrong reason; and a simpler way to carry the value.
+- 3b04bd97 mends all four; `mise run check` and `mise run smoke` passed on it, and in a traced build marks and bar agreed on every frame shown over four presses of the key. No windowless test holds the key's order. astra's check of the mends: OK (`reviews/sheet-r1.md` there, with its review of the sheet).
+
+Blood on gear (`stain.colour` in `content/render/blood.json`), now [0.125, 0.016, 0.013]: tried [0.21, 0.018, 0.014], "a little redder" on the sheet, and [0.30, 0.025, 0.018], "much redder". On the shaded shield the stains read 6.7, 8.5 and 10.6 of 255 beside paint at 31.1.
 
 ## Harvest
 <!-- Candidates found along the way. Finalize promotes or drops every unchecked item:
