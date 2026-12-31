@@ -1,5 +1,5 @@
 ---
-phase: execute
+phase: finalize
 parent: U-JM45EQVSSFFE54JJ
 owner:
   - BR; agent2's lead
@@ -35,6 +35,8 @@ Out: the shadows, the grass and the glow; a block shader in parts (B-QK2QSKFZ2LS
 - (2) is on main as 6f6e6247 (U-O2AYODRULFMUHH22): crush Radeon 96.8 to 77.1 ms and HD 530 85.4 to 76.7, which is 72 % and 74 % of what the aim counts from; in full detail 92.3 to 52.7 and 50.5 to 32.4. The campaign's session has been told.
 - (3) is on main as a865e5df (U-4VV65E773666WW5K): crush, from f58f7d35 to all three changes, Radeon 106.7 to 56.5 ms (53 %), HD 530 104.0 to 49.0 (47 %), 3080 Ti at 3840x2160 7.2 to 4.0 (55 %). One thread and several give the same picture but for two pixels that the card itself varies. The campaign's session has been told.
 - Limits: `mise run bench:gate -- frame` on 6bfa21c2 is within on all three scenes: tiered 1.8 / 3.1 ms at p50 / p99, follow 5.1 / 7.9, crush 5.4 / 7.8, against 16.67 / 33.3 (branch gate-after-pose-crew keeps the rows, and lands with the shadows). The crush was 9.5 / 14.4 on 727090d9 that morning, before (3).
+- Stills of all eight styles by day and at midnight, each change against main as it was before it: (1) none but for one pixel by one level in 4 of 16 sets of gore, (2) at most 0.0106 % of the pixels, (3) at most 0.023 %.
+- turd1: `env HAS_BUILD="$HOME/has-build" mise x -- bash dev/bench-gfx.sh turd1` in a checkout of main and in one of f58f7d35, whose script and scenes are the same. Both ran through on gpc21, offscreen; nobody has run them on turd1 yet.
 
 ## Harvest
 <!-- Candidates found along the way. Finalize promotes or drops every unchecked item:
