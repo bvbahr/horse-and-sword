@@ -46,7 +46,7 @@ Out:
 ## Next
 All code of every stage is merged and reviewed, and measured in its last form at `99e5efcb`; before and after are in `campaign-spike/perf-report.md` on the shelf. Left:
 1. The round on gpc21's card, which waits for a calm host: under loads of 66 to 116 two views of the big map have not been within their limit of 4.0 ms in any round: the flight (5.3 at best, of which the card's own passes take 1.6) and the closest one (4.2 in the one round that has it).
-2. Finalize. The independent review of the whole ends in APPROVE for the code and the records (`campaign-spike/reviews/perf-final-review.md` on the shelf). It does not call criteria 1 and 4 met: gpc21's card is not proven, and the big map starts in more than 1.5 s with the camera low or closest (up to 1.53 s) and at the first two starts with new shaders (11.2 and 4.3 s). Whether that will do is the owner's call.
+2. Finalize. The independent review of the whole ends in APPROVE for the code and the records (`campaign-spike/reviews/perf-final-review.md` on the shelf). It does not call criteria 1 and 4 met: gpc21's card is not proven, and the big map starts in more than 1.5 s with the camera low or closest (up to 1.53 s) and at the first two starts with new shaders (11.2 and 4.3 s). Whether that will do is the owner's call: `start-limit` on gpc21:/opt/coding/share/horse-and-sword/drive-calls/2026-12-31-long-lists/long-lists.ask.json.
 
 ## Evidence
 - **Stage P0 exploratory & Round-2 contended runs (`2026-12-29`):**
