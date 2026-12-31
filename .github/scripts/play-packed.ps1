@@ -14,6 +14,8 @@ $deadlineS = 300
 mise run pack
 if ($LASTEXITCODE -ne 0) { throw "pack exited with $LASTEXITCODE" }
 $zip = Get-ChildItem $env:HAS_BUILD -Recurse -Filter horse-and-sword-windows-x86_64.zip | Select-Object -First 1
+# the release attaches this very file, the one played from below
+if ($env:GITHUB_OUTPUT) { "zip=$($zip.FullName)" >> $env:GITHUB_OUTPUT }
 
 # a space and a letter outside ASCII, as in many a player's own folders
 $unpacked = Join-Path $env:RUNNER_TEMP "spel för två"
