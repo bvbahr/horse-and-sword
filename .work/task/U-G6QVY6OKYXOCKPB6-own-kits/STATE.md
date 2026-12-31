@@ -1,5 +1,5 @@
 ---
-phase: execute
+phase: finalize
 parent: U-JM45EQVSSFFE54JJ
 owner:
   - BR
@@ -98,6 +98,9 @@ hand: for step 2 that was 37 places, one at a time, and 9 for what the review fo
   its inner loop among them, which this Intel processor runs slowly; 16 bytes on there are four and none of those. The default
   builds of main and of the merge both have the quick place by chance, and `-falign-functions=64` always gives the slow one.
 - **The check.** `mise run check` passed on ca72c95d, with origin/main (0c8b3327) merged in.
+- **The review.** A Claude who had not worked on it read the branch with main merged in, 2026-12-31: a test that the merge had broken, mended in
+  5dc04fa1, and nothing else at medium or above. Four of its five low findings are mended (10880ed3 to 7ec439e5); the fifth, that a
+  campaign cannot ask yet all that a battle will refuse, is in step 4 of the plan of U-O6NZJNKZM5SGA3JB.
 
 ## Harvest
 <!-- Candidates found along the way. Finalize promotes or drops every unchecked item:
@@ -106,23 +109,23 @@ hand: for step 2 that was 37 places, one at a time, and 9 for what the review fo
      - [ ] backlog: …    → record backlog
      - [ ] process: …    → retrospective (change the process, or drop it)
 -->
-- [ ] learning: the hot loop of `core/battle/sim.pmr#Push.from_overlaps` runs about 0.25 ms a tick faster or slower on deb38.lan by
+- [x] (L-LY3C7TPTHFZR75XU) learning: the hot loop of `core/battle/sim.pmr#Push.from_overlaps` runs about 0.25 ms a tick faster or slower on deb38.lan by
   where the linker puts it (crush, 1 thread), so any change to the core can seem to cost 7 %. Jumps that end on a 32-byte line are
   what is slow. `-falign-functions=64` on both sides tells the change from the place, at the slow place (adds to L-LY3C7TPTHFZR75XU).
-- [ ] learning: a p99 on deb38.lan says nothing while others work there: with 4 threads the slowest one is waited for, and the p99 went
+- [x] (L-LY3C7TPTHFZR75XU) learning: a p99 on deb38.lan says nothing while others work there: with 4 threads the slowest one is waited for, and the p99 went
   from 1.5 to 5 ms in both programs. Run one of the two programs twice as a control, and write down beside each run what others used.
-- [ ] backlog: build the battle with clang's `-mbranches-within-32B-boundaries`, which keeps the hot loops off the slow place wherever
+- [x] (B-AOJRXZKHPYX5OO5V) backlog: build the battle with clang's `-mbranches-within-32B-boundaries`, which keeps the hot loops off the slow place wherever
   they lie: `Push.from_overlaps` keeps one such jump, none of them on a loop's way back, for 1.8 % more code. In 4 to 5 runs each on
   deb38.lan it was quicker than even the quick place: crush with 1 thread 3.03 ms a tick against 3.12, with 4 threads 1.19 against
   1.29, co-op 1.71 against 1.79. It is one flag in `default_cc` of `toolchain/env.sh`, for x86-64 only since clang refuses it
   elsewhere; every release build changes with it, so the client and another processor have to be measured first.
-- [ ] learning: a save under edited content can hold what only the old content allowed, such as more health than the body has now or a
+- [x] (L-VYBA22MMRDFZTBL6) learning: a save under edited content can hold what only the old content allowed, such as more health than the body has now or a
   standard with a fighter who may bear none. Fit it where it is read, or it panics far from there, in the first snapshot.
-- [ ] learning: a save's bound on a formation's pace has to count every entry its fighters may have, or a sound save is refused as
+- [x] (L-VYBA22MMRDFZTBL6) learning: a save's bound on a formation's pace has to count every entry its fighters may have, or a sound save is refused as
   broken: a lone fighter in a kit of their own is faster than their troop (`core/save/battle.pmr#max_formation_speed`).
-- [ ] learning: a new scenario under `content/render/scenarios` needs its battle in `content/render/banners.json`, or the client refuses
+- [x] (dropped: the client's refusal says so itself) learning: a new scenario under `content/render/scenarios` needs its battle in `content/render/banners.json`, or the client refuses
   to start with it.
-- [ ] decision: the kit belongs to the body; the first set, or else captain, with the same items lends the body, whatever the grades
+- [x] (D-JXCADRYNZO47MWHP) decision: the kit belongs to the body; the first set, or else captain, with the same items lends the body, whatever the grades
   (`core/battle/content.pmr#body_of`), until bodies are put together from parts.
-- [ ] backlog: `bench/trials` refuses a scenario with own kits, since a fighter in one is of neither side of what is tried; lift
+- [x] (B-CUV67GVV2F7ALTK6) backlog: `bench/trials` refuses a scenario with own kits, since a fighter in one is of neither side of what is tried; lift
   that when a trial has to weigh a single fighter's gear.
