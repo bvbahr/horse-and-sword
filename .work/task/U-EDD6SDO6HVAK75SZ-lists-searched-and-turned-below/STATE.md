@@ -1,5 +1,5 @@
 ---
-phase: initialize
+phase: execute
 parent: U-GROKONLCXAIQMLC6
 owner:
   - BR
@@ -27,7 +27,7 @@ Out: a search over the map itself, a new order of rows, searching the battle's o
 ## Context & constraints
 - The owner's words, 2026-12-31, to the question whether pages of 25 rows are right: "Yes, with the buttons under the page as well", and "also needs a search function" (gpc21:/opt/coding/share/horse-and-sword/drive-calls/campaign-map-look/campaign-map-look.answers.jsonl, `long-lists`).
 - Work is on the branch `campaign-lists`, cut from `campaign-spike`, and goes back into `campaign-spike`, never to `main` (U-GROKONLCXAIQMLC6).
-- Nothing in the campaign takes text yet, and the client's keys are read as keys that are down, not as letters. Names in a pack may hold letters beyond ASCII, and the player's keyboard may be of any layout.
+- Nothing in the campaign takes text yet, and the client's keys are read as keys that are down, not as letters. The player's keyboard may be of any layout. A pack's names are printable ASCII only: the loader refuses others, and the font has no letters for them.
 - `client/ui/{layout,draw}.pmr` belong to other work and are not changed here.
 - The branch `campaign-skills-screens` of agent2's lead (U-W2ZITUQZTTTQVUO2) is at work in `campaign_client/panels.pmr` too and adds parts to the ledger with `long_list`: keep its call the same or as near as can be, and the change to that file small.
 - Plan and design by an opus subagent, code by a sonnet subagent, both at effort xhigh; reviews by GPT 6.3 astra through pi (the owner, 2026-12-31).
@@ -46,3 +46,7 @@ The design and the plan, then their review, then the code.
      - [ ] backlog: …    → record backlog
      - [ ] process: …    → retrospective (change the process, or drop it)
 -->
+- [ ] decision: text comes from SDL's text input and is taken from the queue before the game reads its keys, so no key needs to ask whether the player types; matched each frame without a cache
+- [ ] backlog: `client/scroll.pmr` can lose steps of the wheel that arrive between its take and the poll; SDL's mark for the end of a poll would hold them
+- [ ] backlog: a content pack cannot use names beyond ASCII, for the loader and the font
+- [ ] backlog (owner): Escape during an open encounter, with no panel open, quits the campaign
