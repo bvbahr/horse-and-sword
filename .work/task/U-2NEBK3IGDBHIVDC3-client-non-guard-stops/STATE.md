@@ -28,10 +28,15 @@ Out: switching `contact_hits` on, and counting hits in `client/observer.pmr` (Ta
 - Built on `player-rewind-contact`, which has `reaction-flashes-gate` in it.
 
 ## Next
-Built on `client-non-guard-stops`, main merged in (`4332b86c`), and under review. Then the gates and the frame gate, and it lands with `contact_hits` off.
+The review's findings are mended (`727090d9`, main merged in); the reviewer verifies the mends, and only those, while every gate runs. Then the frame gate, and it lands with `contact_hits` off.
 
 ## Evidence
-<!-- Proof against success_criteria: test runs, commits, measurements. -->
+By the coder (films, logs and tools in `gpc21:/scratch/agent2/horse-and-sword/U-2NEBK3IGDBHIVDC3-coder1/`):
+- Contact off is main's picture: press in third person, press in first person, the horse charge and the pair of blows are each 480 of 480 frames the same, and so is a staged pair in which the stop is told from the first frame (without the mend 307 of 480). `net:hash` is main's.
+- Contact on, soldiers' stops: at 0 and 100 ms the blade stops in the middle case on the tick of the touch and at most 1.00 tick past it; at 200 ms two lie further, 1.51 and 1.22 ticks. One stop came 3.60 ticks short.
+- Contact on, the player's own blows in a crush at 100 ms against what the host ruled, 89 blows: same end by the same one 84.3 %, same end by another 5.6 %, by the same one on another tick 3.4 %, shown as a hit and ruled stopped 4.5 %, shown stopped and ruled a hit 2.2 %.
+- Cost on deb38: placing 5,000 soldiers takes what it took (2.21 to 2.22 ms, before the mends 2.25); each tick looked at for the player's own blow takes 0.15 to 0.18 ms, and a blow has at most six.
+- Review: one high (a new blow inherited the stop of the one before, so off was not off, up to 2.48 m), two medium (what the client reads of others hardly tested, 19 of 30 breakages unseen; a ruling lost when it came before the landing), and lows, all mended. The new tests play the same scenes to the client and to the real judge, and found one fault more: one felled in the tick of the strike was met as if facing east.
 
 ## Harvest
 <!-- Candidates found along the way. Finalize promotes or drops every unchecked item:
@@ -40,3 +45,7 @@ Built on `client-non-guard-stops`, main merged in (`4332b86c`), and under review
      - [ ] backlog: …    → record backlog
      - [ ] process: …    → retrospective (change the process, or drop it)
 -->
+- [ ] decision: a stop that may lie in either of two ticks is drawn at the end of the first tick of the strike
+- [ ] learning: a fresh clone needs `mise trust` before any task of it runs
+- [ ] learning: the states a client gets do not say which way the fallen face, so whatever asks how one stood in the tick they fell takes it from the state before
+- [ ] backlog: contact on: the blade jumps when a ruling of "not stopped" comes in the frame of the landing; a sleeve fills the view after a flick of 90 degrees, an arm at 170; a blow begun inside a comrade looks like one given up
