@@ -16,6 +16,7 @@ import "std/os"
 import "std/time"
 import "std/vecmath"
 import "../core/battle/content" as battle_content
+import "../core/battle/forms"
 import "../core/battle/melee" as battle_melee
 import "../core/battle/orders"
 import "../core/battle/outcome"
@@ -28,6 +29,7 @@ import "../core/net/fighter"
 import "../core/net/handshake"
 import "../core/net/header_code"
 import "../core/net/predict"
+import "../core/net/rewind"
 import "../core/net/roster"
 import "../core/net/snapshot"
 import "../core/net/udp"
@@ -46,6 +48,7 @@ import "./controls"
 import "./corpses"
 import "./felt"
 import "./marks"
+import "./own_strike"
 import "./pose"
 import "./reach"
 import "./react_corr"
@@ -78,6 +81,9 @@ let PENDING_VERDICT_VICTIM_MOST = 32
 
 // Time constant (s) for exponentially damped remote position error reconciliation across extrapolation/span jumps.
 let RECONCILE_TAU_S: f32 = 0.090
+
+// Nobody sees a body turned by less, in radians.
+let UNSEEN_TURN: f32 = 0.001
 
 // Conservative upper speed bound (2x max cavalry gallop) for cubic Hermite chord sanity fallback to linear.
 let HERMITE_SPEED_GUARD_MPS: f32 = 15.0
@@ -294,6 +300,7 @@ pub own struct Served {
     cast:                    roster::Cast,                    // the entry of the unit table each agent is
     motion:                  Array[Motion],
     stops:                   stops::Stops,                    // which of their blows a guard stops
+    own_strike:              own_strike::OwnStrike,           // what the player's own blow meets, and where it has them face
     pub view:                view_clock::ViewClock,
     began:                   time::Instant,                   // what the client's seconds count from
     pub scene_s:             ?f64,                            // the client's seconds where a bench says them, in place of the wall's
@@ -512,7 +519,8 @@ pub fn Served.join(
         roster          = members,
         cast            = cast,
         motion          = motion,
-        stops           = stops::Stops.make(mut allocator, named),
+        stops           = stops::Stops.make(mut allocator, named, strike = strikes_for(battle)),
+        own_strike      = own_strike::OwnStrike.make(battle, net),
         view = view_clock::ViewClock.make(mut allocator, &net.snapshot, net.session.make_up_most_ms, measure),
         began           = time::Instant.now(),
         scene_s         = none,
@@ -953,7 +961,9 @@ pub fn take(
     // cleared here and not on every return above: a frame that shows nothing is not drawn
     set served.hit_count = 0
     set served.mine      = none
-    let placed           = mut served.place(seen_at, predicted, mut out)
+    mut served.face_own_blow()
+    let placed = mut served.place(seen_at, predicted, mut out)
+    mut served.follow_own_blow()
     mut served.show_stops(placed.mine_at, mut out.slice(0, placed.count))
     mut served.activate_verdict_checked(placed.mine_at, mut out.slice(0, placed.count))
     mut served.detect_checked(placed.mine_at, mut out.slice(0, placed.count))
@@ -1037,6 +1047,176 @@ fn place(served: *mut Served, seen_at: f64, predicted: ?sim::Motion, mut out: []
     }
     set served.held_shown = held
     return Placed(count = count, stale_ticks = stale_ticks, mine_at = mine_at)
+}
+
+// Turns the avatar for a frame to face the way the blow it strikes goes, where blows land by contact, and round to where the
+// camera has it face once that has landed.
+fn face_own_blow(served: *mut Served) {
+    if served.stops.strike == 0 {
+        return
+    }
+    let avatar  = &served.avatar
+    let mounted = served.units[served.cast.entry(avatar.agent)].mounted
+    let struck  = served.fighter.struck_face
+    let goes    = if avatar.alive and served.fighter.winding(served.seen) {
+        some(looking(if mounted {
+            battle_melee::face_within(struck, avatar.horse, served.rules.torso_steps)
+        } else {
+            struck
+        }))
+    } else {
+        none
+    }
+    let mut strike = &mut served.own_strike
+    mut strike.turn(goes, if mounted then looking(avatar.face) else avatar.looks)
+    let round        = smooth_heading(strike.round, 0.0, served.frame_s)
+    set strike.round = if abs(round) < UNSEEN_TURN then 0.0 else round
+}
+
+// Follows the weapon of the player's own blow, where blows land by contact, through the ticks of its strike that are known of
+// or shown by now, up to what it touches first. One that is only held drawn back has nothing to follow yet, and the last is over.
+fn follow_own_blow(served: *mut Served) {
+    let agent   = served.avatar.agent
+    let fighter = &served.fighter
+    if served.stops.strike == 0 or fighter.swing < 0 or fighter.cocked() {
+        return
+    }
+    let timing        = &served.own_strike.forms.timing
+    let land          = int(fighter.lands)
+    let until         = max(served.newest, int(floor(served.seen)) + 1)
+    let sees: *Served = served
+    mut served.own_strike.follow(fighter.newest_blow(), timing.first_struck(land, fighter.last_release()), land, until, { tick =>
+        sees.touched_in(tick, land - tick)
+    })
+    if let touched = served.own_strike.touched {
+        mut served.stops.touch(agent, touched.who, touched.met, touched.stopped)
+    }
+}
+
+// What the weapon of the player's own blow touches first in the tick `tick` of its strike, which has `wind` to go after it,
+// against everybody as they stand on this screen then; none for nobody.
+fn touched_in(served: *Served, tick: int, wind: int) -> ?own_strike::Touched {
+    let forms   = &served.own_strike.forms
+    let agent   = served.avatar.agent
+    let fighter = &served.fighter
+    let unit    = &served.units[served.cast.entry(agent)]
+    let form    = forms.form_of(served.cast.entry(agent), slot = fighter.active_slot)
+    let slot    = forms.strike_of(form, served.blow_of(agent, fighter.active_slot, fighter.swing))
+    if slot < 0 {
+        return none
+    }
+    let let_go = served.stood_at(agent, fighter.last_release()) orelse return none
+    let stood  = served.stood_at(agent, tick) orelse return none
+    // as the host takes the player's word on it (core/net/fight.pmr#struck_from)
+    let rides = unit.mounted and served.rules.mounted_swing_drive_share > 0.0
+    let place = rewind::struck_from(&stood.place, fighter.struck_x, fighter.struck_y, if rides {
+        some(vecmath::Vec2(let_go.place.x, let_go.place.y))
+    } else {
+        none
+    }, served.own_strike.trust_m, served.centre_x * 2.0, served.centre_z * 2.0)
+    let face = rewind::struck_facing(&served.rules, fighter.struck_face, let_go.face, served.own_strike.trust_steps, if unit.mounted {
+        some(stood.place.heading)
+    } else {
+        none
+    })
+    let striker = rewind::stand_in(forms, form, 0, &place, face)
+    let touch   = rewind::first_touch(forms, &striker, &place, slot, wind, served.goes_most_m(), { after, reach =>
+        served.next_near(tick, after, &place, reach)
+    })
+    if touch.who < 0 {
+        return none
+    }
+    // whether the one touched held a guard up decides only what they may do next, which is for the host to say
+    let strike_tick = forms.timing.strike - 1 - wind
+    let met         = sim::Met.of(&touch, strike_tick, foe = served.roster[touch.who].battle_side != served.side, guarded = false)
+    let from        = forms.timing.wound_by(strike_tick)
+    let wound       = from + ((forms.timing.wound_by(strike_tick + 1) - from) * touch.when)
+    return some(own_strike::Touched(who = touch.who, met = f64(tick + wind) - f64((1.0 - wound) * f32(forms.timing.wind_up)), stopped = met.stopped))
+}
+
+// The farthest anybody goes in a tick.
+fn goes_most_m(served: *Served) -> f32 {
+    let mut fastest: f32 = 0.0
+    for unit in served.units {
+        set fastest = max(fastest, unit.max_speed)
+    }
+    return fastest / f32(served.tick_hz)
+}
+
+// The first after the agent `after` who stands within about `reach` of `place` as the blows of the tick `tick` are struck, but
+// for the player's own, and how they stand in it.
+fn next_near(served: *Served, tick: int, after: int, place: *rewind::Place, reach: f32) -> ?rewind::Near {
+    let x = place.x - served.centre_x
+    let z = place.y - served.centre_z
+    // they are drawn where they stand by now, which is a few ticks from where they do then
+    let bound = reach + (served.goes_most_m() * f32(abs(f64(tick) - served.seen)))
+    for agent in (after + 1)..served.motion.len() {
+        let motion = &served.motion[agent]
+        if (((motion.x - x) * (motion.x - x)) + ((motion.z - z) * (motion.z - z)) > (bound * bound)) or not motion.placed or agent == served.avatar.agent {
+            continue
+        }
+        // felled in the tick itself, one still stood in the way
+        let before = served.stood_at(agent, tick - 1) orelse continue
+        if before.told.health <= 0.0 {
+            continue
+        }
+        let stood = served.stood_at(agent, tick) orelse continue
+        // and as they did before: nothing is told of the way the fallen face
+        let upright = if stood.told.health > 0.0 then &stood else &before
+        let told    = &upright.told
+        let at      = upright.at
+        let entry   = served.cast.entry(agent)
+        let unit    = &served.units[entry]
+        let slot    = clamp(told.slot, 0, int(unit.weapon_count) - 1)
+        let form    = served.own_strike.forms.form_of(entry, slot = slot)
+        let kind    = if told.swapping then -1 else served.blow_of(agent, slot, told.swing)
+        let place   = {
+            let mut stands = stood.place
+            set stands.heading = upright.place.heading
+            stands
+        }
+        let doing = own_strike::doing_at(told, at, tick, kind, landed = int(motion.lands), cocked = if motion.cocked_at >= 0.0 {
+            int(floor(motion.cocked_at))
+        } else {
+            at
+        })
+        return some(rewind::Near(who = agent, form = form, pose = forms::pose_of(&served.own_strike.forms, form, &doing), place = place, face = upright.face))
+    }
+    return none
+}
+
+// How an agent stands at a tick, as the snapshots have it.
+struct Stood {
+    told:  snapshot::Held,   // the newest state by then
+    at:    int,              // the tick of that
+    place: rewind::Place,    // where they are drawn at the tick, and how they come there in it
+    face:  int,              // the way they face, a rider's trunk and not their horse, as melee::face_of counts
+}
+
+// How `agent` stands on this screen at the tick `tick`, none where nothing is known of them.
+fn stood_at(served: *Served, agent: int, tick: int) -> ?Stood {
+    let now    = served.drawn_by(agent, tick)     orelse return none
+    let before = served.drawn_by(agent, tick - 1) orelse return none
+    return some(Stood(
+        told  = now.told,
+        at    = now.at,
+        place = rewind::Place(x = now.x, y = now.y, went_x = now.x - before.x, went_y = now.y - before.y, heading = now.told.face, headed = before.told.face),
+        face  = (now.told.face + now.told.turn + battle_melee::FACE_STEPS) % battle_melee::FACE_STEPS,
+    ))
+}
+
+// The newest state of `agent` by the tick `tick`, the tick that is of, and where the states have them then.
+fn drawn_by(served: *Served, agent: int, tick: int) -> ?struct { told: snapshot::Held, at: int, x: f32, y: f32 } {
+    let span = bracket(&served.states, served.states.block_of(agent), f64(tick), served.newest)
+    let at   = span.first_tick()
+    if at == 0 {
+        return none
+    }
+    let told  = served.states.held(at, agent)
+    let until = if span.before != 0 and span.after != 0 then some(served.states.held(span.after, agent)) else none
+    let earlier: ?snapshot::Held = none
+    let kin   = served.carried(span, &told, &until, &earlier, 0.0, f64(tick))
+    return some(struct(told = told, at = at, x = kin.x, y = kin.y))
 }
 
 // Says in `views`, of which `mine_at` is the avatar's, which of the blows they show a guard stops.
@@ -1295,6 +1475,7 @@ fn embody_avatar(served: *mut Served, keep: *mut mem::Allocator, word: header_co
     )
     mut served.avatar.embody(word, unit, input_ack)
     mut served.fighter.embody(mut keep, &served.rules, word.agent, &unit, resolved.cooldown_ticks, tick, slot = safe_slot, swapping = word_swapping)
+    mut served.own_strike.embody()
     set served.ruled = none
     if word.alive {
         mut served.skill_bout.on_embody(mut keep, word.agent, unit.id, resolved)
@@ -1464,7 +1645,8 @@ fn heed(served: *mut Served, keep: *mut mem::Allocator, news: fighter::News) {
         }
         let valid_aim = verdict.aim >= 0 and verdict.aim < served.rules.aims.len()
         if verdict.attacker >= 0 and verdict.attacker < served.roster.len() {
-            mut served.stops.rule(verdict.attacker, land, stopped = verdict.fate == fight::Fate.Blocked)
+            // the host judges a blow in no tick before that in which its weapon met somebody
+            mut served.stops.rule(verdict.attacker, land, stopped = verdict.fate == fight::Fate.Blocked, met = some(f64(verdict.judge_tick)))
             mut served.judged.push(mut keep, Judged(attacker = verdict.attacker, aim = verdict.aim, fate = verdict.fate, land = verdict.land))
             if verdict.fate == fight::Fate.Blocked and valid_aim {
                 mut served.push_verdict_checked(PendingVerdictChecked(
@@ -1749,10 +1931,10 @@ fn activate_verdict_checked(served: *mut Served, mine_at: ?int, mut views: []mut
 }
 
 // Emits attacker `ReactKind.Checked` once per stopped blow using the production `show_stops()` contract:
-// `show_stops()` marks stopped blows with `stop = some(Stop(holder, at = 1.0, held_s = none))` whenever
-// `known.stopped()` holds (and `none` otherwise), so `served::take()` triggers universal attacker `Checked` at
-// landing (`wound >= stop.at`, covering both `strike_least == none` and `strike_least != none` blows across AI,
-// remote, and local attackers). Retains defensive `stop.held_s == none` and `wound >= stop.at` guards (geometric
+// `show_stops()` marks stopped blows with `stop = some(Stop(holder, at, held_s = none))` whenever `known.stopped()` holds
+// (and `none` otherwise), so `served::take()` triggers universal attacker `Checked` at landing, or as soon as its weapon is
+// told to have met what stops it (`wound >= stop.at`, covering both `strike_least == none` and `strike_least != none` blows
+// across AI, remote, and local attackers). Retains defensive `stop.held_s == none` and `wound >= stop.at` guards (geometric
 // early `stop.at < 1.0` and `parry::kept` false-guard holds are computed downstream in `client/pose.pmr`), respects
 // same-frame `Hit > Blocked > Checked` priority, and refreshes `served.mine`.
 fn detect_checked(served: *mut Served, mine_at: ?int, mut views: []mut battle_view::AgentView) {
@@ -1815,7 +1997,7 @@ fn list_blows(served: *mut Served, keep: *mut mem::Allocator) {
             mut served.blows.struck(mut keep, &served.rules, weapon, blow.aim, blow.fate)
         } else {
             let motion = &served.motion[blow.attacker]
-            let aim    = if motion.lands == f64(blow.land) then motion.aim else -1
+            let aim    = if served.stops.is_on(f64(blow.land), motion.lands) then motion.aim else -1
             let narrow = served.stops.passed_narrow(blow.attacker, f64(blow.land))
             mut served.blows.suffered(mut keep, &served.rules, weapon, aim, blow.fate, blow.land, narrow)
         }
@@ -1943,6 +2125,12 @@ pub fn stance(served: *Served) -> avatar::Stance {
         torso               = served.rules.torso_steps,
         horse               = served.avatar.horse,
     )
+}
+
+// The heading the avatar is drawn at for a player who sees from its eyes, looking toward `yaw`, where others see it at `shown`:
+// as avatar::heading_inside has it, but for a blow, which goes where it was let go in every view.
+pub fn heading_inside(served: *Served, shown: f32, yaw: f32) -> f32 {
+    return served.avatar.heading_inside(shown, served.own_strike.faces(yaw), served.stance().mounted)
 }
 
 // Where in the snapshots a block is seen at `seen_at`: the newest tick held at or before it and the oldest held
@@ -2112,6 +2300,23 @@ fn extrap_kinematics(from: *snapshot::Held, prev_from: *?snapshot::Held, dt_prev
     )
 }
 
+// Where the states `from` and `until` on either side of the moment `at` have an agent then, and how fast it goes. Where none has
+// come after it, it goes on from `from`, `dt_prev` seconds before which it was as `prev_from` has it, if that is known.
+fn carried(served: *Served, span: Span, from: *snapshot::Held, until: *?snapshot::Held, prev_from: *?snapshot::Held, dt_prev: f32, at: f64) -> SampledKinematics {
+    if let until = *until {
+        let dt   = f32(span.after - span.before) / f32(served.tick_hz)
+        let part = f32((at - f64(span.before)) / f64(span.after - span.before))
+        return interp_span_kinematics(from, &until, dt, part, served.extrapolation_s, served.teleport_m)
+    }
+    // where the battle's first state still lies ahead it is as it will be
+    let ahead = if span.before == 0 {
+        0.0
+    } else {
+        min(max((at - f64(span.before)) / served.tick_hz, 0.0), served.extrapolation_s)
+    }
+    return extrap_kinematics(from, prev_from, dt_prev, f32(ahead), served.extrapolation_s, served.teleport_m)
+}
+
 // The view of `agent` at `seen_at`, which also moves its gait and its heading on. The player's own avatar is
 // `drawn` where its prediction puts it, and only its health is the snapshots'.
 fn view(served: *mut Served, agent: int, span: Span, from: *snapshot::Held, until: *?snapshot::Held, seen_at: f64, drawn: ?sim::Motion) -> battle_view::AgentView {
@@ -2121,44 +2326,23 @@ fn view(served: *mut Served, agent: int, span: Span, from: *snapshot::Held, unti
 }
 
 fn view_with_prev(served: *mut Served, agent: int, span: Span, from: *snapshot::Held, until: *?snapshot::Held, prev_from: *?snapshot::Held, prev_tick: int, dt_prev: f32, reconcile_decay: f32, seen_at: f64, drawn: ?sim::Motion) -> battle_view::AgentView {
-    let part    = if *until != none then f32((seen_at - f64(span.before)) / f64(span.after - span.before)) else 0.0
-    let carried = if let until = *until {
-        let dt  = f32(span.after - span.before) / f32(served.tick_hz)
-        let kin = interp_span_kinematics(from, &until, dt, part, served.extrapolation_s, served.teleport_m)
-        snapshot::Held(
-            x        = kin.x,
-            y        = kin.y,
-            vel_x    = kin.vel_x,
-            vel_y    = kin.vel_y,
-            health   = from.health,
-            wind     = from.wind,
-            swing    = from.swing,
-            stopped  = from.stopped,
-            at_you   = from.at_you,
-            guard    = from.guard,
-            face     = from.face,
-            cocked   = from.cocked,
-            bears    = from.bears,
-            turn     = from.turn,
-            halted   = from.halted,
-            slot     = from.slot,
-            swapping = from.swapping,
-            pitch    = from.pitch,
-            kill     = from.kill,
-            react    = from.react,
-        )
-    } else if span.before == 0 {
-        // the battle's first state still lies ahead: it is shown as it will be
-        *from
-    } else {
-        let ahead = f32(min(max((seen_at - f64(span.before)) / served.tick_hz, 0.0), served.extrapolation_s))
-        let kin   = extrap_kinematics(from, prev_from, dt_prev, ahead, served.extrapolation_s, served.teleport_m)
-        snapshot::Held(x = kin.x, y = kin.y, vel_x = kin.vel_x, vel_y = kin.vel_y, health = from.health, wind = from.wind, swing = from.swing, stopped = from.stopped, at_you = from.at_you, guard = from.guard, face = from.face, cocked = from.cocked, bears = from.bears, turn = from.turn, halted = from.halted, slot = from.slot, swapping = from.swapping, pitch = from.pitch, kill = from.kill, react = from.react)
-    }
-    let state = if let predicted = drawn {
-        snapshot::Held(x = predicted.x, y = predicted.y, vel_x = predicted.vel_x, vel_y = predicted.vel_y, health = carried.health, wind = carried.wind, swing = carried.swing, stopped = carried.stopped, at_you = carried.at_you, guard = carried.guard, face = carried.face, cocked = carried.cocked, bears = carried.bears, turn = carried.turn, halted = served.avatar.halted(), slot = carried.slot, swapping = carried.swapping, pitch = carried.pitch, kill = carried.kill, react = carried.react)
-    } else {
-        carried
+    let part  = if *until != none then f32((seen_at - f64(span.before)) / f64(span.after - span.before)) else 0.0
+    let state = {
+        let mut held = *from
+        if let predicted = drawn {
+            set held.x      = predicted.x
+            set held.y      = predicted.y
+            set held.vel_x  = predicted.vel_x
+            set held.vel_y  = predicted.vel_y
+            set held.halted = served.avatar.halted()
+        } else {
+            let kin        = served.carried(span, from, until, prev_from, dt_prev, seen_at)
+            set held.x     = kin.x
+            set held.y     = kin.y
+            set held.vel_x = kin.vel_x
+            set held.vel_y = kin.vel_y
+        }
+        held
     }
     let member = served.roster[agent]
     let place  = vecmath::Vec2(state.x - served.centre_x, state.y - served.centre_z)
@@ -2268,9 +2452,10 @@ fn view_with_prev(served: *mut Served, agent: int, span: Span, from: *snapshot::
     }
     let seat    = served.seat_of[agent]
     let mounted = served.units[served.cast.entry(agent)].mounted
-    if alive and agent == served.avatar.agent and served.avatar.strafes {
-        // the avatar its player strafes faces where they look immediately (authoritative local response)
-        set motion.heading     = looking(served.avatar.face)
+    if alive and agent == served.avatar.agent and (served.avatar.strafes or (served.own_strike.goes != none and not mounted)) {
+        // the avatar its player strafes faces where they look immediately (authoritative local response), and as it strikes by
+        // contact where they looked as they let the blow go
+        set motion.heading     = served.own_strike.faces(looking(served.avatar.face))
         set motion.heading_vel = false
     } else if alive and agent == served.avatar.agent and mounted {
         // a mounted player's horse shows its predicted/reconciled body heading immediately, including stationary pivots
@@ -2350,7 +2535,7 @@ fn view_with_prev(served: *mut Served, agent: int, span: Span, from: *snapshot::
     set motion.trunk_yaw = if not alive or not mounted {
         0.0
     } else if agent == served.avatar.agent {
-        math32::wrap_angle(looking(served.avatar.face) - looking(served.avatar.horse))
+        math32::wrap_angle(served.own_strike.faces(looking(served.avatar.face)) - looking(served.avatar.horse))
     } else {
         // every other rider turns as the host says, eased as the heading is
         let target_yaw = if let until = *until and until.health > 0.0 {
@@ -2523,6 +2708,7 @@ fn fight_of(served: *mut Served, agent: int, span: Span, newest: int, state: *sn
     }
     let blow = if state.cocked or state.wind > 0 then served.blow_of(agent, safe_slot, state.swing) else -1
     if step_cock_transition(mut motion, alive, state.cocked, state.wind, served.seen, from, blow, served.wind_up_ticks, served.raising) {
+        mut served.stops.hold_back(agent)
         return served.drawn_at(motion.blow, served.seen - motion.cocked_at, state.guard)
     }
     if not alive {
@@ -2544,15 +2730,43 @@ fn fight_of(served: *mut Served, agent: int, span: Span, newest: int, state: *sn
     return served.fought_at(motion.blow, motion.lands, state.guard, motion.floor)
 }
 
+// For how many ticks the weapon of a blow lands on what it touches in `battle`: none where the table of blows and guards has it
+// land at the end of its wind-up.
+fn strikes_for(battle: *battle_content::Content) -> int {
+    return if battle.melee.contact_hits then battle.forms.timing.strike else 0
+}
+
 // Takes in what the state of `agent` at `newest`, the last to come, says of the blow of it that is shown and lands at the
 // tick `lands`: it speaks of that one while it has it land at the same tick, and after that until another is drawn back. A
 // blow at the soldier the player steered then is not at the one they have taken over since.
 fn hear_of_stop(served: *mut Served, agent: int, newest: int, lands: f64) {
-    let told   = served.states.held(newest, agent)
-    let landed = told.wind == 0 and not told.cocked and f64(newest) >= lands
-    if told.health > 0.0 and (landed or (told.wind > 0 and f64(newest + told.wind) == lands)) {
+    let told = served.states.held(newest, agent)
+    if told.health > 0.0 and speaks_of(&told, newest, lands) {
+        if told.stopped and served.stops.is_news(agent) {
+            mut served.hear_of_touch(agent, newest, lands)
+        }
         mut served.stops.tell(agent, told.stopped, at_me = told.at_you and served.fighter.steered_at(newest))
     }
+}
+
+// Whether the state `told` at `tick` is of an agent whose newest blow is the one that lands at the tick `lands`.
+fn speaks_of(told: *snapshot::Held, tick: int, lands: f64) -> bool {
+    return if told.wind > 0 then f64(tick + told.wind) == lands else not told.cocked and f64(tick) >= lands
+}
+
+// Finds between which two states of `agent` up to the one at `newest`, the first heard of that has its blow stopped, the
+// weapon met what stops it. A state is missed now and then, so the first that comes to have it stopped may not be alone.
+fn hear_of_touch(served: *mut Served, agent: int, newest: int, lands: f64) {
+    let block = served.states.block_of(agent)
+    let mut met   = newest
+    let mut clear = prev_block_tick(&served.states, block, met, served.newest)
+    while clear > 0 {
+        let before = served.states.held(clear, agent)
+        if not before.stopped or not speaks_of(&before, clear, lands) then break
+        set met   = clear
+        set clear = prev_block_tick(&served.states, block, met, served.newest)
+    }
+    mut served.stops.meet(agent, clear, met, served.raising, served.wind_up_ticks)
 }
 
 // How far a blow held drawn back for `ticks` is raised: over a wind-up, as far as the poses raise it.
@@ -2565,8 +2779,8 @@ fn drawn_at(served: *Served, blow: int, ticks: f64, guard: int) -> battle_view::
     return battle_view::Fight(blow = blow, wound = served.drawn_share(ticks), struck_s = 0.0, guard = guard, stop = none)
 }
 
-// How the player's avatar fights: as the player drew back, struck and guarded on this screen. Whether a guard stops the blow
-// is read from the state at `newest`, as any agent's is.
+// How the player's avatar fights: as the player drew back, struck and guarded on this screen. Whether a guard stops a blow that
+// lands at the end of its strike is read from the state at `newest`, as any agent's is.
 fn own_fight(served: *mut Served, newest: int) -> battle_view::Fight {
     if not served.motion[served.avatar.agent].standing {
         return battle_view::AT_REST
@@ -2576,13 +2790,17 @@ fn own_fight(served: *mut Served, newest: int) -> battle_view::Fight {
         return battle_view::Fight(blow = -1, wound = 0.0, struck_s = 0.0, guard = fighter.guard, stop = none)
     }
     if fighter.cocked() {
+        mut served.stops.hold_back(served.avatar.agent)
         return served.drawn_at(served.blow_of(served.avatar.agent, fighter.active_slot, fighter.cocked_aim), served.seen - fighter.cocked_at, fighter.guard)
     }
     let mut blow = -1
     if fighter.swing >= 0 {
         set blow = served.blow_of(served.avatar.agent, fighter.active_slot, fighter.swing)
         mut served.stops.begin(served.avatar.agent, fighter.swing, fighter.lands, slot = fighter.active_slot)
-        mut served.hear_of_stop(served.avatar.agent, newest, fighter.lands)
+        // by contact this screen works out what the blow meets (`follow_own_blow`), until the host has ruled on it
+        if served.stops.strike == 0 {
+            mut served.hear_of_stop(served.avatar.agent, newest, fighter.lands)
+        }
     }
     return served.fought_at(blow, fighter.lands, fighter.guard, served.drawn_share(f64(fighter.held)))
 }
