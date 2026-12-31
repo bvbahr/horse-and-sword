@@ -1,5 +1,5 @@
 ---
-phase: execute
+phase: finalize
 parent: U-52SSQNBTD6VKASUS
 owner:
   - BR; agent2's lead
@@ -28,7 +28,7 @@ Out: turning `contact_hits` or `cramped.side_m` on for good; the rule that a blo
 - The figures so far, one run each, are on the shelf's `drive-calls/2026-12-30-contact-in-a-crush/` (`figures.md`, and the patch that counts).
 
 ## Next
-Reviewed on `bad1b5fb`: no fault in the game code. The coder adds the test that is missing (no test holds the tighter search for weapons held out). Then that alone is looked at again, every gate and the sim gate on deb19 run on the last commit, and it lands with `contact_hits` off.
+Landed as `7285d300` with `contact_hits` off. Nothing is left but to close.
 
 ## Evidence
 By the coder on `a35b5f5a`, before main's new riding was merged in (programs and figures in `gpc21:/scratch/agent2/horse-and-sword/U-KITSXOCYJXDH3JOO-coder1/`), contact on, box 1.15 / 1.10 / 0.65 m, means of 8 re-seeded battles, before and after:
@@ -47,6 +47,8 @@ By a reviewer who did not write it, on `bad1b5fb` with main's new riding in it (
 - Tick on deb38, contact on: crush +3.5 % at one thread (5.883 to 6.089 ms) and +2.2 % at four, battle unchanged. Contact off: no cost to be seen.
 - Every subset of the sword's, spear's and lance's aims still strikes, and only with an aim on offer.
 - Every gate passed on `bad1b5fb` but one test of the smoke runner, which gave a stub server 0.3 s to start on this host at a load of 110; mended in `5cc324b7`.
+- The fix round is tests only (`42f22fd2`, `fc0e5c56`); the verification found nothing at medium, and its two lows went to the coder of `U-MXSDZ3K3MW5UVCQC`.
+- On `fc0e5c56` all 13 gates pass, the smoke and the sim gate on deb19 among them: p99 3.87 ms in the crush at one thread, 1.67 at four. `975ae778` adds the gate's records and passed `mise run check`.
 
 ## Harvest
 <!-- Candidates found along the way. Finalize promotes or drops every unchecked item:
@@ -55,6 +57,6 @@ By a reviewer who did not write it, on `bad1b5fb` with main's new riding in it (
      - [ ] backlog: …    → record backlog
      - [ ] process: …    → retrospective (change the process, or drop it)
 -->
-- [ ] decision: whether a blow fits is asked in the strike phase, once everybody has moved, and the overhead is the last resort that is not asked about
-- [ ] learning: carrying people on foot on by one tick's movement makes the forecast of where they stand worse, for horses it helps
-- [ ] backlog: half the riders' overheads still start inside a comrade; one in five overheads on foot in the battle starts inside the very foe struck at; feints in a crowd become late overheads; the judge of players' blows in `core/net/fight.pmr` still uses the wider search
+- [x] decision: whether a blow fits is asked in the strike phase, once everybody has moved, and the overhead is the last resort that is not asked about (D-3YN23PJH4GT7UFVL)
+- [x] learning: carrying people on foot on by one tick's movement makes the forecast of where they stand worse, for horses it helps (L-PYURT4RBURAEHF6R)
+- [x] backlog: half the riders' overheads still start inside a comrade; one in five overheads on foot in the battle starts inside the very foe struck at; feints in a crowd become late overheads; the judge of players' blows in `core/net/fight.pmr` still uses the wider search (B-5R4D5APLLTHBE6JP)
