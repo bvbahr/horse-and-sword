@@ -30,7 +30,7 @@ Out: companies that wheel to face a foe; making men look round for a near foe wh
 
 
 ## Next
-The review's findings are mended (`251c9ef4`, main merged in); the reviewer verifies the mends, and only those, while every gate runs. Then a sheet with clips for the owner, and it lands on their word.
+The reviewer finds `251c9ef4` sound to land, and every gate passes on it. One low finding is being mended first, since it breaks the second criterion in staged cases: with a foe about 26 m off a wheel at the goal turned men about and back. Then the gates again, and a sheet with a clip for the owner; it lands on their word.
 
 ## Evidence
 By the coder on `5039f6bc` (probes, logs and films in `gpc21:/scratch/agent2/horse-and-sword/U-MOWI6OAVKYFXLPUU-coder1/`):
@@ -39,6 +39,9 @@ By the coder on `5039f6bc` (probes, logs and films in `gpc21:/scratch/agent2/hor
 - What stays over the 2 m of the content and a tenth: on marches that go mostly sideways men whose place moves slower than 0.35 m/s keep their front, as on main, and at most 14 walk 2.3 to 3.6 m back; with about half a turn left at the goal 9 or 10 of 240 walk about 2.25 m.
 - The front to a foe near by: with a foe's company within 26 m nobody turns about in the wheel at the goal, and the dead of 14 seeds are main's to the man in five staged cases (4 m march and foe at 10 m: 212 and 215, left and right). A company sent away with a foe close by pays for its turned backs, as the owner was told: 2196 dead against 2032 over eight cases at 20 s, measured before the mends.
 - Ten shipped battles end in main's exact state; one thread and four agree; a step costs 3.136 ms in the crush (main 3.117), 0.640 in the battle (0.632), 0.665 during the wheel (0.655), on deb38.
+- Verified by the reviewer on `251c9ef4` (`gpc21:/scratch/agent2/horse-and-sword/U-MOWI6OAVKYFXLPUU-review1/`): turns and back within a second over 294 marches of their own are none for all three companies, as on main (307, 222 and 969 before the mends); 36 staged fights of 10 seeds with a foe near are main's exactly; 7 shipped battles of 3 seeds have main's digests; 3,120 ticks after 153 saves in the middle of a wheel differ nowhere, one thread against four; where every company is sent off every 5 s a tick takes 1.591 ms with 5,040 men (main 1.509).
+- Longest walks back left, by the reviewer: 4 of 1,200 random marches go over 2.2 m, long sideways ones that nearly keep the front, at worst 4.29 m (16 men of 240) and 22 men at up to 3.26 m; each is main's own on the same march.
+- Gates on `251c9ef4` (`gpc21:/scratch/agent2/horse-and-sword/U-MOWI6OAVKYFXLPUU-lead/gates-251c9ef4/`): all 13 pass.
 
 ## Harvest
 <!-- Candidates found along the way. Finalize promotes or drops every unchecked item:
@@ -49,4 +52,4 @@ By the coder on `5039f6bc` (probes, logs and films in `gpc21:/scratch/agent2/hor
 -->
 - [ ] decision: how far back a man's place will go is foretold by playing the company's march ahead by the rule it marches by, once a company, with nothing kept for each man
 - [ ] learning: two worlds made from one `Content` share its drills, so a test that changes a drill for one changes both
-- [ ] backlog: men who keep their front on a march that goes mostly sideways walk up to 3.6 m back; a small spread in when the men of a company turn; men in a wheel who face a foe that walks far back
+- [ ] backlog: men who keep their front on a march that goes mostly sideways walk up to 4.3 m back, as on main; about 1 m of march with half a turn left can turn a dozen men to and fro; a second foe nearer than the one faced may go unnoticed by up to 6 m; a small spread in when the men of a company turn; men in a wheel who face a foe that walks far back
