@@ -200,7 +200,7 @@ People 1-25 of 111                                  << < > >>
 - Colours, borders and text styles are those of `palette.pmr`. New words: `Search`, `X`, `of`.
 
 ### 7. What it costs
-Every name is compared in every frame, without a cache. Measured on gpc21 under load, 5,000 names that lie apart in memory, 2,000 frames for each text (ms):
+Every name is compared in every frame, without a cache, in all lists but the people's. That list keeps its matches (`Matches` in `search.pmr`): in the game itself, on deb19, 5,000 people cost 0.62 to 0.68 ms more a frame when searched, which is over the bound below, and with the matches kept nothing that can be measured (−0.08 to +0.04 ms). The estimate that had spoken for no cache at all, on gpc21 under load, 5,000 names that lie apart in memory, 2,000 frames for each text (ms):
 
 | Text | Found | p50 | p99 | max |
 |---|---|---|---|---|
@@ -211,7 +211,7 @@ Every name is compared in every frame, without a cache. Measured on gpc21 under 
 
 The dearest text is one letter that few names have. The bound was set before the run: 0.5 ms, a fifth of the 2.4 ms that the big map's frame leaves on deb19 (5.6 of 8.0 at p99). deb19 is up to 1.4 times slower than gpc21, which makes 0.4 ms. A list that is not searched pays under 0.05 ms for `every`. Titles that are put together are few: a town's roads, a company's passes and accounts, 50 events.
 
-A cache would have to notice every change of the world that changes a list, and would save a twentieth of the frame.
+For the other lists a cache would have to notice every change of the world that changes them, and they are too short for it to save anything.
 
 ## Alternatives considered
 - **Letters from the keys themselves.** Keycodes follow the layout, but not dead keys, the signs behind Shift and AltGr, or an input method.

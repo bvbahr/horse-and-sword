@@ -34,10 +34,13 @@ Out: a search over the map itself, a new order of rows, searching the battle's o
 - Decisions: D-I4IFUNWAMROAIRUS, D-QSGDXO4AX5X5LWRB.
 
 ## Next
-The design and the plan, then their review, then the code.
+Built and reviewed once. Left:
+1. The one round of mends from the review (gpc21:/opt/coding/share/horse-and-sword/campaign-spike/reviews/lists-code-review-r1.md), then a check of those mends alone, both checks on the merged code, and the merge into `campaign-spike`.
+2. The owner's answers on gpc21:/opt/coding/share/horse-and-sword/drive-calls/2026-12-31-long-lists/long-lists.ask.json: whether the lists will do, what a search looks at, whether it stays when a panel closes, and whether 9 ms at p99 will do while a panel is open.
 
 ## Evidence
-<!-- Proof against success_criteria: test runs, commits, measurements. -->
+- At `443ce3c6`: `mise run check` and `mise run run:campaign-smoke` pass (gl_errors 0).
+- The frame on deb19 with the big map, 28 runs of 300 frames: at most 11.78 ms, so the 12.0 hold; more than 8.0 ms at p99 in 13 runs, up to 8.86, nine of them with the ledger. The code before the change does the same (ledger 8.12 to 9.24 before, 8.13 to 8.98 after), so the criterion was not met before either and is the owner's call. Log: `campaign-spike/evidence/perf-p5-lists-search-deb19.log` on the shelf.
 
 ## Harvest
 <!-- Candidates found along the way. Finalize promotes or drops every unchecked item:
@@ -46,7 +49,8 @@ The design and the plan, then their review, then the code.
      - [ ] backlog: …    → record backlog
      - [ ] process: …    → retrospective (change the process, or drop it)
 -->
-- [ ] decision: text comes from SDL's text input and is taken from the queue before the game reads its keys, so no key needs to ask whether the player types; matched each frame without a cache
+- [ ] decision: text comes from SDL's text input and is taken from the queue before the game reads its keys, so no key needs to ask whether the player types; every list is matched anew in each frame, except the people's, which keeps its matches, since 5,000 names cost 0.6 ms a frame on deb19
+- [ ] learning: in pomar, the body of `for x in f(…, block)` is read as the block of `f`, and the length of an array must be a named constant
 - [ ] backlog: `client/scroll.pmr` can lose steps of the wheel that arrive between its take and the poll; SDL's mark for the end of a poll would hold them
 - [ ] backlog: a content pack cannot use names beyond ASCII, for the loader and the font
 - [ ] backlog (owner): Escape during an open encounter, with no panel open, quits the campaign
