@@ -24,6 +24,7 @@ import "./seating"
 import "./snapshot"
 import "./udp"
 import "./uplink"
+import "./wire"
 
 // How long a test waits for the host before it fails.
 let PATIENCE_S = 20.0
@@ -2120,4 +2121,129 @@ fn run_play_for_test(mut args: TestPlayArgs) -> Nothing | udp::SocketFailed {
     let _ = thread::join(own play_thread) orelse err { panic("play thread failed: ${err}") }
     udp::close(own cli_sock)
     udp::close(own host_sock)
+}
+
+// The player of seat 0 strikes once at agent `foe`, who is held in their reach, and the host runs until the blow has landed.
+fn strike_and_tick(running: *mut Run, job: *mut Job, socket: *udp::Socket, pacer: *pace::Pacer, stop: *thread::AtomicBool, foe: int, first: int) {
+    let avatar = running.room.avatar(0)
+    let aim    = running.room.w.melee.struck_at(world::weapon_of(&running.room.w, avatar), 0)
+    for step in 0..running.room.w.melee.wind_up_ticks + 1 {
+        mut job.scratch.free_all()
+        let mut scratch = mut job.scratch.allocator()
+        if step == 0 {
+            let x      = wire::to_steps(running.room.w.x[avatar], job.net.wire.position_steps_per_m)
+            let y      = wire::to_steps(running.room.w.y[avatar], job.net.wire.position_steps_per_m)
+            let stamp  = running.room.w.tick
+            let events = [
+                uplink::Event(id = first, kind = uplink::EventKind.Cock, aim = aim, stamp = stamp, face = 0, x_steps = x, y_steps = y),
+                uplink::Event(id = first + 1, kind = uplink::EventKind.Blow, aim = aim, stamp = stamp, face = 0, x_steps = x, y_steps = y),
+            ]
+            let command = uplink::Command(
+                newest   = 0,
+                steers   = Array[predict::Steer].with_len(&mut scratch, 0),
+                orders   = Array[uplink::Order].with_len(&mut scratch, 0),
+                acks     = Array[uplink::Ack].with_len(&mut scratch, 0),
+                turn_ack = 0,
+                fight    = uplink::Fight(seen = stamp, verdict_ack = 0, events = Array[uplink::Event].from(&mut scratch, events)),
+                stance   = uplink::CALM,
+            )
+            let mut taken = Array[room::Taken].with_cap(&mut scratch, 1)
+            mut running.room.admit(0, &command, &mut scratch, job.net, &mut taken)
+        }
+        set running.room.w.x[foe]     = running.room.w.x[avatar] + 0.9
+        set running.room.w.y[foe]     = running.room.w.y[avatar]
+        set running.room.w.guard[foe] = -1
+        tick(mut running, socket, pacer, stop, &mut scratch, handshake::VERSION, makes_up = false, bridge = mut job.bridge) orelse err {
+            panic("the tick is not sent: ${err}")
+        }
+    }
+}
+
+// The result tells what the people of the battle did with their weapons until then, whether it was decided or its company
+// withdrew. It keeps to its own arena, for the campaign reads it once the battle is gone.
+#alloc fn test_the_result_tells_the_blows_of_a_battle_decided_or_left() {
+    let mut arena     = #alloc mem::Arena.create(256 * mem::MB)
+    let mut allocator = mut arena.allocator()
+    let net = fixture::shipped_net(&mut allocator)
+    for withdraws in [false, true] {
+        let hosting = {
+            let mut made = quick_decisive_hosting(&mut allocator)
+            let captain = skills::Person(
+                id               = "the captain",
+                broad            = Array[f32].with_len(&mut allocator, made.battle.skills.skills.len()),
+                proficiency_rank = Array[int].with_len(&mut allocator, made.battle.skills.proficiencies.len()),
+            )
+            set made.battle.scenario.skills = skills::Fixture(
+                name        = "one captain",
+                people      = Array[skills::Person].from(&mut allocator, [captain]),
+                assignments = Array[skills::Assignment].from(&mut allocator, [skills::Assignment(group = 0, member = 0, person = 0)]),
+            )
+            made
+        }
+        let mut host_arena                 = #alloc mem::Arena.create(128 * mem::MB)
+        let mut host_scratch               = #alloc mem::Arena.create(8 * mem::MB)
+        let mut result_arena               = #alloc mem::Arena.create(4 * mem::MB)
+        let mut result_slot: ?BattleResult = none
+        let mut bridge                     = LiveBridge.make(&mut result_arena, &mut result_slot)
+        let stop  = thread::AtomicBool(false)
+        let ended = thread::AtomicBool(false)
+        let ready = thread::Channel[int].make(&mut allocator, 1)
+        let mut job = Job(
+            arena            = &mut host_arena,
+            scratch          = &mut host_scratch,
+            battle           = &hosting.battle,
+            net              = &net,
+            digest           = content::agreed_digest(&net, &hosting.battle),
+            seats            = hosting.seats.slice(0, 1),
+            preassigned_keys = [],
+            bridge           = some(&mut bridge),
+            resume           = none,
+            under            = header::Under.SameContent,
+            keep             = none,
+            measure          = false,
+            address          = udp::LOOPBACK,
+            port             = 0,
+            ready            = ready,
+            stop             = &stop,
+            ended            = &ended,
+            stepper          = none,
+        )
+        let mut run_alloc = mut host_arena.allocator()
+        let mut running   = Run.open(&mut run_alloc, &mut job) orelse err { panic("Run.open failed: ${err}") }
+        let own socket    = udp::Socket.open(&mut allocator, udp::LOOPBACK, 0) orelse err { panic("no socket: ${err}") }
+        let own pacer     = pace::Pacer.open()
+        mut running.room.restart_seat(0, flies = false)
+        let foe = running.room.w.count - 1
+        // only the player strikes
+        for agent in 0..running.room.w.count {
+            set running.room.w.cooldown[agent] = 1000000
+        }
+        strike_and_tick(&mut running, &mut job, &socket, &pacer, &stop, foe, first = 1)
+        assert(bridge.decided.load() == false and running.room.w.health[foe] > 0.0, "one blow ends the battle")
+        if withdraws {
+            bridge.withdraw_request.store(true)
+            play(&mut socket, &pacer, &mut job, &mut running) orelse err { panic("the host fails: ${err}") }
+        } else {
+            for _ in 0..world::effective_cooldown_ticks(&running.room.w, running.room.avatar(0)) {
+                mut running.room.advance(none)
+            }
+            set running.room.w.health[foe] = 1.0
+            strike_and_tick(&mut running, &mut job, &socket, &pacer, &stop, foe, first = 3)
+            assert(bridge.decided.load(), "the battle goes on without a foe")
+        }
+        pace::close(own pacer)
+        udp::close(own socket)
+        let weapon = world::weapon_of(&running.room.w, running.room.avatar(0))
+        mut host_arena.free_all()
+        let result = result_slot orelse panic("there is no result")
+        assert((result.verdict == BattleResultVerdict.Withdrew) == withdraws)
+        assert(result.tallies.len() == 1 and result.tallies[0].person == 0 and result.tallies[0].weapon == weapon, "the result names ${result.tallies.len()} who struck")
+        let blows = result.tallies[0]
+        assert(blows.landed == (if withdraws {
+            1
+        } else {
+            2
+        }) and blows.felled == int(not withdraws) and blows.stopped == 0, "the result tells of ${blows.landed} blows and ${blows.felled} felled")
+        assert(blows.landed_worth > 0.0 and blows.landed_worth < 1.0, "the blows are worth ${blows.landed_worth}")
+    }
 }
