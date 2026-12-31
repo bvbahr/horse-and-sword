@@ -1,5 +1,5 @@
 ---
-phase: execute
+phase: finalize
 parent: U-JM45EQVSSFFE54JJ
 owner:
   - BR; agent1's lead
@@ -41,7 +41,7 @@ The one-thread crush battle costs about 40 % more at the median than on 2026-12-
 
 
 ## Next
-The cost is one change's, `104412eb` (weapon-lengths-enable), and is found below. One round of mending: the grid says whose men a cell holds, and the walk for room and the search for a foe leave out the cells that can give them nothing. It is kept only if it wins 0.15 ms of the crush's steering or more and costs the co-op battle nothing, with the digests as they are. Then an independent review, and landing. The placing of code, which hides 0.26 ms more, is B-AOJRXZKHPYX5OO5V's, next.
+Nothing: both criteria are met. The placing of code is B-AOJRXZKHPYX5OO5V's, next.
 
 ## Evidence
 <!-- Proof against success_criteria: test runs, commits, measurements. -->
@@ -55,6 +55,8 @@ One thread on deb38.lan, medians of 5 runs by turns, built with clang; "even" me
 - **`104412eb`: 1.14 ms of the crush, 0.22 of the co-op at that time, all of it steering.** Its two values do it, with the same number of men in reach: `room_m` 1.4 has every man look for a foe over 5.8 cells in place of 3.2 (0.91 ms of today's crush), and `look_every_ms` 100 has him choose his foe anew by a dearer search (0.28 ms; the two overlap). Both buy what the owner approved: men who keep their distance and turn to the nearer foe.
 - **`a8e96654` and `46cf04f8`: 0.12 and 0.25 ms as built, nothing when even.** Jumps of one loop came to lie on 32-byte lines.
 - Every other change between the two: under 0.1 ms. The compiler (0.1.3 to 0.2.0): nothing.
+- **The one mend tried is not kept** (`989736b8`, taken back by `d0dffe74`): the grid says whose men a cell holds, and walks that look for foes leave out cells of comrades alone. Even builds: the crush's steering fell by 0.148 ms of the 0.15 asked for beforehand, and the co-op tick rose by 0.030 ms, all it was allowed. 10 % fewer instructions in the crush, 3 % more in co-op, the digests the same.
+- **Judged worth it:** what `104412eb` costs is what the owner approved, and the crush is at half the gate's 8 ms at p99 with one thread. What the placing of code costs is worth nothing and is B-AOJRXZKHPYX5OO5V's.
 
 ## Harvest
 <!-- Candidates found along the way. Finalize promotes or drops every unchecked item:
@@ -63,5 +65,6 @@ One thread on deb38.lan, medians of 5 runs by turns, built with clang; "even" me
      - [ ] backlog: …    → record backlog
      - [ ] process: …    → retrospective (change the process, or drop it)
 -->
-- [ ] learning: a cost of the tick is judged on builds in which the placing of code plays no part, or by counting instructions: on deb38.lan's processor placing alone moved the crush by 0.25 ms, and aligning functions alone does not take it out
-- [ ] note on B-AOJRXZKHPYX5OO5V: with both flags today's main goes from 3.37 to 3.04 ms in the crush and 1.32 to 1.21 in co-op, the digests as they are
+- [x] learning: a cost of the tick is judged on builds in which the placing of code plays no part, or by counting instructions (into L-LY3C7TPTHFZR75XU)
+- [x] backlog: what both flags win on today's main (noted on B-AOJRXZKHPYX5OO5V)
+- [x] backlog: the mend that was tried, for when the tick runs short (noted on B-RJTPSPV4Z2LOEPFY)
