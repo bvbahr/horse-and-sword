@@ -14,6 +14,8 @@ success_criteria:
   - stress-big 1000 5000 10 and bench-net --verify stay within the budgets of U-KP5QYBLBPWI2HXXB on deb38.lan, and no file in content/battle or core/battle/{contact,melee,sim,ai}.pmr changes on this branch
   - An independent Claude review of the plan and of each stage leaves nothing at medium or above, with mise run check and the campaign_client tests passed on the merged code
   - The owner has played it and says whether getting better is felt, and at the right pace
+awaiting: owner
+awaiting_since: 2026-12-31
 ---
 
 # slice/campaign-skills
@@ -41,7 +43,9 @@ Out: soldiers with names and practice of their own (the next slice: parts of the
 
 
 ## Next
-<!-- Open children carry the present. -->
+Hold: The owner holds the drive (2026-12-31: "hold drive after inflight work is done"). Start nothing until the owner lifts it.
+
+Steps 0 to 7 of PLAN.md are done and merged here. Left: step 8 (starting values and pace) and step 9 (budgets on deb38, merge into campaign-spike after asking its lead, the owner's playtest sheet). campaign-spike has only records that are not merged here yet. The pictures of the new screens wait for the playtest sheet: campaign-spike/evidence/2026-12-31-skills-screens on the shelf.
 
 ## Evidence
 <!-- Proof against success_criteria: test runs, commits, measurements. -->
@@ -51,6 +55,7 @@ Out: soldiers with names and practice of their own (the next slice: parts of the
 - Review of the plan as reworked for the owner's answers, 2026-12-31: another independent Claude, four findings at medium (no limit for stopped blows, nothing that keeps what a battle taught, no bounds for counts and practice, Scouting paid again after four hours), eight below, all worked into design and plan. The same reviewer verified the fixes: all closed, five new low ones, worked in too. Report in reviews/ beside the sheet.
 - 2026-12-31, campaign-spike merged in (53548766): core 725 passed, campaign client 63 passed, run by hand; the whole check follows with step 4.
 - 2026-12-31, step 5 with campaign-spike at dbb4807f merged in: `mise run check` passed on 51f5bc18 and the campaign smoke on 41348ebf, which differs from it by tests alone; two independent reviews with nothing at medium or above. dp dig U-7GAW5ALDSWJXF5VK has the rest.
+- 2026-12-31, steps 6 (Scouting, U-DSTGMPVJUCFZCNBT) and 7 (the screens, U-W2ZITUQZTTTQVUO2) merged in: `mise run check` and the campaign smoke passed on 452e128c, whose code is that of this branch; the independent reviews of both ended with nothing at medium or above. `dp dig` has the rest.
 
 ## Harvest
 - [x] backlog: Master with a weapon asks for a deed that is truly difficult besides practice (D-4PMENRWYLJW5WRWO); say what counts as one, then give both packs a bar for it (B-AXG5GSTEM4Y3IPCO)
