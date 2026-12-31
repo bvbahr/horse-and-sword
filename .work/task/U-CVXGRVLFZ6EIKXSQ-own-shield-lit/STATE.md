@@ -7,6 +7,8 @@ created: 2026-12-31
 success_criteria:
   - A raised shield is lit as the rest of the body is
   - With the display off no marker is drawn over the avatar, or the options say that it stays
+awaiting: owner
+awaiting_since: 2026-12-31
 ---
 
 # task/own-shield-lit
@@ -35,8 +37,8 @@ Seen while filming hits in first person: the player's own raised shield goes nea
 
 
 ## Next
-<!-- The cursor of the unit being worked: what is about to happen, and for a held unit the reason first.
-     Rewrite it freely. A unit with open children keeps none: its present is its children. -->
+Hold: The owner answers drive-calls/2026-12-31-own-shield/own-shield.ask.json on the shelf
+
 The owner's answers on the shelf's `drive-calls/2026-12-31-own-shield/own-shield.ask.json`: `shield-shade`, `blood-colour`, `sign-at-off`. Whatever they want changed is built in a worktree of its own from main, with pictures before it lands; the two redder colours tried are in the Evidence.
 
 ## Evidence
