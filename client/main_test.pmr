@@ -32,6 +32,7 @@ import "./camera"
 import "./controls"
 import "./corpses"
 import "./display"
+import "./exchange"
 import "./faces"
 import "./failure"
 import "./idle"
@@ -1204,6 +1205,13 @@ let CHOSEN_STRUCK_HALTED = """
 }
 """
 
+let CHOSEN_HALTED = """
+{
+  "script": [{ "for_s": 60.0, "forward": 0.0, "right": 0.0, "turn_dps": 0.0, "pitch_dps": 0.0, "zoom_per_s": 0.0 }],
+  "script_asks": [{ "at_s": 0.1, "select": 0 }, { "at_s": 0.3, "hold": true }]
+}
+"""
+
 let NOTHING_ASKED = """{ "script": [{ "for_s": 60.0, "forward": 0.0, "right": 0.0, "turn_dps": 0.0, "pitch_dps": 0.0, "zoom_per_s": 0.0 }] }"""
 
 // Plays frames of the battle that `client` shows, asking what `asks` says from now on, until the host has taken the
@@ -1456,6 +1464,176 @@ let NOTHING_ASKED = """{ "script": [{ "for_s": 60.0, "forward": 0.0, "right": 0.
     assert(not carried.failed, "the relay's sockets failed")
     assert(carried.accepts >= 2 and carried.others == 0, "of ${carried.accepts} accepts ${carried.others} gave another seat or key than the first")
     os::remove_all(&mut alloc, folder) orelse err { panic("${err}") }
+}
+
+// A relay that has the client's seat given away before the client has heard that it has one: the first accept is held back
+// while another run takes the seat by the key that accept names and leaves it, so that the client is seated anew, under
+// another key. Then the client is given the accepts of both, the old one first or the new.
+struct Reseating {
+    arena:     *mut mem::Arena,
+    front:     *mut udp::Socket,   // where the client finds the host
+    back:      *mut udp::Socket,   // where the host finds the client, and the other run
+    host:      udp::Peer,
+    old_first: bool,
+    stop:      *thread::AtomicBool,
+}
+
+// What became of it.
+struct Reseated {
+    failed: bool,   // one of its sockets did
+    key:    u64,    // the key of the second accept, 0 if none came
+}
+
+fn reseat(mut relay: Reseating) -> Reseated {
+    let mut reseated           = Reseated(failed = true, key = 0)
+    let mut client: ?udp::Peer = none
+    let mut other              = exchange::Exchange.start()
+    let mut taking             = false                // whether the other run is on its way into the seat and out of it
+    let mut digest: u64        = 0
+    let mut key: u64           = 0                    // of the first accept, 0 before it came
+    let mut first              = [2048]u8(fill = 0)   // that accept, held back
+    let mut first_len          = 0
+    let mut buf                = [2048]u8(fill = 0)
+    while not relay.stop.load() {
+        let mut alloc = mut relay.arena.allocator()
+        let mut idle  = true
+        let said = udp::receive(mut relay.front, &mut alloc, mut buf.slice(0, buf.len())) orelse return reseated
+        if said as udp::Step.Got {
+            set idle   = false
+            set client = some(said.value.from)
+            let bytes  = buf.slice(0, said.value.count)
+            if let upstream = handshake::Upstream.read(seal::body(bytes)) {
+                if int(upstream.body[0]) == handshake::KIND_JOIN {
+                    let join   = handshake::Join.decode(upstream.body) orelse panic("the client said a join no host reads")
+                    set digest = join.digest
+                }
+            }
+            // the other run has the host to itself meanwhile
+            if not taking {
+                udp::send(relay.back, &mut alloc, relay.host, bytes) orelse return reseated
+            }
+        }
+        let told = udp::receive(mut relay.back, &mut alloc, mut buf.slice(0, buf.len())) orelse return reseated
+        if told as udp::Step.Got {
+            set idle   = false
+            let bytes  = buf.slice(0, told.value.count)
+            let others = if taking then mut other.take(&mut alloc, bytes) else none
+            if let heard = others {
+                if heard.said as handshake::Downstream.{
+                    Cookie => {
+                        let join = mut other.join(&mut alloc, digest, key, goes_on = false)
+                        udp::send(relay.back, &mut alloc, relay.host, join.slice(0, join.len())) orelse return reseated
+                    }
+                    Accepted => {
+                        let leave = mut other.leave(&mut alloc, key)
+                        udp::send(relay.back, &mut alloc, relay.host, leave.slice(0, leave.len())) orelse return reseated
+                        set taking = false
+                    }
+                    else => {}
+                }
+            } else if let peer = client {
+                let mut named: u64 = 0   // the key an accept names, 0 of anything else
+                if let heard = handshake::Downstream.read(&mut alloc, seal::body(bytes), handshake::VERSION) {
+                    if heard as handshake::Downstream.{
+                        Accepted => { set named = heard.value.key }
+                        else     => {}
+                    }
+                }
+                if named != 0 and key == 0 {
+                    set key       = named
+                    set first_len = bytes.len()
+                    for at in 0..first_len {
+                        set first[at] = bytes[at]
+                    }
+                    set taking = true
+                    let join   = mut other.join(&mut alloc, digest, key, goes_on = false)
+                    udp::send(relay.back, &mut alloc, relay.host, join.slice(0, join.len())) orelse return reseated
+                } else if named != 0 and named != key and reseated.key == 0 {
+                    set reseated.key = named
+                    let old          = first.slice(0, first_len)
+                    udp::send(relay.front, &mut alloc, peer, if relay.old_first {
+                        old
+                    } else {
+                        bytes
+                    }) orelse return reseated
+                    udp::send(relay.front, &mut alloc, peer, if relay.old_first {
+                        bytes
+                    } else {
+                        old
+                    }) orelse return reseated
+                } else if named == 0 or reseated.key != 0 {
+                    udp::send(relay.front, &mut alloc, peer, bytes) orelse return reseated
+                }
+            }
+        }
+        mut relay.arena.free_all()
+        if idle {
+            os::sleep(0.00005)
+        }
+    }
+    set reseated.failed = false
+    return reseated
+}
+
+// A client whose accepts are lost long enough has its seat given to another and is given a new one, and the accepts of both
+// can reach it in either order. It is to end in the seat it has, where what it asks of the battle is done.
+#alloc fn ends_in_the_seat_it_has(old_first: bool) {
+    let mut arena       = #alloc mem::Arena.create(256 * mem::MB, name = "fixture")
+    let mut kept_arena  = #alloc mem::Arena.create(64 * mem::MB, name = "kept")
+    let mut held_arena  = #alloc mem::Arena.create(320 * mem::MB, name = "battle")
+    let mut words       = #alloc mem::Arena.create(1 * mem::MB, name = "headless join")
+    let mut feed_arena  = #alloc mem::Arena.create(8 * mem::MB, name = "headless feed")
+    let mut relay_arena = #alloc mem::Arena.create(1 * mem::MB, name = "relay")
+    let mut alloc       = mut arena.allocator()
+    let mut keep        = mut kept_arena.allocator()
+    let fixture = HeadlessFixture.load(&mut alloc, name = "spar")
+    let mut place = #alloc HostPlace.make(&mut alloc, &fixture, 64, 16)
+    let own host  = #alloc start_host(&mut place, &fixture, none, none, 0)
+    let port = thread::recv(place.ready) orelse panic("the host said no port")
+    let own front = udp::Socket.open(&mut alloc, udp::LOOPBACK, 0) orelse err { panic("relay: ${err}") }
+    let own back  = udp::Socket.open(&mut alloc, udp::LOOPBACK, 0) orelse err { panic("relay: ${err}") }
+    let stop = thread::AtomicBool(false)
+    let own relay  = #alloc thread::spawn(reseat, Reseating(arena = &mut relay_arena, front = &mut front, back = &mut back, host = udp::Peer(address = udp::LOOPBACK, port = port), old_first = old_first, stop = &stop))
+    let mut shown  = 0
+    let mut done   = false
+    let own seated = #alloc beginnings(&mut keep, &mut held_arena, &mut words, udp::Peer(address = udp::LOOPBACK, port = front.port), 0, "", &fixture.battle, &fixture.net, &fixture.drawn, &fixture.dressed, stage::Mode.Play, none, none, field::Wanted.Answer, { mut client, joining, _ =>
+        set shown += 1
+        let mut lasting = mut held_arena.allocator()
+        let mut driving = unplayed(&fixture)
+        let since  = time::Instant.now()
+        let joined = #alloc join_battle(&mut lasting, mut client, &mut driving, &fixture.rig, &mut feed_arena, since, joining, 0, none) orelse err {
+            panic("the join: ${err}")
+        }
+        // the old seat's battle may be over before it is shown
+        if let mut battle_loop = joined {
+            let mut out = Array[battle_view::AgentView].with_len(&mut lasting, client.agents())
+            #alloc play_on(&fixture, &mut lasting, mut client, &mut driving, &mut battle_loop, &mut feed_arena, mut out.slice(0, out.len()), since, CHOSEN_HALTED, 0.0, 1, 0)
+            set done = not client.begun_anew()
+        }
+    }) orelse err { panic("the client: ${err}") }
+    assert(done and shown == if old_first {
+        2
+    } else {
+        1
+    }, "old first ${old_first}: ${shown} beginnings, and the order was done in the last: ${done}")
+    let own client = own seated orelse panic("a headless join was closed")
+    let key = client.key
+    served::close(own client, &mut alloc, leaves = false)
+    end_host(&place, own host)
+    stop.store(true)
+    let reseated = thread::join(own relay)
+    udp::close(own front)
+    udp::close(own back)
+    assert(not reseated.failed, "the relay's sockets failed")
+    assert(reseated.key != 0 and key == reseated.key, "old first ${old_first}: the client did not end with the key of the seat it was given anew")
+}
+
+#alloc fn test_a_client_given_a_new_seat_ends_in_it_when_the_old_accept_comes_first() {
+    #alloc ends_in_the_seat_it_has(old_first = true)
+}
+
+#alloc fn test_a_client_given_a_new_seat_stays_in_it_when_the_old_accept_comes_last() {
+    #alloc ends_in_the_seat_it_has(old_first = false)
 }
 
 // Each beginning makes the client's battle anew: after twenty, neither the memory a beginning is shown from nor what
