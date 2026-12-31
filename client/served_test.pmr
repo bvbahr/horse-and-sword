@@ -5,12 +5,15 @@ import "std/path"
 import "std/thread"
 import "std/time"
 import "std/vecmath"
+import "../core/battle/contact"
 import "../core/battle/content" as battle_content
 import "../core/battle/fixture" as battle_fixture
+import "../core/battle/forms"
 import "../core/battle/melee" as battle_melee
 import "../core/battle/orders"
 import "../core/battle/sim"
 import "../core/battle/skills" as battle_skills
+import "../core/battle/staging"
 import "../core/battle/world"
 import "../core/net/agent_code"
 import "../core/net/content" as net_content
@@ -339,7 +342,7 @@ fn Served.for_test_with(allocator: *mut mem::Allocator, battle: *battle_content:
         roster                  = members,
         cast                    = cast,
         motion                  = motion,
-        stops                   = stops::Stops.make(mut allocator, named),
+        stops                   = stops::Stops.make(mut allocator, named, strike = strikes_for(battle)),
         view = view_clock::ViewClock.make(mut allocator, &net.snapshot, net.session.make_up_most_ms, measure = false),
         began                   = time::Instant.now(),
         scene_s                 = none,
@@ -7342,4 +7345,132 @@ fn stub_units(allocator: *mut mem::Allocator, battle: *battle_content::Content) 
         close(own served, &mut allocator, leaves = false)
         udp::close(own host_sock)
     }
+}
+
+// How far wound up a blow was as its weapon touched somebody, `touch` being what it found with `wind` ticks of its strike left.
+fn touched_at(w: *world::World, touch: *contact::Touch, wind: int) -> f32 {
+    let wound = f32(w.melee.wind_up_ticks)
+    let from  = max(1.0 - (f32(wind + 1) / wound), w.forms.timing.raised)
+    return from + ((1.0 - (f32(wind) / wound) - from) * touch.when)
+}
+
+// Where blows land by contact, a soldier's blow that a comrade, a shield at rest, a weapon that does not guard, or a start
+// inside somebody stops is shown stopped within a tick of where its weapon was as it touched them, and one that hurts
+// somebody is shown whole.
+#alloc fn test_a_soldiers_blow_is_shown_stopping_at_what_its_weapon_touches() {
+    let mut arena       = #alloc mem::Arena.create(256 * mem::MB)
+    let mut frame_arena = #alloc mem::Arena.create(4 * mem::MB)
+    let mut allocator   = mut arena.allocator()
+    let battle  = staging::content_of(&mut allocator)
+    let net     = net_content::Net.load(&mut allocator, "content/net") orelse err { panic("net.json: ${err}") }
+    let dressed = load_test_avatars(&mut allocator)
+    let tick_hz = battle.tuning.tick_hz
+    let mut w = world::World.spawn(&mut allocator, &battle)
+    staging::settle(&mut w)
+    let cast   = staging::Cast.of(&w)
+    let player = cast.double
+    let _ = world::add_player(&mut w, &mut allocator, player)
+    staging::clear_field(&mut w)
+    staging::place(&mut w, player, 10.0, 10.0, staging::EAST)
+    let mut host      = snapshot::Host.make(&mut allocator, &w, &net, 1)
+    let own host_sock = udp::Socket.open(&mut allocator, udp::LOOPBACK, 0) orelse err {
+        panic("host socket failed: ${err}")
+    }
+    let own served = Served.for_loopback_test(&mut allocator, &battle, &net, dressed, host_sock.port, player, w.x[player], w.y[player], 0)
+    set served.raising = w.forms.timing.raised
+    let peer           = udp::Peer(address = udp::LOOPBACK, port = served.socket.port)
+    let mut views = Array[battle_view::AgentView].with_len(&mut allocator, w.count)
+    let players = {
+        let mut built = header_code::NO_PLAYERS
+        header_code::hold(&mut built, 0, player)
+        built
+    }
+
+    let wind_up = w.melee.wind_up_ticks
+    let a_tick  = 1.0 / f32(wind_up)
+    let mut tick       = 10
+    let mut stopped_by = [forms::PARTS]int(fill = 0)
+    let mut comrades   = 0
+    let mut inside     = 0
+    let mut hurt       = 0
+    for other in [cast.friend, cast.foe, cast.foe_spear] {
+        for aim in 0..w.melee.aims.len() {
+            for ahead in [f32(0.3), 0.7, 1.0, 1.3] {
+                let what = fmt(&mut allocator, "a blow at the aim ${w.melee.aims[aim]} at agent ${other} ${ahead} m ahead")
+                staging::place(&mut w, cast.sword, staging::AT_X, staging::AT_Y, staging::EAST, aim = aim, wind = wind_up)
+                staging::place(&mut w, other, staging::AT_X + ahead, staging::AT_Y, if other == cast.friend {
+                    staging::EAST
+                } else {
+                    staging::WEST
+                })
+                for agent in [player, cast.sword, other] {
+                    set w.health[agent] = w.units[int(w.kind[agent])].health
+                }
+                let mut touched: ?f32 = none
+                let mut stops         = false
+                let mut drawn: f32    = 0.0   // how far the blade has been drawn by now
+                let mut stopped       = false
+                let mut starts_told   = false
+                let mut seen          = false
+                for _ in 0..(wind_up + 6) {
+                    staging::still_tick(&mut w)
+                    set tick += 1
+                    if w.wind[cast.sword] < w.forms.timing.strike and w.touch[cast.sword].who >= 0 and touched == none {
+                        set touched   = some(touched_at(&w, &w.touch[cast.sword], w.wind[cast.sword]))
+                        set stops     = w.stopped[cast.sword]
+                        let is_inside = (w.wind[cast.sword] == w.forms.timing.strike - 1) and w.touch[cast.sword].when == 0.0
+                        if stops {
+                            set comrades += int(other == cast.friend)
+                            set inside   += int(is_inside)
+                            set stopped_by[int(w.touch[cast.sword].part)] += int(other != cast.friend and not is_inside)
+                        } else {
+                            set hurt += 1
+                        }
+                    }
+                    let is_told = snapshot::is_due(&host, tick)
+                    if w.wind[cast.sword] == w.forms.timing.strike - 1 {
+                        set starts_told = is_told
+                    }
+                    if is_told {
+                        send_loopback_snapshot_players(&host_sock, &mut host, &mut w, peer, &mut allocator, tick, player, 1, players)
+                    } else {
+                        set w.tick = tick
+                    }
+                    for half in 0..2 {
+                        let local_s = (f64(tick) + (f64(half) * 0.5)) / f64(tick_hz)
+                        let intake  = step_loopback_take(&mut served, &mut host, &mut host_sock, &mut allocator, &mut frame_arena, local_s, f32(0.5 / f64(tick_hz)), mut views.slice(0, views.len()))
+                        if intake.agents == 0 then continue
+                        let fight = view_for_agent(views.slice(0, intake.agents), cast.sword).fight
+                        // the view runs behind, and shows the last blow until it comes to this one
+                        set seen = seen or (fight.wound < w.forms.timing.raised)
+                        if not seen or stopped then continue
+                        if let stop = fight.stop and fight.wound >= stop.at {
+                            // as posing has it: where it is told to stop, or where it was drawn if the news comes late
+                            set stopped = true
+                            set drawn   = max(drawn, stop.at)
+                        } else {
+                            set drawn = fight.wound
+                        }
+                    }
+                }
+                assert(drawn > w.forms.timing.raised - 0.001, "${what} is seen to strike (${drawn})")
+                assert(stopped == stops, "${what} is shown stopped: ${stopped}, and is: ${stops}")
+                if let at = touched and stops {
+                    // what a state that is not sent tells no apart from a start inside somebody is shown as that, though the weapon may
+                    // have touched them in the tick after
+                    let most = if starts_told or drawn > w.forms.timing.raised then 1.0 else 1.6
+                    assert(abs(drawn - at) <= (most * a_tick) + 0.0001, "${what} is shown stopping ${(drawn - at) * f32(wind_up)} ticks past the touch")
+                } else {
+                    assert(drawn == 1.0, "${what} is shown landing")
+                }
+                staging::clear_field(&mut w)
+                staging::place(&mut w, player, 10.0, 10.0, staging::EAST)
+            }
+        }
+    }
+    let shields = stopped_by[int(forms::Part.Shield)]
+    let weapons = stopped_by[int(forms::Part.Weapon)]
+    assert(comrades > 0 and inside > 0 and shields > 0 and weapons > 0 and hurt > 0, "blows meet comrades (${comrades}), start inside (${inside}), meet shields (${shields}) and weapons (${weapons}), and hurt somebody (${hurt})")
+    close(own served, &mut allocator, leaves = false)
+    udp::close(own host_sock)
 }
