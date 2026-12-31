@@ -113,7 +113,9 @@ company saw the others first (`player_detected_first`). The pack says how much f
 connected or not, since it is the character who keeps watch (D-7L52R77YM5E56AE5).
 - The same party teaches once in 24 hours. It can be met again after four, and to evade or to talk costs next to nothing, so
   without this one could sit beside a band of raiders and learn. `world.encounters` keeps every meeting with its minute,
-  so the newest ones, back to a day ago, say whether it was met.
+  so the newest ones, back to a day ago, say whether it was met. Every meeting starts the 24 hours anew, also one that
+  taught nothing, so who meets a band each few hours learns from it once; exactly 1,440 minutes after the last it teaches
+  again.
 - The company sees as far as the best of the characters who travel with it. Today only the leader's score counts, in
   `refresh_party_caches`, `tracks.pmr#track_eye` and the client's Sight tab; all three ask one function.
 - Both start low, so the one who scouts better can be either. They learn at the same meetings by the same rule, so the
