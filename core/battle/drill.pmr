@@ -638,6 +638,80 @@ fn step_position_and_vel(px: f32, py: f32, sub_x: f32, sub_y: f32, vx: f32, vy: 
     )
 }
 
+// What a formation does in a tick: its pace forwards in m/s and its wheel in rad/s, to the left when positive.
+struct Motion {
+    speed: f32,
+    omega: f32,
+}
+
+// The fastest a formation of that pace and size wheels, in rad/s.
+fn fastest_wheel(profile: *content::DrillProfile, tuning: *content::Tuning, pace: f32, radius: f32) -> f32 {
+    return min(tuning.turn_rate, pace * profile.wheel_speed_reserve / radius)
+}
+
+// The wheel towards a heading `wanted` rad off, at `cap` rad/s. Continuous C^0 deadzone ramp band derived from the
+// profile's wheeling angle span: rises smoothly from 0 at `wheel_deadzone_rad` so small bearing crossings never trigger
+// bang-bang chatter, while preserving 100% of `cap` on real wheeling turns (`~15..90 deg`).
+fn wheel_towards(profile: *content::DrillProfile, wanted: f32, cap: f32, dt: f32) -> f32 {
+    let excess = abs(wanted) - profile.wheel_deadzone_rad
+    if excess <= 0.0 {
+        return 0.0
+    }
+    let ramp_rad   = max((profile.wheel_slow_angle_rad - profile.wheel_deadzone_rad) * 0.2, 0.05)
+    let ramp       = clamp(excess / ramp_rad, 0.0, 1.0)
+    let om_cap     = cap * ramp
+    let step_angle = min(om_cap * dt, excess)
+    return if wanted > 0.0 then step_angle / dt else -step_angle / dt
+}
+
+// The pace of a formation that marches at `full` m/s with `left_m` m left to go: it eases over the last `ease_m`.
+fn eased_pace(full: f32, left_m: f32, ease_m: f32) -> f32 {
+    return if ease_m > 0.0 and left_m < ease_m {
+        max(full * sqrt(left_m / ease_m), min(full, 0.016))
+    } else {
+        full
+    }
+}
+
+// How a formation marches to a goal `bearing` rad off its front and `goal_m` m off its middle: it walks the faster the
+// nearer it faces its way, and wheels meanwhile. `keep_up` is the share of its pace its men's order leaves it.
+fn march_motion(profile: *content::DrillProfile, tuning: *content::Tuning, pace: f32, radius: f32, bearing: f32, goal_m: f32, keep_up: f32, dt: f32) -> Motion {
+    let cap    = fastest_wheel(profile, tuning, pace, radius)
+    let ease_m = tuning.arrival_ease_m
+    let left_m = max(goal_m - tuning.arrival_distance, 0.0)
+    let facing = profile.wheeling_pace(bearing)
+    let speed  = min(eased_pace(pace * tuning.march_pace, left_m, ease_m), goal_m / dt) * facing * keep_up
+    let wheel  = wheel_towards(profile, bearing, cap, dt)
+    // Preserve full turn authority while forward travel is blocked by bearing error (`facing == 0`) and on sharp
+    // far-field tactical wheels, while blending smoothly into `|omega| * radius <= speed` for gentle forward wheels
+    // (`facing >= 0.74`) and non-pivot arrivals (`left_m <= arrival_ease_m`, `facing >= 0.25`) so neither near-arrival
+    // pivots stall nor walking inner wings backstep.
+    let omega = if facing > 0.0 {
+        let arrival_blend    = if ease_m > 0.0 then clamp((2.0 * ease_m - left_m) / ease_m, 0.0, 1.0) else 0.0
+        let arrive_non_pivot = clamp(facing / 0.25, 0.0, 1.0)
+        let cruise_non_pivot = clamp((facing - 0.54) / 0.2, 0.0, 1.0)
+        let non_pivot_blend  = max(cruise_non_pivot, arrival_blend * arrive_non_pivot)
+        let max_tip          = cap * radius * (1.0 - non_pivot_blend) + speed * non_pivot_blend
+        let max_om           = max_tip / radius
+        clamp(wheel, -max_om, max_om)
+    } else {
+        wheel
+    }
+    return within_budget(profile, tuning, pace, radius, speed, omega)
+}
+
+// Wheeling turns share the pace a formation has proportionally between turning and forward closing, so wide formations
+// never stall while correcting a 10-45 degree offset.
+fn within_budget(profile: *content::DrillProfile, tuning: *content::Tuning, pace: f32, radius: f32, speed: f32, omega: f32) -> Motion {
+    let budget = pace * max(tuning.march_pace, profile.wheel_speed_reserve)
+    let demand = speed + abs(omega) * radius
+    if demand > budget and demand > 0.0001 {
+        let scale = budget / demand
+        return Motion(speed = speed * scale, omega = omega * scale)
+    }
+    return Motion(speed = speed, omega = omega)
+}
+
 // What is left of a wheel by `wanted` rad at `omega` rad/s, for a formation that walks at `pace` once it faces near enough
 // to its way, or that has `arrived` and only turns to the facing it was ordered. It counts with the pace and the rate the
 // formation has while its men keep up, so that men who lag for a moment do not change what everybody does.
@@ -908,14 +982,9 @@ fn step_formation(w: *mut world::World, index: int) {
     }
 
     let radius         = max(snap.max_radius, 1.0)
-    let wheel_capacity = snap.pace * profile.wheel_speed_reserve
-    let max_omega      = min(w.tuning.turn_rate, wheel_capacity / radius)
+    let max_omega      = fastest_wheel(&profile, &w.tuning, snap.pace, radius)
     let turn_omega_cap = if soft_hinge then max_omega * profile.wrap_wheel_scale else max_omega
     let ease_m         = w.tuning.arrival_ease_m
-    // Continuous C^0 deadzone ramp band derived from the profile's wheeling angle span: rises smoothly from 0 at
-    // `wheel_deadzone_rad` so small bearing crossings never trigger bang-bang chatter, while preserving 100% of
-    // `turn_omega_cap` on real wheeling turns (`~15..90 deg`).
-    let wheel_ramp_rad = max((profile.wheel_slow_angle_rad - profile.wheel_deadzone_rad) * 0.2, 0.05)
     let raw_turn       = {
         let mut wanted: f32 = 0.0
         let mut omega: f32  = 0.0
@@ -935,21 +1004,14 @@ fn step_formation(w: *mut world::World, index: int) {
             }
         } else if turn_target.has {
             set wanted = math32::wrap_angle(trig::arctan2(turn_target.y - snap.box.y, turn_target.x - snap.box.x) - old_heading)
-            let excess = abs(wanted) - profile.wheel_deadzone_rad
-            if excess > 0.0 {
-                let ramp       = clamp(excess / wheel_ramp_rad, 0.0, 1.0)
-                let om_cap     = turn_omega_cap * ramp
-                let step_angle = min(om_cap * w.dt, excess)
-                set omega      = if wanted > 0.0 then step_angle / w.dt else -step_angle / w.dt
-            }
+            set omega  = wheel_towards(&profile, wanted, turn_omega_cap, w.dt)
         }
         struct(wanted = wanted, omega = omega)
     }
 
     // 5. Translation speed + joint angular/linear slot-budget allocation: lateral shifts translate directly along
-    //    the travel vector without bearing slowdown; wheeling turns share `combined_budget` proportionally between
-    //    turning and forward closing so wide formations never stall while correcting a 10-45 degree offset. Over the
-    //    last `arrival_ease_m` metres (and when halting from motion on `Hold`), formations decelerate smoothly at
+    //    the travel vector without bearing slowdown; a march to the goal goes by `march_motion`. Over the last
+    //    `arrival_ease_m` metres (and when halting from motion on `Hold`), formations decelerate smoothly at
     //    constant braking rate `v_march^2 / (2 * arrival_ease_m)` so soldiers ease into their target without
     //    overshooting and sliding back.
     let old_vx           = w.formations[index].vel_x
@@ -984,13 +1046,7 @@ fn step_formation(w: *mut world::World, index: int) {
             } else {
                 march_ref
             }
-            let rem   = max(dist_goal - w.tuning.arrival_distance, 0.0)
-            let eased = if ease_m > 0.0 and rem < ease_m {
-                max(march_max * sqrt(rem / ease_m), min(march_max, 0.016))
-            } else {
-                march_max
-            }
-            min(eased, dist_goal / w.dt)
+            min(eased_pace(march_max, max(dist_goal - w.tuning.arrival_distance, 0.0), ease_m), dist_goal / w.dt)
         } else if coasting_arrived and old_spd > 0.0001 {
             let avail_m = arrived_coast_room(snap.box.x, snap.box.y, goal_x, goal_y, coast_dir_x, coast_dir_y, w.tuning.arrival_distance)
             arrived_brake_speed(old_spd, march_ref, ease_m, avail_m, w.dt)
@@ -1053,26 +1109,9 @@ fn step_formation(w: *mut world::World, index: int) {
     let cohesion_scale  = if recovering_edge then max(raw_coh_scale, 0.5) else raw_coh_scale
     let combined_budget = snap.pace * max(w.tuning.march_pace, profile.wheel_speed_reserve)
     let desired_speed   = base_speed * angle_factor * cohesion_scale
-    // On an active non-lateral March, preserve full turn authority while forward travel is blocked by bearing error
-    // (`angle_factor == 0`) and on sharp far-field tactical wheels, while blending smoothly into
-    // `|omega| * radius <= desired_speed` for gentle forward wheels (`angle_factor >= 0.74`) and non-pivot arrivals
-    // (`rem <= arrival_ease_m`, `angle_factor >= 0.25`) so neither near-arrival pivots stall nor walking inner wings
-    // backstep.
-    let eff_raw_omega = if posture == world::Posture.March and (not arrived) and (not is_lateral) and turn_target.has and angle_factor > 0.0 {
-        let rem              = max(dist_goal - w.tuning.arrival_distance, 0.0)
-        let arrival_blend    = if ease_m > 0.0 then clamp((2.0 * ease_m - rem) / ease_m, 0.0, 1.0) else 0.0
-        let arrive_non_pivot = clamp(angle_factor / 0.25, 0.0, 1.0)
-        let cruise_non_pivot = clamp((angle_factor - 0.54) / 0.2, 0.0, 1.0)
-        let non_pivot_blend  = max(cruise_non_pivot, arrival_blend * arrive_non_pivot)
-        let max_tip          = turn_omega_cap * radius * (1.0 - non_pivot_blend) + desired_speed * non_pivot_blend
-        let max_om           = max_tip / radius
-        clamp(raw_turn.omega, -max_om, max_om)
-    } else {
-        raw_turn.omega
-    }
-    let raw_tip = abs(eff_raw_omega) * radius
-    let demand  = desired_speed + raw_tip
-    let motion  = if coasting_stop {
+    let motion          = if (posture == world::Posture.March) and (not arrived) and (not is_lateral) {
+        march_motion(&profile, &w.tuning, snap.pace, radius, raw_turn.wanted, dist_goal, keep_up = cohesion_scale, dt = w.dt)
+    } else if coasting_stop {
         // Keep linear and angular braking proportionally coupled so wheeling formations ease both anchor travel
         // and wingtip rotation to zero together without snapping or reversing the inner wing.
         let linear      = min(desired_speed, combined_budget)
@@ -1105,12 +1144,9 @@ fn step_formation(w: *mut world::World, index: int) {
         } else {
             want_omega
         }
-        struct(speed = linear, omega = clamp(omega, -w.tuning.turn_rate, w.tuning.turn_rate))
-    } else if demand > combined_budget and demand > 0.0001 {
-        let scale = combined_budget / demand
-        struct(speed = desired_speed * scale, omega = eff_raw_omega * scale)
+        Motion(speed = linear, omega = clamp(omega, -w.tuning.turn_rate, w.tuning.turn_rate))
     } else {
-        struct(speed = desired_speed, omega = eff_raw_omega)
+        within_budget(&profile, &w.tuning, snap.pace, radius, desired_speed, raw_turn.omega)
     }
     let dtheta   = motion.omega * w.dt
     let heading  = math32::wrap_angle(old_heading + dtheta)
