@@ -87,11 +87,12 @@ The battle only reports these facts, and `serve::BattleResult.capture` is handed
 
 `foe_work` is above 0 and at most `GROWTH_WORK_MOST`, `stopped_part` from 0 to 1. A battle raises each skill once, with the
 work of all weapons that `skills.json` maps to it, and a skill with no work is left as it is. The counts stop at `BLOWS_MOST`
-(100,000), in the tally itself, and the save and the row take the same bound: today both hold counts to `MAX_PARTY_MEN`,
+(100,000), in the tally itself and again where the weapons of one skill are added up, and the save and the row take the same
+bound: today both hold counts to `MAX_PARTY_MEN`,
 which blows can pass. Who fell is held to the blows that landed.
 
 The tally is not part of the record that a rejoining client clears (`fight.pmr#restart`). It goes into the judge's save like
-everything else the judge knows; the campaign does not save a battle while it runs, so nothing in play needs that yet.
+everything else the judge knows, under the person's id, since a save read under edited content may number people otherwise; the campaign does not save a battle while it runs, so nothing in play needs that yet.
 Nothing in the battle's own step changes, so the files the battle work holds are left alone. A battle that the company
 withdraws from teaches what was done until then. One that is called off teaches nothing, since its result is dropped. Fights
 the campaign works out by itself teach no melee: nobody in them did the work.
@@ -99,7 +100,7 @@ the campaign works out by itself teach no melee: nobody in them did the work.
 **What a battle taught is kept with its aftermath.** `PendingAftermath` gets a list of what was learnt: the person, the
 skill, the score before and after, and the counts it came from; with familiarity also the person, the kind of weapon, and
 the practice before and after. `clear_aftermath_state` empties it with the rest, and it goes the way of the rest: digest,
-save, and the aftermath row, which leaves out who no longer rides with the company, as the skills row does. The last cause of
+save, and the aftermath row, which tells nobody outside the company and leaves out who no longer rides with it, as the skills row does. The last cause of
 a score cannot serve here: it names no battle, so one who learnt nothing would be shown the gain of the battle before.
 
 **Practice is bounded** as scores are (D-276EKLXEQU6ORKZO): it stops at `PRACTICE_MOST`, 1,000 units, and a pack's bars

@@ -55,7 +55,8 @@ Each step from 1 to 8 becomes a task under this slice when it starts, with a cod
   alone sums to 1 with a quick weapon and with a slow one; a hundred blows at one raised guard sum to 1 and no more;
   `serve_test.pmr` for the result, also after a withdrawal; tests on `apply_combat_outcome` for the credit and its cap, for a
   battle without work, which changes nothing and does not stop the game, and for a second battle in which somebody learnt
-  nothing: the aftermath does not show them the gain of the first. The most blows there can be go through save and row.
+  nothing: the aftermath does not show them the gain of the first. The most blows there can be go through save and row, also as the sum of two weapons
+  of one skill. With seat 0 empty and seat 1 filled, seat 1's person gets the credit: a person's number is not their seat's.
 - Step 5: a person who only ever used the spear is untried with the sword; the world's time between blows for a seat follows
   its rank, on the host and in the client's resolver; a pack whose bars name no rank, fall, come out of order or pass `PRACTICE_MOST` is refused; practice stops there, and
   the save and the row take it;
