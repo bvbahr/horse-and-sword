@@ -17,4 +17,4 @@ The fresh review of what a frame of the campaign draws (`campaign-spike/reviews/
 - [ ] Each is mended, or struck out here with a reason
 
 ## Notes
-TODO
+- 2026-12-31, more that no test notices: the picture beginning too near the roofs (Planes.of in campaign_client/world_geom.pmr), the ground's shadow sampler without its comparison, a shadow map told as half as wide, two samples of four in the last pass. And the smoke run never flies far enough for a square's slot to be used again.
