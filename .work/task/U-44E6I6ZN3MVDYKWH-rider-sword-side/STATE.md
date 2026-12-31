@@ -1,5 +1,5 @@
 ---
-phase: execute
+phase: finalize
 parent: U-YSXROH2DZUKYP4PQ
 owner:
   - BR
@@ -33,7 +33,7 @@ Out: how he is drawn (`U-3YBTGW5EPMWV2GNU`); how lancers ride; his blows through
 
 
 ## Next
-Reviewed and sound to land; every gate passes on `ee186e54` (main merged in), the sim gate runs. Two tests are being added (a lancer has no lead; the hand is that of the weapon in use), then `mise run check` once more and it lands.
+Done: on main as `5c3df634`.
 
 ## Evidence
 By the coder, on `92c43d53` (scripts and outputs in `gpc21:/scratch/agent2/horse-and-sword/U-44E6I6ZN3MVDYKWH-coder1/`):
@@ -44,7 +44,8 @@ By the coder, on `92c43d53` (scripts and outputs in `gpc21:/scratch/agent2/horse
 - In battles it is the other way round (the review, 21 battles with the bearers as shipped): of the blows begun in a charge at riders 45 of 125 come home, on main 23 of 85. Those that miss there fall short (58 %, main 65 %) and seldom go past the arc (6 %, main 7 %). A part of them is braked by the leash to his place in the formation (6 m) during the wind-up, which the prediction does not foresee; what stops the rest short is not known.
 - In whole battles he passes with the foe on the sword's side as often as on main, 52 % of 24 battles' passes within 1.6 m, as the owner's question said it would be: only 1 to 5 % of charges ride straight at a man, and in the others the nearer side stays.
 - He comes within 1.6 m of a man on foot who goes toward the sword hand in 100 / 90 / 73 % of rides (main 70 / 50 / 43); the first ride's blow lands on the man or his guard in 22 / 21 / 16 % (main 18 / 16 / 12).
-- 16 breakages, each caught by a test; the crush and `tactical_flank` take as long as on main (deb38, clang).
+- Gates on `ee186e54` and `2e7021f4` (`gpc21:/scratch/agent2/horse-and-sword/U-44E6I6ZN3MVDYKWH-lead/`): all pass; the sim gate on deb19 within, p99 of a tick 4.18 ms in the crush on one thread, 1.86 on four, 2.87 in the paced co-op battle (limit 8).
+- 18 breakages, each caught by a test; the crush and `tactical_flank` take as long as on main (deb38, clang).
 
 ## Harvest
 <!-- Candidates found along the way. Finalize promotes or drops every unchecked item:
@@ -53,7 +54,7 @@ By the coder, on `92c43d53` (scripts and outputs in `gpc21:/scratch/agent2/horse
      - [ ] backlog: …    → record backlog
      - [ ] process: …    → retrospective (change the process, or drop it)
 -->
-- [ ] decision: the side of a charge is read from the line he charges along, on every tick; nothing is kept or saved for it
-- [ ] learning: a program built by hand outside the `mise` tasks is built with gcc, since `CC` is empty there, and showed a branch 5 % slower that clang shows as fast as main
-- [ ] backlog: aim the blow of a charge at where the foe will be as it falls. In 288 bouts it gave 8.79 blows home on sword riders and 5.79 on lancers (main 8.38 and 3.48), so it makes him much stronger against lancers; untested on men on foot and by eye. It does nothing for the blows that fall short, which are most of those that miss in battles: find what stops them, the leash (`leash_engage_m`) among it. Needs the owner (balance)
-- [ ] backlog: `has_room` in `core/battle/sim.pmr` asks where comrades stand now about a place he comes to a second later, so a quarter to two fifths of its answers are wrong by then; carry them on by the same time, or drop the rule. And a rider could take the sword's side whenever he sets out (61 to 63 % of passes in battles, 52 now): the owner's call, since the man already to one side stays there by the owner's word
+- [x] decision: the side of a charge is read from the line he charges along, on every tick; nothing is kept or saved for it
+- [x] learning: a program built by hand outside the `mise` tasks is built with gcc, since `CC` is empty there, and showed a branch 5 % slower that clang shows as fast as main
+- [x] backlog: aim the blow of a charge at where the foe will be as it falls. In 288 bouts it gave 8.79 blows home on sword riders and 5.79 on lancers (main 8.38 and 3.48), so it makes him much stronger against lancers; untested on men on foot and by eye. It does nothing for the blows that fall short, which are most of those that miss in battles: find what stops them, the leash (`leash_engage_m`) among it. Needs the owner (balance)
+- [x] backlog: `has_room` in `core/battle/sim.pmr` asks where comrades stand now about a place he comes to a second later, so a quarter to two fifths of its answers are wrong by then; carry them on by the same time, or drop the rule. And a rider could take the sword's side whenever he sets out (61 to 63 % of passes in battles, 52 now): the owner's call, since the man already to one side stays there by the owner's word
