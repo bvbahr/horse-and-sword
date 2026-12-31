@@ -40,6 +40,7 @@ Reviewed and through every gate (`490d9054`). Before it lands: the owner's word 
 - Not met to the letter: an unmet slash costs 5.40 to 5.59 ms in all on deb38, where the criterion says 5.3 and main takes 5.51 to 5.65 on the same host. A met one costs 2.54 to 2.62 (main 2.09 to 2.17), and the dearest frame in which a guard is taken 0.43 ms (main 0.009); 20 bearers who all take a guard in one frame cost 0.57 to 1.25 ms.
 - A hurried guard jumps in one frame: 67 frames in the 27 battles (101 before the fix round), the sword's point by 9 cm in the middle case and 83 at most.
 - `490d9054` (2026-12-31): `mise run check` "passed, and may go to main"; pomar check for linux, macos and windows, fmt, line starts, reuse, dp check, `net:hash`, `save:resume` and the smoke on deb19 all exit 0.
+- Frame gate at `490d9054` on deb19: all three scenes within; p50 / p99 of a frame 2.81 / 4.77 ms (tiered), 8.30 / 14.04 (follow), 9.31 / 14.34 (crush), limits 16.67 / 33.30. The records ride into `bench/results/gate.jsonl` with the next code branch.
 
 ## Harvest
 - [ ] backlog: A guard the mounted bearer takes within 0.28 s of his own blow can go up to 17.5 cm through his neck or body in a still pose, as on main; the worst is a chop into the low guard. No battle showed it. A test there asks only that a third of the slashes is met (`client/pose_test.pmr`), and no test notices that `stands.share` is not put back when a hurry is undone.
