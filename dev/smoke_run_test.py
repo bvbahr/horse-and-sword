@@ -201,7 +201,8 @@ _STUB_SERVER_CODE = textwrap.dedent("""
     save_path = _opt("--save")
     resume_path = _opt("--resume")
 
-    if port_arg != "0":
+    # only the server started again where it was, for the client that stayed, names a port
+    if port_arg != "0" and not (resume_path is not None and hosting == "strike_apart"):
         print(f"stub-server: expected --port 0, got {port_arg!r}", file=sys.stderr, flush=True)
         raise SystemExit(11)
     expected_key = None
@@ -295,7 +296,8 @@ _STUB_SERVER_CODE = textwrap.dedent("""
     conns = []
     try:
         with socket.socket(socket.AF_INET, socket.SOCK_STREAM) as s:
-            s.bind(("127.0.0.1", 0))
+            s.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
+            s.bind(("127.0.0.1", int(port_arg)))
             s.listen(8)
             port = s.getsockname()[1]
             pid_file = os.environ.get("STUB_SERVER1_PID_FILE")
@@ -455,6 +457,34 @@ _STUB_CLIENT_CODE = XLIB_OPEN_SNIPPET + X11_SOCKET_SNIPPET + WAIT_STOPPED_SNIPPE
 
     try:
         ready_file = os.environ.get("STUB_SIGNAL_READY_FILE")
+        if key_file and os.path.basename(key_file) == "strike.key":
+            # the client that stays while its server is ended and started again where it was
+            print("client: first snapshot", flush=True)
+            conn.settimeout(15.0)
+            try:
+                while conn.recv(64):
+                    pass
+            except ConnectionResetError:
+                pass
+            conn.close()
+            dl = time.monotonic() + 15.0
+            while True:
+                try:
+                    conn = socket.create_connection((host, int(port_s)), timeout=5.0)
+                    break
+                except ConnectionRefusedError:
+                    if time.monotonic() > dl:
+                        raise
+                    time.sleep(0.02)
+            conn.sendall(f"KEY {key_token}\\n".encode("ascii"))
+            if conn.recv(64) != b"PONG\\n":
+                raise SystemExit("stub-client: the server started again did not take the key")
+            print("client: the host has started again, and is asked for the player's place anew", flush=True)
+            print("client: first snapshot", flush=True)
+            print("battle-render bench: stub", flush=True)
+            print("every frame: stub", flush=True)
+            raise SystemExit(0)
+
         if frames == "100000":
             print("client: first snapshot", flush=True)
             pid_file = os.environ.get("STUB_SERVER1_PID_FILE")
@@ -2293,11 +2323,11 @@ class SmokeRunCliTests(unittest.TestCase):
         ]
 
     def _assert_resume_records_isolated(self, records: list[dict[str, object]], expected_parent: str) -> str:
-        self.assertEqual(len(records), 4, records)
+        self.assertEqual(len(records), 7, records)
         srv_recs = [r for r in records if r["kind"] == "server"]
         cli_recs = [r for r in records if r["kind"] == "client"]
-        self.assertEqual(len(srv_recs), 2, records)
-        self.assertEqual(len(cli_recs), 2, records)
+        self.assertEqual(len(srv_recs), 4, records)
+        self.assertEqual(len(cli_recs), 3, records)
         canon_parent = os.path.realpath(expected_parent)
         resume_prefix = os.path.join(canon_parent, "smoke-resume.")
         xdg_vals = {r["xdg"] for r in records}
@@ -2313,7 +2343,8 @@ class SmokeRunCliTests(unittest.TestCase):
         self.assertEqual(os.path.dirname(run_root), canon_parent, run_root)
         expected_key_path = os.path.join(run_root, "player.key")
         for rec in srv_recs:
-            self.assertEqual(rec["port_arg"], "0", rec)
+            if not (rec["hosting"] == "strike_apart" and rec["resume"]):
+                self.assertEqual(rec["port_arg"], "0", rec)
             save = rec["save"]
             self.assertIsInstance(save, str, rec)
             if isinstance(save, str):
@@ -2326,17 +2357,18 @@ class SmokeRunCliTests(unittest.TestCase):
             if not isinstance(key_file, str) or not key_file:
                 self.fail(f"expected non-empty key_file in client record: {rec!r}")
             canon_kf = os.path.realpath(key_file)
-            self.assertEqual(canon_kf, expected_key_path, rec)
             cli_key_paths.append(canon_kf)
             token = rec.get("key_token")
             self.assertIsInstance(token, str, rec)
             if not isinstance(token, str) or not token:
                 self.fail(f"expected non-empty key_token in client record: {rec!r}")
-            cli_tokens.add(token)
+            if canon_kf == expected_key_path:
+                cli_tokens.add(token)
             sock = rec["sock"]
             if isinstance(sock, dict):
                 assert_socket_gone_or_replaced(str(sock["sock_path"]), int(sock["sock_dev"]), int(sock["sock_ino"]))
-        self.assertEqual(cli_key_paths, [expected_key_path, expected_key_path])
+        # the player who comes back, twice, and the one who stays
+        self.assertEqual(sorted(cli_key_paths), [expected_key_path, expected_key_path, os.path.join(run_root, "strike.key")])
         self.assertEqual(len(cli_tokens), 1, cli_tokens)
         return run_root
 
@@ -2539,10 +2571,10 @@ class SmokeRunCliTests(unittest.TestCase):
             records = self._load_stub_records(rec_dir)
             srv_recs = [r for r in records if r["kind"] == "server"]
             cli_recs = [r for r in records if r["kind"] == "client"]
-            self.assertEqual(len(srv_recs), 4, srv_recs)
-            self.assertEqual(len(cli_recs), 11, cli_recs)
-            self.assertTrue(all(r["port_arg"] == "0" for r in srv_recs), srv_recs)
-            self.assertEqual([r["lp"] for r in records], [expected_lp] * 15, records)
+            self.assertEqual(len(srv_recs), 6, srv_recs)
+            self.assertEqual(len(cli_recs), 12, cli_recs)
+            self.assertTrue(all(r["port_arg"] == "0" for r in srv_recs if not (r["hosting"] == "strike_apart" and r["resume"])), srv_recs)
+            self.assertEqual([r["lp"] for r in records], [expected_lp] * 18, records)
 
             canon_out = os.path.realpath(has_out)
             run_prefix = os.path.join(canon_out, "smoke-run.")
@@ -2604,15 +2636,16 @@ class SmokeRunCliTests(unittest.TestCase):
                 os.path.join(run_root, "render_gate_join.key"),
                 os.path.join(run_root, "render_gate_strike.key"),
                 os.path.join(resume_root, "player.key"),
+                os.path.join(resume_root, "strike.key"),
             }
             self.assertEqual(key_files, expected_key_files)
             self.assertNotIn(os.path.join(canon_out, "smoke.key"), key_files)
             self.assertNotIn(os.path.join(canon_out, "smoke_strike.key"), key_files)
             self.assertEqual(len(resume_key_tokens), 1, resume_key_tokens)
-            self.assertEqual(len(all_key_tokens), 3, all_key_tokens)
+            self.assertEqual(len(all_key_tokens), 4, all_key_tokens)
 
-            # Assert exact server hosting values (1 strike_apart, 3 default without --hosting) and exact server argvs.
-            self.assertEqual(sum(1 for r in srv_recs if r["hosting"] == "strike_apart"), 1, srv_recs)
+            # Assert exact server hosting values (3 strike_apart, 3 default without --hosting) and exact server argvs.
+            self.assertEqual(sum(1 for r in srv_recs if r["hosting"] == "strike_apart"), 3, srv_recs)
             self.assertEqual(
                 sum(
                     1
@@ -2634,11 +2667,33 @@ class SmokeRunCliTests(unittest.TestCase):
                     "--save",
                     os.path.join(resume_root, "battle2.save"),
                 ),
+                ("--hosting", "strike_apart", "--port", "0", "--save", os.path.join(resume_root, "strike.save")),
+                (
+                    "--hosting",
+                    "strike_apart",
+                    "--port",
+                    "<PORT>",
+                    "--resume",
+                    os.path.join(resume_root, "strike.save"),
+                    "--save",
+                    os.path.join(resume_root, "strike2.save"),
+                ),
             }
-            actual_srv_argvs = {tuple(r["argv"]) for r in srv_recs if isinstance(r["argv"], list)}
+            actual_srv_argvs: set[tuple[str, ...]] = set()
+            for r in srv_recs:
+                argv = r["argv"]
+                self.assertIsInstance(argv, list, r)
+                if not isinstance(argv, list):
+                    self.fail(f"expected list argv: {r!r}")
+                norm = list(argv)
+                pidx = norm.index("--port") + 1
+                if norm[pidx] != "0":
+                    self.assertTrue(1 <= int(norm[pidx]) <= 65535, norm)
+                    norm[pidx] = "<PORT>"
+                actual_srv_argvs.add(tuple(norm))
             self.assertEqual(actual_srv_argvs, expected_srv_argvs)
 
-            # Assert exact client argvs across all 11 client invocations, validating real numeric loopback ports.
+            # Assert exact client argvs across all 12 client invocations, validating real numeric loopback ports.
             join_re = re.compile(r"\A127\.0\.0\.1:([0-9]+)\Z")
             normalized_cli_argvs: list[tuple[str, ...]] = []
             for r in cli_recs:
@@ -2711,6 +2766,20 @@ class SmokeRunCliTests(unittest.TestCase):
                     os.path.join(resume_root, "player.key"),
                     "--frames",
                     "60",
+                ),
+                (
+                    "--scenario",
+                    "render_gate_strike",
+                    "--join",
+                    "127.0.0.1:<PORT>",
+                    "--key-file",
+                    os.path.join(resume_root, "strike.key"),
+                    "--bench",
+                    "--warmup",
+                    "0",
+                    "--frames",
+                    "300",
+                    *small,
                 ),
             }
             self.assertEqual(len(normalized_cli_argvs), len(expected_cli_argvs))
@@ -2813,7 +2882,7 @@ class SmokeRunCliTests(unittest.TestCase):
             self.assertEqual(sorted(os.listdir(has_out)), ["client", "server"])
 
             records = self._load_stub_records(rec_dir)
-            self.assertEqual(len(records), 15, records)
+            self.assertEqual(len(records), 18, records)
             join_re = re.compile(r"\A127\.0\.0\.1:([0-9]+)\Z")
             joined_seen = 0
             for r in records:
@@ -2832,7 +2901,7 @@ class SmokeRunCliTests(unittest.TestCase):
                     kf = str(r.get("key_file", ""))
                     self.assertIn("{port}", kf, r)
                     self.assertTrue(kf.startswith(canon_out + os.sep), r)
-            self.assertEqual(joined_seen, 4)
+            self.assertEqual(joined_seen, 5)
 
     def test_smoke_task_forced_cancellation_of_term_resistant_smoke_resume(self) -> None:
         with tempfile.TemporaryDirectory(prefix=TEMP_PREFIX) as td:
@@ -3145,7 +3214,7 @@ class SmokeRunCliTests(unittest.TestCase):
                     self.assertIn(f"PASS {name}", res.stdout, res)
                 self.assertEqual(sorted(os.listdir(valid_out)), ["client", "server"])
                 recs = self._load_stub_records(rec_dir)
-                self.assertEqual(len(recs), 15, recs)
+                self.assertEqual(len(recs), 18, recs)
                 self.assertTrue(all(r["mise_task_name"] is None and r["mise_task_file"] is None for r in recs), recs)
 
             # 3) Build failure (build/server exiting 7) exits 7 without running build/client or smoke_run.py.
