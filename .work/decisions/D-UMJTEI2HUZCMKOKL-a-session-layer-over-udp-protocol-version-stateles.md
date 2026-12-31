@@ -38,8 +38,8 @@ A stray or old client is refused by name, not misread. The anti-flood cookie and
 - A lasting player identity, handed out at join and kept in the save, because a reconnecting client comes from a new port and a restarted host has no session state. A key that lasts one session would not do.
 - A content digest at join, because a version alone misses mod and content mismatches (B-SC6LYDIAIAVD5UTK).
 - A frozen prefix: the protocol id, version and refusal layout never change, so a client of another version can still be told why it was refused.
-- The address-change rule: a join with a valid player key moves the seat to the address it came from (reconnects, NAT rebinding), once that address has shown that it hears the host (D-ZL3OJD4D4VSXN474). Whoever can read the traffic can so take a seat. Beyond a LAN the host's code is to stop that (D-LJ5O5VU4TKOGTEES).
-- Only client-to-host datagrams need the key, since the client already checks the host's source.
+- The address-change rule: a join with a valid player key moves the seat to the address it came from (reconnects, NAT rebinding), once that address has shown that it hears the host (D-ZL3OJD4D4VSXN474). Whoever can read the traffic can so take a seat. Beyond a LAN the host's code stops that (D-LJ5O5VU4TKOGTEES).
+- Only client-to-host datagrams carry the key. That a word is the host's shows by its seal, since a source address can be forged (D-U6XZWKBLOCO4CUXZ).
 - A leave message can be lost, so the timeout is the real mechanism and leave only speeds it up.
 - Leaving out encryption means a player on the same path can read or alter traffic. That is accepted for co-op among friends on a LAN. Over the internet they may still read it, but no longer alter it (D-LJ5O5VU4TKOGTEES); any hosting service or matchmaking has to look at it again.
 - The seat a client gets no longer depends on the order datagrams arrive in. Which seat a player takes moves to the join, where the roster at join (B-TOCQUX5LCQ72PTCX) also belongs.

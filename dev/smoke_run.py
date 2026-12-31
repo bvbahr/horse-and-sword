@@ -52,6 +52,10 @@ _SLUG_RE = re.compile(r"\A[A-Za-z0-9][A-Za-z0-9._-]{0,63}\Z", re.ASCII)
 _SCREEN_RE = re.compile(r"\A([0-9]+)x([0-9]+)x([0-9]+)\Z", re.ASCII)
 _UINT_RE = re.compile(r"\A[0-9]+\Z", re.ASCII)
 _SERVER_UP_RE = re.compile(r"server up: .* on [0-9.]+:([0-9]+)(?:[, \t\r]|$)")
+# What an argument of a client command may be made from once its server is up, beside a string as it stands:
+# "port_template", the text with {port} in it, and "printed_template", the first word the server printed on its standard
+# output that begins with the text with {port} in it, which holds what only the server knows.
+_ARG_TEMPLATES = ("port_template", "printed_template")
 _PART_KEYS = frozenset({
     "name",
     "cmd",
@@ -114,7 +118,7 @@ class _Part:
         name: str,
         cmd: tuple[str, ...] | None,
         server_cmd: tuple[str, ...] | None,
-        client_cmd: tuple[tuple[bool, str], ...] | None,
+        client_cmd: tuple[tuple[str, str], ...] | None,
         xvfb: bool,
         screen: str,
         env: dict[str, str],
@@ -625,14 +629,18 @@ def _start_xvfb(
 
 
 def _spawn_session(
-    cmd: list[str] | tuple[str, ...], *, env: dict[str, str], cwd: str | None, log_path: str
+    cmd: list[str] | tuple[str, ...], *, env: dict[str, str], cwd: str | None, log_path: str, out_path: str | None = None
 ) -> subprocess.Popen[bytes]:
+    """Spawns `cmd` with what it prints in `log_path`, but its standard output in `out_path` where one is given."""
     log_fd = _open_safe_log_fd(log_path)
+    out_fd = -1
     try:
+        if out_path is not None:
+            out_fd = _open_safe_log_fd(out_path)
         return subprocess.Popen(
             list(cmd),
             stdin=subprocess.DEVNULL,
-            stdout=log_fd,
+            stdout=log_fd if out_fd < 0 else out_fd,
             stderr=log_fd,
             env=env,
             cwd=cwd,
@@ -641,6 +649,8 @@ def _spawn_session(
         )
     finally:
         os.close(log_fd)
+        if out_fd >= 0:
+            os.close(out_fd)
 
 
 def _run_cmd(
@@ -799,11 +809,36 @@ def _wait_server_port(
                 select.select([cancel.wake_r], [], [], min(0.02, rem))
 
 
+def _wait_server_word(
+    server_proc: subprocess.Popen[bytes], out_path: str, begins: str, cancel: _CancelState, deadline: float
+) -> tuple[str | None, str]:
+    """The first word that begins with `begins`, and goes on, of a whole line of what the server printed in `out_path`."""
+    while True:
+        if cancel.cancelled:
+            return None, "cancelled"
+        exited = _leader_exited(server_proc.pid)
+        text, _ = _read_file_nofollow(out_path, _DIAG_MAX_BYTES)
+        for line in (text or "").split("\n")[:-1]:
+            for word in line.split():
+                if word.startswith(begins) and len(word) > len(begins):
+                    return word, ""
+        if exited:
+            return None, f"server exited before printing a word that begins with {begins!r}"
+        if (rem := deadline - time.monotonic()) <= 0:
+            return None, f"server printed no word that begins with {begins!r} in time"
+        with suppress(InterruptedError):
+            select.select([cancel.wake_r], [], [], min(0.02, rem))
+
+
 def _execute_part(part: _Part, *, canonical_run_dir: str, lp_threads: int, cancel: _CancelState) -> _PartResult:
     start = time.monotonic()
     log_path = os.path.join(canonical_run_dir, f"{part.name}.log")
     state_dir = os.path.join(canonical_run_dir, f"{part.name}.state")
     srv_log = os.path.join(canonical_run_dir, f"{part.name}.server.log") if part.server_cmd else None
+    # what the server prints for its players is kept apart from what it logs, and is shown by no failure
+    srv_out = None
+    if any(kind == "printed_template" for kind, _ in part.client_cmd or ()):
+        srv_out = os.path.join(canonical_run_dir, f"{part.name}.server.out")
     if cancel.cancelled:
         return _PartResult(part.name, "CANCELLED", 0, "cancelled", 0.0, None, None, started=False)
 
@@ -856,7 +891,9 @@ def _execute_part(part: _Part, *, canonical_run_dir: str, lp_threads: int, cance
             if part.server_cmd is None or part.client_cmd is None or srv_log is None:
                 raise RuntimeError(f"invalid server/client part configuration for {part.name!r}")
             try:
-                server_proc = _spawn_session(part.server_cmd, env=part_env, cwd=part.cwd, log_path=srv_log)
+                server_proc = _spawn_session(
+                    part.server_cmd, env=part_env, cwd=part.cwd, log_path=srv_log, out_path=srv_out
+                )
             except _LogOpenError as exc:
                 return _fail(1, f"failed to open server log: {exc}", is_server=True)
             except OSError as exc:
@@ -882,10 +919,20 @@ def _execute_part(part: _Part, *, canonical_run_dir: str, lp_threads: int, cance
                 if part_timed_out:
                     return _fail(_TIMEOUT_EXIT_CODE, f"timed out after {part.timeout}s waiting for server readiness")
                 return _fail(srv_rc or 1, f"{srv_err} (server exit {srv_rc})", is_server=True)
-            target_cmd = [
-                arg.replace("{port}", str(port)) if is_tmpl else arg
-                for is_tmpl, arg in part.client_cmd
-            ]
+            target_cmd = []
+            for kind, arg in part.client_cmd:
+                if kind:
+                    arg = arg.replace("{port}", str(port))
+                if kind == "printed_template" and srv_out is not None:
+                    word, word_err = _wait_server_word(server_proc, srv_out, arg, cancel, srv_dl)
+                    if word is None:
+                        srv_rc = _teardown_pgid(server_proc, terminate=True)
+                        server_torn_down = True
+                        if cancel.cancelled:
+                            return _cancelled()
+                        return _fail(srv_rc or 1, f"{word_err} (server exit {srv_rc})", is_server=True)
+                    arg = word
+                target_cmd.append(arg)
 
         if cancel.cancelled:
             return _cancelled()
@@ -1085,21 +1132,21 @@ def _load_manifest(manifest_arg: str) -> list[_Part]:
             raise _CliError(f"{label} must be a non-empty list of strings")
         return tuple(_req_manifest_str(x, f"{label}[{i}]", allow_empty=(i > 0)) for i, x in enumerate(raw))
 
-    def _client_cmd_list(raw: object, label: str) -> tuple[tuple[bool, str], ...]:
+    def _client_cmd_list(raw: object, label: str) -> tuple[tuple[str, str], ...]:
         if not isinstance(raw, list) or not raw:
-            raise _CliError(f"{label} must be a non-empty list of strings or port_template objects")
-        out: list[tuple[bool, str]] = []
+            raise _CliError(f"{label} must be a non-empty list of strings or template objects")
+        out: list[tuple[str, str]] = []
         for i, x in enumerate(raw):
             if isinstance(x, str):
-                out.append((False, _req_manifest_str(x, f"{label}[{i}]", allow_empty=(i > 0))))
-            elif i > 0 and isinstance(x, dict) and set(x) == {"port_template"}:
-                tmpl = _req_manifest_str(x["port_template"], f"{label}[{i}].port_template", allow_empty=False)
+                out.append(("", _req_manifest_str(x, f"{label}[{i}]", allow_empty=(i > 0))))
+            elif i > 0 and isinstance(x, dict) and len(x) == 1 and (kind := next(iter(x))) in _ARG_TEMPLATES:
+                tmpl = _req_manifest_str(x[kind], f"{label}[{i}].{kind}", allow_empty=False)
                 if "{port}" not in tmpl:
-                    raise _CliError(f"{label}[{i}].port_template must contain '{{port}}'")
-                out.append((True, tmpl))
+                    raise _CliError(f"{label}[{i}].{kind} must contain '{{port}}'")
+                out.append((kind, tmpl))
             else:
                 raise _CliError(
-                    f"{label}[{i}] must be a {'string' if i == 0 else 'string or port_template object'}"
+                    f"{label}[{i}] must be a {'string' if i == 0 else 'string or one of ' + ' or '.join(_ARG_TEMPLATES)}"
                 )
         return tuple(out)
 
@@ -1134,7 +1181,9 @@ def _load_manifest(manifest_arg: str) -> list[_Part]:
             or "server_fail_exit_code" in item
         ):
             raise _CliError(f"{pfx} ({name}) server-only options require 'server_cmd'")
-        dests = (f"{name}.log", f"{name}.state", f"{name}.server.log") if has_srv else (f"{name}.log", f"{name}.state")
+        dests = (f"{name}.log", f"{name}.state")
+        if has_srv:
+            dests += (f"{name}.server.log", f"{name}.server.out")
         for dest in dests:
             if dest in seen_files:
                 raise _CliError(f"{pfx} ({name}) derived destination {dest!r} collides with another part")

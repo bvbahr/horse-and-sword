@@ -37,9 +37,10 @@ right-click an empty spot and choose "Open PowerShell window here".
 
 Join a friend's battle
 ----------------------
-    ./horse-and-sword --join ADDRESS:PORT
+    ./horse-and-sword --join LINE
 
-with the address and port your friend gives you. You both need the same release.
+where LINE is the end of the line your friend sends you: an address and a port, and for a battle opened to the
+internet a slash and the battle's code after them. You both need the same release.
 
 Host a battle
 -------------
@@ -59,13 +60,27 @@ takes an administrator of the computer. If Windows calls your network public, se
 Network & internet). The game itself may be asked about the same way.
 @@both
 
-The server prints what friends on that network type to join, and runs until you press Ctrl+C. Friends elsewhere join
-at your router's public address, once the router forwards UDP port 7777 to this machine. For now, anyone who finds the
-address of a host that is open to the internet can join it. To play in your own battle, join it as above from a second
-terminal.
+The server prints what friends on that network type to join, and runs until you press Ctrl+C. To play in your own
+battle, join it as above from a second terminal.
+
+Friends elsewhere
+-----------------
+Have your router forward UDP port 7777 to this machine, and add --internet with your router's public address, which its
+settings show, or a name that leads to it:
+
+    ./horse-and-sword-server --hosting coop --address YOUR-ADDRESS --internet PUBLIC-ADDRESS --join-command "./horse-and-sword --join" --save battle.save
+
+The server then prints two lines that end in the battle's code, the first for friends outside and the second for this
+network. Send them to your friends and to nobody else: whoever has one can join. Forward the port only for a battle with
+--internet. Without it the server asks nobody for a code: it turns away whoever comes from an address outside your
+network, but some routers and forwarding services pass strangers on under an address inside it.
 
 The server saves the battle in battle.save, in this folder, now and then and when it ends. To go on from there, run the
 same line with --resume battle.save added. Without that a new battle begins, and its save replaces the old one.
+
+A battle opened to the internet keeps its code in battle.save.code, so that the lines you sent stay good when it goes
+on. Do not hand that file on with the save. To shut out whoever has the old lines, stop the server, delete that file,
+and start the server again as above with --resume battle.save: it makes a new code and prints new lines.
 
 What it runs on
 ---------------

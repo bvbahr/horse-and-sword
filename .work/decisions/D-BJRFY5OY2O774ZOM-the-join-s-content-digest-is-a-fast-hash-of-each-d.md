@@ -23,4 +23,4 @@ The digest is FNV-1a 64 over the text of every document the reader loads, added 
 
 ## Consequences
 - Whitespace or key order changed in a document refuses a join, though the content means the same; the fix is the same files on both sides.
-- Before internet play or matchmaking, whether the digest must resist forgery is decided with the code that lets friends in (B-YFIEEEHJJUOFNF53).
+- Over the internet it need not resist forgery either: the seal keeps strangers from altering it (D-U6XZWKBLOCO4CUXZ), and a friend who lies about their content spoils only their own view, since the host decides everything. Matchmaking among strangers has to look at it again.

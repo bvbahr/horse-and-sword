@@ -25,5 +25,5 @@ A host opened to the internet makes up a code and prints it in the line its frie
 - The friends paste a line anyway, so the code asks nothing more of them, and encryption can come later behind the same line.
 
 ## Consequences
-- A code short enough to say aloud would not do: it is the key itself and can be guessed at home (B-YFIEEEHJJUOFNF53 says what else the signing has to hold).
+- A code short enough to say aloud would not do: it is the key itself and can be guessed at home. What else the signing has to hold is in D-U6XZWKBLOCO4CUXZ.
 - Chat, names or anything else private must not be sent between players over the internet before this is looked at again.
