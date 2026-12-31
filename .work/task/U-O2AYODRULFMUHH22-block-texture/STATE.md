@@ -29,7 +29,7 @@ Out: threads and the order of the men (the third task), the block shader's surfa
 - It starts on top of sky-last (U-2AP5SMR5YWB65SOS), which changes the same file.
 
 ## Next
-A coder builds it on branch block-texture once sky-last is reviewed.
+A coder builds it on branch block-texture, on top of sky-last's bbe6f07a. Then a review by another, `mise run check`, a word to the campaign's session on what its renderer must bind, and landing.
 
 ## Evidence
 <!-- Proof against success_criteria: test runs, commits, measurements. -->

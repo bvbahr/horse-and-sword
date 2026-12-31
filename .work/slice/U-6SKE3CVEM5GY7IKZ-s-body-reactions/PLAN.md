@@ -10,7 +10,7 @@
 - [x] Step 2b-iii-c — `task/reaction-served-early-wiring` (`U-6RB2WN5N4HL76TDF`, merged `1227db26`): thin integration of `client/react_corr.pmr` into `client/served.pmr` (`fight::Verdict` & 2-phase `PendingStruck`, `ReactBuffers.make()`, alive-to-dead transition pruning, handover/stale hooks) + end-to-end loopback `Served.join()` UDP tests in `client/served_test.pmr`.
 - [x] Step 3 — `task/reaction-schema-and-pose` (`U-J6HJXFI5URRIX3N6`, merged `151894ec`): standalone `content/render/reactions.json` + `client/reactions.pmr`, post-layer waist/neck/shield/weapon kinematics in `client/pose.pmr` (all 24 humanoid bodies, `trunk_yaw`, `Rig.pin` IK after waist reaction, bearer banner damping, `stand_again` death continuity), exhaustive `reach_of` culling proof, 1P `clear_m` clearance tests, and 5,000-agent `bench:render` verification.
 - [x] Step 4 — `task/reaction-1p-tune-and-film` (`U-HCAH2C5FOJRTMMII`, closed): pure-visual `first_person_kick` comparison variant (`0°` default, zero aim mutation), tuning pass, and filmed 1P/3P (gore OFF & ON) comparison clips on an independently reviewed `dert` sheet for owner sign-off.
-- [ ] Step 5 — `task/reaction-flashes-gate` (`U-FCZFIEJBEGJVIQZO`): what the owner chose on drive-calls/2026-12-30-hits-on-bodies: the stronger jolt with a switch in the options, no marks in third person, the camera nearer at the start (`D-XA3RHNWSWGJBM7UD`).
+- [x] Step 5 — `task/reaction-flashes-gate` (`U-FCZFIEJBEGJVIQZO`, merged `f428c486`): what the owner chose on drive-calls/2026-12-30-hits-on-bodies: the stronger jolt with a switch in the options, no marks in third person, the camera nearer at the start (`D-XA3RHNWSWGJBM7UD`).
 
 ## Children
 - `U-EKUJPCSVRLTIAPEZ` `task/reaction-wire-and-sim` (closed, merged `9d03ca3f`)
@@ -22,7 +22,7 @@
 - `U-6RB2WN5N4HL76TDF` `task/reaction-served-early-wiring` (closed, merged `1227db26`)
 - `U-J6HJXFI5URRIX3N6` `task/reaction-schema-and-pose` (closed, merged `151894ec`)
 - `U-HCAH2C5FOJRTMMII` `task/reaction-1p-tune-and-film` (closed, merged `a2955947`)
-- `U-FCZFIEJBEGJVIQZO` `task/reaction-flashes-gate` (active)
+- `U-FCZFIEJBEGJVIQZO` `task/reaction-flashes-gate` (closed, merged `f428c486`)
 
 ## Verification
 - Criterion 1 (Hit vs Blocked vs Miss readable in 1P and 3P by bodies alone, gore OFF & ON): Steps 1–4 unit/kinematic proofs + owner sign-off on Step 4 filmed clips.

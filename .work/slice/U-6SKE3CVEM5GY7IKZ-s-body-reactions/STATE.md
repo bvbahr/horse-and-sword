@@ -45,11 +45,13 @@ A man who is struck does not flinch, a shield that stops a blow does not give, a
 
 
 ## Next
+All steps are on main. Left is the owner's word on whether a hit in a press is clear enough without the marks, now that the camera starts nearer; it goes on the next sheet. Then this closes.
 <!-- The cursor of the unit being worked: what is about to happen, and for a held unit the reason first.
      Rewrite it freely. A unit with open children keeps none: its present is its children. -->
 
 ## Evidence
-<!-- Proof against success_criteria: test runs, commits, measurements. -->
+- The owner on drive-calls/2026-12-30-hits-on-bodies (2026-12-31): `bodies-read: keep`; the marks over the soldier in third person go and the camera comes nearer (`closer-camera`); the signs at the crosshair in first person stay until there is sound (`until-sound`).
+- Frame gate with all of it in (`fc5dccdb`), p50 / p99 in ms against 16.67 / 33.30: render-tiered 3.40 / 7.65, render-gate-follow 8.44 / 16.10, render-gate-crush 9.48 / 20.79.
 
 ## Harvest
 <!-- Candidates found along the way. Finalize promotes or drops every unchecked item:
