@@ -30,7 +30,7 @@ Title "Horse and Sword". At the foot "Options ({key})" and "Quit". When there is
 
 **The clipboard is read when Join is pressed and never else.** What lies in it is the player's own business, and on X11 another program has to hand it over, which can take a moment.
 
-What is taken of it, by the first rule that fits. A *word* is a run of letters, digits and `. - _ : /`, without any `. - _ :` at its ends; all else parts words: blanks, line ends, quotes, brackets, `=`, anything outside ASCII.
+What is taken of it, by the first rule that fits. A *word* is a run of letters, digits and `. - _ : /`, without any `. - _ :` at its ends; all else parts words: blanks, line ends, quotes, brackets, `=`, and what is outside ASCII. Only the letters of alphabets that write with blanks (U+00C0 to U+07FF) belong to the word they stand in, though no address has any: `büro.example` would else be taken for `ro.example`, which is another's.
 
 | The text | What happens |
 |---|---|

@@ -55,9 +55,10 @@ Disproved by: a picture in which a player would have to guess what to do next.
 | `https://example.org:8443/` and `http://mill.lan:7777`: `NoInvitation`. `mill.lan:7777/`, and it with 29 letters or one letter wrong: `CutCode` | the scheme or the slash is dropped before an address without a code |
 | `mill.lan:7777` alone, in quotes, and after `--join` in a command, there also with `http://wiki.lan:8080/page` before it: joined. The same in the middle of a message, beside another address, and after `--join` with a whole code behind it that a blank or a `#` parts from it: not | an address without a code is taken wherever it stands; the web address is read as a cut code; a code that lost its slash is passed over |
 | a code alone, or with a blank for the slash: `NoInvitation` | |
+| a name with a letter from U+00C0 to U+07FF in it, and the line straight after such a letter: `NoInvitation`. The line straight after a Chinese sign, a no-break space or a curly quote: joined | what is outside ASCII parts every word, or none |
 | empty, blanks, 4096 bytes with the line at the end, 4097 bytes, bytes that are no UTF-8, NUL | a slice runs over; the limit is not looked at |
 | `/etc/passwd`, `--save x`, `--content-dir /tmp`, `$(id)`, `;`, a path with a colon: `NoInvitation`; beside a whole line they change nothing of it | a flag is looked at |
-| addresses: with words around it; twice the same. Two different, the loopback, 0.0.0.0, 224.0.0.1, IPv6, a name, `1.2.3`, `256.1.1.1`: none. The first and last of each home range: `Home`. 100.64.0.7 and 203.0.113.7: `Outside` | `at_home` is not asked, or takes the loopback |
+| addresses: with words around it; twice the same. Two different, the loopback, 0.0.0.0, 224.0.0.1, IPv6, a name, `1.2.3`, `256.1.1.1`: none. Zeros before a number are gone from what is shown. The first and last of each home range: `Home`. 100.64.0.7 and 203.0.113.7: `Outside` | `at_home` is not asked, or takes the loopback |
 
 ## 3. The host
 
@@ -71,7 +72,7 @@ Disproved by: a picture in which a player would have to guess what to do next.
 
 | Test | Fails when |
 |---|---|
-| `udp_test.pmr`: `route_from` the loopback is the loopback; `outward` is none, or an address a socket opens on, and not 203.0.113.1 | it always gives none; the far end is asked for in place of the near one, or the bytes are swapped |
+| `udp_test.pmr`: `route_from` the loopback is the loopback; `outward` is what `route_from` 203.0.113.1 gives, but none for 0.0.0.0 or the loopback's, and a socket opens on it | it always gives none; the far end is asked for in place of the near one, or the bytes are swapped |
 | `serve_test.pmr`: a host given a code seats who has it, refuses who has none, and leaves no file | the code is drawn anew, or kept |
 | `serve_test.pmr`: more clients with the code than there are seats ask from before the host listens; the own player's join is held back for a second. Until it comes nobody is seated and nobody hears anything; then the own player has a seat, the others fill the rest without a new start, and what is over reads `Full` | the first to ask is seated; a cookie or a refusal is said while the seat is kept |
 | the own player's first accept is lost: they ask again and have the same seat. They leave and a friend joins after that: seated | the seat counts as taken by who has not heard of it; who has sat is waited for again |
