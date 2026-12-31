@@ -5,12 +5,15 @@ import "std/path"
 import "std/thread"
 import "std/time"
 import "std/vecmath"
+import "../core/battle/contact"
 import "../core/battle/content" as battle_content
 import "../core/battle/fixture" as battle_fixture
+import "../core/battle/forms"
 import "../core/battle/melee" as battle_melee
 import "../core/battle/orders"
 import "../core/battle/sim"
 import "../core/battle/skills" as battle_skills
+import "../core/battle/staging"
 import "../core/battle/world"
 import "../core/net/agent_code"
 import "../core/net/content" as net_content
@@ -49,6 +52,7 @@ import "./felt"
 import "./idle"
 import "./look"
 import "./marks"
+import "./own_strike"
 import "./pose"
 import "./reach"
 import "./react_corr"
@@ -339,7 +343,8 @@ fn Served.for_test_with(allocator: *mut mem::Allocator, battle: *battle_content:
         roster                  = members,
         cast                    = cast,
         motion                  = motion,
-        stops                   = stops::Stops.make(mut allocator, named),
+        stops                   = stops::Stops.make(mut allocator, named, strike = strikes_for(battle)),
+        own_strike              = own_strike::OwnStrike.make(battle, net),
         view = view_clock::ViewClock.make(mut allocator, &net.snapshot, net.session.make_up_most_ms, measure = false),
         began                   = time::Instant.now(),
         scene_s                 = none,
@@ -4019,6 +4024,27 @@ struct EaseMetrics {
     let av3 = views.slice(0, count3).iter().find({ view => view.agent == 0 }) orelse panic("avatar 0 missing")
     assert(av3.trunk_yaw > 0.0 and abs(av3.trunk_yaw - (30.0 * deg)) < step_tol, "served +/-PI wrap (+170 -> -160) must yield +30 deg, got ${av3.trunk_yaw / deg} deg")
 
+    // By contact the rider strikes the way they looked as they let the blow go, as far as the torso turns from the horse.
+    set served.stops.strike = battle.forms.timing.strike
+    set served.avatar.horse = horse_0
+    set served.avatar.face  = face_p
+    mut served.face_own_blow()
+    set served.avatar.face         = battle_melee::face_of(sin(-40.0 * deg), cos(-40.0 * deg))
+    set served.fighter.struck_face = face_p
+    set served.fighter.lands       = served.seen + 10.0
+    mut served.face_own_blow()
+    let count_struck        = place(&mut served, served.seen, none, mut views.slice(0, views.len())).count
+    let struck              = view_for_agent(views.slice(0, count_struck), 0)
+    set served.avatar.horse = battle_melee::face_of(sin(-170.0 * deg), cos(-170.0 * deg))
+    set served.frame_s      = 10.0
+    mut served.face_own_blow()
+    let count_turned = place(&mut served, served.seen, none, mut views.slice(0, views.len())).count
+    let turned       = view_for_agent(views.slice(0, count_turned), 0)
+    let torso        = f32(served.rules.torso_steps) * ((2.0 * math32::PI) / f32(battle_melee::FACE_STEPS))
+    assert(abs(struck.trunk_yaw - (40.0 * deg)) < step_tol, "the rider strikes where they looked, got ${struck.trunk_yaw / deg} deg")
+    assert(abs(turned.trunk_yaw) <= torso + step_tol, "and turns no farther from the horse than a rider can, got ${turned.trunk_yaw / deg} deg")
+    set served.fighter.lands = -1.0
+
     // Case 4: Dead mounted avatar emits trunk_yaw == 0.0.
     set w.health[0] = 0.0
     send_loopback_snapshot(&host_sock, &mut host, &mut w, client_peer, &mut allocator, 12, 0, 1, alive = false)
@@ -7345,6 +7371,830 @@ fn stub_units(allocator: *mut mem::Allocator, battle: *battle_content::Content) 
         close(own served, &mut allocator, leaves = false)
         udp::close(own host_sock)
     }
+}
+
+// How far wound up a blow was as its weapon touched somebody, `touch` being what it found with `wind` ticks of its strike left.
+fn touched_at(w: *world::World, touch: *contact::Touch, wind: int) -> f32 {
+    let wound = f32(w.melee.wind_up_ticks)
+    let from  = max(1.0 - (f32(wind + 1) / wound), w.forms.timing.raised)
+    return from + ((1.0 - (f32(wind) / wound) - from) * touch.when)
+}
+
+// Where blows land by contact, a soldier's blow that a comrade, a shield at rest, a weapon that does not guard, or a start
+// inside somebody stops is shown stopped within a tick of where its weapon was as it touched them, and one that hurts
+// somebody is shown whole.
+#alloc fn test_a_soldiers_blow_is_shown_stopping_at_what_its_weapon_touches() {
+    let mut arena       = #alloc mem::Arena.create(256 * mem::MB)
+    let mut frame_arena = #alloc mem::Arena.create(4 * mem::MB)
+    let mut allocator   = mut arena.allocator()
+    let battle  = staging::content_of(&mut allocator)
+    let net     = net_content::Net.load(&mut allocator, "content/net") orelse err { panic("net.json: ${err}") }
+    let dressed = load_test_avatars(&mut allocator)
+    let tick_hz = battle.tuning.tick_hz
+    let mut w = world::World.spawn(&mut allocator, &battle)
+    staging::settle(&mut w)
+    let cast   = staging::Cast.of(&w)
+    let player = cast.double
+    let _ = world::add_player(&mut w, &mut allocator, player)
+    staging::clear_field(&mut w)
+    staging::place(&mut w, player, 10.0, 10.0, staging::EAST)
+    let mut host      = snapshot::Host.make(&mut allocator, &w, &net, 1)
+    let own host_sock = udp::Socket.open(&mut allocator, udp::LOOPBACK, 0) orelse err {
+        panic("host socket failed: ${err}")
+    }
+    let own served = Served.for_loopback_test(&mut allocator, &battle, &net, dressed, host_sock.port, player, w.x[player], w.y[player], 0)
+    set served.raising = w.forms.timing.raised
+    let peer           = udp::Peer(address = udp::LOOPBACK, port = served.socket.port)
+    let mut views = Array[battle_view::AgentView].with_len(&mut allocator, w.count)
+    let players = {
+        let mut built = header_code::NO_PLAYERS
+        header_code::hold(&mut built, 0, player)
+        built
+    }
+
+    let wind_up = w.melee.wind_up_ticks
+    let a_tick  = 1.0 / f32(wind_up)
+    let held    = 6   // ticks each is held back before it is let go
+    let mut tick       = 10
+    let mut stopped_by = [forms::PARTS]int(fill = 0)
+    let mut comrades   = 0
+    let mut inside     = 0
+    let mut hurt       = 0
+    for case in [
+        struct(other = cast.friend,    hangs = false),
+        struct(other = cast.friend,    hangs = true),
+        struct(other = cast.foe,       hangs = false),
+        struct(other = cast.foe_spear, hangs = false),
+    ] {
+        let other = case.other
+        for aim in 0..w.melee.aims.len() {
+            for ahead in [f32(0.3), 0.7, 1.0, 1.3] {
+                let what = fmt(&mut allocator, "a blow at the aim ${w.melee.aims[aim]} at agent ${other} ${ahead} m ahead, on a screen that hangs meanwhile: ${case.hangs}")
+                staging::place(&mut w, cast.sword, staging::AT_X, staging::AT_Y, staging::EAST, aim = aim)
+                staging::place(&mut w, other, staging::AT_X + ahead, staging::AT_Y, if other == cast.friend {
+                    staging::EAST
+                } else {
+                    staging::WEST
+                })
+                for agent in [player, cast.sword, other] {
+                    set w.health[agent] = w.units[int(w.kind[agent])].health
+                }
+                let mut touched: ?f32 = none
+                let mut stops         = false
+                let mut drawn: f32    = 0.0   // how far the blade has been drawn by now
+                let mut stopped       = false
+                let mut starts_told   = false
+                let mut seen          = false
+                for step in 0..(held + wind_up + 6) {
+                    if step == held {
+                        set w.wind[cast.sword] = wind_up
+                    }
+                    set w.cocked[cast.sword] = if step < held then step + 1 else 0
+                    staging::still_tick(&mut w)
+                    set tick += 1
+                    if w.wind[cast.sword] < w.forms.timing.strike and w.touch[cast.sword].who >= 0 and touched == none {
+                        set touched   = some(touched_at(&w, &w.touch[cast.sword], w.wind[cast.sword]))
+                        set stops     = w.stopped[cast.sword]
+                        let is_inside = (w.wind[cast.sword] == w.forms.timing.strike - 1) and w.touch[cast.sword].when == 0.0
+                        if stops {
+                            set comrades += int(other == cast.friend)
+                            set inside   += int(is_inside)
+                            set stopped_by[int(w.touch[cast.sword].part)] += int(other != cast.friend and not is_inside)
+                        } else {
+                            set hurt += 1
+                        }
+                    }
+                    let is_told = snapshot::is_due(&host, tick)
+                    if w.wind[cast.sword] == w.forms.timing.strike - 1 {
+                        set starts_told = is_told
+                    }
+                    if is_told {
+                        send_loopback_snapshot_players(&host_sock, &mut host, &mut w, peer, &mut allocator, tick, player, 1, players)
+                    } else {
+                        set w.tick = tick
+                    }
+                    if case.hangs and w.wind[cast.sword] > 0 and w.wind[cast.sword] < w.forms.timing.strike {
+                        continue   // and all its states come in one frame, at its end
+                    }
+                    for half in 0..2 {
+                        let local_s = (f64(tick) + (f64(half) * 0.5)) / f64(tick_hz)
+                        let intake  = step_loopback_take(&mut served, &mut host, &mut host_sock, &mut allocator, &mut frame_arena, local_s, f32(0.5 / f64(tick_hz)), mut views.slice(0, views.len()))
+                        if intake.agents == 0 then continue
+                        let fight = view_for_agent(views.slice(0, intake.agents), cast.sword).fight
+                        // the view runs behind, and shows the last blow until it comes to this one
+                        set seen = seen or (fight.wound < w.forms.timing.raised)
+                        if not seen or stopped then continue
+                        assert(step >= held or fight.stop == none, "${what} is held back, and what stopped the last one does not stop it")
+                        if let stop = fight.stop and fight.wound >= stop.at {
+                            // as posing has it: where it is told to stop, or where it was drawn if the news comes late
+                            set stopped = true
+                            set drawn   = max(drawn, stop.at)
+                        } else {
+                            set drawn = fight.wound
+                        }
+                    }
+                }
+                assert(drawn > w.forms.timing.raised - 0.001, "${what} is seen to strike (${drawn})")
+                assert(stopped == stops, "${what} is shown stopped: ${stopped}, and is: ${stops}")
+                if let at = touched and stops {
+                    assert(abs(drawn - at) <= a_tick + 0.0001, "${what} is shown stopping ${(drawn - at) * f32(wind_up)} ticks past the touch")
+                    if starts_told and at == w.forms.timing.raised {
+                        assert(abs(drawn - at) < 0.0001, "${what} starts inside them and is not drawn striking (${drawn})")
+                    }
+                } else {
+                    assert(drawn == 1.0, "${what} is shown landing")
+                }
+                staging::clear_field(&mut w)
+                staging::place(&mut w, player, 10.0, 10.0, staging::EAST)
+            }
+        }
+    }
+    let shields = stopped_by[int(forms::Part.Shield)]
+    let weapons = stopped_by[int(forms::Part.Weapon)]
+    assert(comrades > 0 and inside > 0 and shields > 0 and weapons > 0 and hurt > 0, "blows meet comrades (${comrades}), start inside (${inside}), meet shields (${shields}) and weapons (${weapons}), and hurt somebody (${hurt})")
+    close(own served, &mut allocator, leaves = false)
+    udp::close(own host_sock)
+}
+
+// A served client whose player strikes at whoever is put before them, its host's field, on which that player does nothing,
+// as for a host that has not heard of the blow, and a field beside it where a soldier strikes from the same place, for what
+// the blow meets in truth.
+own struct Bout {
+    w:         world::World,
+    truth:     world::World,
+    cast:      staging::Cast,
+    player:    int,
+    host:      snapshot::Host,
+    host_sock: own udp::Socket,
+    served:    own Served,
+    players:   header_code::Players,
+    views:     Array[battle_view::AgentView],
+    tick:      int,
+}
+
+// The bout of a player on foot, or of one who `rides`, of the shipped content with `swaps` made in it.
+fn Bout.make(allocator: *mut mem::Allocator, rides: bool = false, swaps: []staging::Swap = []) -> own Bout {
+    let battle  = staging::content_of(mut allocator, swaps = swaps)
+    let net     = net_content::Net.load(mut allocator, "content/net") orelse err { panic("net.json: ${err}") }
+    let dressed = load_test_avatars(mut allocator)
+    let cast    = staging::Cast.of(&empty_field(mut allocator, &battle))
+    let player  = if rides then cast.friend_horse else cast.double
+    let w       = {
+        let mut built = empty_field(mut allocator, &battle)
+        let _ = world::add_player(&mut built, mut allocator, player)
+        staging::place(&mut built, player, staging::AT_X, staging::AT_Y, staging::EAST)
+        set built.health[player] = built.units[int(built.kind[player])].health
+        built
+    }
+    let truth = {
+        let mut built = empty_field(mut allocator, &battle)
+        // of the player's body, which is an avatar's
+        set built.kind[cast.sword] = w.kind[player]
+        built
+    }
+    let host = snapshot::Host.make(mut allocator, &w, &net, 1)
+    let own host_sock = udp::Socket.open(mut allocator, udp::LOOPBACK, 0) orelse err {
+        panic("host socket failed: ${err}")
+    }
+    let own served = Served.for_loopback_test(mut allocator, &battle, &net, dressed, host_sock.port, player, staging::AT_X, staging::AT_Y, 0)
+    set served.raising = w.forms.timing.raised
+    let players        = {
+        let mut built = header_code::NO_PLAYERS
+        header_code::hold(&mut built, 0, player)
+        built
+    }
+    let views = Array[battle_view::AgentView].with_len(mut allocator, w.count)
+    return own Bout(w = w, truth = truth, cast = cast, player = player, host = host, host_sock = own host_sock, served = own served, players = players, views = views, tick = 10)
+}
+
+fn empty_field(allocator: *mut mem::Allocator, battle: *battle_content::Content) -> world::World {
+    let mut w = world::World.spawn(mut allocator, battle)
+    staging::settle(&mut w)
+    staging::clear_field(&mut w)
+    return w
+}
+
+fn close_bout(bout: own Bout, allocator: *mut mem::Allocator) {
+    close(own bout.served, mut allocator, leaves = false)
+    udp::close(own bout.host_sock)
+}
+
+// Puts `other` alone before the player, `ahead` m to the east, on both fields, and facing them unless they are a comrade.
+fn set_before(bout: *mut Bout, other: int, ahead: f32, guard: int = -1) {
+    let faces = if bout.w.side[other] == bout.w.side[bout.player] then staging::EAST else staging::WEST
+    staging::clear_field(&mut bout.w)
+    staging::clear_field(&mut bout.truth)
+    staging::place(&mut bout.w, bout.player, staging::AT_X, staging::AT_Y, staging::EAST)
+    staging::place(&mut bout.w, other, staging::AT_X + ahead, staging::AT_Y, faces, guard = guard)
+    staging::place(&mut bout.truth, other, staging::AT_X + ahead, staging::AT_Y, faces, guard = guard)
+    for agent in [bout.player, other] {
+        set bout.w.health[agent] = bout.w.units[int(bout.w.kind[agent])].health
+    }
+}
+
+// What a blow of a soldier who stands as the player does meets first: how far wound up it is then, and whether that stops it;
+// none for nobody.
+fn meets(bout: *mut Bout, aim: int) -> ?struct { at: f32, stops: bool } {
+    let mut truth = &mut bout.truth
+    staging::place(mut truth, bout.cast.sword, staging::AT_X, staging::AT_Y, staging::EAST, wind = truth.melee.wind_up_ticks, aim = aim)
+    let mut met: ?struct { at: f32, stops: bool } = none
+    while truth.wind[bout.cast.sword] > 0 {
+        staging::still_tick(mut truth)
+        let wind = truth.wind[bout.cast.sword]
+        if met == none and wind < truth.forms.timing.strike and truth.touch[bout.cast.sword].who >= 0 {
+            set met = some(struct(at = touched_at(truth, &truth.touch[bout.cast.sword], wind), stops = truth.stopped[bout.cast.sword]))
+        }
+    }
+    return met
+}
+
+// A tick of the host's, told if one is due.
+fn go_on(bout: *mut Bout, allocator: *mut mem::Allocator) {
+    staging::still_tick(&mut bout.w)
+    set bout.tick += 1
+    if snapshot::is_due(&bout.host, bout.tick) {
+        let peer = udp::Peer(address = udp::LOOPBACK, port = bout.served.socket.port)
+        send_loopback_snapshot_players(&bout.host_sock, &mut bout.host, &mut bout.w, peer, mut allocator, bout.tick, bout.player, 1, bout.players)
+    } else {
+        set bout.w.tick = bout.tick
+    }
+}
+
+// The `nth` of the two frames of a tick on the player's screen: how their avatar fights, none before the first state has come.
+fn frame(bout: *mut Bout, allocator: *mut mem::Allocator, frame_arena: *mut mem::Arena, nth: int) -> ?battle_view::Fight {
+    let tick_hz = f64(bout.w.tuning.tick_hz)
+    let local_s = (f64(bout.tick) + (f64(nth) * 0.5)) / tick_hz
+    let intake  = step_loopback_take(&mut bout.served, &mut bout.host, &mut bout.host_sock, mut allocator, mut frame_arena, local_s, f32(0.5 / tick_hz), mut bout.views.slice(0, bout.views.len()))
+    return if intake.agents == 0 {
+        none
+    } else {
+        some(view_for_agent(bout.views.slice(0, intake.agents), bout.player).fight)
+    }
+}
+
+// Has the player look toward the heading `yaw` as they fight, for the frame to come.
+fn look_toward(bout: *mut Bout, yaw: f32) {
+    let stance  = bout.served.stance()
+    let local_s = bout.served.local_s()
+    mut bout.served.avatar.steer(controls::STILL, yaw, stance, none, local_s)
+}
+
+// Has the player draw a blow back at `aim` to the east once they may, and let it go in the next frame.
+fn strike(bout: *mut Bout, allocator: *mut mem::Allocator, frame_arena: *mut mem::Arena, aim: int) {
+    let before = bout.served.fighter.newest_blow()
+    for _ in 0..100 {
+        mut bout.go_on(mut allocator)
+        let _ = mut bout.frame(mut allocator, mut frame_arena, 0)
+        mut bout.served.melee(mut allocator, none, controls::Strike(held = true, aim = aim))
+        mut bout.look_toward(looking(staging::EAST))
+        let _ = mut bout.frame(mut allocator, mut frame_arena, 1)
+        mut bout.served.melee(mut allocator, none, controls::Strike(held = false, aim = aim))
+        if bout.served.fighter.newest_blow() > before {
+            return
+        }
+    }
+    panic("the player never came to strike")
+}
+
+// Where blows land by contact, the player's own blow is shown stopped at the moment its weapon touches a comrade, a shield, a
+// weapon, or begins inside somebody, before it is drawn any farther and with no word from the host on it, which has not even
+// heard of it here; and one that hurts somebody or meets nobody is shown whole.
+#alloc fn test_the_players_blow_stops_at_what_its_weapon_touches_without_the_host() {
+    let mut arena       = #alloc mem::Arena.create(256 * mem::MB)
+    let mut frame_arena = #alloc mem::Arena.create(4 * mem::MB)
+    let mut allocator   = mut arena.allocator()
+    let own bout        = Bout.make(&mut allocator)
+    let a_tick = 1.0 / f32(bout.w.melee.wind_up_ticks)
+    let raised = bout.w.forms.timing.raised
+    let mut comrades = 0
+    let mut inside   = 0
+    let mut foes     = 0
+    let mut hurt     = 0
+    let mut missed   = 0
+    let cast = bout.cast
+    for case in [
+        struct(other = cast.friend,    guards = false),
+        struct(other = cast.foe,       guards = false),
+        struct(other = cast.foe,       guards = true),
+        struct(other = cast.foe_spear, guards = false),
+    ] {
+        for aim in 0..bout.w.melee.aims.len() {
+            for ahead in [f32(0.3), 1.0, 1.3, 4.0] {
+                let what = fmt(&mut allocator, "a blow at the aim ${bout.w.melee.aims[aim]} at agent ${case.other} ${ahead} m ahead, who guards: ${case.guards}")
+                mut bout.set_before(case.other, ahead, guard = if case.guards then aim else -1)
+                let met   = mut bout.meets(aim)
+                let stops = if let touch = met then touch.stops else false
+                mut bout.strike(&mut allocator, &mut frame_arena, aim)
+                let checked = reactions(&bout.served, bout.player)
+                let mut shown: ?battle_view::Stop = none
+                let mut landed = false
+                while not landed {
+                    mut bout.go_on(&mut allocator)
+                    for nth in 0..2 {
+                        let fight  = mut bout.frame(&mut allocator, &mut frame_arena, nth) orelse continue
+                        set landed = fight.wound >= 1.0
+                        if fight.stop != none {
+                            set shown = fight.stop
+                        }
+                        if let touch = met and stops and (fight.wound > touch.at + (a_tick * 0.1)) {
+                            let stop = fight.stop orelse panic("${what} is drawn ${fight.wound} of its way, past the touch at ${touch.at}, with nothing stopping it")
+                            assert(abs(stop.at - touch.at) < a_tick * 0.1, "${what} is shown stopping at ${stop.at}, and touches at ${touch.at}")
+                            assert(reactions(&bout.served, bout.player) == checked + 1, "${what} shakes them as it stops")
+                            assert(stop.holder >= 0 and bout.views[stop.holder].agent == case.other, "${what} is stopped by them")
+                        }
+                    }
+                }
+                assert((shown != none) == stops, "${what} is shown stopped: ${shown != none}, and is: ${stops}")
+                if let touch = met {
+                    set hurt     += int(not stops)
+                    set inside   += int(stops and touch.at <= raised)
+                    set comrades += int(stops and touch.at > raised and case.other == cast.friend)
+                    set foes     += int(stops and touch.at > raised and case.other != cast.friend)
+                } else {
+                    set missed += 1
+                }
+            }
+        }
+    }
+    assert(comrades > 0 and inside > 0 and foes > 0 and hurt > 0 and missed > 0, "blows meet comrades (${comrades}), start inside (${inside}), meet foes' arms (${foes}), hurt somebody (${hurt}) and miss (${missed})")
+    close_bout(own bout, &mut allocator)
+}
+
+// What stopped a blow does not stop the next one while that is only held drawn back.
+#alloc fn test_a_blow_the_player_holds_back_is_not_shown_stopped_by_what_stopped_the_last() {
+    let mut arena       = #alloc mem::Arena.create(256 * mem::MB)
+    let mut frame_arena = #alloc mem::Arena.create(4 * mem::MB)
+    let mut allocator   = mut arena.allocator()
+    let own bout        = Bout.make(&mut allocator)
+    mut bout.set_before(bout.cast.friend, 1.0)
+    mut bout.strike(&mut allocator, &mut frame_arena, 0)
+    let mut stopped = 0
+    let mut held    = 0
+    for _ in 0..100 {
+        mut bout.go_on(&mut allocator)
+        let fight = mut bout.frame(&mut allocator, &mut frame_arena, 0) orelse panic("nothing is shown")
+        if bout.served.fighter.cocked() {
+            assert(fight.stop == none, "it is held back and shown stopped")
+            set held += 1
+        } else {
+            set stopped += int(fight.stop != none)
+        }
+        if not bout.served.fighter.cocked() {
+            // pressed again until they may strike again
+            mut bout.served.melee(&mut allocator, none, controls::Strike(held = false, aim = 0))
+        }
+        mut bout.served.melee(&mut allocator, none, controls::Strike(held = true, aim = 0))
+        let _ = mut bout.frame(&mut allocator, &mut frame_arena, 1)
+    }
+    assert(stopped > 0 and held > 20, "the comrade stopped the last blow (${stopped} frames), and the next is held back (${held} frames)")
+    close_bout(own bout, &mut allocator)
+}
+
+// The host may rule that a blow of the player's was stopped, which touches nobody on their screen, before the tick it lands in
+// here: it is shown stopped all the same, and by contact where the host has it touch, or as its strike begins if that was before.
+#alloc fn test_no_ruling_on_the_players_blow_is_lost_however_early_the_host_judged_it() {
+    let mut arena       = #alloc mem::Arena.create(256 * mem::MB)
+    let mut frame_arena = #alloc mem::Arena.create(4 * mem::MB)
+    let mut allocator   = mut arena.allocator()
+    let own bout        = Bout.make(&mut allocator)
+    let strike = bout.served.stops.strike
+    let a_tick = 1.0 / f32(bout.w.melee.wind_up_ticks)
+    for by_contact in [false, true] {
+        set bout.served.stops.strike = if by_contact then strike else 0
+        for early in [0, 1, 3, 9] {
+            mut bout.set_before(bout.cast.foe, 4.0)
+            mut bout.strike(&mut allocator, &mut frame_arena, 0)
+            let land = int(bout.served.fighter.lands)
+            feed_ruled_verdict(&mut bout.served, &mut allocator, fighter::Ruled(id = bout.served.fighter.newest_blow(), attacker = bout.player, victim = bout.cast.foe, fate = fight::Fate.Blocked, aim = 0, land = land, judge_tick = land - early, react_gen = 1))
+            let at = if by_contact and early > 0 {
+                max(1.0 - ((f32(early) + 0.5) * a_tick), bout.served.raising)
+            } else {
+                1.0
+            }
+            let mut landed = 0
+            while landed < 5 {
+                mut bout.go_on(&mut allocator)
+                let fight = mut bout.frame(&mut allocator, &mut frame_arena, 0) orelse panic("nothing is shown")
+                if fight.wound >= 1.0 {
+                    let stop = fight.stop orelse panic("by contact: ${by_contact}, ruled on ${early} ticks before it lands, the blow is shown stopped")
+                    assert(abs(stop.at - at) < 0.0001, "by contact: ${by_contact}, ruled on ${early} ticks before it lands, it stops at ${at}, and not at ${stop.at}")
+                    set landed += 1
+                }
+            }
+        }
+    }
+    close_bout(own bout, &mut allocator)
+}
+
+// The host names a blow at the player by the tick its weapon touched them in, where blows land by contact, and the list of blows
+// says what kind it was all the same.
+#alloc fn test_a_blow_at_the_player_is_listed_by_any_tick_of_its_strike() {
+    let mut arena     = #alloc mem::Arena.create(256 * mem::MB)
+    let mut allocator = mut arena.allocator()
+    let own bout      = Bout.make(&mut allocator)
+    let foe    = bout.cast.foe
+    let strike = bout.served.stops.strike
+    for by_contact in [false, true] {
+        set bout.served.stops.strike      = if by_contact then strike else 0
+        set bout.served.motion[foe].aim   = 1
+        set bout.served.motion[foe].lands = 40.0
+        set bout.served.seen              = 41.0
+        for land in [40, 38] {
+            mut bout.served.judged.push(&mut allocator, Judged(attacker = foe, aim = -1, fate = fight::Fate.Hit, land = land))
+            mut bout.served.list_blows(&mut allocator)
+            let aim = bout.served.blows.theirs.newest[0].aim
+            assert(aim == (if land == 40 or by_contact {
+                bout.w.melee.aims[1]
+            } else {
+                ""
+            }), "by contact: ${by_contact}, a blow that lands at 40 and is told of at ${land} is listed at the aim \"${aim}\"")
+        }
+    }
+    close_bout(own bout, &mut allocator)
+}
+
+// How far apart two headings are.
+fn apart(one: f32, other: f32) -> f32 { return abs(math32::wrap_angle(one - other)) }
+
+// Where blows land by contact, a blow goes the way the player looked as they let it go, however the camera turns before it lands:
+// the avatar is drawn striking that way in third person and in first, meets whom it would have met, and comes round to the
+// camera after it, without a jump. By the table of blows and guards it is drawn as the camera has it, as ever.
+#alloc fn test_a_quick_blow_is_drawn_the_way_the_player_looked_as_they_let_it_go() {
+    let mut arena       = #alloc mem::Arena.create(256 * mem::MB)
+    let mut frame_arena = #alloc mem::Arena.create(4 * mem::MB)
+    let mut allocator   = mut arena.allocator()
+    let own bout        = Bout.make(&mut allocator)
+    let high   = 0
+    let struck = looking(staging::EAST)
+    let strike = bout.served.stops.strike
+    for case in [
+        struct(contact = true,  turns = f32(1.5)),
+        struct(contact = true,  turns = -2.5),
+        struct(contact = false, turns = 1.5),
+    ] {
+        set bout.served.stops.strike = if case.contact then strike else 0
+        mut bout.set_before(bout.cast.friend, 1.0)
+        mut bout.strike(&mut allocator, &mut frame_arena, high)
+        let turned = struck + case.turns
+        let mut last: ?f32               = none
+        let mut stop: ?battle_view::Stop = none
+        let mut after                    = 0
+        let mut most: f32                = 0.0
+        while after < 30 {
+            mut bout.go_on(&mut allocator)
+            for nth in 0..2 {
+                mut bout.look_toward(turned)
+                let fight  = mut bout.frame(&mut allocator, &mut frame_arena, nth) orelse panic("nothing is shown")
+                let mine   = view_for_agent(bout.views.slice(0, bout.views.len()), bout.player)
+                let inside = bout.served.heading_inside(mine.heading, turned)
+                if not case.contact {
+                    assert(fight.wound >= 1.0 or mine.heading == looking(bout.served.avatar.face), "by the table the avatar faces as the camera has it")
+                    assert(inside == turned, "and so it does from its eyes")
+                } else if fight.wound < 1.0 {
+                    set stop = fight.stop
+                    assert(apart(mine.heading, struck) < 0.03 and apart(inside, struck) < 0.03, "the blow is ${fight.wound} on its way and drawn toward ${mine.heading}, and ${inside} from the eyes, let go toward ${struck}")
+                } else if after == 29 {
+                    assert(apart(inside, turned) < 0.01, "the avatar comes round to the camera, and is at ${inside} for ${turned}")
+                }
+                if let before = last {
+                    set most = max(most, apart(inside, before))
+                }
+                set last = some(inside)
+                set after += int(fight.wound >= 1.0)
+            }
+        }
+        if case.contact {
+            assert(stop != none, "it is stopped by the comrade it was let go at")
+            assert(most < abs(case.turns) * 0.3, "the avatar turns by ${most} in a frame, of ${case.turns} in all")
+        }
+    }
+    close_bout(own bout, &mut allocator)
+}
+
+// Whoever takes over another soldier faces as the camera has them at once, whether their last blow was still on its way or they
+// had yet to come round from it.
+#alloc fn test_nothing_of_the_last_blow_turns_the_soldier_the_player_takes_over() {
+    let mut arena       = #alloc mem::Arena.create(256 * mem::MB)
+    let mut frame_arena = #alloc mem::Arena.create(4 * mem::MB)
+    let mut allocator   = mut arena.allocator()
+    let looks = looking(staging::EAST) + 1.5
+    for lands in [false, true] {
+        let own bout = Bout.make(&mut allocator)
+        mut bout.set_before(bout.cast.friend, 1.0)
+        mut bout.strike(&mut allocator, &mut frame_arena, 0)
+        loop {
+            mut bout.go_on(&mut allocator)
+            mut bout.look_toward(looks)
+            let fight = mut bout.frame(&mut allocator, &mut frame_arena, 0) orelse panic("nothing is shown")
+            if (fight.wound >= 1.0) == lands then break
+        }
+        assert(apart(bout.served.own_strike.faces(looks), looks) > 0.5, "the avatar is turned by the blow")
+        mut bout.served.embody_avatar(&mut allocator, avatar_word(bout.cast.friend), 0, bout.tick)
+        assert(bout.served.own_strike.faces(looks) == looks, "and the next soldier is not, if it has landed: ${lands}")
+        close_bout(own bout, &mut allocator)
+    }
+}
+
+// One who takes part in a scene: where they are as the player's strike begins, from where the player's body is then, and what
+// they do meanwhile, by the ticks of that strike.
+struct Part {
+    who:     int,
+    x:       f32,
+    y:       f32,
+    vel_x:   f32,
+    vel_y:   f32,
+    heading: int,   // of their horse, if they ride
+    face:    int,
+    slot:    int,   // of the weapon in their hand
+    guard:   int,
+    blow:    int,   // the aim of a blow of their own, or -1,
+    drawn:   int,   // which they draw back in this tick of the strike,
+    let_go:  int,   // and let go in this one
+    falls:   int,   // the tick of it that fells them
+}
+
+let NEVER = 1000
+
+fn Part.at(who: int, x: f32, face: int, y: f32 = 0.0, vel_x: f32 = 0.0, vel_y: f32 = 0.0, heading: int = -1, slot: int = 0, guard: int = -1, blow: int = -1, drawn: int = NEVER, let_go: int = NEVER, falls: int = NEVER) -> Part {
+    return Part(who = who, x = x, y = y, vel_x = vel_x, vel_y = vel_y, heading = if heading < 0 {
+        face
+    } else {
+        heading
+    }, face = face, slot = slot, guard = guard, blow = blow, drawn = drawn, let_go = let_go, falls = falls)
+}
+
+// The player's body and those around it, and what the player says of the blow.
+struct Scene {
+    what:  Str,    // of the blow
+    mine:  Part,
+    other: Part,
+    ahead: f32,    // how much farther to the east than the host has them they say they stand
+    face:  int,    // the way they say they face
+    told:  bool,   // whether the host goes on telling the client of the battle once the blow is let go
+}
+
+fn Scene.of(what: Str, mine: Part, other: Part, ahead: f32 = 0.0, face: int = staging::EAST, told: bool = true) -> Scene {
+    return Scene(what = what, mine = mine, other = other, ahead = ahead, face = face, told = told)
+}
+
+// How many ticks before the player's strike a scene begins, which is before they let the blow go.
+let SCENE_LEAD = 14
+
+// How far one goes in a tick, in a second, who goes a step of the wire's in it, and whose speed is told as it is too: so the
+// client has everybody just where the host has.
+let WIRE_MPS: f32 = 0.9375
+
+// The tick `step` of the strike in `w`, in which everybody of `scene` does what they are to.
+fn play(w: *mut world::World, scene: *Scene, step: int) {
+    let tick_s = 1.0 / f32(w.tuning.tick_hz)
+    if step == -SCENE_LEAD {
+        staging::clear_field(mut w)
+    }
+    for part in [scene.mine, scene.other] {
+        let who = part.who
+        if step == -SCENE_LEAD {
+            staging::place(mut w, who, 0.0, 0.0, part.face, guard = part.guard)
+            set w.health[who]       = w.units[int(w.kind[who])].health
+            set w.active_slot[who]  = u8(part.slot)
+            set w.heading[who]      = u8(part.heading)
+            set w.prev_heading[who] = u8(part.heading)
+        }
+        set w.x[who]     = staging::AT_X + part.x + (part.vel_x * tick_s * f32(step - 1))
+        set w.y[who]     = staging::AT_Y + part.y + (part.vel_y * tick_s * f32(step - 1))
+        set w.vel_x[who] = part.vel_x
+        set w.vel_y[who] = part.vel_y
+        if part.blow >= 0 and step > part.drawn and step <= part.let_go {
+            set w.swing[who]  = part.blow
+            set w.cocked[who] = step - part.drawn
+        } else if part.blow >= 0 and (step == part.let_go + 1) {
+            set w.cocked[who] = 0
+            set w.wind[who] = max(part.drawn + w.melee.wind_up_ticks, part.let_go + w.melee.release_ticks) - part.let_go
+        }
+    }
+    staging::going_tick(mut w)
+    for part in [scene.mine, scene.other] {
+        if step == part.falls {
+            set w.health[part.who] = 0.0
+        }
+    }
+}
+
+// What the weapon of the player's blow meets first: whom, in which tick of its strike, and whether that stops it.
+struct Meets {
+    who:     int,
+    step:    int,
+    stopped: bool,
+}
+
+let NOBODY = Meets(who = -1, step = -1, stopped = false)
+
+// The first tick from `from` on that the strike of `scene` can begin in: where somebody falls, one that has the tick they fall in told.
+fn begins_from(host: *snapshot::Host, scene: *Scene, from: int) -> int {
+    let mut begins = from
+    while scene.other.falls != NEVER and not snapshot::is_due(host, begins + scene.other.falls) {
+        set begins += 1
+    }
+    return begins
+}
+
+// What the player's own screen finds of a blow at `aim` that they let go in `scene`, which the host has not heard of; what they
+// say of it, and the tick its strike begins in.
+fn client_finds(bout: *mut Bout, allocator: *mut mem::Allocator, frame_arena: *mut mem::Arena, scene: *Scene, aim: int) -> struct { meets: Meets, begins: int, said: uplink::Fight } {
+    // the host has taken all that was before
+    let _ = mut bout.served.fighter.hear(mut allocator, &fight::Down(
+        tick      = bout.tick,
+        event_ack = wire::low_u16(bout.served.fighter.newest()),
+        verdicts  = Array[fight::Verdict].with_cap(mut allocator, 0),
+        struck    = Array[fight::Struck].with_cap(mut allocator, 0),
+    ), bout.w.count)
+    let before   = bout.w.melee.wind_up_ticks - bout.w.forms.timing.strike + 1
+    let ready    = bout.served.fighter.last_release() + bout.served.fighter.cooldown()
+    let begins   = begins_from(&bout.host, scene, max(bout.tick + SCENE_LEAD + 1, ready + before))
+    let stamp    = begins - before
+    let lands    = stamp + bout.w.melee.wind_up_ticks
+    let peer     = udp::Peer(address = udp::LOOPBACK, port = bout.served.socket.port)
+    let let_go_x = staging::AT_X + scene.mine.x + scene.ahead - (scene.mine.vel_x * f32(before) / f32(bout.w.tuning.tick_hz))
+    let mut struck = false
+    while bout.served.seen < f64(lands) {
+        if bout.tick + 1 >= begins - SCENE_LEAD {
+            play(&mut bout.w, scene, bout.tick + 1 - begins)
+        }
+        set bout.tick += 1
+        set bout.w.tick = bout.tick
+        if snapshot::is_due(&bout.host, bout.tick) and (scene.told or bout.tick < begins) {
+            send_loopback_snapshot_players(&bout.host_sock, &mut bout.host, &mut bout.w, peer, mut allocator, bout.tick, bout.player, 1, bout.players)
+        }
+        let _ = mut bout.frame(mut allocator, mut frame_arena, 0)
+        if not struck and bout.served.seen >= f64(stamp) {
+            set struck = mut bout.served.fighter.strike(mut allocator, aim, f64(stamp), let_go_x, staging::AT_Y, scene.face)
+            assert(struck and int(bout.served.fighter.lands) == lands, "a blow ${scene.what}: the player strikes in time")
+        }
+    }
+    let told = bout.served.fighter.told(mut allocator, f64(stamp))
+    assert(told.events.len() == 2, "a blow ${scene.what}: the player has said that they drew a blow back and let it go")
+    let mut events = Array[uplink::Event].from(mut allocator, told.events)
+    for nth in 0..2 {
+        set events[nth].id = nth + 1
+    }
+    return struct(
+        meets = if let touched = bout.served.own_strike.touched {
+            Meets(who = touched.who, step = int(ceil(touched.met - 0.001)) - begins, stopped = touched.stopped)
+        } else {
+            NOBODY
+        },
+        begins = begins,
+        said   = uplink::Fight(seen = stamp, verdict_ack = 0, events = events),
+    )
+}
+
+// What the host finds of the blow that the player tells of in `said`, whose strike begins in the tick `begins`: `scene` is played
+// once more on the field `w`, whose players `judge` judges, and the blow is heard of as it is let go.
+fn host_finds(w: *mut world::World, judge: *mut fight::Judge, allocator: *mut mem::Allocator, scene: *Scene, begins: int, said: *uplink::Fight) -> Meets {
+    let player = scene.mine.who
+    set w.tick = begins - SCENE_LEAD - 1
+    fight::restart(mut judge, mut w, 0, player)
+    let faces = [scene.mine.face]
+    for step in -SCENE_LEAD..w.forms.timing.strike {
+        if w.tick == said.seen {
+            fight::hear(mut judge, mut w, 0, player, said)
+        }
+        play(mut w, scene, step)
+        fight::judge(mut judge, mut w, none, faces.slice(0, 1))
+        let down = fight::down_for(mut judge, 0, w.tick, mut allocator) orelse continue
+        for verdict in down.verdicts {
+            return if verdict.fate == fight::Fate.Miss {
+                NOBODY
+            } else {
+                Meets(who = verdict.victim, step = step, stopped = verdict.fate == fight::Fate.Blocked)
+            }
+        }
+    }
+    panic("a blow ${scene.what}: the host has ruled on it by its end")
+}
+
+// Has the player of `bout`, which has `swaps` made in its content, strike at every aim in each of `scenes`, and holds what their
+// own screen finds of it against what the host does.
+#alloc fn hold_to_the_host(bout: *mut Bout, allocator: *mut mem::Allocator, scenes: []Scene, swaps: []staging::Swap = []) {
+    let mut frame_arena = #alloc mem::Arena.create(4 * mem::MB)
+    let net = net_content::Net.load(mut allocator, "content/net") orelse err { panic("net.json: ${err}") }
+    let mut w = {
+        let mut built = empty_field(mut allocator, &staging::content_of(mut allocator, swaps = swaps))
+        let _ = world::add_player(&mut built, mut allocator, bout.player)
+        built
+    }
+    // the host judges what falls on the avatar too, and no blow of the others is to end the scene
+    set w.host_judges      = true
+    set bout.w.host_judges = true
+    let mut judge = fight::Judge.make(mut allocator, &w, &net, 1)
+    let mut met   = 0
+    for scene in scenes {
+        for aim in 0..w.melee.aims.len() {
+            let found = mut bout.client_finds(mut allocator, &mut frame_arena, &scene, aim)
+            let meets = found.meets
+            let ruled = host_finds(&mut w, &mut judge, mut allocator, &scene, found.begins, &found.said)
+            assert(meets.who == ruled.who and meets.step == ruled.step and meets.stopped == ruled.stopped, "a blow ${scene.what} at (${scene.other.x}, ${scene.other.y}), at the aim ${w.melee.aims[aim]}: the player's screen finds ${meets}, and the host ${ruled}")
+            set met += int(ruled.who >= 0)
+        }
+    }
+    assert(met * 2 > scenes.len() * w.melee.aims.len(), "most blows meet somebody, and only ${met} do")
+}
+
+// Where blows land by contact, the player's own screen finds that their blow meets whom the host will find it to, in the same
+// tick and with the same end, though it knows the others only by what it is told of them.
+#alloc fn test_the_players_screen_finds_what_the_host_does_of_a_blow_on_foot() {
+    let mut arena     = #alloc mem::Arena.create(256 * mem::MB)
+    let mut allocator = mut arena.allocator()
+    let own bout      = Bout.make(&mut allocator)
+    let foe   = bout.cast.foe
+    let rider = bout.cast.foe_horse
+    let ride  = 8.0 * WIRE_MPS
+    let mine  = Part.at(bout.player, 0.0, staging::EAST)
+    let mut scenes = Array[Scene].with_cap(&mut allocator, 64)
+    for x in [f32(0.75), 1.0, 1.25] {
+        mut scenes.extend(&mut allocator, [
+            Scene.of("at one who walks past", mine, Part.at(foe, x, staging::WEST, y = -0.25, vel_y = WIRE_MPS)),
+            Scene.of("at one who rides past", mine, Part.at(rider, x + 0.25, staging::NORTH, y = -1.5, vel_y = ride)),
+            Scene.of("at one who rides up",   mine, Part.at(rider, x + 2.0, staging::WEST, vel_x = -ride)),
+            Scene.of("from where the host believes the player to stand, at one", mine, Part.at(foe, x + 0.5, staging::WEST), ahead = 0.5),
+            Scene.of("from where the host does not believe the player to stand, at one", mine, Part.at(foe, x, staging::WEST), ahead = -1.25),
+            Scene.of("toward where the host does not believe the player to face, at one", mine, Part.at(foe, x, staging::WEST), face = staging::NORTH),
+            Scene.of("in which the host falls silent, at one", mine, Part.at(foe, x, staging::WEST), told = false),
+        ])
+    }
+    mut scenes.extend_as(&mut allocator, [-8, -5, -3, -1], { drawn =>
+        Scene.of("at one who draws back their own", mine, Part.at(foe, 1.0, staging::WEST, blow = 0, drawn = drawn))
+    })
+    mut scenes.extend_as(&mut allocator, [-4, -1, 1, 3], { lands =>
+        Scene.of("at one whose own lands", mine, Part.at(bout.cast.foe_spear, 1.25, staging::WEST, blow = 0, drawn = lands - 18, let_go = lands - 6))
+    })
+    mut scenes.extend_as(&mut allocator, [-4, 0, 1, 2, 3, 4], { falls =>
+        Scene.of("at one who falls", mine, Part.at(foe, 1.0, staging::WEST, falls = falls))
+    })
+    #alloc mut bout.hold_to_the_host(&mut allocator, scenes.slice(0, scenes.len()))
+    close_bout(own bout, &mut allocator)
+}
+
+// One who comes within reach by the tick a blow strikes in is among those it may meet, though they are drawn out of it yet.
+#alloc fn test_one_who_rides_up_is_near_as_soon_as_they_are_told_to_be() {
+    let mut arena       = #alloc mem::Arena.create(256 * mem::MB)
+    let mut frame_arena = #alloc mem::Arena.create(4 * mem::MB)
+    let mut allocator   = mut arena.allocator()
+    let own bout        = Bout.make(&mut allocator)
+    let rider = bout.cast.foe_horse
+    let scene = Scene.of("at one who rides up", Part.at(bout.player, 0.0, staging::EAST), Part.at(rider, 4.0, staging::WEST, vel_x = -8.0 * WIRE_MPS))
+    let peer  = udp::Peer(address = udp::LOOPBACK, port = bout.served.socket.port)
+    for step in -SCENE_LEAD..0 {
+        play(&mut bout.w, &scene, step)
+        set bout.tick += 1
+        set bout.w.tick = bout.tick
+        if snapshot::is_due(&bout.host, bout.tick) {
+            send_loopback_snapshot_players(&bout.host_sock, &mut bout.host, &mut bout.w, peer, &mut allocator, bout.tick, bout.player, 1, bout.players)
+        }
+        let _ = mut bout.frame(&mut allocator, &mut frame_arena, 0)
+    }
+    let told  = bout.served.newest
+    let mine  = bout.served.stood_at(bout.player, told) orelse panic("nothing is told of the player")
+    let there = bout.served.stood_at(rider, told)       orelse panic("nothing is told of the rider")
+    let reach = there.place.x - mine.place.x + 0.01
+    let drawn = bout.served.motion[rider].x + bout.served.centre_x - mine.place.x
+    assert(drawn > reach, "they are drawn ${drawn} m off, and are told to be within ${reach}")
+    let near = bout.served.next_near(told, -1, &mine.place, reach) orelse panic("nobody is near")
+    assert(near.who == rider, "agent ${near.who} is near")
+    close_bout(own bout, &mut allocator)
+}
+
+// So it is of a rider's blow, who strikes no farther round from the way their horse goes than their trunk turns, and rides on
+// as they do.
+#alloc fn test_the_players_screen_finds_what_the_host_does_of_a_blow_from_a_horse() {
+    let mut arena     = #alloc mem::Arena.create(256 * mem::MB)
+    let mut allocator = mut arena.allocator()
+    let own bout      = Bout.make(&mut allocator, rides = true)
+    let mut scenes    = Array[Scene].with_cap(&mut allocator, 16)
+    for y in [f32(1.5), 1.75, 2.0] {
+        mut scenes.extend(&mut allocator, [
+            Scene.of("to the side of a horse, at one", Part.at(bout.player, 0.0, staging::NORTH, heading = staging::EAST), Part.at(bout.cast.foe, 0.5, staging::SOUTH, y = y), face = staging::NORTH),
+            Scene.of("ahead of a horse, at one", Part.at(bout.player, 0.0, staging::NORTH, heading = staging::NORTH - 32), Part.at(bout.cast.foe, 0.0, staging::SOUTH, y = y), face = staging::NORTH),
+            Scene.of("while riding on, at one", Part.at(bout.player, -0.5, staging::NORTH, vel_x = 8.0 * WIRE_MPS, heading = staging::EAST), Part.at(bout.cast.foe, 1.0, staging::SOUTH, y = y), ahead = 0.25, face = staging::NORTH),
+        ])
+    }
+    #alloc mut bout.hold_to_the_host(&mut allocator, scenes.slice(0, scenes.len()))
+    close_bout(own bout, &mut allocator)
+}
+
+// And so it is whichever of their weapons the other has in hand.
+#alloc fn test_the_players_screen_finds_what_the_host_does_of_a_blow_at_one_who_has_changed_weapons() {
+    let mut arena     = #alloc mem::Arena.create(256 * mem::MB)
+    let mut allocator = mut arena.allocator()
+    let swaps = staging::spear_before_sword()
+    let own bout   = Bout.make(&mut allocator, swaps = swaps.slice(0, swaps.len()))
+    let mut scenes = Array[Scene].with_cap(&mut allocator, 8)
+    for x in [f32(1.75), 2.0, 2.25, 2.5] {
+        for slot in 0..2 {
+            mut scenes.push(&mut allocator, Scene.of("at one with this weapon in hand", Part.at(bout.player, 0.0, staging::EAST), Part.at(bout.cast.foe, x, staging::WEST, slot = slot)))
+        }
+    }
+    #alloc mut bout.hold_to_the_host(&mut allocator, scenes.slice(0, scenes.len()), swaps = swaps.slice(0, swaps.len()))
+    close_bout(own bout, &mut allocator)
 }
 
 // Who joins lays out for every fighter how they are drawn and what they hold on their own feet, with the standard and with a
