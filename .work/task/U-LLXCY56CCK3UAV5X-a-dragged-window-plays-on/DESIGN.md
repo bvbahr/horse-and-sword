@@ -36,32 +36,34 @@ None of its own (D-D4FZG3W2Q7WUFBOS): only Windows can run it, and what a hold d
 
 ## Step 1: the probe, before any code
 
-A small C program that holds its own window by a mouse on a second thread, with the C file as it would ship: branch `a-held-window-probe`, copied to gpc21:/scratch/agent1/horse-and-sword/scratch/U-LLXCY56CCK3UAV5X-design/probe/. Its `bounds.txt` says what disproves what.
+Done. A small C program holds its own window by a mouse on a second thread, with the C file as it would ship: gpc21:/opt/coding/share/horse-and-sword/window/held-window-probe/, where `bounds.txt` says what disproves what and `runs/` has what Windows said.
 
-**The first run** bears the choice out. In ten-second holds of the title, the right edge and the window menu SDL's own pump stood still for 10.0 to 10.2 s. On the fiber each had 640 to 653 turns, all held, the longest 25 ms, in the menu 84 ms, where a third of the host's 3000 is allowed. A title never moved was held 3 ms after the press; W was up afterwards; twenty short drags and a quit while held went right. A pump costs 0.0127 ms, SDL's own 0.0025.
+**The first run:** in ten-second holds of the title, the right edge and the window menu SDL's own pump stood still for 10.0 to 10.2 s. On the fiber each had 640 to 653 turns, all held, the longest 25 ms, in the menu 84 ms, where a third of the host's 3000 is allowed. A title never moved was held 3 ms after the press; W was up afterwards; twenty short drags and a quit while held went right. A pump costs 0.0127 ms, SDL's own 0.0025.
 
-A swap was said to fail in every hold, though, and maybe outside too. **The second run** reads the picture off the screen: one colour standing there for over 1000 ms in a hold disproves that the picture goes on. It also lets a mouse button go in the open menu: one that SDL still has down once the mouse has moved would have to be let go by the pump, as the keys are. Under wine neither happens. The code waits for this run.
+**The second run** read the picture off the screen: in holds of three seconds the same one stood for 66 ms at the longest, in the menu for 144 ms. No swap failed; those the first run said had failed had nothing drawn in them. A mouse button let go in the open menu is up for SDL, so the pump has to let go of the keys alone.
 
 ## Step 2: the trial with the packed game
 
 From `trial-tools/trial-branch.diff`, on main and on this branch. The packed server hosts coop and its log is kept; the packed client joins at `--width 640 --height 360`, as the runner draws on its processor. For the trial the host also logs each second the longest time between two of the player's commands, and the client between two snapshots, counted whole in the second it ends in; the client also tells each frame whether the window is held and the man's place, guard and drawn blow, and each swing and order that goes out. `trial-desk` learns to hold a key and a button.
 
-Four holds of ten seconds, each begun with something in hand that is let go after five, the blow at the end, as that closes the menu:
+Three holds of ten seconds, each with Left Alt down for the pointer, and each begun with something in hand that is let go after five:
 
-- the title bar 200 px from its left end, moved 60 px, with Left Alt and W down;
-- the right edge, moved 60 px, with Left Alt down and a march being drawn;
-- the window menu by Alt+Space, closed by Escape, with the mouse caught and the guard up; then again with a blow drawn back. These need `SDL_WINDOWS_ENABLE_MENU_MNEMONICS=1` in the client's environment: as the game ships, SDL keeps Alt+Space from Windows, and the title cannot be taken while a button is down inside, so no player gets there (SDL's source and wine; the second run tells it for Windows).
+- the title bar 200 px from its left end, moved 60 px, with W down;
+- the right edge, moved 60 px, with a march being drawn;
+- the window menu, opened by a right click on the title bar and closed by Escape, with W down.
+
+None begins with a guard up or a blow drawn back, as none can in the game as it ships: SDL keeps Alt+Space from Windows, and the title cannot be taken while a button is down inside (both seen in the second run).
 
 | Criterion | Disproved by |
 |---|---|
 | The man stays theirs | in a hold over 1000 ms between two of the player's commands at the host or two snapshots at the client; or the host's log says of their seat `silent for` or `out of reach for` |
 | Nothing runs on by itself | a swing or an order goes out from the press to 1 s after the letting go; or from 1 s after the press the man goes over 1 m (walking on he would go over ten), or has his guard up or a blow drawn |
 | Linux and the frame's cost | on Linux the diff does more than call the same pump by another name; the probe's 0.1 ms |
-| Before and after | main's run does *not* say `silent for` in the same holds, or what a hold was to begin with was not there: then the trial shows nothing |
+| Before and after | main's run does *not* say `silent for` in the same holds, or the man was not walking, or no march being drawn, as a hold began: then the trial shows nothing |
 
 If ordinary frames take over 300 ms there, the window has to be smaller before anything is judged.
 
 ## Not covered, and not known yet
 
-- The right button held on the title bar, or its minimise button held: the first run stood still for all ten seconds, as those loops take the mouse's messages alone and no timer. So the man is still lost after 3 s of it. Windows hands over a *sent* message in any loop: if the second run sees them arrive, a thread that sends one when a pump takes long could stand in for the timer and cover these too.
+- The right button held on the title bar, or its minimise button held: the first run stood still for all ten seconds, as those loops take the mouse's messages alone and no timer. So the man is still lost after 3 s of it. Nobody holds either for so long in a battle, so they are left. Should somebody: a message *sent* by another thread arrives in both (145 of one each 20 ms in three seconds), so a thread that sends one when a pump takes long could stand in for the timer.
 - Whether an overlay that hooks the window (Steam, Discord) bears it: the runner has none.

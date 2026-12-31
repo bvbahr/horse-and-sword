@@ -36,10 +36,11 @@ While somebody drags the window by its title bar or edge on Windows, Windows hol
 ## Next
 <!-- The cursor of the unit being worked: what is about to happen, and for a held unit the reason first.
      Rewrite it freely. A unit with open children keeps none: its present is its children. -->
-A short design (DESIGN.md), then the code and a trial on GitHub's runner.
+DESIGN.md is settled and its probe has passed on GitHub's Windows runner. The code (its "Where it goes") is being written; then the trial with the packed game (its step 2), which the lead starts on the runner, and the review.
 
 ## Evidence
 <!-- Proof against success_criteria: test runs, commits, measurements. -->
+- The way itself, by the probe on Windows Server 2025 (gpc21:/opt/coding/share/horse-and-sword/window/held-window-probe/, runs 53055979831 and 53058294541): with SDL's own pump no hold of ten seconds had more than three turns; on the fiber each had 640 to 653, the longest 84 ms, and the picture on the screen never stood for over 144 ms.
 
 ## Harvest
 <!-- Candidates found along the way. Finalize promotes or drops every unchecked item:
@@ -48,3 +49,6 @@ A short design (DESIGN.md), then the code and a trial on GitHub's runner.
      - [ ] backlog: …    → record backlog
      - [ ] process: …    → retrospective (change the process, or drop it)
 -->
+- [ ] decision: the window's messages are pumped on a fiber, so that the game goes on while Windows holds the window
+- [ ] learning: a key let go in an open window menu never reaches SDL, and a variable of the environment wins over `SDL_SetHint` but not over one with override priority
+- [ ] backlog: the right button held on the title bar, or a title bar's button, still stops the game; a sent message arrives there (drop it unless somebody meets it)
