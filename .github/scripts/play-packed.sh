@@ -104,6 +104,8 @@ line=$(sed -n 's/.*to join from another machine, type: //p' "$logs/server.err")
 echo "typed in the game's folder: $line"
 # as few frames as alone
 play joined bash -c "exec $line --frames 120"
+# a line that went wrong could have started a battle of the client's own
+told 'host: seat [0-9]+ taken by '
 told 'host: saved tick'
 
 # ended with no chance to save, so that only what it saved while running is left to go on from

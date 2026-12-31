@@ -23,3 +23,5 @@ The owner chose to try the files before anybody else gets them (2026-12-28). Pac
 - A mistake in a published release takes a new tag.
 - The zips keep the same names in every release, so a page can link to the newest for good.
 - The owner's words in a draft survive a new try of the same tag.
+- The draft is about quality and not secrecy: the source is open, and for a day anybody signed in to GitHub can take the zips from the run itself. They are not encrypted for that.
+- Who publishes a draft in the second in which a run of the same tag puts its zips there has them replaced after all. GitHub's setting for immutable releases would close that, should tags ever be pushed again as a habit.
