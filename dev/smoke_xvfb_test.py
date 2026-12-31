@@ -326,16 +326,19 @@ class SmokeXvfbCliTests(unittest.TestCase):
                 print(json.dumps({
                     "arg1": sys.argv[1], "sock_path": sock, "sock_dev": sst.st_dev, "sock_ino": sst.st_ino,
                     "under_tmpdir": os.path.dirname(priv_dir) == os.path.realpath(sys.argv[2]),
+                    "video_driver": os.environ.get("SDL_VIDEO_DRIVER"),
                 }))
             """)
             r_def = self._run_smoke(
                 "xvfb", "--screen=320x240x24", "--",
                 sys.executable, "-B", "-c", default_probe, "", default_tmp,
-                env=self._env({"TMPDIR": default_tmp}),
+                env=self._env({"TMPDIR": default_tmp, "SDL_VIDEO_DRIVER": "wayland"}),
             )
             self.assertEqual((r_def.returncode, r_def.timed_out, r_def.leaked_pids), (0, False, []), r_def)
             def_info = json.loads(r_def.stdout)
             self.assertEqual((def_info["arg1"], def_info["under_tmpdir"]), ("", True))
+            # a client on this display must not go to the desktop's Wayland
+            self.assertEqual(def_info["video_driver"], "x11")
             self.assertEqual(leaked_xvfb_dirs(default_tmp), [])
             assert_socket_gone_or_replaced(def_info["sock_path"], def_info["sock_dev"], def_info["sock_ino"])
 
