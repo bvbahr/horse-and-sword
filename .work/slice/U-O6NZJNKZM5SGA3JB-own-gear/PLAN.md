@@ -5,11 +5,11 @@ screen. `campaign-spike` takes main in by merges and never goes back, so no step
 
 - Main steps: a branch `own-gear-battle` cut from `main`, landed with `mise run land` after each step.
 - Campaign steps: this branch, `own-gear`, after U-QR225ZH2H6TNE3D3 is merged into `campaign-spike`. They share `BattleSpec`,
-  the save, the digest, `rows.pmr` and `panels.pmr` with it. The lead of U-KP5QYBLBPWI2HXXB is asked before `panels.pmr`,
+  the save, the digest, `rows.pmr` and `panels.pmr` with it. The lead of U-KP5QYBLBPWI2HXXB is asked before step 4, before `panels.pmr`,
   `core/campaign_net/{rows,view}.pmr` and the merge back.
 
-No step waits for all the owner's answers. Steps 1, 2 and 4 hold with any of them. `mixes` decides whether step 3 is built,
-`store` is needed before step 5, `source` and `loss` before step 8 (an answer other than "nothing" to `loss` adds a rule to
+No step waits for all the owner's answers. Steps 1, 2 and 4 hold with any of them. `mixes` decides whether step 3 is built
+and is needed before step 5 as well, since only whole outfits can be changed among the ten. `store` is needed before step 5, `source` and `loss` before step 8 (an answer other than "nothing" to `loss` adds a rule to
 step 6), and "in this slice" to `horse` adds a step after 7.
 
 ## Steps
@@ -18,13 +18,16 @@ step 6), and "in this slice" to `horse` adds a step after 7.
       grades stay with the content. Nothing changes in play.
       Test: the digest of every shipped scenario is the same as before; every refusal of `Kit.read_kit` has its test on picks.
       Needs: nothing.
-- [ ] 2. **Main.** Own entries: `own_kits` in a scenario, `fighter` in `units.json`, entries after the bearers, `World.arm`,
-      `Cast.entry`, `nearest_the_middle`. The other readers of `troop.captain`: `forms.pmr#Forms.load`, `shapes/units.pmr#Units.read`,
+- [ ] 2. **Main.** Own entries: `own_kits` in a scenario, `fighter` in `units.json`, entries after the bearers, `World.spawn`
+      (health, kind, ammunition), `World.arm`, `Cast.entry`, `nearest_the_middle`. The other readers of `troop.captain`: `forms.pmr#Forms.load`, `shapes/units.pmr#Units.read`,
       `client/units.pmr#load`, `reach.pmr#check_weapon_reaches`, `save/battle.pmr` (the bound on pace, the layout of weapons),
-      `serve.pmr#BattleResult.capture`, `ai.pmr#Commander.make`, `content.pmr` (the checks of a scenario), `client/served.pmr` (the
-      mask of bows, `Member`). The body is the standing one of a set with the same items; a kit without one is refused, by name.
+      `serve.pmr#BattleResult.capture`, `ai.pmr#Commander.make`, `content.pmr` (the checks of a scenario, and the one of a
+      weapon's reach against the widest body, which goes over troops only), `client/served.pmr` (the mask of bows, `Member`),
+      `client/observer.pmr` (the outfit it draws, and its corpses), `world.pmr#retune` (another number of own kits, a changed
+      `fighter`). The body is the standing one of a set with the same items; a kit without one is refused, by name.
       Test: host and client agree on the entry of every agent through joining, falling, taking over, leaving, rejoining and
-      a save read back; an AI-led fighter keeps their kit and never bears the standard; two seats in one group; a new scenario
+      a save read back; an AI-led fighter keeps their kit and never bears the standard; a
+      fighter in a rabble starts with the fighter's whole health; two seats in one group; a new scenario
       in which a levy's captain fights with sword and shield, seen in a picture.
       Needs: 1.
 - [ ] 3. **Main.** Bodies from parts (if `mixes` is "any"). Each lands by itself.
@@ -42,14 +45,17 @@ step 6), and "in this slice" to `horse` adds a step after 7.
       Needs: 2, and the skills slice merged.
 - [ ] 5. **Campaign.** Gear as goods: `gear` on a good, a place lists only what it has, the company's store, `worn` on a person,
       `Wear` and `TakeOff`, `society.json`, save, state digest, the rows to the company's seats. Few goods, in both packs.
-      Test: a pack that names an unknown item or grade is refused; no good is made or lost over random buying, wearing, selling and
+      Test: a pack is refused that names an unknown item or grade, a piece no fighter on foot can wear, or a player's character
+      without a weapon; `Wear` refuses every kit the battle would, and says why; a change that overloads the cart is refused; no good is made or lost over random buying, wearing, selling and
       spoils; two seats want one sword; refused in battle, encounter and aftermath; the store reaches no seat outside the
       company; save, resume and rejoin give the same digest and the same view.
       Needs: 4.
-- [ ] 6. **Campaign.** Into the battle: worn goods in `BattleSeatSpec` and over its wire, `own_kits` in `BuiltBattle.build`, rank by
-      the weapon in the kit.
+- [ ] 6. **Campaign.** Into the battle: worn goods in `BattleSeatSpec` and over its wire, `own_kits` in `BuiltBattle.build`,
+      foot groups split until every player has one before riders are given out. The rank by the weapon in the hand is there from the
+      skills slice.
       Test: a spec through its wire form builds the same digest; the seat's body has the worn weapon's damage and the armour of
-      all pieces; only seat 1 connected; a character who leaves and comes back in the same battle; a change of weapon between
+      all pieces; only seat 1 connected; two players, one kind of foot soldier and riders: both
+      lead men on foot; a character who leaves and comes back in the same battle; a change of weapon between
       two battles moves the practice to the other kind.
       Needs: 5.
 - [ ] 7. **Campaign.** The Gear page, gear under its own heading in market and spoils, the lines in the chronicle, Help.
@@ -58,7 +64,9 @@ step 6), and "in this slice" to `horse` adds a step after 7.
       Needs: 6; 3c too, if `mixes` is "any": until then the page would offer pieces that the battle refuses.
 - [ ] 8. **Campaign.** Values: goods, prices, spoils, restocking, first rags. Ten seeded campaigns by script, with the day of the first
       sword and of the first mail kept in the evidence.
-      Test: a company in rags gets through its first days (the same script as step 8 of the skills slice).
+      Test: a company in rags gets through its first days (the same script as step 8 of the skills slice). The share
+      of the foes' health that a seat takes is measured again, in rags and in mail, and `foe_work` set anew: the skills slice sets it
+      with characters in their captain's kit.
       Needs: 6.
 - [ ] 9. Budgets on deb38.lan (`stress-big 1000 5000 10`, `bench-net --verify`), independent review of the whole, merge into
       `campaign-spike` with its lead's yes, the owner's playtest sheet: is choosing gear worth the trouble, are health and pace

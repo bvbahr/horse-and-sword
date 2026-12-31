@@ -30,7 +30,7 @@ In:
 - The Gear page, and what the other seats are told.
 
 Out:
-- Gear for soldiers one by one, ever (D-KFSHJL3IKMMU7E5P); better gear as the condition for men to rise.
+- Gear for soldiers one by one (D-KFSHJL3IKMMU7E5P); better gear as the condition for men to rise.
 - More than one weapon at a time, bows and two-handed weapons (B-FHJTPXX24ELDZAWF).
 - Weight in battle, repair, smiths and named pieces.
 - A horse of one's own, unless the owner's answer to `horse` brings it in.
@@ -51,11 +51,11 @@ Out:
 
 
 ## Next
-Step 0: the owner answers QUESTIONS.md, and an independent Claude reviews DESIGN.md and PLAN.md. Steps 1 and 2, on main, hold with
-any of the answers. When the answers are in, they are worked into the design and QUESTIONS.md is deleted.
+Step 0: the owner's answers. The sheet is gpc21:/opt/coding/share/horse-and-sword/drive-calls/2026-12-31-own-gear/own-gear.ask.json (`store`, `mixes`, `horse`, `loss`, `source`). Step 1, on main, holds with any answer and may start; step 2 may too.
 
 ## Evidence
 <!-- Proof against success_criteria: test runs, commits, measurements. -->
+- Review of design, plan and sheet, 2026-12-31, by an independent Claude: on the sheet two findings at medium, in the plan five (who is given riders, `World.spawn`, a kit nobody checks before the battle, `mixes` before step 5, the pace of learning measured in other clothes), all worked in. Report in reviews/ beside the sheet.
 
 ## Harvest
 <!-- Candidates found along the way. Finalize promotes or drops every unchecked item:

@@ -15,15 +15,17 @@ played, and which weapon a character practises is an accident.
 a grade of `quality.json`. The pack lists only the pieces that exist: "worn arming sword", "arming sword". Weight, price,
 stock, the cart's limit, buying, selling, spoils, save and digest are there for goods already (verified: `holdings.pmr`,
 `trade.pmr`, `actions.pmr`, `encounter.pmr#apply_combat_outcome`). The pack's loader refuses an item or a grade the battle
-does not have, as it does for battle skills. A gear good has no daily need and no yield, so the morning's trade passes over
+does not have, as it does for battle skills, and a piece no fighter on foot could wear: a grade on a shield or on a garment
+without armour, a lance. It asks the same function as a kit does ("What a kit may be"). The grade may be left out. A gear good has no daily need and no yield, so the morning's trade passes over
 it after a few tests in each place, with no search for a supplier; nothing is reckoned per person.
 - About 18 goods in the Vale beside today's 8 (estimate). The loader takes 32 at most, and `take_all_loot` has room for 32.
-- A place names only the goods it has. Today `load.pmr#read_good_ints` wants every good in every place, which would be 18 lines
+- A place names only the goods it has, and so do its yields and a party's first cargo. Today `load.pmr#read_good_ints` wants every good in every place, which would be 18 lines
   of nought more for each.
 
 **The company's store** (question `store`). Gear in the cart belongs to the company (`OwnerKind.Party`), so that both players see
 and use the same store. Today everything a player buys or takes is that player's own (verified: `actions.pmr#trade_buy_good`,
-`take_loot_good`); for grain and the like that stays. One function says who the owner of a bought or taken good is. The buyer
+`take_loot_good`); for grain and the like that stays. One function says who the owner of a bought, a taken or a first good is; the company's first cargo
+belongs to its leader as a person today (`world_create.pmr`). The buyer
 pays, and the seller gets the silver. The rules on a party's own goods act only on carters and on beaten parties that come
 back, not on the players' company (verified: `arrivals.pmr`, `upkeep.pmr`). Raiders who demand cargo ask only for goods that
 a person owns (`encounter.pmr`, `YieldCargo`), so they do not get at the store. That is accepted for now.
@@ -36,7 +38,11 @@ bare hands. `world_total_good` counts worn pieces too, so the test that no good 
   the first gets it and the other is told that it is gone.
 - Refused in a battle, an encounter or an open aftermath, as every other command of this kind is (`host.pmr#apply_command`).
   After the aftermath closes, on the road as well as in a place, it is free.
-- Taking off a piece the cart has no room for is refused, with the same check as buying.
+- Taking off a piece the cart has no room for is refused, with the same check as buying, and so is wearing a light piece in
+  place of a heavy one: what counts is the difference.
+- `Wear` puts the whole kit before the rules, body included, and refuses with the reason. A kit that only the battle refused would
+  leave both players unable to fight at all (`host.pmr#start_live_battle_prepare`).
+- The loader refuses a player's character without a weapon. A seat with nobody has no own kit and wears its troop's.
 
 **First cut, second cut.**
 - First day: the players' characters wear rags, stated in `society.json` of each pack: a hay fork or a worn spear, a headcloth.
@@ -50,6 +56,8 @@ Ordinary soldiers go on wearing the sets of their troop. The campaign's own reck
 **One fighter, one entry of their own.** The battle reads one byte per soldier, `World.kind`, as a place in the table of units
 (D-O5POPJ36FLPMY5D7). An own kit becomes one more entry at the end of that table, at most 8 for the 8 seats; 22 of 256 are
 used. It names a body by group and member, as the skill assignments do, and belongs to the *body*, not to who steers it.
+- `World.spawn` takes health, kind and ammunition from the troop today, and `arm` leaves health alone. Spawn asks for the own entry
+  too, or a fighter in a poor group starts out hurt.
 - `World.arm` asks first whether the agent has an entry of its own. It is "the one place that asks which of them it is"
   and runs when a player joins, falls, takes over, leaves or comes back, when a standard changes hands, and when a save is
   read (`core/save/battle.pmr`). So the character keeps their gear when the player drops out; a soldier taken over wears
@@ -73,17 +81,21 @@ rules: one garment a slot, no shield with a two-handed weapon. Beyond that, for 
 - one melee weapon exactly. No bow, quiver, axe or two-handed item is in the content, so nothing is taken from anybody. Several
   weapons are B-FHJTPXX24ELDZAWF: a second choice in the battle, and ammunition for each soldier.
 - on foot (question `horse`). The simulation is ready for a man on foot among riders: every question about a horse asks the
-  soldier's own entry (verified: `sim.pmr`). A rider in a foot formation led by the AI has never been tried. The players are
-  given foot groups first (verified), so a character on foot is among riders only in a company of nothing but riders.
+  soldier's own entry (verified: `sim.pmr`). A rider in a foot formation led by the AI has never been tried. Today groups go
+  to players in the order of the company's stacks, and one is split only while there are fewer groups than players
+  (`battle_spec.pmr#build_campaign_battle_spec`). So with one kind of foot soldier and riders the second player would lead the
+  riders on foot, and the riders would keep to that player's pace. Foot groups are therefore split until every player has one,
+  before a group of riders is given to anybody; only a company of nothing but riders puts a character on foot among them.
 - `kit_matches_layout`, the bearer's one-handed weapon and the charge's reach stay rules for a troop's sets and captain. They
   exist because a formation's drill counts on them; one fighter breaks none of them. The check that a weapon's reach fits the
   drawn body (`reach.pmr#check_weapon_reaches`) applies to own kits too.
 - Putting on a two-handed weapon will take the shield off, when there is one.
 
 **How it shows.** A body has to exist for a kit, and not only for the eye: the fight takes its contact geometry from the drawn
-body (`forms.pmr`, D-ENMXGY6ZVKDLQPSP). Ten foot mixes have one (verified, in `content/render/units.json`): fork or spear with
-a cloth or straw hat, spear and shield in four dresses, sword and mail with and without shield, sword and long mail.
-- *Least way*: offer only those ten. Only four pairs of them differ in one piece, so a player would change outfits, not gear.
+body (`forms.pmr`, D-ENMXGY6ZVKDLQPSP). Ten foot mixes have one (verified, in `content/render/units.json`): fork with a cloth or straw
+hat, spear with a cloth, spear and shield in four dresses, sword and mail with and without shield, sword and long mail.
+- *Least way*: offer only those ten. Only four pairs of them differ in one piece, so a player would change outfits, not gear,
+  and `Wear` and `TakeOff` would not do: it needs a command and a page for whole outfits.
 - *Full way*: a body put together from parts. All foot bodies share one skeleton, and most of the work is there already: of
   355 blocks in the near tier of the 13 foot bodies that are no bearers, 156 are distinct, 34 of 70 and 17 of 39 in the
   others (measured). Heads, cloaks, shield and weapons are whole and sit in the same place in every body. Only the arms depend
@@ -123,7 +135,7 @@ The battle's save and handshake keep their form; their content digest changes.
 - Everything on the campaign line. Rejected: that line never goes back to main, so the battle would exist twice.
 
 ## Risks & open questions
-- The owner's questions are in QUESTIONS.md until answered: `store`, `mixes`, `horse`, `loss`, `source`.
+- The owner's questions are on the sheet named in STATE.md: `store`, `mixes`, `horse`, `loss`, `source`.
 - Parts may leave blocks hidden or let them stick through (L-5AGFVCRS7SXJSWWK). Every one of the 504 mixes is checked by the ray
   test in a tool, not by eye; the pictures of about 20 go to the owner.
 - `Forms.load` reads the files and bakes the bodies again for every battle. A new body bakes anew; two players make two. To be
