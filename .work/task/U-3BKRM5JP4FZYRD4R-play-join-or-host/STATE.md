@@ -27,14 +27,14 @@ Out: what the code is and how a host is opened to the internet (U-OEMJQUXPKDAA5J
 ## Context & constraints
 - The owner's word on the screen, 2026-12-28 (gpc21:/opt/coding/share/horse-and-sword/drive-calls/2026-12-26h-with-friends/with-friends.answers.jsonl, `how-to-join`): "keep it super simple". What was chosen read: "The game then opens on three choices: play alone, join by pasting the line, or host. The nicest for everyone, and the most work: you would judge how it looks, and the first evening waits for it."
 - How the screen looks and what it says are the owner's to judge, on a sheet with pictures.
-- The line that is pasted, the code in it, and what a host opened to the internet does are designed in U-OEMJQUXPKDAA5JMN (branch `only-who-was-asked`), which is being built and changes `client/main.pmr`, `client/served.pmr` and `client/stage.pmr`. The code of this unit starts once that has landed.
+- The line that is pasted, the code in it, and what a host opened to the internet does are designed in U-OEMJQUXPKDAA5JMN (branch `only-who-was-asked`), which is being built and changes `client/main.pmr`, `client/served.pmr` and `client/stage.pmr`. The code of this unit starts once that has landed, all but the window drawn by itself: it is new files alone, and the owner can judge its pictures meanwhile.
 - What a failed join says was made in U-5PVN43U2HC7HESMF, whose texts still wait for the owner's word. The window is U-IAHDIR6G2A4NV6GU's.
 - A friend may have Windows or Linux, any keyboard layout, and a small laptop.
 - Not released: no older flag, file or habit is owed anything.
 - Design by an opus subagent, code by a sonnet subagent, both at effort xhigh; reviews by GPT 6.3 astra through pi (the owner, 2026-12-31).
 
 ## Next
-The design and the plan by an opus subagent, then their review. The code waits for U-OEMJQUXPKDAA5JMN.
+The design and the plan are mended after GPT 6.3 astra's review (gpc21:/opt/coding/share/horse-and-sword/play-join-or-host/reviews/design-review-r1.md), then checked once more. After that the window by itself and its pictures on a sheet for the owner. The rest of the code waits for U-OEMJQUXPKDAA5JMN.
 
 ## Evidence
 <!-- Proof against success_criteria: test runs, commits, measurements. -->
