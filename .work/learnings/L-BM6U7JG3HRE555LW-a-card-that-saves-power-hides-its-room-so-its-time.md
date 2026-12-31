@@ -14,4 +14,4 @@ A graphics card that saves power lowers its clock until it is almost busy. The t
 A count of late stretches in a row is blind in the same place: late frames that come sparsely never fill it, and yet the player sees them all.
 
 ## Why it matters
-A time of the card is worth comparing only near its full load or at a clock that is known. A rule that goes by it has to try, and to add up what is late, rather than wait for a clear sign. Two runs on one card disturb each other in the same way, so look who else is on it before and during a run that is timed.
+A time of the card is worth comparing only near its full load or at a clock that is known. A rule that goes by it has to try, and to add up what is late, rather than wait for a clear sign. Two runs on one card disturb each other in the same way, so look who else is on it before and during a run that is timed. On gpc21, whose processor is always loaded, a frame at 1920x1080 leaves the card waiting: medians of one scene lay up to 45 % apart between rounds, either way. At 3840x2160 with the clock written down beside each run, the same comparison came out alike three times.
