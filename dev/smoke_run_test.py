@@ -342,7 +342,7 @@ _STUB_SERVER_CODE = textwrap.dedent("""
             print(f"Horse & Sword server up: {hosting} on 127.0.0.1:{port}, 1 seats", file=sys.stderr, flush=True)
             if internet is not None:
                 print(f"{internet}:{port}/{code}", flush=True)
-                print("stub-server: whoever has a line printed above can join", file=sys.stderr, flush=True)
+                print("stub-server: what is printed above holds the battle's code", file=sys.stderr, flush=True)
             s.settimeout(0.05)
             reported_still = False
             while not stop:

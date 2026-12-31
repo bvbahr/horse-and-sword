@@ -368,7 +368,7 @@ main() {
     port_of "$run/server1.log"
     port1=$parsed_port
     # said after the lines, which are then there to be read
-    expect "$run/server1.log" "whoever has a line"
+    expect "$run/server1.log" "holds the battle's code"
     line_of "$run/server1.out" "$port1"
     battle_code=${parsed_line#*/}
     start "$run/client1.log" env PYTHONDONTWRITEBYTECODE=1 python3 -B "$smoke_run" xvfb --dir "$run" -- \
