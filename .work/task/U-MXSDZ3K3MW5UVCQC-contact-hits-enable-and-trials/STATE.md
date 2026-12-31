@@ -29,7 +29,7 @@ Out: aiming a player's blow at the crosshair (B-3KDWCCLV7T4LXUMF); another movem
 - No compatibility is owed to saves, digests or balance.
 
 ## Next
-Waits for `U-KITSXOCYJXDH3JOO` to land, then a coder starts.
+A coder works on branch `contact-on`, which starts from the reviewed `thrusts-that-fit`: switch it on and mend what stood on the old way, then measure and film both. Then a review and the owner's sheet.
 
 ## Evidence
 <!-- Proof against success_criteria: test runs, commits, measurements. -->
