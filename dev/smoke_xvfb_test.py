@@ -574,23 +574,6 @@ class SmokeXvfbCliTests(unittest.TestCase):
             sinfo = json.loads(Path(sock_f).read_text(encoding="utf-8"))
             assert_socket_gone_or_replaced(sinfo["sock_path"], sinfo["sock_dev"], sinfo["sock_ino"])
 
-    def _run_out_of_time(self, xvfb_parent: str, started: str, *command: str, env: dict[str, str] | None = None) -> None:
-        """Runs `command`, which never ends, on a display until its time is up, and sees it end as that has to.
-
-        The time counts from the start of the display, so on a busy host it can be up before the process under test has
-        written `started`, and then the run shows nothing about it. Only such a run is made again, with more time.
-        """
-        for limit in (1.2, 5.0, 20.0):
-            res = self._run_smoke(
-                "xvfb", "--dir", xvfb_parent, "--timeout", str(limit), "--", *command, env=env, timeout_s=limit + 20.0
-            )
-            self.assertEqual((res.returncode, res.timed_out, res.leaked_pids), (124, False, []), res)
-            self.assertIn("timed out", res.stderr)
-            self.assertEqual(leaked_xvfb_dirs(xvfb_parent), [])
-            if os.path.isfile(started):
-                return
-        self.fail(f"the process under test never wrote {started}")
-
     def test_timeout_maps_to_124_for_command_and_xvfb_startup(self) -> None:
         with self.subTest(phase="command"), tempfile.TemporaryDirectory(prefix=TEMP_PREFIX) as td:
             xvfb_parent, sock_f, term_f = (os.path.join(td, n) for n in ("xvfb", "sock.json", "term-seen"))
@@ -612,8 +595,25 @@ class SmokeXvfbCliTests(unittest.TestCase):
                 while True:
                     time.sleep(1)
             """)
-            self._run_out_of_time(xvfb_parent, sock_f, sys.executable, "-B", "-c", to_code, sock_f, term_f)
-            self.assertTrue(os.path.isfile(sock_f) and os.path.isfile(term_f))
+            # The limit covers the display's start and the command's too, which a busy host makes long: a command that
+            # was stopped before it was ready says nothing about how it is stopped, so it gets a longer limit. Each
+            # limit has to last its time, or one that fires too early would pass as a busy host.
+            for limit_s in (1.2, 5.0, 25.0):
+                Path(term_f).unlink(missing_ok=True)
+                start_s = time.monotonic()
+                res = self._run_smoke(
+                    "xvfb", "--dir", xvfb_parent, "--timeout", str(limit_s), "--",
+                    sys.executable, "-B", "-c", to_code, sock_f, term_f,
+                    timeout_s=limit_s + 20.0,
+                )
+                self.assertGreaterEqual(time.monotonic() - start_s, limit_s, res)
+                self.assertEqual((res.returncode, res.timed_out, res.leaked_pids), (124, False, []), res)
+                self.assertIn("timed out", res.stderr)
+                self.assertEqual(leaked_xvfb_dirs(xvfb_parent), [])
+                if os.path.isfile(sock_f):
+                    break
+            self.assertTrue(os.path.isfile(sock_f), "the command was never ready before its limit")
+            self.assertTrue(os.path.isfile(term_f), "the command was stopped without a SIGTERM it could see")
             sinfo = json.loads(Path(sock_f).read_text(encoding="utf-8"))
             assert_socket_gone_or_replaced(sinfo["sock_path"], sinfo["sock_dev"], sinfo["sock_ino"])
 
@@ -624,9 +624,21 @@ class SmokeXvfbCliTests(unittest.TestCase):
             fake_xvfb = os.path.join(fake_bin, "Xvfb")
             Path(fake_xvfb).write_text('#!/bin/sh\necho "$$" > "$FAKE_XVFB_PID_FILE"\nexec sleep 60\n', encoding="utf-8")
             os.chmod(fake_xvfb, 0o755)
-            self._run_out_of_time(
-                xvfb_parent, pid_f, "true", env=self._env({"FAKE_XVFB_PID_FILE": pid_f}, extra_bin=fake_bin)
-            )
+            Path(pid_f).touch()
+            # As above, for a fake display that had not started; under the 15 s that the tool itself gives a display.
+            for limit_s in (0.8, 4.0, 12.0):
+                start_s = time.monotonic()
+                res = self._run_smoke(
+                    "xvfb", "--dir", xvfb_parent, "--timeout", str(limit_s), "--", "true",
+                    env=self._env({"FAKE_XVFB_PID_FILE": pid_f}, extra_bin=fake_bin),
+                    timeout_s=limit_s + 20.0,
+                )
+                self.assertGreaterEqual(time.monotonic() - start_s, limit_s, res)
+                self.assertEqual((res.returncode, res.timed_out, res.leaked_pids), (124, False, []), res)
+                self.assertIn("timed out", res.stderr)
+                self.assertEqual(leaked_xvfb_dirs(xvfb_parent), [])
+                if Path(pid_f).read_text(encoding="utf-8").split():
+                    break
             self.assertEqual(len(Path(pid_f).read_text(encoding="utf-8").split()), 1)
 
         with self.subTest(phase="xvfb_startup_crash"), tempfile.TemporaryDirectory(prefix=TEMP_PREFIX) as td:
