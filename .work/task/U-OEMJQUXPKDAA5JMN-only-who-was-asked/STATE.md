@@ -39,7 +39,7 @@ Out: encryption (the owner, D-LJ5O5VU4TKOGTEES); the screen the line is pasted i
 - Design by an opus subagent, code by a sonnet subagent, both at effort xhigh; reviews by GPT 6.3 astra through pi (the owner, 2026-12-31).
 
 ## Next
-All of PLAN's steps are built. The last review looks at steps 5 to 10 and at the two mends that were made simpler after the review of the wire (gpc21:/opt/coding/share/horse-and-sword/only-who-was-asked/reviews/, wire-review-r2.md). Then one round of mends, GitHub's Windows run, landing and the harvest. How long a silent player's seat is kept is asked on gpc21:/opt/coding/share/horse-and-sword/drive-calls/2026-12-31-start-screen/start-screen.ask.json (`seat-kept`); five minutes until it is answered.
+All of PLAN's steps are built and reviewed (gpc21:/opt/coding/share/horse-and-sword/only-who-was-asked/reviews/, last-review-r1.md): what the review of the wire left open is closed; one new finding of high weight and four of medium are being mended. Then one check of the mends, GitHub's Windows run, landing and the harvest. How long a silent player's seat is kept is asked on gpc21:/opt/coding/share/horse-and-sword/drive-calls/2026-12-31-start-screen/start-screen.ask.json (`seat-kept`); five minutes until it is answered.
 
 ## Evidence
 <!-- Proof against success_criteria: test runs, commits, measurements. -->
@@ -48,7 +48,7 @@ All of PLAN's steps are built. The last review looks at steps 5 to 10 and at the
 - The seal's cost on deb19 (`a9b5f881`), five runs at a load of 0.30 or less, all within: the dearest second 7.6 ms, at worst 8.5 of 10; a turn of forged commands 2.0 ms, at worst 2.1 of 3.3; a turn of forged joins 0.07 ms, at worst 0.16.
 - What the seal adds on the wire, five runs each by turns with main: 1.8 % with eight players, 2.6 % with five, against the plan's 2 %. **With five it does not hold:** a datagram is then about 690 bytes long and the plan reckoned with full ones. The criterion speaks of eight, and five load the host's line less.
 - A stranger who reads, repeats, alters and relays all the traffic of an evening, and forges and leaves for others: no seat, order or run changed, and no player without news for more than 13 ms longer than without the stranger. An address that has not proved itself gets at most 0.85 of what it sent.
-- Floods up to 50,000 datagrams a second: no tick late, no seat lapsed. **One bound does not hold:** with false seals under a player's own address a command went unheard for 301 to 308 ms in three runs of five, where 250 was wanted. Unhashed ones of the same length do the same (242 to 367), and so does main (200 to 399): the host's receive buffer fills.
+- Floods up to 50,000 datagrams a second: no tick late, no seat lapsed. **One bound does not hold:** with false seals under a player's own address a command went unheard for 301 to 308 ms in three of the four runs kept, where 250 was wanted. Unhashed ones of the same length do the same (242 to 367), and so does main (200 to 399), while the socket drops what it has no room for. The review agrees to leave it to the backlog; a quiet host was not tried.
 - A join takes as long as main's (70.6 against 70.5 ms, and 271.1 against 270.7 at 100 ms round trip); after a change of port the news is back within 542 ms, where 620 are allowed; back from a save within 398 ms, and after 8 s away within 192; the older of two windows is told after 460 ms.
 - All of this on gpc21 over the loopback, at a load of 7 to 36. The bounds, tools and outputs: gpc21:/scratch/agent1/horse-and-sword/scratch/only-who-was-asked/.
 - `0ee743f0`, main merged in: `mise run check`, `save:resume`, `net:hash` (unchanged), `net:udp` and `smoke` pass. `check:traps`: the test of a save's parity over threads goes over its 10 s beside other work and passes alone (B-FUBQH7QL2ALPE5BL).
@@ -71,6 +71,7 @@ All of PLAN's steps are built. The last review looks at steps 5 to 10 and at the
 - [ ] learning: whoever answers unproven traffic with a cookie lets a third party relay it (RFC 9000 §9.3.3)
 - [ ] backlog: a command to renew a battle's code; key files of battles long over are never cleared; the code is in the shell's history and the process list of a friend who types the line, until B-GXOPPJMY5OJFB2AY
 - [ ] backlog: a larger receive buffer for the host, so that a flood pushes out fewer commands
+- [ ] backlog: a code's file that somebody restored with looser rights is used as it is; the wait of a kept seat runs on while the host stands still, and no test says that it is meant
 - [ ] learning: `pomar check` passes a file that lacks an import which a test file beside it has; only a build shows it
 - [ ] backlog: a player who sat down after the last save reads that their place is gone when the host crashed and went on from it
 - [ ] records that still name the two consumed backlog ids: D-LJ5O5VU4TKOGTEES, D-ZL3OJD4D4VSXN474, D-BJRFY5OY2O774ZOM, B-665L75EVPCBA3PMO, B-GXOPPJMY5OJFB2AY and the state of U-5PVN43U2HC7HESMF
