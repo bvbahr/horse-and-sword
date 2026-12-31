@@ -10,6 +10,8 @@ success_criteria:
   - 'A start or a join that fails says in plain words what is wrong and what to try: in the window once there is one, else on the console and, in a run someone plays, in a box of the system''s own'
   - The same for a host of another version, a port already taken and a save that cannot be read
   - The owner has judged the words
+awaiting: owner
+awaiting_since: 2026-12-31
 ---
 
 # task/told-why
@@ -29,7 +31,9 @@ Out: a screen to join or host from (the owner's answer on drive-calls/2026-12-26
 - SDL shows a plain message box without a window or OpenGL of ours, on Windows too. The packed SDL 3.2.10 ends in a crash on X11 when libXi cannot be loaded; every common desktop has it.
 
 ## Next
-The words and pictures go to the owner on a sheet, drive-calls/told-why; until they have judged them the task stays open.
+Hold: The owner judges the words and pictures on drive-calls/2026-12-31-told-why
+
+On main since 7fe13bae. What the owner wants changed is changed, and then the task closes.
 
 ## Evidence
 <!-- Proof against success_criteria: test runs, commits, measurements. -->
@@ -52,9 +56,7 @@ The words and pictures go to the owner on a sheet, drive-calls/told-why; until t
      - [ ] backlog: …    → record backlog
      - [ ] process: …    → retrospective (change the process, or drop it)
 -->
-- [ ] decision: what a player reads in the window is content; what may be told before content is found is code (core/told.pmr)
-- [ ] backlog: a server started by a double click on Windows closes before its words are read; a --save that cannot be written is told only at the first save (look again: main's writer now starts before the host); a content file that is no JSON is not named
-- [ ] backlog: a player who joins again during a battle is not told that the host refuses them (client/served.pmr passes over Refused); the line about a silent host lies over the last rows of the card of the controls in the first 12 s, on main too
-- [ ] backlog: what is left of the wait for the first snapshot: a repeated join does not count as hearing from the player, so the host lapses the seat every 3 s and the AI commands it in between (seating::sit); a host started anew without its save does not answer such a join, so the player reads that it does not answer; snapshots of which some datagrams never arrive hold the join without a word, on main too; the key's write holds one frame on a slow disk
-- [ ] backlog: test_tactical_flank_and_coop_1t_4t_save_v20_parity takes about as long as the 10 s it has in check:traps
-- [ ] backlog: a Wayland desktop with neither zenity nor Xwayland shows no box when a start fails
+- [x] decision: what is told before the content is read is code, D-UYB2KEEEFGNYHIT2
+- [x] backlog: what a host says to a player who joins again or waits for the first snapshot, B-74CJU2CRP32MCQLY
+- [x] backlog: a failed start that nobody can read, B-Q3EGQHVZHYEQPWI7. A --save that cannot be written is told at the start by now
+- [x] backlog: the time a test has in check:traps, B-FUBQH7QL2ALPE5BL
