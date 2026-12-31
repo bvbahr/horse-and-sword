@@ -29,7 +29,7 @@ Out: the rest of `core/battle/`; how other kinds are drawn; the bearer's own blo
 
 
 ## Next
-Built (`ddf84a31`) and with a reviewer. Then main merged in, one fix round at most, the gates, and a sheet for the owner before it lands: how the blade still jumps in the worst cases, and the forearm's mail in his coat.
+Reviewed; the one fix round runs: a hurry that cannot help is not taken, and the rider aims at where a walking man will be. Then a look at the fixes, the gates, and a sheet for the owner before it lands: how the blade still jumps in the worst cases, the forearm's mail in his coat, an unmet slash at 5.4 ms for 5.3.
 
 ## Evidence
 - The coder's figures for `ddf84a31` (2026-12-31, under review; `mise run check` passes on it with main merged in): in 27 battles 0 of 23,896 guard frames have sword, arm or hand in horse, pole or body (177 before, 17.0 cm at worst); parry 72/75 and 73/75; 76 of 77 kinds drawn as before. A rider who rides straight at a man has him on the sword's side in 95.8 % of 356 rides, from 56.0 % of 359. Not met to the letter: the forearm's mail is deeper than 0.5 cm in his own coat in 119 frames (242 before), 1.37 cm at worst (11.4 before). An unmet slash costs 5.42 ms on deb38 where 5.3 was asked, against 5.48 to 5.50 for the old code on the same host and day. A hurried guard jumps: in 101 frames, the sword's point by 11 cm in the middle case and 81 cm at most, the trunk by more than 5 degrees in 5 of them and 26.6 at most.

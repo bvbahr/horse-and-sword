@@ -31,6 +31,7 @@ Out: the shadows, the grass and the glow; a block shader in parts (B-QK2QSKFZ2LS
 
 ## Evidence
 <!-- Proof against success_criteria: test runs, commits, measurements. -->
+- (1) is on main as 818b4819 (U-2AP5SMR5YWB65SOS): median card time on rob1, old to new, render_gate Radeon 39.2 to 31.2 ms and HD 530 24.4 to 21.6, crush (its first 2400 frames) 106.5 to 96.8 and 104 to 86; on the 3080 Ti 1 % at 3840x2160. The slice's aim of 60 % counts from main at f58f7d35, before (1).
 
 ## Harvest
 <!-- Candidates found along the way. Finalize promotes or drops every unchecked item:
