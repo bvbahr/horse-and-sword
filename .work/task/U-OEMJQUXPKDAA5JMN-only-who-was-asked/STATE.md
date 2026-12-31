@@ -39,7 +39,7 @@ Out: encryption (the owner, D-LJ5O5VU4TKOGTEES); the screen the line is pasted i
 - Design by an opus subagent, code by a sonnet subagent, both at effort xhigh; reviews by GPT 6.3 astra through pi (the owner, 2026-12-31).
 
 ## Next
-The design and the plan, then their review, then the code.
+DESIGN.md and PLAN.md are written and mended after a review (gpc21:/opt/coding/share/horse-and-sword/only-who-was-asked/reviews/design-review-r1.md, twelve findings, all taken); a check of the mends, then the plan's steps by a sonnet coder. How long a silent player's seat is kept is a question for the owner's next sheet; five minutes until then.
 
 ## Evidence
 <!-- Proof against success_criteria: test runs, commits, measurements. -->
@@ -51,3 +51,13 @@ The design and the plan, then their review, then the code.
      - [ ] backlog: …    → record backlog
      - [ ] process: …    → retrospective (change the process, or drop it)
 -->
+- [ ] decision: every datagram is sealed under the battle's code, one run of the host and one run of the client; a host answers only joins, and a cookie seats once (changes D-ZL3OJD4D4VSXN474 and D-UMJTEI2HUZCMKOKL)
+- [ ] decision: a host that started again and its players begin anew together; a client joins through every silence, and an unsigned refusal is only a hint (changes D-X7UDGXGBNMTM4BTB)
+- [ ] decision: a code is asked for only by a host opened to the internet, and one that is not hears its home alone
+- [ ] decision: the join's content digest need not resist forgery (settles D-BJRFY5OY2O774ZOM)
+- [ ] learning: pomar's `std/hash` has SipHash-2-4 over bytes; std's flag library repeats an unknown flag's name in its error, so a value pasted without its blank is shown
+- [ ] learning: pomar's standard output is buffered into a pipe or a file until an `eprintln` empties it (bears on L-GDSGKC43TNDNTCXZ)
+- [ ] learning: whoever answers unproven traffic with a cookie lets a third party relay it (RFC 9000 §9.3.3)
+- [ ] backlog: a command to renew a battle's code; key files of battles long over are never cleared; the code is in the shell's history and the process list of a friend who types the line, until B-GXOPPJMY5OJFB2AY
+- [ ] backlog: a player who sat down after the last save reads that their place is gone when the host crashed and went on from it
+- [ ] records that still name the two consumed backlog ids: D-LJ5O5VU4TKOGTEES, D-ZL3OJD4D4VSXN474, D-BJRFY5OY2O774ZOM, B-665L75EVPCBA3PMO, B-GXOPPJMY5OJFB2AY and the state of U-5PVN43U2HC7HESMF
