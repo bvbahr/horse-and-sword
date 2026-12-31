@@ -1,5 +1,5 @@
 ---
-phase: execute
+phase: finalize
 parent: U-6SKE3CVEM5GY7IKZ
 owner:
   - BR
@@ -29,10 +29,15 @@ Out: the signs at the crosshair, which stay until there is sound; the turquoise 
 - Tests that hold the old state: a kick other than 0, 0 and 140 ms fails `reactions_test`; without the marks `results_test` and seven tests in `served_test` fail.
 
 ## Next
-Built, reviewed by the lead and merged with main (`fc5dccdb`); the gates and the frame limits run. Then it lands, and the owner gets a clip with two questions: whether a hit in a press is clear enough without marks, and the tighter options page.
+Landed as `f428c486`. The owner's two questions, whether a hit in a press is clear enough without marks and how the options page reads, are the slice's.
 
 ## Evidence
-<!-- Proof against success_criteria: test runs, commits, measurements. -->
+- Criterion 1: `client/kick_test.pmr` (the shipped numbers, 2 degrees, 3 of tilt and 0.18 s; at rest again in time; hits in a row neither pile up nor make the picture jump).
+- Criterion 2: `client/choices_test.pmr` (on until turned off, kept between runs, a file from before the switch opens), `client/ui/options_test.pmr` (it is on the page) and `client/run_clock_test.pmr` (a jolt in the running client, on and off).
+- Criterion 3: `801f4be4` and `fc5dccdb` took the marks and their content out; `client/served_test.pmr` now tells results by the bodies.
+- Criterion 4: `client/camera_test.pmr` (starts 5.2 m behind; the wheel goes from 4 to 55 m).
+- Criterion 5: landed together with `U-S7CIYEA4G35ZRLLO`. On `378dac95` (2026-12-31) `mise run check` "passed, and may go to main"; pomar check for linux, macos and windows, fmt, line starts, reuse, dp check, `net:hash`, `save:resume` and the smoke on deb19 all exit 0.
+- Frame gate on `fc5dccdb`, p50 / p99 in ms against limits of 16.67 / 33.30: render-tiered 3.40 / 7.65, render-gate-follow 8.44 / 16.10, render-gate-crush 9.48 / 20.79.
 
 ## Harvest
 <!-- Candidates found along the way. Finalize promotes or drops every unchecked item:
