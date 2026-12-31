@@ -712,7 +712,9 @@ def _run_cmd_in_xvfb(
         base_env = os.environ if env is None else env
         return _run_cmd(
             cmd,
-            env={**base_env, "DISPLAY": display, "XAUTHORITY": auth_path},
+            # The command keeps the desktop's Wayland socket, by which a window would leave this display, so SDL is
+            # told to draw on X11.
+            env={**base_env, "DISPLAY": display, "XAUTHORITY": auth_path, "SDL_VIDEO_DRIVER": "x11"},
             cancel=cancel,
             deadline=deadline,
             cwd=cwd,
