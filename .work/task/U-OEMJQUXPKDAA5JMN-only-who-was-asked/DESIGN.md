@@ -34,7 +34,7 @@ Not defended, and said so:
 
 **It belongs to one battle.** A new battle draws a new code, so whoever was asked to last month's battle is not asked to this one. A saved battle keeps its code: a friend who comes back next week pastes the line they have, as long as the address in it is still right. A run without `--save` has a code for that run. To shut somebody out of a saved battle, the owner deletes the code's file and sends the new line round.
 
-**Where it is kept:** in `<save>.code` beside the save, private to the owner, and not in the save, since saves are handed on. The file holds the battle's number (see "The player's key") beside the code, because a path is no battle: another battle may have been saved over it since, and its friends would be asked to this one. A battle that goes on and finds a code of another number, or none, gets a new code, and the server says that a line sent earlier no longer lets anybody in.
+**Where it is kept:** in `<save>.code` beside the save, private to the owner, and not in the save, since saves are handed on. The file holds the battle's number (see "The player's key") beside the code, because a path is no battle: another battle may have been saved over it since, and its friends would be asked to this one. A battle that goes on and finds a code of another number, or none, gets a new code, and the server says that a line sent earlier no longer lets anybody in. So the host can choose the code only once it has opened the battle, and it writes the file only once it has its port: a start that fails, on a save it cannot read or a port in use, would else shut out the friends of a battle that still stands.
 
 **Where it is shown:** on the server's standard output, as the whole line to send, and nowhere else. The server's log is standard error (`server/main.pmr`), so a log kept or sent for help does not hold it. It is never an argument of the server and never on the player's screen (the notices name host and port). **No error repeats anything of what stood after `--join`**: a line whose `/` was lost or mistyped has the code in a place where no rule looks for it (`client/failure.pmr#BadJoin` repeats the whole today, on the console and in the box).
 
@@ -94,8 +94,8 @@ Layouts (protocol VERSION 29); **new fields bold**, `seal` is counter and tag:
 ## What each end keeps
 
 - **Host, per run:** code, run, the cookies' secret, `spent` (when the newest cookie was made that a join was answered for good with), battle.
-- **Host, per seat:** the player's key and the asker who sits there, both also in the save; and of this run, the last counter said to them, the newest counter heard and which of the 63 before it, their address, and since when they are gone.
-- **Client:** code, asker, run (from the newest cookie taken), its own counter, the newest counter of the host's and which of the 63 before it (begun anew when the run changes), and `answered`: the counter of the newest join it has had an answer to. A cookie and a signed refusal answer the join they name; the host's news, once taken in, answers every join said before it.
+- **Host, per seat:** the player's key and the asker who sits there, both also in the save; and of this run, the last counter said to them, the newest counter heard and which of the 63 before it, their address, since when they are gone, and whether they left.
+- **Client:** code, asker, run (from the newest cookie taken), its own counter, the newest counter of the host's and which of the 63 before it (begun anew when the run changes), and `answered`: the counter of the newest join it has had an answer to. A cookie and a signed refusal answer the join they name; the host's news, once taken in, and a cookie that names another run than the last answer every join said before them.
 
 A host still keeps nothing for an address it has only heard.
 
@@ -110,6 +110,7 @@ In this order; "drop" is without a word.
 | from outside a home, on a host without a code | drops it; logs the first |
 | longer than 1232 bytes, or not ours by its prefix | drops it |
 | of another version | says `Version`, 8 bytes |
+| a join that is not 65 bytes long | drops it, nothing hashed |
 | a join whose seal is not whole | says `Code` if it has a code, else `NoCode`, 8 bytes |
 | a join whose cookie is not good for this address and asker | says a cookie, 55 bytes |
 | a join, otherwise | seats, or says a cookie or a signed refusal: next table |
@@ -117,12 +118,12 @@ In this order; "drop" is without a word.
 | a command from elsewhere than where the player sits | drops it, nothing hashed |
 | with a counter heard before or too old | drops it, nothing hashed |
 | whose seal is not whole under the seat's asker | drops it, one hash |
-| a leave, from anywhere | frees the seat |
+| a leave, from anywhere | marks the counter, and gives the seat up |
 | a command | marks the counter, counts as the player's word, takes it in |
 
 **A host so answers a join, and a datagram of another version, and nothing else.** Today it also answers a command from a new address with a cookie. That goes: a stranger could send a player's command on from their own address, pass the cookie they get to the player, copy the join the player answers it with, and so have the battle sent to them and not to the player. Without it a player whose address changed joins once they have heard nothing for 250 ms. The price is about half a second without news at a round trip of 100 ms, in place of a quarter, in the rare moment a router gives a player another port.
 
-**A command from elsewhere is dropped**, so a stranger's copy can do nothing whatever, and no order is lost by it: a client repeats each order and each blow until it is acknowledged (`client/served.pmr#say`, `core/net/fight.pmr`), so they arrive with the first command after the join. Meanwhile the avatar stands after `extrapolation_ms`, as on the player's own screen. A leave is taken from anywhere, since it is the last thing a client says and nobody would repeat it.
+**A command from elsewhere is dropped**, so a stranger's copy can do nothing whatever, and no order is lost by it: a client repeats each until it is acknowledged (`client/served.pmr#say`), so it arrives with the first command after the join and is carried out. Blows are repeated too, but one may be too old by the time it is heard: the host rewinds 500 ms at most (`core/net/fight.pmr#hear`), so it acknowledges an older one and counts it a miss, as after any gap so long. Meanwhile the avatar stands after `extrapolation_ms`, as on the player's own screen. A leave is taken from anywhere, since it is the last thing a client says and nobody would repeat it.
 
 A join with a whole seal and a good cookie, by the first line that fits:
 
@@ -131,13 +132,13 @@ A join with a whole seal and a good cookie, by the first line that fits:
 | sits in a seat | any | either | that seat. It begins anew if this is the asker's first join in this run of the host; else nothing does, and the counter must be newer than all heard from them, or they get a cookie |
 | sits nowhere | any | yes | `Taken` |
 | sits nowhere | holds a seat | no | that seat, begun anew: the player started their game again |
-| sits nowhere | holds none, or is 0 | no | a free seat, or one kept long enough, under a new key; else `Full` |
+| sits nowhere | holds none, or is 0 | no | a seat for a newcomer, under a new key: one no key holds, else one whose player left, else one whose player is gone for longer than `seat_kept_ms`; else `Full` |
 
-A join of other content is refused with `Content` before the table is asked. A player taken to be gone still sits in their seat by this table, until another has it.
+A join of other content is refused with `Content` before the table is asked. Whoever is gone or has left still sits in their seat by this table, until another has it. So who quits and comes back has their men again if nobody took them, and only who truly lost their place is told that they did.
 
-**The save keeps each seat's asker beside its key.** So whoever sat there when it was made finds their seat after a restart, also if the accept that would have told them their key was lost with the old host, and whoever had lost it by then reads `Taken`, whichever of the two asks first. One case is worse for it: a host that broke down goes on from a save made before somebody sat down. That player reads `Taken`, though nobody has their place; they start the game again, and have the seat their key holds, or a free one. A save is made every minute and at each orderly end, so it takes a crash, and then hits who came in the last minute.
+**The save keeps each seat's asker beside its key.** So whoever sat there when it was made finds their seat after a restart, also if the accept that would have told them their key was lost with the old host, and whoever had lost it by then reads `Taken`, whichever of the two asks first. That holds for two who had both heard their accept. Two windows that say one key within the quarter of a second in which the first one's accept was lost are both newcomers to the host: the one that asks last has the seat, the other reads `Taken`, and nothing moves after that. The save's word makes one case worse: a host that broke down goes on from a save made before somebody sat down. That player reads `Taken`, though nobody has their place; they start the game again, and have the seat their key holds, or a free one. A save is made every minute and at each orderly end, so it takes a crash, and then hits who came in the last minute.
 
-**An asker who begins to sit, or sits nowhere, needs a cookie made after `spent`,** or gets a new cookie. Every join that is answered with a seat or a signed refusal raises `spent` to its cookie's `made_at`, and nothing lowers it. So no copy of a join can seat anybody a second time: not in the seconds its cookie is still good after the player left, and not after a `Full` that the player has long read, when a place comes free. When friends join in the same moment, one of them now and then waits for the next join, a quarter of a second.
+**An asker who begins to sit, or sits nowhere, needs a cookie made after `spent`,** or gets a new cookie. Every join that is answered with a seat or a signed refusal raises `spent` to its cookie's `made_at`, and nothing lowers it. So no copy of a join can seat anybody a second time: not in the seconds its cookie is still good after somebody else took the seat of a player who left, and not after a `Full` that the player has long read, when a place comes free. When friends join in the same moment, one of them now and then waits for the next join, a quarter of a second.
 
 The asker takes over what the address did in `core/net/seating.pmr#offer`: to know a client whose answers were all lost. `Place.left_at` and all matching by address go. Players behind one router differ by asker and key, and a port that a router hands on to somebody else means nothing.
 
@@ -149,7 +150,7 @@ First: from the host's address, no longer than 1232 bytes, of its version (a ref
 |---|---|
 | an unsigned refusal | keeps it as a hint of why there is no news, and goes on asking; drops it as soon as news comes |
 | a cookie or signed refusal, whose counter is not newer than `answered` | drops it |
-| a cookie | says one join back at once, as today; if it names another run than the one the client was seated in, the client first begins again, see below |
+| a cookie | if it names another run than the last, `answered` goes to the counter of the newest join said, and a client that was seated begins again, see below; then one join back at once, as today |
 | a signed refusal, at any time | that is the last word: it says no more joins and commands, and shows the notice |
 | accept, snapshot, fight, outcome | the counter, then the seal, then as today |
 
@@ -157,7 +158,7 @@ It says a join while it asks, as today, and once seated whenever the host has be
 
 A client that hears its host has no join open, so it answers no cookie, whoever hands it one; today it answers each (`client/served.pmr#take`). That is what keeps a stranger from having a player's seat sent elsewhere.
 
-**A host that started again is a new beginning for both ends.** A host that goes on from a save may be behind what the client has seen. Today the client then takes its snapshots for old until its tick has passed the client's, and worse, the host waits for ever for the number of an order it has lost, so every later order and blow of that player goes unheard (`core/net/uplink.pmr#accept`, `core/net/fight.pmr#hear`). The client now knows a new run when a cookie names it, so it does what it does at its start: it leaves the battle it shows, asks with the same asker and key, and builds everything both ends count from the accept. The host begins the seat anew at the same moment, by the table's first line. A client says no command under a run before that run's accept, so the two cannot disagree. The player sees the empty field for a moment and then their men; what they had ordered and the old host had not acknowledged is gone, as it is after any long silence. Everything a new run may bring is so already answered as it is at a first join: other content, a full battle, a lost place. If the cookie names another battle, the client asks for a place there as somebody new.
+**A host that started again is a new beginning for both ends.** A host that goes on from a save may be behind what the client has seen. Today the client then takes its snapshots for old until its tick has passed the client's, and worse, the host waits for ever for the number of an order it has lost, so every later order and blow of that player goes unheard (`core/net/uplink.pmr#accept`, `core/net/fight.pmr#hear`). The client now knows a new run when a cookie names it, so it does what it does at its start: it leaves the battle it shows, asks with the same asker and key, and builds everything both ends count from the accept. Only its counter and `answered` go on, and the joins it had open count as answered: one of them may have reached the old host in its last moment, whose cookie would otherwise take the client back to a run that is over. The host begins the seat anew at the same moment, by the table's first line. A client says no command under a run before that run's accept, so the two cannot disagree. The player sees the empty field for a moment and then their men; what they had ordered and the old host had not acknowledged is gone, as it is after any long silence. Everything a new run may bring is so already answered as it is at a first join: other content, a full battle, a lost place. If the cookie names another battle, the client asks for a place there as somebody new.
 
 **Hints.** An unsigned refusal is no proof, so it ends nothing. Before the battle, a run someone watches shows the notice and goes on asking, which also lets them in once the friend has mended it; a run no one watches ends after `join_give_up_ms`, as on a silent host, and says the hint. Today any refusal ends the wait (`client/field.pmr#Step.Refused`). In the battle, a friend whose host came back with another code or version would else look at a silent host for ever, though it answers: once the silence is as long as the one after which the game says how to close it, the line says so. News takes the hint away.
 
@@ -190,7 +191,7 @@ The server's own words for `--internet`, a home's `--address`, a new code and a 
 
 Today a newcomer gets it after `seat_silence_ms` (3 s) if no other is free. Now a newcomer is a friend, but so is the one whose Wi-Fi dropped, and their seat is where their men are.
 
-**A silent player's seat is kept for five minutes** (`seat_kept_ms`, 300000, in net.json's `session`); the AI has it after 3 s as now. Then a newcomer may have it if no other is free; until then they read `Full`. After a save the five minutes count from the host's start, for each seat a key holds. A player who closes the game gives the seat up at once, as now. This is the owner's to choose: see the end.
+**A silent player's seat is kept for five minutes** (`seat_kept_ms`, 300000, in net.json's `session`); the AI has it after 3 s as now. Then a newcomer may have it if no other is free; until then they read `Full`. A player who closes the game gives the seat up at once, as now, but gets it back if nobody took it meanwhile. After a save the five minutes count from the host's start, for each seat a key holds, also one whose player had left: the save does not tell the two apart, and it is too little to add a field for. This is the owner's to choose: see the end.
 
 ## The player's key
 
@@ -198,7 +199,7 @@ Today a newcomer gets it after `seat_silence_ms` (3 s) if no other is free. Now 
 
 The first join says key 0. Once a cookie has named the battle, the client takes that file, locks it as now, and says the join with its key. If a later cookie names another battle, it lets go of the file and takes the other. The client's own host needs no file.
 
-**Who gives up their place gives up the file.** A client that leaves of its own accord deletes it, or its next start would say a key the host has forgotten, and tell a player who left that they lost something. But only while it hears its host. When a host stops for the evening its players see silence and close the game, and then the key is their only way back to their men next week.
+**No client ever deletes its key.** A leave is said once and can be lost, and a host that stops for the evening is silent just as its players close the game. The key is then their only way back to their men next week, and a client cannot tell whether it was heard.
 
 **Two players on one machine:** two accounts have two state folders. Two windows of one account: the second reads that the game is already running, as now, and `--key-file` gives it a key of its own. To find a free file by itself would be worse: a player whose first window hangs would silently sit in a new seat.
 
@@ -212,7 +213,7 @@ It need not resist forgery (it settles what D-BJRFY5OY2O774ZOM left open). It on
 
 **What is allowed:** a host with eight players signs and checks everything it says and hears in at most **10 ms of a second**, 1 % of a core and 0.33 ms a tick. A turn of 1024 datagrams that a stranger makes as costly as they can takes at most 3.3 ms, a tenth of a tick.
 
-**Whether it holds** is measured on the finished host, on the quiet one of the hosts the pillars mean (deb19, D-BVLTGV3LTDOXIAG7), over all it signs and checks: joins, commands, snapshots, fights, outcomes. A client has an eighth of it to do.
+**Whether it holds** is measured on the quiet one of the hosts the pillars mean (deb19, D-BVLTGV3LTDOXIAG7), by a bench that has the finished code do just these two things: the dearest second there can be, and the dearest turn. A battle that is played shows neither, since hardly a second of it is full. A client has an eighth of the first to do.
 
 What there is now is a first look, which only says that the design is worth building. It was measured with a seal of 12 bytes on gpc21, under a load of 19 to 32 for its 16 threads, a release build, three runs of 200 rounds, the medians (`/scratch/agent1/horse-and-sword/scratch/U-OEMJQUXPKDAA5JMN-planner/`: `bounds.txt`, `seal-bench/main.pmr`, `seal-bench.log`):
 
@@ -223,16 +224,16 @@ What there is now is a first look, which only says that the design is worth buil
 | A turn of 1024 forged joins | 3.3 ms | 0.07 to 0.08 ms | 0.02 ms |
 | The library's hash against OpenSSL's, 8 lengths | equal | equal | |
 
-16 bytes a datagram: at most 52 kB/s for all eight players together, 1.4 % of the budget. A forged join costs what a join costs today, one short hash and one short answer; a forged command costs a table look-up, or one hash if it comes under the player's own address with their key and a new counter. To hold that, the host takes in no datagram longer than 1232 bytes (`core/net/content.pmr#DATAGRAM_BYTES_MOST`; 2048 today).
+16 bytes a datagram: at most 52 kB/s for all eight players together, 1.4 % of the budget. A forged join costs what a join costs today, one short hash and one short answer; a forged command costs a table look-up, or one hash if it comes under the player's own address with their key and a new counter. To hold that, the host takes in no datagram longer than 1232 bytes (`core/net/content.pmr#DATAGRAM_BYTES_MOST`; 2048 today), and no join that is not as long as a join: `Join.decode` lets bytes after it pass today, and a stranger's join of 1232 bytes would be hashed whole.
 
 ## Walked through
 
 1. **A join.** Join 1: key 0, cookie 0. Cookie, counter 1: run and battle. The client takes the key's file. Join 2 with key and cookie: seat, accept under run and asker, the seat's counter 1. If the accept is lost, join 3 finds its asker in the seat and is answered again, also if the host was started again from a save in between.
 2. **Back after the host went on from a save.** The host has a new run and secret; the seat has its key and its asker. The client's commands fail the seal and are dropped. After 250 ms it says a join; the cookie names a new run, so the client leaves the battle it shows and asks again; its asker sits there and has not been heard in this run: the seat, begun anew. Orders count from one at both ends, whether the save is of the last tick or a minute old. If the friend started the game again meanwhile, their key brings them to the same seat. If two windows had fought over the seat, the one the save names has it, and the other reads `Taken`.
-3. **An address that changes in the battle.** News goes to the old address, and commands from the new one are dropped. After 250 ms a join; a cookie for the new address; a join with it, whose asker sits there and whose counter is the newest: the seat moves, nothing begins anew, and the next command brings every order not yet acknowledged. A late join from the old address has an older counter and moves nothing back.
-4. **A leave repeated a day later.** The seat was given up, so its key is not known: dropped. If the player came back, they are a new asker: the seal fails. If the host started again, it is another run: the seal fails. If the same client is still playing, that leave was never said.
+3. **An address that changes in the battle.** News goes to the old address, and commands from the new one are dropped. After 250 ms a join; a cookie for the new address; a join with it, whose asker sits there and whose counter is the newest: the seat moves, nothing begins anew, and the next command brings every order not yet acknowledged. A blow struck early in the gap may be older than 500 ms by then, and misses. A late join from the old address has an older counter and moves nothing back.
+4. **A leave repeated a day later.** The seat still has its key and its asker, and that counter was heard: dropped. What the leave overtook on its way does as little: a join has an older counter, and gets a cookie; a command comes from where nobody sits any more. If somebody else took the seat, the key is not known: dropped. If the player came back, they are a new asker: the seal fails. If the host started again, it is another run: the seal fails. If the same client is still playing, that leave was never said.
 5. **Two players behind one router.** One address, two ports, two askers, two keys: two seats. If the router gives one's old port to the other, their join names their own asker, and what still comes for the first fails the seal.
-6. **A stranger with every datagram of last night.** A join: its seal is whole, its cookie is of another run, too old, or for another address, so it gets a cookie for an asker and address it cannot sign a join for. In the same run with the same address and a cookie still good: its asker sits there and the counter is old, or sits nowhere and its cookie is spent, whatever it was answered then. Commands from a stranger's address: dropped; under the player's own: a counter heard before, another asker or another run. Leaves: as 4. The host's datagrams to a player: another asker, another run or an old counter. A host's datagram sent to the host: the way differs. A cookie or refusal of last night: not newer than `answered`, so no old cookie can make a client begin again.
+6. **A stranger with every datagram of last night.** A join: its seal is whole, its cookie is of another run, too old, or for another address, so it gets a cookie for an asker and address it cannot sign a join for. In the same run with the same address and a cookie still good: its asker sits there, or has left and nobody else came, and the counter is old; or it sits nowhere and its cookie is spent, whatever it was answered then. Commands from a stranger's address: dropped; under the player's own: a counter heard before, another asker or another run. Leaves: as 4. The host's datagrams to a player: another asker, another run or an old counter. A host's datagram sent to the host: the way differs. A cookie or refusal of last night: not newer than `answered`, so no old cookie can make a client begin again.
 
 ## Left out
 
@@ -241,13 +242,13 @@ What there is now is a first look, which only says that the design is worth buil
 - **A key exchange.** Without encryption there is nothing for it to protect that the run's and the asker's values do not.
 - **Hiding the host**, limits per address, and a command that renews the code: deleting a file does it.
 - **Going on without a break after a restart.** Both ends would have to wind their counts back to the save's, each by a rule of its own, for a moment of empty field that comes once in an evening.
-- **Clearing out old key files**: a file of 17 bytes for each battle that a player did not leave.
+- **Clearing out old key files**: a file of 17 bytes for each battle joined.
 - **Remembering who was refused, or a list of players**: names are out of scope.
 
 ## Decisions this changes
 
 - D-ZL3OJD4D4VSXN474: a command from a new address is neither answered nor taken in; the cookie is good once for whoever begins to sit; two clients with one key no longer take the seat in turns; a key that is not known is answered.
-- D-UMJTEI2HUZCMKOKL: a player is known by their key, and one run of their client by its asker, never by an address.
+- D-UMJTEI2HUZCMKOKL: a player is known by their key, and one run of their client by its asker, never by an address; a leave gives the seat up to newcomers and no longer takes the player's key from it.
 - D-X7UDGXGBNMTM4BTB: a client joins again through every silence, not only when it doubts the news; a host gone on from an older save is no longer taken for silent until its tick has passed the client's, but is begun with anew; an unsigned refusal does not end a wait.
 - D-BJRFY5OY2O774ZOM: its open question is settled.
 
@@ -255,7 +256,7 @@ What there is now is a first look, which only says that the design is worth buil
 
 **How long is a friend's place kept for them when they drop out and all others are taken?**
 
-A friend's computer crashes in a battle with all eight places taken. After 3 seconds the AI leads their soldiers on. The place itself stays theirs for a while, and nobody else can have it. Who quits the game frees their place at once. If you stop the battle and go on another evening, the time starts anew for every place: a newcomer is turned away for that long, even if nobody has come back yet.
+A friend's computer crashes in a battle with all eight places taken. After 3 seconds the AI leads their soldiers on. The place itself stays theirs for a while, and nobody else can have it. Who quits the game frees their place for others at once, and gets it back if nobody took it. If you stop the battle and go on another evening, the time starts anew for every place: a newcomer is turned away for that long, even if nobody has come back yet.
 
 - **Five minutes** (recommended): enough to restart the game, the computer or the router.
 - Not at all, as today: a late friend sits at once, and the one who dropped out finds their men given away.
