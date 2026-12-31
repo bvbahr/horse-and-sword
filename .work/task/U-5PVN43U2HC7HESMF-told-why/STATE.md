@@ -29,7 +29,7 @@ Out: a screen to join or host from (the owner's answer on drive-calls/2026-12-26
 - SDL shows a plain message box without a window or OpenGL of ours, on Windows too. The packed SDL 3.2.10 ends in a crash on X11 when libXi cannot be loaded; every common desktop has it.
 
 ## Next
-An independent review of the merge with main (82f42aa0), whose conflicts nobody but its coder has read, and GitHub's Windows run on it (52954947587). Then main merged in once more, `mise run check` and `mise run land told-why`. The words and pictures go to the owner on a sheet; until they have judged them the task stays open.
+One look of the reviewer at the fixes (24154d7c..cd2d839b), and GitHub's Windows run on them (52960268535). Then main merged in once more, `mise run check` and `mise run land told-why`. The words and pictures go to the owner on a sheet; until they have judged them the task stays open.
 
 ## Evidence
 <!-- Proof against success_criteria: test runs, commits, measurements. -->
@@ -39,6 +39,9 @@ An independent review of the merge with main (82f42aa0), whose conflicts nobody 
 - The fixes for both medium findings were looked at again on 2026-12-26: nothing left that holds the merge.
 - 82f42aa0, main merged in after 954 commits, as its coder reports it: check, smoke, save:resume and net:udp pass, net:hash is equal to main's (0xb4d8adfb2d5dcdcc at tick 1800, 0x38b19e54721abfb7 at 3600). check:traps failed on one time-out, test_tactical_flank_and_coop_1t_4t_save_v20_parity at its 10 s, which the branch does not touch and which takes 9.8 s here and 10.6 s with main's copy; with 3 minutes a test, 593 of 593 pass. The longest frame was 23 ms during a join and 40 ms at the start of an own battle, at a load of 35 to 65 (disproved by 250 ms). A player whose accepts are lost only ever held one seat. Each failure gave one box in a played run, and none with --frames, --bench or --shots.
 - The bound "no memory is taken while waiting" did not hold as it was set: the process grew by one step of 2 MB between 30 s and 150 s in four of five runs, and by about 3 MB up to 70 s in one more, then not at all up to 480 s. With huge pages off, what is allocated stayed level from 10 s to 480 s, so the coder puts the steps down to the kernel's huge pages. Not compared with main.
+- 82f42aa0 on GitHub's Windows machine (run 52954947587): all green.
+- Independent review of the merge (gpt-6.3-astra): one high, six medium, three low. High: a player who was taken in and then heard nothing for 3 s lost their seat and was never seated again, while the notice said that the game went on trying. That, the memory a repeated answer takes, an unreadable save or key told as a missing one, and a missing test of a join no one watches were mended in 43b1297c..cd2d839b; each fix was broken once and its test failed. Turned down: an incomplete first snapshot (as on main), the key's write in a frame, the feed left without its cleanup (as on main), and two about flags of developers.
+- cd2d839b: check passes. smoke, save:resume, net:udp and net:hash (equal to main's) pass on fb704cab, after which only a test changed. In a real window with 9 s of lost news the battle opened in the same seat.
 
 ## Harvest
 <!-- Candidates found along the way. Finalize promotes or drops every unchecked item:
@@ -50,5 +53,6 @@ An independent review of the merge with main (82f42aa0), whose conflicts nobody 
 - [ ] decision: what a player reads in the window is content; what may be told before content is found is code (core/told.pmr)
 - [ ] backlog: a server started by a double click on Windows closes before its words are read; a --save that cannot be written is told only at the first save (look again: main's writer now starts before the host); a content file that is no JSON is not named
 - [ ] backlog: a player who joins again during a battle is not told that the host refuses them (client/served.pmr passes over Refused); the line about a silent host lies over the last rows of the card of the controls in the first 12 s, on main too
+- [ ] backlog: what is left of the wait for the first snapshot: a repeated join does not count as hearing from the player, so the host lapses the seat every 3 s and the AI commands it in between (seating::sit); a host started anew without its save does not answer such a join, so the player reads that it does not answer; snapshots of which some datagrams never arrive hold the join without a word, on main too; the key's write holds one frame on a slow disk
 - [ ] backlog: test_tactical_flank_and_coop_1t_4t_save_v20_parity takes about as long as the 10 s it has in check:traps
 - [ ] backlog: a Wayland desktop with neither zenity nor Xwayland shows no box when a start fails
