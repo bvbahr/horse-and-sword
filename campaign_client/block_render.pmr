@@ -1,0 +1,492 @@
+// The blocks on the graphics card: houses, trees, people, horses, standards and marks, all of them cubes that one shader
+// paints. A small card counts long at each pixel of it, so every pixel is painted once and by a short program: a first
+// pass finds what lies in front, and then each family of surfaces is painted by a program that knows no other.
+import "std/vecmath"
+import "vendor/gl"
+import "../client/atmosphere"
+import "../client/banners"
+import "../client/faces"
+import "../client/look"
+import "../client/pose"
+import "../client/shaders"
+import "../client/style"
+import "./block_order"
+import "./frame_plan"
+import "./noise"
+import "./world_scene" as wscene
+
+let CUBE_VERTICES     = 36
+let FLOATS_PER_CORNER = 6
+
+struct FrameUniforms {
+    view_proj:           i32,
+    light_view_proj:     i32,
+    eye:                 i32,
+    time_s:              i32,
+    sun_towards:         i32,
+    sun_colour:          i32,
+    sky_zenith:          i32,
+    sky_horizon:         i32,
+    ambient_above:       i32,
+    ambient_below:       i32,
+    shadow_tint:         i32,
+    fog_colour:          i32,
+    far_land:            i32,
+    fog_range:           i32,
+    fog_density:         i32,
+    shadow_strength:     i32,
+    key_visibility:      i32,
+    wetness:             i32,
+    night_warmth:        i32,
+    env_ground_scale:    i32,
+    env_cloud_amp:       i32,
+    sheen_energy:        i32,
+    point_light_count:   i32,
+    point_light_pos:     i32,
+    point_light_col:     i32,
+    point_light_shows_m: i32,
+}
+
+struct DepthUniforms { view_proj: i32, time_s: i32 }
+
+struct Painter { program: u32, frame: FrameUniforms }
+
+// How the blocks are drawn. Both ways ought to give the same picture.
+pub enum Way {
+    Quick,
+    Plain,   // each block once, by one program that knows every surface and shines every lamp: what the smoke run holds the quick way against
+}
+
+pub struct Blocks {
+    way:            Way,
+    shadow_program: u32,
+    shadow:         DepthUniforms,
+    depth_program:  u32,
+    depth:          DepthUniforms,
+    painters:       Array[Painter],             // one for each group of blocks, or the plain one
+    buffers:        [2]u32,                     // the corners of a cube, and the frame's blocks
+    vao:            u32,
+    textures:       [4]u32,                     // the faces, the devices of the banners, their table and the noise, on the units from 1 on
+    upto:           [block_order::GROUPS]int,   // where in the frame's blocks each group ends
+    count:          int,                        // of all of them, with those that only cast a shadow
+    lamps:          block_order::Lamps,         // of the frame
+    wind_m:         f32,
+    soften_m2:      f32,
+}
+
+// ---- Opening and closing
+
+#alloc pub fn Blocks.open(allocator: *mut mem::Allocator, assets: *wscene::RenderAssets, way: Way) -> Blocks | gl::ShaderFailed {
+    let mut made = Blocks(
+        way            = way,
+        shadow_program = 0,
+        shadow         = DepthUniforms(view_proj = -1, time_s = -1),
+        depth_program  = 0,
+        depth          = DepthUniforms(view_proj = -1, time_s = -1),
+        painters       = [],
+        buffers        = [0, 0],
+        vao            = 0,
+        textures       = [0, 0, 0, 0],
+        upto           = [block_order::GROUPS]int(fill = 0),
+        count          = 0,
+        lamps          = block_order::Lamps.empty(),
+        wind_m         = block_order::wind_most(&assets.rig.idling),
+        soften_m2      = assets.atmo.lights.core_soften_m2,
+    )
+    #alloc mut made.make_programs(mut allocator, assets) orelse err {
+        made.delete()
+        return err
+    }
+    #alloc #unsafe gl::gen_buffers(2, &mut made.buffers[0])
+    #unsafe gl::bind_buffer(gl::ARRAY_BUFFER, made.buffers[0])
+    #alloc gl::buffer_f32(gl::ARRAY_BUFFER, cube_corners(mut allocator), gl::STATIC_DRAW)
+    set made.vao      = #alloc make_vao(made.buffers[0])
+    let heraldry      = &assets.heraldry
+    let table         = heraldry.table(mut allocator)
+    set made.textures = [
+        #alloc upload_face_atlas(&assets.atlas),
+        #alloc upload_integer_texture(gl::R8UI, gl::RED_INTEGER, banners::DEVICE_SIZE, heraldry.devices.len() * banners::DEVICE_SIZE, heraldry.masks.slice(0, heraldry.masks.len())),
+        #alloc upload_integer_texture(gl::RGBA8UI, gl::RGBA_INTEGER, banners::TABLE_TEXELS, heraldry.banners.len(), table.slice(0, table.len())),
+        #alloc make_noise_picture(mut allocator),
+    ]
+    return made
+}
+
+#alloc fn make_programs(self: *mut Blocks, allocator: *mut mem::Allocator, assets: *wscene::RenderAssets) -> Nothing | gl::ShaderFailed {
+    let first               = "#define DEPTH_FIRST\n"
+    set self.shadow_program = #alloc gl::program(mut allocator, shaders::SHADOW_VERT, shaders::SHADOW_FRAG) orelse return
+    set self.depth_program  = #alloc gl::program(mut allocator, shaders::whole(mut allocator, [first], shaders::BLOCK_VERT), shaders::SHADOW_FRAG) orelse return
+    set self.shadow         = DepthUniforms(view_proj = gl::uniform(mut allocator, self.shadow_program, "light_view_proj"), time_s = gl::uniform(mut allocator, self.shadow_program, "time_s"))
+    set self.depth          = DepthUniforms(view_proj = gl::uniform(mut allocator, self.depth_program, "view_proj"), time_s = gl::uniform(mut allocator, self.depth_program, "time_s"))
+    let always              = fmt(
+        mut allocator,
+        first,
+        "#define COMPARED_SHADOWS\n",
+        "#define STYLE ",
+        style::mode_code(assets.preset.mode),
+        "\n#define CEL_BANDS float(",
+        assets.preset.cel_bands,
+        ")\n#define NOISE_PICTURE float(",
+        noise::SMOOTH_CELLS,
+        ")\n",
+    )
+    for group in 0..(if self.way == Way.Plain then 1 else block_order::GROUPS) {
+        let switches = if self.way == Way.Plain {
+            always
+        } else {
+            let lamps = if group % 2 == 0 then "NO_LAMPS" else "LISTED_LAMPS"
+            fmt(mut allocator, always, "#define SURFACES ", block_order::surfaces_of(group / 2), "u\n#define ", lamps, "\n")
+        }
+        let program = #alloc gl::program(
+            mut allocator,
+            shaders::whole(mut allocator, [switches], shaders::BLOCK_VERT),
+            shaders::whole(mut allocator, [switches, shaders::NOISE, shaders::HAZE], shaders::BLOCK_FRAG),
+        ) orelse return
+        mut self.painters.push(mut allocator, Painter(program = program, frame = FrameUniforms.lookup(mut allocator, program)))
+        #unsafe gl::use_program(program)
+        configure_look(mut allocator, program, assets)
+    }
+    for program in [2]u32[self.shadow_program, self.depth_program] {
+        #unsafe gl::use_program(program)
+        configure_motion(mut allocator, program, assets)
+    }
+}
+
+pub fn delete(self: *Blocks) {
+    #unsafe gl::delete_program(self.shadow_program)
+    #unsafe gl::delete_program(self.depth_program)
+    for painter in &self.painters {
+        #unsafe gl::delete_program(painter.program)
+    }
+    #unsafe gl::delete_buffers(2, &self.buffers[0])
+    #unsafe gl::delete_vertex_arrays(1, &self.vao)
+    #unsafe gl::delete_textures(4, &self.textures[0])
+}
+
+// A program has no place for what its surfaces do not ask for, and the card passes over whatever is set there.
+fn FrameUniforms.lookup(allocator: *mut mem::Allocator, program: u32) -> FrameUniforms {
+    return FrameUniforms(
+        view_proj           = gl::uniform(mut allocator, program, "view_proj"),
+        light_view_proj     = gl::uniform(mut allocator, program, "light_view_proj"),
+        eye                 = gl::uniform(mut allocator, program, "eye"),
+        time_s              = gl::uniform(mut allocator, program, "time_s"),
+        sun_towards         = gl::uniform(mut allocator, program, "sun_towards"),
+        sun_colour          = gl::uniform(mut allocator, program, "sun_colour"),
+        sky_zenith          = gl::uniform(mut allocator, program, "sky_zenith"),
+        sky_horizon         = gl::uniform(mut allocator, program, "sky_horizon"),
+        ambient_above       = gl::uniform(mut allocator, program, "ambient_above"),
+        ambient_below       = gl::uniform(mut allocator, program, "ambient_below"),
+        shadow_tint         = gl::uniform(mut allocator, program, "shadow_tint"),
+        fog_colour          = gl::uniform(mut allocator, program, "fog_colour"),
+        far_land            = gl::uniform(mut allocator, program, "far_land"),
+        fog_range           = gl::uniform(mut allocator, program, "fog_range"),
+        fog_density         = gl::uniform(mut allocator, program, "fog_density"),
+        shadow_strength     = gl::uniform(mut allocator, program, "shadow_strength"),
+        key_visibility      = gl::uniform(mut allocator, program, "key_visibility"),
+        wetness             = gl::uniform(mut allocator, program, "wetness"),
+        night_warmth        = gl::uniform(mut allocator, program, "night_warmth"),
+        env_ground_scale    = gl::uniform(mut allocator, program, "env_ground_scale"),
+        env_cloud_amp       = gl::uniform(mut allocator, program, "env_cloud_amp"),
+        sheen_energy        = gl::uniform(mut allocator, program, "sheen_energy"),
+        point_light_count   = gl::uniform(mut allocator, program, "point_light_count"),
+        point_light_pos     = gl::uniform(mut allocator, program, "point_light_pos[0]"),
+        point_light_col     = gl::uniform(mut allocator, program, "point_light_col[0]"),
+        point_light_shows_m = gl::uniform(mut allocator, program, "point_light_shows_m[0]"),
+    )
+}
+
+fn set_vec3(allocator: *mut mem::Allocator, program: u32, name: Str, v: vecmath::Vec3) {
+    #unsafe gl::uniform3f(gl::uniform(mut allocator, program, name), v.x, v.y, v.z)
+}
+
+fn set_f32(allocator: *mut mem::Allocator, program: u32, name: Str, v: f32) {
+    #unsafe gl::uniform1f(gl::uniform(mut allocator, program, name), v)
+}
+
+fn set_i32(allocator: *mut mem::Allocator, program: u32, name: Str, v: i32) {
+    #unsafe gl::uniform1i(gl::uniform(mut allocator, program, name), v)
+}
+
+// What moves the blocks. Every program that draws them is told the same, or the first pass finds them elsewhere than
+// the others and a hole is seen in their place.
+fn configure_motion(allocator: *mut mem::Allocator, program: u32, assets: *wscene::RenderAssets) {
+    let wind      = assets.rig.idling.wind
+    let env       = assets.rig.idling.environment
+    let speed     = sqrt((wind.speed_x * wind.speed_x) + (wind.speed_z * wind.speed_z))
+    let dir_x     = if speed > 0.001 then wind.speed_x / speed else 0.88
+    let dir_z     = if speed > 0.001 then wind.speed_z / speed else 0.47
+    let sharp_mix = clamp(wind.gust_sharpness - 1.0, 0.0, 1.0)
+    #unsafe gl::uniform4f(gl::uniform(mut allocator, program, "env_wind"), wind.speed_x, wind.speed_z, wind.spatial_freq * 6.2831853, wind.churn_hz)
+    #unsafe gl::uniform4f(gl::uniform(mut allocator, program, "env_gust"), env.scale, env.foliage_sway_m * env.scale, env.foliage_rustle_m * env.scale, sharp_mix)
+    #unsafe gl::uniform4f(gl::uniform(mut allocator, program, "env_cloth"), env.banner_flutter * env.scale, env.standard_flutter * env.scale, dir_x, dir_z)
+    let flame = assets.atmo.flame
+    #unsafe gl::uniform4f(gl::uniform(mut allocator, program, "flame_motion"), flame.flicker_amp_m, flame.flicker_hz, flame.wind_lean_m, 0.0)
+}
+
+// What never changes from frame to frame.
+fn configure_look(allocator: *mut mem::Allocator, program: u32, assets: *wscene::RenderAssets) {
+    let seen   = &assets.seen
+    let preset = &assets.preset
+    let atlas  = &assets.atlas
+    let atmo   = &assets.atmo
+    let stain  = &assets.bloody.stain
+    configure_motion(mut allocator, program, assets)
+    set_f32(mut allocator, program, "lod_scale", 1.0)
+    set_i32(mut allocator, program, "shadow_map",     0)
+    set_i32(mut allocator, program, "face_atlas",     1)
+    set_i32(mut allocator, program, "banner_devices", 2)
+    set_i32(mut allocator, program, "banner_table",   3)
+    set_i32(mut allocator, program, "noise_picture",  4)
+    let layout = assets.heraldry.layout
+    #unsafe gl::uniform2f(gl::uniform(mut allocator, program, "banner_diagonal"), layout.foot, layout.top)
+    #unsafe gl::uniform3f(gl::uniform(mut allocator, program, "banner_upper"), layout.upper.centre.x, layout.upper.centre.y, layout.upper.size)
+    #unsafe gl::uniform3f(gl::uniform(mut allocator, program, "banner_lower"), layout.lower.centre.x, layout.lower.centre.y, layout.lower.size)
+    set_f32(mut allocator, program, "banner_trim", layout.trim)
+    set_i32(mut allocator, program, "banner_field_texel",    i32(banners::Texel.Field))
+    set_i32(mut allocator, program, "banner_division_texel", i32(banners::Texel.Division))
+    set_i32(mut allocator, program, "banner_trim_texel",     i32(banners::Texel.Trim))
+    set_i32(mut allocator, program, "banner_upper_texel",    i32(banners::Texel.Upper))
+    set_i32(mut allocator, program, "banner_lower_texel",    i32(banners::Texel.Lower))
+    set_i32(mut allocator, program, "face_tiles",            #cast(i32, atlas.tiles))
+    set_i32(mut allocator, program, "face_row_offset",       #cast(i32, atlas.row_offset))
+    set_vec3(mut allocator, program, "face_skin_scale",      atlas.skin_scale)
+    set_vec3(mut allocator, program, "face_hollow_ratio",    atlas.hollow_ratio)
+    set_vec3(mut allocator, program, "face_deep_ratio",      atlas.deep_ratio)
+    set_vec3(mut allocator, program, "face_highlight_ratio", atlas.highlight_ratio)
+    set_vec3(mut allocator, program, "face_contour_ratio",   atlas.contour_ratio)
+    set_vec3(mut allocator, program, "face_lip_ratio",       atlas.lip_ratio)
+    set_vec3(mut allocator, program, "face_rosy_ratio",      atlas.rosy_ratio)
+    set_vec3(mut allocator, program, "face_hair_hi_scale",   atlas.hair_highlight_scale)
+    set_vec3(mut allocator, program, "face_hair_hi_lift",    atlas.hair_highlight_lift)
+    set_vec3(mut allocator, program, "face_ink_colour",      atlas.ink_colour)
+    set_vec3(mut allocator, program, "face_eye_white",       atlas.eye_white_colour)
+    for iris_idx in 0..faces::IRIS_COUNT {
+        set_vec3(mut allocator, program, fmt(mut allocator, "face_iris[${iris_idx}]"), atlas.iris_palette[iris_idx])
+    }
+    for hair_idx in 0..faces::HAIR_COUNT {
+        set_vec3(mut allocator, program, fmt(mut allocator, "face_hair_adult[${hair_idx}]"), atlas.hair_adult[hair_idx])
+        set_vec3(mut allocator, program, fmt(mut allocator, "face_hair_youthful[${hair_idx}]"), atlas.hair_youthful[hair_idx])
+        set_vec3(mut allocator, program, fmt(mut allocator, "face_hair_elder[${hair_idx}]"), atlas.hair_elder[hair_idx])
+    }
+    set_f32(mut allocator, program, "horse_side_tint_mix", seen.horses.side_tint_mix)
+    set_vec3(mut allocator, program, "horse_white_mark", seen.horses.white_mark)
+    set_vec3(mut allocator, program, "horse_muzzle",     seen.horses.muzzle)
+    set_vec3(mut allocator, program, "horse_hoof_dark",  seen.horses.hoof_dark)
+    set_vec3(mut allocator, program, "horse_hoof_light", seen.horses.hoof_light)
+    for coat_idx in 0..look::HORSE_COATS {
+        let entry = seen.horses.coats[coat_idx]
+        set_vec3(mut allocator, program, fmt(mut allocator, "horse_coat[${coat_idx}]"), entry.coat)
+        set_vec3(mut allocator, program, fmt(mut allocator, "horse_mane[${coat_idx}]"), entry.mane)
+        set_vec3(mut allocator, program, fmt(mut allocator, "horse_point[${coat_idx}]"), entry.point)
+    }
+    set_f32(mut allocator, program, "tint_variation", seen.tint_variation)
+    set_vec3(mut allocator, program, "ground_dirt", preset.ground_dirt)
+    set_f32(mut allocator, program, "texel_m",           preset.texel_m)
+    set_f32(mut allocator, program, "bevel_m",           preset.bevel_m)
+    set_f32(mut allocator, program, "bevel_strength",    preset.bevel_strength)
+    set_f32(mut allocator, program, "specular_strength", preset.specular_strength)
+    set_f32(mut allocator, program, "rim_strength",      preset.rim_strength)
+    set_f32(mut allocator, program, "body_fill",         preset.body_fill)
+    set_f32(mut allocator, program, "height_ao",         preset.height_ao)
+    set_f32(mut allocator, program, "mud_height_m",      preset.mud_height_m)
+    set_f32(mut allocator, program, "metal_roughness",   preset.metal_roughness)
+    set_f32(mut allocator, program, "wear_strength",     preset.wear_strength)
+    #unsafe gl::uniform4f(gl::uniform(mut allocator, program, "win_params"), atmo.windows.lit_fraction, atmo.windows.stagger_span, atmo.windows.turn_on_width, atmo.windows.night_boost)
+    #unsafe gl::uniform4f(gl::uniform(mut allocator, program, "win_flicker"), atmo.windows.flicker_amp, atmo.windows.flicker_hz, atmo.windows.lantern_boost, 0.0)
+    #unsafe gl::uniform3f(gl::uniform(mut allocator, program, "win_warm_colour"), atmo.windows.warm_colour.x, atmo.windows.warm_colour.y, atmo.windows.warm_colour.z)
+    #unsafe gl::uniform3f(gl::uniform(mut allocator, program, "flame_core"), atmo.flame.core_colour.x, atmo.flame.core_colour.y, atmo.flame.core_colour.z)
+    #unsafe gl::uniform3f(gl::uniform(mut allocator, program, "flame_mid"), atmo.flame.mid_colour.x, atmo.flame.mid_colour.y, atmo.flame.mid_colour.z)
+    #unsafe gl::uniform3f(gl::uniform(mut allocator, program, "flame_tip"), atmo.flame.tip_colour.x, atmo.flame.tip_colour.y, atmo.flame.tip_colour.z)
+    #unsafe gl::uniform1f(gl::uniform(mut allocator, program, "flame_emissive_gain"), atmo.flame.emissive_gain)
+    #unsafe gl::uniform4f(gl::uniform(mut allocator, program, "light_params"), atmo.lights.core_soften_m2, atmo.lights.diffuse_wrap, atmo.lights.ground_grazing_floor, atmo.lights.max_total_radiance)
+    set_vec3(mut allocator, program, "stain_colour", stain.colour)
+    #unsafe gl::uniform4f(gl::uniform(mut allocator, program, "stain_look"), stain.cover, stain.cover_face, stain.patches_per_m, stain.opacity)
+    set_f32(mut allocator, program, "stain_roughness", stain.roughness)
+}
+
+#alloc fn upload_face_atlas(atlas: *faces::Faces) -> u32 {
+    let tex = #alloc gl::gen_texture()
+    #unsafe gl::bind_texture(gl::TEXTURE_2D, tex)
+    #unsafe gl::pixel_store(gl::UNPACK_ALIGNMENT, 1)
+    #alloc #unsafe gl::tex_image_2d(gl::TEXTURE_2D, 0, gl::R8UI, #cast(i32, atlas.atlas_width), #cast(i32, atlas.atlas_height), 0, gl::RED_INTEGER, gl::UNSIGNED_BYTE, atlas.texels.ptr())
+    #unsafe gl::pixel_store(gl::UNPACK_ALIGNMENT, 4)
+    #unsafe gl::tex_parameter(gl::TEXTURE_2D, gl::TEXTURE_MIN_FILTER, gl::NEAREST)
+    #unsafe gl::tex_parameter(gl::TEXTURE_2D, gl::TEXTURE_MAG_FILTER, gl::NEAREST)
+    #unsafe gl::tex_parameter(gl::TEXTURE_2D, gl::TEXTURE_WRAP_S,     gl::CLAMP_TO_EDGE)
+    #unsafe gl::tex_parameter(gl::TEXTURE_2D, gl::TEXTURE_WRAP_T,     gl::CLAMP_TO_EDGE)
+    #unsafe gl::bind_texture(gl::TEXTURE_2D, 0)
+    return tex
+}
+
+#alloc fn upload_integer_texture(internal: u32, format: u32, width: int, height: int, texels: []u8) -> u32 {
+    let tex = #alloc gl::gen_texture()
+    #unsafe gl::bind_texture(gl::TEXTURE_2D, tex)
+    #unsafe gl::pixel_store(gl::UNPACK_ALIGNMENT, 1)
+    #alloc #unsafe gl::tex_image_2d(gl::TEXTURE_2D, 0, internal, #cast(i32, width), #cast(i32, height), 0, format, gl::UNSIGNED_BYTE, texels.ptr())
+    #unsafe gl::pixel_store(gl::UNPACK_ALIGNMENT, 4)
+    #unsafe gl::tex_parameter(gl::TEXTURE_2D, gl::TEXTURE_MIN_FILTER, gl::NEAREST)
+    #unsafe gl::tex_parameter(gl::TEXTURE_2D, gl::TEXTURE_MAG_FILTER, gl::NEAREST)
+    #unsafe gl::tex_parameter(gl::TEXTURE_2D, gl::TEXTURE_WRAP_S,     gl::CLAMP_TO_EDGE)
+    #unsafe gl::tex_parameter(gl::TEXTURE_2D, gl::TEXTURE_WRAP_T,     gl::CLAMP_TO_EDGE)
+    #unsafe gl::bind_texture(gl::TEXTURE_2D, 0)
+    return tex
+}
+
+#alloc fn make_noise_picture(allocator: *mut mem::Allocator) -> u32 {
+    let side = noise::SMOOTH_SIDE
+    let mut texels = Array[u16].with_len(mut allocator, side * side * 2)
+    noise::write_smooth(&mut texels)
+    let tex = #alloc gl::gen_texture()
+    #unsafe gl::bind_texture(gl::TEXTURE_2D, tex)
+    #alloc #unsafe gl::tex_image_2d(gl::TEXTURE_2D, 0, gl::RG16, i32(side), i32(side), 0, gl::RG, gl::UNSIGNED_SHORT, texels.as_bytes())
+    #alloc #unsafe gl::generate_mipmap(gl::TEXTURE_2D)
+    #unsafe gl::tex_parameter(gl::TEXTURE_2D, gl::TEXTURE_MIN_FILTER, gl::LINEAR_MIPMAP_LINEAR)
+    #unsafe gl::tex_parameter(gl::TEXTURE_2D, gl::TEXTURE_MAG_FILTER, gl::LINEAR)
+    #unsafe gl::tex_parameter(gl::TEXTURE_2D, gl::TEXTURE_WRAP_S,     gl::REPEAT)
+    #unsafe gl::tex_parameter(gl::TEXTURE_2D, gl::TEXTURE_WRAP_T,     gl::REPEAT)
+    #unsafe gl::bind_texture(gl::TEXTURE_2D, 0)
+    return tex
+}
+
+#alloc fn make_vao(cube: u32) -> u32 {
+    let vao = #alloc gl::gen_vertex_array()
+    #unsafe gl::bind_vertex_array(vao)
+    #unsafe gl::bind_buffer(gl::ARRAY_BUFFER, cube)
+    gl::attrib_f32(0, 3, FLOATS_PER_CORNER * 4, 0)
+    gl::attrib_f32(1, 3, FLOATS_PER_CORNER * 4, 12)
+    for attribute in 2..8 {
+        #unsafe gl::vertex_attrib_divisor(#cast(u32, attribute), 1)   // one for each block
+    }
+    #unsafe gl::bind_vertex_array(0)
+    return vao
+}
+
+fn cube_corners(allocator: *mut mem::Allocator) -> Array[f32] {
+    let faces = [6][3]vecmath::Vec3[
+        [vecmath::AXIS_X, vecmath::AXIS_Y, vecmath::AXIS_Z],
+        [-vecmath::AXIS_X, vecmath::AXIS_Z, vecmath::AXIS_Y],
+        [vecmath::AXIS_Y, vecmath::AXIS_Z, vecmath::AXIS_X],
+        [-vecmath::AXIS_Y, vecmath::AXIS_X, vecmath::AXIS_Z],
+        [vecmath::AXIS_Z, vecmath::AXIS_X, vecmath::AXIS_Y],
+        [-vecmath::AXIS_Z, vecmath::AXIS_Y, vecmath::AXIS_X],
+    ]
+    let mut out = Array[f32].with_cap(mut allocator, CUBE_VERTICES * FLOATS_PER_CORNER)
+    for face in faces {
+        let normal = face[0]
+        let u      = face[1] * 0.5
+        let v      = face[2] * 0.5
+        let middle = normal * 0.5
+        let quad   = [4]vecmath::Vec3[middle - u - v, middle + u - v, middle + u + v, middle - u + v]
+        for corner in [0, 1, 2, 0, 2, 3] {
+            let p = quad[corner]
+            mut out.extend(mut allocator, [p.x, p.y, p.z, normal.x, normal.y, normal.z])
+        }
+    }
+    return out
+}
+
+// ---- Drawing
+
+// Takes over what the next passes draw: the blocks, put in order, and of the lamps those whose light shows.
+#alloc pub fn bring(self: *mut Blocks, blocks: []pose::Instance, view: *frame_plan::View, lights: *atmosphere::PointLightUpload, scratch: *mut mem::Allocator) {
+    let showing = block_order::Lamps.that_show(lights, &view.light, self.soften_m2, self.wind_m)
+    let ordered = block_order::Ordered.of(blocks, view, &showing, self.wind_m, mut scratch)
+    #unsafe gl::bind_buffer(gl::ARRAY_BUFFER, self.buffers[1])
+    #alloc #unsafe gl::buffer_data(gl::ARRAY_BUFFER, ordered.blocks.byte_size(), ordered.blocks.as_bytes(), gl::STREAM_DRAW)
+    set self.upto  = ordered.upto
+    set self.count = ordered.blocks.len()
+    set self.lamps = if self.way == Way.Plain then block_order::Lamps.all(lights) else showing
+}
+
+// Draws the blocks into the shadow map at hand.
+pub fn cast_shadows(self: *Blocks, view: *frame_plan::View) {
+    #unsafe gl::use_program(self.shadow_program)
+    #unsafe gl::uniform_matrix4fv(self.shadow.view_proj, 1, 0, &view.sun_box.view_proj.elements[0])
+    #unsafe gl::uniform1f(self.shadow.time_s, view.time_s)
+    self.draw_part(0, self.count)
+}
+
+// Draws the blocks that one sees into the target at hand, the shadow map being on the first texture unit with a sampler
+// that compares. A block that
+// lies just as deep as one drawn before it goes over it, as the depths are there already.
+pub fn draw(self: *Blocks, view: *frame_plan::View) {
+    let upto = if self.way == Way.Plain {
+        [block_order::GROUPS]int(fill = self.count)
+    } else {
+        #unsafe gl::color_mask(0, 0, 0, 0)
+        #unsafe gl::use_program(self.depth_program)
+        #unsafe gl::uniform_matrix4fv(self.depth.view_proj, 1, 0, &view.camera.view_proj.elements[0])
+        #unsafe gl::uniform1f(self.depth.time_s, view.time_s)
+        self.draw_part(0, self.upto[block_order::GROUPS - 1])
+        #unsafe gl::color_mask(1, 1, 1, 1)
+        #unsafe gl::depth_mask(0)
+        self.upto
+    }
+
+    // Of two faces in one place the later block's is seen, either way.
+    #unsafe gl::depth_func(gl::LEQUAL)
+    for nth, texture in self.textures {
+        #unsafe gl::active_texture(gl::TEXTURE1 + u32(nth))
+        #unsafe gl::bind_texture(gl::TEXTURE_2D, texture)
+    }
+    let mut from = 0
+    for group, painter in &self.painters {
+        if upto[group] > from {
+            #unsafe gl::use_program(painter.program)
+            tell_frame(&painter.frame, view, &self.lamps)
+            self.draw_part(from, upto[group])
+        }
+        set from = upto[group]
+    }
+    #unsafe gl::depth_mask(1)
+    #unsafe gl::depth_func(gl::LESS)
+}
+
+fn tell_frame(at: *FrameUniforms, view: *frame_plan::View, lamps: *block_order::Lamps) {
+    let light = &view.light
+    #unsafe gl::uniform_matrix4fv(at.view_proj, 1, 0, &view.camera.view_proj.elements[0])
+    #unsafe gl::uniform_matrix4fv(at.light_view_proj, 1, 0, &view.sun_box.view_proj.elements[0])
+    #unsafe gl::uniform3f(at.eye, view.camera.eye.x, view.camera.eye.y, view.camera.eye.z)
+    #unsafe gl::uniform1f(at.time_s, view.time_s)
+    #unsafe gl::uniform3f(at.sun_towards,   light.key_dir.x,       light.key_dir.y,       light.key_dir.z)
+    #unsafe gl::uniform3f(at.sun_colour,    light.key_colour.x,    light.key_colour.y,    light.key_colour.z)
+    #unsafe gl::uniform3f(at.sky_zenith,    light.sky_zenith.x,    light.sky_zenith.y,    light.sky_zenith.z)
+    #unsafe gl::uniform3f(at.sky_horizon,   light.sky_horizon.x,   light.sky_horizon.y,   light.sky_horizon.z)
+    #unsafe gl::uniform3f(at.ambient_above, light.ambient_above.x, light.ambient_above.y, light.ambient_above.z)
+    #unsafe gl::uniform3f(at.ambient_below, light.ambient_below.x, light.ambient_below.y, light.ambient_below.z)
+    #unsafe gl::uniform3f(at.shadow_tint,   light.shadow_tint.x,   light.shadow_tint.y,   light.shadow_tint.z)
+    #unsafe gl::uniform3f(at.fog_colour,    light.fog_colour.x,    light.fog_colour.y,    light.fog_colour.z)
+    #unsafe gl::uniform3f(at.far_land,      light.far_land.x,      light.far_land.y,      light.far_land.z)
+    #unsafe gl::uniform2f(at.fog_range, light.fog_start_m, light.fog_end_m)
+    #unsafe gl::uniform1f(at.fog_density,      light.fog_density)
+    #unsafe gl::uniform1f(at.shadow_strength,  view.shadow_strength)
+    #unsafe gl::uniform1f(at.key_visibility,   light.key_visibility)
+    #unsafe gl::uniform1f(at.wetness,          light.wetness)
+    #unsafe gl::uniform1f(at.night_warmth,     light.night_warmth)
+    #unsafe gl::uniform1f(at.env_ground_scale, light.env_ground_scale)
+    #unsafe gl::uniform1f(at.env_cloud_amp,    light.env_cloud_amp)
+    #unsafe gl::uniform1f(at.sheen_energy,     light.sheen_energy)
+    #unsafe gl::uniform1i(at.point_light_count, #cast(i32, lamps.count))
+    if lamps.count > 0 {
+        #unsafe gl::uniform4fv(at.point_light_pos, #cast(i32, lamps.count), &lamps.pos[0])
+        #unsafe gl::uniform4fv(at.point_light_col, #cast(i32, lamps.count), &lamps.col[0])
+        #unsafe gl::uniform1fv(at.point_light_shows_m, #cast(i32, lamps.count), &lamps.shows_m[0])
+    }
+}
+
+// Those of the frame's blocks from the one numbered `from` up to `upto`. OpenGL 3.3 cannot begin among the instances, so
+// the array is told where they begin.
+fn draw_part(self: *Blocks, from: int, upto: int) {
+    #unsafe gl::bind_vertex_array(self.vao)
+    #unsafe gl::bind_buffer(gl::ARRAY_BUFFER, self.buffers[1])
+    let stride = #sizeof(pose::Instance)
+    let first  = from * stride
+    for row in 0..3 {
+        gl::attrib_f32(#cast(u32, 2 + row), 4, stride, first + (row * 16))
+    }
+    gl::attrib_u8n(5, 4, stride, first + 48)
+    #unsafe gl::vertex_attrib_i_pointer(6, 1, gl::UNSIGNED_INT, #cast(i32, stride), #cast(*u8, first + 52))
+    #unsafe gl::enable_vertex_attrib_array(6)
+    gl::attrib_f32(7, 1, stride, first + 56)
+    #unsafe gl::draw_arrays_instanced(gl::TRIANGLES, 0, #cast(i32, CUBE_VERTICES), #cast(i32, upto - from))
+}
