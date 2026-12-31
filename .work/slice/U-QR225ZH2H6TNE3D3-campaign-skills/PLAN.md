@@ -16,7 +16,7 @@ done before step 2, since both need only step 1.
 - [x] 1. One list: `battle_skill` on a pack's skill, the battle's skill rules read with the pack and in the content digest, no
       cap, no factors; the highest Scouting kept; both packs, both help pages, the bench's made land, `world_create`, the save.
       Outcomes change only where a cap or a factor did something.
-- [ ] 2. The function that raises a score, its cause, what it renews, the state digest, the save, and the row that tells a
+- [x] 2. The function that raises a score, its cause, what it renews, the state digest, the save, and the row that tells a
       company's seats. Nothing in play calls it yet; the tests do. When a score rises the highest Scouting is raised with a
       `max`, never by a scan. A save refuses a score above `SCORE_MOST`, so a test shows that 10,000 battles of the most
       work that one may count, at the fastest pace a pack may set, stay below that.
