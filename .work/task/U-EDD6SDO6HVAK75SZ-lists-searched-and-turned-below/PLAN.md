@@ -13,7 +13,7 @@ The check builds with `--deny-warnings`: an unused function or parameter fails, 
   - `test_a_turned_page_begins_in_view_wherever_it_scrolls`: one list for each kind of area: the settlements (their own), the debts under some pins (the ledger), the goods of a town (the town's, shared), the table of the goods in the help (the help page's). Each with three pages, of which the first two are higher than the area; a land with 60 goods does for the last two. For each: the area scrolled to where the lower set is in view, and first that `scroll_of` it is not 0. Turned from below, the scroll has changed, the head lies within the area, and the lower set does not. Turned from above with the head in view, the scroll is what it was, but 0 where the area is its own. Catches an area that is named wrongly, a jump to the top of the ledger, and a view left at the end.
   - `test_a_list_of_about_a_page` also asks for the lower set: none up to 25, both at 26.
 
-- [ ] **2. A second press** (`palette.pmr`, `panels.pmr`, `main.pmr`, `lists_test.pmr`)
+- [x] **2. A second press** (`palette.pmr`, `panels.pmr`, `main.pmr`, `lists_test.pmr`)
   - `TurnWait`, `CampaignUiState.turn_wait`, `press_held_back`, `now_s`, `let_through`. `PageTurn` gets the id of the button; `build` starts the wait for a turned page, at the pointer and at `ui_state.now_s`, and ends it when `lists.rows` of its list is 0. The rule of `let_through`, in this order:
     1. `now_s` is noted in `ui_state`. The wait is over when `now_s - since_s` is more than 0.30, or with `pointer.cancel`;
     2. on `pointer.pressed`: `press_held_back` is whether there is a wait, the place is within its 12 units, and its button is not under the pointer. If held back, `since_s` is `now_s`;
