@@ -22,7 +22,7 @@ Title "Horse and Sword". At the foot "Options ({key})" and "Quit". When there is
 
 **Everything is loaded before the screen shows**, the warm-up frame too, as it is before a battle today. A press then begins at once, and the wait for the shaders stays in one place, whatever becomes of it (B-DE43ADGDZOQLPFN4).
 
-**What a window can hold bounds its texts.** The program's own words may have a path or a name of any length in them. Line ends and runs of blanks in them become one blank, an explanation is cut to 320 characters and the program's reason to 100, and in both a word longer than 24 is parted after each 24th, since the layout breaks none. With that the tallest page, in the widest letters the font has, stands whole in a window of 800 by 600, the smallest the options screen is held to. The console has every word.
+**What a window can hold bounds its texts.** The program's own words may have a path or a name of any length in them. Line ends and runs of blanks in them become one blank, an explanation is cut to 320 characters and the program's reason to 100, and in both a word longer than 24 is parted after each 24th, since the layout breaks none. With that the tallest page stands whole in a window of 800 by 600, the smallest the options screen is held to, with words and paths such as people have; 320 of the font's widest letter would not, and nobody has a path of those. The console has every word.
 
 ## Join
 
@@ -74,7 +74,7 @@ Title "Host a battle". The page has, in this order:
 | Friends at home | the line with this computer's address in its own network | Copy |
 | *without that address* | The game could not find this computer's address in your network. Copy it from the network settings, then press Paste. | Paste |
 | | For friends outside, your router must send UDP port 7777 to this computer, {address}. Some providers give a home no address that can be reached from outside. Ask yours for a public IPv4 address then. | |
-| Your address outside | Search the web for "my IP address", copy the four numbers with dots between them, then press Paste. | Paste |
+| Your address | Search the web for "my IP address", copy the four numbers with dots between them, then press Paste. | Paste |
 | *once pasted* | {address}. Paste again if it changes. | Paste |
 | Friends outside, *once that is pasted* | the line with that address | Copy |
 
@@ -84,7 +84,7 @@ Without an address at home the router's sentence ends at "to this computer". At 
 - **The address at home** the game asks of the system each time the page opens, since a computer moves between networks: the one it would speak to the internet from. Nothing is sent for it. Without one the battle can begin all the same, as a network at home may have no way out. With a VPN or two networks it can be the wrong one, which the player text tells, and Paste mends.
 - **The address on the internet** only somebody outside can tell. It is asked for again at each start of the game: an address that has changed since looks right, and friends would wait at it with nobody knowing why.
 - **Paste takes either kind.** An address of a home (`udp::at_home`) takes the place of the one for friends at home, and holds until the game closes; any other is the one for friends outside. One button that knows the difference needs no explaining.
-- **What is taken of a pasted text:** the one word that is four numbers with dots, however often it stands there, and is not of the loopback, 0.0.0.0 or from 224.0.0.0 up. Else its row says "Copy one address, such as 203.0.113.7, then press Paste.", and the address from before stays.
+- **What is taken of a pasted text:** the one word that is four numbers with dots, however often it stands there, and is not of the loopback, 0.0.0.0 or from 224.0.0.0 up. Else its row says "What you copied is no address. Copy the four numbers with dots between them, then press Paste.", and the address from before stays.
 
 If port 7777 cannot be had, the player is back on the first page:
 
