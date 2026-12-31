@@ -39,9 +39,13 @@ step 6), and "in this slice" to `horse` adds a step after 7.
             coloured cloak go from these avatars. Test: a bout with 8 seats in 8 mixes; time and memory of loading a
             battle on deb38.lan, against step 2; about 20 pictures for the owner.
       Needs: 2. May run beside 4 to 6.
-- [ ] 4. **Campaign.** Merge main into `campaign-spike`, and that into this branch. `BaseContent` keeps items and grades,
-      `build_battle` takes `own_kits` and hashes them with the scenario.
-      Test: a battle built from a file and the same one built by `build_battle` have equal entries; `mise run check`.
+- [ ] 4. **Campaign.** Merge main into `campaign-spike`, and that into this branch. `BaseContent` keeps items, grades and the
+      table of units with the outfits and the `fighter`, since `Wear` has to ask what the battle will ask: one public function gives an
+      entry with its body for a kit, or the reason there is none (rules, body, reach, drawn reach). `build_battle` takes `own_kits` and
+      hashes them with the scenario; `validate_dynamic_scenario` checks group, member and the limit of 8, which today only the reader
+      of a file does.
+      Test: a battle built from a file and the same one built by `build_battle` have equal entries; each kit the battle
+      refuses is refused by that function, for the same reason; `mise run check`.
       Needs: 2, and the skills slice merged.
 - [ ] 5. **Campaign.** Gear as goods: `gear` on a good, a place lists only what it has, the company's store, `worn` on a person,
       `Wear` and `TakeOff`, `society.json`, save, state digest, the rows to the company's seats. Few goods, in both packs.
