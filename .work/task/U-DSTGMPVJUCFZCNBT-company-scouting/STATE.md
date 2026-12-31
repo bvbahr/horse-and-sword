@@ -39,8 +39,7 @@ Out: drawing any of it beside the Sight tab's figure (step 7), starting values a
 ## Next
 <!-- The cursor of the unit being worked: what is about to happen, and for a held unit the reason first.
      Rewrite it freely. A unit with open children keeps none: its present is its children. -->
-Built on branch `campaign-skills-scouting`. Next: the days timed before and after on the measuring host, main merged in, the
-check and the smoke on that, and an independent review.
+Built, merged with `campaign-spike`, checked and timed. Next: the verification of the mends, then into `campaign-skills`.
 
 ## Evidence
 <!-- Proof against success_criteria: test runs, commits, measurements. -->
@@ -63,9 +62,18 @@ two players.
    whose players learn from meetings too.
 5. The packs: `test_the_loader_wants_a_meeting_to_be_worth_more_to_whoever_saw_first` on both packs, with values missing, out of
    bounds and out of order. The code asks for `content.scouting_skill`.
-6. `mise run check` passed on 6240db03 (838 tests of core, 399 of the client), and `mise run run:campaign-smoke` on 525b49c4
-   at the first try, between which only a test changed.
-   Both ran on the branch before main was merged in; the review is open.
+6. `mise run check` passed on 5a9e4ad8, which holds `campaign-spike` 99e5efcb and all mends (853 tests of core, 428 of the
+   client, 105 of the campaign's client), and `mise run run:campaign-smoke` at the first try there.
+   A first independent review of 41348ebf..5646243c found nothing at medium or above and three low findings, all of tests. They
+   are mended in 9600fd55 and 5060c461; the row that says the wrong thing of who saw whom first now fails
+   `test_view_tells_skills_to_the_company_alone`.
+   The picture tests passed under seven paces of learning, and over 30 seeds each with no difference between host and client.
+   Those seeds had shown one that is older than this task: a band that creeps on by a millimetre a minute marched for one and
+   stood for the other. d631ec53 mends it (`is_march`), with
+   `test_only_who_goes_at_the_pace_of_a_march_is_shown_to_march`.
+
+Time, on deb38 in 40 runs by turns of 41348ebf and a4ec5e9e: the slowest day's median 89.25 ms before and 89.04 after, the mean
+83.48 and 83.30. `bench-net --verify` passed before and after. Logs on the shelf, `campaign-spike/evidence/2026-12-31-scouting-*`.
 
 ## Harvest
 <!-- Candidates found along the way. Finalize promotes or drops every unchecked item:
@@ -74,10 +82,12 @@ two players.
      - [ ] backlog: …    → record backlog
      - [ ] process: …    → retrospective (change the process, or drop it)
 -->
-- [ ] learning: a test that waits for news of a world in a loop hangs once that world stands at an encounter or its aftermath,
+- [x] learning: a test that waits for news of a world in a loop hangs once that world stands at an encounter or its aftermath,
       where nothing moves until a player orders something. `test_transport_goes_on_after_the_road_was_cut` was free of it only as
       long as its random course happened not to end there, and any change to what the world does moves that course.
-- [ ] learning: a test that puts a party somewhere by hand has to call `rebuild_derived_caches` before it saves, or the reloaded
+- [x] learning: a test that puts a party somewhere by hand has to call `rebuild_derived_caches` before it saves, or the reloaded
       world, whose caches are made anew, goes on differently, a day later and far from the cause.
-- [ ] backlog: a player whose character is not with the company is told no skills of those who are, so their Sight tab reckons with
+- [x] backlog: a player whose character is not with the company is told no skills of those who are, so their Sight tab reckons with
       the pack's scores and may show another Scouting than the range beside it goes by, which the host tells.
+- [x] learning: a random course moves with whatever the world does, so such a test is tried over many seeds. Recorded as
+      L-GO3UXRSTZW5XNQAK, the two above as L-ZDITKLGKJ6GBKWC4 and L-3CDQL4MYHLIATCGG, the backlog item as B-L7F6VEV3W2DQJ4VJ.
