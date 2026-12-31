@@ -33,15 +33,17 @@ Out: how he is drawn (`U-3YBTGW5EPMWV2GNU`); how lancers ride; his blows through
 
 
 ## Next
-Built and under review by someone fresh, with every gate running on `ee186e54` (main merged in). Then it lands.
+Reviewed and sound to land; every gate passes on `ee186e54` (main merged in), the sim gate runs. Two tests are being added (a lancer has no lead; the hand is that of the weapon in use), then `mise run check` once more and it lands.
 
 ## Evidence
 By the coder, on `92c43d53` (scripts and outputs in `gpc21:/scratch/agent2/horse-and-sword/U-44E6I6ZN3MVDYKWH-coder1/`):
 - Sword's side, others as before: tests; with lances only, two battles of 5,400 ticks and one of 1,800 have main's digests.
 - Saves: the side is read from the line he charges along, which was saved already, so there is no field for it. A test saves on every tick of a charge, 67 and 43 saves, and plays each on for up to 60 ticks; in `coop`, `tactical_flank` and `army_asymmetric` 540 saves, 151 with a sword rider in mid-charge, none unlike.
 - Blows home per bout of 60 s, main and now: lancer 3.48 and 3.49; sword rider 8.38 and 7.22 (864 bouts each, standard error 0.05 to 0.08); on foot straight on at 1.2 / 1.6 / 2.0 m/s 11.32 / 10.63 / 8.49 and 11.23 / 10.90 / 8.83; on foot toward the sword hand 10.14 / 5.80 / 0.31 and 12.03 / 10.48 / 6.30.
-- Why fewer on sword riders: on main half of the pairs aim for the same side of the field, ride into one another and both hit. Now they pass at about 1 m; where a blow goes is fixed as the swing starts, so the foe is 65 to 73 degrees aside as it falls, and its arc reaches 60.
-- A man on foot toward the sword hand is reached in 100 / 90 / 73 % of rides (main 70 / 50 / 43).
+- Why fewer on sword riders in staged pairs, confirmed by the review: riders whose numbers are one odd and one even aim for the same side of the field on main, ride into one another and both hit. Now they pass at about 1 m, right to right, and where a blow goes is fixed as the swing starts, from the way the foe rides then, while he still turns onto his line: as it falls he is 66 degrees aside in the middle case, and its arc reaches 60. Pairs of the same parity lose little (8.15 and 7.88); over all pairs it is about 9 % fewer.
+- In battles it is the other way round (the review, 21 battles with the bearers as shipped): of the blows begun in a charge at riders 45 of 125 come home, on main 23 of 85. Those that miss there fall short (58 %, main 65 %) and seldom go past the arc (6 %, main 7 %). A part of them is braked by the leash to his place in the formation (6 m) during the wind-up, which the prediction does not foresee; what stops the rest short is not known.
+- In whole battles he passes with the foe on the sword's side as often as on main, 52 % of 24 battles' passes within 1.6 m, as the owner's question said it would be: only 1 to 5 % of charges ride straight at a man, and in the others the nearer side stays.
+- He comes within 1.6 m of a man on foot who goes toward the sword hand in 100 / 90 / 73 % of rides (main 70 / 50 / 43); the first ride's blow lands on the man or his guard in 22 / 21 / 16 % (main 18 / 16 / 12).
 - 16 breakages, each caught by a test; the crush and `tactical_flank` take as long as on main (deb38, clang).
 
 ## Harvest
@@ -53,4 +55,5 @@ By the coder, on `92c43d53` (scripts and outputs in `gpc21:/scratch/agent2/horse
 -->
 - [ ] decision: the side of a charge is read from the line he charges along, on every tick; nothing is kept or saved for it
 - [ ] learning: a program built by hand outside the `mise` tasks is built with gcc, since `CC` is empty there, and showed a branch 5 % slower that clang shows as fast as main
-- [ ] backlog: aim the blow of a charge at where the foe will be as it falls. In 288 bouts it gave 8.79 blows home on sword riders and 5.79 on lancers (main 8.38 and 3.48), so it makes him much stronger against lancers; untested on men on foot and by eye. Needs the owner (balance)
+- [ ] backlog: aim the blow of a charge at where the foe will be as it falls. In 288 bouts it gave 8.79 blows home on sword riders and 5.79 on lancers (main 8.38 and 3.48), so it makes him much stronger against lancers; untested on men on foot and by eye. It does nothing for the blows that fall short, which are most of those that miss in battles: find what stops them, the leash (`leash_engage_m`) among it. Needs the owner (balance)
+- [ ] backlog: `has_room` in `core/battle/sim.pmr` asks where comrades stand now about a place he comes to a second later, so a quarter to two fifths of its answers are wrong by then; carry them on by the same time, or drop the rule. And a rider could take the sword's side whenever he sets out (61 to 63 % of passes in battles, 52 now): the owner's call, since the man already to one side stays there by the owner's word
