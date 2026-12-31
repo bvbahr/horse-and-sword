@@ -85,7 +85,7 @@ rules: one garment a slot, no shield with a two-handed weapon. Beyond that, for 
   to players in the order of the company's stacks, and one is split only while there are fewer groups than players
   (`battle_spec.pmr#build_campaign_battle_spec`). So with one kind of foot soldier and riders the second player would lead the
   riders on foot, and the riders would keep to that player's pace. Foot groups are therefore split until every player has one,
-  before a group of riders is given to anybody; only a company of nothing but riders puts a character on foot among them.
+  before a group of riders is given to anybody. With fewer men on foot than players the rest lead riders, on foot themselves.
 - `kit_matches_layout`, the bearer's one-handed weapon and the charge's reach stay rules for a troop's sets and captain. They
   exist because a formation's drill counts on them; one fighter breaks none of them. The check that a weapon's reach fits the
   drawn body (`reach.pmr#check_weapon_reaches`) applies to own kits too.

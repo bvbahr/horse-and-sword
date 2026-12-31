@@ -24,7 +24,7 @@ step 6), and "in this slice" to `horse` adds a step after 7.
       `serve.pmr#BattleResult.capture`, `ai.pmr#Commander.make`, `content.pmr` (the checks of a scenario, and the one of a
       weapon's reach against the widest body, which goes over troops only), `client/served.pmr` (the mask of bows, `Member`),
       `client/observer.pmr` (the outfit it draws, and its corpses), `world.pmr#retune` (another number of own kits, a changed
-      `fighter`). The body is the standing one of a set with the same items; a kit without one is refused, by name.
+      `fighter`). The body is the standing one of a set or a captain with the same items; a kit without one is refused, by name.
       Test: host and client agree on the entry of every agent through joining, falling, taking over, leaving, rejoining and
       a save read back; an AI-led fighter keeps their kit and never bears the standard; a
       fighter in a rabble starts with the fighter's whole health; two seats in one group; a new scenario
@@ -55,7 +55,7 @@ step 6), and "in this slice" to `horse` adds a step after 7.
       skills slice.
       Test: a spec through its wire form builds the same digest; the seat's body has the worn weapon's damage and the armour of
       all pieces; only seat 1 connected; two players, one kind of foot soldier and riders: both
-      lead men on foot; a character who leaves and comes back in the same battle; a change of weapon between
+      lead men on foot; one man on foot, riders and two players: the battle is still fought; a character who leaves and comes back in the same battle; a change of weapon between
       two battles moves the practice to the other kind.
       Needs: 5.
 - [ ] 7. **Campaign.** The Gear page, gear under its own heading in market and spoils, the lines in the chronicle, Help.
