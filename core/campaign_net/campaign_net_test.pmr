@@ -6,14 +6,18 @@ import "std/path" as paths
 import "std/thread"
 import "std/time"
 import "../battle/content" as battle_content
+import "../battle/melee"
 import "../bytes"
 import "../campaign_save" as csave
 import "../campaign_world" as cw
 import "../net/content" as net_content
 import "../net/cookie"
+import "../net/fight"
 import "../net/handshake"
+import "../net/predict"
 import "../net/serve"
 import "../net/udp"
+import "../net/uplink"
 
 let ALDER = 0
 
@@ -970,6 +974,8 @@ own struct Fighter {
     refusals: int,
     news:     int,
     seat:     int,   // -1 until the battle's host takes them in
+    events:   int,   // what they have done with their weapon
+    wounded:  int,   // the newest of these by which they wounded somebody, as the host says; 0 for none
 }
 
 // The company face to face with raiders, and what a client needs to take part in the battle that comes of it.
@@ -1100,6 +1106,8 @@ fn come_to_battle(field: *mut Battlefield, player: int) -> int {
         refusals = 0,
         news     = 0,
         seat     = -1,
+        events   = 0,
+        wounded  = 0,
     ))
     return field.fighters.len() - 1
 }
@@ -1123,8 +1131,19 @@ fn listen(fighter: *mut Fighter, frame: *mut mem::Allocator) {
                 set fighter.cookie = heard.value
             }
             Accepted => set fighter.seat = heard.value.seat
-            News     => set fighter.news += 1
-            Ended    => {}
+            News     => {
+                set fighter.news += 1
+                if let down = fight::Down.decode(mut frame, heard.value) {
+                    for verdict in down.verdicts {
+                        set fighter.wounded = if verdict.fate == fight::Fate.Hit {
+                            max(fighter.wounded, verdict.id)
+                        } else {
+                            fighter.wounded
+                        }
+                    }
+                }
+            }
+            Ended => {}
         }
     }
 }
@@ -1173,6 +1192,34 @@ fn knock(field: *mut Battlefield, who: int, digest: u64, key: u64) {
     }
     for player in 0..players {
         let _who = #alloc enter_battle(mut field, player)
+    }
+}
+
+// Draws a player's weapon back and lets it go at once, the way their character faces. Each time it is by another aim, since
+// a weapon does not offer all of them, and what comes too soon after the last blow does nothing. It confirms the tick the
+// battle is at, since the host tells nothing of the fight to a player who does not seem to hear it.
+fn strike(field: *mut Battlefield, who: int, key: u64) {
+    let mut frame   = mut field.game.play.frame.allocator()
+    let mut fighter = &mut field.fighters[who]
+    let spec    = field.game.server.host.battle_spec orelse panic("there is no battle")
+    let turn    = f64(spec.groups[spec.seat_assignments[fighter.seat].formation].heading_rad)
+    let aim     = (fighter.events / 2) % melee::AIMS_MOST
+    let stamp   = field.stepper.done.load()
+    let drawn   = uplink::Event(id = fighter.events + 1, kind = uplink::EventKind.Cock, aim = aim, stamp = stamp, face = 0, x_steps = 0, y_steps = 0)
+    let blow    = uplink::Event(id = fighter.events + 2, kind = uplink::EventKind.Blow, aim = aim, stamp = stamp, face = melee::face_of(f32(cos(turn)), f32(sin(turn))), x_steps = 0, y_steps = 0)
+    let command = uplink::Command(
+        newest   = 0,
+        steers   = Array[predict::Steer].with_len(&mut frame, 0),
+        orders   = Array[uplink::Order].with_len(&mut frame, 0),
+        acks     = Array[uplink::Ack].from(&mut frame, [uplink::Ack(tick = stamp, first_block = 0, blocks = 0)]),
+        turn_ack = 0,
+        fight    = uplink::Fight(seen = stamp, verdict_ack = 0, events = Array[uplink::Event].from(&mut frame, [drawn, blow])),
+        stance   = uplink::CALM,
+    )
+    set fighter.events += 2
+    let said = uplink::encode(&command, &mut frame)
+    udp::send(&fighter.socket, &mut frame, fighter.host, handshake::frame_command(&mut frame, handshake::VERSION, key, said)) orelse err {
+        panic("the battle's link is broken: ${err}")
     }
 }
 
@@ -1234,6 +1281,7 @@ fn battle_has_ended(field: *Battlefield) -> bool {
         #alloc check_all_are_told(mut game)
         assert(host.battle_phase == BattlePhase.Idle and host.battle_reconciled_count == 1, "the battle must have come to its end")
         assert(host.world.aftermath.active and host.world.aftermath.verdict == cw::BattleVerdict.PlayerWon, "the spoils must wait")
+        assert(host.world.aftermath.learned.len() == 0, "somebody learned from a battle in which no player struck a blow")
         assert(game.play.clients[0].mirror.invite.battle_gen == 0, "the invitation must be gone")
     })
 }
@@ -1436,6 +1484,70 @@ fn check_encounter_waits(field: *Battlefield) {
         #alloc go_until(mut game, "the battle to end", { host.battle_phase == BattlePhase.Idle })
         #alloc check_all_are_told(mut game)
     })
+}
+
+// How much work the blows in the result of the host's battle are. A battle that was left has none until the host stops it.
+fn work_told(host: *CampaignHost) -> ?f64 {
+    let slot   = host.battle_slot orelse panic("the battle has no slot")
+    let result = slot.result_slot orelse return none
+    let growth = host.world.content.skill_growth
+    let mut work = 0.0
+    for tally in &result.tallies {
+        set work += growth.foe_work * (tally.landed_worth + (growth.stopped_part * tally.stopped_worth))
+    }
+    return work
+}
+
+// The first player's character stands alone against raiders, who have to come to them, and strikes until the battle is
+// decided, or until a blow has wounded somebody and the company withdraws. Then they are better at it, and are told so.
+#alloc fn check_a_fighter_learns(withdraws: bool) {
+    #alloc on_a_battlefield(seats = 1, guards = 1, raiders = 2, { mut field =>
+        let mut game = field.game
+        let host   = &game.server.host
+        let person = cw::seat_person(&host.world, 0)
+        let skill  = cw::blade_skill(&host.world)
+        let before = cw::skill_score(&host.world, person, skill)
+        #alloc call_to_battle(mut field)
+        let key = game.play.clients[0].mirror.invite.battle_key
+        #alloc open_battle(mut field)
+        let bridge = battle_bridge(mut field)
+        while not (withdraws and field.fighters[0].wounded > 0) and not bridge.decided.load() and not bridge.at_deciding_commit.load() {
+            assert(field.stepper.done.load() < 6000, "nothing comes of the battle")
+            strike(mut field, 0, key)
+            #alloc fight_on(mut field, 5)
+            let mut frame = mut game.play.frame.allocator()
+            listen(&mut field.fighters[0], &mut frame)
+        }
+
+        let told = work_told(host)
+        assert((told == none) == withdraws, "the battle's result tells of ${told}")
+        #alloc say_finished(mut field, 0, retreated = withdraws)
+        #alloc go_until(mut game, "the battle to end", { host.battle_phase == BattlePhase.Idle })
+        #alloc check_all_are_told(mut game)
+
+        let after = &host.world.aftermath
+        assert(host.battle_reconciled_count == 1 and (after.verdict == cw::BattleVerdict.Withdrew) == withdraws, "the battle ended as ${after.verdict}")
+        assert(after.learned.len() == 1 and after.learned[0].person_id == person and after.learned[0].skill_id == skill, "the battle taught ${after.learned}")
+        let lesson = after.learned[0]
+        let cause  = lesson.growth.cause
+        if cause as cw::GrowthCause.{
+            Battle => assert((cause.blows_landed + cause.blows_stopped > 0) and (not withdraws or cause.blows_landed > 0), "they learned from ${lesson}")
+        }
+        assert(told == none or told == some(lesson.growth.work), "blows worth ${told} taught ${lesson}")
+        assert(lesson.growth.score_before == before and lesson.score_after > before, "a score of ${before} grew by ${lesson}")
+        for world in [&host.world, &game.play.clients[0].mirror.world] {
+            assert(cw::skill_score(world, person, skill) == lesson.score_after, "the score is ${cw::skill_score(world, person, skill)} after ${lesson}")
+            assert(world.aftermath.learned.len() == 1, "an aftermath tells of ${world.aftermath.learned.len()} lessons")
+        }
+    })
+}
+
+#alloc fn test_battle_makes_who_strikes_in_it_better() {
+    #alloc check_a_fighter_learns(withdraws = false)
+}
+
+#alloc fn test_battle_that_is_left_makes_who_struck_in_it_better() {
+    #alloc check_a_fighter_learns(withdraws = true)
 }
 
 #alloc fn test_battle_is_left_only_when_all_want_to() {
