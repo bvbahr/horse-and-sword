@@ -18,6 +18,7 @@ Make a crowded frame cost about half, so that a weak laptop has room for the sha
 
 ## Scope
 In: the five speed changes that were tried and measured in U-PMO5ZUSRPEV57FQX, built anew to the project's rules with tests
+Order, one task each, reviewed and landed one by one: (1) the sky last and no outline target without ink; (2) blocks from a buffer texture, three faces each; (3) posing on several threads, then nearest first, which needs its placing step.
 Out: the shadows, the grass and the glow; a block shader in parts (B-QK2QSKFZ2LS5FMKJ); what lying blood costs (B-FPU4Q7PRY24WBRDJ)
 
 ## Context & constraints
@@ -25,10 +26,8 @@ Out: the shadows, the grass and the glow; a block shader in parts (B-QK2QSKFZ2LS
 - D-BL4EQ7G7ZG3F3M3I and D-BVLTGV3LTDOXIAG7 set the limits and the hosts. rob1 is measured under its lock (L-LMYAORUVHO3EOSPP), and its two chips as L-IQDG4DGGZLUJTBTG says.
 - L-4JVKHUTOUMHGEHVO: the memory that the threads write to decides what the card pays. L-PUYFYANPURGO4E47: compare two ways within one frame.
 - The campaign draws through the same block program on its own branch (U-KP5QYBLBPWI2HXXB) and waits for nothing here: its lamp list works with either way of handing over a block. Tell its session when the buffer texture has landed, since it moves its own drawing over then.
+- The campaign's own renderer draws with SKY_VERT and POST_FRAG too, so a change to either is told to its session before it lands. It splits the block shader in client/shaders.pmr (P3.4, branch campaign-p3-programs) while the buffer texture changes how BLOCK_VERT gets its block: its session said on 2026-12-31 not to wait: that branch lands much later, and it carries its switches over when it merges main.
 - Threads were tried on Linux only; Windows and macOS have to be thought of.
-
-## Next
-Starts when the five cheap looks (U-6IGK7TKXZMWI73SH) are on main, since both change client/render.pmr and client/shaders.pmr. Order: (1) sky last and no outline target without ink, small and on their own; (2) blocks from a buffer texture, three faces each; (3) posing on several threads, then nearest first, which needs its placing step. One task each, reviewed and landed one by one.
 
 ## Evidence
 <!-- Proof against success_criteria: test runs, commits, measurements. -->
