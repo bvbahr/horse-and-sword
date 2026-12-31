@@ -29,8 +29,7 @@ Out: the signs at the crosshair, which stay until there is sound; the turquoise 
 - Tests that hold the old state: a kick other than 0, 0 and 140 ms fails `reactions_test`; without the marks `results_test` and seven tests in `served_test` fail.
 
 ## Next
-<!-- The cursor of the unit being worked: what is about to happen, and for a held unit the reason first.
-     Rewrite it freely. A unit with open children keeps none: its present is its children. -->
+Built, reviewed by the lead and merged with main (`fc5dccdb`); the gates and the frame limits run. Then it lands, and the owner gets a clip with two questions: whether a hit in a press is clear enough without marks, and the tighter options page.
 
 ## Evidence
 <!-- Proof against success_criteria: test runs, commits, measurements. -->

@@ -29,7 +29,7 @@ Out: how a stop without a guard is drawn (Task 6 of the slice), switching `conta
 
 
 ## Next
-The one fix round, on the review's medium finding: a player's own late blow is written back into the poses the host keeps, so that a soldier's blow meets the weapon and shield as the player saw them. Then a look at the fixes only, main merged in, the gates (a whole `mise run check` first of all, which has not passed yet), `bench:gate -- sim` on its own host, and landing with `contact_hits` still off.
+The fix round is done (`e40e995b`, main merged) and the same reviewer looks at the fixes only. Then the whole check, the gates and `bench:gate -- sim`, and it lands with `contact_hits` off.
 
 ## Evidence
 - `ba4bf81b` (2026-12-30, the coder's figures, under review; logs in `gpc21:/scratch/agent2/horse-and-sword/U-S7CIYEA4G35ZRLLO-coder1/`): criteria 1 to 5 each held by tests in `core/net/contact_blows_test.pmr`, first touch also by brute force in the crush fuzz of `core/net/fight_test.pmr`, and a soak of 60 seeds of 1,500 ticks broke no rule. Some 60 breakages tried; the one real fault they showed (a player who leaves a body and comes back still landed its blow) is mended.
