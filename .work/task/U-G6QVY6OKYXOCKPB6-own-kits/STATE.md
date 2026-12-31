@@ -80,6 +80,7 @@ test was seen to fail with the code it holds broken by hand; for step 2 that was
 
   The code costs nothing, but the default build of this branch is slower: the linker put `sim.Push.from_overlaps`, whose
   instructions did not change but for the offsets of the world's fields, at another place in its cache line.
+- **The check.** `mise run check` passed on 8a5777e1, which is the branch without main merged in; it has to pass again on the merge.
 
 ## Harvest
 <!-- Candidates found along the way. Finalize promotes or drops every unchecked item:
