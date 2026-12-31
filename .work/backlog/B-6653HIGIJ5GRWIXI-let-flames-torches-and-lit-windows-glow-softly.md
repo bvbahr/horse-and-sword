@@ -1,5 +1,6 @@
 ---
 created: 2026-12-31
+needs: owner
 ---
 
 # B-6653HIGIJ5GRWIXI Let flames, torches and lit windows glow softly
@@ -13,3 +14,4 @@ Fires, torches and lit windows glow only within their own edges, so they do not 
 
 ## Notes
 The trial is `glow` in graphics/gfx-look.patch on the shelf, with the pictures 08-glow-before and -after beside it. It comes after the speed changes, and fits best after the shadows and the grass.
+- held: the owner holds the drive (2026-12-31): the shadows in flight are finished and landed, and nothing new is started until the owner says so
