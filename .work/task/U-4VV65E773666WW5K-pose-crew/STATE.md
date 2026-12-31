@@ -1,5 +1,5 @@
 ---
-phase: execute
+phase: finalize
 parent: U-LDNVVJPF4Y7B3LRW
 owner:
   - BR; agent2's lead
@@ -31,10 +31,17 @@ Out: sending limbs in place of blocks, a cheaper ground or cheaper surfaces, oth
 - Threads were tried on Linux only.
 
 ## Next
-Built on branch pose-crew (ef7cbd05). An independent review, the full check and GitHub's Windows workflow (run 52915960008) are under way; then mends, landing, records.
+Finalize and close.
 
 ## Evidence
-<!-- Proof against success_criteria: test runs, commits, measurements. -->
+On main as a865e5df (2026-12-31). `mise run check` passed on 366f1214, the code that landed, and GitHub's tests on 6bfa21c2, which has the same code. Reviewed twice by one who had not built it; every point was mended.
+- Threads and sameness: client/pose_test.pmr holds blocks, emitters and tracks the same to the bit on one, two and four threads; the thread sanitizer found nothing. An agent finds his track by his own number, and core/crew.pmr asserts that no crew is run within its own run.
+- Nearest first: tested, in rings of a metre.
+- Threads are the cores less two, one to six. The Windows workflow passed on 4584b637 (run 52924287918), before main's last change to stopped blows was merged; it was not run again after that. The client type-checks for macOS (`pomar check client --os macos` on 6bfa21c2), which has no build.
+- Stills of eight styles by day and at midnight: at most 0.023 % of the pixels differ from main's. One thread and four give the same but for two pixels, which the card itself varies between runs of one build.
+- Median time of the card in render_gate_crush, its first 2400 frames, f58f7d35 to 366f1214, each with its own content: rob1's Radeon 106.7 to 56.5 ms (53 %), its HD 530 104.0 to 49.0 (47 %), two rounds each that agree within 0.3 %. gpc21's 3080 Ti at 3840x2160 7.2 to 4.0 ms (55 %) by the least of each frame over five runs (L-PUYFYANPURGO4E47), since that host was loaded; plain medians 8.2 to 5.0. The aim of 60 % is met on each.
+- Placing on rob1's processor in the same runs: 6.2 to 2.5 ms and 6.9 to 2.7. Against the state before this task, as its coder measured it on rob1 (the raw rows were written over by a later run): tiered bench, card 28.9 to 28.2 ms (Radeon) and 21.6 to 20.3 (HD 530); full detail 55.5 to 53.4 and 42.0 to 36.9, its placing 12.6 to 3.8. The host's median tick in the crush rose from 3.8 to 4.2 ms there, none late.
+- Not checked: arm64, a machine with more than eight hardware threads, a player who joins a running client's battle.
 
 ## Harvest
 <!-- Candidates found along the way. Finalize promotes or drops every unchecked item:
