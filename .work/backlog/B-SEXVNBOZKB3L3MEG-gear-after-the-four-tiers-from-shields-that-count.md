@@ -10,8 +10,8 @@ The rest of the order in the item design, after s-gear-counts and s-four-tiers. 
 ## Done-when
 - A shield's own number counts in a guard, and troops have more sets
 - The loader builds a set's body from its items' own blocks
-- A player fills their slots from what their company holds, weight counts, and the avatar shows exactly that
 - Between battles soldiers rise by the company's wish and reserve, on the lasting roll
 
 ## Notes
+A player who fills their own slots, with weight that counts and an avatar that shows it, is the slice U-O6NZJNKZM5SGA3JB; if the owner lets any gear go with any other, bodies from their items' own blocks are built there too.
 Each line is a slice; the last waits for campaign parties and the lasting roll. The design is DESIGN.md of s-gear-counts, first of U-DHYQ4X7PUVVGVY2M (dp dig shows it).
