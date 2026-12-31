@@ -34,7 +34,7 @@ Out: what the code is and how a host is opened to the internet (U-OEMJQUXPKDAA5J
 - Design by an opus subagent, code by a sonnet subagent, both at effort xhigh; reviews by GPT 6.3 astra through pi (the owner, 2026-12-31).
 
 ## Next
-The design and the plan are mended after GPT 6.3 astra's review (gpc21:/opt/coding/share/horse-and-sword/play-join-or-host/reviews/design-review-r1.md), then checked once more. After that the window by itself and its pictures on a sheet for the owner. The rest of the code waits for U-OEMJQUXPKDAA5JMN.
+The design and the plan are settled, after GPT 6.3 astra's review and its check of the mends (gpc21:/opt/coding/share/horse-and-sword/play-join-or-host/reviews/). PLAN's step 1, the window by itself, is being built by a sonnet subagent; its pictures go on a sheet for the owner, with the two questions at the end of DESIGN.md. Steps 2 to 7 wait for U-OEMJQUXPKDAA5JMN on main.
 
 ## Evidence
 <!-- Proof against success_criteria: test runs, commits, measurements. -->
@@ -46,3 +46,12 @@ The design and the plan are mended after GPT 6.3 astra's review (gpc21:/opt/codi
      - [ ] backlog: …    → record backlog
      - [ ] process: …    → retrospective (change the process, or drop it)
 -->
+- [ ] decision: the screen shows only when nothing stands after the program's name, and played runs of that kind come back to it
+- [ ] decision: a line is pasted and never typed, and what else is in the clipboard is refused rather than guessed at
+- [ ] decision: a game that hosts has one code for as long as it runs, keeps the first seat for its own player, and is not saved
+- [ ] learning: pomar gives an arena back only when the process ends, and a process may have 1024
+- [ ] learning: on X11 a copied text is gone once the program it was copied in closes
+- [ ] learning: the options screen's foot has room for one more button, not two
+- [ ] backlog: ask a public service for the address outside, if the owner wants it
+- [ ] backlog: save a battle hosted from the screen
+- [ ] backlog: tell friends that the host has ended the battle

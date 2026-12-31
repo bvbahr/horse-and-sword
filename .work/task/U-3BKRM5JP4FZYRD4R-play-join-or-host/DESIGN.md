@@ -22,7 +22,7 @@ Title "Horse and Sword". At the foot "Options ({key})" and "Quit". When there is
 
 **Everything is loaded before the screen shows**, the warm-up frame too, as it is before a battle today. A press then begins at once, and the wait for the shaders stays in one place, whatever becomes of it (B-DE43ADGDZOQLPFN4).
 
-**What a window can hold bounds its texts.** The program's own words may have a path or a name of any length in them. An explanation is cut to 320 characters and the program's reason to 100, and in both a word longer than 24 is parted after each 24th, since the layout breaks none. With that the tallest page stands whole in a window of 800 by 600, the smallest the options screen is held to. The console has every word.
+**What a window can hold bounds its texts.** The program's own words may have a path or a name of any length in them. Line ends and runs of blanks in them become one blank, an explanation is cut to 320 characters and the program's reason to 100, and in both a word longer than 24 is parted after each 24th, since the layout breaks none. With that the tallest page, in the widest letters the font has, stands whole in a window of 800 by 600, the smallest the options screen is held to. The console has every word.
 
 ## Join
 
@@ -36,11 +36,11 @@ What is taken of it, by the first rule that fits. A *word* is a run of letters, 
 |---|---|
 | is longer than 4096 bytes | no invitation |
 | has words that are an address with a whole code, a `scheme://` before it left out | all the same: join by it. Different ones: more than one |
-| has an address without a code as its only word, or after `--join` | the same: a server at home asks for none |
+| has an address without a code as its only word, or as its last one straight after `--join`, those two dashes included | the same: a server at home asks for none |
 | has a word that is an address, a slash, and no whole code | cut short |
 | anything else, or nothing | no invitation |
 
-So a whole command, a message around the line, a line in quotes and one that the chat made a link of all do. An address without a code is so plain that a message may hold one by chance, a web address or a time of day, so it counts only where nothing else can be meant. Which of two lines is the right one only the player knows: last week's still stands above today's in the chat.
+So a whole command, a message around the line, a line in quotes and one that the chat made a link of all do. An address without a code is so plain that a message may hold one by chance, a web address or a time of day, so it counts only where nothing else can be meant. A code that has lost its slash stands after it as a word of its own, and so is not taken for none. Which of two lines is the right one only the player knows: last week's still stands above today's in the chat.
 
 | Told | Text |
 |---|---|
@@ -60,7 +60,7 @@ Nothing of the line is kept, on disk or for the next try: it is still in the cha
 
 **One code for as long as the game runs**, in memory only. The line can be shown before there is a battle, and the next battle that evening has the same line: friends whose game still waits come into it by themselves. A new start of the game has a new line, so last month's guests are not this month's.
 
-**The host's own player sits down first.** Friends may be asking long before the host begins, and could take every seat and leave the host to stop the battle for all. Until the host's own player is seated, nobody else is answered, and they go on asking as they did. The game knows its own player by the number each client asks under, which it draws itself and tells the host it starts. That a player asks from this computer would not do: a second window does too.
+**The host's own player sits down first.** Friends may be asking long before the host begins, and could take every seat and leave the host to stop the battle for all. Until the host's own player is seated, nobody else is answered, not with a cookie either, and they go on asking as they did. So a battle that fails before its host sits in it has drawn nobody out of the one before. The game knows its own player by the number each client asks under, which it draws itself and tells the host it starts. That a player asks from this computer would not do: a second window does too.
 
 ### The page
 
@@ -109,11 +109,12 @@ One button is what there is room for (D-5GSBB2TQV5VTDPVW): it takes the interfac
 
 Closing the window ends the game; going back ends only the battle, or the wait for one.
 
-| What ends it | The host is told that the seat is free | Then |
+| What ends it | The host is told that the seat is free, if the player had one | Then |
 |---|---|---|
 | the window is closed, or Quit | yes | the game ends |
 | "Leave the battle", "End the battle", "Back", or the key that goes back | yes | the screen |
-| it failed | no: the seat is kept for who comes back | the screen |
+| the key of a seat just given cannot be kept | yes, as today: without it nobody could come back to the seat | the screen |
+| it failed in any other way | no: the seat is kept for who comes back | the screen |
 | the window cannot draw any more | no | the game ends as today |
 
 **The screen says why there is no battle, by one rule: when a join or a wait ends without one, by whatever way, the reason the program last had stands there, if it had one.** So nobody has to remember what was read, and a reason that came while the options were open is not lost. A battle that failed says why too. Leaving a battle, or a wait that had no reason yet, shows none.

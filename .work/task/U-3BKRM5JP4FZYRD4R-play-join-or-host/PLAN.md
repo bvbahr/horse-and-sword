@@ -23,7 +23,7 @@ A test that needs a window opens SDL's offscreen one, as `client/render_linux_te
 - `frame` gives what was pressed: `Nothing, Alone, Join, Host, Options, Quit, CopyHome, CopyOutside, Paste, Back, Begin, End`. It does nothing itself: the clipboard, the network and the host are the caller's.
 - Only `window`, `paragraph`, `choice`, `foot` and `button` of `client/ui/widgets.pmr`.
 
-**`client/ui/cut.pmr`**, new: a text cut to a length, and each word longer than 24 parted, as the design has it. `Start` puts `says` (320) and `reason` (100) through it.
+**`client/ui/cut.pmr`**, new: a text with each run of blanks and line ends made one blank, cut to a length, and each word longer than 24 parted, as the design has it. `Start` puts `says` (320) and `reason` (100) through it.
 
 **`client/ui/demo.pmr`**: `--ui-fixture` takes `start`, `start_failed`, `hosting`, `hosting_pasted`, `hosting_no_home` and `hosting_battle`. The first five are drawn over the empty field (`client/field.pmr#WAITS_AT`, no soldiers), the last over the battle; with the atlas of the options' text sizes and the shipped texts. The line's code is 30 letters that fail their check.
 
@@ -32,8 +32,8 @@ A test that needs a window opens SDL's offscreen one, as `client/render_linux_te
 | each button of each page is reached and pressed by keys alone, and by a click where it is drawn, and gives its own answer | two rows share an id; a button is not given to the focus |
 | "Friends outside" is there only with an address; without one at home the row has its text and Paste, and the router's sentence no address; over a battle the foot has "End the battle" and "Back to the battle" | a line is drawn without an address in it |
 | each page in each of its states, with the longest line (`255.255.255.255:7777/` and a code), stands whole at 800 by 600, 1280 by 720, 1366 by 768, 1600 by 860, 1920 by 1080 and 3840 by 2160, at every interface size the options screen is held at there. The tallest is a paste that was no address, over a battle, with none at home and one for outside: 597 of 600 when it was tried | a text gets a line longer |
-| the first page the same, with an explanation of 4096 characters that ends in a path, and with one word of 4096 `W` as explanation and as reason | nothing is cut, or a word is not parted |
-| `cut`: 320 and 321 characters, a word of 24 and of 25, an empty text, blanks at the cut | the end is off by one; what was cut is not marked by `...` |
+| the first page the same, with an explanation of 4096 characters that ends in a path, with one that has 40 line ends in a row, and with 4096 of the font's widest letter as explanation and as reason: in one word, and in words of each length from 1 to 24 | nothing is cut, a word is not parted, or a line end is kept |
+| `cut`: 320 and 321 characters, a word of 24 and of 25, an empty text, blanks at the cut, line ends and tabs in the middle | the end is off by one; what was cut is not marked by `...` |
 | every text of `prompt.json`'s `cannot_join` and of `client/failure.pmr#words` that has no path in it is within 320, with the longest host's name | a shipped text is cut |
 
 **The pictures** the design lists for the sheet, by `--ui-fixture X --shots DIR`, go to the lead. That is the end of the step.
@@ -53,7 +53,7 @@ Disproved by: a picture in which a player would have to guess what to do next.
 | the same line comes out of: itself; blanks, tabs, CR LF and zero width spaces around it; the whole command for bash and for PowerShell; `--join=`; quotes of each kind, `<>`, backquotes, a full stop or a bracket after it; `http://` before it; a link of a chat with the line twice, `[line](http://line)`; the host once in capitals; a message with a time of day, a web address and the line in the middle | the text is taken whole, or only blanks part it |
 | two whole lines with another host, another port or another code: `ManyInvitations`. A cut one and a whole one: the whole one | the first wins |
 | `https://example.org:8443/` and `http://mill.lan:7777`: `NoInvitation`. `mill.lan:7777/`, and it with 29 letters or one letter wrong: `CutCode` | the scheme or the slash is dropped before an address without a code |
-| `mill.lan:7777` alone, in quotes, and after `--join` in a command, there also with `http://wiki.lan:8080/page` before it: joined. The same in the middle of a message, and beside another address: not | an address without a code is taken wherever it stands; the web address is read as a cut code |
+| `mill.lan:7777` alone, in quotes, and after `--join` in a command, there also with `http://wiki.lan:8080/page` before it: joined. The same in the middle of a message, beside another address, and after `--join` with a whole code behind it that a blank or a `#` parts from it: not | an address without a code is taken wherever it stands; the web address is read as a cut code; a code that lost its slash is passed over |
 | a code alone, or with a blank for the slash: `NoInvitation` | |
 | empty, blanks, 4096 bytes with the line at the end, 4097 bytes, bytes that are no UTF-8, NUL | a slice runs over; the limit is not looked at |
 | `/etc/passwd`, `--save x`, `--content-dir /tmp`, `$(id)`, `;`, a path with a colon: `NoInvitation`; beside a whole line they change nothing of it | a flag is looked at |
@@ -63,7 +63,7 @@ Disproved by: a picture in which a player would have to guess what to do next.
 
 **`core/net/udp.pmr`, `core/net/c/udp.c`**: `route_from(far) -> ?u32`, the address this computer speaks to `far` from: a UDP socket is connected to it, which sends nothing, and asked for its own name. `outward() -> ?u32` is that for 203.0.113.1, an address kept for examples, and none for 0.0.0.0 or the loopback's.
 
-**`core/net/serve.pmr`**: `Job.asks` is one of three: nothing, the code's files, or a code that is given and neither read nor written. `Job.own: ?u64`: until the client that asks under that number has once been seated, a join of another with a good cookie gets no answer and its cookie stays good. **`client/served.pmr#Asking.start`** takes the number to ask under, or draws it. The client gives both for every battle it hosts.
+**`core/net/serve.pmr`**: `Job.asks` is one of three: nothing, the code's files, or a code that is given and neither read nor written. `Job.own: ?u64`: until the client that asks under that number has once been seated, a join of any other gets no answer at all, neither a cookie nor a refusal, and changes nothing the host keeps. After that the number means nothing more, and cookies are made, spent and grow old as for every host. **`client/served.pmr#Asking.start`** takes the number to ask under, or draws it. The client gives both for every battle it hosts.
 
 **`client/main.pmr#HostedOutcome.host_battle`** takes its address, port and code from the caller, and its two arenas, which the caller makes once in a run and empties before each battle with `free_all(release = true)`. Not after: a bench reads the host's report once it is over. An arena made here is never given back, and a process may have 1024.
 
@@ -73,8 +73,9 @@ Disproved by: a picture in which a player would have to guess what to do next.
 |---|---|
 | `udp_test.pmr`: `route_from` the loopback is the loopback; `outward` is none, or an address a socket opens on, and not 203.0.113.1 | it always gives none; the far end is asked for in place of the near one, or the bytes are swapped |
 | `serve_test.pmr`: a host given a code seats who has it, refuses who has none, and leaves no file | the code is drawn anew, or kept |
-| `serve_test.pmr`: more clients with the code than there are seats ask from before the host listens; the own player's join is held back for a second. Until it comes nobody is seated and nobody refused; then the own player has a seat, the others fill the rest without a new start, and what is over reads `Full` | the first to ask is seated; a join is refused, or its cookie spent, while the seat is kept |
-| the own player leaves and a friend joins after that: seated | who has sat is asked for again and again |
+| `serve_test.pmr`: more clients with the code than there are seats ask from before the host listens; the own player's join is held back for a second. Until it comes nobody is seated and nobody hears anything; then the own player has a seat, the others fill the rest without a new start, and what is over reads `Full` | the first to ask is seated; a cookie or a refusal is said while the seat is kept |
+| the own player's first accept is lost: they ask again and have the same seat. They leave and a friend joins after that: seated | the seat counts as taken by who has not heard of it; who has sat is waited for again |
+| a friend left waiting by one battle, and the next one's host stopped before its own player sat: the friend still holds the key's file of the first | the friend is told of a battle that never began |
 | `main_test.pmr`: three hosted battles in a row from the same two arenas, each with its first snapshot; what the host's arena holds after the third is what it held after the first | it is not emptied |
 | `failure_test.pmr`: port 7777 held by another socket gives the text for taken, a denied one that for denied, and each of the two with port 0 today's | the text goes by the error alone |
 
@@ -88,6 +89,7 @@ A flagged run ends as today with each: with a reason as `field::Told` does, with
 
 **`client/seek.pmr`**: one worker for the whole run, started at the first name.
 - Its one place is made at the start of the run and never emptied: a mutex, the number of the newest request, a copy of its name (253 bytes, the most DNS has; a longer one is told as not found without asking), and the newest answer with its number and at most 100 characters of the system's words.
+- The worker copies the name to a buffer of its own under the mutex, ended by the NUL that `core/net/udp.pmr#lookup` allocates for today, and does not hold the mutex while the system looks. So asking for the next name never waits, and never changes the one being looked for.
 - The worker takes the newest request only, and an answer whose number is not the newest is dropped. A name asked for while the system still looks for the last one waits for that; a second worker for those seconds is not worth having.
 - It is given the function that asks the system, so that a test can hold it back.
 
@@ -95,6 +97,7 @@ A flagged run ends as today with each: with a reason as `field::Told` does, with
 
 | Test | Fails when |
 |---|---|
+| `main_test.pmr`: a seat given to a player whose key cannot be written: the leave is said, and the seat is free for the next | a failure never says a leave |
 | `field_linux_test.pmr`: the window closed, and Back, each while a name is looked up, while a host is asked with nothing said yet, with a notice, with a refusal, with the options open over a refusal that came behind them, while the own host is made ready, and in a battle, also a silent one: `Closed` for the one and `Left` for the other, with the reason in the stages that have one and with none in the others; and whether a leave was said | a closed window with a notice gives what Back gives; the reason is taken from what is on the screen |
 | `seek_test.pmr`: a name held back, given up, a second one asked for, then both answered: the second's answer, and the first's nowhere | the numbers are not compared |
 | 1100 names asked for and given up, the first held back: one thread more than before the first (`/proc/self/task`), and the last one is answered | a thread or an arena for each: an arena each ends the process at 1024 |
@@ -119,7 +122,9 @@ What is made in a round goes by this table; the pages the renderer has are the o
 | the frame's scratch | each frame | the layout; the clipboard's text while it is read |
 
 - The reason is copied to `setup` before `battle` or `round` is emptied.
+- What `invite` parses borrows from the clipboard's text, which the frame's scratch holds. So as a round begins `round` is emptied, then the host's name copied into it, and only then may the scratch be used again.
 - The socket and the key's file are closed by the way out of a round, not by an arena.
+- As a round ends SDL's relative mode is turned off, before anything forgets that it was on: a battle can end while the mouse is held, and the empty field asks nobody whether to let it go.
 - Between two rounds these begin anew: `Driving` (camera, held controls, picked men), the HUD's force bar, state and timings, and the options screen's focus and drag. These stay: the HUD's level, the interface size, every choice.
 
 **`client/prompt.pmr`, `client/ui/notice.pmr`**: the host's name goes into their words when a round begins and not at load.
@@ -131,6 +136,8 @@ What is made in a round goes by this table; the pages the renderer has are the o
 | a friend left waiting while the host begins twenty battles, each with another number: neither `round` nor `battle` holds more in the last than in the second | a beginning takes from `round`, or a prompt from `keep` |
 | twenty rounds by turns alone, joined, and given up while a name is held back, in one fixed scene: `keep`, `setup`, threads and sockets are after the last what they were after the third | something of a round is left behind |
 | a round that failed with a path in its error, then twenty more allocations in the next round's arenas: the reason still reads the same | it is not copied |
+| a round by a name that is held back, with the frame's scratch filled over before the answer comes: the name on the screen and the host joined are the ones asked for | the name is still the clipboard's |
+| the host falls silent while the mouse is held in the battle, and the player goes back from there: relative mode is off | only the options screen lets the mouse go |
 | `prompt_test.pmr`: two rounds with two hosts name each its own | the name is filled in once |
 | a level of the HUD and an interface size chosen in the first round are there in the second; a slider held and a formation picked as the first ended are not | the reset takes too much or too little |
 
