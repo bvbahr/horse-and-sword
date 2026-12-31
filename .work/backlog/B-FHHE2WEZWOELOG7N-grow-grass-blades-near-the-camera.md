@@ -1,5 +1,6 @@
 ---
 created: 2026-12-30
+needs: owner
 ---
 
 # B-FHHE2WEZWOELOG7N Grow grass blades near the camera
@@ -15,3 +16,4 @@ The ground is flat paint close to the camera, and of all the trial looks the eye
 
 ## Notes
 The trial is `grass` in graphics/gfx-look.patch on the shelf: 0.14 ms at eye level, none from above, blades within 32 m. Its mean pixel jump under a creeping camera is 0.43 against 0.10 without looks, and as much with the wind off, so thin blades are what shimmers.
+- held: the owner holds the drive (2026-12-31): the shadows in flight are finished and landed, and nothing new is started until the owner says so

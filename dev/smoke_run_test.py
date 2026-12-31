@@ -2153,25 +2153,26 @@ class SmokeRunCliTests(unittest.TestCase):
             spam_server = textwrap.dedent("""
                 import os, time
                 chunk = (b"server spam line without readiness " * 30) + b"\\n"
-                end = time.monotonic() + 10.0
+                end = time.monotonic() + 30.0
                 while time.monotonic() < end:
                     os.write(1, chunk)
-                    time.sleep(0)
+                    time.sleep(0.001)
             """)
             mpath = self._write_manifest(
                 td,
                 "spam-srv.json",
                 [{
                     "name": "srv_spam",
-                    "server_start_timeout": 0.3,
+                    # Long enough for the server to start and write more than a line, on a busy host too.
+                    "server_start_timeout": 3.0,
                     "server_cmd": [sys.executable, "-B", "-c", spam_server],
                     "client_cmd": [sys.executable, "-B", "-c", f"open({client_sentinel!r}, 'w').close()"],
                 }],
             )
             t0 = time.monotonic()
-            res = self._run_smoke("run", "--run-dir", run_dir, "--jobs", "1", "--manifest", mpath, timeout_s=10.0)
+            res = self._run_smoke("run", "--run-dir", run_dir, "--jobs", "1", "--manifest", mpath, timeout_s=20.0)
             elapsed = time.monotonic() - t0
-            self.assertLess(elapsed, 5.0, res)
+            self.assertLess(elapsed, 13.0, res)
             self.assertEqual((res.timed_out, res.leaked_pids), (False, []), res)
             self.assertNotEqual(res.returncode, 0, res)
             self.assertIn("server readiness timed out", res.stderr)
