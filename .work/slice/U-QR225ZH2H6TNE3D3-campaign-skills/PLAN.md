@@ -23,14 +23,16 @@ done before step 2, since both need only step 1.
       `stopped_part` in both packs, credit in `apply_combat_outcome`. The cause of a battle says blows landed, blows stopped
       and foes felled, in place of foes met, with bounds of their own. What was learnt is kept with the aftermath, in its
       digest, save and row, so that step 7 only has to draw it.
-- [ ] 5. Familiarity: practice for each kind of weapon on a person, the bars in both packs, the rank, the digest, the save, the
-      row to the company's seats, what was practised in the aftermath, the ranks in `BattleSpec` and over its wire. `familiar_rank` goes, and a new decision takes
-      the place of D-M76JQUHIF7LXDLQJ.
+- [x] 5. Familiarity: practice for each kind of weapon on a person, the bars in both packs, the rank, the digest, the save, the
+      row to the company's seats, what was practised in the aftermath, the ranks in `BattleSpec` and over its wire. `familiar_rank`
+      goes, and D-O6FWF2GJDJIBYTJA takes the place of the decision before it.
 - [ ] 6. Scouting: its moment of work, once a day for each party met, its credit, its cause in the save, the digest and the row,
       and the company sees with the best eyes in it.
 - [ ] 7. What the player sees: the aftermath lines, the skills page with scores and ranks, Help. The picture test covers a
       missing last cause from here on. Built on the pages that stage P4 of U-KP5QYBLBPWI2HXXB brings to `panels.pmr`, which goes
       first (agreed with its lead, 2026-12-31); in `build_ledger_body`, `build_aftermath_modal` and `build_help_body`.
+      Ranks and kinds of weapon have ids and no names to show yet, in `content/battle/skills.json` and in the packs. The next
+      rank is the first entry of `weapon_ranks` above the practice. Help says nothing of ranks yet.
 - [ ] 8. Starting values of 10 to 15 in both packs, and the pace: measure how much of the foes' health one seat takes in a
       campaign battle, with the seat played by the net bench's bot, which strikes whenever it can and guards against what it sees
       (`bench/net/melee_run.pmr`), beside what an ordinary soldier in the same place takes, set `foe_work` by it, and keep the table of scores and ranks after so many battles. Show that a company
@@ -39,9 +41,8 @@ done before step 2, since both need only step 1.
       among other things whether the factor should slide between ranks and whether guarding should teach. It also tells the owner
       that a band from which the company withdrew can be met again after four hours, with its standing men whole, and teaches
       anew: Scouting has a limit of once a day for the same reason, blows have none.
-      In the merge: main lets a player's blow land in a second place too (`follow_blow` in `core/net/fight.pmr`, while
-      `contact_hits` is on), which has to be tallied as well, and only where a foe was met; and the saves of a room are of
-      version 33 here, 32 on main, so the merged form takes the next one free.
+      `campaign-spike` was merged in once already with step 5: blows by contact are tallied too, and a room's saves are of
+      version 34. Should main take that number, the merged form takes the next one free.
 
 ## Children
 Each step from 1 to 8 becomes a task under this slice when it starts, with a coder and a reviewer who is not that coder.

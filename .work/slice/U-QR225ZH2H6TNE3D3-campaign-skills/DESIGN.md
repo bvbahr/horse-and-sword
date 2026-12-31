@@ -98,8 +98,8 @@ withdraws from teaches what was done until then. One that is called off teaches 
 the campaign works out by itself teach no melee: nobody in them did the work.
 
 **What a battle taught is kept with its aftermath.** `PendingAftermath` gets a list of what was learnt: the person, the
-skill, the score before and after, and the counts it came from; with familiarity also the person, the kind of weapon, and
-the practice before and after. `clear_aftermath_state` empties it with the rest, and it goes the way of the rest: digest,
+skill, the score before and after, and the counts it came from (`learned`); and a second list, `practised`, of the person,
+the kind of weapon, and the practice before and after. `clear_aftermath_state` empties it with the rest, and it goes the way of the rest: digest,
 save, and the aftermath row, which tells nobody outside the company and leaves out who no longer rides with it, as the skills row does. The last cause of
 a score cannot serve here: it names no battle, so one who learnt nothing would be shown the gain of the battle before.
 

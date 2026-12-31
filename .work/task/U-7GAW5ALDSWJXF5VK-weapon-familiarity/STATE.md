@@ -60,6 +60,6 @@ Built on branch `campaign-skills-familiarity`. Next is an independent review, th
      - [ ] backlog: …    → record backlog
      - [ ] process: …    → retrospective (change the process, or drop it)
 -->
-- [ ] backlog: `world_at` in `campaign_client/picture_test.pmr` clears the scores and the last growth of whoever is not of the company, as a mirror never hears of them, but not their `weapon_practice`. The pictures need that once a practice is drawn (step 7).
-- [ ] backlog: ranks and kinds of weapon have ids and no names to show, in `skills.json` and in the packs (step 7).
-- [ ] learning: a decision whose refs name code that goes away has to be replaced in the commit that removes the code; the records' check refuses each of the two alone.
+- [x] backlog: done in 3bb83316: `world_at` in `campaign_client/picture_test.pmr` clears the scores and the last growth of whoever is not of the company, as a mirror never hears of them, but not their `weapon_practice`. The pictures need that once a practice is drawn (step 7).
+- [x] backlog: written into step 7 of the slice's plan: ranks and kinds of weapon have ids and no names to show, in `skills.json` and in the packs (step 7).
+- [x] learning: L-QO4X463ZO6BFNJI7: a decision whose refs name code that goes away has to be replaced in the commit that removes the code; the records' check refuses each of the two alone.
