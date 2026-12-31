@@ -138,6 +138,20 @@ _TEST_SERVER_CODE = textwrap.dedent("""
         print("server: clean shutdown", flush=True)
 """)
 
+# Says it is up on its standard error, as the game's server does, and prints on its standard output a whole line with a
+# word for its client, a line that never ends, or nothing before it ends.
+_TEST_PRINTING_SERVER_CODE = textwrap.dedent("""
+    import sys, time
+    mode = sys.argv[1]
+    print("server up: test on 127.0.0.1:43210, 1 seats", file=sys.stderr, flush=True)
+    if mode == "line":
+        print("join with 127.0.0.1:43210/letters9 now", flush=True)
+    elif mode == "half":
+        print("join with 127.0.0.1:43210/lett", end="", flush=True)
+    time.sleep(2.0 if mode == "exit" else 60.0)
+""")
+
+
 _TEST_CLIENT_CODE = XLIB_OPEN_SNIPPET + X11_SOCKET_SNIPPET + textwrap.dedent("""
     import ctypes, json, os, socket, sys, time
     host, port_s = sys.argv[1].split(":")
@@ -200,11 +214,23 @@ _STUB_SERVER_CODE = textwrap.dedent("""
     hosting = _opt("--hosting") or "default"
     save_path = _opt("--save")
     resume_path = _opt("--resume")
+    internet = _opt("--internet")
 
     # only the server started again where it was, for the client that stayed, names a port
     if port_arg != "0" and not (resume_path is not None and hosting == "strike_apart"):
         print(f"stub-server: expected --port 0, got {port_arg!r}", file=sys.stderr, flush=True)
         raise SystemExit(11)
+    # one opened to the internet draws the code of its battle or goes on with the one kept beside the save it resumes
+    code = ""
+    if internet is not None:
+        if resume_path is not None:
+            with open(f"{resume_path}.code", "r", encoding="ascii") as cf:
+                code = cf.read().strip()
+        else:
+            code = "c0de" + uuid.uuid4().hex[:26]
+        if save_path is not None:
+            with open(f"{save_path}.code", "w", encoding="ascii") as cf:
+                cf.write(f"{code}\\n")
     expected_key = None
     saved_key = None
     if resume_path is not None:
@@ -239,7 +265,7 @@ _STUB_SERVER_CODE = textwrap.dedent("""
             json.dump(rec, f)
         os.replace(tmp, dst)
 
-    is_join_server = hosting == "default" and save_path is None and resume_path is None
+    is_join_server = hosting == "default" and save_path is None and resume_path is None and internet is None
     join_srv_mode = os.environ.get("STUB_JOIN_SERVER_MODE", "")
     join_srv_pid_file = os.environ.get("STUB_JOIN_SERVER_PID_FILE")
     if is_join_server and join_srv_mode == "early_exit23":
@@ -247,7 +273,7 @@ _STUB_SERVER_CODE = textwrap.dedent("""
         raise SystemExit(23)
 
     if os.environ.get("STUB_BAD_PORT") == "1":
-        print("Horse & Sword server up: broken line without valid port", flush=True)
+        print("Horse & Sword server up: broken line without valid port", file=sys.stderr, flush=True)
         time.sleep(10)
         raise SystemExit(0)
 
@@ -312,13 +338,16 @@ _STUB_SERVER_CODE = textwrap.dedent("""
                     pf.write(f"{os.getpid()}\\n")
                 os.replace(tmp, join_srv_pid_file)
             if resume_path is not None:
-                print(f"host: resumed from {resume_path}", flush=True)
-            print(f"Horse & Sword server up: {hosting} on 127.0.0.1:{port}, 1 seats", flush=True)
+                print(f"host: resumed from {resume_path}", file=sys.stderr, flush=True)
+            print(f"Horse & Sword server up: {hosting} on 127.0.0.1:{port}, 1 seats", file=sys.stderr, flush=True)
+            if internet is not None:
+                print(f"{internet}:{port}/{code}", flush=True)
+                print("stub-server: whoever has a line printed above can join", file=sys.stderr, flush=True)
             s.settimeout(0.05)
             reported_still = False
             while not stop:
                 if stood_still and not reported_still:
-                    print("host: stood still", flush=True)
+                    print("host: stood still", file=sys.stderr, flush=True)
                     reported_still = True
                 try:
                     conn, _ = s.accept()
@@ -328,11 +357,13 @@ _STUB_SERVER_CODE = textwrap.dedent("""
                     break
                 try:
                     req = _recv_line(conn)
-                    if not req.startswith("KEY ") or not req[4:].strip():
+                    words = req[4:].split() if req.startswith("KEY ") else []
+                    # a key, and after it the code where this server asks for one
+                    if not words or words[1:] != ([code] if code else []):
                         conn.sendall(b"ERR_KEY\\n")
                         conn.close()
                         continue
-                    client_key = req[4:].strip()
+                    client_key = words[0]
                     if resume_path is None:
                         saved_key = client_key
                         conn.sendall(b"PONG\\n")
@@ -341,7 +372,7 @@ _STUB_SERVER_CODE = textwrap.dedent("""
                             print("stub-server: join server exiting 23 after accept", file=sys.stderr, flush=True)
                             raise SystemExit(23)
                     elif client_key == expected_key:
-                        print("host: seat taken again by its key", flush=True)
+                        print("host: seat taken again by its key", file=sys.stderr, flush=True)
                         conn.sendall(b"PONG\\n")
                     else:
                         print(
@@ -362,7 +393,7 @@ _STUB_SERVER_CODE = textwrap.dedent("""
     if save_path is not None and saved_key:
         with open(save_path, "w", encoding="ascii") as sf:
             sf.write(f"{saved_key}\\n")
-        print("host: saved tick", flush=True)
+        print("host: saved tick", file=sys.stderr, flush=True)
     raise SystemExit(0)
 """)
 
@@ -391,12 +422,15 @@ _STUB_CLIENT_CODE = XLIB_OPEN_SNIPPET + X11_SOCKET_SNIPPET + WAIT_STOPPED_SNIPPE
     x11.XCloseDisplay(dpy)
 
     key_token = None
+    join_code = ""
     if join_addr:
+        returning = False
         if not key_file:
-            raise SystemExit("stub-client: missing --key-file for joined scenario")
-        if os.path.basename(key_file) == "player.key" and frames != "100000":
-            if not os.path.isfile(key_file):
-                raise SystemExit(f"stub-client: returning client missing existing key file {key_file!r}")
+            # where a client keeps its key without --key-file: under its state folder
+            key_file = os.path.join(os.environ["XDG_STATE_HOME"], "kept.key")
+            returning = os.path.isfile(key_file)
+        join_addr_bare, _, join_code = join_addr.partition("/")
+        if returning:
             with open(key_file, "r", encoding="ascii") as kf:
                 key_token = kf.read().strip()
             if not key_token:
@@ -437,11 +471,11 @@ _STUB_CLIENT_CODE = XLIB_OPEN_SNIPPET + X11_SOCKET_SNIPPET + WAIT_STOPPED_SNIPPE
 
     conn = None
     if join_addr:
-        host, port_s = join_addr.split(":")
+        host, port_s = join_addr_bare.split(":")
         conn = socket.create_connection((host, int(port_s)), timeout=5.0)
         try:
             conn.settimeout(5.0)
-            conn.sendall(f"KEY {key_token}\\n".encode("ascii"))
+            conn.sendall(f"KEY {key_token} {join_code}\\n".encode("ascii"))
             reply_buf = bytearray()
             while b"\\n" not in reply_buf and len(reply_buf) < 256:
                 chunk = conn.recv(64)
@@ -476,7 +510,7 @@ _STUB_CLIENT_CODE = XLIB_OPEN_SNIPPET + X11_SOCKET_SNIPPET + WAIT_STOPPED_SNIPPE
                     if time.monotonic() > dl:
                         raise
                     time.sleep(0.02)
-            conn.sendall(f"KEY {key_token}\\n".encode("ascii"))
+            conn.sendall(f"KEY {key_token} {join_code}\\n".encode("ascii"))
             if conn.recv(64) != b"PONG\\n":
                 raise SystemExit("stub-client: the server started again did not take the key")
             print("client: the host has started again, and is asked for the player's place anew", flush=True)
@@ -822,6 +856,9 @@ class SmokeRunCliTests(unittest.TestCase):
                 ("pt_in_cmd", json.dumps([{"name": "pt9", "cmd": ["echo", {"port_template": "127.0.0.1:{port}"}]}])),
                 ("pt_in_server_cmd", json.dumps([{"name": "pt10", "server_cmd": ["echo", {"port_template": "127.0.0.1:{port}"}], "client_cmd": ["true"]}])),
                 ("pt_non_str_arg", json.dumps([{"name": "pt11", "server_cmd": ["true"], "client_cmd": ["true", 123]}])),
+                ("pr_index0", json.dumps([{"name": "pr0", "server_cmd": ["true"], "client_cmd": [{"printed_template": "bin-{port}"}]}])),
+                ("pr_missing_ph", json.dumps([{"name": "pr1", "server_cmd": ["true"], "client_cmd": ["true", {"printed_template": "127.0.0.1:"}]}])),
+                ("pr_and_pt", json.dumps([{"name": "pr2", "server_cmd": ["true"], "client_cmd": ["true", {"printed_template": "{port}", "port_template": "{port}"}]}])),
                 ("empty_cmd", json.dumps([{"name": "ec", "cmd": []}])),
                 ("empty_argv0", json.dumps([{"name": "e0", "cmd": [""]}])),
                 ("nul_name", json.dumps([{"name": "nul\u0000name", "cmd": ["true"]}])),
@@ -1631,6 +1668,47 @@ class SmokeRunCliTests(unittest.TestCase):
             self.assertIn("expect_server_regex not matched", r_sre.stderr)
             self.assertIn("--- FAIL srv_sre server log ---", r_sre.stderr)
 
+    def test_a_client_is_given_a_word_its_server_printed_which_no_log_of_the_server_holds(self) -> None:
+        with tempfile.TemporaryDirectory(prefix=TEMP_PREFIX) as td:
+            def run(mode: str) -> tuple[object, str]:
+                run_dir = os.path.join(td, f"r-{mode}")
+                manifest = self._write_manifest(
+                    td,
+                    f"printed-{mode}.json",
+                    [{
+                        "name": "printed",
+                        "server_cmd": [sys.executable, "-B", "-c", _TEST_PRINTING_SERVER_CODE, mode],
+                        "client_cmd": [
+                            sys.executable,
+                            "-B",
+                            "-c",
+                            "import sys; print('client: given ' + sys.argv[1])",
+                            {"printed_template": "127.0.0.1:{port}/"},
+                        ],
+                        "server_start_timeout": 20.0 if mode != "half" else 3.0,
+                        "expect_regex": r"^client: given 127\.0\.0\.1:43210/letters9$",
+                    }],
+                )
+                return self._run_smoke("run", "--run-dir", run_dir, "--jobs", "1", "--manifest", manifest), run_dir
+
+            res, run_dir = run("line")
+            self.assertEqual((res.returncode, res.timed_out, res.leaked_pids), (0, False, []), res)
+            log = Path(run_dir, "printed.server.log").read_text(encoding="utf-8")
+            self.assertIn("server up", log)
+            self.assertNotIn("letters9", log)
+            self.assertIn("letters9", Path(run_dir, "printed.server.out").read_text(encoding="utf-8"))
+
+            # A word is taken from a whole line only, as what a line ends in is not yet told.
+            res, _ = run("half")
+            # the runner ends a server it gives up on, and says by what
+            self.assertEqual((res.returncode, res.timed_out, res.leaked_pids), (128 + signal.SIGTERM, False, []), res)
+            self.assertIn("server printed no word that begins with", res.stderr)
+            self.assertNotIn("/lett", res.stderr + res.stdout)
+
+            res, _ = run("exit")
+            self.assertEqual((res.returncode, res.timed_out, res.leaked_pids), (1, False, []), res)
+            self.assertIn("server exited before printing", res.stderr)
+
     def test_fail_fast_sibling_cancellation_exit_codes_and_sigstop(self) -> None:
         sib_code = X11_SOCKET_SNIPPET + WAIT_STOPPED_SNIPPET + textwrap.dedent("""
             import json, os, signal, subprocess, sys, time
@@ -2341,7 +2419,8 @@ class SmokeRunCliTests(unittest.TestCase):
         self.assertTrue(canon_xdg.endswith("/state"), sole_xdg)
         run_root = os.path.dirname(canon_xdg)
         self.assertEqual(os.path.dirname(run_root), canon_parent, run_root)
-        expected_key_path = os.path.join(run_root, "player.key")
+        # its two clients that come back keep their key where a client keeps it unasked
+        expected_key_path = os.path.join(run_root, "state", "kept.key")
         for rec in srv_recs:
             if not (rec["hosting"] == "strike_apart" and rec["resume"]):
                 self.assertEqual(rec["port_arg"], "0", rec)
@@ -2530,6 +2609,7 @@ class SmokeRunCliTests(unittest.TestCase):
             "render_gate_strike",
             "render_gate",
             "render_gate_join",
+            "render_gate_code",
             "render_gate_melee",
             "render_gate_command",
             "render_bench",
@@ -2543,7 +2623,7 @@ class SmokeRunCliTests(unittest.TestCase):
             ext_parent = os.path.join(td, "external-resume-parent")
             os.mkdir(ext_parent)
 
-            # 1) Full 10-part passing run: ephemeral --port 0, all 10 XDG_STATE_HOME dirs and 3 key_files
+            # 1) Full 11-part passing run: ephemeral --port 0, all 11 XDG_STATE_HOME dirs and 5 key_files
             # strictly inside a single $HAS_OUT/smoke-run.XXXXXX (including nested smoke-resume.YYYYYY),
             # ambient SMOKE_RESUME_PARENT overridden, LP_NUM_THREADS capped, exact server/client argvs,
             # all X11 sockets cleaned up, zero leftovers.
@@ -2571,15 +2651,15 @@ class SmokeRunCliTests(unittest.TestCase):
             records = self._load_stub_records(rec_dir)
             srv_recs = [r for r in records if r["kind"] == "server"]
             cli_recs = [r for r in records if r["kind"] == "client"]
-            self.assertEqual(len(srv_recs), 6, srv_recs)
-            self.assertEqual(len(cli_recs), 12, cli_recs)
+            self.assertEqual(len(srv_recs), 7, srv_recs)
+            self.assertEqual(len(cli_recs), 13, cli_recs)
             self.assertTrue(all(r["port_arg"] == "0" for r in srv_recs if not (r["hosting"] == "strike_apart" and r["resume"])), srv_recs)
-            self.assertEqual([r["lp"] for r in records], [expected_lp] * 18, records)
+            self.assertEqual([r["lp"] for r in records], [expected_lp] * 20, records)
 
             canon_out = os.path.realpath(has_out)
             run_prefix = os.path.join(canon_out, "smoke-run.")
             xdg_dirs = {r["xdg"] for r in records}
-            self.assertEqual(len(xdg_dirs), 10, xdg_dirs)
+            self.assertEqual(len(xdg_dirs), 11, xdg_dirs)
             runner_xdg_dirs: set[str] = set()
             resume_xdg_dirs: set[str] = set()
             run_roots: set[str] = set()
@@ -2604,7 +2684,7 @@ class SmokeRunCliTests(unittest.TestCase):
                     run_roots.add(os.path.dirname(parent_dir))
                 else:
                     self.fail(f"unexpected XDG_STATE_HOME outside nested private run_dir: {xdg!r}")
-            self.assertEqual(len(runner_xdg_dirs), 9, runner_xdg_dirs)
+            self.assertEqual(len(runner_xdg_dirs), 10, runner_xdg_dirs)
             self.assertEqual(len(resume_xdg_dirs), 1, resume_xdg_dirs)
             self.assertEqual(len(run_roots), 1, run_roots)
             run_root = next(iter(run_roots))
@@ -2627,7 +2707,7 @@ class SmokeRunCliTests(unittest.TestCase):
                     if not isinstance(tok, str) or not tok:
                         self.fail(f"expected non-empty key_token: {r!r}")
                     all_key_tokens.add(tok)
-                    if os.path.basename(canon_kf) == "player.key":
+                    if canon_kf == os.path.join(resume_root, "state", "kept.key"):
                         resume_key_tokens.add(tok)
                 sinfo = r["sock"]
                 if isinstance(sinfo, dict):
@@ -2635,16 +2715,17 @@ class SmokeRunCliTests(unittest.TestCase):
             expected_key_files = {
                 os.path.join(run_root, "render_gate_join.key"),
                 os.path.join(run_root, "render_gate_strike.key"),
-                os.path.join(resume_root, "player.key"),
+                os.path.join(run_root, "render_gate_code.state", "kept.key"),
+                os.path.join(resume_root, "state", "kept.key"),
                 os.path.join(resume_root, "strike.key"),
             }
             self.assertEqual(key_files, expected_key_files)
             self.assertNotIn(os.path.join(canon_out, "smoke.key"), key_files)
             self.assertNotIn(os.path.join(canon_out, "smoke_strike.key"), key_files)
             self.assertEqual(len(resume_key_tokens), 1, resume_key_tokens)
-            self.assertEqual(len(all_key_tokens), 4, all_key_tokens)
+            self.assertEqual(len(all_key_tokens), 5, all_key_tokens)
 
-            # Assert exact server hosting values (3 strike_apart, 3 default without --hosting) and exact server argvs.
+            # Assert exact server hosting values (3 strike_apart, 4 default without --hosting) and exact server argvs.
             self.assertEqual(sum(1 for r in srv_recs if r["hosting"] == "strike_apart"), 3, srv_recs)
             self.assertEqual(
                 sum(
@@ -2652,16 +2733,19 @@ class SmokeRunCliTests(unittest.TestCase):
                     for r in srv_recs
                     if r["hosting"] == "default" and isinstance(r["argv"], list) and "--hosting" not in r["argv"]
                 ),
-                3,
+                4,
                 srv_recs,
             )
+            opened = ("--internet", "127.0.0.1")
             expected_srv_argvs = {
                 ("--port", "0", "--hosting", "strike_apart"),
                 ("--port", "0"),
-                ("--port", "0", "--save", os.path.join(resume_root, "battle.save")),
+                ("--port", "0", *opened),
+                ("--port", "0", *opened, "--save", os.path.join(resume_root, "battle.save")),
                 (
                     "--port",
                     "0",
+                    *opened,
                     "--resume",
                     os.path.join(resume_root, "battle.save"),
                     "--save",
@@ -2693,9 +2777,10 @@ class SmokeRunCliTests(unittest.TestCase):
                 actual_srv_argvs.add(tuple(norm))
             self.assertEqual(actual_srv_argvs, expected_srv_argvs)
 
-            # Assert exact client argvs across all 12 client invocations, validating real numeric loopback ports.
-            join_re = re.compile(r"\A127\.0\.0\.1:([0-9]+)\Z")
+            # Assert exact client argvs across all 13 client invocations, validating real numeric loopback ports.
+            join_re = re.compile(r"\A127\.0\.0\.1:([0-9]+)(/c0de[0-9a-f]{26})?\Z")
             normalized_cli_argvs: list[tuple[str, ...]] = []
+            resume_codes: list[str] = []
             for r in cli_recs:
                 argv = r["argv"]
                 self.assertIsInstance(argv, list, r)
@@ -2709,13 +2794,22 @@ class SmokeRunCliTests(unittest.TestCase):
                     if m is not None:
                         port_num = int(m.group(1))
                         self.assertTrue(1 <= port_num <= 65535, norm)
-                    self.assertIn("--key-file", norm, norm)
-                    norm[jidx] = "127.0.0.1:<PORT>"
+                        # a client that joins by a line with a code keeps its key where it does unasked
+                        coded = m.group(2) is not None
+                        self.assertEqual("--key-file" in norm, not coded, norm)
+                        norm[jidx] = "127.0.0.1:<PORT>/<CODE>" if coded else "127.0.0.1:<PORT>"
+                        if coded and str(r["xdg"]).startswith(resume_root):
+                            resume_codes.append(m.group(2) or "")
                 else:
                     self.assertNotIn("--key-file", norm, norm)
                 normalized_cli_argvs.append(tuple(norm))
             small = ("--width", "320", "--height", "180")
-            expected_cli_argvs = {
+            # the line of the first server of the resumed battle joins the second, whose battle has its code
+            self.assertEqual((len(resume_codes), len(set(resume_codes))), (2, 1), resume_codes)
+            expected_cli_argvs = [
+                # the part that joins by a printed line, and the player who comes back to the resumed battle
+                ("--scenario", "render_gate", "--join", "127.0.0.1:<PORT>/<CODE>", "--frames", "60"),
+                ("--scenario", "render_gate", "--join", "127.0.0.1:<PORT>/<CODE>", "--frames", "60"),
                 ("--scenario", "render_gate_look", "--bench", "--warmup", "0", *small),
                 ("--scenario", "render_gate_follow", "--frames", "60"),
                 ("--scenario", "render_gate_spectate", "--bench", "--warmup", "0", "--near-shadows", *small),
@@ -2747,26 +2841,7 @@ class SmokeRunCliTests(unittest.TestCase):
                 ("--scenario", "render_gate_melee", "--bench", "--warmup", "0", "--frames", "120", *small),
                 ("--scenario", "render_gate_command", "--bench", "--warmup", "0", "--frames", "60", *small),
                 ("--scenario", "render_bench", "--frames", "5"),
-                (
-                    "--scenario",
-                    "render_gate",
-                    "--join",
-                    "127.0.0.1:<PORT>",
-                    "--key-file",
-                    os.path.join(resume_root, "player.key"),
-                    "--frames",
-                    "100000",
-                ),
-                (
-                    "--scenario",
-                    "render_gate",
-                    "--join",
-                    "127.0.0.1:<PORT>",
-                    "--key-file",
-                    os.path.join(resume_root, "player.key"),
-                    "--frames",
-                    "60",
-                ),
+                ("--scenario", "render_gate", "--join", "127.0.0.1:<PORT>/<CODE>", "--frames", "100000"),
                 (
                     "--scenario",
                     "render_gate_strike",
@@ -2781,9 +2856,8 @@ class SmokeRunCliTests(unittest.TestCase):
                     "300",
                     *small,
                 ),
-            }
-            self.assertEqual(len(normalized_cli_argvs), len(expected_cli_argvs))
-            self.assertEqual(set(normalized_cli_argvs), expected_cli_argvs)
+            ]
+            self.assertEqual(sorted(normalized_cli_argvs), sorted(expected_cli_argvs))
 
             # 2) Exact exit codes: render_gate_melee and render_gate_strike always map failures to exit 1,
             # while non-overridden parts preserve raw client exit codes and render_gate_join maps server
@@ -2882,8 +2956,8 @@ class SmokeRunCliTests(unittest.TestCase):
             self.assertEqual(sorted(os.listdir(has_out)), ["client", "server"])
 
             records = self._load_stub_records(rec_dir)
-            self.assertEqual(len(records), 18, records)
-            join_re = re.compile(r"\A127\.0\.0\.1:([0-9]+)\Z")
+            self.assertEqual(len(records), 20, records)
+            join_re = re.compile(r"\A127\.0\.0\.1:([0-9]+)(?:/c0de[0-9a-f]{26})?\Z")
             joined_seen = 0
             for r in records:
                 argv0 = r.get("argv0")
@@ -2901,7 +2975,7 @@ class SmokeRunCliTests(unittest.TestCase):
                     kf = str(r.get("key_file", ""))
                     self.assertIn("{port}", kf, r)
                     self.assertTrue(kf.startswith(canon_out + os.sep), r)
-            self.assertEqual(joined_seen, 5)
+            self.assertEqual(joined_seen, 6)
 
     def test_smoke_task_forced_cancellation_of_term_resistant_smoke_resume(self) -> None:
         with tempfile.TemporaryDirectory(prefix=TEMP_PREFIX) as td:
@@ -2997,6 +3071,7 @@ class SmokeRunCliTests(unittest.TestCase):
             "render_gate_strike",
             "render_gate",
             "render_gate_join",
+            "render_gate_code",
             "render_gate_melee",
             "render_gate_command",
             "render_bench",
@@ -3191,7 +3266,7 @@ class SmokeRunCliTests(unittest.TestCase):
                         self.assertIn("usage:", res.stdout)
 
             # 2) Valid `mise run smoke -- --jobs=4` runs build/server then build/client (both with MISE_TASK_* unset),
-            # runs all 10 parts to PASS, leaves only ["client", "server"] in $HAS_OUT, and leaks zero PIDs.
+            # runs all 11 parts to PASS, leaves only ["client", "server"] in $HAS_OUT, and leaks zero PIDs.
             with self.subTest(case="valid_mise_run_smoke"):
                 valid_build = os.path.join(td, "valid-build")
                 os.mkdir(valid_build)
@@ -3214,7 +3289,7 @@ class SmokeRunCliTests(unittest.TestCase):
                     self.assertIn(f"PASS {name}", res.stdout, res)
                 self.assertEqual(sorted(os.listdir(valid_out)), ["client", "server"])
                 recs = self._load_stub_records(rec_dir)
-                self.assertEqual(len(recs), 18, recs)
+                self.assertEqual(len(recs), 20, recs)
                 self.assertTrue(all(r["mise_task_name"] is None and r["mise_task_file"] is None for r in recs), recs)
 
             # 3) Build failure (build/server exiting 7) exits 7 without running build/client or smoke_run.py.

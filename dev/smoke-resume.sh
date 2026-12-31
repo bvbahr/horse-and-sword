@@ -1,7 +1,8 @@
 #!/usr/bin/env bash
 # The server's save and resume, end to end: a client plays on a server that is then ended by a signal, as it is in
-# practice; the server saves on its way out. A second server goes on from that save, and the same client key file gets
-# its seat back by its key.
+# practice; the server saves on its way out. A second server goes on from that save, and the same client gets its seat
+# back by the key it kept. Both servers are opened to the internet, and the line the first one printed joins the second,
+# with its port, as the battle's code goes on with the battle; that code is in no log.
 #
 # The first server is also held still for a while, which only a real process can be: its tests hold the arithmetic,
 # and this that the host still asks it.
@@ -27,8 +28,10 @@ here=""
 HAS_OUT=""
 XDG_CACHE_HOME=""
 started=""
+printed_to=""
 code=0
 parsed_port=""
+parsed_line=""
 resolved_dir=""
 
 # Ends what is still running, each with the processes it started. SIGCONT goes before SIGTERM and SIGKILL so a
@@ -183,6 +186,7 @@ untrack() {
 }
 
 # Starts the command in a process group of its own, its output in the file named first, and keeps its pid in $started.
+# Its standard output goes to $printed_to instead, where one is named.
 start() {
     local log=$1
     shift
@@ -190,6 +194,9 @@ start() {
     spawning=1
     (
         trap - INT TERM
+        if [[ -n $printed_to ]]; then
+            exec >"$printed_to"
+        fi
         exec setsid "$@"
     ) >"$log" 2>&1 &
     started=$!
@@ -237,6 +244,17 @@ port_of() {
     parsed_port=$port
 }
 
+# The line a server on the loopback printed to join it by, with its code, stored in $parsed_line. It is shown by no
+# failure, as it holds that code.
+line_of() {
+    local out=$1 port=$2
+    capture head -n 1 -- "$out"
+    parsed_line=${captured[0]:-}
+    if [[ ! $parsed_line =~ ^127\.0\.0\.1:$port/[^[:space:]/]+$ ]]; then
+        fail "the server printed no line to join it by in $out"
+    fi
+}
+
 # Resolves an existing directory physically; the shell's own cd keeps a trailing newline, so symlink targets cannot
 # smuggle one.
 resolve_physical_dir() {
@@ -261,7 +279,7 @@ print_build_paths() {
 
 main() {
     local script_dir canon_out canon_parent parent_dir server client smoke_run server1 port1 client1 server2 port2
-    local server3 port3 client3 server4
+    local server3 port3 client3 server4 battle_code found
 
     trap 'on_signal 130' INT
     trap 'on_signal 143' TERM
@@ -342,13 +360,19 @@ main() {
     cd -- "$here"
 
     # Any port the system gives, so that the runs of several checkouts at once never meet.
-    start "$run/server1.log" "$server" --port 0 --save "$run/battle.save"
+    printed_to=$run/server1.out
+    start "$run/server1.log" "$server" --port 0 --internet 127.0.0.1 --save "$run/battle.save"
+    printed_to=""
     server1=$started
     expect "$run/server1.log" "server up"
     port_of "$run/server1.log"
     port1=$parsed_port
+    # said after the lines, which are then there to be read
+    expect "$run/server1.log" "whoever has a line"
+    line_of "$run/server1.out" "$port1"
+    battle_code=${parsed_line#*/}
     start "$run/client1.log" env PYTHONDONTWRITEBYTECODE=1 python3 -B "$smoke_run" xvfb --dir "$run" -- \
-        "$client" --scenario render_gate --join "127.0.0.1:$port1" --key-file "$run/player.key" --frames 100000
+        "$client" --scenario render_gate --join "$parsed_line" --frames 100000
     client1=$started
     expect "$run/client1.log" "first snapshot"
 
@@ -374,7 +398,10 @@ main() {
     # the client gives up on a host that has gone silent, and lets go of its key file
     await "$client1"
 
-    start "$run/server2.log" "$server" --port 0 --resume "$run/battle.save" --save "$run/battle2.save"
+    printed_to=$run/server2.out
+    start "$run/server2.log" "$server" --port 0 --internet 127.0.0.1 --resume "$run/battle.save" \
+        --save "$run/battle2.save"
+    printed_to=""
     server2=$started
     expect "$run/server2.log" "server up"
     port_of "$run/server2.log"
@@ -384,7 +411,7 @@ main() {
     (
         trap - INT TERM
         exec env PYTHONDONTWRITEBYTECODE=1 python3 -B "$smoke_run" xvfb --dir "$run" -- \
-            "$client" --scenario render_gate --join "127.0.0.1:$port2" --key-file "$run/player.key" --frames 60
+            "$client" --scenario render_gate --join "127.0.0.1:$port2/$battle_code" --frames 60
     ) >"$run/client2.log" 2>&1 &
     fg_pid=$!
     spawning=0
@@ -429,7 +456,15 @@ main() {
     kill -TERM "$server4"
     await "$server4"
     ((code == 0)) || fail_with_log "$run/server4.log" "the fourth server ended with code $code:"
-    echo "smoke-resume: the saved battle went on, its player got their seat back by their key, and a client that stayed began anew with it"
+
+    capture grep -rlF -- "$battle_code" "$run"
+    for found in "${captured[@]}"; do
+        case $found in
+            "$run/server1.out" | "$run/server2.out" | "$run/battle.save.code" | "$run/battle2.save.code") ;;
+            *) fail "the code of the battle is in $found" ;;
+        esac
+    done
+    echo "smoke-resume: the saved battle went on under its code, its player got their seat back by their key, and a client that stayed began anew with it"
 }
 
 main "$@"
