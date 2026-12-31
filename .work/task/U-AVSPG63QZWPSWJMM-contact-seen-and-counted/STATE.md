@@ -42,7 +42,7 @@ By the coder on `c61de0f1` (scripts, logs and films in `gpc21:/scratch/agent2/ho
 - On `e3885b68`, with main merged in: all 13 gates pass, and the frame gate is within its limits (3.34 / 5.50, 5.64 / 8.91 and 5.74 / 9.24 ms at p50 / p99 in the tiered, follow and crush scenes; limits 16.67 / 33.30).
 - Review of `e3885b68`: sound but for one medium fault, the trials' report calling every stop a guard's with contact on. Mended in `38cbbb46`, `ea86c0da`, `4809a1b6`, `99fd37eb`; the verification broke the code in 13 ways and tests caught 11 (the two others are in the harvest). Contact off is unchanged.
 - The verification's own medium fault: "met a foe" left out the blows begun inside a foe. In one `pace-four-tiers` battle the report read as 61 % of blows hitting, where 19 % of all that reached a foe did (60 and 16 % with `thrusts-that-fit` merged in). Reworded in `3bd1835e`.
-- On `8d801e83` (all but that wording) 12 of 13 gates pass; the smoke waits its turn on deb19. The full check runs again on `3bd1835e`.
+- On `8d801e83` (all but that wording) 12 of 13 gates pass; the smoke waits its turn on deb19. The full check passes on `3bd1835e`.
 - For the owner's sheet of `U-MXSDZ3K3MW5UVCQC`: with contact on and without `thrusts-that-fit`, `pace-four-tiers` (280 against 280) is undecided after 600 s in 3 of 4 seeds, and 80 % of the blows begin inside somebody. The duel takes a median of 52.6 s, off 20.9 s (40 trials each).
 
 ## Harvest
