@@ -6,9 +6,9 @@ owner:
   - claude (agent2)
 created: 2026-12-30
 success_criteria:
-  - In a live campaign battle each player's avatar strikes at the pace their own skill gives (and their weapon familiarity, if the owner wants it now), the same on the host and on every client, and a soldier that player takes over does not get it
-  - After a live battle the skill of a player who met foes has risen, that of one who met none has not, blows struck from a taken-over soldier's body are credited to nobody's character, and a campaign saved and resumed grows exactly as one that was never interrupted
-  - The campaign skill the owner picks grows from attempts at its own work, failed ones included, and its growth changes something each player can see on the map, or in what their company can do
+  - In a live campaign battle each player's avatar strikes at the pace their own skill and their familiarity with the weapon in their hands give, the same on the host and on every client, and a soldier that player takes over does not get it
+  - After a live battle the skill of a player whose blows met foes has risen, by more the better the blows were, that of one who met none has not, blows struck from a taken-over soldier's body are credited to nobody's character, and a campaign saved and resumed grows exactly as one that was never interrupted
+  - Scouting grows from meetings with raiders and wardens, those included in which the others saw the company first, and its growth lets each player see farther on the map
   - Skills go past 100 with ever smaller steps and are clamped nowhere, and Salt Reach (vale_alt) grows its own differently named skills with no code edit
   - The player sees after a battle and on a skills page what grew, by how much and from what, and sees no figures of people outside their company that the campaign does not already show
   - stress-big 1000 5000 10 and bench-net --verify stay within the budgets of U-KP5QYBLBPWI2HXXB on deb38.lan, and no file in content/battle or core/battle/{contact,melee,sim,ai}.pmr changes on this branch
@@ -22,14 +22,21 @@ success_criteria:
 A player's character brings their own skills into a campaign battle, and gets better at what they do, in battle and on the road.
 
 ## Scope
-In: one skill list for the campaign and its battles; the character's skill in a live campaign battle, with weapon familiarity if the owner wants it now; practice from battle and from one campaign skill of the owner's choice; what grew and why, shown after a battle and on a skills page; both packs.
-Out: soldiers with names and practice of their own (the next slice: parts of the branch `soldier-record`), what residents want and what favour buys (the one after), teaching and self-study, a new effect of skill in battle beside the pace of attack, `content/battle` values (B-QEGKELOFXAKGIQC2, on main).
+In: one skill list for the campaign and its battles; the character's skill in a live campaign battle, with weapon familiarity; practice from battle and Scouting; every player's character starting new to everything; what grew and why, shown after a battle and on a skills page; both packs.
+Out: soldiers with names and practice of their own (the next slice: parts of the branch `soldier-record`), what residents want and what favour buys (the one after), teaching and self-study, a new effect of skill in battle beside the pace of attack, `content/battle` values (B-QEGKELOFXAKGIQC2, on main), choosing one's own gear (a slice of its own, from B-SEXVNBOZKB3L3MEG).
 
 ## Context & constraints
 - The owner asked for it on 2026-12-30 and chose `stage7-balance-and-rpg` on the Stage 6 sheet the same day. It is the first of three steps: skills that follow the character and grow, soldiers known by name, residents with something at stake.
 - Work is on the branch `campaign-skills`, cut from `campaign-spike`, and goes back into `campaign-spike`, never to `main` (U-GROKONLCXAIQMLC6). It stands beside that slice and not under it, because a slice cannot hold a slice.
 - Agreed with the lead of U-KP5QYBLBPWI2HXXB: no code here before stage P2 is on `campaign-spike`; ask before editing `campaign_client/panels.pmr` or `core/campaign_net/{rows,view}.pmr`; ask before merging back. That lead's yes of 2026-12-30: steps 1 and 2 go in as soon as P2 is on `campaign-spike`, before P4 changes `panels.pmr`; steps 5 and 6 ask again. The new row is told only when a skill changes, and the comment that says skills never change is corrected with it.
 - Claude subagents only, three at most (the owner, 2026-12-30).
+- The owner's answers of 2026-12-31 (gpc21:/opt/coding/share/horse-and-sword/drive-calls/2026-12-30-campaign-skills/campaign-skills.answers.jsonl), with their words where they wrote any:
+  - familiarity: now. "we should add inventory and gear so that the player may change and choose for themselves which gear they have equipped"
+  - start: new to everything. "from rags to riches - let the player experience the full progression"
+  - first campaign skill: Scouting
+  - practice: every blow that meets a foe or a guard. "the quality of a strike makes for more/less experience points being awarded"
+  - pace: middle
+  - veteran: strong (slow_at_zero 2.2, min_multiplier 0.25, half_gain_above_neutral 20), on main
 - Decisions it stands on: D-NI7THLLXTDZ7TRCR, D-UDVIVHE7ZSLQRODQ, D-7L52R77YM5E56AE5, D-4PMENRWYLJW5WRWO, D-KFSHJL3IKMMU7E5P, and the cornerstone D-JE37QJWEUEGQUURT, which is on `main` and reaches this branch with the next merge.
 
 
@@ -47,7 +54,7 @@ Out: soldiers with names and practice of their own (the next slice: parts of the
 - [x] decision: the battle's skill rules are read with the campaign pack and are part of its content digest (D-2TXK4K2EY54BKE2O)
 - [ ] learning: what is kept from a skill must be renewed by the function that raises it, since loading a save renews it anyway and hides the difference
 - [ ] learning: a value that starts to change in play needs its row to the client in the same step
-- [ ] backlog: a player chooses which group of the company they lead into battle, and so their weapon (weapon familiarity waits on it)
+- [x] backlog: a player chooses their own weapon (the owner wants gear of the player's own choice: B-SEXVNBOZKB3L3MEG, a slice of its own)
 - [ ] backlog: a parley always succeeds from 45 Persuasion up (`core/campaign_world/encounter.pmr`), so the skill stops mattering there
 <!-- Candidates found along the way. Finalize promotes or drops every unchecked item:
      - [ ] decision: …   → record decision
