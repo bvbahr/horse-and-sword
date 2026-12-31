@@ -8,6 +8,8 @@ success_criteria:
   - A watcher tells a hit from a stopped blow and from a miss by the bodies alone, in first and third person
   - The owner has said that the flashes may go
   - A big battle still holds its frame limits (D-BL4EQ7G7ZG3F3M3I)
+awaiting: owner
+awaiting_since: 2026-12-31
 ---
 
 # slice/s-body-reactions
@@ -45,9 +47,9 @@ A man who is struck does not flinch, a shield that stops a blow does not give, a
 
 
 ## Next
+Hold: Waits for the owner's word on whether a crowd is clear enough without the marks: drive-calls/2026-12-31-guard-and-crowd, question crowd
+
 All steps are on main. Left is the owner's word on whether a hit in a press is clear enough without the marks, now that the camera starts nearer; it goes on the next sheet. Then this closes.
-<!-- The cursor of the unit being worked: what is about to happen, and for a held unit the reason first.
-     Rewrite it freely. A unit with open children keeps none: its present is its children. -->
 
 ## Evidence
 - The owner on drive-calls/2026-12-30-hits-on-bodies (2026-12-31): `bodies-read: keep`; the marks over the soldier in third person go and the camera comes nearer (`closer-camera`); the signs at the crosshair in first person stay until there is sound (`until-sound`).
