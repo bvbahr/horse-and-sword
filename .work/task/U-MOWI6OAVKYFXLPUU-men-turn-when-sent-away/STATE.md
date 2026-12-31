@@ -48,7 +48,7 @@ By the coder on `5039f6bc` (probes, logs and films in `gpc21:/scratch/agent2/hor
 - By the coder on `7ee12119`, after the last mend (a foe about 26 m off turned men to and fro in the wheel at the goal): quick turns with a foe near, 180 staged cases each, main, before and now: he stands 0, 284 and 0; he comes on 132, 334 and 132; he moves 1.5 m to and fro 0, 437 and 0. Over two more bearings and two more foes, 2,160 cases where he does not come on, 99 on main and 141 now: 38 of the 42 more are in 8 cases aslant, where the foe goes back out over the line within half a second. Of 300 short marches with no foe, 4 have 1 to 13 more than main; the 294 marches together have fewer in every company. So the second criterion is not met to the letter; the sheet says so.
 - The price of being sent away with a foe 5 or 10 m off, eight cases of 75 men, 40 seeds each: 158.8 of 600 dead at 20 s, on main 146.6 (+12.2 ± 0.8). The foe loses nobody, on main or now.
 - 21 shipped battles (7 scenarios, 3 seeds) end as on main, and the film's battle is the same.
-- Gates on `251c9ef4` (`gpc21:/scratch/agent2/horse-and-sword/U-MOWI6OAVKYFXLPUU-lead/gates-251c9ef4/`): all 13 passed. On `7ee12119` check, net:hash, save:resume, pomar for the three systems, fmt, line starts, reuse and dp check pass; the smoke waits its turn on deb19.
+- Gates on `251c9ef4` (`gpc21:/scratch/agent2/horse-and-sword/U-MOWI6OAVKYFXLPUU-lead/gates-251c9ef4/`): all 13 passed. On `7ee12119` all 13 pass too, the smoke on deb19 among them.
 
 ## Harvest
 <!-- Candidates found along the way. Finalize promotes or drops every unchecked item:
