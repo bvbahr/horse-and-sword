@@ -13,3 +13,4 @@ All blocks share one large program on the card. The campaign measured what split
 
 ## Notes
 Figures: campaign-spike/evidence/p3-blocks-probe-deb19.log on the shelf. Over roofs the blocks went from 130 to 32 ms by drawing their depth first; the families of surfaces save 21 to 25 % after that, and two of them nearly all that six do. The campaign builds its own switches in client/shaders.pmr (U-KP5QYBLBPWI2HXXB), which the battle could take over.
+- 2026-12-31, as built in the campaign: some values are worked out per face and not per pixel, and the last pass averages the four samples itself. Both could serve the battle too. The whole block shader is 30,369 instructions, which the Intel card runs 8 pixels wide and out of registers; the campaign's small programs have 820 to 1,310, and 5,200 for the rest.
