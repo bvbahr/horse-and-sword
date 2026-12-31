@@ -16,3 +16,4 @@ A double click on the game in Windows opens a black console window beside it, an
 - The program can let go of the console when it is the only one in it (FreeConsole after GetConsoleProcessList); the window then flashes for a moment. Built as a window program it would have no console at all, and then nothing to say in PowerShell.
 - Whether it goes, and whether the program gets an icon, is the owner's to see on a sheet, together with the words of the messages.
 - A server started by a double click has the opposite trouble: its window closes before its words are read.
+- The console also takes the keyboard from the box of a failed start, and the game once opened behind it (U-IAHDIR6G2A4NV6GU, on GitHub's runner).
