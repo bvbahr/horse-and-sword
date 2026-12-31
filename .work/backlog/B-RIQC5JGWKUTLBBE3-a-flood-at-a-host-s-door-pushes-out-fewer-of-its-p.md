@@ -13,3 +13,4 @@ At 50,000 datagrams a second from a stranger the system drops what the host's so
 ## Notes
 - A larger receive buffer is the first thing to try. The runs were made on a machine that was never quiet, so begin with the same run on a quiet one.
 - From U-OEMJQUXPKDAA5JMN, whose tools go with it.
+- The tools: gpc21:/opt/coding/share/horse-and-sword/only-who-was-asked/trials/ (README.md, flood.py).
