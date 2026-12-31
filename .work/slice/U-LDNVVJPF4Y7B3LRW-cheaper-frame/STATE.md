@@ -28,7 +28,7 @@ Out: the shadows, the grass and the glow; a block shader in parts (B-QK2QSKFZ2LS
 - Threads were tried on Linux only; Windows and macOS have to be thought of.
 
 ## Next
-Starts when the five cheap looks (U-6IGK7TKXZMWI73SH) are on main, since both change client/render.pmr and client/shaders.pmr. Order: (1) sky last and no outline target without ink, small and on their own; (2) blocks from a buffer texture, three faces each; (3) posing on several threads, then nearest first, which needs its placing step. One task each, reviewed and landed one by one.
+The five cheap looks are on main (58ea0f0b), so this can start. Order: (1) sky last and no outline target without ink, small and on their own; (2) blocks from a buffer texture, three faces each; (3) posing on several threads, then nearest first, which needs its placing step. One task each, reviewed and landed one by one.
 
 ## Evidence
 <!-- Proof against success_criteria: test runs, commits, measurements. -->
