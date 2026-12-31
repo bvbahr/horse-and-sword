@@ -11,4 +11,4 @@ Observed during U-P7F76QUE26HVGLCS (task/sideways-slashes): the rider's low guar
 - Rider low guard clears the horse mesh and mounted one-handed sword slashes have a dedicated saddle stroke verified by pose tests and owner clip review.
 
 ## Notes
-TODO
+- 2026-12-31: the mounted standard bearer has a sword since `8c0aef23`, with strokes of his own from the saddle, and his guards are cleared in U-3YBTGW5EPMWV2GNU. What is left here are riders with a shield, whose low guard puts it into the horse.

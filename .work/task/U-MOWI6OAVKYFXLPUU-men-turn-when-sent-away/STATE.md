@@ -30,7 +30,7 @@ Out: companies that wheel to face a foe; making men look round for a near foe wh
 
 
 ## Next
-Waits for a free worker (three run). Then a coder, a review, the gates, and the clip for the owner before it lands.
+A coder builds it on `men-turn-when-sent-away`. Then a review, the gates and a clip for the owner before it lands.
 
 ## Evidence
 <!-- Proof against success_criteria: test runs, commits, measurements. -->
