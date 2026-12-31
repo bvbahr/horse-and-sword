@@ -1,0 +1,48 @@
+---
+phase: execute
+parent: U-JM45EQVSSFFE54JJ
+owner:
+  - BR; agent1's lead
+created: 2026-12-31
+success_criteria:
+  - 'The game opens on three choices: play alone, join by pasting the line a host sent, or host'
+  - Someone who hosts from the screen plays in their own battle without a terminal, and is shown the line to send to friends
+  - A join that fails brings the player back to the screen with the reason in plain words
+  - The owner has seen the screen and said that it will do
+  - A start with flags goes past the screen, so benches, tests and the smoke run are as they were
+  - mise run check and the smoke run pass on the merged code, GitHub's Windows run is green, and an independent review leaves nothing at medium or above
+---
+
+# task/play-join-or-host
+
+## Purpose
+Somebody who starts the game chooses there whether to play alone, to join a friend or to host, and needs no terminal for any of it.
+
+A friend who starts the game today gets a battle of their own, and joins another's only by a command in a terminal; to host takes two terminals. The owner does not want that for the first evenings over the internet, which wait for this screen (B-665L75EVPCBA3PMO).
+
+## Scope
+In: the screen with its three choices, pasting the line, hosting from inside the game and showing the line to send, the way back to the screen when a join fails, and what each start with flags does.
+Out: what the code is and how a host is opened to the internet (U-OEMJQUXPKDAA5JMN); finding hosts, a list of friends, chat; opening a port in a router; a campaign to choose, a choice of battles and a list of saves, unless the design finds that the screen is no use without; art for a title screen.
+
+## Context & constraints
+- The owner's word on the screen, 2026-12-28 (gpc21:/opt/coding/share/horse-and-sword/drive-calls/2026-12-26h-with-friends/with-friends.answers.jsonl, `how-to-join`): "keep it super simple". What was chosen read: "The game then opens on three choices: play alone, join by pasting the line, or host. The nicest for everyone, and the most work: you would judge how it looks, and the first evening waits for it."
+- How the screen looks and what it says are the owner's to judge, on a sheet with pictures.
+- The line that is pasted, the code in it, and what a host opened to the internet does are designed in U-OEMJQUXPKDAA5JMN (branch `only-who-was-asked`), which is being built and changes `client/main.pmr`, `client/served.pmr` and `client/stage.pmr`. The code of this unit starts once that has landed.
+- What a failed join says was made in U-5PVN43U2HC7HESMF, whose texts still wait for the owner's word. The window is U-IAHDIR6G2A4NV6GU's.
+- A friend may have Windows or Linux, any keyboard layout, and a small laptop.
+- Not released: no older flag, file or habit is owed anything.
+- Design by an opus subagent, code by a sonnet subagent, both at effort xhigh; reviews by GPT 6.3 astra through pi (the owner, 2026-12-31).
+
+## Next
+The design and the plan by an opus subagent, then their review. The code waits for U-OEMJQUXPKDAA5JMN.
+
+## Evidence
+<!-- Proof against success_criteria: test runs, commits, measurements. -->
+
+## Harvest
+<!-- Candidates found along the way. Finalize promotes or drops every unchecked item:
+     - [ ] decision: …   → record decision
+     - [ ] learning: …   → record learning
+     - [ ] backlog: …    → record backlog
+     - [ ] process: …    → retrospective (change the process, or drop it)
+-->
