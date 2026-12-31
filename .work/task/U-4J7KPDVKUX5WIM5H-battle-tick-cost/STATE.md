@@ -41,10 +41,20 @@ The one-thread crush battle costs about 40 % more at the median than on 2026-12-
 
 
 ## Next
-A sonnet subagent measures the merges between the two commits on deb38.lan (branch `battle-tick-cost`) and names what each cost, before anything is mended.
+The cost is one change's, `104412eb` (weapon-lengths-enable), and is found below. One round of mending: the grid says whose men a cell holds, and the walk for room and the search for a foe leave out the cells that can give them nothing. It is kept only if it wins 0.15 ms of the crush's steering or more and costs the co-op battle nothing, with the digests as they are. Then an independent review, and landing. The placing of code, which hides 0.26 ms more, is B-AOJRXZKHPYX5OO5V's, next.
 
 ## Evidence
 <!-- Proof against success_criteria: test runs, commits, measurements. -->
+One thread on deb38.lan, medians of 5 runs by turns, built with clang; "even" means built so that the placing of code plays no part (`-falign-functions=64 -mbranches-within-32B-boundaries`):
+
+| p50 / p99, ms | `55fe027e31` | main `7fece2bd` | even, both |
+|---|---|---|---|
+| Crush | 2.05 / 2.60 | 3.37 / 3.89 | 1.98 to 3.04 |
+| Co-op | 1.41 / 1.76 | 1.32 / 2.00 | 1.31 to 1.20 |
+
+- **`104412eb`: 1.14 ms of the crush, 0.22 of the co-op at that time, all of it steering.** Its two values do it, with the same number of men in reach: `room_m` 1.4 has every man look for a foe over 5.8 cells in place of 3.2 (0.91 ms of today's crush), and `look_every_ms` 100 has him choose his foe anew by a dearer search (0.28 ms; the two overlap). Both buy what the owner approved: men who keep their distance and turn to the nearer foe.
+- **`a8e96654` and `46cf04f8`: 0.12 and 0.25 ms as built, nothing when even.** Jumps of one loop came to lie on 32-byte lines.
+- Every other change between the two: under 0.1 ms. The compiler (0.1.3 to 0.2.0): nothing.
 
 ## Harvest
 <!-- Candidates found along the way. Finalize promotes or drops every unchecked item:
@@ -53,3 +63,5 @@ A sonnet subagent measures the merges between the two commits on deb38.lan (bran
      - [ ] backlog: …    → record backlog
      - [ ] process: …    → retrospective (change the process, or drop it)
 -->
+- [ ] learning: a cost of the tick is judged on builds in which the placing of code plays no part, or by counting instructions: on deb38.lan's processor placing alone moved the crush by 0.25 ms, and aligning functions alone does not take it out
+- [ ] note on B-AOJRXZKHPYX5OO5V: with both flags today's main goes from 3.37 to 3.04 ms in the crush and 1.32 to 1.21 in co-op, the digests as they are
