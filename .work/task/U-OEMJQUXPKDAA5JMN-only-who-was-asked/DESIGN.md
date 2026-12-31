@@ -83,7 +83,7 @@ Layouts (protocol VERSION 29); **new fields bold**, `seal` is counter and tag:
 | refusal: Version, **Code**, **NoCode** | prefix 6, kind 1, reason 1 = **8**, no seal | nobody can: the two ends share no version, or no code |
 
 - **How the client comes to the run's value.** It cannot know it as it says the first join, so joins and cookies are sealed with 0 in its place. The cookie tells it, sealed under the code. A join is bound to the run all the same, by the cookie in it, which is made under a secret of the run.
-- **The counter** starts at 1 and counts every datagram of one end to the other, whatever its kind. The client's goes on for as long as it runs, over new addresses and a host started again. The host has one per seat and asker. A cookie and a signed refusal have no seat yet: their counter is that of the join they answer.
+- **The counter** starts at 1 and counts every datagram of one end to the other, whatever its kind. The client's goes on for as long as it runs, over new addresses and a host started again. The host has one per seat, and whoever begins to sit, or sits anew, begins it 64 above the highest it has given any seat in this run. For an asker can sit twice in one run: their accepts are lost, another gets the seat, and they are given a new one. Counted from 1 again, the new seat's first news would be older than what they heard of the old one; and with less than the window's width between, a late accept of the old seat would pass for the newer. 0 is no counter. A cookie and a signed refusal have no seat yet: their counter is that of the join they answer.
 - **The cookie** is `made_at` (u64, ns since the host's start) and SipHash-2-4 under the run's secret of `made_at`, the address, the port and the asker. It carries its own time, so the two windows of today go; it is good for `join_give_up_ms`.
 - **battle** names the battle, for the player's key (below).
 - **goes on** says that the client has been taken into this battle before.
@@ -114,7 +114,7 @@ In this order; "drop" is without a word.
 | a join whose seal is not whole | says `Code` if it has a code, else `NoCode`, 8 bytes |
 | a join whose cookie is not good for this address and asker | says a cookie, 55 bytes |
 | a join, otherwise | seats, or says a cookie or a signed refusal: next table |
-| anything else, with a key no seat has | drops it, nothing hashed |
+| anything else, longer than the longest command (895 bytes) or with a key no seat has | drops it, nothing hashed |
 | a command from elsewhere than where the player sits | drops it, nothing hashed |
 | with a counter heard before or too old | drops it, nothing hashed |
 | whose seal is not whole under the seat's asker | drops it, one hash |
@@ -152,7 +152,8 @@ First: from the host's address, no longer than 1232 bytes, of its version (a ref
 | a cookie or signed refusal, whose counter is not newer than `answered` | drops it |
 | a cookie | if it names another run than the last, `answered` goes to the counter of the newest join said, and a client that was seated begins again, see below; then one join back at once, as today |
 | a signed refusal, at any time | that is the last word: it says no more joins and commands, and shows the notice |
-| accept, snapshot, fight, outcome | the counter, then the seal, then as today |
+| accept, snapshot, fight, outcome | the counter, then the seal, then as today; each that is taken in answers every join said so far |
+| an accept that names another seat or key than the one the client sits by | begins again, as for another run: the host has given its seat away and it another, and commands under the old key are dropped |
 
 It says a join while it asks, as today, and once seated whenever the host has been silent for 250 ms (`join_retry_ms`), and again as often as while it asks: every 250 ms, and every second once the silence is long (`client/retry.pmr`), since whoever has the address by then may be no host. `client/rejoin.pmr` does so only when news was doubted, which would leave a client deaf to a host that was started again: its commands are sealed for a run that is over, and no host answers a command. With the silence as the one reason, nothing is left of that file.
 
@@ -160,7 +161,7 @@ A client that hears its host has no join open, so it answers no cookie, whoever 
 
 **A host that started again is a new beginning for both ends.** A host that goes on from a save may be behind what the client has seen. Today the client then takes its snapshots for old until its tick has passed the client's, and worse, the host waits for ever for the number of an order it has lost, so every later order and blow of that player goes unheard (`core/net/uplink.pmr#accept`, `core/net/fight.pmr#hear`). The client now knows a new run when a cookie names it, so it does what it does at its start: it leaves the battle it shows, asks with the same asker and key, and builds everything both ends count from the accept. Only its counter and `answered` go on, and the joins it had open count as answered: one of them may have reached the old host in its last moment, whose cookie would otherwise take the client back to a run that is over. The host begins the seat anew at the same moment, by the table's first line. A client says no command under a run before that run's accept, so the two cannot disagree. The player sees the empty field for a moment and then their men; what they had ordered and the old host had not acknowledged is gone, as it is after any long silence. Everything a new run may bring is so already answered as it is at a first join: other content, a full battle, a lost place. If the cookie names another battle, the client asks for a place there as somebody new.
 
-**Hints.** An unsigned refusal is no proof, so it ends nothing. Before the battle, a run someone watches shows the notice and goes on asking, which also lets them in once the friend has mended it; a run no one watches ends after `join_give_up_ms`, as on a silent host, and says the hint. Today any refusal ends the wait (`client/field.pmr#Step.Refused`). In the battle, a friend whose host came back with another code or version would else look at a silent host for ever, though it answers: once the silence is as long as the one after which the game says how to close it, the line says so. News takes the hint away.
+**Hints.** An unsigned refusal is no proof, so it ends nothing. Before the battle, a run someone watches shows the notice and goes on asking, which also lets them in once the friend has mended it; a run no one watches ends after `join_give_up_ms`, as on a silent host, and says the hint. Today any refusal ends the wait (`client/field.pmr#Step.Refused`). In the battle, a friend whose host came back with another code or version would else look at a silent host for ever, though it answers: once the silence is as long as the one after which the game says how to close it, the line says so. Whatever the host says under seal takes the hint away, and the notice or line it made goes with it: what is shown is always the hint there is now, or the plain words of a long wait.
 
 ## What a player reads
 
@@ -215,14 +216,15 @@ It need not resist forgery (it settles what D-BJRFY5OY2O774ZOM left open). It on
 
 **Whether it holds** is measured on the quiet one of the hosts the pillars mean (deb19, D-BVLTGV3LTDOXIAG7), by a bench that has the finished code do just these two things: the dearest second there can be, and the dearest turn. A battle that is played shows neither, since hardly a second of it is full. A client has an eighth of the first to do.
 
-What there is now is a first look, which only says that the design is worth building. It was measured with a seal of 12 bytes on gpc21, under a load of 19 to 32 for its 16 threads, a release build, three runs of 200 rounds, the medians (`/scratch/agent1/horse-and-sword/scratch/U-OEMJQUXPKDAA5JMN-planner/`: `bounds.txt`, `seal-bench/main.pmr`, `seal-bench.log`):
+Measured so on `b72a1c5d` (2026-12-31, five runs of 200 rounds, each begun at a load of 0.30 or less):
 
-| | Allowed | Signed | The same bytes only summed |
+| | Allowed | Median | Worst of each run |
 |---|---|---|---|
-| Eight players, one second at the full budget: 3220 datagrams, 3.7 MB, each signed or checked | 10 ms | 2.5 to 4.8 ms | 0.5 to 0.8 ms |
-| A turn of 1024 forged datagrams of 1232 bytes that reach the hash | 3.3 ms | 0.9 to 1.4 ms | 0.2 ms |
-| A turn of 1024 forged joins | 3.3 ms | 0.07 to 0.08 ms | 0.02 ms |
-| The library's hash against OpenSSL's, 8 lengths | equal | equal | |
+| Eight players, one second at the full budget: 3220 datagrams, 3.7 MB, each signed or checked | 10 ms | 7.7 ms | 8.4 to 8.6 ms |
+| A turn of 1024 forged datagrams of 1232 bytes that reach the hash | 3.3 ms | 2.7 ms | 2.8 to 3.0 ms, and once **3.6 ms** |
+| A turn of 1024 forged joins | 3.3 ms | 0.07 ms | 0.10 to 0.13 ms |
+
+So the second is within, and the turn is not: hence the host hashes nothing longer than the longest command, 895 bytes, which no player's datagram exceeds and which takes a quarter off the dearest turn. To be measured again.
 
 16 bytes a datagram: at most 52 kB/s for all eight players together, 1.4 % of the budget. A forged join costs what a join costs today, one short hash and one short answer; a forged command costs a table look-up, or one hash if it comes under the player's own address with their key and a new counter. To hold that, the host takes in no datagram longer than 1232 bytes (`core/net/content.pmr#DATAGRAM_BYTES_MOST`; 2048 today), and no join that is not as long as a join: `Join.decode` lets bytes after it pass today, and a stranger's join of 1232 bytes would be hashed whole.
 

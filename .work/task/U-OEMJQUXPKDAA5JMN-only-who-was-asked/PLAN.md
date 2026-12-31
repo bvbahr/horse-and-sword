@@ -120,7 +120,7 @@ All with `NO_CODE`: what this step proves is the counters, the run and the sizes
 
 **The cost**: `bench/net/seal_run.pmr`, `bench-net --model seal`, over `seal.pmr` and `serve.pmr` as they are. Step 10 runs it.
 - **The dearest second of a host with eight players**, by the mix the first look reckoned: 2500 snapshots of 1200 bytes and 240 fights of 1179 closed, 480 commands of 895 found whole and marked, each player with their own asker and window.
-- **The dearest turn**: 1024 datagrams of 1232 bytes through `take_in`, each under a seated player's address and key with a new counter and a false tag, so that each is hashed whole. And beside it 1024 joins of 1232 bytes, which must cost next to nothing.
+- **The dearest turn**: 1024 datagrams as long as the longest command (895 bytes) through `take_in`, each under a seated player's address and key with a new counter and a false tag, so that each is hashed whole. And beside it 1024 joins of 1232 bytes and 1024 of the first kind at 1232 bytes, which must cost next to nothing.
 - 200 rounds of each, the median and the worst, and "OVER" beside a worst above its bound: 10 ms for the second, 3.3 ms for each turn.
 
 | Test | Fails when |
@@ -141,6 +141,20 @@ All with `NO_CODE`: what this step proves is the counters, the run and the sizes
 | a host started again with other content: the client in the battle reads the notice for it | `Content` counts only before the first news |
 | `content_test.pmr`: a net content whose `datagram_bytes` leaves no room for the seal is refused for a fight, a command and an accept, at one byte below each; 95 formations fit an accept of 1200 bytes, 96 do not | a size is counted without the seal |
 | `snapshot_test.pmr`, `fight_test.pmr`, `bench/net/wheel_run.pmr` count the seal; `bench/net/snapshot_run.pmr` counts prefix and seal, on the link and in `header_bytes`; where a test's size was tuned (98, 90), it grows by 16 | |
+
+**After the review of the sealed wire** (gpc21:/opt/coding/share/horse-and-sword/only-who-was-asked/reviews/wire-review-r1.md), before step 5; the design's text is changed to match:
+
+| Mend | Test, and what it must fail on |
+|---|---|
+| `seating.pmr`: a seat that begins, or begins anew, counts from 64 (`seal`'s window) above the highest `said` of any seat in this run. `seal::fresh` takes no 0 | an asker whose accepts are all lost, who hears 65 and more snapshots, whose seat goes to another and who is given a new one: the first accept of it is taken. Fails when a seat begins at 1 |
+| `served.pmr`: an accept, whole and fresh, that names another seat or key than the client's begins the battle anew, by the way a new run does; what the console says of it is true of both | the accepts of the old seat and of the new one, in both orders: the client ends in the new seat, under its key, and its next order is carried out. Fails when such an accept is ignored, and when less than the window lies between the two seats' counters |
+| `serve.pmr#take_in`: nothing longer than the longest command is hashed, joins aside | a command of that length is taken in; one byte more, its seal whole over all of it, is dropped. Fails without the check |
+| `field.pmr`: the notice is that of the hint there is now; without one it is what a long wait says, or none | a forged `Version` before the battle, then a sealed cookie, then silence: the words of the hint are gone, and after `silence_s` those of the wait stand there. Fails when the headline stays |
+| `main.pmr`: what the player holds of the battle, the mouse first, is let go of as the battle leaves the screen: before the client asks again, and before a refusal is shown | whatever can be tested without a window; the rest is said in the report. Fails when it waits for the next accept |
+| `served.pmr`: a fight and an outcome that are taken in answer the joins said so far, as a snapshot does; whether the host counts as silent does not change by it | a fight, then the cookie of a join said before it: no join goes back. Fails when only snapshots settle |
+| The tests' own host answers with the counters of the joins it was sent, not with counters from 1000; the two runs of a host go through `Asking.again`; `serve_test`'s helper checks the seal of what it opens, under the asker and counter it stands for; the matrix of altered, repeated and foreign datagrams has the cookie too | each is seen to fail once: `answered` forgotten in `Asking.again`, a seat's snapshot or outcome sealed for another seat, a cookie taken unchecked |
+
+The four findings of low weight go along where their files are open anyway: a code with a dot after it is no host name (step 6, `invite.pmr`); the sizes 47 or 55 and 65 written out, and the accept's and the command's own bound to the byte (step 5); the blow in time judged once, the late one said no more, and the order carried out at its first arrival after a restart (step 8).
 
 `fight_test`'s and `served_test`'s helpers that play a host or a client (`send_loopback_snapshot`, `send_loopback_down`, `send_loopback_accept`, `Caller`, `command_of`, the relay of `main_test`) get their `Ends` from the client or the join they stand opposite, in one helper each, and not in each test.
 
@@ -233,7 +247,7 @@ A copy in `/scratch/agent1/horse-and-sword/scratch/only-who-was-asked/tools`, fr
 | `link.py` | the offsets it reads stay, as the seal is at the end; it can also send a datagram into either end under the other's address, and keeps all it saw whole |
 | `forge.py` | the strangers have no code; and once more as readers, who send copies of everything the player and the host say |
 | `cases.py` | the cookies: also spent (by a seat and by `Full`), older than 5 s, of another asker, of the run before |
-| `flood.py` | also `sealed`: datagrams of 1232 bytes under a player's own address with their real key, counters far ahead and false tags, the most a stranger can make the host hash |
+| `flood.py` | also `sealed`: datagrams as long as the longest command under a player's own address with their real key, counters far ahead and false tags, the most a stranger can make the host hash |
 | `joins.py` | only through `proto.py` |
 | `moves.py` | the new bound |
 | `back.py` | also from a save older than orders the client has seen acknowledged, with one more order after; with two windows on one seat; `forgot`: the client is told `Taken` |

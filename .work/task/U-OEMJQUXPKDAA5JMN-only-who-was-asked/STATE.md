@@ -39,10 +39,14 @@ Out: encryption (the owner, D-LJ5O5VU4TKOGTEES); the screen the line is pasted i
 - Design by an opus subagent, code by a sonnet subagent, both at effort xhigh; reviews by GPT 6.3 astra through pi (the owner, 2026-12-31).
 
 ## Next
-DESIGN.md and PLAN.md are written, and mended after a review and a check of the mends (gpc21:/opt/coding/share/horse-and-sword/only-who-was-asked/reviews/design-review-r1.md and -r2.md). A sonnet coder builds the plan's steps; after step 4 the sealed wire is reviewed before the rest is built on it. How long a silent player's seat is kept is a question for the owner's next sheet; five minutes until then.
+PLAN's steps 1 to 4 are built (`b72a1c5d`). The review of the sealed wire (gpc21:/opt/coding/share/horse-and-sword/only-who-was-asked/reviews/wire-review-r1.md) found two faults of high weight, both of a player who is given a second seat before they ever heard of their first, and five of medium; the mends stand at the end of PLAN's step 4. Then one check of the mends alone, the seal's cost on deb19 again, and steps 5 to 10. How long a silent player's seat is kept is asked on gpc21:/opt/coding/share/horse-and-sword/drive-calls/2026-12-31-start-screen/start-screen.ask.json (`seat-kept`); five minutes until it is answered.
 
 ## Evidence
 <!-- Proof against success_criteria: test runs, commits, measurements. -->
+- Steps 1 to 4, `8ec5423a` to `b72a1c5d`, main `7fece2bd` merged in: `mise run check` passes, `net:hash` is the same as before the seal at 1 and 4 threads, no datagram over 1200 bytes. Each new test was seen to fail with the fault it is there for.
+- A player whose seat went to another is told: `test_a_client_told_that_its_place_is_anothers_says_nothing_more`, `test_of_two_clients_with_one_key_the_older_one_is_told_that_its_place_is_taken`.
+- The seal's cost on deb19, five runs at a load of 0.30 or less: the dearest second 7.7 ms, at worst 8.6 of 10; a turn of forged commands 2.7 ms, at worst 3.6 of 3.3, so not within; a turn of forged joins 0.07 ms.
+- What the seal adds on the wire, one run each beside another worker's load: 1.6 % with eight players, 2.5 % with five, against the plan's 2 %. Step 10 measures it.
 
 ## Harvest
 <!-- Candidates found along the way. Finalize promotes or drops every unchecked item:
@@ -57,6 +61,8 @@ DESIGN.md and PLAN.md are written, and mended after a review and a check of the 
 - [ ] decision: the join's content digest need not resist forgery (settles D-BJRFY5OY2O774ZOM)
 - [ ] learning: pomar's `std/hash` has SipHash-2-4 over bytes; std's flag library repeats an unknown flag's name in its error, so a value pasted without its blank is shown
 - [ ] learning: pomar's standard output is buffered into a pipe or a file until an `eprintln` empties it (bears on L-GDSGKC43TNDNTCXZ)
+- [ ] learning: pomar: a `return` inside a block that goes through nested inline functions can skip the use of an `own` value in the middle one, and the compiler says nothing (try it by itself before it is recorded)
+- [ ] process: a step that changes a smoke script runs `dev/smoke_run_test.py` too
 - [ ] learning: whoever answers unproven traffic with a cookie lets a third party relay it (RFC 9000 §9.3.3)
 - [ ] backlog: a command to renew a battle's code; key files of battles long over are never cleared; the code is in the shell's history and the process list of a friend who types the line, until B-GXOPPJMY5OJFB2AY
 - [ ] backlog: a player who sat down after the last save reads that their place is gone when the host crashed and went on from it
