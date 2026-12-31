@@ -1,5 +1,5 @@
 ---
-phase: execute
+phase: finalize
 parent: U-JM45EQVSSFFE54JJ
 owner:
   - BR; agent1's lead
@@ -29,7 +29,7 @@ Out: full screen and a choice of display, which are the owner's; the black conso
   - A remake of the targets that fails ends the battle.
 
 ## Next
-Tried on both, mended, reviewed and harvested. Left: GitHub's Windows run on the branch, and landing.
+Tried on both, mended, reviewed and harvested. It lands and closes.
 
 ## Evidence
 Pictures and logs: gpc21:/scratch/agent1/horse-and-sword/scratch/U-IAHDIR6G2A4NV6GU-coder, until the unit closes. The bounds were written before the trials (`bounds.txt`).
@@ -42,7 +42,7 @@ Pictures and logs: gpc21:/scratch/agent1/horse-and-sword/scratch/U-IAHDIR6G2A4NV
 - **The five doubts:** the frame off the screen, the primary display only, the 175 % and the enlarged size were true, the last on Wayland only, and are mended. A remake of the targets that fails does end the battle by the code (`client/render.pmr`, `client/stage.pmr`); it was not brought about and is not mended.
 - **Not tried:** on Windows a second display, 4K and a card maker's own driver; GNOME and KDE.
 - **The review** by GPT 6.3 astra (gpc21:/opt/coding/share/horse-and-sword/window/reviews/code-review-r1.md, eight findings, one turned down): Wayland is asked for only where a display enlarges, with a second try as SDL chooses. In the container: X11 at scale 1, Wayland and sharp at 150 % and 200 %, X11 where Wayland's EGL is broken; the look for an enlarged display takes 3 ms at the median and 62 at most, where 100 were allowed. The check of those mends (code-review-r2.md) found two more points, mended in `e93bc403`: with `SDL_VIDEO_WAYLAND_SCALE_TO_DISPLAY=1` at 150 % the client before drew 1280x654 pixels blown up to 1920x981, the one after draws 1920x981.
-- `mise run check` passes at `e93bc403`, `mise run smoke` (10 of 10) at `bee3c8ac`, both with main merged in. GitHub's Windows runs on the trial branch: 52965385927 before any mend, 52971087868, 52972930432, 52974065270 and 52978120078 after.
+- `mise run check` passes at `e93bc403`, `mise run smoke` (10 of 10) at `bee3c8ac`, both with main merged in. GitHub's Windows runs on the trial branch: 52965385927 before any mend, 52971087868, 52972930432, 52974065270 and 52978120078 after. On the branch itself at `bee3c8ac`: 52985675542, green, and the refusal names OpenGL 1.1.0 as older than 3.3. The two mends after it touch only what Linux runs.
 
 ## Harvest
 <!-- Candidates found along the way. Finalize promotes or drops every unchecked item:
