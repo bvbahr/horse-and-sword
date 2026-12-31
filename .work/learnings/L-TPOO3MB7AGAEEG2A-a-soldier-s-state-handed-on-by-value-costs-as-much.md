@@ -15,4 +15,4 @@ Reading a soldier's two states once a frame instead of twice saved nothing at 5,
 ## Why it matters
 The cost of a state is in copying its fields, not in looking it up, so a change that saves a read and adds a copy gains nothing. Whole runs in separate processes swing by 0.7 ms on a busy host and cannot show such a gain; old and new taken in turn inside one process can.
 
-The same holds one level down. Copying the description of a body's part for each block it is drawn with was 12 % of the posing on rob1 and 34 % on deb19, and reading it where it lies changed no pixel (branch gfx-cost, 27bff662).
+The same holds one level down. Copying the description of a body's part for each block it is drawn with was 12 % of the posing on rob1 and 34 % on deb19, and reading it where it lies changed no pixel (graphics-cost/gfx-cost.patch on the shelf).
