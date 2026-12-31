@@ -44,11 +44,10 @@ Out:
 - Another session works beside this unit on branch `campaign-skills` (U-QR225ZH2H6TNE3D3), cut from `campaign-spike`. It is at work in `core/campaign_net/{rows,view,mirror}.pmr`, and asks before it merges back and before its steps 5 and 6 (the campaign skill, and what the player sees of it). There `load_content` takes the battle's folder too, which it mends in this unit's tests when it merges, and `NET_VERSION` and `SAVE_VERSION` are 6: tell it before raising either here. It measures on `deb38.lan` under the same lock.
 
 ## Next
-Stages P1 and P2 are over, each reviewed and with a green `mise run check`.
-1. Stage P3: all its code is merged, reviewed by two fresh reviewers (`campaign-spike/reviews/perf-p3-{frame,land}-review{,-r2}.md` on the shelf) and within all budgets on deb19 (below). Left: the round on gpc21's card (budget 2.0 ms in the Vale, 4.0 on the big map) when that host is calm, and what the owner says to the shots.
-2. The shots are with the owner since 2026-12-31: `drive-calls/campaign-map-look/campaign-map-look.ask.json` on the shelf, seven questions on P3 and P4; the work goes on with the first answer of each.
-
-The slowest day takes about 90 ms against 100 and goes over in some runs, by the host and not by the code: twenty rounds in turn on deb38 (2026-12-31, `campaign-spike/evidence/perf-p1-day-again-deb38.log`), each run the same ten days, gave the reviewed build `be8587aa` 90.9 ms in the middle run, 86.9-133.4, over in 4 of 20, and today's code (`8d62a7e0`) 90.2 ms, 86.8-107.1, over in 3 of 20. With `ai_replan_minutes` 10 in place of 5 it is 79.7 ms, 73.9-108.0, over in 2 of 20: a tenth of room, and no cure for the host. Whether to take it is the owner's call.
+All code of every stage is merged and reviewed, and measured in its last form at `99e5efcb`; before and after are in `campaign-spike/perf-report.md` on the shelf. Left:
+1. The round on gpc21's card, which starts by itself when that host is calm (`gpc21-wait.sh` in the lead's scratch folder): the flight over the big map is the only view that has not been within its limit there (5.3 ms of 4.0 under a load of 100, of which the card's own passes take 1.6).
+2. What the owner says to the shots, with them since 2026-12-31: `drive-calls/campaign-map-look/campaign-map-look.ask.json` on the shelf, seven questions on P3 and P4; the work goes on with the first answer of each. `how-often-parties-think` would give the slowest day a tenth more room.
+3. An independent review of the whole, then finalize.
 
 ## Evidence
 - **Stage P0 exploratory & Round-2 contended runs (`2026-12-29`):**
@@ -125,6 +124,12 @@ The slowest day takes about 90 ms against 100 and goes over in some runs, by the
 - P3.5, whole `mise run check` green on `e6924339` (1,396 ok lines), `run:campaign-smoke` PASS; merged as `10aef334`. The smoke run passes on the big map too since blocks may differ by 4 of 255 and no longer by 3: with 2,595 pictures of settlements two pixels do, for the weak lamps left out; a list of lamps cut short differs by 9.
 - P3, the land's mends (`096246c7..b44affc5`), APPROVE by the reviewer who had asked for them: no bridge buried on the big map up to 4,940 m (376 of 381 before), no end of a bridge in the water (1 of 238 before), no hole and nothing drawn twice in 4,320 frames of a camera on the move. What is left is in `B-U35AUKACMSULZRC5`.
 - The gates on the merged code (`10aef334`, 2026-12-31): Gate A 0 failures on both packs; Gate B in the full check; Gate C the debug smoke, and on gpc21's card the release smoke (blocks within 2 of 255) and `--stress-live-battles` (5 battles, no overflow, no GL error), all PASS (`perf-p35-gate-{a,smoke,stress}-gpc21.log`). Files not to be touched: of this unit's commits two went into `client/pose.pmr` and undid it again; the one difference from main that is left, five lines of `measure` in `client/ui/draw.pmr`, is the parent's (`d62dfaf7`, 2026-12-25), from before this unit began.
+- **The last round, all on `99e5efcb`, client `b1112b5590960526` (2026-12-31; `campaign-spike/perf-report.md`, logs `campaign-spike/evidence/perf-p5-*`):**
+  - deb19, quiet: the Vale marches with 0 of 599 and 0 of 597 frames frozen, jitter 1.02 and 1.04 at 1x and 6x; processor p99 2.8 ms at most, 4.1 max; the Intel card 11.3 to 16.2 ms p99 by day. The closest views at dusk: 16.70 in one turn of their first 300, 0.03 over, 16.34 in the other, and 16.17 to 16.47 in four turns of all 576. The big map: processor p99 5.6, max 8.0; start 1,423 to 1,451 ms from high up, near and middle, 1,511 to 1,528 in three of four from low and closest, where the game never opens; fifteen panels 2.3 p99, 3.1 max; a frame's memory 2.9 MB.
+  - deb38, quiet (code `9708cce1`, the same outside `campaign_client`): slowest day 88.0 / 93.1 / 86.9 ms, frames p99 0.11 / 0.15 / 0.48 ms, max 0.78, nothing grows; the link within all of its limits.
+  - gpc21 under loads of 66 to 101, with builds from before the merge of main: every view but the big map's flight within its limit in at least one of three rounds.
+  - `mise run check` passed (1,435 ok), Gate A 0 failures, the debug and the release smoke and five battles in a row PASS.
+  - Folding the contrast curve of the last pass, so that it raises three numbers to a power and not six, gave 0.06 ms on the Intel card and was left out.
 
 ## Harvest
 <!-- Harvest candidates for decisions/learnings/backlog. -->
