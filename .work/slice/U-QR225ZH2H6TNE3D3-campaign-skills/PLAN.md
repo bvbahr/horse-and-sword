@@ -36,7 +36,12 @@ done before step 2, since both need only step 1.
       (`bench/net/melee_run.pmr`), beside what an ordinary soldier in the same place takes, set `foe_work` by it, and keep the table of scores and ranks after so many battles. Show that a company
       which starts so can get through its first days.
 - [ ] 9. Budgets on deb38.lan; merge `campaign-spike` in, tests, its lead's yes, merge; the owner's playtest sheet, which asks
-      among other things whether the factor should slide between ranks and whether guarding should teach.
+      among other things whether the factor should slide between ranks and whether guarding should teach. It also tells the owner
+      that a band from which the company withdrew can be met again after four hours, with its standing men whole, and teaches
+      anew: Scouting has a limit of once a day for the same reason, blows have none.
+      In the merge: main lets a player's blow land in a second place too (`follow_blow` in `core/net/fight.pmr`, while
+      `contact_hits` is on), which has to be tallied as well, and only where a foe was met; and the saves of a room are of
+      version 33 here, 32 on main, so the merged form takes the next one free.
 
 ## Children
 Each step from 1 to 8 becomes a task under this slice when it starts, with a coder and a reviewer who is not that coder.
