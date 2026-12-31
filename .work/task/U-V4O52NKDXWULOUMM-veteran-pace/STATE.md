@@ -41,6 +41,7 @@ Read the pace off `run:observe`, then the check, a review and landing.
 
 ## Evidence
 <!-- Proof against success_criteria: test runs, commits, measurements. -->
+- 0a82d22c, gpc21, run:observe --west swordsman:90/master --east swordsman:15/master --trials 20: the veteran strikes every 0.78 s and the beginner every 2.65 s, measured between blows (0.70 and 2.57 by the rule); the veteran won 20 of 20 with 73.6 of 120 health left.
 
 ## Harvest
 <!-- Candidates found along the way. Finalize promotes or drops every unchecked item:
