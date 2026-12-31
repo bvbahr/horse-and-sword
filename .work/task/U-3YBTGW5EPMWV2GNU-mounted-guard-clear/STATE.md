@@ -10,6 +10,8 @@ success_criteria:
   - In the 27 recorded battles of the review of U-FBXKSOR4MSQDLKQC no frame with a guard up has sword or arm deeper than 0.5 cm in horse, pole or body (0.73 % of the frames inside, at worst 17 cm, before)
   - Parry stays at 72/75 and 73/75 or better, the side guards still go out to the man's side, and an unmet slash costs no more than 5.3 ms in all on deb38
   - All other kinds are drawn as before; mise run check, pomar check for linux, macos and windows, fmt, line starts, reuse, dp check and smoke pass
+awaiting: owner
+awaiting_since: 2026-12-31
 ---
 
 # task/mounted-guard-clear
@@ -27,6 +29,8 @@ Out: which side he rides by a man on, which is `U-44E6I6ZN3MVDYKWH` since the re
 
 
 ## Next
+Hold: Waits for the owner's word on the skips of the new guard: drive-calls/2026-12-31-guard-and-crowd, question guard-jump
+
 Reviewed and through every gate (`490d9054`). Before it lands: the owner's word on drive-calls/2026-12-31-guard-and-crowd (`guard-jump`), which also covers the two criteria that are not met to the letter, how deep the mail may lie in his coat and the cost of an unmet slash.
 
 ## Evidence
