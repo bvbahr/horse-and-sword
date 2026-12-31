@@ -3,7 +3,7 @@ phase: execute
 parent: U-GROKONLCXAIQMLC6
 owner:
   - BR
-  - claude (agent2)
+  - claude (agent1)
 created: 2026-12-29
 success_criteria:
   - 'Tiny Vale (1x and 6x FF, 1920x1080): 0 frozen motion frames during active march (excluding legitimate stops/pauses), visual step jitter ratio <= 1.5x, deb19.lan CPU frame p99 <= 4.0 ms (max <= 8.0 ms), deb19.lan Intel HD 630 inclusive GPU frame p99 <= 16.67 ms (60 Hz target, complete samples, same gritty_lowfi look; or escalate via dert if preset trade-off needed), gpc21 inclusive GPU frame p99 <= 2.0 ms'
@@ -11,8 +11,6 @@ success_criteria:
   - 'Replication & Smoothness (NET_VERSION = 4, 20 Hz quantized motion + reliable atomic cumulative state-rev deltas + per-seat filtered baseline into persistent client mirror, zero per-tick World.create/NavGrid rebuilds): <= 1.5 Mbit/s mean / <= 3.0 Mbit/s peak per seat (measured at raw UDP socket boundary as IPv6+UDP wire bytes payload+48B/dgram incl. ACKs/retries), max UDP payload <= 1232 B, host encode p99 <= 1.0 ms, client apply p99 <= 0.5 ms at 5,000 parties, Gate B host digest + per-seat projection digest & battle-switch transitions intact with zero private-data leakage'
   - 'Big Map 3D Client & UI (1,000 settlements, 5,000 parties, 1920x1080): deb19.lan CPU frame p99 <= 8.0 ms (max <= 12.0 ms), gpc21 inclusive GPU frame p99 <= 4.0 ms, startup total_usable_ms <= 1500 ms (through first GPU completion; first_gpu_done_ms tracked as diagnostic), frame_arena peak <= 16 MiB, Reference/Ledger/Settlement/Help modals smooth across every large section (section-specific row validation) with zero client/ui/ edits'
   - Independent review (a fresh Claude subagent; astra until P0) APPROVE on plan and every implementation stage, full mise run check + campaign_client tests + Gate A/B/C + live-battle smoke (debug & release) green with zero forbidden M2 file edits across full stage commit range
-awaiting: owner
-awaiting_since: 2026-12-31
 ---
 
 # task/campaign-perf-scale
@@ -34,8 +32,8 @@ Out:
 - Modifying `/home/agent1/devel/horse-and-sword` (`main`).
 
 ## Context & constraints
-- Worktree: `gpc21:/scratch/agent2/horse-and-sword/campaign-spike` (`campaign-spike` branch; agent1's copy at `gpc21:/scratch/agent1/horse-and-sword/campaign-spike` is retired); builds only under `$HAS_BUILD`.
-- Owner, 2026-12-30: subagents and reviewers are Claude only; measure on `agent1@deb38.lan`.
+- On 2026-12-31 the owner lifted the hold on this unit and gave it to agent1's lead. Worktree: `gpc21:/scratch/agent1/horse-and-sword/campaign-spike` (`campaign-spike` branch; agent2's copy is retired, but its lead's scratch folder `gpc21:/scratch/agent2/horse-and-sword/U-KP5QYBLBPWI2HXXB-lead` holds the measuring scripts and the big pack); builds only under `$HAS_BUILD`.
+- Owner, 2026-12-31: opus subagents plan, sonnet subagents code, GPT 6.3 astra reviews. Simulation is measured on `agent1@deb38.lan` (owner, 2026-12-30).
 - `campaign-spike` does not land on main, however green it is: "this spike is not merge ready for a _long_ while" (owner, on the Gate C v2 sheet; see the parent's `STATE.md`). main holds none of the campaign, so landing would bring all of it. Stages end on this branch, with main merged in.
 - Owner, 2026-12-30: the game is pre-pre-alpha, so no compatibility, balance or unchanged outcomes are owed. A speed-up may change what parties do; only real faults count against it.
 - Benchmark host for the simulation: `agent1@deb38.lan` (Intel Core i5-8500, 6 cores, a Hyper-V guest, Debian 13 / glibc 2.41), under `flock ~/scratch/horse-and-sword/campaign-perf/bench.lock` when quiet (`load1 <= 0.30`). It has no GPU, so the client's CPU and GPU frame criteria still name `deb19.lan`.
@@ -46,12 +44,9 @@ Out:
 - Another session works beside this unit on branch `campaign-skills` (U-QR225ZH2H6TNE3D3), cut from `campaign-spike`. It is at work in `core/campaign_net/{rows,view,mirror}.pmr`, and asks before it merges back and before its steps 5 and 6 (the campaign skill, and what the player sees of it). There `load_content` takes the battle's folder too, which it mends in this unit's tests when it merges, and `NET_VERSION` and `SAVE_VERSION` are 6: tell it before raising either here. It measures on `deb38.lan` under the same lock.
 
 ## Next
-Hold: The owner holds the drive (2026-12-31): start nothing here until they lift it. The seven answers on the sheet campaign-map-look are theirs too.
-
 All code of every stage is merged and reviewed, and measured in its last form at `99e5efcb`; before and after are in `campaign-spike/perf-report.md` on the shelf. Left:
-1. The round on gpc21's card, ready in the lead's scratch folder (`gpc21-wait.sh` waits for a calm host and then measures every view twice) but not armed while the owner holds the drive: under loads of 66 to 116 two views of the big map have not been within their limit of 4.0 ms in any round: the flight (5.3 at best, of which the card's own passes take 1.6) and the closest one (4.2 in the one round that has it).
-2. What the owner says to the shots, with them since 2026-12-31: `drive-calls/campaign-map-look/campaign-map-look.ask.json` on the shelf, seven questions on P3 and P4; the work goes on with the first answer of each. `how-often-parties-think` would give the slowest day a tenth more room.
-3. Finalize. The independent review of the whole ends in APPROVE for the code and the records (`campaign-spike/reviews/perf-final-review.md` on the shelf). It does not call criteria 1 and 4 met: gpc21's card is not proven, and the big map starts in more than 1.5 s with the camera low or closest (up to 1.53 s) and at the first two starts with new shaders (11.2 and 4.3 s). Whether that will do is the owner's call.
+1. The round on gpc21's card, which waits for a calm host: under loads of 66 to 116 two views of the big map have not been within their limit of 4.0 ms in any round: the flight (5.3 at best, of which the card's own passes take 1.6) and the closest one (4.2 in the one round that has it).
+2. Finalize. The independent review of the whole ends in APPROVE for the code and the records (`campaign-spike/reviews/perf-final-review.md` on the shelf). It does not call criteria 1 and 4 met: gpc21's card is not proven, and the big map starts in more than 1.5 s with the camera low or closest (up to 1.53 s) and at the first two starts with new shaders (11.2 and 4.3 s). Whether that will do is the owner's call.
 
 ## Evidence
 - **Stage P0 exploratory & Round-2 contended runs (`2026-12-29`):**
@@ -134,6 +129,7 @@ All code of every stage is merged and reviewed, and measured in its last form at
   - gpc21 under loads of 66 to 116, three rounds with earlier builds of the day and one with the final one: each view of the Vale, and the big map from high up, near, middle and low and with two panels open, within its limit in at least one round; its flight in none of four, its closest view not in the only one that has it. Not proven, then. The card ran at 210 to 780 of 2,100 MHz.
   - `mise run check` passed (1,435 ok), Gate A 0 failures, the debug and the release smoke and five battles in a row PASS.
   - Folding the contrast curve of the last pass, so that it raises three numbers to a power and not six, gave 0.06 ms on the Intel card and was left out.
+- **The owner's answers to the shots of P3 and P4 (2026-12-31, `drive-calls/campaign-map-look/campaign-map-look.answers.jsonl` on the shelf):** the new look passes; as many plates as fit, as shown; a foe's plate moves beside the badge, later (B-XXQDF5I6T7EHMIP3); pages of 25 with the buttons below as well, and "also needs a search function" (U-EDD6SDO6HVAK75SZ); both limits of what is seen from afar stay; the camera kept out of houses, later (B-PXDKB7D4R77VIG4F); parties think again every 5 minutes, as today.
 
 ## Harvest
 <!-- Harvest candidates for decisions/learnings/backlog. -->
@@ -153,10 +149,10 @@ All code of every stage is merged and reviewed, and measured in its last form at
 - [x] backlog: two samples of motion lost in a row, on an uneven link, can make the company stand for a frame: the 0.15 s that the client plays behind covers one. And over open land a party is taken into a place from up to 0.65 km out within a minute, which at 1x can show as a dash → B-E62RRB7DPULRFGKT
 - [x] backlog: the battle's block shader is one program of 30,369 instructions, which the Intel card runs 8 pixels wide and out of registers; the campaign's switches (families, lamps per block, noise from a picture, four compared shadow taps) would serve the battle on weak cards too → B-QK2QSKFZ2LS5FMKJ
 - [x] backlog: the very first start compiles its shaders for 6 to 13 s on the Intel card, against 0.7 s with a warm cache; nothing on the screen says so. The first battle compiles too, in the thread that draws: by the code (`step_battle_phase` in `core/campaign_net/host.pmr`) a guest who needs more than 15 s for it is left out of the battle, or the battle is called off when nobody is ready → B-7RPBMM45N43HSU5D
-- [ ] backlog (owner, feel): at Hill the campaign's camera can be pushed into a house, since nothing stops it
+- [x] backlog (owner, feel): at Hill the campaign's camera can be pushed into a house, since nothing stops it → B-PXDKB7D4R77VIG4F
 - [x] decision: a seat is told the rows that differ, worked out anew each time → D-QSGDXO4AX5X5LWRB
 - [x] decision: the land in squares, blocks where they are seen, small programs out of the battle's text → D-DIXTBUN363LDP6QF
-- [ ] decision: one list of what lies over the map, plates in a fixed order, long lists in pages: to record once the owner has answered `plates-from-high-up` and `long-lists`
+- [x] decision: one list of what lies over the map, plates in a fixed order, long lists in pages → D-I4IFUNWAMROAIRUS
 - [x] backlog: the 800 dashes that mark the company's way cost about 0.9 ms of the big map's overview on deb19; one long strip would do → B-KTVCGJUP7VVR5ZHT
 - [x] backlog: `Forms.load` is most of what loading a battle's content takes (88 % in a debug build on deb19, measured by U-6IGK7TKXZMWI73SH, figures in B-UXWYHGG72VPYYI2K) and does not depend on the scenario; in `BaseContent` it would be done once, and not at each battle that the campaign enters → B-UXWYHGG72VPYYI2K
 - [x] backlog: small things from the ground in squares: no test notices when the picture begins too near the roofs (`Planes.of` in `campaign_client/world_geom.pmr`), and the smoke run never flies far enough for a slot to be used again → B-75T62NRNK32AH3JV
