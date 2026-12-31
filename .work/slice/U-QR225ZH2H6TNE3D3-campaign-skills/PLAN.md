@@ -26,7 +26,7 @@ done before step 2, since both need only step 1.
 - [x] 5. Familiarity: practice for each kind of weapon on a person, the bars in both packs, the rank, the digest, the save, the
       row to the company's seats, what was practised in the aftermath, the ranks in `BattleSpec` and over its wire. `familiar_rank`
       goes, and D-O6FWF2GJDJIBYTJA takes the place of the decision before it.
-- [ ] 6. Scouting: its moment of work, once a day for each party met, its credit, its cause in the save, the digest and the row,
+- [x] 6. Scouting: its moment of work, once a day for each party met, its credit, its cause in the save, the digest and the row,
       and the company sees with the best eyes in it.
 - [ ] 7. What the player sees: the aftermath lines, the skills page with scores and ranks, Help. The picture test covers a
       missing last cause from here on. Built on the pages that stage P4 of U-KP5QYBLBPWI2HXXB brings to `panels.pmr`, which goes
