@@ -39,7 +39,7 @@ Out: encryption (the owner, D-LJ5O5VU4TKOGTEES); the screen the line is pasted i
 - Design by an opus subagent, code by a sonnet subagent, both at effort xhigh; reviews by GPT 6.3 astra through pi (the owner, 2026-12-31).
 
 ## Next
-DESIGN.md and PLAN.md are written and mended after a review (gpc21:/opt/coding/share/horse-and-sword/only-who-was-asked/reviews/design-review-r1.md, twelve findings, all taken); a check of the mends, then the plan's steps by a sonnet coder. How long a silent player's seat is kept is a question for the owner's next sheet; five minutes until then.
+DESIGN.md and PLAN.md are written, and mended after a review and a check of the mends (gpc21:/opt/coding/share/horse-and-sword/only-who-was-asked/reviews/design-review-r1.md and -r2.md). A sonnet coder builds the plan's steps; after step 4 the sealed wire is reviewed before the rest is built on it. How long a silent player's seat is kept is a question for the owner's next sheet; five minutes until then.
 
 ## Evidence
 <!-- Proof against success_criteria: test runs, commits, measurements. -->
