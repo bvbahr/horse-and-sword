@@ -50,6 +50,7 @@ Out: soldiers with names and practice of their own (the next slice: parts of the
 - Plan review, 2026-12-30: an independent Claude reviewer, two rounds, 20 findings. 18 closed on verification; the one left open (a second player's Scouting) and three gaps (`panels.pmr` in step 1, Salt Reach in steps 3 and 4, the view test) are taken into design and plan after it and checked by the reviewers of those steps. Report in reviews/ beside the sheet.
 - Review of the plan as reworked for the owner's answers, 2026-12-31: another independent Claude, four findings at medium (no limit for stopped blows, nothing that keeps what a battle taught, no bounds for counts and practice, Scouting paid again after four hours), eight below, all worked into design and plan. The same reviewer verified the fixes: all closed, five new low ones, worked in too. Report in reviews/ beside the sheet.
 - 2026-12-31, campaign-spike merged in (53548766): core 725 passed, campaign client 63 passed, run by hand; the whole check follows with step 4.
+- 2026-12-31, step 5 with campaign-spike at dbb4807f merged in: `mise run check` passed on 51f5bc18 and the campaign smoke on 41348ebf, which differs from it by tests alone; two independent reviews with nothing at medium or above. dp dig U-7GAW5ALDSWJXF5VK has the rest.
 
 ## Harvest
 - [x] backlog: Master with a weapon asks for a deed that is truly difficult besides practice (D-4PMENRWYLJW5WRWO); say what counts as one, then give both packs a bar for it (B-AXG5GSTEM4Y3IPCO)
