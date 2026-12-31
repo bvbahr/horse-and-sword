@@ -14,11 +14,11 @@ step 6), and "in this slice" to `horse` adds a step after 7.
 
 ## Steps
 - [ ] 0. The owner's answers; design and plan reviewed by an independent Claude.
-- [ ] 1. **Main.** Picks to a kit, as a function without a file: split it off `core/battle/content.pmr#Kit.read_kit`; items and
+- [x] 1. **Main.** Picks to a kit, as a function without a file: split it off `core/battle/content.pmr#Kit.read_kit`; items and
       grades stay with the content. Nothing changes in play.
       Test: the digest of every shipped scenario is the same as before; every refusal of `Kit.read_kit` has its test on picks.
       Needs: nothing.
-- [ ] 2. **Main.** Own entries: `own_kits` in a scenario, `fighter` in `units.json`, entries after the bearers, `World.spawn`
+- [x] 2. **Main.** Own entries: `own_kits` in a scenario, `fighter` in `units.json`, entries after the bearers, `World.spawn`
       (health, kind, ammunition), `World.arm`, `Cast.entry`, `nearest_the_middle`. The other readers of `troop.captain`: `forms.pmr#Forms.load`, `shapes/units.pmr#Units.read`,
       `client/units.pmr#load`, `reach.pmr#check_weapon_reaches`, `save/battle.pmr` (the bound on pace, the layout of weapons),
       `serve.pmr#BattleResult.capture`, `ai.pmr#Commander.make`, `content.pmr` (the checks of a scenario, and the one of a

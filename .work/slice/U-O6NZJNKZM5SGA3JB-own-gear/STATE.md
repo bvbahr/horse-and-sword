@@ -51,7 +51,7 @@ Out:
 
 
 ## Next
-Steps 1 and 2 are being built on main as task U-G6QVY6OKYXOCKPB6 (branch `own-gear-battle`). Step 0 is still open: the owner's answers. The sheet is gpc21:/opt/coding/share/horse-and-sword/drive-calls/2026-12-31-own-gear/own-gear.ask.json (`store`, `mixes`, `horse`, `loss`, `source`).
+Steps 1 and 2 are on main (18654fdd, task U-G6QVY6OKYXOCKPB6; scenario `own_kit`). Step 0 is still open: the owner's answers, of which `mixes` decides whether step 3 is built. The campaign's steps wait for the skills slice. The sheet is gpc21:/opt/coding/share/horse-and-sword/drive-calls/2026-12-31-own-gear/own-gear.ask.json (`store`, `mixes`, `horse`, `loss`, `source`).
 
 ## Evidence
 <!-- Proof against success_criteria: test runs, commits, measurements. -->
