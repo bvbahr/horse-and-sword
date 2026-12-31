@@ -39,10 +39,33 @@ Out: drawing any of it beside the Sight tab's figure (step 7), starting values a
 ## Next
 <!-- The cursor of the unit being worked: what is about to happen, and for a held unit the reason first.
      Rewrite it freely. A unit with open children keeps none: its present is its children. -->
-A coder builds it on branch `campaign-skills-scouting`; then an independent review.
+Built on branch `campaign-skills-scouting`. Next: the days timed before and after on the measuring host, main merged in, the
+check and the smoke on that, and an independent review.
 
 ## Evidence
 <!-- Proof against success_criteria: test runs, commits, measurements. -->
+Commits 8b61d17e (the pack's values), d9f94f38 (the cause), 612e2a12 (the best eyes), c0acbf4e (the lessons), 525b49c4 and
+6240db03 (tests). Each new test was seen to fail with the code it is about broken by hand, and runs on both packs unless it needs
+two players.
+
+1. Who learns, and how much: `test_to_see_others_first_teaches_more_than_to_be_seen_first` with raiders and with wardens,
+   `test_only_players_characters_with_the_company_learn_from_a_meeting`, and `test_a_character_learns_while_their_player_is_away`,
+   which steps a host with one of its two players there.
+2. Once a day: `test_a_party_teaches_again_after_a_day` at 4 h, 1,439 and 1,440 minutes, with another band met in between,
+   `test_a_party_met_again_and_again_teaches_once`, and `test_a_band_teaches_once_a_day_through_a_save`, which runs two worlds,
+   one of them saved and loaded before each meeting, to one digest.
+3. The best eyes: `test_the_company_sees_with_the_best_eyes_among_its_players` for the map and the tracks,
+   `test_the_best_eyes_come_back_from_a_save`, `test_a_mirror_sees_with_the_best_eyes_of_the_company` for both seats,
+   `test_the_bar_tells_the_best_scouting_of_the_company` for the Sight tab of the host and of both clients, and the picture
+   tests, whose players are the best scout by turns.
+4. The cause: `test_another_growth_is_another_digest`, `test_what_people_learned_comes_back_from_a_save`,
+   `test_a_save_with_a_meeting_that_cannot_be_is_refused`, `test_a_mirror_takes_no_meeting_that_cannot_be`, and the view tests,
+   whose players learn from meetings too.
+5. The packs: `test_the_loader_wants_a_meeting_to_be_worth_more_to_whoever_saw_first` on both packs, with values missing, out of
+   bounds and out of order. The code asks for `content.scouting_skill`.
+6. `mise run check` passed on 6240db03 (838 tests of core, 399 of the client), and `mise run run:campaign-smoke` on 525b49c4
+   at the first try, between which only a test changed.
+   Both ran on the branch before main was merged in; the review is open.
 
 ## Harvest
 <!-- Candidates found along the way. Finalize promotes or drops every unchecked item:
@@ -51,3 +74,10 @@ A coder builds it on branch `campaign-skills-scouting`; then an independent revi
      - [ ] backlog: …    → record backlog
      - [ ] process: …    → retrospective (change the process, or drop it)
 -->
+- [ ] learning: a test that waits for news of a world in a loop hangs once that world stands at an encounter or its aftermath,
+      where nothing moves until a player orders something. `test_transport_goes_on_after_the_road_was_cut` was free of it only as
+      long as its random course happened not to end there, and any change to what the world does moves that course.
+- [ ] learning: a test that puts a party somewhere by hand has to call `rebuild_derived_caches` before it saves, or the reloaded
+      world, whose caches are made anew, goes on differently, a day later and far from the cause.
+- [ ] backlog: a player whose character is not with the company is told no skills of those who are, so their Sight tab reckons with
+      the pack's scores and may show another Scouting than the range beside it goes by, which the host tells.
