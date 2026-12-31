@@ -8,7 +8,7 @@ success_criteria:
   - The bodies of a frame are placed on several threads; a test holds the blocks, the emitters and the kept tracks to be the same to the bit on one, two and four threads, over several frames with fighting men, fresh corpses, lamps, all tiers and the player's own body
   - 'No two threads touch the same track: how an agent finds his is one rule, and a test or an assert fails when two share one'
   - Men are drawn from the nearest to the farthest; a test fails when they are not
-  - The number of threads follows the machine's cores and leaves room for the host's thread; one core works without helpers, and the Windows and macOS builds pass
+  - The number of threads follows the machine's cores and leaves room for the host's thread; one core works without helpers, the Windows workflow passes, and the code type-checks for macOS, which has no build yet (D-C53ANT7UUF3ZO2YD)
   - Stills of all eight styles, by day and at midnight, match those of main but for at most 0.1 % of the pixels, and one thread and several give identical ones
   - render_gate_crush, the tiered and the full bench are measured before and after on gpc21's card, on rob1's two chips and on rob1's processor; the slice's aim (the crush's median frame at most 60 % of main's at f58f7d35 on each card) is met, or the miss is told with its size
 ---
@@ -31,7 +31,7 @@ Out: sending limbs in place of blocks, a cheaper ground or cheaper surfaces, oth
 - Threads were tried on Linux only.
 
 ## Next
-A coder builds it; then an independent review, the full check and the landing, after block-texture's.
+Built on branch pose-crew (ef7cbd05). An independent review, the full check and GitHub's Windows workflow (run 52915960008) are under way; then mends, landing, records.
 
 ## Evidence
 <!-- Proof against success_criteria: test runs, commits, measurements. -->
