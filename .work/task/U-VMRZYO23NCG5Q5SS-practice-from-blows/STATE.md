@@ -1,5 +1,5 @@
 ---
-phase: execute
+phase: finalize
 parent: U-QR225ZH2H6TNE3D3
 owner:
   - BR
@@ -49,7 +49,8 @@ Out: practice for each kind of weapon and ranks (step 5), Scouting (step 6), dra
 - `mise run check` passed on ca63708b.
 - `mise run run:campaign-smoke` on ca63708b, on gpc21 at a load of 78 to 113: timed out twice after 60 s before its battle began, passed the third time (41 battle frames, aftermath, no GL errors). The base passed all 6 of its runs there, at mostly lower loads, so both builds were run in turn on one processor of deb19, with an empty shader cache each: beside one busy loop both passed 3 of 3 (renderer warm in 8.3 to 9.1 s and 8.3 to 8.5 s), beside two both timed out 3 of 3 after the same 44 or 45 frames. With the whole of deb19 the branch passed 3 of 3 in 15 s.
 - What a live battle came to (vale, `foe_work` 1.0, `stopped_part` 0.25): one character against 2 raiders, won with 18 blows landed, 3 stopped and 2 felled, was 2.08 of work and took a score of 48.0 to 48.64; left after the first wound, 0.12 of work and 48.0 to 48.04.
-- Open: the independent review.
+- Independent review by a Claude who had not worked on it, 2026-12-31, of the branch with `campaign-skills` merged in: nothing at medium or above. Its three low findings are mended: a blow is tested to count for the weapon it was struck with (3dd589db), a guard for which there is no room is worth nothing, and nothing counts at one's own side (661952ef). The room's saves are of version 33, since main uses 32 for something else (8615b79e).
+- `mise run check` passed on 9459a235, and `mise run run:campaign-smoke` on 8615b79e, which differs from it in tests alone.
 
 ## Harvest
 <!-- Candidates found along the way. Finalize promotes or drops every unchecked item:
@@ -58,7 +59,7 @@ Out: practice for each kind of weapon and ranks (step 5), Scouting (step 6), dra
      - [ ] backlog: …    → record backlog
      - [ ] process: …    → retrospective (change the process, or drop it)
 -->
-- [ ] learning: a test client that confirms no tick is out of reach for the battle's host and hears of no blow, so a test that strikes has to send `uplink::Ack` with its input.
-- [ ] learning: a test that steps the shipped battle's room costs seconds a blow on a loaded host, near the 60 s a test may take. Fell those it does not need first, and set `room.start` to who is left, since health set by hand does not change `formation.alive`.
-- [ ] learning: two builds are compared at an equal load only when they run in turn on one processor beside the same busy loops; at the changing load of gpc21 a build looked worse than its base that was not.
-- [ ] backlog: the campaign's smoke times out after 60 s on a host with little processor time, before its battle begins. Likely the host gives up preparing after 15 s (`DEFAULT_PREPARE_TIMEOUT_S`) while the client still warms up its renderer, and the smoke asks for its battle only once; not proven. A limit that counts from the first frame and a second asking would tell a slow host from a broken battle.
+- [x] (L-UTSUISXULLBOMNZW) learning: a test client that confirms no tick is out of reach for the battle's host and hears of no blow, so a test that strikes has to send `uplink::Ack` with its input.
+- [x] (L-UTSUISXULLBOMNZW) learning: a test that steps the shipped battle's room costs seconds a blow on a loaded host, near the 60 s a test may take. Fell those it does not need first, and set `room.start` to who is left, since health set by hand does not change `formation.alive`.
+- [x] (nothing new: L-PUYFYANPURGO4E47 says to run the two in turns) learning: two builds are compared at an equal load only when they run in turn on one processor beside the same busy loops; at the changing load of gpc21 a build looked worse than its base that was not.
+- [x] (B-OMOJ4I7C5Q4ME5XO) backlog: the campaign's smoke times out after 60 s on a host with little processor time, before its battle begins. Likely the host gives up preparing after 15 s (`DEFAULT_PREPARE_TIMEOUT_S`) while the client still warms up its renderer, and the smoke asks for its battle only once; not proven. A limit that counts from the first frame and a second asking would tell a slow host from a broken battle.
