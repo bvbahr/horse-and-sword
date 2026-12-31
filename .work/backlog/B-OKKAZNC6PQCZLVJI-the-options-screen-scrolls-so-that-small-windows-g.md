@@ -14,3 +14,4 @@ The options screen must fit its window whole, so each new row takes a size away 
 
 ## Notes
 - The owner on 2026-12-24 (drive-calls/2026-12-24f-ui-size): small windows stay without a size for now, so nothing needs this before the options outgrow the screen.
+- 2026-12-31: the switch for the jolt is the seventh row (U-FCZFIEJBEGJVIQZO). 800x600 holds it only since the rows stand 10 px apart, the margin is 12 px and the text on the flick is shorter, so an eighth row needs the scrolling first.

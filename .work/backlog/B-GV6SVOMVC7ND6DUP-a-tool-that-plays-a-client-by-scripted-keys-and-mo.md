@@ -12,3 +12,4 @@ created: 2026-12-22
 
 ## Notes
 A start is t-options' play.sh and hand.py (XTest), kept in /scratch/agent2/horse-and-sword/U-YPOKLJPLNE7OXPSG/ on gpc21 until this is taken up.
+- 2026-12-31: a second set, made for the body reactions, lies beside it in body-reactions-probe/: play.sh plays a battle the client hosts itself on a display of its own, hand.py takes the steps, and film-client.patch makes the client write each frame it draws.
