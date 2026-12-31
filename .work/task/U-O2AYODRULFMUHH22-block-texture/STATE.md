@@ -1,5 +1,5 @@
 ---
-phase: execute
+phase: finalize
 parent: U-LDNVVJPF4Y7B3LRW
 owner:
   - BR; agent2's lead
@@ -29,10 +29,15 @@ Out: threads and the order of the men (the third task), the block shader's surfa
 - It starts on top of sky-last (U-2AP5SMR5YWB65SOS), which changes the same file.
 
 ## Next
-A coder builds it on branch block-texture, on top of sky-last's bbe6f07a. Then a review by another, `mise run check`, a word to the campaign's session on what its renderer must bind, and landing.
+On main as 6f6e6247; closing.
 
 ## Evidence
-<!-- Proof against success_criteria: test runs, commits, measurements. -->
+- On main as 6f6e6247 (branch head 815a32b6), after two reviews by another agent, both "may be merged as it is", and `mise run check` on 815a32b6 with no failure.
+- Shaders and limit: client/block_store.pmr with `read_block` in client/shaders.pmr; nothing is rewritten at start. client/render_linux_test.pmr draws 600 blocks with 259 to a texture, in 15 ranges, and looks at a block from every side in the picture and the shadows. Each guard was taken out once and its test failed. One gap: no test sees a range's end that is not kept to its texture, since the software driver reads zeros there.
+- Stills: 586 of the eight styles, by day and at midnight, against the old client; the worst differs in 0.0106 % of its pixels.
+- Median card time, old to new, 1920x1080 on rob1 and 3840x2160 on the 3080 Ti. Full: Radeon 92.3 to 52.7 ms, HD 530 50.5 to 32.4, 3080 Ti 9.0 to 5.5. Tiered: 31.2 to 29.2, 21.5 to 20.7, 3.3 to 2.5 (noisy). Crush, first 2400 frames: 96.8 to 77.1, 85.4 to 76.7, about 8.8 to 7.0 (its clock varied). Upload and submit rose by at most 0.05 ms.
+- Start to the end of the first frame on rob1, main to new: Radeon 0.51 to 0.50 s, and 6.0 to 2.0 s with an empty shader cache; HD 530 0.53 s both, 17.3 s both when empty.
+- Not checked: macOS, Windows, a real card with a low limit. Cloth twisted by the wind and seen nearly from its edge loses a narrow strip (33 mm at most on a standard with the wind of now).
 
 ## Harvest
 <!-- Candidates found along the way. Finalize promotes or drops every unchecked item:
