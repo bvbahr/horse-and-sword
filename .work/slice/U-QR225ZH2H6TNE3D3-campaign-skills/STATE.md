@@ -50,6 +50,7 @@ Out: soldiers with names and practice of their own (the next slice: parts of the
 - Plan review, 2026-12-30: an independent Claude reviewer, two rounds, 20 findings. 18 closed on verification; the one left open (a second player's Scouting) and three gaps (`panels.pmr` in step 1, Salt Reach in steps 3 and 4, the view test) are taken into design and plan after it and checked by the reviewers of those steps. Report in reviews/ beside the sheet.
 
 ## Harvest
+- [ ] backlog: Master with a weapon asks for a deed that is truly difficult besides practice (D-4PMENRWYLJW5WRWO); say what counts as one, then give both packs a bar for it
 - [ ] decision: practice belongs to the body that struck or was struck, not to whom the player steers at that moment
 - [x] decision: the battle's skill rules are read with the campaign pack and are part of its content digest (D-2TXK4K2EY54BKE2O)
 - [ ] learning: what is kept from a skill must be renewed by the function that raises it, since loading a save renews it anyway and hides the difference

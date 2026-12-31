@@ -1,13 +1,10 @@
 # Plan
 
-Stage P2 of U-KP5QYBLBPWI2HXXB is on `campaign-spike` (cd22d692) and merged in here. No step waits for the owner's answer to
-`familiarity`: the design is written for "later", and "now" would come as a step of its own that adds a weapon rank to people,
-the pack, the save, the row and `BattleSpec`. What the answers do decide is in step 5 (`first-skill`) and step 7 (`start`,
-`pace`); an answer other than "foes" to `practice` changes what step 4 counts.
+The owner's answers of 2026-12-31 are in STATE.md and worked into DESIGN.md. Steps 0 to 3 are done and hold as they are.
 
-Agreed with the lead of U-KP5QYBLBPWI2HXXB: step 2 goes in now, steps 5 and 6 need that lead's yes to the order first. The
-files that are shared: `core/campaign_net/{rows,view}.pmr` in step 2, the Sight tab in `campaign_client/panels.pmr` in step 5
-if it is Scouting, and step 6.
+Agreed with the lead of U-KP5QYBLBPWI2HXXB: steps 6 and 7 need that lead's yes to the order first, and so does the merge
+back. The files that are shared: `core/campaign_net/{rows,view}.pmr` in steps 4 and 5, `campaign_client/panels.pmr` in steps 6
+and 7.
 
 ## Steps
 One after another, one coder at a time: they meet in `encounter.pmr`, the save, the digest and `BattleResult`. Step 3 was
@@ -22,15 +19,23 @@ done before step 2, since both need only step 1.
       work that one may count, at the fastest pace a pack may set, stay below that.
 - [x] 3. Tidying from the review of step 1, then into the battle: the connected players' people from `core/campaign_net/host.pmr` into `BattleSpec` and over its wire,
       fixture and assignments in `BuiltBattle.build`.
-- [ ] 4. Out of the battle: the tally in `core/net/fight.pmr`, `BattleResult`, credit in `apply_combat_outcome`. The work of
-      one battle never goes over `GROWTH_WORK_MOST`, however many foes were met.
-- [ ] 5. The campaign skill the owner picks: its moment of work, its credit, its effect past 100 and for a second player.
-- [ ] 6. What the player sees: the aftermath lines, the skills page, Help.
-- [ ] 7. Starting values and pace from the owner's answers, in both packs; the table of scores after so many fights.
-- [ ] 8. Budgets on deb38.lan; merge `campaign-spike` in, tests, its lead's yes, merge; the owner's playtest sheet.
+- [ ] 4. Out of the battle: the tally by weapon in `core/net/fight.pmr` and its save, `BattleResult`, `foe_work` and
+      `stopped_part` in both packs, credit in `apply_combat_outcome`. The cause of a battle says blows landed, blows stopped
+      and foes felled, in place of foes met. The work of one battle never goes over `GROWTH_WORK_MOST`.
+- [ ] 5. Familiarity: practice for each kind of weapon on a person, the bars in both packs, the rank, the digest, the save, the
+      row to the company's seats, the ranks in `BattleSpec` and over its wire. `familiar_rank` goes, and a new decision takes
+      the place of D-M76JQUHIF7LXDLQJ.
+- [ ] 6. Scouting: its moment of work, its credit, and the company sees with the best eyes in it.
+- [ ] 7. What the player sees: the aftermath lines, the skills page with scores and ranks, Help. The picture test covers a
+      missing last cause from here on.
+- [ ] 8. Starting values of 10 to 15 in both packs, and the pace: measure how much of the foes' health one seat takes in a
+      campaign battle, set `foe_work` by it, and keep the table of scores and ranks after so many battles. Show that a company
+      which starts so can get through its first days.
+- [ ] 9. Budgets on deb38.lan; merge `campaign-spike` in, tests, its lead's yes, merge; the owner's playtest sheet, which asks
+      among other things whether the factor should slide between ranks and whether guarding should teach.
 
 ## Children
-Each step from 1 to 6 becomes a task under this slice when it starts, with a coder and a reviewer who is not that coder.
+Each step from 1 to 8 becomes a task under this slice when it starts, with a coder and a reviewer who is not that coder.
 
 ## Verification
 - Step 1: a pack whose skills name a battle skill twice, never, or wrongly is refused; a witness with Scouting above 100 is
@@ -43,10 +48,16 @@ Each step from 1 to 6 becomes a task under this slice when it starts, with a cod
   what the client's resolver says (as `client/served_test.pmr` does); with only seat 1 connected, seat 1's person is the one
   in the battle; a taken-over soldier is neutral.
 - Step 4: `room_test.pmr` for one who fought, one who stood by, one who fell and fought on as a soldier, a blow judged after
-  the soldier was let go, a crash and rejoin, and a player who leaves with the guard up; `serve_test.pmr` for the result, and
-  tests on `apply_combat_outcome` for the credit.
-- Packs: steps 1 to 5 also on `vale_alt`, which has one player, so what needs two is tested on `vale`.
-- Budgets: `stress-big 1000 5000 10` and `bench-net --verify` on deb38.lan, after steps 2 and 5 and at the end. The
+  the soldier was let go, a blow at one who had already fallen, a crash and rejoin, a player who leaves in mid-swing, and a
+  room saved and resumed; a foe felled alone sums to 1 with a quick weapon and with a slow one; `serve_test.pmr` for the
+  result, and tests on `apply_combat_outcome` for the credit and its cap.
+- Step 5: a person who only ever used the spear is untried with the sword; the world's time between blows for a seat follows
+  its rank, on the host and in the client's resolver; a pack whose bars name no rank, fall, or come out of order is refused;
+  the row reaches no seat outside the company.
+- Step 6: a meeting seen first teaches more than one seen second, a character who is not with the company learns nothing, and
+  a second player with the better score widens what the company sees, also after a save and a resume.
+- Packs: steps 1 to 6 also on `vale_alt`, which has one player, so what needs two is tested on `vale`.
+- Budgets: `stress-big 1000 5000 10` and `bench-net --verify` on deb38.lan, after step 6 and at the end. The
   logs of the runs go to the shelf, under `campaign-spike/evidence/`, before a worker tidies up; those of step 2 were lost. The slowest
   day is judged by the middle of about twenty runs of each build in turns, as `deb38-day.sh` in the campaign-perf folder of
   deb38.lan does it, not by how many go over 100 ms: that host gives 3 or 4 of 20 with no change at all.
