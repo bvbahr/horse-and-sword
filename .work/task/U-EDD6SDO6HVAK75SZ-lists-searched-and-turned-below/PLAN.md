@@ -30,7 +30,7 @@ The check builds with `--deny-warnings`: an unused function or parameter fails, 
   - `test_a_click_within_a_frame_is_held_back`: `pressed` and not `down` at the place: no action. One 20 units to the side right after it counts.
   - `test_the_wait_ends_with_its_list`: turned, then in the next frame another panel, or `cancel`: `turn_wait` is none, and a press at the same place gets through.
 
-- [ ] **3. The search in every list** (`search.pmr`, `search_test.pmr`, `palette.pmr`, `panels.pmr`, `main.pmr`, `lists_test.pmr`, `picture_test.pmr`)
+- [x] **3. The search in every list** (`search.pmr`, `search_test.pmr`, `palette.pmr`, `panels.pmr`, `main.pmr`, `lists_test.pmr`, `picture_test.pmr`)
   - `search.pmr` as in DESIGN, section 4. `palette.pmr` imports it, so it must not import `palette.pmr`.
   - `CampaignUiState.searches`, `typing_in`, `begin_list`, `meet`. `begin_list` sets page 0 and no text, and makes `typing_in` and `turn_wait` none where they name that list. `come_to` calls it for `OF_THE_TOWN`, `SetHelpTopic` in `main.pmr` for the lines and the table, `meet` for a new `OF_A_FIGHT`: `FightOurs`, `FightTheirs`, `FightCasualties`, `FightSpoils`.
   - `meet` takes over `last_encounter_id` and `fixture_exported` from `main.pmr`, which calls it beside `come_to` with the id of the active encounter, else `aftermath.encounter_id` while `aftermath.active`, else -1.
