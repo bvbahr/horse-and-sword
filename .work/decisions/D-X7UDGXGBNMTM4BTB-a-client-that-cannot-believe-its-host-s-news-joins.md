@@ -8,7 +8,7 @@ read_if:
   - you change what the host does with an avatar whose player sends nothing
 refs:
   - core/net/uplink.pmr#take
-  - client/rejoin.pmr#asks
+  - client/served.pmr#join_again
   - client/silence.pmr#listen
   - client/served.pmr#unanswered
   - core/net/snapshot.pmr#vouch
@@ -34,4 +34,4 @@ Only the host that gave the key knows it, so it alone can tell its own news from
 - On a wireless link that loses everything for longer than that, a runner's avatar stops for the rest of the gap and is set back a little.
 - Comrades on the march still shove an avatar that stands, so a player cut off in a marching company finds theirs some metres on.
 - What a player asks of a host that does not answer is dropped after `silence_ms`, or it would pile up.
-- A host gone on from an older save is taken for silent until its tick has passed the client's.
+- A host gone on from an older save is not taken for silent: the client begins anew with it (D-VIJVYGYC4EQGGEWJ).

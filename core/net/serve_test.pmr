@@ -6,21 +6,30 @@
 //
 // What a flood may cost one turn of the host is asked of `hear` alone: from outside no one sees where a turn ends.
 import "std/os"
+import "std/path"
 import "std/rand"
 import "std/thread"
 import "std/time"
 import "../battle/outcome"
 import "../battle/world"
 import "../save/header"
+import "../save/writer" as save_writer
+import "./code_file"
 import "./content"
+import "./cookie"
+import "./fight"
 import "./fixture"
 import "./handshake"
+import "./invite"
 import "./predict"
 import "./room"
+import "./seal"
 import "./seating"
 import "./snapshot"
 import "./udp"
 import "./uplink"
+import "./uplink_code"
+import "./wire"
 
 // How long a test waits for the host before it fails.
 let PATIENCE_S = 20.0
@@ -33,16 +42,25 @@ let TURNS_PLAYED = 200
 // tries such a one at a far block's pace: every 6 ticks, and then at the next tick with a snapshot.
 let NEWS_TICKS = 8
 
-// Who speaks to the host from a socket of their own, and all that they have heard.
+// Who speaks to the host from a socket of their own, as one run of a client, and all that they have heard.
 struct Caller {
     socket:   *mut udp::Socket,
     host:     udp::Peer,
-    got:      int,       // the bytes
-    cookies:  int,       // how many of each came
+    code:     invite::Code,         // what the caller holds of the battle's, invite::NO_CODE for none
+    asker:    u64,
+    said:     u64,                  // the counter of the newest datagram said
+    joins:    [64]u64,              // the counters of the newest joins said, which a cookie or a signed refusal answers
+    joined:   int,                  // how many joins were said
+    heard:    u64,                  // the counter of the newest datagram heard that the host counts for itself
+    forges:   bool,                 // whether what this one says is made up: the host answers it sealed for others
+    got:      int,                  // the bytes
+    cookies:  int,                  // how many of each came
     refusals: int,
     news:     int,
-    cookie:   u64,       // the newest
-    accept:   ?Seated,   // the newest
+    cookie:   cookie::Cookie,       // the newest
+    run:      u64,                  // the host's, as the newest cookie said
+    accept:   ?Seated,              // the newest
+    reason:   ?handshake::Reason,   // of the newest refusal
 }
 
 struct Seated {
@@ -51,7 +69,65 @@ struct Seated {
 }
 
 fn Caller.at(socket: *mut udp::Socket, host: udp::Peer) -> Caller {
-    return Caller(socket = socket, host = host, got = 0, cookies = 0, refusals = 0, news = 0, cookie = 0, accept = none)
+    return Caller(socket = socket, host = host, code = invite::NO_CODE, asker = cookie::drawn_nonzero(), said = 0, joins = [64]u64(fill = 0), joined = 0, heard = 0, forges = false, got = 0, cookies = 0, refusals = 0, news = 0, cookie = cookie::NO_COOKIE, run = 0, accept = none, reason = none)
+}
+
+// Seals `bytes` as the caller's next word under run `run` of the host: a join under run 0.
+fn seal_up(caller: *mut Caller, bytes: *mut Array[u8], run: u64, allocator: *mut mem::Allocator) {
+    set caller.said += 1
+    let ends = seal::Ends(code = caller.code, run = run, asker = caller.asker)
+    seal::close(&ends, seal::Way.Up, caller.said, mut bytes, mut allocator)
+}
+
+// `bytes` as the caller's next word under run `run`, and left as they were for another.
+fn sealed_word(caller: *mut Caller, bytes: []u8, run: u64, allocator: *mut mem::Allocator) -> Array[u8] {
+    let mut word = Array[u8].from(mut allocator, bytes)
+    mut caller.seal_up(&mut word, run, mut allocator)
+    return word
+}
+
+// A datagram of the host's as a client of the version reads it: less the seal, which all but a refusal nobody can sign
+// end in.
+fn read_downstream(allocator: *mut mem::Allocator, bytes: []u8) -> ?handshake::Downstream {
+    let said = if bytes.len() == handshake::REFUSAL_BYTES then bytes else seal::body(bytes)
+    return handshake::Downstream.read(mut allocator, said, handshake::VERSION)
+}
+
+// A datagram of the host's as the caller's client takes it, its seal looked at first: made for the caller's asker, a
+// cookie under no run and all else under the run a cookie named; one that answers a join counted as a join the caller said,
+// and any other newer than all heard before.
+fn read(caller: *mut Caller, allocator: *mut mem::Allocator, bytes: []u8) -> handshake::Downstream {
+    let heard = read_downstream(mut allocator, bytes) orelse panic("the host said what no client reads")
+    if caller.forges or bytes.len() == handshake::REFUSAL_BYTES {
+        return heard
+    }
+    let of_cookie = heard as handshake::Downstream.Cookie
+    let ends      = seal::Ends(code = caller.code, run = if of_cookie then u64(0) else caller.run, asker = caller.asker)
+    assert(seal::whole(&ends, seal::Way.Down, bytes), "what the host said is not sealed for the caller")
+    let counter = seal::counter(bytes) orelse panic("the host said what is too short to be sealed")
+    if of_cookie or (heard as handshake::Downstream.Refused) {
+        let joins = caller.joins.slice(0, min(caller.joined, caller.joins.len()))
+        assert(joins.contains(counter), "an answer to a join is counted ${counter}, as no join of the caller's")
+    } else {
+        assert(counter > caller.heard, "the host counted a datagram ${counter}, after one it counted ${caller.heard}")
+        set caller.heard = counter
+    }
+    return heard
+}
+
+// What the host hands its sender for the player at `peer`, as that player's client reads it: sealed under the host's run
+// and the asker who sits there, and counted as the newest datagram said to them.
+fn sent_to(allocator: *mut mem::Allocator, running: *Run, peer: udp::Peer, bytes: []u8) -> handshake::Downstream {
+    for seat in 0..running.seating.places.len() {
+        if seating::sits_at(&running.seating, seat, peer) {
+            let place = &running.seating.places[seat]
+            let ends  = seal::Ends(code = running.code, run = running.run, asker = place.asker)
+            assert(seal::whole(&ends, seal::Way.Down, bytes), "what goes to seat ${seat} is not sealed for who sits there")
+            assert(seal::counter(bytes) == some(place.said), "what goes to seat ${seat} is not counted as the newest said to it")
+            return read_downstream(mut allocator, bytes) orelse panic("unreadable downstream")
+        }
+    }
+    panic("a datagram goes to an address where no player sits")
 }
 
 fn say(caller: *mut Caller, allocator: *mut mem::Allocator, bytes: []u8) {
@@ -71,18 +147,35 @@ fn listen(caller: *mut Caller, allocator: *mut mem::Allocator, mut buf: []mut u8
             Empty   => return
         }
         set caller.got += taken.count
-        let heard = handshake::Downstream.read(mut allocator, buf.slice(0, taken.count), handshake::VERSION) orelse panic("the host said what no client reads")
+        let heard = mut caller.read(mut allocator, buf.slice(0, taken.count))
         if heard as handshake::Downstream.{
-            Refused => { set caller.refusals += 1 }
-            Cookie  => {
+            Refused => {
+                set caller.refusals += 1
+                set caller.reason = heard.value.reason
+            }
+            Cookie => {
                 set caller.cookies += 1
-                set caller.cookie = heard.value
+                set caller.cookie = heard.value.cookie
+                // another run of the host counts from its start
+                if heard.value.run != caller.run {
+                    set caller.heard = 0
+                }
+                set caller.run = heard.value.run
             }
             Accepted => { set caller.accept = some(Seated(seat = heard.value.seat, key = heard.value.key)) }
             News     => { set caller.news += 1 }
             Ended    => {}
         }
     }
+}
+
+// The join the caller says, with the cookie it holds.
+fn join_said(caller: *mut Caller, allocator: *mut mem::Allocator, digest: u64, key: u64, goes_on: bool) -> Array[u8] {
+    let mut join = handshake::encode_join(mut allocator, handshake::VERSION, key, handshake::Join(digest = digest, flies = false, goes_on = goes_on, asker = caller.asker, cookie = caller.cookie))
+    mut caller.seal_up(&mut join, 0, mut allocator)
+    set caller.joins[caller.joined % caller.joins.len()] = caller.said
+    set caller.joined += 1
+    return join
 }
 
 // Joins as a client does, with the first cookie the host hands out.
@@ -95,7 +188,7 @@ fn join(caller: *mut Caller, allocator: *mut mem::Allocator, mut buf: []mut u8, 
         if caller.cookies > said or (said >= 0 and last_sent.elapsed().secs() >= 0.05) {
             set said      = caller.cookies
             set last_sent = time::Instant.now()
-            let bytes     = handshake::encode_join(mut allocator, handshake::VERSION, key, handshake::Join(digest = digest, flies = false, goes_on = goes_on, cookie = caller.cookie))
+            let bytes     = mut caller.join_said(mut allocator, digest, key, goes_on)
             mut caller.say(mut allocator, bytes.slice(0, bytes.len()))
         }
         mut caller.listen(mut allocator, mut buf)
@@ -117,6 +210,7 @@ fn play_to(stepper: *Stepper, tick: int) {
     }
 }
 
+// A command that says nothing, still to be sealed.
 fn command_of(allocator: *mut mem::Allocator, key: u64) -> Array[u8] {
     let command = uplink::Command(newest = 0, steers = Array[predict::Steer].with_len(mut allocator, 0), orders = Array[uplink::Order].with_len(mut allocator, 0), acks = Array[uplink::Ack].with_len(mut allocator, 0), turn_ack = 0, fight = uplink::Fight.quiet(mut allocator), stance = uplink::CALM)
     let bytes   = uplink::encode(&command, mut allocator)
@@ -124,13 +218,22 @@ fn command_of(allocator: *mut mem::Allocator, key: u64) -> Array[u8] {
 }
 
 // One of the datagrams a stranger may send: a join with no cookie, a made-up one or `foreign`, handed to another address, or
-// of another version; a command or a leave with a made-up key; a command or a join with the key `known` of a player; and
-// noise, under our prefix or none. Most are whole, and some are cut short.
-fn forged(rng: *mut rand::Rng, allocator: *mut mem::Allocator, digest: u64, known: u64, foreign: u64) -> Array[u8] {
-    let key     = if mut rng.chance(0.5) then known               else mut rng.next_u64()
-    let cookie  = if mut rng.chance(0.3) then 0 else if mut rng.chance(0.5) then foreign else mut rng.next_u64()
+// of another version; a command or a leave with a made-up key; a command or a join with the key `known` of a player, a
+// join also with their `asker`; and noise, under our prefix or none. Most are whole, and some are cut short. Most joins
+// are sealed, under `code`: a host that asks for none takes such a seal as anyone's.
+fn forged(rng: *mut rand::Rng, allocator: *mut mem::Allocator, digest: u64, known: u64, asker: u64, foreign: cookie::Cookie, code: invite::Code) -> Array[u8] {
+    let key  = if mut rng.chance(0.5) then known else mut rng.next_u64()
+    let worn = if mut rng.chance(0.3) {
+        cookie::NO_COOKIE
+    } else if mut rng.chance(0.5) {
+        foreign
+    } else {
+        cookie::Cookie(made_at = mut rng.next_u64(), mac = mut rng.next_u64())
+    }
+    let as_who  = if mut rng.chance(0.3) then asker               else mut rng.next_u64() | 1
     let version = if mut rng.chance(0.2) then mut rng.intn(65536) else handshake::VERSION
-    let what    = mut rng.intn(4)
+    // of a join only is a cookie the answer, so joins come most
+    let what = mut rng.intn(5)
     let mut out = if what == 0 {
         command_of(mut allocator, key)
     } else if what == 1 {
@@ -145,9 +248,12 @@ fn forged(rng: *mut rand::Rng, allocator: *mut mem::Allocator, digest: u64, know
             1
         } else {
             digest
-        }, flies = false, goes_on = mut rng.chance(0.5), cookie = cookie))
+        }, flies = false, goes_on = mut rng.chance(0.5), asker = as_who, cookie = worn))
     }
-    if what == 3 {
+    if what >= 2 and mut rng.chance(0.8) {
+        seal::close(&seal::Ends(code = code, run = 0, asker = as_who), seal::Way.Up, mut rng.next_u64(), &mut out, mut allocator)
+    }
+    if what == 4 {
         for at in (if mut rng.chance(0.5) then handshake::PREFIX_BYTES else 0)..out.len() {
             set out[at] = u8(mut rng.intn(256))
         }
@@ -185,7 +291,7 @@ fn job_of(
     scratch: *mut mem::Arena,
     net:     *content::Net,
     hosting: *content::Hosting,
-    ready:   thread::Channel[int],
+    ready:   thread::Channel[Ready],
     stop:    *thread::AtomicBool,
     ended:   *thread::AtomicBool,
     stepper: ?*Stepper,
@@ -203,11 +309,648 @@ fn job_of(
         measure = false,
         address = udp::LOOPBACK,
         port    = 0,
+        asks    = none,
         ready   = ready,
         stop    = stop,
         ended   = ended,
         stepper = stepper,
     )
+}
+
+// Seats a new player at `from`, as a join of the client run `asker` that was answered would.
+fn seat_player(running: *mut Run, asker: int, from: udp::Peer) -> int {
+    let offer = seating::offer(&running.seating, 0, u64(asker), time::Instant.now(), time::Duration.from_ms(0), goes_on = false) orelse panic("no seat for player ${asker}")
+    let _ = seating::sit(&mut running.seating, offer, from, time::Instant.now(), 1)
+    return offer.seat
+}
+
+// The leave the client of `seat` says next, by way of `caller`.
+fn leave_of(caller: *mut Caller, running: *Run, seat: int, allocator: *mut mem::Allocator) -> Array[u8] {
+    let place        = &running.seating.places[seat]
+    set caller.asker = place.asker
+    set caller.said  = place.window.newest
+    let mut leave = handshake::encode_leave(mut allocator, handshake::VERSION, place.key)
+    mut caller.seal_up(&mut leave, running.run, mut allocator)
+    return leave
+}
+
+// A host of one seat that takes in what is said to it when the test has it, and only then, over the loopback.
+struct Desk {
+    running: Run,
+    job:     Job,
+    socket:  *mut udp::Socket,   // the host's
+    buf:     Array[u8],
+}
+
+// Says `bytes` as `caller`, has the host take them in, and hears what it answers.
+fn tell(desk: *mut Desk, caller: *mut Caller, allocator: *mut mem::Allocator, bytes: []u8) {
+    mut caller.say(mut allocator, bytes)
+    os::sleep(0.002)
+    hear(mut desk.socket, mut desk.buf.slice(0, desk.buf.len()), &mut desk.running, &mut desk.job) orelse err {
+        panic("the host failed: ${err}")
+    }
+    os::sleep(0.002)
+    mut caller.listen(mut allocator, mut desk.buf.slice(0, desk.buf.len()))
+}
+
+// Says the join of `caller`, and answers a cookie by saying it once more. Gives the join that was answered otherwise.
+fn knock(desk: *mut Desk, caller: *mut Caller, allocator: *mut mem::Allocator, key: u64, goes_on: bool) -> Array[u8] {
+    for _ in 0..3 {
+        let cookies = caller.cookies
+        let bytes   = mut caller.join_said(mut allocator, desk.job.digest, key, goes_on)
+        tell(mut desk, mut caller, mut allocator, bytes.slice(0, bytes.len()))
+        if caller.cookies == cookies {
+            return bytes
+        }
+    }
+    panic("the host answered three joins with a cookie")
+}
+
+// Has `caller` take the desk's one seat, and gives the join it did so with.
+fn take_the_seat(desk: *mut Desk, caller: *mut Caller, allocator: *mut mem::Allocator, key: u64) -> struct { join: Array[u8], seated: Seated } {
+    set caller.accept = none
+    let join          = knock(mut desk, mut caller, mut allocator, key, goes_on = false)
+    let seated        = caller.accept orelse panic("the caller was not seated")
+    return struct(join = join, seated = seated)
+}
+
+// Has `caller`, who sits there, leave.
+fn walk_out(desk: *mut Desk, caller: *mut Caller, allocator: *mut mem::Allocator, key: u64) {
+    let mut leave = handshake::encode_leave(mut allocator, handshake::VERSION, key)
+    mut caller.seal_up(&mut leave, desk.running.run, mut allocator)
+    tell(mut desk, mut caller, mut allocator, leave.slice(0, leave.len()))
+    assert(desk.running.seating.places[0].left, "the leave was not taken in")
+}
+
+// That `join`, said again by `caller`, is answered with a cookie alone and seats nobody.
+fn seats_nobody_again(desk: *mut Desk, caller: *mut Caller, allocator: *mut mem::Allocator, join: []u8) {
+    let cookies       = caller.cookies
+    let refusals      = caller.refusals
+    set caller.accept = none
+    tell(mut desk, mut caller, mut allocator, join)
+    assert((caller.cookies == cookies + 1) and caller.refusals == refusals and caller.accept == none, "a join that was answered for good was answered again")
+    assert(desk.running.seating.places[0].left, "a copy of a join seated somebody")
+}
+
+// Plays `test` at a desk of a host with one seat, and three callers that have not said anything yet.
+#alloc fn at_a_desk(test: #block(desk: *mut Desk, callers: *mut [3]Caller, allocator: *mut mem::Allocator)) {
+    let mut arena      = #alloc mem::Arena.create(512 * mem::MB)
+    let mut scratch    = #alloc mem::Arena.create(mem::MB)
+    let mut said_arena = #alloc mem::Arena.create(4 * mem::MB)
+    let mut allocator  = mut arena.allocator()
+    let mut said       = mut said_arena.allocator()
+    let net     = fixture::shipped_net(&mut allocator)
+    let hosting = shipped_coop(&mut allocator)
+    let unset   = thread::AtomicBool(false)
+    let mut job = job_of(&mut arena, &mut scratch, &net, &hosting, thread::Channel[Ready].make(&mut allocator, 1), &unset, &unset, none)
+    set job.seats = hosting.seats.slice(0, 1)
+    let running   = Run.open(&mut allocator, &mut job) orelse err { panic("the host does not open: ${err}") }
+    let own socket = udp::Socket.open(&mut allocator, udp::LOOPBACK, 0) orelse err { panic("no socket: ${err}") }
+    let own first  = udp::Socket.open(&mut allocator, udp::LOOPBACK, 0) orelse err { panic("no socket: ${err}") }
+    let own second = udp::Socket.open(&mut allocator, udp::LOOPBACK, 0) orelse err { panic("no socket: ${err}") }
+    let own third  = udp::Socket.open(&mut allocator, udp::LOOPBACK, 0) orelse err { panic("no socket: ${err}") }
+    let host = udp::Peer(address = udp::LOOPBACK, port = socket.port)
+    let mut desk    = Desk(running = running, job = job, socket = &mut socket, buf = Array[u8].with_len(&mut allocator, content::DATAGRAM_BYTES_MOST))
+    let mut callers = [Caller.at(&mut first, host), Caller.at(&mut second, host), Caller.at(&mut third, host)]
+    test(&mut desk, &mut callers, &mut said)
+    udp::close(own socket)
+    udp::close(own first)
+    udp::close(own second)
+    udp::close(own third)
+}
+
+// A copy of a join, said again while its cookie is still good, must not seat anyone once the seat is free again.
+#alloc fn test_a_join_that_was_answered_seats_nobody_a_second_time() {
+    #alloc at_a_desk({ mut desk, mut callers, mut allocator =>
+        let first = take_the_seat(mut desk, &mut callers[0], mut allocator, 0)
+        walk_out(mut desk, &mut callers[0], mut allocator, first.seated.key)
+        let next = take_the_seat(mut desk, &mut callers[1], mut allocator, 0)
+        walk_out(mut desk, &mut callers[1], mut allocator, next.seated.key)
+        seats_nobody_again(mut desk, &mut callers[0], mut allocator, first.join.slice(0, first.join.len()))
+    })
+}
+
+// A join that changed nothing, as one said after a lost accept does, is answered for good like any other.
+#alloc fn test_a_join_that_changed_no_seat_seats_nobody_later() {
+    #alloc at_a_desk({ mut desk, mut callers, mut allocator =>
+        let first = take_the_seat(mut desk, &mut callers[0], mut allocator, 0)
+        // the other has a cookie made before the one the player is answered with next, and no seat yet
+        let early = mut callers[1].join_said(mut allocator, desk.job.digest, 0, goes_on = false)
+        tell(mut desk, &mut callers[1], mut allocator, early.slice(0, early.len()))
+        // the player's accept is lost and their router gives them another port, so they need a cookie made after that
+        set callers[2].asker  = callers[0].asker
+        set callers[2].cookie = callers[0].cookie
+        let again             = knock(mut desk, &mut callers[2], mut allocator, first.seated.key, goes_on = false)
+        assert(callers[2].accept != none, "a client that asks again from another port is not answered")
+        walk_out(mut desk, &mut callers[2], mut allocator, first.seated.key)
+        let next = take_the_seat(mut desk, &mut callers[1], mut allocator, 0)
+        walk_out(mut desk, &mut callers[1], mut allocator, next.seated.key)
+        seats_nobody_again(mut desk, &mut callers[2], mut allocator, again.slice(0, again.len()))
+    })
+}
+
+// A join that was told there was no place, or that its own was gone, must not be answered with one that comes free while
+// its copy is still good.
+#alloc fn test_a_join_that_was_refused_is_answered_for_good() {
+    #alloc at_a_desk({ mut desk, mut callers, mut allocator =>
+        let first = take_the_seat(mut desk, &mut callers[0], mut allocator, 0)
+        let full  = knock(mut desk, &mut callers[1], mut allocator, 0, goes_on = false)
+        assert(callers[1].reason == some(handshake::Reason.Full), "a battle with a player in every seat answered otherwise")
+        walk_out(mut desk, &mut callers[0], mut allocator, first.seated.key)
+        seats_nobody_again(mut desk, &mut callers[1], mut allocator, full.slice(0, full.len()))
+        let lost = knock(mut desk, &mut callers[2], mut allocator, first.seated.key + 1, goes_on = true)
+        assert(callers[2].reason == some(handshake::Reason.Taken), "a client whose place is gone was answered otherwise")
+        seats_nobody_again(mut desk, &mut callers[2], mut allocator, lost.slice(0, lost.len()))
+    })
+}
+
+#alloc fn test_of_two_clients_with_one_key_the_older_one_is_told_that_its_place_is_taken() {
+    #alloc at_a_desk({ mut desk, mut callers, mut allocator =>
+        let first = take_the_seat(mut desk, &mut callers[0], mut allocator, 0)
+        let later = take_the_seat(mut desk, &mut callers[1], mut allocator, first.seated.key)
+        assert(later.seated.key == first.seated.key, "the key of a seat changed as its player started again")
+        set callers[0].accept = none
+        let _ = knock(mut desk, &mut callers[0], mut allocator, first.seated.key, goes_on = true)
+        assert(callers[0].accept == none and callers[0].reason == some(handshake::Reason.Taken), "the older client was not told that its place is taken")
+        let place = &desk.running.seating.places[0]
+        assert(place.asker == callers[1].asker, "the older client has the seat")
+        let peer = place.peer orelse panic("the later client lost its seat")
+        assert(peer.port == callers[1].socket.port, "the seat is sent to another address")
+    })
+}
+
+// What the client of the avatar of `seat` says as it orders its formation and draws a blow and lets it go, still to be
+// sealed. `order` numbers the order.
+fn deed(allocator: *mut mem::Allocator, running: *Run, seat: int, key: u64, first: int, stamp: int, order: int = 1) -> Array[u8] {
+    let w       = &running.room.w
+    let avatar  = running.room.avatar(seat)
+    let aim     = w.melee.struck_at(world::weapon_of(w, avatar), 0)
+    let x       = wire::to_steps(w.x[avatar], 8)
+    let y       = wire::to_steps(w.y[avatar], 8)
+    let mine    = w.formation[avatar]
+    let orders  = Array[uplink::Order].from(mut allocator, [uplink::Order.simple(order, mine, int(uplink::OrderKind.March), x, y + 80)].slice(0, 1))
+    let events  = [uplink::Event(id = first, kind = uplink::EventKind.Cock, aim = aim, stamp = stamp, face = 0, x_steps = x, y_steps = y), uplink::Event(id = first + 1, kind = uplink::EventKind.Blow, aim = aim, stamp = stamp, face = 0, x_steps = x, y_steps = y)]
+    let command = uplink::Command(
+        newest   = 0,
+        steers   = Array[predict::Steer].with_len(mut allocator, 0),
+        orders   = orders,
+        acks     = Array[uplink::Ack].with_len(mut allocator, 0),
+        turn_ack = 0,
+        fight    = uplink::Fight(seen = stamp, verdict_ack = 0, events = Array[uplink::Event].from(mut allocator, events.slice(0, events.len()))),
+        stance   = uplink::CALM,
+    )
+    let bytes = uplink::encode(&command, mut allocator)
+    return handshake::frame_command(mut allocator, handshake::VERSION, key, bytes.slice(0, bytes.len()))
+}
+
+// A command from elsewhere is dropped unread, so a copy of it can do nothing, and nothing is lost by it: its client says
+// what is not acknowledged again after the join that moves the seat. A blow heard too late to be judged is acknowledged
+// all the same, or every blow after it would wait for it.
+#alloc fn test_a_command_from_elsewhere_does_nothing_until_a_join_has_moved_the_seat() {
+    #alloc at_a_desk({ mut desk, mut callers, mut allocator =>
+        let first  = take_the_seat(mut desk, &mut callers[0], mut allocator, 0)
+        let mine   = desk.running.room.w.formation[desk.running.room.avatar(0)]
+        let rewind = (desk.job.net.melee.rewind_ms * desk.running.room.w.tuning.tick_hz + 999) / 1000
+        // ticks enough that a blow can be older than the host rewinds
+        for _ in 0..rewind + 5 {
+            mut desk.running.room.advance(none)
+        }
+        set callers[1].asker = callers[0].asker
+        set callers[1].said  = callers[0].said
+        let order            = deed(mut allocator, &desk.running, 0, first.seated.key, 1, desk.running.room.w.tick)
+        for _ in 0..10 {
+            let word = mut callers[1].sealed_word(order.slice(0, order.len()), desk.running.run, mut allocator)
+            tell(mut desk, &mut callers[1], mut allocator, word.slice(0, word.len()))
+        }
+        assert(not desk.running.room.w.formations[mine].ordered, "an order from elsewhere was carried out")
+        assert(mut desk.running.room.judge.down_for(0, desk.running.room.w.tick, mut allocator) == none, "a blow from elsewhere was taken in")
+
+        let _ = knock(mut desk, &mut callers[1], mut allocator, first.seated.key, goes_on = true)
+        let word = mut callers[1].sealed_word(order.slice(0, order.len()), desk.running.run, mut allocator)
+        tell(mut desk, &mut callers[1], mut allocator, word.slice(0, word.len()))
+        assert(desk.running.room.w.formations[mine].ordered, "the order said again after the join is not carried out")
+        let heard = mut desk.running.room.judge.down_for(0, desk.running.room.w.tick, mut allocator) orelse panic("the blow said again after the join is not acknowledged")
+        assert(heard.event_ack == 2 and heard.verdicts.len() == 0, "the blow said again in time is not judged as any other: acknowledged ${heard.event_ack}, ${heard.verdicts.len()} rulings")
+        set desk.running.room.w.formations[mine].ordered = false
+        tell(mut desk, &mut callers[1], mut allocator, word.slice(0, word.len()))
+        assert(not desk.running.room.w.formations[mine].ordered, "an order said twice was carried out twice")
+        // said again as a client says what is not acknowledged, in a datagram of its own, the blow still lands and is
+        // judged once
+        let again = mut callers[1].sealed_word(order.slice(0, order.len()), desk.running.run, mut allocator)
+        tell(mut desk, &mut callers[1], mut allocator, again.slice(0, again.len()))
+        for _ in 0..rewind + 5 {
+            mut desk.running.room.advance(none)
+        }
+        let landed = mut desk.running.room.judge.down_for(0, desk.running.room.w.tick, mut allocator) orelse panic("the blow that landed is not told")
+        assert(landed.verdicts.len() == 1 and landed.verdicts[0].id == 2, "the blow said again in time is not judged once: ${landed.verdicts.len()} rulings")
+
+        let mut old = deed(mut allocator, &desk.running, 0, first.seated.key, 3, desk.running.room.w.tick - rewind - 1)
+        mut callers[1].seal_up(&mut old, desk.running.run, mut allocator)
+        tell(mut desk, &mut callers[1], mut allocator, old.slice(0, old.len()))
+        let missed = mut desk.running.room.judge.down_for(0, desk.running.room.w.tick, mut allocator) orelse panic("a blow heard too late is not acknowledged")
+        assert(missed.event_ack == 4, "a blow heard too late is not acknowledged: ${missed.event_ack}")
+        assert(missed.verdicts.contains_where({ verdict =>
+            verdict.id == 4 and verdict.fate == fight::Fate.Miss
+        }), "a blow heard too late is no miss")
+    })
+}
+
+// What the host did with a word of the player at the desk's one seat.
+struct Effect {
+    ordered: bool,   // it carried out the order in it
+    counted: bool,   // it took it for a word of the player's
+}
+
+// The order numbered `order` of the player at the desk's one seat, still to be sealed.
+fn marching(desk: *Desk, allocator: *mut mem::Allocator, key: u64, order: int) -> Array[u8] {
+    return deed(mut allocator, &desk.running, 0, key, 1, desk.running.room.w.tick, order = order)
+}
+
+// Has `caller` say `word` to the desk, whose host has sent its one player a datagram since it last heard of them, so that
+// a word of theirs counts.
+fn put(desk: *mut Desk, caller: *mut Caller, allocator: *mut mem::Allocator, word: []u8) -> Effect {
+    let mine                                         = desk.running.room.w.formation[desk.running.room.avatar(0)]
+    set desk.running.room.w.formations[mine].ordered = false
+    set desk.running.seating.places[0].reached       = true
+    let heard                                        = desk.running.seating.places[0].heard
+    tell(mut desk, mut caller, mut allocator, word)
+    return Effect(ordered = desk.running.room.w.formations[mine].ordered, counted = desk.running.seating.places[0].heard > heard)
+}
+
+// Whether the host did all it does with a word of the player's, or nothing.
+fn taken(effect: Effect) -> bool {
+    assert(effect.ordered == effect.counted, "an order carried out ${effect.ordered}, a word counted ${effect.counted}")
+    return effect.ordered
+}
+
+// A command said twice counts once, and one altered, cut short, or sealed for another run or asker is nobody's word, so
+// the seat of a player of whom only such come lapses as a silent one's does.
+#alloc fn test_a_command_counts_once_and_only_as_sealed_for_this_run_and_asker() {
+    #alloc at_a_desk({ mut desk, mut callers, mut allocator =>
+        let key  = take_the_seat(mut desk, &mut callers[0], mut allocator, 0).seated.key
+        let run  = desk.running.run
+        let one  = marching(desk, mut allocator, key, 1)
+        let good = mut callers[0].sealed_word(one.slice(0, one.len()), run, mut allocator)
+        assert(taken(put(mut desk, &mut callers[0], mut allocator, good.slice(0, good.len()))), "a command as its player sealed it is not taken")
+        assert(not taken(put(mut desk, &mut callers[0], mut allocator, good.slice(0, good.len()))), "a command said twice counted twice")
+
+        let two = marching(desk, mut allocator, key, 2)
+        let mut altered = mut callers[0].sealed_word(two.slice(0, two.len()), run, mut allocator)
+        let last          = altered.len() - seal::BYTES - 1
+        set altered[last] = altered[last] ^ 1
+        assert(not taken(put(mut desk, &mut callers[0], mut allocator, altered.slice(0, altered.len()))), "a command with a byte changed was taken")
+
+        let stale = mut callers[0].sealed_word(two.slice(0, two.len()), wrapping_add(run, 1), mut allocator)
+        assert(not taken(put(mut desk, &mut callers[0], mut allocator, stale.slice(0, stale.len()))), "a command of another run was taken")
+
+        let asker            = callers[0].asker
+        set callers[0].asker = wrapping_add(asker, 1)
+        let other            = mut callers[0].sealed_word(two.slice(0, two.len()), run, mut allocator)
+        set callers[0].asker = asker
+        assert(not taken(put(mut desk, &mut callers[0], mut allocator, other.slice(0, other.len()))), "a command of another asker was taken")
+
+        let short = mut callers[0].sealed_word(two.slice(0, two.len()), run, mut allocator)
+        assert(not taken(put(mut desk, &mut callers[0], mut allocator, short.slice(0, short.len() - 1))), "a command cut short was taken")
+
+        let after = mut callers[0].sealed_word(two.slice(0, two.len()), run, mut allocator)
+        assert(taken(put(mut desk, &mut callers[0], mut allocator, after.slice(0, after.len()))), "the player's own word after these is not taken")
+    })
+}
+
+// Nothing a player says is longer than the longest command, and the seal is of all that is said, so a longer datagram is
+// nobody's word however it is sealed: a forger could have the host hash as much as a datagram holds.
+#alloc fn test_nothing_longer_than_the_longest_command_is_taken_in() {
+    #alloc at_a_desk({ mut desk, mut callers, mut allocator =>
+        let key     = take_the_seat(mut desk, &mut callers[0], mut allocator, 0).seated.key
+        let longest = uplink_code::worst_command_bytes(desk.job.net.avatar.input_redundancy)
+        for over in [1, 0] {
+            let mut command = marching(desk, mut allocator, key, 1)
+            // what stands behind a command is read by nobody, so it takes this one to the length wanted
+            while command.len() + seal::BYTES < longest + over {
+                mut command.push(mut allocator, 0)
+            }
+            let word = mut callers[0].sealed_word(command.slice(0, command.len()), desk.running.run, mut allocator)
+            assert(word.len() == longest + over, "the command is ${word.len()} bytes long, not ${longest + over}")
+            assert(taken(put(mut desk, &mut callers[0], mut allocator, word.slice(0, word.len()))) == (over == 0), "a command of ${word.len()} bytes, where the longest is ${longest}, was taken or not wrongly")
+        }
+    })
+}
+
+// A datagram whose seal is not whole marks no counter, or one made up with a counter far ahead would shut the player out.
+#alloc fn test_a_forged_counter_far_ahead_does_not_shut_the_player_out() {
+    #alloc at_a_desk({ mut desk, mut callers, mut allocator =>
+        let key             = take_the_seat(mut desk, &mut callers[0], mut allocator, 0).seated.key
+        let run             = desk.running.run
+        let one             = marching(desk, mut allocator, key, 1)
+        let said            = callers[0].said
+        set callers[0].said = said + 1000000
+        let forged          = mut callers[0].sealed_word(one.slice(0, one.len()), wrapping_add(run, 1), mut allocator)
+        set callers[0].said = said
+        assert(not taken(put(mut desk, &mut callers[0], mut allocator, forged.slice(0, forged.len()))), "a forged command was taken")
+        let word = mut callers[0].sealed_word(one.slice(0, one.len()), run, mut allocator)
+        assert(taken(put(mut desk, &mut callers[0], mut allocator, word.slice(0, word.len()))), "the player's next word is not taken")
+    })
+}
+
+// A copy of a command that gets to the host first, from another address, must not use up its counter.
+#alloc fn test_a_copy_from_elsewhere_that_comes_first_does_not_cost_the_player_their_word() {
+    #alloc at_a_desk({ mut desk, mut callers, mut allocator =>
+        let key  = take_the_seat(mut desk, &mut callers[0], mut allocator, 0).seated.key
+        let one  = marching(desk, mut allocator, key, 1)
+        let word = mut callers[0].sealed_word(one.slice(0, one.len()), desk.running.run, mut allocator)
+        assert(not taken(put(mut desk, &mut callers[1], mut allocator, word.slice(0, word.len()))), "a copy from elsewhere was taken")
+        assert(taken(put(mut desk, &mut callers[0], mut allocator, word.slice(0, word.len()))), "the player's own word behind the copy is not taken")
+    })
+}
+
+// A leave is taken from any address, and only from the asker who sits there, under this run.
+#alloc fn test_only_a_leave_of_this_run_and_asker_gives_the_seat_up_from_wherever_it_comes() {
+    #alloc at_a_desk({ mut desk, mut callers, mut allocator =>
+        let key   = take_the_seat(mut desk, &mut callers[0], mut allocator, 0).seated.key
+        let run   = desk.running.run
+        let leave = handshake::encode_leave(mut allocator, handshake::VERSION, key)
+        let stale = mut callers[0].sealed_word(leave.slice(0, leave.len()), wrapping_add(run, 1), mut allocator)
+        tell(mut desk, &mut callers[0], mut allocator, stale.slice(0, stale.len()))
+        assert(not desk.running.seating.places[0].left, "a leave of another run was taken")
+
+        let asker            = callers[0].asker
+        set callers[0].asker = wrapping_add(asker, 1)
+        let other            = mut callers[0].sealed_word(leave.slice(0, leave.len()), run, mut allocator)
+        set callers[0].asker = asker
+        tell(mut desk, &mut callers[0], mut allocator, other.slice(0, other.len()))
+        assert(not desk.running.seating.places[0].left, "a leave of an asker who does not sit there was taken")
+
+        set callers[1].asker = asker
+        set callers[1].said  = callers[0].said
+        let own_leave        = mut callers[1].sealed_word(leave.slice(0, leave.len()), run, mut allocator)
+        tell(mut desk, &mut callers[1], mut allocator, own_leave.slice(0, own_leave.len()))
+        assert(desk.running.seating.places[0].left, "the player's leave from a new address was not taken")
+    })
+}
+
+// What the player said before they left, arriving after it or said again, seats nobody and orders nothing: the leave is
+// counted, and the seat keeps what has been heard.
+#alloc fn test_nothing_said_before_a_leave_undoes_it() {
+    #alloc at_a_desk({ mut desk, mut callers, mut allocator =>
+        let sat = take_the_seat(mut desk, &mut callers[0], mut allocator, 0)
+        let run = desk.running.run
+        // a join with a cookie nobody has spent, and a command, both said and held back until the player has left
+        let kept              = callers[0].cookie
+        set callers[0].cookie = cookie::NO_COOKIE
+        let unsigned          = mut callers[0].join_said(mut allocator, desk.job.digest, sat.seated.key, goes_on = true)
+        tell(mut desk, &mut callers[0], mut allocator, unsigned.slice(0, unsigned.len()))
+        assert(callers[0].cookie.mac != kept.mac and callers[0].cookie.mac != 0, "the host gave no new cookie")
+        let held_join = mut callers[0].join_said(mut allocator, desk.job.digest, sat.seated.key, goes_on = true)
+        let one       = marching(desk, mut allocator, sat.seated.key, 1)
+        let held_word = mut callers[0].sealed_word(one.slice(0, one.len()), run, mut allocator)
+        let leave     = handshake::encode_leave(mut allocator, handshake::VERSION, sat.seated.key)
+        let left      = mut callers[0].sealed_word(leave.slice(0, leave.len()), run, mut allocator)
+        tell(mut desk, &mut callers[0], mut allocator, left.slice(0, left.len()))
+        assert(desk.running.seating.places[0].left, "the leave was not taken in")
+
+        seats_nobody_again(mut desk, &mut callers[0], mut allocator, held_join.slice(0, held_join.len()))
+        seats_nobody_again(mut desk, &mut callers[0], mut allocator, sat.join.slice(0, sat.join.len()))
+        let cookies  = callers[0].cookies
+        let refusals = callers[0].refusals
+        assert(not taken(put(mut desk, &mut callers[0], mut allocator, held_word.slice(0, held_word.len()))), "a command of before the leave was taken")
+        tell(mut desk, &mut callers[0], mut allocator, left.slice(0, left.len()))
+        assert(callers[0].cookies == cookies and callers[0].refusals == refusals and desk.running.seating.places[0].left, "a command or a leave was answered, or the seat is taken again")
+    })
+}
+
+// A join is as long as a join, or it is no join: one with more behind it is not even told that its code is wrong.
+#alloc fn test_a_join_with_more_behind_it_is_not_answered() {
+    #alloc at_a_desk({ mut desk, mut callers, mut allocator =>
+        let join = handshake::Join(digest = desk.job.digest, flies = false, goes_on = false, asker = callers[0].asker, cookie = cookie::NO_COOKIE)
+        let mut longer = handshake::encode_join(mut allocator, handshake::VERSION, 0, join)
+        mut longer.push(mut allocator, 0)
+        mut callers[0].seal_up(&mut longer, 0, mut allocator)
+        tell(mut desk, &mut callers[0], mut allocator, longer.slice(0, longer.len()))
+        assert(callers[0].cookies == 0 and callers[0].refusals == 0, "a join with a byte behind it was answered")
+        let plain = mut callers[0].join_said(mut allocator, desk.job.digest, 0, goes_on = false)
+        tell(mut desk, &mut callers[0], mut allocator, plain.slice(0, plain.len()))
+        assert(callers[0].cookies == 1, "the join as it should be was not answered")
+    })
+}
+
+// A join counted 0 would leave the seat it began with nothing heard of it, so it could be said again: it seats nobody,
+// though it is whole and shows a good cookie.
+#alloc fn test_a_join_counted_0_is_not_answered() {
+    #alloc at_a_desk({ mut desk, mut callers, mut allocator =>
+        let asking = mut callers[0].join_said(mut allocator, desk.job.digest, 0, goes_on = false)
+        tell(mut desk, &mut callers[0], mut allocator, asking.slice(0, asking.len()))
+        assert(callers[0].cookies == 1, "a join without a cookie was not answered with one")
+        let join = handshake::Join(digest = desk.job.digest, flies = false, goes_on = false, asker = callers[0].asker, cookie = callers[0].cookie)
+        let mut counted = handshake::encode_join(mut allocator, handshake::VERSION, 0, join)
+        seal::close(&seal::Ends(code = invite::NO_CODE, run = 0, asker = callers[0].asker), seal::Way.Up, 0, &mut counted, mut allocator)
+        tell(mut desk, &mut callers[0], mut allocator, counted.slice(0, counted.len()))
+        assert(callers[0].accept == none and callers[0].cookies == 1 and callers[0].refusals == 0, "a join counted 0 was answered")
+    })
+}
+
+// A command that carries all one may, at its longest, is as long sealed as it is counted.
+// The file beside a save outlives the battle saved there, and another may have been saved over it since: its code is for
+// that battle's friends alone.
+#alloc fn test_a_battle_goes_on_with_its_own_code_and_no_other() {
+    let mut arena     = #alloc mem::Arena.create(mem::MB)
+    let mut allocator = mut arena.allocator()
+    let folder  = folder_of_its_own(&mut allocator, "serve-code-goes-on")
+    let save    = path::join(&mut allocator, folder, "battle.save")
+    let file    = path::join(&mut allocator, folder, "battle.save.code")
+    let missing = path::join(&mut allocator, folder, "none.code")
+    let asked   = some(Asks(kept_in = some(file), keep_in = some(file)))
+
+    let first = #alloc Ready.of_one_start(resume = none, keep = some(save), asks = some(Asks(kept_in = none, keep_in = some(file))))
+    let drawn = first.port >= 0 and first.code != invite::NO_CODE and not first.renewed
+    assert(drawn, "a new battle opened to the internet has no code of its own")
+    let again = #alloc Ready.of_one_start(resume = some(save), keep = some(save), asks = asked)
+    let same  = again.code == first.code and not again.renewed
+    assert(same, "a battle that goes on with its own code file has another code")
+
+    // a new battle that asks for a code, and is ended before its first save is written over the old one
+    let unsaved  = #alloc Ready.of_one_start(resume = none, keep = none, asks = some(Asks(kept_in = none, keep_in = some(file))))
+    let after    = #alloc Ready.of_one_start(resume = some(save), keep = some(save), asks = asked)
+    let not_lent = after.code != unsaved.code and after.code != first.code and after.renewed
+    assert(not_lent, "the battle took the code another had kept over its own")
+
+    // one of the player's own network saved over it, and only then opened to the internet
+    let _ = #alloc Ready.of_one_start(resume = none, keep = some(save), asks = none)
+    let opened   = #alloc Ready.of_one_start(resume = some(save), keep = none, asks = some(Asks(kept_in = some(file), keep_in = none)))
+    let not_that = opened.code != after.code and opened.code != invite::NO_CODE and opened.renewed
+    assert(not_that, "a battle saved over another took its code")
+    let without = #alloc Ready.of_one_start(resume = some(save), keep = none, asks = some(Asks(kept_in = some(missing), keep_in = none)))
+    let made    = without.code != invite::NO_CODE and without.renewed
+    assert(made, "a battle that goes on with no code kept was not given a new one and said so")
+}
+
+// A start that fails has shut nobody out of the battle whose code is kept.
+#alloc fn test_a_host_that_cannot_start_leaves_the_code_file_as_it_was() {
+    let mut arena     = #alloc mem::Arena.create(mem::MB)
+    let mut allocator = mut arena.allocator()
+    let folder  = folder_of_its_own(&mut allocator, "serve-code-left")
+    let save    = path::join(&mut allocator, folder, "battle.save")
+    let garbled = path::join(&mut allocator, folder, "garbled.save")
+    let own_one = path::join(&mut allocator, folder, "battle.save.code")
+    let another = path::join(&mut allocator, folder, "another.save.code")
+    let _ = #alloc Ready.of_one_start(resume = none, keep = some(save), asks = some(Asks(kept_in = none, keep_in = some(own_one))))
+    code_file::keep(&mut allocator, another, 1, invite::Code.drawn())  orelse err { panic("${err}") }
+    os::write_file(garbled, "no save".as_bytes())                      orelse err { panic("${err}") }
+    let own taken = udp::Socket.open(&mut allocator, udp::LOOPBACK, 0) orelse err { panic("no socket: ${err}") }
+
+    for file in [own_one, another] {
+        let before = os::read_text(&mut allocator, file) orelse err { panic("${err}") }
+        let asks   = some(Asks(kept_in = some(file), keep_in = some(file)))
+        let unread = #alloc Ready.of_one_start(resume = some(garbled), keep = none, asks = asks)
+        let busy   = #alloc Ready.of_one_start(resume = some(save), keep = none, asks = asks, port = taken.port)
+        assert(unread.port < 0 and busy.port < 0, "a host started on an unreadable save or a port in use")
+        let after = os::read_text(&mut allocator, file) orelse err { panic("${err}") }
+        let left  = after == before
+        assert(left, "a start that failed changed the code file ${file}")
+    }
+    udp::close(own taken)
+}
+
+fn folder_of_its_own(allocator: *mut mem::Allocator, name: Str) -> Str {
+    let root   = os::getenv(mut allocator, "HAS_BUILD") orelse os::temp_dir(mut allocator)
+    let folder = path::join(mut allocator, root, fmt(mut allocator, "${name}-${os::pid()}"))
+    os::remove_all(mut allocator, folder) orelse err { panic("${err}") }
+    os::make_dir_all(folder)              orelse err { panic("${err}") }
+    return folder
+}
+
+// One start of a host of the shipped coop battle, going on from `resume`, saving to `keep` and asking what `asks` says,
+// which is stopped as soon as it has said whether it listens. Gives what it said.
+#alloc fn Ready.of_one_start(resume: ?Str, keep: ?Str, asks: ?Asks, port: int = 0) -> Ready {
+    let mut arena        = #alloc mem::Arena.create(64 * mem::MB)
+    let mut allocator    = mut arena.allocator()
+    let mut host_arena   = #alloc mem::Arena.create(512 * mem::MB)
+    let mut host_scratch = #alloc mem::Arena.create(64 * mem::MB)
+    let net     = fixture::shipped_net(&mut allocator)
+    let hosting = shipped_coop(&mut allocator)
+    let stop    = thread::AtomicBool(false)
+    let ended   = thread::AtomicBool(false)
+    let ready   = thread::Channel[Ready].make(&mut allocator, 1)
+    let stepper = Stepper(allowed = thread::AtomicInt(0), done = thread::AtomicInt(0))
+    let own writer: ?own save_writer::Writer = if let file = keep {
+        some(#alloc save_writer::Writer.start(&mut allocator, file, 16 * mem::MB) orelse err {
+            panic("no writer: ${err}")
+        })
+    } else {
+        none
+    }
+    let mut job = job_of(&mut host_arena, &mut host_scratch, &net, &hosting, ready, &stop, &ended, &stepper)
+    set job.resume = resume
+    set job.asks   = asks
+    set job.port   = port
+    if let mut started = &mut writer {
+        set job.keep = some(Keep(writer = started, every = time::Duration.from_secs(3600.0)))
+    }
+    let own host = #alloc thread::spawn(serve, mut job)
+    let said = ready.recv() orelse NOT_READY
+    stop.store(true)
+    let failed = not ended_well(thread::join(own host))
+    assert(failed == (said.port < 0), "the host said it listens and failed, or did not and ran")
+    if let started = own writer {
+        save_writer::stop(own started)
+    }
+    return said
+}
+
+fn ended_well(outcome: Report | Failed) -> bool {
+    let _ = outcome orelse return false
+    return true
+}
+
+// A player may still have the line of a battle that was opened to the internet, and is to be told that this one asks none.
+#alloc fn test_a_code_brought_to_a_host_that_asks_none_is_refused_as_such() {
+    #alloc at_a_desk({ mut desk, mut callers, mut allocator =>
+        set callers[0].code = invite::Code.drawn()
+        let _ = knock(mut desk, &mut callers[0], mut allocator, 0, goes_on = false)
+        let told = callers[0].reason == some(handshake::Reason.NoCode)
+        assert(told and callers[0].cookies == 0 and callers[0].accept == none, "a code brought to a host that asks none was answered otherwise")
+    })
+}
+
+// A host that asks no code takes nothing in from outside its own network, or a port a router forwards would open the battle.
+// What it is given here would be taken from anywhere else: a leave, and a datagram of another version, which is refused.
+#alloc fn test_a_host_without_a_code_takes_nothing_in_from_outside_its_network() {
+    #alloc at_a_desk({ mut desk, mut callers, mut allocator =>
+        // nothing leaves this machine for it: the system sends nothing from the loopback to another host
+        let far     = udp::parse_address(mut allocator, "203.0.113.7") orelse panic("no address")
+        let near    = udp::parse_address(mut allocator, "192.168.1.7") orelse panic("no address")
+        let outside = udp::Peer(address = far, port = 40000)
+        let home    = udp::Peer(address = near, port = 40000)
+        let first   = udp::Peer(address = udp::LOOPBACK, port = 1)
+
+        let seat  = seat_player(&mut desk.running, 1, first)
+        let leave = mut callers[0].leave_of(&desk.running, seat, mut allocator)
+        take_from(mut desk, mut allocator, outside, leave.slice(0, leave.len()))
+        assert(not desk.running.seating.places[seat].left, "a leave from outside the network was taken in")
+        let other = handshake::encode_join(mut allocator, handshake::VERSION + 1, 0, handshake::Join(digest = desk.job.digest, flies = false, goes_on = false, asker = 1, cookie = cookie::NO_COOKIE))
+        // counted as they are tried, as the system may take a datagram for anywhere or for nowhere off this machine
+        let tried = desk.running.tried
+        take_from(mut desk, mut allocator, outside, other.slice(0, other.len()))
+        assert(desk.running.tried == tried, "a datagram from outside the network was answered")
+        take_from(mut desk, mut allocator, first, other.slice(0, other.len()))
+        assert(desk.running.tried == tried + 1, "the same datagram from this machine was not answered")
+        take_from(mut desk, mut allocator, home, leave.slice(0, leave.len()))
+        assert(desk.running.seating.places[seat].left, "a leave from the network was not taken in")
+
+        set desk.running.code = invite::Code.drawn()
+        set callers[1].code   = desk.running.code
+        let _ = seat_player(&mut desk.running, 2, first)
+        let another = mut callers[1].leave_of(&desk.running, seat, mut allocator)
+        take_from(mut desk, mut allocator, outside, another.slice(0, another.len()))
+        assert(desk.running.seating.places[seat].left, "a host that asks for a code did not heed somebody outside the network")
+    })
+}
+
+fn take_from(desk: *mut Desk, allocator: *mut mem::Allocator, from: udp::Peer, datagram: []u8) {
+    take_in(&mut desk.running, desk.socket, mut allocator, &desk.job, from, datagram) orelse err {
+        panic("the host failed: ${err}")
+    }
+}
+
+#alloc fn test_the_longest_command_is_counted_as_it_is_sealed() {
+    let mut arena     = #alloc mem::Arena.create(mem::MB)
+    let mut allocator = mut arena.allocator()
+    let redundancy = 16
+    let steers     = {
+        let mut said = Array[predict::Steer].with_cap(&mut allocator, redundancy)
+        for _ in 0..redundancy {
+            mut said.push(&mut allocator, predict::Steer(x = 1, y = 1, face = 1))
+        }
+        said
+    }
+    let orders = {
+        let mut said = Array[uplink::Order].with_cap(&mut allocator, uplink_code::ORDERS_PER_COMMAND_MOST)
+        for id in 0..uplink_code::ORDERS_PER_COMMAND_MOST {
+            mut said.push(&mut allocator, uplink::Order(id = id, formation = 0, kind = int(uplink::OrderKind.FormMarch), x_steps = 1, y_steps = 1, columns = 1, flags = uplink::FLAG_HAS_FACING, facing = 1))
+        }
+        said
+    }
+    let acks = {
+        let mut said = Array[uplink::Ack].with_cap(&mut allocator, uplink_code::ACKS_MOST)
+        for tick in 0..uplink_code::ACKS_MOST {
+            mut said.push(&mut allocator, uplink::Ack(tick = tick, first_block = 0, blocks = 1))
+        }
+        said
+    }
+    let events = {
+        let mut said = Array[uplink::Event].with_cap(&mut allocator, uplink_code::EVENTS_MOST)
+        for id in 0..uplink_code::EVENTS_MOST {
+            mut said.push(&mut allocator, uplink::Event(id = id, kind = uplink::EventKind.Blow, aim = 0, stamp = 1, face = 1, x_steps = 1, y_steps = 1))
+        }
+        said
+    }
+    let command = uplink::Command(newest = 1, steers = steers, orders = orders, acks = acks, turn_ack = 1, fight = uplink::Fight(seen = 1, verdict_ack = 1, events = events), stance = uplink::CALM)
+    let bytes   = uplink::encode(&command, &mut allocator)
+    let mut said = handshake::frame_command(&mut allocator, handshake::VERSION, 1, bytes.slice(0, bytes.len()))
+    seal::close(&seal::Ends(code = invite::NO_CODE, run = 1, asker = 1), seal::Way.Up, 1, &mut said, &mut allocator)
+    let counted = uplink_code::worst_command_bytes(redundancy)
+    assert(said.len() == counted, "the longest command is ${said.len()} bytes, counted as ${counted}")
+    // no content check says this to the byte, the fight's least datagram being longer
+    assert(uplink_code::worst_command_bytes(3) == 895, "the longest command of three inputs is ${uplink_code::worst_command_bytes(3)} bytes")
 }
 
 // How many datagrams a turn takes in where a flood of them waits, fewer than the battle has seats.
@@ -223,9 +966,9 @@ let TURN_MOST = 3
     set net.session.hear_most = TURN_MOST
     let hosting               = shipped_coop(&mut allocator)
     let unset                 = thread::AtomicBool(false)
-    let mut job     = job_of(&mut arena, &mut scratch, &net, &hosting, thread::Channel[int].make(&mut allocator, 1), &unset, &unset, none)
+    let mut job     = job_of(&mut arena, &mut scratch, &net, &hosting, thread::Channel[Ready].make(&mut allocator, 1), &unset, &unset, none)
     let mut running = Run.open(&mut allocator, &mut job) orelse err { panic("the host does not open: ${err}") }
-    let mut buf     = Array[u8].with_len(&mut allocator, RECEIVE_BYTES)
+    let mut buf     = Array[u8].with_len(&mut allocator, content::DATAGRAM_BYTES_MOST)
     let own socket  = udp::Socket.open(&mut allocator, udp::LOOPBACK, 0) orelse err { panic("no socket: ${err}") }
     let own away    = udp::Socket.open(&mut allocator, udp::LOOPBACK, 0) orelse err { panic("no socket: ${err}") }
     let mut caller  = Caller.at(&mut away, udp::Peer(address = udp::LOOPBACK, port = socket.port))
@@ -233,12 +976,10 @@ let TURN_MOST = 3
     let seats = hosting.seats.len()
     assert(seats > 2 * TURN_MOST, "${seats} players leave too few turns to tell apart")
     for seat in 0..seats {
-        let from  = udp::Peer(address = udp::LOOPBACK, port = seat + 1)
-        let offer = seating::offer(&running.seating, 0, from, goes_on = false) orelse panic("no seat for player ${seat}")
-        let _ = seating::sit(&mut running.seating, offer, from, time::Instant.now())
+        let _ = seat_player(&mut running, seat + 1, udp::Peer(address = udp::LOOPBACK, port = seat + 1))
     }
-    for place in running.seating.places {
-        let leave = handshake::encode_leave(&mut allocator, handshake::VERSION, place.key)
+    for seat in 0..seats {
+        let leave = leave_of(&mut caller, &running, seat, &mut allocator)
         mut caller.say(&mut allocator, leave.slice(0, leave.len()))
     }
     let began = time::Instant.now()
@@ -248,9 +989,9 @@ let TURN_MOST = 3
         hear(&mut socket, mut buf.slice(0, buf.len()), &mut running, &mut job) orelse err {
             panic("the host failed: ${err}")
         }
-        let left = seating::keys_held(&running.seating)
-        assert(held - left <= TURN_MOST, "a turn took in ${held - left} datagrams, of a budget of ${TURN_MOST}")
-        set held = left
+        let staying = seats - running.seating.places.count_where({ place => place.left })
+        assert(held - staying <= TURN_MOST, "a turn took in ${held - staying} datagrams, of a budget of ${TURN_MOST}")
+        set held = staying
     }
     udp::close(own socket)
     udp::close(own away)
@@ -275,13 +1016,10 @@ let TURN_MOST = 3
 
     // 1. Budget of 100 reaches a valid leave sitting behind 80 oversized datagrams in a single `hear` turn.
     set net.session.hear_most = 100
-    let mut job1 = job_of(&mut arena, &mut scratch, &net, &hosting, thread::Channel[int].make(&mut allocator, 1), &unset, &unset, none)
+    let mut job1 = job_of(&mut arena, &mut scratch, &net, &hosting, thread::Channel[Ready].make(&mut allocator, 1), &unset, &unset, none)
     let mut run1 = Run.open(&mut allocator, &mut job1) orelse err { panic("the host does not open: ${err}") }
-    let from1  = udp::Peer(address = udp::LOOPBACK, port = 1001)
-    let offer1 = seating::offer(&run1.seating, 0, from1, goes_on = false) orelse panic("no seat")
-    let _ = seating::sit(&mut run1.seating, offer1, from1, time::Instant.now())
-    let key1   = run1.seating.places[offer1.seat].key
-    let leave1 = handshake::encode_leave(&mut allocator, handshake::VERSION, key1)
+    let seat1  = seat_player(&mut run1, 1, udp::Peer(address = udp::LOOPBACK, port = 1001))
+    let leave1 = leave_of(&mut caller, &run1, seat1, &mut allocator)
     for _ in 0..80 {
         mut caller.say(&mut allocator, oversized.slice(0, oversized.len()))
     }
@@ -290,17 +1028,14 @@ let TURN_MOST = 3
     hear(&mut socket, mut buf.slice(0, buf.len()), &mut run1, &mut job1) orelse err {
         panic("hear failed on >64 oversized datagrams: ${err}")
     }
-    assert(seating::keys_held(&run1.seating) == 0, "a single turn with hear_most=100 must skip 80 oversized datagrams and take the valid leave behind them")
+    assert(run1.seating.places[seat1].left, "a single turn with hear_most=100 must skip 80 oversized datagrams and take the valid leave behind them")
 
     // 2. Budget of 40 stops after 40 skipped oversized datagrams, leaving the valid leave behind the rest for later turns.
     set net.session.hear_most = 40
-    let mut job2 = job_of(&mut arena, &mut scratch, &net, &hosting, thread::Channel[int].make(&mut allocator, 1), &unset, &unset, none)
+    let mut job2 = job_of(&mut arena, &mut scratch, &net, &hosting, thread::Channel[Ready].make(&mut allocator, 1), &unset, &unset, none)
     let mut run2 = Run.open(&mut allocator, &mut job2) orelse err { panic("the host does not open: ${err}") }
-    let from2  = udp::Peer(address = udp::LOOPBACK, port = 1002)
-    let offer2 = seating::offer(&run2.seating, 0, from2, goes_on = false) orelse panic("no seat")
-    let _ = seating::sit(&mut run2.seating, offer2, from2, time::Instant.now())
-    let key2   = run2.seating.places[offer2.seat].key
-    let leave2 = handshake::encode_leave(&mut allocator, handshake::VERSION, key2)
+    let seat2  = seat_player(&mut run2, 2, udp::Peer(address = udp::LOOPBACK, port = 1002))
+    let leave2 = leave_of(&mut caller, &run2, seat2, &mut allocator)
     for _ in 0..80 {
         mut caller.say(&mut allocator, oversized.slice(0, oversized.len()))
     }
@@ -309,15 +1044,15 @@ let TURN_MOST = 3
     hear(&mut socket, mut buf.slice(0, buf.len()), &mut run2, &mut job2) orelse err {
         panic("hear turn 1 failed: ${err}")
     }
-    assert(seating::keys_held(&run2.seating) == 1, "a turn with hear_most=40 must count skipped oversized datagrams against its budget and stop before the leave at position 81")
+    assert(not run2.seating.places[seat2].left, "a turn with hear_most=40 must count skipped oversized datagrams against its budget and stop before the leave at position 81")
     hear(&mut socket, mut buf.slice(0, buf.len()), &mut run2, &mut job2) orelse err {
         panic("hear turn 2 failed: ${err}")
     }
-    assert(seating::keys_held(&run2.seating) == 1, "two turns with hear_most=40 consume 80 oversized datagrams and leave the valid datagram for turn 3")
+    assert(not run2.seating.places[seat2].left, "two turns with hear_most=40 consume 80 oversized datagrams and leave the valid datagram for turn 3")
     hear(&mut socket, mut buf.slice(0, buf.len()), &mut run2, &mut job2) orelse err {
         panic("hear turn 3 failed: ${err}")
     }
-    assert(seating::keys_held(&run2.seating) == 0, "the third turn must take in the valid leave once the 80 oversized datagrams are drained")
+    assert(run2.seating.places[seat2].left, "the third turn must take in the valid leave once the 80 oversized datagrams are drained")
 
     udp::close(own socket)
     udp::close(own away)
@@ -334,9 +1069,9 @@ let REFUSED       = 100
     let net     = fixture::shipped_net(&mut allocator)
     let hosting = shipped_coop(&mut allocator)
     let unset   = thread::AtomicBool(false)
-    let mut job     = job_of(&mut arena, &mut scratch, &net, &hosting, thread::Channel[int].make(&mut allocator, 1), &unset, &unset, none)
+    let mut job     = job_of(&mut arena, &mut scratch, &net, &hosting, thread::Channel[Ready].make(&mut allocator, 1), &unset, &unset, none)
     let mut running = Run.open(&mut allocator, &mut job) orelse err { panic("the host does not open: ${err}") }
-    let mut buf     = Array[u8].with_len(&mut allocator, RECEIVE_BYTES)
+    let mut buf     = Array[u8].with_len(&mut allocator, content::DATAGRAM_BYTES_MOST)
     let own socket  = udp::Socket.open(&mut allocator, udp::LOOPBACK, 0) orelse err { panic("no socket: ${err}") }
     let own away    = udp::Socket.open(&mut allocator, udp::LOOPBACK, 0) orelse err { panic("no socket: ${err}") }
     let mut caller  = Caller.at(&mut away, udp::Peer(address = udp::LOOPBACK, port = socket.port))
@@ -360,6 +1095,20 @@ let REFUSED       = 100
 }
 
 #alloc fn test_an_address_that_says_no_cookie_back_is_sent_no_more_than_it_sent() {
+    #alloc meet_strangers(asks_a_code = false, a_bit_off = false)
+}
+
+#alloc fn test_a_stranger_without_the_code_is_only_told_that_one_is_asked() {
+    #alloc meet_strangers(asks_a_code = true, a_bit_off = false)
+}
+
+#alloc fn test_a_code_one_bit_off_is_no_code_of_the_battle() {
+    #alloc meet_strangers(asks_a_code = true, a_bit_off = true)
+}
+
+// A player and three strangers at a host that `asks_a_code` or does not. The player holds the battle's code; the strangers
+// hold none, or with `a_bit_off` the battle's but for one bit.
+#alloc fn meet_strangers(asks_a_code: bool, a_bit_off: bool) {
     let mut arena     = #alloc mem::Arena.create(256 * mem::MB)
     let mut allocator = mut arena.allocator()
     let net     = fixture::shipped_net(&mut allocator)
@@ -369,11 +1118,17 @@ let REFUSED       = 100
     let mut host_scratch = #alloc mem::Arena.create(64 * mem::MB)
     let stop    = thread::AtomicBool(false)
     let ended   = thread::AtomicBool(false)
-    let ready   = thread::Channel[int].make(&mut allocator, 1)
+    let ready   = thread::Channel[Ready].make(&mut allocator, 1)
     let stepper = Stepper(allowed = thread::AtomicInt(0), done = thread::AtomicInt(0))
-    let own host = #alloc thread::spawn(serve, job_of(&mut host_arena, &mut host_scratch, &net, &hosting, ready, &stop, &ended, &stepper))
-    let port = ready.recv() orelse -1
-    let at   = udp::Peer(address = udp::LOOPBACK, port = port)
+    let mut job = job_of(&mut host_arena, &mut host_scratch, &net, &hosting, ready, &stop, &ended, &stepper)
+    if asks_a_code {
+        set job.asks = some(Asks(kept_in = none, keep_in = none))
+    }
+    let own host = #alloc thread::spawn(serve, mut job)
+    let listens = ready.recv() orelse NOT_READY
+    let code    = listens.code
+    let theirs  = if a_bit_off then invite::Code(key = [code.key[0] ^ 1, code.key[1]]) else invite::NO_CODE
+    let at      = udp::Peer(address = udp::LOOPBACK, port = listens.port)
     let mut buf        = Array[u8].with_len(&mut allocator, 65536)
     let mut said_arena = #alloc mem::Arena.create(16 * mem::MB)
     let mut said       = mut said_arena.allocator()
@@ -385,15 +1140,21 @@ let REFUSED       = 100
     let own third  = udp::Socket.open(&mut allocator, udp::LOOPBACK, 0) orelse err { panic("no socket: ${err}") }
 
     let mut player = Caller.at(&mut home, at)
-    let seated = mut player.join(&mut said, mut buf.slice(0, buf.len()), digest, 0, goes_on = false)
+    set player.code = code
+    let seated      = mut player.join(&mut said, mut buf.slice(0, buf.len()), digest, 0, goes_on = false)
     assert(player.cookies > 0, "a player was seated who said no cookie back")
 
     let mut strangers = [Caller.at(&mut first, at), Caller.at(&mut second, at), Caller.at(&mut third, at)]
-    let mut rng       = rand::Rng(20261226)
+    for mut stranger in &mut strangers {
+        set stranger.forges = true
+        set stranger.code   = theirs
+    }
+    let mut told_of_code = 0
+    let mut rng          = rand::Rng(20261226)
     for turn in 1..TURNS + 1 {
         let who      = mut rng.intn(strangers.len())
         let foreign  = strangers[(who + 1) % strangers.len()].cookie
-        let bytes    = forged(&mut rng, &mut said, digest, seated.key, foreign)
+        let bytes    = forged(&mut rng, &mut said, digest, seated.key, player.asker, foreign, theirs)
         let answered = strangers[who].got
         mut strangers[who].say(&mut said, bytes.slice(0, bytes.len()))
         // the host answers in the order it hears, so once the player has their answer the stranger has theirs
@@ -410,22 +1171,35 @@ let REFUSED       = 100
         }
         let got = strangers[who].got - answered
         assert(got <= bytes.len(), "datagram ${turn}, of ${bytes.len()} bytes from an address that said no cookie back, was answered with ${got}")
+        if got > 0 and strangers[who].reason == some(handshake::Reason.Code) {
+            set told_of_code += 1
+        }
         mut said_arena.free_all()
     }
     for stranger in &strangers {
-        assert(stranger.cookies > 100 and stranger.refusals > 10, "a stranger was handed ${stranger.cookies} cookies and ${stranger.refusals} refusals, which shows too little")
+        if asks_a_code {
+            assert(stranger.cookies == 0, "a stranger without the code was handed ${stranger.cookies} cookies")
+        } else {
+            assert(stranger.cookies > 100 and stranger.refusals > 10, "a stranger was handed ${stranger.cookies} cookies and ${stranger.refusals} refusals, which shows too little")
+        }
     }
+    assert(not asks_a_code or told_of_code > 100, "strangers were told ${told_of_code} times that a code is asked, which shows too little")
 
-    // the player's router gives them another port: their first command from there is answered with a cookie, and a join with it
-    // has the battle sent there and no more to where they were
+    // the player's router gives them another port: a command from there is answered with nothing, or a stranger could send
+    // one on and have the player's answer to the cookie seat them elsewhere, and a join has the battle sent there and no
+    // more to where they were
     let played = TURNS / TURNS_PLAYED * NEWS_TICKS
     let mut moved = Caller.at(&mut away, at)
-    let word = command_of(&mut said, seated.key)
+    set moved.code  = code
+    set moved.asker = player.asker
+    set moved.said  = player.said
+    let unsealed    = command_of(&mut said, seated.key)
+    let word        = mut moved.sealed_word(unsealed.slice(0, unsealed.len()), player.run, &mut said)
     mut moved.say(&mut said, word.slice(0, word.len()))
     play_to(&stepper, played + NEWS_TICKS)
     mut player.listen(&mut said, mut buf.slice(0, buf.len()))
     mut moved.listen(&mut said, mut buf.slice(0, buf.len()))
-    assert(moved.cookies == 1 and moved.news == 0, "a command from a new address was answered with ${moved.cookies} cookies, and ${moved.news} datagrams of the battle")
+    assert(moved.got == 0, "a command from a new address was answered with ${moved.got} bytes")
     let again = mut moved.join(&mut said, mut buf.slice(0, buf.len()), digest, seated.key, goes_on = true)
     assert(again.key == seated.key and again.seat == seated.seat, "a player who moved was given another seat")
     let heard = player.news
@@ -458,8 +1232,9 @@ fn send_client_acks(caller: *mut Caller, snap: *mut snapshot::Client, key: u64, 
             fight    = uplink::Fight.quiet(mut allocator),
             stance   = uplink::CALM,
         )
-        let bytes  = uplink::encode(&command, mut allocator)
-        let framed = handshake::frame_command(mut allocator, handshake::VERSION, key, bytes.slice(0, bytes.len()))
+        let bytes = uplink::encode(&command, mut allocator)
+        let mut framed = handshake::frame_command(mut allocator, handshake::VERSION, key, bytes.slice(0, bytes.len()))
+        mut caller.seal_up(&mut framed, caller.run, mut allocator)
         mut caller.say(mut allocator, framed.slice(0, framed.len()))
     }
 }
@@ -486,7 +1261,7 @@ fn drain_snapshots(
             Skipped => continue
             Empty   => break
         }
-        let heard = handshake::Downstream.read(mut allocator, buf.slice(0, taken.count), handshake::VERSION) orelse panic("host sent unreadable datagram")
+        let heard = mut caller.read(mut allocator, buf.slice(0, taken.count))
         if heard as handshake::Downstream.{
             News => {
                 let body = heard.value
@@ -546,7 +1321,7 @@ fn block_is_near(w: *world::World, block_agents: int, near_radius_m: f32, avatar
     let mut host_scratch = #alloc mem::Arena.create(64 * mem::MB)
     let stop    = thread::AtomicBool(false)
     let ended   = thread::AtomicBool(false)
-    let ready   = thread::Channel[int].make(&mut allocator, 1)
+    let ready   = thread::Channel[Ready].make(&mut allocator, 1)
     let stepper = Stepper(allowed = thread::AtomicInt(0), done = thread::AtomicInt(0))
     let own host = #alloc thread::spawn(serve, Job(
         arena   = &mut host_arena,
@@ -561,12 +1336,13 @@ fn block_is_near(w: *world::World, block_agents: int, near_radius_m: f32, avatar
         measure = true,
         address = udp::LOOPBACK,
         port    = 0,
+        asks    = none,
         ready   = ready,
         stop    = &stop,
         ended   = &ended,
         stepper = &stepper,
     ))
-    let port = ready.recv() orelse -1
+    let port = (ready.recv() orelse NOT_READY).port
     let at   = udp::Peer(address = udp::LOOPBACK, port = port)
     let mut buf = Array[u8].with_len(&mut allocator, 65536)
 
@@ -853,11 +1629,8 @@ fn block_is_near(w: *world::World, block_agents: int, near_radius_m: f32, avatar
 fn seat_and_greet_all(running: *mut Run, net: *content::Net, base_port: int, allocator: *mut mem::Allocator) -> Array[snapshot::Client] {
     let seats = running.room.seats()
     let mut clients = Array[snapshot::Client].with_cap(mut allocator, seats)
-    let now = time::Instant.now()
     for seat in 0..seats {
-        let from  = udp::Peer(address = udp::LOOPBACK, port = base_port + seat)
-        let offer = seating::offer(&running.seating, 0, from, goes_on = false) orelse panic("no seat ${seat}")
-        let _ = seating::sit(&mut running.seating, offer, from, now)
+        let _ = seat_player(mut running, seat + 1, udp::Peer(address = udp::LOOPBACK, port = base_port + seat))
         mut running.room.take_seat(seat)
         mut clients.push(mut allocator, snapshot::Client.make(mut allocator, net, running.room.w.count, running.room.w.tuning.tick_hz))
     }
@@ -890,7 +1663,7 @@ fn seat_and_greet_all(running: *mut Run, net: *content::Net, base_port: int, all
     let net     = fixture::shipped_net(&mut allocator)
     let hosting = bounded_eight_seat_hosting(&mut allocator)
     let unset   = thread::AtomicBool(false)
-    let mut job     = job_of(&mut arena, &mut scratch, &net, &hosting, thread::Channel[int].make(&mut allocator, 1), &unset, &unset, none)
+    let mut job     = job_of(&mut arena, &mut scratch, &net, &hosting, thread::Channel[Ready].make(&mut allocator, 1), &unset, &unset, none)
     let mut running = Run.open(&mut allocator, &mut job) orelse err { panic("host failed to open: ${err}") }
     let base_port = 31000
     let seats     = running.room.seats()
@@ -922,7 +1695,7 @@ fn seat_and_greet_all(running: *mut Run, net: *content::Net, base_port: int, all
                 some(udp::NoRoom(op = "send", reason = "simulated full send buffer"))
             } else {
                 let seat  = peer.port - base_port
-                let heard = handshake::Downstream.read(&mut allocator, bytes, handshake::VERSION) orelse panic("unreadable downstream")
+                let heard = sent_to(&mut allocator, &running, peer, bytes)
                 if heard as handshake::Downstream.{
                     News => {
                         let body    = heard.value
@@ -968,7 +1741,7 @@ fn seat_and_greet_all(running: *mut Run, net: *content::Net, base_port: int, all
         }
         send_all_by(&mut tmp2, &cap2, &mut running, handshake::VERSION, SNAPSHOT_BURST_MOST, { mut _, peer, bytes =>
             let seat  = peer.port - base_port
-            let heard = handshake::Downstream.read(&mut allocator, bytes, handshake::VERSION) orelse panic("unreadable downstream")
+            let heard = sent_to(&mut allocator, &running, peer, bytes)
             if heard as handshake::Downstream.{
                 News => {
                     let body    = heard.value
@@ -1046,7 +1819,7 @@ fn seat_and_greet_all(running: *mut Run, net: *content::Net, base_port: int, all
     let net     = fixture::shipped_net(&mut allocator)
     let hosting = shipped_coop(&mut allocator)
     let unset   = thread::AtomicBool(false)
-    let mut job     = job_of(&mut arena, &mut scratch, &net, &hosting, thread::Channel[int].make(&mut allocator, 1), &unset, &unset, none)
+    let mut job     = job_of(&mut arena, &mut scratch, &net, &hosting, thread::Channel[Ready].make(&mut allocator, 1), &unset, &unset, none)
     let mut running = Run.open(&mut allocator, &mut job) orelse err { panic("host failed to open: ${err}") }
     let base_port = 31500
     let seats     = running.room.seats()
@@ -1080,7 +1853,7 @@ fn seat_and_greet_all(running: *mut Run, net: *content::Net, base_port: int, all
             } else {
                 let seat         = peer.port - base_port
                 let avatar_block = running.room.avatar(seat) / running.room.host.block_agents()
-                let heard        = handshake::Downstream.read(&mut allocator, bytes, handshake::VERSION) orelse panic("unreadable downstream")
+                let heard        = sent_to(&mut allocator, &running, peer, bytes)
                 if heard as handshake::Downstream.{
                     News => {
                         let body    = heard.value
@@ -1133,7 +1906,7 @@ fn seat_and_greet_all(running: *mut Run, net: *content::Net, base_port: int, all
         send_all_by(&mut tmp, &cap, &mut running, handshake::VERSION, SNAPSHOT_BURST_MOST, { mut _, peer, bytes =>
             let seat         = peer.port - base_port
             let avatar_block = running.room.avatar(seat) / running.room.host.block_agents()
-            let heard        = handshake::Downstream.read(&mut allocator, bytes, handshake::VERSION) orelse panic("unreadable downstream")
+            let heard        = sent_to(&mut allocator, &running, peer, bytes)
             if heard as handshake::Downstream.{
                 News => {
                     let body    = heard.value
@@ -1213,7 +1986,7 @@ fn seat_and_greet_all(running: *mut Run, net: *content::Net, base_port: int, all
     let net     = fixture::shipped_net(&mut allocator)
     let hosting = bounded_eight_seat_hosting(&mut allocator)
     let unset   = thread::AtomicBool(false)
-    let mut job     = job_of(&mut arena, &mut scratch, &net, &hosting, thread::Channel[int].make(&mut allocator, 1), &unset, &unset, none)
+    let mut job     = job_of(&mut arena, &mut scratch, &net, &hosting, thread::Channel[Ready].make(&mut allocator, 1), &unset, &unset, none)
     let mut running = Run.open(&mut allocator, &mut job) orelse err { panic("host failed to open: ${err}") }
     let base_port = 31800
     let seats     = running.room.seats()
@@ -1243,7 +2016,7 @@ fn seat_and_greet_all(running: *mut Run, net: *content::Net, base_port: int, all
                         some(udp::NoRoom(op = "send", reason = "simulated tight send buffer (3 dgrams/snap)"))
                     } else {
                         let seat  = peer.port - base_port
-                        let heard = handshake::Downstream.read(&mut allocator, bytes, handshake::VERSION) orelse panic("unreadable downstream")
+                        let heard = sent_to(&mut allocator, &running, peer, bytes)
                         if heard as handshake::Downstream.{
                             Ended => {
                                 set outcome_hits[seat]  += 1
@@ -1299,7 +2072,7 @@ fn seat_and_greet_all(running: *mut Run, net: *content::Net, base_port: int, all
         }
         send_all_by(&mut tmp, &cap, &mut running, handshake::VERSION, SNAPSHOT_BURST_MOST, { mut _, peer, bytes =>
             let seat  = peer.port - base_port
-            let heard = handshake::Downstream.read(&mut allocator, bytes, handshake::VERSION) orelse panic("unreadable downstream")
+            let heard = sent_to(&mut allocator, &running, peer, bytes)
             if heard as handshake::Downstream.{
                 Ended => {
                     if seat == 7 {
@@ -1346,7 +2119,7 @@ fn seat_and_greet_all(running: *mut Run, net: *content::Net, base_port: int, all
     assert(running.outcome_wave and running.outcome_told == none and has_pending_outcome(&running), "partial wave left remaining seats pending")
     for seat in 0..seats {
         if running.outcome_pending[seat] {
-            seating::leave(&mut running.seating, seat)
+            seating::leave(&mut running.seating, seat, time::Instant.now())
             set running.outcome_pending[seat] = false
             mut running.room.free_seat(seat)
         }
@@ -1364,8 +2137,8 @@ fn seat_and_greet_all(running: *mut Run, net: *content::Net, base_port: int, all
             mut scratch.free_all()
             continue
         }
-        send_all_by(&mut tmp, &cap, &mut running, handshake::VERSION, SNAPSHOT_BURST_MOST, { mut _, _, bytes =>
-            let heard = handshake::Downstream.read(&mut allocator, bytes, handshake::VERSION) orelse panic("unreadable downstream")
+        send_all_by(&mut tmp, &cap, &mut running, handshake::VERSION, SNAPSHOT_BURST_MOST, { mut _, peer, bytes =>
+            let heard = sent_to(&mut allocator, &running, peer, bytes)
             if heard as handshake::Downstream.{
                 Ended => set wave_close_outcomes += 1
                 News  => set wave_close_news += 1
@@ -1391,8 +2164,8 @@ fn seat_and_greet_all(running: *mut Run, net: *content::Net, base_port: int, all
             mut scratch.free_all()
             continue
         }
-        send_all_by(&mut tmp, &cap, &mut running, handshake::VERSION, SNAPSHOT_BURST_MOST, { mut _, _, bytes =>
-            let heard = handshake::Downstream.read(&mut allocator, bytes, handshake::VERSION) orelse panic("unreadable downstream")
+        send_all_by(&mut tmp, &cap, &mut running, handshake::VERSION, SNAPSHOT_BURST_MOST, { mut _, peer, bytes =>
+            let heard = sent_to(&mut allocator, &running, peer, bytes)
             if heard as handshake::Downstream.{
                 Ended => set next_wave_outcomes += 1
                 else  => {}
@@ -1415,7 +2188,7 @@ fn seat_and_greet_all(running: *mut Run, net: *content::Net, base_port: int, all
     let net     = fixture::shipped_net(&mut allocator)
     let hosting = bounded_eight_seat_hosting(&mut allocator)
     let unset   = thread::AtomicBool(false)
-    let mut job = job_of(&mut arena, &mut scratch, &net, &hosting, thread::Channel[int].make(&mut allocator, 1), &unset, &unset, none)
+    let mut job = job_of(&mut arena, &mut scratch, &net, &hosting, thread::Channel[Ready].make(&mut allocator, 1), &unset, &unset, none)
     set job.measure = true
     let mut running = Run.open(&mut allocator, &mut job) orelse err { panic("host failed to open: ${err}") }
     let base_port = 32000
@@ -1438,7 +2211,7 @@ fn seat_and_greet_all(running: *mut Run, net: *content::Net, base_port: int, all
             if seat == bad_seat {
                 some(udp::Unreached(op = "send", reason = "simulated unreachable peer"))
             } else {
-                let heard = handshake::Downstream.read(&mut allocator, bytes, handshake::VERSION) orelse panic("unreadable downstream")
+                let heard = sent_to(&mut allocator, &running, peer, bytes)
                 if heard as handshake::Downstream.{
                     News => {
                         let body    = heard.value
@@ -1489,11 +2262,11 @@ fn seat_and_greet_all(running: *mut Run, net: *content::Net, base_port: int, all
                 set bad_attempts += 1
                 some(udp::Unreached(op = "send", reason = "simulated unreachable peer"))
             } else {
-                let heard = handshake::Downstream.read(&mut allocator, bytes, handshake::VERSION) orelse panic("unreadable downstream")
+                let heard = sent_to(&mut allocator, &running, peer, bytes)
                 if heard as handshake::Downstream.{
                     Ended => {
                         set healthy_dgrams += 1
-                        set healthy_bytes  += bytes.len() - handshake::PREFIX_BYTES
+                        set healthy_bytes  += bytes.len() - handshake::PREFIX_BYTES - seal::BYTES
                     }
                     News => {
                         let body    = heard.value
@@ -1551,11 +2324,9 @@ fn seat_and_greet_all(running: *mut Run, net: *content::Net, base_port: int, all
     let net     = fixture::shipped_net(&mut allocator)
     let hosting = shipped_coop(&mut allocator)
     let unset   = thread::AtomicBool(false)
-    let mut job     = job_of(&mut arena, &mut scratch, &net, &hosting, thread::Channel[int].make(&mut allocator, 1), &unset, &unset, none)
+    let mut job     = job_of(&mut arena, &mut scratch, &net, &hosting, thread::Channel[Ready].make(&mut allocator, 1), &unset, &unset, none)
     let mut running = Run.open(&mut allocator, &mut job) orelse err { panic("host failed to open: ${err}") }
-    let from  = udp::Peer(address = udp::LOOPBACK, port = 33000)
-    let offer = seating::offer(&running.seating, 0, from, goes_on = false) orelse panic("no seat")
-    let _ = seating::sit(&mut running.seating, offer, from, time::Instant.now())
+    let _ = seat_player(&mut running, 1, udp::Peer(address = udp::LOOPBACK, port = 33000))
     mut running.room.take_seat(0)
     let mut client = snapshot::Client.make(&mut allocator, &net, running.room.w.count, running.room.w.tuning.tick_hz)
 
@@ -1575,8 +2346,8 @@ fn seat_and_greet_all(running: *mut Run, net: *content::Net, base_port: int, all
     let mut tmp = mut scratch.allocator()
     let cap = mut running.room.capture_and_stage([0], &mut tmp)
     let mut sent_dgrams = 0
-    send_all_by(&mut tmp, &cap, &mut running, handshake::VERSION, SNAPSHOT_BURST_MOST, { mut _, _, bytes =>
-        let heard = handshake::Downstream.read(&mut allocator, bytes, handshake::VERSION) orelse panic("unreadable downstream")
+    send_all_by(&mut tmp, &cap, &mut running, handshake::VERSION, SNAPSHOT_BURST_MOST, { mut _, peer, bytes =>
+        let heard = sent_to(&mut allocator, &running, peer, bytes)
         if heard as handshake::Downstream.{
             News => {
                 let body    = heard.value
