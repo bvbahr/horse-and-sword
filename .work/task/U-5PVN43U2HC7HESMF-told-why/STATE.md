@@ -29,7 +29,7 @@ Out: a screen to join or host from (the owner's answer on drive-calls/2026-12-26
 - SDL shows a plain message box without a window or OpenGL of ours, on Windows too. The packed SDL 3.2.10 ends in a crash on X11 when libXi cannot be loaded; every common desktop has it.
 
 ## Next
-One look of the reviewer at the fixes (24154d7c..cd2d839b), and GitHub's Windows run on them (52960268535). Then main merged in once more, `mise run check` and `mise run land told-why`. The words and pictures go to the owner on a sheet; until they have judged them the task stays open.
+The words and pictures go to the owner on a sheet, drive-calls/told-why; until they have judged them the task stays open.
 
 ## Evidence
 <!-- Proof against success_criteria: test runs, commits, measurements. -->
@@ -41,7 +41,9 @@ One look of the reviewer at the fixes (24154d7c..cd2d839b), and GitHub's Windows
 - The bound "no memory is taken while waiting" did not hold as it was set: the process grew by one step of 2 MB between 30 s and 150 s in four of five runs, and by about 3 MB up to 70 s in one more, then not at all up to 480 s. With huge pages off, what is allocated stayed level from 10 s to 480 s, so the coder puts the steps down to the kernel's huge pages. Not compared with main.
 - 82f42aa0 on GitHub's Windows machine (run 52954947587): all green.
 - Independent review of the merge (gpt-6.3-astra): one high, six medium, three low. High: a player who was taken in and then heard nothing for 3 s lost their seat and was never seated again, while the notice said that the game went on trying. That, the memory a repeated answer takes, an unreadable save or key told as a missing one, and a missing test of a join no one watches were mended in 43b1297c..cd2d839b; each fix was broken once and its test failed. Turned down: an incomplete first snapshot (as on main), the key's write in a frame, the feed left without its cleanup (as on main), and two about flags of developers.
-- cd2d839b: check passes. smoke, save:resume, net:udp and net:hash (equal to main's) pass on fb704cab, after which only a test changed. In a real window with 9 s of lost news the battle opened in the same seat.
+- cd2d839b: check passes. smoke, save:resume, net:udp and net:hash (equal to main's) pass on fb704cab, after which only a test changed. In a real window with 9 s of lost news the battle opened in the same seat. GitHub's Windows run 52960268535 on it is green.
+- The reviewer's one look at those fixes left two medium points and a low one: a late "full" ended a join that had worked, news of fights before the first snapshot was kept without end, and the words for a save that does not fit named a cause that need not be the one. 98fa5bbe, 77e70a46 and ca075929 take all three away by doing less; the lead read them, the reviewer did not see them again. The host sends no such news before the player has confirmed a snapshot (core/net/room.pmr#fights_for), so nothing is lost by not hearing it.
+- ca075929, with nothing newer on main: check, smoke, save:resume, net:udp and net:hash pass. Not run on Windows, as none of the three touches what differs there.
 
 ## Harvest
 <!-- Candidates found along the way. Finalize promotes or drops every unchecked item:
