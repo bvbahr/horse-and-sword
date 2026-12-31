@@ -27,6 +27,7 @@ Out: practice for each kind of weapon and ranks (step 5), Scouting (step 6), dra
 ## Context & constraints
 - `raise_skill` in `core/campaign_world/growth.pmr` is the only thing that raises a score, and nothing in play calls it yet. It asserts work above 0 and at most `GROWTH_WORK_MOST`.
 - `battle_result_to_combat_outcome` in `core/campaign_world/battle_spec.pmr` maps the battle's result to the campaign's input; the spec it was built from says which campaign person each battle person is.
+- The weapon of a blow is that of the striking body's own entry and slot at the time (`Pending.entry`, `Pending.weapon_slot`), never the troop's captain's: the slice for own gear (U-O6NZJNKZM5SGA3JB) gives characters a kit apart from their troop. For the same reason nothing here leans on `is_captain` in `BattleResult.capture`.
 - No file in `core/battle/{contact,melee,sim,ai}.pmr` or `content/battle` changes.
 - NET_VERSION 6 and SAVE_VERSION 6 of the campaign belong to this branch already, so a changed form needs no new number. The save version of the battle's own room goes up if its form changes.
 - Decisions: D-7L52R77YM5E56AE5, D-276EKLXEQU6ORKZO, D-UDVIVHE7ZSLQRODQ.
