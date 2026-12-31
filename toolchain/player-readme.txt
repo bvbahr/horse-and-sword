@@ -71,14 +71,16 @@ settings show, or a name that leads to it:
     ./horse-and-sword-server --hosting coop --address YOUR-ADDRESS --internet PUBLIC-ADDRESS --join-command "./horse-and-sword --join" --save battle.save
 
 The server then prints two lines that end in the battle's code, the first for friends outside and the second for this
-network. Send them to your friends and to nobody else: whoever has one can join. Without --internet the server takes in
-nothing from outside your own network, whatever your router forwards.
+network. Send them to your friends and to nobody else: whoever has one can join. Forward the port only for a battle with
+--internet. Without it the server asks nobody for a code: it turns away whoever comes from an address outside your
+network, but some routers and forwarding services pass strangers on under an address inside it.
 
 The server saves the battle in battle.save, in this folder, now and then and when it ends. To go on from there, run the
 same line with --resume battle.save added. Without that a new battle begins, and its save replaces the old one.
 
 A battle opened to the internet keeps its code in battle.save.code, so that the lines you sent stay good when it goes
-on. Do not hand that file on with the save. Delete it to shut out whoever has the old lines.
+on. Do not hand that file on with the save. To shut out whoever has the old lines, stop the server, delete that file,
+and start the server again as above with --resume battle.save: it makes a new code and prints new lines.
 
 What it runs on
 ---------------
