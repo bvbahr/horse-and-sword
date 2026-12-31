@@ -22,7 +22,7 @@ Out: Combat sound (deferred after M2 playtest per owner answer `react-first: bod
 ## Context & constraints
 - Design & measurement report: `/scratch/agent1/horse-and-sword/scratch/s-body-reactions-plan/REPORT.md`.
 - Cornerstone `D-IXVTAKKSGLMVXCRF`: content holds values (`content/render/reactions.json`), code holds mechanisms.
-- `D-F5DKX2I3LIIYXQX3`: result flashes (`client/results.pmr` and 1P crosshair hit/blocked signs) stay until the owner approves retiring them after judging the filmed body-reaction clips.
+- `D-XA3RHNWSWGJBM7UD`: third person tells a blow by the bodies alone; the signs at the crosshair in first person stay until there is sound (the owner, drive-calls/2026-12-30-hits-on-bodies).
 - `D-PVTOV3P2MKUUD6FJ`: gore can be toggled off, so body reactions alone must distinguish Hit vs Blocked vs Miss with gore OFF.
 - `D-FGZVB444O5T66XOK`, `L-WVA6SLHCGAFXVGKN`, `D-2SOAG5C5F64A75TA`, `D-HOOPSH2WKQNBULBC`, `D-D3CZHTVLYVZBNKB2`, `D-T35VGH4NM46SFMPL`, `L-5REH3S6WUC66HPSC`, `D-BL4EQ7G7ZG3F3M3I`.
 
@@ -30,7 +30,7 @@ Out: Combat sound (deferred after M2 playtest per owner answer `react-first: bod
 Promoted from backlog: B-VIBGCA6F5CZFJUB4 Bodies react to a hit and to a stopped blow
 
 ### Why
-A man who is struck does not flinch, a shield that stops a blow does not give, and there is no sound, so a blow's result reads only from small flashes over the player's head. The flashes are to go once bodies and sound carry it (D-F5DKX2I3LIIYXQX3), and nothing was planned that does.
+A man who is struck does not flinch, a shield that stops a blow does not give, and there is no sound, so a blow's result reads only from small flashes over the player's head. The flashes are to go once bodies and sound carry it, and nothing was planned that does.
 
 ### Done-when
 - A watcher tells a hit from a stopped blow and from a miss by the bodies alone, in first and third person
