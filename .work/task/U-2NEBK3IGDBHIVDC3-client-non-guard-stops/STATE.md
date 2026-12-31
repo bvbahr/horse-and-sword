@@ -28,7 +28,7 @@ Out: switching `contact_hits` on, and counting hits in `client/observer.pmr` (Ta
 - Built on `player-rewind-contact`, which has `reaction-flashes-gate` in it.
 
 ## Next
-A coder builds it on `client-non-guard-stops`, branched from `player-rewind-contact`. Then a review, the gates, and it lands with `contact_hits` off.
+Built on `client-non-guard-stops`, main merged in (`4332b86c`), and under review. Then the gates and the frame gate, and it lands with `contact_hits` off.
 
 ## Evidence
 <!-- Proof against success_criteria: test runs, commits, measurements. -->
