@@ -549,8 +549,18 @@ _STUB_CLIENT_CODE = XLIB_OPEN_SNIPPET + X11_SOCKET_SNIPPET + WAIT_STOPPED_SNIPPE
                     flush=True,
                 )
                 raise SystemExit(0)
+            if fail_mode == "empty_map":
+                print("shadow maps: blocks\\n  map 1: 7 / 9\\n  map 2: 8 / 9\\n  map 3: 0 / 0", flush=True)
+                raise SystemExit(0)
+            if fail_mode == "map_too_many":
+                print("shadow maps: blocks\\n  map 1: 7 / 9\\n  map 2: 8 / 9\\nmost blocks: 9", flush=True)
+                raise SystemExit(0)
 
-        if scenario == "render_gate_melee":
+        if scenario == "render_gate_command":
+            print("shadow maps: blocks\\n  map 1: 7 / 9\\n  map 2: 8 / 9\\n  map 3: 1 / 9\\nmost blocks: 9", flush=True)
+        elif scenario == "render_gate_spectate":
+            print("shadow maps: blocks\\n  map 1: 7 / 9\\nmost blocks: 9", flush=True)
+        elif scenario == "render_gate_melee":
             print(
                 "client: 3 blows struck: 2 hit, 1 stopped, 0 missed, 0 verdicts before their blow landed; "
                 "1 blows at the avatar, 0 stopped",
@@ -2653,7 +2663,7 @@ class SmokeRunCliTests(unittest.TestCase):
             expected_cli_argvs = {
                 ("--scenario", "render_gate_look", "--bench", "--warmup", "0", *small),
                 ("--scenario", "render_gate_follow", "--frames", "60"),
-                ("--scenario", "render_gate_spectate", "--bench", "--warmup", "0", *small),
+                ("--scenario", "render_gate_spectate", "--bench", "--warmup", "0", "--near-shadows", *small),
                 (
                     "--scenario",
                     "render_gate_strike",
@@ -2715,6 +2725,8 @@ class SmokeRunCliTests(unittest.TestCase):
                 ("render_gate_melee", "no_blows", 1, "expect_regex not matched", [], {"SMOKE_JOBS": "4"}),
                 ("render_gate_strike", "exit42", 1, "client exit code 42", ["--jobs", "4"], {"SMOKE_JOBS": "bad"}),
                 ("render_gate_strike", "no_ruled", 1, "expect_regex not matched", [], {}),
+                ("render_gate_command", "empty_map", 1, "expect_regex not matched", [], {}),
+                ("render_gate_spectate", "map_too_many", 1, "expect_regex not matched", [], {}),
                 ("render_gate_follow", "exit23", 23, "exit code 23", ["--jobs", "4"], {}),
                 ("render_gate_join", "exit23", 23, "client exit code 23", ["--jobs", "4"], {}),
                 (

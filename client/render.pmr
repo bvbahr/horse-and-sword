@@ -1,5 +1,5 @@
 // Multi-pass OpenGL 3.3+ renderer for comparing blocky rigid-part art styles (D-QW32LQPJMJ5U6ITM,
-// D-2LJ2I6WHLDORPTKO): optional adaptive sun shadow map, procedural ground, rigid blocks (client/block_store.pmr) with
+// D-2LJ2I6WHLDORPTKO): optional shadow maps of the sun or moon, procedural ground, rigid blocks (client/block_store.pmr) with
 // material/face/heraldry/bevel/cel shading and a procedural sky dome behind them into an MSAA HDR target, which has a
 // G-buffer for a style with ink, resolved and composited through a fullscreen post-process pass (ink outlines,
 // tonemapping, grading).
@@ -18,13 +18,13 @@ import "./marks"
 import "./pose"
 import "./scene_size"
 import "./shaders"
+import "./shadow_maps"
+import "./shadow_reader"
 import "./style"
 import "./terrain"
 
 // How many frames late a GPU time is read back, so reading it never waits on the GPU.
 pub let GPU_LAG = 4
-
-let SHADOW_SIZE = 2048
 
 // Fainter shadows than this are not drawn at all.
 pub let SHADOWS_FROM: f32 = 0.001
@@ -48,7 +48,7 @@ pub error GlFailed { during: Str, code: u32 }
 // A required active uniform was missing or optimized out of `shader`.
 pub error MissingUniform { shader: Str, name: Str }
 
-pub error RenderError = gl::ShaderFailed | TargetFailed | GlFailed | MissingUniform | blood_pass::MissingBloodUniform
+pub error RenderError = gl::ShaderFailed | TargetFailed | GlFailed | MissingUniform | shadow_reader::MissingShadowUniform | blood_pass::MissingBloodUniform
 
 // Multisampled offscreen scene framebuffer with HDR colour, G-buffer (normal/depth/part-id) and 24-bit depth.
 struct SceneTarget {
@@ -68,10 +68,11 @@ struct ResolvedTarget {
     gbuf_tex:    u32,   // 0 without ink
 }
 
-// Directional sun shadow map depth framebuffer and texture.
+// The depths that the shadow maps are drawn into: a texture with a layer for each, and a framebuffer for each layer.
 struct ShadowTarget {
-    framebuffer: u32,
-    depth_tex:   u32,
+    framebuffers: [shadow_maps::MOST]u32,
+    depths:       u32,
+    count:        int,
 }
 
 struct ShadowUniforms {
@@ -105,7 +106,7 @@ struct SkyUniforms {
 
 struct GroundUniforms {
     view_proj:         i32,
-    light_view_proj:   i32,
+    shadows:           shadow_reader::Reader,
     eye:               i32,
     sun_towards:       i32,
     sun_colour:        i32,
@@ -116,7 +117,6 @@ struct GroundUniforms {
     far_land:          i32,
     fog_range:         i32,
     fog_density:       i32,
-    shadow_strength:   i32,
     key_visibility:    i32,
     wetness:           i32,
     point_light_count: i32,
@@ -127,7 +127,7 @@ struct GroundUniforms {
 struct BlockUniforms {
     block_range:       i32,
     view_proj:         i32,
-    light_view_proj:   i32,
+    shadows:           shadow_reader::Reader,
     eye:               i32,
     time_s:            i32,
     sun_towards:       i32,
@@ -141,7 +141,6 @@ struct BlockUniforms {
     far_land:          i32,
     fog_range:         i32,
     fog_density:       i32,
-    shadow_strength:   i32,
     key_visibility:    i32,
     wetness:           i32,
     night_warmth:      i32,
@@ -183,13 +182,13 @@ pub own struct Renderer {
     banner_devices:  u32,                // the devices' masks, one above the next
     banner_table:    u32,                // the banners' colours and devices, banners::TABLE_TEXELS a banner, a banner a row
     shadow_target:   ShadowTarget,
+    pub far_shadows: bool,               // whether its shadows reach far, by several maps, or it has one, for a weak card
     drawn:           SceneTarget,
     resolved:        ResolvedTarget,
     part:            scene_size::Size,   // of the scene's targets, from their lower left corner, that the scene is drawn to
     pub width:       int,                // the window's frame, which the scene's targets may differ from while it changes
     pub height:      int,
     reshaped:        ?time::Instant,     // when the frame last changed, until the targets are made at it
-    shadows_enabled: bool,
     inked:           bool,
     bleeding:        blood_pass::Pass,
     queries:         [GPU_LAG]u32,
@@ -198,18 +197,18 @@ pub own struct Renderer {
 
 let GROUND_GRID_CELLS = 112
 
-#alloc pub fn Renderer.open(allocator: *mut mem::Allocator, seen: *look::Look, preset: *style::Style, atlas: *faces::Faces, heraldry: *banners::Banners, ground: *terrain::Terrain, idling: *idle::Idle, atmo: *atmosphere::Atmosphere, bloody: *blood::Look, selection: *marks::Selection, fov: f32, lod_scale: f32, width: int, height: int) -> own Renderer | RenderError {
+#alloc pub fn Renderer.open(allocator: *mut mem::Allocator, seen: *look::Look, preset: *style::Style, atlas: *faces::Faces, heraldry: *banners::Banners, ground: *terrain::Terrain, idling: *idle::Idle, atmo: *atmosphere::Atmosphere, bloody: *blood::Look, selection: *marks::Selection, fov: f32, lod_scale: f32, far_shadows: bool, width: int, height: int) -> own Renderer | RenderError {
     let shadow_program = #alloc gl::program(mut allocator, shaders::whole(mut allocator, [shaders::BLOCK, shaders::WIND], shaders::SHADOW_VERT), shaders::SHADOW_FRAG) orelse return
     let sky_program    = #alloc gl::program(mut allocator, shaders::SKY_VERT, shaders::whole(mut allocator, [shaders::NOISE], shaders::SKY_FRAG)) orelse err {
         #unsafe gl::delete_program(shadow_program)
         return err
     }
-    let ground_program = #alloc gl::program(mut allocator, shaders::GROUND_VERT, shaders::whole(mut allocator, [shaders::NOISE, shaders::HAZE], shaders::GROUND_FRAG)) orelse err {
+    let ground_program = #alloc gl::program(mut allocator, shaders::GROUND_VERT, shaders::whole(mut allocator, [shaders::NOISE, shaders::HAZE, shaders::shadows(mut allocator, far_shadows)], shaders::GROUND_FRAG)) orelse err {
         #unsafe gl::delete_program(shadow_program)
         #unsafe gl::delete_program(sky_program)
         return err
     }
-    let block_program = #alloc gl::program(mut allocator, shaders::whole(mut allocator, [shaders::BLOCK, shaders::WIND], shaders::BLOCK_VERT), shaders::whole(mut allocator, [shaders::NOISE, shaders::HAZE], shaders::BLOCK_FRAG)) orelse err {
+    let block_program = #alloc gl::program(mut allocator, shaders::whole(mut allocator, [shaders::BLOCK, shaders::WIND], shaders::BLOCK_VERT), shaders::whole(mut allocator, [shaders::NOISE, shaders::HAZE, shaders::shadows(mut allocator, far_shadows)], shaders::BLOCK_FRAG)) orelse err {
         #unsafe gl::delete_program(shadow_program)
         #unsafe gl::delete_program(sky_program)
         #unsafe gl::delete_program(ground_program)
@@ -269,7 +268,7 @@ let GROUND_GRID_CELLS = 112
     }
     configure_post(mut allocator, post_program, preset)
 
-    let bleeding = #alloc blood_pass::Pass.open(mut allocator, bloody, atmo, preset) orelse err {
+    let bleeding = #alloc blood_pass::Pass.open(mut allocator, bloody, atmo, preset, far_shadows) orelse err {
         delete_programs(shadow_program, sky_program, ground_program, block_program, post_program)
         return err
     }
@@ -293,10 +292,14 @@ let GROUND_GRID_CELLS = 112
         queries
     }
 
-    let shadow_target = #alloc ShadowTarget.make(SHADOW_SIZE) orelse return
-    let inked         = preset.inked()
-    let drawn         = #alloc SceneTarget.make(seen.msaa_samples, width, height, inked) orelse return
-    let resolved      = #alloc ResolvedTarget.make(width, height, inked)                 orelse return
+    // a style without shadows needs something to have on the unit, and no more
+    let shadow_target = #alloc ShadowTarget.make(
+        side  = if preset.shadows then shadow_maps::SIDE else 1,
+        count = if preset.shadows then shadow_maps::count(far_shadows) else 1,
+    ) orelse return
+    let inked    = preset.inked()
+    let drawn    = #alloc SceneTarget.make(seen.msaa_samples, width, height, inked) orelse return
+    let resolved = #alloc ResolvedTarget.make(width, height, inked)                 orelse return
 
     #unsafe gl::enable(gl::DEPTH_TEST)
     #unsafe gl::enable(gl::CULL_FACE)
@@ -323,13 +326,13 @@ let GROUND_GRID_CELLS = 112
         banner_devices  = banner_devices,
         banner_table    = banner_table,
         shadow_target   = shadow_target,
+        far_shadows     = far_shadows,
         drawn           = drawn,
         resolved        = resolved,
         part            = scene_size::Size(width = width, height = height),
         width           = width,
         height          = height,
         reshaped        = none,
-        shadows_enabled = preset.shadows,
         inked           = inked,
         bleeding        = bleeding,
         queries         = queries,
@@ -402,9 +405,6 @@ pub fn draw(r: *mut Renderer, camera: Camera, scene: pose::Scene, run_s: f32, fr
     let query = r.queries[r.frame % GPU_LAG]
     set r.frame += 1
 
-    let shadow_strength = if r.shadows_enabled then frame_atmo.shadow_strength else 0.0
-    let light_vp        = light_matrix(camera, frame_atmo.shadow_dir)
-
     #unsafe gl::begin_query(gl::TIME_ELAPSED, query)
 
     // Establish the 3D pass-entry GL state explicitly so overlay passes cannot leak state across frames.
@@ -417,19 +417,20 @@ pub fn draw(r: *mut Renderer, camera: Camera, scene: pose::Scene, run_s: f32, fr
     #unsafe gl::disable(gl::BLEND)
     #unsafe gl::disable(gl::SCISSOR_TEST)
 
-    // Pass 1: directional sun/moon shadow map (skipped cleanly when shadows disabled or faded to zero in deadzone)
-    if r.shadows_enabled and (shadow_strength > SHADOWS_FROM) {
-        #unsafe gl::bind_framebuffer(gl::FRAMEBUFFER, r.shadow_target.framebuffer)
-        #unsafe gl::viewport(0, 0, #cast(i32, SHADOW_SIZE), #cast(i32, SHADOW_SIZE))
-        #unsafe gl::clear(gl::DEPTH_BUFFER_BIT)
-        #unsafe gl::enable(gl::POLYGON_OFFSET_FILL)
-        #unsafe gl::polygon_offset(1.8, 3.0)
+    // Pass 1: the shadow maps of the sun or moon (none where the style has no shadows, or while neither casts any)
+    if let all = &scene.maps {
+        assert(all.count <= r.shadow_target.count, "the frame has more shadow maps than the renderer was opened for")
+        #unsafe gl::viewport(0, 0, #cast(i32, shadow_maps::SIDE), #cast(i32, shadow_maps::SIDE))
         #unsafe gl::use_program(r.shadow_program)
-        #unsafe gl::uniform_matrix4fv(r.shadow_uniforms.light_view_proj, 1, 0, &light_vp.elements[0])
-        #unsafe gl::uniform3f(r.shadow_uniforms.light_towards, frame_atmo.shadow_dir.x, frame_atmo.shadow_dir.y, frame_atmo.shadow_dir.z)
+        #unsafe gl::uniform3f(r.shadow_uniforms.light_towards, all.towards.x, all.towards.y, all.towards.z)
         #unsafe gl::uniform1f(r.shadow_uniforms.time_s, run_s)
-        r.blocks.draw(block_store::Corners.Shared, r.shadow_uniforms.block_range, 0, scene.casting)
-        #unsafe gl::disable(gl::POLYGON_OFFSET_FILL)
+        for nth in 0..all.count {
+            let picture = all.picture(nth)
+            #unsafe gl::bind_framebuffer(gl::FRAMEBUFFER, r.shadow_target.framebuffers[nth])
+            #unsafe gl::clear(gl::DEPTH_BUFFER_BIT)
+            #unsafe gl::uniform_matrix4fv(r.shadow_uniforms.light_view_proj, 1, 0, &picture.elements[0])
+            r.blocks.draw(block_store::Corners.Shared, r.shadow_uniforms.block_range, scene.casting[nth].from, scene.casting[nth].upto)
+        }
     }
 
     // Pass 2: main MSAA HDR scene pass, with the G-buffer for ink
@@ -439,16 +440,16 @@ pub fn draw(r: *mut Renderer, camera: Camera, scene: pose::Scene, run_s: f32, fr
     #unsafe gl::clear_color(frame_atmo.sky_zenith.x, frame_atmo.sky_zenith.y, frame_atmo.sky_zenith.z, 0.0)
     #unsafe gl::clear(gl::COLOR_BUFFER_BIT | gl::DEPTH_BUFFER_BIT)
 
-    // Bind shadow map on texture unit 0 for ground and block shaders
-    #unsafe gl::active_texture(gl::TEXTURE0)
-    #unsafe gl::bind_texture(gl::TEXTURE_2D, r.shadow_target.depth_tex)
+    // The shadow maps, for all that stands or lies in the light
+    #unsafe gl::active_texture(gl::TEXTURE0 + u32(shadow_reader::UNIT))
+    #unsafe gl::bind_texture(gl::TEXTURE_2D_ARRAY, r.shadow_target.depths)
 
     let light_count = #cast(i32, min(lights.count, atmosphere::MAX_POINT_LIGHTS))
 
     // 2a: procedural terrain mesh
     #unsafe gl::use_program(r.ground_program)
     #unsafe gl::uniform_matrix4fv(r.ground_uniforms.view_proj, 1, 0, &camera.view_proj.elements[0])
-    #unsafe gl::uniform_matrix4fv(r.ground_uniforms.light_view_proj, 1, 0, &light_vp.elements[0])
+    r.ground_uniforms.shadows.tell(scene.maps, frame_atmo.shadow_strength)
     #unsafe gl::uniform3f(r.ground_uniforms.eye, camera.eye.x, camera.eye.y, camera.eye.z)
     #unsafe gl::uniform3f(r.ground_uniforms.sun_towards, frame_atmo.key_dir.x, frame_atmo.key_dir.y, frame_atmo.key_dir.z)
     #unsafe gl::uniform3f(r.ground_uniforms.sun_colour, frame_atmo.key_colour.x, frame_atmo.key_colour.y, frame_atmo.key_colour.z)
@@ -458,10 +459,9 @@ pub fn draw(r: *mut Renderer, camera: Camera, scene: pose::Scene, run_s: f32, fr
     #unsafe gl::uniform3f(r.ground_uniforms.fog_colour, frame_atmo.fog_colour.x, frame_atmo.fog_colour.y, frame_atmo.fog_colour.z)
     #unsafe gl::uniform3f(r.ground_uniforms.far_land, frame_atmo.far_land.x, frame_atmo.far_land.y, frame_atmo.far_land.z)
     #unsafe gl::uniform2f(r.ground_uniforms.fog_range, frame_atmo.fog_start_m, frame_atmo.fog_end_m)
-    #unsafe gl::uniform1f(r.ground_uniforms.fog_density,     frame_atmo.fog_density)
-    #unsafe gl::uniform1f(r.ground_uniforms.shadow_strength, shadow_strength)
-    #unsafe gl::uniform1f(r.ground_uniforms.key_visibility,  frame_atmo.key_visibility)
-    #unsafe gl::uniform1f(r.ground_uniforms.wetness,         frame_atmo.wetness)
+    #unsafe gl::uniform1f(r.ground_uniforms.fog_density,    frame_atmo.fog_density)
+    #unsafe gl::uniform1f(r.ground_uniforms.key_visibility, frame_atmo.key_visibility)
+    #unsafe gl::uniform1f(r.ground_uniforms.wetness,        frame_atmo.wetness)
     #unsafe gl::uniform1i(r.ground_uniforms.point_light_count, light_count)
     if light_count > 0 {
         #unsafe gl::uniform4fv(r.ground_uniforms.point_light_pos, light_count, &lights.pos[0])
@@ -471,7 +471,7 @@ pub fn draw(r: *mut Renderer, camera: Camera, scene: pose::Scene, run_s: f32, fr
     #unsafe gl::draw_arrays(gl::TRIANGLES, 0, #cast(i32, r.ground_vertices))
 
     // 2b: the blood that lies on the ground
-    let under = blood_pass::Under(view_proj = camera.view_proj, light_view_proj = light_vp, eye = camera.eye, shadow_strength = shadow_strength, air = frame_atmo, lights = lights)
+    let under = blood_pass::Under(view_proj = camera.view_proj, maps = scene.maps, eye = camera.eye, air = frame_atmo, lights = lights)
     if let seen = bled {
         r.bleeding.draw_lying(seen, &under)
     }
@@ -485,7 +485,7 @@ pub fn draw(r: *mut Renderer, camera: Camera, scene: pose::Scene, run_s: f32, fr
     #unsafe gl::bind_texture(gl::TEXTURE_2D, r.banner_table)
     #unsafe gl::use_program(r.block_program)
     #unsafe gl::uniform_matrix4fv(r.block_uniforms.view_proj, 1, 0, &camera.view_proj.elements[0])
-    #unsafe gl::uniform_matrix4fv(r.block_uniforms.light_view_proj, 1, 0, &light_vp.elements[0])
+    r.block_uniforms.shadows.tell(scene.maps, frame_atmo.shadow_strength)
     #unsafe gl::uniform3f(r.block_uniforms.eye, camera.eye.x, camera.eye.y, camera.eye.z)
     #unsafe gl::uniform1f(r.block_uniforms.time_s, run_s)
     #unsafe gl::uniform3f(r.block_uniforms.sun_towards, frame_atmo.key_dir.x, frame_atmo.key_dir.y, frame_atmo.key_dir.z)
@@ -499,7 +499,6 @@ pub fn draw(r: *mut Renderer, camera: Camera, scene: pose::Scene, run_s: f32, fr
     #unsafe gl::uniform3f(r.block_uniforms.far_land, frame_atmo.far_land.x, frame_atmo.far_land.y, frame_atmo.far_land.z)
     #unsafe gl::uniform2f(r.block_uniforms.fog_range, frame_atmo.fog_start_m, frame_atmo.fog_end_m)
     #unsafe gl::uniform1f(r.block_uniforms.fog_density,      frame_atmo.fog_density)
-    #unsafe gl::uniform1f(r.block_uniforms.shadow_strength,  shadow_strength)
     #unsafe gl::uniform1f(r.block_uniforms.key_visibility,   frame_atmo.key_visibility)
     #unsafe gl::uniform1f(r.block_uniforms.wetness,          frame_atmo.wetness)
     #unsafe gl::uniform1f(r.block_uniforms.night_warmth,     frame_atmo.night_warmth)
@@ -511,7 +510,7 @@ pub fn draw(r: *mut Renderer, camera: Camera, scene: pose::Scene, run_s: f32, fr
         #unsafe gl::uniform4fv(r.block_uniforms.point_light_pos, light_count, &lights.pos[0])
         #unsafe gl::uniform4fv(r.block_uniforms.point_light_col, light_count, &lights.col[0])
     }
-    r.blocks.draw(block_store::Corners.Apart, r.block_uniforms.block_range, 0, scene.seen)
+    r.blocks.draw(block_store::Corners.Apart, r.block_uniforms.block_range, scene.unseen, scene.blocks)
 
     // 2d: the blood in the air
     if let seen = bled {
@@ -645,22 +644,6 @@ pub fn gl_errors(during: Str) -> Nothing | GlFailed {
     return GlFailed(during = during, code = first)
 }
 
-fn light_matrix(camera: Camera, shadow_dir: vecmath::Vec3) -> vecmath::Mat4 {
-    let focus  = camera.target
-    let dist   = vecmath::distance(camera.eye, camera.target)
-    let radius = clamp(dist * 1.25, 22.0, 125.0)
-    let up     = if abs(shadow_dir.y) > 0.98 then vecmath::AXIS_Z else vecmath::AXIS_Y
-    let eye    = focus + (shadow_dir * (radius * 3.5))
-    let view   = vecmath::Mat4.look_at(eye, focus, up)
-    // Snap world origin onto shadow-map texel grid in light-view XY so low-angle shadows never swim as the camera moves.
-    let texel     = (2.0 * radius) / f32(SHADOW_SIZE)
-    let origin_ls = view.transform(vecmath::Vec4(0.0, 0.0, 0.0, 1.0))
-    let snap_x    = origin_ls.x - (round(origin_ls.x / texel) * texel)
-    let snap_y    = origin_ls.y - (round(origin_ls.y / texel) * texel)
-    let proj      = vecmath::Mat4.ortho(-radius + snap_x, radius + snap_x, -radius + snap_y, radius + snap_y, 1.0, radius * 6.5)
-    return proj * view
-}
-
 fn delete_programs(shadow_p: u32, sky_p: u32, ground_p: u32, block_p: u32, post_p: u32) {
     #unsafe gl::delete_program(shadow_p)
     #unsafe gl::delete_program(sky_p)
@@ -710,10 +693,10 @@ fn SkyUniforms.lookup(allocator: *mut mem::Allocator, program: u32) -> SkyUnifor
     )
 }
 
-fn GroundUniforms.lookup(allocator: *mut mem::Allocator, program: u32) -> GroundUniforms | MissingUniform {
+fn GroundUniforms.lookup(allocator: *mut mem::Allocator, program: u32) -> GroundUniforms | shadow_reader::MissingShadowUniform | MissingUniform {
     return GroundUniforms(
         view_proj         = req_uniform(mut allocator, program, "ground", "view_proj") orelse return,
-        light_view_proj   = req_uniform(mut allocator, program, "ground", "light_view_proj") orelse return,
+        shadows           = shadow_reader::Reader.of(mut allocator, program) orelse return,
         eye               = req_uniform(mut allocator, program, "ground", "eye") orelse return,
         sun_towards       = req_uniform(mut allocator, program, "ground", "sun_towards") orelse return,
         sun_colour        = req_uniform(mut allocator, program, "ground", "sun_colour") orelse return,
@@ -724,7 +707,6 @@ fn GroundUniforms.lookup(allocator: *mut mem::Allocator, program: u32) -> Ground
         far_land          = req_uniform(mut allocator, program, "ground", "far_land") orelse return,
         fog_range         = req_uniform(mut allocator, program, "ground", "fog_range") orelse return,
         fog_density       = req_uniform(mut allocator, program, "ground", "fog_density") orelse return,
-        shadow_strength   = req_uniform(mut allocator, program, "ground", "shadow_strength") orelse return,
         key_visibility    = req_uniform(mut allocator, program, "ground", "key_visibility") orelse return,
         wetness           = req_uniform(mut allocator, program, "ground", "wetness") orelse return,
         point_light_count = req_uniform(mut allocator, program, "ground", "point_light_count") orelse return,
@@ -733,11 +715,11 @@ fn GroundUniforms.lookup(allocator: *mut mem::Allocator, program: u32) -> Ground
     )
 }
 
-fn BlockUniforms.lookup(allocator: *mut mem::Allocator, program: u32) -> BlockUniforms | MissingUniform {
+fn BlockUniforms.lookup(allocator: *mut mem::Allocator, program: u32) -> BlockUniforms | shadow_reader::MissingShadowUniform | MissingUniform {
     return BlockUniforms(
         block_range       = req_uniform(mut allocator, program, "block", "block_range") orelse return,
         view_proj         = req_uniform(mut allocator, program, "block", "view_proj") orelse return,
-        light_view_proj   = req_uniform(mut allocator, program, "block", "light_view_proj") orelse return,
+        shadows           = shadow_reader::Reader.of(mut allocator, program) orelse return,
         eye               = req_uniform(mut allocator, program, "block", "eye") orelse return,
         time_s            = req_uniform(mut allocator, program, "block", "time_s") orelse return,
         sun_towards       = req_uniform(mut allocator, program, "block", "sun_towards") orelse return,
@@ -751,7 +733,6 @@ fn BlockUniforms.lookup(allocator: *mut mem::Allocator, program: u32) -> BlockUn
         far_land          = req_uniform(mut allocator, program, "block", "far_land") orelse return,
         fog_range         = req_uniform(mut allocator, program, "block", "fog_range") orelse return,
         fog_density       = req_uniform(mut allocator, program, "block", "fog_density") orelse return,
-        shadow_strength   = req_uniform(mut allocator, program, "block", "shadow_strength") orelse return,
         key_visibility    = req_uniform(mut allocator, program, "block", "key_visibility") orelse return,
         wetness           = req_uniform(mut allocator, program, "block", "wetness") orelse return,
         night_warmth      = req_uniform(mut allocator, program, "block", "night_warmth") orelse return,
@@ -843,7 +824,6 @@ fn configure_wind(allocator: *mut mem::Allocator, program: u32, idling: *idle::I
 fn configure_ground(allocator: *mut mem::Allocator, program: u32, preset: *style::Style, ground: *terrain::Terrain, atmo: *atmosphere::Atmosphere) -> Nothing | MissingUniform {
     #unsafe gl::use_program(program)
     set_i32(mut allocator, program, "style_mode", style::mode_code(preset.mode))
-    set_i32(mut allocator, program, "shadow_map", 0)
     set_f32(mut allocator, program, "terrain_relief", ground.relief_scale)
     set_f32(mut allocator, program, "terrain_road_hw", ground.road_half_width_m)
     set_vec3(mut allocator, program, "sun_towards",   preset.sun_towards)
@@ -858,11 +838,10 @@ fn configure_ground(allocator: *mut mem::Allocator, program: u32, preset: *style
     set_f32(mut allocator, program, "ground_bare", preset.ground_bare)
     set_vec3(mut allocator, program, "fog_colour", preset.fog_colour)
     #unsafe gl::uniform2f(gl::uniform(mut allocator, program, "fog_range"), preset.fog_start_m, preset.fog_end_m)
-    set_f32(mut allocator, program, "fog_density",     preset.fog_density)
-    set_f32(mut allocator, program, "shadow_strength", if preset.shadows then preset.shadow_strength else 0.0)
-    set_f32(mut allocator, program, "key_visibility",  1.0)
-    set_f32(mut allocator, program, "texel_m",         preset.texel_m)
-    set_f32(mut allocator, program, "wetness",         preset.wetness)
+    set_f32(mut allocator, program, "fog_density",    preset.fog_density)
+    set_f32(mut allocator, program, "key_visibility", 1.0)
+    set_f32(mut allocator, program, "texel_m",        preset.texel_m)
+    set_f32(mut allocator, program, "wetness",        preset.wetness)
     set_i32(mut allocator, program, "point_light_count", 0)
     let light_params_loc = req_uniform(mut allocator, program, "ground", "light_params") orelse return
     #unsafe gl::uniform4f(
@@ -877,7 +856,6 @@ fn configure_ground(allocator: *mut mem::Allocator, program: u32, preset: *style
 fn configure_blocks(allocator: *mut mem::Allocator, program: u32, seen: *look::Look, preset: *style::Style, atlas: *faces::Faces, heraldry: *banners::Banners, atmo: *atmosphere::Atmosphere, lod_scale: f32) -> Nothing | MissingUniform {
     #unsafe gl::use_program(program)
     set_i32(mut allocator, program, "style_mode",     style::mode_code(preset.mode))
-    set_i32(mut allocator, program, "shadow_map",     0)
     set_i32(mut allocator, program, "face_atlas",     1)
     set_i32(mut allocator, program, "banner_devices", 2)
     set_i32(mut allocator, program, "banner_table",   3)
@@ -937,7 +915,6 @@ fn configure_blocks(allocator: *mut mem::Allocator, program: u32, seen: *look::L
     set_vec3(mut allocator, program, "fog_colour",    preset.fog_colour)
     #unsafe gl::uniform2f(gl::uniform(mut allocator, program, "fog_range"), preset.fog_start_m, preset.fog_end_m)
     set_f32(mut allocator, program, "fog_density",       preset.fog_density)
-    set_f32(mut allocator, program, "shadow_strength",   if preset.shadows then preset.shadow_strength else 0.0)
     set_f32(mut allocator, program, "bevel_m",           preset.bevel_m)
     set_f32(mut allocator, program, "bevel_strength",    preset.bevel_strength)
     set_f32(mut allocator, program, "cel_bands",         preset.cel_bands)
@@ -1073,28 +1050,34 @@ fn configure_post(allocator: *mut mem::Allocator, program: u32, preset: *style::
     return tex
 }
 
-#alloc fn ShadowTarget.make(size: int) -> ShadowTarget | TargetFailed {
-    let fbo = {
-        let mut id: u32 = 0
-        #alloc #unsafe gl::gen_framebuffers(1, &mut id)
-        id
+// `count` maps of `side` texels each way, that a shader compares a depth with as it reads them (shaders::shadows).
+#alloc fn ShadowTarget.make(side: int, count: int) -> ShadowTarget | TargetFailed {
+    let depths = #alloc gl::gen_texture()
+    #unsafe gl::bind_texture(gl::TEXTURE_2D_ARRAY, depths)
+    #alloc #unsafe gl::tex_image_3d(gl::TEXTURE_2D_ARRAY, 0, gl::DEPTH_COMPONENT24, #cast(i32, side), #cast(i32, side), #cast(i32, count), 0, gl::DEPTH_COMPONENT, gl::FLOAT, none)
+    #unsafe gl::tex_parameter(gl::TEXTURE_2D_ARRAY, gl::TEXTURE_MIN_FILTER,   gl::LINEAR)
+    #unsafe gl::tex_parameter(gl::TEXTURE_2D_ARRAY, gl::TEXTURE_MAG_FILTER,   gl::LINEAR)
+    #unsafe gl::tex_parameter(gl::TEXTURE_2D_ARRAY, gl::TEXTURE_WRAP_S,       gl::CLAMP_TO_EDGE)
+    #unsafe gl::tex_parameter(gl::TEXTURE_2D_ARRAY, gl::TEXTURE_WRAP_T,       gl::CLAMP_TO_EDGE)
+    #unsafe gl::tex_parameter(gl::TEXTURE_2D_ARRAY, gl::TEXTURE_COMPARE_MODE, #cast(i32, gl::COMPARE_REF_TO_TEXTURE))
+    #unsafe gl::tex_parameter(gl::TEXTURE_2D_ARRAY, gl::TEXTURE_COMPARE_FUNC, #cast(i32, gl::LEQUAL))
+    let target = {
+        let mut framebuffers = [shadow_maps::MOST]u32(fill = 0)
+        #alloc #unsafe gl::gen_framebuffers(#cast(i32, count), &mut framebuffers[0])
+        ShadowTarget(framebuffers = framebuffers, depths = depths, count = count)
     }
-    #unsafe gl::bind_framebuffer(gl::FRAMEBUFFER, fbo)
-    let depth_tex = #alloc gl::gen_texture()
-    #unsafe gl::bind_texture(gl::TEXTURE_2D, depth_tex)
-    #alloc #unsafe gl::tex_image_2d(gl::TEXTURE_2D, 0, gl::DEPTH_COMPONENT24, #cast(i32, size), #cast(i32, size), 0, gl::DEPTH_COMPONENT, gl::FLOAT, none)
-    #unsafe gl::tex_parameter(gl::TEXTURE_2D, gl::TEXTURE_MIN_FILTER, gl::NEAREST)
-    #unsafe gl::tex_parameter(gl::TEXTURE_2D, gl::TEXTURE_MAG_FILTER, gl::NEAREST)
-    #unsafe gl::tex_parameter(gl::TEXTURE_2D, gl::TEXTURE_WRAP_S,     gl::CLAMP_TO_BORDER)
-    #unsafe gl::tex_parameter(gl::TEXTURE_2D, gl::TEXTURE_WRAP_T,     gl::CLAMP_TO_BORDER)
-    let border = [4]f32[1.0, 1.0, 1.0, 1.0]
-    #unsafe gl::tex_parameterfv(gl::TEXTURE_2D, gl::TEXTURE_BORDER_COLOR, &border[0])
-    #unsafe gl::framebuffer_texture_2d(gl::FRAMEBUFFER, gl::DEPTH_ATTACHMENT, gl::TEXTURE_2D, depth_tex, 0)
-    #unsafe gl::draw_buffer(gl::NONE)
-    #unsafe gl::read_buffer(gl::NONE)
-    let status = #unsafe gl::check_framebuffer_status(gl::FRAMEBUFFER)
+    let mut status = gl::FRAMEBUFFER_COMPLETE
+    for nth in 0..count {
+        #unsafe gl::bind_framebuffer(gl::FRAMEBUFFER, target.framebuffers[nth])
+        #unsafe gl::framebuffer_texture_layer(gl::FRAMEBUFFER, gl::DEPTH_ATTACHMENT, depths, 0, #cast(i32, nth))
+        #unsafe gl::draw_buffer(gl::NONE)
+        #unsafe gl::read_buffer(gl::NONE)
+        let made = #unsafe gl::check_framebuffer_status(gl::FRAMEBUFFER)
+        if made != gl::FRAMEBUFFER_COMPLETE {
+            set status = made
+        }
+    }
     #unsafe gl::bind_framebuffer(gl::FRAMEBUFFER, 0)
-    let target = ShadowTarget(framebuffer = fbo, depth_tex = depth_tex)
     if status != gl::FRAMEBUFFER_COMPLETE {
         target.delete()
         return TargetFailed(status = status)
@@ -1103,8 +1086,8 @@ fn configure_post(allocator: *mut mem::Allocator, program: u32, preset: *style::
 }
 
 fn delete(target: *ShadowTarget) {
-    #unsafe gl::delete_framebuffers(1, &target.framebuffer)
-    #unsafe gl::delete_textures(1, &target.depth_tex)
+    #unsafe gl::delete_framebuffers(#cast(i32, target.count), &target.framebuffers[0])
+    #unsafe gl::delete_textures(1, &target.depths)
 }
 
 #alloc fn SceneTarget.make(samples: int, width: int, height: int, inked: bool) -> SceneTarget | TargetFailed {
