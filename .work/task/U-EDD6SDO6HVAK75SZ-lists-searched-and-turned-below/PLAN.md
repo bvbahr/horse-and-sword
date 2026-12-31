@@ -88,7 +88,7 @@ The check builds with `--deny-warnings`: an unused function or parameter fails, 
     - `test_only_a_changed_text_opens_the_first_page`: Backspace on no text, Enter and an arrow leave the page.
   - `lists_test.pmr`, `test_the_fields_of_a_panel_are_typed_in_by_a_press`: the ledger with two long lists, presses as events with the mouse where the fields are drawn, a frame shown after each, and a letter in the round after that: on one field, on the other, and back, so that neither order of building loses it; on `X`, which clears the text and leaves the field typed in; elsewhere. Catches a field whose box is not where `field_at` looks.
 
-- [ ] **5. The bench and the pictures** (`main.pmr`, `panels.pmr`)
+- [x] **5. The bench and the pictures** (`main.pmr`, `panels.pmr`)
   - `bench_seed_ledger_fixture` seeds 40 of each kind, so that each of the four lists has more than a page.
   - Three more panels, set up on the host's world before `catch_up`, whose condition names them, as with the others:
     - `events` (`Opens.Events`, `Section.Events`): 60 lines `Bench Event 1` to `60` go to the seat with `cw::push_chronicle`. A seat is told the newest 50.
