@@ -1,5 +1,5 @@
 ---
-phase: initialize
+phase: execute
 parent: U-GROKONLCXAIQMLC6
 owner:
   - BR
@@ -27,17 +27,20 @@ Out: a search over the map itself, a new order of rows, searching the battle's o
 ## Context & constraints
 - The owner's words, 2026-12-31, to the question whether pages of 25 rows are right: "Yes, with the buttons under the page as well", and "also needs a search function" (gpc21:/opt/coding/share/horse-and-sword/drive-calls/campaign-map-look/campaign-map-look.answers.jsonl, `long-lists`).
 - Work is on the branch `campaign-lists`, cut from `campaign-spike`, and goes back into `campaign-spike`, never to `main` (U-GROKONLCXAIQMLC6).
-- Nothing in the campaign takes text yet, and the client's keys are read as keys that are down, not as letters. Names in a pack may hold letters beyond ASCII, and the player's keyboard may be of any layout.
+- Nothing in the campaign takes text yet, and the client's keys are read as keys that are down, not as letters. The player's keyboard may be of any layout. A pack's names are printable ASCII only: the loader refuses others, and the font has no letters for them.
 - `client/ui/{layout,draw}.pmr` belong to other work and are not changed here.
 - The branch `campaign-skills-screens` of agent2's lead (U-W2ZITUQZTTTQVUO2) is at work in `campaign_client/panels.pmr` too and adds parts to the ledger with `long_list`: keep its call the same or as near as can be, and the change to that file small.
 - Plan and design by an opus subagent, code by a sonnet subagent, both at effort xhigh; reviews by GPT 6.3 astra through pi (the owner, 2026-12-31).
 - Decisions: D-I4IFUNWAMROAIRUS, D-QSGDXO4AX5X5LWRB.
 
 ## Next
-The design and the plan, then their review, then the code.
+Built and reviewed once. Left:
+1. The one round of mends from the review (gpc21:/opt/coding/share/horse-and-sword/campaign-spike/reviews/lists-code-review-r1.md), then a check of those mends alone, both checks on the merged code, and the merge into `campaign-spike`.
+2. The owner's answers on gpc21:/opt/coding/share/horse-and-sword/drive-calls/2026-12-31-long-lists/long-lists.ask.json: whether the lists will do, what a search looks at, whether it stays when a panel closes, and whether 9 ms at p99 will do while a panel is open.
 
 ## Evidence
-<!-- Proof against success_criteria: test runs, commits, measurements. -->
+- At `443ce3c6`: `mise run check` and `mise run run:campaign-smoke` pass (gl_errors 0).
+- The frame on deb19 with the big map, 28 runs of 300 frames: at most 11.78 ms, so the 12.0 hold; more than 8.0 ms at p99 in 13 runs, up to 8.86, nine of them with the ledger. The code before the change does the same (ledger 8.12 to 9.24 before, 8.13 to 8.98 after), so the criterion was not met before either and is the owner's call. Log: `campaign-spike/evidence/perf-p5-lists-search-deb19.log` on the shelf.
 
 ## Harvest
 <!-- Candidates found along the way. Finalize promotes or drops every unchecked item:
@@ -46,3 +49,8 @@ The design and the plan, then their review, then the code.
      - [ ] backlog: …    → record backlog
      - [ ] process: …    → retrospective (change the process, or drop it)
 -->
+- [ ] decision: text comes from SDL's text input and is taken from the queue before the game reads its keys, so no key needs to ask whether the player types; every list is matched anew in each frame, except the people's, which keeps its matches, since 5,000 names cost 0.6 ms a frame on deb19
+- [ ] learning: in pomar, the body of `for x in f(…, block)` is read as the block of `f`, and the length of an array must be a named constant
+- [ ] backlog: `client/scroll.pmr` can lose steps of the wheel that arrive between its take and the poll; SDL's mark for the end of a poll would hold them
+- [ ] backlog: a content pack cannot use names beyond ASCII, for the loader and the font
+- [ ] backlog (owner): Escape during an open encounter, with no panel open, quits the campaign
