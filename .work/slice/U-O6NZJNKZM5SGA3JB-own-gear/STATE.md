@@ -11,6 +11,8 @@ success_criteria:
   - What a player wears and what the company holds survive a save, a resume and a rejoin
   - An independent Claude review leaves nothing at medium or above, with mise run check passed on the merged code
   - The owner has played it and says whether choosing gear is worth the trouble
+awaiting: owner
+awaiting_since: 2026-12-31
 ---
 
 # slice/own-gear
@@ -51,6 +53,8 @@ Out:
 
 
 ## Next
+Hold: The owner holds the drive (2026-12-31: "hold drive after inflight work is done"). Answers on the sheet are written down, but nothing is built until the owner lifts it.
+
 Steps 1 and 2 are on main (18654fdd, task U-G6QVY6OKYXOCKPB6; scenario `own_kit`). Step 0 is still open: the owner's answers, of which `mixes` decides whether step 3 is built. The campaign's steps wait for the skills slice. The sheet is gpc21:/opt/coding/share/horse-and-sword/drive-calls/2026-12-31-own-gear/own-gear.ask.json (`store`, `mixes`, `horse`, `loss`, `source`).
 
 ## Evidence
