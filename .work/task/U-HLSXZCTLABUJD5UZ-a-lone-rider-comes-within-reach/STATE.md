@@ -1,5 +1,5 @@
 ---
-phase: execute
+phase: finalize
 parent: U-YYHEYD4N4Z4PVPFX
 owner:
   - BR; agent1's lead
@@ -31,5 +31,9 @@ A coder builds and tests the mend that was tried. The new run begins while the h
 Taken by the lead: in companies, riders stand for 6.85 % of their time near a foe where it was 6.42 %, since more of them reach their man. Stands of 3 s and more are 2 in 24 battles, and were 1.
 
 ## Evidence
+- Landed 68eec3f5. Against a man who stands and fights: bouts with 10 s without a blow 75 -> 0 of 576, longest 20.5 -> 7.4 s; 2,880 fresh bouts 407 -> 1 (lance, 12.6 s), traced, two cures tried and neither was better, accepted by the lead and the reviewer.
+- Against a man who backs away, walks along the edge or is a player: 13 of 2,592 bouts at 10 s, longest 11.7 s -> 0, longest 9.5 s. Two rows of 24 bouts have a longer longest wait (7.5 -> 9.2 s, 6.8 -> 8.6 s).
+- Companies, 24 paired battles: runs with a blow 42.4 -> 45.5 %, ridden on within 1.5 s 46.0 -> 43.9 %, standing near a foe 6.42 -> 6.85 % of the time.
+- On 44bccbea: check, check:traps (704), net:hash, save:resume, smoke (12 PASS). Design, tools, film and both reviews on the shelf under spears-and-horses/.
 
 ## Harvest
