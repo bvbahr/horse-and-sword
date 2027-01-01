@@ -34,7 +34,7 @@ Out: what the code is and how a host is opened to the internet (U-OEMJQUXPKDAA5J
 - Design by an opus subagent, code by a sonnet subagent, both at effort xhigh; reviews by GPT 6.3 astra through pi (the owner, 2026-12-31).
 
 ## Next
-The design and the plan are settled, after GPT 6.3 astra's review and its check of the mends (gpc21:/opt/coding/share/horse-and-sword/play-join-or-host/reviews/). All of PLAN's steps are built on this branch. What astra's last review found is being mended; then the landing. The owner is asked about its look and words, what a friend reads who joins before the host has begun, and how the host finds the address outside, on gpc21:/opt/coding/share/horse-and-sword/drive-calls/2026-12-31-start-screen/start-screen.ask.json (`start-screen`, `early-join`, `outside-address`). The landing does not wait for the answers, the unit's close does.
+The design and the plan are settled, after GPT 6.3 astra's review and its check of the mends (gpc21:/opt/coding/share/horse-and-sword/play-join-or-host/reviews/). All of PLAN's steps are built and reviewed. The owner is asked about its look and words, what a friend reads who joins before the host has begun, and how the host finds the address outside, on gpc21:/opt/coding/share/horse-and-sword/drive-calls/2026-12-31-start-screen/start-screen.ask.json (`start-screen`, `early-join`, `outside-address`). The landing does not wait for the answers, the unit's close does.
 
 ## Evidence
 - Step 1: `mise run check` passed on `2ff73eb8` (2026-12-31), with main `c75e3fad` merged in. GPT 6.3 astra found three medium and three low faults, all mended; its reviews lie beside the sheet, in `reviews/`.
@@ -44,7 +44,7 @@ The design and the plan are settled, after GPT 6.3 astra's review and its check 
 - Step 6: `mise run check`, the smoke runs and `net:hash` passed on `9745822b`, the hash as before; with main `a87b277a` merged in, `mise run check` and GitHub's Windows run 53080850688 passed on `934883fc`. Nine faults planted for the window tests were each caught. GPT 6.3 astra then found that a run with exactly one flag opens the screen, which those tests could not see, three medium and four low faults. They are mended up to `25ab70a8`; its check found two mends that reached too far, which are narrowed up to `0656fee7`, each with a test seen failing with its fault. Not tried: a host's socket left open on purpose, a key that cannot be saved as the screen tells it, and a window that can no longer draw.
 - Step 7, Linux: two games on one machine, driven from outside by keys alone and by the mouse, with bounds written down first: one hosts and copies, the other has pasted and waits, both fight, the friend leaves and has the same seat on coming back, the host ends, and the friend is in the next battle without a press (11 of 11 each way). The window's X ended the game with code 0 at each of the places tried (12 of 12). On `25ab70a8`: refused pastes, and a start with a single `--join=<line>` (12 of 12). The code and the words beside it stood in no output. `mise run check`, the smoke runs and `net:hash` passed on `30e5cefd`, the hash as before.
 - Step 7, Windows: GitHub's run 53086820677 built `30e5cefd` with the trial's scripts on a runner with Windows Server 2025 and no graphics card, and did the same with two games: 25 of 25 held. The address in the line is that of the adapter with the default gateway, the X ends the game with code 0 within 135 ms at each of the places tried, a port held by another program or a second window comes back to the first page with "Another program on this computer uses UDP port 7777", and no code stood in the outputs. The runner's firewall asks nothing, so its question was not seen. Scripts, bounds and result: gpc21:/opt/coding/share/horse-and-sword/play-join-or-host/windows-trial/.
-- GPT 6.3 astra's last review of the whole at `30e5cefd` found no wrong path, no code told where it should not be and no changed start with flags; it asks for one guard on input (medium) and five places in the player's text (one medium), which are being mended.
+- GPT 6.3 astra's last review of the whole at `30e5cefd` found no wrong path, no code told where it should not be and no changed start with flags; it asked for one guard on input (medium) and five places in the player's text (one medium), all mended in `245ac0c6` and `b2906a0a`. Its check of the mends found them done, and the same gap in input at two waits of a run with flags, where main has it too: B-KYWUL2IGMSTOE4B4. On `b2906a0a` `mise run check` and the smoke runs (12 of 12) passed, and two games by keys once more (11 of 11).
 
 ## Harvest
 <!-- Candidates found along the way. Finalize promotes or drops every unchecked item:
@@ -53,18 +53,17 @@ The design and the plan are settled, after GPT 6.3 astra's review and its check 
      - [ ] backlog: …    → record backlog
      - [ ] process: …    → retrospective (change the process, or drop it)
 -->
-- [ ] decision: the screen shows only when nothing stands after the program's name, and played runs of that kind come back to it
-- [ ] decision: a line is pasted and never typed, and what else is in the clipboard is refused rather than guessed at
-- [ ] decision: a game that hosts has one code for as long as it runs, keeps the first seat for its own player, and is not saved
-- [ ] learning: pomar gives an arena back only when the process ends, and a process may have 1024
-- [ ] learning: on X11 a copied text is gone once the program it was copied in closes
-- [ ] learning: the options screen's foot has room for one more button, not two
-- [ ] learning: the client expands `stage::show_with` seven times, and an eighth fails `--deny-warnings`
-- [ ] learning: `far` and `near` are empty macros in the headers of Windows, so C that uses them as names builds on Linux alone
-- [ ] learning: a `return` from inside an inline block skips what the calls around it still have to do, such as stopping threads; where the program goes on, the error is kept and given after the call
-- [ ] learning: a probe of the key's file inside the host's callback passed with the fault and without it; only the planted fault showed that
-- [ ] learning: two tests of rounds could not fail until their faults were planted: memory that was freed still read right, as nothing had been written over it
-- [ ] learning: two games on gpc21 need a network namespace of their own, as another project holds UDP 7777 there
-- [ ] backlog: ask a public service for the address outside, if the owner wants it
-- [ ] backlog: save a battle hosted from the screen
-- [ ] backlog: tell friends that the host has ended the battle
+- [x] decision: the screen shows only when nothing stands after the program's name → D-S5LQUYPVUUYOOOAD
+- [x] decision: a line is pasted and never typed → D-FVUHJJ6N3LAN5COK
+- [x] decision: one code for as long as the game runs, its own player first, nothing saved → D-TQ7TNQL45W22CXQ3
+- [x] learning: pomar gives an arena back only when the process ends → L-5KI6JC43QXP6JNEQ
+- [x] learning: an eighth copy of the stage's loop fails the check → L-5HMYWF36VLHNLAU3
+- [x] learning: a `return` from inside a block where the program goes on → L-NVI7BF6VVCABPI4V
+- [x] learning: tests of freed memory that could not fail → L-VC5MWYBF7M6YJJSR
+- [x] learning: a network namespace gives a game its port 7777 → L-IYSTFE4XH2RWT3MR
+- [x] learning: dropped, since the code says them where they matter: `far` and `near` in the headers of Windows, the room in the options screen's foot, a copied text on X11
+- [x] backlog: a button held over the first wait of a run with flags → B-KYWUL2IGMSTOE4B4
+- [x] backlog: tell friends that the host has ended the battle → B-ZPAZNZO627PBQ6US
+- [x] backlog: dropped, saving a battle hosted from the screen: the server program does it, and nobody has asked for more (D-TQ7TNQL45W22CXQ3)
+- [ ] backlog: ask a public service for the address outside, if the owner wants it (`outside-address`)
+- [ ] backlog: what a friend reads who joins before the host has begun, as the owner answers (`early-join`)
