@@ -231,6 +231,8 @@ function Test-HeldClient {
     try {
         # frames are paced as a display would, so that the run outlasts the case on a quick card too
         $playing = Start-InConsole $Client @("--content", $content, "--scenario", "spar_bare", "--shots", $shots, "--shot-every", "1", "--least-frame-ms", "20", "--width", "320", "--height", "180")
+        # one that only watched would draw pictures and tell of them too
+        Wait-Until { (Get-Screen $playing.Id) -match "first snapshot" } "the client got no snapshot of a host of its own"
         Wait-Until { @(Get-Pictured $shots).Count -ge 2 } "the client drew no picture"
         Wait-Until { @(Get-Told $playing.Id).Count -ge 1 } "the client said of no picture it saved"
         $window = Get-ConsoleWindow $playing.Id
