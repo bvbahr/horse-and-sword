@@ -33,7 +33,7 @@ Out: a screen to join or host from (the owner's answer on drive-calls/2026-12-26
 ## Next
 Hold: The owner judges the words and pictures on drive-calls/2026-12-31-told-why
 
-On main since 7fe13bae. What the owner wants changed is changed, and then the task closes.
+Besides the four first questions the sheet asks `battle-not-whole`, for U-BILHNLTHAI5356HU: the text `cannot_join.unwhole` in content/render/prompt.json. What the owner wants changed is changed, and then the task closes.
 
 ## Evidence
 <!-- Proof against success_criteria: test runs, commits, measurements. -->
