@@ -114,6 +114,8 @@ static void unlock_and_close_win(HANDLE file) {
 #include <sys/stat.h>
 #include <unistd.h>
 
+#include "unix_lock_file.h"
+
 #define PATH_MOST 4096
 
 static int copy_path(const uint8_t *path, int64_t length, char *out, int64_t *err_out) {
@@ -139,7 +141,7 @@ static int validate_unix_sidecar(int fd, struct stat *st_out, int64_t *err_out) 
 		*err_out = (int64_t)EINVAL;
 		return 0;
 	}
-	if (st_out->st_uid != geteuid()) {
+	if (pmr_unix_is_anothers(st_out->st_uid)) {
 		*err_out = (int64_t)EACCES;
 		return 0;
 	}
@@ -161,7 +163,8 @@ static void unlock_and_close_unix(int fd) {
 // Opens `path` (created private if absent, refusing symlinks/reparse points, non-regular files such as FIFOs,
 // foreign-owned files, and multiply hard-linked files), takes an exclusive non-blocking lock on it, re-validates
 // the locked descriptor against link/ownership races, and tightens any pre-existing permissive or umask-masked
-// sidecar in place without replacing the locked inode/handle.
+// sidecar in place without replacing the locked inode/handle. Where there is no sidecar and a new file would be
+// another's (Unix), none is made, and the call fails as on one that is.
 // Returns 0 when locked (setting `*handle_out`), 1 when another holder owns the lock, -1 on open/validation failure,
 // -2 on lock failure, or -3 on permission/ACL tightening failure (setting `*err_out` on negative returns).
 int64_t pmr_file_open_lock(const uint8_t *path, int64_t length, int64_t *handle_out, int64_t *err_out) {
@@ -226,6 +229,10 @@ int64_t pmr_file_open_lock(const uint8_t *path, int64_t length, int64_t *handle_
 #else
 	char buf[PATH_MOST];
 	if (!copy_path(path, length, buf, err_out)) return -1;
+	if (pmr_unix_would_be_anothers(buf)) {
+		*err_out = (int64_t)EACCES;
+		return -1;
+	}
 	int fd;
 	do {
 		fd = open(buf, O_WRONLY | O_CREAT | O_APPEND | O_CLOEXEC | O_NOFOLLOW | O_NONBLOCK, (mode_t)0600);
@@ -355,6 +362,13 @@ int64_t pmr_lock_make_own_file(const uint8_t *path, int64_t length, int64_t *err
 	}
 	close(fd);
 	return 1;
+#endif
+}
+
+// Has every later look at a file's owner find another's (used by Unix tests; no-op on Windows).
+void pmr_lock_refuse_owners(void) {
+#ifndef _WIN32
+	pmr_unix_owners_refused = 1;
 #endif
 }
 
