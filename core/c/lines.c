@@ -16,7 +16,10 @@
 #include <stdio.h>
 #include <string.h>
 
-#define ROOM (64 * 1024)
+// The ring has room for the whole readout of a battle's fighters, so that nobody waits for one. A record of it takes
+// no more than RECORD bytes, which is also what a thread stages and what the writer holds.
+#define RING (1024 * 1024)
+#define RECORD (64 * 1024)
 
 #if defined(_MSC_VER)
 #define OWN_THREAD __declspec(thread)
@@ -78,22 +81,22 @@ static void put(int stream, const uint8_t *bytes, size_t count) {
 }
 #endif
 
-static uint8_t ring[ROOM];
+static uint8_t ring[RING];
 static size_t first, used;
 static long long left_out;   // lines not queued since their count last was
 static int writing;          // the writer holds a line that it has not written
 static int started;
 
 static void copy_in(size_t at, const void *from, size_t count) {
-	at %= ROOM;
-	size_t run = count < ROOM - at ? count : ROOM - at;
+	at %= RING;
+	size_t run = count < RING - at ? count : RING - at;
 	memcpy(ring + at, from, run);
 	memcpy(ring, (const uint8_t *)from + run, count - run);
 }
 
 static void copy_out(size_t at, void *to, size_t count) {
-	at %= ROOM;
-	size_t run = count < ROOM - at ? count : ROOM - at;
+	at %= RING;
+	size_t run = count < RING - at ? count : RING - at;
 	memcpy(to, ring + at, run);
 	memcpy((uint8_t *)to + run, ring, count - run);
 }
@@ -102,7 +105,7 @@ static void copy_out(size_t at, void *to, size_t count) {
 static int push(int stream, const uint8_t *line, size_t count) {
 	uint32_t head = (uint32_t)(count + 1) << 2 | (uint32_t)stream;
 	size_t size = sizeof head + count + 1;
-	if (size > ROOM - used) return 0;
+	if (size > RING - used) return 0;
 	copy_in(first + used, &head, sizeof head);
 	copy_in(first + used + sizeof head, line, count);
 	copy_in(first + used + sizeof head + count, "\n", 1);
@@ -116,13 +119,13 @@ static void push_left_out(size_t behind) {
 	char words[80];
 	if (left_out == 0) return;
 	size_t length = (size_t)snprintf(words, sizeof words, "(lines left out for want of room: %lld)", left_out);
-	if (sizeof(uint32_t) + length + 1 + behind > ROOM - used) return;
+	if (sizeof(uint32_t) + length + 1 + behind > RING - used) return;
 	push(2, (const uint8_t *)words, length);
 	left_out = 0;
 }
 
 static void write_queued(void) {
-	static uint8_t line[ROOM];
+	static uint8_t line[RECORD];
 	take();
 	for (;;) {
 		if (used == 0) push_left_out(0);
@@ -134,7 +137,7 @@ static void write_queued(void) {
 		copy_out(first, &head, sizeof head);
 		size_t count = head >> 2;
 		copy_out(first + sizeof head, line, count);
-		first = (first + sizeof head + count) % ROOM;
+		first = (first + sizeof head + count) % RING;
 		used -= sizeof head + count;
 		writing = 1;
 		give();
@@ -173,31 +176,33 @@ static int start(void) {
 }
 #endif
 
-int64_t pmr_lines_room(void) { return ROOM; }
+int64_t pmr_lines_record(void) { return RECORD; }
 
 uint8_t *pmr_lines_stage(void) {
-	static OWN_THREAD uint8_t stage[ROOM];
+	static OWN_THREAD uint8_t stage[RECORD];
 	return stage;
 }
 
 void pmr_lines_say(int64_t stream, const uint8_t *line, int64_t count) {
+	size_t size = sizeof(uint32_t) + (size_t)count + 1;
+	// a line longer than a record is left out like one there is no room for, and its gap is told once with theirs
+	int fits = size <= RECORD;
 	take();
 	if (!started) started = start();
-	push_left_out(sizeof(uint32_t) + (size_t)count + 1);
-	if (left_out > 0 || !push((int)stream, line, (size_t)count)) left_out++;
+	if (fits) push_left_out(size);
+	if (!fits || left_out > 0 || !push((int)stream, line, (size_t)count)) left_out++;
 	tell_queued();
 	give();
 }
 
-// Waits a second at most for all that was queued to be written: whether it was.
-int64_t pmr_lines_finish(void) {
+// Waits a second at most for all that was queued to be written.
+void pmr_lines_finish(void) {
 	int64_t until = now_ms() + 1000;
 	for (;;) {
 		take();
 		int pending = used > 0 || left_out > 0 || writing;
 		give();
-		if (!pending) return 1;
-		if (now_ms() >= until) return 0;
+		if (!pending || now_ms() >= until) return;
 		nap();
 	}
 }
