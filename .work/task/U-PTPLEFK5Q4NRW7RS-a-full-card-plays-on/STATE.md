@@ -1,5 +1,5 @@
 ---
-phase: execute
+phase: finalize
 parent: U-JM45EQVSSFFE54JJ
 owner:
   - BR; agent1's lead
@@ -36,6 +36,7 @@ Land it once check and Windows run 53111060098 have passed, and close.
 - **Without the change** each test fails; 48 of 48 pictures of runs nobody plays are the same to the byte.
 - **Review** by GPT 6.3 astra (the shelf's `window/reviews/full-card-r1.md`): nothing above low, 6 low. A false comment is mended, three are noted in B-N2QQWUT4TCM2RR7Z. Left: the three quarters' exact ratio has no test, and the names of deleted targets are deleted twice where nothing can be made, which GL ignores.
 - **Checks on 252008a5:** `mise run check`, `check:traps`, `smoke`, `net:hash` and `save:resume` passed.
+- **On the merged code:** `mise run check` passed on 638bb4d7; `check:traps` and Windows run 53111060098 on 5d1e39c6, which differs by a comment.
 
 Not tried: a real card out of memory, Windows by hand, the steps of three quarters under a real shortage, a card on which nothing can be made.
 
