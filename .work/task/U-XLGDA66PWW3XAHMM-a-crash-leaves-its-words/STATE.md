@@ -6,7 +6,7 @@ owner:
 created: 2027-01-01
 success_criteria:
   - After a panic of a game started by a double click on Windows, its words and what the game said before are in a file in the player's state folder, and the file of the run before is still beside it
-  - A game started in a shell or by a script says what it says today where it says it today, and makes no such file
+  - A game started in a shell, or by a script that reads any of what it says, says it where it does today and makes no such file
   - A second game started at the same time, and a folder that cannot be written to, neither stop a game from starting nor spoil another's file
   - The file never holds a battle's code, and it is known what else of the player and of the host stands in it
   - The player's text says where the file is and when to send it
